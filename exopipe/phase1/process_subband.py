@@ -556,6 +556,8 @@ def run_stage_image(args):
 
             # --- 5. HOT BASELINE REMOVAL ---
             run_hot = org_args.hot_baselines if org_args else getattr(args, 'hot_baselines', False)
+            if run_hot and hot_baseline_worker is None:      # never imaged without the step it was asked for (item 3)
+                raise RuntimeError(f"{subband_val}: hot_baselines is on but the hot-baseline worker could not be imported")
             if run_hot and hot_baseline_worker is not None:
                 class HotArgs:
                     ms = concat_ms
@@ -570,6 +572,7 @@ def run_stage_image(args):
                     apply_baseline_flags = config.HOT_BASELINE_PARAMS['apply_flags']
                     run_uv = config.HOT_BASELINE_PARAMS['run_uv_analysis']
                     run_heatmap = config.HOT_BASELINE_PARAMS['run_heatmap_analysis']
+                    min_flag_baseline_m = config.HOT_BASELINE_PARAMS['min_flag_baseline_m']
 
                 qa_dir = os.path.join(args.work_dir, "QA")
                 cwd = os.getcwd()
@@ -577,8 +580,9 @@ def run_stage_image(args):
                 try:
                     hot_baseline_worker.run_diagnostics(HotArgs, logger)
                 except Exception as e:
-                    logger.error(f"Hot Baseline Analysis crashed: {e}")
-                    traceback.print_exc()
+                    # a failed step fails the subband (a gap); it is never imaged without the step (peel port item 3,
+                    # Gregg 2026-11-27).  clv15 production keeps its old behavior (log and go on) until the cutover.
+                    raise RuntimeError(f"{subband_val}: the hot-baseline step failed: {e}") from e
                 finally:
                     os.chdir(cwd)
 

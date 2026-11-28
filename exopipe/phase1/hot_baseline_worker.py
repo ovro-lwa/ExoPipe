@@ -1,7 +1,9 @@
 import argparse
+import csv
 import sys
 import re
 import os
+import warnings
 import numpy as np
 import matplotlib
 matplotlib.use('Agg')
@@ -18,6 +20,11 @@ SYSTEM_CONFIG = getattr(config, 'SYSTEM_CONFIG', {})
 
 if not SYSTEM_CONFIG:
     print("WARNING: SYSTEM_CONFIG not found in pipeline_config.py. Mapping will fail.")
+
+# The step's version, in its list file: 2 = flagged samples left out (cutover row 30), no flag on a listed baseline shorter
+# than HOT_BASELINE_PARAMS['min_flag_baseline_m'], the list written (<ms>_hot_baselines.csv), errors raise (peel port item 3,
+# Gregg 2026-11-27, ledger PEEL-CHANGES-APPROVED-GREGG-20261127).
+STEP_VERSION = "hot_baselines 2 (2026-11-28)"
 
 # --- 2. HELPERS ---
 def extract_ant_number(name):
@@ -92,34 +99,42 @@ def get_mean_frequency(ms_name):
     return np.mean(freqs)
 
 def get_data_matrix(ms_name, data_col="CORRECTED_DATA"):
-    # Wrapped in try/except for safety
+    """Per correlation, the antenna x antenna matrices of the mean and the scatter, over the MS rows of each baseline, of
+    the channel-mean amplitude of its UNFLAGGED samples, and the number of antennas.
+
+    Flagged samples are left out (cutover row 30: the junk data of already-flagged dead antennas made every live antenna
+    look about 26% hot); a baseline with no unflagged sample is NaN, and every statistic over the matrices skips NaN, so it
+    changes no other baseline's verdict.  Without flags the matrices are those of the version before (same arithmetic).
+    A read error raises: it used to return dummy matrices, so the step ran on nothing without a word."""
+    t_ant = table(ms_name + "::ANTENNA", ack=False, readonly=True)
+    n_ant = t_ant.nrows(); t_ant.close()
+
+    accum_sum = {pol: np.zeros((n_ant, n_ant), dtype=np.float64) for pol in ['XX', 'XY', 'YX', 'YY']}
+    accum_sq  = {pol: np.zeros((n_ant, n_ant), dtype=np.float64) for pol in ['XX', 'XY', 'YX', 'YY']}
+    accum_cnt = {pol: np.zeros((n_ant, n_ant), dtype=np.int64) for pol in ['XX', 'XY', 'YX', 'YY']}
+
+    t = table(ms_name, ack=False, readonly=True)
     try:
-        t_ant = table(ms_name + "::ANTENNA", ack=False, readonly=True)
-        n_ant = t_ant.nrows(); t_ant.close()
-        
-        accum_sum = {pol: np.zeros((n_ant, n_ant), dtype=np.float64) for pol in ['XX', 'XY', 'YX', 'YY']}
-        accum_sq  = {pol: np.zeros((n_ant, n_ant), dtype=np.float64) for pol in ['XX', 'XY', 'YX', 'YY']}
-        accum_cnt = {pol: np.zeros((n_ant, n_ant), dtype=np.int64) for pol in ['XX', 'XY', 'YX', 'YY']}
-        
-        t = table(ms_name, ack=False, readonly=True)
-        chunk_size = 500000 
+        if data_col not in t.colnames():
+            logging.warning(f"Column {data_col} missing, falling back to DATA.")
+            data_col = "DATA"
+        chunk_size = 500000
         pol_map = {0:'XX', 1:'XY', 2:'YX', 3:'YY'}
 
         for start in range(0, t.nrows(), chunk_size):
             end = min(start + chunk_size, t.nrows())
             a1 = t.getcol("ANTENNA1", startrow=start, nrow=end-start)
             a2 = t.getcol("ANTENNA2", startrow=start, nrow=end-start)
-            try:
-                data = t.getcol(data_col, startrow=start, nrow=end-start)
-            except RuntimeError:
-                # Fallback if CORRECTED_DATA missing
-                logging.warning(f"Column {data_col} missing, falling back to DATA.")
-                data = t.getcol("DATA", startrow=start, nrow=end-start)
-                
             mask = (a1 != a2)
             if not mask.any(): continue
-            a1 = a1[mask]; a2 = a2[mask]; data = data[mask]
-            amp = np.abs(data); amp_avg = np.nanmean(amp, axis=1)
+            data = t.getcol(data_col, startrow=start, nrow=end-start)[mask]
+            flag = t.getcol("FLAG", startrow=start, nrow=end-start)[mask]
+            a1 = a1[mask]; a2 = a2[mask]
+            amp = np.abs(data)
+            amp[flag] = np.nan                     # flagged samples are left out
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", category=RuntimeWarning)     # rows with every channel flagged: NaN
+                amp_avg = np.nanmean(amp, axis=1)
 
             for p_idx in range(4):
                 pol_name = pol_map[p_idx]; vals = amp_avg[:, p_idx]
@@ -129,25 +144,22 @@ def get_data_matrix(ms_name, data_col="CORRECTED_DATA"):
                 np.add.at(accum_sum[pol_name], (v_a1, v_a2), v_vals)
                 np.add.at(accum_sq[pol_name],  (v_a1, v_a2), v_vals**2)
                 np.add.at(accum_cnt[pol_name], (v_a1, v_a2), 1)
+    finally:
         t.close()
 
-        mats_mean = {}; mats_std = {}
-        for pol in ['XX', 'XY', 'YX', 'YY']:
-            cnt = accum_cnt[pol]; s = accum_sum[pol]; ss = accum_sq[pol]
-            with np.errstate(invalid='ignore', divide='ignore'):
-                mean_mat = s / cnt
-                var_mat = (ss / cnt) - (mean_mat ** 2)
-                std_mat = np.sqrt(var_mat)
-            mean_mat[cnt == 0] = np.nan; std_mat[cnt == 0] = np.nan
-            mean_sym = np.copy(mean_mat); std_sym = np.copy(std_mat)
-            rows, cols = np.triu_indices(n_ant, k=1)
-            mean_sym[cols, rows] = mean_sym[rows, cols]; std_sym[cols, rows] = std_sym[rows, cols]
-            mats_mean[pol] = mean_sym; mats_std[pol] = std_sym
-        return mats_mean, mats_std, n_ant
-    except Exception as e:
-        logging.error(f"Error reading MS matrix: {e}")
-        # Return dummies to prevent crash
-        return {}, {}, 0
+    mats_mean = {}; mats_std = {}
+    for pol in ['XX', 'XY', 'YX', 'YY']:
+        cnt = accum_cnt[pol]; s = accum_sum[pol]; ss = accum_sq[pol]
+        with np.errstate(invalid='ignore', divide='ignore'):
+            mean_mat = s / cnt
+            var_mat = (ss / cnt) - (mean_mat ** 2)
+            std_mat = np.sqrt(var_mat)
+        mean_mat[cnt == 0] = np.nan; std_mat[cnt == 0] = np.nan
+        mean_sym = np.copy(mean_mat); std_sym = np.copy(std_mat)
+        rows, cols = np.triu_indices(n_ant, k=1)
+        mean_sym[cols, rows] = mean_sym[rows, cols]; std_sym[cols, rows] = std_sym[rows, cols]
+        mats_mean[pol] = mean_sym; mats_std[pol] = std_sym
+    return mats_mean, mats_std, n_ant
 
 def apply_uv_cut(matrix, pos_array, uv_cut_m):
     if uv_cut_m <= 0: return matrix
@@ -155,7 +167,10 @@ def apply_uv_cut(matrix, pos_array, uv_cut_m):
     matrix[dist_mat < uv_cut_m] = np.nan
     return matrix
 
-def analyze_amp_vs_uv(raw_mean, pos_array, n_ant, mean_freq=None, sigma_cut=5.0, plot_prefix="amp_vs_uv", window_size=100):
+def analyze_amp_vs_uv(raw_mean, pos_array, n_ant, mean_freq=None, sigma_cut=5.0, plot_prefix="amp_vs_uv", window_size=100,
+                      evidence=None):
+    """The baselines above the amp-vs-uv envelope.  `evidence` (a dict, optional) receives per listed baseline (lo, hi)
+    its largest amplitude over the envelope: (ratio, pol, amplitude, envelope)."""
     uv_dist_mat = np.linalg.norm(pos_array[:, None, :] - pos_array[None, :, :], axis=2)
     mask = np.triu(np.ones((n_ant, n_ant), dtype=bool), k=1)
     min_dist_m = 0.0
@@ -212,6 +227,14 @@ def analyze_amp_vs_uv(raw_mean, pos_array, n_ant, mean_freq=None, sigma_cut=5.0,
         
         bad_u = curr_rows[bad_indices_full]; bad_v = curr_cols[bad_indices_full]
         for u, v in zip(bad_u, bad_v): local_bad_baselines.add(tuple(sorted((u, v))))
+        if evidence is not None:
+            env_fit = np.empty(len(fit_amps)); env_fit[sort_idx] = envelope_sorted     # the envelope at each fitted baseline
+            for k, u, v in zip(bad_indices_in_fit, bad_u, bad_v):
+                key = tuple(sorted((int(u), int(v))))
+                e = (float(fit_amps[k]) / float(env_fit[k]) if env_fit[k] > 0 else float("inf"), pol,
+                     float(fit_amps[k]), float(env_fit[k]))
+                if key not in evidence or e[0] > evidence[key][0]:
+                    evidence[key] = e
 
         if len(ignored_dists) > 0:
             plot_idx_w = np.arange(len(ignored_dists))
@@ -229,7 +252,13 @@ def analyze_amp_vs_uv(raw_mean, pos_array, n_ant, mean_freq=None, sigma_cut=5.0,
     plt.tight_layout(); plt.savefig(f"{plot_prefix}.png", dpi=150); plt.close()
     return list(local_bad_baselines)
 
-def identify_bad_components(combined_matrix, df_map, n_ant, extra_bad_baselines=None, sigma_cut=5.0, threshold_percent=0.10):
+def identify_bad_components(combined_matrix, df_map, n_ant, extra_bad_baselines=None, sigma_cut=5.0, threshold_percent=0.10,
+                            short=None, evidence=None):
+    """The hot baselines of the heatmap (median + sigma_cut MADs over the finite entries; NaN entries are never hot and
+    change no other verdict) and the bad antennas (more than threshold_percent of its baselines hot).  `short` (an n x n
+    bool matrix, optional): baselines that do not count toward an antenna's verdict (shorter than min_flag_baseline_m: their
+    excess is sky, not the antenna).  `evidence` (a dict, optional) receives the heatmap threshold, the hot-baseline count
+    per antenna and the count an antenna must exceed."""
     detect_mat = combined_matrix.copy()
     mask_tri = np.triu(np.ones_like(detect_mat, dtype=bool), k=1)
     valid_data = detect_mat[mask_tri & np.isfinite(detect_mat)]
@@ -248,6 +277,8 @@ def identify_bad_components(combined_matrix, df_map, n_ant, extra_bad_baselines=
     all_bad_baselines = list(all_bad_baselines_set)
     ant_counts = {}
     for r, c in all_bad_baselines:
+        if short is not None and short[r, c]:
+            continue
         ant_counts[r] = ant_counts.get(r, 0) + 1; ant_counts[c] = ant_counts.get(c, 0) + 1
 
     bad_antennas = set()
@@ -256,12 +287,18 @@ def identify_bad_components(combined_matrix, df_map, n_ant, extra_bad_baselines=
         if count > threshold_count: bad_antennas.add(ant)
 
     lines = [f"\n[HOT BASELINE REPORT]", f"  Total: {len(all_bad_baselines)}"]
+    if evidence is not None:
+        evidence.update(heatmap_threshold=float(threshold), antenna_counts={int(a): n for a, n in ant_counts.items()},
+                        antenna_threshold_count=float(threshold_count))
     return heatmap_bad_baselines, bad_antennas, lines
 
 def apply_flags_to_ms(ms_name, bad_antennas, bad_baselines):
+    """Flag every row of the bad antennas and of the bad baselines (both correlations' samples, all channels).  An error
+    raises: it used to be printed and the step went on as if the flags were written."""
     print(f"--> Applying Flags to {ms_name}...")
+    t = table(ms_name, readonly=False)
     try:
-        t = table(ms_name, readonly=False); nrows = t.nrows()
+        nrows = t.nrows()
         bad_pair_set = {tuple(sorted((u, v))) for u, v in bad_baselines if u not in bad_antennas and v not in bad_antennas}
         chunk_size = 1000000 
         for start in range(0, nrows, chunk_size):
@@ -281,8 +318,26 @@ def apply_flags_to_ms(ms_name, bad_antennas, bad_baselines):
                 flags = t.getcol("FLAG", startrow=start, nrow=end-start)
                 flags[c_mask, :, :] = True
                 t.putcol("FLAG", flags, startrow=start, nrow=end-start)
+    finally:
         t.close()
-    except Exception as e: print(f"Error flagging: {e}")
+
+
+HOT_BASELINE_CSV_COLUMNS = ["kind", "ant1", "ant2", "length_m", "tests", "heatmap_value", "heatmap_threshold", "uv_pol",
+                            "uv_amp", "uv_envelope", "hot_baselines", "antenna_threshold_count", "flagged", "note", "ms",
+                            "step_version", "uv_sigma", "heatmap_sigma", "bad_antenna_threshold", "uv_cut_lambda",
+                            "min_flag_baseline_m"]
+
+
+def write_hot_baseline_csv(path, rows):
+    """The step's list: one row per listed baseline (kind=baseline) and per bad antenna (kind=antenna), with the evidence,
+    whether the step flagged it and why not, and the provenance (MS, step version, thresholds).  Written atomically."""
+    tmp = f"{path}.tmp"
+    with open(tmp, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=HOT_BASELINE_CSV_COLUMNS)
+        w.writeheader()
+        for r in rows:
+            w.writerow({k: r.get(k, "") for k in HOT_BASELINE_CSV_COLUMNS})
+    os.replace(tmp, path)
 
 def plot_heatmap(matrix, title, filename, vmin=None, vmax=None, grid_lines=None, axis_ticks=None, axis_labels=None):
     plt.figure(figsize=(14, 12)) 
@@ -344,11 +399,12 @@ def run_diagnostics(args_obj, logger):
     raw_mean, raw_std, n_ant = get_data_matrix(args_obj.ms, args_obj.col)
     
     uv_bad = []
+    uv_ev = {}
     if args_obj.run_uv:
         uv_window = getattr(args_obj, 'uv_window_size', 100)
         uv_bad = analyze_amp_vs_uv(raw_mean, pos, n_ant, mean_freq, args_obj.uv_sigma,
                                     f"{ms_basename}_diagnosis_amp_vs_uv",
-                                    window_size=uv_window)
+                                    window_size=uv_window, evidence=uv_ev)
         for u, v in uv_bad:
             for pol in raw_mean: raw_mean[pol][u, v] = np.nan; raw_mean[pol][v, u] = np.nan
 
@@ -359,9 +415,19 @@ def run_diagnostics(args_obj, logger):
         for pol in raw_mean: raw_mean[pol] = apply_uv_cut(raw_mean[pol], pos, cut_meters)
 
     diag_matrix = (raw_mean['XY'] + raw_mean['YX']) / 2.0
-    hm_bad, bad_ants, report = identify_bad_components(diag_matrix, df_map, n_ant, uv_bad, args_obj.sigma, args_obj.threshold)
-    
-    with open(f"{ms_basename}_hot_component_report.txt", "w") as f: f.write("\n".join(report))
+    # no flag on a listed baseline shorter than min_flag_baseline_m (its excess is sky, not coupling; Gregg 2026-11-15):
+    # it stays in the list, marked as not flagged, and does not count toward its antennas' verdicts
+    min_m = float(getattr(args_obj, 'min_flag_baseline_m', 0.0) or 0.0)
+    dist_m = np.linalg.norm(pos[:, None, :] - pos[None, :, :], axis=2)
+    short = dist_m < min_m
+    hm_ev = {}
+    hm_bad, bad_ants, report = identify_bad_components(diag_matrix, df_map, n_ant, uv_bad, args_obj.sigma, args_obj.threshold,
+                                                       short=short, evidence=hm_ev)
+    listed = sorted({tuple(sorted((int(u), int(v)))) for u, v in list(hm_bad) + list(uv_bad)})
+    report += [f"  Listed baselines shorter than {min_m:g} m (not flagged): {sum(1 for p in listed if short[p])}",
+               f"  Bad antennas: {sorted(int(a) for a in bad_ants)}", f"  Step version: {STEP_VERSION}"]
+
+    with open(f"{ms_basename}_hot_component_report.txt", "w") as f: f.write("\\n".join(report))
     
     # GENERATE ALL PLOTS
     plot_diagnosis_figure(diag_matrix, bad_ants, hm_bad, f"{ms_basename}_diagnosis_heatmap.png", uv_baselines=uv_bad)
@@ -383,11 +449,35 @@ def run_diagnostics(args_obj, logger):
         mat = raw_mean[pol]; mat_re = mat[np.ix_(arx_order, arx_order)]
         plot_heatmap(mat_re, f"ARX Ordered {pol}", f"{ms_basename}_heatmap_arx_{pol}.png", grid_lines=arx_bounds)
 
-    if args_obj.apply_antenna_flags or args_obj.apply_baseline_flags:
-        ants_to_flag = bad_ants if args_obj.apply_antenna_flags else set()
-        base_to_flag = list(set(hm_bad + uv_bad)) if args_obj.apply_baseline_flags else []
+    apply_a, apply_b = bool(args_obj.apply_antenna_flags), bool(args_obj.apply_baseline_flags)
+    if apply_a or apply_b:
+        ants_to_flag = bad_ants if apply_a else set()
+        base_to_flag = [p for p in listed if not short[p]] if apply_b else []
         if ants_to_flag or base_to_flag:
             apply_flags_to_ms(args_obj.ms, ants_to_flag, base_to_flag)
+
+    # the list, after the flags: one row per listed baseline and per bad antenna (in the work dir's QA/, next to the report)
+    prov = dict(ms=ms_basename, step_version=STEP_VERSION, uv_sigma=args_obj.uv_sigma, heatmap_sigma=args_obj.sigma,
+                bad_antenna_threshold=args_obj.threshold, uv_cut_lambda=args_obj.uv_cut_lambda, min_flag_baseline_m=min_m)
+    hm_set = {tuple(sorted((int(u), int(v)))) for u, v in hm_bad}
+    uv_set = {tuple(sorted((int(u), int(v)))) for u, v in uv_bad}
+    rows = []
+    for p in listed:
+        ev = uv_ev.get(p)
+        rows.append(dict(kind="baseline", ant1=p[0], ant2=p[1], length_m=f"{dist_m[p]:.2f}",
+                         tests="+".join(n for n, s in (("heatmap", hm_set), ("uv", uv_set)) if p in s),
+                         heatmap_value=f"{diag_matrix[p]:.6g}" if p in hm_set else "",
+                         heatmap_threshold=f"{hm_ev.get('heatmap_threshold', float('nan')):.6g}",
+                         uv_pol=ev[1] if ev else "", uv_amp=f"{ev[2]:.6g}" if ev else "",
+                         uv_envelope=f"{ev[3]:.6g}" if ev else "", flagged=str(apply_b and not short[p]).lower(),
+                         note=(f"not flagged: shorter than {min_m:g} m" if short[p] else
+                               "" if apply_b else "not flagged: baseline flags not applied"), **prov))
+    for a in sorted(int(x) for x in bad_ants):
+        rows.append(dict(kind="antenna", ant1=a, hot_baselines=hm_ev.get('antenna_counts', {}).get(a, ""),
+                         antenna_threshold_count=f"{hm_ev.get('antenna_threshold_count', float('nan')):.6g}",
+                         flagged=str(apply_a).lower(), note="" if apply_a else "not flagged: antenna flags not applied",
+                         **prov))
+    write_hot_baseline_csv(f"{ms_basename}_hot_baselines.csv", rows)
 
 
 if __name__ == "__main__":
@@ -426,6 +516,9 @@ if __name__ == "__main__":
                         default=P.get('bad_antenna_threshold', 0.25),
                         help="Fraction of an antenna's baselines that must be "
                              "hot for the antenna itself to be marked bad")
+    parser.add_argument("--min-flag-baseline-m", type=float,
+                        default=P.get('min_flag_baseline_m', 32.0),
+                        help="Listed baselines shorter than this (m) are not flagged (default from HOT_BASELINE_PARAMS)")
     parser.add_argument("--apply-antenna-flags", action="store_true",
                         help="Write the FLAG column for antennas marked bad. "
                              "DESTRUCTIVE — modifies the MS in place.")
@@ -465,6 +558,7 @@ if __name__ == "__main__":
     a.threshold = cli_args.threshold
     a.apply_antenna_flags = cli_args.apply_antenna_flags
     a.apply_baseline_flags = cli_args.apply_baseline_flags
+    a.min_flag_baseline_m = cli_args.min_flag_baseline_m
 
     cwd = os.getcwd()
     os.chdir(out_dir)

@@ -176,3 +176,7 @@ jobs:
         run: python tests/test_served_tiers.py
       - name: the snapshot pages' per-tier serving (cutover row 72) - the pages step passes the run's served_tiers.csv to the page builder as production does, then production's per-tier hook (views backup, views-only rewrite, views test with restore on failure, Card 2 back-fill); refused with no table or one failing its content test before anything is written; the Card 2 files' content test
         run: python tests/test_pages_served_tiers.py
+      - name: hot-baseline flagging (peel-port item 3, cutover row 30) - flagged samples left out, a NaN row changes no other verdict, no flag on a listed baseline shorter than 32 m, the list with its evidence and provenance, errors raise
+        run: python tests/test_hot_baselines_item3.py
+      - name: ruled Phase 1 values - every RULED key exists, its ruling ID has the ledger's form (a ledger row on a local run), its value is the pinned one
+        run: python tests/test_ruled_config.py

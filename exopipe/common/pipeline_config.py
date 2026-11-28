@@ -69,8 +69,15 @@ HOT_BASELINE_PARAMS = {
     'bad_antenna_threshold': 0.25,
     'uv_cut_lambda': 4.0,
     'uv_window_size': 100,
-    'apply_flags': True
+    'apply_flags': True,
+    # listed baselines shorter than this (m) are not flagged and do not count toward an antenna's verdict
+    'min_flag_baseline_m': 32.0,
 }
+
+# Values set by a ruling of Gregg's, 'BLOCK.key' -> its ledger ID (/lustre/gh/main/clv15/fix_ledger.csv), next to each
+# block.  A ruled value changes only with a new ruling: tests/test_ruled_config.py pins the values.
+RULED = {}
+RULED['HOT_BASELINE_PARAMS.min_flag_baseline_m'] = 'PEEL-CHANGES-APPROVED-GREGG-20261127'
 
 # --- Flux Check Sources (Valid > 50MHz) ---
 CALIB_DATA = {
