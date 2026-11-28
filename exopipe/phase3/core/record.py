@@ -2,7 +2,8 @@
 
 Every step invocation is a ``Run``; every unit of work inside it (a cell, an LST, a frame batch) is a
 ``UnitRecord`` written atomically to ``<out>/_records/<step>/<unit>.json`` when the unit ends. A record holds:
-the command line, code fingerprint (sha1 of every exopipe source file the step imported), config hash and overrides,
+the command line, code fingerprint (sha1 of every exopipe source file the step imported, and of every in-place script it
+ran as a child: inplace_script), config hash and overrides,
 host and cores, inputs with fingerprints, the admitted night set (exclusion state), outputs with their product class,
 every content test with its value, refusals and waivers; each night's Phase-1 code version behind its Phase-1 / Phase-2
 inputs ('phase1_code', core/inputs.phase1_code_of); and 'injected' when the run carries synthetic sources (core/injected.py).
@@ -273,6 +274,93 @@ if hasattr(sys, 'addaudithook'):
     sys.addaudithook(_audit)
 
 
+# ---- in-place scripts run as child processes ----------------------------------------------------------------------
+# The audit hook sees only code this process executes. A script it STARTS as a child - a clv15 / exopipe_ops script run in
+# place (core.legacy.run, a bash script, a server) - is hashed here, by the one resolver of such a path: inplace_script,
+# called with the path the child is given just before the child starts (core.legacy.run does it for every script it runs).
+# Its hash joins _CODE_RAN beside the modules' (a script resolved again in another version becomes 'mixed:', as a reloaded
+# module), and code_fingerprint names it in the record's 'code' under its script_key ('script:clv15/phase3_sublst_stack.py';
+# code_files: the file); code_current resolves that key again (script_file) and refuses a changed script as a changed module.
+SCRIPT_KEY = 'script:'
+_SCRIPTS = {}           # abs path of an in-place script this process resolved for a child -> its key in a record's 'code'
+
+
+def _package_dir():
+    """This process's exopipe package directory (<checkout>/exopipe)."""
+    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def script_key(path):
+    """The name a record gives the in-place script at absolute ``path``, so that script_file can resolve it again as the
+    process that reads the record would:
+    - a file of this package: SCRIPT_KEY + its dotted module name ('script:exopipe.phase3.lib.serve.app_probe'), resolved
+      through the import system, as a module;
+    - a file under a site LEGACY_CODE_ROOTS root: SCRIPT_KEY + '<root name>/<path under it>' ('script:clv15/
+      phase3_sublst_stack.py', 'script:exopipe_ops/sublst_run_lst_nocat.sh'; the name core.env.legacy_root takes, the
+      root's last path component);
+    - anything else: SCRIPT_KEY + the absolute path."""
+    pkg = _package_dir()
+    if path.startswith(pkg + '/') and path.endswith('.py'):
+        parts = ['exopipe'] + path[len(pkg) + 1:-3].split('/')
+        if all(x.isidentifier() for x in parts):
+            return SCRIPT_KEY + '.'.join(parts[:-1] if parts[-1] == '__init__' else parts)
+    hits = [r for r in _legacy_roots() if path.startswith(r)]
+    if hits:
+        r = max(hits, key=len)
+        return SCRIPT_KEY + os.path.basename(r.rstrip('/')) + '/' + path[len(r):]
+    return SCRIPT_KEY + path
+
+
+def script_file(key):
+    """The file a record's in-place script key (script_key) names, as THIS process would run it - None when it cannot be
+    resolved here (a legacy root this site does not list, a module the import system does not find): 'script:/<abs path>'
+    the recorded path, 'script:<root>/<path>' under core.env.legacy_root(<root>), 'script:<dotted name>' where the import
+    system finds that module now (module_file). So another checkout of the same code resumes, other code never does
+    (code_current, as for a module)."""
+    rest = key[len(SCRIPT_KEY):]
+    if rest.startswith('/'):
+        return rest
+    if '/' not in rest:
+        return module_file(rest)
+    name, _, rel = rest.partition('/')
+    from exopipe.phase3.core import env
+    try:
+        return os.path.join(env.legacy_root(name), rel)
+    except KeyError:
+        return None
+
+
+def inplace_script(path, cwd=None):
+    """THE resolver of an in-place script this process runs as a child (a clv15 / exopipe_ops script, a bash script, a
+    server): returns ``path`` unchanged - the caller's argv stays byte-identical - after hashing the file (sha1[:12], as the
+    audit hook) into this process's code fingerprint, so every record written from now on names it (code_fingerprint:
+    'code' key script_key(path)) and --resume re-runs a unit whose script changed (code_current). Call it once per launch,
+    with the path as the child gets it (``cwd``: the child's working directory, for a relative path). A second resolution
+    of the same file in another version makes its recorded hash 'mixed:<h1>,<h2>' (never resumed). In a child started by
+    core.legacy.run the hash also joins that child's fingerprint (parity_sitecustomize), which the parent records in the
+    unit's meta.legacy_code. A path that is not a readable file is left to the caller (its own refusal text): nothing is
+    recorded and nothing is raised here."""
+    try:
+        p = os.path.abspath(os.path.join(os.fspath(cwd), os.fspath(path)) if cwd else os.fspath(path))
+        if not os.path.isfile(p):
+            return path
+        h = _sha12(p)
+    except (OSError, TypeError, ValueError):
+        return path
+    seen = _CODE_RAN.setdefault(p, [])
+    if h not in seen:
+        seen.append(h)
+    if p not in _SCRIPTS:
+        _SCRIPTS[p] = script_key(p)
+    note = getattr(sys, '_exopipe3_fp_script', None)     # set by parity_sitecustomize in a core.legacy.run child
+    if note is not None:
+        try:
+            note(p)
+        except Exception:                   # noqa: BLE001 - the child's fingerprint is best effort; the launch goes on
+            pass
+    return path
+
+
 def module_file(name):
     """The source file of module ``name``: the imported module's __file__, else where the import system finds it now
     (resume_check and status --stale compare every recorded module, imported in this process or not)."""
@@ -293,7 +381,9 @@ def code_fingerprint(changed=None, files=None):
     called in place during the refactor window - the code that produced this unit (DESIGN 11.5). A module's hash is the
     one taken when this process executed its code (the audit hook above: import time, and again at a reload); a module
     executed before this module was imported is hashed the first time it is fingerprinted (Run() does it at the start).
-    So a file edited during a long run keeps the hash of what the run executed, and --resume re-runs the unit.
+    So a file edited during a long run keeps the hash of what the run executed, and --resume re-runs the unit. Every
+    in-place script this process resolved for a child (inplace_script) is named too, under its script_key, with the hash
+    taken when it was resolved.
     ``changed`` (a dict), when given, receives {module: sha1 on disk now ('missing' when gone)} for every file edited since
     it was executed; ``files`` (a dict) receives {module: absolute source path} (2026-10-15: the deep catalogue replay's
     records hashed two config files edited 6 min after the run had loaded them)."""
@@ -317,6 +407,20 @@ def code_fingerprint(changed=None, files=None):
             files[name] = af
         if changed is not None and now != ran:
             changed[name] = now or 'missing'
+    for af, key in list(_SCRIPTS.items()):      # in-place scripts this process ran as children (inplace_script)
+        hs = _CODE_RAN.get(af)
+        if not hs:
+            continue
+        try:
+            now = _sha12(af) if os.path.isfile(af) else None
+        except OSError:
+            now = None
+        ran = ran_hash(hs)
+        out[key] = ran
+        if files is not None:
+            files[key] = af
+        if changed is not None and now != ran:
+            changed[key] = now or 'missing'
     return out
 
 
@@ -325,7 +429,9 @@ def code_current(rec):
     chain's --resume and status --stale. Every recorded module is resolved as this process imports it (module_file: its
     module, else the import system; for a synthetic module the import system cannot find - a wrap patch - the recorded
     file): its source must have the recorded hash. A module that cannot be found, a recorded file that is gone, or a
-    'mixed:' hash (the run executed more than one version) is not current. Every in-place child's file
+    'mixed:' hash (the run executed more than one version) is not current. An in-place script the process ran as a child
+    (a 'script:' key, inplace_script; a shell script included) is resolved again by script_file and must have the
+    recorded hash, as a module. Every in-place child's file
     (meta.legacy_code: absolute paths of the shared legacy roots) must have its recorded hash. The recorded path itself is
     never trusted for an importable module: another checkout of the same code resumes, other code never does (2026-10-15
     second review)."""
@@ -333,6 +439,13 @@ def code_current(rec):
     for mod, h in (rec.get('code') or {}).items():
         if str(h).startswith('mixed:'):
             return False, f'code changed during the run that made the unit: {mod} ({h})'
+        if mod.startswith(SCRIPT_KEY):          # an in-place script run as a child (inplace_script), .sh included
+            f = script_file(mod)
+            if not f or not os.path.isfile(f):
+                return False, f'code not found now: {mod}'
+            if _sha12(f) != h:
+                return False, f'code changed: {mod}'
+            continue
         f = module_file(mod) or files.get(mod)
         if not f:
             return False, f'code not found now: {mod}'

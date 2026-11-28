@@ -117,6 +117,17 @@ if _FP_OUT:
     except Exception:
         pass
 
+    # An in-place script this process resolved to run as a child of its own (core/record.inplace_script, the one resolver):
+    # its hash at resolution joins this process's fingerprint, so the run record of the process that started this one names
+    # it (meta.legacy_code) - a bash script, or a script whose own child writes no fingerprint, included.
+    _FP_SCRIPTS = set()
+
+    def _fp_script(f):
+        f = os.path.abspath(f)
+        _FP_SCRIPTS.add(f)
+        _fp_note(f)
+    sys._exopipe3_fp_script = _fp_script
+
     def _fp_value(f):
         hs = _FP_RAN.get(f)
         if not hs:
@@ -137,6 +148,9 @@ if _FP_OUT:
                     out[f] = _fp_value(f)
                 except OSError:
                     pass
+        for f in sorted(_FP_SCRIPTS):
+            if _FP_RAN.get(f):                 # hashed when resolved (a file that could not be read is not named)
+                out[f] = _fp_value(f)
         main = getattr(sys.modules.get('__main__'), '__file__', None) or _fp_main_script()
         if main and os.path.isfile(main):
             try:

@@ -28,6 +28,11 @@ What the child gets:
   that honors it: phase3_snapshot_search.run_search resets it from its own --inject argument and regen_cutouts removes it,
   so the cutout protection of an --injected run is P3_SNAP_CUTOUTS=0, a cutout root under --out and the guard;
 - the script's own sys.path handling is left alone: it runs exactly as production runs it.
+In THIS process, a script ``target`` (not a module, not '-c') is hashed as it is launched (core/record.inplace_script, the
+one resolver of in-place scripts run as children): every record written by this process from then on names it in 'code'
+('script:clv15/phase3_sublst_stack.py': sha1[:12]), whether or not the child writes its own fingerprint (a child killed at
+its timeout, an interpreter that does not load sitecustomize, a call without ``unit``), and --resume re-runs a unit whose
+script changed since (record.code_current).
 The child's stdout and stderr go to ``log`` (and a tail is kept). ``refused`` is True when the exit code is in
 ``refusal_codes``, the output contains one of ``refusal_text`` (at a non-zero exit), a fallback site refused or a map of a
 Lustre file was refused in the child; ``ok`` only when rc == 0 and not refused.
@@ -141,6 +146,9 @@ def run(target, args=(), python='default', module=False, env=None, cwd=None, log
     cfg = _cfg()
     py = interpreter(python)
     argv = [py] + (['-m', target] if module else [target]) + [str(a) for a in args]
+    if not module and target != '-c':
+        from exopipe.phase3.core.record import inplace_script
+        inplace_script(target, cwd=cwd)       # the script's hash at launch, in this process's code fingerprint (records)
     clear = tuple(getattr(cfg.runner, 'CHILD_ENV_CLEAR_PREFIXES', ('P3_',)))
     child = {k: v for k, v in os.environ.items() if not k.startswith(clear)}
     child.update({k: str(v) for k, v in (env or {}).items()})

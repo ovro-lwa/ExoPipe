@@ -22,7 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from exopipe.phase3.core.record import Refusal
+from exopipe.phase3.core.record import Refusal, inplace_script
 
 # the index link protocol of classify_transients.py's index page (snapshot_rechain_batch.sh:420); '\n' excluded because grep
 # matches within one line
@@ -206,6 +206,8 @@ def _nohup():
 def start(argv, cwd, env, log_path, append=False):
     """Start a long-lived server: new session (setsid), SIGHUP ignored (nohup), stdin /dev/null, stdout+stderr to
     ``log_path`` ('>' or '>>'), every other descriptor closed. Returns the Popen."""
+    if len(argv) > 1 and not str(argv[1]).startswith('-'):
+        inplace_script(argv[1], cwd=cwd)      # the server's script (argv: interpreter, script, ...): its hash at the start
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     log = open(log_path, 'a' if append else 'w')
     try:
