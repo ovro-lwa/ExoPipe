@@ -427,7 +427,7 @@ def run_diagnostics(args_obj, logger):
     report += [f"  Listed baselines shorter than {min_m:g} m (not flagged): {sum(1 for p in listed if short[p])}",
                f"  Bad antennas: {sorted(int(a) for a in bad_ants)}", f"  Step version: {STEP_VERSION}"]
 
-    with open(f"{ms_basename}_hot_component_report.txt", "w") as f: f.write("\\n".join(report))
+    with open(f"{ms_basename}_hot_component_report.txt", "w") as f: f.write("\n".join(report) + "\n")
     
     # GENERATE ALL PLOTS
     plot_diagnosis_figure(diag_matrix, bad_ants, hm_bad, f"{ms_basename}_diagnosis_heatmap.png", uv_baselines=uv_bad)

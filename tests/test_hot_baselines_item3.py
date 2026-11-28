@@ -193,6 +193,9 @@ def test_short_listed_baseline_not_flagged_and_listed(tmpdir=None):
         assert float(r["heatmap_sigma"]) == 5.0 and float(r["bad_antenna_threshold"]) == 0.25
     assert not [r for r in rows if r["kind"] == "antenna"], "no antenna is bad (the dead one's junk is flagged)"
     assert "shorter than 32 m (not flagged): 1" in report
+    lines = report.splitlines()
+    assert "\\n" not in report and len(lines) >= 4, "the report holds one entry per line"
+    assert "  Listed baselines shorter than 32 m (not flagged): 1" in lines
     d = FakeTable.DB[ms]
     sel = lambda pr: (d["ANTENNA1"] == pr[0]) & (d["ANTENNA2"] == pr[1])
     assert d["FLAG"][sel(long_pair)].all(), "the long hot baseline is flagged"
