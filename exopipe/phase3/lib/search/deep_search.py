@@ -1102,7 +1102,9 @@ def _v110_cell_verdicts(lst, scope, base, cell_work, master_I, hdr0, em, cd,
     env = dict(os.environ, FPG_CATDIR=f'{cell_work}/catdir',
                FPG_COADD=os.path.dirname(base),
                FPG_RECON=f'{cell_work}/v110_recon')
-    r = subprocess.run([_V110_PY, _V110_WRAP, cat, samp, outdir, 'p3']
+    # the in-place wrapper's hash at launch joins the engine child's code fingerprint (the unit record's meta.legacy_code)
+    from exopipe.phase3.core.record import inplace_script
+    r = subprocess.run([_V110_PY, inplace_script(_V110_WRAP), cat, samp, outdir, 'p3']
                        + list(keys), cwd=os.path.dirname(_V110_WRAP),
                        env=env, capture_output=True, text=True,
                        # 2026-09-11: 4 h was exceeded by the V wideband cells with the most candidates (10h Blue/Full,
