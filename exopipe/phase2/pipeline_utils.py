@@ -31,6 +31,7 @@ from astropy import units as u
 from astropy.stats import mad_std
 import bdsf
 import traceback
+from exopipe._safe_copy import checked_copy, checked_untar
 
 
 def get_logger(name):
@@ -162,23 +163,61 @@ except Exception as e:
 
 
 # --- AUTO-HEAL CONCATENATION ---
-def find_culprit_generalized(log_path, logger):
-    if not os.path.exists(log_path): return None
+# Auto-heal prunes an input set only on a corrupt-input read error (2026-11-29). Production's logs show the parser also pruning
+# on errors that are not a corrupt input set ("There does not appear to be enough free disk space", FiledesIO::write errors,
+# wcslib errors) and so dropping an innocent set, the last one named before the error: 9 sets in each of 21 production hours.
+CONCAT_ERROR_PATTERNS = ("FilebufIO::readBlock", "BucketCache", "RuntimeError", "SEVERE")     # a line naming an error
+CORRUPT_INPUT_SIGNATURES = ("FilebufIO::readBlock", "BucketCache")                           # e.g. BucketCache::getBucket
+
+
+class ConcatRefused(RuntimeError):
+    """A concat attempt failed on an error that is not a corrupt input set auto-heal may prune: the subband is refused.
+    .attempt is the attempt's index, .error_lines its CASA log's error lines."""
+
+    def __init__(self, message, attempt, error_lines):
+        RuntimeError.__init__(self, message)
+        self.attempt = attempt
+        self.error_lines = error_lines
+
+
+def find_culprit_generalized(log_path, logger, candidates=(), output_ms=None):
+    """(culprit, error_lines) for one failed concat attempt's CASA log.
+
+    error_lines: the log's lines naming an error (CONCAT_ERROR_PATTERNS), stripped, in log order. culprit, the input set to
+    prune, is given only when there is at least one error line, EVERY error line carries a corrupt-input read signature
+    (CORRUPT_INPUT_SIGNATURES), no error line names a file of output_ms, and the set is one of candidates: the candidate whose
+    path an error line contains, else the last set named in a 'concatenating <set> into' line before the first error line.
+    Otherwise culprit is None, and the caller refuses the subband."""
+    if not os.path.exists(log_path):
+        return None, []
     ms_pattern = re.compile(r"concatenating (.*\.ms) into")
-    error_patterns = ["FilebufIO::readBlock", "BucketCache", "RuntimeError", "SEVERE"]
     try:
-        with open(log_path, 'r') as f: lines = f.readlines()
-        for i in range(len(lines) - 1, -1, -1):
-            if any(p in lines[i] for p in error_patterns):
-                for j in range(i, -1, -1):
-                    match = ms_pattern.search(lines[j])
-                    if match: return match.group(1).strip()
+        with open(log_path, 'r') as f:
+            lines = f.readlines()
     except Exception as e:
         logger.error(f"Log parsing failed: {e}")
-    return None
+        return None, []
+    idx = [i for i, ln in enumerate(lines) if any(p in ln for p in CONCAT_ERROR_PATTERNS)]
+    error_lines = [lines[i].strip() for i in idx]
+    if not idx or not all(any(s in ln for s in CORRUPT_INPUT_SIGNATURES) for ln in error_lines):
+        return None, error_lines
+    if output_ms and any(output_ms.rstrip('/') + '/' in ln for ln in error_lines):
+        return None, error_lines
+    for c in candidates:
+        if any(c.rstrip('/') + '/' in ln or ln.endswith(c) for ln in error_lines):
+            return c, error_lines
+    for j in range(idx[0], -1, -1):
+        match = ms_pattern.search(lines[j])
+        if match:
+            name = match.group(1).strip()
+            return (name if name in candidates else None), error_lines
+    return None, error_lines
 
 
-def concatenate_with_auto_heal(ms_files, work_dir, subband, logger):
+def concatenate_with_auto_heal(ms_files, work_dir, subband, logger, pruned=None):
+    """The concat of ms_files, or None when no attempt (of 10) succeeded. A failed attempt prunes its culprit set only on a
+    corrupt-input read error (find_culprit_generalized) and tries again; on any other error ConcatRefused is raised. Each
+    prune is appended to the list `pruned` when given: {'name', 'attempt', 'error'} (the first error line)."""
     output_ms = os.path.join(work_dir, f"{subband}_concat.ms")
     os.environ['CASA_USE_NO_LOCKING'] = '1'
     current_list = sorted(list(ms_files))
@@ -186,6 +225,8 @@ def concatenate_with_auto_heal(ms_files, work_dir, subband, logger):
 
     while attempt < max_retries and not success:
         attempt_log = os.path.join(work_dir, f"concat_attempt_{attempt}.log")
+        if os.path.lexists(attempt_log):       # casalog.setlogfile appends to an existing file: a re-run in this work
+            os.remove(attempt_log)             # directory must not parse an earlier run's error lines as this attempt's
         casalog.setlogfile(attempt_log)
         logger.info(f"Concat Attempt {attempt}: Merging {len(current_list)} files...")
         try:
@@ -193,19 +234,25 @@ def concatenate_with_auto_heal(ms_files, work_dir, subband, logger):
             concat(vis=current_list, concatvis=output_ms, timesort=True)
             logger.info(f"SUCCESS: Created {os.path.basename(output_ms)}")
             success = True
-        except Exception:
+        except Exception as exc:
             logger.warning(f"Merge failed (Attempt {attempt}). Analyzing log for culprit...")
-            bad_ms = find_culprit_generalized(attempt_log, logger)
-            if bad_ms and bad_ms in current_list:
-                logger.error(f"--> AUTO-HEAL: Pruning corrupt file: {os.path.basename(bad_ms)}")
+            bad_ms, error_lines = find_culprit_generalized(attempt_log, logger, current_list, output_ms)
+            error_line = error_lines[0] if error_lines else f"no error line in {os.path.basename(attempt_log)}; {exc!r}"
+            if bad_ms:
+                logger.error(f"--> AUTO-HEAL: Pruning corrupt file: {os.path.basename(bad_ms)} ({error_line})")
                 current_list.remove(bad_ms)
+                if pruned is not None:
+                    pruned.append({'name': os.path.basename(bad_ms), 'attempt': attempt, 'error': error_line})
                 # Clean up scratch column dirs (restored from old version)
                 for suffix in ["", "_with_scrcols"]:
                     path = bad_ms + suffix
                     if os.path.exists(path) and suffix != "":
                         shutil.rmtree(path)
             else:
-                logger.error("Culprit identification failed. Retrying...")
+                logger.error(f"Concat REFUSED (attempt {attempt}): not a corrupt-input error naming an input set: "
+                             f"{error_line}")
+                raise ConcatRefused(f"concat of {subband} refused at attempt {attempt}: {error_line}", attempt,
+                                    error_lines or [error_line])
         attempt += 1
     return output_ms if success else None
 
@@ -449,7 +496,9 @@ def valid_datetime(s):
 
 def find_archive_files_for_subband(start_dt, end_dt, subband, logger, input_dir=None):
     file_list = []
-    filename_pattern = re.compile(r'(\d{8})_(\d{6})_' + re.escape(subband) + r'(?:|_averaged)\.ms')
+    # A set is a directory X.ms or a tar of one, X.ms.tar (the 2026-11-27 listing: 49,486 tars in 138 hour folders of
+    # 2025-01-08 and 2025-05-07). Anchored at the end: a partial tar (X.ms.tar.tmp.<pid>) is not a set.
+    filename_pattern = re.compile(r'(\d{8})_(\d{6})_' + re.escape(subband) + r'(?:|_averaged)\.ms(?:\.tar)?$')
     if input_dir:
         search_pattern = os.path.join(input_dir, f'*{subband}*.ms')
         for f_path in glob.glob(search_pattern):
@@ -480,17 +529,65 @@ def find_archive_files_for_subband(start_dt, end_dt, subband, logger, input_dir=
                                 file_list.append(os.path.join(target_dir, f))
                         except ValueError: pass
             current_hour += timedelta(hours=1)
-    return sorted(file_list)
+    # One entry per set: a set archived both as X.ms and as X.ms.tar (46,645 such pairs in the 2026-11-27 listing; the pair
+    # compared held the same 104 files with the same sizes) is staged from the directory, as before.
+    have = set(file_list)
+    pairs = [f for f in file_list if f.endswith('.tar') and f[:-4] in have]
+    if pairs:
+        logger.info(f"{len(pairs)} sets are archived both as a directory and as a tar: staged from the directory")
+    return sorted(set(file_list) - set(pairs))
 
 
-def copy_and_prepare_files(file_list, dest_dir, subband, logger):
-    copied_files = []
-    for f in file_list:
-        dest = os.path.join(dest_dir, os.path.basename(f))
-        if os.path.exists(dest): shutil.rmtree(dest)
-        try:
-            shutil.copytree(f, dest)
-            copied_files.append(dest)
-        except Exception as e:
-            logger.error(f"Failed to copy {f}: {e}")
-    return copied_files
+def copy_and_prepare_files(file_list, dest_dir, subband, logger, attempts=None):
+    """Stage every archived set of file_list into dest_dir with checked copies (exopipe/_safe_copy.py): a directory set by
+    checked_copy, a tar set (X.ms.tar) by checked_untar into X.ms. Returns the staged paths, in file_list's order.
+
+    A set that cannot be copied whole after its attempts REFUSES the subband: the error is raised (the process exits non-zero,
+    so the hour is a visible gap; gates refuse, they do not warn), after the sets this call staged are removed. No set is
+    dropped with a log line. `attempts` (a dict), when given, receives {staged name: attempts} for every set that needed
+    more than one."""
+    copied = []
+    try:
+        for f in file_list:
+            name = os.path.basename(f)
+            dest = os.path.join(dest_dir, name[:-4] if name.endswith('.tar') else name)
+            if os.path.exists(dest): shutil.rmtree(dest)
+            rec = checked_untar(f, dest) if name.endswith('.tar') else checked_copy(f, dest)
+            copied.append(dest)
+            if rec['attempts'] > 1:
+                logger.warning(f"Staging {name}: {rec['attempts']} attempts ({'; '.join(rec['failed_attempts'])})")
+                if attempts is not None:
+                    attempts[os.path.basename(dest)] = rec['attempts']
+    except BaseException as e:
+        logger.error(f"Staging REFUSED for {subband} ({len(copied)} of {len(file_list)} sets staged, now removed): {e}")
+        for d in copied:
+            shutil.rmtree(d, ignore_errors=True)
+        raise
+    return copied
+
+
+def staging_record_path(work_dir, subband):
+    return os.path.join(work_dir, "QA", f"staging_record_{subband}.json")
+
+
+def update_staging_record(work_dir, subband, fields, fresh=False):
+    """Merge `fields` into the subband's staging record, QA/staging_record_<subband>.json (the sets found in the archive,
+    staged, removed at calibration, pruned by the concat auto-heal, in the final concat), written atomically: <path>.part,
+    then os.replace. fresh=True: a new record of `fields` only (the setup stage starts the run's record; nothing of an
+    earlier run's is kept). Returns the record."""
+    path = staging_record_path(work_dir, subband)
+    record = {}
+    if os.path.exists(path) and not fresh:
+        with open(path) as f:
+            record = json.load(f)
+    record.update(fields)
+    record['subband'] = subband
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    part = path + ".part"
+    with open(part, "w") as f:
+        json.dump(record, f, indent=1, sort_keys=True)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(part, path)
+    return record
