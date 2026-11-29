@@ -597,8 +597,9 @@ class photometry_campaign(_Section):
     IO_GUARD_POLL_S = 60
     # ---- the complete-when content test (campaign.check; gen6_complete_check_20261122.py): the checks a done cutouts record
     #      must carry as passed - every unit; per band kind (sb subband, wb wideband); per Stokes the engine counted cutouts for
-    #      ({stokes} = V, I); a subband of the generation-5 comparison sample (meta generation5_sample) per such Stokes - and the
-    #      outputs it must hold, exactly one of each class (steps_cutouts: W1/W2 settle and count, I1 identity, CM1/CM2 the
+    #      ({stokes} = V, I); a subband of the generation-5 comparison sample (meta generation5_sample, set only in records
+    #      written before check (b) was retired on 2026-11-29) per such Stokes - and the outputs it must hold, exactly one of
+    #      each class (steps_cutouts: W1/W2 settle and count, I1 identity, CM1/CM2 the
     #      manifest, GP the cubes unchanged inside the placement, GA/GB/GC/GW the generation checks, fs1 the flux-scale record)
     COMPLETE_CHECKS = ('photometry_cutout_manifest.W1_fsync_size', 'photometry_cutout_manifest.W2_count',
                        'photometry_cutout_manifest.CM1_files', 'photometry_cutout_manifest.CM2_one_per_key',
@@ -655,8 +656,8 @@ class photometry_phase2(_Section):
 class photometry_fluxscale(_Section):
     """The FLUX-SCALE GATE of the 10-s cutout regeneration from the rescaled flow cubes and its content checks (lib/photometry/
     fluxscale.py, tests_fluxscale.py; ported from the generation-6 drivers exopipe_ops/gen6_20261117/gen6_cube_gate_DRAFT.py,
-    gen6_wb_regen_DRAFT.sh :42-45, gen6_cutout_regen_test_DRAFT.py (a)(b)(c), gen6_gen5_sample_DRAFT.py and gen6_wb_test_DRAFT.py
-    (w); FINDING-20261112-FORCED-SNAPSHOT-PHOTOMETRY-FRAME-UNITS, RESULT-20261117-GEN6-PROBE-CUTOUTS-FROM-RESCALED-CUBES).
+    gen6_wb_regen_DRAFT.sh :42-45, gen6_cutout_regen_test_DRAFT.py (a)(c) and gen6_wb_test_DRAFT.py (w), check (b) retired
+    2026-11-29; FINDING-20261112-FORCED-SNAPSHOT-PHOTOMETRY-FRAME-UNITS, RESULT-20261117-GEN6-PROBE-CUTOUTS-FROM-RESCALED-CUBES).
     A (cell, subband) is cut only when each Stokes cube carries the HDU-0 card FSAPPLD (the hour-band flux factor divided out of
     its pixels), that FSAPPLD equals the factor RECORDED for the cube within FSAPPLD_TOL, and the V and I factors agree within it:
     the record is the cube's newest row (by utc) in the rescale RESULTS_<host>.csv files of RESCALE_RESULTS_DIR, else its 'done'
@@ -674,18 +675,8 @@ class photometry_fluxscale(_Section):
                                        # astropy's sequential header reads let the Lustre client read ahead ~67 MB per cube)
     HEADER_MAX_CHUNKS = 50             # a header longer than this many chunks is unreadable
     SIDECAR_SUBDIR = '_fluxscale'      # MIRROR stamp_engine.fluxscale_record (not a sample name: no reader globs it)
-    # ---- check (b): comparison with generation 5 on a deterministic sample (gen6_gen5_sample_DRAFT.py): per LST hour the first
-    #      GEN5_SAMPLE_PER_LST (cell, subband) in md5('<cell>_<subband>') order that are generation jobs (both cubes, cell MANIFEST
-    #      COMPLETE, a record for both, not excluded) AND generation-5 jobs, whose generation-5 done marker exists and whose two
-    #      cubes have a RESULTS record naming a quarantine original older than that marker (generation 5 cut the frame-unit cube
-    #      that was later rescaled)
-    GEN5_ROOT = '/lustre/pipeline/exopipe/phase3/photometry_gen5'           # read-only comparison input
-    GEN5_JOBS = 'snapshot_cutout_regen_20261025_jobs.txt'                  # relative to paths.OPS_ROOT ('CELL SUBBAND' lines)
-    GEN5_DONE_DIR = 'snapshot_cutout_regen_20261025_claims/done'           # relative to paths.OPS_ROOT (<cell>_<subband> markers)
-    GEN5_SAMPLE_PER_LST = 2
-    GEN5_SLOPE_TOL = 0.002             # median per-plane least-squares slope new/gen5 x FSAPPLD within 1 +- this (probe: median
-                                       # 0.999936, range 0.998484-1.001161)
-    SAMPLES_NEW_SINCE_GEN5 = ('LPT',)  # samples generation 5 never cut: no check (b) for them
+    # ---- check (b), the comparison with generation 5, is retired (2026-11-29, R-GREGG-20261129-GEN5-PER-NIGHT-DELETE-GO-AND-
+    #      CHECK-B-RETIRE: the gen5-vs-gen6 validation is done; the generation-5 per-night cutouts it read are deleted)
     CUBE_MANIFEST = 'MANIFEST.txt'     # <cube root>/<cell>/MANIFEST.txt; a generation job needs a line starting COMPLETE_PREFIX
     COMPLETE_PREFIX = 'COMPLETE'
     # ---- check (w): the wideband member weights recomputed independently (gen6_wb_test_DRAFT.py W_SAMPLE, W_TOL): on
@@ -698,8 +689,7 @@ class photometry_fluxscale(_Section):
     RMS_CENTRAL_FRAC = 0.25            # MIRROR phase3_snapshot_search.central_rms frac
     RMS_MIN_PIXELS = 1000              # MIRROR phase3_snapshot_search.central_rms
     PROTECTED_KEYS = ('FSAPPLD_TOL', 'STOKES', 'RESCALE_RESULTS_DIR', 'RESCALE_RESULTS_RE', 'RESCALE_PLAN_RE', 'SIDECAR_SUBDIR',
-                      'GEN5_ROOT', 'GEN5_JOBS', 'GEN5_DONE_DIR', 'SAMPLES_NEW_SINCE_GEN5', 'RMS_CENTRAL_FRAC', 'RMS_MIN_PIXELS')
+                      'RMS_CENTRAL_FRAC', 'RMS_MIN_PIXELS')
     RULED = {'WEIGHT_REL_TOL': 'R-GREGG-20261118-WIDEBAND-WEIGHTS-ON-RESCALED-CUBES-KEEP-RULING',
              'WEIGHT_SAMPLE_FRAMES': 'R-GREGG-20261118-WIDEBAND-WEIGHTS-ON-RESCALED-CUBES-KEEP-RULING',
-             'SAMPLES_NEW_SINCE_GEN5': 'R-GREGG-20261118-GEN6-WITH-LPTS-SAMPLE-WIRED',
              'FSAPPLD_TOL': 'RESULT-20261117-GEN6-PROBE-CUTOUTS-FROM-RESCALED-CUBES'}

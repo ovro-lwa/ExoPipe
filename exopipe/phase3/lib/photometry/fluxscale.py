@@ -19,7 +19,6 @@ RESCALED-CUBES requirement (2)) so a cutout generation runs in v2 alone:
   recheck()       the gate again plus changed() against an earlier check, for a subband or a wideband's member set
   write_sidecar() after placement: check again, refuse unless every cube equals the pre-cut check, then write the flux-scale
                   record <root>/_fluxscale/<sb>/<cell>_<sb>_fluxscale.json (atomic), the file the stamp engine reads
-  gen5_sample()   the deterministic (cell, subband) sample of content check (b) (comparison with generation 5)
 
 Headers only, by positioned reads with the read-ahead advice off: no Lustre file is memory-mapped (R-GREGG-20261117-NO-MMAP-OF-
 LUSTRE-FILES-READ-OR-WRITE) and no sequential read lets the Lustre client read ahead (INCIDENT-20261117-GEN6-GATE-DRYRUN-LUSTRE-
@@ -451,13 +450,8 @@ def write_sidecar(root, cell, sb, before, regen_line, code_root, cube_root=None)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# check (b): the generation-5 comparison sample
+# generation jobs: a (cell, subband) a cutout generation cuts (check (b) and its generation-5 sample retired 2026-11-29)
 # ---------------------------------------------------------------------------------------------------------------------
-
-def _jobs(path):
-    with open(path) as f:
-        return [tuple(ln.split()[:2]) for ln in f if ln.strip() and not ln.startswith('#')]
-
 
 def _manifest_complete(cell, cube_root=None):
     fx = _fx()
@@ -478,48 +472,3 @@ def generation_job(cell, sb, rec=None, ex=None, cube_root=None):
     paths = [cube_path(cell, sb, S, cube_root) for S in _fx().STOKES]
     return (all(os.path.exists(p) for p in paths) and not ex.is_excluded(lst, sb, date)
             and all(os.path.normpath(p) in rec for p in paths) and _manifest_complete(cell, cube_root))
-
-
-def gen5_sample(jobs=None, per_lst=None, cube_root=None, ex=None, lsts=None):
-    """[(cell, subband)] of check (b) (gen6_gen5_sample_DRAFT.py): per LST hour, the first ``per_lst`` (GEN5_SAMPLE_PER_LST)
-    jobs in md5('<cell>_<subband>') order that are generation-5 jobs (GEN5_JOBS) and generation jobs - ``jobs`` when given,
-    else generation_job() - and whose generation-5 input was the frame-unit cube now in the quarantine Run: generation 5's
-    done marker of the job exists, and both Stokes have a RESULTS record naming a quarantine original that exists and is
-    older (mtime) than the marker. stat calls and the cube MANIFEST only; no cube is read. ``lsts``: only these LST hours (a
-    unit asks for its own: the sample of an hour does not depend on the other hours)."""
-    c, fx = _cfg(), _fx()
-    per_lst = fx.GEN5_SAMPLE_PER_LST if per_lst is None else per_lst
-    rec = records()
-    g5 = _jobs(os.path.join(c.paths.OPS_ROOT, fx.GEN5_JOBS))
-    done = os.path.join(c.paths.OPS_ROOT, fx.GEN5_DONE_DIR)
-    if jobs is not None:
-        jobs = set(jobs)
-        universe = [j for j in g5 if j in jobs]
-        member = lambda j: True                       # noqa: E731
-    else:
-        universe = g5
-        member = lambda j: generation_job(j[0], j[1], rec, ex, cube_root)   # noqa: E731
-    by = {}
-    for cell, sb in dict.fromkeys(universe):
-        by.setdefault(cell[:3], []).append((hashlib.md5(('%s_%s' % (cell, sb)).encode()).hexdigest(), cell, sb))
-    out = []
-    for lst in sorted(by):
-        if lsts is not None and lst not in lsts:
-            continue
-        n = 0
-        for _, cell, sb in sorted(by[lst]):
-            if n >= per_lst:
-                break
-            if not member((cell, sb)):
-                continue
-            mk = os.path.join(done, '%s_%s' % (cell, sb))
-            ok = os.path.exists(mk)
-            for S in fx.STOKES:
-                r = rec.get(os.path.normpath(cube_path(cell, sb, S, cube_root))) or {}
-                q = r.get('quarantine', '')
-                ok = (ok and r.get('source') == 'rescale-results' and bool(q) and os.path.exists(q)
-                      and os.stat(q).st_mtime < os.stat(mk).st_mtime)
-            if ok:
-                out.append((cell, sb))
-                n += 1
-    return out
