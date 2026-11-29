@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """lib/photometry/fluxscale.py and tests_fluxscale.py, the flux-scale gate of the 10-s cutout regeneration from the rescaled flow
 cubes and its content checks (ported from exopipe_ops/gen6_20261117: gen6_cube_gate_DRAFT.py, gen6_wb_regen_DRAFT.sh :42-45,
-gen6_cutout_regen_test_DRAFT.py (a)(b)(c), gen6_gen5_sample_DRAFT.py, gen6_wb_test_DRAFT.py (w)), on synthetic cubes and
+gen6_cutout_regen_test_DRAFT.py (a)(c), gen6_wb_test_DRAFT.py (w); check (b) retired 2026-11-29), on synthetic cubes and
 records in a scratch directory (no cluster data):
 
   records   RESULTS rows win over plan rows; a newer plan overrides an older one and a newer plan's row that is not 'done' removes
@@ -13,15 +13,14 @@ records in a scratch directory (no cluster data):
             check and the write refuses and writes nothing; the regeneration line loses its log time stamp
   wideband  every member cube the group search reads is gated: a member without FSAPPLD refuses, a member with one Stokes cube
             is checked, an excluded member is not read and not gated
-  (a)(b)(c)(w)  each passes on a consistent unit and fails on the defect it exists for; the flux-scale record's content test
-  sample    the generation-5 comparison sample: md5 order per LST hour, eligibility, generation membership
+  (a)(c)(w)     each passes on a consistent unit and fails on the defect it exists for; the flux-scale record's content test
   step      the wideband side of lib/photometry/steps_cutouts.py: the member gate, its re-check after the cut and check (w)
             refuse the unit (C-FLUXSCALE, C-GENCHECK); the subband side runs end to end in tests/test_photometry.py
   review    (PR 153) a malformed record row refuses naming <file>:<line> (gate, dry run, in-place check); a tie at the newest
             utc with other factors is ambiguous (refused), a fractional utc orders by time; the cube identity carries the
             inode and ctime (a same-size copy with its mtime copied is a change); the wideband gate checks the engine's member
-            list; the member cubes re-checked inside the placement transaction (a change undoes it); the generation-5 sample
-            drawn once per hour per stage; records() cached by the record files' signature; one cube-path helper
+            list; the member cubes re-checked inside the placement transaction (a change undoes it); records() cached by the
+            record files' signature; one cube-path helper
 Run: python tests/test_photometry_cube_gate.py
 """
 import contextlib
@@ -386,61 +385,8 @@ def run(base, ops, cubes):
           'read once (for check (c))', info.get('cts') == frame_ts(CELL, 4) and info.get('shape') == (40, 40)
           and info.get('fsappld') == 1.05 and info['h0']['CTYPE1'] == 'RA---CAR', info)
 
-    test_check_b(base)
     test_check_c(base)
     test_check_w(base)
-    test_gen5_sample(ops, cubes)
-
-
-def write_cutout(path, data, ts):
-    from astropy.io import fits
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    fits.HDUList([fits.PrimaryHDU(data.astype(np.float32)), fits.BinTableHDU.from_columns(
-        [fits.Column(name='ts', format='15A', array=np.array(ts))], name='TIMES')]).writeto(path, overwrite=True)
-    return path
-
-
-def test_check_b(base):
-    """(b) on a sampled unit: new = generation 5 / FSAPPLD, file for file."""
-    new, g5 = os.path.join(base, 'b_new'), os.path.join(base, 'b_gen5')
-    ts = frame_ts(CELL, 4)
-    rng = np.random.default_rng(5)
-    fs = 1.05
-    files = []
-    for obj in ('O1', 'O2'):
-        x = rng.normal(0, 1, (4, 12, 12)).astype(np.float32)
-        x[:, 0, 0] = np.nan
-        rel = os.path.join('HWJ', '23MHz', obj, '%s_00h_20220926T070000_V.fits' % obj)
-        write_cutout(os.path.join(g5, rel), x, ts)
-        files.append(write_cutout(os.path.join(new, rel), x / fs, ts))
-    files.append(write_cutout(os.path.join(new, 'LPT', '23MHz', 'L1', 'L1_00h_20220926T070000_V.fits'),
-                              np.ones((4, 12, 12)), ts))
-    ok, med, det = TF.check_b(files, new, g5, CELL, '23MHz', 'V', fs)
-    check('(b): new = generation 5 / FSAPPLD file for file, same set (LPT, new since generation 5, left out) -> PASS '
-          '(median slope x FSAPPLD %.6f)' % med, ok and abs(med - 1) < 1e-6, det)
-    ok, med, det = TF.check_b(files, new, g5, CELL, '23MHz', 'V', None)
-    check('(b): no FSAPPLD -> FAIL', not ok, det)
-    x = np.asarray(__import__('astropy.io.fits', fromlist=['getdata']).getdata(files[0]), np.float32)
-    write_cutout(files[0], x * 1.01, ts)
-    ok, med, det = TF.check_b(files, new, g5, CELL, '23MHz', 'V', fs)
-    check('(b): one of two files 1%% off -> median slope %.4f, outside 1 +- 0.002 -> FAIL' % med, not ok and abs(med - 1) > 0.002,
-          det)
-    y = x.copy()
-    y[1, 5, 5] = np.nan
-    write_cutout(files[0], y, ts)
-    ok, med, det = TF.check_b(files, new, g5, CELL, '23MHz', 'V', fs)
-    check('(b): one NaN more in one file -> FAIL (NaN pattern)', not ok and 'NaN pattern differs in 1 files' in det, det)
-    write_cutout(files[0], x, ts[::-1])
-    ok, med, det = TF.check_b(files, new, g5, CELL, '23MHz', 'V', fs)
-    check('(b): other TIMES -> FAIL (not comparable)', not ok and 'not comparable 1' in det, det)
-    write_cutout(files[0], x, ts)
-    write_cutout(os.path.join(g5, 'HWJ', '23MHz', 'O3', 'O3_00h_20220926T070000_V.fits'), x, ts)
-    ok, med, det = TF.check_b(files, new, g5, CELL, '23MHz', 'V', fs)
-    check('(b): generation 5 holds a file the unit did not write -> FAIL (file set)', not ok and 'same set False' in det, det)
-    g5files = [os.path.join(g5, 'HWJ', '23MHz', o, '%s_00h_20220926T070000_V.fits' % o) for o in ('O1', 'O2', 'O3')]
-    ok, med, det = TF.check_b(g5files, g5, g5, CELL, '23MHz', 'V', 1.0)
-    check('(b): the root tested is the generation-5 tree (itself: same set, slope 1 with FSAPPLD 1) -> FAIL',
-          not ok and 'generation-5 tree itself' in det, det)
 
 
 def test_check_c(base):
@@ -557,7 +503,7 @@ def test_step_wideband(base, ex):
         def result(self):
             return self.res
     good, bad = W((True, 1e-7, 'ok')), W((False, 0.3, 'weights off by 30%'))
-    args = (CELL, 'Blue', stage, rels, None, False, ex2, before, {})
+    args = (CELL, 'Blue', stage, rels, None, False, {})
     u = Unit()
     r = refused(SC.generation_checks, u, *args, {'V': good, 'I': good})
     check('step: (w) passing for both Stokes -> no refusal, GW_weights_V / _I recorded',
@@ -591,7 +537,8 @@ def records_error():
 
 
 def test_review(base, ops, rows_a, rows_b, ex):
-    """PR 153 review findings 1, 3 (the resume identity), 4, 5, 6, 8, 9, 10 (2 and 3 also run end to end in
+    """PR 153 review findings 1, 3 (the resume identity), 4, 5, 6, 8 (records parsed once; its generation-5 sample half
+    retired with check (b), 2026-11-29), 9, 10 (2 and 3 also run end to end in
     tests/test_photometry.py, 5's reader in tests/test_photometry_writer_safety.py)."""
     from exopipe.phase3.lib.photometry import steps_cutouts as SC
     rdir = os.path.join(ops, 'snapshot_cube_rescale_results')
@@ -743,19 +690,6 @@ def test_review(base, ops, rows_a, rows_b, ex):
               and all(os.path.isfile(a) for a, _ in pairs) and not any(os.path.exists(os.path.join(root, x)) for x in rels)
               and u.meta.get('placement_undone', {}).get('placed') == 2 and sign in u.tests[0]['detail']
               and (act != 'member' or '64MHz' not in before), (r, u.meta, u.tests))
-    # ---- 8: the generation-5 sample drawn once per LST hour per stage
-    calls, real = [], FS.gen5_sample
-    FS.gen5_sample = lambda **k: calls.append(k) or [('00h_2022-09-26', '55MHz')]
-    try:
-        g = SC.Gen5Samples()
-        got = [g.of('00h', ex), g.of('00h', ex), g.of('01h', ex)]
-        u = Unit()
-        refused(SC.generation_checks, u, CELL, '55MHz', stage, [], None, False, ex, {}, {}, {}, g)
-    finally:
-        FS.gen5_sample = real
-    check('gen5 sample (review 8): drawn once per LST hour in a stage (2 draws for 3 asks of 2 hours); a unit takes the '
-          'stage\'s draw', len(calls) == 2 and g.calls == 2 and got[0] is got[1]
-          and [c['lsts'] for c in calls] == [['00h'], ['01h']] and u.meta.get('generation5_sample') is True, (calls, u.meta))
     check('one cube-path helper (review 10): fluxscale.cube_path is tests_cutouts.cube_path', FS.cube_path is TC.cube_path)
     # ---- 3 (follow-up): a unit's resume identity is the RESOLVED record of each cube it reads, not the record files
     pid = os.path.join(ops, 'snapshot_cube_rescale_plan_20261121_identity.csv')
@@ -873,64 +807,6 @@ def test_check_w(base):
           not ok and 'no finite recomputed weight' in det, det)
     wc = TF.WeightCheck([])
     check('(w): no member row checked -> FAIL', not wc.result()[0])
-
-
-def test_gen5_sample(ops, cubes):
-    """The generation-5 comparison sample: md5 order per LST hour, eligibility, generation membership."""
-    fx = CFG.photometry_fluxscale
-    done = os.path.join(ops, fx.GEN5_DONE_DIR)
-    os.makedirs(done)
-    qdir = os.path.join(ops, 'quarantine')
-    os.makedirs(qdir)
-    jobs = [('%s_2022-09-%02d' % (lst, d), sb) for lst in ('00h', '01h') for d in (20, 21) for sb in ('18MHz', '23MHz', '27MHz')]
-    rows = []
-    t_old, t_mark = 1.6e9, 1.7e9                     # 2020 and 2023: both before now
-    for cell, sb in jobs:
-        for S in 'VI':
-            p = FS.cube_path(cell, sb, S)
-            write_cube(p, 1.05, n=8, nt=1)
-            q = os.path.join(qdir, os.path.basename(p))
-            open(q, 'w').close()
-            os.utime(q, (t_old, t_old))
-            rows.append(result_row(p, 1.05, '2026-11-14T10:00:00Z', quarantine=q))
-        with open(os.path.join(os.path.dirname(FS.cube_path(cell, sb, 'V')), 'MANIFEST.txt'), 'w') as f:
-            f.write('COMPLETE 2026-11-13\n')
-        mk = os.path.join(done, '%s_%s' % (cell, sb))
-        open(mk, 'w').close()
-        os.utime(mk, (t_mark, t_mark))
-    with open(os.path.join(ops, fx.GEN5_JOBS), 'w') as f:
-        f.write('# (cell, subband) with both flow cubes\n' + ''.join('%s %s\n' % j for j in jobs))
-    with open(os.path.join(ops, 'snapshot_cube_rescale_results', 'RESULTS_hostC.csv'), 'w', newline='') as f:
-        w = csv.writer(f)
-        w.writerow(RES_COLS)
-        w.writerows(rows)
-    order = {lst: sorted((hashlib.md5(('%s_%s' % j).encode()).hexdigest(), j) for j in jobs if j[0][:3] == lst)
-             for lst in ('00h', '01h')}
-    first = [j for lst in ('00h', '01h') for _, j in order[lst][:2]]
-    got = FS.gen5_sample(ex=Ex())
-    check('gen5 sample: the first 2 per LST hour in md5(<cell>_<subband>) order', got == first, (got, first))
-    # make the first of 00h ineligible three ways in turn, and the second of 01h not a generation job
-    j0 = order['00h'][0][1]
-    os.remove(os.path.join(done, '%s_%s' % j0))
-    got = FS.gen5_sample(ex=Ex())
-    check('gen5 sample: no generation-5 done marker -> skipped, the next in md5 order taken',
-          got[:2] == [order['00h'][1][1], order['00h'][2][1]], got)
-    mk0 = os.path.join(done, '%s_%s' % j0)
-    open(mk0, 'w').close()
-    os.utime(mk0, (t_mark, t_mark))                                         # the marker back ...
-    q = os.path.join(qdir, os.path.basename(FS.cube_path(j0[0], j0[1], 'I')))
-    os.utime(q, None)                                                       # ... and the I original newer than it
-    got = FS.gen5_sample(ex=Ex())
-    check('gen5 sample: a quarantine original newer than the generation-5 marker -> skipped', j0 not in got, got)
-    os.remove(q)
-    got2 = FS.gen5_sample(ex=Ex())
-    check('gen5 sample: a quarantine original that does not exist -> skipped', j0 not in got2, got2)
-    j1 = order['01h'][1][1]
-    got = FS.gen5_sample(ex=Ex({(j1[0][:3], j1[1], j1[0].split('_', 1)[1])}))
-    check('gen5 sample: an excluded (cell, subband) is not a generation job -> skipped', j1 not in got
-          and got[2:] == [order['01h'][0][1], order['01h'][2][1]], got)
-    got = FS.gen5_sample(jobs=[order['01h'][2][1]], ex=Ex())
-    check('gen5 sample: with an explicit generation job list only its jobs are candidates', got == [order['01h'][2][1]], got)
 
 
 if __name__ == '__main__':
