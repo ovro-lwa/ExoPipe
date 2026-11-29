@@ -33,7 +33,9 @@ _ITEM8 = ('PEEL-CHANGES-APPROVED-GREGG-20261127', 'PEEL-DECISIONS-3-GREGG-202611
 RULED = {'aoflagger_step.STRATEGY_SHA256': _ITEM8, 'aoflagger_step.AOFLAGGER_VERSION': _ITEM8}
 
 RECORD_KEYWORD = "AOFLAGGER_FLAGS"
-REMAKE = "re-make it (process_subband's image stage without --resume_ms concatenates it afresh)"
+REMAKE = ("re-make it: rerun process_subband's setup and peel stages, then its image stage without --resume_ms (the image"
+          " stage deletes the per-snapshot sets right after the concatenation unless --skip-cleanup; with them kept, the"
+          " image stage alone concatenates afresh)")
 
 
 def strategy_file():

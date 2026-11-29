@@ -194,17 +194,68 @@ def test_the_step_runs_records_and_skips():
     assert len(cmds) == 1 and "d.ms" not in FakeTable.store, "the MS was opened before the version check"
 
 
+def test_a_failed_aoflagger_run_leaves_no_record_and_a_resume_is_refused():
+    """AOFlagger fails (run_command raises, as process_subband.run_subprocess does on a nonzero exit; a job killed inside
+    AOFlagger stops at the same point): the error propagates, the MS gets no record (none before the run either), and a
+    resumed run of that MS is then refused before AOFlagger runs again"""
+    class AOFlaggerFailed(Exception):
+        pass
+
+    cmds = []
+
+    def fails(cmd, label):
+        cmds.append(cmd)
+        assert step.RECORD_KEYWORD not in FakeTable.store.get("e.ms", {}), "the record was written before AOFlagger ran"
+        raise AOFlaggerFailed("AOFlagger (Post-Concat) failed with exit code 1")
+
+    FakeTable.store = {}
+    try:
+        step.run_step(FakeTable, "e.ms", False, fails, LOG, Ran())
+        raise AssertionError("a failed AOFlagger run did not raise")
+    except AOFlaggerFailed as e:
+        assert "exit code 1" in str(e), e
+    assert cmds == [["aoflagger", "-strategy", step.STRATEGY_FILE, "e.ms"]], cmds
+    assert step.RECORD_KEYWORD not in FakeTable.store.get("e.ms", {}), "a failed run left a record"
+    try:
+        step.run_step(FakeTable, "e.ms", True, lambda c, label: cmds.append(c), LOG, Ran())
+        raise AssertionError("a resumed run after a failed one was not refused")
+    except RuntimeError as e:
+        assert "has no AOFLAGGER_FLAGS record" in str(e) and "re-make it" in str(e), e
+    assert len(cmds) == 1 and step.RECORD_KEYWORD not in FakeTable.store["e.ms"], "AOFlagger ran again on the resumed MS"
+
+
 def test_process_subband_checks_first_and_runs_aoflagger_with_the_step():
-    """the image stage checks the strategy and binary before the concatenation, and its one AOFlagger run is the step's"""
+    """the image stage checks the strategy and binary before the concatenation, and its one AOFlagger run is the step's,
+    read from the syntax tree, so commented-out or never-run code does not count: in run_stage_image the statement
+    aoflagger_step.check() of an `if not skip_to_science:` block comes before the stage's one concatenation
+    (concat_ms = concat_and_record(...)), which comes before the statement aoflagger_step.run_step(table, concat_ms,
+    bool(getattr(args, 'resume_ms', None)), run_subprocess, logger) of an `if not skip_to_science:` block, before
+    the pilot snapshot QA; the module calls the step nowhere else"""
     src = open(os.path.join(ROOT, "exopipe", "phase1", "process_subband.py"), encoding="utf-8").read()
-    run = "aoflagger_step.run_step(table, concat_ms, bool(getattr(args, 'resume_ms', None)), run_subprocess, logger)"
-    assert src.count(run) == 1, "process_subband does not run AOFlagger through the step as expected"
-    assert src.count("aoflagger_step.check()") == 1
-    concat = "concat_ms = concat_and_record("   # the image stage's concatenation (v2 PR 202 moved the auto-heal call into it)
-    assert src.count(concat) == 1 and src.count("concatenate_with_auto_heal(") == 1, "the concatenation is not the one helper call"
-    assert (src.index("if not skip_to_science:\n            aoflagger_step.check()") < src.index(concat)
-            < src.index(run) < src.index("# --- 4. PILOT SNAPSHOT QA"))
-    calls = [n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "run_subprocess"
+    tree = ast.parse(src)
+    stage = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "run_stage_image"]
+    assert len(stage) == 1, "process_subband has no one run_stage_image"
+    want = {"check": ast.dump(ast.parse("aoflagger_step.check()").body[0]),
+            "run_step": ast.dump(ast.parse("aoflagger_step.run_step(table, concat_ms, bool(getattr(args, 'resume_ms',"
+                                           " None)), run_subprocess, logger)").body[0])}
+    step_calls = sorted(n.func.attr for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                        and isinstance(n.func.value, ast.Name) and n.func.value.id == "aoflagger_step")
+    assert step_calls == ["check", "run_step"], f"the step is called otherwise: {step_calls}"
+    guard = ast.dump(ast.parse("not skip_to_science", mode="eval").body)
+    lines = {k: [s.lineno for n in ast.walk(stage[0]) if isinstance(n, ast.If) and ast.dump(n.test) == guard
+                 for s in n.body if ast.dump(s) == d] for k, d in want.items()}
+    assert len(lines["check"]) == 1, "aoflagger_step.check() is not one statement of an 'if not skip_to_science:' block"
+    assert len(lines["run_step"]) == 1, "the step's run is not the expected statement of an 'if not skip_to_science:' block"
+    target = ast.dump(ast.Name(id="concat_ms", ctx=ast.Store()))
+    concat = [n.lineno for n in ast.walk(stage[0]) if isinstance(n, ast.Assign) and [ast.dump(t) for t in n.targets] == [target]
+              and isinstance(n.value, ast.Call) and isinstance(n.value.func, ast.Name) and n.value.func.id == "concat_and_record"]
+    assert len(concat) == 1, "the image stage's concatenation is not one concat_and_record call"
+    heal = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+            and (getattr(n.func, "attr", None) or getattr(n.func, "id", None)) == "concatenate_with_auto_heal"]
+    assert len(heal) == 1, "the concatenation is not the one helper call (v2 PR 202 moved the auto-heal call into it)"
+    pilot = [i for i, x in enumerate(src.splitlines(), 1) if x.strip() == "# --- 4. PILOT SNAPSHOT QA ---"]
+    assert len(pilot) == 1 and lines["check"][0] < concat[0] < lines["run_step"][0] < pilot[0], (lines, concat, pilot)
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "run_subprocess"
              and any(isinstance(a, ast.Constant) and isinstance(a.value, str) and "AOFlagger" in a.value for a in n.args)]
     assert not calls, "process_subband runs AOFlagger itself"
 
@@ -269,6 +320,7 @@ def test_pipeline_config_keeps_production_text():
 TESTS = [test_the_strategy_file_is_the_ruled_one, test_the_strategy_is_todays_with_detection_on_xy_and_yx_only,
          test_the_command_names_the_checked_strategy, test_a_missing_or_changed_strategy_is_refused,
          test_only_the_tested_aoflagger_runs, test_the_record_decides_a_rerun, test_the_step_runs_records_and_skips,
+         test_a_failed_aoflagger_run_leaves_no_record_and_a_resume_is_refused,
          test_process_subband_checks_first_and_runs_aoflagger_with_the_step, test_no_module_reads_the_old_strategy_key,
          test_only_the_step_names_aoflagger_or_the_old_strategy, test_the_one_orca_route_is_tools_orca_gh,
          test_pipeline_config_keeps_production_text]
