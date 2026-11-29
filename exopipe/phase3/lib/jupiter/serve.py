@@ -17,7 +17,7 @@ import sys
 import time
 
 from exopipe.phase3.core import placement
-from exopipe.phase3.core.record import Refusal, inplace_script
+from exopipe.phase3.core.record import Refusal, inplace_argv
 from exopipe.phase3.lib.jupiter import common as K
 from exopipe.phase3.lib.jupiter import mirrors
 
@@ -163,8 +163,7 @@ def start(spec, roots):
         from exopipe.phase3.core import guard
         env['PYTHONPATH'] = guard.SITECUSTOMIZE_DIR
         env[guard.ENV_ROOTS] = os.pathsep.join(roots.guard)
-    if len(spec['argv']) > 1 and not str(spec['argv'][1]).startswith('-'):
-        inplace_script(spec['argv'][1], cwd=spec['cwd'])    # the server's script (8800: jupiter_server.py): hashed at the start
+    inplace_argv(spec['argv'], cwd=spec['cwd'])    # the server's script (8800: jupiter_server.py): hashed at the start
     os.makedirs(os.path.dirname(spec['log']), exist_ok=True)
     lf = open(spec['log'], 'a')
     lf.write(f'\n===== {K.utc()} {" ".join(spec["argv"])}\n')

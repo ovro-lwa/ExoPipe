@@ -11,7 +11,12 @@ child (core.legacy.run, a bash script, a server) is hashed by the one resolver c
     same code resumes);
   - end to end on a stub legacy root: core.legacy.run on a script (lib/serve/scripts.run: a Python script, the hash in
     the unit record even when the child is killed before it writes its own fingerprint) and lib/serve/scripts.run_shell
-    (a bash script); a child that resolves a script through the helper passes its hash to the parent (meta.legacy_code).
+    (a bash script); a child that resolves a script through the helper passes its hash to the parent (meta.legacy_code);
+  - run_shell gives the bash script's Python children the fingerprint channel of core.legacy.run (an edit of one makes the
+    unit not current); the hash is taken BEFORE the child starts (a child that rewrites its own file);
+  - every direct call site reaches the helper, on stubs: the servers (lib/serve/procs.start, lib/jupiter/serve.start, the
+    script found after the interpreter's options: record.argv_script), the remote exclusion gate (plain ssh), the archive
+    ship script (lib/archive/snapshot.run_supersede) and the V110 wrapper (lib/search/deep_search).
 
 Every test makes its own scratch directory and removes it (scratch root: $EXOPIPE3_TEST_SCRATCH, else
 /fast/gh/refactor_scratch/infra when it exists and is writable, else the system temp directory). Needs the site file
@@ -271,6 +276,194 @@ def test_child_resolution_reaches_parent_fingerprint():
         assert res.ok and 'CHILD GRAND' in res.tail, res.tail
         assert res.fingerprint.get(sh) == sha12(sh), sorted(res.fingerprint)
         assert res.fingerprint.get(child) == sha12(child)
+
+
+def _fake_unit():
+    """A stand-in for a record unit, for a call site reached outside a Run: meta, and no-op check / note / add_output."""
+    import types
+    return types.SimpleNamespace(meta={}, check=lambda *a, **k: None, note=lambda *a, **k: None,
+                                 add_output=lambda *a, **k: None)
+
+
+def _fp_files_made():
+    """Patch tempfile.mkstemp to list the exopipe3_fp_* files made inside the block (made[...] after it)."""
+    made, mkstemp = [], tempfile.mkstemp
+
+    def _mk(*a, **k):
+        fd, path = mkstemp(*a, **k)
+        made.append(path)
+        return fd, path
+    return made, mock.patch.object(tempfile, 'mkstemp', _mk)
+
+
+def test_run_shell_python_children_fingerprinted():
+    """lib/serve/scripts.run_shell gives the bash script's Python children the code fingerprint channel of core.legacy.run
+    (the localize step: snapshot_localize_tiers.sh runs build_localizations.py, source_astrometry_panel.py, ... which write
+    the unit's outputs): each child's main script and its modules under the legacy roots reach the unit's meta.legacy_code,
+    the per-process files are removed, and an edit of the Python child makes code_current refuse the unit."""
+    import glob as _glob
+    from exopipe.phase3.core import record
+    from exopipe.phase3.lib.serve import scripts
+    with StubRoots('shellfp') as s:
+        lib = s.write(s.clv, 'stub_loc_lib.py', 'K = 3\n')
+        child = s.write(s.ops, 'stub_build_loc.py', f'import sys\nsys.path.insert(0, {s.clv!r})\nimport stub_loc_lib\n'
+                                                     'print("LOC", stub_loc_lib.K)\n')
+        sh = s.write(s.ops, 'stub_localize.sh', f'set -e\n"{sys.executable}" "{child}"\n"{sys.executable}" - <<EOF\n'
+                                                'print("HEREDOC")\nEOF\necho LOCALIZE-TIERS-OK\n', 0o755)
+        run = _run(os.path.join(s.d, 'out'), step='t_localize')
+        made, patch = _fp_files_made()
+        with mock.patch.dict(scripts.SCRIPTS, {'stub_localize': ('stub_localize.sh', 'test')}), patch:
+            with run.unit('u') as u:
+                rc, out = scripts.run_shell('stub_localize', [], unit=u)
+                assert rc == 0 and 'LOC 3' in out and 'HEREDOC' in out and 'LOCALIZE-TIERS-OK' in out, (rc, out)
+                u.add_output(child, 'stub', test=False)
+        fps = [m for m in made if os.path.basename(m).startswith('exopipe3_fp_')]
+        assert len(fps) == 1 and not _glob.glob(fps[0] + '*'), (made, _glob.glob(fps[0] + '*') if fps else None)
+        rec = record.load_record(run.out_root, run.step, 'u')
+        lc = rec['meta'].get('legacy_code') or {}
+        assert lc.get(child) == sha12(child) and lc.get(lib) == sha12(lib), lc
+        assert rec['code']['script:exopipe_ops/stub_localize.sh'] == sha12(sh)
+        assert record.code_current(rec) == (True, ''), record.code_current(rec)
+        s.write(s.ops, 'stub_build_loc.py', open(child).read() + '# edited\n')
+        assert record.code_current(rec) == (False, f'child code changed: {child}'), record.code_current(rec)
+
+
+def test_hash_taken_before_launch():
+    """core.legacy.run hashes a script BEFORE the child starts: a child that rewrites its own file leaves the record with the
+    pre-launch hash (in 'code' and in the child's own fingerprint, meta.legacy_code), the edit listed in
+    code_changed_on_disk, and the record not current (a hash taken after the child exits would record the edited file)."""
+    from exopipe.phase3.core import record
+    from exopipe.phase3.lib.serve import scripts
+    with StubRoots('prelaunch') as s:
+        py = s.write(s.ops, 'stub_selfedit.py', 'open(__file__, "a").write("# rewritten by itself\\n")\nprint("EDITED")\n')
+        h0 = sha12(py)
+        run = _run(os.path.join(s.d, 'out'), step='t_prelaunch')
+        with mock.patch.dict(scripts.SCRIPTS, {'stub_selfedit': ('stub_selfedit.py', 'test')}):
+            with run.unit('u') as u:
+                res = scripts.run('stub_selfedit', [], unit=u, log=os.path.join(s.d, 'e.log'))
+                assert res.ok and 'EDITED' in res.tail, res.tail
+                u.add_output(os.path.join(s.d, 'e.log'), 'stub', test=False)
+        h1 = sha12(py)
+        assert h1 != h0
+        rec = record.load_record(run.out_root, run.step, 'u')
+        key = 'script:exopipe_ops/stub_selfedit.py'
+        assert rec['code'][key] == h0, (rec['code'][key], h0, h1)               # never the edited file's hash
+        assert rec['meta']['legacy_code'][py] == h0, rec['meta']['legacy_code']
+        assert rec['code_changed_on_disk'][key] == h1
+        ok, why = record.code_current(rec)
+        assert not ok and 'stub_selfedit.py' in why, why
+
+
+def test_argv_script_and_server_starts():
+    """A server's script is found after the interpreter's options (record.argv_script, as parity_sitecustomize reads a command
+    line): lib/serve/procs.start and lib/jupiter/serve.start started as `python -u <script>` (a --restart reuses the
+    /proc cmdline) record the script; '-c' / '-m' / '-' name none."""
+    import types
+    from exopipe.phase3.core import record
+    from exopipe.phase3.lib.serve import procs
+    from exopipe.phase3.lib.jupiter import serve as jserve
+    A = record.argv_script
+    assert A(['py', '-u', 's.py', '--port', '1']) == 's.py'
+    assert A(['py', '-X', 'importtime', '-W', 'ignore', '-uB', 's.py']) == 's.py'
+    assert A(['py', 's.py', '-u']) == 's.py' and A(['bash', 'x.sh', 'a']) == 'x.sh'
+    assert A(['py', '-m', 'http.server']) is None and A(['py', '-c', 'print(1)']) is None and A(['py', '-']) is None
+    assert A(['py']) is None and A(['py', '-u']) is None
+    with StubRoots('servers') as s:
+        srv = s.write(s.ops, 'stub_server.py', 'print("SERVER")\n')
+        jsrv = s.write(s.ops, 'stub_jupiter_server.py', 'print("JUPITER")\n')
+        argv = [sys.executable, '-u', 'stub_server.py', '--port', '0']
+        p = procs.start(argv, s.ops, dict(os.environ), os.path.join(s.d, 'logs', 'srv.log'))
+        assert p.wait(60) == 0 and p.args == argv, p.args                    # the argv as given
+        spec = {'argv': [sys.executable, '-u', 'stub_jupiter_server.py'], 'cwd': s.ops,
+                'log': os.path.join(s.d, 'logs', 'jup.log')}
+        p = jserve.start(spec, types.SimpleNamespace(guard=None))
+        assert p.wait(60) == 0, open(spec['log']).read()
+        code = record.code_fingerprint()
+        assert code.get('script:exopipe_ops/stub_server.py') == sha12(srv), sorted(k for k in code if k.startswith('script:'))
+        assert code.get('script:exopipe_ops/stub_jupiter_server.py') == sha12(jsrv)
+        assert 'SERVER' in open(os.path.join(s.d, 'logs', 'srv.log')).read()
+        assert 'JUPITER' in open(spec['log']).read()
+
+
+def test_remote_exclusion_gate_hashed():
+    """lib/serve/exclusion_gate.run_inplace_gate on the chain host (plain ssh, its verdict binds G17): the gate script is
+    hashed locally (the file is on the shared Lustre: the one the host runs) and the ssh command line is unchanged."""
+    import subprocess
+    from exopipe.phase3.core import record
+    from exopipe.phase3.lib.serve import exclusion_gate, scripts
+    with StubRoots('gate') as s:
+        gate = s.write(s.ops, scripts.SCRIPTS['snapshot_gate'][0], 'print("GATE")\n')
+        seen = []
+
+        def fake_run(argv, **kw):
+            seen.append(argv)
+            return subprocess.CompletedProcess(argv, 0, b'gate: 0 rows on excluded cell-bands\n')
+        run_dir = os.path.join(s.d, 'Run_X')
+        with mock.patch.object(subprocess, 'run', fake_run):
+            rc, out, refusals = exclusion_gate.run_inplace_gate(run_dir, host='stubhost')
+        assert rc == 0 and refusals is None and 'excluded' in out, (rc, out, refusals)
+        assert seen == [['ssh', '-n', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20', 'stubhost',
+                         f'{scripts.interpreter("py36")} {gate} {run_dir}']], seen
+        assert record.code_fingerprint().get('script:exopipe_ops/' + scripts.SCRIPTS['snapshot_gate'][0]) == sha12(gate)
+
+
+def test_archive_ship_script_call_through():
+    """lib/archive/snapshot.run_supersede --apply: the ship script (archive_snapshot.SHIP_SCRIPT, bash through core.legacy.run
+    '-c' exec) is hashed at launch - here a stub ship script on a stub root, with a work directory that passes the pre-ship
+    checks; the child's argv is unchanged."""
+    import types
+    from exopipe.phase3.core import record
+    from exopipe.phase3.lib.archive import snapshot as AS
+    with StubRoots('ship') as s:
+        cell = '21h_2025-08-26'
+        wd, ship, phot, quar = (os.path.join(s.d, x) for x in ('work', 'ship', 'phot', 'quar'))
+        for x in (os.path.join(wd, 'out'), ship, phot, quar):
+            os.makedirs(x)
+        open(os.path.join(wd, 'kept_10s_check.log'), 'w').close()
+        real = AS._sn()
+        for k in real.SUPERSEDE_PRESHIP_TESTS:
+            open(os.path.join(wd, f'test_{k}.log'), 'w').write(f'TEST {k} {cell}: synthetic -> PASS\n')
+        sh = s.write(s.ops, 'stub_frametime_ship.sh', 'mkdir -p "$5/q" && : > "$5/q/MANIFEST.csv"\n'
+                                                      'echo "SHIPPED $1 files=0 cutouts=0 quarantined=0 bad=0 quarantine=$5/q"\n',
+                     0o755)
+        sec = types.SimpleNamespace(**{k: getattr(real, k) for k in dir(real) if k.isupper()})
+        sec.SHIP_SCRIPT = sh
+        ctx = types.SimpleNamespace(dry=False, apply=True, guard_writes=lambda *a, **k: None, out=s.d, stamp='T')
+        args = types.SimpleNamespace(cells=cell, workdir=wd, ship_root=ship, phot_root=phot, quar_root=quar)
+        units = []
+
+        def unit_fn(name, body, describe=None):
+            u = _fake_unit()
+            units.append(u)
+            body(u)
+        with mock.patch.object(AS, '_sn', lambda: sec):
+            AS.run_supersede(ctx, args, None, unit_fn)
+        u, = units
+        assert u.meta['shipped']['bad'] == 0, u.meta
+        from exopipe.phase3.core import legacy
+        assert u.meta['legacy_calls'][-1]['argv'] == [legacy.interpreter('default'), '-c', AS._EXEC_BASH, sh, cell, wd,
+                                                      ship, phot, quar], u.meta['legacy_calls']
+        assert record.code_fingerprint().get('script:exopipe_ops/stub_frametime_ship.sh') == sha12(sh)
+
+
+def test_v110_wrapper_call_through():
+    """lib/search/deep_search._v110_cell_verdicts: the in-place FP-gate wrapper (exopipe_ops/design/FP_PREDICTION/
+    fp_gate_redo_wrapper.py, run by a plain subprocess inside the deep engine child) is hashed at launch - a stub wrapper on a
+    stub root that writes the verdict table."""
+    from exopipe.phase3.core import record
+    from exopipe.phase3.lib.search import deep_search as DS
+    with StubRoots('v110') as s:
+        wrap = s.write(s.ops, 'design/FP_PREDICTION/fp_gate_redo_wrapper.py',
+                       'import os, sys\n'
+                       'open(os.path.join(sys.argv[3], "V_top100_fp_gate_p3.csv"), "w").write("cand_id,fp_prediction\\n")\n')
+        cw = os.path.join(s.d, 'cell_work')
+        os.makedirs(cw)
+        with mock.patch.object(DS, '_V110_WRAP', wrap):
+            got = DS._v110_cell_verdicts('12h', 'Red', os.path.join(s.d, 'coadd', 'base'), cw, None, None, None, None, [])
+        assert got == {} and os.path.exists(os.path.join(cw, 'v110_out', 'V_top100_fp_gate_p3.csv')), got
+        key = 'script:exopipe_ops/design/FP_PREDICTION/fp_gate_redo_wrapper.py'
+        assert record.code_fingerprint().get(key) == sha12(wrap), sorted(k for k in record.code_fingerprint()
+                                                                          if k.startswith('script:'))
 
 
 def _all_tests():

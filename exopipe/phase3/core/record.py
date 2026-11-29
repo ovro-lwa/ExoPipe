@@ -361,6 +361,35 @@ def inplace_script(path, cwd=None):
     return path
 
 
+def argv_script(argv):
+    """The script a command line runs: the first argument after the interpreter (argv[0]) and its options, read as
+    parity_sitecustomize's _fp_main_script reads /proc/self/cmdline ('-W' / '-X' / '-Q' take a value; every other '-...'
+    is a flag) - so ['python', '-u', 'server.py', ...] (a --restart reuses a server's /proc cmdline) names server.py. None
+    for '-c', '-m' and '-' (stdin): no script file."""
+    i = 1
+    while i < len(argv):
+        a = str(argv[i])
+        if a in ('-c', '-m', '-'):
+            return None
+        if a in ('-W', '-X', '-Q'):
+            i += 2
+            continue
+        if a.startswith('-'):
+            i += 1
+            continue
+        return a
+    return None
+
+
+def inplace_argv(argv, cwd=None):
+    """inplace_script on the script of the command line ``argv`` (argv_script; ``cwd`` the child's working directory):
+    for a launcher that gets a whole command line (a server). Returns ``argv`` unchanged."""
+    s = argv_script(argv)
+    if s is not None:
+        inplace_script(s, cwd=cwd)
+    return argv
+
+
 def module_file(name):
     """The source file of module ``name``: the imported module's __file__, else where the import system finds it now
     (resume_check and status --stale compare every recorded module, imported in this process or not)."""

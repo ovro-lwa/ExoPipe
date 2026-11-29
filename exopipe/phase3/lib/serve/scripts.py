@@ -8,7 +8,10 @@ does not do, each documented where it is used:
                 Python interpreter in front of its target, so the script runs through bash with the SAME environment rules
                 (runner.CHILD_ENV_CLEAR_PREFIXES cleared, runner.ENV_DEFAULTS, EXOPIPE3_SITE, the parity sitecustomize first
                 on PYTHONPATH - always, as core.legacy.run: it guards a parity run's writes and installs the B-32 import wraps
-                (EXOPIPE3_WRAPS) in every Python child; with neither variable set it installs nothing)
+                (EXOPIPE3_WRAPS) in every Python child; with neither variable set it installs nothing), and the same
+                code fingerprint channel (EXOPIPE3_FINGERPRINT_OUT / _ROOTS: every Python process the script starts
+                writes its main script's and legacy modules' hashes, merged into the unit's meta.legacy_code); the bash
+                script itself is hashed at launch (core/record.inplace_script)
   server_env()  the environment of a long-lived server (procs.start): the same rules, without the exit-time fingerprint
                 file (a server never exits normally); its code identity is recorded by the App probe child instead
 A memory map of a Lustre file refused in a child (core/parity_sitecustomize/sitecustomize.py; core/fallback.py): run_shell
@@ -124,17 +127,26 @@ def server_env(extra):
 def run_shell(name, args, env=None, cwd=None, timeout=None, log=None, unit=None):
     """bash <ops>/<script> args (see the module docstring). Returns (rc, combined output). A map of a Lustre file refused
     in any of its children is recorded as a sticky refusal (core/fallback.py): the running unit refuses."""
+    import tempfile
     from exopipe.phase3.config import CFG
-    from exopipe.phase3.core import fallback
+    from exopipe.phase3.core import fallback, legacy
     from exopipe.phase3.core.record import inplace_script
     argv = ['bash', inplace_script(path(name))] + [str(a) for a in args]     # its hash at launch: the run's records name it
     to = timeout or CFG.serve.LEGACY_TIMEOUT_S
     t0 = time.time()
     child = _base_env(env)
     out = ''
+    fp, fp_path = {}, None
     mr_path = fallback.map_log_new()
     child[fallback.MAP_ENV] = mr_path
+    # the code fingerprint channel of core.legacy.run: every Python process the script starts (sitecustomize) writes the
+    # hashes of its main script and of its modules under the legacy roots to <fp_path>.<pid>; merged into the unit's
+    # meta.legacy_code below (build_localizations.py, source_astrometry_panel.py, ...: the localize unit's outputs)
+    child['EXOPIPE3_FINGERPRINT_ROOTS'] = os.pathsep.join(CFG.site.LEGACY_CODE_ROOTS)
     try:
+        fp_fd, fp_path = tempfile.mkstemp(prefix='exopipe3_fp_', suffix='.json')
+        os.close(fp_fd)
+        child['EXOPIPE3_FINGERPRINT_OUT'] = fp_path
         try:
             p = subprocess.run(argv, cwd=cwd or ops_root(), env=child, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                stdin=subprocess.DEVNULL, timeout=to)
@@ -143,12 +155,15 @@ def run_shell(name, args, env=None, cwd=None, timeout=None, log=None, unit=None)
             out, rc = (e.stdout or b'').decode('utf-8', 'replace') + f'\nTIMEOUT after {to} s', 124
     finally:
         fallback.map_collect(mr_path, out.splitlines())   # the call's file + the gate's lines in its output; removed
+        if fp_path:
+            fp = legacy._fingerprints(fp_path)          # every process's file, merged ('mixed:' on disagreement); removed
     if log:
         with open(log, 'a') as f:
             f.write(out if out.endswith('\n') or not out else out + '\n')
     if unit is not None:
         unit.meta.setdefault('legacy_calls', []).append({'argv': argv, 'rc': rc, 'wall_s': round(time.time() - t0, 1),
                                                          'log': log})
+        legacy.merge_fingerprint(unit.meta.setdefault('legacy_code', {}), fp)
     return rc, out
 
 
