@@ -547,7 +547,6 @@ def test_a_done_record_from_another_version_or_rule_is_refused():
     rule's flags (say Gregg's cutoff decision moves the floor and the version), so re-make it.  Each refused run writes
     only a short report; the FLAG column, the record and the first run's outputs are left as they are."""
     ms, n, pos, long_pair, short_pair = _hot_scenario("rule.ms")
-    P = config.HOT_BASELINE_PARAMS
     with tempfile.TemporaryDirectory() as d:
         _run_in(d, _args(ms), n, pos)
         rec = FakeTable.KW[ms][hbw.STEP_RECORD_KEYWORD]
@@ -558,9 +557,9 @@ def test_a_done_record_from_another_version_or_rule_is_refused():
                 ("another ruled floor", _args(ms, min_flag_baseline_m=40.0), None, 40.0),
                 ("another heat-map sigma", _args(ms, sigma=6.0), None, None),
                 ("baseline flags off", _args(ms, apply_baseline_flags=False), None, None)), start=2):
-            old_v, old_f = hbw.STEP_VERSION, P['min_flag_baseline_m']
+            old_v, old_f = hbw.STEP_VERSION, hbs.MIN_FLAG_BASELINE_M
             hbw.STEP_VERSION = version or old_v
-            P['min_flag_baseline_m'] = floor or old_f
+            hbs.MIN_FLAG_BASELINE_M = floor or old_f
             try:
                 _run_in(d, a, n, pos)
                 raise AssertionError(f"{label}: a done record by another version or rule must be refused")
@@ -568,7 +567,7 @@ def test_a_done_record_from_another_version_or_rule_is_refused():
                 assert f"REFUSED: this MS holds flags made by {rec}; this run is" in str(e), (label, str(e))
                 assert "re-make it" in str(e), (label, str(e))
             finally:
-                hbw.STEP_VERSION, P['min_flag_baseline_m'] = old_v, old_f
+                hbw.STEP_VERSION, hbs.MIN_FLAG_BASELINE_M = old_v, old_f
             assert FakeTable.DB[ms]["FLAG"].tobytes() == flag_bytes, label
             assert {f: _read(d, f) for f in first} == first, label
             assert sorted(os.listdir(d)) == sorted(list(first) + [f"{ms}.run{j}_hot_component_report.txt"
@@ -628,8 +627,9 @@ def test_a_dry_run_writes_no_record():
 
 
 def test_the_flag_floor_is_required_and_ruled():
-    """min_flag_baseline_m is required; a value other than HOT_BASELINE_PARAMS' ruled one (32 m) is refused when any flag
-    is written, before any output; a dry run (no flag written) may use another value, and the list records it."""
+    """min_flag_baseline_m is required; a value other than the ruled hot_baseline_step.MIN_FLAG_BASELINE_M (32 m) is
+    refused when any flag is written, before any output; a dry run (no flag written) may use another value, and the list
+    records it."""
     ms, n, pos, long_pair, short_pair = _hot_scenario("ruled.ms")
     flags0 = FakeTable.DB[ms]["FLAG"].copy()
     gone = _args(ms)
@@ -725,7 +725,7 @@ def test_step_refuses_raises_and_passes_the_config():
         P = config.HOT_BASELINE_PARAMS
         assert (a.ms, a.col, a.uv_cut) == ("/work/50MHz_concat.ms", "CORRECTED_DATA", 0.0)
         assert (a.min_flag_baseline_m, a.uv_cut_lambda, a.sigma, a.uv_sigma, a.threshold, a.uv_window_size) == (
-            P['min_flag_baseline_m'], P['uv_cut_lambda'], P['heatmap_sigma'], P['uv_sigma'], P['bad_antenna_threshold'],
+            hbs.MIN_FLAG_BASELINE_M, P['uv_cut_lambda'], P['heatmap_sigma'], P['uv_sigma'], P['bad_antenna_threshold'],
             P['uv_window_size'])
         assert a.apply_antenna_flags == a.apply_baseline_flags == P['apply_flags']
         assert (a.run_uv, a.run_heatmap) == (P['run_uv_analysis'], P['run_heatmap_analysis'])

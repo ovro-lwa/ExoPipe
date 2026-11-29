@@ -6,11 +6,20 @@ import os
 
 from exopipe.common import pipeline_config as config
 
+# The step's v2-only rule is kept here, not in exopipe/common/pipeline_config.py: the dewarp content-test child
+# imports production's pipeline_config.py, and gate G-D0b (lib/dewarp/steps_common.CHILD_MODULES) requires it to
+# equal the branch text byte for byte.
+# Listed baselines shorter than this (m) are not flagged and do not count toward an antenna's verdict.
+MIN_FLAG_BASELINE_M = 32.0
+# Values set by a ruling of Gregg's, 'hot_baseline_step.NAME' -> its ledger ID (/lustre/gh/main/clv15/fix_ledger.csv).
+# A ruled value changes only with a new ruling: tests/test_ruled_config.py pins the values.
+RULED = {'hot_baseline_step.MIN_FLAG_BASELINE_M': 'PEEL-CHANGES-APPROVED-GREGG-20261127'}
+
 
 def step_args(concat_ms):
-    """The worker's arguments: every value from HOT_BASELINE_PARAMS, none defaulted here.  run_heatmap_analysis False is
-    refused: the worker always runs the heat-map test, so the value would change nothing (turning the test off would
-    change which flags are written, which needs a ruling)."""
+    """The worker's arguments: every value from HOT_BASELINE_PARAMS and MIN_FLAG_BASELINE_M, none defaulted here.
+    run_heatmap_analysis False is refused: the worker always runs the heat-map test, so the value would change nothing
+    (turning the test off would change which flags are written, which needs a ruling)."""
     P = config.HOT_BASELINE_PARAMS
     if not P['run_heatmap_analysis']:
         raise ValueError("HOT_BASELINE_PARAMS['run_heatmap_analysis'] is False, but this worker always runs the heat-map"
@@ -29,7 +38,7 @@ def step_args(concat_ms):
         apply_baseline_flags = P['apply_flags']
         run_uv = P['run_uv_analysis']
         run_heatmap = P['run_heatmap_analysis']
-        min_flag_baseline_m = P['min_flag_baseline_m']
+        min_flag_baseline_m = MIN_FLAG_BASELINE_M
     return HotArgs
 
 

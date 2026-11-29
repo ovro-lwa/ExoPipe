@@ -15,6 +15,7 @@ import pandas as pd
 from casacore.tables import table
 import logging
 from exopipe.common import pipeline_config as config  # IMPORT CONFIG
+from exopipe.phase1 import hot_baseline_step  # the ruled floor MIN_FLAG_BASELINE_M and its RULED ledger ID
 
 # --- 1. CONFIGURATION ---
 # Loaded from pipeline_config.py
@@ -24,7 +25,7 @@ if not SYSTEM_CONFIG:
     print("WARNING: SYSTEM_CONFIG not found in pipeline_config.py. Mapping will fail.")
 
 # The step's version, in its list file: 2 = flagged samples left out (cutover row 30), no flag on a listed baseline shorter
-# than HOT_BASELINE_PARAMS['min_flag_baseline_m'], the list written (<ms>_hot_baselines.csv), errors raise (peel port item 3,
+# than hot_baseline_step.MIN_FLAG_BASELINE_M, the list written (<ms>_hot_baselines.csv), errors raise (peel port item 3,
 # Gregg 2026-11-27, ledger PEEL-CHANGES-APPROVED-GREGG-20261127).
 STEP_VERSION = "hot_baselines 2.4 (2026-11-29)"
 
@@ -495,16 +496,17 @@ def run_diagnostics(args_obj, logger):
     done but made by another version or rule (the MS holds another rule's flags), or pending (a run stopped between the
     start of its flags and its done record, so the MS may hold part of them), is refused: re-make it (the image stage
     without --resume_ms concatenates it afresh).  A failure while flagging or plotting is added to the report and raises.
-    Refused also: no min_flag_baseline_m; a min_flag_baseline_m other than HOT_BASELINE_PARAMS' ruled value when any flag
-    is written; an MS with a correlation that has no unflagged cross-correlation sample."""
+    Refused also: no min_flag_baseline_m; a min_flag_baseline_m other than the ruled
+    hot_baseline_step.MIN_FLAG_BASELINE_M when any flag is written; an MS with a correlation that has no unflagged
+    cross-correlation sample."""
     logger.info("Starting Hot Baseline Analysis...")
     if getattr(args_obj, 'min_flag_baseline_m', None) is None:
-        raise ValueError("min_flag_baseline_m is required (HOT_BASELINE_PARAMS['min_flag_baseline_m'])")
+        raise ValueError("min_flag_baseline_m is required (hot_baseline_step.MIN_FLAG_BASELINE_M)")
     min_m = float(args_obj.min_flag_baseline_m)
     apply_a, apply_b = bool(args_obj.apply_antenna_flags), bool(args_obj.apply_baseline_flags)
-    ruled = float(config.HOT_BASELINE_PARAMS['min_flag_baseline_m'])
+    ruled = float(hot_baseline_step.MIN_FLAG_BASELINE_M)
     if (apply_a or apply_b) and min_m != ruled:
-        ruling = getattr(config, 'RULED', {}).get('HOT_BASELINE_PARAMS.min_flag_baseline_m', 'HOT_BASELINE_PARAMS')
+        ruling = hot_baseline_step.RULED['hot_baseline_step.MIN_FLAG_BASELINE_M']
         raise ValueError(f"min_flag_baseline_m {min_m:g} m is not the ruled {ruled:g} m ({ruling}); another value is"
                          " allowed only when no flag is written")
     ms_basename = os.path.basename(os.path.normpath(args_obj.ms))
@@ -729,9 +731,9 @@ if __name__ == "__main__":
                         help="Fraction of an antenna's baselines that must be "
                              "hot for the antenna itself to be marked bad")
     parser.add_argument("--min-flag-baseline-m", type=float,
-                        default=P.get('min_flag_baseline_m', 32.0),
-                        help="Listed baselines shorter than this (m) are not flagged (default from HOT_BASELINE_PARAMS); "
-                             "a value other than HOT_BASELINE_PARAMS' ruled one is refused when flags are written")
+                        default=hot_baseline_step.MIN_FLAG_BASELINE_M,
+                        help="Listed baselines shorter than this (m) are not flagged (default: the ruled "
+                             "hot_baseline_step.MIN_FLAG_BASELINE_M); another value is refused when flags are written")
     parser.add_argument("--apply-antenna-flags", action="store_true",
                         help="Write the FLAG column for antennas marked bad. "
                              "DESTRUCTIVE — modifies the MS in place.")
