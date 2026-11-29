@@ -145,17 +145,20 @@ def frame_check(t):
 
     def pair(b):
         return [int(keys[b] // 100000), int(keys[b] % 100000)]
-    big = int(np.argmax(sp)) if nb else None
+    ci = np.flatnonzero(cross)
+    big = int(ci[np.argmax(sp[ci])]) if ci.size else None    # cross baselines only; no baseline named when no w moves
     return {"version": FRAME_VERSION, "tolerance_m": W_SPREAD_TOL_M, "rows": int(t.nrows()), "baselines": int(cross.sum()),
-            "max_spread_m": float(sp[big]) if nb else None, "max_spread_baseline": pair(big) if nb else None,
+            "max_spread_m": None if big is None else float(sp[big]),
+            "max_spread_baseline": pair(big) if big is not None and sp[big] > 0 else None,
             "baselines_over": int(over.size), "over": [pair(b) + [float(sp[b])] for b in over[:20]],
             "nonfinite_w_rows": nonfinite, "passed": bool(cross.any() and over.size == 0 and nonfinite == 0),
             "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 
 
 def _frame_text(rec):
-    m = rec.get("max_spread_m")
-    return (f"max spread of w {'none' if m is None else format(m, '.3g')} m on baseline {rec.get('max_spread_baseline')}, "
+    m, b = rec.get("max_spread_m"), rec.get("max_spread_baseline")
+    on = "" if b is None else f" on baseline {b}"
+    return (f"max spread of w {'none' if m is None else format(m, '.3g')} m{on}, "
             f"{rec.get('baselines_over')} of {rec.get('baselines')} baselines over {rec.get('tolerance_m')} m, "
             f"{rec.get('nonfinite_w_rows')} rows with a non-finite w")
 

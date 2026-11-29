@@ -512,6 +512,7 @@ def test_the_input_frame_gate():
         c = make_ms()
         rec = json.loads(c["_keywords"][hv.FRAME_KEYWORD])
         assert rec["passed"] and rec["max_spread_m"] == 0 and rec["baselines"] == NA * (NA - 1) // 2 and rec["rows"] == nb * NT
+        assert rec["max_spread_baseline"] is None and " on baseline" not in hv._frame_text(rec), rec   # no w moves: none named
         assert rec["version"] == hv.FRAME_VERSION and rec["tolerance_m"] == hv.W_SPREAD_TOL_M == 1e-3, rec
         assert rec["chgcentre"] == {"path": hv.CHGCENTRE_BIN, "sha256": hv.CHGCENTRE_SHA256}, rec
         rows7 = np.arange(7, nb * NT, nb)                                 # baseline 7 = antennas (1, 3)
