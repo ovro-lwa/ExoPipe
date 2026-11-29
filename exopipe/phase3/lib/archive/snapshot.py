@@ -149,8 +149,9 @@ def run_supersede(ctx, args, run, unit_fn):
             from exopipe.phase3.core import legacy
             log = os.path.join(ctx.out, 'logs', 'archive', f'supersede_{cell}.log')
             os.makedirs(os.path.dirname(log), exist_ok=True)
-            res = legacy.run('-c', [_EXEC_BASH, K.expand(_sn().SHIP_SCRIPT), cell, wd, ship, phot, quar], python='default',
-                             log=log, unit=u, refusal_codes=(1,), refusal_text=('REFUSED', 'FAILED'))
+            from exopipe.phase3.core.record import inplace_script      # the ship script's hash at launch, in the record
+            res = legacy.run('-c', [_EXEC_BASH, inplace_script(K.expand(_sn().SHIP_SCRIPT)), cell, wd, ship, phot, quar],
+                             python='default', log=log, unit=u, refusal_codes=(1,), refusal_text=('REFUSED', 'FAILED'))
             m = _SHIPPED.search(res.tail)
             if not m:
                 raise Refusal(f'G14: the ship script printed no SHIPPED line (exit {res.rc}): {res.tail[-300:]}')
