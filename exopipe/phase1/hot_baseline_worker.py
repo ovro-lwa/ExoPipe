@@ -4,6 +4,8 @@ import sys
 import re
 import os
 import warnings
+import hashlib
+import time
 import numpy as np
 import matplotlib
 matplotlib.use('Agg')
@@ -24,7 +26,7 @@ if not SYSTEM_CONFIG:
 # The step's version, in its list file: 2 = flagged samples left out (cutover row 30), no flag on a listed baseline shorter
 # than HOT_BASELINE_PARAMS['min_flag_baseline_m'], the list written (<ms>_hot_baselines.csv), errors raise (peel port item 3,
 # Gregg 2026-11-27, ledger PEEL-CHANGES-APPROVED-GREGG-20261127).
-STEP_VERSION = "hot_baselines 2.1 (2026-11-29)"
+STEP_VERSION = "hot_baselines 2.2 (2026-11-29)"
 
 # --- 2. HELPERS ---
 def extract_ant_number(name):
@@ -331,6 +333,30 @@ def apply_flags_to_ms(ms_name, bad_antennas, bad_baselines):
         t.close()
 
 
+STEP_RECORD_KEYWORD = "HOT_BASELINE_FLAGS"
+
+
+def read_step_record(ms_name):
+    """The step's record in the MS's main table, or None: keyword HOT_BASELINE_FLAGS, a short string that starts
+    "state=pending" from just before the flags are written and "state=done" once they and the list are complete (with the
+    step version, UTC, the flagged counts, the list's path and its sha256).  A concat MS made afresh carries none:
+    process_subband's image stage without --resume_ms rebuilds it in the same work dir, next to the earlier list in QA/."""
+    t = table(ms_name, ack=False, readonly=True)
+    try:
+        return str(t.getkeyword(STEP_RECORD_KEYWORD)) if STEP_RECORD_KEYWORD in t.keywordnames() else None
+    finally:
+        t.close()
+
+
+def write_step_record(ms_name, value):
+    """Write the step's record into the MS's main table (see read_step_record)."""
+    t = table(ms_name, ack=False, readonly=False)
+    try:
+        t.putkeyword(STEP_RECORD_KEYWORD, value)
+    finally:
+        t.close()
+
+
 HOT_BASELINE_CSV_COLUMNS = ["kind", "ant1", "ant2", "length_m", "tests", "heatmap_value", "heatmap_threshold", "uv_pol",
                             "uv_amp", "uv_envelope", "hot_baselines", "antenna_threshold_count", "flagged", "note", "ms",
                             "data_column", "step_version", "uv_sigma", "heatmap_sigma", "bad_antenna_threshold", "uv_cut_lambda",
@@ -398,10 +424,11 @@ def plot_diagnosis_figure(matrix, bad_antennas, bad_baselines, filename, uv_base
     plt.tight_layout(); plt.savefig(filename, dpi=150); plt.close()
 
 def _output_stem(ms_basename):
-    """A rerun never overwrites a list.  process_subband --resume_ms runs the step again on the same MS, whose flags then
-    include the earlier run's, so the rerun lists less.  When this directory already holds an earlier run's list or report
-    (<ms>_hot_baselines.csv or <ms>_hot_component_report.txt; the report is written before the flags), this run's outputs go
-    under <ms>.run<k> (k = 2, 3, ...: the first free) and the earlier ones are kept.  Returns (stem, k or None)."""
+    """A run never overwrites an earlier run's list or report.  When this directory already holds an earlier run's list or
+    report (<ms>_hot_baselines.csv or <ms>_hot_component_report.txt; every run that writes anything writes its report
+    first, before its intended list <ms>_hot_baselines.pending.csv), this run's outputs go under <ms>.run<k> (k = 2, 3,
+    ...: the first free) and the earlier ones are kept.  Whether the step runs again on an MS is decided by the MS's own
+    record (read_step_record), not here.  Returns (stem, k or None)."""
     def taken(stem):
         return any(os.path.exists(f"{stem}{end}") for end in ("_hot_baselines.csv", "_hot_component_report.txt"))
     if not taken(ms_basename):
@@ -412,11 +439,30 @@ def _output_stem(ms_basename):
     return f"{ms_basename}.run{k}", k
 
 
+def _utc_now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _append_to_report(report_path, line):
+    """Add a line to this run's report before an error is raised; a failure to write it does not hide that error."""
+    try:
+        with open(report_path, "a") as f:
+            f.write(f"  {line}\n")
+    except OSError as e:
+        logging.error(f"could not add to {report_path}: {e}")
+
+
 def run_diagnostics(args_obj, logger):
-    """The step on one MS: the matrices of its unflagged samples, the amplitude-vs-length test and the heat map, then the
-    flags and the list (<stem>_hot_baselines.csv) and the report, then the plots (a plotting error raises after the flags
-    and the list exist).  Refused: no min_flag_baseline_m; a min_flag_baseline_m other than HOT_BASELINE_PARAMS' ruled value
-    when any flag is written; an MS with a correlation that has no unflagged cross-correlation sample."""
+    """The step on one MS: the matrices of its unflagged samples, the amplitude-vs-length test and the heat map, the
+    report, then the list as the intended flags (<stem>_hot_baselines.pending.csv), the MS's record set to pending, the
+    flags, the list under its name (<stem>_hot_baselines.csv) and the record set to done (read_step_record), then the
+    plots.  The MS's own record decides a rerun, before any output: an MS whose record is done is not measured again
+    (process_subband --resume_ms: measured again, it would leave the step's own flags out of its statistics and flag more
+    each time), and the run writes only a short report saying so; an MS whose record is pending (a run stopped between
+    the start of its flags and its done record, so the MS may hold part of them) is refused: re-make it (the image stage
+    without --resume_ms concatenates it afresh).  A failure while flagging or plotting is added to the report and raises.
+    Refused also: no min_flag_baseline_m; a min_flag_baseline_m other than HOT_BASELINE_PARAMS' ruled value when any flag
+    is written; an MS with a correlation that has no unflagged cross-correlation sample."""
     logger.info("Starting Hot Baseline Analysis...")
     if getattr(args_obj, 'min_flag_baseline_m', None) is None:
         raise ValueError("min_flag_baseline_m is required (HOT_BASELINE_PARAMS['min_flag_baseline_m'])")
@@ -427,17 +473,36 @@ def run_diagnostics(args_obj, logger):
         ruling = getattr(config, 'RULED', {}).get('HOT_BASELINE_PARAMS.min_flag_baseline_m', 'HOT_BASELINE_PARAMS')
         raise ValueError(f"min_flag_baseline_m {min_m:g} m is not the ruled {ruled:g} m ({ruling}); another value is"
                          " allowed only when no flag is written")
+    ms_basename = os.path.basename(os.path.normpath(args_obj.ms))
+    ms_path = os.path.abspath(args_obj.ms)
+    stem, k = _output_stem(ms_basename)
+    report_path = f"{stem}_hot_component_report.txt"
+    # the MS's own record decides a rerun, not an earlier list in this folder (the image stage re-makes the MS beside it)
+    held = read_step_record(args_obj.ms)
+    if held is not None:
+        done = held.startswith("state=done")
+        if done:
+            note = (f"not rerun: this MS already holds the hot-baseline step's flags ({held}); measured again, it would leave"
+                    " them out of its statistics and flag more")
+        else:
+            note = (f"REFUSED: this MS's hot-baseline record is not done ({held}): a run stopped while writing its flags,"
+                    " so the MS may hold part of them; re-make it (process_subband's image stage without --resume_ms"
+                    " concatenates it afresh)")
+        with open(report_path, "w") as f:
+            f.write("\n".join(["[HOT BASELINE REPORT]", f"  {note}", f"  MS: {ms_path}",
+                               f"  Step version: {STEP_VERSION}"]) + "\n")
+        if not done:
+            raise RuntimeError(f"{ms_path}: {note}")
+        logger.warning(f"Hot-baseline step: {note} (report {report_path})")
+        return
     ms_id_map = get_ms_id_map(args_obj.ms)
     df_map = build_complete_map(ms_id_map)
     pos = get_antenna_positions(args_obj.ms)
     mean_freq = get_mean_frequency(args_obj.ms)
-    ms_basename = os.path.basename(os.path.normpath(args_obj.ms))
-    ms_path = os.path.abspath(args_obj.ms)
-    stem, k = _output_stem(ms_basename)
     rerun = ""
     if k:
-        rerun = (f"rerun {k} on this MS: the earlier runs' outputs here are kept; flags already in the data (the earlier"
-                 " runs' included) are left out of this run's statistics")
+        rerun = (f"run {k} in this folder: the earlier runs' outputs here are kept; this MS carries no record of the"
+                 " step's flags (a concat made afresh, or an earlier run that stopped before writing any)")
         logger.warning(f"Hot-baseline step: {rerun}; this run's outputs are {stem}_*")
 
     info = {}
@@ -481,14 +546,7 @@ def run_diagnostics(args_obj, logger):
                f" at least {min_m:g} m ((antennas - 1) x {args_obj.threshold:g}; every other antenna is in the denominator)",
                "  Unflagged channel-mean values read: " + ", ".join(f"{q} {v}" for q, v in info.get("n_values", {}).items()),
                f"  MS: {ms_path}", f"  Step version: {STEP_VERSION}"] + ([f"  {rerun}"] if rerun else [])
-    with open(f"{stem}_hot_component_report.txt", "w") as f: f.write("\n".join(report) + "\n")
-
-    # the flags, then the list, before the plots: a plotting error cannot leave the MS unflagged with no list
-    if apply_a or apply_b:
-        ants_to_flag = bad_ants if apply_a else set()
-        base_to_flag = [p for p in listed if not short[p]] if apply_b else []
-        if ants_to_flag or base_to_flag:
-            apply_flags_to_ms(args_obj.ms, ants_to_flag, base_to_flag)
+    with open(report_path, "w") as f: f.write("\n".join(report) + "\n")
 
     # one row per listed baseline and per bad antenna (in the work dir's QA/, next to the report)
     prov = dict(ms=ms_path, data_column=col_read, step_version=STEP_VERSION, uv_sigma=args_obj.uv_sigma,
@@ -529,9 +587,50 @@ def run_diagnostics(args_obj, logger):
         rows.append(dict(kind="antenna", ant1=a, hot_baselines=hm_ev.get('antenna_counts', {}).get(a, ""),
                          antenna_threshold_count=f"{hm_ev.get('antenna_threshold_count', float('nan')):.6g}",
                          flagged=str(apply_a).lower(), note=with_rerun("; ".join(notes)), **prov))
-    write_hot_baseline_csv(f"{stem}_hot_baselines.csv", rows)
 
-    # GENERATE ALL PLOTS (diagnostics, after the flags and the list)
+    # the list as the intended flags, the record pending, the flags, the list under its name, the record done, then the
+    # plots: a failure while flagging leaves the intended list and a pending record (a rerun on this MS is refused); a
+    # plotting error leaves the flags, the list and the done record
+    pending, final = f"{stem}_hot_baselines.pending.csv", f"{stem}_hot_baselines.csv"
+    write_hot_baseline_csv(pending, rows)
+    ants_to_flag = bad_ants if apply_a else set()
+    base_to_flag = [p for p in listed if not short[p]] if apply_b else []
+    if apply_a or apply_b:
+        counts = f"baselines={len(base_to_flag)}; antennas={len(ants_to_flag)}; list={os.path.abspath(final)}"
+        try:
+            write_step_record(args_obj.ms, f"state=pending; step_version={STEP_VERSION}; utc={_utc_now()}; {counts}")
+        except Exception as e:
+            why = f"FAILED to write the MS's record before the flags ({type(e).__name__}: {e}); no flag was written"
+            _append_to_report(report_path, why)
+            raise RuntimeError(f"{ms_path}: {why}") from e
+        try:
+            if ants_to_flag or base_to_flag:
+                apply_flags_to_ms(args_obj.ms, ants_to_flag, base_to_flag)
+            with open(pending, "rb") as f:
+                sha = hashlib.sha256(f.read()).hexdigest()
+            os.replace(pending, final)
+            write_step_record(args_obj.ms, f"state=done; step_version={STEP_VERSION}; utc={_utc_now()}; {counts};"
+                                           f" sha256={sha}")
+        except Exception as e:
+            why = (f"FAILED while writing the flags ({type(e).__name__}: {e}): the MS may hold part of them, and a rerun"
+                   " on it is refused (its record is not done); re-make it (the image stage without --resume_ms"
+                   f" concatenates it afresh); the intended list is {pending if os.path.exists(pending) else final}")
+            _append_to_report(report_path, why)
+            raise RuntimeError(f"{ms_path}: {why}") from e
+    else:
+        os.replace(pending, final)
+
+    try:
+        _write_plots(stem, diag_matrix, bad_ants, hm_bad, uv_bad, raw_mean, raw_std, n_ant, df_map)
+    except Exception as e:
+        why = (f"FAILED in the plots ({type(e).__name__}: {e}), after the flags, the list ({os.path.abspath(final)}) and the"
+               " MS's record were written")
+        _append_to_report(report_path, why)
+        raise RuntimeError(f"{ms_path}: {why}") from e
+
+
+def _write_plots(stem, diag_matrix, bad_ants, hm_bad, uv_bad, raw_mean, raw_std, n_ant, df_map):
+    """The step's diagnostic plots (after the flags and the list)."""
     plot_diagnosis_figure(diag_matrix, bad_ants, hm_bad, f"{stem}_diagnosis_heatmap.png", uv_baselines=uv_bad)
     for pol in ['XX', 'XY', 'YX', 'YY']:
         plot_heatmap(raw_mean[pol], f"Raw Mean {pol}", f"{stem}_heatmap_raw_mean_{pol}.png")

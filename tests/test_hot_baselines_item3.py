@@ -10,9 +10,16 @@ array wiring are stubbed.  What is tested:
   antennas (ten such baselines of one antenna, more than the antenna rule's count, leave it good); a longer one is
   flagged; a bad antenna's flags cover its short listed baseline, and the list says so; the list holds every listed
   baseline and bad antenna with the evidence, the data column read and the provenance (the MS's absolute path);
-- the flags and the list are written before the plots (a plot error raises after them); an MS, or a correlation, with no
-  unflagged sample is refused before any output; a rerun on the same MS keeps the earlier list and report and writes
-  <ms>.run<k>_*; min_flag_baseline_m is required, and a value other than the ruled one is refused when flags are written;
+- the list is written, as the intended flags, before the flags; the MS's record (keyword HOT_BASELINE_FLAGS) is pending
+  while they are written and done after, with the counts, the list's path and its sha256; the flags, the list and the
+  record come before the plots (a plot error raises after them, and the report says so); a flag-writing error leaves the
+  intended list, a pending record and a FAILED line in the report; a failure to write the pending record writes no flag;
+- a rerun on an MS whose record is done (process_subband --resume_ms) reads nothing, leaves the FLAG column byte for byte
+  and the first run's list and report as they are, and writes only a short report; an MS whose record is pending is
+  refused; a fresh MS in the same folder (the image stage concatenates it afresh) is measured and flagged again under
+  <ms>.run<k>_*, the earlier list kept; a run with the flags off writes no record;
+- an MS, or a correlation, with no unflagged sample is refused before any output; min_flag_baseline_m is required, and a
+  value other than the ruled one is refused when flags are written;
 - a read or flag-writing error raises (they used to return dummy matrices / print and go on);
 - the amp-vs-uv evidence of a baseline above the envelope;
 - process_subband's step 5 (hot_baseline_step.run_step): on without the worker is refused, a worker error fails the
@@ -36,9 +43,11 @@ sys.path.insert(0, REPO)
 
 
 class FakeTable:
-    """casacore.tables.table over in-memory columns: FakeTable.DB[name] = {column: array}."""
+    """casacore.tables.table over in-memory columns and keywords: FakeTable.DB[name] = {column: array},
+    FakeTable.KW[name] = {keyword: value}."""
     DB = {}
-    FAIL = set()            # names whose getcol / putcol raise
+    KW = {}
+    FAIL = set()            # (name, "get" | "put" | "kw"): getcol / putcol / putkeyword raise
 
     def __init__(self, name, ack=False, readonly=True):
         self.name, self.readonly = name, readonly
@@ -61,6 +70,18 @@ class FakeTable:
             raise RuntimeError(f"write error in {self.name}")
         assert not self.readonly
         self.cols[c][startrow:startrow + len(v)] = v
+
+    def keywordnames(self):
+        return list(FakeTable.KW.setdefault(self.name, {}))
+
+    def getkeyword(self, k):
+        return FakeTable.KW[self.name][k]
+
+    def putkeyword(self, k, v):
+        if (self.name, "kw") in FakeTable.FAIL:
+            raise RuntimeError(f"keyword write error in {self.name}")
+        assert not self.readonly
+        FakeTable.KW.setdefault(self.name, {})[k] = v
 
     def close(self):
         pass
@@ -101,6 +122,7 @@ def _ms(name, n_ant, amp_of, flag_of=None, ntime=3, nchan=4, seed=1):
                 data[r, c, p] = amp_of(a1[r], a2[r], t, c, p) * np.exp(1j * rng.uniform(0, 2 * np.pi))
                 flag[r, c, p] = bool(flag_of(a1[r], a2[r], t, c, p)) if flag_of else False
     FakeTable.DB[name] = {"ANTENNA1": a1, "ANTENNA2": a2, "CORRECTED_DATA": data, "FLAG": flag}
+    FakeTable.KW[name] = {}
     FakeTable.DB[name + "::ANTENNA"] = {"NAME": np.array([f"LWA{i:03d}" for i in range(n_ant)])}
     return name
 
@@ -222,6 +244,16 @@ def _lines(d, stem):
         return f.read().splitlines()
 
 
+def _read(d, f):
+    with open(os.path.join(d, f), "rb") as fh:
+        return fh.read()
+
+
+def _record(ms):
+    """The MS's hot-baseline record as a dict (its "key=value; ..." fields)."""
+    return dict(x.split("=", 1) for x in FakeTable.KW[ms][hbw.STEP_RECORD_KEYWORD].split("; "))
+
+
 def _pairs(rows):
     return {(int(r["ant1"]), int(r["ant2"])): r for r in rows if r["kind"] == "baseline"}
 
@@ -309,6 +341,8 @@ def test_short_baselines_do_not_make_an_antenna_bad():
     assert all(r["flagged"] == "false" and r["note"] == "not flagged: shorter than 32 m" for r in base.values())
     assert not [r for r in rows if r["kind"] == "antenna"], "antenna 0 is not bad"
     assert not FakeTable.DB[ms]["FLAG"].any(), "nothing is flagged"
+    kv = _record(ms)
+    assert kv["state"] == "done" and (kv["baselines"], kv["antennas"]) == ("0", "0"), "a run that flags nothing records it"
 
 
 def test_a_bad_antennas_flags_cover_its_short_listed_baseline():
@@ -378,8 +412,8 @@ def test_no_unflagged_sample_is_refused_before_any_output():
 
 
 def test_a_plot_error_raises_after_the_flags_and_the_list():
-    """The flags and the list are written before the plots: a plotting error still raises (the subband fails), with the
-    MS flagged and the list complete."""
+    """The flags, the list and the MS's done record come before the plots: a plotting error still raises (the subband
+    fails), saying they were written, and the report records the failure."""
     ms, n, pos, long_pair, short_pair = _hot_scenario("plot.ms")
 
     def boom(*a, **k):
@@ -389,36 +423,149 @@ def test_a_plot_error_raises_after_the_flags_and_the_list():
         try:
             _run_in(d, _args(ms), n, pos, plot=boom)
             raise AssertionError("a plot error must raise")
-        except ValueError as e:
-            assert "Invalid vmin or vmax" in str(e)
+        except RuntimeError as e:
+            assert "FAILED in the plots (ValueError: Invalid vmin or vmax), after the flags, the list" in str(e), str(e)
+            assert isinstance(e.__cause__, ValueError)
         base = _pairs(_rows(d, ms))
+        assert any(x.startswith("  FAILED in the plots (ValueError: Invalid vmin or vmax)") for x in _lines(d, ms))
+        assert not os.path.exists(os.path.join(d, f"{ms}_hot_baselines.pending.csv"))
     assert set(base) == {long_pair, short_pair} and base[long_pair]["flagged"] == "true"
     assert _flags(ms, long_pair).all() and not _flags(ms, short_pair).any()
+    assert _record(ms)["state"] == "done"
 
 
-def test_a_rerun_keeps_the_first_list():
-    """process_subband --resume_ms runs the step again on the same MS, whose flags then include the first run's: the first
-    run's list and report stay byte for byte, the rerun writes <ms>.run2_* and says so in every row and in its report, and
-    lists only what the first run left unflagged (the 28 m baseline); a third run writes <ms>.run3_*."""
+def test_a_flag_write_error_leaves_the_intended_list_and_a_pending_record():
+    """The list is written, as the intended flags, before the flags: a failure while flagging raises, leaves
+    <ms>_hot_baselines.pending.csv and no final list, says so in the report, and leaves the MS's record pending, so a
+    rerun on that MS is refused (re-make it)."""
+    ms, n, pos, long_pair, short_pair = _hot_scenario("flagfail.ms")
+    with tempfile.TemporaryDirectory() as d:
+        FakeTable.FAIL.add((ms, "put"))
+        try:
+            _run_in(d, _args(ms), n, pos)
+            raise AssertionError("a flag-writing error must raise")
+        except RuntimeError as e:
+            assert "FAILED while writing the flags (RuntimeError: write error" in str(e), str(e)
+            assert f"the intended list is {ms}_hot_baselines.pending.csv" in str(e), str(e)
+        finally:
+            FakeTable.FAIL.discard((ms, "put"))
+        assert sorted(os.listdir(d)) == [f"{ms}_hot_baselines.pending.csv", f"{ms}_hot_component_report.txt"]
+        with open(os.path.join(d, f"{ms}_hot_baselines.pending.csv"), newline="") as f:
+            pend = _pairs(list(csv.DictReader(f)))
+        assert set(pend) == {long_pair, short_pair} and pend[long_pair]["flagged"] == "true"
+        assert any(x.startswith("  FAILED while writing the flags") for x in _lines(d, ms))
+        assert _record(ms)["state"] == "pending"
+        try:
+            _run_in(d, _args(ms), n, pos)
+            raise AssertionError("a rerun on an MS whose record is pending must be refused")
+        except RuntimeError as e:
+            assert "REFUSED: this MS's hot-baseline record is not done" in str(e), str(e)
+
+
+def test_a_record_write_error_writes_no_flag():
+    """The MS's pending record is written before any flag: when it cannot be written, the run raises, writes no flag,
+    leaves the intended list and says so in the report."""
+    ms, n, pos, long_pair, short_pair = _hot_scenario("kwfail.ms")
+    flag_bytes = FakeTable.DB[ms]["FLAG"].tobytes()
+    with tempfile.TemporaryDirectory() as d:
+        FakeTable.FAIL.add((ms, "kw"))
+        try:
+            _run_in(d, _args(ms), n, pos)
+            raise AssertionError("a record-writing error must raise")
+        except RuntimeError as e:
+            assert "FAILED to write the MS's record before the flags (RuntimeError: keyword write error" in str(e), str(e)
+            assert "no flag was written" in str(e), str(e)
+        finally:
+            FakeTable.FAIL.discard((ms, "kw"))
+        assert sorted(os.listdir(d)) == [f"{ms}_hot_baselines.pending.csv", f"{ms}_hot_component_report.txt"]
+        assert any(x.startswith("  FAILED to write the MS's record before the flags") for x in _lines(d, ms))
+    assert FakeTable.DB[ms]["FLAG"].tobytes() == flag_bytes and hbw.STEP_RECORD_KEYWORD not in FakeTable.KW[ms]
+
+
+def test_a_rerun_on_a_flagged_ms_changes_nothing():
+    """process_subband --resume_ms runs the step again on the same MS, whose flags include the first run's: measured
+    again, it would leave them out of its statistics and flag more each time.  The first run leaves a done record in the
+    MS (the version, the flagged counts, the list's path and sha256), so the rerun reads no data, leaves the FLAG column
+    byte for byte and the first run's list and report as they are, and writes only <ms>.run2_hot_component_report.txt
+    saying so."""
+    import hashlib
     ms, n, pos, long_pair, short_pair = _hot_scenario("rerun.ms")
-
-    def read(d, f):
-        with open(os.path.join(d, f), "rb") as fh:
-            return fh.read()
-
     with tempfile.TemporaryDirectory() as d:
         _run_in(d, _args(ms), n, pos)
-        first = {f: read(d, f) for f in os.listdir(d)}
+        first = {f: _read(d, f) for f in os.listdir(d)}
         assert set(first) == {f"{ms}_hot_baselines.csv", f"{ms}_hot_component_report.txt"}, sorted(first)
+        rec = FakeTable.KW[ms][hbw.STEP_RECORD_KEYWORD]
+        kv = _record(ms)
+        assert kv["state"] == "done" and kv["step_version"] == hbw.STEP_VERSION, kv
+        assert (kv["baselines"], kv["antennas"]) == ("1", "0"), kv
+        assert os.path.realpath(kv["list"]) == os.path.realpath(os.path.join(d, f"{ms}_hot_baselines.csv")), kv
+        assert kv["sha256"] == hashlib.sha256(first[f"{ms}_hot_baselines.csv"]).hexdigest(), kv
+        flag_bytes = FakeTable.DB[ms]["FLAG"].tobytes()
+        reads = []
+        gdm = hbw.get_data_matrix
+        hbw.get_data_matrix = lambda *a, **k: reads.append(a) or gdm(*a, **k)
+        try:
+            _run_in(d, _args(ms), n, pos)
+        finally:
+            hbw.get_data_matrix = gdm
+        assert not reads, "the rerun reads no data"
+        assert FakeTable.DB[ms]["FLAG"].tobytes() == flag_bytes, "the rerun leaves the FLAG column byte for byte"
+        now = {f: _read(d, f) for f in os.listdir(d)}
+        assert {f: now[f] for f in first} == first, "the first run's list and report are unchanged"
+        assert set(now) - set(first) == {f"{ms}.run2_hot_component_report.txt"}, sorted(now)
+        assert any(x.startswith("  not rerun: this MS already holds the hot-baseline step's flags") and rec in x
+                   for x in _lines(d, f"{ms}.run2"))
+        assert FakeTable.KW[ms][hbw.STEP_RECORD_KEYWORD] == rec
+
+
+def test_a_fresh_ms_in_the_same_folder_is_flagged_again():
+    """process_subband's image stage without --resume_ms concatenates the MS afresh in the same work dir, and QA/ keeps the
+    earlier run's list: the fresh MS carries no record, so the step measures and flags it as the first time did, under
+    <ms>.run2_* (the earlier list and report kept), and says so in every row."""
+    ms, n, pos, long_pair, short_pair = _hot_scenario("fresh.ms")
+    with tempfile.TemporaryDirectory() as d:
         _run_in(d, _args(ms), n, pos)
-        assert {f: read(d, f) for f in first} == first, "the first run's list and report are unchanged"
+        first = {f: _read(d, f) for f in os.listdir(d)}
+        ms, n, pos, long_pair, short_pair = _hot_scenario("fresh.ms")         # made afresh: no flag, no record
+        assert not _flags(ms, long_pair).any() and hbw.STEP_RECORD_KEYWORD not in FakeTable.KW[ms]
+        _run_in(d, _args(ms), n, pos)
+        assert {f: _read(d, f) for f in first} == first
         rows2 = _rows(d, f"{ms}.run2")
-        assert set(_pairs(rows2)) == {short_pair}, sorted(_pairs(rows2))
-        assert all("rerun 2 on this MS" in r["note"] for r in rows2)
-        assert any(x.startswith("  rerun 2 on this MS") for x in _lines(d, f"{ms}.run2"))
+        assert set(_pairs(rows2)) == {long_pair, short_pair}, sorted(_pairs(rows2))
+        assert _pairs(rows2)[long_pair]["flagged"] == "true" and _flags(ms, long_pair).all()
+        assert all("run 2 in this folder" in r["note"] for r in rows2)
+        assert any(x.startswith("  run 2 in this folder") for x in _lines(d, f"{ms}.run2"))
+        kv = _record(ms)
+        assert kv["state"] == "done" and kv["list"].endswith(f"{ms}.run2_hot_baselines.csv"), kv
+
+
+def test_a_pending_record_is_refused():
+    """An MS whose record is pending (a run stopped while writing its flags) is refused before its data are read, with a
+    short report saying to re-make it; nothing else is written and the MS is unchanged."""
+    ms, n, pos, long_pair, short_pair = _hot_scenario("pendrec.ms")
+    FakeTable.KW[ms][hbw.STEP_RECORD_KEYWORD] = "state=pending; step_version=x; utc=2026-11-29T05:00:00Z"
+    flag_bytes = FakeTable.DB[ms]["FLAG"].tobytes()
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            _run_in(d, _args(ms), n, pos)
+            raise AssertionError("a pending record must be refused")
+        except RuntimeError as e:
+            assert "REFUSED: this MS's hot-baseline record is not done" in str(e) and "re-make it" in str(e), str(e)
+        assert os.listdir(d) == [f"{ms}_hot_component_report.txt"], os.listdir(d)
+        assert any(x.startswith("  REFUSED: this MS's hot-baseline record is not done") for x in _lines(d, ms))
+    assert FakeTable.DB[ms]["FLAG"].tobytes() == flag_bytes
+
+
+def test_a_dry_run_writes_no_record():
+    """A run with the flags off writes no flag and no record into the MS, so a later run with the flags on measures and
+    flags it."""
+    ms, n, pos, long_pair, short_pair = _hot_scenario("dryrec.ms")
+    with tempfile.TemporaryDirectory() as d:
+        _run_in(d, _args(ms, apply_antenna_flags=False, apply_baseline_flags=False), n, pos)
+        assert hbw.STEP_RECORD_KEYWORD not in FakeTable.KW[ms] and not _flags(ms, long_pair).any()
         _run_in(d, _args(ms), n, pos)
-        assert all("rerun 3 on this MS" in r["note"] for r in _rows(d, f"{ms}.run3"))
-        assert {f: read(d, f) for f in first} == first
+        assert _flags(ms, long_pair).all() and _record(ms)["state"] == "done"
+        assert _pairs(_rows(d, f"{ms}.run2"))[long_pair]["flagged"] == "true"
 
 
 def test_the_flag_floor_is_required_and_ruled():
@@ -565,8 +712,11 @@ TESTS = [test_flagged_samples_are_left_out, test_without_flags_the_old_arithmeti
          test_a_nan_row_changes_no_other_verdict, test_short_listed_baseline_not_flagged_and_listed,
          test_short_baselines_do_not_make_an_antenna_bad, test_a_bad_antennas_flags_cover_its_short_listed_baseline,
          test_the_data_column_read_is_recorded, test_no_unflagged_sample_is_refused_before_any_output,
-         test_a_plot_error_raises_after_the_flags_and_the_list, test_a_rerun_keeps_the_first_list,
-         test_the_flag_floor_is_required_and_ruled, test_errors_raise, test_amp_vs_uv_evidence,
+         test_a_plot_error_raises_after_the_flags_and_the_list,
+         test_a_flag_write_error_leaves_the_intended_list_and_a_pending_record, test_a_record_write_error_writes_no_flag,
+         test_a_rerun_on_a_flagged_ms_changes_nothing,
+         test_a_fresh_ms_in_the_same_folder_is_flagged_again, test_a_pending_record_is_refused,
+         test_a_dry_run_writes_no_record, test_the_flag_floor_is_required_and_ruled, test_errors_raise, test_amp_vs_uv_evidence,
          test_step_refuses_raises_and_passes_the_config, test_the_step_runs_the_worker_on_the_ms,
          test_process_subband_runs_the_step]
 
