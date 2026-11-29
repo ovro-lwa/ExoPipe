@@ -14,9 +14,9 @@ array wiring are stubbed.  What is tested:
   while they are written and done after, with the counts, the list's path and its sha256; the flags, the list and the
   record come before the plots (a plot error raises after them, and the report says so); a flag-writing error leaves the
   intended list, a pending record and a FAILED line in the report; a failure to write the pending record writes no flag;
-- a rerun on an MS whose record is done (process_subband --resume_ms) reads nothing, leaves the FLAG column byte for byte
-  and the first run's list and report as they are, and writes only a short report; an MS whose record is pending is
-  refused; a fresh MS in the same folder (the image stage concatenates it afresh) is measured and flagged again under
+- a rerun on an MS whose record is done, by this step version and rule (process_subband --resume_ms), reads nothing,
+  leaves the FLAG column byte for byte and the first run's list and report as they are, and writes only a short report;
+  a done record by another version or rule (a new floor, say) is refused, as is a pending one; a fresh MS in the same folder (the image stage concatenates it afresh) is measured and flagged again under
   <ms>.run<k>_*, the earlier list kept; a run with the flags off writes no record;
 - an MS, or a correlation, with no unflagged sample is refused before any output; min_flag_baseline_m is required, and a
   value other than the ruled one is refused when flags are written;
@@ -500,6 +500,7 @@ def test_a_rerun_on_a_flagged_ms_changes_nothing():
         assert (kv["baselines"], kv["antennas"]) == ("1", "0"), kv
         assert os.path.realpath(kv["list"]) == os.path.realpath(os.path.join(d, f"{ms}_hot_baselines.csv")), kv
         assert kv["sha256"] == hashlib.sha256(first[f"{ms}_hot_baselines.csv"]).hexdigest(), kv
+        assert kv["rule"] == hbw._step_rule(_args(ms)) and "min_flag_baseline_m:32," in kv["rule"], kv
         flag_bytes = FakeTable.DB[ms]["FLAG"].tobytes()
         reads = []
         gdm = hbw.get_data_matrix
@@ -515,6 +516,41 @@ def test_a_rerun_on_a_flagged_ms_changes_nothing():
         assert set(now) - set(first) == {f"{ms}.run2_hot_component_report.txt"}, sorted(now)
         assert any(x.startswith("  not rerun: this MS already holds the hot-baseline step's flags") and rec in x
                    for x in _lines(d, f"{ms}.run2"))
+        assert FakeTable.KW[ms][hbw.STEP_RECORD_KEYWORD] == rec
+
+
+def test_a_done_record_from_another_version_or_rule_is_refused():
+    """A done record made by another step version or with other values is refused, not skipped: the MS holds another
+    rule's flags (say Gregg's cutoff decision moves the floor and the version), so re-make it.  Each refused run writes
+    only a short report; the FLAG column, the record and the first run's outputs are left as they are."""
+    ms, n, pos, long_pair, short_pair = _hot_scenario("rule.ms")
+    P = config.HOT_BASELINE_PARAMS
+    with tempfile.TemporaryDirectory() as d:
+        _run_in(d, _args(ms), n, pos)
+        rec = FakeTable.KW[ms][hbw.STEP_RECORD_KEYWORD]
+        first = {f: _read(d, f) for f in os.listdir(d)}
+        flag_bytes = FakeTable.DB[ms]["FLAG"].tobytes()
+        for k, (label, a, version, floor) in enumerate((
+                ("another version", _args(ms), "hot_baselines 9.9 (test)", None),
+                ("another ruled floor", _args(ms, min_flag_baseline_m=40.0), None, 40.0),
+                ("another heat-map sigma", _args(ms, sigma=6.0), None, None),
+                ("baseline flags off", _args(ms, apply_baseline_flags=False), None, None)), start=2):
+            old_v, old_f = hbw.STEP_VERSION, P['min_flag_baseline_m']
+            hbw.STEP_VERSION = version or old_v
+            P['min_flag_baseline_m'] = floor or old_f
+            try:
+                _run_in(d, a, n, pos)
+                raise AssertionError(f"{label}: a done record by another version or rule must be refused")
+            except RuntimeError as e:
+                assert f"REFUSED: this MS holds flags made by {rec}; this run is" in str(e), (label, str(e))
+                assert "re-make it" in str(e), (label, str(e))
+            finally:
+                hbw.STEP_VERSION, P['min_flag_baseline_m'] = old_v, old_f
+            assert FakeTable.DB[ms]["FLAG"].tobytes() == flag_bytes, label
+            assert {f: _read(d, f) for f in first} == first, label
+            assert sorted(os.listdir(d)) == sorted(list(first) + [f"{ms}.run{j}_hot_component_report.txt"
+                                                                  for j in range(2, k + 1)]), (label, os.listdir(d))
+            assert any(x.startswith("  REFUSED: this MS holds flags made by") for x in _lines(d, f"{ms}.run{k}")), label
         assert FakeTable.KW[ms][hbw.STEP_RECORD_KEYWORD] == rec
 
 
@@ -714,7 +750,7 @@ TESTS = [test_flagged_samples_are_left_out, test_without_flags_the_old_arithmeti
          test_the_data_column_read_is_recorded, test_no_unflagged_sample_is_refused_before_any_output,
          test_a_plot_error_raises_after_the_flags_and_the_list,
          test_a_flag_write_error_leaves_the_intended_list_and_a_pending_record, test_a_record_write_error_writes_no_flag,
-         test_a_rerun_on_a_flagged_ms_changes_nothing,
+         test_a_rerun_on_a_flagged_ms_changes_nothing, test_a_done_record_from_another_version_or_rule_is_refused,
          test_a_fresh_ms_in_the_same_folder_is_flagged_again, test_a_pending_record_is_refused,
          test_a_dry_run_writes_no_record, test_the_flag_floor_is_required_and_ruled, test_errors_raise, test_amp_vs_uv_evidence,
          test_step_refuses_raises_and_passes_the_config, test_the_step_runs_the_worker_on_the_ms,

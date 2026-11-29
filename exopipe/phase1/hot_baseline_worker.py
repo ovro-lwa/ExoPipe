@@ -26,7 +26,7 @@ if not SYSTEM_CONFIG:
 # The step's version, in its list file: 2 = flagged samples left out (cutover row 30), no flag on a listed baseline shorter
 # than HOT_BASELINE_PARAMS['min_flag_baseline_m'], the list written (<ms>_hot_baselines.csv), errors raise (peel port item 3,
 # Gregg 2026-11-27, ledger PEEL-CHANGES-APPROVED-GREGG-20261127).
-STEP_VERSION = "hot_baselines 2.2 (2026-11-29)"
+STEP_VERSION = "hot_baselines 2.3 (2026-11-29)"
 
 # --- 2. HELPERS ---
 def extract_ant_number(name):
@@ -339,13 +339,31 @@ STEP_RECORD_KEYWORD = "HOT_BASELINE_FLAGS"
 def read_step_record(ms_name):
     """The step's record in the MS's main table, or None: keyword HOT_BASELINE_FLAGS, a short string that starts
     "state=pending" from just before the flags are written and "state=done" once they and the list are complete (with the
-    step version, UTC, the flagged counts, the list's path and its sha256).  A concat MS made afresh carries none:
+    step version, UTC, the rule (_step_rule: the values that decide the flags), the flagged counts, the list's path and
+    its sha256).  A concat MS made afresh carries none:
     process_subband's image stage without --resume_ms rebuilds it in the same work dir, next to the earlier list in QA/."""
     t = table(ms_name, ack=False, readonly=True)
     try:
         return str(t.getkeyword(STEP_RECORD_KEYWORD)) if STEP_RECORD_KEYWORD in t.keywordnames() else None
     finally:
         t.close()
+
+
+def _step_rule(args_obj):
+    """The values that decide which flags the step writes, as one short string for the MS's record: a done record made
+    by another step version or with other values is refused (the MS holds another rule's flags)."""
+    a = args_obj
+    vals = (("data_column", a.col), ("min_flag_baseline_m", float(a.min_flag_baseline_m)), ("uv_cut_m", float(a.uv_cut)),
+            ("uv_cut_lambda", float(a.uv_cut_lambda)), ("heatmap_sigma", float(a.sigma)), ("uv_test", int(bool(a.run_uv))),
+            ("uv_sigma", float(a.uv_sigma)), ("uv_window", int(getattr(a, 'uv_window_size', 100))),
+            ("bad_antenna_threshold", float(a.threshold)), ("antenna_flags", int(bool(a.apply_antenna_flags))),
+            ("baseline_flags", int(bool(a.apply_baseline_flags))))
+    return ",".join(f"{k}:{v:g}" if isinstance(v, float) else f"{k}:{v}" for k, v in vals)
+
+
+def _record_fields(record):
+    """A record's "key=value; ..." fields as a dict."""
+    return dict(f.partition("=")[::2] for f in record.split("; "))
 
 
 def write_step_record(ms_name, value):
@@ -456,10 +474,11 @@ def run_diagnostics(args_obj, logger):
     """The step on one MS: the matrices of its unflagged samples, the amplitude-vs-length test and the heat map, the
     report, then the list as the intended flags (<stem>_hot_baselines.pending.csv), the MS's record set to pending, the
     flags, the list under its name (<stem>_hot_baselines.csv) and the record set to done (read_step_record), then the
-    plots.  The MS's own record decides a rerun, before any output: an MS whose record is done is not measured again
-    (process_subband --resume_ms: measured again, it would leave the step's own flags out of its statistics and flag more
-    each time), and the run writes only a short report saying so; an MS whose record is pending (a run stopped between
-    the start of its flags and its done record, so the MS may hold part of them) is refused: re-make it (the image stage
+    plots.  The MS's own record decides a rerun, before any output: an MS whose record is done, made by this step version
+    and rule, is not measured again (process_subband --resume_ms: measured again, it would leave the step's own flags out
+    of its statistics and flag more each time), and the run writes only a short report saying so; an MS whose record is
+    done but made by another version or rule (the MS holds another rule's flags), or pending (a run stopped between the
+    start of its flags and its done record, so the MS may hold part of them), is refused: re-make it (the image stage
     without --resume_ms concatenates it afresh).  A failure while flagging or plotting is added to the report and raises.
     Refused also: no min_flag_baseline_m; a min_flag_baseline_m other than HOT_BASELINE_PARAMS' ruled value when any flag
     is written; an MS with a correlation that has no unflagged cross-correlation sample."""
@@ -478,12 +497,18 @@ def run_diagnostics(args_obj, logger):
     stem, k = _output_stem(ms_basename)
     report_path = f"{stem}_hot_component_report.txt"
     # the MS's own record decides a rerun, not an earlier list in this folder (the image stage re-makes the MS beside it)
+    rule = _step_rule(args_obj)
     held = read_step_record(args_obj.ms)
     if held is not None:
-        done = held.startswith("state=done")
-        if done:
-            note = (f"not rerun: this MS already holds the hot-baseline step's flags ({held}); measured again, it would leave"
-                    " them out of its statistics and flag more")
+        rec = _record_fields(held)
+        same = rec.get("step_version") == STEP_VERSION and rec.get("rule") == rule
+        skip = rec.get("state") == "done" and same
+        if skip:
+            note = (f"not rerun: this MS already holds the hot-baseline step's flags, made by this version and rule"
+                    f" ({held}); measured again, it would leave them out of its statistics and flag more")
+        elif rec.get("state") == "done":
+            note = (f"REFUSED: this MS holds flags made by {held}; this run is step_version={STEP_VERSION}; rule={rule};"
+                    " re-make it (process_subband's image stage without --resume_ms concatenates it afresh)")
         else:
             note = (f"REFUSED: this MS's hot-baseline record is not done ({held}): a run stopped while writing its flags,"
                     " so the MS may hold part of them; re-make it (process_subband's image stage without --resume_ms"
@@ -491,7 +516,7 @@ def run_diagnostics(args_obj, logger):
         with open(report_path, "w") as f:
             f.write("\n".join(["[HOT BASELINE REPORT]", f"  {note}", f"  MS: {ms_path}",
                                f"  Step version: {STEP_VERSION}"]) + "\n")
-        if not done:
+        if not skip:
             raise RuntimeError(f"{ms_path}: {note}")
         logger.warning(f"Hot-baseline step: {note} (report {report_path})")
         return
@@ -596,7 +621,8 @@ def run_diagnostics(args_obj, logger):
     ants_to_flag = bad_ants if apply_a else set()
     base_to_flag = [p for p in listed if not short[p]] if apply_b else []
     if apply_a or apply_b:
-        counts = f"baselines={len(base_to_flag)}; antennas={len(ants_to_flag)}; list={os.path.abspath(final)}"
+        counts = (f"rule={rule}; baselines={len(base_to_flag)}; antennas={len(ants_to_flag)};"
+                  f" list={os.path.abspath(final)}")
         try:
             write_step_record(args_obj.ms, f"state=pending; step_version={STEP_VERSION}; utc={_utc_now()}; {counts}")
         except Exception as e:
