@@ -225,6 +225,8 @@ def concatenate_with_auto_heal(ms_files, work_dir, subband, logger, pruned=None)
 
     while attempt < max_retries and not success:
         attempt_log = os.path.join(work_dir, f"concat_attempt_{attempt}.log")
+        if os.path.lexists(attempt_log):       # casalog.setlogfile appends to an existing file: a re-run in this work
+            os.remove(attempt_log)             # directory must not parse an earlier run's error lines as this attempt's
         casalog.setlogfile(attempt_log)
         logger.info(f"Concat Attempt {attempt}: Merging {len(current_list)} files...")
         try:
@@ -568,13 +570,14 @@ def staging_record_path(work_dir, subband):
     return os.path.join(work_dir, "QA", f"staging_record_{subband}.json")
 
 
-def update_staging_record(work_dir, subband, fields):
+def update_staging_record(work_dir, subband, fields, fresh=False):
     """Merge `fields` into the subband's staging record, QA/staging_record_<subband>.json (the sets found in the archive,
     staged, removed at calibration, pruned by the concat auto-heal, in the final concat), written atomically: <path>.part,
-    then os.replace. Returns the record."""
+    then os.replace. fresh=True: a new record of `fields` only (the setup stage starts the run's record; nothing of an
+    earlier run's is kept). Returns the record."""
     path = staging_record_path(work_dir, subband)
     record = {}
-    if os.path.exists(path):
+    if os.path.exists(path) and not fresh:
         with open(path) as f:
             record = json.load(f)
     record.update(fields)

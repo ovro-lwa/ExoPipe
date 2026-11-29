@@ -104,12 +104,13 @@ def _copy_stream(fsrc, fdst, chunk_bytes):
 
 def _copy_file_once(src, dst, chunk_bytes, times, opened=None):
     """One plain read/write copy of the regular file src to dst; returns its size. ShortCopyError unless the source's size
-    when opened (fstat), the bytes written and the copy's size are the same. `opened` (a dict) is marked when dst is opened."""
+    when opened (fstat), the bytes written and the copy's size are the same. `opened` (a dict) is marked once dst is open
+    for writing (a file already there is truncated from then on); an open that fails leaves it unmarked."""
     with open(src, 'rb') as fsrc:
         n_src = os.fstat(fsrc.fileno()).st_size
-        if opened is not None:
-            opened['dst'] = True
         with open(dst, 'wb') as fdst:
+            if opened is not None:
+                opened['dst'] = True
             n_out = _copy_stream(fsrc, fdst, chunk_bytes)
     n_dst = os.stat(dst).st_size
     if not n_src == n_out == n_dst:
@@ -208,7 +209,8 @@ def checked_copy(src, dst, attempts=MAX_ATTEMPTS, chunk_bytes=CHUNK_BYTES, times
         raise UnsupportedEntryError(errno.EINVAL, 'CHECKED-COPY: %s is not a regular file or a directory; not copied' % src)
     if os.path.isdir(dst):
         raise IsADirectoryError(errno.EISDIR, 'CHECKED-COPY: %s is a directory; a file is copied to its own path' % dst)
-    opened = {}                                                      # a file already at dst is removed only once written
+    opened = {}       # a file already at dst is removed on a failure only once dst was opened for writing (truncated); a
+                      # failed open (e.g. a read-only file) leaves it in place
 
     def remove():
         if opened:
@@ -252,6 +254,8 @@ def checked_untar(src, dst, attempts=MAX_ATTEMPTS, chunk_bytes=CHUNK_BYTES):
         raise FileExistsError(errno.EEXIST, 'CHECKED-COPY: %s exists; a tar is extracted to a new path' % dst)
     top = os.path.basename(os.path.normpath(dst))
     part = dst + '.tar.part'
+    parent = os.path.dirname(os.path.abspath(dst))
+    os.makedirs(parent, exist_ok=True)                               # as the tree form of checked_copy (os.makedirs)
 
     def once():
         _copy_file_once(src, part, chunk_bytes, False)

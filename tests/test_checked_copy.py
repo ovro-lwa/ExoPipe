@@ -13,20 +13,25 @@ final concat. The auto-heal prunes only on a corrupt-input read error (BucketCac
 2. Persistently short: ShortCopyError naming the file and the sizes, and the partial destination is removed.
 3. A nested tree (subtables): a file missing from the copy, an extra file and a size difference are each found by the tree check.
 4. A symbolic link or a FIFO in a source tree is refused (UnsupportedEntryError), never retried, nothing left.
-5. A tar set (X.ms.tar holding X.ms/): staged as X.ms, a short extract retried, a link member refused.
+5. A tar set (X.ms.tar holding X.ms/): staged as X.ms, a short extract retried, a link member refused, a missing parent of
+   the destination made.
 6. find_archive_files_for_subband lists X.ms.tar sets, stages a set archived in both forms from the directory, and skips a
    partial tar (X.ms.tar.tmp.<pid>).
 7. copy_and_prepare_files refuses (raises) on a persistent short copy and removes the sets it staged.
-8. The staging record: calibration removals and auto-heal prunes (CASA concat mocked; no CASA runs).
-9. An archive copy failure raises and leaves no partial product; no unchecked shutil copy is left in the staging and archive code.
+8. The staging record: calibration removals and auto-heal prunes (CASA concat mocked; no CASA runs); a refusal cleared by a
+   later successful concat; a setup re-run starts the record anew.
+9. An archive copy failure raises and leaves no partial product; a file already at the destination that cannot be opened
+   for writing (0444) is kept; no unchecked shutil copy is left in the staging and archive code.
 10. Auto-heal with a mocked concat: a BucketCache error naming a set prunes that set and records it; a free-disk-space error, a
-    write error in the output and a corrupt-signature line next to another error line refuse and prune nothing.
+    write error in the output and a corrupt-signature line next to another error line refuse and prune nothing; an earlier
+    run's line in the same attempt log (CASA appends to it) is not read.
 No Lustre file is used: everything is under pytest's tmp_path. Runs data-free (casacore, casatasks and bdsf stubbed where absent).
 """
 import errno
 import json
 import logging
 import os
+import shutil
 import stat
 import sys
 import tarfile
@@ -218,6 +223,40 @@ def test_tar_set_staged_checked(tmp_path, monkeypatch):
     assert sorted(os.listdir(os.path.dirname(dst))) == [os.path.basename(ms)]      # the local tar copy is gone
 
 
+def test_tar_destination_parent_created(tmp_path):
+    ms = _make_set(str(tmp_path / 'src'))
+    tar = _tar_of(ms, str(tmp_path / (os.path.basename(ms) + '.tar')))
+    dst = str(tmp_path / 'new' / 'stage' / os.path.basename(ms))            # its parent does not exist yet
+    rec = S.checked_untar(tar, dst)
+    assert rec['attempts'] == 1
+    _same_tree(ms, dst)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason='root opens a read-only file for writing')
+def test_unopenable_destination_kept(tmp_path):
+    """A file already at dst that the copy cannot open for writing (mode 0444): the error is raised and the file is left as it
+    was (it was never truncated); so too through _archive_file into a shared root."""
+    src = str(tmp_path / 'new.txt')
+    with open(src, 'w') as f:
+        f.write('new content\n')
+    dst = str(tmp_path / 'old.txt')
+    with open(dst, 'w') as f:
+        f.write('earlier product\n')
+    os.chmod(dst, 0o444)
+    with pytest.raises(PermissionError):
+        S.checked_copy(src, dst)
+    assert open(dst).read() == 'earlier product\n'
+    root = str(tmp_path / 'samples')
+    os.makedirs(root)
+    kept = os.path.join(root, 'new.txt')
+    with open(kept, 'w') as f:
+        f.write('earlier product\n')
+    os.chmod(kept, 0o444)
+    with pytest.raises(PermissionError):
+        _ps()._archive_file(src, root)
+    assert open(kept).read() == 'earlier product\n'
+
+
 def test_tar_link_member_refused(tmp_path):
     ms = _make_set(str(tmp_path / 'src'))
     name = os.path.basename(ms)
@@ -285,8 +324,9 @@ class _FakeCasalog(object):
 
 
 def _fake_concat(monkeypatch, failures):
-    """utils.concat replaced: attempt k (0-based) writes failures[k] (a list of log lines) to the attempt's CASA log and
-    raises; past the list it makes the output directory."""
+    """utils.concat replaced: attempt k (0-based) appends failures[k] (a list of log lines) to the attempt's CASA log and
+    raises; past the list it makes the output directory. Appends, as casalog does: setlogfile on an existing file keeps its
+    lines (checked with casatasks in py38_orca_nkosogor, 2026-11-29)."""
     log = _FakeCasalog()
     seen = []
     monkeypatch.setattr(utils, 'casalog', log)
@@ -295,7 +335,7 @@ def _fake_concat(monkeypatch, failures):
         k = len(seen)
         seen.append(list(vis))
         if k < len(failures):
-            with open(log.path, 'w') as f:
+            with open(log.path, 'a') as f:
                 for ln in failures[k]:
                     f.write(ln.format(out=concatvis, **{'v%d' % i: v for i, v in enumerate(vis)}) + '\n')
             raise RuntimeError('concat failed')
@@ -343,6 +383,23 @@ def test_auto_heal_filebuf_path_names_the_set(tmp_path, monkeypatch):
     pruned = []
     utils.concatenate_with_auto_heal(sets, work, '59MHz', LOG, pruned=pruned)
     assert [p['name'] for p in pruned] == [os.path.basename(sets[1])]
+
+
+def test_auto_heal_ignores_an_earlier_runs_attempt_log(tmp_path, monkeypatch):
+    """A re-run in the same work directory: run 1 was refused at attempt 0 for free disk space, so concat_attempt_0.log holds
+    that line. Run 2's attempt 0 fails on a corrupt input: the culprit is pruned (the stale line is not read) and run 2
+    succeeds."""
+    work, sets = _work(tmp_path)
+    stale = os.path.join(work, 'concat_attempt_0.log')
+    with open(stale, 'w') as f:
+        f.write('x\tSEVERE\tconcat::::\tThere does not appear to be enough free disk space (on the filesystem containing '
+                '%s) for the concatenation\n' % os.path.join(work, '59MHz_concat.ms'))
+    seen = _fake_concat(monkeypatch, [BUCKET])
+    pruned = []
+    out = utils.concatenate_with_auto_heal(sets, work, '59MHz', LOG, pruned=pruned)
+    assert out == os.path.join(work, '59MHz_concat.ms') and len(seen) == 2
+    assert pruned == [{'name': os.path.basename(sets[2]), 'attempt': 0, 'error': BUCKET[1].strip()}]
+    assert 'free disk space' not in open(stale).read()
 
 
 @pytest.mark.parametrize('lines', [
@@ -402,6 +459,18 @@ def test_staging_record(tmp_path, monkeypatch):
     rec = json.load(open(path))
     assert rec['final_concat'] is None and rec['pruned_by_concat_auto_heal'] == []
     assert rec['concat_refused']['attempt'] == 0 and 'free disk space' in rec['concat_refused']['error_lines'][0]
+    # the image stage run again, now successful: the earlier refusal is cleared, not left beside final_concat
+    _fake_concat(monkeypatch, [])
+    ps.concat_and_record(valid, work, '59MHz')
+    rec = json.load(open(path))
+    assert rec['concat_refused'] is None and rec['final_concat'] == [os.path.basename(v) for v in sorted(valid)]
+    assert rec['pruned_by_concat_auto_heal'] == []
+    # the setup stage run again in this work directory: a new record, nothing of the earlier run's concat kept
+    for v in valid:
+        shutil.rmtree(v)
+    ps.stage_and_calibrate(found, work, '59MHz', 'bp', 'xy', str(tmp_path))
+    rec = json.load(open(path))
+    assert sorted(rec) == ['copy_attempts_above_1', 'found', 'removed_at_calibration', 'setup_utc', 'staged', 'subband']
 
 
 def test_staging_refusal_recorded(tmp_path, monkeypatch):
@@ -414,6 +483,13 @@ def test_staging_refusal_recorded(tmp_path, monkeypatch):
         ps.stage_and_calibrate(found, work, '50MHz', 'bp', 'xy', str(tmp_path))
     rec = json.load(open(os.path.join(work, 'QA', 'staging_record_50MHz.json')))
     assert 'no complete copy in 3 attempts' in rec['staging_refused'] and 'staged' not in rec
+    # staged again, now whole: the earlier refusal is not kept beside the sets staged
+    monkeypatch.undo()
+    monkeypatch.setattr(utils, 'run_antenna_flagging', lambda *a: True)
+    monkeypatch.setattr(utils, 'apply_calibration', lambda *a: True)
+    ps.stage_and_calibrate(found, work, '50MHz', 'bp', 'xy', str(tmp_path))
+    rec = json.load(open(os.path.join(work, 'QA', 'staging_record_50MHz.json')))
+    assert 'staging_refused' not in rec and rec['staged'] == [os.path.basename(found[0])]
 
 
 # 9. ------------------------------------------------------------------------------------------------------------------------

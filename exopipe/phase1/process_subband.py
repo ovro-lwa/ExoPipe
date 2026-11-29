@@ -125,14 +125,15 @@ def stage_and_calibrate(archive_files, work_dir, subband, bp_table, xy_table, sc
     """Stage the archived sets (checked copies: a set that cannot be copied whole REFUSES the subband, the error is raised),
     flag bad antennas, apply the calibration (a set that fails it is removed, as before), and write the subband's staging
     record (QA/staging_record_<subband>.json): the sets found, staged (copy attempts where more than 1), removed at
-    calibration. Returns the calibrated sets."""
+    calibration. The record is started anew (an earlier run's fields are not kept). Returns the calibrated sets."""
     found = [os.path.basename(f) for f in archive_files]
     attempts = {}
     try:
         ms_files = utils.copy_and_prepare_files(archive_files, work_dir, subband, logger, attempts=attempts)
     except BaseException as e:
         utils.update_staging_record(work_dir, subband, {'found': found, 'staging_refused': str(e),
-                                                        'setup_utc': datetime.utcnow().isoformat(timespec='seconds')})
+                                                        'setup_utc': datetime.utcnow().isoformat(timespec='seconds')},
+                                    fresh=True)
         raise
 
     # Flag bad antennas (via MNC health data in 'development' conda env)
@@ -151,7 +152,7 @@ def stage_and_calibrate(archive_files, work_dir, subband, bp_table, xy_table, sc
 
     utils.update_staging_record(work_dir, subband, {
         'found': found, 'staged': [os.path.basename(m) for m in ms_files], 'copy_attempts_above_1': attempts,
-        'removed_at_calibration': removed, 'setup_utc': datetime.utcnow().isoformat(timespec='seconds')})
+        'removed_at_calibration': removed, 'setup_utc': datetime.utcnow().isoformat(timespec='seconds')}, fresh=True)
     return valid_ms_files
 
 
@@ -170,7 +171,7 @@ def concat_and_record(ms_files, work_dir, subband):
     gone = set(p['name'] for p in pruned)
     final = [os.path.basename(m) for m in sorted(ms_files) if os.path.basename(m) not in gone] if concat_ms else None
     utils.update_staging_record(work_dir, subband, {'pruned_by_concat_auto_heal': pruned, 'final_concat': final,
-                                                    'concat_utc': utc})
+                                                    'concat_utc': utc, 'concat_refused': None})   # an earlier refusal cleared
     if concat_ms is None:
         raise RuntimeError(f"Concatenation failed irrecoverably for {subband}.")
     return concat_ms
