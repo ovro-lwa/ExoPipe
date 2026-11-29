@@ -182,3 +182,5 @@ jobs:
         run: python tests/test_ruled_config.py
       - name: AOFlagger strategy (peel-port item 8) - detection on XY and YX only, the ruled file and its sha256, one line changed from today's, process_subband's one AOFlagger call takes the step's command, nothing reads AOFLAGGER_STRATEGY
         run: python tests/test_aoflagger_item8.py
+      - name: hour Stokes V without each baseline's own-hour mean (peel-port item 9) - the mean of XY and YX is zero where subtracted, XX, YY, flags and the source column unchanged, the study's number, only the hour V step reads the column, step 5b before imaging
+        run: python tests/test_hour_v_item9.py

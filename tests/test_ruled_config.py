@@ -1,4 +1,5 @@
-"""The ruled values of Phase 1 (the RULED maps of exopipe/phase1/hot_baseline_step.py and aoflagger_step.py, kept beside
+"""The ruled values of Phase 1 (the RULED maps of exopipe/phase1/hot_baseline_step.py, aoflagger_step.py and
+hour_v_step.py, kept beside
 the steps because
 exopipe/common/pipeline_config.py must stay production's text, dewarp gate G-D0b): every RULED key names a value of its
 own module, every ruling ID has the ledger's form and, where the ledger is reachable (a local run), is one of its rows, and
@@ -14,15 +15,18 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from exopipe.phase1 import aoflagger_step   # noqa: E402
 from exopipe.phase1 import hot_baseline_step   # noqa: E402
+from exopipe.phase1 import hour_v_step   # noqa: E402
 
 LEDGER = "/lustre/gh/main/clv15/fix_ledger.csv"
 # the modules that hold a RULED map ('module.NAME' -> its ledger ID, or a tuple of them)
-MODULES = {"hot_baseline_step": hot_baseline_step, "aoflagger_step": aoflagger_step}
+MODULES = {"hot_baseline_step": hot_baseline_step, "aoflagger_step": aoflagger_step, "hour_v_step": hour_v_step}
 # 'module.NAME' -> the value its ruling set.  Change a value here only together with a new RULED ledger ID.
 PINNED = {
     "hot_baseline_step.MIN_FLAG_BASELINE_M": 32.0,
     "aoflagger_step.STRATEGY_SHA256": "5afdbc6b2c4d26bd175e543c02deee776c0ac1e64fcf9b7764c98246483c5ef1",
     "aoflagger_step.AOFLAGGER_VERSION": "AOFlagger 3.2 (2022-05-19)",
+    "hour_v_step.HOUR_V_OWN_MEAN_SUBTRACT": True,
+    "hour_v_step.MIN_FRAC": 0.5,
 }
 
 

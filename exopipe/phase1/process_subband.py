@@ -29,6 +29,7 @@ from exopipe.common import pipeline_config as config
 from exopipe.phase2 import pipeline_utils as utils
 from exopipe.phase1 import aoflagger_step   # step 3's AOFlagger strategy (light imports; tested in CI)
 from exopipe.phase1 import hot_baseline_step   # step 5 (light imports; tested in CI)
+from exopipe.phase1 import hour_v_step   # the hour V step's column, peel-port item 9 (light imports; tested in CI)
 from casacore.tables import table
 
 # --- OPTIONAL HEAVY IMPORTS (guarded) ---
@@ -581,7 +582,7 @@ def run_stage_image(args):
                 cmd = (
                     [os.environ.get('WSCLEAN_BIN', 'wsclean')]
                     + ['-j', str(wsclean_j)]
-                    + step['args']
+                    + hour_v_step.imaging_args(step)
                     + ['-name', full_path]
                 )
 
@@ -594,7 +595,11 @@ def run_stage_image(args):
                     n_out = n_ints
 
                 cmd.append(concat_ms)
-                run_subprocess(cmd, f"Imaging {step['suffix']}")
+                # peel-port item 9: the hour V step images the hour without each baseline's own-hour mean (XY and YX);
+                # its column is written just before its wsclean run and removed right after; a failed step fails the
+                # subband (never imaged without it)
+                hour_v_step.image(step, lambda: run_subprocess(cmd, f"Imaging {step['suffix']}"), table, concat_ms,
+                                  hour_v_step.casacore_add_column, hour_v_step.casacore_remove_column, subband_val, logger)
 
                 # Add timestamps to interval outputs
                 utils.add_timestamps_to_images(target_dir, base, concat_ms, n_out, logger)
