@@ -48,8 +48,10 @@ def strategy_file():
     return STRATEGY_FILE
 
 
-def aoflagger_version(run=subprocess.run):
-    """The first line of `aoflagger --version`, from the binary the command runs (the first aoflagger on PATH)."""
+def aoflagger_version(run=None):
+    """The first line of `aoflagger --version`, from the binary the command runs (the first aoflagger on PATH).  run stands
+    in for subprocess.run (tests); None is subprocess.run, looked up at call time."""
+    run = subprocess.run if run is None else run
     r = run(["aoflagger", "--version"], capture_output=True, text=True)
     lines = (r.stdout or "").strip().splitlines()
     if r.returncode != 0 or not lines:
@@ -57,7 +59,7 @@ def aoflagger_version(run=subprocess.run):
     return lines[0].strip()
 
 
-def check(run=subprocess.run):
+def check(run=None):
     """(strategy path, AOFlagger version) after checking both: the ruled strategy file and the tested binary, or it
     raises.  process_subband calls it at the start of the image stage too, so that a failure comes before any work (the
     per-snapshot sets are deleted after the concatenation)."""
@@ -104,11 +106,11 @@ def decide(held, resumed, version):
                        f" aoflagger_version={version}; {REMAKE}")
 
 
-def run_step(table, concat_ms, resumed, run_command, logger):
+def run_step(table, concat_ms, resumed, run_command, logger, run=None):
     """AOFlagger on concat_ms with the checked strategy and binary, then the MS's record; returns whether it ran.  table
     opens an MS (casacore's, or a test stand-in); run_command(cmd, label) runs a command and raises on failure
-    (process_subband.run_subprocess); resumed is True for --resume_ms."""
-    _, version = check()
+    (process_subband.run_subprocess); resumed is True for --resume_ms; run is check()'s stand-in for subprocess.run."""
+    _, version = check(run)
     with table(concat_ms, ack=False) as t:
         held = str(t.getkeyword(RECORD_KEYWORD)) if RECORD_KEYWORD in t.keywordnames() else None
     if decide(held, resumed, version) == "skip":

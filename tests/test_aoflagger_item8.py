@@ -168,27 +168,30 @@ def test_the_record_decides_a_rerun():
 def test_the_step_runs_records_and_skips():
     """a fresh MS is flagged and gets the record; resumed with that record it is not flagged again; resumed with
     another record, or with none, it is refused before AOFlagger runs"""
-    old = step.subprocess.run
-    step.subprocess.run = Ran()
+    ran = Ran()
+    cmds = []
+    FakeTable.store = {}
+    assert step.run_step(FakeTable, "a.ms", False, lambda c, label: cmds.append((c, label)), LOG, ran) is True
+    assert cmds == [(["aoflagger", "-strategy", step.STRATEGY_FILE, "a.ms"], "AOFlagger (Post-Concat)")]
+    rec = FakeTable.store["a.ms"][step.RECORD_KEYWORD]
+    assert rec.startswith(f"strategy=LWA_opt_GH1_xyyx.lua; strategy_sha256={step.STRATEGY_SHA256};"
+                          f" aoflagger_version={step.AOFLAGGER_VERSION}; utc=") and re.search(r"utc=\d{4}-\d\d-\d\dT", rec)
+    assert step.run_step(FakeTable, "a.ms", True, lambda c, label: cmds.append(c), LOG, ran) is False and len(cmds) == 1
+    FakeTable.store["b.ms"] = {step.RECORD_KEYWORD: rec.replace(step.STRATEGY_SHA256, TODAY_SHA256)}
+    for ms in ("b.ms", "c.ms"):
+        try:
+            step.run_step(FakeTable, ms, True, lambda c, label: cmds.append(c), LOG, ran)
+            raise AssertionError(f"{ms} was not refused")
+        except RuntimeError as e:
+            assert "re-make it" in str(e), e
+    assert len(cmds) == 1 and step.RECORD_KEYWORD not in FakeTable.store["c.ms"]
+    assert ran.calls == [["aoflagger", "--version"]] * 4, "run_step did not check the binary first"
     try:
-        cmds = []
-        FakeTable.store = {}
-        assert step.run_step(FakeTable, "a.ms", False, lambda c, label: cmds.append((c, label)), LOG) is True
-        assert cmds == [(["aoflagger", "-strategy", step.STRATEGY_FILE, "a.ms"], "AOFlagger (Post-Concat)")]
-        rec = FakeTable.store["a.ms"][step.RECORD_KEYWORD]
-        assert rec.startswith(f"strategy=LWA_opt_GH1_xyyx.lua; strategy_sha256={step.STRATEGY_SHA256};"
-                              f" aoflagger_version={step.AOFLAGGER_VERSION}; utc=") and re.search(r"utc=\d{4}-\d\d-\d\dT", rec)
-        assert step.run_step(FakeTable, "a.ms", True, lambda c, label: cmds.append(c), LOG) is False and len(cmds) == 1
-        FakeTable.store["b.ms"] = {step.RECORD_KEYWORD: rec.replace(step.STRATEGY_SHA256, TODAY_SHA256)}
-        for ms in ("b.ms", "c.ms"):
-            try:
-                step.run_step(FakeTable, ms, True, lambda c, label: cmds.append(c), LOG)
-                raise AssertionError(f"{ms} was not refused")
-            except RuntimeError as e:
-                assert "re-make it" in str(e), e
-        assert len(cmds) == 1 and step.RECORD_KEYWORD not in FakeTable.store["c.ms"]
-    finally:
-        step.subprocess.run = old
+        step.run_step(FakeTable, "d.ms", False, lambda c, label: cmds.append(c), LOG, Ran("AOFlagger 3.4.0 (2023-10-11)\n"))
+        raise AssertionError("another AOFlagger version was not refused")
+    except RuntimeError as e:
+        assert "not the tested" in str(e), e
+    assert len(cmds) == 1 and "d.ms" not in FakeTable.store, "the MS was opened before the version check"
 
 
 def test_process_subband_checks_first_and_runs_aoflagger_with_the_step():
