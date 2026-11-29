@@ -26,7 +26,7 @@ if not SYSTEM_CONFIG:
 # The step's version, in its list file: 2 = flagged samples left out (cutover row 30), no flag on a listed baseline shorter
 # than HOT_BASELINE_PARAMS['min_flag_baseline_m'], the list written (<ms>_hot_baselines.csv), errors raise (peel port item 3,
 # Gregg 2026-11-27, ledger PEEL-CHANGES-APPROVED-GREGG-20261127).
-STEP_VERSION = "hot_baselines 2.3 (2026-11-29)"
+STEP_VERSION = "hot_baselines 2.4 (2026-11-29)"
 
 # --- 2. HELPERS ---
 def extract_ant_number(name):
@@ -349,11 +349,26 @@ def read_step_record(ms_name):
         t.close()
 
 
-def _step_rule(args_obj):
+def data_column_to_read(ms_name, data_col):
+    """The column the step reads: data_col, or DATA when the MS has no data_col (get_data_matrix's fallback), from the
+    main table's column names only, so that the MS's record names the column read before any data are read."""
+    t = table(ms_name, ack=False, readonly=True)
+    try:
+        names = t.colnames()
+    finally:
+        t.close()
+    if data_col in names:
+        return data_col
+    logging.warning(f"Column {data_col} missing, falling back to DATA.")
+    return "DATA"
+
+
+def _step_rule(args_obj, data_column):
     """The values that decide which flags the step writes, as one short string for the MS's record: a done record made
-    by another step version or with other values is refused (the MS holds another rule's flags)."""
+    by another step version or with other values is refused (the MS holds another rule's flags).  data_column is the
+    column read (data_column_to_read), not the one asked for."""
     a = args_obj
-    vals = (("data_column", a.col), ("min_flag_baseline_m", float(a.min_flag_baseline_m)), ("uv_cut_m", float(a.uv_cut)),
+    vals = (("data_column", data_column), ("min_flag_baseline_m", float(a.min_flag_baseline_m)), ("uv_cut_m", float(a.uv_cut)),
             ("uv_cut_lambda", float(a.uv_cut_lambda)), ("heatmap_sigma", float(a.sigma)), ("uv_test", int(bool(a.run_uv))),
             ("uv_sigma", float(a.uv_sigma)), ("uv_window", int(getattr(a, 'uv_window_size', 100))),
             ("bad_antenna_threshold", float(a.threshold)), ("antenna_flags", int(bool(a.apply_antenna_flags))),
@@ -497,7 +512,8 @@ def run_diagnostics(args_obj, logger):
     stem, k = _output_stem(ms_basename)
     report_path = f"{stem}_hot_component_report.txt"
     # the MS's own record decides a rerun, not an earlier list in this folder (the image stage re-makes the MS beside it)
-    rule = _step_rule(args_obj)
+    col = data_column_to_read(args_obj.ms, args_obj.col)
+    rule = _step_rule(args_obj, col)
     held = read_step_record(args_obj.ms)
     if held is not None:
         rec = _record_fields(held)
@@ -531,8 +547,8 @@ def run_diagnostics(args_obj, logger):
         logger.warning(f"Hot-baseline step: {rerun}; this run's outputs are {stem}_*")
 
     info = {}
-    raw_mean, raw_std, n_ant = get_data_matrix(args_obj.ms, args_obj.col, info=info)
-    col_read = info.get("column", args_obj.col)
+    raw_mean, raw_std, n_ant = get_data_matrix(args_obj.ms, col, info=info)
+    col_read = info.get("column", col)
     empty = [p for p in ('XX', 'XY', 'YX', 'YY') if not np.isfinite(raw_mean[p]).any()]
     if empty:
         raise RuntimeError(f"{ms_path}: no unflagged cross-correlation sample in {col_read} {'/'.join(empty)}: the"

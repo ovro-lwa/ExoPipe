@@ -11,20 +11,23 @@ array wiring are stubbed.  What is tested:
   flagged; a bad antenna's flags cover its short listed baseline, and the list says so; the list holds every listed
   baseline and bad antenna with the evidence, the data column read and the provenance (the MS's absolute path);
 - the list is written, as the intended flags, before the flags; the MS's record (keyword HOT_BASELINE_FLAGS) is pending
-  while they are written and done after, with the counts, the list's path and its sha256; the flags, the list and the
-  record come before the plots (a plot error raises after them, and the report says so); a flag-writing error leaves the
-  intended list, a pending record and a FAILED line in the report; a failure to write the pending record writes no flag;
+  while they are written and done after, with the rule (the data column read, DATA on an MS without CORRECTED_DATA,
+  among its values), the counts, the list's path and its sha256; the flags, the list and the record come before the
+  plots (a plot error raises after them, and the report says so); a flag-writing error leaves the intended list, a
+  pending record and a FAILED line in the report; a failure to write the pending record writes no flag;
 - a rerun on an MS whose record is done, by this step version and rule (process_subband --resume_ms), reads nothing,
   leaves the FLAG column byte for byte and the first run's list and report as they are, and writes only a short report;
-  a done record by another version or rule (a new floor, say) is refused, as is a pending one; a fresh MS in the same folder (the image stage concatenates it afresh) is measured and flagged again under
-  <ms>.run<k>_*, the earlier list kept; a run with the flags off writes no record;
+  a done record by another version or rule (a new floor, say) is refused, as is a pending one; a fresh MS in the same
+  folder (the image stage concatenates it afresh) is measured and flagged again under <ms>.run<k>_*, the earlier list
+  kept; a run with the flags off writes no record;
 - an MS, or a correlation, with no unflagged sample is refused before any output; min_flag_baseline_m is required, and a
   value other than the ruled one is refused when flags are written;
 - a read or flag-writing error raises (they used to return dummy matrices / print and go on);
 - the amp-vs-uv evidence of a baseline above the envelope;
 - process_subband's step 5 (hot_baseline_step.run_step): on without the worker is refused, a worker error fails the
-  subband, the arguments are HOT_BASELINE_PARAMS', it runs the worker on an MS, and process_subband calls it (read from
-  its source: importing process_subband needs casatasks and PyBDSF).
+  subband, the arguments are HOT_BASELINE_PARAMS', run_heatmap_analysis False is refused (the worker always runs the
+  heat-map test), it runs the worker on an MS, and process_subband calls it (read from its source: importing
+  process_subband needs casatasks and PyBDSF).
 Run: python tests/test_hot_baselines_item3.py
 """
 import ast
@@ -392,6 +395,26 @@ def test_the_data_column_read_is_recorded():
     assert "  Data column read: DATA" in lines
 
 
+def test_the_record_names_the_data_column_read():
+    """The MS's record names the column the step read, not the one asked for: on an MS without CORRECTED_DATA its rule
+    says data_column:DATA, and a rerun with the same arguments is a quiet skip that leaves the FLAG column as it is."""
+    n, pr = 12, (3, 8)
+    pos = _layout(n, 31)
+    ms = _ms("datacol_record.ms", n, lambda i, j, t, c, p: 50.0 if (i, j) == pr and p in (1, 2) else _quiet(i, j),
+             ntime=2, nchan=2, seed=31)
+    FakeTable.DB[ms]["DATA"] = FakeTable.DB[ms].pop("CORRECTED_DATA")
+    with tempfile.TemporaryDirectory() as d:
+        _run_in(d, _args(ms), n, pos)
+        kv = _record(ms)
+        assert kv["state"] == "done" and kv["baselines"] == "1", kv
+        assert kv["rule"] == hbw._step_rule(_args(ms), "DATA") and kv["rule"].startswith("data_column:DATA,"), kv
+        rec, flag_bytes = FakeTable.KW[ms][hbw.STEP_RECORD_KEYWORD], FakeTable.DB[ms]["FLAG"].tobytes()
+        _run_in(d, _args(ms), n, pos)
+        assert FakeTable.DB[ms]["FLAG"].tobytes() == flag_bytes and FakeTable.KW[ms][hbw.STEP_RECORD_KEYWORD] == rec
+        assert any(x.startswith("  not rerun: this MS already holds the hot-baseline step's flags")
+                   for x in _lines(d, f"{ms}.run2"))
+
+
 def test_no_unflagged_sample_is_refused_before_any_output():
     """An MS whose every sample is flagged, or whose every XY sample is, is refused (it used to fail in a plot with
     'Invalid vmin or vmax', after the report), before the report, the flags or the list."""
@@ -500,7 +523,7 @@ def test_a_rerun_on_a_flagged_ms_changes_nothing():
         assert (kv["baselines"], kv["antennas"]) == ("1", "0"), kv
         assert os.path.realpath(kv["list"]) == os.path.realpath(os.path.join(d, f"{ms}_hot_baselines.csv")), kv
         assert kv["sha256"] == hashlib.sha256(first[f"{ms}_hot_baselines.csv"]).hexdigest(), kv
-        assert kv["rule"] == hbw._step_rule(_args(ms)) and "min_flag_baseline_m:32," in kv["rule"], kv
+        assert kv["rule"] == hbw._step_rule(_args(ms), "CORRECTED_DATA") and "min_flag_baseline_m:32," in kv["rule"], kv
         flag_bytes = FakeTable.DB[ms]["FLAG"].tobytes()
         reads = []
         gdm = hbw.get_data_matrix
@@ -715,6 +738,34 @@ def test_step_refuses_raises_and_passes_the_config():
         assert os.getcwd() == cwd
 
 
+def test_the_step_refuses_a_heat_map_switch_it_cannot_honor():
+    """HOT_BASELINE_PARAMS['run_heatmap_analysis'] False is refused: the worker always runs the heat-map test, so the
+    value would change nothing.  The subband fails, naming it, before the worker runs."""
+    log = logging.getLogger("test")
+    calls = []
+
+    class Worker:
+        @staticmethod
+        def run_diagnostics(a, logger):
+            calls.append(a)
+
+    P = config.HOT_BASELINE_PARAMS
+    old = P['run_heatmap_analysis']
+    P['run_heatmap_analysis'] = False
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            try:
+                hbs.run_step(True, Worker, "/work/50MHz_concat.ms", d, "50MHz", log)
+                raise AssertionError("run_heatmap_analysis False must be refused")
+            except RuntimeError as e:
+                assert str(e).startswith("50MHz: the hot-baseline step failed: HOT_BASELINE_PARAMS['run_heatmap_analysis']"
+                                         " is False, but this worker always runs the heat-map test"), str(e)
+        assert not calls, "the worker does not run"
+    finally:
+        P['run_heatmap_analysis'] = old
+    assert hbs.step_args("x.ms").run_heatmap is True
+
+
 def test_the_step_runs_the_worker_on_the_ms():
     """run_step with the worker on a fake MS and every value from HOT_BASELINE_PARAMS (the amp-vs-uv test on): the list is
     written in the QA directory, the long hot baseline flagged and the 28 m one not."""
@@ -747,14 +798,15 @@ def test_process_subband_runs_the_step():
 TESTS = [test_flagged_samples_are_left_out, test_without_flags_the_old_arithmetic, test_a_dead_antenna_changes_no_verdict,
          test_a_nan_row_changes_no_other_verdict, test_short_listed_baseline_not_flagged_and_listed,
          test_short_baselines_do_not_make_an_antenna_bad, test_a_bad_antennas_flags_cover_its_short_listed_baseline,
-         test_the_data_column_read_is_recorded, test_no_unflagged_sample_is_refused_before_any_output,
+         test_the_data_column_read_is_recorded, test_the_record_names_the_data_column_read,
+         test_no_unflagged_sample_is_refused_before_any_output,
          test_a_plot_error_raises_after_the_flags_and_the_list,
          test_a_flag_write_error_leaves_the_intended_list_and_a_pending_record, test_a_record_write_error_writes_no_flag,
          test_a_rerun_on_a_flagged_ms_changes_nothing, test_a_done_record_from_another_version_or_rule_is_refused,
          test_a_fresh_ms_in_the_same_folder_is_flagged_again, test_a_pending_record_is_refused,
          test_a_dry_run_writes_no_record, test_the_flag_floor_is_required_and_ruled, test_errors_raise, test_amp_vs_uv_evidence,
-         test_step_refuses_raises_and_passes_the_config, test_the_step_runs_the_worker_on_the_ms,
-         test_process_subband_runs_the_step]
+         test_step_refuses_raises_and_passes_the_config, test_the_step_refuses_a_heat_map_switch_it_cannot_honor,
+         test_the_step_runs_the_worker_on_the_ms, test_process_subband_runs_the_step]
 
 
 def main():

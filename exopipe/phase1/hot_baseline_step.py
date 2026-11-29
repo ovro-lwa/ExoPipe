@@ -8,8 +8,13 @@ from exopipe.common import pipeline_config as config
 
 
 def step_args(concat_ms):
-    """The worker's arguments: every value from HOT_BASELINE_PARAMS, none defaulted here."""
+    """The worker's arguments: every value from HOT_BASELINE_PARAMS, none defaulted here.  run_heatmap_analysis False is
+    refused: the worker always runs the heat-map test, so the value would change nothing (turning the test off would
+    change which flags are written, which needs a ruling)."""
     P = config.HOT_BASELINE_PARAMS
+    if not P['run_heatmap_analysis']:
+        raise ValueError("HOT_BASELINE_PARAMS['run_heatmap_analysis'] is False, but this worker always runs the heat-map"
+                         " test, so the value would change nothing; set it True")
 
     class HotArgs:
         ms = concat_ms
