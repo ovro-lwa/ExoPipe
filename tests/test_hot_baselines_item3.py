@@ -27,18 +27,24 @@ array wiring are stubbed.  What is tested:
   pending record and a FAILED line in the report; a failure to write the pending record writes no flag;
 - a rerun on an MS whose record is done, by this step version and rule (process_subband --resume_ms), reads nothing,
   leaves the FLAG column byte for byte and the first run's list and report as they are, and writes only a short report;
-  a done record by another version or rule (a new cutoff or known-bad list, say) is refused, as is a pending one; a
-  fresh MS in the same
-  folder (the image stage concatenates it afresh) is measured and flagged again under <ms>.run<k>_*, the earlier list
-  kept; a run with the flags off writes no record;
+  a done record by another version or rule (a new cutoff or known-bad list, say) is refused, as is a pending one; the
+  record's rule names every value that decides the flags (each one, changed alone, changes it); a fresh MS in the
+  same folder (a re-made concatenation) is measured and flagged again under <ms>.run<k>_*, the earlier list kept; a
+  run with the flags off writes no record;
 - an MS, or a correlation, with no unflagged sample is refused before any output, and so is a correlation with fewer
-  testable baselines than the window (100) in the amplitude test or the heat map; every value of step_args is required,
-  and a cutoff, window or heat-map sigma other than the ruled one is refused when flags are written;
+  testable baselines than the window (100) in the amplitude test or the heat map (exactly 100 are tested), or with a
+  robust SD of 0 at a tested baseline in either test, naming the correlation and the lengths (with the amplitude test
+  on, a heat-map refusal comes after that test's plot); every value of step_args is required, and a cutoff, window or
+  heat-map sigma other than the ruled one is refused when flags are written;
+- the heat map reads (XY + YX) / 2 (a baseline hot in XY only or in YX only is listed, one hot in XX and YY only is
+  not; the QA file's value is the mean of the two) and lists z > 5, not z = 5; the amplitude test leaves out a dead
+  antenna's baselines in every correlation, which the heat map still tests;
 - a read or flag-writing error raises (they used to return dummy matrices / print and go on);
 - the amp-vs-uv evidence of a baseline above the envelope, with its local median (a call of the version before fails);
 - process_subband's step 5 (hot_baseline_step.run_step): on without the worker is refused, a worker error fails the
   subband, the arguments are the ruled values, HOT_BASELINE_PARAMS', the subband's center and the shipped known-bad
-  list, an unknown subband and run_heatmap_analysis False are refused (the worker always runs the heat-map test), it
+  list, an unknown subband, run_heatmap_analysis False (the worker always runs the heat-map test) and run_uv_analysis
+  False (it would drop the amplitude test) are refused, it
   runs the worker on an MS with the shipped list (its 20 baselines flagged), and process_subband calls it (read from its source: importing
   process_subband needs casatasks and PyBDSF).
 Run: python tests/test_hot_baselines_item3.py
@@ -52,6 +58,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sys
 import tempfile
 import types
@@ -675,8 +682,8 @@ def test_a_done_record_from_another_version_or_rule_is_refused():
 
 
 def test_a_fresh_ms_in_the_same_folder_is_flagged_again():
-    """process_subband's image stage without --resume_ms concatenates the MS afresh in the same work dir, and QA/ keeps the
-    earlier run's list: the fresh MS carries no record, so the step measures and flags it as the first time did, under
+    """A re-made MS (process_subband's setup and peel stages, then its image stage without --resume_ms) is concatenated
+    afresh in the same work dir, and QA/ keeps the earlier run's list: the fresh MS carries no record, so the step measures and flags it as the first time did, under
     <ms>.run2_* (the earlier list and report kept), and says so in every row."""
     ms, n, pos, long_pair, short_pair = _hot_scenario("fresh.ms")
     with tempfile.TemporaryDirectory() as d:
@@ -885,7 +892,9 @@ def _study_rule_l_heat(diag, dist, n, sigma, w):
 def test_the_heat_map_is_the_studys_rule():
     """identify_bad_components lists exactly the baselines of the study's rule L (the reference above) and gives its z, on
     an array whose amplitude falls with length (the case a single threshold gets wrong: it lists the short end), with
-    NaN entries, ties in length, outliers of several sizes and a stretch of equal values (a MAD of 0 lists nothing)."""
+    NaN entries, ties in length and outliers of several sizes.  Where they differ: a stretch of equal values in length
+    order, longer than the window, has a MAD of 0, where the study's rule lists nothing (z = +inf, even for a value
+    above the stretch's); the step refuses it (PR #197 review 2), naming its lengths."""
     for seed in (1, 2, 3):
         rng = np.random.default_rng(seed)
         n = 80
@@ -901,15 +910,25 @@ def test_the_heat_map_is_the_studys_rule():
                 m[i, j] = m[j, i] = m[i, j] * f
         m[rng.random((n, n)) < 0.05] = np.nan
         m[7, :] = m[:, 7] = np.nan
-        band = np.triu((dist > 140.0) & (dist < 220.0), 1)
-        m[band] = m.T[band] = 2.0                         # a stretch of equal values in length order, longer than the window
-        bl = np.argwhere(band & np.isfinite(m))
-        in_band = tuple(int(x) for x in bl[len(bl) // 2])
-        m[in_band] = m[in_band[::-1]] = 2.5               # inside it: MAD 0, so z = +inf, which lists nothing
         np.fill_diagonal(m, np.nan)
         m = np.where(np.isfinite(m) & np.isfinite(m.T), m, np.nan)
+        flat = m.copy()                                   # a stretch of equal values in length order, longer than the window
+        band = np.triu((dist > 140.0) & (dist < 220.0), 1) & np.isfinite(flat)
+        flat[band] = 2.0
+        flat.T[band] = 2.0
+        bl = np.argwhere(band)
+        in_band = tuple(int(x) for x in bl[len(bl) // 2])
+        flat[in_band] = flat[in_band[::-1]] = 2.5         # inside it: MAD 0, so the study's z = +inf, which lists nothing
+        flat_ref, zflat, _, _ = _study_rule_l_heat(flat, dist, n, 5.0, 100)
+        assert zflat[in_band] == np.inf and in_band not in flat_ref, (seed, zflat[in_band])
+        try:
+            hbw.identify_bad_components(flat, dist, n, None, 5.0, 0.25, 100)
+            raise AssertionError(f"seed {seed}: a robust SD of 0 must be refused")
+        except RuntimeError as e:
+            got_span = re.search(r"heat map, \(XY\+YX\)/2: the robust SD is 0 at \d+ of \d+ tested baselines, "
+                                 r"([0-9.]+) to ([0-9.]+) m long", str(e))
+            assert got_span and 140.0 < float(got_span.group(1)) <= float(got_span.group(2)) < 220.0, str(e)
         ref, zref, _, _ = _study_rule_l_heat(m, dist, n, 5.0, 100)
-        assert zref[in_band] == np.inf and in_band not in ref, (seed, zref[in_band])
         ev = {}
         hm, bad, _ = hbw.identify_bad_components(m, dist, n, None, 5.0, 0.25, 100, evidence=ev)
         got = {tuple(sorted((int(u), int(v)))) for u, v in hm}
@@ -1092,7 +1111,8 @@ def _ring(n, radius=300.0):
 
 def test_too_few_testable_baselines_are_refused_before_any_output():
     """A correlation with fewer testable baselines than the window (100) is refused by the amplitude test, and a heat map
-    with fewer is refused too (they used to be skipped, listing nothing), before any output and with FLAG unchanged:
+    with fewer is refused too (they used to be skipped, listing nothing), before any output and with FLAG unchanged (the
+    heat map's case runs with the amplitude test off; with it on, that test's plot is written first):
     14 antennas on a ring give 91 baselines, all longer than the cutoff.  With 15 (105 baselines) the 9x outlier is
     listed and flagged."""
     out = (2, 9)
@@ -1121,14 +1141,14 @@ def test_too_few_testable_baselines_are_refused_before_any_output():
 
 def test_an_antenna_is_bad_only_above_the_threshold():
     """The whole-antenna rule is "more than (n_ant - 1) x threshold": with 41 antennas and 0.25 (10 baselines), an antenna
-    on exactly 10 listed baselines stays good and one on 11 is bad (the heat map itself lists nothing here: equal
-    values, a MAD of 0)."""
+    on exactly 10 listed baselines stays good and one on 11 is bad (the heat map itself lists nothing here: quiet
+    values from 1.00 to 1.02)."""
     n = 41
     pos = _layout(n, 47)
     dist = np.linalg.norm(pos[:, None, :] - pos[None, :, :], axis=2)
+    quiet = np.fromfunction(lambda i, j: 1.0 + 0.002 * ((7 * i + 3 * j) % 11), (n, n))
     for k, want in ((10, set()), (11, {0})):
-        hm, bad, _ = hbw.identify_bad_components(np.ones((n, n)), dist, n, [(0, j) for j in range(1, k + 1)], 5.0, 0.25,
-                                                 100)
+        hm, bad, _ = hbw.identify_bad_components(quiet, dist, n, [(0, j) for j in range(1, k + 1)], 5.0, 0.25, 100)
         assert list(hm) == [] and {int(x) for x in bad} == want, (k, hm, bad)
 
 
@@ -1245,9 +1265,11 @@ def test_step_refuses_raises_and_passes_the_config():
         assert os.getcwd() == cwd
 
 
-def test_the_step_refuses_a_heat_map_switch_it_cannot_honor():
-    """HOT_BASELINE_PARAMS['run_heatmap_analysis'] False is refused: the worker always runs the heat-map test, so the
-    value would change nothing.  The subband fails, naming it, before the worker runs."""
+def test_the_step_refuses_a_test_switch_it_cannot_honor():
+    """HOT_BASELINE_PARAMS['run_heatmap_analysis'] False is refused (the worker always runs the heat-map test, so the
+    value would change nothing), and so is run_uv_analysis False: it would drop the amplitude test, which the ruling
+    runs (PR #197 review 2: the heat map alone lists other baselines, and nothing refused it).  The subband fails,
+    naming the key, before the worker runs; step_args passes both on as True."""
     log = logging.getLogger("test")
     calls = []
 
@@ -1257,20 +1279,23 @@ def test_the_step_refuses_a_heat_map_switch_it_cannot_honor():
             calls.append(a)
 
     P = config.HOT_BASELINE_PARAMS
-    old = P['run_heatmap_analysis']
-    P['run_heatmap_analysis'] = False
-    try:
-        with tempfile.TemporaryDirectory() as d:
-            try:
-                hbs.run_step(True, Worker, "/work/50MHz_concat.ms", d, "50MHz", log)
-                raise AssertionError("run_heatmap_analysis False must be refused")
-            except RuntimeError as e:
-                assert str(e).startswith("50MHz: the hot-baseline step failed: HOT_BASELINE_PARAMS['run_heatmap_analysis']"
-                                         " is False, but this worker always runs the heat-map test"), str(e)
-        assert not calls, "the worker does not run"
-    finally:
-        P['run_heatmap_analysis'] = old
-    assert hbs.step_args("x.ms", "50MHz").run_heatmap is True
+    for key, says in (("run_heatmap_analysis", "is False, but this worker always runs the heat-map test"),
+                      ("run_uv_analysis", "is False, which would drop the amplitude test")):
+        old = P[key]
+        P[key] = False
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                try:
+                    hbs.run_step(True, Worker, "/work/50MHz_concat.ms", d, "50MHz", log)
+                    raise AssertionError(f"{key} False must be refused")
+                except RuntimeError as e:
+                    assert str(e).startswith(f"50MHz: the hot-baseline step failed: HOT_BASELINE_PARAMS['{key}'] {says}"), \
+                        str(e)
+            assert not calls, "the worker does not run"
+        finally:
+            P[key] = old
+    a = hbs.step_args("x.ms", "50MHz")
+    assert (a.run_heatmap, a.run_uv) == (True, True), (a.run_heatmap, a.run_uv)
 
 
 def test_the_step_runs_the_worker_on_the_ms():
@@ -1319,6 +1344,210 @@ def test_process_subband_runs_the_step():
     assert len(top) == 1, "hot_baseline_step is imported at the top level"
 
 
+def test_the_heat_map_reads_the_mean_of_xy_and_yx():
+    """The heat map's input is (XY + YX) / 2 of the unflagged-sample means (PR #197 review 2: `diag_matrix =
+    raw_mean['XY']` passed every test).  With the amplitude test off, a baseline hot in XY only and one hot in YX only
+    are listed and one hot in XX and YY only is not; the QA file's heatmap_value of every baseline from the cutoff is
+    (XY + YX) / 2 of get_data_matrix's means (read before the run, which flags), to 1e-8, and blank below it."""
+    n = 30
+    pos = _layout(n, 61)
+    dist = np.linalg.norm(pos[:, None, :] - pos[None, :, :], axis=2)
+    xy_only, yx_only, xxyy_only = (1, 20), (4, 17), (8, 26)
+    for pr in (xy_only, yx_only, xxyy_only):
+        assert dist[pr] > CUT50, (pr, dist[pr])
+
+    def amp(i, j, t, c, p):
+        hot = ((i, j) == xy_only and p == 1) or ((i, j) == yx_only and p == 2) or ((i, j) == xxyy_only and p in (0, 3))
+        return 50.0 if hot else _quiet(i, j)
+
+    ms = _ms("xyyx.ms", n, amp, ntime=2, nchan=2, seed=17)
+    mean, _, _ = hbw.get_data_matrix(ms)
+    want = (mean["XY"] + mean["YX"]) / 2.0
+    with tempfile.TemporaryDirectory() as d:
+        _run_in(d, _args(ms), n, pos)
+        listed = set(_pairs(_rows(d, ms)))
+        qa = _tests(d, ms)
+    assert listed == {xy_only, yx_only}, listed
+    n_tested = 0
+    for (i, j), r in qa.items():
+        if dist[i, j] < CUT50:
+            assert r["heatmap_value"] == "", ((i, j), r["heatmap_value"])
+            continue
+        n_tested += 1
+        assert np.isclose(float(r["heatmap_value"]), want[i, j], rtol=1e-8, atol=0), ((i, j), r["heatmap_value"],
+                                                                                         want[i, j])
+    assert n_tested == int(np.sum(np.triu(dist >= CUT50, k=1))), n_tested
+
+
+def test_every_value_that_decides_the_flags_is_in_the_record():
+    """The record's rule names every value that decides which flags the step writes, so that a rerun with another value
+    is refused, not skipped (PR #197 review 2: uv_sigma, bad_antenna_threshold, local_window and uv_test could each be
+    dropped from it with no test failing; a --resume_ms on a set done at uv_sigma 7 would then be skipped at 6).  The
+    rule's keys in order, and each value changed alone changes its own key and no other."""
+    keys = ["data_column", "subband", "cutoff_wavelengths", "cutoff_frequency", "cutoff_frequency_hz", "cutoff_m",
+            "local_window", "heatmap_sigma", "mad_to_sd", "uv_test", "uv_sigma", "bad_antenna_threshold", "antenna_flags",
+            "baseline_flags", "known_bad_version", "known_bad_sha256"]
+
+    def fields(rule):
+        return dict(kv.split(":", 1) for kv in rule.split(","))
+
+    base = hbw._step_rule(_args("x.ms"), "CORRECTED_DATA", F50, CUT50)
+    assert [kv.split(":", 1)[0] for kv in base.split(",")] == keys, base
+    f0 = fields(base)
+    for key, kw, col, freq, cut in (
+            ("data_column", {}, "DATA", F50, CUT50),
+            ("subband", dict(subband="64MHz"), "CORRECTED_DATA", F50, CUT50),
+            ("cutoff_wavelengths", dict(min_baseline_wavelengths=9.0), "CORRECTED_DATA", F50, CUT50),
+            ("cutoff_frequency_hz", {}, "CORRECTED_DATA", F50 + 1.0, CUT50),
+            ("cutoff_m", {}, "CORRECTED_DATA", F50, CUT50 + 0.001),
+            ("local_window", dict(local_window=101), "CORRECTED_DATA", F50, CUT50),
+            ("heatmap_sigma", dict(sigma=6.0), "CORRECTED_DATA", F50, CUT50),
+            ("uv_test", dict(run_uv=True), "CORRECTED_DATA", F50, CUT50),
+            ("uv_sigma", dict(uv_sigma=6.0), "CORRECTED_DATA", F50, CUT50),
+            ("bad_antenna_threshold", dict(threshold=0.3), "CORRECTED_DATA", F50, CUT50),
+            ("antenna_flags", dict(apply_antenna_flags=False), "CORRECTED_DATA", F50, CUT50),
+            ("baseline_flags", dict(apply_baseline_flags=False), "CORRECTED_DATA", F50, CUT50),
+            ("known_bad_version", dict(known_bad=_kb(version=2)), "CORRECTED_DATA", F50, CUT50),
+            ("known_bad_sha256", dict(known_bad=_kb(sha="1" * 64)), "CORRECTED_DATA", F50, CUT50)):
+        f = fields(hbw._step_rule(_args("x.ms", **kw), col, freq, cut))
+        assert [k for k in keys if f[k] != f0[k]] == [key], (key, f, f0)
+    old = hbs.MAD_TO_SD
+    hbs.MAD_TO_SD = 1.5
+    try:
+        f = fields(hbw._step_rule(_args("x.ms"), "CORRECTED_DATA", F50, CUT50))
+    finally:
+        hbs.MAD_TO_SD = old
+    assert [k for k in keys if f[k] != f0[k]] == ["mad_to_sd"], f
+
+
+def test_the_amplitude_test_leaves_out_dead_antennas():
+    """The amplitude test leaves out every baseline of a dead antenna (its XX median below 0.2 of the global median) in
+    all four correlations, and the heat map still tests them (PR #197 review 2: `is_ignored = is_short_baseline` passed
+    every test).  Antenna 7 is unflagged with XX at 0.1, the rest about 1: from the cutoff, its baselines are blank in
+    every uv_* column of the QA file and have a heatmap_value, and every other baseline has all of them."""
+    n, dead = 30, 7
+    pos = _layout(n, 67)
+    dist = np.linalg.norm(pos[:, None, :] - pos[None, :, :], axis=2)
+
+    def amp(i, j, t, c, p):
+        return 0.1 if dead in (i, j) and p == 0 else _quiet(i, j)
+
+    ms = _ms("deadxx.ms", n, amp, ntime=2, nchan=2, seed=19)
+    with tempfile.TemporaryDirectory() as d:
+        _run_in(d, _args(ms, run_uv=True), n, pos)
+        qa = _tests(d, ms)
+        listed = set(_pairs(_rows(d, ms)))
+    uv_cols = [f"uv_{p}_{k}" for p in ("XX", "XY", "YX", "YY") for k in ("amp", "local_median", "threshold")]
+    n_dead = n_other = 0
+    for (i, j), r in qa.items():
+        if dist[i, j] < CUT50:
+            continue
+        if dead in (i, j):
+            n_dead += 1
+            assert all(r[c] == "" for c in uv_cols) and r["heatmap_value"] != "", ((i, j), r)
+        else:
+            n_other += 1
+            assert all(r[c] != "" for c in uv_cols) and r["heatmap_value"] != "", ((i, j), r)
+    assert n_dead >= 20 and n_other >= 300 and listed == set(), (n_dead, n_other, listed)
+
+
+def test_a_robust_sd_of_0_is_refused_in_both_tests():
+    """Where more than half of the baselines in a centered window equal their own local medians, the robust SD is 0 and
+    the threshold would be the local median itself: the amplitude test listed every baseline above it there and the
+    heat map none (PR #197 review 2).  Both tests refuse it, naming the correlation and the lengths, before the report,
+    the QA file, the list, the record and any flag.  Here every sample is exactly 1 (real), so every tested baseline,
+    from the cutoff, has a robust SD of 0."""
+    n = 30
+    pos = _layout(n, 71)
+    dist = np.linalg.norm(pos[:, None, :] - pos[None, :, :], axis=2)
+    lengths = dist[np.triu_indices(n, k=1)]
+    tested = lengths[lengths >= CUT50]
+    span = f"{len(tested)} of {len(tested)} tested baselines, {tested.min():.2f} to {tested.max():.2f} m long"
+    for run_uv, says in ((True, f"amplitude test, XX: the robust SD is 0 at {span}"),
+                         (False, f"heat map, (XY+YX)/2: the robust SD is 0 at {span}")):
+        ms = _ms(f"flat{int(run_uv)}.ms", n, lambda i, j, t, c, p: 1.0, ntime=2, nchan=2, seed=23)
+        FakeTable.DB[ms]["CORRECTED_DATA"][:] = 1.0
+        flags0 = FakeTable.DB[ms]["FLAG"].copy()
+        with tempfile.TemporaryDirectory() as d:
+            try:
+                _run_in(d, _args(ms, run_uv=run_uv), n, pos)
+                raise AssertionError(f"run_uv={run_uv}: a robust SD of 0 must be refused")
+            except RuntimeError as e:
+                assert says in str(e) and str(e).endswith("refused, not decided"), str(e)
+            assert os.listdir(d) == [], os.listdir(d)
+        assert (FakeTable.DB[ms]["FLAG"] == flags0).all()
+        assert hbw.STEP_RECORD_KEYWORD not in FakeTable.KW[ms]
+    # where only a stretch of lengths has it, the amplitude test's error names that stretch's lengths (140 to 220 m)
+    rng = np.random.default_rng(5)
+    n = 80
+    pos = np.zeros((n, 3))
+    pos[:, 0], pos[:, 1] = rng.uniform(-500, 500, n), rng.uniform(-500, 500, n)
+    dist = np.linalg.norm(pos[:, None, :] - pos[None, :, :], axis=2)
+    m = 5.0 * np.exp(-dist / 200.0) + 1.0 + 0.05 * rng.standard_normal((n, n))
+    m = (m + m.T) / 2
+    m[(dist > 140.0) & (dist < 220.0)] = 2.0
+    np.fill_diagonal(m, np.nan)
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            hbw.analyze_amp_vs_uv({p: m.copy() for p in ("XX", "XY", "YX", "YY")}, pos, n, min_dist_m=CUT50,
+                                  sigma_cut=7.0, plot_prefix=os.path.join(d, "flat"), window_size=100)
+            raise AssertionError("a stretch with a robust SD of 0 must be refused")
+        except RuntimeError as e:
+            got = re.search(r"amplitude test, XX: the robust SD is 0 at \d+ of \d+ tested baselines, ([0-9.]+) to"
+                            r" ([0-9.]+) m long", str(e))
+            assert got and 140.0 < float(got.group(1)) <= float(got.group(2)) < 220.0, str(e)
+        assert os.listdir(d) == [], os.listdir(d)
+
+
+def test_exactly_the_window_is_tested_and_one_fewer_refused():
+    """Exactly `window` (100) testable baselines are tested and 99 are refused, in the amplitude test and in the heat map
+    (PR #197 review 2: refusing at 100, or only below 95, passed every test).  15 antennas on a ring give 105
+    baselines, all longer than the cutoff; 5 or 6 of them are fully flagged."""
+    n = 15
+    pos = _ring(n)
+    gone = [(0, 1), (2, 5), (3, 9), (4, 12), (6, 13), (7, 11)]
+    for run_uv, col, says in ((True, "uv_XX_amp", "amplitude test, XX: 99 testable baselines"),
+                              (False, "heatmap_value", "heat map: 99 testable baselines")):
+        for k in (5, 6):
+            off = set(gone[:k])
+            ms = _ms(f"win{int(run_uv)}{k}.ms", n, lambda i, j, t, c, p: _quiet(i, j),
+                     lambda i, j, t, c, p, off=off: (i, j) in off, ntime=2, nchan=2, seed=31)
+            with tempfile.TemporaryDirectory() as d:
+                if k == 5:
+                    _run_in(d, _args(ms, run_uv=run_uv), n, pos)
+                    qa = _tests(d, ms)
+                    assert sum(1 for r in qa.values() if r[col] != "") == 100, (run_uv, k)
+                    continue
+                try:
+                    _run_in(d, _args(ms, run_uv=run_uv), n, pos)
+                    raise AssertionError(f"run_uv={run_uv}: 99 testable baselines must be refused")
+                except RuntimeError as e:
+                    assert says in str(e), str(e)
+
+
+def test_a_heat_map_z_of_exactly_sigma_is_not_listed():
+    """The heat map lists z > sigma, not z >= sigma, as the study's rule does (PR #197 review 2: >= passed every test):
+    with length_local_z replaced so that one baseline has z exactly 5 and another 5.000001, only the second is listed."""
+    n = 20
+    pos = _layout(n, 73)
+    dist = np.linalg.norm(pos[:, None, :] - pos[None, :, :], axis=2)
+
+    def fake(combined, dist_m, window):
+        med, mad, z = (np.full((n, n), np.nan) for _ in range(3))
+        iu = np.triu_indices(n, k=1)
+        med[iu], mad[iu], z[iu] = 1.0, 0.01, 0.0
+        z[0, 1], z[0, 2] = 5.0, 5.000001
+        return med, mad, z
+
+    old = hbw.length_local_z
+    hbw.length_local_z = fake
+    try:
+        hm, bad, _ = hbw.identify_bad_components(np.ones((n, n)), dist, n, None, 5.0, 0.25, 100)
+    finally:
+        hbw.length_local_z = old
+    assert sorted(tuple(int(x) for x in b) for b in hm) == [(0, 2)] and bad == set(), (hm, bad)
+
+
 TESTS = [test_flagged_samples_are_left_out, test_without_flags_the_old_arithmetic, test_a_dead_antenna_changes_no_verdict,
          test_a_nan_row_changes_no_other_verdict, test_a_short_hot_baseline_is_not_tested,
          test_short_baselines_do_not_make_an_antenna_bad, test_a_bad_antennas_flags_cover_its_short_baselines,
@@ -1336,8 +1565,11 @@ TESTS = [test_flagged_samples_are_left_out, test_without_flags_the_old_arithmeti
          test_the_amplitude_test_on_equal_lengths_is_the_written_out_arithmetic, test_no_earlier_flag_is_cleared,
          test_too_few_testable_baselines_are_refused_before_any_output, test_an_antenna_is_bad_only_above_the_threshold,
          test_errors_raise, test_amp_vs_uv_evidence,
-         test_step_refuses_raises_and_passes_the_config, test_the_step_refuses_a_heat_map_switch_it_cannot_honor,
-         test_the_step_runs_the_worker_on_the_ms, test_process_subband_runs_the_step]
+         test_step_refuses_raises_and_passes_the_config, test_the_step_refuses_a_test_switch_it_cannot_honor,
+         test_the_step_runs_the_worker_on_the_ms, test_process_subband_runs_the_step,
+         test_the_heat_map_reads_the_mean_of_xy_and_yx, test_every_value_that_decides_the_flags_is_in_the_record,
+         test_the_amplitude_test_leaves_out_dead_antennas, test_a_robust_sd_of_0_is_refused_in_both_tests,
+         test_exactly_the_window_is_tested_and_one_fewer_refused, test_a_heat_map_z_of_exactly_sigma_is_not_listed]
 
 
 def main():

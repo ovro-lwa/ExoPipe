@@ -30,8 +30,14 @@ if not SYSTEM_CONFIG:
 # 3 = both tests and their flags from 8.5 wavelengths, the length-local heat-map threshold, the known-bad list flagged at any
 # length (Gregg 2026-11-29, ledger PEEL-DECISIONS-6-GREGG-20261129; the rule is in hot_baseline_step's docstring);
 # 3.1 = PR #197 review 1's fixes: a correlation with fewer testable baselines than the window refused in both tests (was
-# skipped), the amplitude test's lengths stable-sorted as the heat map's, the QA file's lengths at full precision.
-STEP_VERSION = "hot_baselines 3.1 (2026-11-29)"
+# skipped), the amplitude test's lengths stable-sorted as the heat map's, the QA file's lengths at full precision;
+# 3.2 = PR #197 review 2's fixes: a robust SD of 0 at a tested baseline is refused in both tests (the amplitude test
+# listed every baseline above its local median there, the heat map none); nothing else changes what the step flags.
+STEP_VERSION = "hot_baselines 3.2 (2026-11-29)"
+# How to re-make a refused MS: the image stage deletes the per-snapshot sets right after the concatenation (unless
+# --skip-cleanup), so the MS is made again from setup and peel.
+REMAKE = ("re-make it (rerun process_subband's setup and peel stages, then its image stage without --resume_ms: the"
+          " image stage deletes the per-snapshot sets right after the concatenation unless --skip-cleanup)")
 
 # --- 2. HELPERS ---
 def extract_ant_number(name):
@@ -210,11 +216,13 @@ def analyze_amp_vs_uv(raw_mean, pos_array, n_ant, *, min_dist_m, sigma_cut, plot
     MAD_TO_SD x the same rolling median of each baseline's absolute deviation from its own rolling median (pandas'
     centered window: window_size // 2 baselines before a baseline and the rest after it, so at the two ends of the
     length order it holds only those inside the sort, down to 50 and 51 baselines for 100; at least 10).  A correlation
-    with fewer than window_size testable baselines is refused (RuntimeError), not skipped.  `evidence` (a dict,
-    optional) receives per listed baseline (lo, hi) its largest amplitude over the envelope: (ratio, pol, amplitude,
-    envelope, local median).  `local` (a dict, optional) receives per correlation (local median, envelope) as n_ant x
-    n_ant matrices (upper triangle; NaN where the baseline was not tested).  Keyword-only, so that a call of the
-    version before (mean_freq fourth) fails loudly."""
+    with fewer than window_size testable baselines is refused (RuntimeError), not skipped, and so is one with a robust
+    SD of 0 at a tested baseline (more than half of the baselines in its centered window equal their own local
+    medians), where the envelope would be the local median itself; the error names the correlation and the lengths.
+    `evidence` (a dict, optional) receives per listed baseline (lo, hi) its largest amplitude over the envelope:
+    (ratio, pol, amplitude, envelope, local median).  `local` (a dict, optional) receives per correlation (local median,
+    envelope) as n_ant x n_ant matrices (upper triangle; NaN where the baseline was not tested).  Keyword-only, so that
+    a call of the version before (mean_freq fourth) fails loudly."""
     uv_dist_mat = np.linalg.norm(pos_array[:, None, :] - pos_array[None, :, :], axis=2)
     mask = np.triu(np.ones((n_ant, n_ant), dtype=bool), k=1)
     mad_to_sd = hot_baseline_step.MAD_TO_SD
@@ -260,6 +268,14 @@ def analyze_amp_vs_uv(raw_mean, pos_array, n_ant, *, min_dist_m, sigma_cut, plot
         roll_med = df_roll['amp'].rolling(window=window_size, center=True, min_periods=10).median().bfill().ffill()
         abs_diff = (df_roll['amp'] - roll_med).abs()
         roll_mad = abs_diff.rolling(window=window_size, center=True, min_periods=10).median().bfill().ffill()
+        zero = roll_mad.values == 0
+        if zero.any():
+            plt.close(fig)
+            raise RuntimeError(f"amplitude test, {pol}: the robust SD is 0 at {int(zero.sum())} of {len(s_amps)} tested"
+                               f" baselines, {s_dists[zero].min():.2f} to {s_dists[zero].max():.2f} m long (more than"
+                               f" half of the baselines in each one's centered window of {window_size} equal their own"
+                               " local medians), so the envelope there would be the local median itself: refused, not"
+                               " decided")
         envelope_sorted = roll_med.values + (sigma_cut * mad_to_sd * roll_mad.values)
 
         bad_mask_sorted = (s_amps > envelope_sorted)
@@ -310,7 +326,7 @@ def length_local_z(combined_matrix, dist_m, window):
     absolute deviation from its own rolling median (the MAD); z = (value - median) / (MAD_TO_SD x MAD).  The
     arithmetic of the 55-record study's rule L (peel chat, scripts/hot_xyyx_multinight_summary_20261129.py, rules()).
     Returns the n x n matrices (median, MAD, z), NaN outside the tested upper triangle (z is not finite where the MAD
-    is 0)."""
+    is 0, which identify_bad_components refuses)."""
     n = combined_matrix.shape[0]
     med_m, mad_m, z_m = (np.full((n, n), np.nan) for _ in range(3))
     iu = np.triu_indices(n, k=1)
@@ -330,19 +346,28 @@ def length_local_z(combined_matrix, dist_m, window):
 def identify_bad_components(combined_matrix, dist_m, n_ant, extra_bad_baselines, sigma_cut, threshold_percent, window,
                             short=None, evidence=None):
     """The hot baselines of the heat map and the bad antennas.  A baseline is hot when its value is more than sigma_cut
-    robust standard deviations above the median of the `window` baselines nearest in length (length_local_z: a finite
-    z > sigma_cut, as in the study; a MAD of 0 lists nothing); NaN entries are not tested and change no other verdict.
+    robust standard deviations above the median of the `window` baselines nearest in length (length_local_z: z >
+    sigma_cut, as in the study); NaN entries are not tested and change no other verdict.
     An antenna is bad when more than (n_ant - 1) x threshold_percent of its baselines are hot or in extra_bad_baselines
     (the amplitude test's list), leaving out those marked in `short` (an n x n bool matrix, optional).  Fewer than
     `window` finite upper-triangle entries are refused (RuntimeError): the length-local threshold needs `window` of
-    them.  `evidence` (a dict, optional) receives the local median, MAD, threshold (median + sigma_cut x MAD_TO_SD x
-    MAD) and z as n x n matrices, the listed-baseline count per antenna and the count an antenna must exceed."""
+    them.  So is a MAD of 0 at a tested baseline (more than half of the baselines in its centered window equal their
+    own local medians), where the threshold would be the local median itself (the study's arithmetic listed nothing
+    there); the error names the lengths.  `evidence` (a dict, optional) receives the local median, MAD, threshold
+    (median + sigma_cut x MAD_TO_SD x MAD) and z as n x n matrices, the listed-baseline count per antenna and the count
+    an antenna must exceed."""
     mask_tri = np.triu(np.ones_like(combined_matrix, dtype=bool), k=1)
     n_tested = int(np.isfinite(combined_matrix[mask_tri]).sum())
     if n_tested < window:
         raise RuntimeError(f"heat map: {n_tested} testable baselines (finite, from the cutoff, not listed by the amplitude"
                            f" test), fewer than its window of {window}: refused, not skipped")
     med_m, mad_m, z_m = length_local_z(combined_matrix, dist_m, window)
+    zero = mask_tri & (mad_m == 0)
+    if zero.any():
+        raise RuntimeError(f"heat map, (XY+YX)/2: the robust SD is 0 at {int(zero.sum())} of {n_tested} tested baselines,"
+                           f" {dist_m[zero].min():.2f} to {dist_m[zero].max():.2f} m long (more than half of the"
+                           f" baselines in each one's centered window of {window} equal their own local medians), so"
+                           " the threshold there would be the local median itself: refused, not decided")
     with np.errstate(invalid='ignore'):
         hot = np.isfinite(z_m) & (z_m > sigma_cut)
     rows, cols = np.where(hot & mask_tri)
@@ -611,11 +636,14 @@ def run_diagnostics(args_obj, logger):
     (process_subband --resume_ms: measured again, it would leave the step's own flags out of its statistics and flag more
     each time), and the run writes only a short report saying so; an MS whose record is done but made by another version or
     rule (the MS holds another rule's flags), or pending (a run stopped between the start of its flags and its done record,
-    so the MS may hold part of them), is refused: re-make it (the image stage without --resume_ms concatenates it afresh).
-    A failure while flagging or plotting is added to the report and raises.  Refused before any output: a missing
+    so the MS may hold part of them), is refused: REMAKE says how.  A failure while flagging or plotting is added to
+    the report and raises.  Refused before any output: a missing
     argument of step_args; a min_baseline_wavelengths, local_window or sigma other than the ruled one when any flag is
     written; an MS whose mean channel frequency is not its subband's (cutoff_length); a known-bad antenna the MS does not
-    have (hot_baseline_step.known_bad_rows); an MS with a correlation that has no unflagged cross-correlation sample."""
+    have (hot_baseline_step.known_bad_rows); an MS with a correlation that has no unflagged cross-correlation sample.
+    Refused before the report, the QA file, the list, the record and any flag: either test with fewer testable
+    baselines than the window, or with a robust SD of 0 at a tested baseline (with the amplitude test on, a heat-map
+    refusal comes after the amplitude test's plot, <stem>_diagnosis_amp_vs_uv.png, which a rerun overwrites)."""
     logger.info("Starting Hot Baseline Analysis...")
     a = args_obj
     for k in ("min_baseline_wavelengths", "local_window", "sigma", "subband", "subband_center_hz", "freq_tol_hz",
@@ -652,11 +680,10 @@ def run_diagnostics(args_obj, logger):
                     f" ({held}); measured again, it would leave them out of its statistics and flag more")
         elif rec.get("state") == "done":
             note = (f"REFUSED: this MS holds flags made by {held}; this run is step_version={STEP_VERSION}; rule={rule};"
-                    " re-make it (process_subband's image stage without --resume_ms concatenates it afresh)")
+                    f" {REMAKE}")
         else:
             note = (f"REFUSED: this MS's hot-baseline record is not done ({held}): a run stopped while writing its flags,"
-                    " so the MS may hold part of them; re-make it (process_subband's image stage without --resume_ms"
-                    " concatenates it afresh)")
+                    f" so the MS may hold part of them; {REMAKE}")
         with open(report_path, "w") as f:
             f.write("\n".join(["[HOT BASELINE REPORT]", f"  {note}", f"  MS: {ms_path}",
                                f"  Step version: {STEP_VERSION}"]) + "\n")
@@ -800,8 +827,8 @@ def run_diagnostics(args_obj, logger):
                                     f" sha256={sha}")
         except Exception as e:
             why = (f"FAILED while writing the flags ({type(e).__name__}: {e}): the MS may hold part of them, and a rerun"
-                   " on it is refused (its record is not done); re-make it (the image stage without --resume_ms"
-                   f" concatenates it afresh); the intended list is {pending if os.path.exists(pending) else final}")
+                   f" on it is refused (its record is not done); {REMAKE}; the intended list is"
+                   f" {pending if os.path.exists(pending) else final}")
             _append_to_report(report_path, why)
             raise RuntimeError(f"{ms_path}: {why}") from e
     else:

@@ -48,8 +48,9 @@ _ANTENNA_NAME = re.compile(r"LWA-?(\d+)")
 
 def antenna_number(name):
     """The antenna number of an antenna name: "LWA128" and "LWA014" (the MS ANTENNA NAME form) or "LWA-128" (the form of
-    the records and the array's spreadsheet).  The one place where the step reads antenna names, for the known-bad list
-    and for the MS alike; a name of another form is refused."""
+    the records and the array's spreadsheet).  The one place where the step's tests and flags read antenna names, for
+    the known-bad list and for the MS alike; a name of another form is refused.  (The plots label antennas with
+    hot_baseline_worker.extract_ant_number, which decides nothing.)"""
     m = _ANTENNA_NAME.fullmatch(str(name).strip())
     if m is None:
         raise ValueError(f"antenna name {name!r} is not of the form LWA<number> or LWA-<number>")
@@ -109,14 +110,19 @@ def step_args(concat_ms, subband):
     """The worker's arguments: the ruled values above, the known-bad list (load_known_bad), the subband's center frequency
     and the tolerance of the MS's frequency check (cfg.SUBBAND_FREQ_HZ, cfg.CHANNEL_BW_HZ), and HOT_BASELINE_PARAMS'
     uv_sigma, bad_antenna_threshold, apply_flags, run_uv_analysis and run_heatmap_analysis; none defaulted here.  Refused:
-    a subband that is not one of cfg.SUBBAND_FREQ_HZ, and run_heatmap_analysis False (the worker always runs the heat-map
+    a subband that is not one of cfg.SUBBAND_FREQ_HZ; run_heatmap_analysis False (the worker always runs the heat-map
     test, so the value would change nothing; turning the test off would change which flags are written, which needs a
-    ruling)."""
+    ruling); and run_uv_analysis False, which would drop the amplitude test: the ruling has both tests run, and the
+    heat map alone lists other baselines."""
     from exopipe.common import phase2_config as cfg     # exact frequencies; imported here so that this module stays light
     P = config.HOT_BASELINE_PARAMS
     if not P['run_heatmap_analysis']:
         raise ValueError("HOT_BASELINE_PARAMS['run_heatmap_analysis'] is False, but this worker always runs the heat-map"
                          " test, so the value would change nothing; set it True")
+    if not P['run_uv_analysis']:
+        raise ValueError("HOT_BASELINE_PARAMS['run_uv_analysis'] is False, which would drop the amplitude test: the"
+                         " ruling has both tests run (PEEL-DECISIONS-6-GREGG-20261129), and turning one off changes"
+                         " which flags are written, which needs a ruling; set it True")
     if subband not in cfg.SUBBAND_FREQ_HZ:
         raise ValueError(f"subband {subband!r} is not one of cfg.SUBBAND_FREQ_HZ: no center frequency to check the MS's"
                          " against")
