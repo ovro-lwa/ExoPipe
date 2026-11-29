@@ -14,18 +14,23 @@ real sets).  The step therefore multiplies each sample by p = exp(s 2 pi i w nu_
 chgcentre) w and nu_k the channel's SPECTRAL_WINDOW frequency, takes the mean M of these products, and subtracts M conj(p).
 When w_old is constant per baseline, its factor is common to all rows of a baseline and cancels, so the result is the
 study's subtraction made before chgcentre, re-phased.  That condition is checked: right before chgcentre the image stage
-measures each baseline's spread of w over the hour (record_input_frame, kept as the MS keyword FRAME_KEYWORD), and the step
-refuses when a spread exceeds W_SPREAD_TOL_M or when the MS has no such record (an MS resumed past chgcentre without one).
+measures each baseline's spread of w over the hour (record_input_frame, kept as the MS keyword FRAME_KEYWORD) and refuses the
+hour there, so that the subband fails before chgcentre, when a spread exceeds W_SPREAD_TOL_M, a w is not finite, or the MS
+has no record of its own (a resumed MS without one); the step checks the same record again before it writes anything.  s
+belongs to the chgcentre binary it was measured with: with the step on, the image stage runs CHGCENTRE_BIN, checks its
+sha256 (CHGCENTRE_SHA256) before any work (check_chgcentre), and the record names it.
 
 The result goes into a separate column, COLUMN, which only the hour V step images (pol V, category deep): image() writes it
 just before that step's wsclean run and removes it right after (also when the step or the run fails), so the MS carries the
 extra column (as large as its source column) only during that one run; the step refuses unless the MS's file system has
-FREE_FACTOR x the column's size free.  The step's record goes to the run's QA folder as JSON (hour_v_own_mean_<subband>.json)
-and is image()'s return value, for the image header's provenance; none of it stays in the MS.  XX and YY are copied
+FREE_FACTOR x the column's value bytes plus WSCLEAN_OUTPUT_BYTES free (that refusal fails the subband too: free space is
+transient, and a --resume_ms run retries it).  The step's record goes to the run's QA folder as JSON
+(hour_v_own_mean_<subband>.json) and is image()'s return value, for the image header's provenance; none of it stays in the MS.  XX and YY are copied
 unchanged, so Stokes I is unchanged; the flags are untouched.  The snapshot and 10-minute steps read the unmodified column:
 an own-hour mean cannot be subtracted from data of another time resolution (Gregg 2026-11-29).  The estimator is the peel
 study's (scripts/hour_mean_subtract.py --cross-only, its lines 79 and 133-137), so v2, the GPU pipeline and the study compute
 the same number.  clv15 production keeps today's hour V product until the cutover."""
+import hashlib
 import json
 import os
 import time
@@ -43,7 +48,8 @@ MIN_FRAC = 0.5                      # an entry needs at least max(2, MIN_FRAC x 
 _ITEM9 = ('PEEL-CHANGES-APPROVED-GREGG-20261127', 'PEEL-DECISIONS-GREGG-20261127')
 RULED = {'hour_v_step.HOUR_V_OWN_MEAN_SUBTRACT': _ITEM9, 'hour_v_step.MIN_FRAC': _ITEM9}
 
-STEP_VERSION = "hour_v_own_mean 1.1 (2026-11-29)"   # 1.1: the mean in the sets' frame; the input-frame gate
+STEP_VERSION = "hour_v_own_mean 1.2 (2026-11-29)"   # 1.1: the mean in the sets' frame, the input-frame gate; 1.2: the
+                                                    # gate checks the rows and the chgcentre; free space 1.25 x + outputs
 COLUMN = "V_OWN_HOUR_MEAN_SUB_DATA"
 CHUNK_ROWS = 100000
 XY_YX = slice(1, 3)                 # correlation order XX, XY, YX, YY (checked in run_step)
@@ -51,11 +57,25 @@ C_M_S = 299792458.0                 # m/s
 # s in chgcentre's rotation exp(-s 2 pi i (w_new - w_old) nu / c): measured per sample on real archived sets concatenated,
 # field-fixed and re-phased as the image stage does it (peel chat, scripts/item9_chgcentre_identity_20261129.py, 2026-11-29)
 CHGCENTRE_SIGN = 1
+# The binary s was measured with: lwacalim07's /opt/bin/chgcentre (built 2024-03-22; the same sha256 on lwacalim00, 02-07, 09
+# and 10 on 2026-11-29).  With the step on, the image stage runs this path and checks its sha256 before any work, so that a
+# rebuild with another sign convention refuses instead of re-phasing in another frame: measure the new binary's s before
+# changing the pin.
+CHGCENTRE_BIN = "/opt/bin/chgcentre"
+CHGCENTRE_SHA256 = "430bd3c27f0121a82a0821eead01c497ff3c97434aeffab3158742ff68555f5e"
 FRAME_KEYWORD = "HOUR_V_INPUT_FRAME"
-FRAME_VERSION = "hour_v_input_frame 1.0 (2026-11-29)"
+FRAME_VERSION = "hour_v_input_frame 1.1 (2026-11-29)"   # 1.1: the record names the chgcentre
 W_SPREAD_TOL_M = 1e-3               # m: the largest spread of a baseline's w over the hour, before chgcentre, that the step
-                                    # accepts; at 82 MHz, 1 mm of w is a phase error of 1.7e-3 rad
-FREE_FACTOR = 1.1                   # the step needs FREE_FACTOR x COLUMN's bytes free on the MS's file system
+                                    # accepts; at 87 MHz, 1 mm of w is a phase error of 1.8e-3 rad (2.7e-4 rad at 13 MHz)
+# Free space while COLUMN exists.  The stored column takes more than its values (1.157 x in the node test of 2026-11-29: 18.31
+# GB stored for 15.83 GB of values), so the step needs FREE_FACTOR x the column's value bytes, plus what the hour V step's
+# wsclean run adds to the MS's file system: WSClean 3.4 reorders only in channel imaging mode, which V-Taper-Deep is not, so
+# that is its outputs, two 4096 x 4096 FITS files (image and horizon mask), 67,115,520 bytes each.  WSCLEAN_OUTPUT_BYTES is
+# their measured size: the peak growth of the run's folder, sampled every 0.5 s during V-Taper-Deep on 10 archived 50 MHz
+# sets of 2024-12-28 (lwacalim07, 2026-11-29; the dry run of PR #201's test 3, which measures it again on full hours).
+# Re-measure it if V-Taper-Deep's -size changes.
+FREE_FACTOR = 1.25
+WSCLEAN_OUTPUT_BYTES = 134238208
 _statvfs = os.statvfs               # (tests replace it)
 
 
@@ -140,12 +160,60 @@ def _frame_text(rec):
             f"{rec.get('nonfinite_w_rows')} rows with a non-finite w")
 
 
+def check_chgcentre():
+    """The image stage's check before any work, when HOUR_V_OWN_MEAN_SUBTRACT is on: CHGCENTRE_BIN exists and its sha256 is
+    CHGCENTRE_SHA256, the binary whose sign CHGCENTRE_SIGN was measured.  Returns {"path", "sha256"} (None when the step is
+    off); a missing or different binary raises RuntimeError, so that the subband fails before anything is made."""
+    if not HOUR_V_OWN_MEAN_SUBTRACT:
+        return None
+    if not os.path.isfile(CHGCENTRE_BIN):
+        raise RuntimeError(f"chgcentre {CHGCENTRE_BIN} is missing")
+    h = hashlib.sha256()
+    with open(CHGCENTRE_BIN, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    if h.hexdigest() != CHGCENTRE_SHA256:
+        raise RuntimeError(f"chgcentre {CHGCENTRE_BIN} has sha256 {h.hexdigest()}, not {CHGCENTRE_SHA256}, the binary whose "
+                           f"sign (CHGCENTRE_SIGN = {CHGCENTRE_SIGN}) was measured: measure the new binary's sign before "
+                           "changing the pin")
+    return {"path": CHGCENTRE_BIN, "sha256": CHGCENTRE_SHA256}
+
+
+def chgcentre_path():
+    """The chgcentre the image stage runs: CHGCENTRE_BIN with the step on (checked by check_chgcentre), else the first
+    chgcentre on PATH, as before the step existed."""
+    return CHGCENTRE_BIN if HOUR_V_OWN_MEAN_SUBTRACT else "chgcentre"
+
+
+def _frame_problem(rec, nrows):
+    """Why the FRAME_KEYWORD record rec (None: the MS has none) of an MS of nrows rows does not let the step take its mean
+    in the sets' frame; None when it does."""
+    if rec is None:
+        return (f"no {FRAME_KEYWORD} record of the input-frame check (a resumed MS without one, or one made before the check "
+                "existed), so the frame of its sets is unknown: re-run from the concatenation")
+    if rec.get("rows") != nrows:
+        return (f"the {FRAME_KEYWORD} record is of {rec.get('rows')} rows and the MS has {nrows}: not this MS's record; re-run "
+                "from the concatenation")
+    m = rec.get("max_spread_m")
+    if not (rec.get("baselines") and m is not None and m <= W_SPREAD_TOL_M and rec.get("nonfinite_w_rows") == 0):
+        return (f"the sets' w is not fixed per baseline over the hour before chgcentre ({_frame_text(rec)}; tolerance "
+                f"{W_SPREAD_TOL_M} m), so the mean cannot be taken in their frame")
+    cg = rec.get("chgcentre") or {}
+    if cg.get("sha256") != CHGCENTRE_SHA256:
+        return (f"the record names chgcentre {cg.get('path')} with sha256 {cg.get('sha256')}, not {CHGCENTRE_BIN} with "
+                f"{CHGCENTRE_SHA256}, whose sign (CHGCENTRE_SIGN = {CHGCENTRE_SIGN}) the step assumes")
+    return None
+
+
 def record_input_frame(table, concat_ms, resumed, subband, logger):
     """The image stage's call right before chgcentre, when HOUR_V_OWN_MEAN_SUBTRACT is on.  On a new concatenation,
-    frame_check's record is written as the MS keyword FRAME_KEYWORD (JSON).  A resumed MS (--resume_ms) is not measured,
-    since chgcentre may already have re-phased it: it keeps the record of its own concatenation, and without one its hour V
-    step refuses.  Returns the record (None when the step is off, or when a resumed MS has none); an error raises
-    RuntimeError naming the subband."""
+    frame_check's record, with the chgcentre that re-phases the hour next (check_chgcentre), is written as the MS keyword
+    FRAME_KEYWORD (JSON).  A resumed MS (--resume_ms) is not measured, since chgcentre may already have re-phased it: it
+    keeps the record of its own concatenation.  The hour is refused here, before chgcentre, when its record does not let the
+    step take its mean in the sets' frame (_frame_problem: no record, another MS's rows, a w that moves by more than
+    W_SPREAD_TOL_M or is not finite, another chgcentre).  That is an input-data anomaly, so the subband fails here, as at
+    the refusals of items 3 and 8; a new concatenation keeps its record as the evidence.  Returns the record (None when the
+    step is off); a refusal or any other error raises RuntimeError naming the subband."""
     if not HOUR_V_OWN_MEAN_SUBTRACT:
         return None
     try:
@@ -153,44 +221,42 @@ def record_input_frame(table, concat_ms, resumed, subband, logger):
             if resumed:
                 rec = json.loads(t.getkeyword(FRAME_KEYWORD)) if FRAME_KEYWORD in t.keywordnames() else None
             else:
-                rec = frame_check(t)
+                rec = dict(frame_check(t), chgcentre=check_chgcentre())
                 t.putkeyword(FRAME_KEYWORD, json.dumps(rec))
+            problem = _frame_problem(rec, t.nrows())
     except Exception as e:
         raise RuntimeError(f"{subband}: the hour V input-frame check failed: {e}") from e
-    if rec is None:
-        logger.warning(f"{subband}: the resumed MS has no {FRAME_KEYWORD} record, so its hour V step will refuse (re-run "
-                       "from the concatenation)")
-    else:
-        (logger.info if rec.get("passed") else logger.error)(
-            f"{subband}: hour V input frame{' (the concatenation record, kept)' if resumed else ''}: {_frame_text(rec)}")
+    if problem:
+        logger.error(f"{subband}: the hour V input frame refuses the hour: {problem}")
+        raise RuntimeError(f"{subband}: the hour V input-frame check refused the hour: {problem}")
+    logger.info(f"{subband}: hour V input frame{' (the concatenation record, kept)' if resumed else ''}: {_frame_text(rec)}; "
+                f"chgcentre {rec['chgcentre']['path']}")
     return rec
 
 
 def _frame_gate(t):
-    """The step's refusal (ValueError) unless the MS's FRAME_KEYWORD record shows every baseline's w fixed to within
-    W_SPREAD_TOL_M before chgcentre; returns the record."""
-    if FRAME_KEYWORD not in t.keywordnames():
-        raise ValueError(f"no {FRAME_KEYWORD} record of the input-frame check (an MS resumed past chgcentre without one, or "
-                         "made before the check existed), so the frame of its sets is unknown: re-run from the concatenation")
-    rec = json.loads(t.getkeyword(FRAME_KEYWORD))
-    m = rec.get("max_spread_m")
-    if not (rec.get("baselines") and m is not None and m <= W_SPREAD_TOL_M and rec.get("nonfinite_w_rows") == 0):
-        raise ValueError(f"the sets' w is not fixed per baseline over the hour before chgcentre ({_frame_text(rec)}; "
-                         f"tolerance {W_SPREAD_TOL_M} m), so the mean cannot be taken in their frame: no hour V product")
+    """The step's refusal (ValueError) unless the MS's FRAME_KEYWORD record lets it take its mean in the sets' frame
+    (_frame_problem; the image stage has refused such an hour before chgcentre already); returns the record."""
+    rec = json.loads(t.getkeyword(FRAME_KEYWORD)) if FRAME_KEYWORD in t.keywordnames() else None
+    problem = _frame_problem(rec, t.nrows())
+    if problem:
+        raise ValueError(problem)
     return rec
 
 
 def _free_space_check(concat_ms, t, col):
-    """The step's refusal (ValueError) unless the MS's file system has FREE_FACTOR x COLUMN's bytes free (statvfs); returns
-    (free, needed) bytes."""
+    """The step's refusal (ValueError) unless the MS's file system has FREE_FACTOR x COLUMN's value bytes plus
+    WSCLEAN_OUTPUT_BYTES free (statvfs); returns (free, needed) bytes."""
     row = np.asarray(t.getcol(col, startrow=0, nrow=1))
     size = t.nrows() * row[0].nbytes
+    need = int(FREE_FACTOR * size) + WSCLEAN_OUTPUT_BYTES
     st = _statvfs(concat_ms)
     free = st.f_bavail * st.f_frsize
-    if free < FREE_FACTOR * size:
-        raise ValueError(f"{free / 1e9:.1f} GB free on the MS's file system, {FREE_FACTOR * size / 1e9:.1f} GB needed "
-                         f"({FREE_FACTOR} x the column's {size / 1e9:.1f} GB)")
-    return int(free), int(FREE_FACTOR * size)
+    if free < need:
+        raise ValueError(f"{free / 1e9:.1f} GB free on the MS's file system, {need / 1e9:.1f} GB needed ({FREE_FACTOR} x the "
+                         f"column's {size / 1e9:.1f} GB of values, plus {WSCLEAN_OUTPUT_BYTES / 1e9:.2f} GB for the hour V "
+                         "imaging's outputs)")
+    return int(free), need
 
 
 def own_hour_mean(t, col, nu):
@@ -292,9 +358,10 @@ def image(step, run_image, table, concat_ms, add_column, remove_column, subband,
 def run_step(run, table, concat_ms, add_column, subband, logger):
     """Write COLUMN when run (HOUR_V_OWN_MEAN_SUBTRACT) and return the step's record (a dict; None when not run).  table
     opens an MS (casacore's, or a test stand-in).  It refuses, before writing anything, unless the correlations are XX, XY,
-    YX, YY, the MS has one spectral window, its FRAME_KEYWORD record shows the sets' w fixed per baseline (_frame_gate), and
-    its file system has room for the column (_free_space_check).  A refusal or any other error raises RuntimeError naming
-    the subband: the hour V step is never imaged from a column the step did not finish."""
+    YX, YY, the MS has one spectral window, its FRAME_KEYWORD record lets the mean be taken in the sets' frame (_frame_gate:
+    the MS's own rows, every baseline's w fixed, the pinned chgcentre), and its file system has room for the column and the
+    imaging's outputs (_free_space_check).  A refusal or any other error raises RuntimeError naming the subband: the hour V
+    step is never imaged from a column the step did not finish."""
     if not run:
         return None
     try:
