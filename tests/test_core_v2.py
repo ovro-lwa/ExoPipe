@@ -98,6 +98,15 @@ class cfg_restored:
         self.cfg._auth = self.auth
 
 
+def _forget_scripts(d):
+    """Forget the in-place scripts this process launched from scratch directory ``d`` (core/record.inplace_script: the
+    record's code fingerprint is process-wide, as for modules; a later test's records must not name a removed scratch file)."""
+    from exopipe.phase3.core import record
+    for p in [p for p in record._SCRIPTS if p.startswith(os.path.join(d, ''))]:
+        record._SCRIPTS.pop(p, None)
+        record._CODE_RAN.pop(p, None)
+
+
 def raises(exc, fn, *a, **k):
     try:
         fn(*a, **k)
@@ -640,6 +649,7 @@ def test_item3_code_hash_as_executed():
             run3.commit = 'abc1234'
             for k in names:
                 sys.modules.pop(k, None)
+            _forget_scripts(d)          # the children's main scripts (record.inplace_script): a run that launched none
             with run3.unit('u') as u:
                 u.add_output(out, 'csv_table')
             assert 'code_changed_on_disk' not in record.load_record(d, 't3i', 'u')
@@ -650,6 +660,7 @@ def test_item3_code_hash_as_executed():
                 sys.modules.pop(n, None)
                 record._CODE_SEEN.pop(n, None)
                 record._CODE_RAN.pop(os.path.abspath(P[n]), None)
+            _forget_scripts(d)
 
 
 def test_item3_stale_masters_unit():
@@ -1732,6 +1743,7 @@ def test_item3_child_code_fingerprint_per_process():
         time.sleep(1.0)                         # the forkserver exits a moment after the child
         stray = _glob.glob(fps[0] + '*')        # the path itself or a process's <path>.<pid>
         assert not stray, f'stray fingerprint files: {sorted(stray)}'
+        _forget_scripts(d)
 
 
 def test_item7_gittag_fallback_site():

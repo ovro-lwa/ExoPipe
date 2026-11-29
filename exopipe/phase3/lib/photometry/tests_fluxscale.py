@@ -7,10 +7,8 @@ gen6_wb_test_DRAFT.py check (w)). Each returns (passed, value, detail); the step
 
   (a) check_a   the cube carries HDU-0 FSAPPLD; the flux-scale record exists, its cubes[S].fsappld equals the cube's (within
                 FSAPPLD_TOL) and its path / size / mtime_ns are the cube's now (the cutouts were cut from the cube tested)
-  (b) check_b   on the generation-5 sample (fluxscale.gen5_sample): the same file set as generation 5 (samples new since then
-                left out), each file's TIMES ts and shape and NaN pattern equal to generation 5's, and over all planes of all
-                files the median of the per-plane least-squares slope new/gen5 (sum new gen5 / sum gen5^2 over the plane's
-                finite pixels) x FSAPPLD within 1 +- GEN5_SLOPE_TOL
+  (b) retired 2026-11-29 (R-GREGG-20261129-GEN5-PER-NIGHT-DELETE-GO-AND-CHECK-B-RETIRE): the comparison with generation 5
+                was the gen5-vs-gen6 validation, now done; the generation-5 per-night cutouts it read are deleted
   (c) check_c   the distinct (sample, object directory) set equals the set the writer selects for the cube - list entries
                 (merged by name within MERGE_ARCMIN, J-tagged beyond) above MIN_EL_DEG at the cube's mid-time and inside the
                 frame of its first valid frame's WCS, plus the planets by the same rules - and no object has two files
@@ -109,88 +107,6 @@ def fs1_record(path, **ctx):
         return False, len(cubes), '; '.join(bad)
     return True, len(cubes), '%s cubes unchanged, FSAPPLD %s' % ('+'.join(sorted(cubes)), ', '.join(
         '%s %.6f' % (S, float(cubes[S]['fsappld'])) for S in sorted(cubes)))
-
-
-# ---------------------------------------------------------------------------------------------------------------------
-# (b) generation-5 comparison
-# ---------------------------------------------------------------------------------------------------------------------
-
-def gen5_files(gen5_root, cell, band, stokes):
-    """{relative path} of generation 5's files of (cell, band, Stokes): <sample>/<band>/<object>/*_<LST>_<YYYYMMDD>T*_<S>.fits
-    (each sample's band directory listed, then each object directory)."""
-    import fnmatch
-    lst, date = cell.split('_', 1)
-    pat = '*_%s_%sT*_%s.fits' % (lst, date.replace('-', ''), stokes)
-    out = set()
-    for smp in sorted(os.listdir(gen5_root)) if os.path.isdir(gen5_root) else ():
-        bd = os.path.join(gen5_root, smp, band)
-        if smp.startswith('_') or not os.path.isdir(bd):
-            continue
-        for obj in sorted(os.listdir(bd)):
-            od = os.path.join(bd, obj)
-            if os.path.isdir(od):
-                out.update(os.path.join(smp, band, obj, n) for n in os.listdir(od) if fnmatch.fnmatch(n, pat))
-    return out
-
-
-def _gen5_one(f, root, gen5_root, fs):
-    """(slopes [planes] or None, nan pattern equal, why not comparable)."""
-    import numpy as np
-    from astropy.io import fits
-    g5p = os.path.join(gen5_root, os.path.relpath(f, root))
-    if not os.path.exists(g5p):
-        return None, False, 'no generation-5 file'
-    with fits.open(f, memmap=False) as h:
-        cut = np.asarray(h[0].data, dtype=np.float32)
-        fts = [str(x) for x in h['TIMES'].data['ts']]
-    with fits.open(g5p, memmap=False) as h:
-        g5 = np.asarray(h[0].data, dtype=np.float32)
-        t5 = [str(x) for x in h['TIMES'].data['ts']]
-    if t5 != fts or g5.shape != cut.shape:
-        return None, False, 'generation-5 file has other frames or shape'
-    nan_eq = bool(np.array_equal(np.isnan(g5), np.isnan(cut)))
-    m = np.isfinite(g5) & np.isfinite(cut)
-    num = np.where(m, g5.astype(np.float64) * cut, 0).sum(axis=(1, 2))
-    den = np.where(m, g5.astype(np.float64) ** 2, 0).sum(axis=(1, 2))
-    sl = np.where(den > 0, num / np.where(den > 0, den, 1), np.nan) * (fs if fs is not None else np.nan)
-    return sl, nan_eq, ''
-
-
-def check_b(files, root, gen5_root, cell, band, stokes, fs):
-    """(b) for one Stokes of a sampled (cell, subband): ``files`` the unit's files under ``root`` (staged or placed), ``fs`` the
-    cube's FSAPPLD. -> (passed, median slope x FSAPPLD, detail)."""
-    import numpy as np
-    fx = _cfg().photometry_fluxscale
-    new = set(fx.SAMPLES_NEW_SINCE_GEN5)
-    if os.path.realpath(root) == os.path.realpath(gen5_root):
-        return False, None, 'the root tested is the generation-5 tree itself'
-    mine = {os.path.relpath(f, root) for f in files if _parts(f)[0] not in new}
-    g5set = gen5_files(gen5_root, cell, band, stokes)
-    g5set = {r for r in g5set if r.split('/')[0] not in new}
-    slopes, nan_bad, missing = [], 0, []
-    for f in sorted(files):
-        if _parts(f)[0] in new:
-            continue
-        sl, nan_eq, why = _gen5_one(f, root, gen5_root, fs)
-        if sl is None:
-            missing.append('%s (%s)' % (os.path.basename(f), why))
-            continue
-        slopes.append(sl)
-        nan_bad += not nan_eq
-    allsl = np.concatenate(slopes) if slopes else np.array([np.nan])
-    fin = np.isfinite(allsl)
-    med = float(np.nanmedian(allsl)) if fin.any() else float('nan')
-    ok = (mine == g5set and not missing and nan_bad == 0 and math.isfinite(med) and abs(med - 1.0) <= fx.GEN5_SLOPE_TOL)
-    detail = ('files %d, generation 5 %d, same set %s%s; NaN pattern differs in %d files; per-plane slope new/gen5 x FSAPPLD over '
-              '%d planes: median %.6f (p1 %s, p99 %s; tolerance 1 +- %g)%s'
-              % (len(mine), len(g5set), mine == g5set,
-                 '' if mine == g5set else ' (only new: %s; only generation 5: %s)' % (sorted(mine - g5set)[:3],
-                                                                                    sorted(g5set - mine)[:3]),
-                 nan_bad, int(fin.sum()), med,
-                 '%.6f' % np.nanpercentile(allsl, 1) if fin.any() else 'nan',
-                 '%.6f' % np.nanpercentile(allsl, 99) if fin.any() else 'nan', fx.GEN5_SLOPE_TOL,
-                 '; not comparable %d: %s' % (len(missing), missing[:3]) if missing else ''))
-    return ok, med, detail
 
 
 # ---------------------------------------------------------------------------------------------------------------------

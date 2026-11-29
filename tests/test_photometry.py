@@ -2041,12 +2041,10 @@ _N_REC = [0]
 
 def record_cube(path, fs=1.0):
     """A rescale RESULTS row of a synthetic flow cube that carries FSAPPLD ``fs`` (the flux-scale gate, lib/photometry/
-    fluxscale.py, passes it), each row newer than the last; the generation-5 comparison job list empty (check (b) applies to
-    no unit here: tests/test_photometry_cube_gate.py tests it)."""
+    fluxscale.py, passes it), each row newer than the last."""
     fx = CFG.photometry_fluxscale
     d = os.path.join(CUT_OPS, fx.RESCALE_RESULTS_DIR)
     os.makedirs(d, exist_ok=True)
-    open(os.path.join(CUT_OPS, fx.GEN5_JOBS), 'a').close()
     p = os.path.join(d, 'RESULTS_test.csv')
     new = not os.path.exists(p)
     _N_REC[0] += 1

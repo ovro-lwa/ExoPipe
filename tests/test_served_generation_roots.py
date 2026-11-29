@@ -69,7 +69,6 @@ SEPARATE = {
     'photometry_cutouts.STAMP_REFERENCE_ROOT': 'the stamp method\'s reference, generation 6 as approved and tested (Gregg '
                                                '2026-11-21, R-GREGG-20261121-THREE-DECISIONS-APPROVED item 2): a served '
                                                'switch does not re-validate the method on another generation',
-    'photometry_fluxscale.GEN5_ROOT': 'check (b) compares a new generation with generation 5 by definition',
     'serve.FORCED_GENERATIONS': 'a table with one row per generation (title words, samples), not a copy of the served one',
     'forced_wide_search.MINUTE_RULE_OF_GENERATION': 'a table with one row per generation (its stage 1\'s minute rule)',
     'forced_tier_pages.EVAL_DIRS': 'MIRROR of the in-place page script\'s literals (tier_forced_page_20261027.py:37-38): what '
@@ -113,9 +112,7 @@ GEN5_SERVED = {
 GEN5_STEP = {
     'photometry.TIER_FORCED_ROOTS[LPT]': ('cutmeasure writes LPT\'s tier forced root (the next tier page build reads it, '
                                           'tier_pages.py:182); no served page shows LPT at 10 minutes or 1 hour (the served '
-                                          'site is hwj10pc)', SCU + ':1527', 'TIER_FORCED_ROOTS'),
-    'photometry_fluxscale.GEN5_ROOT': ('check (b) of a snapshot cutouts unit: the new generation against generation 5',
-                                       SCU + ':1052', 'GEN5_ROOT'),
+                                          'site is hwj10pc)', SCU + ':1494', 'TIER_FORCED_ROOTS'),
     'serve.FORCED_GENERATIONS{gen5}': ('V2 of a gen5 evaluation: the samples generation 5 measured (and G26 of a gen5 '
                                         'snapshot serve, lib/serve/forced.py:208; the served snapshot runs are gen6)',
                                        'exopipe/phase3/lib/photometry/tests.py:1230', 'FORCED_GENERATIONS'),
@@ -827,7 +824,7 @@ def test_falsification():
             'forced_snapshot.REVIEW_SUBDIR_UNDER_OUT')
     falsify(fx, 'an unlisted key naming gen6 (neither DERIVED nor SEPARATE)', {'forced_snapshot.REVIEW_SUBDIR_UNDER_OUT':
                                                                              'review_gen6'}, 'nor SEPARATE: forced_snapshot.REVIEW_SUBDIR_UNDER_OUT')
-    bad = reader_problems({'photometry_fluxscale.GEN5_ROOT': ('x', SCU + ':1', 'GEN5_ROOT')})
+    bad = reader_problems({'photometry.TIER_FORCED_ROOTS[LPT]': ('x', SCU + ':1', 'TIER_FORCED_ROOTS')})
     check('falsification: an entry whose named line does not read it fails, named', bad and 'does not read' in bad[0], bad)
     check('falsification: the overrides are undone', not problems(fx) and not CFG.overrides
           and cc.CUTOUT_ROOT_FMT.endswith('photometry_{generation}'), problems(fx))
