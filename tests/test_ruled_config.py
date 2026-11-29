@@ -35,7 +35,7 @@ def test_ruling_ids():
     for key, rid in config.RULED.items():
         assert re.fullmatch(r"[A-Z0-9][A-Z0-9-]+[A-Z0-9]", rid), f"{key}: {rid!r} is not a ledger ID"
     if os.path.exists(LEDGER):
-        with open(LEDGER, newline="") as f:
+        with open(LEDGER, newline="", encoding="utf-8") as f:
             ids = {r["fix_id"] for r in csv.DictReader(f)}
         missing = {k: v for k, v in config.RULED.items() if v not in ids}
         assert not missing, f"not rows of {LEDGER}: {missing}"
@@ -52,9 +52,9 @@ def main():
         try:
             t()
             print(f"PASS  {t.__name__}")
-        except AssertionError as e:
+        except Exception as e:                 # noqa: BLE001 (a failing test is reported, the others still run)
             failed += 1
-            print(f"FAIL  {t.__name__}: {e}")
+            print(f"FAIL  {t.__name__}: {type(e).__name__}: {e}")
     print(f"{len(TESTS) - failed}/{len(TESTS)} passed")
     return 1 if failed else 0
 

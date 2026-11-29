@@ -27,6 +27,7 @@ from astropy.wcs import WCS
 
 from exopipe.common import pipeline_config as config
 from exopipe.phase2 import pipeline_utils as utils
+from exopipe.phase1 import hot_baseline_step   # step 5 (light imports; tested in CI)
 from casacore.tables import table
 
 # --- OPTIONAL HEAVY IMPORTS (guarded) ---
@@ -556,35 +557,10 @@ def run_stage_image(args):
 
             # --- 5. HOT BASELINE REMOVAL ---
             run_hot = org_args.hot_baselines if org_args else getattr(args, 'hot_baselines', False)
-            if run_hot and hot_baseline_worker is None:      # never imaged without the step it was asked for (item 3)
-                raise RuntimeError(f"{subband_val}: hot_baselines is on but the hot-baseline worker could not be imported")
-            if run_hot and hot_baseline_worker is not None:
-                class HotArgs:
-                    ms = concat_ms
-                    col = "CORRECTED_DATA"
-                    uv_cut = 0.0
-                    uv_cut_lambda = config.HOT_BASELINE_PARAMS['uv_cut_lambda']
-                    sigma = config.HOT_BASELINE_PARAMS['heatmap_sigma']
-                    uv_sigma = config.HOT_BASELINE_PARAMS['uv_sigma']
-                    threshold = config.HOT_BASELINE_PARAMS['bad_antenna_threshold']
-                    uv_window_size = config.HOT_BASELINE_PARAMS.get('uv_window_size', 100)
-                    apply_antenna_flags = config.HOT_BASELINE_PARAMS['apply_flags']
-                    apply_baseline_flags = config.HOT_BASELINE_PARAMS['apply_flags']
-                    run_uv = config.HOT_BASELINE_PARAMS['run_uv_analysis']
-                    run_heatmap = config.HOT_BASELINE_PARAMS['run_heatmap_analysis']
-                    min_flag_baseline_m = config.HOT_BASELINE_PARAMS['min_flag_baseline_m']
-
-                qa_dir = os.path.join(args.work_dir, "QA")
-                cwd = os.getcwd()
-                os.chdir(qa_dir)
-                try:
-                    hot_baseline_worker.run_diagnostics(HotArgs, logger)
-                except Exception as e:
-                    # a failed step fails the subband (a gap); it is never imaged without the step (peel port item 3,
-                    # Gregg 2026-11-27).  clv15 production keeps its old behavior (log and go on) until the cutover.
-                    raise RuntimeError(f"{subband_val}: the hot-baseline step failed: {e}") from e
-                finally:
-                    os.chdir(cwd)
+            # a failed step fails the subband (a gap): it is never imaged without the step it was asked for (peel port
+            # item 3, Gregg 2026-11-27); clv15 production keeps its old behavior (log and go on) until the cutover
+            hot_baseline_step.run_step(run_hot, hot_baseline_worker, concat_ms, os.path.join(args.work_dir, "QA"),
+                                       subband_val, logger)
 
             # --- 6. SCIENCE IMAGING (wsclean) ---
             logger.info(f"Starting Science Imaging for {subband_val}...")

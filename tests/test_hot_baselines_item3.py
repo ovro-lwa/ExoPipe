@@ -1,16 +1,29 @@
-"""Hot-baseline flagging, peel-port item 3 and cutover row 30 (exopipe/phase1/hot_baseline_worker.py), data-free.
+"""Hot-baseline flagging, peel-port item 3 and cutover row 30 (exopipe/phase1/hot_baseline_worker.py, and step 5 of
+process_subband in exopipe/phase1/hot_baseline_step.py), data-free.
 
 casacore.tables.table is replaced by an in-memory stand-in (CI has no python-casacore), and the MS helpers that need the
 array wiring are stubbed.  What is tested:
-- flagged samples are left out of the matrices (row 30); without flags the matrices are the old arithmetic's;
+- flagged samples are left out of the matrices (row 30); without flags the matrices are the old arithmetic's; a dead
+  antenna (every sample flagged, junk values) changes no verdict through get_data_matrix and the heat map;
 - a baseline whose every sample is flagged is NaN and changes no other baseline's verdict;
 - a listed baseline shorter than min_flag_baseline_m stays in the list, is not flagged and does not count toward its
-  antennas; a longer one is flagged; the list file holds both, with the evidence and the provenance;
+  antennas (ten such baselines of one antenna, more than the antenna rule's count, leave it good); a longer one is
+  flagged; a bad antenna's flags cover its short listed baseline, and the list says so; the list holds every listed
+  baseline and bad antenna with the evidence, the data column read and the provenance (the MS's absolute path);
+- the flags and the list are written before the plots (a plot error raises after them); an MS, or a correlation, with no
+  unflagged sample is refused before any output; a rerun on the same MS keeps the earlier list and report and writes
+  <ms>.run<k>_*; min_flag_baseline_m is required, and a value other than the ruled one is refused when flags are written;
 - a read or flag-writing error raises (they used to return dummy matrices / print and go on);
-- the amp-vs-uv evidence of a baseline above the envelope.
+- the amp-vs-uv evidence of a baseline above the envelope;
+- process_subband's step 5 (hot_baseline_step.run_step): on without the worker is refused, a worker error fails the
+  subband, the arguments are HOT_BASELINE_PARAMS', it runs the worker on an MS, and process_subband calls it (read from
+  its source: importing process_subband needs casatasks and PyBDSF).
 Run: python tests/test_hot_baselines_item3.py
 """
+import ast
+import contextlib
 import csv
+import logging
 import os
 import sys
 import tempfile
@@ -18,7 +31,8 @@ import types
 
 import numpy as np
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, REPO)
 
 
 class FakeTable:
@@ -61,6 +75,8 @@ except ImportError:
     sys.modules["casacore"], sys.modules["casacore.tables"] = _m, _t
 
 from exopipe.phase1 import hot_baseline_worker as hbw   # noqa: E402
+from exopipe.phase1 import hot_baseline_step as hbs     # noqa: E402
+from exopipe.common import pipeline_config as config    # noqa: E402
 
 hbw.table = FakeTable
 
@@ -141,65 +157,295 @@ def test_a_nan_row_changes_no_other_verdict():
     assert not any(25 in b for b in hot_nan) and 25 not in bad_nan and bad_nan == set()
 
 
-def test_short_listed_baseline_not_flagged_and_listed(tmpdir=None):
-    n = 40
-    rng = np.random.default_rng(11)
+def _layout(n, seed):
+    """n antennas at random in a 600 m square (z = 0)."""
+    rng = np.random.default_rng(seed)
     pos = np.zeros((n, 3))
     pos[:, 0], pos[:, 1] = rng.uniform(-300, 300, n), rng.uniform(-300, 300, n)
-    pos[6] = pos[5] + np.array([28.0, 0.0, 0.0])       # 5-6: 28 m, above the 4-wavelength cut (24 m) and below 32 m
+    return pos
+
+
+def _quiet(i, j):
+    return 1.0 + 0.002 * ((i * 7 + j * 3) % 11)
+
+
+@contextlib.contextmanager
+def _stubs(n, pos, plot=None):
+    """The MS helpers that need the array wiring, stubbed (50 MHz: 4 wavelengths = 24 m); the plots do nothing, or plot."""
+    import pandas as pd
+    names = ("get_ms_id_map", "build_complete_map", "get_antenna_positions", "get_mean_frequency", "plot_heatmap",
+             "plot_diagnosis_figure")
+    saved = {k: getattr(hbw, k) for k in names}
+    try:
+        hbw.get_ms_id_map = lambda ms_name: {}
+        hbw.build_complete_map = lambda m: pd.DataFrame({"arx_id": np.arange(n) // 16, "arx_chan": np.arange(n) % 16})
+        hbw.get_antenna_positions = lambda ms_name: pos
+        hbw.get_mean_frequency = lambda ms_name: 50e6
+        hbw.plot_heatmap = hbw.plot_diagnosis_figure = plot or (lambda *a, **k: None)
+        yield
+    finally:
+        for k, v in saved.items():
+            setattr(hbw, k, v)
+
+
+def _args(ms, **kw):
+    """The step's arguments as process_subband passes them (flags written, the amp-vs-uv test off), with kw changed."""
+    class A:
+        col = "CORRECTED_DATA"; run_uv = False; run_heatmap = True; uv_window_size = 100; uv_sigma = 7.0
+        uv_cut = 0.0; uv_cut_lambda = 4.0; sigma = 5.0; threshold = 0.25; apply_antenna_flags = True
+        apply_baseline_flags = True; min_flag_baseline_m = 32.0
+    A.ms = ms
+    for k, v in kw.items():
+        setattr(A, k, v)
+    return A
+
+
+def _run_in(d, a, n, pos, plot=None):
+    """run_diagnostics with its outputs in directory d; returns the absolute path it records for the MS."""
+    cwd = os.getcwd()
+    os.chdir(d)
+    try:
+        with _stubs(n, pos, plot=plot):
+            hbw.run_diagnostics(a, logging.getLogger("test"))
+        return os.path.abspath(a.ms)
+    finally:
+        os.chdir(cwd)
+
+
+def _rows(d, stem):
+    with open(os.path.join(d, f"{stem}_hot_baselines.csv"), newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def _lines(d, stem):
+    with open(os.path.join(d, f"{stem}_hot_component_report.txt")) as f:
+        return f.read().splitlines()
+
+
+def _pairs(rows):
+    return {(int(r["ant1"]), int(r["ant2"])): r for r in rows if r["kind"] == "baseline"}
+
+
+def _flags(ms, pr):
+    """The FLAG samples of baseline pr's rows."""
+    d = FakeTable.DB[ms]
+    return d["FLAG"][(d["ANTENNA1"] == pr[0]) & (d["ANTENNA2"] == pr[1])]
+
+
+def _hot_scenario(name):
+    """40 antennas; hot in XY and YX: 3-30 (longer than 32 m) and 5-6 (28 m: above the 4-wavelength cut, 24 m at 50 MHz,
+    and below 32 m); antenna 12 dead (every sample flagged, junk at 1000).  Returns ms, n, pos, the long and short pair."""
+    n = 40
+    pos = _layout(n, 11)
+    pos[6] = pos[5] + np.array([28.0, 0.0, 0.0])
     long_pair, short_pair, dead = (3, 30), (5, 6), 12
     assert np.linalg.norm(pos[3] - pos[30]) > 32.0
 
     def amp(i, j, t, c, p):
         if dead in (i, j):
             return 1000.0                                # junk on a dead antenna, all flagged: never hot after row 30
-        return 50.0 if (i, j) in (long_pair, short_pair) and p in (1, 2) else 1.0 + 0.002 * ((i * 7 + j * 3) % 11)
+        return 50.0 if (i, j) in (long_pair, short_pair) and p in (1, 2) else _quiet(i, j)
 
-    ms = _ms("hot.ms", n, amp, lambda i, j, t, c, p: dead in (i, j), ntime=2, nchan=2, seed=13)
-    import pandas as pd
-    saved = {k: getattr(hbw, k) for k in ("get_ms_id_map", "build_complete_map", "get_antenna_positions",
-                                           "get_mean_frequency", "plot_heatmap", "plot_diagnosis_figure")}
-    try:
-        hbw.get_ms_id_map = lambda ms_name: {}
-        hbw.build_complete_map = lambda m: pd.DataFrame({"arx_id": np.arange(n) // 16, "arx_chan": np.arange(n) % 16})
-        hbw.get_antenna_positions = lambda ms_name: pos
-        hbw.get_mean_frequency = lambda ms_name: 50e6
-        hbw.plot_heatmap = hbw.plot_diagnosis_figure = lambda *a, **k: None
+    ms = _ms(name, n, amp, lambda i, j, t, c, p: dead in (i, j), ntime=2, nchan=2, seed=13)
+    return ms, n, pos, long_pair, short_pair
 
-        class A:
-            col = "CORRECTED_DATA"; run_uv = False; run_heatmap = True; uv_window_size = 100; uv_sigma = 7.0
-            uv_cut = 0.0; uv_cut_lambda = 4.0; sigma = 5.0; threshold = 0.25; apply_antenna_flags = True
-            apply_baseline_flags = True; min_flag_baseline_m = 32.0
-        A.ms = ms
-        with tempfile.TemporaryDirectory() as d:
-            cwd = os.getcwd()
-            os.chdir(d)
-            try:
-                hbw.run_diagnostics(A, __import__("logging").getLogger("test"))
-                rows = list(csv.DictReader(open(f"{ms}_hot_baselines.csv")))
-                report = open(f"{ms}_hot_component_report.txt").read()
-            finally:
-                os.chdir(cwd)
-    finally:
-        for k, v in saved.items():
-            setattr(hbw, k, v)
-    base = {(int(r["ant1"]), int(r["ant2"])): r for r in rows if r["kind"] == "baseline"}
+
+def test_a_dead_antenna_changes_no_verdict():
+    """Antenna 25's samples are all flagged and hold junk (1000): through get_data_matrix and the heat map it changes no
+    verdict (the version before read the junk: antenna 25 came out bad, with all of its baselines listed)."""
+    n, dead, hot = 30, 25, {(2, 7), (11, 20)}
+
+    def amp(i, j, t, c, p):
+        if dead in (i, j):
+            return 1000.0
+        return 50.0 if (i, j) in hot and p in (1, 2) else _quiet(i, j)
+
+    ms = _ms("dead.ms", n, amp, lambda i, j, t, c, p: dead in (i, j), ntime=2, nchan=2, seed=29)
+    mean, std, n_ant = hbw.get_data_matrix(ms)
+    hm, bad, _ = hbw.identify_bad_components((mean["XY"] + mean["YX"]) / 2.0, None, n_ant, sigma_cut=5.0,
+                                             threshold_percent=0.25)
+    assert {tuple(sorted(map(int, b))) for b in hm} == hot and bad == set(), (sorted(map(tuple, hm))[:5], bad)
+
+
+def test_short_listed_baseline_not_flagged_and_listed():
+    ms, n, pos, long_pair, short_pair = _hot_scenario("hot.ms")
+    with tempfile.TemporaryDirectory() as d:
+        ms_abs = _run_in(d, _args(ms), n, pos)
+        rows, lines = _rows(d, ms), _lines(d, ms)
+    base = _pairs(rows)
     assert set(base) == {long_pair, short_pair}, base.keys()
     assert base[long_pair]["flagged"] == "true" and base[long_pair]["note"] == ""
-    assert base[short_pair]["flagged"] == "false" and "shorter than 32 m" in base[short_pair]["note"]
+    assert base[short_pair]["flagged"] == "false" and base[short_pair]["note"] == "not flagged: shorter than 32 m"
     assert abs(float(base[short_pair]["length_m"]) - 28.0) < 0.01 and base[short_pair]["tests"] == "heatmap"
     for r in rows:
-        assert r["ms"] == ms and r["step_version"] == hbw.STEP_VERSION and float(r["min_flag_baseline_m"]) == 32.0
+        assert r["ms"] == ms_abs and os.path.isabs(r["ms"]) and r["data_column"] == "CORRECTED_DATA"
+        assert r["step_version"] == hbw.STEP_VERSION and float(r["min_flag_baseline_m"]) == 32.0
         assert float(r["heatmap_sigma"]) == 5.0 and float(r["bad_antenna_threshold"]) == 0.25
     assert not [r for r in rows if r["kind"] == "antenna"], "no antenna is bad (the dead one's junk is flagged)"
-    assert "shorter than 32 m (not flagged): 1" in report
-    lines = report.splitlines()
-    assert "\\n" not in report and len(lines) >= 4, "the report holds one entry per line"
+    assert len(lines) >= 4 and not any("\\n" in x for x in lines), "the report holds one entry per line"
     assert "  Listed baselines shorter than 32 m (not flagged): 1" in lines
-    d = FakeTable.DB[ms]
-    sel = lambda pr: (d["ANTENNA1"] == pr[0]) & (d["ANTENNA2"] == pr[1])
-    assert d["FLAG"][sel(long_pair)].all(), "the long hot baseline is flagged"
-    assert not d["FLAG"][sel(short_pair)].any(), "the short one is not"
+    assert "  Data column read: CORRECTED_DATA" in lines and f"  MS: {ms_abs}" in lines
+    assert _flags(ms, long_pair).all(), "the long hot baseline is flagged"
+    assert not _flags(ms, short_pair).any(), "the short one is not"
+
+
+def test_short_baselines_do_not_make_an_antenna_bad():
+    """Antenna 0 has ten listed 28 m baselines, more than the antenna rule's count, (40 - 1) x 0.25 = 9.75: they are
+    shorter than 32 m, so they do not count, and antenna 0 stays good (counting them would flag it and all its baselines)."""
+    n, hub, ring = 40, 0, list(range(1, 11))
+    pos = _layout(n, 21)
+    pos[hub] = 0.0
+    for k, a in enumerate(ring):
+        th = 2 * np.pi * k / len(ring)
+        pos[a] = [28.0 * np.cos(th), 28.0 * np.sin(th), 0.0]
+    hot = {(hub, a) for a in ring}
+    ms = _ms("ring.ms", n, lambda i, j, t, c, p: 50.0 if (i, j) in hot and p in (1, 2) else _quiet(i, j), ntime=2,
+             nchan=2, seed=19)
+    with tempfile.TemporaryDirectory() as d:
+        _run_in(d, _args(ms), n, pos)
+        rows = _rows(d, ms)
+    base = _pairs(rows)
+    assert set(base) == hot, sorted(base)
+    assert all(r["flagged"] == "false" and r["note"] == "not flagged: shorter than 32 m" for r in base.values())
+    assert not [r for r in rows if r["kind"] == "antenna"], "antenna 0 is not bad"
+    assert not FakeTable.DB[ms]["FLAG"].any(), "nothing is flagged"
+
+
+def test_a_bad_antennas_flags_cover_its_short_listed_baseline():
+    """Antenna 20 is bad through 12 listed long baselines (more than 9.75) and also has a listed 28 m baseline to 21: that
+    baseline gets no baseline flag, but antenna 20's flags cover it, so its row says flagged, by the antenna, and its
+    samples are flagged; antenna 20's row says its count leaves the short one out."""
+    n, bad, near = 40, 20, 21
+    pos = _layout(n, 23)
+    pos[near] = pos[bad] + np.array([28.0, 0.0, 0.0])
+    far = [a for a in range(n) if a not in (bad, near) and np.linalg.norm(pos[a] - pos[bad]) > 32.0][:12]
+    assert len(far) == 12
+    short = (bad, near)
+    hot = {tuple(sorted((bad, a))) for a in far} | {short}
+    ms = _ms("cover.ms", n, lambda i, j, t, c, p: 50.0 if (i, j) in hot and p in (1, 2) else _quiet(i, j), ntime=2,
+             nchan=2, seed=23)
+    with tempfile.TemporaryDirectory() as d:
+        _run_in(d, _args(ms), n, pos)
+        rows = _rows(d, ms)
+    base = _pairs(rows)
+    assert set(base) == hot, sorted(base)
+    assert base[short]["flagged"] == "true", base[short]
+    assert base[short]["note"] == f"flagged: bad antenna {bad} (no baseline flag: shorter than 32 m)", base[short]["note"]
+    for pr in hot - {short}:
+        assert base[pr]["flagged"] == "true" and base[pr]["note"] == f"also flagged through bad antenna {bad}", base[pr]
+    ants = [r for r in rows if r["kind"] == "antenna"]
+    assert [int(r["ant1"]) for r in ants] == [bad] and ants[0]["flagged"] == "true", ants
+    assert int(ants[0]["hot_baselines"]) == 12, ants[0]
+    assert ants[0]["note"] == "hot_baselines leaves out 1 listed baseline shorter than 32 m", ants[0]["note"]
+    D = FakeTable.DB[ms]
+    of_bad = (D["ANTENNA1"] == bad) | (D["ANTENNA2"] == bad)
+    assert D["FLAG"][of_bad].all() and _flags(ms, short).all(), "antenna 20's samples are flagged, the 28 m one's too"
+    assert not D["FLAG"][~of_bad].any(), "no other sample is flagged"
+
+
+def test_the_data_column_read_is_recorded():
+    """An MS without CORRECTED_DATA is read from DATA (the fallback); the list and the report say so."""
+    n, pr = 12, (3, 8)
+    pos = _layout(n, 31)
+    assert np.linalg.norm(pos[pr[0]] - pos[pr[1]]) > 32.0
+    ms = _ms("datacol.ms", n, lambda i, j, t, c, p: 50.0 if (i, j) == pr and p in (1, 2) else _quiet(i, j), ntime=2,
+             nchan=2, seed=31)
+    FakeTable.DB[ms]["DATA"] = FakeTable.DB[ms].pop("CORRECTED_DATA")
+    with tempfile.TemporaryDirectory() as d:
+        _run_in(d, _args(ms), n, pos)
+        rows, lines = _rows(d, ms), _lines(d, ms)
+    assert set(_pairs(rows)) == {pr} and all(r["data_column"] == "DATA" for r in rows)
+    assert "  Data column read: DATA" in lines
+
+
+def test_no_unflagged_sample_is_refused_before_any_output():
+    """An MS whose every sample is flagged, or whose every XY sample is, is refused (it used to fail in a plot with
+    'Invalid vmin or vmax', after the report), before the report, the flags or the list."""
+    n = 10
+    pos = _layout(n, 37)
+    for name, flag_of, says in (("allflag.ms", lambda i, j, t, c, p: True, "CORRECTED_DATA XX/XY/YX/YY:"),
+                                ("xyflag.ms", lambda i, j, t, c, p: p == 1, "CORRECTED_DATA XY:")):
+        ms = _ms(name, n, lambda i, j, t, c, p: _quiet(i, j), flag_of, ntime=2, nchan=2)
+        flags0 = FakeTable.DB[ms]["FLAG"].copy()
+        with tempfile.TemporaryDirectory() as d:
+            try:
+                _run_in(d, _args(ms), n, pos)
+                raise AssertionError(f"{name}: must be refused")
+            except RuntimeError as e:
+                assert "no unflagged cross-correlation sample in " + says in str(e), str(e)
+            assert os.listdir(d) == [], os.listdir(d)
+        assert (FakeTable.DB[ms]["FLAG"] == flags0).all()
+
+
+def test_a_plot_error_raises_after_the_flags_and_the_list():
+    """The flags and the list are written before the plots: a plotting error still raises (the subband fails), with the
+    MS flagged and the list complete."""
+    ms, n, pos, long_pair, short_pair = _hot_scenario("plot.ms")
+
+    def boom(*a, **k):
+        raise ValueError("Invalid vmin or vmax")
+
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            _run_in(d, _args(ms), n, pos, plot=boom)
+            raise AssertionError("a plot error must raise")
+        except ValueError as e:
+            assert "Invalid vmin or vmax" in str(e)
+        base = _pairs(_rows(d, ms))
+    assert set(base) == {long_pair, short_pair} and base[long_pair]["flagged"] == "true"
+    assert _flags(ms, long_pair).all() and not _flags(ms, short_pair).any()
+
+
+def test_a_rerun_keeps_the_first_list():
+    """process_subband --resume_ms runs the step again on the same MS, whose flags then include the first run's: the first
+    run's list and report stay byte for byte, the rerun writes <ms>.run2_* and says so in every row and in its report, and
+    lists only what the first run left unflagged (the 28 m baseline); a third run writes <ms>.run3_*."""
+    ms, n, pos, long_pair, short_pair = _hot_scenario("rerun.ms")
+
+    def read(d, f):
+        with open(os.path.join(d, f), "rb") as fh:
+            return fh.read()
+
+    with tempfile.TemporaryDirectory() as d:
+        _run_in(d, _args(ms), n, pos)
+        first = {f: read(d, f) for f in os.listdir(d)}
+        assert set(first) == {f"{ms}_hot_baselines.csv", f"{ms}_hot_component_report.txt"}, sorted(first)
+        _run_in(d, _args(ms), n, pos)
+        assert {f: read(d, f) for f in first} == first, "the first run's list and report are unchanged"
+        rows2 = _rows(d, f"{ms}.run2")
+        assert set(_pairs(rows2)) == {short_pair}, sorted(_pairs(rows2))
+        assert all("rerun 2 on this MS" in r["note"] for r in rows2)
+        assert any(x.startswith("  rerun 2 on this MS") for x in _lines(d, f"{ms}.run2"))
+        _run_in(d, _args(ms), n, pos)
+        assert all("rerun 3 on this MS" in r["note"] for r in _rows(d, f"{ms}.run3"))
+        assert {f: read(d, f) for f in first} == first
+
+
+def test_the_flag_floor_is_required_and_ruled():
+    """min_flag_baseline_m is required; a value other than HOT_BASELINE_PARAMS' ruled one (32 m) is refused when any flag
+    is written, before any output; a dry run (no flag written) may use another value, and the list records it."""
+    ms, n, pos, long_pair, short_pair = _hot_scenario("ruled.ms")
+    flags0 = FakeTable.DB[ms]["FLAG"].copy()
+    gone = _args(ms)
+    delattr(gone, "min_flag_baseline_m")
+    with tempfile.TemporaryDirectory() as d:
+        for a, says in ((gone, "min_flag_baseline_m is required"),
+                        (_args(ms, min_flag_baseline_m=None), "min_flag_baseline_m is required"),
+                        (_args(ms, min_flag_baseline_m=20.0), "min_flag_baseline_m 20 m is not the ruled 32 m"),
+                        (_args(ms, min_flag_baseline_m=20.0, apply_baseline_flags=False), "is not the ruled 32 m")):
+            try:
+                _run_in(d, a, n, pos)
+                raise AssertionError(f"must be refused: {says}")
+            except ValueError as e:
+                assert says in str(e), str(e)
+        assert os.listdir(d) == [] and (FakeTable.DB[ms]["FLAG"] == flags0).all()
+        _run_in(d, _args(ms, min_flag_baseline_m=20.0, apply_antenna_flags=False, apply_baseline_flags=False), n, pos)
+        rows = _rows(d, ms)
+    assert (FakeTable.DB[ms]["FLAG"] == flags0).all(), "a dry run writes no flag"
+    base = _pairs(rows)
+    assert set(base) == {long_pair, short_pair}
+    assert all(float(r["min_flag_baseline_m"]) == 20.0 and r["flagged"] == "false" for r in rows)
+    assert base[short_pair]["note"] == "not flagged: baseline flags not applied", base[short_pair]["note"]
 
 
 def test_errors_raise():
@@ -242,8 +488,87 @@ def test_amp_vs_uv_evidence():
     assert pol in ("XX", "XY", "YX", "YY") and a == 9.0 and 1.0 < env < 9.0 and abs(ratio - a / env) < 1e-12
 
 
-TESTS = [test_flagged_samples_are_left_out, test_without_flags_the_old_arithmetic, test_a_nan_row_changes_no_other_verdict,
-         test_short_listed_baseline_not_flagged_and_listed, test_errors_raise, test_amp_vs_uv_evidence]
+def test_step_refuses_raises_and_passes_the_config():
+    """hot_baseline_step.run_step, process_subband's step 5: off, nothing runs; on without the worker, refused; the worker
+    runs in the QA directory with every value from HOT_BASELINE_PARAMS and the working directory is restored; a worker
+    error fails the subband, naming it."""
+    log = logging.getLogger("test")
+    calls = []
+
+    class Worker:
+        @staticmethod
+        def run_diagnostics(a, logger):
+            calls.append((a, os.getcwd()))
+
+    class Failing:
+        @staticmethod
+        def run_diagnostics(a, logger):
+            raise ValueError("no unflagged cross-correlation sample")
+
+    with tempfile.TemporaryDirectory() as d:
+        cwd = os.getcwd()
+        assert hbs.run_step(False, None, "x.ms", d, "50MHz", log) is False and not calls
+        try:
+            hbs.run_step(True, None, "x.ms", d, "50MHz", log)
+            raise AssertionError("the step on without its worker must be refused")
+        except RuntimeError as e:
+            assert str(e) == "50MHz: hot_baselines is on but the hot-baseline worker could not be imported", str(e)
+        assert hbs.run_step(True, Worker, "/work/50MHz_concat.ms", d, "50MHz", log) is True
+        a, where = calls[-1]
+        assert os.path.realpath(where) == os.path.realpath(d) and os.getcwd() == cwd
+        P = config.HOT_BASELINE_PARAMS
+        assert (a.ms, a.col, a.uv_cut) == ("/work/50MHz_concat.ms", "CORRECTED_DATA", 0.0)
+        assert (a.min_flag_baseline_m, a.uv_cut_lambda, a.sigma, a.uv_sigma, a.threshold, a.uv_window_size) == (
+            P['min_flag_baseline_m'], P['uv_cut_lambda'], P['heatmap_sigma'], P['uv_sigma'], P['bad_antenna_threshold'],
+            P['uv_window_size'])
+        assert a.apply_antenna_flags == a.apply_baseline_flags == P['apply_flags']
+        assert (a.run_uv, a.run_heatmap) == (P['run_uv_analysis'], P['run_heatmap_analysis'])
+        try:
+            hbs.run_step(True, Failing, "x.ms", d, "50MHz", log)
+            raise AssertionError("a failed step must fail the subband")
+        except RuntimeError as e:
+            assert str(e) == "50MHz: the hot-baseline step failed: no unflagged cross-correlation sample", str(e)
+            assert isinstance(e.__cause__, ValueError)
+        assert os.getcwd() == cwd
+
+
+def test_the_step_runs_the_worker_on_the_ms():
+    """run_step with the worker on a fake MS and every value from HOT_BASELINE_PARAMS (the amp-vs-uv test on): the list is
+    written in the QA directory, the long hot baseline flagged and the 28 m one not."""
+    ms, n, pos, long_pair, short_pair = _hot_scenario("step.ms")
+    with tempfile.TemporaryDirectory() as d:
+        with _stubs(n, pos):
+            assert hbs.run_step(True, hbw, ms, d, "50MHz", logging.getLogger("test")) is True
+        base = _pairs(_rows(d, ms))
+    assert base[long_pair]["flagged"] == "true" and base[short_pair]["flagged"] == "false", (base.get(long_pair),
+                                                                                           base.get(short_pair))
+    assert _flags(ms, long_pair).all() and not _flags(ms, short_pair).any()
+
+
+def test_process_subband_runs_the_step():
+    """process_subband's step 5 is hot_baseline_step.run_step (read from its source: importing process_subband needs
+    casatasks and PyBDSF): one call, with the step's switch and the guarded worker import, no direct call of the worker,
+    and the step module imported at the top level, outside any try (its import error is never swallowed)."""
+    with open(os.path.join(REPO, "exopipe", "phase1", "process_subband.py"), encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    calls = [c for c in ast.walk(tree) if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)]
+    step = [c for c in calls if c.func.attr == "run_step" and getattr(c.func.value, "id", None) == "hot_baseline_step"]
+    assert len(step) == 1, f"{len(step)} calls of hot_baseline_step.run_step"
+    assert [getattr(x, "id", None) for x in step[0].args[:2]] == ["run_hot", "hot_baseline_worker"]
+    assert not [c for c in calls if c.func.attr == "run_diagnostics"], "the worker is called only through the step"
+    top = [s for s in tree.body if isinstance(s, ast.ImportFrom) and s.module == "exopipe.phase1"
+           and [x.name for x in s.names] == ["hot_baseline_step"]]
+    assert len(top) == 1, "hot_baseline_step is imported at the top level"
+
+
+TESTS = [test_flagged_samples_are_left_out, test_without_flags_the_old_arithmetic, test_a_dead_antenna_changes_no_verdict,
+         test_a_nan_row_changes_no_other_verdict, test_short_listed_baseline_not_flagged_and_listed,
+         test_short_baselines_do_not_make_an_antenna_bad, test_a_bad_antennas_flags_cover_its_short_listed_baseline,
+         test_the_data_column_read_is_recorded, test_no_unflagged_sample_is_refused_before_any_output,
+         test_a_plot_error_raises_after_the_flags_and_the_list, test_a_rerun_keeps_the_first_list,
+         test_the_flag_floor_is_required_and_ruled, test_errors_raise, test_amp_vs_uv_evidence,
+         test_step_refuses_raises_and_passes_the_config, test_the_step_runs_the_worker_on_the_ms,
+         test_process_subband_runs_the_step]
 
 
 def main():
