@@ -200,7 +200,9 @@ def test_process_subband_checks_first_and_runs_aoflagger_with_the_step():
     run = "aoflagger_step.run_step(table, concat_ms, bool(getattr(args, 'resume_ms', None)), run_subprocess, logger)"
     assert src.count(run) == 1, "process_subband does not run AOFlagger through the step as expected"
     assert src.count("aoflagger_step.check()") == 1
-    assert (src.index("if not skip_to_science:\n            aoflagger_step.check()") < src.index("concatenate_with_auto_heal(")
+    concat = "concat_ms = concat_and_record("   # the image stage's concatenation (v2 PR 202 moved the auto-heal call into it)
+    assert src.count(concat) == 1 and src.count("concatenate_with_auto_heal(") == 1, "the concatenation is not the one helper call"
+    assert (src.index("if not skip_to_science:\n            aoflagger_step.check()") < src.index(concat)
             < src.index(run) < src.index("# --- 4. PILOT SNAPSHOT QA"))
     calls = [n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "run_subprocess"
              and any(isinstance(a, ast.Constant) and isinstance(a.value, str) and "AOFlagger" in a.value for a in n.args)]
