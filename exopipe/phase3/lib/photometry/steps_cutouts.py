@@ -17,8 +17,7 @@ Stage cutouts, one unit per item:
             PHOT-EXCL-READERS) - carries FSAPPLD equal to its rescale record, V = I. After the cut (step 1 below) the cubes
             are checked again, unchanged, and a subband's flux-scale record is staged (fluxscale_recheck; placed with the
             cutouts, its test FS1 and the cubes' identity check inside the placement, fluxscale_in_place), then the
-            generation checks (a) record = cube,
-            (b) = generation 5 / FSAPPLD on its comparison sample, (c) the writer's target set, (w) wideband weights =
+            generation checks (a) record = cube, (c) the writer's target set, (w) wideband weights =
             1 / (FSAPPLD rms^2) refuse the unit on failure (C-GENCHECK, generation_checks). Units cutouts.<cell>.<band>.
   deep, sublst  per <LST>_<band>: photometry_tier_cutouts_20261025.py --tier deep|10min --cells <LST>_<band> in place (the
             tier residuals: deep Run_P3S5 iresid / vresid, 10-minute tenmin_root_x2 windows). Units cutouts.<deep|10min>.<cell>.
@@ -66,7 +65,7 @@ the tool does not know), C-HOST (the tier tool's inputs not readable on this hos
 C-FLUXSCALE (snapshot: a cube the engine reads not rescaled, off its rescale record, V != I, without a rescale record, or a
 cube changed between the gate and placement), C-FLUXSCALE-READ (snapshot, before the engine: the rescale records or a cube
 header cannot be read - operational, retryable; never a campaign gap), C-GENCHECK (snapshot: a generation check
-(a)(b)(c)(w) failed), PHOT-ADHOC (an ad-hoc target set into or under a served root, or for evaluate), PHOT-FULL (snapshot
+(a)(c)(w) failed), PHOT-ADHOC (an ad-hoc target set into or under a served root, or for evaluate), PHOT-FULL (snapshot
 Full).
 """
 import csv
@@ -494,7 +493,7 @@ def stage_snapshot_cutouts(run, args):
             return []
         raise
     units = []
-    reads, gen5 = None, Gen5Samples()     # once per stage: the engines' reads, the generation-5 sample of each hour
+    reads = None                          # once per stage: the engines' reads
     dry_ex, gate_refused, dry_nocube = None, 0, 0
     if run.dry_run and items:          # the flux-scale gate's verdicts, headers only (no engine runs in a dry run)
         from exopipe.phase3.core import exclusions
@@ -518,7 +517,7 @@ def stage_snapshot_cutouts(run, args):
             continue
         done = run_unit(run, 'cutouts.%s.%s%s' % (cell, band, tag_suffix(targets)),
                         dict(tier='snapshot', stage='cutouts', cell=cell, band=band, cutout_root=root),
-                        snapshot_unit, run, args, cell, band, root, targets, planets, samples, cubes, reads, gen5)
+                        snapshot_unit, run, args, cell, band, root, targets, planets, samples, cubes, reads)
         if camp is not None:
             for x in done:              # the unit's engine children: their code joins the campaign's pin, or stops it (CP-PIN)
                 camp.after(x)
@@ -988,43 +987,21 @@ def fluxscale_in_place(u, cell, band, before, ex, members=None):
     return check
 
 
-class Gen5Samples:
-    """The generation-5 comparison sample of check (b) (fluxscale.gen5_sample) of each LST hour, drawn once per stage: per
-    unit it read GEN5_JOBS again and tested the hour's generation jobs again (stat calls and cube MANIFESTs). A failed read
-    is not kept (the next unit of the hour reads again)."""
-
-    def __init__(self):
-        self.by_lst, self.calls = {}, 0
-
-    def of(self, lst, ex):
-        """{(cell, subband)} of hour ``lst``; raises OSError / fluxscale.RecordsError."""
-        from exopipe.phase3.lib.photometry import fluxscale as FS
-        if lst not in self.by_lst:
-            self.calls += 1
-            self.by_lst[lst] = set(FS.gen5_sample(ex=ex, lsts=[lst]))
-        return self.by_lst[lst]
-
-
-def generation_checks(u, cell, band, stage, rels, targets, planets, ex, before, frame_info, weights, gen5=None):
+def generation_checks(u, cell, band, stage, rels, targets, planets, frame_info, weights):
     """C-GENCHECK: the content checks of a regeneration from the rescaled cubes, on the STAGED cutouts after their identity
-    test and the staged flux-scale record, before placement (gen6_cutout_regen_test_DRAFT.py (a)(b)(c), gen6_gen5_sample_
-    DRAFT.py, gen6_wb_test_DRAFT.py (w); lib/photometry/tests_fluxscale.py). Each a unit check of class
-    photometry_cutout_manifest; any failure refuses the unit, nothing placed.
+    test and the staged flux-scale record, before placement (gen6_cutout_regen_test_DRAFT.py (a)(c), gen6_wb_test_DRAFT.py
+    (w); lib/photometry/tests_fluxscale.py). Each a unit check of class photometry_cutout_manifest; any failure refuses the
+    unit, nothing placed.
       subband   (a) each Stokes: the staged flux-scale record = the cube (FSAPPLD, path, size, mtime);
-                (b) a (cell, subband) of the generation-5 comparison sample (fluxscale.gen5_sample of its LST hour, drawn
-                    once per stage: ``gen5``, the stage's Gen5Samples; the default samples only), each Stokes cut: every
-                    file = its generation-5 file / FSAPPLD (median per-plane slope within 1 +- photometry_fluxscale.
-                    GEN5_SLOPE_TOL), the same NaN pattern and TIMES, the same file set (samples new
-                    since generation 5 aside);
                 (c) each Stokes cut: one file per distinct target, and the targets = those the writer selects (elevation at
                     the cube's mid-time, inside the frame; the run's lists and planets) - ``frame_info`` from the identity test;
       wideband  (w) each Stokes cut: the member table's weights = 1 / (FSAPPLD rms^2) recomputed from the member cubes
-                    without the engine (``weights``: the WeightCheck the identity rebuild fed)."""
-    from exopipe.phase3.lib.photometry import fluxscale as FS
+                    without the engine (``weights``: the WeightCheck the identity rebuild fed).
+    Check (b), the comparison with generation 5, is retired (2026-11-29, R-GREGG-20261129-GEN5-PER-NIGHT-DELETE-GO-AND-CHECK-
+    B-RETIRE)."""
     from exopipe.phase3.lib.photometry import tests_cutouts as TC
     from exopipe.phase3.lib.photometry import tests_fluxscale as TF
-    fx, cls = K.cfg().photometry_fluxscale, 'photometry_cutout_manifest'
-    lst = cell.split('_', 1)[0]
+    cls = 'photometry_cutout_manifest'
     n0 = len(u.failed_tests())
     files = {S: [os.path.join(stage, r) for r in rels if r.endswith('_%s.fits' % S)] for S in 'VI'}
     if is_wideband(band):
@@ -1033,14 +1010,6 @@ def generation_checks(u, cell, band, stage, rels, targets, planets, ex, before, 
                 ok, worst, det = weights[S].result() if S in weights else (False, None, 'no weight check ran')
                 u.check('%s.GW_weights_%s' % (cls, S), ok, worst, '(w) ' + det, cls=cls)
     else:
-        sample5 = False
-        if not targets:
-            try:
-                sample5 = (cell, band) in (gen5 or Gen5Samples()).of(lst, ex)
-            except (OSError, FS.RecordsError) as e:
-                u.refuse('C-GENCHECK: the generation-5 comparison sample of %s cannot be read (%s) - nothing placed (staging '
-                         'kept: %s)' % (lst, e, stage))
-        u.meta['generation5_sample'] = sample5
         lists = dict(targets) if targets else None
         pl = (K.cfg().photometry_cutouts.PLANETS if planets else ()) if targets else None
         for S in 'VI':
@@ -1048,9 +1017,7 @@ def generation_checks(u, cell, band, stage, rels, targets, planets, ex, before, 
             u.check('%s.GA_fluxscale_record_%s' % (cls, S), ok, fs, '(a) ' + det, cls=cls)
             if not files[S]:
                 continue
-            if sample5:
-                ok, med, det = TF.check_b(files[S], stage, fx.GEN5_ROOT, cell, band, S, (before.get(S) or {}).get('fsappld'))
-                u.check('%s.GB_generation5_%s' % (cls, S), ok, med, '(b) ' + det, cls=cls)
+            # check (b) retired 2026-11-29, R-GREGG-20261129-GEN5-PER-NIGHT-DELETE-GO-AND-CHECK-B-RETIRE (gen5-vs-gen6 done)
             fi = frame_info.get(S) or {}
             if not all(k in fi for k in ('cts', 'h0', 'shape')):
                 u.check('%s.GC_targets_%s' % (cls, S), False, None, '(c) the identity test did not read the cube\'s frames',
@@ -1089,9 +1056,9 @@ def stamp_record(cell, band):
     return os.path.join(K.cfg().photometry_cutouts.STAMP_REFERENCE_ROOT, '_fluxscale', band, '%s_%s_fluxscale.json' % (cell, band))
 
 
-def snapshot_unit(run, args, cell, band, root, targets, planets, samples, cubes, reads=None, gen5=None):
+def snapshot_unit(run, args, cell, band, root, targets, planets, samples, cubes, reads=None):
     """One (night cell, band) of the snapshot cutouts stage. ``reads``: the stage's EngineReads (None: the unit's own, of its
-    cell); ``gen5``: the stage's Gen5Samples (None: the unit's own)."""
+    cell)."""
     from exopipe.phase3.core import exclusions
     from exopipe.phase3.lib.photometry import fluxscale as FS
     from exopipe.phase3.lib.photometry import tests_cutouts as TC
@@ -1282,9 +1249,9 @@ def snapshot_unit(run, args, cell, band, root, targets, planets, samples, cubes,
         if u.failed_tests():
             u.refuse('C-IDENTITY: %s (staging kept: %s)' % ('; '.join(t['detail'] for t in u.failed_tests())[:600], stage))
         # 1b. the cubes unchanged since the gate and, for a subband, the staged flux-scale record (C-FLUXSCALE); the generation
-        #     checks (a)(b)(c)(w) on the staged files (C-GENCHECK)
+        #     checks (a)(c)(w) on the staged files (C-GENCHECK)
         fs_pairs, fs_outputs = fluxscale_recheck(u, cell, band, root, stage, fsbefore, regen_line, ex, emembers)
-        generation_checks(u, cell, band, stage, rels, targets, planets, ex, fsbefore, finfo, wchecks, gen5)
+        generation_checks(u, cell, band, stage, rels, targets, planets, finfo, wchecks)
         # 2-4. one file per key, the manifest and its content tests on the staged files, the placement transaction (with the
         #      flux-scale record and its content test FS1)
         extra = [(members[S], mrels[1 + 'VI'.index(S)]) for S in sorted(members)]   # beside the manifest: the member tables

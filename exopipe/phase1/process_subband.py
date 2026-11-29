@@ -28,6 +28,7 @@ from astropy.wcs import WCS
 from exopipe.common import pipeline_config as config
 from exopipe.phase2 import pipeline_utils as utils
 from exopipe.phase1 import hot_baseline_step   # step 5 (light imports; tested in CI)
+from exopipe._safe_copy import checked_copy
 from casacore.tables import table
 
 # --- OPTIONAL HEAVY IMPORTS (guarded) ---
@@ -119,6 +120,79 @@ def run_subprocess(cmd, description):
     except subprocess.CalledProcessError as e:
         logger.error(f"FAILED: {description} (Exit Code: {e.returncode})")
         raise
+
+
+def stage_and_calibrate(archive_files, work_dir, subband, bp_table, xy_table, script_dir):
+    """Stage the archived sets (checked copies: a set that cannot be copied whole REFUSES the subband, the error is raised),
+    flag bad antennas, apply the calibration (a set that fails it is removed, as before), and write the subband's staging
+    record (QA/staging_record_<subband>.json): the sets found, staged (copy attempts where more than 1), removed at
+    calibration. The record is started anew (an earlier run's fields are not kept). Returns the calibrated sets."""
+    found = [os.path.basename(f) for f in archive_files]
+    attempts = {}
+    try:
+        ms_files = utils.copy_and_prepare_files(archive_files, work_dir, subband, logger, attempts=attempts)
+    except BaseException as e:
+        utils.update_staging_record(work_dir, subband, {'found': found, 'staging_refused': str(e),
+                                                        'setup_utc': datetime.utcnow().isoformat(timespec='seconds')},
+                                    fresh=True)
+        raise
+
+    # Flag bad antennas (via MNC health data in 'development' conda env)
+    for ms in ms_files:
+        utils.run_antenna_flagging(ms, {}, script_dir, logger)
+
+    # Apply bandpass + XY-phase calibration
+    valid_ms_files, removed = [], []
+    for ms in ms_files:
+        if utils.apply_calibration(ms, bp_table, xy_table, logger):
+            valid_ms_files.append(ms)
+        else:
+            logger.warning(f"Calibration failed for {os.path.basename(ms)}  removing.")
+            shutil.rmtree(ms)
+            removed.append(os.path.basename(ms))
+
+    utils.update_staging_record(work_dir, subband, {
+        'found': found, 'staged': [os.path.basename(m) for m in ms_files], 'copy_attempts_above_1': attempts,
+        'removed_at_calibration': removed, 'setup_utc': datetime.utcnow().isoformat(timespec='seconds')}, fresh=True)
+    return valid_ms_files
+
+
+def concat_and_record(ms_files, work_dir, subband):
+    """concatenate_with_auto_heal, then the staging record gets the sets pruned by the auto-heal (name, attempt, error line)
+    and the sets in the final concat, or the refusal. Raises when the concat is refused or no attempt succeeded."""
+    pruned = []
+    utc = datetime.utcnow().isoformat(timespec='seconds')
+    try:
+        concat_ms = utils.concatenate_with_auto_heal(ms_files, work_dir, subband, logger, pruned=pruned)
+    except utils.ConcatRefused as e:
+        utils.update_staging_record(work_dir, subband, {
+            'pruned_by_concat_auto_heal': pruned, 'final_concat': None, 'concat_utc': utc,
+            'concat_refused': {'attempt': e.attempt, 'error_lines': e.error_lines}})
+        raise
+    gone = set(p['name'] for p in pruned)
+    final = [os.path.basename(m) for m in sorted(ms_files) if os.path.basename(m) not in gone] if concat_ms else None
+    utils.update_staging_record(work_dir, subband, {'pruned_by_concat_auto_heal': pruned, 'final_concat': final,
+                                                    'concat_utc': utc, 'concat_refused': None})   # an earlier refusal cleared
+    if concat_ms is None:
+        raise RuntimeError(f"Concatenation failed irrecoverably for {subband}.")
+    return concat_ms
+
+
+def _archive_tree(src, dest):
+    """Checked copy of a product tree to the archive, dest replaced (as shutil.copytree after an rmtree). Raises when no
+    complete copy is made in its attempts; the partial copy is removed."""
+    if os.path.exists(dest):
+        shutil.rmtree(dest)
+    rec = checked_copy(src, dest)
+    if rec['attempts'] > 1:
+        logger.warning(f"Archive copy of {src}: {rec['attempts']} attempts ({'; '.join(rec['failed_attempts'])})")
+
+
+def _archive_file(src, dest_dir):
+    """Checked copy of a product file into dest_dir (as shutil.copy: the mode, not the times). Raises as _archive_tree."""
+    rec = checked_copy(src, os.path.join(dest_dir, os.path.basename(src)), times=False)
+    if rec['attempts'] > 1:
+        logger.warning(f"Archive copy of {src}: {rec['attempts']} attempts ({'; '.join(rec['failed_attempts'])})")
 
 
 # =============================================================================
@@ -241,21 +315,9 @@ def run_stage_setup(args):
         logger.error("No archive files found for this subband/time range.")
         sys.exit(1)
 
-    ms_files = utils.copy_and_prepare_files(archive_files, work_dir, args.subband, logger)
-
-    # 2. Flag bad antennas (via MNC health data in 'development' conda env)
+    # 2.-3. Stage (checked copies; a set that cannot be copied REFUSES the subband), flag bad antennas, calibrate; staging record
     script_dir = os.path.dirname(os.path.abspath(__file__))
-    for ms in ms_files:
-        utils.run_antenna_flagging(ms, {}, script_dir, logger)
-
-    # 3. Apply bandpass + XY-phase calibration
-    valid_ms_files = []
-    for ms in ms_files:
-        if utils.apply_calibration(ms, args.bp_table, args.xy_table, logger):
-            valid_ms_files.append(ms)
-        else:
-            logger.warning(f"Calibration failed for {os.path.basename(ms)}  removing.")
-            shutil.rmtree(ms)
+    valid_ms_files = stage_and_calibrate(archive_files, work_dir, args.subband, args.bp_table, args.xy_table, script_dir)
 
     if not valid_ms_files:
         logger.error("All files failed calibration. Aborting.")
@@ -470,12 +532,7 @@ def run_stage_image(args):
                 ms_files = f.read().splitlines()
 
             subband_for_concat = org_args.subband if org_args else args.subband
-            concat_ms = utils.concatenate_with_auto_heal(
-                ms_files, args.work_dir, subband_for_concat, logger
-            )
-
-            if concat_ms is None:
-                raise RuntimeError(f"Concatenation failed irrecoverably for {subband_for_concat}.")
+            concat_ms = concat_and_record(ms_files, args.work_dir, subband_for_concat)
 
             # Clean up intermediate MS files (NVMe space is precious)
             if not (org_args and org_args.skip_cleanup):
@@ -940,6 +997,9 @@ def run_stage_image(args):
 
         # Archive from science_out_dir (which is the same as work_dir for normal runs)
         archive_source = science_out_dir
+        # Every copy below is checked (_archive_tree, _archive_file). One that is not complete after its attempts is removed and
+        # raises: the stage exits non-zero before "PIPELINE COMPLETE" and the NVMe cleanup, so a partly archived subband is
+        # never reported done (the trees copied before it stay, each complete).
 
         # Structured copy  preserves directory layout for run-local products
         for top_level in ['I', 'V', 'snapshots', 'QA', 'Movies',
@@ -947,14 +1007,12 @@ def run_stage_image(args):
             src = os.path.join(archive_source, top_level)
             dest = os.path.join(archive_base, top_level)
             if os.path.exists(src):
-                if os.path.exists(dest):
-                    shutil.rmtree(dest)
-                shutil.copytree(src, dest)
+                _archive_tree(src, dest)
 
         # Copy loose files (logs, debug FITS, etc.)
         for f in glob.glob(os.path.join(archive_source, "*")):
             if os.path.isfile(f):
-                shutil.copy(f, archive_base)
+                _archive_file(f, archive_base)
 
         # 7b. Copy the Jupiter-caused flagged integrations' ARCHIVED pilot I/V images (sha256-verified copies, never moves) to
         # the Jovian directory for Jovian processing (Gregg 2026-10-07, ruling on question 12); never raises (jupiter_flag_qa).
@@ -979,7 +1037,7 @@ def run_stage_image(args):
                         # Loose file (e.g. photometry CSV) at sample level
                         dest_dir = os.path.join(lustre_samples_root, sample_name, subband_val)
                         os.makedirs(dest_dir, exist_ok=True)
-                        shutil.copy(target_dir, dest_dir)
+                        _archive_file(target_dir, dest_dir)
                         continue
                     target_name = os.path.basename(target_dir)
                     dest_dir = os.path.join(
@@ -987,12 +1045,9 @@ def run_stage_image(args):
                     os.makedirs(dest_dir, exist_ok=True)
                     for f in glob.glob(os.path.join(target_dir, "*")):
                         if os.path.isfile(f):
-                            shutil.copy(f, dest_dir)
+                            _archive_file(f, dest_dir)
                         elif os.path.isdir(f):
-                            dest_sub = os.path.join(dest_dir, os.path.basename(f))
-                            if os.path.exists(dest_sub):
-                                shutil.rmtree(dest_sub)
-                            shutil.copytree(f, dest_sub)
+                            _archive_tree(f, os.path.join(dest_dir, os.path.basename(f)))
             logger.info(f"Samples archived to {lustre_samples_root}")
 
         # --- Centralized detections archive ---
@@ -1020,7 +1075,7 @@ def run_stage_image(args):
                     os.makedirs(dest_dir, exist_ok=True)
                     for f in glob.glob(os.path.join(jdir, "*")):
                         if os.path.isfile(f):
-                            shutil.copy(f, dest_dir)
+                            _archive_file(f, dest_dir)
 
             # Transient debug files
             debug_src = os.path.join(detections_src, "transients", "debug")
@@ -1030,7 +1085,7 @@ def run_stage_image(args):
                 os.makedirs(dest_dir, exist_ok=True)
                 for f in glob.glob(os.path.join(debug_src, "*")):
                     if os.path.isfile(f):
-                        shutil.copy(f, dest_dir)
+                        _archive_file(f, dest_dir)
 
             # Solar System
             ss_src = os.path.join(detections_src, "SolarSystem")
@@ -1044,7 +1099,7 @@ def run_stage_image(args):
                     os.makedirs(dest_dir, exist_ok=True)
                     for f in glob.glob(os.path.join(body_dir, "*")):
                         if os.path.isfile(f):
-                            shutil.copy(f, dest_dir)
+                            _archive_file(f, dest_dir)
 
             # Target-based detections (sample_name/target_name subdirs)
             for item in glob.glob(os.path.join(detections_src, "*")):
@@ -1061,7 +1116,7 @@ def run_stage_image(args):
                             os.makedirs(dest_dir, exist_ok=True)
                             for f in glob.glob(os.path.join(target_dir, "*")):
                                 if os.path.isfile(f):
-                                    shutil.copy(f, dest_dir)
+                                    _archive_file(f, dest_dir)
 
             logger.info(f"Detections archived to {lustre_det_root}")
 
