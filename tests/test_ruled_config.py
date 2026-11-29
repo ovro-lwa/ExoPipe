@@ -22,6 +22,7 @@ MODULES = {"hot_baseline_step": hot_baseline_step, "aoflagger_step": aoflagger_s
 PINNED = {
     "hot_baseline_step.MIN_FLAG_BASELINE_M": 32.0,
     "aoflagger_step.STRATEGY_SHA256": "5afdbc6b2c4d26bd175e543c02deee776c0ac1e64fcf9b7764c98246483c5ef1",
+    "aoflagger_step.AOFLAGGER_VERSION": "AOFlagger 3.2 (2022-05-19)",
 }
 
 

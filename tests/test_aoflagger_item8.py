@@ -1,13 +1,16 @@
 """Peel-port item 8: process_subband runs AOFlagger (step 3, on the concatenated hour of peeled snapshots) with the strategy
-exopipe/phase1/aoflagger/LWA_opt_GH1_xyyx.lua, production's LWA_opt_GH1.lua with detection on XY and YX only, named and
-checked by exopipe/phase1/aoflagger_step.py.  Data-free: AOFlagger itself is not run here (its node test is in the pull
-request).  Run: python tests/test_aoflagger_item8.py
+exopipe/phase1/aoflagger_strategies/LWA_opt_GH1_xyyx.lua, production's LWA_opt_GH1.lua with detection on XY and YX only,
+and only with the tested AOFlagger, both checked by exopipe/phase1/aoflagger_step.py, which also keeps the MS's record of the
+run.  Data-free: AOFlagger itself is not run here (tests/test_aoflagger_node_item8.py runs it on a node).
+Run: python tests/test_aoflagger_item8.py
 """
 import ast
-import glob
 import hashlib
+import logging
 import os
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -21,6 +24,13 @@ from exopipe.phase1 import aoflagger_step as step      # noqa: E402
 TODAY_SHA256 = "7ac4deae028fad2c7ab9af1bcfc0921d02119fd241faae86f723d8e6b61b14b4"
 NEW_LINE = "  local flag_polarizations = { 'XY', 'YX' }\n"
 TODAY_LINE = "  local flag_polarizations = input:get_polarizations()\n"
+# the files allowed to name the AOFlagger command or production's strategy file
+THIS = "tests/test_aoflagger_item8.py"
+NODE_TEST = "tests/test_aoflagger_node_item8.py"
+# the one other route to AOFlagger in this repository: the gh-account launcher of Orca's own Phase 1, production's route
+# run under gh, outside v2's Phase 1, on today's strategy until the cutover (CUTOVER_READINESS: retire at the cutover)
+ORCA_ROUTE = "tools/orca_gh.py"
+LOG = logging.getLogger("test_aoflagger_item8")
 
 
 def _sha256(path):
@@ -28,10 +38,61 @@ def _sha256(path):
         return hashlib.sha256(f.read()).hexdigest()
 
 
+def _tracked(*suffixes):
+    """the repository's tracked files with these suffixes (git ls-files; a walk when git is absent)"""
+    try:
+        out = subprocess.run(["git", "-C", ROOT, "ls-files"], capture_output=True, text=True, check=True).stdout.split("\n")
+    except (OSError, subprocess.CalledProcessError):
+        out = [os.path.relpath(os.path.join(d, f), ROOT) for d, _, fs in os.walk(ROOT)
+               if ".git" not in os.path.relpath(d, ROOT).split(os.sep) for f in fs]
+    return sorted(f for f in out if f.endswith(suffixes) and os.path.isfile(os.path.join(ROOT, f)))
+
+
+def _ast(rel):
+    with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+        return ast.parse(f.read())
+
+
+class Ran:
+    """a stand-in for subprocess.run that answers `aoflagger --version`"""
+
+    def __init__(self, out=step.AOFLAGGER_VERSION + "\n", rc=0):
+        self.out, self.rc, self.calls = out, rc, []
+
+    def __call__(self, cmd, **kw):
+        self.calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, self.rc, self.out, "")
+
+
+class FakeTable:
+    """the parts of casacore's table the step uses: an MS is a dict of table keywords"""
+    store = {}
+
+    def __init__(self, name, ack=False, readonly=True):
+        self.kw, self.readonly = FakeTable.store.setdefault(name, {}), readonly
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def keywordnames(self):
+        return list(self.kw)
+
+    def getkeyword(self, k):
+        return self.kw[k]
+
+    def putkeyword(self, k, v):
+        assert not self.readonly, "a keyword written to a table opened read-only"
+        self.kw[k] = v
+
+
 def test_the_strategy_file_is_the_ruled_one():
-    assert step.STRATEGY_FILE == os.path.join(ROOT, "exopipe", "phase1", "aoflagger", "LWA_opt_GH1_xyyx.lua")
+    assert step.STRATEGY_FILE == os.path.join(ROOT, "exopipe", "phase1", "aoflagger_strategies", "LWA_opt_GH1_xyyx.lua")
     assert step.strategy_file() == step.STRATEGY_FILE
     assert _sha256(step.STRATEGY_FILE) == step.STRATEGY_SHA256
+    assert not os.path.exists(os.path.join(ROOT, "exopipe", "phase1", "aoflagger")), "a folder named like a module"
 
 
 def test_the_strategy_is_todays_with_detection_on_xy_and_yx_only():
@@ -57,11 +118,12 @@ def test_a_missing_or_changed_strategy_is_refused():
             f.write(b"\n")
         try:
             step.STRATEGY_FILE = bad
-            try:
-                step.command("x.ms")
-                raise AssertionError("a changed strategy file was not refused")
-            except RuntimeError as e:
-                assert f"has sha256 {_sha256(bad)}, not the ruled {step.STRATEGY_SHA256}" in str(e), e
+            for call in (lambda: step.command("x.ms"), lambda: step.check(Ran())):
+                try:
+                    call()
+                    raise AssertionError("a changed strategy file was not refused")
+                except RuntimeError as e:
+                    assert f"has sha256 {_sha256(bad)}, not the ruled {step.STRATEGY_SHA256}" in str(e), e
             step.STRATEGY_FILE = os.path.join(d, "missing.lua")
             try:
                 step.command("x.ms")
@@ -72,23 +134,126 @@ def test_a_missing_or_changed_strategy_is_refused():
             step.STRATEGY_FILE = old
 
 
-def test_process_subband_runs_aoflagger_with_the_step():
-    """the one AOFlagger call of process_subband takes its command from the step; no module reads AOFLAGGER_STRATEGY"""
-    path = os.path.join(ROOT, "exopipe", "phase1", "process_subband.py")
-    tree = ast.parse(open(path, encoding="utf-8").read())
-    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "run_subprocess"
+def test_only_the_tested_aoflagger_runs():
+    ran = Ran()
+    assert step.check(ran) == (step.STRATEGY_FILE, "AOFlagger 3.2 (2022-05-19)")
+    assert ran.calls == [["aoflagger", "--version"]]
+    for bad, rc, want in (("AOFlagger 3.4.0 (2023-10-11)\n", 0, "not the tested 'AOFlagger 3.2 (2022-05-19)'"),
+                          ("", 0, "aoflagger --version failed"), (step.AOFLAGGER_VERSION, 1, "exit code 1")):
+        try:
+            step.check(Ran(bad, rc))
+            raise AssertionError(f"{bad!r} rc {rc} was not refused")
+        except RuntimeError as e:
+            assert want in str(e), e
+
+
+def test_the_record_decides_a_rerun():
+    v = step.AOFLAGGER_VERSION
+    same = step.record(v, "2026-11-29T00:00:00Z")
+    assert same == (f"strategy=LWA_opt_GH1_xyyx.lua; strategy_sha256={step.STRATEGY_SHA256}; aoflagger_version={v};"
+                    " utc=2026-11-29T00:00:00Z")
+    assert step.decide(None, False, v) == "run"
+    assert step.decide(same, True, v) == "skip" and step.decide(same, False, v) == "skip"
+    other_sha = same.replace(step.STRATEGY_SHA256, TODAY_SHA256)
+    for held, resumed, ver, want in ((None, True, v, "has no AOFLAGGER_FLAGS record"),
+                                     (other_sha, True, v, "holds AOFlagger flags made by"),
+                                     (same, True, "AOFlagger 3.4.0 (2023-10-11)", "holds AOFlagger flags made by")):
+        try:
+            step.decide(held, resumed, ver)
+            raise AssertionError(f"{held} resumed={resumed} {ver} was not refused")
+        except RuntimeError as e:
+            assert want in str(e) and "re-make it" in str(e), e
+
+
+def test_the_step_runs_records_and_skips():
+    """a fresh MS is flagged and gets the record; resumed with that record it is not flagged again; resumed with
+    another record, or with none, it is refused before AOFlagger runs"""
+    old = step.subprocess.run
+    step.subprocess.run = Ran()
+    try:
+        cmds = []
+        FakeTable.store = {}
+        assert step.run_step(FakeTable, "a.ms", False, lambda c, label: cmds.append((c, label)), LOG) is True
+        assert cmds == [(["aoflagger", "-strategy", step.STRATEGY_FILE, "a.ms"], "AOFlagger (Post-Concat)")]
+        rec = FakeTable.store["a.ms"][step.RECORD_KEYWORD]
+        assert rec.startswith(f"strategy=LWA_opt_GH1_xyyx.lua; strategy_sha256={step.STRATEGY_SHA256};"
+                              f" aoflagger_version={step.AOFLAGGER_VERSION}; utc=") and re.search(r"utc=\d{4}-\d\d-\d\dT", rec)
+        assert step.run_step(FakeTable, "a.ms", True, lambda c, label: cmds.append(c), LOG) is False and len(cmds) == 1
+        FakeTable.store["b.ms"] = {step.RECORD_KEYWORD: rec.replace(step.STRATEGY_SHA256, TODAY_SHA256)}
+        for ms in ("b.ms", "c.ms"):
+            try:
+                step.run_step(FakeTable, ms, True, lambda c, label: cmds.append(c), LOG)
+                raise AssertionError(f"{ms} was not refused")
+            except RuntimeError as e:
+                assert "re-make it" in str(e), e
+        assert len(cmds) == 1 and step.RECORD_KEYWORD not in FakeTable.store["c.ms"]
+    finally:
+        step.subprocess.run = old
+
+
+def test_process_subband_checks_first_and_runs_aoflagger_with_the_step():
+    """the image stage checks the strategy and binary before the concatenation, and its one AOFlagger run is the step's"""
+    src = open(os.path.join(ROOT, "exopipe", "phase1", "process_subband.py"), encoding="utf-8").read()
+    run = "aoflagger_step.run_step(table, concat_ms, bool(getattr(args, 'resume_ms', None)), run_subprocess, logger)"
+    assert src.count(run) == 1, "process_subband does not run AOFlagger through the step as expected"
+    assert src.count("aoflagger_step.check()") == 1
+    assert (src.index("if not skip_to_science:\n            aoflagger_step.check()") < src.index("concatenate_with_auto_heal(")
+            < src.index(run) < src.index("# --- 4. PILOT SNAPSHOT QA"))
+    calls = [n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "run_subprocess"
              and any(isinstance(a, ast.Constant) and isinstance(a.value, str) and "AOFlagger" in a.value for a in n.args)]
-    assert len(calls) == 1, f"{len(calls)} AOFlagger calls in process_subband.py"
-    first = calls[0].args[0]
-    assert (isinstance(first, ast.Call) and isinstance(first.func, ast.Attribute) and first.func.attr == "command"
-            and getattr(first.func.value, "id", None) == "aoflagger_step"
-            and [getattr(a, "id", None) for a in first.args] == ["concat_ms"]), ast.dump(first)
+    assert not calls, "process_subband runs AOFlagger itself"
+
+
+def test_no_module_reads_the_old_strategy_key():
+    """no tracked Python file reads pipeline_config.AOFLAGGER_STRATEGY: not as an attribute, an imported name or a string
+    (exopipe/common/config.py's star import re-exports the name; reading it from there is an attribute or a name too)"""
     readers = []
-    for f in sorted(glob.glob(os.path.join(ROOT, "exopipe", "**", "*.py"), recursive=True)):
-        for n in ast.walk(ast.parse(open(f, encoding="utf-8").read())):
-            if isinstance(n, ast.Attribute) and n.attr == "AOFLAGGER_STRATEGY":
-                readers.append(f"{os.path.relpath(f, ROOT)}:{n.lineno}")
+    for rel in _tracked(".py"):
+        if rel == THIS:
+            continue
+        for n in ast.walk(_ast(rel)):
+            if ((isinstance(n, ast.Attribute) and n.attr == "AOFLAGGER_STRATEGY")
+                    or (isinstance(n, ast.ImportFrom) and any(a.name == "AOFLAGGER_STRATEGY" for a in n.names))
+                    or (isinstance(n, ast.Constant) and n.value == "AOFLAGGER_STRATEGY")):
+                readers.append(f"{rel}:{n.lineno}")
     assert not readers, f"AOFLAGGER_STRATEGY is still read: {readers}"
+
+
+def test_only_the_step_names_aoflagger_or_the_old_strategy():
+    """in every tracked .py and .sh, the AOFlagger command is named only by the step, and production's strategy file only
+    by pipeline_config.py's unread text (and by these tests)"""
+    names, old = [], []
+    for rel in _tracked(".py", ".sh"):
+        if rel in (THIS, NODE_TEST):
+            continue
+        if rel.endswith(".py"):
+            strings = [(n.lineno, n.value) for n in ast.walk(_ast(rel)) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+            names += [f"{rel}:{i}" for i, v in strings if (v == "aoflagger" or v.startswith("aoflagger "))
+                      and rel != "exopipe/phase1/aoflagger_step.py"]
+            old += [f"{rel}:{i}" for i, v in strings if "LWA_opt_GH1.lua" in v and rel != "exopipe/common/pipeline_config.py"]
+        else:
+            with open(os.path.join(ROOT, rel), encoding="utf-8", errors="replace") as f:
+                for i, line in enumerate(f, 1):
+                    code = line.split("#", 1)[0]
+                    if re.search(r"(^|[\s;&|(`'\"/])aoflagger(\s|$|['\"`;)])", code):
+                        names.append(f"{rel}:{i}")
+                    if "LWA_opt_GH1.lua" in code:
+                        old.append(f"{rel}:{i}")
+    assert not names, f"AOFlagger run outside aoflagger_step.py: {names}"
+    assert not old, f"production's strategy file named outside pipeline_config.py: {old}"
+
+
+def test_the_one_orca_route_is_tools_orca_gh():
+    """the only tracked file that imports Orca's own Phase 1 (its subband tasks, which run AOFlagger with today's strategy)
+    is the gh-account launcher, the stated exception"""
+    users = set()
+    for rel in _tracked(".py"):
+        for n in ast.walk(_ast(rel)):
+            mods = ([a.name for a in n.names] if isinstance(n, ast.Import)
+                    else [n.module or ""] if isinstance(n, ast.ImportFrom) else [])
+            if any(m == "orca" or m.startswith("orca.") for m in mods):
+                users.add(rel)
+    assert users == {ORCA_ROUTE}, f"files importing Orca: {sorted(users)}"
 
 
 def test_pipeline_config_keeps_production_text():
@@ -98,7 +263,10 @@ def test_pipeline_config_keeps_production_text():
 
 TESTS = [test_the_strategy_file_is_the_ruled_one, test_the_strategy_is_todays_with_detection_on_xy_and_yx_only,
          test_the_command_names_the_checked_strategy, test_a_missing_or_changed_strategy_is_refused,
-         test_process_subband_runs_aoflagger_with_the_step, test_pipeline_config_keeps_production_text]
+         test_only_the_tested_aoflagger_runs, test_the_record_decides_a_rerun, test_the_step_runs_records_and_skips,
+         test_process_subband_checks_first_and_runs_aoflagger_with_the_step, test_no_module_reads_the_old_strategy_key,
+         test_only_the_step_names_aoflagger_or_the_old_strategy, test_the_one_orca_route_is_tools_orca_gh,
+         test_pipeline_config_keeps_production_text]
 
 
 def main():

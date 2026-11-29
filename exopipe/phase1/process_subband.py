@@ -434,6 +434,10 @@ def run_stage_image(args):
         concat_ms = None
         skip_to_science = getattr(args, 'resume_science', False)
         subband_val = org_args.subband if org_args else args.subband
+        # peel-port item 8: the AOFlagger strategy and binary are checked before any work (the per-snapshot sets are
+        # deleted after the concatenation)
+        if not skip_to_science:
+            aoflagger_step.check()
 
         if skip_to_science:
             # Skip concat, AOFlagger, wsclean, PB correction  go straight to science
@@ -496,10 +500,8 @@ def run_stage_image(args):
                 ['chgcentre', concat_ms, f"{hour_int:02d}h30m00s", "37d12m57.057s"],
                 "Phase Center Change"
             )
-            run_subprocess(
-                aoflagger_step.command(concat_ms),
-                "AOFlagger (Post-Concat)"
-            )
+            # the MS's AOFLAGGER_FLAGS record decides a resumed run: same strategy and binary, not rerun; else refused
+            aoflagger_step.run_step(table, concat_ms, bool(getattr(args, 'resume_ms', None)), run_subprocess, logger)
 
             # --- 4. PILOT SNAPSHOT QA ---
             try:
