@@ -1,11 +1,14 @@
 """Peel-port item 9: process_subband's hour V imaging step images a column with each baseline's own-hour mean subtracted in
-XY and YX (exopipe/phase1/hour_v_step.py), written just before that step's wsclean run and removed right after it; no other
-step reads it.  Data-free, on a synthetic hour with a
-stand-in for casacore's table.  Run: python tests/test_hour_v_item9.py
+XY and YX (exopipe/phase1/hour_v_step.py), the mean taken in the 10-second sets' own frame (before chgcentre's re-phasing),
+written just before that step's wsclean run and removed right after it; no other step reads it; the step refuses without a
+record that the sets' w was fixed per baseline.  Data-free, on a synthetic hour with a stand-in for casacore's table.
+Run: python tests/test_hour_v_item9.py
 """
+import json
 import logging
 import os
 import sys
+import tempfile
 
 import numpy as np
 
@@ -17,6 +20,11 @@ from exopipe.phase1 import hour_v_step as hv            # noqa: E402
 
 LOG = logging.getLogger("test_hour_v_item9")
 NA, NT, NC = 5, 12, 3                                    # antennas (15 baselines with the autocorrelations), integrations, channels
+FREQ = 50.0e6 + 1.0e6 * np.arange(NC)                   # Hz, the synthetic subband's channels
+# chgcentre multiplies row r, channel k by exp(-s 2 pi i (w_new - w_old) nu_k / c) with s = +1: measured per sample on 10 real
+# archived 50 MHz sets each of 2024-12-28 and 2026-02-15, concatenated, field-fixed and re-phased as the image stage does it
+# (max relative residual 6.0e-8 over 1.2e8 samples per night; peel chat, scripts/item9_chgcentre_identity_20261129.py)
+CHGCENTRE_MEASURED = 1
 
 
 class FakeTable:
@@ -49,14 +57,29 @@ class FakeTable:
     def putkeyword(self, k, v):
         self.cols.setdefault("_keywords", {})[k] = v
 
+    def keywordnames(self):
+        return list(self.cols.get("_keywords", {}))
+
+    def getkeyword(self, k):
+        return self.cols["_keywords"][k]
+
+
+class FakeStat:
+    def __init__(self, free):
+        self.f_bavail, self.f_frsize = free, 1
+
+
+hv._statvfs = lambda path: FakeStat(10 ** 12)            # room for every test column unless a test says otherwise
+
 
 def add_column(t, src, name):
     t.cols[name] = np.zeros_like(t.cols[src])
 
 
-def make_ms(name="hour.ms", corrected=False, corr=(9, 10, 11, 12), seed=1, nt=NT):
+def make_ms(name="hour.ms", corrected=False, corr=(9, 10, 11, 12), seed=1, nt=NT, frame=True):
     """an hour of NT integrations, time-major rows; XY and YX carry a constant per baseline and channel (the ground term);
-    two entries are flagged too often to be subtracted: 7 of 12 integrations (5 unflagged < 6) and 11 of 12 (1 < 2)"""
+    two entries are flagged too often to be subtracted: 7 of 12 integrations (5 unflagged < 6) and 11 of 12 (1 < 2).  UVW is
+    zero (the frame phase is 1, as for sets never re-phased); with frame, the image stage's input-frame record is written"""
     rng = np.random.default_rng(seed)
     bl = [(i, j) for i in range(NA) for j in range(i, NA)]
     a1 = np.array([b[0] for b in bl] * nt, np.int32)
@@ -69,12 +92,39 @@ def make_ms(name="hour.ms", corrected=False, corr=(9, 10, 11, 12), seed=1, nt=NT
     flag[np.arange(nr) % nb == 3, 1, 1] = False
     flag[(np.arange(nr) % nb == 3) & (np.arange(nr) // nb < 7), 1, 1] = True       # baseline 3, channel 1, XY: 5 unflagged
     flag[(np.arange(nr) % nb == 4) & (np.arange(nr) // nb < 11), 2, 2] = True      # baseline 4, channel 2, YX: at most 1
-    cols = {"ANTENNA1": a1, "ANTENNA2": a2, "TIME": time, "DATA": data, "FLAG": flag}
+    cols = {"ANTENNA1": a1, "ANTENNA2": a2, "TIME": time, "DATA": data, "FLAG": flag, "UVW": np.zeros((nr, 3)),
+            "DATA_DESC_ID": np.zeros(nr, np.int32)}
     if corrected:
         cols["CORRECTED_DATA"] = (data * 2).astype(np.complex64)
     FakeTable.store[name] = cols
     FakeTable.store[name + "/POLARIZATION"] = {"CORR_TYPE": np.array([list(corr)])}
+    FakeTable.store[name + "/SPECTRAL_WINDOW"] = {"CHAN_FREQ": FREQ[None, :].copy()}
+    if frame:
+        hv.record_input_frame(FakeTable, name, False, "50MHz", LOG)
     return cols
+
+
+def rephase(c, seed=3, turns=7.3, name="hour.ms"):
+    """the hour of make_ms as the image stage leaves it: each baseline gets a constant w_old (the sets' frame; recorded as the
+    input frame, as the image stage does right before chgcentre), then chgcentre makes w drift by turns x 0.6-1.2 turns over
+    the hour at FREQ[0] (zero on autocorrelations) and multiplies every sample by exp(-s 2 pi i (w_new - w_old) nu / c).
+    Returns (the sets' DATA, CORRECTED_DATA or None, the rotation (rows, channels, 1), w_new)."""
+    rng = np.random.default_rng(seed)
+    nb = NA * (NA + 1) // 2
+    nr = len(c["TIME"])
+    b, k = np.arange(nr) % nb, np.arange(nr) // nb
+    cross = c["ANTENNA1"][:nb] != c["ANTENNA2"][:nb]
+    c["UVW"][:, 2] = np.where(cross, rng.uniform(-300, 300, nb), 0.0)[b]
+    hv.record_input_frame(FakeTable, name, False, "50MHz", LOG)
+    rate = np.where(cross, rng.uniform(0.6, 1.2, nb), 0.0) * turns * (hv.C_M_S / FREQ[0]) / (NT - 1)
+    dw = rate[b] * (k - (NT - 1) / 2)
+    rot = np.exp(-1j * (CHGCENTRE_MEASURED * 2 * np.pi / hv.C_M_S) * dw[:, None] * FREQ[None, :])[:, :, None]
+    pre = c["DATA"].copy(), (c["CORRECTED_DATA"].copy() if "CORRECTED_DATA" in c else None)
+    for col in ("DATA", "CORRECTED_DATA"):
+        if col in c:
+            c[col] = (c[col] * rot).astype(np.complex64)
+    c["UVW"][:, 2] = c["UVW"][:, 2] + dw
+    return pre[0], pre[1], rot, c["UVW"][:, 2].copy()
 
 
 def remove_column(t, name):
@@ -102,7 +152,7 @@ def study_column(d, f, nb):
 
 def test_the_mean_of_xy_and_yx_is_zero_where_subtracted():
     c = make_ms()
-    assert run() is True
+    assert isinstance(run(), dict)
     out, d, f, nb = c[hv.COLUMN], c["DATA"], c["FLAG"], NA * (NA + 1) // 2
     for b in range(nb):
         rows = np.arange(b, len(d), nb)
@@ -141,21 +191,24 @@ def test_the_column_is_the_studys_number():
 
 def test_corrected_data_is_the_source_when_present():
     c = make_ms(corrected=True)
-    run()
+    rec = run()
     want = study_column(c["CORRECTED_DATA"], c["FLAG"], NA * (NA + 1) // 2)
     assert np.allclose(c[hv.COLUMN], want, rtol=1e-6, atol=1e-6)
-    assert "source_column=CORRECTED_DATA;" in c["_keywords"][hv.RECORD_KEYWORD]
+    assert rec["source_column"] == "CORRECTED_DATA", rec
 
 
 def test_a_rerun_gives_the_same_column_and_the_record():
     c = make_ms()
-    run()
+    first_rec = run()
     first = c[hv.COLUMN].copy()
-    run()
+    rec = run()
     assert np.array_equal(c[hv.COLUMN], first)
-    rec = c["_keywords"][hv.RECORD_KEYWORD]
-    assert rec.startswith(f"step_version={hv.STEP_VERSION}; column={hv.COLUMN}; source_column=DATA; min_frac=0.5;"
-                          f" integrations={NT}; entries_subtracted="), rec
+    assert {k: rec[k] for k in ("step_version", "column", "source_column", "min_frac", "integrations", "chgcentre_sign")} == {
+        "step_version": hv.STEP_VERSION, "column": hv.COLUMN, "source_column": "DATA", "min_frac": 0.5, "integrations": NT,
+        "chgcentre_sign": CHGCENTRE_MEASURED}, rec
+    assert rec["entries"] == (NA * (NA + 1) // 2) * NC * 2 and rec["entries_subtracted"] == first_rec["entries_subtracted"]
+    assert rec["freq_hz"] == [FREQ[0], FREQ[-1], NC] and rec["input_frame"]["passed"], rec
+    assert set(c["_keywords"]) == {hv.FRAME_KEYWORD}, "the step left a record of its own in the MS"
 
 
 def test_two_integrations_need_both_unflagged():
@@ -186,51 +239,55 @@ def test_flagged_samples_never_enter_the_mean():
 
 def test_the_column_exists_only_while_the_hour_v_step_images():
     """image() writes the column just before the hour V step's wsclean run and removes it right after, also when the run
-    fails; every other step runs without it; the record stays"""
+    fails; every other step runs without it; the MS's keywords are untouched"""
     nb = NA * (NA + 1) // 2
-    for step in config.IMAGING_STEPS:
+    with tempfile.TemporaryDirectory() as qa:
+        for step in config.IMAGING_STEPS:
+            c = make_ms()
+            kw = dict(c["_keywords"])
+            want = study_column(c["DATA"], c["FLAG"], nb)
+            seen = []
+
+            def run_image():
+                seen.append(np.allclose(c[hv.COLUMN], want, rtol=1e-6, atol=1e-6) if hv.COLUMN in c else None)
+                return "ran"
+
+            rec = hv.image(step, run_image, FakeTable, "hour.ms", add_column, remove_column, "50MHz", LOG, qa)
+            assert hv.COLUMN not in c and c["_keywords"] == kw, step["suffix"]
+            if hv.selected(step):
+                assert seen == [True] and rec["image"] == step["suffix"], step["suffix"]
+            else:
+                assert seen == [None] and rec is None, step["suffix"]
+        vstep = [s for s in config.IMAGING_STEPS if hv.selected(s)][0]
         c = make_ms()
-        want = study_column(c["DATA"], c["FLAG"], nb)
-        seen = []
 
-        def run_image():
-            seen.append(np.allclose(c[hv.COLUMN], want, rtol=1e-6, atol=1e-6) if hv.COLUMN in c else None)
-            return "ran"
+        def failing():
+            assert hv.COLUMN in c
+            raise RuntimeError("wsclean failed")
+        try:
+            hv.image(vstep, failing, FakeTable, "hour.ms", add_column, remove_column, "50MHz", LOG, qa)
+            raise AssertionError("a failed hour V image did not raise")
+        except RuntimeError as e:
+            assert str(e) == "wsclean failed", e
+        assert hv.COLUMN not in c
 
-        assert hv.image(step, run_image, FakeTable, "hour.ms", add_column, remove_column, "50MHz", LOG) == "ran"
-        assert hv.COLUMN not in c, step["suffix"]
-        if hv.selected(step):
-            assert seen == [True] and hv.RECORD_KEYWORD in c["_keywords"], step["suffix"]
-        else:
-            assert seen == [None] and "_keywords" not in c, step["suffix"]
-    vstep = [s for s in config.IMAGING_STEPS if hv.selected(s)][0]
-    c = make_ms()
-
-    def failing():
-        assert hv.COLUMN in c
-        raise RuntimeError("wsclean failed")
-    try:
-        hv.image(vstep, failing, FakeTable, "hour.ms", add_column, remove_column, "50MHz", LOG)
-        raise AssertionError("a failed hour V image did not raise")
-    except RuntimeError as e:
-        assert str(e) == "wsclean failed", e
-    assert hv.COLUMN not in c
-
-    def bad_remove(t, name):
-        raise OSError("disk")
-    make_ms()
-    try:
-        hv.image(vstep, lambda: "ran", FakeTable, "hour.ms", add_column, bad_remove, "50MHz", LOG)
-        raise AssertionError("a failed removal did not raise")
-    except RuntimeError as e:
-        assert "could not be removed after the hour V imaging: disk" in str(e), e
-    old = hv.HOUR_V_OWN_MEAN_SUBTRACT
-    try:
-        hv.HOUR_V_OWN_MEAN_SUBTRACT = False
-        c = make_ms()
-        assert hv.image(vstep, lambda: hv.COLUMN in c, FakeTable, "hour.ms", add_column, remove_column, "50MHz", LOG) is False
-    finally:
-        hv.HOUR_V_OWN_MEAN_SUBTRACT = old
+        def bad_remove(t, name):
+            raise OSError("disk")
+        make_ms()
+        try:
+            hv.image(vstep, lambda: "ran", FakeTable, "hour.ms", add_column, bad_remove, "50MHz", LOG, qa)
+            raise AssertionError("a failed removal did not raise")
+        except RuntimeError as e:
+            assert "could not be removed after the hour V imaging: disk" in str(e), e
+        old = hv.HOUR_V_OWN_MEAN_SUBTRACT
+        try:
+            hv.HOUR_V_OWN_MEAN_SUBTRACT = False
+            c = make_ms()
+            seen = []
+            assert hv.image(vstep, lambda: seen.append(hv.COLUMN in c), FakeTable, "hour.ms", add_column, remove_column,
+                            "50MHz", LOG, qa) is None and seen == [False]
+        finally:
+            hv.HOUR_V_OWN_MEAN_SUBTRACT = old
 
 
 def test_a_column_left_by_a_killed_run_is_removed_first():
@@ -259,18 +316,20 @@ def test_a_column_left_by_a_killed_run_is_removed_first():
     def run_image():
         seen.append(np.allclose(c[hv.COLUMN], want, rtol=1e-6, atol=1e-6))
         return "ran"
-    assert hv.image(vstep, run_image, FakeTable, "hour.ms", add_column, rm, "50MHz", Log()) == "ran"
-    assert removed == [hv.COLUMN, hv.COLUMN] and seen == [True] and hv.COLUMN not in c, (removed, seen)
-    assert len(warned) == 1 and "left in the MS by an earlier run" in warned[0], warned
-    make_ms()
-    warned.clear()
-    assert hv.image(vstep, lambda: "ran", FakeTable, "hour.ms", add_column, remove_column, "50MHz", Log()) == "ran"
+    with tempfile.TemporaryDirectory() as qa:
+        assert isinstance(hv.image(vstep, run_image, FakeTable, "hour.ms", add_column, rm, "50MHz", Log(), qa), dict)
+        assert removed == [hv.COLUMN, hv.COLUMN] and seen == [True] and hv.COLUMN not in c, (removed, seen)
+        assert len(warned) == 1 and "left in the MS by an earlier run" in warned[0], warned
+        make_ms()
+        warned.clear()
+        assert isinstance(hv.image(vstep, lambda: "ran", FakeTable, "hour.ms", add_column, remove_column, "50MHz", Log(), qa),
+                          dict)
     assert not warned, "a warning without a column left behind"
 
 
 def test_off_wrong_correlations_and_errors():
     c = make_ms()
-    assert run(on=False) is False and hv.COLUMN not in c
+    assert run(on=False) is None and hv.COLUMN not in c
     make_ms(corr=(5, 6, 7, 8))
     try:
         run()
@@ -303,15 +362,226 @@ def test_only_the_hour_v_step_reads_the_column():
 
 
 def test_process_subband_images_every_step_through_the_step():
-    """every IMAGING_STEPS wsclean run goes through hour_v_step.image, after the hot-baseline step"""
+    """every IMAGING_STEPS wsclean run goes through hour_v_step.image, after the hot-baseline step; the input frame is
+    recorded once, after the field fix and right before chgcentre"""
     src = open(os.path.join(ROOT, "exopipe", "phase1", "process_subband.py"), encoding="utf-8").read()
     call = ("hour_v_step.image(step, lambda: run_subprocess(cmd, f\"Imaging {step['suffix']}\"), table, concat_ms,\n"
-            "                                  hour_v_step.casacore_add_column, hour_v_step.casacore_remove_column, subband_val, logger)")
+            "                                  hour_v_step.casacore_add_column, hour_v_step.casacore_remove_column, subband_val, logger,\n"
+            "                                  os.path.join(args.work_dir, \"QA\"))")
     assert src.count(call) == 1, "process_subband does not image through hour_v_step.image as expected"
     assert src.count("run_subprocess(cmd, f\"Imaging {step['suffix']}\")") == 1, "a wsclean run outside the step"
     assert "hour_v_step.run_step(" not in src
     assert src.index("hot_baseline_step.run_step(") < src.index("for step in config.IMAGING_STEPS:") < src.index(call)
     assert src.count("+ hour_v_step.imaging_args(step)") == 1 and "+ step['args']" not in src
+    frame = "hour_v_step.record_input_frame(table, concat_ms, bool(getattr(args, 'resume_ms', None)), subband_val, logger)"
+    assert src.count(frame) == 1 and src.count("['chgcentre', concat_ms") == 1
+    assert src.index("utils.fix_field_id(concat_ms, logger)") < src.index(frame) < src.index("['chgcentre', concat_ms")
+    between = src[src.index(frame) + len(frame):src.index("['chgcentre', concat_ms")]
+    assert between.strip() == "run_subprocess(", "something runs between the frame record and chgcentre"
+
+
+def test_a_ground_fixed_term_is_removed_after_chgcentre():
+    """a signal constant per baseline and channel in the sets' frame (the ground term), seen after chgcentre's re-phasing,
+    leaves nothing in the column where the entry is subtracted (the mean of ed6b081, taken in the re-phased frame, kept
+    most of it); entries with too few unflagged samples, and XX and YY, are left as they are"""
+    nb = NA * (NA + 1) // 2
+    c = make_ms()
+    c["DATA"][..., 1:3] = np.tile(c["DATA"][:nb, :, 1:3], (NT, 1, 1))     # XY and YX: the ground term alone
+    ground = np.abs(c["DATA"][:nb, :, 1:3]).max()
+    rephase(c)
+    v = c["DATA"].copy()
+    run()
+    out, f = c[hv.COLUMN], c["FLAG"]
+    sub = 0
+    for b in range(nb):
+        rows = np.arange(b, len(v), nb)
+        for ch in range(NC):
+            for k in (1, 2):
+                if (~f[rows, ch, k]).sum() >= max(2, hv.MIN_FRAC * NT):
+                    assert np.abs(out[rows, ch, k]).max() < 1e-5 * ground, (b, ch, k, np.abs(out[rows, ch, k]).max())
+                    sub += 1
+                else:
+                    assert np.array_equal(out[rows, ch, k], v[rows, ch, k]), (b, ch, k)
+    assert sub == nb * NC * 2 - 2, sub
+    assert np.array_equal(out[..., 0], v[..., 0]) and np.array_equal(out[..., 3], v[..., 3])
+    old = np.abs(v[..., 1:3] - v[..., 1:3].reshape(NT, nb, NC, 2).mean(axis=0)[np.arange(len(v)) % nb]).max()
+    assert old > 0.5 * ground, "the test's re-phasing is too weak to tell the two frames apart"
+
+
+def test_a_phase_center_term_survives():
+    """a signal constant in the re-phased frame (sky emission at the phase center) is not removed: each sample keeps
+    1 - mean(p) conj(p) of it, mean(p) being the entry's mean of the frame phase over its unflagged samples"""
+    nb = NA * (NA + 1) // 2
+    c = make_ms()
+    _, _, _, w = rephase(c)
+    s = c["DATA"][:nb].copy()
+    c["DATA"][..., 1:3] = np.tile(s[..., 1:3], (NT, 1, 1))                 # XY and YX: constant at the phase center
+    run()
+    out, f = c[hv.COLUMN], c["FLAG"]
+    p = np.exp(1j * (CHGCENTRE_MEASURED * 2 * np.pi / hv.C_M_S) * w[:, None] * FREQ[None, :])
+    worst = 1.0
+    for b in range(nb):
+        rows = np.arange(b, len(out), nb)
+        if c["ANTENNA1"][b] == c["ANTENNA2"][b]:
+            continue
+        for ch in range(NC):
+            for k in (1, 2):
+                ok = ~f[rows, ch, k]
+                if ok.sum() < max(2, hv.MIN_FRAC * NT):
+                    continue
+                mp = p[rows, ch][ok].mean()
+                want = s[b, ch, k] * (1 - mp * np.conj(p[rows, ch]))
+                assert np.allclose(out[rows, ch, k], want, rtol=1e-5, atol=1e-5), (b, ch, k)
+                worst = min(worst, np.abs(out[rows, ch, k]).min() / abs(s[b, ch, k]))
+    assert worst > 0.5, f"a phase-center term kept only {worst:.2f} of itself"
+
+
+def test_the_column_is_the_studys_number_in_the_sets_frame():
+    """after chgcentre, the column is the study's column of the sets before chgcentre, rotated as chgcentre rotated the
+    data; XX and YY are chgcentre's data unchanged; both DATA and CORRECTED_DATA"""
+    nb = NA * (NA + 1) // 2
+    for corrected in (False, True):
+        c = make_ms(corrected=corrected)
+        pre, pre_corr, rot, _ = rephase(c)
+        run()
+        src = pre_corr if corrected else pre
+        post = c["CORRECTED_DATA" if corrected else "DATA"]
+        want = (study_column(src, c["FLAG"], nb) * rot).astype(np.complex64)
+        got = c[hv.COLUMN]
+        assert np.allclose(got[..., 1:3], want[..., 1:3], rtol=1e-5, atol=1e-5), np.abs(got - want)[..., 1:3].max()
+        assert np.array_equal(got[..., 0], post[..., 0]) and np.array_equal(got[..., 3], post[..., 3])
+
+
+def test_the_input_frame_gate():
+    """the image stage's record of the sets' w before chgcentre: a w that moves by more than 1 mm on a baseline, a non-finite
+    w, or a missing record (an MS resumed past chgcentre) makes the step refuse before it writes anything; a resumed MS keeps
+    the record of its concatenation and is not measured again; with the step off nothing is recorded"""
+    nb = NA * (NA + 1) // 2
+    c = make_ms()
+    rec = json.loads(c["_keywords"][hv.FRAME_KEYWORD])
+    assert rec["passed"] and rec["max_spread_m"] == 0 and rec["baselines"] == NA * (NA - 1) // 2 and rec["rows"] == nb * NT
+    assert rec["version"] == hv.FRAME_VERSION and rec["tolerance_m"] == hv.W_SPREAD_TOL_M == 1e-3, rec
+    rows7 = np.arange(7, nb * NT, nb)                                     # baseline 7 = antennas (1, 3)
+    c["UVW"][:, 2] = 3.0
+    c["UVW"][rows7, 2] = 3.0 + 0.002 * np.arange(NT) / (NT - 1)
+    rec = hv.record_input_frame(FakeTable, "hour.ms", False, "50MHz", LOG)
+    assert json.loads(c["_keywords"][hv.FRAME_KEYWORD]) == rec
+    assert not rec["passed"] and rec["baselines_over"] == 1 and rec["over"][0][:2] == [1, 3], rec
+    assert abs(rec["max_spread_m"] - 0.002) < 1e-12 and rec["max_spread_baseline"] == [1, 3], rec
+
+    def refused(why):
+        try:
+            run()
+        except RuntimeError as e:
+            assert str(e).startswith("50MHz: the hour V own-hour mean step failed: ") and why in str(e), e
+            assert hv.COLUMN not in c
+            return
+        raise AssertionError(f"not refused: {why}")
+    refused("not fixed per baseline over the hour before chgcentre")
+    c["UVW"][rows7, 2] = 3.0 + 0.0009 * np.arange(NT) / (NT - 1)       # 0.9 mm: accepted
+    assert hv.record_input_frame(FakeTable, "hour.ms", False, "50MHz", LOG)["passed"] and isinstance(run(), dict)
+    del c[hv.COLUMN]
+    c["UVW"][9, 2] = np.nan
+    rec = hv.record_input_frame(FakeTable, "hour.ms", False, "50MHz", LOG)
+    assert rec["nonfinite_w_rows"] == 1 and not rec["passed"], rec
+    refused("1 rows with a non-finite w")
+    del c["_keywords"][hv.FRAME_KEYWORD]
+    refused("re-run from the concatenation")
+    c = make_ms()                                                          # resumed: the concatenation's record is kept
+    kept = c["_keywords"][hv.FRAME_KEYWORD]
+    c["UVW"][rows7, 2] = 0.5 * np.arange(NT)                               # as after a chgcentre
+    assert hv.record_input_frame(FakeTable, "hour.ms", True, "50MHz", LOG) == json.loads(kept)
+    assert c["_keywords"][hv.FRAME_KEYWORD] == kept
+    c = make_ms(frame=False)
+    assert hv.record_input_frame(FakeTable, "hour.ms", True, "50MHz", LOG) is None and "_keywords" not in c
+    old = hv.HOUR_V_OWN_MEAN_SUBTRACT
+    try:
+        hv.HOUR_V_OWN_MEAN_SUBTRACT = False
+        assert hv.record_input_frame(FakeTable, "hour.ms", False, "50MHz", LOG) is None and "_keywords" not in c
+    finally:
+        hv.HOUR_V_OWN_MEAN_SUBTRACT = old
+
+
+def test_an_unflagged_nan_is_left_out_of_the_mean():
+    """an unflagged NaN leaves its entry's mean like a flagged sample: the column equals the one made with that sample
+    flagged instead, except at the sample itself, which stays NaN"""
+    nb = NA * (NA + 1) // 2
+    r = 2 * nb + 6                                                         # integration 2, baseline 6, channel 0, XY
+    c = make_ms()
+    c["FLAG"][np.arange(6, nb * NT, nb), 0, 1] = False
+    c["FLAG"][r, 0, 1] = True
+    run()
+    want = c[hv.COLUMN].copy()
+    c["FLAG"][r, 0, 1] = False
+    c["DATA"][r, 0, 1] = np.nan
+    run()
+    got = c[hv.COLUMN]
+    assert np.isnan(got[r, 0, 1]) and np.isfinite(got[np.arange(6, nb * NT, nb)[3:], 0, 1]).all()
+    m = np.ones(got.shape, bool)
+    m[r, 0, 1] = False
+    assert np.array_equal(got[m], want[m]), "the NaN entered a mean"
+
+
+def test_too_little_free_space_refuses():
+    """the step needs 1.1 x the column's bytes free on the MS's file system, and refuses before writing anything otherwise"""
+    c = make_ms()
+    size = c["DATA"].nbytes
+    old = hv._statvfs
+    try:
+        hv._statvfs = lambda path: FakeStat(int(1.09 * size))
+        try:
+            run()
+            raise AssertionError("too little free space was not refused")
+        except RuntimeError as e:
+            assert "GB free on the MS's file system" in str(e) and hv.COLUMN not in c, e
+        hv._statvfs = lambda path: FakeStat(int(1.1 * size) + 1)
+        rec = run()
+        assert rec["needed_bytes"] == int(1.1 * size) and rec["free_bytes"] == int(1.1 * size) + 1, rec
+    finally:
+        hv._statvfs = old
+
+
+def test_a_failed_step_leaves_no_column():
+    """the step failing after it created the column (here: its second chunk's write) leaves no column behind, and the hour
+    V image is not made"""
+    vstep = [s for s in config.IMAGING_STEPS if hv.selected(s)][0]
+    c = make_ms()
+    calls = []
+
+    class Failing(FakeTable):
+        def putcol(self, col, v, startrow=0, nrow=-1):
+            calls.append(startrow)
+            if len(calls) == 2:
+                raise OSError("disk full")
+            FakeTable.putcol(self, col, v, startrow, nrow)
+    old = hv.CHUNK_ROWS
+    try:
+        hv.CHUNK_ROWS = 7
+        with tempfile.TemporaryDirectory() as qa:
+            try:
+                hv.image(vstep, lambda: calls.append("imaged"), Failing, "hour.ms", add_column, remove_column, "50MHz", LOG, qa)
+                raise AssertionError("a failed step did not raise")
+            except RuntimeError as e:
+                assert str(e) == "50MHz: the hour V own-hour mean step failed: disk full", e
+            assert hv.COLUMN not in c and "imaged" not in calls and not os.listdir(qa), (calls, os.listdir(qa))
+    finally:
+        hv.CHUNK_ROWS = old
+
+
+def test_the_record_goes_to_qa_and_is_returned():
+    """the step's record is image()'s return value and the run's QA/hour_v_own_mean_<subband>.json; nothing of it stays in
+    the MS"""
+    vstep = [s for s in config.IMAGING_STEPS if hv.selected(s)][0]
+    c = make_ms(corrected=True)
+    kw = dict(c["_keywords"])
+    with tempfile.TemporaryDirectory() as qa:
+        rec = hv.image(vstep, lambda: None, FakeTable, "hour.ms", add_column, remove_column, "50MHz", LOG, qa)
+        with open(os.path.join(qa, "hour_v_own_mean_50MHz.json"), encoding="utf-8") as fh:
+            on_disk = json.load(fh)
+    assert on_disk == rec and rec["image"] == vstep["suffix"] and rec["step_version"] == hv.STEP_VERSION, rec
+    assert rec["source_column"] == "CORRECTED_DATA" and rec["integrations"] == NT and rec["input_frame"] == json.loads(
+        kw[hv.FRAME_KEYWORD]), rec
+    assert c["_keywords"] == kw and hv.COLUMN not in c
 
 
 TESTS = [test_the_mean_of_xy_and_yx_is_zero_where_subtracted, test_xx_yy_flags_and_the_source_column_are_unchanged,
@@ -320,7 +590,11 @@ TESTS = [test_the_mean_of_xy_and_yx_is_zero_where_subtracted, test_xx_yy_flags_a
          test_flagged_samples_never_enter_the_mean, test_the_column_exists_only_while_the_hour_v_step_images,
          test_a_column_left_by_a_killed_run_is_removed_first,
          test_off_wrong_correlations_and_errors,
-         test_only_the_hour_v_step_reads_the_column, test_process_subband_images_every_step_through_the_step]
+         test_only_the_hour_v_step_reads_the_column, test_process_subband_images_every_step_through_the_step,
+         test_a_ground_fixed_term_is_removed_after_chgcentre, test_a_phase_center_term_survives,
+         test_the_column_is_the_studys_number_in_the_sets_frame, test_the_input_frame_gate,
+         test_an_unflagged_nan_is_left_out_of_the_mean, test_too_little_free_space_refuses,
+         test_a_failed_step_leaves_no_column, test_the_record_goes_to_qa_and_is_returned]
 
 
 def main():

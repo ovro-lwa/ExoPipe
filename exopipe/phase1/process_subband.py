@@ -497,6 +497,11 @@ def run_stage_image(args):
             lst_label = org_args.lst_label if org_args else args.lst_label
             hour_int = int(lst_label.replace('h', ''))
 
+            # peel-port item 9: the hour V step takes its mean in the sets' own frame, which needs each baseline's w fixed
+            # over the hour; measured here, before chgcentre re-phases the hour, and kept as the MS's HOUR_V_INPUT_FRAME
+            # record (a resumed MS is not measured: it keeps its concatenation's record, and without one its hour V step
+            # refuses)
+            hour_v_step.record_input_frame(table, concat_ms, bool(getattr(args, 'resume_ms', None)), subband_val, logger)
             run_subprocess(
                 ['chgcentre', concat_ms, f"{hour_int:02d}h30m00s", "37d12m57.057s"],
                 "Phase Center Change"
@@ -596,10 +601,11 @@ def run_stage_image(args):
 
                 cmd.append(concat_ms)
                 # peel-port item 9: the hour V step images the hour without each baseline's own-hour mean (XY and YX);
-                # its column is written just before its wsclean run and removed right after; a failed step fails the
-                # subband (never imaged without it)
+                # its column is written just before its wsclean run and removed right after; a failed or refused step
+                # fails the subband (never imaged without it); its record goes to QA/hour_v_own_mean_<subband>.json
                 hour_v_step.image(step, lambda: run_subprocess(cmd, f"Imaging {step['suffix']}"), table, concat_ms,
-                                  hour_v_step.casacore_add_column, hour_v_step.casacore_remove_column, subband_val, logger)
+                                  hour_v_step.casacore_add_column, hour_v_step.casacore_remove_column, subband_val, logger,
+                                  os.path.join(args.work_dir, "QA"))
 
                 # Add timestamps to interval outputs
                 utils.add_timestamps_to_images(target_dir, base, concat_ms, n_out, logger)

@@ -1,16 +1,35 @@
 """Part of process_subband's science imaging (step 6): the hour Stokes V product without each baseline's own-hour mean (peel-port item 9), kept
 free of heavy imports so that it is tested without casacore, casatasks or PyBDSF (tests/test_hour_v_item9.py).
 
-For every baseline, channel and cross-hand correlation (XY and YX), the plain unweighted mean of the unflagged samples
-over the hour's integrations is subtracted from every sample of that baseline, channel and correlation.  A flagged sample
-enters neither the mean's sum nor its count.  An entry with fewer unflagged samples than max(2, MIN_FRAC x the hour's
-integrations) gets no subtraction.  The result goes into a separate column, COLUMN, which only the hour V step images (pol
-V, category deep): image() writes it just before that step's wsclean run and removes it right after, so the MS carries
-the extra column (as large as its source column) only during that one run; the MS's record of the step stays.  XX and YY are copied unchanged, so
-Stokes I is unchanged; the flags are untouched.  The snapshot and 10-minute steps read the unmodified column: an own-hour
-mean cannot be subtracted from data of another time resolution (Gregg 2026-11-29).  The estimator is the peel study's
-(scripts/hour_mean_subtract.py --cross-only, its lines 133-137), so v2, the GPU pipeline and the study compute the same
-number.  clv15 production keeps today's hour V product until the cutover."""
+For every baseline, channel and cross-hand correlation (XY and YX), the plain unweighted mean of the unflagged, finite
+samples over the hour's integrations is subtracted from every sample of that baseline, channel and correlation.  A flagged
+or non-finite sample enters neither the mean's sum nor its count.  An entry with fewer such samples than max(2, MIN_FRAC x
+the hour's integrations) gets no subtraction.
+
+The mean is taken in the frame of the 10-second sets, where a signal fixed to the ground is the same number in every set
+(the peel study's frame).  Each archived set is phased to the zenith of its own time, with each baseline's UVW fixed to the
+ground, but the image stage re-phases the concatenated hour to one sky position with chgcentre before AOFlagger, and
+chgcentre multiplies row r, channel k by exp(-s 2 pi i (w_new - w_old) nu_k / c) (s = CHGCENTRE_SIGN, measured per sample on
+real sets).  The step therefore multiplies each sample by p = exp(s 2 pi i w nu_k / c), with w the row's present (post-
+chgcentre) w and nu_k the channel's SPECTRAL_WINDOW frequency, takes the mean M of these products, and subtracts M conj(p).
+When w_old is constant per baseline, its factor is common to all rows of a baseline and cancels, so the result is the
+study's subtraction made before chgcentre, re-phased.  That condition is checked: right before chgcentre the image stage
+measures each baseline's spread of w over the hour (record_input_frame, kept as the MS keyword FRAME_KEYWORD), and the step
+refuses when a spread exceeds W_SPREAD_TOL_M or when the MS has no such record (an MS resumed past chgcentre without one).
+
+The result goes into a separate column, COLUMN, which only the hour V step images (pol V, category deep): image() writes it
+just before that step's wsclean run and removes it right after (also when the step or the run fails), so the MS carries the
+extra column (as large as its source column) only during that one run; the step refuses unless the MS's file system has
+FREE_FACTOR x the column's size free.  The step's record goes to the run's QA folder as JSON (hour_v_own_mean_<subband>.json)
+and is image()'s return value, for the image header's provenance; none of it stays in the MS.  XX and YY are copied
+unchanged, so Stokes I is unchanged; the flags are untouched.  The snapshot and 10-minute steps read the unmodified column:
+an own-hour mean cannot be subtracted from data of another time resolution (Gregg 2026-11-29).  The estimator is the peel
+study's (scripts/hour_mean_subtract.py --cross-only, its lines 79 and 133-137), so v2, the GPU pipeline and the study compute
+the same number.  clv15 production keeps today's hour V product until the cutover."""
+import json
+import os
+import time
+
 import numpy as np
 
 # The step's v2-only rules are kept here, not in exopipe/common/pipeline_config.py: the dewarp content-test child imports
@@ -24,11 +43,20 @@ MIN_FRAC = 0.5                      # an entry needs at least max(2, MIN_FRAC x 
 _ITEM9 = ('PEEL-CHANGES-APPROVED-GREGG-20261127', 'PEEL-DECISIONS-GREGG-20261127')
 RULED = {'hour_v_step.HOUR_V_OWN_MEAN_SUBTRACT': _ITEM9, 'hour_v_step.MIN_FRAC': _ITEM9}
 
-STEP_VERSION = "hour_v_own_mean 1.0 (2026-11-29)"
+STEP_VERSION = "hour_v_own_mean 1.1 (2026-11-29)"   # 1.1: the mean in the sets' frame; the input-frame gate
 COLUMN = "V_OWN_HOUR_MEAN_SUB_DATA"
-RECORD_KEYWORD = "HOUR_V_OWN_MEAN"
 CHUNK_ROWS = 100000
 XY_YX = slice(1, 3)                 # correlation order XX, XY, YX, YY (checked in run_step)
+C_M_S = 299792458.0                 # m/s
+# s in chgcentre's rotation exp(-s 2 pi i (w_new - w_old) nu / c): measured per sample on real archived sets concatenated,
+# field-fixed and re-phased as the image stage does it (peel chat, scripts/item9_chgcentre_identity_20261129.py, 2026-11-29)
+CHGCENTRE_SIGN = 1
+FRAME_KEYWORD = "HOUR_V_INPUT_FRAME"
+FRAME_VERSION = "hour_v_input_frame 1.0 (2026-11-29)"
+W_SPREAD_TOL_M = 1e-3               # m: the largest spread of a baseline's w over the hour, before chgcentre, that the step
+                                    # accepts; at 82 MHz, 1 mm of w is a phase error of 1.7e-3 rad
+FREE_FACTOR = 1.1                   # the step needs FREE_FACTOR x COLUMN's bytes free on the MS's file system
+_statvfs = os.statvfs               # (tests replace it)
 
 
 def selected(step):
@@ -62,23 +90,127 @@ def _sum_by(idx, vals, nb):
     return out
 
 
-def own_hour_mean(t, col):
-    """Pass 1 over the MS table t: (mean, idx, integrations, entries subtracted, entries).  mean[b, chan, corr] is complex64,
-    zero in XX and YY and where an entry has too few unflagged samples; idx is each row's baseline number."""
+def _baselines(t):
+    """(keys, idx): the sorted baseline keys ANTENNA1 x 100000 + ANTENNA2 of the MS table t, and each row's baseline number."""
     a1, a2 = np.asarray(t.getcol("ANTENNA1")), np.asarray(t.getcol("ANTENNA2"))
+    keys, idx = np.unique(a1.astype(np.int64) * 100000 + a2, return_inverse=True)
+    return keys, idx.ravel()
+
+
+def frame_phase(w, nu):
+    """p = exp(s 2 pi i w nu / c) for the rows' w (m) and the channels' nu (Hz): (rows, channels) complex128, the argument in
+    float64 (w after chgcentre reaches the full baseline length, hundreds of turns)."""
+    arg = (CHGCENTRE_SIGN * 2.0 * np.pi / C_M_S) * np.asarray(w, np.float64)[:, None] * np.asarray(nu, np.float64)[None, :]
+    return np.exp(1j * arg)
+
+
+def frame_check(t):
+    """The input-frame measurement on the MS table t (UVW read only, in chunks): each cross-correlation baseline's spread
+    (max - min, m) of w over all rows, and the rows whose w is not finite.  Returns the record that FRAME_KEYWORD holds."""
+    keys, idx = _baselines(t)
+    nb = keys.size
+    lo, hi = np.full(nb, np.inf), np.full(nb, -np.inf)
+    nonfinite = 0
+    for start in range(0, t.nrows(), CHUNK_ROWS):
+        m = min(CHUNK_ROWS, t.nrows() - start)
+        w = np.asarray(t.getcol("UVW", startrow=start, nrow=m), np.float64)[:, 2]
+        fin = np.isfinite(w)
+        nonfinite += int((~fin).sum())
+        np.minimum.at(lo, idx[start:start + m][fin], w[fin])
+        np.maximum.at(hi, idx[start:start + m][fin], w[fin])
+    cross = keys // 100000 != keys % 100000
+    sp = np.where(cross & (hi >= lo), hi - lo, 0.0)
+    over = np.flatnonzero(sp > W_SPREAD_TOL_M)
+    over = over[np.argsort(-sp[over], kind="stable")]
+
+    def pair(b):
+        return [int(keys[b] // 100000), int(keys[b] % 100000)]
+    big = int(np.argmax(sp)) if nb else None
+    return {"version": FRAME_VERSION, "tolerance_m": W_SPREAD_TOL_M, "rows": int(t.nrows()), "baselines": int(cross.sum()),
+            "max_spread_m": float(sp[big]) if nb else None, "max_spread_baseline": pair(big) if nb else None,
+            "baselines_over": int(over.size), "over": [pair(b) + [float(sp[b])] for b in over[:20]],
+            "nonfinite_w_rows": nonfinite, "passed": bool(cross.any() and over.size == 0 and nonfinite == 0),
+            "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+
+
+def _frame_text(rec):
+    m = rec.get("max_spread_m")
+    return (f"max spread of w {'none' if m is None else format(m, '.3g')} m on baseline {rec.get('max_spread_baseline')}, "
+            f"{rec.get('baselines_over')} of {rec.get('baselines')} baselines over {rec.get('tolerance_m')} m, "
+            f"{rec.get('nonfinite_w_rows')} rows with a non-finite w")
+
+
+def record_input_frame(table, concat_ms, resumed, subband, logger):
+    """The image stage's call right before chgcentre, when HOUR_V_OWN_MEAN_SUBTRACT is on.  On a new concatenation,
+    frame_check's record is written as the MS keyword FRAME_KEYWORD (JSON).  A resumed MS (--resume_ms) is not measured,
+    since chgcentre may already have re-phased it: it keeps the record of its own concatenation, and without one its hour V
+    step refuses.  Returns the record (None when the step is off, or when a resumed MS has none); an error raises
+    RuntimeError naming the subband."""
+    if not HOUR_V_OWN_MEAN_SUBTRACT:
+        return None
+    try:
+        with table(concat_ms, ack=False, readonly=bool(resumed)) as t:
+            if resumed:
+                rec = json.loads(t.getkeyword(FRAME_KEYWORD)) if FRAME_KEYWORD in t.keywordnames() else None
+            else:
+                rec = frame_check(t)
+                t.putkeyword(FRAME_KEYWORD, json.dumps(rec))
+    except Exception as e:
+        raise RuntimeError(f"{subband}: the hour V input-frame check failed: {e}") from e
+    if rec is None:
+        logger.warning(f"{subband}: the resumed MS has no {FRAME_KEYWORD} record, so its hour V step will refuse (re-run "
+                       "from the concatenation)")
+    else:
+        (logger.info if rec.get("passed") else logger.error)(
+            f"{subband}: hour V input frame{' (the concatenation record, kept)' if resumed else ''}: {_frame_text(rec)}")
+    return rec
+
+
+def _frame_gate(t):
+    """The step's refusal (ValueError) unless the MS's FRAME_KEYWORD record shows every baseline's w fixed to within
+    W_SPREAD_TOL_M before chgcentre; returns the record."""
+    if FRAME_KEYWORD not in t.keywordnames():
+        raise ValueError(f"no {FRAME_KEYWORD} record of the input-frame check (an MS resumed past chgcentre without one, or "
+                         "made before the check existed), so the frame of its sets is unknown: re-run from the concatenation")
+    rec = json.loads(t.getkeyword(FRAME_KEYWORD))
+    m = rec.get("max_spread_m")
+    if not (rec.get("baselines") and m is not None and m <= W_SPREAD_TOL_M and rec.get("nonfinite_w_rows") == 0):
+        raise ValueError(f"the sets' w is not fixed per baseline over the hour before chgcentre ({_frame_text(rec)}; "
+                         f"tolerance {W_SPREAD_TOL_M} m), so the mean cannot be taken in their frame: no hour V product")
+    return rec
+
+
+def _free_space_check(concat_ms, t, col):
+    """The step's refusal (ValueError) unless the MS's file system has FREE_FACTOR x COLUMN's bytes free (statvfs); returns
+    (free, needed) bytes."""
+    row = np.asarray(t.getcol(col, startrow=0, nrow=1))
+    size = t.nrows() * row[0].nbytes
+    st = _statvfs(concat_ms)
+    free = st.f_bavail * st.f_frsize
+    if free < FREE_FACTOR * size:
+        raise ValueError(f"{free / 1e9:.1f} GB free on the MS's file system, {FREE_FACTOR * size / 1e9:.1f} GB needed "
+                         f"({FREE_FACTOR} x the column's {size / 1e9:.1f} GB)")
+    return int(free), int(FREE_FACTOR * size)
+
+
+def own_hour_mean(t, col, nu):
+    """Pass 1 over the MS table t: (mean, idx, integrations, entries subtracted, entries).  mean[b, chan, corr] is complex64:
+    the mean of the unflagged, finite samples times frame_phase (the sets' frame), zero in XX and YY and where an entry has
+    too few such samples; idx is each row's baseline number; nu holds the channels' frequencies (Hz)."""
+    keys, idx = _baselines(t)
     used = len(np.unique(t.getcol("TIME")))
-    _, idx = np.unique(a1.astype(np.int64) * 100000 + a2, return_inverse=True)
-    idx = idx.ravel()
-    nb = int(idx.max()) + 1 if idx.size else 0
+    nb = keys.size
     s = n = None
     for start in range(0, t.nrows(), CHUNK_ROWS):
         m = min(CHUNK_ROWS, t.nrows() - start)
         d = np.asarray(t.getcol(col, startrow=start, nrow=m))[..., XY_YX]
-        ok = ~np.asarray(t.getcol("FLAG", startrow=start, nrow=m))[..., XY_YX]
+        ok = ~np.asarray(t.getcol("FLAG", startrow=start, nrow=m))[..., XY_YX] & np.isfinite(d)
+        p = frame_phase(np.asarray(t.getcol("UVW", startrow=start, nrow=m))[:, 2], nu)[:, :, None]
         if s is None:
             s = np.zeros((nb,) + d.shape[1:], np.complex128)
             n = np.zeros((nb,) + d.shape[1:], np.int64)
-        s += _sum_by(idx[start:start + m], np.where(ok, d, 0).astype(np.complex128), nb)
+        with np.errstate(invalid="ignore"):
+            s += _sum_by(idx[start:start + m], np.where(ok, d * p, 0), nb)
         n += _sum_by(idx[start:start + m], ok.astype(np.int64), nb)
     good = n >= max(2, MIN_FRAC * used)
     mean = np.zeros((nb, s.shape[1], 4), np.complex64)
@@ -86,15 +218,18 @@ def own_hour_mean(t, col):
     return mean, idx, used, int(good.sum()), int(good.size)
 
 
-def subtract(t, col, mean, idx, add_column):
-    """Pass 2: COLUMN = col - mean of the row's baseline, row by row (XX and YY minus zero, so bitwise unchanged).
-    add_column(t, col, COLUMN) creates COLUMN like col when it is missing."""
+def subtract(t, col, mean, idx, add_column, nu):
+    """Pass 2: COLUMN = col with XY and YX minus mean conj(frame_phase) of the row's baseline, row by row; XX and YY are
+    copied, so bitwise unchanged.  add_column(t, col, COLUMN) creates COLUMN like col when it is missing."""
     if COLUMN not in t.colnames():
         add_column(t, col, COLUMN)
     for start in range(0, t.nrows(), CHUNK_ROWS):
         m = min(CHUNK_ROWS, t.nrows() - start)
         d = np.asarray(t.getcol(col, startrow=start, nrow=m))
-        t.putcol(COLUMN, (d - mean[idx[start:start + m]]).astype(d.dtype), startrow=start, nrow=m)
+        pc = np.conj(frame_phase(np.asarray(t.getcol("UVW", startrow=start, nrow=m))[:, 2], nu))[:, :, None]
+        out = d.copy()
+        out[..., XY_YX] = (d[..., XY_YX] - mean[idx[start:start + m]][..., XY_YX] * pc).astype(d.dtype)
+        t.putcol(COLUMN, out, startrow=start, nrow=m)
 
 
 def casacore_add_column(t, src, name):
@@ -111,8 +246,7 @@ def casacore_remove_column(t, name):
 
 
 def drop_column(table, concat_ms, remove_column, subband, logger, when="after the hour V imaging"):
-    """Remove COLUMN from the MS when it is there, and return whether it was; the record RECORD_KEYWORD stays.  A failure
-    raises RuntimeError."""
+    """Remove COLUMN from the MS when it is there, and return whether it was.  A failure raises RuntimeError."""
     try:
         with table(concat_ms, ack=False, readonly=False) as t:
             had = COLUMN in t.colnames()
@@ -125,48 +259,68 @@ def drop_column(table, concat_ms, remove_column, subband, logger, when="after th
     return had
 
 
-def image(step, run_image, table, concat_ms, add_column, remove_column, subband, logger):
-    """Run one IMAGING_STEPS entry's wsclean, run_image().  For the hour V step with HOUR_V_OWN_MEAN_SUBTRACT on, COLUMN is
-    written first (run_step) and removed right after the run, also when the run fails (that error is the one raised).  A
-    COLUMN already in the MS was left by a run stopped between writing and removing it (out of memory, scancel, node loss):
-    it is removed first, with a warning."""
+def image(step, run_image, table, concat_ms, add_column, remove_column, subband, logger, qa_dir):
+    """Run one IMAGING_STEPS entry's wsclean, run_image(); returns the hour V step's record (a dict), else None.  For the
+    hour V step with HOUR_V_OWN_MEAN_SUBTRACT on, COLUMN is written first (run_step) and removed right after the run, also
+    when the step or the run fails (that error is the one raised); after the run the record is written to
+    <qa_dir>/hour_v_own_mean_<subband>.json.  A COLUMN already in the MS was left by a run stopped between writing and
+    removing it (out of memory, scancel, node loss): it is removed first, with a warning."""
     if not (HOUR_V_OWN_MEAN_SUBTRACT and selected(step)):
-        return run_image()
+        run_image()
+        return None
     if drop_column(table, concat_ms, remove_column, subband, logger, when="before the hour V step"):
         logger.warning(f"{subband}: {COLUMN} was left in the MS by an earlier run that stopped between writing and removing"
                        " it; removed before the step writes it afresh")
-    run_step(True, table, concat_ms, add_column, subband, logger)
     try:
-        out = run_image()
+        rec = run_step(True, table, concat_ms, add_column, subband, logger)
+        run_image()
     except BaseException:
         try:
             drop_column(table, concat_ms, remove_column, subband, logger)
-        except Exception as e:                 # noqa: BLE001 (the imaging error is the one raised)
+        except Exception as e:                 # noqa: BLE001 (the step's or the imaging's error is the one raised)
             logger.error(str(e))
         raise
     drop_column(table, concat_ms, remove_column, subband, logger)
-    return out
+    rec = dict(rec, image=step['suffix'])
+    path = os.path.join(qa_dir, f"hour_v_own_mean_{subband}.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(rec, f, indent=1)
+    logger.info(f"{subband}: the hour V step's record written to {path}")
+    return rec
 
 
 def run_step(run, table, concat_ms, add_column, subband, logger):
-    """Write COLUMN and the MS record RECORD_KEYWORD when run (HOUR_V_OWN_MEAN_SUBTRACT); returns whether it ran.  table
-    opens an MS (casacore's, or a test stand-in).  Any error raises RuntimeError naming the subband: the hour V step is
-    never imaged from a column the step did not finish."""
+    """Write COLUMN when run (HOUR_V_OWN_MEAN_SUBTRACT) and return the step's record (a dict; None when not run).  table
+    opens an MS (casacore's, or a test stand-in).  It refuses, before writing anything, unless the correlations are XX, XY,
+    YX, YY, the MS has one spectral window, its FRAME_KEYWORD record shows the sets' w fixed per baseline (_frame_gate), and
+    its file system has room for the column (_free_space_check).  A refusal or any other error raises RuntimeError naming
+    the subband: the hour V step is never imaged from a column the step did not finish."""
     if not run:
-        return False
+        return None
     try:
         with table(concat_ms, ack=False, readonly=False) as t:
             with table(concat_ms + "/POLARIZATION", ack=False) as p:
                 corr = [int(c) for c in np.asarray(p.getcol("CORR_TYPE"))[0]]
             if corr != [9, 10, 11, 12]:
                 raise ValueError(f"correlations {corr}, not XX, XY, YX, YY (9, 10, 11, 12)")
+            with table(concat_ms + "/SPECTRAL_WINDOW", ack=False) as sw:
+                nu = np.asarray(sw.getcol("CHAN_FREQ"), np.float64)
+            ddid = sorted(int(x) for x in np.unique(np.asarray(t.getcol("DATA_DESC_ID"))))
+            if nu.shape[0] != 1 or ddid != [0]:
+                raise ValueError(f"{nu.shape[0]} spectral windows (DATA_DESC_ID {ddid}): the step needs one")
+            nu = nu[0]
+            frame = _frame_gate(t)
             col = source_column(t.colnames())
-            mean, idx, used, nsub, nent = own_hour_mean(t, col)
-            subtract(t, col, mean, idx, add_column)
-            rec = (f"step_version={STEP_VERSION}; column={COLUMN}; source_column={col}; min_frac={MIN_FRAC}; "
-                   f"integrations={used}; entries_subtracted={nsub} of {nent} (baseline x channel x XY,YX)")
-            t.putkeyword(RECORD_KEYWORD, rec)
-        logger.info(f"{subband}: hour V own-hour mean subtracted into {COLUMN}: {rec}")
+            free, need = _free_space_check(concat_ms, t, col) if COLUMN not in t.colnames() else (None, None)
+            mean, idx, used, nsub, nent = own_hour_mean(t, col, nu)
+            subtract(t, col, mean, idx, add_column, nu)
+        rec = {"step_version": STEP_VERSION, "column": COLUMN, "source_column": col, "min_frac": MIN_FRAC,
+               "integrations": used, "entries_subtracted": nsub, "entries": nent,
+               "entries_are": "baseline x channel x (XY, YX)", "chgcentre_sign": CHGCENTRE_SIGN,
+               "freq_hz": [float(nu[0]), float(nu[-1]), int(nu.size)], "input_frame": frame, "free_bytes": free,
+               "needed_bytes": need, "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        logger.info(f"{subband}: hour V own-hour mean subtracted into {COLUMN} in the sets' frame ({col}; {used} integrations; "
+                    f"{nsub} of {nent} entries; input frame: {_frame_text(frame)})")
     except Exception as e:
         raise RuntimeError(f"{subband}: the hour V own-hour mean step failed: {e}") from e
-    return True
+    return rec
