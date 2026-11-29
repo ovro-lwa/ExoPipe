@@ -61,6 +61,9 @@ ARCH, OPS, REC, OUT = (os.path.join(T, x) for x in ('archive', 'ops', 'records',
 RUN = 'Run_20260909_000000'
 CELL, LST, SC = '12h_27MHz', '12h', '27MHz'
 PROD_LAUNCH = 1794570845.0                       # production's p3s5_state/launch_epoch: 2026-11-13T11:54:05Z (round 20261113)
+PROD_ROUNDS = ('20261004', '20261113')           # production's rounds: their Runs are in the archive fixture, no v2 record
+LAUNCH_SPAN_DAYS = range(-1, 13)                 # the epochs the launch checks use, in days after test_apply's launch: the
+                                                 # last is new5 + 1 day = cur + 3 days = launch + 10 (two days of margin)
 PROD_ARCH = CFG.paths.PHASE3_ARCHIVE_ROOT         # the configured (production) archive root, before setup points it at scratch
 N, FAILS = [0], []
 
@@ -120,7 +123,7 @@ def setup():
         w = csv.writer(fh)
         w.writerow(CFG.archive.QUARANTINE_COLUMNS)
         w.writerow(['/x/old.fits', '/y/old.fits', 1, 'd41d8cd98f00b204e9800998ecf8427e', CELL, 'I', '2026-10-04T00:00:00Z'])
-    for r in ('20261004', '20261113'):
+    for r in PROD_ROUNDS:
         os.makedirs(os.path.join(ARCH, f'Run_SEARCH_QUARANTINE_{r}', LST))
     CFG.paths.PHASE3_ARCHIVE_ROOT = ARCH
     CFG.paths.ARCHIVE_RUN = RUN
@@ -154,8 +157,31 @@ def test_round_and_launch():
           'refuses', unset and Q.launch_epoch() == 1795737600.0 and lf.startswith(REC + '/') and not Q.under_ops_root(lf), lf)
 
 
+def past_launch(now=None):
+    """test_apply's launch: about 20 days ago, so the later launches below are past too (begin-launch, item (4)), and moved
+    a day earlier at a time until no launch of the test (LAUNCH_SPAN_DAYS) falls on a production round's UTC date. Such a
+    round's Run is in the archive fixture with no v2 record, so a launch on its date is refused for that reason, not the one
+    the check tests: on 2026-11-29 launch + 4 days fell on 2026-11-13 and the retired-already check failed."""
+    t = round((time.time() if now is None else now) - 20 * 86400, 3)
+    while any(Q.round_for(t + d * 86400, 'launch-date') in PROD_ROUNDS for d in LAUNCH_SPAN_DAYS):
+        t -= 86400
+    return t
+
+
+def test_past_launch():
+    """past_launch never puts a launch of the test on a production round's date, on any day of a year around them."""
+    bad = []
+    for k in range(-60, 330):
+        now = PROD_LAUNCH + k * 86400
+        t = past_launch(now)
+        if t + 12 * 86400 > now or any(Q.round_for(t + d * 86400, 'launch-date') in PROD_ROUNDS for d in LAUNCH_SPAN_DAYS):
+            bad.append(Q.round_for(now, 'launch-date'))
+    check('past_launch: on each of 390 days around the production rounds, every launch of the test is past and none is on '
+          'a production round\'s UTC date (the 2026-11-29 failure: launch + 4 days on 20261113)', not bad, bad[:5])
+
+
 def test_apply():
-    launch = round(time.time() - 20 * 86400, 3)  # 20 days ago: the later launches below are past too (begin-launch, item (4))
+    launch = past_launch()
     rnd = Q.round_for(launch, 'launch-date')
     old = [frame(st, d, launch - 86400) for st in ('I', 'V') for d in ('2024-12-18', '2024-12-19')]
     new = frame('I', '2024-12-20', launch + 60)
@@ -529,6 +555,7 @@ def main():
     try:
         setup()
         test_round_and_launch()
+        test_past_launch()
         launch, rnd = test_apply()
         test_refusals(launch, rnd)
         test_search_stage()
