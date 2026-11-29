@@ -6,6 +6,7 @@ that the pinned chgcentre re-phases the hour.  Data-free, on a synthetic hour wi
 the chgcentre binary.
 Run: python tests/test_hour_v_item9.py
 """
+import ast
 import atexit
 import hashlib
 import json
@@ -384,28 +385,77 @@ def test_only_the_hour_v_step_reads_the_column():
 def test_process_subband_images_every_step_through_the_step():
     """every IMAGING_STEPS wsclean run goes through hour_v_step.image, after the hot-baseline step; the input frame is
     recorded once, after the field fix and right before chgcentre, which runs as hour_v_step.chgcentre_path(), checked with
-    AOFlagger's check before any work"""
+    AOFlagger's check before any work.  Read from the syntax tree, so commented-out code does not count (as in
+    tests/test_aoflagger_item8.py since PR #199's review 2)"""
     src = open(os.path.join(ROOT, "exopipe", "phase1", "process_subband.py"), encoding="utf-8").read()
-    call = ("hour_v_step.image(step, lambda: run_subprocess(cmd, f\"Imaging {step['suffix']}\"), table, concat_ms,\n"
-            "                                  hour_v_step.casacore_add_column, hour_v_step.casacore_remove_column, subband_val, logger,\n"
-            "                                  os.path.join(args.work_dir, \"QA\"))")
-    assert src.count(call) == 1, "process_subband does not image through hour_v_step.image as expected"
-    assert src.count("run_subprocess(cmd, f\"Imaging {step['suffix']}\")") == 1, "a wsclean run outside the step"
-    assert "hour_v_step.run_step(" not in src
-    assert src.index("hot_baseline_step.run_step(") < src.index("for step in config.IMAGING_STEPS:") < src.index(call)
-    assert src.count("+ hour_v_step.imaging_args(step)") == 1 and "+ step['args']" not in src
-    frame = "hour_v_step.record_input_frame(table, concat_ms, bool(getattr(args, 'resume_ms', None)), subband_val, logger)"
-    cg = "[hour_v_step.chgcentre_path(), concat_ms"
-    assert src.count(frame) == 1 and src.count(cg) == 1 and src.count("chgcentre'") == 0 and src.count('chgcentre"') == 0
-    assert src.index("utils.fix_field_id(concat_ms, logger)") < src.index(frame) < src.index(cg)
-    between = src[src.index(frame) + len(frame):src.index(cg)]
-    assert between.strip() == "run_subprocess(", "something runs between the frame record and chgcentre"
-    check = "        if not skip_to_science:\n            aoflagger_step.check()\n            hour_v_step.check_chgcentre()\n"
-    assert src.count(check) == 1 and src.count("hour_v_step.check_chgcentre()") == 1, "chgcentre is not checked first"
-    concat = "concat_ms = concat_and_record("   # the image stage's concatenation (v2 PR 202 moved the auto-heal call into it)
-    assert src.count(concat) == 1 and src.count("concatenate_with_auto_heal(") == 1, "the concatenation is not the one helper call"
-    first = min(src.index("concat_ms = args.resume_ms"), src.index(concat))
-    assert src.index(check) < first < src.index(frame), "chgcentre is not checked before the concatenation or the resume"
+    tree = ast.parse(src)
+    stage = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "run_stage_image"]
+    assert len(stage) == 1, "process_subband has no one run_stage_image"
+    stage = stage[0]
+
+    def expr(text):
+        return ast.dump(ast.parse(text, mode="eval").body)
+
+    # the module calls hour_v_step's functions once each, and no step-runner of it
+    hv = sorted(n.func.attr for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                and isinstance(n.func.value, ast.Name) and n.func.value.id == "hour_v_step")
+    assert hv == ["check_chgcentre", "chgcentre_path", "image", "imaging_args", "record_input_frame"], hv
+    # every wsclean run of IMAGING_STEPS is the step's: one loop, whose body images through hour_v_step.image
+    loops = [n for n in ast.walk(stage) if isinstance(n, ast.For) and ast.dump(n.target) == ast.dump(ast.Name(id="step", ctx=ast.Store()))
+             and ast.dump(n.iter) == expr("config.IMAGING_STEPS")]
+    assert len(loops) == 1, "the image stage has no one loop over config.IMAGING_STEPS"
+    image = ast.dump(ast.parse("hour_v_step.image(step, lambda: run_subprocess(cmd, f\"Imaging {step['suffix']}\"), table, concat_ms,"
+                               " hour_v_step.casacore_add_column, hour_v_step.casacore_remove_column, subband_val, logger,"
+                               " os.path.join(args.work_dir, \"QA\"))").body[0])
+    in_loop = [s.lineno for s in loops[0].body if ast.dump(s) == image]
+    assert len(in_loop) == 1, "process_subband does not image through hour_v_step.image as expected"
+    wsclean = expr("run_subprocess(cmd, f\"Imaging {step['suffix']}\")")
+    assert sum(ast.dump(n) == wsclean for n in ast.walk(tree)) == 1, "a wsclean run outside the step"
+    hot = [n.lineno for n in ast.walk(stage) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+           and n.func.attr == "run_step" and isinstance(n.func.value, ast.Name) and n.func.value.id == "hot_baseline_step"]
+    assert len(hot) == 1 and hot[0] < loops[0].lineno < in_loop[0], (hot, loops[0].lineno, in_loop)
+    adds = [n for n in ast.walk(stage) if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add)]
+    assert sum(ast.dump(n.right) == expr("hour_v_step.imaging_args(step)") for n in adds) == 1
+    assert not any(expr("step['args']") in (ast.dump(n.left), ast.dump(n.right)) for n in adds), "step['args'] added to a command"
+    # the frame record: one statement, after the field fix and right before chgcentre, in the same block
+    guard = expr("not skip_to_science")
+    ifs = [n for n in ast.walk(stage) if isinstance(n, ast.If) and ast.dump(n.test) == guard]
+
+    def at(match):
+        return [(k, i) for k, n in enumerate(ifs) for i, s in enumerate(n.body) if match(s)]
+
+    frame = ast.dump(ast.parse("hour_v_step.record_input_frame(table, concat_ms, bool(getattr(args, 'resume_ms', None)),"
+                               " subband_val, logger)").body[0])
+    fix = ast.dump(ast.parse("utils.fix_field_id(concat_ms, logger)").body[0])
+
+    def is_chgcentre(s):
+        c = s.value if isinstance(s, ast.Expr) else None
+        if not (isinstance(c, ast.Call) and getattr(c.func, "id", None) == "run_subprocess" and c.args
+                and isinstance(c.args[0], ast.List) and len(c.args[0].elts) >= 2):
+            return False
+        return [ast.dump(e) for e in c.args[0].elts[:2]] == [expr("hour_v_step.chgcentre_path()"), expr("concat_ms")]
+
+    f, c, x = at(lambda s: ast.dump(s) == frame), at(is_chgcentre), at(lambda s: ast.dump(s) == fix)
+    assert len(f) == 1 and len(c) == 1 and len(x) == 1, ("frame record, chgcentre, field fix", f, c, x)
+    assert f[0][0] == c[0][0] == x[0][0] and x[0][1] < f[0][1], "the frame is not recorded after the field fix, in its block"
+    assert c[0][1] == f[0][1] + 1, "something runs between the frame record and chgcentre"
+    named = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
+             and n.value.rstrip().endswith("chgcentre")]
+    assert not named, f"chgcentre named by a string, not hour_v_step.chgcentre_path(): {named}"
+    # chgcentre is checked first: the block that checks AOFlagger checks it next, before the concatenation or the resume
+    first = [n.lineno for n in ifs if [ast.dump(s) for s in n.body[:2]]
+             == [ast.dump(ast.parse(t).body[0]) for t in ("aoflagger_step.check()", "hour_v_step.check_chgcentre()")]]
+    assert len(first) == 1, "chgcentre is not checked first"
+    target = ast.dump(ast.Name(id="concat_ms", ctx=ast.Store()))
+    assigns = [n for n in ast.walk(stage) if isinstance(n, ast.Assign) and [ast.dump(t) for t in n.targets] == [target]]
+    concat = [n.lineno for n in assigns if isinstance(n.value, ast.Call) and getattr(n.value.func, "id", None) == "concat_and_record"]
+    resume = [n.lineno for n in assigns if ast.dump(n.value) == expr("args.resume_ms")]
+    assert len(concat) == 1 and len(resume) == 1, ("the concatenation and the resume", concat, resume)
+    heal = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+            and (getattr(n.func, "attr", None) or getattr(n.func, "id", None)) == "concatenate_with_auto_heal"]
+    assert len(heal) == 1, "the concatenation is not the one helper call (v2 PR 202 moved the auto-heal call into it)"
+    frame_line = ifs[f[0][0]].body[f[0][1]].lineno
+    assert first[0] < min(concat[0], resume[0]) < frame_line, "chgcentre is not checked before the concatenation or the resume"
 
 
 def test_a_ground_fixed_term_is_removed_after_chgcentre():
