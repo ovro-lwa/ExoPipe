@@ -6,10 +6,18 @@ array wiring are stubbed.  What is tested:
 - flagged samples are left out of the matrices (row 30); without flags the matrices are the old arithmetic's; a dead
   antenna (every sample flagged, junk values) changes no verdict through get_data_matrix and the heat map;
 - a baseline whose every sample is flagged is NaN and changes no other baseline's verdict;
-- a listed baseline shorter than min_flag_baseline_m stays in the list, is not flagged and does not count toward its
-  antennas (ten such baselines of one antenna, more than the antenna rule's count, leave it good); a longer one is
-  flagged; a bad antenna's flags cover its short listed baseline, and the list says so; the list holds every listed
-  baseline and bad antenna with the evidence, the data column read and the provenance (the MS's absolute path);
+- the rule of Gregg's 2026-11-29 ruling (PEEL-DECISIONS-6-GREGG-20261129): both tests and their flags start at 8.5
+  wavelengths at the subband's center (48.60 m at 50 MHz), so a hot shorter baseline is not tested, listed or flagged
+  and ten of them leave their antenna good; the heat map's threshold is the study's length-local one (a copy of the
+  study's arithmetic is the reference); a bad antenna's flags cover its short baselines; the known-bad list
+  (exopipe/phase1/known_bad_baselines.json) is flagged at any length, does not count toward the antennas, matches the
+  MS's names through one function (LWA128, LWA014 and LWA-128 alike) and refuses a name the MS does not have, a
+  duplicate pair, a self-pair and a malformed file; the cutoff's frequency, the mean of the MS's CHAN_FREQ, is refused
+  unless it lies within one channel width of the subband's center in cfg.SUBBAND_FREQ_HZ; the list holds every listed
+  baseline and bad antenna with the evidence (each value with its local median and threshold), the data column read
+  and the provenance (the MS's absolute path, the cutoff in wavelengths, Hz and meters, the known-bad list's version
+  and sha256); the QA file <ms>_hot_baseline_tests.csv.gz holds every cross baseline's test values, from which every
+  verdict can be recomputed;
 - the list is written, as the intended flags, before the flags; the MS's record (keyword HOT_BASELINE_FLAGS) is pending
   while they are written and done after, with the rule (the data column read, DATA on an MS without CORRECTED_DATA,
   among its values), the counts, the list's path and its sha256; the flags, the list and the record come before the
@@ -17,22 +25,28 @@ array wiring are stubbed.  What is tested:
   pending record and a FAILED line in the report; a failure to write the pending record writes no flag;
 - a rerun on an MS whose record is done, by this step version and rule (process_subband --resume_ms), reads nothing,
   leaves the FLAG column byte for byte and the first run's list and report as they are, and writes only a short report;
-  a done record by another version or rule (a new floor, say) is refused, as is a pending one; a fresh MS in the same
+  a done record by another version or rule (a new cutoff or known-bad list, say) is refused, as is a pending one; a
+  fresh MS in the same
   folder (the image stage concatenates it afresh) is measured and flagged again under <ms>.run<k>_*, the earlier list
   kept; a run with the flags off writes no record;
-- an MS, or a correlation, with no unflagged sample is refused before any output; min_flag_baseline_m is required, and a
-  value other than the ruled one is refused when flags are written;
+- an MS, or a correlation, with no unflagged sample is refused before any output; every value of step_args is required,
+  and a cutoff, window or heat-map sigma other than the ruled one is refused when flags are written;
 - a read or flag-writing error raises (they used to return dummy matrices / print and go on);
-- the amp-vs-uv evidence of a baseline above the envelope;
+- the amp-vs-uv evidence of a baseline above the envelope, with its local median (a call of the version before fails);
 - process_subband's step 5 (hot_baseline_step.run_step): on without the worker is refused, a worker error fails the
-  subband, the arguments are HOT_BASELINE_PARAMS', run_heatmap_analysis False is refused (the worker always runs the
-  heat-map test), it runs the worker on an MS, and process_subband calls it (read from its source: importing
+  subband, the arguments are the ruled values, HOT_BASELINE_PARAMS', the subband's center and the shipped known-bad
+  list, an unknown subband and run_heatmap_analysis False are refused (the worker always runs the heat-map test), it
+  runs the worker on an MS with the shipped list (its 20 baselines flagged), and process_subband calls it (read from its source: importing
   process_subband needs casatasks and PyBDSF).
 Run: python tests/test_hot_baselines_item3.py
 """
 import ast
 import contextlib
+import copy
 import csv
+import gzip
+import hashlib
+import json
 import logging
 import os
 import sys
@@ -101,8 +115,11 @@ except ImportError:
 from exopipe.phase1 import hot_baseline_worker as hbw   # noqa: E402
 from exopipe.phase1 import hot_baseline_step as hbs     # noqa: E402
 from exopipe.common import pipeline_config as config    # noqa: E402
+from exopipe.common import phase2_config as cfg         # noqa: E402
 
 hbw.table = FakeTable
+F50 = 52433349.609375                  # the mean CHAN_FREQ (Hz) of an archived 50 MHz concatenation (2024-12-28)
+CUT50 = 8.5 * hbw.C_LIGHT / F50        # the ruled cutoff there, 48.60 m
 
 
 def _ms(name, n_ant, amp_of, flag_of=None, ntime=3, nchan=4, seed=1):
@@ -174,9 +191,12 @@ def test_a_nan_row_changes_no_other_verdict():
     m_nan[25, :] = np.nan
     m_nan[:, 25] = np.nan                              # antenna 25: every sample flagged
     sub = np.delete(np.delete(m, 25, axis=0), 25, axis=1)
-    hot_nan, bad_nan, _ = hbw.identify_bad_components(m_nan, None, n, sigma_cut=5.0, threshold_percent=0.25)
+    pos = _layout(n, 41)
+    dist = np.linalg.norm(pos[:, None, :] - pos[None, :, :], axis=2)
+    dist_sub = np.delete(np.delete(dist, 25, axis=0), 25, axis=1)
+    hot_nan, bad_nan, _ = hbw.identify_bad_components(m_nan, dist, n, None, 5.0, 0.25, 100)
     keep = [i for i in range(n) if i != 25]
-    hot_sub, bad_sub, _ = hbw.identify_bad_components(sub, None, n, sigma_cut=5.0, threshold_percent=0.25)
+    hot_sub, bad_sub, _ = hbw.identify_bad_components(sub, dist_sub, n, None, 5.0, 0.25, 100)
     as_full = {tuple(sorted((keep[i], keep[j]))) for i, j in hot_sub}
     assert {tuple(sorted(map(int, b))) for b in hot_nan} == as_full == {(2, 7), (11, 20)}
     assert not any(25 in b for b in hot_nan) and 25 not in bad_nan and bad_nan == set()
@@ -196,7 +216,8 @@ def _quiet(i, j):
 
 @contextlib.contextmanager
 def _stubs(n, pos, plot=None):
-    """The MS helpers that need the array wiring, stubbed (50 MHz: 4 wavelengths = 24 m); the plots do nothing, or plot."""
+    """The MS helpers that need the array wiring, stubbed (the mean channel frequency of a 50 MHz MS: 8.5 wavelengths =
+    48.60 m); the plots do nothing, or plot."""
     import pandas as pd
     names = ("get_ms_id_map", "build_complete_map", "get_antenna_positions", "get_mean_frequency", "plot_heatmap",
              "plot_diagnosis_figure")
@@ -205,7 +226,7 @@ def _stubs(n, pos, plot=None):
         hbw.get_ms_id_map = lambda ms_name: {}
         hbw.build_complete_map = lambda m: pd.DataFrame({"arx_id": np.arange(n) // 16, "arx_chan": np.arange(n) % 16})
         hbw.get_antenna_positions = lambda ms_name: pos
-        hbw.get_mean_frequency = lambda ms_name: 50e6
+        hbw.get_mean_frequency = lambda ms_name: F50
         hbw.plot_heatmap = hbw.plot_diagnosis_figure = plot or (lambda *a, **k: None)
         yield
     finally:
@@ -213,12 +234,21 @@ def _stubs(n, pos, plot=None):
             setattr(hbw, k, v)
 
 
+def _kb(*pairs, version=1, sha="0" * 64):
+    """A known-bad list of the given name pairs (any accepted name form), as load_known_bad returns one."""
+    return hbs.KnownBadList("test_list.json", sha, version, "TEST-RULING", "2026-11-29",
+                            tuple(hbs.KnownBadEntry(hbs.antenna_number(a), hbs.antenna_number(b), a, b, "test reason",
+                                                    "test evidence") for a, b in pairs))
+
+
 def _args(ms, **kw):
-    """The step's arguments as process_subband passes them (flags written, the amp-vs-uv test off), with kw changed."""
+    """The step's arguments as process_subband passes them for 50 MHz (flags written, the amp-vs-uv test off, an empty
+    known-bad list), with kw changed."""
     class A:
-        col = "CORRECTED_DATA"; run_uv = False; run_heatmap = True; uv_window_size = 100; uv_sigma = 7.0
-        uv_cut = 0.0; uv_cut_lambda = 4.0; sigma = 5.0; threshold = 0.25; apply_antenna_flags = True
-        apply_baseline_flags = True; min_flag_baseline_m = 32.0
+        col = "CORRECTED_DATA"; subband = "50MHz"; subband_center_hz = float(cfg.SUBBAND_FREQ_HZ["50MHz"]["center"])
+        freq_tol_hz = float(cfg.CHANNEL_BW_HZ); min_baseline_wavelengths = 8.5; local_window = 100; sigma = 5.0
+        run_uv = False; run_heatmap = True; uv_sigma = 7.0; threshold = 0.25; apply_antenna_flags = True
+        apply_baseline_flags = True; known_bad = _kb()
     A.ms = ms
     for k, v in kw.items():
         setattr(A, k, v)
@@ -247,6 +277,12 @@ def _lines(d, stem):
         return f.read().splitlines()
 
 
+def _tests(d, stem):
+    """The QA file of every cross baseline's test values, as {(ant1, ant2): row}."""
+    with gzip.open(os.path.join(d, f"{stem}_hot_baseline_tests.csv.gz"), "rt", newline="") as f:
+        return {(int(r["ant1"]), int(r["ant2"])): r for r in csv.DictReader(f)}
+
+
 def _read(d, f):
     with open(os.path.join(d, f), "rb") as fh:
         return fh.read()
@@ -268,13 +304,13 @@ def _flags(ms, pr):
 
 
 def _hot_scenario(name):
-    """40 antennas; hot in XY and YX: 3-30 (longer than 32 m) and 5-6 (28 m: above the 4-wavelength cut, 24 m at 50 MHz,
-    and below 32 m); antenna 12 dead (every sample flagged, junk at 1000).  Returns ms, n, pos, the long and short pair."""
+    """40 antennas; hot in XY and YX: 3-30 (longer than the cutoff, 48.60 m at 50 MHz) and 5-6 (28 m, shorter); antenna 12
+    dead (every sample flagged, junk at 1000).  Returns ms, n, pos, the long and short pair."""
     n = 40
     pos = _layout(n, 11)
     pos[6] = pos[5] + np.array([28.0, 0.0, 0.0])
     long_pair, short_pair, dead = (3, 30), (5, 6), 12
-    assert np.linalg.norm(pos[3] - pos[30]) > 32.0
+    assert np.linalg.norm(pos[3] - pos[30]) > CUT50
 
     def amp(i, j, t, c, p):
         if dead in (i, j):
@@ -297,36 +333,50 @@ def test_a_dead_antenna_changes_no_verdict():
 
     ms = _ms("dead.ms", n, amp, lambda i, j, t, c, p: dead in (i, j), ntime=2, nchan=2, seed=29)
     mean, std, n_ant = hbw.get_data_matrix(ms)
-    hm, bad, _ = hbw.identify_bad_components((mean["XY"] + mean["YX"]) / 2.0, None, n_ant, sigma_cut=5.0,
-                                             threshold_percent=0.25)
+    pos = _layout(n, 43)
+    dist = np.linalg.norm(pos[:, None, :] - pos[None, :, :], axis=2)
+    hm, bad, _ = hbw.identify_bad_components((mean["XY"] + mean["YX"]) / 2.0, dist, n_ant, None, 5.0, 0.25, 100)
     assert {tuple(sorted(map(int, b))) for b in hm} == hot and bad == set(), (sorted(map(tuple, hm))[:5], bad)
 
 
-def test_short_listed_baseline_not_flagged_and_listed():
+def test_a_short_hot_baseline_is_not_tested():
+    """Both tests and their flags start at the cutoff, 8.5 wavelengths at the subband's center (48.60 m at 50 MHz; Gregg
+    2026-11-29): the hot 28 m baseline 5-6 is not tested, listed or flagged; the hot long baseline 3-30 is listed by the
+    heat map and flagged; its row holds the evidence (the value over its local median and threshold) and every row the
+    provenance (the MS's absolute path, the cutoff in wavelengths, Hz and meters, the known-bad list's version and
+    sha256)."""
     ms, n, pos, long_pair, short_pair = _hot_scenario("hot.ms")
     with tempfile.TemporaryDirectory() as d:
         ms_abs = _run_in(d, _args(ms), n, pos)
-        rows, lines = _rows(d, ms), _lines(d, ms)
+        rows, lines, qa = _rows(d, ms), _lines(d, ms), _tests(d, ms)
     base = _pairs(rows)
-    assert set(base) == {long_pair, short_pair}, base.keys()
-    assert base[long_pair]["flagged"] == "true" and base[long_pair]["note"] == ""
-    assert base[short_pair]["flagged"] == "false" and base[short_pair]["note"] == "not flagged: shorter than 32 m"
-    assert abs(float(base[short_pair]["length_m"]) - 28.0) < 0.01 and base[short_pair]["tests"] == "heatmap"
+    assert set(base) == {long_pair}, base.keys()
+    r = base[long_pair]
+    assert r["flagged"] == "true" and r["note"] == "" and r["tests"] == "heatmap", r
+    assert (r["name1"], r["name2"]) == ("LWA003", "LWA030"), r
+    assert float(r["heatmap_value"]) > float(r["heatmap_threshold"]) > float(r["heatmap_local_median"]) > 0, r
+    assert abs(float(r["length_wavelengths"]) - float(r["length_m"]) * F50 / hbw.C_LIGHT) < 0.01, r
     for r in rows:
         assert r["ms"] == ms_abs and os.path.isabs(r["ms"]) and r["data_column"] == "CORRECTED_DATA"
-        assert r["step_version"] == hbw.STEP_VERSION and float(r["min_flag_baseline_m"]) == 32.0
+        assert r["step_version"] == hbw.STEP_VERSION and r["subband"] == "50MHz"
+        assert (float(r["cutoff_wavelengths"]), float(r["cutoff_frequency_hz"])) == (8.5, round(F50, 1)), r
+        assert abs(float(r["cutoff_m"]) - CUT50) < 1e-4 and int(r["local_window"]) == 100, r
         assert float(r["heatmap_sigma"]) == 5.0 and float(r["bad_antenna_threshold"]) == 0.25
+        assert r["known_bad_version"] == "1" and r["known_bad_sha256"] == "0" * 64
     assert not [r for r in rows if r["kind"] == "antenna"], "no antenna is bad (the dead one's junk is flagged)"
     assert len(lines) >= 4 and not any("\\n" in x for x in lines), "the report holds one entry per line"
-    assert "  Listed baselines shorter than 32 m (not flagged): 1" in lines
+    assert any(x.startswith("  Cutoff: 8.5 wavelengths = 48.60 m at 52.433350 MHz") for x in lines), lines
     assert "  Data column read: CORRECTED_DATA" in lines and f"  MS: {ms_abs}" in lines
+    q = qa[short_pair]
+    assert (q["heatmap_value"], q["listed_by"], q["flagged"]) == ("", "", "false"), q
     assert _flags(ms, long_pair).all(), "the long hot baseline is flagged"
     assert not _flags(ms, short_pair).any(), "the short one is not"
 
 
 def test_short_baselines_do_not_make_an_antenna_bad():
-    """Antenna 0 has ten listed 28 m baselines, more than the antenna rule's count, (40 - 1) x 0.25 = 9.75: they are
-    shorter than 32 m, so they do not count, and antenna 0 stays good (counting them would flag it and all its baselines)."""
+    """Antenna 0 has ten hot 28 m baselines, more than the antenna rule's count, (40 - 1) x 0.25 = 9.75: they are shorter
+    than the cutoff (48.60 m at 50 MHz), so no test lists them, and antenna 0 stays good (counting them would flag it and
+    all its baselines); the QA file shows them not tested and not flagged."""
     n, hub, ring = 40, 0, list(range(1, 11))
     pos = _layout(n, 21)
     pos[hub] = 0.0
@@ -338,24 +388,24 @@ def test_short_baselines_do_not_make_an_antenna_bad():
              nchan=2, seed=19)
     with tempfile.TemporaryDirectory() as d:
         _run_in(d, _args(ms), n, pos)
-        rows = _rows(d, ms)
-    base = _pairs(rows)
-    assert set(base) == hot, sorted(base)
-    assert all(r["flagged"] == "false" and r["note"] == "not flagged: shorter than 32 m" for r in base.values())
+        rows, qa = _rows(d, ms), _tests(d, ms)
+    assert not _pairs(rows), sorted(_pairs(rows))
+    assert all((qa[p]["heatmap_value"], qa[p]["listed_by"], qa[p]["flagged"]) == ("", "", "false") for p in hot)
     assert not [r for r in rows if r["kind"] == "antenna"], "antenna 0 is not bad"
     assert not FakeTable.DB[ms]["FLAG"].any(), "nothing is flagged"
     kv = _record(ms)
     assert kv["state"] == "done" and (kv["baselines"], kv["antennas"]) == ("0", "0"), "a run that flags nothing records it"
 
 
-def test_a_bad_antennas_flags_cover_its_short_listed_baseline():
-    """Antenna 20 is bad through 12 listed long baselines (more than 9.75) and also has a listed 28 m baseline to 21: that
-    baseline gets no baseline flag, but antenna 20's flags cover it, so its row says flagged, by the antenna, and its
-    samples are flagged; antenna 20's row says its count leaves the short one out."""
+def test_a_bad_antennas_flags_cover_its_short_baselines():
+    """Antenna 20 is bad through 12 hot long baselines (more than 9.75) and also has a hot 28 m baseline to 21, which no
+    test lists (shorter than the cutoff): antenna 20's flags cover it, and the QA file says so; the list holds the 12,
+    each flagged and also through the antenna, and antenna 20's row its count of listed baselines and the count it
+    exceeds."""
     n, bad, near = 40, 20, 21
     pos = _layout(n, 23)
     pos[near] = pos[bad] + np.array([28.0, 0.0, 0.0])
-    far = [a for a in range(n) if a not in (bad, near) and np.linalg.norm(pos[a] - pos[bad]) > 32.0][:12]
+    far = [a for a in range(n) if a not in (bad, near) and np.linalg.norm(pos[a] - pos[bad]) > CUT50][:12]
     assert len(far) == 12
     short = (bad, near)
     hot = {tuple(sorted((bad, a))) for a in far} | {short}
@@ -363,28 +413,64 @@ def test_a_bad_antennas_flags_cover_its_short_listed_baseline():
              nchan=2, seed=23)
     with tempfile.TemporaryDirectory() as d:
         _run_in(d, _args(ms), n, pos)
-        rows = _rows(d, ms)
+        rows, qa = _rows(d, ms), _tests(d, ms)
     base = _pairs(rows)
-    assert set(base) == hot, sorted(base)
-    assert base[short]["flagged"] == "true", base[short]
-    assert base[short]["note"] == f"flagged: bad antenna {bad} (no baseline flag: shorter than 32 m)", base[short]["note"]
+    assert set(base) == hot - {short}, sorted(base)
     for pr in hot - {short}:
         assert base[pr]["flagged"] == "true" and base[pr]["note"] == f"also flagged through bad antenna {bad}", base[pr]
+    assert (qa[short]["heatmap_value"], qa[short]["listed_by"], qa[short]["flagged"]) == ("", "", "true"), qa[short]
     ants = [r for r in rows if r["kind"] == "antenna"]
     assert [int(r["ant1"]) for r in ants] == [bad] and ants[0]["flagged"] == "true", ants
-    assert int(ants[0]["hot_baselines"]) == 12, ants[0]
-    assert ants[0]["note"] == "hot_baselines leaves out 1 listed baseline shorter than 32 m", ants[0]["note"]
+    assert int(ants[0]["hot_baselines"]) == 12 and float(ants[0]["antenna_threshold_count"]) == 9.75, ants[0]
     D = FakeTable.DB[ms]
     of_bad = (D["ANTENNA1"] == bad) | (D["ANTENNA2"] == bad)
     assert D["FLAG"][of_bad].all() and _flags(ms, short).all(), "antenna 20's samples are flagged, the 28 m one's too"
     assert not D["FLAG"][~of_bad].any(), "no other sample is flagged"
 
 
+def test_known_bad_baselines_are_flagged_at_any_length_and_not_counted():
+    """The known-bad list is flagged in every subband at any length and does not count toward the antennas (Gregg
+    2026-11-29): antenna 0 has fifteen listed known-bad baselines, five of them 28 m long (shorter than the cutoff) and
+    ten long, more than the antenna rule's count (9.75) even without the short ones, named in both accepted forms; all
+    fifteen get baseline flags, each row with the list's reason, and antenna 0 stays good; nothing else is flagged, and
+    the record counts them."""
+    n, hub = 40, 0
+    pos = _layout(n, 21)
+    pos[hub] = 0.0
+    ring = list(range(1, 6))
+    for k, a in enumerate(ring):
+        th = 2 * np.pi * k / len(ring)
+        pos[a] = [28.0 * np.cos(th), 28.0 * np.sin(th), 0.0]
+    far = [a for a in range(6, n) if np.linalg.norm(pos[a] - pos[hub]) > CUT50][:10]
+    assert len(far) == 10
+    listed = [(hub, a) for a in ring + far]
+    kb = _kb(*[(f"LWA-{a}" if k % 2 else f"LWA{a:03d}", f"LWA{b:03d}") for k, (a, b) in enumerate(listed)])
+    ms = _ms("kb.ms", n, lambda i, j, t, c, p: _quiet(i, j), ntime=2, nchan=2, seed=19)
+    with tempfile.TemporaryDirectory() as d:
+        _run_in(d, _args(ms, known_bad=kb), n, pos)
+        rows, lines, qa = _rows(d, ms), _lines(d, ms), _tests(d, ms)
+    base = _pairs(rows)
+    assert set(base) == set(listed), sorted(base)
+    for p in listed:
+        r = base[p]
+        assert (r["tests"], r["flagged"], r["known_bad_reason"], r["note"]) == ("known_bad", "true", "test reason", ""), r
+        assert (qa[p]["listed_by"], qa[p]["flagged"]) == ("known_bad", "true"), qa[p]
+    assert not [r for r in rows if r["kind"] == "antenna"], "antenna 0 is not bad: the list does not count"
+    D = FakeTable.DB[ms]
+    on_list = np.zeros(len(D["ANTENNA1"]), bool)
+    for p in listed:
+        on_list |= (D["ANTENNA1"] == p[0]) & (D["ANTENNA2"] == p[1])
+    assert D["FLAG"][on_list].all() and not D["FLAG"][~on_list].any(), "exactly the listed baselines are flagged"
+    kv = _record(ms)
+    assert (kv["state"], kv["baselines"], kv["known_bad"], kv["antennas"]) == ("done", "15", "15", "0"), kv
+    assert any(x.startswith("  Known-bad baselines: 15 (list version 1, TEST-RULING, sha256 " + "0" * 64) for x in lines)
+
+
 def test_the_data_column_read_is_recorded():
     """An MS without CORRECTED_DATA is read from DATA (the fallback); the list and the report say so."""
     n, pr = 12, (3, 8)
     pos = _layout(n, 31)
-    assert np.linalg.norm(pos[pr[0]] - pos[pr[1]]) > 32.0
+    assert np.linalg.norm(pos[pr[0]] - pos[pr[1]]) > CUT50
     ms = _ms("datacol.ms", n, lambda i, j, t, c, p: 50.0 if (i, j) == pr and p in (1, 2) else _quiet(i, j), ntime=2,
              nchan=2, seed=31)
     FakeTable.DB[ms]["DATA"] = FakeTable.DB[ms].pop("CORRECTED_DATA")
@@ -407,7 +493,7 @@ def test_the_record_names_the_data_column_read():
         _run_in(d, _args(ms), n, pos)
         kv = _record(ms)
         assert kv["state"] == "done" and kv["baselines"] == "1", kv
-        assert kv["rule"] == hbw._step_rule(_args(ms), "DATA") and kv["rule"].startswith("data_column:DATA,"), kv
+        assert kv["rule"] == hbw._step_rule(_args(ms), "DATA", F50, CUT50) and kv["rule"].startswith("data_column:DATA,")
         rec, flag_bytes = FakeTable.KW[ms][hbw.STEP_RECORD_KEYWORD], FakeTable.DB[ms]["FLAG"].tobytes()
         _run_in(d, _args(ms), n, pos)
         assert FakeTable.DB[ms]["FLAG"].tobytes() == flag_bytes and FakeTable.KW[ms][hbw.STEP_RECORD_KEYWORD] == rec
@@ -452,7 +538,7 @@ def test_a_plot_error_raises_after_the_flags_and_the_list():
         base = _pairs(_rows(d, ms))
         assert any(x.startswith("  FAILED in the plots (ValueError: Invalid vmin or vmax)") for x in _lines(d, ms))
         assert not os.path.exists(os.path.join(d, f"{ms}_hot_baselines.pending.csv"))
-    assert set(base) == {long_pair, short_pair} and base[long_pair]["flagged"] == "true"
+    assert set(base) == {long_pair} and base[long_pair]["flagged"] == "true"
     assert _flags(ms, long_pair).all() and not _flags(ms, short_pair).any()
     assert _record(ms)["state"] == "done"
 
@@ -472,10 +558,11 @@ def test_a_flag_write_error_leaves_the_intended_list_and_a_pending_record():
             assert f"the intended list is {ms}_hot_baselines.pending.csv" in str(e), str(e)
         finally:
             FakeTable.FAIL.discard((ms, "put"))
-        assert sorted(os.listdir(d)) == [f"{ms}_hot_baselines.pending.csv", f"{ms}_hot_component_report.txt"]
+        assert sorted(os.listdir(d)) == [f"{ms}_hot_baseline_tests.csv.gz", f"{ms}_hot_baselines.pending.csv",
+                                         f"{ms}_hot_component_report.txt"]
         with open(os.path.join(d, f"{ms}_hot_baselines.pending.csv"), newline="") as f:
             pend = _pairs(list(csv.DictReader(f)))
-        assert set(pend) == {long_pair, short_pair} and pend[long_pair]["flagged"] == "true"
+        assert set(pend) == {long_pair} and pend[long_pair]["flagged"] == "true"
         assert any(x.startswith("  FAILED while writing the flags") for x in _lines(d, ms))
         assert _record(ms)["state"] == "pending"
         try:
@@ -500,7 +587,8 @@ def test_a_record_write_error_writes_no_flag():
             assert "no flag was written" in str(e), str(e)
         finally:
             FakeTable.FAIL.discard((ms, "kw"))
-        assert sorted(os.listdir(d)) == [f"{ms}_hot_baselines.pending.csv", f"{ms}_hot_component_report.txt"]
+        assert sorted(os.listdir(d)) == [f"{ms}_hot_baseline_tests.csv.gz", f"{ms}_hot_baselines.pending.csv",
+                                         f"{ms}_hot_component_report.txt"]
         assert any(x.startswith("  FAILED to write the MS's record before the flags") for x in _lines(d, ms))
     assert FakeTable.DB[ms]["FLAG"].tobytes() == flag_bytes and hbw.STEP_RECORD_KEYWORD not in FakeTable.KW[ms]
 
@@ -516,14 +604,17 @@ def test_a_rerun_on_a_flagged_ms_changes_nothing():
     with tempfile.TemporaryDirectory() as d:
         _run_in(d, _args(ms), n, pos)
         first = {f: _read(d, f) for f in os.listdir(d)}
-        assert set(first) == {f"{ms}_hot_baselines.csv", f"{ms}_hot_component_report.txt"}, sorted(first)
+        assert set(first) == {f"{ms}_hot_baselines.csv", f"{ms}_hot_component_report.txt",
+                              f"{ms}_hot_baseline_tests.csv.gz"}, sorted(first)
         rec = FakeTable.KW[ms][hbw.STEP_RECORD_KEYWORD]
         kv = _record(ms)
         assert kv["state"] == "done" and kv["step_version"] == hbw.STEP_VERSION, kv
-        assert (kv["baselines"], kv["antennas"]) == ("1", "0"), kv
+        assert (kv["baselines"], kv["known_bad"], kv["antennas"]) == ("1", "0", "0"), kv
         assert os.path.realpath(kv["list"]) == os.path.realpath(os.path.join(d, f"{ms}_hot_baselines.csv")), kv
         assert kv["sha256"] == hashlib.sha256(first[f"{ms}_hot_baselines.csv"]).hexdigest(), kv
-        assert kv["rule"] == hbw._step_rule(_args(ms), "CORRECTED_DATA") and "min_flag_baseline_m:32," in kv["rule"], kv
+        assert kv["rule"] == hbw._step_rule(_args(ms), "CORRECTED_DATA", F50, CUT50), kv
+        assert "cutoff_wavelengths:8.5," in kv["rule"] and f"cutoff_m:{CUT50:.4f}," in kv["rule"], kv
+        assert kv["rule"].endswith(",known_bad_version:1,known_bad_sha256:" + "0" * 64), kv
         flag_bytes = FakeTable.DB[ms]["FLAG"].tobytes()
         reads = []
         gdm = hbw.get_data_matrix
@@ -544,22 +635,25 @@ def test_a_rerun_on_a_flagged_ms_changes_nothing():
 
 def test_a_done_record_from_another_version_or_rule_is_refused():
     """A done record made by another step version or with other values is refused, not skipped: the MS holds another
-    rule's flags (say Gregg's cutoff decision moves the floor and the version), so re-make it.  Each refused run writes
-    only a short report; the FLAG column, the record and the first run's outputs are left as they are."""
+    rule's flags (say a new ruling moves the cutoff or the sigma, or changes the known-bad list), so re-make it.  Each
+    refused run writes only a short report; the FLAG column, the record and the first run's outputs are left as they
+    are."""
     ms, n, pos, long_pair, short_pair = _hot_scenario("rule.ms")
     with tempfile.TemporaryDirectory() as d:
         _run_in(d, _args(ms), n, pos)
         rec = FakeTable.KW[ms][hbw.STEP_RECORD_KEYWORD]
         first = {f: _read(d, f) for f in os.listdir(d)}
         flag_bytes = FakeTable.DB[ms]["FLAG"].tobytes()
-        for k, (label, a, version, floor) in enumerate((
-                ("another version", _args(ms), "hot_baselines 9.9 (test)", None),
-                ("another ruled floor", _args(ms, min_flag_baseline_m=40.0), None, 40.0),
-                ("another heat-map sigma", _args(ms, sigma=6.0), None, None),
-                ("baseline flags off", _args(ms, apply_baseline_flags=False), None, None)), start=2):
-            old_v, old_f = hbw.STEP_VERSION, hbs.MIN_FLAG_BASELINE_M
+        for k, (label, a, version, wl, sig) in enumerate((
+                ("another version", _args(ms), "hot_baselines 9.9 (test)", None, None),
+                ("another ruled cutoff", _args(ms, min_baseline_wavelengths=9.0), None, 9.0, None),
+                ("another ruled heat-map sigma", _args(ms, sigma=6.0), None, None, 6.0),
+                ("another known-bad list", _args(ms, known_bad=_kb(version=2, sha="1" * 64)), None, None, None),
+                ("baseline flags off", _args(ms, apply_baseline_flags=False), None, None, None)), start=2):
+            old_v, old_w, old_s = hbw.STEP_VERSION, hbs.MIN_BASELINE_WAVELENGTHS, hbs.LOCAL_SIGMA
             hbw.STEP_VERSION = version or old_v
-            hbs.MIN_FLAG_BASELINE_M = floor or old_f
+            hbs.MIN_BASELINE_WAVELENGTHS = wl or old_w
+            hbs.LOCAL_SIGMA = sig or old_s
             try:
                 _run_in(d, a, n, pos)
                 raise AssertionError(f"{label}: a done record by another version or rule must be refused")
@@ -567,7 +661,7 @@ def test_a_done_record_from_another_version_or_rule_is_refused():
                 assert f"REFUSED: this MS holds flags made by {rec}; this run is" in str(e), (label, str(e))
                 assert "re-make it" in str(e), (label, str(e))
             finally:
-                hbw.STEP_VERSION, hbs.MIN_FLAG_BASELINE_M = old_v, old_f
+                hbw.STEP_VERSION, hbs.MIN_BASELINE_WAVELENGTHS, hbs.LOCAL_SIGMA = old_v, old_w, old_s
             assert FakeTable.DB[ms]["FLAG"].tobytes() == flag_bytes, label
             assert {f: _read(d, f) for f in first} == first, label
             assert sorted(os.listdir(d)) == sorted(list(first) + [f"{ms}.run{j}_hot_component_report.txt"
@@ -589,7 +683,7 @@ def test_a_fresh_ms_in_the_same_folder_is_flagged_again():
         _run_in(d, _args(ms), n, pos)
         assert {f: _read(d, f) for f in first} == first
         rows2 = _rows(d, f"{ms}.run2")
-        assert set(_pairs(rows2)) == {long_pair, short_pair}, sorted(_pairs(rows2))
+        assert set(_pairs(rows2)) == {long_pair}, sorted(_pairs(rows2))
         assert _pairs(rows2)[long_pair]["flagged"] == "true" and _flags(ms, long_pair).all()
         assert all("run 2 in this folder" in r["note"] for r in rows2)
         assert any(x.startswith("  run 2 in this folder") for x in _lines(d, f"{ms}.run2"))
@@ -626,32 +720,244 @@ def test_a_dry_run_writes_no_record():
         assert _pairs(_rows(d, f"{ms}.run2"))[long_pair]["flagged"] == "true"
 
 
-def test_the_flag_floor_is_required_and_ruled():
-    """min_flag_baseline_m is required; a value other than the ruled hot_baseline_step.MIN_FLAG_BASELINE_M (32 m) is
-    refused when any flag is written, before any output; a dry run (no flag written) may use another value, and the list
-    records it."""
+def test_the_rule_is_required_and_ruled():
+    """Every value of step_args is required; a cutoff, window or heat-map sigma other than the ruled one
+    (hot_baseline_step.MIN_BASELINE_WAVELENGTHS, LOCAL_WINDOW, LOCAL_SIGMA) is refused when any flag is written, before
+    any output; a dry run (no flag written) may use another value, and the list records it (at 4 wavelengths, 22.87 m,
+    the 28 m baseline is tested and listed)."""
     ms, n, pos, long_pair, short_pair = _hot_scenario("ruled.ms")
     flags0 = FakeTable.DB[ms]["FLAG"].copy()
     gone = _args(ms)
-    delattr(gone, "min_flag_baseline_m")
+    delattr(gone, "min_baseline_wavelengths")
+    ruled = "; another value is allowed only when no flag is written"
     with tempfile.TemporaryDirectory() as d:
-        for a, says in ((gone, "min_flag_baseline_m is required"),
-                        (_args(ms, min_flag_baseline_m=None), "min_flag_baseline_m is required"),
-                        (_args(ms, min_flag_baseline_m=20.0), "min_flag_baseline_m 20 m is not the ruled 32 m"),
-                        (_args(ms, min_flag_baseline_m=20.0, apply_baseline_flags=False), "is not the ruled 32 m")):
+        for a, says in ((gone, "min_baseline_wavelengths is required"),
+                        (_args(ms, known_bad=None), "known_bad is required"),
+                        (_args(ms, subband_center_hz=None), "subband_center_hz is required"),
+                        (_args(ms, min_baseline_wavelengths=4.0), "min_baseline_wavelengths 4 is not the ruled 8.5"
+                         " (hot_baseline_step.MIN_BASELINE_WAVELENGTHS, PEEL-DECISIONS-6-GREGG-20261129)" + ruled),
+                        (_args(ms, local_window=50), "local_window 50 is not the ruled 100"),
+                        (_args(ms, sigma=7.0), "sigma 7 is not the ruled 5"),
+                        (_args(ms, sigma=7.0, apply_baseline_flags=False), "sigma 7 is not the ruled 5")):
             try:
                 _run_in(d, a, n, pos)
                 raise AssertionError(f"must be refused: {says}")
             except ValueError as e:
                 assert says in str(e), str(e)
         assert os.listdir(d) == [] and (FakeTable.DB[ms]["FLAG"] == flags0).all()
-        _run_in(d, _args(ms, min_flag_baseline_m=20.0, apply_antenna_flags=False, apply_baseline_flags=False), n, pos)
+        _run_in(d, _args(ms, min_baseline_wavelengths=4.0, apply_antenna_flags=False, apply_baseline_flags=False), n, pos)
         rows = _rows(d, ms)
     assert (FakeTable.DB[ms]["FLAG"] == flags0).all(), "a dry run writes no flag"
     base = _pairs(rows)
     assert set(base) == {long_pair, short_pair}
-    assert all(float(r["min_flag_baseline_m"]) == 20.0 and r["flagged"] == "false" for r in rows)
+    assert all(float(r["cutoff_wavelengths"]) == 4.0 and r["flagged"] == "false" for r in rows)
     assert base[short_pair]["note"] == "not flagged: baseline flags not applied", base[short_pair]["note"]
+
+
+def test_antenna_names_are_read_in_one_form():
+    """antenna_number reads "LWA128", "LWA014" (the MS ANTENNA NAME form) and "LWA-128" alike and refuses another form;
+    known_bad_rows matches the list to the MS's rows through it, and refuses a list antenna the MS does not have and an
+    MS whose names repeat an antenna number."""
+    assert hbs.antenna_number("LWA128") == hbs.antenna_number("LWA-128") == hbs.antenna_number(" LWA128 ") == 128
+    assert hbs.antenna_number("LWA014") == hbs.antenna_number("LWA-14") == 14
+    for bad in ("LWA", "LWA_128", "lwa128", "128", "LWA12A", "ANT128", "LWA--128"):
+        try:
+            hbs.antenna_number(bad)
+            raise AssertionError(f"{bad!r} must be refused")
+        except ValueError as e:
+            assert "is not of the form LWA<number> or LWA-<number>" in str(e), str(e)
+    ms_names = ["LWA003", "LWA014", "LWA128", "LWA160"]
+    rows = hbs.known_bad_rows(_kb(("LWA-160", "LWA-128"), ("LWA14", "LWA003")), ms_names)
+    assert {p: (e.name_a, e.name_b) for p, e in rows.items()} == {(2, 3): ("LWA-160", "LWA-128"),
+                                                                 (0, 1): ("LWA14", "LWA003")}
+    for kb, names, says in ((_kb(("LWA128", "LWA200")), ms_names,
+                             "known-bad baseline LWA128 & LWA200 (test_list.json): the MS has no antenna LWA200"),
+                            (_kb(), ["LWA128", "LWA-128"], "names antenna number 128 twice ('LWA128' and 'LWA-128')"),
+                            (_kb(), ["LWA128", "OUTRIGGER1"], "'OUTRIGGER1' is not of the form")):
+        try:
+            hbs.known_bad_rows(kb, names)
+            raise AssertionError(f"must be refused: {says}")
+        except ValueError as e:
+            assert says in str(e), str(e)
+
+
+def test_a_malformed_known_bad_file_is_refused():
+    """load_known_bad refuses a missing top-level field, an entry without two antennas, a reason and an evidence, a name
+    of another form, a pair of one antenna with itself, and a pair listed twice, in either order or name form; a good
+    file loads with the sha256 of its bytes."""
+    good = {"list_version": 1, "ruling": "R", "date": "2026-11-29", "baselines": [
+        {"antennas": ["LWA128", "LWA160"], "reason": "r", "evidence": "e"},
+        {"antennas": ["LWA014", "LWA015"], "reason": "r", "evidence": "e"}]}
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "kb.json")
+
+        def load(obj):
+            with open(path, "w") as f:
+                json.dump(obj, f)
+            return hbs.load_known_bad(path)
+
+        kb = load(good)
+        with open(path, "rb") as f:
+            sha = hashlib.sha256(f.read()).hexdigest()
+        assert (kb.list_version, kb.ruling, kb.date, kb.sha256, kb.path) == (1, "R", "2026-11-29", sha, path)
+        assert [(e.number_a, e.number_b) for e in kb.entries] == [(128, 160), (14, 15)]
+        cases = []
+        for k in ("list_version", "ruling", "date", "baselines"):
+            x = copy.deepcopy(good)
+            del x[k]
+            cases.append((x, f"{path}: no {k}"))
+        for ants, says in ((["LWA-160", "LWA128"], "entry 2 (LWA-160 & LWA128) repeats entry 0"),
+                           (["LWA128", "LWA160"], "entry 2 (LWA128 & LWA160) repeats entry 0"),
+                           (["LWA15", "LWA-014"], "entry 2 (LWA15 & LWA-014) repeats entry 1"),
+                           (["LWA128", "LWA-128"], "entry 2 pairs antenna LWA128 with itself"),
+                           (["LWA014", "ANT15"], "'ANT15' is not of the form"),
+                           (["LWA014"], "entry 2 needs two antennas, a reason and an evidence")):
+            x = copy.deepcopy(good)
+            x["baselines"].append({"antennas": ants, "reason": "r", "evidence": "e"})
+            cases.append((x, says))
+        for k in ("reason", "evidence"):
+            x = copy.deepcopy(good)
+            x["baselines"][1][k] = ""
+            cases.append((x, "entry 1 needs two antennas, a reason and an evidence"))
+        for obj, says in cases:
+            try:
+                load(obj)
+                raise AssertionError(f"must be refused: {says}")
+            except ValueError as e:
+                assert says in str(e), (says, str(e))
+
+
+def test_the_cutoff_is_set_at_the_subbands_center():
+    """cutoff_length: 8.5 wavelengths at the MS's mean channel frequency, which must lie within one channel width
+    (cfg.CHANNEL_BW_HZ) of the subband's center in cfg.SUBBAND_FREQ_HZ (band labels are nominal): an archived 50 MHz
+    concatenation's 52.433350 MHz gives 48.60 m; a frequency one channel width and 1 Hz off, 64 MHz data called 50MHz,
+    and a NaN are refused, and run_diagnostics refuses such an MS before any output."""
+    c50, bw = float(cfg.SUBBAND_FREQ_HZ["50MHz"]["center"]), float(cfg.CHANNEL_BW_HZ)
+    assert abs(hbw.cutoff_length(F50, "50MHz", c50, bw, 8.5) - 48.5995) < 1e-3
+    assert hbw.cutoff_length(c50 + bw, "50MHz", c50, bw, 8.5) > 0 and hbw.cutoff_length(c50 - bw, "50MHz", c50, bw, 8.5) > 0
+    for f in (c50 + bw + 1.0, float(cfg.SUBBAND_FREQ_HZ["64MHz"]["center"]), float("nan")):
+        try:
+            hbw.cutoff_length(f, "50MHz", c50, bw, 8.5)
+            raise AssertionError(f"{f} Hz must be refused")
+        except ValueError as e:
+            assert f"is not within {bw:g} Hz of 50MHz's center {c50:.1f} Hz (cfg.SUBBAND_FREQ_HZ)" in str(e), str(e)
+    ms, n, pos, long_pair, short_pair = _hot_scenario("freq.ms")
+    flag_bytes = FakeTable.DB[ms]["FLAG"].tobytes()
+    c64 = float(cfg.SUBBAND_FREQ_HZ["64MHz"]["center"])
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            _run_in(d, _args(ms, subband="64MHz", subband_center_hz=c64), n, pos)
+            raise AssertionError("50 MHz data run as 64MHz must be refused")
+        except ValueError as e:
+            assert "is not within" in str(e) and "64MHz's center" in str(e), str(e)
+        assert os.listdir(d) == []
+    assert FakeTable.DB[ms]["FLAG"].tobytes() == flag_bytes and hbw.STEP_RECORD_KEYWORD not in FakeTable.KW[ms]
+
+
+def _study_rule_l_heat(diag, dist, n, sigma, w):
+    """The reference: the heat-map lines of rule L in the study Gregg approved (peel chat,
+    scripts/hot_xyyx_multinight_summary_20261129.py, rules(), copied unchanged but for the names of its inputs)."""
+    import pandas as pd
+    iu = np.triu_indices(n, k=1)
+    val = diag[iu]; d = dist[iu]
+    idx = np.where(np.isfinite(val))[0]
+    order = idx[np.argsort(d[idx], kind="stable")]
+    s = pd.Series(val[order])
+    med = s.rolling(window=w, center=True, min_periods=10).median().bfill().ffill()
+    mad = (s - med).abs().rolling(window=w, center=True, min_periods=10).median().bfill().ffill()
+    zz = np.full(val.shape, np.nan)
+    zz[order] = ((s - med) / (1.4826 * mad)).values
+    hot = np.where(np.isfinite(zz) & (zz > sigma))[0]
+    heatL = {(int(iu[0][k]), int(iu[1][k])) for k in hot}
+    Zm = np.full((n, n), np.nan); Zm[iu] = zz
+    # (end of the copy) the local median and threshold at each tested baseline, for the QA file's check
+    Mm, Tm = np.full((n, n), np.nan), np.full((n, n), np.nan)
+    mz, tz = np.full(val.shape, np.nan), np.full(val.shape, np.nan)
+    mz[order] = med.values; tz[order] = (med + sigma * 1.4826 * mad).values
+    Mm[iu], Tm[iu] = mz, tz
+    return heatL, Zm, Mm, Tm
+
+
+def test_the_heat_map_is_the_studys_rule():
+    """identify_bad_components lists exactly the baselines of the study's rule L (the reference above) and gives its z, on
+    an array whose amplitude falls with length (the case a single threshold gets wrong: it lists the short end), with
+    NaN entries, ties in length, outliers of several sizes and a stretch of equal values (a MAD of 0 lists nothing)."""
+    for seed in (1, 2, 3):
+        rng = np.random.default_rng(seed)
+        n = 80
+        pos = np.zeros((n, 3))
+        pos[:, 0], pos[:, 1] = rng.uniform(-500, 500, n), rng.uniform(-500, 500, n)
+        pos[1] = pos[0] + [60.0, 0.0, 0.0]; pos[3] = pos[2] + [60.0, 0.0, 0.0]          # a tie in length
+        dist = np.linalg.norm(pos[:, None, :] - pos[None, :, :], axis=2)
+        m = 5.0 * np.exp(-dist / 200.0) + 1.0 + 0.05 * rng.standard_normal((n, n))
+        m = (m + m.T) / 2
+        k = rng.integers(0, n, (40, 2))
+        for (i, j), f in zip(k, rng.uniform(1.1, 3.0, 40)):
+            if i != j:
+                m[i, j] = m[j, i] = m[i, j] * f
+        m[rng.random((n, n)) < 0.05] = np.nan
+        m[7, :] = m[:, 7] = np.nan
+        band = np.triu((dist > 140.0) & (dist < 220.0), 1)
+        m[band] = m.T[band] = 2.0                         # a stretch of equal values in length order, longer than the window
+        bl = np.argwhere(band & np.isfinite(m))
+        in_band = tuple(int(x) for x in bl[len(bl) // 2])
+        m[in_band] = m[in_band[::-1]] = 2.5               # inside it: MAD 0, so z = +inf, which lists nothing
+        np.fill_diagonal(m, np.nan)
+        m = np.where(np.isfinite(m) & np.isfinite(m.T), m, np.nan)
+        ref, zref, _, _ = _study_rule_l_heat(m, dist, n, 5.0, 100)
+        assert zref[in_band] == np.inf and in_band not in ref, (seed, zref[in_band])
+        ev = {}
+        hm, bad, _ = hbw.identify_bad_components(m, dist, n, None, 5.0, 0.25, 100, evidence=ev)
+        got = {tuple(sorted((int(u), int(v)))) for u, v in hm}
+        assert got == ref and len(ref) > 5, (seed, sorted(got ^ ref), len(ref))
+        assert np.array_equal(np.isfinite(ev["z"]), np.isfinite(zref)), seed
+        fin = np.isfinite(zref)
+        assert np.array_equal(ev["z"][fin], zref[fin]), seed
+        iu = np.triu_indices(n, k=1)
+        one = np.nanmedian(m[iu]) + 5.0 * 1.4826 * np.nanmedian(np.abs(m[iu] - np.nanmedian(m[iu])))
+        single = {(int(i), int(j)) for i, j in zip(*iu) if np.isfinite(m[i, j]) and m[i, j] > one}
+        assert single - ref, "the single threshold lists baselines the length-local one does not (the short end)"
+
+
+def test_the_qa_file_lets_a_reviewer_recompute_every_verdict():
+    """<ms>_hot_baseline_tests.csv.gz holds every cross baseline once, with the heat-map value, its local median and
+    threshold, and per correlation the amplitude test's value, local median and threshold, blank where not tested
+    (shorter than the cutoff, a dead antenna, or listed by the amplitude test, which the heat map leaves out as in the
+    study); every listed baseline is above a threshold, every other tested one is not, and the flagged column follows
+    the list and the bad antennas; the heat map's local medians and thresholds, recomputed from the file's own values by
+    the study's arithmetic, are the file's."""
+    ms, n, pos, long_pair, short_pair = _hot_scenario("qa.ms")
+    with tempfile.TemporaryDirectory() as d:
+        _run_in(d, _args(ms, run_uv=True), n, pos)
+        qa, base = _tests(d, ms), _pairs(_rows(d, ms))
+    assert len(qa) == n * (n - 1) // 2 and all(i < j for i, j in qa)
+    dist = np.linalg.norm(pos[:, None, :] - pos[None, :, :], axis=2)
+    pols = ("XX", "XY", "YX", "YY")
+    for (i, j), q in qa.items():
+        assert abs(float(q["length_m"]) - dist[i, j]) < 1e-3, q
+        if dist[i, j] < CUT50 or 12 in (i, j):
+            assert all(q[c] == "" for c in q if c.startswith(("heatmap", "uv_"))), q
+            assert (q["listed_by"], q["flagged"]) == ("", "false"), q
+            continue
+        by_uv = any(float(q[f"uv_{p}_amp"]) > float(q[f"uv_{p}_threshold"]) for p in pols)
+        assert ("uv" in q["listed_by"].split("+")) == by_uv, q
+        if by_uv:
+            assert q["heatmap_value"] == "", q
+        else:
+            by_hm = float(q["heatmap_value"]) > float(q["heatmap_threshold"])
+            assert ("heatmap" in q["listed_by"].split("+")) == by_hm, q
+        assert q["flagged"] == ("true" if q["listed_by"] else "false"), q
+    assert qa[long_pair]["listed_by"] == "uv" and set(base) == {long_pair}, (qa[long_pair], sorted(base))
+    iu = np.triu_indices(n, k=1)
+    hv = np.full((n, n), np.nan)
+    hv[iu] = [float(qa[(i, j)]["heatmap_value"]) if qa[(i, j)]["heatmap_value"] else np.nan for i, j in zip(*iu)]
+    ref, _, mref, tref = _study_rule_l_heat(hv, dist, n, 5.0, 100)
+    tested = [(p, q) for p, q in qa.items() if q["heatmap_value"]]
+    assert len(tested) > 500, len(tested)
+    for p, q in tested:
+        assert abs(float(q["heatmap_local_median"]) - mref[p]) <= 1e-6 * abs(mref[p]), (p, q, mref[p])
+        assert abs(float(q["heatmap_threshold"]) - tref[p]) <= 1e-6 * abs(tref[p]), (p, q, tref[p])
+    assert ref == {p for p, q in qa.items() if "heatmap" in q["listed_by"].split("+")}
 
 
 def test_errors_raise():
@@ -673,25 +979,41 @@ def test_errors_raise():
 
 
 def test_amp_vs_uv_evidence():
+    """A baseline above the amplitude test's envelope is listed with its evidence (ratio, correlation, amplitude,
+    envelope, local median), and `local` holds each tested baseline's local median and envelope (NaN where not tested:
+    shorter than min_dist_m); a call of the version before (the mean frequency fourth) fails."""
     n = 60
     rng = np.random.default_rng(17)
     pos = np.zeros((n, 3))
     pos[:, 0], pos[:, 1] = rng.uniform(-400, 400, n), rng.uniform(-400, 400, n)
+    dist = np.linalg.norm(pos[:, None, :] - pos[None, :, :], axis=2)
+    assert dist[4, 9] > CUT50
     m = 1.0 + 0.01 * rng.standard_normal((n, n))
     m = (m + m.T) / 2
     m[4, 9] = m[9, 4] = 9.0
     raw = {p: m.copy() for p in ("XX", "XY", "YX", "YY")}
-    ev = {}
+    ev, loc = {}, {}
     with tempfile.TemporaryDirectory() as d:
         cwd = os.getcwd()
         os.chdir(d)
         try:
-            bad = hbw.analyze_amp_vs_uv(raw, pos, n, 50e6, 7.0, "uvtest", window_size=50, evidence=ev)
+            bad = hbw.analyze_amp_vs_uv(raw, pos, n, min_dist_m=CUT50, sigma_cut=7.0, plot_prefix="uvtest", window_size=50,
+                                        evidence=ev, local=loc)
+            try:
+                hbw.analyze_amp_vs_uv(raw, pos, n, 50e6, 7.0, "uvtest", window_size=50)
+                raise AssertionError("a call of the version before must fail")
+            except TypeError:
+                pass
         finally:
             os.chdir(cwd)
     assert (4, 9) in {tuple(sorted(map(int, b))) for b in bad} and (4, 9) in ev
-    ratio, pol, a, env = ev[(4, 9)]
-    assert pol in ("XX", "XY", "YX", "YY") and a == 9.0 and 1.0 < env < 9.0 and abs(ratio - a / env) < 1e-12
+    ratio, pol, a, env, med = ev[(4, 9)]
+    assert pol == "XX" and a == 9.0 and abs(med - 1.0) < 0.01 and med < env < 9.0 and abs(ratio - a / env) < 1e-12
+    mm, em = loc["XX"]
+    assert (mm[4, 9], em[4, 9]) == (med, env)
+    iu = np.triu_indices(n, k=1)
+    tested = np.isfinite(mm[iu])
+    assert np.array_equal(tested, dist[iu] >= CUT50) and set(loc) == {"XX", "XY", "YX", "YY"}
 
 
 def test_step_refuses_raises_and_passes_the_config():
@@ -723,12 +1045,22 @@ def test_step_refuses_raises_and_passes_the_config():
         a, where = calls[-1]
         assert os.path.realpath(where) == os.path.realpath(d) and os.getcwd() == cwd
         P = config.HOT_BASELINE_PARAMS
-        assert (a.ms, a.col, a.uv_cut) == ("/work/50MHz_concat.ms", "CORRECTED_DATA", 0.0)
-        assert (a.min_flag_baseline_m, a.uv_cut_lambda, a.sigma, a.uv_sigma, a.threshold, a.uv_window_size) == (
-            hbs.MIN_FLAG_BASELINE_M, P['uv_cut_lambda'], P['heatmap_sigma'], P['uv_sigma'], P['bad_antenna_threshold'],
-            P['uv_window_size'])
+        assert (a.ms, a.col, a.subband) == ("/work/50MHz_concat.ms", "CORRECTED_DATA", "50MHz")
+        assert (a.subband_center_hz, a.freq_tol_hz) == (float(cfg.SUBBAND_FREQ_HZ["50MHz"]["center"]),
+                                                       float(cfg.CHANNEL_BW_HZ))
+        assert (a.min_baseline_wavelengths, a.local_window, a.sigma) == (
+            hbs.MIN_BASELINE_WAVELENGTHS, hbs.LOCAL_WINDOW, hbs.LOCAL_SIGMA) == (8.5, 100, 5.0)
+        assert (a.uv_sigma, a.threshold) == (P['uv_sigma'], P['bad_antenna_threshold'])
         assert a.apply_antenna_flags == a.apply_baseline_flags == P['apply_flags']
         assert (a.run_uv, a.run_heatmap) == (P['run_uv_analysis'], P['run_heatmap_analysis'])
+        assert a.known_bad == hbs.load_known_bad() and a.known_bad.path == hbs.KNOWN_BAD_PATH
+        try:
+            hbs.run_step(True, Worker, "/work/51MHz_concat.ms", d, "51MHz", log)
+            raise AssertionError("a subband without a center frequency must be refused")
+        except RuntimeError as e:
+            assert str(e).startswith("51MHz: the hot-baseline step failed: subband '51MHz' is not one of"
+                                     " cfg.SUBBAND_FREQ_HZ"), str(e)
+        assert len(calls) == 1, "the worker does not run for it"
         try:
             hbs.run_step(True, Failing, "x.ms", d, "50MHz", log)
             raise AssertionError("a failed step must fail the subband")
@@ -763,20 +1095,37 @@ def test_the_step_refuses_a_heat_map_switch_it_cannot_honor():
         assert not calls, "the worker does not run"
     finally:
         P['run_heatmap_analysis'] = old
-    assert hbs.step_args("x.ms").run_heatmap is True
+    assert hbs.step_args("x.ms", "50MHz").run_heatmap is True
 
 
 def test_the_step_runs_the_worker_on_the_ms():
-    """run_step with the worker on a fake MS and every value from HOT_BASELINE_PARAMS (the amp-vs-uv test on): the list is
-    written in the QA directory, the long hot baseline flagged and the 28 m one not."""
+    """run_step with the worker on a fake MS whose antennas include the shipped known-bad list's 28, with every value from
+    the step (the amp-vs-uv test on): the list is written in the QA directory; the long hot baseline is flagged and the
+    28 m one not; each of the list's 20 baselines is flagged and listed with its reason, the one with a dead antenna
+    (LWA133, every sample flagged before the step) noted as such; every row names the shipped list's sha256."""
     ms, n, pos, long_pair, short_pair = _hot_scenario("step.ms")
+    kb = hbs.load_known_bad()
+    list_ants = sorted({x for e in kb.entries for x in (e.number_a, e.number_b)})
+    assert len(kb.entries) == 20 and len(list_ants) == 28
+    names = [f"LWA{k:03d}" for k in list_ants] + [f"LWA{k:03d}" for k in range(300, 300 + n - len(list_ants))]
+    FakeTable.DB[ms + "::ANTENNA"]["NAME"] = np.array(names)
+    row_of = {hbs.antenna_number(x): r for r, x in enumerate(names)}
+    kb_pairs = {tuple(sorted((row_of[e.number_a], row_of[e.number_b]))): e for e in kb.entries}
+    assert row_of[133] == 12, "LWA133 is the scenario's dead antenna"
     with tempfile.TemporaryDirectory() as d:
         with _stubs(n, pos):
             assert hbs.run_step(True, hbw, ms, d, "50MHz", logging.getLogger("test")) is True
-        base = _pairs(_rows(d, ms))
-    assert base[long_pair]["flagged"] == "true" and base[short_pair]["flagged"] == "false", (base.get(long_pair),
-                                                                                           base.get(short_pair))
-    assert _flags(ms, long_pair).all() and not _flags(ms, short_pair).any()
+        rows = _rows(d, ms)
+    base = _pairs(rows)
+    assert set(base) == set(kb_pairs) | {long_pair}, sorted(set(base) ^ (set(kb_pairs) | {long_pair}))
+    assert base[long_pair]["flagged"] == "true" and "known_bad" not in base[long_pair]["tests"], base[long_pair]
+    for p, e in kb_pairs.items():
+        r = base[p]
+        assert "known_bad" in r["tests"] and r["flagged"] == "true" and r["known_bad_reason"] == e.reason, r
+        assert (r["name1"], r["name2"]) == (names[p[0]], names[p[1]]) and _flags(ms, p).all(), r
+        assert r["note"] == ("no unflagged sample before this step" if 12 in p else ""), r
+    assert not _flags(ms, short_pair).any()
+    assert all(r["known_bad_sha256"] == kb.sha256 and r["known_bad_version"] == "1" for r in rows)
 
 
 def test_process_subband_runs_the_step():
@@ -796,15 +1145,19 @@ def test_process_subband_runs_the_step():
 
 
 TESTS = [test_flagged_samples_are_left_out, test_without_flags_the_old_arithmetic, test_a_dead_antenna_changes_no_verdict,
-         test_a_nan_row_changes_no_other_verdict, test_short_listed_baseline_not_flagged_and_listed,
-         test_short_baselines_do_not_make_an_antenna_bad, test_a_bad_antennas_flags_cover_its_short_listed_baseline,
+         test_a_nan_row_changes_no_other_verdict, test_a_short_hot_baseline_is_not_tested,
+         test_short_baselines_do_not_make_an_antenna_bad, test_a_bad_antennas_flags_cover_its_short_baselines,
+         test_known_bad_baselines_are_flagged_at_any_length_and_not_counted,
          test_the_data_column_read_is_recorded, test_the_record_names_the_data_column_read,
          test_no_unflagged_sample_is_refused_before_any_output,
          test_a_plot_error_raises_after_the_flags_and_the_list,
          test_a_flag_write_error_leaves_the_intended_list_and_a_pending_record, test_a_record_write_error_writes_no_flag,
          test_a_rerun_on_a_flagged_ms_changes_nothing, test_a_done_record_from_another_version_or_rule_is_refused,
          test_a_fresh_ms_in_the_same_folder_is_flagged_again, test_a_pending_record_is_refused,
-         test_a_dry_run_writes_no_record, test_the_flag_floor_is_required_and_ruled, test_errors_raise, test_amp_vs_uv_evidence,
+         test_a_dry_run_writes_no_record, test_the_rule_is_required_and_ruled, test_antenna_names_are_read_in_one_form,
+         test_a_malformed_known_bad_file_is_refused, test_the_cutoff_is_set_at_the_subbands_center,
+         test_the_heat_map_is_the_studys_rule, test_the_qa_file_lets_a_reviewer_recompute_every_verdict,
+         test_errors_raise, test_amp_vs_uv_evidence,
          test_step_refuses_raises_and_passes_the_config, test_the_step_refuses_a_heat_map_switch_it_cannot_honor,
          test_the_step_runs_the_worker_on_the_ms, test_process_subband_runs_the_step]
 
