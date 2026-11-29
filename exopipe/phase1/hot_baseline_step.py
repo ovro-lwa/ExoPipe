@@ -150,6 +150,7 @@ def run_step(run_hot, worker, concat_ms, qa_dir, subband, logger):
         return False
     if worker is None:
         raise RuntimeError(f"{subband}: hot_baselines is on but the hot-baseline worker could not be imported")
+    concat_ms = os.path.abspath(concat_ms)       # before the chdir: a relative --resume_ms names it from the work dir
     cwd = os.getcwd()
     os.chdir(qa_dir)
     try:

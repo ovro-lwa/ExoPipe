@@ -28,8 +28,10 @@ if not SYSTEM_CONFIG:
 # The step's version, in its list file and the MS's record: 2 = flagged samples left out (cutover row 30), the list written
 # (<ms>_hot_baselines.csv), errors raise (peel port item 3, Gregg 2026-11-27, ledger PEEL-CHANGES-APPROVED-GREGG-20261127);
 # 3 = both tests and their flags from 8.5 wavelengths, the length-local heat-map threshold, the known-bad list flagged at any
-# length (Gregg 2026-11-29, ledger PEEL-DECISIONS-6-GREGG-20261129; the rule is in hot_baseline_step's docstring).
-STEP_VERSION = "hot_baselines 3.0 (2026-11-29)"
+# length (Gregg 2026-11-29, ledger PEEL-DECISIONS-6-GREGG-20261129; the rule is in hot_baseline_step's docstring);
+# 3.1 = PR #197 review 1's fixes: a correlation with fewer testable baselines than the window refused in both tests (was
+# skipped), the amplitude test's lengths stable-sorted as the heat map's, the QA file's lengths at full precision.
+STEP_VERSION = "hot_baselines 3.1 (2026-11-29)"
 
 # --- 2. HELPERS ---
 def extract_ant_number(name):
@@ -202,12 +204,17 @@ def apply_uv_cut(matrix, pos_array, uv_cut_m):
 
 def analyze_amp_vs_uv(raw_mean, pos_array, n_ant, *, min_dist_m, sigma_cut, plot_prefix, window_size, evidence=None,
                       local=None):
-    """The baselines above the amp-vs-uv envelope, per correlation: the rolling median plus sigma_cut x MAD_TO_SD x the
-    rolling MAD of the window_size baselines nearest in length, over the baselines of at least min_dist_m (m) whose
-    antennas are not dead; shorter ones are not tested.  `evidence` (a dict, optional) receives per listed baseline
-    (lo, hi) its largest amplitude over the envelope: (ratio, pol, amplitude, envelope, local median).  `local` (a dict,
-    optional) receives per correlation (local median, envelope) as n_ant x n_ant matrices (upper triangle; NaN where the
-    baseline was not tested).  Keyword-only, so that a call of the version before (mean_freq fourth) fails loudly."""
+    """The baselines above the amp-vs-uv envelope, per correlation, over the baselines of at least min_dist_m (m) whose
+    antennas are not dead (shorter ones are not tested), sorted by length (a stable sort: equal lengths keep their order
+    in the upper triangle): the envelope is the centered rolling median of window_size baselines plus sigma_cut x
+    MAD_TO_SD x the same rolling median of each baseline's absolute deviation from its own rolling median (pandas'
+    centered window: window_size // 2 baselines before a baseline and the rest after it, so at the two ends of the
+    length order it holds only those inside the sort, down to 50 and 51 baselines for 100; at least 10).  A correlation
+    with fewer than window_size testable baselines is refused (RuntimeError), not skipped.  `evidence` (a dict,
+    optional) receives per listed baseline (lo, hi) its largest amplitude over the envelope: (ratio, pol, amplitude,
+    envelope, local median).  `local` (a dict, optional) receives per correlation (local median, envelope) as n_ant x
+    n_ant matrices (upper triangle; NaN where the baseline was not tested).  Keyword-only, so that a call of the
+    version before (mean_freq fourth) fails loudly."""
     uv_dist_mat = np.linalg.norm(pos_array[:, None, :] - pos_array[None, :, :], axis=2)
     mask = np.triu(np.ones((n_ant, n_ant), dtype=bool), k=1)
     mad_to_sd = hot_baseline_step.MAD_TO_SD
@@ -243,9 +250,11 @@ def analyze_amp_vs_uv(raw_mean, pos_array, n_ant, *, min_dist_m, sigma_cut, plot
         ignored_dists = curr_dists[is_ignored]; ignored_amps = curr_amps[is_ignored]
 
         if len(fit_amps) < window_size:
-            ax.text(0.5, 0.5, "Insufficient Data", ha='center'); continue
+            plt.close(fig)
+            raise RuntimeError(f"amplitude test, {pol}: {len(fit_amps)} testable baselines (finite, from {min_dist_m:.2f} m,"
+                               f" no dead antenna), fewer than its window of {window_size}: refused, not skipped")
 
-        sort_idx = np.argsort(fit_dists)
+        sort_idx = np.argsort(fit_dists, kind="stable")
         s_dists = fit_dists[sort_idx]; s_amps = fit_amps[sort_idx]
         df_roll = pd.DataFrame({'amp': s_amps})
         roll_med = df_roll['amp'].rolling(window=window_size, center=True, min_periods=10).median().bfill().ffill()
@@ -295,10 +304,13 @@ def analyze_amp_vs_uv(raw_mean, pos_array, n_ant, *, min_dist_m, sigma_cut, plot
 
 def length_local_z(combined_matrix, dist_m, window):
     """The heat map's length-local statistics: over the finite upper-triangle entries sorted by length (stable sort), the
-    centered rolling median of `window` entries (at least 10; filled outward at the ends) and the same rolling median of
-    the absolute deviations from it (the MAD); z = (value - median) / (MAD_TO_SD x MAD).  The arithmetic of the 55-record
-    study's rule L (peel chat, scripts/hot_xyyx_multinight_summary_20261129.py, rules()).  Returns the n x n matrices
-    (median, MAD, z), NaN outside the tested upper triangle (z is not finite where the MAD is 0)."""
+    centered rolling median of `window` entries (pandas' centered window: window // 2 entries before an entry and the
+    rest after it, so at the two ends of the length order it holds only those inside the sort, down to 50 and 51 entries
+    for 100; at least 10, else filled from the nearest computed value) and the same rolling median of each entry's
+    absolute deviation from its own rolling median (the MAD); z = (value - median) / (MAD_TO_SD x MAD).  The
+    arithmetic of the 55-record study's rule L (peel chat, scripts/hot_xyyx_multinight_summary_20261129.py, rules()).
+    Returns the n x n matrices (median, MAD, z), NaN outside the tested upper triangle (z is not finite where the MAD
+    is 0)."""
     n = combined_matrix.shape[0]
     med_m, mad_m, z_m = (np.full((n, n), np.nan) for _ in range(3))
     iu = np.triu_indices(n, k=1)
@@ -321,11 +333,15 @@ def identify_bad_components(combined_matrix, dist_m, n_ant, extra_bad_baselines,
     robust standard deviations above the median of the `window` baselines nearest in length (length_local_z: a finite
     z > sigma_cut, as in the study; a MAD of 0 lists nothing); NaN entries are not tested and change no other verdict.
     An antenna is bad when more than (n_ant - 1) x threshold_percent of its baselines are hot or in extra_bad_baselines
-    (the amplitude test's list), leaving out those marked in `short` (an n x n bool matrix, optional).  `evidence` (a
-    dict, optional) receives the local median, MAD, threshold (median + sigma_cut x MAD_TO_SD x MAD) and z as n x n
-    matrices, the listed-baseline count per antenna and the count an antenna must exceed."""
+    (the amplitude test's list), leaving out those marked in `short` (an n x n bool matrix, optional).  Fewer than
+    `window` finite upper-triangle entries are refused (RuntimeError): the length-local threshold needs `window` of
+    them.  `evidence` (a dict, optional) receives the local median, MAD, threshold (median + sigma_cut x MAD_TO_SD x
+    MAD) and z as n x n matrices, the listed-baseline count per antenna and the count an antenna must exceed."""
     mask_tri = np.triu(np.ones_like(combined_matrix, dtype=bool), k=1)
-    if not np.isfinite(combined_matrix[mask_tri]).any(): return [], set(), ["No valid data."]
+    n_tested = int(np.isfinite(combined_matrix[mask_tri]).sum())
+    if n_tested < window:
+        raise RuntimeError(f"heat map: {n_tested} testable baselines (finite, from the cutoff, not listed by the amplitude"
+                           f" test), fewer than its window of {window}: refused, not skipped")
     med_m, mad_m, z_m = length_local_z(combined_matrix, dist_m, window)
     with np.errstate(invalid='ignore'):
         hot = np.isfinite(z_m) & (z_m > sigma_cut)
@@ -464,7 +480,8 @@ TESTS_CSV_COLUMNS = (["ant1", "ant2", "length_m", "heatmap_value", "heatmap_loca
 
 
 def write_tests_csv(path, n_ant, dist_m, diag, hm_ev, uv_amp, uv_local, listed_by, flagged, flagged_antennas):
-    """The QA file of every cross baseline (TESTS_CSV_COLUMNS), gzip-compressed and written atomically: its length, the
+    """The QA file of every cross baseline (TESTS_CSV_COLUMNS), gzip-compressed and written atomically: its length (full
+    precision, so that sorting the file by it gives the tests' own order), the
     heat-map value with its local median and threshold, per correlation the amplitude-test value with its local median
     and threshold (blank where not tested), the tests and list that listed it, and whether the step flags it (as a
     listed baseline, or through a bad antenna)."""
@@ -477,7 +494,7 @@ def write_tests_csv(path, n_ant, dist_m, diag, hm_ev, uv_amp, uv_local, listed_b
         w.writerow(TESTS_CSV_COLUMNS)
         for i in range(n_ant):
             for j in range(i + 1, n_ant):
-                row = [i, j, f"{dist_m[i, j]:.4f}", f(diag[i, j]),
+                row = [i, j, repr(float(dist_m[i, j])), f(diag[i, j]),
                        f(med[i, j]) if med is not None else "", f(thr[i, j]) if thr is not None else ""]
                 for p in ("XX", "XY", "YX", "YY"):
                     lm = uv_local.get(p)
