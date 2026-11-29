@@ -48,8 +48,9 @@ MIN_FRAC = 0.5                      # an entry needs at least max(2, MIN_FRAC x 
 _ITEM9 = ('PEEL-CHANGES-APPROVED-GREGG-20261127', 'PEEL-DECISIONS-GREGG-20261127')
 RULED = {'hour_v_step.HOUR_V_OWN_MEAN_SUBTRACT': _ITEM9, 'hour_v_step.MIN_FRAC': _ITEM9}
 
-STEP_VERSION = "hour_v_own_mean 1.2 (2026-11-29)"   # 1.1: the mean in the sets' frame, the input-frame gate; 1.2: the
-                                                    # gate checks the rows and the chgcentre; free space 1.25 x + outputs
+STEP_VERSION = "hour_v_own_mean 1.3 (2026-11-29)"   # 1.1: the mean in the sets' frame, the input-frame gate; 1.2: the
+                                                    # gate checks the rows and the chgcentre; free space 1.25 x + outputs;
+                                                    # 1.3: the record counts the entries left unsubtracted that have samples
 COLUMN = "V_OWN_HOUR_MEAN_SUB_DATA"
 CHUNK_ROWS = 100000
 XY_YX = slice(1, 3)                 # correlation order XX, XY, YX, YY (checked in run_step)
@@ -263,9 +264,11 @@ def _free_space_check(concat_ms, t, col):
 
 
 def own_hour_mean(t, col, nu):
-    """Pass 1 over the MS table t: (mean, idx, integrations, entries subtracted, entries).  mean[b, chan, corr] is complex64:
-    the mean of the unflagged, finite samples times frame_phase (the sets' frame), zero in XX and YY and where an entry has
-    too few such samples; idx is each row's baseline number; nu holds the channels' frequencies (Hz)."""
+    """Pass 1 over the MS table t: (mean, idx, integrations, entries subtracted, entries, entries left unsubtracted that
+    have samples).  mean[b, chan, corr] is complex64: the mean of the unflagged, finite samples times frame_phase (the sets'
+    frame), zero in XX and YY and where an entry has too few such samples; idx is each row's baseline number; nu holds the
+    channels' frequencies (Hz).  The last count is of the entries with at least one unflagged, finite sample but fewer than
+    the threshold: their samples stay as they are."""
     keys, idx = _baselines(t)
     used = len(np.unique(t.getcol("TIME")))
     nb = keys.size
@@ -284,7 +287,7 @@ def own_hour_mean(t, col, nu):
     good = n >= max(2, MIN_FRAC * used)
     mean = np.zeros((nb, s.shape[1], 4), np.complex64)
     mean[..., XY_YX] = np.where(good, s / np.maximum(n, 1), 0).astype(np.complex64)
-    return mean, idx, used, int(good.sum()), int(good.size)
+    return mean, idx, used, int(good.sum()), int(good.size), int(((n > 0) & ~good).sum())
 
 
 def subtract(t, col, mean, idx, add_column, nu):
@@ -382,15 +385,16 @@ def run_step(run, table, concat_ms, add_column, subband, logger):
             frame = _frame_gate(t)
             col = source_column(t.colnames())
             free, need = _free_space_check(concat_ms, t, col) if COLUMN not in t.colnames() else (None, None)
-            mean, idx, used, nsub, nent = own_hour_mean(t, col, nu)
+            mean, idx, used, nsub, nent, nlow = own_hour_mean(t, col, nu)
             subtract(t, col, mean, idx, add_column, nu)
         rec = {"step_version": STEP_VERSION, "column": COLUMN, "source_column": col, "min_frac": MIN_FRAC,
-               "integrations": used, "entries_subtracted": nsub, "entries": nent,
+               "integrations": used, "entries_subtracted": nsub, "entries": nent, "entries_unsubtracted_with_samples": nlow,
                "entries_are": "baseline x channel x (XY, YX)", "chgcentre_sign": CHGCENTRE_SIGN,
                "freq_hz": [float(nu[0]), float(nu[-1]), int(nu.size)], "input_frame": frame, "free_bytes": free,
                "needed_bytes": need, "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         logger.info(f"{subband}: hour V own-hour mean subtracted into {COLUMN} in the sets' frame ({col}; {used} integrations; "
-                    f"{nsub} of {nent} entries; input frame: {_frame_text(frame)})")
+                    f"{nsub} of {nent} entries; {nlow} with too few unflagged samples left as they are; input frame:"
+                    f" {_frame_text(frame)})")
     except Exception as e:
         raise RuntimeError(f"{subband}: the hour V own-hour mean step failed: {e}") from e
     return rec

@@ -730,6 +730,60 @@ def test_the_record_goes_to_qa_and_is_returned():
     assert c["_keywords"] == kw and hv.COLUMN not in c
 
 
+def test_an_interrupted_hour_v_image_still_removes_the_column():
+    """an interrupt during the hour V step's wsclean run (KeyboardInterrupt, from a SIGINT such as ctrl-C) still removes
+    the column, the interrupt is what image() raises, and no record is written"""
+    vstep = [s for s in config.IMAGING_STEPS if hv.selected(s)][0]
+    c = make_ms()
+    seen = []
+
+    def interrupted():
+        seen.append(hv.COLUMN in c)
+        raise KeyboardInterrupt("wsclean interrupted")
+    with tempfile.TemporaryDirectory() as qa:
+        try:
+            hv.image(vstep, interrupted, FakeTable, "hour.ms", add_column, remove_column, "50MHz", LOG, qa)
+            raise AssertionError("an interrupted hour V image did not raise")
+        except KeyboardInterrupt as e:
+            assert str(e) == "wsclean interrupted", e
+        assert seen == [True] and hv.COLUMN not in c and not os.listdir(qa), (seen, os.listdir(qa))
+
+
+def test_more_than_one_spectral_window_is_refused():
+    """an MS with two spectral windows, or with rows of a second DATA_DESC_ID, is refused before the step writes anything"""
+    for case in ("two windows", "a second DATA_DESC_ID"):
+        c = make_ms()
+        if case == "two windows":
+            FakeTable.store["hour.ms/SPECTRAL_WINDOW"] = {"CHAN_FREQ": np.stack([FREQ, FREQ + 10.0e6])}
+            want = "2 spectral windows (DATA_DESC_ID [0])"
+        else:
+            c["DATA_DESC_ID"][::2] = 1
+            want = "1 spectral windows (DATA_DESC_ID [0, 1])"
+        try:
+            run()
+            raise AssertionError(f"{case}: not refused")
+        except RuntimeError as e:
+            assert str(e) == f"50MHz: the hour V own-hour mean step failed: {want}: the step needs one", e
+        assert hv.COLUMN not in c, case
+
+
+def test_the_record_counts_the_entries_left_unsubtracted():
+    """the record counts the entries with at least one unflagged sample but fewer than max(2, MIN_FRAC x integrations),
+    whose samples stay as they are; a fully flagged entry is not among them"""
+    c = make_ms()
+    nb = NA * (NA + 1) // 2
+    f = c["FLAG"]
+    r = np.arange(len(f))
+    f[(r % nb == 4) & (r // nb == NT - 1), 2, 2] = False         # baseline 4, channel 2, YX: 1 unflagged sample
+    f[r % nb == 6, 0, 1] = True                                  # baseline 6, channel 0, XY: none
+    rec = run()
+    n = (~f[..., 1:3]).reshape(NT, nb, NC, 2).sum(axis=0)        # unflagged samples per baseline, channel, XY / YX
+    low = (n > 0) & (n < max(2, 0.5 * NT))
+    assert n[3, 1, 0] == 5 and n[4, 2, 1] == 1 and n[6, 0, 0] == 0 and low[3, 1, 0] and low[4, 2, 1], n
+    assert rec["entries_unsubtracted_with_samples"] == int(low.sum()) >= 2, rec
+    assert rec["entries_subtracted"] + rec["entries_unsubtracted_with_samples"] + int((n == 0).sum()) == rec["entries"], rec
+
+
 TESTS = [test_the_mean_of_xy_and_yx_is_zero_where_subtracted, test_xx_yy_flags_and_the_source_column_are_unchanged,
          test_the_column_is_the_studys_number, test_corrected_data_is_the_source_when_present,
          test_a_rerun_gives_the_same_column_and_the_record, test_two_integrations_need_both_unflagged,
@@ -740,7 +794,9 @@ TESTS = [test_the_mean_of_xy_and_yx_is_zero_where_subtracted, test_xx_yy_flags_a
          test_a_ground_fixed_term_is_removed_after_chgcentre, test_a_phase_center_term_survives,
          test_the_column_is_the_studys_number_in_the_sets_frame, test_the_input_frame_gate, test_chgcentre_is_pinned,
          test_an_unflagged_nan_is_left_out_of_the_mean, test_too_little_free_space_refuses,
-         test_a_failed_step_leaves_no_column, test_the_record_goes_to_qa_and_is_returned]
+         test_a_failed_step_leaves_no_column, test_the_record_goes_to_qa_and_is_returned,
+         test_an_interrupted_hour_v_image_still_removes_the_column, test_more_than_one_spectral_window_is_refused,
+         test_the_record_counts_the_entries_left_unsubtracted]
 
 
 def main():
