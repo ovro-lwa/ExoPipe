@@ -27,6 +27,7 @@ from astropy.wcs import WCS
 
 from exopipe.common import pipeline_config as config
 from exopipe.phase2 import pipeline_utils as utils
+from exopipe.phase1 import aoflagger_step   # step 3's AOFlagger strategy (light imports; tested in CI)
 from exopipe.phase1 import hot_baseline_step   # step 5 (light imports; tested in CI)
 from casacore.tables import table
 
@@ -496,7 +497,7 @@ def run_stage_image(args):
                 "Phase Center Change"
             )
             run_subprocess(
-                ['aoflagger', '-strategy', config.AOFLAGGER_STRATEGY, concat_ms],
+                aoflagger_step.command(concat_ms),
                 "AOFlagger (Post-Concat)"
             )
 

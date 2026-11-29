@@ -1,4 +1,5 @@
-"""The ruled values of Phase 1 (the RULED map of exopipe/phase1/hot_baseline_step.py, kept beside the step because
+"""The ruled values of Phase 1 (the RULED maps of exopipe/phase1/hot_baseline_step.py and aoflagger_step.py, kept beside
+the steps because
 exopipe/common/pipeline_config.py must stay production's text, dewarp gate G-D0b): every RULED key names a value of its
 own module, every ruling ID has the ledger's form and, where the ledger is reachable (a local run), is one of its rows, and
 every ruled value equals the value pinned here, so a value cannot change without its ruling.
@@ -11,14 +12,16 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from exopipe.phase1 import aoflagger_step   # noqa: E402
 from exopipe.phase1 import hot_baseline_step   # noqa: E402
 
 LEDGER = "/lustre/gh/main/clv15/fix_ledger.csv"
-# the modules that hold a RULED map ('module.NAME' -> its ledger ID)
-MODULES = {"hot_baseline_step": hot_baseline_step}
+# the modules that hold a RULED map ('module.NAME' -> its ledger ID, or a tuple of them)
+MODULES = {"hot_baseline_step": hot_baseline_step, "aoflagger_step": aoflagger_step}
 # 'module.NAME' -> the value its ruling set.  Change a value here only together with a new RULED ledger ID.
 PINNED = {
     "hot_baseline_step.MIN_FLAG_BASELINE_M": 32.0,
+    "aoflagger_step.STRATEGY_SHA256": "5afdbc6b2c4d26bd175e543c02deee776c0ac1e64fcf9b7764c98246483c5ef1",
 }
 
 
@@ -46,12 +49,15 @@ def test_keys_exist_and_values_are_pinned():
 
 def test_ruling_ids():
     ruled = _ruled()
-    for key, rid in ruled.items():
-        assert re.fullmatch(r"[A-Z0-9][A-Z0-9-]+[A-Z0-9]", rid), f"{key}: {rid!r} is not a ledger ID"
+    ruled = {k: (v if isinstance(v, tuple) else (v,)) for k, v in ruled.items()}
+    for key, rids in ruled.items():
+        assert rids, f"{key}: no ruling ID"
+        for rid in rids:
+            assert isinstance(rid, str) and re.fullmatch(r"[A-Z0-9][A-Z0-9-]+[A-Z0-9]", rid), f"{key}: {rid!r} is not a ledger ID"
     if os.path.exists(LEDGER):
         with open(LEDGER, newline="", encoding="utf-8") as f:
             ids = {r["fix_id"] for r in csv.DictReader(f)}
-        missing = {k: v for k, v in ruled.items() if v not in ids}
+        missing = {k: [v for v in vs if v not in ids] for k, vs in ruled.items() if any(v not in ids for v in vs)}
         assert not missing, f"not rows of {LEDGER}: {missing}"
     else:
         print(f"  ({LEDGER} not reachable: ID format checked only)")
