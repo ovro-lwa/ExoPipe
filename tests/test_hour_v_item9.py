@@ -402,7 +402,9 @@ def test_process_subband_images_every_step_through_the_step():
     assert between.strip() == "run_subprocess(", "something runs between the frame record and chgcentre"
     check = "        if not skip_to_science:\n            aoflagger_step.check()\n            hour_v_step.check_chgcentre()\n"
     assert src.count(check) == 1 and src.count("hour_v_step.check_chgcentre()") == 1, "chgcentre is not checked first"
-    first = min(src.index("concat_ms = args.resume_ms"), src.index("concat_ms = utils.concatenate_with_auto_heal("))
+    concat = "concat_ms = concat_and_record("   # the image stage's concatenation (v2 PR 202 moved the auto-heal call into it)
+    assert src.count(concat) == 1 and src.count("concatenate_with_auto_heal(") == 1, "the concatenation is not the one helper call"
+    first = min(src.index("concat_ms = args.resume_ms"), src.index(concat))
     assert src.index(check) < first < src.index(frame), "chgcentre is not checked before the concatenation or the resume"
 
 
