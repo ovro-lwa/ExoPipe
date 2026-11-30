@@ -129,8 +129,10 @@ def _copy_paths(spec, cell, st, var, rob):
 def find_prescreen_copy(cell, st, var, rob, target):
     """The first pre-screen (un-warped) master with CONSTDIG == target over masters_stagein.REFERENCE_COPY_ROOTS, in their
     order, newest directory first within a glob: (label, path, header), or None. Refuses: a root node-local to another
-    host reached before any hit (a copy may sit there: run on that host); an archive directory with more than one master
-    of the CONSTDIG (rebuild_cell.sh:96 'need exactly 1') or whose one master is not native (:97-98)."""
+    host reached before any hit (a copy may sit there: run on that host); a root reached before any hit that names no
+    existing directory (a directory that is absent, or a glob matching none: the root was moved or deleted and the
+    config not re-pointed; skipping it could choose another branch's reference); an archive directory with more than
+    one master of the CONSTDIG (rebuild_cell.sh:96 'need exactly 1') or whose one master is not native (:97-98)."""
     from astropy.io import fits
     from exopipe.phase3.core import env
     for spec in _cfg().masters_stagein.REFERENCE_COPY_ROOTS:
@@ -138,6 +140,11 @@ def find_prescreen_copy(cell, st, var, rob, target):
         if not env.readable_here(pattern.split('*')[0]):
             raise Refusal(f'{var}: no pre-screen copy with CONSTDIG {target} before {label} ({pattern}), which is '
                           f'node-local to {env.node_local_holder(pattern.split("*")[0])} - run the stage-in there')
+        named = ([d for d in glob.glob(pattern) if os.path.isdir(d)] if any(c in pattern for c in '*?[')
+                 else os.path.isdir(pattern))
+        if not named:
+            raise Refusal(f'{var}: no pre-screen copy with CONSTDIG {target} before {label} ({pattern}), which names no '
+                          f'existing directory (moved or deleted?) - re-point masters_stagein.REFERENCE_COPY_ROOTS; never skipped')
         for d, paths in _copy_paths(spec, cell, st, var, rob):
             hdrs = [(p, fits.getheader(p)) for p in paths if os.path.exists(p)]
             if layout == 'archive':
