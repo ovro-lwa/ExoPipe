@@ -10,7 +10,10 @@ applies the union ...") is the GPU pipeline's text, kept byte for byte so that b
 in v2 the command line applies the union.
 Before AOFlagger runs, every exactly-zero visibility of the hour is flagged (Gregg 2026-11-30, decision f: "Agreed."; a
 zero is a lost measurement, not a measured value).  The strategy keeps the flags present on input (lua
-exclude_original_flags): those stay flagged, and its statistics leave them out.
+exclude_original_flags): those stay flagged, and its statistics leave them out.  The setup stage already flags each
+staged set's exact zeros (flag_exact_zeros, Phase 1's first flagging step: Gregg 2026-11-30, "Approved."), before the
+bad-antenna flags, the calibration and the peel's solve on each set; the pass here, on the concatenation, counts the zeros
+again, and should find none newly.
 The MS keeps a record of the run, keyword AOFLAGGER_FLAGS (the strategy, its sha256, the AOFlagger version, the counts of
 exactly-zero visibilities, UTC).  It decides a resumed run (decide), and header_cards makes from it the cards that every
 Phase 1 FITS product carries (Gregg 2026-11-30, decision e: nights flagged with this strategy join the Masters "with each
@@ -96,7 +99,7 @@ def zero_flags(data, flags):
 def flag_exact_zeros(table, concat_ms, chunk_rows=ZERO_CHUNK_ROWS):
     """Flags every exactly-zero visibility of concat_ms (DATA, per row, channel and correlation) in its FLAG column, in
     chunks of chunk_rows rows; FLAG is written only where a chunk gains flags.  Returns (exactly-zero visibilities, of
-    them newly flagged)."""
+    them newly flagged).  Also run on each staged 10-second set by the setup stage (process_subband.stage_and_calibrate)."""
     zeros = new = 0
     with table(concat_ms, ack=False, readonly=False) as t:
         nrow = t.nrows()

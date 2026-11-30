@@ -425,23 +425,48 @@ def test_auto_heal_other_errors_refuse(tmp_path, monkeypatch, lines):
         assert ei.value.error_lines[0] == lines[1].format(out=os.path.join(work, '59MHz_concat.ms'), v2=sets[2])
 
 
+def _zero_stub(monkeypatch, calls, fail=None):
+    """process_subband's zero flag on the staged sets (aoflagger_step.flag_exact_zeros, tested on tables in
+    test_aoflagger_item8.py) stubbed for these set-shaped trees: the i-th set (by its time in the name) has 10 i + 3 exact
+    zeros, 10 i of them newly flagged; the set named fail raises"""
+    def stub(table, ms):
+        name = os.path.basename(ms)
+        calls.append(('zeros', name))
+        if name == fail:
+            raise RuntimeError('zero flag refused: ' + name)
+        i = int(name.split('_')[1][-2:]) // 10
+        return 10 * i + 3, 10 * i
+    monkeypatch.setattr(_ps().aoflagger_step, 'flag_exact_zeros', stub)
+
+
 def test_staging_record(tmp_path, monkeypatch):
     ps = _ps()
     arch = str(tmp_path / 'arch')
-    found = [_make_set(arch, '20241218_0200%02d_59MHz_averaged.ms' % (i * 10), big=1000) for i in range(5)]
+    found = [_make_set(arch, '20241218_0200%02d_59MHz_averaged.ms' % (i * 10), big=1000) for i in range(6)]
     work = str(tmp_path / 'work')
     os.makedirs(os.path.join(work, 'QA'))
-    bad_cal = os.path.basename(found[1])
-    monkeypatch.setattr(utils, 'run_antenna_flagging', lambda *a: True)
-    monkeypatch.setattr(utils, 'apply_calibration', lambda ms, *a: os.path.basename(ms) != bad_cal)
+    bad_cal, bad_zero = os.path.basename(found[1]), os.path.basename(found[5])
+    calls = []
+    monkeypatch.setattr(utils, 'run_antenna_flagging', lambda ms, *a: calls.append(('antennas', os.path.basename(ms))))
+    monkeypatch.setattr(utils, 'apply_calibration',
+                        lambda ms, *a: calls.append(('calibration', os.path.basename(ms))) or os.path.basename(ms) != bad_cal)
+    _zero_stub(monkeypatch, calls, fail=bad_zero)
     _short_writer(monkeypatch, times=1, match=os.path.basename(found[3]))
     valid = ps.stage_and_calibrate(found, work, '59MHz', 'bp', 'xy', str(tmp_path))
     names = [os.path.basename(f) for f in found]
-    assert [os.path.basename(v) for v in valid] == [n for n in names if n != bad_cal]
-    assert not os.path.exists(os.path.join(work, bad_cal))
+    assert [os.path.basename(v) for v in valid] == [n for n in names if n not in (bad_cal, bad_zero)]
+    assert not os.path.exists(os.path.join(work, bad_cal)) and not os.path.exists(os.path.join(work, bad_zero))
+    # the zero flag is the first flagging step: every staged set's exact zeros are flagged before any set's bad-antenna flags
+    # and calibration (and so before the peel); a set whose zero flag fails is removed and gets neither
+    assert calls[:6] == [('zeros', n) for n in names], calls
+    assert [c for c in calls[6:] if c[0] == 'zeros'] == [] and ('antennas', bad_zero) not in calls
+    assert sorted(n for k, n in calls if k == 'antennas') == [n for n in names if n != bad_zero]
     path = os.path.join(work, 'QA', 'staging_record_59MHz.json')
     rec = json.load(open(path))
     assert rec['found'] == names and rec['staged'] == names and rec['removed_at_calibration'] == [bad_cal]
+    assert rec['zero_flags'] == {n: {'zero_visibilities': 10 * i + 3, 'newly_flagged': 10 * i} for i, n in enumerate(names)
+                                 if n != bad_zero}
+    assert rec['removed_at_zero_flag'] == [{'name': bad_zero, 'error': 'zero flag refused: ' + bad_zero}]
     assert rec['copy_attempts_above_1'] == {names[3]: 2} and rec['subband'] == '59MHz'
     # concat: attempt 0 fails on a corrupt input (the third valid set), attempt 1 succeeds
     _fake_concat(monkeypatch, [BUCKET])
@@ -470,7 +495,8 @@ def test_staging_record(tmp_path, monkeypatch):
         shutil.rmtree(v)
     ps.stage_and_calibrate(found, work, '59MHz', 'bp', 'xy', str(tmp_path))
     rec = json.load(open(path))
-    assert sorted(rec) == ['copy_attempts_above_1', 'found', 'removed_at_calibration', 'setup_utc', 'staged', 'subband']
+    assert sorted(rec) == ['copy_attempts_above_1', 'found', 'removed_at_calibration', 'removed_at_zero_flag', 'setup_utc',
+                           'staged', 'subband', 'zero_flags']
 
 
 def test_staging_refusal_recorded(tmp_path, monkeypatch):
@@ -487,9 +513,11 @@ def test_staging_refusal_recorded(tmp_path, monkeypatch):
     monkeypatch.undo()
     monkeypatch.setattr(utils, 'run_antenna_flagging', lambda *a: True)
     monkeypatch.setattr(utils, 'apply_calibration', lambda *a: True)
+    _zero_stub(monkeypatch, [])
     ps.stage_and_calibrate(found, work, '50MHz', 'bp', 'xy', str(tmp_path))
     rec = json.load(open(os.path.join(work, 'QA', 'staging_record_50MHz.json')))
     assert 'staging_refused' not in rec and rec['staged'] == [os.path.basename(found[0])]
+    assert rec['zero_flags'] == {os.path.basename(found[0]): {'zero_visibilities': 3, 'newly_flagged': 0}}
 
 
 # 9. ------------------------------------------------------------------------------------------------------------------------

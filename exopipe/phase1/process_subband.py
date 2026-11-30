@@ -138,6 +138,25 @@ def stage_and_calibrate(archive_files, work_dir, subband, bp_table, xy_table, sc
                                     fresh=True)
         raise
 
+    # Exactly-zero visibilities flagged first, on each staged set (Gregg 2026-11-30, the zero flag as Phase 1's first
+    # flagging step: "Approved."): lost data arrive as unflagged exact zeros, and the PEEL stage solves on each set before the
+    # image stage concatenates them, so each set is flagged here, before the bad-antenna flags, the calibration and the peel.
+    # FLAG becomes the old flags OR (DATA == 0); DATA is not changed.  A set whose zero flag fails is removed, as a set that
+    # fails calibration is.  The image stage flags exact zeros again on the concatenation (aoflagger_step.run_step).
+    zero_flags, removed_zero = {}, []
+    staged = list(ms_files)
+    ms_files = []
+    for ms in staged:
+        try:
+            z, k = aoflagger_step.flag_exact_zeros(table, ms)
+        except Exception as e:
+            logger.warning(f"Zero flag failed for {os.path.basename(ms)} ({e})  removing.")
+            shutil.rmtree(ms)
+            removed_zero.append({'name': os.path.basename(ms), 'error': str(e)})
+            continue
+        zero_flags[os.path.basename(ms)] = {'zero_visibilities': int(z), 'newly_flagged': int(k)}
+        ms_files.append(ms)
+
     # Flag bad antennas (via MNC health data in 'development' conda env)
     for ms in ms_files:
         utils.run_antenna_flagging(ms, {}, script_dir, logger)
@@ -153,7 +172,8 @@ def stage_and_calibrate(archive_files, work_dir, subband, bp_table, xy_table, sc
             removed.append(os.path.basename(ms))
 
     utils.update_staging_record(work_dir, subband, {
-        'found': found, 'staged': [os.path.basename(m) for m in ms_files], 'copy_attempts_above_1': attempts,
+        'found': found, 'staged': [os.path.basename(m) for m in staged], 'copy_attempts_above_1': attempts,
+        'zero_flags': zero_flags, 'removed_at_zero_flag': removed_zero,
         'removed_at_calibration': removed, 'setup_utc': datetime.utcnow().isoformat(timespec='seconds')}, fresh=True)
     return valid_ms_files
 
