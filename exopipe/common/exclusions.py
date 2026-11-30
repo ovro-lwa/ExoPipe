@@ -69,7 +69,7 @@ def dirty_gated_subbands(lst, subband_dirs, factor=DIRTY_RMS_GATE_FACTOR):
 
 # ---- 2026-11-30: a subband (band-hour) that Phase 1 refused is never used beside its refusal: the refusal-record rule of
 # closed PR #157 (branch rf/v2-hotbl-flag, 20247c2), ported to v2 (FINDING-20261130-V2-NO-SUBBAND-REFUSAL-RECORD-PHASE2-
-# USES-EARLIER-ATTEMPT). A Phase 1 gate raises SubbandRefusal; process_subband.record_subband_refusal writes REFUSAL_RECORD
+# USES-EARLIER-ATTEMPT). A Phase 1 gate raises SubbandRefusal; process_subband.refuse_subband writes REFUSAL_RECORD
 # in the subband's work and archive directories and the stage exits with REFUSED_EXIT_CODE. Images in the archive directory
 # older than that record are from an earlier attempt: Phase 2's collector and Phase 1's science aggregation leave the
 # subband out, with its reason (phase1_refusal).
@@ -80,7 +80,7 @@ SUBBAND_IMAGE_DIRS = ('I/deep', 'V/deep', 'I/10min', 'V/10min')
 
 class SubbandRefusal(RuntimeError):
     """A Phase 1 gate refused the subband: it is not imaged. str() is the reason; .step names the gate (a subclass sets it
-    as a class attribute, or the raise passes step=). process_subband records every one (record_subband_refusal) and exits
+    as a class attribute, or the raise passes step=). process_subband records every one (refuse_subband) and exits
     with REFUSED_EXIT_CODE; any other error stays a failure (exit 1, no record). A RuntimeError, so a caller that catches
     RuntimeError still catches it."""
     step = 'a Phase 1 gate'
