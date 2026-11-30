@@ -239,7 +239,8 @@ class archive_push(_Section):
     # equals archive_quarantine.RUN_PREFIX, the Run the round gate checks.
     EPOCH_REPLACE_QUARANTINE_PREFIX = 'Run_SEARCH_QUARANTINE_'
     # Quarantine Run of files a push --class hybrid replaces, relative to the archive root; the round is --round, default the UTC
-    # date (production's 11-11 and 11-13 rounds: Coadd/Run_NOTAPER_HYBRID_QUARANTINE_20261111, _20261113). Its checksum manifest
+    # date (production's 11-11 and 11-13 rounds, moved on 2026-11-30 to master_inputs/Run_NOTAPER_HYBRID_QUARANTINE_20261111, _20261113,
+    # the pinned inputs of the filled hybrids and mosaics). Its checksum manifest
     # MANIFEST_HYBRID_QUARANTINE.csv sits at the Run's root.
     HYBRID_QUARANTINE_PREFIX = 'Coadd/Run_NOTAPER_HYBRID_QUARANTINE_'
     HYBRID_QUARANTINE_COLUMNS = ('unit', 'kind', 'path', 'dest', 'bytes', 'md5', 'replaced_by', 'moved_at')
