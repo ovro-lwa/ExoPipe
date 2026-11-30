@@ -52,6 +52,8 @@ jobs:
         run: python tests/test_no_sendfile.py
       - name: checked copies in Phase 1 staging and archiving (retried, then refused; tar sets; the staging record; the concat auto-heal prunes only a corrupt input)
         run: python tests/test_checked_copy.py
+      - name: Phase 1 bad-antenna lookup (MJD in days; a failed lookup refuses the subband; each set's lookup in the staging record)
+        run: python tests/test_mnc_antenna_lookup.py
       - name: placement keeps the product's group and ACL (core/placement.py; a rename from elsewhere, a copy2 source's ACL; refusals)
         run: python tests/test_placement.py
       - name: placement.atomic (a replaced file keeps its group, mode and ACL; the temporary file goes on a writer exception and a refusal; unique names)
