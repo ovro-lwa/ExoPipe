@@ -219,6 +219,17 @@ def test_config():
     assert CFG.archive_push.CLASSES['hybrid']['enabled'] and CFG.archive_push.CLASSES['hybrid']['existing'] == 'replace-quarantine'
 
 
+def test_quarantine_outside_coadd():
+    # A hybrid push's quarantine Run lies outside Coadd/, which holds only the current runs
+    # (R-GREGG-20261130-COADD-ONLY-CURRENT-RUNS-DELETE-10-MOVE-3).
+    P, R = CFG.archive_push.HYBRID_QUARANTINE_PREFIX, CFG.paths.PHASE3_ARCHIVE_ROOT
+    assert not os.path.isabs(P) and '..' not in P.split('/'), P
+    q = AH.quarantine_dir(types.SimpleNamespace(archive_root=R), '20261130')
+    assert q == '/lustre/pipeline/exopipe/phase3/quarantine/Run_NOTAPER_HYBRID_QUARANTINE_20261130', q
+    for inside in (os.path.dirname(CFG.hybrid.ARCHIVE_HYBRID), f'{R}/Coadd', f'{R}/master_inputs'):
+        assert os.path.relpath(q, inside).startswith('..'), (q, inside)
+
+
 def test_publish_keep():
     d = _tmp('ah_pub_')
     try:

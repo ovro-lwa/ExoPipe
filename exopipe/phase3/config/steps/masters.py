@@ -81,7 +81,7 @@ class masters_stagein(_Section):
     # 'flat' = <dir>/<cell>/<var>_<sc>.fits, 'archive' = <dir>/<LST>/<sc>/<sc>_<st>_deep_Taper_<rob>_*.fits (native only; exactly 1).
     REFERENCE_COPY_ROOTS = (
         ('predewarp-quarantine', '/lustre/gh/main/phase3/working_quarantine_20261004', 'cell'),             # rebuild_cell.sh:80-93
-        ('superseded-archive', '/lustre/pipeline/exopipe/phase3/Coadd/Run_20260909_000000_SUPERSEDED_20260927', 'archive'),   # :94-104
+        ('superseded-archive', '/lustre/pipeline/exopipe/phase3/master_inputs/Run_20260909_000000_SUPERSEDED_20260927', 'archive'),   # :94-104; out of Coadd/ 2026-11-30
         ('unwarped-copy', '/fast/gh/main/phase3/unwarped_ref_*', 'flat'),           # ref_override_I.csv's copies (lwacalim07-local); :53-79
         ('quarantine-copy', '/lustre/gh/main/phase3/working_quarantine_*', 'cell'), # every later working quarantine
     )
@@ -92,7 +92,7 @@ class masters_stagein(_Section):
     REF_OVERRIDE_I_TABLE = '/lustre/gh/main/exopipe_ops/membership_rebuild_20261007/ref_override_I.csv'    # R-GREGG-20261009-DEWARP-CASCADE-23HGREEN-3CELLS-FAST; rebuild_cell.sh:53-79
     REF_PREVGEN_TABLE = '/lustre/gh/main/exopipe_ops/membership_rebuild_20261007/ref_prevgen.csv'          # exopipe_ops e5c218e
     PREDEWARP_QUARANTINE = '/lustre/gh/main/phase3/working_quarantine_20261004'   # (= REFERENCE_COPY_ROOTS[0]; kept for the plan text)
-    SUPERSEDED_ARCHIVE = '/lustre/pipeline/exopipe/phase3/Coadd/Run_20260909_000000_SUPERSEDED_20260927'   # (= REFERENCE_COPY_ROOTS[1])
+    SUPERSEDED_ARCHIVE = '/lustre/pipeline/exopipe/phase3/master_inputs/Run_20260909_000000_SUPERSEDED_20260927'   # (= REFERENCE_COPY_ROOTS[1])
     EPOCH_GATE_CARRY_DIR = '/lustre/gh/main/exopipe_ops/membership_rebuild_20261007/epoch_gate_carry'    # empty since 2026-10-10 (rebuild_cell.sh:41); read only when EPOCH_GATE_CARRY is 'carry'
     EPOCH_GATE_CARRY = 'none'                 # B-05 (a), Gregg 2026-10-13: no carried epoch-gate record - the build gates every night on its OWN master
                                               # (masters_build.EPOCH_GATE_SOURCE 'own-master'); 'carry' = production (rebuild_cell.sh:39-43: the carried record, else the cell's own)

@@ -436,8 +436,8 @@ def _archive_listings():
     """{run label: [FITS names]} by single-directory listings at known depths."""
     from exopipe.phase3.core import cells
     H = f'{A}/Coadd/Run_NOTAPER_HYBRID_20261028'
-    Q11 = f'{A}/Coadd/Run_NOTAPER_HYBRID_QUARANTINE_20261111'
-    Q13 = f'{A}/Coadd/Run_NOTAPER_HYBRID_QUARANTINE_20261113'
+    Q11 = f'{A}/master_inputs/Run_NOTAPER_HYBRID_QUARANTINE_20261111'   # out of Coadd/ 2026-11-30 (pinned live inputs)
+    Q13 = f'{A}/master_inputs/Run_NOTAPER_HYBRID_QUARANTINE_20261113'
     V5 = f'{A}/mosaic/Run_HYBRID_20241218-20260419'
     V3 = f'{A}/mosaic/Run_FEATHER3_20241218-20251029'
     scopes = SUBBANDS + ('Red', 'Green', 'Blue', 'Full')

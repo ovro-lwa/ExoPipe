@@ -374,9 +374,9 @@ class hybrid_tilefill(_Section):
     #   Until the mosaic v5 stages are ported (PR-7) these are the field's only source
     UNFILLED_INPUTS = {
         'HQ11': ('/lustre/gh/main/exopipe_ops/hybrid_inputs_20261118/HQ11.manifest.csv',
-                 '1b854d172a2f8b807c18461bc250d08fe82c4d22db3052741c6580ea2faf2c6b'),
+                 '803069da80f7a120c6c26d5bb6cd2d86f10efbd0777417eee1234b1166971edd'),
         'HQ13': ('/lustre/gh/main/exopipe_ops/hybrid_inputs_20261118/HQ13.manifest.csv',
-                 '3e90be485802c2826aeb070cbf992d311c98c10fd64d9c4460509c55783a68e3'),
+                 'ff984acccf12e752fbc3297c744d4d10c1ed837de0ab8357ff84143a822c7d11'),
         'MQ11': ('/lustre/gh/main/exopipe_ops/hybrid_inputs_20261118/MQ11.manifest.csv',
                  '367c12f2a90b1585515053db558a3745e26097a2c2316c9245fdc78d08b3086c'),
         'MQ13': ('/lustre/gh/main/exopipe_ops/hybrid_inputs_20261118/MQ13.manifest.csv',
@@ -384,8 +384,10 @@ class hybrid_tilefill(_Section):
     }
     #   {root: (checksum manifest, its sha256)} of the pinned unfilled inputs (hybrid Q2, R-GREGG-20261118-HYBRID-Q1-Q3-GO-WITH-
     #   RECOMMENDATIONS; exopipe_ops/hybrid_inputs_manifest_20261118.py): the unfilled hybrid masters of the 11-11 and 11-13
-    #   quarantines (Coadd/Run_NOTAPER_HYBRID_QUARANTINE_2026111{1,3}) and the unfilled mosaics (mosaic/Run_HYBRID_QUARANTINE_
-    #   2026111{1,3}). A unit not rebuilt in --out fills the source its installed master's TPSRCMD5 names; the band field's unfilled
+    #   quarantines (master_inputs/Run_NOTAPER_HYBRID_QUARANTINE_2026111{1,3}, moved out of Coadd/ on 2026-11-30 by rename,
+    #   R-GREGG-20261130-COADD-ONLY-CURRENT-RUNS-DELETE-10-MOVE-3: HQ11/HQ13 manifests re-pinned, only their path prefix
+    #   rewritten; the 11-18 manifests (sha256 1b854d17..., 3e90be48...) kept as HQ1{1,3}.manifest.pre_move_20261130.csv) and
+    #   the unfilled mosaics (mosaic/Run_HYBRID_QUARANTINE_2026111{1,3}). A unit not rebuilt in --out fills the source its installed master's TPSRCMD5 names; the band field's unfilled
     #   mosaic must be listed with its md5 (gate HG13)
     RULED = {'TILE_RT_MAX': 'R-GREGG-20261111-HYBRID-MASTERS-ZERO-SPACING-FILL-PER-TILE',
              'COMPACT_SIG': 'DONE-20261111-HYBRID-MASTERS-ZERO-SPACING-FILL-INSTALLED',

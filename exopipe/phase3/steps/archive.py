@@ -180,7 +180,7 @@ def add_arguments(p):
                                    'push --class epoch: the replaced files\' round, required for a replace row (no default; '
                                    'its epoch is --launch-epoch, else the push\'s start; a date-named round only with that '
                                    'date\'s --launch-epoch); push --class hybrid: '
-                                   'Coadd/Run_NOTAPER_HYBRID_QUARANTINE_<round> (default the UTC date)')
+                                   'quarantine/Run_NOTAPER_HYBRID_QUARANTINE_<round> (default the UTC date)')
     g.add_argument('--launch-epoch', metavar='UTC_S',
                    help='quarantine: frames last modified before this are earlier frames (default: the content of '
                         'archive_quarantine.LAUNCH_EPOCH_FILE)')

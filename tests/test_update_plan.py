@@ -257,7 +257,7 @@ def test_publish_rows():
         assert sorted(rd) == sorted(pushes) and len(pushes) == 3 and all(r['action'] == UP.README for r in rd.values()), rd
         h = rd['push_hybrid']
         assert h['dst'].endswith('Coadd/Run_NOTAPER_HYBRID_20261028/README.txt') and h['quarantine'].endswith(
-            'Coadd/Run_NOTAPER_HYBRID_QUARANTINE_' + pl['round'] + '/README/<push stamp>/README.txt'), h
+            CFG.archive_push.HYBRID_QUARANTINE_PREFIX + pl['round'] + '/README/<push stamp>/README.txt'), h
         assert rd['push_mosaic_v5']['quarantine'].endswith('mosaic/Run_HYBRID_QUARANTINE_' + pl['round'] + '/README/<push stamp>/README.txt')
         rows = [r for r in rows if r['kind'] != 'readme']
         assert rows and all(r['action'] == UP.PUBLISH and r['entry'] == 'push_hybrid' and not r['quarantine'] for r in rows), rows[:2]
@@ -450,7 +450,12 @@ def test_replay_1113_cluster():
     hm = {r['src'] for r in hrows}
     ph = pred['push_hybrid']
     assert hm and hm <= set(ph), sorted(hm - set(ph))[:5]
-    wrong = [(r['src'], qd[r['src']], r['dst']) for r in hrows if qd[r['src']] != r['dst']]
+    # production's 11-13 round quarantined into Coadd/Run_NOTAPER_HYBRID_QUARANTINE_<round>; since 2026-11-30 the prefix is outside
+    # Coadd/ (R-GREGG-20261130-COADD-ONLY-CURRENT-RUNS-DELETE-10-MOVE-3): the replay maps that one prefix, the rest must be equal
+    old_q, new_q = (f'{CFG.paths.PHASE3_ARCHIVE_ROOT}/{x}' for x in ('Coadd/Run_NOTAPER_HYBRID_QUARANTINE_',
+                                                                    CFG.archive_push.HYBRID_QUARANTINE_PREFIX))
+    assert all(r['dst'].startswith(old_q) for r in hrows), [r['dst'] for r in hrows if not r['dst'].startswith(old_q)][:3]
+    wrong = [(r['src'], qd[r['src']], r['dst']) for r in hrows if qd[r['src']] != new_q + r['dst'][len(old_q):]]
     assert not wrong, wrong[:3]
     extra = {(ph[p][1], ph[p][0].rsplit('_', 1)[0]) for p in set(ph) - hm}
     assert {k for k, _c in extra} <= {'recon', 'recon_pbcorr', 'pbdiffuse'}, extra
