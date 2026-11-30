@@ -232,10 +232,15 @@ def phase1_code(run_dir, subband):
 
 
 def _stat_key(path):
+    """(size, mtime_ns); None for a file that cannot exist (missing, or a path component that is a file); ('error', why) for
+    any other stat failure (a directory the user cannot search, EIO or ESTALE on Lustre): recorded with the reason, never
+    raised."""
     try:
         st = os.stat(path)
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
+    except OSError as e:
+        return 'error', f'{type(e).__name__}: {e.strerror or e}'
     return st.st_size, st.st_mtime_ns
 
 
@@ -249,8 +254,8 @@ def phase1_strategy(run_dir, subband, expect=None):
     run with neither (every run before 2026-11-30, production's Orca runs): no strategy recorded. Refused with the reason:
     a file that cannot be read or is not a JSON object (a staging record; an unreadable provenance.json is CALBP's refusal,
     not present here), a mismatched file, a record that is not an object, lacks a field, has an empty or non-string field or
-    a strategy_sha256 that is not 64 lowercase hex digits, and two records that differ. Cached per both files' (size,
-    mtime)."""
+    a strategy_sha256 that is not 64 lowercase hex digits, and two records that differ. A stat failure other than a missing
+    file is a reason, never an exception. Cached per both files' (size, mtime)."""
     base = os.path.join(run_dir, subband)
     files = ((os.path.join(base, PROVENANCE_NAME), dict(expect or {}, subband=subband)),
              (os.path.join(base, 'QA', PHASE1_STAGING_RECORD.format(subband=subband)), {'subband': subband}))
@@ -263,6 +268,11 @@ def phase1_strategy(run_dir, subband, expect=None):
     for i, ((path, want), sk) in enumerate(zip(files, skey)):
         staging = i == 1                   # the staging record: it exists only for v2's runs, so it is present when it exists
         if sk is None:
+            continue
+        if sk[0] == 'error':               # a staging record that cannot be stat'ed is not known absent: its reason is shown;
+            if staging:                    # provenance.json's own failure is CALBP's refusal (phase1_bp), not present here
+                got.append((None, f'{path} cannot be read ({sk[1]})'))
+                present = True
             continue
         try:
             with open(path, 'rb') as f:

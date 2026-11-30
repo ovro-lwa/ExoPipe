@@ -384,6 +384,24 @@ def test_phase1_code_recorded():
               c1.get('aoflagger_flags') == aof3 and c1['pipeline_version'] is None and 'no provenance.json' in c1['missing']
               and set(c2.get('aoflagger_flags', {})) == {'refused'} and 'is not a sha256' in c2['aoflagger_flags']['refused'],
               (c1, c2))
+        nd = os.path.join(T, 'v2cpu', 'Run_20300108_000000')         # a subband path that is a file; an unsearchable QA directory
+        os.makedirs(nd)
+        open(os.path.join(nd, '41MHz'), 'w').write('x')
+        c3 = I.phase1_code(nd, '41MHz')
+        os.makedirs(os.path.join(nd, '46MHz', 'QA'))
+        os.chmod(os.path.join(nd, '46MHz', 'QA'), 0)
+        try:
+            c4 = I.phase1_code(nd, '46MHz')
+            v4 = I.phase1_strategy(nd, '46MHz')
+        finally:
+            os.chmod(os.path.join(nd, '46MHz', 'QA'), 0o755)
+        unsearchable = os.geteuid() != 0                                 # root searches a mode-000 directory
+        check('phase1_code / phase1_strategy: a stat failure is a reason, never an exception (a subband path that is a file: '
+              'no file can exist there, so no strategy and the provenance missing; an unsearchable QA directory: refused with '
+              'PermissionError named)',
+              'aoflagger_flags' not in c3 and c3['pipeline_version'] is None
+              and (not unsearchable or ('PermissionError' in c4.get('aoflagger_flags', {}).get('refused', '')
+                                        and v4[0] is None and v4[2] and 'cannot be read' in v4[1])), (c3, c4, v4))
         run = record.Run('test', ['test_core_inputs'], out, CFG)
         run.commit = 'abc1234'                     # a clean-tree commit, so resume_check judges the inputs (test_core_v2)
         with run.unit('u1') as u:
