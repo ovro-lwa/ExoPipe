@@ -10,7 +10,12 @@ wiring in lib/install/). Data-free: synthetic FITS with the full standard header
              CONSTDIG is not a master's refused whole (bytes unchanged); the cards then the HISTORY lines at the end; no
              existing card changed; a second pass adds nothing; provenance_nights.csv; a present key refuses a write
   night      a night-referenced cell: the six provenance cards of the reference night from weights.csv, its Phase 2 log and
-             the Phase 1 provenance.json files, in the repair's order and comments
+             the Phase 1 provenance.json files, in the repair's order and comments; no night with a strategy record: the
+             six-card table, unchanged
+  strategy   each night's AOFlagger strategy (PEEL-DECISIONS-7-GREGG-20261130 (e)): a night whose provenance.json files hold
+             the 'aoflagger_flags' record gets AOFSTRAT AOFSHA AOFVER after CALBP (one value, or grouped by subband when they
+             differ); an incomplete record, a non-sha256 checksum and a night with no Phase 2 log are blank with the reason;
+             no strategy card in any header; phase1_aof's refusals (no file, no record, not a record, a mismatched night)
   mdwstat    the table / MDWARP agreement, LSWBSB, a cell missing from the table, no MDWSTAT at the masters build
   gate       the sibling card-key gate: PASS; a missing card key, a missing repair HISTORY line, no repaired sibling, an
              MDWSTAT other than the table's, an uncorrected MDWMED1 each REFUSE; an exempt whole refusal; siblings read
@@ -286,6 +291,147 @@ def test_night_cell():
     ok('night: provenance_nights.csv - the reference night fully sourced, the others without a log named',
        rows[ref]['CALBP'] == '/cal/bp_20260102.bcal' and rows[ref]['unsourced'] == ''
        and 'no Phase 2 log' in rows[NIGHTS[0]]['unsourced'] and rows[NIGHTS[0]]['FLUXREF'] == ref, rows[ref])
+    head = open(f'{fd}/provenance_nights.csv').readline().strip()
+    ok('night: no night holds a strategy record - the six-card table, no strategy column or reason (the archived Release 1 '
+       'tables stay equal to the table derived now)', head == ','.join(['date'] + list(R1.PROV6) + ['unsourced'])
+       and not any('AOF' in r['unsourced'] for r in rows.values()), head)
+
+
+SHA_A, SHA_B = '5afdbc6b2c4d26bd175e543c02deee776c0ac1e64fcf9b7764c98246483c5ef1', 'a' * 64
+
+
+def _phase2_night(sci_root, p1root, date, mem, aof):
+    """A night's Phase 2 log and Phase 1 provenance.json files; aof = {subband: the aoflagger_flags value, or absent}."""
+    sci = f'{sci_root}/{LST}/{date}/Science_{date.replace("-", "")}_030000'
+    p1 = f'{p1root}/{LST}/{date}'
+    run = f'Run_{date.replace("-", "")}_020000'
+    os.makedirs(sci)
+    with open(f'{sci}/phase2_{LST}_{date}_{os.path.basename(sci)}.log', 'w') as f:
+        f.write(f'2026-01-02 05:00:00 - [PHASE2] - INFO - Found {len(mem)} run(s) in {p1}:\n')
+        for sb in mem:
+            f.write(f'2026-01-02 05:00:00 - [PHASE2] - INFO -   {sb}  {run}  (12 FITS files)\n')
+        f.write('2026-01-02 05:00:01 - [PHASE2] - INFO - Copying to NVMe\n')
+    for sb in mem:
+        os.makedirs(f'{p1}/{run}/{sb}')
+        d = dict(subband=sb, obs_date=date, lst_label=LST, bp_table='/cal/bp.bcal', run_label=run)
+        if sb in aof:
+            d['aoflagger_flags'] = aof[sb]
+        json.dump(d, open(f'{p1}/{run}/{sb}/provenance.json', 'w'))
+    return p1, run
+
+
+def test_night_strategy():
+    from exopipe.phase3.core import cells
+    from exopipe.phase3.lib.masters import release1_cards as R1
+    ref = NIGHTS[1]
+    fd = f'{ROOT}/strategy/{CELL}/coadd_final'
+    os.makedirs(fd)
+    master_cell(fd, ref)
+    sci_root, p1root = f'{ROOT}/strategy_p2', f'{ROOT}/strategy_p1'
+    weights(fd, ref_date=ref, sci_root=sci_root)
+    mem = list(cells.band_members(SCOPE))
+    rec = lambda sha, strat='LWA_opt_GH1_xyyx.lua': dict(strategy=strat, strategy_sha256=sha, aoflagger_version='3.4.0',
+                                                          zero_visibilities=7, zero_newly_flagged=3, utc='2026-11-30T05:00:00Z')
+    # NIGHTS[0]: no Phase 2 log; NIGHTS[1] (reference): one strategy in every subband but the last, which ran another;
+    # NIGHTS[2]: the first subband's record lacks its checksum
+    _phase2_night(sci_root, p1root, ref, mem, {sb: rec(SHA_B if sb == mem[-1] else SHA_A,
+                                                       'LWA_other_test.lua' if sb == mem[-1] else 'LWA_opt_GH1_xyyx.lua')
+                                               for sb in mem})
+    inc = {sb: rec(SHA_A) for sb in mem}
+    inc[mem[0]] = {k: v for k, v in rec(SHA_A).items() if k != 'strategy_sha256'}
+    _phase2_night(sci_root, p1root, NIGHTS[2], mem, inc)
+    t = mdw_table(f'{ROOT}/mdw_strategy.csv', [('12h Red', 'applied', '', '')])
+    rep = R1.write_cell(fd, LST, SCOPE, mdw_table=t, provenance=True, today='2026-11-30')
+    f0 = f'I_deep_Taper_R075_{SCOPE}.fits'
+    h = hdr(f'{fd}/{f0}')
+    head = open(f'{fd}/provenance_nights.csv').readline().strip()
+    rows = {r['date']: r for r in csv.DictReader(open(f'{fd}/provenance_nights.csv'))}
+    ok('strategy: the table gains AOFSTRAT AOFSHA AOFVER after CALBP', head == ','.join(
+        ['date'] + list(R1.PROV6) + ['AOFSTRAT', 'AOFSHA', 'AOFVER', 'unsourced']), head)
+    want_sha = f'{SHA_A}:{",".join(mem[:-1])};{SHA_B}:{mem[-1]}'
+    r1 = rows[ref]
+    ok('strategy: a night of two strategies - grouped by subband as P1RUN, one AOFlagger version, nothing unsourced',
+       (r1['AOFSTRAT'], r1['AOFSHA'], r1['AOFVER'], r1['unsourced'])
+       == (f'LWA_opt_GH1_xyyx.lua:{",".join(mem[:-1])};LWA_other_test.lua:{mem[-1]}', want_sha, '3.4.0', ''), r1)
+    r2 = rows[NIGHTS[2]]
+    ok('strategy: an incomplete record in one subband - all three blank, the reason names the file and the missing field',
+       (r2['AOFSTRAT'], r2['AOFSHA'], r2['AOFVER']) == ('', '', '') and r2['CALBP'] == '/cal/bp.bcal'
+       and all(f'{k}: ' in r2['unsourced'] for k in R1.AOF3)
+       and f'/{mem[0]}/provenance.json: aoflagger_flags has no strategy_sha256 (an incomplete record)' in r2['unsourced'],
+       r2['unsourced'])
+    r0 = rows[NIGHTS[0]]
+    ok('strategy: a night with no Phase 2 log - blank with P1RUN\'s reason', (r0['AOFSTRAT'], r0['AOFSHA']) == ('', '')
+       and 'AOFSHA: no Phase 2 log' in r0['unsourced'], r0['unsourced'])
+    ok('strategy: no strategy card in any header (a master\'s cards are its reference night\'s; the table holds each night)',
+       not any(k in h for k in R1.AOF3) and rep['files'][f0]['added'] == list(R1.PROV6) + ['MDWSTAT'],
+       rep['files'][f0]['added'])
+    # phase1_aof's own refusals
+    p1, run = f'{p1root}/{LST}/{NIGHTS[2]}', f'Run_{NIGHTS[2].replace("-", "")}_020000'
+    v, why, present = R1.phase1_aof(p1, run, mem[1], LST, NIGHTS[2])
+    ok('strategy: phase1_aof of a complete record - the three values and the file', v == dict(
+        AOFSTRAT='LWA_opt_GH1_xyyx.lua', AOFSHA=SHA_A, AOFVER='3.4.0') and present and why.endswith('/provenance.json'), (v, why))
+    pj = f'{p1}/{run}/{mem[1]}/provenance.json'
+    d = json.load(open(pj))
+    cases = []
+    for name, edit, want, want_present in (
+            ('not a sha256', lambda x: x['aoflagger_flags'].update(strategy_sha256='78a63457d23484d6b49ad8ea3de45d0e'),
+             'is not a sha256', True),
+            ('not a record', lambda x: x.update(aoflagger_flags='LWA_other_test.lua'), 'aoflagger_flags is not a record (str)',
+             True),
+            ('no record', lambda x: x.pop('aoflagger_flags'), 'no aoflagger_flags record (no strategy recorded)', False),
+            ('another night', lambda x: x.update(obs_date=NIGHTS[0]), 'obs_date do not match this subband / night', True)):
+        x = json.loads(json.dumps(d))
+        edit(x)
+        json.dump(x, open(pj, 'w'))
+        v, why, present = R1.phase1_aof(p1, run, mem[1], LST, NIGHTS[2])
+        cases.append((name, v is None and want in why and present == want_present, why, present))
+    v, why, present = R1.phase1_aof(p1, 'Run_19990101_000000', mem[1], LST, NIGHTS[2])
+    cases.append(('no file', v is None and 'has no aoflagger_flags record (no strategy recorded)' in why and not present, why,
+                  present))
+    ok('strategy: phase1_aof refuses a non-sha256 checksum, a non-record, a missing record, another night\'s file and a '
+       'missing file, each with its reason (present only where the file holds the key)', all(c[1] for c in cases),
+       [c for c in cases if not c[1]])
+    # v2's CPU Phase 1 writes the record into its QA staging record (no provenance.json): the second writer
+    json.dump(d, open(pj, 'w'))
+    sb = mem[1]
+
+    def staged(run2, body, prov=None):
+        os.makedirs(f'{p1}/{run2}/{sb}/QA', exist_ok=True)
+        with open(f'{p1}/{run2}/{sb}/QA/staging_record_{sb}.json', 'w') as f:
+            f.write(body if isinstance(body, str) else json.dumps(body))
+        if prov is not None:
+            json.dump(prov, open(f'{p1}/{run2}/{sb}/provenance.json', 'w'))
+        return R1.phase1_aof(p1, run2, sb, LST, NIGHTS[2])
+    good = dict(subband=sb, found=['a.ms'], aoflagger_flags=rec(SHA_A))
+    sc = []
+    v, why, present = staged('Run_20300101_000001', good)
+    sc.append(('staging record only', v == dict(AOFSTRAT='LWA_opt_GH1_xyyx.lua', AOFSHA=SHA_A, AOFVER='3.4.0') and present
+               and why.endswith(f'/QA/staging_record_{sb}.json')
+               and R1.phase1_bp(p1, 'Run_20300101_000001', sb, LST, NIGHTS[2])[0] is None, why))
+    prov = dict(subband=sb, obs_date=NIGHTS[2], lst_label=LST, bp_table='/cal/bp.bcal', aoflagger_flags=rec(SHA_A))
+    v, why, present = staged('Run_20300101_000002', good, prov)
+    sc.append(('both writers agree', v is not None and present and ' = ' in why, why))
+    v, why, present = staged('Run_20300101_000003', good, dict(prov, aoflagger_flags=rec(SHA_B)))
+    sc.append(('the two writers differ', v is None and present and 'record different strategies' in why, why))
+    v, why, present = staged('Run_20300101_000004', dict(subband=sb, found=['a.ms']))
+    sc.append(('a staging record without the record (shown, never left out)', v is None and present
+               and f'staging_record_{sb}.json: no aoflagger_flags record' in why, why))
+    v, why, present = staged('Run_20300101_000005', '[1, 2]')
+    sc.append(('a staging record that is not an object', v is None and present and 'is not a record (list)' in why, why))
+    v, why, present = staged('Run_20300101_000006', dict(good, subband='99MHz'))
+    sc.append(('another subband\'s staging record', v is None and present and 'subband do not match' in why, why))
+    ok('strategy: v2\'s QA staging record is the second writer - read alone or beside provenance.json, refused when the two '
+       'differ, shown with its reason when it lacks the record', all(c[1] for c in sc), [c for c in sc if not c[1]])
+    # a provenance.json that is valid JSON but not an object: CALBP's reason, no exception (review of PR 206, defect 2)
+    os.makedirs(f'{p1}/Run_20300101_000007/{sb}')
+    nd = []
+    for body in ('[]', 'null', '"x"'):
+        open(f'{p1}/Run_20300101_000007/{sb}/provenance.json', 'w').write(body)
+        bp, why = R1.phase1_bp(p1, 'Run_20300101_000007', sb, LST, NIGHTS[2])
+        v, why2, present = R1.phase1_aof(p1, 'Run_20300101_000007', sb, LST, NIGHTS[2])
+        nd.append((body, bp is None and 'is not a record' in why and v is None and not present, why, why2))
+    ok('strategy: a provenance.json that is not an object - phase1_bp refuses with the reason (it raised before), no strategy',
+       all(c[1] for c in nd), nd)
 
 
 def test_mdwstat_rules():
@@ -1378,6 +1524,7 @@ def main():
         test_history()
         fd, table = test_master_cell()
         test_night_cell()
+        test_night_strategy()
         test_mdwstat_rules()
         test_gate(fd, table)
         test_gate_not_dewarped(fd)
