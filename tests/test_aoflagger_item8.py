@@ -65,11 +65,14 @@ class Ran:
 
 
 class FakeTable:
-    """the parts of casacore's table the step uses: an MS is a dict of table keywords"""
+    """the parts of casacore's table the step uses: an MS is a dict of table keywords plus, in cols, its DATA and FLAG
+    columns (an MS without them has no rows)"""
     store = {}
+    cols = {}
 
     def __init__(self, name, ack=False, readonly=True):
         self.kw, self.readonly = FakeTable.store.setdefault(name, {}), readonly
+        self.c = FakeTable.cols.get(name)
 
     def __enter__(self):
         return self
@@ -86,6 +89,16 @@ class FakeTable:
     def putkeyword(self, k, v):
         assert not self.readonly, "a keyword written to a table opened read-only"
         self.kw[k] = v
+
+    def nrows(self):
+        return 0 if self.c is None else len(self.c["DATA"])
+
+    def getcol(self, col, startrow=0, nrow=-1):
+        return self.c[col][startrow:startrow + nrow].copy()
+
+    def putcol(self, col, value, startrow=0, nrow=-1):
+        assert not self.readonly, "a column written to a table opened read-only"
+        self.c[col][startrow:startrow + nrow] = value
 
 
 def test_the_strategy_file_is_the_ruled_one():
@@ -149,15 +162,18 @@ def test_only_the_tested_aoflagger_runs():
 
 def test_the_record_decides_a_rerun():
     v = step.AOFLAGGER_VERSION
-    same = step.record(v, "2026-11-29T00:00:00Z")
+    same = step.record(v, (5, 3), "2026-11-29T00:00:00Z")
     assert same == (f"strategy=LWA_opt_GH1_xyyx.lua; strategy_sha256={step.STRATEGY_SHA256}; aoflagger_version={v};"
-                    " utc=2026-11-29T00:00:00Z")
+                    " zero_visibilities=5; zero_newly_flagged=3; utc=2026-11-29T00:00:00Z")
     assert step.decide(None, False, v) == "run"
     assert step.decide(same, True, v) == "skip" and step.decide(same, False, v) == "skip"
     other_sha = same.replace(step.STRATEGY_SHA256, TODAY_SHA256)
+    before_zeros = same.replace(" zero_visibilities=5; zero_newly_flagged=3;", "")
+    assert before_zeros != same
     for held, resumed, ver, want in ((None, True, v, "has no AOFLAGGER_FLAGS record"),
                                      (other_sha, True, v, "holds AOFlagger flags made by"),
-                                     (same, True, "AOFlagger 3.4.0 (2023-10-11)", "holds AOFlagger flags made by")):
+                                     (same, True, "AOFlagger 3.4.0 (2023-10-11)", "holds AOFlagger flags made by"),
+                                     (before_zeros, True, v, "before exactly-zero visibilities were flagged")):
         try:
             step.decide(held, resumed, ver)
             raise AssertionError(f"{held} resumed={resumed} {ver} was not refused")
@@ -175,7 +191,8 @@ def test_the_step_runs_records_and_skips():
     assert cmds == [(["aoflagger", "-strategy", step.STRATEGY_FILE, "a.ms"], "AOFlagger (Post-Concat)")]
     rec = FakeTable.store["a.ms"][step.RECORD_KEYWORD]
     assert rec.startswith(f"strategy=LWA_opt_GH1_xyyx.lua; strategy_sha256={step.STRATEGY_SHA256};"
-                          f" aoflagger_version={step.AOFLAGGER_VERSION}; utc=") and re.search(r"utc=\d{4}-\d\d-\d\dT", rec)
+                          f" aoflagger_version={step.AOFLAGGER_VERSION}; zero_visibilities=0; zero_newly_flagged=0;"
+                          " utc=") and re.search(r"utc=\d{4}-\d\d-\d\dT", rec)
     assert step.run_step(FakeTable, "a.ms", True, lambda c, label: cmds.append(c), LOG, ran) is False and len(cmds) == 1
     FakeTable.store["b.ms"] = {step.RECORD_KEYWORD: rec.replace(step.STRATEGY_SHA256, TODAY_SHA256)}
     for ms in ("b.ms", "c.ms"):
@@ -317,13 +334,64 @@ def test_pipeline_config_keeps_production_text():
     assert config.AOFLAGGER_STRATEGY == "/lustre/ghellbourg/AOFlagger_strat_opt/LWA_opt_GH1.lua"
 
 
+def test_exact_zeros_are_flagged_before_aoflagger():
+    """every exactly-zero visibility (real and imaginary parts both 0) is flagged before AOFlagger runs, per row, channel
+    and correlation and across chunk boundaries; flags already set stay; the data and every other flag are unchanged; the
+    record counts the zeros; flagging again adds nothing"""
+    import numpy as np
+    rng = np.random.default_rng(1)
+    data = (rng.normal(size=(7, 3, 4)) + 1j * rng.normal(size=(7, 3, 4))).astype(np.complex64)
+    zeros = [(0, 0, 0), (2, 1, 3), (3, 2, 1), (5, 0, 0), (6, 2, 3)]
+    for r, c, p in zeros:
+        data[r, c, p] = 0
+    data[4, 1, 2] = 1j   # zero real part only: not a zero
+    data[1, 2, 0] = 1    # zero imaginary part only: not a zero
+    flags = np.zeros(data.shape, bool)
+    flags[2, 1, 3] = True   # a zero already flagged
+    flags[4, 0, 0] = True   # a flag elsewhere, kept
+    want = flags.copy()
+    for r, c, p in zeros:
+        want[r, c, p] = True
+    FakeTable.store = {}
+    FakeTable.cols = {"z.ms": {"DATA": data.copy(), "FLAG": flags.copy()},
+                      "z2.ms": {"DATA": data.copy(), "FLAG": flags.copy()}}
+    seen = []
+    assert step.run_step(FakeTable, "z.ms", False, lambda c, label: seen.append(FakeTable.cols["z.ms"]["FLAG"].copy()),
+                         LOG, Ran()) is True
+    assert len(seen) == 1 and (seen[0] == want).all(), "AOFlagger ran before every exactly-zero visibility was flagged"
+    assert (FakeTable.cols["z.ms"]["DATA"] == data).all(), "the data changed"
+    assert "; zero_visibilities=5; zero_newly_flagged=4; utc=" in FakeTable.store["z.ms"][step.RECORD_KEYWORD]
+    assert step.flag_exact_zeros(FakeTable, "z2.ms", chunk_rows=3) == (5, 4)
+    assert (FakeTable.cols["z2.ms"]["FLAG"] == want).all(), "flagging in chunks of 3 rows differs"
+    assert step.flag_exact_zeros(FakeTable, "z2.ms", chunk_rows=2) == (5, 0), "flagging again added flags"
+    assert (FakeTable.cols["z2.ms"]["FLAG"] == want).all()
+
+
+def test_the_products_cards_carry_the_record():
+    """header_cards gives the strategy file, its sha256 and the AOFlagger version as FITS cards whose values survive a
+    write and read of the card (a value or comment too long for one card would warn: an error here)"""
+    import warnings
+    from astropy.io import fits
+    rec = step.record(step.AOFLAGGER_VERSION, (5, 3), "2026-11-30T00:00:00Z")
+    cards = step.header_cards(rec)
+    assert [(k, v) for k, v, _ in cards] == [("AOFSTRAT", "LWA_opt_GH1_xyyx.lua"), ("AOFSHA", step.STRATEGY_SHA256),
+                                             ("AOFVER", step.AOFLAGGER_VERSION)], cards
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for k, v, c in cards:
+            card = fits.Card(k, v, c)
+            back = fits.Card.fromstring(card.image)
+            assert back.value == v and back.keyword == k, card.image
+
+
 TESTS = [test_the_strategy_file_is_the_ruled_one, test_the_strategy_is_todays_with_detection_on_xy_and_yx_only,
          test_the_command_names_the_checked_strategy, test_a_missing_or_changed_strategy_is_refused,
          test_only_the_tested_aoflagger_runs, test_the_record_decides_a_rerun, test_the_step_runs_records_and_skips,
          test_a_failed_aoflagger_run_leaves_no_record_and_a_resume_is_refused,
          test_process_subband_checks_first_and_runs_aoflagger_with_the_step, test_no_module_reads_the_old_strategy_key,
          test_only_the_step_names_aoflagger_or_the_old_strategy, test_the_one_orca_route_is_tools_orca_gh,
-         test_pipeline_config_keeps_production_text]
+         test_pipeline_config_keeps_production_text, test_exact_zeros_are_flagged_before_aoflagger,
+         test_the_products_cards_carry_the_record]
 
 
 def main():

@@ -557,7 +557,8 @@ def run_stage_image(args):
                 ['chgcentre', concat_ms, f"{hour_int:02d}h30m00s", "37d12m57.057s"],
                 "Phase Center Change"
             )
-            # the MS's AOFLAGGER_FLAGS record decides a resumed run: same strategy and binary, not rerun; else refused
+            # exactly-zero visibilities flagged, then AOFlagger; the MS's AOFLAGGER_FLAGS record decides a resumed run:
+            # same strategy, binary and zero flagging, not rerun; else refused
             aoflagger_step.run_step(table, concat_ms, bool(getattr(args, 'resume_ms', None)), run_subprocess, logger)
 
             # --- 4. PILOT SNAPSHOT QA ---
