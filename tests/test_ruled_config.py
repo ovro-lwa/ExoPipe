@@ -3,7 +3,9 @@ hour_v_step.py, kept beside
 the steps because
 exopipe/common/pipeline_config.py must stay production's text, dewarp gate G-D0b): every RULED key names a value of its
 own module, every ruling ID has the ledger's form and, where the ledger is reachable (a local run), is one of its rows, and
-every ruled value equals the value pinned here, so a value cannot change without its ruling.
+every ruled value equals the value pinned here, so a value cannot change without its ruling.  The known-bad baseline
+list the step flags (exopipe/phase1/known_bad_baselines.json) is pinned the same way: its version, its ruling (a ledger
+row where the ledger is reachable) and exactly its 20 pairs.
 Run: python tests/test_ruled_config.py
 """
 import csv
@@ -22,12 +24,22 @@ LEDGER = "/lustre/gh/main/clv15/fix_ledger.csv"
 MODULES = {"hot_baseline_step": hot_baseline_step, "aoflagger_step": aoflagger_step, "hour_v_step": hour_v_step}
 # 'module.NAME' -> the value its ruling set.  Change a value here only together with a new RULED ledger ID.
 PINNED = {
-    "hot_baseline_step.MIN_FLAG_BASELINE_M": 32.0,
+    "hot_baseline_step.MIN_BASELINE_WAVELENGTHS": 8.5,
+    "hot_baseline_step.LOCAL_WINDOW": 100,
+    "hot_baseline_step.LOCAL_SIGMA": 5.0,
     "aoflagger_step.STRATEGY_SHA256": "5afdbc6b2c4d26bd175e543c02deee776c0ac1e64fcf9b7764c98246483c5ef1",
     "aoflagger_step.AOFLAGGER_VERSION": "AOFlagger 3.2 (2022-05-19)",
     "hour_v_step.HOUR_V_OWN_MEAN_SUBTRACT": True,
     "hour_v_step.MIN_FRAC": 0.5,
 }
+# The known-bad list of Gregg's ruling PEEL-DECISIONS-6-GREGG-20261129 (decision 3): the seven pairs of the peel tests'
+# cfg/known_bad_short_pairs_20241229.json and 13 short baselines with a lasting cross-hand excess, as antenna numbers.
+# Change it here only together with a new ruling and a new list_version.
+KNOWN_BAD_VERSION = 1
+KNOWN_BAD_RULING = "PEEL-DECISIONS-6-GREGG-20261129"
+KNOWN_BAD_PAIRS = {(128, 160), (48, 51), (159, 160), (128, 159), (128, 158), (127, 160), (127, 158),
+                   (14, 15), (164, 197), (3, 7), (12, 38), (161, 165), (202, 225), (153, 188), (38, 41), (156, 158),
+                   (8, 38), (133, 161), (163, 193), (156, 181)}
 
 
 def _ruled():
@@ -68,7 +80,18 @@ def test_ruling_ids():
         print(f"  ({LEDGER} not reachable: ID format checked only)")
 
 
-TESTS = [test_keys_exist_and_values_are_pinned, test_ruling_ids]
+def test_the_known_bad_list_is_pinned():
+    kb = hot_baseline_step.load_known_bad()
+    assert (kb.list_version, kb.ruling) == (KNOWN_BAD_VERSION, KNOWN_BAD_RULING), (kb.list_version, kb.ruling)
+    pairs = [(min(e.number_a, e.number_b), max(e.number_a, e.number_b)) for e in kb.entries]
+    assert len(pairs) == len(KNOWN_BAD_PAIRS) == 20 and set(pairs) == KNOWN_BAD_PAIRS, sorted(set(pairs) ^ KNOWN_BAD_PAIRS)
+    assert all(e.name_a.startswith("LWA") and e.name_b.startswith("LWA") for e in kb.entries)
+    if os.path.exists(LEDGER):
+        with open(LEDGER, newline="", encoding="utf-8") as f:
+            assert kb.ruling in {r["fix_id"] for r in csv.DictReader(f)}, f"{kb.ruling} is not a row of {LEDGER}"
+
+
+TESTS = [test_keys_exist_and_values_are_pinned, test_ruling_ids, test_the_known_bad_list_is_pinned]
 
 
 def main():

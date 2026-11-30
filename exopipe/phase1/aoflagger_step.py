@@ -8,8 +8,13 @@ tests/test_aoflagger_node_item8.py).  That property belongs to the binary, so th
 (AOFLAGGER_VERSION); rerun the node test before changing the pin.  The strategy file's third comment line ("The caller
 applies the union ...") is the GPU pipeline's text, kept byte for byte so that both pipelines carry one file (one sha256);
 in v2 the command line applies the union.
-The MS keeps a record of the run, keyword AOFLAGGER_FLAGS (the strategy, its sha256, the AOFlagger version, UTC); it decides
-a resumed run (decide) and the product headers read it.
+Before AOFlagger runs, every exactly-zero visibility of the hour is flagged (Gregg 2026-11-30, decision f: "Agreed."; a
+zero is a lost measurement, not a measured value).  The strategy keeps the flags present on input (lua
+exclude_original_flags): those stay flagged, and its statistics leave them out.
+The MS keeps a record of the run, keyword AOFLAGGER_FLAGS (the strategy, its sha256, the AOFlagger version, the counts of
+exactly-zero visibilities, UTC).  It decides a resumed run (decide), and header_cards makes from it the cards that every
+Phase 1 FITS product carries (Gregg 2026-11-30, decision e: nights flagged with this strategy join the Masters "with each
+night's strategy recorded in its provenance"; Phase 3's PROVENANCE table reads the cards).
 clv15 production keeps today's strategy (pipeline_config.AOFLAGGER_STRATEGY, which v2 no longer reads) until the cutover."""
 import datetime
 import hashlib
@@ -74,16 +79,96 @@ def check(run=None):
     return path, version
 
 
+# Exactly-zero visibilities are flagged before AOFlagger runs (Gregg 2026-11-30, decision f, "Agreed."; ledger
+# PEEL-DECISIONS-7-GREGG-20261130): a zero is a lost measurement, not a measured value.
+ZERO_CHUNK_ROWS = 100000   # rows per read of DATA and FLAG (at 48 channels and 4 correlations, 154 MB of DATA)
+# The FITS cards of the record (header_cards), on every Phase 1 product; Phase 3's PROVENANCE table reads them by name.
+CARD_STRATEGY, CARD_SHA256, CARD_VERSION = "AOFSTRAT", "AOFSHA", "AOFVER"
+
+
+def zero_flags(data, flags):
+    """flags with every exactly-zero visibility of data (real and imaginary parts both 0) flagged, and the counts
+    (exactly-zero visibilities, of them newly flagged)."""
+    z = data == 0
+    return flags | z, int(z.sum()), int((z & ~flags).sum())
+
+
+def flag_exact_zeros(table, concat_ms, chunk_rows=ZERO_CHUNK_ROWS):
+    """Flags every exactly-zero visibility of concat_ms (DATA, per row, channel and correlation) in its FLAG column, in
+    chunks of chunk_rows rows; FLAG is written only where a chunk gains flags.  Returns (exactly-zero visibilities, of
+    them newly flagged)."""
+    zeros = new = 0
+    with table(concat_ms, ack=False, readonly=False) as t:
+        nrow = t.nrows()
+        for r0 in range(0, nrow, chunk_rows):
+            n = min(chunk_rows, nrow - r0)
+            data = t.getcol("DATA", startrow=r0, nrow=n)
+            if not (data == 0).any():
+                continue
+            out, z, k = zero_flags(data, t.getcol("FLAG", startrow=r0, nrow=n))
+            zeros, new = zeros + z, new + k
+            if k:
+                t.putcol("FLAG", out, startrow=r0, nrow=n)
+    return zeros, new
+
+
+# Parallel header writes in stamp: a header that outgrows its 2880-byte blocks makes astropy rewrite the whole file (wsclean's
+# 4096 x 4096 images had 2 spare card slots; adding the 3 cards rewrote each 67 MB file in 0.2-0.5 s on node-local NVMe,
+# measured 2026-11-30).
+STAMP_WORKERS = 8
+
+
+def held_record(table, concat_ms):
+    """concat_ms's record of this step (its RECORD_KEYWORD value); None when it has none."""
+    with table(concat_ms, ack=False) as t:
+        return str(t.getkeyword(RECORD_KEYWORD)) if RECORD_KEYWORD in t.keywordnames() else None
+
+
+def qa_fields(rec):
+    """The record rec as the subband's QA record holds it (field 'aoflagger_flags'): its fields, the counts as integers."""
+    f = _fields(rec)
+    for k in ("zero_visibilities", "zero_newly_flagged"):
+        f[k] = int(f[k])
+    return f
+
+
+def stamp(paths, cards, workers=STAMP_WORKERS):
+    """Writes cards (header_cards) into the primary header of every FITS file in paths, in place (memmap=False), with
+    workers threads; returns the number of files.  A file that cannot be stamped raises (it would lack its provenance)."""
+    from concurrent.futures import ThreadPoolExecutor
+    from astropy.io import fits
+
+    def one(path):
+        with fits.open(path, mode="update", memmap=False) as h:
+            for k, v, c in cards:
+                h[0].header[k] = (v, c)
+
+    paths = sorted(paths)
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        list(ex.map(one, paths))
+    return len(paths)
+
+
+def header_cards(rec):
+    """The FITS cards (keyword, value, comment) of an MS's record rec (its RECORD_KEYWORD value): the strategy file, its
+    sha256 (no comment: the value fills the card) and the AOFlagger version."""
+    f = _fields(rec)
+    return [(CARD_STRATEGY, f["strategy"], "AOFlagger strategy file (Phase 1 step 3)"),
+            (CARD_SHA256, f["strategy_sha256"], ""),
+            (CARD_VERSION, f["aoflagger_version"], "AOFlagger that ran")]
+
+
 def command(concat_ms):
     """The AOFlagger command line for concat_ms, with the checked strategy."""
     return ['aoflagger', '-strategy', strategy_file(), concat_ms]
 
 
-def record(version, utc=None):
-    """The MS's record of a finished run (keyword RECORD_KEYWORD)."""
+def record(version, zeros, utc=None):
+    """The MS's record of a finished run (keyword RECORD_KEYWORD); zeros = flag_exact_zeros's (exactly-zero visibilities,
+    of them newly flagged)."""
     utc = utc or datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
     return (f"strategy={os.path.basename(STRATEGY_FILE)}; strategy_sha256={STRATEGY_SHA256}; aoflagger_version={version};"
-            f" utc={utc}")
+            f" zero_visibilities={zeros[0]}; zero_newly_flagged={zeros[1]}; utc={utc}")
 
 
 def _fields(rec):
@@ -94,8 +179,9 @@ def decide(held, resumed, version):
     """What a run does with an MS whose record is held (None when it has none): 'run' or 'skip', or RuntimeError.
     A record of this strategy (sha256) and AOFlagger version: 'skip', since the strategy keeps an MS's flags (lua
     exclude_original_flags), so flagging again would add flags.  A record of another strategy or version: refused (the
-    MS holds other flags).  No record on a resumed MS (one made before this code, or by a run that stopped in AOFlagger):
-    refused.  No record on a fresh concatenation: 'run'."""
+    MS holds other flags).  A record of this strategy and version without the counts of exactly-zero visibilities (made
+    before they were flagged ahead of AOFlagger): refused.  No record on a resumed MS (one made before this code, or by a
+    run that stopped in AOFlagger): refused.  No record on a fresh concatenation: 'run'."""
     if held is None:
         if resumed:
             raise RuntimeError(f"the resumed MS has no {RECORD_KEYWORD} record, so its AOFlagger flags (if any) are of"
@@ -103,23 +189,28 @@ def decide(held, resumed, version):
         return "run"
     f = _fields(held)
     if f.get("strategy_sha256") == STRATEGY_SHA256 and f.get("aoflagger_version") == version:
+        if "zero_visibilities" not in f:
+            raise RuntimeError(f"the MS holds AOFlagger flags made by {held}, before exactly-zero visibilities were"
+                               f" flagged ahead of AOFlagger; {REMAKE}")
         return "skip"
     raise RuntimeError(f"the MS holds AOFlagger flags made by {held}; this run uses strategy_sha256={STRATEGY_SHA256},"
                        f" aoflagger_version={version}; {REMAKE}")
 
 
 def run_step(table, concat_ms, resumed, run_command, logger, run=None):
-    """AOFlagger on concat_ms with the checked strategy and binary, then the MS's record; returns whether it ran.  table
+    """Every exactly-zero visibility of concat_ms flagged (flag_exact_zeros), then AOFlagger on it with the checked
+    strategy and binary, then the MS's record; returns whether it ran.  table
     opens an MS (casacore's, or a test stand-in); run_command(cmd, label) runs a command and raises on failure
     (process_subband.run_subprocess); resumed is True for --resume_ms; run is check()'s stand-in for subprocess.run."""
     _, version = check(run)
-    with table(concat_ms, ack=False) as t:
-        held = str(t.getkeyword(RECORD_KEYWORD)) if RECORD_KEYWORD in t.keywordnames() else None
+    held = held_record(table, concat_ms)
     if decide(held, resumed, version) == "skip":
         logger.warning(f"AOFlagger not rerun: {concat_ms} already holds this step's flags ({held})")
         return False
+    zeros = flag_exact_zeros(table, concat_ms)
+    logger.info(f"{concat_ms}: {zeros[0]} exactly-zero visibilities, {zeros[1]} of them newly flagged before AOFlagger")
     run_command(command(concat_ms), "AOFlagger (Post-Concat)")
-    rec = record(version)
+    rec = record(version, zeros)
     with table(concat_ms, ack=False, readonly=False) as t:
         t.putkeyword(RECORD_KEYWORD, rec)
     logger.info(f"AOFlagger record written to {concat_ms}: {rec}")

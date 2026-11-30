@@ -65,11 +65,14 @@ class Ran:
 
 
 class FakeTable:
-    """the parts of casacore's table the step uses: an MS is a dict of table keywords"""
+    """the parts of casacore's table the step uses: an MS is a dict of table keywords plus, in cols, its DATA and FLAG
+    columns (an MS without them has no rows)"""
     store = {}
+    cols = {}
 
     def __init__(self, name, ack=False, readonly=True):
         self.kw, self.readonly = FakeTable.store.setdefault(name, {}), readonly
+        self.c = FakeTable.cols.get(name)
 
     def __enter__(self):
         return self
@@ -86,6 +89,16 @@ class FakeTable:
     def putkeyword(self, k, v):
         assert not self.readonly, "a keyword written to a table opened read-only"
         self.kw[k] = v
+
+    def nrows(self):
+        return 0 if self.c is None else len(self.c["DATA"])
+
+    def getcol(self, col, startrow=0, nrow=-1):
+        return self.c[col][startrow:startrow + nrow].copy()
+
+    def putcol(self, col, value, startrow=0, nrow=-1):
+        assert not self.readonly, "a column written to a table opened read-only"
+        self.c[col][startrow:startrow + nrow] = value
 
 
 def test_the_strategy_file_is_the_ruled_one():
@@ -149,15 +162,18 @@ def test_only_the_tested_aoflagger_runs():
 
 def test_the_record_decides_a_rerun():
     v = step.AOFLAGGER_VERSION
-    same = step.record(v, "2026-11-29T00:00:00Z")
+    same = step.record(v, (5, 3), "2026-11-29T00:00:00Z")
     assert same == (f"strategy=LWA_opt_GH1_xyyx.lua; strategy_sha256={step.STRATEGY_SHA256}; aoflagger_version={v};"
-                    " utc=2026-11-29T00:00:00Z")
+                    " zero_visibilities=5; zero_newly_flagged=3; utc=2026-11-29T00:00:00Z")
     assert step.decide(None, False, v) == "run"
     assert step.decide(same, True, v) == "skip" and step.decide(same, False, v) == "skip"
     other_sha = same.replace(step.STRATEGY_SHA256, TODAY_SHA256)
+    before_zeros = same.replace(" zero_visibilities=5; zero_newly_flagged=3;", "")
+    assert before_zeros != same
     for held, resumed, ver, want in ((None, True, v, "has no AOFLAGGER_FLAGS record"),
                                      (other_sha, True, v, "holds AOFlagger flags made by"),
-                                     (same, True, "AOFlagger 3.4.0 (2023-10-11)", "holds AOFlagger flags made by")):
+                                     (same, True, "AOFlagger 3.4.0 (2023-10-11)", "holds AOFlagger flags made by"),
+                                     (before_zeros, True, v, "before exactly-zero visibilities were flagged")):
         try:
             step.decide(held, resumed, ver)
             raise AssertionError(f"{held} resumed={resumed} {ver} was not refused")
@@ -175,7 +191,8 @@ def test_the_step_runs_records_and_skips():
     assert cmds == [(["aoflagger", "-strategy", step.STRATEGY_FILE, "a.ms"], "AOFlagger (Post-Concat)")]
     rec = FakeTable.store["a.ms"][step.RECORD_KEYWORD]
     assert rec.startswith(f"strategy=LWA_opt_GH1_xyyx.lua; strategy_sha256={step.STRATEGY_SHA256};"
-                          f" aoflagger_version={step.AOFLAGGER_VERSION}; utc=") and re.search(r"utc=\d{4}-\d\d-\d\dT", rec)
+                          f" aoflagger_version={step.AOFLAGGER_VERSION}; zero_visibilities=0; zero_newly_flagged=0;"
+                          " utc=") and re.search(r"utc=\d{4}-\d\d-\d\dT", rec)
     assert step.run_step(FakeTable, "a.ms", True, lambda c, label: cmds.append(c), LOG, ran) is False and len(cmds) == 1
     FakeTable.store["b.ms"] = {step.RECORD_KEYWORD: rec.replace(step.STRATEGY_SHA256, TODAY_SHA256)}
     for ms in ("b.ms", "c.ms"):
@@ -240,7 +257,8 @@ def test_process_subband_checks_first_and_runs_aoflagger_with_the_step():
                                            " None)), run_subprocess, logger)").body[0])}
     step_calls = sorted(n.func.attr for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
                         and isinstance(n.func.value, ast.Name) and n.func.value.id == "aoflagger_step")
-    assert step_calls == ["check", "run_step"], f"the step is called otherwise: {step_calls}"
+    assert step_calls == ["check", "header_cards", "held_record", "qa_fields", "run_step", "stamp", "stamp"], \
+        f"the step is called otherwise: {step_calls}"
     guard = ast.dump(ast.parse("not skip_to_science", mode="eval").body)
     lines = {k: [s.lineno for n in ast.walk(stage[0]) if isinstance(n, ast.If) and ast.dump(n.test) == guard
                  for s in n.body if ast.dump(s) == d] for k, d in want.items()}
@@ -317,13 +335,184 @@ def test_pipeline_config_keeps_production_text():
     assert config.AOFLAGGER_STRATEGY == "/lustre/ghellbourg/AOFlagger_strat_opt/LWA_opt_GH1.lua"
 
 
+def test_exact_zeros_are_flagged_before_aoflagger():
+    """every exactly-zero visibility (real and imaginary parts both 0) is flagged before AOFlagger runs, per row, channel
+    and correlation and across chunk boundaries; flags already set stay; the data and every other flag are unchanged; the
+    record counts the zeros; flagging again adds nothing"""
+    import numpy as np
+    rng = np.random.default_rng(1)
+    data = (rng.normal(size=(7, 3, 4)) + 1j * rng.normal(size=(7, 3, 4))).astype(np.complex64)
+    zeros = [(0, 0, 0), (2, 1, 3), (3, 2, 1), (5, 0, 0), (6, 2, 3)]
+    for r, c, p in zeros:
+        data[r, c, p] = 0
+    data[4, 1, 2] = 1j   # zero real part only: not a zero
+    data[1, 2, 0] = 1    # zero imaginary part only: not a zero
+    flags = np.zeros(data.shape, bool)
+    flags[2, 1, 3] = True   # a zero already flagged
+    flags[4, 0, 0] = True   # a flag elsewhere, kept
+    want = flags.copy()
+    for r, c, p in zeros:
+        want[r, c, p] = True
+    FakeTable.store = {}
+    FakeTable.cols = {"z.ms": {"DATA": data.copy(), "FLAG": flags.copy()},
+                      "z2.ms": {"DATA": data.copy(), "FLAG": flags.copy()}}
+    seen = []
+    assert step.run_step(FakeTable, "z.ms", False, lambda c, label: seen.append(FakeTable.cols["z.ms"]["FLAG"].copy()),
+                         LOG, Ran()) is True
+    assert len(seen) == 1 and (seen[0] == want).all(), "AOFlagger ran before every exactly-zero visibility was flagged"
+    assert (FakeTable.cols["z.ms"]["DATA"] == data).all(), "the data changed"
+    assert "; zero_visibilities=5; zero_newly_flagged=4; utc=" in FakeTable.store["z.ms"][step.RECORD_KEYWORD]
+    assert step.flag_exact_zeros(FakeTable, "z2.ms", chunk_rows=3) == (5, 4)
+    assert (FakeTable.cols["z2.ms"]["FLAG"] == want).all(), "flagging in chunks of 3 rows differs"
+    assert step.flag_exact_zeros(FakeTable, "z2.ms", chunk_rows=2) == (5, 0), "flagging again added flags"
+    assert (FakeTable.cols["z2.ms"]["FLAG"] == want).all()
+
+
+def test_the_products_cards_carry_the_record():
+    """header_cards gives the strategy file, its sha256 and the AOFlagger version as FITS cards whose values survive a
+    write and read of the card (a value or comment too long for one card would warn: an error here)"""
+    import warnings
+    from astropy.io import fits
+    rec = step.record(step.AOFLAGGER_VERSION, (5, 3), "2026-11-30T00:00:00Z")
+    cards = step.header_cards(rec)
+    assert [(k, v) for k, v, _ in cards] == [("AOFSTRAT", "LWA_opt_GH1_xyyx.lua"), ("AOFSHA", step.STRATEGY_SHA256),
+                                             ("AOFVER", step.AOFLAGGER_VERSION)], cards
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for k, v, c in cards:
+            card = fits.Card(k, v, c)
+            back = fits.Card.fromstring(card.image)
+            assert back.value == v and back.keyword == k, card.image
+
+
+def test_stamp_writes_the_cards_and_nothing_else():
+    """stamp writes the three cards into each file's primary header, both where the header has room and where it must grow
+    (2 spare card slots, as in wsclean's images), keeps every other card and the data, changes no byte on a second stamp,
+    and raises for a file it cannot stamp"""
+    import hashlib as _h
+    import warnings
+    import numpy as np
+    from astropy.io import fits
+    cards = step.header_cards(step.record(step.AOFLAGGER_VERSION, (5, 3), "2026-11-30T00:00:00Z"))
+    rng = np.random.default_rng(2)
+    with tempfile.TemporaryDirectory() as d:
+        paths, before = [], {}
+        for name, ncards in (("room.fits", 10), ("full.fits", 69)):
+            data = rng.normal(size=(64, 64)).astype(np.float32)
+            hdu = fits.PrimaryHDU(data)
+            while len(hdu.header) < ncards:   # cards before END
+                hdu.header[f"KEY{len(hdu.header):04d}"] = (len(hdu.header), "filler")
+            p = os.path.join(d, name)
+            hdu.writeto(p)
+            with open(p, "rb") as f:
+                raw = f.read()
+            end = next(i for i in range(0, len(raw), 80) if raw[i:i + 8] == b"END     ") // 80
+            assert name != "full.fits" or (end + 1) == 70, f"the full header has {end + 1} of 72 slots used"
+            with fits.open(p, memmap=False) as h:
+                before[p] = (h[0].header.copy(), h[0].data.copy())
+            paths.append(p)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert step.stamp(paths, cards, workers=2) == 2
+        for p in paths:
+            with fits.open(p, memmap=False) as h:
+                hdr, data = h[0].header, h[0].data
+                assert [(k, hdr[k]) for k, _, _ in cards] == [(k, v) for k, v, _ in cards], p
+                rest = [(c.keyword, c.value, c.comment) for c in hdr.cards if c.keyword not in ("AOFSTRAT", "AOFSHA", "AOFVER")]
+                assert rest == [(c.keyword, c.value, c.comment) for c in before[p][0].cards], f"{p}: other cards changed"
+                assert np.array_equal(data, before[p][1]), f"{p}: the data changed"
+        sums = {p: _h.sha256(open(p, "rb").read()).hexdigest() for p in paths}
+        assert step.stamp(paths, cards) == 2
+        assert sums == {p: _h.sha256(open(p, "rb").read()).hexdigest() for p in paths}, "a second stamp changed a file"
+        try:
+            step.stamp(paths + [os.path.join(d, "missing.fits")], cards)
+        except FileNotFoundError:
+            pass
+        else:
+            raise AssertionError("a file that cannot be stamped did not raise")
+
+
+def test_the_qa_record_holds_the_record():
+    """the subband's QA record holds the record's fields, the counts as integers"""
+    rec = step.record(step.AOFLAGGER_VERSION, (5, 3), "2026-11-30T00:00:00Z")
+    assert step.qa_fields(rec) == {"strategy": "LWA_opt_GH1_xyyx.lua", "strategy_sha256": step.STRATEGY_SHA256,
+                                   "aoflagger_version": step.AOFLAGGER_VERSION, "zero_visibilities": 5,
+                                   "zero_newly_flagged": 3, "utc": "2026-11-30T00:00:00Z"}
+
+
+def test_process_subband_stamps_every_imaging_run():
+    """read from the syntax tree of run_stage_image: right after the step's run, in the same `if not skip_to_science:`
+    block, the record is read from the MS, made into the cards and written into the subband's QA record; every
+    add_timestamps_to_images(dir, prefix, ...) call is followed at once by the stamp of every FITS file of that run,
+    stamp(glob.glob(os.path.join(<dir's parts>, f"{prefix}-*.fits")), aof_cards); the PB correction comes after it"""
+    src = open(os.path.join(ROOT, "exopipe", "phase1", "process_subband.py"), encoding="utf-8").read()
+    tree = ast.parse(src)
+    stage = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "run_stage_image"][0]
+    run = ast.dump(ast.parse("aoflagger_step.run_step(table, concat_ms, bool(getattr(args, 'resume_ms', None)), "
+                             "run_subprocess, logger)").body[0])
+    after = [ast.dump(ast.parse(x).body[0]) for x in (
+        "aof_record = aoflagger_step.held_record(table, concat_ms)",
+        "aof_cards = aoflagger_step.header_cards(aof_record)",
+        "utils.update_staging_record(args.work_dir, subband_val, {'aoflagger_flags': aoflagger_step.qa_fields(aof_record)})")]
+    guard = ast.dump(ast.parse("not skip_to_science", mode="eval").body)
+    found = 0
+    for n in ast.walk(stage):
+        if isinstance(n, ast.If) and ast.dump(n.test) == guard:
+            body = [ast.dump(s) for s in n.body]
+            if run in body:
+                i = body.index(run)
+                assert body[i + 1:i + 4] == after, "the record, cards and QA record do not follow the step's run"
+                found += 1
+    assert found == 1, f"the step's run is in {found} 'if not skip_to_science:' blocks"
+    stamps = 0
+    for n in ast.walk(stage):
+        for field in ("body", "orelse"):
+            seq = getattr(n, field, None)
+            if not isinstance(seq, list):
+                continue
+            for i, s in enumerate(seq):
+                if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)
+                        and getattr(s.value.func, "attr", None) == "add_timestamps_to_images"):
+                    continue
+                d, prefix = s.value.args[0], s.value.args[1]
+                parts = d.args if isinstance(d, ast.Call) and getattr(d.func, "attr", None) == "join" else [d]
+                assert i + 1 < len(seq), f"line {s.lineno}: nothing follows the run's renaming"
+                nxt = seq[i + 1]
+                # n_stamped = aoflagger_step.stamp(glob.glob(os.path.join(<parts>, f"{<prefix>}-*.fits")), aof_cards)
+                ok = (isinstance(nxt, ast.Assign) and [ast.dump(t) for t in nxt.targets]
+                      == [ast.dump(ast.Name(id="n_stamped", ctx=ast.Store()))] and isinstance(nxt.value, ast.Call)
+                      and ast.dump(nxt.value.func) == ast.dump(ast.parse("aoflagger_step.stamp", mode="eval").body)
+                      and len(nxt.value.args) == 2 and not nxt.value.keywords
+                      and ast.dump(nxt.value.args[1]) == ast.dump(ast.parse("aof_cards", mode="eval").body))
+                g = nxt.value.args[0] if ok else None
+                ok = ok and (isinstance(g, ast.Call) and ast.dump(g.func) == ast.dump(ast.parse("glob.glob", mode="eval").body)
+                             and len(g.args) == 1 and isinstance(g.args[0], ast.Call)
+                             and ast.dump(g.args[0].func) == ast.dump(ast.parse("os.path.join", mode="eval").body))
+                j = g.args[0].args if ok else []
+                ok = ok and (len(j) == len(parts) + 1 and all(ast.dump(a) == ast.dump(b) for a, b in zip(j, parts))
+                             and isinstance(j[-1], ast.JoinedStr) and len(j[-1].values) == 2
+                             and isinstance(j[-1].values[0], ast.FormattedValue)
+                             and ast.dump(j[-1].values[0].value) == ast.dump(prefix)
+                             and isinstance(j[-1].values[1], ast.Constant) and j[-1].values[1].value == "-*.fits")
+                assert ok, f"line {s.lineno}: the run's files are not stamped at once"
+                later = [m.lineno for t in seq[i + 1:] for m in ast.walk(t) if isinstance(m, ast.Call)
+                         and getattr(m.func, "id", None) == "apply_pb_correction"]
+                assert all(x > seq[i + 1].lineno for x in later)
+                stamps += 1
+    timestamps = [n for n in ast.walk(stage) if isinstance(n, ast.Call)
+                  and getattr(n.func, "attr", None) == "add_timestamps_to_images"]
+    assert stamps == len(timestamps) == 2, (stamps, len(timestamps))
+
+
 TESTS = [test_the_strategy_file_is_the_ruled_one, test_the_strategy_is_todays_with_detection_on_xy_and_yx_only,
          test_the_command_names_the_checked_strategy, test_a_missing_or_changed_strategy_is_refused,
          test_only_the_tested_aoflagger_runs, test_the_record_decides_a_rerun, test_the_step_runs_records_and_skips,
          test_a_failed_aoflagger_run_leaves_no_record_and_a_resume_is_refused,
          test_process_subband_checks_first_and_runs_aoflagger_with_the_step, test_no_module_reads_the_old_strategy_key,
          test_only_the_step_names_aoflagger_or_the_old_strategy, test_the_one_orca_route_is_tools_orca_gh,
-         test_pipeline_config_keeps_production_text]
+         test_pipeline_config_keeps_production_text, test_exact_zeros_are_flagged_before_aoflagger,
+         test_the_products_cards_carry_the_record, test_stamp_writes_the_cards_and_nothing_else,
+         test_the_qa_record_holds_the_record, test_process_subband_stamps_every_imaging_run]
 
 
 def main():
