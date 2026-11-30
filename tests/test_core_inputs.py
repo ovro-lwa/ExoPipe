@@ -12,7 +12,9 @@ night's Phase-1 CODE VERSION in the input record.
              unpinned (latest run wins per integration), a file-name collision (the later run's frame kept, the lost
              integration listed), a frame without DATE-OBS in a mixed cell refused (production run in a subprocess)
   code       provenance.json pipeline_version per run and subband; a Phase-2 image's Phase-1 runs from its Science log; a unit
-             record carries 'phase1_code' per night and per input; a staged copy carries none
+             record carries 'phase1_code' per night and per input; a staged copy carries none; a run whose provenance.json
+             holds the 'aoflagger_flags' record carries its strategy, sha256 and AOFlagger version ('aoflagger', each night's
+             strategy: PEEL-DECISIONS-7-GREGG-20261130 (e)), a run without it none
   real       (read-only; --no-real skips) 18h 2025-05-05 41 MHz: Stokes I 356 frames pinned (Run_20260603_010316, Orca
              70d5f1c), 358 unpinned (Run_20261020_205211, 908dc6e) - each (key, path) list equal to production's
 
@@ -302,6 +304,10 @@ def test_run_pin_and_identity():
           f'"P3_SNAP_RUN_PINS", "{CFG.paths.PHASE1_RUN_PINS}"' in prod_src)
 
 
+AOF_REC = {'strategy': 'LWA_opt_GH1_xyyx.lua', 'strategy_sha256': '5afdbc6b2c4d26bd175e543c02deee776c0ac1e64fcf9b7764c98246483c5ef1',
+           'aoflagger_version': '3.4.0', 'zero_visibilities': 7, 'zero_newly_flagged': 3, 'utc': '2030-01-05T01:00:00Z'}
+
+
 def test_phase1_code_recorded():
     p1 = synthetic_tree()
     p2 = os.path.join(T, 'phase2')
@@ -326,7 +332,7 @@ def test_phase1_code_recorded():
     grd = build_run(gr, '18h', '2030-01-05', 'Run_GSItest_v1', '41MHz', range(2), T0)
     with open(os.path.join(grd, 'provenance.json'), 'w') as f:
         json.dump({'pipeline': 'gpu-subband-imaging', 'pipeline_version': 'cccc333', 'subband': '41MHz',
-                   'run_label': 'Run_GSItest_v1'}, f)
+                   'run_label': 'Run_GSItest_v1', 'aoflagger_flags': AOF_REC}, f)
     gpu_frame = os.path.join(grd, 'snapshots_clean', sorted(os.listdir(os.path.join(grd, 'snapshots_clean')))[0])
     older = os.path.join(p1, '18h', '2030-01-01', 'Run_20300101_000000', '41MHz', 'snapshots_clean')
     older_frame = os.path.join(older, sorted(os.listdir(older))[0])
@@ -359,6 +365,11 @@ def test_phase1_code_recorded():
               and [(n, sb, c['run'], c['pipeline_version'], c.get('pipeline')) for n, sb, c in gc] ==
               [('18h_2030-01-05', '41MHz', 'Run_GSItest_v1', 'cccc333', 'gpu-subband-imaging')]
               and 'pipeline' not in I.phase1_code_of(older_frame)[0][2], gc)
+        check('phase1_code_of: a run whose provenance.json holds the aoflagger_flags record carries its strategy, sha256 and '
+              'AOFlagger version (the counts left out); a run without the record carries no \'aoflagger\'',
+              gc[0][2].get('aoflagger') == {k: AOF_REC[k] for k in ('strategy', 'strategy_sha256', 'aoflagger_version')}
+              and 'aoflagger' not in I.phase1_code_of(older_frame)[0][2] and 'aoflagger' not in nc[0][2],
+              (gc[0][2].get('aoflagger'), I.phase1_code_of(older_frame)[0][2]))
         run = record.Run('test', ['test_core_inputs'], out, CFG)
         run.commit = 'abc1234'                     # a clean-tree commit, so resume_check judges the inputs (test_core_v2)
         with run.unit('u1') as u:
@@ -383,6 +394,10 @@ def test_phase1_code_recorded():
               and pc.get('18h_2030-01-03', {}).get('41MHz', {}).get('Run_20300101_000000', {}).get('missing')
               and pc.get('18h_2030-01-05', {}).get('41MHz', {}).get('Run_GSItest_v1', {}).get('pipeline') ==
               'gpu-subband-imaging', pc)
+        check('the unit record carries each night\'s AOFlagger strategy where the run recorded one, and none elsewhere',
+              pc.get('18h_2030-01-05', {}).get('41MHz', {}).get('Run_GSItest_v1', {}).get('aoflagger', {}).get(
+                  'strategy_sha256') == AOF_REC['strategy_sha256']
+              and not any('aoflagger' in v for sb in n1.values() for v in sb.values()), pc)
         ins = rec['inputs']
         check('each input entry names its Phase-1 run and version; the staged copy none',
               ins[os.path.abspath(older_frame)].get('phase1_code') == {'41MHz': {'run': 'Run_20300101_000000',

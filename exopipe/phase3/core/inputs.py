@@ -44,6 +44,10 @@ Phase-1 frame comes from its own run; a frame of the GPU pipeline's tree (FRAME 
 provenance.json names the GPU pipeline ('pipeline') and its commit (pipeline_version); a Phase-2 product comes from the run
 Phase 2 took each member subband from (the Science directory's log). core/record writes it into the input record of every unit (the input's entry and the unit's per-night
 'phase1_code'), so the nights an affected Phase-1 version made can be listed (and re-flagged if Gregg rules so).
+The run's AOFlagger strategy rides along (PEEL-DECISIONS-7-GREGG-20261130 (e), Gregg 2026-11-30: "Join, with each night's strategy
+recorded in its provenance."): when provenance.json holds the 'aoflagger_flags' record (phase1/aoflagger_step.qa_fields), the code
+carries 'aoflagger' = its strategy, strategy_sha256 and aoflagger_version (None where the record lacks one); a run without the record
+(every Phase 1 run before 2026-11-30) carries no 'aoflagger', so its unit records are unchanged.
 
 Frame file names (Phase 1): old era '<sb>-Pilot-Snapshot-<ts>-<I|V>-image.fits[.fs|.fz]' in snapshots/; new era
 '<sb>-Pilot-Snapshot-<ts>-image.fits' = Stokes V in snapshots/, '<sb>-Clean-Snapshot-<ts>-image.fits' = Stokes I in
@@ -203,6 +207,8 @@ def phase1_run_pin(lst, date, path=None):
 # ---- Phase-1 code version ---------------------------------------------------------------------------------------------
 PROVENANCE_NAME = 'provenance.json'          # Phase 1 writes one per run and subband: <run>/<subband>/provenance.json
 PHASE1_CODE_KEYS = ('pipeline_version', 'pipeline_branch', 'package_version', 'started_at')   # pipeline_version = the Orca commit
+PHASE1_AOF_RECORD = 'aoflagger_flags'        # Phase 1 step 3's record in provenance.json (phase1/aoflagger_step.qa_fields)
+PHASE1_AOF_FIELDS = ('strategy', 'strategy_sha256', 'aoflagger_version')
 _CODE_CACHE = {}         # provenance file -> ((size, mtime_ns), code)
 _SB_DIR = re.compile(r'^\d+MHz$')
 
@@ -211,8 +217,9 @@ def phase1_code(run_dir, subband):
     """The Phase-1 code of one run's subband: {'run', 'subband', 'pipeline_version' (the Orca commit the run used),
     'pipeline_branch', 'package_version', 'started_at', 'provenance' (the file)} from <run_dir>/<subband>/provenance.json.
     'pipeline' is added when the file names one (the GPU pipeline's runs: 'gpu-subband-imaging', pipeline_version then its
-    commit, not Orca's). An absent or unreadable file gives 'pipeline_version' None and 'missing' (why): recorded as such,
-    never guessed. Cached per file (size, mtime)."""
+    commit, not Orca's); 'aoflagger' when the file holds the PHASE1_AOF_RECORD record (its PHASE1_AOF_FIELDS). An absent or
+    unreadable file gives 'pipeline_version' None and 'missing' (why): recorded as such, never guessed. Cached per file
+    (size, mtime)."""
     p = os.path.join(run_dir, subband, PROVENANCE_NAME)
     base = {'run': os.path.basename(run_dir.rstrip('/')), 'subband': subband, 'provenance': p}
     try:
@@ -229,6 +236,10 @@ def phase1_code(run_dir, subband):
         code = dict(base, **{k: prov.get(k) for k in PHASE1_CODE_KEYS})
         if prov.get('pipeline'):
             code['pipeline'] = prov['pipeline']
+        if PHASE1_AOF_RECORD in prov:          # the run's AOFlagger strategy, as recorded (never guessed)
+            rec = prov[PHASE1_AOF_RECORD]
+            code['aoflagger'] = ({k: rec.get(k) for k in PHASE1_AOF_FIELDS} if isinstance(rec, dict) else
+                                 {k: None for k in PHASE1_AOF_FIELDS})
         if not code['pipeline_version']:
             code['missing'] = f'{PROVENANCE_NAME} names no pipeline_version'
     except (OSError, ValueError, AttributeError) as e:
