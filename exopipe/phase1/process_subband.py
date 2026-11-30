@@ -498,10 +498,9 @@ def run_stage_image(args):
         skip_to_science = getattr(args, 'resume_science', False)
         subband_val = org_args.subband if org_args else args.subband
         # peel-port item 8: the AOFlagger strategy and binary are checked before any work (the per-snapshot sets are
-        # deleted after the concatenation); peel-port item 9: so is the pinned chgcentre, whose sign the hour V step assumes
+        # deleted after the concatenation)
         if not skip_to_science:
             aoflagger_step.check()
-            hour_v_step.check_chgcentre()
 
         if skip_to_science:
             # Skip concat, AOFlagger, wsclean, PB correction  go straight to science
@@ -557,13 +556,17 @@ def run_stage_image(args):
 
             # peel-port item 9: the hour V step takes its mean in the sets' own frame, which needs each baseline's w fixed
             # over the hour; measured here, before chgcentre re-phases the hour, and kept as the MS's HOUR_V_INPUT_FRAME
-            # record (a resumed MS is not measured: it keeps its concatenation's record).  An hour whose record does not
-            # allow that (no record, a w that moves, another chgcentre) is refused here: the subband fails before chgcentre
+            # record, with a probe of rows for chgcentre's sign (a resumed MS is not measured: it keeps its concatenation's
+            # record and probe).  An hour whose record does not allow that (no record, a w that moves) is refused here: the
+            # subband fails before chgcentre
             hour_v_step.record_input_frame(table, concat_ms, bool(getattr(args, 'resume_ms', None)), subband_val, logger)
             run_subprocess(
-                [hour_v_step.chgcentre_path(), concat_ms, f"{hour_int:02d}h30m00s", "37d12m57.057s"],
+                ['chgcentre', concat_ms, f"{hour_int:02d}h30m00s", "37d12m57.057s"],
                 "Phase Center Change"
             )
+            # peel-port item 9: chgcentre's sign, measured from the probe's rows read again (no chgcentre build is pinned);
+            # an hour where neither sign or both fit is refused here
+            hour_v_step.measure_chgcentre_sign(table, concat_ms, subband_val, logger)
             # exactly-zero visibilities flagged, then AOFlagger; the MS's AOFLAGGER_FLAGS record decides a resumed run:
             # same strategy, binary and zero flagging, not rerun; else refused
             aoflagger_step.run_step(table, concat_ms, bool(getattr(args, 'resume_ms', None)), run_subprocess, logger)

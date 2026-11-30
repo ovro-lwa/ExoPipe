@@ -9,16 +9,22 @@ the hour's integrations) gets no subtraction.
 The mean is taken in the frame of the 10-second sets, where a signal fixed to the ground is the same number in every set
 (the peel study's frame).  Each archived set is phased to the zenith of its own time, with each baseline's UVW fixed to the
 ground, but the image stage re-phases the concatenated hour to one sky position with chgcentre before AOFlagger, and
-chgcentre multiplies row r, channel k by exp(-s 2 pi i (w_new - w_old) nu_k / c) (s = CHGCENTRE_SIGN, measured per sample on
-real sets).  The step therefore multiplies each sample by p = exp(s 2 pi i w nu_k / c), with w the row's present (post-
+chgcentre multiplies row r, channel k by exp(-s 2 pi i (w_new - w_old) nu_k / c) (s = +1 or -1, chgcentre's
+convention, measured on every run).  The step therefore multiplies each sample by p = exp(s 2 pi i w nu_k / c), with w the row's present (post-
 chgcentre) w and nu_k the channel's SPECTRAL_WINDOW frequency, takes the mean M of these products, and subtracts M conj(p).
 When w_old is constant per baseline, its factor is common to all rows of a baseline and cancels, so the result is the
 study's subtraction made before chgcentre, re-phased.  That condition is checked: right before chgcentre the image stage
 measures each baseline's spread of w over the hour (record_input_frame, kept as the MS keyword FRAME_KEYWORD) and refuses the
 hour there, so that the subband fails before chgcentre, when a spread exceeds W_SPREAD_TOL_M, a w is not finite, or the MS
-has no record of its own (a resumed MS without one); the step checks the same record again before it writes anything.  s
-belongs to the chgcentre binary it was measured with: with the step on, the image stage runs CHGCENTRE_BIN, checks its
-sha256 (CHGCENTRE_SHA256) before any work (check_chgcentre), and the record names it.
+has no record of its own (a resumed MS without one); the step checks the same record again before it writes anything.  No
+chgcentre build is pinned (Gregg 2026-11-30, on a pin to one binary: "When that software os updated in the future it will
+break the pipeline"): s is measured on every run.  Right before chgcentre, record_input_frame keeps a probe of PROBE_ROWS
+cross-correlation rows (their w, and their values in the first and last channels, all four correlations) as the MS keyword
+PROBE_KEYWORD; right after it, measure_chgcentre_sign reads the same rows again and finds the s for which every probe sample
+with a nonzero, finite value equals the probe's value times exp(-s 2 pi i (w_new - w_old) nu / c), to SIGN_TOL relative.
+It refuses the hour there, so that the subband fails, when neither sign fits (chgcentre did something other than that
+rotation) or both do (no probe sample moved enough to tell); the record holds the measurement, and the step uses its s.
+The record also names the chgcentre that ran (the first on PATH) and its sha256, as provenance only.
 
 The result goes into a separate column, COLUMN, which only the hour V step images (pol V, category deep): image() writes it
 just before that step's wsclean run and removes it right after (also when the step or the run fails), so the MS carries the
@@ -33,6 +39,7 @@ the same number.  clv15 production keeps today's hour V product until the cutove
 import hashlib
 import json
 import os
+import shutil
 import time
 
 import numpy as np
@@ -40,32 +47,37 @@ import numpy as np
 # The step's v2-only rules are kept here, not in exopipe/common/pipeline_config.py: the dewarp content-test child imports
 # production's pipeline_config.py, and gate G-D0b (lib/dewarp/steps_common.CHILD_MODULES) requires it to equal the branch
 # text byte for byte.
-HOUR_V_OWN_MEAN_SUBTRACT = True     # the hour V step images COLUMN
+# Off until v2 subtracts a destriated Stokes V Master (Gregg 2026-11-30, on the own-hour V subtraction: "it changes howe we
+# do Stokes V Master subtraction (we need to subtract the destriated master)"; the condition, recommended by the peel chat and
+# approved by Gregg the same day, is the Refactor chat's to meet).  On, the hour V step images COLUMN.
+HOUR_V_OWN_MEAN_SUBTRACT = False
 MIN_FRAC = 0.5                      # an entry needs at least max(2, MIN_FRAC x integrations) unflagged samples
 # Values set by a ruling of Gregg's, 'hour_v_step.NAME' -> its ledger IDs (/lustre/gh/main/clv15/fix_ledger.csv): item 9
-# approved on 2026-11-27, and his decision of the same day to subtract the own hour in Stokes V.  A ruled value changes only
-# with a new ruling: tests/test_ruled_config.py pins the values.
+# approved on 2026-11-27, and his decision of the same day to subtract the own hour in Stokes V; the switch off until the
+# destriated V Master exists, 2026-11-30.  A ruled value changes only with a new ruling: tests/test_ruled_config.py pins the
+# values.
 _ITEM9 = ('PEEL-CHANGES-APPROVED-GREGG-20261127', 'PEEL-DECISIONS-GREGG-20261127')
-RULED = {'hour_v_step.HOUR_V_OWN_MEAN_SUBTRACT': _ITEM9, 'hour_v_step.MIN_FRAC': _ITEM9}
+_V_MASTER = _ITEM9 + ('PEEL-DECISIONS-7-GREGG-20261130', 'PEEL-DECISIONS-8-GREGG-20261130')
+RULED = {'hour_v_step.HOUR_V_OWN_MEAN_SUBTRACT': _V_MASTER, 'hour_v_step.MIN_FRAC': _ITEM9}
 
-STEP_VERSION = "hour_v_own_mean 1.3 (2026-11-29)"   # 1.1: the mean in the sets' frame, the input-frame gate; 1.2: the
+STEP_VERSION = "hour_v_own_mean 1.4 (2026-11-30)"   # 1.1: the mean in the sets' frame, the input-frame gate; 1.2: the
                                                     # gate checks the rows and the chgcentre; free space 1.25 x + outputs;
-                                                    # 1.3: the record counts the entries left unsubtracted that have samples
+                                                    # 1.3: the record counts the entries left unsubtracted that have samples;
+                                                    # 1.4: chgcentre's sign measured on every run, no pinned binary
 COLUMN = "V_OWN_HOUR_MEAN_SUB_DATA"
 CHUNK_ROWS = 100000
 XY_YX = slice(1, 3)                 # correlation order XX, XY, YX, YY (checked in run_step)
 C_M_S = 299792458.0                 # m/s
-# s in chgcentre's rotation exp(-s 2 pi i (w_new - w_old) nu / c): measured per sample on real archived sets concatenated,
-# field-fixed and re-phased as the image stage does it (peel chat, scripts/item9_chgcentre_identity_20261129.py, 2026-11-29)
-CHGCENTRE_SIGN = 1
-# The binary s was measured with: lwacalim07's /opt/bin/chgcentre (built 2024-03-22; the same sha256 on lwacalim00, 02-07, 09
-# and 10 on 2026-11-29).  With the step on, the image stage runs this path and checks its sha256 before any work, so that a
-# rebuild with another sign convention refuses instead of re-phasing in another frame: measure the new binary's s before
-# changing the pin.
-CHGCENTRE_BIN = "/opt/bin/chgcentre"
-CHGCENTRE_SHA256 = "430bd3c27f0121a82a0821eead01c497ff3c97434aeffab3158742ff68555f5e"
+# chgcentre's sign s, in its rotation exp(-s 2 pi i (w_new - w_old) nu / c), is measured on every run (measure_chgcentre_sign).
+# The binary built 2024-03-22 gave s = +1 with a largest relative residual of 5.96e-8 over 118 million samples of real sets,
+# concatenated, field-fixed and re-phased as the image stage does it (peel chat, scripts/item9_chgcentre_identity_20261129.py,
+# 2026-11-29); a wrong sign leaves residuals near 2 where a sample moved by a quarter turn.
+PROBE_KEYWORD = "HOUR_V_CHGCENTRE_PROBE"
+PROBE_VERSION = "hour_v_chgcentre_probe 1.0 (2026-11-30)"
+PROBE_ROWS = 128                    # cross-correlation rows, evenly spaced over the MS's rows (so over its times)
+SIGN_TOL = 1e-4                     # largest relative residual |V_new - V_old q| / |V_old| of a probe sample that fits
 FRAME_KEYWORD = "HOUR_V_INPUT_FRAME"
-FRAME_VERSION = "hour_v_input_frame 1.1 (2026-11-29)"   # 1.1: the record names the chgcentre
+FRAME_VERSION = "hour_v_input_frame 1.2 (2026-11-30)"   # 1.1: the record names the chgcentre; 1.2: no pin, the sign measured
 W_SPREAD_TOL_M = 1e-3               # m: the largest spread of a baseline's w over the hour, before chgcentre, that the step
                                     # accepts; at 87 MHz, 1 mm of w is a phase error of 1.8e-3 rad (2.7e-4 rad at 13 MHz)
 # Free space while COLUMN exists.  The stored column takes more than its values (1.157 x in the node test of 2026-11-29: 18.31
@@ -118,10 +130,12 @@ def _baselines(t):
     return keys, idx.ravel()
 
 
-def frame_phase(w, nu):
-    """p = exp(s 2 pi i w nu / c) for the rows' w (m) and the channels' nu (Hz): (rows, channels) complex128, the argument in
-    float64 (w after chgcentre reaches the full baseline length, hundreds of turns)."""
-    arg = (CHGCENTRE_SIGN * 2.0 * np.pi / C_M_S) * np.asarray(w, np.float64)[:, None] * np.asarray(nu, np.float64)[None, :]
+def frame_phase(w, nu, sign):
+    """p = exp(s 2 pi i w nu / c) for the rows' w (m), the channels' nu (Hz) and chgcentre's measured sign s: (rows,
+    channels) complex128, the argument in float64 (w after chgcentre reaches the full baseline length, hundreds of turns)."""
+    if sign not in (1, -1):
+        raise ValueError(f"chgcentre sign {sign!r}, not +1 or -1")
+    arg = (sign * 2.0 * np.pi / C_M_S) * np.asarray(w, np.float64)[:, None] * np.asarray(nu, np.float64)[None, :]
     return np.exp(1j * arg)
 
 
@@ -164,34 +178,102 @@ def _frame_text(rec):
             f"{rec.get('nonfinite_w_rows')} rows with a non-finite w")
 
 
-def check_chgcentre():
-    """The image stage's check before any work, when HOUR_V_OWN_MEAN_SUBTRACT is on: CHGCENTRE_BIN exists and its sha256 is
-    CHGCENTRE_SHA256, the binary whose sign CHGCENTRE_SIGN was measured.  Returns {"path", "sha256"} (None when the step is
-    off); a missing or different binary raises RuntimeError, so that the subband fails before anything is made."""
-    if not HOUR_V_OWN_MEAN_SUBTRACT:
-        return None
-    if not os.path.isfile(CHGCENTRE_BIN):
-        raise RuntimeError(f"chgcentre {CHGCENTRE_BIN} is missing")
+def chgcentre_provenance():
+    """The chgcentre the image stage runs (the first on PATH) and its sha256, for the record only: {"path", "sha256"}, both
+    None when there is none on PATH."""
+    path = shutil.which("chgcentre")
+    if path is None:
+        return {"path": None, "sha256": None}
     h = hashlib.sha256()
-    with open(CHGCENTRE_BIN, "rb") as f:
+    with open(path, "rb") as f:
         for b in iter(lambda: f.read(1 << 20), b""):
             h.update(b)
-    if h.hexdigest() != CHGCENTRE_SHA256:
-        raise RuntimeError(f"chgcentre {CHGCENTRE_BIN} has sha256 {h.hexdigest()}, not {CHGCENTRE_SHA256}, the binary whose "
-                           f"sign (CHGCENTRE_SIGN = {CHGCENTRE_SIGN}) was measured: measure the new binary's sign before "
-                           "changing the pin")
-    return {"path": CHGCENTRE_BIN, "sha256": CHGCENTRE_SHA256}
+    return {"path": os.path.realpath(path), "sha256": h.hexdigest()}
 
 
-def chgcentre_path():
-    """The chgcentre the image stage runs: CHGCENTRE_BIN with the step on (checked by check_chgcentre), else the first
-    chgcentre on PATH, as before the step existed."""
-    return CHGCENTRE_BIN if HOUR_V_OWN_MEAN_SUBTRACT else "chgcentre"
+def take_probe(t, nu):
+    """The probe kept before chgcentre (PROBE_KEYWORD): PROBE_ROWS cross-correlation rows of the MS table t, evenly spaced
+    over its rows, with their w (m) and their values of the step's source column in the first and last channels (nu, Hz),
+    all four correlations, as JSON-ready lists."""
+    a1, a2 = np.asarray(t.getcol("ANTENNA1")), np.asarray(t.getcol("ANTENNA2"))
+    cross = np.flatnonzero(a1 != a2)
+    if not cross.size:
+        raise ValueError("no cross-correlation rows to keep as the chgcentre probe")
+    rows = np.unique(cross[np.linspace(0, cross.size - 1, min(PROBE_ROWS, cross.size)).round().astype(int)])
+    col, chans = source_column(t.colnames()), [0, int(nu.size) - 1]
+    d = np.stack([np.asarray(t.getcol(col, startrow=int(r), nrow=1))[0][chans] for r in rows])
+    w = [float(np.asarray(t.getcol("UVW", startrow=int(r), nrow=1))[0, 2]) for r in rows]
+    return {"version": PROBE_VERSION, "column": col, "rows": [int(r) for r in rows], "w_m": w, "channels": chans,
+            "freq_hz": [float(nu[c]) for c in chans], "shape": list(d.shape), "re": d.real.ravel().tolist(),
+            "im": d.imag.ravel().tolist()}
 
 
-def _frame_problem(rec, nrows):
+def sign_residuals(probe, d_new, w_new):
+    """({+1: r, -1: r}, samples): for each sign s, the largest relative residual |V_new - V_old exp(-s 2 pi i (w_new - w_old)
+    nu / c)| / |V_old| over the probe's samples with a nonzero, finite V_old and a finite V_new (None when there are none),
+    and the number of those samples.  d_new: the probe rows' values now, as the probe holds them; w_new: their w now (m)."""
+    old = (np.asarray(probe["re"], np.float64) + 1j * np.asarray(probe["im"], np.float64)).reshape(probe["shape"])
+    new = np.asarray(d_new, np.complex128).reshape(old.shape)
+    dw = np.asarray(w_new, np.float64) - np.asarray(probe["w_m"], np.float64)
+    nu = np.asarray(probe["freq_hz"], np.float64)
+    ok = np.isfinite(old) & (old != 0) & np.isfinite(new)
+    out = {}
+    for s in (1, -1):
+        q = np.exp(-1j * (s * 2.0 * np.pi / C_M_S) * dw[:, None] * nu[None, :])[:, :, None]
+        with np.errstate(invalid="ignore", divide="ignore"):
+            r = np.abs(new - old * q) / np.abs(old)
+        out[s] = float(r[ok].max()) if ok.any() else None
+    return out, int(ok.sum())
+
+
+def measure_chgcentre_sign(table, concat_ms, subband, logger):
+    """The image stage's call right after chgcentre, when HOUR_V_OWN_MEAN_SUBTRACT is on: reads the probe's rows again
+    (PROBE_KEYWORD, kept right before chgcentre by record_input_frame), finds chgcentre's sign (sign_residuals: the s whose
+    largest relative residual is below SIGN_TOL) and writes the measurement into the FRAME_KEYWORD record as
+    "chgcentre_sign".  The hour is refused (RuntimeError naming the subband, after the measurement is written) when neither
+    sign fits, both do, no probe sample has a nonzero, finite value, or the MS has no probe or record; any other error
+    raises RuntimeError too.  Returns the
+    measurement (None when the step is off).  On a resumed MS, which chgcentre re-phases again, the probe of its
+    concatenation is compared with the rows as they are now: two rotations of this form are one."""
+    if not HOUR_V_OWN_MEAN_SUBTRACT:
+        return None
+    try:
+        with table(concat_ms, ack=False, readonly=False) as t:
+            kw = t.keywordnames()
+            if PROBE_KEYWORD not in kw or FRAME_KEYWORD not in kw:
+                raise ValueError(f"the MS has no {PROBE_KEYWORD} probe or {FRAME_KEYWORD} record (a resumed MS made before "
+                                 "the sign was measured): re-run from the concatenation")
+            probe, rec = json.loads(t.getkeyword(PROBE_KEYWORD)), json.loads(t.getkeyword(FRAME_KEYWORD))
+            col, chans = probe["column"], probe["channels"]
+            if source_column(t.colnames()) != col:
+                raise ValueError(f"the probe holds {col}, and the step now reads {source_column(t.colnames())}")
+            d_new = np.stack([np.asarray(t.getcol(col, startrow=r, nrow=1))[0][chans] for r in probe["rows"]])
+            w_new = [float(np.asarray(t.getcol("UVW", startrow=r, nrow=1))[0, 2]) for r in probe["rows"]]
+            res, n = sign_residuals(probe, d_new, w_new)
+            fit = [s for s in (1, -1) if res[s] is not None and res[s] < SIGN_TOL]
+            meas = {"sign": fit[0] if len(fit) == 1 else None, "max_rel_residual": {"+1": res[1], "-1": res[-1]},
+                    "samples": n, "tolerance": SIGN_TOL, "probe_rows": len(probe["rows"]),
+                    "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+            rec["chgcentre_sign"] = meas
+            t.putkeyword(FRAME_KEYWORD, json.dumps(rec))
+    except Exception as e:
+        raise RuntimeError(f"{subband}: the chgcentre sign measurement failed: {e}") from e
+    text = (f"largest relative residual {meas['max_rel_residual']['+1']} for s = +1, {meas['max_rel_residual']['-1']} for "
+            f"s = -1, over {meas['samples']} probe samples (tolerance {SIGN_TOL})")
+    if meas["sign"] is None:
+        why = ("no probe sample has a nonzero, finite value before and after chgcentre" if not meas["samples"] else
+               "both signs fit: no probe sample moved enough to tell chgcentre's sign" if len(fit) == 2 else
+               "neither sign fits: chgcentre did something other than the rotation exp(-s 2 pi i (w_new - w_old) nu / c)")
+        logger.error(f"{subband}: the chgcentre sign measurement refuses the hour: {why}; {text}")
+        raise RuntimeError(f"{subband}: the chgcentre sign measurement refused the hour: {why}; {text}")
+    logger.info(f"{subband}: chgcentre's sign measured: s = {meas['sign']:+d}; {text}")
+    return meas
+
+
+def _frame_problem(rec, nrows, need_sign=True):
     """Why the FRAME_KEYWORD record rec (None: the MS has none) of an MS of nrows rows does not let the step take its mean
-    in the sets' frame; None when it does."""
+    in the sets' frame; None when it does.  need_sign: the record must hold chgcentre's measured sign (False right before
+    chgcentre, when it cannot yet)."""
     if rec is None:
         return (f"no {FRAME_KEYWORD} record of the input-frame check (a resumed MS without one, or one made before the check "
                 "existed), so the frame of its sets is unknown: re-run from the concatenation")
@@ -202,20 +284,20 @@ def _frame_problem(rec, nrows):
     if not (rec.get("baselines") and m is not None and m <= W_SPREAD_TOL_M and rec.get("nonfinite_w_rows") == 0):
         return (f"the sets' w is not fixed per baseline over the hour before chgcentre ({_frame_text(rec)}; tolerance "
                 f"{W_SPREAD_TOL_M} m), so the mean cannot be taken in their frame")
-    cg = rec.get("chgcentre") or {}
-    if cg.get("sha256") != CHGCENTRE_SHA256:
-        return (f"the record names chgcentre {cg.get('path')} with sha256 {cg.get('sha256')}, not {CHGCENTRE_BIN} with "
-                f"{CHGCENTRE_SHA256}, whose sign (CHGCENTRE_SIGN = {CHGCENTRE_SIGN}) the step assumes")
+    if need_sign and (rec.get("chgcentre_sign") or {}).get("sign") not in (1, -1):
+        return ("the record holds no measured chgcentre sign (the measurement right after chgcentre did not run or refused "
+                "the hour)")
     return None
 
 
 def record_input_frame(table, concat_ms, resumed, subband, logger):
     """The image stage's call right before chgcentre, when HOUR_V_OWN_MEAN_SUBTRACT is on.  On a new concatenation,
-    frame_check's record, with the chgcentre that re-phases the hour next (check_chgcentre), is written as the MS keyword
-    FRAME_KEYWORD (JSON).  A resumed MS (--resume_ms) is not measured, since chgcentre may already have re-phased it: it
-    keeps the record of its own concatenation.  The hour is refused here, before chgcentre, when its record does not let the
-    step take its mean in the sets' frame (_frame_problem: no record, another MS's rows, a w that moves by more than
-    W_SPREAD_TOL_M or is not finite, another chgcentre).  That is an input-data anomaly, so the subband fails here, as at
+    frame_check's record, with the chgcentre that re-phases the hour next (chgcentre_provenance), is written as the MS
+    keyword FRAME_KEYWORD (JSON), and the probe for chgcentre's sign (take_probe) as PROBE_KEYWORD.  A resumed MS
+    (--resume_ms) is not measured, since chgcentre may already have re-phased it: it keeps the record and probe of its own
+    concatenation.  The hour is refused here, before chgcentre, when its record does not let the step take its mean in the
+    sets' frame (_frame_problem without the sign: no record, another MS's rows, a w that moves by more than W_SPREAD_TOL_M
+    or is not finite).  That is an input-data anomaly, so the subband fails here, as at
     the refusals of items 3 and 8; a new concatenation keeps its record as the evidence.  Returns the record (None when the
     step is off); a refusal or any other error raises RuntimeError naming the subband."""
     if not HOUR_V_OWN_MEAN_SUBTRACT:
@@ -225,9 +307,14 @@ def record_input_frame(table, concat_ms, resumed, subband, logger):
             if resumed:
                 rec = json.loads(t.getkeyword(FRAME_KEYWORD)) if FRAME_KEYWORD in t.keywordnames() else None
             else:
-                rec = dict(frame_check(t), chgcentre=check_chgcentre())
+                with table(concat_ms + "/SPECTRAL_WINDOW", ack=False) as sw:
+                    nu = np.asarray(sw.getcol("CHAN_FREQ"), np.float64)
+                if nu.shape[0] != 1:
+                    raise ValueError(f"{nu.shape[0]} spectral windows: the step needs one")
+                rec = dict(frame_check(t), chgcentre=chgcentre_provenance())
+                t.putkeyword(PROBE_KEYWORD, json.dumps(take_probe(t, nu[0])))
                 t.putkeyword(FRAME_KEYWORD, json.dumps(rec))
-            problem = _frame_problem(rec, t.nrows())
+            problem = _frame_problem(rec, t.nrows(), need_sign=False)
     except Exception as e:
         raise RuntimeError(f"{subband}: the hour V input-frame check failed: {e}") from e
     if problem:
@@ -263,11 +350,12 @@ def _free_space_check(concat_ms, t, col):
     return int(free), need
 
 
-def own_hour_mean(t, col, nu):
+def own_hour_mean(t, col, nu, sign):
     """Pass 1 over the MS table t: (mean, idx, integrations, entries subtracted, entries, entries left unsubtracted that
     have samples).  mean[b, chan, corr] is complex64: the mean of the unflagged, finite samples times frame_phase (the sets'
     frame), zero in XX and YY and where an entry has too few such samples; idx is each row's baseline number; nu holds the
-    channels' frequencies (Hz).  The last count is of the entries with at least one unflagged, finite sample but fewer than
+    channels' frequencies (Hz), sign chgcentre's measured sign.  The last count is of the entries with at least one
+    unflagged, finite sample but fewer than
     the threshold: their samples stay as they are."""
     keys, idx = _baselines(t)
     used = len(np.unique(t.getcol("TIME")))
@@ -277,7 +365,7 @@ def own_hour_mean(t, col, nu):
         m = min(CHUNK_ROWS, t.nrows() - start)
         d = np.asarray(t.getcol(col, startrow=start, nrow=m))[..., XY_YX]
         ok = ~np.asarray(t.getcol("FLAG", startrow=start, nrow=m))[..., XY_YX] & np.isfinite(d)
-        p = frame_phase(np.asarray(t.getcol("UVW", startrow=start, nrow=m))[:, 2], nu)[:, :, None]
+        p = frame_phase(np.asarray(t.getcol("UVW", startrow=start, nrow=m))[:, 2], nu, sign)[:, :, None]
         if s is None:
             s = np.zeros((nb,) + d.shape[1:], np.complex128)
             n = np.zeros((nb,) + d.shape[1:], np.int64)
@@ -290,7 +378,7 @@ def own_hour_mean(t, col, nu):
     return mean, idx, used, int(good.sum()), int(good.size), int(((n > 0) & ~good).sum())
 
 
-def subtract(t, col, mean, idx, add_column, nu):
+def subtract(t, col, mean, idx, add_column, nu, sign):
     """Pass 2: COLUMN = col with XY and YX minus mean conj(frame_phase) of the row's baseline, row by row; XX and YY are
     copied, so bitwise unchanged.  add_column(t, col, COLUMN) creates COLUMN like col when it is missing."""
     if COLUMN not in t.colnames():
@@ -298,7 +386,7 @@ def subtract(t, col, mean, idx, add_column, nu):
     for start in range(0, t.nrows(), CHUNK_ROWS):
         m = min(CHUNK_ROWS, t.nrows() - start)
         d = np.asarray(t.getcol(col, startrow=start, nrow=m))
-        pc = np.conj(frame_phase(np.asarray(t.getcol("UVW", startrow=start, nrow=m))[:, 2], nu))[:, :, None]
+        pc = np.conj(frame_phase(np.asarray(t.getcol("UVW", startrow=start, nrow=m))[:, 2], nu, sign))[:, :, None]
         out = d.copy()
         out[..., XY_YX] = (d[..., XY_YX] - mean[idx[start:start + m]][..., XY_YX] * pc).astype(d.dtype)
         t.putcol(COLUMN, out, startrow=start, nrow=m)
@@ -365,7 +453,7 @@ def run_step(run, table, concat_ms, add_column, subband, logger):
     """Write COLUMN when run (HOUR_V_OWN_MEAN_SUBTRACT) and return the step's record (a dict; None when not run).  table
     opens an MS (casacore's, or a test stand-in).  It refuses, before writing anything, unless the correlations are XX, XY,
     YX, YY, the MS has one spectral window, its FRAME_KEYWORD record lets the mean be taken in the sets' frame (_frame_gate:
-    the MS's own rows, every baseline's w fixed, the pinned chgcentre), and its file system has room for the column and the
+    the MS's own rows, every baseline's w fixed, chgcentre's sign measured), and its file system has room for the column and the
     imaging's outputs (_free_space_check).  A refusal or any other error raises RuntimeError naming the subband: the hour V
     step is never imaged from a column the step did not finish."""
     if not run:
@@ -383,13 +471,14 @@ def run_step(run, table, concat_ms, add_column, subband, logger):
                 raise ValueError(f"{nu.shape[0]} spectral windows (DATA_DESC_ID {ddid}): the step needs one")
             nu = nu[0]
             frame = _frame_gate(t)
+            sign = frame["chgcentre_sign"]["sign"]
             col = source_column(t.colnames())
             free, need = _free_space_check(concat_ms, t, col) if COLUMN not in t.colnames() else (None, None)
-            mean, idx, used, nsub, nent, nlow = own_hour_mean(t, col, nu)
-            subtract(t, col, mean, idx, add_column, nu)
+            mean, idx, used, nsub, nent, nlow = own_hour_mean(t, col, nu, sign)
+            subtract(t, col, mean, idx, add_column, nu, sign)
         rec = {"step_version": STEP_VERSION, "column": COLUMN, "source_column": col, "min_frac": MIN_FRAC,
                "integrations": used, "entries_subtracted": nsub, "entries": nent, "entries_unsubtracted_with_samples": nlow,
-               "entries_are": "baseline x channel x (XY, YX)", "chgcentre_sign": CHGCENTRE_SIGN,
+               "entries_are": "baseline x channel x (XY, YX)", "chgcentre_sign": sign,
                "freq_hz": [float(nu[0]), float(nu[-1]), int(nu.size)], "input_frame": frame, "free_bytes": free,
                "needed_bytes": need, "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         logger.info(f"{subband}: hour V own-hour mean subtracted into {COLUMN} in the sets' frame ({col}; {used} integrations; "

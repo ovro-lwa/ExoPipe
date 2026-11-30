@@ -77,8 +77,9 @@ class FakeStat:
 
 hv._statvfs = lambda path: FakeStat(10 ** 12)            # room for every test column unless a test says otherwise
 
-# the module's pin, checked in test_chgcentre_is_pinned; the other tests run with a stand-in binary pinned in its place
-PINNED_CHGCENTRE = (hv.CHGCENTRE_BIN, hv.CHGCENTRE_SHA256)
+# The step ships switched off until v2 subtracts a destriated V Master (tests/test_ruled_config.py pins that); these tests
+# exercise it switched on.
+hv.HOUR_V_OWN_MEAN_SUBTRACT = True
 _BIN_DIR = tempfile.mkdtemp(prefix="test_hour_v_item9_")
 atexit.register(shutil.rmtree, _BIN_DIR, True)
 
@@ -87,10 +88,15 @@ def stand_in(name, text):
     path = os.path.join(_BIN_DIR, name)
     with open(path, "wb") as f:
         f.write(text)
+    os.chmod(path, 0o755)
     return path, hashlib.sha256(text).hexdigest()
 
 
-hv.CHGCENTRE_BIN, hv.CHGCENTRE_SHA256 = stand_in("chgcentre", b"a stand-in for the pinned chgcentre\n")
+def measured(name="hour.ms", sign=CHGCENTRE_MEASURED):
+    """the frame record of name with chgcentre's sign as measured, for an hour never re-phased (w zero, so the frame phase
+    is 1 for either sign and the measurement itself would refuse the hour: both signs fit); rephase measures it for real"""
+    kw = FakeTable.store[name]["_keywords"]
+    kw[hv.FRAME_KEYWORD] = json.dumps(dict(json.loads(kw[hv.FRAME_KEYWORD]), chgcentre_sign={"sign": sign, "fixture": True}))
 
 
 def add_column(t, src, name):
@@ -120,16 +126,17 @@ def make_ms(name="hour.ms", corrected=False, corr=(9, 10, 11, 12), seed=1, nt=NT
     FakeTable.store[name] = cols
     FakeTable.store[name + "/POLARIZATION"] = {"CORR_TYPE": np.array([list(corr)])}
     FakeTable.store[name + "/SPECTRAL_WINDOW"] = {"CHAN_FREQ": FREQ[None, :].copy()}
-    if frame:
-        hv.record_input_frame(FakeTable, name, False, "50MHz", LOG)
+    if frame and hv.record_input_frame(FakeTable, name, False, "50MHz", LOG) is not None:   # None: the step is off
+        measured(name)
     return cols
 
 
-def rephase(c, seed=3, turns=7.3, name="hour.ms"):
+def rephase(c, seed=3, turns=7.3, name="hour.ms", sign=CHGCENTRE_MEASURED, measure=True):
     """the hour of make_ms as the image stage leaves it: each baseline gets a constant w_old (the sets' frame; recorded as the
-    input frame, as the image stage does right before chgcentre), then chgcentre makes w drift by turns x 0.6-1.2 turns over
-    the hour at FREQ[0] (zero on autocorrelations) and multiplies every sample by exp(-s 2 pi i (w_new - w_old) nu / c).
-    Returns (the sets' DATA, CORRECTED_DATA or None, the rotation (rows, channels, 1), w_new)."""
+    input frame, with the probe, as the image stage does right before chgcentre), then chgcentre makes w drift by turns x
+    0.6-1.2 turns over the hour at FREQ[0] (zero on autocorrelations) and multiplies every sample by exp(-s 2 pi i (w_new -
+    w_old) nu / c), s = sign; with measure, the image stage's measurement of s right after chgcentre.  Returns (the sets'
+    DATA, CORRECTED_DATA or None, the rotation (rows, channels, 1), w_new)."""
     rng = np.random.default_rng(seed)
     nb = NA * (NA + 1) // 2
     nr = len(c["TIME"])
@@ -139,12 +146,14 @@ def rephase(c, seed=3, turns=7.3, name="hour.ms"):
     hv.record_input_frame(FakeTable, name, False, "50MHz", LOG)
     rate = np.where(cross, rng.uniform(0.6, 1.2, nb), 0.0) * turns * (hv.C_M_S / FREQ[0]) / (NT - 1)
     dw = rate[b] * (k - (NT - 1) / 2)
-    rot = np.exp(-1j * (CHGCENTRE_MEASURED * 2 * np.pi / hv.C_M_S) * dw[:, None] * FREQ[None, :])[:, :, None]
+    rot = np.exp(-1j * (sign * 2 * np.pi / hv.C_M_S) * dw[:, None] * FREQ[None, :])[:, :, None]
     pre = c["DATA"].copy(), (c["CORRECTED_DATA"].copy() if "CORRECTED_DATA" in c else None)
     for col in ("DATA", "CORRECTED_DATA"):
         if col in c:
             c[col] = (c[col] * rot).astype(np.complex64)
     c["UVW"][:, 2] = c["UVW"][:, 2] + dw
+    if measure:
+        hv.measure_chgcentre_sign(FakeTable, name, "50MHz", LOG)
     return pre[0], pre[1], rot, c["UVW"][:, 2].copy()
 
 
@@ -229,7 +238,7 @@ def test_a_rerun_gives_the_same_column_and_the_record():
         "chgcentre_sign": CHGCENTRE_MEASURED}, rec
     assert rec["entries"] == (NA * (NA + 1) // 2) * NC * 2 and rec["entries_subtracted"] == first_rec["entries_subtracted"]
     assert rec["freq_hz"] == [FREQ[0], FREQ[-1], NC] and rec["input_frame"]["passed"], rec
-    assert set(c["_keywords"]) == {hv.FRAME_KEYWORD}, "the step left a record of its own in the MS"
+    assert set(c["_keywords"]) == {hv.FRAME_KEYWORD, hv.PROBE_KEYWORD}, "the step left a record of its own in the MS"
 
 
 def test_two_integrations_need_both_unflagged():
@@ -384,9 +393,10 @@ def test_only_the_hour_v_step_reads_the_column():
 
 def test_process_subband_images_every_step_through_the_step():
     """every IMAGING_STEPS wsclean run goes through hour_v_step.image, after the hot-baseline step; the input frame is
-    recorded once, after the field fix and right before chgcentre, which runs as hour_v_step.chgcentre_path(), checked with
-    AOFlagger's check before any work.  Read from the syntax tree, so commented-out code does not count (as in
-    tests/test_aoflagger_item8.py since PR #199's review 2)"""
+    recorded once, after the concatenation or resume and the field fix, right before chgcentre, which runs as v2 runs it
+    (the first chgcentre on PATH, no pinned build), and chgcentre's sign is measured right after it, in the same block.
+    Read from the syntax tree, so commented-out code does not count (as in tests/test_aoflagger_item8.py since PR #199's
+    review 2)"""
     src = open(os.path.join(ROOT, "exopipe", "phase1", "process_subband.py"), encoding="utf-8").read()
     tree = ast.parse(src)
     stage = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "run_stage_image"]
@@ -399,7 +409,7 @@ def test_process_subband_images_every_step_through_the_step():
     # the module calls hour_v_step's functions once each, and no step-runner of it
     hv = sorted(n.func.attr for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
                 and isinstance(n.func.value, ast.Name) and n.func.value.id == "hour_v_step")
-    assert hv == ["check_chgcentre", "chgcentre_path", "image", "imaging_args", "record_input_frame"], hv
+    assert hv == ["image", "imaging_args", "measure_chgcentre_sign", "record_input_frame"], hv
     # every wsclean run of IMAGING_STEPS is the step's: one loop, whose body images through hour_v_step.image
     loops = [n for n in ast.walk(stage) if isinstance(n, ast.For) and ast.dump(n.target) == ast.dump(ast.Name(id="step", ctx=ast.Store()))
              and ast.dump(n.iter) == expr("config.IMAGING_STEPS")]
@@ -433,19 +443,21 @@ def test_process_subband_images_every_step_through_the_step():
         if not (isinstance(c, ast.Call) and getattr(c.func, "id", None) == "run_subprocess" and c.args
                 and isinstance(c.args[0], ast.List) and len(c.args[0].elts) >= 2):
             return False
-        return [ast.dump(e) for e in c.args[0].elts[:2]] == [expr("hour_v_step.chgcentre_path()"), expr("concat_ms")]
+        return [ast.dump(e) for e in c.args[0].elts[:2]] == [expr("'chgcentre'"), expr("concat_ms")]
 
+    measure = ast.dump(ast.parse("hour_v_step.measure_chgcentre_sign(table, concat_ms, subband_val, logger)").body[0])
     f, c, x = at(lambda s: ast.dump(s) == frame), at(is_chgcentre), at(lambda s: ast.dump(s) == fix)
-    assert len(f) == 1 and len(c) == 1 and len(x) == 1, ("frame record, chgcentre, field fix", f, c, x)
-    assert f[0][0] == c[0][0] == x[0][0] and x[0][1] < f[0][1], "the frame is not recorded after the field fix, in its block"
+    m = at(lambda s: ast.dump(s) == measure)
+    assert len(f) == 1 and len(c) == 1 and len(x) == 1 and len(m) == 1, ("frame record, chgcentre, field fix, sign", f, c, x, m)
+    assert f[0][0] == c[0][0] == x[0][0] == m[0][0] and x[0][1] < f[0][1], \
+        "the frame is not recorded after the field fix, in its block"
     assert c[0][1] == f[0][1] + 1, "something runs between the frame record and chgcentre"
-    named = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
-             and n.value.rstrip().endswith("chgcentre")]
-    assert not named, f"chgcentre named by a string, not hour_v_step.chgcentre_path(): {named}"
-    # chgcentre is checked first: the block that checks AOFlagger checks it next, before the concatenation or the resume
-    first = [n.lineno for n in ifs if [ast.dump(s) for s in n.body[:2]]
-             == [ast.dump(ast.parse(t).body[0]) for t in ("aoflagger_step.check()", "hour_v_step.check_chgcentre()")]]
-    assert len(first) == 1, "chgcentre is not checked first"
+    assert m[0][1] == c[0][1] + 1, "something runs between chgcentre and the measurement of its sign"
+    runs = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "run_subprocess"
+            and n.args and isinstance(n.args[0], ast.List) and n.args[0].elts
+            and any(isinstance(e, ast.Constant) and e.value == "chgcentre" for e in n.args[0].elts[:1])]
+    assert len(runs) == 1, "chgcentre runs other than once"
+    assert not any(isinstance(n, ast.Attribute) and n.attr in ("check_chgcentre", "chgcentre_path") for n in ast.walk(tree))
     target = ast.dump(ast.Name(id="concat_ms", ctx=ast.Store()))
     assigns = [n for n in ast.walk(stage) if isinstance(n, ast.Assign) and [ast.dump(t) for t in n.targets] == [target]]
     concat = [n.lineno for n in assigns if isinstance(n.value, ast.Call) and getattr(n.value.func, "id", None) == "concat_and_record"]
@@ -455,7 +467,7 @@ def test_process_subband_images_every_step_through_the_step():
             and (getattr(n.func, "attr", None) or getattr(n.func, "id", None)) == "concatenate_with_auto_heal"]
     assert len(heal) == 1, "the concatenation is not the one helper call (v2 PR 202 moved the auto-heal call into it)"
     frame_line = ifs[f[0][0]].body[f[0][1]].lineno
-    assert first[0] < min(concat[0], resume[0]) < frame_line, "chgcentre is not checked before the concatenation or the resume"
+    assert max(concat[0], resume[0]) < frame_line, "the frame is recorded before the concatenation or the resume"
 
 
 def test_a_ground_fixed_term_is_removed_after_chgcentre():
@@ -553,10 +565,11 @@ def refused_at_step(c, why):
 
 def test_the_input_frame_gate():
     """the image stage's record of the sets' w before chgcentre, measured in chunks: a w that moves by more than 1 mm on a
-    baseline or is not finite, a resumed MS without a record, a record of another MS's rows or of another chgcentre refuses
-    the hour at the record (the subband fails before chgcentre), and the step refuses the same records before it writes
-    anything; a new concatenation keeps its refused record; a resumed MS keeps its concatenation's record and is not
-    measured again; with the step off nothing is recorded"""
+    baseline or is not finite, a resumed MS without a record, or a record of another MS's rows refuses the hour at the
+    record (the subband fails before chgcentre), and the step refuses the same records before it writes anything, and a
+    record without a measured chgcentre sign; a record naming another chgcentre build is not refused; a new concatenation
+    keeps its refused record; a resumed MS keeps its concatenation's record and is not measured again; with the step off
+    nothing is recorded"""
     nb = NA * (NA + 1) // 2
     old_chunk = hv.CHUNK_ROWS
     try:
@@ -566,7 +579,7 @@ def test_the_input_frame_gate():
         assert rec["passed"] and rec["max_spread_m"] == 0 and rec["baselines"] == NA * (NA - 1) // 2 and rec["rows"] == nb * NT
         assert rec["max_spread_baseline"] is None and " on baseline" not in hv._frame_text(rec), rec   # no w moves: none named
         assert rec["version"] == hv.FRAME_VERSION and rec["tolerance_m"] == hv.W_SPREAD_TOL_M == 1e-3, rec
-        assert rec["chgcentre"] == {"path": hv.CHGCENTRE_BIN, "sha256": hv.CHGCENTRE_SHA256}, rec
+        assert rec["chgcentre"] == hv.chgcentre_provenance(), rec
         rows7 = np.arange(7, nb * NT, nb)                                 # baseline 7 = antennas (1, 3)
         c["UVW"][:, 2] = 3.0
         c["UVW"][rows7[-1], 2] = 3.002                                    # row 172, in the 25th chunk: 2 mm
@@ -576,7 +589,10 @@ def test_the_input_frame_gate():
         assert abs(rec["max_spread_m"] - 0.002) < 1e-12 and rec["max_spread_baseline"] == [1, 3], rec
         refused_at_step(c, "not fixed per baseline over the hour before chgcentre")
         c["UVW"][rows7, 2] = 3.0 + 0.0009 * np.arange(NT) / (NT - 1)     # 0.9 mm: accepted
-        assert hv.record_input_frame(FakeTable, "hour.ms", False, "50MHz", LOG)["passed"] and isinstance(run(), dict)
+        assert hv.record_input_frame(FakeTable, "hour.ms", False, "50MHz", LOG)["passed"]
+        refused_at_step(c, "no measured chgcentre sign")
+        measured()
+        assert isinstance(run(), dict)
         del c[hv.COLUMN]
         c["UVW"][9, 2] = np.nan
         refused_at_record(c, "1 rows with a non-finite w")
@@ -591,12 +607,17 @@ def test_the_input_frame_gate():
         c["UVW"][rows7, 2] = 0.5 * np.arange(NT)                           # as after a chgcentre
         assert hv.record_input_frame(FakeTable, "hour.ms", True, "50MHz", LOG) == json.loads(kept)
         assert c["_keywords"][hv.FRAME_KEYWORD] == kept
-        for k, v, why in (("rows", nb * NT - 1, "rows and the MS has 180: not this MS's record"),
-                          ("chgcentre", {"path": "/usr/bin/chgcentre", "sha256": "0" * 64}, "whose sign (CHGCENTRE_SIGN = 1)"),
-                          ("chgcentre", None, "names chgcentre None with sha256 None")):
-            c["_keywords"][hv.FRAME_KEYWORD] = json.dumps(dict(json.loads(kept), **{k: v}))
-            refused_at_record(c, why, resumed=True)
-            refused_at_step(c, why)
+        c["_keywords"][hv.FRAME_KEYWORD] = json.dumps(dict(json.loads(kept), rows=nb * NT - 1))
+        refused_at_record(c, "rows and the MS has 180: not this MS's record", resumed=True)
+        refused_at_step(c, "rows and the MS has 180: not this MS's record")
+        for v in (None, {"sign": None}, {"sign": 0}, {"sign": 2}):         # the record needs no sign; the step does
+            c["_keywords"][hv.FRAME_KEYWORD] = json.dumps(dict(json.loads(kept), chgcentre_sign=v))
+            assert hv.record_input_frame(FakeTable, "hour.ms", True, "50MHz", LOG)["passed"]
+            refused_at_step(c, "no measured chgcentre sign")
+        other = {"path": "/usr/bin/chgcentre", "sha256": "0" * 64}        # another build: not refused
+        c["_keywords"][hv.FRAME_KEYWORD] = json.dumps(dict(json.loads(kept), chgcentre=other))
+        assert hv.record_input_frame(FakeTable, "hour.ms", True, "50MHz", LOG)["chgcentre"] == other
+        assert isinstance(run(), dict)
         c = make_ms(frame=False)
         refused_at_record(c, "re-run from the concatenation", resumed=True)
         assert "_keywords" not in c
@@ -610,37 +631,87 @@ def test_the_input_frame_gate():
         hv.CHUNK_ROWS = old_chunk
 
 
-def test_chgcentre_is_pinned():
-    """with the step on, the image stage runs the chgcentre whose sign was measured, by its path, after checking its sha256
-    before any work: a different or missing binary refuses there and at the record of a new concatenation, which then writes
-    no record; with the step off, the first chgcentre on PATH as before and no check"""
-    assert PINNED_CHGCENTRE == ("/opt/bin/chgcentre", "430bd3c27f0121a82a0821eead01c497ff3c97434aeffab3158742ff68555f5e")
-    assert hv.check_chgcentre() == {"path": hv.CHGCENTRE_BIN, "sha256": hv.CHGCENTRE_SHA256}
-    assert hv.chgcentre_path() == hv.CHGCENTRE_BIN
-    other, other_sha = stand_in("chgcentre_rebuilt", b"another build of chgcentre\n")
-    old = hv.CHGCENTRE_BIN
+def test_chgcentre_s_sign_is_measured_on_every_run():
+    """no chgcentre build is pinned: its sign is measured right after it from the probe kept right before it, so chgcentre
+    with either sign convention leaves the step's column right (the ground term removed, as in
+    test_a_ground_fixed_term_is_removed_after_chgcentre), also after a resumed run re-phases the hour again; the records
+    hold the measured sign, and the frame record names the chgcentre on PATH with its sha256, whatever build it is; a
+    rotation of another form, an amplitude change, no probe, or no probe sample moved refuses the hour at the measurement
+    (whose refusal keeps its measurement in the record), and the step refuses that record; off, nothing is measured"""
+    nb = NA * (NA + 1) // 2
+    for sign in (1, -1):
+        c = make_ms()
+        c["DATA"][..., 1:3] = np.tile(c["DATA"][:nb, :, 1:3], (NT, 1, 1))     # XY and YX: the ground term alone
+        ground = np.abs(c["DATA"][:nb, :, 1:3]).max()
+        rephase(c, sign=sign)
+        meas = json.loads(c["_keywords"][hv.FRAME_KEYWORD])["chgcentre_sign"]
+        res = meas["max_rel_residual"]
+        assert meas["sign"] == sign and meas["samples"] == 10 * NT * 2 * 4, meas    # 120 cross rows x 2 channels x 4
+        assert res["%+d" % sign] < 1e-6 and res["%+d" % -sign] > 0.1, meas
+        v = c["DATA"].copy()
+        rec = run()
+        assert rec["chgcentre_sign"] == sign, rec
+        out, f = c[hv.COLUMN], c["FLAG"]
+        ok = np.zeros(out.shape, bool)
+        for b in range(nb):
+            rows = np.arange(b, len(v), nb)
+            ok[rows] = (~f[rows]).sum(axis=0) >= max(2, hv.MIN_FRAC * NT)
+        sub = ok[..., 1:3]
+        assert sub.sum() == (nb * NC * 2 - 2) * NT and np.abs(out[..., 1:3][sub]).max() < 1e-5 * ground, sign
+        # a resumed run re-phases the hour again: the probe of the concatenation still gives the sign
+        del c[hv.COLUMN]
+        dw2 = np.where(c["ANTENNA1"] != c["ANTENNA2"], 37.0 + 0.1 * np.arange(len(v)) % 11, 0.0)
+        q = np.exp(-1j * (sign * 2 * np.pi / hv.C_M_S) * dw2[:, None] * FREQ[None, :])[:, :, None]
+        c["DATA"] = (c["DATA"] * q).astype(np.complex64)
+        c["UVW"][:, 2] += dw2
+        assert hv.record_input_frame(FakeTable, "hour.ms", True, "50MHz", LOG)
+        assert hv.measure_chgcentre_sign(FakeTable, "hour.ms", "50MHz", LOG)["sign"] == sign
+        assert run()["chgcentre_sign"] == sign
+    # the record names the chgcentre on PATH, any build; none on PATH: both None
+    old_path = os.environ.get("PATH", "")
     try:
-        for path, why in ((other, f"has sha256 {other_sha}, not {hv.CHGCENTRE_SHA256}, the binary whose sign"),
-                          (other + "_missing", "is missing")):
-            hv.CHGCENTRE_BIN = path
-            try:
-                hv.check_chgcentre()
-                raise AssertionError(f"not refused: {path}")
-            except RuntimeError as e:
-                assert why in str(e), e
-            c = make_ms(frame=False)
-            try:
-                hv.record_input_frame(FakeTable, "hour.ms", False, "50MHz", LOG)
-                raise AssertionError(f"the record did not refuse: {path}")
-            except RuntimeError as e:
-                assert str(e).startswith("50MHz: the hour V input-frame check failed: chgcentre") and why in str(e), e
-            assert "_keywords" not in c
+        path, sha = stand_in("chgcentre", b"a future build of chgcentre\n")
+        os.environ["PATH"] = _BIN_DIR + os.pathsep + old_path
+        c = make_ms()
+        assert json.loads(c["_keywords"][hv.FRAME_KEYWORD])["chgcentre"] == {"path": os.path.realpath(path), "sha256": sha}
+        os.environ["PATH"] = os.path.join(_BIN_DIR, "none")
+        assert hv.chgcentre_provenance() == {"path": None, "sha256": None}
     finally:
-        hv.CHGCENTRE_BIN = old
+        os.environ["PATH"] = old_path
+
+    def refused(c, why, failed=False, samples=True):
+        try:
+            hv.measure_chgcentre_sign(FakeTable, "hour.ms", "50MHz", LOG)
+        except RuntimeError as e:
+            head = "failed" if failed else "refused the hour"
+            assert str(e).startswith(f"50MHz: the chgcentre sign measurement {head}: ") and why in str(e), e
+            if not failed:
+                meas = json.loads(c["_keywords"][hv.FRAME_KEYWORD])["chgcentre_sign"]
+                assert meas["sign"] is None and (meas["samples"] > 0) == samples, meas
+                refused_at_step(c, "no measured chgcentre sign")
+            return
+        raise AssertionError(f"not refused at the measurement: {why}")
+
+    for change in (lambda d: d * np.float32(1.01), np.conj):           # an amplitude change; a rotation of another form
+        c = make_ms()
+        rephase(c, measure=False)
+        c["DATA"] = change(c["DATA"]).astype(np.complex64)
+        refused(c, "neither sign fits: chgcentre did something other than the rotation")
+    c = make_ms()                                                       # w zero: no probe sample moved
+    refused(c, "both signs fit: no probe sample moved enough to tell")
+    c = make_ms()                                                       # a probe of zeros: nothing to measure
+    rephase(c, measure=False)
+    probe = json.loads(c["_keywords"][hv.PROBE_KEYWORD])
+    c["_keywords"][hv.PROBE_KEYWORD] = json.dumps(dict(probe, re=[0.0] * len(probe["re"]), im=[0.0] * len(probe["im"])))
+    refused(c, "no probe sample has a nonzero, finite value", samples=False)
+    c = make_ms()
+    del c["_keywords"][hv.PROBE_KEYWORD]
+    refused(c, "re-run from the concatenation", failed=True)
     on = hv.HOUR_V_OWN_MEAN_SUBTRACT
     try:
         hv.HOUR_V_OWN_MEAN_SUBTRACT = False
-        assert hv.check_chgcentre() is None and hv.chgcentre_path() == "chgcentre"
+        c = make_ms(frame=False)
+        assert hv.measure_chgcentre_sign(FakeTable, "hour.ms", "50MHz", LOG) is None and "_keywords" not in c
     finally:
         hv.HOUR_V_OWN_MEAN_SUBTRACT = on
 
@@ -792,7 +863,7 @@ TESTS = [test_the_mean_of_xy_and_yx_is_zero_where_subtracted, test_xx_yy_flags_a
          test_off_wrong_correlations_and_errors,
          test_only_the_hour_v_step_reads_the_column, test_process_subband_images_every_step_through_the_step,
          test_a_ground_fixed_term_is_removed_after_chgcentre, test_a_phase_center_term_survives,
-         test_the_column_is_the_studys_number_in_the_sets_frame, test_the_input_frame_gate, test_chgcentre_is_pinned,
+         test_the_column_is_the_studys_number_in_the_sets_frame, test_the_input_frame_gate, test_chgcentre_s_sign_is_measured_on_every_run,
          test_an_unflagged_nan_is_left_out_of_the_mean, test_too_little_free_space_refuses,
          test_a_failed_step_leaves_no_column, test_the_record_goes_to_qa_and_is_returned,
          test_an_interrupted_hour_v_image_still_removes_the_column, test_more_than_one_spectral_window_is_refused,
