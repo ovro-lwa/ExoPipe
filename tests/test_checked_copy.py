@@ -495,8 +495,8 @@ def test_staging_record(tmp_path, monkeypatch):
         shutil.rmtree(v)
     ps.stage_and_calibrate(found, work, '59MHz', 'bp', 'xy', str(tmp_path))
     rec = json.load(open(path))
-    assert sorted(rec) == ['copy_attempts_above_1', 'found', 'removed_at_calibration', 'removed_at_zero_flag', 'setup_utc',
-                           'staged', 'subband', 'zero_flags']
+    assert sorted(rec) == ['bad_antennas', 'copy_attempts_above_1', 'found', 'removed_at_calibration', 'removed_at_zero_flag',
+                           'setup_utc', 'staged', 'subband', 'zero_flags']
 
 
 def test_staging_refusal_recorded(tmp_path, monkeypatch):

@@ -126,9 +126,10 @@ def run_subprocess(cmd, description):
 
 def stage_and_calibrate(archive_files, work_dir, subband, bp_table, xy_table, script_dir):
     """Stage the archived sets (checked copies: a set that cannot be copied whole REFUSES the subband, the error is raised),
-    flag bad antennas, apply the calibration (a set that fails it is removed, as before), and write the subband's staging
-    record (QA/staging_record_<subband>.json): the sets found, staged (copy attempts where more than 1), removed at
-    calibration. The record is started anew (an earlier run's fields are not kept). Returns the calibrated sets."""
+    flag bad antennas (a failed MNC lookup REFUSES the subband, utils.MncLookupFailed raised), apply the calibration (a set
+    that fails it is removed, as before), and write the subband's staging record (QA/staging_record_<subband>.json): the
+    sets found, staged (copy attempts where more than 1), each set's bad-antenna lookup, removed at calibration, or the
+    refusal. The record is started anew (an earlier run's fields are not kept). Returns the calibrated sets."""
     found = [os.path.basename(f) for f in archive_files]
     attempts = {}
     try:
@@ -158,9 +159,25 @@ def stage_and_calibrate(archive_files, work_dir, subband, bp_table, xy_table, sc
         zero_flags[os.path.basename(ms)] = {'zero_visibilities': int(z), 'newly_flagged': int(k)}
         ms_files.append(ms)
 
-    # Flag bad antennas (via MNC health data in 'development' conda env)
+    # Flag bad antennas: the MNC antenna-health record nearest each set's start, its MJD in days (OBSERVATION TIME_RANGE is
+    # MJD seconds; before this the seconds went to the helper as days). A failed lookup REFUSES the subband (FINDING-20261128-
+    # V2-PHASE1-FLAGGING-COPY-RAWFORMAT item 1; PR #157 fix round 2): before it, the failure returned False unread and the
+    # bad antennas went unflagged without a trace. Each set's lookup (requested and matched MJD, gap in days, bad
+    # correlators) goes into the staging record; the gap is recorded, no threshold applies.
+    bad_antennas = []
     for ms in ms_files:
-        utils.run_antenna_flagging(ms, {}, script_dir, logger)
+        try:
+            bad_antennas.append(utils.run_antenna_flagging(ms, {}, script_dir, logger))
+        except utils.MncLookupFailed as e:
+            logger.critical(f"Bad-antenna lookup failed, subband {subband} refused ({len(ms_files)} staged sets removed): {e}")
+            for m in ms_files:             # the refused subband's staged sets are removed, as a staging refusal's are
+                shutil.rmtree(m, ignore_errors=True)
+            utils.update_staging_record(work_dir, subband, {
+                'found': found, 'staged': [os.path.basename(m) for m in staged], 'copy_attempts_above_1': attempts,
+                'zero_flags': zero_flags, 'removed_at_zero_flag': removed_zero, 'bad_antennas': bad_antennas,
+                'antenna_lookup_refused': str(e), 'removed_at_refusal': [os.path.basename(m) for m in ms_files],
+                'setup_utc': datetime.utcnow().isoformat(timespec='seconds')}, fresh=True)
+            raise
 
     # Apply bandpass + XY-phase calibration
     valid_ms_files, removed = [], []
@@ -174,7 +191,7 @@ def stage_and_calibrate(archive_files, work_dir, subband, bp_table, xy_table, sc
 
     utils.update_staging_record(work_dir, subband, {
         'found': found, 'staged': [os.path.basename(m) for m in staged], 'copy_attempts_above_1': attempts,
-        'zero_flags': zero_flags, 'removed_at_zero_flag': removed_zero,
+        'zero_flags': zero_flags, 'removed_at_zero_flag': removed_zero, 'bad_antennas': bad_antennas,
         'removed_at_calibration': removed, 'setup_utc': datetime.utcnow().isoformat(timespec='seconds')}, fresh=True)
     return valid_ms_files
 

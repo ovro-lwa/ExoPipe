@@ -47,8 +47,9 @@ def get_bad_correlators_from_anthealth(mjd_time):
         traceback.print_exc(file=sys.stderr)
         raise
     
-    # Map signal names (e.g., 'LWA-001A') to correlator numbers.
-    correlators = []
+    # Map signal names (e.g., 'LWA-001A') to correlator numbers. A name that cannot be mapped FAILS the lookup (exit 1;
+    # the pipeline refuses the subband): dropping it would leave a bad antenna unflagged under a successful record.
+    correlators, unmapped = [], []
     for name in bad_signal_names:
         try:
             # Strip polarization identifiers ('A' or 'B')
@@ -56,9 +57,11 @@ def get_bad_correlators_from_anthealth(mjd_time):
             corr_num = mapping.antname_to_correlator(ant_name)
             correlators.append(int(corr_num))
         except Exception as e:
-            # Log mapping errors but continue
-            print(f"WARNING: Could not map antenna name '{name}' to correlator: {e}", file=sys.stderr)
-            
+            unmapped.append(name)
+            print(f"ERROR: Could not map antenna name '{name}' to correlator: {e}", file=sys.stderr)
+    if unmapped:
+        raise RuntimeError(f"{len(unmapped)} bad antenna name(s) could not be mapped to correlators: {unmapped}")
+
     # Return unique, sorted list of correlator numbers
     # Ensure closest_mjd is a standard float for JSON serialization
     return sorted(list(set(correlators))), float(closest_mjd)
@@ -89,7 +92,8 @@ def main():
         print(json.dumps(output))
 
     except Exception as e:
-        # Errors are already logged in the helper function or above, just exit with failure code
+        # Logged above where it arose; the last stderr line names it for the pipeline's refusal
+        print(f"ERROR: {type(e).__name__}: {e}", file=sys.stderr)
         sys.exit(1)
 
 if __name__ == "__main__":
