@@ -182,3 +182,5 @@ jobs:
         run: python tests/test_hot_baselines_item3.py
       - name: ruled Phase 1 values - every RULED key exists, its ruling ID has the ledger's form (a ledger row on a local run), its value is the pinned one
         run: python tests/test_ruled_config.py
+      - name: AOFlagger strategy (peel-port item 8) - detection on XY and YX only, the ruled file and its sha256, one line changed from today's, only the tested binary, the MS's record decides a rerun, a failed run leaves no record and its resume is refused, process_subband checks first and its one AOFlagger call is the step's (syntax tree), nothing reads AOFLAGGER_STRATEGY
+        run: python tests/test_aoflagger_item8.py

@@ -27,6 +27,7 @@ from astropy.wcs import WCS
 
 from exopipe.common import pipeline_config as config
 from exopipe.phase2 import pipeline_utils as utils
+from exopipe.phase1 import aoflagger_step   # step 3's AOFlagger strategy (light imports; tested in CI)
 from exopipe.phase1 import hot_baseline_step   # step 5 (light imports; tested in CI)
 from exopipe._safe_copy import checked_copy
 from casacore.tables import table
@@ -137,6 +138,25 @@ def stage_and_calibrate(archive_files, work_dir, subband, bp_table, xy_table, sc
                                     fresh=True)
         raise
 
+    # Exactly-zero visibilities flagged first, on each staged set (Gregg 2026-11-30, the zero flag as Phase 1's first
+    # flagging step: "Approved."): lost data arrive as unflagged exact zeros, and the PEEL stage solves on each set before the
+    # image stage concatenates them, so each set is flagged here, before the bad-antenna flags, the calibration and the peel.
+    # FLAG becomes the old flags OR (DATA == 0); DATA is not changed.  A set whose zero flag fails is removed, as a set that
+    # fails calibration is.  The image stage flags exact zeros again on the concatenation (aoflagger_step.run_step).
+    zero_flags, removed_zero = {}, []
+    staged = list(ms_files)
+    ms_files = []
+    for ms in staged:
+        try:
+            z, k = aoflagger_step.flag_exact_zeros(table, ms)
+        except Exception as e:
+            logger.warning(f"Zero flag failed for {os.path.basename(ms)} ({e})  removing.")
+            shutil.rmtree(ms)
+            removed_zero.append({'name': os.path.basename(ms), 'error': str(e)})
+            continue
+        zero_flags[os.path.basename(ms)] = {'zero_visibilities': int(z), 'newly_flagged': int(k)}
+        ms_files.append(ms)
+
     # Flag bad antennas (via MNC health data in 'development' conda env)
     for ms in ms_files:
         utils.run_antenna_flagging(ms, {}, script_dir, logger)
@@ -152,7 +172,8 @@ def stage_and_calibrate(archive_files, work_dir, subband, bp_table, xy_table, sc
             removed.append(os.path.basename(ms))
 
     utils.update_staging_record(work_dir, subband, {
-        'found': found, 'staged': [os.path.basename(m) for m in ms_files], 'copy_attempts_above_1': attempts,
+        'found': found, 'staged': [os.path.basename(m) for m in staged], 'copy_attempts_above_1': attempts,
+        'zero_flags': zero_flags, 'removed_at_zero_flag': removed_zero,
         'removed_at_calibration': removed, 'setup_utc': datetime.utcnow().isoformat(timespec='seconds')}, fresh=True)
     return valid_ms_files
 
@@ -495,6 +516,10 @@ def run_stage_image(args):
         concat_ms = None
         skip_to_science = getattr(args, 'resume_science', False)
         subband_val = org_args.subband if org_args else args.subband
+        # peel-port item 8: the AOFlagger strategy and binary are checked before any work (the per-snapshot sets are
+        # deleted after the concatenation)
+        if not skip_to_science:
+            aoflagger_step.check()
 
         if skip_to_science:
             # Skip concat, AOFlagger, wsclean, PB correction  go straight to science
@@ -552,10 +577,15 @@ def run_stage_image(args):
                 ['chgcentre', concat_ms, f"{hour_int:02d}h30m00s", "37d12m57.057s"],
                 "Phase Center Change"
             )
-            run_subprocess(
-                ['aoflagger', '-strategy', config.AOFLAGGER_STRATEGY, concat_ms],
-                "AOFlagger (Post-Concat)"
-            )
+            # exactly-zero visibilities flagged, then AOFlagger; the MS's AOFLAGGER_FLAGS record decides a resumed run:
+            # same strategy, binary and zero flagging, not rerun; else refused
+            aoflagger_step.run_step(table, concat_ms, bool(getattr(args, 'resume_ms', None)), run_subprocess, logger)
+            # its provenance (Gregg 2026-11-30, decision e): the record's cards go into every FITS file wsclean writes from
+            # this hour (stamped after each run, before the PB-corrected and dewarped copies and the stacks, which copy the
+            # header), and the record into the subband's QA record
+            aof_record = aoflagger_step.held_record(table, concat_ms)
+            aof_cards = aoflagger_step.header_cards(aof_record)
+            utils.update_staging_record(args.work_dir, subband_val, {'aoflagger_flags': aoflagger_step.qa_fields(aof_record)})
 
             # --- 4. PILOT SNAPSHOT QA ---
             try:
@@ -585,6 +615,9 @@ def run_stage_image(args):
                 os.path.join(args.work_dir, "snapshots"),
                 pilot_name, concat_ms, n_ints, logger
             )
+            n_stamped = aoflagger_step.stamp(
+                glob.glob(os.path.join(args.work_dir, "snapshots", f"{pilot_name}-*.fits")), aof_cards)
+            logger.info(f"AOFlagger provenance cards written into {n_stamped} pilot snapshot files")
 
             # QA: Flag bad integrations based on Stokes V RMS
             pilot_v = sorted(glob.glob(
@@ -652,6 +685,8 @@ def run_stage_image(args):
 
                 # Add timestamps to interval outputs
                 utils.add_timestamps_to_images(target_dir, base, concat_ms, n_out, logger)
+                n_stamped = aoflagger_step.stamp(glob.glob(os.path.join(target_dir, f"{base}-*.fits")), aof_cards)
+                logger.info(f"AOFlagger provenance cards written into {n_stamped} files of {base}")
 
                 # Apply Primary Beam Correction
                 if apply_pb_correction:
