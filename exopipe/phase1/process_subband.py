@@ -169,11 +169,14 @@ def stage_and_calibrate(archive_files, work_dir, subband, bp_table, xy_table, sc
         try:
             bad_antennas.append(utils.run_antenna_flagging(ms, {}, script_dir, logger))
         except utils.MncLookupFailed as e:
-            logger.critical(f"Bad-antenna lookup failed, subband {subband} refused: {e}")
+            logger.critical(f"Bad-antenna lookup failed, subband {subband} refused ({len(ms_files)} staged sets removed): {e}")
+            for m in ms_files:             # the refused subband's staged sets are removed, as a staging refusal's are
+                shutil.rmtree(m, ignore_errors=True)
             utils.update_staging_record(work_dir, subband, {
                 'found': found, 'staged': [os.path.basename(m) for m in staged], 'copy_attempts_above_1': attempts,
                 'zero_flags': zero_flags, 'removed_at_zero_flag': removed_zero, 'bad_antennas': bad_antennas,
-                'antenna_lookup_refused': str(e), 'setup_utc': datetime.utcnow().isoformat(timespec='seconds')}, fresh=True)
+                'antenna_lookup_refused': str(e), 'removed_at_refusal': [os.path.basename(m) for m in ms_files],
+                'setup_utc': datetime.utcnow().isoformat(timespec='seconds')}, fresh=True)
             raise
 
     # Apply bandpass + XY-phase calibration

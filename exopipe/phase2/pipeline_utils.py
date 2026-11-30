@@ -277,6 +277,7 @@ class MncLookupFailed(RuntimeError):
 
 
 MNC_RECORD_KEYS = ('requested_mjd', 'data_timestamp_mjd', 'bad_correlator_numbers')
+MNC_HELPER_TIMEOUT_S = 600     # the helper takes ~5 s; an antenna-health store that accepts but never answers would hang setup
 
 
 def mjd_from_ms_time(seconds):
@@ -290,8 +291,10 @@ def run_antenna_flagging(ms_path, context, script_dir, logger):
     Returns the lookup record: the set, the requested MJD (the set's start, OBSERVATION TIME_RANGE converted from MJD
     seconds), the matched health-record MJD, their gap in days (matched minus requested), and the bad correlator
     numbers. Raises MncLookupFailed, naming the cause, when the set's start time cannot be read, when the helper is
-    missing, exits with an error or prints no valid JSON record, or when the flag write fails. An empty bad-antenna list
-    is a success only when it comes from a valid record."""
+    missing, cannot be run, runs past MNC_HELPER_TIMEOUT_S, exits with an error (it does when an antenna name cannot be
+    mapped to a correlator) or prints no valid JSON record (a matched MJD that is not a finite number, a correlator that is
+    not an integer), or when the flag write fails. An empty bad-antenna list is a success only when it comes from a valid
+    record."""
     name = os.path.basename(os.path.normpath(ms_path))
     try:
         with pt.table(os.path.join(ms_path, 'OBSERVATION'), ack=False) as t:
@@ -312,7 +315,7 @@ def run_antenna_flagging(ms_path, context, script_dir, logger):
 
     cmd = ['conda', 'run', '-n', 'development', 'python', helper_script, repr(obs_mjd)]
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=MNC_HELPER_TIMEOUT_S)
     except Exception as e:
         raise MncLookupFailed(f"{name}: the MNC helper could not be run: {type(e).__name__}: {e}") from e
     if res.returncode != 0:
@@ -331,11 +334,16 @@ def run_antenna_flagging(ms_path, context, script_dir, logger):
     try:
         if data is None or any(k not in data for k in MNC_RECORD_KEYS):
             raise ValueError(f"no JSON record with {', '.join(MNC_RECORD_KEYS)}")
-        matched_mjd = float(data['data_timestamp_mjd'])
+        matched_mjd = data['data_timestamp_mjd']
+        if isinstance(matched_mjd, bool) or not isinstance(matched_mjd, (int, float)) or not np.isfinite(matched_mjd):
+            raise ValueError(f"data_timestamp_mjd {matched_mjd!r} is not a finite number")
+        matched_mjd = float(matched_mjd)
         bad = data['bad_correlator_numbers']
         if not isinstance(bad, list):
             raise ValueError(f"bad_correlator_numbers is {type(bad).__name__}, not a list")
-        bad = sorted({int(x) for x in bad})
+        if any(type(x) is not int for x in bad):           # never coerced: "3", 3.7 and true are refused
+            raise ValueError(f"bad_correlator_numbers holds a value that is not an integer: {bad!r}")
+        bad = sorted(set(bad))
     except Exception as e:
         raise MncLookupFailed(f"{name}: the MNC helper printed no valid record ({e}); its output ended: "
                               f"{(res.stdout or '').strip()[-300:]!r}") from e

@@ -8,14 +8,19 @@ antennas unflagged and no trace (FINDING-20261128-V2-PHASE1-FLAGGING-COPY-RAWFOR
 
 1. The start time is converted to MJD days (a real TIME_RANGE value: 58809.316079 d = 2019-11-22T07:35:09.237 UTC) and passed at
    full precision.
-2. A helper that exits with an error (the etcd failure of 2026-11-30), prints no JSON, prints JSON without the record's keys or
-   a list that is not a list, an unreadable start time and a failed flag write each raise MncLookupFailed naming the set and
-   the cause, with nothing flagged where the lookup failed.
+2. A helper that exits with an error (the etcd failure of 2026-11-30), prints no JSON, prints JSON without the record's keys,
+   a list that is not a list, a correlator that is not an integer ("3", 3.7, true, null: never coerced) or a matched MJD that
+   is not a finite number (NaN, Infinity, a string, true); a missing helper, a helper that cannot be run or runs past
+   MNC_HELPER_TIMEOUT_S (passed to the run); an unreadable start time and a failed flag write each raise MncLookupFailed
+   naming the set and the cause, with nothing flagged where the lookup failed.
 3. A valid record flags its bad correlators (sorted, unique) and returns the requested and matched MJDs and their gap; an empty
    list is a success only from a valid record.
 4. stage_and_calibrate: each set's lookup goes into the staging record ('bad_antennas'); a failed lookup records the sets
-   looked up so far and the refusal ('antenna_lookup_refused'), raises, and no set is calibrated; a later successful setup
-   starts the record anew.
+   looked up so far and the refusal ('antenna_lookup_refused'), removes the subband's staged sets ('removed_at_refusal', as a
+   staging refusal does), raises, and no set is calibrated; a later successful setup starts the record anew.
+5. tools/get_bad_antennas_mnc.py (stub mnc and lwa_antpos modules): a bad antenna name that cannot be mapped to a correlator
+   fails the helper (exit 1, the name on its last stderr line, no record printed) instead of being dropped from a successful
+   record; mapped names give sorted unique correlators.
 Data-free: casacore, casatasks and bdsf stubbed where absent; everything under pytest's tmp_path.
 """
 import json
@@ -82,10 +87,13 @@ class _ObsTable:
 def _mnc_env(monkeypatch, result, flagdata_fails=False):
     """The lookup's externals replaced: the OBSERVATION read, the helper run (result: (status, stdout, stderr)) and
     flagdata. Returns the calls."""
-    calls = {'cmd': [], 'flagdata': []}
+    calls = {'cmd': [], 'kw': [], 'flagdata': []}
 
     def run(cmd, **k):
         calls['cmd'].append(cmd)
+        calls['kw'].append(k)
+        if isinstance(result, BaseException):
+            raise result
         st, out, err = result
         return types.SimpleNamespace(returncode=st, stdout=out, stderr=err)
 
@@ -120,7 +128,10 @@ def test_start_time_in_mjd_days():
     ('JSON without the keys', (0, json.dumps({'bad_correlator_numbers': []}), ''), 'printed no valid record'),
     ('list is not a list', (0, json.dumps(dict(requested_mjd=1, data_timestamp_mjd=1, bad_correlator_numbers=None)), ''),
      'printed no valid record'),
-])
+] + [('correlator %r' % (x,), (0, json.dumps(dict(requested_mjd=1, data_timestamp_mjd=1.0, bad_correlator_numbers=[2, x])), ''),
+      'holds a value that is not an integer') for x in ('3', 3.7, True, None)]
+  + [('matched MJD %r' % (t,), (0, json.dumps(dict(requested_mjd=1, data_timestamp_mjd=t, bad_correlator_numbers=[2])), ''),
+      'is not a finite number') for t in (float('nan'), float('inf'), '60665.0', True)])
 def test_failed_lookup_refuses(monkeypatch, label, result, want):
     calls = _mnc_env(monkeypatch, result)
     with pytest.raises(U.MncLookupFailed) as e:
@@ -128,6 +139,25 @@ def test_failed_lookup_refuses(monkeypatch, label, result, want):
     assert want in str(e.value) and str(e.value).startswith('a.ms: '), (label, str(e.value))
     assert calls['flagdata'] == [], label
     assert float(calls['cmd'][0][-1]) == _mjd(), calls['cmd']        # MJD in days, at full precision
+
+
+def test_missing_helper_refuses(monkeypatch):
+    calls = _mnc_env(monkeypatch, (0, _good(_mjd()), ''))
+    real = os.path.exists
+    monkeypatch.setattr(U.os.path, 'exists', lambda p: False if p.endswith('get_bad_antennas_mnc.py') else real(p))
+    with pytest.raises(U.MncLookupFailed) as e:
+        U.run_antenna_flagging('/x/a.ms', {}, '', LOG)
+    assert 'get_bad_antennas_mnc.py not found' in str(e.value) and calls['cmd'] == [] and calls['flagdata'] == []
+
+
+@pytest.mark.parametrize('exc', [FileNotFoundError(2, "No such file or directory: 'conda'"),
+                                 __import__('subprocess').TimeoutExpired(['conda'], 600)])
+def test_helper_cannot_run_or_times_out_refuses(monkeypatch, exc):
+    calls = _mnc_env(monkeypatch, exc)
+    with pytest.raises(U.MncLookupFailed) as e:
+        U.run_antenna_flagging('/x/a.ms', {}, '', LOG)
+    assert 'the MNC helper could not be run: ' + type(exc).__name__ in str(e.value) and calls['flagdata'] == [], str(e.value)
+    assert calls['kw'][0].get('timeout') == U.MNC_HELPER_TIMEOUT_S, calls['kw']
 
 
 def test_valid_record_flags_and_returns_the_lookup(monkeypatch):
@@ -196,6 +226,7 @@ def test_stage_records_each_lookup(tmp_path, monkeypatch):
     assert [os.path.basename(v) for v in valid] == names
     rec = json.load(open(os.path.join(work, 'QA', 'staging_record_50MHz.json')))
     assert rec['bad_antennas'] == [_rec(n) for n in names] and 'antenna_lookup_refused' not in rec
+    assert 'removed_at_refusal' not in rec and all(os.path.isdir(v) for v in valid)
     assert [c for c in calls if c[0] == 'calibration'] == [('calibration', n) for n in names]
 
 
@@ -212,12 +243,53 @@ def test_stage_refuses_on_a_failed_lookup(tmp_path, monkeypatch):
     rec = json.load(open(path))
     assert rec['bad_antennas'] == [_rec(names[0])] and 'exited with status 1' in rec['antenna_lookup_refused'], rec
     assert rec['staged'] == names and 'removed_at_calibration' not in rec
+    assert rec['removed_at_refusal'] == names and not any(os.path.exists(os.path.join(work, n)) for n in names), rec
     assert [c for c in calls if c[0] == 'calibration'] == [] and ('antennas', names[2]) not in calls, calls
     # the setup run again, now with a working lookup: a new record, the earlier refusal not kept
     monkeypatch.setattr(PS.utils, 'run_antenna_flagging', lambda ms, *a: _rec(os.path.basename(ms)))
     PS.stage_and_calibrate(found, work, '50MHz', 'bp', 'xy', str(tmp_path))
     rec = json.load(open(path))
     assert 'antenna_lookup_refused' not in rec and rec['bad_antennas'] == [_rec(n) for n in names]
+
+
+# 5. the helper ------------------------------------------------------------------------------------------------------------
+def _helper(monkeypatch, names, unmappable=()):
+    """tools/get_bad_antennas_mnc.py loaded with stub mnc.anthealth (the record 0.1 d before the requested MJD, the given
+    names) and lwa_antpos.mapping ('LWA-007' -> 7; the names in unmappable raise)"""
+    import importlib.util
+    anthealth = types.ModuleType('mnc.anthealth')
+    anthealth.get_badants = lambda kind, time: (time - 0.1, list(names))
+    mnc = types.ModuleType('mnc')
+    mnc.anthealth = anthealth
+    mapping = types.ModuleType('lwa_antpos.mapping')
+
+    def a2c(n):
+        if n in unmappable:
+            raise KeyError(n)
+        return int(n.split('-')[1])
+    mapping.antname_to_correlator = a2c
+    lap = types.ModuleType('lwa_antpos')
+    lap.mapping = mapping
+    for k, v in (('mnc', mnc), ('mnc.anthealth', anthealth), ('lwa_antpos', lap), ('lwa_antpos.mapping', mapping)):
+        monkeypatch.setitem(sys.modules, k, v)
+    spec = importlib.util.spec_from_file_location('get_bad_antennas_mnc_under_test',
+                                                  os.path.join(REPO, 'tools', 'get_bad_antennas_mnc.py'))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    assert m._mnc_available
+    return m
+
+
+def test_helper_maps_names_and_refuses_an_unmapped_one(monkeypatch, capsys):
+    monkeypatch.setattr(sys, 'argv', ['get_bad_antennas_mnc.py', '60665.29'])
+    _helper(monkeypatch, ['LWA-007A', 'LWA-003B', 'LWA-003A']).main()
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert out['bad_correlator_numbers'] == [3, 7] and abs(out['data_timestamp_mjd'] - 60665.19) < 1e-9, out
+    m = _helper(monkeypatch, ['LWA-007A', 'LWA-999A'], unmappable=('LWA-999',))
+    with pytest.raises(SystemExit) as e:
+        m.main()
+    cap = capsys.readouterr()
+    assert e.value.code == 1 and cap.out.strip() == '' and 'LWA-999A' in cap.err.strip().splitlines()[-1], cap
 
 
 if __name__ == '__main__':
