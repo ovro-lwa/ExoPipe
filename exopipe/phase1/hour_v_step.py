@@ -44,6 +44,11 @@ import time
 
 import numpy as np
 
+from exopipe.common.exclusions import SubbandRefusal     # a refusal here refuses the subband (process_subband records it)
+
+# the gates' names in a refused subband's record (exclusions.SubbandRefusal.step)
+FRAME_STEP, SIGN_STEP, MEAN_STEP = ("hour V input-frame check", "chgcentre sign measurement", "hour V own-hour mean step")
+
 # The step's v2-only rules are kept here, not in exopipe/common/pipeline_config.py: the dewarp content-test child imports
 # production's pipeline_config.py, and gate G-D0b (lib/dewarp/steps_common.CHILD_MODULES) requires it to equal the branch
 # text byte for byte.
@@ -230,9 +235,9 @@ def measure_chgcentre_sign(table, concat_ms, subband, logger):
     """The image stage's call right after chgcentre, when HOUR_V_OWN_MEAN_SUBTRACT is on: reads the probe's rows again
     (PROBE_KEYWORD, kept right before chgcentre by record_input_frame), finds chgcentre's sign (sign_residuals: the s whose
     largest relative residual is below SIGN_TOL) and writes the measurement into the FRAME_KEYWORD record as
-    "chgcentre_sign".  The hour is refused (RuntimeError naming the subband, after the measurement is written) when neither
-    sign fits, both do, no probe sample has a nonzero, finite value, or the MS has no probe or record; any other error
-    raises RuntimeError too.  Returns the
+    "chgcentre_sign".  The hour is refused (SubbandRefusal, a RuntimeError, naming the subband, step SIGN_STEP, after the
+    measurement is written) when neither sign fits, both do, no probe sample has a nonzero, finite value, or the MS has no
+    probe or record; any other error raises it too.  Returns the
     measurement (None when the step is off).  On a resumed MS, which chgcentre re-phases again, the probe of its
     concatenation is compared with the rows as they are now: two rotations of this form are one."""
     if not HOUR_V_OWN_MEAN_SUBTRACT:
@@ -257,7 +262,7 @@ def measure_chgcentre_sign(table, concat_ms, subband, logger):
             rec["chgcentre_sign"] = meas
             t.putkeyword(FRAME_KEYWORD, json.dumps(rec))
     except Exception as e:
-        raise RuntimeError(f"{subband}: the chgcentre sign measurement failed: {e}") from e
+        raise SubbandRefusal(f"{subband}: the chgcentre sign measurement failed: {e}", step=SIGN_STEP) from e
     text = (f"largest relative residual {meas['max_rel_residual']['+1']} for s = +1, {meas['max_rel_residual']['-1']} for "
             f"s = -1, over {meas['samples']} probe samples (tolerance {SIGN_TOL})")
     if meas["sign"] is None:
@@ -265,7 +270,7 @@ def measure_chgcentre_sign(table, concat_ms, subband, logger):
                "both signs fit: no probe sample moved enough to tell chgcentre's sign" if len(fit) == 2 else
                "neither sign fits: chgcentre did something other than the rotation exp(-s 2 pi i (w_new - w_old) nu / c)")
         logger.error(f"{subband}: the chgcentre sign measurement refuses the hour: {why}; {text}")
-        raise RuntimeError(f"{subband}: the chgcentre sign measurement refused the hour: {why}; {text}")
+        raise SubbandRefusal(f"{subband}: the chgcentre sign measurement refused the hour: {why}; {text}", step=SIGN_STEP)
     logger.info(f"{subband}: chgcentre's sign measured: s = {meas['sign']:+d}; {text}")
     return meas
 
@@ -299,7 +304,7 @@ def record_input_frame(table, concat_ms, resumed, subband, logger):
     sets' frame (_frame_problem without the sign: no record, another MS's rows, a w that moves by more than W_SPREAD_TOL_M
     or is not finite).  That is an input-data anomaly, so the subband fails here, as at
     the refusals of items 3 and 8; a new concatenation keeps its record as the evidence.  Returns the record (None when the
-    step is off); a refusal or any other error raises RuntimeError naming the subband."""
+    step is off); a refusal or any other error raises SubbandRefusal (a RuntimeError; step FRAME_STEP) naming the subband."""
     if not HOUR_V_OWN_MEAN_SUBTRACT:
         return None
     try:
@@ -316,10 +321,10 @@ def record_input_frame(table, concat_ms, resumed, subband, logger):
                 t.putkeyword(FRAME_KEYWORD, json.dumps(rec))
             problem = _frame_problem(rec, t.nrows(), need_sign=False)
     except Exception as e:
-        raise RuntimeError(f"{subband}: the hour V input-frame check failed: {e}") from e
+        raise SubbandRefusal(f"{subband}: the hour V input-frame check failed: {e}", step=FRAME_STEP) from e
     if problem:
         logger.error(f"{subband}: the hour V input frame refuses the hour: {problem}")
-        raise RuntimeError(f"{subband}: the hour V input-frame check refused the hour: {problem}")
+        raise SubbandRefusal(f"{subband}: the hour V input-frame check refused the hour: {problem}", step=FRAME_STEP)
     logger.info(f"{subband}: hour V input frame{' (the concatenation record, kept)' if resumed else ''}: {_frame_text(rec)}; "
                 f"chgcentre {rec['chgcentre']['path']}")
     return rec
@@ -454,7 +459,8 @@ def run_step(run, table, concat_ms, add_column, subband, logger):
     opens an MS (casacore's, or a test stand-in).  It refuses, before writing anything, unless the correlations are XX, XY,
     YX, YY, the MS has one spectral window, its FRAME_KEYWORD record lets the mean be taken in the sets' frame (_frame_gate:
     the MS's own rows, every baseline's w fixed, chgcentre's sign measured), and its file system has room for the column and the
-    imaging's outputs (_free_space_check).  A refusal or any other error raises RuntimeError naming the subband: the hour V
+    imaging's outputs (_free_space_check).  A refusal or any other error raises SubbandRefusal (a RuntimeError; step
+    MEAN_STEP) naming the subband: the hour V
     step is never imaged from a column the step did not finish."""
     if not run:
         return None
@@ -485,5 +491,5 @@ def run_step(run, table, concat_ms, add_column, subband, logger):
                     f"{nsub} of {nent} entries; {nlow} with too few unflagged samples left as they are; input frame:"
                     f" {_frame_text(frame)})")
     except Exception as e:
-        raise RuntimeError(f"{subband}: the hour V own-hour mean step failed: {e}") from e
+        raise SubbandRefusal(f"{subband}: the hour V own-hour mean step failed: {e}", step=MEAN_STEP) from e
     return rec

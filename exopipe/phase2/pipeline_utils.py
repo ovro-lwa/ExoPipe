@@ -32,6 +32,7 @@ from astropy.stats import mad_std
 import bdsf
 import traceback
 from exopipe._safe_copy import checked_copy, checked_untar
+from exopipe.common.exclusions import SubbandRefusal     # a Phase 1 gate's refusal (the refusal record, PR #157's rule)
 
 
 def get_logger(name):
@@ -170,12 +171,13 @@ CONCAT_ERROR_PATTERNS = ("FilebufIO::readBlock", "BucketCache", "RuntimeError", 
 CORRUPT_INPUT_SIGNATURES = ("FilebufIO::readBlock", "BucketCache")                           # e.g. BucketCache::getBucket
 
 
-class ConcatRefused(RuntimeError):
+class ConcatRefused(SubbandRefusal):
     """A concat attempt failed on an error that is not a corrupt input set auto-heal may prune: the subband is refused.
     .attempt is the attempt's index, .error_lines its CASA log's error lines."""
+    step = "concatenation"
 
     def __init__(self, message, attempt, error_lines):
-        RuntimeError.__init__(self, message)
+        SubbandRefusal.__init__(self, message)
         self.attempt = attempt
         self.error_lines = error_lines
 
@@ -271,9 +273,10 @@ def fix_field_id(ms_path, logger):
 
 
 # --- FLAGGING & QA ---
-class MncLookupFailed(RuntimeError):
+class MncLookupFailed(SubbandRefusal):
     """The MNC bad-antenna lookup for a set failed: its time could not be read, the helper is missing, exited with an
     error, or printed no valid record, or the flag write failed. The caller refuses the subband."""
+    step = "bad-antenna lookup"
 
 
 MNC_RECORD_KEYS = ('requested_mjd', 'data_timestamp_mjd', 'bad_correlator_numbers')

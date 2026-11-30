@@ -277,7 +277,9 @@ def make_summary_plot(source_name, df_res, save_dir, prefix=""):
     plt.close()
     print(f"Saved plot: {out_path}")
 
-def run_flux_check(run_dir):
+def run_flux_check(run_dir, exclude_subbands=()):
+    """exclude_subbands: subband directory names (e.g. '50MHz') whose images are not used: Phase 1's science aggregation
+    passes the subbands Phase 1 refused (post_process_science.refused_subbands)."""
     print("--- HYBRID FLUX CHECKER (Imfit + Imstat) ---")
     
     if not CASA_TASKS_AVAILABLE:
@@ -299,7 +301,7 @@ def run_flux_check(run_dir):
         pattern = os.path.join(run_dir, "*MHz", "I", "deep",
                                f"*Taper*Robust-0.75*{pat_suffix}")
         hits = sorted(glob.glob(pattern))
-        hits = [img for img in hits if "NoTaper" not in img]
+        hits = [img for img in hits if "NoTaper" not in img and img.split('/')[-4] not in exclude_subbands]
         if pat_suffix == '*pbcorr.fits':
             hits = [f for f in hits if 'dewarped' not in f]
         elif pat_suffix == '*image*.fits':

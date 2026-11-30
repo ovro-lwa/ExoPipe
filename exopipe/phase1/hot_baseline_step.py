@@ -25,6 +25,9 @@ import os
 import re
 
 from exopipe.common import pipeline_config as config
+from exopipe.common.exclusions import SubbandRefusal     # a failed step refuses the subband (process_subband records it)
+
+STEP = "hot-baseline step"                                 # the gate's name in a refused subband's record
 
 # The step's v2-only rule is kept here, not in exopipe/common/pipeline_config.py: the dewarp content-test child
 # imports production's pipeline_config.py, and gate G-D0b (lib/dewarp/steps_common.CHILD_MODULES) requires it to
@@ -151,18 +154,19 @@ def step_args(concat_ms, subband):
 def run_step(run_hot, worker, concat_ms, qa_dir, subband, logger):
     """Run the worker on concat_ms with its outputs in qa_dir when run_hot; returns whether it ran.  worker is the
     hot_baseline_worker module, or None when it could not be imported: refused when the step is on.  Any error of the
-    worker raises RuntimeError naming the subband; the working directory is restored either way."""
+    worker raises SubbandRefusal (step STEP; a RuntimeError) naming the subband; the working directory is restored either
+    way."""
     if not run_hot:
         return False
     if worker is None:
-        raise RuntimeError(f"{subband}: hot_baselines is on but the hot-baseline worker could not be imported")
+        raise SubbandRefusal(f"{subband}: hot_baselines is on but the hot-baseline worker could not be imported", step=STEP)
     concat_ms = os.path.abspath(concat_ms)       # before the chdir: a relative --resume_ms names it from the work dir
     cwd = os.getcwd()
     os.chdir(qa_dir)
     try:
         worker.run_diagnostics(step_args(concat_ms, subband), logger)
     except Exception as e:
-        raise RuntimeError(f"{subband}: the hot-baseline step failed: {e}") from e
+        raise SubbandRefusal(f"{subband}: the hot-baseline step failed: {e}", step=STEP) from e
     finally:
         os.chdir(cwd)
     return True

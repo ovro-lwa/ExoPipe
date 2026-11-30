@@ -4,6 +4,8 @@ post_process_science.py  Phase 2 Science Aggregation
 
 Runs AFTER all per-subband workers complete. Operates on Lustre.
 Steps:
+  0. Refused subbands: the night record QA/refused_subbands.csv names every subband Phase 1 refused (its REFUSED.json newer
+     than all of its images); none is used below, and a wideband band with a refused member is not formed (nor Full)
   1. Flux check (calibrator validation)
   2. Wideband stacking (inverse-variance weighted co-adds)
   3. Wideband transient search
@@ -13,7 +15,9 @@ Steps:
 MERGED: New version as base (wideband stacking, thermal noise, SMTP auth).
 """
 import argparse
+import csv
 import os
+import sys
 import glob
 import logging
 import pandas as pd
@@ -27,6 +31,7 @@ from email.mime.text import MIMEText
 from email.mime.base import MIMEBase
 from email import encoders
 from exopipe.phase3.lib.photometry import flux_check_cutout
+from exopipe.common import exclusions as phase1_exclusions   # the refusal record (REFUSED.json); light imports
 
 try:
     import transient_search as trans_tools
@@ -53,6 +58,69 @@ SECRETS_FILE = os.path.expanduser("~/pipeline_cred.json")
 
 EMAIL_REPORT_LINES = []
 ATTACHMENT_FILES = []
+REFUSED_SUBBANDS = {}      # {subband: reason}: the night's refused subbands (record_refused_subbands), named in the email
+
+# the wideband bands, (lowest, highest) subband frequency in MHz, highest excluded
+WIDEBAND_BANDS = {'Red': (18, 41), 'Green': (41, 64), 'Blue': (64, 85)}
+
+
+# --- REFUSED SUBBANDS (the refusal-record rule of closed PR #157, ported 2026-11-30) ---
+def refused_subbands(run_dir):
+    """{subband: reason} for the run's subband directories Phase 1 refused: REFUSED.json newer than all of its images, so
+    any image there is an earlier attempt's (exclusions.phase1_refusal)."""
+    dirs = {os.path.basename(d): d for d in glob.glob(os.path.join(run_dir, "*MHz")) if os.path.isdir(d)}
+    return phase1_exclusions.phase1_refused_subbands(dirs)
+
+
+def bands_not_formed(refused):
+    """The wideband bands not formed for refused subbands: each one's band, and Full with any (Gregg 2026-10-23: "If a
+    subband is missing the wideband does not get created"; never a restack with a subset)."""
+    out = set()
+    for sb in refused:
+        try:
+            f = float(sb.replace('MHz', ''))
+        except ValueError:
+            f = None
+        out |= {b for b, (lo, hi) in WIDEBAND_BANDS.items() if f is not None and lo <= f < hi}
+    if refused:
+        out.add('Full')
+    return out
+
+
+def _drop_refused(paths, run_dir, refused):
+    """paths without those under a refused subband's directory (run_dir/<subband>/...)."""
+    return [p for p in paths if os.path.relpath(p, run_dir).split(os.sep)[0] not in refused]
+
+
+def record_refused_subbands(run_dir):
+    """The night record of refused subbands, QA/refused_subbands.csv (subband, reason, bands_not_formed; the header always,
+    so an empty record says that none was refused), each one logged and kept in REFUSED_SUBBANDS for the email report.
+    Returns {subband: reason}."""
+    refused = refused_subbands(run_dir)
+    REFUSED_SUBBANDS.clear()
+    REFUSED_SUBBANDS.update(refused)
+    qa_dir = os.path.join(run_dir, "QA")
+    os.makedirs(qa_dir, exist_ok=True)
+    path = os.path.join(qa_dir, "refused_subbands.csv")
+    with open(path + ".part", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["subband", "reason", "bands_not_formed"])
+        for sb in sorted(refused, key=lambda x: float(x.replace('MHz', '')) if x.replace('MHz', '').isdigit() else 1e9):
+            w.writerow([sb, refused[sb], ";".join(sorted(bands_not_formed({sb: refused[sb]})))])
+            logger.warning(f"REFUSED subband {sb}: {refused[sb]} -- not used (flux check, wideband stack, detections)")
+    os.replace(path + ".part", path)
+    logger.info(f"Refused subbands: {len(refused)} ({', '.join(sorted(refused)) or 'none'}); recorded in {path}")
+    return refused
+
+
+def stop_if_every_subband_refused(run_dir, refused):
+    """When Phase 1 refused every subband of the run there is nothing to aggregate: logged, the email names them, and the
+    job exits with REFUSED_EXIT_CODE (the night record is written first, by record_refused_subbands)."""
+    n_subbands = len([d for d in glob.glob(os.path.join(run_dir, "*MHz")) if os.path.isdir(d)])
+    if refused and len(refused) == n_subbands:
+        logger.critical(f"Every subband of {run_dir} ({n_subbands}) was refused by Phase 1: nothing to aggregate")
+        send_email_report(run_dir)
+        sys.exit(phase1_exclusions.REFUSED_EXIT_CODE)
 
 
 # --- HELPER: NOISE ANALYSIS ---
@@ -277,7 +345,7 @@ def _make_3color_png(red_path, green_path, blue_path, out_png, title="",
         logger.error(f"3-color PNG failed: {e}")
 
 
-def _generate_dewarp_summary(run_dir, qa_dir):
+def _generate_dewarp_summary(run_dir, qa_dir, refused=None):
     """Read per-subband warp_stats JSON files and produce a cross-frequency diagnostic plot.
 
     Generates:
@@ -289,8 +357,11 @@ def _generate_dewarp_summary(run_dir, qa_dir):
     """
     import json as json_mod
 
-    # Collect warp stats from all subbands
-    stats_files = sorted(glob.glob(os.path.join(run_dir, "*MHz", "Dewarp_Diagnostics", "warp_stats_*.json")))
+    # Collect warp stats from all subbands (a refused subband's are an earlier attempt's: left out)
+    if refused is None:
+        refused = refused_subbands(run_dir)
+    stats_files = _drop_refused(sorted(glob.glob(os.path.join(run_dir, "*MHz", "Dewarp_Diagnostics", "warp_stats_*.json"))),
+                                run_dir, refused)
     if not stats_files:
         logger.info("No warp stats files found  skipping dewarp summary.")
         return
@@ -428,14 +499,14 @@ def _generate_dewarp_summary(run_dir, qa_dir):
         logger.warning(f"Dewarp summary plot failed: {e}")
 
 
-def run_wideband_stacking(run_dir, catalog_path):
+def run_wideband_stacking(run_dir, catalog_path, refused=None):
     logger.info("Starting Wideband Co-addition...")
 
-    bands = {
-        'Red':   (18, 41),
-        'Green': (41, 64),
-        'Blue':  (64, 85)
-    }
+    bands = dict(WIDEBAND_BANDS)
+    # a refused subband (record_refused_subbands) is never a member, and its band is not formed, nor Full
+    if refused is None:
+        refused = refused_subbands(run_dir)
+    not_formed = bands_not_formed(refused)
 
     wb_dir = os.path.join(run_dir, "Wideband")
     os.makedirs(wb_dir, exist_ok=True)
@@ -457,6 +528,9 @@ def run_wideband_stacking(run_dir, catalog_path):
             freq_str = os.path.basename(sb_dir).replace('MHz', '')
             freq = float(freq_str)
         except (ValueError, IndexError):
+            continue
+        if os.path.basename(sb_dir) in refused:
+            logger.warning(f"  {freq_str}MHz: refused by Phase 1 -- excluding from stacking ({refused[os.path.basename(sb_dir)]})")
             continue
 
         # Try to find a V deep image in priority order
@@ -520,7 +594,7 @@ def run_wideband_stacking(run_dir, catalog_path):
         logger.warning(f"Thermal noise plot failed: {e}")
 
     # Generate dewarping cross-frequency diagnostic
-    _generate_dewarp_summary(run_dir, qa_dir)
+    _generate_dewarp_summary(run_dir, qa_dir, refused)
 
     # ----------------------------------------------------------------
     # 2. Define stacking targets
@@ -555,6 +629,10 @@ def run_wideband_stacking(run_dir, catalog_path):
     for b_name, (f_min, f_max) in bands.items():
         subset = df_noise[(df_noise['freq'] >= f_min) & (df_noise['freq'] < f_max)]
         if subset.empty:
+            continue
+        if b_name in not_formed:
+            logger.warning(f"--- Wideband {b_name} NOT FORMED: member subband(s) refused by Phase 1: "
+                           f"{' '.join(sorted(sb for sb in refused if b_name in bands_not_formed({sb: None})))} ---")
             continue
 
         logger.info(f"--- Stacking Wideband {b_name} ({f_min}-{f_max} MHz, {len(subset)} sub-bands) ---")
@@ -743,12 +821,16 @@ def run_wideband_stacking(run_dir, catalog_path):
         ('I', 'NoTaper', 'Robust-0.75-',   '_dewarped.fits',  'Robust-0.75'),
     ]
 
-    full_center_hz = _weighted_center_freq_hz(
-        df_noise['freq'].tolist(), df_noise['weight'].tolist())
-    full_f_min = int(df_noise['freq'].min())
-    full_f_max = int(df_noise['freq'].max())
-    logger.info(f"--- Stacking Full-band ({full_f_min}-{full_f_max} MHz, "
-                f"{len(df_noise)} sub-bands, center {full_center_hz/1e6:.1f} MHz) ---")
+    if 'Full' in not_formed:
+        logger.warning(f"--- Wideband Full NOT FORMED: subband(s) refused by Phase 1: {' '.join(sorted(refused))} ---")
+        fullband_targets = []
+    else:
+        full_center_hz = _weighted_center_freq_hz(
+            df_noise['freq'].tolist(), df_noise['weight'].tolist())
+        full_f_min = int(df_noise['freq'].min())
+        full_f_max = int(df_noise['freq'].max())
+        logger.info(f"--- Stacking Full-band ({full_f_min}-{full_f_max} MHz, "
+                    f"{len(df_noise)} sub-bands, center {full_center_hz/1e6:.1f} MHz) ---")
 
     for pol, taper_kw, suffix_kw, file_ext, robust_label in fullband_targets:
         img_list = []
@@ -916,10 +998,12 @@ def run_wideband_stacking(run_dir, catalog_path):
 
 
 # --- STEP 2: FLUX CHECK ---
-def run_flux_check(run_dir):
+def run_flux_check(run_dir, refused=None):
     logger.info("Running Flux Check (Lustre)...")
+    if refused is None:
+        refused = refused_subbands(run_dir)
     try:
-        flux_check_cutout.run_flux_check(run_dir)
+        flux_check_cutout.run_flux_check(run_dir, exclude_subbands=refused)
         qa_dir = os.path.join(run_dir, "QA")
         # Only attach the diagnostic PNG, not the CSV
         diag_png = os.path.join(qa_dir, "flux_check_diagnostic.png")
@@ -1266,14 +1350,17 @@ def archive_subband_to_runlocal(run_dir):
 
 
 # --- STEP 4: GATHER DETECTIONS ---
-def gather_detections(run_dir):
+def gather_detections(run_dir, refused=None):
     logger.info("Gathering Detections from nodes...")
+    # a refused subband's detections are an earlier attempt's: left out (record_refused_subbands)
+    if refused is None:
+        refused = refused_subbands(run_dir)
 
     all_detection_rows = []  # For unified CSV output
 
     # --- A) Target photometry detections (per-subband + wideband) ---
     det_glob = os.path.join(run_dir, "*MHz", "detections", "*_photometry.csv")
-    csvs = glob.glob(det_glob)
+    csvs = _drop_refused(glob.glob(det_glob), run_dir, refused)
     # Also check wideband samples and detections (multiple levels deep)
     csvs.extend(glob.glob(os.path.join(run_dir, "Wideband", "*_photometry.csv")))
     csvs.extend(glob.glob(os.path.join(
@@ -1319,8 +1406,8 @@ def gather_detections(run_dir):
 
     # --- B) Transient detections (from candidate CSVs written by transient_search) ---
     # Collect all candidate CSVs from subbands and wideband
-    trans_csvs = sorted(glob.glob(os.path.join(
-        run_dir, "*MHz", "detections", "transients", "candidates_*.csv")))
+    trans_csvs = _drop_refused(sorted(glob.glob(os.path.join(
+        run_dir, "*MHz", "detections", "transients", "candidates_*.csv"))), run_dir, refused)
     trans_csvs.extend(sorted(glob.glob(os.path.join(
         run_dir, "detections", "wideband", "transients", "candidates_*.csv"))))
     trans_csvs.extend(sorted(glob.glob(os.path.join(
@@ -1367,7 +1454,7 @@ def gather_detections(run_dir):
                     os.path.join(run_dir, "*MHz", "detections", "transients", stk, "*", "*.png"),
                     os.path.join(run_dir, "detections", "wideband", "transients", stk, "*", "*.png"),
                 ]:
-                    pngs = sorted(glob.glob(search_base))
+                    pngs = _drop_refused(sorted(glob.glob(search_base)), run_dir, refused)
                     for png in pngs:
                         if png not in ATTACHMENT_FILES and len(ATTACHMENT_FILES) < 20:
                             ATTACHMENT_FILES.append(png)
@@ -1376,7 +1463,7 @@ def gather_detections(run_dir):
                         break
 
     # --- C) Solar system detections ---
-    ss_dirs = glob.glob(os.path.join(run_dir, "*MHz", "detections", "SolarSystem", "*"))
+    ss_dirs = _drop_refused(glob.glob(os.path.join(run_dir, "*MHz", "detections", "SolarSystem", "*")), run_dir, refused)
     ss_dirs.extend(glob.glob(os.path.join(run_dir, "detections", "SolarSystem", "*")))
     for ss_dir in ss_dirs:
         if os.path.isdir(ss_dir):
@@ -1452,6 +1539,10 @@ def send_email_report(run_dir):
         except Exception:
             pass
 
+    if REFUSED_SUBBANDS:
+        body += (f"<h4>Subbands refused by Phase 1 ({len(REFUSED_SUBBANDS)}; not used; QA/refused_subbands.csv)</h4><ul>"
+                 + "".join(f"<li>{sb}: {REFUSED_SUBBANDS[sb]}</li>" for sb in sorted(REFUSED_SUBBANDS)) + "</ul>")
+
     body += "<h4>Detections</h4>"
     if EMAIL_REPORT_LINES:
         body += "<ul>" + "".join([f"<li>{l}</li>" for l in EMAIL_REPORT_LINES]) + "</ul>"
@@ -1517,11 +1608,16 @@ if __name__ == "__main__":
     logger.info(f"Targets: {args.targets}")
     logger.info(f"Catalog: {args.catalog}")
 
+    # 0. Refused subbands: the night record names each; none is used below. When every subband was refused there is
+    # nothing to aggregate: the record and the email name them, and the job exits non-zero
+    refused = record_refused_subbands(args.run_dir)
+    stop_if_every_subband_refused(args.run_dir, refused)
+
     # 1. Standard Flux Check
-    run_flux_check(args.run_dir)
+    run_flux_check(args.run_dir, refused)
 
     # 2. Wideband Stacking & Transient Search
-    run_wideband_stacking(args.run_dir, args.catalog)
+    run_wideband_stacking(args.run_dir, args.catalog, refused)
 
     # 3. Wideband Solar System Photometry
     if solar_system_cutout is not None:
@@ -1539,5 +1635,5 @@ if __name__ == "__main__":
     archive_wideband_products(args.run_dir)
 
     # 5. Gather & Report
-    gather_detections(args.run_dir)
+    gather_detections(args.run_dir, refused)
     send_email_report(args.run_dir)

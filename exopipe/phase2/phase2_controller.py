@@ -1421,13 +1421,28 @@ def main():
     # NOT formed (Full is not formed when any band is not formed). Recorded in
     # {work_dir}/excluded_subbands.csv. Phase-1-incomplete gaps keep the wait/refuse
     # logic below; exclusion gaps do not need --allow_incomplete.
-    from exopipe.common.exclusions import excluded_subbands_for_night, dirty_gated_subbands
+    # A subband Phase 1 refused (its REFUSED.json newer than all of its images: any image
+    # there is an earlier attempt's; the refusal-record rule of closed PR #157, ported
+    # 2026-11-30) is excluded the same way, with Phase 1's reason; checked again after the
+    # wait below, for a subband refused while this run waited.
+    from exopipe.common.exclusions import (excluded_subbands_for_night, dirty_gated_subbands,
+                                           phase1_refused_subbands)
+    _refused = phase1_refused_subbands(subband_map)
     _excl_dd = excluded_subbands_for_night(args.lst, args.date, list(subband_map))
-    _excl_dirty = dirty_gated_subbands(args.lst, subband_map)
+    _excl_dirty = dirty_gated_subbands(args.lst, {sb: d for sb, d in subband_map.items() if sb not in _refused})
     _excluded = {sb: 'data_decisions exclude' for sb in _excl_dd}
+    for sb in sorted(_refused):
+        _excluded.setdefault(sb, _refused[sb])
     for sb, (rms, b) in _excl_dirty.items():
         _excluded.setdefault(sb, f'dirty-rms gate: {rms:.0f} mJy > 5 x baseline {b:.0f} mJy')
-    if _excluded:
+
+    def _apply_exclusions():
+        """_excluded applied: removed from subband_map, every band with an excluded member
+        (and Full) not formed, each logged, and {work_dir}/excluded_subbands.csv written."""
+        if not _excluded:
+            args._skip_wideband_excluded = set()
+            args._excluded_subbands = set()
+            return
         _BSUB0 = {'Red': {'18MHz', '23MHz', '27MHz', '32MHz', '36MHz'},
                   'Green': {'41MHz', '46MHz', '50MHz', '55MHz', '59MHz'},
                   'Blue': {'64MHz', '69MHz', '73MHz', '78MHz', '82MHz'}}
@@ -1446,9 +1461,8 @@ def main():
             _fh.write('subband,reason\n')
             for sb in sorted(_excluded):
                 _fh.write(f'{sb},{_excluded[sb]}\n')
-    else:
-        args._skip_wideband_excluded = set()
-        args._excluded_subbands = set()
+
+    _apply_exclusions()
 
     # -- STEP 1b: Phase-1 completeness gate (auto-wait) --
     # Discovery snapshots whatever Phase 1 has imaged so far. Launching Phase 2
@@ -1476,6 +1490,14 @@ def main():
             if not missing:
                 logger.info(f"Phase 1 complete after "
                             f"{(time.time()-t0)/60:.0f} min wait; proceeding.")
+            # discovery again: the excluded subbands are back in subband_map, and a subband
+            # Phase 1 refused while this run waited is excluded now, the same way
+            for sb, why in sorted(phase1_refused_subbands(
+                    {sb: d for sb, d in subband_map.items() if sb not in _excluded}).items()):
+                logger.warning(f"Subband {sb} refused by Phase 1 during the wait")
+                _excluded[sb] = why
+            _apply_exclusions()
+            expected = [sb for sb in expected if sb not in _excluded]   # an exclusion gap is not missing
         # Final decision after any wait
         missing = [sb for sb in expected if sb not in subband_map]
         if missing:
