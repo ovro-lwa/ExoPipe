@@ -146,10 +146,10 @@ def _raises(fn, step, want):
 
 def test_every_gate_raises_a_typed_refusal(monkeypatch):
     _raises(lambda: AOF.check(_Ran('AOFlagger 3.4.0 (2023-10-11)\n')), AOF.CHECK_STEP, 'not the tested')
-    _raises(lambda: AOF.check(_Ran('', 1)), AOF.CHECK_STEP, 'aoflagger --version failed')
+    _raises(lambda: AOF.check(_Ran('', 1)), AOF.CHECK_STEP, '--version failed (exit code 1)')
 
     def no_binary(cmd, **k):
-        raise FileNotFoundError(2, 'No such file or directory', 'aoflagger')
+        raise FileNotFoundError(2, 'No such file or directory', cmd[0])   # the binary's name: only the step names it
     _raises(lambda: AOF.check(no_binary), AOF.CHECK_STEP, 'FileNotFoundError')
     _raises(lambda: AOF.decide(None, True, AOF.AOFLAGGER_VERSION), AOF.RECORD_STEP, 'has no AOFLAGGER_FLAGS record')
     _raises(lambda: HBS.run_step(True, None, 'x.ms', '.', '46MHz', LOG), HBS.STEP, 'could not be imported')
