@@ -42,9 +42,11 @@ RULES (header_repair_release1.py file:line; every card is ADDED - a keyword alre
                 in_master 1 night.
   AOFSTRAT, AOFSHA, AOFVER  each night's AOFlagger strategy (PEEL-DECISIONS-7-GREGG-20261130 (e), Gregg 2026-11-30: "Join, with
                 each night's strategy recorded in its provenance."): the 'aoflagger_flags' record (strategy, strategy_sha256,
-                aoflagger_version; phase1/aoflagger_step.qa_fields) of {p1dir}/{run}/{subband}/provenance.json, the same file and
-                checks as CALBP, grouped over the subbands as P1RUN. Three more provenance_nights.csv columns, after CALBP, in a
-                cell where any in_master night's Phase 1 provenance.json holds the record (a broken one included); a cell all of
+                aoflagger_version; phase1/aoflagger_step.qa_fields) of the subband's Phase 1 run, read by core/inputs.
+                phase1_strategy from either writer: {p1dir}/{run}/{subband}/provenance.json (the GPU engine, step 5b; checked
+                as for CALBP) or {p1dir}/{run}/{subband}/QA/staging_record_{subband}.json (v2's CPU Phase 1); grouped over the
+                subbands as P1RUN. Three more provenance_nights.csv columns, after CALBP, in a cell where any in_master night's
+                Phase 1 run holds the record or a staging record (a broken one included, blank with its reason); a cell all of
                 whose nights predate the record (every Phase 1 run before 2026-11-30) keeps the six-card table unchanged, so the
                 archived Release 1 tables stay equal to the table derived now (the install's CARDS gate). Not header cards: a
                 master's cards describe its reference night only; each night's strategy is in the table.
@@ -74,6 +76,8 @@ from collections import OrderedDict, defaultdict
 
 from astropy.io import fits
 
+from exopipe.phase3.core import inputs as _inputs
+
 RULING = 'R-GREGG-20261107-HEADER-REPAIR-GO'                  # header_repair_release1.py:194
 RULING_MDWSTAT = 'R-GREGG-20261111-MDWSTAT-CARD'              # :236
 RULING_MDWMED1 = 'R-GREGG-20261111-MDWMED1-EXCEPTION'         # :237; sibling_card_gate.py:45
@@ -93,7 +97,6 @@ RULING_NIGHT_STRATEGY = 'PEEL-DECISIONS-7-GREGG-20261130'      # (e) "Join, with
 AOF_RECORD = 'aoflagger_flags'                                # the provenance.json key (phase1/aoflagger_step.qa_fields)
 AOF_FIELDS = OrderedDict((('AOFSTRAT', 'strategy'), ('AOFSHA', 'strategy_sha256'), ('AOFVER', 'aoflagger_version')))
 AOF3 = tuple(AOF_FIELDS)                                      # the table columns (the FITS card names of phase1/aoflagger_step)
-_SHA256 = re.compile(r'^[0-9a-f]{64}$')
 SPAN = re.compile(r'_LST\d\dh_\d{8}-\d{8}_N\d+')              # sibling_card_gate.py:29
 SKIP = {'HISTORY', 'COMMENT', ''}                             # sibling_card_gate.py:31
 RULING_NOT_DEWARPED = 'R-GREGG-20261127-PR157-AND-18MHZ-SIBLING-CHECK-RECOMMENDATIONS-APPROVED'   # the gate's not-dewarped cells
@@ -203,6 +206,8 @@ def phase1_bp(p1dir, run, sb, lst, date):
         return None, f'the Phase 1 run directory {p1dir}/{run}/{sb} has no provenance.json (no bandpass record)'
     except Exception as ex:
         return None, f'{pj} unreadable ({str(ex)[:60]})'
+    if not isinstance(d, dict):
+        return None, f'{pj} is not a record ({type(d).__name__})'
     bad = [k for k, v in (('subband', sb), ('obs_date', date), ('lst_label', lst)) if str(d.get(k, '')) != v]
     bp = d.get('bp_table')
     if bad:
@@ -214,37 +219,14 @@ def phase1_bp(p1dir, run, sb, lst, date):
 
 
 def phase1_aof(p1dir, run, sb, lst, date):
-    """(values, source, present) of one subband's AOFlagger strategy: values {AOFSTRAT, AOFSHA, AOFVER} from the AOF_RECORD
-    record of {p1dir}/{run}/{sb}/provenance.json (whose subband, obs_date and lst_label must match, as in phase1_bp), or None
-    with the reason. ``present``: the file holds the record at all (a broken record included), which decides whether the
-    cell's table carries the strategy columns."""
-    pj = f'{p1dir}/{run}/{sb}/provenance.json'
-    try:
-        with open(pj, 'rb') as f:
-            d = json.loads(f.read().decode())
-    except FileNotFoundError:
-        return None, f'the Phase 1 run directory {p1dir}/{run}/{sb} has no provenance.json (no strategy record)', False
-    except Exception as ex:
-        return None, f'{pj} unreadable ({str(ex)[:60]})', False
-    if not isinstance(d, dict):
-        return None, f'{pj} is not a record', False
-    present = AOF_RECORD in d
-    bad = [k for k, v in (('subband', sb), ('obs_date', date), ('lst_label', lst)) if str(d.get(k, '')) != v]
-    if bad:
-        return None, f'{pj}: {",".join(bad)} do not match this subband / night', present
-    if not present:
-        return None, f'{pj}: no {AOF_RECORD} record (no strategy recorded)', False
-    rec = d[AOF_RECORD]
-    if not isinstance(rec, dict):
-        return None, f'{pj}: {AOF_RECORD} is not a record ({type(rec).__name__})', True
-    vals = OrderedDict((k, rec.get(field)) for k, field in AOF_FIELDS.items())
-    miss = [AOF_FIELDS[k] for k, v in vals.items() if not isinstance(v, str) or not v.strip()]
-    if miss:
-        return None, f'{pj}: {AOF_RECORD} has no {",".join(miss)} (an incomplete record)', True
-    vals = OrderedDict((k, v.strip()) for k, v in vals.items())
-    if not _SHA256.match(vals['AOFSHA']):
-        return None, f'{pj}: {AOF_RECORD} strategy_sha256 {vals["AOFSHA"][:24]!r} is not a sha256', True
-    return vals, pj, True
+    """(values, source, present) of one subband's AOFlagger strategy: values {AOFSTRAT, AOFSHA, AOFVER} from the run's AOF_RECORD
+    record (core/inputs.phase1_strategy: provenance.json, whose subband, obs_date and lst_label must match as in phase1_bp,
+    or v2's QA staging record), or None with the reason. ``present``: the run holds the record or a staging record at all
+    (a broken record included), which decides whether the cell's table carries the strategy columns."""
+    vals, src, present = _inputs.phase1_strategy(f'{p1dir}/{run}', sb, expect={'obs_date': date, 'lst_label': lst})
+    if vals is None:
+        return None, src, present
+    return OrderedDict((k, vals[field]) for k, field in AOF_FIELDS.items()), src, True
 
 
 def group_values(pairs):
@@ -437,7 +419,8 @@ class CellCards:
                     for k in AOF3:
                         out[k] = (None, '; '.join(abad[:3])) if abad else \
                             (group_values([(sb, v[k]) for sb, (v, _s, _p) in aofs]),
-                             f'{AOF_RECORD} of {p1dir}/<run>/<subband>/provenance.json ({len(aofs)} subbands)')
+                             f'{AOF_RECORD} of {p1dir}/<run>/<subband> provenance.json or QA staging record '
+                             f'({len(aofs)} subbands)')
         for k in AOF3:                    # no Phase 1 run named: the strategy has P1RUN's reason
             out.setdefault(k, (None, out['P1RUN'][1]))
         self.nprov[date] = out
@@ -540,8 +523,8 @@ class CellCards:
     def provenance_table(self):
         """The cell's provenance_nights.csv text (header_repair_release1.py:1117-1132): date, the six cards, unsourced; one
         row per in_master 1 night, a card blank with its reason where it has no source. AOF3 follow CALBP when any of those
-        nights' Phase 1 provenance.json holds the strategy record (RULING_NIGHT_STRATEGY; a night without one is blank with
-        its reason). None when the cell has no weights.csv."""
+        nights' Phase 1 runs holds the strategy record or a staging record (phase1_aof; RULING_NIGHT_STRATEGY; a night
+        without one is blank with its reason). None when the cell has no weights.csv."""
         if self.err:
             return None
         ref_val, ref_src = self.ref_card()

@@ -45,9 +45,10 @@ provenance.json names the GPU pipeline ('pipeline') and its commit (pipeline_ver
 Phase 2 took each member subband from (the Science directory's log). core/record writes it into the input record of every unit (the input's entry and the unit's per-night
 'phase1_code'), so the nights an affected Phase-1 version made can be listed (and re-flagged if Gregg rules so).
 The run's AOFlagger strategy rides along (PEEL-DECISIONS-7-GREGG-20261130 (e), Gregg 2026-11-30: "Join, with each night's strategy
-recorded in its provenance."): when provenance.json holds the 'aoflagger_flags' record (phase1/aoflagger_step.qa_fields), the code
-carries 'aoflagger' = its strategy, strategy_sha256 and aoflagger_version (None where the record lacks one); a run without the record
-(every Phase 1 run before 2026-11-30) carries no 'aoflagger', so its unit records are unchanged.
+recorded in its provenance."): phase1_strategy reads the 'aoflagger_flags' record (phase1/aoflagger_step.qa_fields) from either
+writer, the GPU engine's provenance.json (step 5b) or v2's CPU Phase 1 staging record QA/staging_record_<subband>.json, and the code
+carries 'aoflagger_flags' = its strategy, strategy_sha256 and aoflagger_version, or {'refused': why} for a broken record; a run with
+neither (every Phase 1 run before 2026-11-30) carries no 'aoflagger_flags', so its unit records are unchanged.
 
 Frame file names (Phase 1): old era '<sb>-Pilot-Snapshot-<ts>-<I|V>-image.fits[.fs|.fz]' in snapshots/; new era
 '<sb>-Pilot-Snapshot-<ts>-image.fits' = Stokes V in snapshots/, '<sb>-Clean-Snapshot-<ts>-image.fits' = Stokes I in
@@ -207,9 +208,12 @@ def phase1_run_pin(lst, date, path=None):
 # ---- Phase-1 code version ---------------------------------------------------------------------------------------------
 PROVENANCE_NAME = 'provenance.json'          # Phase 1 writes one per run and subband: <run>/<subband>/provenance.json
 PHASE1_CODE_KEYS = ('pipeline_version', 'pipeline_branch', 'package_version', 'started_at')   # pipeline_version = the Orca commit
-PHASE1_AOF_RECORD = 'aoflagger_flags'        # Phase 1 step 3's record in provenance.json (phase1/aoflagger_step.qa_fields)
+PHASE1_AOF_RECORD = 'aoflagger_flags'        # Phase 1 step 3's record (phase1/aoflagger_step.qa_fields)
 PHASE1_AOF_FIELDS = ('strategy', 'strategy_sha256', 'aoflagger_version')
+PHASE1_STAGING_RECORD = 'staging_record_{subband}.json'   # v2's CPU Phase 1: <run>/<subband>/QA/<this> (pipeline_utils)
+_SHA256_HEX = re.compile(r'^[0-9a-f]{64}$')
 _CODE_CACHE = {}         # provenance file -> ((size, mtime_ns), code)
+_AOF_CACHE = {}          # (run_dir, subband, expect) -> (both files' (size, mtime_ns) or None, result)
 _SB_DIR = re.compile(r'^\d+MHz$')
 
 
@@ -217,9 +221,99 @@ def phase1_code(run_dir, subband):
     """The Phase-1 code of one run's subband: {'run', 'subband', 'pipeline_version' (the Orca commit the run used),
     'pipeline_branch', 'package_version', 'started_at', 'provenance' (the file)} from <run_dir>/<subband>/provenance.json.
     'pipeline' is added when the file names one (the GPU pipeline's runs: 'gpu-subband-imaging', pipeline_version then its
-    commit, not Orca's); 'aoflagger' when the file holds the PHASE1_AOF_RECORD record (its PHASE1_AOF_FIELDS). An absent or
-    unreadable file gives 'pipeline_version' None and 'missing' (why): recorded as such, never guessed. Cached per file
-    (size, mtime)."""
+    commit, not Orca's); 'aoflagger_flags' when the run recorded its AOFlagger strategy (phase1_strategy: its
+    PHASE1_AOF_FIELDS, or {'refused': why}), with or without a provenance.json. An absent or unreadable file gives
+    'pipeline_version' None and 'missing' (why): recorded as such, never guessed. Cached per file (size, mtime)."""
+    code = _phase1_code_prov(run_dir, subband)
+    vals, src, present = phase1_strategy(run_dir, subband)
+    if present:
+        code[PHASE1_AOF_RECORD] = dict(vals) if vals is not None else {'refused': src}
+    return code
+
+
+def _stat_key(path):
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
+def phase1_strategy(run_dir, subband, expect=None):
+    """One run's subband AOFlagger strategy as Phase 1 recorded it (PHASE1_AOF_RECORD, phase1/aoflagger_step.qa_fields):
+    (values {field: str} for PHASE1_AOF_FIELDS or None, the source or the reason, present). Two writers:
+    <run_dir>/<subband>/provenance.json (the GPU engine, step 5b) and <run_dir>/<subband>/QA/staging_record_<subband>.json
+    (v2's CPU Phase 1, which writes the record on every image stage); each file's 'subband' (and for provenance.json the
+    keys of ``expect``, e.g. obs_date, lst_label) must match. ``present`` is True when provenance.json holds the record or
+    the staging record exists, so a v2 run without the record shows the reason instead of being left out; False only for a
+    run with neither (every run before 2026-11-30, production's Orca runs): no strategy recorded. Refused with the reason:
+    a file that cannot be read or is not a JSON object (a staging record; an unreadable provenance.json is CALBP's refusal,
+    not present here), a mismatched file, a record that is not an object, lacks a field, has an empty or non-string field or
+    a strategy_sha256 that is not 64 lowercase hex digits, and two records that differ. Cached per both files' (size,
+    mtime)."""
+    base = os.path.join(run_dir, subband)
+    files = ((os.path.join(base, PROVENANCE_NAME), dict(expect or {}, subband=subband)),
+             (os.path.join(base, 'QA', PHASE1_STAGING_RECORD.format(subband=subband)), {'subband': subband}))
+    ckey = (run_dir, subband, tuple(sorted((expect or {}).items())))
+    skey = tuple(_stat_key(p) for p, _e in files)
+    hit = _AOF_CACHE.get(ckey)
+    if hit and hit[0] == skey:
+        return hit[1]
+    got, present = [], False
+    for i, ((path, want), sk) in enumerate(zip(files, skey)):
+        staging = i == 1                   # the staging record: it exists only for v2's runs, so it is present when it exists
+        if sk is None:
+            continue
+        try:
+            with open(path, 'rb') as f:
+                d = json.loads(f.read().decode())
+        except Exception as e:
+            if staging:
+                got.append((None, f'{path} unreadable ({type(e).__name__}: {str(e)[:60]})'))
+                present = True
+            continue
+        if not isinstance(d, dict):
+            if staging:
+                got.append((None, f'{path} is not a record ({type(d).__name__})'))
+                present = True
+            continue
+        if not staging and PHASE1_AOF_RECORD not in d:
+            continue
+        present = True
+        bad = [k for k, v in want.items() if str(d.get(k, '')) != v]
+        if bad:
+            got.append((None, f'{path}: {",".join(bad)} do not match this subband / night'))
+            continue
+        if PHASE1_AOF_RECORD not in d:
+            got.append((None, f'{path}: no {PHASE1_AOF_RECORD} record (no strategy recorded)'))
+            continue
+        rec = d[PHASE1_AOF_RECORD]
+        if not isinstance(rec, dict):
+            got.append((None, f'{path}: {PHASE1_AOF_RECORD} is not a record ({type(rec).__name__})'))
+            continue
+        miss = [k for k in PHASE1_AOF_FIELDS if not isinstance(rec.get(k), str) or not rec[k].strip()]
+        if miss:
+            got.append((None, f'{path}: {PHASE1_AOF_RECORD} has no {",".join(miss)} (an incomplete record)'))
+            continue
+        vals = {k: rec[k].strip() for k in PHASE1_AOF_FIELDS}
+        if not _SHA256_HEX.match(vals['strategy_sha256']):
+            got.append((None, f'{path}: {PHASE1_AOF_RECORD} strategy_sha256 {vals["strategy_sha256"][:24]!r} is not a sha256'))
+            continue
+        got.append((vals, path))
+    if not present:
+        out = (None, f'{base} has no {PHASE1_AOF_RECORD} record (no strategy recorded)', False)
+    elif any(v is None for v, _s in got):
+        out = (None, '; '.join(s for v, s in got if v is None), True)
+    elif len(got) == 2 and got[0][0] != got[1][0]:
+        out = (None, f'{got[0][1]} and {got[1][1]} record different strategies', True)
+    else:
+        out = (got[0][0], ' = '.join(s for _v, s in got), True)
+    _AOF_CACHE[ckey] = (skey, out)
+    return out
+
+
+def _phase1_code_prov(run_dir, subband):
+    """phase1_code's provenance.json part (cached per file)."""
     p = os.path.join(run_dir, subband, PROVENANCE_NAME)
     base = {'run': os.path.basename(run_dir.rstrip('/')), 'subband': subband, 'provenance': p}
     try:
@@ -236,10 +330,6 @@ def phase1_code(run_dir, subband):
         code = dict(base, **{k: prov.get(k) for k in PHASE1_CODE_KEYS})
         if prov.get('pipeline'):
             code['pipeline'] = prov['pipeline']
-        if PHASE1_AOF_RECORD in prov:          # the run's AOFlagger strategy, as recorded (never guessed)
-            rec = prov[PHASE1_AOF_RECORD]
-            code['aoflagger'] = ({k: rec.get(k) for k in PHASE1_AOF_FIELDS} if isinstance(rec, dict) else
-                                 {k: None for k in PHASE1_AOF_FIELDS})
         if not code['pipeline_version']:
             code['missing'] = f'{PROVENANCE_NAME} names no pipeline_version'
     except (OSError, ValueError, AttributeError) as e:

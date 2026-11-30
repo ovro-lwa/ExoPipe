@@ -12,9 +12,10 @@ night's Phase-1 CODE VERSION in the input record.
              unpinned (latest run wins per integration), a file-name collision (the later run's frame kept, the lost
              integration listed), a frame without DATE-OBS in a mixed cell refused (production run in a subprocess)
   code       provenance.json pipeline_version per run and subband; a Phase-2 image's Phase-1 runs from its Science log; a unit
-             record carries 'phase1_code' per night and per input; a staged copy carries none; a run whose provenance.json
-             holds the 'aoflagger_flags' record carries its strategy, sha256 and AOFlagger version ('aoflagger', each night's
-             strategy: PEEL-DECISIONS-7-GREGG-20261130 (e)), a run without it none
+             record carries 'phase1_code' per night and per input; a staged copy carries none; a run that recorded its
+             AOFlagger strategy (the 'aoflagger_flags' record, in provenance.json or v2's QA staging record) carries its
+             strategy, sha256 and AOFlagger version ('aoflagger_flags', each night's strategy: PEEL-DECISIONS-7-GREGG-20261130
+             (e)), a broken record {'refused': why}, a run without either none
   real       (read-only; --no-real skips) 18h 2025-05-05 41 MHz: Stokes I 356 frames pinned (Run_20260603_010316, Orca
              70d5f1c), 358 unpinned (Run_20261020_205211, 908dc6e) - each (key, path) list equal to production's
 
@@ -365,11 +366,24 @@ def test_phase1_code_recorded():
               and [(n, sb, c['run'], c['pipeline_version'], c.get('pipeline')) for n, sb, c in gc] ==
               [('18h_2030-01-05', '41MHz', 'Run_GSItest_v1', 'cccc333', 'gpu-subband-imaging')]
               and 'pipeline' not in I.phase1_code_of(older_frame)[0][2], gc)
+        aof3 = {k: AOF_REC[k] for k in ('strategy', 'strategy_sha256', 'aoflagger_version')}
         check('phase1_code_of: a run whose provenance.json holds the aoflagger_flags record carries its strategy, sha256 and '
-              'AOFlagger version (the counts left out); a run without the record carries no \'aoflagger\'',
-              gc[0][2].get('aoflagger') == {k: AOF_REC[k] for k in ('strategy', 'strategy_sha256', 'aoflagger_version')}
-              and 'aoflagger' not in I.phase1_code_of(older_frame)[0][2] and 'aoflagger' not in nc[0][2],
-              (gc[0][2].get('aoflagger'), I.phase1_code_of(older_frame)[0][2]))
+              'AOFlagger version (the counts left out); a run without the record carries no \'aoflagger_flags\'',
+              gc[0][2].get('aoflagger_flags') == aof3
+              and 'aoflagger_flags' not in I.phase1_code_of(older_frame)[0][2] and 'aoflagger_flags' not in nc[0][2],
+              (gc[0][2].get('aoflagger_flags'), I.phase1_code_of(older_frame)[0][2]))
+        v2r = os.path.join(T, 'v2cpu', 'Run_20300107_000000')        # v2's CPU Phase 1: a staging record, no provenance.json
+        os.makedirs(os.path.join(v2r, '41MHz', 'QA'))
+        sr = os.path.join(v2r, '41MHz', 'QA', 'staging_record_41MHz.json')
+        json.dump({'subband': '41MHz', 'found': ['a.ms'], 'aoflagger_flags': AOF_REC}, open(sr, 'w'))
+        c1 = I.phase1_code(v2r, '41MHz')
+        json.dump({'subband': '41MHz', 'aoflagger_flags': dict(AOF_REC, strategy_sha256='abc')}, open(sr, 'w'))
+        c2 = I.phase1_code(v2r, '41MHz')
+        check('phase1_code: a v2 CPU run (staging record, no provenance.json) carries its strategy beside the missing '
+              'provenance; a broken record is carried as {\'refused\': why}, never as unchecked values',
+              c1.get('aoflagger_flags') == aof3 and c1['pipeline_version'] is None and 'no provenance.json' in c1['missing']
+              and set(c2.get('aoflagger_flags', {})) == {'refused'} and 'is not a sha256' in c2['aoflagger_flags']['refused'],
+              (c1, c2))
         run = record.Run('test', ['test_core_inputs'], out, CFG)
         run.commit = 'abc1234'                     # a clean-tree commit, so resume_check judges the inputs (test_core_v2)
         with run.unit('u1') as u:
@@ -395,9 +409,9 @@ def test_phase1_code_recorded():
               and pc.get('18h_2030-01-05', {}).get('41MHz', {}).get('Run_GSItest_v1', {}).get('pipeline') ==
               'gpu-subband-imaging', pc)
         check('the unit record carries each night\'s AOFlagger strategy where the run recorded one, and none elsewhere',
-              pc.get('18h_2030-01-05', {}).get('41MHz', {}).get('Run_GSItest_v1', {}).get('aoflagger', {}).get(
+              pc.get('18h_2030-01-05', {}).get('41MHz', {}).get('Run_GSItest_v1', {}).get('aoflagger_flags', {}).get(
                   'strategy_sha256') == AOF_REC['strategy_sha256']
-              and not any('aoflagger' in v for sb in n1.values() for v in sb.values()), pc)
+              and not any('aoflagger_flags' in v for sb in n1.values() for v in sb.values()), pc)
         ins = rec['inputs']
         check('each input entry names its Phase-1 run and version; the staged copy none',
               ins[os.path.abspath(older_frame)].get('phase1_code') == {'41MHz': {'run': 'Run_20300101_000000',
