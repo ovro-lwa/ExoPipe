@@ -209,10 +209,17 @@ def _set_roots():
     CFG.set('masters_stagein.EPOCH_GATE_CARRY_DIR', f'{T}/egc')
 
 
+# each test copy root keeps an empty directory after _clean: a root that names no existing directory refuses
+# (deep_stagein.find_prescreen_copy; a moved or deleted root is never skipped)
+_ROOT_PLACEHOLDER = {'wq': 'wq', 'sup': 'sup', 'uw_*': 'uw_00000000', 'q_*': 'q_00000000'}
+
+
 def _clean(*names):
     for n in names:
         for d in glob.glob(f'{T}/{n}'):
             shutil.rmtree(d)
+        if n in _ROOT_PLACEHOLDER:
+            os.makedirs(f'{T}/{_ROOT_PLACEHOLDER[n]}', exist_ok=True)
 
 
 def _refuses(fn, needle):
@@ -355,6 +362,29 @@ def test_stagein_branches():
             check('a node-local root of another host refuses', ok, why)
         else:
             check('a node-local root of another host refuses (skipped: run on a host other than its holder)', True)
+        # a root that names no existing directory, reached before any hit, refuses (moved or deleted; never skipped),
+        # e.g. the superseded archive moved out of Coadd/ on 2026-11-30 with the config not re-pointed
+        _set_roots()
+        _clean('wq', 'sup', 'uw_*', 'q_*')
+        make_working_cell(f'{T}/wt', CELL, mdwarp=True)
+        write(f'{T}/q_20261004/{CELL}/coadd_final/I_deep_Taper_R075_{sc}.fits', IMG * 1.05, master_header(DATES, dict(BAKED)))
+        write(f'{T}/q_20261004/{CELL}/coadd_final/V_deep_Taper_R0_{sc}.fits', IMG * 0.1, master_header(DATES, dict(BAKED)))
+        ents = R(read_data=False)
+        check('every root present: quarantine-copy chosen (I and V)', [x['branch'] for x in ents] == ['quarantine-copy'] * 2,
+              str(DS.plan_summary(ents)))
+        shutil.rmtree(f'{T}/sup')
+        ok, why = _refuses(lambda: R(read_data=False), 'superseded-archive')
+        check('a missing directory root reached before the hit refuses, naming it', ok and 'names no existing directory' in why, why)
+        _clean('sup')
+        for d in glob.glob(f'{T}/q_*'):
+            shutil.rmtree(d)
+        ok, why = _refuses(lambda: R(read_data=False), 'quarantine-copy')
+        check('a glob root matching no directory refuses, naming it', ok and 'names no existing directory' in why, why)
+        make_working_cell(f'{T}/wq', CELL)
+        shutil.rmtree(f'{T}/sup')
+        ents = R(read_data=False)
+        check('a missing root after the hit is not reached: predewarp-quarantine chosen',
+              [x['branch'] for x in ents] == ['predewarp-quarantine'] * 2, str(DS.plan_summary(ents)))
     finally:
         CFG.reset()
         _clean('wq', 'sup', 'uw_*', 'q_*')
