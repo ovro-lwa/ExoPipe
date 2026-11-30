@@ -247,7 +247,8 @@ def test_process_subband_checks_first_and_runs_aoflagger_with_the_step():
     aoflagger_step.check() of an `if not skip_to_science:` block comes before the stage's one concatenation
     (concat_ms = concat_and_record(...)), which comes before the statement aoflagger_step.run_step(table, concat_ms,
     bool(getattr(args, 'resume_ms', None)), run_subprocess, logger) of an `if not skip_to_science:` block, before
-    the pilot snapshot QA; the module calls the step nowhere else"""
+    the pilot snapshot QA; the module calls the step nowhere else, except the zero flag of each staged set in the setup
+    stage (stage_and_calibrate)"""
     src = open(os.path.join(ROOT, "exopipe", "phase1", "process_subband.py"), encoding="utf-8").read()
     tree = ast.parse(src)
     stage = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "run_stage_image"]
@@ -257,8 +258,13 @@ def test_process_subband_checks_first_and_runs_aoflagger_with_the_step():
                                            " None)), run_subprocess, logger)").body[0])}
     step_calls = sorted(n.func.attr for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
                         and isinstance(n.func.value, ast.Name) and n.func.value.id == "aoflagger_step")
-    assert step_calls == ["check", "header_cards", "held_record", "qa_fields", "run_step", "stamp", "stamp"], \
-        f"the step is called otherwise: {step_calls}"
+    assert step_calls == ["check", "flag_exact_zeros", "header_cards", "held_record", "qa_fields", "run_step", "stamp",
+                          "stamp"], f"the step is called otherwise: {step_calls}"
+    # the zero flag's one direct call is the setup stage's, on each staged set (behavior: tests/test_checked_copy.py)
+    setup = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "stage_and_calibrate"]
+    zcall = ast.dump(ast.parse("aoflagger_step.flag_exact_zeros(table, ms)", mode="eval").body)
+    assert len(setup) == 1 and [ast.dump(n) for n in ast.walk(setup[0]) if isinstance(n, ast.Call)].count(zcall) == 1, \
+        "the setup stage does not flag each staged set's exact zeros"
     guard = ast.dump(ast.parse("not skip_to_science", mode="eval").body)
     lines = {k: [s.lineno for n in ast.walk(stage[0]) if isinstance(n, ast.If) and ast.dump(n.test) == guard
                  for s in n.body if ast.dump(s) == d] for k, d in want.items()}
