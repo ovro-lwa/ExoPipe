@@ -112,6 +112,43 @@ def flag_exact_zeros(table, concat_ms, chunk_rows=ZERO_CHUNK_ROWS):
     return zeros, new
 
 
+# Parallel header writes in stamp: a header that outgrows its 2880-byte blocks makes astropy rewrite the whole file (wsclean's
+# 4096 x 4096 images had 2 spare card slots; adding the 3 cards rewrote each 67 MB file in 0.2-0.5 s on node-local NVMe,
+# measured 2026-11-30).
+STAMP_WORKERS = 8
+
+
+def held_record(table, concat_ms):
+    """concat_ms's record of this step (its RECORD_KEYWORD value); None when it has none."""
+    with table(concat_ms, ack=False) as t:
+        return str(t.getkeyword(RECORD_KEYWORD)) if RECORD_KEYWORD in t.keywordnames() else None
+
+
+def qa_fields(rec):
+    """The record rec as the subband's QA record holds it (field 'aoflagger_flags'): its fields, the counts as integers."""
+    f = _fields(rec)
+    for k in ("zero_visibilities", "zero_newly_flagged"):
+        f[k] = int(f[k])
+    return f
+
+
+def stamp(paths, cards, workers=STAMP_WORKERS):
+    """Writes cards (header_cards) into the primary header of every FITS file in paths, in place (memmap=False), with
+    workers threads; returns the number of files.  A file that cannot be stamped raises (it would lack its provenance)."""
+    from concurrent.futures import ThreadPoolExecutor
+    from astropy.io import fits
+
+    def one(path):
+        with fits.open(path, mode="update", memmap=False) as h:
+            for k, v, c in cards:
+                h[0].header[k] = (v, c)
+
+    paths = sorted(paths)
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        list(ex.map(one, paths))
+    return len(paths)
+
+
 def header_cards(rec):
     """The FITS cards (keyword, value, comment) of an MS's record rec (its RECORD_KEYWORD value): the strategy file, its
     sha256 (no comment: the value fills the card) and the AOFlagger version."""
@@ -166,8 +203,7 @@ def run_step(table, concat_ms, resumed, run_command, logger, run=None):
     opens an MS (casacore's, or a test stand-in); run_command(cmd, label) runs a command and raises on failure
     (process_subband.run_subprocess); resumed is True for --resume_ms; run is check()'s stand-in for subprocess.run."""
     _, version = check(run)
-    with table(concat_ms, ack=False) as t:
-        held = str(t.getkeyword(RECORD_KEYWORD)) if RECORD_KEYWORD in t.keywordnames() else None
+    held = held_record(table, concat_ms)
     if decide(held, resumed, version) == "skip":
         logger.warning(f"AOFlagger not rerun: {concat_ms} already holds this step's flags ({held})")
         return False

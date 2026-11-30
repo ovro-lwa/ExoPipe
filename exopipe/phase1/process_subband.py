@@ -560,6 +560,12 @@ def run_stage_image(args):
             # exactly-zero visibilities flagged, then AOFlagger; the MS's AOFLAGGER_FLAGS record decides a resumed run:
             # same strategy, binary and zero flagging, not rerun; else refused
             aoflagger_step.run_step(table, concat_ms, bool(getattr(args, 'resume_ms', None)), run_subprocess, logger)
+            # its provenance (Gregg 2026-11-30, decision e): the record's cards go into every FITS file wsclean writes from
+            # this hour (stamped after each run, before the PB-corrected and dewarped copies and the stacks, which copy the
+            # header), and the record into the subband's QA record
+            aof_record = aoflagger_step.held_record(table, concat_ms)
+            aof_cards = aoflagger_step.header_cards(aof_record)
+            utils.update_staging_record(args.work_dir, subband_val, {'aoflagger_flags': aoflagger_step.qa_fields(aof_record)})
 
             # --- 4. PILOT SNAPSHOT QA ---
             try:
@@ -589,6 +595,9 @@ def run_stage_image(args):
                 os.path.join(args.work_dir, "snapshots"),
                 pilot_name, concat_ms, n_ints, logger
             )
+            n_stamped = aoflagger_step.stamp(
+                glob.glob(os.path.join(args.work_dir, "snapshots", f"{pilot_name}-*.fits")), aof_cards)
+            logger.info(f"AOFlagger provenance cards written into {n_stamped} pilot snapshot files")
 
             # QA: Flag bad integrations based on Stokes V RMS
             pilot_v = sorted(glob.glob(
@@ -656,6 +665,8 @@ def run_stage_image(args):
 
                 # Add timestamps to interval outputs
                 utils.add_timestamps_to_images(target_dir, base, concat_ms, n_out, logger)
+                n_stamped = aoflagger_step.stamp(glob.glob(os.path.join(target_dir, f"{base}-*.fits")), aof_cards)
+                logger.info(f"AOFlagger provenance cards written into {n_stamped} files of {base}")
 
                 # Apply Primary Beam Correction
                 if apply_pb_correction:
