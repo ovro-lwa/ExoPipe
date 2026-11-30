@@ -1,0 +1,168 @@
+{
+ "list_version": 1,
+ "ruling": "PEEL-DECISIONS-6-GREGG-20261129",
+ "date": "2026-11-29",
+ "about": "Baselines the hot-baseline step (exopipe/phase1/hot_baseline_step.py) flags in every subband at any length, whatever its tests find; they do not count toward an antenna's verdict. Gregg 2026-11-29 on this list: 'All approved.' Antenna names are in the MS ANTENNA NAME form; the step matches them to the MS by antenna number and refuses a name the MS does not have and a pair listed twice. A change to this list needs a new ruling and a new list_version (tests/test_ruled_config.py pins it).",
+ "baselines": [
+  {
+   "antennas": [
+    "LWA128",
+    "LWA160"
+   ],
+   "reason": "one of the seven known-bad short pairs the peel tests flag before the peel since 2026-11-19 (cfg/known_bad_short_pairs_20241229.json), set after Gregg named LWA128&LWA160 as a known bad short baseline; Gregg 2026-11-14: the shelter's air-conditioning control electronics produce interference with a 15-minute period on certain short baselines near the shelter, 'e.g. look at LWA 128 && LWA 160'",
+   "evidence": "ledger RULING-20261119-PEEL-KNOWN-BAD-SHORT-PAIRS-AND-BEFORE-AFTER-WITH-CHANNEL-LIST (Gregg 2026-11-19: 'There are some known bad short baselines like LWA-128&LWA-160 that you will need to include.'); /lustre/gh/main/peel_smoothness_20261111/cfg/known_bad_short_pairs_20241229.json (MS rows [229, 239]); 16.3 m; flagged in every 2024-12-29 50 MHz LST 06h set (358 sets); cross-hand check over 55 hour records of five nights (ledger PEEL-HOT-XYYX-MULTINIGHT-20261129-RESULT): not above 5 robust SD in any record with data"
+  },
+  {
+   "antennas": [
+    "LWA048",
+    "LWA051"
+   ],
+   "reason": "one of the seven known-bad short pairs the peel tests flag before the peel since 2026-11-19 (cfg/known_bad_short_pairs_20241229.json), set after Gregg named LWA128&LWA160 as a known bad short baseline",
+   "evidence": "ledger RULING-20261119-PEEL-KNOWN-BAD-SHORT-PAIRS-AND-BEFORE-AFTER-WITH-CHANNEL-LIST (Gregg 2026-11-19: 'There are some known bad short baselines like LWA-128&LWA-160 that you will need to include.'); /lustre/gh/main/peel_smoothness_20261111/cfg/known_bad_short_pairs_20241229.json (MS rows [113, 114]); 8.9 m; flagged in every 2024-12-29 50 MHz LST 06h set; cross-hand check over 55 hour records of five nights (ledger PEEL-HOT-XYYX-MULTINIGHT-20261129-RESULT): not above 5 robust SD in any record with data (data on 2026-02-15 only)"
+  },
+  {
+   "antennas": [
+    "LWA159",
+    "LWA160"
+   ],
+   "reason": "one of the seven known-bad short pairs the peel tests flag before the peel since 2026-11-19 (cfg/known_bad_short_pairs_20241229.json), set after Gregg named LWA128&LWA160 as a known bad short baseline",
+   "evidence": "ledger RULING-20261119-PEEL-KNOWN-BAD-SHORT-PAIRS-AND-BEFORE-AFTER-WITH-CHANNEL-LIST (Gregg 2026-11-19: 'There are some known bad short baselines like LWA-128&LWA-160 that you will need to include.'); /lustre/gh/main/peel_smoothness_20261111/cfg/known_bad_short_pairs_20241229.json (MS rows [236, 239]); flagged in every 2024-12-29 50 MHz LST 06h set; cross-hand check over 55 hour records of five nights (ledger PEEL-HOT-XYYX-MULTINIGHT-20261129-RESULT): untestable (LWA159 has no data in any record)"
+  },
+  {
+   "antennas": [
+    "LWA128",
+    "LWA159"
+   ],
+   "reason": "one of the seven known-bad short pairs the peel tests flag before the peel since 2026-11-19 (cfg/known_bad_short_pairs_20241229.json), set after Gregg named LWA128&LWA160 as a known bad short baseline",
+   "evidence": "ledger RULING-20261119-PEEL-KNOWN-BAD-SHORT-PAIRS-AND-BEFORE-AFTER-WITH-CHANNEL-LIST (Gregg 2026-11-19: 'There are some known bad short baselines like LWA-128&LWA-160 that you will need to include.'); /lustre/gh/main/peel_smoothness_20261111/cfg/known_bad_short_pairs_20241229.json (MS rows [229, 236]); flagged in every 2024-12-29 50 MHz LST 06h set; cross-hand check over 55 hour records of five nights (ledger PEEL-HOT-XYYX-MULTINIGHT-20261129-RESULT): untestable (LWA159 has no data in any record)"
+  },
+  {
+   "antennas": [
+    "LWA128",
+    "LWA158"
+   ],
+   "reason": "one of the seven known-bad short pairs the peel tests flag before the peel since 2026-11-19 (cfg/known_bad_short_pairs_20241229.json), set after Gregg named LWA128&LWA160 as a known bad short baseline",
+   "evidence": "ledger RULING-20261119-PEEL-KNOWN-BAD-SHORT-PAIRS-AND-BEFORE-AFTER-WITH-CHANNEL-LIST (Gregg 2026-11-19: 'There are some known bad short baselines like LWA-128&LWA-160 that you will need to include.'); /lustre/gh/main/peel_smoothness_20261111/cfg/known_bad_short_pairs_20241229.json (MS rows [229, 237]); 16.7 m; has data on 2024-12-29 50 MHz LST 06h; cross-hand check over 55 hour records of five nights (ledger PEEL-HOT-XYYX-MULTINIGHT-20261129-RESULT): not above 5 robust SD in any record with data"
+  },
+  {
+   "antennas": [
+    "LWA127",
+    "LWA160"
+   ],
+   "reason": "one of the seven known-bad short pairs the peel tests flag before the peel since 2026-11-19 (cfg/known_bad_short_pairs_20241229.json), set after Gregg named LWA128&LWA160 as a known bad short baseline",
+   "evidence": "ledger RULING-20261119-PEEL-KNOWN-BAD-SHORT-PAIRS-AND-BEFORE-AFTER-WITH-CHANNEL-LIST (Gregg 2026-11-19: 'There are some known bad short baselines like LWA-128&LWA-160 that you will need to include.'); /lustre/gh/main/peel_smoothness_20261111/cfg/known_bad_short_pairs_20241229.json (MS rows [225, 239]); flagged in every 2024-12-29 50 MHz LST 06h set; cross-hand check over 55 hour records of five nights (ledger PEEL-HOT-XYYX-MULTINIGHT-20261129-RESULT): not above 5 robust SD in any record with data"
+  },
+  {
+   "antennas": [
+    "LWA127",
+    "LWA158"
+   ],
+   "reason": "one of the seven known-bad short pairs the peel tests flag before the peel since 2026-11-19 (cfg/known_bad_short_pairs_20241229.json), set after Gregg named LWA128&LWA160 as a known bad short baseline",
+   "evidence": "ledger RULING-20261119-PEEL-KNOWN-BAD-SHORT-PAIRS-AND-BEFORE-AFTER-WITH-CHANNEL-LIST (Gregg 2026-11-19: 'There are some known bad short baselines like LWA-128&LWA-160 that you will need to include.'); /lustre/gh/main/peel_smoothness_20261111/cfg/known_bad_short_pairs_20241229.json (MS rows [225, 237]); flagged in every 2024-12-29 50 MHz LST 06h set; cross-hand check over 55 hour records of five nights (ledger PEEL-HOT-XYYX-MULTINIGHT-20261129-RESULT): not above 5 robust SD in any record with data"
+  },
+  {
+   "antennas": [
+    "LWA014",
+    "LWA015"
+   ],
+   "reason": "a short baseline (below 8.5 wavelengths in the subbands where it was measured) with a lasting cross-hand excess: its hour-mean (XY + YX)/2 amplitude more than 5 robust standard deviations above the 100 baselines nearest in length in at least 75% of at least 6 hour records; the 13 such baselines all share a SNAP2 board, 9 also an ARX board",
+   "evidence": "ledger PEEL-HOT-XYYX-MULTINIGHT-20261129-RESULT; /lustre/gh/main/peel_smoothness_20261111/results/hot_xyyx_20261129/multinight/multinight_summary.json, 'persistent', '<subband> shorter than 8.5 wavelengths': 35.8 m; 41 MHz 8 of 8 records, median z 7.6; 50 MHz 10 of 10, median z 7.2"
+  },
+  {
+   "antennas": [
+    "LWA164",
+    "LWA197"
+   ],
+   "reason": "a short baseline (below 8.5 wavelengths in the subbands where it was measured) with a lasting cross-hand excess: its hour-mean (XY + YX)/2 amplitude more than 5 robust standard deviations above the 100 baselines nearest in length in at least 75% of at least 6 hour records; the 13 such baselines all share a SNAP2 board, 9 also an ARX board",
+   "evidence": "ledger PEEL-HOT-XYYX-MULTINIGHT-20261129-RESULT; /lustre/gh/main/peel_smoothness_20261111/results/hot_xyyx_20261129/multinight/multinight_summary.json, 'persistent', '<subband> shorter than 8.5 wavelengths': 35.5 m; 64 MHz 10 of 10 records, median z 8.4; 69 MHz 10 of 10, median z 11.1"
+  },
+  {
+   "antennas": [
+    "LWA003",
+    "LWA007"
+   ],
+   "reason": "a short baseline (below 8.5 wavelengths in the subbands where it was measured) with a lasting cross-hand excess: its hour-mean (XY + YX)/2 amplitude more than 5 robust standard deviations above the 100 baselines nearest in length in at least 75% of at least 6 hour records; the 13 such baselines all share a SNAP2 board, 9 also an ARX board",
+   "evidence": "ledger PEEL-HOT-XYYX-MULTINIGHT-20261129-RESULT; /lustre/gh/main/peel_smoothness_20261111/results/hot_xyyx_20261129/multinight/multinight_summary.json, 'persistent', '<subband> shorter than 8.5 wavelengths': 31.0 m; 69 MHz 8 of 10 records, median z 6.0; 78 MHz 6 of 8, median z 6.9"
+  },
+  {
+   "antennas": [
+    "LWA012",
+    "LWA038"
+   ],
+   "reason": "a short baseline (below 8.5 wavelengths in the subbands where it was measured) with a lasting cross-hand excess: its hour-mean (XY + YX)/2 amplitude more than 5 robust standard deviations above the 100 baselines nearest in length in at least 75% of at least 6 hour records; the 13 such baselines all share a SNAP2 board, 9 also an ARX board",
+   "evidence": "ledger PEEL-HOT-XYYX-MULTINIGHT-20261129-RESULT; /lustre/gh/main/peel_smoothness_20261111/results/hot_xyyx_20261129/multinight/multinight_summary.json, 'persistent', '<subband> shorter than 8.5 wavelengths': 50.7 m; 41 MHz 8 of 8 records, median z 9.4"
+  },
+  {
+   "antennas": [
+    "LWA161",
+    "LWA165"
+   ],
+   "reason": "a short baseline (below 8.5 wavelengths in the subbands where it was measured) with a lasting cross-hand excess: its hour-mean (XY + YX)/2 amplitude more than 5 robust standard deviations above the 100 baselines nearest in length in at least 75% of at least 6 hour records; the 13 such baselines all share a SNAP2 board, 9 also an ARX board",
+   "evidence": "ledger PEEL-HOT-XYYX-MULTINIGHT-20261129-RESULT; /lustre/gh/main/peel_smoothness_20261111/results/hot_xyyx_20261129/multinight/multinight_summary.json, 'persistent', '<subband> shorter than 8.5 wavelengths': 47.5 m; 50 MHz 7 of 8 records, median z 7.9"
+  },
+  {
+   "antennas": [
+    "LWA202",
+    "LWA225"
+   ],
+   "reason": "a short baseline (below 8.5 wavelengths in the subbands where it was measured) with a lasting cross-hand excess: its hour-mean (XY + YX)/2 amplitude more than 5 robust standard deviations above the 100 baselines nearest in length in at least 75% of at least 6 hour records; the 13 such baselines all share a SNAP2 board, 9 also an ARX board",
+   "evidence": "ledger PEEL-HOT-XYYX-MULTINIGHT-20261129-RESULT; /lustre/gh/main/peel_smoothness_20261111/results/hot_xyyx_20261129/multinight/multinight_summary.json, 'persistent', '<subband> shorter than 8.5 wavelengths': 48.6 m; 50 MHz 8 of 10 records, median z 6.2"
+  },
+  {
+   "antennas": [
+    "LWA153",
+    "LWA188"
+   ],
+   "reason": "a short baseline (below 8.5 wavelengths in the subbands where it was measured) with a lasting cross-hand excess: its hour-mean (XY + YX)/2 amplitude more than 5 robust standard deviations above the 100 baselines nearest in length in at least 75% of at least 6 hour records; the 13 such baselines all share a SNAP2 board, 9 also an ARX board",
+   "evidence": "ledger PEEL-HOT-XYYX-MULTINIGHT-20261129-RESULT; /lustre/gh/main/peel_smoothness_20261111/results/hot_xyyx_20261129/multinight/multinight_summary.json, 'persistent', '<subband> shorter than 8.5 wavelengths': 37.1 m; 64 MHz 10 of 10 records, median z 7.1"
+  },
+  {
+   "antennas": [
+    "LWA038",
+    "LWA041"
+   ],
+   "reason": "a short baseline (below 8.5 wavelengths in the subbands where it was measured) with a lasting cross-hand excess: its hour-mean (XY + YX)/2 amplitude more than 5 robust standard deviations above the 100 baselines nearest in length in at least 75% of at least 6 hour records; the 13 such baselines all share a SNAP2 board, 9 also an ARX board",
+   "evidence": "ledger PEEL-HOT-XYYX-MULTINIGHT-20261129-RESULT; /lustre/gh/main/peel_smoothness_20261111/results/hot_xyyx_20261129/multinight/multinight_summary.json, 'persistent', '<subband> shorter than 8.5 wavelengths': 26.4 m; 78 MHz 8 of 8 records, median z 9.5"
+  },
+  {
+   "antennas": [
+    "LWA156",
+    "LWA158"
+   ],
+   "reason": "a short baseline (below 8.5 wavelengths in the subbands where it was measured) with a lasting cross-hand excess: its hour-mean (XY + YX)/2 amplitude more than 5 robust standard deviations above the 100 baselines nearest in length in at least 75% of at least 6 hour records; the 13 such baselines all share a SNAP2 board, 9 also an ARX board",
+   "evidence": "ledger PEEL-HOT-XYYX-MULTINIGHT-20261129-RESULT; /lustre/gh/main/peel_smoothness_20261111/results/hot_xyyx_20261129/multinight/multinight_summary.json, 'persistent', '<subband> shorter than 8.5 wavelengths': 29.2 m; 78 MHz 8 of 8 records, median z 9.1"
+  },
+  {
+   "antennas": [
+    "LWA008",
+    "LWA038"
+   ],
+   "reason": "a short baseline (below 8.5 wavelengths in the subbands where it was measured) with a lasting cross-hand excess: its hour-mean (XY + YX)/2 amplitude more than 5 robust standard deviations above the 100 baselines nearest in length in at least 75% of at least 6 hour records; the 13 such baselines all share a SNAP2 board, 9 also an ARX board",
+   "evidence": "ledger PEEL-HOT-XYYX-MULTINIGHT-20261129-RESULT; /lustre/gh/main/peel_smoothness_20261111/results/hot_xyyx_20261129/multinight/multinight_summary.json, 'persistent', '<subband> shorter than 8.5 wavelengths': 30.1 m; 78 MHz 7 of 8 records, median z 9.0"
+  },
+  {
+   "antennas": [
+    "LWA133",
+    "LWA161"
+   ],
+   "reason": "a short baseline (below 8.5 wavelengths in the subbands where it was measured) with a lasting cross-hand excess: its hour-mean (XY + YX)/2 amplitude more than 5 robust standard deviations above the 100 baselines nearest in length in at least 75% of at least 6 hour records; the 13 such baselines all share a SNAP2 board, 9 also an ARX board",
+   "evidence": "ledger PEEL-HOT-XYYX-MULTINIGHT-20261129-RESULT; /lustre/gh/main/peel_smoothness_20261111/results/hot_xyyx_20261129/multinight/multinight_summary.json, 'persistent', '<subband> shorter than 8.5 wavelengths': 31.2 m; 78 MHz 6 of 6 records, median z 8.2"
+  },
+  {
+   "antennas": [
+    "LWA163",
+    "LWA193"
+   ],
+   "reason": "a short baseline (below 8.5 wavelengths in the subbands where it was measured) with a lasting cross-hand excess: its hour-mean (XY + YX)/2 amplitude more than 5 robust standard deviations above the 100 baselines nearest in length in at least 75% of at least 6 hour records; the 13 such baselines all share a SNAP2 board, 9 also an ARX board",
+   "evidence": "ledger PEEL-HOT-XYYX-MULTINIGHT-20261129-RESULT; /lustre/gh/main/peel_smoothness_20261111/results/hot_xyyx_20261129/multinight/multinight_summary.json, 'persistent', '<subband> shorter than 8.5 wavelengths': 22.5 m; 78 MHz 8 of 8 records, median z 7.9"
+  },
+  {
+   "antennas": [
+    "LWA156",
+    "LWA181"
+   ],
+   "reason": "a short baseline (below 8.5 wavelengths in the subbands where it was measured) with a lasting cross-hand excess: its hour-mean (XY + YX)/2 amplitude more than 5 robust standard deviations above the 100 baselines nearest in length in at least 75% of at least 6 hour records; the 13 such baselines all share a SNAP2 board, 9 also an ARX board",
+   "evidence": "ledger PEEL-HOT-XYYX-MULTINIGHT-20261129-RESULT; /lustre/gh/main/peel_smoothness_20261111/results/hot_xyyx_20261129/multinight/multinight_summary.json, 'persistent', '<subband> shorter than 8.5 wavelengths': 28.4 m; 78 MHz 6 of 8 records, median z 6.7"
+  }
+ ]
+}
