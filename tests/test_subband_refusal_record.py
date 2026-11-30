@@ -21,7 +21,8 @@ tests/test_hot_baseline_flags.py (its refusal, Phase 2 and stacker tests).
    copied; its band and Full not formed); one refused while Phase 2 waits for Phase 1 is excluded the same way.
 6. Phase 1's science aggregation (post_process_science): the night record QA/refused_subbands.csv names every refused
    subband (the header always); the flux check, the wideband stack (its band and Full not formed), the dewarp summary and the
-   detections never read a refused subband; when every subband was refused it exits 3 after the record and the email.
+   detections never read a refused subband; when every subband was refused it exits 3 after the record and the email. (A
+   band formed only from every member, and the record of missing members: tests/test_wideband_every_member.py.)
 Data-free: casacore, casatasks and bdsf stubbed where absent; everything under pytest's tmp_path.
 """
 import io
@@ -549,9 +550,13 @@ def test_phase2_excludes_a_subband_refused_while_it_waited(tmp_path, monkeypatch
 
 
 # 6. Phase 1's science aggregation ------------------------------------------------------------------------------------------
+ALL = ('18MHz', '23MHz', '27MHz', '32MHz', '36MHz', '41MHz', '46MHz', '50MHz', '55MHz', '59MHz', '64MHz', '69MHz', '73MHz',
+       '78MHz', '82MHz')     # every wideband member (a band forms only from all of its members)
+
+
 def _run_dir(tmp_path, refused=('46MHz',)):
     run_dir = str(tmp_path / 'lustre' / '05h' / '2025-11-01' / 'Run_test')
-    for sb in ('23MHz', '46MHz', '50MHz', '69MHz'):
+    for sb in ALL:
         d = os.path.join(run_dir, sb)
         for sub in ('V/deep', 'I/deep'):
             _touch(os.path.join(d, sub, f'{sb}-{sub[0]}-Taper-Deep-Robust-0-image_dewarped.fits'), 1000)
@@ -594,7 +599,7 @@ def test_the_aggregation_never_reads_a_refused_subband(tmp_path, monkeypatch, ca
     assert any(n.startswith('Wideband_Red_') for n in names) and any(n.startswith('Wideband_Blue_') for n in names), names
     assert not any(n.startswith('Wideband_Green_') or n.startswith('Wideband_Full_') for n in names), names
     noise = _csv(os.path.join(run_dir, 'Wideband', 'thermal_noise.csv'))
-    assert sorted(float(r['freq']) for r in noise) == [23.0, 50.0, 69.0], noise
+    assert sorted(float(r['freq']) for r in noise) == sorted(float(sb[:-3]) for sb in ALL if sb != '46MHz'), noise
     seen = []
     monkeypatch.setattr(PPS.flux_check_cutout, 'run_flux_check', lambda rd, exclude_subbands=(): seen.append(exclude_subbands))
     PPS.run_flux_check(run_dir, refused)
@@ -602,7 +607,7 @@ def test_the_aggregation_never_reads_a_refused_subband(tmp_path, monkeypatch, ca
     PPS.EMAIL_REPORT_LINES.clear()
     PPS.gather_detections(run_dir, refused)
     rows = _csv(os.path.join(run_dir, 'all_detections.csv'))
-    assert sorted(r['type'] for r in rows) == ['J1'] * 3, rows                     # 23, 50, 69 MHz; never 46 MHz
+    assert sorted(r['type'] for r in rows) == ['J1'] * 14, rows                    # every subband but 46 MHz
     # the dewarp summary: three subbands' warp statistics, one refused, leave two (it needs three to go on)
     for sb in ('23MHz', '46MHz', '50MHz'):
         _touch(os.path.join(run_dir, sb, 'Dewarp_Diagnostics', f'warp_stats_{sb}.json'), 1000, '{}')
@@ -639,12 +644,12 @@ def test_every_subband_refused_exits_3_after_the_record_and_the_email(tmp_path, 
     monkeypatch.setattr(PPS, 'send_email_report', lambda rd: sent.append(dict(PPS.REFUSED_SUBBANDS)))
     run_dir = _run_dir(tmp_path / 'some', refused=('46MHz',))
     PPS.stop_if_every_subband_refused(run_dir, PPS.record_refused_subbands(run_dir))     # goes on: nothing sent
-    run_dir = _run_dir(tmp_path / 'all', refused=('23MHz', '46MHz', '50MHz', '69MHz'))
+    run_dir = _run_dir(tmp_path / 'all', refused=ALL)
     refused = PPS.record_refused_subbands(run_dir)
     assert _exit(lambda: PPS.stop_if_every_subband_refused(run_dir, refused)) == 3
-    assert sent == [refused] and sorted(refused) == ['23MHz', '46MHz', '50MHz', '69MHz'], sent
+    assert sent == [refused] and sorted(refused) == list(ALL), sent
     rows = _csv(os.path.join(run_dir, 'QA', 'refused_subbands.csv'))
-    assert [r['subband'] for r in rows] == ['23MHz', '46MHz', '50MHz', '69MHz'], rows
+    assert [r['subband'] for r in rows] == list(ALL), rows
 
 
 def test_the_aggregation_records_refusals_before_any_step():
@@ -655,8 +660,8 @@ def test_the_aggregation_records_refusals_before_any_step():
     main = [n for n in ast.parse(src).body if isinstance(n, ast.If) and 'name' in ast.dump(n.test)][-1]
     calls = [ast.dump(s.value) for s in main.body if isinstance(s, (ast.Expr, ast.Assign)) and isinstance(s.value, ast.Call)]
     want = ['record_refused_subbands(args.run_dir)', 'stop_if_every_subband_refused(args.run_dir, refused)',
-            'run_flux_check(args.run_dir, refused)', 'run_wideband_stacking(args.run_dir, args.catalog, refused)',
-            'gather_detections(args.run_dir, refused)']
+            'record_missing_subbands(args.run_dir, refused)', 'run_flux_check(args.run_dir, refused)',
+            'run_wideband_stacking(args.run_dir, args.catalog, refused, missing)', 'gather_detections(args.run_dir, refused)']
     pos = [calls.index(ast.dump(ast.parse(w, mode='eval').body)) for w in want]
     assert pos == sorted(pos), want
 

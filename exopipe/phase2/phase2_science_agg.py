@@ -46,6 +46,7 @@ from email.mime.base import MIMEBase
 from email import encoders
 
 from exopipe.common import phase2_config as cfg
+from exopipe.common.exclusions import wideband_members, wideband_gaps, write_wideband_not_formed
 
 
 def _qa_prefix(run_dir):
@@ -76,6 +77,24 @@ logger = logging.getLogger('phase2')
 
 EMAIL_REPORT_LINES = []
 ATTACHMENT_FILES = []
+
+# A wideband band, and Full, is formed only from EVERY one of its members (exclusions.wideband_members; Gregg 2026-10-23:
+# "If a subband is missing the wideband does not get created"; 2026-07-09: a wideband product is formed only when all of its
+# constituent subbands exist), never from a subset: a member without its inverse-variance weight, a product's image or an
+# interval's image blocks that product. Each product not formed is logged and listed here (band, product, reason), written to
+# QA/<prefix>wideband_not_formed.csv by run_wideband_stacking.
+WIDEBAND_NOT_FORMED = []
+
+
+def _not_formed(band, product, why):
+    logger.warning(f"  Wideband {band} {product} NOT FORMED: {why}")
+    WIDEBAND_NOT_FORMED.append((band, product, why))
+
+
+def _members_of(df, band):
+    """The rows of df (a 'freq' column in MHz) that are members of band."""
+    members = wideband_members(band)
+    return df[[f"{int(f)}MHz" in members for f in df['freq']]]
 
 
 # =====================================================================
@@ -421,6 +440,11 @@ def _find_subband_image(sb_dir, pol, category, taper_kw, suffix_kw,
                     if suffix_kw in os.path.basename(f)]
         if filtered:
             candidates = filtered
+        elif suffix_kw.startswith('Robust-') and any('Robust-' in os.path.basename(f) for f in candidates):
+            # the images here name their weighting and none is this one: another weighting's image never stands in for
+            # it (the member lacks this product, which blocks the wideband product); V and 10-minute images name no
+            # weighting and keep every candidate
+            candidates = []
 
     return sorted(candidates)
 
@@ -534,9 +558,15 @@ def run_wideband_stacking(run_dir, skip_bands=()):
     # incomplete bands (and Full, if any of R/G/B is incomplete) are skipped;
     # complete bands still form. Subbands always process.
     logger.info("\n--- Step 2: Wideband Co-addition ---")
+    skip_bands = set(skip_bands)
+    WIDEBAND_NOT_FORMED.clear()
+    not_formed_csv = os.path.join(run_dir, "QA", f"{_qa_prefix(run_dir)}wideband_not_formed.csv")
     if skip_bands:
         logger.warning(f"Wideband bands SKIPPED (incomplete subband set): "
                        f"{sorted(skip_bands)}")
+        for b in sorted(skip_bands):
+            _not_formed(b, 'every product', 'a member subband excluded or missing (the controller: excluded_subbands.csv '
+                                            'and the Phase 1 completeness gate)')
 
     # Flux check runs first (before noise analysis / stacking).
     # Called here rather than from the controller to match the original
@@ -555,6 +585,10 @@ def run_wideband_stacking(run_dir, skip_bands=()):
     sb_dirs = sorted(glob.glob(os.path.join(run_dir, "*MHz")))
     if not sb_dirs:
         logger.warning("No subband directories found")
+        for b in ('Red', 'Green', 'Blue', 'Full'):
+            if b not in skip_bands:
+                _not_formed(b, 'every product', 'no subband directory in the run')
+        write_wideband_not_formed(not_formed_csv, WIDEBAND_NOT_FORMED)
         return
 
     import re
@@ -601,9 +635,25 @@ def run_wideband_stacking(run_dir, skip_bands=()):
 
     if not noise_data:
         logger.warning("No valid noise measurements  aborting stacking")
+        for b in ('Red', 'Green', 'Blue', 'Full'):
+            if b not in skip_bands:
+                _not_formed(b, 'every product', 'no subband with a valid V deep noise measurement')
+        write_wideband_not_formed(not_formed_csv, WIDEBAND_NOT_FORMED)
         return
 
     df_noise = pd.DataFrame(noise_data)
+    # every member needs its inverse-variance weight (a valid V deep rms): a band with a member without one is not formed,
+    # nor Full
+    weighted = {f"{int(f)}MHz" for f in df_noise['freq']}
+    for b_name in ('Red', 'Green', 'Blue'):
+        gaps = wideband_gaps(b_name, weighted)
+        if b_name not in skip_bands and gaps:
+            _not_formed(b_name, 'every product', f"member(s) without a valid V deep image for the inverse-variance "
+                                                 f"weight: {' '.join(gaps)}")
+            skip_bands.add(b_name)
+    if skip_bands & {'Red', 'Green', 'Blue'} and 'Full' not in skip_bands:
+        _not_formed('Full', 'every product', f"band(s) not formed: {' '.join(sorted(skip_bands - {'Full'}))}")
+        skip_bands.add('Full')
     qa_dir = os.path.join(run_dir, "QA")
     os.makedirs(qa_dir, exist_ok=True)
 
@@ -688,7 +738,7 @@ def run_wideband_stacking(run_dir, skip_bands=()):
             continue
         if b_name == 'Full':
             continue
-        subset = df_noise[(df_noise['freq'] >= f_min) & (df_noise['freq'] < f_max)]
+        subset = _members_of(df_noise, b_name)
         if not subset.empty:
             band_total_weights[b_name] = float(subset['weight'].sum())
             band_nstack[b_name] = len(subset)
@@ -699,7 +749,7 @@ def run_wideband_stacking(run_dir, skip_bands=()):
         if b_name == 'Full':
             continue  # Full-band created from band images below
 
-        subset = df_noise[(df_noise['freq'] >= f_min) & (df_noise['freq'] < f_max)]
+        subset = _members_of(df_noise, b_name)     # every member (the gate above)
         if subset.empty:
             continue
 
@@ -754,6 +804,8 @@ def run_wideband_stacking(run_dir, skip_bands=()):
     else:
         _create_full_band_products(run_dir, df_noise, band_total_weights,
                                    band_nstack, file_tag)
+    write_wideband_not_formed(not_formed_csv, WIDEBAND_NOT_FORMED)
+    logger.info(f"  Wideband products not formed: {len(WIDEBAND_NOT_FORMED)}; recorded in {not_formed_csv}")
 
     # -- 2e. THERMNOI header stamping --
     _stamp_subband_thermnoi(run_dir, deep_rms, tenmin_rms)
@@ -881,6 +933,7 @@ def _stack_for_band(run_dir, band_name, noise_subset,
     img_list = []
     weights = []
     all_dewarped = True  # Track whether all inputs are dewarped
+    picked, lacking = [], []   # the product is formed only from every member: one without its image blocks it
 
     for _, row in noise_subset.iterrows():
         sb_dir = os.path.join(run_dir, f"{int(row['freq'])}MHz")
@@ -904,12 +957,20 @@ def _stack_for_band(run_dir, band_name, noise_subset,
                     candidates = fallback
                     all_dewarped = False
             if not candidates:
+                lacking.append(f"{int(row['freq'])}MHz")
                 continue
         else:
             # Check if the selected candidate is actually dewarped
             if 'dewarped' not in os.path.basename(candidates[0]):
                 all_dewarped = False
+        picked.append((row, candidates))
 
+    if lacking:
+        _not_formed(band_name, f"{pol} {category} {'Taper' if taper_kw != 'NoTaper' else 'NoTaper'} {robust_label}"
+                               f"{' pbcorr' if include_pbcorr else ''}", f"no image from member(s) {' '.join(lacking)}")
+        return
+
+    for row, candidates in picked:
         # For 10min intervals, group by interval tag (t0001..t0006)
         if category == '10min':
             is_dewarped = ('dewarped' in os.path.basename(candidates[0])
@@ -1060,7 +1121,12 @@ def _flush_10min_stacks(run_dir, file_tag, regrid_cache=None):
             logger.warning(
                 f"  {band_name}/{pol} 10min: uneven subband coverage "
                 f"across intervals ({counts[0]}-{counts[-1]} images); "
-                f"stacking what exists per interval")
+                f"an interval without every member is not formed")
+
+        # every member contributed (_stack_for_band's gate); an interval is formed only with an image from each
+        def _sb_of(f):
+            return os.path.relpath(f, run_dir).split(os.sep)[0]
+        members = {_sb_of(c[0]) for c, _, _ in subband_entries if c}
 
         out_dir = os.path.join(run_dir, band_name, pol, '10min')
         os.makedirs(out_dir, exist_ok=True)
@@ -1071,6 +1137,11 @@ def _flush_10min_stacks(run_dir, file_tag, regrid_cache=None):
             weights = [w for _, w in interval_files[i]]
 
             if not img_list:
+                continue
+            lacking = sorted(members - {_sb_of(f) for f in img_list}, key=lambda sb: int(sb.replace('MHz', '')))
+            if lacking:
+                _not_formed(band_name, f"{pol} 10min {taper_label} {robust_label}{' pbcorr' if incl_pb else ''} "
+                                       f"t{i+1:04d}", f"no image of the interval from member(s) {' '.join(lacking)}")
                 continue
 
             out_name = (f"{band_name}_{pol}_10min_{taper_label}_"
@@ -1116,7 +1187,7 @@ def _create_one_full_product(task):
         except Exception:
             continue
 
-    if len(band_data) < 2:
+    if len(band_data) < 3:      # Full only from all three bands (a band image that cannot be read blocks it)
         return None
 
     # Reference grid: Blue > Green > Red
@@ -1266,7 +1337,7 @@ def _create_full_band_products(run_dir, df_noise, band_total_weights,
 
     full_freq_min_hz = cfg.WIDEBAND_BANDS_HZ['Full'][0]
     full_freq_max_hz = cfg.WIDEBAND_BANDS_HZ['Full'][1]
-    all_subset = df_noise[(df_noise['freq'] >= 18) & (df_noise['freq'] < 85)]
+    all_subset = _members_of(df_noise, 'Full')     # every member of the three bands (run_wideband_stacking's gate)
     full_center_hz = _weighted_center_freq_hz(
         all_subset['freq'].tolist(), all_subset['weight'].tolist())
     total_nstack = sum(band_nstack.values())
@@ -1290,7 +1361,10 @@ def _create_full_band_products(run_dir, df_noise, band_total_weights,
     # Build task list
     tasks = []
     for variant_key, bands in sorted(band_products.items()):
-        if len(bands) < 2:
+        if set(bands) != {'Red', 'Green', 'Blue'}:
+            # Full only from all three bands (each formed from every member), never from two
+            _not_formed('Full', variant_key, f"no such product of band(s) "
+                                             f"{' '.join(b for b in ('Red', 'Green', 'Blue') if b not in bands)}")
             continue
         tasks.append((
             variant_key, bands, band_total_weights, band_nstack,
@@ -1311,10 +1385,12 @@ def _create_full_band_products(run_dir, df_noise, band_total_weights,
     logger.info(f"  {len(tasks)} products, {max_workers} parallel workers")
 
     with concurrent.futures.ProcessPoolExecutor(max_workers=max_workers) as pool:
-        for result in pool.map(_create_one_full_product, tasks):
+        for task, result in zip(tasks, pool.map(_create_one_full_product, tasks)):
             if result is not None:
                 n_created += 1
                 n_regrid += result
+            else:
+                _not_formed('Full', task[0], "a band image could not be read, or the weights sum to zero")
 
     logger.info(f"  Full-band: {n_created} products, {n_regrid} regrids "
                 f"(was {n_created * 10} with per-subband regridding)")

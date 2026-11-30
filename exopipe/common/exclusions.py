@@ -154,3 +154,47 @@ def phase1_refused_subbands(subband_dirs):
         if r:
             out[sb] = r
     return out
+
+
+# ---- 2026-11-30: a wideband band, and Full, is formed only from EVERY one of its member subbands, never from a subset, in
+# any stacker (Phase 1's science aggregation, Phase 2's wideband formation). Gregg 2026-10-23: "If a subband is missing the
+# wideband does not get created" (and 2026-07-09: a wideband product is formed only when all of its constituent subbands
+# exist). A member that was refused (phase1_refusal), is missing (no image and no refusal record: a crash, or a job that
+# never ran) or lacks an image a product stacks blocks that product of its band, and of Full.
+MISSING_REASON = 'missing: no images and no refusal record'
+WIDEBAND_NOT_FORMED_FIELDS = ('band', 'product', 'reason')
+
+
+def wideband_members(band):
+    """The member subbands of band, in frequency order: 'Red', 'Green', 'Blue' from phase2_config.SUBBAND_BANDS; 'Full'
+    all three bands' members."""
+    from exopipe.common.phase2_config import SUBBAND_BANDS
+    if band == 'Full':
+        return tuple(sb for b in ('Red', 'Green', 'Blue') for sb in SUBBAND_BANDS[b])
+    return tuple(SUBBAND_BANDS[band])
+
+
+def wideband_gaps(band, present):
+    """The members of band not in present (subband labels), in frequency order: the band is formed only when there is
+    none."""
+    present = set(present)
+    return [sb for sb in wideband_members(band) if sb not in present]
+
+
+def phase1_has_images(sb_dir):
+    """True when the Phase 1 subband directory holds an image (a FITS file in SUBBAND_IMAGE_DIRS)."""
+    import glob, os
+    return any(glob.glob(os.path.join(sb_dir, d, '*.fits')) for d in SUBBAND_IMAGE_DIRS)
+
+
+def write_wideband_not_formed(path, rows):
+    """The record of the wideband products not formed, CSV (band, product, reason; rows of (band, product, reason)),
+    written atomically, its header always. Returns path."""
+    import csv, os
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + '.part', 'w', newline='') as fh:
+        w = csv.writer(fh)
+        w.writerow(WIDEBAND_NOT_FORMED_FIELDS)
+        w.writerows(rows)
+    os.replace(path + '.part', path)
+    return path
