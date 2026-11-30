@@ -29,6 +29,7 @@ from exopipe.common import pipeline_config as config
 from exopipe.phase2 import pipeline_utils as utils
 from exopipe.phase1 import aoflagger_step   # step 3's AOFlagger strategy (light imports; tested in CI)
 from exopipe.phase1 import hot_baseline_step   # step 5 (light imports; tested in CI)
+from exopipe.phase1 import hour_v_step   # the hour V step's column, peel-port item 9 (light imports; tested in CI)
 from exopipe._safe_copy import checked_copy
 from casacore.tables import table
 
@@ -573,10 +574,19 @@ def run_stage_image(args):
             lst_label = org_args.lst_label if org_args else args.lst_label
             hour_int = int(lst_label.replace('h', ''))
 
+            # peel-port item 9: the hour V step takes its mean in the sets' own frame, which needs each baseline's w fixed
+            # over the hour; measured here, before chgcentre re-phases the hour, and kept as the MS's HOUR_V_INPUT_FRAME
+            # record, with a probe of rows for chgcentre's sign (a resumed MS is not measured: it keeps its concatenation's
+            # record and probe).  An hour whose record does not allow that (no record, a w that moves) is refused here: the
+            # subband fails before chgcentre
+            hour_v_step.record_input_frame(table, concat_ms, bool(getattr(args, 'resume_ms', None)), subband_val, logger)
             run_subprocess(
                 ['chgcentre', concat_ms, f"{hour_int:02d}h30m00s", "37d12m57.057s"],
                 "Phase Center Change"
             )
+            # peel-port item 9: chgcentre's sign, measured from the probe's rows read again (no chgcentre build is pinned);
+            # an hour where neither sign or both fit is refused here
+            hour_v_step.measure_chgcentre_sign(table, concat_ms, subband_val, logger)
             # exactly-zero visibilities flagged, then AOFlagger; the MS's AOFLAGGER_FLAGS record decides a resumed run:
             # same strategy, binary and zero flagging, not rerun; else refused
             aoflagger_step.run_step(table, concat_ms, bool(getattr(args, 'resume_ms', None)), run_subprocess, logger)
@@ -668,7 +678,7 @@ def run_stage_image(args):
                 cmd = (
                     [os.environ.get('WSCLEAN_BIN', 'wsclean')]
                     + ['-j', str(wsclean_j)]
-                    + step['args']
+                    + hour_v_step.imaging_args(step)
                     + ['-name', full_path]
                 )
 
@@ -681,7 +691,12 @@ def run_stage_image(args):
                     n_out = n_ints
 
                 cmd.append(concat_ms)
-                run_subprocess(cmd, f"Imaging {step['suffix']}")
+                # peel-port item 9: the hour V step images the hour without each baseline's own-hour mean (XY and YX);
+                # its column is written just before its wsclean run and removed right after; a failed or refused step
+                # fails the subband (never imaged without it); its record goes to QA/hour_v_own_mean_<subband>.json
+                hour_v_step.image(step, lambda: run_subprocess(cmd, f"Imaging {step['suffix']}"), table, concat_ms,
+                                  hour_v_step.casacore_add_column, hour_v_step.casacore_remove_column, subband_val, logger,
+                                  os.path.join(args.work_dir, "QA"))
 
                 # Add timestamps to interval outputs
                 utils.add_timestamps_to_images(target_dir, base, concat_ms, n_out, logger)
