@@ -1,0 +1,1203 @@
+#!/usr/bin/env python3
+"""Tests of the two-port server's fix of the 2026-12-01 hub outage (lib/serve/two_port.py, lib/serve/page_index_guard.py):
+data-free, plain checks, runnable with python, about two minutes.
+
+    NUMPY_MADVISE_HUGEPAGE=0 /opt/devel/pipeline/envs/py38_orca_nkosogor/bin/python3 tests/test_two_port_per_page.py
+
+The outage: one backend process per code tree; the build of p8987 held its process-wide build lock for more than 8 h while it
+read 630,931 folders one by one (its folder index was stale), every other page of the tree queued behind it, and requests
+ended at the front's 900 s forward timeout with 502.
+
+1. One backend per page (front + real backend processes on a private socket directory, no TCP port), every registered page
+   built in the background without a request: while one page builds slowly another answers 200 at once; the slow page, never
+   built, answers 503 "being built, since <UTC>" with Retry-After within the build wait and 200 once built; a POST to it
+   meanwhile is 503 with nothing recorded; a page that fails to build answers 500 with its error. No idle stop, no eviction: a
+   served backend runs until its page leaves the registry. A render longer than the forward timeout is answered 504 (an HTML
+   page), never a hang.
+2. The labels lock is a FILE lock in the labels directory (flock, held for the whole read-modify-write): two OS processes
+   writing labels concurrently, each through post_lock, lose no line and a reader that takes the lock never sees a partial
+   file; the same writers without the lock lose or break lines (the control: the test can see the defect it guards). Through
+   the front: two pages of one labels directory in two backend processes, concurrent POSTs, every label written whole. A POST
+   that cannot get its lock within LABEL_LOCK_WAIT_S is answered 503, nothing recorded.
+3. Requests never hang (in-process Store): a page being built answers 503 within build_wait_s; a built page answers at once
+   while its rebuild runs (stale-while-rebuild), and a fresh GET then is 503 within the wait, 200 once rebuilt.
+4. The page-index guard (a synthetic page with production's _page_index interface, a fake index builder beside it): a page
+   whose index leaves at most SERIAL_MAX folders to read one by one is built unchanged, no builder run; one that leaves more
+   has the builder run once (--run, --workers 6, --catalog-dir, --out under P3_PAGE_INDEX_ROOT) and builds on the new index;
+   two pages of one run rebuild it once; a builder that fails, an index still stale after a rebuild and a missing builder are
+   refused with 503 naming the index and the command that rebuilds it, and a refused index is not rebuilt again within
+   RETRY_S; the page never reads more than SERIAL_MAX folders one by one.
+5. GET /_twoport_status on the listeners: per page its backend (pid, memory), its candidate (a build under way), its last swap
+   and failure, and per listener its state (building since T, built at T, failed with the error); the memory budget and the
+   node's MemAvailable; /_status keeps the build-state protocol (register.page_state reads it).
+6. BLUE-GREEN (Gregg 2026-12-01: "These pages should be built in the background and only swapped in when ready. THere should
+   be no downtime"): requests every 20 ms on both listeners of a built page while it is rebuilt after a registry change, a
+   change of its code and its run's page index rebuilt - every one answered 200 (no 503, no 504), by the old process until the
+   swap, then the new one, the old one stopped once drained; register.page_state reads "building", then "built". A rebuild
+   that fails leaves the old process serving (200 throughout) and is reported, and is not tried again until what it is built
+   from changes. The memory budget (or the node's MemAvailable below the reserve) defers a rebuild - the old version answers
+   200 throughout, the reason is reported - until it fits.
+7. A backend killed (SIGKILL) is replaced from its page's saved state (page_state, node-local) and the request waiting for it
+   is answered 200 within seconds, rendering as the build did. Backends outlive their front: a new front adopts them (the same
+   pids, nothing rebuilt); a second front on the same socket directory follows (routes from the state file) and supervises
+   once the first ends. Over TCP: a restart - a second front on the same ports and socket directory takes the first one's
+   listening sockets over and the first one ends - answers every request 200 by the same backend; the first cutover from a
+   front that cannot hand its sockets over (prebuild on a new socket directory, a new front waiting for the ports) is measured.
+8. page_state: a built page saved and loaded in another process renders the same; a change of its code refuses the load.
+9. A label POST after its run was switched to another version: the old backend refuses it (nothing recorded), the front has
+   the page rebuilt on the new version, waits for the swap and sends the POST there - the old version's form is answered 409
+   (reload), the reloaded form is recorded in the served journal by the page of the new version.
+"""
+import collections
+import contextlib
+import csv
+import fcntl
+import http.client
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import types
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, REPO)
+TMP = os.path.join(tempfile.gettempdir(), 'ex3_tp_pp')   # TMPDIR decides (a cluster run: /fast); short: socket paths in it
+# the server's lock and socket directories (XDG_RUNTIME_DIR/two_port_locks ...) inside TMP, for this process and the backends
+# it starts: no test touches the node's real ones
+os.environ['XDG_RUNTIME_DIR'] = os.path.join(TMP, 'xdg')
+
+from exopipe.phase3.lib.serve import page_index_guard as G   # noqa: E402
+from exopipe.phase3.lib.serve import two_port as TP          # noqa: E402
+
+FAILS, N = [], [0]
+
+
+def check(what, ok, detail=''):
+    N[0] += 1
+    if not ok:
+        FAILS.append(f'{what}: {detail}')
+        print('FAIL ', what, detail, flush=True)
+    else:
+        print('PASS ', what, flush=True)
+
+
+# a label write as slow and as divisible as it can be: the journal line appended in two pieces, the CSV read, then rewritten
+# in place in two pieces - without a lock across writers lines are broken and rows lost
+LABEL_WRITE = r'''
+def write_label(labels, sid, conf):
+    import json, os, time
+    os.makedirs(labels, exist_ok=True)
+    line = json.dumps({'source_id': sid, 'confidence': conf, 'pad': 'x' * 200}) + '\n'
+    with open(os.path.join(labels, 'judgements.jsonl'), 'a') as f:
+        f.write(line[:len(line) // 2])
+        f.flush()
+        time.sleep(0.002)
+        f.write(line[len(line) // 2:])
+    cp = os.path.join(labels, 'judgements.csv')
+    rows = open(cp).read().splitlines() if os.path.exists(cp) else ['source_id,confidence']
+    time.sleep(0.002)
+    rows.append(f'{sid},{conf}')
+    text = '\n'.join(rows) + '\n'
+    with open(cp, 'w') as f:
+        f.write(text[:len(text) // 2])
+        f.flush()
+        time.sleep(0.002)
+        f.write(text[len(text) // 2:])
+'''
+exec(LABEL_WRITE)
+
+PAGE = r'''
+import argparse, csv, html, json, os, time, urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+INSPECT = False
+''' + LABEL_WRITE + r'''
+
+class _Idx:
+    def __init__(self, recs):
+        self.recs = recs
+
+def _page_index(run_dir, cat_files):
+    root = os.environ.get('P3_PAGE_INDEX_ROOT')
+    idir = os.path.join(root, os.path.basename(run_dir)) if root else os.path.join(run_dir, 'page_index')
+    p = os.path.join(idir, 'state.json')
+    if not os.path.exists(p):
+        return None
+    return _Idx({k: b'r' for k in json.load(open(p))})
+
+class App:
+    TITLE = ''
+    def __init__(self, labels, serial, n_idx):
+        self.labels, self.serial, self.n_idx = labels, serial, n_idx
+
+class Handler(BaseHTTPRequestHandler):
+    app = None
+    def _send(self, body, code=200):
+        self.send_response(code); self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
+    def do_GET(self):
+        p = urllib.parse.urlparse(self.path).path
+        if p == '/sleep':
+            time.sleep(3)
+        self._send((f'<html><body><h1>{html.escape(App.TITLE)}</h1> pid={os.getpid()} serial={self.app.serial} '
+                    f'indexed={self.app.n_idx} inspect={INSPECT}</body></html>').encode())
+    def do_POST(self):
+        if INSPECT:
+            self.send_response(403); self.end_headers(); return
+        n = int(self.headers.get('Content-Length', 0))
+        form = urllib.parse.parse_qs(self.rfile.read(n).decode())
+        write_label(self.app.labels, form['source_id'][0], form.get('confidence', [''])[0])
+        self.send_response(303); self.send_header('Location', '/'); self.end_headers()
+    def log_message(self, *a):
+        pass
+
+def main():
+    global INSPECT
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--run', required=True); ap.add_argument('--labels-dir'); ap.add_argument('--title', default='')
+    ap.add_argument('--port', type=int, default=1); ap.add_argument('--inspect', action='store_true')
+    ap.add_argument('--fail', action='store_true'); ap.add_argument('--slow', type=float, default=0)
+    a = ap.parse_args()
+    if a.fail or os.path.exists(os.path.join(a.run, 'fail_build')):
+        raise SystemExit('REFUSING: this page cannot start')
+    sf = os.path.join(a.run, 'slow.txt')
+    time.sleep(float(open(sf).read()) if os.path.exists(sf) else a.slow)
+    cd = os.path.join(a.run, 'catalogs')
+    cats = sorted(os.path.join(cd, f) for f in os.listdir(cd)) if os.path.isdir(cd) else []
+    serial = n_idx = 0
+    if cats:
+        idx = _page_index(a.run, cats)            # a module global, looked up at the call (as classify_transients.py)
+        need = {r['review_dir'] for c in cats for r in csv.DictReader(open(c))}
+        serial = sum(1 for k in need if idx is None or k not in idx.recs)    # the folders it would read one by one
+        n_idx = len(idx.recs) if idx is not None else 0
+    INSPECT = a.inspect
+    App.TITLE = a.title
+    Handler.app = App(a.labels_dir or os.path.join(a.run, 'judgements'), serial, n_idx)
+    ThreadingHTTPServer(('127.0.0.1', a.port), Handler).serve_forever()
+'''
+
+# a stand-in of build_detections_index.py beside the page code: records its argv, removes the manifest, writes the index of
+# every folder the catalogs of its --catalog-dir name (atomically) and the manifest last - or fails / writes a partial index
+# when the run says so
+BUILDER = r'''
+import csv, json, os, sys, time
+a = sys.argv[1:]
+run = a[a.index('--run') + 1]
+out = a[a.index('--out') + 1] if '--out' in a else os.path.join(run, 'page_index')
+with open(os.path.join(run, 'builder_calls.jsonl'), 'a') as f:
+    f.write(json.dumps(a) + '\n')
+if os.path.exists(os.path.join(out, 'manifest.json')):
+    os.unlink(os.path.join(out, 'manifest.json'))
+time.sleep(0.3)
+if os.path.exists(os.path.join(run, 'builder_fail')):
+    print('REFUSING: the publish marker stands'); sys.exit(2)
+dirs = [a[i + 1] for i, x in enumerate(a) if x == '--catalog-dir']
+need = sorted({r['review_dir'] for d in dirs for c in sorted(os.listdir(d)) for r in csv.DictReader(open(os.path.join(d, c)))})
+if os.path.exists(os.path.join(run, 'builder_partial')):
+    need = need[:1]
+os.makedirs(out, exist_ok=True)
+with open(os.path.join(out, 'state.json.tmp'), 'w') as f:
+    json.dump(need, f)
+os.replace(os.path.join(out, 'state.json.tmp'), os.path.join(out, 'state.json'))
+with open(os.path.join(out, 'manifest.json'), 'w') as f:
+    json.dump({'built': time.time()}, f)
+print(f'index: {len(need)} folders')
+'''
+
+
+def write_registry(path, pages):
+    with open(path + '.tmp', 'w') as f:
+        json.dump({'pages': pages}, f)
+    os.replace(path + '.tmp', path)
+    t = time.time() + 2 * (N[0] + 1)                     # a later modification time at every write (whole seconds kept)
+    os.utime(path, (t, t))
+
+
+def make_run(name, n_folders=0, indexed=None):
+    run = os.path.join(TMP, name)
+    os.makedirs(run)
+    if n_folders:
+        os.makedirs(os.path.join(run, 'catalogs'))
+        with open(os.path.join(run, 'catalogs', 'I_sources_survivors.csv'), 'w') as f:
+            f.write('source_id,review_dir\n' + ''.join(f'J{i},candidates/I/J{i}\n' for i in range(n_folders)))
+        if indexed is not None:
+            os.makedirs(os.path.join(run, 'page_index'))
+            with open(os.path.join(run, 'page_index', 'state.json'), 'w') as f:
+                json.dump([f'candidates/I/J{i}' for i in range(indexed)], f)
+    return run
+
+
+def entry(pid, code, run, **kw):
+    argv = ['--run', run, '--title', pid] + kw.pop('argv', [])
+    return dict({'id': pid, 'kind': 'review', 'code': code, 'argv': argv}, **kw)
+
+
+def builder_calls(run):
+    p = os.path.join(run, 'builder_calls.jsonl')
+    return [json.loads(x) for x in open(p)] if os.path.exists(p) else []
+
+
+# ------------------------------------------------------------------------------------------------------------------------
+# 2. the labels lock: two OS processes
+# ------------------------------------------------------------------------------------------------------------------------
+
+
+def writer_main(labels, who, n, locked):
+    """A writer process (this file run with --writer): 3 threads of n labels each, every one under post_lock or not."""
+    def one(t):
+        for i in range(n):
+            ctx = TP.post_lock(labels) if locked else contextlib.nullcontext()
+            with ctx:
+                write_label(labels, f'{who}-{t}-{i}', 'fp')
+    ts = [threading.Thread(target=one, args=(t,)) for t in range(3)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    return 0
+
+
+def read_labels(labels):
+    """(journal lines, of them not one whole JSON object, CSV rows, CSV rows not 'id,conf')."""
+    jl = open(os.path.join(labels, 'judgements.jsonl')).read().splitlines() if os.path.exists(
+        os.path.join(labels, 'judgements.jsonl')) else []
+    bad = 0
+    for x in jl:
+        try:
+            json.loads(x)['source_id']
+        except (ValueError, KeyError, TypeError):
+            bad += 1
+    rows = open(os.path.join(labels, 'judgements.csv')).read().splitlines()[1:] if os.path.exists(
+        os.path.join(labels, 'judgements.csv')) else []
+    badr = sum(1 for r in rows if len(r.split(',')) != 2 or not r.endswith(',fp'))
+    return jl, bad, rows, badr
+
+
+def run_writers(labels, locked, n=15):
+    os.makedirs(labels, exist_ok=True)
+    stop, seen = threading.Event(), {'reads': 0, 'partial': 0, 'detail': None}
+
+    def monitor():                         # a reader that follows the lock protocol: it never sees a half-written file
+        while not stop.is_set():
+            with TP.post_lock(labels):
+                jl, bad, rows, badr = read_labels(labels)
+            seen['reads'] += 1
+            if bad or badr or len(rows) != len(jl):
+                seen['partial'] += 1
+                seen['detail'] = (len(jl), bad, len(rows), badr)
+            time.sleep(0.01)
+    m = threading.Thread(target=monitor)
+    if locked:
+        m.start()
+    ps = [subprocess.Popen([sys.executable, os.path.abspath(__file__), '--writer', labels, who, str(n), str(int(locked))])
+          for who in ('A', 'B')]
+    rc = [p.wait(120) for p in ps]
+    stop.set()
+    if locked:
+        m.join()
+    return rc, read_labels(labels), seen
+
+
+def test_labels_lock():
+    lab = os.path.join(TMP, 'labels_locked')
+    rc, (jl, bad, rows, badr), seen = run_writers(lab, True)
+    want = {f'{w}-{t}-{i}' for w in 'AB' for t in range(3) for i in range(15)}
+    got_j = {json.loads(x)['source_id'] for x in jl if not bad}
+    got_c = {r.split(',')[0] for r in rows}
+    check('labels lock: two writer processes x 3 threads x 15 labels under post_lock - all 90 journal lines whole, none lost',
+          rc == [0, 0] and len(jl) == 90 and bad == 0 and got_j == want, (rc, len(jl), bad))
+    check('labels lock: ... and the read-modify-write CSV has all 90 rows (no row lost to a concurrent rewrite)',
+          len(rows) == 90 and badr == 0 and got_c == want, (len(rows), badr))
+    check('labels lock: a reader under the lock never saw a partial file (journal lines whole, CSV rows = journal lines)',
+          seen['reads'] >= 3 and seen['partial'] == 0, seen)
+    check('labels lock: the lock is a file in the labels directory', os.path.exists(os.path.join(lab, TP.LABELS_LOCK_NAME)))
+    ctl = os.path.join(TMP, 'labels_unlocked')
+    rc, (jl, bad, rows, badr), _ = run_writers(ctl, False)
+    check('labels lock (control): the same writers without the lock break journal lines or lose CSV rows',
+          rc == [0, 0] and (bad > 0 or len(jl) != 90 or len(rows) < 90 or badr > 0), (len(jl), bad, len(rows), badr))
+    # a POST that cannot get its lock within LABEL_LOCK_WAIT_S: 503, nothing recorded
+    code = os.path.join(TMP, 'code_lock', 'page.py')
+    os.makedirs(os.path.dirname(code))
+    open(code, 'w').write(PAGE)
+    run = make_run('run_busy')
+    labels = os.path.join(run, 'judgements')
+    os.makedirs(labels)
+    reg = os.path.join(TMP, 'reg_busy.json')
+    write_registry(reg, [entry('pbusy', code, run)])
+    st = TP.Store(reg)
+    s0, _, _ = TP.serve_request(st, False, 'GET', '/p/pbusy/', {})
+    fd = TP.open_lock(TP.labels_lock_path(os.path.realpath(labels)))
+    fcntl.flock(fd, fcntl.LOCK_EX)                            # another writer holds it
+    real = TP.LABEL_LOCK_WAIT_S
+    TP.LABEL_LOCK_WAIT_S = 0.5
+    try:
+        t0 = time.time()
+        s, h, b = TP.serve_request(st, False, 'POST', '/p/pbusy/label', {}, b'source_id=J1&confidence=fp')
+        dt = time.time() - t0
+    finally:
+        TP.LABEL_LOCK_WAIT_S = real
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+    check('labels lock: a POST whose lock is held past LABEL_LOCK_WAIT_S is answered 503 with Retry-After, nothing recorded',
+          s0 == 200 and s == 503 and b'nothing was recorded' in b and dict(h).get('Retry-After') and dt < 3
+          and not os.path.exists(os.path.join(labels, 'judgements.jsonl')), (s0, s, b[:200], dt))
+    s, h, b = TP.serve_request(st, False, 'POST', '/p/pbusy/label', {}, b'source_id=J1&confidence=fp')
+    check('labels lock: ... and once it is free the POST is written', s == 303 and read_labels(labels)[0], (s, b[:100]))
+
+
+# ------------------------------------------------------------------------------------------------------------------------
+# 3. requests never hang (in-process Store)
+# ------------------------------------------------------------------------------------------------------------------------
+
+
+def test_never_hang():
+    code = os.path.join(TMP, 'code_hang', 'page.py')
+    os.makedirs(os.path.dirname(code))
+    open(code, 'w').write(PAGE)
+    run_s, run_o = make_run('run_hang_s'), make_run('run_hang_o')
+    reg = os.path.join(TMP, 'reg_hang.json')
+    pages = [entry('hs', code, run_s), entry('ho', code, run_o)]
+    write_registry(reg, pages)
+    st = TP.Store(reg, build_wait_s=1.0)
+    st.REBUILD_GRACE_S, st.REBUILD_QUIET_S = 0.2, 0.0
+    open(os.path.join(run_s, 'slow.txt'), 'w').write('4')
+    t0 = time.time()
+    s, h, b = TP.serve_request(st, False, 'GET', '/p/hs/', {})
+    dt = time.time() - t0
+    hd = dict(h)
+    check('never hang: a page not built within the build wait is answered 503 at once, its build going on',
+          s == 503 and 0.9 <= dt < 3 and hd.get('Retry-After') == str(TP.RETRY_AFTER_S) and hd.get(TP.BUILDING_HEADER)
+          and b'This page is being built, since ' in b and b'reload in a minute' in b and ('hs', False) in st.building,
+          (s, dt, hd, b[:300]))
+    s, h, b = TP.serve_request(st, False, 'POST', '/p/hs/label', {}, b'source_id=J1')
+    check('never hang: a POST to a page being built is 503, nothing recorded', s == 503 and b'Nothing was recorded' in b,
+          (s, b[:300]))
+    deadline = time.time() + 30
+    while time.time() < deadline and ('hs', False) not in st.pages:
+        time.sleep(0.1)
+    s, h, b = TP.serve_request(st, False, 'GET', '/p/hs/', {})
+    check('never hang: the build went on without a request waiting; then the page answers 200', s == 200 and b'>hs<' in b,
+          (s, b[:200]))
+    # stale-while-rebuild: a registry change rebuilds the page slowly; meanwhile GETs are answered at once from the build
+    # before, and a fresh GET within the build wait
+    pages.append(entry('hnew', code, run_o))
+    write_registry(reg, pages)
+    st.reload()
+    t1 = time.time()
+    while time.time() - t1 < 10 and ('hs', False) not in st.building:
+        time.sleep(0.05)
+    rebuilding = ('hs', False) in st.building
+    t0 = time.time()
+    s, h, b = TP.serve_request(st, False, 'GET', '/p/hs/', {})
+    dt = time.time() - t0
+    check('stale-while-rebuild: during its slow rebuild a built page answers at once from its build before (stale header)',
+          rebuilding and s == 200 and dt < 0.5 and dict(h).get(TP.STALE_HEADER), (rebuilding, s, dt, h))
+    t0 = time.time()
+    s, h, b = TP.serve_request(st, False, 'GET', '/p/hs/', {TP.FRESH_HEADER: '1'})
+    dt = time.time() - t0
+    check('stale-while-rebuild: a fresh GET during the rebuild is 503 "being built" within the build wait',
+          s == 503 and dt < 3 and dict(h).get(TP.BUILDING_HEADER), (s, dt))
+    deadline = time.time() + 30
+    while time.time() < deadline and ('hs', False) in st.stale:
+        time.sleep(0.1)
+    s, h, b = TP.serve_request(st, False, 'GET', '/p/hs/', {TP.FRESH_HEADER: '1'})
+    check('stale-while-rebuild: once rebuilt a fresh GET is 200, not stale', s == 200 and not dict(h).get(TP.STALE_HEADER),
+          (s, h))
+    states = st.states()
+    check('status (Store.states): the built page reports "built" with its time',
+          states.get(('hs', False), {}).get('state') == 'built' and states[('hs', False)].get('at'), states)
+
+
+# ------------------------------------------------------------------------------------------------------------------------
+# 4. the page-index guard
+# ------------------------------------------------------------------------------------------------------------------------
+
+
+def test_guard():
+    real_max = G.SERIAL_MAX
+    G.SERIAL_MAX = 10                                     # production 20,000; the runs here name 40 folders
+    gdir = os.path.join(TMP, 'code_guard')
+    os.makedirs(gdir)
+    code = os.path.join(gdir, 'page.py')
+    open(code, 'w').write(PAGE)
+    open(os.path.join(gdir, G.BUILDER), 'w').write(BUILDER)
+    nob = os.path.join(TMP, 'code_guard_nobuilder')
+    os.makedirs(nob)
+    code_nob = os.path.join(nob, 'page.py')
+    open(code_nob, 'w').write(PAGE)
+    r_small = make_run('run_g_small', 40, indexed=32)           # 8 folders to read one by one: under SERIAL_MAX
+    r_stale = make_run('run_g_stale', 40, indexed=0)            # an index that holds none of them (a stale shard)
+    r_none = make_run('run_g_none', 40)                         # no index at all
+    r_fail = make_run('run_g_fail', 40, indexed=0)
+    r_part = make_run('run_g_part', 40, indexed=0)
+    r_root = make_run('run_g_root', 40)
+    r_nob = make_run('run_g_nob', 40, indexed=0)
+    open(os.path.join(r_fail, 'builder_fail'), 'w').close()
+    open(os.path.join(r_part, 'builder_partial'), 'w').close()
+    iroot = os.path.join(TMP, 'pidx_root')
+    reg = os.path.join(TMP, 'reg_guard.json')
+    write_registry(reg, [entry('gsmall', code, r_small), entry('gstale', code, r_stale), entry('gnone', code, r_none),
+                         entry('gfail', code, r_fail), entry('gpart', code, r_part), entry('gnob', code_nob, r_nob),
+                         entry('groot', code, r_root, env={'P3_PAGE_INDEX_ROOT': iroot})])
+    st = TP.Store(reg, build_wait_s=60)
+    try:
+        s, _, b = TP.serve_request(st, False, 'GET', '/p/gsmall/', {})
+        check('guard: an index leaving at most SERIAL_MAX folders to read one by one - the page builds on it, no builder run',
+              s == 200 and b'serial=8 ' in b and not builder_calls(r_small), (s, b[:200], builder_calls(r_small)))
+        for pid, run in (('gstale', r_stale), ('gnone', r_none)):
+            s, _, b = TP.serve_request(st, False, 'GET', f'/p/{pid}/', {})
+            calls = builder_calls(run)
+            a = calls[0] if calls else []
+            check(f'guard ({pid}): more than SERIAL_MAX folders unread - the index builder beside the page runs once, '
+                  f'--run <run> --workers 6 --catalog-dir <the page\'s catalogs>, and the page builds on the new index '
+                  f'(nothing read one by one)',
+                  s == 200 and b'serial=0 ' in b and b'indexed=40' in b and len(calls) == 1 and a[:4] == ['--run', run,
+                  '--workers', '6'] and a[a.index('--catalog-dir') + 1] == os.path.join(run, 'catalogs') and '--out' not in a,
+                  (s, b[:200], calls))
+        check('guard: the builder\'s workers are the production limit (6)', G.WORKERS == 6)
+        s, _, b = TP.serve_request(st, False, 'GET', '/p/groot/', {})
+        a = (builder_calls(r_root) or [[]])[0]
+        check('guard: a page reading its index from P3_PAGE_INDEX_ROOT has it rebuilt there (--out <root>/<run name>)',
+              s == 200 and b'serial=0 ' in b and '--out' in a and a[a.index('--out') + 1] == os.path.join(iroot, 'run_g_root'),
+              (s, b[:200], a))
+        for pid, run, why in (('gfail', r_fail, b'the index rebuild failed (exit 2): REFUSING: the publish marker stands'),
+                              ('gpart', r_part, b'still not in a current index'),
+                              ('gnob', r_nob, b'no index builder beside the page code')):
+            s, h, b = TP.serve_request(st, False, 'GET', f'/p/{pid}/', {})
+            check(f'guard ({pid}): refused - 503 saying the page index is stale, why, and the command that rebuilds it',
+                  s == 503 and b'page index is stale' in b and why in b and b'--workers 6' in b
+                  and os.path.join(run, 'page_index').encode() in b and dict(h).get('Retry-After'), (s, b[:600]))
+        n_fail = len(builder_calls(r_fail))
+        t0 = time.time()
+        s, h, b = TP.serve_request(st, False, 'GET', '/p/gfail/', {})
+        check('guard: a refused index is refused again at once within RETRY_S, its builder not run again',
+              s == 503 and b'page index is stale' in b and len(builder_calls(r_fail)) == n_fail == 1 and time.time() - t0 < 1,
+              (s, n_fail, len(builder_calls(r_fail))))
+        stt = st.states().get(('gfail', False)) or {}
+        check('guard: the refused page\'s state is "failed" with the error, index_stale and the command',
+              stt.get('state') == 'failed' and stt.get('index_stale') and '--workers 6' in (stt.get('command') or '')
+              and 'stale' in stt.get('error', ''), stt)
+        # two pages of one run, built at once in two threads (two backends): the index is rebuilt once
+        r_two = make_run('run_g_two', 40, indexed=0)
+        lock_dir = os.path.join(TMP, 'guard_locks')
+        mods, out, calls = [], [], []
+
+        def page_module():
+            ns = {}
+            exec(compile(PAGE, code, 'exec'), ns)
+            m = types.SimpleNamespace(_page_index=lambda run, cats, f=ns['_page_index']: calls.append(1) or f(run, cats))
+            G.install(m, code, lock_dir, TP.open_lock, log=lambda *a, **k: None)
+            return m
+        mods = [page_module(), page_module()]
+        cats = [os.path.join(r_two, 'catalogs', 'I_sources_survivors.csv')]
+        ts = [threading.Thread(target=lambda m=m: out.append(len(m._page_index(r_two, cats).recs))) for m in mods]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        check('guard: two pages of one run with a stale index at once - one rebuild (the rebuild lock), both read the new index '
+              '(the one that waited reads the manifest its peer wrote)',
+              out == [40, 40] and len(builder_calls(r_two)) == 1 and len(calls) in (3, 4), (out, builder_calls(r_two), len(calls)))
+        r_one = make_run('run_g_one', 40, indexed=0)
+        del calls[:]
+        n = len(page_module()._page_index(r_one, [os.path.join(r_one, 'catalogs', 'I_sources_survivors.csv')]).recs)
+        check('guard: a rebuild alone reads the index twice (before and after the builder), not a third time under the lock',
+              n == 40 and len(calls) == 2 and len(builder_calls(r_one)) == 1, (n, len(calls)))
+    finally:
+        G.SERIAL_MAX = real_max
+
+
+# ------------------------------------------------------------------------------------------------------------------------
+# 1, 5, 6, 7, 8. the supervisor: one backend per page, built in the background, swapped in when ready (front + real
+# backend processes on a private socket directory)
+# ------------------------------------------------------------------------------------------------------------------------
+
+
+def wait_for(cond, timeout=30, step=0.1):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if cond():
+            return True
+        time.sleep(step)
+    return False
+
+
+def pid_in(body):
+    """The pid a toy page rendered with (its backend process), or None."""
+    m = re.search(rb'pid=(\d+)', body or b'')
+    return int(m.group(1)) if m else None
+
+
+class Hammer:
+    """GET requests in a loop (``fn`` -> (status, headers, body)), every one recorded: (status, pid in the body, seconds)."""
+
+    def __init__(self, fn, gap=0.02):
+        self.fn, self.gap, self.out, self.stop = fn, gap, [], threading.Event()
+        self.t = threading.Thread(target=self.run, daemon=True)
+        self.t.start()
+
+    def run(self):
+        while not self.stop.is_set():
+            t0 = time.time()
+            try:
+                s, _h, b = self.fn()[:3]
+            except Exception as exc:                          # noqa: BLE001 - recorded: a failed request
+                s, b = f'{type(exc).__name__}: {exc}', b''
+            self.out.append((s, pid_in(b), round(time.time() - t0, 3)))
+            time.sleep(self.gap)
+
+    def end(self):
+        self.stop.set()
+        self.t.join(30)
+        return self.out
+
+
+def statuses(out):
+    return collections.Counter(s for s, _p, _t in out)
+
+
+def test_backends():
+    code = os.path.join(TMP, 'code_be', 'page.py')
+    os.makedirs(os.path.dirname(code))
+    open(code, 'w').write(PAGE)
+    run_slow, run_fast, run_c = make_run('run_be_slow'), make_run('run_be_fast'), make_run('run_be_c')
+    shared = os.path.join(TMP, 'shared_labels')
+    reg = os.path.join(TMP, 'reg_be.json')
+    pages = [entry('slow', code, run_slow, greenlit=True), entry('fast', code, run_fast, greenlit=True),
+             entry('broken', code, run_c, argv=['--fail']),
+             entry('la', code, run_c, argv=['--labels-dir', shared]), entry('lb', code, run_c, argv=['--labels-dir', shared])]
+    open(os.path.join(run_slow, 'slow.txt'), 'w').write('8')
+    write_registry(reg, pages)
+    st = TP.Store(reg, builds=False)
+    socks = os.path.join(TMP, 's')
+    be = TP.Backends(reg, sock_dir=socks, python=sys.executable, build_wait_s=1.0, forward_timeout=1.5, max_builds=8,
+                     tick_s=0.1, report_s=0.3, retire_grace_s=0.3, store=st)
+
+    def go(pid, path='/', inspect=False, method='GET', body=b'', headers=None):
+        t0 = time.time()
+        r = TP.front_request(st, be, inspect, method, f'/p/{pid}{path}', headers or {}, body)
+        return r + (time.time() - t0,)
+    try:
+        check('eager: every registered page gets a backend that builds in the background, no request needed',
+              wait_for(lambda: 'fast' in be.active and 'la' in be.active and 'lb' in be.active, 30), list(be.active))
+        sf, _, bf, dtf = go('fast')
+        ss, hs, bs, dts = go('slow')
+        check('per page: while one page builds slowly another page answers 200 at once (its own backend)',
+              sf == 200 and b'>fast<' in bf and dtf < 1, (sf, dtf, bf[:100]))
+        check('a page never built answers 503 "being built, since <UTC>" with Retry-After within the build wait',
+              ss == 503 and dts < 4 and b'This page is being built, since ' in bs
+              and dict(hs).get('Retry-After') == str(TP.RETRY_AFTER_S), (ss, dts, bs[:300]))
+        check('per page: two pages, two backend processes',
+              pid_in(bf) == be.active['fast'].pid and be.cands['slow'].pid != be.active['fast'].pid)
+        s, h, b, _ = go('slow', '/label', method='POST', body=b'source_id=J1&confidence=fp')
+        check('per page: a POST to a page never built is 503, nothing recorded',
+              s == 503 and b'Nothing was recorded' in b and not os.path.exists(os.path.join(run_slow, 'judgements')),
+              (s, b[:200]))
+        check('a page that fails to build is a 500 with its error (its own backend; nothing else affected)',
+              wait_for(lambda: 'broken' in be.failures, 20) and go('broken')[0] == 500 and b'cannot start' in go('broken')[2],
+              go('broken')[:3])
+        s, h, b = TP.front_request(st, be, False, 'GET', TP.STATUS_PATH, {})
+        rep = json.loads(b)
+        P = rep['pages']
+        sl, fa = P['slow'], P['fast']
+        check('/_twoport_status: the slow page is "building" since T (never built), with its candidate pid and memory',
+              sl['review'].get('state') == 'building' and sl['review'].get('since', '').endswith('Z')
+              and sl['backend'] is None and sl['candidate']['pid'] == be.cands['slow'].pid
+              and sl['candidate'].get('rss_mib', 0) > 0, sl)
+        check('/_twoport_status: the fast page is "built" at T on both listeners, with its backend pid and memory',
+              fa['review'].get('state') == 'built' and fa['review'].get('at', '').endswith('Z')
+              and fa['inspection'].get('state') == 'built' and fa['backend']['pid'] == be.active['fast'].pid
+              and fa['backend'].get('rss_mib', 0) > 0 and fa['last_swap']['why'] == 'not built yet', fa)
+        check('/_twoport_status: a failed page is "failed" with its error and its log',
+              P['broken']['review'].get('state') == 'failed' and 'cannot start' in P['broken']['review'].get('error', '')
+              and os.path.exists(P['broken']['failure']['log']), P['broken'])
+        check('/_twoport_status: the front reports the memory budget, MemAvailable, the backends\' memory, its role',
+              rep['mem_budget_mib'] == TP.MEM_BUDGET_GIB * 1024 and rep['mem_available_mib'] > 0
+              and rep['backends_rss_mib'] > 0 and rep['role'] == 'supervisor' and rep['build_wait_s'] == 1.0
+              and rep['front_memory'].get('rss_mib', 0) > 0, {k: v for k, v in rep.items() if k != 'pages'})
+        s, _, b = TP.front_request(st, be, True, 'GET', TP.STATUS_PATH, {})
+        check('/_twoport_status: answered on the inspection listener as well', s == 200 and 'pages' in json.loads(b))
+        s, _, b = TP.front_request(st, be, False, 'GET', '/_status', {})
+        rep = json.loads(b)
+        bs_ = {}
+        for x in rep['backends']:
+            bs_.setdefault(x['page'], []).append(x)
+        check('/_status: the build-state protocol - a candidate lists its listeners "building", a served page "built", a '
+              'failed one its error with the entry it was built from (register.page_state reads it)',
+              rep['build_state'] == TP.BUILD_STATE and all(x.get('build_state') == TP.BUILD_STATE for v in bs_.values()
+                                                          for x in v)
+              and set(bs_['slow'][0]['building']) == {'slow', 'slow:inspection'}
+              and set(bs_['fast'][0]['built']) == {'fast', 'fast:inspection'}
+              and bs_['broken'][0]['errors']['broken']['entry'] == TP.entry_md5(pages[2]), rep)
+        check('the slow page is built in the end and answers 200 (both listeners)',
+              wait_for(lambda: go('slow')[0] == 200 and go('slow', inspect=True)[0] == 200, 20), go('slow')[:2])
+        s, h, b, dt = go('fast', '/sleep')
+        check('never hang: a render longer than the forward timeout is a 504 page, not a hang',
+              s == 504 and dt < 5 and b'did not answer' in b, (s, dt, b[:200]))
+        res = []
+
+        def poster(pid, k):
+            for i in range(10):
+                res.append(go(pid, '/label', method='POST', body=f'source_id={pid}{k}-{i}&confidence=fp'.encode())[0])
+        ts = [threading.Thread(target=poster, args=(pid, k)) for pid in ('la', 'lb') for k in range(2)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        jl, bad, rows, badr = read_labels(shared)
+        check('labels lock through the front: two pages of one labels directory in two backends, 40 concurrent POSTs - '
+              'every journal line and CSV row whole, none lost',
+              res == [303] * 40 and len(jl) == 40 and bad == 0 and len(rows) == 40 and badr == 0
+              and be.active['la'].pid != be.active['lb'].pid, (res, len(jl), bad, len(rows), badr))
+        # no idle stop, no eviction: nothing stops a served backend but its page leaving the registry
+        pids = {p: b.pid for p, b in be.active.items()}
+        time.sleep(1.0)
+        check('no idle stop, no eviction: every served backend still serves, unchanged, without requests',
+              {p: b.pid for p, b in be.active.items()} == pids and all(b.alive() for b in be.active.values()), pids)
+        lb = be.active['lb']
+        write_registry(reg, [x for x in pages if x['id'] != 'lb'])
+        check('a page that leaves the registry has its backend stopped; the other pages serve on',
+              wait_for(lambda: 'lb' not in be.active and TP.proc_start_ticks(lb.pid) is None, 20)
+              and all(go(p)[0] == 200 for p in ('fast', 'la', 'slow')), list(be.active))
+    finally:
+        be.stop_all()
+
+
+def test_blue_green():
+    """6. A built page answers 200 throughout its rebuild - after a registry change, a code change, a run's page index
+    rebuilt; a failed rebuild keeps the old version; the memory budget refuses a build and the old version serves on."""
+    code = os.path.join(TMP, 'code_bg', 'page.py')
+    os.makedirs(os.path.dirname(code))
+    open(code, 'w').write(PAGE)
+    other = os.path.join(TMP, 'code_bg2', 'page.py')
+    os.makedirs(os.path.dirname(other))
+    open(other, 'w').write(PAGE)
+    run_a, run_b = make_run('run_bg_a', 40, indexed=40), make_run('run_bg_b')
+    reg = os.path.join(TMP, 'reg_bg.json')
+    pages = [entry('a', code, run_a, greenlit=True), entry('b', other, run_b)]
+    write_registry(reg, pages)
+    st = TP.Store(reg, builds=False)
+    be = TP.Backends(reg, sock_dir=os.path.join(TMP, 'sb'), python=sys.executable, build_wait_s=1.0, max_builds=4,
+                     tick_s=0.1, report_s=0.3, code_check_s=0.3, retire_grace_s=0.3, store=st)
+    from exopipe.phase3.lib.serve import register as R
+
+    def go(pid, inspect=False, headers=None):
+        return TP.front_request(st, be, inspect, 'GET', f'/p/{pid}/', headers or {})
+
+    def through(trigger, what, slow='3', want_new=True, timeout=40):
+        """Hammer both listeners of page a while ``trigger()`` makes it be rebuilt (slow s); (old pid, new pid, results)."""
+        open(os.path.join(run_a, 'slow.txt'), 'w').write(slow)
+        old = be.active['a'].pid
+        hs = [Hammer(lambda: go('a')), Hammer(lambda: go('a', True))]
+        trigger()
+        swapped = wait_for(lambda: be.active['a'].pid != old, timeout) if want_new else not wait_for(
+            lambda: be.active['a'].pid != old, timeout)
+        time.sleep(0.5)
+        out = hs[0].end() + hs[1].end()
+        new = be.active['a'].pid
+        gone = wait_for(lambda: TP.proc_start_ticks(old) is None, 10) if want_new else None
+        print(f'      {what}: {len(out)} requests, {dict(statuses(out))}, pids {sorted({p for _s, p, _t in out})}, '
+              f'slowest {max(t for _s, _p, t in out):.2f} s', flush=True)
+        return old, new, out, swapped, gone
+    try:
+        check('blue-green: both pages built', wait_for(lambda: {'a', 'b'} <= set(be.active), 30), list(be.active))
+        t0 = time.time()
+        want = TP.entry_md5(pages[0])
+
+        def reg_change():
+            pages.append(entry('c', other, run_b))
+            write_registry(reg, pages)
+        seen = []
+        stop = threading.Event()
+
+        def watch():                                     # register.page_state on /_status while it is rebuilt
+            while not stop.is_set():
+                seen.append(R.page_state(json.loads(TP.front_request(st, be, False, 'GET', '/_status', {})[2]), 'a',
+                                         want, t0 + 0.001)[0])
+                time.sleep(0.1)
+        w = threading.Thread(target=watch, daemon=True)
+        w.start()
+        old, new, out, swapped, gone = through(reg_change, 'registry change')
+        stop.set()
+        w.join(10)
+        check('blue-green, registry change: the page is rebuilt in a new process and swapped in (new pid), the old one '
+              'stopped once drained', swapped and new != old and gone, (old, new))
+        check('blue-green, registry change: every request on both listeners answered 200 throughout (no 503, no 504), '
+              'from the old process until the swap, then the new one',
+              out and statuses(out) == {200: len(out)} and {p for _s, p, _t in out} == {old, new}, statuses(out))
+        check('blue-green: register.page_state reads "building" while the rebuild runs, then "built" (the swapped page)',
+              'building' in seen and seen[-1] == 'built' and 'waiting' not in seen[seen.index('building'):], seen)
+        s, h, b = go('a', headers={TP.FRESH_HEADER: '1'})
+        check('blue-green: a fresh GET after the swap gets the new page, not stale', s == 200 and pid_in(b) == new
+              and not dict(h).get(TP.STALE_HEADER), (s, h))
+
+        def code_change():
+            with open(code, 'a') as f:
+                f.write('\n# a change of the page code\n')
+        old, new, out, swapped, gone = through(code_change, 'code change')
+        check('blue-green, code change: the page is rebuilt from the new code and swapped in; 200 throughout',
+              swapped and gone and statuses(out) == {200: len(out)} and be.swaps['a']['why'].startswith('its page code'),
+              (statuses(out), be.swaps['a']))
+
+        def index_change():
+            with open(os.path.join(run_a, 'page_index', 'manifest.json'), 'w') as f:
+                f.write('{"built": 1}')
+        old, new, out, swapped, gone = through(index_change, 'page index rebuilt')
+        check('blue-green, data change (its run\'s page index rebuilt): rebuilt and swapped in; 200 throughout',
+              swapped and gone and statuses(out) == {200: len(out)} and 'page index' in be.swaps['a']['why'],
+              (statuses(out), be.swaps['a']))
+
+        def fail_rebuild():
+            open(os.path.join(run_a, 'fail_build'), 'w').close()
+            pages.append(entry('d', other, run_b))
+            write_registry(reg, pages)
+        old, new, out, swapped, gone = through(fail_rebuild, 'failed rebuild', slow='0', want_new=False, timeout=6)
+        f = be.failures.get('a') or {}
+        rep = json.loads(TP.front_request(st, be, False, 'GET', TP.STATUS_PATH, {})[2])['pages']['a']
+        check('blue-green, failed rebuild: the old version keeps serving (same pid, 200 throughout)',
+              swapped and new == old and statuses(out) == {200: len(out)} and {p for _s, p, _t in out} == {old},
+              statuses(out))
+        check('blue-green, failed rebuild: the failure is reported (/_twoport_status: its error, its log; the page '
+              'built before still "built")', 'cannot start' in f.get('error', '') and 'cannot start' in
+              rep.get('failure', {}).get('error', '') and rep['review']['state'] == 'built' and rep['backend']['pid'] == old,
+              rep)
+        check('blue-green, failed rebuild: not tried again while what it is built from is unchanged',
+              not wait_for(lambda: 'a' in be.cands, 2), be.cands)
+        os.unlink(os.path.join(run_a, 'fail_build'))
+        old, new, out, swapped, gone = through(lambda: (pages.append(entry('e', other, run_b)), write_registry(reg, pages)),
+                                               'rebuild after the failure')
+        check('blue-green: once what it is built from changes it is tried again, swapped in, the failure cleared',
+              swapped and statuses(out) == {200: len(out)} and 'a' not in be.failures, (statuses(out), be.failures))
+
+        # the memory budget: a build that does not fit is not started; the old version serves on
+        real_budget, real_avail = be.budget_mib, be.mem_available
+        be.budget_mib = 1.0
+        old, new, out, swapped, gone = through(lambda: (pages.append(entry('f', other, run_b)), write_registry(reg, pages)),
+                                               'memory budget', slow='0', want_new=False, timeout=3)
+        rep = json.loads(TP.front_request(st, be, False, 'GET', TP.STATUS_PATH, {})[2])['pages']['a']
+        check('memory budget: the rebuild is not started (deferred, the reason in /_twoport_status); the old version '
+              'answers 200 throughout', swapped and new == old and statuses(out) == {200: len(out)} and not be.cands
+              and 'the memory budget' in rep.get('deferred', {}).get('why', '') and rep.get('rebuild_due'), rep)
+        be.budget_mib = real_budget
+        be.mem_available = lambda: 100.0
+        check('memory budget: the node\'s MemAvailable below the reserve also defers it',
+              wait_for(lambda: 'the node\'s memory' in (be.deferred.get('a') or {}).get('why', ''), 5) and not be.cands,
+              be.deferred)
+        be.mem_available = real_avail
+        check('memory budget: once it fits the rebuild runs and is swapped in',
+              wait_for(lambda: be.active['a'].pid != old, 30) and 'a' not in be.deferred, be.deferred)
+    finally:
+        be.stop_all()
+
+
+def test_crash_and_adoption():
+    """7, 8. A backend that dies is replaced from its saved state in seconds; a new front adopts the live backends."""
+    code = os.path.join(TMP, 'code_cr', 'page.py')
+    os.makedirs(os.path.dirname(code))
+    open(code, 'w').write(PAGE)
+    run_a = make_run('run_cr_a', 40, indexed=40)
+    reg = os.path.join(TMP, 'reg_cr.json')
+    write_registry(reg, [entry('a', code, run_a, greenlit=True), entry('b', code, run_a)])
+    socks, sdir = os.path.join(TMP, 'sc'), os.path.join(TMP, 'state_cr')
+    kw = dict(sock_dir=socks, python=sys.executable, build_wait_s=15.0, tick_s=0.1, report_s=0.3, retire_grace_s=0.3,
+              state_dir=sdir)
+    st = TP.Store(reg, builds=False)
+    be = TP.Backends(reg, store=st, **kw)
+
+    def go(b_, pid, inspect=False):
+        return TP.front_request(st, b_, inspect, 'GET', f'/p/{pid}/', {})
+    try:
+        check('crash: both pages built and their states saved',
+              wait_for(lambda: {'a', 'b'} <= set(be.active), 30)
+              and wait_for(lambda: all(os.path.exists(TP.state_path(sdir, k)) for k in
+                                       (('a', False), ('a', True), ('b', False))), 10), sorted(os.listdir(sdir)))
+        before = {i: go(be, 'a', i)[2] for i in (False, True)}
+        old = be.active['a'].pid
+        os.kill(old, 9)
+        t0 = time.time()
+        s, _h, b = go(be, 'a')
+        dt = time.time() - t0
+        sw = be.swaps.get('a') or {}
+        rep = be.active['a'].report or {}
+        print(f'      crash: replaced from its saved state; first request answered {s} after {dt:.2f} s; swap {sw}',
+              flush=True)
+        check('crash: a backend killed (SIGKILL) is replaced from its saved state; the next request waits for it and is '
+              'answered 200 within seconds', s == 200 and pid_in(b) not in (None, old) and dt < 10 and sw.get('restore')
+              and sorted(rep.get('restored_keys') or []) == ['a', 'a:inspection'], (s, dt, sw, rep.get('restored')))
+        after = {i: go(be, 'a', i)[2] for i in (False, True)}
+        check('crash: the page loaded from its saved state renders as built (both listeners, the pid aside)',
+              all(re.sub(rb'pid=\d+', b'', after[i]) == re.sub(rb'pid=\d+', b'', before[i]) for i in (False, True)),
+              (before, after))
+        # adoption: this front ends, its backends serve on; a new front adopts them, builds nothing
+        pids = {p: b_.pid for p, b_ in be.active.items()}
+        be.close()
+        check('front end: the backends serve on after their front ended (its state file names them)',
+              all(TP.proc_start_ticks(p) is not None for p in pids.values())
+              and set(json.load(open(os.path.join(socks, TP.STATE_FILE)))['active']) == {'a', 'b'}, pids)
+        st2 = TP.Store(reg, builds=False)
+        be2 = TP.Backends(reg, store=st2, **kw)
+        try:
+            s, _h, b = TP.front_request(st2, be2, False, 'GET', '/p/a/', {})
+            check('adoption: a new front adopts the live backends (same pids) and answers at once',
+                  be2.role == 'supervisor' and {p: b_.pid for p, b_ in be2.active.items()} == pids and s == 200
+                  and pid_in(b) == pids['a'], ({p: b_.pid for p, b_ in be2.active.items()}, s))
+            check('adoption: nothing is rebuilt (no candidate) when nothing changed',
+                  not wait_for(lambda: bool(be2.cands), 2), be2.cands)
+            # a second front on the same socket directory follows (routes from the state file) until the first ends
+            st3 = TP.Store(reg, builds=False)
+            be3 = TP.Backends(reg, store=st3, **kw)
+            try:
+                s3 = TP.front_request(st3, be3, False, 'GET', '/p/b/', {})[0]
+                check('a second front on the same socket directory is a follower and serves from the routes',
+                      be3.role == 'follower' and s3 == 200, (be3.role, s3))
+                be2.close()
+                check('the follower supervises once the first front ended',
+                      wait_for(lambda: be3.role == 'supervisor', 10) and {p: b_.pid for p, b_ in be3.active.items()} == pids,
+                      be3.role)
+            finally:
+                be3.stop_all()
+        finally:
+            be2.close()
+        check('stop_all: every backend stopped', all(TP.proc_start_ticks(p) is None for p in pids.values())
+              or wait_for(lambda: all(TP.proc_start_ticks(p) is None for p in pids.values()), 10), pids)
+    finally:
+        be.stop_all()
+
+
+def test_page_state():
+    """8 (the save itself). A built page saved and loaded in another process renders the same; a change of its code since
+    the save refuses the load (then it is built instead)."""
+    code = os.path.join(TMP, 'code_ps', 'page.py')
+    os.makedirs(os.path.dirname(code))
+    open(code, 'w').write(PAGE)
+    run = make_run('run_ps', 40, indexed=40)
+    reg = os.path.join(TMP, 'reg_ps.json')
+    write_registry(reg, [entry('a', code, run, greenlit=True)])
+    st = TP.Store(reg, build_wait_s=None)
+    pg = st.get('a', True)
+    path = os.path.join(TMP, 'ps', 'a.pkl')
+    from exopipe.phase3.lib.serve import page_state as PS
+    info = PS.save(path, pg.mod, {'code': code, 'helpers': {}, 'env': pg.env, 'entry': pg.entry, 'inspect': True,
+                                  'built': pg.built})
+    want = TP.run_request(pg, 'GET', '/', {})[2]
+    prog = ('import sys, json; sys.path.insert(0, %r); from exopipe.phase3.lib.serve import two_port as TP, page_state as PS\n'
+            'TP.install_env()\n'
+            'try:\n'
+            '    meta, mod = PS.load(%r, TP._ENV.use, TP.prepare_module)\n'
+            '    pg = TP.Page(meta["entry"], meta["inspect"], mod, meta["env"])\n'
+            '    print(json.dumps({"body": TP.run_request(pg, "GET", "/", {})[2].decode(), "load_s": meta["load_s"]}))\n'
+            'except PS.StateRefused as e:\n'
+            '    print(json.dumps({"refused": str(e)}))\n') % (REPO, path)
+    out = json.loads(subprocess.run([sys.executable, '-c', prog], capture_output=True, text=True, timeout=60).stdout)
+    check('page_state: a built page saved and loaded by another process renders the same (but its pid)',
+          info['bytes'] > 0 and 'body' in out and re.sub(r'pid=\d+', '', out['body']) == re.sub(r'pid=\d+', '', want.decode()),
+          (info, out))
+    with open(code, 'a') as f:
+        f.write('\n# changed\n')
+    out = json.loads(subprocess.run([sys.executable, '-c', prog], capture_output=True, text=True, timeout=60).stdout)
+    check('page_state: a change of the page code since the save refuses the load', 'changed since the save' in
+          out.get('refused', ''), out)
+
+
+def free_ports(n=2, lo=18700, hi=18800):
+    """n consecutive free TCP ports on 127.0.0.1 within [lo, hi) (the private range of these tests)."""
+    for p in range(lo, hi - n + 1):
+        ok = True
+        for q in range(p, p + n):
+            s = socket.socket()
+            try:
+                s.bind(('127.0.0.1', q))
+            except OSError:
+                ok = False
+            finally:
+                s.close()
+        if ok:
+            return list(range(p, p + n))
+    raise RuntimeError('no free ports')
+
+
+def http_get(port, path, timeout=10):
+    c = http.client.HTTPConnection('127.0.0.1', port, timeout=timeout)
+    try:
+        c.request('GET', path)
+        r = c.getresponse()
+        return r.status, r.getheaders(), r.read()
+    finally:
+        c.close()
+
+
+def test_front_restart():
+    """7 over TCP. A front restarted (a second front started on the same ports and socket directory, SO_REUSEPORT; then
+    the first one SIGTERMed) - every request answered 200, by the same page backends. And the first cutover from a front
+    without SO_REUSEPORT: prebuild on a new socket directory, a new front that waits for the ports; the gap measured."""
+    code = os.path.join(TMP, 'code_fr', 'page.py')
+    os.makedirs(os.path.dirname(code))
+    open(code, 'w').write(PAGE)
+    run_a = make_run('run_fr_a', 40, indexed=40)
+    reg = os.path.join(TMP, 'reg_fr.json')
+    write_registry(reg, [entry('a', code, run_a, greenlit=True), entry('b', code, run_a)])
+    socks, sdir = os.path.join(TMP, 'sf'), os.path.join(TMP, 'state_fr')
+    p1, p2 = free_ports()
+    env = dict(os.environ, PYTHONPATH=REPO)
+    logs = []
+
+    def front(*extra):
+        log = open(os.path.join(TMP, f'front_{len(logs)}.log'), 'w')
+        logs.append(log.name)
+        return subprocess.Popen([sys.executable, '-m', 'exopipe.phase3.lib.serve.two_port', 'serve', reg, '--review-port',
+                                 str(p1), '--inspection-port', str(p2), '--sock-dir', socks, '--state-dir', sdir,
+                                 '--build-wait-s', '10'] + list(extra), cwd=REPO, env=env, stdout=log,
+                                stderr=subprocess.STDOUT)
+
+    def ok(port, path):
+        try:
+            return http_get(port, path)[0] == 200
+        except OSError:
+            return False
+    fa = fb = fc = None
+    try:
+        fa = front()
+        check('front restart: the first front serves both pages on both listeners',
+              wait_for(lambda: ok(p1, '/p/a/') and ok(p2, '/p/a/') and ok(p1, '/p/b/'), 60), open(logs[0]).read()[-2000:])
+        pids = {p: pid_in(http_get(p1, f'/p/{p}/')[2]) for p in ('a', 'b')}
+        hs = [Hammer(lambda: http_get(p1, '/p/a/')), Hammer(lambda: http_get(p2, '/p/a/'))]
+        time.sleep(0.5)
+        fb = front()                                       # the restart: a second front on the same directory and ports
+        rc = fa.wait(60)                                   # the first one ends by itself once the second serves
+        time.sleep(1.0)
+        out = hs[0].end() + hs[1].end()
+        print(f'      front restart: {len(out)} requests, {dict(statuses(out))}', flush=True)
+        check('front restart: the second front takes the first one\'s listening sockets (handed over) and the first one ends',
+              rc == 0 and 'listening sockets handed over by front' in open(logs[1]).read()
+              and 'serves on this front\'s listening sockets now' in open(logs[0]).read(),
+              (rc, open(logs[0]).read()[-800:], open(logs[1]).read()[-800:]))
+        check('front restart: every request on both listeners answered 200 throughout, by the same page backend (no '
+              'rebuild, no connection refused or reset)', out and statuses(out) == {200: len(out)}
+              and {p for _s, p, _t in out} == {pids['a']}, (statuses(out), open(logs[1]).read()[-1500:]))
+        check('front restart: the second front supervises now (it adopted the backends)',
+              wait_for(lambda: json.loads(http_get(p1, TP.STATUS_PATH)[2])['role'] == 'supervisor', 10)
+              and json.loads(http_get(p1, TP.STATUS_PATH)[2])['pages']['b']['backend']['pid'] == pids['b'])
+        fb.send_signal(signal.SIGTERM)
+        fb.wait(60)
+        fb = None
+        check('front end: the page backends serve on after the front ended', all(TP.proc_start_ticks(p) for p in
+                                                                                 pids.values()), pids)
+        # the first cutover: an old front without SO_REUSEPORT holds the ports (a stand-in); the backends are built on a
+        # new socket directory before (prebuild); a new front adopts them and waits for the ports
+        TP.stop_backends(socks)
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        class Old(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header('Content-Length', '3')
+                self.end_headers()
+                self.wfile.write(b'old')
+
+            def log_message(self, *a):
+                pass
+        olds = [HTTPServer(('127.0.0.1', p), Old) for p in (p1, p2)]
+        ots = [threading.Thread(target=o.serve_forever, daemon=True) for o in olds]
+        for t in ots:
+            t.start()
+        socks2 = os.path.join(TMP, 'sf2')
+        r = subprocess.run([sys.executable, '-m', 'exopipe.phase3.lib.serve.two_port', 'prebuild', reg, '--sock-dir', socks2,
+                            '--state-dir', sdir], cwd=REPO, env=env, capture_output=True, text=True, timeout=300)
+        pre = json.loads(r.stdout) if r.returncode == 0 else {}
+        check('cutover: prebuild builds and verifies every page on a new socket directory, then ends leaving them serving',
+              r.returncode == 0 and {p: x['state'] for p, x in pre['pages'].items()} == {'a': 'served', 'b': 'served'}
+              and all(TP.proc_start_ticks(x['pid']) for x in pre['pages'].values()), (r.returncode, r.stdout[-800:],
+                                                                                       r.stderr[-800:]))
+        hs = [Hammer(lambda: http_get(p1, '/p/a/'), gap=0.005)]
+        socks = socks2
+        fc = subprocess.Popen([sys.executable, '-m', 'exopipe.phase3.lib.serve.two_port', 'serve', reg, '--review-port',
+                               str(p1), '--inspection-port', str(p2), '--sock-dir', socks2, '--state-dir', sdir,
+                               '--wait-for-ports-s', '60'], cwd=REPO, env=env, stdout=open(os.path.join(TMP, 'front_c.log'),
+                                                                                           'w'), stderr=subprocess.STDOUT)
+        time.sleep(3.0)                                    # it starts and adopts, the ports still taken
+        t_close = time.time()
+        for o in olds:
+            o.shutdown()
+            o.server_close()
+        check('cutover: the new front serves the prebuilt pages once the old front released the ports',
+              wait_for(lambda: ok(p1, '/p/a/') and ok(p2, '/p/a/'), 30), open(os.path.join(TMP, 'front_c.log')).read()[-1500:])
+        time.sleep(0.5)
+        out = hs[0].end()
+        olds_n = sum(1 for s, p, _t in out if s == 200 and p is None)
+        news = [i for i, (s, p, _t) in enumerate(out) if s == 200 and p == pre['pages']['a']['pid']]
+        last_old = max(i for i, (s, p, _t) in enumerate(out) if s == 200 and p is None)
+        gap_n = news[0] - last_old - 1 if news else None
+        bad = [s for s, _p, _t in out[last_old + 1:news[0]]] if news else []
+        print(f'      cutover: {olds_n} answers by the old front, then {gap_n} failed requests (at 5 ms intervals) before '
+              f'the first answer of the new front: {collections.Counter(bad)}', flush=True)
+        check('cutover: the gap between the old front\'s last answer and the new front\'s first is under 2 s, and the new '
+              'front serves the prebuilt backend (no rebuild)', news and out[news[0]][0] == 200 and gap_n is not None
+              and sum(t for _s, _p, t in out[last_old + 1:news[0]]) + 0.005 * gap_n < 2.0
+              and {p for s, p, _t in out[news[0]:]} == {pre['pages']['a']['pid']}, (gap_n, bad[:5]))
+        TEST_GAP.append(dict(failed=gap_n, kinds=dict(collections.Counter(bad)), at=t_close))
+    finally:
+        for f in (fa, fb, fc):
+            if f is not None and f.poll() is None:
+                f.send_signal(signal.SIGTERM)
+                f.wait(60)
+        for d in (os.path.join(TMP, 'sf'), os.path.join(TMP, 'sf2')):
+            try:
+                TP.stop_backends(d)
+            except RuntimeError:
+                pass
+
+
+# a review page that records the run version its build resolved (--run realpath'd once, as classify_transients.py), as
+# test_publish_pointer.PAGE_V
+PAGE_VERSION = r'''
+import argparse, json, os, urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+INSPECT = False
+
+class App:
+    def __init__(self, run_dir, labels):
+        self.run_dir, self.labels = run_dir, labels
+    def handle_label(self, form):
+        with open(os.path.join(self.labels, 'judgements.jsonl'), 'a') as f:
+            f.write(json.dumps(dict({k: v[0] for k, v in form.items()}, page_version=os.path.basename(
+                os.path.dirname(self.run_dir)))) + '\n')
+        return '/source/' + urllib.parse.quote(form.get('source_id', [''])[0])
+
+class Handler(BaseHTTPRequestHandler):
+    app = None
+    def do_GET(self):
+        body = ('version=' + os.path.basename(os.path.dirname(self.app.run_dir)) + f' pid={os.getpid()}'
+                '<form method="POST" action="/label"><input name="source_id" value="J7"><button>fp</button></form>').encode()
+        self.send_response(200); self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
+    def do_POST(self):
+        n = int(self.headers.get('Content-Length', 0))
+        dest = self.app.handle_label(urllib.parse.parse_qs(self.rfile.read(n).decode()))
+        self.send_response(303); self.send_header('Location', dest); self.end_headers()
+    def log_message(self, *a):
+        pass
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--run', required=True); ap.add_argument('--labels-dir'); ap.add_argument('--title', default='')
+    ap.add_argument('--port', type=int, default=1); ap.add_argument('--inspect', action='store_true')
+    a = ap.parse_args()
+    run_dir = os.path.realpath(a.run)
+    Handler.app = App(run_dir, a.labels_dir or os.path.join(run_dir, 'judgements'))
+    ThreadingHTTPServer(('127.0.0.1', a.port), Handler).serve_forever()
+'''
+
+
+def test_moved():
+    """A label POST to a pinned page whose versioned run was switched to another version since its build: its backend refuses
+    it (MOVED_HEADER, nothing recorded); the front has the page rebuilt on the new version, waits for the swap and sends the
+    POST there - where the old version's form is answered 409 (reload), nothing recorded in either journal; the reloaded
+    form is recorded by the page of the new version, in the served journal."""
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.lib.serve import versions
+    J = CFG.serve.SUBLST_JOURNALS[0]
+    d = os.path.join(TMP, 'mv')
+    U = os.path.join(d, 'Run_SLSTB')
+    os.makedirs(d)
+
+    def version(tag):
+        v = versions.begin(U, note=f'test {tag}')
+        os.makedirs(os.path.join(v.run, J))
+        with open(os.path.join(v.run, 'a.txt'), 'w') as f:
+            f.write(tag * 100)
+        cur = os.path.join(U, J, 'judgements.jsonl')
+        if os.path.exists(cur):
+            shutil.copy2(cur, os.path.join(v.run, J, 'judgements.jsonl'))
+        else:
+            with open(os.path.join(v.run, J, 'judgements.jsonl'), 'w') as f:
+                f.write('{"source_id": "J0", "action": "classify"}\n')
+        return v
+
+    def lines(path):
+        with open(path) as f:
+            return [json.loads(x) for x in f if x.strip()]
+    v1 = version('A')
+    versions.publish(U, v1)
+    code = os.path.join(d, 'page_v.py')
+    with open(code, 'w') as f:
+        f.write(PAGE_VERSION)
+    reg = os.path.join(d, 'reg.json')
+    write_registry(reg, [{'id': 'pv', 'kind': 'review', 'code': code,
+                          'argv': ['--run', U, '--labels-dir', os.path.join(U, J), '--title', 'V']}])
+    st = TP.Store(reg, builds=False)
+    be = TP.Backends(reg, sock_dir=os.path.join(TMP, 'sm'), python=sys.executable, store=st, build_wait_s=20.0, tick_s=0.1,
+                     report_s=600.0, retire_grace_s=0.3)       # the supervisor's own look at the reports: not before the POST
+    tok_re = re.compile(TP.PAGE_TOKEN_FIELD.encode() + rb'" value="([0-9a-f]+)"')
+
+    def post(tok):
+        body = f'source_id=J7&confidence=fp&{TP.PAGE_TOKEN_FIELD}={tok}'.encode()
+        return TP.front_request(st, be, False, 'POST', '/p/pv/label', {'Content-Length': str(len(body))}, body)
+    try:
+        check('moved: the page of the versioned run is built', wait_for(lambda: 'pv' in be.active, 30), be.failures)
+        s, _h, b = TP.front_request(st, be, False, 'GET', '/p/pv/', {})
+        t1 = (tok_re.findall(b) or [b''])[0].decode()
+        old = be.active['pv'].pid
+        check('moved: the page answers on version 1 with that version\'s token', s == 200 and f'version={v1.vid}'.encode() in b
+              and t1, b[:200])
+        v2 = version('B')
+        rec2 = versions.seal(v2)
+        with versions.journal_locks(U, [J]):
+            versions.switch(U, v2, record=rec2)
+        n_before = (len(lines(os.path.join(U, J, 'judgements.jsonl'))), len(lines(os.path.join(v1.run, J, 'judgements.jsonl'))))
+        s, h, b = post(t1)
+        n_after = (len(lines(os.path.join(U, J, 'judgements.jsonl'))), len(lines(os.path.join(v1.run, J, 'judgements.jsonl'))))
+        sw = be.swaps.get('pv') or {}
+        check('moved: a POST of version 1\'s form after the switch - refused by the old backend, the page rebuilt on version 2 '
+              'and swapped in, the POST sent there and answered 409 (reload), nothing recorded in either journal',
+              s == 409 and be.active['pv'].pid != old and sw.get('why') == 'its run was switched to another version'
+              and n_after == n_before, (s, b[:200], sw, n_before, n_after))
+        s, _h, b = TP.front_request(st, be, False, 'GET', '/p/pv/', {})
+        t2 = (tok_re.findall(b) or [b''])[0].decode()
+        s2, _h, _b = post(t2)
+        got = lines(os.path.join(U, J, 'judgements.jsonl'))
+        check('moved: the reloaded form (version 2\'s token) is recorded by the page of version 2, in the served journal',
+              s == 200 and f'version={v2.vid}'.encode() in b and t2 != t1 and s2 == 303 and got[-1].get('source_id') == 'J7'
+              and got[-1].get('page_version') == v2.vid and os.path.realpath(U) == v2.run
+              and not any(x.get('source_id') == 'J7' for x in lines(os.path.join(v1.run, J, 'judgements.jsonl'))),
+              (s, s2, got[-1:]))
+    finally:
+        be.stop_all()
+
+
+TEST_GAP = []
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == '--writer':
+        return writer_main(sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5] == '1')
+    shutil.rmtree(TMP, ignore_errors=True)
+    os.makedirs(TMP)
+    t0 = time.time()
+    try:
+        test_labels_lock()
+        test_never_hang()
+        test_guard()
+        test_page_state()
+        test_backends()
+        test_blue_green()
+        test_crash_and_adoption()
+        test_moved()
+        test_front_restart()
+    finally:
+        shutil.rmtree(TMP, ignore_errors=True)
+    print(f'{N[0] - len(FAILS)} of {N[0]} checks passed ({time.time() - t0:.0f} s)')
+    return 1 if FAILS else 0
+
+
+def test_all():
+    assert main() == 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -5,7 +5,7 @@
         /opt/devel/pipeline/envs/py38_orca_nkosogor/bin/python3 tests/parity_two_port_live.py REGISTRY OUT_JSON [PAGE_ID ...]
 
 For each page (all review entries of the registry when none is named), its responses - from the RUNNING two-port server
-when FRONT=<review port>,<inspection port> is set (the deployed path: front, one backend per code tree), else built in this
+when FRONT=<review port>,<inspection port> is set (the deployed path: front, one backend per page), else built in this
 process exactly as a backend builds them (two_port.Store; one code tree at a time only) - are compared with the live
 server's on the page's legacy port:
   - the index '/', up to SRC source pages and BANDS band pages linked from it, '/metrics.json', the first panel image;
@@ -36,6 +36,18 @@ sys.path.insert(0, REPO)
 from exopipe.phase3.lib.serve import two_port as TP   # noqa: E402
 
 SRC, BANDS, TIMEOUT = 12, 2, 300
+BUILD_TIMEOUT = 7200                  # s a page answered 503 "being built" (BUILDING_HEADER) by a two-port server is asked again
+
+
+def _until_built(get):
+    """get() -> (status, headers, ...) asked again every 5 s while a two-port server answers 503 with BUILDING_HEADER (its page
+    is being built; a request waits two_port.BUILD_WAIT_S at most), up to BUILD_TIMEOUT."""
+    t0 = time.time()
+    while True:
+        r = get()
+        if not (r[0] == 503 and r[1].get(TP.BUILDING_HEADER)) or time.time() - t0 > BUILD_TIMEOUT:
+            return r
+        time.sleep(5)
 
 
 def live_get(port, path):
@@ -49,21 +61,27 @@ REF = tuple(int(x) for x in os.environ.get('REF', '').split(',') if x)
 
 def ref_get(pid, inspect, path):
     """(status, content type, body, stale header) of the reference two-port server's /p/<pid><path> (REF)."""
-    try:
-        with urllib.request.urlopen(f'http://127.0.0.1:{REF[1 if inspect else 0]}/p/{pid}{path}', timeout=TIMEOUT) as r:
-            return r.status, r.headers.get('Content-Type', ''), r.read(), r.headers.get(TP.STALE_HEADER)
-    except urllib.error.HTTPError as e:
-        return e.code, e.headers.get('Content-Type', ''), e.read(), e.headers.get(TP.STALE_HEADER)
+    def get():
+        try:
+            with urllib.request.urlopen(f'http://127.0.0.1:{REF[1 if inspect else 0]}/p/{pid}{path}', timeout=TIMEOUT) as r:
+                return r.status, r.headers, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers, e.read()
+    st, h, b = _until_built(get)
+    return st, h.get('Content-Type', ''), b, h.get(TP.STALE_HEADER)
 
 
 def new_get(store, inspect, path):
     """(status, body) of the new server: the running front when FRONT is set, else this process's Store."""
     if FRONT:
-        try:
-            with urllib.request.urlopen(f'http://127.0.0.1:{FRONT[1 if inspect else 0]}{path}', timeout=TIMEOUT) as r:
-                return r.status, r.read()
-        except urllib.error.HTTPError as e:
-            return e.code, e.read()
+        def get():
+            try:
+                with urllib.request.urlopen(f'http://127.0.0.1:{FRONT[1 if inspect else 0]}{path}', timeout=TIMEOUT) as r:
+                    return r.status, r.headers, r.read()
+            except urllib.error.HTTPError as e:
+                return e.code, e.headers, e.read()
+        st, _h, b = _until_built(get)
+        return st, b
     ns, nh, nb = TP.serve_request(store, inspect, 'GET', path, {})
     return ns, nb
 
@@ -169,7 +187,7 @@ def code_check():
 def main():
     reg, out = sys.argv[1], sys.argv[2]
     want = sys.argv[3:]
-    store = TP.Store(reg, max_pages=1000, builds=not FRONT)
+    store = TP.Store(reg, max_pages=1000, builds=not FRONT, build_wait_s=None)     # in this process: wait for each build
     ids = want or [e['id'] for e in store.reg.values() if e['kind'] == 'review']
     results = []
     for pid in ids:
