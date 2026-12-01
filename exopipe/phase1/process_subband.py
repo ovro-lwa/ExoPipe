@@ -38,8 +38,10 @@ from casacore.tables import table
 # --- OPTIONAL HEAVY IMPORTS (guarded) ---
 try:
     from exopipe.phase1 import hot_baseline_worker
-except ImportError:
+    HOT_BASELINE_IMPORT_ERROR = None
+except ImportError as _e:
     hot_baseline_worker = None
+    HOT_BASELINE_IMPORT_ERROR = _e      # the refusal is recorded as kind "error" with this traceback (hot_baseline_step)
 
 try:
     from exopipe.phase2.extractor_pb_75 import (
@@ -433,6 +435,11 @@ def run_stage_setup(args):
     # Parse observation date
     obs_date_str = _obs_date(args.start_time)
 
+    # a new attempt of the subband starts (exclusions.ATTEMPT_RECORD in the archive directory) before anything of this
+    # attempt can fail (the work directory's removal included), so any failure leaves ATTEMPT != COMPLETED; its id goes to
+    # the image stage in the saved state, whose archive step completes it
+    args.attempt_id = begin_attempt(args.subband, args.lst_label, obs_date_str, args.run_label, "setup")
+
     # Create work directory on NVMe (removed first: an earlier attempt's REFUSED.json goes with it; the archive directory's
     # stays until this attempt reaches its archive step, so the earlier attempt's images stay out until then)
     work_dir = f"{NVME_WORK_ROOT}/{args.lst_label}/{obs_date_str}/{args.run_label}/{args.subband}"
@@ -445,10 +452,6 @@ def run_stage_setup(args):
 
     def refuse(step, reason, exc=None):
         refuse_subband(step, reason, args.subband, work_dir, args.lst_label, obs_date_str, args.run_label, "setup", exc)
-
-    # a new attempt of the subband starts (exclusions.ATTEMPT_RECORD in the archive directory); its id goes to the image
-    # stage in the saved state, whose archive step completes it
-    args.attempt_id = begin_attempt(args.subband, args.lst_label, obs_date_str, args.run_label, "setup")
 
     # 1. Find & copy archive files to NVMe
     archive_files = utils.find_archive_files_for_subband(
@@ -528,6 +531,9 @@ def run_stage_setup(args):
         f'--nodelist={current_node}',
         f'--cpus-per-task={img_cpus}', f'--mem={img_mem}G',
         f'--dependency=afterok:{peel_job_id}',
+        # a failed Peel task makes the dependency unsatisfiable: Slurm then cancels the Image job instead of leaving it
+        # pending forever, so the night's afterany aggregation runs, with this subband missing (its attempt never completes)
+        '--kill-on-invalid-dep=yes',
         f'--output={img_log}', f'--error={img_log}',
         '--wrap',
         (
@@ -649,6 +655,13 @@ def run_stage_image(args):
         concat_ms = None
         skip_to_science = getattr(args, 'resume_science', False)
         subband_val = org_args.subband if org_args else args.subband
+        # the attempt this stage belongs to (exclusions.ATTEMPT_RECORD): the setup stage's (its id in the saved state), or a
+        # new one for a resumed MS, a science-only rerun, or a saved state from before attempt tracking, begun before any
+        # check of this stage (the science-only refusal check included), so any failure leaves ATTEMPT != COMPLETED; the
+        # archive step completes it (complete_attempt)
+        attempt_id = getattr(org_args, 'attempt_id', None)
+        if skip_to_science or getattr(args, 'resume_ms', None) or not attempt_id:
+            attempt_id = begin_attempt(*_image_stage_labels(args, org_args, getattr(args, 'science_out_dir', None)), "image")
         # peel-port item 8: the AOFlagger strategy and binary are checked before any work (the per-snapshot sets are
         # deleted after the concatenation)
         if not skip_to_science:
@@ -707,13 +720,6 @@ def run_stage_image(args):
                 for ms in ms_files:
                     if os.path.exists(ms):
                         shutil.rmtree(ms)
-
-        # the attempt this stage belongs to (exclusions.ATTEMPT_RECORD): the setup stage's (its id in the saved state), or a
-        # new one for a resumed MS, a science-only rerun, or a saved state from before attempt tracking; the archive step
-        # completes it (complete_attempt)
-        attempt_id = getattr(org_args, 'attempt_id', None)
-        if skip_to_science or getattr(args, 'resume_ms', None) or not attempt_id:
-            attempt_id = begin_attempt(*_image_stage_labels(args, org_args, science_out_dir), "image")
 
         # --- 3. PRE-PROCESSING through 6. IMAGING + PB CORRECTION ---
         if not skip_to_science:
@@ -809,7 +815,7 @@ def run_stage_image(args):
             # a failed step fails the subband (a gap): it is never imaged without the step it was asked for (peel port
             # item 3, Gregg 2026-11-27); clv15 production keeps its old behavior (log and go on) until the cutover
             hot_baseline_step.run_step(run_hot, hot_baseline_worker, concat_ms, os.path.join(args.work_dir, "QA"),
-                                       subband_val, logger)
+                                       subband_val, logger, import_error=HOT_BASELINE_IMPORT_ERROR)
 
             # --- 6. SCIENCE IMAGING (wsclean) ---
             logger.info(f"Starting Science Imaging for {subband_val}...")

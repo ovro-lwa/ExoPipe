@@ -151,15 +151,18 @@ def step_args(concat_ms, subband):
     return HotArgs
 
 
-def run_step(run_hot, worker, concat_ms, qa_dir, subband, logger):
+def run_step(run_hot, worker, concat_ms, qa_dir, subband, logger, import_error=None):
     """Run the worker on concat_ms with its outputs in qa_dir when run_hot; returns whether it ran.  worker is the
-    hot_baseline_worker module, or None when it could not be imported: refused when the step is on.  Any error of the
+    hot_baseline_worker module, or None when it could not be imported (import_error: that ImportError): refused when the
+    step is on, raised from the import error so the refusal record's kind is "error" with its traceback.  Any error of the
     worker raises SubbandRefusal (step STEP; a RuntimeError) naming the subband; the working directory is restored either
     way."""
     if not run_hot:
         return False
     if worker is None:
-        raise SubbandRefusal(f"{subband}: hot_baselines is on but the hot-baseline worker could not be imported", step=STEP)
+        cause = import_error or ImportError("exopipe.phase1.hot_baseline_worker could not be imported")
+        raise SubbandRefusal(f"{subband}: hot_baselines is on but the hot-baseline worker could not be imported",
+                             step=STEP) from cause
     concat_ms = os.path.abspath(concat_ms)       # before the chdir: a relative --resume_ms names it from the work dir
     cwd = os.getcwd()
     os.chdir(qa_dir)

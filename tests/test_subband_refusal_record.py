@@ -399,7 +399,7 @@ def test_image_stage_concatenation_refuses(tmp_path, monkeypatch, how):
     _image_refused(PS, args, work, archive, cmds, 'concatenation', want)
 
 
-@pytest.mark.parametrize('how', ['missing', 'fails'])
+@pytest.mark.parametrize('how', ['missing', 'not importable', 'fails'])
 def test_image_stage_hot_baseline_step_refuses(tmp_path, monkeypatch, how):
     PS, args, work, archive, cmds = _image_env(monkeypatch, tmp_path)
     org = PS.load_state(work)
@@ -410,18 +410,21 @@ def test_image_stage_hot_baseline_step_refuses(tmp_path, monkeypatch, how):
         @staticmethod
         def run_diagnostics(a, lg):
             raise ValueError('every cross-correlation visibility is flagged')
-    monkeypatch.setattr(PS, 'hot_baseline_worker', None if how == 'missing' else Worker)
-    want = 'could not be imported' if how == 'missing' else 'every cross-correlation visibility is flagged'
+    monkeypatch.setattr(PS, 'hot_baseline_worker', Worker if how == 'fails' else None)
+    # 'not importable': the module-level import failed with this error; 'missing': no error kept (the fallback cause)
+    monkeypatch.setattr(PS, 'HOT_BASELINE_IMPORT_ERROR',
+                        ImportError("No module named 'hot_baseline_dep'") if how == 'not importable' else None)
+    want = 'every cross-correlation visibility is flagged' if how == 'fails' else 'could not be imported'
     assert _exit(lambda: PS.run_stage_image(args)) == 3
     assert not any(c.startswith('Imaging') for c in cmds), cmds
     w, a = _records(work, archive)
     assert w == a and w['step'] == HBS.STEP and want in w['reason'], w
-    # the step's failure (a ValueError under the refusal) is kind 'error' with its traceback; the missing worker a gate's
-    assert w['kind'] == ('gate' if how == 'missing' else 'error'), w
-    if how == 'fails':
-        assert 'ValueError: every cross-correlation visibility is flagged' in w['traceback'], w
-    else:
-        assert 'traceback' not in w, w
+    # the step's failure (a ValueError under the refusal) and the worker's failed import are both kind 'error', each with
+    # its traceback
+    assert w['kind'] == 'error', w
+    assert {'fails': 'ValueError: every cross-correlation visibility is flagged',
+            'not importable': "ImportError: No module named 'hot_baseline_dep'",
+            'missing': 'ImportError: exopipe.phase1.hot_baseline_worker could not be imported'}[how] in w['traceback'], w
 
 
 def test_image_stage_hour_v_frame_refuses(tmp_path, monkeypatch):
@@ -478,6 +481,9 @@ def test_a_science_only_rerun_of_a_refused_hour_is_refused(tmp_path, monkeypatch
                                  reason='46MHz: the hot-baseline step failed', time_utc='2025-11-01T12:00:00Z',
                                  run_label='Run_test', host='lwacalim05', slurm_job_id='777'), w['previous']
     assert w['kind'] == 'gate' and EX.phase1_refusal(work), w
+    # the rerun's attempt started before its refusal check
+    attempt = json.load(open(os.path.join(archive, EX.ATTEMPT_RECORD)))
+    assert attempt['stage'] == 'image' and attempt['run_label'] == 'Run_test', attempt
     assert not os.path.exists(os.path.join(archive, 'I')), 'a refused hour\'s images were archived'
 
 
@@ -488,7 +494,8 @@ def _run_phase2(monkeypatch, tmp_path, make, late=None, dd=(), dirty=None, argv=
     data_decisions excludes; dirty: {subband: (rms, baseline)} the dirty-rms gate refuses; argv: more arguments. Returns
     (exit status, or the subband map handed to the copy; log text; Phase 2 work directory). formation: the copy goes on and
     main runs (header correction and dewarping skipped) to its wideband formation, stopped there: the status is then the
-    set of bands it was told to skip."""
+    set of bands it was told to skip; with --skip_wideband in argv it runs to the photometry (step 6), stopped there: the
+    status is then the band directories the photometry would read."""
     from exopipe.phase2 import phase2_controller as PC
     root = str(tmp_path / 'phase1')
     runs = os.path.join(root, '05h', '2025-11-01', 'Run_20251101_120000')
@@ -503,6 +510,13 @@ def _run_phase2(monkeypatch, tmp_path, make, late=None, dd=(), dirty=None, argv=
         got['map'] = dict(sm)
         if not formation:
             raise _StopAtImaging('copy')
+        for sb in sm:
+            os.makedirs(os.path.join(wd, sb), exist_ok=True)
+
+    def photometry(wd, sbl, a, lg):
+        got['map'] = sorted(b for b in ('Red', 'Green', 'Blue', 'Full') if os.path.isdir(os.path.join(wd, b)))
+        raise _StopAtImaging('photometry')
+    monkeypatch.setattr(PC, 'run_all_photometry', photometry)
 
     def formation_step(wd, lg, skip_wideband=False):
         got['map'] = set(skip_wideband or ())
@@ -651,6 +665,74 @@ def test_phase2_holds_a_subband_whose_latest_attempt_did_not_complete(tmp_path, 
     assert "Subband 46MHz not present (missing: latest attempt B did not complete" in log, log
 
 
+def _band_product(path, constituents):
+    """an earlier Phase 2 band product: a FITS image naming its constituents as the stacker does"""
+    import numpy as np
+    from astropy.io import fits
+    hdu = fits.PrimaryHDU(np.zeros((2, 2), dtype=np.float32))
+    for c in constituents:
+        hdu.header['HISTORY'] = f'  constituent: {c}/I/deep/{c}-I-Taper-Deep-Robust-0-image_dewarped.fits'
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    hdu.writeto(path)
+
+
+P2_MEMBERS = {'Red': ('18MHz', '23MHz', '27MHz', '32MHz', '36MHz'), 'Green': ('41MHz', '46MHz', '50MHz', '55MHz', '59MHz'),
+              'Blue': ('64MHz', '69MHz', '73MHz', '78MHz', '82MHz')}
+
+
+@pytest.mark.parametrize('case,kept', [
+    ('50MHz excluded', ['Blue', 'Red']),
+    ('18MHz excluded, Red stacked with it', ['Blue', 'Green']),
+    ('18MHz excluded, Red stacked without it', ['Blue', 'Full', 'Green', 'Red']),
+    ('Green stacked without 46MHz', ['Blue', 'Red']),
+    ('every member admitted', ['Blue', 'Full', 'Green', 'Red'])])
+def test_skip_wideband_keeps_an_earlier_band_only_through_this_runs_member_gate(tmp_path, monkeypatch, case, kept):
+    """--skip_wideband with a reused run label: the earlier run's band products are what the photometry and the searches
+    read. Each band passes this run's member gate first (exclusions, the carve-out, every constituent admitted, every
+    required member stacked; Full only with all three bands kept), or is moved aside before step 6 and recorded"""
+    import hashlib
+    work = str(tmp_path / 'phase2' / '05h' / '2025-11-01' / 'Science_test')
+    members = {b: list(m) for b, m in P2_MEMBERS.items()}
+    if case == '18MHz excluded, Red stacked without it':
+        members['Red'].remove('18MHz')
+    if case == 'Green stacked without 46MHz':
+        members['Green'].remove('46MHz')
+    for b, m in members.items():
+        for name in (f'I/deep/{b}_I_deep_Taper_Robust-0.fits', f'I/10min/{b}_I_10min_Taper_Robust-0_t0002.fits'):
+            _band_product(os.path.join(work, b, name), m)
+    _band_product(os.path.join(work, 'Full', 'I', 'deep', 'Full_I_deep_Taper_Robust-0.fits'), ['Red', 'Green', 'Blue'])
+    before = {os.path.relpath(os.path.join(r, f), work): hashlib.sha256(open(os.path.join(r, f), 'rb').read()).hexdigest()
+              for r, _, fs in os.walk(work) for f in fs}
+    status, log, work = _run_phase2(monkeypatch, tmp_path, lambda sb, p: _sb_dir(sb, p, 1000),
+                                    dd=(case.split()[0],) if 'excluded' in case else (), argv=('--skip_wideband',),
+                                    formation=True)
+    assert status == kept, (status, log)
+    moved = sorted({'Red', 'Green', 'Blue', 'Full'} - set(kept))
+    quarantine = [d for d in os.listdir(work) if d.startswith('superseded_')]
+    record = os.path.join(work, 'QA', '2025-11-01_05h_wideband_not_formed.csv')
+    if not moved:
+        assert not quarantine and not os.path.exists(record), (quarantine, log)
+        return
+    assert len(quarantine) == 1, os.listdir(work)
+    manifest = _csv(os.path.join(work, quarantine[0], EX.SUPERSEDED_MANIFEST))
+    assert sorted({os.path.relpath(m['path'], work).split(os.sep)[0] for m in manifest}) == moved, manifest
+    assert all(before[os.path.relpath(m['path'], work)] == m['sha256'] for m in manifest), manifest
+    rows = _csv(record)
+    assert sorted({r['band'] for r in rows}) == moved and all('--skip_wideband' in r['reason'] for r in rows), rows
+    why = {r['band']: r['reason'] for r in rows}
+    if case == '50MHz excluded':
+        assert 'member(s) not admitted by this run: 50MHz data_decisions exclude' in why['Green'], why
+    if case == '18MHz excluded, Red stacked with it':
+        assert 'stacked from subband(s) not admitted by this run: 18MHz data_decisions exclude' in why['Red'], why
+    if case == 'Green stacked without 46MHz':
+        assert 'stacked without member(s) 46MHz' in why['Green'], why
+    if case == '50MHz excluded':                           # Full's own member gate: a Green member is not admitted
+        assert 'member(s) not admitted by this run: 50MHz data_decisions exclude' in why['Full'], why
+    else:                                                  # Full's members admitted (carve-out), one of its bands not kept
+        lost = [b for b in ('Red', 'Green') if b in moved]
+        assert f"its band(s) {' '.join(lost)} not kept" in why['Full'], why
+
+
 # 4b. attempt tracking ------------------------------------------------------------------------------------------------------
 def test_the_setup_stage_starts_an_attempt_and_passes_its_id_to_the_image_stage(tmp_path, monkeypatch):
     PS, args, work, archive, sbatch = _setup_env(monkeypatch, tmp_path)
@@ -724,6 +806,49 @@ def test_a_refusal_whose_record_cannot_be_written_never_lets_the_subband_be_used
     assert not os.path.exists(os.path.join(archive, EX.REFUSAL_RECORD)) and EX.phase1_refusal(archive) is None
     why = EX.phase1_incomplete_attempt(archive)
     assert why and why.startswith('missing: latest attempt ') and PPS.missing_subbands(os.path.dirname(archive), {})['46MHz'] == why
+
+
+def test_the_image_job_is_cancelled_when_a_peel_task_fails(tmp_path, monkeypatch):
+    """the Image job waits afterok on the Peel array and is cancelled by Slurm when that can no longer be satisfied (a
+    failed Peel task), instead of pending forever: the night's afterany aggregation then runs, this subband missing"""
+    PS, args, work, archive, sbatch = _setup_env(monkeypatch, tmp_path)
+    PS.run_stage_setup(args)
+    peel = [c for c in sbatch if '--job-name=Peel_46MHz' in c or any(a.startswith('--array=') for a in c)]
+    image = [c for c in sbatch if '--job-name=Image_46MHz' in c]
+    assert len(peel) == 1 and len(image) == 1, sbatch
+    assert '--dependency=afterok:101' in image[0] and '--kill-on-invalid-dep=yes' in image[0], image[0]
+    assert image[0].index('--kill-on-invalid-dep=yes') < image[0].index('--wrap'), image[0]
+
+
+def test_a_setup_that_fails_while_clearing_its_work_directory_leaves_the_subband_missing(tmp_path, monkeypatch):
+    """an earlier attempt completed; the new setup fails while removing the earlier work directory: its attempt had
+    started, so the earlier attempt's images are not used"""
+    from exopipe.phase1 import post_process_science as PPS
+    PS, args, work, archive, sbatch = _setup_env(monkeypatch, tmp_path)
+    _image(archive, '46MHz', 500)
+    _attempt(archive, 'earlier', completed='earlier')
+    os.makedirs(work)
+    real = PS.shutil.rmtree
+
+    def rmtree(path, *a, **k):
+        if os.path.abspath(path) == os.path.abspath(work):
+            raise OSError(16, 'Device or resource busy', path)
+        return real(path, *a, **k)
+    monkeypatch.setattr(PS.shutil, 'rmtree', rmtree)
+    with pytest.raises(OSError):
+        PS.run_stage_setup(args)
+    new = json.load(open(os.path.join(archive, EX.ATTEMPT_RECORD)))['attempt_id']
+    assert new != 'earlier' and PPS.missing_subbands(os.path.dirname(archive), {})['46MHz'] == \
+        EX.INCOMPLETE_REASON.format(attempt=new)
+
+
+def test_a_resumed_ms_that_is_gone_leaves_the_subband_missing(tmp_path, monkeypatch):
+    PS, args, work, archive, cmds = _image_env(monkeypatch, tmp_path)
+    _attempt(archive, 'earlier', completed='earlier')
+    args.resume_ms = os.path.join(work, 'gone_concat.ms')
+    assert _exit(lambda: PS.run_stage_image(args)) == 1
+    new = json.load(open(os.path.join(archive, EX.ATTEMPT_RECORD)))['attempt_id']
+    assert new != 'earlier' and EX.phase1_incomplete_attempt(archive) == EX.INCOMPLETE_REASON.format(attempt=new)
 
 
 def test_a_directory_from_before_attempt_tracking_is_judged_by_its_images(tmp_path):
@@ -878,10 +1003,13 @@ def test_every_subband_refused_exits_3_after_the_record_and_the_email(tmp_path, 
 def test_every_member_refused_exits_3_beside_the_archive_band_directories(tmp_path, monkeypatch):
     """the 15 members refused, and an earlier aggregation's archive band directories (18_41MHz, 41_64MHz, 64_85MHz,
     18_85MHz, not subbands) present: every subband was refused, the job exits 3, every band is named not formed and the
-    earlier aggregation's archived product is quarantined (sha256 manifest) and named"""
+    earlier aggregation's archived products are quarantined into a quarantine Run beside the run (<lst>/<date>/
+    Quarantine_superseded_<UTC>/Run_test/<band folder>/, one sha256 manifest at its top level) and named"""
     import hashlib
+    from exopipe.common import pipeline_config
     from exopipe.phase1 import post_process_science as PPS
     monkeypatch.setattr(PPS, 'send_email_report', lambda rd: None)
+    monkeypatch.setattr(pipeline_config, 'LUSTRE_ARCHIVE_DIR', str(tmp_path / 'lustre'))
     run_dir = _run_dir(tmp_path, refused=ALL)
     for freq in ('18_41MHz', '41_64MHz', '64_85MHz', '18_85MHz'):
         _touch(os.path.join(run_dir, freq, f'Wideband_{"Green" if freq == "41_64MHz" else "x"}_I_deep_Taper_Robust-0.fits'),
@@ -897,9 +1025,17 @@ def test_every_member_refused_exits_3_beside_the_archive_band_directories(tmp_pa
     assert not os.path.exists(orig)
     moved = rows[4][2].split('quarantined to ')[1].split(' (sha256')[0]
     assert open(moved).read() == 'an earlier aggregation'
-    manifest = _csv(os.path.join(os.path.dirname(moved), EX.SUPERSEDED_MANIFEST))
-    assert [(m['path'], m['moved_to'], m['sha256']) for m in manifest] == [
-        (orig, moved, hashlib.sha256(b'an earlier aggregation').hexdigest())], manifest
+    qruns = [d for d in os.listdir(os.path.dirname(run_dir)) if d != 'Run_test']
+    assert len(qruns) == 1 and qruns[0].startswith('Quarantine_superseded_'), qruns
+    qrun = os.path.join(os.path.dirname(run_dir), qruns[0])
+    assert moved == os.path.join(qrun, 'Run_test', '41_64MHz', os.path.basename(orig)), moved
+    manifest = _csv(os.path.join(qrun, EX.SUPERSEDED_MANIFEST))
+    sha = hashlib.sha256(b'an earlier aggregation').hexdigest()
+    assert sorted((m['path'], m['moved_to'], m['sha256']) for m in manifest) == sorted(
+        (os.path.join(run_dir, f, n), os.path.join(qrun, 'Run_test', f, n), sha)
+        for f, n in (('18_41MHz', 'Wideband_x_I_deep_Taper_Robust-0.fits'), ('41_64MHz', os.path.basename(orig)),
+                     ('64_85MHz', 'Wideband_x_I_deep_Taper_Robust-0.fits'),
+                     ('18_85MHz', 'Wideband_x_I_deep_Taper_Robust-0.fits'))), manifest
 
 
 def test_the_aggregation_records_refusals_before_any_step():

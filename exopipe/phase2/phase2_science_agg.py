@@ -47,7 +47,7 @@ from email import encoders
 
 from exopipe.common import phase2_config as cfg
 from exopipe.common.exclusions import (wideband_members, wideband_gaps, wideband_left_out, write_wideband_not_formed,
-                                       CARVEOUT_REASON, CARVEOUT_HISTORY, interval_time_clusters, cluster_times,
+                                       CARVEOUT_REASON, CARVEOUT_HISTORY, run_interval_index, group_by_interval,
                                        utc_label)
 
 
@@ -97,6 +97,10 @@ _STACKED_MEMBERS = {}
 # {10-minute band image path: the UTC time (s) of its interval, the first time of its time cluster}, filled by this run's band
 # stacks: Full pairs the bands' 10-minute images by this time, never by each band's own interval index t<k>
 _INTERVAL_TIME = {}
+# the run's 10-minute intervals (exclusions.run_interval_index over every member subband's I and V 10-minute images, set by
+# run_wideband_stacking): 'starts' [interval k's first time], 'index' {time: k}; t<k+1> is the same time in I, V, every band
+# and Full
+_RUN_INTERVALS = {'starts': [], 'index': {}}
 
 
 def _not_formed(band, product, why):
@@ -614,6 +618,12 @@ def run_wideband_stacking(run_dir, skip_bands=()):
 
     # -- 2a. Noise Analysis --
     sb_dirs = sorted(glob.glob(os.path.join(run_dir, "*MHz")))
+    # the run's 10-minute intervals, derived once from every member subband's I and V 10-minute images together (the
+    # subband directories of the run: an excluded or held one is renamed out of *MHz by the controller)
+    _RUN_INTERVALS['starts'], _RUN_INTERVALS['index'] = run_interval_index(
+        [os.path.join(d, pol, '10min', f) for d in sb_dirs if os.path.basename(d) in wideband_members('Full')
+         for pol in ('I', 'V') if os.path.isdir(os.path.join(d, pol, '10min'))
+         for f in sorted(os.listdir(os.path.join(d, pol, '10min'))) if f.endswith('.fits')])
     if not sb_dirs:
         logger.warning("No subband directories found")
         for b in ('Red', 'Green', 'Blue', 'Full'):
@@ -1116,22 +1126,25 @@ def _flush_10min_stacks(run_dir, file_tag, regrid_cache=None):
         # because the duration token precedes the timestamp (e.g.
         # '...592s...083455' sorts before '...602s...082458'), which
         # scrambles chronological order and can pair mismatched time
-        # windows across subbands. Timestamps closer than 60 s are the same
-        # interval (exclusions.interval_time_clusters, shared with Phase 1).
+        # windows across subbands. Interval k is the run's k-th interval
+        # (_RUN_INTERVALS, from every member's I and V images: exclusions.
+        # run_interval_index, as in Phase 1), so t<k> is the same time in I, V,
+        # every band and Full; an interval this band cannot form leaves t<k>
+        # unused here and renumbers nothing.
         w_of = {}
         for candidates, weight, _ in subband_entries:
             for f in candidates:
                 w_of[f] = weight
-        clusters, untimed = interval_time_clusters(list(w_of))
+        by_k, untimed = group_by_interval(list(w_of), _RUN_INTERVALS['index'])
         if untimed:
             _not_formed(band_name, f"{pol} 10min {taper_label} {robust_label}{' pbcorr' if incl_pb else ''}",
                         "image(s) without a time in the name, matched to no interval: "
                         + " ".join(sorted(os.path.basename(f) for f in untimed)))
-        if not clusters:
+        if not by_k:
             continue
 
-        interval_files = {i: [(f, w_of[f]) for f in files] for i, (_, files) in enumerate(clusters)}
-        interval_start = {i: t0 for i, (t0, _) in enumerate(clusters)}
+        interval_files = {i: [(f, w_of[f]) for f in files] for i, files in by_k.items()}
+        interval_start = {i: _RUN_INTERVALS['starts'][i] for i in by_k}
 
         counts = sorted(len(v) for v in interval_files.values())
         if counts and counts[0] != counts[-1]:
@@ -1393,10 +1406,9 @@ def _create_full_band_products(run_dir, df_noise, file_tag):
                 band_products.setdefault(full_key, {})[b_name] = \
                     os.path.join(root, fname)
 
-    # 10-minute band images are paired by TIME (_INTERVAL_TIME: their interval's UTC time, from this run's band stacks), never
-    # by each band's own interval index t<k>, which shifts in a band with an extra or a missing interval: a variant's band
-    # images are clustered in time across the three bands (exclusions.cluster_times) and Full interval t<k> is the k-th
-    # cluster. A 10-minute band image without a recorded time (not stacked by this run) keeps its key and is refused below.
+    # 10-minute band images are paired by TIME (_INTERVAL_TIME: their interval's UTC time, from this run's band stacks): Full
+    # interval t<k> is the run's k-th interval (_RUN_INTERVALS), the same tag as its band images and as I and V. A 10-minute
+    # band image without a recorded time (not stacked by this run) keeps its key and is refused below.
     import re
     timed, doubled = {}, {}
     for key in [k for k in band_products if re.search(r'_t\d{4}\.fits$', k)]:
@@ -1408,9 +1420,8 @@ def _create_full_band_products(run_dir, df_noise, file_tag):
         if not band_products[key]:
             del band_products[key]
     for base, items in timed.items():
-        _, index = cluster_times([t for t, _, _ in items])
         for t, b, p in sorted(items):
-            full_key = f"{base}_t{index[t] + 1:04d}.fits"
+            full_key = f"{base}_t{_RUN_INTERVALS['index'][t] + 1:04d}.fits"
             if b in band_products.setdefault(full_key, {}):
                 doubled.setdefault(full_key, set()).add(b)
             band_products[full_key][b] = p

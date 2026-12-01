@@ -172,50 +172,124 @@ def stop_if_every_subband_refused(run_dir, refused):
         sys.exit(phase1_exclusions.REFUSED_EXIT_CODE)
 
 
-# --- AN EARLIER AGGREGATION'S PRODUCTS ARE SUPERSEDED, NEVER REUSED (review round 1 of PR #208) ---
+# --- AN EARLIER AGGREGATION'S PRODUCTS ARE SUPERSEDED, NEVER REUSED (review rounds 1-2 of PR #208) ---
 # the archive band directory of each band (run-local, beside the subband directories)
 ARCHIVE_BANDS = {'Red': '18_41MHz', 'Green': '41_64MHz', 'Blue': '64_85MHz', 'Full': '18_85MHz'}
-SUPERSEDED_ARCHIVE = []    # manifest rows (dicts, with 'band') of the earlier aggregation's archived products quarantined
+SUPERSEDED_ARCHIVE = []    # manifest rows (dicts, with 'band' and 'manifest') of the earlier archive band-directory files
+SUPERSEDED_RUN = []        # manifest rows of the earlier aggregation's Wideband/ and detections/wideband
+QUARANTINE_RUN = []        # [this aggregation's quarantine Run], once anything was moved into it
+
+
+def _lustre_archive_dir():
+    try:
+        from exopipe.common.pipeline_config import LUSTRE_ARCHIVE_DIR
+    except ImportError:
+        LUSTRE_ARCHIVE_DIR = "/lustre/gh/main"
+    return LUSTRE_ARCHIVE_DIR
+
+
+def quarantine_run_dir(run_dir, stamp):
+    """The quarantine Run of an aggregation of run_dir (<LUSTRE_ARCHIVE_DIR>/<lst>/<date>/<run label>): its sibling
+    <lst>/<date>/Quarantine_superseded_<stamp>/ (no Run_* discovery matches it). The run's files go under <run label>/ at
+    their paths relative to run_dir, the shared trees' under shared/ at their paths relative to LUSTRE_ARCHIVE_DIR; the
+    sha256 manifest (exclusions.SUPERSEDED_MANIFEST) is at its top level. The standing rule: "Superseded archive files go
+    to a quarantine Run with a checksum manifest"."""
+    return os.path.join(os.path.dirname(os.path.normpath(run_dir)), f"Quarantine_superseded_{stamp}")
 
 
 def supersede_earlier_aggregation(run_dir):
-    """At the start of each aggregation, an earlier aggregation's products are moved aside, never reused and never deleted:
-    run_dir/Wideband (read by the photometry, the transient search, the archive step and gather_detections) to the sibling
-    run_dir/Wideband_superseded_<UTC>, run_dir/detections/wideband (the wideband transient search's output) to
-    run_dir/detections/wideband_superseded_<UTC>, and every entry of each archive band directory run_dir/<ARCHIVE_BANDS>
-    into its superseded_<UTC>/ subdirectory with a sha256 manifest (exclusions.supersede: path, moved_to, size, sha256,
-    reason). Nothing reads those directories. A product this aggregation does not form is named in
-    QA/wideband_not_formed.csv with its quarantined path (record_superseded_not_formed). Returns the archive manifest rows."""
+    """At the start of each aggregation, an earlier aggregation's products are moved into this aggregation's quarantine Run
+    (quarantine_run_dir), never reused and never deleted: run_dir/Wideband (read by the photometry, the transient search,
+    the archive step and gather_detections), run_dir/detections/wideband (the wideband transient search's output) and every
+    entry of each archive band directory run_dir/<ARCHIVE_BANDS>, each at its path relative to run_dir under
+    <quarantine Run>/<run label>/, with a sha256 manifest row per file (exclusions.supersede). Nothing reads the quarantine
+    Run. A product this aggregation does not form again is named in QA/wideband_not_formed.csv with its quarantined path,
+    and this run's earlier copies in the shared trees are dealt with then (record_superseded_not_formed). Returns the
+    archive band-directory manifest rows."""
     from datetime import datetime
     stamp = datetime.utcnow().strftime('%Y%m%dT%H%M%SZ')
     reason = f"superseded at the start of the science aggregation of {stamp}: an earlier aggregation's product is never reused"
     SUPERSEDED_ARCHIVE.clear()
-    for src, dest in ((os.path.join(run_dir, "Wideband"), os.path.join(run_dir, f"Wideband_superseded_{stamp}")),
-                      (os.path.join(run_dir, "detections", "wideband"),
-                       os.path.join(run_dir, "detections", f"wideband_superseded_{stamp}"))):
+    SUPERSEDED_RUN.clear()
+    QUARANTINE_RUN.clear()
+    qrun = quarantine_run_dir(run_dir, stamp)
+    run_q = os.path.join(qrun, os.path.basename(os.path.normpath(run_dir)))
+    manifest = os.path.join(qrun, phase1_exclusions.SUPERSEDED_MANIFEST)
+    for src in (os.path.join(run_dir, "Wideband"), os.path.join(run_dir, "detections", "wideband")):
         if os.path.lexists(src):
-            os.rename(src, dest)
-            logger.warning(f"An earlier aggregation's {src} moved aside to {dest} (never read)")
+            SUPERSEDED_RUN.extend(phase1_exclusions.supersede([src], run_q, reason, root=run_dir, manifest=manifest))
+            logger.warning(f"An earlier aggregation's {src} moved to the quarantine Run {qrun} (never read)")
     for band, freq_label in ARCHIVE_BANDS.items():
         band_dir = os.path.join(run_dir, freq_label)
         if not os.path.isdir(band_dir):
             continue
-        entries = [os.path.join(band_dir, e) for e in sorted(os.listdir(band_dir)) if not e.startswith("superseded_")]
-        quarantine = os.path.join(band_dir, f"superseded_{stamp}")
-        rows = phase1_exclusions.supersede(entries, quarantine, reason)
+        rows = phase1_exclusions.supersede([os.path.join(band_dir, e) for e in sorted(os.listdir(band_dir))], run_q, reason,
+                                           root=run_dir, manifest=manifest)
         for r in rows:
-            r['band'] = band
+            r['band'], r['manifest'] = band, manifest
         SUPERSEDED_ARCHIVE.extend(rows)
         if rows:
-            logger.warning(f"An earlier aggregation's {len(rows)} archived {band} file(s) quarantined to {quarantine} "
-                           f"(sha256 manifest {phase1_exclusions.SUPERSEDED_MANIFEST})")
+            logger.warning(f"An earlier aggregation's {len(rows)} archived {band} file(s) moved to the quarantine Run {qrun} "
+                           f"(sha256 manifest {manifest})")
+    if os.path.isdir(qrun):
+        QUARANTINE_RUN.append(qrun)
     return SUPERSEDED_ARCHIVE
+
+
+def supersede_shared_copies(run_dir):
+    """This run's earlier aggregation's copies in the shared trees <LUSTRE_ARCHIVE_DIR>/samples and .../detections that
+    this aggregation did not write again. Their exact paths come from the archive step's own naming (central_copies) applied
+    to the earlier aggregation's Wideband/ and detections/wideband in the quarantine Run; the shared trees are never globbed
+    or walked: each such path is only stat'ed and read. Those names carry the sample, the target, the band folder and (the
+    cutouts) the observation time, but not the run label or the LST label, and the photometry CSV carries no time either, so
+    a name alone does not show that the file there is still this run's copy. A file at that path is moved only when it is
+    byte-identical to this run's earlier product (its sha256 in the quarantine manifest): into the quarantine Run under
+    shared/<its path relative to LUSTRE_ARCHIVE_DIR>, with a manifest row. One that differs (written since by another run or
+    night) is never moved: its path is named as a candidate. Returns the not-formed rows: one per band whose copies were
+    quarantined (how many, and where), one per candidate not moved."""
+    if not QUARANTINE_RUN:
+        return []
+    archive_root = _lustre_archive_dir()
+    qrun = QUARANTINE_RUN[0]
+    run_q = os.path.join(qrun, os.path.basename(os.path.normpath(run_dir)))
+    manifest = os.path.join(qrun, phase1_exclusions.SUPERSEDED_MANIFEST)
+    sha_of = {r['moved_to']: r['sha256'] for r in SUPERSEDED_RUN}
+    written = {dest for _, dest, _ in central_copies(os.path.join(run_dir, "Wideband"),
+                                                      os.path.join(run_dir, "detections", "wideband"), archive_root)}
+    earlier = {}                     # shared path -> (the earlier source the archive step copied there last, band)
+    for src, dest, band in central_copies(os.path.join(run_q, "Wideband"), os.path.join(run_q, "detections", "wideband"),
+                                          archive_root):
+        earlier[dest] = (src, band)
+    reason = (f"superseded by the science aggregation of {run_dir}: this run's earlier copy (byte-identical to its earlier "
+              f"product), not written again")
+    moved, rows = {}, []
+    for dest, (src, band) in earlier.items():
+        if dest in written or os.path.islink(dest) or not os.path.isfile(dest):
+            continue
+        want = sha_of.get(src)
+        got = phase1_exclusions.file_sha256(dest)
+        if want and got == want:
+            moved[band] = moved.get(band, 0) + len(phase1_exclusions.supersede(
+                [dest], os.path.join(qrun, "shared"), reason, root=archive_root, manifest=manifest))
+        else:
+            row = (band, dest, f"not written again by this aggregation, and not moved: this run's earlier aggregation copied "
+                               f"its {os.path.relpath(src, run_q)} here, but the file now differs from it (sha256 {got}, "
+                               f"not {want}): written since by another run or night")
+            logger.warning(f"--- Wideband {band} shared copy {dest}: {row[2]} ---")
+            rows.append(row)
+    for band, n in moved.items():
+        rows.append((band, f"{n} shared cop{'y' if n == 1 else 'ies'}",
+                     f"not written again by this aggregation; this run's earlier copies in the shared trees (byte-identical "
+                     f"to its earlier products) quarantined to {os.path.join(qrun, 'shared')} (sha256 in {manifest})"))
+        logger.warning(f"--- Wideband {band}: {rows[-1][2]} ---")
+    return rows
 
 
 def record_superseded_not_formed(run_dir):
     """Every quarantined archived product (a top-level Wideband_<band>_*.fits of an archive band directory) that this
     aggregation did not form again becomes a row of WIDEBAND_NOT_FORMED (band, the product's archived path, its quarantined
-    path and manifest), and QA/wideband_not_formed.csv is written again. Returns the rows added."""
+    path and the quarantine Run's manifest); so do this run's earlier copies in the shared trees not written again
+    (supersede_shared_copies); QA/wideband_not_formed.csv is written again. Returns the rows added."""
     added = []
     for r in SUPERSEDED_ARCHIVE:
         name = os.path.basename(r['path'])
@@ -224,10 +298,10 @@ def record_superseded_not_formed(run_dir):
                 or os.path.exists(r['path'])):
             continue
         row = (r['band'], r['path'], f"not formed by this aggregation; the earlier aggregation's archived product was "
-                                     f"quarantined to {r['moved_to']} (sha256 {r['sha256']} in "
-                                     f"{os.path.join(os.path.dirname(r['moved_to']), phase1_exclusions.SUPERSEDED_MANIFEST)})")
+                                     f"quarantined to {r['moved_to']} (sha256 {r['sha256']} in {r['manifest']})")
         logger.warning(f"--- Wideband {row[0]} {name}: {row[2]} ---")
         added.append(row)
+    added.extend(supersede_shared_copies(run_dir))
     WIDEBAND_NOT_FORMED.extend(added)
     phase1_exclusions.write_wideband_not_formed(os.path.join(run_dir, "QA", "wideband_not_formed.csv"),
                                                 WIDEBAND_NOT_FORMED)
@@ -629,6 +703,16 @@ def run_wideband_stacking(run_dir, catalog_path, refused=None, missing=None):
     WIDEBAND_NOT_FORMED.clear()
     WIDEBAND_CARVEOUT.clear()
     not_formed_csv = os.path.join(run_dir, "QA", "wideband_not_formed.csv")
+    # the run's 10-minute intervals, derived once from every admitted member's I and V 10-minute images together
+    # (exclusions.run_interval_index): interval t<k> is the same time in I, V, every band and Full, so the photometry's
+    # pairing of a band's I and V 10-minute images by tag pairs the same time
+    tenmin_paths = []
+    for sb in phase1_exclusions.wideband_members('Full'):
+        for pol in ('I', 'V'):
+            d = os.path.join(run_dir, sb, pol, '10min')
+            if sb not in refused and sb not in missing and os.path.isdir(d):
+                tenmin_paths += [os.path.join(d, f) for f in sorted(os.listdir(d)) if f.endswith('.fits')]
+    run_starts, run_index = phase1_exclusions.run_interval_index(tenmin_paths)
     carveout_csv = os.path.join(run_dir, "QA", "wideband_carveout.csv")
 
     def not_formed(band, product, why):
@@ -873,22 +957,24 @@ def run_wideband_stacking(run_dir, catalog_path, refused=None, missing=None):
                 continue
 
             if cat == '10min':
-                # The 10-minute images are matched across members by TIME (exclusions.interval_time_clusters: the UTC time
-                # in each name, clustered across the band's members), never by their position in each member's list (a
-                # member without its first interval would shift every later one): interval t<k> is the band's k-th time
-                # cluster. An interval is stacked only from an image of every required member in its cluster, 18 MHz
-                # excepted (the carve-out); a member with two images in one cluster, or an image without a time in its
+                # The 10-minute images are matched across members by TIME (the UTC time in each name), never by their
+                # position in each member's list (a member without its first interval would shift every later one):
+                # interval t<k> is the run's k-th interval (run_index, from every admitted member's I and V images), the
+                # same time in I, V, every band and Full; an interval this band cannot form leaves t<k> unused here and
+                # renumbers nothing. An interval is stacked only from an image of every required member in it, 18 MHz
+                # excepted (the carve-out); a member with two images in one interval, or an image without a time in its
                 # name, blocks what it cannot be matched to (recorded)
                 w_of = dict(zip(img_list, weights))
                 sb_of = {f: os.path.relpath(f, run_dir).split(os.sep)[0] for f in img_list}
-                clusters, untimed = phase1_exclusions.interval_time_clusters(img_list)
+                by_k, untimed = phase1_exclusions.group_by_interval(img_list, run_index)
                 product = f"{pol} {cat} {taper_str} {robust_str}"
                 if untimed:
                     not_formed(b_name, product, "image(s) without a time in the name, matched to no interval: "
                                + " ".join(sorted(os.path.basename(f) for f in untimed)))
-                for k, (t0, int_imgs) in enumerate(clusters):
+                for k in sorted(by_k):
+                    int_imgs = by_k[k]
                     int_key = f"t{k + 1:04d}"
-                    when = phase1_exclusions.utc_label(t0)
+                    when = phase1_exclusions.utc_label(run_starts[k])
                     int_members = [sb_of[f] for f in int_imgs]
                     doubled = sorted({sb for sb in int_members if int_members.count(sb) > 1}, key=_sb_order)
                     if doubled:
@@ -1350,10 +1436,7 @@ def archive_wideband_products(run_dir):
     2. Centralized: /lustre/gh/main/samples/ and /lustre/gh/main/detections/
        With {band_freq} replacing the subband tag.
     """
-    try:
-        from exopipe.common.pipeline_config import LUSTRE_ARCHIVE_DIR
-    except ImportError:
-        LUSTRE_ARCHIVE_DIR = "/lustre/gh/main"
+    LUSTRE_ARCHIVE_DIR = _lustre_archive_dir()
 
     logger.info("--- Archiving Wideband Products ---")
     wb_dir = os.path.join(run_dir, "Wideband")
@@ -1460,10 +1543,30 @@ def archive_wideband_products(run_dir):
 
     logger.info("  Run-local wideband archive complete.")
 
-    # --- Centralized archive ---
+    # --- Centralized archive (central_copies: the one naming of these copies, also used to find them again) ---
+    for src, dest, _ in central_copies(wb_dir, det_wb, LUSTRE_ARCHIVE_DIR):
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.copy2(src, dest)
     lustre_samples_root = os.path.join(LUSTRE_ARCHIVE_DIR, "samples")
     lustre_det_root = os.path.join(LUSTRE_ARCHIVE_DIR, "detections")
+    logger.info(f"  Centralized samples archived to {lustre_samples_root}")
+    logger.info(f"  Centralized detections archived to {lustre_det_root}")
 
+
+def central_copies(wb_dir, det_wb, archive_root):
+    """The archive step's copies into the shared trees <archive_root>/samples and <archive_root>/detections, as [(source
+    file, shared path, band)] in copy order, from an aggregation's Wideband/ (wb_dir: its samples/ and detections/) and
+    detections/wideband (det_wb: its transient search). The one naming of those copies: the archive step copies by it, and
+    an earlier aggregation's copies are found by it (supersede_shared_copies). Reads only the aggregation's own trees.
+      samples:    <root>/samples/{sample}/{target}/{band folder}/{file}  (a file with the band's name, or a CSV), and
+                  <root>/samples/{sample}/{band folder}/{file}  (a loose file at the sample level, every band folder)
+      transients: <root>/detections/transients/{I,V}/{RA hour}/{J-name}/{band folder}/{file}  (a file with the band's name)
+      targets:    <root>/detections/{sample}/{target}/{band folder}/{file}  (a file with the band's name, or a CSV)"""
+    samples_root = os.path.join(archive_root, "samples")
+    det_root = os.path.join(archive_root, "detections")
+    wb_samples = os.path.join(wb_dir, "samples")
+    wb_detects = os.path.join(wb_dir, "detections")
+    out = []
     # Samples: /lustre/gh/main/samples/{sample}/{target}/{band_freq}/
     if os.path.isdir(wb_samples):
         for sample_dir in glob.glob(os.path.join(wb_samples, "*")):
@@ -1473,21 +1576,17 @@ def archive_wideband_products(run_dir):
             for target_dir in glob.glob(os.path.join(sample_dir, "*")):
                 if not os.path.isdir(target_dir):
                     # Loose file at sample level
-                    for band_name, freq_label in band_defs.items():
-                        dest_dir = os.path.join(lustre_samples_root, sample_name, freq_label)
-                        os.makedirs(dest_dir, exist_ok=True)
-                        shutil.copy2(target_dir, dest_dir)
+                    for band_name, freq_label in ARCHIVE_BANDS.items():
+                        out.append((target_dir, os.path.join(samples_root, sample_name, freq_label,
+                                                             os.path.basename(target_dir)), band_name))
                     continue
                 target_name = os.path.basename(target_dir)
-                for band_name, freq_label in band_defs.items():
-                    dest_dir = os.path.join(
-                        lustre_samples_root, sample_name, target_name, freq_label)
+                for band_name, freq_label in ARCHIVE_BANDS.items():
+                    dest_dir = os.path.join(samples_root, sample_name, target_name, freq_label)
                     for root, dirs, files in os.walk(target_dir):
                         for fn in files:
                             if band_name in fn or fn.endswith('.csv'):
-                                os.makedirs(dest_dir, exist_ok=True)
-                                shutil.copy2(os.path.join(root, fn), dest_dir)
-        logger.info(f"  Centralized samples archived to {lustre_samples_root}")
+                                out.append((os.path.join(root, fn), os.path.join(dest_dir, fn), band_name))
 
     # Detections: /lustre/gh/main/detections/transients/{I,V}/{RA_hour}/{J-name}/{band_freq}/
     for det_source in [wb_detects, det_wb]:
@@ -1502,15 +1601,10 @@ def archive_wideband_products(run_dir):
                     continue
                 jname = os.path.basename(jdir)
                 ra_hour = jname[1:3] if len(jname) >= 3 else "00"
-                for band_name, freq_label in band_defs.items():
-                    band_files = [f for f in os.listdir(jdir) if band_name in f]
-                    if band_files:
-                        dest = os.path.join(
-                            lustre_det_root, "transients", stokes,
-                            ra_hour, jname, freq_label)
-                        os.makedirs(dest, exist_ok=True)
-                        for f in band_files:
-                            shutil.copy2(os.path.join(jdir, f), dest)
+                for band_name, freq_label in ARCHIVE_BANDS.items():
+                    for f in [f for f in os.listdir(jdir) if band_name in f]:
+                        out.append((os.path.join(jdir, f),
+                                    os.path.join(det_root, "transients", stokes, ra_hour, jname, freq_label, f), band_name))
 
     # Target-based detections (sample_name/target_name from cutout detection copies)
     if os.path.isdir(wb_detects):
@@ -1523,16 +1617,12 @@ def archive_wideband_products(run_dir):
                     if not os.path.isdir(target_dir):
                         continue
                     target_name = os.path.basename(target_dir)
-                    for band_name, freq_label in band_defs.items():
-                        dest_dir = os.path.join(
-                            lustre_det_root, bn, target_name, freq_label)
+                    for band_name, freq_label in ARCHIVE_BANDS.items():
+                        dest_dir = os.path.join(det_root, bn, target_name, freq_label)
                         for fn in os.listdir(target_dir):
                             if band_name in fn or fn.endswith('.csv'):
-                                os.makedirs(dest_dir, exist_ok=True)
-                                shutil.copy2(
-                                    os.path.join(target_dir, fn), dest_dir)
-
-    logger.info(f"  Centralized detections archived to {lustre_det_root}")
+                                out.append((os.path.join(target_dir, fn), os.path.join(dest_dir, fn), band_name))
+    return out
 
 
 # --- STEP 3b: ARCHIVE PER-SUBBAND PRODUCTS TO RUN-LOCAL ---

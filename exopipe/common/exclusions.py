@@ -287,20 +287,43 @@ def interval_time_clusters(paths, gap_s=INTERVAL_CLUSTER_GAP_S):
     return list(zip(starts, groups)), [p for t, p in tagged if t is None]
 
 
+def run_interval_index(paths, gap_s=INTERVAL_CLUSTER_GAP_S):
+    """The run's 10-minute intervals, derived once from every admitted member's I and V 10-minute images together (paths):
+    (starts, {time: k}), k counted from 0 in time order (cluster_times). Interval tag t<k+1> then means the same time
+    interval in I, V, every band and Full (the photometry pairs a band's I and V 10-minute images by that tag); an interval
+    a band cannot form leaves its tag unused in that band and never renumbers the others."""
+    return cluster_times([t for t in (interval_time_s(p) for p in paths) if t is not None], gap_s)
+
+
+def group_by_interval(paths, index):
+    """paths grouped by their interval k in the run's index (run_interval_index's {time: k}): ({k: [paths]}, [paths
+    without a time in the name, or with a time the index does not hold])."""
+    groups, untimed = {}, []
+    for p in paths:
+        t = interval_time_s(p)
+        if t is None or t not in index:
+            untimed.append(p)
+        else:
+            groups.setdefault(index[t], []).append(p)
+    return groups, untimed
+
+
 def utc_label(t):
     """t (s since 1970) as an ISO UTC time, e.g. 2024-12-22T08:05:00Z."""
     from datetime import datetime
     return datetime.utcfromtimestamp(t).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
-# ---- 2026-12-01: products of an earlier aggregation are superseded, never reused and never deleted (review round 1 of PR
-# #208): moved into a quarantine directory beside them (outside every glob, never read), with a sha256 manifest of every
-# file moved (supersede).
+# ---- 2026-12-01: products of an earlier aggregation are superseded, never reused and never deleted (review rounds 1-2 of
+# PR #208): moved into a quarantine directory (outside every glob, never read), with a sha256 manifest of every file moved
+# (supersede). Archive files go to a quarantine Run beside the run (the standing rule: "Superseded archive files go to a
+# quarantine Run with a checksum manifest"); Phase 2's node-local work-directory files to a directory beside them.
 SUPERSEDED_MANIFEST = 'MANIFEST_superseded_sha256.csv'
 SUPERSEDED_FIELDS = ('path', 'moved_to', 'size_bytes', 'sha256', 'reason', 'time_utc')
 
 
-def _sha256(path):
+def file_sha256(path):
+    """The sha256 of the file at path, from ordinary reads (never a memory map)."""
     import hashlib
     h = hashlib.sha256()
     with open(path, 'rb') as fh:                  # ordinary reads, never a memory map
@@ -309,10 +332,15 @@ def _sha256(path):
     return h.hexdigest()
 
 
-def supersede(paths, quarantine_dir, reason):
-    """Move each of paths (files or directories; a missing one is skipped) into quarantine_dir (made; a name already there
-    raises) and append a row per file moved to quarantine_dir/SUPERSEDED_MANIFEST (path, moved_to, size_bytes, sha256,
-    reason, time_utc; its header once): a quarantine with a checksum manifest, never a delete. Returns the rows, as dicts."""
+_sha256 = file_sha256
+
+
+def supersede(paths, quarantine_dir, reason, root=None, manifest=None):
+    """Move each of paths (files or directories; a missing one is skipped) into quarantine_dir: at its path relative to
+    root when root is given (the layout kept; a path outside root raises), else at its basename; a name already there
+    raises. A row per file moved is appended to manifest (default quarantine_dir/SUPERSEDED_MANIFEST): path, moved_to,
+    size_bytes, sha256 (ordinary reads; a symbolic link: 'symlink:' and its target), reason, time_utc; its header once. A
+    quarantine with a checksum manifest, never a delete. Returns the rows, as dicts."""
     import csv, os
     from datetime import datetime
     rows = []
@@ -320,19 +348,26 @@ def supersede(paths, quarantine_dir, reason):
     for src in paths:
         if not os.path.lexists(src):
             continue
-        os.makedirs(quarantine_dir, exist_ok=True)
-        dest = os.path.join(quarantine_dir, os.path.basename(os.path.normpath(src)))
+        rel = os.path.relpath(src, root) if root else os.path.basename(os.path.normpath(src))
+        if rel == os.curdir or rel.split(os.sep)[0] == os.pardir:
+            raise ValueError(f'{src} is not under {root}: not superseded')
+        dest = os.path.join(quarantine_dir, rel)
         if os.path.lexists(dest):
             raise FileExistsError(f'{dest} exists: {src} not superseded')
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
         os.rename(src, dest)
-        files = ([(src, dest)] if not os.path.isdir(dest) else
+        files = ([(src, dest)] if not os.path.isdir(dest) or os.path.islink(dest) else
                  [(os.path.join(src, os.path.relpath(os.path.join(r, f), dest)), os.path.join(r, f))
                   for r, _, fs in os.walk(dest) for f in sorted(fs)])
         for orig, moved in files:
-            rows.append({'path': orig, 'moved_to': moved, 'size_bytes': os.path.getsize(moved),
-                         'sha256': _sha256(moved), 'reason': reason, 'time_utc': stamp})
+            link = os.path.islink(moved)
+            rows.append({'path': orig, 'moved_to': moved,
+                         'size_bytes': os.lstat(moved).st_size if link else os.path.getsize(moved),
+                         'sha256': 'symlink:' + os.readlink(moved) if link else _sha256(moved),
+                         'reason': reason, 'time_utc': stamp})
     if rows:
-        manifest = os.path.join(quarantine_dir, SUPERSEDED_MANIFEST)
+        manifest = manifest or os.path.join(quarantine_dir, SUPERSEDED_MANIFEST)
+        os.makedirs(os.path.dirname(manifest), exist_ok=True)
         new = not os.path.exists(manifest)
         with open(manifest, 'a', newline='') as fh:
             w = csv.DictWriter(fh, fieldnames=SUPERSEDED_FIELDS)

@@ -565,9 +565,10 @@ def test_a_member_whose_intervals_span_a_shorter_time_is_never_stacked_into_the_
 
 
 def test_phase2_full_pairs_the_bands_10min_images_by_time(tmp_path, monkeypatch):
-    """18 MHz has an extra 10-minute interval at 07:50, before every member's 08:00 and 08:10: Red's intervals are t0001
-    (07:50; not formed, 18 MHz alone), t0002 (08:00) and t0003 (08:10), Green's and Blue's t0001 (08:00) and t0002 (08:10).
-    Full pairs the three bands' images of the same time, never Red t0002 with Green t0002"""
+    """18 MHz has an extra 10-minute interval at 07:50, before every member's 08:00 and 08:10. The run's intervals are t0001
+    (07:50), t0002 (08:00) and t0003 (08:10) in every band and in Full: Red's t0001 is not formed (18 MHz alone), Green and
+    Blue have no t0001 (the tag is unused there, nothing renumbered), and Full pairs the three bands' images of the same
+    time under that time's tag"""
     from exopipe.phase2 import phase2_science_agg as PA
     run_dir = _p2_run_dir(tmp_path)
     extra = [r.replace('20241222_080000', '20241222_075000') for r in _p2_files('18MHz') if '20241222_080000' in r]
@@ -581,17 +582,67 @@ def test_phase2_full_pairs_the_bands_10min_images_by_time(tmp_path, monkeypatch)
     assert len(full) == P2_PER_BAND and len(tenmin) == 2 * len(extra), (len(full), len(tenmin), full)   # 08:00, 08:10
     for task in tenmin:
         times = {b: EX.utc_label(PA._INTERVAL_TIME[os.path.normpath(p)]) for b, p in task[1].items()}
-        want = '2024-12-22T08:00:00Z' if task[0].endswith('_t0001.fits') else '2024-12-22T08:10:00Z'
+        tag = task[0][-10:-5]
+        want = {'t0002': '2024-12-22T08:00:00Z', 't0003': '2024-12-22T08:10:00Z'}[tag]
         assert set(times) == {'Red', 'Green', 'Blue'} and set(times.values()) == {want}, (task[0], times)
-        assert task[0].endswith(('_t0001.fits', '_t0002.fits')), task[0]
-    assert sum(1 for t in tenmin if t[1]['Red'].endswith('_t0002.fits') and t[0].endswith('_t0001.fits')) == len(extra)
+        assert all(p.endswith(f'_{tag}.fits') for p in task[1].values()), task     # one tag in every band and Full
+    assert all(r[1].endswith(' t0001') for r in rows), rows
+
+
+def test_i_and_v_interval_tags_mean_the_same_time_with_an_i_only_interval(tmp_path, monkeypatch):
+    """46 MHz has an I 10-minute image at 07:55 and no V image of that interval. The run's intervals (every admitted member's
+    I and V times together) are t0001 07:55, t0002 08:05 and t0003 08:15 in I, V and every band: Green's I t0001 is not
+    formed (46 MHz alone), no band has a V t0001, and the photometry's I/V pairing by tag (t0002 with t0002, t0003 with
+    t0003) pairs the same times in every band"""
+    run_dir = _p1_run_dir(tmp_path)
+    _touch(os.path.join(run_dir, '46MHz', 'I', '10min', '46MHz-I-Taper-10min-20241222_075500-Robust-0-image_dewarped.fits'))
+    PPS, stacked, rows = _p1_stack(monkeypatch, run_dir)
+    assert rows == [('Green', 'I 10min Taper Robust-0 t0001',
+                     'no interval t0001 (2024-12-22T07:55:00Z) image from member(s) 41MHz 50MHz 55MHz 59MHz')], rows
+    tenmin = {n: imgs for n, imgs in stacked.items() if '_10min_' in n}
+    assert sorted({n[-5:] for n in tenmin}) == ['t0002', 't0003'], sorted(tenmin)
+    for band in ('Red', 'Green', 'Blue'):
+        for tag, when in (('t0002', '20241222_080500'), ('t0003', '20241222_081500')):
+            i_imgs, v_imgs = (tenmin[f'{band}_{pol}_10min_Taper_Robust-0_{tag}'] for pol in ('I', 'V'))
+            assert all(when in p for p in i_imgs + v_imgs), (band, tag, i_imgs, v_imgs)
+            assert sorted(p.split(os.sep)[-4] for p in i_imgs) == sorted(BANDS[band]), (band, tag, i_imgs)
+
+
+def test_phase2_i_and_v_interval_tags_mean_the_same_time_with_an_i_only_interval(tmp_path, monkeypatch):
+    """Phase 2: 46 MHz has I 10-minute images at 07:50 and no V image of that interval: every band's I and V images and
+    Full's carry the run's tags (t0001 07:50, t0002 08:00, t0003 08:10), so each tag is one time in I, V and every band"""
+    import re
+    from exopipe.phase2 import phase2_science_agg as PA
+    run_dir = _p2_run_dir(tmp_path)
+    extra = [r.replace('20241222_080000', '20241222_075000') for r in _p2_files('46MHz')
+             if '20241222_080000' in r and r.startswith('I/')]
+    assert extra
+    for rel in extra:
+        _touch(os.path.join(run_dir, '46MHz', rel))
+    seen = {}
+    stacked, full, rows = _p2_stack(monkeypatch, run_dir, seen=seen)
+    assert rows and all(b == 'Green' and p.startswith('I 10min') and p.endswith(' t0001') for b, p, _ in rows), rows
+    times = {}
+    for path, t in PA._INTERVAL_TIME.items():
+        m = re.match(r'(Red|Green|Blue)_([IV])_10min_.*_(t\d{4})\.fits$', os.path.basename(path))
+        times.setdefault((m.group(1), m.group(3)), set()).add((m.group(2), EX.utc_label(t)))
+    assert sorted({tag for _, tag in times}) == ['t0002', 't0003'], sorted(times)
+    for (band, tag), got in times.items():
+        want = {'t0002': '2024-12-22T08:00:00Z', 't0003': '2024-12-22T08:10:00Z'}[tag]
+        assert {t for _, t in got} == {want} and {pol for pol, _ in got} == {'I', 'V'}, (band, tag, got)
+    for task in [t for t in seen['tasks'] if '/10min/' in t[0]]:
+        assert all(p.endswith(task[0][-10:]) for p in task[1].values()), task
 
 
 # 1c. an earlier aggregation's products are never reused ---------------------------------------------------------------------
-def _p1_aggregate(monkeypatch, run_dir, text):
+def _p1_aggregate(monkeypatch, run_dir, text, photometry=None):
     """main's steps in order: supersede the earlier aggregation, the records, stacking (each product written with text),
-    the archive step and the record of the quarantined products not formed again"""
+    photometry ({path under Wideband/: content} written after stacking, as the target photometry and the transient search
+    would), the archive step (its shared trees under the test's LUSTRE_ARCHIVE_DIR, three levels above run_dir) and the
+    record of the quarantined products not formed again"""
+    from exopipe.common import pipeline_config
     from exopipe.phase1 import post_process_science as PPS
+    monkeypatch.setattr(pipeline_config, 'LUSTRE_ARCHIVE_DIR', os.path.dirname(os.path.dirname(os.path.dirname(run_dir))))
 
     def stack(img_list, weights, out_path, history, center_freq_hz=None):
         _touch(out_path, text=text)
@@ -604,6 +655,8 @@ def _p1_aggregate(monkeypatch, run_dir, text):
     refused = PPS.record_refused_subbands(run_dir)
     missing = PPS.record_missing_subbands(run_dir, refused)
     PPS.run_wideband_stacking(run_dir, None, refused, missing)
+    for rel, content in (photometry or {}).items():
+        _touch(os.path.join(run_dir, 'Wideband', rel), text=content)
     PPS.archive_wideband_products(run_dir)
     PPS.record_superseded_not_formed(run_dir)
     return PPS
@@ -611,42 +664,99 @@ def _p1_aggregate(monkeypatch, run_dir, text):
 
 def test_a_re_aggregation_never_reuses_an_earlier_aggregations_products(tmp_path, monkeypatch):
     """the night is aggregated, then 46 MHz is refused and the night aggregated again: Green and Full are not formed, and
-    neither the work directory (read by the photometry and the archive step) nor the archive keeps the earlier Green or Full
-    products; the archived ones are quarantined with their sha256 and named in the not-formed record"""
+    neither the run directory (read by the photometry and the archive step) nor its archive band directories keep the
+    earlier Green or Full products. They are in a quarantine Run beside the run (<lst>/<date>/Quarantine_superseded_<UTC>/
+    Run_test/, the run's relative layout), with one sha256 manifest at its top level, and named in the not-formed record"""
     import hashlib
     run_dir = _p1_run_dir(tmp_path)
     _p1_aggregate(monkeypatch, run_dir, 'aggregation 1')
     assert open(os.path.join(run_dir, '41_64MHz', 'Wideband_Green_I_deep_Taper_Robust-0.fits')).read() == 'aggregation 1'
+    date_dir = os.path.dirname(run_dir)
+    assert os.listdir(date_dir) == ['Run_test']                          # nothing earlier to quarantine the first time
     _touch(os.path.join(run_dir, '46MHz', EX.REFUSAL_RECORD), 2000,
            json.dumps(dict(status='refused', step='hot-baseline step', reason='test', time_utc='2025-11-01T12:00:00Z')))
     _p1_aggregate(monkeypatch, run_dir, 'aggregation 2')
     wb = os.listdir(os.path.join(run_dir, 'Wideband'))
     assert not any(n.startswith(('Wideband_Green_', 'Wideband_Full_')) for n in wb), sorted(wb)
     assert {n[:-5] for n in wb if n.endswith('.fits')} == {f'Wideband_{n}' for n in _formed(('Red', 'Blue'), full=False)}
-    old = [d for d in os.listdir(run_dir) if d.startswith('Wideband_superseded_')]
-    assert len(old) == 1 and 'Wideband_Green_I_deep_Taper_Robust-0.fits' in os.listdir(os.path.join(run_dir, old[0])), old
+    assert not [d for d in os.listdir(run_dir) if 'superseded' in d.lower()], os.listdir(run_dir)
+    qruns = [d for d in os.listdir(date_dir) if d != 'Run_test']
+    assert len(qruns) == 1 and qruns[0].startswith('Quarantine_superseded_'), qruns
+    qrun = os.path.join(date_dir, qruns[0])
+    assert sorted(os.listdir(qrun)) == [EX.SUPERSEDED_MANIFEST, 'Run_test'], os.listdir(qrun)
+    assert 'Wideband_Green_I_deep_Taper_Robust-0.fits' in os.listdir(os.path.join(qrun, 'Run_test', 'Wideband'))
+    manifest = _csv(os.path.join(qrun, EX.SUPERSEDED_MANIFEST))
+    for m in manifest:                                   # every file moved: its relative path kept, its sha256 recorded
+        assert m['moved_to'] == os.path.join(qrun, 'Run_test', os.path.relpath(m['path'], run_dir)), m
+        assert m['sha256'] == hashlib.sha256(open(m['moved_to'], 'rb').read()).hexdigest(), m
+    for m in [m for m in manifest if m['path'].endswith('.fits')]:                 # the products (stub content)
+        assert open(m['moved_to']).read() == 'aggregation 1' and m['size_bytes'] == '13', m
+        assert m['sha256'] == hashlib.sha256(b'aggregation 1').hexdigest(), m
+        assert m['reason'].startswith('superseded at the start of the science aggregation of '), m
     want_rows = set()
     for freq, band, names in (('41_64MHz', 'Green', P1_BAND), ('18_85MHz', 'Full', P1_FULL)):
         band_dir = os.path.join(run_dir, freq)
-        assert not [n for n in os.listdir(band_dir) if n.endswith('.fits')], os.listdir(band_dir)
-        quarantine = [d for d in os.listdir(band_dir) if d.startswith('superseded_')]
-        assert len(quarantine) == 1, os.listdir(band_dir)
-        manifest = _csv(os.path.join(band_dir, quarantine[0], EX.SUPERSEDED_MANIFEST))
-        assert sorted(os.path.basename(m['path']) for m in manifest) == sorted(f'Wideband_{band}_{n}.fits' for n in names)
-        for m in manifest:
-            assert open(m['moved_to']).read() == 'aggregation 1' and not os.path.exists(m['path'])
-            assert m['sha256'] == hashlib.sha256(b'aggregation 1').hexdigest() and m['size_bytes'] == '13', m
-            assert m['reason'].startswith('superseded at the start of the science aggregation of '), m
-        want_rows |= {(band, os.path.join(band_dir, f'Wideband_{band}_{n}.fits')) for n in names}
+        assert os.listdir(band_dir) == [], os.listdir(band_dir)
+        archived = sorted(m['path'] for m in manifest if os.path.dirname(m['path']) == band_dir)
+        assert archived == sorted(os.path.join(band_dir, f'Wideband_{band}_{n}.fits') for n in names), archived
+        assert all(not os.path.exists(p) for p in archived)
+        want_rows |= {(band, p) for p in archived}
     red = os.path.join(run_dir, '18_41MHz', 'Wideband_Red_I_deep_Taper_Robust-0.fits')
     assert open(red).read() == 'aggregation 2'                    # formed again: replaced, the earlier one quarantined
+    assert os.path.join(red) in {m['path'] for m in manifest}
     rows = _csv(os.path.join(run_dir, 'QA', 'wideband_not_formed.csv'))
     named = {(r['band'], r['product']) for r in rows if r['product'].startswith(run_dir)}
     assert named == want_rows, sorted(named ^ want_rows)
     for r in rows:
         if r['product'].startswith(run_dir):
             moved = r['reason'].split('quarantined to ')[1].split(' (sha256')[0]
-            assert open(moved).read() == 'aggregation 1', r
+            assert open(moved).read() == 'aggregation 1' and moved.startswith(qrun + os.sep), r
+            assert r['reason'].endswith(f"in {os.path.join(qrun, EX.SUPERSEDED_MANIFEST)})"), r
+
+
+def test_a_re_aggregation_quarantines_this_runs_earlier_shared_copies_by_exact_path(tmp_path, monkeypatch):
+    """the archive step's shared copies (<LUSTRE_ARCHIVE_DIR>/samples, /detections): after 46 MHz is refused, this run's
+    earlier Green copies are found by the archive step's own naming (never a scan of the shared trees). A copy still
+    byte-identical to this run's earlier product moves into the quarantine Run under shared/ (manifest row); one written
+    since by another run is not moved and is named as a candidate; copies written again, and other targets' files, stay"""
+    import hashlib
+    root = str(tmp_path / 'lustre')
+    run_dir = _p1_run_dir(tmp_path)
+    first = {'samples/10pc/J1/J1_Green_deep_I.fits': 'agg1 green deep', 'samples/10pc/J1/J1_Green_10min_t0001_I.fits':
+             'agg1 green t0001', 'samples/10pc/J1/J1_Red_deep_I.fits': 'agg1 red deep',
+             'samples/10pc/J1/J1_photometry.csv': 'agg1 csv',
+             'detections/transients/I/J0123+45/J0123+45_Green_candidate.png': 'agg1 green candidate'}
+    _p1_aggregate(monkeypatch, run_dir, 'aggregation 1', photometry=first)
+    green = os.path.join(root, 'samples', '10pc', 'J1', '41_64MHz')
+    cand = os.path.join(root, 'detections', 'transients', 'I', '01', 'J0123+45', '41_64MHz', 'J0123+45_Green_candidate.png')
+    assert sorted(os.listdir(green)) == ['J1_Green_10min_t0001_I.fits', 'J1_Green_deep_I.fits', 'J1_photometry.csv']
+    assert open(cand).read() == 'agg1 green candidate'
+    _touch(os.path.join(green, 'J1_Green_10min_t0001_I.fits'), text='another run of this hour')    # rewritten since
+    other = os.path.join(root, 'samples', '10pc', 'J9', '41_64MHz', 'J9_Green_deep_I.fits')
+    _touch(other, text='another target')
+    _touch(os.path.join(run_dir, '46MHz', EX.REFUSAL_RECORD), 2000,
+           json.dumps(dict(status='refused', step='hot-baseline step', reason='test', time_utc='2025-11-01T12:00:00Z')))
+    second = {'samples/10pc/J1/J1_Red_deep_I.fits': 'agg2 red deep', 'samples/10pc/J1/J1_photometry.csv': 'agg2 csv'}
+    _p1_aggregate(monkeypatch, run_dir, 'aggregation 2', photometry=second)
+    qrun = [os.path.join(os.path.dirname(run_dir), d) for d in os.listdir(os.path.dirname(run_dir)) if d != 'Run_test'][0]
+    shared_q = os.path.join(qrun, 'shared')
+    manifest = {m['path']: m for m in _csv(os.path.join(qrun, EX.SUPERSEDED_MANIFEST))}
+    for path, content in ((os.path.join(green, 'J1_Green_deep_I.fits'), 'agg1 green deep'), (cand, 'agg1 green candidate')):
+        assert not os.path.exists(path), path
+        m = manifest[path]
+        assert m['moved_to'] == os.path.join(shared_q, os.path.relpath(path, root)), m
+        assert open(m['moved_to']).read() == content and m['sha256'] == hashlib.sha256(content.encode()).hexdigest(), m
+    assert open(os.path.join(green, 'J1_Green_10min_t0001_I.fits')).read() == 'another run of this hour'
+    assert open(os.path.join(green, 'J1_photometry.csv')).read() == 'agg2 csv'                   # written again
+    assert open(os.path.join(root, 'samples', '10pc', 'J1', '18_41MHz', 'J1_Red_deep_I.fits')).read() == 'agg2 red deep'
+    assert open(other).read() == 'another target'
+    rows = [(r['band'], r['product'], r['reason']) for r in _csv(os.path.join(run_dir, 'QA', 'wideband_not_formed.csv'))]
+    shared_rows = [r for r in rows if not r[1].startswith(run_dir)
+                   and r[1] not in ('every product',) and not r[1].startswith(('I ', 'V '))]
+    assert [(b, p) for b, p, _ in shared_rows] == [('Green', os.path.join(green, 'J1_Green_10min_t0001_I.fits')),
+                                                   ('Green', '2 shared copies')], shared_rows
+    assert 'not moved' in shared_rows[0][2] and hashlib.sha256(b'agg1 green t0001').hexdigest() in shared_rows[0][2]
+    assert f"quarantined to {shared_q} (sha256 in {os.path.join(qrun, EX.SUPERSEDED_MANIFEST)})" in shared_rows[1][2]
 
 
 def test_phase2_a_reused_run_label_never_reuses_earlier_band_products(tmp_path, monkeypatch):

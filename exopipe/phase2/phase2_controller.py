@@ -338,19 +338,99 @@ def copy_to_nvme(subband_map, work_dir):
 WIDEBAND_BAND_DIRS = ('Red', 'Green', 'Blue', 'Full')
 
 
-def supersede_band_products(work_dir, logger):
-    """Move an earlier run's band directories {work_dir}/<band> (WIDEBAND_BAND_DIRS) into {work_dir}/superseded_<UTC>/ with a
-    sha256 manifest (exclusions.supersede): read by nothing. Returns the manifest rows."""
+def supersede_band_products(work_dir, logger, bands=WIDEBAND_BAND_DIRS, reason=None):
+    """Move an earlier run's band directories {work_dir}/<band> (bands, default WIDEBAND_BAND_DIRS) into
+    {work_dir}/superseded_<UTC>/ with a sha256 manifest (exclusions.supersede): read by nothing. Returns (the manifest
+    rows, the quarantine directory)."""
     from exopipe.common.exclusions import supersede, SUPERSEDED_MANIFEST
     stamp = datetime.utcnow().strftime('%Y%m%dT%H%M%SZ')
     quarantine = os.path.join(work_dir, f"superseded_{stamp}")
-    rows = supersede([os.path.join(work_dir, b) for b in WIDEBAND_BAND_DIRS], quarantine,
-                     f"superseded at the start of the wideband formation of {stamp}: an earlier run's band product is "
-                     f"never reused")
+    rows = supersede([os.path.join(work_dir, b) for b in bands], quarantine,
+                     reason or f"superseded at the start of the wideband formation of {stamp}: an earlier run's band "
+                               f"product is never reused")
     if rows:
         logger.warning(f"An earlier run's band products ({len(rows)} files) moved to {quarantine} "
                        f"(sha256 manifest {SUPERSEDED_MANIFEST}); never read")
-    return rows
+    return rows, quarantine
+
+
+def _constituents(path):
+    """The constituents a band product names in its HISTORY ('  constituent: <subband or band>/<pol>/<cat>/<file>', one per
+    image stacked), as their first path elements; None when the header cannot be read."""
+    import re
+    from astropy.io import fits
+    try:
+        hist = [str(x) for x in fits.getheader(path, memmap=False).get('HISTORY', [])]
+    except Exception:
+        return None
+    return [m.group(1) for m in (re.search(r'constituent:\s*([^/\s]+)/', h) for h in hist) if m]
+
+
+def gate_earlier_band_products(work_dir, not_admitted, logger):
+    """--skip_wideband keeps an earlier run's band products (a reused run label) for the photometry and the searches (steps
+    6-7, which read {work_dir}/<band>): each band is admitted only through this run's member gate first. A band is kept
+    only when (a) it is not blocked now: exclusions.wideband_bands_not_formed over not_admitted ({subband: why} the
+    subbands this run does not admit: excluded by data_decisions, refused by Phase 1 or the dirty-image gate, held for an
+    incomplete attempt, or not present), the 18 MHz carve-out applied; and (b) every FITS product in it names its
+    constituents (HISTORY 'constituent:' lines), none of them a subband this run does not admit (an earlier Red stacked
+    with 18 MHz while 18 MHz is excluded now is not kept: exclusion is absolute) and, for Red, Green and Blue, every
+    required member among them (exclusions.wideband_gaps). Full is kept only when its constituents are Red, Green and Blue
+    and all three are kept. Every other band is moved aside (supersede_band_products; never read) and named in
+    QA/<date>_<lst>_wideband_not_formed.csv (appended to the earlier run's rows). Returns {band: [(product, why)]} of the
+    bands moved aside."""
+    from exopipe.common.exclusions import (wideband_bands_not_formed, wideband_gaps, wideband_members,
+                                           write_wideband_not_formed, WIDEBAND_NOT_FORMED_FIELDS)
+    from exopipe.phase2.phase2_science_agg import _qa_prefix
+    import csv
+    blocked = wideband_bands_not_formed(not_admitted)
+    failed = {}
+    for band in WIDEBAND_BAND_DIRS:
+        bdir = os.path.join(work_dir, band)
+        if not os.path.isdir(bdir):
+            continue
+        if band in blocked:
+            members = wideband_members(band)
+            failed[band] = [('every product', "member(s) not admitted by this run: " + "; ".join(
+                f"{sb} {not_admitted[sb]}" for sb in members if sb in not_admitted))]
+            continue
+        for root, _, files in os.walk(bdir):
+            for f in sorted(files):
+                if not f.endswith('.fits'):
+                    continue
+                path = os.path.join(root, f)
+                product = os.path.relpath(path, work_dir)
+                parts = _constituents(path)
+                if not parts:
+                    why = "names no constituent (HISTORY 'constituent:' lines), or its header cannot be read"
+                elif band == 'Full':
+                    lost = [b for b in ('Red', 'Green', 'Blue') if b in failed or not os.path.isdir(os.path.join(work_dir, b))]
+                    why = ("its constituents are not Red, Green and Blue" if sorted(set(parts)) != ['Blue', 'Green', 'Red']
+                           else f"its band(s) {' '.join(lost)} not kept" if lost else None)
+                else:
+                    bad = sorted({sb for sb in parts if sb in not_admitted})
+                    gaps = wideband_gaps(band, parts)
+                    why = (f"stacked from subband(s) not admitted by this run: "
+                           + "; ".join(f"{sb} {not_admitted[sb]}" for sb in bad) if bad
+                           else f"stacked without member(s) {' '.join(gaps)}" if gaps else None)
+                if why:
+                    failed.setdefault(band, []).append((product, why))
+    if not failed:
+        return failed
+    _, quarantine = supersede_band_products(work_dir, logger, bands=sorted(failed),
+                                            reason="an earlier run's band product kept under --skip_wideband failed this "
+                                                   "run's member gate")
+    record = os.path.join(work_dir, "QA", f"{_qa_prefix(work_dir)}wideband_not_formed.csv")
+    rows = []
+    if os.path.exists(record):
+        with open(record, newline='') as fh:
+            rows = [tuple(r[k] for k in WIDEBAND_NOT_FORMED_FIELDS) for r in csv.DictReader(fh)]
+    for band in sorted(failed):
+        for product, why in failed[band]:
+            rows.append((band, product, f"--skip_wideband: the earlier run's band product fails this run's member gate "
+                                        f"({why}); its band directory moved to {quarantine}, never read"))
+            logger.warning(f"Wideband {band} {product} NOT KEPT under --skip_wideband: {why}")
+    write_wideband_not_formed(record, rows)
+    return failed
 
 
 def run_wideband_formation(work_dir, logger, skip_wideband=False):
@@ -1680,6 +1760,12 @@ def main():
     # -- STEP 5: Wideband Product Formation --
     if args.skip_wideband:
         logger.info("\nSkipping wideband product formation")
+        # an earlier run's band products (a reused run label) are what the photometry and the searches read now: each band
+        # passes this run's member gate first (the subbands not admitted: excluded, refused, dirty-gated, held, not present;
+        # the 18 MHz carve-out applied), or is moved aside and recorded
+        _members = [sb for sb in cfg.ALL_SUBBANDS if sb not in cfg.SKIP_SUBBANDS]
+        gate_earlier_band_products(work_dir, {sb: (_excluded.get(sb) or _held.get(sb) or "not present in this run")
+                                              for sb in _members if sb in _excluded or sb not in subband_list}, logger)
     else:
         run_wideband_formation(work_dir, logger, skip_wideband=(set(getattr(args, '_skip_wideband_incomplete', None) or set())
                                                                  | set(getattr(args, '_skip_wideband_excluded', None) or set())) or None)
