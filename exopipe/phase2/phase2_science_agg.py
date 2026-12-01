@@ -47,7 +47,7 @@ from email import encoders
 
 from exopipe.common import phase2_config as cfg
 from exopipe.common.exclusions import (wideband_members, wideband_gaps, wideband_left_out, write_wideband_not_formed,
-                                       CARVEOUT_REASON, CARVEOUT_HISTORY, run_interval_index, group_by_interval,
+                                       CARVEOUT_REASON, CARVEOUT_HISTORY, slots_of_paths,
                                        utc_label)
 
 
@@ -94,13 +94,15 @@ WIDEBAND_CARVEOUT = []
 # {band image path: the subbands it was stacked from}, filled by this run's band stacks: Full takes only those (an image
 # an earlier attempt left in the run directory never stands in) and its member count, weights and frequencies from them
 _STACKED_MEMBERS = {}
-# {10-minute band image path: the UTC time (s) of its interval, the first time of its time cluster}, filled by this run's band
-# stacks: Full pairs the bands' 10-minute images by this time, never by each band's own interval index t<k>
+# {10-minute band image path: the UTC time (s) of its slot's center}, and {path: its slot k}, filled by this run's band
+# stacks: Full pairs the bands' 10-minute images by their slot (the same window of the LST hour), never by a tag an earlier
+# run left in the directory
 _INTERVAL_TIME = {}
-# the run's 10-minute intervals (exclusions.run_interval_index over every member subband's I and V 10-minute images, set by
-# run_wideband_stacking): 'starts' [interval k's first time], 'index' {time: k}; t<k+1> is the same time in I, V, every band
-# and Full
-_RUN_INTERVALS = {'starts': [], 'index': {}}
+_INTERVAL_SLOT = {}
+# the run's LST label and UTC date (<lst>/<date>/<run label>, set by run_wideband_stacking): its 10-minute images are matched
+# to the hour's canonical slots (exclusions.slots_of_paths), so t<k> is the same window of the LST hour on every night, in
+# I, V, every band and Full, whichever members are present
+_RUN_SLOTS = {'lst': None, 'date': None}
 
 
 def _not_formed(band, product, why):
@@ -594,6 +596,7 @@ def run_wideband_stacking(run_dir, skip_bands=()):
     WIDEBAND_CARVEOUT.clear()
     _STACKED_MEMBERS.clear()
     _INTERVAL_TIME.clear()
+    _INTERVAL_SLOT.clear()
     not_formed_csv = os.path.join(run_dir, "QA", f"{_qa_prefix(run_dir)}wideband_not_formed.csv")
     carveout_csv = os.path.join(run_dir, "QA", f"{_qa_prefix(run_dir)}wideband_carveout.csv")
     if skip_bands:
@@ -618,12 +621,7 @@ def run_wideband_stacking(run_dir, skip_bands=()):
 
     # -- 2a. Noise Analysis --
     sb_dirs = sorted(glob.glob(os.path.join(run_dir, "*MHz")))
-    # the run's 10-minute intervals, derived once from every member subband's I and V 10-minute images together (the
-    # subband directories of the run: an excluded or held one is renamed out of *MHz by the controller)
-    _RUN_INTERVALS['starts'], _RUN_INTERVALS['index'] = run_interval_index(
-        [os.path.join(d, pol, '10min', f) for d in sb_dirs if os.path.basename(d) in wideband_members('Full')
-         for pol in ('I', 'V') if os.path.isdir(os.path.join(d, pol, '10min'))
-         for f in sorted(os.listdir(os.path.join(d, pol, '10min'))) if f.endswith('.fits')])
+    _RUN_SLOTS['lst'], _RUN_SLOTS['date'] = lst_label, date_str      # the canonical 10-minute slots of this LST hour
     if not sb_dirs:
         logger.warning("No subband directories found")
         for b in ('Red', 'Green', 'Blue', 'Full'):
@@ -1085,7 +1083,7 @@ def _flush_10min_stacks(run_dir, file_tag, regrid_cache=None):
     """Stack accumulated 10min intervals across subbands.
 
     Called after all subbands have been processed for all bands.
-    Groups files by interval index (sorted by timestamp within each subband).
+    Groups files by the canonical 10-minute slot of the run's LST hour (the time in each name).
     Output goes to {run_dir}/{band}/{pol}/10min/.
     """
     global _10min_accumulator
@@ -1126,25 +1124,26 @@ def _flush_10min_stacks(run_dir, file_tag, regrid_cache=None):
         # because the duration token precedes the timestamp (e.g.
         # '...592s...083455' sorts before '...602s...082458'), which
         # scrambles chronological order and can pair mismatched time
-        # windows across subbands. Interval k is the run's k-th interval
-        # (_RUN_INTERVALS, from every member's I and V images: exclusions.
-        # run_interval_index, as in Phase 1), so t<k> is the same time in I, V,
-        # every band and Full; an interval this band cannot form leaves t<k>
-        # unused here and renumbers nothing.
+        # windows across subbands. Interval k is slot k of the run's LST hour
+        # (exclusions.slots_of_paths, as in Phase 1: six equal windows from LST
+        # hh:00 on the run's date; an image belongs to slot k when the interval
+        # midpoint in its name is within 60 s of the slot's center), so t<k> is
+        # the same window on every night, in I, V, every band and Full; a slot
+        # this band cannot form leaves t<k> unused here and renumbers nothing,
+        # and an image in no slot is recorded (its mid-time and why).
         w_of = {}
         for candidates, weight, _ in subband_entries:
             for f in candidates:
                 w_of[f] = weight
-        by_k, untimed = group_by_interval(list(w_of), _RUN_INTERVALS['index'])
-        if untimed:
-            _not_formed(band_name, f"{pol} 10min {taper_label} {robust_label}{' pbcorr' if incl_pb else ''}",
-                        "image(s) without a time in the name, matched to no interval: "
-                        + " ".join(sorted(os.path.basename(f) for f in untimed)))
+        by_k, centers, outside = slots_of_paths(list(w_of), _RUN_SLOTS['lst'], _RUN_SLOTS['date'])
+        for f, why in outside:
+            _not_formed(band_name, f, f"{pol} 10min {taper_label} {robust_label}{' pbcorr' if incl_pb else ''}: in no "
+                                      f"10-minute slot, not stacked: {why}")
         if not by_k:
             continue
 
         interval_files = {i: [(f, w_of[f]) for f in files] for i, files in by_k.items()}
-        interval_start = {i: _RUN_INTERVALS['starts'][i] for i in by_k}
+        interval_start = dict(centers)
 
         counts = sorted(len(v) for v in interval_files.values())
         if counts and counts[0] != counts[-1]:
@@ -1168,7 +1167,7 @@ def _flush_10min_stacks(run_dir, file_tag, regrid_cache=None):
 
             if not img_list:
                 continue
-            product = f"{pol} 10min {taper_label} {robust_label}{' pbcorr' if incl_pb else ''} t{i+1:04d}"
+            product = f"{pol} 10min {taper_label} {robust_label}{' pbcorr' if incl_pb else ''} t{i:04d}"
             when = utc_label(interval_start[i])
             present = [_sb_of(f) for f in img_list]
             doubled = sorted({sb for sb in present if present.count(sb) > 1})
@@ -1189,10 +1188,11 @@ def _flush_10min_stacks(run_dir, file_tag, regrid_cache=None):
                 int_center_hz = _weighted_center_freq_hz([int(sb.replace('MHz', '')) for sb in present], weights)
 
             out_name = (f"{band_name}_{pol}_10min_{taper_label}_"
-                        f"{robust_label}{pbcorr_tag}{dewarped_tag}_{file_tag}_t{i+1:04d}.fits")
+                        f"{robust_label}{pbcorr_tag}{dewarped_tag}_{file_tag}_t{i:04d}.fits")
             out_path = os.path.join(out_dir, out_name)
 
-            history = (f"{band_name} {pol} 10min interval {i+1} ({when}) "
+            history = (f"{band_name} {pol} 10min interval {i} (slot {i} of LST {_RUN_SLOTS['lst']} on "
+                       f"{_RUN_SLOTS['date']}, centered {when}) "
                        f"{taper_label} {robust_label}: "
                        f"inverse-variance stack of {len(img_list)} subbands")
 
@@ -1204,6 +1204,7 @@ def _flush_10min_stacks(run_dir, file_tag, regrid_cache=None):
                 logger.info(f"  Stacked: {out_name} ({len(img_list)} images)")
                 _STACKED_MEMBERS[os.path.normpath(out_path)] = tuple(present)
                 _INTERVAL_TIME[os.path.normpath(out_path)] = interval_start[i]
+                _INTERVAL_SLOT[os.path.normpath(out_path)] = i
                 if left_out:
                     _carveout(band_name, product)
 
@@ -1406,14 +1407,14 @@ def _create_full_band_products(run_dir, df_noise, file_tag):
                 band_products.setdefault(full_key, {})[b_name] = \
                     os.path.join(root, fname)
 
-    # 10-minute band images are paired by TIME (_INTERVAL_TIME: their interval's UTC time, from this run's band stacks): Full
-    # interval t<k> is the run's k-th interval (_RUN_INTERVALS), the same tag as its band images and as I and V. A 10-minute
-    # band image without a recorded time (not stacked by this run) keeps its key and is refused below.
+    # 10-minute band images are paired by their SLOT (_INTERVAL_SLOT: the canonical slot of the LST hour this run's band
+    # stack put them in): Full interval t<k> is slot k, the same tag as its band images and as I and V. A 10-minute band
+    # image without a recorded slot (not stacked by this run) keeps its key and is refused below.
     import re
     timed, doubled = {}, {}
     for key in [k for k in band_products if re.search(r'_t\d{4}\.fits$', k)]:
         for b, p in list(band_products[key].items()):
-            t = _INTERVAL_TIME.get(os.path.normpath(p))
+            t = _INTERVAL_SLOT.get(os.path.normpath(p))
             if t is not None:
                 timed.setdefault(re.sub(r'_t\d{4}\.fits$', '', key), []).append((t, b, p))
                 del band_products[key][b]
@@ -1421,7 +1422,7 @@ def _create_full_band_products(run_dir, df_noise, file_tag):
             del band_products[key]
     for base, items in timed.items():
         for t, b, p in sorted(items):
-            full_key = f"{base}_t{_RUN_INTERVALS['index'][t] + 1:04d}.fits"
+            full_key = f"{base}_t{t:04d}.fits"
             if b in band_products.setdefault(full_key, {}):
                 doubled.setdefault(full_key, set()).add(b)
             band_products[full_key][b] = p

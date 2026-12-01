@@ -178,6 +178,11 @@ ARCHIVE_BANDS = {'Red': '18_41MHz', 'Green': '41_64MHz', 'Blue': '64_85MHz', 'Fu
 SUPERSEDED_ARCHIVE = []    # manifest rows (dicts, with 'band' and 'manifest') of the earlier archive band-directory files
 SUPERSEDED_RUN = []        # manifest rows of the earlier aggregation's Wideband/ and detections/wideband
 QUARANTINE_RUN = []        # [this aggregation's quarantine Run], once anything was moved into it
+# this run's earlier copies in the shared trees, listed in the quarantine Run when the earlier Wideband/ is superseded
+# (before any later step), read by the not-formed record (review round 3)
+SHARED_CANDIDATES = 'shared_candidates.csv'
+SHARED_CANDIDATE_FIELDS = ('band', 'shared_path', 'earlier_product', 'exists', 'size_bytes', 'mtime_utc', 'sha256',
+                           'earlier_sha256', 'same_as_earlier')
 
 
 def _lustre_archive_dir():
@@ -191,9 +196,9 @@ def _lustre_archive_dir():
 def quarantine_run_dir(run_dir, stamp):
     """The quarantine Run of an aggregation of run_dir (<LUSTRE_ARCHIVE_DIR>/<lst>/<date>/<run label>): its sibling
     <lst>/<date>/Quarantine_superseded_<stamp>/ (no Run_* discovery matches it). The run's files go under <run label>/ at
-    their paths relative to run_dir, the shared trees' under shared/ at their paths relative to LUSTRE_ARCHIVE_DIR; the
-    sha256 manifest (exclusions.SUPERSEDED_MANIFEST) is at its top level. The standing rule: "Superseded archive files go
-    to a quarantine Run with a checksum manifest"."""
+    their paths relative to run_dir; the sha256 manifest (exclusions.SUPERSEDED_MANIFEST) and the list of this run's
+    earlier copies in the shared trees (SHARED_CANDIDATES; never moved) are at its top level. The standing rule:
+    "Superseded archive files go to a quarantine Run with a checksum manifest"."""
     return os.path.join(os.path.dirname(os.path.normpath(run_dir)), f"Quarantine_superseded_{stamp}")
 
 
@@ -203,9 +208,11 @@ def supersede_earlier_aggregation(run_dir):
     the archive step and gather_detections), run_dir/detections/wideband (the wideband transient search's output) and every
     entry of each archive band directory run_dir/<ARCHIVE_BANDS>, each at its path relative to run_dir under
     <quarantine Run>/<run label>/, with a sha256 manifest row per file (exclusions.supersede). Nothing reads the quarantine
-    Run. A product this aggregation does not form again is named in QA/wideband_not_formed.csv with its quarantined path,
-    and this run's earlier copies in the shared trees are dealt with then (record_superseded_not_formed). Returns the
-    archive band-directory manifest rows."""
+    Run. Right after the earlier Wideband/ is moved, this run's earlier copies of its products in the shared trees are
+    listed in <quarantine Run>/SHARED_CANDIDATES (write_shared_candidates; never moved), before any later step, so a crash
+    after this leaves the list whole. A product this aggregation does not form again is named in QA/wideband_not_formed.csv
+    with its quarantined path, and so is each listed shared copy not written again (record_superseded_not_formed). Returns
+    the archive band-directory manifest rows."""
     from datetime import datetime
     stamp = datetime.utcnow().strftime('%Y%m%dT%H%M%SZ')
     reason = f"superseded at the start of the science aggregation of {stamp}: an earlier aggregation's product is never reused"
@@ -219,6 +226,8 @@ def supersede_earlier_aggregation(run_dir):
         if os.path.lexists(src):
             SUPERSEDED_RUN.extend(phase1_exclusions.supersede([src], run_q, reason, root=run_dir, manifest=manifest))
             logger.warning(f"An earlier aggregation's {src} moved to the quarantine Run {qrun} (never read)")
+    if any(os.path.lexists(os.path.join(run_q, r)) for r in ("Wideband", os.path.join("detections", "wideband"))):
+        write_shared_candidates(qrun, run_q)
     for band, freq_label in ARCHIVE_BANDS.items():
         band_dir = os.path.join(run_dir, freq_label)
         if not os.path.isdir(band_dir):
@@ -236,60 +245,93 @@ def supersede_earlier_aggregation(run_dir):
     return SUPERSEDED_ARCHIVE
 
 
-def supersede_shared_copies(run_dir):
-    """This run's earlier aggregation's copies in the shared trees <LUSTRE_ARCHIVE_DIR>/samples and .../detections that
-    this aggregation did not write again. Their exact paths come from the archive step's own naming (central_copies) applied
-    to the earlier aggregation's Wideband/ and detections/wideband in the quarantine Run; the shared trees are never globbed
-    or walked: each such path is only stat'ed and read. Those names carry the sample, the target, the band folder and (the
-    cutouts) the observation time, but not the run label or the LST label, and the photometry CSV carries no time either, so
-    a name alone does not show that the file there is still this run's copy. A file at that path is moved only when it is
-    byte-identical to this run's earlier product (its sha256 in the quarantine manifest): into the quarantine Run under
-    shared/<its path relative to LUSTRE_ARCHIVE_DIR>, with a manifest row. One that differs (written since by another run or
-    night) is never moved: its path is named as a candidate. Returns the not-formed rows: one per band whose copies were
-    quarantined (how many, and where), one per candidate not moved."""
-    if not QUARANTINE_RUN:
-        return []
-    archive_root = _lustre_archive_dir()
-    qrun = QUARANTINE_RUN[0]
-    run_q = os.path.join(qrun, os.path.basename(os.path.normpath(run_dir)))
-    manifest = os.path.join(qrun, phase1_exclusions.SUPERSEDED_MANIFEST)
+def write_shared_candidates(qrun, run_q):
+    """List this run's earlier copies in the shared trees <LUSTRE_ARCHIVE_DIR>/samples and .../detections, at supersede
+    time, into <qrun>/SHARED_CANDIDATES (written whole, then renamed into place). Their exact paths come from the archive
+    step's own naming (central_copies) applied to the earlier aggregation's Wideband/ and detections/wideband in the
+    quarantine Run (run_q); the shared trees are never globbed or walked: each path is only stat'ed (lstat) and, when it is a
+    regular file, read for its sha256. Nothing in the shared trees is moved: one night often has several run labels writing
+    byte-identical products to the same shared names, so even an equal sha256 does not show that the file there is this
+    run's. A row per path: band, shared_path, earlier_product (its quarantined source), exists, size_bytes, mtime_utc,
+    sha256 (a symbolic link: 'symlink:' and its target), earlier_sha256 (the source's, from the manifest), same_as_earlier.
+    Returns the rows."""
+    import csv
+    import stat
+    from datetime import datetime
     sha_of = {r['moved_to']: r['sha256'] for r in SUPERSEDED_RUN}
-    written = {dest for _, dest, _ in central_copies(os.path.join(run_dir, "Wideband"),
-                                                      os.path.join(run_dir, "detections", "wideband"), archive_root)}
     earlier = {}                     # shared path -> (the earlier source the archive step copied there last, band)
     for src, dest, band in central_copies(os.path.join(run_q, "Wideband"), os.path.join(run_q, "detections", "wideband"),
-                                          archive_root):
+                                          _lustre_archive_dir()):
         earlier[dest] = (src, band)
-    reason = (f"superseded by the science aggregation of {run_dir}: this run's earlier copy (byte-identical to its earlier "
-              f"product), not written again")
-    moved, rows = {}, []
-    for dest, (src, band) in earlier.items():
-        if dest in written or os.path.islink(dest) or not os.path.isfile(dest):
-            continue
-        want = sha_of.get(src)
-        got = phase1_exclusions.file_sha256(dest)
-        if want and got == want:
-            moved[band] = moved.get(band, 0) + len(phase1_exclusions.supersede(
-                [dest], os.path.join(qrun, "shared"), reason, root=archive_root, manifest=manifest))
+    rows = []
+    for dest, (src, band) in sorted(earlier.items()):
+        try:
+            st = os.lstat(dest)
+        except FileNotFoundError:
+            st = None
+        if st is None:
+            sha = ''
+        elif stat.S_ISLNK(st.st_mode):
+            sha = 'symlink:' + os.readlink(dest)
         else:
-            row = (band, dest, f"not written again by this aggregation, and not moved: this run's earlier aggregation copied "
-                               f"its {os.path.relpath(src, run_q)} here, but the file now differs from it (sha256 {got}, "
-                               f"not {want}): written since by another run or night")
-            logger.warning(f"--- Wideband {band} shared copy {dest}: {row[2]} ---")
+            sha = phase1_exclusions.file_sha256(dest) if stat.S_ISREG(st.st_mode) else ''
+        want = sha_of.get(src, '')
+        rows.append({'band': band, 'shared_path': dest, 'earlier_product': src, 'exists': 'yes' if st else 'no',
+                     'size_bytes': st.st_size if st else '',
+                     'mtime_utc': datetime.utcfromtimestamp(st.st_mtime).isoformat(timespec='seconds') + 'Z' if st else '',
+                     'sha256': sha, 'earlier_sha256': want,
+                     'same_as_earlier': ('yes' if sha and sha == want else 'no') if st else ''})
+    path = os.path.join(qrun, SHARED_CANDIDATES)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, 'w', newline='') as fh:
+        w = csv.DictWriter(fh, fieldnames=SHARED_CANDIDATE_FIELDS)
+        w.writeheader()
+        w.writerows(rows)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+    logger.warning(f"{len(rows)} shared cop{'y' if len(rows) == 1 else 'ies'} of the earlier aggregation's products listed "
+                   f"in {path} (never moved)")
+    return rows
+
+
+def shared_copy_rows(run_dir):
+    """The not-formed rows of this run's earlier copies in the shared trees that this aggregation did not write again: read
+    from the quarantine Run's SHARED_CANDIDATES (written at supersede time), never moved. Each names the path and, as found
+    at supersede time, whether it existed, its size, mtime and sha256, and whether that sha256 equals this run's earlier
+    product's. A candidate for removal, which is Gregg's decision."""
+    import csv
+    if not QUARANTINE_RUN:
+        return []
+    path = os.path.join(QUARANTINE_RUN[0], SHARED_CANDIDATES)
+    if not os.path.exists(path):
+        return []
+    written = {dest for _, dest, _ in central_copies(os.path.join(run_dir, "Wideband"),
+                                                      os.path.join(run_dir, "detections", "wideband"),
+                                                      _lustre_archive_dir())}
+    rows = []
+    with open(path, newline='') as fh:
+        for c in csv.DictReader(fh):
+            if c['shared_path'] in written:
+                continue
+            seen = (f"exists {c['exists']}" + (f", size {c['size_bytes']} bytes, mtime {c['mtime_utc']}, sha256 "
+                                               f"{c['sha256'] or '-'}" if c['exists'] == 'yes' else ""))
+            same = {'yes': 'the same as', 'no': 'differs from'}.get(c['same_as_earlier'], 'not compared with')
+            row = (c['band'], c['shared_path'],
+                   f"shared copy not written again by this aggregation: left in place, a candidate for removal (Gregg's "
+                   f"decision). At the supersede ({path}): {seen}; {same} this run's earlier product "
+                   f"{c['earlier_product']} (sha256 {c['earlier_sha256'] or '-'})")
+            logger.warning(f"--- Wideband {row[0]} shared copy {row[1]}: {row[2]} ---")
             rows.append(row)
-    for band, n in moved.items():
-        rows.append((band, f"{n} shared cop{'y' if n == 1 else 'ies'}",
-                     f"not written again by this aggregation; this run's earlier copies in the shared trees (byte-identical "
-                     f"to its earlier products) quarantined to {os.path.join(qrun, 'shared')} (sha256 in {manifest})"))
-        logger.warning(f"--- Wideband {band}: {rows[-1][2]} ---")
     return rows
 
 
 def record_superseded_not_formed(run_dir):
     """Every quarantined archived product (a top-level Wideband_<band>_*.fits of an archive band directory) that this
     aggregation did not form again becomes a row of WIDEBAND_NOT_FORMED (band, the product's archived path, its quarantined
-    path and the quarantine Run's manifest); so do this run's earlier copies in the shared trees not written again
-    (supersede_shared_copies); QA/wideband_not_formed.csv is written again. Returns the rows added."""
+    path and the quarantine Run's manifest); so do this run's earlier copies in the shared trees not written again, listed
+    at supersede time and never moved (shared_copy_rows); QA/wideband_not_formed.csv is written again. Returns the rows
+    added."""
     added = []
     for r in SUPERSEDED_ARCHIVE:
         name = os.path.basename(r['path'])
@@ -301,7 +343,7 @@ def record_superseded_not_formed(run_dir):
                                      f"quarantined to {r['moved_to']} (sha256 {r['sha256']} in {r['manifest']})")
         logger.warning(f"--- Wideband {row[0]} {name}: {row[2]} ---")
         added.append(row)
-    added.extend(supersede_shared_copies(run_dir))
+    added.extend(shared_copy_rows(run_dir))
     WIDEBAND_NOT_FORMED.extend(added)
     phase1_exclusions.write_wideband_not_formed(os.path.join(run_dir, "QA", "wideband_not_formed.csv"),
                                                 WIDEBAND_NOT_FORMED)
@@ -703,16 +745,9 @@ def run_wideband_stacking(run_dir, catalog_path, refused=None, missing=None):
     WIDEBAND_NOT_FORMED.clear()
     WIDEBAND_CARVEOUT.clear()
     not_formed_csv = os.path.join(run_dir, "QA", "wideband_not_formed.csv")
-    # the run's 10-minute intervals, derived once from every admitted member's I and V 10-minute images together
-    # (exclusions.run_interval_index): interval t<k> is the same time in I, V, every band and Full, so the photometry's
-    # pairing of a band's I and V 10-minute images by tag pairs the same time
-    tenmin_paths = []
-    for sb in phase1_exclusions.wideband_members('Full'):
-        for pol in ('I', 'V'):
-            d = os.path.join(run_dir, sb, pol, '10min')
-            if sb not in refused and sb not in missing and os.path.isdir(d):
-                tenmin_paths += [os.path.join(d, f) for f in sorted(os.listdir(d)) if f.endswith('.fits')]
-    run_starts, run_index = phase1_exclusions.run_interval_index(tenmin_paths)
+    # the run's LST hour and UTC date (<lst>/<date>/<run label>): its 10-minute images are matched to the hour's canonical
+    # slots (exclusions.slots_of_paths), so t<k> is the same window of the LST hour on every night, in I, V and every band
+    run_lst, run_date = phase1_exclusions.run_cell(run_dir)
     carveout_csv = os.path.join(run_dir, "QA", "wideband_carveout.csv")
 
     def not_formed(band, product, why):
@@ -957,24 +992,23 @@ def run_wideband_stacking(run_dir, catalog_path, refused=None, missing=None):
                 continue
 
             if cat == '10min':
-                # The 10-minute images are matched across members by TIME (the UTC time in each name), never by their
-                # position in each member's list (a member without its first interval would shift every later one):
-                # interval t<k> is the run's k-th interval (run_index, from every admitted member's I and V images), the
-                # same time in I, V, every band and Full; an interval this band cannot form leaves t<k> unused here and
-                # renumbers nothing. An interval is stacked only from an image of every required member in it, 18 MHz
-                # excepted (the carve-out); a member with two images in one interval, or an image without a time in its
-                # name, blocks what it cannot be matched to (recorded)
+                # The 10-minute images are matched by TIME to the canonical slots of the run's LST hour (exclusions.
+                # slots_of_paths: slot k of six equal windows from LST hh:00 on the run's date; an image belongs to it
+                # when the interval midpoint in its name is within 60 s of the slot's center), never by their position in
+                # each member's list: t<k> is slot k, the same window on every night, in I, V and every band, whichever
+                # members are present; a slot this band cannot form leaves t<k> unused here and renumbers nothing. A slot
+                # is stacked only from an image of every required member in it, 18 MHz excepted (the carve-out); a member
+                # with two images in one slot blocks it, and an image in no slot is recorded (its mid-time and why)
                 w_of = dict(zip(img_list, weights))
                 sb_of = {f: os.path.relpath(f, run_dir).split(os.sep)[0] for f in img_list}
-                by_k, untimed = phase1_exclusions.group_by_interval(img_list, run_index)
+                by_k, centers, outside = phase1_exclusions.slots_of_paths(img_list, run_lst, run_date)
                 product = f"{pol} {cat} {taper_str} {robust_str}"
-                if untimed:
-                    not_formed(b_name, product, "image(s) without a time in the name, matched to no interval: "
-                               + " ".join(sorted(os.path.basename(f) for f in untimed)))
+                for f, why in outside:
+                    not_formed(b_name, f, f"{product}: in no 10-minute slot, not stacked: {why}")
                 for k in sorted(by_k):
                     int_imgs = by_k[k]
-                    int_key = f"t{k + 1:04d}"
-                    when = phase1_exclusions.utc_label(run_starts[k])
+                    int_key = f"t{k:04d}"
+                    when = phase1_exclusions.utc_label(centers[k])
                     int_members = [sb_of[f] for f in int_imgs]
                     doubled = sorted({sb for sb in int_members if int_members.count(sb) > 1}, key=_sb_order)
                     if doubled:
@@ -990,7 +1024,8 @@ def run_wideband_stacking(run_dir, catalog_path, refused=None, missing=None):
                     out_name = f"Wideband_{b_name}_{pol}_{cat}_{taper_str}_{robust_str}_{int_key}.fits"
                     out_path = os.path.join(wb_dir, out_name)
                     history = (f"Wideband Stack: {band_label(b_name, f_min, f_max, int_members, int_left_out)}, "
-                               f"{pol} {cat} {taper_str} {robust_str} {int_key} (interval at {when})")
+                               f"{pol} {cat} {taper_str} {robust_str} {int_key} (slot {k} of LST {run_lst} on "
+                               f"{run_date}, centered {when})")
                     if _stack_images(int_imgs, [w_of[f] for f in int_imgs], out_path,
                                      history_of(history, int_left_out),
                                      center_freq_hz=(center_hz(int_members) if int_left_out else band_center_hz)):
@@ -1557,7 +1592,7 @@ def central_copies(wb_dir, det_wb, archive_root):
     """The archive step's copies into the shared trees <archive_root>/samples and <archive_root>/detections, as [(source
     file, shared path, band)] in copy order, from an aggregation's Wideband/ (wb_dir: its samples/ and detections/) and
     detections/wideband (det_wb: its transient search). The one naming of those copies: the archive step copies by it, and
-    an earlier aggregation's copies are found by it (supersede_shared_copies). Reads only the aggregation's own trees.
+    an earlier aggregation's copies are listed by it (write_shared_candidates). Reads only the aggregation's own trees.
       samples:    <root>/samples/{sample}/{target}/{band folder}/{file}  (a file with the band's name, or a CSV), and
                   <root>/samples/{sample}/{band folder}/{file}  (a loose file at the sample level, every band folder)
       transients: <root>/detections/transients/{I,V}/{RA hour}/{J-name}/{band folder}/{file}  (a file with the band's name)

@@ -242,13 +242,20 @@ def phase1_incomplete_attempts(subband_dirs):
     return out
 
 
-# ---- 2026-12-01: 10-minute intervals are matched across subbands (and across bands, for Full) by TIME, never by their
-# position in each subband's list (review round 1 of PR #208): a member without its first interval would otherwise shift
-# every later one into the wrong interval. The interval of an image is the UTC time in its name (YYYYMMDD_HHMMSS, the
-# Phase 1 file-name convention: the interval midpoint, pipeline_utils.add_timestamps_to_images); the distinct times are
-# clustered in time order, a new interval where the gap to the previous time exceeds INTERVAL_CLUSTER_GAP_S (Phase 2's
-# clustering, 60 s: the same interval's midpoints differ by seconds across subbands, intervals by ~10 minutes).
-INTERVAL_CLUSTER_GAP_S = 60.0
+# ---- 2026-12-01: 10-minute intervals are CANONICAL SLOTS of the LST hour (review round 3 of PR #208). The 10-minute co-adds
+# match nights by tag (phase3/lib/masters/coadd.py: index = tag - 1), so t<k> must mean the same window of the LST hour on
+# every night, never depend on which members are present, and never change when a night is aggregated again. Slot k
+# (1..LST_HOUR_SLOTS) of LST hour hh on UTC date D is the k-th of LST_HOUR_SLOTS equal windows of SIDEREAL_HOUR_UTC_S,
+# counted from the UTC time at which the local mean sidereal time at the observatory is hh:00 on D (lst_hour_starts;
+# Phase 1 dates an LST hour by the UTC date of its start). The time in a 10-minute image's name (YYYYMMDD_HHMMSS) is its
+# interval's MIDPOINT (pipeline_utils.add_timestamps_to_images; WSClean's DATE-OBS is the interval's first timestep: e.g.
+# 18MHz-I-Taper-10min-20241228_082851-image.fits of 07h 2024-12-28 has DATE-OBS 2024-12-28T08:23:53.3, half an interval
+# earlier). An image belongs to slot k only when that midpoint is inside window k and within SLOT_TOLERANCE_S of its
+# center; any other image is in no slot: recorded with its mid-time and why, never stacked.
+LST_HOUR_SLOTS = 6
+SIDEREAL_HOUR_UTC_S = 3590.17                     # s of UTC in one hour of sidereal time (86164.09 s / 24)
+SLOT_S = SIDEREAL_HOUR_UTC_S / LST_HOUR_SLOTS     # 598.36 s
+SLOT_TOLERANCE_S = 60.0                           # the matching tolerance (Phase 2's earlier 60 s clustering gap)
 
 
 def interval_time_s(path):
@@ -263,49 +270,96 @@ def interval_time_s(path):
         return None
 
 
-def cluster_times(times, gap_s=INTERVAL_CLUSTER_GAP_S):
-    """The distinct values of times (s) in clusters, in time order: a new cluster where the gap to the previous value
-    exceeds gap_s. Returns ([cluster's first time, ...], {time: cluster index})."""
-    clusters = []
-    for t in sorted(set(times)):
-        if clusters and t - clusters[-1][-1] <= gap_s:
-            clusters[-1].append(t)
-        else:
-            clusters.append([t])
-    return [c[0] for c in clusters], {t: i for i, c in enumerate(clusters) for t in c}
+def lst_hour_starts(lst, date):
+    """The UTC times (s since 1970) at which LST lst ('hh' + 'h') begins on the UTC date date (YYYY-MM-DD): the local mean
+    sidereal time at the observatory (pipeline_config.OVRO_LOC) by astropy, as Phase 1's LSTScheduler, which processes the
+    first start at or after 00:00 UTC of its --date and dates the cell by its job's start. One UTC date holds that start
+    once, or twice (the first in its first ~4 minutes, the second ~23 h 56 min later): both are returned. UT1 is taken as
+    UTC (|UT1 - UTC| < 0.9 s by the definition of UTC), so no IERS table and no network is used and every machine gets the
+    same slots. Raises ValueError for an LST label or a date that cannot be read."""
+    import calendar, re, warnings
+    from datetime import datetime
+    m = re.match(r'^(\d\d)h$', str(lst))
+    if not m or int(m.group(1)) > 23:
+        raise ValueError(f"LST label {lst!r} is not an hour (00h..23h)")
+    hh = float(m.group(1))
+    try:
+        d0 = float(calendar.timegm(datetime.strptime(str(date), '%Y-%m-%d').timetuple()))
+    except ValueError:
+        raise ValueError(f"date {date!r} is not YYYY-MM-DD")
+    from astropy.time import Time
+    from astropy.utils import iers
+    from exopipe.common.pipeline_config import OVRO_LOC
+
+    def lmst(t_s):
+        t = Time(t_s, format='unix', scale='utc', location=OVRO_LOC)
+        t.delta_ut1_utc = 0.0                               # UT1 taken as UTC: no IERS table
+        return float(t.sidereal_time('mean').hour)
+
+    day = 24.0 * SIDEREAL_HOUR_UTC_S
+    with iers.conf.set_temp('auto_download', False), warnings.catch_warnings():
+        warnings.simplefilter('ignore')                     # astropy's IERS-range and ERFA notes: UT1 is not used
+        t = d0 + ((hh - lmst(d0)) % 24.0) * SIDEREAL_HOUR_UTC_S
+        for _ in range(3):
+            t -= (((lmst(t) - hh + 12.0) % 24.0) - 12.0) * SIDEREAL_HOUR_UTC_S
+    if t < d0:
+        t += day
+    out = []
+    while t < d0 + 86400.0:
+        out.append(t)
+        t += day
+    return out
 
 
-def interval_time_clusters(paths, gap_s=INTERVAL_CLUSTER_GAP_S):
-    """The 10-minute interval images paths grouped by time (interval_time_s, cluster_times): ([(cluster's first time,
-    [paths in it]), ...] in time order, [paths without a time in the name])."""
-    tagged = [(interval_time_s(p), p) for p in paths]
-    starts, index = cluster_times([t for t, _ in tagged if t is not None], gap_s)
-    groups = [[] for _ in starts]
-    for t, p in tagged:
-        if t is not None:
-            groups[index[t]].append(p)
-    return list(zip(starts, groups)), [p for t, p in tagged if t is None]
+def interval_slots(lst, date):
+    """The canonical 10-minute slots of LST hour lst on UTC date date: [(k, start, center, end)], k 1..LST_HOUR_SLOTS, times
+    in s since 1970, for each start of the hour on that date (lst_hour_starts). Raises ValueError as lst_hour_starts."""
+    return [(k, t0 + (k - 1) * SLOT_S, t0 + (k - 0.5) * SLOT_S, t0 + k * SLOT_S)
+            for t0 in lst_hour_starts(lst, date) for k in range(1, LST_HOUR_SLOTS + 1)]
 
 
-def run_interval_index(paths, gap_s=INTERVAL_CLUSTER_GAP_S):
-    """The run's 10-minute intervals, derived once from every admitted member's I and V 10-minute images together (paths):
-    (starts, {time: k}), k counted from 0 in time order (cluster_times). Interval tag t<k+1> then means the same time
-    interval in I, V, every band and Full (the photometry pairs a band's I and V 10-minute images by that tag); an interval
-    a band cannot form leaves its tag unused in that band and never renumbers the others."""
-    return cluster_times([t for t in (interval_time_s(p) for p in paths) if t is not None], gap_s)
+def run_cell(run_dir):
+    """(LST label, date) of a run directory .../<lst>/<date>/<run label> (Phase 1's archive and Phase 2's work directory)."""
+    import os
+    parts = os.path.normpath(run_dir).split(os.sep)
+    return (parts[-3] if len(parts) >= 3 else 'unknown'), (parts[-2] if len(parts) >= 2 else 'unknown')
 
 
-def group_by_interval(paths, index):
-    """paths grouped by their interval k in the run's index (run_interval_index's {time: k}): ({k: [paths]}, [paths
-    without a time in the name, or with a time the index does not hold])."""
-    groups, untimed = {}, []
+def slots_of_paths(paths, lst, date):
+    """The 10-minute images paths by canonical slot of LST hour lst on UTC date date (interval_slots): ({k: [paths]},
+    {k: slot k's center}, [(path, why)]). An image is in slot k when the interval midpoint in its name is inside window k
+    and within SLOT_TOLERANCE_S of its center; every other image (no time in its name, a time in no slot, or a run whose LST
+    label or date gives no slots) is in no slot, and its why names its mid-time and the reason. A run is one LST hour: when
+    the date holds the hour twice (lst_hour_starts) and the images fall in both, none is admitted (each recorded)."""
+    try:
+        slots, no_slots = interval_slots(lst, date), None
+    except ValueError as e:
+        slots, no_slots = [], f"the run has no 10-minute slots ({e})"
+    by_k, centers, outside = {}, {}, []
     for p in paths:
         t = interval_time_s(p)
-        if t is None or t not in index:
-            untimed.append(p)
+        if t is None:
+            outside.append((p, "no interval time (YYYYMMDD_HHMMSS) in its name"))
+            continue
+        if no_slots:
+            outside.append((p, f"mid-time {utc_label(t)}: {no_slots}"))
+            continue
+        k, start, center, end = min(slots, key=lambda s: abs(t - s[2]))
+        if start <= t < end and abs(t - center) <= SLOT_TOLERANCE_S:
+            by_k.setdefault(k, []).append(p)
+            centers.setdefault(k, set()).add(center)
         else:
-            groups.setdefault(index[t], []).append(p)
-    return groups, untimed
+            outside.append((p, f"mid-time {utc_label(t)} is {t - center:+.0f} s from the nearest slot center (slot {k} of "
+                               f"LST {lst} on {date}, {utc_label(center)}); a slot admits an image within "
+                               f"{SLOT_TOLERANCE_S:.0f} s of its center"))
+    hour = {round(c - (k - 0.5) * SLOT_S, 3) for k, cs in centers.items() for c in cs}     # the hour starts admitted to
+    if len(hour) > 1:
+        both = ', '.join(utc_label(h) for h in sorted(hour))
+        for k in sorted(by_k):
+            outside.extend((p, f"mid-time {utc_label(interval_time_s(p))}: the run's images fall in both occurrences of LST "
+                               f"{lst} on {date} (starting {both}); a run is one LST hour") for p in by_k[k])
+        return {}, {}, outside
+    return by_k, {k: cs.pop() for k, cs in centers.items()}, outside
 
 
 def utc_label(t):
@@ -319,7 +373,9 @@ def utc_label(t):
 # (supersede). Archive files go to a quarantine Run beside the run (the standing rule: "Superseded archive files go to a
 # quarantine Run with a checksum manifest"); Phase 2's node-local work-directory files to a directory beside them.
 SUPERSEDED_MANIFEST = 'MANIFEST_superseded_sha256.csv'
-SUPERSEDED_FIELDS = ('path', 'moved_to', 'size_bytes', 'sha256', 'reason', 'time_utc')
+# status: 'moving' (appended before the rename), then 'moved' or 'FAILED: <error>' (after it), so a file is never in
+# quarantine without its row (review round 3)
+SUPERSEDED_FIELDS = ('path', 'moved_to', 'size_bytes', 'sha256', 'reason', 'time_utc', 'status')
 
 
 def file_sha256(path):
@@ -332,19 +388,36 @@ def file_sha256(path):
     return h.hexdigest()
 
 
-_sha256 = file_sha256
+
+def _append_manifest(manifest, rows):
+    """rows appended to the manifest csv (its header once), flushed to disk before returning."""
+    import csv, os
+    os.makedirs(os.path.dirname(manifest) or '.', exist_ok=True)
+    new = not os.path.exists(manifest)
+    with open(manifest, 'a', newline='') as fh:
+        w = csv.DictWriter(fh, fieldnames=SUPERSEDED_FIELDS)
+        if new:
+            w.writeheader()
+        w.writerows(rows)
+        fh.flush()
+        os.fsync(fh.fileno())
 
 
 def supersede(paths, quarantine_dir, reason, root=None, manifest=None):
     """Move each of paths (files or directories; a missing one is skipped) into quarantine_dir: at its path relative to
     root when root is given (the layout kept; a path outside root raises), else at its basename; a name already there
-    raises. A row per file moved is appended to manifest (default quarantine_dir/SUPERSEDED_MANIFEST): path, moved_to,
-    size_bytes, sha256 (ordinary reads; a symbolic link: 'symlink:' and its target), reason, time_utc; its header once. A
-    quarantine with a checksum manifest, never a delete. Returns the rows, as dicts."""
-    import csv, os
+    raises. Each file to be moved (a directory's files and symbolic links, found before the move) is hashed first (sha256
+    from ordinary reads; a symbolic link: 'symlink:' and its target) and its manifest row appended with status 'moving'
+    BEFORE the rename; after it, the same rows with status 'moved', or 'FAILED: <error>' and the error raised. The manifest
+    (default quarantine_dir/SUPERSEDED_MANIFEST) has path, moved_to, size_bytes, sha256, reason, time_utc, status; its header
+    once. A quarantine with a checksum manifest, never a delete. Returns the 'moved' rows, as dicts."""
+    import os
     from datetime import datetime
+
+    def now():
+        return datetime.utcnow().isoformat(timespec='seconds') + 'Z'
+    manifest = manifest or os.path.join(quarantine_dir, SUPERSEDED_MANIFEST)
     rows = []
-    stamp = datetime.utcnow().isoformat(timespec='seconds') + 'Z'
     for src in paths:
         if not os.path.lexists(src):
             continue
@@ -354,26 +427,31 @@ def supersede(paths, quarantine_dir, reason, root=None, manifest=None):
         dest = os.path.join(quarantine_dir, rel)
         if os.path.lexists(dest):
             raise FileExistsError(f'{dest} exists: {src} not superseded')
+        if os.path.isdir(src) and not os.path.islink(src):
+            files = [os.path.join(r, f) for r, ds, fs in os.walk(src)
+                     for f in sorted(fs + [d for d in ds if os.path.islink(os.path.join(r, d))])]
+        else:
+            files = [src]
+        before = []
+        for f in files:
+            link = os.path.islink(f)
+            before.append({'path': f, 'moved_to': os.path.join(dest, os.path.relpath(f, src)) if f != src else dest,
+                           'size_bytes': os.lstat(f).st_size if link else os.path.getsize(f),
+                           'sha256': 'symlink:' + os.readlink(f) if link else file_sha256(f),
+                           'reason': reason, 'time_utc': now(), 'status': 'moving'})
+        if before:
+            _append_manifest(manifest, before)
         os.makedirs(os.path.dirname(dest), exist_ok=True)
-        os.rename(src, dest)
-        files = ([(src, dest)] if not os.path.isdir(dest) or os.path.islink(dest) else
-                 [(os.path.join(src, os.path.relpath(os.path.join(r, f), dest)), os.path.join(r, f))
-                  for r, _, fs in os.walk(dest) for f in sorted(fs)])
-        for orig, moved in files:
-            link = os.path.islink(moved)
-            rows.append({'path': orig, 'moved_to': moved,
-                         'size_bytes': os.lstat(moved).st_size if link else os.path.getsize(moved),
-                         'sha256': 'symlink:' + os.readlink(moved) if link else _sha256(moved),
-                         'reason': reason, 'time_utc': stamp})
-    if rows:
-        manifest = manifest or os.path.join(quarantine_dir, SUPERSEDED_MANIFEST)
-        os.makedirs(os.path.dirname(manifest), exist_ok=True)
-        new = not os.path.exists(manifest)
-        with open(manifest, 'a', newline='') as fh:
-            w = csv.DictWriter(fh, fieldnames=SUPERSEDED_FIELDS)
-            if new:
-                w.writeheader()
-            w.writerows(rows)
+        try:
+            os.rename(src, dest)
+        except OSError as e:
+            if before:
+                _append_manifest(manifest, [dict(r, time_utc=now(), status=f'FAILED: {e}') for r in before])
+            raise
+        moved = [dict(r, time_utc=now(), status='moved') for r in before]
+        if moved:
+            _append_manifest(manifest, moved)
+        rows.extend(moved)
     return rows
 
 

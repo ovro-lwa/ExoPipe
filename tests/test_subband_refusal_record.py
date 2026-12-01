@@ -714,7 +714,7 @@ def test_skip_wideband_keeps_an_earlier_band_only_through_this_runs_member_gate(
         assert not quarantine and not os.path.exists(record), (quarantine, log)
         return
     assert len(quarantine) == 1, os.listdir(work)
-    manifest = _csv(os.path.join(work, quarantine[0], EX.SUPERSEDED_MANIFEST))
+    manifest = [m for m in _csv(os.path.join(work, quarantine[0], EX.SUPERSEDED_MANIFEST)) if m['status'] == 'moved']
     assert sorted({os.path.relpath(m['path'], work).split(os.sep)[0] for m in manifest}) == moved, manifest
     assert all(before[os.path.relpath(m['path'], work)] == m['sha256'] for m in manifest), manifest
     rows = _csv(record)
@@ -1029,7 +1029,12 @@ def test_every_member_refused_exits_3_beside_the_archive_band_directories(tmp_pa
     assert len(qruns) == 1 and qruns[0].startswith('Quarantine_superseded_'), qruns
     qrun = os.path.join(os.path.dirname(run_dir), qruns[0])
     assert moved == os.path.join(qrun, 'Run_test', '41_64MHz', os.path.basename(orig)), moved
-    manifest = _csv(os.path.join(qrun, EX.SUPERSEDED_MANIFEST))
+    every = _csv(os.path.join(qrun, EX.SUPERSEDED_MANIFEST))
+    manifest = [m for m in every if m['status'] == 'moved']
+    for m in manifest:                            # each file's 'moving' row (hash and all) was appended before its rename
+        assert every.index(dict(m, status='moving', time_utc=[e['time_utc'] for e in every if e['status'] == 'moving'
+                                                               and e['path'] == m['path']][0])) < every.index(m), every
+    assert sorted(m['status'] for m in every) == ['moved'] * 4 + ['moving'] * 4, every
     sha = hashlib.sha256(b'an earlier aggregation').hexdigest()
     assert sorted((m['path'], m['moved_to'], m['sha256']) for m in manifest) == sorted(
         (os.path.join(run_dir, f, n), os.path.join(qrun, 'Run_test', f, n), sha)
