@@ -333,7 +333,7 @@ def test_phase1_code_recorded():
     grd = build_run(gr, '18h', '2030-01-05', 'Run_GSItest_v1', '41MHz', range(2), T0)
     with open(os.path.join(grd, 'provenance.json'), 'w') as f:
         json.dump({'pipeline': 'gpu-subband-imaging', 'pipeline_version': 'cccc333', 'subband': '41MHz',
-                   'run_label': 'Run_GSItest_v1', 'aoflagger_flags': AOF_REC}, f)
+                   'run_label': 'Run_GSItest_v1', 'aoflagger_flags': dict(AOF_REC, data_column='CORRECTED_DATA')}, f)
     gpu_frame = os.path.join(grd, 'snapshots_clean', sorted(os.listdir(os.path.join(grd, 'snapshots_clean')))[0])
     older = os.path.join(p1, '18h', '2030-01-01', 'Run_20300101_000000', '41MHz', 'snapshots_clean')
     older_frame = os.path.join(older, sorted(os.listdir(older))[0])
@@ -366,7 +366,7 @@ def test_phase1_code_recorded():
               and [(n, sb, c['run'], c['pipeline_version'], c.get('pipeline')) for n, sb, c in gc] ==
               [('18h_2030-01-05', '41MHz', 'Run_GSItest_v1', 'cccc333', 'gpu-subband-imaging')]
               and 'pipeline' not in I.phase1_code_of(older_frame)[0][2], gc)
-        aof3 = {k: AOF_REC[k] for k in ('strategy', 'strategy_sha256', 'aoflagger_version')}
+        aof3 = dict({k: AOF_REC[k] for k in ('strategy', 'strategy_sha256', 'aoflagger_version')}, data_column='CORRECTED_DATA')
         check('phase1_code_of: a run whose provenance.json holds the aoflagger_flags record carries its strategy, sha256 and '
               'AOFlagger version (the counts left out); a run without the record carries no \'aoflagger_flags\'',
               gc[0][2].get('aoflagger_flags') == aof3
@@ -375,13 +375,38 @@ def test_phase1_code_recorded():
         v2r = os.path.join(T, 'v2cpu', 'Run_20300107_000000')        # v2's CPU Phase 1: a staging record, no provenance.json
         os.makedirs(os.path.join(v2r, '41MHz', 'QA'))
         sr = os.path.join(v2r, '41MHz', 'QA', 'staging_record_41MHz.json')
-        json.dump({'subband': '41MHz', 'found': ['a.ms'], 'aoflagger_flags': AOF_REC}, open(sr, 'w'))
+        OLD = dict(AOF_REC, utc='2026-11-30T05:00:00Z')            # a v2 CPU record made before the column was recorded
+        json.dump({'subband': '41MHz', 'found': ['a.ms'], 'aoflagger_flags': OLD}, open(sr, 'w'))
         c1 = I.phase1_code(v2r, '41MHz')
         json.dump({'subband': '41MHz', 'aoflagger_flags': dict(AOF_REC, strategy_sha256='abc')}, open(sr, 'w'))
         c2 = I.phase1_code(v2r, '41MHz')
+        json.dump({'subband': '41MHz', 'aoflagger_flags': dict(AOF_REC, data_column='CORRECTED_DATA')}, open(sr, 'w'))
+        c5 = I.phase1_code(v2r, '41MHz')
+        json.dump({'subband': '41MHz', 'aoflagger_flags': dict(AOF_REC, data_column='corrected')}, open(sr, 'w'))
+        c6 = I.phase1_code(v2r, '41MHz')
+        json.dump({'subband': '41MHz', 'aoflagger_flags': AOF_REC}, open(sr, 'w'))          # no column, made 2030
+        c7 = I.phase1_code(v2r, '41MHz')
+        json.dump({'subband': '41MHz', 'aoflagger_flags': dict(OLD, utc='yesterday')}, open(sr, 'w'))
+        c8 = I.phase1_code(v2r, '41MHz')
+        g2 = os.path.join(T, 'gpu2', 'Run_GSItest_v2')
+        os.makedirs(os.path.join(g2, '41MHz'))
+        json.dump({'pipeline': 'gpu-subband-imaging', 'pipeline_version': 'dddd444', 'subband': '41MHz',
+                   'aoflagger_flags': OLD}, open(os.path.join(g2, '41MHz', 'provenance.json'), 'w'))
+        c9 = I.phase1_strategy(g2, '41MHz')
+        ref = lambda c: c.get('aoflagger_flags', {}).get('refused', '')
+        check('phase1_code: data_column - CORRECTED_DATA carried as recorded; a v2 CPU staging record without it made before '
+              '2026-12-01 reads DATA; refused: a value not DATA or CORRECTED_DATA, a staging record without it made from '
+              '2026-12-01 on or with an unreadable utc, and a GPU-engine provenance.json without it (never read as DATA)',
+              c5.get('aoflagger_flags') == dict(aof3, data_column='CORRECTED_DATA')
+              and c1['aoflagger_flags']['data_column'] == 'DATA'
+              and 'is not one of DATA/CORRECTED_DATA' in ref(c6)
+              and 'after the writers began recording it' in ref(c7)
+              and 'no readable utc' in ref(c8)
+              and c9[0] is None and c9[2] and 'GPU-engine record' in c9[1],
+              (c5, c6, c7, c8, c9))
         check('phase1_code: a v2 CPU run (staging record, no provenance.json) carries its strategy beside the missing '
               'provenance; a broken record is carried as {\'refused\': why}, never as unchecked values',
-              c1.get('aoflagger_flags') == aof3 and c1['pipeline_version'] is None and 'no provenance.json' in c1['missing']
+              c1.get('aoflagger_flags') == dict(aof3, data_column='DATA') and c1['pipeline_version'] is None and 'no provenance.json' in c1['missing']
               and set(c2.get('aoflagger_flags', {})) == {'refused'} and 'is not a sha256' in c2['aoflagger_flags']['refused'],
               (c1, c2))
         nd = os.path.join(T, 'v2cpu', 'Run_20300108_000000')         # a subband path that is a file; an unsearchable QA directory
