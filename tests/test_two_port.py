@@ -41,6 +41,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import urllib.parse
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -607,7 +608,8 @@ def test_trees():
     ]
     write_registry(reg, pages)
     st = TP.Store(reg, builds=False)
-    be = TP.Backends(reg, sock_dir=os.path.join(TMP, 'socks'), python=sys.executable)
+    be = TP.Backends(reg, sock_dir=os.path.join(TMP, 'socks'), python=sys.executable, store=st, tick_s=0.1, report_s=0.3,
+                     retire_grace_s=0.3)
     try:
         def go(pid, path='/', inspect=False, method='GET', body=b'', headers=None):
             return TP.front_request(st, be, inspect, method, f'/p/{pid}{path}', headers or {}, body)
@@ -618,15 +620,15 @@ def test_trees():
         check('trees: tree A renders its own helper although tree B was built first', sa == 200 and b'helper=A' in ba, (sa, ba[:160]))
         check('trees: a second page of tree A renders tree A\'s helper', s2 == 200 and b'helper=A' in b2)
         check('pages: one backend process per PAGE (two pages of one tree: two processes)',
-              set(be.procs) == {'ta1', 'ta2', 'tb1'} and len({b.proc.pid for b in be.procs.values()}) == 3, list(be.procs))
+              set(be.active) == {'ta1', 'ta2', 'tb1'} and len({b.pid for b in be.active.values()}) == 3, list(be.active))
         check('trees: responses are rewritten under /p/<id> as before', b'href="/p/ta1/source/J1"' in ba, ba[:300])
-        pid_ta1 = be.procs['ta1'].proc.pid
+        pid_ta1 = be.active['ta1'].pid
         s, _, b = go('ta1', '/source/J1', inspect=True)
         check('pages: the inspection listener of a page is answered by the page\'s one process',
-              s == 200 and be.procs['ta1'].proc.pid == pid_ta1 and set(be.procs) == {'ta1', 'ta2', 'tb1'}, (s, list(be.procs)))
+              s == 200 and be.active['ta1'].pid == pid_ta1 and set(be.active) == {'ta1', 'ta2', 'tb1'}, (s, list(be.active)))
         s, _, b = TP.front_request(st, be, False, 'GET', '/_status', {})
         rep = json.loads(b)
-        bypage = {x['page']: x for x in rep['backends']}
+        bypage = {x['page']: x for x in rep['backends'] if x.get('role') == 'active'}
         a = bypage.get('ta1', {})
         pa = (a.get('pages') or {}).get('ta1') or {}
         hm = (pa.get('helpers') or {}).get('helper_mod')
@@ -656,23 +658,25 @@ def test_trees():
         s, _, b = TP.front_request(st, be, True, 'GET', '/p/ta1/source/J1', {TP.LISTENER_HEADER: 'review'})
         check('trees: ... and a forged header on the inspection listener still gets the read-only page',
               s == 200 and b'<form' not in b, b[:200])
-        old = be.procs['ta1'].proc
+        old = be.active['ta1'].proc
         old.kill()
         old.wait()
         s, _, b = go('ta1')
-        new_pid = be.procs['ta1'].proc.pid
-        check('pages: a dead backend is restarted on the next request', s == 200 and b'helper=A' in b and new_pid != old.pid,
-              (s, old.pid, new_pid))
+        new_pid = be.active['ta1'].pid
+        check('pages: a dead backend is replaced (built again: no saved state) and the request waiting for it answered',
+              s == 200 and b'helper=A' in b and new_pid != old.pid, (s, old.pid, new_pid))
         write_registry(reg, pages[:2])
         os.utime(reg, (os.path.getmtime(reg) + 5,) * 2)
-        bproc = be.procs['tb1'].proc
-        s, _, b = go('ta1')
+        bproc = be.active['tb1'].proc
+        t0 = time.time()
+        while time.time() - t0 < 20 and ('tb1' in be.active or bproc.poll() is None):
+            time.sleep(0.1)
         check('pages: a page that leaves the registry has its backend stopped',
-              'tb1' not in be.procs and bproc.poll() is not None, list(be.procs))
+              'tb1' not in be.active and bproc.poll() is not None, list(be.active))
     finally:
-        procs = [b.proc for b in be.procs.values()]
+        procs = [b.proc for b in list(be.active.values()) + list(be.cands.values()) if b.proc is not None]
         be.stop_all()
-        check('trees: every backend stops with the front', all(p.poll() is not None for p in procs))
+        check('trees: every backend stops with the front (stop_all)', all(p.poll() is not None for p in procs))
 
 
 def test_static_lists():
