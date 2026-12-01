@@ -66,6 +66,8 @@ REFUSED_SUBBANDS = {}      # {subband: reason}: the night's refused subbands (re
 MISSING_SUBBANDS = {}      # {subband: reason}: the wideband members with no image and no refusal record (record_missing_subbands)
 WIDEBAND_NOT_FORMED = []   # (band, product, reason): the wideband products not formed (run_wideband_stacking), in the email
 WIDEBAND_CARVEOUT = []     # (band, product, exclusions.CARVEOUT_REASON): products formed without 18 MHz, in the email
+TENMIN_SLOTS = []          # the slot record: each 10-minute image's slot or why none, and its interval length
+                           # (exclusions.TENMIN_SLOT_FIELDS), QA/tenmin_slots.csv
 
 # the wideband bands, (lowest, highest) subband frequency in MHz, highest excluded
 WIDEBAND_BANDS = {'Red': (18, 41), 'Green': (41, 64), 'Blue': (64, 85)}
@@ -195,11 +197,19 @@ def _lustre_archive_dir():
 
 def quarantine_run_dir(run_dir, stamp):
     """The quarantine Run of an aggregation of run_dir (<LUSTRE_ARCHIVE_DIR>/<lst>/<date>/<run label>): its sibling
-    <lst>/<date>/Quarantine_superseded_<stamp>/ (no Run_* discovery matches it). The run's files go under <run label>/ at
+    <lst>/<date>/Quarantine_superseded_<stamp>_<run label>/ (no Run_* discovery matches it; the run label in the name keeps
+    two runs of one cell aggregated in the same second apart: review round 4). The run's files go under <run label>/ at
     their paths relative to run_dir; the sha256 manifest (exclusions.SUPERSEDED_MANIFEST) and the list of this run's
     earlier copies in the shared trees (SHARED_CANDIDATES; never moved) are at its top level. The standing rule:
     "Superseded archive files go to a quarantine Run with a checksum manifest"."""
-    return os.path.join(os.path.dirname(os.path.normpath(run_dir)), f"Quarantine_superseded_{stamp}")
+    run_label = os.path.basename(os.path.normpath(run_dir))
+    return os.path.join(os.path.dirname(os.path.normpath(run_dir)), f"Quarantine_superseded_{stamp}_{run_label}")
+
+
+def _utc_stamp():
+    """The UTC time of an aggregation's supersede, e.g. 20261201T021500Z (the quarantine Run's name)."""
+    from datetime import datetime
+    return datetime.utcnow().strftime('%Y%m%dT%H%M%SZ')
 
 
 def supersede_earlier_aggregation(run_dir):
@@ -213,8 +223,7 @@ def supersede_earlier_aggregation(run_dir):
     after this leaves the list whole. A product this aggregation does not form again is named in QA/wideband_not_formed.csv
     with its quarantined path, and so is each listed shared copy not written again (record_superseded_not_formed). Returns
     the archive band-directory manifest rows."""
-    from datetime import datetime
-    stamp = datetime.utcnow().strftime('%Y%m%dT%H%M%SZ')
+    stamp = _utc_stamp()
     reason = f"superseded at the start of the science aggregation of {stamp}: an earlier aggregation's product is never reused"
     SUPERSEDED_ARCHIVE.clear()
     SUPERSEDED_RUN.clear()
@@ -744,7 +753,9 @@ def run_wideband_stacking(run_dir, catalog_path, refused=None, missing=None):
         missing = missing_subbands(run_dir, refused)
     WIDEBAND_NOT_FORMED.clear()
     WIDEBAND_CARVEOUT.clear()
+    TENMIN_SLOTS.clear()
     not_formed_csv = os.path.join(run_dir, "QA", "wideband_not_formed.csv")
+    slots_csv = os.path.join(run_dir, "QA", "tenmin_slots.csv")
     # the run's LST hour and UTC date (<lst>/<date>/<run label>): its 10-minute images are matched to the hour's canonical
     # slots (exclusions.slots_of_paths), so t<k> is the same window of the LST hour on every night, in I, V and every band
     run_lst, run_date = phase1_exclusions.run_cell(run_dir)
@@ -778,6 +789,7 @@ def run_wideband_stacking(run_dir, catalog_path, refused=None, missing=None):
             not_formed(b, 'every product', why)
         phase1_exclusions.write_wideband_not_formed(not_formed_csv, WIDEBAND_NOT_FORMED)
         phase1_exclusions.write_wideband_not_formed(carveout_csv, WIDEBAND_CARVEOUT)
+        phase1_exclusions.write_tenmin_slots(slots_csv, TENMIN_SLOTS)
 
     wb_dir = os.path.join(run_dir, "Wideband")
     os.makedirs(wb_dir, exist_ok=True)
@@ -994,27 +1006,25 @@ def run_wideband_stacking(run_dir, catalog_path, refused=None, missing=None):
             if cat == '10min':
                 # The 10-minute images are matched by TIME to the canonical slots of the run's LST hour (exclusions.
                 # slots_of_paths: slot k of six equal windows from LST hh:00 on the run's date; an image belongs to it
-                # when the interval midpoint in its name is within 60 s of the slot's center), never by their position in
-                # each member's list: t<k> is slot k, the same window on every night, in I, V and every band, whichever
-                # members are present; a slot this band cannot form leaves t<k> unused here and renumbers nothing. A slot
-                # is stacked only from an image of every required member in it, 18 MHz excepted (the carve-out); a member
-                # with two images in one slot blocks it, and an image in no slot is recorded (its mid-time and why)
+                # when the interval midpoint in its name is inside window k), never by their position in each member's
+                # list: t<k> is slot k, the same window on every night, in I, V and every band, whichever members are
+                # present; a slot this band cannot form leaves t<k> unused here and renumbers nothing. A slot is stacked
+                # only from an image of every required member in it, 18 MHz excepted (the carve-out); two images of one
+                # member in one slot are both refused (a slot collision, which leaves the member without that slot), and
+                # an image in no slot is recorded (its mid-time and why). Every image's slot, or why none, and its interval
+                # length go to the slot record (QA/tenmin_slots.csv)
                 w_of = dict(zip(img_list, weights))
                 sb_of = {f: os.path.relpath(f, run_dir).split(os.sep)[0] for f in img_list}
-                by_k, centers, outside = phase1_exclusions.slots_of_paths(img_list, run_lst, run_date)
+                by_k, centers, outside = phase1_exclusions.slots_of_paths(img_list, run_lst, run_date, sb_of.get)
                 product = f"{pol} {cat} {taper_str} {robust_str}"
+                TENMIN_SLOTS.extend(phase1_exclusions.slot_record_rows(b_name, product, by_k, outside, sb_of.get))
                 for f, why in outside:
                     not_formed(b_name, f, f"{product}: in no 10-minute slot, not stacked: {why}")
                 for k in sorted(by_k):
                     int_imgs = by_k[k]
                     int_key = f"t{k:04d}"
                     when = phase1_exclusions.utc_label(centers[k])
-                    int_members = [sb_of[f] for f in int_imgs]
-                    doubled = sorted({sb for sb in int_members if int_members.count(sb) > 1}, key=_sb_order)
-                    if doubled:
-                        not_formed(b_name, f"{product} {int_key}", f"interval {int_key} ({when}) has more than one image "
-                                                                   f"from member(s) {' '.join(doubled)}")
-                        continue
+                    int_members = [sb_of[f] for f in int_imgs]       # one image per member (slots_of_paths)
                     gaps = phase1_exclusions.wideband_gaps(b_name, int_members)
                     if gaps:
                         not_formed(b_name, f"{product} {int_key}",
@@ -1205,8 +1215,10 @@ def run_wideband_stacking(run_dir, catalog_path, refused=None, missing=None):
 
     phase1_exclusions.write_wideband_not_formed(not_formed_csv, WIDEBAND_NOT_FORMED)
     phase1_exclusions.write_wideband_not_formed(carveout_csv, WIDEBAND_CARVEOUT)
+    phase1_exclusions.write_tenmin_slots(slots_csv, TENMIN_SLOTS)
     logger.info(f"Wideband products not formed: {len(WIDEBAND_NOT_FORMED)}; recorded in {not_formed_csv}. Formed without "
-                f"18 MHz (carve-out): {len(WIDEBAND_CARVEOUT)}; recorded in {carveout_csv}")
+                f"18 MHz (carve-out): {len(WIDEBAND_CARVEOUT)}; recorded in {carveout_csv}. 10-minute slots of "
+                f"{len(TENMIN_SLOTS)} image(s) recorded in {slots_csv}")
 
     # ----------------------------------------------------------------
     # 4. 3-Color PNGs for dewarped science images

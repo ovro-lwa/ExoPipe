@@ -47,7 +47,8 @@ from email import encoders
 
 from exopipe.common import phase2_config as cfg
 from exopipe.common.exclusions import (wideband_members, wideband_gaps, wideband_left_out, write_wideband_not_formed,
-                                       CARVEOUT_REASON, CARVEOUT_HISTORY, slots_of_paths,
+                                       CARVEOUT_REASON, CARVEOUT_HISTORY, slots_of_paths, slot_record_rows,
+                                       write_tenmin_slots,
                                        utc_label)
 
 
@@ -91,6 +92,9 @@ ATTACHMENT_FILES = []
 # QA/<prefix>wideband_carveout.csv, and carries the HISTORY card exclusions.CARVEOUT_HISTORY.
 WIDEBAND_NOT_FORMED = []
 WIDEBAND_CARVEOUT = []
+# the slot record: each 10-minute image's slot or why none, and its interval length (exclusions.TENMIN_SLOT_FIELDS),
+# written to QA/<prefix>tenmin_slots.csv by run_wideband_stacking
+TENMIN_SLOTS = []
 # {band image path: the subbands it was stacked from}, filled by this run's band stacks: Full takes only those (an image
 # an earlier attempt left in the run directory never stands in) and its member count, weights and frequencies from them
 _STACKED_MEMBERS = {}
@@ -597,7 +601,9 @@ def run_wideband_stacking(run_dir, skip_bands=()):
     _STACKED_MEMBERS.clear()
     _INTERVAL_TIME.clear()
     _INTERVAL_SLOT.clear()
+    TENMIN_SLOTS.clear()
     not_formed_csv = os.path.join(run_dir, "QA", f"{_qa_prefix(run_dir)}wideband_not_formed.csv")
+    slots_csv = os.path.join(run_dir, "QA", f"{_qa_prefix(run_dir)}tenmin_slots.csv")
     carveout_csv = os.path.join(run_dir, "QA", f"{_qa_prefix(run_dir)}wideband_carveout.csv")
     if skip_bands:
         logger.warning(f"Wideband bands SKIPPED (incomplete subband set): "
@@ -629,6 +635,7 @@ def run_wideband_stacking(run_dir, skip_bands=()):
                 _not_formed(b, 'every product', 'no subband directory in the run')
         write_wideband_not_formed(not_formed_csv, WIDEBAND_NOT_FORMED)
         write_wideband_not_formed(carveout_csv, WIDEBAND_CARVEOUT)
+        write_tenmin_slots(slots_csv, TENMIN_SLOTS)
         return
 
     import re
@@ -680,6 +687,7 @@ def run_wideband_stacking(run_dir, skip_bands=()):
                 _not_formed(b, 'every product', 'no subband with a valid V deep noise measurement')
         write_wideband_not_formed(not_formed_csv, WIDEBAND_NOT_FORMED)
         write_wideband_not_formed(carveout_csv, WIDEBAND_CARVEOUT)
+        write_tenmin_slots(slots_csv, TENMIN_SLOTS)
         return
 
     df_noise = pd.DataFrame(noise_data)
@@ -833,8 +841,10 @@ def run_wideband_stacking(run_dir, skip_bands=()):
         _create_full_band_products(run_dir, df_noise, file_tag)
     write_wideband_not_formed(not_formed_csv, WIDEBAND_NOT_FORMED)
     write_wideband_not_formed(carveout_csv, WIDEBAND_CARVEOUT)
+    write_tenmin_slots(slots_csv, TENMIN_SLOTS)
     logger.info(f"  Wideband products not formed: {len(WIDEBAND_NOT_FORMED)}; recorded in {not_formed_csv}. Formed without "
-                f"18 MHz (carve-out): {len(WIDEBAND_CARVEOUT)}; recorded in {carveout_csv}")
+                f"18 MHz (carve-out): {len(WIDEBAND_CARVEOUT)}; recorded in {carveout_csv}. 10-minute slots of "
+                f"{len(TENMIN_SLOTS)} image(s) recorded in {slots_csv}")
 
     # -- 2e. THERMNOI header stamping --
     _stamp_subband_thermnoi(run_dir, deep_rms, tenmin_rms)
@@ -1127,18 +1137,24 @@ def _flush_10min_stacks(run_dir, file_tag, regrid_cache=None):
         # windows across subbands. Interval k is slot k of the run's LST hour
         # (exclusions.slots_of_paths, as in Phase 1: six equal windows from LST
         # hh:00 on the run's date; an image belongs to slot k when the interval
-        # midpoint in its name is within 60 s of the slot's center), so t<k> is
-        # the same window on every night, in I, V, every band and Full; a slot
-        # this band cannot form leaves t<k> unused here and renumbers nothing,
-        # and an image in no slot is recorded (its mid-time and why).
+        # midpoint in its name is inside window k), so t<k> is the same window
+        # on every night, in I, V, every band and Full; a slot this band cannot
+        # form leaves t<k> unused here and renumbers nothing. Two images of one
+        # member in one slot are both refused (a slot collision), an image in no
+        # slot is recorded (its mid-time and why), and every image's slot and
+        # interval length go to the slot record (QA/<prefix>tenmin_slots.csv).
+        def _sb_of(f):
+            return os.path.relpath(f, run_dir).split(os.sep)[0]
+
         w_of = {}
         for candidates, weight, _ in subband_entries:
             for f in candidates:
                 w_of[f] = weight
-        by_k, centers, outside = slots_of_paths(list(w_of), _RUN_SLOTS['lst'], _RUN_SLOTS['date'])
+        by_k, centers, outside = slots_of_paths(list(w_of), _RUN_SLOTS['lst'], _RUN_SLOTS['date'], _sb_of)
+        product_of = f"{pol} 10min {taper_label} {robust_label}{' pbcorr' if incl_pb else ''}"
+        TENMIN_SLOTS.extend(slot_record_rows(band_name, product_of, by_k, outside, _sb_of))
         for f, why in outside:
-            _not_formed(band_name, f, f"{pol} 10min {taper_label} {robust_label}{' pbcorr' if incl_pb else ''}: in no "
-                                      f"10-minute slot, not stacked: {why}")
+            _not_formed(band_name, f, f"{product_of}: in no 10-minute slot, not stacked: {why}")
         if not by_k:
             continue
 
@@ -1154,9 +1170,6 @@ def _flush_10min_stacks(run_dir, file_tag, regrid_cache=None):
 
         # every required member contributed (_stack_for_band's gate); an interval is formed only with an image from each,
         # 18 MHz excepted (the carve-out)
-        def _sb_of(f):
-            return os.path.relpath(f, run_dir).split(os.sep)[0]
-
         out_dir = os.path.join(run_dir, band_name, pol, '10min')
         os.makedirs(out_dir, exist_ok=True)
 
@@ -1169,12 +1182,7 @@ def _flush_10min_stacks(run_dir, file_tag, regrid_cache=None):
                 continue
             product = f"{pol} 10min {taper_label} {robust_label}{' pbcorr' if incl_pb else ''} t{i:04d}"
             when = utc_label(interval_start[i])
-            present = [_sb_of(f) for f in img_list]
-            doubled = sorted({sb for sb in present if present.count(sb) > 1})
-            if doubled:
-                _not_formed(band_name, product, f"the interval ({when}) has more than one image from member(s) "
-                                                f"{' '.join(doubled)}")
-                continue
+            present = [_sb_of(f) for f in img_list]                 # one image per member (slots_of_paths)
             gaps = wideband_gaps(band_name, present)
             if gaps:
                 _not_formed(band_name, product, f"no image of the interval ({when}) from member(s) {' '.join(gaps)}")

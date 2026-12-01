@@ -250,12 +250,14 @@ def phase1_incomplete_attempts(subband_dirs):
 # Phase 1 dates an LST hour by the UTC date of its start). The time in a 10-minute image's name (YYYYMMDD_HHMMSS) is its
 # interval's MIDPOINT (pipeline_utils.add_timestamps_to_images; WSClean's DATE-OBS is the interval's first timestep: e.g.
 # 18MHz-I-Taper-10min-20241228_082851-image.fits of 07h 2024-12-28 has DATE-OBS 2024-12-28T08:23:53.3, half an interval
-# earlier). An image belongs to slot k only when that midpoint is inside window k and within SLOT_TOLERANCE_S of its
-# center; any other image is in no slot: recorded with its mid-time and why, never stacked.
+# earlier). An image belongs to slot k when that midpoint is inside window k (review round 4: no tolerance about the
+# center, since WSClean splits whatever timesteps an hour has into six intervals, so an hour short by m minutes moves the
+# midpoints by up to about m/2 minutes); two or more images of one member in one slot are all refused (a slot collision),
+# never one chosen; any image in no slot is recorded with its mid-time and why, never stacked. Each image's slot, and its
+# interval length, is in the run's slot record (TENMIN_SLOT_FIELDS); no minimum length is applied (Gregg's to decide).
 LST_HOUR_SLOTS = 6
 SIDEREAL_HOUR_UTC_S = 3590.17                     # s of UTC in one hour of sidereal time (86164.09 s / 24)
 SLOT_S = SIDEREAL_HOUR_UTC_S / LST_HOUR_SLOTS     # 598.36 s
-SLOT_TOLERANCE_S = 60.0                           # the matching tolerance (Phase 2's earlier 60 s clustering gap)
 
 
 def interval_time_s(path):
@@ -325,41 +327,135 @@ def run_cell(run_dir):
     return (parts[-3] if len(parts) >= 3 else 'unknown'), (parts[-2] if len(parts) >= 2 else 'unknown')
 
 
-def slots_of_paths(paths, lst, date):
+def slot_containing(t, slots):
+    """The slot (k, start, center, end) of slots (interval_slots) whose window [start, end) holds t, or None: a time on a
+    boundary belongs to the window it starts."""
+    for s in slots:
+        if s[1] <= t < s[3]:
+            return s
+    return None
+
+
+def member_of_name(path):
+    """The subband of a 10-minute image from its file name ('41MHz-I-Taper-...' -> '41MHz'), else the whole path."""
+    import os, re
+    m = re.match(r'(\d+MHz)-', os.path.basename(path))
+    return m.group(1) if m else path
+
+
+def slots_of_paths(paths, lst, date, member_of=None):
     """The 10-minute images paths by canonical slot of LST hour lst on UTC date date (interval_slots): ({k: [paths]},
-    {k: slot k's center}, [(path, why)]). An image is in slot k when the interval midpoint in its name is inside window k
-    and within SLOT_TOLERANCE_S of its center; every other image (no time in its name, a time in no slot, or a run whose LST
-    label or date gives no slots) is in no slot, and its why names its mid-time and the reason. A run is one LST hour: when
-    the date holds the hour twice (lst_hour_starts) and the images fall in both, none is admitted (each recorded)."""
+    {k: slot k's center}, [(path, why)]). An image is admitted to slot k when the interval midpoint in its name is inside
+    window k (slot_containing). Every other image is in no slot, and its why begins with the reason: 'no time' (no
+    YYYYMMDD_HHMMSS in its name), 'no slots' (the run's LST label or date gives none), 'outside every window', 'slot
+    collision' (two or more images of one member, member_of(path) (default member_of_name), in one slot: all of them, none
+    chosen) or 'both occurrences' (a run is one LST hour: when the date holds the hour twice and the images fall in both,
+    none is admitted); then the mid-time."""
+    import collections
+    member_of = member_of or member_of_name
     try:
         slots, no_slots = interval_slots(lst, date), None
     except ValueError as e:
         slots, no_slots = [], f"the run has no 10-minute slots ({e})"
-    by_k, centers, outside = {}, {}, []
+    outside, placed = [], []
     for p in paths:
         t = interval_time_s(p)
         if t is None:
-            outside.append((p, "no interval time (YYYYMMDD_HHMMSS) in its name"))
+            outside.append((p, "no time: no interval time (YYYYMMDD_HHMMSS) in its name"))
             continue
         if no_slots:
-            outside.append((p, f"mid-time {utc_label(t)}: {no_slots}"))
+            outside.append((p, f"no slots: mid-time {utc_label(t)}; {no_slots}"))
             continue
-        k, start, center, end = min(slots, key=lambda s: abs(t - s[2]))
-        if start <= t < end and abs(t - center) <= SLOT_TOLERANCE_S:
-            by_k.setdefault(k, []).append(p)
-            centers.setdefault(k, set()).add(center)
-        else:
-            outside.append((p, f"mid-time {utc_label(t)} is {t - center:+.0f} s from the nearest slot center (slot {k} of "
-                               f"LST {lst} on {date}, {utc_label(center)}); a slot admits an image within "
-                               f"{SLOT_TOLERANCE_S:.0f} s of its center"))
-    hour = {round(c - (k - 0.5) * SLOT_S, 3) for k, cs in centers.items() for c in cs}     # the hour starts admitted to
-    if len(hour) > 1:
-        both = ', '.join(utc_label(h) for h in sorted(hour))
-        for k in sorted(by_k):
-            outside.extend((p, f"mid-time {utc_label(interval_time_s(p))}: the run's images fall in both occurrences of LST "
-                               f"{lst} on {date} (starting {both}); a run is one LST hour") for p in by_k[k])
+        s = slot_containing(t, slots)
+        if s is None:
+            spans = '; '.join(f"{utc_label(slots[i][1])} to {utc_label(slots[i + LST_HOUR_SLOTS - 1][3])}"
+                              for i in range(0, len(slots), LST_HOUR_SLOTS))
+            outside.append((p, f"outside every window: mid-time {utc_label(t)} is in no window of LST {lst} on {date} "
+                               f"(its six windows span {spans})"))
+            continue
+        placed.append((p, t, s))
+    hours = sorted({slots.index(s) // LST_HOUR_SLOTS for _, _, s in placed})     # the occurrences of the hour admitted to
+    if len(hours) > 1:
+        both = ', '.join(utc_label(slots[h * LST_HOUR_SLOTS][1]) for h in hours)
+        outside.extend((p, f"both occurrences: mid-time {utc_label(t)}; the run's images fall in both occurrences of LST "
+                           f"{lst} on {date} (starting {both}); a run is one LST hour") for p, t, _ in placed)
         return {}, {}, outside
-    return by_k, {k: cs.pop() for k, cs in centers.items()}, outside
+    n = collections.Counter((member_of(p), s[0]) for p, _, s in placed)
+    by_k, centers = {}, {}
+    for p, t, s in placed:
+        k = s[0]
+        if n[(member_of(p), k)] > 1:
+            outside.append((p, f"slot collision: mid-time {utc_label(t)}; {n[(member_of(p), k)]} images of "
+                               f"{member_of(p)} in slot {k} of LST {lst} on {date} ({utc_label(s[1])} to "
+                               f"{utc_label(s[3])}); none of them is admitted"))
+            continue
+        by_k.setdefault(k, []).append(p)
+        centers[k] = s[2]
+    return by_k, centers, outside
+
+
+# the run's record of every 10-minute image considered for a band's slots (QA/..tenmin_slots.csv): its slot or why none,
+# and its interval length (interval_length_s), so that a minimum length can be decided later (Gregg's call)
+TENMIN_SLOT_FIELDS = ('band', 'product', 'member', 'image', 'mid_time_utc', 'date_obs_utc', 'interval_s', 'slot', 'tag',
+                      'status', 'reason')
+
+
+def interval_length_s(path):
+    """(DATE-OBS, interval length in s, note) of a 10-minute image: WSClean's DATE-OBS is the interval's first timestep
+    and the name's time its midpoint, so the length (start of the first integration to end of the last) is 2 x (name time
+    - DATE-OBS). Exact to 2 s (the name's time is truncated to the second) for names written since the fix of 2026-10-03;
+    earlier names carry the old evenly spaced midpoint, which is off when the hour has gaps (a negative length shows a name
+    earlier than its interval's start), so their length is approximate. The header is read with ordinary reads (memmap=False). When
+    either time cannot be read: ('', '', the reason)."""
+    import warnings
+    from astropy.io import fits
+    from astropy.time import Time
+    t = interval_time_s(path)
+    if t is None:
+        return '', '', 'no interval time in the name'
+    try:
+        d_obs = fits.getheader(path, memmap=False).get('DATE-OBS')
+        if not d_obs:
+            return '', '', 'no DATE-OBS in the header'
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')                  # ERFA's 'dubious year' note: unix time has no leap seconds
+            start = float(Time(d_obs, format='isot', scale='utc').unix)        # s since 1970, as the name's time
+    except Exception as e:
+        return '', '', f'DATE-OBS not read: {type(e).__name__}: {e}'
+    return str(d_obs), f"{2.0 * (t - start):.1f}", ''
+
+
+def slot_record_rows(band, product, by_k, outside, member_of=None):
+    """The slot-record rows (TENMIN_SLOT_FIELDS) of one band product's 10-minute images, from slots_of_paths: an admitted
+    image with its slot and tag (admitted to the slot; whether the band's slot is formed is in the not-formed record),
+    every other one with status 'refused: <reason>' and its why; each with its mid-time and interval length."""
+    member_of = member_of or member_of_name
+    rows = []
+    for k in sorted(by_k):
+        for p in by_k[k]:
+            rows.append((p, k, 'admitted', ''))
+    for p, why in outside:
+        rows.append((p, '', 'refused: ' + why.split(':')[0], why))
+    out = []
+    for p, k, status, why in rows:
+        t = interval_time_s(p)
+        d_obs, length, note = interval_length_s(p)
+        out.append((band, product, member_of(p), p, utc_label(t) if t is not None else '', d_obs, length or f'({note})',
+                    k, f"t{k:04d}" if k else '', status, why))
+    return out
+
+
+def write_tenmin_slots(path, rows):
+    """The run's slot record (TENMIN_SLOT_FIELDS; rows from slot_record_rows), CSV written atomically, its header always.
+    Returns path."""
+    import csv, os
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + '.part', 'w', newline='') as fh:
+        w = csv.writer(fh)
+        w.writerow(TENMIN_SLOT_FIELDS)
+        w.writerows(rows)
+    os.replace(path + '.part', path)
+    return path
 
 
 def utc_label(t):
@@ -374,8 +470,9 @@ def utc_label(t):
 # quarantine Run with a checksum manifest"); Phase 2's node-local work-directory files to a directory beside them.
 SUPERSEDED_MANIFEST = 'MANIFEST_superseded_sha256.csv'
 # status: 'moving' (appended before the rename), then 'moved' or 'FAILED: <error>' (after it), so a file is never in
-# quarantine without its row (review round 3)
-SUPERSEDED_FIELDS = ('path', 'moved_to', 'size_bytes', 'sha256', 'reason', 'time_utc', 'status')
+# quarantine without its row (review round 3); kind: 'file', 'symlink' or 'dir' (an empty directory: no size, no sha256;
+# review round 4)
+SUPERSEDED_FIELDS = ('path', 'moved_to', 'kind', 'size_bytes', 'sha256', 'reason', 'time_utc', 'status')
 
 
 def file_sha256(path):
@@ -406,11 +503,12 @@ def _append_manifest(manifest, rows):
 def supersede(paths, quarantine_dir, reason, root=None, manifest=None):
     """Move each of paths (files or directories; a missing one is skipped) into quarantine_dir: at its path relative to
     root when root is given (the layout kept; a path outside root raises), else at its basename; a name already there
-    raises. Each file to be moved (a directory's files and symbolic links, found before the move) is hashed first (sha256
-    from ordinary reads; a symbolic link: 'symlink:' and its target) and its manifest row appended with status 'moving'
-    BEFORE the rename; after it, the same rows with status 'moved', or 'FAILED: <error>' and the error raised. The manifest
-    (default quarantine_dir/SUPERSEDED_MANIFEST) has path, moved_to, size_bytes, sha256, reason, time_utc, status; its header
-    once. A quarantine with a checksum manifest, never a delete. Returns the 'moved' rows, as dicts."""
+    raises. Each entry to be moved (a directory's files, symbolic links and empty directories, found before the move) is
+    hashed first (sha256 from ordinary reads; a symbolic link: 'symlink:' and its target; an empty directory: kind 'dir',
+    no size, no sha256) and its manifest row appended with status 'moving' BEFORE the move (the parent directory made, then
+    the rename); after it, the same rows with status 'moved', or 'FAILED: <error>' when either step fails, and the error
+    raised. The manifest (default quarantine_dir/SUPERSEDED_MANIFEST) has SUPERSEDED_FIELDS; its header once. A quarantine
+    with a checksum manifest, never a delete. Returns the 'moved' rows, as dicts."""
     import os
     from datetime import datetime
 
@@ -428,21 +526,28 @@ def supersede(paths, quarantine_dir, reason, root=None, manifest=None):
         if os.path.lexists(dest):
             raise FileExistsError(f'{dest} exists: {src} not superseded')
         if os.path.isdir(src) and not os.path.islink(src):
-            files = [os.path.join(r, f) for r, ds, fs in os.walk(src)
-                     for f in sorted(fs + [d for d in ds if os.path.islink(os.path.join(r, d))])]
+            entries = []
+            for r, ds, fs in os.walk(src):
+                entries += [os.path.join(r, f) for f in sorted(fs + [d for d in ds if os.path.islink(os.path.join(r, d))])]
+                if not ds and not fs:
+                    entries.append(r)                          # an empty directory: a row of its own
         else:
-            files = [src]
+            entries = [src]
         before = []
-        for f in files:
-            link = os.path.islink(f)
+        for f in entries:
+            if os.path.islink(f):
+                kind, size, sha = 'symlink', os.lstat(f).st_size, 'symlink:' + os.readlink(f)
+            elif os.path.isdir(f):
+                kind, size, sha = 'dir', '', ''
+            else:
+                kind, size, sha = 'file', os.path.getsize(f), file_sha256(f)
             before.append({'path': f, 'moved_to': os.path.join(dest, os.path.relpath(f, src)) if f != src else dest,
-                           'size_bytes': os.lstat(f).st_size if link else os.path.getsize(f),
-                           'sha256': 'symlink:' + os.readlink(f) if link else file_sha256(f),
-                           'reason': reason, 'time_utc': now(), 'status': 'moving'})
+                           'kind': kind, 'size_bytes': size, 'sha256': sha, 'reason': reason, 'time_utc': now(),
+                           'status': 'moving'})
         if before:
             _append_manifest(manifest, before)
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
         try:
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
             os.rename(src, dest)
         except OSError as e:
             if before:

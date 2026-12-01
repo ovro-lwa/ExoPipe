@@ -563,7 +563,7 @@ def _shift(path, seconds):
 def test_canonical_slots_reproduce_the_archived_tags_of_07h_2024_12_28(tmp_path, monkeypatch):
     """must hold: the real archived names of 07h 2024-12-28 (all 15 subbands at the six times 08:28:51 ... 09:18:36:
     Run_20260322_061536's I/10min kinds, listed 2026-12-01; its V/10min is empty; and Science_20260526_211628's I and V
-    10-minute kinds) fall in slots 1..6 of LST 07h on 2024-12-28, in time order, each within the 60 s tolerance; and both
+    10-minute kinds) fall in slots 1..6 of LST 07h on 2024-12-28, in time order, each inside its window, 3 to 10 s before its center; and both
     stackers, given every member's images at those times, form t0001..t0006 in every band (and Phase 2's Full) from exactly
     the times the archived products of that night carry under those tags"""
     from exopipe.phase2 import phase2_science_agg as PA
@@ -572,12 +572,19 @@ def test_canonical_slots_reproduce_the_archived_tags_of_07h_2024_12_28(tmp_path,
             + [f'{sb}-{pol}-Taper-602s-Robust-0-{t}-{kind}' for sb in ALL for pol in ('I', 'V') for t in NIGHT_TIMES
                for kind in ('image.fits', 'image_dewarped.fits', 'image.pbcorr.fits', 'image.pbcorr_dewarped.fits')])
     assert len(real) == 15 * 6 * (6 + 8)
-    by_k, centers, outside = EX.slots_of_paths(real, NIGHT_LST, NIGHT_DATE)
-    assert outside == [] and sorted(by_k) == [1, 2, 3, 4, 5, 6], (outside, sorted(by_k))
-    for k, paths in by_k.items():
-        assert {EX.interval_time_s(p) for p in paths} == {EX.interval_time_s(ARCHIVED_TAGS[f't{k:04d}'])}, k
-        assert len(paths) == len(ALL) * (6 + 8)
-        assert abs(EX.interval_time_s(ARCHIVED_TAGS[f't{k:04d}']) - centers[k]) <= EX.SLOT_TOLERANCE_S, k
+    slots = EX.interval_slots(NIGHT_LST, NIGHT_DATE)
+    kinds = {}
+    for n in real:                                         # each stacker slots one kind at a time (one image per member)
+        kinds.setdefault(n.split('-', 1)[1].replace(n[n.index('2024'):n.index('2024') + 15], 'T'), []).append(n)
+    assert len(kinds) == 6 + 2 * 4 and all(len(v) == 15 * 6 for v in kinds.values()), sorted(kinds)
+    for kind, names in sorted(kinds.items()):
+        by_k, centers, outside = EX.slots_of_paths(names, NIGHT_LST, NIGHT_DATE)
+        assert outside == [] and sorted(by_k) == [1, 2, 3, 4, 5, 6], (kind, outside, sorted(by_k))
+        for k, paths in by_k.items():
+            assert {EX.interval_time_s(p) for p in paths} == {EX.interval_time_s(ARCHIVED_TAGS[f't{k:04d}'])}, k
+            assert sorted(p.split('-')[0] for p in paths) == sorted(ALL), (kind, k)
+            assert EX.slot_containing(EX.interval_time_s(ARCHIVED_TAGS[f't{k:04d}']), slots)[0] == k, k
+            assert -11 < EX.interval_time_s(ARCHIVED_TAGS[f't{k:04d}']) - centers[k] < -3, k      # 3 to 10 s before
     # Phase 1's stacker, every member's I and V images at the six times
     run_dir = _p1_run_dir(tmp_path)
     for sb in ALL:
@@ -628,12 +635,14 @@ def test_the_slots_of_an_lst_hour_from_astropy_at_the_site(monkeypatch):
     assert EX.slots_of_paths([late], '21h', '2024-12-03')[0] == {1: [late]}
     by_k, centers, outside = EX.slots_of_paths([early, late], '21h', '2024-12-03')
     assert by_k == {} and centers == {} and [p for p, _ in outside] == [early, late], outside
-    assert all('both occurrences of LST 21h on 2024-12-03' in why for _, why in outside), outside
+    assert all(why.startswith('both occurrences: ') and 'both occurrences of LST 21h on 2024-12-03' in why
+               for _, why in outside), outside
     for lst, date in (('unknown', '2024-12-28'), ('24h', '2024-12-28'), ('07h', 'unknown')):
         by_k, _, outside = EX.slots_of_paths([ARCHIVED_TAGS['t0001']], lst, date)
-        assert by_k == {} and outside[0][1].startswith('mid-time 2024-12-28T08:28:51Z: the run has no 10-minute slots ('), outside
+        assert by_k == {} and outside[0][1].startswith('no slots: mid-time 2024-12-28T08:28:51Z; the run has no 10-minute '
+                                                       'slots ('), outside
     assert EX.slots_of_paths(['x-image.fits'], '07h', '2024-12-28')[2] == [
-        ('x-image.fits', 'no interval time (YYYYMMDD_HHMMSS) in its name')]
+        ('x-image.fits', 'no time: no interval time (YYYYMMDD_HHMMSS) in its name')]
 
 
 def test_a_member_without_its_first_interval_blocks_only_interval_1(tmp_path, monkeypatch):
@@ -649,45 +658,125 @@ def test_a_member_without_its_first_interval_blocks_only_interval_1(tmp_path, mo
     assert sorted(p.split(os.sep)[-4] for p in t2) == sorted(BANDS['Green']) and all('20241228_083848' in p for p in t2), t2
 
 
-def test_an_image_outside_every_slots_tolerance_is_recorded_not_stacked(tmp_path, monkeypatch):
-    """six I 10-minute images per Blue member at the night's six times; 69 MHz's six are 8 minutes apart from 08:28:51:
-    only those at 08:28:51 (slot 1) and 09:08:51 (slot 5) are within 60 s of a slot's center. Its other four are in no
-    slot: each is recorded with its mid-time and its offset from the nearest center, and never stacked; Blue's slots 2, 3, 4
-    and 6 are not formed (no 69 MHz image), and slots 1 and 5 are, under t0001 and t0005"""
+def _fits(path, date_obs):
+    """a small FITS image at path whose DATE-OBS is date_obs (the interval's first timestep, as WSClean writes it)"""
+    import numpy as np
+    from astropy.io import fits
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    h = fits.Header()
+    h['DATE-OBS'] = date_obs
+    fits.PrimaryHDU(data=np.zeros((2, 2), dtype=np.float32), header=h).writeto(path, overwrite=True)
+
+
+def _iso(t):
+    import datetime as dt
+    return dt.datetime.utcfromtimestamp(t).strftime('%Y-%m-%dT%H:%M:%S.%f')[:-5]
+
+
+def test_the_41mhz_names_of_00h_2025_09_03_are_admitted_to_slots_1_to_6():
+    """a short hour (Run_20260726_221621, 41 MHz, listed 2026-12-01): its six I 10-minute images are 565 to 591 s long (2 x
+    (name time - DATE-OBS)), their midpoints 15 to 114 s before the slot centers; each is inside its own window, so all six
+    are admitted, to slots 1..6 in time order (the 60 s rule of round 3 refused slots 4 to 6)"""
+    times = ('20250903_090651', '20250903_091630', '20250903_092608', '20250903_093547', '20250903_094525',
+             '20250903_095504')
+    names = [f'41MHz-I-Taper-10min-{t}-image.fits' for t in times]
+    by_k, centers, outside = EX.slots_of_paths(names, '00h', '2025-09-03')
+    assert outside == [] and by_k == {k: [n] for k, n in enumerate(names, 1)}, (by_k, outside)
+    before = [round(centers[k] - EX.interval_time_s(n)) for k, n in enumerate(names, 1)]
+    assert before == [15, 34, 54, 74, 94, 114], before
+    assert sum(1 for b in before if b > 60) == 3                            # refused by round 3's rule
+
+
+def test_a_midpoint_on_a_window_boundary_belongs_to_the_window_it_starts(monkeypatch):
+    """window k is [start, end): a mid-time exactly on the boundary of slots 1 and 2 is in slot 2, one exactly at the hour
+    start is in slot 1, one exactly at the hour's end is outside every window (the slots replaced by whole-second windows
+    of 600 s from 1970-01-01T00:16:40, so names can sit exactly on them)"""
+    slots = [(k, 1000.0 + 600 * (k - 1), 1000.0 + 600 * (k - 0.5), 1000.0 + 600 * k) for k in range(1, 7)]
+    assert EX.slot_containing(1000.0, slots)[0] == 1 and EX.slot_containing(1599.999, slots)[0] == 1
+    assert EX.slot_containing(1600.0, slots)[0] == 2 and EX.slot_containing(4599.999, slots)[0] == 6
+    assert EX.slot_containing(4600.0, slots) is None and EX.slot_containing(999.999, slots) is None
+    real = EX.interval_slots(NIGHT_LST, NIGHT_DATE)
+    for k in range(1, 6):                                         # the real windows: each boundary starts the next slot
+        assert real[k - 1][3] == real[k][1] and EX.slot_containing(real[k][1], real)[0] == k + 1
+    monkeypatch.setattr(EX, 'interval_slots', lambda lst, date: slots)
+    names = {t: f'23MHz-I-Taper-10min-19700101_{t}-image.fits' for t in ('001640', '002640', '011640')}  # 1000, 1600, 4600 s
+    by_k, _, outside = EX.slots_of_paths(list(names.values()), NIGHT_LST, NIGHT_DATE)
+    assert by_k == {1: [names['001640']], 2: [names['002640']]}, by_k
+    assert [p for p, _ in outside] == [names['011640']] and outside[0][1].startswith('outside every window: '), outside
+
+
+def test_a_48_minute_hour_whose_midpoints_collide_refuses_both_images(tmp_path, monkeypatch):
+    """69 MHz holds only the last 48 minutes of the hour: six 8-minute intervals, midpoints 16, 24, 32, 40, 48 and 56 minutes
+    after the hour's start. Two midpoints (40 and 48 minutes) fall in slot 5: both are refused (a slot collision), none
+    chosen, and recorded. 69 MHz is admitted to slots 2, 3, 4 and 6, so Blue forms t0002, t0003, t0004 and t0006, and not
+    t0001 (no 69 MHz image) or t0005 (its two images refused). The slot record lists every Blue I image with its slot or
+    why none and its interval length (2 x (name time - DATE-OBS)): 480 s for 69 MHz's, admitted like full ones (no minimum)"""
     import datetime as dt
     blue = BANDS['Blue']
     run_dir = _p1_run_dir(tmp_path, without=tuple((sb, P1_FILES[k]) for sb in blue for k in (5, 6)))
-    off = []
+    (t0,) = EX.lst_hour_starts(NIGHT_LST, NIGHT_DATE)
+    mine = {}
     for sb in blue:
         for k in range(6):
-            t = (dt.datetime(2024, 12, 28, 8, 28, 51) + dt.timedelta(minutes=8 * k) if sb == '69MHz'
-                 else dt.datetime.strptime(NIGHT_TIMES[k], '%Y%m%d_%H%M%S'))
-            path = os.path.join(run_dir, sb, 'I', '10min', f'{sb}-I-Taper-10min-{t:%Y%m%d_%H%M%S}-Robust-0-image_dewarped.fits')
-            _touch(path)
-            if sb == '69MHz' and k in (1, 2, 3, 4):
-                off.append(path)
+            mid = t0 + (16 + 8 * k) * 60 if sb == '69MHz' else EX.interval_time_s(NIGHT_TIMES[k])
+            name = dt.datetime.utcfromtimestamp(mid).strftime('%Y%m%d_%H%M%S')
+            path = os.path.join(run_dir, sb, 'I', '10min', f'{sb}-I-Taper-10min-{name}-Robust-0-image_dewarped.fits')
+            _fits(path, _iso(EX.interval_time_s(path) - (240 if sb == '69MHz' else 299)))
+            if sb == '69MHz':
+                mine[16 + 8 * k] = path
     PPS, stacked, rows = _p1_stack(monkeypatch, run_dir)
-    blue_i = {n: imgs for n, imgs in stacked.items() if n.startswith('Blue_I_10min')}
-    assert sorted(blue_i) == ['Blue_I_10min_Taper_Robust-0_t0001', 'Blue_I_10min_Taper_Robust-0_t0005'], sorted(blue_i)
-    for name, imgs in blue_i.items():
-        assert sorted(p.split(os.sep)[-4] for p in imgs) == sorted(blue), (name, imgs)
-        assert len({EX.interval_time_s(p) for p in imgs}) <= 2 and not set(imgs) & set(off), (name, imgs)
-    assert all(b == 'Blue' for b, _, _ in rows), rows
-    outside = {p: why for _, p, why in rows if p.startswith(run_dir)}
-    assert sorted(outside) == sorted(off), sorted(outside)
-    for p, why in outside.items():
-        assert why.startswith('I 10min Taper Robust-0: in no 10-minute slot, not stacked: mid-time '
-                              + EX.utc_label(EX.interval_time_s(p))), why
-        assert 's from the nearest slot center (slot ' in why and 'within 60 s of its center' in why, why
-    missing = {p: why for _, p, why in rows if not p.startswith(run_dir)}
-    assert sorted(missing) == [f'I 10min Taper Robust-0 t000{k}' for k in (2, 3, 4, 6)], sorted(missing)
-    assert all(why.endswith('image from member(s) 69MHz') for why in missing.values()), missing
+    blue_i = sorted(n for n in stacked if n.startswith('Blue_I_10min'))
+    assert blue_i == [f'Blue_I_10min_Taper_Robust-0_t000{k}' for k in (2, 3, 4, 6)], blue_i
+    for n in blue_i:
+        assert sorted(p.split(os.sep)[-4] for p in stacked[n]) == sorted(blue), n
+    collided = {p: why for b, p, why in rows if p.startswith(run_dir)}
+    assert sorted(collided) == sorted([mine[40], mine[48]]), sorted(collided)
+    assert all(why.startswith('I 10min Taper Robust-0: in no 10-minute slot, not stacked: slot collision: mid-time ')
+               and '2 images of 69MHz in slot 5 of LST 07h on 2024-12-28' in why for why in collided.values()), collided
+    missing = sorted(p for b, p, _ in rows if b == 'Blue' and not p.startswith(run_dir))
+    assert missing == ['I 10min Taper Robust-0 t0001', 'I 10min Taper Robust-0 t0005'], missing
+    rec = _csv(os.path.join(run_dir, 'QA', 'tenmin_slots.csv'))
+    assert list(rec[0]) == list(EX.TENMIN_SLOT_FIELDS)
+    by_image = {r['image']: r for r in rec if r['band'] == 'Blue' and r['product'] == 'I 10min Taper Robust-0'}
+    assert len(by_image) == 5 * 6, len(by_image)
+    assert [(by_image[mine[m]]['slot'], by_image[mine[m]]['tag'], by_image[mine[m]]['status'])
+            for m in (16, 24, 32, 40, 48, 56)] == [('2', 't0002', 'admitted'), ('3', 't0003', 'admitted'),
+                                                   ('4', 't0004', 'admitted'), ('', '', 'refused: slot collision'),
+                                                   ('', '', 'refused: slot collision'), ('6', 't0006', 'admitted')]
+    assert {by_image[p]['interval_s'] for p in mine.values()} == {'480.0'}, [by_image[p]['interval_s'] for p in mine.values()]
+    assert {r['interval_s'] for p, r in by_image.items() if '/69MHz/' not in p} == {'598.0'}
+    assert all(r['member'] == p.split(os.sep)[-4] and r['mid_time_utc'] == EX.utc_label(EX.interval_time_s(p))
+               for p, r in by_image.items())
+    assert {r['band'] for r in rec} == {'Red', 'Green', 'Blue'}           # every band's 10-minute images are recorded
+    unread = [r for r in rec if r['band'] != 'Blue']
+    assert unread and all(r['interval_s'].startswith('(DATE-OBS not read: ') for r in unread), unread[:1]   # empty stubs
+
+
+def test_an_image_outside_every_window_is_recorded_not_stacked(tmp_path, monkeypatch):
+    """73 MHz has two extra I images, at 08:18:51 (before the hour's first window) and 09:28:36 (after its last): each is
+    recorded with its mid-time and the hour's span, never stacked; every Blue slot is formed as without them"""
+    run_dir = _p1_run_dir(tmp_path)
+    extra = [os.path.join(run_dir, '73MHz', 'I', '10min', f'73MHz-I-Taper-10min-20241228_{t}-Robust-0-image_dewarped.fits')
+             for t in ('081851', '092836')]
+    for p in extra:
+        _touch(p)
+    PPS, stacked, rows = _p1_stack(monkeypatch, run_dir)
+    assert set(stacked) == _formed(BANDS), sorted(set(stacked) ^ _formed(BANDS))
+    assert not any(p in extra for imgs in stacked.values() for p in imgs)
+    (t0,) = EX.lst_hour_starts(NIGHT_LST, NIGHT_DATE)
+    span = f'{EX.utc_label(t0)} to {EX.utc_label(t0 + 6 * EX.SLOT_S)}'
+    assert rows == [('Blue', p, f'I 10min Taper Robust-0: in no 10-minute slot, not stacked: outside every window: mid-time '
+                                f'{EX.utc_label(EX.interval_time_s(p))} is in no window of LST 07h on 2024-12-28 (its six '
+                                f'windows span {span})') for p in extra], rows
+    rec = {r['image']: r for r in _csv(os.path.join(run_dir, 'QA', 'tenmin_slots.csv'))}
+    assert [rec[p]['status'] for p in extra] == ['refused: outside every window'] * 2
 
 
 def test_an_18mhz_shifted_5_minutes_leaves_every_other_bands_tags_unchanged(tmp_path, monkeypatch):
-    """every 18 MHz 10-minute image 5 minutes later than the other members' (290 to 297 s from its slot's center): the
-    18 MHz images are in no slot (recorded), Red forms t0001 and t0002 without 18 MHz (the carve-out), and Green's and
-    Blue's tags and the times under them are exactly those of the same night without the shift"""
+    """every 18 MHz 10-minute image 5 minutes later than the other members' (each still inside its own window, 290 to 297 s
+    after its slot's center, the window's half-width being 299 s): Green's and Blue's tags and the times under them are
+    exactly those of the same night without the shift, and Red's tags are the same, its slots now holding the shifted
+    18 MHz images"""
     base = _p1_tenmin(_p1_stack(monkeypatch, _p1_run_dir(tmp_path / 'a'))[1])
     run_dir = _p1_run_dir(tmp_path / 'b')
     d18 = []
@@ -699,15 +788,15 @@ def test_an_18mhz_shifted_5_minutes_leaves_every_other_bands_tags_unchanged(tmp_
     PPS, stacked, rows = _p1_stack(monkeypatch, run_dir)
     got = _p1_tenmin(stacked)
     assert {k: v for k, v in got.items() if k[0] != 'Red'} == {k: v for k, v in base.items() if k[0] != 'Red'}
-    assert sorted(k for k in got if k[0] == 'Red') == sorted(k for k in base if k[0] == 'Red')        # t0001, t0002
-    assert all('/18MHz/' not in p for n, imgs in stacked.items() if '_10min_' in n for p in imgs)
-    outside = {p: why for b, p, why in rows if p.startswith(run_dir)}
-    assert sorted(outside) == sorted(d18), sorted(outside)
-    assert all(b == 'Red' and 'in no 10-minute slot' in why and '+29' in why for b, p, why in rows if p in outside), rows
+    assert sorted(got) == sorted(base) and rows == [], rows                   # Red: t0001 and t0002, as before
+    for (band, pol, tag), when in got.items():
+        if band == 'Red':
+            assert when == base[(band, pol, tag)] | {EX.utc_label(EX.interval_time_s(NIGHT_TIMES[int(tag[1:]) - 1]) + 300)}
+    assert sorted(p for n, imgs in stacked.items() if '_10min_' in n for p in imgs if '/18MHz/' in p) == sorted(d18)
 
 
 def test_a_re_aggregation_with_a_different_member_set_keeps_every_tag(tmp_path, monkeypatch):
-    """46 MHz has an extra I image at 08:18:51, before the hour's first slot. The night is aggregated with every member,
+    """46 MHz has an extra I image at 08:18:51, before the hour's first window. The night is aggregated with every member,
     then again with 46 MHz refused (Green not formed): Red's and Blue's tags, and the times under them, are the same both
     times (t0001 08:28:51, t0002 08:38:48); the extra image is in no slot either way (recorded)"""
     run_dir = _p1_run_dir(tmp_path)
@@ -747,6 +836,11 @@ def test_phase2_full_pairs_the_bands_10min_images_by_time(tmp_path, monkeypatch)
         assert set(times) == {'Red', 'Green', 'Blue'} and set(times.values()) == {want}, (task[0], times)
         assert all(p.endswith(f'_{tag}.fits') for p in task[1].values()), task     # one tag in every band and Full
     assert all(r[1].endswith(' t0003') for r in rows), rows
+    rec = _csv(os.path.join(run_dir, 'QA', '2024-12-28_07h_tenmin_slots.csv'))   # Phase 2's slot record
+    assert rec and all(r['status'] == 'admitted' for r in rec), [r for r in rec if r['status'] != 'admitted'][:2]
+    assert {(r['band'], r['tag']) for r in rec if r['member'] == '18MHz'} == {('Red', 't0001'), ('Red', 't0002'),
+                                                                               ('Red', 't0003')}
+    assert {r['tag'] for r in rec if r['member'] != '18MHz'} == {'t0001', 't0002'}
 
 
 def test_i_and_v_interval_tags_mean_the_same_time_with_an_i_only_interval(tmp_path, monkeypatch):
@@ -1025,6 +1119,70 @@ def test_supersede_appends_the_manifest_row_before_the_rename_and_records_a_fail
                      'FAILED: [Errno 13] Permission denied (test)', 'moving', 'moving']], seen
     assert [r['status'] for r in _csv(manifest)][-2:] == ['moved', 'moved'] and [r['status'] for r in out] == ['moved'] * 2
     assert open(os.path.join(qdir, 'Wideband', 'a.fits')).read() == 'product a' and not os.path.exists(src)
+
+
+def test_supersede_records_an_empty_directory_and_a_failed_makedirs(tmp_path, monkeypatch):
+    """exclusions.supersede: an empty directory (moved alone, or empty inside a moved tree) gets its own manifest row (kind
+    'dir', no size, no sha256), 'moving' before the move and 'moved' after; when making the quarantine's parent directory
+    fails, every 'moving' row gets its 'FAILED: <error>' row, nothing moves, and the error is raised"""
+    import hashlib
+    run = str(tmp_path / 'run')
+    os.makedirs(os.path.join(run, 'empty'))
+    _touch(os.path.join(run, 'tree', 'a.fits'), text='a')
+    os.makedirs(os.path.join(run, 'tree', 'hollow'))
+    qdir, manifest = str(tmp_path / 'q'), str(tmp_path / 'q' / EX.SUPERSEDED_MANIFEST)
+    out = EX.supersede([os.path.join(run, 'empty'), os.path.join(run, 'tree')], qdir, 'test', root=run, manifest=manifest)
+    rows = _csv(manifest)
+    assert [(os.path.relpath(r['path'], run), r['kind'], r['size_bytes'], r['sha256'], r['status']) for r in rows] == [
+        ('empty', 'dir', '', '', 'moving'), ('empty', 'dir', '', '', 'moved'),
+        (os.path.join('tree', 'a.fits'), 'file', '1', hashlib.sha256(b'a').hexdigest(), 'moving'),
+        (os.path.join('tree', 'hollow'), 'dir', '', '', 'moving'),
+        (os.path.join('tree', 'a.fits'), 'file', '1', hashlib.sha256(b'a').hexdigest(), 'moved'),
+        (os.path.join('tree', 'hollow'), 'dir', '', '', 'moved')], rows
+    assert [r['moved_to'] for r in out] == [os.path.join(qdir, 'empty'), os.path.join(qdir, 'tree', 'a.fits'),
+                                            os.path.join(qdir, 'tree', 'hollow')]
+    assert os.path.isdir(os.path.join(qdir, 'empty')) and os.path.isdir(os.path.join(qdir, 'tree', 'hollow'))
+    _touch(os.path.join(run, 'deep', 'b.fits'), text='b')
+    real = os.makedirs
+
+    def failing(path, *a, **k):
+        if path.startswith(str(tmp_path / 'q2')):
+            raise PermissionError(13, 'Permission denied (test makedirs)')
+        return real(path, *a, **k)
+    monkeypatch.setattr(os, 'makedirs', failing)
+    m2 = str(tmp_path / EX.SUPERSEDED_MANIFEST)
+    with pytest.raises(PermissionError):
+        EX.supersede([os.path.join(run, 'deep')], str(tmp_path / 'q2' / 'x'), 'test', root=run, manifest=m2)
+    assert [r['status'] for r in _csv(m2)] == ['moving', 'FAILED: [Errno 13] Permission denied (test makedirs)'], _csv(m2)
+    assert open(os.path.join(run, 'deep', 'b.fits')).read() == 'b' and not os.path.exists(str(tmp_path / 'q2'))
+
+
+def test_two_runs_of_one_cell_superseded_in_the_same_second_keep_separate_quarantine_runs(tmp_path, monkeypatch):
+    """two run labels of one cell (07h 2024-12-28), each aggregated twice; both second aggregations supersede in the same
+    UTC second: each gets its own quarantine Run (Quarantine_superseded_<stamp>_<run label>), with its own manifest and its
+    own shared_candidates.csv, so neither list overwrites the other"""
+    from exopipe.phase1 import post_process_science as PPS
+    date_dir = tmp_path / 'lustre' / NIGHT_LST / NIGHT_DATE
+    runs = {}
+    for label, target in (('Run_other', 'J2'), ('Run_test', 'J1')):          # Run_other made first, from a fresh Run_test
+        run_dir = _p1_run_dir(tmp_path)
+        if label != 'Run_test':
+            os.rename(run_dir, str(date_dir / label))
+            run_dir = str(date_dir / label)
+        _p1_aggregate(monkeypatch, run_dir, f'{label} 1',
+                      photometry={f'samples/10pc/{target}/{target}_Green_deep_I.fits': f'{label} green'})
+        runs[label] = run_dir
+    monkeypatch.setattr(PPS, '_utc_stamp', lambda: '20261201T030000Z')
+    for label, run_dir in runs.items():
+        PPS.supersede_earlier_aggregation(run_dir)
+    qruns = sorted(d for d in os.listdir(str(date_dir)) if d.startswith('Quarantine_'))
+    assert qruns == ['Quarantine_superseded_20261201T030000Z_Run_other', 'Quarantine_superseded_20261201T030000Z_Run_test']
+    for label, target in (('Run_test', 'J1'), ('Run_other', 'J2')):
+        q = str(date_dir / f'Quarantine_superseded_20261201T030000Z_{label}')
+        assert sorted(os.listdir(q)) == sorted([EX.SUPERSEDED_MANIFEST, label, PPS_SHARED]), os.listdir(q)
+        listed = _csv(os.path.join(q, PPS_SHARED))
+        assert {os.path.basename(c['shared_path']) for c in listed} == {f'{target}_Green_deep_I.fits'}, listed
+        assert all(m['path'].startswith(runs[label] + os.sep) for m in _csv(os.path.join(q, EX.SUPERSEDED_MANIFEST)))
 
 
 def test_phase2_a_reused_run_label_never_reuses_earlier_band_products(tmp_path, monkeypatch):
