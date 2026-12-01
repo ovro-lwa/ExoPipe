@@ -91,16 +91,17 @@ class SubbandRefusal(RuntimeError):
             self.step = step
 
 
-def write_refusal_record(dirs, record):
-    """Write record (a dict) as REFUSAL_RECORD in each directory of dirs, made when missing; each write is atomic
-    (<path>.part, then os.replace), so a reader never sees half a record. Returns ({dir: path written}, {dir: error}): a
-    directory that cannot be written is reported, never raised, so the caller's refusal stands either way."""
+def write_refusal_record(dirs, record, name=None):
+    """Write record (a dict) as REFUSAL_RECORD (or name: ATTEMPT_RECORD, COMPLETED_RECORD) in each directory of dirs, made
+    when missing; each write is atomic (<path>.part, then os.replace), so a reader never sees half a record. Returns
+    ({dir: path written}, {dir: error}): a directory that cannot be written is reported, never raised, so the caller's
+    refusal stands either way."""
     import json, os
     written, failed = {}, {}
     for d in dirs:
         try:
             os.makedirs(d, exist_ok=True)
-            path = os.path.join(d, REFUSAL_RECORD)
+            path = os.path.join(d, name or REFUSAL_RECORD)
             with open(path + '.part', 'w') as fh:
                 json.dump(record, fh, indent=1, sort_keys=True)
                 fh.write('\n')
@@ -109,6 +110,38 @@ def write_refusal_record(dirs, record):
         except Exception as e:
             failed[d] = f'{type(e).__name__}: {e}'
     return written, failed
+
+
+def refusal_kind(exc=None):
+    """('gate', None) for a gate's decision: no exception, or a SubbandRefusal raised on its own; ('error', traceback text)
+    for an unexpected exception that refused the subband: any other exception, or a SubbandRefusal raised from one (its
+    __cause__, e.g. "the hot-baseline step failed: ..."). Both refuse alike (REFUSED_EXIT_CODE; the subband is never used);
+    the record's 'kind' tells them apart."""
+    if exc is None or (isinstance(exc, SubbandRefusal) and exc.__cause__ is None):
+        return 'gate', None
+    import traceback
+    return 'error', ''.join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+
+
+PREVIOUS_FIELDS = ('status', 'stage', 'step', 'kind', 'reason', 'time_utc', 'run_label', 'host', 'slurm_job_id')
+
+
+def previous_refusal(dirs):
+    """The refusal record a new one in dirs overwrites (the first of dirs holding a readable REFUSAL_RECORD), as its
+    PREVIOUS_FIELDS and its own 'previous', or None: a science-only rerun's refusal keeps the original refusal's step, host
+    and job id."""
+    import json, os
+    for d in dirs:
+        try:
+            with open(os.path.join(d, REFUSAL_RECORD)) as fh:
+                rec = json.load(fh)
+        except Exception:
+            continue
+        out = {k: rec.get(k) for k in PREVIOUS_FIELDS}
+        if rec.get('previous'):
+            out['previous'] = rec['previous']
+        return out
+    return None
 
 
 def remove_refusal_record(d):
@@ -154,6 +187,159 @@ def phase1_refused_subbands(subband_dirs):
         if r:
             out[sb] = r
     return out
+
+
+# ---- 2026-12-01: attempt tracking (review round 1 of PR #208). A Phase 1 run of a subband that fails WITHOUT a refusal (a peel
+# task fails so the image job never runs, an out-of-memory kill, an scancel) writes no REFUSED.json, so the archive
+# directory's images of an EARLIER attempt would be taken as this one's. Each attempt writes ATTEMPT_RECORD in the archive
+# subband directory when it starts (process_subband: the setup stage, or an image stage that starts one: a resumed MS, a
+# science-only rerun), and the archive step writes COMPLETED_RECORD with the same attempt id once every gate passed and
+# every product is archived. A directory whose ATTEMPT_RECORD names an attempt COMPLETED_RECORD does not is not used by
+# either stacker (phase1_incomplete_attempt): missing, with INCOMPLETE_REASON. This also covers a refusal whose REFUSED.json
+# could not be written: its attempt never completes, so the subband is never used. A directory from before attempt
+# tracking has neither file and is judged by its images and refusal record as before.
+ATTEMPT_RECORD = 'ATTEMPT.json'
+COMPLETED_RECORD = 'COMPLETED.json'
+INCOMPLETE_REASON = "missing: latest attempt {attempt} did not complete; earlier attempt's images not used"
+
+
+def new_attempt_id():
+    """A new attempt id: the UTC time from the clock and 8 random hex digits (unique across nodes and reruns)."""
+    import uuid
+    from datetime import datetime
+    return datetime.utcnow().strftime('%Y%m%dT%H%M%SZ') + '-' + uuid.uuid4().hex[:8]
+
+
+def phase1_incomplete_attempt(sb_dir):
+    """Why the Phase 1 subband directory sb_dir must not be used although it may hold images, or None: its latest attempt
+    (ATTEMPT_RECORD) has no COMPLETED_RECORD with the same attempt id, so any image there is an earlier attempt's (or a
+    part of this one's). None when sb_dir has no ATTEMPT_RECORD (a directory from before attempt tracking: judged by its
+    images as before) and when phase1_refusal refuses it (reported as refused). No comma in the reason (CSV records)."""
+    import json, os
+    path = os.path.join(sb_dir, ATTEMPT_RECORD)
+    if not os.path.exists(path) or phase1_refusal(sb_dir):
+        return None
+    try:
+        with open(path) as fh:
+            attempt = json.load(fh)['attempt_id']
+    except Exception as e:
+        return f"missing: its attempt record is unreadable ({type(e).__name__}); earlier attempt's images not used"
+    try:
+        with open(os.path.join(sb_dir, COMPLETED_RECORD)) as fh:
+            done = json.load(fh).get('attempt_id')
+    except Exception:
+        done = None
+    return None if done == attempt else INCOMPLETE_REASON.format(attempt=attempt)
+
+
+def phase1_incomplete_attempts(subband_dirs):
+    """{subband: reason} for the subbands in {subband: Phase 1 directory} that phase1_incomplete_attempt rejects."""
+    out = {}
+    for sb, d in subband_dirs.items():
+        r = phase1_incomplete_attempt(d)
+        if r:
+            out[sb] = r
+    return out
+
+
+# ---- 2026-12-01: 10-minute intervals are matched across subbands (and across bands, for Full) by TIME, never by their
+# position in each subband's list (review round 1 of PR #208): a member without its first interval would otherwise shift
+# every later one into the wrong interval. The interval of an image is the UTC time in its name (YYYYMMDD_HHMMSS, the
+# Phase 1 file-name convention: the interval midpoint, pipeline_utils.add_timestamps_to_images); the distinct times are
+# clustered in time order, a new interval where the gap to the previous time exceeds INTERVAL_CLUSTER_GAP_S (Phase 2's
+# clustering, 60 s: the same interval's midpoints differ by seconds across subbands, intervals by ~10 minutes).
+INTERVAL_CLUSTER_GAP_S = 60.0
+
+
+def interval_time_s(path):
+    """The UTC time (s since 1970) in the file name of path (YYYYMMDD_HHMMSS), or None when it has none."""
+    import calendar, os, re, time
+    m = re.search(r'\d{8}_\d{6}', os.path.basename(path))
+    if not m:
+        return None
+    try:
+        return float(calendar.timegm(time.strptime(m.group(0), '%Y%m%d_%H%M%S')))
+    except ValueError:
+        return None
+
+
+def cluster_times(times, gap_s=INTERVAL_CLUSTER_GAP_S):
+    """The distinct values of times (s) in clusters, in time order: a new cluster where the gap to the previous value
+    exceeds gap_s. Returns ([cluster's first time, ...], {time: cluster index})."""
+    clusters = []
+    for t in sorted(set(times)):
+        if clusters and t - clusters[-1][-1] <= gap_s:
+            clusters[-1].append(t)
+        else:
+            clusters.append([t])
+    return [c[0] for c in clusters], {t: i for i, c in enumerate(clusters) for t in c}
+
+
+def interval_time_clusters(paths, gap_s=INTERVAL_CLUSTER_GAP_S):
+    """The 10-minute interval images paths grouped by time (interval_time_s, cluster_times): ([(cluster's first time,
+    [paths in it]), ...] in time order, [paths without a time in the name])."""
+    tagged = [(interval_time_s(p), p) for p in paths]
+    starts, index = cluster_times([t for t, _ in tagged if t is not None], gap_s)
+    groups = [[] for _ in starts]
+    for t, p in tagged:
+        if t is not None:
+            groups[index[t]].append(p)
+    return list(zip(starts, groups)), [p for t, p in tagged if t is None]
+
+
+def utc_label(t):
+    """t (s since 1970) as an ISO UTC time, e.g. 2024-12-22T08:05:00Z."""
+    from datetime import datetime
+    return datetime.utcfromtimestamp(t).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+# ---- 2026-12-01: products of an earlier aggregation are superseded, never reused and never deleted (review round 1 of PR
+# #208): moved into a quarantine directory beside them (outside every glob, never read), with a sha256 manifest of every
+# file moved (supersede).
+SUPERSEDED_MANIFEST = 'MANIFEST_superseded_sha256.csv'
+SUPERSEDED_FIELDS = ('path', 'moved_to', 'size_bytes', 'sha256', 'reason', 'time_utc')
+
+
+def _sha256(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, 'rb') as fh:                  # ordinary reads, never a memory map
+        for block in iter(lambda: fh.read(1 << 22), b''):
+            h.update(block)
+    return h.hexdigest()
+
+
+def supersede(paths, quarantine_dir, reason):
+    """Move each of paths (files or directories; a missing one is skipped) into quarantine_dir (made; a name already there
+    raises) and append a row per file moved to quarantine_dir/SUPERSEDED_MANIFEST (path, moved_to, size_bytes, sha256,
+    reason, time_utc; its header once): a quarantine with a checksum manifest, never a delete. Returns the rows, as dicts."""
+    import csv, os
+    from datetime import datetime
+    rows = []
+    stamp = datetime.utcnow().isoformat(timespec='seconds') + 'Z'
+    for src in paths:
+        if not os.path.lexists(src):
+            continue
+        os.makedirs(quarantine_dir, exist_ok=True)
+        dest = os.path.join(quarantine_dir, os.path.basename(os.path.normpath(src)))
+        if os.path.lexists(dest):
+            raise FileExistsError(f'{dest} exists: {src} not superseded')
+        os.rename(src, dest)
+        files = ([(src, dest)] if not os.path.isdir(dest) else
+                 [(os.path.join(src, os.path.relpath(os.path.join(r, f), dest)), os.path.join(r, f))
+                  for r, _, fs in os.walk(dest) for f in sorted(fs)])
+        for orig, moved in files:
+            rows.append({'path': orig, 'moved_to': moved, 'size_bytes': os.path.getsize(moved),
+                         'sha256': _sha256(moved), 'reason': reason, 'time_utc': stamp})
+    if rows:
+        manifest = os.path.join(quarantine_dir, SUPERSEDED_MANIFEST)
+        new = not os.path.exists(manifest)
+        with open(manifest, 'a', newline='') as fh:
+            w = csv.DictWriter(fh, fieldnames=SUPERSEDED_FIELDS)
+            if new:
+                w.writeheader()
+            w.writerows(rows)
+    return rows
 
 
 # ---- 2026-11-30: a wideband band, and Full, is formed only from EVERY one of its member subbands, never from a subset, in

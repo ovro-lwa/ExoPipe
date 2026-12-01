@@ -251,6 +251,14 @@ def submit_worker_job(subband, job_config, run_label, args, science_label=None):
 
 
 
+def science_agg_dependency(job_ids):
+    """The Slurm dependency of the night's science aggregation (or of its collector) on the subband jobs: afterany in every
+    mode (review round 1 of PR #208). A refused subband's job exits 3 (exclusions.REFUSED_EXIT_CODE) and a crashed one 1;
+    neither may block the aggregation, whose own gates leave such a subband out (its refusal record, or its incomplete
+    attempt) and form a band only from every member."""
+    return "afterany:" + ":".join(str(j) for j in job_ids)
+
+
 def main():
     parser = argparse.ArgumentParser(description="OVRO-LWA Pipeline Controller")
 
@@ -325,7 +333,9 @@ def main():
 
     # ---- 4. PHASE 2: SCIENCE AGGREGATION ----
     # In resume_science mode, the submitted jobs ARE the final workers (no
-    # Setup→Image chain), so Phase 2 depends directly on them with afterok.
+    # Setup→Image chain), so Phase 2 depends directly on them, with afterany as in
+    # normal mode (science_agg_dependency): a refused subband's worker exits 3 and must
+    # not block the night's aggregation, whose own refusal and member gates refuse it.
     # In normal mode, each Pipe_ setup job spawns an Image_ job whose ID is
     # written to a file — a collector job reads those IDs and submits Science_Agg.
     if not args.skip_phase2 and submitted_job_ids:
@@ -363,7 +373,7 @@ def main():
 
             if args.resume_science:
                 # Direct dependency: science-only workers have no child Image_ jobs
-                dep_str = "afterok:" + ":".join(submitted_job_ids)
+                dep_str = science_agg_dependency(submitted_job_ids)
                 logger.info(f"  resume_science: Phase 2 depends directly on {len(submitted_job_ids)} workers")
 
                 slurm_cmd = [
@@ -373,14 +383,14 @@ def main():
                     f'--output={sci_log_file}', f'--error={sci_log_file}',
                     '--wrap', p2_wrap
                 ]
-                logger.info(f"Submitting Science_Agg for {lst_label} (afterok on workers)")
+                logger.info(f"Submitting Science_Agg for {lst_label} (afterany on workers)")
                 subprocess.run(slurm_cmd)
 
             else:
                 # Normal mode: collector pattern (waits for Pipe_ jobs, reads Image_ IDs)
                 collector_log = os.path.join(sci_log_dir, "SciAgg_Collector.log")
                 dep_file = os.path.join(run_dir, ".image_job_ids")
-                pipe_dep_str = "afterany:" + ":".join(submitted_job_ids)
+                pipe_dep_str = science_agg_dependency(submitted_job_ids)
 
                 collector_script = (
                     f"source ~/.bashrc && conda activate {config.REQUIRED_CONDA_ENV} && "

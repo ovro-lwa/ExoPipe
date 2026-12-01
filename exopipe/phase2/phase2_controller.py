@@ -80,6 +80,36 @@ def _glob_prefer_dewarped(pattern, exclude_pbcorr=True):
 # STEP 1: DISCOVERY
 # =====================================================================
 
+def subband_exclusions(lst, date, subband_map):
+    """{subband: reason} for the subbands of {subband: Phase 1 directory} excluded from this night's Phase 2: data_decisions
+    (exclusions.excluded_subbands_for_night), Phase 1's refusal (exclusions.phase1_refused_subbands: its REFUSED.json newer
+    than all of its images) or the dirty-rms gate (exclusions.dirty_gated_subbands). main applies it at the first discovery
+    and again, to every subband not already excluded, on the discovery after the wait: exclusion is absolute, and no path
+    re-admits an excluded subband (review round 1 of PR #208)."""
+    from exopipe.common.exclusions import excluded_subbands_for_night, dirty_gated_subbands, phase1_refused_subbands
+    refused = phase1_refused_subbands(subband_map)
+    out = {sb: 'data_decisions exclude' for sb in excluded_subbands_for_night(lst, date, list(subband_map))}
+    for sb in sorted(refused):
+        out.setdefault(sb, refused[sb])
+    for sb, (rms, b) in dirty_gated_subbands(lst, {sb: d for sb, d in subband_map.items() if sb not in refused}).items():
+        out.setdefault(sb, f'dirty-rms gate: {rms:.0f} mJy > 5 x baseline {b:.0f} mJy')
+    return out
+
+
+def hold_incomplete_attempts(subband_map, quiet=False):
+    """Remove from subband_map (in place) each subband whose latest Phase 1 attempt did not complete
+    (exclusions.phase1_incomplete_attempt: ATTEMPT.json without a COMPLETED.json of the same attempt; still running, or
+    failed without a refusal): it is not present (waited for, then missing), and an earlier attempt's images there are never
+    used. A directory from before attempt tracking (no ATTEMPT.json) stays, as before. Returns {subband: reason}."""
+    from exopipe.common.exclusions import phase1_incomplete_attempts
+    held = phase1_incomplete_attempts(subband_map)
+    for sb, why in sorted(held.items()):
+        subband_map.pop(sb, None)
+        if not quiet:
+            logger.warning(f"Subband {sb} not present: {why}")
+    return held
+
+
 def discover_subbands(lst_label, date_str, quiet=False):
     """Scan Celery output for available subbands.
 
@@ -305,6 +335,24 @@ def copy_to_nvme(subband_map, work_dir):
 # STEP 4: WIDEBAND PRODUCT FORMATION
 # =====================================================================
 
+WIDEBAND_BAND_DIRS = ('Red', 'Green', 'Blue', 'Full')
+
+
+def supersede_band_products(work_dir, logger):
+    """Move an earlier run's band directories {work_dir}/<band> (WIDEBAND_BAND_DIRS) into {work_dir}/superseded_<UTC>/ with a
+    sha256 manifest (exclusions.supersede): read by nothing. Returns the manifest rows."""
+    from exopipe.common.exclusions import supersede, SUPERSEDED_MANIFEST
+    stamp = datetime.utcnow().strftime('%Y%m%dT%H%M%SZ')
+    quarantine = os.path.join(work_dir, f"superseded_{stamp}")
+    rows = supersede([os.path.join(work_dir, b) for b in WIDEBAND_BAND_DIRS], quarantine,
+                     f"superseded at the start of the wideband formation of {stamp}: an earlier run's band product is "
+                     f"never reused")
+    if rows:
+        logger.warning(f"An earlier run's band products ({len(rows)} files) moved to {quarantine} "
+                       f"(sha256 manifest {SUPERSEDED_MANIFEST}); never read")
+    return rows
+
+
 def run_wideband_formation(work_dir, logger, skip_wideband=False):
     """Create all wideband data products.
 
@@ -332,6 +380,12 @@ def run_wideband_formation(work_dir, logger, skip_wideband=False):
     # Ensure directories exist (may not if --skip_copy was used)
     for d in ['QA']:
         os.makedirs(os.path.join(work_dir, d), exist_ok=True)
+
+    # An earlier run's band products (a reused run label) are never reused, never deleted: each {work_dir}/{band} moves to
+    # {work_dir}/superseded_<UTC>/{band} with a sha256 manifest (exclusions.supersede; this work directory is the Phase 2
+    # archive, PHASE2_ARCHIVE_DIR) before the bands are formed, so the photometry and the searches read only this run's
+    # bands, and a band not formed now leaves none behind (review round 1 of PR #208)
+    supersede_band_products(work_dir, logger)
 
     # Wideband stacking (includes noise analysis + 3-color PNGs).
     # SKIPPED when the subband set was incomplete (Gregg ruling 2026-07-09:
@@ -1423,23 +1477,20 @@ def main():
     # logic below; exclusion gaps do not need --allow_incomplete.
     # A subband Phase 1 refused (its REFUSED.json newer than all of its images: any image
     # there is an earlier attempt's; the refusal-record rule of closed PR #157, ported
-    # 2026-11-30) is excluded the same way, with Phase 1's reason; checked again after the
-    # wait below, for a subband refused while this run waited.
+    # 2026-11-30) is excluded the same way, with Phase 1's reason. Every exclusion is checked
+    # again after the wait below, for a subband that appeared or was refused while this run waited.
     # The one exception is 18 MHz (exclusions.wideband_bands_not_formed; Gregg 2026-10-17:
     # "Red can be built without 18 MHz, i.e. using just the 4 other subbands"; "Henceforth,
     # Full can also exist if 18 MHz is excluded"; 2026-09-06: "Red and Fullband was okay with
     # an 18 MHz exclusion, unlike all other subband exclusions"): an excluded, refused or
     # missing 18 MHz is removed like any other, and Red and Full still form, without it.
-    from exopipe.common.exclusions import (excluded_subbands_for_night, dirty_gated_subbands,
-                                           phase1_refused_subbands, wideband_bands_not_formed)
-    _refused = phase1_refused_subbands(subband_map)
-    _excl_dd = excluded_subbands_for_night(args.lst, args.date, list(subband_map))
-    _excl_dirty = dirty_gated_subbands(args.lst, {sb: d for sb, d in subband_map.items() if sb not in _refused})
-    _excluded = {sb: 'data_decisions exclude' for sb in _excl_dd}
-    for sb in sorted(_refused):
-        _excluded.setdefault(sb, _refused[sb])
-    for sb, (rms, b) in _excl_dirty.items():
-        _excluded.setdefault(sb, f'dirty-rms gate: {rms:.0f} mJy > 5 x baseline {b:.0f} mJy')
+    # A subband whose latest Phase 1 attempt did not complete (ATTEMPT.json without a matching COMPLETED.json: still
+    # running, or failed without a refusal) is not present: held out of the map like one not yet discovered (waited for,
+    # then missing), never used with an earlier attempt's images (hold_incomplete_attempts). Every exclusion is applied
+    # again on the discovery after the wait (subband_exclusions): no path re-admits an excluded subband.
+    from exopipe.common.exclusions import wideband_bands_not_formed
+    _held = hold_incomplete_attempts(subband_map)
+    _excluded = subband_exclusions(args.lst, args.date, subband_map)
 
     def _apply_exclusions():
         """_excluded applied: removed from subband_map, every band with an excluded member
@@ -1483,6 +1534,7 @@ def main():
             while missing and (time.time() - t0) < args.phase1_wait_max:
                 time.sleep(args.phase1_poll)
                 subband_map = discover_subbands(args.lst, args.date, quiet=True)
+                _held = hold_incomplete_attempts(subband_map, quiet=True)
                 missing = [sb for sb in expected if sb not in subband_map]
                 logger.info(f"  ...Phase-1 check: {len(subband_map)}/{len(expected)} "
                             f"present ({(time.time()-t0)/60:.0f} min elapsed)"
@@ -1490,12 +1542,15 @@ def main():
             if not missing:
                 logger.info(f"Phase 1 complete after "
                             f"{(time.time()-t0)/60:.0f} min wait; proceeding.")
-            # discovery again: the excluded subbands are back in subband_map, and a subband
-            # Phase 1 refused while this run waited is excluded now, the same way
-            for sb, why in sorted(phase1_refused_subbands(
-                    {sb: d for sb, d in subband_map.items() if sb not in _excluded}).items()):
-                logger.warning(f"Subband {sb} refused by Phase 1 during the wait")
+            # discovery again: the excluded subbands are back in subband_map, and every exclusion
+            # (data_decisions, Phase 1's refusal, the dirty-rms gate) is applied again to each
+            # subband not already excluded, a subband that appeared during the wait included
+            for sb, why in sorted(subband_exclusions(
+                    args.lst, args.date, {sb: d for sb, d in subband_map.items() if sb not in _excluded}).items()):
+                logger.warning(f"Subband {sb} excluded at the discovery after the wait: {why}")
                 _excluded[sb] = why
+            for sb, why in sorted(_held.items()):
+                logger.warning(f"Subband {sb} not present after the wait: {why}")
             _apply_exclusions()
             expected = [sb for sb in expected if sb not in _excluded]   # an exclusion gap is not missing
         # Final decision after any wait
@@ -1504,7 +1559,8 @@ def main():
             from exopipe.phase2.cascade_dewarp import ANCHOR_FALLBACK
             anchor_avail = any(sb in subband_map for sb in ANCHOR_FALLBACK)
             msg = (f"Incomplete subband set after wait: {len(subband_map)}/"
-                   f"{len(expected)} present; missing {missing}.")
+                   f"{len(expected)} present; missing {missing}"
+                   + "".join(f"; {sb} {_held[sb]}" for sb in missing if sb in _held) + ".")
             if not anchor_avail:
                 logger.error(msg + f"  No anchor candidate {ANCHOR_FALLBACK} "
                              f"present -- cascade cannot run.  Re-run once Phase 1 "
@@ -1565,6 +1621,16 @@ def main():
         if os.path.isdir(_d):
             os.rename(_d, _d + '.excluded')
             logger.warning(f"EXCLUDED subband {_sb}: work-dir directory renamed to {_sb}.excluded")
+    # A subband held out because its latest Phase 1 attempt did not complete (hold_incomplete_attempts) is not present
+    # either: an earlier run's copy of it in the work dir (a reused run label, --skip_copy) is moved aside the same way,
+    # never read; the stamp keeps an earlier hold's directory.
+    _stamp = datetime.utcnow().strftime('%Y%m%dT%H%M%SZ')
+    for _sb in sorted(sb for sb in _held if sb not in subband_map):
+        _d = os.path.join(work_dir, _sb)
+        if os.path.isdir(_d):
+            os.rename(_d, f'{_d}.incomplete_attempt_{_stamp}')
+            logger.warning(f"Subband {_sb} not present ({_held[_sb]}): an earlier run's work-dir directory renamed "
+                           f"to {_sb}.incomplete_attempt_{_stamp}")
     subband_list = sorted(
         [sb for sb in subband_map.keys()
          if os.path.isdir(os.path.join(work_dir, sb))],

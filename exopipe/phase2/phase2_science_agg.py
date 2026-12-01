@@ -47,7 +47,8 @@ from email import encoders
 
 from exopipe.common import phase2_config as cfg
 from exopipe.common.exclusions import (wideband_members, wideband_gaps, wideband_left_out, write_wideband_not_formed,
-                                       CARVEOUT_REASON, CARVEOUT_HISTORY)
+                                       CARVEOUT_REASON, CARVEOUT_HISTORY, interval_time_clusters, cluster_times,
+                                       utc_label)
 
 
 def _qa_prefix(run_dir):
@@ -93,6 +94,9 @@ WIDEBAND_CARVEOUT = []
 # {band image path: the subbands it was stacked from}, filled by this run's band stacks: Full takes only those (an image
 # an earlier attempt left in the run directory never stands in) and its member count, weights and frequencies from them
 _STACKED_MEMBERS = {}
+# {10-minute band image path: the UTC time (s) of its interval, the first time of its time cluster}, filled by this run's band
+# stacks: Full pairs the bands' 10-minute images by this time, never by each band's own interval index t<k>
+_INTERVAL_TIME = {}
 
 
 def _not_formed(band, product, why):
@@ -585,6 +589,7 @@ def run_wideband_stacking(run_dir, skip_bands=()):
     WIDEBAND_NOT_FORMED.clear()
     WIDEBAND_CARVEOUT.clear()
     _STACKED_MEMBERS.clear()
+    _INTERVAL_TIME.clear()
     not_formed_csv = os.path.join(run_dir, "QA", f"{_qa_prefix(run_dir)}wideband_not_formed.csv")
     carveout_csv = os.path.join(run_dir, "QA", f"{_qa_prefix(run_dir)}wideband_carveout.csv")
     if skip_bands:
@@ -1111,39 +1116,22 @@ def _flush_10min_stacks(run_dir, file_tag, regrid_cache=None):
         # because the duration token precedes the timestamp (e.g.
         # '...592s...083455' sorts before '...602s...082458'), which
         # scrambles chronological order and can pair mismatched time
-        # windows across subbands.
-        import re
-        from datetime import datetime
-
-        def _ts_seconds(fname):
-            m = re.search(r'\d{8}_\d{6}', os.path.basename(fname))
-            if not m:
-                return None
-            return datetime.strptime(m.group(0), '%Y%m%d_%H%M%S').timestamp()
-
-        tagged = []  # (t_seconds, file, weight)
+        # windows across subbands. Timestamps closer than 60 s are the same
+        # interval (exclusions.interval_time_clusters, shared with Phase 1).
+        w_of = {}
         for candidates, weight, _ in subband_entries:
             for f in candidates:
-                t = _ts_seconds(f)
-                if t is not None:
-                    tagged.append((t, f, weight))
-        if not tagged:
+                w_of[f] = weight
+        clusters, untimed = interval_time_clusters(list(w_of))
+        if untimed:
+            _not_formed(band_name, f"{pol} 10min {taper_label} {robust_label}{' pbcorr' if incl_pb else ''}",
+                        "image(s) without a time in the name, matched to no interval: "
+                        + " ".join(sorted(os.path.basename(f) for f in untimed)))
+        if not clusters:
             continue
 
-        # Cluster timestamps across subbands (identical to within a few
-        # seconds; anything closer than 60 s is the same interval).
-        times = sorted(set(t for t, _, _ in tagged))
-        clusters = []
-        for t in times:
-            if clusters and t - clusters[-1][-1] <= 60.0:
-                clusters[-1].append(t)
-            else:
-                clusters.append([t])
-        cluster_of = {t: i for i, c in enumerate(clusters) for t in c}
-
-        interval_files = {}  # cluster index -> [(file, weight)]
-        for t, f, w in tagged:
-            interval_files.setdefault(cluster_of[t], []).append((f, w))
+        interval_files = {i: [(f, w_of[f]) for f in files] for i, (_, files) in enumerate(clusters)}
+        interval_start = {i: t0 for i, (t0, _) in enumerate(clusters)}
 
         counts = sorted(len(v) for v in interval_files.values())
         if counts and counts[0] != counts[-1]:
@@ -1168,10 +1156,16 @@ def _flush_10min_stacks(run_dir, file_tag, regrid_cache=None):
             if not img_list:
                 continue
             product = f"{pol} 10min {taper_label} {robust_label}{' pbcorr' if incl_pb else ''} t{i+1:04d}"
+            when = utc_label(interval_start[i])
             present = [_sb_of(f) for f in img_list]
+            doubled = sorted({sb for sb in present if present.count(sb) > 1})
+            if doubled:
+                _not_formed(band_name, product, f"the interval ({when}) has more than one image from member(s) "
+                                                f"{' '.join(doubled)}")
+                continue
             gaps = wideband_gaps(band_name, present)
             if gaps:
-                _not_formed(band_name, product, f"no image of the interval from member(s) {' '.join(gaps)}")
+                _not_formed(band_name, product, f"no image of the interval ({when}) from member(s) {' '.join(gaps)}")
                 continue
             left_out = wideband_left_out(band_name, present)
             int_min_hz, int_max_hz, int_center_hz = freq_min_hz, freq_max_hz, center_freq_hz
@@ -1185,7 +1179,7 @@ def _flush_10min_stacks(run_dir, file_tag, regrid_cache=None):
                         f"{robust_label}{pbcorr_tag}{dewarped_tag}_{file_tag}_t{i+1:04d}.fits")
             out_path = os.path.join(out_dir, out_name)
 
-            history = (f"{band_name} {pol} 10min interval {i+1} "
+            history = (f"{band_name} {pol} 10min interval {i+1} ({when}) "
                        f"{taper_label} {robust_label}: "
                        f"inverse-variance stack of {len(img_list)} subbands")
 
@@ -1196,6 +1190,7 @@ def _flush_10min_stacks(run_dir, file_tag, regrid_cache=None):
                              regrid_cache=regrid_cache, stokes=pol):
                 logger.info(f"  Stacked: {out_name} ({len(img_list)} images)")
                 _STACKED_MEMBERS[os.path.normpath(out_path)] = tuple(present)
+                _INTERVAL_TIME[os.path.normpath(out_path)] = interval_start[i]
                 if left_out:
                     _carveout(band_name, product)
 
@@ -1398,9 +1393,35 @@ def _create_full_band_products(run_dir, df_noise, file_tag):
                 band_products.setdefault(full_key, {})[b_name] = \
                     os.path.join(root, fname)
 
+    # 10-minute band images are paired by TIME (_INTERVAL_TIME: their interval's UTC time, from this run's band stacks), never
+    # by each band's own interval index t<k>, which shifts in a band with an extra or a missing interval: a variant's band
+    # images are clustered in time across the three bands (exclusions.cluster_times) and Full interval t<k> is the k-th
+    # cluster. A 10-minute band image without a recorded time (not stacked by this run) keeps its key and is refused below.
+    import re
+    timed, doubled = {}, {}
+    for key in [k for k in band_products if re.search(r'_t\d{4}\.fits$', k)]:
+        for b, p in list(band_products[key].items()):
+            t = _INTERVAL_TIME.get(os.path.normpath(p))
+            if t is not None:
+                timed.setdefault(re.sub(r'_t\d{4}\.fits$', '', key), []).append((t, b, p))
+                del band_products[key][b]
+        if not band_products[key]:
+            del band_products[key]
+    for base, items in timed.items():
+        _, index = cluster_times([t for t, _, _ in items])
+        for t, b, p in sorted(items):
+            full_key = f"{base}_t{index[t] + 1:04d}.fits"
+            if b in band_products.setdefault(full_key, {}):
+                doubled.setdefault(full_key, set()).add(b)
+            band_products[full_key][b] = p
+
     # Build task list
     tasks = []
     for variant_key, bands in sorted(band_products.items()):
+        if variant_key in doubled:
+            _not_formed('Full', variant_key, f"the interval has more than one image of band(s) "
+                                             f"{' '.join(sorted(doubled[variant_key]))}")
+            continue
         if set(bands) != {'Red', 'Green', 'Blue'}:
             # Full only from all three bands (each formed from every member), never from two
             _not_formed('Full', variant_key, f"no such product of band(s) "
