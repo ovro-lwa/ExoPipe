@@ -19,6 +19,7 @@ import glob
 import subprocess
 import pickle
 import traceback
+import json
 import numpy as np
 from datetime import datetime
 from astropy.time import Time
@@ -26,6 +27,7 @@ from astropy.io import fits
 from astropy.wcs import WCS
 
 from exopipe.common import pipeline_config as config
+from exopipe.common import exclusions   # the refusal record (REFUSED.json) of a refused subband; light imports
 from exopipe.phase2 import pipeline_utils as utils
 from exopipe.phase1 import aoflagger_step   # step 3's AOFlagger strategy (light imports; tested in CI)
 from exopipe.phase1 import hot_baseline_step   # step 5 (light imports; tested in CI)
@@ -36,8 +38,10 @@ from casacore.tables import table
 # --- OPTIONAL HEAVY IMPORTS (guarded) ---
 try:
     from exopipe.phase1 import hot_baseline_worker
-except ImportError:
+    HOT_BASELINE_IMPORT_ERROR = None
+except ImportError as _e:
     hot_baseline_worker = None
+    HOT_BASELINE_IMPORT_ERROR = _e      # the refusal is recorded as kind "error" with this traceback (hot_baseline_step)
 
 try:
     from exopipe.phase2.extractor_pb_75 import (
@@ -89,6 +93,8 @@ logging.basicConfig(
     stream=sys.stdout
 )
 logger = logging.getLogger(os.environ.get('SLURMD_NODENAME', socket.gethostname()))
+
+NVME_WORK_ROOT = "/fast/gh/main"   # the setup stage's work directories: <root>/<lst>/<date>/<run label>/<subband>
 
 
 # =============================================================================
@@ -213,7 +219,8 @@ def concat_and_record(ms_files, work_dir, subband):
     utils.update_staging_record(work_dir, subband, {'pruned_by_concat_auto_heal': pruned, 'final_concat': final,
                                                     'concat_utc': utc, 'concat_refused': None})   # an earlier refusal cleared
     if concat_ms is None:
-        raise RuntimeError(f"Concatenation failed irrecoverably for {subband}.")
+        raise exclusions.SubbandRefusal(f"Concatenation failed irrecoverably for {subband}: no attempt succeeded after"
+                                        " the auto-heal's pruning.", step="concatenation")
     return concat_ms
 
 
@@ -232,6 +239,104 @@ def _archive_file(src, dest_dir):
     rec = checked_copy(src, os.path.join(dest_dir, os.path.basename(src)), times=False)
     if rec['attempts'] > 1:
         logger.warning(f"Archive copy of {src}: {rec['attempts']} attempts ({'; '.join(rec['failed_attempts'])})")
+
+
+def _obs_date(start_time):
+    """The observation date (YYYY-MM-DD) of a --start_time: the archive's date directory, or "unknown"."""
+    try:
+        date_str = start_time.replace('T', ':').split('.')[0]
+        return datetime.strptime(date_str, '%Y-%m-%d:%H:%M:%S').strftime('%Y-%m-%d')
+    except Exception:
+        return "unknown"
+
+
+def refuse_subband(step, reason, subband, work_dir, lst_label, obs_date, run_label, stage, exc=None):
+    """Every refusal of a subband by Phase 1 ends here (the refusal-record rule of closed PR #157, ported 2026-11-30): the
+    record exclusions.REFUSAL_RECORD (REFUSED.json: the step, the reason, the UTC time from the clock, the run label, where
+    and by which job) is written into the subband's work directory and its archive directory
+    LUSTRE_ARCHIVE_DIR/<lst>/<date>/<run label>/<subband> (where the archive step puts the subband's products), and the stage
+    exits with exclusions.REFUSED_EXIT_CODE.  Downstream (Phase 2's collector, the night's science aggregation) a subband
+    whose REFUSED.json is newer than all of its images is left out with this reason (exclusions.phase1_refusal): images there
+    are an earlier attempt's.  The work directory's staging record, when there is one, goes into the record too.  A directory
+    the record cannot be written into is logged; the refusal stands either way, and the subband is still never used: its
+    attempt (exclusions.ATTEMPT_RECORD) never completes, so both stackers leave it out (exclusions.phase1_incomplete_attempt).
+    The record's 'kind' is 'gate' for a gate's decision and 'error' for an unexpected exception exc (its traceback in
+    'traceback'; exclusions.refusal_kind): both exit with REFUSED_EXIT_CODE and block use.  A record it overwrites (a
+    science-only rerun refusing an hour refused before) stays in 'previous' (its step, host, job id, time and reason)."""
+    run_label = run_label or "Unknown_Run"
+    archive_dir = os.path.join(config.LUSTRE_ARCHIVE_DIR, str(lst_label), obs_date, run_label, str(subband))
+    staging = None
+    if work_dir:
+        try:
+            with open(os.path.join(work_dir, "QA", f"staging_record_{subband}.json")) as fh:
+                staging = json.load(fh)
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            staging = f"unreadable ({type(e).__name__}: {e})"
+    kind, tb = exclusions.refusal_kind(exc)
+    dirs = [d for d in (work_dir, archive_dir) if d]
+    record = {'status': 'refused', 'subband': subband, 'stage': stage, 'step': step, 'kind': kind, 'reason': reason,
+              'time_utc': datetime.utcnow().isoformat(timespec='seconds') + 'Z', 'run_label': run_label,
+              'lst': lst_label, 'obs_date': obs_date, 'work_dir': work_dir, 'archive_dir': archive_dir,
+              'host': socket.gethostname(), 'slurm_job_id': os.environ.get('SLURM_JOB_ID'),
+              'exit_code': exclusions.REFUSED_EXIT_CODE, 'staging_record': staging,
+              'consequence': 'the subband is not imaged; an image in archive_dir older than this record is an earlier'
+                             ' attempt\'s and is not used (Phase 2 collector, Phase 1 science aggregation)',
+              'previous': exclusions.previous_refusal(dirs)}
+    if tb:
+        record['traceback'] = tb
+    logger.critical(f"SUBBAND REFUSED ({kind}): {subband} at the {step} ({stage} stage): {reason}")
+    written, failed = exclusions.write_refusal_record(dirs, record)
+    for path in written.values():
+        logger.critical(f"Refusal recorded: {path}")
+    for d, err in failed.items():
+        logger.critical(f"Refusal record NOT written in {d}: {err}")
+    sys.exit(exclusions.REFUSED_EXIT_CODE)
+
+
+def begin_attempt(subband, lst_label, obs_date, run_label, stage):
+    """A new attempt of the subband starts (exclusions.ATTEMPT_RECORD, review round 1 of PR #208): its record (attempt id,
+    run label, stage, Slurm job id, host, UTC time from the clock) is written in the archive subband directory
+    LUSTRE_ARCHIVE_DIR/<lst>/<date>/<run label>/<subband> before any work. Until the archive step writes COMPLETED_RECORD
+    with the same id (complete_attempt), both stackers leave the subband out, so an earlier attempt's images there are
+    never taken as this one's. A record that cannot be written stops the stage (exit 1) before any work. Returns the id."""
+    archive_dir = os.path.join(config.LUSTRE_ARCHIVE_DIR, str(lst_label), obs_date, run_label or "Unknown_Run",
+                               str(subband))
+    record = {'attempt_id': exclusions.new_attempt_id(), 'subband': subband, 'stage': stage, 'run_label': run_label,
+              'lst': lst_label, 'obs_date': obs_date, 'host': socket.gethostname(),
+              'slurm_job_id': os.environ.get('SLURM_JOB_ID'),
+              'time_utc': datetime.utcnow().isoformat(timespec='seconds') + 'Z'}
+    written, failed = exclusions.write_refusal_record([archive_dir], record, name=exclusions.ATTEMPT_RECORD)
+    if failed:
+        logger.critical(f"Attempt record NOT written in {archive_dir}: {failed[archive_dir]} -- the attempt does not start")
+        sys.exit(1)
+    logger.info(f"Attempt {record['attempt_id']} of {subband} started ({stage} stage): {written[archive_dir]}")
+    return record['attempt_id']
+
+
+def complete_attempt(archive_dir, attempt_id):
+    """The attempt attempt_id passed every gate and its products are archived: exclusions.COMPLETED_RECORD (the same id,
+    the job, host and UTC time) in archive_dir. An error raises (the stage fails; the subband stays out)."""
+    record = {'attempt_id': attempt_id, 'host': socket.gethostname(), 'slurm_job_id': os.environ.get('SLURM_JOB_ID'),
+              'time_utc': datetime.utcnow().isoformat(timespec='seconds') + 'Z'}
+    written, failed = exclusions.write_refusal_record([archive_dir], record, name=exclusions.COMPLETED_RECORD)
+    if failed:
+        raise IOError(f"completion record not written in {archive_dir}: {failed[archive_dir]}")
+    logger.info(f"Attempt {attempt_id} completed: {written[archive_dir]}")
+
+
+def _image_stage_labels(args, org_args, science_out_dir=None):
+    """(subband, LST label, observation date, archive run label) of the image stage, as its archive step uses them: the
+    science label (the parent of --science_out_dir) for a science-only rerun that names one, else the run label."""
+    subband = org_args.subband if org_args else args.subband
+    lst_label = org_args.lst_label if org_args else args.lst_label
+    obs_date = _obs_date(org_args.start_time if org_args else args.start_time)
+    run_label = args.run_label if args.run_label else (org_args.run_label if org_args else "Unknown_Run")
+    if getattr(args, 'resume_science', False) and getattr(args, 'science_out_dir', None) and science_out_dir:
+        # science_out_dir = /fast/gh/main/{lst}/{date}/{science_label}/{subband}
+        run_label = os.path.basename(os.path.dirname(science_out_dir))
+    return subband, lst_label, obs_date, run_label
 
 
 # =============================================================================
@@ -328,20 +433,25 @@ def run_stage_setup(args):
         sys.exit(0)
 
     # Parse observation date
-    try:
-        date_str = args.start_time.replace('T', ':').split('.')[0]
-        obs_date_str = datetime.strptime(date_str, '%Y-%m-%d:%H:%M:%S').strftime('%Y-%m-%d')
-    except Exception:
-        obs_date_str = "unknown"
+    obs_date_str = _obs_date(args.start_time)
 
-    # Create work directory on NVMe
-    work_dir = f"/fast/gh/main/{args.lst_label}/{obs_date_str}/{args.run_label}/{args.subband}"
+    # a new attempt of the subband starts (exclusions.ATTEMPT_RECORD in the archive directory) before anything of this
+    # attempt can fail (the work directory's removal included), so any failure leaves ATTEMPT != COMPLETED; its id goes to
+    # the image stage in the saved state, whose archive step completes it
+    args.attempt_id = begin_attempt(args.subband, args.lst_label, obs_date_str, args.run_label, "setup")
+
+    # Create work directory on NVMe (removed first: an earlier attempt's REFUSED.json goes with it; the archive directory's
+    # stays until this attempt reaches its archive step, so the earlier attempt's images stay out until then)
+    work_dir = f"{NVME_WORK_ROOT}/{args.lst_label}/{obs_date_str}/{args.run_label}/{args.subband}"
     if os.path.exists(work_dir):
         shutil.rmtree(work_dir)
     os.makedirs(work_dir, exist_ok=True)
     os.makedirs(os.path.join(work_dir, "QA"), exist_ok=True)
     os.chdir(work_dir)
     utils.redirect_casa_log(work_dir)
+
+    def refuse(step, reason, exc=None):
+        refuse_subband(step, reason, args.subband, work_dir, args.lst_label, obs_date_str, args.run_label, "setup", exc)
 
     # 1. Find & copy archive files to NVMe
     archive_files = utils.find_archive_files_for_subband(
@@ -351,16 +461,23 @@ def run_stage_setup(args):
         input_dir=getattr(args, 'input_dir', None)
     )
     if not archive_files:
-        logger.error("No archive files found for this subband/time range.")
-        sys.exit(1)
+        refuse("input data", f"no archived data sets found for {args.subband} between {args.start_time} and"
+                             f" {args.end_time}")
 
-    # 2.-3. Stage (checked copies; a set that cannot be copied REFUSES the subband), flag bad antennas, calibrate; staging record
+    # 2.-3. Stage (checked copies; a set that cannot be copied REFUSES the subband), flag bad antennas, calibrate; staging record.
+    # stage_and_calibrate raises only to refuse: a failed MNC lookup (utils.MncLookupFailed, a SubbandRefusal) or a set that
+    # could not be staged (the copy's error)
     script_dir = os.path.dirname(os.path.abspath(__file__))
-    valid_ms_files = stage_and_calibrate(archive_files, work_dir, args.subband, args.bp_table, args.xy_table, script_dir)
+    try:
+        valid_ms_files = stage_and_calibrate(archive_files, work_dir, args.subband, args.bp_table, args.xy_table, script_dir)
+    except exclusions.SubbandRefusal as e:
+        refuse(e.step, str(e), e)
+    except Exception as e:
+        refuse("staging", f"{type(e).__name__}: {e}", e)
 
     if not valid_ms_files:
-        logger.error("All files failed calibration. Aborting.")
-        sys.exit(1)
+        refuse("calibration", f"none of the {len(archive_files)} archived sets found survived the exact-zero flag and the"
+                              " calibration (each set's outcome is in the record's staging_record)")
 
     # 4. Save state & peel list
     save_state(work_dir, args)
@@ -414,6 +531,9 @@ def run_stage_setup(args):
         f'--nodelist={current_node}',
         f'--cpus-per-task={img_cpus}', f'--mem={img_mem}G',
         f'--dependency=afterok:{peel_job_id}',
+        # a failed Peel task makes the dependency unsatisfiable: Slurm then cancels the Image job instead of leaving it
+        # pending forever, so the night's afterany aggregation runs, with this subband missing (its attempt never completes)
+        '--kill-on-invalid-dep=yes',
         f'--output={img_log}', f'--error={img_log}',
         '--wrap',
         (
@@ -514,6 +634,7 @@ def run_stage_image(args):
     """
     logger.info(f"--- STAGE 3 START --- Node: {socket.gethostname()}")
 
+    org_args, science_out_dir = None, None
     try:
         # --- RESOLVE WORK DIRECTORY ---
         if not args.work_dir and getattr(args, 'resume_ms', None):
@@ -534,9 +655,21 @@ def run_stage_image(args):
         concat_ms = None
         skip_to_science = getattr(args, 'resume_science', False)
         subband_val = org_args.subband if org_args else args.subband
+        # the attempt this stage belongs to (exclusions.ATTEMPT_RECORD): the setup stage's (its id in the saved state), or a
+        # new one for a resumed MS, a science-only rerun, or a saved state from before attempt tracking, begun before any
+        # check of this stage (the science-only refusal check included), so any failure leaves ATTEMPT != COMPLETED; the
+        # archive step completes it (complete_attempt)
+        attempt_id = getattr(org_args, 'attempt_id', None)
+        if skip_to_science or getattr(args, 'resume_ms', None) or not attempt_id:
+            attempt_id = begin_attempt(*_image_stage_labels(args, org_args, getattr(args, 'science_out_dir', None)), "image")
         # peel-port item 8: the AOFlagger strategy and binary are checked before any work (the per-snapshot sets are
         # deleted after the concatenation)
         if not skip_to_science:
+            # a new attempt: an earlier attempt's REFUSED.json in this work directory goes (it would otherwise be archived
+            # as a loose file); the archive directory's goes at the archive step, once this attempt has passed every gate
+            gone = exclusions.remove_refusal_record(args.work_dir)
+            if gone:
+                logger.info(f"An earlier attempt's refusal record removed: {gone}")
             aoflagger_step.check()
 
         if skip_to_science:
@@ -555,6 +688,11 @@ def run_stage_image(args):
                 science_out_dir = args.work_dir
                 logger.warning("RESUME_SCIENCE: No --science_out_dir specified, "
                                "writing to source work_dir (not recommended)")
+            # a refused subband's images are never used: the work directory's REFUSED.json newer than all of its images
+            # (an image-stage refusal leaves at most the images made before it) refuses the science-only rerun too
+            why = exclusions.phase1_refusal(args.work_dir)
+            if why:
+                raise exclusions.SubbandRefusal(why, step="science-only rerun")
             # Find the concat MS for timestamp lookups (used by movies etc.)
             concat_candidates = glob.glob(os.path.join(args.work_dir, "*_concat.ms"))
             concat_ms = concat_candidates[0] if concat_candidates else None
@@ -677,7 +815,7 @@ def run_stage_image(args):
             # a failed step fails the subband (a gap): it is never imaged without the step it was asked for (peel port
             # item 3, Gregg 2026-11-27); clv15 production keeps its old behavior (log and go on) until the cutover
             hot_baseline_step.run_step(run_hot, hot_baseline_worker, concat_ms, os.path.join(args.work_dir, "QA"),
-                                       subband_val, logger)
+                                       subband_val, logger, import_error=HOT_BASELINE_IMPORT_ERROR)
 
             # --- 6. SCIENCE IMAGING (wsclean) ---
             logger.info(f"Starting Science Imaging for {subband_val}...")
@@ -1034,31 +1172,20 @@ def run_stage_image(args):
         # =================================================================
         # 7. ARCHIVE TO LUSTRE (only step that touches Lustre)
         # =================================================================
-        try:
-            start_time_val = org_args.start_time if org_args else args.start_time
-            date_str = start_time_val.replace('T', ':').split('.')[0]
-            obs_date = datetime.strptime(date_str, '%Y-%m-%d:%H:%M:%S').strftime('%Y-%m-%d')
-        except Exception:
-            obs_date = "unknown"
-
-        # Determine archive label: use science_out_dir label if resume_science
-        run_label_val = (
-            args.run_label if args.run_label
-            else (org_args.run_label if org_args else "Unknown_Run")
-        )
-        if skip_to_science and getattr(args, 'science_out_dir', None):
-            # Extract the science label from science_out_dir path
-            # science_out_dir = /fast/gh/main/{lst}/{date}/{science_label}/{subband}
-            archive_label = os.path.basename(os.path.dirname(science_out_dir))
-        else:
-            archive_label = run_label_val
-        lst_label_val = org_args.lst_label if org_args else args.lst_label
+        # Determine archive label: use science_out_dir label if resume_science (_image_stage_labels; a refusal's record
+        # goes to the same directory)
+        _, lst_label_val, obs_date, archive_label = _image_stage_labels(args, org_args, science_out_dir)
 
         archive_base = os.path.join(
             config.LUSTRE_ARCHIVE_DIR, lst_label_val, obs_date,
             archive_label, subband_val
         )
         os.makedirs(archive_base, exist_ok=True)
+        if not skip_to_science:
+            # this attempt passed every gate: an earlier attempt's refusal record here goes before its products arrive
+            gone = exclusions.remove_refusal_record(archive_base)
+            if gone:
+                logger.info(f"An earlier attempt's refusal record removed from the archive: {gone}")
 
         logger.info(f"Archiving results to Lustre: {archive_base}")
 
@@ -1076,9 +1203,10 @@ def run_stage_image(args):
             if os.path.exists(src):
                 _archive_tree(src, dest)
 
-        # Copy loose files (logs, debug FITS, etc.)
+        # Copy loose files (logs, debug FITS, etc.); never a refusal record (a refusal writes its own into the archive: a
+        # copy would carry a fresh time and judge this attempt's images an earlier attempt's)
         for f in glob.glob(os.path.join(archive_source, "*")):
-            if os.path.isfile(f):
+            if os.path.isfile(f) and os.path.basename(f) != exclusions.REFUSAL_RECORD:
                 _archive_file(f, archive_base)
 
         # 7b. Copy the Jupiter-caused flagged integrations' ARCHIVED pilot I/V images (sha256-verified copies, never moves) to
@@ -1187,6 +1315,9 @@ def run_stage_image(args):
 
             logger.info(f"Detections archived to {lustre_det_root}")
 
+        # every gate passed and every product is archived: the attempt is complete (the stackers use the subband again)
+        complete_attempt(archive_base, attempt_id)
+
         # Clean up NVMe
         if not (org_args and org_args.skip_cleanup):
             if concat_ms and os.path.exists(concat_ms):
@@ -1194,6 +1325,12 @@ def run_stage_image(args):
 
         logger.info("--- PIPELINE COMPLETE ---")
 
+    except exclusions.SubbandRefusal as e:
+        # a gate refused the subband (AOFlagger check or record, concatenation, hour V frame or sign or mean, hot-baseline
+        # step, science-only rerun of a refused hour): recorded in the work and archive directories, exit REFUSED_EXIT_CODE
+        traceback.print_exc()
+        subband, lst_label, obs_date, run_label = _image_stage_labels(args, org_args, science_out_dir)
+        refuse_subband(e.step, str(e), subband, args.work_dir, lst_label, obs_date, run_label, "image", e)
     except Exception as e:
         logger.critical(f"Pipeline Failed: {e}")
         traceback.print_exc()

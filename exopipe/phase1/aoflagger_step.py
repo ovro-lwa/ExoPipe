@@ -24,6 +24,8 @@ import hashlib
 import os
 import subprocess
 
+from exopipe.common.exclusions import SubbandRefusal     # a refusal here refuses the subband (process_subband records it)
+
 # The step's v2-only rules are kept here, not in exopipe/common/pipeline_config.py: the dewarp content-test child imports
 # production's pipeline_config.py, and gate G-D0b (lib/dewarp/steps_common.CHILD_MODULES) requires it to equal the branch
 # text byte for byte.
@@ -41,6 +43,8 @@ _ITEM8 = ('PEEL-CHANGES-APPROVED-GREGG-20261127', 'PEEL-DECISIONS-3-GREGG-202611
 RULED = {'aoflagger_step.STRATEGY_SHA256': _ITEM8, 'aoflagger_step.AOFLAGGER_VERSION': _ITEM8}
 
 RECORD_KEYWORD = "AOFLAGGER_FLAGS"
+# the gates' names in a refused subband's record (exclusions.SubbandRefusal.step)
+CHECK_STEP, RECORD_STEP = "AOFlagger strategy and binary check", "AOFlagger record of the MS"
 REMAKE = ("re-make it: rerun process_subband's setup and peel stages, then its image stage without --resume_ms (the image"
           " stage deletes the per-snapshot sets right after the concatenation unless --skip-cleanup; with them kept, the"
           " image stage alone concatenates afresh)")
@@ -71,14 +75,19 @@ def aoflagger_version(run=None):
 
 def check(run=None):
     """(strategy path, AOFlagger version) after checking both: the ruled strategy file and the tested binary, or it
-    raises.  process_subband calls it at the start of the image stage too, so that a failure comes before any work (the
-    per-snapshot sets are deleted after the concatenation)."""
-    path = strategy_file()
-    version = aoflagger_version(run)
+    raises SubbandRefusal (step CHECK_STEP; a strategy or binary that cannot be checked is refused too).  process_subband
+    calls it at the start of the image stage too, so that a failure comes before any work (the per-snapshot sets are
+    deleted after the concatenation)."""
+    try:
+        path = strategy_file()
+        version = aoflagger_version(run)
+    except Exception as e:
+        raise SubbandRefusal(str(e) if type(e) is RuntimeError else f"{type(e).__name__}: {e}", step=CHECK_STEP) from e
     if version != AOFLAGGER_VERSION:
-        raise RuntimeError(f"aoflagger --version is {version!r}, not the tested {AOFLAGGER_VERSION!r}: the strategy's"
-                           " XY/YX flags reach all four correlations only through the tested command line; rerun"
-                           " tests/test_aoflagger_node_item8.py with this binary before changing AOFLAGGER_VERSION")
+        raise SubbandRefusal(f"aoflagger --version is {version!r}, not the tested {AOFLAGGER_VERSION!r}: the strategy's"
+                             " XY/YX flags reach all four correlations only through the tested command line; rerun"
+                             " tests/test_aoflagger_node_item8.py with this binary before changing AOFLAGGER_VERSION",
+                             step=CHECK_STEP)
     return path, version
 
 
@@ -179,7 +188,8 @@ def _fields(rec):
 
 
 def decide(held, resumed, version):
-    """What a run does with an MS whose record is held (None when it has none): 'run' or 'skip', or RuntimeError.
+    """What a run does with an MS whose record is held (None when it has none): 'run' or 'skip', or SubbandRefusal (step
+    RECORD_STEP; a RuntimeError).
     A record of this strategy (sha256) and AOFlagger version: 'skip', since the strategy keeps an MS's flags (lua
     exclude_original_flags), so flagging again would add flags.  A record of another strategy or version: refused (the
     MS holds other flags).  A record of this strategy and version without the counts of exactly-zero visibilities (made
@@ -187,17 +197,17 @@ def decide(held, resumed, version):
     run that stopped in AOFlagger): refused.  No record on a fresh concatenation: 'run'."""
     if held is None:
         if resumed:
-            raise RuntimeError(f"the resumed MS has no {RECORD_KEYWORD} record, so its AOFlagger flags (if any) are of"
-                               f" an unknown strategy; {REMAKE}")
+            raise SubbandRefusal(f"the resumed MS has no {RECORD_KEYWORD} record, so its AOFlagger flags (if any) are of"
+                                 f" an unknown strategy; {REMAKE}", step=RECORD_STEP)
         return "run"
     f = _fields(held)
     if f.get("strategy_sha256") == STRATEGY_SHA256 and f.get("aoflagger_version") == version:
         if "zero_visibilities" not in f:
-            raise RuntimeError(f"the MS holds AOFlagger flags made by {held}, before exactly-zero visibilities were"
-                               f" flagged ahead of AOFlagger; {REMAKE}")
+            raise SubbandRefusal(f"the MS holds AOFlagger flags made by {held}, before exactly-zero visibilities were"
+                                 f" flagged ahead of AOFlagger; {REMAKE}", step=RECORD_STEP)
         return "skip"
-    raise RuntimeError(f"the MS holds AOFlagger flags made by {held}; this run uses strategy_sha256={STRATEGY_SHA256},"
-                       f" aoflagger_version={version}; {REMAKE}")
+    raise SubbandRefusal(f"the MS holds AOFlagger flags made by {held}; this run uses strategy_sha256={STRATEGY_SHA256},"
+                         f" aoflagger_version={version}; {REMAKE}", step=RECORD_STEP)
 
 
 def run_step(table, concat_ms, resumed, run_command, logger, run=None):

@@ -54,6 +54,10 @@ jobs:
         run: python tests/test_checked_copy.py
       - name: Phase 1 bad-antenna lookup (MJD in days; a failed lookup refuses the subband; each set's lookup in the staging record)
         run: python tests/test_mnc_antenna_lookup.py
+      - name: Phase 1 refusal record (every refusal writes REFUSED.json in the work and archive directories and exits 3; Phase 2 and the science aggregation never use a refused subband; the night record names each)
+        run: python tests/test_subband_refusal_record.py
+      - name: wideband from every member (Gregg 2026-10-23 "If a subband is missing the wideband does not get created"; a missing, refused or incomplete member blocks its band product and Full in Phase 1 and Phase 2; the record of missing members)
+        run: python tests/test_wideband_every_member.py
       - name: placement keeps the product's group and ACL (core/placement.py; a rename from elsewhere, a copy2 source's ACL; refusals)
         run: python tests/test_placement.py
       - name: placement.atomic (a replaced file keeps its group, mode and ACL; the temporary file goes on a writer exception and a refusal; unique names)

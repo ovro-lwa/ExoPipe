@@ -4,6 +4,12 @@ post_process_science.py  Phase 2 Science Aggregation
 
 Runs AFTER all per-subband workers complete. Operates on Lustre.
 Steps:
+  0. Refused subbands: the night record QA/refused_subbands.csv names every subband Phase 1 refused (its REFUSED.json newer
+     than all of its images), and QA/missing_subbands.csv every wideband member it left with no image and no refusal
+     record (a crash, or a job that never ran); no refused subband is used below. A wideband band, and Full, is formed
+     only from every one of its members (Gregg 2026-10-23: "If a subband is missing the wideband does not get created"):
+     each product not formed is named in QA/wideband_not_formed.csv. The one exception is 18 MHz (Gregg 2026-10-17): Red
+     and Full form without it, each such product named in QA/wideband_carveout.csv
   1. Flux check (calibrator validation)
   2. Wideband stacking (inverse-variance weighted co-adds)
   3. Wideband transient search
@@ -13,7 +19,9 @@ Steps:
 MERGED: New version as base (wideband stacking, thermal noise, SMTP auth).
 """
 import argparse
+import csv
 import os
+import sys
 import glob
 import logging
 import pandas as pd
@@ -27,6 +35,7 @@ from email.mime.text import MIMEText
 from email.mime.base import MIMEBase
 from email import encoders
 from exopipe.phase3.lib.photometry import flux_check_cutout
+from exopipe.common import exclusions as phase1_exclusions   # the refusal record (REFUSED.json); light imports
 
 try:
     import transient_search as trans_tools
@@ -53,6 +62,301 @@ SECRETS_FILE = os.path.expanduser("~/pipeline_cred.json")
 
 EMAIL_REPORT_LINES = []
 ATTACHMENT_FILES = []
+REFUSED_SUBBANDS = {}      # {subband: reason}: the night's refused subbands (record_refused_subbands), named in the email
+MISSING_SUBBANDS = {}      # {subband: reason}: the wideband members with no image and no refusal record (record_missing_subbands)
+WIDEBAND_NOT_FORMED = []   # (band, product, reason): the wideband products not formed (run_wideband_stacking), in the email
+WIDEBAND_CARVEOUT = []     # (band, product, exclusions.CARVEOUT_REASON): products formed without 18 MHz, in the email
+TENMIN_SLOTS = []          # the slot record: each 10-minute image's slot or why none, and its interval length
+                           # (exclusions.TENMIN_SLOT_FIELDS), QA/tenmin_slots.csv
+
+# the wideband bands, (lowest, highest) subband frequency in MHz, highest excluded
+WIDEBAND_BANDS = {'Red': (18, 41), 'Green': (41, 64), 'Blue': (64, 85)}
+
+
+# --- REFUSED SUBBANDS (the refusal-record rule of closed PR #157, ported 2026-11-30) ---
+def refused_subbands(run_dir):
+    """{subband: reason} for the run's subband directories Phase 1 refused: REFUSED.json newer than all of its images, so
+    any image there is an earlier attempt's (exclusions.phase1_refusal)."""
+    dirs = {os.path.basename(d): d for d in glob.glob(os.path.join(run_dir, "*MHz")) if os.path.isdir(d)}
+    return phase1_exclusions.phase1_refused_subbands(dirs)
+
+
+def bands_not_formed(subbands):
+    """The wideband bands not formed for subbands that are not present (refused or missing): each one's band, and Full with
+    any (exclusions.wideband_bands_not_formed; Gregg 2026-10-23: "If a subband is missing the wideband does not get
+    created"; never a restack with a subset). A subband in no band (13 MHz) blocks none, nor does 18 MHz alone (the
+    carve-out, Gregg 2026-10-17: Red forms from the other 4 members, Full from the other 14)."""
+    return phase1_exclusions.wideband_bands_not_formed(subbands)
+
+
+def missing_subbands(run_dir, refused):
+    """{subband: reason} for the wideband members (exclusions.wideband_members('Full')) that are not refused and are not
+    present: their latest attempt (ATTEMPT.json) did not complete (exclusions.INCOMPLETE_REASON: a peel task failed so the
+    image job never ran, an out-of-memory kill, an scancel, or a refusal whose record could not be written; any image there
+    is an earlier attempt's and is not used), or they have no image in run_dir (exclusions.MISSING_REASON: no directory, or
+    none in exclusions.SUBBAND_IMAGE_DIRS, and no refusal record). A directory from before attempt tracking (no ATTEMPT.json)
+    is present when it has an image, as before. Each blocks its band and Full as a refused member does."""
+    out = {}
+    for sb in phase1_exclusions.wideband_members('Full'):
+        if sb in refused:
+            continue
+        d = os.path.join(run_dir, sb)
+        why = phase1_exclusions.phase1_incomplete_attempt(d)
+        if why or not phase1_exclusions.phase1_has_images(d):
+            out[sb] = why or phase1_exclusions.MISSING_REASON
+    return out
+
+
+def _sb_order(sb):
+    return float(sb.replace('MHz', '')) if sb.replace('MHz', '').isdigit() else 1e9
+
+
+def _write_subband_record(run_dir, name, subbands, what):
+    """QA/<name>: CSV (subband, reason, bands_not_formed), the header always (an empty record says there is none), written
+    atomically; each subband logged. Returns its path."""
+    qa_dir = os.path.join(run_dir, "QA")
+    os.makedirs(qa_dir, exist_ok=True)
+    path = os.path.join(qa_dir, name)
+    with open(path + ".part", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["subband", "reason", "bands_not_formed"])
+        for sb in sorted(subbands, key=_sb_order):
+            w.writerow([sb, subbands[sb], ";".join(sorted(bands_not_formed({sb: subbands[sb]})))])
+            logger.warning(f"{what} subband {sb}: {subbands[sb]} -- not used (flux check, wideband stack, detections)")
+    os.replace(path + ".part", path)
+    logger.info(f"{what.capitalize()} subbands: {len(subbands)} ({', '.join(sorted(subbands, key=_sb_order)) or 'none'}); "
+                f"recorded in {path}")
+    return path
+
+
+def _drop_refused(paths, run_dir, refused):
+    """paths without those under a refused subband's directory (run_dir/<subband>/...)."""
+    return [p for p in paths if os.path.relpath(p, run_dir).split(os.sep)[0] not in refused]
+
+
+def record_refused_subbands(run_dir):
+    """The night record of refused subbands, QA/refused_subbands.csv (subband, reason, bands_not_formed; the header always,
+    so an empty record says that none was refused), each one logged and kept in REFUSED_SUBBANDS for the email report.
+    Returns {subband: reason}."""
+    refused = refused_subbands(run_dir)
+    REFUSED_SUBBANDS.clear()
+    REFUSED_SUBBANDS.update(refused)
+    _write_subband_record(run_dir, "refused_subbands.csv", refused, "refused")
+    return refused
+
+
+def record_missing_subbands(run_dir, refused):
+    """The night record of the wideband members Phase 1 left with no image and no refusal record, QA/missing_subbands.csv
+    (subband, reason exclusions.MISSING_REASON, bands_not_formed; the header always), each one logged and kept in
+    MISSING_SUBBANDS for the email report. Returns {subband: reason}."""
+    missing = missing_subbands(run_dir, refused)
+    MISSING_SUBBANDS.clear()
+    MISSING_SUBBANDS.update(missing)
+    _write_subband_record(run_dir, "missing_subbands.csv", missing, "missing")
+    return missing
+
+
+def stop_if_every_subband_refused(run_dir, refused):
+    """When Phase 1 refused every wideband member subband of the run that has a directory (the 15 of
+    exclusions.wideband_members('Full'); the archive band directories 18_41MHz, 41_64MHz, 64_85MHz and 18_85MHz are not
+    subbands) there is nothing to aggregate: logged, every band named not formed in QA/wideband_not_formed.csv (with the
+    earlier aggregation's quarantined products, record_superseded_not_formed), the email names them, and the job exits with
+    REFUSED_EXIT_CODE (the night record is written first, by record_refused_subbands)."""
+    members = [sb for sb in phase1_exclusions.wideband_members('Full') if os.path.isdir(os.path.join(run_dir, sb))]
+    if refused and members and all(sb in refused for sb in members):
+        logger.critical(f"Every subband of {run_dir} ({len(members)} of the wideband members) was refused by Phase 1: "
+                        f"nothing to aggregate")
+        WIDEBAND_NOT_FORMED.clear()
+        WIDEBAND_NOT_FORMED.extend((b, 'every product', 'every member subband with a directory was refused by Phase 1')
+                                   for b in list(WIDEBAND_BANDS) + ['Full'])
+        record_superseded_not_formed(run_dir)
+        send_email_report(run_dir)
+        sys.exit(phase1_exclusions.REFUSED_EXIT_CODE)
+
+
+# --- AN EARLIER AGGREGATION'S PRODUCTS ARE SUPERSEDED, NEVER REUSED (review rounds 1-2 of PR #208) ---
+# the archive band directory of each band (run-local, beside the subband directories)
+ARCHIVE_BANDS = {'Red': '18_41MHz', 'Green': '41_64MHz', 'Blue': '64_85MHz', 'Full': '18_85MHz'}
+SUPERSEDED_ARCHIVE = []    # manifest rows (dicts, with 'band' and 'manifest') of the earlier archive band-directory files
+SUPERSEDED_RUN = []        # manifest rows of the earlier aggregation's Wideband/ and detections/wideband
+QUARANTINE_RUN = []        # [this aggregation's quarantine Run], once anything was moved into it
+# this run's earlier copies in the shared trees, listed in the quarantine Run when the earlier Wideband/ is superseded
+# (before any later step), read by the not-formed record (review round 3)
+SHARED_CANDIDATES = 'shared_candidates.csv'
+SHARED_CANDIDATE_FIELDS = ('band', 'shared_path', 'earlier_product', 'exists', 'size_bytes', 'mtime_utc', 'sha256',
+                           'earlier_sha256', 'same_as_earlier')
+
+
+def _lustre_archive_dir():
+    try:
+        from exopipe.common.pipeline_config import LUSTRE_ARCHIVE_DIR
+    except ImportError:
+        LUSTRE_ARCHIVE_DIR = "/lustre/gh/main"
+    return LUSTRE_ARCHIVE_DIR
+
+
+def quarantine_run_dir(run_dir, stamp):
+    """The quarantine Run of an aggregation of run_dir (<LUSTRE_ARCHIVE_DIR>/<lst>/<date>/<run label>): its sibling
+    <lst>/<date>/Quarantine_superseded_<stamp>_<run label>/ (no Run_* discovery matches it; the run label in the name keeps
+    two runs of one cell aggregated in the same second apart: review round 4). The run's files go under <run label>/ at
+    their paths relative to run_dir; the sha256 manifest (exclusions.SUPERSEDED_MANIFEST) and the list of this run's
+    earlier copies in the shared trees (SHARED_CANDIDATES; never moved) are at its top level. The standing rule:
+    "Superseded archive files go to a quarantine Run with a checksum manifest"."""
+    run_label = os.path.basename(os.path.normpath(run_dir))
+    return os.path.join(os.path.dirname(os.path.normpath(run_dir)), f"Quarantine_superseded_{stamp}_{run_label}")
+
+
+def _utc_stamp():
+    """The UTC time of an aggregation's supersede, e.g. 20261201T021500Z (the quarantine Run's name)."""
+    from datetime import datetime
+    return datetime.utcnow().strftime('%Y%m%dT%H%M%SZ')
+
+
+def supersede_earlier_aggregation(run_dir):
+    """At the start of each aggregation, an earlier aggregation's products are moved into this aggregation's quarantine Run
+    (quarantine_run_dir), never reused and never deleted: run_dir/Wideband (read by the photometry, the transient search,
+    the archive step and gather_detections), run_dir/detections/wideband (the wideband transient search's output) and every
+    entry of each archive band directory run_dir/<ARCHIVE_BANDS>, each at its path relative to run_dir under
+    <quarantine Run>/<run label>/, with a sha256 manifest row per file (exclusions.supersede). Nothing reads the quarantine
+    Run. Right after the earlier Wideband/ is moved, this run's earlier copies of its products in the shared trees are
+    listed in <quarantine Run>/SHARED_CANDIDATES (write_shared_candidates; never moved), before any later step, so a crash
+    after this leaves the list whole. A product this aggregation does not form again is named in QA/wideband_not_formed.csv
+    with its quarantined path, and so is each listed shared copy not written again (record_superseded_not_formed). Returns
+    the archive band-directory manifest rows."""
+    stamp = _utc_stamp()
+    reason = f"superseded at the start of the science aggregation of {stamp}: an earlier aggregation's product is never reused"
+    SUPERSEDED_ARCHIVE.clear()
+    SUPERSEDED_RUN.clear()
+    QUARANTINE_RUN.clear()
+    qrun = quarantine_run_dir(run_dir, stamp)
+    run_q = os.path.join(qrun, os.path.basename(os.path.normpath(run_dir)))
+    manifest = os.path.join(qrun, phase1_exclusions.SUPERSEDED_MANIFEST)
+    for src in (os.path.join(run_dir, "Wideband"), os.path.join(run_dir, "detections", "wideband")):
+        if os.path.lexists(src):
+            SUPERSEDED_RUN.extend(phase1_exclusions.supersede([src], run_q, reason, root=run_dir, manifest=manifest))
+            logger.warning(f"An earlier aggregation's {src} moved to the quarantine Run {qrun} (never read)")
+    if any(os.path.lexists(os.path.join(run_q, r)) for r in ("Wideband", os.path.join("detections", "wideband"))):
+        write_shared_candidates(qrun, run_q)
+    for band, freq_label in ARCHIVE_BANDS.items():
+        band_dir = os.path.join(run_dir, freq_label)
+        if not os.path.isdir(band_dir):
+            continue
+        rows = phase1_exclusions.supersede([os.path.join(band_dir, e) for e in sorted(os.listdir(band_dir))], run_q, reason,
+                                           root=run_dir, manifest=manifest)
+        for r in rows:
+            r['band'], r['manifest'] = band, manifest
+        SUPERSEDED_ARCHIVE.extend(rows)
+        if rows:
+            logger.warning(f"An earlier aggregation's {len(rows)} archived {band} file(s) moved to the quarantine Run {qrun} "
+                           f"(sha256 manifest {manifest})")
+    if os.path.isdir(qrun):
+        QUARANTINE_RUN.append(qrun)
+    return SUPERSEDED_ARCHIVE
+
+
+def write_shared_candidates(qrun, run_q):
+    """List this run's earlier copies in the shared trees <LUSTRE_ARCHIVE_DIR>/samples and .../detections, at supersede
+    time, into <qrun>/SHARED_CANDIDATES (written whole, then renamed into place). Their exact paths come from the archive
+    step's own naming (central_copies) applied to the earlier aggregation's Wideband/ and detections/wideband in the
+    quarantine Run (run_q); the shared trees are never globbed or walked: each path is only stat'ed (lstat) and, when it is a
+    regular file, read for its sha256. Nothing in the shared trees is moved: one night often has several run labels writing
+    byte-identical products to the same shared names, so even an equal sha256 does not show that the file there is this
+    run's. A row per path: band, shared_path, earlier_product (its quarantined source), exists, size_bytes, mtime_utc,
+    sha256 (a symbolic link: 'symlink:' and its target), earlier_sha256 (the source's, from the manifest), same_as_earlier.
+    Returns the rows."""
+    import csv
+    import stat
+    from datetime import datetime
+    sha_of = {r['moved_to']: r['sha256'] for r in SUPERSEDED_RUN}
+    earlier = {}                     # shared path -> (the earlier source the archive step copied there last, band)
+    for src, dest, band in central_copies(os.path.join(run_q, "Wideband"), os.path.join(run_q, "detections", "wideband"),
+                                          _lustre_archive_dir()):
+        earlier[dest] = (src, band)
+    rows = []
+    for dest, (src, band) in sorted(earlier.items()):
+        try:
+            st = os.lstat(dest)
+        except FileNotFoundError:
+            st = None
+        if st is None:
+            sha = ''
+        elif stat.S_ISLNK(st.st_mode):
+            sha = 'symlink:' + os.readlink(dest)
+        else:
+            sha = phase1_exclusions.file_sha256(dest) if stat.S_ISREG(st.st_mode) else ''
+        want = sha_of.get(src, '')
+        rows.append({'band': band, 'shared_path': dest, 'earlier_product': src, 'exists': 'yes' if st else 'no',
+                     'size_bytes': st.st_size if st else '',
+                     'mtime_utc': datetime.utcfromtimestamp(st.st_mtime).isoformat(timespec='seconds') + 'Z' if st else '',
+                     'sha256': sha, 'earlier_sha256': want,
+                     'same_as_earlier': ('yes' if sha and sha == want else 'no') if st else ''})
+    path = os.path.join(qrun, SHARED_CANDIDATES)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, 'w', newline='') as fh:
+        w = csv.DictWriter(fh, fieldnames=SHARED_CANDIDATE_FIELDS)
+        w.writeheader()
+        w.writerows(rows)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+    logger.warning(f"{len(rows)} shared cop{'y' if len(rows) == 1 else 'ies'} of the earlier aggregation's products listed "
+                   f"in {path} (never moved)")
+    return rows
+
+
+def shared_copy_rows(run_dir):
+    """The not-formed rows of this run's earlier copies in the shared trees that this aggregation did not write again: read
+    from the quarantine Run's SHARED_CANDIDATES (written at supersede time), never moved. Each names the path and, as found
+    at supersede time, whether it existed, its size, mtime and sha256, and whether that sha256 equals this run's earlier
+    product's. A candidate for removal, which is Gregg's decision."""
+    import csv
+    if not QUARANTINE_RUN:
+        return []
+    path = os.path.join(QUARANTINE_RUN[0], SHARED_CANDIDATES)
+    if not os.path.exists(path):
+        return []
+    written = {dest for _, dest, _ in central_copies(os.path.join(run_dir, "Wideband"),
+                                                      os.path.join(run_dir, "detections", "wideband"),
+                                                      _lustre_archive_dir())}
+    rows = []
+    with open(path, newline='') as fh:
+        for c in csv.DictReader(fh):
+            if c['shared_path'] in written:
+                continue
+            seen = (f"exists {c['exists']}" + (f", size {c['size_bytes']} bytes, mtime {c['mtime_utc']}, sha256 "
+                                               f"{c['sha256'] or '-'}" if c['exists'] == 'yes' else ""))
+            same = {'yes': 'the same as', 'no': 'differs from'}.get(c['same_as_earlier'], 'not compared with')
+            row = (c['band'], c['shared_path'],
+                   f"shared copy not written again by this aggregation: left in place, a candidate for removal (Gregg's "
+                   f"decision). At the supersede ({path}): {seen}; {same} this run's earlier product "
+                   f"{c['earlier_product']} (sha256 {c['earlier_sha256'] or '-'})")
+            logger.warning(f"--- Wideband {row[0]} shared copy {row[1]}: {row[2]} ---")
+            rows.append(row)
+    return rows
+
+
+def record_superseded_not_formed(run_dir):
+    """Every quarantined archived product (a top-level Wideband_<band>_*.fits of an archive band directory) that this
+    aggregation did not form again becomes a row of WIDEBAND_NOT_FORMED (band, the product's archived path, its quarantined
+    path and the quarantine Run's manifest); so do this run's earlier copies in the shared trees not written again, listed
+    at supersede time and never moved (shared_copy_rows); QA/wideband_not_formed.csv is written again. Returns the rows
+    added."""
+    added = []
+    for r in SUPERSEDED_ARCHIVE:
+        name = os.path.basename(r['path'])
+        if (os.path.dirname(r['path']) != os.path.join(run_dir, ARCHIVE_BANDS[r['band']])
+                or not name.startswith(f"Wideband_{r['band']}_") or not name.endswith(".fits")
+                or os.path.exists(r['path'])):
+            continue
+        row = (r['band'], r['path'], f"not formed by this aggregation; the earlier aggregation's archived product was "
+                                     f"quarantined to {r['moved_to']} (sha256 {r['sha256']} in {r['manifest']})")
+        logger.warning(f"--- Wideband {row[0]} {name}: {row[2]} ---")
+        added.append(row)
+    added.extend(shared_copy_rows(run_dir))
+    WIDEBAND_NOT_FORMED.extend(added)
+    phase1_exclusions.write_wideband_not_formed(os.path.join(run_dir, "QA", "wideband_not_formed.csv"),
+                                                WIDEBAND_NOT_FORMED)
+    return added
 
 
 # --- HELPER: NOISE ANALYSIS ---
@@ -92,8 +396,8 @@ def _stack_images(img_list, weights, out_path, history_str, center_freq_hz=None)
         Inverse-variance weights (1/rms^2) for each image.
     out_path : str
         Output FITS path.
-    history_str : str
-        HISTORY card to add.
+    history_str : str or list of str
+        HISTORY card(s) to add.
     center_freq_hz : float, optional
         Weighted center frequency in Hz.  Written to CRVAL3 (frequency axis)
         so the header reflects the true co-add center rather than inheriting
@@ -120,7 +424,8 @@ def _stack_images(img_list, weights, out_path, history_str, center_freq_hz=None)
         if weight_sum > 0:
             final_data = data_sum / weight_sum
             ref_header['BTYPE'] = 'Intensity'
-            ref_header['HISTORY'] = history_str
+            for line in ([history_str] if isinstance(history_str, str) else history_str):
+                ref_header['HISTORY'] = line
 
             # Ensure the output data is 2D but retains frequency metadata.
             # astropy.io.fits will set NAXIS=2 for 2D data, potentially
@@ -277,7 +582,7 @@ def _make_3color_png(red_path, green_path, blue_path, out_png, title="",
         logger.error(f"3-color PNG failed: {e}")
 
 
-def _generate_dewarp_summary(run_dir, qa_dir):
+def _generate_dewarp_summary(run_dir, qa_dir, refused=None):
     """Read per-subband warp_stats JSON files and produce a cross-frequency diagnostic plot.
 
     Generates:
@@ -289,8 +594,11 @@ def _generate_dewarp_summary(run_dir, qa_dir):
     """
     import json as json_mod
 
-    # Collect warp stats from all subbands
-    stats_files = sorted(glob.glob(os.path.join(run_dir, "*MHz", "Dewarp_Diagnostics", "warp_stats_*.json")))
+    # Collect warp stats from all subbands (a refused subband's are an earlier attempt's: left out)
+    if refused is None:
+        refused = refused_subbands(run_dir)
+    stats_files = _drop_refused(sorted(glob.glob(os.path.join(run_dir, "*MHz", "Dewarp_Diagnostics", "warp_stats_*.json"))),
+                                run_dir, refused)
     if not stats_files:
         logger.info("No warp stats files found  skipping dewarp summary.")
         return
@@ -428,14 +736,60 @@ def _generate_dewarp_summary(run_dir, qa_dir):
         logger.warning(f"Dewarp summary plot failed: {e}")
 
 
-def run_wideband_stacking(run_dir, catalog_path):
+def run_wideband_stacking(run_dir, catalog_path, refused=None, missing=None):
     logger.info("Starting Wideband Co-addition...")
 
-    bands = {
-        'Red':   (18, 41),
-        'Green': (41, 64),
-        'Blue':  (64, 85)
-    }
+    bands = dict(WIDEBAND_BANDS)
+    # a band, and Full, is formed only from EVERY one of its members (exclusions.wideband_members; Gregg 2026-10-23: "If a
+    # subband is missing the wideband does not get created"), each with its inverse-variance weight and the product's image:
+    # a refused member (never read), a missing one (no image, no refusal record) or one without the image blocks it. Each
+    # product not formed is logged and named in QA/wideband_not_formed.csv. The one exception is 18 MHz (exclusions.
+    # WIDEBAND_OPTIONAL, Gregg 2026-10-17): without it (refused, missing, no weight, no image of the product or interval) Red
+    # forms from the other 4 members and Full from the other 14, no 18 MHz data in them; each such product is logged, named
+    # in QA/wideband_carveout.csv and carries the HISTORY card exclusions.CARVEOUT_HISTORY
+    if refused is None:
+        refused = refused_subbands(run_dir)
+    if missing is None:
+        missing = missing_subbands(run_dir, refused)
+    WIDEBAND_NOT_FORMED.clear()
+    WIDEBAND_CARVEOUT.clear()
+    TENMIN_SLOTS.clear()
+    not_formed_csv = os.path.join(run_dir, "QA", "wideband_not_formed.csv")
+    slots_csv = os.path.join(run_dir, "QA", "tenmin_slots.csv")
+    # the run's LST hour and UTC date (<lst>/<date>/<run label>): its 10-minute images are matched to the hour's canonical
+    # slots (exclusions.slots_of_paths), so t<k> is the same window of the LST hour on every night, in I, V and every band
+    run_lst, run_date = phase1_exclusions.run_cell(run_dir)
+    carveout_csv = os.path.join(run_dir, "QA", "wideband_carveout.csv")
+
+    def not_formed(band, product, why):
+        logger.warning(f"--- Wideband {band} {product} NOT FORMED: {why} ---")
+        WIDEBAND_NOT_FORMED.append((band, product, why))
+
+    def carved(band, product):
+        logger.warning(f"--- Wideband {band} {product}: {phase1_exclusions.CARVEOUT_REASON} ---")
+        WIDEBAND_CARVEOUT.append((band, product, phase1_exclusions.CARVEOUT_REASON))
+
+    def history_of(history, left_out):
+        return [history, phase1_exclusions.CARVEOUT_HISTORY] if left_out else history
+
+    def band_label(band, f_min, f_max, have, left_out):
+        """The HISTORY band label: the band and its span; for a product formed without 18 MHz (the carve-out) the span of
+        the members stacked, e.g. 'Red without 18 MHz (23-41 MHz)', 'Full without 18 MHz (23-82 MHz)'."""
+        if not left_out:
+            return f"{band} ({f_min}-{f_max} MHz)"
+        lo = min(int(sb.replace('MHz', '')) for sb in have)
+        return f"{band} without {' '.join(sb.replace('MHz', ' MHz') for sb in left_out)} ({lo}-{f_max} MHz)"
+
+    def gaps_reason(gaps, weighted_need="no valid V deep image for its inverse-variance weight"):
+        return "member(s) not present: " + "; ".join(
+            f"{sb} " + ("refused by Phase 1" if sb in refused else missing.get(sb) or weighted_need) for sb in gaps)
+
+    def no_stack(why):
+        for b in list(bands) + ['Full']:
+            not_formed(b, 'every product', why)
+        phase1_exclusions.write_wideband_not_formed(not_formed_csv, WIDEBAND_NOT_FORMED)
+        phase1_exclusions.write_wideband_not_formed(carveout_csv, WIDEBAND_CARVEOUT)
+        phase1_exclusions.write_tenmin_slots(slots_csv, TENMIN_SLOTS)
 
     wb_dir = os.path.join(run_dir, "Wideband")
     os.makedirs(wb_dir, exist_ok=True)
@@ -449,6 +803,7 @@ def run_wideband_stacking(run_dir, catalog_path):
     sb_dirs = sorted(glob.glob(os.path.join(run_dir, "*MHz")))
     if not sb_dirs:
         logger.warning("No subband directories found  cannot stack.")
+        no_stack("no subband directory in the run")
         return
 
     logger.info(f"Measuring noise across {len(sb_dirs)} sub-bands...")
@@ -457,6 +812,13 @@ def run_wideband_stacking(run_dir, catalog_path):
             freq_str = os.path.basename(sb_dir).replace('MHz', '')
             freq = float(freq_str)
         except (ValueError, IndexError):
+            continue
+        if os.path.basename(sb_dir) in refused:
+            logger.warning(f"  {freq_str}MHz: refused by Phase 1 -- excluding from stacking ({refused[os.path.basename(sb_dir)]})")
+            continue
+        if os.path.basename(sb_dir) in missing:
+            # its latest attempt did not complete: any image there is an earlier attempt's (exclusions.INCOMPLETE_REASON)
+            logger.warning(f"  {freq_str}MHz: not present -- excluding from stacking ({missing[os.path.basename(sb_dir)]})")
             continue
 
         # Try to find a V deep image in priority order
@@ -484,9 +846,20 @@ def run_wideband_stacking(run_dir, catalog_path):
 
     if not noise_data:
         logger.warning("No valid noise measurements  aborting stacking.")
+        no_stack("no subband with a valid V deep noise measurement")
         return
 
     df_noise = pd.DataFrame(noise_data)
+    weighted = {f"{int(f)}MHz" for f in df_noise['freq']}     # the subbands with an inverse-variance weight
+
+    def members_of(df, band):
+        members = phase1_exclusions.wideband_members(band)
+        return df[[f"{int(f)}MHz" in members for f in df['freq']]]
+
+    def center_hz(sbs):
+        """The inverse-variance weighted center of the subbands sbs (a product formed without 18 MHz)."""
+        rows = df_noise[[f"{int(f)}MHz" in set(sbs) for f in df_noise['freq']]]
+        return _weighted_center_freq_hz(rows['freq'].tolist(), rows['weight'].tolist())
     noise_csv = os.path.join(wb_dir, "thermal_noise.csv")
     df_noise.to_csv(noise_csv, index=False)
     logger.info(f"Saved thermal noise profile to {noise_csv}")
@@ -520,7 +893,7 @@ def run_wideband_stacking(run_dir, catalog_path):
         logger.warning(f"Thermal noise plot failed: {e}")
 
     # Generate dewarping cross-frequency diagnostic
-    _generate_dewarp_summary(run_dir, qa_dir)
+    _generate_dewarp_summary(run_dir, qa_dir, refused)
 
     # ----------------------------------------------------------------
     # 2. Define stacking targets
@@ -553,9 +926,12 @@ def run_wideband_stacking(run_dir, catalog_path):
     wideband_files = {}  # key: (band, pol, cat, taper_label) -> path
 
     for b_name, (f_min, f_max) in bands.items():
-        subset = df_noise[(df_noise['freq'] >= f_min) & (df_noise['freq'] < f_max)]
-        if subset.empty:
+        gaps = phase1_exclusions.wideband_gaps(b_name, weighted)
+        if gaps:
+            not_formed(b_name, 'every product', gaps_reason(gaps))
             continue
+        subset = members_of(df_noise, b_name)
+        band_sbs = [f"{int(f)}MHz" for f in subset['freq']]      # every required member; 18 MHz when it has a weight
 
         logger.info(f"--- Stacking Wideband {b_name} ({f_min}-{f_max} MHz, {len(subset)} sub-bands) ---")
 
@@ -567,10 +943,12 @@ def run_wideband_stacking(run_dir, catalog_path):
         for pol, cat, taper_kw, suffix_kw, file_ext, is_raw, robust_label in transient_targets:
             img_list = []
             weights = []
+            lacking = []      # members without this product's image: the product is not formed
 
             for _, row in subset.iterrows():
                 freq_dir = os.path.join(run_dir, f"{int(row['freq'])}MHz", pol, cat)
                 if not os.path.isdir(freq_dir):
+                    lacking.append(f"{int(row['freq'])}MHz")
                     continue
 
                 # Find matching files  prefer dewarped, fall back to raw
@@ -611,76 +989,82 @@ def run_wideband_stacking(run_dir, catalog_path):
                     else:
                         img_list.append(candidates[0])
                         weights.append(row['weight'])
-
-            if not img_list:
-                continue
+                else:
+                    lacking.append(f"{int(row['freq'])}MHz")
 
             taper_str = "Taper" if taper_kw != 'NoTaper' else "NoTaper"
             robust_str = robust_label
+            have = [sb for sb in band_sbs if sb not in lacking]
+            gaps = phase1_exclusions.wideband_gaps(b_name, have)
+            if gaps:
+                not_formed(b_name, f"{pol} {cat} {taper_str} {robust_str}", f"no image from member(s) {' '.join(gaps)}")
+                continue
+            left_out = phase1_exclusions.wideband_left_out(b_name, have)
+            if not img_list:
+                continue
 
             if cat == '10min':
-                # Group 10min images by interval ordinal and stack each separately.
-                # Within each subband, images are sorted by name (which sorts by
-                # timestamp or interval number), then assigned ordinal tags
-                # t0001, t0002, ... This ensures images from the same interval
-                # across subbands are stacked together even if their timestamps
-                # or naming conventions differ.
-                import re
-                interval_groups = {}
-
-                # First, group candidates by subband frequency
-                from collections import defaultdict
-                per_freq = defaultdict(list)
-                freq_weight = {}
-                for img, w in zip(img_list, weights):
-                    # Extract freq from path: .../{freq}MHz/...
-                    parts = img.split('/')
-                    freq_key = None
-                    for p in parts:
-                        if p.endswith('MHz'):
-                            freq_key = p
-                            break
-                    if freq_key is None:
-                        freq_key = 'unknown'
-                    per_freq[freq_key].append(img)
-                    freq_weight[freq_key] = w
-
-                # Assign ordinal tags within each subband
-                for freq_key, imgs in per_freq.items():
-                    w = freq_weight[freq_key]
-                    for idx, img in enumerate(sorted(imgs)):
-                        ordinal_tag = f"t{idx+1:04d}"
-                        if ordinal_tag not in interval_groups:
-                            interval_groups[ordinal_tag] = ([], [])
-                        interval_groups[ordinal_tag][0].append(img)
-                        interval_groups[ordinal_tag][1].append(w)
-
-                for int_key, (int_imgs, int_weights) in sorted(interval_groups.items()):
+                # The 10-minute images are matched by TIME to the canonical slots of the run's LST hour (exclusions.
+                # slots_of_paths: slot k of six equal windows from LST hh:00 on the run's date; an image belongs to it
+                # when the interval midpoint in its name is inside window k), never by their position in each member's
+                # list: t<k> is slot k, the same window on every night, in I, V and every band, whichever members are
+                # present; a slot this band cannot form leaves t<k> unused here and renumbers nothing. A slot is stacked
+                # only from an image of every required member in it, 18 MHz excepted (the carve-out); two images of one
+                # member in one slot are both refused (a slot collision, which leaves the member without that slot), and
+                # an image in no slot is recorded (its mid-time and why). Every image's slot, or why none, and its interval
+                # length go to the slot record (QA/tenmin_slots.csv)
+                w_of = dict(zip(img_list, weights))
+                sb_of = {f: os.path.relpath(f, run_dir).split(os.sep)[0] for f in img_list}
+                by_k, centers, outside = phase1_exclusions.slots_of_paths(img_list, run_lst, run_date, sb_of.get)
+                product = f"{pol} {cat} {taper_str} {robust_str}"
+                TENMIN_SLOTS.extend(phase1_exclusions.slot_record_rows(b_name, product, by_k, outside, sb_of.get))
+                for f, why in outside:
+                    not_formed(b_name, f, f"{product}: in no 10-minute slot, not stacked: {why}")
+                for k in sorted(by_k):
+                    int_imgs = by_k[k]
+                    int_key = f"t{k:04d}"
+                    when = phase1_exclusions.utc_label(centers[k])
+                    int_members = [sb_of[f] for f in int_imgs]       # one image per member (slots_of_paths)
+                    gaps = phase1_exclusions.wideband_gaps(b_name, int_members)
+                    if gaps:
+                        not_formed(b_name, f"{product} {int_key}",
+                                   f"no interval {int_key} ({when}) image from member(s) {' '.join(gaps)}")
+                        continue
+                    int_left_out = phase1_exclusions.wideband_left_out(b_name, int_members)
                     out_name = f"Wideband_{b_name}_{pol}_{cat}_{taper_str}_{robust_str}_{int_key}.fits"
                     out_path = os.path.join(wb_dir, out_name)
-                    history = (f"Wideband Stack: {b_name} ({f_min}-{f_max} MHz), "
-                               f"{pol} {cat} {taper_str} {robust_str} {int_key}")
-                    if _stack_images(int_imgs, int_weights, out_path, history,
-                                     center_freq_hz=band_center_hz):
+                    history = (f"Wideband Stack: {band_label(b_name, f_min, f_max, int_members, int_left_out)}, "
+                               f"{pol} {cat} {taper_str} {robust_str} {int_key} (slot {k} of LST {run_lst} on "
+                               f"{run_date}, centered {when})")
+                    if _stack_images(int_imgs, [w_of[f] for f in int_imgs], out_path,
+                                     history_of(history, int_left_out),
+                                     center_freq_hz=(center_hz(int_members) if int_left_out else band_center_hz)):
                         logger.info(f"  Stacked: {out_name} ({len(int_imgs)} images)")
                         wideband_files[(b_name, pol, cat, taper_str, robust_str, int_key)] = out_path
+                        if int_left_out:
+                            carved(b_name, f"{product} {int_key}")
             else:
                 out_name = f"Wideband_{b_name}_{pol}_{cat}_{taper_str}_{robust_str}.fits"
                 out_path = os.path.join(wb_dir, out_name)
-                history = f"Wideband Stack: {b_name} ({f_min}-{f_max} MHz), {pol} {cat} {taper_str} {robust_str}"
-                if _stack_images(img_list, weights, out_path, history,
-                                 center_freq_hz=band_center_hz):
+                history = (f"Wideband Stack: {band_label(b_name, f_min, f_max, have, left_out)}, "
+                           f"{pol} {cat} {taper_str} {robust_str}")
+                if _stack_images(img_list, weights, out_path, history_of(history, left_out),
+                                 center_freq_hz=center_hz(have) if left_out else band_center_hz):
                     logger.info(f"  Stacked: {out_name} ({len(img_list)} images)")
                     wideband_files[(b_name, pol, cat, taper_str, robust_str)] = out_path
+                    if left_out:
+                        carved(b_name, f"{pol} {cat} {taper_str} {robust_str}")
 
         # B) Science products (dewarped, not PB-corrected)
         for pol, cat, taper_kw, suffix_kw, file_ext, is_raw, robust_label in science_targets:
             img_list = []
             weights = []
+            lacking = []      # members without this product's image: the product is not formed
 
             for _, row in subset.iterrows():
                 freq_dir = os.path.join(run_dir, f"{int(row['freq'])}MHz", pol, cat)
                 if not os.path.isdir(freq_dir):
+                    lacking.append(f"{int(row['freq'])}MHz")
                     continue
 
                 candidates = glob.glob(os.path.join(freq_dir, f"*{suffix_kw}*{file_ext}"))
@@ -710,20 +1094,30 @@ def run_wideband_stacking(run_dir, catalog_path):
                 if candidates:
                     img_list.append(candidates[0])
                     weights.append(row['weight'])
-
-            if not img_list:
-                continue
+                else:
+                    lacking.append(f"{int(row['freq'])}MHz")
 
             taper_str = "Taper" if taper_kw != 'NoTaper' else "NoTaper"
             robust_str = robust_label
+            have = [sb for sb in band_sbs if sb not in lacking]
+            gaps = phase1_exclusions.wideband_gaps(b_name, have)
+            if gaps:
+                not_formed(b_name, f"{pol} {cat} {taper_str} {robust_str}", f"no image from member(s) {' '.join(gaps)}")
+                continue
+            left_out = phase1_exclusions.wideband_left_out(b_name, have)
+            if not img_list:
+                continue
             out_name = f"Wideband_{b_name}_{pol}_{cat}_{taper_str}_{robust_str}.fits"
             out_path = os.path.join(wb_dir, out_name)
 
-            history = f"Wideband Stack: {b_name} ({f_min}-{f_max} MHz), {pol} {cat} {taper_str} {robust_str}"
-            if _stack_images(img_list, weights, out_path, history,
-                             center_freq_hz=band_center_hz):
+            history = (f"Wideband Stack: {band_label(b_name, f_min, f_max, have, left_out)}, "
+                       f"{pol} {cat} {taper_str} {robust_str}")
+            if _stack_images(img_list, weights, out_path, history_of(history, left_out),
+                             center_freq_hz=center_hz(have) if left_out else band_center_hz):
                 logger.info(f"  Stacked: {out_name} ({len(img_list)} images)")
                 wideband_files[(b_name, pol, cat, taper_str, robust_str)] = out_path
+                if left_out:
+                    carved(b_name, f"{pol} {cat} {taper_str} {robust_str}")
 
     # ----------------------------------------------------------------
     # 3b. Full-band co-adds (all subbands, inverse-variance weighted)
@@ -743,20 +1137,31 @@ def run_wideband_stacking(run_dir, catalog_path):
         ('I', 'NoTaper', 'Robust-0.75-',   '_dewarped.fits',  'Robust-0.75'),
     ]
 
-    full_center_hz = _weighted_center_freq_hz(
-        df_noise['freq'].tolist(), df_noise['weight'].tolist())
-    full_f_min = int(df_noise['freq'].min())
-    full_f_max = int(df_noise['freq'].max())
-    logger.info(f"--- Stacking Full-band ({full_f_min}-{full_f_max} MHz, "
-                f"{len(df_noise)} sub-bands, center {full_center_hz/1e6:.1f} MHz) ---")
+    # Full: every member of the three bands (exclusions.wideband_members('Full')), never a subset; 18 MHz excepted (the
+    # carve-out: Full forms from the other 14)
+    full_gaps = phase1_exclusions.wideband_gaps('Full', weighted)
+    if full_gaps:
+        not_formed('Full', 'every product', gaps_reason(full_gaps))
+        fullband_targets = []
+    else:
+        df_full = members_of(df_noise, 'Full')
+        full_sbs = [f"{int(f)}MHz" for f in df_full['freq']]     # every required member; 18 MHz when it has a weight
+        full_center_hz = _weighted_center_freq_hz(
+            df_full['freq'].tolist(), df_full['weight'].tolist())
+        full_f_min = int(df_full['freq'].min())
+        full_f_max = int(df_full['freq'].max())
+        logger.info(f"--- Stacking Full-band ({full_f_min}-{full_f_max} MHz, "
+                    f"{len(df_full)} sub-bands, center {full_center_hz/1e6:.1f} MHz) ---")
 
     for pol, taper_kw, suffix_kw, file_ext, robust_label in fullband_targets:
         img_list = []
         weights = []
+        lacking = []      # members without this product's image: the product is not formed
 
-        for _, row in df_noise.iterrows():
+        for _, row in df_full.iterrows():
             freq_dir = os.path.join(run_dir, f"{int(row['freq'])}MHz", pol, "deep")
             if not os.path.isdir(freq_dir):
+                lacking.append(f"{int(row['freq'])}MHz")
                 continue
 
             candidates = glob.glob(os.path.join(freq_dir, f"*{suffix_kw}*{file_ext}"))
@@ -785,19 +1190,35 @@ def run_wideband_stacking(run_dir, catalog_path):
             if candidates:
                 img_list.append(candidates[0])
                 weights.append(row['weight'])
-
-        if not img_list:
-            continue
+            else:
+                lacking.append(f"{int(row['freq'])}MHz")
 
         taper_str = "Taper" if taper_kw != 'NoTaper' else "NoTaper"
+        have = [sb for sb in full_sbs if sb not in lacking]
+        gaps = phase1_exclusions.wideband_gaps('Full', have)
+        if gaps:
+            not_formed('Full', f"{pol} deep {taper_str} {robust_label}", f"no image from member(s) {' '.join(gaps)}")
+            continue
+        left_out = phase1_exclusions.wideband_left_out('Full', have)
+        if not img_list:
+            continue
         out_name = f"Wideband_Full_{pol}_deep_{taper_str}_{robust_label}.fits"
         out_path = os.path.join(wb_dir, out_name)
-        history = (f"Wideband Stack: Full ({full_f_min}-{full_f_max} MHz), "
+        history = (f"Wideband Stack: {band_label('Full', full_f_min, full_f_max, have, left_out)}, "
                    f"{pol} deep {taper_str} {robust_label}")
-        if _stack_images(img_list, weights, out_path, history,
-                         center_freq_hz=full_center_hz):
+        if _stack_images(img_list, weights, out_path, history_of(history, left_out),
+                         center_freq_hz=center_hz(have) if left_out else full_center_hz):
             logger.info(f"  Stacked: {out_name} ({len(img_list)} images)")
             wideband_files[('Full', pol, 'deep', taper_str, robust_label)] = out_path
+            if left_out:
+                carved('Full', f"{pol} deep {taper_str} {robust_label}")
+
+    phase1_exclusions.write_wideband_not_formed(not_formed_csv, WIDEBAND_NOT_FORMED)
+    phase1_exclusions.write_wideband_not_formed(carveout_csv, WIDEBAND_CARVEOUT)
+    phase1_exclusions.write_tenmin_slots(slots_csv, TENMIN_SLOTS)
+    logger.info(f"Wideband products not formed: {len(WIDEBAND_NOT_FORMED)}; recorded in {not_formed_csv}. Formed without "
+                f"18 MHz (carve-out): {len(WIDEBAND_CARVEOUT)}; recorded in {carveout_csv}. 10-minute slots of "
+                f"{len(TENMIN_SLOTS)} image(s) recorded in {slots_csv}")
 
     # ----------------------------------------------------------------
     # 4. 3-Color PNGs for dewarped science images
@@ -916,10 +1337,12 @@ def run_wideband_stacking(run_dir, catalog_path):
 
 
 # --- STEP 2: FLUX CHECK ---
-def run_flux_check(run_dir):
+def run_flux_check(run_dir, refused=None):
     logger.info("Running Flux Check (Lustre)...")
+    if refused is None:
+        refused = refused_subbands(run_dir)
     try:
-        flux_check_cutout.run_flux_check(run_dir)
+        flux_check_cutout.run_flux_check(run_dir, exclude_subbands=refused)
         qa_dir = os.path.join(run_dir, "QA")
         # Only attach the diagnostic PNG, not the CSV
         diag_png = os.path.join(qa_dir, "flux_check_diagnostic.png")
@@ -1060,10 +1483,7 @@ def archive_wideband_products(run_dir):
     2. Centralized: /lustre/gh/main/samples/ and /lustre/gh/main/detections/
        With {band_freq} replacing the subband tag.
     """
-    try:
-        from exopipe.common.pipeline_config import LUSTRE_ARCHIVE_DIR
-    except ImportError:
-        LUSTRE_ARCHIVE_DIR = "/lustre/gh/main"
+    LUSTRE_ARCHIVE_DIR = _lustre_archive_dir()
 
     logger.info("--- Archiving Wideband Products ---")
     wb_dir = os.path.join(run_dir, "Wideband")
@@ -1170,10 +1590,30 @@ def archive_wideband_products(run_dir):
 
     logger.info("  Run-local wideband archive complete.")
 
-    # --- Centralized archive ---
+    # --- Centralized archive (central_copies: the one naming of these copies, also used to find them again) ---
+    for src, dest, _ in central_copies(wb_dir, det_wb, LUSTRE_ARCHIVE_DIR):
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.copy2(src, dest)
     lustre_samples_root = os.path.join(LUSTRE_ARCHIVE_DIR, "samples")
     lustre_det_root = os.path.join(LUSTRE_ARCHIVE_DIR, "detections")
+    logger.info(f"  Centralized samples archived to {lustre_samples_root}")
+    logger.info(f"  Centralized detections archived to {lustre_det_root}")
 
+
+def central_copies(wb_dir, det_wb, archive_root):
+    """The archive step's copies into the shared trees <archive_root>/samples and <archive_root>/detections, as [(source
+    file, shared path, band)] in copy order, from an aggregation's Wideband/ (wb_dir: its samples/ and detections/) and
+    detections/wideband (det_wb: its transient search). The one naming of those copies: the archive step copies by it, and
+    an earlier aggregation's copies are listed by it (write_shared_candidates). Reads only the aggregation's own trees.
+      samples:    <root>/samples/{sample}/{target}/{band folder}/{file}  (a file with the band's name, or a CSV), and
+                  <root>/samples/{sample}/{band folder}/{file}  (a loose file at the sample level, every band folder)
+      transients: <root>/detections/transients/{I,V}/{RA hour}/{J-name}/{band folder}/{file}  (a file with the band's name)
+      targets:    <root>/detections/{sample}/{target}/{band folder}/{file}  (a file with the band's name, or a CSV)"""
+    samples_root = os.path.join(archive_root, "samples")
+    det_root = os.path.join(archive_root, "detections")
+    wb_samples = os.path.join(wb_dir, "samples")
+    wb_detects = os.path.join(wb_dir, "detections")
+    out = []
     # Samples: /lustre/gh/main/samples/{sample}/{target}/{band_freq}/
     if os.path.isdir(wb_samples):
         for sample_dir in glob.glob(os.path.join(wb_samples, "*")):
@@ -1183,21 +1623,17 @@ def archive_wideband_products(run_dir):
             for target_dir in glob.glob(os.path.join(sample_dir, "*")):
                 if not os.path.isdir(target_dir):
                     # Loose file at sample level
-                    for band_name, freq_label in band_defs.items():
-                        dest_dir = os.path.join(lustre_samples_root, sample_name, freq_label)
-                        os.makedirs(dest_dir, exist_ok=True)
-                        shutil.copy2(target_dir, dest_dir)
+                    for band_name, freq_label in ARCHIVE_BANDS.items():
+                        out.append((target_dir, os.path.join(samples_root, sample_name, freq_label,
+                                                             os.path.basename(target_dir)), band_name))
                     continue
                 target_name = os.path.basename(target_dir)
-                for band_name, freq_label in band_defs.items():
-                    dest_dir = os.path.join(
-                        lustre_samples_root, sample_name, target_name, freq_label)
+                for band_name, freq_label in ARCHIVE_BANDS.items():
+                    dest_dir = os.path.join(samples_root, sample_name, target_name, freq_label)
                     for root, dirs, files in os.walk(target_dir):
                         for fn in files:
                             if band_name in fn or fn.endswith('.csv'):
-                                os.makedirs(dest_dir, exist_ok=True)
-                                shutil.copy2(os.path.join(root, fn), dest_dir)
-        logger.info(f"  Centralized samples archived to {lustre_samples_root}")
+                                out.append((os.path.join(root, fn), os.path.join(dest_dir, fn), band_name))
 
     # Detections: /lustre/gh/main/detections/transients/{I,V}/{RA_hour}/{J-name}/{band_freq}/
     for det_source in [wb_detects, det_wb]:
@@ -1212,15 +1648,10 @@ def archive_wideband_products(run_dir):
                     continue
                 jname = os.path.basename(jdir)
                 ra_hour = jname[1:3] if len(jname) >= 3 else "00"
-                for band_name, freq_label in band_defs.items():
-                    band_files = [f for f in os.listdir(jdir) if band_name in f]
-                    if band_files:
-                        dest = os.path.join(
-                            lustre_det_root, "transients", stokes,
-                            ra_hour, jname, freq_label)
-                        os.makedirs(dest, exist_ok=True)
-                        for f in band_files:
-                            shutil.copy2(os.path.join(jdir, f), dest)
+                for band_name, freq_label in ARCHIVE_BANDS.items():
+                    for f in [f for f in os.listdir(jdir) if band_name in f]:
+                        out.append((os.path.join(jdir, f),
+                                    os.path.join(det_root, "transients", stokes, ra_hour, jname, freq_label, f), band_name))
 
     # Target-based detections (sample_name/target_name from cutout detection copies)
     if os.path.isdir(wb_detects):
@@ -1233,16 +1664,12 @@ def archive_wideband_products(run_dir):
                     if not os.path.isdir(target_dir):
                         continue
                     target_name = os.path.basename(target_dir)
-                    for band_name, freq_label in band_defs.items():
-                        dest_dir = os.path.join(
-                            lustre_det_root, bn, target_name, freq_label)
+                    for band_name, freq_label in ARCHIVE_BANDS.items():
+                        dest_dir = os.path.join(det_root, bn, target_name, freq_label)
                         for fn in os.listdir(target_dir):
                             if band_name in fn or fn.endswith('.csv'):
-                                os.makedirs(dest_dir, exist_ok=True)
-                                shutil.copy2(
-                                    os.path.join(target_dir, fn), dest_dir)
-
-    logger.info(f"  Centralized detections archived to {lustre_det_root}")
+                                out.append((os.path.join(target_dir, fn), os.path.join(dest_dir, fn), band_name))
+    return out
 
 
 # --- STEP 3b: ARCHIVE PER-SUBBAND PRODUCTS TO RUN-LOCAL ---
@@ -1266,14 +1693,17 @@ def archive_subband_to_runlocal(run_dir):
 
 
 # --- STEP 4: GATHER DETECTIONS ---
-def gather_detections(run_dir):
+def gather_detections(run_dir, refused=None):
     logger.info("Gathering Detections from nodes...")
+    # a refused subband's detections are an earlier attempt's: left out (record_refused_subbands)
+    if refused is None:
+        refused = refused_subbands(run_dir)
 
     all_detection_rows = []  # For unified CSV output
 
     # --- A) Target photometry detections (per-subband + wideband) ---
     det_glob = os.path.join(run_dir, "*MHz", "detections", "*_photometry.csv")
-    csvs = glob.glob(det_glob)
+    csvs = _drop_refused(glob.glob(det_glob), run_dir, refused)
     # Also check wideband samples and detections (multiple levels deep)
     csvs.extend(glob.glob(os.path.join(run_dir, "Wideband", "*_photometry.csv")))
     csvs.extend(glob.glob(os.path.join(
@@ -1319,8 +1749,8 @@ def gather_detections(run_dir):
 
     # --- B) Transient detections (from candidate CSVs written by transient_search) ---
     # Collect all candidate CSVs from subbands and wideband
-    trans_csvs = sorted(glob.glob(os.path.join(
-        run_dir, "*MHz", "detections", "transients", "candidates_*.csv")))
+    trans_csvs = _drop_refused(sorted(glob.glob(os.path.join(
+        run_dir, "*MHz", "detections", "transients", "candidates_*.csv"))), run_dir, refused)
     trans_csvs.extend(sorted(glob.glob(os.path.join(
         run_dir, "detections", "wideband", "transients", "candidates_*.csv"))))
     trans_csvs.extend(sorted(glob.glob(os.path.join(
@@ -1367,7 +1797,7 @@ def gather_detections(run_dir):
                     os.path.join(run_dir, "*MHz", "detections", "transients", stk, "*", "*.png"),
                     os.path.join(run_dir, "detections", "wideband", "transients", stk, "*", "*.png"),
                 ]:
-                    pngs = sorted(glob.glob(search_base))
+                    pngs = _drop_refused(sorted(glob.glob(search_base)), run_dir, refused)
                     for png in pngs:
                         if png not in ATTACHMENT_FILES and len(ATTACHMENT_FILES) < 20:
                             ATTACHMENT_FILES.append(png)
@@ -1376,7 +1806,7 @@ def gather_detections(run_dir):
                         break
 
     # --- C) Solar system detections ---
-    ss_dirs = glob.glob(os.path.join(run_dir, "*MHz", "detections", "SolarSystem", "*"))
+    ss_dirs = _drop_refused(glob.glob(os.path.join(run_dir, "*MHz", "detections", "SolarSystem", "*")), run_dir, refused)
     ss_dirs.extend(glob.glob(os.path.join(run_dir, "detections", "SolarSystem", "*")))
     for ss_dir in ss_dirs:
         if os.path.isdir(ss_dir):
@@ -1452,6 +1882,22 @@ def send_email_report(run_dir):
         except Exception:
             pass
 
+    if REFUSED_SUBBANDS:
+        body += (f"<h4>Subbands refused by Phase 1 ({len(REFUSED_SUBBANDS)}; not used; QA/refused_subbands.csv)</h4><ul>"
+                 + "".join(f"<li>{sb}: {REFUSED_SUBBANDS[sb]}</li>" for sb in sorted(REFUSED_SUBBANDS)) + "</ul>")
+    if MISSING_SUBBANDS:
+        body += (f"<h4>Subbands missing ({len(MISSING_SUBBANDS)}; no images and no refusal record; QA/missing_subbands.csv)"
+                 "</h4><ul>" + "".join(f"<li>{sb}: blocks "
+                                       f"{' '.join(sorted(bands_not_formed({sb: None}))) or 'no band alone'}</li>"
+                                       for sb in sorted(MISSING_SUBBANDS, key=_sb_order)) + "</ul>")
+    if WIDEBAND_NOT_FORMED:
+        body += (f"<h4>Wideband products not formed ({len(WIDEBAND_NOT_FORMED)}; QA/wideband_not_formed.csv)</h4><ul>"
+                 + "".join(f"<li>{b} {p}: {w}</li>" for b, p, w in WIDEBAND_NOT_FORMED) + "</ul>")
+    if WIDEBAND_CARVEOUT:
+        body += (f"<h4>Wideband products formed without 18 MHz ({len(WIDEBAND_CARVEOUT)}; carve-out, Gregg 2026-10-17; "
+                 "QA/wideband_carveout.csv)</h4><ul>" + "".join(f"<li>{b} {p}</li>" for b, p, _ in WIDEBAND_CARVEOUT)
+                 + "</ul>")
+
     body += "<h4>Detections</h4>"
     if EMAIL_REPORT_LINES:
         body += "<ul>" + "".join([f"<li>{l}</li>" for l in EMAIL_REPORT_LINES]) + "</ul>"
@@ -1517,11 +1963,22 @@ if __name__ == "__main__":
     logger.info(f"Targets: {args.targets}")
     logger.info(f"Catalog: {args.catalog}")
 
+    # 0. An earlier aggregation's products are moved aside first: never reused, never deleted (the archived ones
+    # quarantined with a sha256 manifest). Refused subbands: the night record names each; none is used below. When every
+    # subband was refused there is nothing to aggregate: the record and the email name them, and the job exits non-zero.
+    # Missing subbands (no image, or a latest attempt that did not complete): named too; an earlier attempt's images and
+    # detections there are not used either
+    supersede_earlier_aggregation(args.run_dir)
+    refused = record_refused_subbands(args.run_dir)
+    stop_if_every_subband_refused(args.run_dir, refused)
+    missing = record_missing_subbands(args.run_dir, refused)
+    not_used = {**refused, **missing}
+
     # 1. Standard Flux Check
-    run_flux_check(args.run_dir)
+    run_flux_check(args.run_dir, not_used)
 
     # 2. Wideband Stacking & Transient Search
-    run_wideband_stacking(args.run_dir, args.catalog)
+    run_wideband_stacking(args.run_dir, args.catalog, refused, missing)
 
     # 3. Wideband Solar System Photometry
     if solar_system_cutout is not None:
@@ -1535,9 +1992,11 @@ if __name__ == "__main__":
     # 3b. Wideband Target Photometry
     run_wideband_target_photometry(args.run_dir, args.targets)
 
-    # 4. Archive wideband products to run-local and centralized paths
+    # 4. Archive wideband products to run-local and centralized paths; an earlier aggregation's archived product this one
+    # did not form again is named in QA/wideband_not_formed.csv with its quarantined path
     archive_wideband_products(args.run_dir)
+    record_superseded_not_formed(args.run_dir)
 
     # 5. Gather & Report
-    gather_detections(args.run_dir)
+    gather_detections(args.run_dir, not_used)
     send_email_report(args.run_dir)
