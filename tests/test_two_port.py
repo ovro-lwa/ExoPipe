@@ -8,17 +8,20 @@
    URLs become '/'; '/imgs/...' and file paths are left alone; the filters script is keyed by the legacy port, and a filters
    script the rewrite cannot key is refused.
 3. The registry refuses malformed entries, duplicate ids, duplicate legacy ports and argv carrying --port / --inspect.
-4. Two synthetic pages (one module file, written to /tmp, shaped like classify_transients.py: module globals, an App,
-   a BaseHTTPRequestHandler subclass, main() with argparse and ThreadingHTTPServer) served by one Store: each page renders its
-   own title and its own environment (read at import and at request time), also from concurrent threads; a POST writes the
-   page's journal and its redirect is rewritten; the inspection listener renders the read-only page, refuses every POST and
-   hides pages that are not greenlit; static sites are served with their port links rewritten; a page that fails to build
-   gets an error page and the other pages keep serving.
-5. Code trees (the 2026-10-18 defect: one process shared helper modules by name across trees): two trees whose page code and
-   helper module share their names but not their content, served by the front and one backend process per tree - each page
-   renders its own tree's helper whichever tree is built first; /_status reports each backend's tree and the md5 of the code
-   and helper each page imported; a POST is forwarded and written; the inspection listener refuses writes in the front; a
-   dead backend is restarted on the next request; a tree that leaves the registry has its backend stopped.
+4. Two synthetic pages (one module file, written to the temporary directory, shaped like classify_transients.py: module
+   globals, an App, a BaseHTTPRequestHandler subclass, main() with argparse and ThreadingHTTPServer) served by one Store: each
+   page renders its own title and its own environment (read at import and at request time), also from concurrent threads; a
+   POST writes the page's journal and its redirect is rewritten; the inspection listener renders the read-only page, refuses
+   every POST and hides pages that are not greenlit; static sites are served with their port links rewritten; a page that
+   fails to build gets an error page and the other pages keep serving; pages sharing a labels directory share its labels lock
+   file.
+5. Code trees and pages (the 2026-10-18 defect: one process shared helper modules by name across trees; the 2026-12-01 outage:
+   one page's build blocked every page of its tree): two trees whose page code and helper module share their names but not
+   their content, served by the front and one backend process per PAGE - each page renders its own tree's helper whichever
+   tree is built first; two pages of one tree have two processes; both listeners of a page are answered by its one process;
+   /_status reports each backend's page and tree and the md5 of the code and helper each page imported; a POST is forwarded
+   and written; the inspection listener refuses writes in the front; a dead backend is restarted on the next request; a page
+   that leaves the registry has its backend stopped.
 7. Static-site lists (Gregg 2026-11-19): a static entry with "lists" answers GET list/state, POST list and POST list/user on both
    listeners, writing the review pages' list files (users.json, users/<slug>/<list>.csv) with ra, dec and title from the site's
    ids file; another run's rows stay; unknown sources, lists, people and names are refused; a site without "lists" has no list
@@ -36,12 +39,13 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 import threading
 import urllib.parse
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
-TMP = '/tmp/exopipe3_tests_two_port'
+TMP = os.path.join(tempfile.gettempdir(), 'ex3_tp')   # TMPDIR decides (a cluster run: /fast, never /tmp); short: socket paths in it
 
 from exopipe.phase3.lib.serve import two_port as TP   # noqa: E402
 
@@ -306,8 +310,10 @@ def test_pages():
     jr = os.path.join(run_a, 'judgements', 'judgements.jsonl')
     check('POST: the page writes its journal (its own labels dir) and its redirect is rewritten',
           s == 303 and loc == '/p/pb/source/J7' and os.path.exists(jr) and 'J7' in open(jr).read(), (s, loc))
-    check('pages sharing a labels dir share one write lock', st.pages[('pb', False)].write_lock is st.write_locks[
-        os.path.realpath(os.path.join(run_a, 'judgements'))])
+    lab = os.path.realpath(os.path.join(run_a, 'judgements'))
+    check('pages sharing a labels dir share one labels lock FILE, in that labels dir (taken by the POST)',
+          TP.labels_lock_path(lab) == os.path.join(lab, TP.LABELS_LOCK_NAME) and os.path.exists(TP.labels_lock_path(lab))
+          and not hasattr(st, 'write_locks') and not hasattr(st.pages[('pb', False)], 'write_lock'))
     s, h, b = get('pa', '/source/J1', inspect=True)
     check('inspection: the read-only page (no form)', s == 200 and b'<form' not in b and b'J1' in b, b)
     s, h, b = get('pa', '/source/J1')
@@ -610,17 +616,26 @@ def test_trees():
         s2, _, b2 = go('ta2')
         check('trees: tree B renders its own helper', sb == 200 and b'helper=B' in bb and b'B1' in bb, (sb, bb[:160]))
         check('trees: tree A renders its own helper although tree B was built first', sa == 200 and b'helper=A' in ba, (sa, ba[:160]))
-        check('trees: a second page of tree A shares tree A\'s backend and helper', s2 == 200 and b'helper=A' in b2)
-        check('trees: one backend process per tree', len(be.procs) == 2 and len({p.pid for p, _ in be.procs.values()}) == 2,
-              list(be.procs))
+        check('trees: a second page of tree A renders tree A\'s helper', s2 == 200 and b'helper=A' in b2)
+        check('pages: one backend process per PAGE (two pages of one tree: two processes)',
+              set(be.procs) == {'ta1', 'ta2', 'tb1'} and len({b.proc.pid for b in be.procs.values()}) == 3, list(be.procs))
         check('trees: responses are rewritten under /p/<id> as before', b'href="/p/ta1/source/J1"' in ba, ba[:300])
+        pid_ta1 = be.procs['ta1'].proc.pid
+        s, _, b = go('ta1', '/source/J1', inspect=True)
+        check('pages: the inspection listener of a page is answered by the page\'s one process',
+              s == 200 and be.procs['ta1'].proc.pid == pid_ta1 and set(be.procs) == {'ta1', 'ta2', 'tb1'}, (s, list(be.procs)))
         s, _, b = TP.front_request(st, be, False, 'GET', '/_status', {})
         rep = json.loads(b)
-        bytree = {x['tree']: x for x in rep['backends']}
-        a = bytree.get(os.path.realpath(trees['treeA']), {})
+        bypage = {x['page']: x for x in rep['backends']}
+        a = bypage.get('ta1', {})
         pa = (a.get('pages') or {}).get('ta1') or {}
         hm = (pa.get('helpers') or {}).get('helper_mod')
-        check('status: each backend reports its tree', set(bytree) == {os.path.realpath(trees[t]) for t in trees}, list(bytree))
+        check('status: each backend reports its page and its tree',
+              {p: x['tree'] for p, x in bypage.items()} == {'ta1': os.path.realpath(trees['treeA']),
+                                                            'ta2': os.path.realpath(trees['treeA']),
+                                                            'tb1': os.path.realpath(trees['treeB'])}, list(bypage))
+        check('status: both listeners of a page are built in its one backend, and no other page there',
+              set((a.get('built') or {})) == {'ta1', 'ta1:inspection'}, list((a.get('built') or {})))
         check('status: a page reports the md5 of the code and of the helper it imported',
               pa.get('code', [None, None])[1] == TP.md5_file(os.path.join(trees['treeA'], 'page.py'))
               and hm and hm[1] == TP.md5_file(os.path.join(trees['treeA'], 'helper_mod.py')), pa)
@@ -641,21 +656,21 @@ def test_trees():
         s, _, b = TP.front_request(st, be, True, 'GET', '/p/ta1/source/J1', {TP.LISTENER_HEADER: 'review'})
         check('trees: ... and a forged header on the inspection listener still gets the read-only page',
               s == 200 and b'<form' not in b, b[:200])
-        old_pid = be.procs[os.path.realpath(trees['treeA'])][0].pid
-        be.procs[os.path.realpath(trees['treeA'])][0].kill()
-        be.procs[os.path.realpath(trees['treeA'])][0].wait()
+        old = be.procs['ta1'].proc
+        old.kill()
+        old.wait()
         s, _, b = go('ta1')
-        new_pid = be.procs[os.path.realpath(trees['treeA'])][0].pid
-        check('trees: a dead backend is restarted on the next request', s == 200 and b'helper=A' in b and new_pid != old_pid,
-              (s, old_pid, new_pid))
+        new_pid = be.procs['ta1'].proc.pid
+        check('pages: a dead backend is restarted on the next request', s == 200 and b'helper=A' in b and new_pid != old.pid,
+              (s, old.pid, new_pid))
         write_registry(reg, pages[:2])
         os.utime(reg, (os.path.getmtime(reg) + 5,) * 2)
-        bproc = be.procs[os.path.realpath(trees['treeB'])][0]
+        bproc = be.procs['tb1'].proc
         s, _, b = go('ta1')
-        check('trees: a tree that leaves the registry has its backend stopped',
-              os.path.realpath(trees['treeB']) not in be.procs and bproc.poll() is not None, list(be.procs))
+        check('pages: a page that leaves the registry has its backend stopped',
+              'tb1' not in be.procs and bproc.poll() is not None, list(be.procs))
     finally:
-        procs = [p for p, _ in be.procs.values()]
+        procs = [b.proc for b in be.procs.values()]
         be.stop_all()
         check('trees: every backend stops with the front', all(p.poll() is not None for p in procs))
 

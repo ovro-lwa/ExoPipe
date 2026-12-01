@@ -59,13 +59,14 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import types
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
-TMP = '/tmp/exopipe3_tests_publish_pointer'
+TMP = os.path.join(tempfile.gettempdir(), 'exopipe3_tests_publish_pointer')   # TMPDIR decides (a cluster run: /fast)
 
 from exopipe.phase3.config import CFG                      # noqa: E402
 from exopipe.phase3.core.record import Refusal             # noqa: E402
@@ -673,7 +674,7 @@ def test_judgements_after_switch():
     holding, order = threading.Event(), []
 
     def post_in_flight():
-        with TP.post_lock(threading.Lock(), os.path.realpath(os.path.join(U, J))):
+        with TP.post_lock(os.path.realpath(os.path.join(U, J))):
             holding.set()
             time.sleep(0.5)
             with open(os.path.join(U, J, 'judgements.jsonl'), 'a') as f:     # through the pointer, as the page writes
@@ -1238,7 +1239,7 @@ def test_review_round2():
     TP.LOCK_DIR = f'{d}/legacy_locks'
     try:
         legacy = os.path.join(TP.LOCK_DIR, hashlib.md5(lab.encode()).hexdigest() + '.lock')
-        with TP.post_lock(threading.Lock(), lab) as jlp:
+        with TP.post_lock(lab) as jlp:
             pass
         check('a versioned labels directory without a legacy lock file on this node: the journal lock only (none created)',
               jlp == TP.journal_lock_file(versions.root_of(VR), J) and not os.path.exists(legacy), jlp)
@@ -1248,7 +1249,7 @@ def test_review_round2():
         got = []
 
         def poster():
-            with TP.post_lock(threading.Lock(), lab):
+            with TP.post_lock(lab):
                 got.append(time.time())
         t = threading.Thread(target=poster)
         t.start()
