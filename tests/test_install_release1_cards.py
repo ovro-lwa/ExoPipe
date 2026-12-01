@@ -346,30 +346,31 @@ def test_night_strategy():
     h = hdr(f'{fd}/{f0}')
     head = open(f'{fd}/provenance_nights.csv').readline().strip()
     rows = {r['date']: r for r in csv.DictReader(open(f'{fd}/provenance_nights.csv'))}
-    ok('strategy: the table gains AOFSTRAT AOFSHA AOFVER after CALBP', head == ','.join(
-        ['date'] + list(R1.PROV6) + ['AOFSTRAT', 'AOFSHA', 'AOFVER', 'unsourced']), head)
+    ok('strategy: the table gains AOFSTRAT AOFSHA AOFVER AOFCOL after CALBP', head == ','.join(
+        ['date'] + list(R1.PROV6) + ['AOFSTRAT', 'AOFSHA', 'AOFVER', 'AOFCOL', 'unsourced']), head)
     want_sha = f'{SHA_A}:{",".join(mem[:-1])};{SHA_B}:{mem[-1]}'
     r1 = rows[ref]
-    ok('strategy: a night of two strategies - grouped by subband as P1RUN, one AOFlagger version, nothing unsourced',
-       (r1['AOFSTRAT'], r1['AOFSHA'], r1['AOFVER'], r1['unsourced'])
-       == (f'LWA_opt_GH1_xyyx.lua:{",".join(mem[:-1])};LWA_other_test.lua:{mem[-1]}', want_sha, '3.4.0', ''), r1)
+    ok('strategy: a night of two strategies - grouped by subband as P1RUN, one AOFlagger version, a record without '
+       'data_column reads AOFCOL DATA, nothing unsourced',
+       (r1['AOFSTRAT'], r1['AOFSHA'], r1['AOFVER'], r1['AOFCOL'], r1['unsourced'])
+       == (f'LWA_opt_GH1_xyyx.lua:{",".join(mem[:-1])};LWA_other_test.lua:{mem[-1]}', want_sha, '3.4.0', 'DATA', ''), r1)
     r2 = rows[NIGHTS[2]]
-    ok('strategy: an incomplete record in one subband - all three blank, the reason names the file and the missing field',
-       (r2['AOFSTRAT'], r2['AOFSHA'], r2['AOFVER']) == ('', '', '') and r2['CALBP'] == '/cal/bp.bcal'
-       and all(f'{k}: ' in r2['unsourced'] for k in R1.AOF3)
+    ok('strategy: an incomplete record in one subband - all four blank, the reason names the file and the missing field',
+       (r2['AOFSTRAT'], r2['AOFSHA'], r2['AOFVER'], r2['AOFCOL']) == ('', '', '', '') and r2['CALBP'] == '/cal/bp.bcal'
+       and all(f'{k}: ' in r2['unsourced'] for k in R1.AOF_COLS)
        and f'/{mem[0]}/provenance.json: aoflagger_flags has no strategy_sha256 (an incomplete record)' in r2['unsourced'],
        r2['unsourced'])
     r0 = rows[NIGHTS[0]]
     ok('strategy: a night with no Phase 2 log - blank with P1RUN\'s reason', (r0['AOFSTRAT'], r0['AOFSHA']) == ('', '')
        and 'AOFSHA: no Phase 2 log' in r0['unsourced'], r0['unsourced'])
     ok('strategy: no strategy card in any header (a master\'s cards are its reference night\'s; the table holds each night)',
-       not any(k in h for k in R1.AOF3) and rep['files'][f0]['added'] == list(R1.PROV6) + ['MDWSTAT'],
+       not any(k in h for k in R1.AOF_COLS) and rep['files'][f0]['added'] == list(R1.PROV6) + ['MDWSTAT'],
        rep['files'][f0]['added'])
     # phase1_aof's own refusals
     p1, run = f'{p1root}/{LST}/{NIGHTS[2]}', f'Run_{NIGHTS[2].replace("-", "")}_020000'
     v, why, present = R1.phase1_aof(p1, run, mem[1], LST, NIGHTS[2])
-    ok('strategy: phase1_aof of a complete record - the three values and the file', v == dict(
-        AOFSTRAT='LWA_opt_GH1_xyyx.lua', AOFSHA=SHA_A, AOFVER='3.4.0') and present and why.endswith('/provenance.json'), (v, why))
+    ok('strategy: phase1_aof of a complete record - the four values (AOFCOL DATA: no data_column) and the file', v == dict(
+        AOFSTRAT='LWA_opt_GH1_xyyx.lua', AOFSHA=SHA_A, AOFVER='3.4.0', AOFCOL='DATA') and present and why.endswith('/provenance.json'), (v, why))
     pj = f'{p1}/{run}/{mem[1]}/provenance.json'
     d = json.load(open(pj))
     cases = []
@@ -379,7 +380,13 @@ def test_night_strategy():
             ('not a record', lambda x: x.update(aoflagger_flags='LWA_other_test.lua'), 'aoflagger_flags is not a record (str)',
              True),
             ('no record', lambda x: x.pop('aoflagger_flags'), 'no aoflagger_flags record (no strategy recorded)', False),
-            ('another night', lambda x: x.update(obs_date=NIGHTS[0]), 'obs_date do not match this subband / night', True)):
+            ('another night', lambda x: x.update(obs_date=NIGHTS[0]), 'obs_date do not match this subband / night', True),
+            ('an unknown column', lambda x: x['aoflagger_flags'].update(data_column='MODEL_DATA'),
+             "data_column 'MODEL_DATA' is not one of DATA/CORRECTED_DATA", True),
+            ('an empty column', lambda x: x['aoflagger_flags'].update(data_column=' '),
+             "data_column ' ' is not one of DATA/CORRECTED_DATA", True),
+            ('a non-string column', lambda x: x['aoflagger_flags'].update(data_column=None),
+             "data_column 'None' is not one of DATA/CORRECTED_DATA", True)):
         x = json.loads(json.dumps(d))
         edit(x)
         json.dump(x, open(pj, 'w'))
@@ -388,8 +395,9 @@ def test_night_strategy():
     v, why, present = R1.phase1_aof(p1, 'Run_19990101_000000', mem[1], LST, NIGHTS[2])
     cases.append(('no file', v is None and 'has no aoflagger_flags record (no strategy recorded)' in why and not present, why,
                   present))
-    ok('strategy: phase1_aof refuses a non-sha256 checksum, a non-record, a missing record, another night\'s file and a '
-       'missing file, each with its reason (present only where the file holds the key)', all(c[1] for c in cases),
+    ok('strategy: phase1_aof refuses a non-sha256 checksum, a non-record, a missing record, another night\'s file, a '
+       'data_column that is not DATA or CORRECTED_DATA (unknown, blank, not a string) and a missing file, each with its reason '
+       '(present only where the file holds the key)', all(c[1] for c in cases),
        [c for c in cases if not c[1]])
     # v2's CPU Phase 1 writes the record into its QA staging record (no provenance.json): the second writer
     json.dump(d, open(pj, 'w'))
@@ -405,7 +413,8 @@ def test_night_strategy():
     good = dict(subband=sb, found=['a.ms'], aoflagger_flags=rec(SHA_A))
     sc = []
     v, why, present = staged('Run_20300101_000001', good)
-    sc.append(('staging record only', v == dict(AOFSTRAT='LWA_opt_GH1_xyyx.lua', AOFSHA=SHA_A, AOFVER='3.4.0') and present
+    sc.append(('staging record only', v == dict(AOFSTRAT='LWA_opt_GH1_xyyx.lua', AOFSHA=SHA_A, AOFVER='3.4.0', AOFCOL='DATA')
+               and present
                and why.endswith(f'/QA/staging_record_{sb}.json')
                and R1.phase1_bp(p1, 'Run_20300101_000001', sb, LST, NIGHTS[2])[0] is None, why))
     prov = dict(subband=sb, obs_date=NIGHTS[2], lst_label=LST, bp_table='/cal/bp.bcal', aoflagger_flags=rec(SHA_A))
@@ -413,6 +422,13 @@ def test_night_strategy():
     sc.append(('both writers agree', v is not None and present and ' = ' in why, why))
     v, why, present = staged('Run_20300101_000003', good, dict(prov, aoflagger_flags=rec(SHA_B)))
     sc.append(('the two writers differ', v is None and present and 'record different strategies' in why, why))
+    colrec = dict(rec(SHA_A), data_column='CORRECTED_DATA')
+    v, why, present = staged('Run_20300101_000004', dict(good, aoflagger_flags=colrec))
+    sc.append(('a record with data_column CORRECTED_DATA -> AOFCOL CORRECTED_DATA', v is not None and present
+               and v['AOFCOL'] == 'CORRECTED_DATA', (v, why)))
+    v, why, present = staged('Run_20300101_000005', dict(good, aoflagger_flags=colrec), dict(prov, aoflagger_flags=rec(SHA_A)))
+    sc.append(('the two writers differ only in the column (one records CORRECTED_DATA, one none = DATA)', v is None and present
+               and 'record different strategies' in why, why))
     v, why, present = staged('Run_20300101_000004', dict(subband=sb, found=['a.ms']))
     sc.append(('a staging record without the record (shown, never left out)', v is None and present
                and f'staging_record_{sb}.json: no aoflagger_flags record' in why, why))

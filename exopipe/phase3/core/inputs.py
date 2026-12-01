@@ -47,8 +47,9 @@ Phase 2 took each member subband from (the Science directory's log). core/record
 The run's AOFlagger strategy rides along (PEEL-DECISIONS-7-GREGG-20261130 (e), Gregg 2026-11-30: "Join, with each night's strategy
 recorded in its provenance."): phase1_strategy reads the 'aoflagger_flags' record (phase1/aoflagger_step.qa_fields) from either
 writer, the GPU engine's provenance.json (step 5b) or v2's CPU Phase 1 staging record QA/staging_record_<subband>.json, and the code
-carries 'aoflagger_flags' = its strategy, strategy_sha256 and aoflagger_version, or {'refused': why} for a broken record; a run with
-neither (every Phase 1 run before 2026-11-30) carries no 'aoflagger_flags', so its unit records are unchanged.
+carries 'aoflagger_flags' = its strategy, strategy_sha256, aoflagger_version and data_column (DATA when the record has none),
+or {'refused': why} for a broken record; a run with neither (every Phase 1 run before 2026-11-30) carries no 'aoflagger_flags',
+so its unit records are unchanged.
 
 Frame file names (Phase 1): old era '<sb>-Pilot-Snapshot-<ts>-<I|V>-image.fits[.fs|.fz]' in snapshots/; new era
 '<sb>-Pilot-Snapshot-<ts>-image.fits' = Stokes V in snapshots/, '<sb>-Clean-Snapshot-<ts>-image.fits' = Stokes I in
@@ -210,6 +211,12 @@ PROVENANCE_NAME = 'provenance.json'          # Phase 1 writes one per run and su
 PHASE1_CODE_KEYS = ('pipeline_version', 'pipeline_branch', 'package_version', 'started_at')   # pipeline_version = the Orca commit
 PHASE1_AOF_RECORD = 'aoflagger_flags'        # Phase 1 step 3's record (phase1/aoflagger_step.qa_fields)
 PHASE1_AOF_FIELDS = ('strategy', 'strategy_sha256', 'aoflagger_version')
+# The column AOFlagger computed its flags from (RULING-20261201-GSI-PORT-KEEPS-PRE-V2-EXOPIPE-DESIGN-AMEND: the calibrated, peeled
+# CORRECTED_DATA). Optional in the record: every record written before that ruling's fix flagged the concat's raw DATA (the
+# command had no -column), so an absent field reads as DATA; a present field must name one of PHASE1_AOF_COLUMNS.
+PHASE1_AOF_COLUMN = 'data_column'
+PHASE1_AOF_COLUMN_ABSENT = 'DATA'
+PHASE1_AOF_COLUMNS = ('DATA', 'CORRECTED_DATA')
 PHASE1_STAGING_RECORD = 'staging_record_{subband}.json'   # v2's CPU Phase 1: <run>/<subband>/QA/<this> (pipeline_utils)
 _SHA256_HEX = re.compile(r'^[0-9a-f]{64}$')
 _CODE_CACHE = {}         # provenance file -> ((size, mtime_ns), code)
@@ -246,7 +253,9 @@ def _stat_key(path):
 
 def phase1_strategy(run_dir, subband, expect=None):
     """One run's subband AOFlagger strategy as Phase 1 recorded it (PHASE1_AOF_RECORD, phase1/aoflagger_step.qa_fields):
-    (values {field: str} for PHASE1_AOF_FIELDS or None, the source or the reason, present). Two writers:
+    (values {field: str} for PHASE1_AOF_FIELDS plus PHASE1_AOF_COLUMN, or None; the source or the reason; present). The
+    column is 'DATA' when the record has no PHASE1_AOF_COLUMN (every record before the 12-01 column fix); a present column
+    that is not one of PHASE1_AOF_COLUMNS is refused. Two writers:
     <run_dir>/<subband>/provenance.json (the GPU engine, step 5b) and <run_dir>/<subband>/QA/staging_record_<subband>.json
     (v2's CPU Phase 1, which writes the record on every image stage); each file's 'subband' (and for provenance.json the
     keys of ``expect``, e.g. obs_date, lst_label) must match. ``present`` is True when provenance.json holds the record or
@@ -306,6 +315,12 @@ def phase1_strategy(run_dir, subband, expect=None):
             got.append((None, f'{path}: {PHASE1_AOF_RECORD} has no {",".join(miss)} (an incomplete record)'))
             continue
         vals = {k: rec[k].strip() for k in PHASE1_AOF_FIELDS}
+        col = rec.get(PHASE1_AOF_COLUMN, PHASE1_AOF_COLUMN_ABSENT)
+        if not isinstance(col, str) or col.strip() not in PHASE1_AOF_COLUMNS:
+            got.append((None, f'{path}: {PHASE1_AOF_RECORD} {PHASE1_AOF_COLUMN} {str(col)[:24]!r} is not one of '
+                              f'{"/".join(PHASE1_AOF_COLUMNS)}'))
+            continue
+        vals[PHASE1_AOF_COLUMN] = col.strip()
         if not _SHA256_HEX.match(vals['strategy_sha256']):
             got.append((None, f'{path}: {PHASE1_AOF_RECORD} strategy_sha256 {vals["strategy_sha256"][:24]!r} is not a sha256'))
             continue

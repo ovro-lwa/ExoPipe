@@ -366,7 +366,7 @@ def test_phase1_code_recorded():
               and [(n, sb, c['run'], c['pipeline_version'], c.get('pipeline')) for n, sb, c in gc] ==
               [('18h_2030-01-05', '41MHz', 'Run_GSItest_v1', 'cccc333', 'gpu-subband-imaging')]
               and 'pipeline' not in I.phase1_code_of(older_frame)[0][2], gc)
-        aof3 = {k: AOF_REC[k] for k in ('strategy', 'strategy_sha256', 'aoflagger_version')}
+        aof3 = dict({k: AOF_REC[k] for k in ('strategy', 'strategy_sha256', 'aoflagger_version')}, data_column='DATA')
         check('phase1_code_of: a run whose provenance.json holds the aoflagger_flags record carries its strategy, sha256 and '
               'AOFlagger version (the counts left out); a run without the record carries no \'aoflagger_flags\'',
               gc[0][2].get('aoflagger_flags') == aof3
@@ -379,6 +379,15 @@ def test_phase1_code_recorded():
         c1 = I.phase1_code(v2r, '41MHz')
         json.dump({'subband': '41MHz', 'aoflagger_flags': dict(AOF_REC, strategy_sha256='abc')}, open(sr, 'w'))
         c2 = I.phase1_code(v2r, '41MHz')
+        json.dump({'subband': '41MHz', 'aoflagger_flags': dict(AOF_REC, data_column='CORRECTED_DATA')}, open(sr, 'w'))
+        c5 = I.phase1_code(v2r, '41MHz')
+        json.dump({'subband': '41MHz', 'aoflagger_flags': dict(AOF_REC, data_column='corrected')}, open(sr, 'w'))
+        c6 = I.phase1_code(v2r, '41MHz')
+        check('phase1_code: data_column is carried (CORRECTED_DATA as recorded; DATA when the record has none, the records '
+              'before the 12-01 column fix); a column that is not DATA or CORRECTED_DATA is refused',
+              c5.get('aoflagger_flags') == dict(aof3, data_column='CORRECTED_DATA') and c1['aoflagger_flags']['data_column'] == 'DATA'
+              and set(c6.get('aoflagger_flags', {})) == {'refused'} and 'is not one of DATA/CORRECTED_DATA' in c6['aoflagger_flags']['refused'],
+              (c5, c6))
         check('phase1_code: a v2 CPU run (staging record, no provenance.json) carries its strategy beside the missing '
               'provenance; a broken record is carried as {\'refused\': why}, never as unchecked values',
               c1.get('aoflagger_flags') == aof3 and c1['pipeline_version'] is None and 'no provenance.json' in c1['missing']
