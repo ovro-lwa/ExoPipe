@@ -752,6 +752,40 @@ def test_a_48_minute_hour_whose_midpoints_collide_refuses_both_images(tmp_path, 
     assert unread and all(r['interval_s'].startswith('(DATE-OBS not read: ') for r in unread), unread[:1]   # empty stubs
 
 
+def test_a_name_600_s_before_its_date_obs_is_refused_and_never_counts_toward_a_collision(tmp_path, monkeypatch):
+    """73 MHz has an extra I image named 08:37:48, inside slot 2's window beside its real slot-2 image, whose DATE-OBS is
+    600 s after that name time: its name time is not after DATE-OBS (inconsistent time metadata), so it is refused before
+    any slot, recorded with both times, never stacked, and not counted toward a collision. The real slot-2 image is
+    admitted, and every band forms every slot from exactly the images of the same run without the extra image."""
+    base_dir = _p1_run_dir(tmp_path / 'base')
+    _, base, base_rows = _p1_stack(monkeypatch, base_dir)
+    run_dir = _p1_run_dir(tmp_path)
+    bad = os.path.join(run_dir, '73MHz', 'I', '10min', '73MHz-I-Taper-10min-20241228_083748-Robust-0-image_dewarped.fits')
+    t = EX.interval_time_s(bad)
+    _fits(bad, _iso(t + 600))
+    by_k, _, outside = EX.slots_of_paths([bad], NIGHT_LST, NIGHT_DATE)
+    why = (f'name time not after DATE-OBS: mid-time 2024-12-28T08:37:48Z is not after DATE-OBS {_iso(t + 600)} '
+           f'(2 x (name time - DATE-OBS) = -1200.0 s); inconsistent time metadata')
+    assert by_k == {} and outside == [(bad, why)], outside
+    PPS, stacked, rows = _p1_stack(monkeypatch, run_dir)
+    assert rows == [('Blue', bad, f'I 10min Taper Robust-0: in no 10-minute slot, not stacked: {why}')], rows
+    assert base_rows == []
+    rel = lambda d, root: {n: sorted(os.path.relpath(p, root) for p in imgs) for n, imgs in d.items()}
+    assert rel(stacked, run_dir) == rel(base, base_dir)                     # the rest of the run is unaffected
+    assert set(stacked) == _formed(BANDS)
+    t2 = stacked['Blue_I_10min_Taper_Robust-0_t0002']
+    assert bad not in t2 and [p for p in t2 if '/73MHz/' in p] and all('20241228_083848' in p for p in t2), t2
+    rec = {r['image']: r for r in _csv(os.path.join(run_dir, 'QA', 'tenmin_slots.csv'))
+           if r['product'] == 'I 10min Taper Robust-0'}
+    r = rec[bad]
+    assert (r['band'], r['member'], r['mid_time_utc'], r['date_obs_utc'], r['interval_s'], r['slot'], r['tag'],
+            r['status'], r['reason']) == ('Blue', '73MHz', '2024-12-28T08:37:48Z', _iso(t + 600), '-1200.0', '', '',
+                                          'refused: name time not after DATE-OBS', why), r
+    real2 = [p for p in t2 if '/73MHz/' in p][0]
+    assert (rec[real2]['slot'], rec[real2]['tag'], rec[real2]['status']) == ('2', 't0002', 'admitted')
+    assert [p for p, x in rec.items() if x['status'] != 'admitted'] == [bad]
+
+
 def test_an_image_outside_every_window_is_recorded_not_stacked(tmp_path, monkeypatch):
     """73 MHz has two extra I images, at 08:18:51 (before the hour's first window) and 09:28:36 (after its last): each is
     recorded with its mid-time and the hour's span, never stacked; every Blue slot is formed as without them"""

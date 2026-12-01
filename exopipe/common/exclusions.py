@@ -347,8 +347,10 @@ def slots_of_paths(paths, lst, date, member_of=None):
     """The 10-minute images paths by canonical slot of LST hour lst on UTC date date (interval_slots): ({k: [paths]},
     {k: slot k's center}, [(path, why)]). An image is admitted to slot k when the interval midpoint in its name is inside
     window k (slot_containing). Every other image is in no slot, and its why begins with the reason: 'no time' (no
-    YYYYMMDD_HHMMSS in its name), 'no slots' (the run's LST label or date gives none), 'outside every window', 'slot
-    collision' (two or more images of one member, member_of(path) (default member_of_name), in one slot: all of them, none
+    YYYYMMDD_HHMMSS in its name), 'no slots' (the run's LST label or date gives none), 'name time not after DATE-OBS'
+    (its name's midpoint is at or before its header's DATE-OBS, the interval's first timestep: inconsistent time metadata,
+    refused before any slot and never counted in a collision; a header that cannot be read is not judged here, and the
+    slot record shows why), 'outside every window', 'slot collision' (two or more images of one member, member_of(path) (default member_of_name), in one slot: all of them, none
     chosen) or 'both occurrences' (a run is one LST hour: when the date holds the hour twice and the images fall in both,
     none is admitted); then the mid-time."""
     import collections
@@ -365,6 +367,11 @@ def slots_of_paths(paths, lst, date, member_of=None):
             continue
         if no_slots:
             outside.append((p, f"no slots: mid-time {utc_label(t)}; {no_slots}"))
+            continue
+        d_obs, start, _ = date_obs_s(p)
+        if start is not None and t <= start:             # a midpoint cannot precede the interval's first timestep
+            outside.append((p, f"name time not after DATE-OBS: mid-time {utc_label(t)} is not after DATE-OBS {d_obs} "
+                               f"(2 x (name time - DATE-OBS) = {2.0 * (t - start):.1f} s); inconsistent time metadata"))
             continue
         s = slot_containing(t, slots)
         if s is None:
@@ -407,22 +414,30 @@ def interval_length_s(path):
     earlier names carry the old evenly spaced midpoint, which is off when the hour has gaps (a negative length shows a name
     earlier than its interval's start), so their length is approximate. The header is read with ordinary reads (memmap=False). When
     either time cannot be read: ('', '', the reason)."""
-    import warnings
-    from astropy.io import fits
-    from astropy.time import Time
     t = interval_time_s(path)
     if t is None:
         return '', '', 'no interval time in the name'
+    d_obs, start, note = date_obs_s(path)
+    if start is None:
+        return '', '', note
+    return d_obs, f"{2.0 * (t - start):.1f}", ''
+
+
+def date_obs_s(path):
+    """(DATE-OBS, its time in s since 1970 as Unix time (no leap seconds, as the name's time), '') of an image's header,
+    read with ordinary reads (memmap=False); when it cannot be read: ('', None, the reason)."""
+    import warnings
+    from astropy.io import fits
+    from astropy.time import Time
     try:
         d_obs = fits.getheader(path, memmap=False).get('DATE-OBS')
         if not d_obs:
-            return '', '', 'no DATE-OBS in the header'
+            return '', None, 'no DATE-OBS in the header'
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')                  # ERFA's 'dubious year' note: unix time has no leap seconds
-            start = float(Time(d_obs, format='isot', scale='utc').unix)        # s since 1970, as the name's time
+            return str(d_obs), float(Time(d_obs, format='isot', scale='utc').unix), ''
     except Exception as e:
-        return '', '', f'DATE-OBS not read: {type(e).__name__}: {e}'
-    return str(d_obs), f"{2.0 * (t - start):.1f}", ''
+        return '', None, f'DATE-OBS not read: {type(e).__name__}: {e}'
 
 
 def slot_record_rows(band, product, by_k, outside, member_of=None):
