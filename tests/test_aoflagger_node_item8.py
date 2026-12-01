@@ -1,14 +1,18 @@
 """Node test of peel-port item 8, outside CI: it needs AOFlagger and python-casacore on the node, and an hour of data.  Rerun
 it whenever exopipe/phase1/aoflagger_step.AOFLAGGER_VERSION would change.
 
-v2's AOFlagger command (aoflagger_step.command: no -j, no -column) runs on a multi-snapshot MS twice, with today's strategy
-(LWA_opt_GH1.lua, rebuilt from the new file and checked by its sha256) and with the new one, after RFI is injected into one
-correlation of one baseline at a time: a narrowband burst (2 integrations x 6 channels) in XY only, YX only, XX only and YY
-only, and a broadband one (1 integration, every channel without a flag, at least 80% of them) in XX only, each on its own baseline, each 30 times the median
-amplitude of its baseline and correlation.  Asserts, for the binary on PATH:
+v2's AOFlagger command (aoflagger_step.command: no -j, -column CORRECTED_DATA) runs on a multi-snapshot MS, and
+production's command (today's strategy LWA_opt_GH1.lua, rebuilt from the new file and checked by its sha256; no -column, so
+it reads DATA) on a copy, after RFI is injected into one correlation of one baseline at a time: a narrowband burst (2
+integrations x 6 channels) in XY only, YX only, XX only and YY only, and a broadband one (1 integration, every channel
+without a flag, at least 80% of them) in XX only, each in both DATA and CORRECTED_DATA (a copy of DATA when the source has
+none); and two more XY narrowband bursts, one in CORRECTED_DATA only and one in DATA only.  Each burst is on its own
+baseline, 30 times the median amplitude of its baseline and correlation.  Asserts, for the binary on PATH:
   1. every sample either strategy flags is flagged in all four correlations (the command line writes one mask);
-  2. with the new strategy, the XY-only and YX-only bursts are flagged in all four correlations;
-  3. with today's strategy, every burst is flagged (so each one is detectable).
+  2. with the new command, the XY-only and YX-only bursts in both columns and the burst in CORRECTED_DATA only are flagged
+     in all four correlations, and no sample of the burst in DATA only is flagged (it reads CORRECTED_DATA);
+  3. with today's command, every burst in DATA is flagged (so each one is detectable), and no sample of the burst in
+     CORRECTED_DATA only is flagged (without -column it reads DATA).
 Reports (PR #199's Risk text), for every burst under each strategy: the injected samples flagged, the other channels of its
 integrations flagged, and the samples of that baseline's other integrations flagged, each counted only where the source MS
 had no flag, with those integrations.
@@ -42,7 +46,10 @@ TODAY_LINE = "  local flag_polarizations = input:get_polarizations()\n"
 NANT = 24
 AMP = 30.0
 CORR = {"XX": 0, "XY": 1, "YX": 2, "YY": 3}
-CASES = [("XY", "narrow"), ("YX", "narrow"), ("XX", "narrow"), ("YY", "narrow"), ("XX", "broad")]
+# (correlation, kind, column): "both" = DATA and CORRECTED_DATA, "corrected" = CORRECTED_DATA only, "data" = DATA only
+CASES = [("XY", "narrow", "both"), ("YX", "narrow", "both"), ("XX", "narrow", "both"), ("YY", "narrow", "both"),
+         ("XX", "broad", "both"), ("XY", "narrow", "corrected"), ("XY", "narrow", "data")]
+READS = {"new": ("both", "corrected"), "today": ("both", "data")}   # the bursts each command can see
 
 
 def say(msg):
@@ -92,12 +99,27 @@ def cut(table, src, dst, nant):
     return ants
 
 
+def add_corrected(table, ms):
+    """CORRECTED_DATA = DATA when ms has no CORRECTED_DATA; returns whether it was added"""
+    from casacore.tables import makecoldesc
+    with table(ms, ack=False, readonly=False) as t:
+        if "CORRECTED_DATA" in t.colnames():
+            return False
+        dm = t.getdminfo("DATA")
+        dm["NAME"] = "CORRECTED_DATA_dm"
+        t.addcols(makecoldesc("CORRECTED_DATA", t.getcoldesc("DATA")), dm)
+        t.putcol("CORRECTED_DATA", t.getcol("DATA"))
+    return True
+
+
 def inject(table, ms, seed=11):
-    """the bursts of CASES, each on its own cross baseline with no flag in its burst; returns their positions"""
+    """the bursts of CASES, each on its own cross baseline with no flag in its burst, in the columns its case names;
+    returns their positions"""
     rng = np.random.default_rng(seed)
     with table(ms, ack=False, readonly=False) as t:
         a1, a2, tm = t.getcol("ANTENNA1"), t.getcol("ANTENNA2"), t.getcol("TIME")
         data, flag = t.getcol("DATA"), t.getcol("FLAG")
+        corrected = t.getcol("CORRECTED_DATA")
         times = np.unique(tm)
         nt, nchan = len(times), data.shape[1]
         ti = np.searchsorted(times, tm)
@@ -106,8 +128,9 @@ def inject(table, ms, seed=11):
         # baselines with the fewest flags first
         order = sorted(cross, key=lambda b: (flag[bl == b].mean(), b))
         out, used = [], set()
-        for k, (corr, kind) in enumerate(CASES):
-            t_sel = [nt // 2 + 12 * k, nt // 2 + 12 * k + 1] if kind == "narrow" else [nt // 2 + 12 * k]
+        for k, (corr, kind, where) in enumerate(CASES):
+            t0 = nt // 2 + 12 * k if k < 5 else nt // 2 - 12 * (k - 4)   # the first five as before the column cases
+            t_sel = [t0, t0 + 1] if kind == "narrow" else [t0]
             c_sel = list(range(nchan // 2 - 3, nchan // 2 + 3)) if kind == "narrow" else list(range(nchan))
             for b in order:
                 if b in used:
@@ -128,10 +151,14 @@ def inject(table, ms, seed=11):
             med = float(np.median(np.abs(data[bl == b][..., c][ok])))
             ph = np.exp(2j * np.pi * rng.random((len(rows), len(c_sel))))
             for i, r in enumerate(rows):
-                data[r, c_sel, c] += (AMP * med * ph[i]).astype(data.dtype)
-            out.append({"corr": corr, "kind": kind, "baseline": (int(b // 100000), int(b % 100000)), "rows": rows,
-                        "channels": c_sel, "integrations": t_sel, "median_amplitude": med})
+                if where in ("both", "data"):
+                    data[r, c_sel, c] += (AMP * med * ph[i]).astype(data.dtype)
+                if where in ("both", "corrected"):
+                    corrected[r, c_sel, c] += (AMP * med * ph[i]).astype(corrected.dtype)
+            out.append({"corr": corr, "kind": kind, "column": where, "baseline": (int(b // 100000), int(b % 100000)),
+                        "rows": rows, "channels": c_sel, "integrations": t_sel, "median_amplitude": med})
         t.putcol("DATA", data)
+        t.putcol("CORRECTED_DATA", corrected)
     return out, bl, ti
 
 
@@ -162,6 +189,7 @@ def main():
         if full != src:
             shutil.rmtree(full)
         say(f"cut to {NANT} antennas {ants}")
+        report["corrected_data_added"] = add_corrected(table, sub)
         bursts, bl, ti = inject(table, sub)
         with table(sub, ack=False) as t:
             f0 = t.getcol("FLAG")
@@ -201,11 +229,16 @@ def main():
                 bt[f"{name}_burst_flagged"] = f"{int(hit.sum())} of {hit.size}"
                 bt[f"{name}_other_samples_flagged"] = int(extra.sum())
                 bt[f"{name}_other_integrations"] = ints
-                need = (name == "new" and bt["corr"] in ("XY", "YX")) or name == "today"
+                seen = bt["column"] in READS[name]
+                need = seen and ((name == "new" and bt["corr"] in ("XY", "YX")) or name == "today")
                 if need and not hit.all():
-                    failures.append(f"{name}: the {bt['corr']} {bt['kind']} burst on {bt['baseline']} is flagged in all"
-                                    f" four correlations at {int(hit.sum())} of {hit.size} samples")
-            say(f"{bt['corr']} {bt['kind']} burst on {bt['baseline']} (integrations {bt['integrations']}): today"
+                    failures.append(f"{name}: the {bt['corr']} {bt['kind']} burst ({bt['column']}) on {bt['baseline']} is"
+                                    f" flagged in all four correlations at {int(hit.sum())} of {hit.size} samples")
+                if not seen and f[pos].any():
+                    failures.append(f"{name}: the {bt['corr']} burst in {bt['column'].upper()} only on {bt['baseline']},"
+                                    f" a column this command does not read, has {int(f[pos].any(axis=-1).sum())} of"
+                                    f" {hit.size} samples flagged")
+            say(f"{bt['corr']} {bt['kind']} burst ({bt['column']}) on {bt['baseline']} (integrations {bt['integrations']}): today"
                 f" {bt['today_burst_flagged']} flagged, {bt['today_burst_integrations_other_channels_flagged']} other"
                 f" channels of its integrations, {bt['today_other_samples_flagged']} samples of other integrations; new"
                 f" {bt['new_burst_flagged']} flagged, {bt['new_burst_integrations_other_channels_flagged']} other channels"
