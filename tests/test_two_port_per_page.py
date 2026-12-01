@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests of the two-port server's fix of the 2026-12-01 hub outage (lib/serve/two_port.py, lib/serve/page_index_guard.py):
-data-free, plain checks, runnable with python, about a minute.
+data-free, plain checks, runnable with python, about two minutes.
 
     NUMPY_MADVISE_HUGEPAGE=0 /opt/devel/pipeline/envs/py38_orca_nkosogor/bin/python3 tests/test_two_port_per_page.py
 
@@ -8,13 +8,12 @@ The outage: one backend process per code tree; the build of p8987 held its proce
 read 630,931 folders one by one (its folder index was stale), every other page of the tree queued behind it, and requests
 ended at the front's 900 s forward timeout with 502.
 
-1. One backend per page (front + real backend processes on a private socket directory, no TCP port): while one page builds
-   slowly, another page answers 200 at once; the slow page answers 503 "being built, since <UTC>" with Retry-After within the
-   build wait, its build goes on and it answers 200 once built; a POST to it meanwhile is 503 with nothing recorded. The cap:
-   past max_backends the least recently used idle backend is stopped; when every backend is in use (a build under way) the
-   request is 503 "busy", never a hang; once the build ended the request is served. Idle backends are stopped after idle_s
-   and started again on the next request; a building backend is never stopped. A render longer than the forward timeout is
-   answered 504 (an HTML page), never a hang.
+1. One backend per page (front + real backend processes on a private socket directory, no TCP port), every registered page
+   built in the background without a request: while one page builds slowly another answers 200 at once; the slow page, never
+   built, answers 503 "being built, since <UTC>" with Retry-After within the build wait and 200 once built; a POST to it
+   meanwhile is 503 with nothing recorded; a page that fails to build answers 500 with its error. No idle stop, no eviction: a
+   served backend runs until its page leaves the registry. A render longer than the forward timeout is answered 504 (an HTML
+   page), never a hang.
 2. The labels lock is a FILE lock in the labels directory (flock, held for the whole read-modify-write): two OS processes
    writing labels concurrently, each through post_lock, lose no line and a reader that takes the lock never sees a partial
    file; the same writers without the lock lose or break lines (the control: the test can see the defect it guards). Through
@@ -28,15 +27,38 @@ ended at the front's 900 s forward timeout with 502.
    two pages of one run rebuild it once; a builder that fails, an index still stale after a rebuild and a missing builder are
    refused with 503 naming the index and the command that rebuilds it, and a refused index is not rebuilt again within
    RETRY_S; the page never reads more than SERIAL_MAX folders one by one.
-5. GET /_twoport_status on the listeners: per page and listener its state (cold, building since T, built at T, failed with the
-   error), its backend's pid and memory (MiB); /_status keeps the build-state protocol (backends with page and tree).
+5. GET /_twoport_status on the listeners: per page its backend (pid, memory), its candidate (a build under way), its last swap
+   and failure, and per listener its state (building since T, built at T, failed with the error); the memory budget and the
+   node's MemAvailable; /_status keeps the build-state protocol (register.page_state reads it).
+6. BLUE-GREEN (Gregg 2026-12-01: "These pages should be built in the background and only swapped in when ready. THere should
+   be no downtime"): requests every 20 ms on both listeners of a built page while it is rebuilt after a registry change, a
+   change of its code and its run's page index rebuilt - every one answered 200 (no 503, no 504), by the old process until the
+   swap, then the new one, the old one stopped once drained; register.page_state reads "building", then "built". A rebuild
+   that fails leaves the old process serving (200 throughout) and is reported, and is not tried again until what it is built
+   from changes. The memory budget (or the node's MemAvailable below the reserve) defers a rebuild - the old version answers
+   200 throughout, the reason is reported - until it fits.
+7. A backend killed (SIGKILL) is replaced from its page's saved state (page_state, node-local) and the request waiting for it
+   is answered 200 within seconds, rendering as the build did. Backends outlive their front: a new front adopts them (the same
+   pids, nothing rebuilt); a second front on the same socket directory follows (routes from the state file) and supervises
+   once the first ends. Over TCP: a restart - a second front on the same ports and socket directory takes the first one's
+   listening sockets over and the first one ends - answers every request 200 by the same backend; the first cutover from a
+   front that cannot hand its sockets over (prebuild on a new socket directory, a new front waiting for the ports) is measured.
+8. page_state: a built page saved and loaded in another process renders the same; a change of its code refuses the load.
+9. A label POST after its run was switched to another version: the old backend refuses it (nothing recorded), the front has
+   the page rebuilt on the new version, waits for the swap and sends the POST there - the old version's form is answered 409
+   (reload), the reloaded form is recorded in the served journal by the page of the new version.
 """
+import collections
 import contextlib
 import csv
 import fcntl
+import http.client
 import json
 import os
+import re
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -124,7 +146,7 @@ class Handler(BaseHTTPRequestHandler):
         if p == '/sleep':
             time.sleep(3)
         self._send((f'<html><body><h1>{html.escape(App.TITLE)}</h1> pid={os.getpid()} serial={self.app.serial} '
-                    f'indexed={self.app.n_idx}</body></html>').encode())
+                    f'indexed={self.app.n_idx} inspect={INSPECT}</body></html>').encode())
     def do_POST(self):
         if INSPECT:
             self.send_response(403); self.end_headers(); return
@@ -142,7 +164,7 @@ def main():
     ap.add_argument('--port', type=int, default=1); ap.add_argument('--inspect', action='store_true')
     ap.add_argument('--fail', action='store_true'); ap.add_argument('--slow', type=float, default=0)
     a = ap.parse_args()
-    if a.fail:
+    if a.fail or os.path.exists(os.path.join(a.run, 'fail_build')):
         raise SystemExit('REFUSING: this page cannot start')
     sf = os.path.join(a.run, 'slow.txt')
     time.sleep(float(open(sf).read()) if os.path.exists(sf) else a.slow)
@@ -492,7 +514,8 @@ def test_guard():
 
 
 # ------------------------------------------------------------------------------------------------------------------------
-# 1 and 5. one backend per page, the cap, idle stop, status (front + real backend processes)
+# 1, 5, 6, 7, 8. the supervisor: one backend per page, built in the background, swapped in when ready (front + real
+# backend processes on a private socket directory)
 # ------------------------------------------------------------------------------------------------------------------------
 
 
@@ -505,6 +528,40 @@ def wait_for(cond, timeout=30, step=0.1):
     return False
 
 
+def pid_in(body):
+    """The pid a toy page rendered with (its backend process), or None."""
+    m = re.search(rb'pid=(\d+)', body or b'')
+    return int(m.group(1)) if m else None
+
+
+class Hammer:
+    """GET requests in a loop (``fn`` -> (status, headers, body)), every one recorded: (status, pid in the body, seconds)."""
+
+    def __init__(self, fn, gap=0.02):
+        self.fn, self.gap, self.out, self.stop = fn, gap, [], threading.Event()
+        self.t = threading.Thread(target=self.run, daemon=True)
+        self.t.start()
+
+    def run(self):
+        while not self.stop.is_set():
+            t0 = time.time()
+            try:
+                s, _h, b = self.fn()[:3]
+            except Exception as exc:                          # noqa: BLE001 - recorded: a failed request
+                s, b = f'{type(exc).__name__}: {exc}', b''
+            self.out.append((s, pid_in(b), round(time.time() - t0, 3)))
+            time.sleep(self.gap)
+
+    def end(self):
+        self.stop.set()
+        self.t.join(30)
+        return self.out
+
+
+def statuses(out):
+    return collections.Counter(s for s, _p, _t in out)
+
+
 def test_backends():
     code = os.path.join(TMP, 'code_be', 'page.py')
     os.makedirs(os.path.dirname(code))
@@ -512,79 +569,77 @@ def test_backends():
     run_slow, run_fast, run_c = make_run('run_be_slow'), make_run('run_be_fast'), make_run('run_be_c')
     shared = os.path.join(TMP, 'shared_labels')
     reg = os.path.join(TMP, 'reg_be.json')
-    write_registry(reg, [
-        entry('slow', code, run_slow, greenlit=True), entry('fast', code, run_fast, greenlit=True),
-        entry('c1', code, run_c), entry('c2', code, run_c), entry('c3', code, run_c),
-        entry('cold', code, run_c), entry('broken', code, run_c, argv=['--fail']),
-        entry('la', code, run_c, argv=['--labels-dir', shared]), entry('lb', code, run_c, argv=['--labels-dir', shared]),
-    ])
+    pages = [entry('slow', code, run_slow, greenlit=True), entry('fast', code, run_fast, greenlit=True),
+             entry('broken', code, run_c, argv=['--fail']),
+             entry('la', code, run_c, argv=['--labels-dir', shared]), entry('lb', code, run_c, argv=['--labels-dir', shared])]
+    open(os.path.join(run_slow, 'slow.txt'), 'w').write('8')
+    write_registry(reg, pages)
     st = TP.Store(reg, builds=False)
     socks = os.path.join(TMP, 's')
-    be = TP.Backends(reg, sock_dir=socks, python=sys.executable, build_wait_s=1.0, idle_s=3600, max_backends=24,
-                     forward_timeout=1.5)
+    be = TP.Backends(reg, sock_dir=socks, python=sys.executable, build_wait_s=1.0, forward_timeout=1.5, max_builds=8,
+                     tick_s=0.1, report_s=0.3, retire_grace_s=0.3, store=st)
 
     def go(pid, path='/', inspect=False, method='GET', body=b'', headers=None):
         t0 = time.time()
         r = TP.front_request(st, be, inspect, method, f'/p/{pid}{path}', headers or {}, body)
         return r + (time.time() - t0,)
     try:
-        open(os.path.join(run_slow, 'slow.txt'), 'w').write('8')
-        res = {}
-        t = threading.Thread(target=lambda: res.setdefault('slow', go('slow')))
-        t.start()
-        time.sleep(0.3)
+        check('eager: every registered page gets a backend that builds in the background, no request needed',
+              wait_for(lambda: 'fast' in be.active and 'la' in be.active and 'lb' in be.active, 30), list(be.active))
         sf, _, bf, dtf = go('fast')
-        t.join(20)
-        ss, hs, bs, dts = res['slow']
+        ss, hs, bs, dts = go('slow')
         check('per page: while one page builds slowly another page answers 200 at once (its own backend)',
-              sf == 200 and b'>fast<' in bf and dtf < 8, (sf, dtf, bf[:100]))
-        check('per page: the slow page answers 503 "being built, since <UTC>" with Retry-After within the build wait, '
-              'through the front', ss == 503 and dts < 6 and b'This page is being built, since ' in bs
+              sf == 200 and b'>fast<' in bf and dtf < 1, (sf, dtf, bf[:100]))
+        check('a page never built answers 503 "being built, since <UTC>" with Retry-After within the build wait',
+              ss == 503 and dts < 4 and b'This page is being built, since ' in bs
               and dict(hs).get('Retry-After') == str(TP.RETRY_AFTER_S), (ss, dts, bs[:300]))
-        check('per page: two pages, two backend processes', len({be.procs['slow'].proc.pid, be.procs['fast'].proc.pid}) == 2)
+        check('per page: two pages, two backend processes',
+              pid_in(bf) == be.active['fast'].pid and be.cands['slow'].pid != be.active['fast'].pid)
         s, h, b, _ = go('slow', '/label', method='POST', body=b'source_id=J1&confidence=fp')
-        check('per page: a POST to the page being built is 503, nothing recorded',
-              s == 503 and b'Nothing was recorded' in b and not os.path.exists(os.path.join(run_slow, 'judgements')), (s, b[:200]))
-        # status while the slow page builds; a page never requested is cold; a failed page shows its error
-        s, _, b, _ = go('broken')
-        check('per page: a page that fails to build is a 500 with its error (its own backend; nothing else affected)',
-              s == 500 and b'cannot start' in b, (s, b[:200]))
+        check('per page: a POST to a page never built is 503, nothing recorded',
+              s == 503 and b'Nothing was recorded' in b and not os.path.exists(os.path.join(run_slow, 'judgements')),
+              (s, b[:200]))
+        check('a page that fails to build is a 500 with its error (its own backend; nothing else affected)',
+              wait_for(lambda: 'broken' in be.failures, 20) and go('broken')[0] == 500 and b'cannot start' in go('broken')[2],
+              go('broken')[:3])
         s, h, b = TP.front_request(st, be, False, 'GET', TP.STATUS_PATH, {})
         rep = json.loads(b)
         P = rep['pages']
         sl, fa = P['slow'], P['fast']
-        check('/_twoport_status: the slow page is "building" since T (review listener), with its backend pid and memory',
+        check('/_twoport_status: the slow page is "building" since T (never built), with its candidate pid and memory',
               sl['review'].get('state') == 'building' and sl['review'].get('since', '').endswith('Z')
-              and sl['backend']['pid'] == be.procs['slow'].proc.pid and sl['backend'].get('rss_mib', 0) > 0, sl)
-        check('/_twoport_status: the fast page is "built" at T; its inspection listener (greenlit, not requested) is cold',
+              and sl['backend'] is None and sl['candidate']['pid'] == be.cands['slow'].pid
+              and sl['candidate'].get('rss_mib', 0) > 0, sl)
+        check('/_twoport_status: the fast page is "built" at T on both listeners, with its backend pid and memory',
               fa['review'].get('state') == 'built' and fa['review'].get('at', '').endswith('Z')
-              and fa['inspection'].get('state') == 'cold' and fa['backend'].get('rss_mib', 0) > 0, fa)
-        check('/_twoport_status: a page never requested is cold, with no backend',
-              P['cold'] == dict(P['cold'], backend=None) and P['cold']['review'] == {'state': 'cold'}, P['cold'])
-        check('/_twoport_status: a failed page is "failed" with its error',
-              P['broken']['review'].get('state') == 'failed' and 'cannot start' in P['broken']['review'].get('error', ''),
-              P['broken'])
-        check('/_twoport_status: the front reports the cap, the idle stop, the build wait and its own memory',
-              rep['max_backends'] == 24 and rep['idle_s'] == 3600 and rep['build_wait_s'] == 1.0
-              and rep['front_memory'].get('rss_mib', 0) > 0 and rep['live_backends'] == 3, rep)
+              and fa['inspection'].get('state') == 'built' and fa['backend']['pid'] == be.active['fast'].pid
+              and fa['backend'].get('rss_mib', 0) > 0 and fa['last_swap']['why'] == 'not built yet', fa)
+        check('/_twoport_status: a failed page is "failed" with its error and its log',
+              P['broken']['review'].get('state') == 'failed' and 'cannot start' in P['broken']['review'].get('error', '')
+              and os.path.exists(P['broken']['failure']['log']), P['broken'])
+        check('/_twoport_status: the front reports the memory budget, MemAvailable, the backends\' memory, its role',
+              rep['mem_budget_mib'] == TP.MEM_BUDGET_GIB * 1024 and rep['mem_available_mib'] > 0
+              and rep['backends_rss_mib'] > 0 and rep['role'] == 'supervisor' and rep['build_wait_s'] == 1.0
+              and rep['front_memory'].get('rss_mib', 0) > 0, {k: v for k, v in rep.items() if k != 'pages'})
         s, _, b = TP.front_request(st, be, True, 'GET', TP.STATUS_PATH, {})
         check('/_twoport_status: answered on the inspection listener as well', s == 200 and 'pages' in json.loads(b))
         s, _, b = TP.front_request(st, be, False, 'GET', '/_status', {})
         rep = json.loads(b)
-        bs_ = {x['page']: x for x in rep['backends']}
-        check('/_status: the build-state protocol per backend, now with its page (register.wait_built reads it)',
-              rep['build_state'] == TP.BUILD_STATE and set(bs_) == {'slow', 'fast', 'broken'}
-              and all(x.get('build_state') == TP.BUILD_STATE for x in bs_.values()) and 'slow' in bs_['slow']['building']
-              and 'fast' in bs_['fast']['built'] and 'broken' in bs_['broken']['errors'], rep)
-        check('per page: the slow page is built in the end and answers 200',
-              wait_for(lambda: go('slow')[0] == 200, 20), go('slow')[:2])
-        # a render longer than the forward timeout: 504, never a hang
+        bs_ = {}
+        for x in rep['backends']:
+            bs_.setdefault(x['page'], []).append(x)
+        check('/_status: the build-state protocol - a candidate lists its listeners "building", a served page "built", a '
+              'failed one its error with the entry it was built from (register.page_state reads it)',
+              rep['build_state'] == TP.BUILD_STATE and all(x.get('build_state') == TP.BUILD_STATE for v in bs_.values()
+                                                          for x in v)
+              and set(bs_['slow'][0]['building']) == {'slow', 'slow:inspection'}
+              and set(bs_['fast'][0]['built']) == {'fast', 'fast:inspection'}
+              and bs_['broken'][0]['errors']['broken']['entry'] == TP.entry_md5(pages[2]), rep)
+        check('the slow page is built in the end and answers 200 (both listeners)',
+              wait_for(lambda: go('slow')[0] == 200 and go('slow', inspect=True)[0] == 200, 20), go('slow')[:2])
         s, h, b, dt = go('fast', '/sleep')
         check('never hang: a render longer than the forward timeout is a 504 page, not a hang',
               s == 504 and dt < 5 and b'did not answer' in b, (s, dt, b[:200]))
-        # labels from two pages of one labels directory, in two backend processes at once
-        check('labels lock through the front: both pages built first', all(wait_for(lambda p=p: go(p)[0] == 200, 20)
-                                                                           for p in ('la', 'lb')))
         res = []
 
         def poster(pid, k):
@@ -599,60 +654,523 @@ def test_backends():
         check('labels lock through the front: two pages of one labels directory in two backends, 40 concurrent POSTs - '
               'every journal line and CSV row whole, none lost',
               res == [303] * 40 and len(jl) == 40 and bad == 0 and len(rows) == 40 and badr == 0
-              and be.procs['la'].proc.pid != be.procs['lb'].proc.pid, (res, len(jl), bad, len(rows), badr))
-        # respawn on death
-        old = be.procs['fast'].proc
-        old.kill()
-        old.wait()
-        s, _, b, _ = go('fast')
-        check('per page: a dead backend is started again on the next request',
-              s == 200 and be.procs['fast'].proc.pid != old.pid, (s, b[:100]))
+              and be.active['la'].pid != be.active['lb'].pid, (res, len(jl), bad, len(rows), badr))
+        # no idle stop, no eviction: nothing stops a served backend but its page leaving the registry
+        pids = {p: b.pid for p, b in be.active.items()}
+        time.sleep(1.0)
+        check('no idle stop, no eviction: every served backend still serves, unchanged, without requests',
+              {p: b.pid for p, b in be.active.items()} == pids and all(b.alive() for b in be.active.values()), pids)
+        lb = be.active['lb']
+        write_registry(reg, [x for x in pages if x['id'] != 'lb'])
+        check('a page that leaves the registry has its backend stopped; the other pages serve on',
+              wait_for(lambda: 'lb' not in be.active and TP.proc_start_ticks(lb.pid) is None, 20)
+              and all(go(p)[0] == 200 for p in ('fast', 'la', 'slow')), list(be.active))
     finally:
         be.stop_all()
 
-    # the cap: past max_backends the least recently used idle backend is stopped; all in use -> 503 busy
-    be = TP.Backends(reg, sock_dir=socks, python=sys.executable, build_wait_s=1.0, idle_s=3600, max_backends=2)
+
+def test_blue_green():
+    """6. A built page answers 200 throughout its rebuild - after a registry change, a code change, a run's page index
+    rebuilt; a failed rebuild keeps the old version; the memory budget refuses a build and the old version serves on."""
+    code = os.path.join(TMP, 'code_bg', 'page.py')
+    os.makedirs(os.path.dirname(code))
+    open(code, 'w').write(PAGE)
+    other = os.path.join(TMP, 'code_bg2', 'page.py')
+    os.makedirs(os.path.dirname(other))
+    open(other, 'w').write(PAGE)
+    run_a, run_b = make_run('run_bg_a', 40, indexed=40), make_run('run_bg_b')
+    reg = os.path.join(TMP, 'reg_bg.json')
+    pages = [entry('a', code, run_a, greenlit=True), entry('b', other, run_b)]
+    write_registry(reg, pages)
+    st = TP.Store(reg, builds=False)
+    be = TP.Backends(reg, sock_dir=os.path.join(TMP, 'sb'), python=sys.executable, build_wait_s=1.0, max_builds=4,
+                     tick_s=0.1, report_s=0.3, code_check_s=0.3, retire_grace_s=0.3, store=st)
+    from exopipe.phase3.lib.serve import register as R
+
+    def go(pid, inspect=False, headers=None):
+        return TP.front_request(st, be, inspect, 'GET', f'/p/{pid}/', headers or {})
+
+    def through(trigger, what, slow='3', want_new=True, timeout=40):
+        """Hammer both listeners of page a while ``trigger()`` makes it be rebuilt (slow s); (old pid, new pid, results)."""
+        open(os.path.join(run_a, 'slow.txt'), 'w').write(slow)
+        old = be.active['a'].pid
+        hs = [Hammer(lambda: go('a')), Hammer(lambda: go('a', True))]
+        trigger()
+        swapped = wait_for(lambda: be.active['a'].pid != old, timeout) if want_new else not wait_for(
+            lambda: be.active['a'].pid != old, timeout)
+        time.sleep(0.5)
+        out = hs[0].end() + hs[1].end()
+        new = be.active['a'].pid
+        gone = wait_for(lambda: TP.proc_start_ticks(old) is None, 10) if want_new else None
+        print(f'      {what}: {len(out)} requests, {dict(statuses(out))}, pids {sorted({p for _s, p, _t in out})}, '
+              f'slowest {max(t for _s, _p, t in out):.2f} s', flush=True)
+        return old, new, out, swapped, gone
     try:
-        for pid in ('c1', 'c2'):
-            go(pid)
-        p1 = be.procs['c1'].proc
-        s, _, b, _ = go('c3')
-        check('cap: past max_backends the least recently used idle backend is stopped for the new page',
-              s == 200 and set(be.procs) == {'c2', 'c3'} and p1.poll() is not None and 'cap' in be.stopped['c1'][1],
-              (s, list(be.procs), be.stopped))
-        s, _, b, _ = go('c1')
-        check('cap: the stopped page is started again on its next request (stopping the next least recently used)',
-              s == 200 and set(be.procs) == {'c3', 'c1'}, (s, list(be.procs)))
+        check('blue-green: both pages built', wait_for(lambda: {'a', 'b'} <= set(be.active), 30), list(be.active))
+        t0 = time.time()
+        want = TP.entry_md5(pages[0])
+
+        def reg_change():
+            pages.append(entry('c', other, run_b))
+            write_registry(reg, pages)
+        seen = []
+        stop = threading.Event()
+
+        def watch():                                     # register.page_state on /_status while it is rebuilt
+            while not stop.is_set():
+                seen.append(R.page_state(json.loads(TP.front_request(st, be, False, 'GET', '/_status', {})[2]), 'a',
+                                         want, t0 + 0.001)[0])
+                time.sleep(0.1)
+        w = threading.Thread(target=watch, daemon=True)
+        w.start()
+        old, new, out, swapped, gone = through(reg_change, 'registry change')
+        stop.set()
+        w.join(10)
+        check('blue-green, registry change: the page is rebuilt in a new process and swapped in (new pid), the old one '
+              'stopped once drained', swapped and new != old and gone, (old, new))
+        check('blue-green, registry change: every request on both listeners answered 200 throughout (no 503, no 504), '
+              'from the old process until the swap, then the new one',
+              out and statuses(out) == {200: len(out)} and {p for _s, p, _t in out} == {old, new}, statuses(out))
+        check('blue-green: register.page_state reads "building" while the rebuild runs, then "built" (the swapped page)',
+              'building' in seen and seen[-1] == 'built' and 'waiting' not in seen[seen.index('building'):], seen)
+        s, h, b = go('a', headers={TP.FRESH_HEADER: '1'})
+        check('blue-green: a fresh GET after the swap gets the new page, not stale', s == 200 and pid_in(b) == new
+              and not dict(h).get(TP.STALE_HEADER), (s, h))
+
+        def code_change():
+            with open(code, 'a') as f:
+                f.write('\n# a change of the page code\n')
+        old, new, out, swapped, gone = through(code_change, 'code change')
+        check('blue-green, code change: the page is rebuilt from the new code and swapped in; 200 throughout',
+              swapped and gone and statuses(out) == {200: len(out)} and be.swaps['a']['why'].startswith('its page code'),
+              (statuses(out), be.swaps['a']))
+
+        def index_change():
+            with open(os.path.join(run_a, 'page_index', 'manifest.json'), 'w') as f:
+                f.write('{"built": 1}')
+        old, new, out, swapped, gone = through(index_change, 'page index rebuilt')
+        check('blue-green, data change (its run\'s page index rebuilt): rebuilt and swapped in; 200 throughout',
+              swapped and gone and statuses(out) == {200: len(out)} and 'page index' in be.swaps['a']['why'],
+              (statuses(out), be.swaps['a']))
+
+        def fail_rebuild():
+            open(os.path.join(run_a, 'fail_build'), 'w').close()
+            pages.append(entry('d', other, run_b))
+            write_registry(reg, pages)
+        old, new, out, swapped, gone = through(fail_rebuild, 'failed rebuild', slow='0', want_new=False, timeout=6)
+        f = be.failures.get('a') or {}
+        rep = json.loads(TP.front_request(st, be, False, 'GET', TP.STATUS_PATH, {})[2])['pages']['a']
+        check('blue-green, failed rebuild: the old version keeps serving (same pid, 200 throughout)',
+              swapped and new == old and statuses(out) == {200: len(out)} and {p for _s, p, _t in out} == {old},
+              statuses(out))
+        check('blue-green, failed rebuild: the failure is reported (/_twoport_status: its error, its log; the page '
+              'built before still "built")', 'cannot start' in f.get('error', '') and 'cannot start' in
+              rep.get('failure', {}).get('error', '') and rep['review']['state'] == 'built' and rep['backend']['pid'] == old,
+              rep)
+        check('blue-green, failed rebuild: not tried again while what it is built from is unchanged',
+              not wait_for(lambda: 'a' in be.cands, 2), be.cands)
+        os.unlink(os.path.join(run_a, 'fail_build'))
+        old, new, out, swapped, gone = through(lambda: (pages.append(entry('e', other, run_b)), write_registry(reg, pages)),
+                                               'rebuild after the failure')
+        check('blue-green: once what it is built from changes it is tried again, swapped in, the failure cleared',
+              swapped and statuses(out) == {200: len(out)} and 'a' not in be.failures, (statuses(out), be.failures))
+
+        # the memory budget: a build that does not fit is not started; the old version serves on
+        real_budget, real_avail = be.budget_mib, be.mem_available
+        be.budget_mib = 1.0
+        old, new, out, swapped, gone = through(lambda: (pages.append(entry('f', other, run_b)), write_registry(reg, pages)),
+                                               'memory budget', slow='0', want_new=False, timeout=3)
+        rep = json.loads(TP.front_request(st, be, False, 'GET', TP.STATUS_PATH, {})[2])['pages']['a']
+        check('memory budget: the rebuild is not started (deferred, the reason in /_twoport_status); the old version '
+              'answers 200 throughout', swapped and new == old and statuses(out) == {200: len(out)} and not be.cands
+              and 'the memory budget' in rep.get('deferred', {}).get('why', '') and rep.get('rebuild_due'), rep)
+        be.budget_mib = real_budget
+        be.mem_available = lambda: 100.0
+        check('memory budget: the node\'s MemAvailable below the reserve also defers it',
+              wait_for(lambda: 'the node\'s memory' in (be.deferred.get('a') or {}).get('why', ''), 5) and not be.cands,
+              be.deferred)
+        be.mem_available = real_avail
+        check('memory budget: once it fits the rebuild runs and is swapped in',
+              wait_for(lambda: be.active['a'].pid != old, 30) and 'a' not in be.deferred, be.deferred)
     finally:
         be.stop_all()
-    be = TP.Backends(reg, sock_dir=socks, python=sys.executable, build_wait_s=1.0, idle_s=3600, max_backends=1)
+
+
+def test_crash_and_adoption():
+    """7, 8. A backend that dies is replaced from its saved state in seconds; a new front adopts the live backends."""
+    code = os.path.join(TMP, 'code_cr', 'page.py')
+    os.makedirs(os.path.dirname(code))
+    open(code, 'w').write(PAGE)
+    run_a = make_run('run_cr_a', 40, indexed=40)
+    reg = os.path.join(TMP, 'reg_cr.json')
+    write_registry(reg, [entry('a', code, run_a, greenlit=True), entry('b', code, run_a)])
+    socks, sdir = os.path.join(TMP, 'sc'), os.path.join(TMP, 'state_cr')
+    kw = dict(sock_dir=socks, python=sys.executable, build_wait_s=15.0, tick_s=0.1, report_s=0.3, retire_grace_s=0.3,
+              state_dir=sdir)
+    st = TP.Store(reg, builds=False)
+    be = TP.Backends(reg, store=st, **kw)
+
+    def go(b_, pid, inspect=False):
+        return TP.front_request(st, b_, inspect, 'GET', f'/p/{pid}/', {})
     try:
-        open(os.path.join(run_slow, 'slow.txt'), 'w').write('5')
-        s1, _, _, _ = go('slow')
-        s, h, b, dt = go('fast')
-        check('cap: every backend in use (a build under way) - the request is 503 "busy" with Retry-After, never a hang',
-              s1 == 503 and s == 503 and b'busy' in b and dict(h).get('Retry-After') and dt < 15 and list(be.procs) == ['slow'],
-              (s1, s, dt, b[:300]))
-        check('cap: ... and once that build ended the request is served (the idle backend stopped for it)',
-              wait_for(lambda: go('fast')[0] == 200, 30, 0.5) and list(be.procs) == ['fast'], list(be.procs))
+        check('crash: both pages built and their states saved',
+              wait_for(lambda: {'a', 'b'} <= set(be.active), 30)
+              and wait_for(lambda: all(os.path.exists(TP.state_path(sdir, k)) for k in
+                                       (('a', False), ('a', True), ('b', False))), 10), sorted(os.listdir(sdir)))
+        before = {i: go(be, 'a', i)[2] for i in (False, True)}
+        old = be.active['a'].pid
+        os.kill(old, 9)
+        t0 = time.time()
+        s, _h, b = go(be, 'a')
+        dt = time.time() - t0
+        sw = be.swaps.get('a') or {}
+        rep = be.active['a'].report or {}
+        print(f'      crash: replaced from its saved state; first request answered {s} after {dt:.2f} s; swap {sw}',
+              flush=True)
+        check('crash: a backend killed (SIGKILL) is replaced from its saved state; the next request waits for it and is '
+              'answered 200 within seconds', s == 200 and pid_in(b) not in (None, old) and dt < 10 and sw.get('restore')
+              and sorted(rep.get('restored_keys') or []) == ['a', 'a:inspection'], (s, dt, sw, rep.get('restored')))
+        after = {i: go(be, 'a', i)[2] for i in (False, True)}
+        check('crash: the page loaded from its saved state renders as built (both listeners, the pid aside)',
+              all(re.sub(rb'pid=\d+', b'', after[i]) == re.sub(rb'pid=\d+', b'', before[i]) for i in (False, True)),
+              (before, after))
+        # adoption: this front ends, its backends serve on; a new front adopts them, builds nothing
+        pids = {p: b_.pid for p, b_ in be.active.items()}
+        be.close()
+        check('front end: the backends serve on after their front ended (its state file names them)',
+              all(TP.proc_start_ticks(p) is not None for p in pids.values())
+              and set(json.load(open(os.path.join(socks, TP.STATE_FILE)))['active']) == {'a', 'b'}, pids)
+        st2 = TP.Store(reg, builds=False)
+        be2 = TP.Backends(reg, store=st2, **kw)
+        try:
+            s, _h, b = TP.front_request(st2, be2, False, 'GET', '/p/a/', {})
+            check('adoption: a new front adopts the live backends (same pids) and answers at once',
+                  be2.role == 'supervisor' and {p: b_.pid for p, b_ in be2.active.items()} == pids and s == 200
+                  and pid_in(b) == pids['a'], ({p: b_.pid for p, b_ in be2.active.items()}, s))
+            check('adoption: nothing is rebuilt (no candidate) when nothing changed',
+                  not wait_for(lambda: bool(be2.cands), 2), be2.cands)
+            # a second front on the same socket directory follows (routes from the state file) until the first ends
+            st3 = TP.Store(reg, builds=False)
+            be3 = TP.Backends(reg, store=st3, **kw)
+            try:
+                s3 = TP.front_request(st3, be3, False, 'GET', '/p/b/', {})[0]
+                check('a second front on the same socket directory is a follower and serves from the routes',
+                      be3.role == 'follower' and s3 == 200, (be3.role, s3))
+                be2.close()
+                check('the follower supervises once the first front ended',
+                      wait_for(lambda: be3.role == 'supervisor', 10) and {p: b_.pid for p, b_ in be3.active.items()} == pids,
+                      be3.role)
+            finally:
+                be3.stop_all()
+        finally:
+            be2.close()
+        check('stop_all: every backend stopped', all(TP.proc_start_ticks(p) is None for p in pids.values())
+              or wait_for(lambda: all(TP.proc_start_ticks(p) is None for p in pids.values()), 10), pids)
     finally:
         be.stop_all()
-    # idle stop
-    be = TP.Backends(reg, sock_dir=socks, python=sys.executable, build_wait_s=1.0, idle_s=1.0, max_backends=4)
+
+
+def test_page_state():
+    """8 (the save itself). A built page saved and loaded in another process renders the same; a change of its code since
+    the save refuses the load (then it is built instead)."""
+    code = os.path.join(TMP, 'code_ps', 'page.py')
+    os.makedirs(os.path.dirname(code))
+    open(code, 'w').write(PAGE)
+    run = make_run('run_ps', 40, indexed=40)
+    reg = os.path.join(TMP, 'reg_ps.json')
+    write_registry(reg, [entry('a', code, run, greenlit=True)])
+    st = TP.Store(reg, build_wait_s=None)
+    pg = st.get('a', True)
+    path = os.path.join(TMP, 'ps', 'a.pkl')
+    from exopipe.phase3.lib.serve import page_state as PS
+    info = PS.save(path, pg.mod, {'code': code, 'helpers': {}, 'env': pg.env, 'entry': pg.entry, 'inspect': True,
+                                  'built': pg.built})
+    want = TP.run_request(pg, 'GET', '/', {})[2]
+    prog = ('import sys, json; sys.path.insert(0, %r); from exopipe.phase3.lib.serve import two_port as TP, page_state as PS\n'
+            'TP.install_env()\n'
+            'try:\n'
+            '    meta, mod = PS.load(%r, TP._ENV.use, TP.prepare_module)\n'
+            '    pg = TP.Page(meta["entry"], meta["inspect"], mod, meta["env"])\n'
+            '    print(json.dumps({"body": TP.run_request(pg, "GET", "/", {})[2].decode(), "load_s": meta["load_s"]}))\n'
+            'except PS.StateRefused as e:\n'
+            '    print(json.dumps({"refused": str(e)}))\n') % (REPO, path)
+    out = json.loads(subprocess.run([sys.executable, '-c', prog], capture_output=True, text=True, timeout=60).stdout)
+    check('page_state: a built page saved and loaded by another process renders the same (but its pid)',
+          info['bytes'] > 0 and 'body' in out and re.sub(r'pid=\d+', '', out['body']) == re.sub(r'pid=\d+', '', want.decode()),
+          (info, out))
+    with open(code, 'a') as f:
+        f.write('\n# changed\n')
+    out = json.loads(subprocess.run([sys.executable, '-c', prog], capture_output=True, text=True, timeout=60).stdout)
+    check('page_state: a change of the page code since the save refuses the load', 'changed since the save' in
+          out.get('refused', ''), out)
+
+
+def free_ports(n=2, lo=18700, hi=18800):
+    """n consecutive free TCP ports on 127.0.0.1 within [lo, hi) (the private range of these tests)."""
+    for p in range(lo, hi - n + 1):
+        ok = True
+        for q in range(p, p + n):
+            s = socket.socket()
+            try:
+                s.bind(('127.0.0.1', q))
+            except OSError:
+                ok = False
+            finally:
+                s.close()
+        if ok:
+            return list(range(p, p + n))
+    raise RuntimeError('no free ports')
+
+
+def http_get(port, path, timeout=10):
+    c = http.client.HTTPConnection('127.0.0.1', port, timeout=timeout)
     try:
-        open(os.path.join(run_slow, 'slow.txt'), 'w').write('4')
-        go('c1')
-        p1 = be.procs['c1'].proc
-        go('slow')
-        ps = be.procs['slow'].proc
-        stopped = wait_for(lambda: p1.poll() is not None, 10)
-        check('idle: a backend without a request for idle_s is stopped', stopped and 'c1' not in be.procs
-              and 'no request' in be.stopped['c1'][1], (stopped, list(be.procs)))
-        check('idle: a backend whose page is being built is not stopped', ps.poll() is None and 'slow' in be.procs)
-        s, _, b, _ = go('c1')
-        check('idle: the page is started again on its next request', s == 200 and be.procs['c1'].proc.pid != p1.pid, s)
+        c.request('GET', path)
+        r = c.getresponse()
+        return r.status, r.getheaders(), r.read()
+    finally:
+        c.close()
+
+
+def test_front_restart():
+    """7 over TCP. A front restarted (a second front started on the same ports and socket directory, SO_REUSEPORT; then
+    the first one SIGTERMed) - every request answered 200, by the same page backends. And the first cutover from a front
+    without SO_REUSEPORT: prebuild on a new socket directory, a new front that waits for the ports; the gap measured."""
+    code = os.path.join(TMP, 'code_fr', 'page.py')
+    os.makedirs(os.path.dirname(code))
+    open(code, 'w').write(PAGE)
+    run_a = make_run('run_fr_a', 40, indexed=40)
+    reg = os.path.join(TMP, 'reg_fr.json')
+    write_registry(reg, [entry('a', code, run_a, greenlit=True), entry('b', code, run_a)])
+    socks, sdir = os.path.join(TMP, 'sf'), os.path.join(TMP, 'state_fr')
+    p1, p2 = free_ports()
+    env = dict(os.environ, PYTHONPATH=REPO)
+    logs = []
+
+    def front(*extra):
+        log = open(os.path.join(TMP, f'front_{len(logs)}.log'), 'w')
+        logs.append(log.name)
+        return subprocess.Popen([sys.executable, '-m', 'exopipe.phase3.lib.serve.two_port', 'serve', reg, '--review-port',
+                                 str(p1), '--inspection-port', str(p2), '--sock-dir', socks, '--state-dir', sdir,
+                                 '--build-wait-s', '10'] + list(extra), cwd=REPO, env=env, stdout=log,
+                                stderr=subprocess.STDOUT)
+
+    def ok(port, path):
+        try:
+            return http_get(port, path)[0] == 200
+        except OSError:
+            return False
+    fa = fb = fc = None
+    try:
+        fa = front()
+        check('front restart: the first front serves both pages on both listeners',
+              wait_for(lambda: ok(p1, '/p/a/') and ok(p2, '/p/a/') and ok(p1, '/p/b/'), 60), open(logs[0]).read()[-2000:])
+        pids = {p: pid_in(http_get(p1, f'/p/{p}/')[2]) for p in ('a', 'b')}
+        hs = [Hammer(lambda: http_get(p1, '/p/a/')), Hammer(lambda: http_get(p2, '/p/a/'))]
+        time.sleep(0.5)
+        fb = front()                                       # the restart: a second front on the same directory and ports
+        rc = fa.wait(60)                                   # the first one ends by itself once the second serves
+        time.sleep(1.0)
+        out = hs[0].end() + hs[1].end()
+        print(f'      front restart: {len(out)} requests, {dict(statuses(out))}', flush=True)
+        check('front restart: the second front takes the first one\'s listening sockets (handed over) and the first one ends',
+              rc == 0 and 'listening sockets handed over by front' in open(logs[1]).read()
+              and 'serves on this front\'s listening sockets now' in open(logs[0]).read(),
+              (rc, open(logs[0]).read()[-800:], open(logs[1]).read()[-800:]))
+        check('front restart: every request on both listeners answered 200 throughout, by the same page backend (no '
+              'rebuild, no connection refused or reset)', out and statuses(out) == {200: len(out)}
+              and {p for _s, p, _t in out} == {pids['a']}, (statuses(out), open(logs[1]).read()[-1500:]))
+        check('front restart: the second front supervises now (it adopted the backends)',
+              wait_for(lambda: json.loads(http_get(p1, TP.STATUS_PATH)[2])['role'] == 'supervisor', 10)
+              and json.loads(http_get(p1, TP.STATUS_PATH)[2])['pages']['b']['backend']['pid'] == pids['b'])
+        fb.send_signal(signal.SIGTERM)
+        fb.wait(60)
+        fb = None
+        check('front end: the page backends serve on after the front ended', all(TP.proc_start_ticks(p) for p in
+                                                                                 pids.values()), pids)
+        # the first cutover: an old front without SO_REUSEPORT holds the ports (a stand-in); the backends are built on a
+        # new socket directory before (prebuild); a new front adopts them and waits for the ports
+        TP.stop_backends(socks)
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        class Old(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header('Content-Length', '3')
+                self.end_headers()
+                self.wfile.write(b'old')
+
+            def log_message(self, *a):
+                pass
+        olds = [HTTPServer(('127.0.0.1', p), Old) for p in (p1, p2)]
+        ots = [threading.Thread(target=o.serve_forever, daemon=True) for o in olds]
+        for t in ots:
+            t.start()
+        socks2 = os.path.join(TMP, 'sf2')
+        r = subprocess.run([sys.executable, '-m', 'exopipe.phase3.lib.serve.two_port', 'prebuild', reg, '--sock-dir', socks2,
+                            '--state-dir', sdir], cwd=REPO, env=env, capture_output=True, text=True, timeout=300)
+        pre = json.loads(r.stdout) if r.returncode == 0 else {}
+        check('cutover: prebuild builds and verifies every page on a new socket directory, then ends leaving them serving',
+              r.returncode == 0 and {p: x['state'] for p, x in pre['pages'].items()} == {'a': 'served', 'b': 'served'}
+              and all(TP.proc_start_ticks(x['pid']) for x in pre['pages'].values()), (r.returncode, r.stdout[-800:],
+                                                                                       r.stderr[-800:]))
+        hs = [Hammer(lambda: http_get(p1, '/p/a/'), gap=0.005)]
+        socks = socks2
+        fc = subprocess.Popen([sys.executable, '-m', 'exopipe.phase3.lib.serve.two_port', 'serve', reg, '--review-port',
+                               str(p1), '--inspection-port', str(p2), '--sock-dir', socks2, '--state-dir', sdir,
+                               '--wait-for-ports-s', '60'], cwd=REPO, env=env, stdout=open(os.path.join(TMP, 'front_c.log'),
+                                                                                           'w'), stderr=subprocess.STDOUT)
+        time.sleep(3.0)                                    # it starts and adopts, the ports still taken
+        t_close = time.time()
+        for o in olds:
+            o.shutdown()
+            o.server_close()
+        check('cutover: the new front serves the prebuilt pages once the old front released the ports',
+              wait_for(lambda: ok(p1, '/p/a/') and ok(p2, '/p/a/'), 30), open(os.path.join(TMP, 'front_c.log')).read()[-1500:])
+        time.sleep(0.5)
+        out = hs[0].end()
+        olds_n = sum(1 for s, p, _t in out if s == 200 and p is None)
+        news = [i for i, (s, p, _t) in enumerate(out) if s == 200 and p == pre['pages']['a']['pid']]
+        last_old = max(i for i, (s, p, _t) in enumerate(out) if s == 200 and p is None)
+        gap_n = news[0] - last_old - 1 if news else None
+        bad = [s for s, _p, _t in out[last_old + 1:news[0]]] if news else []
+        print(f'      cutover: {olds_n} answers by the old front, then {gap_n} failed requests (at 5 ms intervals) before '
+              f'the first answer of the new front: {collections.Counter(bad)}', flush=True)
+        check('cutover: the gap between the old front\'s last answer and the new front\'s first is under 2 s, and the new '
+              'front serves the prebuilt backend (no rebuild)', news and out[news[0]][0] == 200 and gap_n is not None
+              and sum(t for _s, _p, t in out[last_old + 1:news[0]]) + 0.005 * gap_n < 2.0
+              and {p for s, p, _t in out[news[0]:]} == {pre['pages']['a']['pid']}, (gap_n, bad[:5]))
+        TEST_GAP.append(dict(failed=gap_n, kinds=dict(collections.Counter(bad)), at=t_close))
+    finally:
+        for f in (fa, fb, fc):
+            if f is not None and f.poll() is None:
+                f.send_signal(signal.SIGTERM)
+                f.wait(60)
+        for d in (os.path.join(TMP, 'sf'), os.path.join(TMP, 'sf2')):
+            try:
+                TP.stop_backends(d)
+            except RuntimeError:
+                pass
+
+
+# a review page that records the run version its build resolved (--run realpath'd once, as classify_transients.py), as
+# test_publish_pointer.PAGE_V
+PAGE_VERSION = r'''
+import argparse, json, os, urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+INSPECT = False
+
+class App:
+    def __init__(self, run_dir, labels):
+        self.run_dir, self.labels = run_dir, labels
+    def handle_label(self, form):
+        with open(os.path.join(self.labels, 'judgements.jsonl'), 'a') as f:
+            f.write(json.dumps(dict({k: v[0] for k, v in form.items()}, page_version=os.path.basename(
+                os.path.dirname(self.run_dir)))) + '\n')
+        return '/source/' + urllib.parse.quote(form.get('source_id', [''])[0])
+
+class Handler(BaseHTTPRequestHandler):
+    app = None
+    def do_GET(self):
+        body = ('version=' + os.path.basename(os.path.dirname(self.app.run_dir)) + f' pid={os.getpid()}'
+                '<form method="POST" action="/label"><input name="source_id" value="J7"><button>fp</button></form>').encode()
+        self.send_response(200); self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
+    def do_POST(self):
+        n = int(self.headers.get('Content-Length', 0))
+        dest = self.app.handle_label(urllib.parse.parse_qs(self.rfile.read(n).decode()))
+        self.send_response(303); self.send_header('Location', dest); self.end_headers()
+    def log_message(self, *a):
+        pass
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--run', required=True); ap.add_argument('--labels-dir'); ap.add_argument('--title', default='')
+    ap.add_argument('--port', type=int, default=1); ap.add_argument('--inspect', action='store_true')
+    a = ap.parse_args()
+    run_dir = os.path.realpath(a.run)
+    Handler.app = App(run_dir, a.labels_dir or os.path.join(run_dir, 'judgements'))
+    ThreadingHTTPServer(('127.0.0.1', a.port), Handler).serve_forever()
+'''
+
+
+def test_moved():
+    """A label POST to a pinned page whose versioned run was switched to another version since its build: its backend refuses
+    it (MOVED_HEADER, nothing recorded); the front has the page rebuilt on the new version, waits for the swap and sends the
+    POST there - where the old version's form is answered 409 (reload), nothing recorded in either journal; the reloaded
+    form is recorded by the page of the new version, in the served journal."""
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.lib.serve import versions
+    J = CFG.serve.SUBLST_JOURNALS[0]
+    d = os.path.join(TMP, 'mv')
+    U = os.path.join(d, 'Run_SLSTB')
+    os.makedirs(d)
+
+    def version(tag):
+        v = versions.begin(U, note=f'test {tag}')
+        os.makedirs(os.path.join(v.run, J))
+        with open(os.path.join(v.run, 'a.txt'), 'w') as f:
+            f.write(tag * 100)
+        cur = os.path.join(U, J, 'judgements.jsonl')
+        if os.path.exists(cur):
+            shutil.copy2(cur, os.path.join(v.run, J, 'judgements.jsonl'))
+        else:
+            with open(os.path.join(v.run, J, 'judgements.jsonl'), 'w') as f:
+                f.write('{"source_id": "J0", "action": "classify"}\n')
+        return v
+
+    def lines(path):
+        with open(path) as f:
+            return [json.loads(x) for x in f if x.strip()]
+    v1 = version('A')
+    versions.publish(U, v1)
+    code = os.path.join(d, 'page_v.py')
+    with open(code, 'w') as f:
+        f.write(PAGE_VERSION)
+    reg = os.path.join(d, 'reg.json')
+    write_registry(reg, [{'id': 'pv', 'kind': 'review', 'code': code,
+                          'argv': ['--run', U, '--labels-dir', os.path.join(U, J), '--title', 'V']}])
+    st = TP.Store(reg, builds=False)
+    be = TP.Backends(reg, sock_dir=os.path.join(TMP, 'sm'), python=sys.executable, store=st, build_wait_s=20.0, tick_s=0.1,
+                     report_s=600.0, retire_grace_s=0.3)       # the supervisor's own look at the reports: not before the POST
+    tok_re = re.compile(TP.PAGE_TOKEN_FIELD.encode() + rb'" value="([0-9a-f]+)"')
+
+    def post(tok):
+        body = f'source_id=J7&confidence=fp&{TP.PAGE_TOKEN_FIELD}={tok}'.encode()
+        return TP.front_request(st, be, False, 'POST', '/p/pv/label', {'Content-Length': str(len(body))}, body)
+    try:
+        check('moved: the page of the versioned run is built', wait_for(lambda: 'pv' in be.active, 30), be.failures)
+        s, _h, b = TP.front_request(st, be, False, 'GET', '/p/pv/', {})
+        t1 = (tok_re.findall(b) or [b''])[0].decode()
+        old = be.active['pv'].pid
+        check('moved: the page answers on version 1 with that version\'s token', s == 200 and f'version={v1.vid}'.encode() in b
+              and t1, b[:200])
+        v2 = version('B')
+        rec2 = versions.seal(v2)
+        with versions.journal_locks(U, [J]):
+            versions.switch(U, v2, record=rec2)
+        n_before = (len(lines(os.path.join(U, J, 'judgements.jsonl'))), len(lines(os.path.join(v1.run, J, 'judgements.jsonl'))))
+        s, h, b = post(t1)
+        n_after = (len(lines(os.path.join(U, J, 'judgements.jsonl'))), len(lines(os.path.join(v1.run, J, 'judgements.jsonl'))))
+        sw = be.swaps.get('pv') or {}
+        check('moved: a POST of version 1\'s form after the switch - refused by the old backend, the page rebuilt on version 2 '
+              'and swapped in, the POST sent there and answered 409 (reload), nothing recorded in either journal',
+              s == 409 and be.active['pv'].pid != old and sw.get('why') == 'its run was switched to another version'
+              and n_after == n_before, (s, b[:200], sw, n_before, n_after))
+        s, _h, b = TP.front_request(st, be, False, 'GET', '/p/pv/', {})
+        t2 = (tok_re.findall(b) or [b''])[0].decode()
+        s2, _h, _b = post(t2)
+        got = lines(os.path.join(U, J, 'judgements.jsonl'))
+        check('moved: the reloaded form (version 2\'s token) is recorded by the page of version 2, in the served journal',
+              s == 200 and f'version={v2.vid}'.encode() in b and t2 != t1 and s2 == 303 and got[-1].get('source_id') == 'J7'
+              and got[-1].get('page_version') == v2.vid and os.path.realpath(U) == v2.run
+              and not any(x.get('source_id') == 'J7' for x in lines(os.path.join(v1.run, J, 'judgements.jsonl'))),
+              (s, s2, got[-1:]))
     finally:
         be.stop_all()
+
+
+TEST_GAP = []
 
 
 def main():
@@ -665,7 +1183,12 @@ def main():
         test_labels_lock()
         test_never_hang()
         test_guard()
+        test_page_state()
         test_backends()
+        test_blue_green()
+        test_crash_and_adoption()
+        test_moved()
+        test_front_restart()
     finally:
         shutil.rmtree(TMP, ignore_errors=True)
     print(f'{N[0] - len(FAILS)} of {N[0]} checks passed ({time.time() - t0:.0f} s)')
