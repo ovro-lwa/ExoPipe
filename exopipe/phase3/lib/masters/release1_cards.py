@@ -43,10 +43,10 @@ RULES (header_repair_release1.py file:line; every card is ADDED - a keyword alre
   AOFSTRAT, AOFSHA, AOFVER, AOFCOL  each night's AOFlagger strategy (PEEL-DECISIONS-7-GREGG-20261130 (e), Gregg 2026-11-30:
                 "Join, with each night's strategy recorded in its provenance."): the 'aoflagger_flags' record (strategy,
                 strategy_sha256, aoflagger_version, data_column; phase1/aoflagger_step.qa_fields) of the subband's Phase 1 run,
-                AOFCOL = the column AOFlagger flagged (DATA when the record has none: every record before the 12-01 column fix,
-                RULING-20261201-GSI-PORT-KEEPS-PRE-V2-EXOPIPE-DESIGN-AMEND), read by core/inputs.
-                phase1_strategy from either writer: {p1dir}/{run}/{subband}/provenance.json (the GPU engine, step 5b; checked
-                as for CALBP) or {p1dir}/{run}/{subband}/QA/staging_record_{subband}.json (v2's CPU Phase 1); grouped over the
+                AOFCOL = the column AOFlagger flagged (Gregg 2026-12-01: CORRECTED_DATA; a v2 CPU record made before then
+                without the field is DATA, any other record without it is refused: core/inputs.PHASE1_AOF_COLUMN), read by
+                core/inputs.phase1_strategy from either writer: {p1dir}/{run}/{subband}/provenance.json (the GPU engine, step
+                5b; checked as for CALBP) or {p1dir}/{run}/{subband}/QA/staging_record_{subband}.json (v2's CPU Phase 1); grouped over the
                 subbands as P1RUN. Four more provenance_nights.csv columns, after CALBP, in a cell where any in_master night's
                 Phase 1 run holds the record or a staging record (a broken one included, blank with its reason); a cell all of
                 whose nights predate the record (every Phase 1 run before 2026-11-30) keeps the six-card table unchanged, so the
@@ -97,8 +97,8 @@ MDWMED1_TOL = 0.0005                                          # arcmin; :235, si
 PROVENANCE_TABLE = 'provenance_nights.csv'                    # :1124 (decision 4)
 RULING_NIGHT_STRATEGY = 'PEEL-DECISIONS-7-GREGG-20261130'      # (e) "Join, with each night's strategy recorded in its provenance."
 AOF_RECORD = 'aoflagger_flags'                                # the provenance.json key (phase1/aoflagger_step.qa_fields)
-AOF_FIELDS = OrderedDict((('AOFSTRAT', 'strategy'), ('AOFSHA', 'strategy_sha256'), ('AOFVER', 'aoflagger_version'),
-                          ('AOFCOL', 'data_column')))      # AOFCOL: RULING-20261201-GSI-PORT-KEEPS-PRE-V2-EXOPIPE-DESIGN-AMEND
+AOF_FIELDS = OrderedDict(zip(('AOFSTRAT', 'AOFSHA', 'AOFVER', 'AOFCOL'),             # card -> record field (core/inputs)
+                             _inputs.PHASE1_AOF_FIELDS + (_inputs.PHASE1_AOF_COLUMN,)))
 AOF_COLS = tuple(AOF_FIELDS)                                  # the table columns (the FITS card names of phase1/aoflagger_step)
 SPAN = re.compile(r'_LST\d\dh_\d{8}-\d{8}_N\d+')              # sibling_card_gate.py:29
 SKIP = {'HISTORY', 'COMMENT', ''}                             # sibling_card_gate.py:31
@@ -222,9 +222,9 @@ def phase1_bp(p1dir, run, sb, lst, date):
 
 
 def phase1_aof(p1dir, run, sb, lst, date):
-    """(values, source, present) of one subband's AOFlagger strategy: values {AOFSTRAT, AOFSHA, AOFVER, AOFCOL} from the run's AOF_RECORD
-    record (core/inputs.phase1_strategy: provenance.json, whose subband, obs_date and lst_label must match as in phase1_bp,
-    or v2's QA staging record), or None with the reason. ``present``: the run holds the record or a staging record at all
+    """(values, source, present) of one subband's AOFlagger strategy: values {AOFSTRAT, AOFSHA, AOFVER, AOFCOL} from the
+    run's AOF_RECORD record (core/inputs.phase1_strategy: provenance.json, whose subband, obs_date and lst_label must match
+    as in phase1_bp, or v2's QA staging record), or None with the reason. ``present``: the run holds the record or a staging record at all
     (a broken record included), which decides whether the cell's table carries the strategy columns."""
     vals, src, present = _inputs.phase1_strategy(f'{p1dir}/{run}', sb, expect={'obs_date': date, 'lst_label': lst})
     if vals is None:

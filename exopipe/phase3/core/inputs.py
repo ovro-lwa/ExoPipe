@@ -47,8 +47,8 @@ Phase 2 took each member subband from (the Science directory's log). core/record
 The run's AOFlagger strategy rides along (PEEL-DECISIONS-7-GREGG-20261130 (e), Gregg 2026-11-30: "Join, with each night's strategy
 recorded in its provenance."): phase1_strategy reads the 'aoflagger_flags' record (phase1/aoflagger_step.qa_fields) from either
 writer, the GPU engine's provenance.json (step 5b) or v2's CPU Phase 1 staging record QA/staging_record_<subband>.json, and the code
-carries 'aoflagger_flags' = its strategy, strategy_sha256, aoflagger_version and data_column (DATA when the record has none),
-or {'refused': why} for a broken record; a run with neither (every Phase 1 run before 2026-11-30) carries no 'aoflagger_flags',
+carries 'aoflagger_flags' = its strategy, strategy_sha256, aoflagger_version and data_column (see PHASE1_AOF_COLUMN), or
+{'refused': why} for a broken record; a run with neither (every Phase 1 run before 2026-11-30) carries no 'aoflagger_flags',
 so its unit records are unchanged.
 
 Frame file names (Phase 1): old era '<sb>-Pilot-Snapshot-<ts>-<I|V>-image.fits[.fs|.fz]' in snapshots/; new era
@@ -211,12 +211,16 @@ PROVENANCE_NAME = 'provenance.json'          # Phase 1 writes one per run and su
 PHASE1_CODE_KEYS = ('pipeline_version', 'pipeline_branch', 'package_version', 'started_at')   # pipeline_version = the Orca commit
 PHASE1_AOF_RECORD = 'aoflagger_flags'        # Phase 1 step 3's record (phase1/aoflagger_step.qa_fields)
 PHASE1_AOF_FIELDS = ('strategy', 'strategy_sha256', 'aoflagger_version')
-# The column AOFlagger computed its flags from (RULING-20261201-GSI-PORT-KEEPS-PRE-V2-EXOPIPE-DESIGN-AMEND: the calibrated, peeled
-# CORRECTED_DATA). Optional in the record: every record written before that ruling's fix flagged the concat's raw DATA (the
-# command had no -column), so an absent field reads as DATA; a present field must name one of PHASE1_AOF_COLUMNS.
+# The column AOFlagger computed its flags from. Gregg ruled on 2026-12-01 that it is the calibrated, peeled CORRECTED_DATA
+# (ledger RULING-20261201-GSI-PORT-KEEPS-PRE-V2-EXOPIPE-DESIGN-AMEND), and the writers record it from then on. Before that, v2's
+# CPU Phase 1 ran AOFlagger with no -column, i.e. on the concat's raw DATA, and recorded no column. So a record without the field
+# reads as DATA only when it is v2's CPU staging record AND its 'utc' is before PHASE1_AOF_COLUMN_SINCE. Any other record without
+# the field is refused, never guessed: a GPU-engine provenance.json (gsi flags the calibrated, peeled data, but its records
+# before the column was recorded do not say so), or a staging record made from that time on. A present field must name one of
+# PHASE1_AOF_COLUMNS.
 PHASE1_AOF_COLUMN = 'data_column'
-PHASE1_AOF_COLUMN_ABSENT = 'DATA'
 PHASE1_AOF_COLUMNS = ('DATA', 'CORRECTED_DATA')
+PHASE1_AOF_COLUMN_SINCE = '2026-12-01T00:00:00Z'
 PHASE1_STAGING_RECORD = 'staging_record_{subband}.json'   # v2's CPU Phase 1: <run>/<subband>/QA/<this> (pipeline_utils)
 _SHA256_HEX = re.compile(r'^[0-9a-f]{64}$')
 _CODE_CACHE = {}         # provenance file -> ((size, mtime_ns), code)
@@ -229,8 +233,9 @@ def phase1_code(run_dir, subband):
     'pipeline_branch', 'package_version', 'started_at', 'provenance' (the file)} from <run_dir>/<subband>/provenance.json.
     'pipeline' is added when the file names one (the GPU pipeline's runs: 'gpu-subband-imaging', pipeline_version then its
     commit, not Orca's); 'aoflagger_flags' when the run recorded its AOFlagger strategy (phase1_strategy: its
-    PHASE1_AOF_FIELDS, or {'refused': why}), with or without a provenance.json. An absent or unreadable file gives
-    'pipeline_version' None and 'missing' (why): recorded as such, never guessed. Cached per file (size, mtime)."""
+    PHASE1_AOF_FIELDS and PHASE1_AOF_COLUMN, or {'refused': why}), with or without a provenance.json. An absent or
+    unreadable file gives 'pipeline_version' None and 'missing' (why): recorded as such, never guessed. Cached per file
+    (size, mtime)."""
     code = _phase1_code_prov(run_dir, subband)
     vals, src, present = phase1_strategy(run_dir, subband)
     if present:
@@ -254,8 +259,8 @@ def _stat_key(path):
 def phase1_strategy(run_dir, subband, expect=None):
     """One run's subband AOFlagger strategy as Phase 1 recorded it (PHASE1_AOF_RECORD, phase1/aoflagger_step.qa_fields):
     (values {field: str} for PHASE1_AOF_FIELDS plus PHASE1_AOF_COLUMN, or None; the source or the reason; present). The
-    column is 'DATA' when the record has no PHASE1_AOF_COLUMN (every record before the 12-01 column fix); a present column
-    that is not one of PHASE1_AOF_COLUMNS is refused. Two writers:
+    column is read as described at PHASE1_AOF_COLUMN: DATA for a v2 CPU staging record without it made before
+    PHASE1_AOF_COLUMN_SINCE, refused for any other record without it or with a value outside PHASE1_AOF_COLUMNS. Two writers:
     <run_dir>/<subband>/provenance.json (the GPU engine, step 5b) and <run_dir>/<subband>/QA/staging_record_<subband>.json
     (v2's CPU Phase 1, which writes the record on every image stage); each file's 'subband' (and for provenance.json the
     keys of ``expect``, e.g. obs_date, lst_label) must match. ``present`` is True when provenance.json holds the record or
@@ -315,15 +320,14 @@ def phase1_strategy(run_dir, subband, expect=None):
             got.append((None, f'{path}: {PHASE1_AOF_RECORD} has no {",".join(miss)} (an incomplete record)'))
             continue
         vals = {k: rec[k].strip() for k in PHASE1_AOF_FIELDS}
-        col = rec.get(PHASE1_AOF_COLUMN, PHASE1_AOF_COLUMN_ABSENT)
-        if not isinstance(col, str) or col.strip() not in PHASE1_AOF_COLUMNS:
-            got.append((None, f'{path}: {PHASE1_AOF_RECORD} {PHASE1_AOF_COLUMN} {str(col)[:24]!r} is not one of '
-                              f'{"/".join(PHASE1_AOF_COLUMNS)}'))
-            continue
-        vals[PHASE1_AOF_COLUMN] = col.strip()
         if not _SHA256_HEX.match(vals['strategy_sha256']):
             got.append((None, f'{path}: {PHASE1_AOF_RECORD} strategy_sha256 {vals["strategy_sha256"][:24]!r} is not a sha256'))
             continue
+        col, why = _aof_column(rec, staging)
+        if col is None:
+            got.append((None, f'{path}: {PHASE1_AOF_RECORD} {why}'))
+            continue
+        vals[PHASE1_AOF_COLUMN] = col
         got.append((vals, path))
     if not present:
         out = (None, f'{base} has no {PHASE1_AOF_RECORD} record (no strategy recorded)', False)
@@ -335,6 +339,27 @@ def phase1_strategy(run_dir, subband, expect=None):
         out = (got[0][0], ' = '.join(s for _v, s in got), True)
     _AOF_CACHE[ckey] = (skey, out)
     return out
+
+
+def _aof_column(rec, staging):
+    """(column, None) or (None, why) for one 'aoflagger_flags' record (see PHASE1_AOF_COLUMN)."""
+    if PHASE1_AOF_COLUMN in rec:
+        col = rec[PHASE1_AOF_COLUMN]
+        if isinstance(col, str) and col.strip() in PHASE1_AOF_COLUMNS:
+            return col.strip(), None
+        return None, f'{PHASE1_AOF_COLUMN} {str(col)[:24]!r} is not one of {"/".join(PHASE1_AOF_COLUMNS)}'
+    if not staging:
+        return None, (f'has no {PHASE1_AOF_COLUMN} (a GPU-engine record that does not say which column AOFlagger flagged; '
+                      f'never read as DATA)')
+    utc = rec.get('utc')
+    try:
+        made = datetime.datetime.strptime(str(utc).strip(), '%Y-%m-%dT%H:%M:%SZ')
+    except ValueError:
+        return None, f'has no {PHASE1_AOF_COLUMN} and no readable utc ({str(utc)[:24]!r}), so its column is unknown'
+    if made >= datetime.datetime.strptime(PHASE1_AOF_COLUMN_SINCE, '%Y-%m-%dT%H:%M:%SZ'):
+        return None, (f'has no {PHASE1_AOF_COLUMN} although made at {utc}, after the writers began recording it '
+                      f'({PHASE1_AOF_COLUMN_SINCE})')
+    return 'DATA', None
 
 
 def _phase1_code_prov(run_dir, subband):
