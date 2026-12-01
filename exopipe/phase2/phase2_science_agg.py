@@ -46,7 +46,8 @@ from email.mime.base import MIMEBase
 from email import encoders
 
 from exopipe.common import phase2_config as cfg
-from exopipe.common.exclusions import wideband_members, wideband_gaps, write_wideband_not_formed
+from exopipe.common.exclusions import (wideband_members, wideband_gaps, wideband_left_out, write_wideband_not_formed,
+                                       CARVEOUT_REASON, CARVEOUT_HISTORY)
 
 
 def _qa_prefix(run_dir):
@@ -83,12 +84,33 @@ ATTACHMENT_FILES = []
 # constituent subbands exist), never from a subset: a member without its inverse-variance weight, a product's image or an
 # interval's image blocks that product. Each product not formed is logged and listed here (band, product, reason), written to
 # QA/<prefix>wideband_not_formed.csv by run_wideband_stacking.
+# The one exception is 18 MHz (exclusions.WIDEBAND_OPTIONAL, Gregg 2026-10-17): without its weight, a product's image or an
+# interval's, Red forms from the other 4 members and Full from Red-without-18 + Green + Blue, no 18 MHz data in them. Each
+# such product is listed in WIDEBAND_CARVEOUT (band, product, exclusions.CARVEOUT_REASON), written to
+# QA/<prefix>wideband_carveout.csv, and carries the HISTORY card exclusions.CARVEOUT_HISTORY.
 WIDEBAND_NOT_FORMED = []
+WIDEBAND_CARVEOUT = []
+# {band image path: the subbands it was stacked from}, filled by this run's band stacks: Full takes only those (an image
+# an earlier attempt left in the run directory never stands in) and its member count, weights and frequencies from them
+_STACKED_MEMBERS = {}
 
 
 def _not_formed(band, product, why):
     logger.warning(f"  Wideband {band} {product} NOT FORMED: {why}")
     WIDEBAND_NOT_FORMED.append((band, product, why))
+
+
+def _carveout(band, product):
+    logger.warning(f"  Wideband {band} {product}: {CARVEOUT_REASON}")
+    WIDEBAND_CARVEOUT.append((band, product, CARVEOUT_REASON))
+
+
+def _member_edges_hz(subbands):
+    """(lowest, highest) edge in Hz of the subbands (cfg.SUBBAND_FREQ_HZ), or (None, None) when none is configured."""
+    edges = [cfg.SUBBAND_FREQ_HZ[sb] for sb in subbands if cfg.SUBBAND_FREQ_HZ.get(sb)]
+    if not edges:
+        return None, None
+    return min(e['lo'] for e in edges), max(e['hi'] for e in edges)
 
 
 def _members_of(df, band):
@@ -321,7 +343,8 @@ def _stack_images(img_list, weights, out_path, history_str,
         ref_header['BTYPE'] = 'Intensity'
         ref_header['GITTAG'] = (cfg.PIPELINE_GITTAG,
                                 'Pipeline code version')
-        ref_header['HISTORY'] = history_str
+        for line in ([history_str] if isinstance(history_str, str) else history_str):
+            ref_header['HISTORY'] = line
 
         # Strip stale axes 3+4, then rebuild correct FREQ and STOKES WCS
         for ax in [3, 4]:
@@ -560,7 +583,10 @@ def run_wideband_stacking(run_dir, skip_bands=()):
     logger.info("\n--- Step 2: Wideband Co-addition ---")
     skip_bands = set(skip_bands)
     WIDEBAND_NOT_FORMED.clear()
+    WIDEBAND_CARVEOUT.clear()
+    _STACKED_MEMBERS.clear()
     not_formed_csv = os.path.join(run_dir, "QA", f"{_qa_prefix(run_dir)}wideband_not_formed.csv")
+    carveout_csv = os.path.join(run_dir, "QA", f"{_qa_prefix(run_dir)}wideband_carveout.csv")
     if skip_bands:
         logger.warning(f"Wideband bands SKIPPED (incomplete subband set): "
                        f"{sorted(skip_bands)}")
@@ -589,6 +615,7 @@ def run_wideband_stacking(run_dir, skip_bands=()):
             if b not in skip_bands:
                 _not_formed(b, 'every product', 'no subband directory in the run')
         write_wideband_not_formed(not_formed_csv, WIDEBAND_NOT_FORMED)
+        write_wideband_not_formed(carveout_csv, WIDEBAND_CARVEOUT)
         return
 
     import re
@@ -639,11 +666,12 @@ def run_wideband_stacking(run_dir, skip_bands=()):
             if b not in skip_bands:
                 _not_formed(b, 'every product', 'no subband with a valid V deep noise measurement')
         write_wideband_not_formed(not_formed_csv, WIDEBAND_NOT_FORMED)
+        write_wideband_not_formed(carveout_csv, WIDEBAND_CARVEOUT)
         return
 
     df_noise = pd.DataFrame(noise_data)
     # every member needs its inverse-variance weight (a valid V deep rms): a band with a member without one is not formed,
-    # nor Full
+    # nor Full; 18 MHz excepted (the carve-out: Red forms without it)
     weighted = {f"{int(f)}MHz" for f in df_noise['freq']}
     for b_name in ('Red', 'Green', 'Blue'):
         gaps = wideband_gaps(b_name, weighted)
@@ -730,26 +758,13 @@ def run_wideband_stacking(run_dir, skip_bands=()):
     # same subbands are stacked into multiple products at the same grid
     regrid_cache = {}
 
-    # Compute per-band total weights (for Full-band combination later)
-    band_total_weights = {}
-    band_nstack = {}
-    for b_name, (f_min, f_max) in cfg.WIDEBAND_BANDS.items():
-        if b_name in skip_bands:
-            continue
-        if b_name == 'Full':
-            continue
-        subset = _members_of(df_noise, b_name)
-        if not subset.empty:
-            band_total_weights[b_name] = float(subset['weight'].sum())
-            band_nstack[b_name] = len(subset)
-
     for b_name, (f_min, f_max) in cfg.WIDEBAND_BANDS.items():
         if b_name in skip_bands:
             continue
         if b_name == 'Full':
             continue  # Full-band created from band images below
 
-        subset = _members_of(df_noise, b_name)     # every member (the gate above)
+        subset = _members_of(df_noise, b_name)     # every required member (the gate above); 18 MHz when it has a weight
         if subset.empty:
             continue
 
@@ -802,10 +817,11 @@ def run_wideband_stacking(run_dir, skip_bands=()):
         logger.warning("Full-band NOT FORMED: a constituent band is skipped "
                        f"({sorted(b for b in skip_bands if b != 'Full')})")
     else:
-        _create_full_band_products(run_dir, df_noise, band_total_weights,
-                                   band_nstack, file_tag)
+        _create_full_band_products(run_dir, df_noise, file_tag)
     write_wideband_not_formed(not_formed_csv, WIDEBAND_NOT_FORMED)
-    logger.info(f"  Wideband products not formed: {len(WIDEBAND_NOT_FORMED)}; recorded in {not_formed_csv}")
+    write_wideband_not_formed(carveout_csv, WIDEBAND_CARVEOUT)
+    logger.info(f"  Wideband products not formed: {len(WIDEBAND_NOT_FORMED)}; recorded in {not_formed_csv}. Formed without "
+                f"18 MHz (carve-out): {len(WIDEBAND_CARVEOUT)}; recorded in {carveout_csv}")
 
     # -- 2e. THERMNOI header stamping --
     _stamp_subband_thermnoi(run_dir, deep_rms, tenmin_rms)
@@ -933,7 +949,7 @@ def _stack_for_band(run_dir, band_name, noise_subset,
     img_list = []
     weights = []
     all_dewarped = True  # Track whether all inputs are dewarped
-    picked, lacking = [], []   # the product is formed only from every member: one without its image blocks it
+    picked, lacking = [], []   # formed only from every member, 18 MHz excepted: one without its image blocks it
 
     for _, row in noise_subset.iterrows():
         sb_dir = os.path.join(run_dir, f"{int(row['freq'])}MHz")
@@ -965,10 +981,20 @@ def _stack_for_band(run_dir, band_name, noise_subset,
                 all_dewarped = False
         picked.append((row, candidates))
 
-    if lacking:
-        _not_formed(band_name, f"{pol} {category} {'Taper' if taper_kw != 'NoTaper' else 'NoTaper'} {robust_label}"
-                               f"{' pbcorr' if include_pbcorr else ''}", f"no image from member(s) {' '.join(lacking)}")
+    product = (f"{pol} {category} {'Taper' if taper_kw != 'NoTaper' else 'NoTaper'} {robust_label}"
+               f"{' pbcorr' if include_pbcorr else ''}")
+    have = [f"{int(row['freq'])}MHz" for row, _ in picked]
+    gaps = wideband_gaps(band_name, have)
+    if gaps:
+        _not_formed(band_name, product, f"no image from member(s) {' '.join(gaps)}")
         return
+    left_out = wideband_left_out(band_name, have)
+    if left_out and category != '10min':
+        # formed without 18 MHz (the carve-out): its frequencies and center from the members stacked
+        lo, hi = _member_edges_hz(have)
+        freq_min_hz, freq_max_hz = (lo, hi) if lo is not None else (freq_min_hz, freq_max_hz)
+        center_freq_hz = _weighted_center_freq_hz([row['freq'] for row, _ in picked],
+                                                  [row['weight'] for row, _ in picked])
 
     for row, candidates in picked:
         # For 10min intervals, group by interval tag (t0001..t0006)
@@ -1008,10 +1034,13 @@ def _stack_for_band(run_dir, band_name, noise_subset,
                f"inverse-variance stack of {len(img_list)} subbands"
                f"{' (all dewarped)' if all_dewarped else ' (WARNING: some not dewarped)'}")
 
-    if _stack_images(img_list, weights, out_path, history, center_freq_hz,
+    if _stack_images(img_list, weights, out_path, [history, CARVEOUT_HISTORY] if left_out else history, center_freq_hz,
                      freq_min_hz=freq_min_hz, freq_max_hz=freq_max_hz,
                      regrid_cache=regrid_cache, stokes=pol):
         logger.info(f"  Stacked: {out_name} ({len(img_list)} images)")
+        _STACKED_MEMBERS[os.path.normpath(out_path)] = tuple(have)
+        if left_out:
+            _carveout(band_name, product)
 
 
 def _stack_10min_intervals(candidates, weight, band_name, pol,
@@ -1121,12 +1150,12 @@ def _flush_10min_stacks(run_dir, file_tag, regrid_cache=None):
             logger.warning(
                 f"  {band_name}/{pol} 10min: uneven subband coverage "
                 f"across intervals ({counts[0]}-{counts[-1]} images); "
-                f"an interval without every member is not formed")
+                f"an interval without every required member is not formed")
 
-        # every member contributed (_stack_for_band's gate); an interval is formed only with an image from each
+        # every required member contributed (_stack_for_band's gate); an interval is formed only with an image from each,
+        # 18 MHz excepted (the carve-out)
         def _sb_of(f):
             return os.path.relpath(f, run_dir).split(os.sep)[0]
-        members = {_sb_of(c[0]) for c, _, _ in subband_entries if c}
 
         out_dir = os.path.join(run_dir, band_name, pol, '10min')
         os.makedirs(out_dir, exist_ok=True)
@@ -1138,11 +1167,19 @@ def _flush_10min_stacks(run_dir, file_tag, regrid_cache=None):
 
             if not img_list:
                 continue
-            lacking = sorted(members - {_sb_of(f) for f in img_list}, key=lambda sb: int(sb.replace('MHz', '')))
-            if lacking:
-                _not_formed(band_name, f"{pol} 10min {taper_label} {robust_label}{' pbcorr' if incl_pb else ''} "
-                                       f"t{i+1:04d}", f"no image of the interval from member(s) {' '.join(lacking)}")
+            product = f"{pol} 10min {taper_label} {robust_label}{' pbcorr' if incl_pb else ''} t{i+1:04d}"
+            present = [_sb_of(f) for f in img_list]
+            gaps = wideband_gaps(band_name, present)
+            if gaps:
+                _not_formed(band_name, product, f"no image of the interval from member(s) {' '.join(gaps)}")
                 continue
+            left_out = wideband_left_out(band_name, present)
+            int_min_hz, int_max_hz, int_center_hz = freq_min_hz, freq_max_hz, center_freq_hz
+            if left_out:
+                # formed without 18 MHz (the carve-out): its frequencies and center from the members stacked
+                lo, hi = _member_edges_hz(present)
+                int_min_hz, int_max_hz = (lo, hi) if lo is not None else (freq_min_hz, freq_max_hz)
+                int_center_hz = _weighted_center_freq_hz([int(sb.replace('MHz', '')) for sb in present], weights)
 
             out_name = (f"{band_name}_{pol}_10min_{taper_label}_"
                         f"{robust_label}{pbcorr_tag}{dewarped_tag}_{file_tag}_t{i+1:04d}.fits")
@@ -1152,12 +1189,15 @@ def _flush_10min_stacks(run_dir, file_tag, regrid_cache=None):
                        f"{taper_label} {robust_label}: "
                        f"inverse-variance stack of {len(img_list)} subbands")
 
-            if _stack_images(img_list, weights, out_path, history,
-                             center_freq_hz,
-                             freq_min_hz=freq_min_hz,
-                             freq_max_hz=freq_max_hz,
+            if _stack_images(img_list, weights, out_path, [history, CARVEOUT_HISTORY] if left_out else history,
+                             int_center_hz,
+                             freq_min_hz=int_min_hz,
+                             freq_max_hz=int_max_hz,
                              regrid_cache=regrid_cache, stokes=pol):
                 logger.info(f"  Stacked: {out_name} ({len(img_list)} images)")
+                _STACKED_MEMBERS[os.path.normpath(out_path)] = tuple(present)
+                if left_out:
+                    _carveout(band_name, product)
 
     _10min_accumulator.clear()
 
@@ -1174,7 +1214,7 @@ def _create_one_full_product(task):
 
     (variant_key, band_paths, band_total_weights, band_nstack,
      full_center_hz, full_freq_min_hz, full_freq_max_hz,
-     total_nstack, run_dir) = task
+     total_nstack, run_dir, notes) = task      # notes: further HISTORY cards (exclusions.CARVEOUT_HISTORY)
 
     # Read band images
     band_data = {}
@@ -1310,6 +1350,8 @@ def _create_one_full_product(task):
     ref_header['HISTORY'] = (
         f"Full band: inverse-variance weighted stack of "
         f"{'+'.join(bands_used)} ({total_nstack} subbands)")
+    for line in notes:
+        ref_header['HISTORY'] = line
     for b_name, fpath in band_paths.items():
         rel = '/'.join(os.path.normpath(fpath).split(os.sep)[-4:])
         ref_header['HISTORY'] = f'  constituent: {rel}'
@@ -1324,23 +1366,21 @@ def _create_one_full_product(task):
     return n_regrid
 
 
-def _create_full_band_products(run_dir, df_noise, band_total_weights,
-                               band_nstack, file_tag):
+def _create_full_band_products(run_dir, df_noise, file_tag):
     """Create Full-band products by combining Red, Green, Blue band images.
 
     Mathematically equivalent to stacking all 15 subbands directly
     (inverse-variance weighted mean is associative), but requires only
     2 reproject_interp calls per product (Red + Green → Blue grid)
     instead of 10. Products are processed in parallel.
+
+    Each band image is one this run stacked (_STACKED_MEMBERS); a product's member count (NSTACK), band weights (the sum of
+    its members' inverse-variance weights), center and edges come from the subbands its three band images hold. Red
+    without 18 MHz gives Full without it (the carve-out: HISTORY exclusions.CARVEOUT_HISTORY, a WIDEBAND_CARVEOUT row).
     """
     logger.info("\n--- Full-band from Red+Green+Blue ---")
 
-    full_freq_min_hz = cfg.WIDEBAND_BANDS_HZ['Full'][0]
-    full_freq_max_hz = cfg.WIDEBAND_BANDS_HZ['Full'][1]
-    all_subset = _members_of(df_noise, 'Full')     # every member of the three bands (run_wideband_stacking's gate)
-    full_center_hz = _weighted_center_freq_hz(
-        all_subset['freq'].tolist(), all_subset['weight'].tolist())
-    total_nstack = sum(band_nstack.values())
+    sb_weight = {f"{int(f)}MHz": float(w) for f, w in zip(df_noise['freq'], df_noise['weight'])}
 
     # Scan for band-level products and group by variant
     band_products = {}
@@ -1366,10 +1406,25 @@ def _create_full_band_products(run_dir, df_noise, band_total_weights,
             _not_formed('Full', variant_key, f"no such product of band(s) "
                                              f"{' '.join(b for b in ('Red', 'Green', 'Blue') if b not in bands)}")
             continue
+        members = {b: _STACKED_MEMBERS.get(os.path.normpath(p)) for b, p in bands.items()}
+        stale = [b for b in ('Red', 'Green', 'Blue') if members[b] is None]
+        if stale:
+            _not_formed('Full', variant_key, f"band image(s) of {' '.join(stale)} not stacked by this run")
+            continue
+        subs = [sb for b in ('Red', 'Green', 'Blue') for sb in members[b]]
+        gaps = wideband_gaps('Full', subs)
+        if gaps:
+            _not_formed('Full', variant_key, f"no image from member(s) {' '.join(gaps)}")
+            continue
+        weights = {b: sum(sb_weight.get(sb, 0.0) for sb in members[b]) for b in members}
+        lo, hi = _member_edges_hz(subs)
+        if lo is None:
+            lo, hi = cfg.WIDEBAND_BANDS_HZ['Full']
         tasks.append((
-            variant_key, bands, band_total_weights, band_nstack,
-            full_center_hz, full_freq_min_hz, full_freq_max_hz,
-            total_nstack, run_dir
+            variant_key, bands, weights, {b: len(members[b]) for b in members},
+            _weighted_center_freq_hz([int(sb.replace('MHz', '')) for sb in subs], [sb_weight.get(sb, 0.0) for sb in subs]),
+            lo, hi, len(subs), run_dir,
+            (CARVEOUT_HISTORY,) if wideband_left_out('Full', subs) else ()
         ))
 
     if not tasks:
@@ -1389,6 +1444,8 @@ def _create_full_band_products(run_dir, df_noise, band_total_weights,
             if result is not None:
                 n_created += 1
                 n_regrid += result
+                if task[-1]:
+                    _carveout('Full', task[0])
             else:
                 _not_formed('Full', task[0], "a band image could not be read, or the weights sum to zero")
 

@@ -1425,8 +1425,13 @@ def main():
     # there is an earlier attempt's; the refusal-record rule of closed PR #157, ported
     # 2026-11-30) is excluded the same way, with Phase 1's reason; checked again after the
     # wait below, for a subband refused while this run waited.
+    # The one exception is 18 MHz (exclusions.wideband_bands_not_formed; Gregg 2026-10-17:
+    # "Red can be built without 18 MHz, i.e. using just the 4 other subbands"; "Henceforth,
+    # Full can also exist if 18 MHz is excluded"; 2026-09-06: "Red and Fullband was okay with
+    # an 18 MHz exclusion, unlike all other subband exclusions"): an excluded, refused or
+    # missing 18 MHz is removed like any other, and Red and Full still form, without it.
     from exopipe.common.exclusions import (excluded_subbands_for_night, dirty_gated_subbands,
-                                           phase1_refused_subbands)
+                                           phase1_refused_subbands, wideband_bands_not_formed)
     _refused = phase1_refused_subbands(subband_map)
     _excl_dd = excluded_subbands_for_night(args.lst, args.date, list(subband_map))
     _excl_dirty = dirty_gated_subbands(args.lst, {sb: d for sb, d in subband_map.items() if sb not in _refused})
@@ -1443,12 +1448,7 @@ def main():
             args._skip_wideband_excluded = set()
             args._excluded_subbands = set()
             return
-        _BSUB0 = {'Red': {'18MHz', '23MHz', '27MHz', '32MHz', '36MHz'},
-                  'Green': {'41MHz', '46MHz', '50MHz', '55MHz', '59MHz'},
-                  'Blue': {'64MHz', '69MHz', '73MHz', '78MHz', '82MHz'}}
-        _skip_x = {b for b, subs in _BSUB0.items() if subs & set(_excluded)}
-        if _skip_x:
-            _skip_x.add('Full')
+        _skip_x = wideband_bands_not_formed(_excluded)     # 18 MHz alone blocks none (the carve-out)
         args._skip_wideband_excluded = _skip_x
         args._excluded_subbands = set(_excluded)
         for sb in sorted(_excluded, key=lambda x: int(x.replace('MHz', ''))):
@@ -1521,14 +1521,9 @@ def main():
             # RULING (Gregg 2026-07-09, per-band): a wideband product is
             # only formed when ALL of its constituent subbands exist. Compute
             # the incomplete bands (Full requires all three) — subbands
-            # always process.
-            _BSUB = {'Red': {'18MHz', '23MHz', '27MHz', '32MHz', '36MHz'},
-                     'Green': {'41MHz', '46MHz', '50MHz', '55MHz', '59MHz'},
-                     'Blue': {'64MHz', '69MHz', '73MHz', '78MHz', '82MHz'}}
-            _skip = {b for b, subs in _BSUB.items()
-                     if subs & set(missing)}
-            if _skip:
-                _skip.add('Full')
+            # always process. 18 MHz alone blocks none (the carve-out, Gregg
+            # 2026-10-17: Red forms from the other 4 members, Full from the rest).
+            _skip = wideband_bands_not_formed(missing)
             args._skip_wideband_incomplete = _skip
             logger.warning(f"Wideband bands to SKIP (incomplete): "
                            f"{sorted(_skip)}; complete bands still form.")
