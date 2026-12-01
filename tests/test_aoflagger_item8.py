@@ -69,6 +69,7 @@ class FakeTable:
     columns (an MS without them has no rows)"""
     store = {}
     cols = {}
+    DEFAULT_COLS = ("DATA", "CORRECTED_DATA", "FLAG")   # an MS without cols: a concatenation as the image stage makes it
 
     def __init__(self, name, ack=False, readonly=True):
         self.kw, self.readonly = FakeTable.store.setdefault(name, {}), readonly
@@ -92,6 +93,9 @@ class FakeTable:
 
     def nrows(self):
         return 0 if self.c is None else len(self.c["DATA"])
+
+    def colnames(self):
+        return list(FakeTable.DEFAULT_COLS) if self.c is None else list(self.c)
 
     def getcol(self, col, startrow=0, nrow=-1):
         return self.c[col][startrow:startrow + nrow].copy()
@@ -118,8 +122,29 @@ def test_the_strategy_is_todays_with_detection_on_xy_and_yx_only():
     assert hashlib.sha256(today.encode("utf-8")).hexdigest() == TODAY_SHA256, "more than the one line differs from today's"
 
 
-def test_the_command_names_the_checked_strategy():
-    assert step.command("/fast/x/concat.ms") == ["aoflagger", "-strategy", step.STRATEGY_FILE, "/fast/x/concat.ms"]
+def test_the_command_names_the_checked_strategy_and_the_corrected_column():
+    assert step.DATA_COLUMN == "CORRECTED_DATA"
+    assert step.command("/fast/x/concat.ms") == ["aoflagger", "-strategy", step.STRATEGY_FILE, "-column", "CORRECTED_DATA",
+                                                 "/fast/x/concat.ms"]
+
+
+def test_an_ms_without_the_corrected_column_is_refused_before_anything_is_written():
+    """a concatenation without CORRECTED_DATA (no calibrated, peeled visibilities) is refused at the column check: no
+    flag, no AOFlagger run, no record; the raw DATA column is never used in its place"""
+    import numpy as np
+    data = np.zeros((4, 3, 4), np.complex64)
+    FakeTable.store = {}
+    FakeTable.cols = {"raw.ms": {"DATA": data.copy(), "FLAG": np.zeros(data.shape, bool)}}
+    cmds = []
+    try:
+        step.run_step(FakeTable, "raw.ms", False, lambda c, label: cmds.append(c), LOG, Ran())
+        raise AssertionError("an MS without CORRECTED_DATA was not refused")
+    except RuntimeError as e:
+        assert getattr(e, "step", None) == step.COLUMN_STEP, e
+        assert "has no CORRECTED_DATA column" in str(e) and "re-make it" in str(e), e
+    assert cmds == [], "AOFlagger ran"
+    assert not FakeTable.cols["raw.ms"]["FLAG"].any(), "flags were written before the refusal"
+    assert step.RECORD_KEYWORD not in FakeTable.store.get("raw.ms", {}), "a refused MS got a record"
 
 
 def test_a_missing_or_changed_strategy_is_refused():
@@ -164,16 +189,21 @@ def test_the_record_decides_a_rerun():
     v = step.AOFLAGGER_VERSION
     same = step.record(v, (5, 3), "2026-11-29T00:00:00Z")
     assert same == (f"strategy=LWA_opt_GH1_xyyx.lua; strategy_sha256={step.STRATEGY_SHA256}; aoflagger_version={v};"
-                    " zero_visibilities=5; zero_newly_flagged=3; utc=2026-11-29T00:00:00Z")
+                    " data_column=CORRECTED_DATA; zero_visibilities=5; zero_newly_flagged=3; utc=2026-11-29T00:00:00Z")
     assert step.decide(None, False, v) == "run"
     assert step.decide(same, True, v) == "skip" and step.decide(same, False, v) == "skip"
     other_sha = same.replace(step.STRATEGY_SHA256, TODAY_SHA256)
-    before_zeros = same.replace(" zero_visibilities=5; zero_newly_flagged=3;", "")
-    assert before_zeros != same
+    before_zeros = same.replace(" data_column=CORRECTED_DATA; zero_visibilities=5; zero_newly_flagged=3;", "")
+    from_data = same.replace(" data_column=CORRECTED_DATA;", "")      # v2's record of 2026-11-30: flags from raw DATA
+    other_column = same.replace("data_column=CORRECTED_DATA", "data_column=DATA")
+    assert len({same, before_zeros, from_data, other_column}) == 4
     for held, resumed, ver, want in ((None, True, v, "has no AOFLAGGER_FLAGS record"),
                                      (other_sha, True, v, "holds AOFlagger flags made by"),
                                      (same, True, "AOFlagger 3.4.0 (2023-10-11)", "holds AOFlagger flags made by"),
-                                     (before_zeros, True, v, "before exactly-zero visibilities were flagged")):
+                                     (before_zeros, True, v, "before exactly-zero visibilities were flagged"),
+                                     (from_data, True, v, "computed from the raw DATA column, not from CORRECTED_DATA"),
+                                     (from_data, False, v, "computed from the raw DATA column, not from CORRECTED_DATA"),
+                                     (other_column, True, v, "computed from DATA, not from CORRECTED_DATA")):
         try:
             step.decide(held, resumed, ver)
             raise AssertionError(f"{held} resumed={resumed} {ver} was not refused")
@@ -188,10 +218,12 @@ def test_the_step_runs_records_and_skips():
     cmds = []
     FakeTable.store = {}
     assert step.run_step(FakeTable, "a.ms", False, lambda c, label: cmds.append((c, label)), LOG, ran) is True
-    assert cmds == [(["aoflagger", "-strategy", step.STRATEGY_FILE, "a.ms"], "AOFlagger (Post-Concat)")]
+    assert cmds == [(["aoflagger", "-strategy", step.STRATEGY_FILE, "-column", "CORRECTED_DATA", "a.ms"],
+                     "AOFlagger (Post-Concat)")]
     rec = FakeTable.store["a.ms"][step.RECORD_KEYWORD]
     assert rec.startswith(f"strategy=LWA_opt_GH1_xyyx.lua; strategy_sha256={step.STRATEGY_SHA256};"
-                          f" aoflagger_version={step.AOFLAGGER_VERSION}; zero_visibilities=0; zero_newly_flagged=0;"
+                          f" aoflagger_version={step.AOFLAGGER_VERSION}; data_column=CORRECTED_DATA;"
+                          " zero_visibilities=0; zero_newly_flagged=0;"
                           " utc=") and re.search(r"utc=\d{4}-\d\d-\d\dT", rec)
     assert step.run_step(FakeTable, "a.ms", True, lambda c, label: cmds.append(c), LOG, ran) is False and len(cmds) == 1
     FakeTable.store["b.ms"] = {step.RECORD_KEYWORD: rec.replace(step.STRATEGY_SHA256, TODAY_SHA256)}
@@ -231,7 +263,7 @@ def test_a_failed_aoflagger_run_leaves_no_record_and_a_resume_is_refused():
         raise AssertionError("a failed AOFlagger run did not raise")
     except AOFlaggerFailed as e:
         assert "exit code 1" in str(e), e
-    assert cmds == [["aoflagger", "-strategy", step.STRATEGY_FILE, "e.ms"]], cmds
+    assert cmds == [["aoflagger", "-strategy", step.STRATEGY_FILE, "-column", "CORRECTED_DATA", "e.ms"]], cmds
     assert step.RECORD_KEYWORD not in FakeTable.store.get("e.ms", {}), "a failed run left a record"
     try:
         step.run_step(FakeTable, "e.ms", True, lambda c, label: cmds.append(c), LOG, Ran())
@@ -360,7 +392,7 @@ def test_exact_zeros_are_flagged_before_aoflagger():
     for r, c, p in zeros:
         want[r, c, p] = True
     FakeTable.store = {}
-    FakeTable.cols = {"z.ms": {"DATA": data.copy(), "FLAG": flags.copy()},
+    FakeTable.cols = {"z.ms": {"DATA": data.copy(), "CORRECTED_DATA": data.copy(), "FLAG": flags.copy()},
                       "z2.ms": {"DATA": data.copy(), "FLAG": flags.copy()}}
     seen = []
     assert step.run_step(FakeTable, "z.ms", False, lambda c, label: seen.append(FakeTable.cols["z.ms"]["FLAG"].copy()),
@@ -375,14 +407,15 @@ def test_exact_zeros_are_flagged_before_aoflagger():
 
 
 def test_the_products_cards_carry_the_record():
-    """header_cards gives the strategy file, its sha256 and the AOFlagger version as FITS cards whose values survive a
-    write and read of the card (a value or comment too long for one card would warn: an error here)"""
+    """header_cards gives the strategy file, its sha256, the AOFlagger version and the column flagged from as FITS cards
+    whose values survive a write and read of the card (a value or comment too long for one card would warn: an error
+    here)"""
     import warnings
     from astropy.io import fits
     rec = step.record(step.AOFLAGGER_VERSION, (5, 3), "2026-11-30T00:00:00Z")
     cards = step.header_cards(rec)
     assert [(k, v) for k, v, _ in cards] == [("AOFSTRAT", "LWA_opt_GH1_xyyx.lua"), ("AOFSHA", step.STRATEGY_SHA256),
-                                             ("AOFVER", step.AOFLAGGER_VERSION)], cards
+                                             ("AOFVER", step.AOFLAGGER_VERSION), ("AOFCOL", "CORRECTED_DATA")], cards
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         for k, v, c in cards:
@@ -392,7 +425,7 @@ def test_the_products_cards_carry_the_record():
 
 
 def test_stamp_writes_the_cards_and_nothing_else():
-    """stamp writes the three cards into each file's primary header, both where the header has room and where it must grow
+    """stamp writes the four cards into each file's primary header, both where the header has room and where it must grow
     (2 spare card slots, as in wsclean's images), keeps every other card and the data, changes no byte on a second stamp,
     and raises for a file it cannot stamp"""
     import hashlib as _h
@@ -424,7 +457,7 @@ def test_stamp_writes_the_cards_and_nothing_else():
             with fits.open(p, memmap=False) as h:
                 hdr, data = h[0].header, h[0].data
                 assert [(k, hdr[k]) for k, _, _ in cards] == [(k, v) for k, v, _ in cards], p
-                rest = [(c.keyword, c.value, c.comment) for c in hdr.cards if c.keyword not in ("AOFSTRAT", "AOFSHA", "AOFVER")]
+                rest = [(c.keyword, c.value, c.comment) for c in hdr.cards if c.keyword not in ("AOFSTRAT", "AOFSHA", "AOFVER", "AOFCOL")]
                 assert rest == [(c.keyword, c.value, c.comment) for c in before[p][0].cards], f"{p}: other cards changed"
                 assert np.array_equal(data, before[p][1]), f"{p}: the data changed"
         sums = {p: _h.sha256(open(p, "rb").read()).hexdigest() for p in paths}
@@ -442,7 +475,8 @@ def test_the_qa_record_holds_the_record():
     """the subband's QA record holds the record's fields, the counts as integers"""
     rec = step.record(step.AOFLAGGER_VERSION, (5, 3), "2026-11-30T00:00:00Z")
     assert step.qa_fields(rec) == {"strategy": "LWA_opt_GH1_xyyx.lua", "strategy_sha256": step.STRATEGY_SHA256,
-                                   "aoflagger_version": step.AOFLAGGER_VERSION, "zero_visibilities": 5,
+                                   "aoflagger_version": step.AOFLAGGER_VERSION, "data_column": "CORRECTED_DATA",
+                                   "zero_visibilities": 5,
                                    "zero_newly_flagged": 3, "utc": "2026-11-30T00:00:00Z"}
 
 
@@ -511,7 +545,9 @@ def test_process_subband_stamps_every_imaging_run():
 
 
 TESTS = [test_the_strategy_file_is_the_ruled_one, test_the_strategy_is_todays_with_detection_on_xy_and_yx_only,
-         test_the_command_names_the_checked_strategy, test_a_missing_or_changed_strategy_is_refused,
+         test_the_command_names_the_checked_strategy_and_the_corrected_column,
+         test_an_ms_without_the_corrected_column_is_refused_before_anything_is_written,
+         test_a_missing_or_changed_strategy_is_refused,
          test_only_the_tested_aoflagger_runs, test_the_record_decides_a_rerun, test_the_step_runs_records_and_skips,
          test_a_failed_aoflagger_run_leaves_no_record_and_a_resume_is_refused,
          test_process_subband_checks_first_and_runs_aoflagger_with_the_step, test_no_module_reads_the_old_strategy_key,

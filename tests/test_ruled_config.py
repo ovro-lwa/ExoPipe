@@ -29,6 +29,7 @@ PINNED = {
     "hot_baseline_step.LOCAL_SIGMA": 5.0,
     "aoflagger_step.STRATEGY_SHA256": "5afdbc6b2c4d26bd175e543c02deee776c0ac1e64fcf9b7764c98246483c5ef1",
     "aoflagger_step.AOFLAGGER_VERSION": "AOFlagger 3.2 (2022-05-19)",
+    "aoflagger_step.DATA_COLUMN": "CORRECTED_DATA",   # the calibrated, peeled visibilities (Gregg 2026-12-01)
     "hour_v_step.HOUR_V_OWN_MEAN_SUBTRACT": False,   # off until v2 subtracts a destriated Stokes V Master (Gregg 2026-11-30)
     "hour_v_step.MIN_FRAC": 0.5,
 }

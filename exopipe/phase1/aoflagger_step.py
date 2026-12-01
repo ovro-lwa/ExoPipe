@@ -1,7 +1,13 @@
 """Step 3's AOFlagger run of process_subband (peel-port item 8), kept free of heavy imports so that it is tested without
 casacore, casatasks or PyBDSF (tests/test_aoflagger_item8.py; the real binary in tests/test_aoflagger_node_item8.py, a node
 test outside CI).  AOFlagger runs from the command line on the concatenated hour of peeled snapshots, and every product
-(snapshot and hour) is imaged from its flags.  The strategy detects RFI on XY and YX only.  AOFlagger 3.2's command line
+(snapshot and hour) is imaged from its flags.  It computes the flags from the calibrated, peeled visibilities, the
+concatenation's CORRECTED_DATA column (DATA_COLUMN, passed as -column): without -column, AOFlagger reads DATA, which holds
+the raw visibilities (the setup stage's applycal and the peel write only CORRECTED_DATA), and the earlier command (in
+production and in v2 before 2026-12-01) did so.  Item 8 puts AOFlagger on the hour after the peel, with no AOFlagger before
+the peel; Gregg, 2026-12-01: "we have modified the AOFlagger design substantially together as part of our work, which
+supersedes that old design" (ledger RULING-20261201-GSI-PORT-KEEPS-PRE-V2-EXOPIPE-DESIGN-AMEND).  The GPU pipeline's
+band-hour AOFlagger flags the same calibrated, peeled data.  The strategy detects RFI on XY and YX only.  AOFlagger 3.2's command line
 writes one mask to all four correlations, so a sample detected in XY or YX is flagged in XX, XY, YX and YY alike (node tests
 of 2026-11-29: one 10-s set, ledger PEEL-ITEM8-CLI-UNION-20261129-RESULT, and a multi-snapshot hour,
 tests/test_aoflagger_node_item8.py).  That property belongs to the binary, so the step runs only the tested AOFlagger
@@ -14,8 +20,8 @@ exclude_original_flags): those stay flagged, and its statistics leave them out. 
 staged set's exact zeros (flag_exact_zeros, Phase 1's first flagging step: Gregg 2026-11-30, "Approved."), before the
 bad-antenna flags, the calibration and the peel's solve on each set; the pass here, on the concatenation, counts the zeros
 again, and should find none newly.
-The MS keeps a record of the run, keyword AOFLAGGER_FLAGS (the strategy, its sha256, the AOFlagger version, the counts of
-exactly-zero visibilities, UTC).  It decides a resumed run (decide), and header_cards makes from it the cards that every
+The MS keeps a record of the run, keyword AOFLAGGER_FLAGS (the strategy, its sha256, the AOFlagger version, the column
+flagged from, the counts of exactly-zero visibilities, UTC).  It decides a resumed run (decide), and header_cards makes from it the cards that every
 Phase 1 FITS product carries (Gregg 2026-11-30, decision e: nights flagged with this strategy join the Masters "with each
 night's strategy recorded in its provenance"; Phase 3's PROVENANCE table reads the cards).
 clv15 production keeps today's strategy (pipeline_config.AOFLAGGER_STRATEGY, which v2 no longer reads) until the cutover."""
@@ -39,12 +45,17 @@ AOFLAGGER_VERSION = "AOFlagger 3.2 (2022-05-19)"
 # Values set by a ruling of Gregg's, 'aoflagger_step.NAME' -> its ledger IDs (/lustre/gh/main/clv15/fix_ledger.csv): item 8
 # was approved on 2026-11-27 and extended to the snapshot products on 2026-11-28 (the version pin carries the ruling's
 # four-correlation flags).  A ruled value changes only with a new ruling: tests/test_ruled_config.py pins the values.
+# The column AOFlagger computes its flags from: the calibrated, peeled visibilities (item 8: AOFlagger after the peel;
+# Gregg 2026-12-01, the peel study's AOFlagger design supersedes production's, which flagged the raw DATA column).
+DATA_COLUMN = "CORRECTED_DATA"
 _ITEM8 = ('PEEL-CHANGES-APPROVED-GREGG-20261127', 'PEEL-DECISIONS-3-GREGG-20261128')
-RULED = {'aoflagger_step.STRATEGY_SHA256': _ITEM8, 'aoflagger_step.AOFLAGGER_VERSION': _ITEM8}
+RULED = {'aoflagger_step.STRATEGY_SHA256': _ITEM8, 'aoflagger_step.AOFLAGGER_VERSION': _ITEM8,
+         'aoflagger_step.DATA_COLUMN': _ITEM8 + ('RULING-20261201-GSI-PORT-KEEPS-PRE-V2-EXOPIPE-DESIGN-AMEND',)}
 
 RECORD_KEYWORD = "AOFLAGGER_FLAGS"
 # the gates' names in a refused subband's record (exclusions.SubbandRefusal.step)
 CHECK_STEP, RECORD_STEP = "AOFlagger strategy and binary check", "AOFlagger record of the MS"
+COLUMN_STEP = "AOFlagger data column check"
 REMAKE = ("re-make it: rerun process_subband's setup and peel stages, then its image stage without --resume_ms (the image"
           " stage deletes the per-snapshot sets right after the concatenation unless --skip-cleanup; with them kept, the"
           " image stage alone concatenates afresh)")
@@ -95,7 +106,7 @@ def check(run=None):
 # PEEL-DECISIONS-7-GREGG-20261130): a zero is a lost measurement, not a measured value.
 ZERO_CHUNK_ROWS = 100000   # rows per read of DATA and FLAG (at 48 channels and 4 correlations, 154 MB of DATA)
 # The FITS cards of the record (header_cards), on every Phase 1 product; Phase 3's PROVENANCE table reads them by name.
-CARD_STRATEGY, CARD_SHA256, CARD_VERSION = "AOFSTRAT", "AOFSHA", "AOFVER"
+CARD_STRATEGY, CARD_SHA256, CARD_VERSION, CARD_COLUMN = "AOFSTRAT", "AOFSHA", "AOFVER", "AOFCOL"
 
 
 def zero_flags(data, flags):
@@ -125,8 +136,8 @@ def flag_exact_zeros(table, concat_ms, chunk_rows=ZERO_CHUNK_ROWS):
 
 
 # Parallel header writes in stamp: a header that outgrows its 2880-byte blocks makes astropy rewrite the whole file (wsclean's
-# 4096 x 4096 images had 2 spare card slots; adding the 3 cards rewrote each 67 MB file in 0.2-0.5 s on node-local NVMe,
-# measured 2026-11-30).
+# 4096 x 4096 images had 2 spare card slots; adding the 3 cards of 2026-11-30 (4 since 2026-12-01) rewrote each 67 MB file
+# in 0.2-0.5 s on node-local NVMe, measured 2026-11-30).
 STAMP_WORKERS = 8
 
 
@@ -163,16 +174,27 @@ def stamp(paths, cards, workers=STAMP_WORKERS):
 
 def header_cards(rec):
     """The FITS cards (keyword, value, comment) of an MS's record rec (its RECORD_KEYWORD value): the strategy file, its
-    sha256 (no comment: the value fills the card) and the AOFlagger version."""
+    sha256 (no comment: the value fills the card), the AOFlagger version and the column flagged from."""
     f = _fields(rec)
     return [(CARD_STRATEGY, f["strategy"], "AOFlagger strategy file (Phase 1 step 3)"),
             (CARD_SHA256, f["strategy_sha256"], ""),
-            (CARD_VERSION, f["aoflagger_version"], "AOFlagger that ran")]
+            (CARD_VERSION, f["aoflagger_version"], "AOFlagger that ran"),
+            (CARD_COLUMN, f["data_column"], "MS column AOFlagger flagged from")]
 
 
 def command(concat_ms):
-    """The AOFlagger command line for concat_ms, with the checked strategy."""
-    return ['aoflagger', '-strategy', strategy_file(), concat_ms]
+    """The AOFlagger command line for concat_ms, with the checked strategy, flagging from DATA_COLUMN."""
+    return ['aoflagger', '-strategy', strategy_file(), '-column', DATA_COLUMN, concat_ms]
+
+
+def check_column(table, concat_ms):
+    """Refuses (SubbandRefusal, step COLUMN_STEP) a concat_ms without DATA_COLUMN: AOFlagger would have no calibrated,
+    peeled visibilities to flag from, and the raw DATA column is never a stand-in."""
+    with table(concat_ms, ack=False) as t:
+        cols = t.colnames()
+    if DATA_COLUMN not in cols:
+        raise SubbandRefusal(f"{concat_ms} has no {DATA_COLUMN} column (columns: {', '.join(cols)}): AOFlagger flags the"
+                             f" calibrated, peeled visibilities only; {REMAKE}", step=COLUMN_STEP)
 
 
 def record(version, zeros, utc=None):
@@ -180,7 +202,7 @@ def record(version, zeros, utc=None):
     of them newly flagged)."""
     utc = utc or datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
     return (f"strategy={os.path.basename(STRATEGY_FILE)}; strategy_sha256={STRATEGY_SHA256}; aoflagger_version={version};"
-            f" zero_visibilities={zeros[0]}; zero_newly_flagged={zeros[1]}; utc={utc}")
+            f" data_column={DATA_COLUMN}; zero_visibilities={zeros[0]}; zero_newly_flagged={zeros[1]}; utc={utc}")
 
 
 def _fields(rec):
@@ -193,8 +215,10 @@ def decide(held, resumed, version):
     A record of this strategy (sha256) and AOFlagger version: 'skip', since the strategy keeps an MS's flags (lua
     exclude_original_flags), so flagging again would add flags.  A record of another strategy or version: refused (the
     MS holds other flags).  A record of this strategy and version without the counts of exactly-zero visibilities (made
-    before they were flagged ahead of AOFlagger): refused.  No record on a resumed MS (one made before this code, or by a
-    run that stopped in AOFlagger): refused.  No record on a fresh concatenation: 'run'."""
+    before they were flagged ahead of AOFlagger): refused.  A record of this strategy and version without
+    data_column=DATA_COLUMN (flags computed from the raw DATA column, before 2026-12-01): refused.  No record on a resumed
+    MS (one made before this code, or by a run that stopped in AOFlagger): refused.  No record on a fresh concatenation:
+    'run'."""
     if held is None:
         if resumed:
             raise SubbandRefusal(f"the resumed MS has no {RECORD_KEYWORD} record, so its AOFlagger flags (if any) are of"
@@ -205,6 +229,10 @@ def decide(held, resumed, version):
         if "zero_visibilities" not in f:
             raise SubbandRefusal(f"the MS holds AOFlagger flags made by {held}, before exactly-zero visibilities were"
                                  f" flagged ahead of AOFlagger; {REMAKE}", step=RECORD_STEP)
+        if f.get("data_column") != DATA_COLUMN:
+            raise SubbandRefusal(f"the MS holds AOFlagger flags made by {held}, computed from"
+                                 f" {f.get('data_column') or 'the raw DATA column'}, not from {DATA_COLUMN}; {REMAKE}",
+                                 step=RECORD_STEP)
         return "skip"
     raise SubbandRefusal(f"the MS holds AOFlagger flags made by {held}; this run uses strategy_sha256={STRATEGY_SHA256},"
                          f" aoflagger_version={version}; {REMAKE}", step=RECORD_STEP)
@@ -212,7 +240,8 @@ def decide(held, resumed, version):
 
 def run_step(table, concat_ms, resumed, run_command, logger, run=None):
     """Every exactly-zero visibility of concat_ms flagged (flag_exact_zeros), then AOFlagger on it with the checked
-    strategy and binary, then the MS's record; returns whether it ran.  table
+    strategy and binary, flagging from DATA_COLUMN (check_column first: an MS without it is refused before any flag is
+    written), then the MS's record; returns whether it ran.  table
     opens an MS (casacore's, or a test stand-in); run_command(cmd, label) runs a command and raises on failure
     (process_subband.run_subprocess); resumed is True for --resume_ms; run is check()'s stand-in for subprocess.run."""
     _, version = check(run)
@@ -220,6 +249,7 @@ def run_step(table, concat_ms, resumed, run_command, logger, run=None):
     if decide(held, resumed, version) == "skip":
         logger.warning(f"AOFlagger not rerun: {concat_ms} already holds this step's flags ({held})")
         return False
+    check_column(table, concat_ms)
     zeros = flag_exact_zeros(table, concat_ms)
     logger.info(f"{concat_ms}: {zeros[0]} exactly-zero visibilities, {zeros[1]} of them newly flagged before AOFlagger")
     run_command(command(concat_ms), "AOFlagger (Post-Concat)")
