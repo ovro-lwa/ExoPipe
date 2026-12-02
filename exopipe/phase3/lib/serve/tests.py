@@ -498,16 +498,20 @@ def parses_append_only(path, carried_from=None, **ctx):
 @content_test('judgement_journal')
 def carry_consistent(path, **ctx):
     """With carry_report.csv beside the journal: every carried record has carried_from_run / carried_from_source /
-    shared_detections and the 'CARRIED from' note prefix; their count equals the report's 'carried' rows; no CONFLICT
-    row's source was carried (snapshot_carry_judgements.py:101-126; deep_carry_judgements.py:105-127)."""
+    shared_detections; their count equals the report's 'carried' rows; no CONFLICT row's source was carried
+    (snapshot_carry_judgements.py:101-126; deep_carry_judgements.py:105-127). The note is not tested: since Gregg 2026-12-02
+    ("please get rid of these") a carried note is his own note only, and older 'CARRIED from' notes are allowed. A
+    note-correction record (note_correction set: the 2026-12-02 cleanup appended the carried record unchanged except
+    judge_note) is not a carry and is not counted; it must name a source that has a carried record."""
     rp = os.path.join(os.path.dirname(path), 'carry_report.csv')
     if not os.path.exists(rp):
         return True, None, 'n/a: no carry report (no carry into this journal)'
     rep = _rows(rp)
     recs = [json.loads(l) for l in open(path) if l.strip()]
-    carried = [r for r in recs if 'carried_from_run' in r]
-    bad = [r.get('source_id') for r in carried if not (r.get('carried_from_source') and r.get('shared_detections')
-                                                      and str(r.get('judge_note', '')).startswith('CARRIED from'))]
+    carried = [r for r in recs if 'carried_from_run' in r and not r.get('note_correction')]
+    bad = [r.get('source_id') for r in carried if not (r.get('carried_from_source') and r.get('shared_detections'))]
+    have = {r.get('source_id') for r in carried}
+    bad += [r.get('source_id') for r in recs if r.get('note_correction') and r.get('source_id') not in have]
     n_rep = sum(1 for r in rep if r.get('outcome') == 'carried')
     # the LAST report row of a new source decides, against the journal's FINAL state (latest record; a retract clears): an
     # appended carry (design B, the lines journalled between the carry and the swap) re-derives an identity, so a later row
