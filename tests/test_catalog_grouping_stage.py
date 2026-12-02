@@ -742,7 +742,7 @@ def test_carry():
     check('carry: two old pages that agree carry UNCHANGED to their identity (FP/leakage), naming both',
           'J0520+3000a' in new and new['J0520+3000a']['judge_fp_reason'] == 'leakage'
           and new['J0520+3000a']['carried_from_source'] == 'OLD_A1;OLD_A2' and new['J0520+3000a']['group_identity_id'] == 'GTI-0000001'
-          and 'original note: n1' in new['J0520+3000a']['judge_note'], new.get('J0520+3000a'))
+          and new['J0520+3000a']['judge_note'] == 'n1', new.get('J0520+3000a'))
     check('carry: disagreeing pages are a CONFLICT, reported and not carried', 'J0536+3400a' not in new
           and rep.get('J0536+3400a', {}).get('outcome') == 'CONFLICT - not carried', rep.get('J0536+3400a'))
     check('carry: a judgement reaching no detection is reported; a retracted one is not carried',
@@ -796,6 +796,25 @@ def test_carry():
     r2 = ST.carry_consistent(f'{d}/new/judgements.jsonl')
     check("carry: the carried journal passes serve's judgement_journal content tests (parses, carry_consistent)",
           r1[0] and r2[0], (r1, r2))
+    # Gregg 2026-12-02 "please get rid of these": a carried note is his own note only; a legacy chain is stripped to it
+    check('carry note: human_note strips a legacy CARRIED chain to Gregg\'s note ("" when none) and leaves a plain note',
+          GS.human_note('CARRIED from R1 S1 (x) | original note: CARRIED from R0 S0 (y) | original note: real') == 'real'
+          and GS.human_note('CARRIED from R1 S1 (x)') == '' and GS.human_note(None) == '' and GS.human_note('plain') == 'plain'
+          and not any(str(json.loads(ln).get('judge_note', '')).startswith('CARRIED')
+                      for ln in open(f'{d}/new/judgements.jsonl') if ln.strip()), None)
+    # the 2026-12-02 cleanup appends the carried record unchanged except judge_note + note_correction: not a new carry
+    jl = [json.loads(ln) for ln in open(f'{d}/new/judgements.jsonl') if ln.strip()]
+    one = [r for r in jl if 'carried_from_run' in r][0]
+    shutil.copy(f'{d}/new/carry_report.csv', f'{d}/carry_report.csv')
+    with open(f'{d}/judgements.jsonl', 'w') as f:
+        for r in jl + [dict(one, judge_note='', note_correction='test', note_correction_ts='2026-12-02T00:00:00Z')]:
+            f.write(json.dumps(r) + '\n')
+    r3 = ST.carry_consistent(f'{d}/judgements.jsonl')
+    with open(f'{d}/judgements.jsonl', 'a') as f:
+        f.write(json.dumps(dict(one, source_id='J_NOT_CARRIED', note_correction='test')) + '\n')
+    r4 = ST.carry_consistent(f'{d}/judgements.jsonl')
+    check('carry_consistent: a note-correction record is not counted as a carry; one naming an uncarried source fails',
+          r3[0] and not r4[0] and 'J_NOT_CARRIED' in r4[2], (r3, r4))
 
 
 def test_serve_carry():
@@ -970,8 +989,8 @@ def test_carry_between_window():
                            [cl('J0520+3000', 'FP', 'leakage', 'second note')])
     n8 = [json.loads(l) for l in open(f'{D}/c8/new/judgements.jsonl')]
     check('F1 residual: a note changed in the window with the verdict unchanged is carried (the last record quotes it)',
-          c['carried'] == 1 and c['unchanged'] == 0 and len(n8) == 2 and n8[-1]['judge_note'].endswith(
-              'original note: second note') and f == {'J0520+3000a': ('FP', 'leakage', True)} and ok_[0], (c, n8, ok_))
+          c['carried'] == 1 and c['unchanged'] == 0 and len(n8) == 2 and n8[-1]['judge_note'] == 'second note'
+          and f == {'J0520+3000a': ('FP', 'leakage', True)} and ok_[0], (c, n8, ok_))
     c, f, rep, ok_ = carry('c9', [cl('J0520+3000', 'FP', 'leakage', 'same note')],
                            [cl('J0520+3000', 'FP', 'leakage', 'same note')])
     n9 = [json.loads(l) for l in open(f'{D}/c9/new/judgements.jsonl')]

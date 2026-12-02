@@ -984,6 +984,18 @@ def _vnorm(r):
     return tuple(r.get(k) or '' for k in _VERDICT_KEYS)
 
 
+def human_note(note):
+    """Gregg's own note under any legacy 'CARRIED from ... | original note: ' chain ('' when the chain holds none). A carried
+    record's judge_note is this and nothing else (Gregg 2026-12-02 "please get rid of these"; production
+    snapshot_carry_judgements.human_note and deep_carry_judgements.py, exopipe_ops e75433c8 / 1fdb7af6): the provenance lives in
+    the carried_from_* fields."""
+    note = note or ''
+    while note.startswith('CARRIED from '):
+        i = note.find(' | original note: ')
+        note = note[i + len(' | original note: '):] if i >= 0 else ''
+    return note
+
+
 def _conflict_key(rec):
     """a merge-conflict record's identity: its page, stable ID and the verdicts it lists (time aside)"""
     return (rec.get('source_id'), rec.get('group_identity_id'),
@@ -1036,8 +1048,9 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
     an old detection reaches every new detection of the same band, LST and date within half the band's nominal beam. Each old
     page's judgement is its FINAL state in the journal (the lines in order: a classify sets it, a retract clears it). A new
     identity reached by judged old pages that all agree on (judge_confidence, judge_fp_reason, judge_fp_reason_2) takes the
-    judgement UNCHANGED (source_id = its display name; carried_from_run / carried_from_source / shared_detections and the
-    'CARRIED from' note); a disagreement is a CONFLICT - reported, NOT carried, and kept with every verdict in
+    judgement UNCHANGED (source_id = its display name; carried_from_run / carried_from_source / shared_detections /
+    new_source_detections / group_identity_id; judge_note = Gregg's own note only, human_note); a disagreement is a
+    CONFLICT - reported, NOT carried, and kept with every verdict in
     out_dir/merge_conflicts.jsonl, which the served page shows at its top marked AMBIGUOUS (lib/serve/label_identity.py
     ambiguous_html; R-GREGG-20261124-CROSS-STOKES-LINK-TEST-APPROVED: "When the merged identities carry conflicting verdicts,
     show both and mark the source ambiguous; never pick one"); an old judgement whose detections reach no new detection is
@@ -1090,9 +1103,7 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
         r.update(source_id=name, run_id=run_id, presentation_id='p1', ts=now, carried_from_run=carried_from_run,
                  carried_from_source=';'.join(sorted(olds)), shared_detections=shared,
                  new_source_detections=ndet[(name, iid)], group_identity_id=iid,
-                 judge_note=('CARRIED from %s %s (%s matched by window and position within half a beam; grouping identity %s '
-                             'with %d detections)' % (carried_from_run, ','.join(sorted(olds)), shared, iid, ndet[(name, iid)])
-                             + (' | original note: %s' % J[s0]['judge_note'] if J[s0].get('judge_note') else '')))
+                 judge_note=human_note(J[s0].get('judge_note', '')))
         if queue_name:
             r['queue_name'] = queue_name
         for k in ('src_ra', 'src_dec'):
@@ -1172,10 +1183,12 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
             continue
         r = carried_record(name, iid, olds, share, shared)
         # 'unchanged' compares the note too (F1 residual, CUTOVER_READINESS 2026-11-04: "a changed note with an unchanged
-        # verdict between carry and swap is dropped"): the carried note quotes the old page's note, so a note edited in the
-        # window re-carries the identity
+        # verdict between carry and swap is dropped"): the carried note is the old page's note, so a note edited in the
+        # window re-carries the identity. The provenance fields the former 'CARRIED from' note text quoted (run, shared
+        # detections, identity, detection count) are compared directly, so a record is written exactly when it was before.
         if now_rec is not None and _verdict(now_rec) == _verdict(r) and \
-                now_rec.get('carried_from_source') == r['carried_from_source'] and \
+                all(now_rec.get(k) == r.get(k) for k in ('carried_from_run', 'carried_from_source', 'shared_detections',
+                                                         'group_identity_id', 'new_source_detections')) and \
                 now_rec.get('judge_note', '') == r.get('judge_note', ''):
             cnt['unchanged'] += 1
             continue
