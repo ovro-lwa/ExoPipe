@@ -99,7 +99,7 @@ class front(_Section):
     plan/ORCHESTRATION_DESIGN_20261117.md section 5 keeps production CPU Phase 1 on ORCA/Celery: this is the v2 path for test
     hours and reruns, off by default; a production night's hour enters at the wideband step from ORCA's Phase 1 output
     (`drive add --phase1-root`)."""
-    NULLABLE_KEYS = ('SUBBANDS', 'PYTHON', 'CAL_REFERENCE_TABLE')
+    NULLABLE_KEYS = ('SUBBANDS', 'PYTHON', 'CAL_REFERENCE_TABLE', 'CAL_STATE_DIR', 'CAL_WATCH_DIR')
     # Which hours run it: an hour added (`drive add`, `drive tick --epochs`) while ENABLED is True, decided at its first start
     # and kept in its record; never an hour found by discovery (its Phase 2 has ended). False = the driver as before (Phase 3
     # only). An hour added with `drive add --phase1-root <root>` enters at the wideband step whatever ENABLED says (an
@@ -125,9 +125,14 @@ class front(_Section):
     # PYTHONPATH as gsi_env.sh; its plots under <driver root>/front/calibration/). The reference: the front end's last
     # accepted table of an earlier date, else CAL_REFERENCE_TABLE (night_guarded.sh's built-in REF). A state not written
     # yet: the hour waits until CAL_WAIT_UNTIL_UTC of the date, as night_guarded.sh; then neither good: the hour is refused
-    # (no earlier-date table). A date's decision is kept (<driver root>/front/calibration/<date>.json). The state is on the
-    # calibration watcher's node-local /fast: the driver reads it where it runs (CAL_STATE_DIR may name a copy).
-    CAL_STATE_DIR = '/fast/pipeline/calibration/watch_state_lst'
+    # (no earlier-date table). A date's decision, with its accepted table, is kept (<driver root>/front/calibration/<date>.json;
+    # the last accepted table is read from there). The watcher writes its states on its own node's /fast (CAL_WATCH_DIR);
+    # the driver reads them from CAL_STATE_DIR, a few small files every driver node can read (None = <driver root>/front/
+    # calibration/watch_state, under driver.ROOT): a driver pass on a node that can read CAL_WATCH_DIR refreshes the copy of
+    # the date's states (core/front._cal_state: a complete JSON object only, atomic replace when the bytes differ, never
+    # deleted). CAL_WATCH_DIR None: the copy is filled by other means.
+    CAL_STATE_DIR = None
+    CAL_WATCH_DIR = '/fast/pipeline/calibration/watch_state_lst'
     CAL_GSI_HOME = '/opt/devel/pipeline/gsi-v5.2/distributed-pipeline/gpu-subband-imaging'
     CAL_REFERENCE_TABLE = ('/lustre/pipeline/calibration/results/2026-11-05/22h/successful/20261105_063757/tables/'
                            'calibration_2026-11-05_22h.B.flagged')

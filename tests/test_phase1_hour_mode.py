@@ -25,12 +25,15 @@ exopipe/phase3/core/front.py), nothing submitted.
 7. With the refactor window's roots set (core/front.roots of the default configuration), nothing the three programs write
    lands under a production root (core/front.production_roots: paths.PHASE1_ROOT, PHASE2_ROOT, front.PHASE2_WORK_ROOT,
    paths.PRODUCTION_ROOTS): every write location they read resolves outside them, and every absolute path written in the
-   Phase 1 / Phase 2 / common modules they import that lies under one is one of the four apply() replaces.
+   Phase 1 / Phase 2 / common / tools modules they import or start that lies under one is one of the four apply() replaces.
+7b. The Phase 3 library they reach (a static call graph through their imports and the scripts they start): no reached
+   writer names a production path; every '.py' literal in reached code is a program or a known started script.
 8. post_process_science --defer_email (R-GREGG-20261112-ONE-EMAIL-AT-END-OF-PHASE3): no SMTP connection is opened, on the
    normal report and on the every-subband-refused exit, on a first and on a resubmitted attempt; the report is written to
    QA/wideband_email_deferred.json.
 Data-free (the stubs and the stubbed setup of tests/test_subband_refusal_record.py); processes are faked.
 """
+import ast
 import os
 import sys
 import types
@@ -296,28 +299,291 @@ REPLACED = {('exopipe/common/phase2_config.py', 'CELERY_IMAGE_ROOT'), ('exopipe/
             ('exopipe/common/phase2_config.py', 'PHASE2_ARCHIVE_DIR'), ('exopipe/phase1/jupiter_flag_qa.py', 'JOVIAN_ROOT')}
 
 
-def _import_graph(rels):
-    import ast
+PROGRAMS = ('exopipe/phase1/process_subband.py', 'exopipe/phase1/post_process_science.py',
+            'exopipe/phase2/phase2_controller.py')
+# The scripts the programs' code starts by path: every '.py' literal in the code they reach names a program or one of
+# these (test 7b checks it), and their code is reached too (each one's definitions and __main__ block).
+SUBPROCESS_SCRIPTS = {
+    'exopipe/phase2/align_images.py': 'phase2_controller and phase3/lib/search/search_i (exopipe/phase2/)',
+    'exopipe/phase2/flow_cascade_dewarp.py': 'cascade_dewarp (conda run, the flow environment)',
+    'exopipe/phase3/lib/search/search_v.py': 'phase2_controller (<package>/phase3/lib/search/)',
+    'tools/get_bad_antennas_mnc.py': 'pipeline_utils (<repository>/tools/)',
+}
+# calls that write a file or a directory (beside open() for writing and os.replace)
+WRITE_CALLS = {'makedirs', 'mkdir', 'copy', 'copy2', 'copyfile', 'copytree', 'move', 'rmtree', 'rename', 'remove', 'unlink',
+               'symlink', 'link', 'to_csv', 'to_parquet', 'to_json', 'writeto', 'savefig', 'save', 'savez',
+               'savez_compressed', 'dump', 'write', 'write_text', 'write_bytes', 'atomic_write_json', 'checked_copy',
+               'touch'}
 
-    def modpath(name):
-        p = os.path.join(REPO, *name.split('.'))
-        for c in (p + '.py', os.path.join(p, '__init__.py')):
-            if os.path.isfile(c):
-                return os.path.relpath(c, REPO)
-    seen, todo = set(), list(rels)
-    while todo:
-        f = todo.pop()
-        if f in seen:
-            continue
-        seen.add(f)
-        for n in ast.walk(ast.parse(open(os.path.join(REPO, f)).read())):
-            names = []
+
+def _modpath(name):
+    p = os.path.join(REPO, *name.split('.'))
+    for c in (p + '.py', os.path.join(p, '__init__.py')):
+        if os.path.isfile(c):
+            return os.path.relpath(c, REPO)
+
+
+def _main_block(n):
+    t = n.test if isinstance(n, ast.If) else None
+    return (isinstance(t, ast.Compare) and isinstance(t.left, ast.Name) and t.left.id == '__name__'
+            and any(isinstance(c, ast.Constant) and c.value == '__main__' for c in t.comparators))
+
+
+def _docstrings(tree):
+    """ids of the docstring constants of a module and of its functions and classes"""
+    out = set()
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.body \
+                and isinstance(n.body[0], ast.Expr) and isinstance(n.body[0].value, ast.Constant):
+            out.add(id(n.body[0].value))
+    return out
+
+
+class _Mod:
+    """One repository module: its top-level definitions (functions, classes, and module-level names as definitions of
+    their own), the names it imports from the repository (relative imports resolved), its star imports."""
+
+    def __init__(self, f):
+        self.f = f
+        self.tree = ast.parse(open(os.path.join(REPO, f)).read())
+        self.docs = _docstrings(self.tree)
+        self.defs, self.alias, self.imports, self.star = {}, {}, set(), []
+        for n in self.tree.body:
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                self.defs[n.name] = n
+            elif isinstance(n, (ast.Assign, ast.AnnAssign)):
+                for t in (n.targets if isinstance(n, ast.Assign) else [n.target]):
+                    for x in ast.walk(t):
+                        if isinstance(x, ast.Name):
+                            self.defs.setdefault(x.id, n)
+        pkg = f[:-3].split('/')[:-1]
+        for n in ast.walk(self.tree):
             if isinstance(n, ast.Import):
-                names = [a.name for a in n.names]
-            elif isinstance(n, ast.ImportFrom) and n.module and n.level == 0:
-                names = [n.module] + [f'{n.module}.{a.name}' for a in n.names]
-            todo += [m for m in (modpath(x) for x in names if x.startswith('exopipe')) if m]
-    return seen
+                for a in n.names:
+                    m = _modpath(a.name) if a.name.startswith('exopipe') else None
+                    if m:
+                        self.imports.add(m)
+                        if a.asname:
+                            self.alias[a.asname] = ('mod', m)
+            elif isinstance(n, ast.ImportFrom):
+                mod = '.'.join(pkg[:len(pkg) - n.level + 1] + ([n.module] if n.module else [])) if n.level \
+                    else n.module or ''
+                if not mod.startswith('exopipe'):
+                    continue
+                m = _modpath(mod)
+                if m:
+                    self.imports.add(m)
+                for a in n.names:
+                    if a.name == '*':
+                        self.star += [m] if m else []
+                        continue
+                    sub = _modpath(f'{mod}.{a.name}')
+                    if sub:
+                        self.imports.add(sub)
+                        self.alias[a.asname or a.name] = ('mod', sub)
+                    elif m:
+                        self.alias[a.asname or a.name] = ('obj', m, a.name)
+
+    def refs(self, node, calls_only=False):
+        """the (module, name) definitions a piece of code names"""
+        out = set()
+        for x in ast.walk(node):
+            if calls_only:
+                if not isinstance(x, ast.Call):
+                    continue
+                x = x.func
+            if isinstance(x, ast.Name):
+                if x.id in self.defs:
+                    out.add((self.f, x.id))
+                a = self.alias.get(x.id)
+                if a and a[0] == 'obj':
+                    out.add((a[1], a[2]))
+            elif isinstance(x, ast.Attribute) and isinstance(x.value, ast.Name):
+                a = self.alias.get(x.value.id)
+                if a and a[0] == 'mod':
+                    out.add((a[1], x.attr))
+        return out
+
+    def import_time(self):
+        """[(code, its calls only)] that runs when the module is imported: decorators (what they name), default values and
+        module-level assignments (what they call), and the other top-level statements but the __main__ block (what they
+        call)"""
+        out = []
+        for n in self.tree.body:
+            if _main_block(n):
+                continue
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                out += [(d, False) for d in n.decorator_list]
+                if not isinstance(n, ast.ClassDef):
+                    out += [(d, True) for d in n.args.defaults + n.args.kw_defaults if d is not None]
+            elif isinstance(n, (ast.Assign, ast.AnnAssign)):
+                out += [(n.value, True)] if n.value is not None else []
+            else:
+                out.append((n, True))
+        return out
+
+
+class _Reach:
+    """A static call graph of the three programs. Modules: what they import from the repository (relative and star imports
+    resolved) and the scripts they start (SUBPROCESS_SCRIPTS), transitively. Reached: every definition of a Phase 1 /
+    Phase 2 / common / tools module and of a started script, the code that runs when any module is imported, a program's
+    or a started script's __main__ block, and every top-level function, class (taken whole) or module-level name such
+    code names, followed through the modules it is imported from. A reached function or class WRITES when it opens a file
+    for writing or calls os.replace or one of WRITE_CALLS; the production paths it names: a literal, a module-level name
+    built from literals (os.path.join, +, f-strings of such parts), here or where it is imported from, or a configuration
+    value <x>.<section>.<KEY> of exopipe.phase3.config.CFG."""
+
+    def __init__(self, prod):
+        from collections import deque
+        self.prod = prod
+        self.mods, todo = {}, list(PROGRAMS) + list(SUBPROCESS_SCRIPTS)
+        while todo:
+            f = todo.pop()
+            if f not in self.mods:
+                self.mods[f] = _Mod(f)
+                todo += sorted(self.mods[f].imports)
+        starts = set(PROGRAMS) | set(SUBPROCESS_SCRIPTS)
+        q = deque()
+        for f, m in self.mods.items():
+            for n, calls in m.import_time():
+                q += [(k, (f, '<import>')) for k in m.refs(n, calls_only=calls)]
+            if not f.startswith('exopipe/phase3/') or f in starts:
+                q += [((f, k), None) for k in m.defs]
+            if f in starts:
+                q += [(k, (f, '<main>')) for n in m.tree.body if _main_block(n) for k in m.refs(n)]
+        self.pred = {}
+        while q:
+            k, p = q.popleft()
+            m = self.mods.get(k[0])
+            if m is None or k in self.pred:
+                continue
+            node = m.defs.get(k[1])
+            if node is None:
+                a = m.alias.get(k[1])
+                if a and a[0] == 'obj':
+                    q.append(((a[1], a[2]), p))
+                elif not a:
+                    q += [((s, k[1]), p) for s in m.star]
+                continue
+            self.pred[k] = p
+            q += [(r, k) for r in m.refs(node)]
+        from exopipe.phase3.config import CFG, _Section
+        self.cfg = CFG
+        self.sections = {n for n in dir(CFG) if isinstance(getattr(CFG, n, None), type)
+                         and issubclass(getattr(CFG, n), _Section)}
+
+    def under(self, s):
+        return isinstance(s, str) and s.startswith('/') and bool(_under_any(s, self.prod))
+
+    def chain(self, k):
+        out = []
+        while k:
+            out.append(f'{k[0]}:{k[1]}')
+            k = self.pred.get(k)
+        return ' <- '.join(out)
+
+    def const_value(self, f, name, depth=0):
+        """the string a module-level name of module f is assigned when it is built from constants only; else None"""
+        m = self.mods.get(f)
+        node = m.defs.get(name) if m else None
+        if depth > 5:
+            return None
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)) or node.value is None:
+            a = m.alias.get(name) if m else None
+            return self.const_value(a[1], a[2], depth + 1) if a and a[0] == 'obj' else None
+
+        def ev(v):
+            if isinstance(v, ast.Constant) and isinstance(v.value, str):
+                return v.value
+            if isinstance(v, ast.Name):
+                return self.const_value(f, v.id, depth + 1)
+            if isinstance(v, ast.BinOp) and isinstance(v.op, ast.Add):
+                a, b = ev(v.left), ev(v.right)
+                return a + b if a is not None and b is not None else None
+            if isinstance(v, ast.JoinedStr):
+                parts = [ev(p.value if isinstance(p, ast.FormattedValue) else p) for p in v.values]
+                return ''.join(parts) if all(p is not None for p in parts) else None
+            if isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute) and v.func.attr == 'join' and v.args:
+                parts = [ev(a) for a in v.args]
+                return os.path.join(*parts) if all(p is not None for p in parts) else None
+            return None
+        return ev(node.value)
+
+    @staticmethod
+    def writes(node):
+        for n in ast.walk(node):
+            if not isinstance(n, ast.Call):
+                continue
+            fn = n.func
+            if isinstance(fn, ast.Name) and fn.id == 'open':
+                mode = n.args[1] if len(n.args) > 1 else next((k.value for k in n.keywords if k.arg == 'mode'), None)
+                if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and any(c in mode.value for c in 'wax+'):
+                    return True
+                continue
+            name = fn.id if isinstance(fn, ast.Name) else fn.attr if isinstance(fn, ast.Attribute) else None
+            if name == 'replace' and isinstance(fn.value, ast.Name) and fn.value.id == 'os' or name in WRITE_CALLS:
+                return True
+        return False
+
+    def production_paths(self, f, node):
+        """[(line, what, the path)] of the production paths a piece of code of module f names"""
+        m, out = self.mods[f], []
+        for x in ast.walk(node):
+            if isinstance(x, ast.Constant):
+                if self.under(x.value):
+                    out.append((x.lineno, 'literal', x.value))
+                continue
+            tgt = None
+            if isinstance(x, ast.Name):
+                if isinstance(m.defs.get(x.id), (ast.Assign, ast.AnnAssign)):
+                    tgt = (f, x.id)
+                elif m.alias.get(x.id, ('',))[0] == 'obj':
+                    tgt = m.alias[x.id][1:]
+            elif isinstance(x, ast.Attribute) and isinstance(x.value, ast.Name) \
+                    and m.alias.get(x.value.id, ('',))[0] == 'mod':
+                tgt = (m.alias[x.value.id][1], x.attr)
+            elif isinstance(x, ast.Attribute) and isinstance(x.value, ast.Attribute) and x.value.attr in self.sections:
+                v = getattr(getattr(self.cfg, x.value.attr), x.attr, None)
+                vals = [v] if isinstance(v, str) else list(v.values()) if isinstance(v, dict) \
+                    else list(v) if isinstance(v, (list, tuple, set)) else []
+                out += [(x.lineno, f'config {x.value.attr}.{x.attr}', s) for s in vals if self.under(s)]
+                continue
+            if tgt:
+                v = self.const_value(*tgt)
+                if self.under(v):
+                    out.append((x.lineno, tgt, v))
+        return out
+
+    def writers(self):
+        """{(module, name): [production paths]} of every reached function or class that writes"""
+        return {k: self.production_paths(k[0], self.mods[k[0]].defs[k[1]]) for k in sorted(self.pred)
+                if not isinstance(self.mods[k[0]].defs[k[1]], (ast.Assign, ast.AnnAssign))
+                and self.writes(self.mods[k[0]].defs[k[1]])}
+
+    def script_literals(self):
+        """[(module, where, line, literal)] of the '.py' literals (not docstrings, not a bare '.py' suffix) in reached code"""
+        out = []
+        starts = set(PROGRAMS) | set(SUBPROCESS_SCRIPTS)
+        for f, m in sorted(self.mods.items()):
+            code = [(name, m.defs[name]) for (g, name) in self.pred if g == f] + \
+                [('<import>', n) for n, _ in m.import_time() if isinstance(n, ast.stmt)] + \
+                [('<main>', n) for n in m.tree.body if _main_block(n) and f in starts]
+            for where, node in code:
+                for x in ast.walk(node):
+                    if isinstance(x, ast.Constant) and isinstance(x.value, str) and id(x) not in m.docs \
+                            and x.value.strip().endswith('.py') and x.value.strip() != '.py':
+                        out.append((f, where, x.lineno, x.value))
+        return sorted(set(out))
+
+
+_REACH = []
+
+
+def _reach():
+    if not _REACH:
+        from exopipe.phase3.core import front
+        _REACH.append(_Reach([os.path.normpath(p) for p in front.production_roots()]))
+    return _REACH[0]
 
 
 def test_window_roots_keep_every_write_off_the_production_roots(monkeypatch):
@@ -345,13 +611,11 @@ def test_window_roots_keep_every_write_off_the_production_roots(monkeypatch):
     bad = {k: (v, _under_any(v, prod)) for k, v in writes.items() if _under_any(v, prod)}
     assert not bad, bad
     assert PC.LUSTRE_ARCHIVE_DIR == rts['phase1'] and P2.PHASE2_WORKING_DIR == rts['phase2_work'], (PC.LUSTRE_ARCHIVE_DIR,)
-    # every absolute path under a production root written in the Phase 1 / Phase 2 / common modules the programs import is
-    # one apply() replaces (the Phase 3 library they import holds its own: not run by Phase 1 / Phase 2 as configured here,
-    # see the pull request)
-    graph = _import_graph(['exopipe/phase1/process_subband.py', 'exopipe/phase1/post_process_science.py',
-                           'exopipe/phase2/phase2_controller.py'])
-    mine = sorted(f for f in graph if f.startswith(('exopipe/phase1/', 'exopipe/phase2/', 'exopipe/common/')))
-    assert len(mine) > 20, mine
+    # every absolute path under a production root written in the Phase 1 / Phase 2 / common / tools modules the programs
+    # import or start is one apply() replaces (the Phase 3 library they reach: test 7b)
+    mine = sorted(f for f in _reach().mods if f.startswith(('exopipe/phase1/', 'exopipe/phase2/', 'exopipe/common/',
+                                                             'tools/')))
+    assert len(mine) > 20 and 'exopipe/phase2/align_images.py' in mine, mine
     found = set()
     for f in mine:
         tree = ast.parse(open(os.path.join(REPO, f)).read())
@@ -368,6 +632,39 @@ def test_window_roots_keep_every_write_off_the_production_roots(monkeypatch):
     assert found == REPLACED, (found ^ REPLACED)
     targets = {(m.replace('.', '/') + '.py', a) for _, m, a in PR.TARGETS}
     assert REPLACED <= targets, REPLACED - targets
+
+
+def test_phase3_library_the_programs_reach_writes_no_production_path():
+    """7b. The Phase 3 library the three programs reach (_Reach: a static call graph through their imports and the scripts
+    they start): no reached function or class of exopipe/phase3/ that writes names a production path (a literal, a
+    module-level name built from literals here or where imported from, a config value <x>.<section>.<KEY>); a reached
+    writer of Phase 1 / Phase 2 / common / tools names only paths apply() replaces (REPLACED); every '.py' literal in
+    reached code names a program or a SUBPROCESS_SCRIPTS entry, so no started script is left out of the graph. Not covered
+    (static): paths computed at run time (environment, arguments, return values, a local alias of a config section such
+    as `fr = cfg.front`), calls through getattr, importlib or a variable, programs named without a '.py' literal (shell
+    commands, other interpreters), methods of a reached class taken as a whole, and writes by calls outside WRITE_CALLS."""
+    R = _reach()
+    # the detector finds what it is meant to find (a control on a made-up writer of a reached Phase 3 module)
+    ctl = ast.parse("def w(cfg):\n    open(cfg.paths.PHASE1_ROOT + '/x', 'w')\n    os.makedirs('/lustre/gh/main/phase3/y')\n")
+    got = R.production_paths('exopipe/phase3/core/record.py', ctl)
+    assert R.writes(ctl) and sorted(x[1] for x in got) == ['config paths.PHASE1_ROOT', 'literal'], got
+    for s in SUBPROCESS_SCRIPTS:
+        assert os.path.isfile(os.path.join(REPO, s)), s
+    known = {os.path.basename(s) for s in PROGRAMS + tuple(SUBPROCESS_SCRIPTS)}
+    unknown = [x for x in R.script_literals() if os.path.basename(x[3].strip()) not in known]
+    assert not unknown, unknown
+    p3 = sorted({k[0] for k in R.pred if k[0].startswith('exopipe/phase3/')})
+    assert 'exopipe/phase3/lib/search/search_v.py' in p3 and 'exopipe/phase3/core/record.py' in p3 and len(p3) > 15, p3
+    w = R.writers()
+    assert any(k[0].startswith('exopipe/phase3/') for k in w), 'no reached Phase 3 writer: the graph is broken'
+    bad = {R.chain(k): v for k, v in w.items() if v and k[0].startswith('exopipe/phase3/')}
+    assert not bad, bad
+    bad = {R.chain(k): v for k, v in w.items() if not k[0].startswith('exopipe/phase3/')
+           and any(what not in REPLACED for _, what, _ in v)}
+    assert not bad, bad
+    print(f'7b: {len(R.mods)} modules; {len(p3)} Phase 3 modules reached, {sum(1 for k in R.pred if k[0] in p3)} of their '
+          f'definitions, {sum(1 for k in w if k[0] in p3)} of them writers; production paths in reached writers: '
+          f'{sorted({(k, x[1], x[2]) for k, v in w.items() for x in v})}')
 
 
 def _defer_env(monkeypatch, tmp_path):
