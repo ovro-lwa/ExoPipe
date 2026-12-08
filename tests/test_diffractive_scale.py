@@ -892,6 +892,7 @@ def test_slant_vertical_frequency_scaling_and_secondary_columns():
     assert nr['D1km_60MHz_vertical_blockmean_subtracted_rad2'] == c['D1km_60MHz_vertical_blockmean_subtracted_rad2'] > 0
     a40 = rec['combined_above_40MHz']
     assert nr['status_above40MHz'] == a40['status'] == 'measured'
+    assert nr['sources_admitted_above40MHz'] == a40['sources'] and nr['n_sources_admitted_above40MHz'] == a40['n_sources'] >= 1
     assert nr[ds._a40('D1km_60MHz_vertical_rad2')] == a40['D1km_60MHz_vertical_rad2'] and nr[ds._a40('beta')] == a40['beta']
     assert rows[0][ds._a40('D1km_60MHz_slant_rad2')] == s['above_40MHz']['D1km_60MHz_slant_rad2']
     REPORT.append(f'one hour (isotropic screen): combined vertical D(1 km, 60 MHz) {c["D1km_60MHz_vertical_rad2"]:.3e} rad^2 '
@@ -916,6 +917,11 @@ def test_the_second_fit_has_its_own_admission():
     assert rec['status'] == 'no measurement' and rec['combined_above_40MHz']['status'] == 'measured'
     nr = ds.night_row(rec, 'x.json')
     assert not nr.get('D1km_60MHz_vertical_rad2') and nr[ds._a40('D1km_60MHz_vertical_rad2')] > 0
+    # the night table lists each fit's own sources: they differ here
+    assert nr['sources_admitted'] == [] and nr['n_sources_admitted'] == 0
+    assert nr['sources_admitted_above40MHz'] == ['SynLow'] and nr['n_sources_admitted_above40MHz'] == 1
+    nr2 = ds.night_row(h.record(extra_unsolved={'64MHz': {'SynLow': gap}}), 'x.json')
+    assert nr2['sources_admitted_above40MHz'] == [] and nr2['n_sources_admitted_above40MHz'] == 0
     rec2 = h.record(extra_unsolved={'64MHz': {'SynLow': gap}})
     s2 = _src(rec2, 'SynLow')
     assert not s2['admitted'] and not s2['above_40MHz']['admitted']

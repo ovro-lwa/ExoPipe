@@ -71,8 +71,9 @@ when a fitted parameter sits at a bound of the fit, a jackknife error is undefin
 finite; the floor fraction N / D(1 km) is a column without a threshold.  SECOND FIT (review 2026-12-08): the same joint fit
 over the subbands at or above SECOND_FIT_ABOVE_HZ only, in its own columns (suffix _above40MHz), with its own admission (the
 solved fraction and the dispersive check over those subbands alone: a failure below 40 MHz does not refuse it) and its own
-gate; the primary value stays the fit over all subbands.  DIAGNOSTIC: D(1 km) with each antenna's 10-minute-block mean subtracted
-instead of its hour mean.  Anisotropy: elliptical contours (q, psi).  The
+gate; the primary value stays the fit over all subbands, and the sources of the second fit are listed beside it (they can
+differ from the primary fit's: the two combined values are then not of the same directions).  DIAGNOSTIC: D(1 km) with
+each antenna's 10-minute-block mean subtracted instead of its hour mean.  Anisotropy: elliptical contours (q, psi).  The
 geomagnetic field angle is left EMPTY with the reason FIELD_ANGLE_REASON (no IGRF model is installed; none is vendored).
 
 STEP 3, the night's 6-hour windows (Gregg 2026-12-08, the same ledger row: "Yes, extra column (Recommended)" - a per-night
@@ -2178,7 +2179,8 @@ NIGHT_COLUMNS = ['date', 'lst', 'status', 'utc_start', 'utc_end', 'n_subbands', 
                  'r_diff_60MHz_err_jackknife_m', 'r_diff_150MHz_m', 'r_diff_150MHz_err_formal_m', 'r_diff_150MHz_err_jackknife_m',
                  'beta', 'beta_err_formal', 'beta_err_jackknife', 'r_diff_60MHz_fixed_beta_m', 'noise_floor_60MHz_vertical_rad2',
                  'noise_floor_fraction_of_D1km', 'fit_r_min_m', 'fit_r_max_m', 'D1km_60MHz_vertical_blockmean_subtracted_rad2',
-                 'third_order_term', 'instrument_terms', 'refused_subbands', 'status_above40MHz'] + [
+                 'third_order_term', 'instrument_terms', 'refused_subbands', 'status_above40MHz',
+                 'n_sources_admitted_above40MHz', 'sources_admitted_above40MHz'] + [
                      _a40(k) for k in A40_NIGHT_KEYS] + ['reasons_above40MHz'] + WINDOW_COLUMNS + [
                  'hour_excluded_full', 'excluded_subbands', 'record', 'refusal', 'reasons']
 
@@ -2277,6 +2279,9 @@ def night_row(rec, record_name):
                excluded_subbands=ex.get('excluded_subbands') if ex.get('checked') else None, record=record_name,
                reasons=reasons, third_order_term=rec.get('third_order_term'), instrument_terms=rec.get('instrument_terms'),
                refused_subbands=json.dumps(rec.get('refused_subbands') or []), status_above40MHz=c40.get('status'),
+               # the second fit has its own admission: its sources can differ from the primary fit's, and its combined
+               # value is then not the same directions' (LST 05h 2024-12-19: Tau A against Tau A and Cas A, a factor 6)
+               n_sources_admitted_above40MHz=c40.get('n_sources', 0), sources_admitted_above40MHz=c40.get('sources', []),
                reasons_above40MHz='' if m40 else json.dumps(c40.get('no_measurement_reasons', {})))
     jw = rec.get('jackknife_widening') or {}
     cal = jw.get('calibration') or {}
