@@ -47,9 +47,13 @@ PINNED = {
     "diffractive_scale.BIN_MIN_M": 10.0,
     "diffractive_scale.BIN_MAX_M": 2400.0,
     "diffractive_scale.D_AT_M": 1000.0,
-    # Gregg's rulings of 2026-12-08 on the error of D(1 km) and the 6-hour window: the widening factor of the hourly
-    # jackknife (the calibration's result, tests/fixtures/diffractive_scale_jackknife_calibration.json) and the window length
+    # Gregg's rulings of 2026-12-08 on the errors and the 6-hour window: the widening factors of the hourly jackknife, one
+    # per quantity (the calibration's result, tests/fixtures/diffractive_scale_jackknife_calibration.json) and the window
+    # length
     "diffractive_scale.JACKKNIFE_WIDENING_D1KM": 1.16,
+    "diffractive_scale.JACKKNIFE_WIDENING_BETA": 1.11,
+    "diffractive_scale.JACKKNIFE_WIDENING_RDIFF_60MHZ": 1.13,
+    "diffractive_scale.JACKKNIFE_WIDENING_RDIFF_150MHZ": 1.13,
     "diffractive_scale.WINDOW_HOURS": 6,
 }
 # The known-bad list of Gregg's ruling PEEL-DECISIONS-6-GREGG-20261129 (decision 3): the seven pairs of the peel tests'

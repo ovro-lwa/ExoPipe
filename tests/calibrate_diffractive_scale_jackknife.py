@@ -1,23 +1,26 @@
-"""Calibration of the widening factor of the hourly D(1 km) jackknife error (exopipe/phase1/diffractive_scale.py,
-JACKKNIFE_WIDENING_D1KM; Gregg 2026-12-08, ledger R-GREGG-20261208-DIFFRACTIVE-DEFAULTS-NU3-OFF-HOURLY-TERMS-WIDENED-JK-6H:
-"Widened jackknife" - the hourly D(1 km) carries the 10-minute-block jackknife times a FIXED factor calibrated on synthetic
-screens, with the calibration shown and the formal error beside it).
+"""Calibration of the widening factors of the hourly jackknife errors (exopipe/phase1/diffractive_scale.py,
+JACKKNIFE_WIDENING_D1KM, _BETA, _RDIFF_60MHZ, _RDIFF_150MHZ; Gregg 2026-12-08, ledger
+R-GREGG-20261208-DIFFRACTIVE-DEFAULTS-NU3-OFF-HOURLY-TERMS-WIDENED-JK-6H: "Widened jackknife" - the 10-minute-block
+jackknife times a FIXED factor calibrated on synthetic screens, with the calibration shown and the formal error beside it).
 
 WHY A FACTOR.  The delete-one jackknife over an hour's six 10-minute blocks assumes the blocks are independent.  They are
 not: the slow part of a screen (scales larger than the distance it drifts in 10 minutes, 60-120 km) is common to
 neighboring blocks, and six blocks give the error estimate itself only five degrees of freedom.  The raw jackknife
 therefore covers the true value less often than 68% (0.50-0.67 in the review ensemble of 2026-12-08).
 
-WHAT IS CALIBRATED.  For each synthetic hour, z = ln(D_hat / D_true) / (sigma_jackknife / D_hat), with
-  D_hat             the step's D(1 km, 60 MHz) of the hour: ds._joint_values on the TEC series, exactly the step's binning,
-                    interpolation and 10-minute-block jackknife (the jackknife is taken in ln D);
+WHAT IS CALIBRATED.  Four quantities of one hour, each with its own factor (QUANTITIES): D(1 km, 60 MHz), the fitted slope
+beta, and r_diff at 60 and at 150 MHz.  For each synthetic hour and quantity, z = (estimate - true) / sigma_jackknife,
+taken in the logarithm for D and r_diff (as the step takes their jackknife), with
+  estimate          the step's value of the hour: ds._joint_values on the TEC series, exactly the step's binning,
+                    interpolation, fit and 10-minute-block jackknife;
   sigma_jackknife   its raw jackknife error;
-  D_true            the expectation of D_hat's per-pair values for this screen (tests/test_diffractive_scale.py expected_D:
-                    the ensemble over the random phases of the screen's modes, after each antenna's hour mean is
-                    subtracted) plus the noise floor, binned and interpolated the same way.
+  true              for D: the expectation of the estimate's per-pair values for this screen (tests/
+                    test_diffractive_scale.py expected_D: the ensemble over the random phases of the screen's modes, after
+                    each antenna's hour mean is subtracted) plus the noise floor, binned and interpolated the same way;
+                    for beta and r_diff: the step's fit of that expected curve.
 The widening factor of a set of hours is the 68.27th percentile of |z|: the number the raw jackknife must be multiplied
-by for D_hat +/- factor x sigma_jackknife to cover D_true in 68.27% of them.  The constant is that percentile over all
-conditions pooled (each condition has the same number of hours), rounded to two decimals.
+by for estimate +/- factor x sigma_jackknife to cover the true value in 68.27% of them.  Each constant is that percentile
+over all conditions pooled (each condition has the same number of hours), rounded to two decimals.
 
 THE ENSEMBLE (the conditions asked for: outer scales 100-10,000 km, 100-200 m/s, noise floors like the real hours).
 von Karman screens (tests/test_diffractive_scale.py screen_modes: random Fourier modes, frozen flow) at the 352 real
@@ -32,23 +35,35 @@ snapshots unsolved; every combination of
 The amplitude of the screen does not enter: z is a ratio.  Hours the measurement gate refuses are counted and left out
 (they carry no error).
 
-HOW MUCH THE FACTOR NEEDED CHANGES WITH THE CONDITIONS is part of the result (a change of more than about +/-0.1 is to be
-reported, not hidden): the same percentile for one value of a condition at a time (factor_by), for each slope with each
-outer scale (factor_by_beta_and_outer_scale), and for every single condition (conditions), whose scatter is compared with
-the scatter that hours drawn from the pooled distribution would give (factor_by_condition_scatter: with 160 hours a single
-condition's factor is uncertain by about 0.1 from sampling alone).
+HOW MUCH THE FACTOR NEEDED CHANGES WITH THE CONDITIONS is part of the result, for every quantity (a change of more than
+about +/-0.1 is to be reported, not hidden): the same percentile, and the coverage of the raw and of the widened error, for
+one value of a condition at a time (by), for each slope with each outer scale (by_beta_and_outer_scale), and for every
+single condition (conditions), whose scatter is compared with the scatter that hours drawn from the pooled distribution
+would give (by_condition_scatter: with 160 hours a single condition's factor is uncertain by about 0.1 from sampling
+alone).
 
-THE SHORTCUT AND ITS CHECK.  The hours are made at the level of the TEC series (the screen's TEC at the antennas plus white
-noise), not as peel-solution Jones matrices: 2.5 s per hour instead of a minute, which is what lets 160 hours per condition
-run.  --full-chain N makes N hours of each FULL_CHAIN_CONDITIONS entry as Jones matrices through the whole step
-(reduce_gains, the joint fit across eight subbands) and compares, hour by hour, the same screen at the TEC level: D_hat and
-the raw jackknife must agree for the shortcut to stand (the result file records the ratios).
+WHAT THE FACTORS DO NOT COVER (against_noise_free_fit).  The true beta and r_diff above are the step's fit of the expected
+curve WITH the hour's noise floor.  The fit weighs the separations where the screen exceeds the floor, and the expected curve
+is not a pure power law (the outer scale and the subtraction of the hour mean bend it), so a higher floor moves the fitted
+beta down, and r_diff, which is extrapolated with beta, with it.  That shift is a property of the fitted model, not of the
+jackknife, and no factor on the jackknife describes it.  The result therefore also gives, for beta and r_diff, the same
+hours against the fit of the expected curve WITHOUT the floor (what a noise-free measurement of the same screen would
+give): the median error and the coverage of the raw and of the widened error, pooled, by floor and by slope and outer scale.
+D(1 km) is interpolated from the binned curve, floor included, and has no such second true value.
 
-Run (about 2 core-hours for 160 hours per condition; 4 minutes on 26 cores):
-    python tests/calibrate_diffractive_scale_jackknife.py --realizations 160 --workers 28 --full-chain 16 \\
+THE SHORTCUT, AND THE WHOLE STEP (whole_step_check).  The hours are made at the level of the TEC series (the screen's TEC at
+the antennas plus white noise), not as peel-solution Jones matrices: 2.5 s per hour instead of a minute, which is what lets
+160 hours per condition run.  --full-chain N makes N hours of each WHOLE_STEP_CONDITIONS entry as Jones matrices through
+the whole step (reduce_gains, the joint fit across eight subbands) and compares, hour by hour, the same screen at the TEC
+level with the floor the step fitted.  The result gives, per quantity and condition, the whole step's error and the
+coverage of its raw and widened error against both true values, the factor that 68.27% would need there, and the same at
+the TEC level.
+
+Run (about 3 core-hours for 160 hours per condition and 100 whole-step hours per condition; about 7 minutes on 28 cores):
+    python tests/calibrate_diffractive_scale_jackknife.py --realizations 160 --workers 28 --full-chain 100 \\
         --out tests/fixtures/diffractive_scale_jackknife_calibration.json [--raw /fast/.../every_hour.json]
 The result file is the calibration's identity: diffractive_scale.JACKKNIFE_CALIBRATION names it with its sha256, and
-tests/test_diffractive_scale.py checks that the constant, the file and the checksum agree.
+tests/test_diffractive_scale.py checks that the constants, the file and the checksum agree.
 """
 import argparse
 import hashlib
@@ -69,7 +84,15 @@ sys.path.insert(0, os.path.join(ROOT, 'tests'))
 import test_diffractive_scale as T                           # noqa: E402  (the screen generator and the hour's layout)
 from exopipe.phase1 import diffractive_scale as ds           # noqa: E402
 
-CALIBRATION_ID = 'diffractive-scale D(1 km) jackknife widening, synthetic von Karman screens, 2026-12-08'
+CALIBRATION_ID = ds.JACKKNIFE_CALIBRATION['id']
+# the quantities with a factor (the keys of ds.JACKKNIFE_WIDENING) and their normalized error in _z
+QUANTITIES = {'D1km_60MHz': 'zD', 'beta': 'z_beta', 'r_diff_60MHz': 'z_r', 'r_diff_150MHz': 'z_r150'}
+# the fitted quantities against the NOISE-FREE fit (the normalized error and the error itself in _z): see the docstring
+NOISE_FREE = {'beta': ('z_beta_free', 'd_beta_free'), 'r_diff_60MHz': ('z_r_free', 'ln_r_free'),
+              'r_diff_150MHz': ('z_r150_free', 'ln_r150_free')}
+NOISE_FREE_WHAT = ('the same hours against the fit of the expected curve WITHOUT the noise floor (what a noise-free '
+                   'measurement of the screen would give over the fitted separations): error_median is estimate - that '
+                   'value (in ln for r_diff); the coverage is of the raw and of the widened jackknife error against it')
 BETAS = (1.67, 1.89)
 OUTER_SCALES_M = (100.0e3, 300.0e3, 1000.0e3, 3000.0e3, 10000.0e3)
 SPEEDS_MPS = (100.0, 150.0, 200.0)
@@ -79,10 +102,22 @@ UNSOLVED_FRACTION = 0.03
 COVERAGE = 0.6827                # the 1-sigma coverage the factor is set for
 CONDITIONS = [dict(beta=b, L0_m=L, speed_mps=v, floor_fraction=f)
               for b in BETAS for L in OUTER_SCALES_M for v in SPEEDS_MPS for f in FLOOR_FRACTIONS]
-# The full-chain check (Jones matrices through reduce_gains and the joint fit): a middle and an extreme condition.  The gain
-# noise 0.02 per Jones element and channel is the tests' realistic level (a floor of a few percent of D(1 km)).
-FULL_CHAIN_CONDITIONS = [dict(beta=1.89, L0_m=1000.0e3, speed_mps=150.0, noise=0.02),
-                         dict(beta=1.67, L0_m=10000.0e3, speed_mps=100.0, noise=0.02)]
+# The whole-step check (Jones matrices through reduce_gains and the joint fit).  A bias of the whole step depends on the
+# screen's strength and on the instrument, which the calibrated z does not, so the conditions vary those: a middle and an
+# extreme screen at r_diff(60 MHz) 20 km (D(1 km, 60 MHz) 0.0035 rad^2, a quiet hour) and 4 km (0.073 rad^2), with the
+# tests' realistic instrument (gain noise 0.02 per Jones element and channel; each antenna's delay drifting by 0.02 ns
+# rms over the hour, tests' DELAY_DRIFT_NS); and the quiet middle screen with the validation ensemble's instrument
+# (tests' ENSEMBLE_NOISE 0.035 and ENSEMBLE_DELAY_DRIFT_NS 0.1 ns, five times the realistic drift: a stress case), each
+# of the two on its own and both together.
+_MIDDLE = dict(beta=1.89, L0_m=1000.0e3, speed_mps=150.0)
+_EXTREME = dict(beta=1.67, L0_m=10000.0e3, speed_mps=100.0)
+WHOLE_STEP_CONDITIONS = [dict(_MIDDLE, r_diff60_m=20.0e3, noise=0.02, delay_drift_ns=0.02),
+                         dict(_EXTREME, r_diff60_m=20.0e3, noise=0.02, delay_drift_ns=0.02),
+                         dict(_MIDDLE, r_diff60_m=4.0e3, noise=0.02, delay_drift_ns=0.02),
+                         dict(_EXTREME, r_diff60_m=4.0e3, noise=0.02, delay_drift_ns=0.02),
+                         dict(_MIDDLE, r_diff60_m=20.0e3, noise=0.035, delay_drift_ns=0.02),
+                         dict(_MIDDLE, r_diff60_m=20.0e3, noise=0.02, delay_drift_ns=0.1),
+                         dict(_MIDDLE, r_diff60_m=20.0e3, noise=0.035, delay_drift_ns=0.1)]
 CONV = (ds.K_RAD_HZ_PER_TECU * ds.TEC_SCALE / ds.REFERENCE_FREQ_HZ) ** 2          # milli-TECU^2 -> rad^2 at 60 MHz
 
 _LAYOUT = {}
@@ -111,7 +146,9 @@ def tec_level(modes, solved, floor_fraction, rng):
     n = int(solved.sum())
     E = T.expected_D(enu, t[solved], modes)                                  # per pair, rad^2 at 60 MHz, hour mean subtracted
     big = np.full(E.shape, 1000.0)
-    s1 = ds.interp_at(ds.binned(E, big, r, use))[0]
+    bins_free = ds.binned(E, big, r, use)                                    # the expected curve without a floor
+    fit_free = ds.fit_power_law([b['r_med'] for b in bins_free], [b['D'] for b in bins_free])
+    s1 = ds.interp_at(bins_free)[0]
     floor = 0.0 if not floor_fraction else floor_fraction / (1.0 - floor_fraction) * s1
     sigma = math.sqrt(floor / 2.0 / CONV)                                    # milli-TECU per antenna and snapshot
     off = ~np.eye(A, dtype=bool)
@@ -123,12 +160,17 @@ def tec_level(modes, solved, floor_fraction, rng):
     vT = np.broadcast_to(solved[None, :], x.shape) & use[:, None]
     jv = ds._joint_values(np.where(vT, x, np.nan), vT, use, r, block, 1.0, 'calibration hour')
     out = {'D_true': ds.interp_at(bins_true)[0], 'beta_true': fit_true.get('beta'), 'r_true': fit_true.get('r_diff_m'),
+           'r150_true': ds.rdiff_at(fit_true, ds.COMPARISON_FREQ_HZ)[0] if fit_true.get('ok') else None,
+           # the same fit of the expected curve WITHOUT the floor: what a noise-free measurement of the screen would give
+           'beta_free': fit_free.get('beta'), 'r_free': fit_free.get('r_diff_m'),
+           'r150_free': ds.rdiff_at(fit_free, ds.COMPARISON_FREQ_HZ)[0] if fit_free.get('ok') else None,
            'fitted': 'fit' in jv, 'gate': list(jv.get('reasons', []))}
-    if 'fit' in jv:
+    if 'fit' in jv:                                # the slant factor is 1 here: vertical and slant are the same values
         out.update(D=jv['D1km_60MHz_slant_rad2'], D_jk=jv['D1km_60MHz_slant_err_jackknife_rad2'],
                    D_formal=jv['D1km_60MHz_slant_err_formal_rad2'], beta=jv['beta'], beta_jk=jv['beta_err_jackknife'],
                    beta_formal=jv['beta_err_formal'], r=jv['r_diff_60MHz_slant_m'],
-                   r_jk=jv['r_diff_60MHz_vertical_err_jackknife_m'], floor_fraction=jv['noise_floor_fraction_of_D1km'])
+                   r_jk=jv['r_diff_60MHz_vertical_err_jackknife_m'], r150=jv['r_diff_150MHz_slant_m'],
+                   r150_jk=jv['r_diff_150MHz_vertical_err_jackknife_m'], floor_fraction=jv['noise_floor_fraction_of_D1km'])
     return out
 
 
@@ -140,7 +182,17 @@ def _z(o):
             'zD_formal': math.log(o['D'] / o['D_true']) / (o['D_formal'] / o['D']),
             'z_beta': (o['beta'] - o['beta_true']) / o['beta_jk'],
             'z_r': math.log(o['r'] / o['r_true']) / (o['r_jk'] / o['r']),
-            'lnD': math.log(o['D'] / o['D_true']), 'rel_jk': o['D_jk'] / o['D'], 'floor_fraction': o['floor_fraction']}
+            'z_r150': math.log(o['r150'] / o['r150_true']) / (o['r150_jk'] / o['r150']),
+            # the errors themselves (the whole-step check's bias and scatter)
+            'lnD': math.log(o['D'] / o['D_true']), 'rel_jk': o['D_jk'] / o['D'], 'floor_fraction': o['floor_fraction'],
+            'd_beta': o['beta'] - o['beta_true'], 'beta_jk': o['beta_jk'], 'ln_r': math.log(o['r'] / o['r_true']),
+            'rel_r_jk': o['r_jk'] / o['r'], 'ln_r150': math.log(o['r150'] / o['r150_true']), 'rel_r150_jk': o['r150_jk'] / o['r150'],
+            # against the noise-free fit (NOISE_FREE)
+            'd_beta_free': o['beta'] - o['beta_free'], 'z_beta_free': (o['beta'] - o['beta_free']) / o['beta_jk'],
+            'ln_r_free': math.log(o['r'] / o['r_free']), 'z_r_free': math.log(o['r'] / o['r_free']) / (o['r_jk'] / o['r']),
+            'ln_r150_free': math.log(o['r150'] / o['r150_free']),
+            'z_r150_free': math.log(o['r150'] / o['r150_free']) / (o['r150_jk'] / o['r150']),
+            'beta_true_minus_free': o['beta_true'] - o['beta_free']}
 
 
 def _one(args):
@@ -159,11 +211,12 @@ def _one_full(args):
     """One hour through the whole step (Jones matrices, reduce_gains, the joint fit) and the same screen, with the same
     unsolved snapshots and the floor the step fitted, at the TEC level."""
     k, i = args
-    c = FULL_CHAIN_CONDITIONS[k]
+    c = WHOLE_STEP_CONDITIONS[k]
     rng = np.random.default_rng([20261209, k, i])
-    sc = dict(beta=c['beta'], r_diff60_m=R_DIFF60_M, speed_mps=c['speed_mps'], dir_deg=float(rng.uniform(0, 360)),
+    sc = dict(beta=c['beta'], r_diff60_m=c['r_diff60_m'], speed_mps=c['speed_mps'], dir_deg=float(rng.uniform(0, 360)),
               seed=int(rng.integers(1 << 30)), L0_m=c['L0_m'])
-    h = T.Hour(T.BANDS_LOW, [dict(name='S', screen=sc)], seed=int(rng.integers(1 << 30)), noise=c['noise'])
+    h = T.Hour(T.BANDS_LOW, [dict(name='S', screen=sc)], seed=int(rng.integers(1 << 30)), noise=c['noise'],
+               delay_drift_rms_ns=c['delay_drift_ns'])
     s = T._src(h.record(), 'S')
     out = dict(k=k, i=i, admitted=bool(s.get('admitted')), reasons=s.get('reasons'))
     if not s.get('admitted'):
@@ -171,13 +224,18 @@ def _one_full(args):
     solved = np.ones(T.N_SNAP, bool)
     solved[h.unsolved['S']] = False
     o = tec_level(h.modes['S'], solved, s['noise_floor_fraction_of_D1km'], rng)
-    rel_r = s['r_diff_60MHz_vertical_err_jackknife_m'] / s['r_diff_60MHz_vertical_m']      # the same relative error, slant
+    # the step's r_diff jackknife is of the vertical value; its relative error is applied to the slant value, which the
+    # true value is of (the two differ by the slant factor to the power 1/beta: a few parts in a thousand of the error)
+    rel_r = s['r_diff_60MHz_vertical_err_jackknife_m'] / s['r_diff_60MHz_vertical_m']
+    rel_r150 = s['r_diff_150MHz_vertical_err_jackknife_m'] / s['r_diff_150MHz_vertical_m']
     full = dict(o, D=s['D1km_60MHz_slant_rad2'], D_jk=s['D1km_60MHz_slant_err_jackknife_rad2'],
                 D_formal=s['D1km_60MHz_slant_err_formal_rad2'], beta=s['beta'], beta_jk=s['beta_err_jackknife'],
                 r=s['r_diff_60MHz_slant_m'], r_jk=s['r_diff_60MHz_slant_m'] * rel_r,
+                r150=s['r_diff_150MHz_slant_m'], r150_jk=s['r_diff_150MHz_slant_m'] * rel_r150,
                 floor_fraction=s['noise_floor_fraction_of_D1km'], fitted=True, gate=[])
     out.update(z_full=_z(full), z_tec=_z(o), D_ratio=full['D'] / o['D'] if o.get('fitted') else None,
-               jk_ratio=(full['D_jk'] / full['D']) / (o['D_jk'] / o['D']) if o.get('fitted') else None)
+               jk_ratio=(full['D_jk'] / full['D']) / (o['D_jk'] / o['D']) if o.get('fitted') else None,
+               beta_full_minus_tec=full['beta'] - o['beta'] if o.get('fitted') else None)
     return out
 
 
@@ -186,10 +244,24 @@ def _factor(z):
     return float(np.percentile(z, 100 * COVERAGE)) if len(z) else float('nan')
 
 
-def _summary(rows, key='zD'):
+def _summary(rows, key='zD', factor=None):
+    """Of a set of hours: the factor needed, the coverage of the raw jackknife and, given the constant, of the widened one."""
     z = [r['z'][key] for r in rows if r['z'] is not None]
-    return {'hours': len(rows), 'measured': len(z), 'factor': _factor(z),
-            'coverage_raw': float(np.mean(np.abs(z) <= 1.0)) if z else float('nan')}
+    out = {'hours': len(rows), 'measured': len(z), 'factor': _factor(z),
+           'coverage_raw': float(np.mean(np.abs(z) <= 1.0)) if z else float('nan')}
+    if factor is not None:
+        out['coverage_with_factor'] = float(np.mean(np.abs(z) <= factor)) if z else float('nan')
+    return out
+
+
+def _against(zz, zkey, ekey, factor):
+    """Of the hours' normalized errors zz against another true value: the median error and the coverage."""
+    z = np.array([x[zkey] for x in zz], float)
+    if not len(z):
+        return {'hours_measured': 0}
+    return {'hours_measured': len(z), 'error_median': float(np.median([x[ekey] for x in zz])),
+            'coverage_raw': float(np.mean(np.abs(z) <= 1.0)), 'coverage_with_factor': float(np.mean(np.abs(z) <= factor)),
+            'factor_needed': _factor(z)}
 
 
 def _git_head():
@@ -199,6 +271,90 @@ def _git_head():
         return f'unknown ({e.__class__.__name__})'
 
 
+def _quantity(rows, by, name, n):
+    """Everything the result gives for one quantity: the constant and how much the factor needed changes."""
+    key = QUANTITIES[name]
+    pooled = _summary(rows, key)
+    factor = round(pooled['factor'], 2)
+    zall = np.array([r['z'][key] for r in rows if r['z'] is not None])
+    cond = [_summary(by[ic], key, factor) for ic in range(len(CONDITIONS))]
+
+    def marginal(k):
+        return {repr(v): _summary([r for r in rows if CONDITIONS[r['ic']][k] == v], key, factor)
+                for v in sorted({c[k] for c in CONDITIONS})}
+
+    two_way = {f'beta {b!r}, outer scale {L / 1e3:.0f} km':
+               _summary([r for r in rows if CONDITIONS[r['ic']]['beta'] == b and CONDITIONS[r['ic']]['L0_m'] == L], key, factor)
+               for b in BETAS for L in OUTER_SCALES_M}
+    out = {'factor': factor, 'factor_unrounded': pooled['factor'], 'hours': pooled['hours'], 'hours_measured': pooled['measured'],
+           'coverage_raw_jackknife': pooled['coverage_raw'], 'coverage_with_factor': float(np.mean(np.abs(zall) <= factor)),
+           'factor_bootstrap_68': _bootstrap(zall),
+           'by_condition_factor_min_max': [min(e['factor'] for e in cond), max(e['factor'] for e in cond)],
+           'by_condition_coverage_with_factor_min_max': [min(e['coverage_with_factor'] for e in cond),
+                                                         max(e['coverage_with_factor'] for e in cond)],
+           'by_condition_scatter': _scatter([e['factor'] for e in cond], zall, n, len(CONDITIONS)),
+           'by': {k: marginal(k) for k in ('beta', 'L0_m', 'speed_mps', 'floor_fraction')},
+           'by_beta_and_outer_scale': two_way, 'by_condition': cond}
+    if name in NOISE_FREE:
+        zk, ek = NOISE_FREE[name]
+
+        def free(sel):
+            return _against([r['z'] for r in rows if r['z'] is not None and sel(CONDITIONS[r['ic']])], zk, ek, factor)
+        out['against_noise_free_fit'] = {
+            'what': NOISE_FREE_WHAT, 'pooled': free(lambda c: True),
+            'by_floor_fraction': {repr(f): free(lambda c, f=f: c['floor_fraction'] == f) for f in FLOOR_FRACTIONS},
+            'by_beta_and_outer_scale': {f'beta {b!r}, outer scale {L / 1e3:.0f} km':
+                                        free(lambda c, b=b, L=L: c['beta'] == b and c['L0_m'] == L)
+                                        for b in BETAS for L in OUTER_SCALES_M}}
+    return out
+
+
+# the whole-step check's error and raw jackknife of each quantity in _z's output (ln for D and r_diff)
+_ERRORS = {'D1km_60MHz': ('lnD', 'rel_jk'), 'beta': ('d_beta', 'beta_jk'), 'r_diff_60MHz': ('ln_r', 'rel_r_jk'),
+           'r_diff_150MHz': ('ln_r150', 'rel_r150_jk')}
+
+
+def _whole_step(full, factors):
+    """Per whole-step condition and quantity: the whole step against the true value (bias, scatter, the coverage of its raw
+    and widened jackknife, the factor 68.27% would need there) and against the same screen at the TEC level."""
+    out = []
+    for k, c in enumerate(WHOLE_STEP_CONDITIONS):
+        rr = [x for x in full if x['k'] == k]
+        ok = [x for x in rr if x.get('z_full') and x.get('z_tec')]
+        if not rr:
+            continue
+        e = dict(c, hours=len(rr), admitted=sum(x['admitted'] for x in rr), compared=len(ok))
+        if ok:
+            dr, jr = [x['D_ratio'] for x in ok], [x['jk_ratio'] for x in ok]
+            bd = [x['beta_full_minus_tec'] for x in ok]
+            e.update(D_full_over_tec_median=float(np.median(dr)), D_full_over_tec_range=[float(np.min(dr)), float(np.max(dr))],
+                     jackknife_full_over_tec_median=float(np.median(jr)),
+                     jackknife_full_over_tec_16_84=[float(np.percentile(jr, 16)), float(np.percentile(jr, 84))],
+                     beta_full_minus_tec_median=float(np.median(bd)),
+                     beta_full_minus_tec_16_84=[float(np.percentile(bd, 16)), float(np.percentile(bd, 84))])
+            q = {}
+            for name, key in QUANTITIES.items():
+                ek, jk = _ERRORS[name]
+                zf = np.array([x['z_full'][key] for x in ok])
+                zt = np.array([x['z_tec'][key] for x in ok])
+                err = np.array([x['z_full'][ek] for x in ok])
+                q[name] = {'error': 'estimate - true' if name == 'beta' else 'ln(estimate / true)',
+                           'whole_step_error_median': float(np.median(err)), 'whole_step_error_sd': float(np.std(err)),
+                           'whole_step_raw_jackknife_median': float(np.median([x['z_full'][jk] for x in ok])),
+                           'tec_level_error_median': float(np.median([x['z_tec'][ek] for x in ok])),
+                           'whole_step_coverage_raw': float(np.mean(np.abs(zf) <= 1.0)),
+                           'whole_step_coverage_with_factor': float(np.mean(np.abs(zf) <= factors[name])),
+                           'whole_step_factor_needed': _factor(zf),
+                           'tec_level_coverage_with_factor': float(np.mean(np.abs(zt) <= factors[name])),
+                           'tec_level_factor_needed': _factor(zt)}
+                if name in NOISE_FREE:
+                    q[name]['whole_step_against_noise_free_fit'] = _against([x['z_full'] for x in ok], *NOISE_FREE[name],
+                                                                            factors[name])
+            e['quantities'] = q
+        out.append(e)
+    return out
+
+
 def calibrate(n, workers, out_path, raw_path=None, n_full=0):
     from concurrent.futures import ProcessPoolExecutor
     layout()
@@ -206,100 +362,82 @@ def calibrate(n, workers, out_path, raw_path=None, n_full=0):
     jobs = [(ic, i) for ic in range(len(CONDITIONS)) for i in range(n)]
     with ProcessPoolExecutor(max_workers=workers) as ex:
         rows = list(ex.map(_one, jobs, chunksize=4))
-        full = list(ex.map(_one_full, [(k, i) for k in range(len(FULL_CHAIN_CONDITIONS)) for i in range(n_full)],
+        full = list(ex.map(_one_full, [(k, i) for k in range(len(WHOLE_STEP_CONDITIONS)) for i in range(n_full)],
                            chunksize=1)) if n_full else []
     if raw_path:
         with open(raw_path, 'w') as f:
-            json.dump({'hours': rows, 'full_chain': full}, f, default=float)
+            json.dump({'hours': rows, 'whole_step': full}, f, default=float)
     by = {ic: [r for r in rows if r['ic'] == ic] for ic in range(len(CONDITIONS))}
+    quantities = {name: _quantity(rows, by, name, n) for name in QUANTITIES}
+    factors = {name: q['factor'] for name, q in quantities.items()}
     cond = []
     for ic, c in enumerate(CONDITIONS):
-        rr = by[ic]
-        zz = [r['z'] for r in rr if r['z'] is not None]
-        e = dict(c, **_summary(rr))
+        zz = [r['z'] for r in by[ic] if r['z'] is not None]
+        e = dict(c, hours=len(by[ic]), measured=len(zz))
         e.update(mean_ln_D_over_true=float(np.mean([z['lnD'] for z in zz])) if zz else float('nan'),
                  median_raw_jackknife_relative=float(np.median([z['rel_jk'] for z in zz])) if zz else float('nan'),
                  median_fitted_floor_fraction=float(np.median([z['floor_fraction'] for z in zz])) if zz else float('nan'),
-                 factor_beta=_summary(rr, 'z_beta')['factor'], factor_r_diff=_summary(rr, 'z_r')['factor'],
-                 factor_formal=_summary(rr, 'zD_formal')['factor'])
+                 mean_beta_minus_true=float(np.mean([z['d_beta'] for z in zz])) if zz else float('nan'),
+                 mean_beta_true_minus_noise_free=float(np.mean([z['beta_true_minus_free'] for z in zz])) if zz else float('nan'),
+                 median_raw_jackknife_beta=float(np.median([z['beta_jk'] for z in zz])) if zz else float('nan'))
         cond.append(e)
-    pooled = _summary(rows)
-    factor = round(pooled['factor'], 2)
-    zall = np.array([r['z']['zD'] for r in rows if r['z'] is not None])
-
-    def marginal(name):
-        return {repr(v): _summary([r for r in rows if CONDITIONS[r['ic']][name] == v])
-                for v in sorted({c[name] for c in CONDITIONS})}
-
-    two_way = {f'beta {b!r}, outer scale {L / 1e3:.0f} km':
-               _summary([r for r in rows if CONDITIONS[r['ic']]['beta'] == b and CONDITIONS[r['ic']]['L0_m'] == L])
-               for b in BETAS for L in OUTER_SCALES_M}
-
-    for ic, e in enumerate(cond):
-        z = np.array([r['z']['zD'] for r in by[ic] if r['z'] is not None])
-        e['coverage_with_factor'] = float(np.mean(np.abs(z) <= factor)) if len(z) else float('nan')
-    fc = []
-    for k, c in enumerate(FULL_CHAIN_CONDITIONS):
-        rr = [x for x in full if x['k'] == k]
-        ok = [x for x in rr if x.get('z_full') and x.get('z_tec')]
-        if not rr:
-            continue
-        fc.append(dict(c, hours=len(rr), admitted=sum(x['admitted'] for x in rr), compared=len(ok),
-                       D_full_over_tec_median=float(np.median([x['D_ratio'] for x in ok])) if ok else None,
-                       D_full_over_tec_range=[float(np.min([x['D_ratio'] for x in ok])), float(np.max([x['D_ratio'] for x in ok]))] if ok else None,
-                       jackknife_full_over_tec_median=float(np.median([x['jk_ratio'] for x in ok])) if ok else None,
-                       jackknife_full_over_tec_16_84=[float(np.percentile([x['jk_ratio'] for x in ok], 16)),
-                                                      float(np.percentile([x['jk_ratio'] for x in ok], 84))] if ok else None,
-                       factor_full=_factor([x['z_full']['zD'] for x in ok]), factor_tec=_factor([x['z_tec']['zD'] for x in ok]),
-                       coverage_full_with_factor=float(np.mean(np.abs([x['z_full']['zD'] for x in ok]) <= factor)) if ok else None))
     result = {
         'calibration': CALIBRATION_ID, 'created_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
         'script': 'tests/calibrate_diffractive_scale_jackknife.py', 'code_commit': _git_head(),
-        'step_version': ds.STEP_VERSION, 'quantity': 'D(1 km, 60 MHz) of one hour; raw error: delete-one jackknife over the '
-        "hour's six 10-minute blocks, in ln D", 'definition': 'factor = the 68.27th percentile of |ln(D_hat / D_true)| / '
-        '(sigma_jackknife / D_hat) over the synthetic hours; D_true = the expectation of the hour-mean-subtracted structure '
-        'function of the screen (over the random phases of its modes) plus the noise floor, binned and interpolated as the '
-        'step does',
+        'step_version': ds.STEP_VERSION,
+        'quantities_calibrated': 'of one hour: D(1 km, 60 MHz), the fitted slope beta, r_diff at 60 MHz and at 150 MHz; raw '
+        "error: the delete-one jackknife over the hour's six 10-minute blocks (in ln for D and r_diff)",
+        'definition': 'factor = the 68.27th percentile of |estimate - true| / sigma_jackknife over the synthetic hours (in '
+        'ln for D and r_diff); true D = the expectation of the hour-mean-subtracted structure function of the screen (over '
+        "the random phases of its modes) plus the noise floor, binned and interpolated as the step does; true beta and "
+        "r_diff = the step's fit of that expected curve",
+        'level': 'the TEC series (the screen at the antennas plus white noise)',
+        'not_covered': "the true beta and r_diff are the step's fit of the expected curve WITH the hour's noise floor.  The "
+        'fit weighs the separations where the screen exceeds the floor, and the expected curve is not a pure power law (the '
+        'outer scale and the subtraction of the hour mean bend it), so a higher floor moves the fitted beta down, and r_diff, '
+        'which is extrapolated with beta, with it.  The factors do not cover that shift: quantities.<name>.'
+        'against_noise_free_fit gives the coverage against the fit without the floor, and whole_step_check the same through '
+        'the reduction and the joint fit',
         'coverage_target': COVERAGE, 'hours_per_condition': n, 'conditions_count': len(CONDITIONS),
         'grid': {'beta': list(BETAS), 'outer_scale_m': list(OUTER_SCALES_M), 'speed_mps': list(SPEEDS_MPS),
                  'floor_fraction_of_D1km': list(FLOOR_FRACTIONS), 'r_diff_60MHz_m': R_DIFF60_M,
                  'unsolved_fraction': UNSOLVED_FRACTION, 'antennas': int(layout()['use'].sum()), 'snapshots': T.N_SNAP,
                  'snapshot_spacing_s': T.SPACING_S, 'ten_minute_blocks': int(layout()['block'].max()) + 1},
-        'factor': factor, 'factor_unrounded': pooled['factor'], 'hours': pooled['hours'], 'hours_measured': pooled['measured'],
-        'coverage_raw_jackknife': pooled['coverage_raw'], 'coverage_with_factor': float(np.mean(np.abs(zall) <= factor)),
-        'factor_bootstrap_68': _bootstrap(zall),
-        'factor_by_condition_min_max': [min(e['factor'] for e in cond), max(e['factor'] for e in cond)],
-        'factor_by_condition_scatter': _scatter([e['factor'] for e in cond], zall, n, len(CONDITIONS)),
-        'coverage_with_factor_by_condition_min_max': [min(e['coverage_with_factor'] for e in cond),
-                                                      max(e['coverage_with_factor'] for e in cond)],
-        'factor_by': {k: marginal(k) for k in ('beta', 'L0_m', 'speed_mps', 'floor_fraction')},
-        'factor_by_beta_and_outer_scale': two_way,
-        'coverage_with_factor_by_beta_and_outer_scale': {
-            f'beta {b!r}, outer scale {L / 1e3:.0f} km': float(np.mean(np.abs(
-                [r['z']['zD'] for r in rows if r['z'] is not None and CONDITIONS[r['ic']]['beta'] == b
-                 and CONDITIONS[r['ic']]['L0_m'] == L]) <= factor)) for b in BETAS for L in OUTER_SCALES_M},
-        'other_errors_not_widened': {
-            'note': 'the same percentile for errors the factor is NOT applied to, for information',
-            'D1km_formal': _summary(rows, 'zD_formal')['factor'], 'beta_jackknife': _summary(rows, 'z_beta')['factor'],
-            'r_diff_jackknife': _summary(rows, 'z_r')['factor']},
-        'full_chain_check': fc, 'conditions': cond,
+        'factors': factors, 'quantities': quantities,
+        'D1km_formal_error_factor_needed': _summary(rows, 'zD_formal')['factor'],
+        'whole_step_check': _whole_step(full, factors), 'conditions': cond,
         'wall_s': round(time.time() - t0),
     }
     text = json.dumps(result, indent=1, default=float) + '\n'
     with open(out_path, 'w') as f:
         f.write(text)
-    print(f'{pooled["hours"]} hours ({pooled["measured"]} measured) in {time.time() - t0:.0f} s')
-    print(f'factor {factor} (unrounded {pooled["factor"]:.4f}; bootstrap 16-84% {result["factor_bootstrap_68"]}); coverage of the '
-          f'raw jackknife {pooled["coverage_raw"]:.3f}, with the factor {result["coverage_with_factor"]:.3f}')
-    print(f'factor by condition: {result["factor_by_condition_min_max"]}; coverage with the factor by condition: '
-          f'{result["coverage_with_factor_by_condition_min_max"]}')
-    print(f'  scatter of the single conditions: {json.dumps(result["factor_by_condition_scatter"])}')
-    for k, m in result['factor_by'].items():
-        print(f'  by {k}: ' + ', '.join(f'{v}: {s["factor"]:.3f}' for v, s in m.items()))
-    print('  by slope and outer scale: ' + ', '.join(f'{k}: {s["factor"]:.3f}' for k, s in two_way.items()))
-    print('  not widened (for information): ' + json.dumps(result['other_errors_not_widened']))
-    for e in fc:
-        print('  full chain: ' + json.dumps(e))
+    print(f'{len(rows)} hours in {time.time() - t0:.0f} s')
+    for name, q in quantities.items():
+        print(f'{name}: factor {q["factor"]} (unrounded {q["factor_unrounded"]:.4f}; bootstrap 16-84% '
+              f'{q["factor_bootstrap_68"][0]:.3f}-{q["factor_bootstrap_68"][1]:.3f}; {q["hours_measured"]} hours); coverage of '
+              f'the raw jackknife {q["coverage_raw_jackknife"]:.3f}, with the factor {q["coverage_with_factor"]:.3f}')
+        for k, m in q['by'].items():
+            print(f'    by {k}: ' + ', '.join(f'{v}: {e["factor"]:.3f} ({e["coverage_with_factor"]:.3f})' for v, e in m.items()))
+        print('    by slope and outer scale, factor needed (coverage with the constant): '
+              + ', '.join(f'{k}: {e["factor"]:.3f} ({e["coverage_with_factor"]:.3f})' for k, e in q['by_beta_and_outer_scale'].items()))
+        print(f'    single conditions: factor {q["by_condition_factor_min_max"]}, coverage with the constant '
+              f'{q["by_condition_coverage_with_factor_min_max"]}; scatter {json.dumps(q["by_condition_scatter"])}')
+        if 'against_noise_free_fit' in q:
+            a = q['against_noise_free_fit']
+
+            def show(e):
+                return (f'error median {e["error_median"]:+.4f}, coverage raw {e["coverage_raw"]:.3f}, with the factor '
+                        f'{e["coverage_with_factor"]:.3f}, factor needed {e["factor_needed"]:.2f}')
+            print('    against the noise-free fit: pooled ' + show(a['pooled']))
+            for part in ('by_floor_fraction', 'by_beta_and_outer_scale'):
+                for k, e in a[part].items():
+                    print(f'        {k}: ' + show(e))
+    print(f'formal error of D(1 km): factor needed {result["D1km_formal_error_factor_needed"]:.2f}')
+    for e in result['whole_step_check']:
+        head = {k: v for k, v in e.items() if k != 'quantities'}
+        print('  whole step: ' + json.dumps(head))
+        for name, q in (e.get('quantities') or {}).items():
+            print(f'      {name}: ' + json.dumps(q))
     print(f'result {out_path} sha256 {hashlib.sha256(text.encode()).hexdigest()}')
     return result
 
@@ -327,7 +465,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--realizations', type=int, default=160, help='synthetic hours per condition')
     ap.add_argument('--workers', type=int, default=1)
-    ap.add_argument('--full-chain', type=int, default=0, help='hours per full-chain condition (Jones matrices through the step)')
+    ap.add_argument('--full-chain', type=int, default=0, help='hours per whole-step condition (Jones matrices through the step)')
     ap.add_argument('--out', required=True, help='the result JSON (tests/fixtures/diffractive_scale_jackknife_calibration.json)')
     ap.add_argument('--raw', help='every hour\'s values (scratch; not part of the repository)')
     a = ap.parse_args()
