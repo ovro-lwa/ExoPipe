@@ -195,12 +195,13 @@ def band_channels(band, n=CH_PER_BAND):
 
 
 def make_gains(tec, freqs, rng, bp_phase=None, flagged=(), unsolved=(), noise=0.02, dispersive=True, common=True,
-               delay_drift_ns=None):
+               delay_drift_ns=None, gain_seed=None):
     """Jones matrices (4, A, C, T) complex64 of one source from the TEC (A, T): exp(i phi) diag(gx, gy) plus leakage and
     noise; phi = -K TEC / nu (dispersive) or the same phase at 60 MHz scaled as nu (a non-dispersive test source).
     bp_phase (A, C): a constant per-antenna, per-channel phase.  delay_drift_ns (A,): each antenna's instrumental delay change
     over the hour (ns), linear in time.  flagged: antennas set to the identity (every channel and
-    snapshot); unsolved: snapshots set to NaN."""
+    snapshot); unsolved: snapshots set to NaN.  gain_seed: the antennas' own gains and leakages (amplitudes, the Y phase)
+    are drawn from this seed instead of rng, so that several hours of one subband can share them (class Night)."""
     A, T = tec.shape
     C = len(freqs)
     f = np.asarray(freqs)[None, :, None]
@@ -216,9 +217,10 @@ def make_gains(tec, freqs, rng, bp_phase=None, flagged=(), unsolved=(), noise=0.
     if delay_drift_ns is not None:                                 # slow instrumental delay: linear over the hour, per antenna
         tt = (np.arange(T) - (T - 1) / 2) / T
         ph = ph + 2 * np.pi * f * 1e-9 * (delay_drift_ns[:, None] * tt[None, :])[:, None, :]
-    gx = 0.66 * (1 + 0.1 * rng.standard_normal(A))[:, None, None]
-    gy = 0.62 * (1 + 0.1 * rng.standard_normal(A))[:, None, None] * np.exp(1j * rng.uniform(-0.3, 0.3, A))[:, None, None]
-    leak = 0.04 * np.exp(1j * rng.uniform(-np.pi, np.pi, (2, A)))[:, :, None, None]
+    rg = rng if gain_seed is None else np.random.default_rng(gain_seed)
+    gx = 0.66 * (1 + 0.1 * rg.standard_normal(A))[:, None, None]
+    gy = 0.62 * (1 + 0.1 * rg.standard_normal(A))[:, None, None] * np.exp(1j * rg.uniform(-0.3, 0.3, A))[:, None, None]
+    leak = 0.04 * np.exp(1j * rg.uniform(-np.pi, np.pi, (2, A)))[:, :, None, None]
     e = np.exp(1j * ph)
     g = np.empty((4, A, C, T), np.complex128)
     g[0] = e * gx
@@ -264,6 +266,21 @@ def write_peel_file(folder, band, arrays):
     return p
 
 
+def reduced_product(a, band, enu, lst=LST, bandpass_table=None):
+    """The arrays of a peel file (peel_arrays) reduced in memory into what ds.read_reduced returns (the file round trip is
+    covered by the command-line test)."""
+    red = ds.reduce_gains(a['gains'], a['solved'])
+    fm, i1, i3 = ds.frequency_terms(a['frequencies_hz'], red['chan_weight'])
+    arr = dict(red, freq_mean_hz=fm, inv_freq_mean=i1, inv_freq3_mean=i3, frequencies_hz=a['frequencies_hz'],
+               times_mjd_seconds=a['times_mjd_seconds'], elevation_deg=a['elevation_deg'], solved=a['solved'],
+               converged=a['converged'], source_names=a['source_names'], antenna_indices=a['antenna_indices'],
+               positions_enu_m=enu)
+    prov = {'input': {'path': f'synthetic/{band}', 'sha256': '0' * 64}, 'bandpass_table': bandpass_table, 'peel_settings': {},
+            'antenna_positions': {'source': 'synthetic'}}
+    return dict(path=f'synthetic/{band}', sha256='0' * 64, band=band, date=DATE, lst=lst, prov=prov, arrays=arr,
+                names=[str(x) for x in a['source_names']])
+
+
 class Hour:
     """One synthetic hour: sources over subbands; reduced in memory into what ds.read_reduced returns (the file round trip
     is covered by the command-line test)."""
@@ -302,17 +319,7 @@ class Hour:
         return peel_arrays(band, src)
 
     def reduced(self, band, arrays):
-        a = arrays
-        red = ds.reduce_gains(a['gains'], a['solved'])
-        fm, i1, i3 = ds.frequency_terms(a['frequencies_hz'], red['chan_weight'])
-        arr = dict(red, freq_mean_hz=fm, inv_freq_mean=i1, inv_freq3_mean=i3, frequencies_hz=a['frequencies_hz'],
-                   times_mjd_seconds=a['times_mjd_seconds'], elevation_deg=a['elevation_deg'], solved=a['solved'],
-                   converged=a['converged'], source_names=a['source_names'], antenna_indices=a['antenna_indices'],
-                   positions_enu_m=self.enu)
-        prov = {'input': {'path': f'synthetic/{band}', 'sha256': '0' * 64}, 'bandpass_table': None, 'peel_settings': {},
-                'antenna_positions': {'source': 'synthetic'}}
-        return dict(path=f'synthetic/{band}', sha256='0' * 64, band=band, date=DATE, lst=LST, prov=prov, arrays=arr,
-                    names=[str(x) for x in a['source_names']])
+        return reduced_product(arrays, band, self.enu)
 
     def record(self, drop=None, extra_unsolved=None, third_order=False, block_terms=False):
         """drop: {band: [source names absent from that subband's file]}; extra_unsolved: {band: {source: snapshots}};
@@ -352,6 +359,74 @@ class Hour:
         fitted the same way: the target this generator's screen has before any measurement."""
         use, _ = self._use_valid(name)
         return binned_fit(screen_D_pairs(self.enu, self.modes[name]), self.enu, use)
+
+
+NIGHT_LSTS = ['03h', '04h', '05h', '06h', '07h', '08h', '09h', '10h']
+NIGHT_BP_TABLE = '/nonexistent/calibration_2024-12-22_02h.B.flagged'
+NIGHT_GRADIENT_MTECU_PER_KM = 2.0  # amplitude of the swinging east-west TEC gradient of the synthetic night (milli-TECU per km)
+NIGHT_DELAY_STEP_NS = 0.05       # rms change of each antenna's instrumental delay from one hour to the next (ns)
+
+
+class Night:
+    """Contiguous synthetic hours of ONE screen that keeps drifting through them (one source, 'SynNight'), each hour made
+    as Jones matrices and reduced on its own, as the hours of a night are: the solver's free phase and the array reference
+    are each hour's own.  Every antenna has the same gains and the same bandpass phase per channel in all hours (one
+    bandpass table), a different instrumental delay each hour (NIGHT_DELAY_STEP_NS rms), and the source sets from el[0] to
+    el[1].  gradient_mtecu_per_km: a TEC gradient toward the east that swings as a sine of this amplitude with a 4-hour
+    period is added to the screen (a slow, large change of every antenna's hour mean: several radians at the lowest
+    subbands).  .inputs are the hours' window inputs (ds.analyze_hour), .records their hour records."""
+
+    def __init__(self, bands, screen, seed=1, hours=6, noise=NOISE_LOW, unsolved_frac=0.03, el=(62.0, 30.0),
+                 gradient_mtecu_per_km=0.0):
+        _, self.enu = positions()
+        rng = np.random.default_rng(seed)
+        A = self.enu.shape[0]
+        n = hours * N_SNAP
+        self.t = T_FIRST_UNIX_S + ds.MJD_UNIX_OFFSET_S + SPACING_S * np.arange(n)
+        self.modes = screen_modes(**screen)
+        self.tec = screen_tec(self.enu, self.t, self.modes)                    # (A, hours * N_SNAP), one screen
+        if gradient_mtecu_per_km:
+            swing = np.sin(2 * np.pi * (self.t - self.t[0]) / (4 * 3600.0))
+            self.tec = self.tec + gradient_mtecu_per_km * ds.TEC_SCALE * (self.enu[:, 0] / 1000.0)[:, None] * swing[None, :]
+        self.elev = np.linspace(el[0], el[1], n)
+        self.solved = np.ones(n, bool)
+        bp = {b: rng.uniform(-np.pi, np.pi, (A, CH_PER_BAND)) for b in bands}
+        self.inputs, self.records = [], []
+        for h in range(hours):
+            sl = slice(h * N_SNAP, (h + 1) * N_SNAP)
+            uns = np.sort(rng.choice(N_SNAP, int(unsolved_frac * N_SNAP), replace=False))
+            self.solved[h * N_SNAP + uns] = False
+            dtau = rng.normal(0.0, NIGHT_DELAY_STEP_NS, A)
+            red = []
+            for b in bands:
+                f = band_channels(b)
+                g = make_gains(self.tec[:, sl], f, rng, bp[b] + 2 * np.pi * f[None, :] * 1e-9 * dtau[:, None], FLAGGED_REAL,
+                               uns, noise, gain_seed=[seed, bands.index(b)])
+                a = peel_arrays(b, [dict(name='SynNight', gains=g, solved=self.solved[sl], elevation=self.elev[sl])])
+                a['times_mjd_seconds'] = self.t[sl]
+                red.append(reduced_product(a, b, self.enu, NIGHT_LSTS[h], NIGHT_BP_TABLE))
+            wi = {}
+            self.records.append(ds.analyze_hour(red, window_input=wi))
+            self.inputs.append(wi)
+
+    def truth(self, hour_means_removed=False):
+        """The window's true value: the step's binning and fit applied to the screen's own TEC (milli-TECU) at the unflagged
+        antennas over the solved snapshots of all hours, each antenna's WINDOW mean subtracted (hour_means_removed: each
+        antenna's mean of every hour subtracted instead - what the hourly values measure together)."""
+        A = self.enu.shape[0]
+        use = np.ones(A, bool)
+        use[FLAGGED_REAL] = False
+        valid = np.broadcast_to(self.solved[None, :], self.tec.shape)
+        x = self.tec / ds.TEC_SCALE
+        if hour_means_removed:
+            x = x.copy()
+            for h in range(len(self.inputs)):
+                sl = slice(h * N_SNAP, (h + 1) * N_SNAP)
+                x[:, sl] -= x[:, sl][:, self.solved[sl]].mean(axis=1, keepdims=True)
+        r, _ = ds.pair_geometry(self.enu)
+        bins = ds._source_curve_D60(x, valid, use, r)
+        fit = ds.fit_power_law([b['r_med'] for b in bins], [b['D'] for b in bins])
+        return {'beta': fit['beta'], 'r_diff_60MHz_slant_m': fit['r_diff_m'], 'D1km': ds.interp_at(bins)[0]}
 
 
 def binned_fit(D, enu, use):
@@ -826,6 +901,285 @@ def test_slant_vertical_frequency_scaling_and_secondary_columns():
                   f'{c["r_diff_60MHz_fixed_beta_m"] / 1e3:.2f} km')
 
 
+def test_the_second_fit_has_its_own_admission():
+    """The fit over the subbands at or above 40 MHz is admitted on ITS subbands (solved fraction and the dispersive check):
+    a source that fails only in a subband below 40 MHz is not admitted in the primary fit and is admitted in the second
+    one; a failure in a subband above 40 MHz refuses both."""
+    h = Hour(BANDS_LOW, [dict(name='SynLow', screen=dict(beta=1.7, r_diff60_m=10e3, seed=43))], seed=8)
+    gap = np.arange(100, 100 + int(0.12 * N_SNAP))
+    rec = h.record(extra_unsolved={'18MHz': {'SynLow': gap}})
+    s = _src(rec, 'SynLow')
+    a = s['above_40MHz']
+    assert not s['admitted'] and any('18MHz' in x and 'solved in fewer' in x for x in s['reasons']), s['reasons']
+    assert a['admitted'] and a['reasons'] == [] and a['subbands'] == ['46MHz', '55MHz', '64MHz', '73MHz', '82MHz'], a['reasons']
+    assert abs(a['alpha'] + 2) <= 0.1 and np.isfinite(a['D1km_60MHz_slant_rad2']), a['alpha']
+    assert rec['status'] == 'no measurement' and rec['combined_above_40MHz']['status'] == 'measured'
+    nr = ds.night_row(rec, 'x.json')
+    assert not nr.get('D1km_60MHz_vertical_rad2') and nr[ds._a40('D1km_60MHz_vertical_rad2')] > 0
+    rec2 = h.record(extra_unsolved={'64MHz': {'SynLow': gap}})
+    s2 = _src(rec2, 'SynLow')
+    assert not s2['admitted'] and not s2['above_40MHz']['admitted']
+    assert any('64MHz' in x and 'solved in fewer' in x for x in s2['above_40MHz']['reasons']), s2['above_40MHz']['reasons']
+    REPORT.append(f'second fit (subbands at or above 40 MHz): a source solved in 88% of the snapshots at 18 MHz is not admitted '
+                  f'in the primary fit and is admitted in the second one (alpha {a["alpha"]:.2f} over its 5 subbands); the '
+                  f'same gap at 64 MHz refuses both')
+
+
+def test_the_widened_jackknife_and_its_calibration():
+    """The hourly D(1 km) carries the raw 10-minute-block jackknife times JACKKNIFE_WIDENING_D1KM in its own column, the raw
+    jackknife and the formal error beside it; the constant is the calibration file's factor, and the record names the
+    calibration with the file's checksum."""
+    import hashlib
+    with open(os.path.join(ROOT, ds.JACKKNIFE_CALIBRATION['file']), 'rb') as f:
+        raw = f.read()
+    cal = json.loads(raw)
+    f = ds.JACKKNIFE_WIDENING_D1KM
+    assert hashlib.sha256(raw).hexdigest() == ds.JACKKNIFE_CALIBRATION['sha256']
+    assert cal['calibration'] == ds.JACKKNIFE_CALIBRATION['id'] and cal['factor'] == f == round(cal['factor_unrounded'], 2)
+    g = cal['grid']
+    assert (min(g['outer_scale_m']), max(g['outer_scale_m'])) == (100.0e3, 10000.0e3)
+    assert (min(g['speed_mps']), max(g['speed_mps'])) == (100.0, 200.0) and g['ten_minute_blocks'] == 6
+    assert cal['hours_measured'] >= 10000 and abs(cal['coverage_with_factor'] - cal['coverage_target']) < 0.01
+    assert cal['coverage_raw_jackknife'] < cal['coverage_target'] - 0.03          # the raw jackknife is too small
+    # how much the factor needed changes with the conditions: taken one at a time, within 0.1 of the constant
+    by = {k: {v: e['factor'] for v, e in m.items()} for k, m in cal['factor_by'].items()}
+    worst = max(abs(x - f) for m in by.values() for x in m.values())
+    assert worst <= 0.1, by
+    for e in cal['full_chain_check']:             # the shortcut of the calibration (TEC series) against the whole step
+        assert abs(e['D_full_over_tec_median'] - 1) < 0.01 and abs(e['jackknife_full_over_tec_median'] - 1) < 0.03, e
+    h, rec = hour_iso()
+    s, c = _src(rec, 'SynIso'), rec['combined']
+    for d, kind in ((s, 'slant'), (s, 'vertical'), (c, 'vertical'), (s['above_40MHz'], 'slant'), (rec['combined_above_40MHz'], 'vertical')):
+        rawjk = d[f'D1km_60MHz_{kind}_err_jackknife_rad2']
+        assert rawjk > 0 and abs(d[f'D1km_60MHz_{kind}_err_widened_jackknife_rad2'] / (f * rawjk) - 1) < 1e-12
+        assert d[f'D1km_60MHz_{kind}_err_formal_rad2'] > 0
+    assert s['jackknife_blocks'] == c['jackknife_blocks'] == 6
+    assert rec['jackknife_widening']['factor'] == f and rec['jackknife_widening']['calibration'] == ds.JACKKNIFE_CALIBRATION
+    assert rec['settings']['JACKKNIFE_WIDENING_D1KM'] == f and rec['settings']['JACKKNIFE_CALIBRATION'] == ds.JACKKNIFE_CALIBRATION
+    nr, row = ds.night_row(rec, 'x.json'), ds.source_rows(rec)[0]
+    assert nr['D1km_60MHz_vertical_err_widened_jackknife_rad2'] == c['D1km_60MHz_vertical_err_widened_jackknife_rad2']
+    assert nr['D1km_60MHz_vertical_err_jackknife_rad2'] == c['D1km_60MHz_vertical_err_jackknife_rad2']
+    assert nr['jackknife_widening_factor'] == f and ds.JACKKNIFE_CALIBRATION['sha256'] in nr['jackknife_calibration']
+    assert nr['jackknife_blocks'] == 6 and nr[ds._a40('D1km_60MHz_vertical_err_widened_jackknife_rad2')] > 0
+    assert row['D1km_60MHz_slant_err_widened_jackknife_rad2'] == s['D1km_60MHz_slant_err_widened_jackknife_rad2']
+    assert set(ds.SOURCE_COLUMNS) >= set(row) and set(ds.NIGHT_COLUMNS) >= set(nr)
+    REPORT.append(f'widened jackknife: factor {f} = the 68.27th percentile of |ln(D_hat / D_true)| / (raw jackknife / D_hat) over '
+                  f'{cal["hours_measured"]} synthetic hours ({cal["conditions_count"]} conditions; coverage of the raw jackknife '
+                  f'{cal["coverage_raw_jackknife"]:.3f}, with the factor {cal["coverage_with_factor"]:.3f}); by one condition at a '
+                  f'time the factor needed is ' + '; '.join(f'{k}: {min(m.values()):.2f}-{max(m.values()):.2f}' for k, m in by.items())
+                  + f'; by single condition (160 hours each) {cal["factor_by_condition_min_max"][0]:.2f}-'
+                  f'{cal["factor_by_condition_min_max"][1]:.2f}')
+
+
+def test_the_reduction_keeps_each_hour_mean():
+    """reduce_gains keeps the hour mean it takes off (hour_mean_phasor, reduced schema 2): with one channel, the stored
+    phasors turned back by the hour mean's direction average to that hour mean; a flagged antenna's is zero."""
+    rng = np.random.default_rng(5)
+    _, enu = positions()
+    A, T = enu.shape[0], 60
+    tec = screen_tec(enu, times_mjd_s(T), screen_modes(beta=1.89, r_diff60_m=20e3, seed=3))
+    solved = np.ones(T, bool)
+    solved[7] = False
+    g = make_gains(tec, band_channels('50MHz', 1), rng, rng.uniform(-np.pi, np.pi, (A, 1)), flagged=[3], unsolved=[7], noise=0.01)
+    red = ds.reduce_gains(g[None], solved[None])
+    hm, ph = red['hour_mean_phasor'][0, 0], red['phasor'][0]
+    assert red['hour_mean_phasor'].shape == (1, 1, A) and red['hour_mean_phasor'].dtype == np.complex64
+    live = np.arange(A) != 3
+    assert hm[3] == 0 and np.all(np.abs(hm[live]) > 0.5) and np.all(np.abs(hm) <= 1 + 1e-6)
+    back = (ph * (hm / np.where(np.abs(hm) > 0, np.abs(hm), 1.0))[:, None])[:, solved].mean(axis=1)
+    assert np.max(np.abs(back - hm)) < 1e-6, np.max(np.abs(back - hm))
+    assert ds.REDUCED_SCHEMA == 2 and ds.REDUCED_SCHEMAS_READ == (1, 2)
+
+
+def night_six():
+    """Six contiguous hours of one screen with a 3,000 km outer scale (beta 1.89, 150 m/s) and a TEC gradient that swings
+    by NIGHT_GRADIENT_MTECU_PER_KM with a 4-hour period: a night whose slow part the hour means carry (their rms about the
+    window mean is ~0.4 milli-TECU, as in LST 01h-03h of 2024-12-22)."""
+    if 'night' not in _CACHE:
+        _CACHE['night'] = Night(BANDS_LOW, dict(beta=1.89, r_diff60_m=20e3, speed_mps=150, dir_deg=60, seed=21, L0_m=3000.0e3),
+                                seed=3, gradient_mtecu_per_km=NIGHT_GRADIENT_MTECU_PER_KM)
+    return _CACHE['night']
+
+
+def _copy_inputs(inputs):
+    return [dict(h, subbands={b: dict(x) for b, x in h['subbands'].items()},
+                 sources={k: dict(v) for k, v in h['sources'].items()}) for h in inputs]
+
+
+def test_six_hour_window_recovers_the_window_value():
+    """Six hours reduced one by one (each with its own reference and solver phase, one bandpass, a new instrumental delay
+    each hour; a screen plus a TEC gradient that swings over the night): the window value from the hour-mean phasors matches
+    the true value with each antenna's 6-hour mean subtracted, which the hourly values, with their hour means subtracted,
+    fall far short of."""
+    n = night_six()
+    assert [r['status'] for r in n.records] == ['measured'] * 6
+    w = ds.analyze_window(n.inputs)
+    assert w['status'] == 'measured' and w['lst_hours'] == NIGHT_LSTS[:6] and w['window'] == 'LST 03h-08h', w['reasons']
+    assert w['combined']['sources'] == ['SynNight'] and w['n_snapshots'] == 6 * N_SNAP and w['subbands'] == BANDS_LOW
+    assert all(0 < x <= ds.WINDOW_MAX_GAP_S for x in w['gaps_between_hours_s'])
+    s, c = w['sources'][0], w['combined']
+    tr, th = n.truth(), n.truth(hour_means_removed=True)
+    ratio = s['D1km_60MHz_slant_rad2'] / tr['D1km']
+    ratio_h = s['D1km_60MHz_slant_hour_means_removed_rad2'] / tr['D1km']
+    assert abs(ratio - 1) <= 0.02 and abs(s['beta'] - tr['beta']) <= 0.02, (ratio, s['beta'], tr['beta'])
+    assert abs(math.log(s['r_diff_60MHz_slant_m'] / tr['r_diff_60MHz_slant_m'])) <= 0.05
+    assert ratio_h <= 0.95 and abs(s['D1km_60MHz_slant_hour_means_removed_rad2'] / th['D1km'] - 1) <= 0.02, ratio_h
+    hourly = [_src(r, 'SynNight')['D1km_60MHz_slant_rad2'] for r in n.records]
+    assert abs(np.mean(hourly) / th['D1km'] - 1) <= 0.05, (hourly, th['D1km'])
+    # the errors: a delete-one-hour jackknife and the formal error; the hourly widening factor is not applied
+    assert s['jackknife_blocks'] == c['jackknife_blocks'] == 6 and s['D1km_60MHz_slant_err_jackknife_rad2'] > 0
+    assert not [k for k in list(s) + list(c) if 'widened' in k]
+    # vertical: the window's mean squared slant factor (the source sets through the window)
+    m2 = float(np.mean(ds.slant_factor_sq(n.elev[n.solved])))
+    assert abs(s['slant_factor_sq_mean'] / m2 - 1) < 1e-9 and abs(c['D1km_60MHz_vertical_rad2'] * m2 / s['D1km_60MHz_slant_rad2'] - 1) < 1e-9
+    by = list(s['slant_factor_sq_by_hour'].values())
+    assert by == sorted(by) and by[-1] / by[0] > 2
+    # each hour's instrumental delay goes to the fit's delay term, not into dT
+    hf = s['hour_mean_fit']
+    assert abs(hf['delay_rms_ns'] / (NIGHT_DELAY_STEP_NS * math.sqrt(5 / 6)) - 1) <= 0.15, hf['delay_rms_ns']
+    assert max(hf['residual_rms_rad_by_subband'].values()) < 1e-3, hf['residual_rms_rad_by_subband']
+    # the hour means are large against the hours' own structure (the gradient), and well measured: coherent hour means,
+    # the error of an hour-mean dT ~6 times that of dT fitted alone (delay and constant are fitted per hour beside it)
+    assert 0.2 < hf['hour_mean_dT_rms_mtecu'] < 0.6 and 4 < hf['hour_mean_dT_error_inflation'] < 8, hf
+    assert all(0.99 < v <= 1 + 1e-9 for v in hf['coherence_median_by_subband'].values())
+    assert set(hf['mean_phasor_direction_turn_rms_rad_by_subband']) == set(BANDS_LOW)
+    # the direction of an hour's mean phasor is not the hour's mean phase when the phase moves by a radian within the hour:
+    # exactly the turn that _mean_phasor_direction returns
+    x = np.array([[-2.0, -1.0, 0.0, 0.5, 2.5]]) * 3.0                        # milli-TECU about the mean (skewed)
+    turn = ds._mean_phasor_direction(x, np.ones(x.shape, bool), np.array([20.0e6, 80.0e6]))
+    kk = ds.K_RAD_HZ_PER_TECU * ds.TEC_SCALE
+    for c, nu in enumerate((20.0e6, 80.0e6)):
+        assert abs(turn[c, 0] - np.angle(np.mean(np.exp(-1j * kk * x[0] / nu)))) < 1e-12
+    assert abs(turn[0, 0]) > 0.3 > 10 * abs(turn[1, 0]), turn
+    # the bandpass: a phase per antenna and channel that is the same in every hour changes nothing; one that changes in
+    # one hour does (what the bandpass-table gate refuses)
+    rng = np.random.default_rng(12)
+    M = (0.9 * np.exp(1j * rng.normal(0, 0.3, (3, 40, 6)))).astype(complex)
+    th_ = np.exp(1j * rng.uniform(-np.pi, np.pi, (3, 40)))
+    wgt = [N_SNAP] * 6
+    P0 = ds._window_turn(M, wgt)
+    assert np.max(np.abs(ds._window_turn(M * th_[:, :, None], wgt) - P0)) < 1e-12
+    M2 = M.copy()
+    M2[:, :, 2] *= th_
+    assert np.max(np.abs(ds._window_turn(M2, wgt) - P0)) > 0.1
+    REPORT.append(f'6-hour window (outer scale 3,000 km, beta 1.89, 150 m/s, plus a gradient swinging by '
+                  f'{NIGHT_GRADIENT_MTECU_PER_KM} milli-TECU/km; six hours reduced one by one; hour means '
+                  f'{hf["hour_mean_dT_rms_mtecu"]:.2f} milli-TECU rms): D(1 km) from the '
+                  f'hour-mean phasors / the true 6-hour-window value {ratio:.4f} (beta {s["beta"]:.3f} against {tr["beta"]:.3f}); '
+                  f'with the hour means removed {ratio_h:.3f} of it (the six hourly values: mean {np.mean(hourly) / tr["D1km"]:.3f}); '
+                  f'errors of D(1 km): formal {s["D1km_60MHz_slant_err_formal_rad2"] / s["D1km_60MHz_slant_rad2"]:.1%}, '
+                  f'delete-one-hour jackknife {s["D1km_60MHz_slant_err_jackknife_rad2"] / s["D1km_60MHz_slant_rad2"]:.1%}; fitted '
+                  f'delay steps {hf["delay_rms_ns"]:.3f} ns rms (made with {NIGHT_DELAY_STEP_NS} ns)')
+
+
+def test_six_hour_window_is_not_available_without_its_conditions():
+    """A window gives 'not available' with the reason, and never a value: without hour means (reduced schema 1), with a
+    bandpass table that changes inside it or is not named, or with no source admitted in every hour."""
+    n = night_six()
+    key = f'window{ds.WINDOW_HOURS}h'
+    quiet = dict(log=lambda *a: None)
+    v = _copy_inputs(n.inputs)
+    for x in v[2]['subbands'].values():
+        x['hour_mean'] = None
+    w = ds.analyze_window(v)
+    assert w['status'] == 'not available' and w['reasons'][0].startswith(ds.NO_HOUR_MEANS + ' (LST 05h'), w['reasons']
+    assert 'combined' not in w and 'sources' not in w
+    v = _copy_inputs(n.inputs)
+    other = '/nonexistent/calibration_2024-12-23_02h.B.flagged'
+    v[4]['subbands']['46MHz']['bandpass_table'] = other
+    w = ds.analyze_window(v)
+    assert w['status'] == 'not available' and 'combined' not in w and len(w['reasons']) == 1, w['reasons']
+    assert 'bandpass table changes inside the window in subband 46MHz' in w['reasons'][0] and f'LST 07h: {other}' in w['reasons'][0]
+    rec, cols = ds.night_windows(DATE, v, **quiet)
+    assert rec['n_windows'] == 1 and rec['n_windows_measured'] == 0 and set(cols) == set(NIGHT_LSTS[:6])
+    for c in cols.values():                        # the reason, and no value
+        assert set(c) == {key, key + '_status'} and c[key + '_status'].startswith('not available: the bandpass table changes')
+    v = _copy_inputs(n.inputs)
+    v[0]['subbands']['18MHz']['bandpass_table'] = None
+    w = ds.analyze_window(v)
+    assert w['status'] == 'not available' and 'no bandpass table is named' in w['reasons'][0] and 'combined' not in w
+    v = _copy_inputs(n.inputs)
+    v[1]['sources']['SynNight']['admitted'] = False
+    w = ds.analyze_window(v)
+    assert w['status'] == 'not available' and 'no source is admitted in every hour' in w['reasons'][0] and 'LST 04h' in w['reasons'][0]
+    # too few subbands in every hour for the fit of the hour means (three values per antenna and hour)
+    v = _copy_inputs(n.inputs)
+    for b in BANDS_LOW[:len(BANDS_LOW) - ds.WINDOW_MIN_SUBBANDS + 1]:
+        v[3]['subbands'].pop(b)
+    w = ds.analyze_window(v)
+    assert w['status'] == 'not available' and len(w['subbands']) == ds.WINDOW_MIN_SUBBANDS - 1, w['reasons']
+    assert f'fewer than the {ds.WINDOW_MIN_SUBBANDS} that the fit of the hour means needs' in w['reasons'][0], w['reasons']
+    _, cols = ds.night_windows(DATE, v, **quiet)
+    assert all(set(c) == {key, key + '_status'} for c in cols.values()), cols
+    # reduced schema 1 (no hour means): every hour of the night reads the same reason, in a window or not
+    v = _copy_inputs(n.inputs)
+    for h in v:
+        for x in h['subbands'].values():
+            x['hour_mean'] = None
+    _, cols = ds.night_windows(DATE, v, **quiet)
+    assert all(c[key + '_status'].startswith('not available: ' + ds.NO_HOUR_MEANS) and set(c) == {key, key + '_status'}
+               for c in cols.values()), cols
+    _, cols = ds.night_windows(DATE, v[:2], **quiet)
+    assert [c[key + '_status'] for c in cols.values()] == ['not available: ' + ds.NO_HOUR_MEANS] * 2, cols
+    # a measured window: its value in the row of each of its hours; an hour the run refused has the reason
+    rec, cols = ds.night_windows(DATE, n.inputs, [{'lst': '09h', 'reason': 'synthetic refusal'}], **quiet)
+    wr = rec['windows'][0]
+    assert rec['n_windows_measured'] == 1 and wr['number'] == 1 and [h['window'] for h in rec['hours']] == ['LST 03h-08h'] * 6
+    for lst in NIGHT_LSTS[:6]:
+        c = cols[lst]
+        assert c[key] == 'LST 03h-08h' and c[key + '_status'] == 'measured' and c[key + '_sources'] == ['SynNight']
+        assert c[ds._suffixed('D1km_60MHz_vertical_rad2', ds.WINDOW_SUFFIX)] == wr['combined']['D1km_60MHz_vertical_rad2']
+        assert set(c) <= set(ds.WINDOW_COLUMNS) and set(ds.WINDOW_COLUMNS) <= set(ds.NIGHT_COLUMNS)
+    assert cols['09h'] == {key + '_status': 'not available: the hour was refused by this run'}
+    assert rec['window_rule'] == ds.WINDOW_RULE and rec['method'] == ds.WINDOW_METHOD and rec['schema'] == ds.RECORD_SCHEMA
+    # five hours: no window; each hour says why
+    rec, cols = ds.night_windows(DATE, n.inputs[:5], **quiet)
+    assert rec['n_windows'] == 0 and all('in no 6-hour window' in c[key + '_status'] and '5 hours' in c[key + '_status']
+                                         for c in cols.values()), cols
+    REPORT.append('6-hour window, not available (a reason, never a value): reduced schema 1 (no hour means); a bandpass table '
+                  'that changes inside the window or is not named; no source admitted in every hour; fewer than '
+                  f'{ds.WINDOW_MIN_SUBBANDS} subbands in every hour; fewer than 6 contiguous hours. Example: '
+                  f'"{w["reasons"][0][:140]}..."')
+
+
+def test_window_plan_edges_and_gaps():
+    """Windows are 6 contiguous hours cut from the start of each run of contiguous hours; the hours left over, and hours
+    around a gap, are in no window and say why."""
+    def hours(lsts, late=None, missing=()):
+        out = []
+        for i, lst in enumerate(lsts):
+            if lst in missing:
+                continue
+            t0 = 5.0e9 + 3590.0 * i
+            out.append({'lst': lst, 't_first': t0 + (late or {}).get(lst, 0.0), 't_last': t0 + 3580.0})
+        return out
+
+    def names(hs, plan):
+        w, left = plan
+        return [[hs[i]['lst'] for i in x] for x in w], sorted(hs[i]['lst'] for i in left)
+    twelve = ['%02dh' % h for h in range(1, 13)]
+    hs = hours(twelve)
+    assert names(hs, ds.plan_windows(hs)) == ([twelve[:6], twelve[6:]], [])
+    hs = hours(twelve[::-1])[::-1]                 # given out of order: time decides
+    w, left = ds.plan_windows(hours(twelve)[::-1])
+    assert len(w) == 2 and not left
+    hs = hours(twelve[:11])
+    w, left = ds.plan_windows(hs)
+    assert names(hs, (w, left)) == ([twelve[:6]], twelve[6:11])
+    assert all('LST 01h-11h, 11 hours' in x and 'gives 1 window' in x and 'leaves 5 hours' in x for x in left.values()), left
+    hs = hours(twelve, missing=['05h'])            # a missing hour ends the run: 01h-04h (no window), 06h-12h (one window)
+    assert names(hs, ds.plan_windows(hs)) == ([twelve[5:11]], ['01h', '02h', '03h', '04h', '12h'])
+    hs = hours(twelve[:6], late={'01h': 1200.0})   # a short first hour (it starts 20 minutes late) is an hour like any other
+    assert names(hs, ds.plan_windows(hs)) == ([twelve[:6]], [])
+    hs = hours(twelve[:6], late={'04h': 700.0})    # 710 s without data between 03h and 04h: two runs of 3, no window
+    assert names(hs, ds.plan_windows(hs)) == ([], twelve[:6])
+    hs = hours(['03h'])
+    w, left = ds.plan_windows(hs)
+    assert not w and 'LST 03h, 1 hour)' in left[0] and 'leaves 1 hour' in left[0], left
+    assert ds.plan_windows([]) == ([], {})
+
+
+
 def _small_peel_arrays(band='50MHz', A=20, T=40, C=4, seed=0):
     rng = np.random.default_rng(seed)
     g = (np.exp(1j * rng.uniform(-0.3, 0.3, (A, C, T)))[None] * np.array([0.66, 0.02, 0.02, 0.62])[:, None, None, None])
@@ -993,12 +1347,14 @@ def test_product_names_round_trip():
     names = [ds.product_name('reduced', '50MHz', lst='03h', epoch='20241222T044805', ext='.npz')]
     names += [ds.product_name(k, 'Full', lst='03h', epoch='20241222T044805', ext=e)
               for k, e in (('record', '.json'), ('sources', '.csv'), ('dr', '.csv'), ('plot', '.png'))]
+    names.append(ds.product_name('windows', None, date=DATE, n_hours=12, ext='.json'))
     names.append(ds.product_name('night', None, date=DATE, n_hours=3, ext='.csv'))
     for n in names:
         ext = os.path.splitext(n)[1]
         f = products.parse_name(n[:-len(ext)] + '.fits')
         assert products.build_name(**dict(f, ext=ext)) == n, n
     assert names[0].startswith('diffscaleReduced_50MHz_') and names[-1].startswith('diffscaleNight_Full_')
+    assert names[-2].startswith('diffscaleWindows_Full_') and names[-2].endswith('_N012.json'), names[-2]
 
 
 def _cli(*args, env=None):
@@ -1035,6 +1391,7 @@ def test_night_table_in_time_order():
     assert r03['status'] == 'no measurement' and r03['record'].startswith(ds.TARGETS['record']), r03
     assert r03['refusal'].startswith('this run refused the hour') and 'synthetic refusal of 03h' in r03['refusal'], r03
     assert rows[3]['status'] == 'refused' and rows[3]['refusal'] == 'synthetic refusal', rows[3]
+    assert {r[f'window{ds.WINDOW_HOURS}h_status'] for r in rows} == {ds.NOT_FITTED_BY_THIS_RUN}     # no hour fitted by this call
     REPORT.append('night table: rows by UTC start (22h, 03h, 10h), the refused 01h last; a refusal of 03h, which has an '
                   'earlier record, keeps that record\'s row with the refusal in its own column')
 
@@ -1059,7 +1416,7 @@ def test_command_line_end_to_end():
     assert len(red) == 4 and all(x.startswith('diffscaleReduced_') and x.endswith('.npz') for x in red), red
     top = sorted(x for x in os.listdir(out1) if x != 'reduced')
     kinds = sorted(x.split('_')[0] for x in top)
-    assert kinds == ['diffscale', 'diffscaleDr', 'diffscaleNight', 'diffscalePlot', 'diffscaleSources'], top
+    assert kinds == ['diffscale', 'diffscaleDr', 'diffscaleNight', 'diffscalePlot', 'diffscaleSources', 'diffscaleWindows'], top
     recp = os.path.join(out1, next(x for x in top if x.startswith('diffscale_')))
     with open(recp) as f:
         rec = json.load(f)
@@ -1086,6 +1443,8 @@ def test_command_line_end_to_end():
         rp = json.loads(str(z['provenance_json']))
     assert rp['input']['sha256'] in {_sha(x) for x in files.values()} and rp['antenna_positions']['source'].startswith('file:')
     assert rp['peel_settings'] == {'maxiter': 5, 'tolerance': 1e-4, 'peeliter': 3} and rp['bandpass_table']
+    assert rp['schema'] == 2 and rp['code']['step_version'] == ds.REDUCE_STEP_VERSION
+    assert z['hour_mean_phasor'].shape == (2, CH_PER_BAND, 352) and z['hour_mean_phasor'].dtype == np.complex64
     png = os.path.join(out1, next(x for x in top if x.startswith('diffscalePlot')))
     with open(png, 'rb') as f:
         assert f.read(8) == b'\x89PNG\r\n\x1a\n'
@@ -1093,6 +1452,19 @@ def test_command_line_end_to_end():
     with open(night) as f:
         lines = f.read().splitlines()
     assert len(lines) == 3 and lines[2].split(',')[2] == 'measured' and night.endswith('_N001.csv'), lines
+    # the night's 6-hour windows: one hour is in no window, and says so in the night table and in the window record
+    import csv as _csv
+    wkey = f'window{ds.WINDOW_HOURS}h'
+    nrow = list(_csv.DictReader(lines[1:]))[0]
+    assert nrow[wkey + '_status'].startswith('not available: in no 6-hour window') and not nrow[wkey], nrow[wkey + '_status']
+    assert not nrow[ds._suffixed('D1km_60MHz_vertical_rad2', ds.WINDOW_SUFFIX)]
+    assert float(nrow['D1km_60MHz_vertical_err_widened_jackknife_rad2']) == rec['combined'][
+        'D1km_60MHz_vertical_err_widened_jackknife_rad2'] and float(nrow['jackknife_widening_factor']) == ds.JACKKNIFE_WIDENING_D1KM
+    wname = next(x for x in top if x.startswith('diffscaleWindows'))
+    with open(os.path.join(out1, wname)) as f:
+        wrec = json.load(f)
+    assert wname.endswith('_N001.json') and wrec['n_windows'] == 0 and wrec['hours'][0]['lst'] == LST
+    assert wrec['hours'][0]['window_status'] == nrow[wkey + '_status'] and len(wrec['hours'][0]['reduced_files']) == 4
     # reduce + fit give the same hour
     out2 = os.path.join(_SCRATCH, 'cli', 'out_steps')
     p = _cli('reduce', *files.values(), '--out', os.path.join(out2, 'reduced'), '--positions', POSITIONS_CSV)
@@ -1114,7 +1486,7 @@ def test_command_line_end_to_end():
     assert {x: _sha(os.path.join(out1, 'reduced', x)) for x in red} == red_sha
     top3 = sorted(os.listdir(out3))
     assert sorted(x.split('_')[0] for x in top3) == ['diffscale', 'diffscaleDr', 'diffscaleNight', 'diffscalePlot',
-                                                      'diffscaleSources'], top3
+                                                      'diffscaleSources', 'diffscaleWindows'], top3
     with open(os.path.join(out3, next(x for x in top3 if x.startswith('diffscale_')))) as f:
         rec3 = json.load(f)
     assert rec3['status'] == 'measured' and rec3['exclusion'] == rec['exclusion']
@@ -1123,6 +1495,39 @@ def test_command_line_end_to_end():
     with open(os.path.join(out3, next(x for x in top3 if x.startswith('diffscaleNight')))) as f:
         lines3 = f.read().splitlines()
     assert len(lines3) == 3 and lines3[2].split(',')[2] == 'measured', lines3
+    # reduced products of schema 1 (made before the hour means were kept: the same arrays without hour_mean_phasor) give the
+    # same hourly values, and the 6-hour column reads 'not available: the reduced product holds no hour means'; a schema-2
+    # product without its hour means is refused
+    old = os.path.join(_SCRATCH, 'cli', 'reduced_schema1')
+    os.makedirs(old)
+    for x in red:
+        with open(os.path.join(out1, 'reduced', x), 'rb') as f:
+            z1 = dict(np.load(io.BytesIO(f.read()), allow_pickle=False))
+        z1.pop('hour_mean_phasor')
+        bad2 = dict(z1)
+        pv = json.loads(str(z1['provenance_json']))
+        pv['schema'] = 1
+        z1['provenance_json'] = np.array(json.dumps(pv))
+        with open(os.path.join(old, x), 'wb') as f:
+            np.savez(f, **z1)
+    out4 = os.path.join(_SCRATCH, 'cli', 'out_refit_schema1')
+    p = _cli('refit', old, '--out', out4, '--decisions', dd, '--no-plot')
+    assert p.returncode == 0, p.stderr[-3000:] + p.stdout[-2000:]
+    top4 = sorted(os.listdir(out4))
+    with open(os.path.join(out4, next(x for x in top4 if x.startswith('diffscale_')))) as f:
+        rec4 = json.load(f)
+    assert rec4['status'] == 'measured' and rec4['combined']['D1km_60MHz_vertical_rad2'] == rec['combined']['D1km_60MHz_vertical_rad2']
+    assert rec4['combined']['beta'] == rec['combined']['beta'] and rec4['combined_above_40MHz']['status'] == 'measured'
+    with open(os.path.join(out4, next(x for x in top4 if x.startswith('diffscaleNight')))) as f:
+        row4 = list(_csv.DictReader(f.read().splitlines()[1:]))[0]
+    assert row4[wkey + '_status'] == 'not available: ' + ds.NO_HOUR_MEANS, row4[wkey + '_status']
+    assert float(row4['D1km_60MHz_vertical_rad2']) == rec['combined']['D1km_60MHz_vertical_rad2']
+    half = os.path.join(_SCRATCH, 'cli', 'reduced_schema2_no_means')
+    os.makedirs(half)
+    with open(os.path.join(half, red[0]), 'wb') as f:
+        np.savez(f, **bad2)
+    p = _cli('refit', half, '--out', os.path.join(_SCRATCH, 'cli', 'out_refit_no_means'), '--no-exclusions', '--no-plot')
+    assert p.returncode == ds.REFUSED_EXIT_CODE and 'hour_mean_phasor' in p.stdout + p.stderr, p.stdout[-1000:] + p.stderr[-1000:]
     p = _cli('refit', os.path.join(out1, 'reduced'), '--out', os.path.join(out1, 'reduced'), '--no-exclusions')
     assert p.returncode == ds.REFUSED_EXIT_CODE and 'holds the reduced inputs' in p.stderr, p.stderr[-1000:]
     p = _cli('refit', os.path.join(_SCRATCH, 'cli', 'no_such_folder'), '--out', os.path.join(_SCRATCH, 'cli', 'out_refit_none'),
@@ -1135,13 +1540,11 @@ def test_command_line_end_to_end():
     # a refused hour leaves nothing of it from this run, whether the refusal comes in the fit (a 20-antenna band-hour: every
     # band-hour reduced first) or in a reduction (schema 1): every earlier file stays byte for byte, no temporary file is
     # left, and the night table keeps the earlier record's row with the refusal and its reason (exit code 3)
-    import csv as _csv
-
     def state():
         st = {}
         for dp, _, fs in os.walk(out1):
             for x in fs:
-                if not x.startswith('diffscaleNight'):
+                if not x.startswith(('diffscaleNight', 'diffscaleWindows')):          # the night's own summaries, rebuilt
                     q = os.path.join(dp, x)
                     st[os.path.relpath(q, out1)] = (os.stat(q).st_mtime_ns, _sha(q))
         return st
@@ -1244,7 +1647,11 @@ TESTS = [test_a_constant_bandpass_phase_cancels_exactly, test_generator_matches_
          test_the_measurement_gate,
          test_recovers_a_strong_screen_with_phase_wraps, test_a_realistic_noise_floor_is_fitted_not_absorbed,
          test_the_dispersive_admission, test_solved_fraction_missing_subband_and_no_measurement,
-         test_slant_vertical_frequency_scaling_and_secondary_columns, test_malformed_inputs_are_refused_and_nothing_is_written,
+         test_the_second_fit_has_its_own_admission,
+         test_slant_vertical_frequency_scaling_and_secondary_columns, test_the_widened_jackknife_and_its_calibration,
+         test_the_reduction_keeps_each_hour_mean, test_six_hour_window_recovers_the_window_value,
+         test_six_hour_window_is_not_available_without_its_conditions, test_window_plan_edges_and_gaps,
+         test_malformed_inputs_are_refused_and_nothing_is_written,
          test_hour_refusals, test_time_grid_and_ten_minute_blocks, test_product_names_round_trip,
          test_night_table_in_time_order, test_command_line_end_to_end]
 
