@@ -308,6 +308,16 @@ def test_retention():
             vs[5].vid: 'keep', building.vid: 'keep', dead.vid: 'retire'}
     check('retention (keep 2): the pointer\'s, the newest 2, a held one, a linked one and one being built kept; older ones and '
           'an abandoned build retired', {k: a for k, (a, _) in rows.items()} == want, rows)
+    real_adopted = versions._is_adopted
+    versions._is_adopted = lambda v: v.vid == vs[2].vid          # stands in for an adopted legacy run
+    try:
+        rk = {v.vid: (act, why) for v, act, why in versions.retention(U, keep=2, keep_adopted=True)}
+    finally:
+        versions._is_adopted = real_adopted
+    check('keep_adopted (the unattended retire, serve --retire-apply): an adopted run that would be retired is kept; every '
+          'other version as without it', rk[vs[2].vid][0] == 'keep' and 'adopted legacy run' in rk[vs[2].vid][1]
+          and {k: a for k, (a, _) in rk.items() if k != vs[2].vid} == {k: a for k, (a, _) in rows.items() if k != vs[2].vid},
+          rk)
     n0 = sorted(os.listdir(versions.root_of(U)))
     res = versions.retire(U, keep=2)
     check('the dry run deletes nothing and writes the plan', set(os.listdir(versions.root_of(U))) == set(n0) | {'retire_plans'}
