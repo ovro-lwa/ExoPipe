@@ -1,5 +1,5 @@
-"""The ruled values of Phase 1 (the RULED maps of exopipe/phase1/hot_baseline_step.py, aoflagger_step.py and
-hour_v_step.py, kept beside
+"""The ruled values of Phase 1 (the RULED maps of exopipe/phase1/hot_baseline_step.py, aoflagger_step.py,
+hour_v_step.py and diffractive_scale.py, kept beside
 the steps because
 exopipe/common/pipeline_config.py must stay production's text, dewarp gate G-D0b): every RULED key names a value of its
 own module, every ruling ID has the ledger's form and, where the ledger is reachable (a local run), is one of its rows, and
@@ -16,12 +16,14 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from exopipe.phase1 import aoflagger_step   # noqa: E402
+from exopipe.phase1 import diffractive_scale   # noqa: E402
 from exopipe.phase1 import hot_baseline_step   # noqa: E402
 from exopipe.phase1 import hour_v_step   # noqa: E402
 
 LEDGER = "/lustre/gh/main/clv15/fix_ledger.csv"
 # the modules that hold a RULED map ('module.NAME' -> its ledger ID, or a tuple of them)
-MODULES = {"hot_baseline_step": hot_baseline_step, "aoflagger_step": aoflagger_step, "hour_v_step": hour_v_step}
+MODULES = {"hot_baseline_step": hot_baseline_step, "aoflagger_step": aoflagger_step, "hour_v_step": hour_v_step,
+           "diffractive_scale": diffractive_scale}
 # 'module.NAME' -> the value its ruling set.  Change a value here only together with a new RULED ledger ID.
 PINNED = {
     "hot_baseline_step.MIN_BASELINE_WAVELENGTHS": 8.5,
@@ -32,6 +34,19 @@ PINNED = {
     "aoflagger_step.DATA_COLUMN": "CORRECTED_DATA",   # the calibrated, peeled visibilities (Gregg 2026-12-01)
     "hour_v_step.HOUR_V_OWN_MEAN_SUBTRACT": False,   # off until v2 subtracts a destriated Stokes V Master (Gregg 2026-11-30)
     "hour_v_step.MIN_FRAC": 0.5,
+    # the diffractive-scale design's values (plan/designs/DIFFRACTIVE_SCALE_STEP_DESIGN_20261208.md, approved 2026-12-08)
+    "diffractive_scale.K_RAD_HZ_PER_TECU": 8.448e9,
+    "diffractive_scale.REFERENCE_FREQ_HZ": 60.0e6,
+    "diffractive_scale.COMPARISON_FREQ_HZ": 150.0e6,
+    "diffractive_scale.FIXED_BETA": 1.89,
+    "diffractive_scale.LAYER_HEIGHT_M": 300.0e3,
+    "diffractive_scale.MIN_SOLVED_FRACTION": 0.9,
+    "diffractive_scale.ALPHA_EXPECTED": -2.0,
+    "diffractive_scale.ALPHA_TOLERANCE": 0.5,
+    "diffractive_scale.THIRD_ORDER_BELOW_HZ": 40.0e6,
+    "diffractive_scale.BIN_MIN_M": 10.0,
+    "diffractive_scale.BIN_MAX_M": 2400.0,
+    "diffractive_scale.D_AT_M": 1000.0,
 }
 # The known-bad list of Gregg's ruling PEEL-DECISIONS-6-GREGG-20261129 (decision 3): the seven pairs of the peel tests'
 # cfg/known_bad_short_pairs_20241229.json and 13 short baselines with a lasting cross-hand excess, as antenna numbers.
