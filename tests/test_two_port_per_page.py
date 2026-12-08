@@ -43,14 +43,23 @@ ended at the front's 900 s forward timeout with 502.
    once the first ends. Over TCP: a restart - a second front on the same ports and socket directory takes the first one's
    listening sockets over and the first one ends - answers every request 200 by the same backend; the first cutover from a
    front that cannot hand its sockets over (prebuild on a new socket directory, a new front waiting for the ports) is measured.
-8. page_state: a built page saved and loaded in another process renders the same; a change of its code refuses the load.
+8. page_state: a built page saved and loaded in another process renders the same; a change of its code refuses the load, and
+   so does a registry entry other than the one it was saved from.
 9. A label POST after its run was switched to another version: the old backend refuses it (nothing recorded), the front has
    the page rebuilt on the new version, waits for the swap and sends the POST there - the old version's form is answered 409
    (reload), the reloaded form is recorded in the served journal by the page of the new version.
 10. The first cutover's script (hub_cutover.py) against a stand-in of the live front of one backend per code tree (no
    SO_REUSEPORT, no handoff): the dry run reads only and plans; a pid that is not a front of these ports and the old front's own
    socket directory are refused; --execute prebuilds and verifies every page beside the old front, starts the new front,
-   ends the old one and its backend, and the new front serves every page on both ports; the report records the gap.
+   ends the old one (SIGKILL) and its backend, and the new front serves every page on both ports; the report records the gap.
+11. The review of 2026-12-08 (test_review_fixes): a serving backend that answers no report is replaced as a crash; a crash
+   during a rebuild is restored beside it; a rebuild the memory guard stops is deferred, not failed; a build has a time
+   limit; a page just greenlit answers 503 "being built" on the inspection listener; a retired backend is stopped only once
+   no request is in flight in it (another front's too); a registry that cannot be read, or an entry that fails its checks,
+   leaves the registry before serving and crashes replaced; saved states pruned, a failed save deletes the older state; a
+   backend whose report is late is adopted; a front refused its ports stops the backends it started.
+12. The cutover's automatic rollbacks (test_hub_cutover_rollback): a prebuild whose result does not parse is refused and its
+   backends stopped; a new front not serving on the ports after the switch is stopped and the old front started again.
 """
 import collections
 import contextlib
@@ -881,6 +890,203 @@ def test_crash_and_adoption():
         be.stop_all()
 
 
+def test_review_fixes():
+    """11. The fixes of the review of 2026-12-08: a backend that answers no report (SIGSTOP) is replaced as a crash; a crash
+    during a rebuild is restored beside it; the memory guard defers, it does not fail; a build has a time limit; a page
+    just greenlit answers 503 "being built" on the inspection listener; a retired backend is stopped only once no request
+    (another front's too) is in flight; a registry that cannot be read, or an entry that fails its checks, leaves the
+    registry before serving (crashes still replaced); saved states are pruned and a failed save deletes the older one; a
+    new front adopts a backend whose report is late."""
+    code = os.path.join(TMP, 'code_rf', 'page.py')
+    os.makedirs(os.path.dirname(code))
+    open(code, 'w').write(PAGE)
+    run_a, run_b, run_c = (make_run(f'run_rf_{x}', 40, indexed=40) for x in 'abc')
+    slow = {x: os.path.join(r, 'slow.txt') for x, r in zip('abc', (run_a, run_b, run_c))}
+    reg = os.path.join(TMP, 'reg_rf.json')
+
+    def regs(title_c, green_b=False, bad_b=False):
+        eb = entry('b', code, run_b, greenlit=green_b)
+        if bad_b:
+            eb['kind'] = 'bogus'
+        write_registry(reg, [entry('a', code, run_a, greenlit=True), eb, entry('c', code, run_c, title=title_c)])
+    regs('c0')
+    socks, sdir = os.path.join(TMP, 'srf'), os.path.join(TMP, 'state_rf')
+    kw = dict(sock_dir=socks, python=sys.executable, build_wait_s=8.0, tick_s=0.1, report_s=0.3, retire_grace_s=1.0,
+              state_dir=sdir, hung_s=2.0, **HOST_MEM)
+    status_timeout = TP.Backends.STATUS_TIMEOUT_S
+    TP.Backends.STATUS_TIMEOUT_S = 1.0                    # a stopped backend's report times out in 1 s
+    st = TP.Store(reg, builds=False)
+    be = TP.Backends(reg, store=st, **kw)
+    be2 = None
+
+    def go(pid, inspect=False, path='/'):
+        return TP.front_request(st, be, inspect, 'GET', f'/p/{pid}{path}', {})
+
+    def pid_of(page):
+        b = be.active.get(page)
+        return b.pid if b is not None else None
+    try:
+        check('review fixes: every page built and its states saved',
+              wait_for(lambda: {'a', 'b', 'c'} <= set(be.active), 30)
+              and wait_for(lambda: all(os.path.exists(TP.state_path(sdir, k)) for k in
+                                       (('a', False), ('a', True), ('b', False), ('c', False))), 15), sorted(os.listdir(sdir)))
+        # item 4: hung
+        old_c = pid_of('c')
+        os.kill(old_c, signal.SIGSTOP)
+        t0 = time.time()
+        ok = wait_for(lambda: pid_of('c') not in (None, old_c) and (be.swaps.get('c') or {}).get('restore'), 30)
+        dt = time.time() - t0
+        s = go('c')[0]
+        print(f'      hung: replaced after {dt:.1f} s', flush=True)
+        check('hung (review item 4): a serving backend that answers no report (SIGSTOP) is replaced from its saved state '
+              'after HUNG_REPORTS reports missed and hung_s, and stopped; the page answers 200',
+              ok and s == 200 and wait_for(lambda: not TP.proc_start_ticks(old_c), 15), (ok, s, be.swaps.get('c')))
+        # item 3: a crash during a rebuild
+        with open(slow['a'], 'w') as f:
+            f.write('8')
+        regs('c1')
+        ok1 = wait_for(lambda: 'a' in be.cands and be.cands['a'].state in ('starting', 'building'), 20)
+        old_a = pid_of('a')
+        os.kill(old_a, 9)
+        t0 = time.time()
+        s, _h, body = go('a')
+        dt = time.time() - t0
+        during, sw = 'a' in be.cands, dict(be.swaps.get('a') or {})
+        print(f'      crash during a rebuild: answered {s} after {dt:.1f} s; rebuild still under way: {during}', flush=True)
+        check('crash during a rebuild (review item 3): the backend of a page being rebuilt killed (SIGKILL) is restored from '
+              'its saved state beside the rebuild, which goes on; the page answers 200 within seconds',
+              ok1 and s == 200 and pid_in(body) not in (None, old_a) and dt < 8 and sw.get('restore') and during,
+              (ok1, s, dt, sw, during))
+        ok2 = wait_for(lambda: (be.swaps.get('a') or {}).get('restore') is False, 30)
+        check('... and the rebuild swaps in once built', ok2 and go('a')[0] == 200, be.swaps.get('a'))
+        os.unlink(slow['a'])
+        # item 6: the memory guard
+        with open(slow['b'], 'w') as f:
+            f.write('10')
+        regs('c2')
+        ok1 = wait_for(lambda: list(be.cands) == ['b'] and be.cands['b'].state == 'building' and not be.restoring, 30)
+        cb, old_b = be.cands.get('b'), pid_of('b')
+        be.mem_available = lambda: 64.0                    # below half the reserve (HOST_MEM: 256 MiB)
+        ok2 = wait_for(lambda: 'b' not in be.cands and 'stopped' in (be.deferred.get('b') or {}), 15)
+        s, _h, body = go('b')
+        check('memory guard (review item 6): a rebuild the memory guard stops is deferred, not failed (no backoff); the '
+              'version built before serves on', ok1 and ok2 and 'b' not in be.failures and s == 200
+              and pid_in(body) == old_b and cb is not None and wait_for(lambda: not TP.proc_start_ticks(cb.pid), 15),
+              (ok1, ok2, be.deferred.get('b'), be.failures.get('b'), s))
+        be.mem_available = TP.mem_available_mib
+        os.unlink(slow['b'])
+        check('... and it is built again as soon as it fits', wait_for(lambda: pid_of('b') not in (None, old_b), 30)
+              and go('b')[0] == 200, (be.deferred.get('b'), be.failures.get('b')))
+        # item 4: the build timeout
+        be.build_timeout = 2.0
+        with open(slow['c'], 'w') as f:
+            f.write('30')
+        old_c = pid_of('c')
+        regs('c3')
+        ok = wait_for(lambda: 'did not end within' in str((be.failures.get('c') or {}).get('error')), 20)
+        s, _h, body = go('c')
+        check('build timeout (review item 4): a build not ended within build_timeout_s fails (stopped); the version built '
+              'before serves on', ok and s == 200 and pid_in(body) == old_c, be.failures.get('c'))
+        be.build_timeout = 1800.0
+        os.unlink(slow['c'])
+        # item 10: a page just greenlit
+        with open(slow['b'], 'w') as f:
+            f.write('8')
+        be.build_wait_s = 2.0
+        regs('c4', green_b=True)
+        wait_for(lambda: (st.reg.get('b') or {}).get('greenlit'), 10)
+        s, _h, body = go('b', True)
+        check('just greenlit (review item 10): its inspection listener answers 503 "being built" while its backend with both '
+              'listeners is built (not 500 "not built by this backend")', s == 503 and b'being built' in body,
+              (s, body[:300]))
+        be.build_wait_s = 8.0
+        os.unlink(slow['b'])
+        check('... and 200 once built', wait_for(lambda: go('b', True)[0] == 200, 30))
+        # item 12: a retired backend with a request in flight another front forwarded
+        old = be.active['a']
+        regs('c5', green_b=True)
+        ok1 = wait_for(lambda: any(x is old for x in be.retiring), 30, step=0.01)
+        res = {}
+
+        def direct():
+            try:
+                res['r'] = TP._uds_request(old.sock, 'GET', '/p/a/sleep', {TP.LISTENER_HEADER: 'review'}, timeout=30)
+            except Exception as exc:                       # noqa: BLE001
+                res['r'] = (f'{type(exc).__name__}: {exc}',)
+        t = threading.Thread(target=direct)
+        t.start()
+        t.join(30)
+        s = res.get('r', (None,))[0]
+        check('retired backend (review item 12): a request in flight that its front did not forward (another front\'s, '
+              'during a restart) is answered 200 before the backend is stopped', ok1 and s == 200
+              and wait_for(lambda: not old.alive(), 15), (ok1, s))
+        # item 5: a registry that cannot be read, an entry that fails its checks
+        with open(reg + '.tmp', 'w') as f:
+            f.write('{"pages": [')
+        os.replace(reg + '.tmp', reg)
+        ok1 = wait_for(lambda: st.reg_error is not None, 10)
+        fs = TP.front_status(st, be)
+        sa = [go(p)[0] for p in 'abc']
+        check('broken registry (review item 5): a registry that cannot be parsed is not taken; every page serves on (200) '
+              'with the registry read before; the error is in the front\'s status', ok1 and sa == [200] * 3
+              and 'JSONDecodeError' in str((fs.get('registry_error') or {}).get('error')), (sa, fs.get('registry_error')))
+        old_b = pid_of('b')
+        os.kill(old_b, 9)
+        s = go('b')[0]
+
+        def restored_b():
+            b = be.active.get('b')
+            r = (b.report or {}) if b is not None else {}
+            return (b is not None and b.pid != old_b and sorted(r.get('restored_keys') or []) == ['b', 'b:inspection']
+                    and bool((r.get('registry_error') or {}).get('fallback')))
+        check('... a backend that dies meanwhile is replaced all the same (from its saved state, its front\'s registry '
+              'snapshot read in place of the registry) and answers 200', s == 200 and wait_for(restored_b, 15),
+              (s, (be.active['b'].report or {}).get('registry_error') if 'b' in be.active else None))
+        regs('c6', green_b=True, bad_b=True)
+        ok1 = wait_for(lambda: [x['id'] for x in ((st.reg_error or {}).get('refused') or [])] == ['b'], 10)
+        r = st.reg_error or {}
+        check('an entry that fails its checks is left out alone: its entry of before serves on (200), the other entries are '
+              'taken, the refusal reported', ok1 and r['refused'][0]['entry_before_serves'] and go('b')[0] == 200
+              and st.reg['c'].get('title') == 'c6' and st.reg['b']['kind'] == 'review', r)
+        regs('c7', green_b=True)
+        check('... and a good registry clears the error', wait_for(lambda: st.reg_error is None, 10), st.reg_error)
+        # item 8: saved states pruned; a failed save deletes the older state
+        junk = [os.path.join(sdir, f) for f in ('zz_review.pkl', 'zz_inspection.77.pkl', 'c_inspection.pkl')]
+        for f in junk:
+            open(f, 'w').write('x')
+        ok = wait_for(lambda: not any(os.path.exists(f) for f in junk), 10)
+        check('saved states (review item 8): the states of a page that left the registry, and the inspection state of a page '
+              'not greenlit, are deleted (in a state directory this registry owns); the others stay', ok
+              and all(os.path.exists(TP.state_path(sdir, k)) for k in (('a', False), ('a', True), ('b', False), ('b', True)))
+              and open(os.path.join(sdir, TP.STATE_OWNER)).read().strip() == reg, sorted(os.listdir(sdir)))
+        p = TP.state_path(sdir, ('c', False))
+        ok = wait_for(lambda: os.path.exists(p), 15)
+        out = be._promote('c', types.SimpleNamespace(report={'saved': {'c': {'error': 'OSError: No space left on device'}}}))
+        check('a failed save (review item 8): the saved state of the version it replaced is deleted (a crash then builds '
+              'the page, never loads an older version)', ok and not os.path.exists(p) and out['c'].get('removed') == p, out)
+        # item 2: adoption of a backend whose report is late
+        pids = {x: b.pid for x, b in be.active.items()}
+        be.close()
+        os.kill(pids['b'], signal.SIGSTOP)
+        try:
+            st2 = TP.Store(reg, builds=False)
+            be2 = TP.Backends(reg, store=st2, **kw)
+        finally:
+            os.kill(pids['b'], signal.SIGCONT)
+        check('adoption (review item 2): a live backend of ours whose report is late (stopped while the front adopts) is '
+              'adopted, not stopped, and reports again', {x: b.pid for x, b in be2.active.items()} == pids
+              and wait_for(lambda: be2.active['b'].missed == 0 and be2.active['b'].report_t > time.time() - 5, 10),
+              ({x: b.pid for x, b in be2.active.items()}, pids))
+    finally:
+        TP.Backends.STATUS_TIMEOUT_S = status_timeout
+        for x in (be2, be):
+            if x is not None:
+                for b in list(x.active.values()) + list(x.cands.values()) + list(x.restoring.values()):
+                    if b.alive():
+                        os.kill(b.pid, signal.SIGCONT)
+                x.stop_all()
+
+
 def test_page_state():
     """8 (the save itself). A built page saved and loaded in another process renders the same; a change of its code since
     the save refuses the load (then it is built instead)."""
@@ -909,6 +1115,25 @@ def test_page_state():
     check('page_state: a built page saved and loaded by another process renders the same (but its pid)',
           info['bytes'] > 0 and 'body' in out and re.sub(r'pid=\d+', '', out['body']) == re.sub(r'pid=\d+', '', want.decode()),
           (info, out))
+    sd = os.path.join(TMP, 'ps_state')
+    os.makedirs(sd)
+    st._save(('a', True), pg, sd)
+    os.replace(TP.save_path(sd, ('a', True)), TP.state_path(sd, ('a', True)))
+
+    def restore():
+        try:
+            st._restore(('a', True), TP._Build(fg=False), sd)
+            return 'loaded'
+        except PS.StateRefused as exc:
+            return str(exc)
+    r1 = restore()
+    write_registry(reg, [entry('a', code, run, greenlit=True, argv=['--slow', '0'])])
+    st.reload()
+    r2 = restore()
+    check('page_state: a saved state passes the entry check for the registry entry it was saved from (in this process its '
+          'load then stops at the module built here), and is refused for another (its entry changed, or its page id used '
+          'again by another page)', 'another registry entry' not in r1 and 'already loaded in this process' in r1
+          and 'another registry entry' in r2, (r1, r2))
     with open(code, 'a') as f:
         f.write('\n# changed\n')
     out = json.loads(subprocess.run([sys.executable, '-c', prog], capture_output=True, text=True, timeout=60).stdout)
@@ -1010,10 +1235,13 @@ def test_front_restart():
                                                                                                r.stderr[-800:]))
         t0 = time.time()
         r = other_front(other2, '--wait-for-ports-s', '2')
-        TP.stop_backends(other2)                           # what it built while it waited for the ports
-        check('... and with --wait-for-ports-s: it waits for the port to be free, then is refused (never shares it)',
+        left = TP.stop_backends(other2)                    # what it started while it waited for the ports: stopped by it
+        check('... and with --wait-for-ports-s: it waits for the port to be free, then is refused (never shares it), and '
+              'stops the backends it started meanwhile (none left running)',
               r.returncode not in (0, None) and 'REFUSED' in r.stderr and time.time() - t0 >= 2.0 and ok(p1, '/p/a/')
-              and pid_in(http_get(p1, '/p/a/')[2]) == pids['a'], (r.returncode, r.stderr[-800:]))
+              and pid_in(http_get(p1, '/p/a/')[2]) == pids['a'] and left == []
+              and 'stopped the backends this front started' in r.stdout + r.stderr,
+              (r.returncode, left, r.stderr[-800:]))
         hs = [Hammer(lambda: http_get(p1, '/p/a/')), Hammer(lambda: http_get(p2, '/p/a/'))]
         time.sleep(0.5)
         fb = front()                                       # the restart: a second front on the same directory and ports
@@ -1205,9 +1433,11 @@ def test_hub_cutover():
               and {'prebuild', 'verify', 'new front', 'switch', 'check'} <= set(ok_steps(rep))
               and rep.get('prebuild', {}).get('states', {}).get('served') and json.load(open(report)).get('rc') == 0,
               (rc, rep, err[-2500:]))
-        check('cutover script: the switch is measured (the old front\'s last answer, the new front\'s first, the gap) and the '
-              'old front ended', sw.get('first_new_answer') and sw.get('last_old_answer') and sw.get('gap_s') is not None
-              and sw.get('old_front_running') is False and old.wait(10) == 0, sw)
+        check('cutover script: the switch is measured (the old front\'s last answer, the new front\'s first, the gap); the '
+              'old front was ended by SIGKILL (its ports closed at once), its backend by its exact pid',
+              sw.get('first_new_answer') and sw.get('last_old_answer') and sw.get('gap_s') is not None
+              and sw.get('signal') == 'SIGKILL' and sw.get('old_front_running') is False
+              and old.wait(10) == -signal.SIGKILL and list(sw.get('old_backends_stopped', {}).values()) == [True], sw)
         check('cutover script: the new front serves every page on both ports (the inspection port for the greenlit page), '
               'the old front\'s backend gone', http_get(p1, '/p/a/')[0] == 200 and http_get(p2, '/p/a/')[0] == 200
               and http_get(p1, '/p/b/')[0] == 200 and b'"role"' in http_get(p1, '/_status')[2]
@@ -1224,6 +1454,111 @@ def test_hub_cutover():
             TP.stop_backends(new_sock)
         except (RuntimeError, OSError):
             pass
+
+
+WRAP_BAD_PREBUILD = r'''#!/bin/bash
+# a --python whose prebuild runs, but prints what is not its JSON (review item 1)
+for x in "$@"; do
+  if [ "$x" = prebuild ]; then "%(py)s" "$@" > /dev/null; echo 'not json'; exit 0; fi
+done
+exec "%(py)s" "$@"
+'''
+WRAP_OTHER_PORTS = r'''#!/bin/bash
+# a --python whose front serves on other ports than it is given: it never answers on the hub's ports (review item 7)
+args=(); next=
+for x in "$@"; do
+  if [ -n "$next" ]; then args+=("$next"); next=; continue; fi
+  case "$x" in
+    --review-port) args+=("$x"); next=%(p3)d;;
+    --inspection-port) args+=("$x"); next=%(p4)d;;
+    *) args+=("$x");;
+  esac
+done
+exec "%(py)s" "${args[@]}"
+'''
+
+
+def test_hub_cutover_rollback():
+    """12. The cutover script's automatic rollbacks (review items 1, 7): a prebuild whose result does not parse is refused
+    whatever its exit code, the backends it built stopped, the old front untouched; a new front that does not serve on the
+    hub's ports after the switch is stopped with its backends and the old front is started again as it ran, and serves."""
+    code = os.path.join(TMP, 'code_hr', 'page.py')
+    os.makedirs(os.path.dirname(code))
+    open(code, 'w').write(PAGE)
+    run_a = make_run('run_hr_a', 40, indexed=40)
+    reg = os.path.join(TMP, 'reg_hr.json')
+    write_registry(reg, [entry('a', code, run_a, greenlit=True), entry('b', code, run_a)])
+    p1, p2, p3, p4 = free_ports(4)
+    old_sock, sock1, sock2 = (os.path.join(TMP, x) for x in ('hro', 'hrn1', 'hrn2'))
+    sdir, lists, report = os.path.join(TMP, 'state_hr'), os.path.join(TMP, 'lists_hr'), os.path.join(TMP, 'cutover_hr.json')
+    wraps = {}
+    for name, text in (('bad_prebuild', WRAP_BAD_PREBUILD), ('other_ports', WRAP_OTHER_PORTS)):
+        wraps[name] = os.path.join(TMP, f'wrap_{name}.sh')
+        with open(wraps[name], 'w') as f:
+            f.write(text % {'py': sys.executable, 'p3': p3, 'p4': p4})
+        os.chmod(wraps[name], 0o755)
+    env = dict(os.environ, PYTHONPATH=REPO)
+    old = subprocess.Popen([sys.executable, '-c', OLD_FRONT, 'serve', reg, 'fake_two_port', '--review-port', str(p1),
+                            '--inspection-port', str(p2), '--sock-dir', old_sock], stdout=subprocess.PIPE, text=True)
+    restarted = []
+
+    def cutover(python, sock, *extra):
+        r = subprocess.run([sys.executable, '-m', 'exopipe.phase3.lib.serve.hub_cutover', '--old-pid', str(old.pid),
+                            '--registry', reg, '--review-port', str(p1), '--inspection-port', str(p2), '--sock-dir', sock,
+                            '--state-dir', sdir, '--lists-dir', lists, '--python', python, '--tree', REPO, '--report',
+                            report, '--execute'] + HOST_MEM_ARGS + list(extra),
+                           cwd=REPO, env=env, capture_output=True, text=True, timeout=600)
+        try:
+            out = json.loads(r.stdout)
+        except ValueError:
+            out = {}
+        return r.returncode, {x['step']: x for x in out.get('steps', [])}, r.stderr
+
+    def refused(port):
+        try:
+            http_get(port, '/_status', timeout=3)
+            return False
+        except OSError:
+            return True
+    try:
+        check('cutover rollback: the stand-in old front serves both ports', old.stdout.readline().strip() == 'old front '
+              'serving' and http_get(p1, '/p/a/')[2] == b'old')
+        rc, stp, err = cutover(wraps['bad_prebuild'], sock1)
+        cl = stp.get('stop the new front and backends') or {}
+        left = TP.stop_backends(sock1)
+        check('cutover refusal (review items 1, 7): a prebuild whose result does not parse is refused (rc 3) though it '
+              'exited 0; the backends it built are stopped at once; the old front untouched, serving',
+              rc == 3 and (stp.get('prebuild') or {}).get('ok') is False
+              and 'not the prebuild' in str(stp['prebuild'].get('why')) and cl.get('ok') and cl.get('stopped_backends')
+              and left == [] and old.poll() is None and http_get(p1, '/p/a/')[2] == b'old', (rc, stp, left, err[-1500:]))
+        rc, stp, err = cutover(wraps['other_ports'], sock2, '--switch-timeout-s', '5')
+        rb = stp.get('rollback') or {}
+        if rb.get('pid'):
+            restarted.append(rb['pid'])
+        cl = stp.get('stop the new front and backends') or {}
+        check('cutover rollback (review item 7): a new front that does not serve on the hub\'s ports after the switch (here: '
+              'it took other ports) is stopped with its backends, and the old front is started again as it ran and serves '
+              '(rc 5)', rc == 5 and (stp.get('switch') or {}).get('ok') is False and (stp.get('new front') or {}).get('ok')
+              and rb.get('ok') and cl.get('ok') and old.wait(10) == -signal.SIGKILL and http_get(p1, '/p/a/')[2] == b'old'
+              and http_get(p2, '/p/a/')[2] == b'old' and refused(p3) and TP.stop_backends(sock2) == []
+              and 'fake_two_port' in TP.proc_cmdline(rb['pid']), (rc, stp, err[-2500:]))
+    finally:
+        if old.poll() is None:
+            old.send_signal(signal.SIGTERM)
+            old.wait(30)
+        for pid in restarted:
+            try:
+                comm = open(f'/proc/{pid}/comm').read()
+            except OSError:
+                continue
+            if comm.startswith('python') and 'fake_two_port' in TP.proc_cmdline(pid):
+                os.kill(pid, signal.SIGTERM)
+                wait_for(lambda: not TP.proc_start_ticks(pid), 30)
+        for sock in (sock1, sock2):
+            try:
+                TP.stop_backends(sock)
+            except (RuntimeError, OSError):
+                pass
 
 
 # a review page that records the run version its build resolved (--run realpath'd once, as classify_transients.py), as
@@ -1360,9 +1695,11 @@ def main():
         test_backends()
         test_blue_green()
         test_crash_and_adoption()
+        test_review_fixes()
         test_moved()
         test_front_restart()
         test_hub_cutover()
+        test_hub_cutover_rollback()
     finally:
         shutil.rmtree(TMP, ignore_errors=True)
     print(f'{N[0] - len(FAILS)} of {N[0]} checks passed ({time.time() - t0:.0f} s)')
