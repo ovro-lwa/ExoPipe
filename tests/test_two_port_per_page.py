@@ -74,7 +74,7 @@ ended at the front's 900 s forward timeout with 502.
    adopted backend of older code is held by the new front (every version while it runs, then its saved state's), or stopped
    and replaced when it cannot be held (test_version_holds_builds: fail closed). The rules (test_version_holds_rules):
    holds/ group-writable, a bounded wait on the versions lock, retire's apply refusing a hold taken after its dry run, the
-   lease of another host's hold, the expiry of a hold kept only by its saved state, pid reuse. Builds
+   lease of another host's hold, the expiry of a hold kept only by its saved state, pid reuse, a --sibling path. Builds
    (test_version_holds_builds): a switch during a build, a version retired during a build, a hold that cannot be written.
 """
 import collections
@@ -85,6 +85,7 @@ import http.client
 import json
 import os
 import pickle
+import pwd
 import re
 import shutil
 import signal
@@ -2552,7 +2553,9 @@ def test_version_holds():
                              entry=TP.entry_md5(regd[page]))
             b_.report = report
             return b_
-        regd = {p: entry(p, code, U2) for p in ('old', 'new', 'late')}
+        plain = os.path.join(d, 'plain', 'Run_PLAIN')             # an unversioned run
+        os.makedirs(plain)
+        regd = dict({p: entry(p, code, U2) for p in ('old', 'new', 'late')}, plain=entry('plain', code, plain))
         bo = adopted('old', {'page': 'old', 'pid': proc.pid})
         bn = adopted('new', {'page': 'new', 'pid': proc.pid, 'holds': {}})
         bl = adopted('late', None)
@@ -2569,6 +2572,13 @@ def test_version_holds():
         TP.Backends._holds_round(front, [bo, bn, bl], regd)
         check('holds: once the late report shows the backend holds what it reads (this code), the front\'s holds for it go',
               all(_vh_holds(v) == [ho] for v in (vX, vY, vZ)), [_vh_holds(v) for v in (vX, vY, vZ)])
+        bu = adopted('plain', {'page': 'plain', 'pid': proc.pid})
+        TP.Backends._holds_round(front, [bu], regd)
+        got = TP.take_holds('plain', 'review', None, paths=TP.entry_paths(regd['plain']), every=True)
+        check('holds: an adopted backend of older code serving an unversioned page - the round writes no hold, does not '
+              'stop it (no _unheld), and it serves on', got == ([], {}) and not unheld and proc.poll() is None
+              and not any('plain' in f for v in (vX, vY, vZ) for f in _vh_holds(v))
+              and not os.path.exists(os.path.join(plain, 'holds')), (got, unheld))
         proc.kill()
         proc.wait()
         rows = _vh_plan(U2)
@@ -2681,6 +2691,15 @@ def test_version_holds_rules():
           and not TP.page_hold_live(json.load(open(p1)), R, vC.vid, p1) and TP.page_hold_live(json.load(open(p2)), R,
                                                                                                vC.vid, p2), (p1, p2))
     TP.release_holds([p1, p2])
+    # a page whose only versioned path is in a compound argument: --sibling PORT:/path:LABEL holds that path's version
+    plain = os.path.join(d, 'plain_run')
+    os.makedirs(plain)
+    e = entry('sib', 'x.py', plain, argv=['--sibling', f'8786:{U}:a sibling page', '--note', 'T: a/b'])
+    got, _s = TP.take_holds('sib', 'review', None, paths=TP.entry_paths(e))
+    check('holds rules: a page whose only versioned path is a --sibling PORT:/path:LABEL argument holds the version that '
+          'path resolves into (the label is no path)', TP.entry_paths(e) == [plain, U]
+          and [(r, v) for r, v, _p in got] == [(R, vC.vid)] and os.path.exists(got[0][2]), (TP.entry_paths(e), got))
+    TP.release_holds([p for _r, _v, p in got])
 
 
 PAGE_VERSION_SLOW = PAGE_VERSION.replace(
@@ -2745,8 +2764,11 @@ def test_version_holds_builds():
                 s, b = get()
             finally:
                 os.chmod(hd, 0o2775)
-            check('holds builds: a hold that cannot be written fails the build - the error names the path and the uid - and '
-                  'the old build serves on', failed and s == 200 and be.active['sw'].pid == b1
+            err = str(be.failures.get('sw'))
+            check('holds builds: a hold that cannot be written fails the build - the error names the path, the uid, and the '
+                  'directory\'s owner, group and mode - and the old build serves on', failed and 'mode 0o555' in err
+                  and f'owner {pwd.getpwuid(os.geteuid()).pw_name}' in err and 'group ' in err and s == 200
+                  and be.active['sw'].pid == b1
                   and f'version={vC.vid}'.encode() in b, (be.failures.get('sw'), s, b[:80]))
         # fail closed: an adopted backend whose report has no 'holds' and whose versions cannot be held is stopped and
         # replaced (from its saved state, by this code, which holds what it loads)

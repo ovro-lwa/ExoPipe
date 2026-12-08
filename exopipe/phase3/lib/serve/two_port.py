@@ -942,13 +942,15 @@ class HoldFailed(RuntimeError):
 
 
 def entry_paths(entry):
-    """The absolute path arguments of a review page's entry (its argv; '--x=/p' too): what its page may read."""
+    """The absolute paths in a review page's entry (its argv): what its page may read. An argument that is a path; '--x=/p';
+    and the path parts of a compound argument whose parts are separated by ':' (--sibling PORT:/path:LABEL)."""
     out = []
     for a in (entry.get('argv') if isinstance(entry, dict) else None) or []:
         a = str(a)
         a = a.split('=', 1)[1] if a.startswith('-') and '=' in a else a
-        if a.startswith(os.sep) and a not in out:
-            out.append(a)
+        for p in [a] if a.startswith(os.sep) else a.split(':'):
+            if p.startswith(os.sep) and p not in out:
+                out.append(p)
     return out
 
 
@@ -1050,11 +1052,28 @@ def holds_dir(vdir):
         try:
             os.makedirs(d, exist_ok=True)
         except PermissionError as exc:
-            raise HoldFailed(f'{d} cannot be created by uid {os.geteuid()}: {exc.strerror}') from None
+            raise HoldFailed(f'{d} cannot be created by uid {os.geteuid()}: {exc.strerror}; {_dir_text(vdir)}') from None
         with contextlib.suppress(OSError):
             if os.stat(d).st_uid == os.geteuid():
                 os.chmod(d, 0o2775)
     return d
+
+
+def _dir_text(d):
+    """'<d>: owner NAME (uid), group NAME (gid), mode 0oNNNN; this process's groups [...]' - for a permission error."""
+    import grp
+    import pwd
+    try:
+        st = os.stat(d)
+    except OSError as exc:
+        return f'{d}: {exc.strerror}'
+    u, g = '?', '?'
+    with contextlib.suppress(KeyError):
+        u = pwd.getpwuid(st.st_uid).pw_name
+    with contextlib.suppress(KeyError):
+        g = grp.getgrgid(st.st_gid).gr_name
+    return (f'{d}: owner {u} ({st.st_uid}), group {g} ({st.st_gid}), mode {oct(st.st_mode & 0o7777)}; this process\'s '
+            f'groups {sorted(os.getgroups())}')
 
 
 def lock_holders(path):
@@ -1126,7 +1145,7 @@ def _write_hold(R, vid, rec):
             os.chmod(tmp, 0o664)
         os.replace(tmp, path)
     except PermissionError as exc:
-        raise HoldFailed(f'{path} cannot be written by uid {os.geteuid()}: {exc.strerror}') from None
+        raise HoldFailed(f'{path} cannot be written by uid {os.geteuid()}: {exc.strerror}; {_dir_text(d)}') from None
     finally:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
