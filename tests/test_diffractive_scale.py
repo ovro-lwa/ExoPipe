@@ -314,10 +314,11 @@ class Hour:
         return dict(path=f'synthetic/{band}', sha256='0' * 64, band=band, date=DATE, lst=LST, prov=prov, arrays=arr,
                     names=[str(x) for x in a['source_names']])
 
-    def record(self, drop=None, extra_unsolved=None):
-        """drop: {band: [source names absent from that subband's file]}; extra_unsolved: {band: {source: snapshots}}."""
+    def record(self, drop=None, extra_unsolved=None, third_order=False):
+        """drop: {band: [source names absent from that subband's file]}; extra_unsolved: {band: {source: snapshots}};
+        third_order: the --third-order option."""
         red = [self.reduced(b, self.arrays(b, (drop or {}).get(b, ()), (extra_unsolved or {}).get(b))) for b in self.bands]
-        return ds.analyze_hour(red)
+        return ds.analyze_hour(red, third_order=third_order)
 
     def _use_valid(self, name):
         A = self.enu.shape[0]
@@ -413,7 +414,8 @@ _CACHE = {}
 
 
 def hour_iso():
-    """beta 1.89 (Mevius et al. 2016's mean), r_diff 20 km at 60 MHz, 150 m/s: 8 subbands 18-82 MHz (the nu^-3 term on)."""
+    """beta 1.89 (Mevius et al. 2016's mean), r_diff 20 km at 60 MHz, 150 m/s: 8 subbands 18-82 MHz (the nu^-3 term off, the
+    default)."""
     if 'iso' not in _CACHE:
         h = Hour(BANDS_LOW, [dict(name='SynIso', screen=dict(beta=1.89, r_diff60_m=20e3, speed_mps=150, dir_deg=60, seed=11))])
         _CACHE['iso'] = (h, h.record())
@@ -532,8 +534,17 @@ def test_generator_matches_its_finite_screen():
 def test_recovers_an_isotropic_screen_beta_1_89():
     h, rec = hour_iso()
     s, _ = check_recovery('isotropic, 8 subbands 18-82 MHz', rec, h, 'SynIso')
-    assert rec['third_order_term'] is True and s['tec_fit']['third_order_term'] is True
-    assert rec['status'] == 'measured' and rec['combined']['n_sources'] == 1
+    # the nu^-3 term is off by default (review 2026-12-08), and each record says so
+    assert rec['third_order_requested'] is False and rec['third_order_term'] is False
+    assert s['third_order_term'] is False and s['tec_fit']['e3_rms_rad_60MHz'] is None
+    assert rec['status'] == 'measured' and rec['combined']['n_sources'] == 1 and not rec['combined']['reasons']
+    # the second fit, subbands above 40 MHz only (46-82 MHz here), recovers the same screen
+    a = s['above_40MHz']
+    assert a['admitted'] and a['subbands'] == ['46MHz', '55MHz', '64MHz', '73MHz', '82MHz'], (a['reasons'], a['subbands'])
+    assert abs(a['D1km_60MHz_slant_rad2'] / s['D1km_60MHz_slant_rad2'] - 1) < 0.05 and abs(a['beta'] - s['beta']) < 0.05
+    assert rec['combined_above_40MHz']['status'] == 'measured'
+    REPORT.append(f'second fit (46-82 MHz) on the isotropic hour: D(1 km) {a["D1km_60MHz_slant_rad2"]:.4e} rad^2, beta '
+                  f'{a["beta"]:.3f}; all subbands: {s["D1km_60MHz_slant_rad2"]:.4e} rad^2, beta {s["beta"]:.3f}')
 
 
 def test_recovers_an_anisotropic_screen():
@@ -548,7 +559,128 @@ def test_recovers_without_the_third_order_term():
     rec = h.record()
     s, _ = check_recovery('5 subbands 41-78 MHz (no nu^-3 term)', rec, h, 'SynHigh')
     assert rec['third_order_term'] is False and s['tec_fit']['e3_rms_rad_60MHz'] is None
+    a = s['above_40MHz']                     # every subband is above 40 MHz: the second fit is the first
+    assert a['subbands'] == BANDS_HIGH and a['D1km_60MHz_slant_rad2'] == s['D1km_60MHz_slant_rad2'] and a['beta'] == s['beta']
 
+
+def test_the_third_order_option_and_its_per_antenna_rule():
+    """--third-order (off by default, review 2026-12-08): the nu^-3 term is fitted per antenna and snapshot, only where the
+    antenna has THIRD_ORDER_MIN_SUBBANDS valid subbands with one below 40 MHz.  An antenna valid only above 40 MHz (like
+    correlator antenna 289 on LST 01h 2024-12-22, valid at 64-82 MHz, which fitted 14.8 rad rms with the term) gets no term
+    and its dT is exact; with the option the isotropic screen is still recovered."""
+    bands = BANDS_LOW
+    nu = np.array([float(np.mean(band_channels(b))) for b in bands])
+    low = np.array([cfg.SUBBAND_FREQ_HZ[b]['lo'] < ds.THIRD_ORDER_BELOW_HZ for b in bands])
+    rng = np.random.default_rng(5)
+    A, T = 4, 36
+    block = np.repeat(np.arange(6), 6)
+    tec = rng.normal(0.0, 2.0, (A, T))                                    # milli-TECU
+    dphi = -ds.K_RAD_HZ_PER_TECU * ds.TEC_SCALE * tec[None] / nu[:, None, None]
+    w = np.ones_like(dphi)
+    w[low, 2] = 0.0                                                       # antenna 2: valid only above 40 MHz (5 subbands)
+    w[:, 3] = 0.0
+    w[[0, 4, 5], 3] = 1.0                                                 # antenna 3: 3 valid subbands, one low
+    args = (dphi, w, 1 / nu, nu, 1 / nu ** 3, block)
+    on = ds.tec_fit(*args, True, low)
+    off = ds.tec_fit(*args, False, low)
+    assert on['third'][[0, 1]].all() and not on['third'][[2, 3]].any() and not off['third'].any()
+    assert np.isnan(on['e3'][2]).all() and np.isfinite(on['e3'][0]).all()
+    for tf in (on, off):
+        assert tf['valid'].all()
+        assert np.max(np.abs(tf['dT'][2] - tec[2])) < 1e-3, np.max(np.abs(tf['dT'][2] - tec[2]))
+        assert np.max(np.abs(tf['dT'][3] - tec[3])) < 1e-3, np.max(np.abs(tf['dT'][3] - tec[3]))
+    h, _ = hour_iso()
+    rec = h.record(third_order=True)
+    s, _ = check_recovery('isotropic, 8 subbands 18-82 MHz, --third-order', rec, h, 'SynIso')
+    assert rec['third_order_requested'] is True and rec['third_order_term'] is True and s['third_order_term'] is True
+    tfr = s['tec_fit']
+    assert tfr['third_order_antennas'] == s['antennas_used'] and tfr['third_order_fraction_of_antenna_snapshots'] > 0.99, tfr
+    REPORT.append(f'--third-order: e3 rms {tfr["e3_rms_rad_60MHz"]:.2e} rad at 60 MHz on a screen with no third-order term; an '
+                  f'antenna valid only above 40 MHz gets no term and its dT is exact to '
+                  f'{np.max(np.abs(on["dT"][2] - tec[2])):.1e} milli-TECU')
+
+
+def test_errors_suited_to_a_median_and_from_the_full_covariance():
+    """A bin's error is an order-statistic error of its median (review 2026-12-08: 1.2533 std / sqrt(n) overstated it up to
+    1000-fold when one antenna's pairs were 1000 times the median); the formal errors of D(1 km) and r_diff come from the full
+    covariance of the fitted parameters and match the scatter over repeated fits; a failed covariance gives NaN, never 0."""
+    rng = np.random.default_rng(17)
+    meds, errs = [], []
+    for _ in range(400):
+        x = rng.exponential(1.0, 300)
+        meds.append(np.median(x))
+        errs.append(ds.median_error(x))
+    ratio_med = float(np.mean(errs) / np.std(meds))
+    x = rng.exponential(1.0, 300)
+    y = x.copy()
+    y[:10] = 1000.0 * np.median(x)                                      # one bad antenna's pairs
+    assert 0.85 <= ratio_med <= 1.2, ratio_med
+    assert ds.median_error(y) < 1.5 * ds.median_error(x) and 1.2533 * np.std(y, ddof=1) / math.sqrt(len(y)) > 100 * ds.median_error(y)
+    # repeated fits of a power law with a floor and 5% log-normal scatter per bin
+    r = np.sqrt(ds.bin_edges()[:-1] * ds.bin_edges()[1:])
+    truth = (r / 12e3) ** 1.8 + 1e-4
+    lnD, lnR, eD, eR, sep = [], [], [], [], []
+    for _ in range(300):
+        D = truth * np.exp(rng.normal(0.0, 0.05, len(r)))
+        f = ds.fit_power_law(r, D)
+        v, e = ds.fit_D_at(f)
+        r150, e150 = ds.rdiff_at(f, ds.COMPARISON_FREQ_HZ)
+        lnD.append(math.log(v))
+        lnR.append(math.log(r150))
+        eD.append(e / v)
+        eR.append(e150)
+        P = (1000.0 / f['r_diff_m']) ** f['beta']
+        sep.append(math.hypot(f['beta'] * f['ln_r_diff_err'], math.log(1000.0 / f['r_diff_m']) * f['beta_err']) * P / v)
+    kD, kR = float(np.median(eD) / np.std(lnD)), float(np.median(eR) / np.std(lnR))
+    assert 0.7 <= kD <= 1.4 and 0.7 <= kR <= 1.4, (kD, kR)
+    f = ds.fit_power_law(r, truth)
+    assert f['beta_err'] != 0.0 and len(f['parameter_names']) == 3
+    bad = dict(f, cov=np.full((3, 3), np.nan).tolist())
+    assert math.isnan(ds.rdiff_at(bad, ds.COMPARISON_FREQ_HZ)[1]) and math.isnan(ds.fit_D_at(bad)[1])
+    REPORT.append(f'errors: order-statistic median error / scatter of medians {ratio_med:.2f} (exponential, n 300); formal '
+                  f'error / scatter over 300 fits: D(1 km) {kD:.2f}, ln r_diff(150 MHz) {kR:.2f}; propagating one parameter at a '
+                  f'time would give D(1 km) {np.median(sep) / np.std(lnD):.1f} times the scatter')
+
+
+def test_the_measurement_gate():
+    """No measurement, with the reason, when a fitted parameter sits at a bound of the fit, a jackknife error is undefined or
+    zero, or a headline value is not finite (review 2026-12-08: LST 03h above 40 MHz had beta at its bound 4.0 with jackknife
+    error 0.000 and was admitted).  A 'no measurement' hour has no value in the night table."""
+    r = np.sqrt(ds.bin_edges()[:-1] * ds.bin_edges()[1:])
+    steep = ds.fit_power_law(r, (r / 3000.0) ** 5.0 + 1e-4)
+    assert any(x.startswith('beta 4 at its upper bound') for x in steep['parameters_at_bound']), steep['parameters_at_bound']
+    vals = {'D': 1.0, 'D_err_jackknife': 0.1}
+    assert ds.measurement_gate('t', {'parameters_at_bound': [], 'bounds_gated': []}, vals, ['D_err_jackknife']) == []
+    # a floor of zero (its lower bound) is listed but is not a failed measurement (the strong screen's fit, which has one)
+    assert ds.measurement_gate('t', {'parameters_at_bound': ['noise floor 1e-12 rad^2 at its lower bound'], 'bounds_gated': []},
+                               vals, ['D_err_jackknife']) == []
+    g = ds.measurement_gate('t', steep, vals, ['D_err_jackknife'])
+    assert len(g) == 1 and 'beta 4 at its upper bound' in g[0], g
+    g = ds.measurement_gate('t', {}, {'D': float('nan'), 'D_err_jackknife': 0.0}, ['D_err_jackknife'])
+    assert len(g) == 2 and 'jackknife error undefined or zero (D_err_jackknife)' in g[0] and 'not finite (D)' in g[1], g
+    assert math.isnan(ds._jackknife([1.0, float('nan'), 2.0])) and ds._jackknife([4.0, 4.0, 4.0]) == 0.0
+    # in an hour: the joint fit's parameters reported at a bound make the source and the hour 'no measurement'
+    h, _ = hour_iso()
+    orig = ds.fit_power_law
+
+    def pinned(r_, D_, beta_fixed=None, th=None):
+        out = orig(r_, D_, beta_fixed=beta_fixed, th=th)
+        if beta_fixed is None and th is None and out.get('ok'):
+            out['parameters_at_bound'] = out['bounds_gated'] = ['beta 4 at its upper bound']
+        return out
+    ds.fit_power_law = pinned
+    try:
+        rec = h.record()
+    finally:
+        ds.fit_power_law = orig
+    s = _src(rec, 'SynIso')
+    assert not s['admitted'] and any('joint fit, all subbands: fitted beta 4 at its upper bound' in x for x in s['reasons'])
+    assert rec['status'] == 'no measurement' and 'SynIso' in rec['no_measurement_reasons']
+    assert rec['combined_above_40MHz']['status'] == 'no measurement'
+    row = ds.night_row(rec, 'x.json')
+    assert row['status'] == 'no measurement' and row.get('D1km_60MHz_vertical_rad2') is None and row.get('beta') is None
+    assert 'upper bound' in row['reasons'] and row.get(ds._a40('D1km_60MHz_vertical_rad2')) is None
+    REPORT.append('measurement gate: ' + '; '.join(s['reasons']))
 
 def test_recovers_a_strong_screen_with_phase_wraps():
     """r_diff 3 km at 60 MHz: D(1 km) ~ 0.1 rad^2 at 60 MHz, ~1 rad^2 at 18 MHz; the snapshot grid search and the joint fit
@@ -558,6 +690,8 @@ def test_recovers_a_strong_screen_with_phase_wraps():
     rec = h.record()
     s, _ = check_recovery('strong, r_diff 3 km', rec, h, 'SynStrong')
     assert s['tec_fit']['residual_fraction_above_half_pi'] < 1e-3, s['tec_fit']
+    # this noiseless screen's floor fits to zero (the floor's lower bound): listed, and not a failed measurement (the gate)
+    assert s['fit_parameters_at_bound'] == ['noise floor 1e-12 rad^2 at its lower bound'] and s['admitted'], s['reasons']
 
 
 def test_a_realistic_noise_floor_is_fitted_not_absorbed():
@@ -656,6 +790,18 @@ def test_slant_vertical_frequency_scaling_and_secondary_columns():
     assert rows[0]['D1km_60MHz_slant_minus_floor_rad2'] == s['D1km_60MHz_slant_minus_floor_rad2'] and rows[0]['fit_r_max_m']
     nr = ds.night_row(rec, 'x.json')
     assert nr['D1km_60MHz_vertical_minus_floor_rad2'] == c['D1km_60MHz_vertical_minus_floor_rad2'] and nr['fit_r_min_m']
+    # review 2026-12-08: the minimum converged fraction, the block-mean-subtracted diagnostic, the nu^-3 flag, the second fit
+    assert set(ds.SOURCE_COLUMNS) >= set(rows[0]) and set(ds.NIGHT_COLUMNS) >= set(nr)
+    assert rows[0]['converged_fraction_min'] == s['converged_fraction_min'] == min(
+        s['converged_fraction_by_subband'].values()), s['converged_fraction_min']
+    assert rows[0]['third_order_term'] is False and nr['third_order_term'] is False
+    assert 0 < s['D1km_60MHz_slant_blockmean_subtracted_rad2'] < s['D1km_60MHz_slant_rad2']
+    assert rows[0]['D1km_60MHz_slant_blockmean_subtracted_rad2'] == s['D1km_60MHz_slant_blockmean_subtracted_rad2']
+    assert nr['D1km_60MHz_vertical_blockmean_subtracted_rad2'] == c['D1km_60MHz_vertical_blockmean_subtracted_rad2'] > 0
+    a40 = rec['combined_above_40MHz']
+    assert nr['status_above40MHz'] == a40['status'] == 'measured'
+    assert nr[ds._a40('D1km_60MHz_vertical_rad2')] == a40['D1km_60MHz_vertical_rad2'] and nr[ds._a40('beta')] == a40['beta']
+    assert rows[0][ds._a40('D1km_60MHz_slant_rad2')] == s['above_40MHz']['D1km_60MHz_slant_rad2']
     REPORT.append(f'one hour (isotropic screen): combined vertical D(1 km, 60 MHz) {c["D1km_60MHz_vertical_rad2"]:.3e} rad^2 '
                   f'(formal {c["D1km_60MHz_vertical_err_formal_rad2"]:.1e}, jackknife {c["D1km_60MHz_vertical_err_jackknife_rad2"]:.1e}), '
                   f'r_diff {c["r_diff_60MHz_m"] / 1e3:.2f} km at 60 MHz (jackknife {c["r_diff_60MHz_err_jackknife_m"] / 1e3:.2f} km), '
@@ -942,6 +1088,29 @@ def test_command_line_end_to_end():
                                                rec['combined']['D1km_60MHz_vertical_rad2'] - 1) < 1e-12, res
     with open(res['products']['record']) as f:
         assert json.load(f)['exclusion'] == {'checked': False, 'reason': '--no-exclusions given'}
+    # refit (review 2026-12-08): every hour in folders of reduced products, without the peel solutions; the reduced products
+    # are read, never rewritten; the same value as run; the night table is written; --out may not hold the inputs
+    red_sha = {x: _sha(os.path.join(out1, 'reduced', x)) for x in red}
+    out3 = os.path.join(_SCRATCH, 'cli', 'out_refit')
+    p = _cli('refit', out1, '--out', out3, '--decisions', dd)
+    assert p.returncode == 0, p.stderr[-3000:] + p.stdout[-2000:]
+    assert {x: _sha(os.path.join(out1, 'reduced', x)) for x in red} == red_sha
+    top3 = sorted(os.listdir(out3))
+    assert sorted(x.split('_')[0] for x in top3) == ['diffscale', 'diffscaleDr', 'diffscaleNight', 'diffscalePlot',
+                                                      'diffscaleSources'], top3
+    with open(os.path.join(out3, next(x for x in top3 if x.startswith('diffscale_')))) as f:
+        rec3 = json.load(f)
+    assert rec3['status'] == 'measured' and rec3['exclusion'] == rec['exclusion']
+    assert rec3['combined']['D1km_60MHz_vertical_rad2'] == rec['combined']['D1km_60MHz_vertical_rad2']
+    assert rec3['combined_above_40MHz']['status'] == rec['combined_above_40MHz']['status']
+    with open(os.path.join(out3, next(x for x in top3 if x.startswith('diffscaleNight')))) as f:
+        lines3 = f.read().splitlines()
+    assert len(lines3) == 3 and lines3[2].split(',')[2] == 'measured', lines3
+    p = _cli('refit', os.path.join(out1, 'reduced'), '--out', os.path.join(out1, 'reduced'), '--no-exclusions')
+    assert p.returncode == ds.REFUSED_EXIT_CODE and 'holds the reduced inputs' in p.stderr, p.stderr[-1000:]
+    p = _cli('refit', os.path.join(_SCRATCH, 'cli', 'no_such_folder'), '--out', os.path.join(_SCRATCH, 'cli', 'out_refit_none'),
+             '--no-exclusions')
+    assert p.returncode == ds.REFUSED_EXIT_CODE and not os.path.exists(os.path.join(_SCRATCH, 'cli', 'out_refit_none'))
     # a rerun re-reduces (no stale skip)
     m0 = os.stat(os.path.join(out1, 'reduced', red[0])).st_mtime_ns
     p = _cli('run', root, '--out', out1, '--positions', POSITIONS_CSV, '--decisions', dd, '--no-plot')
@@ -1021,6 +1190,8 @@ def test_command_line_end_to_end():
 TESTS = [test_a_constant_bandpass_phase_cancels_exactly, test_generator_matches_its_finite_screen,
          test_recovers_an_isotropic_screen_beta_1_89,
          test_recovers_an_anisotropic_screen, test_recovers_without_the_third_order_term,
+         test_the_third_order_option_and_its_per_antenna_rule, test_errors_suited_to_a_median_and_from_the_full_covariance,
+         test_the_measurement_gate,
          test_recovers_a_strong_screen_with_phase_wraps, test_a_realistic_noise_floor_is_fitted_not_absorbed,
          test_the_dispersive_admission, test_solved_fraction_missing_subband_and_no_measurement,
          test_slant_vertical_frequency_scaling_and_secondary_columns, test_malformed_inputs_are_refused_and_nothing_is_written,

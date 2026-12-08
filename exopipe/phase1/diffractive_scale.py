@@ -6,6 +6,7 @@ used by the pipeline but also be used by other users at the command line by poin
     python -m exopipe.phase1.diffractive_scale reduce <band>_<date>_<LST>_sky.npz [...] --out DIR [--positions FILE]
     python -m exopipe.phase1.diffractive_scale fit    <reduced .npz of one hour> [...]  --out DIR [--decisions CSV | --no-exclusions]
     python -m exopipe.phase1.diffractive_scale run    <folder> [...]                     --out DIR [--positions FILE] [...]
+    python -m exopipe.phase1.diffractive_scale refit  <folder of reduced products> [...] --out DIR [...]
 
 INPUT.  A sky peel-solution file of one band-hour, schema 2 (gsi stages/peel_solutions.py): gains complex64 with axes (source, Jones
 xx/xy/yx/yy, antenna, channel, snapshot), per source and snapshot the elevation and the solved / accepted / converged flags, the
@@ -32,28 +33,41 @@ circular mean is subtracted (the calibration hour cancels).  Admission (design 4
 the snapshots in every subband, and dispersive - in every subband on its own, D at 1 km minus that subband's fitted floor is
 positive and these values fall as nu^alpha with |alpha - ALPHA_EXPECTED| <= ALPHA_TOLERANCE.  The joint fit across subbands
 (design 4.3) maximizes a von Mises likelihood per antenna: delta_phi(nu_b, t) = -K dT(t) <1/nu>_b + 2 pi <nu>_b dtau_k + dc_k
-[+ e3(t) (60 MHz)^3 <1/nu^3>_b when the lowest subband is below THIRD_ORDER_BELOW_HZ], with dT per snapshot (in milli-TECU), the
+[+ e3(t) (60 MHz)^3 <1/nu^3>_b, only with --third-order], with dT per snapshot (in milli-TECU), the
 instrumental delay dtau and constant dc held per 10-minute block k (Phase 2's slots of the LST hour), starting each snapshot from
 the better of a grid search in dT and the previous snapshot's solution, then a joint Gauss-Newton refinement per antenna and
-block.  The structure function of dT (pairwise mean squared difference over common snapshots, after each antenna's hour mean)
-is converted to phase at REFERENCE_FREQ_HZ, binned logarithmically from BIN_MIN_M to BIN_MAX_M (bin medians) and fitted with
-D(r) = (r / r_diff)^beta + N (log space, Mevius et al. 2016 Eq. 6).  QUALITY FIGURE (Gregg, decision 1 changed: "I want the
-fitted slope, i.e., a measurement across the band including any deviations from a power-law"): r_diff at 60 MHz and 150 MHz from
-the FITTED beta with formal and jackknife errors, the measured D(1 km, 60 MHz) beside it (interpolated between bins, never
+block.  CHANGE FROM THE DESIGN TEXT (design 4.3 has the nu^-3 term enter whenever the lowest subband is below 40 MHz), after
+review 2026-12-08: the term is OFF by default (on two real hours it was 0.21-0.23 rad rms at 60 MHz, against a physical 1-10%
+of the first-order term at 20 MHz, and raised the fitted floor 11-14 fold); --third-order fits it for study, per antenna and
+snapshot where that antenna has THIRD_ORDER_MIN_SUBBANDS valid subbands, one below THIRD_ORDER_BELOW_HZ.  Each record says
+whether the term was used.  The structure function of dT (pairwise mean squared difference over common snapshots, after
+each antenna's hour mean) is converted to phase at REFERENCE_FREQ_HZ, binned logarithmically from BIN_MIN_M to BIN_MAX_M (bin
+medians) and fitted with D(r) = (r / r_diff)^beta + N (log space, Mevius et al. 2016 Eq. 6).  QUALITY FIGURE (Gregg, decision 1
+changed: "I want the fitted slope, i.e., a measurement across the band including any deviations from a power-law"): r_diff at
+60 MHz and 150 MHz from the FITTED beta with formal and jackknife errors, the measured D(1 km, 60 MHz) beside it (interpolated between bins, never
 extrapolated), and the binned measured D(r) per source and per subband with the fit residuals; r_diff with beta fixed at
 FIXED_BETA is a secondary column.  The fitted beta depends on the noise floor N and on the baselines the fit used, so each
 fit records its baseline range (fit_r_min_m, fit_r_max_m), N and N / D(1 km); D(1 km) - N is given beside D(1 km).  Slant values map to vertical with a single layer at LAYER_HEIGHT_M.  The combined value of
 the hour is the geometric mean over admitted sources of the vertical curves (each direction weighted equally); the hour's
-r_diff and beta are fitted to that combined curve.  Uncertainties: formal (fit covariance; for D(1 km) the bins' standard error
-of the median) and a delete-one jackknife over the hour's 10-minute blocks.  Anisotropy: elliptical contours (q, psi).  The
+r_diff and beta are fitted to that combined curve.  Uncertainties: formal, from the FULL covariance of the fitted parameters
+(for D(1 km), the fitted curve's relative error at 1 km; a bin's own error is median_error, an order-statistic error of its
+median), and a delete-one jackknife over the hour's 10-minute blocks.  MEASUREMENT GATE (measurement_gate, review
+2026-12-08; objective conditions, no threshold): a source, and the hour's combined fit, is 'no measurement' with the reason
+when a fitted parameter sits at a bound of the fit, a jackknife error is undefined or zero, or a headline value is not
+finite; the floor fraction N / D(1 km) is a column without a threshold.  SECOND FIT (review 2026-12-08): the same joint fit
+over the subbands at or above SECOND_FIT_ABOVE_HZ only, in its own columns (suffix _above40MHz) with its own gate; the
+primary value stays the fit over all subbands.  DIAGNOSTIC: D(1 km) with each antenna's 10-minute-block mean subtracted
+instead of its hour mean.  Anisotropy: elliptical contours (q, psi).  The
 geomagnetic field angle is left EMPTY with the reason FIELD_ANGLE_REASON (no IGRF model is installed; none is vendored).
 
 Excluded hours are computed like any other and carry their exclusion status (design section 1; products of excluded nights are
 allowed, Gregg 2026-10-20).  Inputs that fail a content check are REFUSED (DiffScaleRefusal, exit code 3, a message and no
 traceback, also for casacore and JSON errors): nothing is written for that band-hour or hour.  'run' reduces an hour's band-hours
-in memory and places them with the hour's products after the fit (placement.atomic_many), and 'reduce' places all its files
-together, so a refusal leaves nothing from that run; an earlier record of a refused hour stays, and the night table reports the
-refusal and its reason beside that record's values.  Products are named by exopipe.common.products.build_name (target prefixes diffscale...); every npz and
+in memory and places them with the hour's products after the fit (placement.atomic_many); 'refit' fits every hour found in
+folders of reduced products (no peel solutions needed) and writes the same hour products and night tables; 'reduce'
+places all its files together, so a refusal leaves nothing from that run; an earlier record of a refused hour stays, and the
+night table reports the refusal and its reason beside that record's values.  Products are named by
+exopipe.common.products.build_name (target prefixes diffscale...); every npz and
 CSV product carries its provenance (input checksums, code version, peel settings, bandpass table, antenna-position source).
 No statistical test beyond the design's is applied (Gregg's sign-off rule)."""
 import argparse
@@ -72,9 +86,12 @@ import warnings
 
 import numpy as np
 
-STEP_VERSION = "diffractive_scale 1.0 (2026-12-08)"
+STEP_VERSION = "diffractive_scale 1.1 (2026-12-08)"
+# The reduction's code is unchanged since 1.0, so its products keep 1.0 and the 1.0 settings: the backlog's reduced products
+# (made at 1.0) and any made now are the same product (review 2026-12-08: reduce_in_memory's output must not change).
+REDUCE_STEP_VERSION = "diffractive_scale 1.0 (2026-12-08)"
 REDUCED_SCHEMA = 1
-RECORD_SCHEMA = 1
+RECORD_SCHEMA = 2                    # 2: third-order option, covariance errors, measurement gate, second fit above 40 MHz
 REFUSED_EXIT_CODE = 3
 
 # ---- the design's values (approved 2026-12-08); tests/test_ruled_config.py pins them ------------------------------------------
@@ -86,7 +103,7 @@ LAYER_HEIGHT_M = 300.0e3             # single thin layer for the slant-to-vertic
 MIN_SOLVED_FRACTION = 0.9            # a source enters when solved in >= 90% of the hour's snapshots, in every subband (design 4.5)
 ALPHA_EXPECTED = -2.0                # D(1 km) minus floor must fall as nu^alpha, |alpha - (-2)| <= 0.5 (design 4.5)
 ALPHA_TOLERANCE = 0.5
-THIRD_ORDER_BELOW_HZ = 40.0e6        # the nu^-3 term enters when the lowest subband is below 40 MHz (design 4.3)
+THIRD_ORDER_BELOW_HZ = 40.0e6        # the nu^-3 term, when requested, needs a subband below 40 MHz (design 4.3; see tec_fit)
 BIN_MIN_M = 10.0                     # logarithmic bins of baseline length, 10 m to 2.4 km (design 4.4)
 BIN_MAX_M = 2400.0
 D_AT_M = 1000.0                      # D is quoted at 1 km (design 4.4)
@@ -109,6 +126,8 @@ NEWTON_ITERATIONS = 25               # joint Gauss-Newton iterations per antenna
 CURVATURE_FLOOR = 0.1                # cos(residual) floor in the von Mises curvature (keeps the Newton matrix positive)
 DELAY_SCALE_NS = 1.0e-9              # the fit works in ns for the delay and milli-TECU for dT (conditioning)
 TEC_SCALE = 1.0e-3                   # 1 milli-TECU in TECU
+THIRD_ORDER_MIN_SUBBANDS = 4         # with the nu^-3 term: an antenna's valid subbands in a snapshot (2 per-snapshot terms + 2)
+SECOND_FIT_ABOVE_HZ = 40.0e6         # the second joint fit: only subbands with every channel at or above this (review 2026-12-08)
 FIELD_ANGLE_REASON = ('no geomagnetic field model: IGRF is not installed in the pipeline environments and no coefficients are '
                       'vendored; the projected field angle is left empty')
 
@@ -136,22 +155,25 @@ def _refuse(msg):
     raise DiffScaleRefusal(msg)
 
 
-def _settings():
-    """Every value the products depend on, recorded in each product."""
+def _settings(fit=False):
+    """Every value the products depend on, recorded in each product (fit=True: the fit's products, with the settings added
+    at 1.1; the reduced product records the 1.0 list)."""
     names = [k.split('.', 1)[1] for k in RULED] + [
         'EARTH_RADIUS_M', 'N_LOG_BINS', 'N_ANGLE_BINS', 'MIN_PAIRS_PER_BIN', 'MIN_ANTENNA_FRACTION', 'POWER_ITERATIONS',
         'TIME_MATCH_TOLERANCE_S', 'TEC_GRID_HALF_RANGE_MTECU', 'TEC_GRID_STEP_MTECU', 'NEWTON_ITERATIONS', 'CURVATURE_FLOOR']
+    if fit:
+        names += ['THIRD_ORDER_MIN_SUBBANDS', 'SECOND_FIT_ABOVE_HZ']
     g = globals()
     return {n: g[n] for n in names}
 
 
-def _code_version():
+def _code_version(fit=False):
     try:
         from exopipe.common import config as cfg
         tag = cfg.PIPELINE_GITTAG
     except Exception as e:                                  # pragma: no cover - the package always has it
         tag = f'unknown ({e.__class__.__name__})'
-    return {'step_version': STEP_VERSION, 'pipeline_gittag': tag}
+    return {'step_version': STEP_VERSION if fit else REDUCE_STEP_VERSION, 'pipeline_gittag': tag}
 
 
 def _utcnow():
@@ -724,9 +746,24 @@ def bin_edges():
     return np.logspace(np.log10(BIN_MIN_M), np.log10(BIN_MAX_M), N_LOG_BINS + 1)
 
 
+def median_error(x):
+    """The standard error of a sample median without a distributional assumption: half the distance between the sample
+    quantiles at 0.5 -/+ 0.5 / sqrt(n), the order statistics n/2 -/+ sqrt(n)/2 that bound the median's binomial (sign-test)
+    68% interval.  A bin's pair values are skewed and heavy-tailed (one antenna's bad solutions put values 1000 times the
+    median into it), so 1.2533 std / sqrt(n), the normal-theory error of a median, overstated it up to 1000-fold (review
+    2026-12-08)."""
+    x = np.asarray(x, float)
+    n = len(x)
+    if n < 2:
+        return float('nan')
+    h = 0.5 / math.sqrt(n)
+    lo, hi = np.quantile(x, [0.5 - h, 0.5 + h])
+    return float(0.5 * (hi - lo))
+
+
 def binned(D, N, r, use, th=None, angle_bins=False):
     """Bin the pairs (i < j, both antennas in use, N >= 2, BIN_MIN_M <= r < BIN_MAX_M) by length (and position angle).  Returns
-    a list of bins: dict(r_lo, r_hi, r_med, n_pairs, D (median), D_err (1.2533 std / sqrt(n)), [th_lo, th_hi, th_med])."""
+    a list of bins: dict(r_lo, r_hi, r_med, n_pairs, D (median), D_err (median_error), [th_lo, th_hi, th_med])."""
     iu = np.triu_indices(D.shape[0], 1)
     sel = use[iu[0]] & use[iu[1]] & (N[iu] >= 2) & np.isfinite(D[iu]) & (r[iu] >= BIN_MIN_M) & (r[iu] < BIN_MAX_M)
     dv, rv = D[iu][sel], r[iu][sel]
@@ -744,7 +781,7 @@ def binned(D, N, r, use, th=None, angle_bins=False):
                 continue
             x = dv[s]
             b = dict(r_lo=float(edges[k]), r_hi=float(edges[k + 1]), r_med=float(np.median(rv[s])), n_pairs=n,
-                     D=float(np.median(x)), D_err=float(1.2533 * np.std(x, ddof=1) / math.sqrt(n)))
+                     D=float(np.median(x)), D_err=median_error(x))
             if a is not None:
                 b.update(th_lo=float(a * 180.0 / N_ANGLE_BINS), th_hi=float((a + 1) * 180.0 / N_ANGLE_BINS),
                          th_med=float(np.degrees(np.median(tv[s]))))
@@ -813,41 +850,78 @@ def fit_power_law(r, D, beta_fixed=None, th=None):
     if best is None:
         return {'ok': False, 'reason': 'the fit did not run'}
     n, p = len(lD), len(best.x)
+    names = (['ln_r_diff'] + ([] if beta_fixed is not None else ['beta']) + ['ln_noise_floor']
+             + (['ln_q', 'psi_rad'] if aniso else []))
     resid = best.fun
     s2 = float(np.sum(resid ** 2) / max(n - p, 1))
     try:
         cov = np.linalg.inv(best.jac.T @ best.jac) * s2
     except np.linalg.LinAlgError:
         cov = np.full((p, p), np.nan)
+    if not (np.all(np.isfinite(cov)) and np.all(np.diag(cov) >= 0)):
+        cov = np.full((p, p), np.nan)                   # a failed covariance gives NaN errors, never 0 (review 2026-12-08)
+    sd = np.sqrt(np.diag(cov))
     lrd, beta, lN, lq, psi = unpack(best.x)
-    idx_beta = None if beta_fixed is not None else 1
-    at_bound = [i for i in range(p) if (abs(best.x[i] - lo_b[i]) < 1e-6 or abs(best.x[i] - hi_b[i]) < 1e-6)]
+    shown = {'ln_r_diff': ('r_diff', math.exp, ' m'), 'beta': ('beta', float, ''),
+             'ln_noise_floor': ('noise floor', math.exp, ' rad^2'), 'ln_q': ('q', math.exp, ''),
+             'psi_rad': ('psi', float, ' rad')}
+    at_bound, gated = [], []
+    for i in range(p):
+        for side, b in (('lower', lo_b[i]), ('upper', hi_b[i])):
+            if abs(best.x[i] - b) < 1e-6:
+                lab, f, unit = shown[names[i]]
+                at_bound.append(f'{lab} {f(best.x[i]):.4g}{unit} at its {side} bound')
+                # The floor at its lower bound is a floor of zero, inside the model's range (N >= 0): the bound exists only
+                # because the fit works in ln N, and no fitted value depends on it.  Every other bound is a limit of the fit
+                # that the headline values would follow, so the measurement gate refuses those (measurement_gate).
+                if not (names[i] == 'ln_noise_floor' and side == 'lower'):
+                    gated.append(at_bound[-1])
+    free = beta_fixed is None
     out = {'ok': bool(best.success), 'reason': '' if best.success else best.message, 'r_diff_m': math.exp(lrd),
-           'ln_r_diff_err': float(math.sqrt(cov[0, 0])) if np.isfinite(cov[0, 0]) and cov[0, 0] >= 0 else float('nan'),
-           'beta': float(beta), 'beta_err': (float(math.sqrt(cov[1, 1])) if idx_beta is not None and cov[1, 1] >= 0 else 0.0),
-           'noise_floor': math.exp(lN), 'cov_ln_r_beta': float(cov[0, 1]) if idx_beta is not None else 0.0,
+           'ln_r_diff_err': float(sd[0]), 'beta': float(beta), 'beta_err': float(sd[1]) if free else float('nan'),
+           'noise_floor': math.exp(lN), 'cov_ln_r_beta': float(cov[0, 1]) if free else float('nan'),
+           'parameter_names': names, 'cov': cov.tolist(),
            'rms_log_residual': float(math.sqrt(np.mean(resid ** 2))), 'n_bins': int(n),
            'r_fit_min_m': float(np.min(r[ok])), 'r_fit_max_m': float(np.max(r[ok])),
-           'parameters_at_bound': at_bound, 'residual_log': [float(x) for x in resid], 'r_used': [float(x) for x in r[ok]]}
+           'parameters_at_bound': at_bound, 'bounds_gated': gated, 'residual_log': [float(x) for x in resid], 'r_used': [float(x) for x in r[ok]]}
     if aniso:
         out['q'] = math.exp(lq)
-        out['q_err'] = out['q'] * float(math.sqrt(cov[-2, -2])) if cov[-2, -2] >= 0 else float('nan')
+        out['q_err'] = out['q'] * float(sd[-2])
         out['psi_deg'] = float(np.degrees(psi) % 180.0)
-        out['psi_err_deg'] = float(np.degrees(math.sqrt(cov[-1, -1]))) if cov[-1, -1] >= 0 else float('nan')
+        out['psi_err_deg'] = float(np.degrees(sd[-1]))
     return out
 
 
+def _propagate(fit, grad):
+    """The formal error of a function of the fitted parameters from their FULL covariance (review 2026-12-08: ln r_diff and
+    beta correlate at -0.97 to -0.99 on real hours, so errors propagated one parameter at a time overstate the error at 1 km
+    six-fold).  grad: {parameter name: derivative}; parameters not named have derivative 0.  NaN when the covariance failed."""
+    names = fit.get('parameter_names') or []
+    C = np.asarray(fit.get('cov', []), float)
+    if not names or C.shape != (len(names), len(names)) or not np.all(np.isfinite(C)):
+        return float('nan')
+    g = np.array([float(grad.get(n_, 0.0)) for n_ in names])
+    v = float(g @ C @ g)
+    return math.sqrt(v) if v >= 0 else float('nan')
+
+
+def fit_D_at(fit, r0=D_AT_M):
+    """The fitted curve (r0 / r_diff)^beta + N at r0 and its formal error (full covariance); isotropic fits only."""
+    P = (r0 / fit['r_diff_m']) ** fit['beta']
+    N = fit['noise_floor']
+    err = _propagate(fit, {'ln_r_diff': -fit['beta'] * P, 'beta': math.log(r0 / fit['r_diff_m']) * P, 'ln_noise_floor': N})
+    return P + N, err
+
+
 def rdiff_at(fit, freq_hz, m2=1.0):
-    """r_diff at freq_hz (m) and its relative error from a 60 MHz fit, optionally vertical (divide D by m2): r_diff scales as
-    nu^(2/beta) and as m2^(1/beta)."""
+    """r_diff at freq_hz (m) and its relative formal error (full covariance) from a 60 MHz fit, optionally vertical (divide D
+    by m2): r_diff scales as nu^(2/beta) and as m2^(1/beta)."""
     if not fit.get('ok') and 'r_diff_m' not in fit:
         return float('nan'), float('nan')
     beta, lr = fit['beta'], math.log(fit['r_diff_m'])
     c = (2.0 * math.log(freq_hz / REFERENCE_FREQ_HZ) + math.log(m2))
     val = math.exp(lr + c / beta)
-    dl_db = -c / beta ** 2
-    var = fit['ln_r_diff_err'] ** 2 + (dl_db * fit['beta_err']) ** 2 + 2 * dl_db * fit.get('cov_ln_r_beta', 0.0)
-    return val, (math.sqrt(var) if var >= 0 else float('nan'))
+    return val, _propagate(fit, {'ln_r_diff': 1.0, 'beta': -c / beta ** 2})
 
 
 # ---- the joint fit across subbands -----------------------------------------------------------------------------------------------
@@ -856,19 +930,25 @@ def _snapshot_objective(ph, w, c1, dT):
     return np.sum(w * np.cos(ph - c1[:, None] * dT[None, :]), axis=0)
 
 
-def tec_fit(dphi, w, x1, xn, x3, block, third):
+def tec_fit(dphi, w, x1, xn, x3, block, third, low=None):
     """The joint fit (module docstring).  dphi (B, A, T) hour-mean-subtracted phases (rad), w (B, A, T) weights (0 = invalid),
     x1, xn, x3 (B,) the subbands' <1/nu>, <nu>, <1/nu^3>, block (T,) 10-minute block of each snapshot, third: fit the nu^-3
-    term.  Returns dict(dT (A, T) milli-TECU, NaN where not determined; e3 (A, T) rad at 60 MHz; dtau_ns, dc (A, n_blocks);
-    residual (B, A, T) rad; valid (A, T))."""
+    term (the --third-order option), low (B,) bool: the subbands with a channel below THIRD_ORDER_BELOW_HZ.  The nu^-3 term
+    is fitted PER ANTENNA AND SNAPSHOT, where that antenna has at least THIRD_ORDER_MIN_SUBBANDS valid subbands, one of them
+    low (review 2026-12-08: an antenna valid only at 64-82 MHz had dT and e3 nearly degenerate and fitted 14.8 rad rms);
+    elsewhere dT is fitted with the per-block delay and constant alone.  An antenna-snapshot needs 3 valid subbands.
+    Returns dict(dT (A, T) milli-TECU, NaN where not determined; e3 (A, T) rad at 60 MHz, NaN where the term is not fitted;
+    dtau_ns, dc (A, n_blocks); residual (B, A, T) rad; valid (A, T); third (A, T) where the nu^-3 term was fitted)."""
     B, A, T = dphi.shape
     c1 = -K_RAD_HZ_PER_TECU * TEC_SCALE * np.asarray(x1, float)          # rad per milli-TECU
     cn = 2 * np.pi * np.asarray(xn, float) * DELAY_SCALE_NS              # rad per ns
     c3 = REFERENCE_FREQ_HZ ** 3 * np.asarray(x3, float) if third else np.zeros(B)
-    p = 2 if third else 1
+    low = np.ones(B, bool) if low is None else np.asarray(low, bool)
     w = np.where(np.isfinite(dphi) & (w > 0), w, 0.0)
     ph = np.where(w > 0, dphi, 0.0)
-    valid = (w > 0).sum(axis=0) >= p + 2
+    nval = (w > 0).sum(axis=0)
+    use3 = (bool(third) & (nval >= THIRD_ORDER_MIN_SUBBANDS) & (w[low] > 0).any(axis=0)) if low.any() else np.zeros((A, T), bool)
+    valid = nval >= 3
     w = w * valid[None]
     # -- start values: per snapshot the better of the grid's best dT and the previous snapshot's dT, then 1-D Newton
     grid = np.arange(-TEC_GRID_HALF_RANGE_MTECU, TEC_GRID_HALF_RANGE_MTECU + TEC_GRID_STEP_MTECU / 2, TEC_GRID_STEP_MTECU)
@@ -904,7 +984,7 @@ def tec_fit(dphi, w, x1, xn, x3, block, third):
         f = np.sum(w * np.cos(ph - m), axis=0)                          # (A, T)
         return f @ onehot                                               # per (antenna, block)
 
-    J1, J3 = c1[:, None, None], c3[:, None, None]
+    J1, J3 = c1[:, None, None], c3[:, None, None] * use3[None]         # the nu^-3 term only where use3
     Jn = cn[:, None, None]
     for _ in range(NEWTON_ITERATIONS):
         m = c1[:, None, None] * dT[None] + c3[:, None, None] * e3[None] + Jn * dtau[:, block][None] + dc[:, block][None]
@@ -923,8 +1003,11 @@ def tec_fit(dphi, w, x1, xn, x3, block, third):
             h3n = np.sum(wc * J3 * Jn, axis=0)
             h3c = np.sum(wc * J3, axis=0)
             det = h11 * h33 - h13 ** 2
-            det = np.where(det > 0, det, np.inf)
-            i11, i33, i13 = h33 / det, h11 / det, -h13 / det
+            two = use3 & (det > 0)
+            det = np.where(two, det, np.inf)
+            inv1 = np.divide(1.0, h11, out=np.zeros_like(h11), where=h11 > 0)
+            # where the term is not fitted (J3 = 0 there) the 2 x 2 inverse reduces to the dT-only one
+            i11, i33, i13 = np.where(two, h33 / det, inv1), np.where(two, h11 / det, 0.0), np.where(two, -h13 / det, 0.0)
             # H_ft H_tt^-1 H_tf and H_ft H_tt^-1 g_t, summed over the block's snapshots
             a_n = i11 * h1n + i13 * h3n
             a_c = i11 * h1c + i13 * h3c
@@ -977,10 +1060,10 @@ def tec_fit(dphi, w, x1, xn, x3, block, third):
                 break
         if np.nanmax(np.abs(np.where(accepted[:, block], d_T, 0.0))) < 1e-7:
             break
-    m = c1[:, None, None] * dT[None] + c3[:, None, None] * e3[None] + Jn * dtau[:, block][None] + dc[:, block][None]
+    m = c1[:, None, None] * dT[None] + J3 * e3[None] + Jn * dtau[:, block][None] + dc[:, block][None]
     resid = np.where(w > 0, _wrap(ph - m), np.nan)
-    return dict(dT=np.where(valid, dT, np.nan), e3=np.where(valid, e3, np.nan), dtau_ns=dtau, dc=dc, residual=resid,
-                valid=valid, n_params_per_snapshot=p)
+    return dict(dT=np.where(valid, dT, np.nan), e3=np.where(valid & use3, e3, np.nan), dtau_ns=dtau, dc=dc, residual=resid,
+                valid=valid, third=valid & use3)
 
 
 # ---- one source in one hour ------------------------------------------------------------------------------------------------------
@@ -999,16 +1082,20 @@ def _curve(bins, fit=None, scale=1.0):
 
 
 def _jackknife(values):
-    v = np.array([x for x in values if np.isfinite(x)], float)
+    """Delete-one jackknife standard error; undefined (NaN) with fewer than two values or when a leave-one-out value is not
+    finite (a failed leave-one-out fit makes the jackknife undefined, review 2026-12-08)."""
+    v = np.asarray(list(values), float)
     n = len(v)
-    if n < 2:
+    if n < 2 or not np.all(np.isfinite(v)):
         return float('nan')
     return float(math.sqrt((n - 1) / n * np.sum((v - v.mean()) ** 2)))
 
 
 def _ln_jackknife(values):
-    v = [math.log(x) for x in values if np.isfinite(x) and x > 0]
-    return _jackknife(v)
+    v = np.asarray(list(values), float)
+    if not np.all(np.isfinite(v) & (v > 0)):
+        return float('nan')
+    return _jackknife(np.log(v))
 
 
 def _source_curve_D60(dT, valid, use_ant, r, th=None, angle_bins=False):
@@ -1027,6 +1114,8 @@ def analyze_source(name, sub, grid, block, enu, third):
     rec['solved_fraction_by_subband'] = solved_fr
     rec['converged_fraction_by_subband'] = {s['band']: s['converged_fraction'] for s in sub}
     rec['solved_fraction_min'] = float(min(solved_fr.values())) if solved_fr else 0.0
+    # recorded, not used for admission (review 2026-12-08)
+    rec['converged_fraction_min'] = float(min(rec['converged_fraction_by_subband'].values())) if sub else 0.0
     el = np.full(len(grid), np.nan)
     if any(s['present'] for s in sub):
         with warnings.catch_warnings():
@@ -1105,74 +1194,101 @@ def analyze_source(name, sub, grid, block, enu, third):
     else:
         rec['reasons'].append('fewer than two subbands for the frequency dependence')
     rec['alpha'] = alpha
-    # joint fit
+    # joint fit across subbands (all present subbands: the primary value)
+    admission = list(rec['reasons'])                    # the reasons before the joint fits (solved fraction, dispersive)
     present = [i for i, s in enumerate(sub) if s['present']]
-    if len(present) < (4 if third else 3):
+    rec['third_order_term'] = False
+    if len(present) < 3:
         rec['reasons'].append(f'{len(present)} subbands: too few for the joint fit')
         return rec
     tf = tec_fit(dphi[present], wgt[present], [sub[i]['x1'] for i in present], [sub[i]['xn'] for i in present],
-                 [sub[i]['x3'] for i in present], block, third)
+                 [sub[i]['x3'] for i in present], block, third, [sub[i]['freq_min_hz'] < THIRD_ORDER_BELOW_HZ for i in present])
     vT = np.isfinite(tf['dT'])
     use = vT.sum(axis=1) >= MIN_ANTENNA_FRACTION * max(int((vT.any(axis=0)).sum()), 1)
     rec['antennas_used'] = int(use.sum())
-    rec['tec_fit'] = {'third_order_term': bool(third), 'snapshots_with_dT': int(vT.any(axis=0).sum()),
+    used3 = tf['third'] & use[:, None]
+    rec['third_order_term'] = bool(used3.any())
+    rec['tec_fit'] = {'third_order_term': bool(used3.any()), 'third_order_requested': bool(third),
+                      'third_order_antennas': int(used3.any(axis=1).sum()),
+                      'third_order_fraction_of_antenna_snapshots': float(used3.sum() / max(int((vT & use[:, None]).sum()), 1)),
+                      'snapshots_with_dT': int(vT.any(axis=0).sum()),
                       'residual_rms_rad_by_subband': {sub[i]['band']: float(np.sqrt(np.nanmean(tf['residual'][k] ** 2)))
                                                       for k, i in enumerate(present)},
                       'residual_fraction_above_half_pi': float(np.nanmean(np.abs(tf['residual']) > np.pi / 2)),
                       'dT_rms_mtecu': float(np.sqrt(np.nanmean(np.where(use[:, None], tf['dT'], np.nan) ** 2))),
-                      'e3_rms_rad_60MHz': float(np.sqrt(np.nanmean(tf['e3'] ** 2))) if third else None}
-    bins = _source_curve_D60(np.nan_to_num(tf['dT']), vT, use, r)
-    fit = fit_power_law([b['r_med'] for b in bins], [b['D'] for b in bins])
-    if not fit.get('ok'):
-        rec['reasons'].append(f'joint structure-function fit failed: {fit.get("reason")}')
-        rec['curve_60MHz'] = _curve(bins)
+                      'e3_rms_rad_60MHz': (float(np.sqrt(np.nanmean(np.where(used3, tf['e3'], np.nan) ** 2)))
+                                           if used3.any() else None)}
+    jv = _joint_values(tf['dT'], vT, use, r, block, m2, 'joint fit, all subbands')
+    if 'fit' not in jv:
+        rec['reasons'].extend(jv['reasons'])
+        rec['curve_60MHz'] = jv['curve_60MHz']
         return rec
+    fit, bins, blocks = jv.pop('fit'), jv.pop('bins'), jv.pop('blocks')
+    rec['reasons'].extend(jv.pop('reasons'))
+    rec.update(jv)
+    # the second joint fit, subbands at or above SECOND_FIT_ABOVE_HZ only, without the nu^-3 term (review 2026-12-08: on two
+    # real hours the two fits differed 1.5-6 fold in r_diff); the primary value stays the fit over all subbands
+    hi = [i for i in present if sub[i]['freq_min_hz'] >= SECOND_FIT_ABOVE_HZ]
+    a40 = {'subbands': [sub[i]['band'] for i in hi], 'reasons': list(admission)}
+    if len(hi) < 3:
+        a40['reasons'].append(f'{len(hi)} subbands at or above {SECOND_FIT_ABOVE_HZ / 1e6:.0f} MHz: too few for the joint fit')
+    else:
+        if hi == present and not rec['third_order_term']:           # the same fit
+            jv2 = _joint_values(tf['dT'], vT, use, r, block, m2, 'joint fit, subbands above 40 MHz')
+        else:
+            tf2 = tec_fit(dphi[hi], wgt[hi], [sub[i]['x1'] for i in hi], [sub[i]['xn'] for i in hi],
+                          [sub[i]['x3'] for i in hi], block, False)
+            vT2 = np.isfinite(tf2['dT'])
+            use2 = vT2.sum(axis=1) >= MIN_ANTENNA_FRACTION * max(int((vT2.any(axis=0)).sum()), 1)
+            jv2 = _joint_values(tf2['dT'], vT2, use2, r, block, m2, 'joint fit, subbands above 40 MHz')
+            a40['antennas_used'] = int(use2.sum())
+        a40['reasons'].extend(jv2.pop('reasons'))
+        for k in ('fit', 'bins', 'blocks'):
+            jv2.pop(k, None)
+        a40.update(jv2)
+    a40['admitted'] = not a40['reasons']
+    rec['above_40MHz'] = a40
+    # secondary fits: beta fixed at FIXED_BETA, and elliptical contours
     fitb = fit_power_law([b['r_med'] for b in bins], [b['D'] for b in bins], beta_fixed=FIXED_BETA)
     bins2 = _source_curve_D60(np.nan_to_num(tf['dT']), vT, use, r, th=th, angle_bins=True)
     fita = fit_power_law([b['r_med'] for b in bins2], [b['D'] for b in bins2], th=[math.radians(b['th_med']) for b in bins2])
-    d1, d1e = interp_at(bins)
-    r60, r60e = rdiff_at(fit, REFERENCE_FREQ_HZ)
-    r150, r150e = rdiff_at(fit, COMPARISON_FREQ_HZ)
-    r60v, r60ve = rdiff_at(fit, REFERENCE_FREQ_HZ, m2)
-    r150v, r150ve = rdiff_at(fit, COMPARISON_FREQ_HZ, m2)
     rb60, _ = rdiff_at(fitb, REFERENCE_FREQ_HZ) if fitb.get('ok') else (float('nan'), None)
     rb60v, _ = rdiff_at(fitb, REFERENCE_FREQ_HZ, m2) if fitb.get('ok') else (float('nan'), None)
     rb150v, _ = rdiff_at(fitb, COMPARISON_FREQ_HZ, m2) if fitb.get('ok') else (float('nan'), None)
-    # jackknife over the 10-minute blocks, and the 10-minute values
-    jk = {'D1km': [], 'beta': [], 'r60': [], 'r150': [], 'q': [], 'psi': [], 'curves': {}}
-    ten = []
-    blocks = sorted(set(block[vT.any(axis=0)].tolist()))
+    # the anisotropy jackknife and the 10-minute values
+    conv = (K_RAD_HZ_PER_TECU * TEC_SCALE / REFERENCE_FREQ_HZ) ** 2
+    x = np.where(vT, np.nan_to_num(tf['dT']), 0.0)
+    mu = np.divide(x.sum(axis=1), vT.sum(axis=1), out=np.zeros(A), where=vT.sum(axis=1) > 0)
+    jq, jpsi, ten = [], [], []
     for k in blocks:
         keep = block != k
-        bk = _source_curve_D60(np.nan_to_num(tf['dT']), vT & keep[None], use, r)
-        jk['curves'][k] = bk
-        fk = fit_power_law([b['r_med'] for b in bk], [b['D'] for b in bk])
-        jk['D1km'].append(interp_at(bk)[0])
-        jk['beta'].append(fk['beta'] if fk.get('ok') else float('nan'))
-        jk['r60'].append(rdiff_at(fk, REFERENCE_FREQ_HZ, m2)[0] if fk.get('ok') else float('nan'))
-        jk['r150'].append(rdiff_at(fk, COMPARISON_FREQ_HZ, m2)[0] if fk.get('ok') else float('nan'))
         if fita.get('ok'):
             bk2 = _source_curve_D60(np.nan_to_num(tf['dT']), vT & keep[None], use, r, th=th, angle_bins=True)
             fk2 = fit_power_law([b['r_med'] for b in bk2], [b['D'] for b in bk2], th=[math.radians(b['th_med']) for b in bk2])
-            jk['q'].append(fk2.get('q', float('nan')))
-            jk['psi'].append(fk2.get('psi_deg', float('nan')))
+            jq.append(fk2.get('q', float('nan')))
+            jpsi.append(fk2.get('psi_deg', float('nan')))
         # the block's own value: D over the block's snapshots, hour mean subtracted
         sel = block == k
-        x = np.where(vT, np.nan_to_num(tf['dT']), 0.0)
-        mu = np.divide(x.sum(axis=1), vT.sum(axis=1), out=np.zeros(A), where=vT.sum(axis=1) > 0)
         xb = (x - mu[:, None])[:, sel]
         mb = (vT & use[:, None])[:, sel]
         Db, Nb = _pair_D_nocenter(xb, mb)
-        conv = (K_RAD_HZ_PER_TECU * TEC_SCALE / REFERENCE_FREQ_HZ) ** 2
-        bb = binned(Db * conv, Nb, r, use)
-        dk = interp_at(bb)[0]
+        dk = interp_at(binned(Db * conv, Nb, r, use))[0]
         m2k = float(np.nanmean(slant_factor_sq(el[sel & used_t]))) if np.any(sel & used_t) else float('nan')
         ten.append({'block': int(k) + 1, 'snapshots': int(sel.sum()), 'D1km_60MHz_slant_rad2': dk,
                     'D1km_60MHz_vertical_rad2': dk / m2k if np.isfinite(m2k) else float('nan')})
     psi_jk = float('nan')
-    if jk['psi'] and fita.get('ok'):
-        dev = [((p - fita['psi_deg'] + 90.0) % 180.0) - 90.0 for p in jk['psi'] if np.isfinite(p)]
-        psi_jk = _jackknife(dev)
+    if jpsi and fita.get('ok'):
+        psi_jk = _jackknife([((p - fita['psi_deg'] + 90.0) % 180.0) - 90.0 for p in jpsi])
+    # diagnostic (review 2026-12-08): D(1 km) with each antenna's 10-minute-block mean subtracted instead of its hour mean
+    mv = vT & use[:, None]
+    xk = np.zeros_like(x)
+    for k in blocks:
+        sel = block == k
+        nk = mv[:, sel].sum(axis=1)
+        mk = np.divide(np.where(mv[:, sel], x[:, sel], 0.0).sum(axis=1), nk, out=np.zeros(A), where=nk > 0)
+        xk[:, sel] = x[:, sel] - mk[:, None]
+    Dk, Nk = _pair_D_nocenter(xk, mv)
+    d_bm = interp_at(binned(Dk * conv, Nk, r, use))[0]
     # non-dispersive diagnostic: the 10-minute instrumental phase at 60 MHz
     phi_inst = 2 * np.pi * tf['dtau_ns'] * DELAY_SCALE_NS * REFERENCE_FREQ_HZ + tf['dc']
     present_blocks = np.zeros(tf['dc'].shape[1], bool)
@@ -1181,10 +1297,78 @@ def analyze_source(name, sub, grid, block, enu, third):
     nd_bins = binned(Di, Ni, r, use)
     rec.update({
         'admitted': not rec['reasons'],
-        'D1km_60MHz_slant_rad2': d1, 'D1km_60MHz_slant_err_formal_rad2': d1e,
-        'D1km_60MHz_slant_err_jackknife_rad2': d1 * _ln_jackknife(jk['D1km']) if np.isfinite(d1) else float('nan'),
-        'D1km_60MHz_vertical_rad2': d1 / m2, 'D1km_60MHz_vertical_err_formal_rad2': d1e / m2,
-        'D1km_60MHz_vertical_err_jackknife_rad2': d1 / m2 * _ln_jackknife(jk['D1km']) if np.isfinite(d1) else float('nan'),
+        'r_diff_60MHz_fixed_beta_slant_m': rb60, 'r_diff_60MHz_fixed_beta_vertical_m': rb60v,
+        'r_diff_150MHz_fixed_beta_vertical_m': rb150v,
+        'D1km_60MHz_slant_blockmean_subtracted_rad2': d_bm,
+        'D1km_60MHz_vertical_blockmean_subtracted_rad2': d_bm / m2,
+        'anisotropy': ({'q': fita['q'], 'q_err_formal': fita['q_err'], 'q_err_jackknife': _jackknife(jq),
+                        'psi_deg': fita['psi_deg'], 'psi_err_formal_deg': fita['psi_err_deg'], 'psi_err_jackknife_deg': psi_jk,
+                        'beta': fita['beta'], 'r_diff_60MHz_slant_m': fita['r_diff_m'], 'n_bins': fita['n_bins'],
+                        'parameters_at_bound': fita['parameters_at_bound']}
+                       if fita.get('ok') else {'reason': fita.get('reason', 'fit failed')}),
+        'field_angle_deg': None, 'field_angle_reason': FIELD_ANGLE_REASON,
+        'nondispersive_D1km_60MHz_rad2': interp_at(nd_bins)[0], 'nondispersive_curve': _curve(nd_bins),
+        'tenmin': ten, 'curve_60MHz_angle_bins': _curve(bins2, None),
+    })
+    return rec
+
+
+def _finite(v):
+    return v is not None and isinstance(v, (int, float, np.integer, np.floating)) and bool(np.isfinite(v))
+
+
+def measurement_gate(label, fit, values, jackknife_keys):
+    """The conditions under which a fit gives NO MEASUREMENT (review 2026-12-08; objective conditions, no numeric threshold):
+    a fitted parameter at a bound of the fit (except the floor at its lower bound, a floor of zero: fit_power_law), a
+    jackknife error that is undefined or zero, or a headline value that is not finite.  values: {name: value} of the headline values and their errors; jackknife_keys: the names among them that are
+    jackknife errors.  Returns the reasons (empty: measured)."""
+    out = []
+    if fit.get('bounds_gated'):
+        out.append(f'{label}: fitted {"; ".join(fit["bounds_gated"])}')
+    jk = [k for k in jackknife_keys if not (_finite(values.get(k)) and values[k] > 0)]
+    if jk:
+        out.append(f'{label}: jackknife error undefined or zero ({", ".join(jk)})')
+    bad = [k for k, v in values.items() if k not in jackknife_keys and not _finite(v)]
+    if bad:
+        out.append(f'{label}: not finite ({", ".join(bad)})')
+    return out
+
+
+def _joint_values(dT, vT, use, r, block, m2, label):
+    """The headline values of one joint fit: the binned D(r) at 60 MHz (slant) of the fitted dT, its fit, D(1 km) with the
+    formal error from the fit's full covariance (the fitted curve's relative error at 1 km) and the jackknife over the
+    10-minute blocks, beta, r_diff at 60 and 150 MHz (slant and vertical), the floor; and the gate's reasons."""
+    x = np.nan_to_num(dT)
+    bins = _source_curve_D60(x, vT, use, r)
+    fit = fit_power_law([b['r_med'] for b in bins], [b['D'] for b in bins])
+    if not fit.get('ok'):
+        return {'reasons': [f'{label}: structure-function fit failed: {fit.get("reason")}'], 'curve_60MHz': _curve(bins)}
+    d1 = interp_at(bins)[0]
+    dfit, dfit_err = fit_D_at(fit)
+    rel_f = dfit_err / dfit if dfit > 0 else float('nan')
+    r60, r60e = rdiff_at(fit, REFERENCE_FREQ_HZ)
+    r150, r150e = rdiff_at(fit, COMPARISON_FREQ_HZ)
+    r60v, r60ve = rdiff_at(fit, REFERENCE_FREQ_HZ, m2)
+    r150v, r150ve = rdiff_at(fit, COMPARISON_FREQ_HZ, m2)
+    jk = {'D1km': [], 'beta': [], 'r60': [], 'r150': [], 'curves': {}}
+    blocks = sorted(set(block[vT.any(axis=0)].tolist()))
+    for k in blocks:
+        keep = block != k
+        bk = _source_curve_D60(x, vT & keep[None], use, r)
+        jk['curves'][k] = bk
+        fk = fit_power_law([b['r_med'] for b in bk], [b['D'] for b in bk])
+        jk['D1km'].append(interp_at(bk)[0])
+        jk['beta'].append(fk['beta'] if fk.get('ok') else float('nan'))
+        jk['r60'].append(rdiff_at(fk, REFERENCE_FREQ_HZ, m2)[0] if fk.get('ok') else float('nan'))
+        jk['r150'].append(rdiff_at(fk, COMPARISON_FREQ_HZ, m2)[0] if fk.get('ok') else float('nan'))
+    ljd = _ln_jackknife(jk['D1km'])
+    fl = fit['noise_floor']
+    out = {
+        'D1km_60MHz_slant_rad2': d1, 'D1km_60MHz_slant_err_formal_rad2': d1 * rel_f,
+        'D1km_60MHz_slant_err_jackknife_rad2': d1 * ljd,
+        'D1km_60MHz_vertical_rad2': d1 / m2, 'D1km_60MHz_vertical_err_formal_rad2': d1 / m2 * rel_f,
+        'D1km_60MHz_vertical_err_jackknife_rad2': d1 / m2 * ljd,
+        'D1km_60MHz_slant_fitted_curve_rad2': dfit,
         'beta': fit['beta'], 'beta_err_formal': fit['beta_err'], 'beta_err_jackknife': _jackknife(jk['beta']),
         'r_diff_60MHz_slant_m': r60, 'r_diff_60MHz_slant_err_formal_m': r60 * r60e,
         'r_diff_150MHz_slant_m': r150, 'r_diff_150MHz_slant_err_formal_m': r150 * r150e,
@@ -1192,27 +1376,23 @@ def analyze_source(name, sub, grid, block, enu, third):
         'r_diff_60MHz_vertical_err_jackknife_m': r60v * _ln_jackknife(jk['r60']),
         'r_diff_150MHz_vertical_m': r150v, 'r_diff_150MHz_vertical_err_formal_m': r150v * r150ve,
         'r_diff_150MHz_vertical_err_jackknife_m': r150v * _ln_jackknife(jk['r150']),
-        'r_diff_60MHz_fixed_beta_slant_m': rb60, 'r_diff_60MHz_fixed_beta_vertical_m': rb60v,
-        'r_diff_150MHz_fixed_beta_vertical_m': rb150v,
-        'noise_floor_60MHz_rad2': fit['noise_floor'], 'fit_rms_log_residual': fit['rms_log_residual'],
+        'noise_floor_60MHz_rad2': fl, 'fit_rms_log_residual': fit['rms_log_residual'],
         'fit_parameters_at_bound': fit['parameters_at_bound'],
         # the fitted beta depends on the floor and on the baselines the fit used (review 2026-12-08): both recorded
         'fit_r_min_m': fit['r_fit_min_m'], 'fit_r_max_m': fit['r_fit_max_m'], 'fit_n_bins': fit['n_bins'],
-        'noise_floor_fraction_of_D1km': fit['noise_floor'] / d1 if np.isfinite(d1) and d1 > 0 else float('nan'),
-        'D1km_60MHz_slant_minus_floor_rad2': d1 - fit['noise_floor'],
-        'D1km_60MHz_vertical_minus_floor_rad2': (d1 - fit['noise_floor']) / m2,
-        'anisotropy': ({'q': fita['q'], 'q_err_formal': fita['q_err'], 'q_err_jackknife': _jackknife(jk['q']),
-                        'psi_deg': fita['psi_deg'], 'psi_err_formal_deg': fita['psi_err_deg'], 'psi_err_jackknife_deg': psi_jk,
-                        'beta': fita['beta'], 'r_diff_60MHz_slant_m': fita['r_diff_m'], 'n_bins': fita['n_bins']}
-                       if fita.get('ok') else {'reason': fita.get('reason', 'fit failed')}),
-        'field_angle_deg': None, 'field_angle_reason': FIELD_ANGLE_REASON,
-        'nondispersive_D1km_60MHz_rad2': interp_at(nd_bins)[0], 'nondispersive_curve': _curve(nd_bins),
-        'tenmin': ten, 'curve_60MHz': _curve(bins, fit),
-        'curve_60MHz_angle_bins': _curve(bins2, None),
-        'jackknife_curves_60MHz': {int(k) + 1: [{x: b[x] for x in ('r_lo', 'r_hi', 'r_med', 'n_pairs', 'D', 'D_err')}
+        'noise_floor_fraction_of_D1km': fl / d1 if np.isfinite(d1) and d1 > 0 else float('nan'),
+        'D1km_60MHz_slant_minus_floor_rad2': d1 - fl, 'D1km_60MHz_vertical_minus_floor_rad2': (d1 - fl) / m2,
+        'curve_60MHz': _curve(bins, fit),
+        'jackknife_curves_60MHz': {int(k) + 1: [{x_: b[x_] for x_ in ('r_lo', 'r_hi', 'r_med', 'n_pairs', 'D', 'D_err')}
                                                 for b in v] for k, v in jk['curves'].items()},
-    })
-    return rec
+    }
+    head = ['D1km_60MHz_vertical_rad2', 'D1km_60MHz_vertical_err_formal_rad2', 'D1km_60MHz_vertical_err_jackknife_rad2',
+            'beta', 'beta_err_formal', 'beta_err_jackknife', 'r_diff_60MHz_vertical_m', 'r_diff_60MHz_vertical_err_formal_m',
+            'r_diff_60MHz_vertical_err_jackknife_m', 'r_diff_150MHz_vertical_m', 'r_diff_150MHz_vertical_err_formal_m',
+            'r_diff_150MHz_vertical_err_jackknife_m', 'noise_floor_60MHz_rad2']
+    out['reasons'] = measurement_gate(label, fit, {k: out[k] for k in head}, [k for k in head if 'jackknife' in k])
+    out.update(fit=fit, bins=bins, blocks=blocks)
+    return out
 
 
 def _pair_D_nocenter(x, m):
@@ -1225,12 +1405,15 @@ def _pair_D_nocenter(x, m):
         return (s2 + s2.T - 2 * X) / N, N
 
 
-def combine_sources(srcs):
+def combine_sources(srcs, label='combined fit, all subbands', secondary=False):
     """The hour's combined value over admitted sources: geometric mean of the vertical curves (bins present for every source),
-    fitted; D(1 km) as the geometric mean of the sources' values; jackknife over the blocks the same way."""
-    ok = [s for s in srcs if s.get('admitted') and np.isfinite(s.get('D1km_60MHz_vertical_rad2', float('nan')))]
-    out = {'n_sources': len(ok), 'sources': [s['source'] for s in ok]}
+    fitted; D(1 km) as the geometric mean of the sources' values; jackknife over the blocks the same way.  The combined fit
+    passes measurement_gate or the hour is 'no measurement' ('reasons').  secondary: the second fit's values only (no
+    10-minute values, anisotropy or fixed-beta fit)."""
+    ok = [s for s in srcs if s.get('admitted') and _finite(s.get('D1km_60MHz_vertical_rad2'))]
+    out = {'n_sources': len(ok), 'sources': [s['source'] for s in ok], 'reasons': []}
     if not ok:
+        out['reasons'].append('no admitted source')
         return out
 
     def comb_curve(curves, m2s):
@@ -1251,7 +1434,6 @@ def combine_sources(srcs):
     m2s = [s['slant_factor_sq_mean'] for s in ok]
     curve = comb_curve([s['curve_60MHz'] for s in ok], m2s)
     fit = fit_power_law([b['r_med'] for b in curve], [b['D'] for b in curve])
-    fitb = fit_power_law([b['r_med'] for b in curve], [b['D'] for b in curve], beta_fixed=FIXED_BETA)
     d = [s['D1km_60MHz_vertical_rad2'] for s in ok]
     dcomb = math.exp(np.mean(np.log(d)))
     rel_f = math.sqrt(sum((s['D1km_60MHz_vertical_err_formal_rad2'] / s['D1km_60MHz_vertical_rad2']) ** 2 for s in ok)) / len(ok)
@@ -1259,20 +1441,16 @@ def combine_sources(srcs):
     jd, jb, jr60, jr150 = [], [], [], []
     for k in blocks:
         ck = comb_curve([s['jackknife_curves_60MHz'][k] for s in ok], m2s)
-        if not ck:
-            continue
-        fk = fit_power_law([b['r_med'] for b in ck], [b['D'] for b in ck])
-        jd.append(interp_at(ck)[0])
+        fk = fit_power_law([b['r_med'] for b in ck], [b['D'] for b in ck]) if ck else {'ok': False}
+        jd.append(interp_at(ck)[0] if ck else float('nan'))
         jb.append(fk['beta'] if fk.get('ok') else float('nan'))
         jr60.append(rdiff_at(fk, REFERENCE_FREQ_HZ)[0] if fk.get('ok') else float('nan'))
         jr150.append(rdiff_at(fk, COMPARISON_FREQ_HZ)[0] if fk.get('ok') else float('nan'))
-    big = max(ok, key=lambda s: s['D1km_60MHz_vertical_rad2'])
     dmf = [s.get('D1km_60MHz_vertical_minus_floor_rad2', float('nan')) for s in ok]
     dmf_comb = (math.exp(np.mean(np.log(dmf))) if all(np.isfinite(x) and x > 0 for x in dmf) else float('nan'))
     out.update({'D1km_60MHz_vertical_rad2': dcomb, 'D1km_60MHz_vertical_minus_floor_rad2': dmf_comb,
                 'D1km_60MHz_vertical_err_formal_rad2': dcomb * rel_f,
-                'D1km_60MHz_vertical_err_jackknife_rad2': dcomb * _ln_jackknife(jd) if jd else float('nan'),
-                'D1km_60MHz_vertical_largest': {'source': big['source'], 'value_rad2': big['D1km_60MHz_vertical_rad2']},
+                'D1km_60MHz_vertical_err_jackknife_rad2': dcomb * _ln_jackknife(jd),
                 'curve_60MHz_vertical': _curve(curve, fit if fit.get('ok') else None)})
     if fit.get('ok'):
         r60, r60e = rdiff_at(fit, REFERENCE_FREQ_HZ)
@@ -1288,6 +1466,21 @@ def combine_sources(srcs):
                     'noise_floor_fraction_of_D1km': fit['noise_floor'] / dcomb if dcomb > 0 else float('nan')})
     else:
         out['fit_reason'] = fit.get('reason')
+        out['reasons'].append(f'{label}: fit failed: {fit.get("reason")}')
+    head = ['D1km_60MHz_vertical_rad2', 'D1km_60MHz_vertical_err_formal_rad2', 'D1km_60MHz_vertical_err_jackknife_rad2',
+            'beta', 'beta_err_formal', 'beta_err_jackknife', 'r_diff_60MHz_m', 'r_diff_60MHz_err_formal_m',
+            'r_diff_60MHz_err_jackknife_m', 'r_diff_150MHz_m', 'r_diff_150MHz_err_formal_m', 'r_diff_150MHz_err_jackknife_m',
+            'noise_floor_60MHz_vertical_rad2']
+    out['reasons'] += measurement_gate(label, fit if fit.get('ok') else {}, {k: out.get(k) for k in head},
+                                       [k for k in head if 'jackknife' in k])
+    if secondary:
+        return out
+    big = max(ok, key=lambda s: s['D1km_60MHz_vertical_rad2'])
+    out['D1km_60MHz_vertical_largest'] = {'source': big['source'], 'value_rad2': big['D1km_60MHz_vertical_rad2']}
+    bm = [s.get('D1km_60MHz_vertical_blockmean_subtracted_rad2', float('nan')) for s in ok]
+    out['D1km_60MHz_vertical_blockmean_subtracted_rad2'] = (math.exp(np.mean(np.log(bm))) if all(_finite(x) and x > 0 for x in bm)
+                                                            else float('nan'))
+    fitb = fit_power_law([b['r_med'] for b in curve], [b['D'] for b in curve], beta_fixed=FIXED_BETA)
     if fitb.get('ok'):
         out['r_diff_60MHz_fixed_beta_m'] = rdiff_at(fitb, REFERENCE_FREQ_HZ)[0]
         out['r_diff_150MHz_fixed_beta_m'] = rdiff_at(fitb, COMPARISON_FREQ_HZ)[0]
@@ -1315,8 +1508,10 @@ def exclusion_status(lst, date, bands, decisions=None, skip=False):
             'note': 'a measurement, not a co-add or a search: excluded hours are computed and marked (design section 1)'}
 
 
-def analyze_hour(reduced, enu=None, pos_prov=None, excl=None):
-    """The hour record from its reduced products (one per subband)."""
+def analyze_hour(reduced, enu=None, pos_prov=None, excl=None, third_order=False):
+    """The hour record from its reduced products (one per subband).  third_order: fit the nu^-3 term (the --third-order
+    option, for study; off by default after review 2026-12-08: on two real hours the fitted term was 0.21-0.23 rad rms at
+    60 MHz and raised the floor 11-14 fold; tec_fit says where it enters)."""
     if not reduced:
         _refuse('no reduced products for the hour')
     dates = {r['date'] for r in reduced}
@@ -1342,8 +1537,7 @@ def analyze_hour(reduced, enu=None, pos_prov=None, excl=None):
     reduced = sorted(reduced, key=lambda r: float(np.nanmean(r['arrays']['frequencies_hz'])))
     grid, idx = time_grid([r['arrays']['times_mjd_seconds'] for r in reduced])
     block, outside, slot_prov = block_index(grid, lst, date)
-    lowest = min(float(np.min(r['arrays']['frequencies_hz'])) for r in reduced)
-    third = lowest < THIRD_ORDER_BELOW_HZ
+    third = bool(third_order)
     names = []
     for r in reduced:
         for n in r['names']:
@@ -1355,7 +1549,7 @@ def analyze_hour(reduced, enu=None, pos_prov=None, excl=None):
         sub = []
         for r, ix in zip(reduced, idx):
             a = r['arrays']
-            e = {'band': r['band'], 'present': name in r['names']}
+            e = {'band': r['band'], 'present': name in r['names'], 'freq_min_hz': float(np.min(a['frequencies_hz']))}
             T = len(a['times_mjd_seconds'])
             if e['present']:
                 s = r['names'].index(name)
@@ -1377,11 +1571,21 @@ def analyze_hour(reduced, enu=None, pos_prov=None, excl=None):
             sub.append(e)
         sources.append(analyze_source(name, sub, grid, block, enu, third))
     comb = combine_sources(sources)
+    a40 = [dict(s['above_40MHz'], source=s['source'], slant_factor_sq_mean=s['slant_factor_sq_mean']) for s in sources
+           if 'above_40MHz' in s]
+    comb40 = combine_sources(a40, 'combined fit, subbands above 40 MHz', secondary=True)
+    comb40['status'] = 'measured' if comb40['n_sources'] and not comb40['reasons'] else 'no measurement'
+    if comb40['status'] != 'measured':
+        comb40['no_measurement_reasons'] = {s['source']: (s.get('above_40MHz') or s)['reasons'] or ['not admitted']
+                                            for s in sources}
+        if comb40['n_sources']:
+            comb40['no_measurement_reasons']['combined'] = comb40['reasons']
     dt = float(np.median(np.diff(grid))) if len(grid) > 1 else 10.031
     rec = {'record': 'ionospheric diffractive scale, one hour', 'schema': RECORD_SCHEMA, 'created_utc': _utcnow(),
-           'code': _code_version(), 'settings': _settings(), 'name_fields': NAME_FIELDS, 'date': date, 'lst': lst,
+           'code': _code_version(fit=True), 'settings': _settings(fit=True), 'name_fields': NAME_FIELDS, 'date': date, 'lst': lst,
            'utc_start': _mjds_to_iso(grid[0] - dt / 2), 'utc_end': _mjds_to_iso(grid[-1] + dt / 2), 'n_snapshots': int(len(grid)),
-           'ten_minute_slots': slot_prov, 'third_order_term': third,
+           'ten_minute_slots': slot_prov, 'third_order_requested': third,
+           'third_order_term': any(s.get('third_order_term') for s in sources),
            'subbands': [{'band': r['band'], 'freq_min_hz': float(np.min(r['arrays']['frequencies_hz'])),
                          'freq_max_hz': float(np.max(r['arrays']['frequencies_hz'])), 'n_channels': int(len(r['arrays']['frequencies_hz'])),
                          'n_snapshots': int(len(r['arrays']['times_mjd_seconds'])), 'reduced_file': r['path'],
@@ -1394,12 +1598,15 @@ def analyze_hour(reduced, enu=None, pos_prov=None, excl=None):
     from exopipe.common import config as cfg
     rec['subbands_missing'] = [b for b in cfg.ALL_SUBBANDS if b not in bands]
     rec['combined'] = comb
+    rec['combined_above_40MHz'] = comb40
     rec['sources'] = sources
-    if comb['n_sources']:
+    if comb['n_sources'] and not comb['reasons']:
         rec['status'] = 'measured'
     else:
         rec['status'] = 'no measurement'
         rec['no_measurement_reasons'] = {s['source']: s['reasons'] or ['not admitted'] for s in sources}
+        if comb['n_sources']:                     # admitted sources, but the combined fit failed the gate
+            rec['no_measurement_reasons']['combined'] = comb['reasons']
     return rec
 
 
@@ -1412,16 +1619,38 @@ SOURCE_COLUMNS = ['date', 'lst', 'source', 'admitted', 'reasons', 'elevation_min
                   'r_diff_60MHz_vertical_m', 'r_diff_60MHz_vertical_err_formal_m', 'r_diff_60MHz_vertical_err_jackknife_m',
                   'r_diff_150MHz_vertical_m', 'r_diff_150MHz_vertical_err_formal_m', 'r_diff_60MHz_fixed_beta_vertical_m',
                   'noise_floor_60MHz_rad2', 'noise_floor_fraction_of_D1km', 'fit_r_min_m', 'fit_r_max_m', 'fit_n_bins', 'q',
-                  'psi_deg', 'field_angle_deg', 'nondispersive_D1km_60MHz_rad2']
+                  'psi_deg', 'field_angle_deg', 'nondispersive_D1km_60MHz_rad2', 'D1km_60MHz_slant_blockmean_subtracted_rad2',
+                  'r_diff_150MHz_vertical_err_jackknife_m', 'third_order_term']
+
+
+def _a40(k):
+    """The column name of a second-fit (subbands above 40 MHz) value: the suffix goes before the unit."""
+    for unit in ('_rad2', '_m'):
+        if k.endswith(unit):
+            return k[:-len(unit)] + '_above40MHz' + unit
+    return k + '_above40MHz'
+
+
+A40_SOURCE_KEYS = ['admitted', 'reasons', 'D1km_60MHz_slant_rad2', 'D1km_60MHz_slant_err_formal_rad2',
+                   'D1km_60MHz_slant_err_jackknife_rad2', 'beta', 'beta_err_formal', 'beta_err_jackknife',
+                   'r_diff_60MHz_vertical_m', 'r_diff_60MHz_vertical_err_jackknife_m', 'r_diff_150MHz_vertical_m',
+                   'r_diff_150MHz_vertical_err_jackknife_m',
+                   'noise_floor_60MHz_rad2', 'noise_floor_fraction_of_D1km']
+A40_NIGHT_KEYS = ['D1km_60MHz_vertical_rad2', 'D1km_60MHz_vertical_err_formal_rad2', 'D1km_60MHz_vertical_err_jackknife_rad2',
+                  'beta', 'beta_err_formal', 'beta_err_jackknife', 'r_diff_60MHz_m', 'r_diff_60MHz_err_jackknife_m',
+                  'r_diff_150MHz_m', 'r_diff_150MHz_err_jackknife_m', 'noise_floor_60MHz_vertical_rad2',
+                  'noise_floor_fraction_of_D1km']
+SOURCE_COLUMNS += [_a40(k) for k in A40_SOURCE_KEYS]
 DR_COLUMNS = ['date', 'lst', 'source', 'curve', 'freq_mean_hz', 'r_lo_m', 'r_hi_m', 'r_med_m', 'n_pairs', 'D_rad2', 'D_err_rad2',
               'D_fit_rad2', 'residual_log']
 NIGHT_COLUMNS = ['date', 'lst', 'status', 'utc_start', 'utc_end', 'n_subbands', 'n_sources_admitted', 'sources_admitted',
                  'D1km_60MHz_vertical_rad2', 'D1km_60MHz_vertical_err_formal_rad2', 'D1km_60MHz_vertical_err_jackknife_rad2',
                  'D1km_60MHz_vertical_minus_floor_rad2', 'r_diff_60MHz_m', 'r_diff_60MHz_err_formal_m',
-                 'r_diff_60MHz_err_jackknife_m', 'r_diff_150MHz_m',
+                 'r_diff_60MHz_err_jackknife_m', 'r_diff_150MHz_m', 'r_diff_150MHz_err_formal_m', 'r_diff_150MHz_err_jackknife_m',
                  'beta', 'beta_err_formal', 'beta_err_jackknife', 'r_diff_60MHz_fixed_beta_m', 'noise_floor_60MHz_vertical_rad2',
-                 'noise_floor_fraction_of_D1km', 'fit_r_min_m', 'fit_r_max_m', 'hour_excluded_full', 'excluded_subbands', 'record',
-                 'refusal', 'reasons']
+                 'noise_floor_fraction_of_D1km', 'fit_r_min_m', 'fit_r_max_m', 'D1km_60MHz_vertical_blockmean_subtracted_rad2',
+                 'third_order_term', 'status_above40MHz'] + [_a40(k) for k in A40_NIGHT_KEYS] + [
+                 'reasons_above40MHz', 'hour_excluded_full', 'excluded_subbands', 'record', 'refusal', 'reasons']
 
 
 def _fmt(v):
@@ -1476,8 +1705,9 @@ def source_rows(rec):
         row.update(date=rec['date'], lst=rec['lst'], reasons=s['reasons'],
                    elevation_min_deg=(s.get('elevation_deg') or {}).get('min'),
                    elevation_max_deg=(s.get('elevation_deg') or {}).get('max'),
-                   converged_fraction_min=min(s['converged_fraction_by_subband'].values()) if s.get('converged_fraction_by_subband') else None,
                    q=an.get('q'), psi_deg=an.get('psi_deg'))
+        a40 = s.get('above_40MHz') or {}
+        row.update({_a40(k): a40.get(k) for k in A40_SOURCE_KEYS})
         rows.append(row)
     return rows
 
@@ -1507,12 +1737,21 @@ def dr_rows(rec):
 def night_row(rec, record_name):
     c = rec.get('combined', {})
     ex = rec.get('exclusion', {})
-    reasons = '' if rec.get('status') == 'measured' else json.dumps(rec.get('no_measurement_reasons', {}))
-    return dict(date=rec['date'], lst=rec['lst'], status=rec['status'], utc_start=rec['utc_start'], utc_end=rec['utc_end'],
-                n_subbands=len(rec['subbands']), n_sources_admitted=c.get('n_sources', 0), sources_admitted=c.get('sources', []),
-                hour_excluded_full=ex.get('hour_excluded_full') if ex.get('checked') else None,
-                excluded_subbands=ex.get('excluded_subbands') if ex.get('checked') else None, record=record_name,
-                reasons=reasons, **{k: c.get(k) for k in NIGHT_COLUMNS if k in c})
+    measured = rec.get('status') == 'measured'
+    reasons = '' if measured else json.dumps(rec.get('no_measurement_reasons', {}))
+    c40 = rec.get('combined_above_40MHz') or {}
+    m40 = c40.get('status') == 'measured'
+    row = dict(date=rec['date'], lst=rec['lst'], status=rec['status'], utc_start=rec['utc_start'], utc_end=rec['utc_end'],
+               n_subbands=len(rec['subbands']), n_sources_admitted=c.get('n_sources', 0), sources_admitted=c.get('sources', []),
+               hour_excluded_full=ex.get('hour_excluded_full') if ex.get('checked') else None,
+               excluded_subbands=ex.get('excluded_subbands') if ex.get('checked') else None, record=record_name,
+               reasons=reasons, third_order_term=rec.get('third_order_term'), status_above40MHz=c40.get('status'),
+               reasons_above40MHz='' if m40 else json.dumps(c40.get('no_measurement_reasons', {})))
+    if measured:                                   # a 'no measurement' hour has reasons, never a value
+        row.update({k: c.get(k) for k in NIGHT_COLUMNS if k in c and k != 'reasons'})
+    if m40:
+        row.update({_a40(k): c40.get(k) for k in A40_NIGHT_KEYS})
+    return row
 
 
 def _provenance_short(rec):
@@ -1653,7 +1892,8 @@ def plot_hour(rec, path):
 # =================================================================================================================================
 # commands
 # =================================================================================================================================
-def fit_hour(paths, out_dir, positions_file=None, decisions=None, no_exclusions=False, plot=True, reduced_bytes=None):
+def fit_hour(paths, out_dir, positions_file=None, decisions=None, no_exclusions=False, plot=True, reduced_bytes=None,
+             third_order=False):
     """Fit one hour from its reduced band-hours.  ``reduced_bytes`` ({path: bytes}): reduced products not yet on disk; they are
     placed together with the hour's products, so a refusal anywhere leaves nothing of this hour from this run."""
     reduced_bytes = reduced_bytes or {}
@@ -1664,7 +1904,7 @@ def fit_hour(paths, out_dir, positions_file=None, decisions=None, no_exclusions=
         enu, pos_prov = antenna_enu(pos, reduced[0]['arrays']['antenna_indices'], positions_file)
     bands = [r['band'] for r in reduced]
     excl = exclusion_status(reduced[0]['lst'], reduced[0]['date'], bands, decisions, no_exclusions)
-    rec = analyze_hour(reduced, enu, pos_prov, excl)
+    rec = analyze_hour(reduced, enu, pos_prov, excl, third_order=third_order)
     dsts = write_hour(rec, out_dir, plot=plot, extra=reduced_bytes)
     return rec, dsts
 
@@ -1682,7 +1922,8 @@ def find_peel_files(folders):
     return [p for p in out if PEEL_NAME_RE.match(os.path.basename(p))]
 
 
-def run(folders, out_dir, positions_file=None, decisions=None, no_exclusions=False, workers=1, plot=True, log=print):
+def run(folders, out_dir, positions_file=None, decisions=None, no_exclusions=False, workers=1, plot=True, log=print,
+        third_order=False):
     """Every hour found in the folders: reduce each band-hour, fit each hour, write one table per night.  An hour's reduced
     products and hour products are placed together after its fit, so a refused band-hour or fit refuses its hour with nothing
     of it written by this run; an earlier run's record of the hour stays, and the night table reports the refusal with its
@@ -1720,9 +1961,58 @@ def run(folders, out_dir, positions_file=None, decisions=None, no_exclusions=Fal
             for _, _, summ in results:
                 log(f'reduced {summ["band"]} {date} {lst}: {summ["snapshots"]} snapshots, {summ["total_s"]} s')
             reduced_bytes = {p: raw for p, raw, _ in results}
-            rec, dsts = fit_hour(list(reduced_bytes), out_dir, positions_file, decisions, no_exclusions, plot, reduced_bytes)
+            rec, dsts = fit_hour(list(reduced_bytes), out_dir, positions_file, decisions, no_exclusions, plot, reduced_bytes,
+                                 third_order)
             row = night_row(rec, os.path.basename(dsts['record']))
             log(f'hour {lst} {date}: {rec["status"]} ({time.time() - t0:.0f} s)')
+        except DiffScaleRefusal as e:
+            refused += 1
+            row = dict(date=date, lst=lst, status='refused', refusal=str(e), reasons=str(e))
+            log(f'REFUSED hour {lst} {date} (nothing of it written by this run): {e}')
+        rows_by_night.setdefault(date, []).append(row)
+    for date, rows in rows_by_night.items():
+        write_night_table(out_dir, date, rows, folders, log)
+    return refused
+
+
+def find_reduced_files(folders):
+    """Reduced band-hour products (diffscaleReduced_*.npz) in each folder and in <folder>/reduced/ (no deeper search)."""
+    out = []
+    for f in folders:
+        for p in (os.path.join(f, TARGETS['reduced'] + '_*.npz'), os.path.join(f, 'reduced', TARGETS['reduced'] + '_*.npz')):
+            out.extend(glob.glob(p))
+    return sorted(set(os.path.abspath(p) for p in out))
+
+
+def refit(folders, out_dir, positions_file=None, decisions=None, no_exclusions=False, plot=True, log=print, third_order=False):
+    """Fit and tabulate every hour from folders of reduced products, without the peel solutions (review 2026-12-08: under
+    Gregg's decision 2 most nights keep only the reduced product).  Hours are grouped by the date and LST stored in each
+    product; each hour is fitted and written as by 'run' (the reduced products are read, never rewritten), and one table per
+    night is written.  A refused hour writes nothing of it; an earlier record stays and the night table reports the refusal.
+    Returns the number of refused hours."""
+    files = find_reduced_files(folders)
+    if not files:
+        _refuse(f'no {TARGETS["reduced"]}_*.npz files in {folders} or their reduced/ folders')
+    for f in files:
+        if os.path.realpath(os.path.dirname(f)) == os.path.realpath(out_dir):
+            _refuse(f'--out {out_dir} holds the reduced inputs: give a separate output directory (or their parent)')
+    hours = {}
+    for f in files:
+        try:
+            with open(f, 'rb') as fh:                 # an ordinary read (no memory map on Lustre); only two scalars are parsed
+                with np.load(io.BytesIO(fh.read()), allow_pickle=False) as z:
+                    key = (str(z['date']), str(z['lst']))
+        except Exception as e:                         # any failure to read a product refuses the command
+            _refuse(f'{f}: not a readable reduced product ({e}); nothing was written')
+        hours.setdefault(key, []).append(f)
+    rows_by_night = {}
+    refused = 0
+    for (date, lst), fl in sorted(hours.items()):
+        t0 = time.time()
+        try:
+            rec, dsts = fit_hour(fl, out_dir, positions_file, decisions, no_exclusions, plot, None, third_order)
+            row = night_row(rec, os.path.basename(dsts['record']))
+            log(f'hour {lst} {date}: {rec["status"]} from {len(fl)} reduced subbands ({time.time() - t0:.0f} s)')
         except DiffScaleRefusal as e:
             refused += 1
             row = dict(date=date, lst=lst, status='refused', refusal=str(e), reasons=str(e))
@@ -1760,8 +2050,8 @@ def write_night_table(out_dir, date, run_rows, folders, log=print):
             rows[r['lst']] = r
     ordered = sorted(rows.values(), key=lambda r: (not r.get('utc_start'), r.get('utc_start') or '', r['lst']))
     name = product_name('night', None, date=date, n_hours=len(ordered), ext='.csv')
-    prov = {'product': 'diffractive scale, night table', 'code': _code_version(), 'created_utc': _utcnow(),
-            'folders': [os.path.abspath(f) for f in folders], 'settings': _settings()}
+    prov = {'product': 'diffractive scale, night table', 'code': _code_version(fit=True), 'created_utc': _utcnow(),
+            'folders': [os.path.abspath(f) for f in folders], 'settings': _settings(fit=True)}
     text = _csv_text(NIGHT_COLUMNS, ordered, prov)
     dst = os.path.join(out_dir, name)
     with placement.atomic(dst, tag='diffscale') as tmp:
@@ -1794,17 +2084,26 @@ def main(argv=None):
                                              'solutions (<band>_<date>_<LST>_sky.npz, schema 2).')
     sp = ap.add_subparsers(dest='cmd', required=True)
     for name, hlp in (('reduce', 'reduce band-hour peel-solution files'), ('fit', 'fit one hour from its reduced files'),
-                      ('run', 'reduce and fit every hour in folders of peel solutions')):
+                      ('run', 'reduce and fit every hour in folders of peel solutions'),
+                      ('refit', 'fit and tabulate every hour in folders of reduced products (no peel solutions needed)')):
         p = sp.add_parser(name, help=hlp)
         p.add_argument('inputs', nargs='+', help={'reduce': 'sky peel-solution files', 'fit': 'reduced .npz files of one hour',
-                                                  'run': 'folders holding peel solutions'}[name])
+                                                  'run': 'folders holding peel solutions',
+                                                  'refit': 'folders holding diffscaleReduced_*.npz (or a reduced/ folder of '
+                                                           'them)'}[name])
         p.add_argument('--out', required=True, help='output directory (never an input folder)')
-        p.add_argument('--positions', help='antenna positions CSV (index,x_m,y_m,z_m ITRF or index,east_m,north_m,up_m); '
-                                           'default: the ANTENNA subtable of the bandpass table named in the metadata')
-        if name in ('fit', 'run'):
+        p.add_argument('--positions', help='antenna positions CSV (index,x_m,y_m,z_m ITRF or index,east_m,north_m,up_m), '
+                                           'e.g. tests/fixtures/ovro_lwa_352_antenna_positions_itrf.csv in this repository '
+                                           '(the 352 antennas in ITRF); default: the ANTENNA subtable of the bandpass table '
+                                           'named in the peel metadata')
+        if name in ('fit', 'run', 'refit'):
             p.add_argument('--decisions', help='data_decisions.csv for the exclusion status (default: the pipeline\'s)')
             p.add_argument('--no-exclusions', action='store_true', help='record no exclusion status (outside the pipeline)')
             p.add_argument('--no-plot', action='store_true', help='skip the PNG diagnostic')
+            p.add_argument('--third-order', action='store_true',
+                           help='fit the nu^-3 term (for study; off by default): per antenna and snapshot, where the antenna '
+                                f'has {THIRD_ORDER_MIN_SUBBANDS} or more valid subbands, one of them below '
+                                f'{THIRD_ORDER_BELOW_HZ / 1e6:.0f} MHz')
         if name == 'run':
             p.add_argument('--workers', type=int, default=1, help='parallel band-hour reductions (at most 6 on Lustre)')
     a = ap.parse_args(argv)
@@ -1822,13 +2121,17 @@ def main(argv=None):
                 print(json.dumps(summ))
             return 0
         if a.cmd == 'fit':
-            rec, dsts = fit_hour(a.inputs, a.out, a.positions, a.decisions, a.no_exclusions, not a.no_plot)
+            rec, dsts = fit_hour(a.inputs, a.out, a.positions, a.decisions, a.no_exclusions, not a.no_plot,
+                                 third_order=a.third_order)
             c = rec['combined']
             print(json.dumps({'status': rec['status'], 'products': dsts, 'n_sources': c.get('n_sources'),
                               'D1km_60MHz_vertical_rad2': c.get('D1km_60MHz_vertical_rad2'),
                               'r_diff_60MHz_m': c.get('r_diff_60MHz_m'), 'beta': c.get('beta')}, default=_json_default))
             return 0
-        n = run(a.inputs, a.out, a.positions, a.decisions, a.no_exclusions, a.workers, not a.no_plot)
+        if a.cmd == 'refit':
+            n = refit(a.inputs, a.out, a.positions, a.decisions, a.no_exclusions, not a.no_plot, third_order=a.third_order)
+            return REFUSED_EXIT_CODE if n else 0
+        n = run(a.inputs, a.out, a.positions, a.decisions, a.no_exclusions, a.workers, not a.no_plot, third_order=a.third_order)
         return REFUSED_EXIT_CODE if n else 0
     except DiffScaleRefusal as e:
         print(f'REFUSED: {e}', file=sys.stderr)
