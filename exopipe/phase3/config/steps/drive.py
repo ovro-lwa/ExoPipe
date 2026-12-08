@@ -89,21 +89,22 @@ class driver(_Section):
     # day): `serve --stages retire --retire-apply` - the dry run (its plan written) and that plan applied, keeping what
     # lib/serve/versions.py RETENTION keeps (the pointer's version, the newest serve.RUN_VERSIONS_KEEP sealed versions, held
     # versions, live builds, an owed catch-up's old version) and, unattended, every adopted legacy run - on the host that
-    # holds the served runs (site REVIEW_HOST, where pages.PLACE_TARGET places them). NOT SCHEDULED (every_h 0) until Gregg
-    # confirms an unattended retire; scheduling it also needs the review server's cached page builds to hold the version
-    # they serve (versions.hold), which they do not yet: a daily retire could delete a version a cached page still serves.
-    # The cadence then proposed: daily, `--set driver.PERIODIC[serve-retire-sublst][every_h]=24`. The per-LST runs
-    # Run_SLST<hh>B are versioned too and have no entry (the serve step documents retire for the cumulative sub-LST run and
-    # the deep run only).
+    # holds the served runs (site REVIEW_HOST, where pages.PLACE_TARGET places them). DAILY (every_h 24): Gregg approved an
+    # unattended retire on 2026-12-08 ("Sure"), and the review server's page backends hold the versions their pages read
+    # while a page built on them is served or saved (lib/serve/two_port.py take_holds; versions.py HOLDS), so a daily retire
+    # never deletes a version a built page, a page being swapped in or a saved page state still reads. The hub must run that
+    # code before the first scheduled retire (a front restart on a new tree also holds for the backends it adopts,
+    # Backends._holds_round). The per-LST runs Run_SLST<hh>B are versioned too and have no entry (the serve step documents
+    # retire for the cumulative sub-LST run and the deep run only).
     PERIODIC = {'tess-orbits': {'argv': ('-m', 'exopipe.phase3.lib.pages.tess_orbits'), 'every_h': 24, 'tier': 'backlog',
                                 'cpus': 1, 'mem': '2G', 'time': '00:15:00'},
                 'serve-retire-sublst': {'argv': ('-m', 'exopipe.phase3', 'serve', '--tier', 'sublst', '--stages', 'retire',
                                                  '--retire-apply', '--cores', 'none'),
-                                        'every_h': 0, 'tier': 'backlog', 'site_host': 'REVIEW_HOST',
+                                        'every_h': 24, 'tier': 'backlog', 'site_host': 'REVIEW_HOST',
                                         'cpus': 1, 'mem': '4G', 'time': '02:00:00'},
                 'serve-retire-deep': {'argv': ('-m', 'exopipe.phase3', 'serve', '--tier', 'deep', '--run', '{deep_run}',
                                                '--stages', 'retire', '--retire-apply', '--cores', 'none'),
-                                      'every_h': 0, 'tier': 'backlog', 'site_host': 'REVIEW_HOST',
+                                      'every_h': 24, 'tier': 'backlog', 'site_host': 'REVIEW_HOST',
                                       'cpus': 1, 'mem': '4G', 'time': '02:00:00'}}
     # The hour's production record in the retention table (cutover row 40; retention.RAW_ROOT and lib/retention/table.py):
     # once an hour's chain has ended and its closing job has run, the driver can run `exopipe3 retention record` for it (the

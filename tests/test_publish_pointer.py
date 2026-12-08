@@ -298,7 +298,7 @@ def test_retention():
     dead = new_version(U, 'H')                 # an abandoned build
     placer_gone(dead)
     held = vs[0]
-    os.makedirs(held.path('holds'))
+    os.makedirs(held.path('holds'), exist_ok=True)   # made with the version (0o2775)
     hold_file = held.path('holds/x.json')
     versions._atomic_json(hold_file, versions.me('a build reading it'), place=False)
     other = f'{d}/Run_X_old_link'
@@ -327,7 +327,7 @@ def test_retention():
     r = TV.plan_consistent(res['plan'])
     check('retire_plan content test (dry run)', r[0], r)
     check('a plan for another keep refuses', 'not for' in (refuses(versions.retire, U, keep=3, plan=res['plan']) or ''))
-    os.makedirs(vs[2].path('holds'))
+    os.makedirs(vs[2].path('holds'), exist_ok=True)
     versions._atomic_json(vs[2].path('holds/late.json'), versions.me('a build that started after the dry run'), place=False)
     why = refuses(versions.retire, U, keep=2, plan=res['plan'])
     check('a plan that went stale (a planned version is now held) refuses with nothing deleted', why and 'no longer' in why

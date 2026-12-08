@@ -49,7 +49,7 @@ Checked:
     record is in the table; a failed hour: none;
 22. a periodic job with 'site_host' runs on that site key's host (not submitted while it is not set), with runner.CHAIN_VARS
     filled into its argv and the driver's --config / --set / --ruling-for appended, and is held by the partition check; the
-    TESS refresh accepts them; the production retire entries are not scheduled (every_h 0);
+    TESS refresh accepts them; the production retire entries are scheduled daily (every_h 24: Gregg 2026-12-08);
 23. the retention record's bounds: an exception is the hour's error (ALARM, the pass goes on); a record that runs too long
     is timed out; a pass runs at most driver.RETENTION_PASS_MAX records and starts none after RETENTION_PASS_BUDGET_S;
     `drive retention-skip` needs a reason, finishes an hour waiting for its record with 'skipped' (reason, user, the
@@ -1093,17 +1093,17 @@ def test_periodic_site_host_and_vars():
             tess_orbits.refresh = real
         assert rc == 0 and got == {'table': os.path.join(S.d, 't.csv'), 'poll': 7}, got
         assert CFG.runner.JOBS_ROOT == S.jobs_root                     # the --config file applied
-    # production config: the served-version retention on the review host, applying its own dry run, NOT SCHEDULED until
-    # Gregg confirms an unattended retire
+    # production config: the served-version retention on the review host, applying its own dry run, DAILY (Gregg approved an
+    # unattended retire on 2026-12-08; the review server's page backends hold the versions their pages read)
     from exopipe.phase3.config.steps.drive import driver as D
     for name, tier in (('serve-retire-sublst', 'sublst'), ('serve-retire-deep', 'deep')):
         p = D.PERIODIC[name]
-        assert p['every_h'] == 0 and p['site_host'] == 'REVIEW_HOST' and p['tier'] == 'backlog', p
+        assert p['every_h'] == 24 and p['site_host'] == 'REVIEW_HOST' and p['tier'] == 'backlog', p
         a = list(p['argv'])
         assert a[a.index('--tier') + 1] == tier and a[a.index('--stages') + 1] == 'retire' and '--retire-apply' in a, a
     assert '{deep_run}' in D.PERIODIC['serve-retire-deep']['argv']
     print('  22 periodic jobs on a site host, runner.CHAIN_VARS filled in, the steps\' config forwarded, held by the '
-          'partition check; the retire entries unscheduled: ok')
+          'partition check; the retire entries daily: ok')
 
 
 def main():

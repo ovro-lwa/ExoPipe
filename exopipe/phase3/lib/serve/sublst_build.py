@@ -1052,7 +1052,7 @@ def retire_stage(run, plan, args):
     """RETENTION (unit sublst_<run>_retire): versions.retire on U - a dry run without --retire-plan (the plan written, its
     path in the record; nothing deleted), the planned deletions with it; with --retire-apply the dry run and then the plan it
     wrote applied (versions.retire derives it again under the lock and refuses, deleting nothing, if it went stale): the
-    per-hour driver's scheduled retention (driver.PERIODIC, not scheduled until Gregg confirms an unattended retire). The
+    per-hour driver's scheduled retention (driver.PERIODIC: daily since Gregg approved an unattended retire, 2026-12-08). The
     unattended --retire-apply always keeps every adopted legacy run (versions keep_adopted); only a reviewed --retire-plan
     retires one. A leftover R/.retiring_<vid> of a deletion that did not finish is finished and reported. Returns the unit."""
     plan_path = getattr(args, 'retire_plan', None)
