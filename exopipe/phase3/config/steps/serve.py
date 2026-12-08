@@ -424,6 +424,12 @@ class serve(_Section):
     TWO_PORT_SERVER_ENV = {'NUMPY_MADVISE_HUGEPAGE': '0', 'OMP_NUM_THREADS': '1', 'OPENBLAS_NUM_THREADS': '1',
                            'MKL_NUM_THREADS': '1', 'NUMEXPR_NUM_THREADS': '1'}
     TWO_PORT_NICE = 10
+    # the hub's directories - ONE source for every command that starts a front (register.hub_dirs: server_argv, server_command,
+    # hub_cutover): its socket directory, under the user's runtime directory (two_port.runtime_dir: $XDG_RUNTIME_DIR, else
+    # /run/user/<uid>) - short, as a Unix socket path must be - and, for the hub on HUB_PORT only, the node-local directory of
+    # its pages' saved states (a crashed or retired backend is restored from it in seconds; a parity server keeps none)
+    TWO_PORT_SOCK_NAME = 'two_port_{review_port}'
+    TWO_PORT_STATE_DIR = '/fast/gh/two_port_state'
     # THE PUBLISH MARKER (two_port.HOLD_FILE in the run directory; production's deep publish marker, exopipe_ops 4a39c6b): the
     # deep views stage writes it while it rewrites the served run in place, the run's registration removes it (renamed
     # .removed_<UTC>, deep_reregister_after_publish_20261031.py:79-81); a page built meanwhile shows this text as a banner

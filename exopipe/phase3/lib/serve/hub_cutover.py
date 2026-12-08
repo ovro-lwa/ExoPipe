@@ -14,21 +14,32 @@ old one has ended. Everything that takes time happens before, while the old fron
      backends at once and waits for the ports.
   4. SWITCH: the old front is sent SIGKILL (its exact pid, its start time and command line checked): its listening
      sockets close at once (on SIGTERM dcbd9dd's front calls shutdown() but not server_close() and stops its per-tree
-     backends one after another, up to 10 s each, with the ports still bound). The new front binds the ports within 20 ms;
-     the old front's backends (its children when checked just before) are stopped by their exact pids (SIGTERM, SIGKILL
-     after 10 s). A probe asks GET /_status of the review port every 20 ms throughout and measures the gap: from the last
-     answer of the old front to the first answer of the new one.
+     backends one after another, up to 10 s each, with the ports still bound). The new front binds the ports within 20 ms.
+     A probe asks GET two_port.LIVE_PATH of the review port every 20 ms throughout and measures the gap: from the last
+     answer of the old front (any HTTP answer: it does not know the path) to the first answer of the new one (200 with its
+     marker). LIVE_PATH is the new front's own liveness, answered without asking a backend or reading a file; its /_status
+     asks every backend's report (up to two_port.status_timeout_s) and is no liveness probe (review of 2026-12-08, item 5).
+     Once the new front serves - the decision - the old front's backends (its children when checked just before) are
+     stopped by their exact pids (SIGTERM, SIGKILL after 10 s).
   5. CHECK: every page served by the prebuild is asked of the new front on both ports (the inspection port for a greenlit
-     page): 200; the old front's backends are gone (their pids).
+     page): 200; its /_status answers within the time its fan-out may take (two_port.status_timeout_s) with its role; the
+     old front's backends are gone (their pids). A page that does not answer 200 ROLLS BACK (rc 6; the pages listed).
 
 --dry-run (the default) reads only: the old front's process (/proc), the registry, the new socket directory, the state
 directory, the node's memory; it prints every step's command and what it would check, and builds, starts and stops nothing.
 --execute runs it. A step that fails before the switch stops it there: the old front untouched, the new front (when
 started) and the prebuilt backends stopped (`two_port stop-backends --sock-dir <new>`), as they would hold memory beside
-the old hub. A new front that is not serving --switch-timeout-s after the switch is ROLLED BACK: it and its backends are
-stopped and the old front is started again as it ran (its command line, directory, environment and niceness, read from
-/proc before the switch; its output to the file its standard output was, else <state dir>/old_front_restart_<UTC>.log),
-then it must answer GET /_status. The report (JSON) goes to stdout, and with --execute to --report as well.
+the old hub. From the switch on, the cutover is ROLLED BACK when the new front is not serving --switch-timeout-s after the
+old front ended (rc 5), when a page does not answer 200 at the check (rc 6), and on any exception or SIGINT/SIGTERM/SIGHUP
+of this script (rc 7; review of 2026-12-08, item 6): the new front and its backends are stopped, the old front's backends
+too, and the old front is started again as it ran (its command line, directory, environment and niceness, read from /proc
+before the switch; its output to the file its standard output was, else <state dir>/old_front_restart_<UTC>.log), then it
+must answer on the review port. A rollback restarts the old code COLD: dcbd9dd's front cannot adopt running backends (its
+Backends.get starts a backend of its own on the tree's socket, whose serve_backend removes the socket path and binds it
+again), so keeping its backends alive through the switch would buy nothing - they are stopped, and its pages are built
+again on their first request, as at any restart of the old hub. A rollback that is itself refused is reported (its step
+'rollback' not ok) with the same rc. rc 8: the new front serves every page but an old backend could not be stopped (its
+pid is listed; nothing rolled back). The report (JSON) goes to stdout, and with --execute to --report as well.
 
 After the cutover, run_two_port.sh must start the new front the same way (the command printed under 'front_command'): a later
 restart is then a second front started on the same socket directory and ports - it takes the listening sockets over and the
@@ -42,16 +53,23 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 
+from exopipe.phase3.lib.serve import register
 from exopipe.phase3.lib.serve import two_port as TP
 
 REPO_ROOT = TP.REPO_ROOT
-ENV = {'NUMPY_MADVISE_HUGEPAGE': '0', 'OMP_NUM_THREADS': '1', 'OPENBLAS_NUM_THREADS': '1', 'MKL_NUM_THREADS': '1',
-       'NUMEXPR_NUM_THREADS': '1'}                     # as run_two_port.sh
-LIVE = dict(registry='/lustre/gh/main/phase3/serve/registry.json', review_port=8765, inspection_port=8795,
-            old_sock_dir='/run/user/1008/two_port_main', sock_dir='/run/user/1008/two_port_hub',
-            state_dir='/fast/gh/two_port_state', lists_dir='/data07/gh/phase3/transients/review_lists',
-            python='/opt/devel/pipeline/envs/py38_orca_nkosogor/bin/python3')
+PYTHON = '/opt/devel/pipeline/envs/py38_orca_nkosogor/bin/python3'      # run_two_port.sh's interpreter (--python)
+
+
+class Interrupted(BaseException):
+    """SIGTERM or SIGHUP to this script from the switch on: raised so that the cutover rolls back (item 6). A BaseException,
+    as KeyboardInterrupt: the handlers of one request's failure (except Exception) do not take it."""
+
+
+def _S():
+    from exopipe.phase3.config import CFG
+    return CFG.serve
 
 
 def _utc(t=None):
@@ -164,8 +182,9 @@ def http_get(port, path, timeout=10.0, host='127.0.0.1'):
 
 
 class GapProbe:
-    """GET /_status of the review port every ``gap`` s: each answer recorded (when, the status or the error, and whether the
-    new front answered - its /_status has 'role')."""
+    """GET two_port.LIVE_PATH of the review port every ``gap`` s: each answer recorded (when, the status or the error, and
+    whether the new front answered - 200 with its marker 'twoport_alive'; any other HTTP answer is the old front's, which does
+    not know the path). The new front answers it alone - no backend asked - so a slow backend never delays it."""
 
     def __init__(self, port, gap=0.02):
         self.port, self.gap, self.out, self.halt = port, gap, [], threading.Event()
@@ -176,8 +195,8 @@ class GapProbe:
         while not self.halt.is_set():
             t = time.time()
             try:
-                s, b = http_get(self.port, '/_status', timeout=5.0)
-                new = s == 200 and b'"role"' in b
+                s, b = http_get(self.port, TP.LIVE_PATH, timeout=5.0)
+                new = s == 200 and b'"twoport_alive"' in b
                 self.out.append((t, s, new))
             except Exception as exc:                          # noqa: BLE001 - a failed request is what is measured
                 self.out.append((t, f'{type(exc).__name__}', None))
@@ -186,9 +205,9 @@ class GapProbe:
     def stop(self):
         self.halt.set()
         self.t.join(10)
-        last_old = max((t for t, s, new in self.out if s == 200 and new is False), default=None)
-        first_new = min((t for t, s, new in self.out if s == 200 and new), default=None)
-        fails = [(t, s) for t, s, _n in self.out if s != 200]
+        last_old = max((t for t, s, new in self.out if new is False), default=None)
+        first_new = min((t for t, s, new in self.out if new), default=None)
+        fails = [(t, s) for t, s, new in self.out if new is None]
         kinds = {}
         for _t, s in fails:
             kinds[str(s)] = kinds.get(str(s), 0) + 1
@@ -198,19 +217,25 @@ class GapProbe:
                 'gap_s': round(first_new - last_old, 3) if first_new and last_old else None}
 
 
-def main(argv=None):
+def parse_args(argv=None):
+    """The cutover's options. The registry, the ports and the new front's socket, state and lists directories default to the
+    hub's, from the configuration (serve.TWO_PORT_DIR/TWO_PORT_REGISTRY, HUB_PORT, INSPECTION_HUB_PORT, register.hub_dirs) -
+    the same source as register.server_argv: no directory of its own (review of 2026-12-08, item 7)."""
+    S = _S()
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     g = ap.add_mutually_exclusive_group()
     g.add_argument('--dry-run', action='store_true', default=True, help='read only, print the plan (the default)')
     g.add_argument('--execute', action='store_true', help='run the cutover')
     ap.add_argument('--old-pid', type=int, required=True, help='the old front (its command line is checked)')
-    ap.add_argument('--registry', default=LIVE['registry'])
-    ap.add_argument('--review-port', type=int, default=LIVE['review_port'])
-    ap.add_argument('--inspection-port', type=int, default=LIVE['inspection_port'])
-    ap.add_argument('--sock-dir', default=LIVE['sock_dir'], help='the NEW socket directory (another than the old front\'s)')
-    ap.add_argument('--state-dir', default=LIVE['state_dir'], help='node-local directory of the pages\' saved states')
-    ap.add_argument('--lists-dir', default=LIVE['lists_dir'])
-    ap.add_argument('--python', default=LIVE['python'])
+    ap.add_argument('--registry', default=os.path.join(S.TWO_PORT_DIR, S.TWO_PORT_REGISTRY))
+    ap.add_argument('--review-port', type=int, default=int(S.HUB_PORT))
+    ap.add_argument('--inspection-port', type=int, default=int(S.INSPECTION_HUB_PORT))
+    ap.add_argument('--sock-dir', help='the NEW socket directory (another than the old front\'s; default register.hub_dirs: '
+                                       '<runtime dir>/serve.TWO_PORT_SOCK_NAME)')
+    ap.add_argument('--state-dir', help='node-local directory of the pages\' saved states (default serve.TWO_PORT_STATE_DIR '
+                                        'for the hub\'s review port; required for another)')
+    ap.add_argument('--lists-dir', help='default serve.LISTS_DIR for the hub\'s review port, none for another')
+    ap.add_argument('--python', default=PYTHON)
     ap.add_argument('--tree', default=REPO_ROOT, help='the code tree the new front runs from (default: this one)')
     ap.add_argument('--front-log', help='the new front\'s log (default <state dir>/front_<UTC>.log)')
     ap.add_argument('--report', help='the report of --execute (JSON; default <state dir>/cutover_<UTC>.json)')
@@ -224,24 +249,45 @@ def main(argv=None):
                     help='pages that may fail to build before the switch is refused (a page that cannot be built: its 500 '
                          'error is served as in the old hub)')
     a = ap.parse_args(argv)
+    d = register.hub_dirs(a.review_port)
+    a.sock_dir = a.sock_dir or d['sock_dir']
+    a.state_dir = a.state_dir or d['state_dir']
+    a.lists_dir = a.lists_dir or d['lists_dir']
+    if not a.state_dir:
+        ap.error(f'--state-dir is required for a review port other than the hub\'s ({S.HUB_PORT})')
+    return a
+
+
+def commands(a):
+    """(the prebuild's argv, the new front's argv, the environment both run with) of the options ``a``. The front's argv is
+    register.server_argv's - the command run_two_port.sh must run after the cutover - with nice (serve.TWO_PORT_NICE) before
+    it and the wait for the ports and the memory options after; the environment serve.TWO_PORT_SERVER_ENV."""
+    S = _S()
+    nice = ['nice', f'-n{int(S.TWO_PORT_NICE)}']
+    mem = ((['--mem-budget-gib', str(a.mem_budget_gib)] if a.mem_budget_gib else [])
+           + (['--mem-reserve-gib', str(a.mem_reserve_gib)] if a.mem_reserve_gib else [])
+           + (['--max-builds', str(a.max_builds)] if a.max_builds else []))
+    pre_cmd = nice + [a.python, '-m', 'exopipe.phase3.lib.serve.two_port', 'prebuild', a.registry, '--sock-dir', a.sock_dir,
+                      '--timeout-s', str(a.prebuild_timeout_s), '--state-dir', a.state_dir] + mem
+    front_cmd = nice + register.server_argv(a.registry, a.review_port, a.inspection_port, a.sock_dir, python=a.python,
+                                            state_dir=a.state_dir, lists_dir=a.lists_dir) + ['--wait-for-ports-s', '120'] + mem
+    env = dict(os.environ, **S.TWO_PORT_SERVER_ENV)
+    env['PYTHONPATH'] = a.tree
+    return pre_cmd, front_cmd, env
+
+
+def main(argv=None):
+    a = parse_args(argv)
+    server_env = _S().TWO_PORT_SERVER_ENV
     ex = bool(a.execute)
     ports = [a.review_port, a.inspection_port]
     stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
     front_log = a.front_log or os.path.join(a.state_dir, f'front_{stamp}.log')
     report_path = a.report or os.path.join(a.state_dir, f'cutover_{stamp}.json')
     rep = {'mode': 'execute' if ex else 'dry-run', 'started': _utc(), 'steps': []}
-    env = dict(os.environ, **ENV)
-    env['PYTHONPATH'] = a.tree
-    opts = (['--state-dir', a.state_dir] + (['--mem-budget-gib', str(a.mem_budget_gib)] if a.mem_budget_gib else [])
-            + (['--mem-reserve-gib', str(a.mem_reserve_gib)] if a.mem_reserve_gib else [])
-            + (['--max-builds', str(a.max_builds)] if a.max_builds else []))
-    pre_cmd = ['nice', '-n10', a.python, '-m', 'exopipe.phase3.lib.serve.two_port', 'prebuild', a.registry, '--sock-dir',
-               a.sock_dir, '--timeout-s', str(a.prebuild_timeout_s)] + opts
-    front_cmd = ['nice', '-n10', a.python, '-m', 'exopipe.phase3.lib.serve.two_port', 'serve', a.registry, '--review-port',
-                 str(a.review_port), '--inspection-port', str(a.inspection_port), '--sock-dir', a.sock_dir, '--lists-dir',
-                 a.lists_dir, '--wait-for-ports-s', '120'] + opts
-    rep['prebuild_command'] = f'cd {a.tree} && ' + ' '.join(f'{k}={v}' for k, v in ENV.items()) + ' ' + ' '.join(pre_cmd)
-    rep['front_command'] = f'cd {a.tree} && ' + ' '.join(f'{k}={v}' for k, v in ENV.items()) + ' ' + ' '.join(front_cmd)
+    pre_cmd, front_cmd, env = commands(a)
+    rep['prebuild_command'] = f'cd {a.tree} && ' + ' '.join(f'{k}={v}' for k, v in server_env.items()) + ' ' + ' '.join(pre_cmd)
+    rep['front_command'] = f'cd {a.tree} && ' + ' '.join(f'{k}={v}' for k, v in server_env.items()) + ' ' + ' '.join(front_cmd)
 
     def step(name, ok, **info):
         rep['steps'].append(dict(info, step=name, ok=bool(ok), at=_utc()))
@@ -276,7 +322,7 @@ def main(argv=None):
     try:
         with open(tp) as f:
             src = f.read()
-        has = 'HANDOFF_SOCK' in src and 'def prebuild(' in src
+        has = 'HANDOFF_SOCK' in src and 'def prebuild(' in src and 'LIVE_PATH' in src    # the switch probe's path
     except OSError:
         has = False
     if not step('the code tree', has, tree=a.tree, two_port=tp, md5=TP.md5_file(tp) if os.path.exists(tp) else None):
@@ -322,34 +368,43 @@ def main(argv=None):
             f'verified; ends leaving them serving)',
             '2. verify: GET /p/<page>/ of each built page on its backend\'s socket, per listener: 200',
             f'3. new front: (cd {a.tree} && setsid nohup env '
-            + ' '.join(f'{k}={v}' for k, v in ENV.items()) + ' ' + ' '.join(front_cmd)
+            + ' '.join(f'{k}={v}' for k, v in server_env.items()) + ' ' + ' '.join(front_cmd)
             + f' > {front_log} 2>&1 < /dev/null &)  (adopts the prebuilt backends; waits up to 120 s for the ports)',
-            f'4. switch: SIGTERM to pid {a.old_pid} (command line checked again); the new front binds the ports when it ends; '
-            f'GET /_status every 20 ms measures the gap',
-            f'5. check: every built page on port {a.review_port} (and {a.inspection_port} when greenlit): 200; the old '
-            f'front\'s backends {[b["pid"] for b in old["backends"]]} gone',
+            f'4. switch: SIGKILL to pid {a.old_pid} (command line checked again; its listening sockets close at once); the '
+            f'new front binds the ports when it ends; GET {TP.LIVE_PATH} every 20 ms measures the gap; once the new front '
+            f'serves, the old front\'s backends {[b["pid"] for b in old["backends"]]} are stopped by their exact pids '
+            f'(SIGTERM, SIGKILL after 10 s)',
+            f'5. check: every built page on port {a.review_port} (and {a.inspection_port} when greenlit): 200; GET /_status '
+            f'answers with the new front\'s role within {TP.status_timeout_s(len(pages)):.0f} s (its fan-out to '
+            f'{len(pages)} backends); the old front\'s backends gone',
             f'rollback before 4 (automatic on a refusal): {a.python} -m exopipe.phase3.lib.serve.two_port stop-backends '
             f'--sock-dir {a.sock_dir} (the new front stopped first)',
-            f'rollback after 4 (automatic when the new front is not serving within {a.switch_timeout_s:.0f} s): the new front '
-            f'and its backends stopped, the old front started again: {rep["old_front"]["restart"]["command"]}']
+            f'rollback from 4 on (automatic when the new front is not serving within {a.switch_timeout_s:.0f} s, when a page '
+            f'does not answer 200 at the check, on any exception or signal of this script): the new front and its backends '
+            f'stopped, the old front\'s backends too, and the old front started again COLD (its code cannot adopt running '
+            f'backends: its pages are built on their first request): {rep["old_front"]["restart"]["command"]}']
         return finish(0)
 
     def stop_new(front=None):
         """Stop the new front (when started: SIGTERM to its exact pid, a child of this script) and then the backends of the
-        new socket directory (two_port.stop_backends): what a refusal leaves would hold memory beside the old hub."""
-        out = {}
-        if front is not None and front.poll() is None:
-            front.send_signal(signal.SIGTERM)
-            try:
-                front.wait(90)
-            except subprocess.TimeoutExpired:
-                front.kill()
-                front.wait(10)
-        if front is not None:
-            out['new_front'] = {'pid': front.pid, 'rc': front.returncode}
+        new socket directory (two_port.stop_backends): what a refusal leaves would hold memory beside the old hub. Never
+        raises: what it could not stop is reported with the command to run."""
+        out, ok = {}, True
+        try:
+            if front is not None and front.poll() is None:
+                front.send_signal(signal.SIGTERM)
+                try:
+                    front.wait(90)
+                except subprocess.TimeoutExpired:
+                    front.kill()
+                    front.wait(10)
+            if front is not None:
+                out['new_front'] = {'pid': front.pid, 'rc': front.returncode}
+        except Exception as exc:                              # noqa: BLE001 - reported; the backends are stopped still
+            out['new_front'] = {'pid': getattr(front, 'pid', None), 'why': f'{type(exc).__name__}: {exc}'}
+            ok = False
         try:
             out['stopped_backends'] = TP.stop_backends(a.sock_dir)
-            ok = True
         except Exception as exc:                              # noqa: BLE001 - reported with the command to run
             out.update(why=f'{type(exc).__name__}: {exc}', command=f'{a.python} -m exopipe.phase3.lib.serve.two_port '
                                                                    f'stop-backends --sock-dir {a.sock_dir}')
@@ -362,34 +417,47 @@ def main(argv=None):
         stop_new(front)
         return finish(rc)
 
-    def rollback(front, env_old):
-        """The new front does not serve after the switch: it and its backends are stopped, the old front is started again as
-        it ran, and it must answer GET /_status on the review port."""
-        stop_new(front)
-        logp = restart['log'] or os.path.join(a.state_dir, f'old_front_restart_{stamp}.log')
-        nice = restart['nice']
-
-        def renice():
-            if nice > os.getpriority(os.PRIO_PROCESS, 0):
-                os.setpriority(os.PRIO_PROCESS, 0, nice)
-        info = {'command': rep['old_front']['restart']['command'], 'log': logp,
-                'env': 'the old front\'s' if env_old is not None else 'this script\'s (the old front\'s was not readable)'}
+    def rollback(front, env_old, kids=()):
+        """From the switch on, the new front does not serve (or a page fails, or this script failed): it and its backends are
+        stopped, the old front's backends ``kids`` too, and the old front is started again as it ran - COLD: its code
+        (dcbd9dd) cannot adopt running backends, so its pages are built again on their first request - and it must answer on
+        the review port (any HTTP answer to LIVE_PATH: the old front does not know the path, its answer is its own). While
+        the old front still runs (this script failed before its SIGKILL), it serves on: only the new front is stopped. Never
+        raises: its step reports what it did."""
         try:
-            with open(logp, 'a') as lf:
-                p = subprocess.Popen(restart['argv'], cwd=restart['cwd'], env=env_old if env_old is not None else env,
-                                     stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
-                                     preexec_fn=renice)
-        except OSError as exc:
-            return step('rollback', False, why=f'the old front could not be started: {exc}', **info)
-        info['pid'] = p.pid
-        t_end, ok = time.time() + 120, False
-        while time.time() < t_end and p.poll() is None and not ok:
+            stop_new(front)
+            if running(a.old_pid, old['ticks']):
+                return step('rollback', True, old_front='running, untouched (it was not ended): it serves on')
+            stopped = {str(b['pid']): stop_pid(b['pid'], b['ticks']) for b in kids}
+            logp = restart['log'] or os.path.join(a.state_dir, f'old_front_restart_{stamp}.log')
+            nice = restart['nice']
+
+            def renice():
+                if nice > os.getpriority(os.PRIO_PROCESS, 0):
+                    os.setpriority(os.PRIO_PROCESS, 0, nice)
+            info = {'command': rep['old_front']['restart']['command'], 'log': logp, 'old_backends_stopped': stopped,
+                    'cold': 'the old front starts its backends anew; its pages are built on their first request',
+                    'env': 'the old front\'s' if env_old is not None else 'this script\'s (the old front\'s was not '
+                                                                          'readable)'}
             try:
-                ok = http_get(a.review_port, '/_status', timeout=5.0)[0] == 200
-            except Exception:                                 # noqa: BLE001 - not serving yet
-                time.sleep(0.5)
-        info['exited'] = p.poll()
-        return step('rollback', ok, **info)
+                with open(logp, 'a') as lf:
+                    p = subprocess.Popen(restart['argv'], cwd=restart['cwd'], env=env_old if env_old is not None else env,
+                                         stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                         start_new_session=True, preexec_fn=renice)
+            except OSError as exc:
+                return step('rollback', False, why=f'the old front could not be started: {exc}', **info)
+            info['pid'] = p.pid
+            t_end, ok = time.time() + 120, False
+            while time.time() < t_end and p.poll() is None and not ok:
+                try:
+                    http_get(a.review_port, TP.LIVE_PATH, timeout=5.0)
+                    ok = True                                 # an answer, whatever its status: the old front serves
+                except Exception:                             # noqa: BLE001 - not serving yet
+                    time.sleep(0.5)
+            info['exited'] = p.poll()
+            return step('rollback', ok, **info)
+        except Exception as exc:                              # noqa: BLE001 - reported; the rc says rolled back or not
+            return step('rollback', False, why=f'{type(exc).__name__}: {exc}', traceback=traceback.format_exc()[-2000:])
 
     # -- 1. prebuild ------------------------------------------------------------------------------------------------------
     t0 = time.time()
@@ -453,6 +521,7 @@ def main(argv=None):
         return refuse(4, front)
 
     # -- 4. the switch ----------------------------------------------------------------------------------------------------
+    # From here on any exception, SIGINT, SIGTERM or SIGHUP of this script rolls back (item 6): the old front may be gone.
     old2, why = old_front(a.old_pid, ports)
     gone = old2 is None or old2['ticks'] != old['ticks']
     if gone and running(a.old_pid, old['ticks']):             # the same process, but no longer a front of these ports
@@ -460,56 +529,99 @@ def main(argv=None):
         return refuse(4, front)
     kids = [b for b in (old2 or old)['backends']]
     env_old = None if gone else proc_environ(a.old_pid)
-    probe = GapProbe(a.review_port)
-    time.sleep(1.0)
-    t_sig = time.time()
-    if gone:
-        log('the old front ended by itself before the switch; the new front takes the ports')
-    else:
-        os.kill(a.old_pid, signal.SIGKILL)                    # its listening sockets close at once
-    while time.time() - t_sig < 60 and running(a.old_pid, old['ticks']):
-        time.sleep(0.01)
-    t_old_end = time.time()
-    stopped = {}
 
-    def stop_kid(b):
-        stopped[b['pid']] = stop_pid(b['pid'], b['ticks'])
-    ts = [threading.Thread(target=stop_kid, args=(b,), daemon=True) for b in kids]
-    for t in ts:
-        t.start()
-    serving = False
-    while time.time() - t_old_end < a.switch_timeout_s:
-        if any(new for _t, s, new in probe.out[-5:] if s == 200):
-            serving = True
-            break
-        time.sleep(0.05)
-    time.sleep(2.0)
-    gap = probe.stop()
-    for t in ts:
-        t.join(20)
-    rep['switch'] = dict(gap, signal=None if gone else 'SIGKILL', sent=_utc(t_sig),
-                         old_front_ended_s=round(t_old_end - t_sig, 3),
-                         old_front_running=running(a.old_pid, old['ticks']),
-                         old_backends_stopped={str(k): v for k, v in stopped.items()})
-    if not step('switch', serving, **rep['switch']):
-        log('THE NEW FRONT IS NOT SERVING: rolling back (the new front and its backends stopped, the old front started '
-            'again)')
-        rollback(front, env_old)
-        return finish(5)
+    rolling = []                                              # set once a rollback runs: a signal then does not stop it
 
-    # -- 5. check every page again ----------------------------------------------------------------------------------------
-    bad = {}
-    for p in states.get('served', []):
-        for port in [a.review_port] + ([a.inspection_port] if p in greenlit else []):
-            try:
-                s = http_get(port, f'/p/{p}/', timeout=120)[0]
-            except Exception as exc:                          # noqa: BLE001
-                s = f'{type(exc).__name__}: {exc}'
-            if s != 200:
-                bad[f'{p}:{port}'] = s
-    left = [b['pid'] for b in kids if running(b['pid'], b['ticks'])]
-    step('check', not bad and not left, pages=len(states.get('served', [])), not_200=bad, old_backends_running=left)
-    return finish(0 if not bad and not left else 6)
+    def interrupted(signum, _frame):
+        if rolling:
+            log(f'signal {signal.Signals(signum).name} ignored: the rollback runs')
+            return
+        raise Interrupted(f'signal {signal.Signals(signum).name}')
+    handlers = {sg: signal.signal(sg, interrupted) for sg in (signal.SIGTERM, signal.SIGHUP)}
+    probe = None
+    try:
+        probe = GapProbe(a.review_port)
+        time.sleep(1.0)
+        t_sig = time.time()
+        if gone:
+            log('the old front ended by itself before the switch; the new front takes the ports')
+        else:
+            os.kill(a.old_pid, signal.SIGKILL)                # its listening sockets close at once
+        while time.time() - t_sig < 60 and running(a.old_pid, old['ticks']):
+            time.sleep(0.01)
+        t_old_end = time.time()
+        serving = False
+        while time.time() - t_old_end < a.switch_timeout_s:
+            if any(new for _t, s, new in probe.out[-5:] if s == 200):
+                serving = True
+                break
+            time.sleep(0.05)
+        time.sleep(2.0)
+        gap = probe.stop()
+        rep['switch'] = dict(gap, signal=None if gone else 'SIGKILL', sent=_utc(t_sig),
+                             old_front_ended_s=round(t_old_end - t_sig, 3),
+                             old_front_running=running(a.old_pid, old['ticks']))
+        if not step('switch', serving, **rep['switch']):
+            log('THE NEW FRONT IS NOT SERVING: rolling back (the new front and its backends stopped, the old front started '
+                'again, cold)')
+            rolling.append(5)
+            rollback(front, env_old, kids)
+            return finish(5)
+        # the decision is made: the new front serves - only now the old front's backends are stopped (item 6c)
+        stopped = {}
+
+        def stop_kid(b):
+            stopped[b['pid']] = stop_pid(b['pid'], b['ticks'])
+        ts = [threading.Thread(target=stop_kid, args=(b,), daemon=True) for b in kids]
+        for t in ts:
+            t.start()
+
+        # -- 5. check every page again ------------------------------------------------------------------------------------
+        bad = {}
+        for p in states.get('served', []):
+            for port in [a.review_port] + ([a.inspection_port] if p in greenlit else []):
+                try:
+                    s = http_get(port, f'/p/{p}/', timeout=120)[0]
+                except Exception as exc:                      # noqa: BLE001
+                    s = f'{type(exc).__name__}: {exc}'
+                if s != 200:
+                    bad[f'{p}:{port}'] = s
+        st_timeout = TP.status_timeout_s(len(states.get('served', [])))
+        try:
+            s, b = http_get(a.review_port, '/_status', timeout=st_timeout)
+            role = json.loads(b).get('role') if s == 200 else None
+        except Exception as exc:                              # noqa: BLE001
+            s, role = f'{type(exc).__name__}: {exc}', None
+        for t in ts:
+            t.join(20)
+        rep['switch']['old_backends_stopped'] = {str(k): v for k, v in stopped.items()}
+        left = [b['pid'] for b in kids if running(b['pid'], b['ticks'])]
+        status = {'status': s, 'role': role, 'timeout_s': st_timeout}
+        if bad or not role:
+            step('check', False, pages=len(states.get('served', [])), not_200=bad, failing_pages=sorted(bad),
+                 front_status=status, old_backends_running=left)
+            log(f'PAGES FAIL ON THE NEW FRONT ({sorted(bad) or "its /_status"}): rolling back (the new front and its '
+                f'backends stopped, the old front started again, cold)')
+            rolling.append(6)
+            rollback(front, env_old, kids)
+            return finish(6)
+        step('check', not left, pages=len(states.get('served', [])), not_200=bad, front_status=status,
+             old_backends_running=left, why=f'old backends still running: stop them by pid {left}' if left else None)
+        return finish(0 if not left else 8)
+    except (Exception, KeyboardInterrupt, Interrupted) as exc:   # noqa: BLE001 - any failure from the switch on rolls back
+        if rolling:                                           # the rollback itself failed: reported by its step
+            raise
+        rolling.append(7)
+        step('after the switch', False, why=f'{type(exc).__name__}: {exc}', traceback=traceback.format_exc()[-3000:])
+        log(f'THE CUTOVER FAILED AFTER THE SWITCH BEGAN ({type(exc).__name__}: {exc}): rolling back')
+        if probe is not None:
+            probe.halt.set()
+        rollback(front, env_old, kids)
+        return finish(7)
+    finally:
+        for sg, h in handlers.items():
+            signal.signal(sg, h)
+
 
 if __name__ == '__main__':
     sys.exit(main())

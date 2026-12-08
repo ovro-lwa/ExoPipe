@@ -120,19 +120,37 @@ def listeners(plan):
     return S.HUB_PORT + plan.offset, S.INSPECTION_HUB_PORT + plan.offset
 
 
+def hub_dirs(review_port):
+    """The directories of a two-port server on ``review_port``, from ONE source (serve.TWO_PORT_SOCK_NAME, TWO_PORT_STATE_DIR,
+    LISTS_DIR): 'sock_dir' - a short socket directory under the user's runtime directory (two_port.runtime_dir; a Unix socket
+    path holds at most two_port.SOCK_PATH_MAX bytes, so never under a long --out) - and, for the hub on serve.HUB_PORT only,
+    'state_dir' (its pages' saved states) and 'lists_dir' (the per-person lists its static sites write); None for a parity
+    server. server_argv, server_command and hub_cutover take them here (review of 2026-12-08, item 7: the server command had
+    no --state-dir or --lists-dir, and the cutover's socket and state directories were literals of their own)."""
+    S = _S()
+    hub = int(review_port) == int(S.HUB_PORT)
+    return {'sock_dir': os.path.join(TP.runtime_dir(), S.TWO_PORT_SOCK_NAME.format(review_port=int(review_port))),
+            'state_dir': S.TWO_PORT_STATE_DIR if hub else None, 'lists_dir': S.LISTS_DIR if hub else None}
+
+
 def sock_dir(review_port):
-    """A short socket directory for a two-port server on ``review_port`` (run_two_port.sh: /run/user/<uid>/two_port_main): a
-    Unix socket path holds at most two_port.SOCK_PATH_MAX bytes, so never under a long --out."""
-    return os.path.join(os.environ.get('XDG_RUNTIME_DIR') or '/tmp', f'two_port_{int(review_port)}')
+    """The socket directory of a two-port server on ``review_port`` (hub_dirs)."""
+    return hub_dirs(review_port)['sock_dir']
 
 
-def server_argv(registry, review_port, inspection_port, sockets=None, python=None, publish_hold=None):
-    """The argv of a two-port server on ``registry`` (run_two_port.sh:7-8), run from the repository root with server_env()."""
+def server_argv(registry, review_port, inspection_port, sockets=None, python=None, publish_hold=None, state_dir=None,
+                lists_dir=None):
+    """The argv of a two-port server on ``registry`` (run_two_port.sh:7-8), run from the repository root with server_env():
+    its socket, state and lists directories ``sockets``, ``state_dir``, ``lists_dir``, by default hub_dirs(review_port)."""
     from exopipe.phase3.lib.serve import scripts
     hold = _S().TWO_PORT_PUBLISH_HOLD if publish_hold is None else publish_hold
-    return [python or scripts.interpreter('default'), '-m', 'exopipe.phase3.lib.serve.two_port', 'serve', registry,
-            '--review-port', str(review_port), '--inspection-port', str(inspection_port), '--sock-dir',
-            sockets or sock_dir(review_port)] + (['--publish-hold'] if hold else [])
+    d = hub_dirs(review_port)
+    state_dir = d['state_dir'] if state_dir is None else state_dir
+    lists_dir = d['lists_dir'] if lists_dir is None else lists_dir
+    return ([python or scripts.interpreter('default'), '-m', 'exopipe.phase3.lib.serve.two_port', 'serve', registry,
+             '--review-port', str(review_port), '--inspection-port', str(inspection_port), '--sock-dir',
+             sockets or d['sock_dir']] + (['--state-dir', state_dir] if state_dir else [])
+            + (['--lists-dir', lists_dir] if lists_dir else []) + (['--publish-hold'] if hold else []))
 
 
 def server_env(base=None):

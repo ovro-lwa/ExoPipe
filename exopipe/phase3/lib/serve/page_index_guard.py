@@ -24,6 +24,8 @@ review_dir column, as the page reads it) that the returned index does not hold: 
   reason and the command that rebuilds the index (two_port.serve_request). A failed rebuild of an index is not tried again for
   RETRY_S: each build in that time gets the same refusal at once.
 The page never falls back to reading more than SERIAL_MAX folders one by one.
+The time a build waits on a rebuild - for the rebuild lock, and for its own rebuild - is recorded (waited_s): the page's
+front leaves it out of the build's own time limit (two_port.BUILD_TIMEOUT_S), each wait counted up to BUILD_TIMEOUT_S here.
 """
 import contextlib
 import csv
@@ -56,6 +58,30 @@ class PageIndexStale(RuntimeError):
 
 _FAILED = {}                # index directory -> (time, refusal text, command) of its last failed rebuild in this process
 _FAILED_LOCK = threading.Lock()
+_WAITS = []                 # [start, end or None] of every wait of this process on an index rebuild (waited_s)
+_WAITS_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _waiting():
+    rec = [time.time(), None]
+    with _WAITS_LOCK:
+        _WAITS.append(rec)
+    try:
+        yield
+    finally:
+        rec[1] = time.time()
+
+
+def waited_s(now=None):
+    """Seconds this process waited on index rebuilds: for the rebuild lock (another page of the run rebuilding its index)
+    and for its own rebuild, each wait counted up to BUILD_TIMEOUT_S - a rebuild's own limit. A page backend reports it
+    (two_port.backend_status 'index_wait_s'), and its front leaves it out of the build's own limit
+    (two_port.BUILD_TIMEOUT_S, Backends._advance): a build waiting on a slow rebuild was stopped at 30 min while the rebuild
+    may take 2 h (review of 2026-12-08, item 4)."""
+    now = time.time() if now is None else now
+    with _WAITS_LOCK:
+        return sum(min((end or now) - start, BUILD_TIMEOUT_S) for start, end in _WAITS)
 
 
 def index_dir(run_dir, env=None):
@@ -124,7 +150,8 @@ def builder_command(builder, run_dir, idir, cat_files, env):
 def _rebuild_lock(lock_dir, idir, open_lock):
     fd = open_lock(os.path.join(lock_dir, 'pidx_' + hashlib.md5(os.path.realpath(idir).encode()).hexdigest() + '.lock'))
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        with _waiting():                          # another page of the run may be rebuilding the index
+            fcntl.flock(fd, fcntl.LOCK_EX)
         yield
     finally:
         with contextlib.suppress(OSError):
@@ -171,8 +198,9 @@ def install(mod, code, lock_dir, open_lock, log=print):
             else:
                 t = time.time()
                 try:
-                    res = subprocess.run(cmd, env=env, cwd=os.path.dirname(builder), stdin=subprocess.DEVNULL,
-                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=BUILD_TIMEOUT_S)
+                    with _waiting():
+                        res = subprocess.run(cmd, env=env, cwd=os.path.dirname(builder), stdin=subprocess.DEVNULL,
+                                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=BUILD_TIMEOUT_S)
                     out = res.stdout.decode('utf-8', 'replace')
                     rc = res.returncode
                 except subprocess.TimeoutExpired as exc:
