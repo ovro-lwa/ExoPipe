@@ -61,6 +61,12 @@ OUTPUT_CAT_DIR = "/lustre/gh/main/catalogs/"
 SECRETS_FILE = os.path.expanduser("~/pipeline_cred.json")
 
 EMAIL_REPORT_LINES = []
+# --defer_email (the per-hour driver's front end always passes it): send_email_report sends NOTHING and writes the report it
+# would have sent to QA/DEFERRED_EMAIL_FILE, for the one email at the end of Phase 3 (R-GREGG-20261112-ONE-EMAIL-AT-END-OF-
+# PHASE3: "No  I want one email at the end of Phase 3 that is close to identical to the current one in what is included, just
+# with the transient and forced photometry highlights added.")
+DEFER_EMAIL = False
+DEFERRED_EMAIL_FILE = "wideband_email_deferred.json"
 ATTACHMENT_FILES = []
 REFUSED_SUBBANDS = {}      # {subband: reason}: the night's refused subbands (record_refused_subbands), named in the email
 MISSING_SUBBANDS = {}      # {subband: reason}: the wideband members with no image and no refusal record (record_missing_subbands)
@@ -1916,6 +1922,10 @@ def send_email_report(run_dir):
                 total_size += s
                 final_atts.append(f)
 
+    if DEFER_EMAIL:
+        write_deferred_email(run_dir, msg['Subject'], body, final_atts)
+        return
+
     msg.attach(MIMEText(body, 'html'))
 
     for f in final_atts:
@@ -1940,12 +1950,31 @@ def send_email_report(run_dir):
         logger.error(f"Email failed: {e}")
 
 
+def write_deferred_email(run_dir, subject, body, attachments):
+    """--defer_email: the report send_email_report would send (subject, HTML body, the attachment paths it would attach,
+    recipient) as QA/DEFERRED_EMAIL_FILE, written atomically; nothing is sent. Returns its path."""
+    path = os.path.join(run_dir, "QA", DEFERRED_EMAIL_FILE)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".part", "w") as fh:
+        json.dump({"subject": subject, "html": body, "attachments": list(attachments), "recipient": EMAIL_RECIPIENT,
+                   "run_dir": run_dir, "written_utc": _utc_stamp(), "pid": os.getpid()}, fh, indent=1)
+    os.replace(path + ".part", path)
+    logger.info(f"Email deferred to the end of Phase 3 (--defer_email; nothing sent): {path}")
+    return path
+
+
 if __name__ == "__main__":
+    from exopipe.common import phase_roots
+    phase_roots.apply()   # the driver front end's roots and Phase 1 settings (EXOPIPE_*); unset: no change
     parser = argparse.ArgumentParser(description="OVRO-LWA Phase 2 Science Aggregation")
     parser.add_argument("--run_dir", required=True)
     parser.add_argument("--targets", nargs='+')
     parser.add_argument("--catalog")
+    parser.add_argument("--defer_email", action="store_true",
+                        help="send no email: write the report to QA/" + DEFERRED_EMAIL_FILE + " for the one email at the end "
+                             "of Phase 3 (R-GREGG-20261112-ONE-EMAIL-AT-END-OF-PHASE3)")
     args = parser.parse_args()
+    DEFER_EMAIL = args.defer_email
 
     os.makedirs(OUTPUT_CAT_DIR, exist_ok=True)
 

@@ -1403,6 +1403,8 @@ def _find_transient_images(base_dir, pol, category, suffix_filter=None):
 # =====================================================================
 
 def main():
+    from exopipe.common import phase_roots
+    phase_roots.apply()   # the driver front end's roots and Phase 1 settings (EXOPIPE_*); unset: no change
     parser = argparse.ArgumentParser(
         description="OVRO-LWA Phase 2 Science Pipeline")
 

@@ -570,7 +570,8 @@ def find_archive_files_for_subband(start_dt, end_dt, subband, logger, input_dir=
                         file_list.append(f_path)
                 except ValueError: pass
     else:
-        base_dir = '/lustre/pipeline/night-time/averaged/'
+        from exopipe.common.phase_roots import raw_root
+        base_dir = raw_root()             # the launcher's raw root (EXOPIPE_RAW_ROOT), else the averaged sets
         current_hour = start_dt.replace(minute=0, second=0, microsecond=0)
         end_buffer = end_dt + timedelta(hours=1)
         while current_hour <= end_buffer:

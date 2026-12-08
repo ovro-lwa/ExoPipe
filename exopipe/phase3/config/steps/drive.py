@@ -55,7 +55,7 @@ class driver(_Section):
     STEP_RESOURCES = {'default': {'cpus': 16, 'mem': '100G', 'time': '06:00:00'}}
     FINALLY_RESOURCES = {'cpus': 2, 'mem': '8G', 'time': '00:30:00'}   # the closing job (the hour's email)
     # sbatch --licenses of every stage job: 'lustre_heavy:1' once slurm.conf declares Licenses=lustre_heavy:6 (design 5.1,
-    # plan step 1). '' = none (no licence is configured today; a request for an unknown licence is refused by sbatch).
+    # plan step 1). '' = none (no license is configured today; a request for an unknown license is refused by sbatch).
     LICENSES = ''
     # Slurm job names: <prefix><epoch>.s<k> (stage k, 0-based), <prefix><epoch>.fin (closing job), <prefix>periodic.<name>.
     # The driver finds an hour's live jobs by these names (squeue), and links a stage to its parent with afterok plus
@@ -87,3 +87,115 @@ class driver(_Section):
     # got no SIGTERM (2026-11-24, Slurm 24.05.2: job 264102 SIGKILLed after 30 s; with srun, jobs 264227 and 264229 got
     # SIGTERM at scancel and at the time limit). '' = no step (the command runs in the batch script).
     SRUN = 'srun'
+
+
+class front(_Section):
+    """The per-hour front end of `exopipe3 drive` (core/front.py): before an hour's Phase 3 chain, v2 Phase 1 for each subband
+    (the CPU path: exopipe/phase1/process_subband.py --mode hour, one Slurm job per subband, all at once), then the wideband
+    step (exopipe/phase1/post_process_science.py --defer_email), then Phase 2 with --defer_email on node-local /fast
+    (exopipe/phase2/phase2_controller.py), then the copy-out of its run to the Phase 2 root on Lustre; each a stage with its
+    record, resubmitted on failure (driver.RETRY), refusals recorded. Roots: core/front.roots (the one root rule:
+    paths.PHASE1_ROOT / PHASE2_ROOT after the cutover, PHASE1_TEST_ROOT / PHASE2_TEST_ROOT in the window); raw: paths.RAW_ROOT.
+    plan/ORCHESTRATION_DESIGN_20261117.md section 5 keeps production CPU Phase 1 on ORCA/Celery: this is the v2 path for test
+    hours and reruns, off by default; a production night's hour enters at the wideband step from ORCA's Phase 1 output
+    (`drive add --phase1-root`)."""
+    NULLABLE_KEYS = ('SUBBANDS', 'PYTHON', 'CAL_REFERENCE_TABLE')
+    # Which hours run it: an hour added (`drive add`, `drive tick --epochs`) while ENABLED is True, decided at its first start
+    # and kept in its record; never an hour found by discovery (its Phase 2 has ended). False = the driver as before (Phase 3
+    # only). An hour added with `drive add --phase1-root <root>` enters at the wideband step whatever ENABLED says (an
+    # explicit request per hour). Whether a first night may run CPU Phase 1 is Gregg's call
+    # (plan/CUTOVER_REMAINING_REBASELINE_20261208.md Track 1 step 4).
+    ENABLED = False
+    # Phase 1 subbands of an hour; None = instrument.ALL_SUBBANDS (the 15 of 18-82 MHz; 13 MHz is never processed). A subset
+    # is refused at the hour's start unless the cell is listed in ALLOW_INCOMPLETE_CELLS_FILE (then Phase 2 runs with
+    # --allow_incomplete), as production's Phase 2 batch (exopipe_ops/run_phase2_batch_rbf.sh: a cell gets --allow_incomplete
+    # only when listed in batch_progress_rbf/allow_incomplete_cells.txt, "<lst> <date>" per line; Gregg 2026-07-10).
+    SUBBANDS = None
+    ALLOW_INCOMPLETE_CELLS_FILE = '/lustre/gh/main/exopipe_ops/batch_progress_rbf/allow_incomplete_cells.txt'
+    # Interpreter of Phase 1, the wideband step, Phase 2 and the calibration check; None = the driver's own (sys.executable).
+    # Phase 1 runs in pipeline_config.REQUIRED_CONDA_ENV (py38_orca_nkosogor), which has casacore.
+    PYTHON = None
+    # THE NIGHT'S BANDPASS TABLE (no fixed table): production's rule, gsi-v5.2's deploy/nightly/night_guarded.sh
+    # (/opt/devel/pipeline/gsi-v5.2/distributed-pipeline/gpu-subband-imaging/deploy/nightly/night_guarded.sh). The hour's
+    # observing date is its UTC date (an hour after 00 UTC belongs to that date's night: run_nightly_lst.night_windows keys a
+    # night by its UTC date). The date's main calibration (watch state <CAL_STATE_DIR>/<date>_main.json), else its backup
+    # (<date>_backup.json): status successful, 15 bands in frequency order, every band under 50% flagged,
+    # run_nightly_lst.check_table against the reference table and <CAL_GSI_HOME>/deploy/nightly/bp_ramp.py's within-band
+    # shape check (CAL_CHECK, night_guarded.sh's embedded Python, run with PYTHON, GSI_HOME = CAL_GSI_HOME, its src/ on
+    # PYTHONPATH as gsi_env.sh; its plots under <driver root>/front/calibration/). The reference: the front end's last
+    # accepted table of an earlier date, else CAL_REFERENCE_TABLE (night_guarded.sh's built-in REF). A state not written
+    # yet: the hour waits until CAL_WAIT_UNTIL_UTC of the date, as night_guarded.sh; then neither good: the hour is refused
+    # (no earlier-date table). A date's decision is kept (<driver root>/front/calibration/<date>.json). The state is on the
+    # calibration watcher's node-local /fast: the driver reads it where it runs (CAL_STATE_DIR may name a copy).
+    CAL_STATE_DIR = '/fast/pipeline/calibration/watch_state_lst'
+    CAL_GSI_HOME = '/opt/devel/pipeline/gsi-v5.2/distributed-pipeline/gpu-subband-imaging'
+    CAL_REFERENCE_TABLE = ('/lustre/pipeline/calibration/results/2026-11-05/22h/successful/20261105_063757/tables/'
+                           'calibration_2026-11-05_22h.B.flagged')
+    CAL_WAIT_UNTIL_UTC = '16:00'
+    CAL_CHECK = ('exopipe/phase3/lib/calibrate/night_bandpass_check.py',)
+    # The XY-phase table of every night (process_subband --xy_table), as production's
+    XY_TABLE = '/lustre/gh/polcal/xyphase_delay_pos_3.8643ns.Xf'
+    # Phase 1 flags: the last production ORCA run's flags (/opt/devel/nkosogor/nkosogor/distributed-pipeline
+    # deploy/logs/calim03.log: --peel_sky --peel_rfi --hot_baselines --clean_snapshots --skip_science --compress_snapshots
+    # --cleanup_nvme) that v2's process_subband accepts. v2 has no --clean_snapshots, --compress_snapshots or --skip_science
+    # (it runs its science steps in Phase 1) and cleans its /fast work directory by default (--skip-cleanup keeps it), so
+    # those four are not passed (an unknown flag would end every subband with exit 2).
+    PHASE1_FLAGS = ('--peel_sky', '--peel_rfi', '--hot_baselines')
+    # Production's Phase 1 models and settings, as one value: ORCA's orca/resources/subband_config.py:87-150 (the deploy of
+    # calim03.log; CALIB_DATA left out: SkyCoord objects, the same in v2's pipeline_config). Passed to every Phase 1 process
+    # (phase_roots EXOPIPE_PHASE1_SETTINGS, set as pipeline_config.<name>; v2's pipeline_config itself stays production's
+    # text, dewarp gate G-D0b). Against v2's own values this adds PEELING_PARAMS' rfi_ld_library_path (the ttcal_dev peel's
+    # library path; v2's peel now honors it as production's subband_tasks.py:590-593), beam/minuvw/maxiter/tolerance (the
+    # same as 'args') and PEEL_SOLUTION_STAGES (unused: v2 has no --save_peel_solutions). Production's AOFlagger strategy
+    # (subband_config.py's AOFLAGGER_STRATEGY) is left out: v2's AOFlagger step runs only its own ruled strategy file
+    # (phase1/aoflagger_step.py, peel-port item 8), and no module may read that key (tests/test_aoflagger_item8.py). v2 uses
+    # only the amplitude, heat-map and bad-antenna keys of HOT_BASELINE_PARAMS (phase1/hot_baseline_step.py); the values are
+    # passed all the same.
+    PHASE1_SETTINGS = {
+        'PEELING_PARAMS': {'sky_env': 'julia060', 'rfi_env': 'ttcal_dev', 'rfi_ld_library_path': '/opt/lib',
+                           'sky_model': '/lustre/gh/calibration/pipeline/reference/sources/sources.json',
+                           'rfi_model': '/lustre/gh/calibration/pipeline/reference/sources/rfi_43.2_ver20251101.json',
+                           'beam': 'constant', 'minuvw': 5, 'maxiter': 5, 'tolerance': '1e-4',
+                           'args': '--beam constant --minuvw 5 --maxiter 5 --tolerance 1e-4'},
+        'PEEL_SOLUTION_STAGES': ('sky',),
+        'VLSSR_CATALOG': '/lustre/gh/calibration/pipeline/reference/surveys/FullVLSSCatalog.text',
+        'BEAM_MODEL_H5': '/lustre/gh/calibration/pipeline/reference/beams/OVRO-LWA_MROsoil_updatedheight.h5',
+        'HOT_BASELINE_PARAMS': {'run_uv_analysis': True, 'run_heatmap_analysis': True, 'uv_sigma': 7.0, 'heatmap_sigma': 5.0,
+                                'bad_antenna_threshold': 0.25, 'uv_cut_lambda': 4.0, 'uv_window_size': 100,
+                                'apply_flags': True}}
+    # Phase 2's working directory on node-local /fast (production's phase2_config.PHASE2_WORKING_DIR, its line 45; Phase 2
+    # writes nothing on Lustre, as production's): PHASE2_WORK_ROOT after the cutover, PHASE2_WORK_TEST_ROOT in the window
+    # (core/front.roots). The copy-out stage then copies the run to the Phase 2 root, checks every file's size and sha1
+    # against the /fast source, and only then removes the /fast copy.
+    PHASE2_WORK_ROOT = '/fast/gh/main/phase2'
+    PHASE2_WORK_TEST_ROOT = '/fast/gh/main/exopipe_v2_test/phase2'
+    # Phase 1's copies of the Jupiter-flagged integrations (jupiter_flag_qa.JOVIAN_ROOT, production's
+    # /lustre/gh/main/phase3/jupiter/phase1_flagged, a PRODUCTION_ROOTS path): in the window they go under the Phase 1 test
+    # root, <PHASE1_TEST_ROOT>/<JUPITER_TEST_SUBDIR>; after the cutover to production's (the Jovian chain reads it there).
+    JUPITER_TEST_SUBDIR = '_jupiter/phase1_flagged'
+    # The wideband step's flags besides --run_dir and --defer_email (always given): --targets <csv>..., --catalog <csv>
+    WIDEBAND_FLAGS = ()
+    # Phase 2's flags besides --lst, --date, --run_label and --defer_email (always given; --allow_incomplete for a listed
+    # cell): production's (run_phase2_batch_rbf.sh: --cascade_method rbf --skip_photometry --skip_transients). And
+    # --phase1_wait_max 0: Phase 2 starts only after every subband stage ended done or refused, so its own wait for Phase 1
+    # (7200 s by default) could only hold the job.
+    PHASE2_FLAGS = ('--cascade_method', 'rbf', '--skip_photometry', '--skip_transients', '--phase1_wait_max', '0')
+    # The programs: a path under the package root, then fixed arguments (the data-free tests point them at a fake)
+    PHASE1_PROGRAM = ('exopipe/phase1/process_subband.py', '--mode', 'hour')
+    WIDEBAND_PROGRAM = ('exopipe/phase1/post_process_science.py',)
+    PHASE2_PROGRAM = ('exopipe/phase2/phase2_controller.py',)
+    # Slurm resources per stage kind. Not measured. phase1: the Pipe_ and Image jobs of an exclusive node
+    # (pipeline_config.get_image_resources: 32 CPUs, 128 GB); with --peel_sky or --peel_rfi the Peel array ran 4 sets at once
+    # at 8 CPUs and 90 GB each, so 360G then. wideband: the Science_Agg job (16 CPUs, 64 GB). phase2: production's batch
+    # capped a run at 5 h (run_phase2_batch_rbf.sh JOB_TIMEOUT 18000 s); 8 h kept here, and a resubmission after a Slurm
+    # TIMEOUT says so in the hour's record and the driver's log. copyout: the Phase 2 run's copy to Lustre, its check, and
+    # the removal of the /fast copy (on Phase 2's node).
+    RESOURCES = {'phase1': {'cpus': 32, 'mem': '128G', 'time': '08:00:00'},
+                 'wideband': {'cpus': 16, 'mem': '64G', 'time': '04:00:00'},
+                 'phase2': {'cpus': 32, 'mem': '200G', 'time': '08:00:00'},
+                 'copyout': {'cpus': 4, 'mem': '16G', 'time': '04:00:00'}}
+    # sbatch --licenses per stage kind (Lustre load: design 5.1, at most 6 Lustre-heavy workers). Slurm declares no license
+    # today ("No licenses configured in Slurm"), and sbatch refuses a request for an unknown one: these stages are not
+    # submitted (the hour records sbatch's refusal and waits) until slurm.conf declares Licenses=lustre_heavy:<n> (plan step
+    # 1), or the kind's entry is removed. A kind not listed requests driver.LICENSES.
+    LICENSES = {'phase1': 'lustre_heavy:1', 'phase2': 'lustre_heavy:1', 'copyout': 'lustre_heavy:1'}

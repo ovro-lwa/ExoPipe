@@ -6,10 +6,15 @@
                                                          # what one pass would submit for that hour: nothing submitted,
                                                          # cancelled or written
     exopipe3 drive add --epochs @backlog.txt             # backlog hours (tier 'backlog'), run newest night first
+    exopipe3 drive add --epochs 13h_2026-11-30 --phase1-root /lustre/pipeline/exopipe/phase1
+                                                         # from ORCA's Phase 1 output (after the cutover): the front
+                                                         # end's wideband step, Phase 2 and copy-out, then Phase 3
     exopipe3 drive retry --epochs 13h_2026-11-30         # a finished hour that ended refused or failed: run it again from
                                                          # the step that ended it
     exopipe3 drive status [--epochs E] [--all]           # hours waiting or in flight (--all: finished ones too), live jobs
     exopipe3 drive stage JOB ITEM K | finally JOB ITEM   # the body of a Slurm job (submitted by the driver, not by hand)
+    exopipe3 drive front-stage EPOCH STAGE               # the body of a front-end stage job (core/front.py: p1.<subband>,
+                                                         # wb, p2, p2out; submitted by the driver, not by hand)
 
 Inputs:  hours <LST>_<date> found by discovery (driver.FIRST_NIGHT; Phase 2's last write, driver.PHASE2_READY_FILE) or added
          with `drive add`; the runner's chain record of each hour (runner.JOBS_ROOT/<job>/items/<epoch>.json); squeue and sacct
@@ -17,7 +22,10 @@ Inputs:  hours <LST>_<date> found by discovery (driver.FIRST_NIGHT; Phase 2's la
          every step command gets --resume; --parity and --injected are refused (such runs are `run submit` jobs).
 Outputs: driver state under driver.ROOT (hours/, finished/, periodic.json, requests/, last_pass.json, LOCK); one runner
          job record per hour (`exopipe3 run status <job>` shows it); Slurm jobs <driver.JOB_PREFIX><epoch>.s<k> (stage k),
-         .fin (the closing steps) and periodic.<name>.
+         .fin (the closing steps) and periodic.<name>; with front.ENABLED, the front end of each added hour (core/front.py:
+         v2 Phase 1 per subband, the wideband step, Phase 2 --defer_email; jobs <prefix><epoch>.p1.<subband>, .wb, .p2;
+         records under driver.ROOT/front/<epoch>/; Phase 1 and Phase 2 products under the write roots of
+         core/front.roots: the test roots in the refactor window, paths.PHASE1_ROOT / PHASE2_ROOT after the cutover).
 Failure modes: a second driver (refused: LOCK); squeue failing (that pass does nothing); no partition for a tier, no node,
 no space (the hour waits, with the reason in `drive status`); a stage ending error / killed / timeout / out of memory (the
 chain is resubmitted from it, driver.RETRY times, then the hour ends 'failed' and its closing steps run); a refused stage
@@ -27,15 +35,19 @@ SUMMARY = 'per-hour driver: Slurm jobs per night-hour chain over the stage recor
 TIERS = None
 SELECTORS = ()
 WRITES = False
-CONFIG = ('driver', 'runner')
+CONFIG = ('driver', 'runner', 'front')
 
 
 def add_arguments(p):
-    p.add_argument('action', choices=['loop', 'tick', 'add', 'retry', 'status', 'stage', 'finally'])
-    p.add_argument('job', nargs='?', help='runner job id (stage, finally)')
-    p.add_argument('item', nargs='?', help='the hour <LST>_<date> (stage, finally)')
+    p.add_argument('action', choices=['loop', 'tick', 'add', 'retry', 'status', 'stage', 'finally', 'front-stage'])
+    p.add_argument('job', nargs='?', help='runner job id (stage, finally); the hour <LST>_<date> (front-stage)')
+    p.add_argument('item', nargs='?', help='the hour <LST>_<date> (stage, finally); the stage p1.<subband>, wb or p2 '
+                                         '(front-stage)')
     p.add_argument('step', nargs='?', type=int, help='chain step index, 0-based (stage)')
     p.add_argument('--epochs', help='hours <LST>_<date>: list or @file (add, retry, status; tick: add them as backlog first)')
+    p.add_argument('--phase1-root', help='add: the hours enter the front end at the wideband step, from the latest Phase 1 '
+                   'run <root>/<LST>/<date>/Run_* (ORCA\'s Phase 1 output of a production night); refused in the refactor '
+                   'window when the root is a production root')
     p.add_argument('--tier', default='backlog', choices=['backlog', 'night'], help='tier of hours added (add, tick --epochs)')
     p.add_argument('--nodes', help='nodes an hour may run on: a site pool name or host[,host] (default driver.NODE_POOL)')
     p.add_argument('--partition', help='Slurm partition of every job (default driver.PARTITIONS per tier)')
@@ -72,6 +84,11 @@ def run(args, run):
         if not (args.job and args.item and args.step is not None):
             raise SystemExit('drive stage needs JOB ITEM K')
         return driver.run_stage(args.job, args.item, args.step)
+    if a == 'front-stage':
+        if not (args.job and args.item):
+            raise SystemExit('drive front-stage needs EPOCH STAGE')
+        from exopipe.phase3.core import front
+        return front.run_stage(args.job, args.item)
     if a == 'finally':
         if not (args.job and args.item):
             raise SystemExit('drive finally needs JOB ITEM')
@@ -91,7 +108,9 @@ def run(args, run):
         if args.dry_run:
             print(f'DRY-RUN drive {a}: {", ".join(eps)}')
             return 0
-        p = driver.request(a, eps, args.tier if a == 'add' else None)
+        if args.phase1_root and a != 'add':
+            raise SystemExit('--phase1-root is an option of drive add')
+        p = driver.request(a, eps, args.tier if a == 'add' else None, args.phase1_root)
         print(f'drive {a}: {len(eps)} hour(s) requested ({p}); the driver applies it at its next pass')
         return 0
     eps = _epochs(args.epochs) if args.epochs else ()
