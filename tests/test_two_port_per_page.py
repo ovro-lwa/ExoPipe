@@ -977,6 +977,43 @@ def test_front_restart():
         check('front restart: the first front serves both pages on both listeners',
               wait_for(lambda: ok(p1, '/p/a/') and ok(p2, '/p/a/') and ok(p1, '/p/b/'), 60), open(logs[0]).read()[-2000:])
         pids = {p: pid_in(http_get(p1, f'/p/{p}/')[2]) for p in ('a', 'b')}
+        # a front of ANOTHER socket directory on the same ports: SO_REUSEPORT would let it bind (the kernel allows it to this
+        # user: the control below) and split the connections between two fronts; it is refused, nothing built
+        ctl = socket.socket()
+        try:
+            ctl.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            ctl.bind(('127.0.0.1', p1))                    # bound, never listening: it takes no connection
+            shareable = True
+        except OSError:
+            shareable = False
+        finally:
+            ctl.close()
+        other, other2 = os.path.join(TMP, 'sf_other'), os.path.join(TMP, 'sf_other2')
+
+        def other_front(sock, *extra, timeout=30):
+            """A front on ``sock`` and the same ports, run to its end: one that serves (not refused) is ended at the
+            timeout, its returncode None."""
+            try:
+                return subprocess.run([sys.executable, '-m', 'exopipe.phase3.lib.serve.two_port', 'serve', reg,
+                                       '--review-port', str(p1), '--inspection-port', str(p2), '--sock-dir', sock]
+                                      + HOST_MEM_ARGS + list(extra), cwd=REPO, env=env, capture_output=True, text=True,
+                                      timeout=timeout)
+            except subprocess.TimeoutExpired as exc:
+                err = exc.stderr.decode(errors='replace') if isinstance(exc.stderr, bytes) else (exc.stderr or '')
+                return types.SimpleNamespace(returncode=None, stderr=err)
+        r = other_front(other)
+        TP.stop_backends(other)                            # none, unless it was not refused
+        check('front of another socket directory on the same ports: refused before anything is built (the control: the '
+              'kernel would let it share the port with SO_REUSEPORT)', shareable and r.returncode not in (0, None)
+              and 'REFUSED' in r.stderr and 'no front supervises' in r.stderr
+              and not os.path.exists(os.path.join(other, TP.STATE_FILE)) and ok(p1, '/p/a/'), (shareable, r.returncode,
+                                                                                               r.stderr[-800:]))
+        t0 = time.time()
+        r = other_front(other2, '--wait-for-ports-s', '2')
+        TP.stop_backends(other2)                           # what it built while it waited for the ports
+        check('... and with --wait-for-ports-s: it waits for the port to be free, then is refused (never shares it)',
+              r.returncode not in (0, None) and 'REFUSED' in r.stderr and time.time() - t0 >= 2.0 and ok(p1, '/p/a/')
+              and pid_in(http_get(p1, '/p/a/')[2]) == pids['a'], (r.returncode, r.stderr[-800:]))
         hs = [Hammer(lambda: http_get(p1, '/p/a/')), Hammer(lambda: http_get(p2, '/p/a/'))]
         time.sleep(0.5)
         fb = front()                                       # the restart: a second front on the same directory and ports
@@ -1058,7 +1095,8 @@ def test_front_restart():
             if f is not None and f.poll() is None:
                 f.send_signal(signal.SIGTERM)
                 f.wait(60)
-        for d in (os.path.join(TMP, 'sf'), os.path.join(TMP, 'sf2')):
+        for d in (os.path.join(TMP, 'sf'), os.path.join(TMP, 'sf2'), os.path.join(TMP, 'sf_other'),
+                  os.path.join(TMP, 'sf_other2')):
             try:
                 TP.stop_backends(d)
             except RuntimeError:

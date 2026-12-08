@@ -3037,10 +3037,57 @@ def _server_class():
     return _Server
 
 
-def _listener(host, port, handler, wait_s=0.0, sock=None):
+class PortTaken(OSError):
+    """A listener port held by something that is not a front of this front's socket directory."""
+
+
+def port_taken(host, port):
+    """True when something listens on (host, port): a plain bind (SO_REUSEADDR, as the listeners; no SO_REUSEPORT) is
+    refused."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind((host, port))
+        return False
+    except OSError as exc:
+        if exc.errno == errno.EADDRINUSE:
+            return True
+        raise
+    finally:
+        s.close()
+
+
+def supervised(sock_dir):
+    """True when a front supervises ``sock_dir`` now (it holds <sock_dir>/SUPERVISOR_LOCK). Not for a process that holds
+    the lock itself (flock: another open file of the same process conflicts as well)."""
+    try:
+        fd = os.open(os.path.join(sock_dir, SUPERVISOR_LOCK), os.O_RDWR | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+
+
+def _port_taken_msg(ports, sock_dir):
+    return (f'port {" and ".join(str(p) for p in ports)} has a listener and no front supervises {sock_dir}: another server or '
+            f'a front of another socket directory holds it. SO_REUSEPORT would let this front share the port silently (the '
+            f'kernel splitting the connections between the two fronts, each with its own backends). A restart is a front on '
+            f'the same --sock-dir (it takes the listening sockets over); the first cutover waits for the port '
+            f'(--wait-for-ports-s, hub_cutover.py)')
+
+
+def _listener(host, port, handler, wait_s=0.0, sock=None, exclusive=False):
     """A threading HTTP server on (host, port) - on ``sock``, a listening socket handed over by the front before this one, or
     bound here with SO_REUSEPORT, the bind tried again for wait_s while the port is taken (a front before this one that
-    cannot hand its sockets over ends meanwhile)."""
+    cannot hand its sockets over ends meanwhile). ``exclusive`` (this front supervises its socket directory, so no front of
+    that directory holds the port): bound only once NOTHING listens on the port, PortTaken after wait_s - never shared with
+    a listener of another socket directory or another server."""
     cls = _server_class()
     if sock is not None:
         srv = cls((host, port), handler, bind_and_activate=False)
@@ -3053,6 +3100,8 @@ def _listener(host, port, handler, wait_s=0.0, sock=None):
     t_end = time.time() + wait_s
     while True:
         try:
+            if exclusive and port_taken(host, port):
+                raise PortTaken(errno.EADDRINUSE, f'port {port} has a listener that is not a front of this socket directory')
             return cls((host, port), handler)
         except OSError as exc:
             if exc.errno != errno.EADDRINUSE or time.time() >= t_end:
@@ -3167,8 +3216,16 @@ def serve(registry_path, review_port, inspection_port, host='127.0.0.1', sock_di
     listening sockets (_Handoff) and serves on them, and this front ends - no connection refused or reset. Without a front
     that hands its sockets over (another socket directory, a front of an older version), the ports are bound with
     SO_REUSEPORT, the bind tried again for wait_ports_s while the old front holds them (the first cutover, hub_cutover.py).
+    A port is shared (SO_REUSEPORT) only with a front of the same socket directory: a port held by anything else while no
+    front supervises sock_dir is refused (PortTaken) - before anything is built when wait_ports_s is 0, else once
+    wait_ports_s has passed - never silently split with another front.
     On its end (SIGTERM, or handed over) a front stops accepting, answers every connection it accepted (at most
     EXIT_DRAIN_S), and ends."""
+    sd = os.path.abspath(sock_dir or SOCK_DIR)
+    if not wait_ports_s and not supervised(sd):
+        taken = [p for p in (review_port, inspection_port) if port_taken(host, p)]
+        if taken:
+            raise PortTaken(errno.EADDRINUSE, _port_taken_msg(taken, sd))
     store = Store(registry_path, builds=False, lists_dir=lists_dir)
     backends = Backends(registry_path, sock_dir, publish_hold=publish_hold, build_wait_s=build_wait_s, state_dir=state_dir,
                         mem_budget_gib=mem_budget_gib, mem_reserve_gib=mem_reserve_gib, max_builds=max_builds, store=store)
@@ -3182,8 +3239,9 @@ def serve(registry_path, review_port, inspection_port, host='127.0.0.1', sock_di
         if took is not None:
             srv = [_listener(host, port, handler(i == 1), sock=sk) for i, (port, sk) in enumerate(zip(ports, took[1]))]
         else:
-            srv = [_listener(host, review_port, handler(False), wait_ports_s),
-                   _listener(host, inspection_port, handler(True), wait_ports_s)]
+            excl = backends.role == 'supervisor'           # no front of this socket directory holds the ports
+            srv = [_listener(host, review_port, handler(False), wait_ports_s, exclusive=excl),
+                   _listener(host, inspection_port, handler(True), wait_ports_s, exclusive=excl)]
     except OSError:
         backends.close()
         raise
@@ -3441,7 +3499,7 @@ def main(argv=None):
               lists_dir=a.lists_dir, build_wait_s=a.build_wait_s, state_dir=a.state_dir, mem_budget_gib=a.mem_budget_gib,
               mem_reserve_gib=a.mem_reserve_gib, max_builds=a.max_builds, wait_ports_s=a.wait_for_ports_s,
               stop_backends_on_exit=a.stop_backends_on_exit)
-    except ValueError as e:                  # a socket directory too long: refused before anything listens
+    except (ValueError, PortTaken) as e:     # a socket directory too long, a port another front holds: refused
         sys.exit(f'two-port server REFUSED: {e}')
     return 0
 
