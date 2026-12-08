@@ -25,8 +25,8 @@ LAYOUT (name = basename(U); R = the VERSIONS ROOT, <dir>/<name><serve.RUN_VERSIO
   R/<vid>/VERSION.json     seal(), written LAST and atomically: THE COMPLETION RECORD (name, version, sealed UTC, file and byte
                            counts, the manifest's sha256, the required paths and the caller's content checks with their results)
   R/<vid>/holds/<id>.json  hold(): a reader of the version (a build that reads it); retire() never deletes a held version.
-                           page_<host>_<page>_<listener>_<pid>.json: a review-server page backend's (two_port.take_holds,
-                           kind 'page'; HOLDS)
+                           page_<host>_<page>_<listener>_<pid>_<start>[_front].json: a review-server page backend's
+                           (two_port.take_holds, kind 'page'; HOLDS). holds/ is made group-writable with the version
   R/POINTER_LOG.jsonl      one line per switch (UTC, from, to, the switcher)
   R/CATCHUP_OWED.json      a switch whose catch-up of the old version's journal lines failed (owe_catchup): every later
                            begin/place/switch of U refuses and the old version is retained until catchup_done removes it
@@ -105,10 +105,13 @@ HOLDS. A build that reads other runs resolves each pointer ONCE (hold(): the ver
 reads that version's directory, so a switch during the build cannot mix two versions in it (CUTOVER_READINESS.md:333-344 (b),
 (d)). The review server's page backends hold the versions their pages read for as long as a page built on them is served or
 saved (lib/serve/two_port.py, "the version holds of the built pages"): a hold of kind 'page' names its backend (pid, start
-time) and the page's saved state, and is live while the backend runs or the saved state references the version (a crash
-replacement loads it; two_port.page_hold_live) - not by a lease. So a page built on version A keeps A after B is published,
-until its rebuild on B is swapped in and A's saved state is replaced or deleted; a page hold whose backend ended and whose
-state references another version is stale, and retention does not count it.
+time) and the page's saved state, and is live while the backend runs, or while the saved state references the version (a
+crash replacement loads it) for at most two_port.HOLD_STATE_MAX_S after the hold's last refresh; a hold of another host is
+live while its lease is fresh (two_port.HOLD_LEASE_S; its front refreshes it) - two_port.page_hold_status. So a page built
+on version A keeps A after B is published, until its rebuild on B is swapped in and A's saved state is replaced or deleted;
+a page hold whose backend ended and whose state references another version is stale, an expired one no longer counts
+either (a restore whose version is gone is refused and the page built), and retention names both in a retire reason, the
+hold and its state file with them.
 """
 import contextlib
 import fcntl
@@ -402,10 +405,18 @@ def _new_vid_dir(R, stamp):
         vid = stamp if n == 1 else f'{stamp}-{n}'
         try:
             os.mkdir(os.path.join(R, vid))
-            return vid
         except FileExistsError:
             continue
+        _holds_dir(os.path.join(R, vid))
+        return vid
     raise Refusal(f'no free version name under {R} for {stamp}')
+
+
+def _holds_dir(vdir):
+    """vdir/holds, created group-writable (two_port.holds_dir, 0o2775) with the version: the review server's page backends
+    may run as another user of the group (HOLDS)."""
+    from exopipe.phase3.lib.serve import two_port
+    return two_port.holds_dir(vdir)
 
 
 def begin(U, note=''):
@@ -883,6 +894,8 @@ def _unadopt(v, real):
     with contextlib.suppress(OSError):
         os.unlink(v.path('VERSION.json'))
     with contextlib.suppress(OSError):
+        os.rmdir(v.path('holds'))                      # made with the version (_holds_dir), empty: never held
+    with contextlib.suppress(OSError):
         os.rmdir(v.dir)
     return None
 
@@ -909,6 +922,7 @@ def _adopt(U, R):
         cand = f'{stamp}-adopted' if n == 1 else f'{stamp}-{n}-adopted'
         try:
             os.mkdir(os.path.join(R, cand))
+            _holds_dir(os.path.join(R, cand))
             vid = cand
             break
         except FileExistsError:
@@ -919,6 +933,8 @@ def _adopt(U, R):
     try:
         os.rename(real, v.run)                         # U itself is left for the caller's os.replace
     except OSError as e:
+        with contextlib.suppress(OSError):
+            os.rmdir(v.path('holds'))                  # made with the version (_holds_dir), empty: never held
         with contextlib.suppress(OSError):
             os.rmdir(v.dir)
         raise Refusal(f'{real} could not be moved into {v.run} ({e}) - nothing switched, {U} unchanged') from None
@@ -1439,8 +1455,7 @@ def hold(U, note=''):
         v = served(U)                                  # either seen by it or made after it (then on the version U names)
         if v is None or not os.path.isdir(v.dir):
             raise Refusal(f'{U} names no version to hold now ({os.readlink(U) if os.path.islink(U) else "not a pointer"})')
-        from exopipe.phase3.lib.serve import two_port
-        d = two_port.holds_dir(v.dir)                  # group-writable: the review server's page backends hold here too
+        d = _holds_dir(v.dir)                          # group-writable: the review server's page backends hold here too
         who = me(note)
         path = os.path.join(d, f'{who["host"]}_{who["pid"]}_{time.time_ns()}.json')
         _atomic_json(path, who, place=False)
@@ -1554,13 +1569,22 @@ def _is_adopted(v):
     return v.vid.endswith('-adopted') or bool((v.record() or {}).get('adopted'))
 
 
-def _hold_live(h, v):
-    """A hold of version ``v`` keeps it: a review page backend's (kind 'page') while its backend runs or its saved state
-    references v (two_port.page_hold_live; HOLDS); any other while its holder is alive (LEASES)."""
+def _hold_status(h, v, path):
+    """(live, why) of the hold ``h`` (its file ``path``) of version ``v``: a review page backend's (kind 'page') by
+    two_port.page_hold_status (HOLDS: its backend runs, its saved state references v, its lease); any other while its holder
+    is alive (LEASES)."""
     if isinstance(h, dict) and h.get('kind') == 'page':
         from exopipe.phase3.lib.serve import two_port
-        return two_port.page_hold_live(h, v.root, v.vid)
-    return alive(h)
+        return two_port.page_hold_status(h, v.root, v.vid, path)
+    return alive(h), ''
+
+
+def _hold_text(path, h, why):
+    """A hold named for a retention reason: whose, why it decided, its file and (a page's) its saved state."""
+    if h.get('kind') == 'page':
+        return (f'review page {h.get("page")} ({h.get("listener")}), pid {h.get("pid")} on {h.get("host")} - {why}; hold '
+                f'{path}, state {h.get("state")}')
+    return f'pid {h.get("pid")} on {h.get("host")}; hold {path}'
 
 
 def retention(U, keep=None, keep_adopted=False):
@@ -1578,7 +1602,9 @@ def retention(U, keep=None, keep_adopted=False):
     newest = {v.vid for v in done[-keep:]}
     out = []
     for v in vs:
-        live_holds = [h for _, h in v.holds() if _hold_live(h, v)]
+        hs = [(p, h) + tuple(_hold_status(h, v, p)) for p, h in v.holds()]
+        live_holds = [(p, h, why) for p, h, live, why in hs if live]
+        ignored = [(p, h, why) for p, h, live, why in hs if not live and h.get('kind') == 'page']
         b = v.builder()
         state = (v.record() or {}).get('state') or 'unsealed'
         if cur is not None and v.vid == cur.vid:
@@ -1588,10 +1614,7 @@ def retention(U, keep=None, keep_adopted=False):
         elif v.vid == owed:
             out.append((v, 'keep', f'its journal lines are owed to the served version ({OWED_FILE})'))
         elif live_holds:
-            h0 = live_holds[0]
-            page = f'review page {h0.get("page")} ({h0.get("listener")}), ' if h0.get('kind') == 'page' else ''
-            out.append((v, 'keep', f'held by {len(live_holds)} reader(s), e.g. {page}pid {h0.get("pid")} on '
-                                   f'{h0.get("host")}'))
+            out.append((v, 'keep', f'held by {len(live_holds)} reader(s), e.g. {_hold_text(*live_holds[0])}'))
         elif state == 'unsealed' and alive(b):
             out.append((v, 'keep', f'being built by pid {b.get("pid")} on {b.get("host")}'))
         elif v.vid in newest:
@@ -1603,8 +1626,12 @@ def retention(U, keep=None, keep_adopted=False):
             out.append((v, 'keep', 'adopted without a manifest - not one of the newest complete versions (it cannot be '
                                    'switched back to); seal_adopted gives it one, then it is retained as any version'))
         else:
-            out.append((v, 'retire', 'an abandoned build (never sealed, its builder gone)' if state == 'unsealed' else
-                        f'{state}, older than the newest {keep} complete versions'))
+            why = ('an abandoned build (never sealed, its builder gone)' if state == 'unsealed' else
+                   f'{state}, older than the newest {keep} complete versions')
+            if ignored:                              # page holds that no longer keep it (stale, expired), named
+                why += (f'; {len(ignored)} page hold(s) no longer keep it, e.g. ' + '; '.join(_hold_text(*x) for x in
+                                                                                          ignored[:3]))
+            out.append((v, 'retire', why))
     return out
 
 
@@ -1691,11 +1718,19 @@ def retire(U, keep=None, plan=None, note='', keep_adopted=False):
             nb = int(p.get('bytes') or 0)
             _append_jsonl(log, {'utc': _utc(), 'event': 'retiring', 'pointer': os.path.abspath(U), 'version': v.vid,
                                 'bytes': nb, 'plan': os.path.abspath(plan), 'by': who})
-            os.rename(v.dir, os.path.join(R, f'.retiring_{v.vid}'))
+            try:
+                os.rename(v.dir, os.path.join(R, f'.retiring_{v.vid}'))
+            except PermissionError as e:
+                raise Refusal(f'{v.dir} cannot be renamed to .retiring_{v.vid} by uid {os.geteuid()} ({e.strerror}) - not '
+                              f'retired') from e
             renamed.append((v.vid, nb))
     retired, freed = [], 0
     for vid, nb, left in [(v, n, False) for v, n in renamed] + [(v, None, True) for v in leftovers]:
-        _rmtree_racing(os.path.join(R, f'.retiring_{vid}'))
+        try:
+            _rmtree_racing(os.path.join(R, f'.retiring_{vid}'))
+        except PermissionError as e:
+            raise Refusal(f'{e.filename or os.path.join(R, ".retiring_" + vid)} cannot be deleted by uid {os.geteuid()} '
+                          f'({e.strerror}): R/.retiring_{vid} is left (the next retire finishes it)') from e
         _append_jsonl(log, {'utc': _utc(), 'event': 'retired', 'pointer': os.path.abspath(U), 'version': vid, 'bytes': nb,
                             'leftover': left, 'plan': os.path.abspath(plan), 'by': who})
         if not left:
