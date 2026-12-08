@@ -41,15 +41,19 @@ D(r) = (r / r_diff)^beta + N (log space, Mevius et al. 2016 Eq. 6).  QUALITY FIG
 fitted slope, i.e., a measurement across the band including any deviations from a power-law"): r_diff at 60 MHz and 150 MHz from
 the FITTED beta with formal and jackknife errors, the measured D(1 km, 60 MHz) beside it (interpolated between bins, never
 extrapolated), and the binned measured D(r) per source and per subband with the fit residuals; r_diff with beta fixed at
-FIXED_BETA is a secondary column.  Slant values map to vertical with a single layer at LAYER_HEIGHT_M.  The combined value of
+FIXED_BETA is a secondary column.  The fitted beta depends on the noise floor N and on the baselines the fit used, so each
+fit records its baseline range (fit_r_min_m, fit_r_max_m), N and N / D(1 km); D(1 km) - N is given beside D(1 km).  Slant values map to vertical with a single layer at LAYER_HEIGHT_M.  The combined value of
 the hour is the geometric mean over admitted sources of the vertical curves (each direction weighted equally); the hour's
 r_diff and beta are fitted to that combined curve.  Uncertainties: formal (fit covariance; for D(1 km) the bins' standard error
 of the median) and a delete-one jackknife over the hour's 10-minute blocks.  Anisotropy: elliptical contours (q, psi).  The
 geomagnetic field angle is left EMPTY with the reason FIELD_ANGLE_REASON (no IGRF model is installed; none is vendored).
 
 Excluded hours are computed like any other and carry their exclusion status (design section 1; products of excluded nights are
-allowed, Gregg 2026-10-20).  Inputs that fail a content check are REFUSED (DiffScaleRefusal, exit code 3): nothing is written for
-that band-hour or hour.  Products are named by exopipe.common.products.build_name (target prefixes diffscale...); every npz and
+allowed, Gregg 2026-10-20).  Inputs that fail a content check are REFUSED (DiffScaleRefusal, exit code 3, a message and no
+traceback, also for casacore and JSON errors): nothing is written for that band-hour or hour.  'run' reduces an hour's band-hours
+in memory and places them with the hour's products after the fit (placement.atomic_many), and 'reduce' places all its files
+together, so a refusal leaves nothing from that run; an earlier record of a refused hour stays, and the night table reports the
+refusal and its reason beside that record's values.  Products are named by exopipe.common.products.build_name (target prefixes diffscale...); every npz and
 CSV product carries its provenance (input checksums, code version, peel settings, bandpass table, antenna-position source).
 No statistical test beyond the design's is applied (Gregg's sign-off rule)."""
 import argparse
@@ -116,6 +120,12 @@ GAIN_AXES = ['source', 'jones', 'antenna', 'frequency', 'time']
 MJD_UNIX_OFFSET_S = 40587.0 * 86400.0
 TARGETS = {'reduced': 'diffscaleReduced', 'record': 'diffscale', 'sources': 'diffscaleSources', 'dr': 'diffscaleDr',
            'plot': 'diffscalePlot', 'night': 'diffscaleNight'}
+# What the products.build_name fields mean in these names (product_name); recorded in each hour record
+NAME_FIELDS = {'scope': 'the subband of a reduced band-hour; Full for the hour products (all subbands combined)',
+               'stokes': 'I: both polarizations used (the whole Jones matrix)',
+               'cadence': 'snap for the reduced band-hour (one phasor per snapshot); deep for the hour products (one hour)',
+               'taper': 'NoTaper: no taper applied',
+               'robust': 'Robust+0.0 is a placeholder the grammar requires: no imaging weights are involved'}
 
 
 class DiffScaleRefusal(RuntimeError):
@@ -160,12 +170,23 @@ def _epoch_token(t_mjd_s):
 # names
 # =================================================================================================================================
 def product_name(kind, scope, lst=None, epoch=None, ext='.npz', date=None, n_hours=None):
-    """The product's name from products.build_name: the grammar has no form for a non-image product, so the image fields carry
-    fixed values (Stokes I: both polarizations combined; cadence deep: one hour; NoTaper and Robust+0.0: the peel uses no
-    imaging weights) and a target prefix names the product kind.  The night table uses the 'allsky' token (all LST hours of
-    a night) with its date and the number of hours.  The name must round-trip through parse_name (checked here)."""
+    """The product's name from products.build_name (the Phase 3 grammar, which is shared with production and has no form for a
+    non-image product).  The fields are chosen to say what this product is:
+      target  the product kind (TARGETS: diffscaleReduced, diffscale, diffscaleSources, diffscaleDr, diffscalePlot,
+              diffscaleNight);
+      scope   the subband of a reduced band-hour; Full for the hour's products, which combine the subbands;
+      stokes  I: the reduction uses both polarizations (the whole Jones matrix), not one;
+      cadence snap for the reduced band-hour (one phasor per snapshot); deep for the hour's products (one value per hour,
+              the grammar's one-hour cadence);
+      taper   NoTaper: no taper is applied;
+      robust  the grammar requires a value and has no "not applicable" form; Robust+0.0 is that required placeholder (the
+              peel solutions involve no imaging weights).  Extending the grammar would change the name rules production
+              shares, so the placeholder is documented here and in the record ('name_fields').
+    The night table uses the 'allsky' token (all LST hours of a night) with its date and the number of hours.  The name must
+    round-trip through parse_name (checked here)."""
     from exopipe.common import products
-    common = dict(stokes='I', cadence='deep', taper='NoTaper', robust=0.0, target=TARGETS[kind], ext=ext)
+    common = dict(stokes='I', cadence='snap' if kind == 'reduced' else 'deep', taper='NoTaper', robust=0.0,
+                  target=TARGETS[kind], ext=ext)
     if kind == 'night':
         d = str(date).replace('-', '')
         name = products.build_name(scope='Full', lst='allsky', date_start=d, date_end=d, n_epochs=int(n_hours), **common)
@@ -323,11 +344,16 @@ def positions_from_bandpass_table(bp_table):
     sub = os.path.join(str(bp_table), 'ANTENNA')
     if not os.path.isdir(sub):
         _refuse(f'bandpass table ANTENNA subtable not found: {sub} (give --positions FILE)')
-    t = table(sub, ack=False, readonly=True)
+    try:
+        t = table(sub, ack=False, readonly=True)
+    except Exception as e:                                  # casacore raises RuntimeError on an unreadable table
+        _refuse(f'{sub}: casacore cannot open the ANTENNA subtable ({e.__class__.__name__}: {e}); give --positions FILE')
     try:
         pos = np.asarray(t.getcol('POSITION'), dtype=float)
         kw = t.getcolkeywords('POSITION')
         flag = np.asarray(t.getcol('FLAG_ROW'), dtype=bool) if 'FLAG_ROW' in t.colnames() else None
+    except Exception as e:
+        _refuse(f'{sub}: casacore cannot read POSITION ({e.__class__.__name__}: {e}); give --positions FILE')
     finally:
         t.close()
     ref = (kw.get('MEASINFO') or {}).get('Ref', '')
@@ -491,24 +517,55 @@ def resolve_positions(pf_meta, positions_file=None):
     return positions_from_bandpass_table(bp)
 
 
-def _write_npz_verified(dst, arrays):
-    """Write the npz through placement.atomic (a temporary file in dst's directory, re-read and compared, then renamed)."""
+def _npz_bytes(arrays, name):
+    """The compressed npz of ``arrays`` as bytes, re-read and compared with the arrays before it is used."""
+    buf = io.BytesIO()
+    np.savez_compressed(buf, **arrays)
+    raw = buf.getvalue()
+    with np.load(io.BytesIO(raw), allow_pickle=False) as z:
+        if sorted(z.files) != sorted(arrays):
+            _refuse(f'{name}: re-read keys differ')
+        for k, v in arrays.items():
+            if not np.array_equal(z[k], np.asarray(v), equal_nan=(np.asarray(v).dtype.kind in 'fc')):
+                _refuse(f'{name}: re-read array {k} differs from what was written')
+    return raw
+
+
+def _write_bytes_into(tmp, raw, dst):
+    """Write ``raw`` to the temporary file ``tmp`` (inside a placement block) and compare the re-read bytes."""
+    with open(tmp, 'wb') as f:
+        f.write(raw)
+    if _read_bytes(tmp) != raw:
+        _refuse(f'{dst}: re-read differs from what was written')
+
+
+def place_together(files):
+    """Place {destination: bytes} together (placement.atomic_many): every file written and re-read first, then renamed; a
+    refusal places none of them."""
     from exopipe.phase3.core import placement
-    with placement.atomic(dst, tag='diffscale') as tmp:
-        with open(tmp, 'wb') as f:
-            np.savez_compressed(f, **arrays)
-        with np.load(io.BytesIO(_read_bytes(tmp)), allow_pickle=False) as z:
-            if sorted(z.files) != sorted(arrays):
-                _refuse(f'{dst}: re-read keys differ')
-            for k, v in arrays.items():
-                if not np.array_equal(z[k], np.asarray(v), equal_nan=(np.asarray(v).dtype.kind in 'fc')):
-                    _refuse(f'{dst}: re-read array {k} differs from what was written')
-    return dst
+    for d in files:
+        os.makedirs(os.path.dirname(d) or '.', exist_ok=True)
+    with placement.atomic_many(list(files)) as tmps:
+        for d, raw in files.items():
+            _write_bytes_into(tmps[d], raw, d)
+    return list(files)
 
 
 def reduce_file(path, out_dir, positions_file=None, positions_cache=None):
     """Reduce one sky peel-solution file into out_dir.  Returns (output path, summary).  Refuses (writes nothing) on any failed
     content check."""
+    dst, raw, summary = reduce_in_memory(path, out_dir, positions_file, positions_cache)
+    place_together({dst: raw})
+    return dst, summary
+
+
+def _reduce_worker(path, out_dir, positions_file):
+    return reduce_in_memory(path, out_dir, positions_file)
+
+
+def reduce_in_memory(path, out_dir, positions_file=None, positions_cache=None):
+    """Reduce one sky peel-solution file; nothing is written.  Returns (destination path in out_dir, the product's npz bytes,
+    summary).  Refuses on any failed content check."""
     t0 = time.time()
     pf = read_peel_file(path)
     t_read = time.time() - t0
@@ -542,21 +599,22 @@ def reduce_file(path, out_dir, positions_file=None, positions_cache=None):
                   source_indices=pf['source_indices'], antenna_indices=pf['antenna_indices'], positions_enu_m=enu,
                   band=np.array(pf['band']), date=np.array(pf['date']), lst=np.array(pf['lst']),
                   provenance_json=np.array(json.dumps(prov, default=str)))
-    os.makedirs(out_dir, exist_ok=True)
     dst = os.path.join(out_dir, name)
-    _write_npz_verified(dst, arrays)
+    raw = _npz_bytes(arrays, dst)
     summary = {'output': dst, 'input': pf['path'], 'band': pf['band'], 'date': pf['date'], 'lst': pf['lst'],
                'sources': pf['source_names'], 'snapshots': int(len(t)), 'read_s': round(t_read, 2),
                'total_s': round(time.time() - t0, 2)}
-    return dst, summary
+    return dst, raw, summary
 
 
 # =================================================================================================================================
 # step 2: the hour
 # =================================================================================================================================
-def read_reduced(path):
-    """One reduced product, with its sha256 and content checks."""
-    raw = _read_bytes(path)
+def read_reduced(path, raw=None):
+    """One reduced product, with its sha256 and content checks.  ``raw``: the product's bytes when it is not yet on disk
+    (``run`` places the reduced products with the hour's products, after the fit)."""
+    if raw is None:
+        raw = _read_bytes(path)
     sha = _sha256(raw)
     try:
         with np.load(io.BytesIO(raw), allow_pickle=False) as z:
@@ -569,9 +627,12 @@ def read_reduced(path):
     miss = [k for k in need if k not in d]
     if miss:
         _refuse(f'{path}: not a diffractive-scale reduced product (missing {miss})')
-    prov = json.loads(str(d['provenance_json']))
-    if prov.get('schema') != REDUCED_SCHEMA:
-        _refuse(f'{path}: reduced schema {prov.get("schema")}, expected {REDUCED_SCHEMA}')
+    try:
+        prov = json.loads(str(d['provenance_json']))
+    except ValueError as e:
+        _refuse(f'{path}: provenance_json is not JSON ({e})')
+    if not isinstance(prov, dict) or prov.get('schema') != REDUCED_SCHEMA:
+        _refuse(f'{path}: reduced schema {prov.get("schema") if isinstance(prov, dict) else prov!r}, expected {REDUCED_SCHEMA}')
     S, A, T = d['phasor'].shape
     for k, shp in (('n_valid', (S, A, T)), ('elevation_deg', (S, T)), ('solved', (S, T)), ('converged', (S, T)),
                    ('xy_var', (S, A)), ('source_names', (S,)), ('antenna_indices', (A,)), ('positions_enu_m', (A, 3)),
@@ -766,6 +827,7 @@ def fit_power_law(r, D, beta_fixed=None, th=None):
            'beta': float(beta), 'beta_err': (float(math.sqrt(cov[1, 1])) if idx_beta is not None and cov[1, 1] >= 0 else 0.0),
            'noise_floor': math.exp(lN), 'cov_ln_r_beta': float(cov[0, 1]) if idx_beta is not None else 0.0,
            'rms_log_residual': float(math.sqrt(np.mean(resid ** 2))), 'n_bins': int(n),
+           'r_fit_min_m': float(np.min(r[ok])), 'r_fit_max_m': float(np.max(r[ok])),
            'parameters_at_bound': at_bound, 'residual_log': [float(x) for x in resid], 'r_used': [float(x) for x in r[ok]]}
     if aniso:
         out['q'] = math.exp(lq)
@@ -1020,6 +1082,7 @@ def analyze_source(name, sub, grid, block, enu, third):
                  D1km_scaled_60MHz_rad2=d1 * (s['nu'] / REFERENCE_FREQ_HZ) ** 2,
                  floor_rad2=fit.get('noise_floor', float('nan')), fit_ok=bool(fit.get('ok')), fit_reason=fit.get('reason', ''),
                  beta=fit.get('beta', float('nan')), r_diff_m=fit.get('r_diff_m', float('nan')),
+                 fit_r_min_m=fit.get('r_fit_min_m', float('nan')), fit_r_max_m=fit.get('r_fit_max_m', float('nan')),
                  xy_phase_var_median_rad2=float(np.median(xy)) if xy.size else float('nan'),
                  xy_implied_floor_rad2=float(np.median(xy)) / 2.0 if xy.size else float('nan'),
                  excess_rad2=(d1 - fit['noise_floor']) if fit.get('ok') and np.isfinite(d1) else float('nan'),
@@ -1133,6 +1196,11 @@ def analyze_source(name, sub, grid, block, enu, third):
         'r_diff_150MHz_fixed_beta_vertical_m': rb150v,
         'noise_floor_60MHz_rad2': fit['noise_floor'], 'fit_rms_log_residual': fit['rms_log_residual'],
         'fit_parameters_at_bound': fit['parameters_at_bound'],
+        # the fitted beta depends on the floor and on the baselines the fit used (review 2026-12-08): both recorded
+        'fit_r_min_m': fit['r_fit_min_m'], 'fit_r_max_m': fit['r_fit_max_m'], 'fit_n_bins': fit['n_bins'],
+        'noise_floor_fraction_of_D1km': fit['noise_floor'] / d1 if np.isfinite(d1) and d1 > 0 else float('nan'),
+        'D1km_60MHz_slant_minus_floor_rad2': d1 - fit['noise_floor'],
+        'D1km_60MHz_vertical_minus_floor_rad2': (d1 - fit['noise_floor']) / m2,
         'anisotropy': ({'q': fita['q'], 'q_err_formal': fita['q_err'], 'q_err_jackknife': _jackknife(jk['q']),
                         'psi_deg': fita['psi_deg'], 'psi_err_formal_deg': fita['psi_err_deg'], 'psi_err_jackknife_deg': psi_jk,
                         'beta': fita['beta'], 'r_diff_60MHz_slant_m': fita['r_diff_m'], 'n_bins': fita['n_bins']}
@@ -1199,7 +1267,10 @@ def combine_sources(srcs):
         jr60.append(rdiff_at(fk, REFERENCE_FREQ_HZ)[0] if fk.get('ok') else float('nan'))
         jr150.append(rdiff_at(fk, COMPARISON_FREQ_HZ)[0] if fk.get('ok') else float('nan'))
     big = max(ok, key=lambda s: s['D1km_60MHz_vertical_rad2'])
-    out.update({'D1km_60MHz_vertical_rad2': dcomb, 'D1km_60MHz_vertical_err_formal_rad2': dcomb * rel_f,
+    dmf = [s.get('D1km_60MHz_vertical_minus_floor_rad2', float('nan')) for s in ok]
+    dmf_comb = (math.exp(np.mean(np.log(dmf))) if all(np.isfinite(x) and x > 0 for x in dmf) else float('nan'))
+    out.update({'D1km_60MHz_vertical_rad2': dcomb, 'D1km_60MHz_vertical_minus_floor_rad2': dmf_comb,
+                'D1km_60MHz_vertical_err_formal_rad2': dcomb * rel_f,
                 'D1km_60MHz_vertical_err_jackknife_rad2': dcomb * _ln_jackknife(jd) if jd else float('nan'),
                 'D1km_60MHz_vertical_largest': {'source': big['source'], 'value_rad2': big['D1km_60MHz_vertical_rad2']},
                 'curve_60MHz_vertical': _curve(curve, fit if fit.get('ok') else None)})
@@ -1212,7 +1283,9 @@ def combine_sources(srcs):
                     'r_diff_150MHz_m': r150, 'r_diff_150MHz_err_formal_m': r150 * r150e,
                     'r_diff_150MHz_err_jackknife_m': r150 * _ln_jackknife(jr150),
                     'noise_floor_60MHz_vertical_rad2': fit['noise_floor'], 'fit_rms_log_residual': fit['rms_log_residual'],
-                    'fit_parameters_at_bound': fit['parameters_at_bound']})
+                    'fit_parameters_at_bound': fit['parameters_at_bound'], 'fit_r_min_m': fit['r_fit_min_m'],
+                    'fit_r_max_m': fit['r_fit_max_m'], 'fit_n_bins': fit['n_bins'],
+                    'noise_floor_fraction_of_D1km': fit['noise_floor'] / dcomb if dcomb > 0 else float('nan')})
     else:
         out['fit_reason'] = fit.get('reason')
     if fitb.get('ok'):
@@ -1306,7 +1379,7 @@ def analyze_hour(reduced, enu=None, pos_prov=None, excl=None):
     comb = combine_sources(sources)
     dt = float(np.median(np.diff(grid))) if len(grid) > 1 else 10.031
     rec = {'record': 'ionospheric diffractive scale, one hour', 'schema': RECORD_SCHEMA, 'created_utc': _utcnow(),
-           'code': _code_version(), 'settings': _settings(), 'date': date, 'lst': lst,
+           'code': _code_version(), 'settings': _settings(), 'name_fields': NAME_FIELDS, 'date': date, 'lst': lst,
            'utc_start': _mjds_to_iso(grid[0] - dt / 2), 'utc_end': _mjds_to_iso(grid[-1] + dt / 2), 'n_snapshots': int(len(grid)),
            'ten_minute_slots': slot_prov, 'third_order_term': third,
            'subbands': [{'band': r['band'], 'freq_min_hz': float(np.min(r['arrays']['frequencies_hz'])),
@@ -1334,17 +1407,21 @@ def analyze_hour(reduced, enu=None, pos_prov=None, excl=None):
 SOURCE_COLUMNS = ['date', 'lst', 'source', 'admitted', 'reasons', 'elevation_min_deg', 'elevation_max_deg', 'slant_factor_sq_mean',
                   'solved_fraction_min', 'converged_fraction_min', 'antennas_used', 'snapshots_used', 'alpha',
                   'D1km_60MHz_slant_rad2', 'D1km_60MHz_slant_err_formal_rad2', 'D1km_60MHz_slant_err_jackknife_rad2',
-                  'D1km_60MHz_vertical_rad2', 'beta', 'beta_err_formal', 'beta_err_jackknife', 'r_diff_60MHz_slant_m',
+                  'D1km_60MHz_vertical_rad2', 'D1km_60MHz_slant_minus_floor_rad2', 'D1km_60MHz_vertical_minus_floor_rad2',
+                  'beta', 'beta_err_formal', 'beta_err_jackknife', 'r_diff_60MHz_slant_m',
                   'r_diff_60MHz_vertical_m', 'r_diff_60MHz_vertical_err_formal_m', 'r_diff_60MHz_vertical_err_jackknife_m',
                   'r_diff_150MHz_vertical_m', 'r_diff_150MHz_vertical_err_formal_m', 'r_diff_60MHz_fixed_beta_vertical_m',
-                  'noise_floor_60MHz_rad2', 'q', 'psi_deg', 'field_angle_deg', 'nondispersive_D1km_60MHz_rad2']
+                  'noise_floor_60MHz_rad2', 'noise_floor_fraction_of_D1km', 'fit_r_min_m', 'fit_r_max_m', 'fit_n_bins', 'q',
+                  'psi_deg', 'field_angle_deg', 'nondispersive_D1km_60MHz_rad2']
 DR_COLUMNS = ['date', 'lst', 'source', 'curve', 'freq_mean_hz', 'r_lo_m', 'r_hi_m', 'r_med_m', 'n_pairs', 'D_rad2', 'D_err_rad2',
               'D_fit_rad2', 'residual_log']
 NIGHT_COLUMNS = ['date', 'lst', 'status', 'utc_start', 'utc_end', 'n_subbands', 'n_sources_admitted', 'sources_admitted',
                  'D1km_60MHz_vertical_rad2', 'D1km_60MHz_vertical_err_formal_rad2', 'D1km_60MHz_vertical_err_jackknife_rad2',
-                 'r_diff_60MHz_m', 'r_diff_60MHz_err_formal_m', 'r_diff_60MHz_err_jackknife_m', 'r_diff_150MHz_m',
+                 'D1km_60MHz_vertical_minus_floor_rad2', 'r_diff_60MHz_m', 'r_diff_60MHz_err_formal_m',
+                 'r_diff_60MHz_err_jackknife_m', 'r_diff_150MHz_m',
                  'beta', 'beta_err_formal', 'beta_err_jackknife', 'r_diff_60MHz_fixed_beta_m', 'noise_floor_60MHz_vertical_rad2',
-                 'hour_excluded_full', 'excluded_subbands', 'record', 'reasons']
+                 'noise_floor_fraction_of_D1km', 'fit_r_min_m', 'fit_r_max_m', 'hour_excluded_full', 'excluded_subbands', 'record',
+                 'refusal', 'reasons']
 
 
 def _fmt(v):
@@ -1447,8 +1524,10 @@ def _provenance_short(rec):
             'exclusion': rec['exclusion']}
 
 
-def write_hour(rec, out_dir, plot=True):
-    """The hour's products (record JSON, per-source CSV, D(r) CSV, plot PNG), placed together (placement.atomic_many)."""
+def write_hour(rec, out_dir, plot=True, extra=None):
+    """The hour's products (record JSON, per-source CSV, D(r) CSV, plot PNG), placed together (placement.atomic_many) with
+    ``extra`` ({path: bytes}, the reduced band-hours of a ``run``)."""
+    extra = extra or {}
     from exopipe.phase3.core import placement
     epoch = rec['utc_start'].replace('-', '').replace(':', '')[:15]
     names = {k: product_name(k, 'Full', lst=rec['lst'], epoch=epoch, ext=e)
@@ -1462,7 +1541,11 @@ def write_hour(rec, out_dir, plot=True):
     texts = {'record': json.dumps(_clean(rec), indent=1, default=_json_default, allow_nan=False) + '\n',
              'sources': _csv_text(SOURCE_COLUMNS, source_rows(rec), prov),
              'dr': _csv_text(DR_COLUMNS, dr_rows(rec), prov)}
-    with placement.atomic_many(list(dsts.values())) as tmps:
+    for d in extra:
+        os.makedirs(os.path.dirname(d) or '.', exist_ok=True)
+    with placement.atomic_many(list(extra) + list(dsts.values())) as tmps:
+        for d, raw in extra.items():
+            _write_bytes_into(tmps[d], raw, d)
         for k in ('record', 'sources', 'dr'):
             with open(tmps[dsts[k]], 'w', encoding='utf-8') as f:
                 f.write(texts[k])
@@ -1570,8 +1653,11 @@ def plot_hour(rec, path):
 # =================================================================================================================================
 # commands
 # =================================================================================================================================
-def fit_hour(paths, out_dir, positions_file=None, decisions=None, no_exclusions=False, plot=True):
-    reduced = [read_reduced(p) for p in paths]
+def fit_hour(paths, out_dir, positions_file=None, decisions=None, no_exclusions=False, plot=True, reduced_bytes=None):
+    """Fit one hour from its reduced band-hours.  ``reduced_bytes`` ({path: bytes}): reduced products not yet on disk; they are
+    placed together with the hour's products, so a refusal anywhere leaves nothing of this hour from this run."""
+    reduced_bytes = reduced_bytes or {}
+    reduced = [read_reduced(p, reduced_bytes.get(p)) for p in paths]
     enu = pos_prov = None
     if positions_file:
         pos = positions_from_file(positions_file)
@@ -1579,7 +1665,7 @@ def fit_hour(paths, out_dir, positions_file=None, decisions=None, no_exclusions=
     bands = [r['band'] for r in reduced]
     excl = exclusion_status(reduced[0]['lst'], reduced[0]['date'], bands, decisions, no_exclusions)
     rec = analyze_hour(reduced, enu, pos_prov, excl)
-    dsts = write_hour(rec, out_dir, plot=plot)
+    dsts = write_hour(rec, out_dir, plot=plot, extra=reduced_bytes)
     return rec, dsts
 
 
@@ -1597,8 +1683,10 @@ def find_peel_files(folders):
 
 
 def run(folders, out_dir, positions_file=None, decisions=None, no_exclusions=False, workers=1, plot=True, log=print):
-    """Every hour found in the folders: reduce each band-hour, fit each hour, write one table per night.  A refused band-hour
-    refuses its hour (nothing written for that hour); the night table lists the refusal.  Returns the number of refused hours."""
+    """Every hour found in the folders: reduce each band-hour, fit each hour, write one table per night.  An hour's reduced
+    products and hour products are placed together after its fit, so a refused band-hour or fit refuses its hour with nothing
+    of it written by this run; an earlier run's record of the hour stays, and the night table reports the refusal with its
+    reason beside that record's values.  Returns the number of refused hours."""
     files = find_peel_files(folders)
     if not files:
         _refuse(f'no <band>_<date>_<LST>_sky.npz files in {folders}')
@@ -1618,26 +1706,27 @@ def run(folders, out_dir, positions_file=None, decisions=None, no_exclusions=Fal
             bands = [PEEL_NAME_RE.match(os.path.basename(x)).group('band') for x in fl]
             if len(set(bands)) != len(bands):
                 _refuse(f'LST {lst} {date}: a subband appears in more than one folder ({sorted(bands)})')
-            reduced_paths = []
+            # every band-hour is reduced in memory; the reduced products are placed with the hour's products at the end,
+            # so a refusal anywhere in the hour leaves nothing of it from this run (an earlier run's record stays)
+            results = []
             if workers > 1:
                 from concurrent.futures import ProcessPoolExecutor
                 with ProcessPoolExecutor(max_workers=min(workers, 6)) as ex:
-                    futs = [ex.submit(reduce_file, x, red_dir, positions_file) for x in fl]
-                    for fu in futs:
-                        reduced_paths.append(fu.result()[0])
+                    futs = [ex.submit(_reduce_worker, x, red_dir, positions_file) for x in fl]
+                    results = [fu.result() for fu in futs]
             else:
                 cache = {}
-                for x in fl:
-                    p, summ = reduce_file(x, red_dir, positions_file, cache)
-                    log(f'reduced {summ["band"]} {date} {lst}: {summ["snapshots"]} snapshots, {summ["total_s"]} s')
-                    reduced_paths.append(p)
-            rec, dsts = fit_hour(reduced_paths, out_dir, positions_file, decisions, no_exclusions, plot)
+                results = [reduce_in_memory(x, red_dir, positions_file, cache) for x in fl]
+            for _, _, summ in results:
+                log(f'reduced {summ["band"]} {date} {lst}: {summ["snapshots"]} snapshots, {summ["total_s"]} s')
+            reduced_bytes = {p: raw for p, raw, _ in results}
+            rec, dsts = fit_hour(list(reduced_bytes), out_dir, positions_file, decisions, no_exclusions, plot, reduced_bytes)
             row = night_row(rec, os.path.basename(dsts['record']))
             log(f'hour {lst} {date}: {rec["status"]} ({time.time() - t0:.0f} s)')
         except DiffScaleRefusal as e:
             refused += 1
-            row = dict(date=date, lst=lst, status='refused', reasons=str(e))
-            log(f'REFUSED hour {lst} {date}: {e}')
+            row = dict(date=date, lst=lst, status='refused', refusal=str(e), reasons=str(e))
+            log(f'REFUSED hour {lst} {date} (nothing of it written by this run): {e}')
         rows_by_night.setdefault(date, []).append(row)
     for date, rows in rows_by_night.items():
         write_night_table(out_dir, date, rows, folders, log)
@@ -1646,8 +1735,9 @@ def run(folders, out_dir, positions_file=None, decisions=None, no_exclusions=Fal
 
 def write_night_table(out_dir, date, run_rows, folders, log=print):
     """One table per night: a row for every hour record of that date in out_dir (this run's and earlier runs'), with this
-    run's refusals; a refusal replaces an earlier record's row for its hour and names that record.  Rows are in time order
-    (UTC start), so the hour-to-hour behavior of the values reads down the table; a refused hour has no UTC span and follows
+    run's refusals.  A refused hour with an earlier record keeps that record's row and values (the record file stays), with
+    the refusal and its reason in the 'refusal' column; a refused hour with no record has a row of status 'refused'.  Rows
+    are in time order (UTC start), so the hour-to-hour behavior of the values reads down the table; a refused hour has no UTC span and follows
     the timed rows in LST order.  The table's name carries its number of hours, so a table of the same night with another
     count is superseded: it is removed after the new one is placed (it is this tool's own summary, rebuilt from the
     records)."""
@@ -1664,8 +1754,9 @@ def write_night_table(out_dir, date, run_rows, folders, log=print):
     for r in run_rows:
         if r['status'] == 'refused':
             old = rows.get(r['lst'])
-            if old is not None:
-                r = dict(r, reasons=r['reasons'] + f' (an earlier record of this hour exists: {old["record"]})')
+            if old is not None:                   # the earlier record stays; its row carries this run's refusal
+                why = r.get('refusal') or r.get('reasons')
+                r = dict(old, refusal=f'this run refused the hour; the earlier record {old["record"]} stands: {why}')
             rows[r['lst']] = r
     ordered = sorted(rows.values(), key=lambda r: (not r.get('utc_start'), r.get('utc_start') or '', r['lst']))
     name = product_name('night', None, date=date, n_hours=len(ordered), ext='.csv')
@@ -1685,7 +1776,19 @@ def write_night_table(out_dir, date, run_rows, folders, log=print):
     return dst
 
 
+def no_hugepage_madvise():
+    """numpy's huge-page madvise stalls in the kernel on these nodes (review 2026-12-08: reducing 5 sources took 25.9 s with
+    it and 6.0 s without; the same as NUMPY_MADVISE_HUGEPAGE=0).  Turned off for this process when this numpy has the switch
+    (numpy >= 1.20); returns whether it did."""
+    f = getattr(getattr(getattr(np, 'core', None), 'multiarray', None), '_set_madvise_hugepage', None)
+    if f is None:
+        return False
+    f(False)
+    return True
+
+
 def main(argv=None):
+    no_hugepage_madvise()
     ap = argparse.ArgumentParser(prog='python -m exopipe.phase1.diffractive_scale',
                                  description='Ionospheric phase structure function and diffractive scale per hour from sky peel '
                                              'solutions (<band>_<date>_<LST>_sky.npz, schema 2).')
@@ -1706,10 +1809,16 @@ def main(argv=None):
             p.add_argument('--workers', type=int, default=1, help='parallel band-hour reductions (at most 6 on Lustre)')
     a = ap.parse_args(argv)
     try:
-        if a.cmd == 'reduce':
+        if a.cmd == 'reduce':                     # all inputs reduced in memory first: a refusal writes none of them
             cache = {}
-            for x in a.inputs:
-                p, summ = reduce_file(x, a.out, a.positions, cache)
+            res = [reduce_in_memory(x, a.out, a.positions, cache) for x in a.inputs]
+            files = {}
+            for d, raw, _ in res:
+                if d in files:
+                    _refuse(f'two inputs reduce to the same product {d}')
+                files[d] = raw
+            place_together(files)
+            for _, _, summ in res:
                 print(json.dumps(summ))
             return 0
         if a.cmd == 'fit':

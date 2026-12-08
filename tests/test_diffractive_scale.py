@@ -1,21 +1,23 @@
 """The diffractive-scale step (exopipe/phase1/diffractive_scale.py, design DIFFRACTIVE_SCALE_STEP_DESIGN_20261208.md, Gregg's
 decisions of 2026-12-08), data-free.
 
-Synthetic ionospheric screens: a sum of random Fourier modes with the power spectrum of a power-law structure function
-D(r) = (r_eff / r_diff)^beta at 60 MHz, elliptical contours (q, psi), wavelengths from 2 m to SCREEN_L0_M (200 times the
-2.4 km array), frozen flow at 100-200 m/s, sampled every 10.031 s for an hour at the 352 real antenna positions
+Synthetic ionospheric screens: a sum of random Fourier modes with a von Karman spectrum (vk_power): the power law whose
+infinite screen has D(r) = (r_eff / r_diff)^beta at 60 MHz, flattening at an explicit outer scale SCREEN_L0_M (480 km, 200
+times the 2.4 km array); elliptical contours (q, psi); wavelengths from 2 m to 30 L0; frozen flow at 100-200 m/s, sampled every 10.031 s for an hour at the 352 real antenna positions
 (tests/fixtures/ovro_lwa_352_antenna_positions_itrf.csv).  The screen's TEC becomes peel-solution Jones matrices per subband
 channel (-K TEC / nu), with a common phase per channel and snapshot (the array's absolute TEC and the solver's free phase),
 per-antenna gain amplitudes and leakage, a constant phase per antenna and channel (the calibration hour), a slow instrumental
 delay drift (DELAY_DRIFT_NS rms over the hour), a real hour's 45 flagged antennas (the identity matrix), unsolved snapshots
 (NaN) and thermal noise.
 
-Two truths.  T1, the ideal measurement: the structure function of the screen's own TEC at the antennas after each antenna's
+References.  T1, the ideal measurement: the structure function of the screen's own TEC at the antennas after each antenna's
 hour mean is subtracted, binned and fitted exactly as the step does it.  The step must recover T1 within TOL (it measures what
-the data can show).  T0, the input screen's beta and r_diff: the hour-mean subtraction removes the screen's slow, large-scale
-part (wavelengths beyond the ~0.5 km/s x 1 h track), which for beta near 2 carries a large share of D(1 km); T1 - T0 is
-reported for every screen, and checked only against the loose bound TOL_INPUT (a known limit of the hour estimator, reported
-to Gregg).
+the data can show).  EXPECTED: the analytic expectation of the same, conditional on the screen's modes (T1 scatters about it,
+TOL_EXPECTED).  SCREEN: the finite screen's own structure function, no mean subtracted (screen_target_D, the integral of the
+von Karman spectrum over the generator's k range, at each pair's r_eff), binned and fitted the same way: the generator's
+target.  EXPECTED / SCREEN is what the hour mean takes off (a few percent at an outer scale of 480 km; the outer-scale table
+in test_generator_matches_its_finite_screen).  INPUT, the power-law parameters, is not the screen's D: at beta 1.89 a finite
+outer scale removes about half of the infinite power law's D(1 km).
 
 Run: python tests/test_diffractive_scale.py   (TMPDIR on /fast for scratch)
 """
@@ -42,18 +44,26 @@ DATE, LST = '2024-12-22', '03h'
 T_FIRST_UNIX_S = 1734842889.9228103 + 0.3        # 0.3 s after the start of LST 03h on 2024-12-22 (exclusions.interval_slots)
 SPACING_S = 10.031                                # the real snapshot spacing (s)
 N_SNAP = 358                                      # one hour of snapshots (the real files hold 357-358)
-SCREEN_L0_M = 480.0e3                             # longest wavelength in the screens: 200 times the 2.4 km array
-N_MODES = 1500
+# The screens are von Karman (an explicit outer scale L0, the spectrum flattening below k0 = 2 pi / L0); 480 km is 200 times
+# the 2.4 km array.  Modes span k0 / 30 (below it the spectrum carries no structure-function power that matters: k^4) to
+# 2 pi / 2 m.  The screen's own D(r) is computed for this finite screen (screen_target_D), not from the power law.
+SCREEN_L0_M = 480.0e3
+SCREEN_K_MIN_PER_K0 = 1.0 / 30.0
+SCREEN_K_MAX = 2 * math.pi / 2.0                  # rad/m
+N_MODES = 2000
 CH_PER_BAND = 4                                   # channels per subband in the synthetic files (the real files have 48)
 BANDS_LOW = ['18MHz', '27MHz', '36MHz', '46MHz', '55MHz', '64MHz', '73MHz', '82MHz']   # lowest below 40 MHz: nu^-3 term on
 BANDS_HIGH = ['41MHz', '50MHz', '59MHz', '69MHz', '78MHz']
 # Tolerances of the step against T1 (the ideal measurement of the same screen)
 TOL = {'beta': 0.05, 'ln_r_diff': 0.10, 'D1km_rel': 0.05, 'q_rel': 0.15, 'psi_deg': 8.0}
 # The ideal measurement T1 against the analytic expectation of the hour-mean-subtracted screen (expected_D): a single
-# realization of the modes scatters about it (the anisotropic screen's single realization lies 24% below in D(1 km))
+# realization of the modes scatters about it (the anisotropic screen's single realization lies 13% below in D(1 km))
 TOL_EXPECTED = {'beta': 0.15, 'ln_r_diff': 0.40, 'D1km_rel': 0.40}
+# The analytic expectation after the hour-mean subtraction against the finite screen's own D(1 km): at an outer scale of
+# 480 km and 100-200 m/s the hour mean takes off 2-6% (outer-scale table, test_generator_matches_its_finite_screen)
+TOL_SCREEN = (-0.10, 0.02)
 # The step against T1 at a realistic noise floor (thermal noise 0.02 of the gain per Jones element and channel: a floor of
-# ~3e-5 rad^2 at 60 MHz, 2% of D(1 km)); the floor hides the short baselines, so beta comes from the longer ones
+# ~3.6e-5 rad^2 at 60 MHz, 2.5% of D(1 km)); the floor hides the short baselines, so beta comes from the longer ones
 TOL_NOISE = {'beta': 0.15, 'ln_r_diff': 0.35, 'D1km_rel': 0.05, 'curve_rel': 0.10}
 NOISE_LOW = 0.001
 # Slow instrumental delay drift: each antenna's delay changes linearly over the hour, rms over antennas (ns).  0.02 ns is the
@@ -83,26 +93,81 @@ def integral_beta(beta):
     return 2.0 ** -beta * math.gamma(1 - beta / 2) / (beta * math.gamma(1 + beta / 2))
 
 
+def vk_power(k, beta, r_diff60_m, L0_m):
+    """Phase power per ln k (rad^2 at 60 MHz) of a von Karman screen: r_diff^-beta k^2 (k^2 + k0^2)^(-(beta+2)/2) / I(beta),
+    k0 = 2 pi / L0.  Far above k0 it is the power law whose infinite screen has D(r) = (r / r_diff)^beta; below k0 it falls
+    as k^2."""
+    k0 = 2 * math.pi / L0_m
+    return r_diff60_m ** -beta * k ** 2 * (k ** 2 + k0 ** 2) ** (-(beta + 2) / 2) / integral_beta(beta)
+
+
+def screen_k_range(L0_m):
+    return 2 * math.pi / L0_m * SCREEN_K_MIN_PER_K0, SCREEN_K_MAX
+
+
+def screen_target_D(r, beta, r_diff60_m, L0_m=SCREEN_L0_M, n=40000):
+    """The finite screen's own structure function (no mean subtracted; the ensemble over the modes' phases and directions),
+    rad^2 at 60 MHz: D(r) = int P(k) (1 - J0(k r)) dln k over the generator's k range, P = vk_power."""
+    from scipy.special import j0
+    k1, k2 = screen_k_range(L0_m)
+    lnk = np.linspace(math.log(k1), math.log(k2), n)
+    w = vk_power(np.exp(lnk), beta, r_diff60_m, L0_m) * (lnk[1] - lnk[0])
+    r = np.atleast_1d(np.asarray(r, float))
+    out = np.empty(r.shape)
+    for i, rr in enumerate(r.ravel()):
+        out.ravel()[i] = float(np.sum(w * (1 - j0(np.exp(lnk) * rr))))
+    return out
+
+
 def screen_modes(beta, r_diff60_m, q=1.0, psi_deg=0.0, speed_mps=150.0, dir_deg=60.0, seed=0, L0_m=SCREEN_L0_M,
                  n_modes=N_MODES):
-    """A frozen-flow screen as random Fourier modes: one random direction per logarithmic |k| shell from 2 pi / L0 to
-    2 pi / 2 m, amplitude a (rad at 60 MHz) with a^2 = r_diff^-beta k^-beta dlnk / I(beta), so that the ensemble structure
-    function is D(r) = (r_eff / r_diff)^beta rad^2 at 60 MHz; r_eff^2 = u1^2 / q + q u2^2 with u1 along psi (deg east of
-    north, the direction of least phase change); drift speed_mps toward dir_deg (deg east of north)."""
+    """A frozen-flow von Karman screen with outer scale L0_m as random Fourier modes: one random direction per logarithmic
+    |k| shell over screen_k_range, amplitude a (rad at 60 MHz) with a^2 = vk_power(k) dlnk.  Its structure function (the
+    ensemble over phases and directions) is screen_target_D(r_eff), which approaches (r_eff / r_diff)^beta only for
+    r_eff << L0 (for beta 1.89 and L0 480 km it is about half that at 1 km: the large scales a power law would add are not
+    there); r_eff^2 = u1^2 / q + q u2^2 with u1 along psi (deg east of north, the direction of least phase change); drift
+    speed_mps toward dir_deg (deg east of north)."""
     rng = np.random.default_rng(seed)
-    lnk = np.linspace(math.log(2 * math.pi / L0_m), math.log(2 * math.pi / 2.0), n_modes)
+    k_lo, k_hi = screen_k_range(L0_m)
+    lnk = np.linspace(math.log(k_lo), math.log(k_hi), n_modes)
     dlnk = lnk[1] - lnk[0]
     lnk = lnk + rng.uniform(-0.5, 0.5, n_modes) * dlnk
     k = np.exp(lnk)
-    a = np.sqrt(r_diff60_m ** -beta * k ** -beta * dlnk / integral_beta(beta))
+    a = np.sqrt(vk_power(k, beta, r_diff60_m, L0_m) * dlnk)
     ang = rng.uniform(0, np.pi, n_modes)
     k1, k2 = k * np.cos(ang) / math.sqrt(q), k * np.sin(ang) * math.sqrt(q)      # the elliptical screen
     ps = math.radians(psi_deg)
     e1, e2 = np.array([math.sin(ps), math.cos(ps)]), np.array([math.cos(ps), -math.sin(ps)])
     kv = k1[:, None] * e1[None] + k2[:, None] * e2[None]                         # (M, 2) in east, north (rad/m)
     vd = math.radians(dir_deg)
-    return dict(kv=kv, a=a, ph0=rng.uniform(0, 2 * np.pi, n_modes),
-                v=speed_mps * np.array([math.sin(vd), math.cos(vd)]))
+    return dict(kv=kv, a=a, k=k, ph0=rng.uniform(0, 2 * np.pi, n_modes),
+                v=speed_mps * np.array([math.sin(vd), math.cos(vd)]),
+                params=dict(beta=beta, r_diff60_m=r_diff60_m, q=q, psi_deg=psi_deg, L0_m=L0_m))
+
+
+def r_eff(enu, q=1.0, psi_deg=0.0):
+    """Per antenna pair (A, A): the baseline length in the screen's isotropic frame, sqrt(u1^2 / q + q u2^2) (m)."""
+    ps = math.radians(psi_deg)
+    d = enu[:, None, :2] - enu[None, :, :2]
+    u1 = d[..., 0] * math.sin(ps) + d[..., 1] * math.cos(ps)
+    u2 = d[..., 0] * math.cos(ps) - d[..., 1] * math.sin(ps)
+    return np.sqrt(u1 ** 2 / q + q * u2 ** 2)
+
+
+def screen_D_pairs(enu, modes):
+    """The finite screen's own D per antenna pair (A, A), rad^2 at 60 MHz: screen_target_D at each pair's r_eff."""
+    p = modes['params']
+    re = r_eff(enu, p['q'], p['psi_deg'])
+    rg = np.logspace(-1, 4.5, 600)
+    Dg = screen_target_D(rg, p['beta'], p['r_diff60_m'], p['L0_m'])
+    return np.interp(np.log(np.maximum(re, rg[0])), np.log(rg), Dg) * (re > 0)
+
+
+def modes_D_pairs(enu, modes):
+    """This realization's modes, no mean subtracted, ensemble over the phases only (A, A): sum_m a_m^2 (1 - cos k_m . r)."""
+    w = modes['a'] ** 2
+    E = np.exp(1j * (enu[:, :2] @ modes['kv'].T))
+    return w.sum() - ((E * w[None, :]) @ E.conj().T).real
 
 
 def screen_tec(enu, times_s, modes):
@@ -279,11 +344,21 @@ class Hour:
     def expected(self, name):
         """The analytic expectation for this screen's modes after the hour-mean subtraction, binned and fitted the same way."""
         use, valid = self._use_valid(name)
-        D = expected_D(self.enu, self.t[valid[0]], self.modes[name])
-        r, _ = ds.pair_geometry(self.enu)
-        bins = ds.binned(D, np.full(D.shape, 1000.0), r, use)
-        fit = ds.fit_power_law([b['r_med'] for b in bins], [b['D'] for b in bins])
-        return {'beta': fit['beta'], 'r_diff_60MHz_slant_m': fit['r_diff_m'], 'D1km': ds.interp_at(bins)[0]}
+        return binned_fit(expected_D(self.enu, self.t[valid[0]], self.modes[name]), self.enu, use)
+
+    def screen(self, name):
+        """SCREEN: the finite screen's own structure function (screen_target_D per pair, no mean subtracted), binned and
+        fitted the same way: the target this generator's screen has before any measurement."""
+        use, _ = self._use_valid(name)
+        return binned_fit(screen_D_pairs(self.enu, self.modes[name]), self.enu, use)
+
+
+def binned_fit(D, enu, use):
+    """A per-pair D (A, A) binned and fitted as the step does: fitted beta, r_diff at 60 MHz, D(1 km)."""
+    r, _ = ds.pair_geometry(enu)
+    bins = ds.binned(D, np.full(D.shape, 1000.0), r, use)
+    fit = ds.fit_power_law([b['r_med'] for b in bins], [b['D'] for b in bins])
+    return {'beta': fit['beta'], 'r_diff_60MHz_slant_m': fit['r_diff_m'], 'D1km': ds.interp_at(bins)[0]}
 
 
 def _src(rec, name):
@@ -296,22 +371,25 @@ def _psi_diff(a, b):
 
 def check_recovery(label, rec, hour, name, tol=TOL, check_aniso=False):
     """The step's values for source ``name`` against T1 (within ``tol``); T1 against the analytic expectation (within
-    TOL_EXPECTED); the input screen's values are reported."""
+    TOL_EXPECTED); the analytic expectation against the finite screen's own values (SCREEN, within TOL_SCREEN: what the
+    hour-mean subtraction takes off).  The power-law parameters the screen was made from (INPUT) are reported."""
     s = _src(rec, name)
-    tr, ex = hour.truth(name), hour.expected(name)
+    tr, ex, sv = hour.truth(name), hour.expected(name), hour.screen(name)
     sc = next(x for x in hour.screens if x['name'] == name)['screen']
     assert s['admitted'], (label, s['reasons'])
     db = s['beta'] - tr['beta']
     dl = math.log(s['r_diff_60MHz_slant_m'] / tr['r_diff_60MHz_slant_m'])
     dd = s['D1km_60MHz_slant_rad2'] / tr['D1km'] - 1
-    line = (f'{label}: INPUT beta {sc["beta"]:.2f}, r_diff {sc["r_diff60_m"] / 1e3:.1f} km at 60 MHz, q {sc.get("q", 1.0):.1f}, '
-            f'psi {sc.get("psi_deg", 0.0):.0f} deg, drift {sc.get("speed_mps", 150):.0f} m/s, noise {hour.noise} | EXPECTED '
+    line = (f'{label}: INPUT (von Karman) beta {sc["beta"]:.2f}, r_diff {sc["r_diff60_m"] / 1e3:.1f} km at 60 MHz, outer scale '
+            f'{sc.get("L0_m", SCREEN_L0_M) / 1e3:.0f} km, q {sc.get("q", 1.0):.1f}, psi {sc.get("psi_deg", 0.0):.0f} deg, drift '
+            f'{sc.get("speed_mps", 150):.0f} m/s, noise {hour.noise} | SCREEN (its own D, no mean subtracted): beta '
+            f'{sv["beta"]:.3f}, r_diff {sv["r_diff_60MHz_slant_m"] / 1e3:.2f} km, D(1 km) {sv["D1km"]:.3e} rad^2 | EXPECTED '
             f'after the hour-mean subtraction: beta {ex["beta"]:.3f}, r_diff {ex["r_diff_60MHz_slant_m"] / 1e3:.2f} km, '
             f'D(1 km) {ex["D1km"]:.3e} rad^2 | T1: beta {tr["beta"]:.3f}, r_diff {tr["r_diff_60MHz_slant_m"] / 1e3:.2f} km, '
             f'D(1 km) {tr["D1km"]:.3e} rad^2 | STEP: beta {s["beta"]:.3f} (+/- {s["beta_err_formal"]:.3f} formal, '
             f'{s["beta_err_jackknife"]:.3f} jackknife), r_diff {s["r_diff_60MHz_slant_m"] / 1e3:.2f} km, D(1 km) '
             f'{s["D1km_60MHz_slant_rad2"]:.3e} rad^2, floor {s["noise_floor_60MHz_rad2"]:.1e} rad^2 | STEP - T1: beta {db:+.3f}, '
-            f'ln r_diff {dl:+.3f}, D(1 km) {dd:+.2%}')
+            f'ln r_diff {dl:+.3f}, D(1 km) {dd:+.2%} | EXPECTED / SCREEN D(1 km) {ex["D1km"] / sv["D1km"] - 1:+.2%}')
     if check_aniso:
         an = s['anisotropy']
         line += (f' | ANISOTROPY step q {an["q"]:.2f}, psi {an["psi_deg"]:.1f} deg; T1 q {tr["q"]:.2f}, psi '
@@ -323,6 +401,7 @@ def check_recovery(label, rec, hour, name, tol=TOL, check_aniso=False):
     assert abs(tr['beta'] - ex['beta']) <= TOL_EXPECTED['beta'], line
     assert abs(math.log(tr['r_diff_60MHz_slant_m'] / ex['r_diff_60MHz_slant_m'])) <= TOL_EXPECTED['ln_r_diff'], line
     assert abs(tr['D1km'] / ex['D1km'] - 1) <= TOL_EXPECTED['D1km_rel'], line
+    assert TOL_SCREEN[0] <= ex['D1km'] / sv['D1km'] - 1 <= TOL_SCREEN[1], line
     if check_aniso:
         assert abs(an['q'] / tr['q'] - 1) <= TOL['q_rel'], line
         assert _psi_diff(an['psi_deg'], tr['psi_deg']) <= TOL['psi_deg'], line
@@ -398,6 +477,56 @@ def test_a_constant_bandpass_phase_cancels_exactly():
 
 def _wrap(x):
     return (x + np.pi) % (2 * np.pi) - np.pi
+
+
+# The outer-scale table (review of 2026-12-08, isotropic beta 1.89, r_diff 10 km at 150 MHz, 1-hour window): the hour-mean-
+# subtracted D(1 km) against the screen's own D(1 km), at 100-200 m/s.  The two rows reproduced here, with margin:
+OUTER_SCALE_ROWS = {100.0e3: (-0.03, 0.0), 480.0e3: (-0.075, -0.01)}     # reviewer: -1 to -2%; -3 to -6%
+
+
+def test_generator_matches_its_finite_screen():
+    """The von Karman generator against the target it claims: (1) its modes' sum_m a_m^2 (1 - J0(k_m r)) against
+    screen_target_D (the integral) at 10 m - 2.4 km; (2) one realization's own structure function (no mean, ensemble over
+    the phases) against the target per pair, binned and fitted, isotropic and q 2; (3) the outer-scale table: the
+    expectation after the hour-mean subtraction against the realization's own D(1 km) at L0 100 and 480 km, 100 and 200 m/s
+    (four realizations each, random drift direction)."""
+    from scipy.special import j0
+    _, enu = positions()
+    use = np.ones(enu.shape[0], bool)
+    use[FLAGGED_REAL] = False
+    rd60 = 10.0e3 * (60 / 150) ** (2 / 1.89)
+    rr = np.array([10.0, 100.0, 1000.0, 2400.0])
+    m = screen_modes(1.89, rd60, seed=4)
+    disc = np.array([np.sum(m['a'] ** 2 * (1 - j0(m['k'] * x))) for x in rr])
+    tgt = screen_target_D(rr, 1.89, rd60)
+    rel = disc / tgt - 1
+    assert np.all(np.abs(rel) <= 0.01), rel
+    pl = (1000.0 / rd60) ** 1.89
+    lines = [f'generator: von Karman, L0 480 km, beta 1.89, r_diff {rd60 / 1e3:.2f} km at 60 MHz: modes vs integral D at '
+             f'10 m / 100 m / 1 km / 2.4 km {", ".join(f"{x:+.2%}" for x in rel)}; the finite screen\'s D(1 km) is '
+             f'{tgt[2]:.3e} rad^2, {tgt[2] / pl:.3f} of the infinite power law\'s {pl:.3e}']
+    for q, psi in ((1.0, 0.0), (2.0, 30.0)):
+        mm = screen_modes(1.89, rd60, q=q, psi_deg=psi, seed=5)
+        own = binned_fit(modes_D_pairs(enu, mm), enu, use)
+        scr = binned_fit(screen_D_pairs(enu, mm), enu, use)
+        lines.append(f'  q {q:.0f}: one realization\'s own D (no mean) vs the target: D(1 km) {own["D1km"] / scr["D1km"] - 1:+.2%}, '
+                     f'beta {own["beta"] - scr["beta"]:+.3f}, ln r_diff {math.log(own["r_diff_60MHz_slant_m"] / scr["r_diff_60MHz_slant_m"]):+.3f}')
+        assert abs(own['D1km'] / scr['D1km'] - 1) <= 0.03 and abs(own['beta'] - scr['beta']) <= 0.03, lines[-1]
+    t = times_mjd_s()
+    for L0, (lo, hi) in OUTER_SCALE_ROWS.items():
+        cells = []
+        for v in (100.0, 200.0):
+            ratios = []
+            for i in range(4):
+                rng = np.random.default_rng(int(L0 / 1e3) * 10 + int(v) + i)
+                mm = screen_modes(1.89, rd60, L0_m=L0, speed_mps=v, dir_deg=float(rng.uniform(0, 360)),
+                                  seed=int(rng.integers(1 << 30)))
+                ratios.append(binned_fit(expected_D(enu, t, mm), enu, use)['D1km'] /
+                              binned_fit(modes_D_pairs(enu, mm), enu, use)['D1km'] - 1)
+            cells.append(f'{v:.0f} m/s {np.mean(ratios):+.2%} (range {min(ratios):+.2%} to {max(ratios):+.2%})')
+            assert lo <= np.mean(ratios) <= hi, (L0, v, ratios)
+        lines.append(f'  outer scale {L0 / 1e3:.0f} km, hour-mean-subtracted / own D(1 km) - 1: ' + '; '.join(cells))
+    REPORT.append('\n'.join(lines))
 
 
 def test_recovers_an_isotropic_screen_beta_1_89():
@@ -511,6 +640,22 @@ def test_slant_vertical_frequency_scaling_and_secondary_columns():
     c = rec['combined']
     assert abs(c['D1km_60MHz_vertical_rad2'] / s['D1km_60MHz_vertical_rad2'] - 1) < 1e-12
     assert abs(c['beta'] - b) < 0.02, (c['beta'], b)
+    # the floor and the fitted baseline range are recorded beside D(1 km) (review 2026-12-08), with D(1 km) - floor
+    fl = s['noise_floor_60MHz_rad2']
+    assert abs(s['D1km_60MHz_slant_minus_floor_rad2'] - (s['D1km_60MHz_slant_rad2'] - fl)) < 1e-15
+    assert abs(s['D1km_60MHz_vertical_minus_floor_rad2'] * m2 - s['D1km_60MHz_slant_minus_floor_rad2']) < 1e-12
+    assert abs(s['noise_floor_fraction_of_D1km'] * s['D1km_60MHz_slant_rad2'] - fl) < 1e-15
+    bins = [x for x in s['curve_60MHz'] if x['D'] > 0]
+    assert 10.0 <= s['fit_r_min_m'] < s['fit_r_max_m'] <= 2400.0 and s['fit_n_bins'] >= 5, (s['fit_r_min_m'], s['fit_r_max_m'])
+    assert min(x['r_med'] for x in bins) <= s['fit_r_min_m'] and s['fit_r_max_m'] <= max(x['r_med'] for x in bins)
+    assert abs(c['D1km_60MHz_vertical_minus_floor_rad2'] / s['D1km_60MHz_vertical_minus_floor_rad2'] - 1) < 1e-12
+    assert np.isfinite(c['fit_r_min_m']) and np.isfinite(c['noise_floor_fraction_of_D1km'])
+    present = [sb for sb in s['subbands'] if 'reason' not in sb]
+    assert present and all(sb['fit_r_min_m'] < sb['fit_r_max_m'] for sb in present if sb['fit_ok'])
+    rows = ds.source_rows(rec)
+    assert rows[0]['D1km_60MHz_slant_minus_floor_rad2'] == s['D1km_60MHz_slant_minus_floor_rad2'] and rows[0]['fit_r_max_m']
+    nr = ds.night_row(rec, 'x.json')
+    assert nr['D1km_60MHz_vertical_minus_floor_rad2'] == c['D1km_60MHz_vertical_minus_floor_rad2'] and nr['fit_r_min_m']
     REPORT.append(f'one hour (isotropic screen): combined vertical D(1 km, 60 MHz) {c["D1km_60MHz_vertical_rad2"]:.3e} rad^2 '
                   f'(formal {c["D1km_60MHz_vertical_err_formal_rad2"]:.1e}, jackknife {c["D1km_60MHz_vertical_err_jackknife_rad2"]:.1e}), '
                   f'r_diff {c["r_diff_60MHz_m"] / 1e3:.2f} km at 60 MHz (jackknife {c["r_diff_60MHz_err_jackknife_m"] / 1e3:.2f} km), '
@@ -716,12 +861,19 @@ def test_night_table_in_time_order():
                    subbands=[], combined={}, exclusion={'checked': False}, no_measurement_reasons={})
         with open(os.path.join(out, f'{ds.TARGETS["record"]}_Full_I_deep_NoTaper_Robust+0.0_LST{lst}_x.json'), 'w') as f:
             json.dump(rec, f)
-    refused = [dict(date=DATE, lst='01h', status='refused', reasons='synthetic refusal')]
+    refused = [dict(date=DATE, lst='01h', status='refused', refusal='synthetic refusal', reasons='synthetic refusal'),
+               dict(date=DATE, lst='03h', status='refused', refusal='synthetic refusal of 03h', reasons='synthetic refusal of 03h')]
     dst = ds.write_night_table(out, DATE, refused, [out], log=lambda *a: None)
+    import csv as _csv
     with open(dst) as f:
-        rows = [x for x in f.read().splitlines()[2:]]
-    assert [r.split(',')[1] for r in rows] == ['22h', '03h', '10h', '01h'], rows
-    REPORT.append('night table: rows by UTC start (22h, 03h, 10h), the refused 01h last')
+        rows = list(_csv.DictReader(f.read().splitlines()[1:]))
+    assert [r['lst'] for r in rows] == ['22h', '03h', '10h', '01h'], rows
+    r03 = rows[1]
+    assert r03['status'] == 'no measurement' and r03['record'].startswith(ds.TARGETS['record']), r03
+    assert r03['refusal'].startswith('this run refused the hour') and 'synthetic refusal of 03h' in r03['refusal'], r03
+    assert rows[3]['status'] == 'refused' and rows[3]['refusal'] == 'synthetic refusal', rows[3]
+    REPORT.append('night table: rows by UTC start (22h, 03h, 10h), the refused 01h last; a refusal of 03h, which has an '
+                  'earlier record, keeps that record\'s row with the refusal in its own column')
 
 
 def test_command_line_end_to_end():
@@ -794,29 +946,80 @@ def test_command_line_end_to_end():
     m0 = os.stat(os.path.join(out1, 'reduced', red[0])).st_mtime_ns
     p = _cli('run', root, '--out', out1, '--positions', POSITIONS_CSV, '--decisions', dd, '--no-plot')
     assert p.returncode == 0 and os.stat(os.path.join(out1, 'reduced', red[0])).st_mtime_ns > m0, p.stderr[-2000:]
-    # a malformed band-hour refuses its hour: exit code 3, the night table lists the refusal and names the earlier record
-    bad = _small_peel_arrays('50MHz')
-    meta = json.loads(str(bad['metadata_json']))
+    # a refused hour leaves nothing of it from this run, whether the refusal comes in the fit (a 20-antenna band-hour: every
+    # band-hour reduced first) or in a reduction (schema 1): every earlier file stays byte for byte, no temporary file is
+    # left, and the night table keeps the earlier record's row with the refusal and its reason (exit code 3)
+    import csv as _csv
+
+    def state():
+        st = {}
+        for dp, _, fs in os.walk(out1):
+            for x in fs:
+                if not x.startswith('diffscaleNight'):
+                    q = os.path.join(dp, x)
+                    st[os.path.relpath(q, out1)] = (os.stat(q).st_mtime_ns, _sha(q))
+        return st
+    before = state()
+    schema1 = _small_peel_arrays('50MHz')
+    meta = json.loads(str(schema1['metadata_json']))
     meta['schema_version'] = 1
-    bad['metadata_json'] = np.array(json.dumps(meta))
-    write_peel_file(root, '50MHz', bad)
-    p = _cli('run', root, '--out', out1, '--positions', POSITIONS_CSV, '--decisions', dd, '--no-plot')
-    assert p.returncode == ds.REFUSED_EXIT_CODE and 'REFUSED hour 03h' in p.stdout, (p.returncode, p.stdout[-2000:])
-    nights = [x for x in os.listdir(out1) if x.startswith('diffscaleNight')]
-    assert len(nights) == 1, nights
-    with open(os.path.join(out1, nights[0])) as f:
-        body = f.read()
-    assert ',refused,' in body and 'schema_version' in body and 'an earlier record of this hour exists' in body, body[-800:]
+    schema1['metadata_json'] = np.array(json.dumps(meta))
+    refusals = []
+    for label, bad, why in (('in the fit', _small_peel_arrays('50MHz'), ''), ('in a reduction', schema1, 'schema_version')):
+        write_peel_file(root, '50MHz', bad)
+        p = _cli('run', root, '--out', out1, '--positions', POSITIONS_CSV, '--decisions', dd, '--no-plot')
+        assert p.returncode == ds.REFUSED_EXIT_CODE and 'REFUSED hour 03h' in p.stdout, (label, p.returncode, p.stdout[-2000:])
+        assert 'Traceback' not in p.stderr, p.stderr[-2000:]
+        assert state() == before, (label, sorted(set(state()) ^ set(before)))
+        nights = [x for x in os.listdir(out1) if x.startswith('diffscaleNight')]
+        assert len(nights) == 1, nights
+        with open(os.path.join(out1, nights[0])) as f:
+            rows = list(_csv.DictReader(f.read().splitlines()[1:]))
+        assert len(rows) == 1 and rows[0]['status'] == 'measured' and rows[0]['record'] == os.path.basename(recp), rows
+        assert rows[0]['refusal'].startswith('this run refused the hour') and why in rows[0]['refusal'], rows[0]['refusal']
+        refusals.append(f'{label}: ...{rows[0]["refusal"][-150:]}')
+    os.remove(os.path.join(root, '50MHz', 'peeling_solutions', f'50MHz_{DATE}_{LST}_sky.npz'))
+    # reduce: all inputs or none
+    out3 = os.path.join(_SCRATCH, 'cli', 'out_reduce_bad')
+    bad_path = _write(os.path.join(_SCRATCH, 'cli', 'bad', f'50MHz_{DATE}_{LST}_sky.npz'), schema1)
+    p = _cli('reduce', files['41MHz'], bad_path, '--out', out3, '--positions', POSITIONS_CSV)
+    assert p.returncode == ds.REFUSED_EXIT_CODE and 'Traceback' not in p.stderr, p.stderr[-2000:]
+    assert not os.path.exists(out3) or os.listdir(out3) == [], os.listdir(out3)
+    # an unreadable bandpass ANTENNA subtable (casacore error, or no casacore) and a reduced product whose provenance is not
+    # JSON: exit code 3 with a message, no traceback
+    bp = os.path.join(_SCRATCH, 'cli', 'bp_not_a_table')
+    os.makedirs(os.path.join(bp, 'ANTENNA'), exist_ok=True)
+    with open(os.path.join(bp, 'ANTENNA', 'table.dat'), 'wb') as f:
+        f.write(b'not a casacore table')
+    arr = _small_peel_arrays('41MHz')
+    meta = json.loads(str(arr['metadata_json']))
+    meta['bp_table'] = bp
+    arr['metadata_json'] = np.array(json.dumps(meta))
+    bpp = _write(os.path.join(_SCRATCH, 'cli', 'bpcase', f'41MHz_{DATE}_{LST}_sky.npz'), arr)
+    p = _cli('reduce', bpp, '--out', os.path.join(_SCRATCH, 'cli', 'out_bp'))
+    assert p.returncode == ds.REFUSED_EXIT_CODE and 'REFUSED' in p.stderr and 'Traceback' not in p.stderr, p.stderr[-2000:]
+    refusals.append('unreadable bandpass table: ' + p.stderr.strip()[:160])
+    with open(reds[0], 'rb') as f:
+        z = dict(np.load(io.BytesIO(f.read()), allow_pickle=False))
+    z['provenance_json'] = np.array('{"schema": 1, not JSON')
+    badred = os.path.join(_SCRATCH, 'cli', 'badred', os.path.basename(reds[0]))
+    os.makedirs(os.path.dirname(badred), exist_ok=True)
+    with open(badred, 'wb') as f:
+        np.savez(f, **z)
+    p = _cli('fit', badred, *reds[1:], '--out', os.path.join(_SCRATCH, 'cli', 'out_badred'), '--no-exclusions', '--no-plot')
+    assert p.returncode == ds.REFUSED_EXIT_CODE and 'provenance_json is not JSON' in p.stderr, p.stderr[-2000:]
+    assert 'Traceback' not in p.stderr and not os.path.exists(os.path.join(_SCRATCH, 'cli', 'out_badred'))
     # the output directory may not be an input folder
     p = _cli('run', root, '--out', os.path.join(root, '41MHz', 'peeling_solutions'), '--positions', POSITIONS_CSV,
              '--no-exclusions')
     assert p.returncode == ds.REFUSED_EXIT_CODE and 'input folder' in p.stderr, p.stderr[-1000:]
     REPORT.append(f'command line: run on 4 subbands x 2 sources x 352 antennas x {N_SNAP} snapshots x {CH_PER_BAND} channels took {t_run:.0f} s '
-                  f'(reduce + fit + plot); reduce/fit by hand gave the same combined value; a malformed band-hour refused its '
-                  f'hour (exit code {ds.REFUSED_EXIT_CODE})')
+                  f'(reduce + fit + plot); reduce/fit by hand gave the same combined value; refusals (exit code '
+                  f'{ds.REFUSED_EXIT_CODE}, nothing of the hour written, earlier files byte-identical): ' + ' | '.join(refusals))
 
 
-TESTS = [test_a_constant_bandpass_phase_cancels_exactly, test_recovers_an_isotropic_screen_beta_1_89,
+TESTS = [test_a_constant_bandpass_phase_cancels_exactly, test_generator_matches_its_finite_screen,
+         test_recovers_an_isotropic_screen_beta_1_89,
          test_recovers_an_anisotropic_screen, test_recovers_without_the_third_order_term,
          test_recovers_a_strong_screen_with_phase_wraps, test_a_realistic_noise_floor_is_fitted_not_absorbed,
          test_the_dispersive_admission, test_solved_fraction_missing_subband_and_no_measurement,
@@ -826,7 +1029,7 @@ TESTS = [test_a_constant_bandpass_phase_cancels_exactly, test_recovers_an_isotro
 
 
 # ---- the design's validation ensemble (section 8.1): not run in CI; python tests/test_diffractive_scale.py --ensemble N ------
-ENSEMBLE_CASES = {             # beta 1.89; r_diff at 60 MHz from the design's cases
+ENSEMBLE_CASES = {             # von Karman, outer scale 480 km, beta 1.89; r_diff at 60 MHz from the design's cases
     'quiet': dict(r_diff60_m=1.0e3 * 0.003 ** (-1 / 1.89)),                     # D(1 km, 60 MHz) = 0.003 rad^2
     'lofar': dict(r_diff60_m=10.0e3 * (60 / 150) ** (2 / 1.89)),                # r_diff = 10 km at 150 MHz
     'disturbed': dict(r_diff60_m=3.5e3 * (60 / 150) ** (2 / 1.89)),             # r_diff = 3.5 km at 150 MHz
@@ -846,9 +1049,10 @@ def _ensemble_one(args):
              delay_drift_rms_ns=ENSEMBLE_DELAY_DRIFT_NS)
     rec = h.record()
     s = _src(rec, 'S')
-    tr, ex = h.truth('S'), h.expected('S')
+    tr, ex, sv = h.truth('S'), h.expected('S'), h.screen('S')
     use, valid = h._use_valid('S')
-    out = dict(case=case, i=i, input=sc, admitted=s['admitted'], reasons=s['reasons'], truth=dict(tr, bins=None), expected=ex)
+    out = dict(case=case, i=i, input=sc, admitted=s['admitted'], reasons=s['reasons'], truth=dict(tr, bins=None), expected=ex,
+               screen=sv)
     if 'beta' in s:
         an = s.get('anisotropy') or {}
         out['step'] = {k: s.get(k) for k in ('beta', 'beta_err_formal', 'beta_err_jackknife', 'r_diff_60MHz_slant_m',
@@ -887,9 +1091,11 @@ def ensemble(n, workers, out_path):
         t1_ex = arr(lambda x: x['truth']['D1km'] / x['expected']['D1km'] - 1)
         b_t1 = arr(lambda x: x['step']['beta'] - x['truth']['beta'])
         b_ex = arr(lambda x: x['step']['beta'] - x['expected']['beta'])
-        b_in = arr(lambda x: x['step']['beta'] - x['input']['beta'])
+        b_sc = arr(lambda x: x['step']['beta'] - x['screen']['beta'])
+        d_sc = arr(lambda x: x['step']['D1km_60MHz_slant_rad2'] / x['screen']['D1km'] - 1)
+        ex_sc = arr(lambda x: x['expected']['D1km'] / x['screen']['D1km'] - 1)
         r_t1 = arr(lambda x: math.log(x['step']['r_diff_60MHz_slant_m'] / x['truth']['r_diff_60MHz_slant_m']))
-        r_in = arr(lambda x: math.log(x['step']['r_diff_60MHz_slant_m'] / x['input']['r_diff60_m']))
+        r_sc = arr(lambda x: math.log(x['step']['r_diff_60MHz_slant_m'] / x['screen']['r_diff_60MHz_slant_m']))
         cov_bf = np.mean(np.abs(b_t1) <= arr(lambda x: x['step']['beta_err_formal']))
         cov_bj = np.mean(np.abs(b_ex) <= arr(lambda x: x['step']['beta_err_jackknife']))
         cov_dj = np.mean(np.abs(arr(lambda x: math.log(x['step']['D1km_60MHz_slant_rad2'] / x['expected']['D1km'])))
@@ -898,9 +1104,10 @@ def ensemble(n, workers, out_path):
                                              x['truth']['D1km']))
         line = (f'{c}: {len(rr)} screens, {adm} admitted, {len(ok)} fitted | D(1 km): step/T1 - 1 median {np.median(d_t1):+.3f} '
                 f'(16-84%: {np.percentile(d_t1, 16):+.3f} {np.percentile(d_t1, 84):+.3f}), step/expected - 1 mean '
-                f'{np.mean(d_ex):+.3f}, T1/expected - 1 mean {np.mean(t1_ex):+.3f} | beta: step - T1 median {np.median(b_t1):+.3f}, '
-                f'step - expected mean {np.mean(b_ex):+.3f}, step - input mean {np.mean(b_in):+.3f} | ln r_diff: step - T1 median '
-                f'{np.median(r_t1):+.3f}, step - input mean {np.mean(r_in):+.3f} | coverage (1 sigma): beta formal vs T1 '
+                f'{np.mean(d_ex):+.3f}, T1/expected - 1 mean {np.mean(t1_ex):+.3f}, expected/screen - 1 mean {np.mean(ex_sc):+.3f}, '
+                f'step/screen - 1 median {np.median(d_sc):+.3f} | beta: step - T1 median {np.median(b_t1):+.3f}, '
+                f'step - expected mean {np.mean(b_ex):+.3f}, step - screen median {np.median(b_sc):+.3f} | ln r_diff: step - T1 '
+                f'median {np.median(r_t1):+.3f}, step - screen median {np.median(r_sc):+.3f} | coverage (1 sigma): beta formal vs T1 '
                 f'{cov_bf:.2f}, beta jackknife vs expected {cov_bj:.2f}, D(1 km) formal vs T1 {cov_df:.2f}, D(1 km) jackknife vs '
                 f'expected {cov_dj:.2f}')
         if c.startswith('aniso'):
@@ -927,6 +1134,7 @@ def main():
         finally:
             shutil.rmtree(_SCRATCH, ignore_errors=True)
         return 0
+    ds.no_hugepage_madvise()                   # as main() does (numpy's huge-page madvise stalls in the kernel)
     failed = 0
     only = sys.argv[1:]
     run = [t for t in TESTS if not only or any(o in t.__name__ for o in only)]
