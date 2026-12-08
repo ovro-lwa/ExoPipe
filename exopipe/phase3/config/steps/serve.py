@@ -424,6 +424,23 @@ class serve(_Section):
     TWO_PORT_SERVER_ENV = {'NUMPY_MADVISE_HUGEPAGE': '0', 'OMP_NUM_THREADS': '1', 'OPENBLAS_NUM_THREADS': '1',
                            'MKL_NUM_THREADS': '1', 'NUMEXPR_NUM_THREADS': '1'}
     TWO_PORT_NICE = 10
+    # the hub's directories - ONE source for every command that starts a front (register.hub_dirs: server_argv, server_command,
+    # hub_cutover): its socket directory TWO_PORT_RUN_DIR/TWO_PORT_SOCK_NAME - its backends' sockets, the supervisor lock, the
+    # registry snapshot - on node-local PERSISTENT storage: not /run/user/<uid> (removed at the user's last logout unless the
+    # user lingers - on lwacalim07 only pipeline does - taking every socket of a running hub with it), not Lustre; short, as a
+    # Unix socket path must be (the cutover's preflight creates and checks it) - and, for the hub on HUB_PORT only, the
+    # node-local directory of its pages' saved states (a crashed or retired backend is restored from it in seconds; a parity
+    # server keeps none)
+    TWO_PORT_RUN_DIR = '/fast/gh/two_port_run'
+    TWO_PORT_SOCK_NAME = 'two_port_{review_port}'
+    TWO_PORT_STATE_DIR = '/fast/gh/two_port_state'
+    # the cutover's page checks (hub_cutover): one page may take TWO_PORT_CUTOVER_PAGE_TIMEOUT_S to answer, at the verify
+    # before the switch and at the check after it; that check asks TWO_PORT_CUTOVER_CHECK_WORKERS pages at once and ends,
+    # retries included, within TWO_PORT_CUTOVER_CHECK_DEADLINE_S - else the cutover is rolled back: a new front that stalls
+    # never leaves the pages unserved for longer
+    TWO_PORT_CUTOVER_PAGE_TIMEOUT_S = 120.0
+    TWO_PORT_CUTOVER_CHECK_WORKERS = 8
+    TWO_PORT_CUTOVER_CHECK_DEADLINE_S = 600.0
     # THE PUBLISH MARKER (two_port.HOLD_FILE in the run directory; production's deep publish marker, exopipe_ops 4a39c6b): the
     # deep views stage writes it while it rewrites the served run in place, the run's registration removes it (renamed
     # .removed_<UTC>, deep_reregister_after_publish_20261031.py:79-81); a page built meanwhile shows this text as a banner

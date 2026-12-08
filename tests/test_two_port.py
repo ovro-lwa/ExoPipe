@@ -7,7 +7,11 @@
 2. Rewriting: the page's routes and index gain /p/<id>; registered legacy-port URLs become page paths, others stay; the hub
    URLs become '/'; '/imgs/...' and file paths are left alone; the filters script is keyed by the legacy port, and a filters
    script the rewrite cannot key is refused.
-3. The registry refuses malformed entries, duplicate ids, duplicate legacy ports and argv carrying --port / --inspect.
+3. The registry refuses malformed entries, duplicate ids, duplicate legacy ports and argv carrying --port / --inspect, and
+   entries whose values have the wrong JSON type. 3b: a store takes the other entries; any failure of a registry read keeps
+   the registry read before and never fails a request; the hub page (its own, a static hub site) carries a banner naming the
+   refusal; LIVE_PATH answers at once without asking a backend; write_json leaves no temporary file. 3c: a backend's report
+   reads no file - while its file checks are stalled it answers at once, its checks reported stale.
 4. Two synthetic pages (one module file, written to the temporary directory, shaped like classify_transients.py: module
    globals, an App, a BaseHTTPRequestHandler subclass, main() with argparse and ThreadingHTTPServer) served by one Store: each
    page renders its own title and its own environment (read at import and at request time), also from concurrent threads; a
@@ -42,6 +46,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import urllib.parse
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -213,6 +218,20 @@ def test_registry():
                        {'id': 'b', 'kind': 'review', 'code': code, 'argv': ['--run', TMP], 'legacy_port': 1}],
         'argv --port': [{'id': 'a', 'kind': 'review', 'code': code, 'argv': ['--run', TMP, '--port', '5']}],
         'static not a dir': [{'id': 's', 'kind': 'static', 'root': os.path.join(TMP, 'nope')}],
+        # values of the wrong JSON type (review of 2026-12-08, item 1): each raised TypeError, which nothing caught
+        'argv not a list': [{'id': 'a', 'kind': 'review', 'code': code, 'argv': 5}],
+        'argv of numbers': [{'id': 'a', 'kind': 'review', 'code': code, 'argv': ['--run', 5]}],
+        'code not a path': [{'id': 'a', 'kind': 'review', 'code': ['x'], 'argv': ['--run', TMP]}],
+        'env of numbers': [{'id': 'a', 'kind': 'review', 'code': code, 'argv': ['--run', TMP], 'env': {'P3_X': 1}}],
+        'static root not text': [{'id': 's', 'kind': 'static', 'root': ['x']}],
+        'legacy_port not a number': [{'id': 'a', 'kind': 'review', 'code': code, 'argv': ['--run', TMP], 'legacy_port': [1]}],
+        'legacy_port a boolean': [{'id': 'a', 'kind': 'review', 'code': code, 'argv': ['--run', TMP], 'legacy_port': True}],
+        'title not text': [{'id': 'a', 'kind': 'review', 'code': code, 'argv': ['--run', TMP], 'title': 5}],
+        # truth values given as text or numbers (second round, item 5): "greenlit": "false" served the page to the team
+        'greenlit not true or false': [{'id': 'a', 'kind': 'review', 'code': code, 'argv': ['--run', TMP],
+                                        'greenlit': 'false'}],
+        'inspection_only not true or false': [{'id': 'a', 'kind': 'review', 'code': code, 'argv': ['--run', TMP],
+                                               'inspection_only': 1}],
     }
     for what, pages in cases.items():
         write_registry(p, pages)
@@ -222,6 +241,159 @@ def test_registry():
         except TP.RegistryError:
             ok = True
         check(f'registry refuses: {what}', ok)
+
+
+def test_registry_errors():
+    """3b. (review of 2026-12-08, items 1, 5, 8) A registry with entries of the wrong JSON type: the other entries are taken,
+    each refused one named. Any failure of a registry read keeps the registry read before. A failing registry read never
+    fails a request (front_request, serve_request), and the hub page - the server's own and a static hub site - carries a
+    banner naming the refusal. LIVE_PATH answers without asking a backend. write_json leaves no temporary file."""
+    code = os.path.join(TMP, 'page_re.py')
+    site = os.path.join(TMP, 'site_re')
+    os.makedirs(site)
+    open(os.path.join(site, 'index.html'), 'w').write('<html><body class="x"><p>hub site</p></body></html>')
+    reg = os.path.join(TMP, 'registry_re.json')
+    good = {'id': 'pa', 'kind': 'review', 'code': code, 'argv': ['--run', TMP], 'legacy_port': 9911}
+
+    def write(pages, n=[0]):
+        write_registry(reg, pages)
+        n[0] += 1
+        t = time.time() + 2 * n[0]                       # a later modification time at every write
+        os.utime(reg, (t, t))
+    write([good, {'id': 'pb', 'kind': 'review', 'code': code, 'argv': 5},
+           {'id': 'ps', 'kind': 'static', 'root': ['x']},
+           {'id': 'pc', 'kind': 'review', 'code': code, 'argv': ['--run', TMP], 'legacy_port': [1]}])
+    st = TP.Store(reg, builds=False)
+    err = st.reg_error or {}
+    check('registry errors (item 1): a store takes the valid entries of a registry whose other entries have values of the '
+          'wrong JSON type (argv 5, a static root ["x"], legacy_port [1]) and names each refused one',
+          list(st.reg) == ['pa'] and sorted(r['id'] for r in err.get('refused', [])) == ['pb', 'pc', 'ps'], (list(st.reg), err))
+    real = TP.read_registry
+
+    def boom(path, bad=None):
+        raise TypeError('unhashable type: \'list\' (test)')
+    TP.read_registry = boom
+    raised = None
+    try:
+        write([good, dict(good, id='pd', legacy_port=9912)])
+        try:
+            st.reload()
+        except Exception as exc:                          # noqa: BLE001 - what the fix prevents
+            raised = exc
+    finally:
+        TP.read_registry = real
+    check('registry errors (item 1): any failure of a registry read (here a TypeError) keeps the registry read before and '
+          'is reported', raised is None and list(st.reg) == ['pa'] and 'TypeError' in str((st.reg_error or {}).get('error')),
+          (raised, list(st.reg), st.reg_error))
+    slow = threading.Event()
+    stub = types.SimpleNamespace(publish_hold=False, role='supervisor', status=lambda: slow.wait(30) and [])
+
+    def failing_reload():
+        raise RuntimeError('a registry read that fails (test)')
+    st.reload = failing_reload
+    t = time.time()
+    s0, _h, b0 = TP.front_request(st, stub, False, 'GET', TP.LIVE_PATH, {})
+    dt = time.time() - t
+    check('liveness (item 5): LIVE_PATH is answered by the front alone - at once though every backend report is slow and '
+          'the registry read fails', s0 == 200 and json.loads(b0).get('twoport_alive') is True and dt < 1.0, (s0, b0, dt))
+    slow.set()
+    try:
+        s1 = TP.front_request(st, stub, False, 'GET', '/_status', {})
+        s2 = TP.front_request(st, stub, False, 'GET', '/', {})
+        raised = None
+    except Exception as exc:                              # noqa: BLE001 - what the fix prevents
+        s1 = s2 = (None, [], b'')
+        raised = exc
+    check('registry errors (item 1): a registry read that fails never fails a request: /_status and the hub answer 200 and '
+          'report it', raised is None and s1[0] == 200 and 'RuntimeError' in str(json.loads(s1[2]).get('registry_error'))
+          and s2[0] == 200, (raised, s1[:1], s2[:1]))
+    check('registry errors (item 1): the hub page carries a banner naming the error', b'twoport-registry-error' in s2[2]
+          and b'RuntimeError' in s2[2], s2[2][:600])
+    s2i = TP.front_request(st, stub, True, 'GET', '/', {})
+    check('registry errors (second round): on the inspection listener (the team\'s) the banner names the error\'s class only '
+          '- not its text, nor the registry\'s path', s2i[0] == 200 and b'twoport-registry-error' in s2i[2]
+          and b'RuntimeError' in s2i[2] and b'(test)' not in s2i[2] and reg.encode() not in s2i[2]
+          and b'(test)' in s2[2] and reg.encode() in s2[2], s2i[2][:600])
+    del st.reload
+    write([good, {'id': 'hub', 'kind': 'static', 'root': site}, {'id': 'pb', 'kind': 'review', 'code': code, 'argv': 5}])
+    st.reload()
+    s3 = TP.front_request(st, stub, False, 'GET', '/', {})
+    body = s3[2].decode()
+    check('registry errors (item 1): a static hub site gets the banner inside its body, naming the refused entry and that it '
+          'is not served', s3[0] == 200 and '<body class="x"><div id="twoport-registry-error"' in body
+          and 'pb:' in body and 'not served' in body and '<p>hub site</p>' in body, body[:600])
+    s3i = TP.front_request(st, stub, True, 'GET', '/', {})
+    bi = s3i[2].decode()
+    check('registry errors (second round): ... and on the inspection listener the refused entry\'s name and its error\'s '
+          'class alone - no entry contents, paths or environment', s3i[0] == 200 and 'pb: RegistryError - not served' in bi
+          and 'argv' not in bi and TMP not in bi and 'argv' in body and TMP in body, bi[:600])
+    write([good, {'id': 'hub', 'kind': 'static', 'root': site}])
+    st.reload()
+    s4 = TP.front_request(st, stub, False, 'GET', '/', {})
+    check('registry errors (item 1): ... and none once the registry is taken whole', st.reg_error is None
+          and b'twoport-registry-error' not in s4[2], s4[2][:300])
+    check('status timeout (item 5): a client of /_status waits for every round of REPORT_WORKERS reports (33 backends: 3 '
+          'rounds of 10 s) and a margin', TP.status_timeout_s(33) == 4 * TP.Backends.STATUS_TIMEOUT_S
+          and TP.status_timeout_s(0) == 2 * TP.Backends.STATUS_TIMEOUT_S, TP.status_timeout_s(33))
+    # item 8: an atomic JSON write leaves no temporary file - the ones an earlier failed write left are removed
+    p = os.path.join(TMP, 'wj', 'registry_last_good.json')
+    os.makedirs(os.path.dirname(p))
+    left = p + '.part99999999'
+    open(left, 'w').write('{"partial')
+    try:
+        TP.write_json(p, {'x': object()})
+        failed = False
+    except TypeError:
+        failed = True
+    after_fail = sorted(os.listdir(os.path.dirname(p)))
+    open(left, 'w').write('{"partial')
+    TP.write_json(p, {'x': 1})
+    check('write_json (item 8): a write that fails leaves no temporary file (its own removed, and an earlier one\'s); the '
+          'next write removes what an earlier one left (<file>.part<pid>) and writes the file', failed and after_fail == []
+          and sorted(os.listdir(os.path.dirname(p))) == ['registry_last_good.json'] and json.load(open(p)) == {'x': 1},
+          (failed, after_fail, os.listdir(os.path.dirname(p))))
+
+
+def test_report_checks():
+    """3c. (review of 2026-12-08, item 3) A backend's report reads no file: while its file checks (the registry read, its
+    run's version and page index) are stalled - a Lustre stall - its report answers at once, with the values of the last
+    checks and its checks reported stale; once they end, it reports them fresh."""
+    code = os.path.join(TMP, 'page_rc.py')
+    open(code, 'w').write(PAGE)
+    run = os.path.join(TMP, 'run_rc')
+    os.makedirs(run)
+    reg = os.path.join(TMP, 'registry_rc.json')
+    write_registry(reg, [{'id': 'pr', 'kind': 'review', 'code': code, 'argv': ['--run', run, '--title', 'Page R']}])
+    st = TP.Store(reg, build_wait_s=None)
+    s = TP.serve_request(st, False, 'GET', '/p/pr/', {})[0]
+    gate = threading.Event()
+    calls = []
+
+    def stalled_reload():
+        calls.append(time.time())
+        gate.wait(30)
+    st.reload = stalled_reload
+    st.moved = lambda pg: gate.wait(30) and False
+    st.check_every_s = 0.1
+    th = threading.Thread(target=st.check_now, daemon=True)
+    th.start()
+    time.sleep(0.6)
+    t = time.time()
+    s1, _h, b1 = TP.backend_request(st, 'GET', TP.STATUS_PATH, {})
+    dt = time.time() - t
+    r1 = json.loads(b1) if s1 == 200 else {}
+    c1 = r1.get('checks') or {}
+    check('report (item 3): while its file checks are stalled (the registry read and the run checks blocked) its report '
+          'answers at once - no file read on the reply path - with its checks under way and stale, and the values of the '
+          'last checks (made at the build)', s == 200 and s1 == 200 and dt < 1.0 and c1.get('stale') is True
+          and (c1.get('running_s') or 0) >= 0.5 and (r1.get('built') or {}).get('pr', {}).get('moved') is False
+          and len(calls) == 1, (s, s1, round(dt, 2), c1, (r1.get('built') or {}).get('pr')))
+    gate.set()
+    th.join(10)
+    r2 = TP.backend_status(st)
+    c2 = r2.get('checks') or {}
+    check('report (item 3): ... and fresh once they ended (when, how long they took)', c2.get('stale') is False
+          and c2.get('at') and (c2.get('took_s') or 0) >= 0.5 and c2.get('running_s') is None, c2)
 
 
 def test_pages():
@@ -800,6 +972,8 @@ def main():
         test_env()
         test_rewrite()
         test_registry()
+        test_registry_errors()
+        test_report_checks()
         test_static_lists()
         test_pages()
         test_trees()
@@ -811,6 +985,14 @@ def main():
 
 def test_all():
     assert main() == 0
+
+
+# pytest collects test_all alone: it runs every test in the order main does. The other test_* functions are steps of it - some
+# take arguments, some depend on the ones before, and the page-index guard remembers a refused index for RETRY_S (a second run
+# in one process would skip its builder) - so pytest does not collect them on their own.
+for _name, _fn in list(globals().items()):
+    if _name.startswith('test_') and _name != 'test_all' and callable(_fn):
+        _fn.__test__ = False
 
 
 if __name__ == '__main__':
