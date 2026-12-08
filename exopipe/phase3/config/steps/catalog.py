@@ -368,6 +368,11 @@ class catalog_incremental(_Section):
                                          # night of one LST hour, lib/catalog/incremental_sublst.py (design 2.2a / 2.3a of
                                          # plan/PER_HOUR_GAP_DESIGNS_20261111.md) [step]
     STATE_DIR = '_incremental'                            # under --out: epoch blocks, association state, deltas (NEW) [step]
+    # ---- the deep tier under design B (lib/catalog/incremental_deep.py; design ROW64 option A, Gregg 2026-11-27) --------------
+    DEEP_NIGHT_DIR = '{frozen}/_nights/{lst}/{night}'     # one night of one LST hour: its view, night pass, grouping tables and
+                                                          # delta builds, under the all-nights pass's run directory {frozen} [step]
+    DEEP_NIGHT_LOCK_WAIT_S = 7200                         # an item of another hour waits this long for the items' lock
+                                                          # (<frozen>/_per_hour/.deep_night_items.lock), then refuses [step]
     PHASES_DEFAULT = ('epoch', 'associate')               # 'identity' runs after `exopipe3 forced` (full-chain order p3s3_pass.sh:96-136; gate D-G22) [step]
     REQUIRE_FORCED_BEFORE_IDENTITY = True                 # spec catalog.md 5.1 D-G22 (a done `forced` record newer than the associate record) [step]
     FORCED_RECORDS = '{out}/_records/forced'              # where `exopipe3 forced` writes its unit records for this run (core/record layout) [step]

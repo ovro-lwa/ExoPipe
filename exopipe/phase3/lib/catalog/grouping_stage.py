@@ -513,7 +513,7 @@ FROZEN_MODES = ('', 'record', 'delta', 'passthrough')     # the runner's EXOPIPE
 
 
 def builder_env(table, tier, mode_=None, sha1=None, cfg=None, frozen='', frozen_record=None, frozen_touch='', removed_dirs=(),
-                omission=None):
+                omission=None, size_rule=None, held=None):
     """The environment of the runner: the grouping table of the key's Stokes and its expected sha1 (the runner refuses a table
     that changed after the stage checked it), the tier, the repeat rungs, and the accepted builders (catalog_grouping.
     BUILDER_SHA1: path-normalized sha1s of the builders the patches were written for; review 2026-11-04, F7).
@@ -524,7 +524,11 @@ def builder_env(table, tier, mode_=None, sha1=None, cfg=None, frozen='', frozen_
     EXOPIPE3_REMOVED_DIRS are ALWAYS set, so a value inherited from the caller's environment never reaches a build.
     omission: the Omission of the deep-omission decision table the grouping recorded (recorded_omission / grouping_omission;
     the 10-minute tier: the runner drops its OMIT cells from the builder input and refuses a 10-minute build without one) -
-    its path, its sha256 and its coverage record's sha256; the three names are ALWAYS set, empty for none."""
+    its path, its sha256 and its coverage record's sha256; the three names are ALWAYS set, empty for none.
+    size_rule: the size / axis rule record the attempts were searched under (size_rule.run_record; a record or delta build pins
+    its rule, md5, version and Full-band test). held: a delta build's file of the earlier per-hour deltas' unserved detections
+    (wraps/builder_grouping.HELD_ENV; ruling (1)). The sigma-stack threshold's source (catalog_incremental.SSTACK_SOURCE) is
+    ALWAYS named: a record or delta build refuses a builder threshold that is not that file's (no fallback)."""
     if frozen not in FROZEN_MODES:
         raise StageRefusal(f'builder_env: frozen={frozen!r} is not one of {FROZEN_MODES} - REFUSING')
     if (frozen == 'delta') != bool(frozen_record):
@@ -542,7 +546,11 @@ def builder_env(table, tier, mode_=None, sha1=None, cfg=None, frozen='', frozen_
            'EXOPIPE3_REMOVED_DIRS': os.pathsep.join(os.path.abspath(d) for d in removed_dirs),
            'EXOPIPE3_GROUPING_OMISSION': omission.path if omission is not None else '',
            'EXOPIPE3_GROUPING_OMISSION_SHA256': omission.sha256 if omission is not None else '',
-           'EXOPIPE3_GROUPING_OMISSION_CELLS_SHA256': omission.cells_sha256 if omission is not None else ''}
+           'EXOPIPE3_GROUPING_OMISSION_CELLS_SHA256': omission.cells_sha256 if omission is not None else '',
+           'EXOPIPE3_SSTACK_SOURCE': (cfg or _cfg()).catalog_incremental.SSTACK_SOURCE,
+           'EXOPIPE3_FROZEN_SIZE_RULE': (json.dumps({k: size_rule.get(k) for k in ('rule', 'md5', 'version', 'full_band_size')},
+                                                    sort_keys=True) if size_rule else ''),
+           'EXOPIPE3_FROZEN_HELD': os.path.abspath(held) if held else ''}
     if sha1:
         env['EXOPIPE3_GROUPING_TABLE_SHA1'] = sha1
     return env

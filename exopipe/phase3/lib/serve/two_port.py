@@ -5,15 +5,35 @@ Two listeners: REVIEW (every page, with the classification interface; Gregg only
 greenlit entries only, every write refused but a page's per-person review lists - INSPECTION_WRITES, Gregg 2026-10-27). A page is published by adding it to the registry (registry.json); the server
 re-reads the registry when it changes - no new port, no restart.
 
-One backend process per CODE TREE (the directory of a page's classify_transients.py: the live exopipe_ops, each frozen
-10-minute tree): pages of different trees import helper modules of the same name (review_filters, source_localization ...)
-that differ, and one process shares sys.modules by name - the first tree to import a helper served it to every page (found
-2026-10-18: a frozen 19h tree's review_filters served the deep pages without that morning's filters). The listeners' process
-(the front) builds no page: it serves the hub, the static sites and the refusals, and forwards every review-page request to
-its tree's backend over a Unix socket (a static site that keeps lists has its list routes answered by the front:
-static_list_request); a backend is started on first use, restarted when it died and stopped when its tree
-leaves the registry. GET /_status reports every backend's tree and, per built page, the md5 of its code and of every helper
-module of its tree it imported.
+One backend process per PAGE (2026-12-01, after the hub outage: one backend per code tree held a process-wide build lock for
+more than 8 h while p8987 read 630,931 folders one by one, and every other page of its tree queued behind it until the front's
+900 s forward timeout answered 502). The page's process serves both its listeners (review and inspection), so a slow or hung
+build blocks only its own page; and it imports only its own code tree, so pages of different trees never share helper
+modules of the same name (review_filters, source_localization ...; found 2026-10-18: a frozen 19h tree's review_filters
+served the deep pages without that morning's filters). The listeners' process (the front) builds no page: it serves the hub,
+the static sites and the refusals, and forwards every review-page request to the page's backend over a Unix socket (a static
+site that keeps lists has its list routes answered by the front: static_list_request).
+NO DOWNTIME (Gregg 2026-12-01: "These pages should be built in the background and only swapped in when ready. THere should be
+no downtime"; Backends): every registered page is built in the background when the front starts or the page is registered.
+A page that serves is never rebuilt in place: its rebuild (its entry, listeners, code or the server's code changed, the
+registry changed, its run was switched to another version, its run's page index was rebuilt) is a NEW backend process that
+builds both listeners; once a GET of the page's main path answers 200 on each of them the route is switched to it in one
+assignment, and the old backend is stopped once its requests in flight are answered. A rebuild that fails leaves the old
+backend serving (the failure is reported). Nothing stops a serving backend but its page leaving the registry - no idle stop,
+no eviction; builds start within a MEMORY BUDGET (the backends' resident memory and the node's MemAvailable, or the room left
+in the cgroup), and one that does not fit waits while the old version serves. A built page is saved to node-local disk
+(lib/serve/page_state.py, --state-dir); a backend that dies is replaced from it in seconds. Backends run in their own sessions
+and OUTLIVE THE FRONT: a new front adopts them from <sock_dir>/STATE_FILE, and a restart (a second front on the same socket
+directory and ports) takes the running front's listening sockets over (_Handoff) - no connection refused, no page rebuilt.
+REQUESTS NEVER HANG: a built page answers at once, also while its rebuild runs. Only a page never built (or a backend being
+replaced after it died) answers, after BUILD_WAIT_S, 503 with a short page "this page is being built, since <UTC time>; reload
+in a minute" and Retry-After. A label POST waits at most LABEL_LOCK_WAIT_S for its labels lock, then is answered 503 with
+nothing recorded. A page whose run's folder index is stale has it rebuilt in parallel before it builds, or is refused naming the
+command that rebuilds it - never read folder by folder for hours (lib/serve/page_index_guard.py). GET /_twoport_status on
+either listener reports, per registered review page, its backend (pid, memory, when built and swapped in, its saved state),
+its rebuild under way or due (deferred by the memory budget, with the reason), its last swap and last failure, and per listener
+its state (built at T, building since T, failed with the error). GET /_status keeps the build-state protocol below: every
+backend's page, tree and, per built page, the md5 of its code and of every helper module of its tree it imported.
 
 The review-page code is NOT forked. Each page is today's classify_transients.py, unchanged, hosted as:
 - its own module instance (a private module name per page and listener), built by the module's own main() with the page's
@@ -24,7 +44,9 @@ The review-page code is NOT forked. Each page is today's classify_transients.py,
   page's legacy port (the filter cookie stays per page), so routing, inspection refusals and redirects are production's;
 - with its responses rewritten (rewrite_body / rewrite_location): the page's absolute routes gain /p/<page_id>, the URL of
   every registered legacy port becomes that page's path, the two hub URLs become the listener's own '/'.
-Writes (POST) are serialized per labels directory, since pages share journals. For a VERSIONED run (lib/serve/versions.py: --run
+Writes (POST) are serialized per labels directory, since pages share journals, by a FILE lock held for the whole
+read-modify-write (post_lock: the pages of a run are separate processes): <labels-dir>/LABELS_LOCK_NAME, or for a versioned run
+its journal lock (one file for every version). For a VERSIONED run (lib/serve/versions.py: --run
 a pointer switched to a new version by one rename) a POST is answered only by a page built on the version the pointer names
 when the label is written (Store.get current, Store.moved, under the run's journal lock that the switch holds), so a page of
 the previous version never writes its page ids into the new version's journal. And a label form is accepted only from the
@@ -34,10 +56,9 @@ version that rendered it: every label form of a page whose labels directory lies
 form carries its identity's stable ID and that identity maps onto the new build (lib/serve/label_identity.py mappable: its own
 page, renamed, or merged into another): then run_request resolves it onto that identity's page now. Lock files
 are group-writable (open_lock); one that cannot be opened is answered 503 naming the file and its owner.
-At a registry change every built page is rebuilt, one at a time, in its backend's rebuild thread; until its rebuild is done the
-page built before answers requests (STALE_HEADER says so), and only a GET carrying FRESH_HEADER waits for the rebuilt page. A page
-whose own entry changed is dropped at once and built on its next request, as before. A build also builds the page's indices (its
-App.prime), so its first source page is as fast as the next (WEB SPEED step 2, 2026-10-30).
+At a registry change every built page is rebuilt (a new backend, above); until it is swapped in the page built before answers
+requests (STALE_HEADER says so), and only a GET carrying FRESH_HEADER waits (at most BUILD_WAIT_S) for the rebuilt page. A build
+also builds the page's indices (its App.prime), so its first source page is as fast as the next (WEB SPEED step 2, 2026-10-30).
 A registry change is a change of the file's inode, size OR modification time (registry_state): Lustre keeps whole seconds, so by
 the time alone a second write within the same second looked unchanged and its page answered 404 (B6A p9024, 2026-10-22; FOLD_IN
 row 10-22 22:0x: production's register_page.py leaves the time strictly later, this server no longer depends on it).
@@ -46,15 +67,18 @@ shows the marker's text as a banner, exopipe_ops 4a39c6b, and nothing else chang
 10-30 23:3x): with it, while <run>/HOLD_FILE (PUBLISH_IN_PROGRESS.txt, the marker production's deep publish writes and its
 re-registration removes) exists, the built pages of that run are not rebuilt at a registry change: the page built before keeps
 answering (STALE_HEADER and HELD_HEADER say so), a fresh GET included, until the hold is lifted - then its next request or the
-next registry change queues its rebuild. A page whose own entry changed is dropped and built as before.
+next registry change rebuilds it.
 GET /_status reports the BUILD STATE protocol (BUILD_STATE) and the hold option, and per built page what it was built from
 (entry: the md5 of its build_key), when its build started, whether it is stale or held, the builds under way, the rebuild
 queue, the builds finished and the last build failure per page - what exopipe3 serve waits on after it registers a page
 (lib/serve/register.wait_built; a server whose /_status lacks BUILD_STATE is refused before anything is registered).
 """
+import array
 import collections
+import concurrent.futures
 import contextlib
 import email.message
+import errno
 import fcntl
 import hashlib
 import html
@@ -64,8 +88,10 @@ import io
 import json
 import os
 import re
+import signal
 import socket
 import socketserver
+import struct
 import subprocess
 import sys
 import threading
@@ -74,13 +100,17 @@ import urllib.parse
 from collections.abc import MutableMapping
 
 from exopipe.phase3.lib.serve import label_identity
+from exopipe.phase3.lib.serve import page_index_guard
+from exopipe.phase3.lib.serve import page_state
 from exopipe.phase3.lib.serve import stokes_banner
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
 _RUNTIME = os.environ.get('XDG_RUNTIME_DIR') or '/tmp'
 SOCK_DIR = os.path.join(_RUNTIME, 'two_port')          # backends' sockets and logs (default)
-LOCK_DIR = os.path.join(_RUNTIME, 'two_port_locks')    # one lock file per labels directory, never inside it
-STATUS_PATH = '/_twoport_status'                        # a backend's own report
+LOCK_DIR = os.path.join(_RUNTIME, 'two_port_locks')    # node-local locks: the page-index rebuild locks; the labels locks of
+                                                        # older hub code (post_lock also takes one when it exists)
+STATUS_PATH = '/_twoport_status'                        # a backend's own report on its socket; on the listeners the front's
+                                                        # report per page (front_status)
 LISTENER_HEADER = 'X-Two-Port-Listener'                 # set by the front: 'review' or 'inspection'
 FRESH_HEADER = 'X-Two-Port-Fresh'                       # '1': wait for the page rebuilt since the last registry change
 STALE_HEADER = 'X-Two-Port-Stale'                       # a response from a page older than the registry: its build time
@@ -94,6 +124,38 @@ POST_VERSION_TRIES = 3                                  # a POST whose page's ru
 HOLD_FILE = 'PUBLISH_IN_PROGRESS.txt'                   # a run's publish hold (the publish marker, classify_transients.py:1242)
 BUILD_STATE = 1                                         # the /_status build-state protocol (entry, build_start, errors, ...)
 SOCK_PATH_MAX = 107                                     # bytes of a Unix socket path (sun_path 108 with its NUL)
+BUILD_WAIT_S = 20.0                                     # s a request waits for its page's build; then 503 "being built"
+RETRY_AFTER_S = 60                                      # s, the Retry-After of a 503 (a reload in a minute)
+LABEL_LOCK_WAIT_S = 20.0                                # s a POST waits for its labels lock; then 503, nothing recorded
+LABELS_LOCK_NAME = '.judgements.lock'                   # the labels lock of a labels directory outside a versioned run
+FORWARD_TIMEOUT_S = 900                                 # s, a forwarded request: a backstop for a built page's render only (a
+                                                        # build is answered by BUILD_WAIT_S); answered 504, never a hang
+BUILDING_HEADER = 'X-Two-Port-Building'                 # a 503 for a page being built: when its build started
+STATE_FILE = 'front_state.json'          # in the socket directory: the routes (page -> backend), written at every change
+STATE_FORMAT = 1
+SUPERVISOR_LOCK = 'supervisor.lock'      # in the socket directory: the front that holds it supervises the backends
+HANDOFF_SOCK = 'front_listeners.sock'    # in the socket directory: a front hands its listening sockets to the next one there
+MAX_BUILDS = 3                           # page builds at once (a restore from a saved state is not counted)
+MEM_BUDGET_GIB = 96.0                    # GiB, the page backends' resident memory together, the builds' expectations included
+MEM_RESERVE_GIB = 16.0                   # GiB of the node's MemAvailable a build may never take
+PAGE_MIB_DEFAULT = 2048.0                # MiB a build of a page is expected to take when none of its backends was measured
+PEAK_MARGIN = 1.25                       # a build is expected to take this times the peak memory of the page's last backend
+FAILED_RETRY_S = 3600                    # s, a failed build is not tried again sooner unless what it is built from changed
+BUILD_TIMEOUT_S = 1800                   # s, a candidate not built (and saved) within this is stopped: failed (builds: 5-340 s)
+HUNG_REPORTS = 3                         # a serving backend that missed this many reports in a row ...
+HUNG_S = 300.0                           # ... and answered none for this long is hung: stopped, replaced as a crash
+REG_SNAPSHOT = 'registry_last_good.json'   # in the socket directory: the registry the front serves (a backend's start reads it
+                                         # when the registry file cannot be read)
+STATE_OWNER = 'OWNER'                    # in the state directory: the registry whose pages' states it keeps (_prune_states)
+_STATE_RE = re.compile(r'^(.+)_(review|inspection)(?:\.(\d+))?\.pkl$')   # state_path / save_path file names
+START_TIMEOUT_S = 120                    # s, a new backend answers its report within this, or it failed
+VERIFY_TIMEOUT_S = 600                   # s, one verification GET of a built candidate
+RETIRE_GRACE_S = 5.0                     # s a replaced backend is kept at least (a second front reads the new route meanwhile)
+TICK_S = 0.5                             # s between the supervisor's rounds
+REPORT_S = 10.0                          # s between the reports of the serving backends (rebuild reasons, memory)
+CODE_CHECK_S = 30.0                      # s, a code file's (inode, size, mtime) is looked at again (md5 when they changed)
+EXIT_DRAIN_S = 30.0                      # s a stopping front waits for its requests in flight
+MOVED_HEADER = 'X-Two-Port-Moved'        # a backend's 503 to a label POST after its run was switched to another version
 
 # ---------------------------------------------------------------------------------------------------------------------------
 # the per-thread environment
@@ -209,52 +271,79 @@ def registry_state(st):
     return (st.st_ino, st.st_size, st.st_mtime_ns)
 
 
-def read_registry(path):
-    """(registry_state, {page_id: entry}) of one open of the file: the state is the state of the bytes read."""
+def read_registry(path, bad=None):
+    """(registry_state, {page_id: entry}) of one open of the file: the state is the state of the bytes read. ``bad``: see
+    check_registry."""
     with open(path) as f:
         state = registry_state(os.fstat(f.fileno()))
         reg = json.load(f)
-    return state, check_registry(reg, path)
+    return state, check_registry(reg, path, bad)
 
 
-def check_registry(reg, path):
-    """load_registry's checks on a parsed registry ({'pages': [...]}); ``path`` names it in the refusals."""
+def check_registry(reg, path, bad=None):
+    """load_registry's checks on a parsed registry ({'pages': [...]}); ``path`` names it in the refusals. With ``bad`` (a
+    list), an entry that fails a check is left out and (its id or None, the refusal) appended to ``bad``, instead of a
+    RegistryError for the whole file: a running server takes the other entries (Store.reload)."""
+    if not isinstance(reg, dict) or not isinstance(reg.get('pages', []), list):
+        raise RegistryError(f'{path}: not a registry ({{"pages": [...]}})')
     out = collections.OrderedDict()
     for e in reg.get('pages', []):
-        missing = [k for k in REQUIRED if not e.get(k)]
-        if missing:
-            raise RegistryError(f'{path}: an entry lacks {missing}: {e}')
-        if e['kind'] not in KINDS:
-            raise RegistryError(f'{path}: {e["id"]}: kind {e["kind"]!r} not in {KINDS}')
-        if not re.match(r'^[A-Za-z0-9_.-]+$', e['id']):
-            raise RegistryError(f'{path}: page id {e["id"]!r}: letters, digits, _ . - only')
-        if e['id'] in out:
-            raise RegistryError(f'{path}: page id {e["id"]!r} twice')
-        if e['kind'] == 'review':
-            for k in ('code', 'argv'):
-                if not e.get(k):
-                    raise RegistryError(f'{path}: {e["id"]}: a review page needs {k}')
-            if any(a in ('--port', '--inspect', '--host') for a in e['argv']):
-                raise RegistryError(f'{path}: {e["id"]}: argv carries --port/--inspect/--host (the server sets them)')
-            if 'lists' in e:
-                raise RegistryError(f'{path}: {e["id"]}: "lists" is a static site\'s (a review page writes its lists itself)')
-        else:
-            if not e.get('root') or not os.path.isdir(e['root']):
-                raise RegistryError(f'{path}: {e["id"]}: static root {e.get("root")!r} is not a directory')
-            if 'lists' in e:
-                ls = e['lists']
-                if (not isinstance(ls, dict) or not re.fullmatch(r'[A-Za-z0-9_.-]+', str(ls.get('run') or ''))
-                        or not isinstance(ls.get('ids'), str) or not ls['ids']):
-                    raise RegistryError(f'{path}: {e["id"]}: "lists" must be {{"run": a plain name, "ids": a file of the site}}: {ls!r}')
-                rel = os.path.normpath(ls['ids'])
-                if os.path.isabs(rel) or rel == '..' or rel.startswith('..' + os.sep):
-                    raise RegistryError(f'{path}: {e["id"]}: lists "ids" {ls["ids"]!r} is not a path inside the site')
+        try:
+            _check_entry(e, path, out)
+        except RegistryError as exc:
+            if bad is None:
+                raise
+            bad.append((e.get('id') if isinstance(e, dict) and isinstance(e.get('id'), str) else None, str(exc)))
+            continue
         out[e['id']] = e
     ports = collections.Counter(e.get(k) for e in out.values() for k in ('legacy_port', 'inspection_legacy_port') if e.get(k))
     dup = [p for p, n in ports.items() if n > 1]
-    if dup:
+    if dup and bad is None:
         raise RegistryError(f'{path}: legacy ports used twice: {dup}')
+    if dup:                                                    # the first entry of a port is taken, a later one left out
+        seen = set()
+        for pid, e in list(out.items()):
+            ps = [e.get(k) for k in ('legacy_port', 'inspection_legacy_port') if e.get(k)]
+            if any(p in seen for p in ps):
+                out.pop(pid)
+                bad.append((pid, f'{path}: {pid}: legacy port {[p for p in ps if p in seen]} used by an entry before it'))
+            else:
+                seen.update(ps)
     return out
+
+
+def _check_entry(e, path, out):
+    """check_registry's checks of one entry (``out``: the entries taken before it); RegistryError when it fails one."""
+    if not isinstance(e, dict) or not isinstance(e.get('id', ''), str):
+        raise RegistryError(f'{path}: an entry is not an object with a text id: {e!r}'[:500])
+    missing = [k for k in REQUIRED if not e.get(k)]
+    if missing:
+        raise RegistryError(f'{path}: an entry lacks {missing}: {e}')
+    if e['kind'] not in KINDS:
+        raise RegistryError(f'{path}: {e["id"]}: kind {e["kind"]!r} not in {KINDS}')
+    if not re.match(r'^[A-Za-z0-9_.-]+$', e['id']):
+        raise RegistryError(f'{path}: page id {e["id"]!r}: letters, digits, _ . - only')
+    if e['id'] in out:
+        raise RegistryError(f'{path}: page id {e["id"]!r} twice')
+    if e['kind'] == 'review':
+        for k in ('code', 'argv'):
+            if not e.get(k):
+                raise RegistryError(f'{path}: {e["id"]}: a review page needs {k}')
+        if any(a in ('--port', '--inspect', '--host') for a in e['argv']):
+            raise RegistryError(f'{path}: {e["id"]}: argv carries --port/--inspect/--host (the server sets them)')
+        if 'lists' in e:
+            raise RegistryError(f'{path}: {e["id"]}: "lists" is a static site\'s (a review page writes its lists itself)')
+    else:
+        if not e.get('root') or not os.path.isdir(e['root']):
+            raise RegistryError(f'{path}: {e["id"]}: static root {e.get("root")!r} is not a directory')
+        if 'lists' in e:
+            ls = e['lists']
+            if (not isinstance(ls, dict) or not re.fullmatch(r'[A-Za-z0-9_.-]+', str(ls.get('run') or ''))
+                    or not isinstance(ls.get('ids'), str) or not ls['ids']):
+                raise RegistryError(f'{path}: {e["id"]}: "lists" must be {{"run": a plain name, "ids": a file of the site}}: {ls!r}')
+            rel = os.path.normpath(ls['ids'])
+            if os.path.isabs(rel) or rel == '..' or rel.startswith('..' + os.sep):
+                raise RegistryError(f'{path}: {e["id"]}: lists "ids" {ls["ids"]!r} is not a path inside the site')
 
 
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -387,10 +476,10 @@ def hold_of(entry):
 
 
 class Page:
-    """A built page: its module instance, its App, its environment and the lock of its labels directory."""
+    """A built page: its module instance, its App and its environment."""
 
-    def __init__(self, entry, inspect, mod, env, write_lock):
-        self.entry, self.inspect, self.mod, self.env, self.write_lock = entry, inspect, mod, env, write_lock
+    def __init__(self, entry, inspect, mod, env):
+        self.entry, self.inspect, self.mod, self.env = entry, inspect, mod, env
         self.id = entry['id']
         self.base = f'/p/{self.id}'
         self.legacy_port = _port_for(entry, inspect)
@@ -406,8 +495,33 @@ class Page:
 _BUILDS = iter(range(1, 1 << 62))            # every build's module name is its own: a rebuilt page and the one it replaces coexist
 
 
-def build_page(entry, inspect, base_env, write_lock):
-    """Build one page exactly as its process starts today: module instance, the page's environment, main() with its argv."""
+def prepare_module(mod, code):
+    """What a page module gets between its import and its main() - or, loaded from a saved state (page_state.load), before its
+    state is read: the server stub, and its run's folder index guarded (page_index_guard.install)."""
+    mod.ThreadingHTTPServer = _NoServer
+    page_index_guard.install(mod, code, LOCK_DIR, open_lock)
+
+
+def host_files():
+    """{path relative to REPO_ROOT: md5} of the server's own modules this process loaded from its tree (two_port.py among them):
+    a page backend reports them, and its front rebuilds it when its own tree's files differ (Backends._code_changed)."""
+    out = {}
+    root = os.path.realpath(REPO_ROOT) + os.sep
+    for m in list(sys.modules.values()):
+        f = getattr(m, '__file__', None) or ''
+        rf = os.path.realpath(f) if f else ''
+        if rf.startswith(root) and rf.endswith('.py'):
+            try:
+                out[os.path.relpath(rf, root)] = md5_file(rf)
+            except OSError:
+                pass
+    return out
+
+
+def build_page(entry, inspect, base_env):
+    """Build one page exactly as its process starts today: module instance, the page's environment, main() with its argv. Its
+    run's folder index is guarded (page_index_guard.install, between the import and main(): a stale index is rebuilt in parallel
+    or the build refused with PageIndexStale, never read folder by folder)."""
     env = page_env(base_env, entry.get('env'))
     code = entry['code']
     name = f'_twoport_{entry["id"].replace("-", "_").replace(".", "_")}_{"i" if inspect else "r"}_{next(_BUILDS)}'
@@ -426,7 +540,7 @@ def build_page(entry, inspect, base_env, write_lock):
                 spec.loader.exec_module(mod)
             except SystemExit as exc:            # ... nor one that refuses on import: a build failure, never the end of a thread
                 raise RuntimeError(f'{entry["id"]}: the page refused to load: {exc}') from None
-            mod.ThreadingHTTPServer = _NoServer
+            prepare_module(mod, code)
             sys.argv = [os.path.basename(code)] + _argv_for(entry, inspect) + (['--inspect'] if inspect else []) + \
                 ['--port', str(_port_for(entry, inspect) or 1)]
             try:
@@ -448,7 +562,7 @@ def build_page(entry, inspect, base_env, write_lock):
                     pass
             if not ok:                           # a failed build leaves no module behind (every build's name is its own)
                 sys.modules.pop(name, None)
-    return Page(entry, inspect, mod, env, write_lock)
+    return Page(entry, inspect, mod, env)
 
 
 def prime_page(pg):
@@ -556,7 +670,7 @@ def project_modules():
     out = {}
     for name, mod in list(sys.modules.items()):
         f = getattr(mod, '__file__', None) or ''
-        if not f or name.startswith('_twoport_') or name == '__main__':
+        if not f or name.startswith('_twoport_') or name in ('__main__', '__mp_main__'):
             continue
         rf = os.path.realpath(f)
         if rf.startswith(_PY_ROOTS) or not rf.endswith('.py'):
@@ -685,28 +799,58 @@ def journal_lock_path(labels_dir):
     return None
 
 
+class LabelsBusy(RuntimeError):
+    """A labels lock not obtained within the POST's wait (post_lock): the message names the lock file."""
+
+
+def labels_lock_path(labels_dir):
+    """THE LABELS LOCK of a labels directory, the file every writer of its judgement journal locks for the whole
+    read-modify-write: for a versioned run its journal lock (journal_lock_path: one file for every version, the file the
+    pointer switch and the catch-up hold - a file inside a version would also be a file its sealed manifest does not list);
+    else <labels-dir>/LABELS_LOCK_NAME, beside the journal (classify_transients' review lists lock <lists-dir>/.lock the same
+    way)."""
+    return journal_lock_path(labels_dir) or os.path.join(labels_dir, LABELS_LOCK_NAME)
+
+
+def _flock_within(fd, path, wait_s):
+    """flock(fd, LOCK_EX), waiting at most wait_s (None: no limit); LabelsBusy past it."""
+    if wait_s is None:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return
+    t_end = time.time() + wait_s
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.time() >= t_end:
+                raise LabelsBusy(f'the labels lock {path} is held by another writer for more than {wait_s:.0f} s') from None
+            time.sleep(0.05)
+
+
 @contextlib.contextmanager
-def post_lock(thread_lock, labels_dir):
-    """POSTs to one labels directory, one at a time across every backend: the in-process lock, then file locks - for a
-    versioned run the run's journal lock (journal_lock_path) and, when it exists on this node, the LEGACY lock named by the
-    directory in LOCK_DIR (the lock of a hub running the code before versioned runs: both exclude it); else the legacy lock.
-    Yields the journal lock path (None: not a versioned run). LockPermissionError when a lock cannot be opened."""
+def post_lock(labels_dir, wait_s=None):
+    """POSTs to one labels directory, one at a time across every process (the pages of a run are separate backends) and every
+    thread (an flock is held per open file description): the labels lock (labels_lock_path), then, when it exists on this node,
+    the LEGACY lock named by the directory in LOCK_DIR (the lock of a hub running older code: both exclude it). Held for the
+    whole read-modify-write of the journal (run_request: the identity check reads the journal's verdicts, the page appends).
+    Each lock is waited for at most wait_s (None: no limit), then LabelsBusy. Yields the journal lock path (None: not a
+    versioned run). LockPermissionError when a lock cannot be opened."""
     p = journal_lock_path(labels_dir)
     legacy = os.path.join(LOCK_DIR, hashlib.md5(labels_dir.encode()).hexdigest() + '.lock')
-    paths = [legacy] if p is None else ([p, legacy] if os.path.exists(legacy) else [p])
-    with thread_lock:
-        fds = []
-        try:
-            for q in paths:
-                fd = open_lock(q)
-                fds.append(fd)
-                fcntl.flock(fd, fcntl.LOCK_EX)
-            yield p
-        finally:
-            for fd in reversed(fds):
-                with contextlib.suppress(OSError):
-                    fcntl.flock(fd, fcntl.LOCK_UN)
-                os.close(fd)
+    paths = [labels_lock_path(labels_dir)] + ([legacy] if os.path.exists(legacy) else [])
+    fds = []
+    try:
+        for q in paths:
+            fd = open_lock(q)
+            fds.append(fd)
+            _flock_within(fd, q, wait_s)
+        yield p
+    finally:
+        for fd in reversed(fds):
+            with contextlib.suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
 
 
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -714,21 +858,100 @@ def post_lock(thread_lock, labels_dir):
 # ---------------------------------------------------------------------------------------------------------------------------
 
 
+class Building(Exception):
+    """The page is being built and was not ready within the request's wait (Store.get): .since is when its build started."""
+
+    def __init__(self, pid, since):
+        super().__init__(f'{pid}: being built since {_utc(since)}')
+        self.pid, self.since = pid, since
+
+
+class Moved(RuntimeError):
+    """A label POST to a pinned page whose run was switched to another version since its build (Store.moved): nothing is
+    written; its front builds the page of the new version in a new backend."""
+
+    def __init__(self, pid):
+        super().__init__(f'{pid}: its run was switched to another version since this page was built')
+        self.pid = pid
+
+
+def state_path(state_dir, key):
+    """The saved state of the page that serves key = (page id, inspect): <state_dir>/<page>_<review|inspection>.pkl."""
+    return os.path.join(state_dir, f'{key[0]}_{"inspection" if key[1] else "review"}.pkl')
+
+
+def save_path(state_dir, key):
+    """Where a backend saves key after its build: state_path with its own pid (promoted to state_path by its front when it
+    serves, Backends._swap; a backend that never serves leaves the page's saved state as it was)."""
+    return state_path(state_dir, key)[:-len('.pkl')] + f'.{os.getpid()}.pkl'
+
+
+def index_sig(pg):
+    """The page's run's page-index manifest now (page_index_guard._manifest_sig: inode, size, mtime ns), or None for a page
+    without an index (its module has no _page_index, or its argv no --run)."""
+    if not callable(getattr(pg.mod, '_page_index', None)):
+        return None
+    a = pg.entry.get('argv') or []
+    if '--run' not in a:
+        return None
+    run = os.path.realpath(a[a.index('--run') + 1])
+    sig = page_index_guard._manifest_sig(page_index_guard.index_dir(run, pg.env))
+    return list(sig) if sig else None
+
+
+class BuildFailed(RuntimeError):
+    """The page's build failed (Store.get): the text of the failure; .index_stale when its run's folder index is stale
+    (page_index_guard.PageIndexStale), .command what rebuilds it."""
+
+    def __init__(self, text, index_stale=False, command=''):
+        super().__init__(text)
+        self.index_stale, self.command = index_stale, command
+
+
+def _utc(t):
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(t)) if t else None
+
+
+class _Build:
+    """One build under way: its event (set when it ended), when it started, whether a request started it, and the page it
+    built (given to the request that started it, also when its entry changed meanwhile and nobody else may have it)."""
+
+    def __init__(self, fg):
+        self.ev, self.t, self.fg, self.result = threading.Event(), time.time(), fg, None
+
+
 class Store:
     """Pages built on first request and kept while used. A page requested within keep_s is never evicted; past max_pages the
     least recently used page goes. At a registry change every built page is rebuilt; until its rebuild is done, the page built
-    before answers its requests, unless its own entry changed (reload)."""
+    before answers its requests, unless its own entry changed (reload). A request's build runs in a builder thread: the request
+    waits for it at most build_wait_s, then Building (answered 503) while the build goes on.
+    A PINNED store (``pinned``: a page backend, serve_backend) builds its page's listeners ONCE, when it starts (build_eager),
+    and never again: a registry change, a version switch or new code never drops, rebuilds or evicts what it built - its front
+    starts a new backend for the page, builds it in the background and swaps it in when it answers (Backends). A request it
+    cannot answer from its builds gets Building (still being built), BuildFailed, or Moved (a label POST after its run was
+    switched to another version)."""
 
     REBUILD_GRACE_S = 30.0                    # the rebuild thread starts this long after a registry change (see _rebuild_loop)
     REBUILD_QUIET_S = 10.0                    # ... and this long after the last build a request waited for
 
     def __init__(self, registry_path, base_env=None, max_pages=80, keep_s=1800, tree=None, builds=True, publish_hold=False,
-                 lists_dir=None):
+                 lists_dir=None, page=None, build_wait_s=BUILD_WAIT_S, pinned=False, fallback=None):
         install_env()
+        self.fallback = fallback              # a backend's: its front's registry snapshot (REG_SNAPSHOT), read when the registry
+                                              # file cannot be read at its start
         self.lists_dir = lists_dir            # the per-person lists a static site with "lists" writes (None: those routes answer 503)
         self.publish_hold = bool(publish_hold)                 # the publish hold option (off: production, a banner only)
         self.tree = os.path.realpath(tree) if tree else None   # a backend builds the pages of this code tree only
+        self.page = page                                       # ... and of this page only (a backend per page)
         self.builds = builds                                   # the front builds none
+        self.build_wait_s = build_wait_s      # s a request waits for a build (None: until it ends - an in-process caller)
+        self.pinned = bool(pinned)            # builds once, never rebuilds (a page backend; see the class docstring)
+        self.want = []                        # the keys it builds (build_eager)
+        self.saved = {}                       # key -> its saved state (page_state.save: path, bytes, save_s) or its error
+        self.restored = {}                    # key -> how it was loaded from a saved state (load_s, from), or why not
+        self.index_sig = {}                   # key -> its run's page-index manifest when its build ended (page_index_guard)
+        self.reg_built = {}                   # key -> the registry state (registry_state) its build read its entry from
+        self.host = {}                        # the server's own files this process runs ({path in REPO_ROOT: md5}, host_files)
         self.code_report = {}                 # (page_id, inspect) -> {'code': [path, md5], 'helpers': {name: [path, md5]}}
         self._mod_md5 = {}                    # id(module) -> (module, path, md5) when first seen: the bytes it was imported from
         self.registry_path = registry_path
@@ -736,10 +959,10 @@ class Store:
         self.max_pages, self.keep_s = max_pages, keep_s
         self.lock = threading.RLock()
         self.pages = {}                       # (page_id, inspect) -> Page
-        self.building = {}                    # (page_id, inspect) -> threading.Event
-        self.write_locks = collections.defaultdict(threading.Lock)
+        self.building = {}                    # (page_id, inspect) -> _Build under way
         self.errors = {}                      # (page_id, inspect) -> text of the last build failure
-        self.error_info = {}                  # (page_id, inspect) -> {'t', 'entry'}: when, and the entry_md5 it was built from
+        self.error_info = {}                  # (page_id, inspect) -> {'t', 'entry'}: when, and the entry_md5 it was built from;
+                                              # 'index_stale' and 'command' for a stale folder index (page_index_guard)
         self.gen = 0                          # the registry generation: one more at every registry change
         self.stale = set()                    # built pages older than the registry: they answer requests until rebuilt
         self.held = set()                     # stale pages kept on their build by their run's publish hold (hold_of)
@@ -749,6 +972,9 @@ class Store:
         self.reload_t = 0.0                   # when the registry last changed
         self.fg_pending = 0                   # builds a request is waiting for (get): the rebuild thread lets them go first
         self.fg_last_t = 0.0                  # when the last of them ended
+        self.reg_error = None                 # the last registry not taken (or its entries left out): when, why (the report)
+        self._bad_state = None                # ... its registry_state: not read again until the file changes
+        self.inflight = 0                     # requests being answered (a page backend's report: its front drains by it)
         self.reg, self.reg_mtime, self.reg_state = collections.OrderedDict(), None, None
         self.reload()
 
@@ -766,16 +992,53 @@ class Store:
         serve's identity check after it registers a page reads the new page).
         A change is a change of the file's inode, size or modification time (registry_state; one stat per request, the file
         read only when it changed). A stale page whose run holds the publish hold (hold_of) is not queued: it keeps its build
-        while the hold stands (self.held)."""
-        if registry_state(os.stat(self.registry_path)) == self.reg_state:
+        while the hold stands (self.held).
+        A registry that cannot be read or parsed is not taken: the registry read before serves on, every page with it, and
+        the error is kept in self.reg_error (the front's report, STATUS_PATH); at a server's start (nothing read before) it
+        raises. An entry that fails its checks is left out of what is taken, and when it was in the registry read before,
+        its entry of before serves on (self.reg_error names each)."""
+        st = None
+        try:
+            st = registry_state(os.stat(self.registry_path))
+            if st == self.reg_state or st == self._bad_state:
+                return
+            bad = []
+            state, reg = read_registry(self.registry_path, bad)
+        except (OSError, ValueError, RegistryError) as exc:
+            if self.reg_state is None and not self._take_fallback(exc):    # nothing read before: a server's start refuses it
+                raise
+            self._bad_state = st
+            if self.reg_error is not None and self.reg_error.get('fallback'):
+                return
+            self.reg_error = {'at': _utc(time.time()), 'error': f'{type(exc).__name__}: {exc}'[:2000],
+                              'serving': 'the registry read before', 'registry_state': list(self.reg_state)}
+            print(f'two-port: registry {self.registry_path} not taken ({self.reg_error["error"][:300]}); the registry read '
+                  f'before serves on', flush=True)
             return
-        state, reg = read_registry(self.registry_path)
+        kept = []
+        for pid, _why in bad:                                  # an entry that fails its checks: its entry of before serves on
+            if pid and pid in self.reg and pid not in reg:
+                reg[pid] = self.reg[pid]
+                kept.append(pid)
+        self._bad_state = None
+        self.reg_error = None if not bad else {
+            'at': _utc(time.time()), 'error': f'{len(bad)} entries refused', 'registry_state': list(state),
+            'refused': [{'id': p, 'error': w[:1000], 'entry_before_serves': p in kept} for p, w in bad]}
+        if bad:
+            print(f'two-port: registry {self.registry_path}: {len(bad)} entries refused, the others taken; the entry of before '
+                  f'serves on for {kept}: {"; ".join(w for _p, w in bad)[:600]}', flush=True)
+        if self.pinned:                       # the registry of now (links, port map); never a rebuild of what it built
+            with self.lock:
+                self.gen += 1
+                self.reg, self.reg_mtime, self.reg_state = reg, state[2] / 1e9, state
+            return
         with self.lock:
             self.gen += 1
             self.reload_t = time.time()
             for key in sorted(self.pages, key=lambda k: -self.pages[k].last_used):
                 e = reg.get(key[0])
                 if e is None or e['kind'] != 'review' or (self.tree is not None and tree_of(e) != self.tree) \
+                        or (self.page is not None and key[0] != self.page) \
                         or build_key(e) != build_key(self.pages[key].entry):
                     self._drop(key)
                 else:
@@ -793,6 +1056,29 @@ class Store:
             importlib.invalidate_caches()
             self._mod_md5.clear()
             self.reg, self.reg_mtime, self.reg_state = reg, state[2] / 1e9, state
+
+    def _take_fallback(self, exc):
+        """A backend started while its registry file cannot be read (a crash replacement then): its front's registry snapshot
+        (``fallback``, Backends._snapshot_registry) is taken, with the registry state its front read it at - so its build
+        matches the registry its front serves. False when there is none."""
+        if not self.fallback:
+            return False
+        try:
+            with open(self.fallback) as f:
+                snap = json.load(f)
+            reg = check_registry({'pages': snap['pages']}, self.fallback)
+            state = tuple(snap['state'])
+            mtime = state[2] / 1e9
+        except (OSError, ValueError, KeyError, TypeError, IndexError, RegistryError):
+            return False
+        with self.lock:
+            self.gen += 1
+            self.reg, self.reg_mtime, self.reg_state = reg, mtime, state
+        self.reg_error = {'at': _utc(time.time()), 'error': f'{type(exc).__name__}: {exc}'[:2000], 'fallback': self.fallback,
+                          'serving': 'its front\'s registry snapshot', 'registry_state': list(state)}
+        print(f'two-port: registry {self.registry_path} cannot be read ({self.reg_error["error"][:300]}); its front\'s '
+              f'snapshot {self.fallback} taken', flush=True)
+        return True
 
     def _held(self, key, entry):
         """True when the stale page ``key`` is held now by its run's publish hold (the option on and the file there: it is
@@ -825,7 +1111,8 @@ class Store:
         for go first: the thread starts REBUILD_GRACE_S after a registry change (a registration's new or changed pages - dropped,
         not stale - are requested by its warm-up meanwhile, one after the other) and REBUILD_QUIET_S after the last build a
         request waited for, and never starts a rebuild while one is pending. A request that comes while a rebuild runs waits for
-        the rest of that one build."""
+        the rest of that one build (at most its build wait). (A PINNED store - a page backend - has no rebuild thread: its front
+        replaces the whole backend instead, Backends.)"""
         while True:
             while True:
                 with self.lock:
@@ -839,15 +1126,18 @@ class Store:
                 if not self.rebuild_q:
                     self._rebuilder = None
                     return
+            with self.lock:
+                if not self.rebuild_q:
+                    continue
                 key = self.rebuild_q.popleft()
                 if key not in self.stale or key not in self.pages or key in self.building:
                     continue                  # rebuilt meanwhile (a request that waited for it), dropped, or being built now
                 if self._held(key, self.pages[key].entry):
                     continue                  # its run's publish hold was set after it was queued: it keeps its build
-                ev = self.building[key] = threading.Event()
+                b = self.building[key] = _Build(fg=False)
             try:
-                self._build(key, ev)
-            except (Exception, SystemExit) as exc:             # noqa: BLE001 - recorded in self.errors; the next request retries
+                self._build(key, b)
+            except (Exception, SystemExit) as exc:     # noqa: BLE001 - recorded in self.errors; the next request retries
                 print(f'two-port: rebuild of {key[0]}{":inspection" if key[1] else ""} failed: {exc}', flush=True)
 
     def port_map(self):
@@ -880,15 +1170,22 @@ class Store:
         from its build, fresh or not; once the hold is lifted its rebuild is queued here. ``current`` (a POST): a page whose run
         was switched to another version since its build (moved) never answers - the request waits for the page built on the
         served version, so a label is written by a page of the version whose journal it goes to (its ids and the journal's
-        agree)."""
+        agree). A page to build is built in a builder thread (_start); the request waits for it at most build_wait_s, then
+        Building (the build goes on); a failed build raises BuildFailed."""
         key = (pid, bool(inspect))
         e = self.reg.get(pid)
         if e is None or e['kind'] != 'review':
             return None
         if not self.builds:
-            raise RuntimeError(f'{pid}: the front builds no page (a backend per code tree does)')
+            raise RuntimeError(f'{pid}: the front builds no page (a backend per page does)')
+        if self.page is not None and pid != self.page:
+            raise RuntimeError(f'{pid}: not this backend\'s page ({self.page})')
+        if self.pinned:                                        # what it built, whatever its entry is now
+            return self._get_pinned(key, current)
         if self.tree is not None and tree_of(e) != self.tree:
             raise RuntimeError(f'{pid}: code tree {tree_of(e)} is not this backend\'s ({self.tree})')
+        t_end = None if self.build_wait_s is None else time.time() + self.build_wait_s
+        mine = None                                            # the build this request started
         while True:
             with self.lock:
                 pg = self.pages.get(key)
@@ -901,56 +1198,181 @@ class Store:
                     if key in self.stale and not held and key not in self.building and key not in self.rebuild_q:
                         self._queue(key)                       # never left stale: its rebuild is queued
                     return pg
-                ev = self.building.get(key)
-                if ev is None:
-                    ev = self.building[key] = threading.Event()
-                    mine = True
-                    self.fg_pending += 1
-                else:
-                    mine = False
-            if not mine:
-                ev.wait()
+                b = self.building.get(key)
+                info = self.error_info.get(key) or {}
+                if b is None and key in self.errors and info.get('index_stale') and \
+                        time.time() - info.get('failed_t', 0) < page_index_guard.RETRY_S:
+                    # a stale folder index that could not be rebuilt: refused again at once, no new build, until RETRY_S
+                    raise BuildFailed(self.errors[key], True, info.get('command') or '')
+                if b is None:
+                    b = mine = self._start(key)
+            left = None if t_end is None else max(0.0, t_end - time.time())
+            if not b.ev.wait(left):
+                raise Building(pid, b.t)
+            if b is mine and b.result is not None:             # the build it asked for, also when its entry changed since
+                b.result.last_used = time.time()
+                return b.result
+            with self.lock:
                 if key in self.errors and key not in self.pages:
-                    raise RuntimeError(self.errors[key])
-                continue
+                    info = self.error_info.get(key) or {}
+                    raise BuildFailed(self.errors[key], bool(info.get('index_stale')), info.get('command') or '')
+
+    def _get_pinned(self, key, current):
+        """get() of a pinned store: its build of key (Moved for a label POST after a version switch); else the build under
+        way, waited for at most build_wait_s (then Building); else BuildFailed - a key it was not started to build included."""
+        pid = key[0]
+        t_end = None if self.build_wait_s is None else time.time() + self.build_wait_s
+        while True:
+            with self.lock:
+                pg = self.pages.get(key)
+                if pg is not None:
+                    if current and self.moved(pg):
+                        raise Moved(pid)
+                    pg.last_used = time.time()
+                    return pg
+                b = self.building.get(key)
+                if b is None:
+                    if key in self.errors:
+                        info = self.error_info.get(key) or {}
+                        raise BuildFailed(self.errors[key], bool(info.get('index_stale')), info.get('command') or '')
+                    mine = ', '.join(_k(*k) for k in self.want)
+                    raise BuildFailed(f'{_k(*key)} is not built by this backend (pid {os.getpid()}: it builds {mine})')
+            left = None if t_end is None else max(0.0, t_end - time.time())
+            if not b.ev.wait(left):
+                raise Building(pid, b.t)
+
+    def build_eager(self, keys, state_dir=None, restore=False):
+        """A pinned store's builds: each of ``keys`` in turn, in one builder thread, started now. With ``restore``, a key is
+        first loaded from its saved state in ``state_dir`` (page_state.load; a load refused - code changed since, no file - is
+        recorded and the key is built). With ``state_dir``, each key built is saved there after its build (page_state.save,
+        to save_path; its front promotes the file once the backend serves). Returns the thread."""
+        with self.lock:
+            self.want = list(keys)
+            bs = {k: self.building.setdefault(k, _Build(fg=False)) for k in keys}
+
+        def run():
+            for k in keys:
+                if restore and state_dir:
+                    try:
+                        self._restore(k, bs[k], state_dir)
+                        continue
+                    except Exception as exc:                   # noqa: BLE001 - refused (StateRefused) or failed: built
+                        with self.lock:
+                            self.restored[k] = {'refused': str(exc)[:500]}
+                        print(f'two-port: {k[0]}{":inspection" if k[1] else ""}: not loaded from its saved state ({exc}); '
+                              f'building it', flush=True)
+                try:
+                    pg = self._build(k, bs[k])
+                except (Exception, SystemExit) as exc:         # noqa: BLE001 - recorded in self.errors
+                    print(f'two-port: build of {k[0]}{":inspection" if k[1] else ""} failed: {exc}', flush=True)
+                    continue
+                if state_dir:
+                    self._save(k, pg, state_dir)
+        t = threading.Thread(target=run, name='two-port-eager', daemon=True)
+        t.start()
+        return t
+
+    def _save(self, key, pg, state_dir):
+        """Save the page built for key (page_state.save) to save_path(state_dir, key); the outcome in self.saved."""
+        path = save_path(state_dir, key)
+        meta = {'code': pg.entry['code'], 'helpers': (self.code_report.get(key) or {}).get('helpers') or {}, 'env': pg.env,
+                'entry': pg.entry, 'inspect': key[1], 'built': pg.built, 'build_s': pg.build_s, 'prime_s': pg.prime_s,
+                'build_start': pg.build_start, 'labels_real': pg.labels_real, 'index_sig': self.index_sig.get(key),
+                'registry': self.reg_built.get(key)}
+        try:
+            info = dict(page_state.save(path, pg.mod, meta), path=path, at=_utc(time.time()))
+        except Exception as exc:                               # noqa: BLE001 - not saved: a crash then rebuilds the page
+            info = {'error': f'{type(exc).__name__}: {exc}'[:500]}
+            print(f'two-port: {key[0]}{":inspection" if key[1] else ""}: not saved: {info["error"]}', flush=True)
+        with self.lock:
+            self.saved[key] = info
+
+    def _restore(self, key, b, state_dir):
+        """Load key from its saved state (state_path) in place of a build; page_state.StateRefused when it cannot be."""
+        pid, inspect = key
+        path = state_path(state_dir, key)
+        pg = None
+        try:
+            if not os.path.isfile(path):
+                raise page_state.StateRefused(f'no saved state {path}')
             try:
-                pg = self._build(key, ev)
+                saved_entry = page_state.read_meta(path).get('entry')
+            except page_state.StateRefused:
+                raise
+            except Exception as exc:                           # noqa: BLE001 - a file that cannot be read is refused
+                raise page_state.StateRefused(f'{path}: {type(exc).__name__}: {exc}') from None
+            cur = self.reg.get(pid)
+            if cur is None or build_key(saved_entry) != build_key(cur):     # a page id used again (p<port>), an entry changed
+                raise page_state.StateRefused(f'{path} was saved from another registry entry than {pid}\'s now')
+            with _BUILD_LOCK:                                  # sys.path, as a build
+                meta, mod = page_state.load(path, _ENV.use, prepare_module)
+            pg = Page(meta['entry'], inspect, mod, meta.get('env') or {})
+            pg.built, pg.build_s, pg.prime_s = meta['built'], meta.get('build_s'), meta.get('prime_s')
+            pg.build_start, pg.labels_real, pg.gen = meta.get('build_start'), meta.get('labels_real'), self.gen
+            with self.lock:
+                self.pages[key] = pg
+                self.code_report[key] = {'code': [meta['code'], meta['code_md5']], 'helpers': meta.get('helpers') or {}}
+                self.index_sig[key] = meta.get('index_sig')
+                self.reg_built[key] = meta.get('registry')
+                self.restored[key] = {'from': path, 'load_s': meta.get('load_s'), 'saved': _utc(meta.get('saved'))}
+                self.builds_done += 1
+        finally:
+            if pg is not None:
+                with self.lock:
+                    b.result = pg
+                    self.building.pop(key, None)
+                b.ev.set()
+
+    def _start(self, key):
+        """Start the build of key in a builder thread, for a request (under self.lock). Returns its _Build."""
+        b = self.building[key] = _Build(fg=True)
+        self.fg_pending += 1
+
+        def run():
+            try:
+                self._build(key, b)
+            except (Exception, SystemExit) as exc:             # noqa: BLE001 - recorded in self.errors; reported to the request
+                print(f'two-port: build of {key[0]}{":inspection" if key[1] else ""} failed: {exc}', flush=True)
             finally:
                 with self.lock:
                     self.fg_pending -= 1
                     self.fg_last_t = time.time()
-            pg.last_used = time.time()
-            return pg
+        threading.Thread(target=run, name=f'two-port-build-{key[0]}', daemon=True).start()
+        return b
 
-    def _build(self, key, ev):
-        """Build the page of key - its building event ev is this thread's - with its indices (prime_page), from the registry
-        entry of now; it then replaces the page built before, if any. A failed build drops the page built before, so the next
-        request builds it again and shows the failure, as a first build does. A build whose entry changed while it ran is given
-        to the request that asked for it and to nobody else."""
+    def _build(self, key, b):
+        """Build the page of key - its _Build b is this thread's - with its indices (prime_page), from the registry entry of
+        now; it then replaces the page built before, if any. A failed build drops the page built before, so the next request
+        builds it again and shows the failure, as a first build does. A build whose entry changed while it ran is given to the
+        request that asked for it (b.result) and to nobody else."""
         pid, inspect = key
-        pg = e = None
+        pg = e = out = None
         t = time.time()
         try:
             with self.lock:
-                e, gen = self.reg.get(pid), self.gen
+                e, gen, rstate = self.reg.get(pid), self.gen, self.reg_state
             if e is None or e['kind'] != 'review' or (self.tree is not None and tree_of(e) != self.tree):
                 raise RuntimeError(f'{pid}: no longer a review page of this tree in the registry')
             t = time.time()
             labels_real = self.labels_dir(e)          # before the page code resolves its --run (moved compares with it)
             try:
-                pg = build_page(e, inspect, self.base_env, self.write_locks[labels_real])
+                pg = build_page(e, inspect, self.base_env)
             finally:
                 with self.lock:
                     self.builds_done += 1             # a build of the process finished (its page's report follows at once)
             pg.build_s, pg.gen, pg.build_start, pg.labels_real = round(time.time() - t, 1), gen, t, labels_real
             prime_page(pg)
             report = self._report(e)
+            isig = index_sig(pg)
             with self.lock:
+                self.index_sig[key] = isig
+                self.reg_built[key] = list(rstate) if rstate else None
                 cur = self.reg.get(pid)
-                if cur is None or cur['kind'] != 'review' or build_key(cur) != build_key(e):
+                if not self.pinned and (cur is None or cur['kind'] != 'review' or build_key(cur) != build_key(e)):
                     self.errors.pop(key, None)                 # its waiters build the new entry; no failure of an older one
                     self.error_info.pop(key, None)
                     sys.modules.pop(pg.mod.__name__, None)     # the asking request holds the page; nothing else keeps it
+                    out = pg
                     return pg
                 old = self.pages.get(key)
                 if old is not None:                            # a rebuild keeps the page's own last use (eviction, rebuild order)
@@ -960,26 +1382,55 @@ class Store:
                 self.code_report[key] = report
                 self.errors.pop(key, None)
                 self.error_info.pop(key, None)
-                if gen == self.gen:
+                if gen == self.gen or self.pinned:
                     self.stale.discard(key)
                     self.held.discard(key)
                 else:                                          # the registry changed again while this page was built
                     self.stale.add(key)
                     self._queue(key)
-                self._evict()
+                if not self.pinned:
+                    self._evict()
+            out = pg
             return pg
         except Exception as exc:                               # one page's failure never takes down the process
+            stale_index = isinstance(exc, page_index_guard.PageIndexStale)
             with self.lock:
                 self.errors[key] = f'{pid}: {type(exc).__name__}: {exc}'
-                self.error_info[key] = {'t': t, 'entry': entry_md5(e) if e else None}
-                self._drop(key)
+                self.error_info[key] = dict({'t': t, 'entry': entry_md5(e) if e else None, 'failed_t': time.time()},
+                                            **({'index_stale': True, 'command': exc.command} if stale_index else {}))
+                if not self.pinned:
+                    self._drop(key)
                 if pg is not None and self.pages.get(key) is not pg:
                     sys.modules.pop(pg.mod.__name__, None)
             raise
         finally:
             with self.lock:
+                b.result = out
                 self.building.pop(key, None)
-            ev.set()
+            b.ev.set()
+
+    def states(self):
+        """{key: the state of its page now}: 'building' since T (the build under way; 'stale_built' the build that answers
+        meanwhile), 'built' at T (stale or held when so), 'failed' with the error (and when), or 'cold' (none of these)."""
+        out = {}
+        with self.lock:
+            keys = set(self.pages) | set(self.building) | set(self.errors)
+            for key in keys:
+                pg, b = self.pages.get(key), self.building.get(key)
+                if b is not None:
+                    st = {'state': 'building', 'since': _utc(b.t)}
+                    if pg is not None:
+                        st['stale_built'] = _utc(pg.built)
+                elif pg is not None:
+                    st = {'state': 'built', 'at': _utc(pg.built), 'build_s': pg.build_s, 'stale': key in self.stale,
+                          'held': key in self.held}
+                else:
+                    info = self.error_info.get(key) or {}
+                    st = {'state': 'failed', 'error': self.errors[key], 'at': _utc(info.get('t'))}
+                    if info.get('index_stale'):
+                        st.update(index_stale=True, command=info.get('command'))
+                out[key] = st
+        return out
 
     def _report(self, e):
         """The code a page was built from: its own file and every project module in this process (project_modules), each with
@@ -1016,6 +1467,30 @@ class Store:
 # ---------------------------------------------------------------------------------------------------------------------------
 # the listeners
 # ---------------------------------------------------------------------------------------------------------------------------
+
+
+def _html_reply(status, title, text, extra=(), refresh=False):
+    meta = f'<meta http-equiv="refresh" content="{RETRY_AFTER_S}">' if refresh else ''
+    body = (f'<!doctype html><html><head><meta charset="utf-8">{meta}'
+            f'<title>{html.escape(title)}</title></head><body><h1>{html.escape(title)}</h1><p>{html.escape(text)}</p>'
+            f'</body></html>').encode('utf-8')
+    return status, [('Content-Type', 'text/html; charset=utf-8'), ('Retry-After', str(RETRY_AFTER_S))] + list(extra), body
+
+
+def building_reply(pid, since, post=False):
+    """503 for a page not built within BUILD_WAIT_S of the request (its build goes on in its builder thread)."""
+    text = f'This page is being built, since {_utc(since)} (UTC); reload in a minute.'
+    if post:
+        text += ' Nothing was recorded; send it again once the page is shown.'
+    return _html_reply(503, f'{pid}: being built', text, [(BUILDING_HEADER, _utc(since))], refresh=True)
+
+
+def index_stale_reply(pid, why, command, post=False):
+    """503 for a page refused because its run's folder index is stale and could not be rebuilt (page_index_guard)."""
+    text = f'This page is not built: its run\'s page index is stale. {why}. Rebuild it with: {command}'
+    if post:
+        text += ' Nothing was recorded.'
+    return _html_reply(503, f'{pid}: page index stale', text)
 
 
 def serve_request(store, inspect, method, path, headers, body=b''):
@@ -1068,13 +1543,23 @@ def serve_request(store, inspect, method, path, headers, body=b''):
     for _ in range(POST_VERSION_TRIES if post else 1):
         try:
             pg = store.get(pid, inspect, fresh=fresh, current=post)
+        except Building as exc:                                 # not built within the build wait: its build goes on
+            return building_reply(pid, exc.since, post)
+        except Moved:                                           # a page backend's: its front builds the new version's page
+            return _html_reply(503, f'{pid}: its run was switched', 'Its run was switched to a new version since this page was '
+                               'built; the page of the new version is being built. Nothing was recorded; send it again in a '
+                               'minute.', [(MOVED_HEADER, '1')], refresh=False)
+        except BuildFailed as exc:
+            if exc.index_stale:                                 # its run's folder index is stale and could not be rebuilt
+                return index_stale_reply(pid, str(exc), exc.command, post)
+            return 500, [('Content-Type', 'text/plain; charset=utf-8')], f'page {pid} could not be built: {exc}'.encode()
         except Exception as exc:                                # the page's error page, the process carries on
             return 500, [('Content-Type', 'text/plain; charset=utf-8')], f'page {pid} could not be built: {exc}'.encode()
         if not post:
             status, hdrs, payload = run_request(pg, method, sub, headers, body)
             break
         try:
-            with post_lock(pg.write_lock, store.labels_dir(pg.entry)):
+            with post_lock(store.labels_dir(pg.entry), wait_s=LABEL_LOCK_WAIT_S):
                 if store.moved(pg):
                     continue
                 want = page_token(pg.labels_real)
@@ -1086,8 +1571,9 @@ def serve_request(store, inspect, method, path, headers, body=b''):
                         'the page changed since you loaded it; reload and judge again; nothing was recorded').encode()
                 status, hdrs, payload = run_request(pg, method, sub, headers, body)
                 break
-        except LockPermissionError as exc:
-            return 503, [('Content-Type', 'text/plain; charset=utf-8')], f'page {pid}: {exc}; nothing was recorded'.encode()
+        except (LockPermissionError, LabelsBusy) as exc:
+            return 503, [('Content-Type', 'text/plain; charset=utf-8'), ('Retry-After', str(RETRY_AFTER_S))], \
+                f'page {pid}: {exc}; nothing was recorded; send it again'.encode()
     else:
         return 503, [('Content-Type', 'text/plain; charset=utf-8')], (
             f'page {pid}: its run was switched to a new version {POST_VERSION_TRIES} times while this was sent - nothing was '
@@ -1283,7 +1769,7 @@ def make_handler(fn):
 
 
 # ---------------------------------------------------------------------------------------------------------------------------
-# a backend: the pages of one code tree, on a Unix socket
+# a backend: one page (both its listeners), on a Unix socket
 # ---------------------------------------------------------------------------------------------------------------------------
 
 
@@ -1294,23 +1780,43 @@ def backend_status(store):
     what the page was built from ('entry': entry_md5) and when its build started ('build_start', epoch s); 'building' = the
     builds under way or waiting for the build lock; 'errors' = the last failed build per page (its text, the entry it was
     built from, when it started); 'builds_done' = the builds finished so far (a page is 'built' once its report is made, right
-    after its build: the report does not take the build lock)."""
-    def _k(pid, insp):
-        return f'{pid}{":inspection" if insp else ""}'
+    after its build: the report does not take the build lock). 'page' = the page this backend serves; 'states' = per page and
+    listener its state now (Store.states: building since T, built at T, failed with the error, cold).
+    A PINNED store's (a page backend's) report also names, per built page, the registry state its build read ('registry'),
+    whether its run was switched to another version since ('moved'), its run's page-index manifest at its build and now
+    ('index_built', 'index_now'); and the listeners it builds ('listeners'), their saved states ('saved'), the ones loaded
+    from a saved state ('restored_keys', 'restored'), the server's own files it runs ('host'): what its front decides a
+    rebuild by (Backends._reasons)."""
     with store.lock:
         pages = {_k(*key): store.code_report.get(key) for key in store.pages}
         built = {_k(*key): {'built': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(pg.built)), 'build_s': pg.build_s,
                             'prime_s': pg.prime_s, 'stale': key in store.stale, 'held': key in store.held,
-                            'entry': entry_md5(pg.entry), 'build_start': pg.build_start} for key, pg in store.pages.items()}
+                            'entry': entry_md5(pg.entry), 'build_start': pg.build_start,
+                            'registry': store.reg_built.get(key), 'index_built': store.index_sig.get(key)}
+                 for key, pg in store.pages.items()}
+        mine = list(store.pages.items())
         queue = [_k(*key) for key in store.rebuild_q]
         building = sorted(_k(*key) for key in store.building)
         errors = {_k(*key): dict(store.error_info.get(key) or {}, error=text) for key, text in store.errors.items()}
         held = sorted(_k(*key) for key in store.held)
         state = list(store.reg_state) if store.reg_state else None
         done = store.builds_done
-    return {'tree': store.tree, 'pid': os.getpid(), 'build_state': BUILD_STATE, 'publish_hold': store.publish_hold,
+    states = {_k(*key): st for key, st in store.states().items()}
+    for key, pg in mine:                                   # looked at now (outside the lock: they stat files)
+        try:
+            built[_k(*key)].update(moved=store.moved(pg), index_now=index_sig(pg))
+        except Exception as exc:                           # noqa: BLE001 - reported, never a failed report
+            built[_k(*key)].update(moved=None, index_now=f'{type(exc).__name__}: {exc}')
+    with store.lock:
+        extra = {'inflight': store.inflight, 'registry_error': store.reg_error,
+                 'pinned': store.pinned, 'listeners': ['inspection' if k[1] else 'review' for k in store.want],
+                 'saved': {_k(*k): v for k, v in store.saved.items()},
+                 'restored_keys': [_k(*k) for k, v in store.restored.items() if 'from' in v],
+                 'restored': {_k(*k): v for k, v in store.restored.items()}, 'host': store.host, 'host_root': REPO_ROOT}
+    return dict(extra, **{'page': store.page, 'tree': store.tree, 'pid': os.getpid(), 'build_state': BUILD_STATE,
+            'publish_hold': store.publish_hold, 'states': states,
             'registry_mtime': store.reg_mtime, 'registry_state': state, 'gen': store.gen, 'pages': pages, 'built': built,
-            'rebuild_queue': queue, 'building': building, 'held': held, 'errors': errors, 'builds_done': done}
+            'rebuild_queue': queue, 'building': building, 'held': held, 'errors': errors, 'builds_done': done})
 
 
 def backend_request(store, method, path, headers, body=b''):
@@ -1331,8 +1837,13 @@ class _UnixHTTPServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer
     daemon_threads = True
 
 
-def serve_backend(registry_path, tree, socket_path, publish_hold=False):
-    """Serve the pages of one code tree on a Unix socket until killed."""
+def serve_backend(registry_path, page, tree, socket_path, publish_hold=False, build_wait_s=BUILD_WAIT_S, listeners=('review',),
+                  state_dir=None, restore=False, registry_fallback=None):
+    """Serve one page of one code tree on a Unix socket until killed: a PINNED store that builds the page's ``listeners`` once,
+    at its start, in the background (its report answers at once), and never rebuilds them (its front starts another backend
+    for that: Backends). With ``state_dir`` each listener built is saved there (page_state); with ``restore`` each is first
+    loaded from its page's saved state - a crash replacement - and built when that is refused."""
+    host = host_files()                                    # before the package is unbound below
     # the page code imports production's exopipe package (classify_transients: from exopipe.common import phase2_config); this
     # process was started from the refactor's tree, whose package is also named exopipe - unbound here, so the page code
     # resolves the name exactly as its own process does today
@@ -1340,14 +1851,28 @@ def serve_backend(registry_path, tree, socket_path, publish_hold=False):
         sys.modules.pop(name, None)
     sys.path[:] = [x for x in sys.path if os.path.realpath(x or '.') != os.path.realpath(REPO_ROOT)]
     importlib.invalidate_caches()
-    store = Store(registry_path, tree=tree, publish_hold=publish_hold)
+    store = Store(registry_path, tree=tree, page=page, publish_hold=publish_hold, build_wait_s=build_wait_s, pinned=True,
+                  fallback=registry_fallback)
+    store.host = host
     try:
         os.unlink(socket_path)
     except FileNotFoundError:
         pass
-    srv = _UnixHTTPServer(socket_path, make_handler(lambda m, p, h, b: backend_request(store, m, p, h, b)))
+    def handle(m, p, h, b):
+        if p == STATUS_PATH:
+            return backend_request(store, m, p, h, b)
+        with store.lock:
+            store.inflight += 1                            # its front stops it once replaced only when none is in flight
+        try:
+            return backend_request(store, m, p, h, b)
+        finally:
+            with store.lock:
+                store.inflight -= 1
+    srv = _UnixHTTPServer(socket_path, make_handler(handle))
     os.chmod(socket_path, 0o600)
-    print(f'two-port backend {os.getpid()}: code tree {store.tree} on {socket_path}', flush=True)
+    print(f'two-port backend {os.getpid()}: page {page} ({", ".join(listeners)}) of code tree {store.tree} on {socket_path}'
+          + (f'; loading its saved state from {state_dir}' if restore and state_dir else ''), flush=True)
+    store.build_eager([(page, x == 'inspection') for x in listeners], state_dir=state_dir, restore=restore)
     srv.serve_forever()
 
 
@@ -1374,160 +1899,1762 @@ def _uds_get(path, url, timeout=30):
 
 
 # ---------------------------------------------------------------------------------------------------------------------------
-# the front: the two listeners, one backend per code tree
+# the front: the two listeners, and the supervisor of the page backends (built in the background, swapped in when ready)
 # ---------------------------------------------------------------------------------------------------------------------------
 
 
-class Backends:
-    """One backend process per code tree: started on first use, restarted when it died, stopped when its tree leaves the
-    registry. Each inherits the front's environment, CPU affinity and niceness."""
+def proc_memory(pid):
+    """{'rss_mib': resident memory, 'peak_mib': its peak} of process ``pid`` in MiB (/proc/<pid>/status VmRSS, VmHWM), or {}."""
+    out = {}
+    try:
+        with open(f'/proc/{pid}/status') as f:
+            for line in f:
+                k, _, v = line.partition(':')
+                if k in ('VmRSS', 'VmHWM'):
+                    out['rss_mib' if k == 'VmRSS' else 'peak_mib'] = round(int(v.split()[0]) / 1024.0, 1)
+    except (OSError, ValueError, IndexError):
+        pass
+    return out
 
-    def __init__(self, registry_path, sock_dir=None, python=None, start_timeout=120, publish_hold=False):
+
+def proc_start_ticks(pid):
+    """When process ``pid`` started (clock ticks after boot, /proc/<pid>/stat field 22), or None when it does not run (a zombie
+    included). With the pid it names one process: a pid is reused, its start time is not."""
+    try:
+        with open(f'/proc/{pid}/stat') as f:
+            s = f.read()
+        rest = s[s.rindex(')') + 2:].split()
+        return None if rest[0] in ('Z', 'X') else int(rest[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def proc_cmdline(pid):
+    try:
+        with open(f'/proc/{pid}/cmdline', 'rb') as f:
+            return [x.decode(errors='replace') for x in f.read().split(b'\0') if x]
+    except OSError:
+        return []
+
+
+def cgroup_headroom_mib(cg_root='/sys/fs/cgroup'):
+    """The least memory (MiB) any cgroup (v2) of this process and its parents may still take (memory.max - memory.current;
+    a user session's slice is capped), or None when none is capped."""
+    try:
+        with open('/proc/self/cgroup') as f:
+            path = next((x.split(':', 2)[2].strip() for x in f if x.startswith('0::')), None)
+    except OSError:
+        return None
+    out = None
+    while path:
+        d = os.path.join(cg_root, path.lstrip('/'))
+        try:
+            with open(os.path.join(d, 'memory.max')) as f:
+                mx = f.read().strip()
+            if mx != 'max':
+                with open(os.path.join(d, 'memory.current')) as f:
+                    room = (int(mx) - int(f.read().strip())) / 1048576.0
+                out = room if out is None else min(out, room)
+        except (OSError, ValueError):
+            pass
+        if path in ('/', ''):
+            break
+        path = os.path.dirname(path.rstrip('/'))
+    return out
+
+
+def mem_available_mib():
+    """The memory (MiB) this front's backends may still take: the node's MemAvailable (/proc/meminfo), or the room left in
+    its cgroup when less (cgroup_headroom_mib); None when neither is known."""
+    avail = None
+    try:
+        with open('/proc/meminfo') as f:
+            for line in f:
+                if line.startswith('MemAvailable:'):
+                    avail = int(line.split()[1]) / 1024.0
+                    break
+    except (OSError, ValueError, IndexError):
+        pass
+    room = cgroup_headroom_mib()
+    if room is not None:
+        avail = room if avail is None else min(avail, room)
+    return avail
+
+
+class ForwardTimeout(RuntimeError):
+    """A forwarded request got no answer within the forward timeout."""
+
+
+class _NotSent(OSError):
+    """A backend's socket refused the connection: nothing of the request reached it (it may be sent elsewhere)."""
+
+
+def _uds_request(sock_path, method, url, headers=None, body=b'', timeout=30.0):
+    """(status, headers, body) of one HTTP request to the Unix socket ``sock_path``. _NotSent when it cannot be connected to."""
+    c = _UDSConnection(sock_path, timeout=timeout)
+    try:
+        try:
+            c.connect()
+        except OSError as exc:
+            raise _NotSent(f'{type(exc).__name__}: {exc}') from None
+        c.request(method, url, body=body or None, headers=headers or {})
+        r = c.getresponse()
+        payload = r.read()
+        out = [(k, v) for k, v in r.getheaders()
+               if k.lower() not in ('content-length', 'connection', 'date', 'server', 'transfer-encoding')]
+        return r.status, out, payload
+    finally:
+        c.close()
+
+
+def _k(pid, insp):
+    return f'{pid}{":inspection" if insp else ""}'
+
+
+class _Backend:
+    """One backend process of a page: its socket and log, its pid and start time (together its identity: an adopted backend
+    is no child of this front), the listeners it builds, why it was started; and, here in the front, its role ('starting',
+    'building', 'verifying': a candidate; 'active': the page's route; 'retiring': replaced, stopped once drained), its
+    requests in flight and its last report."""
+
+    FIELDS = ('page', 'tree', 'keys', 'sock', 'log', 'pid', 'ticks', 'why', 'restore', 'entry', 'started', 'built_at')
+
+    def __init__(self, page, tree, keys, sock, log, pid, ticks, proc=None, why='', restore=False, entry=None):
+        self.page, self.tree, self.keys, self.sock, self.log = page, tree, list(keys), sock, log
+        self.pid, self.ticks, self.proc, self.why, self.restore, self.entry = pid, ticks, proc, why, bool(restore), entry
+        self.started = time.time()
+        self.built_at = None
+        self.state = 'starting'
+        self.inflight = 0
+        self.report = None
+        self.retired_t = None
+        self.retire_why = None
+        self.verify = None
+        self.saved = {}
+        self.adopted = proc is None
+        self.dead = False
+        self.missed = 0                     # reports asked in a row without an answer (a serving backend: hung, _refresh)
+        self.report_t = time.time()         # when it last answered its report
+
+    def to_state(self):
+        return {k: getattr(self, k) for k in self.FIELDS}
+
+    @classmethod
+    def from_state(cls, rec):
+        b = cls(rec['page'], rec['tree'], rec['keys'], rec['sock'], rec['log'], int(rec['pid']), rec['ticks'],
+                why=rec.get('why') or '', restore=rec.get('restore'), entry=rec.get('entry'))
+        b.started, b.built_at = rec.get('started') or b.started, rec.get('built_at')
+        return b
+
+    def alive(self):
+        if self.dead:
+            return False
+        if self.proc is not None:
+            if self.proc.poll() is not None:
+                self.dead = True
+        elif self.ticks is None or proc_start_ticks(self.pid) != self.ticks:
+            self.dead = True
+        return not self.dead
+
+    def ours(self):
+        """True when pid is still this backend: the same start time, and a two_port backend's command line on its socket."""
+        a = proc_cmdline(self.pid)
+        return (self.ticks is not None and proc_start_ticks(self.pid) == self.ticks and 'backend' in a and self.sock in a
+                and any(x.endswith('two_port') or x.endswith('two_port.py') for x in a))
+
+    def stop(self, wait_s=10.0):
+        """Stop it - its exact pid, only while ours(): SIGTERM, SIGKILL after wait_s - and remove its socket file."""
+        if self.alive() and self.ours():
+            try:
+                os.kill(self.pid, signal.SIGTERM)
+                os.kill(self.pid, signal.SIGCONT)              # a stopped (hung) process handles it too
+            except ProcessLookupError:
+                pass
+            t_end = time.time() + wait_s
+            while time.time() < t_end and self.alive():
+                time.sleep(0.05)
+            if self.alive() and self.ours():
+                try:
+                    os.kill(self.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                t_end = time.time() + 5.0
+                while time.time() < t_end and self.alive():
+                    time.sleep(0.05)
+        if self.proc is not None:
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                pass
+        self.dead = True
+        try:
+            os.unlink(self.sock)
+        except OSError:
+            pass
+
+    def log_tail(self, n=1500):
+        try:
+            with open(self.log, 'rb') as f:
+                f.seek(0, 2)
+                f.seek(max(0, f.tell() - n))
+                return f.read().decode('utf-8', 'replace')
+        except OSError:
+            return ''
+
+
+class Backends:
+    """THE SUPERVISOR of the page backends: one process per page (both its listeners), built in the background and swapped
+    in when ready (Gregg 2026-12-01, after the hub was offline for most of a day: "These pages should be built in the
+    background and only swapped in when ready. THere should be no downtime").
+    - Every registered review page gets a backend, built in the background: at the front's start and when it is registered
+      (a page requested first; eager=False: only pages requested).
+    - A page that serves is never rebuilt in place. Its rebuild - its entry or its listeners changed, the registry changed (a
+      page builds its cross-tier and sibling links from the other runs: Store.reload), its code or the server's changed, its
+      run was switched to another version, its run's page index changed - starts a NEW backend (a candidate) that builds
+      both listeners. Once built (and saved), a GET of the page's main path on each listener must answer 200; only then is
+      the route switched (one assignment under the lock: the next request goes to the new backend), and the old backend is
+      stopped once its requests in flight are answered (drained). A candidate that fails (its start, its build, its
+      verification) is stopped: the old backend keeps serving and the failure is reported (front_status); it is tried again
+      when what it is built from changes, or after FAILED_RETRY_S.
+    - A backend that serves is stopped only when its page leaves the registry (no idle stop, no eviction). A build starts only
+      within the MEMORY BUDGET (_fits): the resident memory of every backend, plus what the builds under way are still
+      expected to take, plus this build's expectation, within budget_mib; and the node's MemAvailable less those within it
+      stays above reserve_mib. A build that does not fit is deferred - the old backend serves - and the reason is reported.
+      A build is expected to take PEAK_MARGIN x the peak memory (VmHWM) of the page's last backend (page_mib_default when
+      none was measured); a build under way while MemAvailable falls below half the reserve is stopped (_mem_guard).
+    - A backend that dies, or answers no report for hung_s (HUNG_REPORTS asked in a row: hung, then stopped), is replaced
+      at once: from its page's saved state (state_dir; page_state, node-local) in seconds - beside a rebuild under way, which
+      goes on - or built again when none can be loaded. A restore is never held back by a failed build nor stopped by the
+      memory guard. Requests wait for it up to build_wait_s, then 503 "being rebuilt". A build that has not ended within
+      build_timeout_s fails. The saved states of pages that left the registry are deleted (_prune_states).
+    - BACKENDS OUTLIVE THE FRONT: each runs in its own session; the front keeps its routes in <sock_dir>/STATE_FILE, and a
+      new front adopts the live backends of that file (pid, start time, command line and report checked) instead of
+      building them again; a backend in the socket directory that no route names is stopped. One front supervises a socket
+      directory (an flock of <sock_dir>/SUPERVISOR_LOCK); a second front started on it (a restart, both listening on
+      SO_REUSEPORT listeners for a moment) routes from the state file until the lock is free, then supervises."""
+
+    STATUS_TIMEOUT_S = 10.0                   # s, one backend's report
+
+    def __init__(self, registry_path, sock_dir=None, python=None, publish_hold=False, forward_timeout=None, build_wait_s=None,
+                 state_dir=None, mem_budget_gib=None, mem_reserve_gib=None, max_builds=None, store=None, eager=True,
+                 start_timeout=None, page_mib_default=None, tick_s=None, report_s=None, code_check_s=None,
+                 retire_grace_s=None, failed_retry_s=None, build_timeout_s=None, hung_s=None):
         self.registry_path = os.path.abspath(registry_path)
-        self.sock_dir = sock_dir or SOCK_DIR
-        self.publish_hold = bool(publish_hold)
-        longest = self.sock_for('')
-        if len(longest.encode()) > SOCK_PATH_MAX:      # a backend could never bind it: every page would answer 502
+        self.sock_dir = os.path.abspath(sock_dir or SOCK_DIR)
+        longest = self.sock_for('x', 1 << 28)
+        if len(longest.encode()) > SOCK_PATH_MAX:      # a backend could never bind it
             raise ValueError(f'socket directory {self.sock_dir} is too long: {longest} has {len(longest.encode())} bytes, a Unix '
                              f'socket path at most {SOCK_PATH_MAX} - give a shorter --sock-dir')
         os.makedirs(self.sock_dir, exist_ok=True)
+        self.state_dir = os.path.abspath(state_dir) if state_dir else None
+        if self.state_dir:
+            os.makedirs(self.state_dir, exist_ok=True)
         self.python = python or sys.executable
-        self.start_timeout = start_timeout
-        self.procs = {}                                   # tree -> (Popen, socket path)
-        self.locks = collections.defaultdict(threading.Lock)
+        self.publish_hold = bool(publish_hold)
+        self.forward_timeout = FORWARD_TIMEOUT_S if forward_timeout is None else float(forward_timeout)
+        self.build_wait_s = BUILD_WAIT_S if build_wait_s is None else float(build_wait_s)
+        self.budget_mib = 1024.0 * (MEM_BUDGET_GIB if mem_budget_gib is None else float(mem_budget_gib))
+        self.reserve_mib = 1024.0 * (MEM_RESERVE_GIB if mem_reserve_gib is None else float(mem_reserve_gib))
+        self.max_builds = MAX_BUILDS if max_builds is None else int(max_builds)
+        self.page_mib_default = PAGE_MIB_DEFAULT if page_mib_default is None else float(page_mib_default)
+        self.start_timeout = START_TIMEOUT_S if start_timeout is None else float(start_timeout)
+        self.tick_s = TICK_S if tick_s is None else float(tick_s)
+        self.report_s = REPORT_S if report_s is None else float(report_s)
+        self.code_check_s = CODE_CHECK_S if code_check_s is None else float(code_check_s)
+        self.retire_grace_s = RETIRE_GRACE_S if retire_grace_s is None else float(retire_grace_s)
+        self.failed_retry_s = FAILED_RETRY_S if failed_retry_s is None else float(failed_retry_s)
+        self.build_timeout = BUILD_TIMEOUT_S if build_timeout_s is None else float(build_timeout_s)
+        self.hung_s = HUNG_S if hung_s is None else float(hung_s)
+        self.eager = bool(eager)
+        self.store = store if store is not None else Store(self.registry_path, builds=False)
+        self.mem_available = mem_available_mib          # replaceable (tests)
+        self.state_file = os.path.join(self.sock_dir, STATE_FILE)
+        self.lock = threading.RLock()
+        self.cv = threading.Condition(self.lock)
+        self.active = {}                    # page -> its _Backend that answers (the route)
+        self.cands = {}                     # page -> its _Backend being started, built or verified
+        self.restoring = {}                 # page -> its restore from its saved state (its backend died), beside self.cands
+        self.retiring = []                  # replaced backends, stopped once drained
+        self.pending = {}                   # page -> why its active backend is to be replaced (the last reasons found)
+        self.failures = {}                  # page -> its last failed candidate: when, the error, its log, what it was made of
+        self.deferred = {}                  # page -> why its build waits for memory (the budget)
+        self.queued = {}                    # page -> why it waits for one of the max_builds build slots
+        self.requested = {}                 # page -> when a request found it without a backend (built first)
+        self.crashed = {}                   # page -> its active backend that died (being replaced)
+        self.swaps = {}                     # page -> its last swap: when, from and to which pid, why, the verification
+        self.held = set()                   # pages kept on their build by their run's publish hold (the option)
+        self.peaks = {}                     # page -> the peak memory (MiB) of its last backend
+        self.role = None                    # 'supervisor' or 'follower'
+        self._lock_fd = None
+        self._spawn_n = iter(range(1, 1 << 62))
+        self._md5 = {}                      # path -> (checked at, (inode, size, mtime ns), md5)
+        self._halt = threading.Event()
+        self._wake = threading.Event()
+        self._dirty = False
+        self._guard_stopping = []           # builds the memory guard stopped, until their processes ended
+        self._own_states = bool(self.state_dir) and self._own_state_dir()
+        self._report_t = 0.0
+        self._state_sig = None
+        self._seen_reg = None
+        fd = os.open(os.path.join(self.sock_dir, SUPERVISOR_LOCK), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        self._lock_fd = fd
+        if self._try_lock():
+            self.role = 'supervisor'
+            self._adopt()
+        else:
+            self.role = 'follower'
+            print(f'two-port: another front supervises {self.sock_dir}; this one routes from {self.state_file} until it ends',
+                  flush=True)
+            self._follow()
+        self._thread = threading.Thread(target=self._loop, name='two-port-supervisor', daemon=True)
+        self._thread.start()
 
-    def sock_for(self, tree):
-        return os.path.join(self.sock_dir, 'tp_' + hashlib.md5(tree.encode()).hexdigest()[:16] + '.sock')
+    # -- identity, state file, adoption ------------------------------------------------------------------------------------
+    def sock_for(self, page, n):
+        return os.path.join(self.sock_dir, f'tp_{hashlib.md5(page.encode()).hexdigest()[:8]}_{os.getpid():x}_{n:x}.sock')
 
-    def get(self, tree):
-        """The socket of the tree's running backend, starting it when needed."""
-        with self.locks[tree]:
-            cur = self.procs.get(tree)
-            if cur is not None and cur[0].poll() is None:
-                return cur[1]
-            path = self.sock_for(tree)
-            logp = path[:-5] + '.log'
-            env = dict(_ENV._base) if _ENV is not None else dict(os.environ)
-            with open(logp, 'a') as log:
-                proc = subprocess.Popen([self.python, '-m', 'exopipe.phase3.lib.serve.two_port', 'backend', self.registry_path,
-                                         '--tree', tree, '--socket', path] + (['--publish-hold'] if self.publish_hold else []),
-                                        cwd=REPO_ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-            t0 = time.time()
-            while True:
-                if proc.poll() is not None:
-                    raise RuntimeError(f'the backend of {tree} exited with {proc.returncode} (log {logp})')
-                if os.path.exists(path):
+    @staticmethod
+    def _keys(e):
+        return ['review'] + (['inspection'] if e.get('greenlit') else [])
+
+    def _slot(self, c):
+        """The dict of a candidate: self.restoring (a restore) or self.cands (a build)."""
+        return self.restoring if c.restore else self.cands
+
+    def _own_state_dir(self):
+        """True when this front's registry owns state_dir (<state_dir>/STATE_OWNER names it; written when missing): only then
+        are the saved states of pages that left the registry deleted (_prune_states), never another registry's."""
+        p = os.path.join(self.state_dir, STATE_OWNER)
+        try:
+            with open(p) as f:
+                return f.read().strip() == self.registry_path
+        except FileNotFoundError:
+            try:
+                with open(p, 'x') as f:
+                    f.write(self.registry_path + '\n')
+                return True
+            except OSError:
+                return False
+        except OSError:
+            return False
+
+    def _try_lock(self):
+        try:
+            fcntl.flock(self._lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+
+    def _read_state(self):
+        try:
+            with open(self.state_file) as f:
+                st = json.load(f)
+            return st if isinstance(st, dict) and st.get('format') == STATE_FORMAT else None
+        except (OSError, ValueError):
+            return None
+
+    def _write_state(self):
+        with self.lock:
+            obj = {'format': STATE_FORMAT, 'front_pid': os.getpid(), 'written': _utc(time.time()),
+                   'registry': self.registry_path, 'state_dir': self.state_dir,
+                   'active': {p: b.to_state() for p, b in self.active.items()},
+                   'candidates': {p: b.to_state() for p, b in self.cands.items()},
+                   'restoring': {p: b.to_state() for p, b in self.restoring.items()},
+                   'retiring': [b.to_state() for b in self.retiring], 'peaks': dict(self.peaks)}
+        tmp = f'{self.state_file}.part{os.getpid()}'
+        with open(tmp, 'w') as f:
+            json.dump(obj, f, indent=1)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, self.state_file)
+
+    def _adopt(self):
+        """Adopt the backends of the state file (the front before this one): alive and the same process (start time, command
+        line with its socket and page); one whose report is late (a slow file system) is adopted too, its report asked again
+        in the next rounds (a serving one that answers none for hung_s is replaced, _refresh). A report that names another
+        page refuses it. The retiring ones are stopped once drained (the front before may still forward to them); every
+        other backend in the socket directory (a socket no route names) is stopped, and the sockets nothing answers are
+        removed."""
+        st = self._read_state() or {}
+        self.peaks.update({k: float(v) for k, v in (st.get('peaks') or {}).items()})
+        known, adopted = set(), []
+        recs = [('active', p, r) for p, r in (st.get('active') or {}).items()] + \
+               [('candidate', p, r) for p, r in (st.get('candidates') or {}).items()] + \
+               [('restore', p, r) for p, r in (st.get('restoring') or {}).items()]
+        bs = []
+        for role, page, rec in recs:
+            try:
+                b = _Backend.from_state(rec)
+            except (KeyError, TypeError, ValueError):
+                continue
+            known.add(b.sock)
+            bs.append((role, page, b))
+        reps = self._reports([b for _r, _p, b in bs])
+        for (role, page, b), rep in zip(bs, reps):
+            mine = b.alive() and b.ours() and _opt(proc_cmdline(b.pid), '--page') == page
+            if not mine or (rep is not None and rep.get('page') != page):
+                why = ('not running' if not b.alive() else 'not that process' if not mine else
+                       f'its report names page {rep.get("page")}')
+                print(f'two-port: not adopted: the {role} backend of {page} (pid {b.pid}): {why}', flush=True)
+                if b.alive() and b.ours():
+                    self._stop_async(b, keep_log=True)
+                continue
+            if rep is None:                                    # ours and alive, its report late: adopted, asked again
+                b.missed = 1
+                print(f'two-port: {page}: the {role} backend (pid {b.pid}) did not report within {self.STATUS_TIMEOUT_S:.0f} '
+                      f's; adopted, its report asked again', flush=True)
+            b.report = rep
+            with self.lock:
+                if role == 'active':
+                    b.state = 'active'
+                    self.active[page] = b
+                elif page not in self._slot(b):
+                    b.state = 'building'
+                    self._slot(b)[page] = b
+            adopted.append(f'{page}:{b.pid}' + ('' if role == 'active' else f'({role})'))
+        for rec in st.get('retiring') or []:
+            try:
+                b = _Backend.from_state(rec)
+            except (KeyError, TypeError, ValueError):
+                continue
+            known.add(b.sock)
+            if b.alive() and b.ours():                         # stopped once drained (_drain), as a backend this front retired
+                b.state, b.retired_t, b.retire_why = 'retiring', time.time(), 'retiring under the front before this one'
+                with self.lock:
+                    self.retiring.append(b)
+        for f in sorted(os.listdir(self.sock_dir)):
+            p = os.path.join(self.sock_dir, f)
+            if f.startswith('tp_') and f.endswith('.sock') and p not in known:
+                self._orphan(p)
+        if adopted:
+            print(f'two-port: adopted {len(adopted)} backends from {self.state_file}: {" ".join(adopted)}', flush=True)
+        self._dirty = True
+
+    def _orphan(self, path):
+        """A socket in the socket directory that no route names: its backend (its report's pid, checked) is stopped; a socket
+        nothing answers on is removed."""
+        try:
+            st, _h, body = _uds_request(path, 'GET', STATUS_PATH, timeout=5.0)
+            rep = json.loads(body) if st == 200 else {}
+        except _NotSent:
+            rep = None
+        except Exception:                                      # noqa: BLE001 - it answers, but not a report: left alone
+            return
+        if rep is None:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+            return
+        pid = rep.get('pid')
+        if isinstance(pid, int):
+            b = _Backend(rep.get('page') or '?', rep.get('tree') or '', [], path, path[:-5] + '.log', pid,
+                         proc_start_ticks(pid))
+            if b.ours():
+                print(f'two-port: stopping a backend no route names: {rep.get("page")} pid {pid} ({path})', flush=True)
+                self._stop_async(b, keep_log=False)
+
+    def _follow(self):
+        """A follower's routes: the state file's active backends (re-read when it changed), their requests in flight kept."""
+        try:
+            sig = registry_state(os.stat(self.state_file))
+        except OSError:
+            return
+        if sig == self._state_sig:
+            return
+        st = self._read_state() or {}
+        self._state_sig = sig
+        with self.lock:
+            new = {}
+            for page, rec in (st.get('active') or {}).items():
+                try:
+                    b = _Backend.from_state(rec)
+                except (KeyError, TypeError, ValueError):
+                    continue
+                cur = self.active.get(page)
+                new[page] = cur if cur is not None and (cur.pid, cur.ticks) == (b.pid, b.ticks) else b
+                new[page].state = 'active'
+            self.active = new
+            self.cv.notify_all()
+
+    # -- the supervisor's rounds -------------------------------------------------------------------------------------------
+    def _loop(self):
+        while not self._halt.is_set():
+            try:
+                if self.role == 'follower':
+                    if self._try_lock():
+                        self.role = 'supervisor'
+                        print(f'two-port: the front before this one ended; this one supervises {self.sock_dir} now', flush=True)
+                        self._adopt()
+                    else:
+                        self._follow()
+                if self.role == 'supervisor':
+                    self._tick()
+            except Exception as exc:                           # noqa: BLE001 - a round that failed; the next one tries again
+                print(f'two-port: supervisor round failed: {type(exc).__name__}: {exc}', flush=True)
+            self._wake.wait(self.tick_s)
+            self._wake.clear()
+
+    def _tick(self):
+        now = time.time()
+        try:
+            self.store.reload()
+        except Exception as exc:                               # noqa: BLE001 - the registry read before serves on (reload)
+            print(f'two-port: registry not read ({exc}); the registry read before serves on', flush=True)
+        reg = collections.OrderedDict((e['id'], e) for e in self.store.reg.values() if e['kind'] == 'review')
+        with self.cv:
+            for page in [p for p in self.active if p not in reg]:
+                self._retire(self.active.pop(page), 'its page left the registry')
+            for page in [p for p in self.cands if p not in reg]:
+                self._discard(self.cands.pop(page), 'its page left the registry')
+            for page in [p for p in self.restoring if p not in reg]:
+                self._discard(self.restoring.pop(page), 'its page left the registry')
+            for d in (self.failures, self.deferred, self.queued, self.requested, self.crashed, self.pending, self.swaps):
+                for p in [p for p in d if p not in reg]:
+                    d.pop(p)
+            self.held &= set(reg)
+            for page, b in list(self.active.items()):
+                if not b.alive():
+                    self.active.pop(page)
+                    self.crashed[page] = {'at': now, 'pid': b.pid, 'log': b.log, 'built_at': b.built_at}
+                    self._dirty = True
+                    print(f'two-port: {page}: its backend (pid {b.pid}) is gone; replacing it '
+                          f'{"from its saved state" if self.state_dir else "by a new build"} (log {b.log})', flush=True)
+                    self.cv.notify_all()
+        for page, c in list(self.cands.items()) + list(self.restoring.items()):
+            self._advance(page, c, now)
+        reg_sig = self.store.reg_state
+        if reg_sig != self._seen_reg:
+            self._snapshot_registry()
+        if now - self._report_t >= self.report_s or reg_sig != self._seen_reg:
+            self._report_t, self._seen_reg = now, reg_sig
+            self._refresh(reg)
+            self._prune_states(reg)
+        self._schedule(reg, now)
+        self._drain(now)
+        self._mem_guard()
+        if self._dirty:
+            self._dirty = False
+            self._write_state()
+
+    def _advance(self, page, c, now):
+        """One round of a candidate: failed when its process ended or never answered, or a listener's build failed; once every
+        listener is built (and saved), verified and swapped in by a thread of its own."""
+        if c.state == 'verifying':
+            return
+        if not c.alive():
+            return self._fail(page, c, f'its backend (pid {c.pid}) exited: ...{c.log_tail(600)}')
+        if now - c.started > self.build_timeout:
+            return self._fail(page, c, f'its build did not end within {self.build_timeout:.0f} s (pid {c.pid}): stopped')
+        rep = self._report(c, timeout=5.0)
+        if rep is None:
+            if c.state == 'starting' and now - c.started > self.start_timeout:
+                self._fail(page, c, f'its backend (pid {c.pid}) did not answer within {self.start_timeout:.0f} s')
+            return
+        c.report, c.state = rep, 'building'
+        keys = [_k(page, x == 'inspection') for x in c.keys]
+        built, errors, building = rep.get('built') or {}, rep.get('errors') or {}, set(rep.get('building') or [])
+        bad = [k for k in keys if k in errors and k not in building and k not in built]
+        if bad:
+            return self._fail(page, c, f'{bad[0]}: {errors[bad[0]].get("error")}', dict(errors[bad[0]], key=bad[0]))
+        done = set(rep.get('saved') or {}) | set(rep.get('restored_keys') or [])
+        if all(k in built for k in keys) and (not self.state_dir or all(k in done for k in keys)):
+            c.state = 'verifying'
+            threading.Thread(target=self._verify_swap, args=(page, c), name=f'two-port-verify-{page}', daemon=True).start()
+
+    def _verify_swap(self, page, c):
+        """A GET of the page's main path on each listener of the candidate must answer 200; then it is swapped in."""
+        res, ok = {}, True
+        for lst in c.keys:
+            t = time.time()
+            try:
+                st = _uds_request(c.sock, 'GET', f'/p/{page}/', {LISTENER_HEADER: lst}, timeout=VERIFY_TIMEOUT_S)[0]
+            except Exception as exc:                           # noqa: BLE001 - a failed verification
+                st = f'{type(exc).__name__}: {exc}'
+            res[lst] = {'status': st, 's': round(time.time() - t, 2)}
+            ok = ok and st == 200
+        if not ok:
+            return self._fail(page, c, 'verification: GET /p/{}/ answered {}'.format(
+                page, ', '.join(f'{k} {v["status"]}' for k, v in res.items())))
+        self._swap(page, c, res)
+
+    def _swap(self, page, c, res):
+        with self.cv:
+            slot = self._slot(c)
+            if slot.get(page) is not c:                        # its page left, or another candidate replaced it
+                self._discard(c, 'no longer the page\'s candidate')
+                return
+            now = time.time()
+            old = self.active.get(page)
+            slot.pop(page)
+            if not c.restore and page in self.restoring:       # the rebuild came in before the restore started beside it
+                self._discard(self.restoring.pop(page), 'the page\'s rebuild was swapped in first')
+            c.state, c.built_at, c.verify = 'active', now, res
+            c.missed, c.report_t = 0, now                     # serving from now: its reports counted from now (_refresh)
+            self.active[page] = c                              # THE SWAP: the next request goes to c
+            self.swaps[page] = {'at': _utc(now), 'to_pid': c.pid, 'from_pid': old.pid if old else None, 'why': c.why,
+                                'took_s': round(now - c.started, 1), 'verify': res, 'restore': c.restore}
+            for d in (self.failures, self.deferred, self.queued, self.requested, self.crashed, self.pending):
+                d.pop(page, None)
+            if old is not None:
+                self._retire(old, f'replaced by pid {c.pid} ({c.why})')
+            self._dirty = True
+            self.cv.notify_all()
+        c.saved = self._promote(page, c)
+        m = proc_memory(c.pid)
+        if m.get('peak_mib'):
+            self.peaks[page] = m['peak_mib']
+        self._wake.set()
+        ver = ' '.join(f'{k} {v["status"]}' for k, v in res.items())
+        print(f'two-port: {page}: pid {c.pid} swapped in ({c.why}; {now - c.started:.0f} s; verified {ver})'
+              + (f', replacing pid {old.pid}' if old else ''), flush=True)
+
+    def _promote(self, page, c):
+        """The candidate's saved states (its own file names) become the page's (state_path): a crash replacement loads them."""
+        out = {}
+        for k, info in ((c.report or {}).get('saved') or {}).items():
+            src = info.get('path')
+            if not self.state_dir or not src:
+                out[k] = info
+                if self.state_dir and info.get('error'):      # not saved: the saved state is the replaced version's - gone,
+                    dst = state_path(self.state_dir, (page, k.endswith(':inspection')))     # a crash then builds the page
                     try:
-                        st, _ = _uds_get(path, STATUS_PATH, timeout=5)
-                        if st == 200:
-                            break
+                        os.unlink(dst)
+                        out[k] = dict(info, removed=dst)
                     except OSError:
                         pass
-                if time.time() - t0 > self.start_timeout:
-                    proc.kill()
-                    raise RuntimeError(f'the backend of {tree} did not answer within {self.start_timeout} s (log {logp})')
-                time.sleep(0.1)
-            self.procs[tree] = (proc, path)
-            return path
-
-    def stop(self, tree):
-        with self.locks[tree]:
-            cur = self.procs.pop(tree, None)
-            if cur is None:
-                return
-            cur[0].terminate()
+                continue
+            dst = state_path(self.state_dir, (page, k.endswith(':inspection')))
             try:
-                cur[0].wait(10)
-            except subprocess.TimeoutExpired:
-                cur[0].kill()
-                cur[0].wait()
+                os.replace(src, dst)
+                out[k] = dict(info, path=dst)
+            except OSError as exc:
+                out[k] = dict(info, error=f'not promoted: {exc}')
+        return out
 
-    def sync(self, trees):
-        """Stop the backends of trees that left the registry."""
-        for tree in [t for t in list(self.procs) if t not in trees]:
-            self.stop(tree)
+    def _fail(self, page, c, error, info=None):
+        info = info or {}
+        with self.cv:
+            slot = self._slot(c)
+            if slot.get(page) is c:
+                slot.pop(page)
+            if c.restore:                                      # a failed restore: the page is built instead (_schedule)
+                cr = self.crashed.get(page)
+                if cr is not None:
+                    cr['restore_error'] = str(error)[:1000]
+                self._dirty = True
+                self.cv.notify_all()
+                print(f'two-port: {page}: the restore in pid {c.pid} failed: {str(error)[:300]}; the page is built instead '
+                      f'(log {c.log})', flush=True)
+                self._stop_async(c, keep_log=True)
+                return
+            prev = self.failures.get(page)
+            self.failures[page] = {'at': time.time(), 'error': str(error)[:4000], 'pid': c.pid, 'log': c.log, 'why': c.why,
+                                   'sig': self._sig(page), 'entry': info.get('entry') or c.entry, 't': time.time(),
+                                   'key': info.get('key') or _k(page, False), 'index_stale': bool(info.get('index_stale')),
+                                   'command': info.get('command') or ''}
+            self._dirty = True
+            self.cv.notify_all()
+        if prev and prev.get('log') and prev['log'] != c.log:
+            try:
+                os.unlink(prev['log'])
+            except OSError:
+                pass
+        print(f'two-port: {page}: the build in pid {c.pid} ({c.why}) failed; '
+              f'{"the page built before serves on" if page in self.active else "the page is not served"}: '
+              f'{str(error)[:300]} (log {c.log})', flush=True)
+        self._stop_async(c, keep_log=True)
 
-    def stop_all(self):
-        for tree in list(self.procs):
-            self.stop(tree)
+    def _retire(self, b, why):
+        """(under self.lock) b answers no new request; it is stopped once its requests in flight are answered (_drain)."""
+        b.state, b.retired_t, b.retire_why = 'retiring', time.time(), why
+        self.retiring.append(b)
+        self._dirty = True
 
-    def forward(self, tree, inspect, method, path, headers, body=b''):
-        sock = self.get(tree)
+    def _discard(self, c, why):
+        print(f'two-port: {c.page}: candidate pid {c.pid} stopped: {why}', flush=True)
+        self._stop_async(c, keep_log=False)
+        self._dirty = True
+
+    def _stop_async(self, b, keep_log):
+        def run():
+            b.stop()
+            if self.state_dir:                                  # its own saved states that were never promoted
+                for k in b.keys:
+                    p = state_path(self.state_dir, (b.page, k == 'inspection'))[:-len('.pkl')] + f'.{b.pid}.pkl'
+                    try:
+                        os.unlink(p)
+                    except OSError:
+                        pass
+            if not keep_log:
+                try:
+                    os.unlink(b.log)
+                except OSError:
+                    pass
+        threading.Thread(target=run, name=f'two-port-stop-{b.pid}', daemon=True).start()
+
+    def _drain(self, now):
+        """Stop the retired backends that are drained: none of this front's requests in flight past retire_grace_s, and none
+        in the backend's own count (its report: requests another front - a follower during a restart - forwards to it); at
+        most forward_timeout after it was retired."""
+        with self.lock:
+            due = [b for b in self.retiring if not b.alive() or now - b.retired_t > self.forward_timeout
+                   or (b.inflight == 0 and now - b.retired_t >= self.retire_grace_s)]
+        go = []
+        for b in due:
+            if b.alive() and now - b.retired_t <= self.forward_timeout:
+                rep = self._report(b, timeout=2.0)
+                if rep is not None and (rep.get('inflight') or 0) > 0:
+                    continue
+            go.append(b)
+        if go:
+            with self.lock:
+                self.retiring = [b for b in self.retiring if b not in go]
+                self._dirty = True
+        for b in go:
+            self._stop_async(b, keep_log=False)
+
+    def _mem_guard(self):
+        """A build under way while the node's MemAvailable is below half the reserve is stopped (the largest), its peak kept,
+        and recorded as deferred by the memory budget, not failed: it starts again when it fits (_schedule). A restore (a
+        page with no serving backend: self.restoring) is never stopped. After a stop the guard looks again only once the
+        stopped process has ended (its memory freed)."""
+        self._guard_stopping = [b for b in self._guard_stopping if b.alive()]
+        if self._guard_stopping:
+            return
+        avail = self.mem_available()
+        if avail is None or avail >= self.reserve_mib / 2:
+            return
+        with self.lock:
+            building = [c for c in self.cands.values() if c.state in ('starting', 'building')]
+        if not building:
+            return
+        mems = [(proc_memory(c.pid), c) for c in building]
+        m, big = max(mems, key=lambda x: x[0].get('rss_mib', 0.0))
+        self.peaks[big.page] = max(self.peaks.get(big.page, 0.0), m.get('peak_mib', 0.0))
+        why = (f'its build (pid {big.pid}, {m.get("rss_mib", 0.0):.0f} MiB resident) was stopped: the node\'s MemAvailable '
+               f'({avail:.0f} MiB) fell below half the reserve ({self.reserve_mib / 2:.0f} MiB)')
+        with self.cv:
+            if self.cands.get(big.page) is big:
+                self.cands.pop(big.page)
+            self.deferred[big.page] = {'since': _utc(time.time()), 'why': why, 'rebuild': big.why, 'stopped': why}
+            self._dirty = True
+            self.cv.notify_all()
+        print(f'two-port: {big.page}: {why}; deferred until it fits', flush=True)
+        self._guard_stopping.append(big)
+        self._stop_async(big, keep_log=False)
+
+    # -- why a page is rebuilt -------------------------------------------------------------------------------------------
+    def _md5_now(self, path):
+        """The md5 of ``path`` now (None: missing), from its (inode, size, mtime) looked at once per code_check_s."""
+        now = time.time()
+        rec = self._md5.get(path)
+        if rec is not None and now - rec[0] < self.code_check_s:
+            return rec[2]
+        try:
+            st = os.stat(path)
+            sig = (st.st_ino, st.st_size, st.st_mtime_ns)
+        except OSError:
+            self._md5[path] = (now, None, None)
+            return None
+        h = rec[2] if rec is not None and rec[1] == sig else None
+        if h is None:
+            try:
+                h = md5_file(path)
+            except OSError:
+                h = None
+        self._md5[path] = (now, sig, h)
+        return h
+
+    def _code_changed(self, rep):
+        """What of a backend's code differs now from what it runs (its page code, every project module it imported, the
+        server's own files compared with this front's), or None."""
+        for cr in (rep.get('pages') or {}).values():
+            if not cr:
+                continue
+            path, h = cr['code']
+            if self._md5_now(path) != h:
+                return f'its page code changed ({path})'
+            for name, (path, h) in sorted((cr.get('helpers') or {}).items()):
+                if self._md5_now(path) != h:
+                    return f'its module {name} changed ({path})'
+        for rel, h in sorted((rep.get('host') or {}).items()):
+            if self._md5_now(os.path.join(REPO_ROOT, rel)) != h:
+                return f'the server code changed ({rel})'
+        return None
+
+    def _code_now(self, page, e):
+        paths = {e['code']} if e.get('code') else set()
+        b = self.active.get(page)
+        for cr in (((b.report or {}).get('pages') or {}).values() if b is not None else []):
+            if cr:
+                paths.add(cr['code'][0])
+                paths.update(p for p, _h in (cr.get('helpers') or {}).values())
+        return hashlib.md5(json.dumps(sorted((p, self._md5_now(p)) for p in paths)).encode()).hexdigest()
+
+    def _sig(self, page, e=None):
+        """What a page's build is made from now: a failed build is tried again (before failed_retry_s) when it changed."""
+        e = e or self.store.entry(page) or {}
+        return [entry_md5(e), self._keys(e), list(self.store.reg_state or []), self._code_now(page, e)]
+
+    def _reasons(self, page, b, e):
+        """Why the active backend ``b`` of ``page`` (registry entry ``e``) is to be replaced now, or None."""
+        rep = b.report or {}
+        if tree_of(e) != b.tree:
+            return 'its code tree changed'
+        if sorted(self._keys(e)) != sorted(b.keys):
+            return 'its listeners changed (its greenlight)'
+        built = rep.get('built') or {}
+        if not built:
+            return None
+        if any(x.get('entry') != entry_md5(e) for x in built.values()):
+            return 'its registry entry changed'
+        if any(x.get('moved') for x in built.values()):
+            return 'its run was switched to another version'
+        if any(x.get('index_now') != x.get('index_built') for x in built.values()):
+            return 'its run\'s page index changed'
+        why = self._code_changed(rep)
+        if why:
+            return why
+        cur = list(self.store.reg_state) if self.store.reg_state else None
+        if any(x.get('registry') != cur for x in built.values()):
+            if self.publish_hold and hold_of(e):
+                self.held.add(page)
+                return None
+            self.held.discard(page)
+            return 'the registry changed'
+        self.held.discard(page)
+        return None
+
+    def _refresh(self, reg):
+        """The reports of the serving backends: their rebuild reasons (pending) and their memory peaks."""
+        with self.lock:
+            bs = [(p, b) for p, b in self.active.items() if p in reg]
+        reps = self._reports([b for _p, b in bs])
+        for (page, b), rep in zip(bs, reps):
+            if rep is not None:
+                b.report, b.missed, b.report_t = rep, 0, time.time()
+            else:
+                b.missed += 1
+                if b.missed >= HUNG_REPORTS and time.time() - b.report_t >= self.hung_s and b.alive():
+                    self._hung(page, b)
+                    continue
+            m = proc_memory(b.pid)
+            if m.get('peak_mib'):
+                self.peaks[page] = m['peak_mib']
+            why = self._reasons(page, b, reg[page])
+            with self.lock:
+                if self.active.get(page) is not b:
+                    continue
+                if why:
+                    self.pending[page] = why
+                else:
+                    self.pending.pop(page, None)
+
+    def _snapshot_registry(self):
+        """<sock_dir>/REG_SNAPSHOT: the registry this front serves now and the state it read it at - what a backend started
+        while the registry file cannot be read takes (Store._take_fallback)."""
+        st = self.store.reg_state
+        if not st:
+            return
+        obj = {'registry': self.registry_path, 'state': list(st), 'written': _utc(time.time()),
+               'pages': list(self.store.reg.values())}
+        p = os.path.join(self.sock_dir, REG_SNAPSHOT)
+        try:
+            with open(f'{p}.part{os.getpid()}', 'w') as f:
+                json.dump(obj, f)
+            os.replace(f'{p}.part{os.getpid()}', p)
+        except OSError as exc:
+            print(f'two-port: registry snapshot {p} not written: {exc}', flush=True)
+
+    def _hung(self, page, b):
+        """A serving backend that answered no report for hung_s (HUNG_REPORTS asked in a row): replaced as a crash (from its
+        saved state) and stopped - a request waiting on it gets an error now instead of a 504 after FORWARD_TIMEOUT_S."""
+        with self.cv:
+            if self.active.get(page) is not b:
+                return
+            self.active.pop(page)
+            quiet = time.time() - b.report_t
+            self.crashed[page] = {'at': time.time(), 'pid': b.pid, 'log': b.log, 'built_at': b.built_at,
+                                  'hung': f'no report for {quiet:.0f} s ({b.missed} asked)'}
+            self._dirty = True
+            self.cv.notify_all()
+        print(f'two-port: {page}: its backend (pid {b.pid}) answered no report for {quiet:.0f} s: hung; stopped and replaced '
+              f'{"from its saved state" if self.state_dir else "by a new build"} (log {b.log})', flush=True)
+        self._stop_async(b, keep_log=True)
+        self._wake.set()
+
+    def _prune_states(self, reg):
+        """Delete the saved states of pages no longer in the registry ``reg`` (and the inspection state of a page no longer
+        greenlit): a page id used again (p<port>) never finds another page's state (Store._restore compares the entry as
+        well). Only in a state directory this front's registry owns (_own_state_dir)."""
+        if not self._own_states:
+            return
+        try:
+            names = os.listdir(self.state_dir)
+        except OSError:
+            return
+        for f in names:
+            m = _STATE_RE.match(f)
+            if not m:
+                continue
+            e = reg.get(m.group(1))
+            if e is not None and (m.group(2) == 'review' or e.get('greenlit')):
+                continue
+            try:
+                os.unlink(os.path.join(self.state_dir, f))
+                print(f'two-port: saved state {f} deleted: its page ' + ('is no longer greenlit' if e is not None else
+                                                                         'left the registry'), flush=True)
+            except OSError:
+                pass
+
+    # -- starting builds -------------------------------------------------------------------------------------------------
+    def expected_mib(self, page):
+        p = self.peaks.get(page)
+        return PEAK_MARGIN * p if p else self.page_mib_default
+
+    def _fits(self, page):
+        """(True, None) when a build of ``page`` fits the memory budget now, else (False, why)."""
+        exp = self.expected_mib(page)
+        with self.lock:
+            live = list(self.active.values()) + list(self.cands.values()) + list(self.restoring.values()) + list(self.retiring)
+            building = {id(c) for c in list(self.cands.values()) + list(self.restoring.values())
+                        if c.state in ('starting', 'building')}
+        used = growth = 0.0
+        for b in live:
+            rss = proc_memory(b.pid).get('rss_mib', 0.0)
+            used += rss
+            if id(b) in building:
+                growth += max(0.0, self.expected_mib(b.page) - rss)
+        if used + growth + exp > self.budget_mib:
+            return False, (f'the memory budget: {used:.0f} MiB resident in the page backends + {growth:.0f} MiB still '
+                           f'expected of the builds under way + {exp:.0f} MiB expected of this one > the budget of '
+                           f'{self.budget_mib:.0f} MiB')
+        avail = self.mem_available()
+        if avail is not None and avail - growth - exp < self.reserve_mib:
+            return False, (f'the node\'s memory: MemAvailable {avail:.0f} MiB - {growth:.0f} MiB still expected of the builds '
+                           f'under way - {exp:.0f} MiB expected of this one < the reserve of {self.reserve_mib:.0f} MiB')
+        return True, None
+
+    def _schedule(self, reg, now):
+        """Start the builds due: the restore of a page whose backend died (from its saved state, at once and beside a rebuild
+        under way, never counted among the builds, never held back by a failed build); then a page requested or crashed
+        (built: no saved state, or its restore failed), then a page never built, then the rebuilds (pending), at most
+        max_builds at once; each within the memory budget. A crashed page whose build is held back by its failure shows the
+        failure."""
+        want = []
+        with self.lock:
+            n_builds = len(self.cands)
+            for page, e in reg.items():
+                b, cr = self.active.get(page), self.crashed.get(page)
+                if b is None and cr is not None and self.state_dir and not cr.get('restore_error'):
+                    if page not in self.restoring:
+                        want.append((0, cr['at'], page, e, 'its backend crashed', True))
+                    continue
+                if page in self.cands or page in self.restoring:
+                    continue
+                if b is None:
+                    if not (self.eager or page in self.requested or cr is not None):
+                        continue
+                    why = 'its backend crashed' if cr is not None else 'not built yet'
+                    prio = 0 if (page in self.requested or cr is not None) else 1
+                else:
+                    why, prio = self.pending.get(page), 2
+                    if not why:
+                        continue
+                want.append((prio, self.requested.get(page, 0.0), page, e, why, False))
+        want.sort(key=lambda x: (x[0], x[1], x[2]))
+        queued = {}
+        for _prio, _t, page, e, why, restore in want:
+            f = self.failures.get(page)
+            if not restore and f is not None and now - f['at'] < self.failed_retry_s and f['sig'] == self._sig(page, e):
+                with self.cv:                                  # failed with what it is made from now: not tried again yet
+                    if page not in self.active and self.crashed.pop(page, None) is not None:
+                        self.cv.notify_all()
+                continue
+            if not restore and n_builds >= self.max_builds:
+                queued[page] = why
+                continue
+            fit, why_not = self._fits(page)
+            if not fit:
+                with self.lock:
+                    d = self.deferred.setdefault(page, {'since': _utc(now)})
+                    d.update(why=why_not, rebuild=why)
+                continue
+            with self.lock:
+                self.deferred.pop(page, None)
+            self._spawn(page, e, why, restore)
+            n_builds += 0 if restore else 1
+        with self.lock:
+            self.queued = queued
+
+    def _spawn(self, page, e, why, restore):
+        n = next(self._spawn_n)
+        sock = self.sock_for(page, n)
+        log = sock[:-5] + '.log'
+        keys = self._keys(e)
+        argv = [self.python, '-m', 'exopipe.phase3.lib.serve.two_port', 'backend', self.registry_path, '--page', page,
+                '--tree', tree_of(e), '--socket', sock, '--listeners', ','.join(keys),
+                '--build-wait-s', str(self.build_wait_s)] + \
+            (['--publish-hold'] if self.publish_hold else []) + (['--state-dir', self.state_dir] if self.state_dir else []) + \
+            (['--restore'] if restore else []) + ['--registry-fallback', os.path.join(self.sock_dir, REG_SNAPSHOT)]
+        env = dict(_ENV._base) if _ENV is not None else dict(os.environ)
+        try:
+            with open(log, 'a') as lf:
+                proc = subprocess.Popen(argv, cwd=REPO_ROOT, env=env, stdout=lf, stderr=subprocess.STDOUT,
+                                        stdin=subprocess.DEVNULL, start_new_session=True)
+        except OSError as exc:
+            with self.cv:
+                self.failures[page] = {'at': time.time(), 'error': f'its backend could not be started: {exc}', 'pid': None,
+                                       'log': log, 'why': why, 'sig': self._sig(page, e), 'entry': entry_md5(e),
+                                       't': time.time(), 'key': _k(page, False), 'index_stale': False, 'command': ''}
+                self.cv.notify_all()
+            return
+        c = _Backend(page, tree_of(e), keys, sock, log, proc.pid, proc_start_ticks(proc.pid), proc=proc, why=why,
+                     restore=restore, entry=entry_md5(e))
+        with self.cv:
+            (self.restoring if restore else self.cands)[page] = c
+            self._dirty = True
+        print(f'two-port: {page}: pid {proc.pid} started ({why}{"; from its saved state" if restore else ""}); log {log}',
+              flush=True)
+
+    # -- reports ---------------------------------------------------------------------------------------------------------
+    def _report(self, b, timeout=None):
+        try:
+            st, _h, body = _uds_request(b.sock, 'GET', STATUS_PATH, timeout=timeout or self.STATUS_TIMEOUT_S)
+            return json.loads(body) if st == 200 else None
+        except Exception:                                      # noqa: BLE001 - no report (yet)
+            return None
+
+    def _reports(self, bs):
+        if not bs:
+            return []
+        with concurrent.futures.ThreadPoolExecutor(min(16, len(bs))) as ex:
+            return list(ex.map(self._report, bs))
+
+    # -- the request path ------------------------------------------------------------------------------------------------
+    def route(self, page, fresh=False, t_end=None):
+        """The backend that answers ``page`` now, one more request counted in flight (release() it after). With none, the
+        request waits until t_end for one (its build is asked for first); ``fresh`` also waits for a rebuild under way to be
+        swapped in, then takes the page built before. None when there is none by t_end."""
+        t_end = time.time() if t_end is None else t_end
+        with self.cv:
+            while True:
+                b = self.active.get(page)
+                live = b is not None and b.alive()
+                if live and not (fresh and (page in self.cands or page in self.pending) and time.time() < t_end):
+                    b.inflight += 1
+                    return b
+                if not live and self.role == 'supervisor' and page not in self.requested:
+                    self.requested[page] = time.time()
+                    self._wake.set()
+                left = t_end - time.time()
+                if left <= 0:
+                    if live:
+                        b.inflight += 1
+                        return b
+                    return None
+                self.cv.wait(min(left, 0.25))
+
+    def release(self, b):
+        with self.cv:
+            b.inflight -= 1
+            self.cv.notify_all()
+
+    def _await_swap(self, page, old, t_end):
+        """Wait until t_end for ``page`` to be served by another backend than ``old``; True when it is."""
+        with self.cv:
+            while True:
+                b = self.active.get(page)
+                if b is not None and b is not old and b.alive():
+                    return True
+                left = t_end - time.time()
+                if left <= 0:
+                    return False
+                self.cv.wait(min(left, 0.25))
+
+    def not_served(self, page, post=False):
+        """The answer for a page no backend answers (yet): being built (a page never built, or its backend being replaced after
+        it died), deferred by the memory budget, failed, or (a follower front) the hub restarting."""
+        nothing = ' Nothing was recorded; send it again.' if post else ''
+        with self.lock:
+            c, f, d = self.restoring.get(page) or self.cands.get(page), self.failures.get(page), self.deferred.get(page)
+            cr, q = self.crashed.get(page), self.queued.get(page)
+        if self.role == 'follower':
+            return _html_reply(503, f'{page}: the review hub is restarting', f'Reload in a minute.{nothing}', refresh=True)
+        if cr is not None:
+            return _html_reply(503, f'{page}: being rebuilt', f'Its server process stopped at {_utc(cr["at"])} (UTC); it is '
+                               f'being replaced{" from its saved state" if c is not None and c.restore else ""}; reload in a '
+                               f'minute.{nothing}', [(BUILDING_HEADER, _utc(c.started if c else cr['at']))], refresh=True)
+        if c is not None:
+            return building_reply(page, c.started, post)
+        if f is not None:
+            if f.get('index_stale'):
+                return index_stale_reply(page, f['error'], f.get('command') or '', post)
+            return 500, [('Content-Type', 'text/plain; charset=utf-8')], \
+                f'page {page} could not be built: {f["error"]} (log {f.get("log")}){nothing}'.encode()
+        if d is not None:
+            return _html_reply(503, f'{page}: not built yet', f'Its build waits for memory: {d["why"]}. Its state is at '
+                               f'{STATUS_PATH}. Reload later.{nothing}', refresh=True)
+        with self.lock:
+            since = self.requested.get(page, time.time())
+        return building_reply(page, since, post) if q is None else _html_reply(
+            503, f'{page}: being built', f'This page waits for a build slot (requested {_utc(since)} UTC); reload in a '
+                                         f'minute.{nothing}', [(BUILDING_HEADER, _utc(since))], refresh=True)
+
+    def forward(self, entry, inspect, method, path, headers, body=b''):
+        """One request for a review page, to its page's backend: a built page answers at once - while it is rebuilt too (the
+        rebuild is another process). A page with no backend yet waits up to build_wait_s, then not_served. A label POST its
+        backend refuses because the run was switched to another version (MOVED_HEADER) waits up to build_wait_s for the page
+        of the new version and goes to it."""
+        page = entry['id']
+        fresh = method == 'GET' and any(k.lower() == FRESH_HEADER.lower() and v.strip() == '1' for k, v in headers.items())
+        t_end = time.time() + self.build_wait_s
         hdrs = {k: v for k, v in headers.items()
                 if k.lower() not in (LISTENER_HEADER.lower(), 'content-length', 'connection', 'host', 'transfer-encoding')}
         hdrs[LISTENER_HEADER] = 'inspection' if inspect else 'review'
-        c = _UDSConnection(sock)
-        try:
-            c.request(method, path, body=body or None, headers=hdrs)
-            r = c.getresponse()
-            payload = r.read()
-            out = [(k, v) for k, v in r.getheaders() if k.lower() not in ('content-length', 'connection', 'date', 'server')]
-            return r.status, out, payload
-        finally:
-            c.close()
-
-    def status(self):
-        out = []
-        for tree, (proc, path) in sorted(self.procs.items()):
+        while True:
+            b = self.route(page, fresh, t_end)
+            if b is None:
+                return self.not_served(page, method == 'POST')
+            if inspect and 'inspection' not in b.keys:         # newly greenlit: its backend built the review listener only
+                self.release(b)
+                self._wake.set()
+                if self._await_swap(page, b, t_end):
+                    continue
+                with self.lock:
+                    c = self.cands.get(page)
+                return building_reply(page, c.started if c is not None else time.time(), method == 'POST')
             try:
-                st, b = _uds_get(path, STATUS_PATH)
-                out.append(json.loads(b) if st == 200 else {'tree': tree, 'error': f'HTTP {st}'})
-            except Exception as exc:                           # noqa: BLE001 - a report, never a failure of the front
-                out.append({'tree': tree, 'pid': proc.pid, 'error': str(exc)})
+                status, out, payload = _uds_request(b.sock, method, path, hdrs, body, timeout=self.forward_timeout)
+            except _NotSent:                                   # gone before it took the request: the next backend takes it
+                b.alive()
+                self._wake.set()
+                if time.time() >= t_end:
+                    with self.lock:
+                        cur = self.active.get(page)
+                    if cur is b or cur is None:
+                        return self.not_served(page, method == 'POST')
+                time.sleep(0.05)
+                continue
+            except socket.timeout:
+                raise ForwardTimeout(f'no answer within {self.forward_timeout:.0f} s from its backend (pid {b.pid})') from None
+            except (ConnectionError, http.client.HTTPException) as exc:
+                if method == 'GET' and time.time() < t_end:    # it died while answering: a GET is asked again
+                    b.alive()
+                    self._wake.set()
+                    time.sleep(0.05)
+                    continue
+                return 502, [('Content-Type', 'text/plain; charset=utf-8')], (
+                    f'page {page}: its server process (pid {b.pid}) failed while answering ({type(exc).__name__}: {exc})'
+                    + ('; the label may or may not be recorded - reload the page to see' if method == 'POST' else '')).encode()
+            finally:
+                self.release(b)
+            if status == 503 and any(k.lower() == MOVED_HEADER.lower() for k, _v in out) and self.role == 'supervisor':
+                with self.cv:
+                    if self.active.get(page) is b:
+                        self.pending[page] = 'its run was switched to another version'
+                self._wake.set()
+                if self._await_swap(page, b, t_end):
+                    continue
+            if page in self.held:
+                out.append((HELD_HEADER, hold_path(entry) or ''))
+            return status, out, payload
+
+    # -- reports for the listeners ---------------------------------------------------------------------------------------
+    def status(self):
+        """The /_status 'backends' (the BUILD STATE protocol, lib/serve/register.page_state): every serving backend's report
+        (a page with a rebuild under way or due is 'stale' there; 'held' by the publish hold), every candidate with all its
+        listeners 'building' until it is swapped in, and every failed candidate with its error ('errors': its entry, when)."""
+        with self.lock:
+            acts, cands = list(self.active.items()), list(self.cands.items()) + list(self.restoring.items())
+            fails, pending, held = dict(self.failures), dict(self.pending), set(self.held)
+        reps = self._reports([b for _p, b in acts] + [c for _p, c in cands])
+        out = []
+        for (page, b), rep in zip(acts, reps[:len(acts)]):
+            r = dict(rep or {'error': 'no report'}, page=page, tree=b.tree, pid=b.pid, role='active', memory=proc_memory(b.pid))
+            stale = page in pending or any(p == page for p, _c in cands)
+            if 'built' in r:
+                r['built'] = {k: dict(x, stale=bool(stale or x.get('stale')), held=page in held) for k, x in r['built'].items()}
+            out.append(r)
+        for (page, c), rep in zip(cands, reps[len(acts):]):
+            rep = rep or {}
+            out.append({'page': page, 'tree': c.tree, 'pid': c.pid, 'role': 'candidate', 'build_state': BUILD_STATE,
+                        'why': c.why, 'since': _utc(c.started), 'state': c.state, 'built': {},
+                        'building': [_k(page, x == 'inspection') for x in c.keys], 'errors': rep.get('errors') or {},
+                        'builds_done': rep.get('builds_done', 0), 'memory': proc_memory(c.pid)})
+        for page, f in fails.items():
+            out.append({'page': page, 'role': 'failed', 'build_state': BUILD_STATE, 'built': {}, 'building': [],
+                        'builds_done': 0, 'errors': {f['key']: {'error': f['error'], 'entry': f['entry'], 't': f['t'],
+                                                                'log': f['log'], 'index_stale': f['index_stale'],
+                                                                'command': f['command']}}})
         return out
+
+    def page_report(self, page, e, rep):
+        """front_status's entry of one page (``rep``: its serving backend's report or None)."""
+        with self.lock:
+            b, c, r = self.active.get(page), self.cands.get(page), self.restoring.get(page)
+            f, d, q = self.failures.get(page), self.deferred.get(page), self.queued.get(page)
+            sw, cr, why, held = self.swaps.get(page), self.crashed.get(page), self.pending.get(page), page in self.held
+        info = {'title': e.get('title'), 'tree': tree_of(e), 'backend': None, 'candidate': None}
+        if b is not None:
+            info['backend'] = dict({'pid': b.pid, 'started': _utc(b.started),
+                                    'built_at': _utc(b.built_at) if b.built_at else None,
+                                    'why': b.why, 'adopted': b.adopted, 'requests_in_flight': b.inflight,
+                                    'socket': b.sock, 'log': b.log, 'saved': self.saved_states(page, e),
+                                    'restored': (rep or {}).get('restored') or {}}, **proc_memory(b.pid))
+            if rep is not None:
+                info['backend']['code'] = {k: cr_ for k, cr_ in (rep.get('pages') or {}).items()}
+        if c is not None:
+            info['candidate'] = dict({'pid': c.pid, 'since': _utc(c.started), 'why': c.why, 'state': c.state,
+                                      'from_saved_state': c.restore, 'log': c.log}, **proc_memory(c.pid))
+        if r is not None:
+            info['restore'] = dict({'pid': r.pid, 'since': _utc(r.started), 'why': r.why, 'state': r.state, 'log': r.log},
+                                   **proc_memory(r.pid))
+        if why:
+            info['rebuild_due'] = why
+        if held:
+            info['held'] = hold_path(e)
+        if sw:
+            info['last_swap'] = sw
+        if f:
+            info['failure'] = {k: v for k, v in f.items() if k != 'sig'}
+            info['failure']['at'] = _utc(f['at'])
+        if d:
+            info['deferred'] = d
+        if q:
+            info['queued'] = q
+        if cr:
+            info['crashed'] = dict(cr, at=_utc(cr['at']))
+        info['expected_mib'] = round(self.expected_mib(page), 1)
+        for lst in self._keys(e):
+            key = _k(page, lst == 'inspection')
+            if b is not None:
+                st = ((rep or {}).get('states') or {}).get(key) or {'state': 'unknown', 'error': 'no report'}
+                if c is not None:
+                    st = dict(st, rebuild={'state': c.state, 'since': _utc(c.started), 'why': c.why})
+            elif c is not None or r is not None:
+                x = r or c
+                st = {'state': 'building', 'since': _utc(x.started), 'why': x.why}
+            elif f is not None:
+                st = {'state': 'failed', 'error': f['error'], 'at': _utc(f['at'])}
+                if f.get('index_stale'):
+                    st.update(index_stale=True, command=f.get('command'))
+            elif d is not None:
+                st = {'state': 'deferred', 'why': d['why']}
+            else:
+                st = {'state': 'queued'}
+            info[lst] = st
+        return info
+
+    def saved_states(self, page, e):
+        """{listener: its saved state file (path, bytes, when written)} of ``page`` in state_dir (what a crash loads)."""
+        out = {}
+        for lst in (self._keys(e) if self.state_dir else []):
+            p = state_path(self.state_dir, (page, lst == 'inspection'))
+            try:
+                st = os.stat(p)
+                out[lst] = {'path': p, 'bytes': st.st_size, 'written': _utc(st.st_mtime)}
+            except OSError:
+                out[lst] = None
+        return out
+
+    # -- the end of a front ----------------------------------------------------------------------------------------------
+    def close(self, stop_started=False):
+        """This front ends; its backends serve on (a next front adopts them). The state file is written, the lock released.
+        ``stop_started`` (a front that could not take its ports, serve): the backends this front started are stopped first;
+        the ones it adopted serve on."""
+        self._halt.set()
+        self._wake.set()
+        self._thread.join(10)
+        if self.role == 'supervisor' and stop_started:
+            with self.lock:
+                bs = [b for b in list(self.active.values()) + list(self.cands.values()) + list(self.restoring.values())
+                      + list(self.retiring) if not b.adopted]
+                for d in (self.active, self.cands, self.restoring):
+                    for p in [p for p, b in d.items() if not b.adopted]:
+                        d.pop(p)
+                self.retiring = [b for b in self.retiring if b.adopted]
+            ts = [threading.Thread(target=b.stop, daemon=True) for b in bs]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join(20)
+            if bs:
+                print(f'two-port: stopped the backends this front started: {sorted(b.pid for b in bs)}', flush=True)
+        if self.role == 'supervisor':
+            try:
+                self._write_state()
+            except OSError as exc:
+                print(f'two-port: state file not written: {exc}', flush=True)
+        try:
+            os.close(self._lock_fd)
+        except OSError:
+            pass
+
+    def stop_all(self):
+        """This front ends AND stops every backend it supervises (tests; serve --stop-backends-on-exit)."""
+        self._halt.set()
+        self._wake.set()
+        self._thread.join(10)
+        if self.role == 'supervisor':
+            with self.lock:
+                bs = list(self.active.values()) + list(self.cands.values()) + list(self.restoring.values()) + \
+                    list(self.retiring)
+                self.active, self.cands, self.restoring, self.retiring = {}, {}, {}, []
+            ts = [threading.Thread(target=b.stop, daemon=True) for b in bs]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join(20)
+            try:
+                self._write_state()
+            except OSError:
+                pass
+        try:
+            os.close(self._lock_fd)
+        except OSError:
+            pass
+
+
+def stop_backends(sock_dir):
+    """Stop every backend of the state file of ``sock_dir`` (exact pids, checked; their sockets removed) when no front
+    supervises it - the end of a hub, or a test's. Returns the pids stopped. RuntimeError while a front holds the lock."""
+    path = os.path.join(sock_dir, SUPERVISOR_LOCK)
+    if not os.path.exists(path):
+        return []
+    fd = os.open(path, os.O_RDWR | os.O_CLOEXEC)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError(f'a front supervises {sock_dir}: stop that front first (its backends then serve on until this '
+                               f'is run)') from None
+        try:
+            with open(os.path.join(sock_dir, STATE_FILE)) as f:
+                st = json.load(f)
+        except (OSError, ValueError):
+            st = {}
+        recs = list((st.get('active') or {}).values()) + list((st.get('candidates') or {}).values()) + \
+            list((st.get('restoring') or {}).values()) + list(st.get('retiring') or [])
+        done = []
+        for rec in recs:
+            try:
+                b = _Backend.from_state(rec)
+            except (KeyError, TypeError, ValueError):
+                continue
+            if b.alive() and b.ours():
+                b.stop()
+                done.append(b.pid)
+        st.update(active={}, candidates={}, restoring={}, retiring=[])
+        tmp = os.path.join(sock_dir, STATE_FILE + f'.part{os.getpid()}')
+        with open(tmp, 'w') as f:
+            json.dump(st, f, indent=1)
+        os.replace(tmp, os.path.join(sock_dir, STATE_FILE))
+        return done
+    finally:
+        os.close(fd)
+
+
+def front_status(store, backends):
+    """THE PER-PAGE REPORT (GET STATUS_PATH on either listener): per registered review page its serving backend (pid, memory in
+    MiB, when it started and was swapped in, why it was built, its code, its saved state), the rebuild under way (its
+    candidate: pid, since, why, state) or due (rebuild_due; deferred by the memory budget with the reason; queued for a build
+    slot), the last swap and the last failure; per listener (review; inspection for a greenlit page) its state - 'built' at T
+    (with 'rebuild' while one is under way), 'building' since T (never built yet), 'failed' with the error (and the command
+    for a stale page index), 'deferred' (memory), 'queued'. Top level: the memory budget, the node's MemAvailable, the
+    backends' memory together, and this front's role."""
+    with backends.lock:
+        acts = dict(backends.active)
+    pages_e = [e for e in store.reg.values() if e['kind'] == 'review']
+    reps = dict(zip([p for p in acts], backends._reports(list(acts.values()))))
+    pages = collections.OrderedDict()
+    for e in pages_e:
+        pages[e['id']] = backends.page_report(e['id'], e, reps.get(e['id']))
+    with backends.lock:
+        live = list(backends.active.values()) + list(backends.cands.values()) + list(backends.retiring)
+    used = sum(proc_memory(b.pid).get('rss_mib', 0.0) for b in live)
+    return {'registry': store.registry_path, 'now': _utc(time.time()), 'front_pid': os.getpid(), 'role': backends.role,
+            'front_memory': proc_memory(os.getpid()), 'sock_dir': backends.sock_dir, 'state_dir': backends.state_dir,
+            'backends': len(live), 'backends_rss_mib': round(used, 1), 'mem_budget_mib': backends.budget_mib,
+            'mem_reserve_mib': backends.reserve_mib, 'mem_available_mib': backends.mem_available(),
+            'max_builds': backends.max_builds, 'build_wait_s': backends.build_wait_s, 'registry_error': store.reg_error,
+            'pages': pages}
 
 
 def front_request(store, backends, inspect, method, path, headers, body=b''):
-    """One request to a listener: review pages go to their tree's backend; the hub, static sites, unknown pages and the
-    inspection listener's refusals are answered here; GET /_status reports the registry and every backend."""
+    """One request to a listener: review pages go to their page's backend; the hub, static sites, unknown pages and the
+    inspection listener's refusals are answered here; GET /_status reports the registry and every backend, GET STATUS_PATH
+    every page (front_status)."""
     store.reload()
-    backends.sync({tree_of(e) for e in store.reg.values() if e['kind'] == 'review'})
     if path.split('?', 1)[0] == '/_status':
         rep = {'registry': store.registry_path, 'build_state': BUILD_STATE, 'publish_hold': backends.publish_hold,
                'registry_mtime': store.reg_mtime, 'registry_state': list(store.reg_state) if store.reg_state else None,
-               'backends': backends.status()}
+               'role': backends.role, 'registry_error': store.reg_error, 'backends': backends.status()}
         return 200, [('Content-Type', 'application/json')], json.dumps(rep, indent=1).encode()
+    if path.split('?', 1)[0] == STATUS_PATH:
+        return 200, [('Content-Type', 'application/json')], json.dumps(front_status(store, backends), indent=1).encode()
     m = re.match(r'^/p/([A-Za-z0-9_.-]+)(/.*)?$', path.split('?', 1)[0])
     if m:
         e = store.entry(m.group(1))
         if e is not None and e['kind'] == 'review' and not (inspect and (not e.get('greenlit') or
                                                                          (method != 'GET' and not inspection_write_ok(method, path)))):
+            nothing = ' Nothing was recorded; send it again.' if method == 'POST' else ''
             try:
-                return backends.forward(tree_of(e), inspect, method, path, headers, body)
-            except Exception as exc:                           # noqa: BLE001 - one tree's failure never takes down the front
+                return backends.forward(e, inspect, method, path, headers, body)
+            except ForwardTimeout as exc:
+                return _html_reply(504, f'{e["id"]}: no answer', f'The page did not answer: {exc}. Its state is at '
+                                                                 f'{STATUS_PATH}.{nothing}')
+            except Exception as exc:                           # noqa: BLE001 - one page's failure never takes down the front
                 return 502, [('Content-Type', 'text/plain; charset=utf-8')], f'page {e["id"]}: its backend failed: {exc}'.encode()
     return serve_request(store, inspect, method, path, headers, body)
 
 
-def serve(registry_path, review_port, inspection_port, host='127.0.0.1', sock_dir=None, publish_hold=False, lists_dir=None):
-    """Run both listeners until interrupted; the backends stop with the front. lists_dir: the per-person lists the static sites
-    with "lists" write (the review pages' own, serve.LISTS_DIR)."""
+def _server_class():
     from http.server import ThreadingHTTPServer
-    backends = Backends(registry_path, sock_dir, publish_hold=publish_hold)     # refuses a socket directory too long first
+
+    class _Server(ThreadingHTTPServer):
+        """A listener: SO_REUSEPORT; a non-blocking accept (two fronts share one listening socket while one hands it to the
+        next: the one that loses the race for a connection goes on, never blocks); its connections counted from their
+        accept until answered (a front ends once its count is 0)."""
+        daemon_threads = True
+        request_queue_size = 128
+
+        def __init__(self, *a, **kw):
+            self.conns = 0
+            self._conns_lock = threading.Lock()
+            super().__init__(*a, **kw)
+
+        def server_bind(self):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            socketserver.TCPServer.server_bind(self)
+            self.server_name, self.server_port = self.server_address[0], self.server_address[1]
+
+        def server_activate(self):
+            socketserver.TCPServer.server_activate(self)
+            self.socket.setblocking(False)
+
+        def get_request(self):
+            conn, addr = self.socket.accept()
+            conn.setblocking(True)
+            return conn, addr
+
+        def process_request(self, request, client_address):
+            with self._conns_lock:
+                self.conns += 1
+            super().process_request(request, client_address)
+
+        def shutdown_request(self, request):
+            try:
+                super().shutdown_request(request)
+            finally:
+                with self._conns_lock:
+                    self.conns -= 1
+    return _Server
+
+
+class PortTaken(OSError):
+    """A listener port held by something that is not a front of this front's socket directory."""
+
+
+def port_taken(host, port):
+    """True when something listens on (host, port): a plain bind (SO_REUSEADDR, as the listeners; no SO_REUSEPORT) is
+    refused."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind((host, port))
+        return False
+    except OSError as exc:
+        if exc.errno == errno.EADDRINUSE:
+            return True
+        raise
+    finally:
+        s.close()
+
+
+def supervised(sock_dir):
+    """True when a front supervises ``sock_dir`` now (it holds <sock_dir>/SUPERVISOR_LOCK). Not for a process that holds
+    the lock itself (flock: another open file of the same process conflicts as well)."""
+    try:
+        fd = os.open(os.path.join(sock_dir, SUPERVISOR_LOCK), os.O_RDWR | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+
+
+def _port_taken_msg(ports, sock_dir):
+    return (f'port {" and ".join(str(p) for p in ports)} has a listener and no front supervises {sock_dir}: another server or '
+            f'a front of another socket directory holds it. SO_REUSEPORT would let this front share the port silently (the '
+            f'kernel splitting the connections between the two fronts, each with its own backends). A restart is a front on '
+            f'the same --sock-dir (it takes the listening sockets over); the first cutover waits for the port '
+            f'(--wait-for-ports-s, hub_cutover.py)')
+
+
+def _listener(host, port, handler, wait_s=0.0, sock=None, exclusive=False):
+    """A threading HTTP server on (host, port) - on ``sock``, a listening socket handed over by the front before this one, or
+    bound here with SO_REUSEPORT, the bind tried again for wait_s while the port is taken (a front before this one that
+    cannot hand its sockets over ends meanwhile). ``exclusive`` (this front supervises its socket directory, so no front of
+    that directory holds the port): bound only once NOTHING listens on the port, PortTaken after wait_s - never shared with
+    a listener of another socket directory or another server."""
+    cls = _server_class()
+    if sock is not None:
+        srv = cls((host, port), handler, bind_and_activate=False)
+        srv.socket.close()
+        srv.socket = sock
+        sock.setblocking(False)
+        srv.server_address = sock.getsockname()
+        srv.server_name, srv.server_port = srv.server_address[0], srv.server_address[1]
+        return srv
+    t_end = time.time() + wait_s
+    while True:
+        try:
+            if exclusive and port_taken(host, port):
+                raise PortTaken(errno.EADDRINUSE, f'port {port} has a listener that is not a front of this socket directory')
+            return cls((host, port), handler)
+        except OSError as exc:
+            if exc.errno != errno.EADDRINUSE or time.time() >= t_end:
+                raise
+            time.sleep(0.02)
+
+
+class _Handoff:
+    """A front's listening sockets handed to the next front (a restart without one refused connection): this front serves
+    <sock_dir>/HANDOFF_SOCK (mode 0600, this user's peers only). A next front on the same socket directory and ports asks for
+    them and gets them (SCM_RIGHTS: the same listening sockets, their queued connections included); once it serves on them it
+    says 'release' and this front ends (on_release): it stops accepting, answers what it accepted, and closes its copies -
+    the sockets stay open in the next front, so no connection is refused or reset."""
+
+    def __init__(self, sock_dir, servers, ports, on_release):
+        self.path = os.path.join(sock_dir, HANDOFF_SOCK)
+        self.servers, self.ports, self.on_release = servers, list(ports), on_release
+        tmp = f'{self.path}.{os.getpid()}'
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.bind(tmp)
+        os.chmod(tmp, 0o600)
+        self.sock.listen(4)
+        os.replace(tmp, self.path)                            # the newest front answers at the name
+        self.ino = os.stat(self.path).st_ino
+        self.closed = False
+        threading.Thread(target=self._loop, name='two-port-handoff', daemon=True).start()
+
+    def _loop(self):
+        while not self.closed:
+            try:
+                conn, _a = self.sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._one, args=(conn,), daemon=True).start()
+
+    def _one(self, conn):
+        with conn:
+            try:
+                conn.settimeout(30.0)
+                cred = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
+                peer_pid, uid, _gid = struct.unpack('3i', cred)
+                req = json.loads(conn.recv(4096) or b'{}')
+                if uid != os.getuid() or req.get('want') != 'listeners' or list(req.get('ports') or []) != self.ports:
+                    conn.sendall(json.dumps({'error': f'this front (pid {os.getpid()}) listens on {self.ports}'}).encode())
+                    return
+                fds = array.array('i', [s.socket.fileno() for s in self.servers])
+                conn.sendmsg([json.dumps({'pid': os.getpid(), 'ports': self.ports}).encode()],
+                             [(socket.SOL_SOCKET, socket.SCM_RIGHTS, fds)])
+                conn.settimeout(300.0)
+                ack = conn.recv(64)
+            except (OSError, ValueError) as exc:
+                print(f'two-port: a listener handoff failed: {type(exc).__name__}: {exc}', flush=True)
+                return
+            if ack.strip() == b'release':
+                print(f'two-port server {os.getpid()}: front {peer_pid} serves on this front\'s listening sockets now; this '
+                      f'front ends', flush=True)
+                self.on_release()
+
+    def close(self):
+        self.closed = True
+        with contextlib.suppress(OSError):
+            if os.stat(self.path).st_ino == self.ino:          # still this front's name (no next front took it over)
+                os.unlink(self.path)
+        with contextlib.suppress(OSError):
+            self.sock.close()
+
+
+def take_listeners(sock_dir, ports, timeout=30.0):
+    """The listening sockets of the front serving ``sock_dir`` on the same ``ports``, handed over (_Handoff): (connection,
+    [review socket, inspection socket], its pid) - send b'release' on the connection once serving on them - or None (no such
+    front, or it refused)."""
+    path = os.path.join(sock_dir, HANDOFF_SOCK)
+    if not os.path.exists(path):
+        return None
+    c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    c.settimeout(timeout)
+    fds = array.array('i')
+    try:
+        c.connect(path)
+        c.sendall(json.dumps({'want': 'listeners', 'ports': list(ports), 'pid': os.getpid()}).encode())
+        msg, anc, _flags, _addr = c.recvmsg(4096, socket.CMSG_LEN(4 * fds.itemsize))
+        for level, typ, data in anc:
+            if level == socket.SOL_SOCKET and typ == socket.SCM_RIGHTS:
+                fds.frombytes(data[:len(data) - len(data) % fds.itemsize])
+        rep = json.loads(msg or b'{}')
+    except (OSError, ValueError) as exc:
+        for fd in fds:
+            os.close(fd)
+        c.close()
+        print(f'two-port: no listeners handed over by {path}: {type(exc).__name__}: {exc}', flush=True)
+        return None
+    socks = [socket.socket(fileno=fd) for fd in fds]
+    if rep.get('error') or len(socks) != len(ports) or [s.getsockname()[1] for s in socks] != list(ports):
+        for s in socks:
+            s.close()
+        c.close()
+        print(f'two-port: no listeners handed over by {path}: {rep.get("error") or "not the ports asked for"}', flush=True)
+        return None
+    return c, socks, rep.get('pid')
+
+
+def serve(registry_path, review_port, inspection_port, host='127.0.0.1', sock_dir=None, publish_hold=False, lists_dir=None,
+          build_wait_s=None, state_dir=None, mem_budget_gib=None, mem_reserve_gib=None, max_builds=None, wait_ports_s=0.0,
+          stop_backends_on_exit=False):
+    """Run both listeners until SIGTERM, an interrupt, or a next front took them over. The backends are adopted from the
+    socket directory's state file (a front before this one) or built in the background (Backends); they serve on after this
+    front ends (stop_backends_on_exit: stopped with it). lists_dir: the per-person lists the static sites with "lists" write
+    (the review pages' own, serve.LISTS_DIR).
+    A RESTART is a second front started on the same socket directory and ports: it adopts the backends, takes this front's
+    listening sockets (_Handoff) and serves on them, and this front ends - no connection refused or reset. Without a front
+    that hands its sockets over (another socket directory, a front of an older version), the ports are bound with
+    SO_REUSEPORT, the bind tried again for wait_ports_s while the old front holds them (the first cutover, hub_cutover.py).
+    A port is shared (SO_REUSEPORT) only with a front of the same socket directory: a port held by anything else while no
+    front supervises sock_dir is refused (PortTaken) - before anything is built when wait_ports_s is 0, else once
+    wait_ports_s has passed - never silently split with another front.
+    On its end (SIGTERM, or handed over) a front stops accepting, answers every connection it accepted (at most
+    EXIT_DRAIN_S), and ends."""
+    sd = os.path.abspath(sock_dir or SOCK_DIR)
+    if not wait_ports_s and not supervised(sd):
+        taken = [p for p in (review_port, inspection_port) if port_taken(host, p)]
+        if taken:
+            raise PortTaken(errno.EADDRINUSE, _port_taken_msg(taken, sd))
     store = Store(registry_path, builds=False, lists_dir=lists_dir)
-    srv = [ThreadingHTTPServer((host, review_port),
-                               make_handler(lambda m, p, h, b: front_request(store, backends, False, m, p, h, b))),
-           ThreadingHTTPServer((host, inspection_port),
-                               make_handler(lambda m, p, h, b: front_request(store, backends, True, m, p, h, b)))]
+    backends = Backends(registry_path, sock_dir, publish_hold=publish_hold, build_wait_s=build_wait_s, state_dir=state_dir,
+                        mem_budget_gib=mem_budget_gib, mem_reserve_gib=mem_reserve_gib, max_builds=max_builds, store=store)
+    ports = [review_port, inspection_port]
+    stop = threading.Event()
+
+    def handler(inspect):
+        return make_handler(lambda m, p, h, b: front_request(store, backends, inspect, m, p, h, b))
+    took = take_listeners(backends.sock_dir, ports)
+    try:
+        if took is not None:
+            srv = [_listener(host, port, handler(i == 1), sock=sk) for i, (port, sk) in enumerate(zip(ports, took[1]))]
+        else:
+            excl = backends.role == 'supervisor'           # no front of this socket directory holds the ports
+            srv = [_listener(host, review_port, handler(False), wait_ports_s, exclusive=excl),
+                   _listener(host, inspection_port, handler(True), wait_ports_s, exclusive=excl)]
+    except OSError:
+        backends.close(stop_started=True)                  # refused: what it started is stopped, what it adopted serves on
+        raise
     ts = [threading.Thread(target=s.serve_forever, daemon=True) for s in srv]
     for t in ts:
         t.start()
-    print(f'two-port server: review http://{host}:{review_port}/  inspection http://{host}:{inspection_port}/  '
-          f'({len(store.reg)} registry entries; one backend per code tree, sockets in {backends.sock_dir}; static-site lists in '
-          f'{lists_dir}' + ('; the publish hold ON' if publish_hold else '') + ')', flush=True)
-    import signal
+    hand = _Handoff(backends.sock_dir, srv, ports, stop.set)
+    how = 'bound'
+    if took is not None:
+        try:
+            took[0].sendall(b'release')                        # serving on them: the front before this one ends now
+            how = f'handed over by front {took[2]}'
+        except OSError as exc:
+            how = f'handed over by front {took[2]} (its release not sent: {exc})'
+        took[0].close()
+    print(f'two-port server {os.getpid()}: review http://{host}:{review_port}/  inspection http://{host}:{inspection_port}/  '
+          f'({len(store.reg)} registry entries; one backend per page, built in the background and swapped in when ready, '
+          f'{backends.role}; listening sockets {how}; sockets and routes in {backends.sock_dir}; saved pages in '
+          f'{backends.state_dir}; memory budget {backends.budget_mib / 1024:.0f} GiB, reserve '
+          f'{backends.reserve_mib / 1024:.0f} GiB; static-site lists in {lists_dir}'
+          + ('; the publish hold ON' if publish_hold else '') + ')', flush=True)
 
     def _term(*_a):
-        raise KeyboardInterrupt
+        stop.set()
     signal.signal(signal.SIGTERM, _term)
+    signal.signal(signal.SIGINT, _term)
     try:
-        for t in ts:
-            t.join()
-    except KeyboardInterrupt:
-        for s in srv:
-            s.shutdown()
+        while not stop.wait(1.0):
+            pass
     finally:
-        backends.stop_all()
+        hand.close()
+        for s in srv:              # no new connection is accepted here (a next front's copy of a handed-over socket stays open)
+            s.shutdown()
+            s.server_close()
+        t_end = time.time() + EXIT_DRAIN_S
+        while time.time() < t_end and any(s.conns for s in srv):     # every connection accepted is answered
+            time.sleep(0.05)
+        if stop_backends_on_exit:
+            backends.stop_all()
+        else:
+            backends.close()
+        tail = '' if stop_backends_on_exit else f'; its backends serve on (routes in {backends.state_file})'
+        print(f'two-port server {os.getpid()}: ended{tail}', flush=True)
+
+
+def prebuild(registry_path, sock_dir, state_dir=None, timeout_s=4 * 3600.0, build_wait_s=None, mem_budget_gib=None,
+             mem_reserve_gib=None, max_builds=None, publish_hold=False, log=print, poll_s=2.0):
+    """Build every review page of the registry in the background on ``sock_dir`` (a supervisor without listeners: Backends),
+    each verified (a GET of its main path answers 200 on each listener) before it is a route; end when no build is under way
+    or due (every page served, failed, or deferred by the memory budget), or after timeout_s. The backends serve on, routed
+    by <sock_dir>/STATE_FILE, for a front started on ``sock_dir`` to adopt - the first cutover (hub_cutover.py). Returns
+    {'pages': {page: {'state': 'served'|'failed'|'deferred'|'building'|'not built', ...}}, 'took_s'}. RuntimeError when a
+    front supervises sock_dir."""
+    t0 = time.time()
+    be = Backends(registry_path, sock_dir, publish_hold=publish_hold, build_wait_s=build_wait_s, state_dir=state_dir,
+                  mem_budget_gib=mem_budget_gib, mem_reserve_gib=mem_reserve_gib, max_builds=max_builds)
+    if be.role != 'supervisor':
+        be.close()
+        raise RuntimeError(f'a front supervises {sock_dir}: prebuild on another socket directory')
+    last = 0.0
+    try:
+        while time.time() - t0 < timeout_s:
+            time.sleep(poll_s)
+            with be.lock:
+                pages = [e['id'] for e in be.store.reg.values() if e['kind'] == 'review']
+                served = [p for p in pages if p in be.active and p not in be.pending]
+                busy = bool(be.cands) or bool(be.restoring) or bool(be.queued) or any(p in be.pending for p in be.active)
+                rest = [p for p in pages if p not in served and p not in be.failures and p not in be.deferred]
+            if time.time() - last > 60:
+                last = time.time()
+                log(f'two-port prebuild: {len(served)}/{len(pages)} pages served; {len(be.cands)} builds under way; '
+                    f'{len(be.failures)} failed; {len(be.deferred)} deferred ({time.time() - t0:.0f} s)')
+            if not busy and not rest and time.time() - t0 > 3 * be.tick_s:
+                break
+    finally:
+        with be.lock:
+            out = {}
+            for e in be.store.reg.values():
+                if e['kind'] != 'review':
+                    continue
+                p = e['id']
+                b = be.active.get(p)
+                if b is not None:
+                    out[p] = dict({'state': 'served', 'pid': b.pid, 'socket': b.sock, 'verify': b.verify,
+                                   'swap': be.swaps.get(p)}, **proc_memory(b.pid))
+                elif p in be.cands or p in be.restoring:
+                    c = be.cands.get(p) or be.restoring[p]
+                    out[p] = {'state': 'building', 'pid': c.pid, 'since': _utc(c.started)}
+                elif p in be.failures:
+                    f = be.failures[p]
+                    out[p] = {'state': 'failed', 'error': f['error'], 'log': f['log']}
+                elif p in be.deferred:
+                    out[p] = dict(be.deferred[p], state='deferred')
+                else:
+                    out[p] = {'state': 'not built'}
+        be.close()
+    return {'pages': out, 'took_s': round(time.time() - t0, 1), 'sock_dir': be.sock_dir, 'state_file': be.state_file}
 
 
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -1617,18 +3744,67 @@ def main(argv=None):
     s2.add_argument('--lists-dir', help='the per-person lists a static site with "lists" writes: production passes serve.LISTS_DIR '
                                         '(the review pages\' own), a parity server its <out>/review_lists; none = those routes answer '
                                         '503 (no default: a test server never writes the production lists)')
+    s2.add_argument('--build-wait-s', type=float, default=None,
+                    help=f'seconds a request for a page never built waits before 503 "being built" (default {BUILD_WAIT_S})')
     s2.add_argument('--publish-hold', action='store_true',
                     help='keep a run\'s built pages on their builds while <run>/' + HOLD_FILE + ' exists (an amendment option; '
                          'off = production: a page rebuilt meanwhile shows the marker\'s text)')
-    s3 = sub.add_parser('backend', help='serve the pages of one code tree on a Unix socket (started by serve)')
+    s2.add_argument('--wait-for-ports-s', type=float, default=0.0,
+                    help='seconds a listener port taken by the front before this one is tried again (a restart: this front '
+                         'adopts the backends, then binds as soon as the old one ends)')
+    s2.add_argument('--stop-backends-on-exit', action='store_true',
+                    help='stop the page backends when this front ends (default: they serve on, for the next front to adopt)')
+    s4 = sub.add_parser('prebuild', help='build every review page of a registry in the background on a socket directory, '
+                                         'verify each, and end leaving the backends serving for a front to adopt (a cutover)')
+    s4.add_argument('registry')
+    s4.add_argument('--timeout-s', type=float, default=4 * 3600.0, help='end after this long in any case (default 4 h)')
+    s5 = sub.add_parser('stop-backends', help='stop every page backend of a socket directory no front supervises')
+    s5.add_argument('--sock-dir', required=True)
+    for sp in (s2, s4):
+        if sp is s4:
+            sp.add_argument('--sock-dir', required=True, help='the backends\' sockets, logs and routes (state file)')
+            sp.add_argument('--build-wait-s', type=float, default=None)
+            sp.add_argument('--publish-hold', action='store_true')
+        sp.add_argument('--state-dir', help='node-local directory of the pages\' saved states (page_state; a crashed backend '
+                                            'is replaced from it in seconds); none = a crashed backend is built again')
+        sp.add_argument('--mem-budget-gib', type=float, default=None,
+                        help=f'GiB the page backends may hold together, builds included (default {MEM_BUDGET_GIB:g})')
+        sp.add_argument('--mem-reserve-gib', type=float, default=None,
+                        help=f'GiB of the node\'s MemAvailable a build may never take (default {MEM_RESERVE_GIB:g})')
+        sp.add_argument('--max-builds', type=int, default=None, help=f'page builds at once (default {MAX_BUILDS})')
+    s3 = sub.add_parser('backend', help='serve one page (its listeners) on a Unix socket (started by serve)')
     s3.add_argument('registry')
+    s3.add_argument('--page', required=True)
     s3.add_argument('--tree', required=True)
     s3.add_argument('--socket', required=True)
+    s3.add_argument('--listeners', default='review', help='review, or review,inspection (a greenlit page)')
+    s3.add_argument('--build-wait-s', type=float, default=BUILD_WAIT_S)
     s3.add_argument('--publish-hold', action='store_true')
+    s3.add_argument('--state-dir')
+    s3.add_argument('--restore', action='store_true', help='load each listener from its page\'s saved state first')
+    s3.add_argument('--registry-fallback', help='its front\'s registry snapshot, read when the registry cannot be read')
     a = ap.parse_args(argv)
     if a.cmd == 'backend':
-        serve_backend(a.registry, a.tree, a.socket, publish_hold=a.publish_hold)
+        serve_backend(a.registry, a.page, a.tree, a.socket, publish_hold=a.publish_hold, build_wait_s=a.build_wait_s,
+                      listeners=[x for x in a.listeners.split(',') if x], state_dir=a.state_dir, restore=a.restore,
+                      registry_fallback=a.registry_fallback)
         return 0
+    if a.cmd == 'stop-backends':
+        try:
+            print(json.dumps({'stopped': stop_backends(a.sock_dir)}))
+        except RuntimeError as e:
+            sys.exit(f'two-port stop-backends REFUSED: {e}')
+        return 0
+    if a.cmd == 'prebuild':
+        try:
+            with contextlib.redirect_stdout(sys.stderr):      # the progress on stderr; stdout: the result (JSON) alone
+                res = prebuild(a.registry, a.sock_dir, state_dir=a.state_dir, timeout_s=a.timeout_s,
+                               build_wait_s=a.build_wait_s, mem_budget_gib=a.mem_budget_gib, mem_reserve_gib=a.mem_reserve_gib,
+                               max_builds=a.max_builds, publish_hold=a.publish_hold)
+        except (RuntimeError, ValueError) as e:
+            sys.exit(f'two-port prebuild REFUSED: {e}')
+        print(json.dumps(res, indent=1))
+        return 0 if all(x['state'] == 'served' for x in res['pages'].values()) else 1
     if a.cmd == 'seed':
         pages = seed_from_proc()
         if a.hub:
@@ -1638,8 +3814,11 @@ def main(argv=None):
         print(json.dumps({'pages': pages}, indent=1))
         return 0
     try:
-        serve(a.registry, a.review_port, a.inspection_port, sock_dir=a.sock_dir, publish_hold=a.publish_hold, lists_dir=a.lists_dir)
-    except ValueError as e:                  # a socket directory too long: refused before anything listens
+        serve(a.registry, a.review_port, a.inspection_port, sock_dir=a.sock_dir, publish_hold=a.publish_hold,
+              lists_dir=a.lists_dir, build_wait_s=a.build_wait_s, state_dir=a.state_dir, mem_budget_gib=a.mem_budget_gib,
+              mem_reserve_gib=a.mem_reserve_gib, max_builds=a.max_builds, wait_ports_s=a.wait_for_ports_s,
+              stop_backends_on_exit=a.stop_backends_on_exit)
+    except (ValueError, PortTaken) as e:     # a socket directory too long, a port another front holds: refused
         sys.exit(f'two-port server REFUSED: {e}')
     return 0
 

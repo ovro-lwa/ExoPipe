@@ -49,7 +49,12 @@ with no Phase 2 image of the cell at all; the record covers the 145 with a resid
 admissible now, as it lacks a night of new data: the masters' coverage (`status --stale master_coverage`), not the
 search's removals (B02_DESIGN.md "Step 3c, first review").
 
-python -m exopipe.phase3.lib.catalog.conform_check pulsars <U> <merged attempts> <label>
+The pulsar stage also RECORDS its evidence, PULSAR_EVIDENCE (the rows within their frame beam of an ATNF pulsar, with the
+beam, daytime verdict and position error it used); the per-hour deep night pass (lib/catalog/incremental_deep.py) reads the
+all-nights pass's record as FROZEN evidence: the other nights' rows join the groups and take no verdict (ruling (1) of
+R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS: "no for earlier verdicts"; exclusion is tested live on them).
+
+python -m exopipe.phase3.lib.catalog.conform_check pulsars <U> <merged attempts> <label> [<frozen evidence> <night>]
 python -m exopipe.phase3.lib.catalog.conform_check check <U> <merged attempts> <label> <merged catalogue> [<pulsar record>
     <pulsar removed>]   (deep_chain passes the pulsar stage's recorded copies)
 The chain hands its config overrides to the child in OVERRIDES_ENV (applied as forwarded overrides the step authorized).
@@ -78,6 +83,15 @@ PULSAR_RECORD_COLS = ['action', 'lst', 'scope', 'stokes', 'date', 'pix_x', 'pix_
 PULSAR_GROUPS = 'pulsar_groups.csv'               # every group the stage judged
 PULSAR_GROUP_COLS = ['pulsar', 'n', 'members', 'sep_arcsec', 'r99_arcsec', 'consistent', 'grouping']   # grouping: across-epoch (may rescue) / per-epoch (alone may remove)
 PULSAR_REMOVED = 'master_catalog_pulsar_removed.csv'   # the rows the pulsar stage removed, each with its removal_reason
+# THE PULSAR EVIDENCE (per-hour deep catalog, plan/designs/ROW64_DEEP_PER_HOUR_CATALOG_DESIGN_20261126.md option A, steps 3 and 5;
+# the 10-minute tier's wraps/conform_noise.py EVIDENCE_* in the deep stage's terms): every row the stage judged that lies within
+# its frame beam of an ATNF pulsar, or that a table note names a pulsar for - its catalog strings, the frame beam (deg,
+# repr(float); '' = the beam look-up refused the frame), the frame's daytime verdict ('' = admitted; 'x' = no frame time), the
+# position error the groups use (arcsec, repr(float); '' = not computable), the pulsar its table note names, and the removal
+# rules version it was judged under. Written by every pass (record); a night pass reads the all-nights pass's (frozen).
+PULSAR_EVIDENCE = 'pulsar_evidence.csv'
+EVIDENCE_COLS = ['cand_id', 'lst', 'band', 'stokes', 'date', 'ra', 'dec', 'snr', 'beam_deg', 'day', 'sig_arcsec', 'note_pulsar',
+                 'rules_version']
 MERGED_ATTEMPTS = 'merged_attempts.csv'           # the attempts the merge merged (deep_chain writes it in the pulsars stage)
 RESTORED_TAG = 'R'                                # <S>R_<lst>_<date>_<band>_<n>: a restored row (VM_: a v110 re-admission)
 OVERRIDES_ENV = 'EXOPIPE3_CONFORM_CHECK_OVERRIDES'   # the chain's config overrides, for the module child
@@ -100,8 +114,10 @@ def is_restored(cand_id):
 
 class Refused(SystemExit):
     """A refusal of the stage: exit status 2 with the reason (core.legacy.run maps it to a refused unit)."""
-    def __init__(self, msg):
-        print(f'REFUSED: {msg}', flush=True)
+    def __init__(self, msg, quiet=False):
+        self.reason = msg
+        if not quiet:
+            print(f'REFUSED: {msg}', flush=True)
         super().__init__(2)
 
 
@@ -420,10 +436,88 @@ def restored_row(cols, led, tpd):
     return r
 
 
-def pulsars(U, manifest, label, catalog_dir=None, out=print):
-    """The pulsar stage (module docstring). Returns its counts."""
+def _num_or_none(x, what, path, cid, quiet=False):
+    if x == '':
+        return None
+    try:
+        v = float(x)
+    except ValueError:
+        v = float('nan')
+    if not (math.isfinite(v) and v > 0):
+        raise Refused(f'{path}: {cid}: {what} {x!r} is not a finite positive number - REFUSING', quiet)
+    return v
+
+
+def read_evidence(path, quiet=False):
+    """The pulsar evidence of an all-nights pass (PULSAR_EVIDENCE) as rows for removal_rules.pulsar_consistency(evidence=):
+    beam_deg and sig_arcsec as floats (None for ''). REFUSES a missing or malformed record, a row without a cand_id or a night,
+    and a row judged under another removal rules version (RR.RULES_VERSION: the evidence was recorded by other rules). ``quiet``:
+    the refusal is not printed (a caller that records it, incremental_deep's gate)."""
+    if not path or not os.path.isfile(path):
+        raise Refused(f'no pulsar-evidence record {path!r}: the all-nights deep pass writes it at its pulsar stage '
+                      f'(`exopipe3 catalog --tier deep --run <label>` under catalog_conform.MODE check) - REFUSING', quiet)
+    with open(path, newline='') as f:
+        rd = csv.DictReader(f)
+        rows = list(rd)
+        if rd.fieldnames != EVIDENCE_COLS:
+            raise Refused(f'{path}: not a pulsar-evidence record (columns {EVIDENCE_COLS}) - REFUSING', quiet)
+    out = []
+    for n, r in enumerate(rows, 2):
+        if not r['cand_id'] or len(r['date'] or '') < 10:
+            raise Refused(f'{path}: line {n} holds no cand_id or no night - REFUSING', quiet)
+        if r['rules_version'] != RR.RULES_VERSION:
+            raise Refused(f'{path}: {r["cand_id"]} was judged under removal rules version {r["rules_version"]!r}, this code is '
+                          f'{RR.RULES_VERSION!r}: the evidence was recorded by other rules - a new all-nights pass records it '
+                          f'again - REFUSING', quiet)
+        out.append(dict(r, beam_deg=_num_or_none(r['beam_deg'], 'beam_deg', path, r['cand_id'], quiet),
+                        sig_arcsec=_num_or_none(r['sig_arcsec'], 'sig_arcsec', path, r['cand_id'], quiet)))
+    return out
+
+
+def evidence_rows(rows, cut, day, G, LOC, psr_pos):
+    """The PULSAR_EVIDENCE rows of the stage's rows (``rows``: the merged catalog plus the cut candidates it judged; ``cut``
+    its table decisions naming a pulsar): every row within its frame beam of an ATNF pulsar (after the stage's own first cut,
+    catalog_conform.PULSAR_PRECUT_DEG), or whose table note names a pulsar. The values are the ones pulsar_consistency uses."""
+    c = CFG.catalog_conform
+    P = np.array([RR._unit(pra, pdec) for _pn, (pra, pdec) in sorted(psr_pos.items())]).reshape(-1, 3)
+    cosc = math.cos(math.radians(c.PULSAR_PRECUT_DEG))
+    out = []
+    for i, r in enumerate(rows):
+        m = RR._PSR_NOTE.search((cut.get(i) or (None, ''))[1] or '')
+        note = m.group(1).strip() if m else ''
+        ru = RR._unit(RR.f(r['ra']), RR.f(r['dec']))
+        dots = P @ ru if len(P) and np.all(np.isfinite(ru)) else np.zeros(0)
+        close = dots[dots > cosc]
+        if not len(close) and not note:
+            continue
+        try:
+            beam = float(G.deep_target_beam(r['lst'], r['band'], r['date'][:10], r['stokes']))
+        except Exception:
+            beam = None
+        if not note:                        # the nearest pulsar within the row's own frame beam (the stage's own test)
+            if beam is None or math.degrees(math.acos(max(-1.0, min(1.0, float(close.max()))))) > beam:
+                continue
+        v = day.get((r['stokes'], r['lst'], r['band'], r['date']), 'x')
+        try:
+            sig = float(RR._model_error(r, LOC))
+        except Exception:
+            sig = None
+        out.append(dict(cand_id=r['cand_id'], lst=r['lst'], band=r['band'], stokes=r['stokes'], date=r['date'], ra=r['ra'],
+                        dec=r['dec'], snr=r['snr'], beam_deg=repr(beam) if beam is not None else '',
+                        day=str(v) if v else '', sig_arcsec=repr(sig) if sig is not None and math.isfinite(sig) else '',
+                        note_pulsar=note, rules_version=RR.RULES_VERSION))
+    return out
+
+
+def pulsars(U, manifest, label, catalog_dir=None, out=print, evidence=None, night=None):
+    """The pulsar stage (module docstring). Returns its counts. Every pass writes PULSAR_EVIDENCE (record). ``evidence`` and
+    ``night`` (the per-hour deep night pass, lib/catalog/incremental_deep.py): the run holds the rows of ``night`` alone (else
+    REFUSES), and the all-nights pass's evidence ``evidence`` (read_evidence) joins the pulsars' groups - its rows take no
+    verdict (removal_rules.pulsar_consistency; ruling (1) of R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS)."""
     D = _deps()
     CD = catalog_dir or U
+    if bool(evidence) != bool(night):
+        raise Refused(f'pulsar stage: evidence={evidence!r} with night={night!r}: a night pass names both, no other pass either')
     atts = attempts(manifest, label)
     if not atts:
         raise Refused(f'pulsar stage: no attempt in {manifest}')
@@ -435,6 +529,21 @@ def pulsars(U, manifest, label, catalog_dir=None, out=print):
     if not raw:
         raise Refused(f'pulsar stage: {src} has no rows')
     cols = list(raw[0].keys())
+    ev = []
+    if night:
+        other = sorted({r['date'][:10] for r in raw} - {night})
+        if other:
+            raise Refused(f'pulsar stage: the night pass of {night} holds rows of {len(other)} other night(s), e.g. {other[:3]} '
+                          f'(its merge reads the night view of the attempts) - REFUSING')
+        ev = read_evidence(evidence)
+        mine = [e['cand_id'] for e in ev if e['date'][:10] == night]
+        if mine:
+            raise Refused(f'pulsar stage: the evidence {evidence} holds {len(mine)} row(s) of the night {night} itself, e.g. '
+                          f'{mine[:3]}: the all-nights pass already holds the night - REFUSING')
+        ids = {r['cand_id'] for r in raw}
+        both = sorted(e['cand_id'] for e in ev if e['cand_id'] in ids)
+        if both:
+            raise Refused(f'pulsar stage: {len(both)} evidence row(s) carry a cand_id of this run, e.g. {both[:3]} - REFUSING')
     frames = Frames(atts, label)
     index = {(r['lst'], r['band'], r['stokes'], r['date'], round(RR.f(r['ra']), 5), round(RR.f(r['dec']), 5)): i
              for i, r in enumerate(raw)}
@@ -477,13 +586,15 @@ def pulsars(U, manifest, label, catalog_dir=None, out=print):
                       f'ledger, e.g. {missing[:3]}')
     before = dict(cut)
     members = []
-    if not cut:                             # no table decision names a pulsar: no group to judge
+    day, psr_pos = LazyDay(frames), RR.pulsar_positions()
+    if not cut and not any(e['note_pulsar'] for e in ev):   # no table decision names a pulsar: no group to judge
         n_keep = n_drop = n_psr = 0
         plog = []
     else:
-        n_keep, n_drop, plog, n_psr = RR.pulsar_consistency(rows, cut, LazyDay(frames),
+        n_keep, n_drop, plog, n_psr = RR.pulsar_consistency(rows, cut, day,
                                                             lambda r: D['excluded'](r['lst'], r['band'], r['date']),
-                                                            D['G'], D['LOC'], RR.pulsar_positions(), groups_out=members)
+                                                            D['G'], D['LOC'], psr_pos, groups_out=members, evidence=ev)
+    evid = evidence_rows(rows, before, day, D['G'], D['LOC'], psr_pos)   # this pass's own record (a night pass: its night's)
     restored, removed, rec = [], set(), []
     for i, (x, words) in cut.items():
         if i in cand and not x:             # a cut detection of a consistent group: given back
@@ -502,14 +613,20 @@ def pulsars(U, manifest, label, catalog_dir=None, out=print):
     _write(os.path.join(CD, PULSAR_RECORD), PULSAR_RECORD_COLS, rec)
     _write(os.path.join(CD, PULSAR_REMOVED), cols + ['removal_reason'],
            [dict(rows[i], removal_reason=cut[i][1]) for i in sorted(removed)])
+    nr = len(rows)
     _write(os.path.join(CD, PULSAR_GROUPS), PULSAR_GROUP_COLS,
-           [dict(pulsar=pn, n=n, members='|'.join(rows[i]['cand_id'] for i in mem), sep_arcsec=sep, r99_arcsec=r99,
+           [dict(pulsar=pn, n=n, members='|'.join(rows[i]['cand_id'] if i < nr else f'evidence:{ev[i - nr]["cand_id"]}'
+                                                  for i in mem), sep_arcsec=sep, r99_arcsec=r99,
                  consistent=int(ok), grouping='across-epoch' if kind == 'all' else 'per-epoch')
             for (pn, n, sep, r99, kind), (_pn, mem, ok, _k) in zip(plog, members)])
+    _write(os.path.join(CD, PULSAR_EVIDENCE), EVIDENCE_COLS, evid)
+    used = sorted({ev[i - nr]['cand_id'] for _pn, mem, _ok, _k in members for i in mem if i >= nr})
     out(f'pulsar stage: {n_psr} pulsars in table decisions, {len(plog)} groups; restored {len(restored)} table-cut detections '
         f'of pulsar-consistent sources, removed {len(removed)} pulsar-exempted detections of inconsistent sources; '
-        f'{len(raw)} merged rows -> {len(kept)}', flush=True)
-    return dict(raw=len(raw), kept=len(kept), restored=len(restored), removed=len(removed), groups=len(plog))
+        f'{len(raw)} merged rows -> {len(kept)}; evidence recorded: {len(evid)} rows'
+        + (f'; night {night}: {len(used)} of {len(ev)} frozen evidence rows joined a group' if night else ''), flush=True)
+    return dict(raw=len(raw), kept=len(kept), restored=len(restored), removed=len(removed), groups=len(plog), evidence=len(evid),
+                evidence_used=len(used))
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -783,8 +900,8 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if not ((len(argv) == 4 and argv[0] == 'pulsars') or (len(argv) in (5, 7) and argv[0] == 'check')):
-        raise SystemExit('usage: conform_check pulsars <run dir> <merged attempts> <label> | '
+    if not ((len(argv) in (4, 6) and argv[0] == 'pulsars') or (len(argv) in (5, 7) and argv[0] == 'check')):
+        raise SystemExit('usage: conform_check pulsars <run dir> <merged attempts> <label> [<frozen evidence> <night>] | '
                          'check <run dir> <merged attempts> <label> <merged catalogue> [<pulsar record> <pulsar removed>]')
     from exopipe.phase3.core import env
     env.legacy()
@@ -792,7 +909,7 @@ def main(argv=None):
     if n:
         print(f'conform_check: {n} config override(s) forwarded by the chain', flush=True)
     if argv[0] == 'pulsars':
-        pulsars(argv[1], argv[2], argv[3])
+        pulsars(argv[1], argv[2], argv[3], evidence=argv[4] if len(argv) == 6 else None, night=argv[5] if len(argv) == 6 else None)
     else:
         check(argv[1], argv[2], argv[3], merged=argv[4], pulsar_record=argv[5] if len(argv) == 7 else None,
               pulsar_removed=argv[6] if len(argv) == 7 else None)
