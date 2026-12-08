@@ -93,8 +93,8 @@ class front(_Section):
     """The per-hour front end of `exopipe3 drive` (core/front.py): before an hour's Phase 3 chain, v2 Phase 1 for each subband
     (the CPU path: exopipe/phase1/process_subband.py --mode hour, one Slurm job per subband, all at once), then the wideband
     step (exopipe/phase1/post_process_science.py), then Phase 2 with --defer_email (exopipe/phase2/phase2_controller.py); each a
-    stage with its record, resubmitted on failure (driver.RETRY), refusals recorded. Roots: paths.PHASE1_WRITE_ROOT and
-    paths.PHASE2_WRITE_ROOT (the one root rule); raw input: paths.RAW_ROOT."""
+    stage with its record, resubmitted on failure (driver.RETRY), refusals recorded. Roots: core/front.roots (the one root rule:
+    paths.PHASE1_ROOT / PHASE2_ROOT after the cutover, PHASE1_TEST_ROOT / PHASE2_TEST_ROOT in the window); raw: paths.RAW_ROOT."""
     NULLABLE_KEYS = ('SUBBANDS', 'PYTHON', 'BP_TABLE', 'XY_TABLE')
     # Which hours run it: an hour added (`drive add`, `drive tick --epochs`) while ENABLED is True, decided at its first start
     # and kept in its record; never an hour found by discovery (its Phase 2 has ended). False = the driver as before (Phase 3

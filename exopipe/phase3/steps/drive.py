@@ -21,8 +21,8 @@ Outputs: driver state under driver.ROOT (hours/, finished/, periodic.json, reque
          job record per hour (`exopipe3 run status <job>` shows it); Slurm jobs <driver.JOB_PREFIX><epoch>.s<k> (stage k),
          .fin (the closing steps) and periodic.<name>; with front.ENABLED, the front end of each added hour (core/front.py:
          v2 Phase 1 per subband, the wideband step, Phase 2 --defer_email; jobs <prefix><epoch>.p1.<subband>, .wb, .p2;
-         records under driver.ROOT/front/<epoch>/; Phase 1 and Phase 2 products under paths.PHASE1_WRITE_ROOT and
-         paths.PHASE2_WRITE_ROOT).
+         records under driver.ROOT/front/<epoch>/; Phase 1 and Phase 2 products under the write roots of
+         core/front.roots: the test roots in the refactor window, paths.PHASE1_ROOT / PHASE2_ROOT after the cutover).
 Failure modes: a second driver (refused: LOCK); squeue failing (that pass does nothing); no partition for a tier, no node,
 no space (the hour waits, with the reason in `drive status`); a stage ending error / killed / timeout / out of memory (the
 chain is resubmitted from it, driver.RETRY times, then the hour ends 'failed' and its closing steps run); a refused stage

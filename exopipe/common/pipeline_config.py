@@ -8,9 +8,9 @@ OVRO_LOC = EarthLocation(lat=37.23977727*u.deg, lon=-118.2816667*u.deg, height=1
 # --- Environment & Directories ---
 REQUIRED_CONDA_ENV = 'py38_orca_nkosogor'
 PARENT_OUTPUT_DIR = '/fast/gh/main/' 
-# The roots the per-hour driver's front end passes to Phase 1 and Phase 2 (exopipe/phase3/core/front.py: paths.PHASE1_WRITE_ROOT,
-# paths.PHASE2_WRITE_ROOT and paths.RAW_ROOT of the Phase 3 config, the one root rule) in these variables. Unset (a run by hand):
-# the values below, as before.
+# The roots the per-hour driver's front end passes to Phase 1 and Phase 2 in these variables (exopipe/phase3/core/front.roots:
+# the one root rule over the Phase 3 config's paths - the production roots after the cutover, the test roots in the refactor
+# window - and paths.RAW_ROOT). Unset (a run by hand): the values below, as before.
 PHASE1_ROOT_ENV, PHASE2_ROOT_ENV, RAW_ROOT_ENV = 'EXOPIPE_PHASE1_ROOT', 'EXOPIPE_PHASE2_ROOT', 'EXOPIPE_RAW_ROOT'
 PHASE1_ROOT_OVERRIDE = os.environ.get(PHASE1_ROOT_ENV) or None    # Phase 1's archive root; Phase 2 reads Phase 1 there
 PHASE2_ROOT_OVERRIDE = os.environ.get(PHASE2_ROOT_ENV) or None    # Phase 2's working and archive root

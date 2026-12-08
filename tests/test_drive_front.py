@@ -8,7 +8,7 @@ Phase 2 --defer_email as stage jobs before the hour's Phase 3 chain. Data-free: 
 Checked:
  1. an hour end to end: one job per subband (singleton, no node pinned, the tier's partition, front.RESOURCES), all at once;
     the wideband step after every subband ended; Phase 2 --defer_email after the wideband step; the roots of the one rule
-    (paths.PHASE1_WRITE_ROOT, PHASE2_WRITE_ROOT, RAW_ROOT) passed to every program, Phase 2 reading Phase 1 where Phase 1
+    (front.roots: the test roots in the window; paths.RAW_ROOT) passed to every program, Phase 2 reading Phase 1 where Phase 1
     wrote it; a refused subband recorded (REFUSED.json) and the hour going on; then the hour's Phase 3 chain, reading the
     hour's roots (--set paths.PHASE1_ROOT / PHASE2_ROOT), to its end; a stage job run again does nothing (requeue-safe);
  2. every subband refused: the hour ends 'refused' (no wideband step, no Phase 2, no chain); `drive retry` runs every stage
@@ -18,7 +18,7 @@ Checked:
     the stages not done (and the later ones);
  4. the gates refuse at the first start: no calibration tables (front.BP_TABLE), a test root under a production root (refactor
     window), an unknown subband; nothing is submitted;
- 5. one root: discovery reads paths.PHASE2_WRITE_ROOT (where the front end's Phase 2 writes), not the production root, in the
+ 5. one root: discovery reads front.roots()['phase2'] (where the front end's Phase 2 writes), not the production root, in the
     refactor window; a discovered hour's chain reads its roots; a front-end hour is not discovered a second time;
  6. a wideband step refused (exit 3) ends the hour 'refused'; a wideband record not naming the refused subbands is an error;
     a killed stage (a 'running' record with no live job) is counted and resubmitted;
@@ -286,7 +286,7 @@ def test_one_root_for_discovery():
     with Front('front_disc', FIRST_NIGHT='2026-01-01') as S:
         prod = os.path.join(S.d, 'prod_p2')
         CFG.set('paths.PHASE2_ROOT', prod)
-        assert CFG.paths.PHASE2_WRITE_ROOT == S.p2 and front.roots()['phase2'] == S.p2
+        assert front.roots() == {'phase1': S.p1, 'phase2': S.p2, 'raw': S.raw}, front.roots()
 
         def run(root, lst, date):
             d = os.path.join(root, lst, date, 'Science_20260104_000000', 'QA')

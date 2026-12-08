@@ -4,8 +4,8 @@ step, then Phase 2 with --defer_email, before the hour's Phase 3 chain.
 WHICH HOURS. An hour added (`drive add`, `drive tick --epochs`) while front.ENABLED is True runs the front end, decided at its
 first start and kept in its record (h['front']); an hour found by discovery never does (its Phase 2 has ended).
 
-THE ROOTS (one rule, config/shared.py paths): Phase 1 writes under paths.PHASE1_WRITE_ROOT, Phase 2 reads Phase 1 there and
-writes under paths.PHASE2_WRITE_ROOT, and the driver's discovery reads that same root - the production roots
+THE ROOTS (one rule, roots(), over config/shared.py paths): Phase 1 writes under the Phase 1 write root, Phase 2 reads Phase 1
+there and writes under the Phase 2 write root, and the driver's discovery reads that same root - the production roots
 (paths.PHASE1_ROOT, PHASE2_ROOT) after the cutover (paths.PRODUCTION_WRITES), the test roots (PHASE1_TEST_ROOT,
 PHASE2_TEST_ROOT) in the refactor window. Phase 1 reads its raw input under paths.RAW_ROOT. The roots are resolved once, at the
 hour's first start, written into its spec and passed to every program of the hour in the environment (pipeline_config
@@ -135,9 +135,14 @@ def phase1_run_dir(spec):
 
 
 def roots():
-    """{'phase1', 'phase2', 'raw'}: the roots of a new front-end hour (and of discovery), from the one rule."""
+    """{'phase1', 'phase2', 'raw'}: the roots of a new front-end hour and of discovery - THE ROOT RULE, its only place:
+    paths.PHASE1_ROOT / PHASE2_ROOT when paths.PRODUCTION_WRITES (after the cutover), else paths.PHASE1_TEST_ROOT /
+    PHASE2_TEST_ROOT (the refactor window); the raw root paths.RAW_ROOT either way. (Not a config.Derived key: a derived key
+    must change with each of its inputs, and the root not selected does not change it.)"""
     p = _cfg().paths
-    return {'phase1': p.PHASE1_WRITE_ROOT, 'phase2': p.PHASE2_WRITE_ROOT, 'raw': p.RAW_ROOT}
+    prod = bool(p.PRODUCTION_WRITES)
+    return {'phase1': p.PHASE1_ROOT if prod else p.PHASE1_TEST_ROOT, 'phase2': p.PHASE2_ROOT if prod else p.PHASE2_TEST_ROOT,
+            'raw': p.RAW_ROOT}
 
 
 def root_refusal(rts):

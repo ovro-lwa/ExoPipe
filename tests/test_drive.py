@@ -396,7 +396,7 @@ def test_discovery():
     with Scenario('discover', CHAIN3, FIRST_NIGHT='2026-01-01') as S:
         p2 = os.path.join(S.d, 'p2')
         CFG.set('paths.PHASE2_ROOT', p2)
-        CFG.set('paths.PHASE2_TEST_ROOT', p2)          # discovery reads paths.PHASE2_WRITE_ROOT (the test root in the window)
+        CFG.set('paths.PHASE2_TEST_ROOT', p2)          # discovery reads front.roots() (the test root in the window)
 
         def run(lst, date, name, rec):
             d = os.path.join(p2, lst, date, name, 'QA')

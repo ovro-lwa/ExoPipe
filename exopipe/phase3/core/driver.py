@@ -25,7 +25,7 @@ chain's closing steps (runner.CHAIN_FINALLY: the hour's email).
 EACH PASS (tick, once a minute under `drive loop`):
   1. requests of `drive add` / `drive retry` (files under requests/; the loop is the only writer of the hour records);
   2. discovery (driver.FIRST_NIGHT set): every hour <LST>_<date>, date >= FIRST_NIGHT, whose latest Phase 2 run (under
-     paths.PHASE2_WRITE_ROOT, the root rule) holds driver.PHASE2_READY_FILE (Phase 2's last write in per-hour mode) enters
+     front.roots()['phase2'], the root rule) holds driver.PHASE2_READY_FILE (Phase 2's last write in per-hour mode) enters
      as a 'night' hour (an hour not ready is looked at again after a delay doubling up to driver.DISCOVER_BACKOFF_MAX_S);
   3. squeue once (a failed squeue: nothing is done this pass); sacct for the jobs that ended (state, exit, elapsed, peak memory,
      node: recorded per submission, requirement 8 of the design);
@@ -48,8 +48,8 @@ Every pass with --dry-run prints the actions and the sbatch command lines, submi
 THE FRONT END (core/front.py; front.ENABLED). An hour added while it is enabled first runs v2 Phase 1 for each subband, the
 wideband step and Phase 2 with --defer_email, each a stage job with its own record, resubmission and refusal record (state
 'front', a window place of its tier); then it waits for its Phase 3 chain as above. Phase 1, Phase 2 and discovery share one
-root rule (paths.PHASE1_WRITE_ROOT, PHASE2_WRITE_ROOT: the test roots in the refactor window, the production roots after the
-cutover); the chain of such an hour reads its own roots (front.chain_forward).
+root rule (front.roots: the test roots in the refactor window, the production roots after the cutover); the chain of such an
+hour reads its own roots (front.chain_forward).
 
 Not here (design, other items): page-build coalescing (the publish builder: the chain's pages step is the build request); the
 Phase 1 deadline alarm and the discovery of raw hours (the front end runs the hours added to it); Slurm configuration (plan
@@ -1128,10 +1128,10 @@ def submit_waiting(ps, hours):
 # ---------------------------------------------------------------------------------------------------------------------
 
 def phase2_ready(lst, date):
-    """(ready, phase-2 run dir or None, why): the hour's latest Phase 2 run under paths.PHASE2_WRITE_ROOT (the root rule:
+    """(ready, phase-2 run dir or None, why): the hour's latest Phase 2 run under front.roots()['phase2'] (the root rule:
     where v2 Phase 2 writes) holds driver.PHASE2_READY_FILE naming this hour."""
-    from exopipe.phase3.core import inputs
-    sci = inputs.latest_science_dir(lst, date, _cfg().paths.PHASE2_WRITE_ROOT)
+    from exopipe.phase3.core import front, inputs
+    sci = inputs.latest_science_dir(lst, date, front.roots()['phase2'])
     if not sci:
         return False, None, 'no Phase 2 run directory'
     p = os.path.join(sci, _cfg().driver.PHASE2_READY_FILE)
@@ -1148,8 +1148,9 @@ def discover(ps, hours, known):
     first = cfg.driver.FIRST_NIGHT
     if not first:
         return
-    from exopipe.phase3.core import cells
-    p2 = cfg.paths.PHASE2_WRITE_ROOT                # the root rule (config/shared.py paths): where v2 Phase 2 writes
+    from exopipe.phase3.core import cells, front
+    rts = front.roots()                             # the root rule (config/shared.py paths): where v2 Phase 2 writes
+    p2 = rts['phase2']
     now, poll, cap = time.time(), float(cfg.driver.POLL_S), float(cfg.driver.DISCOVER_BACKOFF_MAX_S)
     for lst in cells.LSTS:
         d = os.path.join(p2, lst)
@@ -1172,7 +1173,7 @@ def discover(ps, hours, known):
             _NOT_READY.pop(epoch, None)
             h = new_hour(epoch, 'night', 'discovered')
             h['phase2_run'] = sci
-            h['roots'] = {'phase1': cfg.paths.PHASE1_WRITE_ROOT, 'phase2': p2}   # its chain reads them (front.chain_forward)
+            h['roots'] = {'phase1': rts['phase1'], 'phase2': p2}   # its chain reads them (front.chain_forward)
             hours[epoch] = h
             known.add(epoch)
             ps.changed.add(epoch)
