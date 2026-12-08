@@ -87,3 +87,46 @@ class driver(_Section):
     # got no SIGTERM (2026-11-24, Slurm 24.05.2: job 264102 SIGKILLed after 30 s; with srun, jobs 264227 and 264229 got
     # SIGTERM at scancel and at the time limit). '' = no step (the command runs in the batch script).
     SRUN = 'srun'
+
+
+class front(_Section):
+    """The per-hour front end of `exopipe3 drive` (core/front.py): before an hour's Phase 3 chain, v2 Phase 1 for each subband
+    (the CPU path: exopipe/phase1/process_subband.py --mode hour, one Slurm job per subband, all at once), then the wideband
+    step (exopipe/phase1/post_process_science.py), then Phase 2 with --defer_email (exopipe/phase2/phase2_controller.py); each a
+    stage with its record, resubmitted on failure (driver.RETRY), refusals recorded. Roots: paths.PHASE1_WRITE_ROOT and
+    paths.PHASE2_WRITE_ROOT (the one root rule); raw input: paths.RAW_ROOT."""
+    NULLABLE_KEYS = ('SUBBANDS', 'PYTHON', 'BP_TABLE', 'XY_TABLE')
+    # Which hours run it: an hour added (`drive add`, `drive tick --epochs`) while ENABLED is True, decided at its first start
+    # and kept in its record; never an hour found by discovery (its Phase 2 has ended). False = the driver as before (Phase 3
+    # only). Whether a first night may run CPU Phase 1 is Gregg's call (plan/CUTOVER_REMAINING_REBASELINE_20261208.md Track 1
+    # step 4).
+    ENABLED = False
+    # Phase 1 subbands of an hour; None = instrument.ALL_SUBBANDS (the 15 of 18-82 MHz; 13 MHz is never processed)
+    SUBBANDS = None
+    # Interpreter of Phase 1, the wideband step and Phase 2; None = the driver's own (sys.executable). Phase 1 runs in
+    # pipeline_config.REQUIRED_CONDA_ENV (py38_orca_nkosogor).
+    PYTHON = None
+    # Phase 1's calibration tables (process_subband --bp_table / --xy_table; pipeline_controller.pre_flight_audit requires
+    # both for a full run). None = not chosen: the front end refuses the hour, naming the key (which tables a night uses is
+    # not settled).
+    BP_TABLE = None
+    XY_TABLE = None
+    # Phase 1 flags as configured (pipeline_controller's worker flags): any of --peel_sky, --peel_rfi, --hot_baselines,
+    # --leakage <table>, --skip-cleanup, --targets <csv>..., --catalog <csv>. () = none: no peeling, no hot-baseline step.
+    PHASE1_FLAGS = ()
+    # The wideband step's flags (post_process_science.py --targets <csv>..., --catalog <csv>); --run_dir is the front end's
+    WIDEBAND_FLAGS = ()
+    # Phase 2's flags besides --lst, --date, --run_label and --defer_email (always given). --phase1_wait_max 0: Phase 2 starts
+    # only after every subband stage ended done or refused, so its own wait for Phase 1 (7200 s by default) could only hold
+    # the job; a subband still missing then is an error of the hour.
+    PHASE2_FLAGS = ('--phase1_wait_max', '0')
+    # The programs: a path under the package root, then fixed arguments (the data-free tests point them at a fake)
+    PHASE1_PROGRAM = ('exopipe/phase1/process_subband.py', '--mode', 'hour')
+    WIDEBAND_PROGRAM = ('exopipe/phase1/post_process_science.py',)
+    PHASE2_PROGRAM = ('exopipe/phase2/phase2_controller.py',)
+    # Slurm resources per stage kind. Not measured. phase1: the Pipe_ and Image jobs of an exclusive node
+    # (pipeline_config.get_image_resources: 32 CPUs, 128 GB); with --peel_sky or --peel_rfi the Peel array ran 4 sets at once
+    # at 8 CPUs and 90 GB each, so 360G then. wideband: the Science_Agg job (16 CPUs, 64 GB).
+    RESOURCES = {'phase1': {'cpus': 32, 'mem': '128G', 'time': '08:00:00'},
+                 'wideband': {'cpus': 16, 'mem': '64G', 'time': '04:00:00'},
+                 'phase2': {'cpus': 32, 'mem': '200G', 'time': '08:00:00'}}

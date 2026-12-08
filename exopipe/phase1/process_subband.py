@@ -14,6 +14,7 @@ import os
 import sys
 import socket
 import shutil
+import time
 import logging
 import glob
 import subprocess
@@ -420,10 +421,12 @@ def generate_local_movies(work_dir, freq_str, snap_source_dir=None):
 # STAGE 1: SETUP (NVMe)
 # =============================================================================
 
-def run_stage_setup(args):
+def run_stage_setup(args, submit=True):
     """
     Stage 1: Copy raw data to NVMe, flag, calibrate, then submit Peel + Image.
     All work happens on /fast/ (NVMe).
+    submit=False (run_stage_hour): nothing is submitted; returns the work directory once the state and the peel list are
+    written.
     """
     logger.info(f"--- STAGE 1: SETUP ({args.subband} | {args.run_label}) ---")
 
@@ -484,6 +487,8 @@ def run_stage_setup(args):
     with open("peel_list.txt", "w") as f:
         for ms in valid_ms_files:
             f.write(f"{ms}\n")
+    if not submit:
+        return work_dir
 
     # 5. Submit Peel stage as Slurm array job (same node)
     current_node = os.environ.get('SLURMD_NODENAME', 'localhost')
@@ -1338,13 +1343,105 @@ def run_stage_image(args):
 
 
 # =============================================================================
+# ONE JOB PER SUBBAND-HOUR (the per-hour driver's front end)
+# =============================================================================
+
+PEEL_CONCURRENCY = 4   # sets peeled at once by one subband: the Peel array's '%4' (run_stage_setup's sbatch --array=0-N%4)
+
+
+def hour_utc_range(lst_label, date_str):
+    """(start, end) of LST hour lst_label ('14h') dated date_str (YYYY-MM-DD), as 'YYYY-MM-DD:HH:MM:SS.sss' UTC strings, by
+    pipeline_controller's own rule: LSTScheduler.parse_range('<hh>h-<hh+1>h', date_str), then generate_jobs, which must give
+    exactly one segment, labelled lst_label and starting on date_str (else ValueError)."""
+    from exopipe.phase1.pipeline_controller import LSTScheduler
+    hh = int(str(lst_label).rstrip('h'))
+    sch = LSTScheduler()
+    t0, t1 = sch.parse_range(f"{hh:02d}h-{hh + 1:02d}h", date_str)
+    jobs = sch.generate_jobs(t0, t1)
+    got = [(j['lst_label'], j['start'].isot, j['end'].isot) for j in jobs]
+    if len(jobs) != 1 or jobs[0]['lst_label'] != lst_label or _obs_date(jobs[0]['start'].isot) != date_str:
+        raise ValueError(f"LST hour {lst_label} of {date_str}: pipeline_controller's segmentation gives {got}, not one "
+                         f"segment {lst_label} starting on {date_str}")
+    return jobs[0]['start'].isot.replace('T', ':'), jobs[0]['end'].isot.replace('T', ':')
+
+
+def run_stage_hour(args):
+    """--mode hour: the three stages of one subband-hour in THIS job, for a launcher that runs a subband as one Slurm job (the
+    per-hour driver's front end, exopipe/phase3/core/front.py); nothing is submitted. Setup as run_stage_setup (without its
+    two sbatch calls); then the Peel of every staged set, PEEL_CONCURRENCY at a time, each a `--mode peel` process as its
+    array task (SLURM_ARRAY_TASK_ID; log logs/Peel_<i>.log) - none when neither --peel_sky nor --peel_rfi is given, since
+    such a task does nothing; then, only when every peel ended 0 (the Image job's afterok), `--mode image` (logs/Image.log).
+    The hour is --lst_label and --hour_date (hour_utc_range: pipeline_controller's rule) unless --start_time and --end_time
+    are given. Exit: the image stage's (0 complete: its archive step wrote COMPLETED.json; exclusions.REFUSED_EXIT_CODE
+    refused: REFUSED.json written), setup's (a refusal; 0 for the skipped 13 MHz), or 1 (a failed peel, a bad hour)."""
+    if not (args.start_time and args.end_time):
+        if not (args.lst_label and getattr(args, 'hour_date', None)):
+            logger.error("--mode hour needs --lst_label and --hour_date (or --start_time and --end_time)")
+            sys.exit(1)
+        try:
+            args.start_time, args.end_time = hour_utc_range(args.lst_label, args.hour_date)
+        except ValueError as e:
+            logger.error(str(e))
+            sys.exit(1)
+    logger.info(f"--- HOUR MODE ({args.subband} | {args.lst_label} | {args.start_time} to {args.end_time} | "
+                f"{args.run_label}) ---")
+    work_dir = run_stage_setup(args, submit=False)
+    log_dir = os.path.join(config.LUSTRE_ARCHIVE_DIR, args.lst_label, _obs_date(args.start_time), args.run_label,
+                           args.subband, "logs")
+    os.makedirs(log_dir, exist_ok=True)
+    script = os.path.abspath(__file__)
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.path.dirname(script) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+
+    def start(mode, log, task=None):
+        e = dict(env)
+        if task is not None:
+            e["SLURM_ARRAY_TASK_ID"] = str(task)
+        out = open(log, "a")
+        p = subprocess.Popen([sys.executable, "-u", script, "--mode", mode, "--work_dir", work_dir], stdout=out,
+                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=e, cwd=os.path.dirname(script))
+        return p, out
+
+    with open(os.path.join(work_dir, "peel_list.txt")) as f:
+        n_sets = len(f.read().splitlines())
+    if args.peel_sky or args.peel_rfi:
+        todo, running, failed = list(range(n_sets)), {}, []
+        logger.info(f"Peel: {n_sets} sets, {PEEL_CONCURRENCY} at a time (logs {log_dir}/Peel_<i>.log)")
+        while todo or running:
+            while todo and len(running) < PEEL_CONCURRENCY:
+                i = todo.pop(0)
+                running[i] = start("peel", os.path.join(log_dir, f"Peel_{i}.log"), i)
+            for i, (p, out) in list(running.items()):
+                rc = p.poll()
+                if rc is not None:
+                    out.close()
+                    del running[i]
+                    if rc != 0:
+                        failed.append((i, rc))
+            if running:
+                time.sleep(2)
+        if failed:
+            logger.error(f"Peel failed for {len(failed)} of {n_sets} sets (task, exit): {failed[:20]}; no image (the "
+                         f"Image job's afterok); this attempt does not complete")
+            sys.exit(1)
+    else:
+        logger.info(f"Peel: neither --peel_sky nor --peel_rfi; the {n_sets} sets are not peeled")
+    p, out = start("image", os.path.join(log_dir, "Image.log"))
+    rc = p.wait()
+    out.close()
+    logger.info(f"Image stage ended with exit {rc} (log {log_dir}/Image.log)")
+    sys.exit(rc)
+
+
+# =============================================================================
 # MAIN
 # =============================================================================
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="OVRO-LWA Per-Subband Pipeline Worker")
 
-    parser.add_argument("--mode", default="setup", choices=["setup", "peel", "image"])
+    parser.add_argument("--mode", default="setup", choices=["setup", "peel", "image", "hour"])
+    parser.add_argument("--hour_date", help="--mode hour: the UTC date of the LST hour --lst_label (YYYY-MM-DD)")
     parser.add_argument("--work_dir")
     parser.add_argument("--subband")
     parser.add_argument("--start_time")
@@ -1385,3 +1482,5 @@ if __name__ == "__main__":
         run_stage_peel(args)
     elif args.mode == "image":
         run_stage_image(args)
+    elif args.mode == "hour":
+        run_stage_hour(args)

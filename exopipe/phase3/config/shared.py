@@ -7,7 +7,7 @@ file named by EXOPIPE3_SITE). Edit a value here and it applies to every step; pe
 """
 import os
 
-from exopipe.phase3.config import _Section
+from exopipe.phase3.config import Derived, _Section
 
 
 class instrument(_Section):
@@ -40,6 +40,23 @@ class paths(_Section):
     # same <LST>/<date>/Run_*/<subband>/ layout as PHASE1_ROOT. Protected like the cell list it goes with.
     SNAPSHOT_GPU_FRAME_ROOT = '/lustre/pipeline/snapshots_gpu_pipeline'
     PHASE2_ROOT = '/lustre/pipeline/exopipe/phase2'
+    # THE ROOT RULE of the per-hour front end and of the driver's discovery (core/front.py, core/driver.discover): v2 Phase 1
+    # and Phase 2 write, and the driver discovers hours, ONLY under PHASE1_WRITE_ROOT and PHASE2_WRITE_ROOT. After the cutover
+    # (PRODUCTION_WRITES True) these are PHASE1_ROOT and PHASE2_ROOT; in the refactor window, the test roots below (core/front
+    # refuses a test root that holds or lies under PHASE1_ROOT, PHASE2_ROOT or a PRODUCTION_ROOTS entry). The front end passes
+    # them to Phase 1 and Phase 2 in the environment (exopipe/common/pipeline_config.py PHASE1_ROOT_ENV, PHASE2_ROOT_ENV), and
+    # the Phase 3 chain of such an hour reads them as its paths.PHASE1_ROOT / PHASE2_ROOT (core/front.chain_forward).
+    PHASE1_TEST_ROOT = '/lustre/gh/main/exopipe_v2_test/phase1'
+    PHASE2_TEST_ROOT = '/lustre/gh/main/exopipe_v2_test/phase2'
+    PHASE1_WRITE_ROOT = Derived(('paths.PRODUCTION_WRITES', 'paths.PHASE1_ROOT', 'paths.PHASE1_TEST_ROOT'),
+                                lambda production, root, test: root if production else test)
+    PHASE2_WRITE_ROOT = Derived(('paths.PRODUCTION_WRITES', 'paths.PHASE2_ROOT', 'paths.PHASE2_TEST_ROOT'),
+                                lambda production, root, test: root if production else test)
+    # Raw input of Phase 1 in the front end: <RAW_ROOT>/<subband>/<UT date>/<UT hour>/<set>.ms or .ms.tar, the 10-s sets
+    # averaged by the observatory (exopipe/phase2/pipeline_utils.find_archive_files_for_subband; passed as pipeline_config
+    # RAW_ROOT_ENV). The other raw route (a v2 reader of the tarred 10-s sets of /lustre/pipeline/slow) is not chosen and has
+    # no reader. retention.RAW_ROOT names the same tree for the retention step (its own key).
+    RAW_ROOT = '/lustre/pipeline/night-time/averaged'
     PHASE3_ARCHIVE_ROOT = '/lustre/pipeline/exopipe/phase3'
     DATA_DECISIONS = '/lustre/gh/main/clv15/data_decisions.csv'    # Gregg's exclusions (read only; core/exclusions)
     FIX_LEDGER = '/lustre/gh/main/clv15/fix_ledger.csv'            # Gregg's ruling ledger (read only; --ruling-for IDs)

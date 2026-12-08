@@ -148,6 +148,10 @@ jobs:
         run: python tests/test_forced_tier_serve.py
       - name: per-hour driver (fake Slurm; catch-up windows, failed-parent resubmission, space booking, requeue resume, periodic jobs)
         run: python tests/test_drive.py
+      - name: per-hour driver front end (fake Slurm, fake Phase 1/wideband/Phase 2; one root rule, refusals, resubmission, retry, gates, discovery root)
+        run: python tests/test_drive_front.py
+      - name: Phase 1 one-job subband-hour mode (process_subband --mode hour; peel 4 at a time, image after, refusals, the hour from its LST label)
+        run: python tests/test_phase1_hour_mode.py
       - name: space gate of every writer step (Lustre quota headroom and free space, statvfs elsewhere; codes, bookings, sticky gate, cli wiring)
         run: python tests/test_space_gate.py
       - name: two-week retention of the raw night data (retention table, holds, dry-run manifest, the ruled delete and its refusals)

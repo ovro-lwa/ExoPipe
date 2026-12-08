@@ -24,9 +24,9 @@ chain's closing steps (runner.CHAIN_FINALLY: the hour's email).
 
 EACH PASS (tick, once a minute under `drive loop`):
   1. requests of `drive add` / `drive retry` (files under requests/; the loop is the only writer of the hour records);
-  2. discovery (driver.FIRST_NIGHT set): every hour <LST>_<date>, date >= FIRST_NIGHT, whose latest Phase 2 run holds
-     driver.PHASE2_READY_FILE (Phase 2's last write in per-hour mode) enters as a 'night' hour (an hour not ready is looked
-     at again after a delay doubling up to driver.DISCOVER_BACKOFF_MAX_S);
+  2. discovery (driver.FIRST_NIGHT set): every hour <LST>_<date>, date >= FIRST_NIGHT, whose latest Phase 2 run (under
+     paths.PHASE2_WRITE_ROOT, the root rule) holds driver.PHASE2_READY_FILE (Phase 2's last write in per-hour mode) enters
+     as a 'night' hour (an hour not ready is looked at again after a delay doubling up to driver.DISCOVER_BACKOFF_MAX_S);
   3. squeue once (a failed squeue: nothing is done this pass); sacct for the jobs that ended (state, exit, elapsed, peak memory,
      node: recorded per submission, requirement 8 of the design);
   4. each hour in flight, from its record: the first step not done, no-input or cells-refused is the open step. A live job
@@ -45,8 +45,15 @@ EACH PASS (tick, once a minute under `drive loop`):
 Each hour record is written as soon as a submission, cancellation or runner job is made, not only at the end of the pass.
 Every pass with --dry-run prints the actions and the sbatch command lines, submits and cancels nothing and writes nothing.
 
+THE FRONT END (core/front.py; front.ENABLED). An hour added while it is enabled first runs v2 Phase 1 for each subband, the
+wideband step and Phase 2 with --defer_email, each a stage job with its own record, resubmission and refusal record (state
+'front', a window place of its tier); then it waits for its Phase 3 chain as above. Phase 1, Phase 2 and discovery share one
+root rule (paths.PHASE1_WRITE_ROOT, PHASE2_WRITE_ROOT: the test roots in the refactor window, the production roots after the
+cutover); the chain of such an hour reads its own roots (front.chain_forward).
+
 Not here (design, other items): page-build coalescing (the publish builder: the chain's pages step is the build request); the
-Phase 1 deadline alarm (Phase 1 is not driven yet); Slurm configuration (plan step 1: partitions, CpuSpecList, licences).
+Phase 1 deadline alarm and the discovery of raw hours (the front end runs the hours added to it); Slurm configuration (plan
+step 1: partitions, CpuSpecList, licences).
 """
 import datetime
 import fcntl
@@ -71,8 +78,9 @@ CELLS_REFUSED = 'cells-refused'           # runner.CELLS_REFUSED: a step (or ite
 DONE_STEP = ('done', 'no-input', CELLS_REFUSED)
 CHAIN_END = ('done', 'no-input', 'refused', 'failed', CELLS_REFUSED)    # item statuses that end an hour (runner.TERMINAL)
 TIERS = ('night', 'backlog')
-IN_FLIGHT = ('active', 'closing')
-# hour states: waiting -> active -> closing (the closing job) -> accounting (every submission's sacct record) -> finished
+IN_FLIGHT = ('active', 'closing', 'front')     # 'front': core/front.py, before the chain
+# hour states: waiting -> active -> closing (the closing job) -> accounting (every submission's sacct record) -> finished;
+# an hour that runs the front end first: waiting -> front -> waiting -> active ..., or front -> accounting (refused, failed)
 DEP_NEVER = 'DependencyNeverSatisfied'
 STALE_ACCT_S = 86400                       # s: a submission sacct still does not list after this is recorded 'unknown'
 _DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
@@ -766,6 +774,10 @@ def mark_failed(ps, h, j, rec, k, why):
 
 def advance(ps, h):
     """One hour in flight: act on its record and its live jobs (module docstring, pass step 4)."""
+    if h['state'] == 'front':
+        from exopipe.phase3.core import front
+        front.advance(ps, h)
+        return
     cfg = _cfg()
     r = _runner()
     epoch = h['epoch']
@@ -1034,7 +1046,10 @@ def _order_key(h):
 
 def start_hour(ps, hours, h):
     """Book space, pick the node, create the hour's runner job (first start only) and submit its chain. False when the hour
-    must wait (the reason is recorded)."""
+    must wait (the reason is recorded). An hour that runs the front end (front.wanted) starts that instead."""
+    from exopipe.phase3.core import front
+    if front.wanted(h):
+        return front.start(ps, hours, h)
     cfg = _cfg()
     r = _runner()
     part = ps.partition_of(h['tier'])
@@ -1050,7 +1065,7 @@ def start_hour(ps, hours, h):
         return False
     h.update(node=node, booking=booking, waiting_reason=None)
     ps.act(f'START {h["epoch"]} ({h["tier"]}) on {node}; booked ' + ', '.join(f'{k} {_gb(b)}' for k, b in booking.items()))
-    forward = ps.step_forward + ['--resume']
+    forward = ps.step_forward + ['--resume'] + front.chain_forward(h)
     if h.get('job'):
         j = r.load_job(h['job'])
     elif ps.dry:
@@ -1113,9 +1128,10 @@ def submit_waiting(ps, hours):
 # ---------------------------------------------------------------------------------------------------------------------
 
 def phase2_ready(lst, date):
-    """(ready, phase-2 run dir or None, why): the hour's latest Phase 2 run holds driver.PHASE2_READY_FILE naming this hour."""
+    """(ready, phase-2 run dir or None, why): the hour's latest Phase 2 run under paths.PHASE2_WRITE_ROOT (the root rule:
+    where v2 Phase 2 writes) holds driver.PHASE2_READY_FILE naming this hour."""
     from exopipe.phase3.core import inputs
-    sci = inputs.latest_science_dir(lst, date)
+    sci = inputs.latest_science_dir(lst, date, _cfg().paths.PHASE2_WRITE_ROOT)
     if not sci:
         return False, None, 'no Phase 2 run directory'
     p = os.path.join(sci, _cfg().driver.PHASE2_READY_FILE)
@@ -1133,7 +1149,7 @@ def discover(ps, hours, known):
     if not first:
         return
     from exopipe.phase3.core import cells
-    p2 = cfg.paths.PHASE2_ROOT
+    p2 = cfg.paths.PHASE2_WRITE_ROOT                # the root rule (config/shared.py paths): where v2 Phase 2 writes
     now, poll, cap = time.time(), float(cfg.driver.POLL_S), float(cfg.driver.DISCOVER_BACKOFF_MAX_S)
     for lst in cells.LSTS:
         d = os.path.join(p2, lst)
@@ -1156,6 +1172,7 @@ def discover(ps, hours, known):
             _NOT_READY.pop(epoch, None)
             h = new_hour(epoch, 'night', 'discovered')
             h['phase2_run'] = sci
+            h['roots'] = {'phase1': cfg.paths.PHASE1_WRITE_ROOT, 'phase2': p2}   # its chain reads them (front.chain_forward)
             hours[epoch] = h
             known.add(epoch)
             ps.changed.add(epoch)
@@ -1208,6 +1225,10 @@ def retry_hour(ps, hours, epoch):
     h = _rjson(hour_path(epoch, finished=True))
     if not h:
         ps.out(f'{epoch}: no finished hour of the driver; nothing to retry')
+        return
+    if h.get('front') and not h.get('job'):        # it ended in its front end, before its chain had a runner job
+        from exopipe.phase3.core import front
+        front.retry(ps, hours, h)
         return
     r = _runner()
     rec = r.item_state(h['job'], epoch) if h.get('job') else {}
@@ -1421,6 +1442,9 @@ def status_lines(live=None, epochs=None, finished=False):
             line += ' booked ' + ','.join(f'{k} {_gb(b)}' for k, b in h['booking'].items())
         if h.get('outcome'):
             line += f' outcome {h["outcome"]}'
+        if h.get('front'):
+            from exopipe.phase3.core import front
+            line += front.status_text(h, ps.live)
         if h.get('waiting_reason') and h['state'] == 'waiting':
             line += f' waiting: {h["waiting_reason"]}'
         out.append(line)
