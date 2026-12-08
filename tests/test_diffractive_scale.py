@@ -314,11 +314,11 @@ class Hour:
         return dict(path=f'synthetic/{band}', sha256='0' * 64, band=band, date=DATE, lst=LST, prov=prov, arrays=arr,
                     names=[str(x) for x in a['source_names']])
 
-    def record(self, drop=None, extra_unsolved=None, third_order=False):
+    def record(self, drop=None, extra_unsolved=None, third_order=False, block_terms=False):
         """drop: {band: [source names absent from that subband's file]}; extra_unsolved: {band: {source: snapshots}};
-        third_order: the --third-order option."""
+        third_order: the --third-order option; block_terms: the --block-instrument-terms option."""
         red = [self.reduced(b, self.arrays(b, (drop or {}).get(b, ()), (extra_unsolved or {}).get(b))) for b in self.bands]
-        return ds.analyze_hour(red, third_order=third_order)
+        return ds.analyze_hour(red, third_order=third_order, block_instrument_terms=block_terms)
 
     def _use_valid(self, name):
         A = self.enu.shape[0]
@@ -536,6 +536,8 @@ def test_recovers_an_isotropic_screen_beta_1_89():
     s, _ = check_recovery('isotropic, 8 subbands 18-82 MHz', rec, h, 'SynIso')
     # the nu^-3 term is off by default (review 2026-12-08), and each record says so
     assert rec['third_order_requested'] is False and rec['third_order_term'] is False
+    # the delay and constant are held once per hour by default (review 2026-12-08), and each record says so
+    assert rec['instrument_terms'] == s['tec_fit']['instrument_terms'] == 'once per hour' and rec['refused_subbands'] == []
     assert s['third_order_term'] is False and s['tec_fit']['e3_rms_rad_60MHz'] is None
     assert rec['status'] == 'measured' and rec['combined']['n_sources'] == 1 and not rec['combined']['reasons']
     # the second fit, subbands above 40 MHz only (46-82 MHz here), recovers the same screen
@@ -599,6 +601,21 @@ def test_the_third_order_option_and_its_per_antenna_rule():
                   f'antenna valid only above 40 MHz gets no term and its dT is exact to '
                   f'{np.max(np.abs(on["dT"][2] - tec[2])):.1e} milli-TECU')
 
+
+def test_instrument_terms_per_block_on_request():
+    """--block-instrument-terms (the design's version): each antenna's delay and constant per 10-minute block instead of once
+    per hour.  The same screen is recovered either way; the record and the night row say which was used, and the
+    non-dispersive diagnostic (the per-block instrumental phase) is given only with the per-block terms."""
+    h, rec0 = hour_iso()
+    rec = h.record(block_terms=True)
+    s, _ = check_recovery('isotropic, 8 subbands 18-82 MHz, --block-instrument-terms', rec, h, 'SynIso')
+    s0 = _src(rec0, 'SynIso')
+    assert rec['instrument_terms'] == s['tec_fit']['instrument_terms'] == 'per 10-minute block'
+    assert ds.night_row(rec, 'x.json')['instrument_terms'] == 'per 10-minute block'
+    assert ds.night_row(rec0, 'x.json')['instrument_terms'] == 'once per hour'
+    assert np.isfinite(s['nondispersive_D1km_60MHz_rad2']) and 'nondispersive_reason' not in s
+    REPORT.append(f'instrument terms: D(1 km, 60 MHz, slant) {s0["D1km_60MHz_slant_rad2"]:.4e} rad^2 once per hour, '
+                  f'{s["D1km_60MHz_slant_rad2"]:.4e} per 10-minute block; beta {s0["beta"]:.3f} and {s["beta"]:.3f}')
 
 def test_errors_suited_to_a_median_and_from_the_full_covariance():
     """A bin's error is an order-statistic error of its median (review 2026-12-08: 1.2533 std / sqrt(n) overstated it up to
@@ -770,7 +787,7 @@ def test_slant_vertical_frequency_scaling_and_secondary_columns():
     assert 'IGRF' in s['field_angle_reason']
     assert len(s['tenmin']) == 6 and all(np.isfinite(t['D1km_60MHz_vertical_rad2']) for t in s['tenmin'])
     assert np.isfinite(s['beta_err_jackknife']) and np.isfinite(s['r_diff_60MHz_vertical_err_jackknife_m'])
-    assert np.isfinite(s['nondispersive_D1km_60MHz_rad2']) or s['nondispersive_curve'] == []
+    assert s['nondispersive_D1km_60MHz_rad2'] is None and 'once per hour' in s['nondispersive_reason']
     c = rec['combined']
     assert abs(c['D1km_60MHz_vertical_rad2'] / s['D1km_60MHz_vertical_rad2'] - 1) < 1e-12
     assert abs(c['beta'] - b) < 0.02, (c['beta'], b)
@@ -1134,7 +1151,7 @@ def test_command_line_end_to_end():
     meta['schema_version'] = 1
     schema1['metadata_json'] = np.array(json.dumps(meta))
     refusals = []
-    for label, bad, why in (('in the fit', _small_peel_arrays('50MHz'), ''), ('in a reduction', schema1, 'schema_version')):
+    for label, bad, why in (('in the fit', _small_peel_arrays('50MHz'), ''),):
         write_peel_file(root, '50MHz', bad)
         p = _cli('run', root, '--out', out1, '--positions', POSITIONS_CSV, '--decisions', dd, '--no-plot')
         assert p.returncode == ds.REFUSED_EXIT_CODE and 'REFUSED hour 03h' in p.stdout, (label, p.returncode, p.stdout[-2000:])
@@ -1147,13 +1164,44 @@ def test_command_line_end_to_end():
         assert len(rows) == 1 and rows[0]['status'] == 'measured' and rows[0]['record'] == os.path.basename(recp), rows
         assert rows[0]['refusal'].startswith('this run refused the hour') and why in rows[0]['refusal'], rows[0]['refusal']
         refusals.append(f'{label}: ...{rows[0]["refusal"][-150:]}')
-    os.remove(os.path.join(root, '50MHz', 'peeling_solutions', f'50MHz_{DATE}_{LST}_sky.npz'))
-    # reduce: all inputs or none
+    # a refused band-hour (review 2026-12-08: a one-snapshot file) is left out; the hour is fitted from the remaining
+    # subbands; the record and the night table list it with its input path and reason; nothing of it is written; exit code 3
+    one = write_peel_file(root, '50MHz', _small_peel_arrays('50MHz', A=352, T=1))
+    p = _cli('run', root, '--out', out1, '--positions', POSITIONS_CSV, '--decisions', dd, '--no-plot')
+    assert p.returncode == ds.REFUSED_EXIT_CODE and 'REFUSED band-hour 50MHz' in p.stdout, (p.returncode, p.stdout[-2000:])
+    assert 'REFUSED hour' not in p.stdout and 'Traceback' not in p.stderr, p.stdout[-2000:] + p.stderr[-2000:]
+    assert not [x for x in os.listdir(os.path.join(out1, 'reduced')) if '_50MHz_' in x]
+    with open(recp) as f:
+        rec1 = json.load(f)
+    assert rec1['status'] == 'measured' and [x['band'] for x in rec1['subbands']] == bands, rec1['subbands']
+    assert len(rec1['refused_subbands']) == 1 and rec1['refused_subbands'][0]['band'] == '50MHz'
+    assert rec1['refused_subbands'][0]['input'] == os.path.abspath(one) and 'too small' in rec1['refused_subbands'][0]['reason']
+    assert rec1['combined']['D1km_60MHz_vertical_rad2'] == rec['combined']['D1km_60MHz_vertical_rad2']
+    nights = [x for x in os.listdir(out1) if x.startswith('diffscaleNight')]
+    with open(os.path.join(out1, nights[0])) as f:
+        rows = list(_csv.DictReader(f.read().splitlines()[1:]))
+    assert len(rows) == 1 and rows[0]['status'] == 'measured' and not rows[0]['refusal'], rows
+    assert json.loads(rows[0]['refused_subbands']) == rec1['refused_subbands']
+    refusals.append(f'one refused band-hour (one snapshot): hour measured from {len(bands)} subbands, listed: '
+                    f'{rec1["refused_subbands"][0]["reason"][-110:]}')
+    # every band-hour refused: the hour is refused, nothing of it written by this run, the earlier record stays
+    before = state()
+    only = os.path.join(_SCRATCH, 'cli', 'Run_one_bad')
+    write_peel_file(only, '50MHz', _small_peel_arrays('50MHz', A=352, T=1))
+    p = _cli('run', only, '--out', out1, '--positions', POSITIONS_CSV, '--decisions', dd, '--no-plot')
+    assert p.returncode == ds.REFUSED_EXIT_CODE and 'no band-hour survived' in p.stdout, p.stdout[-2000:]
+    assert state() == before
+    os.remove(one)
+    # reduce: the good inputs are written, the refused ones listed with their reasons (exit code 3)
     out3 = os.path.join(_SCRATCH, 'cli', 'out_reduce_bad')
     bad_path = _write(os.path.join(_SCRATCH, 'cli', 'bad', f'50MHz_{DATE}_{LST}_sky.npz'), schema1)
     p = _cli('reduce', files['41MHz'], bad_path, '--out', out3, '--positions', POSITIONS_CSV)
     assert p.returncode == ds.REFUSED_EXIT_CODE and 'Traceback' not in p.stderr, p.stderr[-2000:]
-    assert not os.path.exists(out3) or os.listdir(out3) == [], os.listdir(out3)
+    written = os.listdir(out3)
+    assert len(written) == 1 and '_41MHz_' in written[0] and written[0].startswith('diffscaleReduced_'), written
+    listed = [json.loads(x) for x in p.stdout.strip().splitlines() if x.startswith('{"refused"')]
+    assert len(listed) == 1 and listed[0]['refused'] == os.path.abspath(bad_path) and 'schema_version' in listed[0]['reason']
+    assert 'REFUSED' in p.stderr and bad_path in p.stderr
     # an unreadable bandpass ANTENNA subtable (casacore error, or no casacore) and a reduced product whose provenance is not
     # JSON: exit code 3 with a message, no traceback
     bp = os.path.join(_SCRATCH, 'cli', 'bp_not_a_table')
@@ -1184,13 +1232,15 @@ def test_command_line_end_to_end():
     assert p.returncode == ds.REFUSED_EXIT_CODE and 'input folder' in p.stderr, p.stderr[-1000:]
     REPORT.append(f'command line: run on 4 subbands x 2 sources x 352 antennas x {N_SNAP} snapshots x {CH_PER_BAND} channels took {t_run:.0f} s '
                   f'(reduce + fit + plot); reduce/fit by hand gave the same combined value; refusals (exit code '
-                  f'{ds.REFUSED_EXIT_CODE}, nothing of the hour written, earlier files byte-identical): ' + ' | '.join(refusals))
+                  f'{ds.REFUSED_EXIT_CODE}; a refused hour writes nothing of it and leaves earlier files byte-identical): '
+                  + ' | '.join(refusals))
 
 
 TESTS = [test_a_constant_bandpass_phase_cancels_exactly, test_generator_matches_its_finite_screen,
          test_recovers_an_isotropic_screen_beta_1_89,
          test_recovers_an_anisotropic_screen, test_recovers_without_the_third_order_term,
-         test_the_third_order_option_and_its_per_antenna_rule, test_errors_suited_to_a_median_and_from_the_full_covariance,
+         test_the_third_order_option_and_its_per_antenna_rule, test_instrument_terms_per_block_on_request,
+         test_errors_suited_to_a_median_and_from_the_full_covariance,
          test_the_measurement_gate,
          test_recovers_a_strong_screen_with_phase_wraps, test_a_realistic_noise_floor_is_fitted_not_absorbed,
          test_the_dispersive_admission, test_solved_fraction_missing_subband_and_no_measurement,

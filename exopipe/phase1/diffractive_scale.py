@@ -34,9 +34,13 @@ the snapshots in every subband, and dispersive - in every subband on its own, D 
 positive and these values fall as nu^alpha with |alpha - ALPHA_EXPECTED| <= ALPHA_TOLERANCE.  The joint fit across subbands
 (design 4.3) maximizes a von Mises likelihood per antenna: delta_phi(nu_b, t) = -K dT(t) <1/nu>_b + 2 pi <nu>_b dtau_k + dc_k
 [+ e3(t) (60 MHz)^3 <1/nu^3>_b, only with --third-order], with dT per snapshot (in milli-TECU), the
-instrumental delay dtau and constant dc held per 10-minute block k (Phase 2's slots of the LST hour), starting each snapshot from
-the better of a grid search in dT and the previous snapshot's solution, then a joint Gauss-Newton refinement per antenna and
-block.  CHANGE FROM THE DESIGN TEXT (design 4.3 has the nu^-3 term enter whenever the lowest subband is below 40 MHz), after
+instrumental delay dtau and constant dc held ONCE PER HOUR per antenna, starting each snapshot from the better of a grid search
+in dT and the previous snapshot's solution, then a joint Gauss-Newton refinement per antenna.  CHANGE FROM THE DESIGN TEXT
+(design 4.3 holds dtau_k and dc_k per 10-minute block k, Phase 2's slots of the LST hour), after review 2026-12-08: on two real
+hours the per-block terms made steps in dT at every block boundary (4-25 times the steps inside a block) that the raw phases do
+not have and that are not common to the sources; with the terms held once per hour the steps fall to the level inside the
+blocks.  --block-instrument-terms keeps the design's per-block terms, and each record says which was used (instrument_terms).
+CHANGE FROM THE DESIGN TEXT (design 4.3 has the nu^-3 term enter whenever the lowest subband is below 40 MHz), after
 review 2026-12-08: the term is OFF by default (on two real hours it was 0.21-0.23 rad rms at 60 MHz, against a physical 1-10%
 of the first-order term at 20 MHz, and raised the fitted floor 11-14 fold); --third-order fits it for study, per antenna and
 snapshot where that antenna has THIRD_ORDER_MIN_SUBBANDS valid subbands, one below THIRD_ORDER_BELOW_HZ.  Each record says
@@ -65,8 +69,11 @@ allowed, Gregg 2026-10-20).  Inputs that fail a content check are REFUSED (DiffS
 traceback, also for casacore and JSON errors): nothing is written for that band-hour or hour.  'run' reduces an hour's band-hours
 in memory and places them with the hour's products after the fit (placement.atomic_many); 'refit' fits every hour found in
 folders of reduced products (no peel solutions needed) and writes the same hour products and night tables; 'reduce'
-places all its files together, so a refusal leaves nothing from that run; an earlier record of a refused hour stays, and the
-night table reports the refusal and its reason beside that record's values.  Products are named by
+places its good files together and lists the refused ones (exit code 3).  A REFUSED BAND-HOUR (a failed content check in its
+reduction) is left out of its hour, which is fitted from the remaining subbands; the hour record and the night table list it
+with its input path and reason (refused_subbands), nothing of it is written, and the exit code is 3.  The hour itself is
+refused, with nothing of it written by that run, when its fit refuses or no band-hour survives; an earlier record of a refused
+hour stays, and the night table reports the refusal and its reason beside that record's values.  Products are named by
 exopipe.common.products.build_name (target prefixes diffscale...); every npz and
 CSV product carries its provenance (input checksums, code version, peel settings, bandpass table, antenna-position source).
 No statistical test beyond the design's is applied (Gregg's sign-off rule)."""
@@ -90,6 +97,8 @@ STEP_VERSION = "diffractive_scale 1.1 (2026-12-08)"
 # The reduction's code is unchanged since 1.0, so its products keep 1.0 and the 1.0 settings: the backlog's reduced products
 # (made at 1.0) and any made now are the same product (review 2026-12-08: reduce_in_memory's output must not change).
 REDUCE_STEP_VERSION = "diffractive_scale 1.0 (2026-12-08)"
+# Where the joint fit holds each antenna's instrumental delay and constant (review 2026-12-08: once per hour by default)
+INSTRUMENT_TERMS = {False: 'once per hour', True: 'per 10-minute block'}
 REDUCED_SCHEMA = 1
 RECORD_SCHEMA = 2                    # 2: third-order option, covariance errors, measurement gate, second fit above 40 MHz
 REFUSED_EXIT_CODE = 3
@@ -1104,8 +1113,9 @@ def _source_curve_D60(dT, valid, use_ant, r, th=None, angle_bins=False):
     return binned(D * conv, N, r, use_ant, th=th, angle_bins=angle_bins)
 
 
-def analyze_source(name, sub, grid, block, enu, third):
-    """One source over the hour's subbands.  sub: list (by frequency) of dict(band, nu, x1, xn, x3, Z (A, Tg) complex phasor on
+def analyze_source(name, sub, grid, block, enu, third, block_terms=False):
+    """One source over the hour's subbands (block_terms: the delay and constant per 10-minute block, the design's version;
+    default once per hour).  sub: list (by frequency) of dict(band, nu, x1, xn, x3, Z (A, Tg) complex phasor on
     the grid or None, solved (Tg) bool, solved_fraction, converged_fraction, elevation (Tg), xy_var (A,), present)."""
     A = enu.shape[0]
     r, th = pair_geometry(enu)
@@ -1201,14 +1211,16 @@ def analyze_source(name, sub, grid, block, enu, third):
     if len(present) < 3:
         rec['reasons'].append(f'{len(present)} subbands: too few for the joint fit')
         return rec
+    iblock = block if block_terms else np.zeros_like(block)    # the blocks of the delay and constant (one for the hour)
     tf = tec_fit(dphi[present], wgt[present], [sub[i]['x1'] for i in present], [sub[i]['xn'] for i in present],
-                 [sub[i]['x3'] for i in present], block, third, [sub[i]['freq_min_hz'] < THIRD_ORDER_BELOW_HZ for i in present])
+                 [sub[i]['x3'] for i in present], iblock, third, [sub[i]['freq_min_hz'] < THIRD_ORDER_BELOW_HZ for i in present])
     vT = np.isfinite(tf['dT'])
     use = vT.sum(axis=1) >= MIN_ANTENNA_FRACTION * max(int((vT.any(axis=0)).sum()), 1)
     rec['antennas_used'] = int(use.sum())
     used3 = tf['third'] & use[:, None]
     rec['third_order_term'] = bool(used3.any())
-    rec['tec_fit'] = {'third_order_term': bool(used3.any()), 'third_order_requested': bool(third),
+    rec['tec_fit'] = {'instrument_terms': INSTRUMENT_TERMS[bool(block_terms)],
+                      'third_order_term': bool(used3.any()), 'third_order_requested': bool(third),
                       'third_order_antennas': int(used3.any(axis=1).sum()),
                       'third_order_fraction_of_antenna_snapshots': float(used3.sum() / max(int((vT & use[:, None]).sum()), 1)),
                       'snapshots_with_dT': int(vT.any(axis=0).sum()),
@@ -1237,7 +1249,7 @@ def analyze_source(name, sub, grid, block, enu, third):
             jv2 = _joint_values(tf['dT'], vT, use, r, block, m2, 'joint fit, subbands above 40 MHz')
         else:
             tf2 = tec_fit(dphi[hi], wgt[hi], [sub[i]['x1'] for i in hi], [sub[i]['xn'] for i in hi],
-                          [sub[i]['x3'] for i in hi], block, False)
+                          [sub[i]['x3'] for i in hi], iblock, False)
             vT2 = np.isfinite(tf2['dT'])
             use2 = vT2.sum(axis=1) >= MIN_ANTENNA_FRACTION * max(int((vT2.any(axis=0)).sum()), 1)
             jv2 = _joint_values(tf2['dT'], vT2, use2, r, block, m2, 'joint fit, subbands above 40 MHz')
@@ -1289,12 +1301,18 @@ def analyze_source(name, sub, grid, block, enu, third):
         xk[:, sel] = x[:, sel] - mk[:, None]
     Dk, Nk = _pair_D_nocenter(xk, mv)
     d_bm = interp_at(binned(Dk * conv, Nk, r, use))[0]
-    # non-dispersive diagnostic: the 10-minute instrumental phase at 60 MHz
-    phi_inst = 2 * np.pi * tf['dtau_ns'] * DELAY_SCALE_NS * REFERENCE_FREQ_HZ + tf['dc']
-    present_blocks = np.zeros(tf['dc'].shape[1], bool)
-    present_blocks[blocks] = True
-    Di, Ni = pair_D(phi_inst, np.broadcast_to(present_blocks[None, :], phi_inst.shape) & use[:, None])
-    nd_bins = binned(Di, Ni, r, use)
+    # non-dispersive diagnostic: the 10-minute instrumental phase at 60 MHz (only with the per-block terms)
+    if block_terms:
+        phi_inst = 2 * np.pi * tf['dtau_ns'] * DELAY_SCALE_NS * REFERENCE_FREQ_HZ + tf['dc']
+        present_blocks = np.zeros(tf['dc'].shape[1], bool)
+        present_blocks[blocks] = True
+        Di, Ni = pair_D(phi_inst, np.broadcast_to(present_blocks[None, :], phi_inst.shape) & use[:, None])
+        nd_bins = binned(Di, Ni, r, use)
+        nd = {'nondispersive_D1km_60MHz_rad2': interp_at(nd_bins)[0], 'nondispersive_curve': _curve(nd_bins)}
+    else:
+        nd = {'nondispersive_D1km_60MHz_rad2': None, 'nondispersive_curve': [],
+              'nondispersive_reason': 'the delay and constant are held once per hour (--block-instrument-terms holds them per '
+                                      '10-minute block and gives this diagnostic)'}
     rec.update({
         'admitted': not rec['reasons'],
         'r_diff_60MHz_fixed_beta_slant_m': rb60, 'r_diff_60MHz_fixed_beta_vertical_m': rb60v,
@@ -1307,9 +1325,9 @@ def analyze_source(name, sub, grid, block, enu, third):
                         'parameters_at_bound': fita['parameters_at_bound']}
                        if fita.get('ok') else {'reason': fita.get('reason', 'fit failed')}),
         'field_angle_deg': None, 'field_angle_reason': FIELD_ANGLE_REASON,
-        'nondispersive_D1km_60MHz_rad2': interp_at(nd_bins)[0], 'nondispersive_curve': _curve(nd_bins),
         'tenmin': ten, 'curve_60MHz_angle_bins': _curve(bins2, None),
     })
+    rec.update(nd)
     return rec
 
 
@@ -1508,10 +1526,13 @@ def exclusion_status(lst, date, bands, decisions=None, skip=False):
             'note': 'a measurement, not a co-add or a search: excluded hours are computed and marked (design section 1)'}
 
 
-def analyze_hour(reduced, enu=None, pos_prov=None, excl=None, third_order=False):
+def analyze_hour(reduced, enu=None, pos_prov=None, excl=None, third_order=False, block_instrument_terms=False,
+                 refused_subbands=None):
     """The hour record from its reduced products (one per subband).  third_order: fit the nu^-3 term (the --third-order
     option, for study; off by default after review 2026-12-08: on two real hours the fitted term was 0.21-0.23 rad rms at
-    60 MHz and raised the floor 11-14 fold; tec_fit says where it enters)."""
+    60 MHz and raised the floor 11-14 fold; tec_fit says where it enters).  block_instrument_terms: the delay and constant per
+    10-minute block (the design's version; default once per hour).  refused_subbands: the band-hours left out after a refused
+    reduction ({band, input, reason}), recorded."""
     if not reduced:
         _refuse('no reduced products for the hour')
     dates = {r['date'] for r in reduced}
@@ -1569,7 +1590,7 @@ def analyze_hour(reduced, enu=None, pos_prov=None, excl=None, third_order=False)
                 e.update(solved_fraction=0.0, converged_fraction=0.0, solved=np.zeros(len(grid), bool),
                          nu=float(np.mean(a['frequencies_hz'])))
             sub.append(e)
-        sources.append(analyze_source(name, sub, grid, block, enu, third))
+        sources.append(analyze_source(name, sub, grid, block, enu, third, bool(block_instrument_terms)))
     comb = combine_sources(sources)
     a40 = [dict(s['above_40MHz'], source=s['source'], slant_factor_sq_mean=s['slant_factor_sq_mean']) for s in sources
            if 'above_40MHz' in s]
@@ -1584,7 +1605,8 @@ def analyze_hour(reduced, enu=None, pos_prov=None, excl=None, third_order=False)
     rec = {'record': 'ionospheric diffractive scale, one hour', 'schema': RECORD_SCHEMA, 'created_utc': _utcnow(),
            'code': _code_version(fit=True), 'settings': _settings(fit=True), 'name_fields': NAME_FIELDS, 'date': date, 'lst': lst,
            'utc_start': _mjds_to_iso(grid[0] - dt / 2), 'utc_end': _mjds_to_iso(grid[-1] + dt / 2), 'n_snapshots': int(len(grid)),
-           'ten_minute_slots': slot_prov, 'third_order_requested': third,
+           'ten_minute_slots': slot_prov, 'instrument_terms': INSTRUMENT_TERMS[bool(block_instrument_terms)],
+           'refused_subbands': list(refused_subbands or []), 'third_order_requested': third,
            'third_order_term': any(s.get('third_order_term') for s in sources),
            'subbands': [{'band': r['band'], 'freq_min_hz': float(np.min(r['arrays']['frequencies_hz'])),
                          'freq_max_hz': float(np.max(r['arrays']['frequencies_hz'])), 'n_channels': int(len(r['arrays']['frequencies_hz'])),
@@ -1649,7 +1671,8 @@ NIGHT_COLUMNS = ['date', 'lst', 'status', 'utc_start', 'utc_end', 'n_subbands', 
                  'r_diff_60MHz_err_jackknife_m', 'r_diff_150MHz_m', 'r_diff_150MHz_err_formal_m', 'r_diff_150MHz_err_jackknife_m',
                  'beta', 'beta_err_formal', 'beta_err_jackknife', 'r_diff_60MHz_fixed_beta_m', 'noise_floor_60MHz_vertical_rad2',
                  'noise_floor_fraction_of_D1km', 'fit_r_min_m', 'fit_r_max_m', 'D1km_60MHz_vertical_blockmean_subtracted_rad2',
-                 'third_order_term', 'status_above40MHz'] + [_a40(k) for k in A40_NIGHT_KEYS] + [
+                 'third_order_term', 'instrument_terms', 'refused_subbands', 'status_above40MHz'] + [
+                     _a40(k) for k in A40_NIGHT_KEYS] + [
                  'reasons_above40MHz', 'hour_excluded_full', 'excluded_subbands', 'record', 'refusal', 'reasons']
 
 
@@ -1745,7 +1768,8 @@ def night_row(rec, record_name):
                n_subbands=len(rec['subbands']), n_sources_admitted=c.get('n_sources', 0), sources_admitted=c.get('sources', []),
                hour_excluded_full=ex.get('hour_excluded_full') if ex.get('checked') else None,
                excluded_subbands=ex.get('excluded_subbands') if ex.get('checked') else None, record=record_name,
-               reasons=reasons, third_order_term=rec.get('third_order_term'), status_above40MHz=c40.get('status'),
+               reasons=reasons, third_order_term=rec.get('third_order_term'), instrument_terms=rec.get('instrument_terms'),
+               refused_subbands=json.dumps(rec.get('refused_subbands') or []), status_above40MHz=c40.get('status'),
                reasons_above40MHz='' if m40 else json.dumps(c40.get('no_measurement_reasons', {})))
     if measured:                                   # a 'no measurement' hour has reasons, never a value
         row.update({k: c.get(k) for k in NIGHT_COLUMNS if k in c and k != 'reasons'})
@@ -1893,7 +1917,7 @@ def plot_hour(rec, path):
 # commands
 # =================================================================================================================================
 def fit_hour(paths, out_dir, positions_file=None, decisions=None, no_exclusions=False, plot=True, reduced_bytes=None,
-             third_order=False):
+             third_order=False, block_instrument_terms=False, refused_subbands=None):
     """Fit one hour from its reduced band-hours.  ``reduced_bytes`` ({path: bytes}): reduced products not yet on disk; they are
     placed together with the hour's products, so a refusal anywhere leaves nothing of this hour from this run."""
     reduced_bytes = reduced_bytes or {}
@@ -1904,7 +1928,8 @@ def fit_hour(paths, out_dir, positions_file=None, decisions=None, no_exclusions=
         enu, pos_prov = antenna_enu(pos, reduced[0]['arrays']['antenna_indices'], positions_file)
     bands = [r['band'] for r in reduced]
     excl = exclusion_status(reduced[0]['lst'], reduced[0]['date'], bands, decisions, no_exclusions)
-    rec = analyze_hour(reduced, enu, pos_prov, excl, third_order=third_order)
+    rec = analyze_hour(reduced, enu, pos_prov, excl, third_order=third_order, block_instrument_terms=block_instrument_terms,
+                       refused_subbands=refused_subbands)
     dsts = write_hour(rec, out_dir, plot=plot, extra=reduced_bytes)
     return rec, dsts
 
@@ -1922,12 +1947,22 @@ def find_peel_files(folders):
     return [p for p in out if PEEL_NAME_RE.match(os.path.basename(p))]
 
 
+def _refused_entry(path, err):
+    """A band-hour left out after a refused reduction: its band (from the file name, when it has the peel-file form), input
+    path and reason."""
+    m = PEEL_NAME_RE.match(os.path.basename(path))
+    return {'band': m.group('band') if m else None, 'input': os.path.abspath(path), 'reason': str(err)}
+
+
 def run(folders, out_dir, positions_file=None, decisions=None, no_exclusions=False, workers=1, plot=True, log=print,
-        third_order=False):
-    """Every hour found in the folders: reduce each band-hour, fit each hour, write one table per night.  An hour's reduced
-    products and hour products are placed together after its fit, so a refused band-hour or fit refuses its hour with nothing
-    of it written by this run; an earlier run's record of the hour stays, and the night table reports the refusal with its
-    reason beside that record's values.  Returns the number of refused hours."""
+        third_order=False, block_instrument_terms=False):
+    """Every hour found in the folders: reduce each band-hour, fit each hour, write one table per night.  A band-hour whose
+    reduction is refused is left out of its hour, which is fitted from the remaining subbands; the record and the night table
+    list it (refused_subbands) and nothing of it is written (review 2026-12-08: one bad file lost an hour's 11 good subbands).
+    An hour's reduced products and hour products are placed together after its fit, so a refused fit, or an hour with no
+    band-hour left, refuses the hour with nothing of it written by this run; an earlier run's record of the hour stays, and the
+    night table reports the refusal with its reason beside that record's values.  Returns the number of refusals (hours and
+    band-hours)."""
     files = find_peel_files(folders)
     if not files:
         _refuse(f'no <band>_<date>_<LST>_sky.npz files in {folders}')
@@ -1943,31 +1978,47 @@ def run(folders, out_dir, positions_file=None, decisions=None, no_exclusions=Fal
     refused = 0
     for (date, lst), fl in sorted(hours.items()):
         t0 = time.time()
+        bad = []
         try:
             bands = [PEEL_NAME_RE.match(os.path.basename(x)).group('band') for x in fl]
             if len(set(bands)) != len(bands):
                 _refuse(f'LST {lst} {date}: a subband appears in more than one folder ({sorted(bands)})')
-            # every band-hour is reduced in memory; the reduced products are placed with the hour's products at the end,
-            # so a refusal anywhere in the hour leaves nothing of it from this run (an earlier run's record stays)
+            # every band-hour is reduced in memory; a refused band-hour is left out (listed, nothing of it written); the
+            # reduced products are placed with the hour's products at the end, so a refused fit leaves nothing of the hour
+            # from this run (an earlier run's record stays)
             results = []
             if workers > 1:
                 from concurrent.futures import ProcessPoolExecutor
                 with ProcessPoolExecutor(max_workers=min(workers, 6)) as ex:
-                    futs = [ex.submit(_reduce_worker, x, red_dir, positions_file) for x in fl]
-                    results = [fu.result() for fu in futs]
+                    futs = [(x, ex.submit(_reduce_worker, x, red_dir, positions_file)) for x in fl]
+                    for x, fu in futs:
+                        try:
+                            results.append(fu.result())
+                        except DiffScaleRefusal as e:
+                            bad.append(_refused_entry(x, e))
             else:
                 cache = {}
-                results = [reduce_in_memory(x, red_dir, positions_file, cache) for x in fl]
+                for x in fl:
+                    try:
+                        results.append(reduce_in_memory(x, red_dir, positions_file, cache))
+                    except DiffScaleRefusal as e:
+                        bad.append(_refused_entry(x, e))
             for _, _, summ in results:
                 log(f'reduced {summ["band"]} {date} {lst}: {summ["snapshots"]} snapshots, {summ["total_s"]} s')
+            for e in bad:
+                refused += 1
+                log(f'REFUSED band-hour {e["band"]} {date} {lst} (left out of the hour; nothing of it written): {e["reason"]}')
+            if not results:
+                _refuse(f'LST {lst} {date}: no band-hour survived its content checks: '
+                        + '; '.join(f'{e["band"]}: {e["reason"]}' for e in bad))
             reduced_bytes = {p: raw for p, raw, _ in results}
             rec, dsts = fit_hour(list(reduced_bytes), out_dir, positions_file, decisions, no_exclusions, plot, reduced_bytes,
-                                 third_order)
+                                 third_order, block_instrument_terms, bad)
             row = night_row(rec, os.path.basename(dsts['record']))
             log(f'hour {lst} {date}: {rec["status"]} ({time.time() - t0:.0f} s)')
         except DiffScaleRefusal as e:
             refused += 1
-            row = dict(date=date, lst=lst, status='refused', refusal=str(e), reasons=str(e))
+            row = dict(date=date, lst=lst, status='refused', refusal=str(e), reasons=str(e), refused_subbands=json.dumps(bad))
             log(f'REFUSED hour {lst} {date} (nothing of it written by this run): {e}')
         rows_by_night.setdefault(date, []).append(row)
     for date, rows in rows_by_night.items():
@@ -1984,7 +2035,8 @@ def find_reduced_files(folders):
     return sorted(set(os.path.abspath(p) for p in out))
 
 
-def refit(folders, out_dir, positions_file=None, decisions=None, no_exclusions=False, plot=True, log=print, third_order=False):
+def refit(folders, out_dir, positions_file=None, decisions=None, no_exclusions=False, plot=True, log=print, third_order=False,
+          block_instrument_terms=False):
     """Fit and tabulate every hour from folders of reduced products, without the peel solutions (review 2026-12-08: under
     Gregg's decision 2 most nights keep only the reduced product).  Hours are grouped by the date and LST stored in each
     product; each hour is fitted and written as by 'run' (the reduced products are read, never rewritten), and one table per
@@ -2010,7 +2062,8 @@ def refit(folders, out_dir, positions_file=None, decisions=None, no_exclusions=F
     for (date, lst), fl in sorted(hours.items()):
         t0 = time.time()
         try:
-            rec, dsts = fit_hour(fl, out_dir, positions_file, decisions, no_exclusions, plot, None, third_order)
+            rec, dsts = fit_hour(fl, out_dir, positions_file, decisions, no_exclusions, plot, None, third_order,
+                                 block_instrument_terms)
             row = night_row(rec, os.path.basename(dsts['record']))
             log(f'hour {lst} {date}: {rec["status"]} from {len(fl)} reduced subbands ({time.time() - t0:.0f} s)')
         except DiffScaleRefusal as e:
@@ -2104,34 +2157,48 @@ def main(argv=None):
                            help='fit the nu^-3 term (for study; off by default): per antenna and snapshot, where the antenna '
                                 f'has {THIRD_ORDER_MIN_SUBBANDS} or more valid subbands, one of them below '
                                 f'{THIRD_ORDER_BELOW_HZ / 1e6:.0f} MHz')
+            p.add_argument('--block-instrument-terms', action='store_true',
+                           help="hold each antenna's instrumental delay and constant per 10-minute block (the design's "
+                                'version; default: once per hour)')
         if name == 'run':
             p.add_argument('--workers', type=int, default=1, help='parallel band-hour reductions (at most 6 on Lustre)')
     a = ap.parse_args(argv)
     try:
-        if a.cmd == 'reduce':                     # all inputs reduced in memory first: a refusal writes none of them
+        if a.cmd == 'reduce':   # all inputs reduced in memory first; the good ones placed together, the refused ones listed
             cache = {}
-            res = [reduce_in_memory(x, a.out, a.positions, cache) for x in a.inputs]
+            res, bad = [], []
+            for x in a.inputs:
+                try:
+                    res.append(reduce_in_memory(x, a.out, a.positions, cache))
+                except DiffScaleRefusal as e:
+                    bad.append(_refused_entry(x, e))
             files = {}
             for d, raw, _ in res:
                 if d in files:
                     _refuse(f'two inputs reduce to the same product {d}')
                 files[d] = raw
-            place_together(files)
+            if files:
+                place_together(files)
             for _, _, summ in res:
                 print(json.dumps(summ))
-            return 0
+            for e in bad:
+                print(json.dumps({'refused': e['input'], 'band': e['band'], 'reason': e['reason']}))
+                print(f'REFUSED: {e["input"]} (nothing of it written): {e["reason"]}', file=sys.stderr)
+            return REFUSED_EXIT_CODE if bad else 0
         if a.cmd == 'fit':
             rec, dsts = fit_hour(a.inputs, a.out, a.positions, a.decisions, a.no_exclusions, not a.no_plot,
-                                 third_order=a.third_order)
+                                 third_order=a.third_order, block_instrument_terms=a.block_instrument_terms)
             c = rec['combined']
             print(json.dumps({'status': rec['status'], 'products': dsts, 'n_sources': c.get('n_sources'),
                               'D1km_60MHz_vertical_rad2': c.get('D1km_60MHz_vertical_rad2'),
                               'r_diff_60MHz_m': c.get('r_diff_60MHz_m'), 'beta': c.get('beta')}, default=_json_default))
             return 0
         if a.cmd == 'refit':
-            n = refit(a.inputs, a.out, a.positions, a.decisions, a.no_exclusions, not a.no_plot, third_order=a.third_order)
+            n = refit(a.inputs, a.out, a.positions, a.decisions, a.no_exclusions, not a.no_plot, third_order=a.third_order,
+                      block_instrument_terms=a.block_instrument_terms)
             return REFUSED_EXIT_CODE if n else 0
-        n = run(a.inputs, a.out, a.positions, a.decisions, a.no_exclusions, a.workers, not a.no_plot, third_order=a.third_order)
+        n = run(a.inputs, a.out, a.positions, a.decisions, a.no_exclusions, a.workers, not a.no_plot, third_order=a.third_order,
+                block_instrument_terms=a.block_instrument_terms)
         return REFUSED_EXIT_CODE if n else 0
     except DiffScaleRefusal as e:
         print(f'REFUSED: {e}', file=sys.stderr)
