@@ -83,9 +83,17 @@ R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS (2)). Design B only.
                multiples-level group is not the one recorded. Every quantity the builder takes from the whole population is, for
                each touched source, the all-nights build's value plus the source's own detections, never another appended
                night's (FROZEN_PATCHES F1 to F9 below), so the same member detections give the same row whichever night arrived
-               first. A detection the all-nights build's sigma-stack singleton gate removed stays removed (F12; ruling (1): "no
-               for earlier verdicts"), also when a new night makes its identity a repeat; the 7-8 sigma gate and the 7-sigma
-               floor, which a repeat also skips, are not held (OPEN: not in the record). The footprint areas and the sample densities, which no detection enters, are the record's and are not
+               first. RULING (1) ("no for earlier verdicts (a detection removed by a gate stays removed until the periodic
+               audit pass)"): every input detection the all-nights build did not serve, for whatever reason (the record's
+               builder_removed: the sigma-stack singleton gate, the 7-sigma floor, the 7-8 sigma size / axis gate, a band not
+               built), and every one an earlier per-hour delta build did not serve (EXOPIPE3_FROZEN_HELD, its builder_delta.json
+               builder_removed), stays out of a TOUCHED identity's members (F12): it keeps its identity link and still counts
+               toward the identity's multiples-level group (the grouping runs before the builder: a source seen again becomes a
+               repeat, design ROW64 5.2), and the delta record names it (held: band, date, the gate, where it was removed); an
+               untouched identity is judged exactly as before. A held detection a delta build would serve REFUSES. The
+               builder's gate inputs are pinned (the record's `pins`: the sigma-stack threshold, the floor, the 7-8 sigma gate,
+               the elevation floor, the size rule and its envelope md5, the sha1 of the builder's gate modules); a delta build
+               under other ones REFUSES. The footprint areas and the sample densities, which no detection enters, are the record's and are not
                computed again (F10, F11; they are 85% of a build's time): a delta build REFUSES when what they were computed from
                is no longer what the record names. The runner writes builder_delta.json (the touched identities, what each replaces, the checks) and removes
                E_params.json and the README, which describe a population this directory does not hold. No rank, no review
@@ -175,6 +183,16 @@ CENSUS = {'assoc_groups(': {2}, 'SSTACK_GATE': {4, 7}, '_multi_integration(': {2
 FROZEN_MODES = ('', 'record', 'delta', 'passthrough')
 FROZEN_RECORD = 'builder_frozen.json'       # written by the all-nights build (record), read by a delta build
 DELTA_RECORD = 'builder_delta.json'         # written by a delta build
+HELD_ENV = 'EXOPIPE3_FROZEN_HELD'           # a delta build: JSON {"version": 1, "held": {cand_id: [outcome, where]}} of the earlier
+                                            # per-hour deltas' unserved detections (F12; the all-nights build's are in its record)
+SIZE_RULE_ENV = 'EXOPIPE3_FROZEN_SIZE_RULE'  # the size / axis rule the build's attempts were searched under (JSON: rule, md5, ...)
+SSTACK_SOURCE_ENV = 'EXOPIPE3_SSTACK_SOURCE'  # the file whose CONFIG['SIGMA_THRESHOLD'] is the sigma-stack threshold (config
+                                              # catalog.SSTACK_SOURCE): a record or delta build refuses another threshold
+# the builder's gate modules (their file's sha1 is pinned in the record; a module the builder did not load is None)
+# (build_source_catalogs_v3.py imports; p3s3_astrom: the offset percentile, gate_inputs: the elevation floor)
+GATE_MODULES = ('p3s2_frames', 'p3s3_astrom', 'astrom_frame', 'sublst_pertie', 'select_v3', 'gate_inputs',
+                'exopipe.phase3.search_i_transients', 'exopipe.phase3.phase3_final_csv', 'exopipe.phase3.identify',
+                'exopipe.phase3.pb_apply', 'exopipe.phase3.flux_correction')
 # the tables that name the detections removed before the builder, with their reason (column removal_reason): the selection
 # (select_v3.py: <output stem>_removed.csv) and the ephemeris filter (p3s2_ephem_filter.py), in each run directory
 REMOVED_TABLES = ('selected_all_removed.csv', 'selected_all_ephem_removed.csv')
@@ -543,7 +561,7 @@ def group_digest_of(rows):
     return hashlib.sha1('\n'.join(lines).encode()).hexdigest()[:16]
 
 
-FROZEN_VERSION = 5                          # 5: the record names the detections the sigma-stack singleton gate removed (F12: a delta build holds them out, ruling (1)); 4: the record names the file the builder read (sha256) and the table's coverage record; 3: the record names the deep-omission decision table; 2: the record names what the footprint and the densities were computed from
+FROZEN_VERSION = 5                          # 5: the record names every input detection the build did not serve and why (builder_removed; F12: a delta build holds them out, ruling (1)), the gate inputs (pins) and each Master's sha1; 4: the record names the file the builder read (sha256) and the table's coverage record; 3: the record names the deep-omission decision table; 2: the record names what the footprint and the densities were computed from
 FROZEN_PATCHES = [
     # other bands' detections a source is matched against (allband_positions, 728-745: column other_bands, the MB rung)
     ('F1-other-band-rows',
@@ -602,13 +620,13 @@ FROZEN_PATCHES = [
      "RHO = {}\nfor band in __FROZEN__.measure_rho(BANDS, RHO):   # EXOPIPE3 FROZEN F11\n"
      "    inb = np.array([in_footprint(band, "),
     # RULING (1) (R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS, "no for earlier verdicts (a detection removed by a gate stays
-    # removed until the periodic audit pass)"; design ROW64 5.2, approved 2026-11-27): a detection the all-nights build's
-    # sigma-stack singleton gate removed stays removed when a new night makes its identity a repeat (the gate, 654-660, then
-    # no longer applies to the identity). Placed after the gate, so the earlier detection still counts toward the repeat and the
-    # new night's detection is judged as one; the held detections join the band's removal record (_ss_removed)
-    ('F12-sstack-removed-held',
+    # removed until the periodic audit pass)"; design ROW64 5.2, approved 2026-11-27): a detection an earlier build did not
+    # serve (any gate: Frozen.outcomes) stays out of a touched identity's members. Placed after the sigma-stack gate (654-660)
+    # and before every quantity computed from the members, so the earlier detection still counts toward the repeat (the
+    # grouping's multiples-level group) and the new night's detection is judged as one; Frozen.held records what it held
+    ('F12-removed-held',
      "        # INVERSE-VARIANCE POSITION (Gregg 2026-09-24",
-     "        mem = __FROZEN__.held(mem, _ss_removed)   # EXOPIPE3 FROZEN F12\n"
+     "        mem = __FROZEN__.held(mem)   # EXOPIPE3 FROZEN F12\n"
      "        if not mem:\n            continue\n"
      "        # INVERSE-VARIANCE POSITION (Gregg 2026-09-24"),
 ]
@@ -820,6 +838,45 @@ def _write_json(path, obj):
     os.replace(path + '.tmp', path)
 
 
+def masters_moved(entries):
+    """The recorded Master entries ([lst, path, size, modification time ns, sha1]) whose file changed since: gone, another
+    size, or another modification time AND another sha1 (a byte-identical copy is not a change; the sha1 is read only then)."""
+    bad = []
+    for e in entries:
+        path, size, mtime = e[1], e[2], e[3]
+        sha = e[4] if len(e) > 4 else ''
+        try:
+            st = os.stat(path)
+        except OSError:
+            bad.append(e)
+            continue
+        if st.st_size != size:
+            bad.append(e)
+        elif st.st_mtime_ns != mtime and (not sha or _sha1_file(path) != sha):
+            bad.append(e)
+    return bad
+
+
+def sstack_config(path):
+    """CONFIG['SIGMA_THRESHOLD'] of ``path`` (config catalog.SSTACK_SOURCE), read by AST; REFUSES when the file is unreadable or
+    holds no such value (no fallback: the builder's own 7.0 fallback is never taken silently)."""
+    import ast
+    try:
+        with open(path) as f:
+            tree = ast.parse(f.read())
+        for node in tree.body:
+            if (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                    and node.targets[0].id == 'CONFIG' and isinstance(node.value, ast.Dict)):
+                for k, v in zip(node.value.keys, node.value.values):
+                    if isinstance(k, ast.Constant) and k.value == 'SIGMA_THRESHOLD':
+                        return float(ast.literal_eval(v))
+    except (OSError, SyntaxError, ValueError, TypeError) as e:
+        raise Refused(f'{SSTACK_SOURCE_ENV}={path!r}: unreadable ({type(e).__name__}: {e}) - the sigma-stack threshold is not '
+                      f'known - REFUSING')
+    raise Refused(f'{SSTACK_SOURCE_ENV}={path!r} holds no CONFIG[\'SIGMA_THRESHOLD\'] - the sigma-stack threshold is not known - '
+                  f'REFUSING')
+
+
 def _ge(sorted_list, thr):
     """how many values of an ascending list are >= thr"""
     import bisect
@@ -840,6 +897,7 @@ class Frozen:
         self.active = mode == 'delta'
         self.touch_all = touch == 'all'
         self.rec, self.rec_path, self.rec_sha1 = None, None, ''
+        self.held_from, self.held_seen, self.held_file = {}, {}, None
         self._ready = False
         self._fp_checked = False
         if mode and not g.active:
@@ -861,10 +919,27 @@ class Frozen:
         if (self.rec.get('tier'), self.rec.get('repeat_rungs')) != (g.tier, g.rungs):
             raise Refused(f'{record}: the all-nights build ran for tier {self.rec.get("tier")!r} with repeat rungs '
                           f'{self.rec.get("repeat_rungs")!r}, this delta build for {g.tier!r} with {g.rungs!r} - REFUSING')
-        if not isinstance(self.rec.get('sstack_removed'), list):
-            raise Refused(f'{record}: no list of the sigma-stack singleton removals (sstack_removed): a delta build could '
-                          f're-admit them (ruling (1)) - REFUSING')
-        self.ss_held = set(self.rec['sstack_removed'])
+        if not isinstance(self.rec.get('builder_removed'), dict) or not isinstance(self.rec.get('pins'), dict):
+            raise Refused(f'{record}: no record of the detections the all-nights build did not serve (builder_removed) or of '
+                          f'its gate inputs (pins): a delta build could re-admit them (ruling (1)) - REFUSING')
+        # F12: what stays out of a touched identity (ruling (1)): the all-nights build's unserved detections, then the earlier
+        # per-hour deltas' (the first build that did not serve a detection names it)
+        self.held_from = {c: [o, 'all-nights build'] for c, o in self.rec['builder_removed'].items()}
+        hp = os.environ.get(HELD_ENV) or ''
+        if hp:
+            try:
+                with open(hp, 'rb') as f:
+                    raw = f.read()
+                doc = json.loads(raw.decode())
+                held = doc['held']
+                if doc.get('version') != 1 or not isinstance(held, dict) or not all(
+                        isinstance(v, list) and len(v) == 2 for v in held.values()):
+                    raise ValueError('not version 1 with held {cand_id: [outcome, where]}')
+            except (OSError, ValueError, KeyError) as e:
+                raise Refused(f'{HELD_ENV}={hp!r}: unreadable ({type(e).__name__}: {e}) - REFUSING')
+            for c, v in held.items():
+                self.held_from.setdefault(c, v)
+            self.held_file = dict(path=os.path.abspath(hp), sha1=hashlib.sha1(raw).hexdigest(), detections=len(held))
         want = self.rec.get('omission') or {}
         why = (g.omission.extends(want) if g.omission is not None else ('' if not want else 'no table'))
         if why:
@@ -899,18 +974,24 @@ class Frozen:
             raise Refused(f'{len(miss)} input detection(s) are not in the grouping table (e.g. {miss[:3]}) - a stale grouping: '
                           f'group again - REFUSING')
         self.ident = {c: T[c]['identity_id'] for c in ids}
-        touched = {}
+        touched, changed = {}, set()
         for c in ids:
             e = T[c]
+            if c in self.new:
+                changed.add(e['identity_id'])
+            else:
+                was = rec['rows'][c]
+                if e['identity_id'] != was[0] or self.g.group_digest(e['multiples_id']) != was[1]:
+                    changed.add(e['identity_id'])
             if self.touch_all:
                 touched.setdefault(e['identity_id'], 'all (EXOPIPE3_FROZEN_TOUCH)')
             elif c in self.new:
                 touched[e['identity_id']] = 'new detection'
-            else:
-                was = rec['rows'][c]
-                if e['identity_id'] != was[0] or self.g.group_digest(e['multiples_id']) != was[1]:
-                    touched.setdefault(e['identity_id'], 'regrouped')
+            elif e['identity_id'] in changed:
+                touched.setdefault(e['identity_id'], 'regrouped')
         self.touched_why = touched
+        self.changed = changed      # touched by a new detection or a regrouping (F12 holds only there: an identity touched
+                                    # only by EXOPIPE3_FROZEN_TOUCH=all is judged on the record's own members, as before)
         # per band: which input rows are the all-nights build's, and each identity's rows
         self.fmask, self.rows_of, self.fsnr = {}, {}, {}
         for band, br in ns['byband'].items():
@@ -1046,7 +1127,7 @@ class Frozen:
                       and abs(s2['best_snr']) >= a))
 
     # ---- F10, F11: the searchable footprint and the samples' densities on it -----------------------------------------------------
-    def footprint_inputs(self):
+    def footprint_inputs(self, sha1=False):
         """What AREA and RHO are computed from, as far as a build can name it without computing them: the LSTs, and per band
         each Master image (path, size, modification time) and the beam; the cross-match list (its length and a digest of its
         positions and samples); the selection module the parent-exclusion test comes from (sha1 of its file)."""
@@ -1059,7 +1140,8 @@ class Frozen:
                 q = ns['master_path'](lst, band)
                 if q and os.path.exists(q):
                     st = os.stat(q)
-                    ms.append([lst, os.path.abspath(q), int(st.st_size), int(st.st_mtime_ns)])
+                    ms.append([lst, os.path.abspath(q), int(st.st_size), int(st.st_mtime_ns)]
+                              + ([_sha1_file(q)] if sha1 else []))   # the record: a byte-identical copy is not a change
             masters[band] = ms
         xc = ns['xc']
         try:
@@ -1089,9 +1171,11 @@ class Frozen:
         if self.rec['inputs']['images']['sha1'] != (_sha1_file(img) if os.path.exists(img) else ''):   # checks it again)
             bad.append(f'the image table {img} (sha1)')
         for b in self.rec['area']:
-            for k in ('masters', 'beams'):
-                if now[k].get(b) != was.get(k, {}).get(b):
-                    bad.append(f'{k} of {b}')
+            if now['beams'].get(b) != was.get('beams', {}).get(b):
+                bad.append(f'beams of {b}')
+            w_ = was.get('masters', {}).get(b) or []
+            if [e[:2] for e in now['masters'].get(b) or []] != [e[:2] for e in w_] or masters_moved(w_):
+                bad.append(f'masters of {b}')
         if bad:
             raise Refused(f'the searchable footprint and the sample densities of the all-nights build ({self.rec_path}) do not '
                           f'stand for this build: {", ".join(bad[:8])} differ(s) - build all nights again - REFUSING')
@@ -1122,15 +1206,24 @@ class Frozen:
         return [b for b in bands if b not in self.rec['area']]
 
     # ---- F9 ----------------------------------------------------------------------------------------------------------------------
-    # ---- F12: the sigma-stack singleton gate's earlier removals stay removed (ruling (1)) ---------------------------------------
-    def held(self, mem, removed):
-        """a delta build: ``mem`` without the detections the all-nights build's sigma-stack singleton gate removed (they are
-        appended to ``removed``, the band's removal record); otherwise ``mem`` itself"""
-        if not self.active or not self.ss_held:
+    # ---- F12: an earlier build's unserved detections stay out of a touched identity (ruling (1)) ------------------------------
+    def held(self, mem):
+        """a delta build: ``mem`` without the detections an earlier build did not serve (held_from), when the identity is
+        touched (an untouched identity is judged exactly as the build that removed them); each held one is recorded
+        (held_seen: band, date, outcome, where, identity). Otherwise ``mem`` itself."""
+        if not self.active or not self.held_from or not any(m['cand_id'] in self.held_from for m in mem):
             return mem
-        out = [m for m in mem if m['cand_id'] not in self.ss_held]
-        if len(out) != len(mem):
-            removed += [m for m in mem if m['cand_id'] in self.ss_held]
+        self._prepare()
+        x = self._x(mem)
+        if x not in self.changed:
+            return mem
+        out = []
+        for m in mem:
+            c = m['cand_id']
+            if c in self.held_from:
+                self.held_seen[c] = [m.get('band', ''), m.get('date', '')] + list(self.held_from[c]) + [x]
+            else:
+                out.append(m)
         return out
 
     def unranked(self, s):
@@ -1139,17 +1232,73 @@ class Frozen:
             s['review_dir'] = ''
 
     # ---- the two records ---------------------------------------------------------------------------------------------------------
-    def sstack_removed(self):
-        """the cand_ids the builder's sigma-stack singleton gate removed (its per-band record _DR_BAND); REFUSES when the gate
-        was on and the builder kept no such record (the removals would be lost and re-admitted by a delta build)"""
+    def outcomes(self):
+        """{cand_id: why} of every input detection (after the leak veto) the build did not serve - the builder's own per-detection
+        outcomes (its P3_DETREC_BUILDER_OUT logic, read from the same objects after every step): held by F12, band not built,
+        the sigma-stack singleton gate, the 7-8 sigma size / axis gate, a source removed after the master catalogue, below the
+        floor and unpromoted, unaccounted. Served = a member of a source with a rank and no 7-8 sigma verdict. REFUSES when the
+        builder kept no per-band record (_DR_BAND): the removals would be lost and re-admitted by a delta build."""
         ns = self.ns
         dr = ns.get('_DR_BAND')
         if dr is None:
-            if ns.get('SSTACK_GATE'):
-                raise Refused('the sigma-stack singleton gate was on and the builder holds no _DR_BAND record of its removals - '
-                              'no frozen record - REFUSING')
-            return []
-        return sorted({m['cand_id'] for _b, (_mem, _out, rem) in dr.items() for m in rem})
+            raise Refused('the builder holds no per-band record of its members and removals (_DR_BAND) - no record of what it '
+                          'did not serve - REFUSING')
+        src_of, ss = {}, set()
+        for _b, (mm, oo, ssr) in dr.items():
+            for (_sid, _bb, dd), s_ in zip(mm, oo):
+                for d_ in dd:
+                    src_of[d_[0]] = s_
+            ss |= {m['cand_id'] for m in ssr}
+        final = {id(s_) for out in ns['allout'].values() for s_ in out}
+        bands, thr = set(ns['BANDS']), float(ns['THR'])
+        res = {}
+        for r in ns['rows']:
+            c = r['cand_id']
+            s_ = src_of.get(c)
+            if c in self.held_seen:
+                why = f'held: {self.held_seen[c][2]} ({self.held_seen[c][3]})'
+            elif r.get('band') not in bands:
+                why = 'band not built'
+            elif c in ss:
+                why = 'sigma-stack singleton'
+            elif s_ is None:
+                why = 'unaccounted'
+            elif s_.get('gate_7_8'):
+                why = '7-8 sigma size/axis (source)'
+            elif id(s_) not in final:
+                why = 'source removed after the master catalogue'
+            elif 'rank' in s_:
+                continue
+            else:
+                why = f'source below {thr:g} sigma, unpromoted (the floor)'
+            res[c] = why
+        return res
+
+    def pins(self):
+        """The builder's gate inputs a delta build must share with its record: the sigma-stack threshold (the builder's, which
+        must be config catalog.SSTACK_SOURCE's CONFIG['SIGMA_THRESHOLD']), the S/N floor THR, the 7-8 sigma gate, the elevation
+        floor, the size / axis rule (SIZE_RULE_ENV) and the sha1 of each gate module's file (GATE_MODULES)."""
+        ns = self.ns
+        src = os.environ.get(SSTACK_SOURCE_ENV) or ''
+        if not src:
+            raise Refused(f'{SSTACK_SOURCE_ENV} unset: the sigma-stack threshold of the config (catalog.SSTACK_SOURCE) is not '
+                          f'named - REFUSING')
+        want = sstack_config(src)
+        got = ns.get('SSTACK_THR')
+        if got is None or float(got) != want:
+            raise Refused(f'the builder\'s sigma-stack threshold {got!r} is not the config\'s {want} ({src}): its fallback or '
+                          f'another source - REFUSING')
+        mods = {}
+        for name in GATE_MODULES:
+            f = getattr(sys.modules.get(name), '__file__', None)
+            mods[name] = _sha1_file(f) if f and os.path.isfile(f) else None
+        try:
+            size_rule = json.loads(os.environ.get(SIZE_RULE_ENV) or 'null')
+        except ValueError as e:
+            raise Refused(f'{SIZE_RULE_ENV} is not JSON ({e}) - REFUSING')
+        return dict(sstack_thr=want, thr=float(ns['THR']),
+                    efloor=float(ns['EFLOOR']) if ns.get('EFLOOR') is not None else None,
+                    size_gate_7_8=os.environ.get('P3_SIZE_GATE_7_8', ''), size_rule=size_rule, modules=mods)
 
     def write_record(self, out_dir, builder_sha1, norm):
         """builder_frozen.json of an all-nights build, from the builder's namespace after it ran."""
@@ -1190,12 +1339,13 @@ class Frozen:
                                               tables={os.path.basename(q): _sha1_file(q)
                                                       for q in sorted(ns['_glob'].glob(f'{lv}/leakveto_*.csv'))}) if lv else None)),
                    bands=list(ns['BANDS']), sys_as={b: float(v) for b, v in ns['SYS_AS'].items()},
-                   area={b: float(v) for b, v in ns['AREA'].items()}, footprint_inputs=self.footprint_inputs(),
+                   area={b: float(v) for b, v in ns['AREA'].items()}, footprint_inputs=self.footprint_inputs(sha1=True),
                    rho={f'{smp}|{band}': float(v) for (smp, band), v in ns['RHO'].items()},
                    sources=srcs,
                    rows={c: [g.T[c]['identity_id'], g.group_digest(g.T[c]['multiples_id'])] for c in kept},
-                   # F12: the detections the sigma-stack singleton gate removed (held out of every delta build, ruling (1))
-                   sstack_removed=self.sstack_removed(),
+                   # F12: every input detection the build did not serve, with why (held out of every delta build, ruling (1)),
+                   # and the gate inputs a delta build must share
+                   builder_removed=self.outcomes(), pins=self.pins(),
                    vetoed=sorted(set(sel) - set(kept)),
                    # the table's detections removed before the builder (selection / ephemeris), with the reason
                    removed=removed_before_builder(removed_dirs(g.input_path or gated), set(sel), g.T),
@@ -1221,6 +1371,9 @@ class Frozen:
         img = os.path.abspath(ns['imgcsv'])
         if rec['inputs']['images']['sha1'] != (_sha1_file(img) if os.path.exists(img) else ''):
             bad.append(f'{img} is not the all-nights build\'s image table (sha1)')
+        pins = self.pins()                               # the gate inputs: the record's (the threshold, floor, rule, modules)
+        bad += [f'gate input {k}: the record holds {rec["pins"].get(k)!r}, this build {pins[k]!r}'
+                for k in sorted(pins) if rec['pins'].get(k) != pins[k]]
         if bad:
             raise Refused('the delta build does not stand on the all-nights build it names: ' + '; '.join(bad[:6])
                           + (f' (+{len(bad) - 6} more)' if len(bad) > 6 else '') + ' - REFUSING')
@@ -1231,6 +1384,16 @@ class Frozen:
         rows_x = collections.defaultdict(list)
         for r in ns['rows']:
             rows_x[self.ident[r['cand_id']]].append(r['cand_id'])
+        # F12 (ruling (1)): what this build did not serve among its touched identities' detections (the next night's delta
+        # holds them), and the held ones; a held detection served REFUSES
+        out_ = self.outcomes()
+        served = {d_[0] for _b, (mm, oo, _r) in ns['_DR_BAND'].items() for (_i, _bb, dd), s_ in zip(mm, oo)
+                  if 'rank' in s_ and not s_.get('gate_7_8') for d_ in dd}
+        back = sorted(served & set(self.held_from))
+        if back:
+            raise Refused(f'{len(back)} detection(s) an earlier build did not serve would be served (e.g. {back[:3]}): ruling (1) '
+                          f'"no for earlier verdicts" - REFUSING')
+        removed_here = {c: w for c, w in out_.items() if self.ident.get(c) in self.changed and c not in self.held_seen}
         touched = []
         for x in sorted(self.touched_why):
             cands = rows_x[x]
@@ -1259,10 +1422,15 @@ class Frozen:
                             touch_all=self.touch_all, input_detections=len(ns['rows']), new_detections=len(self.new),
                             rows={r['cand_id']: [g.T[r['cand_id']]['identity_id'],
                                                  g.group_digest(g.T[r['cand_id']]['multiples_id'])] for r in ns['rows']},
-                            touched=touched, checks=dict(sys_as=len(rec['sys_as']),
+                            touched=touched,
+                            # F12: the touched identities' detections this build did not serve, with why (held by the next
+                            # night's delta), and those it held: [band, date, why, where removed, identity]
+                            builder_removed=removed_here, held=self.held_seen, held_file=self.held_file, pins=pins,
+                            checks=dict(sys_as=len(rec['sys_as']),
                                                          footprint='the record\'s; LSTs, Masters, beams, cross-match list '
                                                                    'and selection module equal to the all-nights build\'s',
-                                                         images='same sha1 as the all-nights build')))
+                                                         images='same sha1 as the all-nights build',
+                                                         pins='the gate inputs are the record\'s')))
         return p, len(touched), len(self.new)
 
 

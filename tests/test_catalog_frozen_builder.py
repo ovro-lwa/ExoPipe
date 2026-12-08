@@ -8,18 +8,28 @@ grouping_stage.assemble_tenmin_input with night directories).
   patches     the twelve frozen patch texts occur once in the live builder and the patched text compiles; without one the
               runner refuses; the config pins the live builder for the frozen statistics (a protected key)
   modes       on one input: pass-through writes byte-identical files; the record build changes no file and writes
-              builder_frozen.json; a delta build with every identity touched equals the all-nights build in every table row
-              except the rank and the review directory, runs no footprint test and removes the two population files
+              builder_frozen.json (every input detection it did not serve and why - builder_removed - and the gate inputs,
+              pins); a delta build with every identity touched (EXOPIPE3_FROZEN_TOUCH=all: an identity no new detection
+              touched holds nothing) equals the all-nights build in every table row except the rank and the review
+              directory, runs no footprint test and removes the two population files
   night       a night appended: only the touched identities are built (extended, new); the delta record names what each
-              replaces; a source seen again does NOT get back its earlier detection that the all-nights build's test for
-              sources seen once (the sigma-stack singleton gate) had removed - ruling (1) of
+              replaces; a source seen again does NOT get back its earlier detection that a gate of the all-nights build had
+              removed (the sigma-stack singleton gate: K1; the 7-sigma floor: H1) - ruling (1) of
               R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS, "no for earlier verdicts", FROZEN_PATCHES F12 - while its new
-              detection is judged as a repeat's and kept; the frozen forms give
+              detection is judged as a repeat's and kept; the delta record names each held detection with its band, night,
+              gate, the build that removed it and its identity; the frozen forms give
               the values computed here by hand, which differ from an all-nights build of the same rows where they should
   order       two nights in both orders: a source's row depends only on the all-nights record and its own detections (the
               other night's detections, in the same band or another, never enter); an identity whose multiples-level group
               changed without a detection of its own is built again ("regrouped")
-  refusals    no record; a record of another version, tier or repeat rungs, or without the sigma-stack removals (F12); an
+  held_sequence  ruling (1) across per-hour deltas and the order of two nights: a detection new on NT1 and removed there by
+              the sigma-stack singleton gate stays held in NT2's cumulative delta (EXOPIPE3_FROZEN_HELD from NT1's delta)
+              although its source is now a repeat; without the held file it would be re-admitted; in the other order it was
+              never removed and is served - the one difference between the orders, every other source identical
+  refusals    no record; a record of another version, tier or repeat rungs, or without builder_removed or pins (F12); a gate
+              input that differs from the record's pins (sigma-stack threshold, THR, EFLOOR, the size rule, the 7-8 sigma gate,
+              a gate module); the sigma-stack config at another value, without the key, unreadable or unset; a held file of
+              another version; a Master changed in content (a byte-identical copy is not); an
               input that lacks a row of the all-nights build; a builder that is not the pinned one; the grouping in
               pass-through; a weighted null density; another image table (before any output); a Master image
               that changed; an unknown mode or touch value; builder_env's two refusals
@@ -138,6 +148,9 @@ NIGHT2 = [(P('D2', '46MHz', NT2), '46MHz', NT2, 83.0003, 33.0, 7.2, '0.5', ''), 
           (P('P1', '50MHz', NT2), '50MHz', NT2, 86.0, 36.0, 8.5, '0.5', 'S1'),     # P: new, matched
           (P('S1', '50MHz', NT2), '50MHz', NT2, 85.01, 35.0, 9.6, '0.5', ''),      # S: new, another band, 36 arcsec from N
           (P('R1', '50MHz', NT2), '50MHz', NT2, 87.02, 37.0, 7.9, '0.5', '')]      # R: new identity in G's multiples-level group
+# Q: new on the first appended night, seen once and failing the sigma-stack test (2.0 x 7 > 8.0), seen again the next night
+QN1 = [(P('Q1', '46MHz', NT1), '46MHz', NT1, 81.5, 39.5, 8.0, '2.0', '')]
+QN2 = [(P('Q2', '46MHz', NT2), '46MHz', NT2, 81.5003, 39.5, 7.5, '0.5', '')]
 MULT = {'R': 'G'}
 XSEP_ARCMIN = 600.0
 
@@ -203,12 +216,22 @@ def setup(d):
     open(f'{d}/_stubcat.py', 'w').write(STUBCAT)
     b = f'{d}/build_source_catalogs_v3.py'
     open(b, 'w').write(FROZEN_BUILDER.lstrip())
+    sstack_config(d, 7.0)
     return b, _bg().normalized_sha1(b, open(b).read())
+
+
+def sstack_config(d, thr, name='search_i_transients.py'):
+    """the file the sigma-stack threshold is read from (config catalog_incremental.SSTACK_SOURCE's form; read by AST)"""
+    p = f'{d}/{name}'
+    with open(p, 'w') as f:
+        f.write(f"CONFIG = {{'SIGMA_THRESHOLD': {thr!r}, 'OTHER': 1}}\n")
+    return p
 
 
 def run(d, b, sha, sel, out, table, images, frozen='', record=None, touch='', mode='design-b', frozen_accepted=None, extra=None):
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith(('P3_', 'EXOPIPE3_FROZEN', 'EXOPIPE3_GROUPING', 'EXOPIPE3_REMOVED', 'STUB_'))}
+           if not k.startswith(('P3_', 'EXOPIPE3_FROZEN', 'EXOPIPE3_GROUPING', 'EXOPIPE3_REMOVED', 'EXOPIPE3_SSTACK', 'STUB_'))}
+    env.update(EXOPIPE3_SSTACK_SOURCE=f'{d}/search_i_transients.py')   # the threshold's source (builder_env sets it)
     env.update(EXOPIPE3_GROUPING_MODE=mode, EXOPIPE3_GROUPING_TIER='10min', EXOPIPE3_GROUPING_RUNGS='multiples-level',
                EXOPIPE3_GROUPING_BUILDER_SHA1=sha, EXOPIPE3_GROUPING_TABLE=table, EXOPIPE3_FROZEN_MODE=frozen,
                EXOPIPE3_FROZEN_RECORD=record or '', EXOPIPE3_FROZEN_TOUCH=touch,
@@ -233,6 +256,21 @@ def digest(d, skip=()):
 
 def sources(d, kind='master'):
     return {(r['band'], r['source_id']): r for p in glob.glob(f'{d}/*_sources_{kind}.csv') for r in rcsv(p)[1]}
+
+
+FLOOR = 'source below 7 sigma, unpromoted (the floor)'
+
+
+def held_file(d, name, *deltas):
+    """the earlier per-hour deltas' unserved detections (EXOPIPE3_FROZEN_HELD; incremental_deep.held_before's form) from the
+    builder_delta.json of each delta build directory given, in arrival order (the first that removed one names it)"""
+    held = {}
+    for dd in deltas:
+        for c, why in json.load(open(f'{d}/{dd}/builder_delta.json'))['builder_removed'].items():
+            held.setdefault(c, [why, f'per-hour delta {dd}'])
+    p = f'{d}/{name}'
+    json.dump(dict(version=1, held=held), open(p, 'w'))
+    return p
 
 
 def sstack_removed(d, band):
@@ -323,11 +361,15 @@ def test_modes():
                 ('50MHz', name('G')), ('50MHz', name('H'))}
     area = 41253.0 * 25 / 36
     check('record content: version 5; every input detection with its identity and a digest of its multiples-level group; the '
-          'seven sources before the gates (C and K, removed as sources seen once, are not among them, and their detections '
-          'are the record\'s sigma-stack removals, F12) with best detection and matched sample; the band systematics, '
+          'seven sources before the gates (C and K, removed as sources seen once, are not among them) with best detection and '
+          'matched sample; every detection the build did not serve, with why (F12: C1 and K1 by the sigma-stack singleton '
+          'gate, E2 and H1 below the 7-sigma floor); the gate inputs (pins: thresholds 7, floor 20 deg); the band systematics, '
           'footprint areas, densities and what the footprint stands on',
           rec.get('version') == 5 and set(rec.get('rows', {})) == {c[0] for c in BASE}
-          and rec.get('sstack_removed') == sorted([ID['C1'], ID['K1']])
+          and rec.get('builder_removed') == {ID['C1']: 'sigma-stack singleton', ID['K1']: 'sigma-stack singleton',
+                                             ID['E2']: FLOOR, ID['H1']: FLOOR}
+          and {k: rec['pins'].get(k) for k in ('sstack_thr', 'thr', 'efloor', 'size_rule')} == dict(
+              sstack_thr=7.0, thr=7.0, efloor=20.0, size_rule=None) and len(rec['pins'].get('modules') or ()) == 11
           and all(len(v) == 2 and v[0].startswith('GTI-') and len(v[1]) == 16 for v in rec['rows'].values())
           and {(s[0], s[4]) for s in rec['sources']} == want_src and len(rec['sources']) == 7
           and sorted(s[2] for s in rec['sources'] if s[3] == 'S1') == sorted([ID['B1'], ID['D1'], ID['G1']])
@@ -417,32 +459,41 @@ def test_night():
           'none', {k: (t['kind'], t['new_detections'], t['detections'], t['replaces']) for k, t in dl.items()} ==
           {name('A'): ('extended', 1, 3, [['46MHz', name('A')]]), name('N'): ('new', 1, 1, []),
            name('K'): ('extended', 1, 2, []), name('H'): ('extended', 1, 2, [['50MHz', name('H')]])}, dl)
-    check('night: a source seen again holds its earlier detections - A three, H two - but never one the all-nights build had '
-          'removed as seen once: K holds its new detection alone, K1 stays removed and is in the band\'s sigma-stack removal '
-          'record (ruling (1), F12); all four survive, without rank',
-          mem.get(A) == {ID['A1'], ID['A2'], ID['A3']} and mem.get(H) == {ID['H1'], ID['H2']}
-          and mem.get(K) == {ID['K2']} and ID['K1'] in sstack_removed(f'{d}/out_d1', '46MHz') and set(sv) == {A, N_, K, H}
-          and all(r['rank'] == '' for r in sv.values()), (mem, sorted(sv)))
+    dr = json.load(open(f'{d}/out_d1/builder_delta.json')) if rc == 0 else {}
+    held = {k: v[:4] for k, v in (dr.get('held') or {}).items()}
+    check('night: a source seen again holds its earlier served detections - A three - but never one the all-nights build did '
+          'not serve, whatever the gate (ruling (1), F12): K holds its new detection alone (K1: the sigma-stack singleton '
+          'gate) and H too (H1: a single below the 7-sigma floor; not re-admitted by the repeat); both are named in the delta '
+          'record\'s held list with band, date, gate and where they were removed, and in no removal file; the delta removed '
+          'nothing more; all four survive, without rank',
+          mem.get(A) == {ID['A1'], ID['A2'], ID['A3']} and mem.get(H) == {ID['H2']} and mem.get(K) == {ID['K2']}
+          and held == {ID['K1']: ['46MHz', D1, 'sigma-stack singleton', 'all-nights build'],
+                       ID['H1']: ['50MHz', D3, FLOOR, 'all-nights build']}
+          and dr.get('builder_removed') == {} and not sstack_removed(f'{d}/out_d1', '46MHz') and set(sv) == {A, N_, K, H}
+          and all(r['rank'] == '' for r in sv.values()), (mem, sorted(sv), held, dr.get('builder_removed')))
     rho_pi_r2 = 8 / (41253.0 * 25 / 36) * np.pi * (XSEP_ARCMIN / 60.0) ** 2
     a, n, h = src.get(A, {}), src.get(N_, {}), src.get(H, {})
     check('night, frozen forms by hand: A - 3 searched epochs of the all-nights build + its own new window = 4, and the '
-          'repeat term from the 7 all-nights detections of the band + its own new one (8 x 0.01 x 4 = 0.32); H 0.12',
-          (a.get('n_nights_searched'), a.get('n_cover'), a.get('e_rep'), h.get('e_rep'), h.get('n_cover')) ==
-          ('4', '4', '0.32', '0.12', '4'), (a, h))
+          'repeat term from the 7 all-nights detections of the band + its own new one (8 x 0.01 x 4 = 0.32); H - one member '
+          '(H1 held), so no repeat term, 4 covering epochs; served as a repeat by its multiples-level group, which still '
+          'counts the held H1 (design ROW64 5.2: the grouping runs before the builder gates)',
+          (a.get('n_nights_searched'), a.get('n_cover'), a.get('e_rep'), h.get('n_det'), h.get('e_rep'), h.get('n_cover'),
+           h.get('multiple')) == ('4', '4', '0.32', '1', '', '4', '1'), (a, h))
     check('night, frozen forms by hand: N (9.2 sigma, matched) - 2 all-nights sources at or above it + itself = 3; matched '
           'ones 3; chance load from 2 sources in its band and 3 in all bands',
           (n.get('xm_N'), n.get('xm_nobs')) == ('3', '3') and abs(float(n.get('xm_E_at_snr') or 0) - 2 * rho_pi_r2) < 2e-6
           and abs(float(n.get('xm_E_all') or 0) - 3 * rho_pi_r2) < 2e-6 and n.get('other_bands') == '', n)
-    # an all-nights build of the same rows (its image table holds the night): same members and survivors, except K - the
-    # all-nights build (the periodic audit pass) gives K1 back, the delta holds it out until then (ruling (1), F12); its repeat
-    # term counts the night's other detections, the delta's does not
+    # an all-nights build of the same rows (its image table holds the night): same members and survivors, except K and H - the
+    # all-nights build (the periodic audit pass) gives K1 and H1 back, the delta holds them out until then (ruling (1), F12);
+    # its repeat term counts the night's other detections, the delta's does not
     sf, tf, imf = write_world(d, 'full1', BASE + NIGHT1, image_dates=(D1, D2, D3, NT1))
     rcf, txtf = run(d, b, sha, sf, 'out_f1', tf, imf)
     fsrc, fmem, fsv = sources(f'{d}/out_f1'), members(f'{d}/out_f1'), sources(f'{d}/out_f1', 'survivors')
-    check('night: against an all-nights build of the same rows - the four sources survive in both and A, N and H have the same '
-          'members; K there holds K1 again (the audit pass gives back what the delta holds out, ruling (1)); A\'s repeat term '
-          'there counts the night\'s other detections (0.4), the delta\'s only A\'s own (0.32)',
-          rcf == 0 and all(fmem.get(k) == mem.get(k) for k in (A, N_, H)) and fmem.get(K) == {ID['K1'], ID['K2']}
+    check('night: against an all-nights build of the same rows - the four sources survive in both and A and N have the same '
+          'members; K and H there hold K1 and H1 again (the audit pass gives back what the delta holds out, ruling (1)); A\'s '
+          'repeat term there counts the night\'s other detections (0.4), the delta\'s only A\'s own (0.32)',
+          rcf == 0 and all(fmem.get(k) == mem.get(k) for k in (A, N_)) and fmem.get(K) == {ID['K1'], ID['K2']}
+          and fmem.get(H) == {ID['H1'], ID['H2']}
           and {A, N_, K, H} <= set(fsv)
           and fsrc[A]['e_rep'] == '0.4' and fsrc[A]['n_cover'] == '4', (rcf, txtf[-300:], fsrc.get(A)))
 
@@ -485,6 +536,58 @@ def test_order():
           and f.get('xm_N') == '4', (rcf, txtf[-300:], f))
 
 
+def test_held_sequence():
+    """ruling (1) across per-hour deltas, and the order in which two nights arrive. Each night's delta is cumulative (the
+    all-nights rows, every night registered so far); the second night's delta holds out what the first night's did not serve
+    (EXOPIPE3_FROZEN_HELD, incremental_deep.held_before). Q is new on NT1, seen once and removed there by the sigma-stack
+    singleton gate; NT2 sees it again."""
+    d = f'{T}/held'
+    b, sha, sel, tab, img, rc_r, txt_r = base_builds(d)
+    rec = f'{d}/out_r/builder_frozen.json'
+    w = {tag: write_world(d, tag, spec) for tag, spec in (('q1', BASE + NIGHT1 + QN1), ('q2', BASE + NIGHT2 + QN2),
+                                                          ('q12', BASE + NIGHT1 + QN1 + NIGHT2 + QN2))}
+
+    def delta(tag, out, held=None):
+        s_, t_, _i = w[tag]
+        rc, txt = run(d, b, sha, s_, out, t_, img, frozen='delta', record=rec,
+                      extra=dict(EXOPIPE3_FROZEN_HELD=held) if held else None)
+        dr = json.load(open(f'{d}/{out}/builder_delta.json')) if rc == 0 else {}
+        return rc, txt, dr, members(f'{d}/{out}'), sources(f'{d}/{out}', 'survivors')
+    Q = ('46MHz', name('Q'))
+    a1 = delta('q1', 'out_a1')                                              # order A: NT1, then NT1 + NT2
+    a2 = delta('q12', 'out_a2', held_file(d, 'held_a.json', 'out_a1'))
+    b1 = delta('q2', 'out_b1')                                              # order B: NT2, then NT2 + NT1
+    b2 = delta('q12', 'out_b2', held_file(d, 'held_b.json', 'out_b1'))
+    nh = delta('q12', 'out_nh')                                             # the cumulative without the first delta's removals
+    check('held sequence: the five delta builds ran', rc_r == 0 and [x[0] for x in (a1, a2, b1, b2, nh)] == [0] * 5,
+          [x[1][-300:] for x in (a1, a2, b1, b2, nh) if x[0]])
+    check('held sequence: NT1\'s delta removes Q1 (seen once, the sigma-stack singleton gate) and names it in builder_removed; '
+          'Q has no source there',
+          a1[2].get('builder_removed') == {ID['Q1']: 'sigma-stack singleton'} and Q not in a1[3], (a1[2].get('builder_removed'),
+                                                                                              a1[3].get(Q)))
+    held = {k: v[:4] for k, v in (a2[2].get('held') or {}).items()}
+    check('held sequence (ruling (1), an earlier delta\'s removal): NT2\'s cumulative delta does not re-admit Q1 although Q is '
+          'now a repeat - Q holds Q2 alone and survives as a repeat; Q1 is named held (removed by the sigma-stack singleton '
+          'gate in NT1\'s delta), K1 and H1 held from the all-nights build',
+          a2[3].get(Q) == {ID['Q2']} and Q in a2[4] and held.get(ID['Q1']) == ['46MHz', NT1, 'sigma-stack singleton',
+                                                                               'per-hour delta out_a1']
+          and held.get(ID['K1'], [''] * 4)[3] == 'all-nights build' and held.get(ID['H1'], [''] * 4)[3] == 'all-nights build'
+          and a2[2].get('held_file', {}).get('detections') == 1, (a2[3].get(Q), held, a2[2].get('held_file')))
+    check('held sequence: the same cumulative without the earlier delta\'s removals would re-admit Q1 (Q holds Q1 and Q2) - '
+          'what the held file prevents', nh[3].get(Q) == {ID['Q1'], ID['Q2']}, nh[3].get(Q))
+    check('held sequence, order B: NT2 alone serves Q2 (7.5 sigma passes the sigma-stack test), removes nothing; NT1 then '
+          'joins it as a repeat and Q holds Q1 and Q2 (Q1 was never removed in this order)',
+          b1[2].get('builder_removed') == {} and b1[3].get(Q) == {ID['Q2']} and Q in b1[4]
+          and b2[3].get(Q) == {ID['Q1'], ID['Q2']} and Q in b2[4], (b1[2].get('builder_removed'), b1[3].get(Q), b2[3].get(Q)))
+    bad = sorted(k for k in set(a2[3]) | set(b2[3]) if k != Q and a2[3].get(k) != b2[3].get(k))
+    rows_a, rows_b = sources(f'{d}/out_a2'), sources(f'{d}/out_b2')
+    bad += sorted(k for k in set(rows_a) | set(rows_b) if k != Q and rows_a.get(k) != rows_b.get(k))
+    check('held sequence, the order of arrival (ruling (2)): the two orders give the same identities (one grouping table), the '
+          'same served set and, for every source but Q, the same members and the same row; Q differs only by Q1 - held in '
+          'order A, served in order B: the order effect on verdicts that ruling (1) accepts until the periodic audit pass',
+          not bad and set(a2[4]) == set(b2[4]) and a2[3].get(Q) ^ b2[3].get(Q, set()) == {ID['Q1']}, bad)
+
+
 def test_refusals():
     d = f'{T}/refusals'
     b, sha, sel, tab, img, rc_r, txt_r = base_builds(d)
@@ -521,11 +624,36 @@ def test_refusals():
     refuses('a record of another tier', "ran for tier 'deep'", record=f'{d}/rec_tier.json')
     json.dump(dict(json.load(open(rec)), repeat_rungs='production'), open(f'{d}/rec_rungs.json', 'w'))
     refuses('a record of other repeat rungs', "with repeat rungs 'production'", record=f'{d}/rec_rungs.json')
+    for k in ('builder_removed', 'pins'):
+        r_ = json.load(open(rec))
+        r_.pop(k)
+        json.dump(r_, open(f'{d}/rec_no_{k}.json', 'w'))
+        refuses(f'a record without {k} (F12, ruling (1))', 'did not serve (builder_removed) or of its gate inputs (pins)',
+                record=f'{d}/rec_no_{k}.json')
+    # the gate inputs (pins): the delta build shares the record's, and the threshold is the config's, never a fallback
+    for k, v in (('sstack_thr', 8.0), ('thr', 6.5), ('efloor', 25.0), ('size_rule', dict(rule='envelope', md5='x')),
+                 ('size_gate_7_8', 'inf')):
+        r_ = json.load(open(rec))
+        r_['pins'][k] = v
+        json.dump(r_, open(f'{d}/rec_pin_{k}.json', 'w'))
+        refuses(f'a delta build under another {k} than its record\'s', f'gate input {k}: the record holds',
+                record=f'{d}/rec_pin_{k}.json')
     r_ = json.load(open(rec))
-    r_.pop('sstack_removed')
-    json.dump(r_, open(f'{d}/rec_nosstack.json', 'w'))
-    refuses('a record without the sigma-stack removals (F12)', 'no list of the sigma-stack singleton removals',
-            record=f'{d}/rec_nosstack.json')
+    r_['pins']['modules']['p3s2_frames'] = '0' * 40
+    json.dump(r_, open(f'{d}/rec_pin_mod.json', 'w'))
+    refuses('a delta build whose builder gate modules are not the record\'s (sha1)', 'gate input modules',
+            record=f'{d}/rec_pin_mod.json')
+    refuses('a build whose sigma-stack threshold is not the config\'s (the builder\'s 7.0 against 8.0)',
+            "is not the config's 8.0", extra=dict(EXOPIPE3_SSTACK_SOURCE=sstack_config(d, 8.0, 'sit8.py')))
+    open(f'{d}/sit_none.py', 'w').write("CONFIG = {'OTHER': 1}\n")
+    refuses('a build whose threshold source holds no CONFIG[SIGMA_THRESHOLD] (no silent fallback)',
+            "holds no CONFIG['SIGMA_THRESHOLD']", extra=dict(EXOPIPE3_SSTACK_SOURCE=f'{d}/sit_none.py'))
+    refuses('a build whose threshold source is unset', 'EXOPIPE3_SSTACK_SOURCE unset', extra=dict(EXOPIPE3_SSTACK_SOURCE=''))
+    refuses('a record build whose threshold source is missing', 'unreadable', frozen='record', record=None, sel=sel, table=tab,
+            extra=dict(EXOPIPE3_SSTACK_SOURCE=f'{d}/nowhere.py'))
+    open(f'{d}/held_bad.json', 'w').write('{"version": 2}')
+    refuses('a delta build whose earlier deltas\' held file is not version 1', 'EXOPIPE3_FROZEN_HELD',
+            extra=dict(EXOPIPE3_FROZEN_HELD=f'{d}/held_bad.json'))
     refuses('an unknown frozen mode', 'EXOPIPE3_FROZEN_MODE', frozen='bogus', record=None)
     refuses('an unknown touch value', 'EXOPIPE3_FROZEN_TOUCH', touch='some')
     # a Master image: the record names it (path, size, modification time); the delta stands only on the same file
@@ -535,6 +663,18 @@ def test_refusals():
     recm = f'{d}/out_rm/builder_frozen.json'
     rc1, txt1 = run(d, b, sha, s1, 'out_dm', t1, img, frozen='delta', record=recm, extra=dict(STUB_MASTER=m))
     check('a delta build with the Master images the record names runs', rc0 == 0 and rc1 == 0, (rc0, rc1, txt1[-300:]))
+    ent = json.load(open(recm))['footprint_inputs']['masters'] if rc0 == 0 else {}
+    time.sleep(0.01)
+    shutil.copyfile(m, f'{m}.copy')
+    os.replace(f'{m}.copy', m)                              # a byte-identical copy: a new modification time, the same sha1
+    rc2, txt2 = run(d, b, sha, s1, 'out_dm2', t1, img, frozen='delta', record=recm, extra=dict(STUB_MASTER=m))
+    check('the record names each Master with its sha1; a byte-identical copy of a Master (another modification time) is no '
+          'change and the delta build runs (D-I7 compares the sha1 when only the time moved)',
+          rc2 == 0 and all(len(e) == 5 and len(e[4]) == 40 for v in ent.values() for e in v) and any(ent.values())
+          and os.stat(m).st_mtime_ns != ent['46MHz'][0][3], (rc2, txt2[-300:], ent))
+    open(m, 'w').write('y' * 100)
+    refuses('a delta build after a Master image changed its content (same size)', 'do not stand for this build', record=recm,
+            extra=dict(STUB_MASTER=m))
     open(m, 'w').write('x' * 101)
     refuses('a delta build after a Master image changed', 'do not stand for this build', record=recm, extra=dict(STUB_MASTER=m))
     env = GS.builder_env(t1, 'sublst')
@@ -730,8 +870,8 @@ def test_omission():
           (rc, txt[-300:]))
 
 
-ORDER = ['test_patches', 'test_modes', 'test_removed_before_builder', 'test_night', 'test_order', 'test_refusals', 'test_night_dirs',
-         'test_omission']
+ORDER = ['test_patches', 'test_modes', 'test_removed_before_builder', 'test_night', 'test_order', 'test_held_sequence',
+         'test_refusals', 'test_night_dirs', 'test_omission']
 
 
 def main(names):

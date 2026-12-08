@@ -1295,7 +1295,8 @@ class DeepRun:
                 # source_catalogs_<K>/builder_frozen.json, which the per-hour deep night's delta build stands on; its removal
                 # tables are the run's own (removed_dirs)
                 env = self.env(dict(SZ.catalog_env(szr), **GS.builder_env(table, 'deep', self.grouping_mode, sha1=sha,
-                                                                         frozen='record', removed_dirs=[self.U])))
+                                                                         frozen='record', removed_dirs=[self.U],
+                                                                         size_rule=szr)))
                 rc, tail, hits = self.call(u, GS.builder_runner(), [self.script('build_source_catalogs_v3.py')] + bargs, env,
                                            os.path.join(self.U, f'catalogs_inc_{K}.log'), mode='w', keep=('GROUPING-BUILDER',))
                 u.meta['grouping_builder'] = hits[-2:]

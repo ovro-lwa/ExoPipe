@@ -23,19 +23,25 @@ One invocation takes ONE item; --out is the night's own directory (default catal
               done (associate: or no-input);
         D-I3  its grouping tables are unchanged (the sha1 its group records recorded) and its grouping state exists;
         D-I4  a frozen record of every key with selected rows, built on that grouping table (sha1), tier deep, at the
-              runner's record version (FROZEN_VERSION 5: the record holds the sigma-stack removals the delta builds keep
-              out, ruling (1));
+              runner's record version (FROZEN_VERSION 5: the record holds every detection the build did not serve, which the
+              delta builds keep out, ruling (1), and the gate inputs they must share);
         D-I5  the module versions are pinned: each record's builder is one catalog_grouping.FROZEN_BUILDER_SHA1 lists;
         D-I6  the pulsar evidence is readable at the current rules version (conform_check.read_evidence);
-        D-I7  the Masters each record's footprint was computed from are unchanged (size, modification time) - DISCREPANCY
-              with the design, which asks for a per-cell refusal: the builder's footprint check refuses the whole key when
-              any Master of a band it holds changed (wraps/builder_grouping.Frozen._footprint_check), so the item refuses;
-        D-I8  exclusions tested live: no detection of the all-nights pass's fitted catalog, or of a night appended since,
-              is in a cell-night excluded now (core/exclusions, data_decisions.csv) - an exclusion added since needs a new
-              all-nights pass;
-        D-I9  the night is not appended twice: the nights registry F/_per_hour/nights.csv lists it from no other directory.
-        It ends no-input (exit 3; the chain goes on) when F's image table already holds the night of this hour: its rows are
-        the all-nights pass's, never appended a second time.
+        D-I7  the Masters each record's footprint was computed from are unchanged (size, and the modification time or,
+              when only that moved, the sha1 the record holds: a byte-identical copy is no change). A changed Master is
+              recorded per key and that key's delta unit REFUSES while the other keys go on - DISCREPANCY with the design,
+              which asks for a per-cell refusal: a band's footprint area and sample density (F10, F11) are computed from
+              every LST's Master of the band, so the key's frozen record stands on each of them;
+        D-I8  exclusions tested live (core/exclusions, data_decisions.csv), here and again under the items' lock in every
+              path (a rerun included): no row of the all-nights pass's fitted catalog or image table, and no row of a
+              registered night (this one included: its fitted catalog and its selected rows of each key) is in a cell-night
+              excluded now - an exclusion added since needs a new all-nights pass;
+        D-I9  the night is not appended twice: the nights registry F/_per_hour/nights.csv lists it from no other directory;
+              every registry row names F's grouping tables (frozen_grouping 'I:<sha1>;V:<sha1>'): a row of another frozen
+              pass, or a registry of another layout, REFUSES.
+        When F's image table already holds rows of the night of this hour, the view unit ends no-input (exit 3; the chain
+        goes on) if the night's view holds no other image row (the rows are the all-nights pass's, never appended a second
+        time), and REFUSES a partial overlap.
   <label>.night.view   the hour's published attempts by the shared resolver (deep_chain.DeepRun.published_by_resolver),
         each cut to the night (night_view.build_deep, under <night directory>/_side/night_view) and the view's content test
         (night_view.verify_deep). D-I10: every attempt of the hour reads its rules record 'once-in-search' at the current
@@ -45,18 +51,27 @@ One invocation takes ONE item; --out is the night's own directory (default catal
   <label>.preflight .. <label>.select   THE NIGHT PASS (deep_chain.DeepRun night mode: --deep-night, --deep-frozen-from,
         --deep-view): the full chain's stages on the night's rows only, read through the view, with the all-nights pass's
         parent snapshot; the pulsar stage adds the frozen evidence (no verdict for it). A merge with no row ends no-input.
-  <label>.night.group.I, .group.V   the INCREMENTAL grouping (grouping_stage.run_group, mode incremental) into the
-        all-nights pass's state, of every detection: the all-nights pass's fitted catalog, every night appended before
-        (the registry, in its order) and this night's, I first (THE NAMING RULE). The tables go to the night directory
-        (grouping_<S>/), never F's (D-I3 stays true); the night is then registered in nights.csv.
+  <label>.night.group.I, .group.V   the INCREMENTAL grouping (grouping_stage.run_group, mode incremental) of every
+        detection: the all-nights pass's fitted catalog, every night appended before (the registry, in its order) and this
+        night's, I first (THE NAMING RULE), into a copy of the all-nights pass's state (both Stokes' state files and event
+        logs, <night directory>/_side/group_state). The tables go to the night directory (grouping_<S>/), never F's (D-I3
+        stays true). Only when both units end done are I, V and the registry row committed together under the lock
+        (commit_grouping: a commit record F/_per_hour/commit_pending.json, rolled forward by the next holder of the lock
+        if the item dies part-way); any other exit leaves F's state and registry as they were.
   <label>.night.delta.<K>   the DELTA build of each key with a frozen record (wraps/builder_grouping.py mode `delta`): a
         build directory <night>/_side/delta_<K> holding F's selected_<K>.csv followed by the selected rows of every appended
         night and this one (delta_build.merge: F's bytes kept, appended rows sorted by cand_id) and F's image table byte for
-        byte (the wrap refuses another); output <night>/source_catalogs_<K>; delta_build.content_test. A delta is CUMULATIVE
-        since the all-nights build: the newest supersedes the earlier ones. The night's size rule must be F's.
+        byte (the wrap refuses another); built in <night>/_side/building_<K>/ and moved to <night>/source_catalogs_<K> only
+        when the build and delta_build.content_test pass (a failed rebuild leaves the earlier catalog in place). A delta is
+        CUMULATIVE since the all-nights build: the newest supersedes the earlier ones; a rerun of an earlier night holds the
+        registry up to and including that night only. The night's size rule must be F's. RULING (1): the detections the
+        all-nights build did not serve (its record) and those the deltas of the nights registered before did not serve
+        (their builder_delta.json builder_removed; <night>/_side/held_<K>.json) stay out of every touched source
+        (wraps/builder_grouping F12).
   <label>.night.record   <night directory>/deep_delta.json (DELTA): the night, the frozen pass, the nights the deltas hold,
-        the grouping tables, per key the catalog directory, its builder_delta.json (sha1) and its content-test counts - what
-        the pages read.
+        the grouping tables, per key the catalog directory, its builder_delta.json (sha1) and its content-test counts, the
+        keys refused (D-I7) and the inputs (delta_inputs) - what the pages read. A rerun whose inputs and delta records are
+        unchanged ends skipped-valid without building.
 The grouping, the delta builds and the record of one item hold F/_per_hour/<NIGHT_LOCK> (an item of another hour waits up to
 catalog_incremental.DEEP_NIGHT_LOCK_WAIT_S, then refuses).
 AN ITEM RUN AGAIN: without --resume the gate REFUSES a night directory holding done units of an earlier attempt and a night
@@ -83,10 +98,14 @@ STAGE_RECORD = 'night.record'
 NIGHT_STAGES = ('preflight', 'harvest', 'merge', 'pulsars', 'conform', 'fitpos', 'select')   # the night pass (DeepRun)
 GATE_RECORD = 'frozen_state.json'        # in the night directory: the frozen state the night stood on
 VIEW_DIR = os.path.join('_side', 'night_view')
+VIEW_REFUSED = os.path.join('_side', 'night_view_cells_refused.json')   # the view's D-I11 cell refusals [[cell, reason]]
 PER_HOUR = '_per_hour'                   # in the frozen pass's directory: the nights registry and the items' lock
-NIGHTS = 'nights.csv'                    # lst,night,dir: the nights appended to the frozen state, in order
-NIGHTS_COLS = ['lst', 'night', 'dir']
+NIGHTS = 'nights.csv'                    # the nights appended to the frozen state, in order
+NIGHTS_COLS = ['lst', 'night', 'dir', 'frozen_grouping']   # frozen_grouping: 'I:<sha1>;V:<sha1>' of F's grouping tables
 NIGHT_LOCK = '.deep_night_items.lock'
+PENDING = 'commit_pending.json'          # in F/_per_hour: a grouping commit under way (the next holder of the lock rolls it
+                                         # forward: commit_grouping / recover_pending)
+STATE_COPY = os.path.join('_side', 'group_state')   # in the night directory: the night's copy of F's grouping state
 DELTA = 'deep_delta.json'                # in the night directory: what the night's delta builds hold (the pages read it)
 DELTA_VERSION = 1
 # what writes the frozen state (named in every refusal of the gate)
@@ -177,14 +196,41 @@ def _has_rows(path):
         return sum(1 for _ in zip(range(2), f)) > 1
 
 
-def nights_registered(F):
-    """[(lst, night, dir)] of F/_per_hour/nights.csv, in order (none: empty)."""
-    return [(r['lst'], r['night'], r['dir']) for r in _rows(os.path.join(F, PER_HOUR, NIGHTS))]
+def grouping_tie(tables):
+    """The registry's tie to the frozen pass: 'I:<sha1>;V:<sha1>' of its grouping tables ({S: {sha1}})."""
+    return ';'.join(f'{S}:{tables[S]["sha1"]}' for S in ('I', 'V'))
 
 
-def register_night(F, lst, night, out):
+def frozen_tie(F, label):
+    """grouping_tie of the frozen pass F by its group records (the gate checks the tables against them, D-I3)."""
+    return grouping_tie({S: dict(sha1=(_load(F, f'{label}.group.{S}').get('meta') or {}).get('grouping_table_sha1'))
+                         for S in ('I', 'V')})
+
+
+def nights_registered(F, tie):
+    """[(lst, night, dir)] of F/_per_hour/nights.csv, in order (none: empty). REFUSES a registry of another layout and a row
+    of another frozen pass (its frozen_grouping is not ``tie``, grouping_tie of F's tables): the nights are F's only."""
     p = os.path.join(F, PER_HOUR, NIGHTS)
-    rows = nights_registered(F)
+    if not os.path.isfile(p):
+        return []
+    with open(p, newline='') as f:
+        r = csv.reader(f)
+        hdr = next(r, None)
+        rows = list(r)
+    if hdr != NIGHTS_COLS or any(len(x) != len(NIGHTS_COLS) for x in rows):
+        raise _rec().Refusal(f'D-I9 {p} is not the registry layout {NIGHTS_COLS} (header {hdr}): a registry of another '
+                             f'version - REFUSING')
+    other = [x for x in rows if x[3] != tie]
+    if other:
+        raise _rec().Refusal(f'D-I9 {len(other)} row(s) of {p} were appended to another frozen pass (frozen_grouping '
+                             f'{other[0][3][:40]!r}, this pass {tie[:40]!r}; e.g. {other[0][:2]}): the registry is not '
+                             f'this pass\'s - REFUSING')
+    return [tuple(x[:3]) for x in rows]
+
+
+def register_night(F, lst, night, out, tie):
+    p = os.path.join(F, PER_HOUR, NIGHTS)
+    rows = nights_registered(F, tie)
     if any(L == lst and n == night for L, n, _d in rows):
         raise _rec().Refusal(f'D-I9 the night {night} of {lst} is in {p} already')
     rows.append((lst, night, _real(out)))
@@ -193,7 +239,22 @@ def register_night(F, lst, night, out):
     with placement.atomic(p) as tmp, open(tmp, 'w', newline='') as f:
         w = csv.writer(f)
         w.writerow(NIGHTS_COLS)
-        w.writerows(rows)
+        w.writerows([list(x) + [tie] for x in rows])
+
+
+def image_key(r):
+    """An image-table row's key (delta_build.IMAGE_KEY; a table with `band` in place of `scope` read alike)."""
+    return (r.get('lst') or '', r.get('scope') or r.get('band') or '', r.get('stokes') or '', r.get('date') or '')
+
+
+def view_image_keys(view, label):
+    """The image-table keys of a night view (every viewed attempt's cut v_deep_images.csv)."""
+    from exopipe.phase3.lib.catalog import delta_build as DB
+    from exopipe.phase3.lib.catalog import night_view as NV
+    with open(os.path.join(view, NV.MANIFEST)) as f:
+        man = json.load(f)
+    return {image_key(r) for a in man['attempts'].values() for r in _rows(os.path.join(NV.run_dir(a['view'], label),
+                                                                                           DB.IMAGES))}
 
 
 def selection_catalog(F, label):
@@ -237,10 +298,10 @@ def frozen_state(lst, night, label, F, out, cfg=None):
         raise rec.Refusal(f'D-I2 the all-nights deep pass {F} has not finished under design B and the check ({len(bad)} '
                           f'unit(s): {", ".join(bad[:6])}{" ..." if len(bad) > 6 else ""}). {FIRST_RUN}')
     images = os.path.join(F, DB.IMAGES)
-    n = sum(1 for r in _rows(images) if r.get('lst') == lst and (r.get('date') or '')[:10] == night)
-    if n:
-        raise rec.NoInput(f'the night {night} of {lst} is in the all-nights pass {F} ({n} rows of its image table '
-                          f'{DB.IMAGES}): its deep rows are that pass\'s, never appended a second time')
+    img_rows = _rows(images)
+    # the night's rows the all-nights pass holds already: the view unit ends no-input when the night's view holds no other
+    # row, and REFUSES a partial overlap (never appended a second time, never half-appended)
+    in_frozen = sorted({image_key(r) for r in img_rows if r.get('lst') == lst and (r.get('date') or '')[:10] == night})
     tables = {}
     for S in ('I', 'V'):
         meta = _load(F, f'{label}.group.{S}').get('meta') or {}
@@ -254,7 +315,7 @@ def frozen_state(lst, night, label, F, out, cfg=None):
     if not os.path.isdir(state):
         raise rec.Refusal(f'D-I3 the all-nights pass {F} holds no grouping state {state}. {FIRST_RUN}')
     pinned = [x for x in cfg.catalog_grouping.FROZEN_BUILDER_SHA1 if x]
-    frozen, missing = {}, []
+    frozen, missing, masters_changed = {}, [], {}
     for K in keys:
         sel = os.path.join(F, DB.SELECTED.format(key=K))
         if not _has_rows(sel):
@@ -280,22 +341,14 @@ def frozen_state(lst, night, label, F, out, cfg=None):
             missing.append(f'{K}: {"; ".join(why)}')
             continue
         frozen[K] = p
-        moved = []                               # D-I7: the Masters the footprint stands on
-        for band, lst_rows in sorted(((r.get('footprint_inputs') or {}).get('masters') or {}).items()):
-            if band not in (r.get('area') or {}):
-                continue
-            for L, path, size, mtime in lst_rows:
-                try:
-                    st = os.stat(path)
-                    now = [st.st_size, st.st_mtime_ns]
-                except OSError:
-                    now = None
-                if now != [size, mtime]:
-                    moved.append(f'{L} {band} {path}')
-        if moved:
-            raise rec.Refusal(f'D-I7 {len(moved)} Master image(s) the all-nights build {K} computed its footprint from changed '
-                              f'since (e.g. {moved[:3]}): the builder refuses the whole key (wraps/builder_grouping.Frozen.'
-                              f'_footprint_check) - a new all-nights pass is owed')
+        # D-I7: the Masters the footprint stands on (a byte-identical copy is no change: BG.masters_moved). The key refuses,
+        # the other keys go on (_delta): every band's footprint AREA and sample density RHO are computed from every LST's
+        # Master of the band, so the key's frozen record stands on each of them - no per-cell refusal is possible
+        for band, entries in sorted(((r.get('footprint_inputs') or {}).get('masters') or {}).items()):
+            if band in (r.get('area') or {}):
+                masters_changed.setdefault(K, []).extend(f'{e[0]} {band} {e[1]}' for e in BG.masters_moved(entries))
+        if not masters_changed.get(K):
+            masters_changed.pop(K, None)
     if missing:
         raise rec.Refusal(f'D-I4 {len(missing)} key(s) with selected rows lack a frozen record the per-hour build can stand on '
                           f'({"; ".join(missing[:4])}). {FIRST_RUN}')
@@ -307,16 +360,25 @@ def frozen_state(lst, night, label, F, out, cfg=None):
     src = selection_catalog(F, label)
     from exopipe.phase3.core import exclusions
     EX = exclusions.for_tier('deep', fresh=True)
-    regd = nights_registered(F)
-    cats = [src] + [((_load(d, f'{label}.fitpos').get('meta') or {}).get('copies') or {}).get('master_catalog.csv')
-                    for _L, _n, d in regd if d != _real(out)]          # and every night appended before (their rows are in
-    excl = sorted({(r['lst'], r['band'], (r['date'] or '')[:10]) for p in cats if p for r in _rows(p)   # the deltas)
-                   if EX.is_excluded(r['lst'], r['band'], (r['date'] or '')[:10])})
+    tie = grouping_tie(tables)
+    regd = nights_registered(F, tie)
+    # D-I8, read now (data_decisions.csv): the all-nights pass's fitted catalog and image table, and every registered night
+    # (this one included, and this night's own directory when not registered yet): its fitted catalog (the grouping input)
+    # and its selected rows of each key (the delta builds' input)
+    nds = [d for _L, _n, d in regd] + ([_real(out)] if _real(out) not in {d for _L, _n, d in regd} else [])
+    files = [src]
+    for d in nds:
+        files.append(((_load(d, f'{label}.fitpos').get('meta') or {}).get('copies') or {}).get('master_catalog.csv'))
+        files += [os.path.join(d, DB.SELECTED.format(key=K)) for K in keys]
+    excl = {(r['lst'], r['band'], (r['date'] or '')[:10]) for p in dict.fromkeys(files) if p for r in _rows(p)
+            if EX.is_excluded(r['lst'], r['band'], (r['date'] or '')[:10])}
+    excl |= {(k[0], k[1], k[3][:10]) for k in map(image_key, img_rows) if EX.is_excluded(k[0], k[1], k[3][:10])}
+    excl = sorted(excl)
     if excl:
-        raise rec.Refusal(f'D-I8 {len(excl)} cell-night(s) of the all-nights pass\'s fitted catalog or of a night appended '
-                          f'since are excluded now (data_decisions.csv), e.g. {excl[:3]}: an exclusion added since the frozen '
-                          f'pass - a new all-nights pass is owed (exclusion is absolute; the frozen statistics and the '
-                          f'cumulative deltas hold their rows)')
+        raise rec.Refusal(f'D-I8 {len(excl)} cell-night(s) of the all-nights pass (fitted catalog, image table) or of a '
+                          f'registered night (this one included) are excluded now (data_decisions.csv), e.g. {excl[:3]}: '
+                          f'an exclusion added since - a new all-nights pass is owed (exclusion is absolute; the frozen '
+                          f'statistics and the cumulative deltas hold their rows)')
     for L, n_, d in regd:
         if L == lst and n_ == night and d != _real(out):
             raise rec.Refusal(f'D-I9 the night {night} of {lst} was appended from {d}, not from {out}: one night of an hour '
@@ -327,7 +389,8 @@ def frozen_state(lst, night, label, F, out, cfg=None):
     return dict(version=1, lst=lst, night=night, label=label, frozen_from=_real(F), night_dir=_real(out),
                 grouping=tables, grouping_state=state, frozen_records=frozen, evidence=dict(path=ev, rows=n_ev),
                 selection=src, parent_dir=par, size_rule=(_load(F, f'{label}.merge').get('meta') or {}).get('size_rule'),
-                nights_before=[list(x) for x in regd], grouped=any(L == lst and n_ == night for L, n_, _d in regd))
+                nights_before=[list(x) for x in regd], grouped=any(L == lst and n_ == night for L, n_, _d in regd),
+                tie=tie, in_frozen=[list(k) for k in in_frozen], masters_changed=masters_changed)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -371,31 +434,42 @@ def _view(run, u, st, out, cfg):
     from exopipe.phase3.lib.catalog import night_view as NV
     lst, night, label = st['lst'], st['night'], st['label']
     view = os.path.join(out, VIEW_DIR)
+    refused_p = os.path.join(out, VIEW_REFUSED)
     if os.path.lexists(view):
         ok, n, detail = NV.verify_deep(view)
         if not (run.resume and ok):
             u.refuse(f'the night view {view} exists' + (f' and its content test fails ({detail})' if not ok else '')
                      + ': a view is built once (run the item with --resume to reuse a view that passes its content test, '
                        'or give it an empty night directory)')
+        try:
+            with open(refused_p) as f:
+                gone = json.load(f)
+        except (OSError, ValueError) as e:
+            u.refuse(f'--resume: the view {view} holds no record of its refused cells ({refused_p}: {type(e).__name__}) - '
+                     f'give the item an empty night directory')
+        for cell, why_ in gone:                  # the view's D-I11 cell refusals, recorded again by this attempt
+            u.refuse_item(os.path.join(cfg.paths.COADD_SB_ROOT, cell), why_, gate='D-I11')
+        u.meta['cells_refused'] = [c for c, _w in gone]
         u.note(f'--resume: the view {view} reused (content test PASS: {detail})')
     else:
         atts = hour_attempts(label, lst, cfg)
         if not atts:
             raise rec.NoInput(f'no published deep attempt of {lst}')
-        rd = [dict(a, rd=os.path.join(a['dir'], 'transients', f'Run_{label}')) for a in atts]
-        rules = CC.rules_findings(rd)
+        rules = CC.rules_findings(atts)
         if rules:
             u.refuse(f'D-I10 {len(rules)} of the {len(atts)} published attempts of {lst} were not searched under the in-search '
                      f'rules at the current version (e.g. {rules[:2]}): the check refuses them. {FIRST_RUN}')
         why = {}
         _cells, miss = deep_ported.parents_missing(st['parent_dir'], cfg.paths.COADD_SB_ROOT, why)
         gone = sorted({a['cell'] for a in atts} & set(miss))
-        for cell in gone:                        # a cell refusal: the hour goes on for the other cells
-            u.refuse_item(os.path.join(cfg.paths.COADD_SB_ROOT, cell), f'D-I11 {cell}: no parent catalog in the all-nights '
-                          f'pass\'s parent snapshot {st["parent_dir"]} ({why.get(cell, "missing")})', gate='D-I11')
+        refused = [[cell, f'D-I11 {cell}: no parent catalog in the all-nights pass\'s parent snapshot {st["parent_dir"]} '
+                          f'({why.get(cell, "missing")})'] for cell in gone]
+        for cell, why_ in refused:               # a cell refusal: the hour goes on for the other cells
+            u.refuse_item(os.path.join(cfg.paths.COADD_SB_ROOT, cell), why_, gate='D-I11')
         atts = [a for a in atts if a['cell'] not in gone]
         if not atts:
             u.refuse(f'D-I11 no cell of {lst} has a parent catalog in {st["parent_dir"]}')
+        rec.atomic_write_json(refused_p, refused, place=False)   # read again by a --resume that reuses the view
         try:
             NV.build_deep(atts, view, label, night)
         except NV.ViewRefusal as e:
@@ -408,6 +482,16 @@ def _view(run, u, st, out, cfg):
     u.add_output(os.path.join(view, NV.MANIFEST), 'night_view_manifest', test=False)
     dets, imgs = view_rows(view, night)
     u.meta['night_rows'] = dict(detections=dets, images=imgs)
+    if st.get('in_frozen'):                       # the all-nights pass holds rows of the night already
+        have = {tuple(k) for k in st['in_frozen']}
+        extra = sorted(view_image_keys(view, label) - have)
+        if extra:
+            u.refuse(f'the night {night} of {lst} is partly in the all-nights pass {st["frozen_from"]} ({len(have)} image '
+                     f'row(s)) and the view holds {len(extra)} image row(s) it does not (e.g. {extra[:3]}): a night is '
+                     f'appended whole or not at all - a new all-nights pass is owed')
+        raise rec.NoInput(f'the night {night} of {lst} is in the all-nights pass {st["frozen_from"]} ({len(have)} rows of '
+                          f'its image table, every image row of the view among them): its deep rows are that pass\'s, never '
+                          f'appended a second time')
     if not dets:
         raise rec.NoInput(f'the night {night} of {lst} has no deep detection in the published attempts ({imgs} image rows)')
     return view
@@ -467,9 +551,99 @@ def night_inputs(st, out, label):
     return out_
 
 
-def _group(run, st, out, label, ins):
-    """The two group units (I, then V): the incremental grouping of every detection into the frozen state. Returns {S:
-    (table, sha1)} or None (a unit did not end done)."""
+def state_names():
+    """The files of the deep grouping state the per-hour item advances: each Stokes' state and event log."""
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    return [os.path.basename(f('', 'deep', S)) for S in ('I', 'V') for f in (GS.state_path, GS.history_path)]
+
+
+def copy_state(state, out):
+    """The night's copy of F's deep grouping state (state_names) at <out>/STATE_COPY, each copy verified; returns (the copy's
+    directory, {name: sha1 of F's file, None when absent})."""
+    from exopipe.phase3.core import placement
+    dst = os.path.join(out, STATE_COPY)
+    if os.path.lexists(dst):
+        shutil.rmtree(dst)
+    os.makedirs(dst)
+    before = {}
+    for name in state_names():
+        p = os.path.join(state, name)
+        before[name] = _sha1(p) if os.path.exists(p) else None
+        if before[name] is not None:
+            placement.copy(p, os.path.join(dst, name))
+            if _sha1(os.path.join(dst, name)) != before[name]:
+                raise _rec().Refusal(f'{p} changed while it was copied to {dst} - REFUSING')
+    return dst, before
+
+
+def _roll_forward(F, doc):
+    """Place the night's grouping state (doc: the commit record) into F's state and register the night; each file whose
+    sha1 is already the new one is left, one at the old sha1 is replaced (a verified copy), any other REFUSES. Holds both
+    Stokes' state locks. Removes the commit record last."""
+    from exopipe.phase3.core import placement
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    state, copy_ = doc['state'], doc['copy']
+    with contextlib.ExitStack() as locks:
+        for S in ('I', 'V'):
+            locks.enter_context(GS._Lock(GS.state_lock_path(state, 'deep', S), f'per-hour deep commit {doc["lst"]}_'
+                                                                                   f'{doc["night"]}'))
+        for name, v in sorted(doc['files'].items()):
+            dst = os.path.join(state, name)
+            now = _sha1(dst) if os.path.exists(dst) else None
+            if now == v['new']:
+                continue
+            if now != v['old']:
+                raise _rec().Refusal(f'the grouping commit of {doc["lst"]} {doc["night"]}: {dst} is neither the state the '
+                                     f'night was grouped on (sha1 {str(v["old"])[:12]}) nor its result '
+                                     f'({str(v["new"])[:12]}), it is {str(now)[:12]} - REFUSING (the record '
+                                     f'{os.path.join(F, PER_HOUR, PENDING)} is kept)')
+            src = os.path.join(copy_, name)
+            if v['new'] is None or not os.path.exists(src) or _sha1(src) != v['new']:
+                raise _rec().Refusal(f'the grouping commit of {doc["lst"]} {doc["night"]}: the night\'s state {src} is '
+                                     f'missing or changed - REFUSING (the record {os.path.join(F, PER_HOUR, PENDING)} is kept)')
+            placement.copy(src, dst)
+        if not any(L == doc['lst'] and n == doc['night'] for L, n, _d in nights_registered(F, doc['tie'])):
+            register_night(F, doc['lst'], doc['night'], doc['dir'], doc['tie'])
+    os.remove(os.path.join(F, PER_HOUR, PENDING))
+
+
+def commit_grouping(F, state, copy_, before, lst, night, out, tie):
+    """Commit a night's grouping (both Stokes' state files and event logs) and its registry row together (the caller holds
+    the items' lock): F's state must still be the one copied (``before``); the commit record F/_per_hour/PENDING names
+    every file's sha1 before and after, then _roll_forward places them and registers the night. A death part-way leaves the
+    record, and the next holder of the lock rolls it forward (recover_pending) - F never holds one Stokes' new state
+    without the other's and the registry row."""
+    rec = _rec()
+    pend = os.path.join(F, PER_HOUR, PENDING)
+    if os.path.exists(pend):
+        raise rec.Refusal(f'{pend}: an earlier grouping commit is not finished (recover_pending rolls it forward) - REFUSING')
+    files = {}
+    for name in state_names():
+        p = os.path.join(state, name)
+        now = _sha1(p) if os.path.exists(p) else None
+        if now != before.get(name):
+            raise rec.Refusal(f'{p} changed while the night {night} of {lst} was grouped on its copy - REFUSING (F unchanged)')
+        q = os.path.join(copy_, name)
+        files[name] = dict(old=now, new=_sha1(q) if os.path.exists(q) else None)
+    doc = dict(version=1, lst=lst, night=night, dir=_real(out), tie=tie, state=state, copy=_real(copy_), files=files)
+    rec.atomic_write_json(pend, doc, durable=True, place=False)   # on disk before F's state changes
+    _roll_forward(F, doc)
+
+
+def recover_pending(F):
+    """Roll forward a grouping commit a dead item left (F/_per_hour/PENDING); returns its night or None."""
+    pend = os.path.join(F, PER_HOUR, PENDING)
+    if not os.path.exists(pend):
+        return None
+    with open(pend) as f:
+        doc = json.load(f)
+    _roll_forward(F, doc)
+    return f'{doc["lst"]}_{doc["night"]}'
+
+
+def _group(run, st, out, label, ins, state):
+    """The two group units (I, then V): the incremental grouping of every detection into ``state``, the night's copy of the
+    frozen state (copy_state; commit_grouping places it). Returns {S: (table, sha1)} or None (a unit did not end done)."""
     from exopipe.phase3.lib.catalog import delta_build as DB
     from exopipe.phase3.lib.catalog import grouping_stage as GS
     from exopipe.phase3.lib.catalog import tests_grouping as TG
@@ -494,7 +668,7 @@ def _group(run, st, out, label, ins):
             try:
                 det = GS.load_det('deep', S, det_csv, beam_csv)
                 paths, summ, _res = GS.run_group(
-                    det, 'deep', S, out, st['grouping_state'], u.name, dict(master_catalog=det_csv, frame_beam=beam_csv),
+                    det, 'deep', S, out, state, u.name, dict(master_catalog=det_csv, frame_beam=beam_csv),
                     group_mode='incremental', new_state=False,
                     check=lambda pp, S=S: TG.failures(pp, tier='deep', stokes=S, input=det_csv),
                     reserved_names=reserved.get(S))
@@ -510,8 +684,43 @@ def _group(run, st, out, label, ins):
     return tables
 
 
-def _delta(run, d, st, out, label, K, table, sha, nights):
-    """One key's delta build (unit <label>.night.delta.<K>). ``d``: the night pass's DeepRun (its environment and call)."""
+def held_before(K, before, label):
+    """RULING (1) "no for earlier verdicts (a detection removed by a gate stays removed until the periodic audit pass)": the
+    detections of key K the per-hour deltas of the nights registered before this one did not serve ({cand_id: [why, where]};
+    each night's deep_delta.json names its builder_delta.json, whose builder_removed lists them; the first night that removed a
+    detection names it), and the nights read / without a delta of K (one that never ran made no verdict)."""
+    from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
+    held, read, without = {}, [], []
+    for L, n, d in before:
+        p = os.path.join(d, DELTA)
+        try:
+            with open(p) as f:
+                k = json.load(f)['keys'].get(K)
+        except (OSError, ValueError, KeyError):
+            k = None
+        if not k:
+            without.append(f'{L}_{n}')
+            continue
+        q = k['delta_record']
+        if _sha1(q) != k['delta_record_sha1']:
+            raise _rec().Refusal(f'{q} is not the delta record {p} names (sha1): the earlier night\'s verdicts are not known - '
+                                 f'REFUSING')
+        with open(q) as f:
+            dr = json.load(f)
+        if not isinstance(dr.get('builder_removed'), dict):
+            raise _rec().Refusal(f'{q} holds no builder_removed (FROZEN_VERSION {BG.FROZEN_VERSION}): the earlier night\'s '
+                                 f'removals are not known - REFUSING')
+        for c, why in dr['builder_removed'].items():
+            held.setdefault(c, [why, f'per-hour delta of {L} {n}'])
+        read.append(f'{L}_{n}')
+    return held, read, without
+
+
+def _delta(run, d, st, out, label, K, table, sha, nights, before):
+    """One key's delta build (unit <label>.night.delta.<K>). ``d``: the night pass's DeepRun (its environment and call).
+    nights: the night directories the delta holds (the registry up to and including this night); before: the registry rows
+    before this night (their deltas' removals are held, held_before). The catalog is built in <night>/_side/building_<K>/
+    and replaces <night>/source_catalogs_<K> only when the build and its content test pass."""
     from exopipe.phase3.lib.catalog import delta_build as DB
     from exopipe.phase3.lib.catalog import grouping_stage as GS
     from exopipe.phase3.lib.search import size_rule as SZ
@@ -526,6 +735,12 @@ def _delta(run, d, st, out, label, K, table, sha, nights):
                 u.refuse(f'{K}: appended nights hold selected rows of a key the all-nights pass built nothing for: no frozen '
                          f'record to stand on - a new all-nights pass is owed')
             raise _rec().NoInput(f'{K}: no selected row in the all-nights pass or an appended night')
+        moved = (st.get('masters_changed') or {}).get(K)
+        if moved:
+            u.refuse(f'D-I7 {K}: {len(moved)} Master image(s) its all-nights build computed the footprint from changed since '
+                     f'(content, not only the modification time; e.g. {moved[:3]}): the key\'s footprint areas and sample '
+                     f'densities stand on every LST\'s Master of the band, so the key refuses (the other keys go on) - a new '
+                     f'all-nights pass is owed')
         B = os.path.join(out, '_side', f'delta_{K}')
         if os.path.lexists(B):
             shutil.rmtree(B)
@@ -543,21 +758,41 @@ def _delta(run, d, st, out, label, K, table, sha, nights):
             u.refuse(f'{K}: the night was searched under the size rule {(szr or {}).get("rule")!r}, the all-nights pass under '
                      f'{st["size_rule"].get("rule")!r}')
         cat = os.path.join(out, f'source_catalogs_{K}')
-        if os.path.lexists(cat):
-            shutil.rmtree(cat)
+        try:
+            held, read, without = held_before(K, before, label)
+        except _rec().Refusal as e:
+            u.refuse(f'{K}: {e}')
+        held_p = os.path.join(out, '_side', f'held_{K}.json')
+        rec_ = _rec()
+        rec_.atomic_write_json(held_p, dict(version=1, key=K, held=held, nights_read=read, nights_without_delta=without),
+                               place=False)
+        u.meta['held'] = dict(detections=len(held), nights_read=read, nights_without_delta=without)
+        bdir = os.path.join(out, '_side', f'building_{K}')
+        if os.path.lexists(bdir):
+            shutil.rmtree(bdir)
+        os.makedirs(bdir)
+        new = os.path.join(bdir, os.path.basename(cat))        # the same name: the builder's records name their directory
         u.add_input(rec_p)
         u.add_input(table)
+        u.add_input(held_p)
         env = d.env(dict(SZ.catalog_env(szr), **GS.builder_env(table, 'deep', d.grouping_mode, sha1=sha, frozen='delta',
-                                                               frozen_record=rec_p, removed_dirs=[F] + list(nights))))
-        rc, tail, hits = d.call(u, GS.builder_runner(), [d.script('build_source_catalogs_v3.py'), sel, cat, DB.IMAGES], env,
+                                                               frozen_record=rec_p, removed_dirs=[F] + list(nights),
+                                                               size_rule=szr, held=held_p)))
+        rc, tail, hits = d.call(u, GS.builder_runner(), [d.script('build_source_catalogs_v3.py'), sel, new, DB.IMAGES], env,
                                 os.path.join(out, f'catalogs_delta_{K}.log'), mode='w', cwd=B, keep=('GROUPING-BUILDER',))
         u.meta['grouping_builder'] = hits[-2:]
         if rc != 0 or not any(h.startswith('GROUPING-BUILDER done') for h in hits):
             u.refuse(f'{K}: the delta build failed (exit {rc}): {(hits or tail or [""])[-1]}')
-        ok, detail, counts = DB.content_test(cat, m['appended'])
+        ok, detail, counts = DB.content_test(new, m['appended'])
         u.check(f'delta.content.{K}', ok, value=counts.get('sources'), detail=detail, path=cat)
         if not ok:
             u.refuse(f'{K}: the delta content test failed: {detail}')
+        old = f'{cat}.replaced.{os.getpid()}'
+        if os.path.lexists(cat):
+            os.rename(cat, old)                  # the earlier build kept until the new one is in place
+        os.rename(new, cat)
+        shutil.rmtree(old, ignore_errors=True)
+        shutil.rmtree(bdir, ignore_errors=True)
         u.meta['counts'] = counts
         u.add_output(os.path.join(cat, DB.DELTA_RECORD), 'builder_delta_record', test=False)
     return u, cat, counts
@@ -586,6 +821,7 @@ def run(args, run, epochs):
     cfg = _cfg()
     rec = _rec()
     from exopipe.phase3.core import cells
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
     if not epochs or len(epochs) != 1:
         raise rec.Refusal(f'catalog --tier deep --incremental takes ONE item <LST>_<YYYY-MM-DD> per invocation (got '
                           f'{len(epochs or [])}; the per-hour chain passes one): --out is the night\'s own directory')
@@ -641,7 +877,7 @@ def run(args, run, epochs):
                          f'own parent snapshot {st["parent_dir"]}: the frozen statistics stand on that one - a new all-nights '
                          f'pass is owed when the parents moved on')
         p = os.path.join(out, GATE_RECORD)
-        rec.atomic_write_json(p, st)
+        rec.atomic_write_json(p, st, place=False)
         u.add_output(p, 'night_frozen_state', test=False)
         u.meta['frozen_state'] = dict(frozen_from=F, keys=sorted(st['frozen_records']), nights_before=len(st['nights_before']),
                                       grouped=st['grouped'])
@@ -674,9 +910,13 @@ def run(args, run, epochs):
             return None
         grouped = st['grouped']
         try:                                     # read again under the lock: another hour's item may have appended a night
-            st = frozen_state(lst, night, label, F, out, cfg)
+            rolled = recover_pending(F)          # a grouping commit a dead item left, rolled forward first
+            if rolled:
+                print(f'catalog --tier deep --incremental {lst}_{night}: the unfinished grouping commit of {rolled} rolled '
+                      f'forward', file=sys.stderr)
+            st = frozen_state(lst, night, label, F, out, cfg)   # D-I8 and the rest again, in both paths, after any wait
             ins = None if st['grouped'] else night_inputs(st, out, label)
-        except (rec.Refusal, rec.NoInput) as e:
+        except (rec.Refusal, rec.NoInput, GS.StageRefusal) as e:
             with run.unit(f'{label}.{STAGE_GROUP}.I', tier='deep', stage=STAGE_GROUP) as u:
                 u.refuse(f'the frozen state read again under the items\' lock: {e}')
             return None
@@ -685,10 +925,23 @@ def run(args, run, epochs):
                 u.refuse(f'D-I9 the registry took the night {night} of {lst} from this directory while the item ran')
             return None
         if not st['grouped']:
-            tables = _group(run, st, out, label, ins)
+            # the night is grouped on a copy of F's state; I, V and the registry row are committed together, only when
+            # both Stokes ended done (any other exit leaves F as it was)
+            try:
+                copy_, before = copy_state(st['grouping_state'], out)
+            except (rec.Refusal, OSError) as e:
+                with run.unit(f'{label}.{STAGE_GROUP}.I', tier='deep', stage=STAGE_GROUP) as u:
+                    u.refuse(f'the copy of the grouping state: {e}')
+                return None
+            tables = _group(run, st, out, label, ins, copy_)
             if tables is None:
                 return None
-            register_night(F, lst, night, out)
+            try:
+                commit_grouping(F, st['grouping_state'], copy_, before, lst, night, out, st['tie'])
+            except (rec.Refusal, GS.StageRefusal, OSError) as e:
+                with run.unit(f'{label}.{STAGE_GROUP}.commit', tier='deep', stage=STAGE_GROUP) as u:
+                    u.refuse(f'the grouping commit: {e}')
+                return None
         else:
             tables = {}
             for S in ('I', 'V'):
@@ -698,24 +951,74 @@ def run(args, run, epochs):
                     with run.unit(f'{label}.{STAGE_GROUP}.{S}', tier='deep', stage=STAGE_GROUP) as u:
                         u.refuse(f'--resume: the registry holds the night from {out} but its group record {S} is not done')
                     return None
-        nights = [d_ for _L, _n, d_ in nights_registered(F)]       # every night appended so far, this one included
+        # the registry up to and including this night (a rerun of an earlier night never takes a later one)
+        before, nights = registry_through(nights_registered(F, st['tie']), lst, night)
+        p = os.path.join(out, DELTA)
+        inputs = delta_inputs(st, tables, nights, before)
+        why = delta_valid(p, inputs) if st['grouped'] else 'a new night'
+        if not why:                              # the done record of the record unit stays as written (record.Run)
+            u = run.unit(f'{label}.{STAGE_RECORD}', tier='deep', lst=lst, night=night, stage=STAGE_RECORD)
+            u.status, u.reason = 'skipped-valid', (f'{p}: the same nights, frozen records, grouping tables and earlier '
+                                                   f'deltas, and every key\'s delta record (sha1) unchanged')
+            print(f'catalog --tier deep --incremental {lst}_{night}: skipped ({u.reason})', file=sys.stderr)
+            return None
         d.chain.reload()                         # the night pass's records as written (size_rule, env read them)
-        keys = {}
+        keys, refused = {}, {}
         for K in cfg.catalog.DEEP_ASSOC_KEYS:
-            x, cat, counts = _delta(run, d, st, out, label, K, *tables[K[0]], nights)
+            x, cat, counts = _delta(run, d, st, out, label, K, *tables[K[0]], nights, before)
             if x.status == 'no-input':
+                continue
+            if x.status == 'refused' and (x.reason or '').startswith('D-I7 '):
+                refused[K] = x.reason            # the key refuses, the other keys go on (D-I7)
                 continue
             if x.status != 'done':
                 return None
             keys[K] = dict(catalog=cat, delta_record=os.path.join(cat, 'builder_delta.json'),
                            delta_record_sha1=_sha1(os.path.join(cat, 'builder_delta.json')), counts=counts)
         with run.unit(f'{label}.{STAGE_RECORD}', tier='deep', lst=lst, night=night, stage=STAGE_RECORD) as u:
-            p = os.path.join(out, DELTA)
             rec.atomic_write_json(p, dict(version=DELTA_VERSION, lst=lst, night=night, label=label, frozen_from=F,
                                           nights=nights, grouping={S: dict(path=t, sha1=s_) for S, (t, s_) in tables.items()},
-                                          keys=keys, view=view))
+                                          keys=keys, keys_refused=refused, inputs=inputs, view=view), place=True)
             u.add_output(p, 'deep_delta_record', test=False)
     return None
+
+
+def registry_through(regd, lst, night):
+    """(the registry rows before the night, the night directories up to and including it): a night's deltas hold the nights
+    registered before it and itself, never one registered after it (a rerun of an earlier night). REFUSES a night the
+    registry does not hold."""
+    for i, (L, n_, _d) in enumerate(regd):
+        if (L, n_) == (lst, night):
+            return regd[:i], [d_ for _L, _n, d_ in regd[:i + 1]]
+    raise _rec().Refusal(f'D-I9 the night {night} of {lst} is not in the registry')
+
+
+def delta_inputs(st, tables, nights, before):
+    """What a night's deltas stand on: the nights, each key's frozen record (sha1), the grouping tables (sha1) and the earlier
+    nights' delta records (sha1 of each deep_delta.json; their removals are held, ruling (1))."""
+    return dict(nights=list(nights), frozen_records={K: _sha1(p) for K, p in sorted(st['frozen_records'].items())},
+                grouping={S: s_ for S, (_t, s_) in sorted(tables.items())},
+                earlier_deltas={d: (_sha1(os.path.join(d, DELTA)) if os.path.exists(os.path.join(d, DELTA)) else None)
+                                for _L, _n, d in before})
+
+
+def delta_valid(p, inputs):
+    """'' when the night's deep_delta.json ``p`` was made from ``inputs``, refused no key, and each key's delta record is
+    the file it names (sha1); else why not."""
+    try:
+        with open(p) as f:
+            r = json.load(f)
+    except (OSError, ValueError) as e:
+        return f'no record ({type(e).__name__})'
+    if r.get('version') != DELTA_VERSION or r.get('inputs') != inputs:
+        return 'made from other inputs'
+    if r.get('keys_refused'):
+        return f'keys refused before: {sorted(r["keys_refused"])}'
+    for K, k in sorted((r.get('keys') or {}).items()):
+        q = k.get('delta_record') or ''
+        if not os.path.isfile(q) or _sha1(q) != k.get('delta_record_sha1'):
+            return f'{K}: {q} is not the delta record named (sha1)'
+    return ''
 
 
 if __name__ == '__main__':          # not a script: the catalog step runs it (exopipe3 catalog --tier deep --incremental)
