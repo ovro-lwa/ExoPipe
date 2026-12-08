@@ -86,6 +86,7 @@ class Run:
     def __init__(self, U, cells=None):
         self.cfg, self.label, self.low, self.U = CFG, LABEL, LOW, U
         self.filtered, self._cells = cells is not None, cells
+        self.night = None                  # not a night pass (DeepRun night mode reads its view's attempts instead)
 
     def keep_cell(self, cell):
         return cell in self._cells

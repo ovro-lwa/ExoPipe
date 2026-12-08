@@ -2,8 +2,10 @@
 
 Gregg 2026-11-12: "one email at the end of Phase 3 that is close to identical to the current one in what is included, just
 with the transient and forced photometry highlights added." The email is Phase 2's report (thermal noise, ionosphere
-quality, Phase 2's transient summary, the same attachments in the same order: phase2_science_agg.send_email_report) with
-one block placed above its sections, the Phase 3 highlights of the hour:
+quality, Phase 2's transient summary, the same attachments in the same order: phase2_science_agg.send_email_report), then
+the wideband step's report when that step deferred it (post_process_science --defer_email: its body as its own section,
+last, and its attachments after Phase 2's; lib/notify/wideband.py), with one block placed above its sections, the Phase 3
+highlights of the hour:
   1. the state of the hour's Phase 3 chain, and every limit or missing input;
   2. every DETECTION of a target of the Hot / Warm Jupiter and 10 pc samples, in forced photometry or as an untargeted
      candidate associated with the target (association through core/astrometry: offset percentile and chance-coincidence
@@ -19,7 +21,9 @@ Nothing is computed: the block is read from the tables the hour's searches, cata
 
 Unit of work: one hour (item <LST>_<date>); record <out>/_records/notify/<item>.json.
 Inputs:  the hour's Phase 2 run directory (core/inputs.latest_science_dir: QA/, Dewarp_Diagnostics/, detections/, the
-         detection tables, QA/email_deferred.json when Phase 2 ran with --defer_email); the tables named in config section
+         detection tables, QA/email_deferred.json when Phase 2 ran with --defer_email); the wideband step's deferred report
+         <paths.PHASE1_ROOT>/<LST>/<date>/<Phase 1 run Phase 2 read>/QA/wideband_email_deferred.json (its absence is a
+         limit the block states); the tables named in config section
          `notify` (one reader per tier in lib/notify/sources.py); the chain's item record (--chain-record; runner.CHAIN_FINALLY).
 Outputs: the email (and the Slack post of the Phase 2 mailer, when a webhook is configured), or with --write-to the files
          <prefix>_<item>.eml and <prefix>_<item>.html; <out>/notify/<item>_highlights.html (the block alone, always).
@@ -60,7 +64,7 @@ def default_out(args):
 def run(args, run):
     from exopipe.phase3.config import CFG
     from exopipe.phase3.core import cells, inputs, record
-    from exopipe.phase3.lib.notify import block, qa, sources
+    from exopipe.phase3.lib.notify import block, qa, sources, wideband
     if not args.epochs:
         raise record.Refusal('notify needs --epochs <LST>_<date>')
     items = cells.expand_epochs(args.epochs)
@@ -90,6 +94,11 @@ def run(args, run):
             limits += lim
             iono, lim = qa.ionosphere_rank(rd, item, CFG, run.out_root)
             limits += lim
+            # the wideband step's deferred report (post_process_science --defer_email), its own section after the highlights
+            wb_html, wb_atts, lim, wb_rec = wideband.report(rd, lst, date, CFG)
+            limits += lim
+            if wb_rec:
+                u.add_input(wb_rec)
             html = block.build(item, chain_text, limits, targets, target_note, transients, n_pass, per_tier, top_n,
                                cfg=CFG.notify)
             keep = os.path.join(run.out_root, 'notify', f'{item}_highlights.html')
@@ -105,7 +114,8 @@ def run(args, run):
                     else None if CFG.notify.SEND else os.path.join(run.out_root, 'notify', item))
             sent = agg.send_email_report(rd, run_command=saved.get('run_command'), run_duration=saved.get('run_duration'),
                                          lst=lst, date=date, highlights_html=html, phases='Phases 2-3', write_to=copy,
-                                         qa_extra_html=qa_html, ionosphere_rank=iono)
+                                         qa_extra_html=qa_html, ionosphere_rank=iono, appendix_html=wb_html,
+                                         appendix_attachments=wb_atts)
             n_list = sum(len(r) for _s, r, _n in transients)
             u.note(f'{len(targets)} target rows, {n_list} of {n_pass} filter-passing transient candidates listed; '
                    f'limits: {len(limits)}; '

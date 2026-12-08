@@ -2126,7 +2126,7 @@ def restore_email_inputs(run_dir):
 
 def send_email_report(run_dir, run_command=None, run_duration=None, lst=None, date=None,
                       highlights_html=None, phases="Phase 2", write_to=None,
-                      qa_extra_html=None, ionosphere_rank=None):
+                      qa_extra_html=None, ionosphere_rank=None, appendix_html=None, appendix_attachments=()):
     """Send summary email with diagnostics and detection list.
 
     highlights_html: the Phase 3 highlights of the hour (the step at the end of Phase 3 passes it with
@@ -2137,6 +2137,8 @@ def send_email_report(run_dir, run_command=None, run_duration=None, lst=None, da
     the two ionosphere numbers (their percentiles among the processed hours).
     write_to: a path prefix; the message is written to <write_to>.eml and its body to <write_to>.html and NOTHING is
     sent or posted (the review copy).
+    appendix_html, appendix_attachments: a section placed last in the body, and files attached after this report's own
+    under the same size limit (the one email: the wideband step's deferred report, phase3/lib/notify/wideband.py).
     Returns True when the email was sent (or the review copy written), False when the send failed (logged)."""
     logger.info("\n--- Sending Email Report ---")
 
@@ -2280,13 +2282,14 @@ def send_email_report(run_dir, run_command=None, run_duration=None, lst=None, da
             body += "<pre>" + "\n".join(EMAIL_REPORT_LINES) + "</pre>"
         else:
             body += "<p>No transient search results found.</p>"
+    body += appendix_html or ""
 
     msg.attach(MIMEText(body, 'html'))
 
     # Attachments (deduplicate, size limit)
     total_size = 0
     seen = set()
-    for f in ATTACHMENT_FILES:
+    for f in list(ATTACHMENT_FILES) + list(appendix_attachments or ()):
         if f in seen or not os.path.exists(f):
             continue
         seen.add(f)

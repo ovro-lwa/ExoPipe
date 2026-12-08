@@ -40,7 +40,6 @@ import re
 import shutil
 import sys
 import tempfile
-import threading
 import urllib.parse
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -172,7 +171,7 @@ def build(pid, run, labels, **extra):
         open(code, 'w').write(PAGE)
     entry = dict({'id': pid, 'kind': 'review', 'code': code, 'argv': ['--run', run, '--labels-dir', labels], 'legacy_port': 9911},
                  **extra)
-    return TP.build_page(entry, False, {}, threading.Lock())
+    return TP.build_page(entry, False, {})
 
 
 def form_bodies(page_html):

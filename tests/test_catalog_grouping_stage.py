@@ -30,6 +30,14 @@ lib/catalog/wraps/builder_grouping.py (the builder with the grouping), the 10-mi
                rows are absent from the grouping, which equals on every field the grouping of the input with those rows removed
                by hand; the dropped rows are recorded; the record names the table (what the builds read); no table, a missing
                one and one without an LST grouped refuse; a table changed after the grouping makes the builds' reading refuse
+  order        THE ORDER OF NIGHTS (the per-hour deep item, lib/catalog/incremental_deep.py): on the frozen deep I and V subsets,
+               the all-nights detections grouped first, then the last two nights incrementally in either order (N then N+1,
+               N+1 then N): every all-nights detection has the same identity and multiples IDs in both orders and the
+               multiples partition is the same; the identity partition is the same for V and differs for I in ONE new detection
+               (ID_21h_2025-09-09_Red_0238: arriving before 2025-10-14 it joins the identity of two 2025-08-27 detections,
+               arriving after it stands alone, as in one grouping of every night), within one multiples-level group - a
+               property of the incremental mode (the state's detections frozen, a new one grouped with what is present),
+               not of ruling (1); asserted as found so that a change shows
   naming       THE NAMING RULE (grouping_stage.naming_order) through the 10-minute unit on the frozen I and V subsets: asked
                V,I or I,V, the unit groups I first; a name both Stokes would take stays I's short name and V takes the long
                form; no name is held in both; the cross-Stokes link is written (S-G27 not hit); an unchanged dataset gives the
@@ -1432,6 +1440,54 @@ def _names(out, S):
     return {r['cand_id']: (r['identity_id'], r['identity_name']) for r in rcsv(f'{out}/grouping_{S}/detections.csv')[1]}
 
 
+def test_order():
+    """the order in which two nights arrive (module text, order)"""
+    mc, side = inputs('deep')
+    for S in ('I', 'V'):
+        det = GS.load_det('deep', S, mc, side)
+        n = len(det['cand_id'])
+        nights = sorted(set(det['night'].tolist()))
+        N, N1 = nights[-2], nights[-1]
+
+        def sub(keep):
+            return {k: (v[keep] if isinstance(v, np.ndarray) and len(v) == n else v) for k, v in det.items()}
+        early = ~np.isin(det['night'], [N, N1])
+        r0 = G.group_catalog(sub(early), 'deep', S, run_label='all-nights')
+        runs = {}
+        for tag, first in (('A', N), ('B', N1)):
+            r1 = G.group_catalog(sub(early | (det['night'] == first)), 'deep', S, state=r0.state, run_label=f'{tag}1',
+                                 mode='incremental')
+            runs[tag] = G.group_catalog(det, 'deep', S, state=r1.state, run_label=f'{tag}2', mode='incremental')
+
+        def ids(r, col):
+            return dict(zip(r.cand_id.tolist(), getattr(r, col).tolist()))
+
+        def groups(r, col):
+            g = collections.defaultdict(set)
+            for c, i in ids(r, col).items():
+                g[i].add(c)
+            return {frozenset(v) for v in g.values()}
+        a, b = runs['A'], runs['B']
+        old = r0.cand_id.tolist()
+        kept = all(ma[c] == mb[c] for col in ('identity_id', 'multiples_id') for ma, mb in ((ids(a, col), ids(b, col)),)
+                   for c in old)
+        check(f'order deep {S}: nights {N} and {N1} in either order - every all-nights detection ({len(old)}) has the same '
+              f'identity and multiples IDs in both orders (a merge a new night causes is the same merge), and the multiples '
+              f'partition is the same', kept and groups(a, 'multiples_id') == groups(b, 'multiples_id'))
+        da, db = groups(a, 'identity_id') - groups(b, 'identity_id'), groups(b, 'identity_id') - groups(a, 'identity_id')
+        if S == 'V':
+            check(f'order deep V: the identity partition is the same in both orders ({n - len(old)} new detections)',
+                  not da and not db, (len(da), len(db)))
+            continue
+        x, pair = 'ID_21h_2025-09-09_Red_0238', {'ID_21h_2025-08-27_32MHz_0024', 'ID_21h_2025-08-27_Red_0144'}
+        one = groups(G.group_catalog(det, 'deep', S, run_label='batch'), 'identity_id')
+        check(f'order deep I: the identity partition differs in one new detection ({n - len(old)} new): {x} joins the identity '
+              f'of two 2025-08-27 detections when {N} arrives first and stands alone when it arrives after {N1} (as in one '
+              f'grouping of every night), within one multiples-level group - the incremental mode\'s order effect, not ruling (1)',
+              da == {frozenset(pair | {x})} and db == {frozenset(pair), frozenset({x})} and frozenset({x}) in one
+              and all(len({m[c] for c in pair | {x}}) == 1 for m in (ids(a, 'multiples_id'), ids(b, 'multiples_id'))), (da, db))
+
+
 def test_naming():
     from exopipe.phase3.lib.catalog import stokes_link as SL
     check('naming: naming_order - both Stokes in either order: I first reserving nothing, V reserving (run_group default: '
@@ -1502,7 +1558,7 @@ def _pos_of(out, S, iid):
 # =====================================================================================================================
 ORDER = ['test_mode', 'test_frozen', 'test_defects', 'test_runner', 'test_sublst_build', 'test_one_rule_record', 'test_carry',
          'test_serve_carry', 'test_carry_between_window', 'test_refused_grouping', 'test_grouping_mix', 'test_identity_writeback',
-         'test_tenmin_input', 'test_cli', 'test_omission', 'test_naming']
+         'test_tenmin_input', 'test_cli', 'test_omission', 'test_order', 'test_naming']
 
 
 def main(names):

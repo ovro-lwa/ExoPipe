@@ -2,8 +2,12 @@
 fork, identity, localizations, names (deep); the sub-LST catalogue chain; the snapshot batch chain.
 
 Use (per hour vs intermittent, DESIGN 12):
-  per hour      exopipe3 catalog --incremental --epochs 04h_2025-10-14     add one hour's detections to the cumulative
-                deep catalogue (lib/catalog/incremental.py)
+  per hour      exopipe3 catalog --tier deep --incremental --run P3S5 --epochs 04h_2025-10-14   under design B (the chain's
+                line): ONE night of one LST hour on the frozen all-nights deep state - a gate on that state, the night's view
+                of the published attempts, the night pass (preflight..select, the frozen pulsar evidence), the incremental
+                grouping with the night, the delta builds (lib/catalog/incremental_deep.py; --out = the night's directory,
+                catalog_incremental.DEEP_NIGHT_DIR). Under production's grouping: add one hour's detections to the
+                cumulative deep catalogue by the whole-set replay (lib/catalog/incremental.py)
                 exopipe3 catalog --tier sublst --incremental --epochs 17h_2025-05-08   the 10-minute tier of ONE night of
                 one LST hour on the frozen all-nights state: a gate on that state, the night pass, the incremental
                 grouping with the night, the delta builds and the catalog views (lib/catalog/incremental_sublst.py;
@@ -175,13 +179,18 @@ def add_arguments(p):
     g.add_argument('--incremental', action='store_true',
                    help='per-hour mode: add the --epochs (<LST>_<date>) to the cumulative deep catalogue '
                         '(lib/catalog/incremental.py; results equal a full rebuild over the same epochs); --tier sublst: '
-                        'ONE night of one LST hour on the frozen all-nights state (lib/catalog/incremental_sublst.py)')
+                        'ONE night of one LST hour on the frozen all-nights state (lib/catalog/incremental_sublst.py); the '
+                        'deep tier under design B: the same for the deep tier (lib/catalog/incremental_deep.py)')
     d = p.add_argument_group('tier deep')
     d.add_argument('--parents', '--deep-parents', dest='deep_parents', default='snapshot', metavar='DIR|snapshot',
                    help="parent-catalogue directory passed to every stage as P3_PARENT_DIR (as the pass exports it); "
                         "'snapshot' (default) = assemble the per-pass snapshot of the current catalogues in preflight "
                         "(production: catalog.DEEP_PARENT_SNAPSHOT; otherwise under <out>/_parents/); a directory = use it "
                         "(e.g. the production pass's own snapshot in a parity run). Missing cells refuse")
+    d.add_argument('--deep-frozen-from', dest='deep_frozen_from', metavar='DIR',
+                   help='--incremental under design B (lib/catalog/incremental_deep.py): the all-nights deep pass whose frozen '
+                        'state the night stands on (default paths.TRANSIENTS_ROOT/Run_<label>; a scratch pass for the content '
+                        'test of design ROW64 section 6 step 7)')
     for tier in ('sublst', 'snapshot'):
         mod = _tier_module(tier)
         if mod is None or not hasattr(mod, 'add_arguments'):
@@ -220,6 +229,9 @@ def default_out(args):
     if getattr(args, 'incremental', False) and getattr(args, 'tier', None) == 'snapshot' \
             and _incremental_snapshot_module() is not None:
         return _incremental_snapshot_module().default_out(args)
+    from exopipe.phase3.lib.catalog import incremental_deep
+    if incremental_deep.wants(args):          # the deep tier under design B: the night's own directory (DEEP_NIGHT_DIR)
+        return incremental_deep.default_out(args)
     if getattr(args, 'incremental', False):
         inc = _incremental_module()
         if inc is not None and hasattr(inc, 'default_out'):
@@ -259,6 +271,11 @@ def run(args, run):
                       f'({_TIER_ERRORS.get("incremental_snapshot")})', file=sys.stderr)
                 return record.EXIT_ERROR
             return snapinc.run(args, run, epochs)
+        # the deep tier under design B: ONE night of one LST hour on the frozen all-nights state (design ROW64 option A,
+        # lib/catalog/incremental_deep.py); the whole-set replay below serves production's grouping only (it refuses design B)
+        from exopipe.phase3.lib.catalog import incremental_deep
+        if incremental_deep.wants(args):
+            return incremental_deep.run(args, run, epochs)
         inc = _incremental_module()
         if inc is None or not hasattr(inc, 'run_incremental'):
             print(f'catalog --incremental: lib/catalog/incremental.py not available '

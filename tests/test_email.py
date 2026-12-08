@@ -2,6 +2,8 @@
 """STANDING TEST - the hour's ONE email (Gregg 2026-11-12: "one email at the end of Phase 3 that is close to identical to
 the current one in what is included, just with the transient and forced photometry highlights added"), on synthetic data.
 
+  wideband the one email carries the wideband step's deferred report (post_process_science --defer_email) after the
+           highlights, its attachments after Phase 2's; exactly one message is sent (exopipe3 notify end to end)
   mailer   the Phase 2 report rebuilt by a later process (restore_email_inputs) is the report the Phase 2 process itself
            would have sent: same body, same attachments in the same order; --defer_email records the command and the
            duration; the review copy (write_to) sends nothing. The one email (Gregg 2026-11-14): Phase 2's QA sections,
@@ -659,6 +661,115 @@ def test_page_rule_on_the_served_deep_page_readonly():
     hour = rule.hour(d0['lst'], str(d0['date'])[:10])
     assert hour and all({'snr', 'elev', 'nve', 'size', 'axis', 'glat'} <= set(m) for _s, _p, _d, m, _r in hour)
     assert isinstance(rule.passes_defaults(hour[0][3]), bool) and isinstance(rule.pulsar(sid), bool)
+
+
+def _wideband_record(p1_run):
+    """The wideband step's deferred report, written by post_process_science itself (--defer_email: send_email_report writes
+    QA/<DEFERRED_EMAIL_FILE>), with one refused subband, one detection line and one attachment; no SMTP connection."""
+    from exopipe.phase1 import post_process_science as PPS
+    saved = {k: getattr(PPS, k) for k in ('DEFER_EMAIL', 'SECRETS_FILE', 'REFUSED_SUBBANDS', 'MISSING_SUBBANDS',
+                                          'WIDEBAND_NOT_FORMED', 'WIDEBAND_CARVEOUT')}
+    smtp = PPS.smtplib.SMTP
+
+    def no_smtp(*a, **k):
+        raise AssertionError('the wideband step opened an SMTP connection')
+    att = os.path.join(p1_run, 'Wideband', 'wideband_photometry.png')
+    os.makedirs(os.path.dirname(att))
+    open(att, 'wb').write(b'PNG wideband')
+    try:
+        PPS.DEFER_EMAIL, PPS.SECRETS_FILE, PPS.smtplib.SMTP = True, os.path.join(p1_run, 'no_secrets.json'), no_smtp
+        PPS.REFUSED_SUBBANDS, PPS.MISSING_SUBBANDS = {'23MHz': 'antenna lookup failed (test)'}, {}
+        PPS.WIDEBAND_NOT_FORMED, PPS.WIDEBAND_CARVEOUT = [], []
+        del PPS.ATTACHMENT_FILES[:]
+        del PPS.EMAIL_REPORT_LINES[:]
+        PPS.ATTACHMENT_FILES.append(att)
+        PPS.EMAIL_REPORT_LINES.append('TARGET tau Boo: 0.42 Jy at 6.1 sigma (wideband test line)')
+        PPS.send_email_report(p1_run)
+    finally:
+        for k, v in saved.items():
+            setattr(PPS, k, v)
+        PPS.smtplib.SMTP = smtp
+        del PPS.ATTACHMENT_FILES[:]
+        del PPS.EMAIL_REPORT_LINES[:]
+    return os.path.join(p1_run, 'QA', PPS.DEFERRED_EMAIL_FILE), PPS.DEFERRED_EMAIL_FILE
+
+
+def test_one_email_carries_the_deferred_wideband_report():
+    """exopipe3 notify end to end on a fixture (the highlights readers stubbed): the hour's one email carries the wideband
+    step's deferred report (post_process_science --defer_email) as its own section after the highlights, its attachment
+    after Phase 2's, and exactly one message is sent; without the record the email is still sent once and the block names
+    the missing report."""
+    from email import message_from_bytes
+    from exopipe.common import phase2_config
+    from exopipe.phase2 import phase2_science_agg as agg
+    from exopipe.phase3 import cli
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.lib.notify import qa, sources, wideband
+    d = tempfile.mkdtemp(prefix='test_email_wb_', dir=os.environ.get('TMPDIR'))
+    sent, slack = [], []
+
+    class FakeSMTP:
+        def __init__(self, *a, **k):
+            pass
+
+        def send_message(self, msg):
+            sent.append(msg.as_bytes())
+
+        def quit(self):
+            pass
+    stubs = [(sources, 'targets', lambda item, C: ([], 'no target detections (stub)', [])),
+             (sources, 'transients', lambda item, C, n: ([], 0, {}, [])),
+             (qa, 'phase3_percentiles', lambda item, C: ('', [])),
+             (qa, 'ionosphere_rank', lambda rd, item, C, out: ({}, [])),
+             (agg.smtplib, 'SMTP', FakeSMTP),
+             (agg, 'post_to_slack', lambda *a, **k: slack.append(a)),
+             (phase2_config, 'SECRETS_FILE', os.path.join(d, 'no_secrets.json'))]
+    old = [(m, k, getattr(m, k)) for m, k, _ in stubs]
+    cfg_old = (CFG.paths.PHASE1_ROOT, CFG.notify.SEND)
+    try:
+        for m, k, v in stubs:
+            setattr(m, k, v)
+        rd = _run_dir(os.path.join(d, 'phase2'))
+        with open(os.path.join(rd, 'phase2_04h_2024-12-19_Science_20260527_182537.log'), 'a') as f:
+            for sb in ('41MHz', '73MHz'):                  # phase2_controller.discover_subbands' line for each subband
+                f.write(f'2026-05-27 18:25:40 - INFO -    {sb}  Run_20260527_120000 (12 FITS files)\n')
+        p1_run = os.path.join(d, 'phase1', '04h', '2024-12-19', 'Run_20260527_120000')
+        rec, name = _wideband_record(p1_run)
+        assert name == wideband.DEFERRED_EMAIL_FILE and os.path.isfile(rec), (name, rec)
+        CFG.paths.PHASE1_ROOT, CFG.notify.SEND = os.path.join(d, 'phase1'), True
+        argv = ['notify', '--epochs', '04h_2024-12-19', '--phase2-run', rd, '--cores', 'none']
+        rc = cli.main(argv + ['--out', os.path.join(d, 'out1')])
+        assert rc == 0, rc
+        assert len(sent) == 1 and len(slack) == 1, (len(sent), len(slack))           # exactly one email
+        msg = message_from_bytes(sent[0])
+        body = next(p.get_payload(decode=True).decode() for p in msg.walk() if p.get_content_type() == 'text/html')
+        names = [p.get_filename() for p in msg.walk() if p.get_filename()]
+        from email.header import decode_header, make_header
+        subject = str(make_header(decode_header(msg['Subject'])))
+        assert subject.startswith('OVRO-LWA Phases 2-3: 04h 2024-12-19'), subject
+        wb = '<h3>Wideband step (Phase 1): its report, deferred to this email</h3>'
+        assert body.count(wb) == 1 and body.index('Phase 3 highlights') < body.index(wb), body[:400]
+        tail = body[body.index(wb):]
+        assert 'OVRO-LWA Results: Run_20260527_120000' in tail and rec in tail and f'Run Directory: {p1_run}' in tail
+        assert 'Subbands refused by Phase 1 (1;' in tail and '23MHz: antenna lookup failed (test)' in tail
+        assert 'TARGET tau Boo: 0.42 Jy at 6.1 sigma (wideband test line)' in tail
+        assert 'Pipeline Run Completed' not in body and 'Transient Detections' not in body
+        assert names[-1] == 'wideband_photometry.png' and names.index('wideband_photometry.png') > \
+            names.index('2024-12-19_04h_thermal_noise_vs_freq.png'), names
+        # no deferred record (the wideband step sent its own email): still one email, the missing report stated
+        os.remove(rec)
+        del sent[:]
+        rc = cli.main(argv + ['--out', os.path.join(d, 'out2')])
+        assert rc == 0 and len(sent) == 1, (rc, len(sent))
+        body = next(p.get_payload(decode=True).decode() for p in message_from_bytes(sent[0]).walk()
+                    if p.get_content_type() == 'text/html')
+        assert wb not in body and 'wideband step report: no deferred report (wideband_email_deferred.json) in Phase 1 ' \
+            'run(s) Run_20260527_120000' in body, body[:1500]
+    finally:
+        for m, k, v in old:
+            setattr(m, k, v)
+        CFG.paths.PHASE1_ROOT, CFG.notify.SEND = cfg_old
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def _all_tests():

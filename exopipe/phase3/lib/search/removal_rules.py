@@ -769,15 +769,24 @@ def _model_error(r, LOC):
     return math.hypot(stat, LOC.A.sys_arcmin(r['band'], el) * 60.0 * sc)
 
 
-def pulsar_consistency(raw, cut, day, excluded, G, LOC, psr_pos, groups_out=None):
+def pulsar_consistency(raw, cut, day, excluded, G, LOC, psr_pos, groups_out=None, evidence=None):
     """Groups of 2+ detections within 1 beam of a pulsar that a table decision named (kept as 'the pulsar is the parent',
     or cut because a triggering parent is not the pulsar), the daytime gate and the exclusions passed, linked by the
     association criterion (3.034 x quadrature errors) and combined with the served localization's estimator: the pulsar
     inside the combined 99 % radius keeps the group's table cuts; outside, the group's pulsar-exempted detections are cut.
     Changes `cut` in place; returns (kept, removed, [(pulsar, n, sep arcsec, r99 arcsec, grouping)]). ``groups_out`` (a list),
     when given, receives each group's (pulsar, [member row indices], consistent, grouping) in the same order (B-02 step 4's
-    record). grouping 'all' = across epochs (may rescue), 'epoch' = within one (LST, night) (alone may remove; a2d37b9)."""
+    record). grouping 'all' = across epochs (may rescue), 'epoch' = within one (LST, night) (alone may remove; a2d37b9).
+    ``evidence`` (the per-hour deep night pass, lib/catalog/conform_check.pulsars): other nights' recorded detections near
+    pulsars (conform_check.read_evidence: each with its recorded frame beam ``beam_deg``, daytime verdict ``day`` and position
+    error ``sig_arcsec``, and the pulsar its table note names, ``note_pulsar``). They join a pulsar's group when the tests above
+    admit them - within their recorded beam, their frame not daytime, their cell not excluded NOW (``excluded`` is live) - and
+    only for a pulsar with a detection of ``raw`` near it; the pulsars only their notes name are visited too. They receive no
+    verdict (ruling (1) of R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS: earlier verdicts stay); in ``groups_out`` an index
+    >= len(raw) is evidence row (index - len(raw)). None: the all-nights behavior, unchanged."""
     c = _cc()
+    ev = list(evidence or ())
+    n0 = len(raw)
     if LOC._SP.active():
         raise RuntimeError('removal_rules.pulsar_consistency: the 10-minute tie (P3_TENMIN_PERTIE) is set - this port is the '
                            'deep tier only (B-02); REFUSING')
@@ -786,6 +795,9 @@ def pulsar_consistency(raw, cut, day, excluded, G, LOC, psr_pos, groups_out=None
         m = _PSR_NOTE.search(nt or '')
         if m:
             psr_rows[m.group(1).strip()].append(i)
+    for e in ev:                                # the pulsars only other nights' table notes name: the all-nights pass visits them
+        if e.get('note_pulsar') and e['note_pulsar'] not in psr_rows:
+            psr_rows[e['note_pulsar']] = []
     n_keep = n_drop = 0
     log = []
     verdicts = collections.defaultdict(list)    # detection -> [(consistent, pulsar, sep, r99, n, note, grouping)] (2026-10-18)
@@ -809,10 +821,34 @@ def pulsar_consistency(raw, cut, day, excluded, G, LOC, psr_pos, groups_out=None
             if excluded(r) or day.get((r['stokes'], r['lst'], r['band'], r['date']), 'x'):
                 continue
             near.append(i)
+        if ev and near:                         # other nights' recorded detections, by the same tests (recorded beam and day)
+            for j, e in enumerate(ev):
+                if e['beam_deg'] is None:       # the beam look-up refused the frame in the all-nights pass: never a neighbor
+                    continue
+                eu = _unit(f(e['ra']), f(e['dec']))
+                dot = float(np.dot(pu, eu))
+                if not dot > math.cos(math.radians(c.PULSAR_PRECUT_DEG)):
+                    continue
+                if math.degrees(math.acos(max(-1.0, min(1.0, dot)))) > e['beam_deg']:
+                    continue
+                if excluded(e) or e['day']:
+                    continue
+                near.append(n0 + j)
         if len(near) < 2:
             continue
-        dets = {i: dict(ra=f(raw[i]['ra']), dec=f(raw[i]['dec']), sig=_model_error(raw[i], LOC),
-                        epoch=(raw[i]['lst'], raw[i]['date'][:10]), band=raw[i]['band'], snr=f(raw[i]['snr'])) for i in near}
+
+        def _row(i):
+            return raw[i] if i < n0 else ev[i - n0]
+
+        def _sig(i):
+            if i < n0:
+                return _model_error(raw[i], LOC)
+            if ev[i - n0]['sig_arcsec'] is None:
+                raise RuntimeError(f"removal_rules.pulsar_consistency: the evidence row {ev[i - n0].get('cand_id')} joins the "
+                                   f"group of {pn} and holds no recorded position error - REFUSING")
+            return ev[i - n0]['sig_arcsec']
+        dets = {i: dict(ra=f(_row(i)['ra']), dec=f(_row(i)['dec']), sig=_sig(i),
+                        epoch=(_row(i)['lst'], _row(i)['date'][:10]), band=_row(i)['band'], snr=f(_row(i)['snr'])) for i in near}
         # TWO PARTITIONS FROM ONE PAIR TEST (exopipe_ops a2d37b9, amending 8cda7d8; Gregg 2026-10-18: "Vetoing across frequency
         # for a single frame is probably okay, but not across time" forbids REMOVAL across time, not evidence from other nights
         # KEEPING a detection): par_all links any consistent pair (the grouping before 8cda7d8), par_ep only pairs of one epoch

@@ -19,7 +19,8 @@ submitted with --kill-on-invalid-dep=yes: then squeue and run_ready first cancel
 in state['killed_invalid']), and its own dependents after it. scancel ends a running job with SIGTERM to its process group
 (as Slurm signals every process of a job step) and marks it CANCELLED. Node states: state['nodes'] {node: sinfo state}
 (default 'idle'); a pending job whose --nodelist node is not usable shows 'ReqNodeNotAvail, UnavailableNodes:<node>' and
-never starts. state['sacct_hide']: job ids sacct does not list yet (slurmdbd lag).
+never starts. state['sacct_hide']: job ids sacct does not list yet (slurmdbd lag). sacct's NodeList of a job that never
+started is 'None assigned', as Slurm's.
 """
 import fcntl
 import json
@@ -151,7 +152,7 @@ def sacct(argv):
             rc = j['rc'] if j['rc'] is not None else 0
             sig = 15 if j['state'] == 'CANCELLED' else 0
             el = time.strftime('%H:%M:%S', time.gmtime(j['elapsed']))
-            node = j['opts'].get('nodelist', 'fakenode')
+            node = j['opts'].get('nodelist', 'fakenode') if j.get('started') else 'None assigned'  # never started: no node
             print(f'{jid}|{j["state"] if j["state"] != "CANCELLED" else "CANCELLED by 1008"}|{rc}:{sig}|{el}||{node}')
             if j['state'] in ENDED:
                 print(f'{jid}.batch|{j["state"]}|{rc}:{sig}|{el}|2048K|{node}')
