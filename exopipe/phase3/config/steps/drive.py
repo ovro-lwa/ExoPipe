@@ -77,43 +77,58 @@ class driver(_Section):
     # doubles up to this cap (so a date that never becomes ready costs one Lustre look per cap, not one per pass); the cap is
     # also the longest wait between Phase 2's ready file and the hour's discovery.
     DISCOVER_BACKOFF_MAX_S = 900     # s
-    # Periodic jobs: name -> argv after the interpreter ({deep_run} and the other runner.CHAIN_VARS are filled in), period
-    # (hours; 0 = not scheduled), tier, resources, and optionally 'site_host': the site file key naming the host the job runs
-    # on (default: the first node of the driver's pool). Each is submitted when its period has passed since its last
-    # submission and no job of it is live; one that ends other than COMPLETED with exit 0 prints an ALARM line in the
-    # driver's log. The TESS orbit table refresh runs
-    # daily (plan/CUTOVER_READINESS.md TESS item: complete when the table reaches now + 14 days). The readers keep refreshing
-    # it themselves (pages_deep.TESS_REFRESH_IN_READER True) until the cutover starts `drive loop`; that switch is the cutover's.
-    # The served-version retention (cutover row 8: without it the versions of the served runs grow by about 36-40 GB a day):
-    # `serve --stages retire --retire-apply` - the dry run (its plan written) and that plan applied, keeping what
+    # Periodic jobs: name -> argv after the interpreter ({deep_run} and the other runner.CHAIN_VARS are filled in, and the
+    # driver's --config / --set for the steps appended: core/driver.periodic_argv), period (hours; 0 = not scheduled), tier,
+    # resources, and optionally 'site_host': the site file key naming the host the job runs on (default: the first node of
+    # the driver's pool). Each is submitted when its period has passed since its last submission and no job of it is live;
+    # one that ends other than COMPLETED with exit 0 prints an ALARM line in the driver's log. The TESS orbit table refresh
+    # runs daily (plan/CUTOVER_READINESS.md TESS item: complete when the table reaches now + 14 days). The readers keep
+    # refreshing it themselves (pages_deep.TESS_REFRESH_IN_READER True) until the cutover starts `drive loop`; that switch is
+    # the cutover's.
+    # The served-version retention (cutover row 8: without it the versions of the served runs grow /fast by about 36-40 GB a
+    # day): `serve --stages retire --retire-apply` - the dry run (its plan written) and that plan applied, keeping what
     # lib/serve/versions.py RETENTION keeps (the pointer's version, the newest serve.RUN_VERSIONS_KEEP sealed versions, held
-    # versions, live builds, an owed catch-up's old version) - on the host that holds the served runs (site REVIEW_HOST,
-    # where pages.PLACE_TARGET places them). Neither the design nor the config set the cadence: daily (every_h 24) is a
-    # proposal; per run --set driver.PERIODIC[serve-retire-sublst][every_h]=N. The deep run has versions only after the
-    # cutover converts it (cutover row 8): before that its job ends no-input (exit 3) and alarms. The per-LST runs
-    # Run_SLST<hh>B are versioned too and not scheduled here (the serve step documents retire for the cumulative sub-LST run
-    # and the deep run only).
+    # versions, live builds, an owed catch-up's old version) and, unattended, every adopted legacy run - on the host that
+    # holds the served runs (site REVIEW_HOST, where pages.PLACE_TARGET places them). NOT SCHEDULED (every_h 0) until Gregg
+    # confirms an unattended retire; scheduling it also needs the review server's cached page builds to hold the version
+    # they serve (versions.hold), which they do not yet: a daily retire could delete a version a cached page still serves.
+    # The cadence then proposed: daily, `--set driver.PERIODIC[serve-retire-sublst][every_h]=24`. The per-LST runs
+    # Run_SLST<hh>B are versioned too and have no entry (the serve step documents retire for the cumulative sub-LST run and
+    # the deep run only).
     PERIODIC = {'tess-orbits': {'argv': ('-m', 'exopipe.phase3.lib.pages.tess_orbits'), 'every_h': 24, 'tier': 'backlog',
                                 'cpus': 1, 'mem': '2G', 'time': '00:15:00'},
                 'serve-retire-sublst': {'argv': ('-m', 'exopipe.phase3', 'serve', '--tier', 'sublst', '--stages', 'retire',
                                                  '--retire-apply', '--cores', 'none'),
-                                        'every_h': 24, 'tier': 'backlog', 'site_host': 'REVIEW_HOST',
+                                        'every_h': 0, 'tier': 'backlog', 'site_host': 'REVIEW_HOST',
                                         'cpus': 1, 'mem': '4G', 'time': '02:00:00'},
                 'serve-retire-deep': {'argv': ('-m', 'exopipe.phase3', 'serve', '--tier', 'deep', '--run', '{deep_run}',
                                                '--stages', 'retire', '--retire-apply', '--cores', 'none'),
-                                      'every_h': 24, 'tier': 'backlog', 'site_host': 'REVIEW_HOST',
+                                      'every_h': 0, 'tier': 'backlog', 'site_host': 'REVIEW_HOST',
                                       'cpus': 1, 'mem': '4G', 'time': '02:00:00'}}
     # The hour's production record in the retention table (cutover row 40; retention.RAW_ROOT and lib/retention/table.py):
-    # once an hour's chain has ended and its closing job has run, the driver runs `exopipe3 retention record` for it (the
-    # subbands of the hour that went through the pipeline: every science subband, instrument.ALL_SUBBANDS, minus those of
-    # refused cells; the UTC range of the LST hour Phase 1 processes for that date, core/sidereal.py) and the hour moves to
-    # finished/ only after it is written. A chain that ended refused, failed or no-input, or whose refused cells name no
-    # subband or band, gets no record: its raw data never expire until a person records them. A failed `retention record`
-    # (a refusal, e.g. the production-root guard before the cutover) prints an ALARM line and is tried again after
-    # RETENTION_RETRY_S. False = no record (a measurement or test run of the driver whose hours must not start the raw
-    # data's expiry clock); the hour records 'off'.
-    RETENTION_RECORD = True
-    RETENTION_RETRY_S = 900      # s between two attempts of a failed `retention record` of one hour
+    # once an hour's chain has ended and its closing job has run, the driver can run `exopipe3 retention record` for it (the
+    # UTC range of the LST hour Phase 1 processes for that date, core/sidereal.py; the subbands BY EVIDENCE: those whose
+    # units ended done in every step of RETENTION_EVIDENCE_STEPS, minus refused cells - core/driver.retention_subbands, which
+    # fails closed) and the hour moves to finished/ only after it is written or found not owed.
+    # OFF (False) until Gregg rules which stage's success releases an hour's raw data (Phase 1/2 or Phase 3) and whether 13 MHz
+    # is released: the per-hour Phase 1/2 stages are being written (branch rf/v2-driver-phase12-hour-stages), and a later
+    # change sets RETENTION_EVIDENCE_STEPS and turns this on with his rule. Off, no hour gets a production record, so no raw
+    # data expire. (With the Phase 3 chain as shipped no hour would be recorded anyway: the SI-G9 association unit refuses
+    # every hour with a cell that names no subband.) The hour records 'off'.
+    RETENTION_RECORD = False
+    # The chain steps (runner.step_label of a step, e.g. 'phase1-hour') whose done units per subband are the evidence that the
+    # hour's raw data of that subband went through the pipeline. Empty = no evidence: no record (the hour records 'none').
+    RETENTION_EVIDENCE_STEPS = ()
+    # A failed `retention record` (a refusal, e.g. the production-root guard before the cutover; an exception) prints an
+    # ALARM line and is tried again after RETENTION_RETRY_S, doubling per attempt up to RETENTION_RETRY_MAX_S; `drive
+    # retention-skip --epochs E --reason TEXT` releases the hour without a record. Each record runs at most
+    # RETENTION_TIMEOUT_S; a pass runs at most RETENTION_PASS_MAX records and starts none after RETENTION_PASS_BUDGET_S
+    # seconds of them (the rest wait for the next pass), so the records never hold the pass up for long.
+    RETENTION_RETRY_S = 900      # s
+    RETENTION_RETRY_MAX_S = 21600    # s
+    RETENTION_TIMEOUT_S = 120    # s
+    RETENTION_PASS_MAX = 4
+    RETENTION_PASS_BUDGET_S = 180    # s
     # Slurm commands (a command line each; the data-free tests point them at tests/fake_slurm.py)
     SBATCH = 'sbatch'
     SQUEUE = 'squeue'

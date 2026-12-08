@@ -70,7 +70,7 @@ import tempfile
 import time
 
 from exopipe.phase3.core import slurm
-from exopipe.phase3.core.record import UPSTREAM_ENV
+from exopipe.phase3.core.record import UPSTREAM_ENV, Refusal
 from exopipe.phase3.core.env import cores_text, parse_cores
 
 CELLS_REFUSED = 'cells-refused'           # runner.CELLS_REFUSED: a step (or item) that went on past refused cells
@@ -180,9 +180,18 @@ def _persist(ps, h):
         _wjson(hour_path(h['epoch']), h)
 
 
+EXIT_LOCK_HELD = 75          # `drive loop` / `drive tick` when another driver holds the LOCK (EX_TEMPFAIL): a wait, not a
+#                             refusal that needs a person - the systemd unit restarts on it, and stops on exit 2
+
+
+class LockHeld(Refusal):
+    """Another driver holds the LOCK (steps/drive.py exits EXIT_LOCK_HELD)."""
+
+
 class Lock:
     """One driver at a time: an exclusive flock on <root>/LOCK (Lustre is mounted with flock: coherent across nodes), held
-    for the process's life (released when it exits, however it exits). The file names the holder."""
+    for the process's life (released when it exits, however it exits). The file names the holder. Held elsewhere: LockHeld
+    (a Refusal)."""
 
     def __init__(self):
         os.makedirs(root(), exist_ok=True)
@@ -193,8 +202,7 @@ class Lock:
         except OSError:
             holder = open(self.path).read().strip()
             os.close(self.fd)
-            from exopipe.phase3.core.record import Refusal
-            raise Refusal(f'another driver holds {self.path} ({holder or "holder not written"}); one driver at a time')
+            raise LockHeld(f'another driver holds {self.path} ({holder or "holder not written"}); one driver at a time')
         os.ftruncate(self.fd, 0)
         os.write(self.fd, f'host {_host()} pid {os.getpid()} since {_now()}\n'.encode())
 
@@ -205,13 +213,14 @@ class Lock:
             self.fd = None
 
 
-def request(action, epochs, tier=None):
-    """`drive add` / `drive retry`: a request file the driver applies at its next pass (it is the only writer of the hour
-    records). Returns its path."""
+def request(action, epochs, tier=None, reason=None):
+    """`drive add` / `drive retry` / `drive retention-skip`: a request file the driver applies at its next pass (it is the
+    only writer of the hour records). Returns its path."""
     d = os.path.join(root(), 'requests')
     p = os.path.join(d, f'{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}_{_host()}_{os.getpid()}_{os.urandom(4).hex()}_'
                         f'{action}.json')     # unique: two requests of one process in one second never share a file
-    _wjson(p, {'action': action, 'epochs': list(epochs), 'tier': tier, 'made': _now(), 'by': getpass.getuser()})
+    _wjson(p, {'action': action, 'epochs': list(epochs), 'tier': tier, 'made': _now(), 'by': getpass.getuser(),
+               **({'reason': reason} if reason else {})})
     return p
 
 
@@ -433,6 +442,7 @@ def run_stage(job, item, k):
     entry.update(status=CELLS_REFUSED if cells is not None else s, rc=rc, finished=_now())
     if outcome is not None:
         entry['units'] = r.unit_counts(outcome)
+        entry['unit_subbands'] = unit_subbands(outcome)      # the evidence of the production record (retention_subbands)
     if cells is not None:
         entry['refused_cells'] = cells
         entry['upstream_refused_units'] = sum(1 for u in outcome.get('units') or [] if u.get('upstream'))
@@ -594,6 +604,7 @@ class Pass:
         self._free = {}             # (host, path) -> free bytes, read once per pass (free_bytes runs ssh for another host)
         self._states = {}           # node -> sinfo state, read once per pass (None: sinfo failed)
         self._parts = False         # partitions sinfo lists for this user, read once per pass (None: sinfo failed)
+        self.rt_runs, self.rt_spent = 0, 0.0   # `retention record` runs and their seconds in this pass (record_retention)
 
     def free(self, host, path):
         if (host, path) not in self._free:
@@ -997,36 +1008,82 @@ def hour_utc_range(epoch):
     return int(start), int(end)
 
 
-def retention_subbands(h, rec):
-    """(subbands, None) whose raw data of the hour went through the pipeline, or (None, why there are none). An hour that
-    ended 'done': every science subband (instrument.ALL_SUBBANDS; 13 MHz is not one). 'cells-refused': those minus, for each
-    refused cell, every member of the subband or band its cell names (Full: every science subband) and the subband the
-    refusal names; a refused cell that names neither gives none. Any other end (refused, failed, no-input): none."""
+def unit_subbands(outcome):
+    """{subband: {unit status: count}} of the units a step's outcome names with a subband (runner.step_outcome: the unit's
+    meta), the stage entry's evidence of which subbands of the hour the step processed."""
+    by = {}
+    for u in (outcome or {}).get('units') or []:
+        sb = u.get('subband')
+        if isinstance(sb, str) and sb:
+            st = str(u.get('status'))
+            by.setdefault(sb, {})
+            by[sb][st] = by[sb].get(st, 0) + 1
+    return {k: dict(sorted(v.items())) for k, v in sorted(by.items())}
+
+
+UNIT_DONE = ('done', 'skipped-valid')       # a unit that ended with its output (skipped-valid: done by an earlier attempt)
+
+
+def retention_subbands(j, h, rec):
+    """(subbands, None) of the hour whose raw data went through the pipeline BY EVIDENCE, or (None, why there are none).
+    Fails closed: no record unless
+      - the item record's status is the hour's outcome ('done' or 'cells-refused'; runner.item_state gives
+        {'status': 'queued'} for a missing or unreadable record), and a cells-refused record names its refused cells;
+      - every step of driver.RETENTION_EVIDENCE_STEPS (runner.step_label of a chain step; none configured: no record) is in
+        the chain, ended done or cells-refused in this attempt, and recorded its units per subband (unit_subbands, from the
+        step's outcome; a step that handed no outcome has none).
+    A subband is recorded when, in every evidence step, it has at least one unit and every unit of it ended done or
+    skipped-valid (a no-input, refused or planned unit, or a subband the step did not name, is not recorded), it is a
+    science subband (instrument.ALL_SUBBANDS), and no refused cell of the item names it (its subband, its band's members,
+    Full: all); a refused cell naming no subband or band gives no record at all."""
     from exopipe.phase3.core import cells
-    allsb = tuple(_cfg().instrument.ALL_SUBBANDS)
-    outcome = h.get('outcome')
-    if outcome == 'done':
-        return allsb, None
-    if outcome != CELLS_REFUSED:
+    cfg = _cfg()
+    allsb = tuple(cfg.instrument.ALL_SUBBANDS)
+    outcome, status = h.get('outcome'), rec.get('status')
+    if outcome not in ('done', CELLS_REFUSED):
         return None, f'the chain ended {outcome}: its raw data did not go through the pipeline'
+    if status != outcome:
+        return None, f'the item record says {status!r}, the hour ended {outcome!r}: no record without a matching item record'
+    refused_cells = rec.get('refused_cells') or []
+    if outcome == CELLS_REFUSED and not refused_cells:
+        return None, 'the item record is cells-refused but names no refused cell'
+    ev = tuple(cfg.driver.RETENTION_EVIDENCE_STEPS or ())
+    if not ev:
+        return None, ('no evidence steps (driver.RETENTION_EVIDENCE_STEPS is empty: which stage releases the raw data is '
+                      'Gregg\'s rule)')
+    r = _runner()
+    labels = [r.step_label(a) for a in j.get('chain_steps') or []]
+    steps = rec.get('steps') or []
+    done = None
+    for name in ev:
+        ks = [k for k, lab in enumerate(labels) if lab == name]
+        if not ks:
+            return None, f'evidence step {name!r} is not in the chain ({", ".join(labels) or "no steps"})'
+        for k in ks:
+            e = steps[k] if k < len(steps) else {}
+            if e.get('status') not in ('done', CELLS_REFUSED):
+                return None, f'evidence step {k + 1} ({name}) ended {e.get("status")!r}'
+            us = e.get('unit_subbands')
+            if not isinstance(us, dict):
+                return None, f'evidence step {k + 1} ({name}) recorded no units per subband (no step outcome)'
+            ok = {sb for sb, by in us.items() if by and all(st in UNIT_DONE for st in by)}
+            done = ok if done is None else done & ok
     refused = set()
-    for c in rec.get('refused_cells') or []:
+    for c in refused_cells:
         scope = str(c.get('cell') or '').rsplit('_', 1)[-1]
         named = set(cells.band_members(scope)) if (scope in allsb or cells.is_band(scope)) else set()
         named |= {c['subband']} if c.get('subband') in allsb else set()
         if not named:
             return None, f'refused cell {c.get("cell")!r} names no subband or band'
         refused |= named
-    keep = tuple(sb for sb in allsb if sb not in refused)
-    return (keep, None) if keep else (None, 'every subband has a refused cell')
+    keep = tuple(sb for sb in allsb if sb in (done or set()) and sb not in refused)
+    return (keep, None) if keep else (None, 'no science subband has done units in every evidence step')
 
 
-def retention_argv(ps, h, rec):
+def retention_argv(ps, j, h, rec):
     """(argv after the interpreter, None) of the hour's `exopipe3 retention record`, or (None, why there is none)."""
     from exopipe.phase3.lib.retention import table
-    if not _cfg().driver.RETENTION_RECORD:
-        return None, 'driver.RETENTION_RECORD is False'
-    sbs, why = retention_subbands(h, rec)
+    sbs, why = retention_subbands(j, h, rec)
     if not sbs:
         return None, why
     start, end = hour_utc_range(h['epoch'])
@@ -1036,53 +1093,114 @@ def retention_argv(ps, h, rec):
              '--cores', 'none'] + ps.step_forward), None
 
 
+def retention_retry_delay(attempts):
+    """Seconds after a failed `retention record` (attempt ``attempts``) before the next: driver.RETENTION_RETRY_S doubling
+    per attempt, capped at driver.RETENTION_RETRY_MAX_S."""
+    d = _cfg().driver
+    return min(float(d.RETENTION_RETRY_S) * 2 ** max(int(attempts) - 1, 0), float(d.RETENTION_RETRY_MAX_S))
+
+
+RETENTION_SETTLED = ('recorded', 'none', 'off', 'skipped')
+
+
 def record_retention(ps, h):
-    """Cutover row 40: the ended hour's production record in the retention table (`exopipe3 retention record`, run here,
-    from the driver's code, with the steps' forwarded --set / --config): the UTC range of the hour (hour_utc_range), the
-    subbands that went through the pipeline (retention_subbands), produced when the chain ended. Kept in the hour as
-    'retention': recorded, none (nothing to record: why), off (driver.RETENTION_RECORD False) or error (the command's exit
-    and output; an ALARM line; tried again after driver.RETENTION_RETRY_S). True when the hour needs nothing more of it."""
+    """Cutover row 40: the ended hour's production record in the retention table. True when the hour needs nothing more of
+    it (kept in the hour as 'retention': recorded, none (nothing to record by evidence: why), off (driver.RETENTION_RECORD
+    False), skipped (`drive retention-skip`), or error). Never raises: an exception is this hour's error. An error prints an
+    ALARM line and is tried again after retention_retry_delay; a pass runs at most driver.RETENTION_PASS_MAX records and
+    starts none after driver.RETENTION_PASS_BUDGET_S seconds of them (the rest wait for the next pass, unchanged)."""
+    rt = h.get('retention') or {}
+    if rt.get('status') in RETENTION_SETTLED:
+        return True
+    try:
+        return _record_retention(ps, h, rt)
+    except Exception as e:                    # noqa: BLE001 - one hour's failure never stops the pass
+        ps.out(f'ALARM retention record of {h.get("epoch")}: {type(e).__name__}: {e}')
+        if not ps.dry:
+            h['retention'] = dict(rt, status='error', rc=None, time=_now(), attempts=int(rt.get('attempts', 0)) + 1,
+                                  output=f'{type(e).__name__}: {e}'[-600:])
+            ps.changed.add(h.get('epoch'))
+        return False
+
+
+def _record_retention(ps, h, rt):
     cfg = _cfg()
     epoch = h['epoch']
-    rt = h.get('retention') or {}
-    if rt.get('status') in ('recorded', 'none', 'off'):
+    if not cfg.driver.RETENTION_RECORD:
+        why = 'driver.RETENTION_RECORD is False'
+        ps.act(f'RETENTION {epoch}: no production record ({why})')
+        if not ps.dry:
+            h['retention'] = {'status': 'off', 'why': why, 'time': _now()}
+            ps.changed.add(epoch)
         return True
-    if rt.get('status') == 'error' and time.time() - _ts(rt['time']) < float(cfg.driver.RETENTION_RETRY_S):
+    if rt.get('status') == 'error' and time.time() - _ts(rt['time']) < retention_retry_delay(rt.get('attempts', 1)):
         return False
     r = _runner()
+    j = r.load_job(h['job']) if h.get('job') else {}
     rec = r.item_state(h['job'], epoch) if h.get('job') else {}
-    argv, why = retention_argv(ps, h, rec)
+    argv, why = retention_argv(ps, j, h, rec)
     if argv is None:
         ps.act(f'RETENTION {epoch}: no production record ({why})')
         if not ps.dry:
-            h['retention'] = {'status': 'off' if not cfg.driver.RETENTION_RECORD else 'none', 'why': why, 'time': _now()}
+            h['retention'] = {'status': 'none', 'why': why, 'time': _now()}
             _note(h, f'no production record: {why}')
             ps.changed.add(epoch)
         return True
     at = {a: argv[argv.index(a) + 1] for a in ('--start', '--end', '--scopes', '--produced')}
+    if ps.rt_runs >= int(cfg.driver.RETENTION_PASS_MAX) or ps.rt_spent >= float(cfg.driver.RETENTION_PASS_BUDGET_S):
+        ps.out(f'RETENTION {epoch}: deferred to the next pass ({ps.rt_runs} record(s), {ps.rt_spent:.0f} s in this pass: '
+               f'driver.RETENTION_PASS_MAX / RETENTION_PASS_BUDGET_S)')
+        return False
     ps.act(f'RETENTION {epoch}: production record {at["--start"]} .. {at["--end"]}, {at["--scopes"]}, produced '
            f'{at["--produced"]}')
     if ps.dry:
         ps.out('    ' + ' '.join(map(shlex.quote, [sys.executable] + argv)))
         return True
     env = r._child_env({'pkg_root': r._pkg_root(), 'site_file': os.environ.get('EXOPIPE3_SITE', '')})
+    t0 = time.time()
+    ps.rt_runs += 1
     try:
         p = subprocess.run([sys.executable] + argv, cwd=r._pkg_root(), env=env, capture_output=True, text=True,
-                           timeout=600, stdin=subprocess.DEVNULL)
+                           timeout=float(cfg.driver.RETENTION_TIMEOUT_S), stdin=subprocess.DEVNULL)
         rc, tail = p.returncode, ((p.stderr or '') + (p.stdout or '')).strip()[-600:]
     except (OSError, subprocess.TimeoutExpired) as e:
         rc, tail = None, f'{type(e).__name__}: {e}'
+    finally:
+        ps.rt_spent += time.time() - t0
+    n = int(rt.get('attempts', 0)) + 1
     h['retention'] = dict(start=at['--start'], end=at['--end'], subbands=at['--scopes'], produced=at['--produced'],
-                          rc=rc, time=_now(), attempts=int(rt.get('attempts', 0)) + 1,
-                          status='recorded' if rc == 0 else 'error', **({} if rc == 0 else {'output': tail}))
+                          rc=rc, time=_now(), attempts=n, status='recorded' if rc == 0 else 'error',
+                          **({} if rc == 0 else {'output': tail}))
     ps.changed.add(epoch)
     if rc != 0:
-        ps.out(f'ALARM retention record of {epoch}: exit {rc} (attempt {h["retention"]["attempts"]}; again after '
-               f'{cfg.driver.RETENTION_RETRY_S:.0f} s): {tail[-300:]}')
+        ps.out(f'ALARM retention record of {epoch}: exit {rc} (attempt {n}; again after {retention_retry_delay(n):.0f} s, '
+               f'or `exopipe3 drive retention-skip --epochs {epoch} --reason TEXT`): {tail[-300:]}')
         return False
     _note(h, f'production record {at["--start"]} .. {at["--end"]} ({at["--scopes"]})')
     return True
 
+
+def skip_retention(ps, hours, epoch, q):
+    """`drive retention-skip`: an 'accounting' hour whose production record is not written (error, or never tried) is
+    released without one: 'retention' becomes skipped, with the request's reason, user and time, and the attempt before it
+    (kept in the hour's record, which finished/ keeps). Its raw data then have no production record: they never expire."""
+    h = hours.get(epoch)
+    rt = (h or {}).get('retention') or {}
+    if not h or h.get('state') != 'accounting' or rt.get('status') in RETENTION_SETTLED:
+        ps.out(f'{epoch}: not waiting for its production record ({(h or {}).get("state") or "not in flight"}'
+               f'{", retention " + rt["status"] if rt.get("status") else ""}); retention-skip not applied')
+        return
+    reason = str(q.get('reason') or '').strip()
+    if not reason:
+        ps.out(f'{epoch}: retention-skip request without a reason ({q.get("by")}, {q.get("made")}); not applied')
+        return
+    ps.act(f'RETENTION-SKIP {epoch}: no production record; requested by {q.get("by")} at {q.get("made")}: {reason}')
+    if ps.dry:
+        return
+    h['retention'] = {'status': 'skipped', 'why': reason, 'by': q.get('by'), 'requested': q.get('made'), 'time': _now(),
+                      'previous': rt or None}
+    _note(h, f'production record skipped by {q.get("by")}: {reason}')
+    ps.changed.add(epoch)
 
 # ---------------------------------------------------------------------------------------------------------------------
 # space booking and node choice
@@ -1333,6 +1451,8 @@ def apply_requests(ps, hours, known):
                 add_hour(ps, hours, known, epoch, q.get('tier') or 'backlog', 'add')
             elif q['action'] == 'retry':
                 retry_hour(ps, hours, epoch)
+            elif q['action'] == 'retention-skip':
+                skip_retention(ps, hours, epoch, q)
         done.append(p)
     return done
 
@@ -1407,6 +1527,28 @@ def account(ps, hours):
             ps.changed.add(h['epoch'])
 
 
+def config_forward(forward):
+    """The --config FILE and --set KEY=VALUE arguments of ``forward`` (both forms, separate or with '='), in order."""
+    out, i = [], 0
+    while i < len(forward):
+        a = forward[i]
+        if a in ('--config', '--set') and i + 1 < len(forward):
+            out += [a, forward[i + 1]]
+            i += 2
+            continue
+        if a.startswith(('--config=', '--set=')):
+            out.append(a)
+        i += 1
+    return out
+
+
+def periodic_argv(ps, spec):
+    """A periodic job's argv after the interpreter: driver.PERIODIC's argv with {deep_run} and the other runner.CHAIN_VARS
+    filled in (as in a chain), then the --config / --set the driver forwards to its steps (step_forward: not its own
+    driver.* --set), so the job runs with the configuration of the driver's steps."""
+    return _runner()._subst_vars(spec['argv']) + config_forward(ps.step_forward)
+
+
 def periodic(ps):
     """Submit each driver.PERIODIC job when due (its period since its last submission) and none of it is live; record the end
     of the last one (sacct) and print an ALARM line when it did not end COMPLETED with exit 0."""
@@ -1447,7 +1589,7 @@ def periodic(ps):
             ps.out(f'periodic {name} due but not submitted: {why}')
             continue
         log = os.path.join(root(), 'periodic', f'{name}.log')
-        argv = r._subst_vars(spec['argv'])                # {deep_run} and the other runner.CHAIN_VARS, as in a chain
+        argv = periodic_argv(ps, spec)
         cmd = shell_command(r._pkg_root(), os.environ.get('EXOPIPE3_SITE', ''), [sys.executable] + argv)
         kw = dict(name=periodic_name(name), partition=part, time_limit=spec['time'], mem=spec['mem'], cpus=spec['cpus'],
                   output=log, chdir=r._pkg_root(), nodelist=nodes[0], dependency='singleton')

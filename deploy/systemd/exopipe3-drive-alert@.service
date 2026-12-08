@@ -1,0 +1,18 @@
+# exopipe3-drive-alert@.service - the alert hook of exopipe3-drive.service (its OnFailure=, instance %i = the failed
+# unit's name): started when the driver's service enters the failed state - an exit 2 refusal that needs a person (see
+# exopipe3-drive.service), or a stop that failed. It appends an ALARM line to DRIVE_LOG, writes it to syslog
+# (logger -t exopipe3-drive, priority user.err), and runs ALERT_CMD of /etc/exopipe/exopipe3-drive.env with the line as its
+# one argument when ALERT_CMD is set (a mail or chat notifier the site chooses; empty: none).
+# NOT installed by anything in this repository: installed with exopipe3-drive.service (its header, step 2).
+# Test, as root: systemctl start exopipe3-drive-alert@exopipe3-drive.service
+
+[Unit]
+Description=ExoPipe v2 per-hour driver alert (%i failed)
+
+[Service]
+Type=oneshot
+User=pipeline
+Group=pipeline
+EnvironmentFile=/etc/exopipe/exopipe3-drive.env
+# ($$: a literal $ for bash; %%: a literal %; %i is systemd's instance name)
+ExecStart=/bin/bash -c 'msg="ALARM $$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ) %i failed on $$(hostname -s): systemctl status %i; journalctl -u %i"; echo "$$msg" >> "$$DRIVE_LOG"; logger -t exopipe3-drive -p user.err "$$msg"; if [ -n "$$ALERT_CMD" ]; then $$ALERT_CMD "$$msg"; fi'

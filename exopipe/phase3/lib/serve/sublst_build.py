@@ -1052,7 +1052,9 @@ def retire_stage(run, plan, args):
     """RETENTION (unit sublst_<run>_retire): versions.retire on U - a dry run without --retire-plan (the plan written, its
     path in the record; nothing deleted), the planned deletions with it; with --retire-apply the dry run and then the plan it
     wrote applied (versions.retire derives it again under the lock and refuses, deleting nothing, if it went stale): the
-    per-hour driver's scheduled retention (driver.PERIODIC). Returns the unit."""
+    per-hour driver's scheduled retention (driver.PERIODIC, not scheduled until Gregg confirms an unattended retire). The
+    unattended --retire-apply always keeps every adopted legacy run (versions keep_adopted); only a reviewed --retire-plan
+    retires one. A leftover R/.retiring_<vid> of a deletion that did not finish is finished and reported. Returns the unit."""
     plan_path = getattr(args, 'retire_plan', None)
     auto = bool(getattr(args, 'retire_apply', False))
     with run.unit(f'{plan.tier}_{plan.run_name}_retire', stage='retire', tier=plan.tier, parity=plan.parity,
@@ -1060,12 +1062,13 @@ def retire_stage(run, plan, args):
         if not versions.all_versions(plan.U):
             raise NoInput(f'{plan.U} has no versions under {versions.root_of(plan.U)}')
         if auto:
-            dry = versions.retire(plan.U, note=f'serve --tier {plan.tier} {u.name} (dry run of --retire-apply)')
+            dry = versions.retire(plan.U, note=f'serve --tier {plan.tier} {u.name} (dry run of --retire-apply)',
+                                  keep_adopted=True)
             u.meta.update(plan=dry['plan'], planned=[r['version'] for r in dry['retire']])
             u.note(f'dry run: {len(dry["retire"])} version(s) to retire ({sum(r["bytes"] for r in dry["retire"])} bytes); '
                    f'kept: {", ".join(k["version"] + " (" + k["why"] + ")" for k in dry["keep"])}; plan {dry["plan"]}')
             plan_path = dry['plan']
-        res = versions.retire(plan.U, plan=plan_path, note=f'serve --tier {plan.tier} {u.name}')
+        res = versions.retire(plan.U, plan=plan_path, note=f'serve --tier {plan.tier} {u.name}', keep_adopted=auto)
         if plan_path is None:
             u.meta.update(plan=res['plan'], retire=[r['version'] for r in res['retire']])
             u.note(f'DRY RUN: {len(res["retire"])} version(s) would be retired '
@@ -1074,8 +1077,11 @@ def retire_stage(run, plan, args):
                    f'--retire-plan {res["plan"]}')
             u.add_output(res['plan'], 'retire_plan')
         else:
-            u.meta.update(retired=res['retired'], bytes=res['bytes'])
+            u.meta.update(retired=res['retired'], bytes=res['bytes'], leftovers=res.get('leftovers') or [])
             u.note(f'retired {len(res["retired"])} version(s), {res["bytes"]} bytes: {", ".join(res["retired"]) or "none"}')
+            if res.get('leftovers'):
+                u.note(f'LEFTOVER: {len(res["leftovers"])} earlier deletion(s) that had not finished, finished now and logged '
+                       f'in {os.path.join(versions.root_of(plan.U), "RETIRE_LOG.jsonl")}: {", ".join(res["leftovers"])}')
             u.add_output(plan_path, 'retire_plan', applied=True)
     return u
 

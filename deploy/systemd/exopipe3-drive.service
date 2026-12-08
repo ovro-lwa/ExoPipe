@@ -7,6 +7,7 @@
 #   1. install -d -m 0755 /etc/exopipe
 #      install -m 0644 deploy/systemd/exopipe3-drive.env.example /etc/exopipe/exopipe3-drive.env    # then fill it in
 #   2. install -m 0644 deploy/systemd/exopipe3-drive.service /etc/systemd/system/exopipe3-drive.service
+#      install -m 0644 deploy/systemd/exopipe3-drive-alert@.service /etc/systemd/system/exopipe3-drive-alert@.service
 #      systemctl daemon-reload
 #   3. preconditions, as pipeline: `sinfo -h -o %R` lists exopipe_night and exopipe_backlog (the Slurm configuration of
 #      cutover row 36 applied); `drive tick --dry-run` prints the expected actions (see the env file)
@@ -14,8 +15,12 @@
 # Check: systemctl status exopipe3-drive; the log DRIVE_LOG; `exopipe3 drive status`.
 # Stop: systemctl stop exopipe3-drive - SIGTERM to the driver only (KillMode=mixed): the current pass finishes, then it
 # exits 0. The hours' Slurm jobs are not children of the service and keep running; the next start reads the records.
-# Restarts: after a crash (any exit but 0 and 2), every 60 s, without limit. Exit 2 is a refusal that needs a person (a
-# partition sinfo does not list, another driver holding the LOCK): systemd leaves it stopped (RestartPreventExitStatus).
+# Exit codes: 0 - stopped. 2 - a refusal that needs a person (a partition sinfo does not list; a config error): systemd
+# leaves it stopped and failed (RestartPreventExitStatus) and OnFailure= starts exopipe3-drive-alert@ (the ALARM line in
+# DRIVE_LOG, syslog, and ALERT_CMD of the env file). 75 (driver.EXIT_LOCK_HELD) - another driver holds the LOCK, which can
+# be transient (a `drive tick` by hand, the previous driver still exiting): a restart every 60 s, a standby that takes over
+# when the LOCK is free. Any other exit (a crash): a restart every 60 s, without limit; on systemd 239 an auto-restart does
+# not enter the failed state, so it does not start the alert (the journal and DRIVE_LOG show each one).
 
 [Unit]
 Description=ExoPipe v2 per-hour driver (exopipe3 drive loop)
@@ -24,6 +29,7 @@ After=network-online.target remote-fs.target munge.service
 # the driver's state, the runner's job records and the code tree are on Lustre (autofs-mounted)
 RequiresMountsFor=/lustre
 StartLimitIntervalSec=0
+OnFailure=exopipe3-drive-alert@%n.service
 
 [Service]
 Type=simple
@@ -33,7 +39,8 @@ UMask=0002
 EnvironmentFile=/etc/exopipe/exopipe3-drive.env
 Environment=NUMPY_MADVISE_HUGEPAGE=0 PYTHONUNBUFFERED=1
 # systemd 239 (RHEL 8) has no StandardOutput=append:, so the log is appended by the shell (rotate it with copytruncate)
-ExecStart=/bin/bash -c 'cd "$EXOPIPE3_CODE" && exec "$EXOPIPE3_PYTHON" -m exopipe.phase3 drive loop $DRIVE_ARGS >> "$DRIVE_LOG" 2>&1'
+# ($$: a literal $ for bash, which expands the variables of the env file; systemd does not)
+ExecStart=/bin/bash -c 'cd "$$EXOPIPE3_CODE" && exec "$$EXOPIPE3_PYTHON" -m exopipe.phase3 drive loop $$DRIVE_ARGS >> "$$DRIVE_LOG" 2>&1'
 Restart=on-failure
 RestartSec=60
 RestartPreventExitStatus=2
