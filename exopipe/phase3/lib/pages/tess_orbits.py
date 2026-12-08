@@ -245,8 +245,11 @@ def main(argv=None):
     ap.add_argument('--ahead-days', type=float, default=AHEAD_DAYS)
     ap.add_argument('--config', metavar='FILE', help='config overrides (the per-hour driver forwards its steps\' --config)')
     ap.add_argument('--set', action='append', default=[], metavar='KEY=VALUE', help='a config override (repeatable)')
+    ap.add_argument('--ruling-for', action='append', default=[], metavar='KEY=LEDGER_ID',
+                    help='the ruling that allows overriding a ruled key (repeatable)')
     a = ap.parse_args(argv)
     from exopipe.phase3.config import CFG
+    CFG.authorize(a.ruling_for)
     if a.config:
         CFG.apply_override_file(a.config)
     if a.set:

@@ -28,8 +28,9 @@ LAYOUT (name = basename(U); R = the VERSIONS ROOT, <dir>/<name><serve.RUN_VERSIO
   R/POINTER_LOG.jsonl      one line per switch (UTC, from, to, the switcher)
   R/CATCHUP_OWED.json      a switch whose catch-up of the old version's journal lines failed (owe_catchup): every later
                            begin/place/switch of U refuses and the old version is retained until catchup_done removes it
-  R/RETIRE_LOG.jsonl       per retired or discarded version: 'retiring' (logged before it is renamed out), 'retired' (after
-                           its deletion); 'leftover': a .retiring_<vid> whose deletion did not finish, found by a later retire
+  R/RETIRE_LOG.jsonl       per retired or discarded version: 'retiring' (logged before it is renamed out), 'retired'
+                           (after its deletion); 'leftover': a .retiring_<vid> whose deletion did not finish, found by a
+                           later retire
   R/retire_plans/          the dry runs of retire()
   R/locks/journal_<J>.lock flock of the judgement journal directory <J> of every version (journal_locks; the two-port server's
                            POST lock of a labels directory in a version, two_port.journal_lock_path): one file across versions
@@ -1621,8 +1622,8 @@ def retire(U, keep=None, plan=None, note='', keep_adopted=False):
     (nothing renamed or deleted; run the dry run again); (c) each planned version is logged ('retiring', before anything is
     changed) and renamed to R/.retiring_<vid>. Then, OUTSIDE the lock, each renamed version and each leftover is deleted and
     logged ('retired'). Deleting outside the lock is safe: a renamed directory has no version name (_VID_RE does not match
-    '.retiring_*'), so no pointer, link, hold, build, switch or retention can name or reach it after the rename, which happens
-    under the lock after the plan is re-derived there; a second retire that finds it while it is being deleted sees the live
+    '.retiring_*'), so no pointer, link, hold, build, switch or retention can name or reach it after the rename, which
+    happens under the lock after the plan is re-derived there; a second retire that finds it while it is being deleted sees the live
     process in the log and leaves it, and the deletion tolerates entries removed under it. ``keep_adopted`` (the unattended
     retire): adopted legacy runs are kept, in the dry run and in the plan's re-derivation (the plan records it). Returns
     {'retired': [...], 'bytes': n, 'leftovers': [vid, ...]}."""

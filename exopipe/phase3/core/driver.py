@@ -1570,15 +1570,16 @@ def account(ps, hours):
 
 
 def config_forward(forward):
-    """The --config FILE and --set KEY=VALUE arguments of ``forward`` (both forms, separate or with '='), in order."""
+    """The --config FILE, --set KEY=VALUE and --ruling-for KEY=ID arguments of ``forward`` (separate or with '='), in
+    order."""
     out, i = [], 0
     while i < len(forward):
         a = forward[i]
-        if a in ('--config', '--set') and i + 1 < len(forward):
+        if a in ('--config', '--set', '--ruling-for') and i + 1 < len(forward):
             out += [a, forward[i + 1]]
             i += 2
             continue
-        if a.startswith(('--config=', '--set=')):
+        if a.startswith(('--config=', '--set=', '--ruling-for=')):
             out.append(a)
         i += 1
     return out
@@ -1586,8 +1587,8 @@ def config_forward(forward):
 
 def periodic_argv(ps, spec):
     """A periodic job's argv after the interpreter: driver.PERIODIC's argv with {deep_run} and the other runner.CHAIN_VARS
-    filled in (as in a chain), then the --config / --set the driver forwards to its steps (step_forward: not its own
-    driver.* --set), so the job runs with the configuration of the driver's steps."""
+    filled in (as in a chain), then the --config / --set / --ruling-for the driver forwards to its steps (step_forward: not
+    its own driver.* --set), so the job runs with the configuration of the driver's steps."""
     return _runner()._subst_vars(spec['argv']) + config_forward(ps.step_forward)
 
 

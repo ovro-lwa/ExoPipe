@@ -110,15 +110,15 @@ class driver(_Section):
     # UTC range of the LST hour Phase 1 processes for that date, core/sidereal.py; the subbands BY EVIDENCE: those whose
     # units ended done in every step of RETENTION_EVIDENCE_STEPS, minus refused cells - core/driver.retention_subbands, which
     # fails closed) and the hour moves to finished/ only after it is written or found not owed.
-    # OFF (False) until Gregg rules which stage's success releases an hour's raw data (Phase 1/2 or Phase 3) and whether 13 MHz
-    # is released; a later change sets the evidence and turns this on with his rule. The per-hour Phase 1/2 stages are the
+    # OFF (False) until Gregg rules which stage's success releases an hour's raw data (Phase 1/2 or Phase 3) and whether
+    # 13 MHz is released; a later change sets the evidence and turns this on with his rule. The per-hour Phase 1/2 stages are the
     # front end's (core/front.py: one record per Phase 1 subband under <driver root>/front/<epoch>/), outside the chain, so
     # evidence from them needs that change too (RETENTION_EVIDENCE_STEPS names chain steps). Off, no hour gets a production
     # record, so no raw data expire. (With the Phase 3 chain as shipped no hour would be recorded anyway: the SI-G9
     # association unit refuses every hour with a cell that names no subband.) The hour records 'off'.
     RETENTION_RECORD = False
-    # The chain steps (runner.step_label of a step, e.g. 'phase1-hour') whose done units per subband are the evidence that the
-    # hour's raw data of that subband went through the pipeline. Empty = no evidence: no record (the hour records 'none').
+    # The chain steps (runner.step_label of a step, e.g. 'search --tier sublst') whose done units per subband are the
+    # evidence that the hour's raw data of that subband went through the pipeline. Empty = no evidence: no record (the hour records 'none').
     RETENTION_EVIDENCE_STEPS = ()
     # A failed `retention record` (a refusal, e.g. the production-root guard before the cutover; an exception) prints an
     # ALARM line and is tried again after RETENTION_RETRY_S, doubling per attempt up to RETENTION_RETRY_MAX_S; `drive

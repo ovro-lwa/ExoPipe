@@ -571,6 +571,16 @@ def test_place():
     u = place((tier_sublst, 'place_version', changed_after_seal))
     check('a version changed since its seal: the page-run tests run again on the placed run', ran == [U]
           and any('run again' in n for n in u.notes), (ran, u.notes[-2:]))
+    # the unattended retire (serve --retire-apply: keep_adopted) never plans the adopted legacy run; otherwise unchanged
+    rows = {v.vid: act for v, act, _ in versions.retention(U, keep=1)}
+    rows_k = {v.vid: (act, why) for v, act, why in versions.retention(U, keep=1, keep_adopted=True)}
+    a0 = adopted[0].vid
+    check('keep_adopted keeps the adopted legacy run (only a reviewed plan retires it); every other version as without it',
+          rows_k[a0][0] == 'keep' and 'adopted legacy run' in rows_k[a0][1]
+          and all(rows_k[k][0] == rows[k] for k in rows if k != a0) and 'retire' in rows.values(), (rows, rows_k))
+    dry = versions.retire(U, keep=1, keep_adopted=True)
+    check('its dry run records keep_adopted and does not plan the adopted run', a0 not in [r['version'] for r in dry['retire']]
+          and json.load(open(dry['plan']))['keep_adopted'] is True, dry)
 
 
 # ---- 7. G31: the LST runs read by the cumulative build are pinned -----------------------------------------------------------

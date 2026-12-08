@@ -2,7 +2,8 @@
 """A stand-in pipeline step for tests/test_drive.py and the driver's cluster content test: no pipeline data, only unit records.
 
     python drive_fake_step.py NAME --epochs EPOCH --out DIR [--units N] [--sleep S] [--rc K] [--fail-once FLAG]
-                              [--fail-always] [--refuse-cell CELL] [--resume] [--record PATH] [anything else: ignored]
+                              [--fail-always] [--refuse-cell CELL] [--subbands SB[:STATUS],...] [--resume] [--record PATH]
+                              [anything else: ignored]
 
 Each unit u of the hour writes DIR/_records/NAME/EPOCH_u<u>.json ('running', then 'done') and appends 'start' and 'done' lines
 to DIR/ran.log ("NAME EPOCH u<u> start|done|skip pid"). With --resume a unit whose record is 'done' is skipped ('skip' line), as
@@ -10,7 +11,10 @@ the steps' --resume skips finished units (core/record.py). SIGTERM: the unit's r
 143 (cli: Terminated). --rc K: exit K after the units (2 refused, 3 no-input); --fail-always: exit 1 (or K) after the units;
 --fail-once FLAG: exit 1 (or K) after the first unit unless FLAG exists (it is created), and otherwise 0. --refuse-cell CELL:
 after the units, hand the runner an outcome (EXOPIPE3_STEP_OUTCOME_FD, runner.step_outcome's form) in which one more unit,
-of CELL, is refused, and exit 2 (a cell refusal). A step started with refused cells (EXOPIPE3_UPSTREAM_REFUSED) logs
+of CELL, is refused, and exit 2 (a cell refusal). --subbands SB[:STATUS],...: the step hands an outcome (exit unchanged)
+whose units name a subband each - one per SB, with STATUS (default done) - after the ones without (the evidence of the
+driver's production record, driver.retention_subbands); a cell CELL of --refuse-cell ending _<subband> names that subband.
+A step started with refused cells (EXOPIPE3_UPSTREAM_REFUSED) logs
 "NAME EPOCH upstream CELL,...". NAME 'fin' is a closing step: it copies the chain record's status, summary and refused cells
 (--record, the runner's {record}) to DIR/fin_EPOCH.json.
 """
@@ -48,6 +52,7 @@ def main(argv):
     ap.add_argument('--resume', action='store_true')
     ap.add_argument('--record')
     ap.add_argument('--refuse-cell')
+    ap.add_argument('--subbands')
     a, _ = ap.parse_known_args(argv)
     os.makedirs(a.out, exist_ok=True)
     if a.name == 'fin':
@@ -89,18 +94,27 @@ def main(argv):
             return a.rc or 1
     if a.fail_always:
         return a.rc or 1
-    if a.refuse_cell:
+    if a.refuse_cell or a.subbands:
         units = [{'unit': f'u{u}', 'status': 'done', 'reason': '', 'cell': a.epochs, 'subband': None, 'upstream': False}
                  for u in range(a.units)]
-        units.append({'unit': f'cell {a.refuse_cell}', 'status': 'refused', 'reason': 'G-T01: test refusal of one cell',
-                      'cell': a.refuse_cell, 'subband': None, 'upstream': False})
+        for spec in (a.subbands or '').split(','):
+            if spec:
+                sb, _, st = spec.partition(':')
+                units.append({'unit': f'sb {sb}', 'status': st or 'done', 'reason': '', 'cell': f'{a.epochs}_{sb}',
+                              'subband': sb, 'upstream': False})
+        rc = 2 if a.refuse_cell else (0 if a.fail_once else a.rc)
+        if a.refuse_cell:
+            tail = a.refuse_cell.rsplit('_', 1)[-1]
+            units.append({'unit': f'cell {a.refuse_cell}', 'status': 'refused', 'reason': 'G-T01: test refusal of one cell',
+                          'cell': a.refuse_cell, 'subband': tail if tail.endswith('MHz') else None, 'upstream': False})
         fd = os.environ.get('EXOPIPE3_STEP_OUTCOME_FD')
         if fd:
-            os.write(int(fd), json.dumps({'protocol': 1, 'step': a.name, 'rc': 2, 'unit_exit': 2, 'run_id': None,
+            os.write(int(fd), json.dumps({'protocol': 1, 'step': a.name, 'rc': rc, 'unit_exit': rc, 'run_id': None,
                                           'run_reason': None, 'refusals_outside_units': 0, 'record': None,
                                           'units': units}).encode())
-        _log(a.out, f'{a.name} {a.epochs} refused-cell {a.refuse_cell}')
-        return 2
+        if a.refuse_cell:
+            _log(a.out, f'{a.name} {a.epochs} refused-cell {a.refuse_cell}')
+        return rc
     return 0 if a.fail_once else a.rc
 
 
