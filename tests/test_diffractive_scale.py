@@ -920,8 +920,12 @@ def main():
         k = sys.argv.index('--ensemble')
         n = int(sys.argv[k + 1])
         w = int(sys.argv[sys.argv.index('--workers') + 1]) if '--workers' in sys.argv else 1
-        out = sys.argv[sys.argv.index('--out') + 1] if '--out' in sys.argv else os.path.join(_SCRATCH, 'ensemble.json')
-        ensemble(n, w, out)
+        out = (sys.argv[sys.argv.index('--out') + 1] if '--out' in sys.argv
+               else os.path.join(os.getcwd(), 'diffractive_scale_ensemble.json'))
+        try:
+            ensemble(n, w, out)
+        finally:
+            shutil.rmtree(_SCRATCH, ignore_errors=True)
         return 0
     failed = 0
     only = sys.argv[1:]
