@@ -227,6 +227,11 @@ def test_registry():
         'legacy_port not a number': [{'id': 'a', 'kind': 'review', 'code': code, 'argv': ['--run', TMP], 'legacy_port': [1]}],
         'legacy_port a boolean': [{'id': 'a', 'kind': 'review', 'code': code, 'argv': ['--run', TMP], 'legacy_port': True}],
         'title not text': [{'id': 'a', 'kind': 'review', 'code': code, 'argv': ['--run', TMP], 'title': 5}],
+        # truth values given as text or numbers (second round, item 5): "greenlit": "false" served the page to the team
+        'greenlit not true or false': [{'id': 'a', 'kind': 'review', 'code': code, 'argv': ['--run', TMP],
+                                        'greenlit': 'false'}],
+        'inspection_only not true or false': [{'id': 'a', 'kind': 'review', 'code': code, 'argv': ['--run', TMP],
+                                               'inspection_only': 1}],
     }
     for what, pages in cases.items():
         write_registry(p, pages)
@@ -304,6 +309,11 @@ def test_registry_errors():
           and s2[0] == 200, (raised, s1[:1], s2[:1]))
     check('registry errors (item 1): the hub page carries a banner naming the error', b'twoport-registry-error' in s2[2]
           and b'RuntimeError' in s2[2], s2[2][:600])
+    s2i = TP.front_request(st, stub, True, 'GET', '/', {})
+    check('registry errors (second round): on the inspection listener (the team\'s) the banner names the error\'s class only '
+          '- not its text, nor the registry\'s path', s2i[0] == 200 and b'twoport-registry-error' in s2i[2]
+          and b'RuntimeError' in s2i[2] and b'(test)' not in s2i[2] and reg.encode() not in s2i[2]
+          and b'(test)' in s2[2] and reg.encode() in s2[2], s2i[2][:600])
     del st.reload
     write([good, {'id': 'hub', 'kind': 'static', 'root': site}, {'id': 'pb', 'kind': 'review', 'code': code, 'argv': 5}])
     st.reload()
@@ -312,6 +322,11 @@ def test_registry_errors():
     check('registry errors (item 1): a static hub site gets the banner inside its body, naming the refused entry and that it '
           'is not served', s3[0] == 200 and '<body class="x"><div id="twoport-registry-error"' in body
           and 'pb:' in body and 'not served' in body and '<p>hub site</p>' in body, body[:600])
+    s3i = TP.front_request(st, stub, True, 'GET', '/', {})
+    bi = s3i[2].decode()
+    check('registry errors (second round): ... and on the inspection listener the refused entry\'s name and its error\'s '
+          'class alone - no entry contents, paths or environment', s3i[0] == 200 and 'pb: RegistryError - not served' in bi
+          and 'argv' not in bi and TMP not in bi and 'argv' in body and TMP in body, bi[:600])
     write([good, {'id': 'hub', 'kind': 'static', 'root': site}])
     st.reload()
     s4 = TP.front_request(st, stub, False, 'GET', '/', {})

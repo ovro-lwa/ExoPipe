@@ -94,7 +94,6 @@ import socketserver
 import struct
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import urllib.parse
@@ -108,18 +107,7 @@ from exopipe.phase3.lib.serve import stokes_banner
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
 
 
-def runtime_dir():
-    """The user's runtime directory (node-local, private): $XDG_RUNTIME_DIR, else /run/user/<this process's uid> when it
-    exists (a front started without a login session - cron, nohup from a script - finds the same directory as one started
-    from a shell), else the temporary directory. The default of every socket and lock directory (register.sock_dir)."""
-    x = os.environ.get('XDG_RUNTIME_DIR')
-    if x:
-        return x
-    p = f'/run/user/{os.getuid()}'
-    return p if os.path.isdir(p) else tempfile.gettempdir()
-
-
-_RUNTIME = runtime_dir()
+_RUNTIME = os.environ.get('XDG_RUNTIME_DIR') or '/tmp'
 SOCK_DIR = os.path.join(_RUNTIME, 'two_port')          # backends' sockets and logs (default)
 LOCK_DIR = os.path.join(_RUNTIME, 'two_port_locks')    # node-local locks: the page-index rebuild locks; the labels locks of
                                                         # older hub code (post_lock also takes one when it exists)
@@ -318,7 +306,7 @@ def check_registry(reg, path, bad=None):
             why = str(exc) if isinstance(exc, RegistryError) else f'{path}: {eid}: {type(exc).__name__}: {exc}'[:1000]
             if bad is None:
                 raise RegistryError(why) from exc
-            bad.append((eid, why))
+            bad.append((eid, why, 'RegistryError' if isinstance(exc, RegistryError) else type(exc).__name__))
             continue
         out[e['id']] = e
     ports = collections.Counter(e.get(k) for e in out.values() for k in ('legacy_port', 'inspection_legacy_port') if e.get(k))
@@ -331,7 +319,8 @@ def check_registry(reg, path, bad=None):
             ps = [e.get(k) for k in ('legacy_port', 'inspection_legacy_port') if e.get(k)]
             if any(p in seen for p in ps):
                 out.pop(pid)
-                bad.append((pid, f'{path}: {pid}: legacy port {[p for p in ps if p in seen]} used by an entry before it'))
+                bad.append((pid, f'{path}: {pid}: legacy port {[p for p in ps if p in seen]} used by an entry before it',
+                            'RegistryError'))
             else:
                 seen.update(ps)
     return out
@@ -357,6 +346,9 @@ def _check_entry(e, path, out):
     for k in ('title', 'inspection_title'):
         if e.get(k) is not None and not isinstance(e[k], str):
             raise RegistryError(f'{path}: {e["id"]}: {k} {e[k]!r} is not text')
+    for k in ('greenlit', 'inspection_only'):                 # taken as truth values: "greenlit": "false" served the page on
+        if e.get(k) is not None and not isinstance(e[k], bool):    # the inspection listener (review of 2026-12-08, item 5)
+            raise RegistryError(f'{path}: {e["id"]}: {k} {e[k]!r} is not true or false')
     if e['kind'] == 'review':
         for k in ('code', 'argv'):
             if not e.get(k):
@@ -1063,14 +1055,15 @@ class Store:
             if self.reg_error is not None and self.reg_error.get('fallback'):
                 return
             self.reg_error = {'at': _utc(time.time()), 'error': f'{type(exc).__name__}: {exc}'[:2000],
-                              'serving': 'the registry read before', 'registry_state': list(self.reg_state)}
+                              'error_class': type(exc).__name__, 'serving': 'the registry read before',
+                              'registry_state': list(self.reg_state)}
             print(f'two-port: registry {self.registry_path} not taken ({self.reg_error["error"][:300]}); the registry read '
                   f'before serves on', flush=True)
             return
         kept, snap = [], {}
-        if any(pid and pid not in self.reg for pid, _w in bad):
+        if any(pid and pid not in self.reg for pid, _w, _c in bad):
             snap = self._snapshot_entries()
-        for pid, _why in bad:                                  # an entry that fails its checks: its entry of before serves on
+        for pid, _why, _cls in bad:                            # an entry that fails its checks: its entry of before serves on
             if pid and pid not in reg and (pid in self.reg or pid in snap):
                 reg[pid] = self.reg[pid] if pid in self.reg else snap[pid]
                 kept.append(pid)
@@ -1078,12 +1071,12 @@ class Store:
         self.refused_kept = set(kept)
         self.reg_error = None if not bad else {
             'at': _utc(time.time()), 'error': f'{len(bad)} entries refused', 'registry_state': list(state),
-            'refused': [dict({'id': p, 'error': w[:1000], 'entry_before_serves': p in kept},
+            'refused': [dict({'id': p, 'error': w[:1000], 'error_class': c, 'entry_before_serves': p in kept},
                              **({'entry_before_from': self.before} if p in kept and p not in self.reg else {}))
-                        for p, w in bad]}
+                        for p, w, c in bad]}
         if bad:
             print(f'two-port: registry {self.registry_path}: {len(bad)} entries refused, the others taken; the entry of before '
-                  f'serves on for {kept}: {"; ".join(w for _p, w in bad)[:600]}', flush=True)
+                  f'serves on for {kept}: {"; ".join(w for _p, w, _c in bad)[:600]}', flush=True)
         if self.pinned:                       # the registry of now (links, port map); never a rebuild of what it built
             with self.lock:
                 self.gen += 1
@@ -1161,7 +1154,8 @@ class Store:
         except Exception as exc:                               # noqa: BLE001 - the registry read before serves on
             why = f'{type(exc).__name__}: {exc}'[:2000]
             known = (self.reg_error or {}).get('error') == why
-            self.reg_error = {'at': _utc(time.time()), 'error': why, 'serving': 'the registry read before',
+            self.reg_error = {'at': _utc(time.time()), 'error': why, 'error_class': type(exc).__name__,
+                              'serving': 'the registry read before',
                               'registry_state': list(self.reg_state) if self.reg_state else None}
             if not known:                                      # once per error, not once per request
                 print(f'two-port: registry {self.registry_path} not taken ({why[:300]}); the registry read before serves on',
@@ -1220,7 +1214,8 @@ class Store:
         with self.lock:
             self.gen += 1
             self.reg, self.reg_mtime, self.reg_state = reg, mtime, state
-        self.reg_error = {'at': _utc(time.time()), 'error': f'{type(exc).__name__}: {exc}'[:2000], 'fallback': self.fallback,
+        self.reg_error = {'at': _utc(time.time()), 'error': f'{type(exc).__name__}: {exc}'[:2000],
+                          'error_class': type(exc).__name__, 'fallback': self.fallback,
                           'serving': 'its front\'s registry snapshot', 'registry_state': list(state)}
         print(f'two-port: registry {self.registry_path} cannot be read ({self.reg_error["error"][:300]}); its front\'s '
               f'snapshot {self.fallback} taken', flush=True)
@@ -1651,7 +1646,7 @@ def serve_request(store, inspect, method, path, headers, body=b''):
         hub = store.entry('hub_inspection' if inspect else 'hub')
         if hub is not None and hub['kind'] == 'static':          # today's hub site, its port links rewritten
             status, hdrs, data = static_file(hub, '/', store.port_map())
-            banner = registry_banner(store)
+            banner = registry_banner(store, inspect)
             if banner and status == 200 and dict(hdrs).get('Content-Type', '').startswith('text/html'):
                 text = data.decode('utf-8', errors='replace')
                 text, n = re.subn(r'<body\b[^>]*>', lambda m: m.group(0) + banner, text, count=1, flags=re.I)
@@ -1890,18 +1885,31 @@ def hub_page(store, inspect):
         href = f'/{"p" if e["kind"] == "review" else "s"}/{e["id"]}/'
         rows.append(f'<li><a href="{href}">{html.escape(e.get("title") or e["id"])}</a></li>')
     title = 'Inspection hub' if inspect else 'Review hub'
-    return (f'<!doctype html><html><head><title>{title}</title></head><body><h1>{title}</h1>{registry_banner(store)}'
+    return (f'<!doctype html><html><head><title>{title}</title></head><body><h1>{title}</h1>{registry_banner(store, inspect)}'
             f'<ul>{"".join(rows)}</ul></body></html>')
 
 
-def registry_banner(store):
+def registry_banner(store, inspect=False):
     """The hub page's banner while the registry is not taken, or entries of it are refused (Store.reg_error): when, why and
     what serves meanwhile - on the page itself, not only in /_status and STATUS_PATH (review of 2026-12-08, item 1). '' when
-    the registry was taken whole."""
+    the registry was taken whole. On the inspection listener (``inspect``: the team's) it names only each refused entry and
+    its error's class - no entry contents, paths or environment; the full text stays in /_status of the review listener and
+    in the front's log (review of 2026-12-08, second round)."""
     err = store.reg_error
     if not err:
         return ''
-    if err.get('refused'):
+    if inspect:
+        if err.get('refused'):
+            head = f'{len(err["refused"])} registry entries refused; the other entries are served.'
+            rows = ''.join(f'<li>{html.escape(str(r.get("id") or "(an entry without an id)"))}: '
+                           f'{html.escape(str(r.get("error_class") or "error"))}'
+                           f'{" - its entry of before serves on" if r.get("entry_before_serves") else " - not served"}</li>'
+                           for r in err['refused'])
+        else:
+            head = (f'The registry is not taken ({err.get("error_class") or "error"}); the registry read before is '
+                    f'served.')
+            rows = ''
+    elif err.get('refused'):
         head = (f'The registry {store.registry_path} (read {err.get("at")} UTC): {len(err["refused"])} entries refused; '
                 f'the other entries are served.')
         rows = ''.join(f'<li>{html.escape(str(r.get("id") or "(an entry without an id)"))}: '

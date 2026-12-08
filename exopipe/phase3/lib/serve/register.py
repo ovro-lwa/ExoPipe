@@ -121,15 +121,16 @@ def listeners(plan):
 
 
 def hub_dirs(review_port):
-    """The directories of a two-port server on ``review_port``, from ONE source (serve.TWO_PORT_SOCK_NAME, TWO_PORT_STATE_DIR,
-    LISTS_DIR): 'sock_dir' - a short socket directory under the user's runtime directory (two_port.runtime_dir; a Unix socket
-    path holds at most two_port.SOCK_PATH_MAX bytes, so never under a long --out) - and, for the hub on serve.HUB_PORT only,
+    """The directories of a two-port server on ``review_port``, from ONE source (serve.TWO_PORT_RUN_DIR, TWO_PORT_SOCK_NAME,
+    TWO_PORT_STATE_DIR, LISTS_DIR): 'sock_dir' - a short socket directory on node-local persistent storage (TWO_PORT_RUN_DIR,
+    not /run/user/<uid>, which goes at the user's last logout; a Unix socket path holds at most two_port.SOCK_PATH_MAX bytes,
+    so never under a long --out) - and, for the hub on serve.HUB_PORT only,
     'state_dir' (its pages' saved states) and 'lists_dir' (the per-person lists its static sites write); None for a parity
     server. server_argv, server_command and hub_cutover take them here (review of 2026-12-08, item 7: the server command had
     no --state-dir or --lists-dir, and the cutover's socket and state directories were literals of their own)."""
     S = _S()
     hub = int(review_port) == int(S.HUB_PORT)
-    return {'sock_dir': os.path.join(TP.runtime_dir(), S.TWO_PORT_SOCK_NAME.format(review_port=int(review_port))),
+    return {'sock_dir': os.path.join(S.TWO_PORT_RUN_DIR, S.TWO_PORT_SOCK_NAME.format(review_port=int(review_port))),
             'state_dir': S.TWO_PORT_STATE_DIR if hub else None, 'lists_dir': S.LISTS_DIR if hub else None}
 
 

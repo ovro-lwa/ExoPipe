@@ -1452,8 +1452,11 @@ def test_front_restart():
 # hand them over, its /_status has no "role" (the cutover's probe tells the old front from the new one by it), it has one
 # child process (its "backend"), and on SIGTERM it stops that child, then ends (dcbd9dd's serve: stop_all, then exit).
 OLD_FRONT = r'''
-import signal, subprocess, sys, threading
+import os, signal, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+_d = os.environ.get('OLD_FRONT_DELAY_FILE')
+if _d and os.path.exists(_d):                       # a slow start: a rollback waits for it (signals sent meanwhile)
+    time.sleep(float(open(_d).read()))
 a = sys.argv[1:]
 ports = [int(a[a.index('--review-port') + 1]), int(a[a.index('--inspection-port') + 1])]
 kid = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'])
@@ -1531,17 +1534,51 @@ def test_hub_cutover():
                                     python=HC.PYTHON)
         src = open(HC.__file__).read()
         check('cutover script (review of 2026-12-08, item 7): its new front\'s command is register.server_argv\'s (the one '
-              'source of the hub\'s socket, state and lists directories: serve.TWO_PORT_SOCK_NAME under the runtime '
-              'directory, TWO_PORT_STATE_DIR, LISTS_DIR), between nice -n<TWO_PORT_NICE> and the wait for the ports; its '
-              'prebuild uses the same socket and state directories; its environment serve.TWO_PORT_SERVER_ENV; no '
-              '/run/user/<uid> literal', front == ['nice', f'-n{S.TWO_PORT_NICE}'] + want + ['--wait-for-ports-s', '120']
-              and want[want.index('--sock-dir') + 1] == os.path.join(TP.runtime_dir(), f'two_port_{S.HUB_PORT}')
+              'source of the hub\'s socket, state and lists directories: serve.TWO_PORT_SOCK_NAME under TWO_PORT_RUN_DIR, '
+              'TWO_PORT_STATE_DIR, LISTS_DIR), between nice -n<TWO_PORT_NICE> and the wait for the ports; its prebuild uses '
+              'the same socket and state directories; its environment serve.TWO_PORT_SERVER_ENV; no directory literal of '
+              'its own', front == ['nice', f'-n{S.TWO_PORT_NICE}'] + want + ['--wait-for-ports-s', '120']
+              and want[want.index('--sock-dir') + 1] == os.path.join(S.TWO_PORT_RUN_DIR, f'two_port_{S.HUB_PORT}')
               and want[want.index('--state-dir') + 1] == S.TWO_PORT_STATE_DIR
               and want[want.index('--lists-dir') + 1] == S.LISTS_DIR
               and pre[pre.index('--sock-dir') + 1] == a.sock_dir and pre[pre.index('--state-dir') + 1] == a.state_dir
-              and all(env_c.get(k) == v for k, v in S.TWO_PORT_SERVER_ENV.items()) and '/run/user/' not in src
-              and register.sock_dir(29765) == os.path.join(TP.runtime_dir(), 'two_port_29765')
+              and all(env_c.get(k) == v for k, v in S.TWO_PORT_SERVER_ENV.items())
+              and S.TWO_PORT_RUN_DIR not in src and S.TWO_PORT_STATE_DIR not in src
+              and register.sock_dir(29765) == os.path.join(S.TWO_PORT_RUN_DIR, 'two_port_29765')
               and '--state-dir' not in register.server_argv('r.json', 29765, 29795, python='py'), (front, want, pre))
+        real_fs = HC.fs_type
+        try:
+            HC.fs_type = lambda p: ('lustre', '/lustre')
+            on_lustre = HC.sock_dir_check(os.path.join(TMP, 'hc_lustre'))[0]
+        finally:
+            HC.fs_type = real_fs
+        check('cutover script (review of 2026-12-08, second round, item 6): the hub\'s socket directory (its sockets, '
+              'supervisor lock and registry snapshot) is on node-local persistent storage - serve.TWO_PORT_RUN_DIR, not '
+              '/run/user/<uid> (removed at the last logout) -, and the preflight refuses one under /run/user or on Lustre',
+              not S.TWO_PORT_RUN_DIR.startswith('/run/') and not S.TWO_PORT_RUN_DIR.startswith('/lustre')
+              and '/run/user' in str(HC.sock_dir_check(f'/run/user/{os.getuid()}/two_port_x')[0])
+              and 'lustre' in str(on_lustre) and HC.sock_dir_check(os.path.join(TMP, 'hc_new', 'x'))[0] is None,
+              (S.TWO_PORT_RUN_DIR, on_lustre))
+
+        class Reentrant:                                  # stderr while a signal's line is printed inside another line's
+            def write(self, x):
+                raise RuntimeError("reentrant call inside <_io.BufferedWriter name='<stderr>'>")
+
+            def flush(self):
+                pass
+        real_err, real_log, lp = sys.stderr, dict(HC._LOG), os.path.join(TMP, 'hc_log_test.log')
+        raised = None
+        try:
+            sys.stderr, HC._LOG['path'] = Reentrant(), lp
+            HC.log('a line (test)')
+        except BaseException as exc:                      # noqa: BLE001 - what the fix prevents
+            raised = exc
+        finally:
+            sys.stderr = real_err
+            HC._LOG.update(real_log)
+        check('cutover script (second round, must-fix 1): log() never raises - a line it cannot print (here "reentrant '
+              'call": a signal\'s line printed inside another) is swallowed, and the log file has it',
+              raised is None and 'a line (test)' in open(lp).read(), raised)
         check('cutover script: the stand-in old front serves both ports', old.stdout.readline().strip() == 'old front serving'
               and http_get(p1, '/p/a/')[2] == b'old' and http_get(p2, '/p/a/')[2] == b'old')
         kid = [k for k in children(old.pid) if TP.proc_cmdline(k)[-1:] == ['import time; time.sleep(600)']]
@@ -1558,6 +1595,18 @@ def test_hub_cutover():
               'liveness path its probe asks, and that a rollback restarts the old code cold',
               f'4. switch: SIGKILL to pid {old.pid}' in plan[3] and 'SIGTERM to pid' not in plan[3]
               and TP.LIVE_PATH in plan[3] and 'COLD' in plan[6], plan)
+        sd = next((x for x in rep.get('steps', []) if x['step'] == 'the new socket directory'), {})
+        check('cutover script (second round, items 2, 4, 6): the plan\'s check asks LIVE_PATH (not /_status) and asks a '
+              'failing page again (3 attempts); a signal before the switch refuses (rc 9); the dry run checks the new '
+              'socket directory - its filesystem, to be created - and creates nothing',
+              TP.LIVE_PATH in plan[4] and '/_status' not in plan[4] and '3 attempts' in plan[4] and 'rc 9' in plan[5]
+              and sd.get('ok') and sd.get('fs_type') and sd.get('create') is True and not os.path.exists(new_sock), sd)
+        shm = f'/dev/shm/ex3_hc_{os.getpid()}'
+        rc, rep2, err = cutover(sock=shm)
+        sd = next((x for x in rep2.get('steps', []) if x['step'] == 'the new socket directory'), {})
+        check('cutover script (second round, item 6): a new socket directory on a tmpfs (/dev/shm; /run/user is one) is '
+              'refused (rc 2), nothing created', rc == 2 and sd.get('ok') is False and sd.get('fs_type') == 'tmpfs'
+              and 'tmpfs' in str(sd.get('why')) and not os.path.exists(shm), (rc, sd))
         rc, rep, err = cutover(old_pid=os.getpid())
         check('cutover script: a pid that is not a two_port front of these ports is refused (rc 2), nothing built',
               rc == 2 and ok_steps(rep) == {'the old front': False} and not os.path.exists(new_sock), (rc, rep))
@@ -1583,6 +1632,12 @@ def test_hub_cutover():
               'the old front\'s backend gone', http_get(p1, '/p/a/')[0] == 200 and http_get(p2, '/p/a/')[0] == 200
               and http_get(p1, '/p/b/')[0] == 200 and b'"role"' in http_get(p1, '/_status')[2]
               and kid and not any(TP.proc_start_ticks(k) for k in kid), kid)
+        ck = next((x for x in rep.get('steps', []) if x['step'] == 'check'), {})
+        check('cutover script (second round, items 2, 6): --execute created the new socket directory (mode 0700); its check '
+              'asked LIVE_PATH (the front\'s role) in one attempt; its log file holds every step',
+              os.path.isdir(new_sock) and (os.stat(new_sock).st_mode & 0o777) == 0o700
+              and (ck.get('front_live') or {}).get('role') and len(ck.get('attempts') or []) == 1
+              and rep.get('log') and os.path.exists(rep['log']) and 'check: OK' in open(rep['log']).read(), ck)
     finally:
         if old.poll() is None:
             old.send_signal(signal.SIGTERM)
@@ -1625,12 +1680,32 @@ for x in "$@"; do
 done
 exec "%(py)s" "$@"
 '''
+WRAP_SLOW_FRONT = r'''#!/bin/bash
+# a --python whose front starts 60 s late: the cutover waits for its adoption (review of 2026-12-08, second round, item 4)
+for x in "$@"; do
+  if [ "$x" = serve ]; then
+    exec "%(py)s" -c 'import os, sys, time; time.sleep(60); os.execv(sys.argv[1], sys.argv[1:])' "%(py)s" "$@"
+  fi
+done
+exec "%(py)s" "$@"
+'''
+# the cutover with the switch's SIGKILL taken away (it is sent, but the old front runs on - as one in D state would) and
+# short waits (review of 2026-12-08, second round, item 3)
+NO_KILL = ('import sys\nfrom exopipe.phase3.lib.serve import hub_cutover as HC\nHC.kill_old = lambda pid: None\n'
+           'HC.OLD_END_S = 2.0\nHC.ROLLBACK_OLD_WAIT_S = 2.0\nsys.exit(HC.main(sys.argv[1:]))\n')
 
 
 def test_hub_cutover_rollback():
-    """12. The cutover script's automatic rollbacks (review items 1, 7): a prebuild whose result does not parse is refused
-    whatever its exit code, the backends it built stopped, the old front untouched; a new front that does not serve on the
-    hub's ports after the switch is stopped with its backends and the old front is started again as it ran, and serves."""
+    """12. The cutover script's automatic refusals and rollbacks (review items 1, 7; review of 2026-12-08, items 6a-c and
+    the second round): a prebuild whose result does not parse is refused whatever its exit code, the backends it built
+    stopped, the old front untouched; a SIGTERM during the prebuild, or a SIGINT while the new front is adopted, refuses the
+    cutover (rc 9): the prebuild, the new front and every backend they started stopped, the old front untouched; a new front
+    that does not serve on the hub's ports after the switch is stopped with its backends and the old front is started again
+    as it ran, and serves (rc 5); pages that still fail the check after the switch roll back (rc 6) - a SIGINT and a SIGHUP
+    sent during that rollback are ignored and it completes; a SIGTERM after the switch rolls back (rc 7), and so does a
+    hangup (SIGHUP) with the script's stdout and stderr closed - its report and log still written; an old front still
+    running after its SIGKILL is reported so (the rollback not ok), never as untouched; a page that fails one attempt of the
+    check and then answers is no reason to roll back (rc 0)."""
     code = os.path.join(TMP, 'code_hr', 'page.py')
     os.makedirs(os.path.dirname(code))
     open(code, 'w').write(PAGE)
@@ -1638,35 +1713,66 @@ def test_hub_cutover_rollback():
     reg = os.path.join(TMP, 'reg_hr.json')
     write_registry(reg, [entry('a', code, run_a, greenlit=True), entry('b', code, run_a)])
     p1, p2, p3, p4 = free_ports(4)
-    old_sock, sock1, sock2 = (os.path.join(TMP, x) for x in ('hro', 'hrn1', 'hrn2'))
+    socks = {k: os.path.join(TMP, f'hrn{k}') for k in range(1, 10)}
     sdir, lists, report = os.path.join(TMP, 'state_hr'), os.path.join(TMP, 'lists_hr'), os.path.join(TMP, 'cutover_hr.json')
     wraps = {}
     fail_get = os.path.join(run_a, 'fail_get')
+    delay = os.path.join(TMP, 'old_front_delay')
     for name, text in (('bad_prebuild', WRAP_BAD_PREBUILD), ('other_ports', WRAP_OTHER_PORTS),
-                       ('fail_check', WRAP_FAIL_CHECK)):
+                       ('fail_check', WRAP_FAIL_CHECK), ('slow_front', WRAP_SLOW_FRONT)):
         wraps[name] = os.path.join(TMP, f'wrap_{name}.sh')
         with open(wraps[name], 'w') as f:
             f.write(text % {'py': sys.executable, 'p3': p3, 'p4': p4, 'fail': fail_get})
         os.chmod(wraps[name], 0o755)
     env = dict(os.environ, PYTHONPATH=REPO)
     old = subprocess.Popen([sys.executable, '-c', OLD_FRONT, 'serve', reg, 'fake_two_port', '--review-port', str(p1),
-                            '--inspection-port', str(p2), '--sock-dir', old_sock], stdout=subprocess.PIPE, text=True)
-    restarted = []
+                            '--inspection-port', str(p2), '--sock-dir', os.path.join(TMP, 'hro')], stdout=subprocess.PIPE,
+                           env=dict(os.environ, OLD_FRONT_DELAY_FILE=delay), text=True)
+    restarted, new_fronts = [], []
+    logs = iter(range(1, 100))
 
-    def cutover(python, sock, *extra, old_pid=None, during=None):
-        p = subprocess.Popen([sys.executable, '-m', 'exopipe.phase3.lib.serve.hub_cutover', '--old-pid',
-                              str(old.pid if old_pid is None else old_pid), '--registry', reg, '--review-port', str(p1),
-                              '--inspection-port', str(p2), '--sock-dir', sock, '--state-dir', sdir, '--lists-dir', lists,
-                              '--python', python, '--tree', REPO, '--report', report, '--execute'] + HOST_MEM_ARGS
-                             + list(extra), cwd=REPO, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    def cutover(python, sock, *extra, old_pid=None, during=None, closed=False, script=None):
+        logp = os.path.join(TMP, f'cutover_hr_{next(logs)}.log')
+        args = ['--old-pid', str(old.pid if old_pid is None else old_pid), '--registry', reg, '--review-port', str(p1),
+                '--inspection-port', str(p2), '--sock-dir', sock, '--state-dir', sdir, '--lists-dir', lists, '--python',
+                python, '--tree', REPO, '--report', report, '--log', logp, '--execute', '--check-retry-s', '1'] \
+            + HOST_MEM_ARGS + list(extra)
+        if os.path.exists(report):
+            os.unlink(report)
+        head = ['-c', script] if script else ['-m', 'exopipe.phase3.lib.serve.hub_cutover']
+        p = subprocess.Popen([sys.executable] + head + args, cwd=REPO, env=env, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True)
         if during is not None:
-            during(p)
-        so, se = p.communicate(timeout=600)
-        try:
-            out = json.loads(so)
-        except ValueError:
-            out = {}
-        return p.returncode, {x['step']: x for x in out.get('steps', [])}, se
+            during(p, logp)
+        if closed:                                        # its terminal is gone: nothing reads what it writes
+            p.wait(timeout=600)
+            se = open(logp).read() if os.path.exists(logp) else ''
+            out = json.load(open(report)) if os.path.exists(report) else {}
+        else:
+            so, se = p.communicate(timeout=600)
+            try:
+                out = json.loads(so)
+            except ValueError:
+                out = {}
+        for x in out.get('steps', []):
+            if x['step'] == 'rollback' and x.get('pid'):
+                restarted.append(x['pid'])
+        if (out.get('new_front') or {}).get('pid'):
+            new_fronts.append(out['new_front']['pid'])
+        return p.returncode, {x['step']: x for x in out.get('steps', [])}, se, logp
+
+    def in_log(p, logp, text, timeout=300):
+        """True once ``text`` is in the log ``logp`` of the cutover ``p`` (False when it ended without it)"""
+        wait_for(lambda: p.poll() is not None or (os.path.exists(logp) and text in open(logp).read()), timeout, step=0.05)
+        return os.path.exists(logp) and text in open(logp).read()
+
+    def procs_of(sock):
+        """the live processes whose command line names a socket of ``sock`` (its backends)"""
+        out = []
+        for x in os.listdir('/proc'):
+            if x.isdigit() and any(sock + '/' in arg for arg in TP.proc_cmdline(int(x))) and TP.proc_start_ticks(int(x)):
+                out.append(int(x))
+        return out
 
     def refused(port):
         try:
@@ -1677,73 +1783,162 @@ def test_hub_cutover_rollback():
     try:
         check('cutover rollback: the stand-in old front serves both ports', old.stdout.readline().strip() == 'old front '
               'serving' and http_get(p1, '/p/a/')[2] == b'old')
-        rc, stp, err = cutover(wraps['bad_prebuild'], sock1)
+        rc, stp, err, _l = cutover(wraps['bad_prebuild'], socks[1])
         cl = stp.get('stop the new front and backends') or {}
-        left = TP.stop_backends(sock1)
+        left = TP.stop_backends(socks[1])
         check('cutover refusal (review items 1, 7): a prebuild whose result does not parse is refused (rc 3) though it '
               'exited 0; the backends it built are stopped at once; the old front untouched, serving',
               rc == 3 and (stp.get('prebuild') or {}).get('ok') is False
               and 'not the prebuild' in str(stp['prebuild'].get('why')) and cl.get('ok') and cl.get('stopped_backends')
               and left == [] and old.poll() is None and http_get(p1, '/p/a/')[2] == b'old', (rc, stp, left, err[-1500:]))
-        rc, stp, err = cutover(wraps['other_ports'], sock2, '--switch-timeout-s', '5')
+        # second round, item 4: a signal before the switch refuses the cutover and stops what it started
+        slow = os.path.join(run_a, 'slow.txt')
+        open(slow, 'w').write('30')                       # the pages build for 30 s: the prebuild is under way
+
+        def term_in_prebuild(p, logp):
+            if wait_for(lambda: p.poll() is not None or (os.path.isdir(socks[5]) and any(
+                    f.endswith('.log') for f in os.listdir(socks[5]))), 120, step=0.05) and p.poll() is None:
+                time.sleep(0.5)
+                p.send_signal(signal.SIGTERM)
+        rc, stp, err, _l = cutover(sys.executable, socks[5], during=term_in_prebuild)
+        os.unlink(slow)
+        bs, cl, sp = stp.get('before the switch') or {}, stp.get('stop the new front and backends') or {}, \
+            stp.get('stop the prebuild') or {}
+        check('cutover refusal (review of 2026-12-08, second round, item 4): a SIGTERM during the prebuild refuses the '
+              'cutover (rc 9): the prebuild is sent SIGINT and ends, the backends it started (still building) are stopped, '
+              'no process of the new socket directory is left; the old front untouched, serving',
+              rc == 9 and bs.get('ok') is False and 'Interrupted: signal SIGTERM' in str(bs.get('why')) and sp.get('ok')
+              and cl.get('ok') and cl.get('stopped_backends') and procs_of(socks[5]) == []
+              and 'prebuild' not in stp and old.poll() is None and http_get(p1, '/p/a/')[2] == b'old',
+              (rc, bs, sp, cl, procs_of(socks[5]), err[-2500:]))
+        front_log = os.path.join(TMP, 'front_hr6.log')
+
+        def int_in_adoption(p, logp):
+            if wait_for(lambda: p.poll() is not None or os.path.exists(front_log), 300, step=0.05) and p.poll() is None:
+                time.sleep(1.0)
+                p.send_signal(signal.SIGINT)
+        rc, stp, err, _l = cutover(wraps['slow_front'], socks[6], '--front-log', front_log, during=int_in_adoption)
+        bs, cl = stp.get('before the switch') or {}, stp.get('stop the new front and backends') or {}
+        check('cutover refusal (review of 2026-12-08, second round, item 4): a SIGINT while the new front is awaited (its '
+              'adoption) refuses the cutover (rc 9): the new front and the prebuilt backends stopped; the old front '
+              'untouched, serving', rc == 9 and bs.get('ok') is False and 'Interrupted: signal SIGINT' in str(bs.get('why'))
+              and (stp.get('prebuild') or {}).get('ok') and 'new front' not in stp and cl.get('ok')
+              and (cl.get('new_front') or {}).get('rc') is not None and len(cl.get('stopped_backends') or []) == 2
+              and procs_of(socks[6]) == [] and old.poll() is None and http_get(p1, '/p/a/')[2] == b'old',
+              (rc, bs, cl, err[-2500:]))
+        rc, stp, err, _l = cutover(wraps['other_ports'], socks[2], '--switch-timeout-s', '5')
         rb = stp.get('rollback') or {}
-        if rb.get('pid'):
-            restarted.append(rb['pid'])
         cl = stp.get('stop the new front and backends') or {}
         check('cutover rollback (review item 7): a new front that does not serve on the hub\'s ports after the switch (here: '
               'it took other ports) is stopped with its backends, and the old front is started again as it ran and serves '
               '(rc 5)', rc == 5 and (stp.get('switch') or {}).get('ok') is False and (stp.get('new front') or {}).get('ok')
               and rb.get('ok') and cl.get('ok') and old.wait(10) == -signal.SIGKILL and http_get(p1, '/p/a/')[2] == b'old'
-              and http_get(p2, '/p/a/')[2] == b'old' and refused(p3) and TP.stop_backends(sock2) == []
+              and http_get(p2, '/p/a/')[2] == b'old' and refused(p3) and TP.stop_backends(socks[2]) == []
               and 'fake_two_port' in TP.proc_cmdline(rb['pid']), (rc, stp, err[-2500:]))
         check('cutover rollback (review of 2026-12-08, item 6c): the old front\'s backends are stopped only after the serving '
               'decision - here by the rollback, before the old front is started again (cold: its code cannot adopt them)',
               list((rb.get('old_backends_stopped') or {}).values()) == [True] and 'switch' in stp
               and 'old_backends_stopped' not in stp['switch'] and 'cold' in rb, rb)
-        # item 6a: a page that fails the check after the switch rolls back
-        sock3, sock4 = os.path.join(TMP, 'hrn3'), os.path.join(TMP, 'hrn4')
+        # item 6a: pages that still fail the check after the switch roll back; signals during the rollback are ignored
         old_pid = rb.get('pid')
-        rc, stp, err = cutover(wraps['fail_check'], sock3, old_pid=old_pid)
+        open(delay, 'w').write('6')                       # the old front, started again, takes 6 s to serve
+
+        def signals_in_rollback(p, logp):
+            if in_log(p, logp, 'rolling back'):
+                p.send_signal(signal.SIGINT)
+                time.sleep(0.5)
+                p.send_signal(signal.SIGHUP)
+        rc, stp, err, logp = cutover(wraps['fail_check'], socks[3], old_pid=old_pid, during=signals_in_rollback)
+        os.unlink(delay)
         rb = stp.get('rollback') or {}
-        if rb.get('pid'):
-            restarted.append(rb['pid'])
         ck = stp.get('check') or {}
-        check('cutover rollback (review of 2026-12-08, item 6a): pages that do not answer 200 at the check after the switch '
-              '(here pages a and b of run_a: 500) roll back - the new front and its backends stopped, the old front started '
-              'again and serving - rc 6, the failing pages listed (per port)', rc == 6 and ck.get('ok') is False
+        check('cutover rollback (review of 2026-12-08, item 6a; second round, item 2): pages that still do not answer 200 '
+              'at the check after the switch - asked 3 times (here pages a and b of run_a: 500) - roll back: the new front '
+              'and its backends stopped, the old front started again and serving - rc 6, the failing pages listed (per '
+              'port)', rc == 6 and ck.get('ok') is False and len(ck.get('attempts') or []) == 3
               and ck.get('failing_pages') == sorted([f'a:{p1}', f'a:{p2}', f'b:{p1}']) and rb.get('ok')
-              and not TP.proc_start_ticks(old_pid) and http_get(p1, '/p/a/')[2] == b'old' and TP.stop_backends(sock3) == [],
+              and not TP.proc_start_ticks(old_pid) and http_get(p1, '/p/a/')[2] == b'old' and TP.stop_backends(socks[3]) == [],
               (rc, ck, rb, err[-2500:]))
+        log_text = open(logp).read()
+        check('cutover rollback (review of 2026-12-08, second round, must-fix 1): a SIGINT and a SIGHUP sent while the '
+              'rollback runs are ignored - it completes (the old front started again, serving) and the report is written',
+              rc == 6 and rb.get('ok') and 'signal SIGINT ignored' in log_text and 'signal SIGHUP ignored' in log_text
+              and json.load(open(report)).get('rc') == 6 and 'after the rollback' not in stp, log_text[-1500:])
         os.unlink(fail_get)
         # item 6b: an exception or a signal of the script after the switch began rolls back
         old_pid = rb.get('pid')
         ticks = TP.proc_start_ticks(old_pid) if old_pid else None
 
-        def term_after_kill(p):
+        def term_after_kill(p, logp):
             if wait_for(lambda: ticks is not None and TP.proc_start_ticks(old_pid) != ticks, 300, step=0.005):
                 p.send_signal(signal.SIGTERM)
-        rc, stp, err = cutover(sys.executable, sock4, old_pid=old_pid, during=term_after_kill)
+        rc, stp, err, _l = cutover(sys.executable, socks[4], old_pid=old_pid, during=term_after_kill)
         rb = stp.get('rollback') or {}
-        if rb.get('pid'):
-            restarted.append(rb['pid'])
         ex = stp.get('after the switch') or {}
         check('cutover rollback (review of 2026-12-08, item 6b): a SIGTERM to the script after the switch began (the old front '
               'killed) rolls back - the new front and its backends stopped, the old front started again and serving - rc 7',
               rc == 7 and ex.get('ok') is False and 'Interrupted' in str(ex.get('why')) and rb.get('ok')
-              and http_get(p1, '/p/a/')[2] == b'old' and TP.stop_backends(sock4) == [], (rc, ex, rb, err[-2500:]))
+              and http_get(p1, '/p/a/')[2] == b'old' and TP.stop_backends(socks[4]) == [], (rc, ex, rb, err[-2500:]))
+        # second round, must-fix 1: an ssh hangup - stdout and stderr gone, then SIGHUP - after the switch
+        old_pid = rb.get('pid')
+        ticks = TP.proc_start_ticks(old_pid) if old_pid else None
+
+        def hangup_after_kill(p, logp):
+            if wait_for(lambda: ticks is not None and TP.proc_start_ticks(old_pid) != ticks, 300, step=0.005):
+                p.stdout.close()                          # every later write to them fails (EPIPE)
+                p.stderr.close()
+                p.send_signal(signal.SIGHUP)
+        rc, stp, err, logp = cutover(sys.executable, socks[7], old_pid=old_pid, during=hangup_after_kill, closed=True)
+        rb = stp.get('rollback') or {}
+        ex = stp.get('after the switch') or {}
+        check('cutover rollback (review of 2026-12-08, second round, must-fix 1): a hangup after the switch began - its '
+              'stdout and stderr closed, then SIGHUP - rolls back all the same: rc 7 (its exit status, not 120), the old '
+              'front started again and serving, the new front\'s backends stopped; the report and the log are written',
+              rc == 7 and ex.get('ok') is False and 'SIGHUP' in str(ex.get('why')) and rb.get('ok')
+              and 'rollback: OK' in err and http_get(p1, '/p/a/')[2] == b'old' and TP.stop_backends(socks[7]) == []
+              and procs_of(socks[7]) == [], (rc, ex, rb, err[-2500:]))
+        # second round, item 3: the old front still running after its SIGKILL is reported so, never as untouched
+        old_pid = rb.get('pid')
+        rc, stp, err, _l = cutover(sys.executable, socks[8], '--switch-timeout-s', '3', old_pid=old_pid, script=NO_KILL)
+        rb = stp.get('rollback') or {}
+        check('cutover rollback (review of 2026-12-08, second round, item 3): an old front still running after its SIGKILL '
+              '(here the signal taken away; in life, D state) is reported so - the rollback not ok, nothing started over '
+              'its ports, the command to start it given - never "untouched: it serves on"; rc 5; the new front and its '
+              'backends stopped', rc == 5 and rb.get('ok') is False and 'STILL RUNNING' in str(rb.get('old_front'))
+              and 'untouched' not in str(rb) and rb.get('command') and not rb.get('pid')
+              and TP.proc_start_ticks(old_pid) and TP.stop_backends(socks[8]) == [] and procs_of(socks[8]) == [],
+              (rc, rb, err[-2500:]))
+        # second round, item 2: a page that fails one attempt of the check and then answers is no reason to roll back
+
+        def heal_after_first(p, logp):
+            if in_log(p, logp, 'check: attempt 1/3'):
+                os.unlink(fail_get)
+        rc, stp, err, _l = cutover(wraps['fail_check'], socks[9], '--check-retry-s', '4', old_pid=old_pid,
+                                   during=heal_after_first)
+        ck = stp.get('check') or {}
+        att = ck.get('attempts') or [{}, {}]
+        check('cutover check (review of 2026-12-08, second round, item 2): pages that fail the first attempt of the check '
+              'and answer at the second do not roll back: rc 0, the new front serves them',
+              rc == 0 and ck.get('ok') and len(att) == 2 and att[0].get('not_200') and not att[1].get('not_200')
+              and 'rollback' not in stp and http_get(p1, '/p/a/')[0] == 200 and http_get(p2, '/p/a/')[0] == 200,
+              (rc, ck, err[-2500:]))
     finally:
+        for f in (fail_get, delay, os.path.join(run_a, 'slow.txt')):
+            if os.path.exists(f):
+                os.unlink(f)
         if old.poll() is None:
             old.send_signal(signal.SIGTERM)
             old.wait(30)
-        for pid in restarted:
+        for pid in restarted + new_fronts:
             try:
                 comm = open(f'/proc/{pid}/comm').read()
             except OSError:
                 continue
-            if comm.startswith('python') and 'fake_two_port' in TP.proc_cmdline(pid):
+            if comm.startswith('python') and ('fake_two_port' in TP.proc_cmdline(pid)
+                                              or any(s in TP.proc_cmdline(pid) for s in socks.values())):
                 os.kill(pid, signal.SIGTERM)
-                wait_for(lambda: not TP.proc_start_ticks(pid), 30)
-        for sock in (sock1, sock2) + tuple(os.path.join(TMP, x) for x in ('hrn3', 'hrn4')):
+                wait_for(lambda: not TP.proc_start_ticks(pid), 60)
+        for sock in socks.values():
             try:
                 TP.stop_backends(sock)
             except (RuntimeError, OSError):

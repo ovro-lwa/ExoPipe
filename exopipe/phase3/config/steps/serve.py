@@ -425,9 +425,13 @@ class serve(_Section):
                            'MKL_NUM_THREADS': '1', 'NUMEXPR_NUM_THREADS': '1'}
     TWO_PORT_NICE = 10
     # the hub's directories - ONE source for every command that starts a front (register.hub_dirs: server_argv, server_command,
-    # hub_cutover): its socket directory, under the user's runtime directory (two_port.runtime_dir: $XDG_RUNTIME_DIR, else
-    # /run/user/<uid>) - short, as a Unix socket path must be - and, for the hub on HUB_PORT only, the node-local directory of
-    # its pages' saved states (a crashed or retired backend is restored from it in seconds; a parity server keeps none)
+    # hub_cutover): its socket directory TWO_PORT_RUN_DIR/TWO_PORT_SOCK_NAME - its backends' sockets, the supervisor lock, the
+    # registry snapshot - on node-local PERSISTENT storage: not /run/user/<uid> (removed at the user's last logout unless the
+    # user lingers - on lwacalim07 only pipeline does - taking every socket of a running hub with it), not Lustre; short, as a
+    # Unix socket path must be (the cutover's preflight creates and checks it) - and, for the hub on HUB_PORT only, the
+    # node-local directory of its pages' saved states (a crashed or retired backend is restored from it in seconds; a parity
+    # server keeps none)
+    TWO_PORT_RUN_DIR = '/fast/gh/two_port_run'
     TWO_PORT_SOCK_NAME = 'two_port_{review_port}'
     TWO_PORT_STATE_DIR = '/fast/gh/two_port_state'
     # THE PUBLISH MARKER (two_port.HOLD_FILE in the run directory; production's deep publish marker, exopipe_ops 4a39c6b): the
