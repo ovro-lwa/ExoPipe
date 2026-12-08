@@ -90,7 +90,11 @@ PYTHON = '/opt/devel/pipeline/envs/py38_orca_nkosogor/bin/python3'      # run_tw
 
 OLD_END_S = 60.0              # s the switch waits for the old front to end after its SIGKILL
 ROLLBACK_OLD_WAIT_S = 30.0    # s more a rollback waits for an old front still running after its SIGKILL (in D state)
-ROLLBACK_SERVE_S = 120.0      # s the old front started again by a rollback has to listen on the hub's ports and answer
+ROLLBACK_SERVE_S = 120.0      # s the old front started again by a rollback has to listen on the hub's ports and answer,
+#                               counted once the new backends are stopped (stuck in a Lustre stall, that may take minutes)
+ROLLBACK_PAGE_PROBE_S = 30.0  # s one page may take to answer the old front confirmed serving again (recorded; never fails it)
+# variables named like secrets: left out of the printed command to start the old front (restart_command)
+SECRET_NAME_PARTS = ('TOKEN', 'SECRET', 'PASSW', 'API_KEY', 'APIKEY', 'CREDENTIAL', 'PRIVATE_KEY')
 RC_HUB_DOWN = 10              # the rollback failed: neither front is confirmed serving (the report's 'hub_down')
 # filesystems that are no node-local persistent storage for the hub's socket directory (sock_dir_check)
 NOT_LOCAL_PERSISTENT = ('tmpfs', 'ramfs', 'lustre', 'nfs', 'nfs4', 'cifs', 'smb3', 'smbfs', 'gpfs', 'beegfs', 'ceph',
@@ -252,6 +256,18 @@ def shell_word(s):
         return shlex.quote(s)
     esc = {'\\': '\\\\', "'": "\\'", '\n': '\\n', '\t': '\\t'}
     return "$'" + ''.join(esc.get(c) or (f'\\x{ord(c):02x}' if ord(c) < 32 or ord(c) == 127 else c) for c in s) + "'"
+
+
+def restart_command(cwd, nice_inc, argv, env, log_path):
+    """(The command that starts the old front again from an ssh session as a rollback does - in ``cwd``, with its
+    environment ``env`` alone, its niceness, detached: its own session, SIGHUP ignored, stdin /dev/null, its output appended
+    to ``log_path`` - on one line, shell-quoted; the names of the variables left out of it because they are named like
+    secrets (SECRET_NAME_PARTS)) (review of 2026-12-08, fourth round)."""
+    hidden = sorted(k for k in env if any(x in k.upper() for x in SECRET_NAME_PARTS))
+    words = (['env', '-i'] + [shell_word(f'{k}={v}') for k, v in env.items() if k not in hidden]
+             + ['nice', '-n', str(nice_inc)] + [shell_word(x) for x in argv])
+    return (f'cd {shell_word(cwd)} && setsid nohup {" ".join(words)} >> {shell_word(log_path)} 2>&1 < /dev/null &',
+            hidden)
 
 
 def listening_inodes(port):
@@ -583,10 +599,14 @@ def main(argv=None):
         return finish(2)
     rep['old_front'] = {k: old[k] for k in ('pid', 'ticks', 'cwd', 'rss_mib') if k in old}
     rep['old_front']['backends'] = old['backends']
-    restart = {'argv': list(old['cmdline']), 'cwd': old['cwd'], 'nice': proc_nice(a.old_pid), 'log': proc_stdout(a.old_pid)}
+    restart = {'argv': list(old['cmdline']), 'cwd': old['cwd'], 'nice': proc_nice(a.old_pid),
+               'log': proc_stdout(a.old_pid) or os.path.join(a.state_dir, f'old_front_restart_{stamp}.log')}
     restart['nice_inc'] = max(0, restart['nice'] - os.getpriority(os.PRIO_PROCESS, 0))   # nice -n adds to this script's
-    rep['old_front']['restart'] = dict(restart, command=f'cd {shell_word(old["cwd"])} && nice -n {restart["nice_inc"]} '
-                                       + ' '.join(map(shell_word, old['cmdline'])), env='its environment, read at the switch')
+    env_pre = proc_environ(a.old_pid)                         # its environment (read again at the switch, for the restart)
+    cmd, hidden = restart_command(old['cwd'], restart['nice_inc'], old['cmdline'], env if env_pre is None else env_pre,
+                                  restart['log'])
+    rep['old_front']['restart'] = dict(restart, command=cmd, env='its environment, read at the switch',
+                                       env_not_printed=hidden)
     if os.path.realpath(a.sock_dir) == os.path.realpath(TP._opt(old['cmdline'], '--sock-dir') or a.sock_dir + '/x'):
         step('the new socket directory', False, why='it is the old front\'s socket directory: give another')
         return finish(2)
@@ -624,7 +644,7 @@ def main(argv=None):
     # the lock directory: the new front's, given to it explicitly, must exist and be the old front's - where every legacy
     # label writer locks (its code, dcbd9dd: <$XDG_RUNTIME_DIR, else /tmp>/two_port_locks; newer code: $TWO_PORT_LOCK_DIR)
     # (review of 2026-12-08, third round, should-fix 2)
-    env_lock = proc_environ(a.old_pid)
+    env_lock = env_pre
     old_lock = None if env_lock is None else (env_lock.get(TP.LOCK_DIR_ENV) or os.path.join(
         env_lock.get('XDG_RUNTIME_DIR') or '/tmp', 'two_port_locks'))
     lock_why = None
@@ -844,7 +864,7 @@ def main(argv=None):
                 t.start()
             for t in ts:
                 t.join(20)
-            logp = restart['log'] or os.path.join(a.state_dir, f'old_front_restart_{stamp}.log')
+            logp = restart['log']
             argv = ['nice', '-n', str(restart['nice_inc'])] + restart['argv']    # its niceness, in the command
             info = {'command': rep['old_front']['restart']['command'], 'log': logp, 'old_backends_stopped': stopped,
                     'cold': 'the old front starts its backends anew; its pages are built on their first request',
@@ -859,9 +879,9 @@ def main(argv=None):
                 new_backends_step()
                 return step('rollback', False, why=f'the old front could not be started: {exc}', **info)
             info['pid'] = p.pid
-            t_end = time.time() + ROLLBACK_SERVE_S
             log(f'rollback: the old front started again, pid {p.pid}; the new backends are stopped next')
             new_backends_step()      # the old front started: it needs nothing they hold
+            t_end = time.time() + ROLLBACK_SERVE_S    # from now: a stop of stuck backends may take minutes (fourth round)
             ok, listening, answer = False, {}, None
             while time.time() < t_end and p.poll() is None and not ok:
                 listening = {str(port): holds_port(p.pid, port) for port in ports}
@@ -874,6 +894,16 @@ def main(argv=None):
                 if not ok:
                     time.sleep(0.5)
             info.update(listening=listening, answer=answer, exited=p.poll())
+            if ok and pages:                          # one page asked: recorded, a WARNING if it fails - never the rc
+                pg, t0 = pages[0]['id'], time.time()
+                try:
+                    st = http_get(a.review_port, f'/p/{pg}/', timeout=ROLLBACK_PAGE_PROBE_S)[0]
+                except Exception as exc:              # noqa: BLE001 - recorded; the rollback stands
+                    st = f'{type(exc).__name__}: {exc}'
+                info['page_probe'] = {'page': pg, 'port': a.review_port, 'status': st, 'seconds': round(time.time() - t0, 1)}
+                if st != 200:
+                    log(f'WARNING: the old front serves again, but its page {pg} did not answer 200 within '
+                        f'{ROLLBACK_PAGE_PROBE_S:.0f} s ({st}): check /p/{pg}/ on port {a.review_port}')
             if not ok:
                 info['why'] = (f'the old front started again exited with {p.returncode}' if p.poll() is not None else
                                f'the old front started again does not listen on both ports and answer within '

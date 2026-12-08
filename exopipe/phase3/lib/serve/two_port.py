@@ -1918,6 +1918,24 @@ def reg_error_public(err):
     return out
 
 
+_ERROR_CLASS = re.compile(r'\b([A-Z][A-Za-z0-9_]*(?:Error|Exception|Failed|Exit|Interrupt))\b')
+
+
+def error_public(x):
+    """A build failure (a dict with 'error') as the inspection listener gives it in /_status and STATUS_PATH: its error's
+    class only (the first exception name in its text, else 'error') - no message, entry, log path or command, as
+    registry_banner (review of 2026-12-08, fourth round)."""
+    m = _ERROR_CLASS.search(str((x or {}).get('error') or ''))
+    return {'error_class': m.group(1) if m else 'error'}
+
+
+def state_public(st):
+    """A listener's state as the inspection listener gives it: a failed one's error as its class only (error_public)."""
+    if not isinstance(st, dict) or 'error' not in st:
+        return st
+    return dict({k: v for k, v in st.items() if k not in ('error', 'command')}, **error_public(st))
+
+
 def registry_banner(store, inspect=False):
     """The hub page's banner while the registry is not taken, or entries of it are refused (Store.reg_error): when, why and
     what serves meanwhile - on the page itself, not only in /_status and STATUS_PATH (review of 2026-12-08, item 1). '' when
@@ -3550,7 +3568,8 @@ def front_status(store, backends, inspect=False):
     (with 'rebuild' while one is under way), 'building' since T (never built yet), 'failed' with the error (and the command
     for a stale page index), 'deferred' (memory), 'queued'. Top level: the memory budget, the node's MemAvailable, the
     backends' memory together, and this front's role. On the inspection listener (``inspect``) the registry's error gives
-    only when, its class and each refused entry's name and class (reg_error_public), and no registry path."""
+    only when, its class and each refused entry's name and class (reg_error_public), no registry path, and a failed build
+    only its class (error_public)."""
     with backends.lock:
         acts = dict(backends.active)
     pages_e = [e for e in store.reg.values() if e['kind'] == 'review']
@@ -3574,6 +3593,11 @@ def front_status(store, backends, inspect=False):
         for pid, info in pages.items():
             if 'entry_refused' in info:
                 info['entry_refused'] = cls.get(pid, 'error')
+            if info.get('failure'):                           # a failed build: its class only (error_public)
+                info['failure'] = dict(error_public(info['failure']), at=info['failure'].get('at'))
+            for lst in ('review', 'inspection'):
+                if lst in info:
+                    info[lst] = state_public(info[lst])
     return out
 
 
@@ -3604,6 +3628,10 @@ def front_request(store, backends, inspect, method, path, headers, body=b''):
             for b in rep['backends']:                          # each backend's report: its own registry error too
                 if 'registry_error' in b:
                     b['registry_error'] = reg_error_public(b['registry_error'])
+                if b.get('errors'):                            # and its failed builds: their class only (fourth round)
+                    b['errors'] = {k: error_public(v) for k, v in b['errors'].items()}
+                if b.get('states'):
+                    b['states'] = {k: state_public(v) for k, v in b['states'].items()}
         return 200, [('Content-Type', 'application/json')], json.dumps(rep, indent=1).encode()
     if path.split('?', 1)[0] == STATUS_PATH:
         return 200, [('Content-Type', 'application/json')], json.dumps(front_status(store, backends, inspect),

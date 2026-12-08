@@ -1107,7 +1107,8 @@ def test_deploy_fixes():
     rebuild is not counted in the build's time limit; a front restarted while a page's entry is refused adopts the page's
     backend and keeps its saved states (its entry of before, from the registry snapshot, serves on - a crash of it is
     restored), until the entry is valid again or leaves a valid registry; a saved state whose promotion fails deletes the
-    older state."""
+    older state. The inspection listener's /_status and STATUS_PATH give a refused entry, and a failed build, only by name
+    and error class (third and fourth rounds)."""
     gdir = os.path.join(TMP, 'code_df')
     os.makedirs(gdir)
     code = os.path.join(gdir, 'page.py')
@@ -1189,6 +1190,32 @@ def test_deploy_fixes():
               and len(str((fsr.get('pages') or {}).get('b', {}).get('entry_refused'))) > len('RegistryError'),
               (pub, (srv.get('registry_error') or {}).get('refused'), (fsr.get('pages') or {}).get('b', {}).get(
                   'entry_refused')))
+        # fourth round, item 4: a failed build (here one set by hand on page g) - on the inspection listener only its
+        # name and error class, in each backend's errors and states of /_status and in STATUS_PATH; the full text on the
+        # review listener
+        secret = 'g: 4242: ValueError: /x/private/path.log entry argv=[secret]'
+        with be2.lock:
+            be2.failures['g'] = {'at': time.time(), 'error': secret, 'pid': None, 'log': '/x/private/g.log', 'why': 'test',
+                                 'sig': be2._sig('g'), 'entry': 'md5-of-g', 't': time.time(), 'key': 'g',
+                                 'index_stale': True, 'command': 'rebuild /x/private'}
+        try:
+            sti, srv = (TP.front_request(st2, be2, x, 'GET', '/_status', {})[2].decode() for x in (True, False))
+            fsi, fsr = (TP.front_request(st2, be2, x, 'GET', TP.STATUS_PATH, {})[2].decode() for x in (True, False))
+        finally:
+            with be2.lock:
+                be2.failures.pop('g', None)
+        fail_i = [b for b in json.loads(sti)['backends'] if b.get('role') == 'failed' and b.get('page') == 'g']
+        fs_g = json.loads(fsi)['pages'].get('g', {})
+        states_err = TP.state_public({'state': 'failed', 'error': secret, 'at': 'T', 'command': 'c'})
+        check('the inspection listener\'s /_status and STATUS_PATH (review of 2026-12-08, fourth round, item 4): a failed '
+              'build gives only its page\'s name and error class there - no message, entry, log path or command; the '
+              'review listener\'s give the full text', '/x/private' not in sti and '/x/private' not in fsi
+              and fail_i and fail_i[0].get('errors') == {'g': {'error_class': 'ValueError'}}
+              and fs_g.get('failure', {}).get('error_class') == 'ValueError' and set(fs_g['failure']) == {'error_class', 'at'}
+              and states_err == {'state': 'failed', 'at': 'T', 'error_class': 'ValueError'}
+              and TP.error_public({'error': 'its backend (pid 1) did not answer within 30 s'}) == {'error_class': 'error'}
+              and secret in srv and '/x/private/g.log' in srv and secret in fsr and '/x/private/g.log' in fsr,
+              (fail_i, fs_g.get('failure'), states_err))
         os.kill(pid_b, 9)
 
         def restored():
@@ -1477,10 +1504,12 @@ if _d and os.path.exists(_d):                       # a slow start: a rollback w
 a = sys.argv[1:]
 ports = [int(a[a.index('--review-port') + 1]), int(a[a.index('--inspection-port') + 1])]
 kid = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'])
+_f = os.environ.get('OLD_FRONT_FAIL_FILE')
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         body = b'{"backends": []}' if self.path == '/_status' else b'old'
-        self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers()
+        fail = self.path.startswith('/p/') and _f and os.path.exists(_f)    # its pages fail (the rollback's page probe)
+        self.send_response(503 if fail else 200); self.send_header('Content-Length', str(len(body))); self.end_headers()
         self.wfile.write(body)
     def log_message(self, *x):
         pass
@@ -1783,6 +1812,13 @@ END_SIGNAL = ('import os, signal, sys\nfrom exopipe.phase3.lib.serve import hub_
 # short waits (review of 2026-12-08, second round, item 3)
 NO_KILL = ('import sys\nfrom exopipe.phase3.lib.serve import hub_cutover as HC\nHC.kill_old = lambda pid: None\n'
            'HC.OLD_END_S = 2.0\nHC.ROLLBACK_OLD_WAIT_S = 2.0\nsys.exit(HC.main(sys.argv[1:]))\n')
+# the cutover whose stop of the new backends takes 6 s (stuck in a Lustre stall: minutes) and whose old front, started
+# again, has 3 s to serve (fourth round, item 1)
+SLOW_STOP = ('import sys, time\nfrom exopipe.phase3.lib.serve import hub_cutover as HC\n_stop = HC.TP.stop_backends\n'
+             'def stop(*x, **k):\n'
+             '    time.sleep(6)\n'
+             '    return _stop(*x, **k)\n'
+             'HC.TP.stop_backends = stop\nHC.ROLLBACK_SERVE_S = 3.0\nsys.exit(HC.main(sys.argv[1:]))\n')
 
 
 def test_hub_cutover_rollback():
@@ -1800,7 +1836,10 @@ def test_hub_cutover_rollback():
     that misses its deadline rolls back, asking at most --check-workers pages at once; a signal inside the step that starts
     the prebuild, or the one that sends the old front its SIGKILL, takes effect once it is done (no orphan, no false STILL
     RUNNING); a signal once the check's outcome is decided is ignored and the report written; a SIGHUP ignored at the start
-    (nohup) stays ignored; the rollback starts the old front before it stops the new backends."""
+    (nohup) stays ignored; the rollback starts the old front before it stops the new backends. Fourth round: the old
+    front's time to serve counts from the end of the new backends' stop (a slow stop is no HUB DOWN); one page is asked of
+    the old front once it serves (a WARNING when it fails, the rc unchanged); the printed command to start the old front
+    starts it as a rollback does (its environment, detached, its log)."""
     code = os.path.join(TMP, 'code_hr', 'page.py')
     os.makedirs(os.path.dirname(code))
     open(code, 'w').write(PAGE)
@@ -1812,7 +1851,7 @@ def test_hub_cutover_rollback():
     sdir, lists, report = os.path.join(TMP, 'state_hr'), os.path.join(TMP, 'lists_hr'), os.path.join(TMP, 'cutover_hr.json')
     wraps = {}
     fail_get, hang_get = os.path.join(run_a, 'fail_get'), os.path.join(run_a, 'hang_get')
-    delay = os.path.join(TMP, 'old_front_delay')
+    delay, old_fail = os.path.join(TMP, 'old_front_delay'), os.path.join(TMP, 'old_front_fail')
     os.makedirs(os.path.join(os.environ['XDG_RUNTIME_DIR'], 'two_port_locks'), exist_ok=True)   # the old front's locks
     for name, text in (('bad_prebuild', WRAP_BAD_PREBUILD), ('other_ports', WRAP_OTHER_PORTS),
                        ('fail_check', WRAP_FAIL_CHECK), ('slow_front', WRAP_SLOW_FRONT), ('hang_check', WRAP_HANG_CHECK)):
@@ -1823,7 +1862,7 @@ def test_hub_cutover_rollback():
     env = dict(os.environ, PYTHONPATH=REPO)
     old = subprocess.Popen([sys.executable, '-c', OLD_FRONT, 'serve', reg, 'fake_two_port', '--review-port', str(p1),
                             '--inspection-port', str(p2), '--sock-dir', os.path.join(TMP, 'hro')], stdout=subprocess.PIPE,
-                           env=dict(os.environ, OLD_FRONT_DELAY_FILE=delay), text=True)
+                           env=dict(os.environ, OLD_FRONT_DELAY_FILE=delay, OLD_FRONT_FAIL_FILE=old_fail), text=True)
     restarted, new_fronts, olds, squat = [], [], [old], []
     logs = iter(range(1, 100))
 
@@ -1953,7 +1992,8 @@ def test_hub_cutover_rollback():
         check('cutover rollback (third round, nits c, d): the old front is started again as soon as its ports are free - '
               'after the new front stopped, before the new backends are stopped - and is confirmed serving by its own pid '
               'listening on both ports and an answer on the review port', min(order) >= 0 and order == sorted(order)
-              and rb.get('listening') == {str(p1): True, str(p2): True} and rb.get('answer') == 200, (order, rb))
+              and rb.get('listening') == {str(p1): True, str(p2): True} and rb.get('answer') == 200
+              and (rb.get('page_probe') or {}).get('status') == 200 and 'WARNING' not in lt, (order, rb))
         # item 6a: pages that still fail the check after the switch roll back; signals during the rollback are ignored
         old_pid = rb.get('pid')
         open(delay, 'w').write('6')                       # the old front, started again, takes 6 s to serve
@@ -2040,16 +2080,37 @@ def test_hub_cutover_rollback():
               and 'untouched' not in str(rb) and rb.get('command') and not rb.get('pid')
               and TP.proc_start_ticks(old_pid) and TP.stop_backends(socks[8]) == [] and procs_of(socks[8]) == [],
               (rc, rb, err[-2500:]))
-        # the command to start the old front, as printed (HUB DOWN, the plan, the report), is one line and gives back
-        # its argv when pasted into bash - here a multi-line ``python -c`` script; cd and nice are stood in for
+        # the command to start the old front, as printed (HUB DOWN, the plan, the report): one line that bash -n takes;
+        # pasted into bash it starts the old front as a rollback does - here a multi-line ``python -c`` script. cd, setsid,
+        # nohup and env are stood in for, to read back what each gets (fourth round, item 2)
+        from exopipe.phase3.lib.serve import hub_cutover as HC
         rs = ((json.load(open(report)) if os.path.exists(report) else {}).get('old_front') or {}).get('restart') or {}
-        cmd = rs.get('command') or ''
-        got = subprocess.run(['bash', '-c', 'cd() { :; }; nice() { shift 2; printf "%s\\0" "$@"; }; ' + cmd],
-                             capture_output=True).stdout.split(b'\0')[:-1] if cmd else None
-        check('cutover rollback (third round, must-fix): the printed command to start the old front is one line '
-              '(the HUB DOWN line stays the last line) and, pasted into bash, starts it with its own argv - here a '
-              'multi-line python -c script', '\n' not in cmd and rs.get('argv') and any('\n' in x for x in rs['argv'])
-              and got == [x.encode() for x in rs['argv']], (cmd[:300], rs.get('argv'), got))
+        cmd, got_f = rs.get('command') or '', os.path.join(TMP, 'restart_got')
+        stub = (f'cd() {{ printf "%s" "$1" > {got_f}.cwd; }}; setsid() {{ echo setsid > {got_f}.via; "$@"; }}; '
+                f'nohup() {{ echo nohup >> {got_f}.via; "$@"; }}; env() {{ printf "%s\\0" "$@" > {got_f}; '
+                f'readlink /proc/$BASHPID/fd/0 /proc/$BASHPID/fd/1 /proc/$BASHPID/fd/2 > {got_f}.fds; }}; ')
+        syntax = subprocess.run(['bash', '-n', '-c', cmd]).returncode if cmd else None
+        if cmd:
+            subprocess.run(['bash', '-c', stub + cmd + '\nwait'], timeout=60)
+        words = open(got_f, 'rb').read().split(b'\0')[:-1] if os.path.exists(got_f) else []
+        cut = next((i for i, w in enumerate(words) if i and b'=' not in w), len(words))
+        env_got = dict(w.decode().split('=', 1) for w in words[1:cut])
+        hidden = rs.get('env_not_printed')
+        env_want = {k: v for k, v in (HC.proc_environ(old_pid) or {}).items() if k not in (hidden or [])}
+        rd = lambda f: open(f).read() if os.path.exists(f) else ''      # noqa: E731
+        check('cutover rollback (third round, must-fix; fourth round, item 2): the printed command to start the old front '
+              'is one line (the HUB DOWN line stays the last line) that bash -n takes, and pasted into bash it starts the '
+              'old front as a rollback does - in its directory, setsid nohup, its environment alone (env -i; variables '
+              'named like secrets left out and named), its niceness, its argv (here a multi-line python -c script), '
+              'output appended to its log, stdin /dev/null, in the background', '\n' not in cmd and syntax == 0
+              and cmd.endswith(' &') and rd(got_f + '.cwd') == rs.get('cwd') and rd(got_f + '.via').split() == ['setsid',
+                                                                                                         'nohup']
+              and words[:1] == [b'-i'] and env_got == env_want and len(env_want) > 5 and isinstance(hidden, list)
+              and all(any(x in k.upper() for x in HC.SECRET_NAME_PARTS) for k in hidden)
+              and words[cut:] == [b'nice', b'-n', str(rs.get('nice_inc')).encode()] + [x.encode() for x in rs['argv']]
+              and any('\n' in x for x in rs['argv'])
+              and rd(got_f + '.fds').split('\n')[:3] == ['/dev/null'] + [os.path.realpath(rs.get('log') or '/')] * 2,
+              (cmd[:600], rs, words[cut:cut + 4], sorted(set(env_got) ^ set(env_want)), rd(got_f + '.fds')))
         # third round, must-fix and nit c: a rollback whose old front cannot start again - its review port taken meanwhile
         # by another process, which answers every request - ends HUB DOWN, never "rolled back"
         from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -2099,7 +2160,8 @@ def test_hub_cutover_rollback():
                 os.unlink(f)
         old2 = subprocess.Popen([sys.executable, '-c', OLD_FRONT, 'serve', reg, 'fake_two_port', '--review-port', str(p1),
                                  '--inspection-port', str(p2), '--sock-dir', os.path.join(TMP, 'hro')],
-                                stdout=subprocess.PIPE, env=dict(os.environ, OLD_FRONT_DELAY_FILE=delay), text=True)
+                                stdout=subprocess.PIPE, env=dict(os.environ, OLD_FRONT_DELAY_FILE=delay,
+                                                                 OLD_FRONT_FAIL_FILE=old_fail), text=True)
         olds.append(old2)
         ok2 = old2.stdout.readline().strip() == 'old front serving'
         # third round, should-fix 1: the check asks --check-workers pages at once and ends within its deadline
@@ -2115,6 +2177,26 @@ def test_hub_cutover_rollback():
               and ck.get('deadline_missed') is True and att.get('asked') == 3 and att.get('most_at_once') == 2
               and (ck.get('took_s') or 99) < 9 and rb.get('ok') and http_get(p1, '/p/a/')[2] == b'old'
               and TP.stop_backends(socks[13]) == [], (ok2, rc, ck, rb, err[-2000:]))
+        old_pid = rb.get('pid')
+        # fourth round, item 1: the old front's time to serve counts from the end of the new backends' stop (stuck in a
+        # Lustre stall, they take minutes to stop); item 3: one page is asked of it, a WARNING when that fails
+        open(old_fail, 'w').write('')                     # the old front, started again, answers its pages 503
+        rc, stp, err, logp = cutover(wraps['fail_check'], socks[14], '--check-attempts', '1', old_pid=old_pid,
+                                     script=SLOW_STOP)
+        os.unlink(old_fail)
+        rb, nb = stp.get('rollback') or {}, stp.get('stop the new backends') or {}
+        pr, log_text = rb.get('page_probe') or {}, open(logp).read() if os.path.exists(logp) else ''
+        check('cutover rollback (fourth round, item 1): the old front\'s time to serve (here 3 s) counts from the end of the '
+              'new backends\' stop (here 6 s, as stuck backends): the old front started again and serving gives rc 6, '
+              'never HUB DOWN', rc == 6 and rb.get('ok') and nb.get('ok') and 'HUB DOWN' not in log_text
+              and http_get(p1, '/p/a/')[2] == b'old' and TP.stop_backends(socks[14]) == [], (rc, rb, nb, err[-2000:]))
+        check('cutover rollback (fourth round, item 3): one page is asked of the old front once it is confirmed serving and '
+              'the answer recorded (status, seconds); here it answers 503: a WARNING line naming the page, the rollback '
+              'ok and the rc unchanged', pr.get('page') == 'a' and pr.get('status') == 503
+              and isinstance(pr.get('seconds'), float) and rc == 6 and rb.get('ok')
+              and 'WARNING: the old front serves again, but its page a did not answer 200' in log_text, (pr, log_text[-1500:]))
+        if os.path.exists(fail_get):
+            os.unlink(fail_get)
         old_pid = rb.get('pid')
         # second round, item 2: a page that fails one attempt of the check and then answers is no reason to roll back;
         # third round, nits a, b: run under nohup, a SIGHUP is kept ignored; a SIGTERM once the outcome is decided too
@@ -2142,7 +2224,7 @@ def test_hub_cutover_rollback():
               and 'signal SIGTERM ignored: the outcome is decided' in log_text and 'signal SIGHUP' not in log_text,
               (out.get('signals'), log_text[-1500:]))
     finally:
-        for f in (fail_get, hang_get, delay, os.path.join(run_a, 'slow.txt')):
+        for f in (fail_get, hang_get, delay, old_fail, os.path.join(run_a, 'slow.txt')):
             if os.path.exists(f):
                 os.unlink(f)
         if squat:
