@@ -8,12 +8,15 @@ itself, run_ready() / start() / wait(), which run the jobs.
     python tests/fake_slurm.py sacct -n -P -j 1001,1002 -o JobIDRaw,State,ExitCode,Elapsed,MaxRSS,NodeList
     python tests/fake_slurm.py scancel 1001 1002
     python tests/fake_slurm.py sinfo -h -N -n nodeA,nodeB -o '%N|%T'
+    python tests/fake_slurm.py sinfo -h -o %R                     (the partitions: state['partitions'], default PARTITIONS)
     python tests/fake_slurm.py srun --ntasks=1 ... CMD ARGS     (exec CMD ARGS)
 
 Jobs run only when the test calls run_ready() (every eligible job, one at a time, in id order) or start() (one job, in the
 background, so the test can scancel it mid-way). Eligible: PENDING, every afterok parent COMPLETED, and (singleton) no RUNNING
 job of the same name. A pending job whose afterok parent ended other than COMPLETED shows the reason DependencyNeverSatisfied
-and stays pending (Slurm without kill_invalid_depend, design 5.3). scancel ends a running job with SIGTERM to its process group
+and stays pending (Slurm without kill_invalid_depend, design 5.3) - unless state['kill_invalid_dep'] is set and the job was
+submitted with --kill-on-invalid-dep=yes: then squeue and run_ready first cancel it, as Slurm does (state CANCELLED, listed
+in state['killed_invalid']), and its own dependents after it. scancel ends a running job with SIGTERM to its process group
 (as Slurm signals every process of a job step) and marks it CANCELLED. Node states: state['nodes'] {node: sinfo state}
 (default 'idle'); a pending job whose --nodelist node is not usable shows 'ReqNodeNotAvail, UnavailableNodes:<node>' and
 never starts. state['sacct_hide']: job ids sacct does not list yet (slurmdbd lag).
@@ -27,6 +30,7 @@ import sys
 import time
 
 ENDED = ('COMPLETED', 'FAILED', 'CANCELLED', 'TIMEOUT', 'OUT_OF_MEMORY', 'NODE_FAIL')
+PARTITIONS = ('nightp', 'backp', 'debug')      # sinfo -o %R when the state names none (tests/test_drive.py's partitions)
 
 
 class State:
@@ -78,6 +82,21 @@ def reason(s, j):
     return 'Priority'
 
 
+def kill_invalid(s):
+    """Slurm's --kill-on-invalid-dep=yes (when state['kill_invalid_dep']): every pending job with the flag whose dependency
+    can never be satisfied is cancelled, repeated until none is left (a cancelled job's own dependents follow)."""
+    if not s.get('kill_invalid_dep'):
+        return
+    while True:
+        dead = [j for j in s['jobs'].values() if j['state'] == 'PENDING'
+                and j['opts'].get('kill-on-invalid-dep') == 'yes' and reason(s, j) == 'DependencyNeverSatisfied']
+        if not dead:
+            return
+        for j in dead:
+            j['state'] = 'CANCELLED'
+            s.setdefault('killed_invalid', []).append(j['id'])
+
+
 def sbatch(argv):
     opts, flags, cmd = {}, [], None
     i = 0
@@ -114,6 +133,7 @@ def sbatch(argv):
 
 def squeue(argv):
     with State() as s:
+        kill_invalid(s)
         for jid in sorted(s['jobs'], key=int):
             j = s['jobs'][jid]
             if j['state'] in ('PENDING', 'RUNNING'):
@@ -155,6 +175,11 @@ def scancel(argv):
 
 
 def sinfo(argv):
+    if '-n' not in argv:                          # sinfo -h -o %R: the partition names
+        with State() as s:
+            for p in s.get('partitions', PARTITIONS):
+                print(p)
+        return 0
     nodes = argv[argv.index('-n') + 1].split(',')
     with State() as s:
         for n in nodes:
@@ -210,6 +235,7 @@ def run_ready(path, env=None, limit=200):
     done = []
     for _ in range(limit):
         with State(path) as s:
+            kill_invalid(s)
             ready = [jid for jid in sorted(s['jobs'], key=int)
                      if s['jobs'][jid]['state'] == 'PENDING' and reason(s, s['jobs'][jid]) == 'Priority']
         if not ready:

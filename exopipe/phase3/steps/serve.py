@@ -31,7 +31,8 @@ Stages (--stages/--from/--until; default all, in order):
             and start run together: a snapshot of the work directory, the views and tests on it, the seal, one switch of
             the pointer, then the registration
   sublst    build, views, test, carry, swap, start (carry+swap+start only together), hub, verify; retire (only when named:
-            the retention of Run_SLSTB's versions - a dry run, or with --retire-plan the planned deletions)
+            the retention of Run_SLSTB's versions - a dry run, or with --retire-plan the planned deletions, or with
+            --retire-apply the dry run and then its plan applied: the per-hour driver's daily job, driver.PERIODIC)
   snapshot  gate, copy, localize, gate-copy, carry, scintillation, page-context, tess, bright-filter, page-index, test, start,
             hub, verify (the five filter / page-text / TESS / index steps on the copy before any page starts, snapshot_serve.sh)
   snapshot --family comb  build stages omit, build, filtercat, localize, ready (the default): THE COMBINED SNAPSHOT VIEW, the
@@ -207,6 +208,9 @@ def add_arguments(p):
     g.add_argument('--retire-plan', metavar='PLAN',
                    help='sub-LST or deep --stages retire: delete the versions of this dry-run plan (RETIRE_PLAN_<UTC>.json '
                         'written by a --stages retire without it); refused unless every planned version is still to be retired')
+    g.add_argument('--retire-apply', action='store_true',
+                   help='sub-LST or deep --stages retire: the dry run, then its plan applied in the same run (the scheduled '
+                        'retention of the per-hour driver, driver.PERIODIC); refused with --retire-plan')
     g.add_argument('--from', dest='from_stage', help='first stage')
     g.add_argument('--until', help='last stage')
 
@@ -332,6 +336,9 @@ def run(args, run):
     stages = select_stages(mod.STAGES, args, getattr(mod, 'DEFAULT_OFF', ()))
     if getattr(args, 'retire_plan', None) and 'retire' not in stages:
         raise Refusal('--retire-plan is the retire stage\'s: give --stages retire')
+    if getattr(args, 'retire_apply', False) and ('retire' not in stages or getattr(args, 'retire_plan', None)):
+        raise Refusal('--retire-apply is the retire stage\'s and applies its own dry run: give --stages retire, without '
+                      '--retire-plan')
     if getattr(args, 'epochs', None):
         from exopipe.phase3.core import cells
         plan.notes.append(f'epochs {cells.expand_epochs(args.epochs)}: a re-serve of the tier pages (the servers load '

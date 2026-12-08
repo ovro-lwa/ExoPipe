@@ -1050,12 +1050,21 @@ def catchup_stage(run, plan):
 
 def retire_stage(run, plan, args):
     """RETENTION (unit sublst_<run>_retire): versions.retire on U - a dry run without --retire-plan (the plan written, its
-    path in the record; nothing deleted), the planned deletions with it. Returns the unit."""
+    path in the record; nothing deleted), the planned deletions with it; with --retire-apply the dry run and then the plan it
+    wrote applied (versions.retire derives it again under the lock and refuses, deleting nothing, if it went stale): the
+    per-hour driver's scheduled retention (driver.PERIODIC). Returns the unit."""
     plan_path = getattr(args, 'retire_plan', None)
+    auto = bool(getattr(args, 'retire_apply', False))
     with run.unit(f'{plan.tier}_{plan.run_name}_retire', stage='retire', tier=plan.tier, parity=plan.parity,
-                  apply=bool(plan_path)) as u:
+                  apply=bool(plan_path) or auto) as u:
         if not versions.all_versions(plan.U):
             raise NoInput(f'{plan.U} has no versions under {versions.root_of(plan.U)}')
+        if auto:
+            dry = versions.retire(plan.U, note=f'serve --tier {plan.tier} {u.name} (dry run of --retire-apply)')
+            u.meta.update(plan=dry['plan'], planned=[r['version'] for r in dry['retire']])
+            u.note(f'dry run: {len(dry["retire"])} version(s) to retire ({sum(r["bytes"] for r in dry["retire"])} bytes); '
+                   f'kept: {", ".join(k["version"] + " (" + k["why"] + ")" for k in dry["keep"])}; plan {dry["plan"]}')
+            plan_path = dry['plan']
         res = versions.retire(plan.U, plan=plan_path, note=f'serve --tier {plan.tier} {u.name}')
         if plan_path is None:
             u.meta.update(plan=res['plan'], retire=[r['version'] for r in res['retire']])
@@ -1237,6 +1246,8 @@ def describe(plan, stages, args):
               f'the seal; then {plan.U} switched to it (one atomic rename) and the pages registered')
     if 'retire' in stages:
         print(f'  retire: ' + ('the planned versions deleted (--retire-plan ' + args.retire_plan + ')'
-                               if getattr(args, 'retire_plan', None) else 'a DRY RUN (the plan written, nothing deleted)'))
+                               if getattr(args, 'retire_plan', None) else
+                               'a dry run, then its plan applied (--retire-apply)' if getattr(args, 'retire_apply', False)
+                               else 'a DRY RUN (the plan written, nothing deleted)'))
     if os.path.isdir(plan.U or '') and ('start' in stages or 'page-index' in stages):
         print(flow.page_index_describe(plan.U))

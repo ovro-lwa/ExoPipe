@@ -10,7 +10,8 @@ items.txt, items/<epoch>.json with one entry per chain step, logs/<epoch>.log), 
 The step commands carry --resume (forwarded to every step), so a stage that runs again skips every unit its records show done.
 
 THE JOBS. Each chain step k of an hour is one Slurm job `exopipe3 drive stage <job> <epoch> <k>` named <prefix><epoch>.s<k>,
-submitted with --dependency=afterok:<the job of step k-1>,singleton on the hour's node (one node per hour: the chain's steps
+submitted with --dependency=afterok:<the job of step k-1>,singleton and --kill-on-invalid-dep=yes (Slurm cancels it when its
+parent fails, so nothing pends forever while the driver is down) on the hour's node (one node per hour: the chain's steps
 share node-local scratch, the runner's rule; an hour that has jobs keeps its node). Each job's command runs as a Slurm job step
 (driver.SRUN): a cancelled, preempted or timed-out job then sends SIGTERM to the stage process, which passes it on to the
 chain step once (_Term), and the step records 'interrupted'.
@@ -37,16 +38,23 @@ EACH PASS (tick, once a minute under `drive loop`):
      a step that had started counts one failure and the steps run again by the runner's retry rule (resume_steps), and after
      driver.RETRY failures the hour ends 'failed'. A refused step ends the hour 'refused' (its pending children are
      cancelled). An ended chain gets its closing job (a refused sbatch is retried, not counted); when that has ended the
-     hour's space booking is released, and once sacct has every submission's end it moves to finished/;
+     hour's space booking is released, its production record is written to the retention table (record_retention:
+     `exopipe3 retention record`, cutover row 40; refused, failed and no-input hours get none), and once that is done and
+     sacct has every submission's end it moves to finished/;
   5. waiting hours are submitted in catch-up windows (driver.WINDOW_HOURS per tier, night before backlog, newest night first),
-     each after its space booking: driver.SCRATCH_BOOK_BYTES on the chosen node's scratch disk (and driver.SHARED_BOOK),
+     each once sinfo lists its tier's partition for this user (driver.PARTITIONS; else it waits, with the reason) and after
+     its space booking: driver.SCRATCH_BOOK_BYTES on the chosen node's scratch disk (and driver.SHARED_BOOK),
      against the disk's real free space minus every other booking minus the floor; an hour that does not fit waits;
-  6. periodic jobs (driver.PERIODIC: the daily TESS orbit table refresh) are submitted when due.
+  6. periodic jobs (driver.PERIODIC: the daily TESS orbit table refresh and the served-version retention, `serve --stages
+     retire --retire-apply`) are submitted when due.
 Each hour record is written as soon as a submission, cancellation or runner job is made, not only at the end of the pass.
 Every pass with --dry-run prints the actions and the sbatch command lines, submits and cancels nothing and writes nothing.
 
 Not here (design, other items): page-build coalescing (the publish builder: the chain's pages step is the build request); the
-Phase 1 deadline alarm (Phase 1 is not driven yet); Slurm configuration (plan step 1: partitions, CpuSpecList, licences).
+Phase 1 deadline alarm (Phase 1 is not driven yet); Slurm configuration (plan step 1, cutover row 36: the partitions
+driver.PARTITIONS names, CpuSpecList, licences; `drive loop` and `drive tick` refuse while sinfo does not list the
+partitions: partitions_refusal); the service that runs `drive loop` (deploy/systemd/exopipe3-drive.service, installed by
+an administrator).
 """
 import datetime
 import fcntl
@@ -545,6 +553,12 @@ def resources(step_name):
     return dict(res.get(step_name) or res['default'])
 
 
+def resources_line():
+    m = _cfg().driver.STEP_RESOURCES_MEASURED
+    return (f'stage resources measured: {m}' if m else 'stage resources NOT MEASURED (driver.STEP_RESOURCES are '
+            'placeholders until one hour runs end to end under Slurm: driver.STEP_RESOURCES_MEASURED)')
+
+
 def step_forward(forward):
     """The driver's forwarded arguments without its own section's --set / --ruling-for (driver.*): the steps get the rest
     (a --config file goes to both)."""
@@ -579,6 +593,7 @@ class Pass:
         self.changed = set()
         self._free = {}             # (host, path) -> free bytes, read once per pass (free_bytes runs ssh for another host)
         self._states = {}           # node -> sinfo state, read once per pass (None: sinfo failed)
+        self._parts = False         # partitions sinfo lists for this user, read once per pass (None: sinfo failed)
 
     def free(self, host, path):
         if (host, path) not in self._free:
@@ -601,6 +616,15 @@ class Pass:
     def partition_of(self, tier):
         return self.partition or (_cfg().driver.PARTITIONS or {}).get(tier)
 
+    def partition_refusal(self, part):
+        """Why the driver may not submit to partition ``part`` now, or None: sinfo (one per pass) does not list it for this
+        user. A failed sinfo refuses nothing (sbatch still refuses an unknown partition)."""
+        if self._parts is False:
+            self._parts = slurm.partitions()
+        if self._parts is None or part in self._parts:
+            return None
+        return _no_partition([part], self._parts, self.user)
+
     def nodes(self):
         spec = self.nodes_spec or _cfg().driver.NODE_POOL
         if not spec:
@@ -620,6 +644,21 @@ class Pass:
             if key is not None:
                 out.setdefault(key, []).append((jid, v['state'], v['reason']))
         return out
+
+
+def _no_partition(missing, listed, user):
+    return (f'Slurm partition{"s" if len(missing) > 1 else ""} {", ".join(missing)} not listed by sinfo for user {user} '
+            f'(listed: {", ".join(sorted(listed)) or "none"}): the ExoPipe Slurm configuration (cutover row 36) is not applied, '
+            f'or this user may not use {"them" if len(missing) > 1 else "it"} (driver.PARTITIONS; --partition)')
+
+
+def partitions_refusal(ps):
+    """At the start of `drive loop` and `drive tick` (steps/drive.py): the refusal text when a partition the driver would
+    submit to (driver.PARTITIONS per tier, or --partition) is not listed by sinfo for this user, else None. A tier without a
+    partition submits nothing (its hours wait); a failed sinfo refuses nothing here (each pass checks again)."""
+    parts = sorted({p for p in (ps.partition_of(t) for t in TIERS) if p})
+    missing = [p for p in parts if ps.partition_refusal(p)]
+    return _no_partition(missing, ps._parts, ps.user) if missing else None
 
 
 def _stage_argv(job, epoch, k, forward, jobs_root):
@@ -664,7 +703,8 @@ def submit_chain(ps, h, j, k0, why):
             ps.out(f'  sbatch of {epoch} stage {k + 1} refused: {e}')
             break
         h['submissions'].append({'kind': 'stage', 'step': k, 'jobid': jid, 'submitted': _now(), 'why': why,
-                                 'partition': part, 'node': h['node'], 'acct': None})
+                                 'partition': part, 'node': h['node'], 'acct': None, 'resources': res,
+                                 'resources_measured': cfg.driver.STEP_RESOURCES_MEASURED})
         _persist(ps, h)
         ps.out(f'  {stage_name(epoch, k)} -> Slurm job {jid}' + (f' (after {prev})' if prev else ''))
         prev = jid
@@ -910,6 +950,7 @@ def finish(ps, h, why):
     (settle); until then it stays in hours/ as 'accounting' (no booking, no window place)."""
     ps.act(f'FINISH {h["epoch"]}: {h.get("outcome")}; booking released ({why})')
     if ps.dry:
+        record_retention(ps, h)                    # prints the production record it would write
         return
     h['state'] = 'accounting'
     h['finished'] = _now()
@@ -923,10 +964,11 @@ def finish(ps, h, why):
 
 def settle(ps, h):
     """An 'accounting' hour whose every submission has its sacct record (account: an end state, or 'unknown' a day after
-    submission) moves to finished/. True when it moved."""
+    submission) and whose production record is written or not owed (record_retention) moves to finished/. True when it
+    moved."""
     if ps.dry or h.get('state') != 'accounting':
         return False
-    if any(x.get('acct') is None for x in h.get('submissions') or []):
+    if not record_retention(ps, h) or any(x.get('acct') is None for x in h.get('submissions') or []):
         _persist(ps, h)
         return False
     h['state'] = 'finished'
@@ -936,6 +978,109 @@ def settle(ps, h):
     except FileNotFoundError:
         pass
     ps.changed.discard(h['epoch'])
+    return True
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the hour's production record in the retention table (cutover row 40)
+# ---------------------------------------------------------------------------------------------------------------------
+
+def hour_utc_range(epoch):
+    """(start, end), whole seconds since 1970 UTC, of the hour <LST>_<date> as Phase 1 processes it: the range of LST h that
+    starts first at or after 00:00 UTC of the date (core/sidereal.py: a run --range <h>h-<h+1>h --date D), both ends rounded
+    down to the second, so the ranges of consecutive hours meet without a gap or an overlap."""
+    import calendar
+    from exopipe.phase3.core import cells, sidereal
+    lst, date = cells.parse_epoch(epoch)
+    day0 = calendar.timegm(time.strptime(date, '%Y-%m-%d'))
+    start, end = min(r for r in sidereal.lst_hour_ranges(date, lst) if r[0] >= day0)
+    return int(start), int(end)
+
+
+def retention_subbands(h, rec):
+    """(subbands, None) whose raw data of the hour went through the pipeline, or (None, why there are none). An hour that
+    ended 'done': every science subband (instrument.ALL_SUBBANDS; 13 MHz is not one). 'cells-refused': those minus, for each
+    refused cell, every member of the subband or band its cell names (Full: every science subband) and the subband the
+    refusal names; a refused cell that names neither gives none. Any other end (refused, failed, no-input): none."""
+    from exopipe.phase3.core import cells
+    allsb = tuple(_cfg().instrument.ALL_SUBBANDS)
+    outcome = h.get('outcome')
+    if outcome == 'done':
+        return allsb, None
+    if outcome != CELLS_REFUSED:
+        return None, f'the chain ended {outcome}: its raw data did not go through the pipeline'
+    refused = set()
+    for c in rec.get('refused_cells') or []:
+        scope = str(c.get('cell') or '').rsplit('_', 1)[-1]
+        named = set(cells.band_members(scope)) if (scope in allsb or cells.is_band(scope)) else set()
+        named |= {c['subband']} if c.get('subband') in allsb else set()
+        if not named:
+            return None, f'refused cell {c.get("cell")!r} names no subband or band'
+        refused |= named
+    keep = tuple(sb for sb in allsb if sb not in refused)
+    return (keep, None) if keep else (None, 'every subband has a refused cell')
+
+
+def retention_argv(ps, h, rec):
+    """(argv after the interpreter, None) of the hour's `exopipe3 retention record`, or (None, why there is none)."""
+    from exopipe.phase3.lib.retention import table
+    if not _cfg().driver.RETENTION_RECORD:
+        return None, 'driver.RETENTION_RECORD is False'
+    sbs, why = retention_subbands(h, rec)
+    if not sbs:
+        return None, why
+    start, end = hour_utc_range(h['epoch'])
+    return (['-m', 'exopipe.phase3', 'retention', 'record', '--start', table.iso(start), '--end', table.iso(end),
+             '--scopes', ','.join(sbs), '--produced', rec.get('finished') or h.get('finished') or _now(),
+             '--source', f'exopipe3 drive: epoch chain {h["epoch"]}, runner job {h.get("job")}, ended {h.get("outcome")}',
+             '--cores', 'none'] + ps.step_forward), None
+
+
+def record_retention(ps, h):
+    """Cutover row 40: the ended hour's production record in the retention table (`exopipe3 retention record`, run here,
+    from the driver's code, with the steps' forwarded --set / --config): the UTC range of the hour (hour_utc_range), the
+    subbands that went through the pipeline (retention_subbands), produced when the chain ended. Kept in the hour as
+    'retention': recorded, none (nothing to record: why), off (driver.RETENTION_RECORD False) or error (the command's exit
+    and output; an ALARM line; tried again after driver.RETENTION_RETRY_S). True when the hour needs nothing more of it."""
+    cfg = _cfg()
+    epoch = h['epoch']
+    rt = h.get('retention') or {}
+    if rt.get('status') in ('recorded', 'none', 'off'):
+        return True
+    if rt.get('status') == 'error' and time.time() - _ts(rt['time']) < float(cfg.driver.RETENTION_RETRY_S):
+        return False
+    r = _runner()
+    rec = r.item_state(h['job'], epoch) if h.get('job') else {}
+    argv, why = retention_argv(ps, h, rec)
+    if argv is None:
+        ps.act(f'RETENTION {epoch}: no production record ({why})')
+        if not ps.dry:
+            h['retention'] = {'status': 'off' if not cfg.driver.RETENTION_RECORD else 'none', 'why': why, 'time': _now()}
+            _note(h, f'no production record: {why}')
+            ps.changed.add(epoch)
+        return True
+    at = {a: argv[argv.index(a) + 1] for a in ('--start', '--end', '--scopes', '--produced')}
+    ps.act(f'RETENTION {epoch}: production record {at["--start"]} .. {at["--end"]}, {at["--scopes"]}, produced '
+           f'{at["--produced"]}')
+    if ps.dry:
+        ps.out('    ' + ' '.join(map(shlex.quote, [sys.executable] + argv)))
+        return True
+    env = r._child_env({'pkg_root': r._pkg_root(), 'site_file': os.environ.get('EXOPIPE3_SITE', '')})
+    try:
+        p = subprocess.run([sys.executable] + argv, cwd=r._pkg_root(), env=env, capture_output=True, text=True,
+                           timeout=600, stdin=subprocess.DEVNULL)
+        rc, tail = p.returncode, ((p.stderr or '') + (p.stdout or '')).strip()[-600:]
+    except (OSError, subprocess.TimeoutExpired) as e:
+        rc, tail = None, f'{type(e).__name__}: {e}'
+    h['retention'] = dict(start=at['--start'], end=at['--end'], subbands=at['--scopes'], produced=at['--produced'],
+                          rc=rc, time=_now(), attempts=int(rt.get('attempts', 0)) + 1,
+                          status='recorded' if rc == 0 else 'error', **({} if rc == 0 else {'output': tail}))
+    ps.changed.add(epoch)
+    if rc != 0:
+        ps.out(f'ALARM retention record of {epoch}: exit {rc} (attempt {h["retention"]["attempts"]}; again after '
+               f'{cfg.driver.RETENTION_RETRY_S:.0f} s): {tail[-300:]}')
+        return False
+    _note(h, f'production record {at["--start"]} .. {at["--end"]} ({at["--scopes"]})')
     return True
 
 
@@ -1040,6 +1185,13 @@ def start_hour(ps, hours, h):
     part = ps.partition_of(h['tier'])
     if not part:
         h['waiting_reason'] = f'no Slurm partition for tier {h["tier"]} (driver.PARTITIONS; --partition)'
+        return False
+    why = ps.partition_refusal(part)
+    if why:
+        if h.get('waiting_reason') != why:
+            ps.out(f'{h["epoch"]} waits: {why}')
+            ps.changed.add(h['epoch'])
+        h['waiting_reason'] = why
         return False
     node, booking, why = book(ps, hours, h)
     if node is None:
@@ -1226,6 +1378,8 @@ def retry_hour(ps, hours, epoch):
     elif rec.get('finally') is not None:
         rec.pop('finally', None)
         _write_item(h['job'], epoch, rec)
+    if ks and h.get('retention'):                  # its steps run again: the new end gets its own production record
+        h.setdefault('retention_previous', []).append(h.pop('retention'))
     h.update(state='waiting', failures={}, fin_failures=0, outcome=None, booking={}, waiting_reason=None,
              why_next='retry requested (drive retry)')
     _note(h, 'retry requested')
@@ -1280,12 +1434,21 @@ def periodic(ps):
         if rec.get('submitted') and now - _ts(rec['submitted']) < float(spec['every_h']) * 3600:
             continue
         part = ps.partition_of(spec.get('tier', 'backlog'))
-        nodes = ps.nodes()
-        if not part or not nodes:
-            ps.out(f'periodic {name} due but not submitted: ' + ('no partition' if not part else 'no nodes'))
+        key = spec.get('site_host')              # the site key naming the job's host, else the pool's first node
+        host = getattr(cfg.site, key, None) if key else None
+        nodes = ([host] if host else []) if key else ps.nodes()
+        if not part:
+            why = 'no partition'
+        elif not nodes:
+            why = f'site {key} not set (the host this job runs on)' if key else 'no nodes'
+        else:
+            why = ps.partition_refusal(part)
+        if why:
+            ps.out(f'periodic {name} due but not submitted: {why}')
             continue
         log = os.path.join(root(), 'periodic', f'{name}.log')
-        cmd = shell_command(r._pkg_root(), os.environ.get('EXOPIPE3_SITE', ''), [sys.executable] + list(spec['argv']))
+        argv = r._subst_vars(spec['argv'])                # {deep_run} and the other runner.CHAIN_VARS, as in a chain
+        cmd = shell_command(r._pkg_root(), os.environ.get('EXOPIPE3_SITE', ''), [sys.executable] + argv)
         kw = dict(name=periodic_name(name), partition=part, time_limit=spec['time'], mem=spec['mem'], cpus=spec['cpus'],
                   output=log, chdir=r._pkg_root(), nodelist=nodes[0], dependency='singleton')
         ps.act(f'PERIODIC {name}: due (every {spec["every_h"]} h; last {rec.get("submitted") or "never"})')
@@ -1364,6 +1527,7 @@ def loop(ps_factory, interval=None):
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
     interval = float(interval or _cfg().driver.POLL_S)
+    print(f'{_now()} driver loop on {_host()} pid {os.getpid()}, root {root()}; {resources_line()}', flush=True)
     while not stop['now']:
         t0 = time.time()
         try:
@@ -1386,7 +1550,7 @@ def status_lines(live=None, epochs=None, finished=False):
         d = os.path.join(root(), 'finished')
         for e in sorted(finished_epochs()):
             hours.setdefault(e, _rjson(os.path.join(d, f'{e}.json')))
-    out = [f'driver root {root()}']
+    out = [f'driver root {root()}', resources_line()]
     lp = _rjson(os.path.join(root(), 'last_pass.json'))
     if lp:
         out.append(f'last pass {lp["time"]} on {lp["host"]} pid {lp["pid"]}')
@@ -1421,6 +1585,8 @@ def status_lines(live=None, epochs=None, finished=False):
             line += ' booked ' + ','.join(f'{k} {_gb(b)}' for k, b in h['booking'].items())
         if h.get('outcome'):
             line += f' outcome {h["outcome"]}'
+        if h.get('retention'):
+            line += f' retention {h["retention"].get("status")}'
         if h.get('waiting_reason') and h['state'] == 'waiting':
             line += f' waiting: {h["waiting_reason"]}'
         out.append(line)

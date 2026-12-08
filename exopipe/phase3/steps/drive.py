@@ -18,7 +18,9 @@ Inputs:  hours <LST>_<date> found by discovery (driver.FIRST_NIGHT; Phase 2's la
 Outputs: driver state under driver.ROOT (hours/, finished/, periodic.json, requests/, last_pass.json, LOCK); one runner
          job record per hour (`exopipe3 run status <job>` shows it); Slurm jobs <driver.JOB_PREFIX><epoch>.s<k> (stage k),
          .fin (the closing steps) and periodic.<name>.
-Failure modes: a second driver (refused: LOCK); squeue failing (that pass does nothing); no partition for a tier, no node,
+Failure modes: a second driver (refused: LOCK); a partition of driver.PARTITIONS (or --partition) that sinfo does not list
+for this user - the Slurm configuration not applied, or a group not allowed (`drive loop` and `drive tick` refuse, exit 2,
+naming it; in a pass, the hours of its tier wait); squeue failing (that pass does nothing); no partition for a tier, no node,
 no space (the hour waits, with the reason in `drive status`); a stage ending error / killed / timeout / out of memory (the
 chain is resubmitted from it, driver.RETRY times, then the hour ends 'failed' and its closing steps run); a refused stage
 (the hour ends 'refused'). Design: core/driver.py.
@@ -95,6 +97,11 @@ def run(args, run):
         print(f'drive {a}: {len(eps)} hour(s) requested ({p}); the driver applies it at its next pass')
         return 0
     eps = _epochs(args.epochs) if args.epochs else ()
+    if a in ('tick', 'loop') and not args.dry_run:
+        why = driver.partitions_refusal(_pass(args, False))
+        if why:
+            from exopipe.phase3.core.record import Refusal
+            raise Refusal(f'drive {a}: {why}; nothing submitted')
     if a == 'tick':
         if args.dry_run:
             driver.tick(_pass(args, True), eps, args.tier)
