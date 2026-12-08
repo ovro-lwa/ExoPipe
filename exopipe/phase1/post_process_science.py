@@ -1941,6 +1941,8 @@ def send_email_report(run_dir):
 
 
 if __name__ == "__main__":
+    from exopipe.common import phase_roots
+    phase_roots.apply()   # the driver front end's roots (EXOPIPE_PHASE1_ROOT, EXOPIPE_PHASE2_ROOT); unset: no change
     parser = argparse.ArgumentParser(description="OVRO-LWA Phase 2 Science Aggregation")
     parser.add_argument("--run_dir", required=True)
     parser.add_argument("--targets", nargs='+')

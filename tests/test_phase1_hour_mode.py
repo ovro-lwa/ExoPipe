@@ -12,6 +12,11 @@ exopipe/phase3/core/front.py), nothing submitted.
 4. A setup refusal (the bad-antenna lookup) exits 3 with REFUSED.json in the archive directory; nothing else runs.
 5. The hour from --lst_label and --hour_date (hour_utc_range: pipeline_controller's own segmentation); neither given with
    no --start_time: exit 1; a segmentation that is not one segment of that label and date is refused.
+6. The front end's roots (exopipe/common/phase_roots): with EXOPIPE_PHASE1_ROOT / EXOPIPE_PHASE2_ROOT set, apply() puts them on
+   pipeline_config.LUSTRE_ARCHIVE_DIR and phase2_config.CELERY_IMAGE_ROOT, PHASE2_WORKING_DIR, PHASE2_ARCHIVE_DIR, and
+   raw_root() is EXOPIPE_RAW_ROOT (the raw finder reads it); unset, nothing changes; process_subband, post_process_science
+   and phase2_controller call apply() before anything else in their main; the two config modules keep production's text
+   (dewarp gate G-D0b pins them).
 Data-free (the stubs and the stubbed setup of tests/test_subband_refusal_record.py); processes are faked.
 """
 import os
@@ -145,6 +150,66 @@ def test_hour_utc_range_refuses_a_segmentation_that_is_not_the_hour(monkeypatch)
         Sched.jobs = jobs
         with pytest.raises(ValueError):
             PS.hour_utc_range('05h', '2025-11-01')
+
+
+
+def test_phase_roots_apply_sets_the_config_roots(monkeypatch):
+    from exopipe.common import phase2_config as P2
+    from exopipe.common import phase_roots as PR
+    from exopipe.common import pipeline_config as PC
+    attrs = ((PC, 'LUSTRE_ARCHIVE_DIR'), (P2, 'CELERY_IMAGE_ROOT'), (P2, 'PHASE2_WORKING_DIR'), (P2, 'PHASE2_ARCHIVE_DIR'))
+    before = [getattr(m, a) for m, a in attrs]
+    for m, a in attrs:
+        monkeypatch.setattr(m, a, getattr(m, a))                         # restored after the test
+    for v in (PR.PHASE1_ROOT_ENV, PR.PHASE2_ROOT_ENV, PR.RAW_ROOT_ENV):
+        monkeypatch.delenv(v, raising=False)
+    assert PR.apply() == {} and [getattr(m, a) for m, a in attrs] == before
+    assert PR.raw_root() == PR.DEFAULT_RAW_ROOT == '/lustre/pipeline/night-time/averaged/'
+    monkeypatch.setenv(PR.PHASE1_ROOT_ENV, '/t/p1')
+    monkeypatch.setenv(PR.PHASE2_ROOT_ENV, '/t/p2')
+    monkeypatch.setenv(PR.RAW_ROOT_ENV, '/t/raw')
+    got = PR.apply()
+    assert [getattr(m, a) for m, a in attrs] == ['/t/p1', '/t/p1', '/t/p2', '/t/p2'], got
+    assert len(got) == 4 and PR.raw_root() == '/t/raw'
+
+
+def test_raw_finder_reads_the_raw_root(tmp_path, monkeypatch):
+    import datetime as dt
+    import logging
+    from exopipe.common import phase_roots as PR
+    from exopipe.phase2 import pipeline_utils as PU
+    d = tmp_path / '55MHz' / '2025-01-10' / '14'
+    d.mkdir(parents=True)
+    (d / '20250110_143200_55MHz.ms.tar').write_text('')
+    monkeypatch.setenv(PR.RAW_ROOT_ENV, str(tmp_path))
+    got = PU.find_archive_files_for_subband(dt.datetime(2025, 1, 10, 14, 31, 39), dt.datetime(2025, 1, 10, 15, 31, 29),
+                                            '55MHz', logging.getLogger('t'))
+    assert [os.path.dirname(f) for f in got] == [str(d)], got
+
+
+def _first_call_is_apply(body, where):
+    import ast
+    assert len(body) >= 2, where
+    imp, call = body[0], body[1]
+    ok = (isinstance(imp, ast.ImportFrom) and imp.module == 'exopipe.common' and [a.name for a in imp.names] == ['phase_roots']
+          and isinstance(call, ast.Expr) and isinstance(call.value, ast.Call)
+          and ast.dump(call.value.func) == ast.dump(ast.Attribute(value=ast.Name(id='phase_roots', ctx=ast.Load()),
+                                                                  attr='apply', ctx=ast.Load())))
+    assert ok, f'{where}: the first statements are not `from exopipe.common import phase_roots; phase_roots.apply()`'
+
+
+def test_each_front_program_applies_the_roots_first():
+    import ast
+    for rel, fn in (('exopipe/phase1/process_subband.py', None), ('exopipe/phase1/post_process_science.py', None),
+                    ('exopipe/phase2/phase2_controller.py', 'main')):
+        tree = ast.parse(open(os.path.join(REPO, rel)).read())
+        if fn:
+            body = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == fn).body
+        else:
+            body = next(n for n in tree.body if isinstance(n, ast.If) and 'main' in ast.dump(n.test)).body
+        _first_call_is_apply(body, f'{rel} {fn or "__main__ block"}')
+    for rel in ('exopipe/common/pipeline_config.py', 'exopipe/common/phase2_config.py'):
+        assert 'phase_roots' not in open(os.path.join(REPO, rel)).read() and 'EXOPIPE_' not in open(os.path.join(REPO, rel)).read(), rel
 
 
 if __name__ == '__main__':

@@ -8,8 +8,8 @@ THE ROOTS (one rule, roots(), over config/shared.py paths): Phase 1 writes under
 there and writes under the Phase 2 write root, and the driver's discovery reads that same root - the production roots
 (paths.PHASE1_ROOT, PHASE2_ROOT) after the cutover (paths.PRODUCTION_WRITES), the test roots (PHASE1_TEST_ROOT,
 PHASE2_TEST_ROOT) in the refactor window. Phase 1 reads its raw input under paths.RAW_ROOT. The roots are resolved once, at the
-hour's first start, written into its spec and passed to every program of the hour in the environment (pipeline_config
-PHASE1_ROOT_ENV, PHASE2_ROOT_ENV, RAW_ROOT_ENV); the hour's Phase 3 chain then reads them as its paths.PHASE1_ROOT /
+hour's first start, written into its spec and passed to every program of the hour in the environment (exopipe/common/
+phase_roots: PHASE1_ROOT_ENV, PHASE2_ROOT_ENV, RAW_ROOT_ENV); the hour's Phase 3 chain then reads them as its paths.PHASE1_ROOT /
 PHASE2_ROOT (chain_forward). In the refactor window a test root that holds or lies under a production root is refused.
 
 THE STAGES. One per subband of front.SUBBANDS ('p1.<subband>'), then 'wb' (post_process_science.py over the hour's Phase 1
@@ -498,13 +498,13 @@ def _program(spec, kind):
 def _env(spec, prog_dir):
     """The program's environment: the runner's step environment (the package root first on PYTHONPATH, EXOPIPE3_SITE), the
     program's directory first on PYTHONPATH (as Phase 1's sbatch wraps export it), and the hour's roots."""
-    from exopipe.common import pipeline_config as pc
+    from exopipe.common import phase_roots as pr
     r = _drv()._runner()
     env = r._child_env({'pkg_root': spec['pkg_root'], 'site_file': spec.get('site_file')})
     env['PYTHONPATH'] = os.pathsep.join([prog_dir] + [p for p in env['PYTHONPATH'].split(os.pathsep) if p != prog_dir])
-    env[pc.PHASE1_ROOT_ENV] = spec['roots']['phase1']
-    env[pc.PHASE2_ROOT_ENV] = spec['roots']['phase2']
-    env[pc.RAW_ROOT_ENV] = spec['roots']['raw']
+    env[pr.PHASE1_ROOT_ENV] = spec['roots']['phase1']
+    env[pr.PHASE2_ROOT_ENV] = spec['roots']['phase2']
+    env[pr.RAW_ROOT_ENV] = spec['roots']['raw']
     return env
 
 

@@ -41,13 +41,11 @@ PIPELINE_GITTAG = _resolve_gittag()
 # ----------------------------------------------------------------------
 # Directories
 # ----------------------------------------------------------------------
-# The per-hour driver's front end passes its roots (pipeline_config.PHASE1_ROOT_OVERRIDE / PHASE2_ROOT_OVERRIDE, from the
-# environment): Phase 2 then reads Phase 1 where Phase 1 wrote it, and works and archives in the Phase 2 root its discovery reads.
-CELERY_IMAGE_ROOT = pipeline_config.PHASE1_ROOT_OVERRIDE or '/lustre/pipeline/exopipe/phase1/'
-PHASE2_WORKING_DIR = pipeline_config.PHASE2_ROOT_OVERRIDE or '/fast/gh/main/phase2/'
+CELERY_IMAGE_ROOT = '/lustre/pipeline/exopipe/phase1/'
+PHASE2_WORKING_DIR = '/fast/gh/main/phase2/'
 
 # Final archive location  single constant to change when we move to Lustre
-PHASE2_ARCHIVE_DIR = pipeline_config.PHASE2_ROOT_OVERRIDE or '/fast/gh/main/phase2/'
+PHASE2_ARCHIVE_DIR = '/fast/gh/main/phase2/'
 
 # ----------------------------------------------------------------------
 # OVRO-LWA Instrument Parameters

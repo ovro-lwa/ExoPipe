@@ -1438,6 +1438,8 @@ def run_stage_hour(args):
 # =============================================================================
 
 if __name__ == "__main__":
+    from exopipe.common import phase_roots
+    phase_roots.apply()   # the driver front end's roots (EXOPIPE_PHASE1_ROOT, EXOPIPE_PHASE2_ROOT); unset: no change
     parser = argparse.ArgumentParser(description="OVRO-LWA Per-Subband Pipeline Worker")
 
     parser.add_argument("--mode", default="setup", choices=["setup", "peel", "image", "hour"])
