@@ -105,12 +105,28 @@ from exopipe.phase3.lib.serve import page_state
 from exopipe.phase3.lib.serve import stokes_banner
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
-
-
 _RUNTIME = os.environ.get('XDG_RUNTIME_DIR') or '/tmp'
 SOCK_DIR = os.path.join(_RUNTIME, 'two_port')          # backends' sockets and logs (default)
-LOCK_DIR = os.path.join(_RUNTIME, 'two_port_locks')    # node-local locks: the page-index rebuild locks; the labels locks of
-                                                        # older hub code (post_lock also takes one when it exists)
+LOCK_DIR_ENV = 'TWO_PORT_LOCK_DIR'                      # the lock directory given explicitly (hub_cutover's front command)
+
+
+def lock_dir():
+    """The node-local lock directory - the page-index rebuild locks; the labels locks of older hub code (post_lock also takes
+    one when it exists): $TWO_PORT_LOCK_DIR when given, else <$XDG_RUNTIME_DIR, else /run/user/<this process's uid> when it
+    exists, else /tmp>/two_port_locks - the directory of every legacy label writer started from a login session, also for a
+    front started without one (cron, a script). Review of 2026-12-08, third round: with /tmp as the fallback such a front's
+    label writes no longer excluded the older hub's."""
+    x = os.environ.get(LOCK_DIR_ENV)
+    if x:
+        return x
+    run = os.environ.get('XDG_RUNTIME_DIR')
+    if not run:
+        run = f'/run/user/{os.getuid()}'
+        run = run if os.path.isdir(run) else '/tmp'
+    return os.path.join(run, 'two_port_locks')
+
+
+LOCK_DIR = lock_dir()
 STATUS_PATH = '/_twoport_status'                        # a backend's own report on its socket; on the listeners the front's
                                                         # report per page (front_status)
 LISTENER_HEADER = 'X-Two-Port-Listener'                 # set by the front: 'review' or 'inspection'
@@ -1889,6 +1905,19 @@ def hub_page(store, inspect):
             f'<ul>{"".join(rows)}</ul></body></html>')
 
 
+def reg_error_public(err):
+    """Store.reg_error as the inspection listener (the team's) gives it in /_status and STATUS_PATH: when, the error's class
+    and each refused entry's name and error class - no message, path, entry contents or environment, as registry_banner;
+    the full text stays in the review listener's reports and in the front's log (review of 2026-12-08, third round)."""
+    if not err:
+        return err
+    out = {'at': err.get('at'), 'error_class': err.get('error_class') or ('RegistryError' if err.get('refused') else None)}
+    if err.get('refused'):
+        out['refused'] = [{'id': r.get('id'), 'error_class': r.get('error_class') or 'error',
+                           'entry_before_serves': bool(r.get('entry_before_serves'))} for r in err['refused']]
+    return out
+
+
 def registry_banner(store, inspect=False):
     """The hub page's banner while the registry is not taken, or entries of it are refused (Store.reg_error): when, why and
     what serves meanwhile - on the page itself, not only in /_status and STATUS_PATH (review of 2026-12-08, item 1). '' when
@@ -3513,14 +3542,15 @@ def stop_backends(sock_dir):
         os.close(fd)
 
 
-def front_status(store, backends):
+def front_status(store, backends, inspect=False):
     """THE PER-PAGE REPORT (GET STATUS_PATH on either listener): per registered review page its serving backend (pid, memory in
     MiB, when it started and was swapped in, why it was built, its code, its saved state), the rebuild under way (its
     candidate: pid, since, why, state) or due (rebuild_due; deferred by the memory budget with the reason; queued for a build
     slot), the last swap and the last failure; per listener (review; inspection for a greenlit page) its state - 'built' at T
     (with 'rebuild' while one is under way), 'building' since T (never built yet), 'failed' with the error (and the command
     for a stale page index), 'deferred' (memory), 'queued'. Top level: the memory budget, the node's MemAvailable, the
-    backends' memory together, and this front's role."""
+    backends' memory together, and this front's role. On the inspection listener (``inspect``) the registry's error gives
+    only when, its class and each refused entry's name and class (reg_error_public), and no registry path."""
     with backends.lock:
         acts = dict(backends.active)
     pages_e = [e for e in store.reg.values() if e['kind'] == 'review']
@@ -3531,12 +3561,20 @@ def front_status(store, backends):
     with backends.lock:
         live = list(backends.active.values()) + list(backends.cands.values()) + list(backends.retiring)
     used = sum(proc_memory(b.pid).get('rss_mib', 0.0) for b in live)
-    return {'registry': store.registry_path, 'now': _utc(time.time()), 'front_pid': os.getpid(), 'role': backends.role,
-            'front_memory': proc_memory(os.getpid()), 'sock_dir': backends.sock_dir, 'state_dir': backends.state_dir,
-            'backends': len(live), 'backends_rss_mib': round(used, 1), 'mem_budget_mib': backends.budget_mib,
-            'mem_reserve_mib': backends.reserve_mib, 'mem_available_mib': backends.mem_available(),
-            'max_builds': backends.max_builds, 'build_wait_s': backends.build_wait_s, 'registry_error': store.reg_error,
-            'pages': pages}
+    out = {'registry': store.registry_path, 'now': _utc(time.time()), 'front_pid': os.getpid(), 'role': backends.role,
+           'front_memory': proc_memory(os.getpid()), 'sock_dir': backends.sock_dir, 'state_dir': backends.state_dir,
+           'backends': len(live), 'backends_rss_mib': round(used, 1), 'mem_budget_mib': backends.budget_mib,
+           'mem_reserve_mib': backends.reserve_mib, 'mem_available_mib': backends.mem_available(),
+           'max_builds': backends.max_builds, 'build_wait_s': backends.build_wait_s, 'registry_error': store.reg_error,
+           'pages': pages}
+    if inspect:                                                # the team's listener: the refusal's name and class only
+        out.pop('registry')
+        out['registry_error'] = reg_error_public(store.reg_error)
+        cls = {r.get('id'): r.get('error_class') or 'error' for r in (store.reg_error or {}).get('refused') or []}
+        for pid, info in pages.items():
+            if 'entry_refused' in info:
+                info['entry_refused'] = cls.get(pid, 'error')
+    return out
 
 
 def status_timeout_s(n_backends):
@@ -3560,9 +3598,16 @@ def front_request(store, backends, inspect, method, path, headers, body=b''):
         rep = {'registry': store.registry_path, 'build_state': BUILD_STATE, 'publish_hold': backends.publish_hold,
                'registry_mtime': store.reg_mtime, 'registry_state': list(store.reg_state) if store.reg_state else None,
                'role': backends.role, 'registry_error': store.reg_error, 'backends': backends.status()}
+        if inspect:                                            # the team's listener: as its banner (registry_banner)
+            rep.pop('registry')
+            rep['registry_error'] = reg_error_public(store.reg_error)
+            for b in rep['backends']:                          # each backend's report: its own registry error too
+                if 'registry_error' in b:
+                    b['registry_error'] = reg_error_public(b['registry_error'])
         return 200, [('Content-Type', 'application/json')], json.dumps(rep, indent=1).encode()
     if path.split('?', 1)[0] == STATUS_PATH:
-        return 200, [('Content-Type', 'application/json')], json.dumps(front_status(store, backends), indent=1).encode()
+        return 200, [('Content-Type', 'application/json')], json.dumps(front_status(store, backends, inspect),
+                                                                       indent=1).encode()
     m = re.match(r'^/p/([A-Za-z0-9_.-]+)(/.*)?$', path.split('?', 1)[0])
     if m:
         e = store.entry(m.group(1))
