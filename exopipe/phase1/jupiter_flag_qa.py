@@ -53,7 +53,7 @@ SEARCH_BEAMS = 1.0           # peak search radius around the ephemeris pixel, in
 MASK_BEAMS = 3.0             # Jupiter mask radius for the noise and the Jupiter-removed statistic, in BMAJ
 DETECT_SNR = 10.0            # |peak V| / sigma_V for 'Jupiter detected'
 HALF_INT_S = 5.0             # integration midpoint = DATE-OBS (WSClean: interval start) + 5 s (10-s integrations)
-JOVIAN_ROOT = "/lustre/gh/main/phase3/jupiter/phase1_flagged"
+JOVIAN_ROOT = "/lustre/gh/main/phase3/jupiter/phase1_flagged"   # read when called: phase_roots may set it
 COPY_REASONS = ("jupiter",)
 RECORD_NAME = "jupiter_flag_qa_{subband}.csv"
 FUNPACK_CANDIDATES = ("/opt/devel/pipeline/envs/development/bin/funpack",)
@@ -510,8 +510,10 @@ def _write_readme(dest_dir, rows, sel, snap_dir, source_run_dir, record_path, co
     os.replace(readme + ".tmp", readme)
 
 
-def dest_dir_for(lst, date, run, subband, root=JOVIAN_ROOT):
-    return os.path.join(root, lst, date, run, subband)
+def dest_dir_for(lst, date, run, subband, root=None):
+    """<root>/<lst>/<date>/<run>/<subband>; root None = JOVIAN_ROOT as it is when called (exopipe.common.phase_roots sets it
+    from EXOPIPE_JUPITER_ROOT in the driver front end's refactor window)."""
+    return os.path.join(root or JOVIAN_ROOT, lst, date, run, subband)
 
 
 def copy_from_archive(archive_base, lst, date, run, subband, root=None, logger=None):

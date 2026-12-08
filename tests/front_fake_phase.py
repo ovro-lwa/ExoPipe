@@ -1,20 +1,29 @@
 #!/usr/bin/env python3
-"""A fake Phase 1 subband, wideband step and Phase 2 for tests/test_drive_front.py (the driver's front end, core/front.py):
-records only, no data. Called as the front end's programs (front.PHASE1_PROGRAM, WIDEBAND_PROGRAM, PHASE2_PROGRAM):
+"""A fake Phase 1 subband, wideband step, Phase 2 and calibration check for tests/test_drive_front.py (the driver's front end,
+core/front.py): records only, no data. Called as the front end's programs (front.PHASE1_PROGRAM, WIDEBAND_PROGRAM,
+PHASE2_PROGRAM, CAL_CHECK):
 
     python tests/front_fake_phase.py phase1 --subband 18MHz --lst_label 07h --hour_date 2026-01-03 --run_label Run_X ...
-    python tests/front_fake_phase.py wideband --run_dir <Phase 1 root>/07h/2026-01-03/Run_X
+    python tests/front_fake_phase.py wideband --run_dir <Phase 1 root>/07h/2026-01-03/Run_X --defer_email
     python tests/front_fake_phase.py phase2 --lst 07h --date 2026-01-03 --run_label Science_X --defer_email ...
+    python tests/front_fake_phase.py calcheck <state json> <reference table> <plots dir> <bp_ramp.py>
 
-It reads its roots from the environment the front end sets (EXOPIPE_PHASE1_ROOT, EXOPIPE_PHASE2_ROOT, EXOPIPE_RAW_ROOT) and
-does what the plan says for this call. The plan: env FRONT_FAKE_PLAN, a JSON file {stage: [outcome of attempt 1, of attempt 2,
-...]} (stage: p1.<subband>, wb, p2; the last outcome repeats; absent: 'done'). Outcomes:
+It reads its roots from the environment the front end sets (EXOPIPE_PHASE1_ROOT, EXOPIPE_PHASE2_ROOT,
+EXOPIPE_PHASE2_WORK_ROOT, EXOPIPE_JUPITER_ROOT, EXOPIPE_RAW_ROOT, EXOPIPE_PHASE1_SETTINGS) and does what the plan says for
+this call. The plan: env FRONT_FAKE_PLAN, a JSON file {stage: [outcome of attempt 1, of attempt 2, ...]} (stage: p1.<subband>,
+wb, p2; the last outcome repeats; absent: 'done'). Outcomes:
   done      phase1: ATTEMPT.json and COMPLETED.json (one attempt id) and an image in the archive subband directory, exit 0;
-            wideband: QA/refused_subbands.csv and QA/missing_subbands.csv as post_process_science writes them, exit 0;
-            phase2: <Phase 2 root>/<lst>/<date>/<label>/QA/email_deferred.json naming the hour, exit 0
-  refuse    phase1: REFUSED.json (step, reason, time) in the archive subband directory, exit 3; wideband: exit 3
+            wideband: QA/refused_subbands.csv, missing_subbands.csv, wideband_not_formed.csv (the bands with a refused
+            member) as post_process_science writes them, and with --defer_email its report QA/wideband_email_deferred.json,
+            exit 0; phase2: <Phase 2 work root>/<lst>/<date>/<label>/QA/email_deferred.json naming the hour and a few
+            products (a nested file, a link), exit 0
+  refuse    phase1: REFUSED.json (step, reason, time, kind 'gate') in the archive subband directory, exit 3; wideband: exit 3
+  refuse_error  phase1: REFUSED.json of kind 'error' (an unexpected exception), exit 3
   fail      exit 1 (phase1: ATTEMPT.json written, no COMPLETED.json)
   hollow    exit 0 and no record of this attempt (phase1: ATTEMPT.json only; wideband: nothing; phase2: nothing)
+  missing   wideband: as done, with 82MHz named in missing_subbands.csv
+  extraband wideband: as done, with Green named in wideband_not_formed.csv
+calcheck: prints "OK <the state's bandpass> | fake" when the state's status is 'successful', else "REJECT ...".
 Each call appends one JSON line to calls.jsonl beside the plan: the stage, the attempt, the outcome, argv and the roots.
 """
 import argparse
@@ -38,6 +47,17 @@ def _wjson(path, obj):
 
 def main():
     kind = sys.argv[1]
+    if kind == 'calcheck':
+        state, ref = sys.argv[2], sys.argv[3]
+        st = json.load(open(state))
+        calls = os.path.join(os.path.dirname(os.environ['FRONT_FAKE_PLAN']), 'calls.jsonl')
+        with open(calls, 'a') as f:
+            f.write(json.dumps({'stage': 'cal', 'argv': sys.argv[1:], 'gsi_home': os.environ.get('GSI_HOME')}) + '\n')
+        if st.get('status') == 'successful' and st.get('bandpass'):
+            print(f'OK {st["bandpass"]} | fake (reference {ref})')
+        else:
+            print(f'REJECT {st.get("role")} status={st.get("status")}')
+        return 0
     p = argparse.ArgumentParser()
     for a in ('--subband', '--lst_label', '--hour_date', '--run_label', '--bp_table', '--xy_table', '--run_dir', '--lst',
               '--date', '--phase1_wait_max'):
@@ -52,18 +72,21 @@ def main():
     n = sum(1 for l in open(calls) if json.loads(l)['stage'] == stage) if os.path.exists(calls) else 0
     seq = plan.get(stage) or ['done']
     outcome = seq[min(n, len(seq) - 1)]
-    roots = {k: os.environ.get(f'EXOPIPE_{k.upper()}_ROOT') for k in ('phase1', 'phase2', 'raw')}
+    roots = {k: os.environ.get(f'EXOPIPE_{k.upper()}_ROOT') for k in ('phase1', 'phase2', 'phase2_work', 'jupiter', 'raw')}
+    settings = json.loads(os.environ['EXOPIPE_PHASE1_SETTINGS']) if os.environ.get('EXOPIPE_PHASE1_SETTINGS') else None
     with open(calls, 'a') as f:
         f.write(json.dumps({'stage': stage, 'attempt': n + 1, 'outcome': outcome, 'argv': sys.argv[1:], 'roots': roots,
+                            'settings': settings,
                             'rest': rest, 'casalog': os.environ.get('CASALOGFILE'),
                             'pythonpath0': (os.environ.get('PYTHONPATH') or '').split(os.pathsep)[0]}) + '\n')
     from exopipe.common import exclusions as ex
     if kind == 'phase1':
         sb_dir = os.path.join(roots['phase1'], args.lst_label, args.hour_date, args.run_label, args.subband)
         att = f'{args.subband}-{time.time():.6f}'
-        if outcome == 'refuse':
-            _wjson(os.path.join(sb_dir, ex.REFUSAL_RECORD), {'step': 'setup', 'reason': 'antenna lookup failed (fake)',
-                                                              'time_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ')})
+        if outcome in ('refuse', 'refuse_error'):
+            k = 'gate' if outcome == 'refuse' else 'error'
+            _wjson(os.path.join(sb_dir, ex.REFUSAL_RECORD), {'step': 'setup', 'reason': f'antenna lookup failed (fake {k})',
+                                                              'kind': k, 'time_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ')})
             return ex.REFUSED_EXIT_CODE
         _wjson(os.path.join(sb_dir, ex.ATTEMPT_RECORD), {'attempt_id': att})
         if outcome == 'fail':
@@ -80,13 +103,20 @@ def main():
             return {'refuse': ex.REFUSED_EXIT_CODE, 'fail': 1, 'hollow': 0}[outcome]
         dirs = {os.path.basename(x): x for x in glob.glob(os.path.join(args.run_dir, '*MHz'))}
         refused = ex.phase1_refused_subbands(dirs)
+        missing = {'82MHz': 'no Phase 1 directory (fake)'} if outcome == 'missing' else {}
         os.makedirs(os.path.join(args.run_dir, 'QA'), exist_ok=True)
-        for name, rows in (('refused_subbands.csv', refused), ('missing_subbands.csv', {})):
+        for name, rows in (('refused_subbands.csv', refused), ('missing_subbands.csv', missing)):
             with open(os.path.join(args.run_dir, 'QA', name), 'w', newline='') as f:
                 w = csv.writer(f)
                 w.writerow(['subband', 'reason', 'bands_not_formed'])
                 for sb in sorted(rows):
                     w.writerow([sb, rows[sb], ''])
+        bands = sorted(ex.wideband_bands_not_formed(set(refused) | set(missing)) | ({'Green'} if outcome == 'extraband'
+                                                                                     else set()))
+        ex.write_wideband_not_formed(os.path.join(args.run_dir, 'QA', 'wideband_not_formed.csv'),
+                                     [(b, 'all', 'a member refused (fake)') for b in bands])
+        if args.defer_email:
+            _wjson(os.path.join(args.run_dir, 'QA', 'wideband_email_deferred.json'), {'subject': 'fake', 'html': ''})
         return 0
     # phase2: reads Phase 1 where the root rule puts it (the latest Run_* per subband, as phase2_controller does)
     if outcome in ('fail', 'hollow'):
@@ -95,10 +125,14 @@ def main():
     if not runs:
         print(f'fake phase2: no Phase 1 run under {roots["phase1"]}/{args.lst}/{args.date}', flush=True)
         return 1
-    run_dir = os.path.join(roots['phase2'], args.lst, args.date, args.run_label)
+    run_dir = os.path.join(roots['phase2_work'], args.lst, args.date, args.run_label)
     _wjson(os.path.join(run_dir, 'QA', 'email_deferred.json'),
            {'run_command': ' '.join(sys.argv), 'run_duration': 1.0, 'lst': args.lst, 'date': args.date,
             'phase1_runs': runs})
+    os.makedirs(os.path.join(run_dir, 'Red', 'I'), exist_ok=True)
+    with open(os.path.join(run_dir, 'Red', 'I', 'fake.fits'), 'wb') as f:
+        f.write(os.urandom(4096))
+    os.symlink('fake.fits', os.path.join(run_dir, 'Red', 'I', 'latest.fits'))
     return 0
 
 

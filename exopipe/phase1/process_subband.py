@@ -613,13 +613,21 @@ def run_stage_peel(args):
             logger.info(f"DONE: Peel Sky Sources")
 
         if org_args and org_args.peel_rfi:
+            rfi_env = dict(peel_env)
+            # production's (ORCA orca/tasks/subband_tasks.py:590-593): PEELING_PARAMS['rfi_ld_library_path'] first on
+            # LD_LIBRARY_PATH of the ttcal_dev peel (/opt/lib: a consistent casacore 7 set; since 2026-09-05 the linker
+            # cache prefers an ABI-incompatible /opt/carta-casacore). Set by front.PHASE1_SETTINGS (phase_roots); v2's
+            # pipeline_config (pinned to its production text) has no such key, so a run without it is unchanged.
+            ld = config.PEELING_PARAMS.get('rfi_ld_library_path')
+            if ld:
+                rfi_env["LD_LIBRARY_PATH"] = ":".join(p for p in (ld, rfi_env.get("LD_LIBRARY_PATH")) if p)
             cmd = (
                 f"source ~/.bashrc && conda activate {config.PEELING_PARAMS['rfi_env']} && "
                 f"ttcal.jl zest {ms} {config.PEELING_PARAMS['rfi_model']} "
                 f"{config.PEELING_PARAMS['args']}"
             )
             logger.info(f"START: Peel RFI Sources")
-            subprocess.run(cmd, shell=True, check=True, executable='/bin/bash', env=peel_env)
+            subprocess.run(cmd, shell=True, check=True, executable='/bin/bash', env=rfi_env)
             logger.info(f"DONE: Peel RFI Sources")
 
     except Exception as e:
@@ -1373,7 +1381,9 @@ def run_stage_hour(args):
     such a task does nothing; then, only when every peel ended 0 (the Image job's afterok), `--mode image` (logs/Image.log).
     The hour is --lst_label and --hour_date (hour_utc_range: pipeline_controller's rule) unless --start_time and --end_time
     are given. Exit: the image stage's (0 complete: its archive step wrote COMPLETED.json; exclusions.REFUSED_EXIT_CODE
-    refused: REFUSED.json written), setup's (a refusal; 0 for the skipped 13 MHz), or 1 (a failed peel, a bad hour)."""
+    refused: REFUSED.json written), setup's (a refusal; 0 for the skipped 13 MHz), or 1 (a failed peel, a bad hour). Any
+    exit but 0 removes this node's /fast work directory of the subband-hour (remove_hour_work_dir): a failed attempt leaves
+    nothing on the node (the archive directory on Lustre keeps its records and logs)."""
     if not (args.start_time and args.end_time):
         if not (args.lst_label and getattr(args, 'hour_date', None)):
             logger.error("--mode hour needs --lst_label and --hour_date (or --start_time and --end_time)")
@@ -1385,7 +1395,12 @@ def run_stage_hour(args):
             sys.exit(1)
     logger.info(f"--- HOUR MODE ({args.subband} | {args.lst_label} | {args.start_time} to {args.end_time} | "
                 f"{args.run_label}) ---")
-    work_dir = run_stage_setup(args, submit=False)
+    try:
+        work_dir = run_stage_setup(args, submit=False)
+    except SystemExit as e:
+        if e.code not in (0, None):
+            remove_hour_work_dir(args)
+        raise
     log_dir = os.path.join(config.LUSTRE_ARCHIVE_DIR, args.lst_label, _obs_date(args.start_time), args.run_label,
                            args.subband, "logs")
     os.makedirs(log_dir, exist_ok=True)
@@ -1423,6 +1438,7 @@ def run_stage_hour(args):
         if failed:
             logger.error(f"Peel failed for {len(failed)} of {n_sets} sets (task, exit): {failed[:20]}; no image (the "
                          f"Image job's afterok); this attempt does not complete")
+            remove_hour_work_dir(args)
             sys.exit(1)
     else:
         logger.info(f"Peel: neither --peel_sky nor --peel_rfi; the {n_sets} sets are not peeled")
@@ -1430,7 +1446,32 @@ def run_stage_hour(args):
     rc = p.wait()
     out.close()
     logger.info(f"Image stage ended with exit {rc} (log {log_dir}/Image.log)")
+    if rc != 0:
+        remove_hour_work_dir(args)
     sys.exit(rc)
+
+
+def remove_hour_work_dir(args):
+    """--mode hour, an attempt that did not complete: remove this node's work directory of the subband-hour
+    (<NVME_WORK_ROOT>/<lst>/<date>/<run label>/<subband>, as run_stage_setup names it), and only that. Returns the path
+    removed, or None (none there, or a path that is not of that form: nothing is removed)."""
+    if not (args.lst_label and args.start_time and args.run_label and args.subband):
+        return None
+    work_dir = os.path.join(NVME_WORK_ROOT, args.lst_label, _obs_date(args.start_time), args.run_label, args.subband)
+    root = os.path.realpath(NVME_WORK_ROOT)
+    real = os.path.realpath(work_dir)
+    if not real.startswith(root.rstrip("/") + "/") or len(os.path.relpath(real, root).split(os.sep)) != 4:
+        logger.error(f"not removing {work_dir}: not a work directory <{NVME_WORK_ROOT}>/<lst>/<date>/<run>/<subband>")
+        return None
+    if not os.path.isdir(real):
+        return None
+    try:
+        shutil.rmtree(real)
+    except OSError as e:
+        logger.error(f"the work directory {real} of this failed attempt could not be removed: {e}")
+        return None
+    logger.info(f"Removed this node's work directory of the failed attempt: {real}")
+    return real
 
 
 # =============================================================================
@@ -1439,7 +1480,7 @@ def run_stage_hour(args):
 
 if __name__ == "__main__":
     from exopipe.common import phase_roots
-    phase_roots.apply()   # the driver front end's roots (EXOPIPE_PHASE1_ROOT, EXOPIPE_PHASE2_ROOT); unset: no change
+    phase_roots.apply()   # the driver front end's roots and Phase 1 settings (EXOPIPE_*); unset: no change
     parser = argparse.ArgumentParser(description="OVRO-LWA Per-Subband Pipeline Worker")
 
     parser.add_argument("--mode", default="setup", choices=["setup", "peel", "image", "hour"])

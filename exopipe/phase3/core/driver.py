@@ -25,8 +25,9 @@ chain's closing steps (runner.CHAIN_FINALLY: the hour's email).
 EACH PASS (tick, once a minute under `drive loop`):
   1. requests of `drive add` / `drive retry` (files under requests/; the loop is the only writer of the hour records);
   2. discovery (driver.FIRST_NIGHT set): every hour <LST>_<date>, date >= FIRST_NIGHT, whose latest Phase 2 run (under
-     front.roots()['phase2'], the root rule) holds driver.PHASE2_READY_FILE (Phase 2's last write in per-hour mode) enters
-     as a 'night' hour (an hour not ready is looked at again after a delay doubling up to driver.DISCOVER_BACKOFF_MAX_S);
+     paths.PHASE2_ROOT; with front.ENABLED under the front end's Phase 2 root, front.roots()['phase2']) holds
+     driver.PHASE2_READY_FILE (Phase 2's last write in per-hour mode) enters as a 'night' hour (an hour not ready is looked
+     at again after a delay doubling up to driver.DISCOVER_BACKOFF_MAX_S);
   3. squeue once (a failed squeue: nothing is done this pass); sacct for the jobs that ended (state, exit, elapsed, peak memory,
      node: recorded per submission, requirement 8 of the design);
   4. each hour in flight, from its record: the first step not done, no-input or cells-refused is the open step. A live job
@@ -46,14 +47,16 @@ Each hour record is written as soon as a submission, cancellation or runner job 
 Every pass with --dry-run prints the actions and the sbatch command lines, submits and cancels nothing and writes nothing.
 
 THE FRONT END (core/front.py; front.ENABLED). An hour added while it is enabled first runs v2 Phase 1 for each subband, the
-wideband step and Phase 2 with --defer_email, each a stage job with its own record, resubmission and refusal record (state
-'front', a window place of its tier); then it waits for its Phase 3 chain as above. Phase 1, Phase 2 and discovery share one
-root rule (front.roots: the test roots in the refactor window, the production roots after the cutover); the chain of such an
-hour reads its own roots (front.chain_forward).
+wideband step, Phase 2 with --defer_email on node-local /fast and the copy-out of its run to the Phase 2 root, each a stage job
+with its own record, resubmission and refusal record (state 'front', a window place of its tier); then it waits for its Phase
+3 chain as above. An hour added with `drive add --phase1-root` (ORCA's Phase 1 output of a production night) enters at the
+wideband step. The front end and, when it is enabled, discovery share one root rule (front.roots: the test roots in the
+refactor window, the production roots after the cutover); the chain of such an hour reads its own roots
+(front.chain_forward).
 
 Not here (design, other items): page-build coalescing (the publish builder: the chain's pages step is the build request); the
 Phase 1 deadline alarm and the discovery of raw hours (the front end runs the hours added to it); Slurm configuration (plan
-step 1: partitions, CpuSpecList, licences).
+step 1: partitions, CpuSpecList, licenses).
 """
 import datetime
 import fcntl
@@ -205,13 +208,17 @@ class Lock:
             self.fd = None
 
 
-def request(action, epochs, tier=None):
+def request(action, epochs, tier=None, phase1_root=None):
     """`drive add` / `drive retry`: a request file the driver applies at its next pass (it is the only writer of the hour
-    records). Returns its path."""
+    records). phase1_root (`drive add --phase1-root`): the hours enter the front end at the wideband step, from the Phase 1
+    run under that root (front.start). Returns its path."""
     d = os.path.join(root(), 'requests')
     p = os.path.join(d, f'{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}_{_host()}_{os.getpid()}_{os.urandom(4).hex()}_'
                         f'{action}.json')     # unique: two requests of one process in one second never share a file
-    _wjson(p, {'action': action, 'epochs': list(epochs), 'tier': tier, 'made': _now(), 'by': getpass.getuser()})
+    q = {'action': action, 'epochs': list(epochs), 'tier': tier, 'made': _now(), 'by': getpass.getuser()}
+    if phase1_root:
+        q['phase1_root'] = os.path.abspath(phase1_root)
+    _wjson(p, q)
     return p
 
 
@@ -1127,11 +1134,11 @@ def submit_waiting(ps, hours):
 # discovery, requests, accounting, periodic jobs
 # ---------------------------------------------------------------------------------------------------------------------
 
-def phase2_ready(lst, date):
-    """(ready, phase-2 run dir or None, why): the hour's latest Phase 2 run under front.roots()['phase2'] (the root rule:
-    where v2 Phase 2 writes) holds driver.PHASE2_READY_FILE naming this hour."""
-    from exopipe.phase3.core import front, inputs
-    sci = inputs.latest_science_dir(lst, date, front.roots()['phase2'])
+def phase2_ready(lst, date, phase2_root=None):
+    """(ready, phase-2 run dir or None, why): the hour's latest Phase 2 run (under phase2_root; None: paths.PHASE2_ROOT) holds
+    driver.PHASE2_READY_FILE naming this hour."""
+    from exopipe.phase3.core import inputs
+    sci = inputs.latest_science_dir(lst, date, phase2_root) if phase2_root else inputs.latest_science_dir(lst, date)
     if not sci:
         return False, None, 'no Phase 2 run directory'
     p = os.path.join(sci, _cfg().driver.PHASE2_READY_FILE)
@@ -1144,13 +1151,20 @@ def phase2_ready(lst, date):
 
 
 def discover(ps, hours, known):
+    """Hours whose Phase 2 ended (phase2_ready) under paths.PHASE2_ROOT, added as 'night' hours. With front.ENABLED the root is
+    the front end's Phase 2 root instead (front.roots()['phase2']: the test root in the refactor window, where its Phase 2
+    runs land), and the hour's chain is told that one root (h['roots'], front.chain_forward); front.ENABLED False: as
+    before the front end (paths.PHASE2_ROOT, no root passed)."""
     cfg = _cfg()
     first = cfg.driver.FIRST_NIGHT
     if not first:
         return
-    from exopipe.phase3.core import cells, front
-    rts = front.roots()                             # the root rule (config/shared.py paths): where v2 Phase 2 writes
-    p2 = rts['phase2']
+    from exopipe.phase3.core import cells
+    own = None
+    if cfg.front.ENABLED:
+        from exopipe.phase3.core import front
+        own = front.roots()['phase2']
+    p2 = own or cfg.paths.PHASE2_ROOT
     now, poll, cap = time.time(), float(cfg.driver.POLL_S), float(cfg.driver.DISCOVER_BACKOFF_MAX_S)
     for lst in cells.LSTS:
         d = os.path.join(p2, lst)
@@ -1165,7 +1179,7 @@ def discover(ps, hours, known):
             nxt = _NOT_READY.get(epoch)
             if nxt and now < nxt[0]:
                 continue                           # not ready at the last look: looked at again after its back-off delay
-            ok, sci, _ = phase2_ready(lst, date)
+            ok, sci, _ = phase2_ready(lst, date, own) if own else phase2_ready(lst, date)   # disabled: the call as before
             if not ok:
                 delay = min(cap, 2 * nxt[1] if nxt else poll)
                 _NOT_READY[epoch] = (now + delay, delay)
@@ -1173,7 +1187,8 @@ def discover(ps, hours, known):
             _NOT_READY.pop(epoch, None)
             h = new_hour(epoch, 'night', 'discovered')
             h['phase2_run'] = sci
-            h['roots'] = {'phase1': rts['phase1'], 'phase2': p2}   # its chain reads them (front.chain_forward)
+            if own:
+                h['roots'] = {'phase2': own}       # its chain reads that Phase 2 root (front.chain_forward)
             hours[epoch] = h
             known.add(epoch)
             ps.changed.add(epoch)
@@ -1196,14 +1211,14 @@ def apply_requests(ps, hours, known):
             continue
         for epoch in q.get('epochs') or []:
             if q['action'] == 'add':
-                add_hour(ps, hours, known, epoch, q.get('tier') or 'backlog', 'add')
+                add_hour(ps, hours, known, epoch, q.get('tier') or 'backlog', 'add', q.get('phase1_root'))
             elif q['action'] == 'retry':
                 retry_hour(ps, hours, epoch)
         done.append(p)
     return done
 
 
-def add_hour(ps, hours, known, epoch, tier, source):
+def add_hour(ps, hours, known, epoch, tier, source, phase1_root=None):
     if epoch in hours:
         ps.out(f'{epoch}: already known ({hours[epoch]["state"]}); not added')
         return
@@ -1211,10 +1226,13 @@ def add_hour(ps, hours, known, epoch, tier, source):
         ps.out(f'{epoch}: already finished; use `drive retry` to run it again')
         return
     h = new_hour(epoch, tier, source)
+    if phase1_root:
+        h['phase1_root'] = phase1_root             # the front end starts it at the wideband step (front.start)
     hours[epoch] = h
     known.add(epoch)
     ps.changed.add(epoch)
-    ps.act(f'ADD {epoch} ({tier})')
+    ps.act(f'ADD {epoch} ({tier})' + (f': enters at the wideband step from the Phase 1 root {phase1_root}' if phase1_root
+                                      else ''))
 
 
 def retry_hour(ps, hours, epoch):
