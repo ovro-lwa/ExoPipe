@@ -68,6 +68,10 @@ ended at the front's 900 s forward timeout with 502.
    build's time limit is not stopped (the wait is not counted); a front restarted while a page's entry is refused adopts the
    page's backend and keeps its saved states (a crash of it is restored on its entry of before), until the entry is valid
    again or leaves a valid registry; a promotion that fails deletes the older saved state.
+14. Version holds (test_version_holds; the daily retire, drive.py PERIODIC): a page built on version A keeps A through a
+   retire after B is published, and a crash replacement restores A's saved state and finds A; once the page is rebuilt on B
+   and its state replaced, retire deletes A; a stale hold (its backend ended, no saved state) never keeps a version; an
+   adopted backend of older code is held by the new front (every version while it runs, then its saved state's).
 """
 import collections
 import contextlib
@@ -76,6 +80,7 @@ import fcntl
 import http.client
 import json
 import os
+import pickle
 import re
 import shutil
 import signal
@@ -2366,6 +2371,181 @@ def test_moved():
         be.stop_all()
 
 
+def test_version_holds():
+    """14. The daily retire of old run versions (drive.py PERIODIC every_h 24) never deletes a version a built page reads: a
+    page backend holds the version it built on (R/<vid>/holds/page_*.json) while it runs or its page's saved state references
+    the version. A page built on A stays served after B is published and retire runs (A kept); a crash replacement loads the
+    saved state of A and finds A; once the page is rebuilt on B and its state replaced, retire deletes A; a stale hold (its
+    backend ended, no saved state) never keeps a version; a backend of older code adopted by a new front (no holds of its own)
+    is held by the front: every version of its run while it runs, then only the version its saved state references."""
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.lib.serve import page_state
+    from exopipe.phase3.lib.serve import versions
+    J = CFG.serve.SUBLST_JOURNALS[0]
+    host = socket.gethostname()
+
+    def version(U, tag, first=False):
+        v = versions.begin(U, note=f'test {tag}')
+        os.makedirs(os.path.join(v.run, J))
+        with open(os.path.join(v.run, 'a.txt'), 'w') as f:
+            f.write(tag * 100)
+        with open(os.path.join(v.run, J, 'judgements.jsonl'), 'w') as f:
+            f.write('{"source_id": "J0", "action": "classify"}\n')
+        if first:
+            versions.publish(U, v)
+        else:
+            rec = versions.seal(v)
+            with versions.journal_locks(U, [J]):
+                versions.switch(U, v, record=rec)
+        return v
+
+    def page_holds(v):
+        d = os.path.join(v.dir, 'holds')
+        return sorted(f for f in os.listdir(d) if f.startswith('page_')) if os.path.isdir(d) else []
+
+    def plan(U):
+        return {v.vid: (act, why) for v, act, why in versions.retention(U, keep=1)}
+
+    def retire(U):
+        return versions.retire(U, keep=1, plan=versions.retire(U, keep=1)['plan'])
+
+    d = os.path.join(TMP, 'vh')
+    U = os.path.join(d, 'Run_SLSTB')
+    os.makedirs(d)
+    vA = version(U, 'A', first=True)
+    R = os.path.realpath(vA.root)
+    code = os.path.join(d, 'page_v.py')
+    with open(code, 'w') as f:
+        f.write(PAGE_VERSION)
+    reg, sdir = os.path.join(d, 'reg.json'), os.path.join(TMP, 'state_vh')
+
+    def pages(title):
+        return [{'id': 'vh', 'kind': 'review', 'code': code,
+                 'argv': ['--run', U, '--labels-dir', os.path.join(U, J), '--title', title]}]
+    write_registry(reg, pages('V'))
+    st = TP.Store(reg, builds=False)
+    be = TP.Backends(reg, sock_dir=os.path.join(TMP, 'svh'), python=sys.executable, store=st, build_wait_s=20.0, tick_s=0.1,
+                     report_s=600.0, retire_grace_s=0.3, state_dir=sdir, hold_sweep_s=0.5, **HOST_MEM)
+    sp = TP.state_path(be.state_dir, ('vh', False))              # the page's saved state (the review listener)
+
+    def get():
+        s, _h, b = TP.front_request(st, be, False, 'GET', '/p/vh/', {})
+        return s, b
+    try:
+        check('holds: the page of the versioned run is built on A and its state saved',
+              wait_for(lambda: 'vh' in be.active, 30) and wait_for(lambda: os.path.exists(sp), 10), be.failures)
+        b1 = be.active['vh'].pid
+        s, b = get()
+        h1 = re.sub(r'[^A-Za-z0-9._-]', '_', f'page_{host}_vh_review_{b1}') + '.json'
+        meta = page_state.read_meta(sp)
+        check('holds: the backend holds A (a page hold naming it and the page\'s saved state); the saved state references A',
+              s == 200 and f'version={vA.vid}'.encode() in b and page_holds(vA) == [h1]
+              and json.load(open(os.path.join(vA.dir, 'holds', h1))).get('state') == sp
+              and meta.get('versions') == [[R, vA.vid]], (s, b[:80], page_holds(vA), meta.get('versions')))
+        # a stale hold: its backend ended (a dead pid), its saved state does not exist - never keeps A
+        p = subprocess.Popen([sys.executable, '-c', 'pass'])
+        p.wait()
+        ghost = {'kind': TP.HOLD_KIND, 'page': 'ghost', 'listener': 'review', 'host': host, 'pid': p.pid, 'start': 1,
+                 'state': os.path.join(sdir, 'ghost_review.pkl'), 'utc': '2026-12-08T00:00:00Z', 'note': 'test'}
+        with open(os.path.join(TP.holds_dir(vA.dir), 'ghost.json'), 'w') as f:
+            json.dump(ghost, f)
+        check('holds: a hold whose backend ended and whose saved state does not exist is stale',
+              TP.page_hold_live(ghost, R, vA.vid) is False)
+        vB = version(U, 'B')
+        rows = plan(U)
+        out = retire(U)
+        s, b = get()
+        check('holds: B published, the page still served on A: retire (keep 1) keeps A ("held by review page vh"), deletes '
+              'nothing, and the page answers on A', rows[vA.vid][0] == 'keep' and 'review page vh' in rows[vA.vid][1]
+              and not out['retired'] and os.path.isdir(vA.dir) and s == 200 and f'version={vA.vid}'.encode() in b
+              and be.active['vh'].pid == b1, (rows, out, s, b[:80]))
+        # a crash: the backend killed; its hold stays live through the saved state; the replacement loads A's state
+        os.kill(b1, signal.SIGKILL)
+        check('holds: the hold of the killed backend stays live while the page\'s saved state references A',
+              wait_for(lambda: TP.proc_start_ticks(b1) is None, 10)
+              and TP.page_hold_live(json.load(open(os.path.join(vA.dir, 'holds', h1))), R, vA.vid), page_holds(vA))
+        s, b = get()
+        b2 = be.active['vh'].pid if 'vh' in be.active else None
+        h2 = re.sub(r'[^A-Za-z0-9._-]', '_', f'page_{host}_vh_review_{b2}') + '.json'
+        rows = plan(U)
+        check('holds: a crash replacement restores the saved state of A after B was published - it finds A, answers on A '
+              'and holds A itself; retire still keeps A', s == 200 and f'version={vA.vid}'.encode() in b
+              and b2 not in (None, b1) and (be.swaps.get('vh') or {}).get('restore') and h2 in page_holds(vA)
+              and rows[vA.vid][0] == 'keep', (s, b[:80], be.swaps.get('vh'), page_holds(vA), rows))
+        # the page rebuilt on B (its entry changed) and swapped in: its state now references B; A's holds go stale
+        write_registry(reg, pages('V2'))
+        check('holds: the page rebuilt on B is swapped in and its saved state references B',
+              wait_for(lambda: 'vh' in be.active and be.active['vh'].pid not in (b1, b2), 30)
+              and wait_for(lambda: f'version={vB.vid}'.encode() in get()[1], 10)
+              and wait_for(lambda: TP.state_versions(sp) == {(R, vB.vid)}, 10), (be.swaps.get('vh'), be.failures))
+        b3 = be.active['vh'].pid
+        check('holds: the replaced backend ended; the front removed the stale page holds of A (sweep) and B is held by the '
+              'new backend', wait_for(lambda: TP.proc_start_ticks(b2) is None, 15)
+              and wait_for(lambda: not page_holds(vA), 10) and any(f.endswith(f'_{b3}.json') for f in page_holds(vB)),
+              (page_holds(vA), page_holds(vB)))
+        rows = plan(U)
+        out = retire(U)
+        s, b = get()
+        check('holds: retire now deletes A - the stale hold left in it (its backend ended, no saved state) does not keep it - '
+              'and the page answers on B', rows[vA.vid][0] == 'retire' and out['retired'] == [vA.vid]
+              and not os.path.exists(vA.dir) and s == 200 and f'version={vB.vid}'.encode() in b, (rows, out, s, b[:80]))
+        try:
+            TP.take_holds('vh', 'review', sp, versions={(R, vA.vid)})
+            gone = False
+        except TP.VersionGone:
+            gone = True
+        check('holds: holding a retired version (a saved state of it restored) raises VersionGone - the restore is refused and '
+              'the page built - and writes no hold', gone and not os.path.exists(vA.dir))
+    finally:
+        be.stop_all()
+
+    # a backend of older code adopted by a new front: its report has no 'holds'; the front holds for it
+    U2 = os.path.join(d, 'old', 'Run_SLSTB')
+    os.makedirs(os.path.dirname(U2))
+    vX = version(U2, 'X', first=True)
+    vY = version(U2, 'Y')
+    vZ = version(U2, 'Z')
+    R2 = os.path.realpath(vX.root)
+    sdir2 = os.path.join(TMP, 'state_vh2')
+    st2 = TP.state_path(sdir2, ('old', False))
+    os.makedirs(sdir2)
+    with open(st2, 'wb') as f:                                 # the META of a page saved by older code: no 'versions'
+        pickle.dump({'format': page_state.FORMAT, 'entry': entry('old', code, U2),
+                     'labels_real': os.path.realpath(os.path.join(vX.run, J))}, f)
+    proc = subprocess.Popen(['sleep', '120'])
+    try:
+        bo = TP._Backend('old', None, ['review'], 'x.sock', 'x.log', proc.pid, TP.proc_start_ticks(proc.pid))
+        bo.report = {'page': 'old', 'pid': proc.pid}
+        bn = TP._Backend('new', None, ['review'], 'y.sock', 'y.log', proc.pid, TP.proc_start_ticks(proc.pid))
+        bn.report = {'page': 'new', 'pid': proc.pid, 'holds': {}}
+        bl = TP._Backend('late', None, ['review'], 'z.sock', 'z.log', proc.pid, TP.proc_start_ticks(proc.pid))
+        front = types.SimpleNamespace(state_dir=sdir2, _holds_t=1.0)
+        TP.Backends._holds_round(front, [bo, bn, bl], {'old': entry('old', code, U2), 'new': entry('new', code, U2)})
+        ho = re.sub(r'[^A-Za-z0-9._-]', '_', f'page_{host}_old_review_{proc.pid}') + '.json'
+        rows = plan(U2)
+        check('holds: a new front holds every version of an adopted backend of older code (its report has no \'holds\'), none '
+              'for a backend of the new code, and looks again at the next tick at one whose report has not come',
+              all(page_holds(v) == [ho] for v in (vX, vY, vZ)) and all(a == 'keep' for a, _w in rows.values())
+              and front._holds_t == 0.0, ([page_holds(v) for v in (vX, vY, vZ)], rows, front._holds_t))
+        proc.kill()
+        proc.wait()
+        rows = plan(U2)
+        other = TP.meta_versions({'entry': entry('old', code, U2), 'labels_real': os.path.join(U, J)})
+        check('holds: once that backend ended, only the version its saved state references (older code: its labels_real, '
+              'a version of its run\'s root - another root\'s is none) stays held', rows[vX.vid][0] == 'keep'
+              and 'review page old' in rows[vX.vid][1] and rows[vY.vid][0] == 'retire' and other == set(), (rows, other))
+        os.unlink(st2)
+        rows = plan(U2)
+        swept = TP.sweep_page_holds({R2})
+        check('holds: its saved state deleted, nothing keeps X; the sweep removes the three stale holds',
+              rows[vX.vid][0] == 'retire' and rows[vY.vid][0] == 'retire' and len(swept) == 3
+              and not any(page_holds(v) for v in (vX, vY, vZ)), (rows, swept))
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
 TEST_GAP = []
 
 
@@ -2386,6 +2566,7 @@ def main():
         test_review_fixes()
         test_deploy_fixes()
         test_moved()
+        test_version_holds()
         test_front_restart()
         test_hub_cutover()
         test_hub_cutover_rollback()

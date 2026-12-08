@@ -24,7 +24,9 @@ LAYOUT (name = basename(U); R = the VERSIONS ROOT, <dir>/<name><serve.RUN_VERSIO
                            after it was served
   R/<vid>/VERSION.json     seal(), written LAST and atomically: THE COMPLETION RECORD (name, version, sealed UTC, file and byte
                            counts, the manifest's sha256, the required paths and the caller's content checks with their results)
-  R/<vid>/holds/<id>.json  hold(): a reader of the version (a build that reads it); retire() never deletes a held version
+  R/<vid>/holds/<id>.json  hold(): a reader of the version (a build that reads it); retire() never deletes a held version.
+                           page_<host>_<page>_<listener>_<pid>.json: a review-server page backend's (two_port.take_holds,
+                           kind 'page'; HOLDS)
   R/POINTER_LOG.jsonl      one line per switch (UTC, from, to, the switcher)
   R/CATCHUP_OWED.json      a switch whose catch-up of the old version's journal lines failed (owe_catchup): every later
                            begin/place/switch of U refuses and the old version is retained until catchup_done removes it
@@ -90,8 +92,8 @@ retries the owed catch-up before it builds.
 
 RETENTION (retire). Kept: the version the pointer names (and any version another link in U's directory names), the newest
 serve.RUN_VERSIONS_KEEP sealed versions (an adopted version without its manifest cannot be switched back to: it is not one of
-them, and it is kept until seal_adopted gives it one), every version with a live hold or a live builder (LEASES), the old
-version of an owed catch-up. Everything else - older versions and abandoned unsealed
+them, and it is kept until seal_adopted gives it one), every version with a live hold (LEASES; a review page's: HOLDS) or a
+live builder (LEASES), the old version of an owed catch-up. Everything else - older versions and abandoned unsealed
 builds - is retired, ONLY through a dry run first: retire(U) writes the plan (R/retire_plans/RETIRE_PLAN_<UTC>.json: the versions and
 their sizes) and deletes nothing; retire(U, plan=<that file>) re-derives the plan under the lock and refuses (nothing deleted)
 unless every planned version is still to be retired; each one is logged, then renamed out of R's names (R/.retiring_<vid>)
@@ -101,7 +103,12 @@ every adopted legacy run (keep_adopted); only a reviewed plan retires one.
 
 HOLDS. A build that reads other runs resolves each pointer ONCE (hold(): the version it names, held until the build ends) and
 reads that version's directory, so a switch during the build cannot mix two versions in it (CUTOVER_READINESS.md:333-344 (b),
-(d)).
+(d)). The review server's page backends hold the versions their pages read for as long as a page built on them is served or
+saved (lib/serve/two_port.py, "the version holds of the built pages"): a hold of kind 'page' names its backend (pid, start
+time) and the page's saved state, and is live while the backend runs or the saved state references the version (a crash
+replacement loads it; two_port.page_hold_live) - not by a lease. So a page built on version A keeps A after B is published,
+until its rebuild on B is swapped in and A's saved state is replaced or deleted; a page hold whose backend ended and whose
+state references another version is stale, and retention does not count it.
 """
 import contextlib
 import fcntl
@@ -1432,8 +1439,8 @@ def hold(U, note=''):
         v = served(U)                                  # either seen by it or made after it (then on the version U names)
         if v is None or not os.path.isdir(v.dir):
             raise Refusal(f'{U} names no version to hold now ({os.readlink(U) if os.path.islink(U) else "not a pointer"})')
-        d = v.path('holds')
-        os.makedirs(d, exist_ok=True)
+        from exopipe.phase3.lib.serve import two_port
+        d = two_port.holds_dir(v.dir)                  # group-writable: the review server's page backends hold here too
         who = me(note)
         path = os.path.join(d, f'{who["host"]}_{who["pid"]}_{time.time_ns()}.json')
         _atomic_json(path, who, place=False)
@@ -1547,6 +1554,15 @@ def _is_adopted(v):
     return v.vid.endswith('-adopted') or bool((v.record() or {}).get('adopted'))
 
 
+def _hold_live(h, v):
+    """A hold of version ``v`` keeps it: a review page backend's (kind 'page') while its backend runs or its saved state
+    references v (two_port.page_hold_live; HOLDS); any other while its holder is alive (LEASES)."""
+    if isinstance(h, dict) and h.get('kind') == 'page':
+        from exopipe.phase3.lib.serve import two_port
+        return two_port.page_hold_live(h, v.root, v.vid)
+    return alive(h)
+
+
 def retention(U, keep=None, keep_adopted=False):
     """[(Version, 'keep' | 'retire', why)] for every version of U, oldest first (see RETENTION). ``keep_adopted``: every
     adopted legacy run is kept too (the unattended retire, serve --retire-apply)."""
@@ -1562,7 +1578,7 @@ def retention(U, keep=None, keep_adopted=False):
     newest = {v.vid for v in done[-keep:]}
     out = []
     for v in vs:
-        live_holds = [h for _, h in v.holds() if alive(h)]
+        live_holds = [h for _, h in v.holds() if _hold_live(h, v)]
         b = v.builder()
         state = (v.record() or {}).get('state') or 'unsealed'
         if cur is not None and v.vid == cur.vid:
@@ -1572,8 +1588,10 @@ def retention(U, keep=None, keep_adopted=False):
         elif v.vid == owed:
             out.append((v, 'keep', f'its journal lines are owed to the served version ({OWED_FILE})'))
         elif live_holds:
-            out.append((v, 'keep', f'held by {len(live_holds)} reader(s), e.g. pid {live_holds[0].get("pid")} on '
-                                   f'{live_holds[0].get("host")}'))
+            h0 = live_holds[0]
+            page = f'review page {h0.get("page")} ({h0.get("listener")}), ' if h0.get('kind') == 'page' else ''
+            out.append((v, 'keep', f'held by {len(live_holds)} reader(s), e.g. {page}pid {h0.get("pid")} on '
+                                   f'{h0.get("host")}'))
         elif state == 'unsealed' and alive(b):
             out.append((v, 'keep', f'being built by pid {b.get("pid")} on {b.get("host")}'))
         elif v.vid in newest:

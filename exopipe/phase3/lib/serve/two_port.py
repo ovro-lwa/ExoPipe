@@ -56,6 +56,11 @@ version that rendered it: every label form of a page whose labels directory lies
 form carries its identity's stable ID and that identity maps onto the new build (lib/serve/label_identity.py mappable: its own
 page, renamed, or merged into another): then run_request resolves it onto that identity's page now. Lock files
 are group-writable (open_lock); one that cannot be opened is answered 503 naming the file and its owner.
+VERSION HOLDS (the daily retire of old run versions, drive.py PERIODIC): a page backend holds the version of its run its page
+reads - taken under the versions root's lock before the build reads anything, also the versions a switch during the build
+pointed at, and a restored state's versions - and the hold stays live while the backend runs or the page's saved state
+references the version (take_holds, page_hold_live), so retire never deletes a version a served, swapped-in or saved page
+reads; a backend of older code adopted by a front restart is held by the front (Backends._holds_round).
 At a registry change every built page is rebuilt (a new backend, above); until it is swapped in the page built before answers
 requests (STALE_HEADER says so), and only a GET carrying FRESH_HEADER waits (at most BUILD_WAIT_S) for the rebuilt page. A build
 also builds the page's indices (its App.prime), so its first source page is as fast as the next (WEB SPEED step 2, 2026-10-30).
@@ -538,6 +543,7 @@ class Page:
         self.gen = None                       # the registry generation its build started at (Store._build)
         self.labels_real = None               # its labels directory resolved when its build started (Store._build): a run
                                               # version switched since makes it no longer current for a POST (Store.moved)
+        self.versions = None                  # [(R, vid)] of its run a page backend held for it (take_holds; its saved META)
 
 
 _BUILDS = iter(range(1, 1 << 62))            # every build's module name is its own: a rebuilt page and the one it replaces coexist
@@ -902,6 +908,232 @@ def post_lock(labels_dir, wait_s=None):
 
 
 # ---------------------------------------------------------------------------------------------------------------------------
+# the version holds of the built pages (lib/serve/versions.py HOLDS, RETENTION: retire never deletes a held version)
+# ---------------------------------------------------------------------------------------------------------------------------
+# A page backend holds every version of its run its page reads (take_holds): R/<vid>/holds/page_<host>_<page>_<listener>_
+# <pid>.json, a record of kind HOLD_KIND naming the backend (pid, start time) and the page's saved state (state_path). The hold
+# is LIVE (page_hold_live) while that backend runs or that saved state references the version - a crash replacement loads it -
+# so a page built on version A keeps A after B is published, and A is released once a rebuild on B is swapped in and its state
+# replaces A's (or the state is deleted) and the backend that built on A has ended. Retire judges liveness under the versions
+# root's lock, where holds are taken: the pid with its start time names one process and the state's META says which versions
+# it reads, so a stale hold never becomes live again by itself (a later state referencing the version is written by a backend
+# that holds the version under the lock first).
+HOLD_KIND = 'page'                       # versions.retention: a hold of this kind is live by page_hold_live, not by its lease
+HOLD_SWEEP_S = 300.0                     # s between the front's rounds over the page holds (Backends._holds_round)
+
+
+class VersionGone(RuntimeError):
+    """A version a page would read (a saved state's) is no longer under its versions root (retired), or a run names none."""
+
+
+def run_of(entry):
+    """The --run of a review page's entry, or None."""
+    a = (entry or {}).get('argv') or []
+    i = a.index('--run') + 1 if '--run' in a else len(a)
+    return a[i] if i < len(a) else None
+
+
+def version_of(path):
+    """(versions root R, vid) of the version ``path`` resolves into now (in_version), or None (not a versioned run)."""
+    iv = in_version(path) if path else None
+    return (iv[0], iv[1]) if iv else None
+
+
+def meta_versions(meta):
+    """{(R, vid)} a saved page reads, from its META: 'versions' (what its build held), else - a page saved by a backend that
+    held nothing (before page holds) - the version of its labels directory resolved at its build ('labels_real'), when that
+    is a version of its run's versions root (else none: a restore of it is refused, Store._restore)."""
+    if meta.get('versions') is not None:
+        return {(str(r), str(v)) for r, v in meta['versions']}
+    v, r = version_of(meta.get('labels_real')), version_of(run_of(meta.get('entry')))
+    return {v} if v and r and v[0] == r[0] else set()
+
+
+_STATE_VERSIONS = {}                     # state file -> ((inode, size, mtime ns), its meta_versions)
+
+
+def state_versions(path):
+    """meta_versions of the saved page ``path``: set() when there is none or it is no saved page (a load would refuse it);
+    None when it exists but cannot be read here (counted as referencing: page_hold_live keeps the version)."""
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return set()
+    except OSError:
+        return None
+    sig = (st.st_ino, st.st_size, st.st_mtime_ns)
+    hit = _STATE_VERSIONS.get(path)
+    if hit is not None and hit[0] == sig:
+        return hit[1]
+    try:
+        out = meta_versions(page_state.read_meta(path))
+    except FileNotFoundError:
+        return set()
+    except OSError:
+        return None
+    except Exception:                                          # noqa: BLE001 - not a saved page: nothing loads it
+        out = set()
+    if len(_STATE_VERSIONS) > 4096:
+        _STATE_VERSIONS.clear()
+    _STATE_VERSIONS[path] = (sig, out)
+    return out
+
+
+def page_hold_live(h, R, vid):
+    """True while the page hold ``h`` in version ``vid`` of versions root R keeps it: its backend runs (pid with its start
+    time) or its saved state (h['state']) references the version (state_versions). A hold of another host is live: neither
+    can be looked at from here (its host's front removes it once stale, sweep_page_holds)."""
+    if h.get('host') != socket.gethostname():
+        return True
+    pid, start = h.get('pid'), h.get('start')
+    if pid is not None and start is not None and proc_start_ticks(pid) == start:
+        return True
+    vs = state_versions(h['state']) if h.get('state') else set()
+    return vs is None or (os.path.realpath(R), vid) in {(os.path.realpath(r), v) for r, v in vs}
+
+
+def holds_dir(vdir):
+    """<vdir>/holds, created group-writable (setgid 0o2775, as open_lock's directories: the serve, the hub and the retire may
+    run as different users of one group, and retire deletes the directory with its version)."""
+    d = os.path.join(vdir, 'holds')
+    if not os.path.isdir(d):
+        os.makedirs(d, exist_ok=True)
+        with contextlib.suppress(OSError):
+            if os.stat(d).st_uid == os.geteuid():
+                os.chmod(d, 0o2775)
+    return d
+
+
+@contextlib.contextmanager
+def _root_lock(R):
+    """R/.lock exclusive: the lock versions.switch and versions.retire hold (versions._lock)."""
+    if not os.path.isdir(R):
+        raise VersionGone(f'versions root {R} does not exist')
+    fd = open_lock(os.path.join(R, '.lock'))
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def _write_hold(R, vid, rec):
+    """The hold file of ``rec`` in version vid (under R's lock); an existing one of the same name is kept. Returns (its path,
+    whether it was written now)."""
+    vdir = os.path.join(R, vid)
+    if not os.path.isdir(vdir):
+        raise VersionGone(f'version {vid} of {R} is no longer there (retired)')
+    d = holds_dir(vdir)
+    name = re.sub(r'[^A-Za-z0-9._-]', '_', f'page_{rec["host"]}_{rec["page"]}_{rec["listener"]}_{rec["pid"]}') + '.json'
+    path = os.path.join(d, name)
+    if os.path.exists(path):
+        return path, False
+    tmp = os.path.join(d, f'.{name}.{os.getpid()}.tmp')        # a dot name: versions.Version.holds never reads it
+    try:
+        with open(tmp, 'w') as f:
+            json.dump(rec, f, sort_keys=True)
+            f.flush()
+            os.fsync(f.fileno())
+        with contextlib.suppress(OSError):
+            os.chmod(tmp, 0o664)
+        os.replace(tmp, path)
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+    return path, True
+
+
+def _log_size(R):
+    try:
+        return os.path.getsize(os.path.join(R, 'POINTER_LOG.jsonl'))
+    except OSError:
+        return 0
+
+
+def take_holds(page, listener, state, run=None, versions=None, every=False, since=None, pid=None, start=None):
+    """Hold, under the versions root's lock (the lock retire decides and renames under: a hold is seen by retire or taken on
+    a version still there), for the page backend ``pid`` (default this process, with its start time): the version ``run``
+    names now; with ``every``, every version of its run; with ``since`` (an offset of R/POINTER_LOG.jsonl taken with an
+    earlier hold), every version a switch logged since pointed the run at (VersionGone when one is gone); or each of
+    ``versions`` ({(R, vid)}: a saved state's; VersionGone when one is gone). Returns ([(R, vid, hold file)], the log's size
+    now); ([], None) for a run that is not versioned. No hold this call wrote is left when it raises."""
+    rec = {'kind': HOLD_KIND, 'page': page, 'listener': listener, 'state': state, 'host': socket.gethostname(),
+           'pid': os.getpid() if pid is None else pid, 'utc': _utc(time.time()), 'note': f'two-port page {page} ({listener})'}
+    rec['start'] = proc_start_ticks(rec['pid']) if start is None else start
+    if versions is not None:
+        roots = sorted({R for R, _v in versions})
+    else:
+        v = version_of(run)
+        roots = [v[0]] if v else []
+    out, new, size = [], [], None
+    try:
+        for R in roots:
+            with _root_lock(R):
+                if versions is not None:
+                    want = sorted(vid for r, vid in versions if r == R)
+                elif every:
+                    want = sorted(x for x in os.listdir(R) if VERSION_ID_RE.match(x) and os.path.isdir(os.path.join(R, x)))
+                elif since is not None:
+                    want = set()
+                    with contextlib.suppress(FileNotFoundError):
+                        with open(os.path.join(R, 'POINTER_LOG.jsonl')) as f:
+                            f.seek(since)
+                            for line in f:
+                                with contextlib.suppress(ValueError):
+                                    want.add(json.loads(line).get('to'))
+                    want = sorted(x for x in want if x)
+                else:
+                    v = version_of(run)
+                    if v is None or v[0] != R:
+                        raise VersionGone(f'{run} names no version of {R} now')
+                    want = [v[1]]
+                for vid in want:
+                    path, made = _write_hold(R, vid, rec)
+                    out.append((R, vid, path))
+                    new += [path] if made else []
+                size = _log_size(R)
+    except BaseException:
+        release_holds(new)
+        raise
+    return out, size
+
+
+def release_holds(paths, stale_only=False):
+    """Remove hold files (``stale_only``: only those no longer live, page_hold_live). Returns the paths removed."""
+    gone = []
+    for p in paths:
+        try:
+            if stale_only:
+                with open(p) as f:
+                    h = json.load(f)
+                vdir = os.path.dirname(os.path.dirname(p))
+                if h.get('kind') != HOLD_KIND or page_hold_live(h, os.path.dirname(vdir), os.path.basename(vdir)):
+                    continue
+            os.unlink(p)
+            gone.append(p)
+        except (OSError, ValueError):
+            continue
+    return gone
+
+
+def sweep_page_holds(roots):
+    """Remove this host's stale page holds (page_hold_live False) in every version of the versions roots ``roots``. Returns
+    the paths removed."""
+    pre, paths = re.sub(r'[^A-Za-z0-9._-]', '_', f'page_{socket.gethostname()}_'), []
+    for R in sorted(roots):
+        try:
+            vids = [x for x in os.listdir(R) if VERSION_ID_RE.match(x)]
+        except OSError:
+            continue
+        for vid in vids:
+            d = os.path.join(R, vid, 'holds')
+            with contextlib.suppress(OSError):
+                paths += [os.path.join(d, f) for f in os.listdir(d) if f.startswith(pre) and f.endswith('.json')]
+    return release_holds(paths, stale_only=True)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
 # the page store
 # ---------------------------------------------------------------------------------------------------------------------------
 
@@ -1005,6 +1237,9 @@ class Store:
         self.want = []                        # the keys it builds (build_eager)
         self.saved = {}                       # key -> its saved state (page_state.save: path, bytes, save_s) or its error
         self.restored = {}                    # key -> how it was loaded from a saved state (load_s, from), or why not
+        self.state_dir = None                 # where a pinned store saves its pages (build_eager): its holds name the state
+        self.holds = {}                       # key -> [(R, vid, hold file)]: a pinned store's version holds (take_holds), kept
+                                              # until the process ends (live after it while its saved state references them)
         self.index_sig = {}                   # key -> its run's page-index manifest when its build ended (page_index_guard)
         self.reg_built = {}                   # key -> the registry state (registry_state) its build read its entry from
         self.host = {}                        # the server's own files this process runs ({path in REPO_ROOT: md5}, host_files)
@@ -1406,6 +1641,7 @@ class Store:
         to save_path; its front promotes the file once the backend serves). Returns the thread."""
         with self.lock:
             self.want = list(keys)
+            self.state_dir = state_dir
             bs = {k: self.building.setdefault(k, _Build(fg=False)) for k in keys}
 
         def run():
@@ -1437,7 +1673,8 @@ class Store:
         meta = {'code': pg.entry['code'], 'helpers': (self.code_report.get(key) or {}).get('helpers') or {}, 'env': pg.env,
                 'entry': pg.entry, 'inspect': key[1], 'built': pg.built, 'build_s': pg.build_s, 'prime_s': pg.prime_s,
                 'build_start': pg.build_start, 'labels_real': pg.labels_real, 'index_sig': self.index_sig.get(key),
-                'registry': self.reg_built.get(key)}
+                'registry': self.reg_built.get(key),
+                'versions': None if pg.versions is None else [list(x) for x in pg.versions]}
         try:
             info = dict(page_state.save(path, pg.mod, meta), path=path, at=_utc(time.time()))
         except Exception as exc:                               # noqa: BLE001 - not saved: a crash then rebuilds the page
@@ -1447,15 +1684,18 @@ class Store:
             self.saved[key] = info
 
     def _restore(self, key, b, state_dir):
-        """Load key from its saved state (state_path) in place of a build; page_state.StateRefused when it cannot be."""
+        """Load key from its saved state (state_path) in place of a build; page_state.StateRefused when it cannot be. A page
+        backend (pinned) first holds the versions the state reads (meta_versions; take_holds), and refuses a state whose
+        version is gone (retired) or, of a versioned run, that names none."""
         pid, inspect = key
         path = state_path(state_dir, key)
-        pg = None
+        pg = vers = None
         try:
             if not os.path.isfile(path):
                 raise page_state.StateRefused(f'no saved state {path}')
             try:
-                saved_entry = page_state.read_meta(path).get('entry')
+                meta0 = page_state.read_meta(path)
+                saved_entry = meta0.get('entry')
             except page_state.StateRefused:
                 raise
             except Exception as exc:                           # noqa: BLE001 - a file that cannot be read is refused
@@ -1463,9 +1703,19 @@ class Store:
             cur = self.reg.get(pid)
             if cur is None or build_key(saved_entry) != build_key(cur):     # a page id used again (p<port>), an entry changed
                 raise page_state.StateRefused(f'{path} was saved from another registry entry than {pid}\'s now')
+            if self.pinned:
+                vers = meta_versions(meta0)
+                if not vers and version_of(run_of(cur)) is not None:
+                    raise page_state.StateRefused(f'{path} names no version of its versioned run {run_of(cur)}')
+                try:
+                    if vers:
+                        self._hold(key, versions=vers)
+                except VersionGone as exc:
+                    raise page_state.StateRefused(f'{path}: {exc}') from None
             with _BUILD_LOCK:                                  # sys.path, as a build
                 meta, mod = page_state.load(path, _ENV.use, prepare_module)
             pg = Page(meta['entry'], inspect, mod, meta.get('env') or {})
+            pg.versions = sorted(vers) if vers is not None else None
             pg.built, pg.build_s, pg.prime_s = meta['built'], meta.get('build_s'), meta.get('prime_s')
             pg.build_start, pg.labels_real, pg.gen = meta.get('build_start'), meta.get('labels_real'), self.gen
             with self.lock:
@@ -1481,6 +1731,26 @@ class Store:
                     b.result = pg
                     self.building.pop(key, None)
                 b.ev.set()
+            elif self.pinned:
+                self._unhold(key)                              # not loaded: built instead, which holds what it reads
+
+    def _hold(self, key, **kw):
+        """A page backend's (pinned store's) holds for key's page, naming its saved state (take_holds with ``kw``), kept in
+        self.holds[key]. Returns take_holds's result."""
+        st = state_path(self.state_dir, key) if self.state_dir else None
+        got, size = take_holds(key[0], 'inspection' if key[1] else 'review', st, **kw)
+        with self.lock:
+            have = self.holds.setdefault(key, [])
+            have += [x for x in got if x not in have]
+        return got, size
+
+    def _unhold(self, key, keep=()):
+        """Release key's holds but those of the versions ``keep`` ({(R, vid)})."""
+        with self.lock:
+            have = self.holds.get(key) or []
+            drop = [x for x in have if (x[0], x[1]) not in keep]
+            self.holds[key] = [x for x in have if (x[0], x[1]) in keep]
+        release_holds(sorted({p for _r, _v, p in drop}))
 
     def _start(self, key):
         """Start the build of key in a builder thread, for a request (under self.lock). Returns its _Build."""
@@ -1513,6 +1783,8 @@ class Store:
             if e is None or e['kind'] != 'review' or (self.tree is not None and tree_of(e) != self.tree):
                 raise RuntimeError(f'{pid}: no longer a review page of this tree in the registry')
             t = time.time()
+            # a page backend holds its run's version BEFORE its page reads it (under the versions root's lock: retire keeps it)
+            held, since = self._hold(key, run=run_of(e)) if self.pinned else ([], None)
             labels_real = self.labels_dir(e)          # before the page code resolves its --run (moved compares with it)
             try:
                 pg = build_page(e, inspect, self.base_env)
@@ -1521,6 +1793,9 @@ class Store:
                     self.builds_done += 1             # a build of the process finished (its page's report follows at once)
             pg.build_s, pg.gen, pg.build_start, pg.labels_real = round(time.time() - t, 1), gen, t, labels_real
             prime_page(pg)
+            if since is not None:                     # the page resolved its --run during its build (and prime): a switch
+                held += self._hold(key, run=run_of(e), since=since)[0]    # logged since the hold - it may read any of those
+            pg.versions = sorted({(R, v) for R, v, _p in held}) if self.pinned else None
             report = self._report(e)
             isig = index_sig(pg)
             with self.lock:
@@ -1554,6 +1829,8 @@ class Store:
             return pg
         except Exception as exc:                               # one page's failure never takes down the process
             stale_index = isinstance(exc, page_index_guard.PageIndexStale)
+            if self.pinned:
+                self._unhold(key)                              # a failed build serves nothing: its holds go
             with self.lock:
                 self.errors[key] = f'{pid}: {type(exc).__name__}: {exc}'
                 self.error_info[key] = dict({'t': t, 'entry': entry_md5(e) if e else None, 'failed_t': time.time()},
@@ -2021,7 +2298,8 @@ def backend_status(store):
     whether its run was switched to another version since ('moved'), its run's page-index manifest at its build and now
     ('index_built', 'index_now'); and the listeners it builds ('listeners'), their saved states ('saved'), the ones loaded
     from a saved state ('restored_keys', 'restored'), the server's own files it runs ('host'): what its front decides a
-    rebuild by (Backends._reasons).
+    rebuild by (Backends._reasons); and its version holds ('holds': per page and listener the hold files, take_holds - a
+    report without it is a backend of older code, which its front holds for: Backends._holds_round).
     The report reads NO file (review of 2026-12-08, item 3: it stat'ed the registry, the labels directory and the page-index
     manifest on its reply path, so a Lustre stall made a live backend miss its reports and be killed as hung): 'moved' and
     'index_now' are the values of its last file checks (Store.check_now, made off the reply path: start_checks), absent
@@ -2058,7 +2336,8 @@ def backend_status(store):
                  'saved': {_k(*k): v for k, v in store.saved.items()},
                  'restored_keys': [_k(*k) for k, v in store.restored.items() if 'from' in v],
                  'restored': {_k(*k): v for k, v in store.restored.items()}, 'host': store.host, 'host_root': REPO_ROOT,
-                 'checks': checks, 'index_wait_s': round(page_index_guard.waited_s(now), 1)}
+                 'checks': checks, 'index_wait_s': round(page_index_guard.waited_s(now), 1),
+                 'holds': {_k(*k): [p for _r, _v, p in v] for k, v in store.holds.items()}}
     return dict(extra, **{'page': store.page, 'tree': store.tree, 'pid': os.getpid(), 'build_state': BUILD_STATE,
             'publish_hold': store.publish_hold, 'states': states,
             'registry_mtime': store.reg_mtime, 'registry_state': state, 'gen': store.gen, 'pages': pages, 'built': built,
@@ -2432,7 +2711,7 @@ class Backends:
     def __init__(self, registry_path, sock_dir=None, python=None, publish_hold=False, forward_timeout=None, build_wait_s=None,
                  state_dir=None, mem_budget_gib=None, mem_reserve_gib=None, max_builds=None, store=None, eager=True,
                  start_timeout=None, page_mib_default=None, tick_s=None, report_s=None, code_check_s=None,
-                 retire_grace_s=None, failed_retry_s=None, build_timeout_s=None, hung_s=None):
+                 retire_grace_s=None, failed_retry_s=None, build_timeout_s=None, hung_s=None, hold_sweep_s=None):
         self.registry_path = os.path.abspath(registry_path)
         self.sock_dir = os.path.abspath(sock_dir or SOCK_DIR)
         longest = self.sock_for('x', 1 << 28)
@@ -2459,6 +2738,9 @@ class Backends:
         self.failed_retry_s = FAILED_RETRY_S if failed_retry_s is None else float(failed_retry_s)
         self.build_timeout = BUILD_TIMEOUT_S if build_timeout_s is None else float(build_timeout_s)
         self.hung_s = HUNG_S if hung_s is None else float(hung_s)
+        self.hold_sweep_s = HOLD_SWEEP_S if hold_sweep_s is None else float(hold_sweep_s)
+        self._holds_t = 0.0                 # when the last round over the page holds started (_holds_round)
+        self._holds_th = None               # ... its thread (never two at once)
         self.eager = bool(eager)
         self.store = store if store is not None else Store(self.registry_path, builds=False)
         self.store.take_before(os.path.join(self.sock_dir, REG_SNAPSHOT))   # an entry refused now: its entry of before
@@ -2720,6 +3002,14 @@ class Backends:
             self._report_t, self._seen_reg = now, reg_sig
             self._refresh(reg)
             self._prune_states(reg)
+        if now - self._holds_t >= self.hold_sweep_s and not (self._holds_th and self._holds_th.is_alive()):
+            self._holds_t = now
+            with self.lock:
+                bs = list(self.active.values()) + list(self.cands.values()) + list(self.restoring.values()) + \
+                    list(self.retiring)
+            self._holds_th = threading.Thread(target=self._holds_round, args=(bs, dict(reg)), name='two-port-holds',
+                                              daemon=True)
+            self._holds_th.start()
         self._schedule(reg, now)
         self._drain(now)
         self._mem_guard()
@@ -2887,6 +3177,8 @@ class Backends:
                         os.unlink(p)
                     except OSError:
                         pass
+            # its version holds, now that it ended: released unless the page's saved state still references them
+            release_holds([p for ps in ((b.report or {}).get('holds') or {}).values() for p in ps], stale_only=True)
             if not keep_log:
                 try:
                     os.unlink(b.log)
@@ -3107,6 +3399,45 @@ class Backends:
                                                                          'left the registry'), flush=True)
             except OSError:
                 pass
+
+    def _holds_round(self, bs, reg):
+        """One round over the page holds (every hold_sweep_s, the first at this front's start - after it adopted the
+        backends - in a thread of its own: it waits on the versions roots' locks). (1) A backend of OLDER code (its report
+        has no 'holds': it holds nothing - the backends a front restart adopts until their rebuild) is held here, in its
+        name (pid, start time) and its page's saved state: EVERY version of its run, as it may read any (its run's entry and
+        its saved state's entry); once it ended, only the versions its saved state references stay held. An adopted backend
+        whose report has not come yet is looked at again at the next tick. (2) This host's stale page holds in the versions
+        roots of the registered pages are removed (sweep_page_holds)."""
+        roots = set()
+        for e in reg.values():
+            v = version_of(run_of(e))
+            if v:
+                roots.add(v[0])
+        for b in bs:
+            if b.report is None and b.adopted and b.alive():
+                self._holds_t = 0.0                            # its code is not known yet: the next round at the next tick
+            if b.report is None or 'holds' in b.report or not b.alive():
+                continue
+            for lst in b.keys:
+                st = state_path(self.state_dir, (b.page, lst == 'inspection')) if self.state_dir else None
+                runs = {run_of(reg.get(b.page))}
+                with contextlib.suppress(Exception):
+                    runs.add(run_of(page_state.read_meta(st).get('entry')) if st and os.path.isfile(st) else None)
+                for run in sorted(r for r in runs if r):
+                    try:
+                        got, _n = take_holds(b.page, lst, st, run=run, every=True, pid=b.pid, start=b.ticks)
+                        roots.update(R for R, _v, _p in got)
+                    except Exception as exc:                   # noqa: BLE001 - reported; tried again next round
+                        print(f'two-port: {b.page}: the versions of {run} not held for its backend pid {b.pid} (older '
+                              f'code): {type(exc).__name__}: {exc}', flush=True)
+        try:
+            gone = sweep_page_holds(roots)
+        except Exception as exc:                               # noqa: BLE001 - tried again next round
+            print(f'two-port: stale page holds not swept: {type(exc).__name__}: {exc}', flush=True)
+            return
+        if gone:
+            print(f'two-port: {len(gone)} stale page holds removed (their backends ended, their saved states reference '
+                  f'other versions or are gone)', flush=True)
 
     # -- starting builds -------------------------------------------------------------------------------------------------
     def expected_mib(self, page):
