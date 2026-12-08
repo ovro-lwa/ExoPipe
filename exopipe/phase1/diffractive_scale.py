@@ -172,7 +172,7 @@ JACKKNIFE_WIDENING_D1KM = 1.16
 JACKKNIFE_CALIBRATION = {
     'id': 'diffractive-scale D(1 km) jackknife widening, synthetic von Karman screens, 2026-12-08',
     'file': 'tests/fixtures/diffractive_scale_jackknife_calibration.json',
-    'sha256': 'PENDING'}
+    'sha256': '098d2cbcddaf3422c8a36e562a3d1d0a5838e44e5899d6222652c9684750aa29'}
 # 6-HOUR WINDOW ("Yes, extra column": a per-night 6-hour-window value beside the hourly ones, the hourly figure stays the
 # headline; in the manner of Mevius et al. 2016, Sec. 2 and 4).  See analyze_window.
 WINDOW_HOURS = 6
