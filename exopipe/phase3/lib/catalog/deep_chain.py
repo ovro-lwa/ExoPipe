@@ -150,7 +150,21 @@ class DeepRun:
         self.label = args.run_label
         self.low = self.label.lower()
         self.U = os.path.abspath(run.out_root)
-        self.prod = CFG.production_root_of(self.U) is not None
+        # THE NIGHT PASS of the per-hour deep catalog (lib/catalog/incremental_deep.py; design ROW64 option A): the stages
+        # preflight..select on ONE night's rows, read through a view of the hour's published attempts cut to the night (a
+        # collect root of its own, night_view.build_deep), the pulsar stage joined by the all-nights pass's frozen evidence.
+        # The three options come together; the run directory is the night's own (never a production pass: no harvest pulls,
+        # no install lease, the parents given)
+        self.night = getattr(args, 'deep_night', None) or None
+        self.frozen_from = getattr(args, 'deep_frozen_from', None) or None
+        self.view_root = getattr(args, 'deep_view', None) or None
+        if not (bool(self.night) == bool(self.frozen_from) == bool(self.view_root)):
+            raise ValueError('the deep night pass takes --deep-night, --deep-frozen-from and --deep-view together '
+                             '(lib/catalog/incremental_deep.py passes them)')
+        if self.night and args.deep_parents in (None, '', 'snapshot'):
+            raise ValueError('the deep night pass reads the parent snapshot of the all-nights pass (--parents DIR); it never '
+                             'assembles one')
+        self.prod = CFG.production_root_of(self.U) is not None and not self.night
         self.dry = run.dry_run
         from exopipe.phase3.core import env as core_env
         self.host = core_env.host()          # short host name (the harvest compares it with the published node names)
@@ -266,6 +280,8 @@ class DeepRun:
         p3s3_sources.py could not name it)."""
         from exopipe.phase3.lib.catalog import deep_omission as DO
         c = self.cfg
+        if self.night:                          # the night pass: the attempts of its view (the resolver's, when it was built)
+            return self.view_attempts(), []
         roots = DO.search_roots(None)
         coll = [os.path.normpath(r) for r in c.catalog.COLLECT_ROOTS]
         out, bad = {}, []
@@ -294,6 +310,21 @@ class DeepRun:
                 m[cell] = (coll_node[len(cpre):], base[len(pre):], d)
         return out, bad
 
+    def view_attempts(self):
+        """{S: {cell: (node, att, view dir)}} of the night pass's view (night_view.build_deep's manifest)."""
+        from exopipe.phase3.lib.catalog import night_view as NV
+        try:
+            with open(os.path.join(self.view_root, NV.MANIFEST)) as f:
+                rec = json.load(f)
+            out = {}
+            for a in rec['attempts'].values():
+                out.setdefault(a['stokes'], {})[a['cell']] = (a['node'], a['att'], os.path.normpath(a['view']))
+        except (OSError, ValueError, KeyError) as e:
+            raise Refusal(f'the night view {self.view_root} has no readable {NV.MANIFEST} ({e})')
+        if rec.get('kind') != 'deep' or rec.get('night') != self.night or rec.get('label') != self.label:
+            raise Refusal(f'the night view {self.view_root} is not a deep view of night {self.night} under label {self.label}')
+        return out
+
     def parent_dir(self):
         return self.chain.meta(self.u('preflight'), 'parent_dir')
 
@@ -317,7 +348,7 @@ class DeepRun:
         own = {k: '' for k in os.environ if k.startswith(ENV_PREFIXES)}
         own.update({'P3S_LABEL': self.label, 'P3_CADENCE': 'deep',
                     'P3_TABLE_ELEV': '1' if c.catalog_conform.TABLE_ELEV['deep'] else '0',
-                    'P3S3_COLLECT_ROOTS': ':'.join(c.catalog.COLLECT_ROOTS),
+                    'P3S3_COLLECT_ROOTS': self.view_root if self.night else ':'.join(c.catalog.COLLECT_ROOTS),
                     'P3S3_STATE_DIR': state_dir or self.state_dir(),
                     'P3S2_ROOTS_CSV': c.catalog.DEEP_ROOTS_CSV, 'P3S_RUN_DIR': self.U,
                     'FORK_RUN_DIR': self.U, 'FORK_OUT_DIR': self.U, 'FORK_TEST_CELLS': '',
@@ -640,6 +671,10 @@ class DeepRun:
                 self.say(tail[-1][:400] if tail else 'parent union: no output')
             why = {}
             cells, miss = deep_ported.parents_missing(par, root, why)
+            if self.night:                      # the night pass: the cells of its view (the gate left out the others)
+                vc = {cell for m in self.view_attempts().values() for cell in m}
+                miss = [x for x in miss if x in vc]
+                u.meta['night_cells'] = len(vc)
             u.meta['parents_missing'] = {x: why.get(x, '') for x in miss}
             nomaster = [x for x in miss if why.get(x) == 'no master']
             if nomaster:
@@ -685,8 +720,14 @@ class DeepRun:
             from exopipe.phase3.lib.catalog import deep_omission as DO
             src_state = self.prod_state_dir()
             state = self.state_dir()
+            if self.night:                      # the night pass: the view's own state (night_view.build_deep), production's unread
+                from exopipe.phase3.lib.catalog import night_view as NV
+                src_state = os.path.join(self.view_root, NV.STATE)
+                u.add_input(os.path.join(self.view_root, NV.MANIFEST))
             for st in c.catalog_merge.HARVEST_STOKES:
-                for p in [DO.production_register(st)] + [os.path.join(r, f'published_{st}.csv') for r in DO.search_roots(None)]:
+                regs = ([os.path.join(src_state, f'published_{st}.csv')] if self.night else
+                        [DO.production_register(st)] + [os.path.join(r, f'published_{st}.csv') for r in DO.search_roots(None)])
+                for p in regs:
                     if os.path.exists(p):
                         u.add_input(p)
             try:
@@ -979,12 +1020,20 @@ class DeepRun:
             man = self._b02_inputs(u, self._merged_attempts(u, d))
             u.add_input(merge_copy)
             self.ensure_master(u, merge_copy, 'pulsars')
-            rc, tail, hits = self.call(u, CHECK_MODULE, ['pulsars', self.U, man, self.label], self.env(parent_dir=par), self.log,
-                                       keep=('pulsar stage:', 'REFUSED'), module=True)
+            night = []
+            if self.night:                      # the night pass: the all-nights pass's evidence joins the groups (frozen)
+                ev = os.path.join(self.frozen_from, CC.PULSAR_EVIDENCE)
+                if not os.path.isfile(ev):
+                    u.refuse(f'no pulsar evidence {ev}: the all-nights pass {self.frozen_from} records it at its pulsar stage')
+                u.add_input(ev)
+                night = [ev, self.night]
+                u.meta['frozen_evidence'] = ev
+            rc, tail, hits = self.call(u, CHECK_MODULE, ['pulsars', self.U, man, self.label] + night, self.env(parent_dir=par),
+                                       self.log, keep=('pulsar stage:', 'REFUSED'), module=True)
             if rc != 0:
                 self.say('pulsar stage REFUSED - pass aborted')
                 u.refuse(f'pulsar stage exit {rc}: {(hits or tail or [""])[-1]}')
-            for name in ('master_catalog.csv', CC.PULSAR_RECORD, CC.PULSAR_REMOVED, CC.PULSAR_GROUPS):
+            for name in ('master_catalog.csv', CC.PULSAR_RECORD, CC.PULSAR_REMOVED, CC.PULSAR_GROUPS, CC.PULSAR_EVIDENCE):
                 self.copy(u, os.path.join(self.U, name), d)
                 self.out(u, os.path.join(self.U, name))
             u.meta.setdefault('copies', {})[CC.MERGED_ATTEMPTS] = man
@@ -1242,12 +1291,22 @@ class DeepRun:
                 if bad:
                     u.refuse(f'D-G24 the grouping of Stokes {st} does not hold the builder input {sel} as selected '
                              f'({len(bad)}+ rows, e.g. {bad[:3]}) - re-run from stage group')
-                env = self.env(dict(SZ.catalog_env(szr), **GS.builder_env(table, 'deep', self.grouping_mode, sha1=sha)))
+                # FROZEN RECORD (design ROW64 step 3; wraps/builder_grouping.py mode `record`): the all-nights build writes
+                # source_catalogs_<K>/builder_frozen.json, which the per-hour deep night's delta build stands on; its removal
+                # tables are the run's own (removed_dirs)
+                env = self.env(dict(SZ.catalog_env(szr), **GS.builder_env(table, 'deep', self.grouping_mode, sha1=sha,
+                                                                         frozen='record', removed_dirs=[self.U],
+                                                                         size_rule=szr)))
                 rc, tail, hits = self.call(u, GS.builder_runner(), [self.script('build_source_catalogs_v3.py')] + bargs, env,
                                            os.path.join(self.U, f'catalogs_inc_{K}.log'), mode='w', keep=('GROUPING-BUILDER',))
                 u.meta['grouping_builder'] = hits[-2:]
                 if rc == 0 and not any(h.startswith('GROUPING-BUILDER done') for h in hits):
                     u.refuse(f'D-G24 catalogue build {K}: the grouping runner gave no done line ({tail[-1] if tail else ""})')
+                fr = os.path.join(out_dir, 'builder_frozen.json')
+                u.meta['frozen_record'] = fr if rc == 0 and os.path.isfile(fr) else None
+                if rc == 0 and not os.path.isfile(fr):     # not a refusal of the pass (its catalogues stand): the per-hour
+                    u.note(f'{K}: the build wrote no frozen record {fr} (the runner\'s FROZEN-BUILDER line in '   # gate names it
+                           f'catalogs_inc_{K}.log): the per-hour deep catalog refuses until an all-nights build writes it')
             else:
                 rc, tail, _ = self.call(u, 'build_source_catalogs_v3.py', bargs, self.env(SZ.catalog_env(szr)),
                                         os.path.join(self.U, f'catalogs_inc_{K}.log'), mode='w')

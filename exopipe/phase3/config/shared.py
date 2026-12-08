@@ -428,7 +428,13 @@ class runner(_Section):
                   'masters --tier deep --stages admit --epochs {item}',
                   'search --tier deep --epochs {item}',
                   'photometry --tier deep --run {deep_run} --parent-dir pass --epochs {item}',
-                  'catalog --tier deep --incremental --run {deep_run} --inc-parents pass --epochs {item}',
+                  # the deep catalog of ONE night under design B (lib/catalog/incremental_deep.py; design ROW64 option A,
+                  # Gregg 2026-11-27 "All recommendations approved."): a gate on the frozen all-nights deep state (it
+                  # REFUSES, and the item stops, until the re-search under the in-search rules and the first all-nights
+                  # design-B pass have written it; no-input when the night is in that pass), the night's view of the
+                  # published attempts, the night pass with the frozen pulsar evidence, the incremental grouping with the
+                  # night, the delta builds. --inc-parents pass must name the all-nights pass's own parent snapshot.
+                  'catalog --tier deep --incremental --resume --run {deep_run} --inc-parents pass --epochs {item}',
                   'forced --tier deep --run {deep_run} --epochs {item}',
                   # 10-second tier first: its frames, their flow, then the night's 10-second cubes (and movies), which
                   # the 10-minute stack reads (masters_sublst gate G-S02; PHASE3_ARCHITECTURE R-02). Gregg 2026-11-13.

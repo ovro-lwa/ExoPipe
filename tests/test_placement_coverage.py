@@ -18,7 +18,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 P3 = 'exopipe/phase3/'
 MODULES = ['core/manifest.py', 'lib/calibrate/common.py', 'lib/calibrate/fluxscale.py', 'lib/catalog/conform_check.py',
            'lib/catalog/deep_chain.py', 'lib/catalog/deep_omission.py', 'lib/catalog/deep_ported.py', 'lib/catalog/delta_build.py',
-           'lib/catalog/grouping_stage.py', 'lib/catalog/incremental.py', 'lib/catalog/restore_wave.py',
+           'lib/catalog/grouping_stage.py', 'lib/catalog/incremental.py', 'lib/catalog/incremental_deep.py',
+           'lib/catalog/restore_wave.py',
            'lib/catalog/tier_sublst.py',
            # P2
            'lib/forced/common.py', 'lib/forced/night_activity.py', 'lib/forced/wide_jobs.py', 'lib/forced/wide_stages.py',
@@ -66,6 +67,9 @@ EXCEPTIONS = {
     ('lib/catalog/incremental.py', 'prune_frame_caches', 'os.replace'): (
         1, 'stays bare: an unreadable cache set aside as .unreadable (a rename of the file itself)'),
     ('lib/catalog/incremental.py', '_build_stage', 'os.rename'): (2, 'P7: the catalog directory; ' + MOVED_ASIDE),
+    ('lib/catalog/incremental_deep.py', '_delta', 'os.rename'): (
+        2, 'P7: a key\'s delta catalog directory, built beside it and renamed in (cutover row 64); ' + MOVED_ASIDE
+           + ' - the earlier build'),
     ('lib/catalog/tier_sublst.py', 'night_view', 'shutil.move'): (1, MOVED_ASIDE + ' - the earlier night view'),
     ('lib/catalog/tier_sublst.py', 'st_merge', 'shutil.move'): (1, MOVED_ASIDE + ' - earlier collect and state directories'),
     ('lib/catalog/tier_sublst.py', 'st_reftie', 'os.replace'): (1, 'stays bare: a failed tie log kept under a new name'),
@@ -142,6 +146,12 @@ EXCEPTIONS = {
     ('lib/catalog/night_view.py', 'build', 'os.replace'): (
         1, 'stays bare: the view\'s manifest, a new file in the view directory this build creates; the module imports the '
            'standard library only (placement P1)'),
+    ('lib/catalog/night_view.py', '_cut_headerless', 'os.replace'): (
+        1, 'stays bare: a new file in the deep view directory build_deep creates (it refuses an existing view and removes a '
+           'failed one); the module imports the standard library only, as _cut (cutover row 64)'),
+    ('lib/catalog/night_view.py', 'build_deep', 'os.replace'): (
+        1, 'stays bare: the deep view\'s manifest, a new file in the view directory build_deep creates; the module imports '
+           'the standard library only, as build (cutover row 64)'),
     ('lib/flow/steps_common.py', 'supersede', 'os.rename'): (1, MOVED_ASIDE + ' - earlier flow products'),
     ('lib/masters/coadd.py', '_ensure_reference_fingerprint', 'shutil.move'): (
         1, MOVED_ASIDE + ' - the work caches of a changed reference'),
