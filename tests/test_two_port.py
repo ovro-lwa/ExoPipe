@@ -50,6 +50,12 @@ TMP = os.path.join(tempfile.gettempdir(), 'ex3_tp')   # TMPDIR decides (a cluste
 
 from exopipe.phase3.lib.serve import two_port as TP   # noqa: E402
 
+# The memory budget's look at the node (MemAvailable, the cgroup's room) depends on the host: a GitHub runner has about 15 GiB
+# available, less than the production reserve (16 GiB) plus one page's default expectation (2 GiB), so there every build was
+# deferred and every page answered 503 "waits for memory" (run 46585328882). These tests are not about the budget (that is
+# tests/test_two_port_per_page.py, which sets its own): their backends get a small reserve and expectation.
+HOST_MEM = dict(mem_reserve_gib=0.25, page_mib_default=64.0)
+
 FAILS, N = [], [0]
 
 
@@ -609,7 +615,7 @@ def test_trees():
     write_registry(reg, pages)
     st = TP.Store(reg, builds=False)
     be = TP.Backends(reg, sock_dir=os.path.join(TMP, 'socks'), python=sys.executable, store=st, tick_s=0.1, report_s=0.3,
-                     retire_grace_s=0.3)
+                     retire_grace_s=0.3, **HOST_MEM)
     try:
         def go(pid, path='/', inspect=False, method='GET', body=b'', headers=None):
             return TP.front_request(st, be, inspect, method, f'/p/{pid}{path}', headers or {}, body)

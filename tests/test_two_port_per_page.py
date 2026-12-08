@@ -47,6 +47,10 @@ ended at the front's 900 s forward timeout with 502.
 9. A label POST after its run was switched to another version: the old backend refuses it (nothing recorded), the front has
    the page rebuilt on the new version, waits for the swap and sends the POST there - the old version's form is answered 409
    (reload), the reloaded form is recorded in the served journal by the page of the new version.
+10. The first cutover's script (hub_cutover.py) against a stand-in of the live front of one backend per code tree (no
+   SO_REUSEPORT, no handoff): the dry run reads only and plans; a pid that is not a front of these ports and the old front's own
+   socket directory are refused; --execute prebuilds and verifies every page beside the old front, starts the new front,
+   ends the old one and its backend, and the new front serves every page on both ports; the report records the gap.
 """
 import collections
 import contextlib
@@ -75,6 +79,13 @@ os.environ['XDG_RUNTIME_DIR'] = os.path.join(TMP, 'xdg')
 
 from exopipe.phase3.lib.serve import page_index_guard as G   # noqa: E402
 from exopipe.phase3.lib.serve import two_port as TP          # noqa: E402
+
+# The memory budget's look at the node (MemAvailable, the cgroup's room) depends on the host: a GitHub runner has about 15 GiB
+# available, less than the production reserve (16 GiB) plus one page's default expectation (2 GiB), so there every build was
+# deferred and every page answered 503 "waits for memory" (run 46585328882). Every backend and front of these tests gets a small
+# reserve and expectation; the budget's own checks (test_blue_green) set the budget and MemAvailable they test.
+HOST_MEM = dict(mem_reserve_gib=0.25, page_mib_default=64.0)
+HOST_MEM_ARGS = ['--mem-reserve-gib', str(HOST_MEM['mem_reserve_gib'])]
 
 FAILS, N = [], [0]
 
@@ -577,7 +588,7 @@ def test_backends():
     st = TP.Store(reg, builds=False)
     socks = os.path.join(TMP, 's')
     be = TP.Backends(reg, sock_dir=socks, python=sys.executable, build_wait_s=1.0, forward_timeout=1.5, max_builds=8,
-                     tick_s=0.1, report_s=0.3, retire_grace_s=0.3, store=st)
+                     tick_s=0.1, report_s=0.3, retire_grace_s=0.3, store=st, **HOST_MEM)
 
     def go(pid, path='/', inspect=False, method='GET', body=b'', headers=None):
         t0 = time.time()
@@ -684,7 +695,7 @@ def test_blue_green():
     write_registry(reg, pages)
     st = TP.Store(reg, builds=False)
     be = TP.Backends(reg, sock_dir=os.path.join(TMP, 'sb'), python=sys.executable, build_wait_s=1.0, max_builds=4,
-                     tick_s=0.1, report_s=0.3, code_check_s=0.3, retire_grace_s=0.3, store=st)
+                     tick_s=0.1, report_s=0.3, code_check_s=0.3, retire_grace_s=0.3, store=st, **HOST_MEM)
     from exopipe.phase3.lib.serve import register as R
 
     def go(pid, inspect=False, headers=None):
@@ -806,7 +817,7 @@ def test_crash_and_adoption():
     write_registry(reg, [entry('a', code, run_a, greenlit=True), entry('b', code, run_a)])
     socks, sdir = os.path.join(TMP, 'sc'), os.path.join(TMP, 'state_cr')
     kw = dict(sock_dir=socks, python=sys.executable, build_wait_s=15.0, tick_s=0.1, report_s=0.3, retire_grace_s=0.3,
-              state_dir=sdir)
+              state_dir=sdir, **HOST_MEM)
     st = TP.Store(reg, builds=False)
     be = TP.Backends(reg, store=st, **kw)
 
@@ -952,7 +963,7 @@ def test_front_restart():
         logs.append(log.name)
         return subprocess.Popen([sys.executable, '-m', 'exopipe.phase3.lib.serve.two_port', 'serve', reg, '--review-port',
                                  str(p1), '--inspection-port', str(p2), '--sock-dir', socks, '--state-dir', sdir,
-                                 '--build-wait-s', '10'] + list(extra), cwd=REPO, env=env, stdout=log,
+                                 '--build-wait-s', '10'] + HOST_MEM_ARGS + list(extra), cwd=REPO, env=env, stdout=log,
                                 stderr=subprocess.STDOUT)
 
     def ok(port, path):
@@ -1008,7 +1019,8 @@ def test_front_restart():
             t.start()
         socks2 = os.path.join(TMP, 'sf2')
         r = subprocess.run([sys.executable, '-m', 'exopipe.phase3.lib.serve.two_port', 'prebuild', reg, '--sock-dir', socks2,
-                            '--state-dir', sdir], cwd=REPO, env=env, capture_output=True, text=True, timeout=300)
+                            '--state-dir', sdir] + HOST_MEM_ARGS, cwd=REPO, env=env, capture_output=True, text=True,
+                           timeout=300)
         pre = json.loads(r.stdout) if r.returncode == 0 else {}
         check('cutover: prebuild builds and verifies every page on a new socket directory, then ends leaving them serving',
               r.returncode == 0 and {p: x['state'] for p, x in pre['pages'].items()} == {'a': 'served', 'b': 'served'}
@@ -1018,8 +1030,8 @@ def test_front_restart():
         socks = socks2
         fc = subprocess.Popen([sys.executable, '-m', 'exopipe.phase3.lib.serve.two_port', 'serve', reg, '--review-port',
                                str(p1), '--inspection-port', str(p2), '--sock-dir', socks2, '--state-dir', sdir,
-                               '--wait-for-ports-s', '60'], cwd=REPO, env=env, stdout=open(os.path.join(TMP, 'front_c.log'),
-                                                                                           'w'), stderr=subprocess.STDOUT)
+                               '--wait-for-ports-s', '60'] + HOST_MEM_ARGS, cwd=REPO, env=env,
+                              stdout=open(os.path.join(TMP, 'front_c.log'), 'w'), stderr=subprocess.STDOUT)
         time.sleep(3.0)                                    # it starts and adopts, the ports still taken
         t_close = time.time()
         for o in olds:
@@ -1051,6 +1063,129 @@ def test_front_restart():
                 TP.stop_backends(d)
             except RuntimeError:
                 pass
+
+
+# A stand-in of the live front of one backend per code tree (two_port at dcbd9dd, the front hub_cutover.py replaces): its
+# command line is a two_port front's (hub_cutover.old_front checks it), it binds both ports WITHOUT SO_REUSEPORT and cannot
+# hand them over, its /_status has no "role" (the cutover's probe tells the old front from the new one by it), it has one
+# child process (its "backend"), and on SIGTERM it stops that child, then ends (dcbd9dd's serve: stop_all, then exit).
+OLD_FRONT = r'''
+import signal, subprocess, sys, threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+a = sys.argv[1:]
+ports = [int(a[a.index('--review-port') + 1]), int(a[a.index('--inspection-port') + 1])]
+kid = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'])
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b'{"backends": []}' if self.path == '/_status' else b'old'
+        self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *x):
+        pass
+srv = [HTTPServer(('127.0.0.1', p), H) for p in ports]
+for s in srv:
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+print('old front serving', flush=True)
+stop = threading.Event()
+signal.signal(signal.SIGTERM, lambda *x: stop.set())
+stop.wait()
+kid.terminate()
+kid.wait()
+'''
+
+
+def test_hub_cutover():
+    """10. The first cutover's script (lib/serve/hub_cutover.py) against a stand-in of the live front (OLD_FRONT) on private
+    ports: the dry run (the default) reads only and plans; a pid that is not a two_port front of these ports, and the old
+    front's own socket directory, are refused before anything is built; --execute prebuilds and verifies every page on a new
+    socket directory, starts the new front, sends SIGTERM to the old one, and the new front serves every page on both ports;
+    the old front and its backend are gone and the report records each step and the gap."""
+    code = os.path.join(TMP, 'code_hc', 'page.py')
+    os.makedirs(os.path.dirname(code))
+    open(code, 'w').write(PAGE)
+    run_a = make_run('run_hc_a', 40, indexed=40)
+    reg = os.path.join(TMP, 'reg_hc.json')
+    write_registry(reg, [entry('a', code, run_a, greenlit=True), entry('b', code, run_a)])
+    p1, p2 = free_ports()
+    old_sock, new_sock = os.path.join(TMP, 'hco'), os.path.join(TMP, 'hcn')
+    sdir, lists = os.path.join(TMP, 'state_hc'), os.path.join(TMP, 'lists_hc')
+    report = os.path.join(TMP, 'cutover_hc.json')
+    env = dict(os.environ, PYTHONPATH=REPO)
+    old = subprocess.Popen([sys.executable, '-c', OLD_FRONT, 'serve', reg, 'fake_two_port', '--review-port', str(p1),
+                            '--inspection-port', str(p2), '--sock-dir', old_sock], stdout=subprocess.PIPE, text=True)
+    new_pid = None
+
+    def cutover(*extra, old_pid=None, sock=new_sock):
+        r = subprocess.run([sys.executable, '-m', 'exopipe.phase3.lib.serve.hub_cutover', '--old-pid',
+                            str(old.pid if old_pid is None else old_pid), '--registry', reg, '--review-port', str(p1),
+                            '--inspection-port', str(p2), '--sock-dir', sock, '--state-dir', sdir, '--lists-dir', lists,
+                            '--python', sys.executable, '--tree', REPO, '--report', report] + HOST_MEM_ARGS + list(extra),
+                           cwd=REPO, env=env, capture_output=True, text=True, timeout=600)
+        try:
+            out = json.loads(r.stdout)
+        except ValueError:
+            out = {}
+        return r.returncode, out, r.stderr
+
+    def ok_steps(rep):
+        return {s['step']: s['ok'] for s in rep.get('steps', [])}
+
+    def children(pid):
+        out = []
+        for x in os.listdir('/proc'):
+            try:
+                if x.isdigit() and int(open(f'/proc/{x}/stat').read().rsplit(')', 1)[1].split()[1]) == pid:
+                    out.append(int(x))
+            except (OSError, ValueError, IndexError):
+                pass
+        return out
+    try:
+        check('cutover script: the stand-in old front serves both ports', old.stdout.readline().strip() == 'old front serving'
+              and http_get(p1, '/p/a/')[2] == b'old' and http_get(p2, '/p/a/')[2] == b'old')
+        kid = [k for k in children(old.pid) if TP.proc_cmdline(k)[-1:] == ['import time; time.sleep(600)']]
+        rc, rep, err = cutover()
+        check('cutover script: the dry run (the default) passes every preflight step and prints the plan (prebuild, verify, '
+              'new front, switch, check, rollbacks), building, starting and stopping nothing',
+              rc == 0 and rep.get('mode') == 'dry-run' and rep.get('steps') and all(ok_steps(rep).values())
+              and len(rep.get('plan', [])) == 7 and 'prebuild' in rep.get('prebuild_command', '')
+              and f'--sock-dir {new_sock}' in rep.get('front_command', '') and old.poll() is None
+              and not os.path.exists(os.path.join(new_sock, TP.STATE_FILE)) and not os.path.exists(report),
+              (rc, rep, err[-1500:]))
+        rc, rep, err = cutover(old_pid=os.getpid())
+        check('cutover script: a pid that is not a two_port front of these ports is refused (rc 2), nothing built',
+              rc == 2 and ok_steps(rep) == {'the old front': False} and not os.path.exists(new_sock), (rc, rep))
+        rc, rep, err = cutover(sock=old_sock)
+        check('cutover script: the old front\'s own socket directory as the new one is refused (rc 2)',
+              rc == 2 and ok_steps(rep).get('the new socket directory') is False, (rc, rep))
+        rc, rep, err = cutover('--execute')
+        new_pid = (rep.get('new_front') or {}).get('pid')
+        sw = rep.get('switch') or {}
+        print(f'      cutover script: switch {json.dumps(sw)[:400]}', flush=True)
+        check('cutover script: --execute runs every step (the old front, the code tree, the registry, the new socket '
+              'directory, the state directory, prebuild, verify, new front, switch, check) and reports it',
+              rc == 0 and rep.get('mode') == 'execute' and all(ok_steps(rep).values())
+              and {'prebuild', 'verify', 'new front', 'switch', 'check'} <= set(ok_steps(rep))
+              and rep.get('prebuild', {}).get('states', {}).get('served') and json.load(open(report)).get('rc') == 0,
+              (rc, rep, err[-2500:]))
+        check('cutover script: the switch is measured (the old front\'s last answer, the new front\'s first, the gap) and the '
+              'old front ended', sw.get('first_new_answer') and sw.get('last_old_answer') and sw.get('gap_s') is not None
+              and sw.get('old_front_running') is False and old.wait(10) == 0, sw)
+        check('cutover script: the new front serves every page on both ports (the inspection port for the greenlit page), '
+              'the old front\'s backend gone', http_get(p1, '/p/a/')[0] == 200 and http_get(p2, '/p/a/')[0] == 200
+              and http_get(p1, '/p/b/')[0] == 200 and b'"role"' in http_get(p1, '/_status')[2]
+              and kid and not any(TP.proc_start_ticks(k) for k in kid), kid)
+    finally:
+        if old.poll() is None:
+            old.send_signal(signal.SIGTERM)
+            old.wait(30)
+        if (new_pid and TP.proc_start_ticks(new_pid) and open(f'/proc/{new_pid}/comm').read().startswith('python')
+                and 'serve' in TP.proc_cmdline(new_pid) and new_sock in TP.proc_cmdline(new_pid)):
+            os.kill(new_pid, signal.SIGTERM)
+            wait_for(lambda: not TP.proc_start_ticks(new_pid), 60)
+        try:
+            TP.stop_backends(new_sock)
+        except (RuntimeError, OSError):
+            pass
 
 
 # a review page that records the run version its build resolved (--run realpath'd once, as classify_transients.py), as
@@ -1132,7 +1267,7 @@ def test_moved():
                           'argv': ['--run', U, '--labels-dir', os.path.join(U, J), '--title', 'V']}])
     st = TP.Store(reg, builds=False)
     be = TP.Backends(reg, sock_dir=os.path.join(TMP, 'sm'), python=sys.executable, store=st, build_wait_s=20.0, tick_s=0.1,
-                     report_s=600.0, retire_grace_s=0.3)       # the supervisor's own look at the reports: not before the POST
+                     report_s=600.0, retire_grace_s=0.3, **HOST_MEM)   # the supervisor's own look at the reports: not before the POST
     tok_re = re.compile(TP.PAGE_TOKEN_FIELD.encode() + rb'" value="([0-9a-f]+)"')
 
     def post(tok):
@@ -1189,6 +1324,7 @@ def main():
         test_crash_and_adoption()
         test_moved()
         test_front_restart()
+        test_hub_cutover()
     finally:
         shutil.rmtree(TMP, ignore_errors=True)
     print(f'{N[0] - len(FAILS)} of {N[0]} checks passed ({time.time() - t0:.0f} s)')
