@@ -281,7 +281,56 @@ def _config_refusal(rts, subbands, lst, date, entry):
 # ---------------------------------------------------------------------------------------------------------------------
 
 def cal_dir():
+    """<driver root>/front/calibration: the dates' decisions (<date>.json: the accepted table, so the last accepted table is
+    read here by every driver node: _cal_reference), the checks' plots and, by default, the copy of the watcher's states."""
     return os.path.join(_drv().root(), 'front', 'calibration')
+
+
+def cal_state_dir():
+    """front.CAL_STATE_DIR, None = <cal_dir()>/watch_state: the calibration watch states every driver node reads."""
+    return _cfg().front.CAL_STATE_DIR or os.path.join(cal_dir(), 'watch_state')
+
+
+def _cal_state(date, role, dry=False):
+    """The path of the date's calibration watch state for role that the driver reads: <cal_state_dir()>/<date>_<role>.json.
+    The watcher writes it on its own node's /fast (front.CAL_WATCH_DIR); a driver pass on a node that can read that
+    directory first refreshes the shared copy from it: only a complete state (a JSON object with a status; a state being
+    written is left for the next pass), by an atomic replace, only when the bytes differ, never deleted (a copy that cannot
+    be written: OSError). A dry run writes nothing and reads the watcher's state where it can."""
+    name = f'{date}_{role}.json'
+    shared = os.path.join(cal_state_dir(), name)
+    watch = _cfg().front.CAL_WATCH_DIR
+    src = os.path.join(watch, name) if watch else None
+    if not src or os.path.realpath(src) == os.path.realpath(shared):
+        return shared
+    try:
+        with open(src, 'rb') as f:
+            data = f.read()
+        st = json.loads(data.decode())
+    except (OSError, ValueError):
+        return shared
+    if not isinstance(st, dict) or 'status' not in st:
+        return shared
+    if dry:
+        return src
+    try:
+        with open(shared, 'rb') as f:
+            if f.read() == data:
+                return shared
+    except OSError:
+        pass
+    from exopipe.phase3.core import tempnames
+    os.makedirs(os.path.dirname(shared), exist_ok=True)
+    tmp = tempnames.name(shared)
+    try:
+        with open(tmp, 'wb') as f:
+            f.write(data)
+        os.replace(tmp, shared)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+    return shared
 
 
 def _cal_reference(date):
@@ -324,8 +373,9 @@ def _cal_check(state, ref, date, role):
 def night_bandpass(ps, date):
     """The bandpass table of the hour's observing date (the epoch's date: its UTC date; run_nightly_lst.night_windows keys a
     night by the UTC date of its minutes, so an hour after 00 UTC belongs to that UTC date's night): gsi-v5.2's
-    night_guarded.sh rule. For role main, then backup: wait until <front.CAL_STATE_DIR>/<date>_<role>.json holds a status, at
-    most until front.CAL_WAIT_UNTIL_UTC of the date; a state then checked (_cal_check: successful, 15 bands in frequency
+    night_guarded.sh rule. For role main, then backup: wait until <cal_state_dir()>/<date>_<role>.json (_cal_state: the copy
+    every driver node reads, refreshed from front.CAL_WATCH_DIR where readable) holds a status, at most until
+    front.CAL_WAIT_UNTIL_UTC of the date; a state then checked (_cal_check: successful, 15 bands in frequency
     order each under 50% flagged, run_nightly_lst.check_table against _cal_reference, bp_ramp.py); the first OK is the
     night's table. Neither: refused (no earlier date's table). Returns ('ok', table, the check's line), ('wait', why) or
     ('refused', why). A date's decision, and each role's check, is kept in <cal_dir()>/<date>.json; a check that did not run
@@ -344,7 +394,10 @@ def night_bandpass(ps, date):
     if not ref:
         return 'refused', 'no reference bandpass table (front.CAL_REFERENCE_TABLE unset and no earlier date accepted)'
     for role in ('main', 'backup'):
-        state = os.path.join(fr.CAL_STATE_DIR, f'{date}_{role}.json')
+        try:
+            state = _cal_state(date, role, ps.dry)
+        except OSError as e:
+            return 'refused', f'the {date} {role} calibration state could not be copied under {cal_state_dir()}: {e}'
         st = _rjson(state)
         if not isinstance(st, dict) or 'status' not in st:
             if time.time() <= deadline:

@@ -87,7 +87,7 @@ class Front(Scenario):
         os.makedirs(self.calstate)
         self.write_cal(DATE, **(self.cal if self.cal is not None else {'main': {'status': 'successful',
                                                                                   'bandpass': self.bp}}))
-        fr = dict(ENABLED=True, SUBBANDS=SBS, XY_TABLE=self.xy, CAL_STATE_DIR=self.calstate,
+        fr = dict(ENABLED=True, SUBBANDS=SBS, XY_TABLE=self.xy, CAL_WATCH_DIR=self.calstate,
                   CAL_CHECK=(FAKE_PHASE, 'calcheck'), CAL_GSI_HOME=self.gsi, CAL_REFERENCE_TABLE=self.ref,
                   ALLOW_INCOMPLETE_CELLS_FILE=self.allow_file, PHASE2_WORK_TEST_ROOT=self.p2w,
                   PHASE1_PROGRAM=(FAKE_PHASE, 'phase1'), WIDEBAND_PROGRAM=(FAKE_PHASE, 'wideband'),
@@ -173,7 +173,9 @@ def test_hour_end_to_end_partial_refusal():
         # the night's bandpass table: the date's main calibration, checked against the reference (the fake check)
         assert any(l.startswith(f'BANDPASS {DATE}: main OK {S.bp}') for l in out), out
         cal = S.calls('cal')
-        assert len(cal) == 1 and cal[0]['argv'][:3] == ['calcheck', os.path.join(S.calstate, f'{DATE}_main.json'), S.ref]
+        # the state checked: the copy under the driver root every driver node reads (front.CAL_STATE_DIR None)
+        assert len(cal) == 1 and cal[0]['argv'][:3] == ['calcheck', os.path.join(front.cal_dir(), 'watch_state',
+                                                                                  f'{DATE}_main.json'), S.ref], cal
         assert cal[0]['argv'][4] == os.path.join(S.gsi, 'deploy', 'nightly', 'bp_ramp.py') and cal[0]['gsi_home'] == S.gsi
         dec = json.load(open(os.path.join(front.cal_dir(), f'{DATE}.json')))
         assert dec['table'] == S.bp and dec['role'] == 'main' and dec['reference'] == S.ref and dec['decided'], dec
@@ -677,7 +679,46 @@ def test_night_bandpass_rule():
         got = front.night_bandpass(ps, '2026-01-06')
         assert got[0] == 'refused' and 'with no OK/REJECT line' in got[1], got
         assert not front._rjson(os.path.join(front.cal_dir(), '2026-01-06.json'), {}).get('decided')   # not kept
-    print(' 12 the night\'s bandpass rule: ok')
+        CFG.set('front.CAL_CHECK', (FAKE_PHASE, 'calcheck'))
+        # the watcher's states (front.CAL_WATCH_DIR, its node's /fast) are read from the copy under the driver root
+        # (front.CAL_STATE_DIR None = <driver root>/front/calibration/watch_state), which every driver node reads
+        assert CFG.front.CAL_STATE_DIR is None and CFG.front.CAL_WATCH_DIR == S.calstate
+        shared = os.path.join(driver.root(), 'front', 'calibration', 'watch_state')
+        assert front.cal_state_dir() == shared
+        for x in ('2026-01-04_main', '2026-01-04_backup', '2026-01-05_main', '2026-01-06_main'):
+            assert open(os.path.join(shared, x + '.json'), 'rb').read() == open(os.path.join(S.calstate, x + '.json'),
+                                                                                 'rb').read(), x
+        assert all(c['argv'][1].startswith(shared + '/') for c in S.calls('cal')), S.calls('cal')
+        assert sorted(os.listdir(shared)) == ['2026-01-04_backup.json', '2026-01-04_main.json', '2026-01-05_main.json',
+                                              '2026-01-06_main.json'], os.listdir(shared)
+        # a dry pass writes no copy; a state being written (not a JSON object with a status) is not copied
+        dry = driver.Pass(dry=True, forward=[], out=printed.append)
+        S.write_cal('2026-01-07', main={'status': 'successful', 'bandpass': S.bp})
+        got = front.night_bandpass(dry, '2026-01-07')
+        assert got[0] == 'ok' and not os.path.exists(os.path.join(shared, '2026-01-07_main.json')), got
+        with open(os.path.join(S.calstate, '2026-01-08_main.json'), 'w') as f:
+            f.write('{"status": "succ')
+        assert front._cal_state('2026-01-08', 'main') == os.path.join(shared, '2026-01-08_main.json')
+        assert not os.path.exists(os.path.join(shared, '2026-01-08_main.json'))
+        # a copy that cannot be written refuses the hour (drive retry checks again); no temporary file is left (root
+        # writes into a read-only directory: not tested as root)
+        if os.geteuid() != 0:
+            os.chmod(shared, 0o555)
+            try:
+                S.write_cal('2099-01-08', main={'status': 'successful', 'bandpass': S.bp})
+                got = front.night_bandpass(ps, '2099-01-08')
+                assert got[0] == 'refused' and got[1].startswith(f'the 2099-01-08 main calibration state could not be '
+                                                                 f'copied under {shared}: '), got
+            finally:
+                os.chmod(shared, 0o755)
+            assert not [x for x in os.listdir(shared) if x.endswith('.tmp')], os.listdir(shared)
+        # a driver node that cannot read the watcher's /fast reads the copy another pass made
+        CFG.set('front.CAL_WATCH_DIR', os.path.join(S.d, 'not_this_node'))
+        S.write_cal('2099-01-09', main={'status': 'successful', 'bandpass': S.bp2})
+        assert front.night_bandpass(ps, '2099-01-09')[0] == 'wait'
+        os.rename(os.path.join(S.calstate, '2099-01-09_main.json'), os.path.join(shared, '2099-01-09_main.json'))
+        assert front.night_bandpass(ps, '2099-01-09')[:2] == ('ok', S.bp2)
+    print(' 12 the night\'s bandpass rule (the watcher\'s states read from the copy under the driver root): ok')
 
 
 def test_copyout_program():
