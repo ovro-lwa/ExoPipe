@@ -18,6 +18,14 @@ with the layout of the search directory in which
 mode 'night' chooses the windows of the night; mode 'without' chooses every other window (the earlier nights' pass of
 the held-out-night test, and nothing else). The chain reads a view through catalog_sublst.SEARCH_DIR.
 
+THE DEEP TIER (build_deep / verify_deep; the per-hour deep catalog, lib/catalog/incremental_deep.py): a published deep search
+attempt has the job's layout (<attempt>/transients/Run_<label>/, plus the searched frames <attempt>/Run_<label>/ and its rules
+record, linked). Its view also cuts the two records the deep check reads per frame and per decision (DEEP_RECORDS: frame noise,
+the table decisions naming a pulsar) and the headerless refusal files of refusals/ (DEEP_CUT_DIRS: the date is their third
+field). The views of an hour's attempts form a COLLECT ROOT (<view>/<label lower>_collect_<node>/attempts/<cell>_<S>_<att>, the
+node's v110_products and parent_catalogs linked) with a search state naming them (<view>/_state/published_<S>.csv), which
+production's merge reads in place through P3S3_COLLECT_ROOTS and P3S3_STATE_DIR.
+
 Nothing here judges a row. build() refuses rather than guess: a record file without a `date` column, a row whose date is
 not a night or a window (YYYY-MM-DD or YYYY-MM-DDTnn), a record that spans lines, a candidate directory whose name
 carries no window. A refused or failed build leaves no partial view. verify() is the view's content test: it re-reads
@@ -41,6 +49,10 @@ import sys
 import time
 
 RECORDS = ('master_catalog.csv', 'v_deep_ledger.csv', 'v_deep_images.csv', 'search_table_record.csv')
+DEEP_RECORDS = RECORDS + ('frame_noise.csv', 'table_pulsar_decisions.csv')   # a deep attempt's run-directory records
+DEEP_CUT_DIRS = {'refusals': 2}                     # a deep attempt's headerless refusal files: the night is field index 2
+DEEP_NODE_LINKS = ('v110_products', 'parent_catalogs')   # a collect node's per-cell products the merge links (p3s3_merge.py)
+STATE = '_state'                                    # in a deep view: the search state naming its attempts
 MODES = ('night', 'without')
 MANIFEST = 'night_view.json'
 _NIGHT = re.compile(r'^\d{4}-\d\d-\d\d$')
@@ -121,6 +133,45 @@ def _cut(src, dst, night, mode):
     return len(rows), len(keep)
 
 
+def _cut_headerless(src, dst, idx, night, mode):
+    """A headerless record (one row per line; field ``idx`` the night or window) cut to the chosen nights, kept lines byte for
+    byte. Returns (rows, rows kept); refuses a row whose field is not a night or a window."""
+    with open(src, **_OPEN) as f:
+        parts = f.read().split('\n')
+    lines = [p + '\n' for p in parts[:-1]] + ([parts[-1]] if parts[-1] else [])
+    keep, n = [], 0
+    for at, ln in enumerate(lines, 1):
+        if not ln.strip():
+            continue
+        try:
+            r = next(csv.reader([ln]))
+        except (StopIteration, csv.Error) as e:
+            raise ViewRefusal(f'{src} line {at}: unreadable ({e})')
+        m = _WINDOW.match(r[idx]) if len(r) > idx else None
+        if not m:
+            raise ViewRefusal(f'{src} line {at}: field {idx} {r[idx] if len(r) > idx else None!r} is not a night or a window')
+        n += 1
+        if chosen(m.group(1), night, mode):
+            keep.append(ln)
+    tmp = dst + '.tmp'
+    with open(tmp, 'w', **_OPEN) as f:
+        f.writelines(keep)
+    os.replace(tmp, dst)
+    return n, len(keep)
+
+
+def _cut_dir(src, dst, idx, night, mode):
+    """Every file of a directory of headerless records cut (_cut_headerless); lock and temporary files left out."""
+    os.makedirs(dst)
+    out = [0, 0]
+    for e in sorted(os.listdir(src)):
+        if _LEFT_OUT.search(e) or not os.path.isfile(os.path.join(src, e)):
+            continue
+        n, k = _cut_headerless(os.path.join(src, e), os.path.join(dst, e), idx, night, mode)
+        out = [out[0] + n, out[1] + k]
+    return out
+
+
 def _cand_night(name, where):
     m = _CAND.match(name)
     if not m:
@@ -144,7 +195,7 @@ def _is_link_to(path, target):
         return False
 
 
-def build_job(job, dst, label, night, mode):
+def build_job(job, dst, label, night, mode, records=RECORDS, cut_dirs=None):
     """The view of one job directory; returns {'records': {name: [rows, rows kept]}, 'candidates': [n, n kept], 'stat':
     {name: [size, modification time ns, inode] of the job's record file as it was read}}. REFUSES when a record file
     of the job changed between the first read and the last (a search publishing to the cell)."""
@@ -161,7 +212,7 @@ def build_job(job, dst, label, night, mode):
         return out
     rd = run_dir(dst, label)
     os.makedirs(rd)
-    before = {e: _stat(os.path.join(rs, e)) for e in RECORDS}
+    before = {e: _stat(os.path.join(rs, e)) for e in records}
     for e in sorted(os.listdir(job)):
         if e != 'transients':
             os.symlink(os.path.join(job, e), os.path.join(dst, e))
@@ -170,8 +221,10 @@ def build_job(job, dst, label, night, mode):
             os.symlink(os.path.join(job, 'transients', e), os.path.join(dst, 'transients', e))
     for e in sorted(os.listdir(rs)):
         s, d = os.path.join(rs, e), os.path.join(rd, e)
-        if e in RECORDS:
+        if e in records:
             out['records'][e] = list(_cut(s, d, night, mode))
+        elif cut_dirs and e in cut_dirs and os.path.isdir(s):
+            out.setdefault('cut_dirs', {})[e] = _cut_dir(s, d, cut_dirs[e], night, mode)
         elif e == 'candidates' and os.path.isdir(s):
             os.makedirs(d)
             names = sorted(os.listdir(s))
@@ -183,7 +236,7 @@ def build_job(job, dst, label, night, mode):
             continue
         else:
             os.symlink(s, d)
-    moved = sorted(e for e in RECORDS if _stat(os.path.join(rs, e)) != before[e])
+    moved = sorted(e for e in records if _stat(os.path.join(rs, e)) != before[e])
     if moved:
         raise ViewRefusal(f'{rs}: {", ".join(moved)} changed while the view was built (a search publishing to the cell?) - '
                           f'build the view again when the search has ended')
@@ -255,7 +308,7 @@ def verify(dst):
     return not bad, nrows, detail
 
 
-def _verify_job(job, v, name, label, night, mode, bad):
+def _verify_job(job, v, name, label, night, mode, bad, records=RECORDS, cut_dirs=None):
     """The content test of one job's view ``v``: appends its defects to ``bad``; returns (record rows in the view, record
     files, candidate directories)."""
     nrows = nfiles = ncand = 0
@@ -275,7 +328,28 @@ def _verify_job(job, v, name, label, night, mode, bad):
             bad.append(f'{name}/transients/{e}: not a link to the job\'s')
     for e in sorted(os.listdir(rs)):
         s, d = os.path.join(rs, e), os.path.join(rv, e)
-        if e in RECORDS:
+        if cut_dirs and e in cut_dirs and os.path.isdir(s):
+            for f_ in sorted(os.listdir(s)):
+                if _LEFT_OUT.search(f_) or not os.path.isfile(os.path.join(s, f_)):
+                    continue
+                try:
+                    with open(os.path.join(s, f_), **_OPEN) as fh:
+                        rows_s = [r for r in csv.reader(fh) if r]
+                    with open(os.path.join(d, f_), **_OPEN) as fh:
+                        rows_v = [r for r in csv.reader(fh) if r]
+                except (OSError, csv.Error) as x:
+                    bad.append(f'{name}/{e}/{f_}: unreadable ({x})')
+                    continue
+                i = cut_dirs[e]
+                want = [r for r in rows_s if len(r) > i and _WINDOW.match(r[i]) and chosen(r[i][:10], night, mode)]
+                if rows_v != want:
+                    bad.append(f'{name}/{e}/{f_}: {len(rows_v)} rows in the view, {len(want)} chosen rows in the job')
+                nrows += len(rows_v)
+                nfiles += 1
+            extra = sorted(set(os.listdir(d)) - {f_ for f_ in os.listdir(s) if not _LEFT_OUT.search(f_)}) if os.path.isdir(d) else ['(none)']
+            if extra:
+                bad.append(f'{name}/{e}: {len(extra)} entries the job does not hold, e.g. {extra[:3]}')
+        elif e in records:
             try:
                 hs, rows_s = _parsed(s)
                 hv, rows_v = _parsed(d)
@@ -306,6 +380,107 @@ def _verify_job(job, v, name, label, night, mode, bad):
         if e != 'transients' and not _is_link_to(os.path.join(v, e), os.path.join(job, e)):
             bad.append(f'{name}/{e}: not a link to the job\'s')
     return nrows, nfiles, ncand
+
+
+def deep_attempt_view(dst, low, a):
+    """The view's path of a deep attempt {cell, stokes, node, att}: <dst>/<low>_collect_<node>/attempts/<cell>_<S>_<att>."""
+    return os.path.join(dst, f'{low}_collect_{a["node"]}', 'attempts', f'{a["cell"]}_{a["stokes"]}_{a["att"]}')
+
+
+def build_deep(attempts, dst, label, night, mode='night'):
+    """The view of an hour's published deep attempts ([{cell, stokes, node, att, dir}], the shared resolver's) under ``dst``
+    (a new directory): each attempt cut to the night (build_job with DEEP_RECORDS and DEEP_CUT_DIRS), each node's
+    DEEP_NODE_LINKS linked from the collect node directory that holds the attempt, and the search state <dst>/_state/
+    published_<S>.csv naming the attempts (one row `cell,node,att` each). Writes <dst>/night_view.json; returns it. REFUSES an
+    attempt given twice for a (cell, Stokes), an attempt outside <root>/<label lower>_collect_<node>/attempts/, and two
+    attempts of one node from different collect roots."""
+    _check(night, mode)
+    dst, low = os.path.abspath(dst), label.lower()
+    if not attempts:
+        raise ViewRefusal('no published attempt to view')
+    keys = [(a['cell'], a['stokes']) for a in attempts]
+    if len(set(keys)) != len(keys):
+        raise ViewRefusal(f'an attempt given twice for a (cell, Stokes): {sorted(k for k in set(keys) if keys.count(k) > 1)[:3]}')
+    nodes = {}
+    for a in attempts:
+        d = os.path.normpath(os.path.abspath(a['dir']))
+        node_dir = os.path.dirname(os.path.dirname(d))
+        if (os.path.basename(d) != f'{a["cell"]}_{a["stokes"]}_{a["att"]}' or os.path.basename(os.path.dirname(d)) != 'attempts'
+                or os.path.basename(node_dir) != f'{low}_collect_{a["node"]}'):
+            raise ViewRefusal(f'{d} is not <root>/{low}_collect_{a["node"]}/attempts/{a["cell"]}_{a["stokes"]}_{a["att"]}')
+        if nodes.setdefault(a['node'], node_dir) != node_dir:
+            raise ViewRefusal(f'node {a["node"]}: attempts in two collect roots ({nodes[a["node"]]}, {node_dir}): one view root '
+                              f'cannot name both')
+    if os.path.lexists(dst):
+        raise ViewRefusal(f'{dst} exists (a view is built once, in a new directory)')
+    os.makedirs(dst)
+    rec = {'kind': 'deep', 'night': night, 'mode': mode, 'label': label,
+           'utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'attempts': {}}
+    try:
+        for node, node_dir in sorted(nodes.items()):
+            for e in DEEP_NODE_LINKS:
+                if os.path.isdir(os.path.join(node_dir, e)):
+                    os.makedirs(os.path.join(dst, f'{low}_collect_{node}'), exist_ok=True)
+                    os.symlink(os.path.join(node_dir, e), os.path.join(dst, f'{low}_collect_{node}', e))
+        state = os.path.join(dst, STATE)
+        os.makedirs(state)
+        for st in ('V', 'I'):
+            rows = sorted((a['cell'], a['node'], a['att']) for a in attempts if a['stokes'] == st)
+            with open(os.path.join(state, f'published_{st}.csv'), 'w') as f:
+                f.writelines(f'{c},{n},{t}\n' for c, n, t in rows)
+        for a in sorted(attempts, key=lambda a: (a['stokes'], a['cell'])):
+            v = deep_attempt_view(dst, low, a)
+            j = build_job(a['dir'], v, label, night, mode, DEEP_RECORDS, DEEP_CUT_DIRS)
+            rec['attempts'][f'{a["cell"]}_{a["stokes"]}'] = dict(j, cell=a['cell'], stokes=a['stokes'], node=a['node'],
+                                                                 att=a['att'], dir=os.path.abspath(a['dir']), view=v)
+    except BaseException:                                   # a refused or failed build leaves no partial view
+        shutil.rmtree(dst, ignore_errors=True)
+        raise
+    rec['rows'] = {n: [sum(j['records'].get(n, [0, 0])[k] for j in rec['attempts'].values()) for k in (0, 1)]
+                   for n in DEEP_RECORDS}
+    rec['candidates'] = [sum(j['candidates'][k] for j in rec['attempts'].values()) for k in (0, 1)]
+    tmp = os.path.join(dst, MANIFEST + '.tmp')
+    with open(tmp, 'w') as f:
+        json.dump(rec, f, indent=1)
+    os.replace(tmp, os.path.join(dst, MANIFEST))
+    return rec
+
+
+def verify_deep(dst):
+    """The content test of a deep view (build_deep): (ok, record rows in the view, detail). Every attempt as _verify_job
+    judges a job (DEEP_RECORDS, DEEP_CUT_DIRS), and the state names exactly the viewed attempts."""
+    dst = os.path.abspath(dst)
+    try:
+        with open(os.path.join(dst, MANIFEST)) as f:
+            rec = json.load(f)
+        night, mode, label = rec['night'], rec['mode'], rec['label']
+        _check(night, mode)
+        if rec.get('kind') != 'deep':
+            raise ValueError('not a deep view')
+    except (OSError, ValueError, KeyError, ViewRefusal) as e:
+        return False, 0, f'{dst}: no readable deep {MANIFEST} ({e})'
+    bad, nrows, nfiles, ncand = [], 0, 0, 0
+    for name, a in sorted(rec['attempts'].items()):
+        try:
+            nr, nf, nc = _verify_job(a['dir'], a['view'], name, label, night, mode, bad, DEEP_RECORDS, DEEP_CUT_DIRS)
+        except OSError as x:
+            bad.append(f'{name}: unreadable ({x})')
+            continue
+        nrows, nfiles, ncand = nrows + nr, nfiles + nf, ncand + nc
+    for st in ('V', 'I'):
+        try:
+            with open(os.path.join(dst, STATE, f'published_{st}.csv')) as f:
+                got = sorted(tuple(ln.strip().split(',')) for ln in f if ln.strip())
+        except OSError as x:
+            bad.append(f'state {st}: unreadable ({x})')
+            continue
+        want = sorted((a['cell'], a['node'], a['att']) for a in rec['attempts'].values() if a['stokes'] == st)
+        if got != want:
+            bad.append(f'state {st}: {len(got)} rows, {len(want)} viewed attempts')
+    detail = (f'{len(rec["attempts"])} attempts, {"the night" if mode == "night" else "every night except"} {night}: {nfiles} '
+              f'record files with {nrows} rows, {ncand} candidate directories' + (f'; {len(bad)} defects, e.g. {bad[:3]}' if bad
+                                                                                  else ''))
+    return not bad, nrows, detail
 
 
 def main(argv):

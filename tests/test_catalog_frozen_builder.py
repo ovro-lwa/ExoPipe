@@ -5,20 +5,23 @@ all-nights build, and writes a delta rather than a whole new catalog"), on a stu
 (tests/frozen_stub_builder.py), plus the two stage helpers the delta build uses (grouping_stage.builder_env,
 grouping_stage.assemble_tenmin_input with night directories).
 
-  patches     the eleven frozen patch texts occur once in the live builder and the patched text compiles; without one the
+  patches     the twelve frozen patch texts occur once in the live builder and the patched text compiles; without one the
               runner refuses; the config pins the live builder for the frozen statistics (a protected key)
   modes       on one input: pass-through writes byte-identical files; the record build changes no file and writes
               builder_frozen.json; a delta build with every identity touched equals the all-nights build in every table row
               except the rank and the review directory, runs no footprint test and removes the two population files
   night       a night appended: only the touched identities are built (extended, new); the delta record names what each
-              replaces; a source seen again holds its earlier detection that the all-nights build's test for sources seen
-              once had removed (the present behavior; the question is open with Gregg, 2026-11-13); the frozen forms give
+              replaces; a source seen again does NOT get back its earlier detection that the all-nights build's test for
+              sources seen once (the sigma-stack singleton gate) had removed - ruling (1) of
+              R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS, "no for earlier verdicts", FROZEN_PATCHES F12 - while its new
+              detection is judged as a repeat's and kept; the frozen forms give
               the values computed here by hand, which differ from an all-nights build of the same rows where they should
   order       two nights in both orders: a source's row depends only on the all-nights record and its own detections (the
               other night's detections, in the same band or another, never enter); an identity whose multiples-level group
               changed without a detection of its own is built again ("regrouped")
-  refusals    no record; a record of another version; an input that lacks a row of the all-nights build; a builder that is
-              not the pinned one; the grouping in pass-through; a weighted null density; another image table; a Master image
+  refusals    no record; a record of another version, tier or repeat rungs, or without the sigma-stack removals (F12); an
+              input that lacks a row of the all-nights build; a builder that is not the pinned one; the grouping in
+              pass-through; a weighted null density; another image table (before any output); a Master image
               that changed; an unknown mode or touch value; builder_env's two refusals
   night_dirs  assemble_tenmin_input: a night directory's rows follow its LST's run; the same row twice is kept once; another
               content, an LST outside --lsts and a directory twice refuse
@@ -232,6 +235,12 @@ def sources(d, kind='master'):
     return {(r['band'], r['source_id']): r for p in glob.glob(f'{d}/*_sources_{kind}.csv') for r in rcsv(p)[1]}
 
 
+def sstack_removed(d, band):
+    """the cand_ids of a build's sigma-stack singleton removal record of ``band``"""
+    p = f'{d}/{band}_sigma_stack_singleton_removed.csv'
+    return {r['cand_id'] for r in rcsv(p)[1]} if os.path.exists(p) else set()
+
+
 def members(d):
     m = collections.defaultdict(set)
     for p in glob.glob(f'{d}/*_source_members.csv'):
@@ -267,9 +276,9 @@ def test_patches():
         got = names
     except Exception as e:                      # noqa: BLE001 - the failure reported
         got = [f'{type(e).__name__}: {e}']
-    check('patches: the eleven frozen patch texts and the twelve grouping ones apply exactly once to the live builder and '
-          'the patched text compiles', len(got) == 23 and [n for n in got if n.startswith('F')] == [p[0] for p in bg.FROZEN_PATCHES]
-          and len(bg.FROZEN_PATCHES) == 11 and len(bg.patch(src)[1]) == 12, got[-3:])
+    check('patches: the twelve frozen patch texts and the twelve grouping ones apply exactly once to the live builder and '
+          'the patched text compiles', len(got) == 24 and [n for n in got if n.startswith('F')] == [p[0] for p in bg.FROZEN_PATCHES]
+          and len(bg.FROZEN_PATCHES) == 12 and len(bg.patch(src)[1]) == 12, got[-3:])
     for nm, old, _new in bg.FROZEN_PATCHES:
         if old.count('\n') == 0:
             continue
@@ -286,10 +295,10 @@ def test_patches():
     try:
         out, names = bg.patch(FROZEN_BUILDER, frozen=True)
         compile(out, 'stub', 'exec')
-        ok = len(names) == 23
+        ok = len(names) == 24
     except Exception as e:                      # noqa: BLE001
         ok, names = False, str(e)
-    check('patches: the stub builder of these tests carries all 23 patch points and the census', ok, names)
+    check('patches: the stub builder of these tests carries all 24 patch points and the census', ok, names)
     from exopipe.phase3.config import CFG
     live = bg.normalized_sha1(LIVE_BUILDER, src)
     g = CFG.catalog_grouping
@@ -303,8 +312,8 @@ def test_modes():
     b, sha, sel, tab, img, rc_r, txt_r = base_builds(d)
     rc_b, txt_b = run(d, b, sha, sel, 'out_b', tab, img)
     rc_p, txt_p = run(d, b, sha, sel, 'out_p', tab, img, frozen='passthrough')
-    check('pass-through (eleven patches, every hook returning the builder\'s own value): byte-identical files to the build '
-          'without them', rc_b == 0 and rc_p == 0 and digest(f'{d}/out_b') == digest(f'{d}/out_p') and 'patches 23' in txt_p
+    check('pass-through (twelve patches, every hook returning the builder\'s own value): byte-identical files to the build '
+          'without them', rc_b == 0 and rc_p == 0 and digest(f'{d}/out_b') == digest(f'{d}/out_p') and 'patches 24' in txt_p
           and 'patches 12' in txt_b and 'footprint tests: 88' in txt_p, (rc_b, rc_p, txt_p[-400:]))   # 2 bands x (36 sky + 8 list)
     rec = json.load(open(f'{d}/out_r/builder_frozen.json')) if os.path.exists(f'{d}/out_r/builder_frozen.json') else {}
     check('record: the all-nights build writes the same files plus builder_frozen.json, with no frozen patch applied',
@@ -313,10 +322,12 @@ def test_modes():
     want_src = {('46MHz', name('A')), ('46MHz', name('B')), ('46MHz', name('D')), ('46MHz', name('E')), ('50MHz', name('E')),
                 ('50MHz', name('G')), ('50MHz', name('H'))}
     area = 41253.0 * 25 / 36
-    check('record content: version 4; every input detection with its identity and a digest of its multiples-level group; the '
-          'seven sources before the gates (C and K, removed as sources seen once, are not among them) with best detection '
-          'and matched sample; the band systematics, footprint areas, densities and what the footprint stands on',
-          rec.get('version') == 4 and set(rec.get('rows', {})) == {c[0] for c in BASE}
+    check('record content: version 5; every input detection with its identity and a digest of its multiples-level group; the '
+          'seven sources before the gates (C and K, removed as sources seen once, are not among them, and their detections '
+          'are the record\'s sigma-stack removals, F12) with best detection and matched sample; the band systematics, '
+          'footprint areas, densities and what the footprint stands on',
+          rec.get('version') == 5 and set(rec.get('rows', {})) == {c[0] for c in BASE}
+          and rec.get('sstack_removed') == sorted([ID['C1'], ID['K1']])
           and all(len(v) == 2 and v[0].startswith('GTI-') and len(v[1]) == 16 for v in rec['rows'].values())
           and {(s[0], s[4]) for s in rec['sources']} == want_src and len(rec['sources']) == 7
           and sorted(s[2] for s in rec['sources'] if s[3] == 'S1') == sorted([ID['B1'], ID['D1'], ID['G1']])
@@ -406,10 +417,11 @@ def test_night():
           'none', {k: (t['kind'], t['new_detections'], t['detections'], t['replaces']) for k, t in dl.items()} ==
           {name('A'): ('extended', 1, 3, [['46MHz', name('A')]]), name('N'): ('new', 1, 1, []),
            name('K'): ('extended', 1, 2, []), name('H'): ('extended', 1, 2, [['50MHz', name('H')]])}, dl)
-    check('night: a source seen again holds its earlier detections - A three, H two, and K the detection the all-nights '
-          'build had removed as seen once (present behavior, open with Gregg); all four survive, without rank',
+    check('night: a source seen again holds its earlier detections - A three, H two - but never one the all-nights build had '
+          'removed as seen once: K holds its new detection alone, K1 stays removed and is in the band\'s sigma-stack removal '
+          'record (ruling (1), F12); all four survive, without rank',
           mem.get(A) == {ID['A1'], ID['A2'], ID['A3']} and mem.get(H) == {ID['H1'], ID['H2']}
-          and mem.get(K) == {ID['K1'], ID['K2']} and set(sv) == {A, N_, K, H}
+          and mem.get(K) == {ID['K2']} and ID['K1'] in sstack_removed(f'{d}/out_d1', '46MHz') and set(sv) == {A, N_, K, H}
           and all(r['rank'] == '' for r in sv.values()), (mem, sorted(sv)))
     rho_pi_r2 = 8 / (41253.0 * 25 / 36) * np.pi * (XSEP_ARCMIN / 60.0) ** 2
     a, n, h = src.get(A, {}), src.get(N_, {}), src.get(H, {})
@@ -421,14 +433,17 @@ def test_night():
           'ones 3; chance load from 2 sources in its band and 3 in all bands',
           (n.get('xm_N'), n.get('xm_nobs')) == ('3', '3') and abs(float(n.get('xm_E_at_snr') or 0) - 2 * rho_pi_r2) < 2e-6
           and abs(float(n.get('xm_E_all') or 0) - 3 * rho_pi_r2) < 2e-6 and n.get('other_bands') == '', n)
-    # an all-nights build of the same rows (its image table holds the night): same members and survivors; its repeat term
-    # counts the night's other detections, the delta's does not
+    # an all-nights build of the same rows (its image table holds the night): same members and survivors, except K - the
+    # all-nights build (the periodic audit pass) gives K1 back, the delta holds it out until then (ruling (1), F12); its repeat
+    # term counts the night's other detections, the delta's does not
     sf, tf, imf = write_world(d, 'full1', BASE + NIGHT1, image_dates=(D1, D2, D3, NT1))
     rcf, txtf = run(d, b, sha, sf, 'out_f1', tf, imf)
     fsrc, fmem, fsv = sources(f'{d}/out_f1'), members(f'{d}/out_f1'), sources(f'{d}/out_f1', 'survivors')
-    check('night: against an all-nights build of the same rows - the four sources have the same members and survive in both; '
-          'A\'s repeat term there counts the night\'s other detections (0.4), the delta\'s only A\'s own (0.32)',
-          rcf == 0 and all(fmem.get(k) == mem.get(k) for k in (A, N_, K, H)) and {A, N_, K, H} <= set(fsv)
+    check('night: against an all-nights build of the same rows - the four sources survive in both and A, N and H have the same '
+          'members; K there holds K1 again (the audit pass gives back what the delta holds out, ruling (1)); A\'s repeat term '
+          'there counts the night\'s other detections (0.4), the delta\'s only A\'s own (0.32)',
+          rcf == 0 and all(fmem.get(k) == mem.get(k) for k in (A, N_, H)) and fmem.get(K) == {ID['K1'], ID['K2']}
+          and {A, N_, K, H} <= set(fsv)
           and fsrc[A]['e_rep'] == '0.4' and fsrc[A]['n_cover'] == '4', (rcf, txtf[-300:], fsrc.get(A)))
 
 
@@ -500,7 +515,17 @@ def test_refusals():
             extra=dict(P3_REP_DENSITY_CSV=f'{d}/selected_base.csv'))
     wcsv(f'{d}/images_other.csv', ['lst', 'scope', 'stokes', 'date'],
          [dict(lst='05h', scope=b_, stokes='I', date=dt) for b_ in ('46MHz', '50MHz') for dt in (D1, D2, D3, NT1)])
-    refuses('a delta build on another image table than the all-nights build\'s', 'image table', images='images_other.csv')
+    refuses('a delta build on another image table than the all-nights build\'s, before any output (the footprint check)',
+            'do not stand for this build: the image table', images='images_other.csv')
+    json.dump(dict(json.load(open(rec)), tier='deep'), open(f'{d}/rec_tier.json', 'w'))
+    refuses('a record of another tier', "ran for tier 'deep'", record=f'{d}/rec_tier.json')
+    json.dump(dict(json.load(open(rec)), repeat_rungs='production'), open(f'{d}/rec_rungs.json', 'w'))
+    refuses('a record of other repeat rungs', "with repeat rungs 'production'", record=f'{d}/rec_rungs.json')
+    r_ = json.load(open(rec))
+    r_.pop('sstack_removed')
+    json.dump(r_, open(f'{d}/rec_nosstack.json', 'w'))
+    refuses('a record without the sigma-stack removals (F12)', 'no list of the sigma-stack singleton removals',
+            record=f'{d}/rec_nosstack.json')
     refuses('an unknown frozen mode', 'EXOPIPE3_FROZEN_MODE', frozen='bogus', record=None)
     refuses('an unknown touch value', 'EXOPIPE3_FROZEN_TOUCH', touch='some')
     # a Master image: the record names it (path, size, modification time); the delta stands only on the same file

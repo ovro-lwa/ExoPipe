@@ -83,12 +83,14 @@ R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS (2)). Design B only.
                multiples-level group is not the one recorded. Every quantity the builder takes from the whole population is, for
                each touched source, the all-nights build's value plus the source's own detections, never another appended
                night's (FROZEN_PATCHES F1 to F9 below), so the same member detections give the same row whichever night arrived
-               first. The footprint areas and the sample densities, which no detection enters, are the record's and are not
+               first. A detection the all-nights build's sigma-stack singleton gate removed stays removed (F12; ruling (1): "no
+               for earlier verdicts"), also when a new night makes its identity a repeat; the 7-8 sigma gate and the 7-sigma
+               floor, which a repeat also skips, are not held (OPEN: not in the record). The footprint areas and the sample densities, which no detection enters, are the record's and are not
                computed again (F10, F11; they are 85% of a build's time): a delta build REFUSES when what they were computed from
                is no longer what the record names. The runner writes builder_delta.json (the touched identities, what each replaces, the checks) and removes
                E_params.json and the README, which describe a population this directory does not hold. No rank, no review
                directory.
-  passthrough  the eleven frozen patches applied with every hook returning production's own value: the builder must write
+  passthrough  the twelve frozen patches applied with every hook returning production's own value: the builder must write
                byte-identical files (the check that the patching changes nothing else).
 The frozen patches are applied to ONE builder version (EXOPIPE3_FROZEN_BUILDER_SHA1, config catalog_grouping.
 FROZEN_BUILDER_SHA1): the list of what the builder computes over the whole population was made by reading that version, so any
@@ -541,7 +543,7 @@ def group_digest_of(rows):
     return hashlib.sha1('\n'.join(lines).encode()).hexdigest()[:16]
 
 
-FROZEN_VERSION = 4                          # 4: the record names the file the builder read (sha256) and the table's coverage record; 3: the record names the deep-omission decision table; 2: the record names what the footprint and the densities were computed from
+FROZEN_VERSION = 5                          # 5: the record names the detections the sigma-stack singleton gate removed (F12: a delta build holds them out, ruling (1)); 4: the record names the file the builder read (sha256) and the table's coverage record; 3: the record names the deep-omission decision table; 2: the record names what the footprint and the densities were computed from
 FROZEN_PATCHES = [
     # other bands' detections a source is matched against (allband_positions, 728-745: column other_bands, the MB rung)
     ('F1-other-band-rows',
@@ -599,6 +601,16 @@ FROZEN_PATCHES = [
      "RHO = {}\nfor band in BANDS:\n    inb = np.array([in_footprint(band, ",
      "RHO = {}\nfor band in __FROZEN__.measure_rho(BANDS, RHO):   # EXOPIPE3 FROZEN F11\n"
      "    inb = np.array([in_footprint(band, "),
+    # RULING (1) (R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS, "no for earlier verdicts (a detection removed by a gate stays
+    # removed until the periodic audit pass)"; design ROW64 5.2, approved 2026-11-27): a detection the all-nights build's
+    # sigma-stack singleton gate removed stays removed when a new night makes its identity a repeat (the gate, 654-660, then
+    # no longer applies to the identity). Placed after the gate, so the earlier detection still counts toward the repeat and the
+    # new night's detection is judged as one; the held detections join the band's removal record (_ss_removed)
+    ('F12-sstack-removed-held',
+     "        # INVERSE-VARIANCE POSITION (Gregg 2026-09-24",
+     "        mem = __FROZEN__.held(mem, _ss_removed)   # EXOPIPE3 FROZEN F12\n"
+     "        if not mem:\n            continue\n"
+     "        # INVERSE-VARIANCE POSITION (Gregg 2026-09-24"),
 ]
 
 
@@ -620,7 +632,7 @@ def normalized_sha1(builder, src):
 
 def patch(src, frozen=False):
     """(patched source, [names]) - REFUSES unless every patch's text occurs exactly once and the census holds. frozen: the
-    eleven FROZEN_PATCHES too (the caller has checked the builder's version)."""
+    twelve FROZEN_PATCHES too (the caller has checked the builder's version)."""
     bad = []
     patches = PATCHES + (FROZEN_PATCHES if frozen else [])
     for name, old, _new in patches:
@@ -846,6 +858,13 @@ class Frozen:
         self.rec = json.loads(data.decode())
         if self.rec.get('version') != FROZEN_VERSION:
             raise Refused(f'{record}: record version {self.rec.get("version")!r}, this runner reads {FROZEN_VERSION} - REFUSING')
+        if (self.rec.get('tier'), self.rec.get('repeat_rungs')) != (g.tier, g.rungs):
+            raise Refused(f'{record}: the all-nights build ran for tier {self.rec.get("tier")!r} with repeat rungs '
+                          f'{self.rec.get("repeat_rungs")!r}, this delta build for {g.tier!r} with {g.rungs!r} - REFUSING')
+        if not isinstance(self.rec.get('sstack_removed'), list):
+            raise Refused(f'{record}: no list of the sigma-stack singleton removals (sstack_removed): a delta build could '
+                          f're-admit them (ruling (1)) - REFUSING')
+        self.ss_held = set(self.rec['sstack_removed'])
         want = self.rec.get('omission') or {}
         why = (g.omission.extends(want) if g.omission is not None else ('' if not want else 'no table'))
         if why:
@@ -1066,6 +1085,9 @@ class Frozen:
         if not isinstance(was, dict):
             raise Refused(f'{self.rec_path}: the record does not name what its footprint was computed from - REFUSING')
         bad = [k for k in ('lsts', 'xcat', 'select_v3') if now[k] != was.get(k)]
+        img = os.path.abspath(self.ns['imgcsv'])          # the image table too, before the builder writes a file (close_delta
+        if self.rec['inputs']['images']['sha1'] != (_sha1_file(img) if os.path.exists(img) else ''):   # checks it again)
+            bad.append(f'the image table {img} (sha1)')
         for b in self.rec['area']:
             for k in ('masters', 'beams'):
                 if now[k].get(b) != was.get(k, {}).get(b):
@@ -1100,12 +1122,35 @@ class Frozen:
         return [b for b in bands if b not in self.rec['area']]
 
     # ---- F9 ----------------------------------------------------------------------------------------------------------------------
+    # ---- F12: the sigma-stack singleton gate's earlier removals stay removed (ruling (1)) ---------------------------------------
+    def held(self, mem, removed):
+        """a delta build: ``mem`` without the detections the all-nights build's sigma-stack singleton gate removed (they are
+        appended to ``removed``, the band's removal record); otherwise ``mem`` itself"""
+        if not self.active or not self.ss_held:
+            return mem
+        out = [m for m in mem if m['cand_id'] not in self.ss_held]
+        if len(out) != len(mem):
+            removed += [m for m in mem if m['cand_id'] in self.ss_held]
+        return out
+
     def unranked(self, s):
         if self.active:
             s['rank'] = ''
             s['review_dir'] = ''
 
     # ---- the two records ---------------------------------------------------------------------------------------------------------
+    def sstack_removed(self):
+        """the cand_ids the builder's sigma-stack singleton gate removed (its per-band record _DR_BAND); REFUSES when the gate
+        was on and the builder kept no such record (the removals would be lost and re-admitted by a delta build)"""
+        ns = self.ns
+        dr = ns.get('_DR_BAND')
+        if dr is None:
+            if ns.get('SSTACK_GATE'):
+                raise Refused('the sigma-stack singleton gate was on and the builder holds no _DR_BAND record of its removals - '
+                              'no frozen record - REFUSING')
+            return []
+        return sorted({m['cand_id'] for _b, (_mem, _out, rem) in dr.items() for m in rem})
+
     def write_record(self, out_dir, builder_sha1, norm):
         """builder_frozen.json of an all-nights build, from the builder's namespace after it ran."""
         ns, g = self.ns, self.g
@@ -1149,6 +1194,8 @@ class Frozen:
                    rho={f'{smp}|{band}': float(v) for (smp, band), v in ns['RHO'].items()},
                    sources=srcs,
                    rows={c: [g.T[c]['identity_id'], g.group_digest(g.T[c]['multiples_id'])] for c in kept},
+                   # F12: the detections the sigma-stack singleton gate removed (held out of every delta build, ruling (1))
+                   sstack_removed=self.sstack_removed(),
                    vetoed=sorted(set(sel) - set(kept)),
                    # the table's detections removed before the builder (selection / ephemeris), with the reason
                    removed=removed_before_builder(removed_dirs(g.input_path or gated), set(sel), g.T),

@@ -1,7 +1,8 @@
-"""The stub catalogue builder of tests/grouping_stub_builder.py WITH the eleven further patch points of the frozen statistics
+"""The stub catalogue builder of tests/grouping_stub_builder.py WITH the twelve further patch points of the frozen statistics
 (exopipe/phase3/lib/catalog/wraps/builder_grouping.py FROZEN_PATCHES): the other-band match, the nights searched, the repeat
 statistic's S/N list and covering epochs, the counts of sources at or above a threshold behind a cross-match, the rank, and
-the footprint area and sample density loops (which print how many footprint tests ran: 0 in a delta build).
+the footprint area and sample density loops (which print how many footprint tests ran: 0 in a delta build), and the sigma-stack
+singleton removals a delta build holds out (F12).
 Made from PATCHABLE_BUILDER by exact-text insertions (each anchor must occur once), so the twelve grouping patch points and
 the census stay as the grouping tests have them. Not a test file itself: imported by tests/test_catalog_frozen_builder.py."""
 from grouping_stub_builder import PATCHABLE_BUILDER
@@ -16,6 +17,14 @@ def _ins(src, anchor, text, before=False, replace=False):
 def _make():
     s = PATCHABLE_BUILDER
     s = _ins(s, 'import csv, json, math, os, sys\n', 'import numpy as np\n')
+    # F12 (the sigma-stack singleton gate's removals held in a delta build): the live builder's names and anchor - its removal
+    # list _ss_removed (here the same list object as the grouping stub's ss_removed), the per-band record _DR_BAND the record
+    # build reads, and the comment line the patch is placed before
+    s = _ins(s, "    out, members, ss_removed = [], [], []\n", "    _ss_removed = ss_removed\n")
+    s = _ins(s, "        ra = sum(m['_ra'] for m in mem) / len(mem)\n",
+             "        # INVERSE-VARIANCE POSITION (Gregg 2026-09-24; the live builder's anchor of FROZEN_PATCHES F12)\n", before=True)
+    s = _ins(s, "    allmem[band] = members\n", "    _DR_BAND[band] = (members, out, ss_removed)\n")
+    s = _ins(s, 'allout, allmem = {}, {}\n', '_DR_BAND = {}\n', before=True)
     s = _ins(s, '# census: identity_id x4 (COLS above, the source dict, the merge below twice)\n',
              "COLS += ['n_nights_searched', 'other_bands', 'n_cover', 'xm_best', 'xm_N', 'xm_E_at_snr', 'xm_E_all', 'xm_nobs']\n")
     s = _ins(s, 'def _sys_det(r):\n    return 52.0\n',

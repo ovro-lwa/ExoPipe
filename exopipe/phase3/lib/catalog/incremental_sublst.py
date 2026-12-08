@@ -75,9 +75,10 @@ What the chain runs next for the tier: `pages --tier sublst --epochs {item}` (th
 index, lib/pages/tier_sublst.py) and `serve --tier sublst --epochs {item}` (the cumulative Run_SLSTB with its reuses and the
 one-table gate on the views' certificates, lib/serve/sublst_build.py).
 
-Not here: the first all-nights pass (the frozen state the gate asks for, FIRST_RUN), the periodic audit pass, and the
-re-admission question of ruling (1) the design leaves open (a touched identity rebuilt from all its members may re-admit a
-detection a singles gate removed earlier).
+Not here: the first all-nights pass (the frozen state the gate asks for, FIRST_RUN) and the periodic audit pass. Ruling (1)
+in the delta builds (design ROW64 5.2, approved 2026-11-27): a detection the all-nights build's sigma-stack singleton gate
+removed stays removed when a new night makes its identity a repeat (wraps/builder_grouping.py FROZEN_PATCHES F12, record
+version 5); the 7-8 sigma gate and the 7-sigma floor are not held (open).
 """
 import argparse
 import contextlib
