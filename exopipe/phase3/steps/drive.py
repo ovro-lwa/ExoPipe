@@ -12,6 +12,9 @@
     exopipe3 drive retry --epochs 13h_2026-11-30         # a finished hour that ended refused or failed: run it again from
                                                          # the step that ended it
     exopipe3 drive status [--epochs E] [--all]           # hours waiting or in flight (--all: finished ones too), live jobs
+    exopipe3 drive retention-skip --epochs 13h_2026-11-30 --reason "why"
+                                                         # an ended hour whose production record fails: finish it without
+                                                         # one (the skip, its reason and user kept in the hour's record)
     exopipe3 drive stage JOB ITEM K | finally JOB ITEM   # the body of a Slurm job (submitted by the driver, not by hand)
     exopipe3 drive front-stage EPOCH STAGE               # the body of a front-end stage job (core/front.py: p1.<subband>,
                                                          # wb, p2, p2out; submitted by the driver, not by hand)
@@ -26,10 +29,14 @@ Outputs: driver state under driver.ROOT (hours/, finished/, periodic.json, reque
          v2 Phase 1 per subband, the wideband step, Phase 2 --defer_email; jobs <prefix><epoch>.p1.<subband>, .wb, .p2;
          records under driver.ROOT/front/<epoch>/; Phase 1 and Phase 2 products under the write roots of
          core/front.roots: the test roots in the refactor window, paths.PHASE1_ROOT / PHASE2_ROOT after the cutover).
-Failure modes: a second driver (refused: LOCK); squeue failing (that pass does nothing); no partition for a tier, no node,
+Failure modes: a second driver (`drive loop` / `drive tick` exit 75, driver.EXIT_LOCK_HELD: the LOCK is held - a wait, the
+service restarts on it); a partition of driver.PARTITIONS (or --partition) that sinfo does not list
+for this user - the Slurm configuration not applied, or a group not allowed (`drive loop` and `drive tick` refuse, exit 2,
+naming it; in a pass, the hours of its tier wait); squeue failing (that pass does nothing); no partition for a tier, no node,
 no space (the hour waits, with the reason in `drive status`); a stage ending error / killed / timeout / out of memory (the
 chain is resubmitted from it, driver.RETRY times, then the hour ends 'failed' and its closing steps run); a refused stage
-(the hour ends 'refused'). Design: core/driver.py.
+(the hour ends 'refused'); a failed production record (an ALARM line, tried again with back-off; `drive retention-skip`).
+Design: core/driver.py.
 """
 SUMMARY = 'per-hour driver: Slurm jobs per night-hour chain over the stage records; periodic jobs'
 TIERS = None
@@ -39,12 +46,14 @@ CONFIG = ('driver', 'runner', 'front')
 
 
 def add_arguments(p):
-    p.add_argument('action', choices=['loop', 'tick', 'add', 'retry', 'status', 'stage', 'finally', 'front-stage'])
+    p.add_argument('action', choices=['loop', 'tick', 'add', 'retry', 'retention-skip', 'status', 'stage', 'finally',
+                                      'front-stage'])
     p.add_argument('job', nargs='?', help='runner job id (stage, finally); the hour <LST>_<date> (front-stage)')
     p.add_argument('item', nargs='?', help='the hour <LST>_<date> (stage, finally); the stage p1.<subband>, wb or p2 '
                                          '(front-stage)')
     p.add_argument('step', nargs='?', type=int, help='chain step index, 0-based (stage)')
-    p.add_argument('--epochs', help='hours <LST>_<date>: list or @file (add, retry, status; tick: add them as backlog first)')
+    p.add_argument('--epochs', help='hours <LST>_<date>: list or @file (add, retry, retention-skip, status; tick: add them '
+                                    'as backlog first)')
     p.add_argument('--phase1-root', help='add: the hours enter the front end at the wideband step, from the latest Phase 1 '
                    'run <root>/<LST>/<date>/Run_* (ORCA\'s Phase 1 output of a production night); refused in the refactor '
                    'window when the root is a production root')
@@ -55,6 +64,7 @@ def add_arguments(p):
                                                    'COMMIT (the runner\'s --code)')
     p.add_argument('--interval', type=float, help='s between passes (loop; default driver.POLL_S)')
     p.add_argument('--all', action='store_true', help='finished hours too (status)')
+    p.add_argument('--reason', help='retention-skip: why the hour is finished without its production record (required)')
 
 
 def default_out(args):
@@ -73,6 +83,17 @@ def _pass(args, dry):
     from exopipe.phase3.core import driver
     from exopipe.phase3.steps.run import forward_argv
     return driver.Pass(dry=dry, nodes=args.nodes, partition=args.partition, forward=forward_argv(args), code=args.code)
+
+
+def _lock(action):
+    """The driver's LOCK, or None (printed) when another driver holds it: the caller exits driver.EXIT_LOCK_HELD."""
+    from exopipe.phase3.core import driver
+    try:
+        return driver.Lock()
+    except driver.LockHeld as e:
+        import sys
+        print(f'LOCK HELD: drive {action}: {e}; exit {driver.EXIT_LOCK_HELD}', file=sys.stderr, flush=True)
+        return None
 
 
 def run(args, run):
@@ -113,12 +134,32 @@ def run(args, run):
         p = driver.request(a, eps, args.tier if a == 'add' else None, args.phase1_root)
         print(f'drive {a}: {len(eps)} hour(s) requested ({p}); the driver applies it at its next pass')
         return 0
+    if a == 'retention-skip':
+        if not args.epochs or not (args.reason or '').strip():
+            raise SystemExit('drive retention-skip needs --epochs and --reason')
+        if args.phase1_root:
+            raise SystemExit('--phase1-root is an option of drive add')
+        eps = _epochs(args.epochs)
+        if args.dry_run:
+            print(f'DRY-RUN drive retention-skip: {", ".join(eps)} ({args.reason.strip()})')
+            return 0
+        p = driver.request(a, eps, reason=args.reason.strip())
+        print(f'drive retention-skip: {len(eps)} hour(s) requested ({p}); the driver applies it at its next pass to each '
+              f'hour waiting for its production record')
+        return 0
     eps = _epochs(args.epochs) if args.epochs else ()
+    if a in ('tick', 'loop') and not args.dry_run:
+        why = driver.partitions_refusal(_pass(args, False))
+        if why:
+            from exopipe.phase3.core.record import Refusal
+            raise Refusal(f'drive {a}: {why}; nothing submitted')
     if a == 'tick':
         if args.dry_run:
             driver.tick(_pass(args, True), eps, args.tier)
             return 0
-        lock = driver.Lock()
+        lock = _lock(a)
+        if lock is None:
+            return driver.EXIT_LOCK_HELD
         try:
             driver.tick(_pass(args, False), eps, args.tier)
         finally:
@@ -127,7 +168,9 @@ def run(args, run):
     if a == 'loop':
         if args.dry_run:
             raise SystemExit('drive loop has no dry run: use `drive tick --dry-run`')
-        lock = driver.Lock()
+        lock = _lock(a)
+        if lock is None:
+            return driver.EXIT_LOCK_HELD
         try:
             if eps:
                 driver.request('add', eps, args.tier)

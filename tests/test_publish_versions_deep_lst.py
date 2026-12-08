@@ -40,7 +40,7 @@ checks, runnable with python, under a minute. Scratch under $TMPDIR.
    merged with its lines first, G33 refuses an HTML page naming the work directory and an absolute link into it, G32 in a
    publish refuses and frees the coalescing slot, a refused stage discards the snapshot, a switch of U by another serve during the publish refuses, a
    failed catch-up is owed and completed by the next serve, a partial stage selection refuses, convert twice is no-input, a
-   parity convert refuses, retire runs for deep.
+   parity convert refuses, retire runs for deep (a dry run; with --retire-apply its own plan applied, the served version kept).
 9. cli: an injected run with --out U (a versioned run) is guarded on U's work directory and its writer lock, never on the
    version U names; nothing is written into the version.
 """
@@ -571,6 +571,15 @@ def test_place():
     u = place((tier_sublst, 'place_version', changed_after_seal))
     check('a version changed since its seal: the page-run tests run again on the placed run', ran == [U]
           and any('run again' in n for n in u.notes), (ran, u.notes[-2:]))
+    # the unattended retire (serve --retire-apply: keep_adopted) never plans the adopted legacy run (the branch itself:
+    # test_publish_pointer; here the versions of one second sort the adopted one last, so it is also the newest)
+    a0 = adopted[0].vid
+    rows_k = {v.vid: act for v, act, _ in versions.retention(U, keep=1, keep_adopted=True)}
+    check('keep_adopted keeps the adopted legacy run of a placement', rows_k[a0] == 'keep' and 'retire' in rows_k.values(),
+          rows_k)
+    dry = versions.retire(U, keep=1, keep_adopted=True)
+    check('its dry run records keep_adopted and does not plan the adopted run', a0 not in [r['version'] for r in dry['retire']]
+          and json.load(open(dry['plan']))['keep_adopted'] is True, dry)
 
 
 # ---- 7. G31: the LST runs read by the cumulative build are pinned -----------------------------------------------------------
@@ -955,6 +964,20 @@ def test_deep():
         r = run.units[-1]
         check('retire runs for the deep run (a dry run: its plan written)', r.name == 'deep_Run_P3SX_retire'
               and r.status == 'done' and os.path.isfile(r.meta.get('plan', '')), (r.name, r.status, r.reason))
+        # --retire-apply (the per-hour driver's daily job): the dry run, then exactly its plan applied in the same unit
+        before, now_served = [v.vid for v in versions.all_versions(U)], versions.served(U).vid
+        args.retire_apply = True
+        try:
+            run = serve(['retire'])
+        finally:
+            args.retire_apply = False
+        r = run.units[-1]
+        after = [v.vid for v in versions.all_versions(U)]
+        check('retire --retire-apply: the planned versions retired, the served one kept',
+              r.status == 'done' and os.path.isfile(r.meta.get('plan', '')) and r.meta.get('planned') == r.meta.get('retired')
+              and len(r.meta['planned']) == len(before) - len(after) and not set(r.meta['planned']) & set(after)
+              and versions.served(U).vid == now_served and now_served in after,
+              (r.status, r.reason, r.meta, before, after))
     # parity convert refuses
     pplan = types.SimpleNamespace(**dict(vars(plan), parity=True, U=f'{d}/parity/Run_P3SX'))
     os.makedirs(pplan.U)

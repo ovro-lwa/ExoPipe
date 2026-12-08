@@ -10,6 +10,7 @@ driver against a fake Slurm (tests/fake_slurm.py). Every call is one subprocess;
                                                   slurmdbd does not know yet are absent)
     cancel(ids)                                -> scancel of exactly these job ids (the driver passes only ids it submitted)
     node_states(nodes)                         -> {node: sinfo state} (driver.SINFO); None when sinfo failed
+    partitions()                               -> the partition names sinfo lists for this user; None when sinfo failed
     node_usable(state)                         -> whether a node in that state can start a job
 """
 import re
@@ -51,7 +52,10 @@ def sbatch_argv(cmd, name, partition, time_limit, mem, cpus, output, chdir, node
                 licenses=None, requeue=True):
     """The sbatch command line of one job (without running it): every job gives --time and --mem (design 5.2: DefaultTime
     is unset and DefMemPerNode is UNLIMITED on the cluster), runs ``cmd`` (a shell command line) via --wrap, appends its
-    output to ``output`` and is requeued when preempted."""
+    output to ``output`` and is requeued when preempted. A job with an afterok dependency gets --kill-on-invalid-dep=yes
+    (design 5.3; FINDING-20261201-V2-PHASE3-DRIVER-AFTEROK-PENDS-FOREVER): when a parent ends other than COMPLETED, Slurm
+    cancels the job instead of leaving it pending with DependencyNeverSatisfied while the driver is not running (the
+    prepared slurm.conf sets DependencyParameters=kill_invalid_depend for every job; the flag does it per job without it)."""
     if not (partition and time_limit and mem and cpus):
         raise SlurmError(f'job {name}: partition, --time, --mem and --cpus-per-task are all required '
                          f'(got {partition!r}, {time_limit!r}, {mem!r}, {cpus!r})')
@@ -63,6 +67,8 @@ def sbatch_argv(cmd, name, partition, time_limit, mem, cpus, output, chdir, node
         a.append(f'--nodelist={nodelist}')
     if dependency:
         a.append(f'--dependency={dependency}')
+        if any(t.startswith('afterok:') for t in dependency.split(',')):
+            a.append('--kill-on-invalid-dep=yes')
     if licenses:
         a.append(f'--licenses={licenses}')
     return a + ['--wrap', cmd]
@@ -167,3 +173,14 @@ def node_usable(state):
         return False
     base = re.split(r'[^a-z_]', state.lower(), 1)[0]
     return base in NODE_USABLE and not set(state) & set(NODE_BAD_FLAGS)
+
+
+def partitions():
+    """The partition names sinfo lists (sinfo -h -o %R: without --all, so a partition this user's groups may not use, or a
+    hidden one, is not listed - as for sbatch); None when sinfo failed (the caller then refuses nothing on it)."""
+    try:
+        out = _run(_cmd('SINFO') + ['-h', '-o', '%R'])
+    except SlurmError as e:
+        print(f'sinfo failed: {e}', flush=True)
+        return None
+    return {line.strip() for line in out.splitlines() if line.strip()}

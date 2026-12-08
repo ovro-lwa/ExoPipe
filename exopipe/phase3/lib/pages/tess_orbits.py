@@ -243,9 +243,18 @@ def main(argv=None):
                     '<paths.OPS_ROOT>/tess/TESS_orbit_times.csv, beside the reader tess_coverage.py')
     ap.add_argument('--url', default=URL)
     ap.add_argument('--ahead-days', type=float, default=AHEAD_DAYS)
+    ap.add_argument('--config', metavar='FILE', help='config overrides (the per-hour driver forwards its steps\' --config)')
+    ap.add_argument('--set', action='append', default=[], metavar='KEY=VALUE', help='a config override (repeatable)')
+    ap.add_argument('--ruling-for', action='append', default=[], metavar='KEY=LEDGER_ID',
+                    help='the ruling that allows overriding a ruled key (repeatable)')
     a = ap.parse_args(argv)
+    from exopipe.phase3.config import CFG
+    CFG.authorize(a.ruling_for)
+    if a.config:
+        CFG.apply_override_file(a.config)
+    if a.set:
+        CFG.apply_override_strings(a.set)
     if not a.table:
-        from exopipe.phase3.config import CFG
         a.table = os.path.join(CFG.paths.OPS_ROOT, 'tess', 'TESS_orbit_times.csv')
     try:
         rec = refresh(a.table, a.url, ahead_days=a.ahead_days)

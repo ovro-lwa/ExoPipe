@@ -28,7 +28,9 @@ LAYOUT (name = basename(U); R = the VERSIONS ROOT, <dir>/<name><serve.RUN_VERSIO
   R/POINTER_LOG.jsonl      one line per switch (UTC, from, to, the switcher)
   R/CATCHUP_OWED.json      a switch whose catch-up of the old version's journal lines failed (owe_catchup): every later
                            begin/place/switch of U refuses and the old version is retained until catchup_done removes it
-  R/RETIRE_LOG.jsonl       one line per retired version
+  R/RETIRE_LOG.jsonl       per retired or discarded version: 'retiring' (logged before it is renamed out), 'retired'
+                           (after its deletion); 'leftover': a .retiring_<vid> whose deletion did not finish, found by a
+                           later retire
   R/retire_plans/          the dry runs of retire()
   R/locks/journal_<J>.lock flock of the judgement journal directory <J> of every version (journal_locks; the two-port server's
                            POST lock of a labels directory in a version, two_port.journal_lock_path): one file across versions
@@ -92,8 +94,10 @@ them, and it is kept until seal_adopted gives it one), every version with a live
 version of an owed catch-up. Everything else - older versions and abandoned unsealed
 builds - is retired, ONLY through a dry run first: retire(U) writes the plan (R/retire_plans/RETIRE_PLAN_<UTC>.json: the versions and
 their sizes) and deletes nothing; retire(U, plan=<that file>) re-derives the plan under the lock and refuses (nothing deleted)
-unless every planned version is still to be retired; each one is renamed out of R's names (R/.retiring_<vid>) before it is
-deleted, so a half-deleted version is never taken for a version.
+unless every planned version is still to be retired; each one is logged, then renamed out of R's names (R/.retiring_<vid>)
+under the lock, and deleted after the lock is released, so a half-deleted version is never taken for a version; a later
+retire finishes (and logs) a .retiring_<vid> whose deletion did not. The unattended retire (serve --retire-apply) also keeps
+every adopted legacy run (keep_adopted); only a reviewed plan retires one.
 
 HOLDS. A build that reads other runs resolves each pointer ONCE (hold(): the version it names, held until the build ends) and
 reads that version's directory, so a switch during the build cannot mix two versions in it (CUTOVER_READINESS.md:333-344 (b),
@@ -1301,10 +1305,11 @@ def discard(v, note=''):
         raise Refusal(f'version {v.vid} was served (POINTER_LOG.jsonl or a link): it stays a version')
     renew_stop(v.path('BUILDING.json'))
     gone = os.path.join(v.root, f'.retiring_{v.vid}')
+    log, who = os.path.join(v.root, 'RETIRE_LOG.jsonl'), me(note)
+    _append_jsonl(log, {'utc': _utc(), 'event': 'retiring', 'version': v.vid, 'discarded': True, 'by': who})
     os.rename(v.dir, gone)
-    shutil.rmtree(gone)
-    _append_jsonl(os.path.join(v.root, 'RETIRE_LOG.jsonl'), {'utc': _utc(), 'version': v.vid, 'discarded': True,
-                                                             'by': me(note)})
+    _rmtree_racing(gone)
+    _append_jsonl(log, {'utc': _utc(), 'event': 'retired', 'version': v.vid, 'discarded': True, 'by': who})
 
 
 def _to_work(U, R):
@@ -1538,8 +1543,13 @@ def _bytes(v):
     return n
 
 
-def retention(U, keep=None):
-    """[(Version, 'keep' | 'retire', why)] for every version of U, oldest first (see RETENTION)."""
+def _is_adopted(v):
+    return v.vid.endswith('-adopted') or bool((v.record() or {}).get('adopted'))
+
+
+def retention(U, keep=None, keep_adopted=False):
+    """[(Version, 'keep' | 'retire', why)] for every version of U, oldest first (see RETENTION). ``keep_adopted``: every
+    adopted legacy run is kept too (the unattended retire, serve --retire-apply)."""
     keep = int(_S().RUN_VERSIONS_KEEP if keep is None else keep)
     if keep < 1:
         raise Refusal(f'keep {keep}: at least the newest version is kept')
@@ -1568,6 +1578,9 @@ def retention(U, keep=None):
             out.append((v, 'keep', f'being built by pid {b.get("pid")} on {b.get("host")}'))
         elif v.vid in newest:
             out.append((v, 'keep', f'one of the newest {keep} complete versions'))
+        elif keep_adopted and _is_adopted(v):
+            out.append((v, 'keep', 'an adopted legacy run: never retired unattended (serve --retire-apply); a reviewed plan '
+                                   '(--retire-plan) can retire it'))
         elif state == 'adopted':                     # the legacy run: never deleted before it has a manifest
             out.append((v, 'keep', 'adopted without a manifest - not one of the newest complete versions (it cannot be '
                                    'switched back to); seal_adopted gives it one, then it is retained as any version'))
@@ -1577,19 +1590,50 @@ def retention(U, keep=None):
     return out
 
 
-def retire(U, keep=None, plan=None, note=''):
+def _rmtree_racing(path):
+    """shutil.rmtree that tolerates entries another process removes at the same time (FileNotFoundError)."""
+    def _err(func, p, exc_info):
+        if not issubclass(exc_info[0], FileNotFoundError):
+            raise exc_info[1]
+    shutil.rmtree(path, onerror=_err)
+
+
+def _retiring_state(R):
+    """{vid: the last RETIRE_LOG.jsonl entry about R/.retiring_<vid>} (event 'retiring', 'retired' or 'leftover')."""
+    last = {}
+    with contextlib.suppress(FileNotFoundError):
+        with open(os.path.join(R, 'RETIRE_LOG.jsonl')) as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if e.get('version'):
+                    last[e['version']] = e
+    return last
+
+
+def retire(U, keep=None, plan=None, note='', keep_adopted=False):
     """THE DRY RUN FIRST. Without ``plan``: write R/retire_plans/RETIRE_PLAN_<UTC>.json (what would be retired, with sizes)
-    and delete nothing; returns {'plan': path, 'retire': [...], 'keep': [...]}. With ``plan`` (that file): under R's lock the
-    plan is derived again, and a planned version no longer to be retired - or a plan of another pointer or keep - refuses
-    (nothing deleted; run the dry run again); else each planned version is renamed to R/.retiring_<vid>, deleted, and logged
-    in R/RETIRE_LOG.jsonl. Returns {'retired': [...], 'bytes': n}."""
+    and delete nothing; returns {'plan': path, 'retire': [...], 'keep': [...]}. With ``plan`` (that file): under R's lock
+    (a) every leftover R/.retiring_<vid> - a deletion that did not finish - is found and logged ('leftover'), unless the
+    RETIRE_LOG entry that renamed it names a process still running (its deletion is in progress: not touched); (b) the plan
+    is derived again, and a planned version no longer to be retired - or a plan of another pointer or keep - refuses
+    (nothing renamed or deleted; run the dry run again); (c) each planned version is logged ('retiring', before anything is
+    changed) and renamed to R/.retiring_<vid>. Then, OUTSIDE the lock, each renamed version and each leftover is deleted and
+    logged ('retired'). Deleting outside the lock is safe: a renamed directory has no version name (_VID_RE does not match
+    '.retiring_*'), so no pointer, link, hold, build, switch or retention can name or reach it after the rename, which
+    happens under the lock after the plan is re-derived there; a second retire that finds it while it is being deleted sees the live
+    process in the log and leaves it, and the deletion tolerates entries removed under it. ``keep_adopted`` (the unattended
+    retire): adopted legacy runs are kept, in the dry run and in the plan's re-derivation (the plan records it). Returns
+    {'retired': [...], 'bytes': n, 'leftovers': [vid, ...]}."""
     _guard(U, 'the versions of')
     R = root_of(U)
     keep = int(_S().RUN_VERSIONS_KEEP if keep is None else keep)
     if plan is None:
-        rows = retention(U, keep)
+        rows = retention(U, keep, keep_adopted=keep_adopted)
         doc = {'format': FORMAT, 'pointer': os.path.abspath(U), 'root': R, 'keep': keep, 'utc': _utc(), 'by': me(note),
-               'serves': (served(U).vid if served(U) else None),
+               'keep_adopted': bool(keep_adopted), 'serves': (served(U).vid if served(U) else None),
                'retire': [{'version': v.vid, 'why': why, 'bytes': _bytes(v)} for v, act, why in rows if act == 'retire'],
                'keep_versions': [{'version': v.vid, 'why': why} for v, act, why in rows if act == 'keep']}
         os.makedirs(os.path.join(R, 'retire_plans'), exist_ok=True)
@@ -1602,9 +1646,23 @@ def retire(U, keep=None, plan=None, note=''):
             or os.path.normpath(doc.get('root') or '') != os.path.normpath(R) or int(doc.get('keep', -1)) != keep:
         raise Refusal(f'retire plan {plan} is for pointer {doc.get("pointer")}, root {doc.get("root")}, keep {doc.get("keep")} - '
                       f'not for {U}, {R}, keep {keep}: nothing deleted')
-    retired, freed = [], 0
+    keep_adopted = bool(keep_adopted or doc.get('keep_adopted'))
+    log = os.path.join(R, 'RETIRE_LOG.jsonl')
+    who = me(note)
+    renamed, leftovers = [], []
     with _lock(R):
-        now = {v.vid: (v, act, why) for v, act, why in retention(U, keep)}
+        last = _retiring_state(R)
+        for name in sorted(os.listdir(R)):
+            if not name.startswith('.retiring_') or not os.path.isdir(os.path.join(R, name)):
+                continue
+            vid = name[len('.retiring_'):]
+            e = last.get(vid) or {}
+            if e.get('event') in ('retiring', 'leftover') and alive(e.get('by')):
+                continue                                   # being deleted now by that process
+            leftovers.append(vid)
+            _append_jsonl(log, {'utc': _utc(), 'event': 'leftover', 'pointer': os.path.abspath(U), 'version': vid,
+                                'found': os.path.join(R, name), 'renamed_by': e.get('by'), 'by': who})
+        now = {v.vid: (v, act, why) for v, act, why in retention(U, keep, keep_adopted=keep_adopted)}
         stale = [p['version'] for p in doc.get('retire', []) if p['version'] not in now or now[p['version']][1] != 'retire']
         if stale:
             why = ', '.join(f'{s}: ' + (now[s][2] if s in now else 'gone') for s in stale[:5])
@@ -1612,15 +1670,20 @@ def retire(U, keep=None, plan=None, note=''):
                           f'deleted; run the dry run again')
         for p in doc.get('retire', []):
             v = now[p['version']][0]
-            gone = os.path.join(R, f'.retiring_{v.vid}')
             nb = int(p.get('bytes') or 0)
-            os.rename(v.dir, gone)
-            shutil.rmtree(gone)
-            retired.append(v.vid)
+            _append_jsonl(log, {'utc': _utc(), 'event': 'retiring', 'pointer': os.path.abspath(U), 'version': v.vid,
+                                'bytes': nb, 'plan': os.path.abspath(plan), 'by': who})
+            os.rename(v.dir, os.path.join(R, f'.retiring_{v.vid}'))
+            renamed.append((v.vid, nb))
+    retired, freed = [], 0
+    for vid, nb, left in [(v, n, False) for v, n in renamed] + [(v, None, True) for v in leftovers]:
+        _rmtree_racing(os.path.join(R, f'.retiring_{vid}'))
+        _append_jsonl(log, {'utc': _utc(), 'event': 'retired', 'pointer': os.path.abspath(U), 'version': vid, 'bytes': nb,
+                            'leftover': left, 'plan': os.path.abspath(plan), 'by': who})
+        if not left:
+            retired.append(vid)
             freed += nb
-            _append_jsonl(os.path.join(R, 'RETIRE_LOG.jsonl'), {'utc': _utc(), 'pointer': os.path.abspath(U), 'version': v.vid,
-                                                                'bytes': nb, 'plan': os.path.abspath(plan), 'by': me(note)})
-    return {'retired': retired, 'bytes': freed}
+    return {'retired': retired, 'bytes': freed, 'leftovers': leftovers}
 
 
 def describe(U):

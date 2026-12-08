@@ -21,7 +21,8 @@ Checked:
  7. a refused sbatch counts no failure and is retried at the next pass; a failed squeue does nothing in that pass;
  8. discovery: only hours on or after driver.FIRST_NIGHT whose latest Phase 2 run holds driver.PHASE2_READY_FILE naming the hour;
  9. periodic jobs: submitted when due and none live, accounted, an ALARM line when one fails; every_h 0 = not scheduled;
-10. one driver at a time (LOCK); the dry run (CLI) prints the sbatch command lines and submits and writes nothing;
+10. one driver at a time (LOCK: a second `drive tick` exits 75, driver.EXIT_LOCK_HELD, not 2); the dry run (CLI) prints
+    the sbatch command lines and submits and writes nothing;
 11. a retried hour keeps its node (waiting for room there without holding back other hours) and runs its steps again by the
     runner's retry rule: no-input steps included, earlier done steps not (resume_steps, both chain kinds);
 12. each hour record is written right after its submissions: a pass that fails later never submits the hour twice;
@@ -34,7 +35,25 @@ Checked:
 17. free space is read once per node per pass; the core-list parser and the job environment are the shared ones;
 18. per-cell refusals (runner.CELL_REFUSAL_CHAINS): a step that refuses one cell is recorded cells-refused, its job exits 0
     and the chain goes on; the later steps get the refused cell (record.UPSTREAM_ENV); the hour ends cells-refused with
-    refused_by_cell and summary, and its closing job runs; every job runs its command as a job step (srun).
+    refused_by_cell and summary, and its closing job runs; every job runs its command as a job step (srun);
+19. --kill-on-invalid-dep=yes on every submission with an afterok parent and on no other; with Slurm honoring it (the fake's
+    state['kill_invalid_dep']) the child of a failed stage is cancelled by Slurm, and the driver resubmits from that stage;
+20. a partition of driver.PARTITIONS (or --partition) that sinfo does not list for the user: the hours of its tier wait with
+    the reason (printed once), `drive tick` and `drive loop` refuse (exit 2) naming it, a failed sinfo refuses nothing, and
+    the hour starts once it is listed; the production partitions are the prepared Slurm configuration's;
+21. the retention record (cutover row 40): off by default (driver.RETENTION_RECORD False, no evidence steps); the hour's
+    UTC range (contiguous hours); its subbands BY EVIDENCE (done or skipped-valid units in every evidence step, science
+    subbands only, minus refused cells) and none otherwise - fail closed on an item record that is not the hour's outcome,
+    a cells-refused record without refused cells, an evidence step missing, not done or without units per subband; the dry
+    run prints it; an error leaves the hour 'accounting' with an ALARM line and is tried again after the back-off, then the
+    record is in the table; a failed hour: none;
+22. a periodic job with 'site_host' runs on that site key's host (not submitted while it is not set), with runner.CHAIN_VARS
+    filled into its argv and the driver's --config / --set / --ruling-for appended, and is held by the partition check; the
+    TESS refresh accepts them; the production retire entries are not scheduled (every_h 0);
+23. the retention record's bounds: an exception is the hour's error (ALARM, the pass goes on); a record that runs too long
+    is timed out; a pass runs at most driver.RETENTION_PASS_MAX records and starts none after RETENTION_PASS_BUDGET_S;
+    `drive retention-skip` needs a reason, finishes an hour waiting for its record with 'skipped' (reason, user, the
+    previous attempt kept) and leaves other hours alone.
 """
 import json
 import os
@@ -93,9 +112,13 @@ class Scenario:
                    SCRATCH_FLOOR_BYTES=10e9, RETRY=1,
                    STEP_RESOURCES={'default': {'cpus': 2, 'mem': '1G', 'time': '00:05:00'}})
         drv.update(self.drv)
-        per = drv.pop('PERIODIC', {'argv': ('-c', 'pass'), 'every_h': 0, 'tier': 'backlog', 'cpus': 1, 'mem': '1G',
-                                   'time': '00:01:00'})
-        lines.append(f"driver.PERIODIC[tess-orbits] = {per!r}")
+        off = {'argv': ('-c', 'pass'), 'every_h': 0, 'tier': 'backlog', 'cpus': 1, 'mem': '1G', 'time': '00:01:00'}
+        pers = {'tess-orbits': drv.pop('PERIODIC', off), 'serve-retire-sublst': dict(off, site_host='REVIEW_HOST'),
+                'serve-retire-deep': dict(off, site_host='REVIEW_HOST')}
+        pers.update(drv.pop('PERIODIC_MORE', {}))
+        for name, spec in pers.items():
+            lines.append(f"driver.PERIODIC[{name}] = {spec!r}")
+        lines.append(f"retention.ROOT = {os.path.join(self.d, 'retention')!r}")   # the production records: scratch
         for k, v in drv.items():
             lines.append(f'driver.{k} = {v!r}')
         self.cfg = os.path.join(self.d, 'drive.cfg')
@@ -480,7 +503,10 @@ def test_lock_and_dry_run_cli():
     with Scenario('lock', CHAIN3) as S:
         lk = driver.Lock()
         e = raises(Refusal, driver.Lock)
-        assert 'another driver holds' in str(e) and f'pid {os.getpid()}' in str(e), e
+        assert isinstance(e, driver.LockHeld) and 'another driver holds' in str(e) and f'pid {os.getpid()}' in str(e), e
+        r = _cli('drive', 'tick', '--cores', 'none', '--config', S.cfg, env={'FAKE_SLURM_STATE': S.state})
+        assert r.returncode == driver.EXIT_LOCK_HELD == 75 and 'LOCK HELD: drive tick' in r.stderr, (r.returncode, r.stderr)
+        assert FS.jobs(S.state) == {}, 'a refused driver submitted'
         lk.release()
         driver.Lock().release()
         # the dry run: a real CLI process, the local host's scratch disk, nothing submitted or written
@@ -492,6 +518,8 @@ def test_lock_and_dry_run_cli():
         with open(cfg2, 'w') as f:
             f.write(text + f"site.SCRATCH_ROOT = {roots!r}\ndriver.SCRATCH_BOOK_BYTES = 1.0\ndriver.SCRATCH_FLOOR_BYTES = 0.0\n")
         jobs_before = os.listdir(S.jobs_root) if os.path.isdir(S.jobs_root) else []
+        with FS.State(S.state) as st:
+            st['partitions'] = ['nightp', 'backp', 'testp']
         r = _cli('drive', 'tick', '--dry-run', '--epochs', '15h_2026-07-01', '--nodes', host, '--partition', 'testp',
                  '--cores', 'none', '--config', cfg2, env={'FAKE_SLURM_STATE': S.state})
         assert r.returncode == 0, r.stdout + r.stderr
@@ -710,7 +738,7 @@ def test_cells_refused():
     E = '02h_2026-09-01'
     chain = ['s1 --epochs {item} --out OUT --units 1', 's2 --epochs {item} --out OUT --units 1 --refuse-cell c1',
              's3 --epochs {item} --out OUT --units 1']
-    with Scenario('cells', chain) as S:
+    with Scenario('cells', chain, RETENTION_RECORD=True, RETENTION_EVIDENCE_STEPS=('s2',)) as S:
         S.tick([E])
         res = S.run_ready()
         assert [(r[1].split('.')[-1], r[2], r[3]) for r in res] == [('s0', 'COMPLETED', 0), ('s1', 'COMPLETED', 0),
@@ -728,7 +756,354 @@ def test_cells_refused():
         out = S.tick()
         assert any(l.startswith(f'FINISH {E}: cells-refused') for l in out), out
         assert S.hour(E)['outcome'] == 'cells-refused' and S.hour(E)['failures'] == {}
+        rt = S.hour(E)['retention']                         # the item's refused cell names no subband: no record
+        assert rt['status'] == 'none' and "refused cell 'c1' names no subband or band" in rt['why'], rt
     print('  18 cells-refused: the chain goes on, the hour ends cells-refused: ok')
+
+
+def test_kill_on_invalid_dep():
+    from exopipe.phase3.core import driver
+    E = '07h_2026-03-05'
+    chain = ['s1 --epochs {item} --out OUT --units 1', 's2 --epochs {item} --out OUT --units 1 --fail-once FLAG',
+             's3 --epochs {item} --out OUT --units 1']
+    with Scenario('killinvalid', chain, PERIODIC={'argv': ('-c', 'pass'), 'every_h': 24, 'tier': 'backlog', 'cpus': 1,
+                                                  'mem': '1G', 'time': '00:01:00'}) as S:
+        with FS.State(S.state) as st:
+            st['kill_invalid_dep'] = True                   # the fake honors the flag, as Slurm does
+        S.tick([E])
+        js = {j['name'].split('.')[-1]: j for j in S.jobs().values()}
+        # the flag on every submission with an afterok parent, on none without one (stage 1, the periodic job)
+        assert 'kill-on-invalid-dep' not in js['s0']['opts'] and js['s0']['opts']['dependency'] == 'singleton', js['s0']
+        assert js['s1']['opts']['kill-on-invalid-dep'] == 'yes' and js['s2']['opts']['kill-on-invalid-dep'] == 'yes', js
+        assert 'kill-on-invalid-dep' not in js['tess-orbits']['opts'], js['tess-orbits']
+        res = S.run_ready()
+        assert [(r[1].split('.')[-1], r[2]) for r in res] == [('s0', 'COMPLETED'), ('s1', 'FAILED'),
+                                                              ('tess-orbits', 'COMPLETED')], res
+        with FS.State(S.state) as st:
+            killed, cancelled = st.get('killed_invalid'), list(st['cancelled'])
+        assert killed == [js['s2']['id']] and S.jobs()[js['s2']['id']]['state'] == 'CANCELLED', killed
+        out = S.tick()
+        # Slurm cancelled the child: the driver cancels nothing, counts the failed stage once and resubmits from it
+        assert not any(l.startswith(f'CANCEL {E}') for l in out) and cancelled == [], (out, cancelled)
+        assert any(l.startswith(f'SUBMIT {E}') and 'stages 2..3' in l and 'resubmission 1 of 1' in l for l in out), out
+        S.run_ready()
+        S.tick()
+        fin = [j for j in S.jobs().values() if j['name'].endswith('.fin')]
+        assert len(fin) == 1 and 'kill-on-invalid-dep' not in fin[0]['opts'], fin
+        S.run_ready()
+        S.tick()
+        h = S.hour(E)
+        assert h['state'] == 'finished' and h['outcome'] == 'done' and h['failures'] == {'1': 1}, h
+    print('  19 --kill-on-invalid-dep: on afterok submissions only; a child Slurm cancelled is resubmitted: ok')
+
+
+def test_partitions_refused():
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import driver
+    E = '13h_2026-06-03'
+    with Scenario('partitions', CHAIN3) as S:
+        with FS.State(S.state) as st:
+            st['partitions'] = ['nightp', 'general', 'lowprio']         # the backlog tier's backp is not listed
+        out = S.tick([E])
+        h = driver.load_hours()[E]
+        assert h['state'] == 'waiting' and h['waiting_reason'].startswith('Slurm partition backp not listed by sinfo for user')
+        assert 'cutover row 36' in h['waiting_reason'] and 'listed: general, lowprio, nightp' in h['waiting_reason'], h
+        assert any(l.startswith(f'{E} waits: Slurm partition backp') for l in out) and S.jobs() == {}, out
+        out = S.tick()
+        assert not any('waits' in l for l in out), out                  # the same reason is not printed again
+        # `drive tick` and `drive loop` refuse before their first pass (exit 2), naming the partition; nothing submitted
+        why = driver.partitions_refusal(driver.Pass(forward=['--config', S.cfg]))
+        assert why.startswith('Slurm partition backp not listed') and 'nightp,' not in why.split('(listed')[0], why
+        for action in ('tick', 'loop'):
+            r = _cli('drive', action, '--cores', 'none', '--config', S.cfg, env={'FAKE_SLURM_STATE': S.state})
+            assert r.returncode == 2 and f'drive {action}: Slurm partition backp not listed' in r.stdout + r.stderr, \
+                (r.returncode, r.stdout[-2000:], r.stderr[-2000:])
+        assert S.jobs() == {}
+        # --partition names the one partition the pass submits to
+        ps = driver.Pass(partition='debug', forward=['--config', S.cfg])
+        assert driver.partitions_refusal(ps).startswith('Slurm partition debug not listed'), ps._parts
+        # a failed sinfo refuses nothing here (sbatch still refuses an unknown partition)
+        sinfo = CFG.driver.SINFO
+        CFG.set('driver.SINFO', 'false')
+        assert driver.partitions_refusal(driver.Pass(forward=['--config', S.cfg])) is None
+        CFG.set('driver.SINFO', sinfo)
+        # once sinfo lists it, the hour starts
+        with FS.State(S.state) as st:
+            st['partitions'] = ['nightp', 'backp']
+        assert driver.partitions_refusal(driver.Pass(forward=['--config', S.cfg])) is None
+        out = S.tick()
+        assert any(l.startswith(f'START {E}') for l in out) and len(S.jobs()) == 3, out
+    # production config: the partitions of the prepared Slurm configuration (plan/slurm_conf_20261124, cutover row 36)
+    from exopipe.phase3.config.steps.drive import driver as D
+    assert D.PARTITIONS == {'night': 'exopipe_night', 'backlog': 'exopipe_backlog'}, D.PARTITIONS
+    print('  20 partitions sinfo does not list: the hours wait, `drive tick` / `drive loop` refuse: ok')
+
+
+def _rt_case(outcome='done', status=None, refused=(), steps=None, labels=('s1', 's2')):
+    """A synthetic (runner job, hour, item record) for driver.retention_subbands: steps [(status, unit_subbands)]."""
+    steps = steps if steps is not None else [('done', {}), ('done', {})]
+    j = {'chain_steps': [[lab, '--epochs', 'E'] for lab in labels]}
+    rec = {'status': outcome if status is None else status, 'refused_cells': list(refused),
+           'steps': [dict({'status': st}, **({'unit_subbands': us} if us is not None else {})) for st, us in steps]}
+    return j, {'epoch': '05h_2026-06-04', 'outcome': outcome}, rec
+
+
+def test_retention_record():
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import driver, sidereal
+    from exopipe.phase3.lib.retention import table as T
+    allsb = tuple(CFG.instrument.ALL_SUBBANDS)
+    # the hour's UTC range: the LST hour Phase 1 processes for the date (its first start at or after 00:00 UTC), whole
+    # seconds; consecutive hours meet without a gap or an overlap
+    D0 = '2026-06-04'
+    rng = {h: driver.hour_utc_range(f'{h:02d}h_{D0}') for h in range(24)}
+    day0 = T.parse_utc(D0)
+    for h, (a, b) in rng.items():
+        s0 = min(x for x, _ in sidereal.lst_hour_ranges(D0, h) if x >= day0)
+        assert a == int(s0) and b == int(s0 + sidereal.SIDEREAL_HOUR_S) and day0 <= a < day0 + 86400, (h, a, b, s0)
+        nxt = rng[(h + 1) % 24]
+        assert nxt[0] == b or nxt[0] < a, (h, rng[h], nxt)               # contiguous, except where the date wraps
+    # the production default: OFF (Gregg's release rule pending), no evidence steps
+    from exopipe.phase3.config.steps.drive import driver as D
+    assert D.RETENTION_RECORD is False and D.RETENTION_EVIDENCE_STEPS == () and D.STEP_RESOURCES_MEASURED is None
+    allok = {s: {'done': 1} for s in allsb + ('13MHz',)}
+    with Scenario('retentionunits', CHAIN3):
+        sb = lambda *a, **k: driver.retention_subbands(*_rt_case(*a, **k))    # noqa: E731
+        why = sb(steps=[('done', allok), ('done', allok)])
+        assert why[0] is None and 'no evidence steps' in why[1], why        # none configured: no record
+        CFG.set('driver.RETENTION_EVIDENCE_STEPS', ('s1', 's2'))
+        assert sb(steps=[('done', allok), ('done', allok)]) == (allsb, None)    # 13 MHz is not a science subband
+        # a subband counts only with done (or skipped-valid) units in EVERY evidence step
+        s1 = dict(allok, **{'23MHz': {'done': 1, 'no-input': 1}, '27MHz': {'skipped-valid': 2}, '32MHz': {'planned': 1},
+                            '36MHz': {'refused': 1}, '41MHz': {}})
+        s2 = {k: v for k, v in allok.items() if k != '46MHz'}
+        keep, why = sb(steps=[('done', s1), ('cells-refused', s2)])
+        gone = ('23MHz', '32MHz', '36MHz', '41MHz', '46MHz')
+        assert keep == tuple(s for s in allsb if s not in gone) and why is None, keep
+        # FAIL CLOSED: the item record must be the hour's outcome (a missing record reads 'queued')
+        why = sb(status='queued', steps=[('done', allok), ('done', allok)])
+        assert why[0] is None and "says 'queued'" in why[1], why
+        why = sb('cells-refused', steps=[('done', allok), ('done', allok)])
+        assert why[0] is None and 'names no refused cell' in why[1], why
+        for outcome in ('failed', 'refused', 'no-input', None):
+            assert sb(outcome, steps=[('done', allok), ('done', allok)])[0] is None, outcome
+        # an evidence step that is not in the chain, did not end done, or recorded no units per subband: no record
+        assert 'not in the chain' in sb(labels=('s1', 's3'), steps=[('done', allok), ('done', allok)])[1]
+        assert "ended 'error'" in sb(steps=[('done', allok), ('error', allok)])[1]
+        assert 'recorded no units per subband' in sb(steps=[('done', allok), ('done', None)])[1]
+        assert 'no science subband' in sb(steps=[('done', {'13MHz': {'done': 1}}), ('done', allok)])[1]
+        # cells-refused: minus the refused subbands and bands; a refused cell naming neither: no record
+        ok2 = [('done', allok), ('cells-refused', allok)]
+        keep, why = sb('cells-refused', steps=ok2,
+                       refused=[{'cell': '05h_41MHz'}, {'cell': '05h_Red'}, {'cell': 'x', 'subband': '78MHz'}])
+        gone = set(CFG.instrument.SUBBAND_BANDS['Red']) | {'41MHz', '78MHz'}
+        assert keep == tuple(s for s in allsb if s not in gone) and why is None, keep
+        assert sb('cells-refused', refused=[{'cell': '05h_Full'}], steps=ok2)[0] is None
+        why = sb('cells-refused', refused=[{'cell': 'c1'}], steps=ok2)
+        assert why[0] is None and "'c1' names no subband" in why[1], why
+        # the retry delay doubles per attempt up to its cap
+        CFG.set('driver.RETENTION_RETRY_S', 100)
+        CFG.set('driver.RETENTION_RETRY_MAX_S', 350)
+        assert [driver.retention_retry_delay(n) for n in (1, 2, 3, 4)] == [100, 200, 350, 350]
+    E = '13h_2026-06-04'
+    a, b = rng[13]
+    chain = ['s1 --epochs {item} --out OUT --units 1 --subbands 18MHz,23MHz,27MHz:no-input,13MHz',
+             's2 --epochs {item} --out OUT --units 1']
+    with Scenario('retention', chain) as S:
+        rt = os.path.join(S.d, 'retention')
+        # the default (off): the hour finishes with 'off', no record
+        E0 = '12h_2026-06-04'
+        S.tick([E0])
+        for _ in range(2):
+            S.run_ready()
+            S.tick()
+        h = S.hour(E0)
+        assert h['state'] == 'finished' and h['retention']['status'] == 'off' and not os.path.exists(rt), h
+        assert S.item(E0)['steps'][0]['unit_subbands'] == {'13MHz': {'done': 1}, '18MHz': {'done': 1},
+                                                           '23MHz': {'done': 1}, '27MHz': {'no-input': 1}}
+        CFG.set('driver.RETENTION_RECORD', True)
+        CFG.set('driver.RETENTION_EVIDENCE_STEPS', ('s1',))
+        # an error (the retention root is a file): the hour stays 'accounting' with an ALARM line, tried again later
+        with open(rt, 'w') as f:
+            f.write('not a directory\n')
+        S.tick([E])
+        S.run_ready()
+        S.tick()
+        S.run_ready()
+        out = S.tick()
+        h = driver.load_hours()[E]
+        assert h['state'] == 'accounting' and h['retention']['status'] == 'error' and h['retention']['attempts'] == 1, h
+        assert any(l.startswith(f'ALARM retention record of {E}') and 'retention-skip' in l for l in out), out
+        out = S.tick()
+        assert driver.load_hours()[E]['retention']['attempts'] == 1        # not again before driver.RETENTION_RETRY_S
+        # the dry run prints the record it would write and writes nothing
+        printed = []
+        ps = driver.Pass(dry=True, forward=['--config', S.cfg], out=printed.append)
+        h0 = dict(driver.load_hours()[E], retention=None)
+        assert driver.record_retention(ps, h0) is True and h0['retention'] is None
+        want = f'RETENTION {E}: production record {T.iso(a)} .. {T.iso(b)}, 18MHz,23MHz, produced'
+        assert any(l.startswith(want) for l in ps.actions), (ps.actions, printed)
+        assert any('retention record --start' in l and '--config' in l for l in printed), printed
+        os.unlink(rt)
+        CFG.set('driver.RETENTION_RETRY_S', 0)
+        S.tick()
+        h = S.hour(E)
+        assert h['state'] == 'finished' and h['retention']['status'] == 'recorded' and h['retention']['attempts'] == 2, h
+        recs = T.read_records(rt)          # by evidence: 27 MHz had no input, 13 MHz is not a science subband
+        assert len(recs) == 1 and recs[0]['start'] == a and recs[0]['end'] == b, recs
+        assert recs[0]['subbands'] == {'18MHz', '23MHz'}, recs
+        assert E in recs[0]['source'] and h['job'] in recs[0]['source'] and a <= recs[0]['produced'] <= time.time(), recs
+        # an item record that does not match the hour's outcome: no record (fail closed)
+        h1 = dict(h, retention=None, epoch=E, outcome='cells-refused')
+        ps = driver.Pass(dry=True, forward=['--config', S.cfg], out=printed.append)
+        assert driver.record_retention(ps, h1) is True and any('no production record' in l and "says 'done'" in l
+                                                               for l in ps.actions), ps.actions
+    # a failed hour: no record
+    chain = ['s1 --epochs {item} --out OUT --units 1 --fail-always']
+    with Scenario('retentionfail', chain, RETRY=0, RETENTION_RECORD=True, RETENTION_EVIDENCE_STEPS=('s1',)) as S:
+        E3 = '15h_2026-06-04'
+        S.tick([E3])
+        for _ in range(3):
+            S.run_ready()
+            S.tick()
+        h = S.hour(E3)
+        assert h['state'] == 'finished' and h['outcome'] == 'failed' and h['retention']['status'] == 'none', h
+        assert 'ended failed' in h['retention']['why'] and not os.path.exists(os.path.join(S.d, 'retention')), h
+    print('  21 retention record: off by default; the hour\'s range; subbands by evidence, fail closed; error retried with '
+          'an ALARM; none for a failed hour: ok')
+
+
+def test_retention_bounds_and_skip():
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import driver
+    fake = ['-c', 'import sys, time; time.sleep(float(sys.argv[1]))', 'SLEEP', '--start', 'S', '--end', 'X',
+            '--scopes', '18MHz', '--produced', 'P']
+    real = driver.retention_argv
+    chain = ['s1 --epochs {item} --out OUT --units 1 --subbands 18MHz', 's2 --epochs {item} --out OUT --units 1']
+    with Scenario('retentionbounds', chain, RETENTION_RECORD=True, RETENTION_EVIDENCE_STEPS=('s1',)) as S:
+        try:
+            # an exception in one hour's record is that hour's error: ALARM, the pass goes on
+            def boom(ps, j, h, rec):
+                raise RuntimeError('test failure')
+            driver.retention_argv = boom
+            printed = []
+            ps = driver.Pass(forward=['--config', S.cfg], out=printed.append)
+            h = {'epoch': '01h_2026-06-04', 'outcome': 'done', 'job': None}
+            assert driver.record_retention(ps, h) is False and h['retention']['status'] == 'error', h
+            assert h['retention']['attempts'] == 1 and 'RuntimeError: test failure' in h['retention']['output']
+            assert any(l.startswith('ALARM retention record of 01h_2026-06-04: RuntimeError') for l in printed), printed
+            # the time out, the count and time caps of a pass
+            CFG.set('driver.RETENTION_TIMEOUT_S', 1)
+            CFG.set('driver.RETENTION_PASS_MAX', 2)
+            CFG.set('driver.RETENTION_PASS_BUDGET_S', 30)
+            driver.retention_argv = lambda ps, j, h, rec: ([x.replace('SLEEP', h['sleep']) for x in fake], None)
+            ps = driver.Pass(forward=['--config', S.cfg], out=printed.append)
+            hs = [{'epoch': f'0{i}h_2026-06-04', 'outcome': 'done', 'job': None, 'sleep': s}
+                  for i, s in ((2, '5'), (3, '0'), (4, '0'))]
+            t0 = time.time()
+            res = [driver.record_retention(ps, x) for x in hs]
+            assert res == [False, True, False] and time.time() - t0 < 4, res        # 1 s time out; the third waits
+            assert hs[0]['retention']['status'] == 'error' and 'TimeoutExpired' in hs[0]['retention']['output'], hs[0]
+            assert hs[1]['retention']['status'] == 'recorded' and 'retention' not in hs[2], hs
+            assert any(l.startswith('RETENTION 04h_2026-06-04: deferred to the next pass (2 record(s)') for l in printed)
+            ps = driver.Pass(forward=['--config', S.cfg], out=printed.append)
+            ps.rt_spent = 30.0
+            assert driver.record_retention(ps, hs[2]) is False and 'retention' not in hs[2] and ps.rt_runs == 0
+        finally:
+            driver.retention_argv = real
+        # `drive retention-skip`: refused without a reason; applied to an hour waiting for its record, kept in it
+        CFG.set('driver.RETENTION_RETRY_S', 3600)
+        E = '16h_2026-06-04'
+        rt = os.path.join(S.d, 'retention')
+        with open(rt, 'w') as f:
+            f.write('not a directory\n')
+        S.tick([E])
+        for _ in range(3):
+            S.run_ready()
+            S.tick()
+        h = S.hour(E)
+        assert h['state'] == 'accounting' and h['retention']['status'] == 'error', h
+        r = _cli('drive', 'retention-skip', '--epochs', E, '--config', S.cfg)
+        assert r.returncode != 0 and 'needs --epochs and --reason' in r.stderr, (r.stdout, r.stderr)
+        r = _cli('drive', 'retention-skip', '--epochs', f'{E},17h_2026-06-04', '--reason', 'table repair pending (test)',
+                 '--config', S.cfg)
+        assert r.returncode == 0 and 'retention-skip: 2 hour(s) requested' in r.stdout, (r.stdout, r.stderr)
+        out = S.tick()
+        assert any(l.startswith(f'RETENTION-SKIP {E}: no production record; requested by') and 'table repair' in l
+                   for l in out), out
+        assert any(l.startswith('17h_2026-06-04: not waiting for its production record') for l in out), out
+        h = S.hour(E)
+        assert h['state'] == 'finished' and h['retention']['status'] == 'skipped', h
+        assert h['retention']['why'] == 'table repair pending (test)' and h['retention']['previous']['status'] == 'error', h
+        assert open(rt).read() == 'not a directory\n'                       # nothing written to the table
+    print('  23 retention record bounds: an exception is the hour\'s error, time out, count and time caps per pass; '
+          'retention-skip: ok')
+
+
+def test_periodic_site_host_and_vars():
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import driver
+    per = {'argv': ('-c', 'import json, sys; open(sys.argv[2], "w").write(json.dumps(sys.argv[1:]))', '{deep_run}',
+                    'OUTFILE'),
+           'every_h': 24, 'tier': 'backlog', 'site_host': 'REVIEW_HOST', 'cpus': 1, 'mem': '1G', 'time': '00:01:00'}
+    had = hasattr(CFG.site, 'REVIEW_HOST')
+    with Scenario('periodichost', CHAIN3) as S:
+        spec = dict(per, argv=tuple(a.replace('OUTFILE', os.path.join(S.d, 'ran_with')) for a in per['argv']))
+        CFG.set('driver.PERIODIC', dict(CFG.driver.PERIODIC, **{'serve-retire-deep': spec}))
+        out = S.tick()
+        assert any(l == 'periodic serve-retire-deep due but not submitted: site REVIEW_HOST not set (the host this job '
+                   'runs on)' for l in out) and S.jobs() == {}, out
+        try:
+            setattr(CFG.site, 'REVIEW_HOST', 'nodeB')       # the site file's key (ops); the pool's first node is nodeA
+            out = S.tick()
+            j = [j for j in S.jobs().values() if j['name'] == 'exo3_periodic.serve-retire-deep']
+            assert len(j) == 1 and j[0]['opts']['nodelist'] == 'nodeB' and j[0]['opts']['partition'] == 'backp', j
+            S.run_ready()
+            S.tick()
+            ran = json.load(open(os.path.join(S.d, 'ran_with')))
+            assert ran == [CFG.runner.CHAIN_VARS['deep_run'], os.path.join(S.d, 'ran_with'), '--config', S.cfg], ran
+            # ({deep_run} filled in; the driver's --config forwarded, as to its steps)
+            # the partition check holds periodic jobs too
+            st = json.load(open(os.path.join(driver.root(), 'periodic.json')))
+            st['serve-retire-deep']['submitted'] = '2000-01-01T00:00:00Z'
+            driver._wjson(os.path.join(driver.root(), 'periodic.json'), st)
+            with FS.State(S.state) as fs:
+                fs['partitions'] = ['nightp']
+            out = S.tick()
+            assert any(l.startswith('periodic serve-retire-deep due but not submitted: Slurm partition backp not listed')
+                       for l in out) and len(S.jobs()) == 1, out
+        finally:
+            if not had:
+                delattr(CFG.site, 'REVIEW_HOST')
+    # the arguments forwarded: --config / --set / --ruling-for of the steps (the driver's own driver.* --set are not)
+    fw = driver.step_forward(['--set', 'driver.POLL_S=5', '--set', 'search.X=1', '--ruling-for', 'search.X=F1', '--config',
+                              'c.cfg', '--config=d.cfg', '--resume', '--set=pages.Y=2'])
+    assert driver.config_forward(fw) == ['--set', 'search.X=1', '--ruling-for', 'search.X=F1', '--config', 'c.cfg',
+                                         '--config=d.cfg', '--set=pages.Y=2'], fw
+    # the TESS refresh takes them (its config applied before it runs)
+    from exopipe.phase3.lib.pages import tess_orbits
+    with Scenario('tessargs', CHAIN3) as S:
+        got = {}
+        real = tess_orbits.refresh
+        try:
+            tess_orbits.refresh = lambda table, url, ahead_days: (got.update(table=table, poll=CFG.driver.POLL_S)
+                                                                  or {'complete': True})
+            rc = tess_orbits.main(['--config', S.cfg, '--set', 'driver.POLL_S=7', '--table', os.path.join(S.d, 't.csv')])
+        finally:
+            tess_orbits.refresh = real
+        assert rc == 0 and got == {'table': os.path.join(S.d, 't.csv'), 'poll': 7}, got
+        assert CFG.runner.JOBS_ROOT == S.jobs_root                     # the --config file applied
+    # production config: the served-version retention on the review host, applying its own dry run, NOT SCHEDULED until
+    # Gregg confirms an unattended retire
+    from exopipe.phase3.config.steps.drive import driver as D
+    for name, tier in (('serve-retire-sublst', 'sublst'), ('serve-retire-deep', 'deep')):
+        p = D.PERIODIC[name]
+        assert p['every_h'] == 0 and p['site_host'] == 'REVIEW_HOST' and p['tier'] == 'backlog', p
+        a = list(p['argv'])
+        assert a[a.index('--tier') + 1] == tier and a[a.index('--stages') + 1] == 'retire' and '--retire-apply' in a, a
+    assert '{deep_run}' in D.PERIODIC['serve-retire-deep']['argv']
+    print('  22 periodic jobs on a site host, runner.CHAIN_VARS filled in, the steps\' config forwarded, held by the '
+          'partition check; the retire entries unscheduled: ok')
 
 
 def main():
@@ -748,6 +1123,11 @@ def main():
     test_accounting_before_finished()
     test_free_space_cache_and_shared_helpers()
     test_cells_refused()
+    test_kill_on_invalid_dep()
+    test_partitions_refused()
+    test_retention_record()
+    test_periodic_site_host_and_vars()
+    test_retention_bounds_and_skip()
     print(f'test_drive: PASS ({time.time() - t0:.0f} s)')
 
 

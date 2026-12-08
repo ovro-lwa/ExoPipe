@@ -308,6 +308,16 @@ def test_retention():
             vs[5].vid: 'keep', building.vid: 'keep', dead.vid: 'retire'}
     check('retention (keep 2): the pointer\'s, the newest 2, a held one, a linked one and one being built kept; older ones and '
           'an abandoned build retired', {k: a for k, (a, _) in rows.items()} == want, rows)
+    real_adopted = versions._is_adopted
+    versions._is_adopted = lambda v: v.vid == vs[2].vid          # stands in for an adopted legacy run
+    try:
+        rk = {v.vid: (act, why) for v, act, why in versions.retention(U, keep=2, keep_adopted=True)}
+    finally:
+        versions._is_adopted = real_adopted
+    check('keep_adopted (the unattended retire, serve --retire-apply): an adopted run that would be retired is kept; every '
+          'other version as without it', rk[vs[2].vid][0] == 'keep' and 'adopted legacy run' in rk[vs[2].vid][1]
+          and {k: a for k, (a, _) in rk.items() if k != vs[2].vid} == {k: a for k, (a, _) in rows.items() if k != vs[2].vid},
+          rk)
     n0 = sorted(os.listdir(versions.root_of(U)))
     res = versions.retire(U, keep=2)
     check('the dry run deletes nothing and writes the plan', set(os.listdir(versions.root_of(U))) == set(n0) | {'retire_plans'}
@@ -330,6 +340,33 @@ def test_retention():
     check('the pointer still serves its version', read(f'{U}/a.txt') == 'F' * 1000)
     r = TV.plan_consistent(res['plan'], applied=True)
     check('retire_plan content test (applied: gone and logged)', r[0], r)
+    R = versions.root_of(U)
+    log = [json.loads(x) for x in open(os.path.join(R, 'RETIRE_LOG.jsonl'))]
+    ev = [(e.get('event'), e['version']) for e in log if e.get('plan') == os.path.abspath(res['plan'])]
+    check('each retired version is logged before it is renamed out (retiring), and every rename (under the lock) comes '
+          'before the deletions (after it) and their log lines (retired)',
+          sorted(v for e, v in ev if e == 'retiring') == sorted(out['retired']) == sorted(v for e, v in ev if e == 'retired')
+          and max(ev.index(('retiring', v)) for v in out['retired']) < min(ev.index(('retired', v)) for v in out['retired'])
+          and not [x for x in os.listdir(R) if x.startswith('.retiring_')], (ev, os.listdir(R)))
+    # a deletion that did not finish: its .retiring_<vid> is found by the next retire, logged and finished; one whose
+    # RETIRE_LOG entry names a live process (a deletion in progress) is left to it
+    write(f'{R}/.retiring_20200101T000000Z/sub/f.txt', 'x')
+    os.makedirs(f'{R}/.retiring_20200102T000000Z')
+    versions._append_jsonl(os.path.join(R, 'RETIRE_LOG.jsonl'), {'utc': versions._utc(), 'event': 'retiring',
+                                                                 'version': '20200102T000000Z',
+                                                                 'by': versions.me('a deletion in progress')})
+    before = sorted(v.vid for v in versions.all_versions(U))
+    res2 = versions.retire(U, keep=2)
+    out2 = versions.retire(U, keep=2, plan=res2['plan'])
+    log = [json.loads(x) for x in open(os.path.join(R, 'RETIRE_LOG.jsonl'))]
+    check('a leftover .retiring_<vid> is reported, logged (leftover, then retired) and deleted; one being deleted by a live '
+          'process is not touched; no version is touched',
+          out2['leftovers'] == ['20200101T000000Z'] and out2['retired'] == [] and res2['retire'] == []
+          and not os.path.exists(f'{R}/.retiring_20200101T000000Z') and os.path.isdir(f'{R}/.retiring_20200102T000000Z')
+          and [(e.get('event'), bool(e.get('leftover'))) for e in log if e['version'] == '20200101T000000Z']
+          == [('leftover', False), ('retired', True)]
+          and sorted(v.vid for v in versions.all_versions(U)) == before, (out2, log[-3:]))
+    shutil.rmtree(f'{R}/.retiring_20200102T000000Z')
     r = TV.sealed_complete(vs[5].path('VERSION.json'))
     r2 = TV.switched_to(vs[5].path('VERSION.json'), pointer=U)
     check('run_version content tests on the served version', r[0] and r2[0], (r, r2))
