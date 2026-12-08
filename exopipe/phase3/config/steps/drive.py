@@ -146,9 +146,11 @@ class front(_Section):
     # (phase_roots EXOPIPE_PHASE1_SETTINGS, set as pipeline_config.<name>; v2's pipeline_config itself stays production's
     # text, dewarp gate G-D0b). Against v2's own values this adds PEELING_PARAMS' rfi_ld_library_path (the ttcal_dev peel's
     # library path; v2's peel now honors it as production's subband_tasks.py:590-593), beam/minuvw/maxiter/tolerance (the
-    # same as 'args') and PEEL_SOLUTION_STAGES (unused: v2 has no --save_peel_solutions). v2 reads no AOFLAGGER_STRATEGY
-    # (its AOFlagger step has its own strategies, phase1/aoflagger_step.py) and uses only the amplitude, heat-map and bad-
-    # antenna keys of HOT_BASELINE_PARAMS (phase1/hot_baseline_step.py); the values are passed all the same.
+    # same as 'args') and PEEL_SOLUTION_STAGES (unused: v2 has no --save_peel_solutions). Production's AOFlagger strategy
+    # (subband_config.py's AOFLAGGER_STRATEGY) is left out: v2's AOFlagger step runs only its own ruled strategy file
+    # (phase1/aoflagger_step.py, peel-port item 8), and no module may read that key (tests/test_aoflagger_item8.py). v2 uses
+    # only the amplitude, heat-map and bad-antenna keys of HOT_BASELINE_PARAMS (phase1/hot_baseline_step.py); the values are
+    # passed all the same.
     PHASE1_SETTINGS = {
         'PEELING_PARAMS': {'sky_env': 'julia060', 'rfi_env': 'ttcal_dev', 'rfi_ld_library_path': '/opt/lib',
                            'sky_model': '/lustre/gh/calibration/pipeline/reference/sources/sources.json',
@@ -156,7 +158,6 @@ class front(_Section):
                            'beam': 'constant', 'minuvw': 5, 'maxiter': 5, 'tolerance': '1e-4',
                            'args': '--beam constant --minuvw 5 --maxiter 5 --tolerance 1e-4'},
         'PEEL_SOLUTION_STAGES': ('sky',),
-        'AOFLAGGER_STRATEGY': '/lustre/ghellbourg/AOFlagger_strat_opt/LWA_opt_GH1.lua',
         'VLSSR_CATALOG': '/lustre/gh/calibration/pipeline/reference/surveys/FullVLSSCatalog.text',
         'BEAM_MODEL_H5': '/lustre/gh/calibration/pipeline/reference/beams/OVRO-LWA_MROsoil_updatedheight.h5',
         'HOT_BASELINE_PARAMS': {'run_uv_analysis': True, 'run_heatmap_analysis': True, 'uv_sigma': 7.0, 'heatmap_sigma': 5.0,

@@ -39,10 +39,11 @@ TARGETS = ((PHASE1_ROOT_ENV, 'exopipe.common.pipeline_config', 'LUSTRE_ARCHIVE_D
 
 
 # the pipeline_config names EXOPIPE_PHASE1_SETTINGS may set (production's subband_config.py:87-150 less CALIB_DATA, which
-# holds SkyCoord objects and is the same in v2's pipeline_config)
+# holds SkyCoord objects and is the same in v2's pipeline_config, and less the AOFlagger strategy: v2's AOFlagger step runs
+# only its own ruled strategy file, phase1/aoflagger_step.py, and nothing may read production's strategy key, peel-port
+# item 8, tests/test_aoflagger_item8.py)
 SETTINGS_ENV = 'EXOPIPE_PHASE1_SETTINGS'
-SETTINGS_KEYS = ('PEELING_PARAMS', 'PEEL_SOLUTION_STAGES', 'AOFLAGGER_STRATEGY', 'VLSSR_CATALOG', 'BEAM_MODEL_H5',
-                 'HOT_BASELINE_PARAMS')
+SETTINGS_KEYS = ('PEELING_PARAMS', 'PEEL_SOLUTION_STAGES', 'VLSSR_CATALOG', 'BEAM_MODEL_H5', 'HOT_BASELINE_PARAMS')
 
 
 def raw_root():
