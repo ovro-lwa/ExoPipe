@@ -142,6 +142,12 @@ EXCEPTIONS = {
     ('lib/catalog/night_view.py', 'build', 'os.replace'): (
         1, 'stays bare: the view\'s manifest, a new file in the view directory this build creates; the module imports the '
            'standard library only (placement P1)'),
+    ('lib/catalog/night_view.py', '_cut_headerless', 'os.replace'): (
+        1, 'stays bare: a new file in the deep view directory build_deep creates (it refuses an existing view and removes a '
+           'failed one); the module imports the standard library only, as _cut (cutover row 64)'),
+    ('lib/catalog/night_view.py', 'build_deep', 'os.replace'): (
+        1, 'stays bare: the deep view\'s manifest, a new file in the view directory build_deep creates; the module imports '
+           'the standard library only, as build (cutover row 64)'),
     ('lib/flow/steps_common.py', 'supersede', 'os.rename'): (1, MOVED_ASIDE + ' - earlier flow products'),
     ('lib/masters/coadd.py', '_ensure_reference_fingerprint', 'shutil.move'): (
         1, MOVED_ASIDE + ' - the work caches of a changed reference'),
