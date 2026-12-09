@@ -13,7 +13,11 @@ beta, and r_diff at 60 and at 150 MHz.  For each synthetic hour and quantity, z 
 taken in the logarithm for D and r_diff (as the step takes their jackknife), with
   estimate          the step's value of the hour: ds._joint_values on the TEC series, exactly the step's binning,
                     interpolation, fit and 10-minute-block jackknife;
-  sigma_jackknife   its raw jackknife error;
+  sigma_jackknife   its raw jackknife error.  Each delete-one value is the step's value of the remaining snapshots
+                    (ds._delete_block, ds.JACKKNIFE_RULE).  The source of these hours stands at the zenith: the slant
+                    factor is 1 for the hour and for every delete-one sample, so what the slant factors of the
+                    delete-one samples add to the jackknife of a vertical value is NOT in the factors (the whole-step
+                    hours below have a source that climbs from 55 to 62 deg);
   true              for D: the expectation of the estimate's per-pair values for this screen (tests/
                     test_diffractive_scale.py expected_D: the ensemble over the random phases of the screen's modes, after
                     each antenna's hour mean is subtracted) plus the noise floor, binned and interpolated the same way;
@@ -55,9 +59,14 @@ THE SHORTCUT, AND THE WHOLE STEP (whole_step_check).  The hours are made at the 
 the antennas plus white noise), not as peel-solution Jones matrices: 2.5 s per hour instead of a minute, which is what lets
 160 hours per condition run.  --full-chain N makes N hours of each WHOLE_STEP_CONDITIONS entry as Jones matrices through
 the whole step (reduce_gains, the joint fit across eight subbands) and compares, hour by hour, the same screen at the TEC
-level with the floor the step fitted.  The result gives, per quantity and condition, the whole step's error and the
-coverage of its raw and widened error against both true values, the factor that 68.27% would need there, and the same at
-the TEC level.
+level with the floor the step fitted.  The whole step's errors here are the jackknife errors of its SLANT values (D(1 km)
+as recorded; r_diff from the recorded delete-one values, each taken back to the slant with its own slant factor): the
+true values are of the slant, and the statistics of these test screens do not follow the slant factor.  The step's
+headline errors are of the VERTICAL values, whose delete-one values are each over the slant factor of their remaining
+snapshots; the source of these hours climbs from 55 to 62 deg, and the result gives the ratio of the vertical to the
+slant jackknife there (vertical_over_slant_jackknife: what the delete-one slant factors add for such a screen).  The
+result gives, per quantity and condition, the whole step's error and the coverage of its raw and widened error against
+both true values, the factor that 68.27% would need there, and the same at the TEC level.
 
 Run (about 3 core-hours for 160 hours per condition and 100 whole-step hours per condition; about 7 minutes on 28 cores):
     python tests/calibrate_diffractive_scale_jackknife.py --realizations 160 --workers 28 --full-chain 100 \\
@@ -158,7 +167,10 @@ def tec_level(modes, solved, floor_fraction, rng):
     if sigma > 0:
         x = x + sigma * rng.standard_normal(x.shape)
     vT = np.broadcast_to(solved[None, :], x.shape) & use[:, None]
-    jv = ds._joint_values(np.where(vT, x, np.nan), vT, use, r, block, 1.0, 'calibration hour')
+    xx = np.where(vT, x, np.nan)
+    # a source at the zenith: the slant factor is exactly 1 for the hour and for every delete-one sample
+    jv = ds._joint_values(xx, vT, use, r, block, 1.0, 'calibration hour',
+                          ds._delete_block(xx, vT, r, block, np.full(len(t), 90.0), solved))
     out = {'D_true': ds.interp_at(bins_true)[0], 'beta_true': fit_true.get('beta'), 'r_true': fit_true.get('r_diff_m'),
            'r150_true': ds.rdiff_at(fit_true, ds.COMPARISON_FREQ_HZ)[0] if fit_true.get('ok') else None,
            # the same fit of the expected curve WITHOUT the floor: what a noise-free measurement of the screen would give
@@ -224,11 +236,22 @@ def _one_full(args):
     solved = np.ones(T.N_SNAP, bool)
     solved[h.unsolved['S']] = False
     o = tec_level(h.modes['S'], solved, s['noise_floor_fraction_of_D1km'], rng)
-    # the step's r_diff jackknife is of the vertical value; its relative error is applied to the slant value, which the
-    # true value is of (the two differ by the slant factor to the power 1/beta: a few parts in a thousand of the error)
-    rel_r = s['r_diff_60MHz_vertical_err_jackknife_m'] / s['r_diff_60MHz_vertical_m']
-    rel_r150 = s['r_diff_150MHz_vertical_err_jackknife_m'] / s['r_diff_150MHz_vertical_m']
-    full = dict(o, D=s['D1km_60MHz_slant_rad2'], D_jk=s['D1km_60MHz_slant_err_jackknife_rad2'],
+    # the true values are of the slant, so the errors are the jackknife errors of the slant values: D(1 km) as recorded,
+    # r_diff from the recorded delete-one values, each taken back to the slant with its own slant factor (rdiff_at: the
+    # vertical r_diff is the slant one times the slant factor to the power 1/beta).  The headline errors of the step are
+    # of the vertical values, each delete-one value over the slant factor of ITS remaining snapshots (the source climbs
+    # from 55 to 62 deg in these hours); their ratio to the slant errors is kept beside (vertical_over_slant)
+    one = [s['jackknife_delete_one'][k] for k in sorted(s['jackknife_delete_one'])]
+
+    def slant(q):
+        return ds._ln_jackknife([x[q] * x['slant_factor_sq_mean'] ** (-1.0 / x['beta']) for x in one])
+    rel_D = s['D1km_60MHz_slant_err_jackknife_rad2'] / s['D1km_60MHz_slant_rad2']
+    rel_r, rel_r150 = slant('r_diff_60MHz_vertical_m'), slant('r_diff_150MHz_vertical_m')
+    out['vertical_over_slant'] = {
+        'D1km_60MHz': s['D1km_60MHz_vertical_err_jackknife_rad2'] / s['D1km_60MHz_vertical_rad2'] / rel_D,
+        'r_diff_60MHz': s['r_diff_60MHz_vertical_err_jackknife_m'] / s['r_diff_60MHz_vertical_m'] / rel_r,
+        'r_diff_150MHz': s['r_diff_150MHz_vertical_err_jackknife_m'] / s['r_diff_150MHz_vertical_m'] / rel_r150}
+    full = dict(o, D=s['D1km_60MHz_slant_rad2'], D_jk=s['D1km_60MHz_slant_rad2'] * rel_D,
                 D_formal=s['D1km_60MHz_slant_err_formal_rad2'], beta=s['beta'], beta_jk=s['beta_err_jackknife'],
                 r=s['r_diff_60MHz_slant_m'], r_jk=s['r_diff_60MHz_slant_m'] * rel_r,
                 r150=s['r_diff_150MHz_slant_m'], r150_jk=s['r_diff_150MHz_slant_m'] * rel_r150,
@@ -332,6 +355,10 @@ def _whole_step(full, factors):
                      jackknife_full_over_tec_16_84=[float(np.percentile(jr, 16)), float(np.percentile(jr, 84))],
                      beta_full_minus_tec_median=float(np.median(bd)),
                      beta_full_minus_tec_16_84=[float(np.percentile(bd, 16)), float(np.percentile(bd, 84))])
+            # the step's vertical jackknife (delete-one slant factors) over its slant jackknife: median and 16-84%
+            e['vertical_over_slant_jackknife'] = {
+                q: [float(np.percentile([x['vertical_over_slant'][q] for x in ok], p)) for p in (50, 16, 84)]
+                for q in ('D1km_60MHz', 'r_diff_60MHz', 'r_diff_150MHz')}
             q = {}
             for name, key in QUANTITIES.items():
                 ek, jk = _ERRORS[name]
@@ -391,7 +418,9 @@ def calibrate(n, workers, out_path, raw_path=None, n_full=0):
         'ln for D and r_diff); true D = the expectation of the hour-mean-subtracted structure function of the screen (over '
         "the random phases of its modes) plus the noise floor, binned and interpolated as the step does; true beta and "
         "r_diff = the step's fit of that expected curve",
-        'level': 'the TEC series (the screen at the antennas plus white noise)',
+        'level': 'the TEC series (the screen at the antennas plus white noise), the source at the zenith: the slant factor '
+        'is 1 for the hour and for every delete-one sample',
+        'delete_one_values': ds.JACKKNIFE_RULE,
         'not_covered': "the true beta and r_diff are the step's fit of the expected curve WITH the hour's noise floor.  The "
         'fit weighs the separations where the screen exceeds the floor, and the expected curve is not a pure power law (the '
         'outer scale and the subtraction of the hour mean bend it), so a higher floor moves the fitted beta down, and r_diff, '

@@ -1139,6 +1139,143 @@ def test_six_hour_window_recovers_the_window_value():
                   f'each subband alone scaled to 60 MHz / the true value {min(per):.3f}-{max(per):.3f}')
 
 
+def test_a_delete_one_value_is_the_value_of_the_remaining_data():
+    """ds.JACKKNIFE_RULE (refactor chat 2026-12-09): every delete-one value of a jackknife is the value of the remaining
+    data by the same function as the full value.  (a) An hour whose source climbs steeply (28 to 40 deg: the squared slant
+    factor falls from 3.5 to 2.1): each recorded delete-one value of the 10-minute-block jackknife is the hour's function
+    applied to the fitted series with that block's snapshots taken out - its own antennas in use, antenna means and mean
+    squared slant factor - and the jackknife errors are those of these values.  (b) The whole step (the reduction and the
+    joint fit) run on the hour with one block unsolved in every subband gives the same values to 1e-4: what the joint fit,
+    which is not redone per sample, leaves.  (c) The combined value combines the sources' delete-one values as it combines
+    their values; a source without snapshots in a block keeps its full value when that block is deleted.  (d) The 6-hour
+    window: each delete-one-hour value is the window's value of the five remaining hours."""
+    def jk(v, ln=True):
+        v = np.log(v) if ln else np.asarray(v, float)
+        return math.sqrt((len(v) - 1) / len(v) * np.sum((v - v.mean()) ** 2))
+
+    def make():
+        return Hour(BANDS_LOW, [dict(name='SynJk', screen=dict(beta=1.89, r_diff60_m=20e3, speed_mps=150, dir_deg=60, seed=11),
+                                     el0=28.0, el1=40.0)], seed=6)
+    h = make()
+    wi = {}
+    rec = ds.analyze_hour([h.reduced(b, h.arrays(b)) for b in h.bands], window_input=wi)
+    s, c = _src(rec, 'SynJk'), rec['combined']
+    assert rec['status'] == 'measured' and rec['schema'] == ds.RECORD_SCHEMA >= 5
+    assert rec['jackknife_widening']['delete_one_values'] == ds.JACKKNIFE_RULE
+    one = s['jackknife_delete_one']
+    six = [1, 2, 3, 4, 5, 6]
+    assert sorted(one) == sorted(c['jackknife_delete_one']) == sorted(s['above_40MHz']['jackknife_delete_one']) == six
+    # (a) the same function on the series without the block: the arrays are cut, not masked
+    k0 = wi['sources']['SynJk']
+    dT, el = k0['dT'], np.asarray(k0['elevation'], float)
+    vT = np.isfinite(dT)
+    used_t = np.any(list(k0['solved'].values()), axis=0)
+    block = ds.block_index(wi['grid'], LST, DATE)[0]
+    r, _ = ds.pair_geometry(wi['enu'])
+    keys = ('D1km_60MHz_vertical_rad2', 'beta', 'r_diff_60MHz_vertical_m', 'r_diff_150MHz_vertical_m')
+    worst = 0.0
+    for k in range(6):
+        keep = block != k
+        d, v, e, u = dT[:, keep], vT[:, keep], el[keep], used_t[keep]
+        m2k = float(np.mean(ds.slant_factor_sq(e[u])))
+        assert abs(one[k + 1]['slant_factor_sq_mean'] / m2k - 1) < 1e-12
+        jv = ds._joint_values(d, v, ds._antennas_in_use(v), r, block[keep], m2k, 'the remaining snapshots',
+                              ds._delete_block(d, v, r, block[keep], e, u))
+        assert jv['jackknife_blocks'] == 5
+        worst = max([worst] + [abs(jv[q] / one[k + 1][q] - 1) for q in keys])
+        assert abs(one[k + 1]['D1km_60MHz_vertical_rad2'] * m2k / one[k + 1]['D1km_60MHz_slant_rad2'] - 1) < 1e-12
+    assert worst < 1e-7, worst
+    # the slant factor of the remaining snapshots is not the hour's: the source climbs, so the factor falls block by block
+    m2 = s['slant_factor_sq_mean']
+    m2k = [one[k]['slant_factor_sq_mean'] for k in range(1, 7)]
+    assert m2k == sorted(m2k) and m2k[0] < m2 < m2k[5] and (m2k[5] - m2k[0]) / m2 > 0.05, (m2, m2k)
+    # the jackknife errors are those of the recorded delete-one values (in ln for D and r_diff)
+    rel_v = s['D1km_60MHz_vertical_err_jackknife_rad2'] / s['D1km_60MHz_vertical_rad2']
+    rel_s = s['D1km_60MHz_slant_err_jackknife_rad2'] / s['D1km_60MHz_slant_rad2']
+    assert abs(rel_v / jk([one[k]['D1km_60MHz_vertical_rad2'] for k in range(1, 7)]) - 1) < 1e-12
+    assert abs(rel_s / jk([one[k]['D1km_60MHz_slant_rad2'] for k in range(1, 7)]) - 1) < 1e-12
+    assert abs(s['beta_err_jackknife'] / jk([one[k]['beta'] for k in range(1, 7)], ln=False) - 1) < 1e-12
+    for f in ('60', '150'):
+        q = f'r_diff_{f}MHz_vertical_m'
+        assert abs(s[f'r_diff_{f}MHz_vertical_err_jackknife_m'] / (s[q] * jk([one[k][q] for k in range(1, 7)])) - 1) < 1e-12
+    # with the hour's slant factor in every delete-one value the vertical and the slant value had one relative error
+    assert abs(rel_v / rel_s - 1) > 0.01, (rel_v, rel_s)
+    # (b) the whole step on the remaining snapshots: the same screen, gains and noise with one block unsolved everywhere
+    chain = 0.0
+    for k in (0, 5):
+        s2 = _src(make().record(extra_unsolved={b: {'SynJk': np.flatnonzero(block == k)} for b in BANDS_LOW}), 'SynJk')
+        assert s2['jackknife_blocks'] == 5 and abs(s2['slant_factor_sq_mean'] / one[k + 1]['slant_factor_sq_mean'] - 1) < 1e-12
+        chain = max([chain] + [abs(s2[q] / one[k + 1][q] - 1) for q in keys])
+    assert chain < 1e-4, chain
+    # (c) the combination.  One source: its delete-one values (the combined fit is of the same curve over the same factor)
+    cj = c['jackknife_delete_one']
+    for k in range(1, 7):
+        assert abs(cj[k]['D1km_60MHz_vertical_rad2'] / one[k]['D1km_60MHz_vertical_rad2'] - 1) < 1e-12
+        assert abs(cj[k]['beta'] - one[k]['beta']) < 1e-4
+        assert abs(cj[k]['r_diff_60MHz_m'] / one[k]['r_diff_60MHz_vertical_m'] - 1) < 1e-4
+    assert abs(c['D1km_60MHz_vertical_err_jackknife_rad2'] / s['D1km_60MHz_vertical_err_jackknife_rad2'] - 1) < 1e-9
+    # two sources: a second one made of the first (other slant factors, and no snapshots in block 6)
+    o2 = {k: dict(one[k], slant_factor_sq_mean=1.5 * (1 + 0.01 * k) * one[k]['slant_factor_sq_mean']) for k in range(1, 6)}
+    for k in o2:
+        o2[k]['D1km_60MHz_vertical_rad2'] = o2[k]['D1km_60MHz_slant_rad2'] / o2[k]['slant_factor_sq_mean']
+    two = dict(s, source='Second', slant_factor_sq_mean=1.5 * m2, D1km_60MHz_vertical_rad2=s['D1km_60MHz_slant_rad2'] / (1.5 * m2),
+               jackknife_delete_one=o2, jackknife_curves_60MHz={k: s['jackknife_curves_60MHz'][k] for k in range(1, 6)})
+    cc = ds.combine_sources([s, two])
+    cd = cc['jackknife_delete_one']
+    assert cc['jackknife_blocks'] == 6 and sorted(cd) == [1, 2, 3, 4, 5, 6]
+    for k in range(1, 6):
+        gd = math.sqrt(one[k]['D1km_60MHz_vertical_rad2'] * o2[k]['D1km_60MHz_vertical_rad2'])
+        assert abs(cd[k]['D1km_60MHz_vertical_rad2'] / gd - 1) < 1e-12
+        assert abs(cd[k]['beta'] - one[k]['beta']) < 1e-4            # the same curve twice, each over its own factor
+        gm = math.sqrt(one[k]['slant_factor_sq_mean'] * o2[k]['slant_factor_sq_mean'])
+        rk = one[k]['r_diff_60MHz_vertical_m'] * (gm / one[k]['slant_factor_sq_mean']) ** (1 / one[k]['beta'])
+        assert abs(cd[k]['r_diff_60MHz_m'] / rk - 1) < 1e-4
+    # block 6, in which the second source has no snapshots: its full curve and value enter
+    gd = math.sqrt(one[6]['D1km_60MHz_vertical_rad2'] * two['D1km_60MHz_vertical_rad2'])
+    assert abs(cd[6]['D1km_60MHz_vertical_rad2'] / gd - 1) < 1e-12
+    kb = {round(b['r_lo'], 6): b for b in two['curve_60MHz']}
+    rows = [(math.sqrt(a['r_med'] * kb[round(a['r_lo'], 6)]['r_med']),
+             math.sqrt(a['D'] / one[6]['slant_factor_sq_mean'] * kb[round(a['r_lo'], 6)]['D'] / two['slant_factor_sq_mean']))
+            for a in s['jackknife_curves_60MHz'][6] if round(a['r_lo'], 6) in kb]
+    f6 = ds.fit_power_law([x[0] for x in rows], [x[1] for x in rows])
+    assert abs(cd[6]['beta'] - f6['beta']) < 1e-6 and abs(cd[6]['r_diff_60MHz_m'] / f6['r_diff_m'] - 1) < 1e-6
+    assert abs(cc['D1km_60MHz_vertical_err_jackknife_rad2'] / (cc['D1km_60MHz_vertical_rad2'] * jk(
+        [cd[k]['D1km_60MHz_vertical_rad2'] for k in range(1, 7)])) - 1) < 1e-12
+    # (d) the 6-hour window: each delete-one-hour value is the window's value of the five remaining hours
+    n = night_six()
+    w = ds.analyze_window(n.inputs)
+    sw = w['sources'][0]
+    ow = sw['jackknife_delete_one']
+    assert w['status'] == 'measured' and sorted(ow) == sorted(w['combined']['jackknife_delete_one']) == [1, 2, 3, 4, 5, 6]
+    rw, _ = ds.pair_geometry(n.enu)
+    worst_w = 0.0
+    for k in range(6):
+        s5 = ds._window_source('SynNight', [x for j, x in enumerate(n.inputs) if j != k], w['subbands'], n.enu, rw)
+        rest = n.solved.copy()
+        rest[k * N_SNAP:(k + 1) * N_SNAP] = False
+        m5 = float(np.mean(ds.slant_factor_sq(n.elev[rest])))
+        assert s5['jackknife_blocks'] == 5 and abs(s5['slant_factor_sq_mean'] / m5 - 1) < 1e-9
+        assert abs(ow[k + 1]['slant_factor_sq_mean'] / m5 - 1) < 1e-9
+        worst_w = max([worst_w] + [abs(s5[q] / ow[k + 1][q] - 1) for q in keys])
+    assert worst_w < 1e-7, worst_w
+    relw_v = sw['D1km_60MHz_vertical_err_jackknife_raw_rad2'] / sw['D1km_60MHz_vertical_rad2']
+    relw_s = sw['D1km_60MHz_slant_err_jackknife_raw_rad2'] / sw['D1km_60MHz_slant_rad2']
+    assert abs(relw_v / jk([ow[k]['D1km_60MHz_vertical_rad2'] for k in range(1, 7)]) - 1) < 1e-12
+    assert abs(relw_s / jk([ow[k]['D1km_60MHz_slant_rad2'] for k in range(1, 7)]) - 1) < 1e-12
+    mw = [ow[k]['slant_factor_sq_mean'] for k in range(1, 7)]
+    # the source sets: without the last hour the factor is smallest
+    assert mw == sorted(mw, reverse=True) and mw[0] / mw[5] > 1.1, mw
+    assert abs(relw_v / relw_s - 1) > 0.05, (relw_v, relw_s)
+    REPORT.append(f'delete-one values (JACKKNIFE_RULE): an hour with the source climbing 28-40 deg (squared slant factor '
+                  f'{m2:.3f}; of the delete-one samples {m2k[0]:.3f}-{m2k[5]:.3f}): the recorded delete-one values against the '
+                  f"hour's function on the series cut to the remaining snapshots differ by at most {worst:.1e} (relative), "
+                  f'against the whole step (reduction, joint fit) on the hour with the block unsolved by at most {chain:.1e}; '
+                  f'raw jackknife of D(1 km): slant {rel_s:.2%}, vertical {rel_v:.2%}.  6-hour window (source setting 62-30 '
+                  f'deg; squared slant factor of the delete-one samples {mw[5]:.3f}-{mw[0]:.3f}): delete-one-hour values '
+                  f"against the window's value of the five remaining hours differ by at most {worst_w:.1e}; raw jackknife of "
+                  f'D(1 km): slant {relw_s:.2%}, vertical {relw_v:.2%}')
+
+
 def test_six_hour_window_is_not_available_without_its_conditions():
     """A window gives 'not available' with the reason, and never a value: without hour means (reduced schema 1), with a
     bandpass table that changes inside it or is not named, or with no source that passes the window's OWN admission (the
@@ -1764,6 +1901,7 @@ TESTS = [test_a_constant_bandpass_phase_cancels_exactly, test_generator_matches_
          test_the_second_fit_has_its_own_admission,
          test_slant_vertical_frequency_scaling_and_secondary_columns, test_the_widened_jackknife_and_its_calibration,
          test_the_reduction_keeps_each_hour_mean, test_six_hour_window_recovers_the_window_value,
+         test_a_delete_one_value_is_the_value_of_the_remaining_data,
          test_six_hour_window_is_not_available_without_its_conditions, test_window_plan_edges_and_gaps,
          test_malformed_inputs_are_refused_and_nothing_is_written,
          test_hour_refusals, test_time_grid_and_ten_minute_blocks, test_product_names_round_trip,

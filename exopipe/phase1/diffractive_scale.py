@@ -58,7 +58,11 @@ fit records its baseline range (fit_r_min_m, fit_r_max_m), N and N / D(1 km); D(
 the hour is the geometric mean over admitted sources of the vertical curves (each direction weighted equally); the hour's
 r_diff and beta are fitted to that combined curve.  Uncertainties: formal, from the FULL covariance of the fitted parameters
 (for D(1 km), the fitted curve's relative error at 1 km; a bin's own error is median_error, an order-statistic error of its
-median), and a delete-one jackknife over the hour's 10-minute blocks.  WIDENED JACKKNIFE (Gregg 2026-12-08, ledger
+median), and a delete-one jackknife over the hour's 10-minute blocks.  Each delete-one value is the value of the
+remaining data by the same function as the full value (JACKKNIFE_RULE; refactor chat 2026-12-09): the antennas in use,
+each antenna's mean and the mean squared slant factor of the vertical values are those of the remaining snapshots of the
+fitted dT series (the joint fit across subbands is not redone), and a combined delete-one value combines the sources'
+delete-one values; jackknife_delete_one lists the values.  WIDENED JACKKNIFE (Gregg 2026-12-08, ledger
 R-GREGG-20261208-DIFFRACTIVE-DEFAULTS-NU3-OFF-HOURLY-TERMS-WIDENED-JK-6H): an hour's six blocks are not independent, and
 the raw jackknife of D(1 km) covers the true value in 62% of the calibration's synthetic hours where one sigma should cover
 68%.  D(1 km), beta and r_diff (60 and 150 MHz) therefore also carry their raw jackknife times a FIXED factor, each
@@ -96,7 +100,9 @@ channel; the joint fit across subbands, with the hours in the place of snapshots
 and constant once per hour, gives each antenna's hour mean of dT against its window mean; the window series - each hour's
 fitted dT with that hour mean put back - is binned, fitted and gated as an hour is, with the formal error and a
 delete-one-HOUR jackknife (RAW, keys and columns ..._err_jackknife_raw...: six samples and no calibration, so no widening
-factor).  ADMISSION is the window's OWN (implementing ruling 4, which asks for a 6-hour value; refactor chat 2026-12-08):
+factor; each delete-one value is the whole window method on the five remaining hours, with their own mean squared slant
+factor: JACKKNIFE_RULE).  ADMISSION is the window's OWN (implementing ruling 4, which asks for a 6-hour value; refactor
+chat 2026-12-08):
 the hourly fit's two tests applied to the window's data as a whole - solved in at least MIN_SOLVED_FRACTION of the
 window's snapshots in every subband, and dispersive, with each subband's structure function taken about the WINDOW mean
 (_window_source).  The hours in which the hourly fit admitted a source are listed beside it and do not decide: an hour in
@@ -142,7 +148,7 @@ import warnings
 
 import numpy as np
 
-STEP_VERSION = "diffractive_scale 1.3 (2026-12-08)"
+STEP_VERSION = "diffractive_scale 1.4 (2026-12-09)"
 # The reduction has its own version: a change to the fit alone leaves the reduced products the same product.  1.2 adds ONE
 # array, hour_mean_phasor (reduced schema 2); every array of schema 1 is unchanged, bit for bit (checked array by array on
 # the 30 real band-hours of LST 01h and 03h, 2024-12-22).  Products of 1.0 (schema 1) still give the hourly values.
@@ -151,7 +157,7 @@ REDUCE_STEP_VERSION = "diffractive_scale 1.2 (2026-12-08)"
 INSTRUMENT_TERMS = {False: 'once per hour', True: 'per 10-minute block'}
 REDUCED_SCHEMA = 2                   # 2: hour_mean_phasor added (what the 6-hour window needs)
 REDUCED_SCHEMAS_READ = (1, 2)        # schema 1 has no hour means: hourly values only, the 6-hour value is 'not available'
-RECORD_SCHEMA = 4                    # 4: widened jackknife errors of beta and r_diff; the 6-hour window's own admission
+RECORD_SCHEMA = 5                    # 5: each delete-one value of a jackknife from its remaining data (jackknife_delete_one)
 REFUSED_EXIT_CODE = 3
 
 # ---- the design's values (approved 2026-12-08); tests/test_ruled_config.py pins them ------------------------------------------
@@ -193,7 +199,7 @@ JACKKNIFE_WIDENING_RDIFF_150MHZ = 1.13
 JACKKNIFE_WIDENING = {'D1km_60MHz': JACKKNIFE_WIDENING_D1KM, 'beta': JACKKNIFE_WIDENING_BETA,
                       'r_diff_60MHz': JACKKNIFE_WIDENING_RDIFF_60MHZ, 'r_diff_150MHz': JACKKNIFE_WIDENING_RDIFF_150MHZ}
 JACKKNIFE_CALIBRATION = {
-    'id': 'diffractive-scale jackknife widening of D(1 km), beta and r_diff, synthetic von Karman screens, 2026-12-08',
+    'id': 'diffractive-scale jackknife widening of D(1 km), beta and r_diff, synthetic von Karman screens, 2026-12-09',
     'file': 'tests/fixtures/diffractive_scale_jackknife_calibration.json',
     'sha256': '62f13ba9923bb7924799ee92379113e8428a22df491b53d7e7f6c469ae5f88d1'}
 # 6-HOUR WINDOW ("Yes, extra column": a per-night 6-hour-window value beside the hourly ones, the hourly figure stays the
@@ -1335,7 +1341,7 @@ def analyze_source(name, sub, grid, block, enu, third, block_terms=False, window
     tf = tec_fit(dphi[present], wgt[present], [sub[i]['x1'] for i in present], [sub[i]['xn'] for i in present],
                  [sub[i]['x3'] for i in present], iblock, third, [sub[i]['freq_min_hz'] < THIRD_ORDER_BELOW_HZ for i in present])
     vT = np.isfinite(tf['dT'])
-    use = vT.sum(axis=1) >= MIN_ANTENNA_FRACTION * max(int((vT.any(axis=0)).sum()), 1)
+    use = _antennas_in_use(vT)
     rec['antennas_used'] = int(use.sum())
     if window_input is not None:
         window_input.update(dT=tf['dT'], use=use, elevation=el,
@@ -1353,7 +1359,8 @@ def analyze_source(name, sub, grid, block, enu, third, block_terms=False, window
                       'dT_rms_mtecu': float(np.sqrt(np.nanmean(np.where(use[:, None], tf['dT'], np.nan) ** 2))),
                       'e3_rms_rad_60MHz': (float(np.sqrt(np.nanmean(np.where(used3, tf['e3'], np.nan) ** 2)))
                                            if used3.any() else None)}
-    jv = _joint_values(tf['dT'], vT, use, r, block, m2, 'joint fit, all subbands')
+    jv = _joint_values(tf['dT'], vT, use, r, block, m2, 'joint fit, all subbands',
+                       _delete_block(tf['dT'], vT, r, block, el, used_t))
     if 'fit' not in jv:
         rec['reasons'].extend(jv['reasons'])
         rec['curve_60MHz'] = jv['curve_60MHz']
@@ -1376,13 +1383,15 @@ def analyze_source(name, sub, grid, block, enu, third, block_terms=False, window
         a40['reasons'].append(f'{len(hi)} subbands at or above {SECOND_FIT_ABOVE_HZ / 1e6:.0f} MHz: too few for the joint fit')
     else:
         if hi == present and not rec['third_order_term']:           # the same fit
-            jv2 = _joint_values(tf['dT'], vT, use, r, block, m2, 'joint fit, subbands above 40 MHz')
+            jv2 = _joint_values(tf['dT'], vT, use, r, block, m2, 'joint fit, subbands above 40 MHz',
+                                _delete_block(tf['dT'], vT, r, block, el, used_t))
         else:
             tf2 = tec_fit(dphi[hi], wgt[hi], [sub[i]['x1'] for i in hi], [sub[i]['xn'] for i in hi],
                           [sub[i]['x3'] for i in hi], iblock, False)
             vT2 = np.isfinite(tf2['dT'])
-            use2 = vT2.sum(axis=1) >= MIN_ANTENNA_FRACTION * max(int((vT2.any(axis=0)).sum()), 1)
-            jv2 = _joint_values(tf2['dT'], vT2, use2, r, block, m2, 'joint fit, subbands above 40 MHz')
+            use2 = _antennas_in_use(vT2)
+            jv2 = _joint_values(tf2['dT'], vT2, use2, r, block, m2, 'joint fit, subbands above 40 MHz',
+                                _delete_block(tf2['dT'], vT2, r, block, el, used_t))
             a40['antennas_used'] = int(use2.sum())
         a40['reasons'].extend(jv2.pop('reasons'))
         for k in ('fit', 'bins', 'blocks'):
@@ -1404,8 +1413,9 @@ def analyze_source(name, sub, grid, block, enu, third, block_terms=False, window
     jq, jpsi, ten = [], [], []
     for k in blocks:
         keep = block != k
-        if fita.get('ok'):
-            bk2 = _source_curve_D60(np.nan_to_num(tf['dT']), vT & keep[None], use, r, th=th, angle_bins=True)
+        if fita.get('ok'):                      # the delete-one sample as _delete_block makes it: its own antennas in use
+            bk2 = _source_curve_D60(np.nan_to_num(tf['dT']), vT & keep[None], _antennas_in_use(vT & keep[None]), r, th=th,
+                                    angle_bins=True)
             fk2 = fit_power_law([b['r_med'] for b in bk2], [b['D'] for b in bk2], th=[math.radians(b['th_med']) for b in bk2])
             jq.append(fk2.get('q', float('nan')))
             jpsi.append(fk2.get('psi_deg', float('nan')))
@@ -1503,10 +1513,55 @@ def _raw_jackknife_keys(d):
     return {(k.replace('_err_jackknife', '_err_jackknife_raw') if '_err_jackknife' in k else k): v for k, v in d.items()}
 
 
-def _joint_values(dT, vT, use, r, block, m2, label, widen=True):
+def _antennas_in_use(vT):
+    """The antennas that enter the structure function of a fitted dT series: valid in at least MIN_ANTENNA_FRACTION of the
+    snapshots in which any antenna has a value.  vT (A, T) bool.  One rule, for an hour's full sample and for every
+    delete-one sample of its jackknife."""
+    return vT.sum(axis=1) >= MIN_ANTENNA_FRACTION * max(int((vT.any(axis=0)).sum()), 1)
+
+
+def _delete_block(dT, vT, r, block, elevation, used_t):
+    """The delete-one samples of an hour's 10-minute-block jackknife (_joint_values' delete_one).  sample(k) is the hour
+    WITHOUT block k, made by the same function as the hour's full value from the remaining snapshots of the fitted dT
+    series: the antennas in use are chosen among the remaining snapshots (_antennas_in_use), each antenna's mean is taken
+    over them (pair_D), and the mean squared slant factor is that of the remaining snapshots the source was solved in
+    (elevation (T,) deg and used_t (T,) bool, as analyze_source takes the hour's).  Returns (the binned D(r) at 60 MHz,
+    slant; that mean squared slant factor).  NOT redone per sample: the joint fit across subbands that gives the dT series
+    (its delay and constant per antenna, and the hour-mean phase each subband is taken about, are the whole hour's;
+    tests/test_diffractive_scale.py measures what that leaves against the whole step run on the remaining snapshots)."""
+    x = np.nan_to_num(dT)
+
+    def sample(k):
+        keep = block != k
+        v = vT & keep[None]
+        t = used_t & keep
+        m2k = float(np.nanmean(slant_factor_sq(elevation[t]))) if t.any() else float('nan')
+        return _source_curve_D60(x, v, _antennas_in_use(v), r), m2k
+    return sample
+
+
+JACKKNIFE_RULE = (
+    'Every delete-one value of a jackknife is the value of the remaining data by the same function as the full value '
+    '(refactor chat 2026-12-09).  Hourly (delete one 10-minute block; _delete_block): from the remaining snapshots of the '
+    "fitted dT series, with the antennas in use chosen among them, each antenna's mean taken over them, and the vertical "
+    'values (D(1 km), r_diff) divided by the mean squared slant factor of the remaining snapshots; the joint fit across '
+    'subbands that gives the dT series is not redone.  6-hour window (delete one hour; _window_series): the whole window '
+    "method on the five remaining hours - their common antennas and subbands, the hour means about the five hours' mean, "
+    'the fit of the hour means, the series and its mean squared slant factor.  Combined values: the delete-one value '
+    "combines the sources' delete-one values as the full value combines the sources' values; a source without snapshots in "
+    'the deleted block keeps its full value.  The admission of a source (its solved fraction and dispersive check) is the '
+    "full sample's and is not redone per delete-one sample.  jackknife_delete_one lists the delete-one values and their "
+    'slant factors.')
+
+
+def _joint_values(dT, vT, use, r, block, m2, label, delete_one, widen=True):
     """The headline values of one joint fit: the binned D(r) at 60 MHz (slant) of the fitted dT, its fit, D(1 km) with the
     formal error from the fit's full covariance (the fitted curve's relative error at 1 km) and the jackknife over the
-    10-minute blocks, beta, r_diff at 60 and 150 MHz (slant and vertical), the floor; and the gate's reasons.  widen: add
+    10-minute blocks, beta, r_diff at 60 and 150 MHz (slant and vertical), the floor; and the gate's reasons.
+    delete_one(k): the delete-one sample of block k as (its binned D(r) at 60 MHz, slant; its mean squared slant factor),
+    made by the same function as the full sample from the remaining data (JACKKNIFE_RULE: _delete_block for an hour's
+    10-minute blocks, _window_source's for the hours of a window); each delete-one value is fitted and taken to the
+    vertical as the full value is, with ITS slant factor.  widen: add
     the widened jackknife errors of D(1 km), beta and r_diff (_widen: each raw jackknife times its quantity's factor; the
     hourly values.  The factors are calibrated for an hour's 10-minute blocks, so the 6-hour window, whose blocks are its
     hours, does not carry them)."""
@@ -1522,24 +1577,30 @@ def _joint_values(dT, vT, use, r, block, m2, label, widen=True):
     r150, r150e = rdiff_at(fit, COMPARISON_FREQ_HZ)
     r60v, r60ve = rdiff_at(fit, REFERENCE_FREQ_HZ, m2)
     r150v, r150ve = rdiff_at(fit, COMPARISON_FREQ_HZ, m2)
-    jk = {'D1km': [], 'beta': [], 'r60': [], 'r150': [], 'curves': {}}
+    jk = {'D1km': [], 'D1km_vertical': [], 'beta': [], 'r60': [], 'r150': [], 'curves': {}, 'values': {}}
     blocks = sorted(set(block[vT.any(axis=0)].tolist()))
     for k in blocks:
-        keep = block != k
-        bk = _source_curve_D60(x, vT & keep[None], use, r)
+        bk, m2k = delete_one(k)                      # the remaining data's curve and ITS mean squared slant factor
         jk['curves'][k] = bk
         fk = fit_power_law([b['r_med'] for b in bk], [b['D'] for b in bk])
-        jk['D1km'].append(interp_at(bk)[0])
+        okk = bool(fk.get('ok')) and _finite(m2k) and m2k > 0
+        dk = interp_at(bk)[0]
+        jk['D1km'].append(dk)
+        jk['D1km_vertical'].append(dk / m2k if _finite(m2k) and m2k > 0 else float('nan'))
         jk['beta'].append(fk['beta'] if fk.get('ok') else float('nan'))
-        jk['r60'].append(rdiff_at(fk, REFERENCE_FREQ_HZ, m2)[0] if fk.get('ok') else float('nan'))
-        jk['r150'].append(rdiff_at(fk, COMPARISON_FREQ_HZ, m2)[0] if fk.get('ok') else float('nan'))
+        jk['r60'].append(rdiff_at(fk, REFERENCE_FREQ_HZ, m2k)[0] if okk else float('nan'))
+        jk['r150'].append(rdiff_at(fk, COMPARISON_FREQ_HZ, m2k)[0] if okk else float('nan'))
+        jk['values'][k] = {'slant_factor_sq_mean': m2k, 'D1km_60MHz_slant_rad2': dk,
+                           'D1km_60MHz_vertical_rad2': jk['D1km_vertical'][-1], 'beta': jk['beta'][-1],
+                           'r_diff_60MHz_vertical_m': jk['r60'][-1], 'r_diff_150MHz_vertical_m': jk['r150'][-1]}
     ljd = _ln_jackknife(jk['D1km'])
+    ljv = _ln_jackknife(jk['D1km_vertical'])
     fl = fit['noise_floor']
     out = {
         'D1km_60MHz_slant_rad2': d1, 'D1km_60MHz_slant_err_formal_rad2': d1 * rel_f,
         'D1km_60MHz_slant_err_jackknife_rad2': d1 * ljd,
         'D1km_60MHz_vertical_rad2': d1 / m2, 'D1km_60MHz_vertical_err_formal_rad2': d1 / m2 * rel_f,
-        'D1km_60MHz_vertical_err_jackknife_rad2': d1 / m2 * ljd,
+        'D1km_60MHz_vertical_err_jackknife_rad2': d1 / m2 * ljv,
         'D1km_60MHz_slant_fitted_curve_rad2': dfit,
         'beta': fit['beta'], 'beta_err_formal': fit['beta_err'], 'beta_err_jackknife': _jackknife(jk['beta']),
         'r_diff_60MHz_slant_m': r60, 'r_diff_60MHz_slant_err_formal_m': r60 * r60e,
@@ -1557,6 +1618,8 @@ def _joint_values(dT, vT, use, r, block, m2, label, widen=True):
         'jackknife_blocks': len(blocks), 'curve_60MHz': _curve(bins, fit),
         'jackknife_curves_60MHz': {int(k) + 1: [{x_: b[x_] for x_ in ('r_lo', 'r_hi', 'r_med', 'n_pairs', 'D', 'D_err')}
                                                 for b in v] for k, v in jk['curves'].items()},
+        # each delete-one value, of the remaining data by the same function as the full value (JACKKNIFE_RULE)
+        'jackknife_delete_one': {int(k) + 1: v for k, v in jk['values'].items()},
     }
     head = ['D1km_60MHz_vertical_rad2', 'D1km_60MHz_vertical_err_formal_rad2', 'D1km_60MHz_vertical_err_jackknife_rad2',
             'beta', 'beta_err_formal', 'beta_err_jackknife', 'r_diff_60MHz_vertical_m', 'r_diff_60MHz_vertical_err_formal_m',
@@ -1581,9 +1644,12 @@ def _pair_D_nocenter(x, m):
 
 def combine_sources(srcs, label='combined fit, all subbands', secondary=False, widen=True):
     """The hour's combined value over admitted sources: geometric mean of the vertical curves (bins present for every source),
-    fitted; D(1 km) as the geometric mean of the sources' values; jackknife over the blocks the same way.  The combined fit
-    passes measurement_gate or the hour is 'no measurement' ('reasons').  secondary: the second fit's values only (no
-    10-minute values, anisotropy or fixed-beta fit).  widen: add the widened jackknife errors (_widen)."""
+    fitted; D(1 km) as the geometric mean of the sources' values; jackknife over the blocks the same way: the delete-one
+    value of block k is the same combination of the sources' delete-one samples (JACKKNIFE_RULE: each source's delete-one
+    curve over ITS delete-one slant factor, D(1 km) as the geometric mean of the sources' delete-one values; a source
+    without snapshots in block k keeps all its data when the block is deleted, so its full curve and value enter).  The
+    combined fit passes measurement_gate or the hour is 'no measurement' ('reasons').  secondary: the second fit's values
+    only (no 10-minute values, anisotropy or fixed-beta fit).  widen: add the widened jackknife errors (_widen)."""
     ok = [s for s in srcs if s.get('admitted') and _finite(s.get('D1km_60MHz_vertical_rad2'))]
     out = {'n_sources': len(ok), 'sources': [s['source'] for s in ok], 'reasons': []}
     if not ok:
@@ -1611,12 +1677,19 @@ def combine_sources(srcs, label='combined fit, all subbands', secondary=False, w
     d = [s['D1km_60MHz_vertical_rad2'] for s in ok]
     dcomb = math.exp(np.mean(np.log(d)))
     rel_f = math.sqrt(sum((s['D1km_60MHz_vertical_err_formal_rad2'] / s['D1km_60MHz_vertical_rad2']) ** 2 for s in ok)) / len(ok)
-    blocks = sorted(set.intersection(*[set(s['jackknife_curves_60MHz']) for s in ok]))
+    blocks = sorted(set.union(*[set(s['jackknife_curves_60MHz']) for s in ok]))
     jd, jb, jr60, jr150 = [], [], [], []
     for k in blocks:
-        ck = comb_curve([s['jackknife_curves_60MHz'][k] for s in ok], m2s)
+        # each source's sample without block k: its delete-one curve, slant factor and value, or - without snapshots in
+        # that block - its full ones
+        one = [(s['jackknife_curves_60MHz'][k], s['jackknife_delete_one'][k]['slant_factor_sq_mean'],
+                s['jackknife_delete_one'][k]['D1km_60MHz_vertical_rad2']) if k in s['jackknife_curves_60MHz']
+               else (s['curve_60MHz'], s['slant_factor_sq_mean'], s['D1km_60MHz_vertical_rad2']) for s in ok]
+        dk = [x[2] for x in one]
+        good = all(_finite(x[1]) and x[1] > 0 for x in one)
+        ck = comb_curve([x[0] for x in one], [x[1] for x in one]) if good else []
         fk = fit_power_law([b['r_med'] for b in ck], [b['D'] for b in ck]) if ck else {'ok': False}
-        jd.append(interp_at(ck)[0] if ck else float('nan'))
+        jd.append(math.exp(np.mean(np.log(dk))) if all(_finite(v) and v > 0 for v in dk) else float('nan'))
         jb.append(fk['beta'] if fk.get('ok') else float('nan'))
         jr60.append(rdiff_at(fk, REFERENCE_FREQ_HZ)[0] if fk.get('ok') else float('nan'))
         jr150.append(rdiff_at(fk, COMPARISON_FREQ_HZ)[0] if fk.get('ok') else float('nan'))
@@ -1625,6 +1698,9 @@ def combine_sources(srcs, label='combined fit, all subbands', secondary=False, w
     out.update({'D1km_60MHz_vertical_rad2': dcomb, 'D1km_60MHz_vertical_minus_floor_rad2': dmf_comb,
                 'D1km_60MHz_vertical_err_formal_rad2': dcomb * rel_f,
                 'D1km_60MHz_vertical_err_jackknife_rad2': dcomb * _ln_jackknife(jd), 'jackknife_blocks': len(blocks),
+                # each delete-one value of the combination (JACKKNIFE_RULE)
+                'jackknife_delete_one': {k: {'D1km_60MHz_vertical_rad2': jd[i], 'beta': jb[i], 'r_diff_60MHz_m': jr60[i],
+                                             'r_diff_150MHz_m': jr150[i]} for i, k in enumerate(blocks)},
                 'curve_60MHz_vertical': _curve(curve, fit if fit.get('ok') else None)})
     if fit.get('ok'):
         r60, r60e = rdiff_at(fit, REFERENCE_FREQ_HZ)
@@ -1786,6 +1862,7 @@ def analyze_hour(reduced, enu=None, pos_prov=None, excl=None, third_order=False,
                              'the 10-minute blocks (kept beside it, with the formal error), for D(1 km), beta and r_diff at 60 '
                              'and 150 MHz, per source and combined, in both fits; the factors are calibrated for six blocks '
                              '(jackknife_blocks says how many an hour had)',
+               'delete_one_values': JACKKNIFE_RULE,
                'not_covered': "the factors widen the jackknife to the scatter of an estimate about this fit's value for the "
                               "screen's expected curve with the hour's noise floor; the fitted beta moves down as the floor "
                               'rises (and r_diff with it), and against the slope a noise-free measurement would give the '
@@ -1908,36 +1985,19 @@ def _window_subband(band, nu, psi, valid, n_solved, r):
             'curve': _curve(bins, fit if fit.get('ok') else None)}
 
 
-def _window_source(name, hours, bands, enu, r):
-    """One source over the window's hours (analyze_window).  Returns its record: the window's OWN admission (the hourly
-    fit's two tests on the window's data as a whole: the solved fraction over all the window's snapshots, and the
-    dispersive check on each subband's structure function about the WINDOW mean) and the same values as an hour's joint fit
-    (_joint_values, without the widened errors; the jackknife is over the hours, keys ..._err_jackknife_raw...), from the
-    window series.  The hours in which the hourly fit admitted the source are listed, and do not decide."""
+def _window_series(name, hours, bands, enu, turns):
+    """Steps (1)-(3) of WINDOW_METHOD for one source over the hours given: the whole window, or the window without one
+    hour - a delete-one sample of the window's jackknife, made by the same function from the remaining hours
+    (JACKKNIFE_RULE).  The antennas common to these hours, the subbands that hold the source in every one of them, the
+    hour means put on one reference and turned by each antenna's mean over THESE hours, the fit of each hour mean of dT,
+    and the series (each hour's fitted dT about its own hour mean plus that fitted hour mean) with its antennas in use
+    and its mean squared slant factor.  turns: a cache of _mean_phasor_direction per (LST hour, subband), which is each
+    hour's own whatever the other hours are.  Returns a dict: 'tf' (and x1, xn, aw, dTm, inflation) once the hour means
+    are fitted, 'x' (and x0, vT, block, el, els, vs, used_t, use, m2) once there is a series; 'reason' says why a part is
+    absent."""
     H = len(hours)
     A = enu.shape[0]
-    rec = {'source': name, 'admitted': False, 'reasons': []}
     src = [h['sources'].get(name) or {} for h in hours]
-    rec['hours_admitted_by_the_hourly_fit'] = [h['lst'] for h, x in zip(hours, src) if x.get('admitted')]
-    rec['hourly_fit'] = {h['lst']: ('admitted' if x.get('admitted') else 'not a peeled source of the hour' if not x
-                                    else 'not admitted: ' + '; '.join(x.get('reasons') or ['no reason recorded']))
-                         for h, x in zip(hours, src)}
-    # (a) the window's solved fraction: per subband over all the window's snapshots (an hour without the source counts as
-    # unsolved)
-    sf = {}
-    for b in bands:
-        n_sol = sum(int(np.sum(x['solved'][b])) for x in src if b in x.get('solved', {}))
-        sf[b] = n_sol / max(sum(int(h['subbands'][b]['n_snapshots']) for h in hours), 1)
-    rec['solved_fraction_by_subband'] = sf
-    rec['solved_fraction_min'] = float(min(sf.values())) if sf else 0.0
-    low = [b for b in bands if sf[b] < MIN_SOLVED_FRACTION]
-    if low:
-        rec['reasons'].append(f"solved in fewer than {MIN_SOLVED_FRACTION:.0%} of the window's snapshots in {', '.join(low)}")
-    none = [h['lst'] for h, x in zip(hours, src) if 'dT' not in x]
-    if none:
-        rec['reasons'].append(f'no fitted dT series of the source in LST {", ".join(none)} (the hourly joint fit did not '
-                              'run there)')
-        return rec
     use = np.ones(A, bool)
     for x in src:
         use &= x['use']
@@ -1963,7 +2023,10 @@ def _window_source(name, hours, bands, enu, r):
         # the mean of an hour's phasors is turned back to the direction of the hour's mean dT (_mean_phasor_direction)
         t2 = []
         for k, x in enumerate(src):
-            turn = _mean_phasor_direction(dev[k], okv[k] & x['solved'][b][None, :], subs[k]['frequencies_hz'])
+            key = (hours[k]['lst'], b)
+            if key not in turns:
+                turns[key] = _mean_phasor_direction(dev[k], okv[k] & x['solved'][b][None, :], subs[k]['frequencies_hz'])
+            turn = turns[key]
             M[:, :, k] *= np.exp(-1j * turn)
             t2.append(np.mean(turn[:, use] ** 2))
         turned[b] = float(np.sqrt(np.mean(t2)))
@@ -1979,11 +2042,11 @@ def _window_source(name, hours, bands, enu, r):
         xn.append(float(fm))
         x3.append(float(i3))
         used.append(b)
-    rec.update(subbands_of_the_hour_means=used, subbands_left_out=skipped)
+    out = {'used': used, 'skipped': skipped, 'turned': turned}
     if len(used) < WINDOW_MIN_SUBBANDS:
-        rec['reasons'].append(f'{len(used)} subbands hold the source in every hour: fewer than the {WINDOW_MIN_SUBBANDS} '
-                              'that the fit of the hour means needs')
-        return rec
+        out['reason'] = (f'{len(used)} subbands hold the source in every hour: fewer than the {WINDOW_MIN_SUBBANDS} '
+                         'that the fit of the hour means needs')
+        return out
     W = np.array(W)                                                            # (B, A, H)
     aw = np.abs(W)
     aw = aw * ((aw > 0).sum(axis=0) >= WINDOW_MIN_SUBBANDS)[None]              # an antenna-hour needs that many subbands
@@ -1993,6 +2056,68 @@ def _window_source(name, hours, bands, enu, r):
     # and hour, the instrumental delay and constant once per hour
     tf = tec_fit(np.where(aw > 0, np.angle(W), np.nan), aw, x1, xn, x3, np.arange(H), False)
     dTm = tf['dT']                                                             # (A, H) milli-TECU, against the window mean
+    out.update(tf=tf, x1=x1, xn=xn, aw=aw, dTm=dTm, inflation=inflation)
+    use = use & np.all(np.isfinite(dTm), axis=1)
+    # (3) the window series: each hour's fitted dT, its own hour mean taken off, the fitted hour mean put in its place
+    xs, x0, vs, bl, els = [], [], [], [], []
+    for k, x in enumerate(src):
+        ok = okv[k] & use[:, None]
+        x0.append(np.where(ok, dev[k], 0.0))
+        xs.append(np.where(ok, dev[k] + np.nan_to_num(dTm[:, k])[:, None], 0.0))
+        vs.append(ok)
+        bl.append(np.full(dev[k].shape[1], k))
+        els.append(np.asarray(x['elevation'], float))
+    x, x0, vT = np.concatenate(xs, axis=1), np.concatenate(x0, axis=1), np.concatenate(vs, axis=1)
+    block, el = np.concatenate(bl), np.concatenate(els)
+    used_t = vT.any(axis=0)
+    use = use & (vT.sum(axis=1) >= MIN_ANTENNA_FRACTION * max(int(used_t.sum()), 1))
+    if not used_t.any() or not use.any():
+        out['reason'] = 'no antenna with a fitted dT in every hour'
+        return out
+    out.update(x=x, x0=x0, vT=vT, block=block, el=el, els=els, vs=vs, used_t=used_t, use=use,
+               m2=float(np.nanmean(slant_factor_sq(el[used_t]))))
+    return out
+
+
+def _window_source(name, hours, bands, enu, r):
+    """One source over the window's hours (analyze_window).  Returns its record: the window's OWN admission (the hourly
+    fit's two tests on the window's data as a whole: the solved fraction over all the window's snapshots, and the
+    dispersive check on each subband's structure function about the WINDOW mean) and the same values as an hour's joint fit
+    (_joint_values, without the widened errors; the jackknife is over the hours, keys ..._err_jackknife_raw...), from the
+    window series (_window_series).  Each delete-one-hour value of the jackknife is the same function of the five
+    remaining hours: _window_series on them, its curve fitted and taken to the vertical with ITS mean squared slant
+    factor (JACKKNIFE_RULE).  The hours in which the hourly fit admitted the source are listed, and do not decide."""
+    A = enu.shape[0]
+    rec = {'source': name, 'admitted': False, 'reasons': []}
+    src = [h['sources'].get(name) or {} for h in hours]
+    rec['hours_admitted_by_the_hourly_fit'] = [h['lst'] for h, x in zip(hours, src) if x.get('admitted')]
+    rec['hourly_fit'] = {h['lst']: ('admitted' if x.get('admitted') else 'not a peeled source of the hour' if not x
+                                    else 'not admitted: ' + '; '.join(x.get('reasons') or ['no reason recorded']))
+                         for h, x in zip(hours, src)}
+    # (a) the window's solved fraction: per subband over all the window's snapshots (an hour without the source counts as
+    # unsolved)
+    sf = {}
+    for b in bands:
+        n_sol = sum(int(np.sum(x['solved'][b])) for x in src if b in x.get('solved', {}))
+        sf[b] = n_sol / max(sum(int(h['subbands'][b]['n_snapshots']) for h in hours), 1)
+    rec['solved_fraction_by_subband'] = sf
+    rec['solved_fraction_min'] = float(min(sf.values())) if sf else 0.0
+    low = [b for b in bands if sf[b] < MIN_SOLVED_FRACTION]
+    if low:
+        rec['reasons'].append(f"solved in fewer than {MIN_SOLVED_FRACTION:.0%} of the window's snapshots in {', '.join(low)}")
+    none = [h['lst'] for h, x in zip(hours, src) if 'dT' not in x]
+    if none:
+        rec['reasons'].append(f'no fitted dT series of the source in LST {", ".join(none)} (the hourly joint fit did not '
+                              'run there)')
+        return rec
+    turns = {}
+    ws = _window_series(name, hours, bands, enu, turns)
+    used, skipped, turned = ws['used'], ws['skipped'], ws['turned']
+    rec.update(subbands_of_the_hour_means=used, subbands_left_out=skipped)
+    if 'tf' not in ws:
+        rec['reasons'].append(ws['reason'])
+        return rec
+    tf, x1, xn, aw, dTm, inflation = ws['tf'], ws['x1'], ws['xn'], ws['aw'], ws['dTm'], ws['inflation']
     # (b) the window's dispersive admission: each subband on its own over the whole window.  A subband's window series is
     # each hour's phases about that hour's mean (the hour's own subband phases) plus the hour's mean phase about the
     # window mean, which is the MEASURED hour-mean phase of that subband: the joint fit's model plus its residual, so the
@@ -2021,25 +2146,12 @@ def _window_source(name, hours, bands, enu, r):
     why, alpha = _dispersive(per, range(len(per)))
     rec['reasons'].extend(why)
     rec.update(alpha=alpha, subbands=per)
-    use = use & np.all(np.isfinite(dTm), axis=1)
-    # (3) the window series: each hour's fitted dT, its own hour mean taken off, the fitted hour mean put in its place
-    xs, x0, vs, bl, els = [], [], [], [], []
-    for k, x in enumerate(src):
-        ok = okv[k] & use[:, None]
-        x0.append(np.where(ok, dev[k], 0.0))
-        xs.append(np.where(ok, dev[k] + np.nan_to_num(dTm[:, k])[:, None], 0.0))
-        vs.append(ok)
-        bl.append(np.full(dev[k].shape[1], k))
-        els.append(np.asarray(x['elevation'], float))
-    x, x0, vT = np.concatenate(xs, axis=1), np.concatenate(x0, axis=1), np.concatenate(vs, axis=1)
-    block, el = np.concatenate(bl), np.concatenate(els)
-    used_t = vT.any(axis=0)
-    use = use & (vT.sum(axis=1) >= MIN_ANTENNA_FRACTION * max(int(used_t.sum()), 1))
-    if not used_t.any() or not use.any():
-        rec['reasons'].append('no antenna with a fitted dT in every hour')
+    if 'x' not in ws:
+        rec['reasons'].append(ws['reason'])
         return rec
+    x, x0, vT, block, el, els, vs = ws['x'], ws['x0'], ws['vT'], ws['block'], ws['el'], ws['els'], ws['vs']
+    used_t, use, m2 = ws['used_t'], ws['use'], ws['m2']
     m2h = [float(np.nanmean(slant_factor_sq(e[v.any(axis=0)]))) if v.any() else float('nan') for e, v in zip(els, vs)]
-    m2 = float(np.nanmean(slant_factor_sq(el[used_t])))
     conv = (K_RAD_HZ_PER_TECU * TEC_SCALE / REFERENCE_FREQ_HZ) ** 2
     rec.update({
         'antennas_used': int(use.sum()), 'snapshots_used': int(used_t.sum()), 'slant_factor_sq_mean': m2,
@@ -2054,7 +2166,15 @@ def _window_source(name, hours, bands, enu, r):
             'residual_rms_rad_by_subband': {b: float(np.sqrt(np.nanmean(tf['residual'][i][use] ** 2)))
                                             for i, b in enumerate(used)},
             'coherence_median_by_subband': {b: float(np.median(aw[i][use])) for i, b in enumerate(used)}}})
-    jv = _joint_values(x, vT, use, r, block, m2, f'{WINDOW_HOURS}-hour window, {name}', widen=False)
+
+    def delete_one(k):
+        """The window without its hour k (0-based): the same function on the remaining hours."""
+        one = _window_series(name, [h for j, h in enumerate(hours) if j != k], bands, enu, turns)
+        if 'x' not in one:
+            return [], float('nan')
+        return _source_curve_D60(np.nan_to_num(one['x']), one['vT'], one['use'], r), one['m2']
+
+    jv = _joint_values(x, vT, use, r, block, m2, f'{WINDOW_HOURS}-hour window, {name}', delete_one, widen=False)
     # beside it: the same snapshots with only the hour means taken off (what the six hourly values measure together)
     Dp, Np = _pair_D_nocenter(x0, vT & use[:, None])
     d_hourly = interp_at(binned(Dp * conv, Np, r, use))[0]
@@ -2087,7 +2207,10 @@ WINDOW_METHOD = (
     "each hour's fitted dT with its own hour mean taken off and that "
     'fitted hour mean put in its place; (4) its structure function is binned, fitted and gated as an hour is, with a '
     'delete-one-HOUR jackknife (raw: six samples and no calibration, so no widening factor; keys and columns '
-    '..._err_jackknife_raw...).  The vertical values divide by the mean squared slant factor of the window (it changes over '
+    '..._err_jackknife_raw...).  Each delete-one value is the same function of the five remaining hours: steps (1)-(3) on '
+    "them (their common antennas and subbands, the hour means about the five hours' mean, the fit of the hour means, the "
+    'series), then the binning, the fit and ITS mean squared slant factor (jackknife_delete_one lists the six values).  The '
+    'vertical values divide by the mean squared slant factor of the window (it changes over '
     "six hours: slant_factor_sq_by_hour).  ADMISSION is the window's own (implementing ruling 4 of "
     'R-GREGG-20261208-DIFFRACTIVE-DEFAULTS-NU3-OFF-HOURLY-TERMS-WIDENED-JK-6H; refactor chat 2026-12-08): the two tests of '
     "the hourly fit applied to the window's data as a whole - the source is solved in at least "
@@ -2167,7 +2290,9 @@ def analyze_window(hours):
     hr = [x.get('D1km_60MHz_vertical_hour_means_removed_rad2') for x in srcs if x.get('admitted')]
     if hr and all(_finite(v) and v > 0 for v in hr):
         comb['D1km_60MHz_vertical_hour_means_removed_rad2'] = math.exp(np.mean(np.log(hr)))
-    out.update(sources=srcs, combined=comb, jackknife='delete-one-hour, raw: no widening factor (six samples, no calibration)')
+    out.update(sources=srcs, combined=comb, jackknife='delete-one-hour, raw: no widening factor (six samples, no calibration); '
+                                                      'each delete-one value is the window method on the five remaining '
+                                                      'hours, with their mean squared slant factor (jackknife_delete_one)')
     if comb['n_sources'] and not comb['reasons']:
         out['status'] = 'measured'
     elif comb['n_sources']:                        # admitted sources, but the combined fit failed the gate
