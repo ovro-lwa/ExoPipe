@@ -21,6 +21,7 @@ outer scale removes about half of the infinite power law's D(1 km).
 
 Run: python tests/test_diffractive_scale.py   (TMPDIR on /fast for scratch)
 """
+import glob
 import io
 import json
 import math
@@ -932,6 +933,115 @@ def test_the_second_fit_has_its_own_admission():
                   f'same gap at 64 MHz refuses both')
 
 
+def test_the_second_fit_is_tried_whatever_the_all_subband_fit_gives():
+    """review 2026-12-09.  (1) The structure-function fit of the all-subband series fails - it is MADE to fail here: for that
+    one series ds.fit_power_law answers as it does for a fit that did not converge, and everything else is the step's own.
+    The second fit, over the subbands at or above 40 MHz, is tried all the same on its own admission and gives, bit for
+    bit, what it gives when the all-subband fit succeeds: the hour is 'no measurement' in the first fit and 'measured' in
+    the second.  (2) Each fit's reasons for a missing value are its own: a source held by two subbands below 40 MHz only,
+    and a source never solved, have the second fit's reasons in its entry and in the hour's second-fit reasons, not the
+    all-subband fit's."""
+    h = Hour(BANDS_LOW, [dict(name='SynLow', screen=dict(beta=1.7, r_diff60_m=10e3, seed=44))], seed=9)
+    red = [h.reduced(b, h.arrays(b)) for b in h.bands]
+    ref = ds.analyze_hour(red)
+    real_jv, real_fit = ds._joint_values, ds.fit_power_law
+
+    def all_subband_fit_fails(dT, vT, use, r, block, m2, label, delete_one, widen=True):
+        if label != 'joint fit, all subbands':
+            return real_jv(dT, vT, use, r, block, m2, label, delete_one, widen)
+        ds.fit_power_law = lambda *a, **k: {'ok': False, 'reason': 'made to fail by the test'}
+        try:
+            return real_jv(dT, vT, use, r, block, m2, label, delete_one, widen)
+        finally:
+            ds.fit_power_law = real_fit
+    ds._joint_values = all_subband_fit_fails
+    try:
+        rec = ds.analyze_hour(red)
+    finally:
+        ds._joint_values = real_jv
+    s0, s = _src(ref, 'SynLow'), _src(rec, 'SynLow')
+    assert s0['admitted'] and s0['above_40MHz']['admitted'] and ref['status'] == 'measured'
+
+    def text(d):
+        return json.dumps(d, sort_keys=True, default=ds._json_default)
+    why = ['joint fit, all subbands: structure-function fit failed: made to fail by the test']
+    assert not s['admitted'] and s['reasons'] == why and 'beta' not in s and 'D1km_60MHz_vertical_rad2' not in s, s['reasons']
+    a = s['above_40MHz']
+    assert a['admitted'] and a['reasons'] == [] and a['subbands'] == ['46MHz', '55MHz', '64MHz', '73MHz', '82MHz'], a['reasons']
+    assert text(a) == text(s0['above_40MHz'])                       # the second fit does not depend on the first one's outcome
+    assert rec['status'] == 'no measurement' and rec['no_measurement_reasons'] == {'SynLow': why}
+    c = rec['combined_above_40MHz']
+    assert c['status'] == 'measured' and c['sources'] == ['SynLow'] and text(c) == text(ref['combined_above_40MHz'])
+    nr, row = ds.night_row(rec, 'x.json'), ds.source_rows(rec)[0]
+    assert nr['status'] == 'no measurement' and not nr.get('D1km_60MHz_vertical_rad2') and nr['n_sources_admitted'] == 0
+    assert nr['status_above40MHz'] == 'measured' and nr['sources_admitted_above40MHz'] == ['SynLow']
+    assert nr[ds._a40('D1km_60MHz_vertical_rad2')] == c['D1km_60MHz_vertical_rad2'] > 0 and nr[ds._a40('beta')] == c['beta']
+    assert row['admitted'] is False and row['beta'] is None and row['reasons'] == why
+    assert row[ds._a40('admitted')] is True and row[ds._a40('beta')] == a['beta'] and row[ds._a40('reasons')] == []
+    # (2) each fit's own reasons
+    h2 = Hour(BANDS_LOW, [dict(name='SynBelow', screen=dict(beta=1.7, r_diff60_m=10e3, seed=45)),
+                          dict(name='SynNever', screen=dict(beta=1.7, r_diff60_m=10e3, seed=46))], seed=10)
+    rec2 = h2.record(drop={b: ['SynBelow'] for b in BANDS_LOW[2:]},
+                     extra_unsolved={b: {'SynNever': np.arange(N_SNAP)} for b in BANDS_LOW})
+    lo, nv = _src(rec2, 'SynBelow'), _src(rec2, 'SynNever')
+    assert lo['reasons'][-1] == '2 subbands: too few for the joint fit' and nv['reasons'] == ['never solved in this hour']
+    assert lo['above_40MHz']['subbands'] == [] and not lo['above_40MHz']['admitted'] and not nv['above_40MHz']['admitted']
+    assert lo['above_40MHz']['reasons'][-1] == '0 subbands at or above 40 MHz: too few for the joint fit', lo['above_40MHz']
+    assert any('solved in fewer' in x and '46MHz' in x and '18MHz' not in x for x in lo['above_40MHz']['reasons'])
+    assert nv['above_40MHz']['reasons'] == ['never solved in this hour in a subband at or above 40 MHz']
+    c2 = rec2['combined_above_40MHz']
+    assert rec2['status'] == 'no measurement' and c2['status'] == 'no measurement'
+    assert c2['no_measurement_reasons'] == {'SynBelow': lo['above_40MHz']['reasons'], 'SynNever': nv['above_40MHz']['reasons']}
+    assert rec2['no_measurement_reasons'] == {'SynBelow': lo['reasons'], 'SynNever': nv['reasons']}
+    assert not any('2 subbands: too few' in x for x in c2['no_measurement_reasons']['SynBelow'])
+    rows2 = {r['source']: r for r in ds.source_rows(rec2)}
+    assert rows2['SynBelow'][ds._a40('admitted')] is False and rows2['SynNever'][ds._a40('reasons')] == nv['above_40MHz']['reasons']
+    assert json.loads(ds.night_row(rec2, 'x.json')['reasons_above40MHz']) == c2['no_measurement_reasons']
+    REPORT.append(f'second fit tried whatever the all-subband fit gives: with that fit made to fail, the fit over 46-82 MHz is '
+                  f'admitted and equal, bit for bit, to the one beside a successful all-subband fit (D(1 km) vertical '
+                  f'{c["D1km_60MHz_vertical_rad2"]:.3e} rad^2, beta {c["beta"]:.3f}); a source in 18 and 27 MHz only and a '
+                  f'source never solved carry the second fit\'s own reasons ({lo["above_40MHz"]["reasons"][-1]!r}; '
+                  f'{nv["above_40MHz"]["reasons"][0]!r})')
+
+
+def test_the_source_table_has_the_errors_of_the_vertical_D_and_the_record_what_the_calibration_covers():
+    """review 2026-12-09.  The source table carries the three errors of the vertical D(1 km) - formal, raw jackknife, widened
+    jackknife - for both fits, as the record holds them: since each delete-one value is divided by the slant factor of ITS
+    remaining snapshots they do not follow from the slant errors.  The record says what the widening factors' calibration
+    covers: one source at the zenith in the first fit; the combined values and the second fit use the same factors without
+    their own calibration."""
+    h, rec = hour_iso()
+    s, row = _src(rec, 'SynIso'), ds.source_rows(rec)[0]
+    keys = ['D1km_60MHz_vertical_err_formal_rad2', 'D1km_60MHz_vertical_err_jackknife_rad2',
+            'D1km_60MHz_vertical_err_widened_jackknife_rad2']
+    for k in keys:                                               # the first fit's three (missing from the table before)
+        assert k in ds.SOURCE_COLUMNS, k
+    for k in ['D1km_60MHz_vertical_rad2'] + keys:                # and the second fit's value with its three
+        assert ds._a40(k) in ds.SOURCE_COLUMNS, k
+        assert row[k] == s[k] > 0 and row[ds._a40(k)] == s['above_40MHz'][k] > 0, k
+    assert len(ds.SOURCE_COLUMNS) == len(set(ds.SOURCE_COLUMNS))
+    head = ds._csv_text(ds.SOURCE_COLUMNS, [row], {'product': 'test'}).splitlines()[1].split(',')
+    assert head == ds.SOURCE_COLUMNS, head
+    m2 = s['slant_factor_sq_mean']
+    from_slant = s['D1km_60MHz_slant_err_jackknife_rad2'] / m2
+    rel = s['D1km_60MHz_vertical_err_jackknife_rad2'] / from_slant - 1
+    assert abs(rel) > 1e-6, rel                                      # not the slant error over the hour's slant factor
+    assert abs(s['D1km_60MHz_vertical_err_widened_jackknife_rad2']
+               / (ds.JACKKNIFE_WIDENING_D1KM * s['D1km_60MHz_vertical_err_jackknife_rad2']) - 1) < 1e-12
+    jw = rec['jackknife_widening']
+    assert jw['calibration_covers'] == ds.JACKKNIFE_CALIBRATION_COVERS
+    assert 'ONE source at the zenith in the first fit' in jw['calibration_covers']
+    assert 'use the same factors without their own calibration' in jw['calibration_covers']
+    assert 'in both fits' not in jw['applies_to'] and 'second fit' in jw['applies_to'], jw['applies_to']
+    with open(os.path.join(ROOT, ds.JACKKNIFE_CALIBRATION['file']), encoding='utf-8') as f:
+        cal = json.load(f)
+    assert 'the source at the zenith' in cal['level'] and 'TEC series' in cal['level'], cal['level']
+    REPORT.append(f'source table: the vertical D(1 km) with its formal, raw-jackknife and widened errors for both fits '
+                  f'({len(ds.SOURCE_COLUMNS)} columns); its raw jackknife differs from the slant one over the hour\'s slant '
+                  f'factor by {rel:+.2%} (elevation 55-62 deg); the record says the calibration covers one source at the zenith '
+                  f'in the first fit')
+
+
 def test_the_widened_jackknife_and_its_calibration():
     """D(1 km), beta and r_diff (60 and 150 MHz) of an hour carry their raw 10-minute-block jackknife times their own
     constant (JACKKNIFE_WIDENING_...) in their own columns, the raw jackknife and the formal error beside them; the
@@ -1656,6 +1766,67 @@ def test_night_table_in_time_order():
                   'earlier record, keeps that record\'s row with the refusal in its own column')
 
 
+def test_the_night_table_refuses_a_record_of_another_schema():
+    """review 2026-12-09.  An hour record of the night written under another RECORD_SCHEMA refuses the night's table, the
+    record named (it was left out without a word: its hour missing from the table, or a refused hour shown without the
+    record that stands); nothing of the night is written - no table and, from finish_night, no window record.  A record of
+    another night does not concern this one, and once the record is replaced the table is written."""
+    out = os.path.join(_SCRATCH, 'night_schema')
+    os.makedirs(out)
+
+    def put(lst, t0, schema, date=DATE, tag='x'):
+        rec = dict(schema=schema, date=date, lst=lst, status='no measurement', utc_start=t0, utc_end=t0, subbands=[],
+                   combined={}, exclusion={'checked': False}, no_measurement_reasons={})
+        name = f'{ds.TARGETS["record"]}_Full_I_deep_NoTaper_Robust+0.0_LST{lst}_{tag}.json'
+        with open(os.path.join(out, name), 'w') as f:
+            json.dump(rec, f)
+        return name
+    quiet = lambda *a: None                                           # noqa: E731
+    n03 = put('03h', '2024-12-22T04:48:05', ds.RECORD_SCHEMA)
+    n04 = put('04h', '2024-12-22T05:48:05', ds.RECORD_SCHEMA - 1)
+    put('05h', '2024-12-23T06:48:05', ds.RECORD_SCHEMA - 1, date='2024-12-23', tag='othernight')
+    night_files = lambda: sorted(glob.glob(os.path.join(out, ds.TARGETS['night'] + '_*'))         # noqa: E731
+                                 + glob.glob(os.path.join(out, ds.TARGETS['windows'] + '_*')))
+    refused_04 = [dict(date=DATE, lst='04h', status='refused', refusal='synthetic refusal of 04h', reasons='synthetic refusal')]
+    said = []
+    for what, call in (('the run did not fit the hour', lambda: ds.write_night_table(out, DATE, [], [out], log=quiet)),
+                       ('the run refused the hour', lambda: ds.write_night_table(out, DATE, refused_04, [out], log=quiet)),
+                       ('the end of a night', lambda: ds.finish_night(out, DATE, refused_04, [], [{'lst': '04h', 'reason': 'x'}],
+                                                                    [out], log=quiet))):
+        try:
+            call()
+        except ds.DiffScaleRefusal as e:
+            said.append(str(e))
+        else:
+            raise AssertionError(f'{what}: a record of schema {ds.RECORD_SCHEMA - 1} did not refuse the night table')
+        assert n04 in said[-1] and f'record schema {ds.RECORD_SCHEMA - 1}' in said[-1] and 'LST 04h' in said[-1], said[-1]
+        assert n03 not in said[-1] and 'othernight' not in said[-1], said[-1]
+        assert night_files() == [], (what, night_files())
+    put('04h', '2024-12-22T05:48:05', ds.RECORD_SCHEMA + 1)             # a later schema is another schema too
+    try:
+        ds.write_night_table(out, DATE, [], [out], log=quiet)
+        raise AssertionError('a record of a later schema did not refuse the night table')
+    except ds.DiffScaleRefusal as e:
+        assert n04 in str(e) and f'record schema {ds.RECORD_SCHEMA + 1}' in str(e), e
+    put('04h', '2024-12-22T05:48:05', ds.RECORD_SCHEMA)                 # the hour fitted again: its record replaced
+    dst = ds.finish_night(out, DATE, [], [], [], [out], log=quiet)
+    import csv as _csv
+    with open(dst) as f:
+        rows = list(_csv.DictReader(f.read().splitlines()[1:]))
+    assert [r['lst'] for r in rows] == ['03h', '04h'] and [r['record'] for r in rows] == [n03, n04], rows
+    assert len(night_files()) == 2, night_files()
+    with open(os.path.join(out, f'{ds.TARGETS["record"]}_Full_I_deep_NoTaper_Robust+0.0_LST06h_x.json'), 'w') as f:
+        f.write('[1, 2]')
+    try:
+        ds.write_night_table(out, DATE, [], [out], log=quiet)
+        raise AssertionError('a file that is not an hour record did not refuse the night table')
+    except ds.DiffScaleRefusal as e:
+        assert 'LST06h' in str(e) and 'not an hour record' in str(e), e
+    REPORT.append(f'night table: an hour record of record schema {ds.RECORD_SCHEMA - 1} (or {ds.RECORD_SCHEMA + 1}) in the '
+                  f'folder refuses the night\'s table and windows by name, whether the run left the hour alone or refused it; '
+                  f'nothing of the night is written; another night\'s record does not refuse; refusal: "{said[0][:140]}..."')
+
+
 def test_command_line_end_to_end():
     """run, reduce and fit on a synthetic folder <root>/<band>/peeling_solutions/ (4 subbands, a dispersive and a
     non-dispersive source), positions from the fixture, the exclusion status from a synthetic data_decisions.csv."""
@@ -1784,6 +1955,20 @@ def test_command_line_end_to_end():
         row4 = list(_csv.DictReader(f.read().splitlines()[1:]))[0]
     assert row4[wkey + '_status'] == 'not available: ' + ds.NO_HOUR_MEANS, row4[wkey + '_status']
     assert float(row4['D1km_60MHz_vertical_rad2']) == rec['combined']['D1km_60MHz_vertical_rad2']
+    # review 2026-12-09: an hour record of another record schema in the output folder refuses the night's table and
+    # windows by name (exit code 3, no traceback); the night's earlier table and window record stay byte-identical
+    stale = f'{ds.TARGETS["record"]}_Full_I_deep_NoTaper_Robust+0.0_LST09h_stale.json'
+    with open(os.path.join(out4, stale), 'w') as f:
+        json.dump(dict(rec4, lst='09h', schema=ds.RECORD_SCHEMA - 1), f)
+    night4 = {x: _sha(os.path.join(out4, x)) for x in top4 if x.startswith(('diffscaleNight', 'diffscaleWindows'))}
+    assert len(night4) == 2, top4
+    p = _cli('refit', old, '--out', out4, '--decisions', dd, '--no-plot')
+    assert p.returncode == ds.REFUSED_EXIT_CODE and 'Traceback' not in p.stderr, (
+        f'exit code {p.returncode}: the stale record did not refuse the night table', p.stderr[-2000:])
+    assert stale in p.stderr and f'record schema {ds.RECORD_SCHEMA - 1}' in p.stderr and 'LST 09h' in p.stderr, p.stderr[-2000:]
+    assert sorted(os.listdir(out4)) == sorted(top4 + [stale])
+    assert night4 == {x: _sha(os.path.join(out4, x)) for x in night4}
+    os.remove(os.path.join(out4, stale))
     half = os.path.join(_SCRATCH, 'cli', 'reduced_schema2_no_means')
     os.makedirs(half)
     with open(os.path.join(half, red[0]), 'wb') as f:
@@ -1897,7 +2082,9 @@ def test_command_line_end_to_end():
     assert p.returncode == ds.REFUSED_EXIT_CODE and 'input folder' in p.stderr, p.stderr[-1000:]
     REPORT.append(f'command line: run on 4 subbands x 2 sources x 352 antennas x {N_SNAP} snapshots x {CH_PER_BAND} channels took {t_run:.0f} s '
                   f'(reduce + fit + plot); reduce/fit by hand gave the same combined value; refusals (exit code '
-                  f'{ds.REFUSED_EXIT_CODE}; a refused hour writes nothing of it and leaves earlier files byte-identical): '
+                  f'{ds.REFUSED_EXIT_CODE}; a refused hour writes nothing of it and leaves earlier files byte-identical; '
+                  f'a refit into a folder holding an hour record of another record schema exits '
+                  f'{ds.REFUSED_EXIT_CODE} naming it, the night\'s table and window record byte-identical): '
                   + ' | '.join(refusals))
 
 
@@ -1909,14 +2096,16 @@ TESTS = [test_a_constant_bandpass_phase_cancels_exactly, test_generator_matches_
          test_the_measurement_gate,
          test_recovers_a_strong_screen_with_phase_wraps, test_a_realistic_noise_floor_is_fitted_not_absorbed,
          test_the_dispersive_admission, test_solved_fraction_missing_subband_and_no_measurement,
-         test_the_second_fit_has_its_own_admission,
+         test_the_second_fit_has_its_own_admission, test_the_second_fit_is_tried_whatever_the_all_subband_fit_gives,
+         test_the_source_table_has_the_errors_of_the_vertical_D_and_the_record_what_the_calibration_covers,
          test_slant_vertical_frequency_scaling_and_secondary_columns, test_the_widened_jackknife_and_its_calibration,
          test_the_reduction_keeps_each_hour_mean, test_six_hour_window_recovers_the_window_value,
          test_a_delete_one_value_is_the_value_of_the_remaining_data,
          test_six_hour_window_is_not_available_without_its_conditions, test_window_plan_edges_and_gaps,
          test_malformed_inputs_are_refused_and_nothing_is_written,
          test_hour_refusals, test_time_grid_and_ten_minute_blocks, test_product_names_round_trip,
-         test_night_table_in_time_order, test_command_line_end_to_end]
+         test_night_table_in_time_order, test_the_night_table_refuses_a_record_of_another_schema,
+         test_command_line_end_to_end]
 
 
 # ---- the design's validation ensemble (section 8.1): not run in CI; python tests/test_diffractive_scale.py --ensemble N ------
