@@ -912,6 +912,16 @@ def test_blue_green():
               '(same pid, 200)', failed and be.active['a'].pid == old and s == 200 and pid_in(b) == old,
               (be.failures.get('a'), s))
         check('... not tried again while the run stays the same', not wait_for(lambda: 'a' in be.cands, 2), be.cands)
+
+        def index_now():
+            return (((be.active['a'].report or {}).get('built') or {}).get('a') or {}).get('index_now')
+        i0 = index_now()
+        with open(os.path.join(run_a, 'page_index', 'manifest.json'), 'w') as f:      # as a stale-index build's own index
+            f.write('{"built": 3}')                                                    # rebuild writes it (page_index_guard)
+        seen = wait_for(lambda: index_now() not in (None, i0), 10)
+        check('... nor when its run\'s page index changes after the failure (a page refused as a stale index rebuilds the '
+              'index itself: retried on each manifest it would loop, a full index rebuild each time - review of PR #220)',
+              seen and not wait_for(lambda: 'a' in be.cands, 2.5), (i0, index_now(), be.cands))
         os.rename(run_a, run_a + '.bad_old')
         os.rename(good, run_a)
         check('... replaced again by a run whose page builds: tried again at once (not after failed_retry_s), swapped in, '
