@@ -1606,7 +1606,8 @@ class Store:
                     out[key] = {'moved': self.moved(pg), 'replaced': self.replaced(pg, run_now), 'run_now': run_now,
                                 'index_now': index_sig(pg)}
                 except Exception as exc:                       # noqa: BLE001 - reported, never a failed report
-                    out[key] = {'moved': None, 'replaced': None, 'index_now': f'{type(exc).__name__}: {exc}'}
+                    out[key] = {'moved': None, 'replaced': None, 'index_now': f'{type(exc).__name__}: {exc}',
+                                'run_now': (self.checks.get(key) or {}).get('run_now')}     # as before: no memo change
             with self.lock:
                 for key, v in out.items():
                     if self.pages.get(key) is dict(mine).get(key):     # not rebuilt meanwhile
@@ -3497,11 +3498,13 @@ class Backends:
         return [entry_md5(e), self._keys(e), list(self.store.reg_state or []), self._code_now(page, e), self._files_now(page)]
 
     def _files_now(self, page):
-        """The serving backend's last file checks of page, per listener: its run directory and page-index manifest now (a
-        failed rebuild is tried again when its run is replaced again or its index rebuilt, not only after failed_retry_s)."""
+        """The serving backend's last check of page's run directory, per listener (a failed rebuild is tried again when its
+        run is replaced again, not only after failed_retry_s). Not its page-index manifest: a page refused as a stale index
+        has the index rebuilt by its own build (page_index_guard), so the manifest changes with every attempt - each a full
+        index rebuild, in a loop (review of PR #220, round 2)."""
         b = self.active.get(page)
         built = ((b.report or {}).get('built') or {}) if b is not None else {}
-        return [[k, x.get('run_now'), x.get('index_now')] for k, x in sorted(built.items())]
+        return [[k, x.get('run_now')] for k, x in sorted(built.items())]
 
     def _reasons(self, page, b, e):
         """Why the active backend ``b`` of ``page`` (registry entry ``e``) is to be replaced now, or None."""
