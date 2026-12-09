@@ -716,6 +716,32 @@ def test_backends():
         be.stop_all()
 
 
+def test_run_identity():
+    """The run directory a page is built on (two_port.run_identity) and Store.replaced."""
+    d = os.path.join(TMP, 'rid')
+    run = os.path.join(d, 'Run_X')
+    os.makedirs(run)
+    e = {'argv': ['--run', run]}
+    ino = TP.run_identity(e)
+
+    def replaced(rid):
+        return TP.Store.replaced(None, types.SimpleNamespace(run_id=rid, entry=e))
+    check('run identity: the inode number of the resolved --run; None for an entry without --run',
+          ino == os.stat(run).st_ino and TP.run_identity({'argv': ['--title', 'x']}) is None, ino)
+    check('run identity: the same directory is not replaced; a page without --run is never replaced',
+          not replaced(ino) and not replaced(None))
+    os.rename(run, run + '.old')
+    check('run identity: a run that cannot be stat\'ed is RUN_UNKNOWN and no change (between the two renames of a swap)',
+          TP.run_identity(e) == TP.RUN_UNKNOWN and not replaced(ino), TP.run_identity(e))
+    os.makedirs(run)
+    check('run identity: another directory at the path is a replacement', replaced(ino) and TP.run_identity(e) != ino)
+    check('run identity: a page built when its run could not be stat\'ed (or restored from a state saved by older code) is '
+          'replaced at the first stat that succeeds', replaced(TP.RUN_UNKNOWN))
+    link = os.path.join(d, 'Run_L')
+    os.symlink(run, link)
+    check('run identity: a symlinked --run is its target', TP.run_identity({'argv': ['--run', link]}) == os.stat(run).st_ino)
+
+
 def test_blue_green():
     """6. A built page answers 200 throughout its rebuild - after a registry change, a code change, a run's page index
     rebuilt; a failed rebuild keeps the old version; the memory budget refuses a build and the old version serves on."""
@@ -829,11 +855,16 @@ def test_blue_green():
         shutil.copytree(run_a, twin)
         os.unlink(os.path.join(twin, 'page_index', 'manifest.json'))
         old = be.active['a'].pid
+
+        def run_now():
+            return (((be.active['a'].report or {}).get('built') or {}).get('a') or {}).get('run_now')
         os.rename(run_a, aside)
+        seen = wait_for(lambda: run_now() == TP.RUN_UNKNOWN, 10)       # a check round after the rename has run
         quiet = not wait_for(lambda: bool(be.cands) or be.active['a'].pid != old, 2.5)
         s, _h, b = go('a')
-        check('run renamed away (between the two renames of a swap): no change - not rebuilt, the same process answers 200',
-              quiet and s == 200 and pid_in(b) == old, (be.cands, s, b[:200]))
+        check('run renamed away (between the two renames of a swap): no change - its checks see the run gone (run_now '
+              'unknown), it is not rebuilt, the same process answers 200',
+              seen and quiet and s == 200 and pid_in(b) == old, (run_now(), be.cands, s, b[:200]))
         old, new, out, swapped, gone = through(lambda: os.rename(twin, run_a), 'another run renamed in', where=twin)
         check('another directory renamed in at the run\'s path (no page-index change): rebuilt and swapped in, 200 '
               'throughout, the reason naming the replaced run directory',
@@ -842,6 +873,50 @@ def test_blue_green():
               (statuses(out), be.swaps['a']))
         check('another run renamed in: not rebuilt a second time (the new build holds the new directory)',
               not wait_for(lambda: bool(be.cands) or be.active['a'].pid != new, 2), (be.cands, be.swaps['a']))
+
+        # a label POST right after another swap: the page of the old directory never records it (refused: MOVED); the front
+        # waits for the page built on the new directory and sends it there, where it is recorded once
+        twin2 = run_a + '.new2'
+        shutil.copytree(run_a, twin2)
+        open(os.path.join(twin2, 'slow.txt'), 'w').write('1')
+        jn, jn2 = (os.path.join(r, 'judgements', 'judgements.jsonl') for r in (run_a, twin2))
+        n0 = sum(1 for _ in open(jn2)) if os.path.exists(jn2) else 0     # the journal that will be at the run's path
+        old, real_wait = be.active['a'].pid, be.build_wait_s
+        be.build_wait_s = 30.0
+        try:
+            os.rename(run_a, run_a + '.old2')
+            os.rename(twin2, run_a)
+            body = b'source_id=J9&confidence=fp'
+            s, _h, b = TP.front_request(st, be, False, 'POST', '/p/a/label', {'Content-Length': str(len(body))}, body)
+            at_answer = be.active['a'].pid
+        finally:
+            be.build_wait_s = real_wait
+        got = [json.loads(x) for x in open(jn)] if os.path.exists(jn) else []
+        check('a label POST right after its run was replaced: not recorded by the page of the old directory - answered once '
+              'the page built on the new one serves, which records it once',
+              s == 303 and at_answer != old and len(got) == n0 + 1 and got[-1].get('source_id') == 'J9',
+              (s, b[:300], at_answer, old, len(got), n0, be.swaps.get('a')))
+
+        # a rebuild after a replacement that fails (its page cannot be built) leaves the old page serving; the run replaced
+        # again is a change of what the build is made from - tried again at once, not only after failed_retry_s
+        bad, good = run_a + '.bad', run_a + '.good'
+        shutil.copytree(run_a, bad)
+        shutil.copytree(run_a, good)
+        open(os.path.join(bad, 'fail_build'), 'w').close()
+        old = be.active['a'].pid
+        os.rename(run_a, run_a + '.old3')
+        os.rename(bad, run_a)
+        failed = wait_for(lambda: 'a' in be.failures, 30)
+        s, _h, b = go('a')
+        check('a run replaced by one whose page cannot be built: the rebuild fails and is reported, the old page serves on '
+              '(same pid, 200)', failed and be.active['a'].pid == old and s == 200 and pid_in(b) == old,
+              (be.failures.get('a'), s))
+        check('... not tried again while the run stays the same', not wait_for(lambda: 'a' in be.cands, 2), be.cands)
+        os.rename(run_a, run_a + '.bad_old')
+        os.rename(good, run_a)
+        check('... replaced again by a run whose page builds: tried again at once (not after failed_retry_s), swapped in, '
+              'the failure cleared', wait_for(lambda: be.active['a'].pid != old and 'a' not in be.failures, 30),
+              (be.failures.get('a'), be.swaps.get('a')))
 
         def fail_rebuild():
             open(os.path.join(run_a, 'fail_build'), 'w').close()
@@ -926,8 +1001,8 @@ def test_crash_and_adoption():
               'answered 200 within seconds', s == 200 and pid_in(b) not in (None, old) and dt < 10 and sw.get('restore')
               and sorted(rep.get('restored_keys') or []) == ['a', 'a:inspection'], (s, dt, sw, rep.get('restored')))
         check('crash: the page loaded from its saved state keeps the run directory its build started on (run_built: '
-              '[st_dev, st_ino]), so a run replaced later is still seen', rb0 is not None and run_built() == rb0
-              and rb0 == list(TP.run_identity({'argv': ['--run', run_a]})[:2]), (rb0, run_built()))
+              'its inode number), so a run replaced later is still seen', rb0 is not None and run_built() == rb0
+              and rb0 == TP.run_identity({'argv': ['--run', run_a]}), (rb0, run_built()))
         after = {i: go(be, 'a', i)[2] for i in (False, True)}
         check('crash: the page loaded from its saved state renders as built (both listeners, the pid aside)',
               all(re.sub(rb'pid=\d+', b'', after[i]) == re.sub(rb'pid=\d+', b'', before[i]) for i in (False, True)),
@@ -2874,6 +2949,7 @@ def main():
         test_guard()
         test_page_state()
         test_backends()
+        test_run_identity()
         test_blue_green()
         test_crash_and_adoption()
         test_review_fixes()

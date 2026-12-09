@@ -16,9 +16,9 @@ site that keeps lists has its list routes answered by the front: static_list_req
 NO DOWNTIME (Gregg 2026-12-01: "These pages should be built in the background and only swapped in when ready. THere should be
 no downtime"; Backends): every registered page is built in the background when the front starts or the page is registered.
 A page that serves is never rebuilt in place: its rebuild (its entry, listeners, code or the server's code changed, the
-registry changed, its run was switched to another version or another directory renamed in at its path, its run's page index
-was rebuilt - one rebuild per index build: a manifest gone while the index is rebuilt waits for its return) is a NEW backend
-process that builds both listeners; once a GET of the page's main path answers 200 on each of them the route is switched to it in one
+registry changed, its run was switched to another version or replaced (another directory renamed in at its path), its
+run's page index was rebuilt - once per index build) is a NEW backend process that
+builds both listeners; once a GET of the page's main path answers 200 on each of them the route is switched to it in one
 assignment, and the old backend is stopped once its requests in flight are answered. A rebuild that fails leaves the old
 backend serving (the failure is reported). Nothing stops a serving backend but its page leaving the registry - no idle stop,
 no eviction; builds start within a MEMORY BUDGET (the backends' resident memory and the node's MemAvailable, or the room left
@@ -546,9 +546,10 @@ class Page:
         self.gen = None                       # the registry generation its build started at (Store._build)
         self.labels_real = None               # its labels directory resolved when its build started (Store._build): a run
                                               # version switched since makes it no longer current for a POST (Store.moved)
-        self.run_id = None                    # its run directory (--run, resolved) as [st_dev, st_ino] when its build started
-                                              # (run_identity): another directory at that path since replaces it (Store.replaced)
-        self.versions = None                 # [(R, vid)] of its run a page backend held for it (take_holds; its saved META)
+        self.run_id = None                    # its run directory (--run, resolved) when its build started (run_identity; None:
+                                              # no --run; RUN_UNKNOWN: not stat'ed then): another one at that path since
+                                              # replaces it (Store.replaced)
+        self.versions = None                  # [(R, vid)] of its run a page backend held for it (take_holds; its saved META)
 
 
 _BUILDS = iter(range(1, 1 << 62))            # every build's module name is its own: a rebuilt page and the one it replaces coexist
@@ -1297,7 +1298,7 @@ class Moved(RuntimeError):
     written; its front builds the page of the new version in a new backend."""
 
     def __init__(self, pid):
-        super().__init__(f'{pid}: its run was switched to another version since this page was built')
+        super().__init__(f'{pid}: its run was switched to another version (or replaced) since this page was built')
         self.pid = pid
 
 
@@ -1325,18 +1326,24 @@ def index_sig(pg):
     return list(sig) if sig else None
 
 
+RUN_UNKNOWN = 'unknown'                      # run_identity of a run that cannot be stat'ed
+
+
+def has_run(entry):
+    return '--run' in (entry.get('argv') or [])
+
+
 def run_identity(entry):
-    """The entry's run directory (its --run, resolved) as [st_dev, st_ino]; None for an entry without --run, or whose run
-    cannot be stat'ed now (absent between the two renames of a swap, or gone: no change either way, the next check looks
-    again)."""
+    """The entry's run directory (its --run, resolved): its inode number (st_ino; the device number is left out, as it can
+    change across a remount); None for an entry without --run; RUN_UNKNOWN when the run cannot be stat'ed now (absent between
+    the two renames of a swap, gone, or a file-system error)."""
     a = entry.get('argv') or []
     if '--run' not in a:
         return None
     try:
-        st = os.stat(os.path.realpath(a[a.index('--run') + 1]))
+        return os.stat(os.path.realpath(a[a.index('--run') + 1])).st_ino
     except OSError:
-        return None
-    return [st.st_dev, st.st_ino]
+        return RUN_UNKNOWN
 
 
 class BuildFailed(RuntimeError):
@@ -1575,11 +1582,11 @@ class Store:
 
     def check_now(self, keys=None):
         """A backend's file checks, made OFF its report's reply path (start_checks; after each build): the registry read again
-        (reload), and per built page whether its run was switched to another version (moved), whether another directory is at
-        its run's path now (replaced) and its run's page-index manifest now (index_sig). Its report (backend_status) returns them with their age, so a file system that stalls makes
-        them stale - reported - and never a report missed: liveness measures the process, not Lustre (review of 2026-12-08,
-        item 3: a Lustre stall of 300 s marked a live backend hung and its front killed it). ``keys``: these pages only, no
-        registry read (after a build or a restore)."""
+        (reload), and per built page whether its run was switched to another version (moved), whether another directory is
+        at its run's path now (replaced) and its run's page-index manifest now (index_sig). Its report (backend_status)
+        returns them with their age, so a file system that stalls makes them stale - reported - and never a report missed:
+        liveness measures the process, not Lustre (review of 2026-12-08, item 3: a Lustre stall of 300 s marked a live
+        backend hung and its front killed it). ``keys``: these pages only, no registry read (after a build or a restore)."""
         t = time.time()
         if keys is None:
             with self.lock:
@@ -1595,7 +1602,9 @@ class Store:
             out = {}
             for key, pg in mine:
                 try:
-                    out[key] = {'moved': self.moved(pg), 'replaced': self.replaced(pg), 'index_now': index_sig(pg)}
+                    run_now = run_identity(pg.entry)
+                    out[key] = {'moved': self.moved(pg), 'replaced': self.replaced(pg, run_now), 'run_now': run_now,
+                                'index_now': index_sig(pg)}
                 except Exception as exc:                       # noqa: BLE001 - reported, never a failed report
                     out[key] = {'moved': None, 'replaced': None, 'index_now': f'{type(exc).__name__}: {exc}'}
             with self.lock:
@@ -1718,15 +1727,19 @@ class Store:
         pointer) now names the served version's journal, while its sources and page ids are its own version's."""
         return pg.labels_real is not None and self.labels_dir(pg.entry) != pg.labels_real
 
-    def replaced(self, pg):
-        """True when another directory is at the page's run path now than when its build started (run_identity): a run that
-        is not versioned, replaced by a rename (2026-12-08 23:42Z: the forced pages served their old runs, since no
-        registry, code or page-index change followed the swap). A run that cannot be stat'ed now is no change (between the
-        two renames of a swap). A versioned run switched to another version is replaced too (moved says so first)."""
+    def replaced(self, pg, now=None):
+        """True when another directory is at the page's run path now than when its build started (run_identity; ``now``: its
+        value just taken): a run that is not versioned, replaced by a rename (2026-12-08 23:42Z: the forced pages served
+        their old runs, since no registry, code or page-index change followed the swap). A run that cannot be stat'ed now is
+        no change (between the two renames of a swap); one that could not be stat'ed when its build started (or a page
+        restored from a state saved by older code) is replaced at the first stat that succeeds - one rebuild. A versioned
+        run switched to another version is replaced too (moved says so first). It stats the run: never under self.lock
+        (backend_status takes it - a Lustre stall there would make the backend miss its reports)."""
         if pg.run_id is None:
             return False
-        now = run_identity(pg.entry)
-        return now is not None and now != pg.run_id
+        if now is None:
+            now = run_identity(pg.entry)
+        return now not in (None, RUN_UNKNOWN) and now != pg.run_id
 
     def get(self, pid, inspect, fresh=False, current=False):
         """The page to answer a request: its current build; a page built before the last registry change answers too unless
@@ -1751,9 +1764,14 @@ class Store:
         t_end = None if self.build_wait_s is None else time.time() + self.build_wait_s
         mine = None                                            # the build this request started
         while True:
+            gone = None
+            if current:                                        # its run replaced: stat'ed outside the lock (Store.replaced)
+                pg0 = self.pages.get(key)
+                if pg0 is not None and self.replaced(pg0):
+                    gone = pg0
             with self.lock:
                 pg = self.pages.get(key)
-                moved = current and pg is not None and (self.moved(pg) or self.replaced(pg))
+                moved = current and pg is not None and (self.moved(pg) or pg is gone)
                 if moved:
                     self.stale.add(key)                        # its rebuild reads the served version
                 held = pg is not None and not moved and key in self.stale and self._held(key, pg.entry)
@@ -1787,10 +1805,15 @@ class Store:
         pid = key[0]
         t_end = None if self.build_wait_s is None else time.time() + self.build_wait_s
         while True:
+            gone = None
+            if current:                                        # its run replaced: stat'ed outside the lock (Store.replaced)
+                pg0 = self.pages.get(key)
+                if pg0 is not None and self.replaced(pg0):
+                    gone = pg0
             with self.lock:
                 pg = self.pages.get(key)
                 if pg is not None:
-                    if current and self.moved(pg):
+                    if current and (self.moved(pg) or pg is gone):
                         raise Moved(pid)
                     pg.last_used = time.time()
                     return pg
@@ -1890,7 +1913,8 @@ class Store:
             pg.versions = sorted(vers) if vers is not None else None
             pg.built, pg.build_s, pg.prime_s = meta['built'], meta.get('build_s'), meta.get('prime_s')
             pg.build_start, pg.labels_real, pg.gen = meta.get('build_start'), meta.get('labels_real'), self.gen
-            pg.run_id = meta.get('run_id')                    # None from a state saved by older code: no swap seen until rebuilt
+            pg.run_id = meta['run_id'] if 'run_id' in meta else (RUN_UNKNOWN if has_run(pg.entry) else None)
+                                                               # a state saved by older code: replaced at the first stat
             with self.lock:
                 self.pages[key] = pg
                 self.code_report[key] = {'code': [meta['code'], meta['code_md5']], 'helpers': meta.get('helpers') or {}}
@@ -1967,7 +1991,7 @@ class Store:
                 with self.lock:
                     self.builds_done += 1             # a build of the process finished (its page's report follows at once)
             pg.build_s, pg.gen, pg.build_start, pg.labels_real = round(time.time() - t, 1), gen, t, labels_real
-            pg.run_id = run_id
+            pg.run_id = run_id if run_id != RUN_UNKNOWN else run_identity(e)    # not stat'ed at its start: as after it
             prime_page(pg)
             if since:                                 # the page resolved its paths during its build (and prime): a switch
                 held += self._hold(key, paths=entry_paths(e), since=since)[0]    # logged since - it may read any of those
@@ -1976,7 +2000,8 @@ class Store:
             isig = index_sig(pg)
             with self.lock:
                 self.index_sig[key] = isig
-                self.checks[key] = {'moved': False, 'replaced': False, 'index_now': isig}     # as now (check_now looks again)
+                self.checks[key] = {'moved': False, 'replaced': False, 'run_now': pg.run_id, 'index_now': isig}   # as now
+                                                                                       # (check_now looks again)
                 self.reg_built[key] = list(rstate) if rstate else None
                 cur = self.reg.get(pid)
                 if not self.pinned and (cur is None or cur['kind'] != 'review' or build_key(cur) != build_key(e)):
@@ -2166,9 +2191,9 @@ def serve_request(store, inspect, method, path, headers, body=b''):
         except Building as exc:                                 # not built within the build wait: its build goes on
             return building_reply(pid, exc.since, post)
         except Moved:                                           # a page backend's: its front builds the new version's page
-            return _html_reply(503, f'{pid}: its run was switched', 'Its run was switched to a new version since this page was '
-                               'built; the page of the new version is being built. Nothing was recorded; send it again in a '
-                               'minute.', [(MOVED_HEADER, '1')], refresh=False)
+            return _html_reply(503, f'{pid}: its run was switched', 'Its run was switched to a new version (or replaced) since '
+                               'this page was built; the page of the new version is being built. Nothing was recorded; send it '
+                               'again in a minute.', [(MOVED_HEADER, '1')], refresh=False)
         except BuildFailed as exc:
             if exc.index_stale:                                 # its run's folder index is stale and could not be rebuilt
                 return index_stale_reply(pid, str(exc), exc.command, post)
@@ -2180,7 +2205,7 @@ def serve_request(store, inspect, method, path, headers, body=b''):
             break
         try:
             with post_lock(store.labels_dir(pg.entry), wait_s=LABEL_LOCK_WAIT_S):
-                if store.moved(pg):
+                if store.moved(pg) or store.replaced(pg):
                     continue
                 want = page_token(pg.labels_real)
                 # a form of another version whose stable identity maps onto this build (lib/serve/label_identity.py:
@@ -2472,17 +2497,19 @@ def backend_status(store):
     listener its state now (Store.states: building since T, built at T, failed with the error, cold).
     A PINNED store's (a page backend's) report also names, per built page, the registry state its build read ('registry'),
     whether its run was switched to another version since ('moved'), whether another directory is at its run's path since
-    ('replaced'; its run directory at its build, [st_dev, st_ino]: 'run_built'), its run's page-index manifest at its build
-    and now ('index_built', 'index_now'); and the listeners it builds ('listeners'), their saved states ('saved'), the ones loaded
-    from a saved state ('restored_keys', 'restored'), the server's own files it runs ('host'): what its front decides a
-    rebuild by (Backends._reasons); and its version holds ('holds': per page and listener the hold files, take_holds - a
-    report without it is a backend of older code, which its front holds for: Backends._holds_round).
+    ('replaced'; its run directory - run_identity - at its build: 'run_built', now: 'run_now'), its run's page-index
+    manifest at its build and now ('index_built', 'index_now'); and the listeners it builds ('listeners'), their saved
+    states ('saved'), the ones loaded from a saved state ('restored_keys', 'restored'), the server's own files it runs
+    ('host'): what its front decides a rebuild by (Backends._reasons); and its version holds ('holds': per page and listener
+    the hold files, take_holds - a report without it is a backend of older code, which its front holds for:
+    Backends._holds_round).
     The report reads NO file (review of 2026-12-08, item 3: it stat'ed the registry, the labels directory and the page-index
     manifest on its reply path, so a Lustre stall made a live backend miss its reports and be killed as hung): 'moved',
-    'replaced' and 'index_now' are the values of its last file checks (Store.check_now, made off the reply path:
-    start_checks), absent until the first; 'checks' says when they were made ('at', 'age_s'), how long they took ('took_s'), a round under way
-    ('running_s') and whether they are 'stale' (older than CHECKS_STALE_REPORTS rounds). 'index_wait_s': the seconds its
-    builds waited on their run's page-index rebuild (page_index_guard.waited_s; not counted in the build's time limit)."""
+    'replaced', 'run_now' and 'index_now' are the values of its last file checks (Store.check_now, made off the reply path:
+    start_checks), absent until the first; 'checks' says when they were made ('at', 'age_s'), how long they took ('took_s'),
+    a round under way ('running_s') and whether they are 'stale' (older than CHECKS_STALE_REPORTS rounds). 'index_wait_s':
+    the seconds its builds waited on their run's page-index rebuild (page_index_guard.waited_s; not counted in the build's
+    time limit)."""
     now = time.time()
     with store.lock:
         pages = {_k(*key): store.code_report.get(key) for key in store.pages}
@@ -3467,7 +3494,14 @@ class Backends:
     def _sig(self, page, e=None):
         """What a page's build is made from now: a failed build is tried again (before failed_retry_s) when it changed."""
         e = e or self.store.entry(page) or {}
-        return [entry_md5(e), self._keys(e), list(self.store.reg_state or []), self._code_now(page, e)]
+        return [entry_md5(e), self._keys(e), list(self.store.reg_state or []), self._code_now(page, e), self._files_now(page)]
+
+    def _files_now(self, page):
+        """The serving backend's last file checks of page, per listener: its run directory and page-index manifest now (a
+        failed rebuild is tried again when its run is replaced again or its index rebuilt, not only after failed_retry_s)."""
+        b = self.active.get(page)
+        built = ((b.report or {}).get('built') or {}) if b is not None else {}
+        return [[k, x.get('run_now'), x.get('index_now')] for k, x in sorted(built.items())]
 
     def _reasons(self, page, b, e):
         """Why the active backend ``b`` of ``page`` (registry entry ``e``) is to be replaced now, or None."""
