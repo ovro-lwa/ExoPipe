@@ -36,7 +36,9 @@ ended at the front's 900 s forward timeout with 502.
    swap, then the new one, the old one stopped once drained; register.page_state reads "building", then "built". A rebuild
    that fails leaves the old process serving (200 throughout) and is reported, and is not tried again until what it is built
    from changes. The memory budget (or the node's MemAvailable below the reserve) defers a rebuild - the old version answers
-   200 throughout, the reason is reported - until it fits.
+   200 throughout, the reason is reported - until it fits. Its run's page index being rebuilt (the manifest removed) is no
+   rebuild, its manifest back is one; its run renamed away is no change, another directory renamed in at its path is one
+   rebuild (a run that is not versioned, replaced: no page-index change to see).
 7. A backend killed (SIGKILL) is replaced from its page's saved state (page_state, node-local) and the request waiting for it
    is answered 200 within seconds, rendering as the build did. Backends outlive their front: a new front adopts them (the same
    pids, nothing rebuilt); a second front on the same socket directory follows (routes from the state file) and supervises
@@ -735,9 +737,10 @@ def test_blue_green():
     def go(pid, inspect=False, headers=None):
         return TP.front_request(st, be, inspect, 'GET', f'/p/{pid}/', headers or {})
 
-    def through(trigger, what, slow='3', want_new=True, timeout=40):
-        """Hammer both listeners of page a while ``trigger()`` makes it be rebuilt (slow s); (old pid, new pid, results)."""
-        open(os.path.join(run_a, 'slow.txt'), 'w').write(slow)
+    def through(trigger, what, slow='3', want_new=True, timeout=40, where=None):
+        """Hammer both listeners of page a while ``trigger()`` makes it be rebuilt (slow s, written in ``where``: the run, or
+        the directory that becomes it); (old pid, new pid, results)."""
+        open(os.path.join(where or run_a, 'slow.txt'), 'w').write(slow)
         old = be.active['a'].pid
         hs = [Hammer(lambda: go('a')), Hammer(lambda: go('a', True))]
         trigger()
@@ -797,6 +800,48 @@ def test_blue_green():
         check('blue-green, data change (its run\'s page index rebuilt): rebuilt and swapped in; 200 throughout',
               swapped and gone and statuses(out) == {200: len(out)} and 'page index' in be.swaps['a']['why'],
               (statuses(out), be.swaps['a']))
+
+        # its page index being rebuilt (build_detections_index.py removes the manifest at its start and writes it last): no
+        # rebuild while the manifest is gone, one when it is back - not two (FINDING-20261208-HUB-INDEX-BUILD-DOUBLE-REBUILD)
+        man = os.path.join(run_a, 'page_index', 'manifest.json')
+        old, new, out, swapped, gone = through(lambda: os.unlink(man), 'page index being rebuilt', slow='0', want_new=False,
+                                               timeout=3)
+        b_a = ((be.active['a'].report or {}).get('built') or {}).get('a') or {}
+        check('page index being rebuilt (its manifest removed): not rebuilt - the same process answers 200 throughout, no '
+              'candidate; its report shows the manifest gone (index_now None) beside the one it was built on',
+              swapped and new == old and statuses(out) == {200: len(out)} and not be.cands and 'index_now' in b_a
+              and b_a['index_now'] is None and b_a.get('index_built') is not None, (statuses(out), be.cands, b_a))
+
+        def index_back():
+            with open(man, 'w') as f:
+                f.write('{"built": 2}')
+        old, new, out, swapped, gone = through(index_back, 'page index rebuilt (its manifest back)')
+        check('page index rebuilt (its manifest back): rebuilt and swapped in, 200 throughout',
+              swapped and gone and statuses(out) == {200: len(out)} and 'page index' in be.swaps['a']['why'],
+              (statuses(out), be.swaps['a']))
+        check('page index rebuilt: one rebuild for the index build, not a second',
+              not wait_for(lambda: bool(be.cands) or be.active['a'].pid != new, 2), (be.cands, be.swaps['a']))
+
+        # a run that is not versioned, replaced by a rename (2026-12-08 23:42Z: the forced pages served their old runs, as
+        # nothing the hub watched changed): the run renamed away is no change (between the two renames of a swap); another
+        # directory renamed in at its path is a rebuild - here with no page-index change to see (its manifest absent)
+        twin, aside = run_a + '.new', run_a + '.old'
+        shutil.copytree(run_a, twin)
+        os.unlink(os.path.join(twin, 'page_index', 'manifest.json'))
+        old = be.active['a'].pid
+        os.rename(run_a, aside)
+        quiet = not wait_for(lambda: bool(be.cands) or be.active['a'].pid != old, 2.5)
+        s, _h, b = go('a')
+        check('run renamed away (between the two renames of a swap): no change - not rebuilt, the same process answers 200',
+              quiet and s == 200 and pid_in(b) == old, (be.cands, s, b[:200]))
+        old, new, out, swapped, gone = through(lambda: os.rename(twin, run_a), 'another run renamed in', where=twin)
+        check('another directory renamed in at the run\'s path (no page-index change): rebuilt and swapped in, 200 '
+              'throughout, the reason naming the replaced run directory',
+              swapped and gone and statuses(out) == {200: len(out)}
+              and be.swaps['a']['why'] == 'its run directory was replaced (another directory at its path)',
+              (statuses(out), be.swaps['a']))
+        check('another run renamed in: not rebuilt a second time (the new build holds the new directory)',
+              not wait_for(lambda: bool(be.cands) or be.active['a'].pid != new, 2), (be.cands, be.swaps['a']))
 
         def fail_rebuild():
             open(os.path.join(run_a, 'fail_build'), 'w').close()
@@ -863,6 +908,11 @@ def test_crash_and_adoption():
               and wait_for(lambda: all(os.path.exists(TP.state_path(sdir, k)) for k in
                                        (('a', False), ('a', True), ('b', False))), 10), sorted(os.listdir(sdir)))
         before = {i: go(be, 'a', i)[2] for i in (False, True)}
+
+        def run_built():
+            return (((be.active['a'].report or {}).get('built') or {}).get('a') or {}).get('run_built')
+        wait_for(run_built, 10)
+        rb0 = run_built()
         old = be.active['a'].pid
         os.kill(old, 9)
         t0 = time.time()
@@ -875,6 +925,9 @@ def test_crash_and_adoption():
         check('crash: a backend killed (SIGKILL) is replaced from its saved state; the next request waits for it and is '
               'answered 200 within seconds', s == 200 and pid_in(b) not in (None, old) and dt < 10 and sw.get('restore')
               and sorted(rep.get('restored_keys') or []) == ['a', 'a:inspection'], (s, dt, sw, rep.get('restored')))
+        check('crash: the page loaded from its saved state keeps the run directory its build started on (run_built: '
+              '[st_dev, st_ino]), so a run replaced later is still seen', rb0 is not None and run_built() == rb0
+              and rb0 == list(TP.run_identity({'argv': ['--run', run_a]})[:2]), (rb0, run_built()))
         after = {i: go(be, 'a', i)[2] for i in (False, True)}
         check('crash: the page loaded from its saved state renders as built (both listeners, the pid aside)',
               all(re.sub(rb'pid=\d+', b'', after[i]) == re.sub(rb'pid=\d+', b'', before[i]) for i in (False, True)),
