@@ -977,6 +977,17 @@ def test_the_widened_jackknife_and_its_calibration():
         assert set(e['quantities']) == set(F)
         if e['delay_drift_ns'] <= DELAY_DRIFT_NS and e['noise'] <= 0.02:
             assert abs(e['D_full_over_tec_median'] - 1) < 0.01 and abs(e['jackknife_full_over_tec_median'] - 1) < 0.03, e
+    # the calibration is of the jackknife whose delete-one values are of the remaining data (JACKKNIFE_RULE).  Its hours
+    # stand at the zenith (slant factor 1 for every delete-one sample); the whole-step hours, whose source climbs from 55
+    # to 62 deg, give the step's vertical jackknife (delete-one slant factors) over its slant jackknife
+    assert cal['delete_one_values'] == ds.JACKKNIFE_RULE and 'zenith' in cal['level']
+    vos = [e['vertical_over_slant_jackknife'] for e in ws]
+    assert all(set(v) == {'D1km_60MHz', 'r_diff_60MHz', 'r_diff_150MHz'} and all(0.9 < v[q][0] < 1.1 for q in v) for v in vos), vos
+    REPORT.append('widened jackknife, whole-step hours (source climbing 55-62 deg; these test screens do not follow the slant '
+                  'factor): the vertical jackknife over the slant jackknife, median per condition: D(1 km) '
+                  f"{min(v['D1km_60MHz'][0] for v in vos):.3f}-{max(v['D1km_60MHz'][0] for v in vos):.3f}, r_diff at 60 MHz "
+                  f"{min(v['r_diff_60MHz'][0] for v in vos):.3f}-{max(v['r_diff_60MHz'][0] for v in vos):.3f}, at 150 MHz "
+                  f"{min(v['r_diff_150MHz'][0] for v in vos):.3f}-{max(v['r_diff_150MHz'][0] for v in vos):.3f}")
     h, rec = hour_iso()
     s, c = _src(rec, 'SynIso'), rec['combined']
     n = 0

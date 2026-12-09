@@ -1,12 +1,13 @@
 {
- "calibration": "diffractive-scale jackknife widening of D(1 km), beta and r_diff, synthetic von Karman screens, 2026-12-08",
- "created_utc": "2026-12-08T23:46:41Z",
+ "calibration": "diffractive-scale jackknife widening of D(1 km), beta and r_diff, synthetic von Karman screens, 2026-12-09",
+ "created_utc": "2026-12-09T01:00:13Z",
  "script": "tests/calibrate_diffractive_scale_jackknife.py",
- "code_commit": "20dfbd350cab0a372a29706aa5fa0e6e3cecffa0",
- "step_version": "diffractive_scale 1.3 (2026-12-08)",
+ "code_commit": "4e98139c2daab1f4d26d200babe27422bb6a5057",
+ "step_version": "diffractive_scale 1.4 (2026-12-09)",
  "quantities_calibrated": "of one hour: D(1 km, 60 MHz), the fitted slope beta, r_diff at 60 MHz and at 150 MHz; raw error: the delete-one jackknife over the hour's six 10-minute blocks (in ln for D and r_diff)",
  "definition": "factor = the 68.27th percentile of |estimate - true| / sigma_jackknife over the synthetic hours (in ln for D and r_diff); true D = the expectation of the hour-mean-subtracted structure function of the screen (over the random phases of its modes) plus the noise floor, binned and interpolated as the step does; true beta and r_diff = the step's fit of that expected curve",
- "level": "the TEC series (the screen at the antennas plus white noise)",
+ "level": "the TEC series (the screen at the antennas plus white noise), the source at the zenith: the slant factor is 1 for the hour and for every delete-one sample",
+ "delete_one_values": "Every delete-one value of a jackknife is the value of the remaining data by the same function as the full value (refactor chat 2026-12-09).  Hourly (delete one 10-minute block; _delete_block): from the remaining snapshots of the fitted dT series, with the antennas in use chosen among them, each antenna's mean taken over them, and the vertical values (D(1 km), r_diff) divided by the mean squared slant factor of the remaining snapshots; the joint fit across subbands that gives the dT series is not redone.  6-hour window (delete one hour; _window_series): the whole window method on the five remaining hours - their common antennas and subbands, the hour means about the five hours' mean, the fit of the hour means, the series and its mean squared slant factor.  Combined values: the delete-one value combines the sources' delete-one values as the full value combines the sources' values; a source without snapshots in the deleted block keeps its full value.  The admission of a source (its solved fraction and dispersive check) is the full sample's and is not redone per delete-one sample.  jackknife_delete_one lists the delete-one values and their slant factors.",
  "not_covered": "the true beta and r_diff are the step's fit of the expected curve WITH the hour's noise floor.  The fit weighs the separations where the screen exceeds the floor, and the expected curve is not a pure power law (the outer scale and the subtraction of the hour mean bend it), so a higher floor moves the fitted beta down, and r_diff, which is extrapolated with beta, with it.  The factors do not cover that shift: quantities.<name>.against_noise_free_fit gives the coverage against the fit without the floor, and whole_step_check the same through the reduction and the joint fit",
  "coverage_target": 0.6827,
  "hours_per_condition": 160,
@@ -3726,6 +3727,23 @@
     -0.013686393157834056,
     -0.003987114946265849
    ],
+   "vertical_over_slant_jackknife": {
+    "D1km_60MHz": [
+     1.0146017939482923,
+     0.940769908631539,
+     1.0891939686523635
+    ],
+    "r_diff_60MHz": [
+     1.0290516967368295,
+     0.9886003483885016,
+     1.0657746147867349
+    ],
+    "r_diff_150MHz": [
+     1.02609524938301,
+     0.990512945191889,
+     1.0574642437962827
+    ]
+   },
    "quantities": {
     "D1km_60MHz": {
      "error": "ln(estimate / true)",
@@ -3762,30 +3780,30 @@
      "error": "ln(estimate / true)",
      "whole_step_error_median": -0.004492347020901723,
      "whole_step_error_sd": 0.14794025193640897,
-     "whole_step_raw_jackknife_median": 0.12790895384864437,
+     "whole_step_raw_jackknife_median": 0.12543529230273368,
      "tec_level_error_median": -0.017531473534410733,
      "whole_step_coverage_raw": 0.71,
      "whole_step_coverage_with_factor": 0.73,
-     "whole_step_factor_needed": 0.9012874726075589,
+     "whole_step_factor_needed": 0.9207161524112292,
      "tec_level_coverage_with_factor": 0.75,
      "tec_level_factor_needed": 0.9920186557593046,
      "whole_step_against_noise_free_fit": {
       "hours_measured": 100,
       "error_median": 0.03988219972969714,
       "coverage_raw": 0.71,
-      "coverage_with_factor": 0.75,
-      "factor_needed": 0.9077063177295864
+      "coverage_with_factor": 0.74,
+      "factor_needed": 0.9295238860595744
      }
     },
     "r_diff_150MHz": {
      "error": "ln(estimate / true)",
      "whole_step_error_median": -0.00489114021574899,
      "whole_step_error_sd": 0.168824448207424,
-     "whole_step_raw_jackknife_median": 0.14766780064817892,
+     "whole_step_raw_jackknife_median": 0.1445470797087367,
      "tec_level_error_median": -0.023045009135128827,
-     "whole_step_coverage_raw": 0.72,
-     "whole_step_coverage_with_factor": 0.75,
-     "whole_step_factor_needed": 0.9444157069512195,
+     "whole_step_coverage_raw": 0.71,
+     "whole_step_coverage_with_factor": 0.73,
+     "whole_step_factor_needed": 0.9620431419790186,
      "tec_level_coverage_with_factor": 0.74,
      "tec_level_factor_needed": 1.0330316951878549,
      "whole_step_against_noise_free_fit": {
@@ -3793,7 +3811,7 @@
       "error_median": 0.04788810307742433,
       "coverage_raw": 0.7,
       "coverage_with_factor": 0.75,
-      "factor_needed": 0.9476893639905323
+      "factor_needed": 0.9661790013329062
      }
     }
    }
@@ -3823,6 +3841,23 @@
     -0.0053705902169763585,
     -0.0021494993495326043
    ],
+   "vertical_over_slant_jackknife": {
+    "D1km_60MHz": [
+     0.998527289935076,
+     0.9190188612277104,
+     1.0820310336126875
+    ],
+    "r_diff_60MHz": [
+     1.0278082222788343,
+     0.9722362512080701,
+     1.063068663808364
+    ],
+    "r_diff_150MHz": [
+     1.023708763727647,
+     0.97692566373391,
+     1.0544568576634759
+    ]
+   },
    "quantities": {
     "D1km_60MHz": {
      "error": "ln(estimate / true)",
@@ -3859,38 +3894,38 @@
      "error": "ln(estimate / true)",
      "whole_step_error_median": -0.004358830814618709,
      "whole_step_error_sd": 0.1449370504879164,
-     "whole_step_raw_jackknife_median": 0.11681125688053073,
+     "whole_step_raw_jackknife_median": 0.11338605698378079,
      "tec_level_error_median": -0.01394443327872082,
-     "whole_step_coverage_raw": 0.61,
+     "whole_step_coverage_raw": 0.58,
      "whole_step_coverage_with_factor": 0.66,
-     "whole_step_factor_needed": 1.1780602435372913,
+     "whole_step_factor_needed": 1.2127714681485542,
      "tec_level_coverage_with_factor": 0.68,
      "tec_level_factor_needed": 1.1699797335224493,
      "whole_step_against_noise_free_fit": {
       "hours_measured": 100,
       "error_median": 0.017107481461820832,
-      "coverage_raw": 0.62,
-      "coverage_with_factor": 0.66,
-      "factor_needed": 1.241109852804108
+      "coverage_raw": 0.6,
+      "coverage_with_factor": 0.65,
+      "factor_needed": 1.2699201281131853
      }
     },
     "r_diff_150MHz": {
      "error": "ln(estimate / true)",
      "whole_step_error_median": -0.005987361802399704,
      "whole_step_error_sd": 0.1694906410116047,
-     "whole_step_raw_jackknife_median": 0.13955709181599388,
+     "whole_step_raw_jackknife_median": 0.13589808660688762,
      "tec_level_error_median": -0.014739615257739517,
      "whole_step_coverage_raw": 0.6,
      "whole_step_coverage_with_factor": 0.63,
-     "whole_step_factor_needed": 1.1845013529116994,
+     "whole_step_factor_needed": 1.2139555265249964,
      "tec_level_coverage_with_factor": 0.64,
      "tec_level_factor_needed": 1.2088412507551312,
      "whole_step_against_noise_free_fit": {
       "hours_measured": 100,
       "error_median": 0.022073802982117988,
-      "coverage_raw": 0.61,
-      "coverage_with_factor": 0.66,
-      "factor_needed": 1.2565907972051586
+      "coverage_raw": 0.6,
+      "coverage_with_factor": 0.64,
+      "factor_needed": 1.2842995201632632
      }
     }
    }
@@ -3920,6 +3955,23 @@
     -0.0027825966558577163,
     -0.00037114056043479064
    ],
+   "vertical_over_slant_jackknife": {
+    "D1km_60MHz": [
+     1.028596473984031,
+     0.9475803239732044,
+     1.0867050832684688
+    ],
+    "r_diff_60MHz": [
+     1.0420346447795361,
+     0.9832176916209296,
+     1.0834932651087588
+    ],
+    "r_diff_150MHz": [
+     1.0353193700511647,
+     0.9837643826423644,
+     1.0686889336048222
+    ]
+   },
    "quantities": {
     "D1km_60MHz": {
      "error": "ln(estimate / true)",
@@ -3956,38 +4008,38 @@
      "error": "ln(estimate / true)",
      "whole_step_error_median": 0.026567750928778826,
      "whole_step_error_sd": 0.10217676860653156,
-     "whole_step_raw_jackknife_median": 0.08592830216847115,
+     "whole_step_raw_jackknife_median": 0.084016893581234,
      "tec_level_error_median": 0.022289473155423966,
-     "whole_step_coverage_raw": 0.64,
+     "whole_step_coverage_raw": 0.62,
      "whole_step_coverage_with_factor": 0.68,
-     "whole_step_factor_needed": 1.14187094299198,
+     "whole_step_factor_needed": 1.1654294290475538,
      "tec_level_coverage_with_factor": 0.68,
      "tec_level_factor_needed": 1.151154059452287,
      "whole_step_against_noise_free_fit": {
       "hours_measured": 100,
       "error_median": 0.04314215420713999,
       "coverage_raw": 0.6,
-      "coverage_with_factor": 0.66,
-      "factor_needed": 1.2774807670566013
+      "coverage_with_factor": 0.63,
+      "factor_needed": 1.286898817542257
      }
     },
     "r_diff_150MHz": {
      "error": "ln(estimate / true)",
      "whole_step_error_median": 0.026899264711248715,
      "whole_step_error_sd": 0.11763740916016961,
-     "whole_step_raw_jackknife_median": 0.09994848105883933,
+     "whole_step_raw_jackknife_median": 0.09763049597811173,
      "tec_level_error_median": 0.02134229135319629,
-     "whole_step_coverage_raw": 0.63,
-     "whole_step_coverage_with_factor": 0.69,
-     "whole_step_factor_needed": 1.100494648433734,
+     "whole_step_coverage_raw": 0.61,
+     "whole_step_coverage_with_factor": 0.68,
+     "whole_step_factor_needed": 1.1286744072711568,
      "tec_level_coverage_with_factor": 0.68,
      "tec_level_factor_needed": 1.1271594617899188,
      "whole_step_against_noise_free_fit": {
       "hours_measured": 100,
       "error_median": 0.0499047402276407,
       "coverage_raw": 0.6,
-      "coverage_with_factor": 0.63,
-      "factor_needed": 1.262415677158631
+      "coverage_with_factor": 0.62,
+      "factor_needed": 1.2957496681669352
      }
     }
    }
@@ -4017,6 +4069,23 @@
     -0.008485773450390708,
     -0.00032367363407709087
    ],
+   "vertical_over_slant_jackknife": {
+    "D1km_60MHz": [
+     0.9986903010536883,
+     0.9268663360632382,
+     1.0934363068638884
+    ],
+    "r_diff_60MHz": [
+     1.0326215762812576,
+     0.9848955084858438,
+     1.09838519374748
+    ],
+    "r_diff_150MHz": [
+     1.0260423434090717,
+     0.9867875345263961,
+     1.0758179768852987
+    ]
+   },
    "quantities": {
     "D1km_60MHz": {
      "error": "ln(estimate / true)",
@@ -4053,38 +4122,38 @@
      "error": "ln(estimate / true)",
      "whole_step_error_median": 0.009967486120372845,
      "whole_step_error_sd": 0.0895863037934563,
-     "whole_step_raw_jackknife_median": 0.09222874640846879,
+     "whole_step_raw_jackknife_median": 0.08926939391021327,
      "tec_level_error_median": 0.003791655586295032,
      "whole_step_coverage_raw": 0.66,
-     "whole_step_coverage_with_factor": 0.75,
-     "whole_step_factor_needed": 1.022418011782735,
+     "whole_step_coverage_with_factor": 0.71,
+     "whole_step_factor_needed": 1.0566768917547955,
      "tec_level_coverage_with_factor": 0.73,
      "tec_level_factor_needed": 1.0558077904846779,
      "whole_step_against_noise_free_fit": {
       "hours_measured": 100,
       "error_median": 0.013619990175198923,
-      "coverage_raw": 0.69,
-      "coverage_with_factor": 0.76,
-      "factor_needed": 0.9774388903388765
+      "coverage_raw": 0.67,
+      "coverage_with_factor": 0.74,
+      "factor_needed": 1.0152006819927333
      }
     },
     "r_diff_150MHz": {
      "error": "ln(estimate / true)",
      "whole_step_error_median": 0.0076084790984039564,
      "whole_step_error_sd": 0.10794788494500432,
-     "whole_step_raw_jackknife_median": 0.11093922598852392,
+     "whole_step_raw_jackknife_median": 0.10816094089517517,
      "tec_level_error_median": 0.0030216673874630244,
-     "whole_step_coverage_raw": 0.69,
-     "whole_step_coverage_with_factor": 0.76,
-     "whole_step_factor_needed": 0.982710402980102,
+     "whole_step_coverage_raw": 0.68,
+     "whole_step_coverage_with_factor": 0.74,
+     "whole_step_factor_needed": 1.0079898826830402,
      "tec_level_coverage_with_factor": 0.74,
      "tec_level_factor_needed": 1.046271160931075,
      "whole_step_against_noise_free_fit": {
       "hours_measured": 100,
       "error_median": 0.015087934897466447,
-      "coverage_raw": 0.72,
-      "coverage_with_factor": 0.76,
-      "factor_needed": 0.9719252188608745
+      "coverage_raw": 0.68,
+      "coverage_with_factor": 0.74,
+      "factor_needed": 1.0003672012204137
      }
     }
    }
@@ -4114,6 +4183,23 @@
     -0.008219660852123471,
     -0.000943317031409974
    ],
+   "vertical_over_slant_jackknife": {
+    "D1km_60MHz": [
+     1.0068786252939268,
+     0.9137589273906436,
+     1.0975281565998478
+    ],
+    "r_diff_60MHz": [
+     1.030243024149442,
+     0.9809764540192817,
+     1.067715475241248
+    ],
+    "r_diff_150MHz": [
+     1.025875834471624,
+     0.98337240148892,
+     1.0568402405486446
+    ]
+   },
    "quantities": {
     "D1km_60MHz": {
      "error": "ln(estimate / true)",
@@ -4150,38 +4236,38 @@
      "error": "ln(estimate / true)",
      "whole_step_error_median": 0.013267384079316812,
      "whole_step_error_sd": 0.12986553231779233,
-     "whole_step_raw_jackknife_median": 0.12456328921207696,
+     "whole_step_raw_jackknife_median": 0.12150729623645193,
      "tec_level_error_median": 0.0032036106749161325,
      "whole_step_coverage_raw": 0.64,
-     "whole_step_coverage_with_factor": 0.67,
-     "whole_step_factor_needed": 1.1485364223407093,
+     "whole_step_coverage_with_factor": 0.66,
+     "whole_step_factor_needed": 1.1787611897812489,
      "tec_level_coverage_with_factor": 0.66,
      "tec_level_factor_needed": 1.166422034405213,
      "whole_step_against_noise_free_fit": {
       "hours_measured": 100,
       "error_median": 0.060880740469282324,
-      "coverage_raw": 0.6,
-      "coverage_with_factor": 0.64,
-      "factor_needed": 1.3364049249474887
+      "coverage_raw": 0.59,
+      "coverage_with_factor": 0.63,
+      "factor_needed": 1.3695010365189484
      }
     },
     "r_diff_150MHz": {
      "error": "ln(estimate / true)",
      "whole_step_error_median": 0.010840413705778963,
      "whole_step_error_sd": 0.1487106016847061,
-     "whole_step_raw_jackknife_median": 0.1436830027169569,
+     "whole_step_raw_jackknife_median": 0.14089644778499505,
      "tec_level_error_median": -0.0003526463074479086,
-     "whole_step_coverage_raw": 0.64,
-     "whole_step_coverage_with_factor": 0.67,
-     "whole_step_factor_needed": 1.1415762182822788,
+     "whole_step_coverage_raw": 0.63,
+     "whole_step_coverage_with_factor": 0.66,
+     "whole_step_factor_needed": 1.1661448616168197,
      "tec_level_coverage_with_factor": 0.68,
      "tec_level_factor_needed": 1.1477444504287906,
      "whole_step_against_noise_free_fit": {
       "hours_measured": 100,
       "error_median": 0.0744699851462701,
       "coverage_raw": 0.57,
-      "coverage_with_factor": 0.63,
-      "factor_needed": 1.2833546475220654
+      "coverage_with_factor": 0.62,
+      "factor_needed": 1.311153246996105
      }
     }
    }
@@ -4211,6 +4297,23 @@
     -0.028670903784536204,
     0.007417375440577253
    ],
+   "vertical_over_slant_jackknife": {
+    "D1km_60MHz": [
+     1.0127764644015174,
+     0.938966148571815,
+     1.078729342186657
+    ],
+    "r_diff_60MHz": [
+     1.0302755644021477,
+     0.9947977092057197,
+     1.0623823051973649
+    ],
+    "r_diff_150MHz": [
+     1.0262315062796057,
+     0.9963230671656922,
+     1.0542869171607048
+    ]
+   },
    "quantities": {
     "D1km_60MHz": {
      "error": "ln(estimate / true)",
@@ -4247,38 +4350,38 @@
      "error": "ln(estimate / true)",
      "whole_step_error_median": 0.03268865548376432,
      "whole_step_error_sd": 0.12385750706623674,
-     "whole_step_raw_jackknife_median": 0.13411997043700347,
+     "whole_step_raw_jackknife_median": 0.13081721126596477,
      "tec_level_error_median": 0.0105641504903379,
      "whole_step_coverage_raw": 0.67,
      "whole_step_coverage_with_factor": 0.71,
-     "whole_step_factor_needed": 1.040458099686016,
+     "whole_step_factor_needed": 1.064039781363291,
      "tec_level_coverage_with_factor": 0.75,
      "tec_level_factor_needed": 1.0175076898695108,
      "whole_step_against_noise_free_fit": {
       "hours_measured": 100,
       "error_median": 0.09308062515368669,
-      "coverage_raw": 0.6,
-      "coverage_with_factor": 0.65,
-      "factor_needed": 1.205627885796292
+      "coverage_raw": 0.59,
+      "coverage_with_factor": 0.61,
+      "factor_needed": 1.2383040183580714
      }
     },
     "r_diff_150MHz": {
      "error": "ln(estimate / true)",
      "whole_step_error_median": 0.03986260702155606,
      "whole_step_error_sd": 0.14398837377718507,
-     "whole_step_raw_jackknife_median": 0.1530301326858865,
+     "whole_step_raw_jackknife_median": 0.14965448568127732,
      "tec_level_error_median": 0.011255371305201996,
-     "whole_step_coverage_raw": 0.68,
-     "whole_step_coverage_with_factor": 0.74,
-     "whole_step_factor_needed": 1.014408634811046,
+     "whole_step_coverage_raw": 0.67,
+     "whole_step_coverage_with_factor": 0.72,
+     "whole_step_factor_needed": 1.040125358626831,
      "tec_level_coverage_with_factor": 0.75,
      "tec_level_factor_needed": 0.9861693590512057,
      "whole_step_against_noise_free_fit": {
       "hours_measured": 100,
       "error_median": 0.11693130441268368,
-      "coverage_raw": 0.59,
+      "coverage_raw": 0.58,
       "coverage_with_factor": 0.63,
-      "factor_needed": 1.2798095948748078
+      "factor_needed": 1.308742329871807
      }
     }
    }
@@ -4308,6 +4411,23 @@
     -0.02883631158779,
     0.01019232723827292
    ],
+   "vertical_over_slant_jackknife": {
+    "D1km_60MHz": [
+     1.018744399471006,
+     0.9361351451395081,
+     1.087845182049623
+    ],
+    "r_diff_60MHz": [
+     1.02995637338719,
+     0.9923717402080021,
+     1.06901642403658
+    ],
+    "r_diff_150MHz": [
+     1.0263172702216894,
+     0.9944659576015394,
+     1.058135397592392
+    ]
+   },
    "quantities": {
     "D1km_60MHz": {
      "error": "ln(estimate / true)",
@@ -4344,38 +4464,38 @@
      "error": "ln(estimate / true)",
      "whole_step_error_median": 0.015643417791362343,
      "whole_step_error_sd": 0.16345598160543812,
-     "whole_step_raw_jackknife_median": 0.14583055129663525,
+     "whole_step_raw_jackknife_median": 0.14211406816869127,
      "tec_level_error_median": -0.009494771019230918,
-     "whole_step_coverage_raw": 0.67,
-     "whole_step_coverage_with_factor": 0.72,
-     "whole_step_factor_needed": 1.0520271831178356,
+     "whole_step_coverage_raw": 0.64,
+     "whole_step_coverage_with_factor": 0.71,
+     "whole_step_factor_needed": 1.0754452791053324,
      "tec_level_coverage_with_factor": 0.74,
      "tec_level_factor_needed": 1.0738890659943747,
      "whole_step_against_noise_free_fit": {
       "hours_measured": 100,
       "error_median": 0.07762914601428689,
       "coverage_raw": 0.59,
-      "coverage_with_factor": 0.66,
-      "factor_needed": 1.198970506520521
+      "coverage_with_factor": 0.62,
+      "factor_needed": 1.2257145315747264
      }
     },
     "r_diff_150MHz": {
      "error": "ln(estimate / true)",
      "whole_step_error_median": 0.016772647110181862,
      "whole_step_error_sd": 0.19279435190600114,
-     "whole_step_raw_jackknife_median": 0.16978169501640877,
+     "whole_step_raw_jackknife_median": 0.1657957010136844,
      "tec_level_error_median": -0.019450932407288242,
-     "whole_step_coverage_raw": 0.65,
-     "whole_step_coverage_with_factor": 0.71,
-     "whole_step_factor_needed": 1.0438671975050648,
+     "whole_step_coverage_raw": 0.64,
+     "whole_step_coverage_with_factor": 0.7,
+     "whole_step_factor_needed": 1.064830542184652,
      "tec_level_coverage_with_factor": 0.71,
      "tec_level_factor_needed": 1.051271252804771,
      "whole_step_against_noise_free_fit": {
       "hours_measured": 100,
       "error_median": 0.092774386747835,
       "coverage_raw": 0.58,
-      "coverage_with_factor": 0.64,
-      "factor_needed": 1.2993296463245427
+      "coverage_with_factor": 0.62,
+      "factor_needed": 1.329536478600877
      }
     }
    }
@@ -5643,5 +5763,5 @@
    "median_raw_jackknife_beta": 0.04442926770046303
   }
  ],
- "wall_s": 399
+ "wall_s": 427
 }
