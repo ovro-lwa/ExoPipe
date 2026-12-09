@@ -134,7 +134,9 @@ with its input path and reason (refused_subbands), nothing of it is written, and
 refused, with nothing of it written by that run, when its fit refuses or no band-hour survives; an earlier record of a refused
 hour stays, and the night table reports the refusal and its reason beside that record's values.  A NIGHT whose folder
 holds an hour record of another RECORD_SCHEMA is refused its table and windows, the records named (night_records;
-review 2026-12-09): fit those hours again or move the records out.  Products are named by
+review 2026-12-09): fit those hours again or move the records out.  That refusal is the night's alone: 'run' and 'refit' log
+it, write nothing of that night's table and windows (earlier ones stay), go on with their other nights, and at their end
+refuse (NightsRefused, exit code 3) with the list of the refused nights and their records.  Products are named by
 exopipe.common.products.build_name (target prefixes diffscale...); every npz and
 CSV product carries its provenance (input checksums, code version, peel settings, bandpass table, antenna-position source).
 No statistical test beyond the design's is applied (Gregg's sign-off rule)."""
@@ -265,6 +267,18 @@ NAME_FIELDS = {'scope': 'the subband of a reduced band-hour; Full for the hour p
 
 class DiffScaleRefusal(RuntimeError):
     """A content check failed: nothing is written for the band-hour or hour concerned."""
+
+
+class NightsRefused(DiffScaleRefusal):
+    """Raised by ``run`` and ``refit`` at their END, after every night was handled, when one or more nights were refused
+    their table and 6-hour windows (the night's gate, night_records, which refuses with a DiffScaleRefusal before anything
+    of the night's table and windows is written).  Nothing of those nights' tables and windows was written; the other
+    nights have theirs, and every hour the call fitted has its products.  ``nights``: the refused nights, [{date, reason}],
+    each reason naming the records; ``refusals``: the number the call would have returned (band-hours and hours refused)."""
+
+    def __init__(self, msg, nights, refusals):
+        super().__init__(msg)
+        self.nights, self.refusals = nights, refusals
 
 
 def _refuse(msg):
@@ -2794,8 +2808,10 @@ def run(folders, out_dir, positions_file=None, decisions=None, no_exclusions=Fal
     list it (refused_subbands) and nothing of it is written (review 2026-12-08: one bad file lost an hour's 11 good subbands).
     An hour's reduced products and hour products are placed together after its fit, so a refused fit, or an hour with no
     band-hour left, refuses the hour with nothing of it written by this run; an earlier run's record of the hour stays, and the
-    night table reports the refusal with its reason beside that record's values.  Returns the number of refusals (hours and
-    band-hours)."""
+    night table reports the refusal with its reason beside that record's values.  A night that is refused its table and
+    windows (night_records) is logged and gets neither from this run; the run goes on with its other nights
+    (_finish_night_of_a_run).  Returns the number of refusals (hours and band-hours) when every night got its table;
+    otherwise REFUSES at the end (NightsRefused), listing the refused nights and their records."""
     files = find_peel_files(folders)
     if not files:
         _refuse(f'no <band>_<date>_<LST>_sky.npz files in {folders}')
@@ -2807,7 +2823,7 @@ def run(folders, out_dir, positions_file=None, decisions=None, no_exclusions=Fal
         m = PEEL_NAME_RE.match(os.path.basename(f))
         hours.setdefault((m.group('date'), m.group('lst')), []).append(f)
     red_dir = os.path.join(out_dir, 'reduced')
-    rows_by_night, inputs_by_night, refused_by_night = {}, {}, {}
+    rows_by_night, inputs_by_night, refused_by_night, refused_nights = {}, {}, {}, []
     refused = 0
     order = sorted(hours.items())
     for n_hour, ((date, lst), fl) in enumerate(order):
@@ -2859,9 +2875,9 @@ def run(folders, out_dir, positions_file=None, decisions=None, no_exclusions=Fal
             log(f'REFUSED hour {lst} {date} (nothing of it written by this run): {e}')
         rows_by_night.setdefault(date, []).append(row)
         if n_hour + 1 == len(order) or order[n_hour + 1][0][0] != date:        # the night is complete
-            finish_night(out_dir, date, rows_by_night[date], inputs_by_night.pop(date, []), refused_by_night.pop(date, []),
-                         folders, log)
-    return refused
+            _finish_night_of_a_run(refused_nights, out_dir, date, rows_by_night[date], inputs_by_night.pop(date, []),
+                                   refused_by_night.pop(date, []), folders, log)
+    return _end_of_a_run(refused_nights, len(rows_by_night), refused)
 
 
 def find_reduced_files(folders):
@@ -2879,7 +2895,9 @@ def refit(folders, out_dir, positions_file=None, decisions=None, no_exclusions=F
     Gregg's decision 2 most nights keep only the reduced product).  Hours are grouped by the date and LST stored in each
     product; each hour is fitted and written as by 'run' (the reduced products are read, never rewritten), and per night the
     6-hour windows are built and one table is written.  A refused hour writes nothing of it; an earlier record stays and the night table reports the refusal.
-    Returns the number of refused hours."""
+    A night that is refused its table and windows (night_records) is logged and gets neither from this run; the run goes on
+    with its other nights (_finish_night_of_a_run).  Returns the number of refused hours when every night got its table;
+    otherwise REFUSES at the end (NightsRefused), listing the refused nights and their records."""
     files = find_reduced_files(folders)
     if not files:
         _refuse(f'no {TARGETS["reduced"]}_*.npz files in {folders} or their reduced/ folders')
@@ -2895,7 +2913,7 @@ def refit(folders, out_dir, positions_file=None, decisions=None, no_exclusions=F
         except Exception as e:                         # any failure to read a product refuses the command
             _refuse(f'{f}: not a readable reduced product ({e}); nothing was written')
         hours.setdefault(key, []).append(f)
-    rows_by_night, inputs_by_night, refused_by_night = {}, {}, {}
+    rows_by_night, inputs_by_night, refused_by_night, refused_nights = {}, {}, {}, []
     refused = 0
     order = sorted(hours.items())
     for n_hour, ((date, lst), fl) in enumerate(order):
@@ -2914,20 +2932,58 @@ def refit(folders, out_dir, positions_file=None, decisions=None, no_exclusions=F
             log(f'REFUSED hour {lst} {date} (nothing of it written by this run): {e}')
         rows_by_night.setdefault(date, []).append(row)
         if n_hour + 1 == len(order) or order[n_hour + 1][0][0] != date:        # the night is complete
-            finish_night(out_dir, date, rows_by_night[date], inputs_by_night.pop(date, []), refused_by_night.pop(date, []),
-                         folders, log)
-    return refused
+            _finish_night_of_a_run(refused_nights, out_dir, date, rows_by_night[date], inputs_by_night.pop(date, []),
+                                   refused_by_night.pop(date, []), folders, log)
+    return _end_of_a_run(refused_nights, len(rows_by_night), refused)
 
 
-def finish_night(out_dir, date, rows, inputs, refused, folders, log=print):
+def _finish_night_of_a_run(refused_nights, out_dir, date, rows, inputs, refused, folders, log):
+    """The end of one night of ``run`` or ``refit``: the gate on the night's records (night_records), then finish_night.
+    A refusal by the gate is that NIGHT's alone (review 2026-12-09: it left the loop over the hours, so one such record
+    ended a run over several nights at that night, while its message spoke of that night's table only).  It is logged and
+    appended to ``refused_nights`` ({date, reason}); nothing of that night's table and 6-hour windows is written (the gate
+    comes before either), and the run goes on with its other nights.  _end_of_a_run refuses at the end with the list.
+    Only the gate's refusal is taken here: it is the one refusal of a night's end that is known to come before any write."""
+    try:
+        records = night_records(out_dir, date)
+    except DiffScaleRefusal as e:
+        refused_nights.append({'date': date, 'reason': str(e)})
+        log(f'REFUSED night {date} (its table and 6-hour windows are not written; the run goes on with its other nights): {e}')
+        return
+    finish_night(out_dir, date, rows, inputs, refused, folders, log, records)
+
+
+def _end_of_a_run(refused_nights, n_nights, refused):
+    """The end of ``run`` and ``refit``, after every night was handled: the number of refusals (band-hours and hours) when
+    every night got its table and windows; otherwise a refusal (NightsRefused, exit code 3) that lists the refused nights,
+    each with the reason that names its records."""
+    if not refused_nights:
+        return refused
+    raise NightsRefused(
+        f'the table and 6-hour windows of {len(refused_nights)} of the {n_nights} night(s) of this run are not written '
+        '(earlier ones stay as they are).  Every other night of the run has its table and windows, and every hour the run '
+        'fitted has its products.'
+        + (f'  The run also refused {refused} band-hour(s) or hour(s), named in its log.' if refused else '')
+        + '  The refused night(s) and their records: ' + '  |  '.join(e['reason'] for e in refused_nights),
+        refused_nights, refused)
+
+
+def finish_night(out_dir, date, rows, inputs, refused, folders, log=print, records=None):
     """The end of one night of a run: its 6-hour windows (night_windows, written by write_windows) from the hours this run
     fitted (``inputs``, their window inputs) and refused (``refused``: [{lst, reason}]), then the night's table with the
-    window columns beside the hourly ones.  The table's gate on the night's records (night_records) is applied first, so a
-    night that is refused keeps its earlier window record and table, both."""
-    night_records(out_dir, date)
+    window columns beside the hourly ones.  The table's gate on the night's records (night_records) is applied first, and
+    the table is made from the records it read, so a night that is refused has nothing of its windows and table written
+    and keeps its earlier window record and table, both.  ``records``: what night_records returned, when the caller has
+    applied the gate already; ``run`` and ``refit`` do, and take its refusal per night (_finish_night_of_a_run)."""
+    if records is None:
+        records = night_records(out_dir, date)
     wrec, cols = night_windows(date, inputs, refused, log)
     write_windows(out_dir, wrec, log)
-    return write_night_table(out_dir, date, rows, folders, log, cols)
+    return write_night_table(out_dir, date, rows, folders, log, cols, records)
+
+
+NIGHT_UNKNOWN_REFUSES = ('Its night cannot be told, so it refuses the table and 6-hour windows of every night in this folder '
+                         '(nothing of those is written; earlier ones stay as they are): move it out of the folder')
 
 
 def night_records(out_dir, date):
@@ -2935,17 +2991,19 @@ def night_records(out_dir, date):
     when a record of that night was written under another RECORD_SCHEMA (review 2026-12-09: such a record was left out of
     the table without a word - its hour missing from the night, or a refused hour shown without the earlier record that
     stands).  This version does not tabulate a record of another schema, and a table without the hour would hide that the
-    record is there.  A record that cannot be read, or is not an hour record with a date, refuses as well.  Records of other
-    nights are not this night's concern."""
+    record is there.  A record that cannot be read, or is not an hour record with a date, refuses as well: its night
+    cannot be told, so it refuses every night of the folder.  Records of other nights are not this night's concern, and the
+    refusal is this night's alone: ``run`` and ``refit`` go on with their other nights and refuse at their end with the
+    list of the refused nights (NightsRefused)."""
     out, other = {}, []
     for path in sorted(glob.glob(os.path.join(out_dir, TARGETS['record'] + '_Full_*.json'))):
         try:
             with open(path, encoding='utf-8') as f:
                 rec = json.load(f)
         except (OSError, ValueError) as e:
-            _refuse(f'hour record {path} unreadable ({e})')
+            _refuse(f'night {date}: hour record {path} unreadable ({e}).  {NIGHT_UNKNOWN_REFUSES}')
         if not isinstance(rec, dict) or not rec.get('date'):
-            _refuse(f'hour record {path} is not an hour record with a date')
+            _refuse(f'night {date}: hour record {path} is not an hour record with a date.  {NIGHT_UNKNOWN_REFUSES}')
         if rec['date'] != date:
             continue
         if rec.get('schema') != RECORD_SCHEMA:
@@ -2953,15 +3011,17 @@ def night_records(out_dir, date):
         out[os.path.basename(path)] = rec
     if other:
         _refuse(f'night {date}: {len(other)} hour record(s) in {out_dir} of a record schema other than this version\'s '
-                f'({RECORD_SCHEMA}): {"; ".join(other)}.  The night\'s table and 6-hour windows are not written (earlier ones '
-                'stay as they are).  Fit these hours again with this version (an hour\'s record is replaced by its new one), '
-                'or move the named records out of the folder')
+                f'({RECORD_SCHEMA}): {"; ".join(other)}.  This night\'s table and 6-hour windows are not written (earlier ones '
+                'stay as they are); run and refit go on with their other nights and end with exit code 3 and the list of '
+                'the refused nights.  Fit these hours again with this version (an hour\'s record is replaced by its new '
+                'one), or move the named records out of the folder')
     return out
 
 
-def write_night_table(out_dir, date, run_rows, folders, log=print, windows=None):
+def write_night_table(out_dir, date, run_rows, folders, log=print, windows=None, records=None):
     """One table per night: a row for every hour record of that date in out_dir (this run's and earlier runs'), with this
-    run's refusals (night_records: a record of that night under another RECORD_SCHEMA refuses the table, by name).
+    run's refusals (night_records: a record of that night under another RECORD_SCHEMA refuses the table, by name;
+    ``records``: what night_records returned, when the caller has applied the gate already, as finish_night does).
     ``windows`` ({lst: the hour's window columns}, night_windows): the 6-hour-window value of the window
     each hour is in, beside the hourly values; an hour this run did not fit has no window (NOT_FITTED_BY_THIS_RUN).  A refused hour with an earlier record keeps that record's row and values (the record file stays), with
     the refusal and its reason in the 'refusal' column; a refused hour with no record has a row of status 'refused'.  Rows
@@ -2971,7 +3031,7 @@ def write_night_table(out_dir, date, run_rows, folders, log=print, windows=None)
     records)."""
     from exopipe.phase3.core import placement
     rows = {}
-    for name, rec in night_records(out_dir, date).items():
+    for name, rec in (night_records(out_dir, date) if records is None else records).items():
         rows[rec['lst']] = night_row(rec, name)
     for r in run_rows:
         if r['status'] == 'refused':

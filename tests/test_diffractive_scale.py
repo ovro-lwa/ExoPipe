@@ -1827,6 +1827,139 @@ def test_the_night_table_refuses_a_record_of_another_schema():
                   f'nothing of the night is written; another night\'s record does not refuse; refusal: "{said[0][:140]}..."')
 
 
+def test_a_refused_night_does_not_end_a_run_over_several_nights():
+    """review 2026-12-09 (of 235a8c6..8bc6d2d).  The refusal of a night's table and windows is that night's alone: 'run'
+    and 'refit' over two nights (the same LST hour of 2024-12-22 and 2024-12-23), with an hour record of another
+    RECORD_SCHEMA among the FIRST night's records, write nothing of the first night's table and windows, fit and tabulate
+    the second night, and end with exit code 3 and the list of the refused nights and their records.  (The refusal left
+    the loop over the hours: the second night was neither fitted nor tabulated.)"""
+    import csv as _csv
+    from exopipe.common import exclusions as ex
+    bands, date2 = ['41MHz', '55MHz', '69MHz', '82MHz'], '2024-12-23'
+    start = lambda d: min(s[1] - (s[0] - 1) * ex.SLOT_S for s in ex.interval_slots(LST, d))        # noqa: E731
+    shift = start(date2) - start(DATE)                                  # the same LST hour one night later (a sidereal day)
+    assert 86163.0 < shift < 86165.0, shift
+    root = os.path.join(_SCRATCH, 'nights', 'Run_synthetic')
+    h = Hour(bands, [dict(name='SynD', screen=dict(beta=1.8, r_diff60_m=12e3, seed=51))], seed=9)
+    for b in bands:
+        a = h.arrays(b)
+        write_peel_file(root, b, a)
+        meta = dict(json.loads(str(a['metadata_json'])), date=date2)
+        _write(os.path.join(root, b, 'peeling_solutions', f'{b}_{date2}_{LST}_sky.npz'),
+               dict(a, times_mjd_seconds=a['times_mjd_seconds'] + shift, metadata_json=np.array(json.dumps(meta))))
+    out = os.path.join(_SCRATCH, 'nights', 'out')
+    os.makedirs(out)
+
+    def put(name, date, lst, schema):
+        with open(os.path.join(out, name), 'w') as f:
+            json.dump(dict(schema=schema, date=date, lst=lst, status='no measurement', utc_start=date + 'T10:47:10',
+                           utc_end=date + 'T11:47:00', subbands=[], combined={}, exclusion={'checked': False},
+                           no_measurement_reasons={}), f)
+    stale = f'{ds.TARGETS["record"]}_Full_I_deep_NoTaper_Robust+0.0_LST09h_stale.json'
+    put(stale, DATE, '09h', ds.RECORD_SCHEMA - 1)
+
+    def records():
+        got = {}
+        for x in sorted(os.listdir(out)):
+            if x.startswith(ds.TARGETS['record'] + '_') and x.endswith('.json') and 'stale' not in x and 'junk' not in x:
+                with open(os.path.join(out, x)) as f:
+                    got[json.load(f)['date']] = x
+        return got
+
+    def night_files(date):
+        tok = '_{0}-{0}_'.format(date.replace('-', ''))
+        kinds = (ds.TARGETS['night'] + '_', ds.TARGETS['windows'] + '_')
+        return sorted(x for x in os.listdir(out) if tok in x and x.startswith(kinds))
+
+    def table(date):
+        with open(os.path.join(out, next(x for x in night_files(date) if x.startswith(ds.TARGETS['night'] + '_')))) as f:
+            return list(_csv.DictReader(f.read().splitlines()[1:]))
+    # ---- 'run' (the command line): the stale record is the only file in the output folder
+    p = _cli('run', root, '--out', out, '--positions', POSITIONS_CSV, '--no-exclusions', '--no-plot')
+    assert 'Traceback' not in p.stderr, p.stderr[-3000:]
+    recs = records()
+    assert sorted(recs) == [DATE, date2], (
+        f'hour records of {sorted(recs)}: the refusal of the night {DATE} ended the run before the night {date2}', p.stderr[-1500:])
+    val = {}
+    for d in (DATE, date2):
+        with open(os.path.join(out, recs[d])) as f:
+            r = json.load(f)
+        assert r['status'] == 'measured' and r['schema'] == ds.RECORD_SCHEMA and r['lst'] == LST, (d, r['status'])
+        assert r['ten_minute_slots']['snapshots_outside_hour'] == 0, (d, r['ten_minute_slots'])
+        val[d] = r['combined']['D1km_60MHz_vertical_rad2']
+    assert night_files(DATE) == [], night_files(DATE)
+    assert [x.split('_')[0] for x in night_files(date2)] == [ds.TARGETS['night'], ds.TARGETS['windows']], night_files(date2)
+    rows = table(date2)
+    assert [(r['date'], r['lst'], r['status'], r['record']) for r in rows] == [(date2, LST, 'measured', recs[date2])], rows
+    assert float(rows[0]['D1km_60MHz_vertical_rad2']) == val[date2]
+    assert len(os.listdir(os.path.join(out, 'reduced'))) == 8
+    assert p.returncode == ds.REFUSED_EXIT_CODE, (p.returncode, p.stderr[-2000:])
+    err = p.stderr.strip()
+    assert err.startswith('REFUSED: the table and 6-hour windows of 1 of the 2 night(s) of this run are not written'), err[:300]
+    assert f'night {DATE}: 1 hour record(s)' in err and stale in err and 'LST 09h' in err, err
+    assert f'record schema {ds.RECORD_SCHEMA - 1}' in err and f'night {date2}' not in err, err
+    said = [x for x in p.stdout.splitlines() if x.startswith('REFUSED night')]
+    assert len(said) == 1 and said[0].startswith(f'REFUSED night {DATE} (its table and 6-hour windows are not written; the '
+                                                 'run goes on with its other nights): '), said
+    run_msg = err
+    # ---- the remedy the message names: the record moved out, 'refit' tabulates both nights
+    os.remove(os.path.join(out, stale))
+    quiet = lambda *a: None                                           # noqa: E731
+    reduced = os.path.join(out, 'reduced')
+    assert ds.refit([reduced], out, no_exclusions=True, plot=False, log=quiet) == 0
+    assert len(night_files(DATE)) == 2 and len(night_files(date2)) == 2 and records() == recs
+    assert [(r['date'], r['record']) for r in table(DATE)] == [(DATE, recs[DATE])]
+    # ---- 'refit' with the record back: the first night's earlier table and window record stay byte-identical, the second
+    #      night's are written again (removed here first)
+    put(stale, DATE, '09h', ds.RECORD_SCHEMA - 1)
+    kept = {x: _sha(os.path.join(out, x)) for x in night_files(DATE)}
+    for x in night_files(date2):
+        os.remove(os.path.join(out, x))
+    log = []
+    try:
+        ds.refit([reduced], out, no_exclusions=True, plot=False, log=log.append)
+        raise AssertionError('refit returned although a night was refused its table')
+    except ds.NightsRefused as e:
+        assert [n['date'] for n in e.nights] == [DATE] and e.refusals == 0, e.nights
+        assert stale in e.nights[0]['reason'] and e.nights[0]['reason'] in str(e) and '1 of the 2 night(s)' in str(e), e
+    assert kept == {x: _sha(os.path.join(out, x)) for x in night_files(DATE)} and len(kept) == 2
+    assert len(night_files(date2)) == 2 and [(r['date'], r['status']) for r in table(date2)] == [(date2, 'measured')]
+    assert [x[:24] for x in log if x.startswith('REFUSED')] == [f'REFUSED night {DATE}'], [x[:60] for x in log]
+    # ---- both nights refused: both are listed, each with its own record, and neither night's files change
+    stale2 = f'{ds.TARGETS["record"]}_Full_I_deep_NoTaper_Robust+0.0_LST10h_stale.json'
+    put(stale2, date2, '10h', ds.RECORD_SCHEMA + 1)
+    kept = {x: _sha(os.path.join(out, x)) for x in night_files(DATE) + night_files(date2)}
+    try:
+        ds.refit([reduced], out, no_exclusions=True, plot=False, log=quiet)
+        raise AssertionError('refit returned although both nights were refused their tables')
+    except ds.NightsRefused as e:
+        assert [n['date'] for n in e.nights] == [DATE, date2] and '2 of the 2 night(s)' in str(e), e
+        assert stale in e.nights[0]['reason'] and stale2 not in e.nights[0]['reason'], e.nights[0]
+        assert stale2 in e.nights[1]['reason'] and stale not in e.nights[1]['reason'], e.nights[1]
+        assert f'record schema {ds.RECORD_SCHEMA + 1}' in e.nights[1]['reason'] and 'LST 10h' in e.nights[1]['reason']
+    assert kept == {x: _sha(os.path.join(out, x)) for x in kept} and len(kept) == 4
+    # ---- a file that is not an hour record: its night cannot be told, so it refuses every night (and says so); the run
+    #      still goes through its nights and lists them
+    os.remove(os.path.join(out, stale))
+    os.remove(os.path.join(out, stale2))
+    junk = f'{ds.TARGETS["record"]}_Full_I_deep_NoTaper_Robust+0.0_LST11h_junk.json'
+    with open(os.path.join(out, junk), 'w') as f:
+        f.write('[1, 2]')
+    try:
+        ds.refit([reduced], out, no_exclusions=True, plot=False, log=quiet)
+        raise AssertionError('refit returned although a file in the folder is not an hour record')
+    except ds.NightsRefused as e:
+        assert [n['date'] for n in e.nights] == [DATE, date2], e.nights
+        assert all(junk in n['reason'] and 'every night in this folder' in n['reason'] for n in e.nights), e.nights
+    assert kept == {x: _sha(os.path.join(out, x)) for x in kept}
+    assert records() == recs
+    REPORT.append(f'two nights (LST {LST} of {DATE} and {date2}), an hour record of record schema {ds.RECORD_SCHEMA - 1} among the '
+                  f'first night\'s: run fits both hours, writes nothing of the first night\'s table and windows, tabulates the '
+                  f'second night and exits {ds.REFUSED_EXIT_CODE} with the list; refit the same, the first night\'s earlier '
+                  f'table and window record byte-identical; two refused nights are both listed, each with its own record; a '
+                  f'file that is not an hour record refuses every night; the run\'s last message: "{run_msg[:420]}..."')
+
+
 def test_command_line_end_to_end():
     """run, reduce and fit on a synthetic folder <root>/<band>/peeling_solutions/ (4 subbands, a dispersive and a
     non-dispersive source), positions from the fixture, the exclusion status from a synthetic data_decisions.csv."""
@@ -2105,7 +2238,7 @@ TESTS = [test_a_constant_bandpass_phase_cancels_exactly, test_generator_matches_
          test_malformed_inputs_are_refused_and_nothing_is_written,
          test_hour_refusals, test_time_grid_and_ten_minute_blocks, test_product_names_round_trip,
          test_night_table_in_time_order, test_the_night_table_refuses_a_record_of_another_schema,
-         test_command_line_end_to_end]
+         test_a_refused_night_does_not_end_a_run_over_several_nights, test_command_line_end_to_end]
 
 
 # ---- the design's validation ensemble (section 8.1): not run in CI; python tests/test_diffractive_scale.py --ensemble N ------
