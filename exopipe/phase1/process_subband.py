@@ -81,9 +81,9 @@ except ImportError:
 os.environ['OPENBLAS_NUM_THREADS'] = '1'
 
 try:
-    from exopipe.phase2.pb_correct import apply_pb_correction
+    from exopipe.phase2.pb_correct import apply_pb_correction, FrequencyRefused
 except ImportError:
-    apply_pb_correction = None
+    apply_pb_correction = FrequencyRefused = None
 
 # --- LOGGING ---
 # Use logger name = SLURM node for easy identification in logs
@@ -879,6 +879,10 @@ def run_stage_image(args):
                             continue
                         try:
                             apply_pb_correction(img)
+                        except FrequencyRefused as e:
+                            # a gate's decision (record kind 'gate'): an image whose header names no usable frequency
+                            # refuses the subband; the beam is never evaluated at an assumed frequency (2026-12-10)
+                            raise exclusions.SubbandRefusal(str(e), step="primary beam correction") from None
                         except Exception:
                             traceback.print_exc()
 
