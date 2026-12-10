@@ -465,8 +465,9 @@ def _as_time(t):
 def frequency_block(scope):
     """Exact correlator-edge frequency keywords for a scope.
 
-    Uses phase2_config's channel arithmetic (3072 x 23.926 kHz from
-    13.398 MHz) rather than any value found in image headers, so every
+    Uses phase2_config's channel arithmetic (3072 channels of 196 MHz / 8192
+    = 23,925.78125 Hz, raw channel k centered at (560 + k) times that width)
+    rather than any value found in image headers, so every
     Phase 3 product carries identical, exact band edges.
     Returns dict of header keyword -> (value, comment).
     """

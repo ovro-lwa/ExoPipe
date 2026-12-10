@@ -51,13 +51,22 @@ PHASE2_ARCHIVE_DIR = '/fast/gh/main/phase2/'
 # OVRO-LWA Instrument Parameters
 # ----------------------------------------------------------------------
 N_ANTENNAS = 352
-CHANNEL_BW_HZ = 23926.0                     # 23.926 kHz per channel
+# The correlator's channel axis: the 196 MHz sampling clock in an 8192-point FFT gives channels 196e6 / 8192 =
+# 23,925.78125 Hz wide, and the recorded band starts at FFT channel 560, so raw channel k (0..3071; subband i holds
+# k = 192i..192i+191, i = 0 being '13MHz') is centered at (560 + k) x CHANNEL_BW_HZ. WSClean's CRVAL3 / CDELT3 in archived
+# Phase-2 images, and the mean MS channel frequency of an archived 50 MHz concatenation, agree with it exactly
+# (tests/test_cfg_subband_freq_axis.py). Until 2026-12-10 cfg used 23,926.0 Hz and 13,398,000 Hz (the truncated center of
+# raw channel 0, used as an edge), which put every subband edge and center 11.5-12.2 kHz too high.
+CLOCK_HZ = 196e6                              # Correlator sampling clock [Hz]
+N_FFT_CHANNELS = 8192                         # FFT channels across the clock bandwidth
+FIRST_RAW_CHANNEL = 560                       # FFT channel of raw channel 0
+CHANNEL_BW_HZ = CLOCK_HZ / N_FFT_CHANNELS     # 23,925.78125 Hz per channel
 N_CHANNELS_TOTAL = 3072                       # Total correlator channels
 N_CHANNELS_PER_SUBBAND = 192                  # Channels per subband
-SUBBAND_BW_HZ = N_CHANNELS_PER_SUBBAND * CHANNEL_BW_HZ  # 4,593,792 Hz
-TOTAL_BW_HZ = N_CHANNELS_TOTAL * CHANNEL_BW_HZ          # 73,500,672 Hz (B-05 fix 2026-08-11; old comment said 73,476,672)
-FREQ_LO_HZ = 13398000.0                      # Lowest channel edge: 13.398 MHz
-FREQ_HI_HZ = FREQ_LO_HZ + TOTAL_BW_HZ       # Highest channel edge: ~86.875 MHz
+SUBBAND_BW_HZ = N_CHANNELS_PER_SUBBAND * CHANNEL_BW_HZ  # 4,593,750 Hz
+TOTAL_BW_HZ = N_CHANNELS_TOTAL * CHANNEL_BW_HZ          # 73,500,000 Hz
+FREQ_LO_HZ = (FIRST_RAW_CHANNEL - 0.5) * CHANNEL_BW_HZ  # Lower edge of raw channel 0: 13,386,474.609375 Hz
+FREQ_HI_HZ = FREQ_LO_HZ + TOTAL_BW_HZ       # Upper edge of raw channel 3071: 86,886,474.609375 Hz
 LWA_DT = 10.0310                              # Integration time [seconds]
 
 # ----------------------------------------------------------------------
@@ -79,8 +88,9 @@ CASCADE_DOWN = [
 ]
 CASCADE_UP = ['78MHz', '82MHz']
 
-# Exact subband frequency boundaries [Hz], derived from correlator setup:
-# 3072 channels × 23.926 kHz, starting at 13.398 MHz, 192 channels per subband.
+# Exact subband frequency boundaries [Hz] on the correlator's channel axis (above): subband i covers raw channels
+# 192i..192i+191, so lo = (560 + 192i - 0.5) x CHANNEL_BW_HZ, hi = lo + 192 x CHANNEL_BW_HZ, and center =
+# (560 + 192i + 95.5) x CHANNEL_BW_HZ, the mean of its 192 channel centers. All values are exact in binary floating point.
 _SUBBAND_LOWER_EDGES_HZ = [FREQ_LO_HZ + i * SUBBAND_BW_HZ for i in range(17)]
 
 SUBBAND_FREQ_HZ = {}
