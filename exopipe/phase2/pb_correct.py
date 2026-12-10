@@ -14,6 +14,28 @@ def _get_beam():
         _beam_model = BeamModel(BEAM_PATH)
     return _beam_model
 
+def image_frequency_hz(header):
+    """The image's frequency [Hz]: the reference value of the axis whose CTYPE is FREQ, else RESTFRQ.
+
+    Refuses (ValueError) when the header names no positive finite frequency: the beam is never evaluated at an assumed
+    frequency (until 2026-12-10 a header without CRVAL3 and RESTFRQ got the beam at 50 MHz, and CRVAL3 was read whatever
+    axis 3 was)."""
+    for i in range(1, int(header.get('NAXIS', 0)) + 1):
+        if str(header.get(f'CTYPE{i}', '')).strip().upper() == 'FREQ':
+            key = f'CRVAL{i}'
+            break
+    else:
+        key = 'RESTFRQ'
+    try:
+        f = float(header[key])
+    except (KeyError, TypeError, ValueError):
+        raise ValueError(f'no frequency in the header (no FREQ axis with a CRVAL and no RESTFRQ; looked for {key}): '
+                         'refused, no beam frequency is assumed') from None
+    if not np.isfinite(f) or f <= 0:
+        raise ValueError(f'header {key} = {header[key]!r} is not a positive finite frequency: refused')
+    return f
+
+
 def apply_pb_correction(fits_path):
     """
     Applies PB correction and saves a NEW file with suffix .pbcorr.fits
@@ -36,6 +58,7 @@ def apply_pb_correction(fits_path):
              print(f"[PB-Correct] Skipping {fits_path} (Header indicates PBCORR already applied).")
              return
 
+        freq_hz = image_frequency_hz(header_peek)  # refuses before the beam is loaded or anything is written
         beam = _get_beam()
         
         with fits.open(fits_path) as hdul:
@@ -47,7 +70,6 @@ def apply_pb_correction(fits_path):
             
             wcs = WCS(header).celestial
             obs_date = header.get('DATE-OBS')
-            freq_hz = header.get('CRVAL3', header.get('RESTFRQ', 50e6))
             
             # Grid & Response
             h, w = data_sq.shape

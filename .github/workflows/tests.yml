@@ -58,6 +58,8 @@ jobs:
         run: python tests/test_mnc_antenna_lookup.py
       - name: Phase 1 refusal record (every refusal writes REFUSED.json in the work and archive directories and exits 3; Phase 2 and the science aggregation never use a refused subband; the night record names each)
         run: python tests/test_subband_refusal_record.py
+      - name: Phase 2 pb_correct evaluates the beam at the image's own frequency (the FREQ axis, else RESTFRQ) or refuses; no assumed 50 MHz
+        run: python tests/test_pb_correct_frequency.py
       - name: wideband from every member (Gregg 2026-10-23 "If a subband is missing the wideband does not get created"; a missing, refused or incomplete member blocks its band product and Full in Phase 1 and Phase 2; the record of missing members)
         run: python tests/test_wideband_every_member.py
       - name: placement keeps the product's group and ACL (core/placement.py; a rename from elsewhere, a copy2 source's ACL; refusals)
