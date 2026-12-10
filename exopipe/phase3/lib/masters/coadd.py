@@ -439,10 +439,10 @@ def _own_source_freq(src, h, st, lst, fl, sci_dir=None, own_src=None):
     source, read from that source: the file its HISTORY names (own_source_name; BEAMSRC 'epoch' required). ``own_src``: the
     source's path when the caller knows it (D-ADMIT: the night's image) - its name must be the HISTORY's; otherwise the
     file is found under ``sci_dir`` (own_source_hits). RESTFRQ must be a finite positive number (_epoch_beam_values); the
-    axis value is phase2.pb_correct.image_frequency_hz's reading of the source (the CRVAL of its FREQ axis, else its RESTFRQ;
+    axis value is common.image_frequency.image_frequency_hz's reading of the source (the CRVAL of its FREQ axis, else its RESTFRQ;
     refused outside cfg's frequency range). EpochHeaderRefusal - never a fallback to the epoch's own cards or cfg - when the
     provenance is absent, the source is not found or unreadable, a value is not usable, or two copies disagree."""
-    from exopipe.phase2.pb_correct import image_frequency_hz, FrequencyRefused
+    from exopipe.common.image_frequency import image_frequency_hz, FrequencyRefused   # no beam model / bdsf import
     what = f"{lst} {fl}: epoch product {os.path.basename(src)}"
     name = own_source_name(h, st)
     if h.get('BEAMSRC') != 'epoch' or not name:
@@ -3753,7 +3753,7 @@ def epoch_standard_header(src, fl, st, lst, sh=None, md=None, sci_dir=None, own_
     # fallback. RESTFRQ and the frequency axis (CRVAL3) are read from that source (_own_source_freq: the file its HISTORY
     # names), not from the epoch's own cards - an epoch stamped by this function before 2026-12-10 holds cfg's band center
     # there. write_standard_header's frequency block writes cfg's band center into both; ``extra`` (applied after the
-    # block) sets them to the source's, so readers of the frequency axis (pb_correct.image_frequency_hz) get the epoch's own
+    # block) sets them to the source's, so readers of the frequency axis (common.image_frequency.image_frequency_hz) get the epoch's own
     # frequency. FREQ_MIN, FREQ_MAX, CDELT3 and BANDWDTH stay cfg's exact band edges. A refusal is an EpochHeaderRefusal (a
     # RuntimeError): the archive publish refuses the cell as before; D-ADMIT refuses the night by name.
     own_f, own_ax = _own if _own is not None else _own_source_freq(src, h, st, lst, fl, sci_dir=sci_dir, own_src=own_src)[:2]
