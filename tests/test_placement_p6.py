@@ -736,8 +736,9 @@ def test_admit_night():
         dests = {k: os.path.join(d, 'subtracted', f'n_{k[0]}_{k[1]}.fits') for k in keys}
         os.makedirs(os.path.join(d, 'subtracted'), exist_ok=True)
         baked = {k: (dests[k], np.full((4, 4), i, np.float32), fits.Header([('ADMITTED', True)])) for i, k in enumerate(keys)}
-        co = types.SimpleNamespace(epoch_standard_header=lambda p, fl, st, lst: fits.setval(p, 'EPOCHSTD', value=st))
-        return dict(os=os, fits=fits, placement=PL, dests=dests, baked=baked, co=co, fl='41MHz', lst='09h', reached=[],
+        co = types.SimpleNamespace(epoch_standard_header=lambda p, fl, st, lst, own_src: fits.setval(p, 'EPOCHSTD', value=st),
+                                   EpochHeaderRefusal=type('EpochHeaderRefusal', (RuntimeError,), {}))
+        return dict(os=os, fits=fits, placement=PL, dests=dests, baked=baked, co=co, fl='41MHz', lst='09h', img='/sci/i.fits', v_img='/sci/v.fits', reached=[],
                     refuse_night=lambda reason, gate: refused.append((reason, gate)))
     d = _fresh('admit')
     refused = []
