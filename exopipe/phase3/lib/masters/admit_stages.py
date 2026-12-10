@@ -777,11 +777,15 @@ def admit_stage(cell, args, run, out, ran_now):
                             for k, (dest, dd, hd) in baked.items():
                                 fits.writeto(tmps[dest], dd, hd)
                                 if k[1] == 'epoch':                    # the members' epoch stamp (the archive publish's)
-                                    co.epoch_standard_header(tmps[dest], fl, k[0], lst)
+                                    co.epoch_standard_header(tmps[dest], fl, k[0], lst, sci_dir=sd)
                     except placement.PlacementRefusal as e:
                         refuse_night(f'its products were not placed ({e}) - no admissions.csv row: admitted again at the '
                                      f'next run', 'admit.placement')
                         continue
+                    except co.EpochHeaderRefusal as e:         # the epoch stamp refused this night's epoch (no time block,
+                        refuse_night(f'its epoch header was refused ({e}) - not a verdict, none of its products placed, no '
+                                     f'admissions.csv row: retried at the next run', 'admit.epoch_header')
+                        continue                               # no own-source RESTFRQ): the night by name, not the stage
                     rowd.update(verdict='admitted')
                     write_admissions(cd, [rowd])                       # the row as soon as the products are in place
                     n_adm += 1

@@ -410,6 +410,44 @@ def _epoch_beam_source_values(src_path):
     return vals, problems
 
 
+def _own_source_restfrq(src, h, st, sci_dir, lst, fl):
+    """R1 amendment #1 (Gregg 2026-08-13): the RESTFRQ of an epoch product's OWN Phase-2 source, read from that source - the
+    file its HISTORY names ('Beam+RESTFRQ (<st>) from per-epoch source <file>', written by epoch_beam_header with BEAMSRC
+    'epoch'), found under the night's Science dir (weights.csv sci_dir) as lib/masters/tests.header_own_beam finds it.
+    ``h`` is the epoch's header. Returns (Hz, source path). EpochHeaderRefusal - never a fallback to the epoch's own card or
+    cfg - when the provenance is absent, the source is not found, its RESTFRQ is not a finite positive number, or two copies
+    of it under the Science dir disagree."""
+    what = f"{lst} {fl}: epoch product {os.path.basename(src)}"
+    hist = ''.join(str(x) for x in h.get('HISTORY', []))
+    mm = re.search(r'Beam\+RESTFRQ \(' + re.escape(st) + r'\) from per-epoch source (\S+?\.fits)', hist)
+    if h.get('BEAMSRC') != 'epoch' or not mm:
+        raise EpochHeaderRefusal(f"{what} has no own-source provenance (BEAMSRC {h.get('BEAMSRC')!r}, HISTORY naming its "
+                                 f"per-epoch source: {'no' if 'per-epoch source' not in hist else 'not for ' + st}); its "
+                                 f"RESTFRQ cannot be taken from its own Phase-2 source (R1 amendment #1); REFUSING to stamp it")
+    name = mm.group(1)
+    hits = []
+    if sci_dir and os.path.isdir(sci_dir):
+        hits = sorted(set(glob.glob(os.path.join(sci_dir, '*', '*', '*', name)) + glob.glob(os.path.join(sci_dir, '*', '*', name))
+                          + glob.glob(os.path.join(sci_dir, '*', name))))
+    if not hits:
+        raise EpochHeaderRefusal(f"{what}: its own Phase-2 source {name} is not found under the night's Science dir "
+                                 f"{sci_dir!r} (weights.csv sci_dir); REFUSING to stamp it - no fallback to its header or the "
+                                 f"cfg band center (R1 amendment #1)")
+    vals = []
+    for sp in hits:
+        v, probs = _epoch_beam_source_values(sp)
+        f = v.get('RESTFRQ')
+        if f is None or not f > 0:
+            why = '; '.join(x for x in probs if 'RESTFRQ' in x or 'source' in x) or f'RESTFRQ {f!r} not positive'
+            raise EpochHeaderRefusal(f"{what}: its own Phase-2 source {sp} has no finite, positive RESTFRQ ({why}); "
+                                     f"REFUSING to stamp it - no fallback to the cfg band center (R1 amendment #1)")
+        vals.append(f)
+    if any(not _r1_same(x, vals[0]) for x in vals[1:]):
+        raise EpochHeaderRefusal(f"{what}: copies of its own Phase-2 source {name} under {sci_dir} disagree on RESTFRQ "
+                                 f"({', '.join(repr(x) for x in vals)} Hz); REFUSING to stamp it (R1 amendment #1)")
+    return vals[0], hits[0]
+
+
 def _r1_fmt_keys(getter):
     """One-line BMAJ/BMIN/BPA/RESTFRQ rendering (full float repr)."""
     parts = []
@@ -3625,28 +3663,40 @@ def _epoch_content_arrays(e, m, r, stokes):
 
 
 
-def epoch_standard_header(src, fl, st, lst, sh=None, md=None):
+def epoch_publish_stamp(src, h, fl, st, lst, sh, md, sci_dir):
+    """The archive publish's stamp of a member's epoch ``src`` (header ``h``): an epoch not stamped yet is stamped
+    (epoch_standard_header); one stamped before keeps its stamp only while its RESTFRQ is its own Phase-2 source's (R1
+    amendment #1) - one stamped before 2026-12-10 holds cfg's band center, and that working copy in subtracted/ is stamped
+    again. Returns the product name; EpochHeaderRefusal when the own source cannot be read."""
+    name = h.get('PRODNAME')
+    if name:
+        own_f, own_src = _own_source_restfrq(src, h, st, sci_dir, lst, fl)
+        if _r1_same(h.get('RESTFRQ'), own_f):
+            return name
+        print(f"  {lst} {fl}: {os.path.basename(src)} RESTFRQ {h.get('RESTFRQ')!r} Hz is not its own source's ({own_f!r} Hz, "
+              f"{os.path.basename(own_src)}; R1 amendment #1) - stamped again")
+    return epoch_standard_header(src, fl, st, lst, sh=sh, md=md, sci_dir=sci_dir)
+
+
+def epoch_standard_header(src, fl, st, lst, sh=None, md=None, sci_dir=None):
     """Stamp an aligned epoch product (<date>_<st>_epoch_<fl>.fits) with the Phase-3 standard header and its PRODNAME, in
     place - the archive publish's restamp of a member's epoch (_archive_publish_cell), one definition (D-ADMIT stamps an
-    admitted night's epoch with it). ``sh`` / ``md``: the file name's _shflux / _mdewarp tokens. Returns the name."""
+    admitted night's epoch with it). ``sh`` / ``md``: the file name's _shflux / _mdewarp tokens. ``sci_dir``: the night's
+    Science dir (weights.csv sci_dir), where the epoch's own Phase-2 source is read (R1 amendment #1). Returns the name.
+    EpochHeaderRefusal (a RuntimeError), with the file unchanged, when the time block or the own-source RESTFRQ is missing."""
     from exopipe.phase3.core.products import build_name, write_standard_header
     h = fits.getheader(src)
     taper = 'Taper'; robust = -0.75 if st == 'I' else 0.0
     if not h.get('DATE-OBS'):
-        raise RuntimeError(f"{lst} {fl}: epoch product {os.path.basename(src)} has no time block; REFUSING to archive")
-    # R1 amendment #1 (Gregg 2026-08-13): an epoch product carries the RESTFRQ of its OWN Phase-2 source (stamped by
-    # save_epoch_residual), never a fallback. write_standard_header's frequency block writes cfg's band center into RESTFRQ
-    # and CRVAL3; both are set back to the epoch's own frequency through ``extra``, which is applied after that block, so the
-    # WCS frequency agrees with RESTFRQ. FREQ_MIN, FREQ_MAX, CDELT3 and BANDWDTH stay cfg's exact band edges. (The card comment
-    # fits the 80-column card beside a 17-digit value; the HISTORY line of save_epoch_residual names the source and the ruling.)
-    try:
-        own_f = float(h['RESTFRQ'])
-    except (KeyError, TypeError, ValueError):
-        own_f = float('nan')
-    if not (np.isfinite(own_f) and own_f > 0):
-        raise RuntimeError(f"{lst} {fl}: epoch product {os.path.basename(src)} has no finite, positive RESTFRQ (its own "
-                           f"Phase-2 source frequency, R1 amendment #1); REFUSING to stamp it - no fallback to the cfg "
-                           f"band center")
+        raise EpochHeaderRefusal(f"{lst} {fl}: epoch product {os.path.basename(src)} has no time block; REFUSING to archive")
+    # R1 amendment #1 (Gregg 2026-08-13): an epoch product carries the RESTFRQ of its OWN Phase-2 source, never a fallback.
+    # The value is read from that source (_own_source_restfrq: the file its HISTORY names, under the night's Science dir),
+    # not from the epoch's own card - an epoch stamped by this function before 2026-12-10 holds cfg's band center there.
+    # write_standard_header's frequency block writes cfg's band center into RESTFRQ (and CRVAL3); RESTFRQ is set to the own
+    # value through ``extra`` (applied after the block). CRVAL3, FREQ_MIN, FREQ_MAX, CDELT3 and BANDWDTH stay cfg's band center
+    # and exact edges (one consistent frequency axis), under their own comments. A refusal is an EpochHeaderRefusal (a
+    # RuntimeError): the archive publish refuses the cell as before; D-ADMIT refuses the night by name.
+    own_f, _own_src = _own_source_restfrq(src, h, st, sci_dir, lst, fl)
     _eproc = (['dewarped', 'aligned'] + (['shflux'] if (sh or h.get('SHSCALE') is not None) else [])
               + (['mdewarp'] if (md or h.get('MDWARP') is not None) else []))
     name = build_name(fl, st, 'deep', taper, robust, proc=_eproc, lst=lst,
@@ -3656,8 +3706,7 @@ def epoch_standard_header(src, fl, st, lst, sh=None, md=None):
                           inttime_s=h.get('INTTIME'), time_basis='epoch', beam=beam,
                           dewarped=True, aligned=True, msub=False,
                           extra={'PRODNAME': (name, 'Phase 3 product name (grammar; CONTINUE cards)'),
-                                 'RESTFRQ': (own_f, "[Hz] the epoch's own Phase-2 source frequency"),
-                                 'CRVAL3': (own_f, "[Hz] the epoch's own Phase-2 source frequency")},
+                                 'RESTFRQ': (own_f, "[Hz] the epoch's own Phase-2 source RESTFRQ")},
                           validate=True)
     return name
 
@@ -3712,11 +3761,12 @@ def _archive_publish_cell(final_dir, sub_dir, lst, fl):
     # Only epochs in the generation's own record (weights.csv) are archived: a product left in
     # subtracted/ by a previous generation for a night with no current input (02h 2025-01-02,
     # INPUT-PROVENANCE 2026-09-05) is a stale derivative - logged, never archived.
-    _wdates = set()
+    _wsci = {}                                          # date -> the night's Science dir (R1 amendment #1: own source)
     try:
-        _wdates = {r['date'] for r in csv.DictReader(open(f'{final_dir}/weights.csv'))}
+        _wsci = {r['date']: r.get('sci_dir') or '' for r in csv.DictReader(open(f'{final_dir}/weights.csv'))}
     except Exception:
-        _wdates = set()
+        _wsci = {}
+    _wdates = set(_wsci)
     # NIGHT-IMAGE GATE (Gregg 2026-10-02): a night the gate refused is refused here too - its epoch is not archived (it
     # cannot pass the epoch content check: measured 2026-10-04, median epoch/master 0.002 for 13h/18h 18MHz 2025-04-05);
     # every other epoch must still pass the check below, or the publish refuses.
@@ -3750,7 +3800,7 @@ def _archive_publish_cell(final_dir, sub_dir, lst, fl):
             src = f'{sub_dir}/{f}'
             h = fits.getheader(src)
             st = e['st']
-            name = h.get('PRODNAME') or epoch_standard_header(src, fl, st, lst, sh=e.group('sh'), md=e.group('md'))
+            name = epoch_publish_stamp(src, h, fl, st, lst, e.group('sh'), e.group('md'), _wsci.get(e['date']))
             _ok, _why = _epoch_content_check(src, f'{final_dir}/' + ('I_deep_Taper_R075' if st == 'I' else 'V_deep_Taper_R0') + f'_{fl}.fits',
                                              src.replace('_epoch', '_sub'), st)
             if not _ok:
