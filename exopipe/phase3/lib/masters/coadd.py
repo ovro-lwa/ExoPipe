@@ -393,6 +393,11 @@ def _epoch_beam_source_values(src_path):
         src = fits.getheader(src_path)
     except Exception as e:
         return {}, [f'unreadable source header ({e.__class__.__name__}: {e})']
+    return _epoch_beam_values(src)
+
+
+def _epoch_beam_values(src):
+    """BMAJ/BMIN/BPA/RESTFRQ of a source header in hand: (values, problems), as _epoch_beam_source_values."""
     vals, problems = {}, []
     for k in _EPOCH_BEAM_KEYS:
         if k not in src:
@@ -410,42 +415,91 @@ def _epoch_beam_source_values(src_path):
     return vals, problems
 
 
-def _own_source_restfrq(src, h, st, sci_dir, lst, fl):
-    """R1 amendment #1 (Gregg 2026-08-13): the RESTFRQ of an epoch product's OWN Phase-2 source, read from that source - the
-    file its HISTORY names ('Beam+RESTFRQ (<st>) from per-epoch source <file>', written by epoch_beam_header with BEAMSRC
-    'epoch'), found under the night's Science dir (weights.csv sci_dir) as lib/masters/tests.header_own_beam finds it.
-    ``h`` is the epoch's header. Returns (Hz, source path). EpochHeaderRefusal - never a fallback to the epoch's own card or
-    cfg - when the provenance is absent, the source is not found, its RESTFRQ is not a finite positive number, or two copies
-    of it under the Science dir disagree."""
-    what = f"{lst} {fl}: epoch product {os.path.basename(src)}"
+def own_source_name(h, st):
+    """The file name of an epoch product's OWN Phase-2 source: the LAST 'Beam+RESTFRQ (<st>) from per-epoch source <file>'
+    line of its HISTORY (epoch_beam_header's; astropy wraps a long line over cards, so the cards are joined) - the latest
+    stamp wins when a product was re-headered. None when there is none. One definition: the stamp (_own_source_freq) and
+    the content test (tests.header_own_beam) both read it."""
     hist = ''.join(str(x) for x in h.get('HISTORY', []))
-    mm = re.search(r'Beam\+RESTFRQ \(' + re.escape(st) + r'\) from per-epoch source (\S+?\.fits)', hist)
-    if h.get('BEAMSRC') != 'epoch' or not mm:
+    names = re.findall(r'Beam\+RESTFRQ \(' + re.escape(st) + r'\) from per-epoch source (\S+?\.fits)', hist)
+    return names[-1] if names else None
+
+
+def own_source_hits(name, sci_dir):
+    """Every copy of the source ``name`` one to three directory levels under the night's Science dir (weights.csv
+    sci_dir), sorted; [] when there is no name or no such dir. One definition for the stamp and tests.header_own_beam."""
+    if not (name and sci_dir and os.path.isdir(sci_dir)):
+        return []
+    return sorted(set(glob.glob(os.path.join(sci_dir, '*', '*', '*', name)) + glob.glob(os.path.join(sci_dir, '*', '*', name))
+                      + glob.glob(os.path.join(sci_dir, '*', name))))
+
+
+def _own_source_freq(src, h, st, lst, fl, sci_dir=None, own_src=None):
+    """R1 amendment #1 (Gregg 2026-08-13): (RESTFRQ, frequency-axis value, source path) of an epoch product's OWN Phase-2
+    source, read from that source: the file its HISTORY names (own_source_name; BEAMSRC 'epoch' required). ``own_src``: the
+    source's path when the caller knows it (D-ADMIT: the night's image) - its name must be the HISTORY's; otherwise the
+    file is found under ``sci_dir`` (own_source_hits). RESTFRQ must be a finite positive number (_epoch_beam_values); the
+    axis value is phase2.pb_correct.image_frequency_hz's reading of the source (the CRVAL of its FREQ axis, else its RESTFRQ;
+    refused outside cfg's frequency range). EpochHeaderRefusal - never a fallback to the epoch's own cards or cfg - when the
+    provenance is absent, the source is not found or unreadable, a value is not usable, or two copies disagree."""
+    from exopipe.phase2.pb_correct import image_frequency_hz, FrequencyRefused
+    what = f"{lst} {fl}: epoch product {os.path.basename(src)}"
+    name = own_source_name(h, st)
+    if h.get('BEAMSRC') != 'epoch' or not name:
+        hist = ''.join(str(x) for x in h.get('HISTORY', []))
         raise EpochHeaderRefusal(f"{what} has no own-source provenance (BEAMSRC {h.get('BEAMSRC')!r}, HISTORY naming its "
                                  f"per-epoch source: {'no' if 'per-epoch source' not in hist else 'not for ' + st}); its "
-                                 f"RESTFRQ cannot be taken from its own Phase-2 source (R1 amendment #1); REFUSING to stamp it")
-    name = mm.group(1)
-    hits = []
-    if sci_dir and os.path.isdir(sci_dir):
-        hits = sorted(set(glob.glob(os.path.join(sci_dir, '*', '*', '*', name)) + glob.glob(os.path.join(sci_dir, '*', '*', name))
-                          + glob.glob(os.path.join(sci_dir, '*', name))))
+                                 f"frequency cannot be taken from its own Phase-2 source (R1 amendment #1); REFUSING to stamp it")
+    if own_src is not None:
+        if os.path.basename(own_src) != name:
+            raise EpochHeaderRefusal(f"{what}: its HISTORY names {name} as its own Phase-2 source, not {own_src}; REFUSING to "
+                                     f"stamp it (R1 amendment #1)")
+        hits = [own_src] if os.path.exists(own_src) else []
+        where = own_src
+    else:
+        hits = own_source_hits(name, sci_dir)
+        where = f"the night's Science dir {sci_dir!r} (weights.csv sci_dir)"
     if not hits:
-        raise EpochHeaderRefusal(f"{what}: its own Phase-2 source {name} is not found under the night's Science dir "
-                                 f"{sci_dir!r} (weights.csv sci_dir); REFUSING to stamp it - no fallback to its header or the "
-                                 f"cfg band center (R1 amendment #1)")
-    vals = []
+        raise EpochHeaderRefusal(f"{what}: its own Phase-2 source {name} is not found ({where}); REFUSING to stamp it - no "
+                                 f"fallback to its header or the cfg band center (R1 amendment #1)")
+    got = []
     for sp in hits:
-        v, probs = _epoch_beam_source_values(sp)
-        f = v.get('RESTFRQ')
+        try:
+            sh = fits.getheader(sp, memmap=False)
+        except Exception as e:
+            raise EpochHeaderRefusal(f"{what}: its own Phase-2 source {sp} is unreadable ({e.__class__.__name__}: {e}); "
+                                     f"REFUSING to stamp it (R1 amendment #1)") from None
+        vals, probs = _epoch_beam_values(sh)
+        f = vals.get('RESTFRQ')
         if f is None or not f > 0:
-            why = '; '.join(x for x in probs if 'RESTFRQ' in x or 'source' in x) or f'RESTFRQ {f!r} not positive'
+            why = '; '.join(x for x in probs if 'RESTFRQ' in x) or f'RESTFRQ {f!r} not positive'
             raise EpochHeaderRefusal(f"{what}: its own Phase-2 source {sp} has no finite, positive RESTFRQ ({why}); "
                                      f"REFUSING to stamp it - no fallback to the cfg band center (R1 amendment #1)")
-        vals.append(f)
-    if any(not _r1_same(x, vals[0]) for x in vals[1:]):
-        raise EpochHeaderRefusal(f"{what}: copies of its own Phase-2 source {name} under {sci_dir} disagree on RESTFRQ "
-                                 f"({', '.join(repr(x) for x in vals)} Hz); REFUSING to stamp it (R1 amendment #1)")
-    return vals[0], hits[0]
+        try:
+            ax = image_frequency_hz(sh)
+        except FrequencyRefused as e:
+            raise EpochHeaderRefusal(f"{what}: its own Phase-2 source {sp} has no usable frequency axis ({e}); REFUSING "
+                                     f"to stamp it (R1 amendment #1)") from None
+        got.append((f, ax))
+    if any(not (_r1_same(a, got[0][0]) and _r1_same(b, got[0][1])) for a, b in got[1:]):
+        raise EpochHeaderRefusal(f"{what}: copies of its own Phase-2 source {name} under {sci_dir} disagree (RESTFRQ, axis "
+                                 f"[Hz]: {', '.join(repr(g) for g in got)}); REFUSING to stamp it (R1 amendment #1)")
+    return got[0][0], got[0][1], hits[0]
+
+
+def refuse_archive_frequency_rewrite(src, dest):
+    """An archived epoch is not replaced by one whose RESTFRQ or CRVAL3 differs (R1 amendment #1 restamp, 2026-12-10):
+    that is an in-place rewrite of an archived file (Gregg's go; superseded archive files go to a quarantine Run with a
+    checksum manifest). RuntimeError naming both values when ``dest`` exists and differs; nothing when it does not exist."""
+    if not os.path.exists(dest):
+        return
+    hd, hn = fits.getheader(dest, memmap=False), fits.getheader(src, memmap=False)
+    diff = [k for k in ('RESTFRQ', 'CRVAL3') if not _r1_same(hd.get(k), hn.get(k))]
+    if diff:
+        raise RuntimeError(f"{dest} is archived with {', '.join(f'{k} {hd.get(k)!r}' for k in diff)} and the stamped "
+                           f"{os.path.basename(src)} has {', '.join(f'{k} {hn.get(k)!r}' for k in diff)} (R1 amendment #1): "
+                           f"replacing it would rewrite an archived file in place - REFUSING; publish into a new Run "
+                           f"(P3_ARCHIVE_RUN) or quarantine the superseded epochs with Gregg's go")
 
 
 def _r1_fmt_keys(getter):
@@ -3665,38 +3719,45 @@ def _epoch_content_arrays(e, m, r, stokes):
 
 def epoch_publish_stamp(src, h, fl, st, lst, sh, md, sci_dir):
     """The archive publish's stamp of a member's epoch ``src`` (header ``h``): an epoch not stamped yet is stamped
-    (epoch_standard_header); one stamped before keeps its stamp only while its RESTFRQ is its own Phase-2 source's (R1
-    amendment #1) - one stamped before 2026-12-10 holds cfg's band center, and that working copy in subtracted/ is stamped
-    again. Returns the product name; EpochHeaderRefusal when the own source cannot be read."""
+    (epoch_standard_header); one stamped before keeps its stamp, untouched, only while its RESTFRQ and CRVAL3 are its own
+    Phase-2 source's (R1 amendment #1) - one stamped before 2026-12-10 holds cfg's band center, and that working copy in
+    subtracted/ is stamped again. The stamp is written to a copy that replaces ``src`` in one rename (core/placement.atomic),
+    so a reader of ``src`` sees the old file or the new one, never a header half rewritten. The own source is read once.
+    Returns the product name; EpochHeaderRefusal when the own source cannot be read."""
+    import shutil
+    from exopipe.phase3.core import placement
+    own_f, own_ax, own_src = _own_source_freq(src, h, st, lst, fl, sci_dir=sci_dir)
     name = h.get('PRODNAME')
     if name:
-        own_f, own_src = _own_source_restfrq(src, h, st, sci_dir, lst, fl)
-        if _r1_same(h.get('RESTFRQ'), own_f):
+        if _r1_same(h.get('RESTFRQ'), own_f) and _r1_same(h.get('CRVAL3'), own_ax):
             return name
-        print(f"  {lst} {fl}: {os.path.basename(src)} RESTFRQ {h.get('RESTFRQ')!r} Hz is not its own source's ({own_f!r} Hz, "
-              f"{os.path.basename(own_src)}; R1 amendment #1) - stamped again")
-    return epoch_standard_header(src, fl, st, lst, sh=sh, md=md, sci_dir=sci_dir)
+        print(f"  {lst} {fl}: {os.path.basename(src)} RESTFRQ {h.get('RESTFRQ')!r} / CRVAL3 {h.get('CRVAL3')!r} Hz are not its "
+              f"own source's ({own_f!r} / {own_ax!r} Hz, {os.path.basename(own_src)}; R1 amendment #1) - stamped again")
+    with placement.atomic(src) as tmp:
+        shutil.copyfile(src, tmp)
+        return epoch_standard_header(tmp, fl, st, lst, sh=sh, md=md, _own=(own_f, own_ax))
 
 
-def epoch_standard_header(src, fl, st, lst, sh=None, md=None, sci_dir=None):
+def epoch_standard_header(src, fl, st, lst, sh=None, md=None, sci_dir=None, own_src=None, _own=None):
     """Stamp an aligned epoch product (<date>_<st>_epoch_<fl>.fits) with the Phase-3 standard header and its PRODNAME, in
     place - the archive publish's restamp of a member's epoch (_archive_publish_cell), one definition (D-ADMIT stamps an
-    admitted night's epoch with it). ``sh`` / ``md``: the file name's _shflux / _mdewarp tokens. ``sci_dir``: the night's
-    Science dir (weights.csv sci_dir), where the epoch's own Phase-2 source is read (R1 amendment #1). Returns the name.
+    admitted night's epoch with it). ``sh`` / ``md``: the file name's _shflux / _mdewarp tokens. The epoch's own Phase-2
+    source (R1 amendment #1) is ``own_src`` when the caller knows it (D-ADMIT), else found under ``sci_dir`` (the night's
+    Science dir, weights.csv sci_dir); ``_own`` = (RESTFRQ, axis Hz) already read by epoch_publish_stamp. Returns the name.
     EpochHeaderRefusal (a RuntimeError), with the file unchanged, when the time block or the own-source RESTFRQ is missing."""
     from exopipe.phase3.core.products import build_name, write_standard_header
     h = fits.getheader(src)
     taper = 'Taper'; robust = -0.75 if st == 'I' else 0.0
     if not h.get('DATE-OBS'):
         raise EpochHeaderRefusal(f"{lst} {fl}: epoch product {os.path.basename(src)} has no time block; REFUSING to archive")
-    # R1 amendment #1 (Gregg 2026-08-13): an epoch product carries the RESTFRQ of its OWN Phase-2 source, never a fallback.
-    # The value is read from that source (_own_source_restfrq: the file its HISTORY names, under the night's Science dir),
-    # not from the epoch's own card - an epoch stamped by this function before 2026-12-10 holds cfg's band center there.
-    # write_standard_header's frequency block writes cfg's band center into RESTFRQ (and CRVAL3); RESTFRQ is set to the own
-    # value through ``extra`` (applied after the block). CRVAL3, FREQ_MIN, FREQ_MAX, CDELT3 and BANDWDTH stay cfg's band center
-    # and exact edges (one consistent frequency axis), under their own comments. A refusal is an EpochHeaderRefusal (a
+    # R1 amendment #1 (Gregg 2026-08-13): an epoch product carries the frequency of its OWN Phase-2 source, never a
+    # fallback. RESTFRQ and the frequency axis (CRVAL3) are read from that source (_own_source_freq: the file its HISTORY
+    # names), not from the epoch's own cards - an epoch stamped by this function before 2026-12-10 holds cfg's band center
+    # there. write_standard_header's frequency block writes cfg's band center into both; ``extra`` (applied after the
+    # block) sets them to the source's, so readers of the frequency axis (pb_correct.image_frequency_hz) get the epoch's own
+    # frequency. FREQ_MIN, FREQ_MAX, CDELT3 and BANDWDTH stay cfg's exact band edges. A refusal is an EpochHeaderRefusal (a
     # RuntimeError): the archive publish refuses the cell as before; D-ADMIT refuses the night by name.
-    own_f, _own_src = _own_source_restfrq(src, h, st, sci_dir, lst, fl)
+    own_f, own_ax = _own if _own is not None else _own_source_freq(src, h, st, lst, fl, sci_dir=sci_dir, own_src=own_src)[:2]
     _eproc = (['dewarped', 'aligned'] + (['shflux'] if (sh or h.get('SHSCALE') is not None) else [])
               + (['mdewarp'] if (md or h.get('MDWARP') is not None) else []))
     name = build_name(fl, st, 'deep', taper, robust, proc=_eproc, lst=lst,
@@ -3706,7 +3767,8 @@ def epoch_standard_header(src, fl, st, lst, sh=None, md=None, sci_dir=None):
                           inttime_s=h.get('INTTIME'), time_basis='epoch', beam=beam,
                           dewarped=True, aligned=True, msub=False,
                           extra={'PRODNAME': (name, 'Phase 3 product name (grammar; CONTINUE cards)'),
-                                 'RESTFRQ': (own_f, "[Hz] the epoch's own Phase-2 source RESTFRQ")},
+                                 'RESTFRQ': (own_f, "[Hz] the epoch's own Phase-2 source RESTFRQ"),
+                                 'CRVAL3': (own_ax, '[Hz] own Phase-2 source frequency axis')},
                           validate=True)
     return name
 
@@ -3805,7 +3867,9 @@ def _archive_publish_cell(final_dir, sub_dir, lst, fl):
                                              src.replace('_epoch', '_sub'), st)
             if not _ok:
                 raise RuntimeError(f'{lst} {fl}: {f} fails the epoch content check ({_why}); REFUSING to archive it as the epoch image')
-            _atomic_copy(src, f"{_archive_root()}/{lst}/{e['date']}/{run}/{fl}/{st}/deep/{name if name.endswith('.fits') else name + '.fits'}"); n += 1
+            dest = f"{_archive_root()}/{lst}/{e['date']}/{run}/{fl}/{st}/deep/{name if name.endswith('.fits') else name + '.fits'}"
+            refuse_archive_frequency_rewrite(src, dest)
+            _atomic_copy(src, dest); n += 1
     print(f"  {lst} {fl}: {n} products written to the archive tree ({_archive_root()}, {run})")
     return n
 

@@ -777,7 +777,8 @@ def admit_stage(cell, args, run, out, ran_now):
                             for k, (dest, dd, hd) in baked.items():
                                 fits.writeto(tmps[dest], dd, hd)
                                 if k[1] == 'epoch':                    # the members' epoch stamp (the archive publish's)
-                                    co.epoch_standard_header(tmps[dest], fl, k[0], lst, sci_dir=sd)
+                                    co.epoch_standard_header(tmps[dest], fl, k[0], lst,   # its own source: the
+                                                             own_src=(img if k[0] == 'I' else v_img))   # night's image
                     except placement.PlacementRefusal as e:
                         refuse_night(f'its products were not placed ({e}) - no admissions.csv row: admitted again at the '
                                      f'next run', 'admit.placement')

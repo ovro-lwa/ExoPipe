@@ -48,7 +48,7 @@ jobs:
         run: python tests/test_catalog_incremental_deep.py
       - name: R1 epoch header gate
         run: python tests/test_r1_epoch_header_gate.py
-      - name: epoch restamp keeps the epoch's own RESTFRQ (R1-amendment1, Gregg 2026-08-13) - coadd.epoch_standard_header keeps the own Phase-2 source RESTFRQ and CRVAL3 over the frequency block (a wideband epoch passes header_own_beam and admitted_header against its source; a subband epoch keeps an old-cfg value); a missing, non-finite or non-positive RESTFRQ is refused with nothing written
+      - name: epoch restamp takes the epoch's own frequency (R1-amendment1, Gregg 2026-08-13) - coadd.epoch_standard_header sets RESTFRQ and CRVAL3 from the own Phase-2 source its HISTORY names (read from that file, not the epoch's cards; band edges stay cfg's); the archive publish re-stamps a pre-fix stamp by an atomic replace and refuses to replace an archived epoch whose frequency differs; D-ADMIT refuses the night; no provenance, no source or no usable source frequency is refused with nothing written
         run: python tests/test_epoch_restamp_own_restfrq.py
       - name: no memory maps (R-GREGG-20261117-NO-MMAP-OF-LUSTRE-FILES-READ-OR-WRITE)
         run: python tests/test_no_mmap.py

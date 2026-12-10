@@ -11,20 +11,27 @@ center 52,445,232.0 Hz) then failed the content tests that compare RESTFRQ with 
 (lib/masters/tests.py header_own_beam for coadd_epoch, admitted_header for admitted_epoch).
 
 Asserts, on products written through the real write path (save_epoch_residual, then epoch_standard_header; no archive inputs):
-  (i)   wideband: a Green epoch whose own source RESTFRQ differs from cfg's Green center gets that value in RESTFRQ through
-        the restamp - read from the source its HISTORY names under the night's Science dir, also when the epoch's own card
-        holds cfg's center (as one stamped before the fix does), while CRVAL3 is cfg's band center and FREQ_MIN / FREQ_MAX / CDELT3 / BANDWDTH are cfg's exact band edges,
-        each under its own comment; the stamped product passes header_own_beam and admitted_header against its source;
-  (ii)  subband: a 50 MHz epoch keeps its own RESTFRQ, for the value an archived Phase-2 image carries (52,445,232.0 Hz, the
-        RESTFRQ the pre-2026-12 cfg wrote) and for the WSClean channel-axis center of the same image (52,433,349.609375 Hz
-        CRVAL3); whatever cfg's center is, at least one of the two differs from it, so the keep is not a coincidence with cfg;
+  (i)   wideband: a Green epoch whose own source RESTFRQ (= its frequency axis) differs from cfg's Green center gets the
+        source's RESTFRQ and frequency axis (CRVAL3) through the restamp - read from the source its HISTORY names under the
+        night's Science dir, also when the epoch's own cards hold cfg's center (as one stamped before the fix does), while
+        FREQ_MIN / FREQ_MAX / CDELT3 / BANDWDTH are cfg's exact band edges; the stamped product passes header_own_beam and
+        admitted_header against its source;
+  (ii)  subband: a 50 MHz epoch gets its source's RESTFRQ, for the value an archived Phase-2 image carries (52,445,232.0 Hz,
+        the RESTFRQ the pre-2026-12 cfg wrote) and for the WSClean channel-axis center of the same image (52,433,349.609375 Hz),
+        and in CRVAL3 the source's frequency axis (that WSClean center) - both cards mirror the source, not cfg;
   (iii) REFUSED (coadd.EpochHeaderRefusal, a RuntimeError) before anything is written - no fallback to the epoch's card or
         cfg: an epoch product without its own-source provenance (BEAMSRC 'epoch' and the HISTORY line naming its per-epoch
         source for its Stokes, as save_epoch_residual writes them); no Science dir; the named source not found there; a
-        source with no RESTFRQ, or a non-numeric or non-positive one; two copies of the source that disagree;
+        source with no RESTFRQ, or a non-numeric or non-positive one; a source whose frequency axis is not a number; two
+        copies of the source that disagree; a caller-given source (D-ADMIT's own_src) whose name is not the HISTORY's;
   (v)   the archive publish's stamp (coadd.epoch_publish_stamp): an epoch stamped before whose RESTFRQ is cfg's center (the
-        pre-fix stamp) is stamped again with its own source's value; one whose RESTFRQ is already its own source's is left
-        byte for byte as it was.
+        pre-fix stamp) is stamped again with its own source's values, through a copy that replaces the file in one rename (a
+        reader holding the old file still reads the old bytes; no temporary file left); one whose RESTFRQ and CRVAL3 are
+        already its own source's is left as it was (same bytes, same inode);
+  (vi)  the LAST HISTORY line naming a per-epoch source wins (a re-headered product), and a caller-given own_src is used
+        without a Science dir;
+  (vii) coadd.refuse_archive_frequency_rewrite: an archived epoch whose RESTFRQ or CRVAL3 differs from the stamped one is
+        not replaced (RuntimeError); an identical one or a new destination passes.
   (iv)  D-ADMIT: a refused stamp inside core/placement.atomic_many places none of the night's products and leaves no
         temporary file, and admit_stages catches coadd.EpochHeaderRefusal around that block and refuses the night by name
         (gate 'admit.epoch_header') instead of ending the stage.
@@ -119,41 +126,43 @@ def _sci(src):
     return os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(src))))
 
 
-def _assert_kept(ep, scope, own_hz):
+def _assert_kept(ep, scope, own_hz, axis_hz=None):
     h = fits.getheader(ep)
     lo, hi, c = _band(scope)
+    axis_hz = own_hz if axis_hz is None else axis_hz
     assert float(h['RESTFRQ']) == own_hz, f'RESTFRQ {h["RESTFRQ"]!r} is not the own source value {own_hz!r}'
-    assert float(h['CRVAL3']) == c, f'CRVAL3 {h["CRVAL3"]!r} is not cfg\'s band center {c!r}'
+    assert float(h['CRVAL3']) == axis_hz, f'CRVAL3 {h["CRVAL3"]!r} is not the own source frequency axis {axis_hz!r}'
     assert h['CTYPE3'] == 'FREQ', h.get('CTYPE3')
     for k, v in (('FREQ_MIN', lo), ('FREQ_MAX', hi), ('CDELT3', hi - lo), ('BANDWDTH', hi - lo)):
         assert float(h[k]) == v, f'{k} {h[k]!r} is not cfg\'s exact band value {v!r}'
     assert h.get('BEAMSRC') == 'epoch', h.get('BEAMSRC')
     assert h.get('PRODNAME'), 'no PRODNAME stamped'
     assert h.comments['RESTFRQ'] == "[Hz] the epoch's own Phase-2 source RESTFRQ", h.comments['RESTFRQ']
-    assert h.comments['CRVAL3'] == '[Hz] Band center frequency', h.comments['CRVAL3']
+    assert h.comments['CRVAL3'] == '[Hz] own Phase-2 source frequency axis', h.comments['CRVAL3']
 
 
 def test_wideband_keeps_own_restfrq():
-    """(i) Green: own RESTFRQ/CRVAL3 kept; band edges are cfg's; header_own_beam and admitted_header pass."""
+    """(i) Green: RESTFRQ and CRVAL3 from the own source; band edges are cfg's; header_own_beam and admitted_header pass."""
     tmp = tempfile.mkdtemp(prefix='epochfreq_')
     try:
         ep, src = _cell(tmp, 'Green', GREEN_OWN_HZ)
         _lo, _hi, center = _band('Green')
         assert abs(center - GREEN_OWN_HZ) > 1.0, ('the case does not bite: cfg Green center equals the own value', center)
-        fits.setval(ep, 'RESTFRQ', value=center)              # the epoch's own card as a pre-fix stamp left it: the value
+        fits.setval(ep, 'RESTFRQ', value=center)              # the epoch's own cards as a pre-fix stamp left them: the values
+        fits.setval(ep, 'CRVAL3', value=center)
         cfp.epoch_standard_header(ep, 'Green', 'I', LST, sci_dir=_sci(src))   # must come from the source, not the card
         _assert_kept(ep, 'Green', GREEN_OWN_HZ)
         ok, n, detail = MT.header_own_beam(ep)
         assert ok and 'equal to own source' in detail, f'header_own_beam: {ok} {n} {detail}'
         ok, n, detail = MT.admitted_header(ep, source=src)
         assert ok and 'equal to its source' in detail, f'admitted_header: {ok} {n} {detail}'
-        print(f'      Green: RESTFRQ = {GREEN_OWN_HZ} Hz kept, CRVAL3 = cfg center {center} Hz; {detail}')
+        print(f'      Green: RESTFRQ = CRVAL3 = {GREEN_OWN_HZ} Hz from the source (cfg center {center} Hz); {detail}')
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
 def test_subband_keeps_own_restfrq():
-    """(ii) 50 MHz: the own RESTFRQ is kept for the old-cfg value and for the WSClean center (one differs from cfg)."""
+    """(ii) 50 MHz: RESTFRQ = the source's (old-cfg value or WSClean center), CRVAL3 = the source's axis (WSClean)."""
     _lo, _hi, center = _band('50MHz')
     vals = (SB50_OLD_CFG_HZ, SB50_WSCLEAN_HZ)
     assert any(abs(v - center) > 1.0 for v in vals), ('neither value differs from cfg 50 MHz center', center)
@@ -162,12 +171,12 @@ def test_subband_keeps_own_restfrq():
         try:
             ep, src = _cell(tmp, '50MHz', own, crval3_hz=SB50_WSCLEAN_HZ)
             cfp.epoch_standard_header(ep, '50MHz', 'I', LST, sci_dir=_sci(src))
-            _assert_kept(ep, '50MHz', own)
+            _assert_kept(ep, '50MHz', own, SB50_WSCLEAN_HZ)
             ok, n, detail = MT.header_own_beam(ep)
             assert ok and 'equal to own source' in detail, f'header_own_beam: {ok} {n} {detail}'
             ok, n, detail = MT.admitted_header(ep, source=src)
             assert ok, f'admitted_header: {ok} {n} {detail}'
-            print(f'      50MHz: RESTFRQ = {own} Hz kept, CRVAL3 = cfg center {center} Hz')
+            print(f'      50MHz: RESTFRQ = {own} Hz, CRVAL3 = {SB50_WSCLEAN_HZ} Hz, both the source\'s (cfg center {center} Hz)')
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -193,7 +202,7 @@ def _bare_epoch(path, beamsrc='epoch', history='I'):
     return path
 
 
-def _source(sci, restfrq, sub=('Green', 'I', 'deep')):
+def _source(sci, restfrq, sub=('Green', 'I', 'deep'), name=SRCNAME, crval3=None):
     d = os.path.join(sci, *sub)
     os.makedirs(d, exist_ok=True)
     h = fits.Header()
@@ -201,7 +210,11 @@ def _source(sci, restfrq, sub=('Green', 'I', 'deep')):
         h[k] = v
     if restfrq is not None:
         h['RESTFRQ'] = restfrq
-    fits.writeto(os.path.join(d, SRCNAME), np.zeros((4, 4), dtype=np.float32), h, overwrite=True)
+    if crval3 is not None:
+        h['CTYPE3'] = 'FREQ'
+        h['CRVAL3'] = crval3
+    fits.writeto(os.path.join(d, name), np.zeros((4, 4), dtype=np.float32), h, overwrite=True)
+    return os.path.join(d, name)
 
 
 def test_refusals():
@@ -213,24 +226,34 @@ def test_refusals():
                  'BEAMSRC template': (dict(beamsrc='template'), GREEN_OWN_HZ, 'own-source provenance'),
                  'no HISTORY line': (dict(history=None), GREEN_OWN_HZ, 'own-source provenance'),
                  'HISTORY for V only': (dict(history='V'), GREEN_OWN_HZ, 'own-source provenance'),
-                 'no Science dir': ({}, 'nosci', 'not found under'),
-                 'source not found': ({}, 'nosrc', 'not found under'),
+                 'no Science dir': ({}, 'nosci', 'not found'),
+                 'source not found': ({}, 'nosrc', 'not found'),
                  'source RESTFRQ missing': ({}, None, 'finite, positive RESTFRQ'),
                  'source RESTFRQ not a number': ({}, 'none', 'finite, positive RESTFRQ'),
                  'source RESTFRQ zero': ({}, 0.0, 'finite, positive RESTFRQ'),
-                 'two copies disagree': ({}, 'two', 'disagree')}
+                 'source frequency axis not a number': ({}, 'badaxis', 'no usable frequency axis'),
+                 'two copies disagree': ({}, 'two', 'disagree'),
+                 'own_src not the HISTORY\'s': ({}, 'othersrc', 'not ')}
         for i, (label, (kw, src_f, want)) in enumerate(cases.items()):
             sci = os.path.join(tmp, f'sci{i}')
             os.makedirs(sci)
             if src_f == 'two':
                 _source(sci, GREEN_OWN_HZ)
                 _source(sci, GREEN_OWN_HZ * (1 + 1e-6), sub=('Green', 'I'))
+            elif src_f == 'badaxis':
+                _source(sci, GREEN_OWN_HZ, crval3='x')
+            elif src_f == 'othersrc':
+                _source(sci, GREEN_OWN_HZ)
+                other = _source(sci, GREEN_OWN_HZ, name='Green_other.fits')
             elif src_f not in ('nosci', 'nosrc'):
                 _source(sci, src_f)
             ep = _bare_epoch(os.path.join(tmp, f'{DATE}_I_epoch_Green_{i}.fits'), **kw)
             before = open(ep, 'rb').read()
             try:
-                cfp.epoch_standard_header(ep, 'Green', 'I', LST, sci_dir=None if src_f == 'nosci' else sci)
+                if src_f == 'othersrc':
+                    cfp.epoch_standard_header(ep, 'Green', 'I', LST, own_src=other)
+                else:
+                    cfp.epoch_standard_header(ep, 'Green', 'I', LST, sci_dir=None if src_f == 'nosci' else sci)
                 raise AssertionError(f'{label}: stamped instead of refused')
             except cfp.EpochHeaderRefusal as e:
                 assert isinstance(e, RuntimeError) and want in str(e) and 'REFUSING' in str(e), (label, str(e))
@@ -246,23 +269,88 @@ def test_refusals():
 
 
 def test_publish_stamp_restamps_a_prefix_stamp():
-    """(v) epoch_publish_stamp: a stamped epoch holding cfg's center is stamped again; a correct one is left untouched."""
+    """(v) epoch_publish_stamp: a stamped epoch holding cfg's center is stamped again through an atomic replace; a correct
+    one is left untouched."""
     tmp = tempfile.mkdtemp(prefix='epochfreq_')
     try:
         ep, src = _cell(tmp, 'Green', GREEN_OWN_HZ)
         center = _band('Green')[2]
         name = cfp.epoch_standard_header(ep, 'Green', 'I', LST, sci_dir=_sci(src))
-        fits.setval(ep, 'RESTFRQ', value=center)                             # the pre-fix stamp's RESTFRQ
+        fits.setval(ep, 'RESTFRQ', value=center)                             # the pre-fix stamp's RESTFRQ and CRVAL3
+        fits.setval(ep, 'CRVAL3', value=center)
         assert fits.getheader(ep).get('PRODNAME') == name
-        got = cfp.epoch_publish_stamp(ep, fits.getheader(ep), 'Green', 'I', LST, None, None, _sci(src))
+        old_bytes, old_ino = open(ep, 'rb').read(), os.stat(ep).st_ino
+        reader = open(ep, 'rb')                                              # a concurrent reader of the old file
+        try:
+            got = cfp.epoch_publish_stamp(ep, fits.getheader(ep), 'Green', 'I', LST, None, None, _sci(src))
+            assert reader.read() == old_bytes, 'the reader of the old file saw a rewritten file (not an atomic replace)'
+        finally:
+            reader.close()
         assert got == name, (got, name)
-        assert float(fits.getheader(ep)['RESTFRQ']) == GREEN_OWN_HZ, fits.getheader(ep)['RESTFRQ']
-        before = open(ep, 'rb').read()
+        assert os.stat(ep).st_ino != old_ino, 'the stamp rewrote the file in place'
+        hh = fits.getheader(ep)
+        assert float(hh['RESTFRQ']) == GREEN_OWN_HZ and float(hh['CRVAL3']) == GREEN_OWN_HZ, (hh['RESTFRQ'], hh['CRVAL3'])
+        left = [f for f in os.listdir(os.path.dirname(ep)) if f.endswith('.tmp')]
+        assert left == [], f'temporary files left: {left}'
+        before, ino = open(ep, 'rb').read(), os.stat(ep).st_ino
         got = cfp.epoch_publish_stamp(ep, fits.getheader(ep), 'Green', 'I', LST, None, None, _sci(src))
-        assert got == name and open(ep, 'rb').read() == before, 'a correct stamp was rewritten'
+        assert got == name and open(ep, 'rb').read() == before and os.stat(ep).st_ino == ino, 'a correct stamp was rewritten'
         ok, n, detail = MT.header_own_beam(ep)
         assert ok and 'equal to own source' in detail, detail
-        print(f'      a pre-fix stamp (RESTFRQ {center} Hz) stamped again with {GREEN_OWN_HZ} Hz; a correct stamp left as it was')
+        print(f'      a pre-fix stamp (RESTFRQ = CRVAL3 = {center} Hz) stamped again with {GREEN_OWN_HZ} Hz by an atomic '
+              f'replace (old reader unaffected); a correct stamp left as it was')
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_last_history_line_and_own_src():
+    """(vi) the last HISTORY line naming a source wins; own_src is used without a Science dir."""
+    tmp = tempfile.mkdtemp(prefix='epochfreq_')
+    try:
+        sci = os.path.join(tmp, 'sci')
+        _source(sci, GREEN_OWN_HZ * (1 + 1e-4), name='Green_old_image.fits')    # the earlier image, another frequency
+        new = _source(sci, GREEN_OWN_HZ)
+        ep = os.path.join(tmp, f'{DATE}_I_epoch_Green.fits')
+        h = fits.Header()
+        for k, v in BEAM.items():
+            h[k] = v
+        h['RESTFRQ'] = GREEN_OWN_HZ * (1 + 1e-4)
+        h['DATE-OBS'], h['DATE-END'], h['INTTIME'] = '2024-12-29T11:19:33.000', '2024-12-29T12:19:04.000', 3571.0
+        h['BEAMSRC'] = 'epoch'
+        h.add_history('Beam+RESTFRQ (I) from per-epoch source Green_old_image.fits [R1-amendment1]')
+        h.add_history(f'Beam+RESTFRQ (I) from per-epoch source {SRCNAME} [R1-amendment1]')
+        fits.writeto(ep, np.ones((8, 8), dtype=np.float32), h)
+        assert cfp.own_source_name(fits.getheader(ep), 'I') == SRCNAME
+        cfp.epoch_standard_header(ep, 'Green', 'I', LST, sci_dir=sci)
+        assert float(fits.getheader(ep)['RESTFRQ']) == GREEN_OWN_HZ, fits.getheader(ep)['RESTFRQ']
+        ep2 = _bare_epoch(os.path.join(tmp, f'{DATE}_I_epoch_Green_2.fits'))
+        cfp.epoch_standard_header(ep2, 'Green', 'I', LST, own_src=new)          # D-ADMIT's form: no Science dir
+        assert float(fits.getheader(ep2)['RESTFRQ']) == GREEN_OWN_HZ
+        print('      the last HISTORY line names the source used; own_src stamps without a Science dir')
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_archive_frequency_rewrite_refused():
+    """(vii) an archived epoch with another RESTFRQ/CRVAL3 is not replaced; an identical one or a new path passes."""
+    tmp = tempfile.mkdtemp(prefix='epochfreq_')
+    try:
+        def img(path, f):
+            h = fits.Header()
+            h['RESTFRQ'] = f
+            h['CRVAL3'] = f
+            fits.writeto(path, np.ones((4, 4), dtype=np.float32), h, overwrite=True)
+            return path
+        new = img(os.path.join(tmp, 'new.fits'), GREEN_OWN_HZ)
+        assert cfp.refuse_archive_frequency_rewrite(new, os.path.join(tmp, 'absent.fits')) is None
+        assert cfp.refuse_archive_frequency_rewrite(new, img(os.path.join(tmp, 'same.fits'), GREEN_OWN_HZ)) is None
+        old = img(os.path.join(tmp, 'old.fits'), _band('Green')[2])
+        try:
+            cfp.refuse_archive_frequency_rewrite(new, old)
+            raise AssertionError('an archived epoch with cfg\'s center would be replaced in place')
+        except RuntimeError as e:
+            assert 'REFUSING' in str(e) and 'RESTFRQ' in str(e) and 'CRVAL3' in str(e), str(e)
+        print('      an archived epoch with another RESTFRQ/CRVAL3 is refused; identical or new destinations pass')
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -282,7 +370,7 @@ def test_dadmit_refuses_the_night_not_the_stage():
             with placement.atomic_many(dests) as tmps:
                 for d in dests:
                     fits.writeto(tmps[d], dd, hd)
-                cfp.epoch_standard_header(tmps[dests[0]], 'Green', 'I', LST, sci_dir=tmp)
+                cfp.epoch_standard_header(tmps[dests[0]], 'Green', 'I', LST, own_src=os.path.join(tmp, SRCNAME))
             raise AssertionError('stamped instead of refused')
         except cfp.EpochHeaderRefusal:
             pass
@@ -305,7 +393,8 @@ def test_dadmit_refuses_the_night_not_the_stage():
 
 
 TESTS = [test_wideband_keeps_own_restfrq, test_subband_keeps_own_restfrq, test_refusals,
-         test_publish_stamp_restamps_a_prefix_stamp, test_dadmit_refuses_the_night_not_the_stage]
+         test_publish_stamp_restamps_a_prefix_stamp, test_last_history_line_and_own_src,
+         test_archive_frequency_rewrite_refused, test_dadmit_refuses_the_night_not_the_stage]
 
 
 def main():

@@ -578,18 +578,16 @@ def header_own_beam(path, **ctx):
                 probs.append(f'{k} not finite')
         except (KeyError, TypeError, ValueError):
             probs.append(f'{k} missing')
-    hist = ''.join(str(x) for x in h.get('HISTORY', []))
-    mm = re.search(r'Beam\+RESTFRQ \(' + m.group('st') + r'\) from per-epoch source (\S+?\.fits)', hist)
-    if not mm:
+    from exopipe.phase3.lib.masters import coadd as _co      # one definition of the own source (the stamp's)
+    srcname = _co.own_source_name(h, m.group('st'))
+    if not srcname:
         return False, len(probs) + 1, '; '.join(probs + ['no HISTORY naming the per-epoch source'])
-    srcname = mm.group(1)
     loc = locate(path, **ctx)
     W = _weights_rows(_weights_dir_for(loc)) or {}
     sci = W.get(m.group('date'), {}).get('sci_dir')
     checked = 'source not located (weights.csv sci_dir)'
     if sci and os.path.isdir(sci):
-        hits = glob.glob(os.path.join(sci, '*', '*', '*', srcname)) + glob.glob(os.path.join(sci, '*', '*', srcname)) \
-            + glob.glob(os.path.join(sci, '*', srcname))
+        hits = _co.own_source_hits(srcname, sci)
         if hits:
             sh = _hdr(hits[0])
             diff = [k for k in vals if not abs(vals[k] - float(sh.get(k, np.nan))) <= 1e-9 * max(abs(vals[k]), 1e-300)]
