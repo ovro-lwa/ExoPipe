@@ -3634,6 +3634,19 @@ def epoch_standard_header(src, fl, st, lst, sh=None, md=None):
     taper = 'Taper'; robust = -0.75 if st == 'I' else 0.0
     if not h.get('DATE-OBS'):
         raise RuntimeError(f"{lst} {fl}: epoch product {os.path.basename(src)} has no time block; REFUSING to archive")
+    # R1 amendment #1 (Gregg 2026-08-13): an epoch product carries the RESTFRQ of its OWN Phase-2 source (stamped by
+    # save_epoch_residual), never a fallback. write_standard_header's frequency block writes cfg's band center into RESTFRQ
+    # and CRVAL3; both are set back to the epoch's own frequency through ``extra``, which is applied after that block, so the
+    # WCS frequency agrees with RESTFRQ. FREQ_MIN, FREQ_MAX, CDELT3 and BANDWDTH stay cfg's exact band edges. (The card comment
+    # fits the 80-column card beside a 17-digit value; the HISTORY line of save_epoch_residual names the source and the ruling.)
+    try:
+        own_f = float(h['RESTFRQ'])
+    except (KeyError, TypeError, ValueError):
+        own_f = float('nan')
+    if not (np.isfinite(own_f) and own_f > 0):
+        raise RuntimeError(f"{lst} {fl}: epoch product {os.path.basename(src)} has no finite, positive RESTFRQ (its own "
+                           f"Phase-2 source frequency, R1 amendment #1); REFUSING to stamp it - no fallback to the cfg "
+                           f"band center")
     _eproc = (['dewarped', 'aligned'] + (['shflux'] if (sh or h.get('SHSCALE') is not None) else [])
               + (['mdewarp'] if (md or h.get('MDWARP') is not None) else []))
     name = build_name(fl, st, 'deep', taper, robust, proc=_eproc, lst=lst,
@@ -3642,7 +3655,10 @@ def epoch_standard_header(src, fl, st, lst, sh=None, md=None):
     write_standard_header(src, scope=fl, stokes=st, start=h.get('DATE-OBS'), end=h.get('DATE-END'),
                           inttime_s=h.get('INTTIME'), time_basis='epoch', beam=beam,
                           dewarped=True, aligned=True, msub=False,
-                          extra={'PRODNAME': (name, 'Phase 3 product name (grammar; CONTINUE cards)')}, validate=True)
+                          extra={'PRODNAME': (name, 'Phase 3 product name (grammar; CONTINUE cards)'),
+                                 'RESTFRQ': (own_f, "[Hz] the epoch's own Phase-2 source frequency"),
+                                 'CRVAL3': (own_f, "[Hz] the epoch's own Phase-2 source frequency")},
+                          validate=True)
     return name
 
 
