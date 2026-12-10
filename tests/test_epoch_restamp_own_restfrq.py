@@ -35,6 +35,10 @@ Asserts, on products written through the real write path (save_epoch_residual, t
   (iv)  D-ADMIT: a refused stamp inside core/placement.atomic_many places none of the night's products and leaves no
         temporary file, and admit_stages catches coadd.EpochHeaderRefusal around that block and refuses the night by name
         (gate 'admit.epoch_header') instead of ending the stage.
+  (viii) the archive publish (coadd._archive_publish_cell) stamps and checks every epoch before its first archive write: an
+        archived epoch whose frequency would change refuses the cell with nothing copied (no master, PB map, cell file or
+        epoch); the stamp copy of the working epoch goes through placement.copy_verified; without the conflict the cell
+        publishes.
 
 Run standalone:  python tests/test_epoch_restamp_own_restfrq.py
 Missing third-party packages are reported UNTESTED-IMPORT (with the reason), never silently skipped.
@@ -392,9 +396,77 @@ def test_dadmit_refuses_the_night_not_the_stage():
     print('      a refused stamp placed none of the night\'s products; admit_stages refuses the night (admit.epoch_header)')
 
 
+def test_publish_refusal_leaves_the_archive_untouched():
+    """(viii) _archive_publish_cell stamps and checks every epoch BEFORE its first archive write: an archived epoch whose
+    frequency would change refuses the cell with no master, PB map, cell file or epoch copied; the working epoch's stamp
+    copy is verified (placement.copy_verified); without the conflicting archived epoch the same cell publishes."""
+    from exopipe.phase3.core import placement
+    tmp = tempfile.mkdtemp(prefix='epochfreq_')
+    saved = (cfp._archive_root, cfp._epoch_content_check, placement.copy_verified,
+             os.environ.get('P3_ARCHIVE_RUN'), os.environ.get('P3_ARCHIVE_WRITE'))
+    calls = []
+    try:
+        ep, src = _cell(tmp, 'Green', GREEN_OWN_HZ)
+        final, sub = os.path.dirname(ep).replace('subtracted', 'coadd_final'), os.path.dirname(ep)
+        name = cfp.epoch_standard_header(ep, 'Green', 'I', LST, sci_dir=_sci(src))
+        center = _band('Green')[2]
+        fits.setval(ep, 'RESTFRQ', value=center)                             # the pre-fix stamp
+        fits.setval(ep, 'CRVAL3', value=center)
+        mh = fits.Header()
+        mh['PRODNAME'] = 'test_master_I_Green'
+        fits.writeto(os.path.join(final, 'I_deep_Taper_R075_Green.fits'), np.ones((8, 8), dtype=np.float32), mh)
+        root = os.path.join(tmp, 'archive')
+        run = 'Run_TEST_000000'
+        cfp._archive_root = lambda: root
+        cfp._epoch_content_check = lambda *a, **k: (True, 'test')
+        real_cv = placement.copy_verified
+
+        def spy(s, t, *a, **k):
+            calls.append((s, t))
+            return real_cv(s, t, *a, **k)
+        placement.copy_verified = spy
+        os.environ['P3_ARCHIVE_RUN'] = run
+        os.environ.pop('P3_ARCHIVE_WRITE', None)
+        dest = os.path.join(root, LST, DATE, run, 'Green', 'I', 'deep', name if name.endswith('.fits') else name + '.fits')
+        os.makedirs(os.path.dirname(dest))
+        ah = fits.Header()
+        ah['RESTFRQ'] = center
+        ah['CRVAL3'] = center
+        fits.writeto(dest, np.ones((8, 8), dtype=np.float32), ah)            # archived before the fix: cfg's center
+        archived = open(dest, 'rb').read()
+        try:
+            cfp._archive_publish_cell(final, sub, LST, 'Green')
+            raise AssertionError('an archived epoch would be replaced with another frequency')
+        except RuntimeError as e:
+            assert 'REFUSING' in str(e), str(e)
+        cdir = os.path.join(root, 'Coadd', run, LST, 'Green')
+        assert not os.path.exists(cdir), f'the refused publish wrote cell products first: {os.listdir(cdir)}'
+        assert open(dest, 'rb').read() == archived, 'the archived epoch was changed'
+        assert sorted(os.listdir(os.path.dirname(dest))) == [os.path.basename(dest)], os.listdir(os.path.dirname(dest))
+        assert any(s == ep and os.path.dirname(t) == sub for s, t in calls), \
+            f'the stamp copy of the working epoch did not go through placement.copy_verified: {calls}'
+        assert float(fits.getheader(ep)['RESTFRQ']) == GREEN_OWN_HZ                     # the working copy was stamped
+        os.remove(dest)
+        n = cfp._archive_publish_cell(final, sub, LST, 'Green')
+        assert n == 3, n                                                     # master + weights.csv + epoch
+        assert sorted(os.listdir(cdir)) == ['test_master_I_Green.fits', 'weights.csv'], os.listdir(cdir)
+        assert float(fits.getheader(dest)['RESTFRQ']) == GREEN_OWN_HZ
+        print('      a publish refused at an epoch wrote nothing to the archive (no master, no cell file, the archived '
+              'epoch unchanged); the stamp copy was verified; the same cell publishes once the conflict is gone')
+    finally:
+        cfp._archive_root, cfp._epoch_content_check, placement.copy_verified = saved[:3]
+        for k, v in (('P3_ARCHIVE_RUN', saved[3]), ('P3_ARCHIVE_WRITE', saved[4])):
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 TESTS = [test_wideband_keeps_own_restfrq, test_subband_keeps_own_restfrq, test_refusals,
          test_publish_stamp_restamps_a_prefix_stamp, test_last_history_line_and_own_src,
-         test_archive_frequency_rewrite_refused, test_dadmit_refuses_the_night_not_the_stage]
+         test_archive_frequency_rewrite_refused, test_dadmit_refuses_the_night_not_the_stage,
+         test_publish_refusal_leaves_the_archive_untouched]
 
 
 def main():

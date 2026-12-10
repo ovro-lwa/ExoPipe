@@ -3724,7 +3724,6 @@ def epoch_publish_stamp(src, h, fl, st, lst, sh, md, sci_dir):
     subtracted/ is stamped again. The stamp is written to a copy that replaces ``src`` in one rename (core/placement.atomic),
     so a reader of ``src`` sees the old file or the new one, never a header half rewritten. The own source is read once.
     Returns the product name; EpochHeaderRefusal when the own source cannot be read."""
-    import shutil
     from exopipe.phase3.core import placement
     own_f, own_ax, own_src = _own_source_freq(src, h, st, lst, fl, sci_dir=sci_dir)
     name = h.get('PRODNAME')
@@ -3734,7 +3733,7 @@ def epoch_publish_stamp(src, h, fl, st, lst, sh, md, sci_dir):
         print(f"  {lst} {fl}: {os.path.basename(src)} RESTFRQ {h.get('RESTFRQ')!r} / CRVAL3 {h.get('CRVAL3')!r} Hz are not its "
               f"own source's ({own_f!r} / {own_ax!r} Hz, {os.path.basename(own_src)}; R1 amendment #1) - stamped again")
     with placement.atomic(src) as tmp:
-        shutil.copyfile(src, tmp)
+        placement.copy_verified(src, tmp)           # size + md5 checked (a short copy is refused, never stamped)
         return epoch_standard_header(tmp, fl, st, lst, sh=sh, md=md, _own=(own_f, own_ax))
 
 
@@ -3797,29 +3796,11 @@ def _archive_publish_cell(final_dir, sub_dir, lst, fl):
     for f in (f'PB_deep_{fl}.fits', f'PB_deep_R075_{fl}.fits'):
         if os.path.exists(f'{final_dir}/{f}'):
             _PBA.refuse_pb_map_header(f'{final_dir}/{f}')
-    n = 0
-    for f in sorted(os.listdir(final_dir)):
-        src = f'{final_dir}/{f}'
-        if f.endswith('.fits') and _MASTER_RE.match(f):
-            name = fits.getheader(src).get('PRODNAME')
-            if not name:
-                raise RuntimeError(f"{lst} {fl}: {f} has no PRODNAME - not stamped; REFUSING to archive")
-            _atomic_copy(src, f'{cdir}/{name if name.endswith(".fits") else name + ".fits"}'); n += 1
-        elif f in (f'PB_deep_{fl}.fits', f'PB_deep_R075_{fl}.fits') + ARCHIVED_CELL_FILES:   # one PB map per robust (2026-10-01)
-            _atomic_copy(src, f'{cdir}/{f}'); n += 1
-    loo = f'{final_dir}/loo'
-    if os.path.isdir(loo):
-        for f in sorted(os.listdir(loo)):
-            l = _LOO_RE.match(f)
-            if not l:
-                continue
-            name = fits.getheader(f'{loo}/{f}').get('PRODNAME')
-            if not name:
-                raise RuntimeError(f"{lst} {fl}: LOO {f} has no PRODNAME; REFUSING to archive")
-            _atomic_copy(f'{loo}/{f}', f"{_archive_root()}/{lst}/{l['date']}/{run}/{fl}/{l['st']}/deep/{name if name.endswith('.fits') else name + '.fits'}"); n += 1
     # aligned epoch images: the '_epoch_' product of subtracted/ = the flux-corrected, master-aligned epoch (CORRECTED
     # 2026-09-30: this used to publish '_clean_', which is epoch - master - striation model, under the epoch name),
-    # each passing _epoch_content_check before it is written.
+    # each passing _epoch_content_check before it is written. Every epoch is stamped (its working copy only) and checked -
+    # content check, no in-place frequency rewrite of an archived epoch (R1 amendment #1) - BEFORE anything is copied into
+    # the archive, so a refusal leaves the archive cell as it was (PR #222 review: not new masters beside old epochs).
     # Only epochs in the generation's own record (weights.csv) are archived: a product left in
     # subtracted/ by a previous generation for a night with no current input (02h 2025-01-02,
     # INPUT-PROVENANCE 2026-09-05) is a stale derivative - logged, never archived.
@@ -3845,6 +3826,7 @@ def _archive_publish_cell(final_dir, sub_dir, lst, fl):
         _gate_fail = _NGp.failed_dates(final_dir)
     except FileNotFoundError:
         _gate_fail = set()
+    epochs = []                                         # (working epoch, archive destination), placed after the masters
     if os.path.isdir(sub_dir):
         for f in sorted(os.listdir(sub_dir)):
             e = _EPOCH_RE.match(f)
@@ -3869,7 +3851,29 @@ def _archive_publish_cell(final_dir, sub_dir, lst, fl):
                 raise RuntimeError(f'{lst} {fl}: {f} fails the epoch content check ({_why}); REFUSING to archive it as the epoch image')
             dest = f"{_archive_root()}/{lst}/{e['date']}/{run}/{fl}/{st}/deep/{name if name.endswith('.fits') else name + '.fits'}"
             refuse_archive_frequency_rewrite(src, dest)
-            _atomic_copy(src, dest); n += 1
+            epochs.append((src, dest))
+    n = 0
+    for f in sorted(os.listdir(final_dir)):
+        src = f'{final_dir}/{f}'
+        if f.endswith('.fits') and _MASTER_RE.match(f):
+            name = fits.getheader(src).get('PRODNAME')
+            if not name:
+                raise RuntimeError(f"{lst} {fl}: {f} has no PRODNAME - not stamped; REFUSING to archive")
+            _atomic_copy(src, f'{cdir}/{name if name.endswith(".fits") else name + ".fits"}'); n += 1
+        elif f in (f'PB_deep_{fl}.fits', f'PB_deep_R075_{fl}.fits') + ARCHIVED_CELL_FILES:   # one PB map per robust (2026-10-01)
+            _atomic_copy(src, f'{cdir}/{f}'); n += 1
+    loo = f'{final_dir}/loo'
+    if os.path.isdir(loo):
+        for f in sorted(os.listdir(loo)):
+            l = _LOO_RE.match(f)
+            if not l:
+                continue
+            name = fits.getheader(f'{loo}/{f}').get('PRODNAME')
+            if not name:
+                raise RuntimeError(f"{lst} {fl}: LOO {f} has no PRODNAME; REFUSING to archive")
+            _atomic_copy(f'{loo}/{f}', f"{_archive_root()}/{lst}/{l['date']}/{run}/{fl}/{l['st']}/deep/{name if name.endswith('.fits') else name + '.fits'}"); n += 1
+    for src, dest in epochs:                            # stamped and checked above, before the first archive write
+        _atomic_copy(src, dest); n += 1
     print(f"  {lst} {fl}: {n} products written to the archive tree ({_archive_root()}, {run})")
     return n
 
