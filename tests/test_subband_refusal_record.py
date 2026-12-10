@@ -434,6 +434,43 @@ def test_image_stage_hour_v_frame_refuses(tmp_path, monkeypatch):
     assert cmds == [], 'chgcentre ran on a refused hour'
 
 
+def test_image_stage_primary_beam_frequency_refusal_refuses(tmp_path, monkeypatch):
+    """pb_correct.FrequencyRefused (an image whose header names no usable frequency, 2026-12-10) refuses the subband
+    through refuse_subband (both records, exit 3); any other PB failure is still printed and the stage goes on."""
+    PS, args, work, archive, cmds = _image_env(monkeypatch, tmp_path, run_to_end=True)
+    import numpy as np
+    from astropy.io import fits
+
+    def run_subprocess(cmd, description):                           # imaging writes one image per call, as wsclean
+        cmds.append(description)
+        if description.startswith('Imaging'):
+            fits.writeto(cmd[cmd.index('-name') + 1] + '-image.fits', np.zeros((2, 2), dtype=np.float32), overwrite=True)
+    monkeypatch.setattr(PS, 'run_subprocess', run_subprocess)
+
+    class FrequencyRefused(ValueError):
+        pass
+    calls = []
+
+    def apply_pb_correction(img):
+        calls.append(img)
+        raise FrequencyRefused(f'[PB-Correct] {img}: no frequency in the header: refused')
+    monkeypatch.setattr(PS, 'FrequencyRefused', FrequencyRefused)
+    monkeypatch.setattr(PS, 'apply_pb_correction', apply_pb_correction)
+    assert _exit(lambda: PS.run_stage_image(args)) == 3
+    assert len(calls) == 1 and sum(c.startswith('Imaging') for c in cmds) == 1, (calls, cmds)
+    w, a = _records(work, archive)
+    assert w == a and w['step'] == 'primary beam correction' and 'no frequency in the header' in w['reason'], w
+    assert w['stage'] == 'image' and w['kind'] == 'gate' and not w.get('traceback'), w
+
+    # any other failure of the PB step: printed, the stage goes on to its archive step (no record)
+    (tmp_path / 'other').mkdir()
+    PS2, args2, work2, archive2, cmds2 = _image_env(monkeypatch, tmp_path / 'other', run_to_end=True)
+    monkeypatch.setattr(PS2, 'run_subprocess', run_subprocess)
+    monkeypatch.setattr(PS2, 'apply_pb_correction', lambda img: calls.append(img) or 1 / 0)
+    PS2.run_stage_image(args2)
+    assert len(calls) > 1 and not os.path.exists(os.path.join(work2, EX.REFUSAL_RECORD)), calls
+
+
 def test_a_new_image_attempt_removes_the_work_record_and_keeps_the_archive_record_until_archiving(tmp_path, monkeypatch):
     PS, args, work, archive, cmds = _image_env(monkeypatch, tmp_path)
     _refused(work, 1000)
