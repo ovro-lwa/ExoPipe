@@ -16,9 +16,12 @@ on a production file with no context (``exopipe3 verify <class> <file>``); the s
                           into Master units after the stack, its md5-checked frame-unit original (sublst_cube_units, in place)
   sublst_window           sublst_<cell>_<sb>_<S>_w<k>.fits: header census (FLUXBAKE, FTBASIS, PRODUCT, TEFFSEC, pixel factor =
                           the master's B, FLUXDC = the I record) - the CENSUS of production test (a); the time block, NFRAMES and
-                          NOISEMED against the admission rows; NaN mask = (frame count == 0) on the _nframes sibling
-  sublst_window_nframes   _nframes.fits: integer counts 0 .. NFRAMES, no flux cards
-  sublst_window_pb        _pb.fits: finite, within masters_snapshot.PB_LIBRARY_VALUE_RANGE, PBWIN0/1 = LSTW0/1 -+ T/120, no flux cards
+                          NOISEMED against the admission rows; NaN mask = (frame count == 0) on the _nframes sibling; the
+                          night's own frequency (RESTFRQ/FREQAXIS/FREQSRC in the subband, from a Phase-1 frame of the night,
+                          equal in I and V; Gregg 2026-12-11)
+  sublst_window_nframes   _nframes.fits: integer counts 0 .. NFRAMES, no flux cards, no frequency cards
+  sublst_window_pb        _pb.fits: finite, within masters_snapshot.PB_LIBRARY_VALUE_RANGE, PBWIN0/1 = LSTW0/1 -+ T/120, no flux
+                          or frequency cards
   sublst_window_master    <LST>_masters/<sb>/<S>/sublst_master_*_w<k>.fits: COADDOP, NCOADD = weighted nights (>= 2), CONSTDIG,
                           HISTORY constituents, weights = the frozen deep record (in_master 0 or vetoed -> 0), no excluded night
                           with weight (loo:93-134; R-RAT2-H1-hygiene)
@@ -51,6 +54,7 @@ from exopipe.phase3.core.validate import content_test
 _WIN_RE = re.compile(r'^sublst_(?P<lst>\d\dh)_(?P<night>\d{4}-\d\d-\d\d)_(?P<band>\d+MHz|Red|Green|Blue|Full)_(?P<S>[IV])'
                      r'_w(?P<k>\d)(?P<sfx>_nframes|_pb|_resid_loo)?\.fits$')
 _MASTER_RE = re.compile(r'^sublst_master_(?P<lst>\d\dh)_(?P<band>\d+MHz|Red|Green|Blue|Full)_(?P<S>[IV])_w(?P<k>\d)\.fits$')
+_FREQ_CARDS = ('RESTFRQ', 'FREQAXIS', 'FREQSRC')       # products.CARRIED_FREQ_CARDS: one night's own frequency (2026-12-11)
 _FLUX_CARDS = ('FLUXBAKE', 'FLUXDC', 'FLUXDCN', 'FLUXDCF', 'SHSCALE', 'FLUXCORR', 'FLUXABS', 'FLUXBND', 'FLUXVER')
 ADMISSION_COLUMNS = ['ts', 'ts_int', 'date_obs', 't_mid_unix', 'lst_min', 'window', 'finite_frac', 'beam_area_deg2',
                      'noise_jyb', 'sun_elev_deg', 'sun_branch', 'used', 'refused']        # phase3_sublst_stack.py:398-405
@@ -417,6 +421,79 @@ def window_header_census(path, **ctx):
 
 
 @content_test('sublst_window')
+def window_own_frequency(path, **ctx):
+    """The night's own frequency (Gregg 2026-12-11: "a product made from one night's image carries that image's own
+    frequency"; clv15 phase3_sublst_stack.night_own_frequency): RESTFRQ, FREQAXIS and FREQSRC present and in the correlator
+    band (products.carried_frequency), both values inside the window's subband (cfg SUBBAND_FREQ_HZ lo..hi), FREQSRC an archived
+    Phase-1 10-s frame of that subband (<sb>-*-Snapshot-<YYYYMMDD_HHMMSS>-image.fits[.fz|.fs]) taken within a day of the
+    night's date, found in a run of the night (core.inputs.frame_root; the pinned run when several hold it) and whose header
+    read now gives products.own_frequency = the window's RESTFRQ and FREQAXIS (relative 1e-9); the window of the other Stokes, when it exists, carries the same RESTFRQ and FREQAXIS (relative 1e-9); the
+    _nframes and _pb maps carry none of the three cards (a count or PB map has no night's frequency)."""
+    from datetime import date, timedelta
+    from exopipe.common import phase2_config as p2
+    from exopipe.phase3.core import products
+    d = _parse_window(path)
+    h = _hdr(path)
+    try:
+        f = products.carried_frequency(h, os.path.basename(path))
+    except products.OwnFrequencyRefused as e:
+        return False, None, str(e)
+    problems = []
+    band = p2.SUBBAND_FREQ_HZ.get(d['band'])
+    if band is None:
+        problems.append(f"{d['band']} is not a subband of cfg SUBBAND_FREQ_HZ")
+    elif not all(band['lo'] <= f[k] <= band['hi'] for k in ('RESTFRQ', 'CRVAL3')):
+        problems.append(f"RESTFRQ {f['RESTFRQ']} / FREQAXIS {f['CRVAL3']} Hz outside {d['band']} "
+                        f"{band['lo']:.0f}..{band['hi']:.0f} Hz")
+    m = re.match(r'^' + re.escape(d['band']) + r'-[A-Za-z]+-Snapshot-(\d{8})_\d{6}-image\.fits(\.fz|\.fs)?$', f['FREQSRC'])
+    n0 = date.fromisoformat(d['night'])
+    if not m or not any(m.group(1) == (n0 + timedelta(days=x)).strftime('%Y%m%d') for x in (-1, 0, 1)):
+        problems.append(f"FREQSRC {f['FREQSRC']!r} is not a Phase-1 {d['band']} 10-s frame of the night {d['night']}")
+    else:
+        # the named frame itself, read now (an independent read, not the writer's): a run of the night holding it must give
+        # products.own_frequency = the window's values (relative 1e-9); the pinned run when several hold the name
+        from exopipe.phase3.core import inputs
+        night_dir = os.path.join(inputs.frame_root(d['lst'], d['night']), d['lst'], d['night'])
+        runs = sorted(r for r in (os.listdir(night_dir) if os.path.isdir(night_dir) else []) if r.startswith('Run_'))
+        hits = [os.path.join(night_dir, r, d['band'], sub, f['FREQSRC']) for r in runs for sub in ('snapshots', 'snapshots_clean')]
+        hits = [q for q in hits if os.path.isfile(q)]
+        pin = inputs.phase1_run_pin(d['lst'], d['night'])
+        if len(hits) > 1 and any(f'/{pin}/' in q for q in hits):
+            hits = [q for q in hits if f'/{pin}/' in q]
+        own = []
+        for q in hits:
+            from astropy.io import fits
+            with fits.open(q, memmap=False, lazy_load_hdus=True) as hd:      # never memory-map (Gregg 2026-11-17)
+                fh = hd[1].header if len(hd) > 1 else hd[0].header
+            try:
+                own.append(products.own_frequency(fh, q))
+            except products.OwnFrequencyRefused as e:
+                problems.append(f'FREQSRC frame {q}: {e}')
+        if not hits:
+            problems.append(f"FREQSRC frame {f['FREQSRC']} not found in any run of {night_dir}")
+        elif own and not any(all(abs(o[k] - f[k]) <= 1e-9 * abs(f[k]) for k in ('RESTFRQ', 'CRVAL3')) for o in own):
+            problems.append(f"RESTFRQ/FREQAXIS {f['RESTFRQ']}/{f['CRVAL3']} Hz != the frame's own "
+                            f"{[(o['RESTFRQ'], o['CRVAL3']) for o in own]} ({hits})")
+    other = os.path.join(os.path.dirname(os.path.dirname(path)), 'IV'[d['S'] == 'I'],
+                         os.path.basename(path).replace(f"_{d['S']}_w{d['k']}", f"_{'IV'[d['S'] == 'I']}_w{d['k']}"))
+    if d['sfx'] == '' and os.path.isfile(other):
+        try:
+            g = products.carried_frequency(_hdr(other), os.path.basename(other))
+        except products.OwnFrequencyRefused as e:
+            g = None
+            problems.append(f'other Stokes window: {e}')
+        if g and any(abs(g[k] - f[k]) > 1e-9 * abs(f[k]) for k in ('RESTFRQ', 'CRVAL3')):
+            problems.append(f"other Stokes window {os.path.basename(other)} RESTFRQ/FREQAXIS {g['RESTFRQ']}/{g['CRVAL3']} "
+                            f"!= {f['RESTFRQ']}/{f['CRVAL3']} Hz")
+    for sib in (path[:-5] + '_nframes.fits', path[:-5] + '_pb.fits'):
+        if os.path.isfile(sib):
+            bad = [c for c in _FREQ_CARDS if c in _hdr(sib)]
+            if bad:
+                problems.append(f'{os.path.basename(sib)} carries frequency cards {bad}')
+    return _verdict(problems, f['RESTFRQ'], f"own frequency {f['RESTFRQ']:.3f} Hz from {f['FREQSRC']}")
+
+
+@content_test('sublst_window')
 def window_matches_admission(path, **ctx):
     """NFRAMES = the used admission rows of the window; DATE-OBS = the first one's date_obs; DATE-END = the last one's + T;
     MJD-MID = their 1/noise^2-weighted mean midpoint; NOISEMED = median(noise) / FLUXDC x pixel factor (test (a) :111-115)."""
@@ -475,7 +552,7 @@ def window_siblings(path, **ctx):
 
 @content_test('sublst_window_nframes')
 def nframes_counts(path, **ctx):
-    """Integer per-pixel counts, 0 <= count <= NFRAMES, some pixel > 0, no flux cards."""
+    """Integer per-pixel counts, 0 <= count <= NFRAMES, some pixel > 0, no flux cards, no frequency cards (2026-12-11)."""
     h = _hdr(path)
     a = _data(path)
     problems = []
@@ -487,13 +564,16 @@ def nframes_counts(path, **ctx):
     bad = [c for c in _FLUX_CARDS if c in h]
     if bad:
         problems.append(f'flux cards {bad} on a count map')
+    bad = [c for c in _FREQ_CARDS if c in h]
+    if bad:
+        problems.append(f'frequency cards {bad} on a count map (no night\'s frequency)')
     return _verdict(problems, int(a.max()), f'counts {a.min()}..{a.max()} of {nf} frames')
 
 
 @content_test('sublst_window_pb')
 def window_pb_values(path, **ctx):
     """The window model PB: finite, within masters_snapshot.PB_LIBRARY_VALUE_RANGE, some pixel above 0.1; PBWIN0/PBWIN1 =
-    LSTW0 - T/120 / LSTW1 + T/120 (phase3_sublst_stack.py:466-469); no flux cards."""
+    LSTW0 - T/120 / LSTW1 + T/120 (phase3_sublst_stack.py:466-469); no flux cards, no frequency cards (2026-12-11)."""
     h = _hdr(path)
     a = _data(path)
     lo, hi = _cfg().masters_snapshot.PB_LIBRARY_VALUE_RANGE
@@ -509,6 +589,9 @@ def window_pb_values(path, **ctx):
     bad = [c for c in _FLUX_CARDS if c in h]
     if bad:
         problems.append(f'flux cards {bad} on a PB map')
+    bad = [c for c in _FREQ_CARDS if c in h]
+    if bad:
+        problems.append(f'frequency cards {bad} on a PB map (no night\'s frequency)')
     return _verdict(problems, float(a.max()) if a.size else None, f'PB {a.min():.4g}..{a.max():.4g}')
 
 

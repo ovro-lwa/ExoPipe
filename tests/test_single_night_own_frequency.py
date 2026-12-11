@@ -285,6 +285,28 @@ def test_sublst_frame_frequency_refused_without_the_stacks_own(tmp_path, monkeyp
     assert 'SUBLST_FRAME_FREQUENCY_FALLBACK' not in str(fallback.since(m1)), 'a deep frame is never this fallback'
 
 
+def test_sublst_cell_refused_before_any_frame_is_published():
+    """#226 review S1 (2026-12-11): under the ruled 'refuse', a sub-LST cell with ANY searched night whose stack records no own
+    frequency is refused at the input-provenance gate - after its per-epoch filtering, before the first archived frame is
+    published - not inside the frame loop, where the nights sorted before it were already published. Under 'fallback' the
+    gate does nothing (the band center is counted per frame in _frame_frequency)."""
+    src = open(os.path.join(REPO, 'exopipe/phase3/lib/search/deep_search.py')).read()
+    fn = _funcs('exopipe/phase3/lib/search/deep_search.py')['run_deep_cell']
+    line = lambda i: src.count('\n', 0, i) + 1
+    gate = src.index('INPUT-PROVENANCE GATE (2026-09-05')
+    seg = src[gate:gate + 7000]
+    assert '_nofreq.append((d, _st))' in seg
+    chk = src.index("if fallback.policy('fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK') == 'refuse':")
+    assert gate < chk and src.index('_nofreq = [x for x in _nofreq if x[0] in dates]') < chk
+    site = src.index("fallback.site('fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK'", chk)
+    assert site - chk < 200
+    pubs = [c.lineno for c in ast.walk(fn) if isinstance(c, ast.Call) and getattr(c.func, 'id', None) == '_archive_frame_publish']
+    assert pubs and fn.lineno < line(chk) < min(pubs)
+    # the check sits OUTSIDE the gate's try (whose except turns any exception into a RuntimeError, losing FallbackRefused)
+    tail = src[src.index("input-provenance gate could not run ({_e}); REFUSING')"):chk]
+    assert '_nofreq = [x for x in _nofreq if x[0] in dates]' in tail
+
+
 def test_sublst_frame_carries_the_stacks_own_frequency(tmp_path):
     """A residual copied from a window the stack chain wrote since 2026-12-11 (clv15 phase3_sublst_stack.night_own_frequency:
     RESTFRQ/FREQAXIS/FREQSRC = the night's archived 10-s frame) makes a 10-minute frame with that frequency, no fallback; a
@@ -307,6 +329,76 @@ def test_sublst_frame_carries_the_stacks_own_frequency(tmp_path):
     pp.carry_frequency(wb, {'RESTFRQ': SB50_WSCLEAN, 'CRVAL3': SB50_WSCLEAN, 'FREQSRC': 'x.fits'})
     with pytest.raises(pp.OwnFrequencyRefused, match="outside Red's band"):
         DS._residual_frequency('wb2.fits', wb, base, '2025-04-14', 'Red', 'V', '10min', 'x')
+
+
+def test_sublst_window_content_checks_the_frames_own_frequency(tmp_path, monkeypatch):
+    """#226 review S3: the sub-LST window content test re-reads the Phase-1 frame FREQSRC names (core.inputs.frame_root) and
+    requires its own frequency, in the subband; the _nframes/_pb maps carry no frequency card."""
+    from astropy.io import fits
+    from exopipe.common import phase2_config as p2
+    from exopipe.phase3.core import inputs
+    from exopipe.phase3.lib.masters import tests_sublst as M
+    fn = getattr(M.window_own_frequency, '__wrapped__', M.window_own_frequency)
+    own = 52433349.609375
+    fr = tmp_path / 'p1' / '19h' / '2025-04-14' / 'Run_X' / '50MHz' / 'snapshots_clean'
+    fr.mkdir(parents=True)
+    name = '50MHz-Clean-Snapshot-20250414_132144-image.fits'
+    fh = fits.Header()
+    fh['NAXIS'] = 0
+    fh['CTYPE3'], fh['CRVAL3'] = 'FREQ', own
+    fits.PrimaryHDU(header=fh).writeto(str(fr / name))
+    monkeypatch.setattr(inputs, 'frame_root', lambda lst, date: str(tmp_path / 'p1'))
+    monkeypatch.setattr(inputs, 'phase1_run_pin', lambda lst, date, path=None: None)
+    d = tmp_path / 'w' / '19h_2025-04-14' / '50MHz' / 'I'
+    d.mkdir(parents=True)
+    w = str(d / 'sublst_19h_2025-04-14_50MHz_I_w0.fits')
+
+    def write(rest, src=name, sib_card=False):
+        h = fits.Header()
+        h['RESTFRQ'], h['FREQAXIS'], h['FREQSRC'] = rest, rest, src
+        fits.writeto(w, np.zeros((2, 2), np.float32), h, overwrite=True)
+        for sfx in ('_nframes', '_pb'):
+            hs = fits.Header()
+            if sib_card:
+                hs['RESTFRQ'] = rest
+            fits.writeto(w[:-5] + sfx + '.fits', np.zeros((2, 2), np.float32), hs, overwrite=True)
+        return fn(w)
+    assert write(own)[0] is True
+    assert write(p2.SUBBAND_FREQ_HZ['50MHz']['center'])[0] is False                 # cfg's center, a real frame named
+    assert write(own, src='41MHz-Clean-Snapshot-20250414_132144-image.fits')[0] is False
+    assert write(own, src='50MHz-Clean-Snapshot-20250414_132154-image.fits')[0] is False   # no such frame
+    assert write(own, sib_card=True)[0] is False                                      # a PB / count map with RESTFRQ
+
+
+def test_sublst_wideband_content_checks_the_weighted_own_frequency(tmp_path):
+    """#226 review S3: a wideband window's RESTFRQ/FREQAXIS = the WBWGTS-weighted mean of its members' (within the 4-digit
+    bound), RESTFRQ - FREQAXIS exact, FREQAXIS = WBFREQ, FREQSRC = the window stack; PB / count maps carry no card."""
+    from astropy.io import fits
+    from exopipe.phase3.lib.frames import tests_sublst as F
+    f = {'18MHz': 20277099.609375, '23MHz': 24870849.609375}
+    w = np.array([0.25, 0.75])
+    ms = []
+    for b, v in f.items():
+        h = fits.Header()
+        h['RESTFRQ'], h['FREQAXIS'], h['FREQSRC'] = v, v, b + '-Clean-Snapshot-20250414_132144-image.fits'
+        ms.append(str(tmp_path / (b + '.fits')))
+        fits.writeto(ms[-1], np.zeros((2, 2), np.float32), h)
+    mean = float(np.sum(w * np.array(list(f.values()))))
+
+    def run(rest, axis=None, src='sublst_19h_2025-04-14_Red_I_w0.fits', kind='stack', wb=None):
+        h = fits.Header()
+        axis = rest if axis is None else axis
+        h['RESTFRQ'], h['FREQAXIS'], h['FREQSRC'], h['WBFREQ'] = rest, axis, src, axis if wb is None else wb
+        return F._wideband_frequency_problems(h, 'Red', 'I', 0, '19h', '2025-04-14', kind, list(f), w, ms)
+    assert run(mean) == []
+    assert run(mean + 12000.0)                                  # every member at cfg's center instead: ~12 kHz off
+    assert run(mean + 5.0, axis=mean)                           # RESTFRQ off its own weights
+    assert run(mean, src='x.fits')
+    assert run(mean, wb=mean + 100.0)
+    h = fits.Header()
+    h['RESTFRQ'] = mean
+    assert F._wideband_frequency_problems(h, 'Red', 'I', 0, '19h', '2025-04-14', 'pb', list(f), w, ms)
+    assert F._wideband_frequency_problems(fits.Header(), 'Red', 'I', 0, '19h', '2025-04-14', 'nf', list(f), w, ms) == []
 
 
 def test_extra_frequency_refused_before_writing(tmp_path):

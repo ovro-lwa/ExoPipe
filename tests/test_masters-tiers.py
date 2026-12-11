@@ -231,6 +231,10 @@ for k in range(6):
     for c in ('SHSCALE', 'FLUXCORR', 'FLUXBAKE'):
         h[c] = mh[c]
     h['PRODUCT'] = 'sublst-v0-test'
+    # the night's own frequency (2026-12-11, item 2), read from the synthetic Phase-1 frame as the stacker reads the archived one
+    fn_ = '%s-Clean-Snapshot-%s_100000-image.fits' % (a.subband, night.replace('-', ''))
+    fh_ = fits.getheader(os.path.join(os.environ['FAKE_P1'], lst, night, 'Run_X', a.subband, 'snapshots_clean', fn_))
+    h['RESTFRQ'], h['FREQAXIS'], h['FREQSRC'] = float(fh_['CRVAL3']), float(fh_['CRVAL3']), fn_
     base = os.path.join(od, 'sublst_%s_%s_%s_w%d' % (a.cell, a.subband, a.stokes, k))
     fits.writeto(base + '.fits', rng.normal(size=(16, 16)).astype(np.float32), h, overwrite=True)
     hn = fits.Header()
@@ -270,6 +274,15 @@ def _synthetic_inputs(d, lst, night, sbs):
     open(wp, 'w').write(f'date,weight,in_master,qa3_scale\n{night},0.2,1,0.9\n')
     fake = os.path.join(d, 'fake_stacker.py')
     open(fake, 'w').write(FAKE_STACKER)
+    from exopipe.common import phase2_config as p2
+    for sb in sbs:          # a synthetic Phase-1 frame per subband: its own frequency, 11.7 kHz below cfg's center
+        fd = os.path.join(d, 'p1', lst, night, 'Run_X', sb, 'snapshots_clean')
+        os.makedirs(fd, exist_ok=True)
+        fh = fits.Header()
+        fh['CTYPE3'], fh['CRVAL3'] = 'FREQ', p2.SUBBAND_FREQ_HZ[sb]['center'] - 11700.0
+        fits.writeto(os.path.join(fd, f"{sb}-Clean-Snapshot-{night.replace('-', '')}_100000-image.fits"),
+                     np.zeros((2, 2), np.float32), fh, overwrite=True)
+    os.environ['FAKE_P1'] = os.path.join(d, 'p1')
     return croot, mp, wp, fake
 
 
@@ -283,8 +296,11 @@ def test_stack_unit():
     os.environ['FAKE_MASTER'] = mp
     CFG.set('masters.PYTHON_SITE_KEY[sublst-stack]', 'default')
     try:
+        from exopipe.phase3.core import inputs
         with Patch((TS, 'master_path', lambda l, sb: mp), (TS, 'frozen_weights', lambda l, sb: wp),
-                   (TS, 'pins_ok', lambda: ([], [])), (TS, 'script', lambda short: fake)):
+                   (TS, 'pins_ok', lambda: ([], [])), (TS, 'script', lambda short: fake),
+                   (inputs, 'frame_root', lambda l, dt: os.environ['FAKE_P1']),
+                   (inputs, 'phase1_run_pin', lambda l, dt, path=None: None)):
             opts = TS.Opts()
             for sb in ('18MHz', '82MHz', '78MHz'):
                 try:                       # an engine error is recorded (status error) and re-raised, as for any unit
@@ -713,7 +729,11 @@ def test_real_content():
               ('sublst_input_copy', f'{PROD_SL}/coadd_09h/09h_18MHz/coadd_final/I_deep_Taper_R0_18MHz.fits')]
     for cls, p in checks:
         r = validate.run(cls, p)
-        assert r and all(t['passed'] for t in r), (cls, p, r)
+        # a production window stacked before 2026-12-11 carries no own frequency: window_own_frequency refuses it (rebuild);
+        # every other test passes. A window built since carries it and passes them all.
+        old = [t for t in r if t['name'] == 'sublst_window.window_own_frequency' and not t['passed']]
+        assert all('written before' in str(t['detail']) for t in old), old
+        assert r and all(t['passed'] for t in r if t not in old), (cls, p, r)
         print(f'  PASS {cls} on {os.path.basename(p)}: ' + '; '.join(str(t['detail'])[:90] for t in r))
 
 

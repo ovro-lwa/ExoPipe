@@ -38,6 +38,7 @@ from exopipe.phase3.lib.frames import tier_sublst as TS               # noqa: E4
 from exopipe.phase3.lib.frames import tier_snapshot as TN             # noqa: E402
 from exopipe.phase3.lib.frames import tests_sublst as XS              # noqa: E402
 from exopipe.phase3.lib.frames import tests_snapshot as XN            # noqa: E402
+from exopipe.common import phase2_config as P2                        # noqa: E402
 
 T = '/tmp/exopipe3_tests_frames-tiers'
 PY = sys.executable
@@ -355,10 +356,13 @@ def build_sublst(root, nights):
                          'LSTHOUR': LST, 'LSTWIN': k, 'NFRAMES': 58, 'BMAJ': 0.3 + 0.01 * ni, 'BMIN': 0.2, 'BPA': 10.0 + ni,
                          'SHSCALE': 0.98528, 'FLUXABS': 1.034, 'FLUXCORR': fc, 'FLUXVER': 'v2', 'FLUXBAKE': True,
                          'FLUXDC': 0.93, 'PRODUCT': 'sublst-v0-test'}
+                    hm = dict(h)                                       # the map siblings carry no night's frequency
+                    own = P2.SUBBAND_FREQ_HZ[sb]['center'] - 11700.0 + 10.0 * ni      # the night's own (2026-12-11)
+                    h.update(RESTFRQ=own, FREQAXIS=own, FREQSRC=f"{sb}-Clean-Snapshot-{night.replace('-', '')}_150000-image.fits")
                     img = rng.normal(0, 2.0 - 0.25 * i, (n, n))       # 18 MHz the noisiest (down-weighted), as on the sky
                     fits_write(os.path.join(d, base + '.fits'), img, h)
-                    fits_write(os.path.join(d, base + '_pb.fits'), pb, dict(h, BUNIT=''))
-                    fits_write(os.path.join(d, base + '_nframes.fits'), np.full((n, n), 58.0), h)
+                    fits_write(os.path.join(d, base + '_pb.fits'), pb, dict(hm, BUNIT=''))
+                    fits_write(os.path.join(d, base + '_nframes.fits'), np.full((n, n), 58.0), hm)
                     if not fixture_has(sb, k, ni, S, 'resid'):
                         continue
                     rh = dict(h, SUBTRACT='leave-one-out window Master', LOONCOAD=2,
@@ -678,12 +682,17 @@ def test_real():
     SL = CFG.paths.SUBLST_ROOT
     # production's set-B wideband residual carries no PRODNAME, which v2 requires (R-GREGG-20261113-SPEEDUP-CHECKIN-TEN-ANSWERS
     # (9b): the group's own name); every other test passes on it
+    # ... and, built before 2026-12-11, no own frequency (item 2: the window is refused; rebuild it): both in the one test
     r = validate.run('sublst_wideband', f'{SL}/09h_x2/09h_2025-01-01/Blue/V/sublst_09h_2025-01-01_Blue_V_w4_resid_loo.fits')
     bad = [x for x in r if not x['passed']]
-    check('real sublst_wideband set-B residual: only the required PRODNAME is missing (production writes none, 9b)',
-          len(bad) == 1 and 'no PRODNAME on the set-B residual' in str(bad[0]), str(r)[:300])
-    for cls, p in (('sublst_wideband', f'{SL}/09h/09h_2025-01-01/Red/I/sublst_09h_2025-01-01_Red_I_w0.fits'),
-                   ('tenmin_tree', f'{SL}/tenmin_root_x2/09h_55MHz/frames.csv'),
+    check('real sublst_wideband set-B residual: only the required PRODNAME and the own frequency are missing (production '
+          'writes no name, 9b; built before 2026-12-11)', len(bad) == 1 and 'no PRODNAME on the set-B residual' in str(bad[0])
+          and 'carries no own frequency' in str(bad[0]), str(r)[:400])
+    r = validate.run('sublst_wideband', f'{SL}/09h/09h_2025-01-01/Red/I/sublst_09h_2025-01-01_Red_I_w0.fits')
+    bad = [x for x in r if not x['passed']]
+    check('real sublst_wideband window built before 2026-12-11: only its own frequency is missing',
+          len(bad) == 1 and 'carries no own frequency' in str(bad[0]) and 'PRODNAME' not in str(bad[0]), str(r)[:400])
+    for cls, p in (('tenmin_tree', f'{SL}/tenmin_root_x2/09h_55MHz/frames.csv'),
                    ('tenmin_tree', f'{SL}/tenmin_root_x2/09h_55MHz/bin_masters/PB_bin0_55MHz.fits'),
                    ('tenmin_tree', f'{SL}/tenmin_root_x2/01h_18MHz/NO_WINDOWS.txt'),
                    ('snapshot_cube', f'{CFG.paths.SNAPSHOT_CUBES_ROOT}/18h_2025-04-11/MANIFEST.txt'),

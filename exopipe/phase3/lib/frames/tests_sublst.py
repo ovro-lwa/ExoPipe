@@ -131,6 +131,50 @@ def resid_card_problems(path, h, m, master_root=None):
 # sublst_wideband
 # ---------------------------------------------------------------------------------------------------------------------
 
+def _wideband_frequency_problems(h, G, S, k, lst, night, kind, memb, w, member_stacks):
+    """Own frequency of a wideband window (Gregg 2026-12-11; clv15 phase3_sublst_wideband.py): the stack and both residuals
+    carry RESTFRQ = the WBWGTS-weighted mean of the members' own RESTFRQ (read from their stacks, products.carried_frequency),
+    FREQAXIS = WBFREQ = the weighted mean of their FREQAXIS, FREQSRC = the window stack's own name, both values inside the
+    group's band (cfg WIDEBAND_BANDS_HZ); the means within the bound WBWGTS' 4 significant digits allow (|dw_i| <= half a unit
+    in the 4th digit: sum_i (|dw_i| + w_i sum_j |dw_j|) |f_i - mean|, + 1 Hz); _pb and _nframes carry none of the three cards."""
+    from exopipe.common import phase2_config as p2
+    from exopipe.phase3.core import products
+    cards = ('RESTFRQ', 'FREQAXIS', 'FREQSRC')
+    if kind in ('pb', 'nf'):
+        bad = [c for c in cards if c in h]
+        return [f'frequency cards {bad} on a {kind} map (no night\'s frequency)'] if bad else []
+    msgs = []
+    try:
+        f = products.carried_frequency(h, f'{G} {S} w{k}')
+        mf = [products.carried_frequency(_hdr(p), os.path.basename(p)) for p in member_stacks]
+    except products.OwnFrequencyRefused as e:
+        return [str(e)]
+    lo, hi = p2.WIDEBAND_BANDS_HZ[G]
+    if not all(lo <= f[c] <= hi for c in ('RESTFRQ', 'CRVAL3')):
+        msgs.append(f"RESTFRQ {f['RESTFRQ']} / FREQAXIS {f['CRVAL3']} Hz outside {G} {lo:.0f}..{hi:.0f} Hz")
+    want_src = f'sublst_{lst}_{night}_{G}_{S}_w{k}.fits'
+    if f['FREQSRC'] != want_src:
+        msgs.append(f"FREQSRC {f['FREQSRC']!r} != the window stack {want_src}")
+    try:
+        wbf = float(h['WBFREQ'])
+    except (KeyError, TypeError, ValueError):
+        wbf = None
+    if wbf is None or abs(wbf - f['CRVAL3']) > 1e-9 * abs(f['CRVAL3']):
+        msgs.append(f"FREQAXIS {f['CRVAL3']} != WBFREQ {h.get('WBFREQ')}")
+    dw = np.array([0.5 * 10.0 ** (np.floor(np.log10(abs(x))) - 3) if x else 0.0 for x in w])
+    # RESTFRQ - FREQAXIS is the same weighted mean of the members' (RESTFRQ - FREQAXIS): exact (1 Hz) when the members' agree
+    # (a WSClean frame's RESTFRQ is its axis), so a RESTFRQ off its own window's weights is caught below the 4-digit bound
+    for name, val, fi in (('RESTFRQ', f['RESTFRQ'], [m['RESTFRQ'] for m in mf]),
+                          ('FREQAXIS', f['CRVAL3'], [m['CRVAL3'] for m in mf]),
+                          ('RESTFRQ - FREQAXIS', f['RESTFRQ'] - f['CRVAL3'], [m['RESTFRQ'] - m['CRVAL3'] for m in mf])):
+        fi = np.array(fi)
+        mean = float(np.sum(w * fi) / w.sum())
+        bound = float(np.sum((dw + w * dw.sum()) * np.abs(fi - mean))) + 1.0
+        if abs(val - mean) > bound:
+            msgs.append(f'{name} {val:.3f} Hz != WBWGTS-weighted member mean {mean:.3f} Hz (bound {bound:.1f} Hz)')
+    return msgs
+
+
 @content_test('sublst_wideband')
 def wideband_content(path, **ctx):
     """WIDEBAND = the group of the name; WBMEMB >= frames_sublst.WIDEBAND_MIN_MEMBERS members of the group; WBWGTS one per member,
@@ -201,6 +245,7 @@ def wideband_content(path, **ctx):
         got = float(h.get('SHSCALE', np.nan)) * float(h.get('FLUXCORR', np.nan))
         if not (np.isfinite(got) and abs(got - beff) <= 1e-3 * abs(beff)):
             msgs.append(f'pixel factor SHSCALE x FLUXCORR {got:.6g} != weighted member mean {beff:.6g}')
+    msgs += _wideband_frequency_problems(h, G, S, k, lst, night, kind, memb, w, [prod(sb, built[0], 'stack') for sb in memb])
     if kind == 'rB' and 'PRODNAME' not in h:
         msgs.append('no PRODNAME on the set-B residual (the group\'s own name is required, 9b)')
     if 'PRODNAME' in h:      # only the set-B residual may carry a name, and only the group's own (9b; tier_sublst.name_wideband_residual)
