@@ -1157,9 +1157,11 @@ def _residual_frequency(sp, hs, base, d, scope, stokes, cadence, what):
       2. deep, otherwise (every residual written before 2026-12-11, production's included): read from the residual's OWN
          Phase-2 source - the file its HISTORY names (coadd.own_source_name, R1 amendment #1), found under the night's
          Science dir (weights.csv sci_dir) - by coadd._own_source_freq, the epoch stamp's one definition;
-      3. 10min, otherwise: None = the band center (cfg). The sub-LST frames are stacks of the night's 10-s snapshots
-         (subband) or of member-subband windows (wideband), built by the in-place clv15 stack chain, which records no
-         frequency; how a stack's frequency is defined is Gregg's decision (asked 2026-12-11).
+      3. 10min, otherwise: None (_frame_frequency: fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK, ruled 'refuse'). Since
+         2026-12-11 the in-place clv15 stack chain records the frequency on every window (Gregg 2026-12-11, item 2: a subband
+         stack the night's own subband frequency, phase3_sublst_stack.night_own_frequency; a wideband stack the weighted mean
+         of its members' with the stack's own weights, phase3_sublst_wideband.py) and every residual copies the window's
+         header, so step 1 reads it; a residual without FREQSRC comes from a stack built before then.
     OwnFrequencyRefused when a deep residual's own source cannot be read (no provenance, no weights.csv row, source not
     found, unreadable, copies disagree): never the band center for a deep frame; and when the frequency found (either way)
     lies outside ``scope``'s own band (products.refuse_out_of_band, the writer's own check, so the gate refuses every epoch
@@ -1186,10 +1188,11 @@ def _residual_frequency(sp, hs, base, d, scope, stokes, cadence, what):
 
 
 def _frame_frequency(sp, hs, base, d, scope, stokes, cadence, what):
-    """_residual_frequency for the frame being written; a sub-LST frame left at the band center (its stack records no
-    frequency) is a COUNTED fallback (fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK), one count per published frame (epoch x
-    Stokes), until Gregg defines a stack's frequency - never silent (Gregg 2026-12-11; B-30). 'refuse' raises here, inside
-    the frame loop, so it refuses the whole sub-LST cell at its first such frame."""
+    """_residual_frequency for the frame being written; a sub-LST frame whose stack records no frequency (built before
+    2026-12-11) is the fallback site fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK: ruled 'refuse' (Gregg 2026-12-11, item 2:
+    stacks carry their own frequency, replacing the band center) refuses the whole sub-LST cell at the input-provenance gate in
+    run_deep_cell, before any frame is published (#226 review S1), so the raise here is only a backstop; 'fallback' (the
+    parity config) = the band center, counted per published frame (epoch x Stokes) - never silent (B-30)."""
     freq = _residual_frequency(sp, hs, base, d, scope, stokes, cadence, what)
     if freq is None:
         from exopipe.phase3.core import fallback      # WAVE2 B-30
@@ -2247,6 +2250,7 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
         from exopipe.phase3.core import fallback      # WAVE2 B-30
         fallback.site('fallbacks.SEARCH_WEIGHTS_FALLBACK', f'{base}/coadd_final/weights.csv missing - the input-provenance '
                       f'gate would not test the epochs\' generation')
+    _nofreq = []                  # (night, Stokes) whose sub-LST stack records no own frequency (S1 of the #226 review)
     try:
         _cons = {str(x).split()[-1] for x in hdr0.get('HISTORY', []) if str(x).startswith('COADD constituent')}
         # current-generation record = the FINAL co-add's weights.csv (lists every epoch the
@@ -2274,7 +2278,9 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                         _why = (_why + '; ' if _why else '') + f'{_st} product BMAJ/BMIN not positive'
                     from exopipe.phase3.core.products import OwnFrequencyRefused as _OFR
                     try:                      # the night's own frequency (Gregg 2026-12-11): refused here, per epoch, before
-                        _residual_frequency(_sp, _h, ebase, d, scope, _st, cadence, f'{lst} {scope} {d} {_st}')   # any frame
+                        if _residual_frequency(_sp, _h, ebase, d, scope, _st, cadence,                            # any frame
+                                               f'{lst} {scope} {d} {_st}') is None:
+                            _nofreq.append((d, _st))      # a sub-LST stack built before 2026-12-11: the cell-level check below
                     except _OFR as _fe:
                         _why = (_why + '; ' if _why else '') + f'{_st} product own frequency: ' + str(_fe).replace('"', "'")
                     except Exception as _fe:
@@ -2292,6 +2298,18 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
             print(f'  {lst} {scope}: INPUT-PROVENANCE GATE — {len(_stale)} epoch(s) REFUSED from search: {_stale}')
     except Exception as _e:
         raise RuntimeError(f'{lst} {scope}: input-provenance gate could not run ({_e}); REFUSING')
+    # the sub-LST frame frequency (Gregg 2026-12-11, item 2): under the ruled 'refuse' a cell with ANY searched night whose stack
+    # records no own frequency is refused HERE, before any frame is published (#226 review S1: refusing inside the frame loop
+    # left the nights sorted before it published); under 'fallback' (the parity config) nothing happens here - the band
+    # center is counted per published frame in _frame_frequency, as before
+    _nofreq = [x for x in _nofreq if x[0] in dates]
+    if _nofreq:
+        from exopipe.phase3.core import fallback      # WAVE2 B-30
+        if fallback.policy('fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK') == 'refuse':
+            fallback.site('fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK',
+                          f'{lst} {scope}: {len(_nofreq)} searched night-Stokes record no own frequency in their {cadence} '
+                          f'stack ({sorted(_nofreq)[:6]}) - the whole cell is refused before any frame is written; rebuild '
+                          'or stamp those stacks')
     # (1c) BEAM GATE (Gregg approved 2026-09-02, after the 2024-12-24
     # long-baseline dropout diagnosis): an epoch whose fitted-beam AREA
     # (BMAJ*BMIN of its Phase-2 survey-variant product) exceeds

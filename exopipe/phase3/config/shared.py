@@ -278,12 +278,14 @@ class fallbacks(_Section):
     LOC_FORK_ONLY_FALLBACK = 'fallback'
     # install archive audit: no epoch_gate.csv -> no night taken as epoch-gate refused (install._archive_audit)
     INSTALL_AUDIT_EPOCH_GATE_FALLBACK = 'refuse'
-    # a sub-LST 10-minute search frame written with the band center as its frequency: its stack (the night's 10-s snapshots,
-    # or member-subband windows) records no frequency (deep_search._frame_frequency). Gregg 2026-12-11: a product made from
-    # one night's image carries that image's own frequency - how a stack's own frequency is defined is his decision (asked
-    # 2026-12-11); until then the production behaviour, COUNTED per published frame (epoch x Stokes); 'refuse' refuses the
-    # whole sub-LST cell at its first such frame (raised in the frame loop, as every fallback site there)
-    SUBLST_FRAME_FREQUENCY_FALLBACK = 'fallback'
+    # a sub-LST 10-minute search frame written with the band center as its frequency: its stack records no frequency
+    # (deep_search._frame_frequency). Gregg 2026-12-11 (ruled, item 2): a subband stack carries the night's own subband
+    # frequency, recorded by the stack chain (clv15 phase3_sublst_stack.night_own_frequency: RESTFRQ/FREQAXIS/FREQSRC from
+    # the night's archived 10-s frames); a wideband stack the weighted mean of its members' with the stack's own weights
+    # (phase3_sublst_wideband.py) - this REPLACES the band-center fallback: 'refuse' refuses the whole sub-LST cell at its
+    # first frame whose stack was built before 2026-12-11 (raised in the frame loop, as every fallback site there; rebuild
+    # its stacks). 'fallback' (the parity config) = the band center, counted per published frame (epoch x Stokes)
+    SUBLST_FRAME_FREQUENCY_FALLBACK = 'refuse'
     # catalog identity (pre-check of ops/p3s3_identity.py:34-39): a survivors row without a positive pos_err_arcsec ->
     # 60 arcsec (empty / 0); one NaN makes the run's search radius NaN (no row associates); inf associates every row;
     # a negative one names its identity (the 'smallest' error)
@@ -379,6 +381,7 @@ class fallbacks(_Section):
     RULED['LOC_FORK_ONLY_FALLBACK'] = 'R-GREGG-20261014-REFACTOR-A2B-C8B-C8C'
     RULED['GITTAG_FALLBACK'] = 'R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32'
     RULED['FOLLOWUP_ESCALATION_FALLBACK'] = 'R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32'
+    RULED['SUBLST_FRAME_FREQUENCY_FALLBACK'] = 'R-GREGG-20261211-RECOMMENDATIONS-APPROVED-SUBLST-FREQ-ARCHIVE-RESTAMP-BEAM-13MHZ-EXACT-ZERO'
 
 
 class runner(_Section):
