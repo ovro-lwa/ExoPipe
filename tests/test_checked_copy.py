@@ -476,7 +476,7 @@ def test_staging_record(tmp_path, monkeypatch):
     kept = [n for n in names if n != bad_zero]
     assert calls[6:6 + len(kept)] == [('lines', n) for n in kept], calls
     assert rec['line_flags']['list']['list_sha256'] == _ps().line_channel_flag.LIST_SHA256
-    assert {n: rec['line_flags'][n] for n in kept} == {n: {'flagged_channels': [35]} for n in kept}
+    assert {n: rec['line_flags'][n] for n in kept} == {n: {'flagged_channels': [38]} for n in kept}
     assert rec['removed_at_line_flag'] == []
     assert rec['copy_attempts_above_1'] == {names[3]: 2} and rec['subband'] == '59MHz'
     # concat: attempt 0 fails on a corrupt input (the third valid set), attempt 1 succeeds

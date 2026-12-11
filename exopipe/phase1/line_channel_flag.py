@@ -22,7 +22,7 @@ an integer number n of raw channels to within WIDTH_TOLERANCE_HZ (n = 1 for new 
 every channel's first raw channel an integer to within GRID_TOLERANCE_HZ.  A set off that grid REFUSES the subband (the list cannot be placed on it).
 Every channel holding at least one listed raw channel is flagged in all rows and correlations: FLAG becomes the old flags OR
 the line mask; DATA is not changed.  At 24 kHz that is the listed channel itself; on an archived set it is the coarse channel
-that holds it (28 of the 768 coarse channels with the 2026-12-09 list).
+that holds it (31 of the 768 coarse channels with the 2026-12-11 list; 28 with the 2026-12-09 list).
 
 THE RECORD.  Each set's result (list file, its sha256, the resolution, the flagged channel indices, the raw channels they
 hold) goes into the subband's staging record (process_subband.stage_and_calibrate, field 'line_flags')."""
@@ -36,8 +36,9 @@ from exopipe.common.exclusions import SubbandRefusal     # a refusal here refuse
 
 STEP = "line_channel_flag"
 LIST_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "line_channels")
-LIST_FILE = "line_channel_flag_list_20261209.csv"     # the peel chat's list of 2026-12-09 (35 raw channels flagged)
-LIST_SHA256 = "dce008fbaac6804c0800cb75a8d7dedee01ad42a26fd1c383765c193516d9f60"
+LIST_FILE = "line_channel_flag_list_20261211.csv"     # the peel chat's list of 2026-12-11 (38 raw channels flagged: the
+                                                      # 35 of 2026-12-09 + raw 82, 91, 117 of 50 MHz, Gregg "Agreed.")
+LIST_SHA256 = "2fcb9d64d954868dc532fdce50c293390446235e42574dead1381de852374264"
 RAW_CHANNEL_HZ = 196e6 / 8192          # 23,925.78125 Hz, one raw correlator channel
 RAW_CHANNEL_OFFSET = 560               # raw channel g is centered at (RAW_CHANNEL_OFFSET + g) x RAW_CHANNEL_HZ
 RAW_CHANNELS_PER_SUBBAND = 192

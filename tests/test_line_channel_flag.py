@@ -40,12 +40,13 @@ def refused(fn, *a):
     raise AssertionError("not refused")
 
 
-def test_the_pinned_list_holds_35_raw_channels_in_28_coarse_channels():
+def test_the_pinned_list_holds_38_raw_channels_in_31_coarse_channels():
     raw, path, sha = lcf.load_list()
     assert sha == lcf.LIST_SHA256 and os.path.basename(path) == lcf.LIST_FILE
-    assert len(raw) == 35, len(raw)
+    assert len(raw) == 38, len(raw)
     coarse = {(g // 192, (g % 192) // 4) for g in raw}
-    assert len(coarse) == 28, len(coarse)                  # Gregg's ruling of 2026-12-11: 28 of the 768 coarse channels
+    assert len(coarse) == 31, len(coarse)                  # 28 of the 768 (Gregg's ruling of 2026-12-11) + 3
+    assert {1536 + 82, 1536 + 91, 1536 + 117} <= set(raw)  # the three 50 MHz lines of the located emitter (2026-12-11)
     assert {g // 192 for g in raw} == set(range(16))
     assert 109 in raw                                      # 13MHz channel 109, 16.0063 MHz (16 MHz, 6.35 kHz below its center)
 
@@ -97,6 +98,8 @@ def test_the_archive_axis_places_each_listed_raw_channel_in_its_coarse_channel()
     f, w = archive_axis(SUB50)
     mask, held = lcf.channel_mask(f, w, raw)
     assert mask[19] and held[19] == [1613, 1614], held.get(19)
+    # the located emitter's lines (raw 82, 91, 117 of 50 MHz) fall in coarse channels 20, 22 and 29
+    assert held[20] == [1618] and held[22] == [1627] and held[29] == [1653], held
 
 
 def test_the_raw_axis_flags_exactly_the_listed_channels():
