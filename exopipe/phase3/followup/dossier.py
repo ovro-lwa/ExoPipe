@@ -442,6 +442,9 @@ def _write_dossier(cand, ev, vres, ires, imas, times, ebeam, ra, dec, bpix):
                     msub=True, ssub=True, freq=f_i)
         except Exception as e:
             print('  [io] WARN conformant FITS write failed:', e)
+    elif cand.cadence == '10min':     # the discovery frame lacks its own block: the unit is refused (steps/followup G30)
+        print('  [io] WARN conformant FITS write failed: the discovery frame has no DATE-OBS / DATE-END (no own time '
+              'block to stamp)')
     else:
         print('  [io] WARN no Phase-2 epoch time found — skipping conformant '
               'FITS (cannot stamp standard time block)')

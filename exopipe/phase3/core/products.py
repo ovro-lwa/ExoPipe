@@ -495,6 +495,19 @@ def frequency_block(scope):
     }
 
 
+def refuse_out_of_band(freq, scope):
+    """Refuse (OwnFrequencyRefused) a single-night frequency (own_frequency / carried_frequency's dict) whose RESTFRQ or
+    CRVAL3 lies outside ``scope``'s own band (frequency_block FREQ_MIN..FREQ_MAX): not this product's night image (another
+    subband's, or a value in MHz). The one check of write_standard_header and of the deep search's input-provenance gate."""
+    _fb = frequency_block(scope)
+    _lo, _hi = _fb['FREQ_MIN'][0], _fb['FREQ_MAX'][0]
+    _out = [f"{k} {freq[k]!r}" for k in ('RESTFRQ', 'CRVAL3') if not (_hz(freq, k) is not None and _lo <= _hz(freq, k) <= _hi)]
+    if _out:
+        raise OwnFrequencyRefused(f"{freq['FREQSRC']}: {', '.join(_out)} [Hz] outside {scope}'s band "
+                                  f"{_lo:.0f}..{_hi:.0f} Hz - not this product's night image; REFUSING")
+    return freq
+
+
 class OwnFrequencyRefused(RuntimeError):
     """A single-night product's own frequency cannot be taken from the night's image: nothing is stamped, never cfg's band
     center in its place."""
@@ -637,17 +650,16 @@ def write_standard_header(target, *, scope, stokes,
 
     Returns the stamped fits.Header.
     """
+    # every refusal of a frequency argument is raised here, before the file is opened (a refused stamp writes nothing)
+    clash = sorted(set(extra or {}) & {'RESTFRQ', 'CRVAL3', 'FREQSRC'})
+    if clash:
+        raise ValueError(f"write_standard_header: {clash} in extra - the frequency goes in freq= "
+                         f"(own_frequency / carried_frequency), so it is recorded with its source")
     if freq is not None:
         if set(freq) != {'RESTFRQ', 'CRVAL3', 'FREQSRC'}:
             raise ValueError(f"write_standard_header: freq must be own_frequency()'s or carried_frequency()'s "
                              f"(RESTFRQ, CRVAL3, FREQSRC), not {sorted(freq)}")
-        _fb = frequency_block(scope)
-        _lo, _hi = _fb['FREQ_MIN'][0], _fb['FREQ_MAX'][0]
-        _out = [f"{k} {freq[k]!r}" for k in ('RESTFRQ', 'CRVAL3')
-                if not (_hz(freq, k) is not None and _lo <= _hz(freq, k) <= _hi)]
-        if _out:
-            raise OwnFrequencyRefused(f"{freq['FREQSRC']}: {', '.join(_out)} [Hz] outside {scope}'s band "
-                                      f"{_lo:.0f}..{_hi:.0f} Hz - not this product's night image; REFUSING")
+        refuse_out_of_band(freq, scope)
     path = None
     if isinstance(target, fits.Header):
         hdr = target
@@ -767,11 +779,7 @@ def write_standard_header(target, *, scope, stokes,
         if p2run is not None:
             hdr['P2RUN'] = (str(p2run)[:68], 'Phase 2 run label')
 
-        if extra:
-            clash = sorted(set(extra) & {'RESTFRQ', 'CRVAL3', 'FREQSRC'})
-            if clash:
-                raise ValueError(f"write_standard_header: {clash} in extra - the frequency goes in freq= "
-                                 f"(own_frequency / carried_frequency), so it is recorded with its source")
+        if extra:                         # its frequency cards refused above, before the file was opened
             for key, val in extra.items():
                 hdr[key] = val
     finally:

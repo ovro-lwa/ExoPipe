@@ -205,9 +205,9 @@ def save_burst_allsky(cand, lst, date, scope, ra, dec, frame_times, outdir,
                 out = os.path.join(outdir, name)
                 try:                            # the frame's own frequency (WSClean axis; Gregg 2026-12-11), read
                     own = PP.own_frequency(hdr, src)    # before anything is written: a refused frame leaves no file
-                except PP.OwnFrequencyRefused as e:
-                    print(f'  REFUSED snapshot frame {os.path.basename(src)}: {e}')
-                    continue
+                except PP.OwnFrequencyRefused as e:  # raised on: dossier.py prints '[io] WARN burst all-sky save
+                    raise PP.OwnFrequencyRefused(        # failed:', which the investigate step's gate refuses (G30)
+                        f'snapshot frame {os.path.basename(src)}: {e}') from None
                 nh = wcs.to_header()
                 for k in ('BMAJ', 'BMIN', 'BPA', 'BUNIT'):
                     if k in hdr:

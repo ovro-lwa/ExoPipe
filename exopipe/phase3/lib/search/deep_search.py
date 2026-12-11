@@ -1142,14 +1142,14 @@ def _weights_sci_dir(base, night):
     record the epoch stamp and the wideband member admission read; '' when the night has no row or the file is absent."""
     w = f'{base}/coadd_final/weights.csv'
     if w not in _WSCI:
-        try:
-            _WSCI[w] = {r['date']: r.get('sci_dir') or '' for r in csv.DictReader(open(w))}
-        except FileNotFoundError:
-            _WSCI[w] = {}
+        if not os.path.exists(w):
+            return ''
+        with open(w) as f:
+            _WSCI[w] = {r['date']: r.get('sci_dir') or '' for r in csv.DictReader(f)}
     return _WSCI[w].get(night, '')
 
 
-def _residual_frequency(sp, hs, base, d, stokes, cadence, what):
+def _residual_frequency(sp, hs, base, d, scope, stokes, cadence, what):
     """The frequency a search frame made from the stage-B residual ``sp`` (header ``hs``) carries, as
     products.write_standard_header's ``freq`` (Gregg 2026-12-11: "a product made from one night's image carries that
     image's own frequency"):
@@ -1161,13 +1161,15 @@ def _residual_frequency(sp, hs, base, d, stokes, cadence, what):
          (subband) or of member-subband windows (wideband), built by the in-place clv15 stack chain, which records no
          frequency; how a stack's frequency is defined is Gregg's decision (asked 2026-12-11).
     OwnFrequencyRefused when a deep residual's own source cannot be read (no provenance, no weights.csv row, source not
-    found, unreadable, copies disagree): never the band center for a deep frame."""
+    found, unreadable, copies disagree): never the band center for a deep frame; and when the frequency found (either way)
+    lies outside ``scope``'s own band (products.refuse_out_of_band, the writer's own check, so the gate refuses every epoch
+    the writer would)."""
     from exopipe.phase3.core import products as prod
     from exopipe.phase3.lib.masters import coadd as _CO
     if (sp, cadence) in _RFREQ:
         return _RFREQ[(sp, cadence)]
     if 'FREQSRC' in hs:
-        return prod.carried_frequency(hs, what)
+        return prod.refuse_out_of_band(prod.carried_frequency(hs, what), scope)
     if cadence != 'deep':
         return None
     sci = _weights_sci_dir(base, d[:10])
@@ -1178,8 +1180,21 @@ def _residual_frequency(sp, hs, base, d, stokes, cadence, what):
         f, ax, src = _CO._own_source_freq(sp, hs, stokes, what, stokes, sci_dir=sci)   # (lst, fl: its message only)
     except _CO.EpochHeaderRefusal as e:
         raise prod.OwnFrequencyRefused(str(e)) from None
-    _RFREQ[(sp, cadence)] = {'RESTFRQ': float(f), 'CRVAL3': float(ax), 'FREQSRC': os.path.basename(src)}
+    _RFREQ[(sp, cadence)] = prod.refuse_out_of_band(
+        {'RESTFRQ': float(f), 'CRVAL3': float(ax), 'FREQSRC': os.path.basename(src)}, scope)
     return _RFREQ[(sp, cadence)]
+
+
+def _frame_frequency(sp, hs, base, d, scope, stokes, cadence, what):
+    """_residual_frequency for the frame being written; a sub-LST frame left at the band center (its stack records no
+    frequency) is a COUNTED fallback (fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK; 'refuse' refuses the frame) until Gregg
+    defines a stack's frequency - never silent (Gregg 2026-12-11; B-30)."""
+    freq = _residual_frequency(sp, hs, base, d, scope, stokes, cadence, what)
+    if freq is None:
+        from exopipe.phase3.core import fallback      # WAVE2 B-30
+        fallback.site('fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK', f'{what}: a {cadence} stack records no frequency - the '
+                      f'band center ({scope}) stands for the night\'s own')
+    return freq
 
 
 def _archive_frame_header(hdr0, base, d, scope, stokes, em, cd, thermnoi, imgrms,
@@ -1258,7 +1273,7 @@ def _archive_frame_header(hdr0, base, d, scope, stokes, em, cd, thermnoi, imgrms
         p1run=hs.get('P1RUN'), extra=extra, validate=False,
         # the night's own frequency (Gregg 2026-12-11): _residual_frequency (carried by the residual, else read from its own
         # Phase-2 source for deep; a 10-minute sub-LST stack: the band center, None)
-        freq=_residual_frequency(sp, hs, base, d, stokes, cadence, f'{cell_tag} {d}: {os.path.basename(sp)}'))
+        freq=_frame_frequency(sp, hs, base, d, scope, stokes, cadence, f'{cell_tag} {d}: {os.path.basename(sp)}'))
     try:
         h['PRODNAME'] = (prod.build_name(
             scope, stokes, cadence, 'Taper',
@@ -2258,9 +2273,12 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                         _why = (_why + '; ' if _why else '') + f'{_st} product BMAJ/BMIN not positive'
                     from exopipe.phase3.core.products import OwnFrequencyRefused as _OFR
                     try:                      # the night's own frequency (Gregg 2026-12-11): refused here, per epoch, before
-                        _residual_frequency(_sp, _h, ebase, d, _st, cadence, f'{lst} {scope} {d} {_st}')   # any frame
+                        _residual_frequency(_sp, _h, ebase, d, scope, _st, cadence, f'{lst} {scope} {d} {_st}')   # any frame
                     except _OFR as _fe:
                         _why = (_why + '; ' if _why else '') + f'{_st} product own frequency: ' + str(_fe).replace('"', "'")
+                    except Exception as _fe:
+                        _why = (_why + '; ' if _why else '') + (f'{_st} product own frequency unreadable ('
+                                                                f'{_fe.__class__.__name__}: ' + str(_fe).replace('"', "'") + ')')
                 except Exception as _e:
                     _why = (_why + '; ' if _why else '') + f'{_st} product unreadable'
             if _why:

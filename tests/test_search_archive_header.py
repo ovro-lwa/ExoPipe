@@ -512,38 +512,27 @@ def _no_doc(fn):
 # branch included - fails test_own_frequency_additions_pinned until it is reviewed and pinned here.
 _OWN_FREQUENCY_ADDITIONS = [
     '''\
+clash = sorted(set(extra or {}) & {'RESTFRQ', 'CRVAL3', 'FREQSRC'})''',
+    '''\
+if clash:
+    raise ValueError(f"write_standard_header: {clash} in extra - the frequency goes in freq= "
+                     f"(own_frequency / carried_frequency), so it is recorded with its source")''',
+    '''\
 if freq is not None:
     if set(freq) != {'RESTFRQ', 'CRVAL3', 'FREQSRC'}:
         raise ValueError(f"write_standard_header: freq must be own_frequency()'s or carried_frequency()'s "
                          f"(RESTFRQ, CRVAL3, FREQSRC), not {sorted(freq)}")
-    _fb = frequency_block(scope)
-    _lo, _hi = _fb['FREQ_MIN'][0], _fb['FREQ_MAX'][0]
-    _out = [f"{k} {freq[k]!r}" for k in ('RESTFRQ', 'CRVAL3')
-            if not (_hz(freq, k) is not None and _lo <= _hz(freq, k) <= _hi)]
-    if _out:
-        raise OwnFrequencyRefused(f"{freq['FREQSRC']}: {', '.join(_out)} [Hz] outside {scope}'s band "
-                                  f"{_lo:.0f}..{_hi:.0f} Hz - not this product's night image; REFUSING")
-''',
+    refuse_out_of_band(freq, scope)''',
     '''\
 if freq is not None:              # validated above, before the file was opened
     hdr['RESTFRQ'] = (float(freq['RESTFRQ']), "[Hz] the night's own image RESTFRQ")
     hdr['CRVAL3'] = (float(freq['CRVAL3']), "[Hz] the night's own image frequency axis")
     hdr['FREQSRC'] = (str(freq['FREQSRC']), 'image the frequency was read from')
 elif 'FREQSRC' in hdr:
-    del hdr['FREQSRC']
-''',
+    del hdr['FREQSRC']            # a template's: this product carries cfg's band center''',
     '''\
 if 'FREQAXIS' in hdr:
-    del hdr['FREQAXIS']
-''',
-    '''\
-clash = sorted(set(extra) & {'RESTFRQ', 'CRVAL3', 'FREQSRC'})
-''',
-    '''\
-if clash:
-    raise ValueError(f"write_standard_header: {clash} in extra - the frequency goes in freq= "
-                     f"(own_frequency / carried_frequency), so it is recorded with its source")
-''',
+    del hdr['FREQAXIS']           # an intermediate's (carry_frequency): the product's axis is CRVAL3''',
 ]
 
 

@@ -167,7 +167,7 @@ def test_stale_work_frame_is_written_again(tmp_path):
     assert not DS._frame_current(str(p), other), 'a frame from another source must be rewritten'
 
 
-def _cell(tmp_path, freqsrc=False, weights_row=True):
+def _cell(tmp_path, freqsrc=False, weights_row=True, src=(SB50_OLD_REST, SB50_WSCLEAN), carried=None):
     """A synthetic deep cell 10h_50MHz: one night's V residual (production-like: BEAMSRC epoch, HISTORY naming its own
     Phase-2 source, RESTFRQ, no FREQSRC), its own source under the night's Science dir, weights.csv, a master."""
     from astropy.wcs import WCS
@@ -177,7 +177,7 @@ def _cell(tmp_path, freqsrc=False, weights_row=True):
     sci = tmp_path / 'phase2' / '10h' / '2024-12-29' / 'Science_x'
     (sci / '50MHz' / 'V' / 'deep').mkdir(parents=True)
     name = '50MHz-V-Taper-3571s-Robust-0-20241229_114918-image.fits'
-    sh = _img(SB50_OLD_REST, SB50_WSCLEAN)
+    sh = _img(*src)
     sh['BMAJ'], sh['BMIN'], sh['BPA'] = 0.5, 0.4, 10.0
     fits.writeto(sci / '50MHz' / 'V' / 'deep' / name, np.zeros((2, 2), np.float32), sh)
     with open(base / 'coadd_final' / 'weights.csv', 'w') as f:
@@ -190,7 +190,7 @@ def _cell(tmp_path, freqsrc=False, weights_row=True):
     rh['BMAJ'], rh['BMIN'], rh['BPA'], rh['BEAMSRC'], rh['RESTFRQ'] = 0.5, 0.4, 10.0, 'epoch', SB50_OLD_REST
     rh['HISTORY'] = f'Beam+RESTFRQ (V) from per-epoch source {name}'
     if freqsrc:
-        pp.carry_frequency(rh, {'RESTFRQ': 52.4e6, 'CRVAL3': 52.41e6, 'FREQSRC': 'carried.fits'})
+        pp.carry_frequency(rh, carried or {'RESTFRQ': 52.4e6, 'CRVAL3': 52.41e6, 'FREQSRC': 'carried.fits'})
     sp = base / 'subtracted' / '2024-12-29_V_sub_50MHz.fits'
     fits.writeto(sp, np.zeros((2, 2), np.float32), rh)
     m = base / 'coadd_final' / 'V_deep_Taper_R0_50MHz.fits'
@@ -211,7 +211,7 @@ def test_archive_frame_header_own_frequency(tmp_path):
     assert (h['RESTFRQ'], h['CRVAL3'], h['FREQSRC']) == (SB50_OLD_REST, SB50_WSCLEAN, name), (h['RESTFRQ'], h['CRVAL3'])
     assert h['FREQ_MIN'] == SB50['lo'] and h['FREQ_MAX'] == SB50['hi']
     sp = f'{base}/subtracted/2024-12-29_V_sub_50MHz.fits'
-    assert DS._residual_frequency(sp, fits.getheader(sp), base, '2024-12-29', 'V', 'deep', 'x')['FREQSRC'] == name
+    assert DS._residual_frequency(sp, fits.getheader(sp), base, '2024-12-29', '50MHz', 'V', 'deep', 'x')['FREQSRC'] == name
     h = _frame(DS, base, hdr0, m, cadence='10min')                    # a sub-LST stack: the band center, no FREQSRC
     assert h['RESTFRQ'] == SB50['center'] and h['CRVAL3'] == SB50['center'] and 'FREQSRC' not in h
     base, hdr0, m, _ = _cell(tmp_path / 'b', freqsrc=True)            # v2's residual: its carried values
@@ -227,14 +227,84 @@ def test_archive_frame_header_own_frequency(tmp_path):
 
 
 def test_provenance_gate_uses_the_same_lookup():
-    """The input-provenance gate refuses an epoch whose own frequency cannot be read, per epoch (logged), before any frame
-    is written: it calls _residual_frequency on every residual it reads (one definition with _archive_frame_header)."""
+    """The input-provenance gate refuses an epoch whose own frequency cannot be read or lies outside the cell's band, per
+    epoch (logged), before any frame is written: it calls _residual_frequency - the lookup _archive_frame_header uses, which
+    applies the writer's own band check (products.refuse_out_of_band) - on every residual it reads, and records any other
+    error of that lookup under its own reason."""
     src = open(os.path.join(REPO, 'exopipe/phase3/lib/search/deep_search.py')).read()
     fn = _funcs('exopipe/phase3/lib/search/deep_search.py')['run_deep_cell']
     gate = src.index('INPUT-PROVENANCE GATE (2026-09-05')
     calls = [c for c in ast.walk(fn) if isinstance(c, ast.Call) and getattr(c.func, 'id', None) == '_residual_frequency']
-    seg = src[gate:gate + 6000]
-    assert calls and '_residual_frequency(_sp, _h, ebase, d, _st, cadence' in seg and 'own frequency: ' in seg
+    seg = src[gate:gate + 7000]
+    assert calls and '_residual_frequency(_sp, _h, ebase, d, scope, _st, cadence' in seg and 'own frequency: ' in seg
+    assert 'own frequency unreadable (' in seg
+    wsh = _funcs('exopipe/phase3/core/products.py')['write_standard_header']
+    assert any(isinstance(c, ast.Call) and getattr(c.func, 'id', None) == 'refuse_out_of_band' for c in ast.walk(wsh))
+
+
+def test_gate_lookup_refuses_what_the_writer_would(tmp_path):
+    """The reviewer's case (2026-12-11): a source whose RESTFRQ is in MHz, or another subband's, passed the gate and then
+    failed the whole cell in the writer. Now the gate's lookup refuses it, for the own-source and the carried path."""
+    from exopipe.phase3.lib.search import deep_search as DS
+    for i, srcv in enumerate(((52.3, SB50_WSCLEAN), (40.0e6, 40.0e6))):   # RESTFRQ in MHz, axis in band; another subband
+        DS._RFREQ.clear(); DS._WSCI.clear()
+        base, hdr0, m, name = _cell(tmp_path / f's{i}', src=srcv)
+        sp = f'{base}/subtracted/2024-12-29_V_sub_50MHz.fits'
+        with pytest.raises(pp.OwnFrequencyRefused, match="outside 50MHz's band"):
+            DS._residual_frequency(sp, fits.getheader(sp), base, '2024-12-29', '50MHz', 'V', 'deep', 'x')
+    DS._RFREQ.clear(); DS._WSCI.clear()
+    base, hdr0, m, _ = _cell(tmp_path / 'c', freqsrc=True, carried={'RESTFRQ': 40.0e6, 'CRVAL3': 40.0e6, 'FREQSRC': 'x.fits'})
+    sp = f'{base}/subtracted/2024-12-29_V_sub_50MHz.fits'
+    with pytest.raises(pp.OwnFrequencyRefused, match="outside 50MHz's band"):
+        DS._residual_frequency(sp, fits.getheader(sp), base, '2024-12-29', '50MHz', 'V', 'deep', 'x')
+
+
+def test_sublst_band_center_is_a_counted_fallback(tmp_path, monkeypatch):
+    """A 10-minute sub-LST frame (its stack records no frequency) takes the band center as a COUNTED fallback
+    (fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK, default 'fallback'), never silently; 'refuse' refuses the frame."""
+    from exopipe.phase3.core import fallback
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.lib.search import deep_search as DS
+    assert CFG.fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK == 'fallback'
+    DS._RFREQ.clear(); DS._WSCI.clear()
+    base, hdr0, m, _ = _cell(tmp_path / 'a')
+    m0 = fallback.mark()
+    h = _frame(DS, base, hdr0, m, cadence='10min')
+    ev = fallback.since(m0)
+    assert 'FREQSRC' not in h and h['CRVAL3'] == SB50['center']
+    assert 'fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK' in str(ev), ev
+    m1 = fallback.mark()
+    _frame(DS, base, hdr0, m, cadence='deep')
+    assert 'SUBLST_FRAME_FREQUENCY_FALLBACK' not in str(fallback.since(m1)), 'a deep frame is never this fallback'
+    monkeypatch.setattr(fallback, 'policy', lambda k: 'refuse')
+    with pytest.raises(fallback.FallbackRefused, match='SUBLST_FRAME_FREQUENCY_FALLBACK'):
+        _frame(DS, base, hdr0, m, cadence='10min')
+
+
+def test_extra_frequency_refused_before_writing(tmp_path):
+    p = tmp_path / 'p.fits'
+    fits.writeto(p, np.zeros((2, 2), np.float32))
+    before = open(p, 'rb').read()
+    with pytest.raises(ValueError, match='in extra'):
+        pp.write_standard_header(str(p), scope='50MHz', stokes='I', start='2024-12-29T11:19:33', end='2024-12-29T12:19:14',
+                                 inttime_s=3581.0, extra={'CRVAL3': 5.0e7}, validate=False)
+    assert open(p, 'rb').read() == before, 'a refused stamp must leave the file as it was'
+
+
+def test_followup_refusals_reach_the_unit_gate():
+    """A refused snapshot frame raises (the dossier prints '[io] WARN burst all-sky save failed:'), and a 10-minute dossier
+    without its discovery frame's time block prints a refused-sub-product line: both prefixes are in the investigate step's
+    gate (steps/followup._SWALLOWED), so the unit is refused, not done."""
+    from exopipe.phase3.steps import followup as SF
+    pre = [p for p, _ in SF._SWALLOWED]
+    snap = open(os.path.join(REPO, 'exopipe/phase3/followup/snapshots.py')).read()
+    i = snap.index('own = PP.own_frequency(hdr, src)')
+    assert 'raise PP.OwnFrequencyRefused(' in snap[i:i + 600] and 'continue' not in snap[i:i + 600]
+    assert '[io] WARN burst all-sky save failed:' in pre
+    dos = open(os.path.join(REPO, 'exopipe/phase3/followup/dossier.py')).read()
+    j = dos.index("elif cand.cadence == '10min':")
+    line = dos[j:j + 300].split("print('", 1)[1].split("'", 1)[0].strip()
+    assert any(line.startswith(p) for p in pre), line
 
 
 def test_archive_guard_cards_absent(tmp_path):
