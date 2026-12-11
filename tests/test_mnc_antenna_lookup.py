@@ -209,6 +209,7 @@ def _stage_env(monkeypatch, tmp_path, n, lookup):
         return out
     monkeypatch.setattr(PS.utils, 'copy_and_prepare_files', copy)
     monkeypatch.setattr(PS.aoflagger_step, 'flag_exact_zeros', lambda table, ms: (0, 0))
+    monkeypatch.setattr(PS.line_channel_flag, 'flag_line_channels', lambda table, ms, raw: {'flagged_channels': []})
     monkeypatch.setattr(PS.utils, 'apply_calibration', lambda ms, *a: calls.append(('calibration', os.path.basename(ms))) or True)
     monkeypatch.setattr(PS.utils, 'run_antenna_flagging',
                         lambda ms, *a: calls.append(('antennas', os.path.basename(ms))) or lookup(os.path.basename(ms)))
