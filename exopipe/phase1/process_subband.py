@@ -33,6 +33,7 @@ from exopipe.phase2 import pipeline_utils as utils
 from exopipe.phase1 import aoflagger_step   # step 3's AOFlagger strategy (light imports; tested in CI)
 from exopipe.phase1 import hot_baseline_step   # step 5 (light imports; tested in CI)
 from exopipe.phase1 import hour_v_step   # the hour V step's column, peel-port item 9 (light imports; tested in CI)
+from exopipe.phase1 import line_channel_flag   # listed line channels flagged before the peel (light imports; tested in CI)
 from exopipe._safe_copy import checked_copy
 from casacore.tables import table
 
@@ -133,7 +134,8 @@ def run_subprocess(cmd, description):
 
 def stage_and_calibrate(archive_files, work_dir, subband, bp_table, xy_table, script_dir):
     """Stage the archived sets (checked copies: a set that cannot be copied whole REFUSES the subband, the error is raised),
-    flag bad antennas (a failed MNC lookup REFUSES the subband, utils.MncLookupFailed raised), apply the calibration (a set
+    flag exact zeros, flag the listed line channels (a missing or changed list or an off-grid channel axis REFUSES the
+    subband, line_channel_flag), flag bad antennas (a failed MNC lookup REFUSES the subband, utils.MncLookupFailed raised), apply the calibration (a set
     that fails it is removed, as before), and write the subband's staging record (QA/staging_record_<subband>.json): the
     sets found, staged (copy attempts where more than 1), each set's bad-antenna lookup, removed at calibration, or the
     refusal. The record is started anew (an earlier run's fields are not kept). Returns the calibrated sets."""
@@ -166,6 +168,41 @@ def stage_and_calibrate(archive_files, work_dir, subband, bp_table, xy_table, sc
         zero_flags[os.path.basename(ms)] = {'zero_visibilities': int(z), 'newly_flagged': int(k)}
         ms_files.append(ms)
 
+    # Line channels flagged next, on each set (Gregg 2026-12-09: "all multiples of 4 MHz and any other repeat offenders";
+    # 2026-12-11: "For new data, flag on 24 kHz data; for archival data, flag the coarse channels."): every channel holding a
+    # raw channel of the pinned list (line_channel_flag), before the bad-antenna flags, the calibration and the peel.  A
+    # missing or changed list, or a set whose channel axis is off the raw channel grid, REFUSES the subband (its staged sets
+    # are removed, the record says why); a set whose FLAG write fails is removed, as at the zero flag.
+    line_flags, removed_line = {}, []
+    try:
+        raw_lines, list_path, list_sha = line_channel_flag.load_list()
+        line_flags['list'] = line_channel_flag.list_record(list_path, list_sha)
+        kept = []
+        for ms in ms_files:
+            try:
+                rec = line_channel_flag.flag_line_channels(table, ms, raw_lines)
+            except exclusions.SubbandRefusal:
+                raise
+            except Exception as e:
+                logger.warning(f"Line-channel flag failed for {os.path.basename(ms)} ({e})  removing.")
+                shutil.rmtree(ms)
+                removed_line.append({'name': os.path.basename(ms), 'error': str(e)})
+                continue
+            line_flags[os.path.basename(ms)] = rec
+            kept.append(ms)
+    except exclusions.SubbandRefusal as e:
+        logger.critical(f"Line-channel flag refused subband {subband} ({len(ms_files)} staged sets removed): {e}")
+        for m in ms_files:
+            shutil.rmtree(m, ignore_errors=True)
+        utils.update_staging_record(work_dir, subband, {
+            'found': found, 'staged': [os.path.basename(m) for m in staged], 'copy_attempts_above_1': attempts,
+            'zero_flags': zero_flags, 'removed_at_zero_flag': removed_zero, 'line_flags': line_flags,
+            'removed_at_line_flag': removed_line, 'line_flag_refused': str(e),
+            'removed_at_refusal': [os.path.basename(m) for m in ms_files],
+            'setup_utc': datetime.utcnow().isoformat(timespec='seconds')}, fresh=True)
+        raise
+    ms_files = kept
+
     # Flag bad antennas: the MNC antenna-health record nearest each set's start, its MJD in days (OBSERVATION TIME_RANGE is
     # MJD seconds; before this the seconds went to the helper as days). A failed lookup REFUSES the subband (FINDING-20261128-
     # V2-PHASE1-FLAGGING-COPY-RAWFORMAT item 1; PR #157 fix round 2): before it, the failure returned False unread and the
@@ -181,8 +218,8 @@ def stage_and_calibrate(archive_files, work_dir, subband, bp_table, xy_table, sc
                 shutil.rmtree(m, ignore_errors=True)
             utils.update_staging_record(work_dir, subband, {
                 'found': found, 'staged': [os.path.basename(m) for m in staged], 'copy_attempts_above_1': attempts,
-                'zero_flags': zero_flags, 'removed_at_zero_flag': removed_zero, 'bad_antennas': bad_antennas,
-                'antenna_lookup_refused': str(e), 'removed_at_refusal': [os.path.basename(m) for m in ms_files],
+                'zero_flags': zero_flags, 'removed_at_zero_flag': removed_zero, 'line_flags': line_flags,
+                'removed_at_line_flag': removed_line, 'bad_antennas': bad_antennas, 'antenna_lookup_refused': str(e), 'removed_at_refusal': [os.path.basename(m) for m in ms_files],
                 'setup_utc': datetime.utcnow().isoformat(timespec='seconds')}, fresh=True)
             raise
 
@@ -198,8 +235,8 @@ def stage_and_calibrate(archive_files, work_dir, subband, bp_table, xy_table, sc
 
     utils.update_staging_record(work_dir, subband, {
         'found': found, 'staged': [os.path.basename(m) for m in staged], 'copy_attempts_above_1': attempts,
-        'zero_flags': zero_flags, 'removed_at_zero_flag': removed_zero, 'bad_antennas': bad_antennas,
-        'removed_at_calibration': removed, 'setup_utc': datetime.utcnow().isoformat(timespec='seconds')}, fresh=True)
+        'zero_flags': zero_flags, 'removed_at_zero_flag': removed_zero, 'line_flags': line_flags,
+        'removed_at_line_flag': removed_line, 'bad_antennas': bad_antennas, 'removed_at_calibration': removed, 'setup_utc': datetime.utcnow().isoformat(timespec='seconds')}, fresh=True)
     return valid_ms_files
 
 
@@ -468,7 +505,8 @@ def run_stage_setup(args, submit=True):
                              f" {args.end_time}")
 
     # 2.-3. Stage (checked copies; a set that cannot be copied REFUSES the subband), flag bad antennas, calibrate; staging record.
-    # stage_and_calibrate raises only to refuse: a failed MNC lookup (utils.MncLookupFailed, a SubbandRefusal) or a set that
+    # stage_and_calibrate raises only to refuse: a failed MNC lookup (utils.MncLookupFailed, a SubbandRefusal), a line-channel
+    # flag refusal (line_channel_flag: list missing or changed, channel axis off the raw grid; a SubbandRefusal) or a set that
     # could not be staged (the copy's error)
     script_dir = os.path.dirname(os.path.abspath(__file__))
     try:

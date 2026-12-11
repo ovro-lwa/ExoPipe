@@ -195,6 +195,7 @@ def _setup_env(monkeypatch, tmp_path, found=2, copy_error=None, lookup_error=Non
         return out
     monkeypatch.setattr(PS.utils, 'copy_and_prepare_files', copy)
     monkeypatch.setattr(PS.aoflagger_step, 'flag_exact_zeros', lambda table, ms: (0, 0))
+    monkeypatch.setattr(PS.line_channel_flag, 'flag_line_channels', lambda table, ms, raw: {'flagged_channels': []})
 
     def lookup(ms, *a):
         if lookup_error:

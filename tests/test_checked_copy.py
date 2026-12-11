@@ -428,7 +428,7 @@ def test_auto_heal_other_errors_refuse(tmp_path, monkeypatch, lines):
 def _zero_stub(monkeypatch, calls, fail=None):
     """process_subband's zero flag on the staged sets (aoflagger_step.flag_exact_zeros, tested on tables in
     test_aoflagger_item8.py) stubbed for these set-shaped trees: the i-th set (by its time in the name) has 10 i + 3 exact
-    zeros, 10 i of them newly flagged; the set named fail raises"""
+    zeros, 10 i of them newly flagged; the set named fail raises.  The line-channel flag is stubbed too (call recorded)."""
     def stub(table, ms):
         name = os.path.basename(ms)
         calls.append(('zeros', name))
@@ -436,7 +436,12 @@ def _zero_stub(monkeypatch, calls, fail=None):
             raise RuntimeError('zero flag refused: ' + name)
         i = int(name.split('_')[1][-2:]) // 10
         return 10 * i + 3, 10 * i
+
+    def lines(table, ms, raw):          # the line-channel flag (tested in test_line_channel_flag.py) stubbed the same way
+        calls.append(('lines', os.path.basename(ms)))
+        return {'flagged_channels': [len(raw)]}
     monkeypatch.setattr(_ps().aoflagger_step, 'flag_exact_zeros', stub)
+    monkeypatch.setattr(_ps().line_channel_flag, 'flag_line_channels', lines)
 
 
 def test_staging_record(tmp_path, monkeypatch):
@@ -467,6 +472,12 @@ def test_staging_record(tmp_path, monkeypatch):
     assert rec['zero_flags'] == {n: {'zero_visibilities': 10 * i + 3, 'newly_flagged': 10 * i} for i, n in enumerate(names)
                                  if n != bad_zero}
     assert rec['removed_at_zero_flag'] == [{'name': bad_zero, 'error': 'zero flag refused: ' + bad_zero}]
+    # the line-channel flag runs on every set that passed the zero flag, after all zero flags and before any bad-antenna flag
+    kept = [n for n in names if n != bad_zero]
+    assert calls[6:6 + len(kept)] == [('lines', n) for n in kept], calls
+    assert rec['line_flags']['list']['list_sha256'] == _ps().line_channel_flag.LIST_SHA256
+    assert {n: rec['line_flags'][n] for n in kept} == {n: {'flagged_channels': [35]} for n in kept}
+    assert rec['removed_at_line_flag'] == []
     assert rec['copy_attempts_above_1'] == {names[3]: 2} and rec['subband'] == '59MHz'
     # concat: attempt 0 fails on a corrupt input (the third valid set), attempt 1 succeeds
     _fake_concat(monkeypatch, [BUCKET])
@@ -495,8 +506,8 @@ def test_staging_record(tmp_path, monkeypatch):
         shutil.rmtree(v)
     ps.stage_and_calibrate(found, work, '59MHz', 'bp', 'xy', str(tmp_path))
     rec = json.load(open(path))
-    assert sorted(rec) == ['bad_antennas', 'copy_attempts_above_1', 'found', 'removed_at_calibration', 'removed_at_zero_flag',
-                           'setup_utc', 'staged', 'subband', 'zero_flags']
+    assert sorted(rec) == ['bad_antennas', 'copy_attempts_above_1', 'found', 'line_flags', 'removed_at_calibration',
+                           'removed_at_line_flag', 'removed_at_zero_flag', 'setup_utc', 'staged', 'subband', 'zero_flags']
 
 
 def test_staging_refusal_recorded(tmp_path, monkeypatch):
