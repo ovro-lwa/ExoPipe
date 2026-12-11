@@ -13,13 +13,20 @@ Asserts:
          other keys, and RESTFRQ / CRVAL3 / FREQSRC in extra=, are refused (ValueError);
   (iii)  carry_frequency / carried_frequency round-trip on an intermediate (FREQAXIS) and read a stamped product (CRVAL3 of a
          FREQ axis 3); a header without FREQSRC (written before 2026-12-11, or with cfg's center) is refused;
-  (iv)   tenmin_frames._frame_frequency: one Phase-2 frame -> its own; same-night frames that agree -> the longest's; frames
-         that differ -> the duration-weighted mean, FREQSRC naming the count; a frame with no frequency -> refused;
+  (iv)   write_standard_header refuses (OwnFrequencyRefused), before the file is opened, a freq outside the product's own band
+         (FREQ_MIN..FREQ_MAX): the file is left as it was;
   (v)    coadd.epoch_beam_header carries the night's FREQAXIS and FREQSRC on a stage-B residual and sets CRVAL3 when the
          header has a FREQ axis 3;
-  (vi)   deep_search._frame_current: a work search frame without FREQSRC is written again;
-  (vii)  AST: every single-night writer passes freq= to write_standard_header, every Master writer does not, and the
-         archive writers of single-night frames call coadd.refuse_archive_frequency_rewrite before placing a frame.
+  (vi)   deep_search._archive_frame_header on a synthetic cell: a deep frame of a residual written before 2026-12-11 (no
+         FREQSRC; production's) carries the frequency of the residual's own Phase-2 source (its HISTORY name, found under the
+         weights.csv sci_dir); a residual that carries FREQSRC gives its carried values; a deep residual whose night has no
+         weights.csv row is refused; a 10-minute sub-LST frame (no frequency recorded by its stack chain) carries the band
+         center with no FREQSRC; the input-provenance gate's per-epoch lookup is the same function;
+  (vii)  deep_search._frame_current: a work search frame is reused only when its RESTFRQ, CRVAL3 and FREQSRC are this run's;
+  (viii) AST: EVERY write_standard_header call site in the package is classified (CALL_SITES); single-night writers pass
+         freq= (the follow-up _stamp refuses at run time without it), Masters and multi-night products do not, and the
+         single-night writers v2 does not run are listed with the reason; the archive writer of deep search frames calls
+         coadd.refuse_archive_frequency_rewrite before placing a frame.
 
 Run standalone:  python tests/test_single_night_own_frequency.py
 """
@@ -115,18 +122,21 @@ def test_carried_frequency():
         pp.carried_frequency(bad, 'x')
 
 
-def test_tenmin_frame_frequency():
-    from exopipe.phase3 import tenmin_frames as TF
-    a = (None, 600.0, _img(SB50_OLD_REST, SB50_WSCLEAN), '/p/a.fits')
-    b = (None, 300.0, _img(SB50_OLD_REST, SB50_WSCLEAN), '/p/b.fits')
-    c = (None, 200.0, _img(SB50_OLD_REST + 6000.0, SB50_WSCLEAN + 6000.0), '/p/c.fits')
-    assert TF._frame_frequency([a])['FREQSRC'] == 'a.fits'
-    assert TF._frame_frequency([b, a])['FREQSRC'] == 'a.fits'                 # agree: the longest frame's
-    f = TF._frame_frequency([a, c])
-    assert f['FREQSRC'] == 'duration-weighted mean of 2 frames', f
-    assert abs(f['CRVAL3'] - (SB50_WSCLEAN + 6000.0 * 200.0 / 800.0)) < 1e-6, f
-    with pytest.raises(pp.OwnFrequencyRefused):
-        TF._frame_frequency([a, (None, 100.0, _img(None, None), '/p/d.fits')])
+def test_band_edges_refused_before_writing(tmp_path):
+    p = tmp_path / 'p.fits'
+    fits.writeto(p, np.zeros((2, 2), np.float32))
+    before = open(p, 'rb').read()
+    sb = pp.own_frequency(_img(SB50_OLD_REST, SB50_WSCLEAN), '50MHz-I-image.fits')     # a 50 MHz image on a Blue product
+    lo, hi = cfg.WIDEBAND_BANDS_HZ['Blue']
+    assert not lo <= SB50_WSCLEAN <= hi
+    with pytest.raises(pp.OwnFrequencyRefused, match="outside Blue's band"):
+        pp.write_standard_header(str(p), scope='Blue', stokes='I', start='2024-12-29T11:19:33',
+                                 end='2024-12-29T12:19:14', inttime_s=3581.0, freq=sb, validate=False)
+    assert open(p, 'rb').read() == before, 'a refused stamp must leave the file as it was'
+    h = fits.Header()
+    pp.write_standard_header(h, scope='50MHz', stokes='I', start='2024-12-29T11:19:33', end='2024-12-29T12:19:14',
+                             inttime_s=3581.0, freq=sb, validate=False)
+    assert h['CRVAL3'] == SB50_WSCLEAN and SB50['lo'] <= SB50_WSCLEAN <= SB50['hi']
 
 
 def test_epoch_beam_header_carries_the_nights_frequency(tmp_path):
@@ -146,12 +156,85 @@ def test_epoch_beam_header_carries_the_nights_frequency(tmp_path):
 def test_stale_work_frame_is_written_again(tmp_path):
     from exopipe.phase3.lib.search import deep_search as DS
     p = tmp_path / 'f.fits'
-    assert not DS._frame_current(str(p))
+    own = _stamp(freq=pp.own_frequency(_img(GREEN_OWN, GREEN_OWN), 'G.fits'))
+    assert not DS._frame_current(str(p), own)
     fits.writeto(p, np.zeros((2, 2), np.float32), _stamp())
-    assert not DS._frame_current(str(p)), 'a frame with cfg center (no FREQSRC) must be rewritten'
-    fits.writeto(p, np.zeros((2, 2), np.float32), _stamp(freq=pp.own_frequency(_img(GREEN_OWN, GREEN_OWN), 'G.fits')),
-                 overwrite=True)
-    assert DS._frame_current(str(p))
+    assert not DS._frame_current(str(p), own), 'a frame with cfg center (no FREQSRC) must be rewritten'
+    assert DS._frame_current(str(p), _stamp()), 'a band-center frame is current for a band-center run (sub-LST)'
+    fits.writeto(p, np.zeros((2, 2), np.float32), own, overwrite=True)
+    assert DS._frame_current(str(p), own)
+    other = _stamp(freq=pp.own_frequency(_img(GREEN_OWN + 1.0e5, GREEN_OWN + 1.0e5), 'G2.fits'))
+    assert not DS._frame_current(str(p), other), 'a frame from another source must be rewritten'
+
+
+def _cell(tmp_path, freqsrc=False, weights_row=True):
+    """A synthetic deep cell 10h_50MHz: one night's V residual (production-like: BEAMSRC epoch, HISTORY naming its own
+    Phase-2 source, RESTFRQ, no FREQSRC), its own source under the night's Science dir, weights.csv, a master."""
+    from astropy.wcs import WCS
+    base = tmp_path / 'coadd' / '10h_50MHz'
+    (base / 'subtracted').mkdir(parents=True)
+    (base / 'coadd_final').mkdir()
+    sci = tmp_path / 'phase2' / '10h' / '2024-12-29' / 'Science_x'
+    (sci / '50MHz' / 'V' / 'deep').mkdir(parents=True)
+    name = '50MHz-V-Taper-3571s-Robust-0-20241229_114918-image.fits'
+    sh = _img(SB50_OLD_REST, SB50_WSCLEAN)
+    sh['BMAJ'], sh['BMIN'], sh['BPA'] = 0.5, 0.4, 10.0
+    fits.writeto(sci / '50MHz' / 'V' / 'deep' / name, np.zeros((2, 2), np.float32), sh)
+    with open(base / 'coadd_final' / 'weights.csv', 'w') as f:
+        f.write('date,weight,sci_dir\n' + (f'2024-12-29,1.0,{sci}\n' if weights_row else '2024-12-30,1.0,/nowhere\n'))
+    w = WCS(naxis=2); w.wcs.ctype = ['RA---SIN', 'DEC--SIN']; w.wcs.crval = [150.0, 40.0]; w.wcs.cdelt = [-0.1, 0.1]
+    w.wcs.crpix = [1, 1]
+    hdr0 = w.to_header()
+    rh = hdr0.copy()
+    rh['DATE-OBS'], rh['DATE-END'], rh['INTTIME'] = '2024-12-29T11:49:18', '2024-12-29T12:48:49', 3571.0
+    rh['BMAJ'], rh['BMIN'], rh['BPA'], rh['BEAMSRC'], rh['RESTFRQ'] = 0.5, 0.4, 10.0, 'epoch', SB50_OLD_REST
+    rh['HISTORY'] = f'Beam+RESTFRQ (V) from per-epoch source {name}'
+    if freqsrc:
+        pp.carry_frequency(rh, {'RESTFRQ': 52.4e6, 'CRVAL3': 52.41e6, 'FREQSRC': 'carried.fits'})
+    sp = base / 'subtracted' / '2024-12-29_V_sub_50MHz.fits'
+    fits.writeto(sp, np.zeros((2, 2), np.float32), rh)
+    m = base / 'coadd_final' / 'V_deep_Taper_R0_50MHz.fits'
+    fits.writeto(m, np.zeros((2, 2), np.float32), hdr0)
+    return str(base), hdr0, str(m), name
+
+
+def _frame(DS, base, hdr0, m, cadence='deep'):
+    return DS._archive_frame_header(hdr0, base, '2024-12-29', '50MHz', 'V', 1.0, 0.01, 0.1, 0.1, m, None, m, 'T',
+                                    '10h 50MHz', cadence=cadence)
+
+
+def test_archive_frame_header_own_frequency(tmp_path):
+    from exopipe.phase3.lib.search import deep_search as DS
+    DS._RFREQ.clear(); DS._WSCI.clear()
+    base, hdr0, m, name = _cell(tmp_path / 'a')                       # production's residual: no FREQSRC
+    h = _frame(DS, base, hdr0, m)
+    assert (h['RESTFRQ'], h['CRVAL3'], h['FREQSRC']) == (SB50_OLD_REST, SB50_WSCLEAN, name), (h['RESTFRQ'], h['CRVAL3'])
+    assert h['FREQ_MIN'] == SB50['lo'] and h['FREQ_MAX'] == SB50['hi']
+    sp = f'{base}/subtracted/2024-12-29_V_sub_50MHz.fits'
+    assert DS._residual_frequency(sp, fits.getheader(sp), base, '2024-12-29', 'V', 'deep', 'x')['FREQSRC'] == name
+    h = _frame(DS, base, hdr0, m, cadence='10min')                    # a sub-LST stack: the band center, no FREQSRC
+    assert h['RESTFRQ'] == SB50['center'] and h['CRVAL3'] == SB50['center'] and 'FREQSRC' not in h
+    base, hdr0, m, _ = _cell(tmp_path / 'b', freqsrc=True)            # v2's residual: its carried values
+    h = _frame(DS, base, hdr0, m)
+    assert (h['RESTFRQ'], h['CRVAL3'], h['FREQSRC']) == (52.4e6, 52.41e6, 'carried.fits')
+    base, hdr0, m, _ = _cell(tmp_path / 'c', weights_row=False)       # no weights.csv row for the night: refused
+    with pytest.raises(pp.OwnFrequencyRefused, match='no Science dir'):
+        _frame(DS, base, hdr0, m)
+    base, hdr0, m, name = _cell(tmp_path / 'd')                       # its own source missing: refused
+    os.remove(next(os.path.join(r, f) for r, _, fs in os.walk(tmp_path / 'd' / 'phase2') for f in fs if f == name))
+    with pytest.raises(pp.OwnFrequencyRefused, match='not found'):
+        _frame(DS, base, hdr0, m)
+
+
+def test_provenance_gate_uses_the_same_lookup():
+    """The input-provenance gate refuses an epoch whose own frequency cannot be read, per epoch (logged), before any frame
+    is written: it calls _residual_frequency on every residual it reads (one definition with _archive_frame_header)."""
+    src = open(os.path.join(REPO, 'exopipe/phase3/lib/search/deep_search.py')).read()
+    fn = _funcs('exopipe/phase3/lib/search/deep_search.py')['run_deep_cell']
+    gate = src.index('INPUT-PROVENANCE GATE (2026-09-05')
+    calls = [c for c in ast.walk(fn) if isinstance(c, ast.Call) and getattr(c.func, 'id', None) == '_residual_frequency']
+    seg = src[gate:gate + 6000]
+    assert calls and '_residual_frequency(_sp, _h, ebase, d, _st, cadence' in seg and 'own frequency: ' in seg
 
 
 def test_archive_guard_cards_absent(tmp_path):
@@ -172,16 +255,65 @@ def test_archive_guard_cards_absent(tmp_path):
     C.refuse_archive_frequency_rewrite(str(b), str(a))
 
 
-# ---- (vii) AST: who passes freq= ----
-SINGLE_NIGHT = {'exopipe/phase3/lib/masters/coadd.py': ['epoch_standard_header'],
-                'exopipe/phase3/lib/search/deep_search.py': ['_archive_frame_header'],
-                'exopipe/phase3/tenmin_frames.py': ['_build_night', '_per_bin_loo_subtract']}
-MASTER = {'exopipe/phase3/lib/masters/coadd.py': ['_stamp_master_standard'],
-          'exopipe/phase3/phase3_tenmin.py': ['_write_master'],
-          'exopipe/phase3/lib/search/identification.py': ['_write_master']}
+# ---- (viii) AST: every write_standard_header call site, classified ----
+# (file, enclosing function as dotted nesting) -> class. 'single': a product of ONE night's image - passes freq=.
+# 'single-runtime': passes its caller's **flags, and refuses at run time without freq (followup io_products._stamp, every
+# follow-up product). 'master': a Master or another product of more than one night - cfg's center, no freq=.
+# 'not run': a single-night writer no v2 step runs (traced 2026-12-11) - left as production wrote it. 'selftest'.
+CALL_SITES = {
+    ('exopipe/phase3/lib/masters/coadd.py', 'epoch_standard_header'): 'single',
+    ('exopipe/phase3/lib/search/deep_search.py', '_archive_frame_header'): 'single',
+    ('exopipe/phase3/followup/io_products.py', '_stamp'): 'single-runtime',
+    ('exopipe/phase3/lib/masters/coadd.py', '_stamp_master_standard'): 'master',
+    ('exopipe/phase3/lib/hybrid/master.py', '_write_product'): 'master',
+    ('exopipe/phase3/lib/hybrid/recon.py', 'write_pbcorr_split'): 'master',
+    ('exopipe/phase3/lib/hybrid/recon.py', 'write_master'): 'master',
+    ('exopipe/phase3/lib/hybrid/wideband.py', 'combine_wideband'): 'master',
+    ('exopipe/phase3/lib/masters/striation.py', 'write_products'): 'master',
+    ('exopipe/phase3/lib/mosaic/conformance_pass.py', 'main.stamp'): 'master',
+    ('exopipe/phase3/lib/mosaic/gen_common.py', 'stamp_products'): 'master',
+    ('exopipe/phase3/lib/mosaic/steps_conform.py', 'stage_job.stamp'): 'master',
+    ('exopipe/phase3/lib/search/identification.py', '_write_master'): 'master',
+    ('exopipe/phase3/phase3_tenmin.py', '_write_master'): 'master',
+    # reached only from identification's own CLI stages (main / stage_detect / stage_search / stage_msub), never from the
+    # functions the deep search imports (build_sigma_stack, run_identification_i/_v, inner_rms)
+    ('exopipe/phase3/lib/search/identification.py', 'stage_prep'): 'not run',
+    ('exopipe/phase3/lib/search/identification.py', 'stage_msub._write_sub'): 'not run',
+    ('exopipe/phase3/lib/search/identification.py', '_native_msub'): 'not run',
+    ('exopipe/phase3/lib/search/identification.py', '_detection_header'): 'not run',
+    # legacy top-level modules of the retired I-deep / old 10-minute chains (no step imports them)
+    ('exopipe/phase3/phase3_i_deep.py', '_archive_matched_resid'): 'not run',
+    ('exopipe/phase3/phase3_i_gate_ledger.py', 'run'): 'not run',
+    ('exopipe/phase3/phase3_i_psfmatch_ab.py', 'main'): 'not run',
+    ('exopipe/phase3/phase3_save_residuals.py', '_write'): 'not run',
+    ('exopipe/phase3/phase3_tenmin.py', '_write_product'): 'not run',
+    # the RETIRED old 10-minute chain (Run_P3T4; module docstring; the production 10-minute tier is the sub-LST chain)
+    ('exopipe/phase3/tenmin_frames.py', '_build_night'): 'not run',
+    ('exopipe/phase3/tenmin_frames.py', '_per_bin_loo_subtract'): 'not run',
+    ('exopipe/phase3/core/products.py', '_selftest_header'): 'selftest',
+}
 # (writer, the call placing the archive frame: its function name and the source text of its first argument)
-ARCHIVE_GUARD = {'exopipe/phase3/lib/search/deep_search.py': ('_archive_frame_publish', '_archive_write_merged', 'path'),
-                 'exopipe/phase3/tenmin_frames.py': ('_per_bin_loo_subtract', 'replace', "_fdst + '.part'")}
+ARCHIVE_GUARD = {'exopipe/phase3/lib/search/deep_search.py': ('_archive_frame_publish', '_archive_write_merged', 'path')}
+
+
+def _call_sites():
+    """{(file, dotted enclosing function): [write_standard_header calls]} over every tracked module of the package."""
+    import subprocess
+    files = subprocess.run(['git', 'ls-files', 'exopipe/*.py', 'exopipe/**/*.py'], cwd=REPO, capture_output=True,
+                           text=True, check=True).stdout.split()
+    out = {}
+
+    def walk(rel, node, stack):
+        for ch in ast.iter_child_nodes(node):
+            if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                walk(rel, ch, stack + [ch.name])
+                continue
+            if isinstance(ch, ast.Call) and getattr(ch.func, 'attr', getattr(ch.func, 'id', None)) == 'write_standard_header':
+                out.setdefault((rel, '.'.join(stack) or '<module>'), []).append(ch)
+            walk(rel, ch, stack)
+    for rel in sorted(set(files)):
+        walk(rel, ast.parse(open(os.path.join(REPO, rel)).read()), [])
+    return out
 
 
 def _funcs(rel):
@@ -199,15 +331,24 @@ def _freq_kw(call):
     return 'freq' in kw and not (isinstance(kw['freq'], ast.Constant) and kw['freq'].value is None)
 
 
-def test_single_night_writers_pass_freq_and_masters_do_not():
-    for table, want in ((SINGLE_NIGHT, True), (MASTER, False)):
-        for rel, names in table.items():
-            fns = _funcs(rel)
-            for name in names:
-                calls = _stamp_calls(fns[name])
-                assert calls, f'{rel}:{name} no longer calls write_standard_header'
-                for c in calls:
-                    assert _freq_kw(c) is want, f'{rel}:{name} line {c.lineno}: freq= {"missing" if want else "given"}'
+def test_every_call_site_is_classified():
+    sites = _call_sites()
+    unclassified = sorted(set(sites) - set(CALL_SITES))
+    gone = sorted(set(CALL_SITES) - set(sites))
+    assert not unclassified, f'write_standard_header call sites not classified in CALL_SITES: {unclassified}'
+    assert not gone, f'CALL_SITES lists sites that no longer call write_standard_header: {gone}'
+    for key, calls in sites.items():
+        cls = CALL_SITES[key]
+        for c in calls:
+            if cls == 'single':
+                assert _freq_kw(c), f'{key} line {c.lineno}: a single-night writer without freq='
+            elif cls == 'master':
+                assert not _freq_kw(c), f'{key} line {c.lineno}: a Master writer with freq='
+            elif cls == 'single-runtime':
+                assert any(k.arg is None for k in c.keywords), f'{key} line {c.lineno}: no **flags'
+    from exopipe.phase3.followup import io_products
+    import inspect
+    assert "flags.get('freq') is None" in inspect.getsource(io_products._stamp)
 
 
 def test_archive_writers_refuse_a_frequency_rewrite():

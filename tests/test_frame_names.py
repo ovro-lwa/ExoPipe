@@ -61,6 +61,8 @@ def residual(base, d, stokes, scope, cards, lstbin=None):
         h['LSTBIN'] = lstbin
     for k in cards:
         h[k] = PROV[k]
+    _c = P.frequency_block(scope)['CRVAL3'][0]      # a residual v2 writes carries its night's own frequency (2026-12-11)
+    P.carry_frequency(h, {'RESTFRQ': _c, 'CRVAL3': _c, 'FREQSRC': f'{scope}-{stokes}-image.fits'})
     p = os.path.join(base, 'subtracted', f'{d}_{stokes}_sub_{scope}.fits')
     os.makedirs(os.path.dirname(p), exist_ok=True)
     fits.PrimaryHDU(np.zeros((64, 64), np.float32), h).writeto(p, overwrite=True)

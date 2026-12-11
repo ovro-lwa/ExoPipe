@@ -533,8 +533,8 @@ def epoch_beam_header(hdr, src_path, stokes):
             f"  Fallback to template/master values is forbidden ({_R1_RULING}; "
             f"gates refuse, they do not warn). No product written.")
     # The epoch's own frequency axis and its source travel with the residual (Gregg 2026-12-11: a product made from one
-    # night's image carries that image's own frequency): FREQAXIS + FREQSRC (core/products.carry_frequency), and CRVAL3
-    # when the header has a frequency axis 3 (else the template's value would stand there); the deep search's archive frame
+    # night's image carries that image's own frequency): FREQAXIS + FREQSRC (core/products.carry_frequency), and the CRVAL
+    # of the header's FREQ axis when it has one (else the template's value would stand there); the deep search's archive frame
     # reads them back (products.carried_frequency).
     from exopipe.phase3.core import products as _prod
     try:
@@ -547,8 +547,9 @@ def epoch_beam_header(hdr, src_path, stokes):
     for k in _EPOCH_BEAM_KEYS:
         out[k] = vals[k]
     _prod.carry_frequency(out, own)
-    if 'FREQ' in str(out.get('CTYPE3', '')).upper():
-        out['CRVAL3'] = (own['CRVAL3'], "[Hz] the night's own image frequency axis")
+    for _i in range(3, int(out.get('WCSAXES', out.get('NAXIS', 4)) or 4) + 1):    # the FREQ axis wherever it is (3 or 4)
+        if 'FREQ' in str(out.get(f'CTYPE{_i}', '')).upper():
+            out[f'CRVAL{_i}'] = (own['CRVAL3'], "[Hz] the night's own image frequency axis")
     out['BEAMSRC'] = ('epoch',
                       'beam+RESTFRQ from epoch OWN P2 source (R1 amendment #1)')
     out.add_history(f'Beam+RESTFRQ ({stokes}) from per-epoch source '

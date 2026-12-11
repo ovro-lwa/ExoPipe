@@ -103,7 +103,7 @@ def investigate(cand, escalate=True, write=True, verbose=True, snapshot=True):
         f'conv={vm["converged"]} axis_ratio={ar if ar==ar else "n/a"}')
 
     # --- epoch times (for headers + elevation) ------------------------------
-    times = R.epoch_times(cand.lst, cand.date, cand.band, cand.cadence)
+    times = R.epoch_times(cand.lst, cand.date, cand.band, cand.cadence, frame=vres)   # 10min: the discovery frame's own block
     obs_iso = times[0]
 
     # --- T3 spectrum (imfit; box ~beam-floor — astrometric error is sub-beam for
@@ -421,7 +421,7 @@ def _write_dossier(cand, ev, vres, ires, imas, times, ebeam, ra, dec, bpix):
     if have_time:
         try:
             # one night's residual: the night's own frequency per Stokes (Gregg 2026-12-11), never cfg's band center
-            f_v = R.epoch_frequency(cand.lst, cand.date, cand.band, 'V', cand.cadence, cand.iv)
+            f_v = R.epoch_frequency(cand.lst, cand.date, cand.band, 'V', cand.cadence, times=times)
             out['allsky_V'] = IO.conform_allsky(
                 vres, outdir, cand, cand.band, 'V', proc_res, times,
                 beam=beam_t, ebeam=beam_t, dewarped=True, aligned=True,
@@ -431,7 +431,7 @@ def _write_dossier(cand, ev, vres, ires, imas, times, ebeam, ra, dec, bpix):
                 beam=beam_t, ebeam=beam_t, dewarped=True, aligned=True,
                 msub=True, ssub=True, freq=f_v)
             if ires:
-                f_i = R.epoch_frequency(cand.lst, cand.date, cand.band, 'I', cand.cadence, cand.iv)
+                f_i = R.epoch_frequency(cand.lst, cand.date, cand.band, 'I', cand.cadence, times=times)
                 out['allsky_I'] = IO.conform_allsky(
                     ires, outdir, cand, cand.band, 'I', proc_res, times,
                     beam=beam_t, ebeam=beam_t, dewarped=True, aligned=True,

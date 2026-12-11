@@ -203,6 +203,11 @@ def save_burst_allsky(cand, lst, date, scope, ra, dec, frame_times, outdir,
                                   taper='Taper', robust=0.0, proc=proc,
                                   lst=lst, epoch=t, target=cand.cand_id)
                 out = os.path.join(outdir, name)
+                try:                            # the frame's own frequency (WSClean axis; Gregg 2026-12-11), read
+                    own = PP.own_frequency(hdr, src)    # before anything is written: a refused frame leaves no file
+                except PP.OwnFrequencyRefused as e:
+                    print(f'  REFUSED snapshot frame {os.path.basename(src)}: {e}')
+                    continue
                 nh = wcs.to_header()
                 for k in ('BMAJ', 'BMIN', 'BPA', 'BUNIT'):
                     if k in hdr:
@@ -212,8 +217,7 @@ def save_burst_allsky(cand, lst, date, scope, ra, dec, frame_times, outdir,
                         if 'BMAJ' in hdr else None)
                 IO._stamp(out, cand, scope, stok, proc, t.isot,
                           (t + 10.0 / 86400.0).isot, 10.0, beam, None,
-                          dewarped=warped,
-                          freq=PP.own_frequency(hdr, src))     # the frame's own (WSClean axis; Gregg 2026-12-11)
+                          dewarped=warped, freq=own)
                 written.append(out)
                 if verbose:
                     print('  saved', os.path.basename(out))

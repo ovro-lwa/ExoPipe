@@ -530,10 +530,11 @@ def own_frequency(header, source):
     else:
         rest = axis                     # an image without a rest-frequency card: its frequency is its axis
     if rest is None or not cfg.FREQ_LO_HZ <= rest <= cfg.FREQ_HI_HZ:
+        what = (f"RESTFRQ/RESTFREQ {header.get('RESTFRQ', header.get('RESTFREQ'))!r}"
+                if ('RESTFRQ' in header or 'RESTFREQ' in header) else f"its frequency axis {axis!r} (no RESTFRQ card)")
         raise OwnFrequencyRefused(
-            f"{name}: RESTFRQ/RESTFREQ {header.get('RESTFRQ', header.get('RESTFREQ'))!r} is not a frequency inside the "
-            f"correlator band; a product made from this night's image cannot carry its own frequency - REFUSING (no cfg "
-            f"band center)")
+            f"{name}: {what} is not a frequency inside the correlator band; a product made from this night's image cannot "
+            f"carry its own frequency - REFUSING (no cfg band center)")
     return {'RESTFRQ': rest, 'CRVAL3': axis, 'FREQSRC': name}
 
 
@@ -626,7 +627,9 @@ def write_standard_header(target, *, scope, stokes,
         path>) (or carried_frequency of an intermediate that carries it):
         RESTFRQ and CRVAL3 are that image's, FREQSRC names it (Gregg
         2026-12-11). FREQ_MIN, FREQ_MAX, CDELT3 and BANDWDTH stay cfg's
-        exact band edges either way.
+        exact band edges either way. Both values must lie between the
+        scope's own edges (FREQ_MIN..FREQ_MAX): OwnFrequencyRefused, before
+        anything is written, otherwise (a wrong subband's image).
     extra : dict     Additional keyword -> value (or (value, comment)).
         Applied last; it may not set RESTFRQ, CRVAL3 or FREQSRC (freq does).
     validate : bool  Run validate_fits_headers.validate_header and raise
@@ -634,6 +637,17 @@ def write_standard_header(target, *, scope, stokes,
 
     Returns the stamped fits.Header.
     """
+    if freq is not None:
+        if set(freq) != {'RESTFRQ', 'CRVAL3', 'FREQSRC'}:
+            raise ValueError(f"write_standard_header: freq must be own_frequency()'s or carried_frequency()'s "
+                             f"(RESTFRQ, CRVAL3, FREQSRC), not {sorted(freq)}")
+        _fb = frequency_block(scope)
+        _lo, _hi = _fb['FREQ_MIN'][0], _fb['FREQ_MAX'][0]
+        _out = [f"{k} {freq[k]!r}" for k in ('RESTFRQ', 'CRVAL3')
+                if not (_hz(freq, k) is not None and _lo <= _hz(freq, k) <= _hi)]
+        if _out:
+            raise OwnFrequencyRefused(f"{freq['FREQSRC']}: {', '.join(_out)} [Hz] outside {scope}'s band "
+                                      f"{_lo:.0f}..{_hi:.0f} Hz - not this product's night image; REFUSING")
     path = None
     if isinstance(target, fits.Header):
         hdr = target
@@ -676,10 +690,7 @@ def write_standard_header(target, *, scope, stokes,
         # --- Frequency block (exact correlator edges) ---
         for key, (val, comment) in frequency_block(scope).items():
             hdr[key] = (val, comment)
-        if freq is not None:
-            if set(freq) != {'RESTFRQ', 'CRVAL3', 'FREQSRC'}:
-                raise ValueError(f"write_standard_header: freq must be own_frequency()'s or carried_frequency()'s "
-                                 f"(RESTFRQ, CRVAL3, FREQSRC), not {sorted(freq)}")
+        if freq is not None:              # validated above, before the file was opened
             hdr['RESTFRQ'] = (float(freq['RESTFRQ']), "[Hz] the night's own image RESTFRQ")
             hdr['CRVAL3'] = (float(freq['CRVAL3']), "[Hz] the night's own image frequency axis")
             hdr['FREQSRC'] = (str(freq['FREQSRC']), 'image the frequency was read from')

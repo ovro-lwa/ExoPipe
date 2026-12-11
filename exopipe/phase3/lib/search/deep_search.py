@@ -1133,6 +1133,55 @@ def _v110_cell_verdicts(lst, scope, base, cell_work, master_I, hdr0, em, cd,
 _PROV_CARD = re.compile(r'^(SH(SCALE|ERR|NSRC|SRCS|METHOD|FREQ|DATE)|FLUX(BND|ABS|CORR|VER|BAKE)|MDW[A-Z0-9]*)$')
 
 
+_WSCI = {}          # weights.csv path -> {night: Science dir} (one read per cell)
+_RFREQ = {}         # (residual path, cadence) -> its frames' frequency read from its own source (one lookup)
+
+
+def _weights_sci_dir(base, night):
+    """The night's Phase-2 Science dir from the cell's final co-add record (<base>/coadd_final/weights.csv sci_dir), the
+    record the epoch stamp and the wideband member admission read; '' when the night has no row or the file is absent."""
+    w = f'{base}/coadd_final/weights.csv'
+    if w not in _WSCI:
+        try:
+            _WSCI[w] = {r['date']: r.get('sci_dir') or '' for r in csv.DictReader(open(w))}
+        except FileNotFoundError:
+            _WSCI[w] = {}
+    return _WSCI[w].get(night, '')
+
+
+def _residual_frequency(sp, hs, base, d, stokes, cadence, what):
+    """The frequency a search frame made from the stage-B residual ``sp`` (header ``hs``) carries, as
+    products.write_standard_header's ``freq`` (Gregg 2026-12-11: "a product made from one night's image carries that
+    image's own frequency"):
+      1. the residual carries the night's own frequency (FREQSRC; v2's epoch_beam_header writes it): carried_frequency;
+      2. deep, otherwise (every residual written before 2026-12-11, production's included): read from the residual's OWN
+         Phase-2 source - the file its HISTORY names (coadd.own_source_name, R1 amendment #1), found under the night's
+         Science dir (weights.csv sci_dir) - by coadd._own_source_freq, the epoch stamp's one definition;
+      3. 10min, otherwise: None = the band center (cfg). The sub-LST frames are stacks of the night's 10-s snapshots
+         (subband) or of member-subband windows (wideband), built by the in-place clv15 stack chain, which records no
+         frequency; how a stack's frequency is defined is Gregg's decision (asked 2026-12-11).
+    OwnFrequencyRefused when a deep residual's own source cannot be read (no provenance, no weights.csv row, source not
+    found, unreadable, copies disagree): never the band center for a deep frame."""
+    from exopipe.phase3.core import products as prod
+    from exopipe.phase3.lib.masters import coadd as _CO
+    if (sp, cadence) in _RFREQ:
+        return _RFREQ[(sp, cadence)]
+    if 'FREQSRC' in hs:
+        return prod.carried_frequency(hs, what)
+    if cadence != 'deep':
+        return None
+    sci = _weights_sci_dir(base, d[:10])
+    if not sci:
+        raise prod.OwnFrequencyRefused(f"{what}: its night has no Science dir in {base}/coadd_final/weights.csv, so its own "
+                                       f"Phase-2 source cannot be found - REFUSING (no cfg band center)")
+    try:
+        f, ax, src = _CO._own_source_freq(sp, hs, stokes, what, stokes, sci_dir=sci)   # (lst, fl: its message only)
+    except _CO.EpochHeaderRefusal as e:
+        raise prod.OwnFrequencyRefused(str(e)) from None
+    _RFREQ[(sp, cadence)] = {'RESTFRQ': float(f), 'CRVAL3': float(ax), 'FREQSRC': os.path.basename(src)}
+    return _RFREQ[(sp, cadence)]
+
+
 def _archive_frame_header(hdr0, base, d, scope, stokes, em, cd, thermnoi, imgrms,
                           master_file, loo_file, align_file, label, cell_tag, cadence='deep'):
     """Conformant-from-birth header for an ARCHIVED search frame
@@ -1207,9 +1256,9 @@ def _archive_frame_header(hdr0, base, d, scope, stokes, em, cd, thermnoi, imgrms
         ssub=not _STRIATION_OFF, p2run=hs.get('P2RUN'), calbp=hs.get('CALBP'),
         lstbin=(int(hs['LSTBIN']) if cadence == '10min' and hs.get('LSTBIN') is not None else None),
         p1run=hs.get('P1RUN'), extra=extra, validate=False,
-        # the night's own frequency (Gregg 2026-12-11), carried by its subtracted product from the night's Phase-2 image;
-        # a subtracted product written before 2026-12-11 carries none: refused (OwnFrequencyRefused), never cfg's center
-        freq=prod.carried_frequency(hs, f'{cell_tag} {d}: {os.path.basename(sp)}'))
+        # the night's own frequency (Gregg 2026-12-11): _residual_frequency (carried by the residual, else read from its own
+        # Phase-2 source for deep; a 10-minute sub-LST stack: the band center, None)
+        freq=_residual_frequency(sp, hs, base, d, stokes, cadence, f'{cell_tag} {d}: {os.path.basename(sp)}'))
     try:
         h['PRODNAME'] = (prod.build_name(
             scope, stokes, cadence, 'Taper',
@@ -1378,12 +1427,18 @@ def _archive_root():
     return os.environ.get('P3_ARCHIVE_ROOT', '/lustre/pipeline/exopipe/phase3')   # read at CALL time
 
 
-def _frame_current(path):
-    """A work search frame kept from an earlier run is reused only when it carries its night's own frequency (FREQSRC,
-    written with it since 2026-12-11); one written before carries cfg's band center and is written again."""
+def _frame_current(path, hdr):
+    """A work search frame kept from an earlier run is reused only when its frequency cards (RESTFRQ, CRVAL3, FREQSRC) are
+    the ones this run writes (``hdr``, _archive_frame_header's; a card absent from both is the same); otherwise - written
+    before 2026-12-11 with cfg's band center, or from another source - it is written again."""
     if not os.path.exists(path):
         return False
-    return 'FREQSRC' in fits.getheader(path, memmap=False)
+    from exopipe.phase3.lib.masters.coadd import _r1_same
+    h = fits.getheader(path, memmap=False)
+    for k in ('RESTFRQ', 'CRVAL3'):
+        if (k in h) != (k in hdr) or (k in h and not _r1_same(h[k], hdr[k])):
+            return False
+    return h.get('FREQSRC') == hdr.get('FREQSRC')
 
 
 def _archive_frame_publish(path, lst, scope, d, stokes, cadence, cell_tag):
@@ -2197,9 +2252,15 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                 if _st == 'V' and _kd(d) in _vref and not os.path.exists(f'{ebase}/subtracted/{d}_V_sub_{scope}.fits'):   # WAVE2 B-03
                     continue                      # WAVE2 B-03: no V frame by the build's rule - the V search skips it, I keeps it
                 try:
-                    _h = fits.getheader(f'{ebase}/subtracted/{d}_{_st}_sub_{scope}.fits')
+                    _sp = f'{ebase}/subtracted/{d}_{_st}_sub_{scope}.fits'
+                    _h = fits.getheader(_sp)
                     if not (float(_h.get('BMAJ') or 0) > 0 and float(_h.get('BMIN') or 0) > 0):
                         _why = (_why + '; ' if _why else '') + f'{_st} product BMAJ/BMIN not positive'
+                    from exopipe.phase3.core.products import OwnFrequencyRefused as _OFR
+                    try:                      # the night's own frequency (Gregg 2026-12-11): refused here, per epoch, before
+                        _residual_frequency(_sp, _h, ebase, d, _st, cadence, f'{lst} {scope} {d} {_st}')   # any frame
+                    except _OFR as _fe:
+                        _why = (_why + '; ' if _why else '') + f'{_st} product own frequency: ' + str(_fe).replace('"', "'")
                 except Exception as _e:
                     _why = (_why + '; ' if _why else '') + f'{_st} product unreadable'
             if _why:
@@ -2757,9 +2818,9 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                 hdr0, ebase, d, scope, 'I', em, cd, None, _rmsI, mI, _loo_i, mI,
                 label, f'{lst} {scope}', cadence=cadence)
             _fhI[d] = _hdr_I
-            if not _frame_current(ir_path):
+            if not _frame_current(ir_path, _hdr_I):
                 _write_archive_frame(ir_path, rI, _hdr_I, f'{lst} {scope}', d)
-            if not _frame_current(ir_path.replace('_redo_resid_', '_redo_resid_pbcorr_')):
+            if not _frame_current(ir_path.replace('_redo_resid_', '_redo_resid_pbcorr_'), _hdr_I):
                 _write_pbcorr_sibling(ir_path, rI, _hdr_I, base, scope, f'{lst} {scope}', d, robust='R075',
                                       pbp=(f'{ebase}/bin_masters/PB_bin{int(_hdr_I.get("LSTBIN"))}_{scope}.fits' if cadence == '10min' and _hdr_I.get('LSTBIN') is not None else None))
             _archive_frame_publish(ir_path, lst, scope, d, 'I', cadence, f'{lst} {scope}')
@@ -2878,9 +2939,9 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                 hdr0, ebase, d, scope, 'V', em, cd, _tn, _tn, mVp, _loo_v, mI,
                 label, f'{lst} {scope}', cadence=cadence)
             _fhV[d] = _hdr_out
-            if not _frame_current(vr_path):
+            if not _frame_current(vr_path, _hdr_out):
                 _write_archive_frame(vr_path, rV, _hdr_out, f'{lst} {scope}', d)
-            if not _frame_current(vr_path.replace('_redo_resid_', '_redo_resid_pbcorr_')):
+            if not _frame_current(vr_path.replace('_redo_resid_', '_redo_resid_pbcorr_'), _hdr_out):
                 _write_pbcorr_sibling(vr_path, rV, _hdr_out, base, scope, f'{lst} {scope}', d, robust='R0',
                                       pbp=(f'{ebase}/bin_masters/PB_bin{int(_hdr_out.get("LSTBIN"))}_{scope}.fits' if cadence == '10min' and _hdr_out.get('LSTBIN') is not None else None))
             _archive_frame_publish(vr_path, lst, scope, d, 'V', cadence, f'{lst} {scope}')

@@ -172,10 +172,29 @@ def v_spectrum_image(lst, date, scope, cadence, iv=None):
     return None, None
 
 
-def epoch_times(lst, date, scope, cadence):
-    """(start_iso, end_iso, inttime_s) from a Phase-2 V image's header, for
-    conformant per-epoch header stamping. The _clean/master/bundle headers are
-    incomplete and carry the co-add date, so time MUST come from Phase-2."""
+def frame_times(path):
+    """(start_iso, end_iso, inttime_s) of a frame's OWN time block: DATE-OBS, DATE-END, INTTIME (else DURATION).
+    (None, None, None) when the frame is absent or lacks DATE-OBS or DATE-END."""
+    try:
+        h = fits.getheader(path, memmap=False)
+    except Exception:
+        return None, None, None
+    start, end, it = h.get('DATE-OBS'), h.get('DATE-END'), h.get('INTTIME', h.get('DURATION'))
+    if not (start and end):
+        return None, None, None
+    return start, end, (float(it) if it is not None else None)
+
+
+def epoch_times(lst, date, scope, cadence, frame=None):
+    """(start_iso, end_iso, inttime_s) for conformant per-epoch header stamping of a follow-up product.
+
+    10min: the OWN time block of ``frame``, the discovery frame the products are cut from (the bundle residual of the
+    candidate's bin; every product carries its own time block). Before 2026-12-11 this took the night's FIRST Phase-2
+    10-minute image for every bin. No frame or no block in it: (None, None, None), and the dossier writes no conformant
+    FITS. deep: a Phase-2 deep image's header (V, else I) - the _clean/master/bundle headers of deep products are
+    incomplete and carry the co-add date, so deep time comes from Phase-2."""
+    if cadence == '10min':
+        return frame_times(frame) if frame else (None, None, None)
     for s in ('V', 'I'):
         p = phase2_image(lst, date, scope, s, cadence)
         if p is None:
@@ -192,31 +211,53 @@ def epoch_times(lst, date, scope, cadence):
     return None, None, None
 
 
-def epoch_frequency(lst, date, scope, stokes, cadence, iv=None):
+def phase2_10min_images(lst, date, scope, stokes):
+    """Every dewarped Phase-2 10-minute sky image (Taper, Robust-0, not pbcorr) of one night, scope and Stokes, from the
+    first Phase-2 root (archive, then fast) that holds the night's 10-minute directory, with its header: [(path, header)]."""
+    for base in (C.PHASE2_ARCHIVE, C.PHASE2_FAST):
+        sci = sorted(glob.glob(os.path.join(base, lst, date, 'Science_*', scope, stokes, '10min')))
+        if not sci:
+            continue
+        out = []
+        for d in sci:
+            for pat in (f'{scope}*Taper*Robust-0*dewarped*.fits', f'{scope}*Taper*Robust*0*dewarped*.fits'):
+                hits = [h for h in sorted(glob.glob(os.path.join(d, pat))) if 'pbcorr' not in os.path.basename(h)]
+                if hits:
+                    out += [(h, fits.getheader(h, memmap=False)) for h in hits]
+                    break
+        return out
+    return []
+
+
+def epoch_frequency(lst, date, scope, stokes, cadence, times=None):
     """The night's own frequency for a follow-up product made from one night's image (Gregg 2026-12-11: "a product made
     from one night's image carries that image's own frequency"), as core/products.write_standard_header's ``freq``.
 
-    deep: the night's Phase-2 deep image of this Stokes (phase2_image). 10min: the night's Phase-2 10-minute images of
-    this Stokes in LST bin ``iv``, assigned to bins and combined as the 10-minute frame product does
-    (tenmin_frames._night_anchor_mjd, _bin_of, _frame_frequency). OwnFrequencyRefused when there is no such image or it
-    has no frequency: never cfg's band center in its place."""
+    deep: the night's Phase-2 deep image of this Stokes (phase2_image). 10min: the ONE Phase-2 10-minute image of this
+    night and Stokes whose time midpoint lies inside ``times`` (the discovery frame's own block, epoch_times). Refused
+    (OwnFrequencyRefused) when there is no such image, more than one, or it has no usable frequency: never cfg's band
+    center in its place."""
     from exopipe.phase3.core import products as pp
-    tag = f'{lst} {date} {scope} {stokes} {cadence}' + (f' bin {iv}' if iv not in (None, '') else '')
+    from astropy.time import Time
+    tag = f'{lst} {date} {scope} {stokes} {cadence}'
     if cadence == 'deep':
         p = phase2_image(lst, date, scope, stokes, 'deep')
         if p is not None:
             return pp.own_frequency(fits.getheader(p, memmap=False), p)
-    elif cadence == '10min' and iv not in (None, ''):
-        from exopipe.phase3 import tenmin_frames as TF
-        for base in (C.PHASE2_ARCHIVE, C.PHASE2_FAST):
-            for sci in sorted(glob.glob(os.path.join(base, lst, date, 'Science_*'))):
-                anchor = TF._night_anchor_mjd(sci)
-                if anchor is None:
-                    continue
-                parts = [(None, float(h.get('INTTIME') or h.get('DURATION') or 0.0) or 1.0, h, p)
-                         for mjd, p, h in TF._p2_10min_files(sci, scope, stokes) if TF._bin_of(mjd, anchor) == int(iv)]
-                if parts:
-                    return TF._frame_frequency(parts)
+    elif cadence == '10min' and times and times[0] and times[1]:
+        t0, t1 = Time(times[0], scale='utc').mjd, Time(times[1], scale='utc').mjd
+        inside = []
+        for p, h in phase2_10min_images(lst, date, scope, stokes):
+            if h.get('DATE-OBS') and h.get('DATE-END'):
+                mid = 0.5 * (Time(h['DATE-OBS'], scale='utc').mjd + Time(h['DATE-END'], scale='utc').mjd)
+                if t0 <= mid <= t1:
+                    inside.append((p, h))
+        if len(inside) == 1:
+            return pp.own_frequency(inside[0][1], inside[0][0])
+        if inside:
+            raise pp.OwnFrequencyRefused(f'{tag} {times[0]}..{times[1]}: {len(inside)} Phase-2 10-minute images lie inside '
+                                         f'the frame ({", ".join(os.path.basename(x) for x, _ in inside)}) - REFUSING')
+        tag += f' {times[0]}..{times[1]}'
     raise pp.OwnFrequencyRefused(f'{tag}: no Phase-2 image of this night to take the frequency from - REFUSING '
                                  f'(no cfg band center)')
 
