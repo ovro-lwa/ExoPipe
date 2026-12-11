@@ -647,9 +647,12 @@ def members_written(t, named=True):
     """Every member's five window-0 products in both Stokes (64 x 64 px, value 1 + member index), DATE-OBS staggered so
     the EARLIEST is the third member's, never the first's (the engine copies the first member's header); the x2 residual
     (set B) carries the member's own name when ``named`` (lib/flow/sublst_nonmember_refine.residual_header), as the
-    per-hour refine writes it. Returns {sb: DATE-OBS}."""
+    per-hour refine writes it. The stack and residuals carry the night's own frequency (RESTFRQ = FREQAXIS = the member's
+    config center - 11.7 kHz, FREQSRC = a Phase-1 frame name) as the stack engine writes them since 2026-12-11; the PB and
+    count maps carry none. Returns {sb: DATE-OBS}."""
     import numpy as np
     from astropy.io import fits
+    from exopipe.common import phase2_config as P2
     dob = {sb: f'{NIGHT}T10:0{5 - i if i != 2 else 0}:01.000' for i, sb in enumerate(t.members)}
     assert min(dob.values()) == dob[t.members[2]] and dob[t.members[0]] != dob[t.members[2]], dob
     for i, sb in enumerate(t.members):
@@ -660,6 +663,10 @@ def members_written(t, named=True):
                 h['LSTBIN'] = 0
                 if kind == 'rB' and named:
                     h['PRODNAME'] = (NM.window_residual_name(sb, S, LST, 0, dob[sb]), NM.PRODNAME_COMMENT)
+                if kind not in ('pb', 'nf'):
+                    own = P2.SUBBAND_FREQ_HZ[sb]['center'] - 11700.0
+                    h['RESTFRQ'], h['FREQAXIS'] = own, own
+                    h['FREQSRC'] = f"{sb}-Clean-Snapshot-{NIGHT.replace('-', '')}_100000-image.fits"
                 p = product(t, sb, S, kind)
                 os.makedirs(os.path.dirname(p), exist_ok=True)
                 fits.writeto(p, np.full((64, 64), 1.0 + i, np.float32), h, overwrite=True)
@@ -672,7 +679,8 @@ def members_written(t, named=True):
 def wideband_engine(t, wbmemb_of_rb=None, log_members=None):
     """A stand-in for clv15/phase3_sublst_wideband.py that does what it does to a header (wideband:145-185): every product
     of the group takes its FIRST member's header of that kind, plus WIDEBAND / WBMEMB / WBWGTS; pixels = the equal-weight
-    member mean (the minimum for _nframes). ``wbmemb_of_rb``: a WBMEMB written on the x2 residual only (to make its name
+    member mean (the minimum for _nframes); a window and its residuals carry the WBWGTS-weighted mean of the members' own
+    RESTFRQ and FREQAXIS (WBFREQ = that axis), FREQSRC = the window stack's name (2026-12-11). ``wbmemb_of_rb``: a WBMEMB written on the x2 residual only (to make its name
     unbuildable); ``log_members``: the members its log line names, when not the real ones."""
     import numpy as np
     from astropy.io import fits
@@ -689,6 +697,14 @@ def wideband_engine(t, wbmemb_of_rb=None, log_members=None):
                 h0['WIDEBAND'] = G
                 h0['WBMEMB'] = wbmemb_of_rb if (kind == 'rB' and wbmemb_of_rb) else ','.join(t.members)
                 h0['WBWGTS'] = w
+                if kind not in ('pb', 'nf'):
+                    hs = []
+                    for sb in t.members:
+                        with fits.open(product(t, sb, S, kind), memmap=False) as hd:
+                            hs.append(hd[0].header)
+                    h0['RESTFRQ'] = float(np.mean([x['RESTFRQ'] for x in hs]))      # equal weights 0.2
+                    h0['FREQAXIS'] = h0['WBFREQ'] = float(np.mean([x['FREQAXIS'] for x in hs]))
+                    h0['FREQSRC'] = os.path.basename(product(t, G, S, 'stack'))
                 p = product(t, G, S, kind)
                 os.makedirs(os.path.dirname(p), exist_ok=True)
                 fits.PrimaryHDU(arr.astype(np.float32), h0).writeto(p + '.part.fits', overwrite=True)
