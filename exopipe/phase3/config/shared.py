@@ -278,6 +278,12 @@ class fallbacks(_Section):
     LOC_FORK_ONLY_FALLBACK = 'fallback'
     # install archive audit: no epoch_gate.csv -> no night taken as epoch-gate refused (install._archive_audit)
     INSTALL_AUDIT_EPOCH_GATE_FALLBACK = 'refuse'
+    # a sub-LST 10-minute search frame written with the band center as its frequency: its stack (the night's 10-s snapshots,
+    # or member-subband windows) records no frequency (deep_search._frame_frequency). Gregg 2026-12-11: a product made from
+    # one night's image carries that image's own frequency - how a stack's own frequency is defined is his decision (asked
+    # 2026-12-11); until then the production behaviour, COUNTED per published frame (epoch x Stokes); 'refuse' refuses the
+    # whole sub-LST cell at its first such frame (raised in the frame loop, as every fallback site there)
+    SUBLST_FRAME_FREQUENCY_FALLBACK = 'fallback'
     # catalog identity (pre-check of ops/p3s3_identity.py:34-39): a survivors row without a positive pos_err_arcsec ->
     # 60 arcsec (empty / 0); one NaN makes the run's search radius NaN (no row associates); inf associates every row;
     # a negative one names its identity (the 'smallest' error)

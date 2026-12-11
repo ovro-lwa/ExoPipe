@@ -103,7 +103,7 @@ def investigate(cand, escalate=True, write=True, verbose=True, snapshot=True):
         f'conv={vm["converged"]} axis_ratio={ar if ar==ar else "n/a"}')
 
     # --- epoch times (for headers + elevation) ------------------------------
-    times = R.epoch_times(cand.lst, cand.date, cand.band, cand.cadence)
+    times = R.epoch_times(cand.lst, cand.date, cand.band, cand.cadence, frame=vres)   # 10min: the discovery frame's own block
     obs_iso = times[0]
 
     # --- T3 spectrum (imfit; box ~beam-floor — astrometric error is sub-beam for
@@ -420,25 +420,31 @@ def _write_dossier(cand, ev, vres, ires, imas, times, ebeam, ra, dec, bpix):
     proc_mas = ['dewarped', 'aligned', 'coadd']
     if have_time:
         try:
+            # one night's residual: the night's own frequency per Stokes (Gregg 2026-12-11), never cfg's band center
+            f_v = R.epoch_frequency(cand.lst, cand.date, cand.band, 'V', cand.cadence, times=times)
             out['allsky_V'] = IO.conform_allsky(
                 vres, outdir, cand, cand.band, 'V', proc_res, times,
                 beam=beam_t, ebeam=beam_t, dewarped=True, aligned=True,
-                msub=True, ssub=True)
+                msub=True, ssub=True, freq=f_v)
             out['cutout_V'] = IO.write_cutout(
                 vres, outdir, cand, cand.band, 'V', proc_res, ra, dec, times,
                 beam=beam_t, ebeam=beam_t, dewarped=True, aligned=True,
-                msub=True, ssub=True)
+                msub=True, ssub=True, freq=f_v)
             if ires:
+                f_i = R.epoch_frequency(cand.lst, cand.date, cand.band, 'I', cand.cadence, times=times)
                 out['allsky_I'] = IO.conform_allsky(
                     ires, outdir, cand, cand.band, 'I', proc_res, times,
                     beam=beam_t, ebeam=beam_t, dewarped=True, aligned=True,
-                    msub=True, ssub=True)
+                    msub=True, ssub=True, freq=f_i)
                 out['cutout_I'] = IO.write_cutout(
                     ires, outdir, cand, cand.band, 'I', proc_res, ra, dec, times,
                     beam=beam_t, ebeam=beam_t, dewarped=True, aligned=True,
-                    msub=True, ssub=True)
+                    msub=True, ssub=True, freq=f_i)
         except Exception as e:
             print('  [io] WARN conformant FITS write failed:', e)
+    elif cand.cadence == '10min':     # the discovery frame lacks its own block: the unit is refused (steps/followup G30)
+        print('  [io] WARN conformant FITS write failed: the discovery frame has no DATE-OBS / DATE-END (no own time '
+              'block to stamp)')
     else:
         print('  [io] WARN no Phase-2 epoch time found — skipping conformant '
               'FITS (cannot stamp standard time block)')

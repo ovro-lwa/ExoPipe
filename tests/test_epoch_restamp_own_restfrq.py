@@ -141,8 +141,11 @@ def _assert_kept(ep, scope, own_hz, axis_hz=None):
         assert float(h[k]) == v, f'{k} {h[k]!r} is not cfg\'s exact band value {v!r}'
     assert h.get('BEAMSRC') == 'epoch', h.get('BEAMSRC')
     assert h.get('PRODNAME'), 'no PRODNAME stamped'
-    assert h.comments['RESTFRQ'] == "[Hz] the epoch's own Phase-2 source RESTFRQ", h.comments['RESTFRQ']
-    assert h.comments['CRVAL3'] == '[Hz] own Phase-2 source frequency axis', h.comments['CRVAL3']
+    assert h.comments['RESTFRQ'] == "[Hz] the night's own image RESTFRQ", h.comments['RESTFRQ']
+    assert h.comments['CRVAL3'] == "[Hz] the night's own image frequency axis", h.comments['CRVAL3']
+    # FREQSRC (2026-12-11): the stamp names the image its frequency was read from - the epoch's own Phase-2 source
+    assert h.get('FREQSRC') == f'{scope}-I-Taper-3571s-Robust-0.75-20241229_114918-image.fits', h.get('FREQSRC')
+    assert 'FREQAXIS' not in h, 'an intermediate card (FREQAXIS) left on the stamped product'
 
 
 def test_wideband_keeps_own_restfrq():

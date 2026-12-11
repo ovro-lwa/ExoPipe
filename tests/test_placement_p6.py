@@ -812,7 +812,9 @@ def _deep_writers():
     import csv
     import fcntl
     import re
-    g = dict(os=os, re=re, np=np, fits=fits, placement=PL, time=time, csv=csv, fcntl=fcntl)
+    from exopipe.phase3.lib.masters.coadd import refuse_archive_frequency_rewrite
+    g = dict(os=os, re=re, np=np, fits=fits, placement=PL, time=time, csv=csv, fcntl=fcntl,
+             refuse_archive_frequency_rewrite=refuse_archive_frequency_rewrite)
     exec(compile(code, 'deep_search.py:writers', 'exec'), g)
     return g
 

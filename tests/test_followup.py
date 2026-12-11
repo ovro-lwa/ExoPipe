@@ -504,19 +504,34 @@ def test_investigate():
         h[k] = v
     src = os.path.join(d, 'allsky.fits')
     fits.writeto(src, np.random.RandomState(1).normal(size=(400, 400)).astype(np.float32), h)
+    from exopipe.phase3.core import products as PP
+    own = PP.own_frequency(h, src)            # the night's own frequency (Gregg 2026-12-11)
     cut = IO.write_cutout(src, cdir, c, '23MHz', 'V', ['dewarped', 'aligned', 'msub', 'ssub'], c.ra, c.dec,
                           ('2024-12-31T07:00:00', '2024-12-31T08:00:00', 3600.0), beam=(0.5, 0.4, 10.0),
-                          ebeam=(0.5, 0.4, 10.0), dewarped=True, aligned=True, msub=True, ssub=True)
+                          ebeam=(0.5, 0.4, 10.0), dewarped=True, aligned=True, msub=True, ssub=True, freq=own)
     assert cut, 'the package cutout writer failed on a synthetic all-sky image'
     res = validate.run('followup_fits', cut)
     assert res[0]['passed'] and res[0]['value'] == [161, 161], res
+    hc = fits.getheader(cut)
+    assert (hc['RESTFRQ'], hc['CRVAL3'], hc['FREQSRC']) == (23e6, 23e6, 'allsky.fits'), (hc['RESTFRQ'], hc['CRVAL3'])
+    # a follow-up product without its night's frequency is refused, no file left (another epoch, so another name)
+    before = set(os.listdir(cdir))
+    try:
+        IO.write_cutout(src, cdir, c, '23MHz', 'V', ['dewarped', 'aligned', 'msub', 'ssub'], c.ra, c.dec,
+                        ('2024-12-31T10:00:00', '2024-12-31T11:00:00', 3600.0), beam=(0.5, 0.4, 10.0),
+                        ebeam=(0.5, 0.4, 10.0), dewarped=True, aligned=True, msub=True, ssub=True)
+    except RuntimeError as e:
+        assert 'standard header refused, file removed' in str(e) and 'no freq' in str(e), e
+    else:
+        raise AssertionError('a follow-up cutout without its night\'s frequency was written')
+    assert set(os.listdir(cdir)) == before, sorted(set(os.listdir(cdir)) ^ before)
     # a header that fails the standard (here no time block) is refused: the writer raises and leaves no file, where
     # production wrote the cutout with an unvalidated header and only printed a warning (another epoch, so another name)
     before = set(os.listdir(cdir))
     try:
         IO.write_cutout(src, cdir, c, '23MHz', 'V', ['dewarped', 'aligned', 'msub', 'ssub'], c.ra, c.dec,
                         ('2024-12-31T09:00:00', None, 3600.0), beam=(0.5, 0.4, 10.0), ebeam=(0.5, 0.4, 10.0),
-                        dewarped=True, aligned=True, msub=True, ssub=True)
+                        dewarped=True, aligned=True, msub=True, ssub=True, freq=own)
     except RuntimeError as e:
         assert 'standard header refused, file removed' in str(e) and 'incomplete time block' in str(e), e
     else:

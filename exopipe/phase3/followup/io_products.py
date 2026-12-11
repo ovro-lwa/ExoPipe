@@ -40,8 +40,12 @@ def _stamp(path, cand, scope, stokes, proc, start, end, inttime, beam, ebeam,
     and the error raised (gates refuse, never warn). Production degraded to an unvalidated stamp and printed a warning,
     which left a non-conformant FITS in the dossier. Each caller catches the error and prints its own line
     (dossier.py: conformant FITS / burst all-sky), which the investigate step reads as a failed sub-product
-    (steps/followup.py _SWALLOWED, gate G30), so one candidate's refusal never stops the batch."""
+    (steps/followup.py _SWALLOWED, gate G30), so one candidate's refusal never stops the batch. Every follow-up FITS is
+    made from one night's image: ``flags`` carries its ``freq`` (resolve.epoch_frequency, or core/products.own_frequency
+    of a snapshot frame), and a stamp without it is refused (Gregg 2026-12-11)."""
     try:
+        if flags.get('freq') is None:
+            raise ValueError("no freq - a follow-up product carries its night's own frequency")
         write_standard_header(
             path, scope=scope, stokes=stokes, start=start, end=end,
             inttime_s=inttime, time_basis='phase2', beam=beam, ebeam=ebeam,
@@ -76,7 +80,7 @@ def conform_allsky(src, outdir, cand, scope, stokes, proc, times, beam=None,
 # --- cutout -----------------------------------------------------------------
 def write_cutout(src, outdir, cand, scope, stokes, proc, ra, dec, times,
                  half_pix=80, beam=None, ebeam=None, **flags):
-    with fits.open(src) as hdul:
+    with fits.open(src, memmap=False) as hdul:          # never a memory map of a Lustre file (Gregg 2026-11-17)
         hdr = hdul[0].header.copy()
         data = np.squeeze(hdul[0].data).astype(np.float32)
     wcs = WCS(hdr).celestial

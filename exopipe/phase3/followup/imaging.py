@@ -24,7 +24,7 @@ FWHM2SIG = 2.0 * np.sqrt(2.0 * np.log(2.0))
 # --------------------------------------------------------------------------
 def load_image(path):
     """Return (data2d, header, wcs_celestial). Squeezes degenerate axes."""
-    with fits.open(path) as hdul:
+    with fits.open(path, memmap=False) as hdul:        # never a memory map of a Lustre file (Gregg 2026-11-17)
         hdr = hdul[0].header
         data = np.squeeze(hdul[0].data).astype(float)
     wcs = WCS(hdr).celestial

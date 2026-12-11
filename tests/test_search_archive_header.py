@@ -498,7 +498,89 @@ def _no_doc(fn):
     import ast
     if fn.body and isinstance(fn.body[0], ast.Expr) and isinstance(fn.body[0].value, ast.Constant):
         fn.body = fn.body[1:]
-    return ast.dump(fn)
+
+    class _NoMemmap(ast.NodeTransformer):          # fits.open(..., memmap=False): v2 never memory-maps (Gregg 2026-11-17)
+        def visit_Call(self, node):
+            self.generic_visit(node)
+            node.keywords = [k for k in node.keywords if k.arg != 'memmap']
+            return node
+    return ast.dump(_NoMemmap().visit(fn))
+
+
+# v2 write_standard_header's single-night own-frequency additions (2026-12-11), EXACTLY: the parity check with production's
+# writer removes these statements and no others (_less_own_frequency); a change to any of them - the Master's freq=None
+# branch included - fails test_own_frequency_additions_pinned until it is reviewed and pinned here.
+_OWN_FREQUENCY_ADDITIONS = [
+    '''\
+clash = sorted(set(extra or {}) & {'RESTFRQ', 'CRVAL3', 'FREQSRC'})''',
+    '''\
+if clash:
+    raise ValueError(f"write_standard_header: {clash} in extra - the frequency goes in freq= "
+                     f"(own_frequency / carried_frequency), so it is recorded with its source")''',
+    '''\
+if freq is not None:
+    if set(freq) != {'RESTFRQ', 'CRVAL3', 'FREQSRC'}:
+        raise ValueError(f"write_standard_header: freq must be own_frequency()'s or carried_frequency()'s "
+                         f"(RESTFRQ, CRVAL3, FREQSRC), not {sorted(freq)}")
+    refuse_out_of_band(freq, scope)''',
+    '''\
+if freq is not None:              # validated above, before the file was opened
+    hdr['RESTFRQ'] = (float(freq['RESTFRQ']), "[Hz] the night's own image RESTFRQ")
+    hdr['CRVAL3'] = (float(freq['CRVAL3']), "[Hz] the night's own image frequency axis")
+    hdr['FREQSRC'] = (str(freq['FREQSRC']), 'image the frequency was read from')
+elif 'FREQSRC' in hdr:
+    del hdr['FREQSRC']            # a template's: this product carries cfg's band center''',
+    '''\
+if 'FREQAXIS' in hdr:
+    del hdr['FREQAXIS']           # an intermediate's (carry_frequency): the product's axis is CRVAL3''',
+]
+
+
+def _less_own_frequency(fn):
+    """v2's write_standard_header less its single-night own-frequency additions (2026-12-11: the freq= argument, the block
+    validating it, the block writing RESTFRQ / CRVAL3 / FREQSRC from it or dropping a template's FREQSRC, the FREQAXIS drop, and
+    the guard refusing those cards in extra=). Returns (the function less them, the ast.dump of every statement removed): the
+    removed statements must be _OWN_FREQUENCY_ADDITIONS exactly, and everything else production's, statement for statement."""
+    import ast
+    removed = []
+
+    class _Strip(ast.NodeTransformer):
+        def visit_If(self, node):
+            names = {n.id for n in ast.walk(node.test) if isinstance(n, ast.Name)}
+            consts = {n.value for n in ast.walk(node.test) if isinstance(n, ast.Constant)}
+            if names & {'freq', 'clash'} or 'FREQAXIS' in consts:
+                removed.append(ast.dump(node))
+                return None
+            self.generic_visit(node)
+            return node
+
+        def visit_Assign(self, node):
+            if any(isinstance(t, ast.Name) and t.id == 'clash' for t in node.targets):
+                removed.append(ast.dump(node))
+                return None
+            return node
+    fn = _Strip().visit(fn)
+    names = [a.arg for a in fn.args.kwonlyargs]
+    i = names.index('freq')
+    del fn.args.kwonlyargs[i]
+    del fn.args.kw_defaults[i]
+    return fn, removed
+
+
+def test_own_frequency_additions_pinned():
+    """Data-free (CI): the statements the parity check removes from v2's write_standard_header are _OWN_FREQUENCY_ADDITIONS,
+    statement for statement and in order (review of PR #225: a removal keyed on names alone could hide a divergence in the
+    Master's freq=None branch or code placed inside those blocks), and freq is a keyword-only argument defaulting to None."""
+    import ast
+    vf = next(n for n in ast.parse(inspect.getsource(prod)).body
+              if isinstance(n, ast.FunctionDef) and n.name == 'write_standard_header')
+    kw = {a.arg: d for a, d in zip(vf.args.kwonlyargs, vf.args.kw_defaults)}
+    _, removed = _less_own_frequency(vf)
+    want = [ast.dump(ast.parse(sn).body[0]) for sn in _OWN_FREQUENCY_ADDITIONS]
+    check('the parity check removes exactly the pinned own-frequency statements of v2\'s write_standard_header (5), and freq '
+          'is keyword-only with default None',
+          removed == want and 'freq' in kw and isinstance(kw['freq'], ast.Constant) and kw['freq'].value is None,
+          (len(removed), len(want), [i for i, (x, y) in enumerate(zip(removed, want)) if x != y]))
 
 
 def test_search_owned_set():
@@ -543,9 +625,10 @@ def test_search_owned_set():
         pf = next(n for n in ast.parse(fh.read()).body if isinstance(n, ast.FunctionDef) and n.name == 'write_standard_header')
     vf = next(n for n in ast.parse(inspect.getsource(prod)).body
               if isinstance(n, ast.FunctionDef) and n.name == 'write_standard_header')
-    check('production\'s write_standard_header is v2\'s (the standard header\'s cards of the computed arguments); no committed '
-          'version of it names a card the newest lacks; the fixture lists those versions',
-          _no_doc(pf) == _no_doc(vf) and all(set(v['cards'] or ()) <= newest for v in pv)
+    check('production\'s write_standard_header is v2\'s less v2\'s single-night own-frequency additions (freq=, FREQSRC, '
+          '2026-12-11; with freq left at None v2 writes production\'s cards: the standard header\'s cards of the computed '
+          'arguments); no committed version of it names a card the newest lacks; the fixture lists those versions',
+          _no_doc(pf) == _no_doc(_less_own_frequency(vf)[0]) and all(set(v['cards'] or ()) <= newest for v in pv)
           and [v['commit'] for v in pv] == [v['commit'] for v in fx['products']],
           [(v['commit'][:7], sorted(set(v['cards'] or ()) - newest)) for v in pv if not set(v['cards'] or ()) <= newest])
 
@@ -719,6 +802,7 @@ def main():
     try:
         w1, q1, dst1, w2, inplace, nopred, owned = test_branches()
         test_content_test(w1, q1, dst1, w2, inplace, nopred, owned)
+        test_own_frequency_additions_pinned()
         test_search_owned_set()
         test_case_a_does_not_apply()
         test_step()
