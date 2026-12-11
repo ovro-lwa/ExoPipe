@@ -38,7 +38,7 @@ _ATEAM_COORDS = _SC([sv2.CONFIG['A_TEAM'][k]['coord'].ra.deg
 from scipy.ndimage import uniform_filter
 from astropy.time import Time
 from astropy.coordinates import get_body, SkyCoord
-from exopipe.phase3.lib.masters.coadd import OVRO_LOC, load_exclusions, is_excluded
+from exopipe.phase3.lib.masters.coadd import OVRO_LOC, load_exclusions, is_excluded, refuse_archive_frequency_rewrite
 
 # ── FINAL V-deep search inventory (Gregg 2026-06-30; minimal veto, no silent gates) ──
 # Applied IN-ORDER, all enforced by construction here (no hand-run side scripts):
@@ -1206,7 +1206,10 @@ def _archive_frame_header(hdr0, base, d, scope, stokes, em, cd, thermnoi, imgrms
         msub=True, msubfile=os.path.basename(loo_file if loo_used else master_file),
         ssub=not _STRIATION_OFF, p2run=hs.get('P2RUN'), calbp=hs.get('CALBP'),
         lstbin=(int(hs['LSTBIN']) if cadence == '10min' and hs.get('LSTBIN') is not None else None),
-        p1run=hs.get('P1RUN'), extra=extra, validate=False)
+        p1run=hs.get('P1RUN'), extra=extra, validate=False,
+        # the night's own frequency (Gregg 2026-12-11), carried by its subtracted product from the night's Phase-2 image;
+        # a subtracted product written before 2026-12-11 carries none: refused (OwnFrequencyRefused), never cfg's center
+        freq=prod.carried_frequency(hs, f'{cell_tag} {d}: {os.path.basename(sp)}'))
     try:
         h['PRODNAME'] = (prod.build_name(
             scope, stokes, cadence, 'Taper',
@@ -1375,6 +1378,14 @@ def _archive_root():
     return os.environ.get('P3_ARCHIVE_ROOT', '/lustre/pipeline/exopipe/phase3')   # read at CALL time
 
 
+def _frame_current(path):
+    """A work search frame kept from an earlier run is reused only when it carries its night's own frequency (FREQSRC,
+    written with it since 2026-12-11); one written before carries cfg's band center and is written again."""
+    if not os.path.exists(path):
+        return False
+    return 'FREQSRC' in fits.getheader(path, memmap=False)
+
+
 def _archive_frame_publish(path, lst, scope, d, stokes, cadence, cell_tag):
     """Write a deep search frame (or its pbcorr sibling) into the ratified archive tree
     {LST}/{date}/{RUN}/{band}/{Stokes}/deep/<PRODNAME>.fits (Gregg 2026-09-09, contract
@@ -1398,6 +1409,10 @@ def _archive_frame_publish(path, lst, scope, d, stokes, cadence, cell_tag):
     _night = d[:10]
     dst = f'{_archive_root()}/{lst}/{_night}/{run}/{scope}/{stokes}/{cadence}/{name if name.endswith(".fits") else name + ".fits"}'
     os.makedirs(os.path.dirname(dst), exist_ok=True)
+    # An archived frame whose RESTFRQ or CRVAL3 would change is not replaced (2026-12-11: the frame carries its night's own
+    # frequency; the archived frames carry cfg's band center, and rewriting archived files is Gregg's decision): REFUSING,
+    # this (cell, Stokes) unit only, as the merge's own refusals; a new Run is unaffected
+    refuse_archive_frequency_rewrite(path, dst)
     # WAVE2 ARCHIVE-HEADER (the refactor chat's decision (3) of 2026-11-27: never an archive frame with fewer standard cards
     # than the frame it supersedes; case (b) - archived search frames' cards ARE read: the BMAJ gate, archive push/audit
     # content tests, the pages' cutouts): the archive frame is the superseded frame's full header updated with the search's
@@ -2742,9 +2757,9 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                 hdr0, ebase, d, scope, 'I', em, cd, None, _rmsI, mI, _loo_i, mI,
                 label, f'{lst} {scope}', cadence=cadence)
             _fhI[d] = _hdr_I
-            if not os.path.exists(ir_path):
+            if not _frame_current(ir_path):
                 _write_archive_frame(ir_path, rI, _hdr_I, f'{lst} {scope}', d)
-            if not os.path.exists(ir_path.replace('_redo_resid_', '_redo_resid_pbcorr_')):
+            if not _frame_current(ir_path.replace('_redo_resid_', '_redo_resid_pbcorr_')):
                 _write_pbcorr_sibling(ir_path, rI, _hdr_I, base, scope, f'{lst} {scope}', d, robust='R075',
                                       pbp=(f'{ebase}/bin_masters/PB_bin{int(_hdr_I.get("LSTBIN"))}_{scope}.fits' if cadence == '10min' and _hdr_I.get('LSTBIN') is not None else None))
             _archive_frame_publish(ir_path, lst, scope, d, 'I', cadence, f'{lst} {scope}')
@@ -2863,9 +2878,9 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                 hdr0, ebase, d, scope, 'V', em, cd, _tn, _tn, mVp, _loo_v, mI,
                 label, f'{lst} {scope}', cadence=cadence)
             _fhV[d] = _hdr_out
-            if not os.path.exists(vr_path):
+            if not _frame_current(vr_path):
                 _write_archive_frame(vr_path, rV, _hdr_out, f'{lst} {scope}', d)
-            if not os.path.exists(vr_path.replace('_redo_resid_', '_redo_resid_pbcorr_')):
+            if not _frame_current(vr_path.replace('_redo_resid_', '_redo_resid_pbcorr_')):
                 _write_pbcorr_sibling(vr_path, rV, _hdr_out, base, scope, f'{lst} {scope}', d, robust='R0',
                                       pbp=(f'{ebase}/bin_masters/PB_bin{int(_hdr_out.get("LSTBIN"))}_{scope}.fits' if cadence == '10min' and _hdr_out.get('LSTBIN') is not None else None))
             _archive_frame_publish(vr_path, lst, scope, d, 'V', cadence, f'{lst} {scope}')

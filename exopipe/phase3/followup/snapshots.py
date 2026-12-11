@@ -179,6 +179,7 @@ def save_burst_allsky(cand, lst, date, scope, ra, dec, frame_times, outdir,
     """
     from . import io_products as IO
     from exopipe.phase3.core.products import build_name
+    from exopipe.phase3.core import products as PP
     if _phase1_snap_dir(lst, date, scope) is None:      # excluded (snap_refusal) or no frames
         return []
     scr = _load_warp(scope, lst, date)
@@ -211,7 +212,8 @@ def save_burst_allsky(cand, lst, date, scope, ra, dec, frame_times, outdir,
                         if 'BMAJ' in hdr else None)
                 IO._stamp(out, cand, scope, stok, proc, t.isot,
                           (t + 10.0 / 86400.0).isot, 10.0, beam, None,
-                          dewarped=warped)
+                          dewarped=warped,
+                          freq=PP.own_frequency(hdr, src))     # the frame's own (WSClean axis; Gregg 2026-12-11)
                 written.append(out)
                 if verbose:
                     print('  saved', os.path.basename(out))

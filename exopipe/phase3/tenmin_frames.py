@@ -359,6 +359,12 @@ def _build_night(args):
                     sh['THERMNOI'] = float(np.sqrt(sum((q[1] * float(x)) ** 2 for q, x in zip(parts, sig)))) / wsum
                 t0 = min(q[4] for q in parts); t1 = max(q[5] for q in parts)
                 ncomb, src2 = len(parts), [os.path.basename(q[3]) for q in parts if q[3] != src][0]
+            # the night's own frequency (Gregg 2026-12-11: a product made from one night's image carries that image's own
+            # frequency): its Phase-2 10-minute image's, or the duration-weighted mean of the same-night frames combined
+            try:
+                own = _frame_frequency(parts)
+            except pp.OwnFrequencyRefused as e:
+                refused.append((f'{key} {S}', f'no own frequency ({e})')); continue
             if PER_BIN:
                 r, blank, rmed = 1.0, (wc[1] if wc else 0.0), (wc[2] if wc else 1.0)   # frames.csv: window correction
             else:
@@ -393,6 +399,7 @@ def _build_night(args):
                                ('NCOMB', int(ncomb) if ncomb > 1 else None), ('SRCFRM2', src2[:68] if src2 else None)):
                     if vv is not None:
                         ha[kk] = vv
+                pp.carry_frequency(ha, own)
                 fits.writeto(al_path + '.part', fr.astype(np.float32), ha, overwrite=True); os.replace(al_path + '.part', al_path)
                 rows.append([key, date, k, S, src, round(dc[date], 5), int(has_flow), int(bool(sh.get('P2DEWARP', True))),
                              round(blank, 4), round(rmed, 4), bmaj, bmin, bpa, ninj, sub_path])
@@ -427,12 +434,27 @@ def _build_night(args):
                 imgrms=float(np.nanstd(inn[inn != 0])) if np.any(inn != 0) else None,
                 dewarped=True, aligned=True, alignref=os.path.basename(mI if 'I' in stokes else mV),
                 msub=True, msubfile=os.path.basename(mI if S == 'I' else mV),
-                lstbin=int(k), p2run=p2run, scale_a=dc[date], extra=extra, validate=True)
+                lstbin=int(k), p2run=p2run, scale_a=dc[date], freq=own, extra=extra, validate=True)
             os.replace(sub_path + '.part', sub_path)
             rows.append([key, date, k, S, src, round(dc[date], 5), int(has_flow), int(bool(sh.get('P2DEWARP', True))),
                          round(blank, 4), round(rmed, 4), bmaj, bmin, bpa, ninj, sub_path])
             built.append((key, S))
     return rows, irows, refused, built
+
+
+def _frame_frequency(parts):
+    """The own frequency of a 10-minute frame built from ``parts`` (frame, duration, Phase-2 header, Phase-2 path, ...): the
+    Phase-2 image's (core/products.own_frequency) when one, or when the same-night frames combined agree; else the
+    duration-weighted mean of their RESTFRQ and of their frequency axes, FREQSRC naming the count. OwnFrequencyRefused when
+    a part has none."""
+    fq = [pp.own_frequency(q[2], q[3]) for q in parts]
+    same = all(abs(f[k] - fq[0][k]) <= 1e-9 * abs(fq[0][k]) for f in fq for k in ('RESTFRQ', 'CRVAL3'))
+    if same:
+        return fq[max(range(len(parts)), key=lambda i: parts[i][1])]
+    w = np.array([float(q[1]) for q in parts])
+    return {'RESTFRQ': float(np.dot(w, [f['RESTFRQ'] for f in fq]) / w.sum()),
+            'CRVAL3': float(np.dot(w, [f['CRVAL3'] for f in fq]) / w.sum()),
+            'FREQSRC': f'duration-weighted mean of {len(parts)} frames'}
 
 
 def _per_bin_loo_subtract(out_root, cell, lst, scope, stokes, hdr0, shape, cd, base, mI, mV, overwrite, gate_refused=None):
@@ -573,6 +595,11 @@ def _per_bin_loo_subtract(out_root, cell, lst, scope, stokes, hdr0, shape, cd, b
                         _hd = _hh[0].header.copy(); _hd['PRODNAME'] = (_pa, 'Phase 3 product name (grammar; CONTINUE cards)')
                         _hd['CADENCE'] = ('10min', 'Frame cadence'); _hd['LSTBIN'] = (int(k), '10-minute bin')
                         fits.writeto(_fdst + '.part', np.squeeze(_hh[0].data).astype(np.float32), _hd, overwrite=True)
+                    try:                                  # an archived frame whose frequency would change: Gregg's go
+                        C.refuse_archive_frequency_rewrite(_fdst + '.part', _fdst)
+                    except RuntimeError:
+                        os.remove(_fdst + '.part')
+                        raise
                     os.replace(_fdst + '.part', _fdst)
             for a, wi, key, ha in zip(imgs, w, keys, hdrs):
                 v = (a != 0)
@@ -611,7 +638,8 @@ def _per_bin_loo_subtract(out_root, cell, lst, scope, stokes, hdr0, shape, cd, b
                     imgrms=float(np.nanstd(inn[inn != 0])) if np.any(inn != 0) else None,
                     dewarped=True, aligned=True, alignref=os.path.basename(mI if 'I' in stokes else mV),
                     msub=True, msubfile=os.path.basename(mpath), lstbin=int(k), p2run=ha.get('P2RUN'),
-                    scale_a=ha.get('FLUXDC'), extra=extra, validate=True)
+                    scale_a=ha.get('FLUXDC'), extra=extra, validate=True,
+                    freq=pp.carried_frequency(ha, f'{cell} {S} bin{k} {key}'))
                 os.replace(sub_path + '.part', sub_path)
             for f in als:
                 try:

@@ -498,7 +498,38 @@ def _no_doc(fn):
     import ast
     if fn.body and isinstance(fn.body[0], ast.Expr) and isinstance(fn.body[0].value, ast.Constant):
         fn.body = fn.body[1:]
-    return ast.dump(fn)
+
+    class _NoMemmap(ast.NodeTransformer):          # fits.open(..., memmap=False): v2 never memory-maps (Gregg 2026-11-17)
+        def visit_Call(self, node):
+            self.generic_visit(node)
+            node.keywords = [k for k in node.keywords if k.arg != 'memmap']
+            return node
+    return ast.dump(_NoMemmap().visit(fn))
+
+
+def _less_own_frequency(fn):
+    """v2's write_standard_header less its single-night own-frequency additions (2026-12-11: the freq= argument, the block
+    writing RESTFRQ / CRVAL3 / FREQSRC from it or dropping a template's FREQSRC, the FREQAXIS drop, and the guard refusing those
+    cards in extra=): everything else must be production's, statement for statement."""
+    import ast
+
+    class _Strip(ast.NodeTransformer):
+        def visit_If(self, node):
+            names = {n.id for n in ast.walk(node.test) if isinstance(n, ast.Name)}
+            consts = {n.value for n in ast.walk(node.test) if isinstance(n, ast.Constant)}
+            if names & {'freq', 'clash'} or 'FREQAXIS' in consts:
+                return None
+            self.generic_visit(node)
+            return node
+
+        def visit_Assign(self, node):
+            return None if any(isinstance(t, ast.Name) and t.id == 'clash' for t in node.targets) else node
+    fn = _Strip().visit(fn)
+    names = [a.arg for a in fn.args.kwonlyargs]
+    i = names.index('freq')
+    del fn.args.kwonlyargs[i]
+    del fn.args.kw_defaults[i]
+    return fn
 
 
 def test_search_owned_set():
@@ -543,9 +574,10 @@ def test_search_owned_set():
         pf = next(n for n in ast.parse(fh.read()).body if isinstance(n, ast.FunctionDef) and n.name == 'write_standard_header')
     vf = next(n for n in ast.parse(inspect.getsource(prod)).body
               if isinstance(n, ast.FunctionDef) and n.name == 'write_standard_header')
-    check('production\'s write_standard_header is v2\'s (the standard header\'s cards of the computed arguments); no committed '
-          'version of it names a card the newest lacks; the fixture lists those versions',
-          _no_doc(pf) == _no_doc(vf) and all(set(v['cards'] or ()) <= newest for v in pv)
+    check('production\'s write_standard_header is v2\'s less v2\'s single-night own-frequency additions (freq=, FREQSRC, '
+          '2026-12-11; with freq left at None v2 writes production\'s cards: the standard header\'s cards of the computed '
+          'arguments); no committed version of it names a card the newest lacks; the fixture lists those versions',
+          _no_doc(pf) == _no_doc(_less_own_frequency(vf)) and all(set(v['cards'] or ()) <= newest for v in pv)
           and [v['commit'] for v in pv] == [v['commit'] for v in fx['products']],
           [(v['commit'][:7], sorted(set(v['cards'] or ()) - newest)) for v in pv if not set(v['cards'] or ()) <= newest])
 

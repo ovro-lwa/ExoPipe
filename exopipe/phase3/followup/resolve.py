@@ -192,6 +192,35 @@ def epoch_times(lst, date, scope, cadence):
     return None, None, None
 
 
+def epoch_frequency(lst, date, scope, stokes, cadence, iv=None):
+    """The night's own frequency for a follow-up product made from one night's image (Gregg 2026-12-11: "a product made
+    from one night's image carries that image's own frequency"), as core/products.write_standard_header's ``freq``.
+
+    deep: the night's Phase-2 deep image of this Stokes (phase2_image). 10min: the night's Phase-2 10-minute images of
+    this Stokes in LST bin ``iv``, assigned to bins and combined as the 10-minute frame product does
+    (tenmin_frames._night_anchor_mjd, _bin_of, _frame_frequency). OwnFrequencyRefused when there is no such image or it
+    has no frequency: never cfg's band center in its place."""
+    from exopipe.phase3.core import products as pp
+    tag = f'{lst} {date} {scope} {stokes} {cadence}' + (f' bin {iv}' if iv not in (None, '') else '')
+    if cadence == 'deep':
+        p = phase2_image(lst, date, scope, stokes, 'deep')
+        if p is not None:
+            return pp.own_frequency(fits.getheader(p, memmap=False), p)
+    elif cadence == '10min' and iv not in (None, ''):
+        from exopipe.phase3 import tenmin_frames as TF
+        for base in (C.PHASE2_ARCHIVE, C.PHASE2_FAST):
+            for sci in sorted(glob.glob(os.path.join(base, lst, date, 'Science_*'))):
+                anchor = TF._night_anchor_mjd(sci)
+                if anchor is None:
+                    continue
+                parts = [(None, float(h.get('INTTIME') or h.get('DURATION') or 0.0) or 1.0, h, p)
+                         for mjd, p, h in TF._p2_10min_files(sci, scope, stokes) if TF._bin_of(mjd, anchor) == int(iv)]
+                if parts:
+                    return TF._frame_frequency(parts)
+    raise pp.OwnFrequencyRefused(f'{tag}: no Phase-2 image of this night to take the frequency from - REFUSING '
+                                 f'(no cfg band center)')
+
+
 # --- warp screens (T5 snapshot dewarping) ----------------------------------
 def warp_screen(lst, date, scope):
     for base in (C.PHASE2_FAST, C.PHASE2_ARCHIVE):

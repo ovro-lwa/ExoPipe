@@ -488,18 +488,20 @@ def _own_source_freq(src, h, st, lst, fl, sci_dir=None, own_src=None):
 
 
 def refuse_archive_frequency_rewrite(src, dest):
-    """An archived epoch is not replaced by one whose RESTFRQ or CRVAL3 differs (R1 amendment #1 restamp, 2026-12-10):
-    that is an in-place rewrite of an archived file (Gregg's go; superseded archive files go to a quarantine Run with a
-    checksum manifest). RuntimeError naming both values when ``dest`` exists and differs; nothing when it does not exist."""
+    """An archived single-night product (an epoch: R1 amendment #1 restamp, 2026-12-10; a search frame, 2026-12-11) is not
+    replaced by one whose RESTFRQ or CRVAL3 differs: that is an in-place rewrite of an archived file (Gregg's go;
+    superseded archive files go to a quarantine Run with a checksum manifest). RuntimeError naming both values when
+    ``dest`` exists and differs; nothing when it does not exist."""
     if not os.path.exists(dest):
         return
     hd, hn = fits.getheader(dest, memmap=False), fits.getheader(src, memmap=False)
-    diff = [k for k in ('RESTFRQ', 'CRVAL3') if not _r1_same(hd.get(k), hn.get(k))]
+    # a card absent from both is unchanged; absent from one of them is a change
+    diff = [k for k in ('RESTFRQ', 'CRVAL3') if not (_r1_same(hd.get(k), hn.get(k)) or (k not in hd and k not in hn))]
     if diff:
         raise RuntimeError(f"{dest} is archived with {', '.join(f'{k} {hd.get(k)!r}' for k in diff)} and the stamped "
-                           f"{os.path.basename(src)} has {', '.join(f'{k} {hn.get(k)!r}' for k in diff)} (R1 amendment #1): "
+                           f"{os.path.basename(src)} has {', '.join(f'{k} {hn.get(k)!r}' for k in diff)} (its night's own frequency): "
                            f"replacing it would rewrite an archived file in place - REFUSING; publish into a new Run "
-                           f"(P3_ARCHIVE_RUN) or quarantine the superseded epochs with Gregg's go")
+                           f"(P3_ARCHIVE_RUN) or quarantine the superseded products with Gregg's go")
 
 
 def _r1_fmt_keys(getter):
@@ -530,9 +532,23 @@ def epoch_beam_header(hdr, src_path, stokes):
             f"  problems: {'; '.join(problems)}\n"
             f"  Fallback to template/master values is forbidden ({_R1_RULING}; "
             f"gates refuse, they do not warn). No product written.")
+    # The epoch's own frequency axis and its source travel with the residual (Gregg 2026-12-11: a product made from one
+    # night's image carries that image's own frequency): FREQAXIS + FREQSRC (core/products.carry_frequency), and CRVAL3
+    # when the header has a frequency axis 3 (else the template's value would stand there); the deep search's archive frame
+    # reads them back (products.carried_frequency).
+    from exopipe.phase3.core import products as _prod
+    try:
+        own = _prod.own_frequency(fits.getheader(src_path, memmap=False), src_path)
+    except Exception as e:
+        raise EpochHeaderRefusal(
+            f"REFUSED [R1-amendment1] stage-B epoch residual header ({stokes}): the epoch's own frequency cannot be read "
+            f"from its Phase-2 source {src_path} ({e.__class__.__name__}: {e}); no product written") from None
     out = hdr.copy()
     for k in _EPOCH_BEAM_KEYS:
         out[k] = vals[k]
+    _prod.carry_frequency(out, own)
+    if 'FREQ' in str(out.get('CTYPE3', '')).upper():
+        out['CRVAL3'] = (own['CRVAL3'], "[Hz] the night's own image frequency axis")
     out['BEAMSRC'] = ('epoch',
                       'beam+RESTFRQ from epoch OWN P2 source (R1 amendment #1)')
     out.add_history(f'Beam+RESTFRQ ({stokes}) from per-epoch source '
@@ -3728,13 +3744,14 @@ def epoch_publish_stamp(src, h, fl, st, lst, sh, md, sci_dir):
     own_f, own_ax, own_src = _own_source_freq(src, h, st, lst, fl, sci_dir=sci_dir)
     name = h.get('PRODNAME')
     if name:
-        if _r1_same(h.get('RESTFRQ'), own_f) and _r1_same(h.get('CRVAL3'), own_ax):
+        if (_r1_same(h.get('RESTFRQ'), own_f) and _r1_same(h.get('CRVAL3'), own_ax)
+                and h.get('FREQSRC') == os.path.basename(own_src)):      # FREQSRC: stamped since 2026-12-11
             return name
         print(f"  {lst} {fl}: {os.path.basename(src)} RESTFRQ {h.get('RESTFRQ')!r} / CRVAL3 {h.get('CRVAL3')!r} Hz are not its "
               f"own source's ({own_f!r} / {own_ax!r} Hz, {os.path.basename(own_src)}; R1 amendment #1) - stamped again")
     with placement.atomic(src) as tmp:
         placement.copy_verified(src, tmp)           # size + md5 checked (a short copy is refused, never stamped)
-        return epoch_standard_header(tmp, fl, st, lst, sh=sh, md=md, _own=(own_f, own_ax))
+        return epoch_standard_header(tmp, fl, st, lst, sh=sh, md=md, _own=(own_f, own_ax, own_src))
 
 
 def epoch_standard_header(src, fl, st, lst, sh=None, md=None, sci_dir=None, own_src=None, _own=None):
@@ -3742,7 +3759,8 @@ def epoch_standard_header(src, fl, st, lst, sh=None, md=None, sci_dir=None, own_
     place - the archive publish's restamp of a member's epoch (_archive_publish_cell), one definition (D-ADMIT stamps an
     admitted night's epoch with it). ``sh`` / ``md``: the file name's _shflux / _mdewarp tokens. The epoch's own Phase-2
     source (R1 amendment #1) is ``own_src`` when the caller knows it (D-ADMIT), else found under ``sci_dir`` (the night's
-    Science dir, weights.csv sci_dir); ``_own`` = (RESTFRQ, axis Hz) already read by epoch_publish_stamp. Returns the name.
+    Science dir, weights.csv sci_dir); ``_own`` = (RESTFRQ, axis Hz, source path) already read by epoch_publish_stamp.
+    Returns the name.
     EpochHeaderRefusal (a RuntimeError), with the file unchanged, when the time block or the own-source RESTFRQ is missing."""
     from exopipe.phase3.core.products import build_name, write_standard_header
     h = fits.getheader(src)
@@ -3752,11 +3770,12 @@ def epoch_standard_header(src, fl, st, lst, sh=None, md=None, sci_dir=None, own_
     # R1 amendment #1 (Gregg 2026-08-13): an epoch product carries the frequency of its OWN Phase-2 source, never a
     # fallback. RESTFRQ and the frequency axis (CRVAL3) are read from that source (_own_source_freq: the file its HISTORY
     # names), not from the epoch's own cards - an epoch stamped by this function before 2026-12-10 holds cfg's band center
-    # there. write_standard_header's frequency block writes cfg's band center into both; ``extra`` (applied after the
-    # block) sets them to the source's, so readers of the frequency axis (common.image_frequency.image_frequency_hz) get the epoch's own
-    # frequency. FREQ_MIN, FREQ_MAX, CDELT3 and BANDWDTH stay cfg's exact band edges. A refusal is an EpochHeaderRefusal (a
+    # there. write_standard_header's ``freq`` (core/products: RESTFRQ, CRVAL3 and FREQSRC, the source's file name) sets
+    # them to the source's, so readers of the frequency axis (common.image_frequency.image_frequency_hz) get the epoch's
+    # own frequency. FREQ_MIN, FREQ_MAX, CDELT3 and BANDWDTH stay cfg's exact band edges. A refusal is an EpochHeaderRefusal (a
     # RuntimeError): the archive publish refuses the cell as before; D-ADMIT refuses the night by name.
-    own_f, own_ax = _own if _own is not None else _own_source_freq(src, h, st, lst, fl, sci_dir=sci_dir, own_src=own_src)[:2]
+    own_f, own_ax, own_path = (_own if _own is not None
+                               else _own_source_freq(src, h, st, lst, fl, sci_dir=sci_dir, own_src=own_src))
     _eproc = (['dewarped', 'aligned'] + (['shflux'] if (sh or h.get('SHSCALE') is not None) else [])
               + (['mdewarp'] if (md or h.get('MDWARP') is not None) else []))
     name = build_name(fl, st, 'deep', taper, robust, proc=_eproc, lst=lst,
@@ -3765,9 +3784,8 @@ def epoch_standard_header(src, fl, st, lst, sh=None, md=None, sci_dir=None, own_
     write_standard_header(src, scope=fl, stokes=st, start=h.get('DATE-OBS'), end=h.get('DATE-END'),
                           inttime_s=h.get('INTTIME'), time_basis='epoch', beam=beam,
                           dewarped=True, aligned=True, msub=False,
-                          extra={'PRODNAME': (name, 'Phase 3 product name (grammar; CONTINUE cards)'),
-                                 'RESTFRQ': (own_f, "[Hz] the epoch's own Phase-2 source RESTFRQ"),
-                                 'CRVAL3': (own_ax, '[Hz] own Phase-2 source frequency axis')},
+                          freq={'RESTFRQ': own_f, 'CRVAL3': own_ax, 'FREQSRC': os.path.basename(str(own_path))},
+                          extra={'PRODNAME': (name, 'Phase 3 product name (grammar; CONTINUE cards)')},
                           validate=True)
     return name
 

@@ -420,23 +420,26 @@ def _write_dossier(cand, ev, vres, ires, imas, times, ebeam, ra, dec, bpix):
     proc_mas = ['dewarped', 'aligned', 'coadd']
     if have_time:
         try:
+            # one night's residual: the night's own frequency per Stokes (Gregg 2026-12-11), never cfg's band center
+            f_v = R.epoch_frequency(cand.lst, cand.date, cand.band, 'V', cand.cadence, cand.iv)
             out['allsky_V'] = IO.conform_allsky(
                 vres, outdir, cand, cand.band, 'V', proc_res, times,
                 beam=beam_t, ebeam=beam_t, dewarped=True, aligned=True,
-                msub=True, ssub=True)
+                msub=True, ssub=True, freq=f_v)
             out['cutout_V'] = IO.write_cutout(
                 vres, outdir, cand, cand.band, 'V', proc_res, ra, dec, times,
                 beam=beam_t, ebeam=beam_t, dewarped=True, aligned=True,
-                msub=True, ssub=True)
+                msub=True, ssub=True, freq=f_v)
             if ires:
+                f_i = R.epoch_frequency(cand.lst, cand.date, cand.band, 'I', cand.cadence, cand.iv)
                 out['allsky_I'] = IO.conform_allsky(
                     ires, outdir, cand, cand.band, 'I', proc_res, times,
                     beam=beam_t, ebeam=beam_t, dewarped=True, aligned=True,
-                    msub=True, ssub=True)
+                    msub=True, ssub=True, freq=f_i)
                 out['cutout_I'] = IO.write_cutout(
                     ires, outdir, cand, cand.band, 'I', proc_res, ra, dec, times,
                     beam=beam_t, ebeam=beam_t, dewarped=True, aligned=True,
-                    msub=True, ssub=True)
+                    msub=True, ssub=True, freq=f_i)
         except Exception as e:
             print('  [io] WARN conformant FITS write failed:', e)
     else:
