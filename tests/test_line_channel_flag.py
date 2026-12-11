@@ -65,21 +65,43 @@ def test_a_missing_or_changed_list_is_refused():
         shutil.rmtree(d)
 
 
-def test_a_row_off_the_grid_or_in_the_wrong_subband_channel_is_refused():
+HEAD = "subband,channel_0_to_191,channel_center_MHz,line_MHz,class,in_flag_list,nights_on_record,evidence,source_file\n"
+
+
+def _with_list(text, fn):
+    """fn(list_dir, list_file, sha256) on a list file holding ``text``, pinned to its own sha256"""
+    import hashlib
     d = tempfile.mkdtemp()
     try:
-        head = "subband,channel_0_to_191,channel_center_MHz,line_MHz,class,in_flag_list,nights_on_record,evidence,source_file\n"
-        for row, why in (("13MHz,109,16.0083,16.0,x,yes,,,\n", "not on the raw channel grid"),
-                         ("13MHz,108,16.0063,16.0,x,yes,,,\n", "not channel 108")):
-            p = os.path.join(d, "l.csv")
-            with open(p, "w") as f:
-                f.write(head + row)
-            import hashlib
-            with open(p, "rb") as f:
-                sha = hashlib.sha256(f.read()).hexdigest()
-            assert why in refused(lcf.load_list, d, "l.csv", sha)
+        p = os.path.join(d, "l.csv")
+        with open(p, "w") as f:
+            f.write(text)
+        with open(p, "rb") as f:
+            sha = hashlib.sha256(f.read()).hexdigest()
+        return fn(d, "l.csv", sha)
     finally:
         shutil.rmtree(d)
+
+
+def _list_refusal(text):
+    return _with_list(text, lambda *a: refused(lcf.load_list, *a))
+
+
+def test_a_row_off_the_grid_or_in_the_wrong_subband_channel_is_refused():
+    for row, why in (("13MHz,109,16.0083,16.0,x,yes,,,\n", "not on the raw channel grid"),
+                     ("13MHz,108,16.0063,16.0,x,yes,,,\n", "not channel 108"),
+                     ("18MHz,109,16.0063,16.0,x,yes,,,\n", "is in 13MHz, not 18MHz"),
+                     ("13MHz,109,16.0063,16.0,x,Yes,,,\n", "in_flag_list is 'Yes', not yes or no"),
+                     ("13MHz,10x,16.0063,16.0,x,yes,,,\n", "is not a number"),
+                     ("13MHz,109,nan,16.0,x,yes,,,\n", "not on the raw channel grid")):
+        assert why in _list_refusal(HEAD + row), (row, why)
+    assert "has no column in_flag_list" in _list_refusal(HEAD.replace("in_flag_list", "flag") + "13MHz,109,16.0063,16.0,x,yes,,,\n")
+    assert _with_list(HEAD + "13MHz,79,15.2886,15.2886,x,no,,,\n", lcf.load_list)[0] == []   # a "no" row: read, not flagged
+
+
+def test_subband_labels_are_the_configured_bands():
+    from exopipe.common import phase2_config as cfg
+    assert [lcf.subband_label(i) for i in range(16)] == ["13MHz"] + list(cfg.ALL_SUBBANDS)
 
 
 def test_the_archive_axis_places_each_listed_raw_channel_in_its_coarse_channel():
@@ -117,6 +139,23 @@ def test_an_axis_off_the_raw_grid_is_refused():
     lcf.raw_extent(f + 5e3, w)                              # within the 6 kHz tolerance
     assert "not whole raw channels" in refused(lcf.raw_extent, f, np.full(48, 50e3))
     assert "channel frequencies" in refused(lcf.raw_extent, f, w[:47])
+    for bad in (np.where(np.arange(48) == 5, np.nan, f), np.where(np.arange(48) == 5, np.inf, f)):
+        assert "not a finite number" in refused(lcf.raw_extent, bad, w)
+    assert "not a finite number" in refused(lcf.raw_extent, f, np.where(np.arange(48) == 5, np.nan, w))
+    # an axis written two raw channels low (CHAN_FREQ at the lower channel edge) is on the raw grid but its blocks of 4 do
+    # not start at the subband's first raw channel: refused, else a line at offset 2 or 3 would flag the wrong channel
+    assert "not a block of 4 counted from its subband's first raw channel" in refused(lcf.raw_extent, f - 2 * R, w)
+    # a block that straddles two subbands (5 raw channels, 1534..1538: aligned on its subband's blocks of 5) is refused
+    assert "not a block of 5" in refused(lcf.raw_extent, np.array([(560 + 1534 + 2) * R]), np.array([5 * R]))
+
+
+def test_a_descending_axis_flags_the_same_channels_reversed():
+    raw, _, _ = lcf.load_list()
+    for f, w in (archive_axis(SUB50), raw_axis(SUB50)):
+        up, held_up = lcf.channel_mask(f, w, raw)
+        down, held_down = lcf.channel_mask(f[::-1], -w[::-1], raw)
+        assert (down == up[::-1]).all() and up.any()
+        assert {f.size - 1 - j: v for j, v in held_down.items()} == held_up
 
 
 class FakeTable:
@@ -179,16 +218,17 @@ def test_a_set_with_two_spectral_windows_is_refused_and_not_written():
     assert (FakeTable.cols["b.ms"]["FLAG"] == flags0).all()
 
 
-def test_process_subband_flags_lines_after_zeros_and_before_antennas_calibration_and_peel():
+def test_process_subband_checks_the_list_first_and_flags_lines_after_zeros_before_antennas_calibration_and_peel():
     with open(os.path.join(ROOT, "exopipe", "phase1", "process_subband.py")) as f:
         src = f.read()
     body = src[src.index("def stage_and_calibrate("):src.index("def concat_and_record(")]
-    z = body.index("aoflagger_step.flag_exact_zeros(table, ms)")
     ld = body.index("line_channel_flag.load_list()")
+    cp = body.index("utils.copy_and_prepare_files(")
+    z = body.index("aoflagger_step.flag_exact_zeros(table, ms)")
     fl = body.index("line_channel_flag.flag_line_channels(table, ms, raw_lines)")
     a = body.index("utils.run_antenna_flagging(")
     c = body.index("utils.apply_calibration(")
-    assert z < ld < fl < a < c
+    assert ld < cp < z < fl < a < c                         # the list is checked before anything is staged
     assert body.count("'line_flags': line_flags") == 3     # the line-flag refusal, the MNC refusal and the final record
     assert "from exopipe.phase1 import line_channel_flag" in src
 

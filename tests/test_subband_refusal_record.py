@@ -265,6 +265,50 @@ def test_setup_refusals_are_recorded_in_both_directories(tmp_path, monkeypatch, 
     assert w['previous'] is None, w
 
 
+@pytest.mark.parametrize('case', ['list', 'axis'])
+def test_line_flag_refusals_remove_the_staged_sets_and_are_recorded(tmp_path, monkeypatch, case):
+    """A missing or changed line list refuses before anything is staged; a set whose channel axis is off the raw grid
+    refuses the subband after an earlier set's FLAG write failed: every staged set is gone, the refusal is a gate's, and
+    the record lists each set once (removed at the line flag, or removed at the refusal)."""
+    PS, args, work, archive, sbatch = _setup_env(monkeypatch, tmp_path, found=3)
+    copied = []
+    real_copy = PS.utils.copy_and_prepare_files
+    monkeypatch.setattr(PS.utils, 'copy_and_prepare_files', lambda *a, **k: copied.append(1) or real_copy(*a, **k))
+    if case == 'list':
+        def load_list():
+            raise EX.SubbandRefusal('line-channel list /x/l.csv is missing', step=PS.line_channel_flag.STEP)
+        monkeypatch.setattr(PS.line_channel_flag, 'load_list', load_list)
+    else:
+        def flag(table, ms, raw):
+            n = os.path.basename(ms)
+            if n == '20251101_101100_46MHz.ms':
+                raise OSError('FLAG write failed')
+            if n == '20251101_101200_46MHz.ms':
+                raise EX.SubbandRefusal('line-channel flag: channel 3 at 1 Hz is 9000 Hz off the raw channel grid',
+                                        step=PS.line_channel_flag.STEP)
+            return {'flagged_channels': [5]}
+        monkeypatch.setattr(PS.line_channel_flag, 'flag_line_channels', flag)
+    assert _exit(lambda: PS.run_stage_setup(args)) == EX.REFUSED_EXIT_CODE == 3
+    assert sbatch == [], 'a refused subband was submitted'
+    w, a = _records(work, archive)
+    assert w == a and w['step'] == 'line_channel_flag' and w['kind'] == 'gate', w
+    rec = w['staging_record']
+    left = [d for d in os.listdir(work) if d.endswith('.ms')]
+    assert left == [], left
+    if case == 'list':
+        assert copied == [], 'sets were staged before the list was checked'
+        assert 'is missing' in w['reason'] and 'is missing' in rec['line_flag_refused'], w
+        assert 'staged' not in rec, rec
+    else:
+        assert copied == [1]
+        assert 'off the raw channel grid' in rec['line_flag_refused'], rec
+        assert [r['name'] for r in rec['removed_at_line_flag']] == ['20251101_101100_46MHz.ms'], rec
+        assert 'FLAG write failed' in rec['removed_at_line_flag'][0]['error'], rec
+        assert rec['removed_at_refusal'] == ['20251101_101000_46MHz.ms', '20251101_101200_46MHz.ms'], rec
+        assert rec['line_flags']['20251101_101000_46MHz.ms'] == {'flagged_channels': [5]}, rec
+        assert rec['line_flags']['list']['list_file'] == PS.line_channel_flag.LIST_FILE, rec
+
+
 def test_a_new_setup_clears_the_work_record_and_keeps_the_archive_record(tmp_path, monkeypatch):
     PS, args, work, archive, sbatch = _setup_env(monkeypatch, tmp_path)
     _refused(work, 1000)

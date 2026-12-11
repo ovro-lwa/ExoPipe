@@ -133,13 +133,24 @@ def run_subprocess(cmd, description):
 
 
 def stage_and_calibrate(archive_files, work_dir, subband, bp_table, xy_table, script_dir):
-    """Stage the archived sets (checked copies: a set that cannot be copied whole REFUSES the subband, the error is raised),
-    flag exact zeros, flag the listed line channels (a missing or changed list or an off-grid channel axis REFUSES the
-    subband, line_channel_flag), flag bad antennas (a failed MNC lookup REFUSES the subband, utils.MncLookupFailed raised), apply the calibration (a set
-    that fails it is removed, as before), and write the subband's staging record (QA/staging_record_<subband>.json): the
-    sets found, staged (copy attempts where more than 1), each set's bad-antenna lookup, removed at calibration, or the
-    refusal. The record is started anew (an earlier run's fields are not kept). Returns the calibrated sets."""
+    """Check the pinned line list (a missing or changed list REFUSES the subband before anything is staged), stage the
+    archived sets (checked copies: a set that cannot be copied whole REFUSES the subband, the error is raised), flag exact
+    zeros, flag the listed line channels (an off-grid channel axis REFUSES the subband, line_channel_flag), flag bad
+    antennas (a failed MNC lookup REFUSES the subband, utils.MncLookupFailed raised), apply the calibration (a set that
+    fails it is removed, as before), and write the subband's staging record (QA/staging_record_<subband>.json): the sets
+    found, staged (copy attempts where more than 1), each set's zero and line flags and bad-antenna lookup, removed at
+    each step, or the refusal. The record is started anew (an earlier run's fields are not kept). Returns the calibrated
+    sets."""
     found = [os.path.basename(f) for f in archive_files]
+    # The line list first: a missing or changed list refuses the subband before an hour of sets is read from Lustre
+    try:
+        raw_lines, list_path, list_sha = line_channel_flag.load_list()
+    except exclusions.SubbandRefusal as e:
+        logger.critical(f"Line-channel list refused subband {subband} (nothing staged): {e}")
+        utils.update_staging_record(work_dir, subband, {'found': found, 'line_flag_refused': str(e),
+                                                        'setup_utc': datetime.utcnow().isoformat(timespec='seconds')},
+                                    fresh=True)
+        raise
     attempts = {}
     try:
         ms_files = utils.copy_and_prepare_files(archive_files, work_dir, subband, logger, attempts=attempts)
@@ -171,13 +182,10 @@ def stage_and_calibrate(archive_files, work_dir, subband, bp_table, xy_table, sc
     # Line channels flagged next, on each set (Gregg 2026-12-09: "all multiples of 4 MHz and any other repeat offenders";
     # 2026-12-11: "For new data, flag on 24 kHz data; for archival data, flag the coarse channels."): every channel holding a
     # raw channel of the pinned list (line_channel_flag), before the bad-antenna flags, the calibration and the peel.  A
-    # missing or changed list, or a set whose channel axis is off the raw channel grid, REFUSES the subband (its staged sets
-    # are removed, the record says why); a set whose FLAG write fails is removed, as at the zero flag.
-    line_flags, removed_line = {}, []
+    # set whose channel axis is off the raw channel grid REFUSES the subband (its staged sets still on disk are removed, the
+    # record says why); a set whose FLAG write fails is removed, as at the zero flag.
+    line_flags, removed_line, kept = {'list': line_channel_flag.list_record(list_path, list_sha)}, [], []
     try:
-        raw_lines, list_path, list_sha = line_channel_flag.load_list()
-        line_flags['list'] = line_channel_flag.list_record(list_path, list_sha)
-        kept = []
         for ms in ms_files:
             try:
                 rec = line_channel_flag.flag_line_channels(table, ms, raw_lines)
@@ -191,14 +199,16 @@ def stage_and_calibrate(archive_files, work_dir, subband, bp_table, xy_table, sc
             line_flags[os.path.basename(ms)] = rec
             kept.append(ms)
     except exclusions.SubbandRefusal as e:
-        logger.critical(f"Line-channel flag refused subband {subband} ({len(ms_files)} staged sets removed): {e}")
-        for m in ms_files:
+        gone = {r['name'] for r in removed_line}
+        on_disk = [m for m in ms_files if os.path.basename(m) not in gone]
+        logger.critical(f"Line-channel flag refused subband {subband} ({len(on_disk)} staged sets removed): {e}")
+        for m in on_disk:
             shutil.rmtree(m, ignore_errors=True)
         utils.update_staging_record(work_dir, subband, {
             'found': found, 'staged': [os.path.basename(m) for m in staged], 'copy_attempts_above_1': attempts,
             'zero_flags': zero_flags, 'removed_at_zero_flag': removed_zero, 'line_flags': line_flags,
             'removed_at_line_flag': removed_line, 'line_flag_refused': str(e),
-            'removed_at_refusal': [os.path.basename(m) for m in ms_files],
+            'removed_at_refusal': [os.path.basename(m) for m in on_disk],
             'setup_utc': datetime.utcnow().isoformat(timespec='seconds')}, fresh=True)
         raise
     ms_files = kept
@@ -219,7 +229,8 @@ def stage_and_calibrate(archive_files, work_dir, subband, bp_table, xy_table, sc
             utils.update_staging_record(work_dir, subband, {
                 'found': found, 'staged': [os.path.basename(m) for m in staged], 'copy_attempts_above_1': attempts,
                 'zero_flags': zero_flags, 'removed_at_zero_flag': removed_zero, 'line_flags': line_flags,
-                'removed_at_line_flag': removed_line, 'bad_antennas': bad_antennas, 'antenna_lookup_refused': str(e), 'removed_at_refusal': [os.path.basename(m) for m in ms_files],
+                'removed_at_line_flag': removed_line, 'bad_antennas': bad_antennas, 'antenna_lookup_refused': str(e),
+                'removed_at_refusal': [os.path.basename(m) for m in ms_files],
                 'setup_utc': datetime.utcnow().isoformat(timespec='seconds')}, fresh=True)
             raise
 
@@ -236,7 +247,8 @@ def stage_and_calibrate(archive_files, work_dir, subband, bp_table, xy_table, sc
     utils.update_staging_record(work_dir, subband, {
         'found': found, 'staged': [os.path.basename(m) for m in staged], 'copy_attempts_above_1': attempts,
         'zero_flags': zero_flags, 'removed_at_zero_flag': removed_zero, 'line_flags': line_flags,
-        'removed_at_line_flag': removed_line, 'bad_antennas': bad_antennas, 'removed_at_calibration': removed, 'setup_utc': datetime.utcnow().isoformat(timespec='seconds')}, fresh=True)
+        'removed_at_line_flag': removed_line, 'bad_antennas': bad_antennas, 'removed_at_calibration': removed,
+        'setup_utc': datetime.utcnow().isoformat(timespec='seconds')}, fresh=True)
     return valid_ms_files
 
 
@@ -517,8 +529,9 @@ def run_stage_setup(args, submit=True):
         refuse("staging", f"{type(e).__name__}: {e}", e)
 
     if not valid_ms_files:
-        refuse("calibration", f"none of the {len(archive_files)} archived sets found survived the exact-zero flag and the"
-                              " calibration (each set's outcome is in the record's staging_record)")
+        refuse("calibration", f"none of the {len(archive_files)} archived sets found survived the exact-zero flag, the"
+                              " line-channel flag and the calibration (each set's outcome is in the record's"
+                              " staging_record)")
 
     # 4. Save state & peel list
     save_state(work_dir, args)

@@ -49,9 +49,19 @@ LIST_CENTER_TOLERANCE_HZ = 100.0       # the list's channel_center_MHz has 4 dec
 FLAG_CHUNK_ROWS = 100000               # rows per read of FLAG
 
 
+LIST_COLUMNS = ("subband", "channel_0_to_191", "channel_center_MHz", "in_flag_list")   # the columns the step reads
+
+
+def subband_label(i):
+    """The band label of subband i (0-15): its lower edge in MHz, rounded ("13MHz" ... "82MHz")."""
+    return f"{round((RAW_CHANNEL_OFFSET + RAW_CHANNELS_PER_SUBBAND * i) * RAW_CHANNEL_HZ / 1e6)}MHz"
+
+
 def load_list(list_dir=LIST_DIR, list_file=LIST_FILE, sha256=LIST_SHA256):
     """(sorted global raw channels to flag, the file's path, its sha256).  REFUSES a missing file, a file whose sha256 is not
-    the pinned one, a row whose channel_center_MHz is not on the raw grid, or whose channel_0_to_191 disagrees with it."""
+    the pinned one, a file without the columns the step reads, and any row whose in_flag_list is not "yes" or "no", whose
+    numbers do not parse, whose channel_center_MHz is not on the raw grid, or whose channel_0_to_191 or subband label
+    disagrees with it."""
     path = os.path.join(list_dir, list_file)
     if not os.path.isfile(path):
         raise SubbandRefusal(f"line-channel list {path} is missing", step=STEP)
@@ -61,28 +71,43 @@ def load_list(list_dir=LIST_DIR, list_file=LIST_FILE, sha256=LIST_SHA256):
         raise SubbandRefusal(f"line-channel list {path} has sha256 {digest}, not the pinned {sha256}", step=STEP)
     channels = set()
     with open(path, newline="") as f:
-        for row in csv.DictReader(f):
-            if row["in_flag_list"].strip() != "yes":
+        reader = csv.DictReader(f)
+        missing = [c for c in LIST_COLUMNS if c not in (reader.fieldnames or [])]
+        if missing:
+            raise SubbandRefusal(f"line-channel list {path} has no column {', '.join(missing)}", step=STEP)
+        for n, row in enumerate(reader, start=2):
+            what = f"line-channel list {os.path.basename(path)} line {n} ({row['subband']} {row['channel_0_to_191']})"
+            if row["in_flag_list"] not in ("yes", "no"):
+                raise SubbandRefusal(f"{what}: in_flag_list is {row['in_flag_list']!r}, not yes or no", step=STEP)
+            if row["in_flag_list"] != "yes":
                 continue
-            hz = float(row["channel_center_MHz"]) * 1e6
-            g = int(round(hz / RAW_CHANNEL_HZ - RAW_CHANNEL_OFFSET))
-            if abs((RAW_CHANNEL_OFFSET + g) * RAW_CHANNEL_HZ - hz) > LIST_CENTER_TOLERANCE_HZ:
-                raise SubbandRefusal(f"line-channel list row {row['subband']} {row['channel_0_to_191']}: center {hz} Hz is not"
-                                     f" on the raw channel grid", step=STEP)
-            if not 0 <= g < N_SUBBANDS * RAW_CHANNELS_PER_SUBBAND or g % RAW_CHANNELS_PER_SUBBAND != int(row["channel_0_to_191"]):
-                raise SubbandRefusal(f"line-channel list row {row['subband']} {row['channel_0_to_191']}: center {hz} Hz is raw"
-                                     f" channel {g}, not channel {row['channel_0_to_191']} of a subband", step=STEP)
+            try:
+                hz, k = float(row["channel_center_MHz"]) * 1e6, int(row["channel_0_to_191"])
+            except (TypeError, ValueError):
+                raise SubbandRefusal(f"{what}: channel_center_MHz or channel_0_to_191 is not a number", step=STEP) from None
+            g = int(round(hz / RAW_CHANNEL_HZ - RAW_CHANNEL_OFFSET)) if np.isfinite(hz) else -1
+            if not np.isfinite(hz) or abs((RAW_CHANNEL_OFFSET + g) * RAW_CHANNEL_HZ - hz) > LIST_CENTER_TOLERANCE_HZ:
+                raise SubbandRefusal(f"{what}: center {hz} Hz is not on the raw channel grid", step=STEP)
+            if not 0 <= g < N_SUBBANDS * RAW_CHANNELS_PER_SUBBAND or g % RAW_CHANNELS_PER_SUBBAND != k:
+                raise SubbandRefusal(f"{what}: center {hz} Hz is raw channel {g}, not channel {k} of a subband", step=STEP)
+            if subband_label(g // RAW_CHANNELS_PER_SUBBAND) != row["subband"]:
+                raise SubbandRefusal(f"{what}: center {hz} Hz is in {subband_label(g // RAW_CHANNELS_PER_SUBBAND)}, not "
+                                     f"{row['subband']}", step=STEP)
             channels.add(g)
     return sorted(channels), path, digest
 
 
 def raw_extent(chan_freq, chan_width, tolerance_hz=GRID_TOLERANCE_HZ):
-    """Per channel, (first raw channel, number of raw channels) from CHAN_FREQ and CHAN_WIDTH (Hz, one spectral window).
-    REFUSES a width that is not an integer number of raw channels, or a channel whose first raw channel is off the grid."""
+    """Per channel, (first raw channel, number of raw channels) from CHAN_FREQ and CHAN_WIDTH (Hz, one spectral window; an
+    ascending or descending axis).  REFUSES a frequency or width that is not finite, a width that is not an integer number
+    n of raw channels, a channel whose first raw channel is off the grid, and a channel not averaged from a multiple of n
+    raw channels after its subband's first (as the archive's chanbin-4 sets are) or that straddles two subbands."""
     f = np.asarray(chan_freq, dtype=float).ravel()
     w = np.abs(np.asarray(chan_width, dtype=float).ravel())
     if f.size == 0 or f.shape != w.shape:
         raise SubbandRefusal(f"line-channel flag: {f.size} channel frequencies and {w.size} widths", step=STEP)
+    if not (np.isfinite(f).all() and np.isfinite(w).all()):
+        raise SubbandRefusal("line-channel flag: a channel frequency or width is not a finite number", step=STEP)
     n = np.round(w / RAW_CHANNEL_HZ)
     if (n < 1).any() or (np.abs(n * RAW_CHANNEL_HZ - w) > WIDTH_TOLERANCE_HZ).any():
         raise SubbandRefusal(f"line-channel flag: channel widths {sorted(set(w.tolist()))[:4]} Hz are not whole raw channels"
@@ -94,7 +119,13 @@ def raw_extent(chan_freq, chan_width, tolerance_hz=GRID_TOLERANCE_HZ):
         j = int(np.argmax(off))
         raise SubbandRefusal(f"line-channel flag: channel {j} at {f[j]} Hz is {off[j]:.0f} Hz off the raw channel grid"
                              f" (tolerance {tolerance_hz} Hz)", step=STEP)
-    return g0.astype(int), n.astype(int)
+    g0, n = g0.astype(int), n.astype(int)
+    bad = ((g0 % RAW_CHANNELS_PER_SUBBAND) % n != 0) | (g0 // RAW_CHANNELS_PER_SUBBAND != (g0 + n - 1) // RAW_CHANNELS_PER_SUBBAND)
+    if bad.any():
+        j = int(np.flatnonzero(bad)[0])
+        raise SubbandRefusal(f"line-channel flag: channel {j} at {f[j]} Hz averages raw channels {g0[j]}..{g0[j] + n[j] - 1},"
+                             f" not a block of {n[j]} counted from its subband's first raw channel", step=STEP)
+    return g0, n
 
 
 def channel_mask(chan_freq, chan_width, raw_channels):
