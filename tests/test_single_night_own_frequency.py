@@ -212,8 +212,9 @@ def test_archive_frame_header_own_frequency(tmp_path):
     assert h['FREQ_MIN'] == SB50['lo'] and h['FREQ_MAX'] == SB50['hi']
     sp = f'{base}/subtracted/2024-12-29_V_sub_50MHz.fits'
     assert DS._residual_frequency(sp, fits.getheader(sp), base, '2024-12-29', '50MHz', 'V', 'deep', 'x')['FREQSRC'] == name
-    h = _frame(DS, base, hdr0, m, cadence='10min')                    # a sub-LST stack: the band center, no FREQSRC
-    assert h['RESTFRQ'] == SB50['center'] and h['CRVAL3'] == SB50['center'] and 'FREQSRC' not in h
+    from exopipe.phase3.core import fallback
+    with pytest.raises(fallback.FallbackRefused, match='SUBLST_FRAME_FREQUENCY_FALLBACK'):
+        _frame(DS, base, hdr0, m, cadence='10min')                    # a sub-LST stack without FREQSRC: refused (ruled)
     base, hdr0, m, _ = _cell(tmp_path / 'b', freqsrc=True)            # v2's residual: its carried values
     h = _frame(DS, base, hdr0, m)
     assert (h['RESTFRQ'], h['CRVAL3'], h['FREQSRC']) == (52.4e6, 52.41e6, 'carried.fits')
@@ -259,15 +260,21 @@ def test_gate_lookup_refuses_what_the_writer_would(tmp_path):
         DS._residual_frequency(sp, fits.getheader(sp), base, '2024-12-29', '50MHz', 'V', 'deep', 'x')
 
 
-def test_sublst_band_center_is_a_counted_fallback(tmp_path, monkeypatch):
-    """A 10-minute sub-LST frame (its stack records no frequency) takes the band center as a COUNTED fallback
-    (fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK, default 'fallback'), never silently; 'refuse' refuses the frame."""
+def test_sublst_frame_frequency_refused_without_the_stacks_own(tmp_path, monkeypatch):
+    """Gregg 2026-12-11 (item 2): a sub-LST stack carries its own frequency (the stack chain records it), replacing the
+    band-center fallback: a 10-minute frame whose stack records none (built before 2026-12-11) is REFUSED by default
+    (fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK = 'refuse', RULED); 'fallback' (the parity config) = the band center, COUNTED
+    per published frame, never silent; a deep frame is never this site."""
     from exopipe.phase3.core import fallback
     from exopipe.phase3.config import CFG
     from exopipe.phase3.lib.search import deep_search as DS
-    assert CFG.fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK == 'fallback'
+    assert CFG.fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK == 'refuse'
+    assert CFG.fallbacks.RULED['SUBLST_FRAME_FREQUENCY_FALLBACK'].startswith('R-GREGG-20261211-RECOMMENDATIONS-APPROVED')
     DS._RFREQ.clear(); DS._WSCI.clear()
     base, hdr0, m, _ = _cell(tmp_path / 'a')
+    with pytest.raises(fallback.FallbackRefused, match='SUBLST_FRAME_FREQUENCY_FALLBACK'):
+        _frame(DS, base, hdr0, m, cadence='10min')
+    monkeypatch.setattr(fallback, 'policy', lambda k: 'fallback')
     m0 = fallback.mark()
     h = _frame(DS, base, hdr0, m, cadence='10min')
     ev = fallback.since(m0)
@@ -276,9 +283,30 @@ def test_sublst_band_center_is_a_counted_fallback(tmp_path, monkeypatch):
     m1 = fallback.mark()
     _frame(DS, base, hdr0, m, cadence='deep')
     assert 'SUBLST_FRAME_FREQUENCY_FALLBACK' not in str(fallback.since(m1)), 'a deep frame is never this fallback'
-    monkeypatch.setattr(fallback, 'policy', lambda k: 'refuse')
-    with pytest.raises(fallback.FallbackRefused, match='SUBLST_FRAME_FREQUENCY_FALLBACK'):
-        _frame(DS, base, hdr0, m, cadence='10min')
+
+
+def test_sublst_frame_carries_the_stacks_own_frequency(tmp_path):
+    """A residual copied from a window the stack chain wrote since 2026-12-11 (clv15 phase3_sublst_stack.night_own_frequency:
+    RESTFRQ/FREQAXIS/FREQSRC = the night's archived 10-s frame) makes a 10-minute frame with that frequency, no fallback; a
+    wideband window's weighted mean (phase3_sublst_wideband.py) is checked against the group's own band."""
+    from exopipe.phase3.core import fallback
+    from exopipe.phase3.lib.search import deep_search as DS
+    DS._RFREQ.clear(); DS._WSCI.clear()
+    frame = '50MHz-Clean-Snapshot-20250414_132144-image.fits.fz'
+    base, hdr0, m, _ = _cell(tmp_path / 'a', freqsrc=True,
+                             carried={'RESTFRQ': SB50_WSCLEAN, 'CRVAL3': SB50_WSCLEAN, 'FREQSRC': frame})
+    m0 = fallback.mark()
+    h = _frame(DS, base, hdr0, m, cadence='10min')
+    assert (h['RESTFRQ'], h['CRVAL3'], h['FREQSRC']) == (SB50_WSCLEAN, SB50_WSCLEAN, frame)
+    assert 'SUBLST_FRAME_FREQUENCY_FALLBACK' not in str(fallback.since(m0))
+    lo, hi = cfg.WIDEBAND_BANDS_HZ['Red']
+    wb = fits.Header()
+    pp.carry_frequency(wb, {'RESTFRQ': 33755093.0, 'CRVAL3': 33755093.0, 'FREQSRC': 'sublst_19h_2025-04-14_Red_V_w0.fits'})
+    got = DS._residual_frequency('wb.fits', wb, base, '2025-04-14', 'Red', 'V', '10min', 'x')
+    assert got['CRVAL3'] == 33755093.0 and lo <= got['RESTFRQ'] <= hi
+    pp.carry_frequency(wb, {'RESTFRQ': SB50_WSCLEAN, 'CRVAL3': SB50_WSCLEAN, 'FREQSRC': 'x.fits'})
+    with pytest.raises(pp.OwnFrequencyRefused, match="outside Red's band"):
+        DS._residual_frequency('wb2.fits', wb, base, '2025-04-14', 'Red', 'V', '10min', 'x')
 
 
 def test_extra_frequency_refused_before_writing(tmp_path):

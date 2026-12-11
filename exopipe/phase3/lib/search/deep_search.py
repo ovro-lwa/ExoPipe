@@ -1157,9 +1157,11 @@ def _residual_frequency(sp, hs, base, d, scope, stokes, cadence, what):
       2. deep, otherwise (every residual written before 2026-12-11, production's included): read from the residual's OWN
          Phase-2 source - the file its HISTORY names (coadd.own_source_name, R1 amendment #1), found under the night's
          Science dir (weights.csv sci_dir) - by coadd._own_source_freq, the epoch stamp's one definition;
-      3. 10min, otherwise: None = the band center (cfg). The sub-LST frames are stacks of the night's 10-s snapshots
-         (subband) or of member-subband windows (wideband), built by the in-place clv15 stack chain, which records no
-         frequency; how a stack's frequency is defined is Gregg's decision (asked 2026-12-11).
+      3. 10min, otherwise: None (_frame_frequency: fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK, ruled 'refuse'). Since
+         2026-12-11 the in-place clv15 stack chain records the frequency on every window (Gregg 2026-12-11, item 2: a subband
+         stack the night's own subband frequency, phase3_sublst_stack.night_own_frequency; a wideband stack the weighted mean
+         of its members' with the stack's own weights, phase3_sublst_wideband.py) and every residual copies the window's
+         header, so step 1 reads it; a residual without FREQSRC comes from a stack built before then.
     OwnFrequencyRefused when a deep residual's own source cannot be read (no provenance, no weights.csv row, source not
     found, unreadable, copies disagree): never the band center for a deep frame; and when the frequency found (either way)
     lies outside ``scope``'s own band (products.refuse_out_of_band, the writer's own check, so the gate refuses every epoch
@@ -1186,10 +1188,11 @@ def _residual_frequency(sp, hs, base, d, scope, stokes, cadence, what):
 
 
 def _frame_frequency(sp, hs, base, d, scope, stokes, cadence, what):
-    """_residual_frequency for the frame being written; a sub-LST frame left at the band center (its stack records no
-    frequency) is a COUNTED fallback (fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK), one count per published frame (epoch x
-    Stokes), until Gregg defines a stack's frequency - never silent (Gregg 2026-12-11; B-30). 'refuse' raises here, inside
-    the frame loop, so it refuses the whole sub-LST cell at its first such frame."""
+    """_residual_frequency for the frame being written; a sub-LST frame whose stack records no frequency (built before
+    2026-12-11) is the fallback site fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK: ruled 'refuse' (Gregg 2026-12-11, item 2:
+    stacks carry their own frequency, replacing the band center) raises here, inside the frame loop, so it refuses the whole
+    sub-LST cell at its first such frame; 'fallback' (the parity config) = the band center, counted per published frame
+    (epoch x Stokes) - never silent (B-30)."""
     freq = _residual_frequency(sp, hs, base, d, scope, stokes, cadence, what)
     if freq is None:
         from exopipe.phase3.core import fallback      # WAVE2 B-30
