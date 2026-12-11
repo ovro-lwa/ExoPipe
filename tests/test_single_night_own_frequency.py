@@ -299,7 +299,8 @@ def test_followup_refusals_reach_the_unit_gate():
     pre = [p for p, _ in SF._SWALLOWED]
     snap = open(os.path.join(REPO, 'exopipe/phase3/followup/snapshots.py')).read()
     i = snap.index('own = PP.own_frequency(hdr, src)')
-    assert 'raise PP.OwnFrequencyRefused(' in snap[i:i + 600] and 'continue' not in snap[i:i + 600]
+    assert 'raise PP.OwnFrequencyRefused(' in snap[i:i + 700] and 'continue' not in snap[i:i + 700]
+    assert 'os.remove(w)' in snap[i:i + 700], 'a refused set must remove the frames this call already wrote'
     assert '[io] WARN burst all-sky save failed:' in pre
     dos = open(os.path.join(REPO, 'exopipe/phase3/followup/dossier.py')).read()
     j = dos.index("elif cand.cadence == '10min':")

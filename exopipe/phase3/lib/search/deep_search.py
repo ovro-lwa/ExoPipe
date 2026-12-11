@@ -1187,8 +1187,9 @@ def _residual_frequency(sp, hs, base, d, scope, stokes, cadence, what):
 
 def _frame_frequency(sp, hs, base, d, scope, stokes, cadence, what):
     """_residual_frequency for the frame being written; a sub-LST frame left at the band center (its stack records no
-    frequency) is a COUNTED fallback (fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK; 'refuse' refuses the frame) until Gregg
-    defines a stack's frequency - never silent (Gregg 2026-12-11; B-30)."""
+    frequency) is a COUNTED fallback (fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK), one count per published frame (epoch x
+    Stokes), until Gregg defines a stack's frequency - never silent (Gregg 2026-12-11; B-30). 'refuse' raises here, inside
+    the frame loop, so it refuses the whole sub-LST cell at its first such frame."""
     freq = _residual_frequency(sp, hs, base, d, scope, stokes, cadence, what)
     if freq is None:
         from exopipe.phase3.core import fallback      # WAVE2 B-30
