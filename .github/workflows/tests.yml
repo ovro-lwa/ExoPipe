@@ -50,6 +50,8 @@ jobs:
         run: python tests/test_r1_epoch_header_gate.py
       - name: epoch restamp takes the epoch's own frequency (R1-amendment1, Gregg 2026-08-13) - coadd.epoch_standard_header sets RESTFRQ and CRVAL3 from the own Phase-2 source its HISTORY names (read from that file, not the epoch's cards; band edges stay cfg's); the archive publish re-stamps a pre-fix stamp by an atomic replace and refuses to replace an archived epoch whose frequency differs; D-ADMIT refuses the night; no provenance, no source or no usable source frequency is refused with nothing written
         run: python tests/test_epoch_restamp_own_restfrq.py
+      - name: cfg subband frequencies on the correlator's true channel axis - raw channel k centered at (560 + k) x 196e6 / 8192 Hz, channels 0 and 191 of every subband inside cfg's exact edges, five archived WSClean CRVAL3 / CDELT3 values and the archived 50 MHz mean channel frequency equal cfg exactly, diffractive_scale.check_subband_frequencies accepts every true 192-channel axis (64-82 MHz included) and refuses a shifted or over-long one
+        run: python tests/test_cfg_subband_freq_axis.py
       - name: no memory maps (R-GREGG-20261117-NO-MMAP-OF-LUSTRE-FILES-READ-OR-WRITE)
         run: python tests/test_no_mmap.py
       - name: safe copies (shutil copies read and write; a short copy is refused)
