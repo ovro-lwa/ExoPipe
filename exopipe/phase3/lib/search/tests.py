@@ -150,6 +150,31 @@ def label_of(path):
     return os.path.basename(rd)[4:] if rd else None
 
 
+def records_of(path):
+    """(run directory, attempt directory) whose records (gate ledger, image ledger, refusals, archived frames) belong with
+    the file ``path``: its own - or, for a file of an adoption overlay (option B: search_run.ADOPT_ROOT/<name>/, or the adopt
+    stage's report copy; its attempt directory holds adoption.json and its run directory no gate ledger - an overlay holds no
+    record of the archived attempt), the archived attempt's that its adoption.json names (removal_rules.read_adoption: an
+    unreadable record raises RuntimeError, which fails the test)."""
+    rd, att = run_dir_of(path), attempt_of(path)
+    if rd and att and not os.path.exists(os.path.join(rd, 'v_deep_ledger.csv')) \
+            and os.path.exists(os.path.join(att, 'adoption.json')):
+        from exopipe.phase3.lib.search import removal_rules as RR
+        arch = RR.read_adoption(att)['archived_attempt']
+        return os.path.join(arch, 'transients', os.path.basename(rd)), arch
+    return rd, att
+
+
+def adopted_nights_of(path):
+    """{Stokes: {date part of each adopted night}} of the adopted attempt (or overlay) holding ``path``, or None when its
+    attempt directory holds no adoption.json (removal_rules.adopted_dates)."""
+    att = attempt_of(path)
+    if not att or not os.path.exists(os.path.join(att, 'adoption.json')):
+        return None
+    from exopipe.phase3.lib.search import removal_rules as RR
+    return RR.adopted_dates(RR.read_adoption(att))
+
+
 def frame_path(attempt, label, lst, band, date, stokes):
     sub = 'iresid' if stokes == 'I' else 'vresid'
     return os.path.join(attempt, f'Run_{label}', sub, f'{lst}_{band}', f'{date}_{stokes}_redo_resid_{band}.fits')
@@ -677,7 +702,9 @@ def medians_and_cards(path, **ctx):
     outside it (an admitted or appended night) the median of those rows and its own, any other the population's median - a
     positive finite value (removal_rules.table_noise_usable); no admitted V frame above the recorded factor (vsanity_x) times the V noise rule's median it was
     judged with, one median in the file (an append is judged with its base's); every row's archived search frame exists and
-    carries IMGRMS = noise_jy (when measured); every image-ledger row of the run has its frame's row."""
+    carries IMGRMS = noise_jy (when measured); every image-ledger row of the run has its frame's row. In an adoption overlay
+    (option B) the gate ledger, image ledger and frames are the archived attempt's (records_of)."""
+    src_rd, src_att = records_of(path)
     cols, rows = _rows(path)
     if cols != FNOISE_COLS:
         return False, len(rows), f'header != FNOISE_COLS: {cols[:6]}...'
@@ -711,7 +738,7 @@ def medians_and_cards(path, **ctx):
             probs.append(f'{len(miss)} admitted V frame(s) without the V noise-rule median the attempt holds, e.g. {miss[:3]}')
     from exopipe.phase3.lib.search import removal_rules as RR
     cells = {(r['lst'], r['scope']) for r in rows}
-    led = RR.read_ledger(os.path.dirname(path))
+    led = RR.read_ledger(src_rd or os.path.dirname(path))
     by = RR.ledger_rms(led, *sorted(cells)[0]) if len(cells) == 1 else {}
     for st in ('I', 'V'):
         R = [r for r in rows if r['stokes'] == st]
@@ -727,7 +754,7 @@ def medians_and_cards(path, **ctx):
             elif want != got:
                 probs.append(f'{st} {r["date"]}: tblnoise {got} != {want} (the median of |peak / global S/N| over the {len(pop)} '
                              f'harvested ledger rows of the population' + (' and the night\'s own)' if own else ')'))
-    att, lab = attempt_of(path), label_of(path)
+    att, lab = src_att, label_of(path)
     nfr = 0
     if att and rows:
         from astropy.io import fits
@@ -741,7 +768,7 @@ def medians_and_cards(path, **ctx):
                 h = fits.getheader(fp)
                 if h.get('IMGRMS') is None or float(h['IMGRMS']) != _f(r['noise_jy']):
                     probs.append(f'{r["stokes"]} {r["date"]}: frame IMGRMS {h.get("IMGRMS")} != noise_jy {r["noise_jy"]}')
-    img = os.path.join(os.path.dirname(path), 'v_deep_images.csv')
+    img = os.path.join(src_rd or os.path.dirname(path), 'v_deep_images.csv')
     if os.path.exists(img):
         miss = sorted({(x['stokes'], x['date']) for x in _rows(img)[1]} - seen)
         if miss:
@@ -759,7 +786,8 @@ def frozen_gate_population(path, cell=None, **ctx):
     are window keys): COLS; one cell (``cell`` when given); per gate one content (the rows of a base and of a re-written backfill agree);
     n = the nights listed (dates, no repeat); 'applied' exactly when n reaches min_nights, with a positive finite median,
     'below-minimum' / 'off' without one ('off': no nights); the attempt's beam refusals (refusals/<cell>_beam_excluded.csv)
-    were made with the row's factor, and none recorded under 'below-minimum' or 'off'."""
+    were made with the row's factor, and none recorded under 'below-minimum' or 'off' (an adoption overlay's: the archived
+    attempt's refusals, records_of)."""
     from exopipe.phase3.lib.search import gate_population as GP
     cols, rows = _rows(path)
     if cols != GP.COLS:
@@ -788,7 +816,7 @@ def frozen_gate_population(path, cell=None, **ctx):
     beam = [r for r in rows if r['gate'] == 'beam']
     if beam and cells:
         lst, scope = sorted(cells)[0]
-        bp = os.path.join(os.path.dirname(path), 'refusals', f'{lst}_{scope}_beam_excluded.csv')
+        bp = os.path.join(records_of(path)[0] or os.path.dirname(path), 'refusals', f'{lst}_{scope}_beam_excluded.csv')
         if os.path.exists(bp):
             with open(bp, newline='') as fh:
                 br = [x for x in csv.reader(fh) if x and x[0] == lst and x[1] == scope]
@@ -806,7 +834,10 @@ def frozen_gate_population(path, cell=None, **ctx):
 def named_and_ledgered(path, **ctx):
     """table_pulsar_decisions.csv (B-02 step 3b): TPD_COLS; Stokes I/V, a night, cut 0/1 and a note naming an ATNF pulsar - 'is the
     parent' on a kept detection, 'NOT exempting' on a cut one; each row's detection (Stokes, night, pixel) has a gate-ledger row,
-    veto 'table' exactly when cut."""
+    veto 'table' exactly when cut - except on an adopted night (option B: adoption.json's adopted nights of the row's Stokes,
+    adopted_nights_of), where production's table was record only: there the decision is the adopt stage's, over the gate-ledger
+    finals, so the detection has a final ledger row (final 1) and no 'table' veto. An adoption overlay's ledger is the
+    archived attempt's (records_of)."""
     cols, rows = _rows(path)
     if cols != TPD_COLS:
         return False, len(rows), f'header != TPD_COLS: {cols[:6]}...'
@@ -824,16 +855,24 @@ def named_and_ledgered(path, **ctx):
             probs.append(f'{k}: cut without the not-exempting note')
     if not rows:
         probs.append('empty (the engine writes the file only with a decision)')
-    rd = run_dir_of(path)
+    rd = records_of(path)[0]
     led = os.path.join(rd, 'v_deep_ledger.csv') if rd else None
+    adopted = adopted_nights_of(path) or {}
     if led and os.path.exists(led):
-        ix = {}
+        ix, fin = {}, set()
         for x in _rows(led)[1]:
             ix.setdefault((x['stokes'], x['date'], x['pix_x'], x['pix_y']), []).append(x['veto_reason'])
+            if x.get('final') == '1':
+                fin.add((x['stokes'], x['date'], x['pix_x'], x['pix_y']))
         for r in rows:
-            vs = ix.get((r['stokes'], r['date'], r['pix_x'], r['pix_y']))
+            k4 = (r['stokes'], r['date'], r['pix_x'], r['pix_y'])
+            vs = ix.get(k4)
             if not vs:
                 probs.append(f'{r["stokes"]} {r["date"]} ({r["pix_x"]},{r["pix_y"]}): no gate-ledger row')
+            elif r['date'][:10] in adopted.get(r['stokes'], ()):
+                if k4 not in fin or 'table' in vs:
+                    probs.append(f'{r["stokes"]} {r["date"]} ({r["pix_x"]},{r["pix_y"]}): an adopted night\'s decision without '
+                                 f'its final ledger row (ledger {vs})')
             elif r['cut'] == '1' and 'table' not in vs:
                 probs.append(f'{r["stokes"]} {r["date"]} ({r["pix_x"]},{r["pix_y"]}): cut, ledger {vs}')
             elif r['cut'] == '0' and all(v == 'table' for v in vs):
@@ -841,6 +880,215 @@ def named_and_ledgered(path, **ctx):
     if probs:
         return _fail(probs, len(rows))
     return True, len(rows), f'{len(rows)} decisions, {sum(r["cut"] == "1" for r in rows)} cut'
+
+
+# ---- option B: the adoption overlay (lib/search/adopt.py; OPTION_B_DEEP_ADOPT_DESIGN_DRAFT_20261214 (a), (b)) --------------
+@content_test('adoption')
+def reproduces_the_archived_attempt(path, cell_dir=None, **ctx):
+    """An adoption overlay (option B step 2: search_run.ADOPT_ROOT/<archived attempt name>/, or the adopt stage's report copy;
+    ``path`` = the overlay directory or its adoption.json), every comparison recomputed from the archived attempt, the cell's
+    products and the overlay - never read from the adopt stage's reproduction.json:
+      the step 1 contracts: adoption.json is an adoption record (removal_rules.read_adoption) naming the overlay
+        ADOPT_ROOT/<archived name> and one Stokes; search_rules.json reads {'adopted', ADOPTED_VERSION}; the overlay holds
+        only deep_step.overlay_allowed's paths (search_rules, adoption, reproduction, frame_noise and gate_population always)
+        and each file as adoption.json lists it (overlay_mismatches); the archived records as adopted (adoption_mismatches:
+        the archive untouched); every overlay refusal row carries the archive's newest search tag, else (no archived
+        refusal row) its directory's tag (adopt.refusal_row_tag);
+      1 frames: the archived residual frames of the Stokes are the adopted nights and frame_noise.csv's rows, one each,
+        noise_jy = the frame's IMGRMS; every search_table_record.csv row's frame_rms_jy within adopt.FRAME_RMS_TOL_JY of
+        its frame's IMGRMS, applied 0;
+      2 admission: admitted exactly the image-ledger nights the search did not refuse from its Stokes' search
+        (adopt.skipped_nights); population = admitted, with a harvested gate-ledger row, not the
+        masters' admitted nights, as the overlay records it (adopt.recorded_nights);
+      3 beam: gate_population.backfill_attempt accepts the archived attempt (every I-product night placed, the inputs
+        unchanged since the search, the residuals the survivors, the beam refusals reproduced) and the overlay's beam row
+        is its population as recorded, with the upper middle of their areas;
+      4 V noise rule (Stokes V): the median rebuilt from the frames' IMGRMS reproduces every sanity_V refusal row (nights;
+        rms and median within adopt.V_SANITY_TOL_MJY); the v_sanity row and every V row's vsanmed_jy / vsanity_x are the
+        recorded population's;
+      5 table: every search_table_record.csv verdict and note again at its recorded inputs, the position within its
+        5-decimal rounding (adopt.table_verdict_misses);
+        each row's tblnoise_jy the derivation statistic recomputed from the gate ledger (an admitted night outside the
+        population with its own rows); table_pulsar_decisions.csv exactly the decisions naming a pulsar over the ledger
+        finals at those noises, the frame's BMAJ, sky position and frame-mid elevation (adopt.pulsar_decisions);
+      datadecisions: refusals/<cell>_datadecisions_excluded.csv = the cell's I-product nights data_decisions excludes now
+        without a frame of the attempt; reproduction.json lists the frames of nights excluded now.
+    ``cell_dir`` = the cell's products (default: roots.csv, as the stage reads them); they must be readable here."""
+    import glob
+    import json
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import exclusions
+    from exopipe.phase3.lib.search import adopt as AD, admitted as ADS, deep_step as D, gate_population as GP
+    from exopipe.phase3.lib.search import removal_rules as RR, wideband_admission as WBA
+    ov = os.path.dirname(path) if os.path.basename(path) == 'adoption.json' else path
+    try:
+        ad = RR.read_adoption(ov)
+        rules = RR.attempt_rules(ov)
+    except RuntimeError as e:
+        return False, None, str(e)
+    probs = []
+    if rules != {'rules': 'adopted', 'version': RR.ADOPTED_VERSION}:
+        probs.append(f'{RR.RULES_RECORD} reads {rules}, not adopted at {RR.ADOPTED_VERSION}')
+    arch = ad['archived_attempt']
+    name = os.path.basename(arch.rstrip('/'))
+    m = D._ATT_RE.match(name)
+    runs = sorted(glob.glob(os.path.join(arch, 'transients', 'Run_*')))
+    if not m or len(runs) != 1 or set(ad['adopted_nights']) != {m['s']}:
+        return False, None, (f'the archived attempt {arch}: not an attempt name, {len(runs)} run directories, or adopted nights '
+                             f'of {sorted(ad["adopted_nights"])} (one Stokes, the attempt\'s)')
+    cell, S = m['cell'], m['s']
+    lst, scope = cell.split('_', 1)
+    ard, label = runs[0], os.path.basename(runs[0])[4:]
+    rdr = os.path.join('transients', f'Run_{label}')
+    if ad['overlay'] != os.path.join(os.path.abspath(CFG.search_run.ADOPT_ROOT), name):
+        probs.append(f'adoption.json names the overlay {ad["overlay"]}, not search_run.ADOPT_ROOT/{name}')
+    have = set(RR.overlay_files(ov))
+    extra = sorted(have - D.overlay_allowed(label, cell))
+    need = sorted({RR.RULES_RECORD, RR.ADOPTION_RECORD, RR.REPRODUCTION_RECORD, os.path.join(rdr, RR.FRAME_NOISE),
+                   os.path.join(rdr, GP.FILE)} - have)
+    if extra or need:
+        probs.append(f'overlay files not allowed {extra[:3]}, missing {need[:3]}')
+    probs += [f'overlay: {x}' for x in RR.overlay_mismatches(ad, ov)[:3]]
+    probs += [f'archive: {x}' for x in RR.adoption_mismatches(ad, arch)[:3]]
+    tag = AD.refusal_row_tag(os.path.join(ard, 'refusals'), cell, arch)
+    for rel in sorted(x for x in have if os.path.dirname(x) == os.path.join(rdr, 'refusals')):
+        gate = os.path.basename(rel)[len(cell) + 1:-len('_excluded.csv')]
+        with open(os.path.join(ov, rel), newline='') as fh:
+            wrong = sorted({GP.refusal_tag(gate, x) for x in csv.reader(fh) if x and GP.refusal_tag(gate, x) != tag})
+        if wrong:
+            probs.append(f'{rel}: row tag(s) {wrong[:3]}, the archive\'s newest search tag (else its directory\'s) is {tag}')
+    try:
+        rep = json.load(open(os.path.join(ov, RR.REPRODUCTION_RECORD)))
+    except (OSError, ValueError) as e:
+        return _fail(probs + [f'{RR.REPRODUCTION_RECORD}: {e}'], None)
+    cd = cell_dir or os.path.join(D.roots_table().get(cell, CFG.paths.COADD_SB_ROOT), cell)
+    if not os.path.isdir(os.path.join(cd, 'subtracted')):
+        return _fail(probs + [f'the cell\'s products {cd}/subtracted are not readable here (run on the node holding them)'],
+                     None)
+    ex = exclusions.load()
+    excluded = lambda d: ex.is_excluded(lst, scope, d)
+    madm = set(ADS.nights(cd, scope, 'deep')[0])
+    sd = CFG.search_detect
+    factor, mn, sx, smin = float(sd.BEAM_GATE_RATIO), int(sd.BEAM_GATE_MIN_NIGHTS), float(sd.SANITY_X), int(sd.SANITY_MIN_NIGHTS)
+    # (1) frames
+    _rdir, resid = GP.deep_resid_nights(arch, ard, cell, S)
+    if set(ad['adopted_nights'][S]) != set(resid):
+        probs.append(f'adopted nights ({len(ad["adopted_nights"][S])}) != the archived frames ({len(resid)})')
+    fcols, fn = _rows(os.path.join(ov, rdr, RR.FRAME_NOISE)) if os.path.exists(os.path.join(ov, rdr, RR.FRAME_NOISE)) else ([], [])
+    fnS = {r['date']: r for r in fn if r['stokes'] == S}
+    if fcols != FNOISE_COLS or len(fnS) != len(fn) or set(fnS) != set(resid):
+        probs.append(f'frame_noise.csv: {len(fn)} rows ({len(fnS)} distinct nights of {S}) for {len(resid)} archived frames '
+                     f'(header {fcols[:4]}...)')
+    frames = AD.FrameSet(resid)
+    noise = {d: x.get('imgrms') for d, x in frames.f.items()}
+    off = sorted(d for d, r in fnS.items() if d in noise and (noise[d] is None or _f(r['noise_jy']) != noise[d]))
+    if off:
+        probs.append(f'noise_jy != the frame\'s IMGRMS on {off[:3]}')
+    scols, srows = _rows(os.path.join(ard, 'search_table_record.csv'))
+    far = sorted({r['date'] for r in srows if noise.get(r['date']) is None
+                  or not abs(_f(r['frame_rms_jy']) - noise[r['date']]) <= AD.FRAME_RMS_TOL_JY})
+    if far or any(r['applied'] != '0' for r in srows) or any(r['stokes'] != S for r in srows):
+        probs.append(f'search_table_record.csv: frame_rms_jy not the frame\'s IMGRMS on {far[:3]}, or a row applied / of '
+                     f'another Stokes')
+    # (2) admission
+    skip = AD.skipped_nights(os.path.join(ard, 'refusals'), cell, S)
+    img = {r['date'] for r in _rows(os.path.join(ard, 'v_deep_images.csv'))[1]
+           if r['stokes'] == S and r['lst'] == lst and r['scope'] == scope and r['date'] not in skip}
+    led = [r for r in RR.read_ledger(ard) if r.get('lst') == lst and r.get('scope') == scope and r.get('stokes') == S]
+    by = RR.ledger_rms(led, lst, scope).get(S, {})
+    pop = AD.recorded_nights([d for d in img if d not in madm and by.get(d)], excluded)
+    bad = sorted(d for d, r in fnS.items() if r['admitted'] != str(int(d in img)) or r['population'] != str(int(d in pop)))
+    if bad or not img <= set(resid):
+        probs.append(f'admitted / population not the image-ledger nights / the recorded population on {bad[:3]}'
+                     + (f'; image-ledger nights without a frame {sorted(img - set(resid))[:3]}' if not img <= set(resid) else ''))
+    # (3) beam
+    gp = _rows(os.path.join(ov, rdr, GP.FILE))[1] if os.path.exists(os.path.join(ov, rdr, GP.FILE)) else []
+    r, brep = GP.backfill_attempt(arch, cell, S, cd, factor, mn, lambda d: WBA.beam_area(cd, scope, lst, d), madm, excluded)
+    bt = None
+    if r is None:
+        probs.append(f'the beam reconstruction refuses the archived attempt: {brep.get("refused")}')
+    else:
+        bt = r[10]
+        rn = AD.recorded_nights([x for x in r[8].split(';') if x], excluded)
+        med = AD.upper_middle(brep['areas'][d] for d in rn) if len(rn) >= mn else None
+        want = [str(x) for x in GP.row(lst, scope, 'beam', rn, med, factor, mn, 'applied' if med is not None else 'below-minimum',
+                                       'backfill', bt)]
+        got = [[x[c] for c in GP.COLS] for x in gp if x['gate'] == 'beam']
+        if got != [want]:
+            probs.append(f'the beam row {[g[3:8] for g in got]} != the archived population as recorded {want[3:8]}')
+    # (4) the V noise rule
+    vgot = [[x[c] for c in GP.COLS] for x in gp if x['gate'] == 'v_sanity']
+    vs = None
+    if S == 'V':
+        vv = {d: v for d, v in noise.items() if v is not None and v == v and v > 0 and d not in madm}
+        vmed = AD.upper_middle(vv.values()) if len(vv) >= smin else None
+        vwant = {d for d, v in noise.items() if vmed is not None and v is not None and v > sx * vmed}
+        vrows = []
+        vp = os.path.join(ard, 'refusals', f'{cell}_sanity_V_excluded.csv')
+        if os.path.exists(vp):
+            with open(vp, newline='') as fh:
+                vrows = [x for x in csv.reader(fh) if x and x[0] == lst and x[1] == scope]
+        voff = [x[2] for x in vrows if x[2] in vwant and not (abs(_f(x[3]) - noise[x[2]] * 1e3) <= AD.V_SANITY_TOL_MJY
+                                                             and abs(_f(x[4]) - vmed * 1e3) <= AD.V_SANITY_TOL_MJY)]
+        if {x[2] for x in vrows} != vwant or voff:
+            probs.append(f'the V median rebuilt from the frames\' IMGRMS ({len(vv)} nights) does not reproduce the sanity_V '
+                         f'refusals (rebuilt {sorted(vwant)[:3]}, recorded {sorted({x[2] for x in vrows})[:3]}, off {voff[:3]})')
+        vrn = AD.recorded_nights(vv, excluded)
+        vs = AD.upper_middle(vv[d] for d in vrn) if len(vrn) >= smin else None
+        want = [str(x) for x in GP.row(lst, scope, 'v_sanity', vrn, vs, sx, smin, 'applied' if vs is not None else 'below-minimum',
+                                       'backfill', bt or '')]
+        if [g[:10] for g in vgot] != [want[:10]] or (bt and vgot[0][10] != bt):
+            probs.append(f'the v_sanity row {[g[3:8] for g in vgot]} != the V population as recorded {want[3:8]}')
+    elif vgot:
+        probs.append('a v_sanity row in a Stokes I overlay')
+    vbad = sorted(d for d, r_ in fnS.items() if (r_['vsanmed_jy'], r_['vsanity_x']) != (
+        (repr(float(vs)), repr(sx)) if vs is not None else ('', '')))
+    if vbad:
+        probs.append(f'vsanmed_jy / vsanity_x not the recorded V median and factor on {vbad[:3]}')
+    # (5) the table
+    G, PCT = AD.table_inputs()
+    rnd = []
+    miss = AD.table_verdict_misses(srows, lst, scope, G, PCT, within=rnd)
+    if miss:
+        probs.append(f'{len(miss)} of {len(srows)} table verdicts not given again at their recorded inputs: {miss[:2]}')
+    pv = [x for d in pop for x in by.get(d, ())]
+    mt = RR.median_rms(pv)
+    tw = {d: (RR.median_rms(pv + list(by.get(d, ()))) if (d in img and d not in pop) else mt) for d in resid}
+    tbad = sorted(d for d, r_ in fnS.items() if d in tw and (r_['tblnoise_jy'] == '' or _f(r_['tblnoise_jy']) != tw[d]
+                                                                or not RR.table_noise_usable(tw[d])))
+    if tbad:
+        probs.append(f'tblnoise_jy not the derivation statistic over {len(pv)} harvested rows of the population (or not usable) '
+                     f'on {tbad[:3]}')
+    tp = os.path.join(ov, rdr, RR.TABLE_PULSAR)
+    have_tpd = [[x[c] for c in TPD_COLS] for x in _rows(tp)[1]] if os.path.exists(tp) else []
+    try:
+        want_tpd = [[str(v) for v in x] for x in AD.pulsar_decisions(
+            [x for x in led if x.get('final') == '1'], frames, {d: v for d, v in tw.items() if v is not None}, lst, scope, S,
+            G, PCT, CFG.catalog_conform.DEEP_ELEV_EPOCH)]
+    except RuntimeError as e:
+        want_tpd = [f'refused: {e}']
+    if have_tpd != want_tpd:
+        probs.append(f'table_pulsar_decisions.csv ({len(have_tpd)} rows) != the decisions naming a pulsar over the ledger '
+                     f'finals ({len(want_tpd)}): {[x for x in want_tpd if x not in have_tpd][:1]}')
+    # the datadecisions record and the nights excluded now that have a frame
+    dd = os.path.join(ov, rdr, 'refusals', f'{cell}_datadecisions_excluded.csv')
+    dgot = []
+    if os.path.exists(dd):
+        with open(dd, newline='') as fh:
+            dgot = [x for x in csv.reader(fh) if x]
+    dwant = [[lst, scope, d, tag] for d in sorted(d for d in AD.i_product_nights(cd, scope) if excluded(d) and d not in resid)]
+    if dgot != dwant:
+        probs.append(f'the datadecisions rows {[x[2] for x in dgot][:3]} != the I-product nights excluded now without a frame '
+                     f'{[x[2] for x in dwant][:3]}')
+    xf = sorted(d for d in resid if excluded(d))
+    if (rep.get('excluded_now_with_rows') or {}).get('frames') != xf \
+            or rep.get('population_drops_excluded') is not AD.ADOPT_POPULATION_DROPS_EXCLUDED:
+        probs.append(f'reproduction.json: the frames of nights excluded now != {xf}, or another population rule')
+    if probs:
+        return _fail(probs, len(resid))
+    return True, len(resid), (f'{cell} {S}: {len(resid)} frames, {len(img)} admitted, population {len(pop)}, '
+                              f'{len(srows)} table verdicts reproduced ({len(rnd)} within the position rounding), {len(want_tpd)} pulsar decisions, '
+                              f'{len(dwant)} datadecisions rows')
 
 
 # ---- the search-time bright-source table's record (production exopipe 55b0263) ----------------------------------------------

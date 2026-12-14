@@ -116,6 +116,11 @@ def add_arguments(p):
                    help='with --stages gate-backfill (tier deep or sublst): write each accepted row into its attempt '
                         '(default: report only). An attempt under a production tree refuses while paths.PRODUCTION_WRITES '
                         'is False')
+    g.add_argument('--adopt-write', action='store_true',
+                   help='with --stages adopt (tier deep): write each accepted adoption overlay at search_run.ADOPT_ROOT/<archived '
+                        'attempt name> (default: report only under --out). Refused unless this run carries the allowance key '
+                        'search:deep:adopt and paths.PRODUCTION_WRITES_ALLOWED opens ADOPT_ROOT to it (option B step 3 enters '
+                        'it after its check); an existing overlay refuses (written once)')
 
 
 def default_out(args):
@@ -617,8 +622,10 @@ def lay_overlay(overlay, attempt, label, cell, archived):
     read here. Every row of a laid refusal file must carry exactly the archived attempt's newest search tag, computed the
     engine's way over the copy's refusal files before laying (gate_population.newest_search_tag; deep_search reads it as an
     append's base tag): a newer tag would hide the archive's own refusal rows from the carry (gate_population.carried_refusals),
-    an older one is not the attempt's current refusals. Refuses (record.Refusal) on any of these. Returns the laid paths
-    (relative). The overlay and the archived attempt are only read."""
+    an older one is not the attempt's current refusals. With no refusal row in the archived attempt (no newest tag), the rows
+    carry exactly the archived directory's own tag (<cell>_<S>_<tag>: adopt.refusal_row_tag, the refactor chat's step 2
+    contract (1), 2026-12-14). Refuses (record.Refusal) on any of these. Returns the laid paths (relative). The overlay and
+    the archived attempt are only read."""
     import csv as _csv
     from exopipe.phase3.core.record import Refusal
     from exopipe.phase3.lib.search import gate_population as GP, removal_rules as RR
@@ -652,6 +659,10 @@ def lay_overlay(overlay, attempt, label, cell, archived):
                       f'{len(bad)} record file(s): ' + '; '.join(bad[:3]) + ' - REFUSING')
     refdir = os.path.join(attempt, 'transients', f'Run_{label}', 'refusals')
     want_tag = GP.newest_search_tag(refdir, cell)   # the archived attempt's current refusals (the copy, as adopted)
+    no_rows = want_tag is None                      # none: the archived directory's own tag (adopt.refusal_row_tag)
+    if no_rows:
+        _m = re.search(r'_(\d{8}T\d{6})$', os.path.basename(archived.rstrip('/')))
+        want_tag = _m.group(1) if _m else None
     for r in rels:
         dst = os.path.join(attempt, r)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -691,7 +702,9 @@ def lay_overlay(overlay, attempt, label, cell, archived):
                           f'newest search tag is {want_tag} (gate_population.newest_search_tag over its refusal files) - '
                           f'REFUSING (an overlay refusal row carries exactly that tag: a newer one would hide the archive\'s '
                           f'own refusal rows from the append\'s carry, an older one is not its current refusals'
-                          + ('; the archived attempt has no refusal row, so no tag is right' if want_tag is None else '') + ')')
+                          + ('; the archived attempt has no refusal row and its directory name no tag, so no tag is right'
+                             if want_tag is None else '; the archived attempt has no refusal row: its directory\'s own tag'
+                             if no_rows else '') + ')')
     return rels
 
 
@@ -1856,14 +1869,19 @@ def run(args, run):
     if getattr(args, 'inject', None):
         raise Refusal('search --tier deep --inject: no production injection-through-search path exists for the deep tier '
                       '(spec Q9; the deep K calibrations inject offline) - refused (gate G4)')
-    from exopipe.phase3.lib.search import gate_population as GP
+    from exopipe.phase3.lib.search import adopt as AD, gate_population as GP
     listed = [s.strip() for s in (args.stages or '').split(',') if s.strip()]
     backfill = GP.BACKFILL_STAGE in listed
     if backfill and listed != [GP.BACKFILL_STAGE]:
         raise Refusal(f'--stages {GP.BACKFILL_STAGE} runs alone; also listed: {[s for s in listed if s != GP.BACKFILL_STAGE]}')
     if getattr(args, 'gate_backfill_write', False) and not backfill:
         raise Refusal(f'--gate-backfill-write is a switch of --stages {GP.BACKFILL_STAGE} only; this run lists {listed or "all stages"}')
-    stages = [GP.BACKFILL_STAGE] if backfill else resolve_stages(args, c.search.STAGES)
+    adopt = AD.STAGE in listed                 # option B step 2: on request, alone
+    if adopt and listed != [AD.STAGE]:
+        raise Refusal(f'--stages {AD.STAGE} runs alone; also listed: {[s for s in listed if s != AD.STAGE]}')
+    if getattr(args, 'adopt_write', False) and not adopt:
+        raise Refusal(f'--adopt-write is a switch of --stages {AD.STAGE} only; this run lists {listed or "all stages"}')
+    stages = [GP.BACKFILL_STAGE] if backfill else [AD.STAGE] if adopt else resolve_stages(args, c.search.STAGES)
     out = os.path.abspath(run.out_root)
     try:
         roots_mode = gate_g3(out)              # gate G3: the flag, or the run's per-hour allowance key
@@ -1878,6 +1896,11 @@ def run(args, run):
             raise Refusal(f'--gate-backfill-write with COMPARISON key(s) off their production value {dev}: the row would '
                           f'freeze another rule into a published attempt - REFUSED')
         return gate_backfill(args, run, out)
+    if adopt:                                  # on request, alone: the adoption overlays of published attempts (option B)
+        if dev and getattr(args, 'adopt_write', False):
+            raise Refusal(f'--adopt-write with COMPARISON key(s) off their production value {dev}: the overlay would freeze '
+                          f'another rule into the adoption - REFUSED')
+        return adopt_stage(args, run, out)
     if roots_mode == 'production':
         work = c.search_run.PRODUCTION_WORK_ROOT
         attempts, flow_root, tmp = c.search_run.PRODUCTION_ATTEMPT_ROOT, work, os.path.join(work, '_tmp')
@@ -2038,6 +2061,138 @@ def gate_backfill(args, run, out):
             u.add_output(os.path.join(rd, GP.FILE), 'gate_population', cell=it.cell)
     print('gate-backfill: ' + '; '.join(f'{k} {v}' for k, v in sorted(counts.items())) + ('' if write else ' (report only)'),
           flush=True)
+    return 2 if any(u.status in ('refused', 'error') for u in run.units) else 0
+
+
+def adopt_stage(args, run, out):
+    """`search --tier deep --stages adopt` (option B step 2, R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED; on request,
+    alone): for each selected cell and Stokes, the adoption overlay of its published attempt (resolve_published: this --out's
+    register, else production's), rebuilt and checked by lib/search/adopt.reconstruct (the reproduction gate of design (a)).
+    REPORT ONLY by default: the overlay is written under <out>/adopt/<archived attempt name>/, laid out exactly as the overlay
+    (the same bytes: its adoption.json names ADOPT_ROOT/<name>), and content-tested; a report of an earlier run is replaced.
+    --adopt-write: written at search_run.ADOPT_ROOT/<name>/ - only when this run carries the allowance key adopt.ALLOW_KEY
+    (cli._adopt_key) and config.run_writes_allowed opens the overlay's path to it (paths.PRODUCTION_WRITES_ALLOWED: option B
+    step 3 enters the key after its check), from a clean code tree, with no override of the rules the overlay freezes; WRITTEN
+    ONCE: an existing overlay refuses (a changed reconstruction is a new adoption of a new archived attempt). Either way the
+    overlay is written to a temporary sibling, content-tested there (adoption on the overlay; frame_noise, gate_population,
+    table_pulsar_decisions and refusal_record on its files) and renamed into place only when every test passes. One unit per (cell, Stokes),
+    named adopt_<cell>_<S>: done (accepted; meta = the reproduction summary), refused (adopt.Refused's kind and words, or a
+    failed content test), no-input (no published attempt). --dry-run: the reconstruction only, nothing written. The archived
+    attempt is only read."""
+    from exopipe.phase3.core import exclusions, validate
+    from exopipe.phase3.core.record import NoInput, Refusal
+    from exopipe.phase3.lib.search import adopt as AD, admitted as ADS, gate_population as GP, removal_rules as RR
+    from exopipe.phase3.lib.search import tests as _st      # noqa: F401 (registers the content tests)
+    from exopipe.phase3.lib.search import wideband_admission as WBA
+    c = _cfg()
+    write = bool(getattr(args, 'adopt_write', False)) and not run.dry_run
+    items = plan_items(args, ['preflight'])
+    if not items:
+        raise NoInput('no deep unit selected')
+    if any(it.mode != 'bulk' for it in items):
+        raise Refusal(f'--stages {AD.STAGE} adopts the published attempt of a whole cell: select cells (--cells / --lsts), not '
+                      f'--epochs, --nights or --replay-attempt')
+    root = os.path.abspath(c.search_run.ADOPT_ROOT)
+    if write:
+        ov = [o[0] for o in getattr(c, 'overrides', []) if o[0].split('.')[0] in ('search_detect', 'catalog_conform', 'catalog')]
+        if ov:
+            raise Refusal(f'--adopt-write with {ov} overridden in this run: the overlay would freeze another rule into the '
+                          f'adoption - REFUSED')
+        if c.allow_key != AD.ALLOW_KEY or not c.run_writes_allowed(os.path.join(root, '_')):
+            raise Refusal(f'--adopt-write: the overlays at {root} need the allowance key {AD.ALLOW_KEY!r} (this run: '
+                          f'{c.allow_key!r}) entered in paths.PRODUCTION_WRITES_ALLOWED for that root (option B step 3 enters '
+                          f'it after its check) - REFUSED (report only without --adopt-write)')
+        if str(run.commit).endswith('-dirty') or run.commit in ('', 'unknown', None):
+            raise Refusal(f'--adopt-write from the code tree at commit {run.commit!r}: an overlay is written once and names its '
+                          f'code\'s commit - a dirty or unknown tree refuses')
+    roots = roots_table()
+    factor, mn = float(c.search_detect.BEAM_GATE_RATIO), int(c.search_detect.BEAM_GATE_MIN_NIGHTS)   # the engine's (engine_env)
+    sx, smin = float(c.search_detect.SANITY_X), int(c.search_detect.SANITY_MIN_NIGHTS)
+    epoch = c.catalog_conform.DEEP_ELEV_EPOCH
+    excl = exclusions.load()
+    G, PCT = AD.table_inputs()
+    counts = {}
+
+    def count(k):
+        counts[k] = counts.get(k, 0) + 1
+
+    for it in items:
+        uname = f'adopt_{it.cell}_{it.stokes}'
+        if run.upstream_refused(uname, tier=TIER, cell=it.cell, stokes=it.stokes):
+            continue   # refused by an earlier step of the chain item: recorded, never opened
+        with run.unit(uname, tier=TIER, cell=it.cell, stokes=it.stokes, stage=AD.STAGE) as u:
+            att = resolve_published(it.cell, it.stokes, out)
+            if not att:
+                count('no-input')
+                raise NoInput(f'{it.cell} {it.stokes}: no published attempt')
+            u.add_input(att)
+            name = os.path.basename(att.rstrip('/'))
+            dst = os.path.join(root, name) if write else os.path.join(out, 'adopt', name)
+            if write and os.path.lexists(dst):
+                count('refused: written-once')
+                u.refuse(f'{it.cell} {it.stokes}: the adoption overlay {dst} exists - REFUSED (an overlay is written once; a '
+                         f'changed reconstruction is a new adoption of a new archived attempt) [written-once]')
+            if not write and os.path.lexists(os.path.join(root, name)):
+                u.note(f'an adoption overlay exists at {os.path.join(root, name)} (report only: not compared)')
+            cd = os.path.join(roots.get(it.cell, c.paths.COADD_SB_ROOT), it.cell)
+            adm = set(ADS.nights(cd, it.scope, 'deep')[0])
+            try:
+                files, rep = AD.reconstruct(att, it.cell, it.stokes, cd, adm,
+                                            lambda d, _it=it: excl.is_excluded(_it.lst, _it.scope, d),
+                                            lambda d, _cd=cd, _it=it: WBA.beam_area(_cd, _it.scope, _it.lst, d), root,
+                                            run.commit, factor, mn, sx, smin, epoch, G=G, PCT=PCT)
+            except AD.Refused as e:
+                u.meta['adopt'] = dict(kind=e.kind, refused=str(e), report=json.loads(json.dumps(e.report, default=str)))
+                count(f'refused: {e.kind}')
+                u.refuse(f'{e} [{e.kind}]')
+            u.meta['adopt'] = dict(kind='accepted', summary=json.loads(files[RR.ADOPTION_RECORD])['reproduction'])
+            if run.dry_run:
+                count('accepted (dry run)')
+                u.note('dry run: the reconstruction accepted, nothing written')
+                continue
+            if write:
+                os.makedirs(root, exist_ok=True)
+            else:
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+            tmp = os.path.join(os.path.dirname(dst), f'.{name}.tmp-{os.getpid()}')
+            shutil.rmtree(tmp, ignore_errors=True)
+            res = []
+            try:
+                AD.write_files(tmp, files)
+                rdr = os.path.join('transients', f'Run_{rep["label"]}')
+                plan = [('adoption', '', dict(cell_dir=cd)), ('frame_noise', os.path.join(rdr, RR.FRAME_NOISE), {}),
+                        ('gate_population', os.path.join(rdr, GP.FILE), dict(cell=it.cell))]
+                plan += [('table_pulsar_decisions', r, {}) for r in files if r == os.path.join(rdr, RR.TABLE_PULSAR)]
+                plan += [('refusal_record', r, {}) for r in sorted(files) if os.path.dirname(r) == os.path.join(rdr, 'refusals')]
+                for cls, rel, ctx in plan:
+                    res += [(cls, rel, ctx, x) for x in validate.run(cls, os.path.join(tmp, rel).rstrip('/'), **ctx)]
+                bad = [(cls, x) for cls, _r, _c, x in res if not x['passed']]
+                if bad:
+                    count('refused: content-test')
+                    u.refuse(f'{it.cell} {it.stokes}: the overlay of {name} fails its content test(s): '
+                             + '; '.join(f'{x["name"]} ({x["detail"]})' for _c, x in bad[:3]) + ' [content-test]')
+                if write:
+                    if os.path.lexists(dst):
+                        count('refused: written-once')
+                        u.refuse(f'{it.cell} {it.stokes}: the adoption overlay {dst} appeared during the run - REFUSED '
+                                 f'(written once) [written-once]')
+                    if c.allow_key != AD.ALLOW_KEY or not c.run_writes_allowed(dst):
+                        count('refused: allowance')
+                        u.refuse(f'{it.cell} {it.stokes}: {dst} is not open to the allowance key {AD.ALLOW_KEY!r} [allowance]')
+                elif os.path.lexists(dst):
+                    shutil.rmtree(dst)         # the report of an earlier run (report only: never the overlay itself)
+                os.rename(tmp, dst)
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+            for cls, rel, ctx, x in res:      # tested on the temporary sibling, before the rename: the same bytes
+                p = os.path.join(dst, rel).rstrip('/')
+                if not any(o['path'] == os.path.abspath(p) for o in u.outputs):
+                    u.add_output(p, cls, test=False, **ctx)
+                u.check(x['name'], x['passed'], x.get('value'), x.get('detail', ''), cls=cls, path=p)
+            count('accepted')
+            u.note(f'{"written" if write else "report only"}: {dst} ({len(files)} files)')
+    print(f'search --stages {AD.STAGE}: ' + '; '.join(f'{k} {v}' for k, v in sorted(counts.items()))
+          + ('' if write else ' (report only)'), flush=True)
     return 2 if any(u.status in ('refused', 'error') for u in run.units) else 0
 
 
