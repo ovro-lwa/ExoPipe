@@ -17,8 +17,8 @@
                CANDINV_SCRATCH_DIR (snapshot_spectrum makes its temp dir there and removes it) and keeps production's
                /fast/gh/main without it
   funpack      T5 calls funpack by path (followup/config.py FUNPACK, no conda): the default binary is executable, a
-               synthetic tile-compressed frame through _copy_funpack comes back pixel-identical, one cut short comes back
-               None, a missing binary raises
+               synthetic tile-compressed frame through _copy_funpack comes back pixel-identical, one cut short (inside its
+               data, or right after its primary header) comes back None, a missing binary raises
   g30          the real package on the pinned rank-0 bundle (child processes: G13) with T5 replaced: T5 raising ->
                refused G30 with the partial dossier recorded and present; the same under --no-write -> refused G30
                (not no-input); T5 returning -> done
@@ -622,6 +622,9 @@ def test_funpack():
         'b = open(src, "rb").read()',
         'open(cut, "wb").write(b[:len(b) - 2880])',
         'print("CUT=" + str(SN._copy_funpack(cut, os.path.join(d, "c-image.fits.fz"))))',
+        'hdr = os.path.join(d, "h-image.fits.fs")',
+        'open(hdr, "wb").write(b[:2880])',
+        'print("HDRONLY=" + str(SN._copy_funpack(hdr, os.path.join(d, "h-image.fits.fz"))))',
         'C.FUNPACK = os.path.join(d, "no_such_funpack")',
         'try:',
         '    SN._copy_funpack(src, os.path.join(d, "g-image.fits.fz"))',
@@ -632,13 +635,14 @@ def test_funpack():
     p = subprocess.run([sys.executable, '-c', probe, d], env=dict(base, PYTHONPATH=REPO), cwd=d, stdout=subprocess.PIPE,
                        stderr=subprocess.PIPE, universal_newlines=True, timeout=300)
     assert p.returncode == 0, p.stderr[-3000:]
-    got = dict(ln.split('=', 1) for ln in p.stdout.splitlines() if ln.startswith(('FUNPACK=', 'EQUAL=', 'MISSING=', 'CUT=')))
+    got = dict(ln.split('=', 1) for ln in p.stdout.splitlines() if ln.startswith(('FUNPACK=', 'EQUAL=', 'MISSING=', 'CUT=', 'HDRONLY=')))
     assert got.get('FUNPACK') == '/opt/devel/pipeline/envs/development/bin/funpack X_OK=True', got
     # the step runs the package default (it removes inherited CANDINV_* variables); its config key pins that value
     assert _cfg().followup_investigate.SNAP_FUNPACK + ' X_OK=True' == got['FUNPACK'], got
     assert got.get('EQUAL') == 'True' and got.get('MISSING') == 'raised', got
     # a source cut short by one 2880-byte block is not decompressed (funpack exits 0 on it, zeros for the lost tiles)
-    assert got.get('CUT') == 'None', got
+    # ... nor one cut exactly after its primary header (1 HDU, its size = its implied size; no compressed image)
+    assert got.get('CUT') == 'None' and got.get('HDRONLY') == 'None', got
 
 
 def test_g30():

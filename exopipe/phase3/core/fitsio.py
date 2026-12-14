@@ -47,8 +47,9 @@ def write_fits(path, data, header=None, overwrite=False):
 FITS_BLOCK = 2880                   # bytes, the FITS logical record
 
 
-def _implied_size(fd, size):
-    """(bytes, HDUs) the headers of the FITS file open on ``fd`` (``size`` bytes on disk) imply; see fits_implied_size."""
+def _implied_size(fd, size, hdus=None):
+    """(bytes, HDUs) the headers of the FITS file open on ``fd`` (``size`` bytes on disk) imply; see fits_implied_size. A list
+    passed as ``hdus`` receives per HDU {'data': its data bytes, 'zimage': ZIMAGE = T (a tile-compressed image)}."""
     off = n = 0
     while off < size:
         cards, nblk, end = {}, 0, False
@@ -68,7 +69,7 @@ def _implied_size(fd, size):
                 if key == 'END':
                     end = True
                     break
-                if card[8:10] == '= ' and (key in ('BITPIX', 'PCOUNT', 'GCOUNT', 'GROUPS') or key.startswith('NAXIS')):
+                if card[8:10] == '= ' and (key in ('BITPIX', 'PCOUNT', 'GCOUNT', 'GROUPS', 'ZIMAGE') or key.startswith('NAXIS')):
                     cards[key] = card[10:].split('/', 1)[0].strip()
         try:
             bitpix, naxis = abs(int(cards['BITPIX'])), int(cards['NAXIS'])
@@ -82,6 +83,8 @@ def _implied_size(fd, size):
         for d in dims:
             nel *= d
         data = bitpix // 8 * gcount * (pcount + nel) if naxis else 0
+        if hdus is not None:
+            hdus.append({'data': data, 'zimage': cards.get('ZIMAGE') == 'T'})
         off += nblk * FITS_BLOCK + -(-data // FITS_BLOCK) * FITS_BLOCK
         n += 1
     return off, n
@@ -101,18 +104,21 @@ def fits_implied_size(path):
 
 
 def fits_cut_short(path):
-    """None when a FITS file (plain or tile-compressed) holds at least one HDU and exactly the bytes its headers promise, else
-    the reason. funpack -S exits 0 on a tile-compressed file cut short and writes zeros for the missing tiles, so its exit
+    """None when a FITS file (plain or tile-compressed) holds exactly the bytes its headers promise, at least one HDU holds
+    data, and a tile-compressed file (.fz/.fs) holds a compressed image (an HDU with ZIMAGE = T), else the reason. funpack -S exits 0 on a tile-compressed file cut short and writes zeros for the missing tiles, so its exit
     status does not prove a frame whole (FINDING-20261214-FLEET-STAGING-GATE-PASSES-TRUNCATED-FRAMES-FUNPACK-EXIT-0: an archived
     82 MHz frame of 6,291,456 bytes whose headers imply 6,667,200 decompressed with exit 0, its last 90 of 3,122 rows zeros). An
-    empty file implies 0 bytes in 0 HDUs and is refused too. Header blocks only, ordinary reads (fits_implied_size)."""
+    empty file implies 0 bytes in 0 HDUs, and a .fz cut exactly after its primary header implies just the bytes it holds: the
+    data and ZIMAGE rules refuse both (the Snapshot chat's case, 2026-12-14). Header blocks only, ordinary reads
+    (fits_implied_size)."""
     try:
         fd = os.open(path, os.O_RDONLY)
     except OSError as e:
         return f'unreadable ({e})'
     try:
         size = os.fstat(fd).st_size
-        implied, nhdu = _implied_size(fd, size)
+        hdus = []
+        implied, nhdu = _implied_size(fd, size, hdus)
     except (OSError, ValueError) as e:
         return f'{e}'
     finally:
@@ -121,6 +127,10 @@ def fits_cut_short(path):
         return f'no HDU ({size} bytes)'
     if size != implied:
         return f'{size} bytes on disk != {implied} bytes its {nhdu} HDU header(s) imply ({size - implied:+d})'
+    if not any(h['data'] for h in hdus):
+        return f'no HDU holds data ({nhdu} HDU(s), {size} bytes: headers only)'
+    if path.endswith(('.fz', '.fs')) and not any(h['zimage'] for h in hdus):
+        return f'no tile-compressed image HDU (ZIMAGE = T) in its {nhdu} HDU(s)'
     return None
 
 
