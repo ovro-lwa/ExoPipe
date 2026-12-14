@@ -1,0 +1,832 @@
+#!/usr/bin/env python3
+"""STANDING TEST - option B, step 2: the adopt stage (lib/search/adopt.py; deep_step --stages adopt) on fixtures (data-free).
+
+Ruling R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED ("B approved."); design plan/designs/
+OPTION_B_DEEP_ADOPT_DESIGN_DRAFT_20261214.md, sections (a) and (b), (d) step 2. The fixture is a published production attempt
+of 10h_18MHz in one Stokes, built as the engine writes one: ten searched nights with residual frames (IMGRMS, BMAJ, the time
+block, a celestial WCS), a night the beam gate refused (no frame; data_decisions excludes it now), for Stokes V a night the V
+noise rule refused (a frame, a zero image-ledger row), the gate ledger, the image ledger, the table record (applied 0), the
+refusal records under the engine's search tag; the cell's products (names only); the table's inputs faked (gate_inputs'
+parents and phase centre, parent_curve_table.removals: a deterministic note per position, one position naming a pulsar).
+Checks:
+  1. accepted (V and I): the overlay holds the design's files; frame_noise one row per archived frame (the refused V night
+     admitted 0), the beam row the population as recorded (the night excluded now left out), the v_sanity row, the
+     datadecisions row under the archive's newest search tag, the pulsar decision, reproduction.json both medians; every
+     content test passes on it (adoption, frame_noise, gate_population, table_pulsar_decisions, refusal_record); written
+     at search_run.ADOPT_ROOT, step 1's preflight (deep_step.adopt_overlay, base_rules_refusal) takes it; the archive is
+     byte-identical before and after;
+  2. every refusal kind of adopt.reconstruct, each on the one fixture change that causes it (adopt.KINDS);
+  3. the content test 'adoption' recomputes each comparison: one overlay change per comparison (the overlay's sha1s
+     re-recorded, so only that comparison sees it) fails it, naming that comparison;
+  4. the table comparison takes a recorded position within its 5-decimal rounding, and nothing further;
+  5. the stage (deep_step.run --stages adopt): report only by default into <out>/adopt/<name>/, the same bytes as the
+     reconstruction, an earlier report replaced, nothing at ADOPT_ROOT, no temporary sibling left; a refused unit writes
+     nothing; a failed content test writes nothing; --adopt-write refuses without the key, with the key not entered in
+     paths.PRODUCTION_WRITES_ALLOWED, from a dirty tree, with a frozen rule overridden; with the key entered it writes the
+     overlay once - a second write refuses (written once); --adopt-write without --stages adopt and adopt with another stage
+     refuse; cli._adopt_key gives the key only to `search --tier deep --stages adopt --adopt-write`.
+Run:  python tests/test_deep_adopt_stage.py [test_name ...]
+"""
+import argparse
+import csv
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+
+import numpy as np
+
+os.environ.setdefault('NUMPY_MADVISE_HUGEPAGE', '0')
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from exopipe.phase3.config import CFG                      # noqa: E402
+from exopipe.phase3.core import exclusions, record, validate   # noqa: E402
+from exopipe.phase3.core.record import Refusal             # noqa: E402
+from exopipe.phase3.lib.search import adopt as AD, admitted as ADS, deep_step as DS, gate_population as GP   # noqa: E402
+from exopipe.phase3.lib.search import removal_rules as RR, tests as T, wideband_admission as WBA   # noqa: E402
+
+CELL, LST, SCOPE, LABEL = '10h_18MHz', '10h', '18MHz', 'P3S5'
+NIGHTS = [f'2021-01-{i:02d}' for i in range(1, 11)]   # the searched nights: each with a frame
+SKIPV = NIGHTS[9]                                     # Stokes V: refused by the V noise rule (a frame, a zero image row)
+BEAMREF = '2021-01-11'                                # refused by the beam gate (no frame); data_decisions excludes it now
+AREA = dict({d: round(0.100 + 0.002 * i, 3) for i, d in enumerate(NIGHTS)}, **{BEAMREF: 0.40})
+RMS = {'V': dict({d: round(0.20 + 0.01 * i, 2) for i, d in enumerate(NIGHTS)}, **{SKIPV: 2.0}),
+       'I': {d: round(0.90 + 0.01 * i, 2) for i, d in enumerate(NIGHTS)}}
+PIX = [(2, 3, '1', ''), (5, 3, '1', ''), (1, 1, '0', 'mstruct')]   # (pix_x, pix_y, final, veto) on every searched night
+PSR_NIGHT, PSR_PIX = NIGHTS[2], (6, 6)                # a final whose table note names a pulsar
+BEAM_DEG = 0.39
+_now = time.time()
+TAG = time.strftime('%Y%m%dT%H%M%S', time.gmtime(_now + 2 * 86400))     # after every fixture product's change time
+STAG = time.strftime('%Y%m%dT%H%M%S', time.gmtime(_now + 2 * 86400 + 11))   # the engine's search tag: its own clock
+OLD_TAG, OLD_STAG = '20201112T024207', '20201112T024218'                  # before them: the 'changed-since' fixture
+S = {}                                                # W, ADOPT, EXCL (data_decisions now), the patched callables
+
+
+# ---- fixtures ----------------------------------------------------------------------------------------------------------------
+def _wcs_header(d, rms, imgrms=True):
+    from astropy.io import fits
+    h = fits.Header()
+    for k, v in (('CTYPE1', 'RA---SIN'), ('CTYPE2', 'DEC--SIN'), ('CRVAL1', 157.5), ('CRVAL2', 37.2), ('CRPIX1', 4.5),
+                 ('CRPIX2', 4.5), ('CDELT1', -0.05), ('CDELT2', 0.05), ('CUNIT1', 'deg'), ('CUNIT2', 'deg'),
+                 ('BMAJ', BEAM_DEG), ('DATE-OBS', f'{d}T09:00:00'), ('DATE-END', f'{d}T10:00:00')):
+        h[k] = v
+    if imgrms:
+        h['IMGRMS'] = rms
+    return h
+
+
+def sky(px, py):
+    """The pixel's sky position on the fixture's grid, as the search evaluates it (conform_check.sky)."""
+    from astropy.wcs import WCS
+    from exopipe.phase3.lib.catalog import conform_check as CC
+    return CC.sky({'wcs': WCS(_wcs_header(NIGHTS[0], 1.0)).celestial}, {'pix_x': px, 'pix_y': py})
+
+
+class FakeG:
+    @staticmethod
+    def parents(lst, scope):
+        return np.array([[157.5, 37.2, 50.0]])
+
+    @staticmethod
+    def phase_centre(lst, scope):
+        return (157.5, 37.2)
+
+
+class FakePCT:
+    """parent_curve_table.removals, faked: the pulsar's position kept with a note naming it; east of the phase centre cut;
+    each note carrying the noise it was given (S = 5 Jy / noise), so a comparison at another noise differs."""
+    @staticmethod
+    def removals(stokes, band, parents, frame_rms_jy, beam_deg, ra, dec, elev=None, phase_centre=None, **kw):
+        psr = sky(*PSR_PIX)
+        cut, note = [], []
+        for a, b in zip(ra, dec):
+            if abs(a - psr[0]) < 1e-4 and abs(b - psr[1]) < 1e-4:
+                cut.append(False)
+                note.append(f'table-exempt: ATNF pulsar PSR J1030+3712 is the parent (would remove: table: parent '
+                            f'S={5.0 / frame_rms_jy:.0f})')
+            elif a > 157.5:
+                cut.append(True)
+                note.append(f'table: parent S={5.0 / frame_rms_jy:.0f} at 0.50 bw < 1.25 (fixture)')
+            else:
+                cut.append(False)
+                note.append('')
+        return np.array(cut, bool), note
+
+
+def _csv(p, header, rows):
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, 'w', newline='') as fh:
+        w = csv.writer(fh)
+        if header:
+            w.writerow(header)
+        w.writerows(rows)
+
+
+def _finals(st, d):
+    return [(px, py) for px, py, fin, _v in PIX if fin == '1'] + ([PSR_PIX] if d == PSR_NIGHT else [])
+
+
+def make(case, st='V', tag=TAG, stag=STAG, no_v=(), v_after_tag=False):
+    """A published production attempt of (CELL, ``st``) and the cell's products under W/<case>/; {att, rd, cd, name}.
+    ``no_v``: nights without a V product (Stokes V: no frame and no row of their own; the search tier refused their I - their
+    place in the population); ``v_after_tag``: the attempt tagged after the I products were made and before the V ones."""
+    base = os.path.join(S['W'], case)
+    cd = os.path.join(base, 'coadd', CELL)
+    os.makedirs(os.path.join(cd, 'subtracted'))
+    for d in NIGHTS + [BEAMREF]:
+        open(os.path.join(cd, 'subtracted', f'{d}_I_sub_{SCOPE}.fits'), 'w').close()
+    if v_after_tag:
+        time.sleep(1.5)
+        t = time.time()
+        tag, stag = (time.strftime('%Y%m%dT%H%M%S', time.gmtime(t + x)) for x in (0, 11))
+        time.sleep(1.5)
+    for d in NIGHTS:
+        if d not in no_v:
+            open(os.path.join(cd, 'subtracted', f'{d}_V_sub_{SCOPE}.fits'), 'w').close()
+    name = f'{CELL}_{st}_{tag}'
+    att = os.path.join(base, 'archive', 'attempts', name)
+    rd = os.path.join(att, 'transients', f'Run_{LABEL}')
+    rms = RMS[st]
+    searched = [d for d in NIGHTS if not (st == 'V' and d == SKIPV)]
+    led, cat, strr, img = [], [], [], []
+    for d in NIGHTS:
+        if st == 'V' and d in no_v:
+            continue
+        if d not in searched:
+            img.append([LST, SCOPE, st, d, 0, 0, 0, 0, 0, 0, 25.0])      # a skipped frame's row (deep_search.py)
+            continue
+        rows = PIX + ([(PSR_PIX[0], PSR_PIX[1], '1', '')] if d == PSR_NIGHT else [])
+        for k, (px, py, fin, veto) in enumerate(rows):
+            ra, dec = sky(px, py)
+            snr = 7.0 + 0.1 * k
+            g = dict.fromkeys(T.GLED_COLS, '')
+            g.update(lst=LST, scope=SCOPE, stokes=st, date=d, ra=ra, dec=dec, pix_x=px, pix_y=py, snr=snr,
+                     peak_jy=round(rms[d] * snr * (1 + 0.01 * k), 6), global_snr=snr, final=fin, veto_reason=veto, morph_pass=1)
+            led.append([g[c] for c in T.GLED_COLS])
+            if fin == '1':
+                c = dict.fromkeys(T.CAT_FIELDS, '')
+                c.update(cand_id=f'ID_{LST}_{d}_{SCOPE}_{k:04d}', lst=LST, date=d, band=SCOPE, stokes=st, cadence='deep', snr=snr)
+                cat.append([c[x] for x in T.CAT_FIELDS])
+                cut, note = FakePCT.removals(st, SCOPE, None, rms[d], BEAM_DEG, [ra], [dec])
+                strr.append([LST, SCOPE, st, d, ra, dec, px, py, snr, int(cut[0]), note[0], repr(rms[d]), BEAM_DEG, 0])
+        img.append([LST, SCOPE, st, d, len(rows), len(rows), 2, 2, len(_finals(st, d)), len(rows), 25.0])
+    _csv(os.path.join(rd, 'master_catalog.csv'), T.CAT_FIELDS, cat)
+    _csv(os.path.join(rd, 'v_deep_ledger.csv'), T.GLED_COLS, led)
+    _csv(os.path.join(rd, 'v_deep_images.csv'), T.GIMG_COLS, img)
+    _csv(os.path.join(rd, 'search_table_record.csv'), T.STR_COLS, strr)
+    pop = sorted(AREA[d] for d in NIGHTS + [BEAMREF])
+    _csv(os.path.join(rd, 'refusals', f'{CELL}_beam_excluded.csv'), None,
+         [[LST, SCOPE, BEAMREF, f'{AREA[BEAMREF] / pop[len(pop) // 2]:.2f}', '1.5', stag]])
+    if st == 'V':
+        vf = sorted(v for d, v in rms.items() if d not in no_v)
+        _csv(os.path.join(rd, 'refusals', f'{CELL}_sanity_V_excluded.csv'), None,
+             [[LST, SCOPE, SKIPV, f'{rms[SKIPV] * 1e3:.1f}', f'{vf[len(vf) // 2] * 1e3:.1f}', stag]])
+    if no_v:
+        _csv(os.path.join(rd, 'refusals', f'{CELL}_searchtier_excluded.csv'), None,
+             [[LST, SCOPE, d, 'I', '900.0', '400.0', 'ratio2xmedian', stag] for d in sorted(no_v)])
+    from astropy.io import fits
+    for d in NIGHTS:
+        if st == 'V' and d in no_v:
+            continue
+        fp = T.frame_path(att, LABEL, LST, SCOPE, d, st)
+        os.makedirs(os.path.dirname(fp), exist_ok=True)
+        fits.writeto(fp, np.zeros((8, 8), np.float32), _wcs_header(d, rms[d]))
+    return dict(att=att, rd=rd, cd=cd, name=name, st=st)
+
+
+def recon(fx, **kw):
+    a = dict(admitted=set(), excluded=lambda d: d in S['EXCL'], beam_area=AREA.get, adopt_root=S['ADOPT'],
+             code_commit='0123abcd', factor=1.5, min_nights=5, sanity_x=3.0, sanity_min=5, elev_epoch='frame-mid', G=FakeG,
+             PCT=FakePCT)
+    a.update(kw)
+    return AD.reconstruct(fx['att'], CELL, fx['st'], fx['cd'], **a)
+
+
+def refused(fx, kind, *needles, **kw):
+    """adopt.reconstruct on ``fx`` refuses with ``kind``, its words naming each of ``needles``."""
+    try:
+        recon(fx, **kw)
+    except AD.Refused as e:
+        assert e.kind == kind and all(n in str(e) for n in needles), (kind, needles, e.kind, str(e))
+        return str(e)
+    raise AssertionError(f'not refused (wanted {kind}: {needles})')
+
+
+def tree_sha1(d):
+    out = {}
+    for dp, _dns, fns in os.walk(d):
+        for n in fns:
+            p = os.path.join(dp, n)
+            out[os.path.relpath(p, d)] = RR.file_sha1(p)
+    return out
+
+
+def write_overlay(fx, root=None, files=None):
+    files = files or recon(fx)[0]
+    ov = os.path.join(root or os.path.join(S['W'], 'reports', os.path.basename(os.path.dirname(os.path.dirname(fx['att'])))),
+                      fx['name'])
+    AD.write_files(ov, files)
+    return ov
+
+
+def content(cls, path, **ctx):
+    rs = validate.run(cls, path, **ctx)
+    return bool(rs) and all(r['passed'] for r in rs), '; '.join(f"{r['name']}={r['passed']}:{str(r['detail'])[:400]}" for r in rs)
+
+
+def all_content(ov, fx):
+    rdr = os.path.join(ov, 'transients', f'Run_{LABEL}')
+    plan = [('adoption', ov, dict(cell_dir=fx['cd'])), ('frame_noise', os.path.join(rdr, RR.FRAME_NOISE), {}),
+            ('gate_population', os.path.join(rdr, GP.FILE), dict(cell=CELL))]
+    if os.path.exists(os.path.join(rdr, RR.TABLE_PULSAR)):
+        plan.append(('table_pulsar_decisions', os.path.join(rdr, RR.TABLE_PULSAR), {}))
+    dd = os.path.join(rdr, 'refusals', f'{CELL}_datadecisions_excluded.csv')
+    if os.path.exists(dd):
+        plan.append(('refusal_record', dd, {}))
+    return [(cls,) + content(cls, p, **ctx) for cls, p, ctx in plan]
+
+
+def rows(p):
+    with open(p, newline='') as fh:
+        return list(csv.DictReader(fh))
+
+
+def headerless(p):
+    with open(p, newline='') as fh:
+        return [r for r in csv.reader(fh) if r]
+
+
+# ---- 1. accepted ------------------------------------------------------------------------------------------------------------
+def test_accepted_overlay_holds_the_design_files_and_passes_every_content_test():
+    for st in ('V', 'I'):
+        fx = make(f'accept_{st}', st)
+        before = tree_sha1(fx['att'])
+        files, rep = recon(fx)
+        assert tree_sha1(fx['att']) == before, 'the archive changed'
+        rdr = os.path.join('transients', f'Run_{LABEL}')
+        want = {RR.RULES_RECORD, RR.ADOPTION_RECORD, RR.REPRODUCTION_RECORD, os.path.join(rdr, RR.FRAME_NOISE),
+                os.path.join(rdr, GP.FILE), os.path.join(rdr, RR.TABLE_PULSAR),
+                os.path.join(rdr, 'refusals', f'{CELL}_datadecisions_excluded.csv')}
+        assert set(files) == want and want <= DS.overlay_allowed(LABEL, CELL), sorted(files)
+        ov = write_overlay(fx)
+        fn = rows(os.path.join(ov, rdr, RR.FRAME_NOISE))
+        assert [r['date'] for r in fn] == NIGHTS and all(r['noise_jy'] == repr(RMS[st][r['date']]) for r in fn), fn
+        adm = {r['date'] for r in fn if r['admitted'] == '1'}
+        assert adm == (set(NIGHTS) - {SKIPV} if st == 'V' else set(NIGHTS)), adm
+        assert {r['date'] for r in fn if r['population'] == '1'} == adm
+        gp = rows(os.path.join(ov, rdr, GP.FILE))
+        beam = [r for r in gp if r['gate'] == 'beam']
+        assert len(beam) == 1 and beam[0]['nights'].split(';') == NIGHTS and beam[0]['n'] == '10' \
+            and float(beam[0]['median']) == sorted(AREA[d] for d in NIGHTS)[5] and beam[0]['basis'] == 'backfill' \
+            and beam[0]['attempt'] == TAG, beam                      # BEAMREF (excluded now) left out; the first run's tag
+        vs = [r for r in gp if r['gate'] == 'v_sanity']
+        if st == 'V':
+            assert len(vs) == 1 and vs[0]['n'] == '10' and float(vs[0]['median']) == 0.25 and vs[0]['outcome'] == 'applied', vs
+            assert {r['vsanmed_jy'] for r in fn} == {'0.25'} and {r['vsanity_x'] for r in fn} == {'3.0'}
+        else:
+            assert not vs and {r['vsanmed_jy'] for r in fn} == {''}
+        assert headerless(os.path.join(ov, rdr, 'refusals', f'{CELL}_datadecisions_excluded.csv')) == [[LST, SCOPE, BEAMREF, STAG]]
+        tpd = rows(os.path.join(ov, rdr, RR.TABLE_PULSAR))
+        assert [(r['date'], r['pix_x'], r['pix_y'], r['cut']) for r in tpd] == [(PSR_NIGHT, '6', '6', '0')], tpd
+        rp = json.load(open(os.path.join(ov, RR.REPRODUCTION_RECORD)))
+        assert rp['beam']['n_as_searched'] == 11 and rp['beam']['n_recorded'] == 10 and rp['beam']['dropped'] == [BEAMREF] \
+            and rp['beam']['median_as_searched'] == rp['beam']['median_recorded'] == 0.11, rp['beam']
+        assert rp['population_drops_excluded'] is True and rp['excluded_now_with_rows'] == {'frames': [], 'catalog': []}
+        ad = RR.read_adoption(ov)
+        assert ad['archived_attempt'] == fx['att'] and ad['overlay'] == os.path.join(S['ADOPT'], fx['name']) \
+            and ad['adopted_nights'] == {st: NIGHTS} and RR.overlay_mismatches(ad, ov) == [] \
+            and RR.adoption_mismatches(ad, fx['att']) == [] and RR.attempt_rules(ov) == {'rules': 'adopted',
+                                                                                         'version': RR.ADOPTED_VERSION}
+        res = all_content(ov, fx)
+        assert len(res) == 5 and all(ok for _c, ok, _d in res), res
+        # at ADOPT_ROOT, step 1's preflight takes it
+        ov2 = write_overlay(fx, S['ADOPT'])
+        try:
+            assert DS.adopt_overlay(fx['att']) == (ov2, None), DS.adopt_overlay(fx['att'])
+            assert DS.base_rules_refusal(fx['att'], 'once-in-search', overlay=ov2) is None
+        finally:
+            shutil.rmtree(ov2)
+        assert tree_sha1(fx['att']) == before, 'the archive changed'
+
+
+# ---- 2. every refusal kind of the reconstruction ------------------------------------------------------------------------------
+def _edit_rows(p, fn, header=True):
+    with open(p, newline='') as fh:
+        rr = list(csv.reader(fh))
+    out = rr[:1] + [x for x in (fn(r) for r in rr[1:]) if x is not None] if header else [x for x in map(fn, rr) if x is not None]
+    with open(p, 'w', newline='') as fh:
+        csv.writer(fh).writerows(out)
+
+
+def _col(name, cols):
+    return cols.index(name)
+
+
+def test_record_refusals():
+    fx = make('rec_two_runs')
+    os.makedirs(os.path.join(fx['att'], 'transients', 'Run_OTHER'))
+    refused(fx, 'record', '2 transients/Run_* directories')
+    fx = make('rec_rules')
+    with open(os.path.join(fx['att'], RR.RULES_RECORD), 'w') as fh:
+        json.dump({'rules': 'once-in-search', 'version': 'b02-3d'}, fh)
+    refused(fx, 'record', 'an overlay adopts an archived production attempt only')
+    fx = make('rec_overlay_file')
+    open(os.path.join(fx['rd'], RR.FRAME_NOISE), 'w').close()
+    refused(fx, 'record', 'already holds', RR.FRAME_NOISE)
+    fx = make('rec_no_str')
+    os.remove(os.path.join(fx['rd'], 'search_table_record.csv'))
+    refused(fx, 'record', 'no search_table_record.csv')
+    fx = make('rec_str_header')
+    _edit_rows(os.path.join(fx['rd'], 'search_table_record.csv'), lambda r: r, header=True)
+    with open(os.path.join(fx['rd'], 'search_table_record.csv')) as fh:
+        txt = fh.read()
+    with open(os.path.join(fx['rd'], 'search_table_record.csv'), 'w') as fh:
+        fh.write(txt.replace('frame_rms_jy', 'frame_rms', 1))
+    refused(fx, 'record', 'search_table_record.csv: header')
+    fx = make('rec_str_stokes')
+    _edit_rows(os.path.join(fx['rd'], 'search_table_record.csv'), lambda r: r[:2] + ['I'] + r[3:] if r[3] == NIGHTS[0] else r)
+    refused(fx, 'record', 'holds rows of', "('10h', '18MHz', 'I')")
+    fx = make('rec_dd_tag', tag='notatag')
+    for p in (os.path.join(fx['rd'], 'refusals', f'{CELL}_beam_excluded.csv'),
+              os.path.join(fx['rd'], 'refusals', f'{CELL}_sanity_V_excluded.csv')):
+        os.remove(p)
+    refused(fx, 'record', 'no attempt tag')                  # the backfill's (no tag at all); kind kept
+
+
+def test_frames_refusals():
+    fx = make('fr_none')
+    shutil.rmtree(os.path.dirname(T.frame_path(fx['att'], LABEL, LST, SCOPE, NIGHTS[0], 'V')))
+    refused(fx, 'frames', 'no archived vresid frame')
+    fx = make('fr_imgrms')
+    from astropy.io import fits
+    fits.writeto(T.frame_path(fx['att'], LABEL, LST, SCOPE, NIGHTS[1], 'V'), np.zeros((8, 8), np.float32),
+                 _wcs_header(NIGHTS[1], 0, imgrms=False), overwrite=True)
+    refused(fx, 'frames', 'no IMGRMS card', NIGHTS[1])
+    fx = make('fr_str_noframe')
+    os.remove(T.frame_path(fx['att'], LABEL, LST, SCOPE, NIGHTS[3], 'V'))
+    refused(fx, 'frames', 'without an archived frame', NIGHTS[3])
+    fx = make('fr_str_rms')
+    i = _col('frame_rms_jy', T.STR_COLS)
+    _edit_rows(os.path.join(fx['rd'], 'search_table_record.csv'),
+               lambda r: r[:i] + [repr(float(r[i]) + 1e-4)] + r[i + 1:] if r[3] == NIGHTS[4] else r)
+    refused(fx, 'frames', 'recorded table frame_rms_jy is not the frame\'s IMGRMS', NIGHTS[4])
+    fx = make('fr_no_wcs')                                   # the pulsar decisions need the final's frame position
+    h = _wcs_header(PSR_NIGHT, RMS['V'][PSR_NIGHT])
+    h['CTYPE1'], h['CTYPE2'] = 'FREQ', 'STOKES'
+    fits.writeto(T.frame_path(fx['att'], LABEL, LST, SCOPE, PSR_NIGHT, 'V'), np.zeros((8, 8), np.float32), h, overwrite=True)
+    refused(fx, 'frames', 'the frame gives no position', PSR_NIGHT)
+
+
+def test_admission_refusals():
+    fx = make('adm_img_noframe')
+    _edit_rows(os.path.join(fx['rd'], 'v_deep_images.csv'), lambda r: r)
+    with open(os.path.join(fx['rd'], 'v_deep_images.csv'), 'a', newline='') as fh:
+        csv.writer(fh).writerow([LST, SCOPE, 'V', '2021-02-01', 1, 1, 1, 1, 1, 1, 25.0])
+    refused(fx, 'admission', 'image-ledger night(s) [\'2021-02-01\'] without an archived frame')
+    fx = make('adm_led_noimg')
+    _edit_rows(os.path.join(fx['rd'], 'v_deep_images.csv'), lambda r: None if r[3] == NIGHTS[5] else r)
+    refused(fx, 'admission', 'gate-ledger rows of night(s)', NIGHTS[5])
+    fx = make('adm_skip_counted')
+    _edit_rows(os.path.join(fx['rd'], 'v_deep_images.csv'), lambda r: r[:4] + ['3'] + r[5:] if r[3] == SKIPV else r)
+    refused(fx, 'admission', 'refused from the V search', SKIPV, 'counts candidates')
+
+
+def test_skipped_nights_are_this_stokes_under_the_newest_search_tag():
+    """A search-tier row of the other Stokes, or a daytime row of an earlier search, skips no night of this Stokes' search:
+    the night stays admitted (adopt.skipped_nights)."""
+    fx = make('skip_scope')
+    with open(os.path.join(fx['rd'], 'refusals', f'{CELL}_searchtier_excluded.csv'), 'w') as fh:
+        fh.write(f'{LST},{SCOPE},{NIGHTS[3]},I,900.0,400.0,ratio2xmedian,{STAG}\n')
+    with open(os.path.join(fx['rd'], 'refusals', f'{CELL}_daytime_excluded.csv'), 'w') as fh:
+        fh.write(f'{LST},{SCOPE},{NIGHTS[4]},V,Sun up,{TAG}\n')     # an earlier search's row (TAG < STAG)
+    files, rep_ = recon(fx)
+    fn = list(csv.DictReader(files[os.path.join('transients', f'Run_{LABEL}', RR.FRAME_NOISE)].decode().splitlines()))
+    adm = {r['date'] for r in fn if r['admitted'] == '1'}
+    assert {NIGHTS[3], NIGHTS[4]} <= adm and SKIPV not in adm and rep_['admission']['skipped'] == {SKIPV: ['sanity_V']}, \
+        (sorted(adm), rep_['admission'])
+
+
+def test_v_products_pinned_and_a_night_without_one_is_no_survivor_frame():
+    fx = make('vprod_after', v_after_tag=True)               # the V products changed after the attempt's first run
+    refused(fx, 'changed-since', f'{NIGHTS[0]}_V_sub_{SCOPE}.fits')
+    fx = make('vprod_none', no_v={NIGHTS[7]})                # placed by its I search-tier row; no V product: no V frame
+    files, rep_ = recon(fx)
+    assert rep_['backfill']['resid'] == dict(rep_['backfill']['resid'], n=9, survivors=10), rep_['backfill']['resid']
+    assert json.loads(files[RR.ADOPTION_RECORD])['adopted_nights'] == {'V': [d for d in NIGHTS if d != NIGHTS[7]]}
+
+
+def test_backfill_refusals_keep_their_kind():
+    fx = make('bf_unplaced')
+    open(os.path.join(fx['cd'], 'subtracted', f'2021-01-20_I_sub_{SCOPE}.fits'), 'w').close()
+    refused(fx, 'unplaced', '2021-01-20', 'do not place')
+    fx = make('bf_changed', tag=OLD_TAG, stag=OLD_STAG)    # products changed (here: made) after the attempt's first run
+    refused(fx, 'changed-since', 'changed after the attempt\'s first run', OLD_TAG)
+    fx = make('bf_membership')
+    p = T.frame_path(fx['att'], LABEL, LST, SCOPE, BEAMREF, 'V')
+    shutil.copy2(T.frame_path(fx['att'], LABEL, LST, SCOPE, NIGHTS[0], 'V'), p)
+    refused(fx, 'membership', 'are not the beam gate\'s survivors', BEAMREF)
+    fx = make('bf_no_beam')
+    refused(fx, 'no-beam', 'no readable beam', NIGHTS[6], beam_area=lambda d: None if d == NIGHTS[6] else AREA[d])
+    fx = make('bf_ambiguous')
+    _edit_rows(os.path.join(fx['rd'], 'refusals', f'{CELL}_beam_excluded.csv'),
+               lambda r: r[:3] + [f'{float(r[3]) + 0.5:.2f}'] + r[4:], header=False)
+    refused(fx, 'ambiguous-population', 'an ambiguous population', 're-search the one cell')
+    fx = make('bf_mismatch')                                 # the areas now refuse another night too
+    refused(fx, 'population-mismatch', 'does not reproduce the attempt\'s beam refusals', NIGHTS[0],
+            beam_area=lambda d: 0.30 if d == NIGHTS[0] else AREA[d])
+    fx = make('bf_below')
+    refused(fx, 'below-minimum-with-refusals', 'below the minimum 50', min_nights=50)
+
+
+def test_population_thinned_refusals():
+    fx = make('thin_beam')                                   # 4 of the 10 recorded nights excluded now: below the minimum
+    refused(fx, 'population-thinned', 'the beam population recorded', excluded=lambda d: d in {BEAMREF} | set(NIGHTS[:6]))
+    fx = make('thin_v_outcome')                              # the V population recorded below sanity_min, the beam's not
+    refused(fx, 'population-thinned', 'the V noise rule\'s population recorded', sanity_min=8,
+            excluded=lambda d: d in {BEAMREF} | set(NIGHTS[:3]))
+    fx = make('thin_v_admitted')                             # a night admitted under the median as searched, above it recorded
+    hi = NIGHTS[8]
+    from astropy.io import fits
+    fits.writeto(T.frame_path(fx['att'], LABEL, LST, SCOPE, hi, 'V'), np.zeros((8, 8), np.float32), _wcs_header(hi, 0.7),
+                 overwrite=True)
+    i = _col('frame_rms_jy', T.STR_COLS)
+    _edit_rows(os.path.join(fx['rd'], 'search_table_record.csv'),
+               lambda r: r[:i] + ['0.7'] + r[i + 1:] if r[3] == hi else r)
+    _edit_rows(os.path.join(fx['rd'], 'search_table_record.csv'),
+               lambda r: r[:10] + [FakePCT.removals('V', SCOPE, None, 0.7, BEAM_DEG, [float(r[4])], [float(r[5])])[1][0]]
+               + r[11:] if r[3] == hi else r)
+    refused(fx, 'population-thinned', 'above 3 x the recorded V median', hi,
+            excluded=lambda d: d in {BEAMREF} | set(NIGHTS[5:8]))
+
+
+def test_v_noise_rule_table_and_archive_refusals():
+    fx = make('vrule')
+    _edit_rows(os.path.join(fx['rd'], 'refusals', f'{CELL}_sanity_V_excluded.csv'),
+               lambda r: r[:4] + ['260.0'] + r[5:], header=False)
+    refused(fx, 'v-noise-rule', 'does not reproduce', SKIPV)
+    fx = make('tbl_verdict')
+    _edit_rows(os.path.join(fx['rd'], 'search_table_record.csv'),
+               lambda r: r[:9] + [str(1 - int(r[9]))] + r[10:] if r[3] == NIGHTS[1] and r[6] == '2' else r)
+    refused(fx, 'table', 'the table does not give again', NIGHTS[1])
+    fx = make('tbl_applied')
+    _edit_rows(os.path.join(fx['rd'], 'search_table_record.csv'), lambda r: r[:13] + ['1'] if r[3] == NIGHTS[1] else r)
+    refused(fx, 'table', "applied ['1']")
+    fx = make('tbl_noise')
+    i = _col('global_snr', T.GLED_COLS)
+    _edit_rows(os.path.join(fx['rd'], 'v_deep_ledger.csv'), lambda r: r[:i] + ['0'] + r[i + 1:])
+    refused(fx, 'table-noise', 'no usable table noise')
+    fx = make('arch_changed')
+    real, calls = AD.archive_sha1, []
+
+    def changing(att):
+        calls.append(att)
+        got = real(att)
+        return dict(got, **{'x': 'changed'}) if len(calls) > 1 else got
+    AD.archive_sha1 = changing
+    try:
+        refused(fx, 'archive-changed', 'changed during the adoption')
+    finally:
+        AD.archive_sha1 = real
+
+
+def test_every_kind_of_the_reconstruction_is_exercised():
+    """adopt.KINDS: the reconstruction's kinds are those above; 'content-test', 'written-once' and 'allowance' are the stage's
+    (test_stage_*)."""
+    src = open(AD.__file__).read() + open(GP.__file__).read()
+    stage = open(DS.__file__).read()
+    for k in AD.KINDS:
+        assert (f"'{k}'" in src) or (f"[{k}]" in stage), k
+
+
+# ---- 3. the content test recomputes each comparison ---------------------------------------------------------------------------
+def _resha(ov):
+    p = os.path.join(ov, RR.ADOPTION_RECORD)
+    ad = json.load(open(p))
+    ad['overlay_sha1'] = {k: RR.file_sha1(os.path.join(ov, k)) for k in RR.overlay_files(ov) if k != RR.ADOPTION_RECORD}
+    with open(p, 'w') as fh:
+        json.dump(ad, fh)
+
+
+def _tampered(fx, tag, rel, fn, header=True):
+    ov = write_overlay(fx, os.path.join(S['W'], 'tampered', tag))
+    p = os.path.join(ov, rel)
+    if fn is None:
+        os.remove(p)
+    elif rel.endswith('.json'):
+        d = json.load(open(p))
+        fn(d)
+        with open(p, 'w') as fh:
+            json.dump(d, fh)
+    else:
+        _edit_rows(p, fn, header=header)
+    _resha(ov)
+    return ov
+
+
+def test_the_adoption_content_test_recomputes_each_comparison():
+    fx = make('ct')
+    files = recon(fx)[0]
+    rdr = os.path.join('transients', f'Run_{LABEL}')
+    fnp, gpp, tpp = (os.path.join(rdr, x) for x in (RR.FRAME_NOISE, GP.FILE, RR.TABLE_PULSAR))
+    ddp = os.path.join(rdr, 'refusals', f'{CELL}_datadecisions_excluded.csv')
+    fc = RR.FRAME_NOISE_COLS
+    cases = [
+        ('noise', fnp, lambda r: r[:4] + ['0.5'] + r[5:] if r[3] == NIGHTS[0] else r, True, 'noise_jy != the frame\'s IMGRMS'),
+        ('population', fnp, lambda r: r[:6] + ['0'] + r[7:] if r[3] == NIGHTS[1] else r, True, 'admitted / population'),
+        ('tblnoise', fnp, lambda r: r[:7] + ['0.3'] + r[8:], True, 'tblnoise_jy not the derivation statistic'),
+        ('vsanmed', fnp, lambda r: r[:8] + ['0.26'] + r[9:], True, 'vsanmed_jy / vsanity_x'),
+        ('beam', gpp, lambda r: r[:4] + ['0.111'] + r[5:] if r[2] == 'beam' else r, True, 'the beam row'),
+        ('vsanity', gpp, lambda r: r[:4] + ['0.26'] + r[5:] if r[2] == 'v_sanity' else r, True, 'the v_sanity row'),
+        ('pulsar', tpp, lambda r: r[:8] + ['1'] + r[9:], True, 'table_pulsar_decisions.csv'),
+        ('datadecisions', ddp, lambda r: r[:2] + ['2021-01-12'] + r[3:], False, 'the datadecisions rows'),
+        ('rowtag', ddp, lambda r: r[:3] + [TAG], False, 'row tag(s)'),
+        ('reproduction', RR.REPRODUCTION_RECORD, lambda d: d.update(population_drops_excluded=False), True, 'reproduction.json'),
+        ('rules', RR.RULES_RECORD, lambda d: d.update(version='b02-3c'), True, 'adopted at rules version'),
+    ]
+    assert fc[4] == 'noise_jy' and fc[6] == 'population' and fc[7] == 'tblnoise_jy' and fc[8] == 'vsanmed_jy'
+    ok, why = content('adoption', write_overlay(fx, os.path.join(S['W'], 'tampered', 'none'), files), cell_dir=fx['cd'])
+    assert ok, why
+    for tag, rel, fn, header, needle in cases:
+        ov = _tampered(fx, tag, rel, fn, header)
+        ok, why = content('adoption', ov, cell_dir=fx['cd'])
+        assert not ok and needle in why and 'overlay:' not in why, (tag, why)
+    for tag, fn, needle in (('named', lambda d: d.update(overlay='/elsewhere/' + fx['name']), 'names the overlay'),
+                            ('nights', lambda d: d['adopted_nights']['V'].pop(), 'adopted nights')):
+        ov = write_overlay(fx, os.path.join(S['W'], 'tampered', tag))
+        p = os.path.join(ov, RR.ADOPTION_RECORD)
+        d = json.load(open(p))
+        fn(d)
+        with open(p, 'w') as fh:
+            json.dump(d, fh)
+        ok, why = content('adoption', ov, cell_dir=fx['cd'])
+        assert not ok and needle in why, (tag, why)
+    ov = _tampered(fx, 'missing', gpp, None)
+    ok, why = content('adoption', ov, cell_dir=fx['cd'])
+    assert not ok and 'missing' in why and GP.FILE in why, why
+    ok, why = content('adoption', write_overlay(fx, os.path.join(S['W'], 'tampered', 'nocell')), cell_dir=fx['cd'] + '_gone')
+    assert not ok and 'are not readable here' in why, why
+    ov = write_overlay(fx, os.path.join(S['W'], 'tampered', 'extra'))
+    with open(os.path.join(ov, 'notes.txt'), 'w') as fh:
+        fh.write('x')
+    _resha(ov)
+    ok, why = content('adoption', ov, cell_dir=fx['cd'])
+    assert not ok and 'overlay files not allowed' in why, why
+    ov = write_overlay(fx, os.path.join(S['W'], 'tampered', 'unsha'))     # a file changed after adoption.json recorded it
+    _edit_rows(os.path.join(ov, fnp), lambda r: r)
+    with open(os.path.join(ov, fnp), 'a') as fh:
+        fh.write('\n')
+    ok, why = content('adoption', ov, cell_dir=fx['cd'])
+    assert not ok and 'overlay:' in why, why
+    ov = write_overlay(fx, os.path.join(S['W'], 'tampered', 'archive'))   # the archive changed after the adoption
+    with open(os.path.join(fx['rd'], 'refusals', f'{CELL}_wbmember_excluded.csv'), 'w') as fh:
+        fh.write(f'{LST},{SCOPE},2021-01-15,V,x,y,{STAG}\n')
+    ok, why = content('adoption', ov, cell_dir=fx['cd'])
+    assert not ok and 'archive:' in why, why
+    # the archive's own records, recomputed (each also an archive mismatch): a table verdict, a V noise-rule row
+    for tag, rel, fn, needle in (
+            ('str', 'search_table_record.csv', lambda r: r[:9] + [str(1 - int(r[9]))] + r[10:] if r[3] == NIGHTS[1] and r[6] == '2'
+             else r, 'table verdicts not given again'),
+            ('sanv', os.path.join('refusals', f'{CELL}_sanity_V_excluded.csv'), lambda r: r[:4] + ['260.0'] + r[5:],
+             'does not reproduce the sanity_V')):
+        fa = make(f'ct_arch_{tag}')
+        ov = write_overlay(fa, os.path.join(S['W'], 'tampered', f'arch_{tag}'))
+        _edit_rows(os.path.join(fa['rd'], rel), fn, header=(tag == 'str'))
+        ok, why = content('adoption', ov, cell_dir=fa['cd'])
+        assert not ok and needle in why and 'archive:' in why, (tag, why)
+    # the frames, recomputed: a frame's IMGRMS no longer the overlay's (the archived frame rewritten)
+    fx2 = make('ct_frame')
+    ov = write_overlay(fx2, os.path.join(S['W'], 'tampered', 'frame'))
+    from astropy.io import fits
+    fits.writeto(T.frame_path(fx2['att'], LABEL, LST, SCOPE, NIGHTS[2], 'V'), np.zeros((8, 8), np.float32),
+                 _wcs_header(NIGHTS[2], 0.2201), overwrite=True)
+    ok, why = content('adoption', ov, cell_dir=fx2['cd'])
+    assert not ok and 'noise_jy != the frame\'s IMGRMS' in why, why
+
+
+# ---- 4. the table comparison within the position's rounding --------------------------------------------------------------
+def test_table_comparison_within_the_recorded_position_rounding_only():
+    class Fine:
+        @staticmethod
+        def removals(stokes, band, parents, frame_rms_jy, beam_deg, ra, dec, elev=None, phase_centre=None, **kw):
+            return np.ones(len(ra), bool), [f'sep {(a - 157.123444) * 1e6:.0f}' for a in ra]
+    row = dict(lst=LST, scope=SCOPE, stokes='V', date=NIGHTS[0], ra='157.12345', dec='37.20000', verdict='1',
+               frame_rms_jy='0.2', beam_deg='0.39')
+    within = []
+    assert AD.table_verdict_misses([dict(row, note='sep 6')], LST, SCOPE, FakeG, Fine, within=within) == [] and not within
+    assert AD.table_verdict_misses([dict(row, note='sep 11')], LST, SCOPE, FakeG, Fine, within=within) == [] \
+        and len(within) == 1                                # +5e-6 deg: inside the rounding cell's edge
+    miss = AD.table_verdict_misses([dict(row, note='sep 21')], LST, SCOPE, FakeG, Fine)
+    assert len(miss) == 1, miss                              # +1.5e-5 deg: outside it
+    miss = AD.table_verdict_misses([dict(row, note='sep 6', verdict='0')], LST, SCOPE, FakeG, Fine)
+    assert len(miss) == 1, miss                              # the verdict never within anything
+
+
+# ---- 5. the stage -------------------------------------------------------------------------------------------------------------
+def parsed(argv):
+    import importlib
+    from exopipe.phase3 import cli
+    mod = importlib.import_module('exopipe.phase3.steps.search')
+    sp = argparse.ArgumentParser(prog='exopipe3 search')
+    mod.add_arguments(sp)
+    cli._common(sp, mod)
+    return sp.parse_args(argv)
+
+
+def stage(fx, case, write=False, commit='0123abcd', extra=(), run_reconstruct=None):
+    """deep_step.run of `search --tier deep --stages adopt --cells CELL --stokes <S>` (cli.main's allowance key set as it sets
+    it) on the fixture: (return code or the Refusal, the run, its out)."""
+    from exopipe.phase3 import cli
+    out = os.path.join(S['W'], case, 'out')
+    args = parsed(['--tier', 'deep', '--stages', 'adopt', '--cells', CELL, '--stokes', fx['st'], '--out', out, '--cores', 'none']
+                  + (['--adopt-write'] if write else []) + list(extra))
+    cli._set_allow_key(CFG, cli._adopt_key('search', args))
+    run = record.Run('search', ['test'], out, CFG, dry_run=False)
+    run.commit = commit
+    real = (DS.resolve_published, DS.roots_table, AD.reconstruct)
+    DS.resolve_published = lambda cell, st, o: fx['att'] if (cell, st) == (CELL, fx['st']) else None
+    DS.roots_table = lambda *a, **k: {CELL: os.path.dirname(fx['cd'])}
+    if run_reconstruct:
+        AD.reconstruct = run_reconstruct
+    try:
+        try:
+            rc = DS.run(args, run)
+        except Refusal as e:
+            rc = e
+    finally:
+        DS.resolve_published, DS.roots_table, AD.reconstruct = real
+        cli._set_allow_key(CFG, None)
+    return rc, run, out
+
+
+def _unit(run):
+    assert len(run.units) == 1, [u.name for u in run.units]
+    return run.units[0]
+
+
+def _no_tmp(d):
+    return not os.path.isdir(d) or not [n for n in os.listdir(d) if '.tmp-' in n]
+
+
+def test_stage_report_only_writes_the_reconstruction_under_out_and_replaces_an_earlier_report():
+    fx = make('st_report')
+    rc, run, out = stage(fx, 'st_report')
+    u = _unit(run)
+    dst = os.path.join(out, 'adopt', fx['name'])
+    assert rc == 0 and u.status == 'done', (rc, u.status, getattr(u, 'reason', ''))
+    files = recon(fx)[0]
+    got = {k: open(os.path.join(dst, k), 'rb').read() for k in RR.overlay_files(dst)}
+    adj = lambda b: b.replace(b'"code_commit": "0123abcd"', b'"code_commit": "X"')   # the same commit by construction
+    assert {k: adj(v) for k, v in got.items()} == {k: adj(v) for k, v in files.items()}, sorted(set(got) ^ set(files))
+    assert not os.path.exists(os.path.join(S['ADOPT'], fx['name'])) and _no_tmp(os.path.dirname(dst))
+    ino = os.stat(os.path.join(dst, RR.ADOPTION_RECORD)).st_ino
+    with open(os.path.join(dst, 'stale.txt'), 'w') as fh:
+        fh.write('an earlier report')
+    rc, run, out = stage(fx, 'st_report')
+    assert rc == 0 and _unit(run).status == 'done' and not os.path.exists(os.path.join(dst, 'stale.txt')), rc
+    assert os.stat(os.path.join(dst, RR.ADOPTION_RECORD)).st_ino != ino and _no_tmp(os.path.dirname(dst))
+    res = all_content(dst, fx)
+    assert all(ok for _c, ok, _d in res), res
+
+
+def test_stage_refused_reconstruction_or_content_test_writes_nothing():
+    fx = make('st_refused')
+    _edit_rows(os.path.join(fx['rd'], 'refusals', f'{CELL}_sanity_V_excluded.csv'),
+               lambda r: r[:4] + ['260.0'] + r[5:], header=False)
+    rc, run, out = stage(fx, 'st_refused')
+    u = _unit(run)
+    assert rc == 2 and u.status == 'refused' and u.meta['adopt']['kind'] == 'v-noise-rule', (rc, u.status, u.meta)
+    assert not os.path.exists(os.path.join(out, 'adopt', fx['name'])) and _no_tmp(os.path.join(out, 'adopt'))
+    fx = make('st_content')
+    real = AD.reconstruct
+
+    def corrupt(*a, **k):
+        files, rep = real(*a, **k)
+        rel = os.path.join('transients', f'Run_{LABEL}', RR.FRAME_NOISE)
+        files[rel] = files[rel].replace(repr(RMS['V'][NIGHTS[0]]).encode(), b'0.5', 1)
+        return files, rep
+    rc, run, out = stage(fx, 'st_content', run_reconstruct=corrupt)
+    u = _unit(run)
+    assert rc == 2 and u.status == 'refused' and '[content-test]' in str(getattr(u, 'reason', '') or u.meta), \
+        (rc, u.status, getattr(u, 'reason', ''))
+    assert not os.path.exists(os.path.join(out, 'adopt', fx['name'])) and _no_tmp(os.path.join(out, 'adopt'))
+
+
+def test_stage_write_needs_the_entered_key_a_clean_tree_no_override_and_writes_once():
+    fx = make('st_write')
+    dst = os.path.join(S['ADOPT'], fx['name'])
+    rc, run, _o = stage(fx, 'st_write_nokey', write=True, extra=['--parity'])   # a parity run carries no key
+    assert isinstance(rc, Refusal) and 'need the allowance key' in str(rc) and not os.path.exists(dst), rc
+    rc, run, _o = stage(fx, 'st_write_notentered', write=True)     # the key, not entered in PRODUCTION_WRITES_ALLOWED
+    assert isinstance(rc, Refusal) and "'search:deep:adopt'" in str(rc) and not os.path.exists(dst), rc
+    allowed = CFG.paths.PRODUCTION_WRITES_ALLOWED
+    CFG.paths.PRODUCTION_WRITES_ALLOWED = dict(allowed, **{AD.ALLOW_KEY: (S['ADOPT'],)})
+    try:
+        rc, run, _o = stage(fx, 'st_write_dirty', write=True, commit='0123abcd-dirty')
+        assert isinstance(rc, Refusal) and 'dirty or unknown tree' in str(rc) and not os.path.exists(dst), rc
+        ovr = CFG.overrides
+        CFG.overrides = list(ovr) + [('search_detect.SANITY_X', 3.5, 'test')]
+        try:
+            rc, run, _o = stage(fx, 'st_write_override', write=True)
+        finally:
+            CFG.overrides = ovr
+        assert isinstance(rc, Refusal) and 'overridden' in str(rc) and not os.path.exists(dst), rc
+        rc, run, _o = stage(fx, 'st_write_ok', write=True)
+        assert rc == 0 and _unit(run).status == 'done' and os.path.isdir(dst) and _no_tmp(S['ADOPT']), rc
+        res = all_content(dst, fx)
+        assert all(ok for _c, ok, _d in res), res
+        assert DS.adopt_overlay(fx['att']) == (dst, None)
+        before = tree_sha1(dst)
+        rc, run, _o = stage(fx, 'st_write_again', write=True)
+        u = _unit(run)
+        assert rc == 2 and u.status == 'refused' and '[written-once]' in str(getattr(u, 'reason', '')), (rc, u.status)
+        assert tree_sha1(dst) == before
+    finally:
+        CFG.paths.PRODUCTION_WRITES_ALLOWED = allowed
+        shutil.rmtree(dst, ignore_errors=True)
+
+
+def test_stage_switches_and_the_cli_key():
+    from exopipe.phase3 import cli
+    fx = make('st_switch')
+    out = os.path.join(S['W'], 'st_switch', 'out')
+    for argv, needle in ((['--stages', 'preflight', '--adopt-write'], '--adopt-write is a switch of --stages adopt only'),
+                         (['--stages', 'adopt,preflight'], '--stages adopt runs alone')):
+        args = parsed(['--tier', 'deep', '--cells', CELL, '--out', out, '--cores', 'none'] + argv)
+        try:
+            DS.run(args, record.Run('search', ['test'], out, CFG, dry_run=True))
+            raise AssertionError(f'{argv}: not refused')
+        except Refusal as e:
+            assert needle in str(e), (argv, str(e))
+    args = parsed(['--tier', 'deep', '--cells', CELL, '--out', out, '--cores', 'none', '--stages', 'adopt', '--nights',
+                   NIGHTS[0]])
+    try:
+        DS.run(args, record.Run('search', ['test'], out, CFG, dry_run=True))
+        raise AssertionError('--nights: not refused')
+    except Refusal as e:
+        assert 'adopts the published attempt of a whole cell' in str(e), str(e)
+    base = ['--tier', 'deep', '--cells', CELL, '--out', out]
+    assert cli._adopt_key('search', parsed(base + ['--stages', 'adopt', '--adopt-write'])) == AD.ALLOW_KEY
+    for argv in (base + ['--stages', 'adopt'], base + ['--stages', 'adopt,preflight', '--adopt-write'],
+                 ['--tier', 'snapshot', '--cells', CELL, '--out', out, '--stages', 'adopt', '--adopt-write'],
+                 base + ['--stages', 'adopt', '--adopt-write', '--parity']):
+        assert cli._adopt_key('search', parsed(argv)) is None, argv
+    assert cli._adopt_key('catalog', parsed(base + ['--stages', 'adopt', '--adopt-write'])) is None
+    assert AD.ALLOW_KEY not in CFG.paths.PRODUCTION_WRITES_ALLOWED      # option B step 3 enters it, not this step
+    del fx
+
+
+TESTS = [test_accepted_overlay_holds_the_design_files_and_passes_every_content_test, test_record_refusals,
+         test_frames_refusals, test_admission_refusals, test_skipped_nights_are_this_stokes_under_the_newest_search_tag,
+         test_v_products_pinned_and_a_night_without_one_is_no_survivor_frame, test_backfill_refusals_keep_their_kind,
+         test_population_thinned_refusals, test_v_noise_rule_table_and_archive_refusals,
+         test_every_kind_of_the_reconstruction_is_exercised, test_the_adoption_content_test_recomputes_each_comparison,
+         test_table_comparison_within_the_recorded_position_rounding_only,
+         test_stage_report_only_writes_the_reconstruction_under_out_and_replaces_an_earlier_report,
+         test_stage_refused_reconstruction_or_content_test_writes_nothing,
+         test_stage_write_needs_the_entered_key_a_clean_tree_no_override_and_writes_once, test_stage_switches_and_the_cli_key]
+
+
+class _Excl:
+    def is_excluded(self, lst, scope, d):
+        return lst == LST and scope == SCOPE and d in S['EXCL']
+
+
+def main():
+    want = set(sys.argv[1:])
+    run = [t for t in TESTS if not want or t.__name__ in want]
+    W = tempfile.mkdtemp(prefix='exopipe3_deep_adopt_stage_', dir=os.environ.get('EXOPIPE3_TEST_SCRATCH') or None)
+    S.update(W=W, ADOPT=os.path.join(W, 'adopt'), EXCL={BEAMREF})
+    os.makedirs(S['ADOPT'])
+    real = (exclusions.load, WBA.beam_area, AD.table_inputs, ADS.nights)
+    exclusions.load = lambda *a, **k: _Excl()
+    WBA.beam_area = lambda cd, scope, lst, d: AREA.get(d)
+    AD.table_inputs = lambda: (FakeG, FakePCT)
+    ADS.nights = lambda *a, **k: ({}, {})
+    import warnings
+    from astropy.wcs import FITSFixedWarning
+    warnings.simplefilter('ignore', FITSFixedWarning)     # the fixture frames' DATE-OBS / DATE-END, completed by astropy
+    failed = 0
+    try:
+        CFG.authorize(out=W)
+        CFG.set('search_run.ADOPT_ROOT', S['ADOPT'])
+        for t in run:
+            try:
+                t()
+                print(f'PASS  {t.__name__}', flush=True)
+            except Exception as e:             # noqa: BLE001 (a failing test is reported, the others still run)
+                failed += 1
+                import traceback
+                traceback.print_exc()
+                print(f'FAIL  {t.__name__}: {type(e).__name__}: {e}', flush=True)
+    finally:
+        exclusions.load, WBA.beam_area, AD.table_inputs, ADS.nights = real
+        CFG.reset()
+        shutil.rmtree(W, ignore_errors=True)
+    print(f'{len(run) - failed}/{len(run)} passed')
+    return 1 if failed else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

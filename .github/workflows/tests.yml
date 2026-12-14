@@ -154,6 +154,8 @@ jobs:
         run: python tests/test_perhour_allowance.py
       - name: option B, step 1 - a deep append onto an adopted archived attempt (the overlay laid and compared, the record 'adopted', applied per night, the archive byte-identical, symbolic links refused)
         run: python tests/test_deep_adopted.py
+      - name: option B, step 2 - the adopt stage (the reproduction gate's refusal kinds, the adoption content test per comparison, report only by default, the write key and written once)
+        run: python tests/test_deep_adopt_stage.py
       - name: the frames-only engine refuses a 10-minute append (gate FE-10MIN-APPEND)
         run: python tests/test_frames_tenmin_append_gate.py
       - name: combined snapshot view pages p8986-p8989 (serve plan, entries, hub, stages) and the false-positive filter step (flood and alignment hides, refusals, content test)

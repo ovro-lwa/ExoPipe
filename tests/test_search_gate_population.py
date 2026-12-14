@@ -112,6 +112,12 @@ def _copy_attempt():
     os.makedirs(os.path.join(drd, 'refusals'))
     for p in glob.glob(os.path.join(rd, 'refusals', f'{CELL}_*_excluded.csv')) + [os.path.join(rd, 'v_deep_images.csv')]:
         shutil.copy2(p, os.path.join(drd, 'refusals' if '/refusals/' in p else '', os.path.basename(p)))
+    # the residual frames' NAMES (backfill membership reads one directory listing): empty files, never the frames
+    src, nights = GP.deep_resid_nights(att, rd, CELL, STOKES)
+    fr = os.path.join(dst, os.path.relpath(src, att))
+    os.makedirs(fr)
+    for p in nights.values():
+        open(os.path.join(fr, os.path.basename(p)), 'w').close()
     return att, dst
 
 
@@ -133,6 +139,16 @@ def test_real_backfill_and_verdicts():
     check(f'backfill of the published {os.path.basename(att)} (copy): accepted', r is not None, rep.get('refused'))
     if r is None:
         return
+    # residual membership (option B step 2): the archived residual frames are exactly the beam gate's survivors
+    mp = os.path.join(T, 'membership')
+    shutil.copytree(dst, mp)
+    _rdir, names = GP.deep_resid_nights(mp, glob.glob(os.path.join(mp, 'transients', 'Run_*'))[0], CELL, STOKES)
+    gone = sorted(names)[len(names) // 2]
+    os.remove(names[gone])
+    rm, repm = GP.backfill_attempt(mp, CELL, STOKES, cd, fac, mn, area, adm, lambda d: ex.is_excluded(lst, scope, d))
+    check(f'the archived residuals ({len(names)}) are the survivors: accepted with all, refused as membership without '
+          f'{gone}', rep.get('resid', {}).get('n') == len(names) and rm is None and repm.get('kind') == 'membership'
+          and gone in repm.get('refused', ''), (rep.get('resid'), repm.get('kind'), repm.get('refused')))
     drd = glob.glob(os.path.join(dst, 'transients', 'Run_*'))[0]
     GP.append(drd, [r])
     fz = GP.read(drd, lst, scope, 'beam')
