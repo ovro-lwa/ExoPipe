@@ -326,6 +326,61 @@ def test_header_gate_refuses_where_the_engine_append_would():
         shutil.rmtree(root, ignore_errors=True)
 
 
+def test_seed_upgrades_an_older_ledger_header():
+    """A published gate ledger with the pre-2026-10-17 header (GLED_COLS_V1, 28 columns: every published 10-minute search)
+    under production's size rule is not refused by the plan's gate; the seed COPY is upgraded to the engine's 38 columns,
+    the published rows padded with empty fields, after seed_state (the publish still compares the published record with
+    what was seeded); the engine then appends under it. Any other older header is still refused, an upgrade of a ledger
+    with a row of another field count refuses, and an envelope cell's V1 ledger is not upgraded (per-hour trial of 10h
+    2026-12-12: all 34 cells refused at epoch.appended_headers)."""
+    append = _engine_function('_append_locked')
+    v1 = list(ST.GLED_COLS_V1)
+    assert list(ST.GLED_COLS)[:len(v1)] == v1 and len(ST.GLED_COLS) == len(v1) + 10
+    rows = [['03h', '73MHz', 'V', '2024-12-19'] + [str(i)] * (len(v1) - 4) for i in range(3)]
+    root = tempfile.mkdtemp(prefix='perhour_seed_')
+    try:
+        rd = _published(root, record=False)
+        p = os.path.join(rd, 'v_deep_ledger.csv')
+        with open(p, 'w', newline='') as f:
+            csv.writer(f).writerows([v1] + rows)
+        before = open(p, 'rb').read()
+        assert TS.append_header_refusal(rd) is None, TS.append_header_refusal(rd)
+        dst = os.path.join(root, 'att', 'transients', LABEL_DIR)
+        TS.seed_attempt(rd, dst)
+        state = TS.seed_state(dst)
+        assert TS.upgrade_seeded_headers(dst) == [('v_deep_ledger.csv', 28, 38, 3)]
+        got = list(csv.reader(open(os.path.join(dst, 'v_deep_ledger.csv'), newline='')))
+        assert got[0] == list(ST.GLED_COLS) and got[1:] == [r + [''] * 10 for r in rows], got[:2]
+        assert open(p, 'rb').read() == before                           # the published record itself is untouched
+        assert TS.seed_changed(rd, state) is None                       # the publish's check still holds
+        assert TS.upgrade_seeded_headers(dst) == []                     # once only
+        append(os.path.join(dst, 'v_deep_ledger.csv'), list(ST.GLED_COLS),
+               [['03h', '73MHz', 'V', '2024-12-27'] + ['1'] * (len(ST.GLED_COLS) - 4)])
+        assert len(list(csv.reader(open(os.path.join(dst, 'v_deep_ledger.csv'), newline='')))) == 5
+        # a row of another field count: refused, the copy unchanged
+        with open(p, 'w', newline='') as f:
+            csv.writer(f).writerows([v1] + rows + [rows[0][:-1]])
+        TS.seed_attempt(rd, dst)
+        was = open(os.path.join(dst, 'v_deep_ledger.csv'), 'rb').read()
+        try:
+            TS.upgrade_seeded_headers(dst)
+            raise AssertionError('a ledger row with 27 fields under a 28-column header was upgraded')
+        except Exception as e:                                          # noqa: BLE001 - core.record.Refusal
+            assert type(e).__name__ == 'Refusal' and 'line 5' in str(e), e
+        assert open(os.path.join(dst, 'v_deep_ledger.csv'), 'rb').read() == was
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    root = tempfile.mkdtemp(prefix='perhour_seed_')
+    try:                                                                # an envelope cell: a V1 ledger is refused, not upgraded
+        rd = _published(root, record=True)
+        with open(os.path.join(rd, 'v_deep_ledger.csv'), 'w', newline='') as f:
+            csv.writer(f).writerows([v1] + rows)
+        assert 'v_deep_ledger.csv' in (TS.append_header_refusal(rd) or '')
+        assert TS.upgrade_seeded_headers(rd) == []
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def test_publish_file_list_carries_the_two_records():
     root = tempfile.mkdtemp(prefix='perhour_seed_')
     try:

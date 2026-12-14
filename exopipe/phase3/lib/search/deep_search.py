@@ -2302,7 +2302,12 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
     # records no own frequency is refused HERE, before any frame is published (#226 review S1: refusing inside the frame loop
     # left the nights sorted before it published); under 'fallback' (the parity config) nothing happens here - the band
     # center is counted per published frame in _frame_frequency, as before
-    _nofreq = [x for x in _nofreq if x[0] in dates]
+    # an APPEND (included_dates: the per-hour mode) builds and publishes the listed windows' frames only; the cell's earlier
+    # frames are published already and are not rewritten, so only the listed windows' stacks must carry their own frequency
+    # (the per-hour trial of 10h 2026-12-12 refused all 34 cells over 286-324 earlier night-Stokes stacks built before
+    # 2026-12-11 while the appended night's own stacks carried theirs: RESULT-20261214-PERHOUR-TENMIN-SCRATCH-FIRST-HOUR-TRIAL-10H-2026-12-12)
+    _inc = set(included_dates) if included_dates else None
+    _nofreq = [x for x in _nofreq if x[0] in dates and (_inc is None or x[0] in _inc)]
     if _nofreq:
         from exopipe.phase3.core import fallback      # WAVE2 B-30
         if fallback.policy('fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK') == 'refuse':

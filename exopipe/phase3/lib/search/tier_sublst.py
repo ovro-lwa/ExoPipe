@@ -1398,12 +1398,59 @@ def appended_headers(run_dir):
             'v_deep_images.csv': list(ST.GIMG_COLS), 'search_table_record.csv': list(ST.STR_COLS)}
 
 
+def upgradable_headers():
+    """{file name: [(older header, the engine's header it is upgraded to)]} for the per-hour seed (upgrade_seeded_headers):
+    an older header that is a PREFIX of the engine's, whose added columns are only appended. The gate ledger written before
+    2026-10-17 (GLED_COLS_V1, 28 columns: every published 10-minute search, by production's engine) lacks the 10 columns of
+    the bright-parent table's inputs (GLED_COLS_TABLE) that the engine appends since, under production's size rule
+    (GLED_COLS; a cell searched under the envelope rule has the rule's columns too and never a V1 header: not upgraded);
+    its rows are kept as they are and get those 10 columns empty (not recorded then), the night's rows get them filled."""
+    from exopipe.phase3.lib.search import tests as ST
+    return {'v_deep_ledger.csv': [(list(ST.GLED_COLS_V1), list(ST.GLED_COLS))]}
+
+
+def _upgradable(name, have, cols):
+    return any(have == old and cols == new and have == cols[:len(have)] for old, new in upgradable_headers().get(name, []))
+
+
+def upgrade_seeded_headers(run_dir):
+    """Rewrite each per-hour SEED copy under ``run_dir`` (the attempt's run directory, never the published one) whose header
+    is an upgradable older one (upgradable_headers) under the engine's header, every row padded with empty fields for the
+    added columns; a row with another field count than its old header REFUSES (the file is not what its header says).
+    Called after seed_state, so the publish still compares the published record with what was seeded (seed_changed); the
+    publish then replaces the published record and backs the old one up under <out>/_superseded/ (publish). Returns
+    [(name, old column count, new column count, rows)]."""
+    done = []
+    for name, cols in appended_headers(run_dir).items():
+        p = os.path.join(run_dir, name)
+        if not os.path.exists(p):
+            continue
+        with open(p, newline='') as f:
+            rows = list(csv.reader(f))
+        if not rows or not _upgradable(name, rows[0], cols):
+            continue
+        have = rows[0]
+        bad = [i for i, r in enumerate(rows[1:], 2) if len(r) != len(have)]
+        if bad:
+            raise refusal(f'per-hour seed: {p} has {len(bad)} row(s) whose field count is not its header\'s {len(have)} '
+                          f'(first: line {bad[0]}): its header is not upgraded and nothing is appended')
+        tmp = p + '.upgrade.tmp'
+        with open(tmp, 'w', newline='') as f:
+            w = csv.writer(f)
+            w.writerow(cols)
+            w.writerows(r + [''] * (len(cols) - len(have)) for r in rows[1:])
+        os.replace(tmp, p)
+        done.append((name, len(have), len(cols), len(rows) - 1))
+    return done
+
+
 def append_header_refusal(run_dir):
     """Why the per-hour mode cannot append the night's rows to the published records of ``run_dir``, or None. The engine
     appends under each file's own header and refuses, at the END of the search, a header that does not describe its rows
     (deep_search._append_locked: a record written by older code with another column set); an EMPTY file would receive
     rows without any header. The same test here refuses before the work. A file that does not exist is not a refusal: the
-    engine starts it."""
+    engine starts it. An upgradable older header (upgradable_headers) is not a refusal: the seed copy is upgraded
+    (upgrade_seeded_headers) before the engine appends."""
     for name, cols in appended_headers(run_dir).items():
         p = os.path.join(run_dir, name)
         if not os.path.exists(p):
@@ -1413,7 +1460,7 @@ def append_header_refusal(run_dir):
         if have is None:
             return (f'{p} is empty (no header): the engine would append the night\'s rows without one - restore the '
                     f'published record or re-search the cell (--fresh)')
-        if have != cols:
+        if have != cols and not _upgradable(name, have, cols):
             return (f'{p}: its header has {len(have)} columns, the engine writes {len(cols)} ({cols[-1]!r} last): the '
                     f'night\'s rows cannot be appended to a record written with another column set - re-search the cell '
                     f'(--fresh)')
@@ -1443,6 +1490,12 @@ def detect(run, u, plan, attempt):
                      f'the plan (the published cell was moved or removed): the engine would start new ledgers and the '
                      f'publish would leave a one-night cell - nothing is searched; run the unit again')
         plan['seed_state'] = seed_state(dst)      # compared with the published records at the publish (seed_changed)
+        up = upgrade_seeded_headers(dst)          # AFTER seed_state: an older published header, upgraded in the copy only
+        if up:
+            u.meta['upgraded_headers'] = [{'file': n, 'columns_before': a, 'columns_after': b, 'rows': k} for n, a, b, k in up]
+            for n, a, b, k in up:
+                u.note(f'per-hour seed: {n} upgraded from {a} to {b} columns in the attempt ({k} published rows kept, the '
+                       f'{b - a} added columns empty for them); the publish backs the published file up under _superseded/')
         # SPEED-UP 2026-11-11: the published parent catalogue of the cell (PyBDSF on the Robust -0.75 Master, about a minute
         # per job) is put where the engine looks for it. The engine decides: it reuses the catalogue only when its .gen.json
         # carries the md5 of the Master being searched, and rebuilds it otherwise (deep_search.py, CAT1/CAT2). The publish
