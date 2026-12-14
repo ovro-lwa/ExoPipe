@@ -318,6 +318,12 @@ class search_run(_Section):
     COLLECT_ROOTS = ('/lustre/gh/main/phase3_collect', '/data07/gh/phase3/transients')   # published-attempt resolution, newest first
                                                             # (p3s3_sources.py:26-41)
     COLLECT_LABEL = 'p3s5'                                  # <root>/<label>_collect_<node>/attempts/<cell>_<S>_<att> (p3s3_sources.py:17-18,38)
+    ADOPT_ROOT = '/lustre/gh/main/phase3_collect/p3s5_adopt'   # option B (R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED):
+                                                            # the adoption overlay of each archived attempt, <this>/<cell>_<S>_<UTC
+                                                            # tag>/, written once by the adopt stage (never into the archived
+                                                            # attempt), laid into its copy by the first append (deep_step.
+                                                            # adopt_overlay, lay_overlay). Under paths.PRODUCTION_ROOTS and
+                                                            # PRODUCTION_TREES ('/lustre/gh/main/phase3_collect')
     QUARANTINE_ROUND = 'launch-date'                        # the pre-search quarantine's round: 'launch-date' = Run_SEARCH_QUARANTINE_<UTC date
                                                             # of the launch epoch, YYYYMMDD> (production named its rounds so: P3S5_QROUND,
                                                             # p3s5_launch.sh:22, 20261004 ... 20261113); a literal names the round. A round

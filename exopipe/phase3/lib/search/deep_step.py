@@ -506,24 +506,176 @@ def md5_file(path):
     return h.hexdigest()
 
 
-def base_rules_refusal(base_attempt, rules):
+ADOPT_STAGE = 'exopipe3 search --tier deep --stages adopt'     # option B: the stage that writes an archived attempt's overlay
+
+
+def base_rules_refusal(base_attempt, rules, overlay=None):
     """B-02: one attempt, one set of removal rules, of one version - None when an append under ``rules`` may extend
     ``base_attempt``, else the refusal's words (an attempt without the step's record counts as 'production', an unreadable
-    record refuses: removal_rules.attempt_rules)."""
+    record refuses: removal_rules.attempt_rules). Option B (R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED): a base whose
+    record is {'adopted', RULES_VERSION} - or an archived production attempt with its adoption ``overlay`` (adopt_overlay), which
+    then counts as adopted - takes an append under {'once-in-search', RULES_VERSION} only; any other pair refuses. A production
+    base without an overlay refuses naming the adopt stage (the published attempts are adopted, never re-searched); an
+    adopted base at another rules version refuses: re-adopt."""
     from exopipe.phase3.lib.search import removal_rules as RR
+    name = os.path.basename(base_attempt.rstrip('/'))
     try:
         have = RR.attempt_rules(base_attempt)
+        if overlay is not None:
+            if have != {'rules': 'production', 'version': None}:
+                return (f'{name} has its own rules record ({have["rules"]!r}, version {have["version"]}) and an adoption overlay '
+                        f'{overlay}: an overlay adopts an archived production attempt only - REFUSING')
+            have = RR.attempt_rules(overlay)
+            if have['rules'] != 'adopted':
+                return f'the adoption overlay {overlay} of {name} records {have["rules"]!r}, not \'adopted\' - REFUSING'
     except RuntimeError as e:
         return str(e)
     want = RR.rules_record(rules)
     if have == want:
         return None
+    if have['rules'] == 'adopted':
+        if want['rules'] != 'once-in-search':
+            return (f'{name} is adopted (its nights judged by the catalog under the rules {have["version"]}); an append under '
+                    f'{want["rules"]!r} would mix the rules in one attempt - the nights appended to an adopted attempt are '
+                    f'searched under search_detect.REMOVAL_RULES once-in-search only')
+        if have['version'] == want['version']:
+            return None                                   # the one pair option B adds
+        return (f'{name} was adopted at the rules version {have["version"]}; an append under {want["rules"]!r} (version '
+                f'{want["version"]}) would judge one attempt by two versions - re-adopt its archived attempt ({ADOPT_STAGE})')
+    if have['rules'] == 'production' and want['rules'] == 'once-in-search':
+        c = _cfg()
+        return (f'{name} was searched under production\'s rules and has no adoption overlay '
+                f'({os.path.join(c.search_run.ADOPT_ROOT, name)}); an append under {want["rules"]!r} (version '
+                f'{want["version"]}) would mix the rules in one attempt - adopt it first ({ADOPT_STAGE}; option B: a '
+                f'published attempt is adopted, not re-searched)')
     # the --set advice only when it can succeed: this code, under the base's rules, writes exactly the base's record
     fits = have['rules'] != want['rules'] and have == RR.rules_record(have['rules'])
-    return (f'{os.path.basename(base_attempt.rstrip("/"))} was searched under search_detect.REMOVAL_RULES {have["rules"]!r} '
+    return (f'{name} was searched under search_detect.REMOVAL_RULES {have["rules"]!r} '
             f'(version {have["version"]}); an append under {want["rules"]!r} (version {want["version"]}) would mix the rules in '
             f'one attempt - ' + (f'run it with --set search_detect.REMOVAL_RULES={have["rules"]}, or ' if fits else '')
             + 're-search the cell (--fresh)')
+
+
+def adopt_overlay(base_attempt):
+    """Option B: the adoption overlay of an archived attempt - (overlay directory, None); (None, None) when there is none at
+    search_run.ADOPT_ROOT/<attempt name>; (None, the refusal's words) when one is there and is not this attempt's as adopted:
+    the overlay is a directory (not a link), its adoption.json (removal_rules.read_adoption) names exactly this archived
+    attempt and this overlay, every overlay file is as adopted (removal_rules.overlay_mismatches: written once, never
+    rewritten), and the archived attempt's record files are as adopted (removal_rules.adoption_mismatches - the archive is
+    never written; checked again before the copy, stage_detect). Read only."""
+    from exopipe.phase3.lib.search import removal_rules as RR
+    name = os.path.basename(base_attempt.rstrip('/'))
+    ov = os.path.join(_cfg().search_run.ADOPT_ROOT, name)
+    if not os.path.lexists(ov):
+        return None, None
+    if os.path.islink(ov) or not os.path.isdir(ov):
+        return None, f'the adoption overlay {ov} of {name} is a symbolic link or not a directory - REFUSING'
+    try:
+        ad = RR.read_adoption(ov)
+    except RuntimeError as e:
+        return None, str(e)
+    if os.path.realpath(ad['archived_attempt']) != os.path.realpath(base_attempt):
+        return None, (f'the adoption overlay {ov} names the archived attempt {ad["archived_attempt"]}, not {base_attempt} - '
+                      f'REFUSING (an overlay adopts exactly one attempt)')
+    if os.path.realpath(ad['overlay']) != os.path.realpath(ov):
+        return None, f'the adoption overlay {ov} records its overlay as {ad["overlay"]} - REFUSING'
+    bad = RR.overlay_mismatches(ad, ov)
+    if bad:
+        return None, (f'the adoption overlay {ov} differs from its {RR.ADOPTION_RECORD} on {len(bad)} file(s): '
+                      + '; '.join(bad[:3]) + ' - REFUSING (an overlay is written once, never rewritten)')
+    bad = RR.adoption_mismatches(ad, base_attempt)
+    if bad:
+        return None, (f'the archived attempt {base_attempt} differs from its adoption ({ov}/{RR.ADOPTION_RECORD}) on '
+                      f'{len(bad)} record file(s): ' + '; '.join(bad[:3]) + f' - REFUSING (re-adopt it: {ADOPT_STAGE})')
+    return ov, None
+
+
+def _same_bytes(a, b):
+    """True when the files ``a`` and ``b`` hold the same bytes (compared block by block)."""
+    with open(a, 'rb') as fa, open(b, 'rb') as fb:
+        while True:
+            x, y = fa.read(1 << 20), fb.read(1 << 20)
+            if x != y:
+                return False
+            if not x:
+                return True
+
+
+def lay_overlay(overlay, attempt, label):
+    """Option B, the first append onto an adopted archived attempt: lay the overlay's files into the staged copy ``attempt`` at
+    their own paths (laid out like an attempt: RULES_RECORD, ADOPTION_RECORD and REPRODUCTION_RECORD at its top, the rest
+    under transients/Run_<label>/ - what stage_publish carries): the copied archived records compared with adoption.json's
+    sha1s first (laying never replaces one of them, so the comparison holds after it - an overlay's refusals/*.csv would
+    otherwise count as a record added since the adoption), then each laid file byte-compared with the overlay's. Refuses
+    (record.Refusal) an overlay file elsewhere, one the copy already holds (an overlay never replaces a record of the archived
+    attempt), a linked directory on a laid file's path, an overlay that is no longer as adopted, and any difference. Returns
+    the laid paths (relative). The overlay and the archived attempt are only read."""
+    from exopipe.phase3.core.record import Refusal
+    from exopipe.phase3.lib.search import removal_rules as RR
+    ad = RR.read_adoption(overlay)
+    bad = RR.overlay_mismatches(ad, overlay)
+    if bad:
+        raise Refusal(f'the adoption overlay {overlay} differs from its {RR.ADOPTION_RECORD}: ' + '; '.join(bad[:3])
+                      + ' - REFUSING (an overlay is written once, never rewritten)')
+    rels = RR.overlay_files(overlay)
+    top = (RR.RULES_RECORD, RR.ADOPTION_RECORD, RR.REPRODUCTION_RECORD)
+    run = os.path.join('transients', f'Run_{label}') + os.sep
+    out = [r for r in rels if not (r in top or r.startswith(run))]
+    if out:
+        raise Refusal(f'the adoption overlay {overlay} holds {out[:3]} outside {list(top)} and {run} - REFUSING (a laid file '
+                      f'would not be published with the attempt)')
+    have = [r for r in rels if os.path.lexists(os.path.join(attempt, r))]
+    if have:
+        raise Refusal(f'the archived attempt copied into {attempt} already holds {have[:3]} of its adoption overlay {overlay} - '
+                      f'REFUSING (an overlay never replaces a record of the archived attempt)')
+    linked = sorted({os.path.join(attempt, *r.split(os.sep)[:i]) for r in rels for i in range(1, r.count(os.sep) + 1)
+                     if os.path.islink(os.path.join(attempt, *r.split(os.sep)[:i]))})
+    if linked:                                  # a laid file would be written through the link, into what it points to
+        raise Refusal(f'{len(linked)} director(ies) of the staged copy {attempt} are symbolic links: {linked[:3]} - REFUSING '
+                      f'(the overlay would be laid through them, into the archived attempt)')
+    bad = RR.adoption_mismatches(ad, attempt)
+    if bad:
+        raise Refusal(f'the copy {attempt} of the archived attempt {ad["archived_attempt"]} differs from its adoption on '
+                      f'{len(bad)} record file(s): ' + '; '.join(bad[:3]) + ' - REFUSING')
+    for r in rels:
+        dst = os.path.join(attempt, r)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copyfile(os.path.join(overlay, r), dst)
+    diff = [r for r in rels if os.path.islink(os.path.join(attempt, r))
+            or not _same_bytes(os.path.join(overlay, r), os.path.join(attempt, r))]
+    if diff:
+        raise Refusal(f'{len(diff)} file(s) laid from the adoption overlay {overlay} into {attempt} differ from the overlay\'s: '
+                      f'{diff[:3]} - REFUSING')
+    return rels
+
+
+APPEND_RECORDS = ('master_catalog.csv', 'v_deep_ledger.csv', 'v_deep_images.csv', 'search_table_record.csv', 'frame_noise.csv',
+                  'table_pulsar_decisions.csv', 'gate_population.csv')   # in transients/Run_<label>/: what the engine appends to
+
+
+def append_links(attempt, label, item):
+    """The paths of a staged append ``attempt`` that are symbolic links where the engine or this step write - a link there
+    would write through into the attempt it was copied from (option B: into the archive). Checked: every component of the
+    paths of the records the engine appends to (APPEND_RECORDS, each refusals/ and sigstack/ file), of the directories it
+    writes new files in (refusals, sigstack, candidates, the residual frames' Run_<label>/<iresid|vresid>/<cell>/), and of
+    the attempt's own files this step and the engine write (the rules and adoption records, the cell log, the archive
+    record, the PB-missing record). [] = none."""
+    from exopipe.phase3.lib.search import removal_rules as RR
+    rd = os.path.join('transients', f'Run_{label}')
+    rels = [os.path.join(rd, n) for n in APPEND_RECORDS + ('refusals', 'sigstack', 'candidates')]
+    rels += [os.path.join(f'Run_{label}', s, item.cell) for s in ('iresid', 'vresid')]
+    rels += [RR.RULES_RECORD, RR.ADOPTION_RECORD, RR.REPRODUCTION_RECORD, f'{item.cell}.log', ARCHIVE_RECORD,
+             f'pbcorr_missing_{item.lst}_{item.scope}.csv']
+    for sub in ('refusals', 'sigstack'):
+        rels += [os.path.relpath(p, attempt) for p in sorted(glob.glob(os.path.join(attempt, rd, sub, '*')))]
+    hit = set()
+    for r in rels:
+        parts = r.split(os.sep)
+        for i in range(1, len(parts) + 1):
+            p = os.path.join(attempt, *parts[:i])
+            if os.path.islink(p):
+                hit.add(p)
+    return sorted(hit)
 
 
 def size_rule_frames():
@@ -789,17 +941,25 @@ def preflight(item, ctx, u=None, fix=False, resume_probe=False):
                         f're-search of the cell (search --tier deep --cells {item.cell} --fresh), never appended '
                         f'(R-SIGMA-STACK-INCLUDES-THE-RE-ADMITTED-EPOCH-BACKFILL-BY-RE-SEARCH)'] if readm else [])))
             # B-02: one attempt, one set of removal rules - an append runs under the rules its base was searched under (an
-            # attempt without the step's record: 'production'; Gregg 2026-10-14: per-hour updates on Run_P3S5 under
-            # REMOVAL_RULES=production until the full re-search)
+            # attempt without the step's record: 'production'). Option B (R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED,
+            # chosen over the 2026-10-14 interim "per-hour updates on Run_P3S5 under REMOVAL_RULES=production until the full
+            # re-search"): an archived production attempt with its adoption overlay (search_run.ADOPT_ROOT/<attempt name>,
+            # adopt_overlay) counts as adopted, and an adopted base takes an append under 'once-in-search' at its rules
+            # version; stage_detect lays the overlay into the staged copy (the archived attempt is never written)
             from exopipe.phase3.lib.search import removal_rules as RR
             try:
                 rules = RR.search_rules(c.search_detect.REMOVAL_RULES)
             except RuntimeError as e:
                 raise Refusal(str(e))
-            why = base_rules_refusal(b, rules)
-            f['gates'].append(('B-02 removal rules of the base attempt', why is None, why or f'{rules}, as the base'))
+            ov, why = adopt_overlay(b)
+            if why is None:
+                why = base_rules_refusal(b, rules, overlay=ov)
+            f['gates'].append(('B-02 removal rules of the base attempt', why is None, why or (
+                f'{rules} onto the base adopted by its overlay {ov}' if ov
+                else f'{rules} onto the base\'s {RR.attempt_rules(b)["rules"]}')))
             if why:
                 raise Refusal(f'{item.cell} {item.stokes}: {why}')
+            f['adopt_overlay'] = ov
             why = base_size_refusal(b, ctx['label'])                             # the size / axis rule of the base attempt
             f['gates'].append(('size rule of the base attempt', why is None, why or f'{c.search_detect.SIZE_RULE}, as the base'))
             if why:
@@ -894,6 +1054,9 @@ def input_paths(item, f):
     small = [p for p in small if p and os.path.exists(p)]
     if f.get('base_attempt'):
         small += sorted(glob.glob(os.path.join(f['base_attempt'], 'transients', 'Run_*', '*.csv')))
+    if f.get('adopt_overlay'):                  # option B: the overlay the append lays into its copy (every file of it)
+        from exopipe.phase3.lib.search import removal_rules as RR
+        small += [os.path.join(f['adopt_overlay'], r) for r in RR.overlay_files(f['adopt_overlay'])]
     big = (sorted(glob.glob(os.path.join(base, 'subtracted', f'*_sub_{item.scope}.fits')))
            + sorted(glob.glob(os.path.join(cf, 'loo', f'*_loo_*_{item.scope}.fits'))))
     return small, big
@@ -922,7 +1085,8 @@ def print_plan(item, f, stages, ctx):
                      f'{len(f["dates_i"])} epochs (I), {len(f["dates_v"])} (V); admitted {len(f["admitted"])}; '
                      f'excluded now {f["excluded_now"] or "none"}')
         if f.get('included'):
-            lines.append(f'   incremental: nights {",".join(f["included"])} appended to {f["base_attempt"]}')
+            lines.append(f'   incremental: nights {",".join(f["included"])} appended to {f["base_attempt"]}'
+                         + (f' (adopted: its overlay {f["adopt_overlay"]} laid into the copy)' if f.get('adopt_overlay') else ''))
         lines.append(f'   flow cache: {f["flow_state"]} ({f["n_flows"]} flows) in {f["cell_work"]}; GPU here: {f["gpu"]}')
         lines.append(f'   attempt staged under {ctx["attempts"]}/{item.cell}_{item.stokes}_<UTC>/, published to '
                      f'{ctx["out"]}/attempts/; archive copies -> {ctx["archive_root"]}')
@@ -1047,8 +1211,22 @@ def stage_detect(u, item, ctx, f):
     if os.path.exists(attempt):
         raise RuntimeError(f'{attempt} exists (two units in one second?)')
     if item.mode == 'incremental':
+        ov = f.get('adopt_overlay')               # option B: the archived attempt's adoption overlay (preflight: adopt_overlay)
+        if ov:                                    # the archive as adopted, checked again right before the copy
+            from exopipe.phase3.lib.search import removal_rules as _RRa
+            bad = _RRa.adoption_mismatches(_RRa.read_adoption(ov), f['base_attempt'])
+            if bad:
+                raise Refusal(f'{item.cell} {item.stokes}: the archived attempt {f["base_attempt"]} differs from its adoption '
+                              f'({ov}) on {len(bad)} record file(s): ' + '; '.join(bad[:3]) + ' - REFUSING')
         shutil.copytree(f['base_attempt'], attempt, symlinks=True,
                         ignore=shutil.ignore_patterns('fit_positions*', 'verify_report*', '*.lock'))
+        links = append_links(attempt, label, item)
+        if links:                                 # a write there would go through the link, into the base (the archive)
+            raise Refusal(f'{item.cell} {item.stokes}: {len(links)} path(s) of the staged copy {attempt} that the search writes '
+                          f'are symbolic links: {links[:3]} - REFUSING (the append would write through them into '
+                          f'{f["base_attempt"]})')
+        if ov:                                    # the first append: the overlay's records laid into the copy, compared
+            u.meta['adoption'] = dict(overlay=ov, archived_attempt=f['base_attempt'], laid=lay_overlay(ov, attempt, label))
         main_log = os.path.join(attempt, f'{item.cell}.log')
         if os.path.exists(main_log):
             shutil.copy2(main_log, os.path.join(attempt, f'{item.cell}.base.log'))
@@ -1078,7 +1256,18 @@ def stage_detect(u, item, ctx, f):
     t_detect = time.time()
     u.meta.update(attempt_staged=attempt, engine_env={k: v for k, v in env.items() if k.startswith(('P3_', 'DEEP_'))})
     from exopipe.phase3.lib.search import removal_rules as _RR                    # B-02: the rules this attempt ran (step 3a),
-    u.meta['removal_rules'] = _RR.write_attempt_rules(attempt, env[_RR.RULES_ENV])  # in the attempt and the unit record (an
+    try:                                                                           # option B: an append onto an adopted base keeps
+        carried = _RR.attempt_rules(attempt) if item.mode == 'incremental' else None   # the BASE's record ('adopted': carried
+    except RuntimeError as e:                                                      # from it or laid from its overlay), never the
+        raise Refusal(f'{item.cell} {item.stokes}: {e}')                           # engine's value - that would relabel its
+    if carried and carried['rules'] == 'adopted':                                  # production nights as searched in-search
+        if env[_RR.RULES_ENV] != 'once-in-search' or carried['version'] != _RR.RULES_VERSION:
+            raise Refusal(f'{item.cell} {item.stokes}: an append onto the adopted {os.path.basename(f["base_attempt"])} (rules '
+                          f'version {carried["version"]}) under {env[_RR.RULES_ENV]!r} at {_RR.RULES_VERSION} - REFUSING '
+                          f'(base_rules_refusal)')
+        u.meta['removal_rules'] = carried
+    else:
+        u.meta['removal_rules'] = _RR.write_attempt_rules(attempt, env[_RR.RULES_ENV])  # in the attempt and the unit record (an
                                                                                    # append reads its base's: preflight)
     try:
         res = legacy.run(_CHILD_MODULE, ['--child', spec_path], python=c.search.ENGINE_PYTHON, module=True, env=env, cwd=attempt,
@@ -1110,7 +1299,7 @@ def stage_detect(u, item, ctx, f):
                 why = line.strip()
                 break
         raise NoInput(f'{item.cell} {item.stokes}: the engine searched nothing ({why or "no image row written"})')
-    if u.meta['removal_rules']['rules'] == 'once-in-search':            # B-02 step 3b: the noise each frame was judged with
+    if u.meta['removal_rules']['rules'] in ('once-in-search', 'adopted'):   # B-02 step 3b: the noise each frame was judged with
         fn_after = sum(1 for _ in open(fn)) if os.path.exists(fn) else 0
         if fn_after <= fn_before:
             raise Refusal(f'{item.cell} {item.stokes}: searched under the B-02 rules ({u.meta["removal_rules"]["version"]}) and the '
@@ -1434,7 +1623,8 @@ def stage_publish(u, item, ctx, f, sides=()):
     from exopipe.phase3.lib.search import removal_rules as RR
     names = [f'Run_{label}', 'transients', f'{item.cell}.log', f'{item.cell}.base.log', f'{item.cell}.inc.log',
              'fit_positions.csv', 'fit_positions_summary.json', f'pbcorr_missing_{item.lst}_{item.scope}.csv',
-             RR.RULES_RECORD]                    # B-02: the rules the attempt was searched under (an append reads its base's)
+             RR.RULES_RECORD,                    # B-02: the rules the attempt was searched under (an append reads its base's)
+             RR.ADOPTION_RECORD, RR.REPRODUCTION_RECORD]   # option B: an adopted attempt's adoption, carried into every append
     done = []
     try:
         for n in names:

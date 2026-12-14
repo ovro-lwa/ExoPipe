@@ -851,10 +851,12 @@ def verdicts_applied_as_ruled(path, tier='deep', **ctx):
     the epoch grammar, verdict and applied 0/1; a cut verdict carries the table's cut note ('table: parent S=...', not an
     exemption) and positive inputs, a kept one no note or an exemption's; applied as the attempt was searched - deep under
     production's rules 0 (record-only: the publish conformance applies the table once, with its derivation inputs), deep under
-    the B-02 rules ('once-in-search', the attempt's search_rules.json) 1 (the search is the table's one application), the
-    10-minute tier (tier 'sublst') 1; every row has its detection's gate-ledger row, and on the nights the record holds the
-    ledger's 'table' rows are exactly its applied cut verdicts (Stokes, night, pixel; an append's base searched before the
-    record existed has ledger rows the record cannot hold)."""
+    the B-02 rules ('once-in-search', the attempt's search_rules.json) 1 (the search is the table's one application), deep
+    'adopted' (option B) per night - 0 on the adopted nights its adoption.json lists for the row's Stokes (searched under
+    production's rules), 1 on the others (appended under 'once-in-search') - the 10-minute tier (tier 'sublst') 1; every row
+    has its detection's gate-ledger row, and on the nights the record holds the ledger's 'table' rows are exactly its applied
+    cut verdicts (Stokes, night, pixel; an append's base searched before the record existed has ledger rows the record cannot
+    hold)."""
     import collections
     cols, rows = _rows(path)
     if cols != STR_COLS:
@@ -864,11 +866,16 @@ def verdicts_applied_as_ruled(path, tier='deep', **ctx):
     if len(cells) > 1:
         probs.append(f'{len(cells)} cells in one record: {cells[:3]}')
     want = '1' if tier == 'sublst' else None
+    adopted = None                              # option B: {Stokes: the adopted nights} of an 'adopted' attempt
     att = attempt_of(path)
     if want is None and att:
         from exopipe.phase3.lib.search import removal_rules as RR
         try:
-            want = '1' if RR.attempt_rules(att)['rules'] == 'once-in-search' else '0'
+            rules = RR.attempt_rules(att)['rules']
+            if rules == 'adopted':
+                adopted = {st: set(ds) for st, ds in RR.read_adoption(att)['adopted_nights'].items()}
+            else:
+                want = '1' if rules == 'once-in-search' else '0'
         except RuntimeError as e:
             probs.append(str(e))
     applied_cuts, nights = collections.Counter(), set()
@@ -887,6 +894,11 @@ def verdicts_applied_as_ruled(path, tier='deep', **ctx):
             probs.append(f'{k}: kept with a note that is not an exemption ({r["note"][:60]!r})')
         if want is not None and r['applied'] != want:
             probs.append(f'{k}: applied {r["applied"]}, the attempt\'s rules apply {want}')
+        elif adopted is not None:
+            w = '0' if r['date'] in adopted.get(r['stokes'], ()) else '1'
+            if r['applied'] != w:
+                probs.append(f'{k}: applied {r["applied"]}, {w} on ' + ('an adopted night (searched under production\'s rules)'
+                             if w == '0' else 'a night appended to the adopted attempt (searched under \'once-in-search\')'))
         if r['verdict'] == '1' and r['applied'] == '1':
             applied_cuts[(r['stokes'], r['date'], r['pix_x'], r['pix_y'])] += 1
     if not rows:
@@ -910,7 +922,9 @@ def verdicts_applied_as_ruled(path, tier='deep', **ctx):
     if probs:
         return _fail(probs, len(rows))
     return True, len(rows), (f'{len(rows)} verdicts, {sum(r["verdict"] == "1" for r in rows)} cut, '
-                             f'{sum(r["applied"] == "1" for r in rows)} applied')
+                             f'{sum(r["applied"] == "1" for r in rows)} applied'
+                             + (f'; {sum(1 for r in rows if r["date"] in adopted.get(r["stokes"], ()))} on adopted nights'
+                                if adopted is not None else ''))
 
 
 # ---- candidate stamps -------------------------------------------------------------------------------------------------------
