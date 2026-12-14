@@ -213,8 +213,13 @@ PERHOUR_FREE_ARGS = ('out', 'work', 'set', 'config', 'ruling_for', 'dry_run', 'r
 # stage list or tree, --parity or an injection. Like a per-hour key it opens nothing until it enters
 # paths.PRODUCTION_WRITES_ALLOWED in a pull request citing its check. 'masters:deep:build-stats': the build statistics of
 # each deep cell (<cell>/coadd_final/build_stats.json) that the per-hour admission reads (cutover row 5); without --fresh the
-# stage refuses a cell that has a record, so the backfill only adds files.
-PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', '--stages', 'build-stats'))}
+# stage refuses a cell that has a record, so the backfill only adds files. 'search:sublst:gate-backfill': the frozen gate
+# populations of each published 10-minute attempt (<attempt>/transients/Run_<label>/gate_population.csv) that a per-hour
+# append is judged by (R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS (2): published attempts get a backfill row); the stage
+# appends only rows its reconstruction accepted, leaves an attempt holding them as it is and refuses one holding others.
+PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', '--stages', 'build-stats')),
+                     'search:sublst:gate-backfill': ('search', ('--tier', 'sublst', '--stages', 'gate-backfill',
+                                                                '--gate-backfill-write'))}
 BACKFILL_FREE_ARGS = PERHOUR_FREE_ARGS + ('cells', 'lsts', 'scopes', 'exclude_cells')
 
 

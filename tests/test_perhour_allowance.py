@@ -181,7 +181,13 @@ def g_flow_admit(path):                   # flow --tier deep --stages admit: its
     return refuses(FD.refuse_admit_flow_dir, 'test', path)
 
 
-GUARDS = [g_out, g_frames_sublst, g_search_sublst, g_flow_lock, g_serve_register, g_deep_inplace, g_search_deep, g_flow_admit]
+def g_gate_backfill(path):               # search --tier sublst --stages gate-backfill --gate-backfill-write (gate G3)
+    from exopipe.phase3.lib.search import tier_sublst as ST
+    return ST.gate_backfill_write_refusal(path)
+
+
+GUARDS = [g_out, g_frames_sublst, g_search_sublst, g_flow_lock, g_serve_register, g_deep_inplace, g_search_deep, g_flow_admit,
+          g_gate_backfill]
 # the guards of the deep admission's writes (masters admit-prep / admit, flow admit, build-stats; the --out guard)
 DEEP_GUARDS = [g_out, g_flow_lock, g_deep_inplace, g_flow_admit]
 
@@ -292,7 +298,8 @@ def _paths():
 
 def test_as_committed_only_the_entered_keys_open():
     """The per-hour keys entered so far, each after its scratch check (2026-12-14: frames, flow and search of the 10-minute
-    tier; the deep admission's masters and flow keys, with the build-statistics backfill key), open only their own roots
+    tier; the deep admission's masters and flow keys, with the build-statistics backfill key; the 10-minute gate-population
+    backfill key), open only their own roots
     (and frames its one OPS file); every other key, and a run with none, is refused everywhere."""
     from exopipe.phase3.lib.masters import tier_sublst as MT
     entered = {k: v for k, v in CFG.paths.PRODUCTION_WRITES_ALLOWED.items() if k.endswith(':epoch')}
@@ -303,14 +310,15 @@ def test_as_committed_only_the_entered_keys_open():
                        'flow:sublst:epoch': (CFG.paths.SUBLST_ROOT,),
                        'search:sublst:epoch': (CFG.paths.SUBLST_ROOT,)}, entered
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('masters:deep:build-stats') == deep
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('search:sublst:gate-backfill') == (CFG.paths.SUBLST_ROOT,)
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES == {'frames:sublst:epoch': (MT.nonmember_file(),)}
     assert 'paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES' in __import__('exopipe.phase3.config.shared', fromlist=['x']).PROTECTED
     sub, tra = _paths()
-    tenmin = {'frames:sublst:epoch', 'flow:sublst:epoch', 'search:sublst:epoch'}
+    tenmin = {'frames:sublst:epoch', 'flow:sublst:epoch', 'search:sublst:epoch', 'search:sublst:gate-backfill'}
     admit = {'masters:deep:epoch', 'flow:deep:epoch', 'masters:deep:build-stats'}
     cells = [os.path.join(CFG.paths.COADD_SB_ROOT, '10h_41MHz', d) for d in ('admit/flow', 'subtracted', 'coadd_final')]
     gen = os.path.join(CFG.masters.DEEP_GEN_ROOT, '_records')
-    for key in [None] + sorted(set(WANT_KEYS)) + ['masters:deep:build-stats']:
+    for key in [None] + sorted(set(WANT_KEYS)) + ['masters:deep:build-stats', 'search:sublst:gate-backfill']:
         with allowance(key=key, committed=True):
             assert CFG.run_writes_allowed(sub) == (key in tenmin) and not CFG.run_writes_allowed(tra), key
             assert CFG.run_writes_allowed(MT.nonmember_file()) == (key == 'frames:sublst:epoch'), key
@@ -345,6 +353,29 @@ def test_the_build_stats_backfill_key():
               ['flow', '--tier', 'deep', '--stages', 'admit']):
         assert backfill_key_of(a) is None, a
     assert k not in WANT_KEYS and all(backfill_key_of(a) is None for a in chain_commands())
+
+
+def test_the_tenmin_gate_backfill_key():
+    """cli.PERHOUR_BACKFILLS: `search --tier sublst --stages gate-backfill --gate-backfill-write` over any cell selection, with
+    the free arguments, has the key 'search:sublst:gate-backfill'; the report-only form (no --gate-backfill-write, which
+    writes nothing under a production root), another arm, another stage list, --epochs, --parity or an injection does not.
+    The key is no chain step's."""
+    k = 'search:sublst:gate-backfill'
+    base = ['search', '--tier', 'sublst', '--stages', 'gate-backfill', '--gate-backfill-write']
+    assert backfill_key_of(base) == k
+    for extra in (['--cells', '10h_41MHz_I'], ['--lsts', '00h,01h'], ['--cells', '10h_*', '--workers', '4'],
+                  ['--out', '/x/y', '--resume', '--dry-run'], ['--set', 'runner.POLL_S=5', '--cores', 'none']):
+        assert backfill_key_of(base + extra) == k, extra
+        assert key_of(base + extra) is None, extra                       # not a per-hour chain step
+    for a in (base[:-1], base[:-1] + ['--cells', '10h_41MHz_I'], base + ['--sublst-arm', 'A'],
+              base + ['--sublst-arm', 'B'],                              # an explicit arm is another form (no key)
+              ['search', '--tier', 'sublst', '--stages', 'gate-backfill,preflight', '--gate-backfill-write'],
+              base + ['--epochs', ITEM], base + ['--parity', '--out', '/x/y'], base + ['--injected', '--out', '/x/y'],
+              ['search', '--tier', 'deep', '--stages', 'gate-backfill', '--gate-backfill-write'],
+              ['search', '--tier', 'sublst', '--cells', '10h_41MHz_I']):
+        assert backfill_key_of(a) is None, a
+    assert k not in WANT_KEYS and all(backfill_key_of(a) is None for a in chain_commands())
+    assert backfill_key_of(['masters', '--tier', 'deep', '--stages', 'build-stats']) == 'masters:deep:build-stats'
 
 
 def test_a_write_is_allowed_only_under_the_keys_roots():
@@ -600,7 +631,7 @@ def test_the_ten_minute_size_rule_of_the_chain():
 
 
 TESTS = [test_the_key_names_exactly_the_chain_steps, test_an_override_of_the_chain_never_makes_a_command_a_chain_step,
-         test_as_committed_only_the_entered_keys_open, test_the_build_stats_backfill_key,
+         test_as_committed_only_the_entered_keys_open, test_the_build_stats_backfill_key, test_the_tenmin_gate_backfill_key,
          test_a_keyed_run_never_repoints_a_path,
          test_a_write_is_allowed_only_under_the_keys_roots,
          test_a_non_epoch_run_of_the_same_step_still_refuses, test_ops_and_clv15_never_except_the_exact_files,
