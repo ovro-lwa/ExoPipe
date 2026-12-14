@@ -100,6 +100,30 @@ def fits_implied_size(path):
         os.close(fd)
 
 
+def fits_cut_short(path):
+    """None when a FITS file (plain or tile-compressed) holds at least one HDU and exactly the bytes its headers promise, else
+    the reason. funpack -S exits 0 on a tile-compressed file cut short and writes zeros for the missing tiles, so its exit
+    status does not prove a frame whole (FINDING-20261214-FLEET-STAGING-GATE-PASSES-TRUNCATED-FRAMES-FUNPACK-EXIT-0: an archived
+    82 MHz frame of 6,291,456 bytes whose headers imply 6,667,200 decompressed with exit 0, its last 90 of 3,122 rows zeros). An
+    empty file implies 0 bytes in 0 HDUs and is refused too. Header blocks only, ordinary reads (fits_implied_size)."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError as e:
+        return f'unreadable ({e})'
+    try:
+        size = os.fstat(fd).st_size
+        implied, nhdu = _implied_size(fd, size)
+    except (OSError, ValueError) as e:
+        return f'{e}'
+    finally:
+        os.close(fd)
+    if nhdu == 0:
+        return f'no HDU ({size} bytes)'
+    if size != implied:
+        return f'{size} bytes on disk != {implied} bytes its {nhdu} HDU header(s) imply ({size - implied:+d})'
+    return None
+
+
 def fsync_fd(fd):
     """fsync an open descriptor, the one fsync of core (record writes, settle_fits). OSError propagates: Linux reports a
     writeback error the writer never saw (pages a Lustre eviction discarded) to the next fsync of the file, a new descriptor's

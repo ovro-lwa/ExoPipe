@@ -660,6 +660,22 @@ def test_snapshot_engines():
     st0 = records(os.path.join(T, 'snapout0')).get(f'{CELL}_stage', {})
     check('N-G2: a cell with no Phase-1 frame refuses the stage (cube pass :61)', rc == 2 and st0.get('status') == 'refused'
           and 'N-G2' in st0.get('reason', ''), f'{rc} {st0.get("reason")} {o[-300:]}')
+    p1c = os.path.join(T, 'phase1_cut')                 # one archived .fz cut short by a 2880-byte block: funpack -S exits 0
+    shutil.rmtree(p1c, ignore_errors=True)               #   on such a frame and writes zeros for the lost tiles
+    shutil.copytree(p1, p1c)
+    fzc = sorted(glob.glob(os.path.join(p1c, SLST, SDATE, '*', '18MHz', '*', '*.fits.fz')))[0]
+    with open(fzc, 'r+b') as f:
+        f.truncate(os.path.getsize(fzc) - 2880)
+    rc, o = exopipe3('--tier', 'snapshot', '--cells', f'{CELL}_18MHz', '--snap-discovery', 'integration',
+                     '--set', f'paths.PHASE1_ROOT={p1c}', '--set', 'frames_snapshot.MIN_FREE_GB[search]=0',
+                     '--set', 'frames_snapshot.MIN_FRAMES[search]=4', '--work', os.path.join(T, 'scratch_cut'),
+                     '--out', os.path.join(T, 'snapout_cut'), '--parity', '--stages', 'stage')
+    stc = records(os.path.join(T, 'snapout_cut')).get(f'{CELL}_stage', {})
+    sdc = os.path.join(T, 'scratch_cut', CFG.frames_snapshot.STAGE_SUBDIR, CELL, '18MHz')
+    check('N-G2: a frame cut short refuses the stage by name and is not decompressed (fitsio.fits_cut_short; funpack exits 0 '
+          'on it)', rc == 2 and stc.get('status') == 'refused' and 'cut short' in stc.get('reason', '')
+          and os.path.basename(fzc) in stc.get('reason', '') and not os.path.exists(os.path.join(sdc, os.path.basename(fzc)[:-3])),
+          f'{rc} {stc.get("reason")} {o[-300:]}')
     cube = os.path.join(dest, f'{CELL}_18MHz_I_flowcube.fits')
     with open(os.path.join(dest, 'MANIFEST.txt')) as f:
         txt = f.read()

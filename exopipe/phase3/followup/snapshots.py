@@ -37,6 +37,7 @@ from astropy.io import fits
 from astropy.time import Time
 from astropy.wcs import WCS
 
+from exopipe.phase3.core import fitsio
 from . import config as C
 from . import imaging as I
 from . import resolve as R
@@ -296,7 +297,10 @@ def _copy_funpack(src, dst, retries=3):
     concurrent-IO truncation that made a single batch funpack fail with CFITSIO
     read/EOF errors (107/108) under parallel workers. Verifies the copy size,
     funpacks with -F (overwrite), and retries with a fresh re-copy. Returns the
-    funpacked `.fits` path or None. The archive `src` is never mutated.
+    funpacked `.fits` path or None. The archive `src` is never mutated. A frame whose archived file is cut short
+    (core/fitsio.fits_cut_short) returns None like a failed funpack: funpack -S/-F exits 0 on it and writes zeros for the
+    missing tiles (FINDING-20261214-FLEET-STAGING-GATE-PASSES-TRUNCATED-FRAMES-FUNPACK-EXIT-0); a deliberate deviation from
+    production, which reads such a frame with the zeros.
     funpack runs by path (config.FUNPACK); a missing binary raises instead of skipping every frame (T5 then ends in an
     escalation error, which the step refuses: G30). Deliberate deviation, not behind a config key: production's
     `conda run` on a node without the binary skips every frame ('no frames in window'); a parity run there records an
@@ -316,6 +320,8 @@ def _copy_funpack(src, dst, retries=3):
             shutil.copyfile(src, dst)
             if os.path.getsize(dst) != ssz:          # truncated copy -> retry
                 continue
+            if fitsio.fits_cut_short(dst):           # the archived frame itself is cut short (a whole copy of it): funpack
+                return None                          #   would exit 0 with zeros for the missing tiles; no retry helps
             r = subprocess.run([C.FUNPACK, '-F', dst], capture_output=True, timeout=180)
             if r.returncode == 0 and os.path.exists(fp):
                 return fp
