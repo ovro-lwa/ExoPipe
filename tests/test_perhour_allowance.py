@@ -241,6 +241,47 @@ def test_an_override_of_the_chain_never_makes_a_command_a_chain_step():
     assert line and line[0].startswith('KEY None') and '--fresh' in line[0], (r.returncode, r.stdout[-800:], r.stderr[-800:])
 
 
+def test_a_keyed_run_never_repoints_a_path():
+    """cli.main: a run holding an allowance key refuses a --set / --config override that re-points a path (any paths.* key,
+    any value naming a path - the cell tree into the generation root the key also opens, the install lock to a private one;
+    PR #237 review) with exit 2 before the step runs; a plain override passes; the same overrides pass for a command form
+    without the key. The step is stubbed; every --out is scratch."""
+    out = os.path.join(SCRATCH, 'perhour_allowance_repoint_out')
+    admit = [a for a in chain_commands() if a[0] == 'masters' and 'admit' in a][0]
+    backfill = ['masters', '--tier', 'deep', '--stages', 'build-stats', '--cells', '10h_Red']
+    nokey = backfill + ['--fresh']
+    common = ['--out', out, '--cores', 'none', '--dry-run']
+
+    def run(argv):
+        code = ('import sys; from exopipe.phase3 import cli; from exopipe.phase3.config import CFG\n'
+                'import exopipe.phase3.steps.masters as S\n'
+                'S.run = lambda args, run: print("RAN", repr(CFG.allow_key)) or 0\n'
+                f'sys.exit(cli.main({argv!r}))\n')
+        env = dict(os.environ, NUMPY_MADVISE_HUGEPAGE='0')
+        env.pop(ALLOW_KEY_ENV, None)
+        r = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=300, env=env,
+                           cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        return r.returncode, r.stdout + r.stderr
+    assert key_of(admit) == 'masters:deep:epoch' and backfill_key_of(backfill) == 'masters:deep:build-stats'
+    assert backfill_key_of(nokey) is None and key_of(nokey) is None
+    repoint = (['--set', f'paths.COADD_SB_ROOT={CFG.masters.DEEP_GEN_ROOT}'],
+               ['--set', f'catalog.INSTALL_LOCK={CFG.paths.COADD_SB_ROOT}/x.lock'])
+    for form in (admit, backfill):
+        for s in repoint:
+            rc, txt = run(form + common + s)
+            assert rc == 2 and 're-point a path' in txt and 'RAN' not in txt, (form, s, rc, txt[-600:])
+        rc, txt = run(form + common + ['--set', 'runner.POLL_S=5'])
+        assert rc == 0 and 'RAN' in txt, (form, rc, txt[-600:])
+    for s in repoint:
+        rc, txt = run(nokey + common + s)
+        assert 're-point a path' not in txt and 'RAN None' in txt, (s, rc, txt[-600:])
+    # --out: a keyed run's records go where the chain's step writes them (its default) or into scratch, never into another
+    # directory of the roots its key opens (here the cell tree)
+    for form in (admit, backfill):
+        rc, txt = run(form + ['--out', CFG.paths.COADD_SB_ROOT, '--cores', 'none', '--dry-run'])
+        assert rc == 2 and "is not the step's own" in txt and 'RAN' not in txt, (form, rc, txt[-600:])
+
+
 # ---- 2.-4. the guards ----------------------------------------------------------------------------------------------------
 
 def _paths():
@@ -560,6 +601,7 @@ def test_the_ten_minute_size_rule_of_the_chain():
 
 TESTS = [test_the_key_names_exactly_the_chain_steps, test_an_override_of_the_chain_never_makes_a_command_a_chain_step,
          test_as_committed_only_the_entered_keys_open, test_the_build_stats_backfill_key,
+         test_a_keyed_run_never_repoints_a_path,
          test_a_write_is_allowed_only_under_the_keys_roots,
          test_a_non_epoch_run_of_the_same_step_still_refuses, test_ops_and_clv15_never_except_the_exact_files,
          test_the_deep_search_uses_production_roots_only_when_all_are_open, test_the_install_lock_and_the_merge_log_under_ops,

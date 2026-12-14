@@ -682,6 +682,8 @@ def plan_admit(args, run, cells_):
                   + (f': {", ".join(_admit_date(p) for p in todo)}' if todo else ''))
             for p in pairs:
                 print(f"   {_admit_date(p)}: {p['target']} -> {p['out_dir']} (reference {p['reference']})")
+            for od in sorted({p['out_dir'] for p in pairs}):    # the flow directory's production guard, as run_admit
+                refuse_admit_flow_dir(cell, od)
             if todo:
                 solve_gpu(args)
         except Refusal as e:

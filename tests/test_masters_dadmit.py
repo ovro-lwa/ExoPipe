@@ -261,10 +261,12 @@ def test_stage():
     rc, txt = cli(*common, '--deep-installed-root', wt, '--dry-run')
     check('dry run: plans the record beside the copy\'s records, no gate, writes nothing',
           rc == 0 and dest in txt and 'GATE' not in txt and not os.path.exists(dest), txt[-500:])
-    rc, txt = cli(*common)
+    # the default tree in a form without the backfill key (--fresh: cli.PERHOUR_BACKFILLS) - never the keyed form, which
+    # may write the production cell since the key entered (2026-12-14)
+    rc, txt = cli(*common, '--fresh')
     r0 = _rec(out, cell)
-    check('the default tree (production) is refused until cutover', rc == 2 and 'production' in (r0.get('reason') or ''),
-          (r0.get('reason'), txt[-300:]))
+    check('the default tree (production) is refused to a run without the backfill key (--fresh)',
+          rc == 2 and 'production' in (r0.get('reason') or ''), (r0.get('reason'), txt[-300:]))
     rc, txt = cli(*common, '--deep-installed-root', wt)
     rec = _rec(out, cell)
     got = json.load(open(dest)) if os.path.exists(dest) else None
@@ -298,6 +300,22 @@ def test_stage():
     r3 = _rec(out, cell)
     check('an existing record refuses without --fresh; --fresh recomputes it', rc == 2 and 'fresh' in r2.get('reason', '')
           and rc3 == 0 and r3.get('status') == 'done', (r2.get('reason'), r3.get('reason')))
+    # one build-stats run per cell at a time (PR #237 review): while another holds the cell's coadd_final, a run refuses
+    # before its 'record exists' check and changes nothing
+    before = open(dest, 'rb').read()
+    with DS.build_stats_lock(os.path.dirname(dest), cell):
+        try:
+            with DS.build_stats_lock(os.path.dirname(dest), cell):
+                nested = None
+        except Exception as e:                       # noqa: BLE001 - the refusal is the test
+            nested = str(e)
+        rcl, _ = cli(*common, '--deep-installed-root', wt, '--fresh')
+        rl = _rec(out, cell)
+    aside = [x for x in os.listdir(os.path.dirname(dest)) if x.startswith('build_stats.superseded_')]
+    check('build-stats lock: a second holder refuses; a run while it is held refuses (exit 2), the record and the '
+          'superseded copies unchanged', nested is not None and 'another build-stats run' in nested and rcl == 2
+          and 'another build-stats run' in rl.get('reason', '') and open(dest, 'rb').read() == before,
+          (nested, rcl, rl.get('reason'), aside))
     got['basis'] = 'build'
     json.dump(got, open(dest, 'w'))
     rc, _ = cli(*common, '--deep-installed-root', wt)

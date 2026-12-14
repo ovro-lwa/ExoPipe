@@ -323,14 +323,19 @@ def test_read_only():
 
 
 def test_production_flow_dir_needs_the_key():
-    """The admission flows' directory under a production root (paths.COADD_SB_ROOT/<cell>/admit/flow) is written only with
-    the flag or the run's allowance key (flow:deep:epoch, entered 2026-12-14): without either run_admit refuses before it
-    creates the directory; with the key the guard passes. The pair and reference are stand-ins (the guard runs before any
-    flow is read)."""
+    """The admission flows' directory under a production root (<cell>/admit/flow) is written only with the flag or the run's
+    allowance key (flow:deep:epoch, entered 2026-12-14): without either run_admit refuses before it creates the directory;
+    with the key the guard passes. The production root is a scratch directory registered as one for the test (a regressed
+    guard writes there, never into production); the pair and reference are stand-ins (the guard runs before any flow is
+    read)."""
     from exopipe.phase3.config import ALLOW_KEY_ENV
     from exopipe.phase3 import cli as CLI
-    odir = os.path.join(CFG.paths.COADD_SB_ROOT, CELL, A.ADMIT_DIR, 'flow_perhour_guard_test_no_such_dir')
-    assert not os.path.exists(odir)
+    root = os.path.join(T, 'production_root')
+    odir = os.path.join(root, CELL, A.ADMIT_DIR, 'flow')
+    p_ = CFG.paths
+    saved = (p_.PRODUCTION_ROOTS, p_.PRODUCTION_WRITES_ALLOWED)
+    p_.PRODUCTION_ROOTS = tuple(saved[0]) + (root,)
+    p_.PRODUCTION_WRITES_ALLOWED = dict(saved[1], **{'flow:deep:epoch': (root,)})
     tmp = os.path.join(T, 'guard')
     os.makedirs(tmp, exist_ok=True)
     ref, tgt = os.path.join(tmp, 'ref.npy'), os.path.join(tmp, 'tgt.npy')
@@ -359,6 +364,7 @@ def test_production_flow_dir_needs_the_key():
             other = str(e)
         check('flow admit: another key does not', other is not None, other)
     finally:
+        p_.PRODUCTION_ROOTS, p_.PRODUCTION_WRITES_ALLOWED = saved
         FD.admit_pairs, FD.admit_signature = real[0], real[1]
         CLI._set_allow_key(CFG, real[2])
         if real[3] is None:

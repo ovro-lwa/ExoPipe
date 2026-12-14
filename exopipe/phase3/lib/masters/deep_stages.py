@@ -1327,9 +1327,13 @@ def build_stats_stage(cell, args, run, out, ran_now):
     src = args.deep_installed_root or _cfg().paths.COADD_SB_ROOT
     cell_src = os.path.join(src, cell)
     dest = os.path.join(cell_src, 'coadd_final', BS.FILE)
-    with run.unit(f'build-stats_{cell}', tier='deep', stage='build-stats', cell=cell) as u:
+    with run.unit(f'build-stats_{cell}', tier='deep', stage='build-stats', cell=cell) as u, contextlib.ExitStack() as hold:
         not_here(cell_src, 'the cell whose build records are read', 'build-stats')
         IP.refuse_production_write(os.path.join(cell_src, 'coadd_final'), 'build-stats')
+        # held from the 'record exists' check to the placement (build_stats_lock); a tree without coadd_final has no record
+        # and no build records (no input, below)
+        if os.path.isdir(os.path.join(cell_src, 'coadd_final')):
+            hold.enter_context(build_stats_lock(os.path.join(cell_src, 'coadd_final'), cell))
         if os.path.exists(dest) and not args.fresh:
             try:
                 basis = (BS.read(cell_src) or {}).get('basis')
@@ -1386,6 +1390,28 @@ def _superseded_path(coadd_dir):
     import datetime
     t = datetime.datetime.utcnow().strftime('%Y-%m-%dT%H%M%S.%fZ')
     return os.path.join(coadd_dir, f'build_stats.superseded_{t}_{os.getpid()}.json')
+
+
+@contextlib.contextmanager
+def build_stats_lock(d, cell):
+    """An exclusive flock on the cell's coadd_final directory itself (no file is created; never waited for), held by
+    build-stats from its 'record exists' check to the placement: two runs on one cell never both pass the check, so a
+    run without --fresh never moves aside or replaces a record another run placed (PR #237 review)."""
+    import fcntl
+    try:
+        fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError as e:
+        raise Refusal(f'{cell}: {d} cannot be opened for the build-stats lock ({type(e).__name__}: {e})')
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refusal(f'{cell}: another build-stats run holds {d} - one per cell at a time')
+        except OSError as e:
+            raise Refusal(f'{cell}: {d}: the build-stats lock cannot be taken ({type(e).__name__}: {e})')
+        yield
+    finally:
+        os.close(fd)
 
 
 def _place_build_stats(u, cell, dest, st):
@@ -1694,7 +1720,7 @@ def _plan_simple(stage):
             recs = _build_stats_sources(cs)
             lines.append(f'build records {", ".join(recs)}; output {dest} [build_stats]')
             r = IP.is_production_path(os.path.join(cs, 'coadd_final'))
-            if r and not s.paths.PRODUCTION_WRITES:
+            if r and not s.paths.PRODUCTION_WRITES and not s.run_writes_allowed(os.path.join(cs, 'coadd_final')):
                 gates.append(f'{cs} is under the production root {r} (run on a copy of the cell: --deep-installed-root)')
             if os.path.exists(dest):
                 basis = (BS.read(cs) or {}).get('basis')
