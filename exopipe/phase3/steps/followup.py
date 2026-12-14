@@ -1240,7 +1240,7 @@ def _op_periodicity(args, run):
 
 
 def _pd_lightcurves(args, run, P, units, lc_out):
-    from concurrent.futures import ThreadPoolExecutor
+    from exopipe.phase3.core.runner import UnitPool
     from exopipe.phase3.core import exclusions
     from exopipe.phase3.core.record import NoInput
     if run.dry_run:
@@ -1284,7 +1284,7 @@ def _pd_lightcurves(args, run, P, units, lc_out):
         _guarded(run, name, body, op='periodicity', stage='lightcurves', lst=lst, band=band, stokes=S)
 
     lanes = max(1, args.workers or P.LC_LANES)
-    with ThreadPoolExecutor(max_workers=lanes) as ex:
+    with UnitPool(max_workers=lanes) as ex:
         list(ex.map(one, units))
     return 0
 

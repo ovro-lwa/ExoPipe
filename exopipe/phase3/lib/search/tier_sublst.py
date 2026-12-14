@@ -2220,8 +2220,8 @@ def run(args, run):
         for j in jobs:
             one(j)
     else:
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=workers) as ex:
+        from exopipe.phase3.core.runner import UnitPool
+        with UnitPool(max_workers=workers) as ex:
             list(ex.map(one, jobs))
     if run.dry_run:
         return dry_exit(run, 'unit(s)')

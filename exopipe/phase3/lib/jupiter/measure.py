@@ -184,7 +184,8 @@ def run(args, run_, roots, stages):
         for c in cells:
             one(c)
     else:
-        with ThreadPoolExecutor(max_workers=min(workers, len(cells))) as ex:
+        from exopipe.phase3.core.runner import UnitPool
+        with UnitPool(max_workers=min(workers, len(cells))) as ex:
             list(ex.map(one, cells))
     if args.cells.startswith('@'):
         K.runlog(roots.logs, f'ALL-DONE {args.cells[1:]} ({len(cells)} cells, {time.time() - t0:.0f} s)')

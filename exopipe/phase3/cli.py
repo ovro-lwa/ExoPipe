@@ -679,7 +679,8 @@ def _sigterm_interrupts(name):
     thread, and never for `exopipe3 run` (its supervisor and worker loops keep the default; each step they launch is a
     process of its own and gets it); the previous disposition is restored when the step returns. In this order, a SIGTERM:
     the handler ends the step's descendants, then raises Terminated, so every rollback runs after they have ended, and the
-    unit is then recorded 'interrupted'.
+    unit is then recorded 'interrupted'. Before it ends them it sets runner.STEP_INTERRUPTED: no unit of a UnitPool (the
+    steps' unit threads) starts from then on (core.runner.UnitPool, tests/test_unit_pool.py).
 
     Only the step's own process (the one that installed the handler) is interrupted. A process forked from it - every pool
     worker of the step and of the in-place modules it calls, which v2 cannot give an initializer; Pool.terminate(), i.e. every
@@ -744,8 +745,10 @@ def _sigterm_interrupts(name):
             or signal.getsignal(signal.SIGTERM) != signal.SIG_DFL:
         yield
         return
+    from exopipe.phase3.core import runner
     owner = os.getpid()
     fired = []                  # Terminated raised: the step was interrupted
+    runner.STEP_INTERRUPTED.clear()
 
     def _on_sigterm(signum, frame):
         if os.getpid() != owner:                    # a child that runs Python without the at-fork hooks (docstring)
@@ -760,6 +763,7 @@ def _sigterm_interrupts(name):
             print(f'SIGTERM: exopipe3 {name} interrupted as for Ctrl-C (a placement in progress is undone); a second SIGTERM '
                   f'terminates at once', file=sys.stderr, flush=True)
         fired.append(True)
+        runner.STEP_INTERRUPTED.set()               # no UnitPool unit starts from here (core.runner.UnitPool)
         try:
             _end_descendants(name, 'ended before the rollbacks')
         except Exception as e:                      # never in the way of the interruption itself

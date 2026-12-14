@@ -461,10 +461,10 @@ def pool_map(fn, items, workers, run=None, name_of=None):
     """fn(item) for every item, ``workers`` at a time (threads: every unit's work is a child process). A unit's error is in
     its record already; it is printed and the others go on. An exception raised BEFORE the item's unit opened (input
     discovery, resume check) is recorded as that unit's error (run + name_of(item)), never only printed."""
-    from concurrent.futures import ThreadPoolExecutor
+    from exopipe.phase3.core.runner import UnitPool
     if not items:
         return
-    with ThreadPoolExecutor(max_workers=max(1, int(workers))) as ex:
+    with UnitPool(max_workers=max(1, int(workers))) as ex:
         for it, f in [(it, ex.submit(fn, it)) for it in items]:
             try:
                 f.result()

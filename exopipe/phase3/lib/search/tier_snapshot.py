@@ -413,9 +413,9 @@ def search_subbands(u, plan, out, env, inject=None):
         r = H.legacy_call(os.path.join(engine_dir(), 'phase3_snapshot_search.py'), args, s.ENGINE_PYTHON, env, log, unit=u)
         return sb, r.rc, r.wall_s
 
-    from concurrent.futures import ThreadPoolExecutor
+    from exopipe.phase3.core.runner import UnitPool
     outcomes = {}
-    with ThreadPoolExecutor(max_workers=max(1, int(s.NPAR))) as ex:
+    with UnitPool(max_workers=max(1, int(s.NPAR))) as ex:
         for sb, rc, dt in ex.map(one, plan['subbands']):
             o = dict(rc=rc, seconds=dt, staged=plan['staged'].get(sb, 0), stokes={})
             if rc == 3:                         # SS:1490-1495: the engine's only exit 3 = excluded in data_decisions.csv

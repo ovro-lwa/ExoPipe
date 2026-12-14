@@ -1365,8 +1365,8 @@ def _build_stage(ctx, u, keys):
         ctx.run_stage(u, f'build {K}', argv, stage_env(ctx, 'build'), f'catalogs_inc_{K}.log', cwd=U)
         return job
     if c.BUILD_WORKERS and int(c.BUILD_WORKERS) > 1 and len(jobs) > 1 and not ctx.dry:
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(int(c.BUILD_WORKERS)) as ex:
+        from exopipe.phase3.core.runner import UnitPool
+        with UnitPool(int(c.BUILD_WORKERS)) as ex:
             done = list(ex.map(one, jobs))
     else:
         done = [one(j) for j in jobs]

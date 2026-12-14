@@ -282,10 +282,10 @@ def run_legacy(u, target, args, env=None, log=None, cwd=None, module=False, time
 def parallel(calls, workers):
     """Run zero-argument callables concurrently (threads: each one waits on a child process); re-raise the first failure
     (a Refusal before any other error)."""
-    from concurrent.futures import ThreadPoolExecutor
+    from exopipe.phase3.core.runner import UnitPool
     if not calls:
         return []
-    with ThreadPoolExecutor(max_workers=max(1, int(workers))) as ex:
+    with UnitPool(max_workers=max(1, int(workers))) as ex:
         futs = [ex.submit(c) for c in calls]
         res, errs = [], []
         for f in futs:
