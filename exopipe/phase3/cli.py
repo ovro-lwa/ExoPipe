@@ -904,9 +904,18 @@ def main(argv=None):
         return record.EXIT_REFUSED
     if getattr(mod, 'WRITES', True) and not args.dry_run:
         # a per-hour chain step's own key (PERHOUR_CHAIN), else the step's name in the 11-18 allowance (_allow_key)
-        why = _guard_out(out, CFG.allow_key or _allow_key(name, args))
+        key = CFG.allow_key or _allow_key(name, args)
+        why = _guard_out(out, key)
         if why:
             print(f'REFUSED: {why}', file=sys.stderr)
+            if outcome_fd:               # a chain step: not yet allowed to write production (runner.NOT_ALLOWED_CHAINS)
+                from exopipe.phase3.core import runner as _runner
+                try:
+                    _runner.hand_outcome(outcome_fd, _runner.not_allowed_outcome(name, key, out,
+                                                                                 CFG.production_root_of(out), why))
+                except Exception as e:   # noqa: BLE001 - no outcome: the runner stops the chain item at this refusal
+                    print(f'the step outcome was not handed to the runner ({type(e).__name__}: {e}); the refusal stops '
+                          f'the chain item', file=sys.stderr)
             return record.EXIT_REFUSED
     if versioned_out and not args.dry_run:
         # the writer lock (shared), kept until this process ends: a serve's snapshot or a conversion never reads a half-written

@@ -127,13 +127,13 @@ def _status_line(j, it, s):
             f"rc {s.get('rc', '')} {s.get('finished', s.get('started', ''))}")
     if j.get('chain_steps'):
         steps = s.get('steps') or []
-        n_done = sum(1 for x in steps if x.get('status') in ('done', 'no-input', 'cells-refused'))   # finished steps
-        line += f"  steps {n_done}/{len(j['chain_steps'])}"
+        n_done = sum(1 for x in steps if x.get('status') in ('done', 'no-input', 'cells-refused', 'not-allowed'))
+        line += f"  steps {n_done}/{len(j['chain_steps'])}"                     # finished steps
         last = steps[-1] if steps else None
-        if last and last.get('status') not in ('done', 'cells-refused'):
+        if last and last.get('status') not in ('done', 'cells-refused', 'not-allowed'):
             line += f" at step {last.get('step', 0) + 1} {last.get('name', '')} ({last.get('status')})"
-        if s.get('refused_cells'):
-            line += f"  {s.get('summary') or str(len(s['refused_cells'])) + ' cell refusals'}"
+        if s.get('refused_cells') or s.get('status') == 'not-allowed':
+            line += f"  {s.get('summary') or str(len(s.get('refused_cells') or [])) + ' cell refusals'}"
     return line
 
 

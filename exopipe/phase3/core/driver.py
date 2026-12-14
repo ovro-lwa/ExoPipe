@@ -83,10 +83,13 @@ from exopipe.phase3.core.record import UPSTREAM_ENV, Refusal
 from exopipe.phase3.core.env import cores_text, parse_cores
 
 CELLS_REFUSED = 'cells-refused'           # runner.CELLS_REFUSED: a step (or item) that went on past refused cells
-# a chain step after which the chain goes on: done (exit 0), no-input (exit 3: nothing to do) or cells-refused (exit 2 whose
-# refusals are all per cell, in a chain of runner.CELL_REFUSAL_CHAINS: the hour's other cells go on)
-DONE_STEP = ('done', 'no-input', CELLS_REFUSED)
-CHAIN_END = ('done', 'no-input', 'refused', 'failed', CELLS_REFUSED)    # item statuses that end an hour (runner.TERMINAL)
+NOT_ALLOWED = 'not-allowed'               # runner.NOT_ALLOWED: a step not yet allowed to write production (the chain goes on)
+# a chain step after which the chain goes on: done (exit 0), no-input (exit 3: nothing to do), cells-refused (exit 2 whose
+# refusals are all per cell, in a chain of runner.CELL_REFUSAL_CHAINS: the hour's other cells go on) or not-allowed (exit 2
+# of the --out guard alone, in a chain of runner.NOT_ALLOWED_CHAINS)
+DONE_STEP = ('done', 'no-input', CELLS_REFUSED, NOT_ALLOWED)
+# item statuses that end an hour (runner.TERMINAL)
+CHAIN_END = ('done', 'no-input', 'refused', 'failed', CELLS_REFUSED, NOT_ALLOWED)
 TIERS = ('night', 'backlog')
 IN_FLIGHT = ('active', 'closing', 'front')     # 'front': core/front.py, before the chain
 # hour states: waiting -> active -> closing (the closing job) -> accounting (every submission's sacct record) -> finished;
@@ -258,9 +261,12 @@ def open_step(j, rec):
 
 
 def item_outcome(j, rec):
-    """The item status once every step is done, no-input or cells-refused (the runner's rule): 'cells-refused' when a step
-    refused cells (complete with refused cells, never done), 'no-input' when every step had nothing to do, else 'done'."""
+    """The item status once every step is done, no-input, cells-refused or not-allowed (the runner's rule): 'not-allowed'
+    when a step was not allowed to write production (never done), else 'cells-refused' when a step refused cells (complete
+    with refused cells, never done), 'no-input' when every step had nothing to do, else 'done'."""
     steps = (rec.get('steps') or [])[:len(j['chain_steps'])]
+    if any(s.get('status') == NOT_ALLOWED for s in steps):
+        return NOT_ALLOWED
     if any(s.get('status') == CELLS_REFUSED for s in steps):
         return CELLS_REFUSED
     return 'no-input' if steps and all(s.get('status') == 'no-input' for s in steps) else 'done'
@@ -281,11 +287,12 @@ def close_record(j, rec, status):
 
 def resume_steps(j, rec):
     """The chain steps a retried hour runs again, by the runner's rule (runner._run_item): every step that did not end
-    done (no-input included), and in a chain of runner.CELL_REFUSAL_CHAINS (job.json cell_refusals) every step from its
-    first step that ended neither done nor no-input on. Indexes, in order."""
+    done (no-input included), and in a chain of runner.CELL_REFUSAL_CHAINS or runner.NOT_ALLOWED_CHAINS (job.json
+    cell_refusals, not_allowed_goes_on) every step from its first step that ended neither done nor no-input on. Indexes, in
+    order."""
     steps = rec.get('steps') or []
     at = len(steps)
-    if j.get('cell_refusals'):
+    if j.get('cell_refusals') or j.get('not_allowed_goes_on'):
         at = next((k for k, e in enumerate(steps) if e.get('status') not in ('done', 'no-input')), len(steps))
     return [k for k in range(len(j['chain_steps'])) if k >= at or k >= len(steps) or steps[k].get('status') != 'done']
 
@@ -454,7 +461,13 @@ def run_stage(job, item, k):
         ofile.close()
     s = 'interrupted' if term.got else r.RC_STATUS.get(rc, 'error')
     cells = r.cell_refusals(outcome, rc) if cellwise and not term.got else None
-    entry.update(status=CELLS_REFUSED if cells is not None else s, rc=rc, finished=_now())
+    na = r.not_allowed_of(outcome, rc) if j.get('not_allowed_goes_on') and not term.got else None
+    entry.update(status=CELLS_REFUSED if cells is not None else NOT_ALLOWED if na else s, rc=rc, finished=_now())
+    if na:
+        entry['not_allowed'] = na
+        print(f'===== {_now()} {tag}: not allowed to write production: --out {na["out"]} is under the production root '
+              f'{na["root"]} and paths.PRODUCTION_WRITES_ALLOWED does not open it to {na["key"]!r}; the chain goes on',
+              flush=True)
     if outcome is not None:
         entry['units'] = r.unit_counts(outcome)
         entry['unit_subbands'] = unit_subbands(outcome)      # the evidence of the production record (retention_subbands)
