@@ -245,8 +245,8 @@ def test_stage():
           DS.STAGE_ORDER == tuple(CFG.masters.STAGES['deep'])
           and DS.STAGE_ORDER[-4:] == ('build-stats', 'admit-prep', 'admit', 'striation')
           and not {'build-stats', 'admit-prep', 'admit'} & set(CFG.masters.DEFAULT_STAGES['deep']), DS.STAGE_ORDER)
-    # the first installed cell whose build population holds no night excluded now (a later exclusion refuses the stage on
-    # its population before anything else - 23h_23MHz holds 2025-10-15 since that night's exclusion)
+    # the first installed cell whose build population holds no night excluded now (a cell holding one - 23h_23MHz holds
+    # 2025-10-15 since that night's exclusion - is checked below: kept as built, R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT)
     cell = next((c for c in ('22h_23MHz', '23h_23MHz', '11h_Full')
                  if os.path.isdir(os.path.join(ROOT, c)) and not DS.build_stats_population(os.path.join(ROOT, c), c)[1]), None)
     check('a fixture cell with no night of its build population excluded now', cell is not None)
@@ -276,7 +276,35 @@ def test_stage():
     names = {t['name']: t['passed'] for t in rec.get('tests', [])}
     check('its content test, the population check and membership.verify passed',
           names.get('build_stats.build_stats_rederived') is True and names.get('masters_build_stats.cell_membership') is True
-          and names.get('masters_build_stats.population_not_excluded') is True, names)
+          and names.get('masters_build_stats.population_excluded_since') is True, names)
+    # R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT: a night excluded after the build stays in the statistics, listed in the unit's record (never a refusal)
+    since = '23h_23MHz'
+    if os.path.isdir(os.path.join(ROOT, since)) and DS.build_stats_population(os.path.join(ROOT, since), since)[1]:
+        stale = DS.build_stats_population(os.path.join(ROOT, since), since)[1]
+        wt2, out2 = os.path.join(T, 'wt_since'), f'{T}/out_since'
+        cd2 = copy_records(since, wt2)
+        dest2 = f'{cd2}/coadd_final/{BS.FILE}'
+        c2 = ['--tier', 'deep', '--cells', since, '--stages', 'build-stats', '--cores', 'none', '--out', out2,
+              '--deep-installed-root', wt2]
+        rcd, txd = cli(*c2, '--dry-run')
+        rc2, tx2 = cli(*c2)
+        r2 = _rec(out2, since)
+        t2 = {t['name']: t for t in r2.get('tests', [])}
+        got2 = json.load(open(dest2)) if os.path.exists(dest2) else None
+        l2, s2 = since.split('_')
+        want2 = json.loads(json.dumps(BS.compute(cd2, l2, s2, co, CFG, 'stage')))
+        ex2 = t2.get('masters_build_stats.population_excluded_since', {})
+        check(f'a population holding night(s) excluded since ({since}: {stale}) is kept as built: the plan names them and has '
+              f'no gate; the stage is done, its record equal to build_stats.compute over every night, the nights listed in '
+              f'the unit\'s check and note',
+              rcd == 0 and 'GATE' not in txd and 'kept in the statistics as built' in txd
+              and rc2 == 0 and r2.get('status') == 'done' and got2 == want2
+              and ex2.get('passed') is True and ex2.get('value') == len(stale)
+              and all(d in (ex2.get('detail') or '') for d in stale) and 'R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT' in (ex2.get('detail') or '')
+              and any('kept in the statistics as built' in n for n in r2.get('notes', [])),
+              (rcd, txd[-400:], rc2, tx2[-400:], r2.get('reason'), ex2, r2.get('notes')))
+    else:
+        print(f'SKIP  {since}: not installed here or no night of its population excluded now')
     import argparse
     from exopipe.phase3.core import record as R
 
@@ -331,8 +359,11 @@ def test_stage():
     rc, _ = cli('--tier', 'deep', '--cells', '07h_18MHz', '--stages', 'build-stats', '--cores', 'none', '--out', out,
                 '--deep-installed-root', wt)
     r5 = _rec(out, '07h_18MHz')
-    check('a population holding a night excluded now refuses (07h_18MHz 2025-10-14, a non-member)',
-          rc == 2 and '2025-10-14' in r5.get('reason', '') and not os.path.exists(f'{cd7}/coadd_final/{BS.FILE}'), r5.get('reason'))
+    t5 = {t['name']: t for t in r5.get('tests', [])}.get('masters_build_stats.population_excluded_since', {})
+    check('a population holding a night excluded since is kept as built (07h_18MHz 2025-10-14, a non-member): done, the '
+          'record written, the night listed (R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT)',
+          rc == 0 and r5.get('status') == 'done' and os.path.exists(f'{cd7}/coadd_final/{BS.FILE}')
+          and t5.get('passed') is True and '2025-10-14' in (t5.get('detail') or ''), (r5.get('reason'), t5))
     cdm = copy_records('11h_Red', wt)
     w = list(csv.DictReader(open(f'{cdm}/coadd_final/weights.csv')))
     s2 = {r['date']: r for r in csv.DictReader(open(f'{cdm}/coadd_final/stage2_verdict.csv'))}

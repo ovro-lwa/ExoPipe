@@ -2129,7 +2129,7 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
         _tier = []
         # PER-HOUR 10-minute (R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS (1), (2)): the population of this gate is the cell's
         # frames at search time, so a whole-cell search records it per Stokes (_tgp -> gate_population.csv) and an append is
-        # judged by the rows its base recorded (_tfz: none, another rule, or a population night excluded now REFUSES - never a
+        # judged by the rows its base recorded (_tfz: none or another rule REFUSES; a night excluded since stays in it - never a
         # recomputed median); the append measures its own windows only, and the earlier frames keep their recorded verdicts
         # (_tcar below). Deep: the population is the Master build's table (residuals_provisional.csv), frozen as it is.
         _tfz, _tgp = {}, []

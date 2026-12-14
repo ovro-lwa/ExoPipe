@@ -68,8 +68,8 @@ def prep_inputs(cell, args, co, held=()):
 
 def population_problem(cd, cell, co):
     """Why the cell's population record is not one to judge an admitted night by, else None: missing, failing its content
-    test (build_stats.recheck - also a record a failed --fresh left in place), or holding a night excluded now (the
-    build-stats stage's rule: exclusions are absolute)."""
+    test (build_stats.recheck - also a record a failed --fresh left in place). A night of the population excluded since the
+    build stays in the statistics the night is judged by (R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT; the build-stats stage's rule)."""
     from exopipe.phase3.lib.masters import build_stats as BS, deep_stages as DS
     p = os.path.join(cd, 'coadd_final', BS.FILE)
     if not os.path.exists(p):
@@ -81,10 +81,6 @@ def population_problem(cd, cell, co):
         bad = [f'unreadable ({type(e).__name__}: {e})']
     if bad:
         return f'{p} fails its content test ({bad[0][:300]}) - re-run `masters --tier deep --stages build-stats --fresh`'
-    _nights, stale = DS.build_stats_population(cd, cell)
-    if stale:
-        return (f'{cell}: night(s) {stale} of the build population are excluded in data_decisions.csv now - a population '
-                f'holding them is not one to judge an admitted night by (rebuild the cell)')
     return provisional_problem(cd, cell)
 
 
