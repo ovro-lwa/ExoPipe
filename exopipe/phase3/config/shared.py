@@ -98,6 +98,7 @@ class paths(_Section):
                                 # (lib/masters/pb_apply.py P3_PB_WINDOW_CACHE default; written by the in-place stacker,
                                 # unguarded: listed so the allowance names every production path the key writes)
         'flow:sublst:epoch': ('/lustre/gh/main/phase3/sublst',),
+        'search:sublst:epoch': ('/lustre/gh/main/phase3/sublst',),
     }
     # Exact FILES under paths.OPS_ROOT that a key of PRODUCTION_WRITES_ALLOWED may write (CFG.writes_allowed): the one opening
     # of paths.OPS_ROOT, matched by equality (a named directory, or a file below a named path, opens nothing; paths.CLV15_ROOT,
@@ -111,7 +112,8 @@ class paths(_Section):
     # carries the allowance key '<step>:<tier>:epoch' (cli._perhour_key: the command as the chain runs it, --epochs given; no
     # key for the 10-second tier, a --parity or an injected run, `run` or `drive`), and every production-root guard of the
     # per-hour 10-minute and deep steps asks CFG.run_writes_allowed(path) - the flag, or that key's roots here. ENTERED:
-    # 'frames:sublst:epoch' and 'flow:sublst:epoch' (2026-12-14, their scratch first-hour check passed); each other key
+    # 'frames:sublst:epoch' and 'flow:sublst:epoch' (2026-12-14, their scratch first-hour check passed), 'search:sublst:epoch'
+    # (2026-12-14, its scratch first-hour check passed: 27 cells of 10h_2026-12-12 appended); each other key
     # enters in a pull request citing its passed check. Planned keys and the roots each will
     # need (the map of the pull request that added this block; every entry ENTERS AFTER ITS CHECK):
     #   deep tier (/data07/gh/phase3/transients/Run_P3S5 is a link to /fast/gh/main/phase3/Run_P3S5: a guard resolves it)

@@ -234,13 +234,15 @@ def _paths():
 
 
 def test_as_committed_only_the_entered_keys_open():
-    """The per-hour keys entered so far (each after its scratch check: frames and flow of the 10-minute tier, 2026-12-14)
+    """The per-hour keys entered so far (each after its scratch check: frames, flow and search of the 10-minute tier,
+    2026-12-14)
     open only their own roots (and frames its one OPS file); every other key, and a run with none, is refused everywhere."""
     from exopipe.phase3.lib.masters import tier_sublst as MT
     entered = {k: v for k, v in CFG.paths.PRODUCTION_WRITES_ALLOWED.items() if k.endswith(':epoch')}
     cache = '/fast/gh/main/phase3/pb_window_cache'          # the stacker's PB window cache (lib/masters/pb_apply.py)
     assert entered == {'frames:sublst:epoch': (CFG.paths.SUBLST_ROOT, cache),
-                       'flow:sublst:epoch': (CFG.paths.SUBLST_ROOT,)}, entered
+                       'flow:sublst:epoch': (CFG.paths.SUBLST_ROOT,),
+                       'search:sublst:epoch': (CFG.paths.SUBLST_ROOT,)}, entered
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES == {'frames:sublst:epoch': (MT.nonmember_file(),)}
     assert 'paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES' in __import__('exopipe.phase3.config.shared', fromlist=['x']).PROTECTED
     sub, tra = _paths()
