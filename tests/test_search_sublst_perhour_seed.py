@@ -718,6 +718,43 @@ def test_run_unit_holds_the_lease_and_checks_before_the_publish():
     assert calls('detect', 'seed_attempt')[0].lineno < state_line < calls('detect', 'legacy_call')[0].lineno   # before the engine
 
 
+def test_several_units_refused_when_the_fit_stage_forks():
+    """--workers > 1 with the fit stage refuses before any unit is read: fit_sidecar forks a process pool per unit, and a fork
+    while another unit's thread holds a lock (astropy's lazyproperty lock in a FITS read) left the children waiting forever
+    (the scratch run of 2026-12-14, 50 minutes). One unit, no fit stage, or a fit without a pool still runs."""
+    c = TS.cfg()
+    saved_expand, saved_nproc, saved_gb = TS.expand_units, c.search_sublst.FIT_NPROC, TS.gate_backfill
+
+    class Reached(Exception):
+        pass
+
+    def reached(args):
+        raise Reached('units')
+
+    def go(**kw):
+        a = types.SimpleNamespace(**dict(dict(inject=None, stages=None, workers=None), **kw))
+        try:
+            TS.run(a, types.SimpleNamespace(out_root='/nowhere/scratch_out', dry_run=True))
+        except Reached:
+            return 'reached the units'
+        except Exception as e:                    # noqa: BLE001
+            return str(e)
+        return 'returned'
+    try:
+        TS.expand_units = reached
+        TS.gate_backfill = lambda args, run: 'gate-backfill ran'        # its units run one after another and fork nothing
+        assert go(workers=4, stages='gate-backfill') == 'returned'
+        msg = go(workers=2)
+        assert msg.startswith('--workers 2: the fit stage forks') and 'one unit per process' in msg, msg
+        assert go(workers=3, stages='fit,verify').startswith('--workers 3: the fit stage forks')
+        assert go(workers=2, stages='preflight,detect') == 'reached the units'
+        assert go(workers=1) == 'reached the units' and go() == 'reached the units'
+        c.search_sublst.FIT_NPROC = 1
+        assert go(workers=2) == 'reached the units'
+    finally:
+        TS.expand_units, c.search_sublst.FIT_NPROC, TS.gate_backfill = saved_expand, saved_nproc, saved_gb
+
+
 def _all_tests():
     return sorted((n, f) for n, f in globals().items() if n.startswith('test_') and callable(f))
 

@@ -2198,6 +2198,14 @@ def run(args, run):
         raise refusal(f'--gate-backfill-write is a switch of --stages {GP.BACKFILL_STAGE} only; this run lists '
                       f'{listed or "all stages"}')
     stages = stage_list(args, c.search_sublst.STAGES, tier=TIER)
+    workers = max(1, int(getattr(args, 'workers', None) or 1))
+    if workers > 1 and 'fit' in stages and int(c.search_sublst.FIT_NPROC or 1) > 1:
+        # the fit stage forks a process pool (fit_sidecar); forked while another unit's thread holds a lock (astropy's
+        # lazyproperty lock inside a FITS read), the children wait on it forever - the scratch run of 2026-12-14 hung 50
+        # minutes in fit with --workers 2. Production runs one unit at a time (the chain passes no --workers).
+        raise refusal(f'--workers {workers}: the fit stage forks {c.search_sublst.FIT_NPROC} processes per unit, which '
+                      f'deadlocks under concurrent unit threads; run one unit per process (--workers 1, the default; a '
+                      f'scratch run may split --cells over several processes - a per-hour chain run passes no --cells)')
     units = expand_units(args)
     from exopipe.phase3.core import fitsio
     if run.dry_run:
@@ -2207,7 +2215,6 @@ def run(args, run):
         work_root = fitsio.scratch_root(getattr(args, 'work', None))
     print(f'search --tier sublst: {len(units)} unit(s), arm {_arm(args)}, stages {",".join(stages)}, out {run.out_root}, '
           f'lease {c.search_sublst.LEASE}', flush=True)
-    workers = max(1, int(getattr(args, 'workers', None) or 1))
     jobs = [(args, run, cell, lst, band, S, date, stages, work_root) for cell, lst, band, S, date in units]
     def one(j):
         name = _unit_name(_arm(args), j[2], j[5], j[6])

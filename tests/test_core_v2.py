@@ -170,6 +170,7 @@ def test_item1_narrow_cutover_allowance():
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('frames:sublst:epoch') == (
         CFG.paths.SUBLST_ROOT, '/fast/gh/main/phase3/pb_window_cache')                                    # entered 12-14
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('flow:sublst:epoch') == (CFG.paths.SUBLST_ROOT,)
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('search:sublst:epoch') == (CFG.paths.SUBLST_ROOT,)       # entered 12-14
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES.get('frames:sublst:epoch') == (
         os.path.join(CFG.paths.OPS_ROOT, 'sublst_nonmember_nights.txt'),)
     work = os.path.join(CFG.hybrid.WORK_ROOT, 'Run_X')
