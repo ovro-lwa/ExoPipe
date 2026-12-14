@@ -436,6 +436,19 @@ def test_a_night_removed_before_the_beam_gate_is_out_of_its_population():
             and rep_['backfill']['resid']['n'] == rep_['backfill']['resid']['survivors'] == 10, (st, rep_['beam'], rep_['backfill'])
 
 
+def test_datadecisions_rows_of_an_archive_without_refusal_rows_carry_its_directory_tag():
+    """No refusal row in the archive (no newest search tag): the overlay's datadecisions rows carry the archived directory's
+    own tag (adopt.refusal_row_tag; deep_step.lay_overlay accepts exactly it), and the content test passes."""
+    fx = make('dd_dirtag', st='I')
+    os.remove(os.path.join(fx['rd'], 'refusals', f'{CELL}_beam_excluded.csv'))   # BEAMREF: excluded now, placed by that
+    assert GP.newest_search_tag(os.path.join(fx['rd'], 'refusals'), CELL) is None
+    files, rep_ = recon(fx)
+    dd = files[os.path.join('transients', f'Run_{LABEL}', 'refusals', f'{CELL}_datadecisions_excluded.csv')].decode()
+    assert rep_['datadecisions']['tag'] == TAG and dd == f'{LST},{SCOPE},{BEAMREF},{TAG}\r\n', (rep_['datadecisions'], dd)
+    ok, why = content('adoption', write_overlay(fx, os.path.join(S['W'], 'dd_dirtag_ov'), files), cell_dir=fx['cd'])
+    assert ok, why
+
+
 def test_v_products_pinned_and_a_night_without_one_is_no_survivor_frame():
     fx = make('vprod_after', v_after_tag=True)               # the V products changed after the attempt's first run
     refused(fx, 'changed-since', f'{NIGHTS[0]}_V_sub_{SCOPE}.fits')
@@ -465,6 +478,11 @@ def test_backfill_refusals_keep_their_kind():
     _edit_rows(os.path.join(fx['rd'], 'refusals', f'{CELL}_beam_excluded.csv'),
                lambda r: r[:3] + [f'{float(r[3]) + 0.5:.2f}'] + r[4:], header=False)
     refused(fx, 'ambiguous-population', 'an ambiguous population', 're-search the one cell')
+    fx = make('bf_two_readings')                             # an admitted night, equal areas: both readings reproduce
+    _edit_rows(os.path.join(fx['rd'], 'refusals', f'{CELL}_beam_excluded.csv'), lambda r: r[:3] + ['4.00'] + r[4:],
+               header=False)
+    refused(fx, 'ambiguous-population', 'both readings', 'cannot be told', admitted={NIGHTS[0]},
+            beam_area=lambda d: 0.4 if d == BEAMREF else 0.1)
     fx = make('bf_mismatch')                                 # the areas now refuse another night too
     refused(fx, 'population-mismatch', 'does not reproduce the attempt\'s beam refusals', NIGHTS[0],
             beam_area=lambda d: 0.30 if d == NIGHTS[0] else AREA[d])
@@ -770,10 +788,40 @@ def test_stage_write_needs_the_entered_key_a_clean_tree_no_override_and_writes_o
         assert all(ok for _c, ok, _d in res), res
         assert DS.adopt_overlay(fx['att']) == (dst, None)
         before = tree_sha1(dst)
-        rc, run, _o = stage(fx, 'st_write_again', write=True)
+
+        def _never(*a, **k):
+            raise AssertionError('the reconstruction ran')
+        rc, run, _o = stage(fx, 'st_write_again', write=True, run_reconstruct=_never)   # refused before reconstructing
         u = _unit(run)
-        assert rc == 2 and u.status == 'refused' and '[written-once]' in str(getattr(u, 'reason', '')), (rc, u.status)
+        assert rc == 2 and u.status == 'refused' and '[written-once]' in str(getattr(u, 'reason', '')) \
+            and 'exists - REFUSED' in str(getattr(u, 'reason', '')), (rc, u.status, getattr(u, 'reason', ''))
         assert tree_sha1(dst) == before
+        # checked again at the rename: an overlay that appeared, or an allowance withdrawn, during the run
+        shutil.rmtree(dst)
+        real_rc = AD.reconstruct
+
+        def _then(fn):
+            def rc_(*a, **k):
+                out_ = real_rc(*a, **k)
+                fn()
+                return out_
+            return rc_
+        rc, run, _o = stage(fx, 'st_write_appeared', write=True, run_reconstruct=_then(lambda: os.makedirs(dst)))
+        u = _unit(run)
+        assert rc == 2 and u.status == 'refused' and 'appeared during the run' in str(getattr(u, 'reason', '')) \
+            and os.listdir(dst) == [] and _no_tmp(S['ADOPT']), (rc, u.status, getattr(u, 'reason', ''))
+        os.rmdir(dst)
+        keyed = CFG.paths.PRODUCTION_WRITES_ALLOWED
+
+        def _withdraw():
+            CFG.paths.PRODUCTION_WRITES_ALLOWED = allowed
+        try:
+            rc, run, _o = stage(fx, 'st_write_withdrawn', write=True, run_reconstruct=_then(_withdraw))
+        finally:
+            CFG.paths.PRODUCTION_WRITES_ALLOWED = keyed
+        u = _unit(run)
+        assert rc == 2 and u.status == 'refused' and '[allowance]' in str(getattr(u, 'reason', '')) \
+            and not os.path.lexists(dst) and _no_tmp(S['ADOPT']), (rc, u.status, getattr(u, 'reason', ''))
     finally:
         CFG.paths.PRODUCTION_WRITES_ALLOWED = allowed
         shutil.rmtree(dst, ignore_errors=True)
@@ -812,6 +860,7 @@ def test_stage_switches_and_the_cli_key():
 TESTS = [test_accepted_overlay_holds_the_design_files_and_passes_every_content_test, test_record_refusals,
          test_frames_refusals, test_admission_refusals, test_skipped_nights_are_this_stokes_under_the_newest_search_tag,
          test_a_night_removed_before_the_beam_gate_is_out_of_its_population,
+         test_datadecisions_rows_of_an_archive_without_refusal_rows_carry_its_directory_tag,
          test_v_products_pinned_and_a_night_without_one_is_no_survivor_frame, test_backfill_refusals_keep_their_kind,
          test_population_thinned_refusals, test_v_noise_rule_table_and_archive_refusals,
          test_every_kind_of_the_reconstruction_is_exercised, test_the_adoption_content_test_recomputes_each_comparison,
