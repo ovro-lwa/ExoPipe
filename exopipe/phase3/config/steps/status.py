@@ -316,10 +316,13 @@ class status_snapshot(_Section):
     snapshot_batch_lists.py, snapshot_frametime_worklist.py; in place)."""
     FLEET_CLAIMS = '{ops}/snapshot_fleet_claims'           # <cell>/done = shipped; snapshot_batch_audit.py:52, 140
     # the fleets that ship a cell's CURRENT products (snapshot_batch_audit.py:50-62, exopipe_ops e5fc9f1, 2026-11-14): a GPU-frame
-    # cell (paths.SNAPSHOT_GPU_FRAME_CELLS) only by the Dec 18-27 GPU fleet's marker; any other cell by FLEET_CLAIMS or the v11
+    # cell (paths.SNAPSHOT_GPU_FRAME_CELLS) only by the Dec 18-27 GPU fleet's or the GPU-hours fleet's marker
+    # (snapshot_batch_audit.py GPU_FLEET_CLAIMS, exopipe_ops 9f2ae5c8, FIX-20261214-SNAPSHOT-SHIPPED-RULE-GPUHOURS-ROOT-AUDIT-AND-PREFIT;
+    # all 211 cells of its worklist are GPU-frame cells); any other cell by FLEET_CLAIMS or the v11
     # own-CLEANed fleet's marker, or the v11 fleet of the partly excluded cells' marker (snapshot_batch_audit.py:56-59,
     # PREAMBLE-20261204-FLEET-V11-44-PARTLY-EXCLUDED-CELLS; none of its cells is a GPU-frame cell)
     GPU_FLEET_CLAIMS = '{ops}/snapshot_fleet_claims_dec18_27_20261110'
+    GPUHOURS_FLEET_CLAIMS = '{ops}/snapshot_fleet_claims_gpuhours_20261213'
     OWN_CLEAN_FLEET_CLAIMS = '{ops}/snapshot_fleet_claims_own_clean_20261113'
     PARTEXCL_FLEET_CLAIMS = '{ops}/snapshot_fleet_claims_partexcl_20261204'
     DEFAULT_WORKLIST = '{ops}/snapshot_fleet_worklist_v9_20261005.txt'   # snapshot_batch_audit.py:139
