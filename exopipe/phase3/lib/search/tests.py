@@ -984,7 +984,8 @@ def reproduces_the_archived_attempt(path, cell_dir=None, **ctx):
     off = sorted(d for d, r in fnS.items() if d in noise and (noise[d] is None or _f(r['noise_jy']) != noise[d]))
     if off:
         probs.append(f'noise_jy != the frame\'s IMGRMS on {off[:3]}')
-    scols, srows = _rows(os.path.join(ard, 'search_table_record.csv'))
+    strp = os.path.join(ard, 'search_table_record.csv')                # written only with rows (absent: no verdict)
+    scols, srows = _rows(strp) if os.path.exists(strp) else ([], [])
     far = sorted({r['date'] for r in srows if noise.get(r['date']) is None
                   or not abs(_f(r['frame_rms_jy']) - noise[r['date']]) <= AD.FRAME_RMS_TOL_JY})
     if far or any(r['applied'] != '0' for r in srows) or any(r['stokes'] != S for r in srows):

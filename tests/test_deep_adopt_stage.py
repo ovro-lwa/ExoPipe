@@ -332,12 +332,22 @@ def test_record_refusals():
     with open(os.path.join(fx['att'], RR.RULES_RECORD), 'w') as fh:
         json.dump({'rules': 'once-in-search', 'version': 'b02-3d'}, fh)
     refused(fx, 'record', 'an overlay adopts an archived production attempt only')
+    fx = make('rec_rules_unreadable')                         # the attempt's rules cannot be told (removal_rules.attempt_rules)
+    with open(os.path.join(fx['att'], RR.RULES_RECORD), 'w') as fh:
+        json.dump(['production'], fh)
+    refused(fx, 'record', 'not a search rules record')
     fx = make('rec_overlay_file')
     open(os.path.join(fx['rd'], RR.FRAME_NOISE), 'w').close()
     refused(fx, 'record', 'already holds', RR.FRAME_NOISE)
-    fx = make('rec_no_str')
+    fx = make('rec_no_img')
+    os.remove(os.path.join(fx['rd'], 'v_deep_images.csv'))
+    refused(fx, 'record', 'no v_deep_images.csv')
+    fx = make('rec_no_str')                                   # written only with rows (deep_search._append_locked): no verdict
     os.remove(os.path.join(fx['rd'], 'search_table_record.csv'))
-    refused(fx, 'record', 'no search_table_record.csv')
+    files, rep_ = recon(fx)
+    assert rep_['table']['rows'] == 0 and rep_['frames']['table_record_rows'] == 0, rep_['table']
+    ok, why = content('adoption', write_overlay(fx, os.path.join(S['W'], 'no_str')), cell_dir=fx['cd'])
+    assert ok and '0 table verdicts reproduced' in why, why
     fx = make('rec_str_header')
     _edit_rows(os.path.join(fx['rd'], 'search_table_record.csv'), lambda r: r, header=True)
     with open(os.path.join(fx['rd'], 'search_table_record.csv')) as fh:

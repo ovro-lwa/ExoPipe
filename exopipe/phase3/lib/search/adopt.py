@@ -46,7 +46,8 @@ THE REPRODUCTION GATE (design (a), "What the reproduction gate compares"; any mi
   5 table       the bright-source table at each search_table_record.csv row's recorded frame_rms_jy and beam_deg (the
                 mid-hour elevation, gate_inputs' parents and phase centre: production's call) gives its verdict and note
                 (at the recorded position, else within its 5-decimal rounding: table_verdict_misses),
-                every row applied 0 (record only under production's rules); the table noise is then computed, not
+                every row applied 0 (record only under production's rules; the engine writes the file only with rows -
+                deep_search._append_locked - so an absent one is no verdict); the table noise is then computed, not
                 reproduced (production never recorded it) and must be usable (removal_rules.table_noise_usable);
   6 archive     the sha1 of every archived record file (removal_rules.archived_records) is the same before and after.
 
@@ -342,9 +343,9 @@ def reconstruct(att, cell, stokes, cell_dir, admitted, excluded, beam_area, adop
     if there:
         no('record', f'the archived attempt already holds {there[:3]} of an overlay\'s files (a production attempt has none)')
     sha_before = archive_sha1(att)
-    for need in ('v_deep_images.csv', 'v_deep_ledger.csv', 'search_table_record.csv'):
-        if not os.path.exists(os.path.join(rd, need)):
-            no('record', f'no {need} (the comparisons read it)')
+    if not os.path.exists(os.path.join(rd, 'v_deep_images.csv')):         # a row for every frame the search made
+        no('record', 'no v_deep_images.csv (the comparisons read it)')
+    # v_deep_ledger.csv and search_table_record.csv are written only with rows (deep_search._append_locked): absent = none
 
     # (1) frames
     rdir, resid = GP.deep_resid_nights(att, rd, cell, stokes)
@@ -356,7 +357,8 @@ def reconstruct(att, cell, stokes, cell_dir, admitted, excluded, beam_area, adop
     if bad:
         no('frames', f'{len(bad)} archived frame(s) without a readable IMGRMS / BMAJ / time block: {bad[:3]}')
     noise = {d: x['imgrms'] for d, x in frames.f.items()}
-    cols, str_rows = ST._rows(os.path.join(rd, 'search_table_record.csv'))
+    strp = os.path.join(rd, 'search_table_record.csv')
+    cols, str_rows = ST._rows(strp) if os.path.exists(strp) else (list(ST.STR_COLS), [])
     if cols != ST.STR_COLS:
         no('record', f'search_table_record.csv: header {cols[:6]}... != STR_COLS')
     other = sorted({(r['lst'], r['scope'], r['stokes']) for r in str_rows} - {(lst, scope, stokes)})
