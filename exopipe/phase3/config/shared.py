@@ -90,18 +90,29 @@ class paths(_Section):
         'mosaic:v5': ('/lustre/gh/main/phase3/lsrecon',),                                   # beside the hybrid work runs
         'archive:hybrid': ('/lustre/pipeline/exopipe/phase3', '/lustre/gh/main/phase3/archive_ops'),   # the archive; archive.RECORDS_ROOT
         'archive:mosaic_v5': ('/lustre/pipeline/exopipe/phase3', '/lustre/gh/main/phase3/archive_ops'),
+        # per-hour 10-minute keys (R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED; the block below):
+        # each entered after its scratch first-hour check passed (RESULT-20261214-PERHOUR-TENMIN-SCRATCH-FIRST-HOUR-TRIAL-10H-
+        # 2026-12-12: frames line 1 32 units, line 2 21 units, every content test passing; flow 15 units)
+        'frames:sublst:epoch': ('/lustre/gh/main/phase3/sublst',                          # paths.SUBLST_ROOT
+                                '/fast/gh/main/phase3/pb_window_cache'),    # the stacker's node-local PB window cache
+                                # (lib/masters/pb_apply.py P3_PB_WINDOW_CACHE default; written by the in-place stacker,
+                                # unguarded: listed so the allowance names every production path the key writes)
+        'flow:sublst:epoch': ('/lustre/gh/main/phase3/sublst',),
     }
     # Exact FILES under paths.OPS_ROOT that a key of PRODUCTION_WRITES_ALLOWED may write (CFG.writes_allowed): the one opening
     # of paths.OPS_ROOT, matched by equality (a named directory, or a file below a named path, opens nothing; paths.CLV15_ROOT,
     # paths.DATA_DECISIONS and paths.FIX_LEDGER never). Protected; an injected run empties it (core/injected).
-    PRODUCTION_WRITES_ALLOWED_OPS_FILES = {}
+    PRODUCTION_WRITES_ALLOWED_OPS_FILES = {
+        'frames:sublst:epoch': ('/lustre/gh/main/exopipe_ops/sublst_nonmember_nights.txt',),   # the night's line (L-1..L-6)
+    }
     # PER-HOUR PUBLISH ALLOWANCE (RULED: R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED; Gregg
     # 2026-12-14 "Both approved"): "the per-hour 10-minute and deep steps may write under production roots, each step only
     # once its check (parity / scratch first-hour test) passes". A step command of the per-hour chain runner.CHAINS['epoch']
     # carries the allowance key '<step>:<tier>:epoch' (cli._perhour_key: the command as the chain runs it, --epochs given; no
     # key for the 10-second tier, a --parity or an injected run, `run` or `drive`), and every production-root guard of the
-    # per-hour 10-minute and deep steps asks CFG.run_writes_allowed(path) - the flag, or that key's roots here. NO KEY IS
-    # ENTERED YET: each one enters in its own pull request, citing its passed check. Planned keys and the roots each will
+    # per-hour 10-minute and deep steps asks CFG.run_writes_allowed(path) - the flag, or that key's roots here. ENTERED:
+    # 'frames:sublst:epoch' and 'flow:sublst:epoch' (2026-12-14, their scratch first-hour check passed); each other key
+    # enters in a pull request citing its passed check. Planned keys and the roots each will
     # need (the map of the pull request that added this block; every entry ENTERS AFTER ITS CHECK):
     #   deep tier (/data07/gh/phase3/transients/Run_P3S5 is a link to /fast/gh/main/phase3/Run_P3S5: a guard resolves it)
     #   'masters:deep:epoch'    /data07/gh/phase3/coadd_sb (paths.COADD_SB_ROOT: <cell>/admit, <cell>/subtracted,
