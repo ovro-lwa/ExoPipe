@@ -1159,6 +1159,8 @@ def gate_backfill(args, run):
         cache = caches.setdefault(cell, {})
         for old in [k for k in caches if k != cell]:
             caches.pop(old)             # units come cell by cell (expand_units): one cell's values are kept at a time
+        if run.upstream_refused(name, tier=TIER, cell=cell, stokes=S, stage=GP.BACKFILL_STAGE):
+            continue   # refused by an earlier step of the chain item: recorded, never opened
         try:
             with run.unit(name, tier=TIER, cell=cell, stokes=S, stage=GP.BACKFILL_STAGE) as u:
                 att = published_attempt(run, arm, cell, S)
