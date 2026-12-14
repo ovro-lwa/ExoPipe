@@ -1434,12 +1434,11 @@ def upgrade_seeded_headers(run_dir):
         if bad:
             raise refusal(f'per-hour seed: {p} has {len(bad)} row(s) whose field count is not its header\'s {len(have)} '
                           f'(first: line {bad[0]}): its header is not upgraded and nothing is appended')
-        tmp = p + '.upgrade.tmp'
-        with open(tmp, 'w', newline='') as f:
+        from exopipe.phase3.core import placement           # the copy's group, mode and ACL kept; a failure removes the temp
+        with placement.atomic(p) as tmp, open(tmp, 'w', newline='') as f:
             w = csv.writer(f)
             w.writerow(cols)
             w.writerows(r + [''] * (len(cols) - len(have)) for r in rows[1:])
-        os.replace(tmp, p)
         done.append((name, len(have), len(cols), len(rows) - 1))
     return done
 
