@@ -176,17 +176,19 @@ def check_overrides(section, tier):
 
 def production_guard(out, extra_roots, run_dry):
     """While paths.PRODUCTION_WRITES is False, refuse an --out under a production root (paths.PRODUCTION_ROOTS and this
-    tier's own production trees, spec G3/K3 - e.g. paths.SNAPSHOT_FLEET_OUT is not in PRODUCTION_ROOTS). A dry run writes
-    nothing and is allowed."""
+    tier's own production trees, spec G3/K3 - e.g. paths.SNAPSHOT_FLEET_OUT is not in PRODUCTION_ROOTS) - unless the run's
+    own allowance key opens it (CFG.run_writes_allowed: a per-hour chain step's key in paths.PRODUCTION_WRITES_ALLOWED; no
+    key = the flag alone). A dry run writes nothing and is allowed."""
     c = cfg()
-    if run_dry or c.paths.PRODUCTION_WRITES:
+    if run_dry or c.paths.PRODUCTION_WRITES or c.run_writes_allowed(out):
         return
     real = os.path.realpath(out)
     for root in tuple(c.paths.PRODUCTION_ROOTS) + tuple(extra_roots):
         r = os.path.realpath(root)
         if real == r or real.startswith(r.rstrip('/') + '/'):
-            raise refusal(f'--out {out} is under the production root {root} and paths.PRODUCTION_WRITES is False '
-                          f'(refactor window): pass --out to a parity/scratch root')
+            raise refusal(f'--out {out} is under the production root {root}, paths.PRODUCTION_WRITES is False '
+                          f'(refactor window) and paths.PRODUCTION_WRITES_ALLOWED does not open it to {c.allow_key!r}: '
+                          f'pass --out to a parity/scratch root')
 
 
 def site_python(key):

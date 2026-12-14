@@ -91,6 +91,62 @@ class paths(_Section):
         'archive:hybrid': ('/lustre/pipeline/exopipe/phase3', '/lustre/gh/main/phase3/archive_ops'),   # the archive; archive.RECORDS_ROOT
         'archive:mosaic_v5': ('/lustre/pipeline/exopipe/phase3', '/lustre/gh/main/phase3/archive_ops'),
     }
+    # Exact FILES under paths.OPS_ROOT that a key of PRODUCTION_WRITES_ALLOWED may write (CFG.writes_allowed): the one opening
+    # of paths.OPS_ROOT, matched by equality (a named directory, or a file below a named path, opens nothing; paths.CLV15_ROOT,
+    # paths.DATA_DECISIONS and paths.FIX_LEDGER never). Protected; an injected run empties it (core/injected).
+    PRODUCTION_WRITES_ALLOWED_OPS_FILES = {}
+    # PER-HOUR PUBLISH ALLOWANCE (RULED: R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED; Gregg
+    # 2026-12-14 "Both approved"): "the per-hour 10-minute and deep steps may write under production roots, each step only
+    # once its check (parity / scratch first-hour test) passes". A step command of the per-hour chain runner.CHAINS['epoch']
+    # carries the allowance key '<step>:<tier>:epoch' (cli._perhour_key: the command as the chain runs it, --epochs given; no
+    # key for the 10-second tier, a --parity or an injected run, `run` or `drive`), and every production-root guard of the
+    # per-hour 10-minute and deep steps asks CFG.run_writes_allowed(path) - the flag, or that key's roots here. NO KEY IS
+    # ENTERED YET: each one enters in its own pull request, citing its passed check. Planned keys and the roots each will
+    # need (the map of the pull request that added this block; every entry ENTERS AFTER ITS CHECK):
+    #   deep tier (/data07/gh/phase3/transients/Run_P3S5 is a link to /fast/gh/main/phase3/Run_P3S5: a guard resolves it)
+    #   'masters:deep:epoch'    /data07/gh/phase3/coadd_sb (paths.COADD_SB_ROOT: <cell>/admit, <cell>/subtracted,
+    #                           <cell>/coadd_final of each admitted cell) + the masters generation root of the host
+    #                           (/fast/gh/main/phase3/rebuild_20261007 or site MASTERS_GEN_ROOT: --out, the run records);
+    #                           the install lock under OPS_ROOT exists and is only flocked (no OPS file entry)
+    #                                                                                                 enters after its check
+    #   'flow:deep:epoch'       the masters generation root (--out: _records/flow, .gpu_lock) + /data07/gh/phase3/coadd_sb
+    #                           (<cell>/admit/flow: the night's flow products)                       enters after its check
+    #   'search:deep:epoch'     /lustre/gh/main/phase3_collect (search_run.COLLECT_ROOT, --out: published_<S>.csv),
+    #                           /fast/gh/main/phase3/s2work_p3s5 (search_run.PRODUCTION_WORK_ROOT),
+    #                           /fast/gh/main/phase3/p3s5_staging/attempts (search_run.PRODUCTION_ATTEMPT_ROOT),
+    #                           /lustre/pipeline/exopipe/phase3 (paths.PHASE3_ARCHIVE_ROOT: the archived frames)
+    #                                                                                                 enters after its check
+    #   'photometry:deep:epoch' /fast/gh/main/phase3/deep_forced/Run_P3S5 (epoch_<item>, --out)    enters after its check
+    #   'catalog:deep:epoch'    /fast/gh/main/phase3/Run_P3S5 (_nights/<LST>/<date> --out, _per_hour/nights.csv, the
+    #                           grouping state, commit_pending.json)                                 enters after its check
+    #   'forced:deep:epoch'     /fast/gh/main/phase3/Run_P3S5 (--out) + its writer lock
+    #                           /fast/gh/main/phase3/.Run_P3S5.versions.writer.lock                 enters after its check
+    #   'pages:deep:epoch'      /data07/gh/phase3/transients (--out: _records/pages, the lease) + /fast/gh/main/phase3/Run_P3S5
+    #                           (the pages and their merge)                                          enters after its check
+    #   'serve:deep:epoch'      /data07/gh/phase3/transients (--out: _records/serve; review_hub), /fast/gh/main/phase3/Run_P3S5
+    #                           (served in place), /lustre/gh/main/phase3/serve (serve.TWO_PORT_DIR: the two-port registry)
+    #                                                                                                 enters after its check
+    #   10-minute tier
+    #   'frames:sublst:epoch'   /lustre/gh/main/phase3/sublst (paths.SUBLST_ROOT: <LST>/<LST>_<night>/ stacks, arm-A residuals,
+    #                           <LST>_x2/ wideband, the tree entry, _records/, _plans/) + OPS file
+    #                           /lustre/gh/main/exopipe_ops/sublst_nonmember_nights.txt (the night's line, rules L-1..L-6,
+    #                           Gregg's option A; nonmember-list stage only)                         enters after its check
+    #   'flow:sublst:epoch'     /lustre/gh/main/phase3/sublst (<LST>_x2/ refined residuals of the night, _records/)
+    #                                                                                                 enters after its check
+    #   'search:sublst:epoch'   /lustre/gh/main/phase3/sublst (search_B/<cell>_<S>/: the published cell, appended in place,
+    #                           _superseded/ backups, _records/)                                     enters after its check
+    #   'catalog:sublst:epoch'  /data07/gh/phase3/transients/sublst_nights (the night directory, --out),
+    #                           /data07/gh/phase3/transients/grouping_sublst (the 10-minute grouping and its lock)
+    #                                                                                                 enters after its check
+    #   'pages:sublst:epoch'    /fast/gh/main/phase3/sublst_pages (pages.PRODUCTION_OUT['sublst'], --out) and the place
+    #                           target's local directory /data07/gh/phase3/transients (Run_SLST<hh>B versions)
+    #                                                                                                 enters after its check
+    #   'serve:sublst:epoch'    /data07/gh/phase3/transients (--out: Run_SLSTB, the cumulative and its versions,
+    #                           _records/serve; review_hub; review_lists), /lustre/gh/main/phase3/serve (the two-port
+    #                           registry) + OPS file /lustre/gh/main/exopipe_ops/sublst_cumulative.log (production's merge
+    #                           log)                                                                 enters after its check
+    #   No key: the 10-second tier (not covered by the ruling), `archive push --epochs` (its push class's own key,
+    #   archive:<class>), every whole-cell, --parity or injected run.
     # Config keys ('section.KEY') whose values are PINNED inputs - frozen, checksummed inputs a ruling names (e.g. a
     # frozen master tree, a tier-rule pin). They are protected like the keys in PROTECTED (DESIGN 11.4, 11.6).
     PINNED_INPUTS = ()
@@ -132,7 +188,7 @@ class paths(_Section):
 # parameter, the ruling ledger, the production-root guard, the list of pinned inputs (and, through it, each pinned
 # input) and the Phase-1 run-pin file. 'section.*' protects a whole section. Change them in this file, by a commit.
 PROTECTED = ('paths.DATA_DECISIONS', 'paths.FIX_LEDGER', 'paths.PRODUCTION_WRITES', 'paths.PRODUCTION_WRITES_ALLOWED',
-             'paths.PRODUCTION_ROOTS',
+             'paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES', 'paths.PRODUCTION_ROOTS',
              'paths.PINNED_INPUTS', 'paths.PHASE1_RUN_PINS', 'paths.SNAPSHOT_GPU_FRAME_CELLS',
              'paths.SNAPSHOT_GPU_FRAME_ROOT', 'exclusions.*',
              # the parent-catalog unions and their digest pins (a step pins another union on its own key, e.g. a parity run)
@@ -480,8 +536,17 @@ class runner(_Section):
                   'frames --tier sublst --stages nonmember-list,stack,nonmember --epochs {item}',
                   'flow --tier sublst --stages refine-nonmember --epochs {item}',
                   'frames --tier sublst --stages wideband,tree-nonmember --epochs {item}',
-                  'search --tier sublst --epochs {item}',
-                  'catalog --tier sublst --incremental --resume --epochs {item}',
+                  # THE SIZE RULE OF THE 864 PUBLISHED 10-MINUTE ATTEMPTS (Gregg 2026-12-14 "Both approved",
+                  # R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED, extending (B) of
+                  # R-GREGG-20261127-ALL-RECOMMENDATIONS-APPROVED-DELETION-MANIFEST-DRY-RUN-JOVIAN-MINIMAL): a new night
+                  # appended to them is searched, catalogued and served under production's fixed rule, as every other night
+                  # of its cell, until the post-cutover 10-minute re-search under the envelope rule. These are the three
+                  # per-hour steps that read search_sublst.SIZE_RULE (the search's gate epoch.size_rule_of_the_base, the
+                  # catalog's one-rule check and the omit unit's 7-8 sigma gate, the cumulative build's G12 and its gate).
+                  'search --tier sublst --epochs {item} --set search_sublst.SIZE_RULE=production '
+                  '--ruling-for search_sublst.SIZE_RULE=R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED',
+                  'catalog --tier sublst --incremental --resume --epochs {item} --set search_sublst.SIZE_RULE=production '
+                  '--ruling-for search_sublst.SIZE_RULE=R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED',
                   # the rest of the 10-second tier: the search (it writes the 10-s cutouts), the light curves, the night's
                   # forced photometry stage 1 (the production fleet's snapshot_forced_fleet.sh; the catalog step's gate SI-G8
                   # reads its done measure records), then the incremental catalog: its per-cell stage runs, its
@@ -497,7 +562,9 @@ class runner(_Section):
                   # no-input) and the cumulative Run_SLSTB re-served from the placed hour runs with its reuses (design 2.3a
                   # stages 3 and 4); after the deep tier's, so a 10-minute refusal never holds the deep pages back
                   'pages --tier sublst --epochs {item}',
-                  'serve --tier sublst --epochs {item}',
+                  # (the size rule of the 864 published attempts: see the 10-minute search line above)
+                  'serve --tier sublst --epochs {item} --set search_sublst.SIZE_RULE=production '
+                  '--ruling-for search_sublst.SIZE_RULE=R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED',
                   'archive push --epochs {item}'],
         # survey build of one deep cell (item kind: cell 04h_Full); dewarp (per LST) and install follow separately
         'deep-build-cell': ['masters --tier deep --stages stage-in --cells {item}',

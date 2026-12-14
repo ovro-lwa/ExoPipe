@@ -361,12 +361,17 @@ def is_production_path(path):
 
 
 def refuse_production_write(path, what):
+    """Refuse a write under a production root (is_production_path) while paths.PRODUCTION_WRITES is False - unless the run's
+    own allowance key opens it (CFG.run_writes_allowed: a per-hour chain step's key in paths.PRODUCTION_WRITES_ALLOWED,
+    R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED; no key = the flag alone, as before; never
+    paths.OPS_ROOT, except an exact file of paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES)."""
     if cfg().paths.PRODUCTION_WRITES:
         return
     r = is_production_path(path)
-    if r:
-        raise Refusal(f'{what}: {path} is under the production root {r} and paths.PRODUCTION_WRITES is False '
-                      f'(refactor window) - pass --out to a parity/scratch root')
+    if r and not cfg().run_writes_allowed(path):
+        raise Refusal(f'{what}: {path} is under the production root {r}, paths.PRODUCTION_WRITES is False (refactor window) '
+                      f'and paths.PRODUCTION_WRITES_ALLOWED does not open it to {cfg().allow_key!r} - pass --out to a '
+                      f'parity/scratch root')
 
 
 # ---------------------------------------------------------------------------------------------------------------------

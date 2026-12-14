@@ -172,15 +172,18 @@ def production_root_of(path):
 
 def refuse_production_writes(paths):
     """README rule 10: while paths.PRODUCTION_WRITES is False nothing is written under a production root (incl. the
-    tiers' roots that paths.PRODUCTION_ROOTS does not list yet: OPS_ROOT, SNAPSHOT_FLEET_OUT; spec B8)."""
+    tiers' roots that paths.PRODUCTION_ROOTS does not list yet: OPS_ROOT, SNAPSHOT_FLEET_OUT; spec B8) - unless the run's
+    own allowance key opens the path (CFG.run_writes_allowed: a per-hour chain step's key in paths.PRODUCTION_WRITES_ALLOWED,
+    R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED; no key = the flag alone, as before)."""
     from exopipe.phase3.core.record import Refusal
     if cfg().paths.PRODUCTION_WRITES:
         return
     for p in paths:
         root = production_root_of(p)
-        if root:
-            raise Refusal(f'this run would write under the production root {root} ({p}) and paths.PRODUCTION_WRITES is '
-                          f'False (refactor window): pass --out (and --work) to your own roots')
+        if root and not cfg().run_writes_allowed(p):
+            raise Refusal(f'this run would write under the production root {root} ({p}), paths.PRODUCTION_WRITES is '
+                          f'False (refactor window) and paths.PRODUCTION_WRITES_ALLOWED does not open it to '
+                          f'{cfg().allow_key!r}: pass --out (and --work) to your own roots')
 
 
 def check_overrides(sections):

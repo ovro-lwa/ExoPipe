@@ -169,12 +169,15 @@ def server_command(registry, review_port, inspection_port, sockets=None):
 
 
 def guard(path, what):
-    """G23: refuse a write under a production root while paths.PRODUCTION_WRITES is False (the refactor window)."""
+    """G23: refuse a write under a production root while paths.PRODUCTION_WRITES is False (the refactor window) - unless the
+    run's own allowance key opens it (CFG.run_writes_allowed: a per-hour chain step's key in paths.PRODUCTION_WRITES_ALLOWED,
+    R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED; no key = the flag alone, as before)."""
     C = _CFG()
     root = C.production_root_of(path)
-    if root is not None and not C.paths.PRODUCTION_WRITES:
-        raise Refusal(f'G23 refactor window: {what} {path} lies under the production root {root} and paths.PRODUCTION_WRITES '
-                      f'is False - production pages are registered by the production serves until serve is cut over')
+    if root is not None and not C.run_writes_allowed(path):
+        raise Refusal(f'G23 refactor window: {what} {path} lies under the production root {root}, paths.PRODUCTION_WRITES '
+                      f'is False and paths.PRODUCTION_WRITES_ALLOWED does not open it to {C.allow_key!r} - production pages '
+                      f'are registered by the production serves until serve is cut over')
 
 
 # ---- register_page.py ------------------------------------------------------------------------------------------------

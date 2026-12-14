@@ -503,16 +503,20 @@ def test_a_delta_catalog_is_tested_against_the_selection_its_build_read():
 def test_the_per_hour_chain_runs_the_ten_minute_catalog_pages_and_serve():
     from exopipe.phase3.core import runner
     steps = runner.chain_steps('epoch')
-    cat = ['catalog', '--tier', 'sublst', '--incremental', '--resume', '--epochs', '{item}']   # a retry resumes the item
+    # the size rule of the 864 published 10-minute attempts (R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-
+    # ALLOWANCE-APPROVED): the catalog and serve lines carry it after --epochs {item}
+    rule = ['--set', 'search_sublst.SIZE_RULE=production', '--ruling-for',
+            'search_sublst.SIZE_RULE=R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED']
+    cat = ['catalog', '--tier', 'sublst', '--incremental', '--resume', '--epochs', '{item}'] + rule   # a retry resumes
+    pages = ['pages', '--tier', 'sublst', '--epochs', '{item}']
+    serve = ['serve', '--tier', 'sublst', '--epochs', '{item}'] + rule
     ten = [a for a in steps if '--tier' in a and a[a.index('--tier') + 1] == 'sublst']
     assert cat in ten, ten
-    assert ['pages', '--tier', 'sublst', '--epochs', '{item}'] in ten and ['serve', '--tier', 'sublst', '--epochs', '{item}'] in ten
+    assert pages in ten and serve in ten
     i = steps.index(cat)
-    assert i < steps.index(['pages', '--tier', 'sublst', '--epochs', '{item}']) \
-        < steps.index(['serve', '--tier', 'sublst', '--epochs', '{item}']) < len(steps) - 1
-    for argv in ([x.replace('{item}', f'{LST}_{NIGHT}') for x in cat],
-                 ['pages', '--tier', 'sublst', '--epochs', f'{LST}_{NIGHT}'], ['serve', '--tier', 'sublst', '--epochs',
-                                                                              f'{LST}_{NIGHT}']):
+    assert i < steps.index(pages) < steps.index(serve) < len(steps) - 1
+    for argv in ([x.replace('{item}', f'{LST}_{NIGHT}') for x in cat], [x.replace('{item}', f'{LST}_{NIGHT}') for x in pages],
+                 [x.replace('{item}', f'{LST}_{NIGHT}') for x in serve]):
         parsed(argv[0], argv[1:])                                             # each line parses
 
 

@@ -73,7 +73,12 @@ version), `injected` (the injected-run guard).
     RULED narrow cutover allowance `paths.PRODUCTION_WRITES_ALLOWED` (R-GREGG-20261118-CUTOVER-ALLOWANCE-HYBRID-MOSAIC-V5,
     PROTECTED): each named step or push class (`hybrid`, `mosaic:v5`, `archive:hybrid`, `archive:mosaic_v5`)
     writes only under the roots it maps to there, never under `paths.OPS_ROOT` or `paths.CLV15_ROOT`, and never in an injected
-    run; parity
+    run. A step of the per-hour chain `runner.CHAINS['epoch']` (deep and 10-minute tiers, run as the chain runs it, with
+    `--epochs`) carries the key `<step>:<tier>:epoch` (`cli._perhour_key`;
+    R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED): each key enters the allowance in its own
+    pull request once its check passes, and under `paths.OPS_ROOT` only an exact file of
+    `paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES` opens (PROTECTED; never `paths.CLV15_ROOT`, data_decisions.csv or the fix
+    ledger). Every other run - a whole-cell run, `--parity`, injected, the 10-second tier - has no key; parity
     runs pass `--out` to their own root and `--parity`, which refuses (PermissionError) every write outside `--out`,
     `--work`, /tmp and /dev/null in the step and in every Python subprocess it starts (`core/guard.py`,
     `core/parity_sitecustomize/`; /dev/shm and the host's site SCRATCH_ROOT are also allowed).

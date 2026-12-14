@@ -261,7 +261,7 @@ def plan_admit_prep(cell, args, out, planned):
     cd = cell_tree(args, cell)
     lines, gates = [], []
     r = IP.is_production_path(os.path.join(cd, A.ADMIT_DIR))
-    if r and not _cfg().paths.PRODUCTION_WRITES:
+    if r and not _cfg().run_writes_allowed(os.path.join(cd, A.ADMIT_DIR)):     # the flag, or the run's allowance key
         gates.append(f'{cd} is under the production root {r} (run on a copy of the cell: --deep-installed-root)')
     co = DS.inplace(out)[0]['coadd']
     why_pop = population_problem(cd, cell, co)
@@ -371,6 +371,12 @@ def install_lease(cd, say):
         return None
     c = _cfg()
     p = c.catalog.INSTALL_LOCK.format(ops_root=c.paths.OPS_ROOT)
+    # the lock is under paths.OPS_ROOT: an existing lock is only flocked (its content never changes); a missing one is
+    # created only when this run may write it (the flag, or the run's per-hour allowance key naming it as an exact file of
+    # paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES; R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED)
+    if not os.path.exists(p) and not c.run_writes_allowed(p):
+        raise Refusal(f'the install lock {p} does not exist and this run may not create it under paths.OPS_ROOT '
+                      f'(paths.PRODUCTION_WRITES is False; allowance key {c.allow_key!r}) - production creates it')
     fd = os.open(p, os.O_RDWR | os.O_CREAT, 0o664)
     try:
         say(f'waiting for the install lock {p} (no admission while a deep table pass reads the parents)')
@@ -884,7 +890,7 @@ def plan_admit(cell, args, out, planned):
     cd = cell_tree(args, cell)
     lines, gates = [], []
     r = IP.is_production_path(os.path.join(cd, A.ADMIT_DIR))
-    if r and not _cfg().paths.PRODUCTION_WRITES:
+    if r and not _cfg().run_writes_allowed(os.path.join(cd, A.ADMIT_DIR)):     # the flag, or the run's allowance key
         gates.append(f'{cd} is under the production root {r} (run on a copy of the cell: --deep-installed-root)')
     if r:
         c = _cfg()

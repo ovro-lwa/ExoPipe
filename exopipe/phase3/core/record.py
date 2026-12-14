@@ -749,6 +749,8 @@ class Run:
              'waivers': [{'test': t, 'ruling': r} for t, r in self.waivers], 'dry_run': self.dry_run}
         if getattr(self, 'injected', ''):
             h['injected'] = self.injected         # core/injected.py: why this run carries synthetic sources (record.injected)
+        if getattr(self.cfg, 'allow_key', None):  # a per-hour chain step's allowance key (cli._perhour_key; only when set)
+            h['allow_key'] = self.cfg.allow_key
         return h
 
     def _upstream_list(self):

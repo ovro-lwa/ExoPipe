@@ -1,0 +1,525 @@
+#!/usr/bin/env python3
+"""STANDING TEST - the per-hour publish allowance and the 10-minute size rule of the per-hour chain (data-free).
+
+Ruling R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED (Gregg 2026-12-14, "Both approved"):
+  (2) the per-hour 10-minute and deep steps may write under production roots, each step only once its check passes: a step
+      command of runner.CHAINS['epoch'] carries the allowance key '<step>:<tier>:epoch' (cli._perhour_key), and every
+      production-root guard those steps reach asks CFG.run_writes_allowed(path) - the bare paths.PRODUCTION_WRITES when the
+      run has no key, else that key's roots in paths.PRODUCTION_WRITES_ALLOWED (and its exact files under paths.OPS_ROOT in
+      paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES). No key is entered yet: each enters in its own pull request.
+  (1) the per-hour appends of new nights to the 864 published 10-minute attempts run with search_sublst.SIZE_RULE=production
+      under this ruling: the three chain lines that read the rule carry the override and the ruling ID.
+Checks:
+  1. the key: exactly the chain's deep and 10-minute step commands get one (the chain's own form; free arguments such as
+     --resume, --workers, --set do not change it); the 10-second tier, a whole-cell run of the same step, another stage
+     list, another run label, --fresh, --parity, --injected and `run` get none; an override of runner.CHAINS never makes a
+     command a chain step (the key is read from the committed chain);
+  2. as committed, no key is in the allowance: a per-hour run is refused exactly as before, by the --out guard and by every
+     converted guard;
+  3. with a key entered (in this test only): a write is allowed only under that key's roots, never for another key, never
+     for a run without a key;
+  4. paths.OPS_ROOT and paths.CLV15_ROOT are never writable through the roots, even when a key names them; under OPS_ROOT
+     only an exact file of PRODUCTION_WRITES_ALLOWED_OPS_FILES (never a directory, a sibling, a file below it, OPS_ROOT
+     itself, data_decisions.csv or the fix ledger) - the non-member nights list's L-5 rule opens with it, the deep install
+     lock is created only so (an existing one is only flocked), the 10-minute merge log is appended only so; the deep
+     search's gate G3 takes the production work, attempt and archive roots only when every one is open to the key;
+  5. an injected run empties both maps and the key (in the step process and at a child's config load) and refuses;
+  6. --parity is unchanged: no key, so every guard keeps the bare flag; a child process gets the key only through
+     config.ALLOW_KEY_ENV, which cli.main sets for a chain step and clears in every other run;
+  7. the size rule: the three chain lines carry search_sublst.SIZE_RULE=production with this ruling ID; CFG.authorize accepts
+     it for a production-root run (the ID is a row of the ledger), the override's authority is the ruling and the run
+     record carries it, its key and the allowance key; without the ruling a production-root run refuses the override.
+Run:  python tests/test_perhour_allowance.py [test_name ...]
+"""
+import argparse
+import contextlib
+import csv
+import importlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+os.environ.setdefault('NUMPY_MADVISE_HUGEPAGE', '0')
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from exopipe.phase3 import cli as CLI                     # noqa: E402
+from exopipe.phase3.config import CFG, ALLOW_KEY_ENV, ConfigRefusal   # noqa: E402
+from exopipe.phase3.core import injected, runner          # noqa: E402
+
+RULING = 'R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED'
+ITEM = '10h_2026-12-12'
+SCRATCH = os.environ.get('EXOPIPE3_TEST_SCRATCH') or tempfile.gettempdir()
+# the in-scope chain steps (deep and 10-minute tiers) and the key each must carry, in chain order
+WANT_KEYS = ['masters:deep:epoch', 'flow:deep:epoch', 'masters:deep:epoch', 'search:deep:epoch', 'photometry:deep:epoch',
+             'catalog:deep:epoch', 'forced:deep:epoch', 'frames:sublst:epoch', 'flow:sublst:epoch', 'frames:sublst:epoch',
+             'search:sublst:epoch', 'catalog:sublst:epoch', 'pages:deep:epoch', 'serve:deep:epoch', 'pages:sublst:epoch',
+             'serve:sublst:epoch']
+
+
+def parser_of(name):
+    mod = importlib.import_module(f'exopipe.phase3.steps.{name}')
+    sp = argparse.ArgumentParser(prog=f'exopipe3 {name}')
+    mod.add_arguments(sp)
+    CLI._common(sp, mod)
+    return sp
+
+
+def key_of(argv):
+    """cli._perhour_key of one command line, parsed as cli.main parses it."""
+    name, rest = argv[0], list(argv[1:])
+    sp = parser_of(name)
+    tail = []
+    if name == 'run' and '--' in rest:
+        i = rest.index('--')
+        rest, tail = rest[:i], rest[i + 1:]
+    args = sp.parse_args(rest)
+    args.step_argv = tail
+    return CLI._perhour_key(name, sp, args)
+
+
+def chain_commands(item=ITEM):
+    return [[x.replace('{item}', item) for x in runner._subst_vars(a)] for a in runner.chain_steps('epoch')]
+
+
+@contextlib.contextmanager
+def allowance(roots=None, ops_files=None, key=None):
+    """The allowance maps and the run's key set for the block (the committed values restored after)."""
+    p = CFG.paths
+    saved = (p.PRODUCTION_WRITES, p.PRODUCTION_WRITES_ALLOWED, p.PRODUCTION_WRITES_ALLOWED_OPS_FILES, CFG.allow_key,
+             os.environ.get(ALLOW_KEY_ENV))
+    try:
+        assert p.PRODUCTION_WRITES is False
+        p.PRODUCTION_WRITES_ALLOWED = dict(saved[1], **(roots or {}))
+        p.PRODUCTION_WRITES_ALLOWED_OPS_FILES = dict(saved[2], **(ops_files or {}))
+        CLI._set_allow_key(CFG, key)
+        yield
+    finally:
+        p.PRODUCTION_WRITES, p.PRODUCTION_WRITES_ALLOWED, p.PRODUCTION_WRITES_ALLOWED_OPS_FILES, CFG.allow_key = saved[:4]
+        if saved[4] is None:
+            os.environ.pop(ALLOW_KEY_ENV, None)
+        else:
+            os.environ[ALLOW_KEY_ENV] = saved[4]
+
+
+def refuses(fn, *a, **kw):
+    """The refusal text of fn(*a, **kw) (a Refusal / RuntimeError raised, or a reason string returned), else None."""
+    from exopipe.phase3.core.record import Refusal
+    try:
+        r = fn(*a, **kw)
+    except (Refusal, RuntimeError) as e:
+        return str(e)
+    return r if isinstance(r, str) and r else None
+
+
+# ---- the guards of the per-hour 10-minute and deep steps, each as fn(path) -> refusal text or None -------------------------
+
+def g_out(path):                          # cli.main's --out guard, with the run's key as main passes it
+    return CLI._guard_out(path, CFG.allow_key or 'search')
+
+
+def g_frames_sublst(path):                # frames --tier sublst (lib/frames/tier_sublst.refuse_production_writes)
+    from exopipe.phase3.lib.frames import tier_sublst as FT
+    return refuses(FT.refuse_production_writes, [path])
+
+
+def g_search_sublst(path):                # search --tier sublst --out (lib/search/tier_sublst.production_guard)
+    from exopipe.phase3.lib.search import tier_sublst as ST
+    return refuses(ST.production_guard, path, (CFG.paths.SUBLST_ROOT,), False)
+
+
+def g_flow_lock(path):                    # flow: a GPU lock file that does not exist (lib/flow/steps_common._lock_creatable)
+    from exopipe.phase3.lib.flow import steps_common as FC
+    p = os.path.join(path, '.perhour_allowance_test_no_such.lock')
+    assert not os.path.exists(p)
+    return None if FC._lock_creatable(p) else 'refused'
+
+
+def g_serve_register(path):               # serve G23 (lib/serve/register.guard; versions._guard calls it)
+    from exopipe.phase3.lib.serve import register
+    return refuses(register.guard, path, 'test')
+
+
+def g_deep_inplace(path):                 # masters deep admit-prep / admit (lib/masters/deep_inplace.refuse_production_write)
+    from exopipe.phase3.lib.masters import deep_inplace as IP
+    return refuses(IP.refuse_production_write, path, 'test')
+
+
+def g_search_deep(path):                  # search --tier deep gate G3 (lib/search/deep_step.gate_g3), its --out alone
+    from exopipe.phase3.lib.search import deep_step as DS
+    c = CFG
+    keep = (c.search_run.PRODUCTION_WORK_ROOT, c.search_run.PRODUCTION_ATTEMPT_ROOT, c.paths.PHASE3_ARCHIVE_ROOT)
+    try:                                  # the search's own production roots: here the probed path, so only --out decides
+        c.search_run.PRODUCTION_WORK_ROOT = c.search_run.PRODUCTION_ATTEMPT_ROOT = c.paths.PHASE3_ARCHIVE_ROOT = path
+        from exopipe.phase3.core.record import Refusal
+        try:
+            mode = DS.gate_g3(path)
+        except Refusal as e:
+            return str(e)
+        assert mode == ('scratch' if DS.production_tree(path) is None and not CFG.paths.PRODUCTION_WRITES else 'production')
+        return None
+    finally:
+        c.search_run.PRODUCTION_WORK_ROOT, c.search_run.PRODUCTION_ATTEMPT_ROOT, c.paths.PHASE3_ARCHIVE_ROOT = keep
+
+
+GUARDS = [g_out, g_frames_sublst, g_search_sublst, g_flow_lock, g_serve_register, g_deep_inplace, g_search_deep]
+
+
+# ---- 1. the key ----------------------------------------------------------------------------------------------------------
+
+def test_the_key_names_exactly_the_chain_steps():
+    got = [k for k in (key_of(a) for a in chain_commands()) if k]
+    assert got == WANT_KEYS, got
+    for a in chain_commands():
+        tier = a[a.index('--tier') + 1] if '--tier' in a else 'deep'
+        k = key_of(a)
+        if a[0] == 'archive' or tier == 'snapshot':
+            assert k is None, (a, k)                        # the archive push keeps its class keys; no 10-second key
+        else:
+            assert k == f'{a[0]}:{tier}:epoch', (a, k)
+            # free arguments change nothing
+            assert key_of(a + ['--resume', '--workers', '3', '--cores', 'none', '--dry-run', '--set', 'runner.POLL_S=5',
+                               '--out', '/x/y', '--work', '/x/w']) == k, a
+            # the same step in another mode: no key
+            assert key_of(a + ['--fresh']) is None, a
+            assert key_of(a + ['--parity', '--out', '/x/y']) is None, a
+            assert key_of(a + ['--injected', '--out', '/x/y']) is None, a
+            i = a.index('--epochs')
+            assert key_of(a[:i] + a[i + 2:]) is None, a      # no --epochs: not a per-hour run
+            assert key_of(a[:i] + ['--epochs', '11h_2026-12-12'] + a[i + 2:]) == k, a   # any item
+    # whole-cell (non-epoch) runs, other stage lists, other run labels, the 10-second tier: none
+    for a in (['search', '--tier', 'sublst', '--cells', '10h_41MHz'], ['search', '--tier', 'sublst', '--lsts', '10h'],
+              ['search', '--tier', 'sublst', '--epochs', ITEM, '--stages', 'publish'],
+              ['search', '--tier', 'sublst', '--epochs', ITEM, '--from', 'publish'],
+              ['search', '--tier', 'sublst', '--epochs', ITEM, '--scopes', '41MHz'],
+              ['masters', '--tier', 'deep', '--stages', 'build', '--epochs', ITEM],
+              ['masters', '--tier', 'deep', '--stages', 'admit-prep,admit', '--epochs', ITEM],
+              ['frames', '--tier', 'sublst', '--stages', 'tree', '--epochs', ITEM],
+              ['frames', '--tier', 'sublst', '--epochs', ITEM],
+              ['catalog', '--tier', 'sublst', '--epochs', ITEM],
+              ['photometry', '--tier', 'deep', '--run', 'P3S4', '--parent-dir', 'pass', '--epochs', ITEM],
+              ['search', '--tier', 'snapshot', '--epochs', ITEM], ['frames', '--tier', 'snapshot', '--epochs', ITEM],
+              ['run', 'submit', '--chain', 'epoch', '--items', ITEM]):
+        assert key_of(a) is None, a
+
+
+def test_an_override_of_the_chain_never_makes_a_command_a_chain_step():
+    """cli.main reads the key before it applies --set / --config: a run that overrides runner.CHAINS gets the committed
+    chain's answer (here: the --fresh search is no chain step, whatever the override says)."""
+    argv = ['search', '--tier', 'sublst', '--epochs', ITEM, '--fresh', '--dry-run',
+            '--set', "runner.CHAINS[epoch]=['search --tier sublst --epochs {item} --fresh']"]
+    assert key_of(argv) is None
+    code = ('import sys; from exopipe.phase3 import cli; from exopipe.phase3.config import CFG\n'
+            'import exopipe.phase3.steps.search as S\n'
+            'S.run = lambda args, run: print("KEY", repr(CFG.allow_key), repr(CFG.runner.CHAINS["epoch"][0])) or 0\n'
+            f'sys.exit(cli.main({argv!r} + ["--cores", "none"]))\n')
+    r = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=300,
+                       cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                       env=dict(os.environ, NUMPY_MADVISE_HUGEPAGE='0'))
+    line = [x for x in r.stdout.splitlines() if x.startswith('KEY')]
+    assert line and line[0].startswith('KEY None') and '--fresh' in line[0], (r.returncode, r.stdout[-800:], r.stderr[-800:])
+
+
+# ---- 2.-4. the guards ----------------------------------------------------------------------------------------------------
+
+def _paths():
+    sub = os.path.join(CFG.paths.SUBLST_ROOT, 'search_B', '10h_41MHz_I')
+    tra = os.path.join(CFG.paths.TRANSIENTS_ROOT, 'sublst_nights', '10h_B', '2026-12-12')
+    return sub, tra
+
+
+def test_as_committed_no_key_opens_anything():
+    """No entry of the ruling is in the allowance yet: a per-hour run with its key is refused everywhere, as before."""
+    assert not [k for k in CFG.paths.PRODUCTION_WRITES_ALLOWED if k.endswith(':epoch')], CFG.paths.PRODUCTION_WRITES_ALLOWED
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES == {}
+    assert 'paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES' in __import__('exopipe.phase3.config.shared', fromlist=['x']).PROTECTED
+    sub, tra = _paths()
+    for key in [None] + sorted(set(WANT_KEYS)):
+        with allowance(key=key):
+            assert not CFG.run_writes_allowed(sub) and not CFG.run_writes_allowed(tra), key
+            for g in GUARDS:
+                for p in (sub, tra):
+                    assert g(p), (key, g.__name__, p)
+
+
+def test_a_write_is_allowed_only_under_the_keys_roots():
+    sub, tra = _paths()
+    k = 'search:sublst:epoch'
+    with allowance(roots={k: (CFG.paths.SUBLST_ROOT,)}, key=k):
+        assert CFG.run_writes_allowed(sub) and not CFG.run_writes_allowed(tra)
+        for g in GUARDS:
+            assert g(sub) is None, g.__name__
+            assert g(tra), g.__name__
+    for other in (None, 'catalog:sublst:epoch', 'search:deep:epoch', 'search', 'frames:sublst:epoch'):
+        with allowance(roots={k: (CFG.paths.SUBLST_ROOT,)}, key=other):
+            assert not CFG.run_writes_allowed(sub), other
+            for g in GUARDS:
+                assert g(sub), (other, g.__name__)
+
+
+def test_a_non_epoch_run_of_the_same_step_still_refuses():
+    """The key comes only from the command: a whole-cell search of the same tier gets none, so with the key entered the
+    same paths still refuse for it."""
+    sub, _tra = _paths()
+    k = 'search:sublst:epoch'
+    assert key_of(['search', '--tier', 'sublst', '--cells', '10h_41MHz']) is None
+    with allowance(roots={k: (CFG.paths.SUBLST_ROOT,)}, key=key_of(['search', '--tier', 'sublst', '--cells', '10h_41MHz'])):
+        for g in GUARDS:
+            assert g(sub), g.__name__
+
+
+def test_ops_and_clv15_never_except_the_exact_files():
+    from exopipe.phase3.lib.masters import sublst_nonmember as NM
+    from exopipe.phase3.lib.masters import tier_sublst as MT
+    ops, clv = CFG.paths.OPS_ROOT, CFG.paths.CLV15_ROOT
+    nights = MT.nonmember_file()
+    assert os.path.dirname(nights) == ops.rstrip('/'), nights
+    k = 'frames:sublst:epoch'
+    probe = [os.path.join(ops, 'x'), nights, os.path.join(clv, 'x'), CFG.paths.DATA_DECISIONS, CFG.paths.FIX_LEDGER, ops, clv]
+    # roots that name OPS_ROOT or CLV15_ROOT (or a production tree inside OPS_ROOT) open nothing under them
+    with allowance(roots={k: (ops, clv, os.path.join(ops, 'sublst_search_state_B'))}, key=k):
+        for p in probe + [os.path.join(ops, 'sublst_search_state_B', 'done')]:
+            assert not CFG.run_writes_allowed(p), p
+    # an exact file opens that file only
+    with allowance(roots={k: (CFG.paths.SUBLST_ROOT,)}, ops_files={k: (nights,)}, key=k):
+        assert CFG.run_writes_allowed(nights)
+        for p in (os.path.join(ops, 'x'), nights + '.bak', os.path.join(nights, 'x'), ops, os.path.join(clv, 'x'),
+                  CFG.paths.DATA_DECISIONS, CFG.paths.FIX_LEDGER):
+            assert not CFG.run_writes_allowed(p), p
+        assert NM.write_refusal(nights, CFG.paths.SUBLST_ROOT) is None          # L-5 opens for the production run
+        assert NM.write_refusal(nights, os.path.join(SCRATCH, 'scratch_out'))   # never for a scratch run
+        assert NM.write_refusal(os.path.join(ops, 'x'), CFG.paths.SUBLST_ROOT)
+    with allowance(roots={k: (CFG.paths.SUBLST_ROOT,)}, ops_files={k: (nights,)}, key='search:sublst:epoch'):
+        assert not CFG.run_writes_allowed(nights)                             # another key: not its file
+        assert NM.write_refusal(nights, CFG.paths.SUBLST_ROOT)
+    with allowance(roots={k: (CFG.paths.SUBLST_ROOT,)}, key=k):
+        assert NM.write_refusal(nights, CFG.paths.SUBLST_ROOT)                  # the file not named: refused, as before
+    # what can never be named: OPS_ROOT itself, a directory under it, the ledger and data_decisions (under CLV15); a
+    # scratch OPS_ROOT holds a real directory (the cluster's and CI's OPS_ROOT differ)
+    with allowance(ops_files={k: (ops, CFG.paths.DATA_DECISIONS, CFG.paths.FIX_LEDGER)}, key=k):
+        for p in (ops, CFG.paths.DATA_DECISIONS, CFG.paths.FIX_LEDGER):
+            assert not CFG.run_writes_allowed(p), p
+    tmp = tempfile.mkdtemp(prefix='perhour_ops_', dir=SCRATCH)
+    saved = CFG.paths.OPS_ROOT
+    try:
+        CFG.paths.OPS_ROOT = tmp
+        d, f = os.path.join(tmp, 'jobs'), os.path.join(tmp, 'list.txt')
+        os.makedirs(d)
+        with allowance(ops_files={k: (tmp, d, f)}, key=k):
+            assert CFG.run_writes_allowed(f)
+            for p in (tmp, d, os.path.join(d, 'x'), os.path.join(tmp, 'other.txt')):
+                assert not CFG.run_writes_allowed(p), p
+    finally:
+        CFG.paths.OPS_ROOT = saved
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_the_deep_search_uses_production_roots_only_when_all_are_open():
+    """Gate G3 of the deep search: a --out opened by the key takes the production work, attempt and archive roots - every
+    one open to the key, else refused (never a production --out with scratch attempts); no key: refused as before; a
+    scratch --out: the run's own roots."""
+    from exopipe.phase3.lib.search import deep_step as DS
+    c = CFG
+    out = c.search_run.COLLECT_ROOT.format(host='lwacalim07')
+    k = 'search:deep:epoch'
+    assert DS.production_tree(out) and DS.gate_g3(os.path.join(SCRATCH, 'own_out')) == 'scratch'
+    roots = (os.path.dirname(out), c.search_run.PRODUCTION_WORK_ROOT, c.search_run.PRODUCTION_ATTEMPT_ROOT)
+    with allowance(roots={k: roots}, key=k):                      # the archive root not open: refused
+        why = refuses(DS.gate_g3, out)
+        assert why and why != 'production' and c.paths.PHASE3_ARCHIVE_ROOT in why, why
+    with allowance(roots={k: roots + (c.paths.PHASE3_ARCHIVE_ROOT,)}, key=k):
+        assert DS.gate_g3(out) == 'production'
+    for other in (None, 'search:sublst:epoch'):
+        with allowance(roots={k: roots + (c.paths.PHASE3_ARCHIVE_ROOT,)}, key=other):
+            assert 'gate G3' in (refuses(DS.gate_g3, out) or ''), other
+
+
+def test_the_install_lock_and_the_merge_log_under_ops():
+    """The two other paths under paths.OPS_ROOT the per-hour steps reach: the deep install lock (admit) is only flocked
+    when it exists and created only when the run may write it (an exact OPS file); the 10-minute cumulative build appends
+    to production's merge log only when the run may write it."""
+    import inspect
+    from exopipe.phase3.lib.masters import admit_stages as AS, deep_inplace as IP
+    from exopipe.phase3.lib.serve import sublst_build as SB
+    from exopipe.phase3.core.record import Refusal
+    tmp = tempfile.mkdtemp(prefix='perhour_lease_', dir=SCRATCH)
+    k = 'masters:deep:epoch'
+    old = IP.is_production_path, CFG.catalog.INSTALL_LOCK, CFG.paths.OPS_ROOT
+    try:
+        root = os.path.join(tmp, 'coadd_sb')
+        cd = os.path.join(root, '04h_50MHz')
+        os.makedirs(cd)
+        IP.is_production_path = lambda p: root if os.path.abspath(p).startswith(root + '/') else None
+        CFG.catalog.INSTALL_LOCK, CFG.paths.OPS_ROOT = '{ops_root}/.install.lock', os.path.join(tmp, 'ops')
+        os.makedirs(CFG.paths.OPS_ROOT)
+        lock = os.path.join(CFG.paths.OPS_ROOT, '.install.lock')
+        for key, files in ((None, {}), (k, {}), ('search:deep:epoch', {k: (lock,)})):
+            with allowance(ops_files=files, key=key):
+                try:
+                    AS.install_lease(cd, lambda m: None)
+                    raise AssertionError(f'a missing install lock was created ({key})')
+                except Refusal as e:
+                    assert 'does not exist' in str(e), e
+            assert not os.path.exists(lock)
+        with allowance(ops_files={k: (lock,)}, key=k):            # an exact OPS file of the key: created
+            fd = AS.install_lease(cd, lambda m: None)
+            os.close(fd)
+        assert os.path.exists(lock)
+        with allowance(key=None):                                 # an existing lock: flocked by any run, as before
+            os.close(AS.install_lease(cd, lambda m: None))
+    finally:
+        IP.is_production_path, CFG.catalog.INSTALL_LOCK, CFG.paths.OPS_ROOT = old
+        shutil.rmtree(tmp, ignore_errors=True)
+    src = inspect.getsource(SB)
+    i = src.index("log = os.path.join(scripts.ops_root(), 'sublst_cumulative.log')")
+    j = src.index('if not plan.parity and not _CFG().run_writes_allowed(log):', i)
+    assert j < src.index("scripts.run('sublst_cumulative'", i) and j < src.index('shutil.rmtree(B)', i)
+    log = os.path.join(CFG.paths.OPS_ROOT, 'sublst_cumulative.log')
+    with allowance(key='serve:sublst:epoch'):
+        assert not CFG.run_writes_allowed(log)
+    with allowance(ops_files={'serve:sublst:epoch': (log,)}, key='serve:sublst:epoch'):
+        assert CFG.run_writes_allowed(log)
+
+
+# ---- 5. injected ----------------------------------------------------------------------------------------------------------
+
+def test_an_injected_run_refuses():
+    sub, _tra = _paths()
+    k = 'search:sublst:epoch'
+    nights = os.path.join(CFG.paths.OPS_ROOT, 'sublst_nonmember_nights.txt')
+    act = injected.active
+    with allowance(roots={k: (CFG.paths.SUBLST_ROOT,)}, ops_files={k: (nights,)}, key=k):
+        try:
+            injected.active = lambda environ=None: True
+            assert injected.force_no_production_writes(CFG)
+            assert CFG.paths.PRODUCTION_WRITES_ALLOWED == {} and CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES == {}
+            assert CFG.allow_key is None and not CFG.writes_allowed(k, sub) and not CFG.writes_allowed(k, nights)
+            for g in GUARDS:
+                assert g(sub), g.__name__
+        finally:
+            injected.active = act
+    # a child's config load: an inherited injected flag drops an inherited key; no flag keeps it
+    code = 'from exopipe.phase3.config import CFG; print("KEY", repr(CFG.allow_key))'
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    base = {x: v for x, v in os.environ.items() if x not in (injected.ENV, ALLOW_KEY_ENV)}
+    for env, want in (({ALLOW_KEY_ENV: k}, repr(k)), ({ALLOW_KEY_ENV: k, injected.ENV: 'test'}, 'None'), ({}, 'None')):
+        r = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=300, cwd=root,
+                           env=dict(base, NUMPY_MADVISE_HUGEPAGE='0', **env))
+        assert f'KEY {want}' in r.stdout, (env, r.stdout[-400:], r.stderr[-800:])
+
+
+# ---- 6. parity, children -----------------------------------------------------------------------------------------------
+
+def test_parity_is_unchanged_and_children_follow_the_parent():
+    for a in chain_commands():
+        if key_of(a):
+            assert key_of(a + ['--parity', '--out', os.path.join(SCRATCH, 'p')]) is None, a
+    with allowance(key='search:sublst:epoch'):
+        assert os.environ.get(ALLOW_KEY_ENV) == 'search:sublst:epoch'
+        CLI._set_allow_key(CFG, None)                       # every run without a key clears what a parent set
+        assert ALLOW_KEY_ENV not in os.environ and CFG.allow_key is None
+        CLI._set_allow_key(CFG, CLI._perhour_key('search', parser_of('search'), parser_of('search').parse_args(
+            ['--tier', 'sublst', '--epochs', ITEM, '--parity', '--out', os.path.join(SCRATCH, 'p')])))
+        assert ALLOW_KEY_ENV not in os.environ and CFG.allow_key is None
+        # without a key every guard is the bare flag, as before this change
+        for g in GUARDS:
+            assert g(_paths()[0]), g.__name__
+        CFG.paths.PRODUCTION_WRITES = True
+        try:
+            for g in GUARDS:
+                assert g(_paths()[0]) is None, g.__name__
+        finally:
+            CFG.paths.PRODUCTION_WRITES = False
+
+
+# ---- 7. the size rule -------------------------------------------------------------------------------------------------------
+
+def test_the_ten_minute_size_rule_of_the_chain():
+    lines = [a for a in chain_commands() if any(x == 'search_sublst.SIZE_RULE=production' for x in a)]
+    assert [(a[0], a[a.index('--tier') + 1]) for a in lines] == [('search', 'sublst'), ('catalog', 'sublst'),
+                                                                 ('serve', 'sublst')], lines
+    for a in lines:
+        assert a[a.index('--set') + 1] == 'search_sublst.SIZE_RULE=production'
+        assert a[a.index('--ruling-for') + 1] == f'search_sublst.SIZE_RULE={RULING}'
+    assert CFG.ruled('search_sublst.SIZE_RULE'), 'search_sublst.SIZE_RULE is a ruled key'
+    # CFG.authorize accepts the ruling for a production-root run; the run record carries it
+    from exopipe.phase3.core import record
+    tmp = tempfile.mkdtemp(prefix='perhour_allow_', dir=SCRATCH)
+    real = CFG.paths.FIX_LEDGER
+    try:
+        if not os.path.exists(real):                          # CI: a ledger with the one row (the cluster reads the real one)
+            led = os.path.join(tmp, 'fix_ledger.csv')
+            with open(led, 'w', newline='') as f:
+                w = csv.writer(f, lineterminator='\r\n')
+                w.writerow(['date', 'fix_id', 'files', 'description', 'authorized_by', 'status'])
+                w.writerow(['2026-12-14T07:08Z', RULING, 'x', 'x', 'Gregg', 'RULED'])
+            CFG.paths.FIX_LEDGER = led
+        prod = CFG.paths.SUBLST_ROOT
+        a = lines[0]
+        rulings = [a[a.index('--ruling-for') + 1]]
+        try:
+            CFG.authorize([], out=prod)
+            try:
+                CFG.apply_override_strings(['search_sublst.SIZE_RULE=production'])
+                raise AssertionError('a production-root run overrode the ruled size rule without its ruling')
+            except ConfigRefusal as e:
+                assert 'carries a ruling' in str(e), e
+            assert CFG.search_sublst.SIZE_RULE == 'envelope'
+            CFG.authorize(rulings, out=prod)
+            CFG.apply_override_strings(['search_sublst.SIZE_RULE=production'])
+            assert CFG.search_sublst.SIZE_RULE == 'production'
+            ro = CFG.ruled_overrides()
+            assert ro == [{'key': 'search_sublst.SIZE_RULE', 'ruled_by': list(CFG.ruled('search_sublst.SIZE_RULE')),
+                           'authority': f'ruling:{RULING}'}], ro
+            with allowance(key='search:sublst:epoch'):
+                run = record.Run('search', ['exopipe3'] + a, tmp, CFG, dry_run=True)
+                h = run.header()
+            assert h['ruled_overrides'] == ro and h['allow_key'] == 'search:sublst:epoch', h
+            assert [o[0] for o in h['config_overrides']] == ['search_sublst.SIZE_RULE'] and \
+                h['config_overrides'][0][4] == f'ruling:{RULING}', h['config_overrides']
+            assert 'allow_key' not in record.Run('search', ['exopipe3'], tmp, CFG, dry_run=True).header()
+            try:
+                CFG.authorize(['search_sublst.SIZE_RULE=R-NO-SUCH-ROW-20261214'], out=prod)
+                raise AssertionError('an unknown ledger ID was accepted')
+            except ConfigRefusal as e:
+                assert 'no row' in str(e), e
+        finally:
+            CFG.reset()
+            CFG.authorize([], out=None)
+    finally:
+        CFG.paths.FIX_LEDGER = real
+        shutil.rmtree(tmp, ignore_errors=True)
+    if os.path.exists(real):                                   # the cluster: the real ledger holds the row
+        from exopipe.phase3.core import ledger
+        assert ledger.has_id(RULING, real), f'{RULING} is not a row of {real}'
+
+
+TESTS = [test_the_key_names_exactly_the_chain_steps, test_an_override_of_the_chain_never_makes_a_command_a_chain_step,
+         test_as_committed_no_key_opens_anything, test_a_write_is_allowed_only_under_the_keys_roots,
+         test_a_non_epoch_run_of_the_same_step_still_refuses, test_ops_and_clv15_never_except_the_exact_files,
+         test_the_deep_search_uses_production_roots_only_when_all_are_open, test_the_install_lock_and_the_merge_log_under_ops,
+         test_an_injected_run_refuses, test_parity_is_unchanged_and_children_follow_the_parent,
+         test_the_ten_minute_size_rule_of_the_chain]
+
+
+def main():
+    want = set(sys.argv[1:])
+    failed = 0
+    run = [t for t in TESTS if not want or t.__name__ in want]
+    for t in run:
+        try:
+            t()
+            print(f'PASS  {t.__name__}', flush=True)
+        except Exception as e:                 # noqa: BLE001 (a failing test is reported, the others still run)
+            failed += 1
+            import traceback
+            traceback.print_exc()
+            print(f'FAIL  {t.__name__}: {type(e).__name__}: {e}', flush=True)
+    print(f'{len(run) - failed}/{len(run)} passed')
+    return 1 if failed else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

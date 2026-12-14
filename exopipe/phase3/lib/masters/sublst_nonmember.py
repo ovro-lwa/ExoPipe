@@ -805,7 +805,8 @@ def nonmember_night(run, lst, night, sublst_root=None, subbands=None, stokes=('I
 #       line for a mistyped night or a cube still being written);
 #   L-4 appends under an exclusive flock on the list, once (a line already there is not added twice): one '#' line of
 #       provenance and then the exact 'LST NIGHT' line. The file is never rewritten and never created here;
-#   L-5 refuses to write where this run may not: under a production root while paths.PRODUCTION_WRITES is False, or
+#   L-5 refuses to write where this run may not: under a production root while paths.PRODUCTION_WRITES is False (unless
+#       the run's per-hour allowance key names the list as an exact file of paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES), or
 #       outside the write guard's roots in a parity run, or under a production root from a run whose --out is under no
 #       production root (a test or scratch run) - unless the night is already listed (nothing to write);
 #   L-6 reads the list back through tier_sublst.nonmember_nights (the parser of production's readers) and refuses when
@@ -908,8 +909,11 @@ def write_refusal(path, out_root=None):
     if guard.active() and not guard.is_allowed(path):
         return f'{path} is outside the write guard\'s roots (a parity run never writes a production list)'
     root = deep_inplace.is_production_path(path)
-    if root and not TS.cfg().paths.PRODUCTION_WRITES:
-        return f'{path} is under the production root {root} and paths.PRODUCTION_WRITES is False (refactor window)'
+    # the flag, or the run's per-hour allowance key (the list is under paths.OPS_ROOT: opened only as an exact file of
+    # paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES; R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED)
+    if root and not TS.cfg().run_writes_allowed(path):
+        return (f'{path} is under the production root {root}, paths.PRODUCTION_WRITES is False (refactor window) and '
+                f'paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES does not open it to {TS.cfg().allow_key!r}')
     if root and out_root is not None and not deep_inplace.is_production_path(out_root):
         return (f'{path} is under the production root {root} and this run writes its products to {out_root}, which is '
                 f'under no production root (a test or scratch run never changes the list production reads)')
