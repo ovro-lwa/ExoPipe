@@ -332,7 +332,7 @@ def test_seed_upgrades_an_older_ledger_header():
     the published rows padded with empty fields, after seed_state (the publish still compares the published record with
     what was seeded); the engine then appends under it. Any other older header is still refused, an upgrade of a ledger
     with a row of another field count refuses, and an envelope cell's V1 ledger is not upgraded (per-hour trial of 10h
-    2026-12-12: all 34 cells refused at epoch.appended_headers)."""
+    2026-12-12: all 36 cells refused at epoch.appended_headers)."""
     append = _engine_function('_append_locked')
     v1 = list(ST.GLED_COLS_V1)
     assert list(ST.GLED_COLS)[:len(v1)] == v1 and len(ST.GLED_COLS) == len(v1) + 10
