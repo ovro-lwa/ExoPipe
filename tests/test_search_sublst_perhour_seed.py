@@ -723,7 +723,7 @@ def test_several_units_refused_when_the_fit_stage_forks():
     while another unit's thread holds a lock (astropy's lazyproperty lock in a FITS read) left the children waiting forever
     (the scratch run of 2026-12-14, 50 minutes). One unit, no fit stage, or a fit without a pool still runs."""
     c = TS.cfg()
-    saved_expand, saved_nproc = TS.expand_units, c.search_sublst.FIT_NPROC
+    saved_expand, saved_nproc, saved_gb = TS.expand_units, c.search_sublst.FIT_NPROC, TS.gate_backfill
 
     class Reached(Exception):
         pass
@@ -742,6 +742,8 @@ def test_several_units_refused_when_the_fit_stage_forks():
         return 'returned'
     try:
         TS.expand_units = reached
+        TS.gate_backfill = lambda args, run: 'gate-backfill ran'        # its units run one after another and fork nothing
+        assert go(workers=4, stages='gate-backfill') == 'returned'
         msg = go(workers=2)
         assert msg.startswith('--workers 2: the fit stage forks') and 'one unit per process' in msg, msg
         assert go(workers=3, stages='fit,verify').startswith('--workers 3: the fit stage forks')
@@ -750,7 +752,7 @@ def test_several_units_refused_when_the_fit_stage_forks():
         c.search_sublst.FIT_NPROC = 1
         assert go(workers=2) == 'reached the units'
     finally:
-        TS.expand_units, c.search_sublst.FIT_NPROC = saved_expand, saved_nproc
+        TS.expand_units, c.search_sublst.FIT_NPROC, TS.gate_backfill = saved_expand, saved_nproc, saved_gb
 
 
 def _all_tests():

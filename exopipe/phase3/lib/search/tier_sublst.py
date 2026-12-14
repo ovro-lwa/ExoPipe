@@ -2204,8 +2204,8 @@ def run(args, run):
         # lazyproperty lock inside a FITS read), the children wait on it forever - the scratch run of 2026-12-14 hung 50
         # minutes in fit with --workers 2. Production runs one unit at a time (the chain passes no --workers).
         raise refusal(f'--workers {workers}: the fit stage forks {c.search_sublst.FIT_NPROC} processes per unit, which '
-                      f'deadlocks under concurrent unit threads; run one unit per process (--workers 1, the default) '
-                      f'and parallel processes over disjoint --cells')
+                      f'deadlocks under concurrent unit threads; run one unit per process (--workers 1, the default; a '
+                      f'scratch run may split --cells over several processes - a per-hour chain run passes no --cells)')
     units = expand_units(args)
     from exopipe.phase3.core import fitsio
     if run.dry_run:
