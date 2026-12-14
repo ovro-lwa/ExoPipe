@@ -381,6 +381,53 @@ def test_seed_upgrades_an_older_ledger_header():
         shutil.rmtree(root, ignore_errors=True)
 
 
+def test_cutout_check_near_the_horizon():
+    """The fit stage's cutout check places the cutout on the frame through its CENTRE pixel: a detection near the horizon,
+    whose cutout corner lies off the sky (the projection gives no position there), is checked like any other instead of
+    raising on NaN (10h Red I 2026-12-12, per-hour scratch run 2026-12-14); a cutout off the frame grid, with other pixels
+    or not centred on the detection is still named."""
+    import warnings
+    import numpy as np
+    from astropy.io import fits
+    from astropy.wcs import WCS
+    n, half, z = 161, 10, 80                              # frame size, cutout half-width, zenith pixel (0-based)
+    w = WCS(naxis=2)
+    w.wcs.ctype = ['RA---SIN', 'DEC--SIN']
+    w.wcs.crval = [150.0, 37.2]
+    w.wcs.crpix = [z + 1.0, z + 1.0]
+    w.wcs.cdelt = [-1.0, 1.0]                             # horizon 1 / (1 deg in rad) = 57.3 px from the zenith pixel
+    yy, xx = np.mgrid[0:n, 0:n]
+    d = np.random.default_rng(7).normal(size=(n, n))
+    d[np.hypot(xx - z, yy - z) > 57.0] = np.nan
+
+    def cut(xd, yd, shift=0.0, alter=False):
+        wc = w.deepcopy()
+        wc.wcs.crpix = [w.wcs.crpix[0] - (xd - half) + shift, w.wcs.crpix[1] - (yd - half)]
+        data = d[yd - half:yd + half + 1, xd - half:xd + half + 1].copy()
+        if alter:
+            data[half, half] += 1.0
+        p = os.path.join(t, f'cut_{xd}_{yd}_{shift}_{alter}.fits')
+        fits.PrimaryHDU(data, header=wc.to_header()).writeto(p)
+        return p, wc
+
+    with tempfile.TemporaryDirectory() as t, warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        xd, yd = z - 50, z                                # 50 px from the zenith pixel: about 29 deg elevation
+        p, wc = cut(xd, yd)
+        assert np.isnan(wc.pixel_to_world_values(0, 0)).any()              # the premise: the corner is off the sky
+        ra, dec = [float(v) for v in w.pixel_to_world_values(xd, yd)]
+        assert TS.cutout_check(d, w, p, ra, dec) == '', TS.cutout_check(d, w, p, ra, dec)
+        xi, yi = z + 20, z - 15                           # an interior detection: unchanged
+        pi, _ = cut(xi, yi)
+        rai, deci = [float(v) for v in w.pixel_to_world_values(xi, yi)]
+        assert TS.cutout_check(d, w, pi, rai, deci) == ''
+        assert TS.cutout_check(d, w, cut(xd, yd, shift=0.5)[0], ra, dec).startswith('cutout grid is not the frame grid')
+        assert TS.cutout_check(d, w, cut(xd, yd, alter=True)[0], ra, dec).startswith('cutout pixels differ from the frame')
+        ra3, dec3 = [float(v) for v in w.pixel_to_world_values(xd + 3, yd)]
+        assert TS.cutout_check(d, w, p, ra3, dec3).startswith('the detection is not at the cutout centre')
+        assert TS.cutout_check(d, w, os.path.join(t, 'none.fits'), ra, dec) == 'no search cutout'
+
+
 def test_publish_file_list_carries_the_two_records():
     root = tempfile.mkdtemp(prefix='perhour_seed_')
     try:

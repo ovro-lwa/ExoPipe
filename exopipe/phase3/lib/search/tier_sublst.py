@@ -1576,7 +1576,11 @@ def frame_rel(label, r):
 
 def cutout_check(d, w, cut_path, ra, dec):
     """'' when the search's own residual cutout of this detection equals the frame's pixels at its location (NaN as 0,
-    value for value) and the detection's peak pixel is the cutout's centre (+- 1 px); else the reason (SFP:74-99)."""
+    value for value) and the detection's peak pixel is the cutout's centre (+- 1 px); else the reason (SFP:74-99).
+    The cutout's grid is placed on the frame's through its CENTRE pixel, where the detection is, not through its corner
+    (0, 0) as SFP does: a detection near the horizon has a cutout whose corner lies off the sky, where the projection gives
+    no position (NaN), and SFP's int(round(NaN)) raised (10h Red I 2026-12-12, per-hour scratch run 2026-12-14). On a grid
+    that is the frame's, both give the same offset."""
     import numpy as np
     from astropy.io import fits
     from astropy.wcs import WCS
@@ -1585,12 +1589,16 @@ def cutout_check(d, w, cut_path, ra, dec):
     with fits.open(cut_path, memmap=False) as hc:
         cdat = np.squeeze(hc[0].data).astype(np.float64)
         wc = WCS(hc[0].header).celestial
-    ra0, de0 = [float(v) for v in wc.pixel_to_world_values(0, 0)]
-    x0, y0 = [float(v) for v in w.world_to_pixel_values(ra0, de0)]
-    xi, yi = int(round(x0)), int(round(y0))
-    if not (abs(x0 - xi) < 1e-3 and abs(y0 - yi) < 1e-3):
-        return f'cutout grid is not the frame grid (offset {x0 - xi:+.4f}, {y0 - yi:+.4f} px)'
     ny, nx = cdat.shape
+    cx, cy = (nx - 1) // 2, (ny - 1) // 2
+    rac, dec_c = [float(v) for v in wc.pixel_to_world_values(cx, cy)]
+    xc, yc = [float(v) for v in w.world_to_pixel_values(rac, dec_c)]
+    if not all(math.isfinite(v) for v in (xc, yc)):
+        return 'the cutout centre has no position on the frame (off the sky)'
+    xci, yci = int(round(xc)), int(round(yc))
+    if not (abs(xc - xci) < 1e-3 and abs(yc - yci) < 1e-3):
+        return f'cutout grid is not the frame grid (offset {xc - xci:+.4f}, {yc - yci:+.4f} px)'
+    xi, yi = xci - cx, yci - cy
     H, W = d.shape
     ref = np.full((ny, nx), np.nan)
     ys, xs, ye, xe = max(0, yi), max(0, xi), min(H, yi + ny), min(W, xi + nx)
