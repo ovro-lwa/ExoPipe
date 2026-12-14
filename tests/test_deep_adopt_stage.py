@@ -418,6 +418,24 @@ def test_skipped_nights_are_this_stokes_under_the_newest_search_tag():
         (sorted(adm), rep_['admission'])
 
 
+def test_a_night_removed_before_the_beam_gate_is_out_of_its_population():
+    """A night the search tier recorded and the input-provenance gate then removed (deep_search: search tier, then
+    stale_input, then the beam gate; production 02h 50/55/78 MHz I, 2025-01-01) has no frame and is not in the beam
+    population: accepted, the residuals the survivors."""
+    for st in ('I', 'V'):
+        fx = make(f'pre_stale_{st}', st=st)
+        d = '2021-01-12'
+        for s_ in ('I', 'V'):
+            open(os.path.join(fx['cd'], 'subtracted', f'{d}_{s_}_sub_{SCOPE}.fits'), 'w').close()
+        with open(os.path.join(fx['rd'], 'refusals', f'{CELL}_searchtier_excluded.csv'), 'a') as fh:
+            fh.write(f'{LST},{SCOPE},{d},I,900.0,400.0,ratio2xmedian,{STAG}\n')
+        with open(os.path.join(fx['rd'], 'refusals', f'{CELL}_stale_input_excluded.csv'), 'w') as fh:
+            fh.write(f'{LST},{SCOPE},{d},"V product unreadable",{STAG}\n')
+        files, rep_ = recon(fx)
+        assert d not in rep_['beam']['areas_deg2'] and rep_['beam']['n_as_searched'] == 11 \
+            and rep_['backfill']['resid']['n'] == rep_['backfill']['resid']['survivors'] == 10, (st, rep_['beam'], rep_['backfill'])
+
+
 def test_v_products_pinned_and_a_night_without_one_is_no_survivor_frame():
     fx = make('vprod_after', v_after_tag=True)               # the V products changed after the attempt's first run
     refused(fx, 'changed-since', f'{NIGHTS[0]}_V_sub_{SCOPE}.fits')
@@ -793,6 +811,7 @@ def test_stage_switches_and_the_cli_key():
 
 TESTS = [test_accepted_overlay_holds_the_design_files_and_passes_every_content_test, test_record_refusals,
          test_frames_refusals, test_admission_refusals, test_skipped_nights_are_this_stokes_under_the_newest_search_tag,
+         test_a_night_removed_before_the_beam_gate_is_out_of_its_population,
          test_v_products_pinned_and_a_night_without_one_is_no_survivor_frame, test_backfill_refusals_keep_their_kind,
          test_population_thinned_refusals, test_v_noise_rule_table_and_archive_refusals,
          test_every_kind_of_the_reconstruction_is_exercised, test_the_adoption_content_test_recomputes_each_comparison,

@@ -238,7 +238,8 @@ def _backfill_one(att, cell, stokes, cell_dir, factor, min_nights, beam_area, ad
     reader (wideband_admission.beam_area); ``admitted`` = the cell's admitted nights; ``excluded(date)`` = data_decisions now.
     The population = the nights the attempt searched in its Stokes (v_deep_images.csv) or refused at or after the beam gate
     while they stayed in its set (beam, the 3x I / V sanity, search tier, wideband member, daytime, source extraction - the
-    last per run, not compared between runs), ``admitted`` nights left out. Accepted
+    last per run, not compared between runs), ``admitted`` nights and the nights a gate before the beam gate removed left
+    out (a search-tier row does not place a night the later input-provenance gate removed). Accepted
     only when (a) every night with an I product in the cell now is placed - in the population, refused before the gate by the
     attempt (data_decisions, night-image, epoch, 10x sanity, input provenance), admitted, or excluded now; (b) every gate file's
     nights agree between the attempt's runs (a base and its appends re-apply the gates to the whole cell); (c) no population
@@ -285,13 +286,16 @@ def _backfill_one(att, cell, stokes, cell_dir, factor, min_nights, beam_area, ad
     if os.path.exists(img):
         with open(img, newline='') as fh:
             searched = {r['date'] for r in csv.DictReader(fh) if r.get('stokes') == stokes and r['lst'] + '_' + r['scope'] == cell}
-    pop = (searched | sets['beam'] | set().union(*(sets[g] for g in _KEPT + _AFTER))) - adm
+    pre = set().union(*(sets[g] for g in _PRE))
+    # a night a gate before the beam gate removed is not in its population, even with a search-tier row: the engine's search
+    # tier (deep_search.py:2186) runs before its input-provenance gate (stale_input, :2295) and records a night that gate then
+    # removes (as the 10-minute backfill: B = D - stale_input)
+    pop = (searched | sets['beam'] | set().union(*(sets[g] for g in _KEPT + _AFTER))) - adm - pre
     have = set()
     for c in glob.glob(os.path.join(cell_dir, 'subtracted', f'*_I_sub_{scope}.fits')):
         mm = re.match(r'(\d{4}-\d\d-\d\d)_I_sub_', os.path.basename(c))
         if mm:
             have.add(mm.group(1))
-    pre = set().union(*(sets[g] for g in _PRE))
     unplaced = sorted(d for d in have - adm - pop - pre if not excluded(d))
     gone = sorted(pop - have)
     rep.update(n=len(pop), searched=len(searched), refused_before=len(pre), admitted=len(adm & have),
