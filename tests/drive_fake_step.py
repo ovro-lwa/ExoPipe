@@ -3,7 +3,7 @@
 
     python drive_fake_step.py NAME --epochs EPOCH --out DIR [--units N] [--sleep S] [--rc K] [--fail-once FLAG]
                               [--fail-always] [--refuse-cell CELL] [--subbands SB[:STATUS],...] [--resume] [--record PATH]
-                              [anything else: ignored]
+                              [--not-allowed KEY] [anything else: ignored]
 
 Each unit u of the hour writes DIR/_records/NAME/EPOCH_u<u>.json ('running', then 'done') and appends 'start' and 'done' lines
 to DIR/ran.log ("NAME EPOCH u<u> start|done|skip pid"). With --resume a unit whose record is 'done' is skipped ('skip' line), as
@@ -14,6 +14,8 @@ after the units, hand the runner an outcome (EXOPIPE3_STEP_OUTCOME_FD, runner.st
 of CELL, is refused, and exit 2 (a cell refusal). --subbands SB[:STATUS],...: the step hands an outcome (exit unchanged)
 whose units name a subband each - one per SB, with STATUS (default done) - after the ones without (the evidence of the
 driver's production record, driver.retention_subbands); a cell CELL of --refuse-cell ending _<subband> names that subband.
+--not-allowed KEY: before any unit, hand the runner the outcome of a step refused at its --out guard only because the
+allowance does not open it to KEY (runner.not_allowed_outcome's form: --out DIR, root its parent) and exit 2.
 A step started with refused cells (EXOPIPE3_UPSTREAM_REFUSED) logs
 "NAME EPOCH upstream CELL,...". NAME 'fin' is a closing step: it copies the chain record's status, summary and refused cells
 (--record, the runner's {record}) to DIR/fin_EPOCH.json.
@@ -53,6 +55,7 @@ def main(argv):
     ap.add_argument('--record')
     ap.add_argument('--refuse-cell')
     ap.add_argument('--subbands')
+    ap.add_argument('--not-allowed')
     a, _ = ap.parse_known_args(argv)
     os.makedirs(a.out, exist_ok=True)
     if a.name == 'fin':
@@ -66,6 +69,16 @@ def main(argv):
     up = os.environ.get('EXOPIPE3_UPSTREAM_REFUSED')
     if up:
         _log(a.out, f'{a.name} {a.epochs} upstream {",".join(e["cell"] for e in json.loads(up))}')
+    if a.not_allowed:
+        fd = os.environ.get('EXOPIPE3_STEP_OUTCOME_FD')
+        root = os.path.dirname(a.out.rstrip('/'))
+        if fd:
+            os.write(int(fd), json.dumps({'protocol': 1, 'step': a.name, 'rc': 2, 'unit_exit': None, 'run_id': None,
+                                          'run_reason': f'refused: --out {a.out} is under the production root {root}',
+                                          'refusals_outside_units': None, 'record': None, 'units': [],
+                                          'not_allowed': {'key': a.not_allowed, 'out': a.out, 'root': root}}).encode())
+        _log(a.out, f'{a.name} {a.epochs} not-allowed {a.not_allowed}')
+        return 2
     cur = {}
 
     def term(signum, frame):

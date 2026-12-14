@@ -144,14 +144,32 @@ def _pin(cores):
     return cores
 
 
-def _guard_out(out, key=None):
+def _production_root(CFG, out, mod=None):
+    """The production root holding ``out``: paths.PRODUCTION_ROOTS, else the step module's own production trees (its
+    production_root(CFG, out): e.g. curves, whose product and input trees paths.PRODUCTION_ROOTS lacks, spec B2), or None."""
+    root = CFG.production_root_of(out)
+    if root is None and mod is not None and callable(getattr(mod, 'production_root', None)):
+        root = mod.production_root(CFG, out)
+    return root
+
+
+def _allowance_entered(CFG, key):
+    """Is ``key`` entered in the narrow allowance at all (paths.PRODUCTION_WRITES_ALLOWED or ..._OPS_FILES)? A chain step
+    refused at its --out guard is NOT ALLOWED YET only when it is not (runner.NOT_ALLOWED_CHAINS); an entered key that does
+    not open the step's --out is a misconfiguration, and its refusal stops the chain item."""
+    return key is not None and (key in dict(CFG.paths.PRODUCTION_WRITES_ALLOWED or {})
+                                or key in dict(getattr(CFG.paths, 'PRODUCTION_WRITES_ALLOWED_OPS_FILES', None) or {}))
+
+
+def _guard_out(out, key=None, mod=None):
     """The refusal text when --out is a production root during the refactor window, else None (exit 2, not 1). ``key``: the
     step's name in the narrow cutover allowance (paths.PRODUCTION_WRITES_ALLOWED: 'hybrid', 'mosaic:v5', ..., or a per-hour
-    chain step's '<step>:<tier>:epoch', _perhour_key)."""
+    chain step's '<step>:<tier>:epoch', _perhour_key). ``mod``: the step module, whose own production trees are guarded
+    too (_production_root), so such a step refuses here, before it runs, as every other step does (PR #230 review)."""
     from exopipe.phase3.config import CFG
     if CFG.writes_allowed(key, out):
         return None
-    root = CFG.production_root_of(out)
+    root = _production_root(CFG, out, mod)
     if root is not None:
         return (f'--out {out} is under the production root {root}, paths.PRODUCTION_WRITES is False (refactor window) and '
                 f'paths.PRODUCTION_WRITES_ALLOWED does not open it to {key!r}. Write parity/scratch output to your own root.')
@@ -905,14 +923,17 @@ def main(argv=None):
     if getattr(mod, 'WRITES', True) and not args.dry_run:
         # a per-hour chain step's own key (PERHOUR_CHAIN), else the step's name in the 11-18 allowance (_allow_key)
         key = CFG.allow_key or _allow_key(name, args)
-        why = _guard_out(out, key)
+        why = _guard_out(out, key, mod)
         if why:
             print(f'REFUSED: {why}', file=sys.stderr)
-            if outcome_fd:               # a chain step: not yet allowed to write production (runner.NOT_ALLOWED_CHAINS)
+            if outcome_fd and _allowance_entered(CFG, key):
+                print(f'the allowance key {key!r} is entered but does not open --out {out}: a misconfiguration, not a step '
+                      f'that is not allowed yet; the refusal stops the chain item', file=sys.stderr)
+            elif outcome_fd:             # a chain step: not yet allowed to write production (runner.NOT_ALLOWED_CHAINS)
                 from exopipe.phase3.core import runner as _runner
                 try:
                     _runner.hand_outcome(outcome_fd, _runner.not_allowed_outcome(name, key, out,
-                                                                                 CFG.production_root_of(out), why))
+                                                                                 _production_root(CFG, out, mod), why))
                 except Exception as e:   # noqa: BLE001 - no outcome: the runner stops the chain item at this refusal
                     print(f'the step outcome was not handed to the runner ({type(e).__name__}: {e}); the refusal stops '
                           f'the chain item', file=sys.stderr)

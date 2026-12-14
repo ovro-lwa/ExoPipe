@@ -20,6 +20,11 @@ stop the hour's other tiers, and the hour must never look done.
   4. the Slurm driver's rules: item_outcome, resume_steps, the step statuses after which the chain goes on and the
      hour ends, and the release of raw data (retention_subbands refuses a not-allowed hour)
   5. the per-hour chain 'epoch' is a NOT_ALLOWED chain; not-allowed is terminal and not a good end for --after
+  6. (PR #230 review) a key entered in the allowance that does not open --out is a misconfiguration: refused, nothing
+     handed back, the item stops; a step's own production trees (curves) are refused at the guard with the same outcome;
+     a refusal after a not-allowed step stops the item and the summary, email and `run status` name both; a NOT_ALLOWED
+     chain without cell refusals resumes at the not-allowed step; the email lists only steps before the stop; every
+     writer step of the per-hour chain is allowed or refused at its guard
 
 Run standalone:  python tests/test_runner_not_allowed.py [test_name ...]
 """
@@ -68,6 +73,30 @@ def test_guard_hands_not_allowed_outcome():
         assert runner.not_allowed_of(dict(o, units=[{'unit': 'x', 'status': 'refused'}]), 2) is None
         assert runner.not_allowed_of(dict(o, not_allowed={'key': 'k', 'out': '/x'}), 2) is None
         assert runner.not_allowed_of(dict(o, not_allowed=None), 2) is None and runner.not_allowed_of(None, 2) is None
+        # a key ENTERED in the allowance whose roots do not cover --out: a misconfiguration - refused, nothing handed back
+        other = os.path.join(d, 'other')
+        entered = code.replace('CFG.paths.PRODUCTION_ROOTS = (%r,); ' % root,
+                               'CFG.paths.PRODUCTION_ROOTS = (%r,); CFG.paths.PRODUCTION_WRITES_ALLOWED = {"notify": (%r,)}; '
+                               % (root, other))
+        assert entered != code
+        with tempfile.TemporaryFile() as f:
+            p = subprocess.run([PY, '-c', entered], env=dict(env, **{runner.OUTCOME_FD_ENV: str(f.fileno())}), cwd=REPO,
+                               pass_fds=(f.fileno(),), capture_output=True, text=True, timeout=300)
+            assert p.returncode == 2 and runner.read_outcome(f) is None, (p.returncode, p.stderr[-2000:])
+            assert "the allowance key 'notify' is entered but does not open" in p.stderr, p.stderr[-2000:]
+        # a step's OWN production trees (curves: spec B2, not in paths.PRODUCTION_ROOTS) are refused at the guard too, with
+        # the same outcome - not later, by the step's own gate, which would stop the chain item (PR #230 review)
+        lc = os.path.join(d, 'lightcurves')
+        os.makedirs(lc)
+        code_c = ('import sys; from exopipe.phase3.config import CFG; CFG.curves.PRODUCT_ROOT = %r; '
+                  'from exopipe.phase3 import cli; sys.exit(cli.main(["curves", "--tier", "snapshot", "--epochs", %r, '
+                  '"--out", %r, "--cores", "none"]))' % (lc, HOUR, lc))
+        with tempfile.TemporaryFile() as f:
+            p = subprocess.run([PY, '-c', code_c], env=dict(env, **{runner.OUTCOME_FD_ENV: str(f.fileno())}), cwd=REPO,
+                               pass_fds=(f.fileno(),), capture_output=True, text=True, timeout=300)
+            o = runner.read_outcome(f)
+        assert p.returncode == 2 and f'is under the production root {lc}' in p.stderr, (p.returncode, p.stderr[-2000:])
+        assert o is not None and o['not_allowed'] == {'key': 'curves', 'out': lc, 'root': lc}, o
 
 
 def test_chain_goes_on_past_not_allowed_steps():
@@ -86,16 +115,20 @@ def test_chain_goes_on_past_not_allowed_steps():
         withunits = base._write(d, 'withunits', dict(json.load(open(na)), units=[{'unit': 'u', 'status': 'refused',
                                                                                    'reason': 'x', 'cell': None,
                                                                                    'subband': None, 'upstream': False}]))
+        stopper = base._write(d, 'stopper', base._outcome(d, [], run_reason='refused: G-X: a gate', name='frames'))
         chains = {
             'na': [f'search {na} 2 --tier deep --epochs {{item}}', f'frames {red} 2 --tier sublst --epochs {{item}}',
                    'pages - 0 --epochs {item}'],
+            'nd': [f'search {na} 2 --tier deep --epochs {{item}}', f'frames {stopper} 2 --tier sublst --epochs {{item}}',
+                   'pages - 0 --epochs {item}'],                                     # not-allowed, then a refusal
+            'ne': [f'search {na} 2 --tier deep --epochs {{item}}', 'pages - 0 --epochs {item}'],  # no cell refusals
             'nb': [f'search {na} 2 --tier deep --epochs {{item}}', 'pages - 0 --epochs {item}'],    # not a NOT_ALLOWED chain
             'nc': [f'search {withunits} 2 --tier deep --epochs {{item}}', 'pages - 0 --epochs {item}'],
         }
         fin = {'na': ['notify - 0 --chain-record {record}']}
         with base.runner_cfg(JOBS_ROOT=jobs, CODE_REPO=repo, CODE_WORKTREES_ROOT=os.path.join(d, '_code'), POLL_S=1,
-                             CHAINS=chains, CHAIN_FINALLY=fin, CELL_REFUSAL_CHAINS=('na', 'nb', 'nc'),
-                             NOT_ALLOWED_CHAINS=('na', 'nc')):
+                             CHAINS=chains, CHAIN_FINALLY=fin, CELL_REFUSAL_CHAINS=('na', 'nb', 'nc', 'nd'),
+                             NOT_ALLOWED_CHAINS=('na', 'nc', 'nd', 'ne')):
             host = socket.gethostname()
 
             def run(chain):
@@ -142,6 +175,81 @@ def test_chain_goes_on_past_not_allowed_steps():
                 assert 'FAKE-STEP pages' not in open(st['log']).read(), chain
             assert runner.load_job(job)['not_allowed_goes_on'] is True        # 'nc': the chain is one, the outcome is not
 
+            # --- a refusal after a not-allowed step stops the item; the summary, `run status` and the email name both
+            job, st = run('nd')
+            assert [s['status'] for s in st['steps']] == ['not-allowed', 'refused'] and st['status'] == 'refused', st
+            assert st['summary'] == ('REFUSED at step 2 (frames --tier sublst, exit 2); before it 1 of 3 steps not allowed '
+                                     'to write production yet (search --tier deep [search:deep:epoch])'), st['summary']
+            assert 'FAKE-STEP pages' not in open(st['log']).read()
+            t, ok = block.chain_summary(os.path.join(runner.job_dir(job), 'items', f'{HOUR}.json'))
+            assert ok is False and 'REFUSED at step 2' in t and 'Steps not yet allowed to write production before it:' in t \
+                and '<code>search --tier deep</code> (allowance key <code>search:deep:epoch</code>)' in t, t
+            r = subprocess.run([PY, '-m', 'exopipe.phase3', 'run', 'status', job, '--cores', 'none', '--set',
+                                f'runner.JOBS_ROOT={jobs}'], cwd=REPO, capture_output=True, text=True, timeout=120,
+                               env=dict(os.environ, PYTHONPATH=REPO))
+            assert r.returncode == 0 and 'before it 1 of 3 steps not allowed' in r.stdout, (r.stdout, r.stderr)
+
+            # --- a NOT_ALLOWED chain that is not a cell-refusal chain: the item ends not-allowed and a retry resumes at the
+            # not-allowed step (the runner's resume rule for not_allowed_goes_on alone)
+            job, st = run('ne')
+            assert [s['status'] for s in st['steps']] == ['not-allowed', 'done'] and st['status'] == 'not-allowed', st
+            assert runner.retry(job, ('not-allowed',), start=False) == 1
+            runner.worker(job)
+            st2 = runner.item_state(job, HOUR)
+            log = open(st2['log']).read()
+            assert log.count('FAKE-STEP search') == 2 and log.count('FAKE-STEP pages') == 2, log
+            assert st2['status'] == 'not-allowed' and [s['status'] for s in st2['steps']] == ['not-allowed', 'done'], st2
+
+
+def test_email_lists_only_steps_before_the_stop():
+    """A retry that stops sooner than the attempt before it leaves that attempt's later entries in the item record: the
+    email lists only the not-allowed steps before the step that stopped the item (PR #230 review, finding 3)."""
+    from exopipe.phase3.lib.notify import block
+    with base.Scratch('na_email') as d:
+        na = {'key': 'search:sublst:epoch', 'out': '/p/x', 'root': '/p'}
+        rec = {'status': 'refused', 'chain_status': 'refused', 'log': os.path.join(d, 'x.log'), 'steps': [
+            {'step': 0, 'argv': [PY, '-m', 'exopipe.phase3'] + ['frames', '--tier', 'sublst'], 'status': 'not-allowed', 'rc': 2, 'not_allowed': na},
+            {'step': 1, 'argv': [PY, '-m', 'exopipe.phase3'] + ['flow', '--tier', 'sublst'], 'status': 'refused', 'rc': 2},
+            {'step': 2, 'argv': [PY, '-m', 'exopipe.phase3'] + ['search', '--tier', 'sublst'], 'status': 'not-allowed', 'rc': 2, 'not_allowed': na}]}
+        p = os.path.join(d, 'item.json')
+        with open(p, 'w') as f:
+            json.dump(rec, f)
+        t, ok = block.chain_summary(p)
+        assert ok is False and 'at step 2 (<code>flow --tier</code>' in t, t
+        assert '<code>frames --tier sublst</code>' in t and '<code>search --tier sublst</code>' not in t, t
+
+
+def test_every_epoch_step_is_allowed_or_refused_at_its_guard():
+    """No writer step of the per-hour chain passes the CLI's --out guard into a production tree it may not write: each is
+    allowed, or refused at the guard (and so recorded not-allowed while its key is not entered). The PR #230 review found
+    curves, whose own production trees are not in paths.PRODUCTION_ROOTS, refusing later in its own gate - a refusal that
+    stops every hour."""
+    import argparse
+    import importlib
+    import shlex
+    from exopipe.phase3 import cli
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import runner
+    CFG.reset()
+    slipped = []
+    for line in CFG.runner.CHAINS['epoch']:
+        argv = runner._subst(shlex.split(line), HOUR)
+        name = argv[0]
+        mod = importlib.import_module(f'exopipe.phase3.steps.{name}')
+        if not getattr(mod, 'WRITES', True):
+            continue
+        sp = argparse.ArgumentParser(prog=name)
+        mod.add_arguments(sp)
+        cli._common(sp, mod)
+        args = sp.parse_args(argv[1:])
+        key = cli._perhour_key(name, sp, args) or cli._allow_key(name, args)
+        out = args.out or mod.default_out(args)
+        if CFG.writes_allowed(key, out):
+            continue
+        if cli._guard_out(out, key, mod) is None:
+            slipped.append((runner.step_label(argv), key, out))
+    assert slipped == [], slipped
+
 
 def test_driver_rules():
     from exopipe.phase3.core import driver, runner
@@ -169,6 +277,8 @@ def test_epoch_chain_is_a_not_allowed_chain():
 
 def main(argv):
     names = argv or [n for n in ('test_guard_hands_not_allowed_outcome', 'test_chain_goes_on_past_not_allowed_steps',
+                                 'test_email_lists_only_steps_before_the_stop',
+                                 'test_every_epoch_step_is_allowed_or_refused_at_its_guard',
                                  'test_driver_rules', 'test_epoch_chain_is_a_not_allowed_chain')]
     for n in names:
         globals()[n]()

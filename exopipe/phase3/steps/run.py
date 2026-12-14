@@ -132,7 +132,8 @@ def _status_line(j, it, s):
         last = steps[-1] if steps else None
         if last and last.get('status') not in ('done', 'cells-refused', 'not-allowed'):
             line += f" at step {last.get('step', 0) + 1} {last.get('name', '')} ({last.get('status')})"
-        if s.get('refused_cells') or s.get('status') == 'not-allowed':
+        if s.get('refused_cells') or s.get('status') == 'not-allowed' or any(x.get('status') == 'not-allowed'
+                                                                             for x in steps):
             line += f"  {s.get('summary') or str(len(s.get('refused_cells') or [])) + ' cell refusals'}"
     return line
 

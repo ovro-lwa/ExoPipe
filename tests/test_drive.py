@@ -53,7 +53,10 @@ Checked:
 23. the retention record's bounds: an exception is the hour's error (ALARM, the pass goes on); a record that runs too long
     is timed out; a pass runs at most driver.RETENTION_PASS_MAX records and starts none after RETENTION_PASS_BUDGET_S;
     `drive retention-skip` needs a reason, finishes an hour waiting for its record with 'skipped' (reason, user, the
-    previous attempt kept) and leaves other hours alone.
+    previous attempt kept) and leaves other hours alone;
+24. a step not yet allowed to write production (runner.NOT_ALLOWED_CHAINS; its outcome from the CLI's --out guard) is
+    recorded not-allowed with its key, its job exits 0 and the chain goes on; the hour ends not-allowed with the PARTIAL
+    summary, its closing job runs, and it gets no retention record (its raw data are never released).
 """
 import json
 import os
@@ -761,6 +764,34 @@ def test_cells_refused():
     print('  18 cells-refused: the chain goes on, the hour ends cells-refused: ok')
 
 
+def test_not_allowed():
+    E = '02h_2026-09-02'
+    chain = ['s1 --epochs {item} --out OUT --units 1',
+             's2 --epochs {item} --out OUT --units 1 --not-allowed s2:sublst:epoch', 's3 --epochs {item} --out OUT --units 1']
+    with Scenario('notallowed', chain, RETENTION_RECORD=True, RETENTION_EVIDENCE_STEPS=('s1',)) as S:
+        S.tick([E])
+        res = S.run_ready()
+        assert [(r[1].split('.')[-1], r[2], r[3]) for r in res] == [('s0', 'COMPLETED', 0), ('s1', 'COMPLETED', 0),
+                                                                    ('s2', 'COMPLETED', 0)], res
+        assert S.count(f's2 {E} not-allowed s2:sublst:epoch') == 1 and S.count(f's3 {E} u0 done') == 1, S.ran()
+        it = S.item(E)
+        assert [e['status'] for e in it['steps']] == ['done', 'not-allowed', 'done'] and it['status'] == 'not-allowed', it
+        assert it['steps'][1]['not_allowed'] == {'key': 's2:sublst:epoch', 'out': S.out, 'root': os.path.dirname(S.out)}, it
+        assert it['summary'].startswith('PARTIAL: 1 of 3 steps not allowed to write production yet (') \
+            and it['summary'].endswith(' [s2:sublst:epoch])'), it['summary']        # the label: the fake step's head
+        out = S.tick()
+        assert any(l.startswith(f'CLOSE {E}: chain not-allowed') for l in out), out
+        S.run_ready()
+        fin = json.load(open(os.path.join(S.out, f'fin_{E}.json')))
+        assert fin['chain_status'] == 'not-allowed' and fin['steps'] == ['done', 'not-allowed', 'done'], fin
+        out = S.tick()
+        assert any(l.startswith(f'FINISH {E}: not-allowed') for l in out), out
+        assert S.hour(E)['outcome'] == 'not-allowed' and S.hour(E)['failures'] == {}
+        rt = S.hour(E)['retention']                         # never a release of the hour's raw data
+        assert rt['status'] == 'none' and 'ended not-allowed' in rt['why'], rt
+    print('  24 not-allowed: the chain goes on, the hour ends not-allowed, no retention record: ok')
+
+
 def test_kill_on_invalid_dep():
     from exopipe.phase3.core import driver
     E = '07h_2026-03-05'
@@ -1123,6 +1154,7 @@ def main():
     test_accounting_before_finished()
     test_free_space_cache_and_shared_helpers()
     test_cells_refused()
+    test_not_allowed()
     test_kill_on_invalid_dep()
     test_partitions_refused()
     test_retention_record()
