@@ -99,6 +99,18 @@ class paths(_Section):
                                 # unguarded: listed so the allowance names every production path the key writes)
         'flow:sublst:epoch': ('/lustre/gh/main/phase3/sublst',),
         'search:sublst:epoch': ('/lustre/gh/main/phase3/sublst',),
+        # per-hour deep admission keys, entered after their scratch first-hour check passed (RESULT-20261214-PERHOUR-DEEP-
+        # ADMISSION-SCRATCH-FIRST-HOUR-CHECK-PASSED: 18 cells of 10h admitted the night 2026-12-12, one admissions.csv row
+        # each, 36 products with ADMITTED cards; 10h_Blue refused, no provisional master): the cell tree (paths.COADD_SB_ROOT:
+        # <cell>/admit/, <cell>/subtracted/, <cell>/coadd_final/admissions.csv) and the deep generation root the chain's
+        # steps default to (masters.DEEP_GEN_ROOT: --out, the run records, the flow manifests and logs, its .gpu_lock).
+        'masters:deep:epoch': ('/data07/gh/phase3/coadd_sb', '/fast/gh/main/phase3/rebuild_20261007'),
+        'flow:deep:epoch': ('/data07/gh/phase3/coadd_sb', '/fast/gh/main/phase3/rebuild_20261007'),
+        # the one-time build-statistics backfill the admission needs on every production cell (cutover row 5; cli.
+        # PERHOUR_BACKFILLS: `masters --tier deep --stages build-stats` over the cells, never --fresh, so it never replaces
+        # a record): <cell>/coadd_final/build_stats.json, the run records under the generation root. Same check (its step
+        # 0: 19 cells, 19 done).
+        'masters:deep:build-stats': ('/data07/gh/phase3/coadd_sb', '/fast/gh/main/phase3/rebuild_20261007'),
     }
     # Exact FILES under paths.OPS_ROOT that a key of PRODUCTION_WRITES_ALLOWED may write (CFG.writes_allowed): the one opening
     # of paths.OPS_ROOT, matched by equality (a named directory, or a file below a named path, opens nothing; paths.CLV15_ROOT,
@@ -114,7 +126,8 @@ class paths(_Section):
     # per-hour 10-minute and deep steps asks CFG.run_writes_allowed(path) - the flag, or that key's roots here. ENTERED:
     # 'frames:sublst:epoch' and 'flow:sublst:epoch' (2026-12-14, their scratch first-hour check passed), 'search:sublst:epoch'
     # (2026-12-14, its scratch first-hour check passed: 34 of the 36 units of 10h_2026-12-12 appended, 2 refused as
-    # designed); each other key
+    # designed); 'masters:deep:epoch' and 'flow:deep:epoch' (2026-12-14, the deep admission's scratch first-hour check
+    # passed: 18 cells admitted) with the build-statistics backfill key 'masters:deep:build-stats'; each other key
     # enters in a pull request citing its passed check. Planned keys and the roots each will
     # need (the map of the pull request that added this block; every entry ENTERS AFTER ITS CHECK):
     #   deep tier (/data07/gh/phase3/transients/Run_P3S5 is a link to /fast/gh/main/phase3/Run_P3S5: a guard resolves it)
@@ -122,9 +135,10 @@ class paths(_Section):
     #                           <cell>/coadd_final of each admitted cell) + the masters generation root of the host
     #                           (/fast/gh/main/phase3/rebuild_20261007 or site MASTERS_GEN_ROOT: --out, the run records);
     #                           the install lock under OPS_ROOT exists and is only flocked (no OPS file entry)
-    #                                                                                                 enters after its check
+    #                                                                                                 ENTERED 2026-12-14
     #   'flow:deep:epoch'       the masters generation root (--out: _records/flow, .gpu_lock) + /data07/gh/phase3/coadd_sb
-    #                           (<cell>/admit/flow: the night's flow products)                       enters after its check
+    #                           (<cell>/admit/flow: the night's flow products; guarded in lib/flow/steps_deep.run_admit)
+    #                                                                                                 ENTERED 2026-12-14
     #   'search:deep:epoch'     /lustre/gh/main/phase3_collect (search_run.COLLECT_ROOT, --out: published_<S>.csv),
     #                           /fast/gh/main/phase3/s2work_p3s5 (search_run.PRODUCTION_WORK_ROOT),
     #                           /fast/gh/main/phase3/p3s5_staging/attempts (search_run.PRODUCTION_ATTEMPT_ROOT),
