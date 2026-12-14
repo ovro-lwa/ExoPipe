@@ -625,9 +625,24 @@ class runner(_Section):
     # a time. A step that cli.main refuses at its --out guard for that reason alone (cli._guard_out: nothing opened, no unit)
     # is recorded 'not-allowed' with its key, and the chain goes on to the next step; the hour's email names it. The item then
     # ends 'not-allowed' ("PARTIAL: N of M steps not allowed to write production yet (...)"), never done: not a good end for
-    # --after nor for the release of the hour's raw data (driver.retention_subbands). A retry resumes at its first not-allowed
-    # step. Every other refusal stops the item as before.
+    # --after nor for the release of the hour's raw data (driver.retention_subbands). A retry (`drive retry --code COMMIT`,
+    # the commit whose allowance has entered) runs the not-allowed steps and every step that did not end done; the steps
+    # that ended done keep their products (runner.rerun_steps). Every other refusal stops the item as before.
     NOT_ALLOWED_CHAINS = ('epoch',)
+    # A chain retry (core/runner.py rerun_steps; the Slurm driver's resume_steps): every step that did not end done runs
+    # again, every step after a step that ended cells-refused runs again, and a step that ended done runs again only when
+    # its name is in RETRY_RERUN_DONE[chain] and a step before it runs again. RETRY_RERUN_DONE: the steps that rebuild from
+    # the state as it stands - forced re-measures the catalogues as they are, pages re-render, serve re-serves, archive push
+    # pushes what is there; photometry and curves are put here too until shown to refuse without their inputs - they end
+    # done whether or not the hour added anything, so a retry that re-runs an earlier step must run them again (PR #235
+    # review, finding 1). RETRY_KEEP_DONE: the steps that make the hour's own products once and refuse or end no-input
+    # without their inputs (the 10-minute stack L-3 without complete cubes, the 10-minute search without the admission's
+    # row, the deep search and catalogue without the night's products): a retry keeps them, since re-run under another
+    # commit they refuse their own published outputs (G-S01, N-11, G-C5; FINDING-20261214-V2-CHAIN-RETRY-RERUNS-DONE-STEPS).
+    # Every step of a chain named here is in exactly one of the two; and the per-hour keys of a tier enter in chain order,
+    # so a kept step never ran before a step it reads was allowed (tests/test_runner_not_allowed.py).
+    RETRY_RERUN_DONE = {'epoch': ('photometry', 'curves', 'forced', 'pages', 'serve', 'archive')}
+    RETRY_KEEP_DONE = {'epoch': ('masters', 'flow', 'search', 'catalog', 'frames')}
 
 
 class space(_Section):
