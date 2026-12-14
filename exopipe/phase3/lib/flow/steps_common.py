@@ -308,7 +308,7 @@ def parse_gpus(spec):
 
 def _lock_creatable(p):
     """A lock file that does not exist may be created only outside every production root (refactor window)."""
-    return os.path.exists(p) or cfg().production_root_of(p) is None or cfg().paths.PRODUCTION_WRITES
+    return os.path.exists(p) or cfg().production_root_of(p) is None or cfg().run_writes_allowed(p)
 
 
 def required_gpu_locks(gpu, gate, h=None):
@@ -351,7 +351,7 @@ def hold_locks(paths, wait_s, log=None):
             if os.path.exists(p):
                 fd = os.open(p, os.O_RDONLY)
             else:
-                if cfg().production_root_of(p) is not None and not cfg().paths.PRODUCTION_WRITES:
+                if cfg().production_root_of(p) is not None and not cfg().run_writes_allowed(p):
                     raise Refusal(f'GPU lock file {p} does not exist and lies under a production root - not created '
                                   f'(refactor window); create it or fix the site GPU_LOCKS')
                 os.makedirs(os.path.dirname(os.path.abspath(p)), exist_ok=True)

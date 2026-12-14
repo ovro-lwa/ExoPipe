@@ -630,8 +630,9 @@ def stage_place(c, run, done, lst):
             raise common.Refusal(f'P17 place: {target} is the review host copy (production) - refused in the refactor window '
                                  f'(paths.PRODUCTION_WRITES False); a parity run passes --sublst-place-target <local dir>')
         tgt = target.rstrip('/')
-        if not CFG.paths.PRODUCTION_WRITES and CFG.production_root_of(tgt):
-            raise common.Refusal(f'P17 place: {tgt} is under the production root {CFG.production_root_of(tgt)}')
+        if CFG.production_root_of(tgt) and not CFG.run_writes_allowed(tgt):    # the flag, or the run's allowance key
+            raise common.Refusal(f'P17 place: {tgt} is under the production root {CFG.production_root_of(tgt)} and '
+                                 f'paths.PRODUCTION_WRITES_ALLOWED does not open it to {CFG.allow_key!r}')
         if os.path.basename(tgt) != run_name:
             tgt = os.path.join(tgt, run_name)
         os.makedirs(os.path.dirname(tgt), exist_ok=True)

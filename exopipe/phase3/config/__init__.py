@@ -107,6 +107,12 @@ def _under(path, root):
     real, r = os.path.realpath(path), os.path.realpath(root)
     return real == r or real.startswith(r.rstrip('/') + '/')
 
+
+def _same(path, other):
+    """Is ``path`` the file ``other`` (both resolved)?"""
+    return bool(path) and bool(other) and os.path.realpath(path) == os.path.realpath(other)
+
+
 class _Section:
     """Base class of a config section: UPPER_CASE class attributes are the tunables. ``RULED`` (optional) maps a key to
     the ledger ID(s) of the ruling that set it."""
@@ -263,6 +269,12 @@ class _Config:
         self.overrides = []
         self._undo = []              # [(section, key, previous value)] for reset()
         self._auth = {'rulings': {}, 'out': None, 'mode': 'run'}
+        # THE RUN'S OWN ALLOWANCE KEY (R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED): the name
+        # this process's production-root guards look up in paths.PRODUCTION_WRITES_ALLOWED (run_writes_allowed). cli.main sets
+        # it once, before the step runs: '<step>:<tier>:epoch' for a step command of the per-hour chain (cli._perhour_key),
+        # else None - and None leaves every guard on the bare paths.PRODUCTION_WRITES, as before. A child process of a step
+        # reads it from ALLOW_KEY_ENV at config load (below), which cli.main sets or clears.
+        self.allow_key = None
 
     def derived_keys(self):
         """[(section name, section, key, Derived)] of every derived key (its .inputs: every key it is computed from)."""
@@ -317,15 +329,28 @@ class _Config:
 
     def writes_allowed(self, key=None, path=None):
         """May a step write ``path`` although it lies under a production root? True after the cutover (paths.PRODUCTION_WRITES);
-        before it, only when ``key`` - the step name ('hybrid'), 'mosaic:<generation>' or 'archive:<push class>' - is in the RULED
-        narrow allowance paths.PRODUCTION_WRITES_ALLOWED and ``path`` lies under one of the roots it maps to there, never under
-        paths.OPS_ROOT or paths.CLV15_ROOT. None (a caller that names nothing) gets the flag alone."""
+        before it, only when ``key`` - the step name ('hybrid'), 'mosaic:<generation>', 'archive:<push class>' or a per-hour
+        step's '<step>:<tier>:epoch' (cli._perhour_key) - is in the RULED narrow allowance paths.PRODUCTION_WRITES_ALLOWED and
+        ``path`` lies under one of the roots it maps to there, never under paths.OPS_ROOT or paths.CLV15_ROOT. The one
+        exception under paths.OPS_ROOT: a file the key names in paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES, matched EXACTLY
+        (the path is that file; never a directory, never a file below a named path, never paths.DATA_DECISIONS or
+        paths.FIX_LEDGER). Nothing under paths.CLV15_ROOT, ever. None (a caller that names nothing) gets the flag alone."""
         if self.paths.PRODUCTION_WRITES:
             return True
-        roots = dict(self.paths.PRODUCTION_WRITES_ALLOWED or {}).get(key) if key is not None else None
-        if not roots or path is None or any(_under(path, r) for r in (self.paths.OPS_ROOT, self.paths.CLV15_ROOT)):
+        if key is None or path is None or _under(path, self.paths.CLV15_ROOT) \
+                or any(_same(path, f) for f in (self.paths.DATA_DECISIONS, self.paths.FIX_LEDGER)):
             return False
-        return any(_under(path, r) for r in roots)
+        if _under(path, self.paths.OPS_ROOT):
+            files = dict(getattr(self.paths, 'PRODUCTION_WRITES_ALLOWED_OPS_FILES', None) or {}).get(key) or ()
+            return any(_same(path, f) for f in files
+                       if _under(f, self.paths.OPS_ROOT) and not _same(f, self.paths.OPS_ROOT) and not os.path.isdir(f))
+        roots = dict(self.paths.PRODUCTION_WRITES_ALLOWED or {}).get(key)
+        return bool(roots) and any(_under(path, r) for r in roots)
+
+    def run_writes_allowed(self, path=None):
+        """writes_allowed under THIS run's own allowance key (self.allow_key: a per-hour chain step's '<step>:<tier>:epoch',
+        else None = the bare paths.PRODUCTION_WRITES): the test every production-root guard of the per-hour steps makes."""
+        return self.writes_allowed(self.allow_key, path)
 
     def production_root_of(self, path):
         """The production root (paths.PRODUCTION_ROOTS) that holds ``path``, or None."""
@@ -674,7 +699,10 @@ SITE_FILE = _load_site(CFG)
 # products - paths.PRODUCTION_WRITES is False in it, whatever config/shared.py says (core/injected.begin does the same in the
 # step process itself)
 from exopipe.phase3.core import injected as _injected      # noqa: E402 - imports nothing from exopipe at module level
-_injected.force_no_production_writes(CFG)
+# THE RUN'S ALLOWANCE KEY in a child process of a step (cli.main sets ALLOW_KEY_ENV for a per-hour chain step and clears it in
+# every other run, so a child of any other run starts with none): the same key as its parent's guards. Never in an injected run.
+ALLOW_KEY_ENV = 'EXOPIPE3_ALLOW_KEY'
+CFG.allow_key = None if _injected.force_no_production_writes(CFG) else (os.environ.get(ALLOW_KEY_ENV) or None)
 
 # Sections every step reads, whatever it declares: they are always part of a step's resume hash (critique_rulings 6.5:
 # a per-section hash must not miss the shared sections).

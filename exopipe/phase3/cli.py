@@ -81,7 +81,9 @@ _SELECTOR_FLAGS = {
 def _common(p, step_mod):
     g = p.add_argument_group('common to every step')
     g.add_argument('--out', help='product root for this run (default: the step\'s production root from config; '
-                                 'production roots refuse writes while paths.PRODUCTION_WRITES is False)')
+                                 'production roots refuse writes while paths.PRODUCTION_WRITES is False, except the '
+                                 'narrow allowance paths.PRODUCTION_WRITES_ALLOWED: a step\'s key, or a per-hour chain '
+                                 'step\'s <step>:<tier>:epoch)')
     g.add_argument('--work', help='node-local scratch root (default from the site file)')
     g.add_argument('--set', action='append', default=[], metavar='SECTION.KEY=VALUE',
                    help='override one tunable for this run (recorded); repeatable. One dict entry: '
@@ -144,7 +146,8 @@ def _pin(cores):
 
 def _guard_out(out, key=None):
     """The refusal text when --out is a production root during the refactor window, else None (exit 2, not 1). ``key``: the
-    step's name in the narrow cutover allowance (paths.PRODUCTION_WRITES_ALLOWED: 'hybrid', 'mosaic:v5', ...)."""
+    step's name in the narrow cutover allowance (paths.PRODUCTION_WRITES_ALLOWED: 'hybrid', 'mosaic:v5', ..., or a per-hour
+    chain step's '<step>:<tier>:epoch', _perhour_key)."""
     from exopipe.phase3.config import CFG
     if CFG.writes_allowed(key, out):
         return None
@@ -166,6 +169,64 @@ def _allow_key(name, args):
     if name == 'archive' and getattr(args, 'action', None) == 'quarantine' and getattr(args, 'begin_launch', False):
         return 'archive:search_deep'        # the launch file of the v2 deep search (lib/archive/quarantine.ALLOW_KEY)
     return name
+
+
+# THE PER-HOUR ALLOWANCE KEY (R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED, Gregg 2026-12-14
+# "Both approved": the per-hour 10-minute and deep steps may write under production roots, each step only once its check
+# passes). A step process gets the key '<step>:<tier>:epoch' (e.g. 'search:sublst:epoch', 'masters:deep:epoch') when, and only
+# when, its command IS a step of the per-hour chain runner.CHAINS[PERHOUR_CHAIN] for its --epochs item: parsed by the step's own
+# parser, every argument equal to that chain line's with {item} = this run's --epochs and the chain variables substituted -
+# except the arguments in PERHOUR_FREE_ARGS, which change neither what the step does nor where (the overrides are checked by
+# config.authorize as in any run; a ruled key still needs its ruling). The tier must be one of PERHOUR_TIERS: the 10-second
+# tier is not covered by the ruling. No key for PERHOUR_NO_KEY, a --parity run or an injected run. The key is read from the
+# COMMITTED chain, before any --set / --config is applied (an override of runner.CHAINS never makes a command a chain step).
+# The key opens nothing by itself: each one enters paths.PRODUCTION_WRITES_ALLOWED (and, for an exact file under
+# paths.OPS_ROOT, paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES) in its own pull request, citing its passed check.
+PERHOUR_CHAIN = 'epoch'
+PERHOUR_TIERS = ('deep', 'sublst')
+# no key: the runner and the driver (they launch the steps; each step process computes its own), and the archive push (it
+# writes the archive under its push class's own key, archive:<class>, which the ruling does not name)
+PERHOUR_NO_KEY = ('run', 'drive', 'archive')
+PERHOUR_FREE_ARGS = ('out', 'work', 'set', 'config', 'ruling_for', 'dry_run', 'resume', 'workers', 'cores', 'threads',
+                     'step_argv')
+
+
+def _perhour_key(name, sp, args):
+    """'<step>:<tier>:epoch' when this command is a step of the per-hour chain for its --epochs item (see PERHOUR_CHAIN),
+    else None. ``sp``: the step's parser, as main built it; ``args``: what it parsed."""
+    if name in PERHOUR_NO_KEY or not getattr(args, 'epochs', None) or getattr(args, 'parity', False) \
+            or getattr(args, 'injected', False) or getattr(args, 'inject', None):
+        return None
+    tier = getattr(args, 'tier', None)
+    if tier not in PERHOUR_TIERS:
+        return None
+    import io
+    from exopipe.phase3.core import runner
+    want = {k: v for k, v in vars(args).items() if k not in PERHOUR_FREE_ARGS}
+    for argv in runner.chain_steps(PERHOUR_CHAIN):
+        if not argv or argv[0] != name:
+            continue
+        a = [x.replace('{item}', args.epochs) for x in runner._subst_vars(list(argv))]
+        if any('{' in x and '}' in x for x in a):        # a chain variable this run cannot fill: not this command
+            continue
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                t = sp.parse_args(a[1:])
+        except SystemExit:
+            continue
+        if {k: v for k, v in vars(t).items() if k not in PERHOUR_FREE_ARGS} == want:
+            return f'{name}:{tier}:epoch'
+    return None
+
+
+def _set_allow_key(CFG, key):
+    """This process's allowance key (config: CFG.allow_key), and its children's (config.ALLOW_KEY_ENV): set, or cleared."""
+    from exopipe.phase3.config import ALLOW_KEY_ENV
+    CFG.allow_key = key or None
+    if key:
+        os.environ[ALLOW_KEY_ENV] = key
+    else:
+        os.environ.pop(ALLOW_KEY_ENV, None)
 
 
 def _parity(args, out):
@@ -771,6 +832,9 @@ def main(argv=None):
 
     from exopipe.phase3.config import CFG, ConfigRefusal, step_sections
     from exopipe.phase3.core import record
+    # the per-hour allowance key (PERHOUR_CHAIN), from the committed chain: before any override is applied; cleared below for
+    # an injected run (also one inherited from its parent)
+    _set_allow_key(CFG, _perhour_key(name, sp, args))
     try:
         sections = step_sections(mod)          # CONFIG + shared sections: the step's resume hash (DESIGN 11.4)
         # Ruled keys may be overridden with --ruling-for or into a non-production --out; `run submit` and `drive` forward
@@ -821,6 +885,8 @@ def main(argv=None):
     # `exopipe3 run` is never an injected run itself: `run submit --injected` forwards the flag to every step command it
     # launches, on every node (steps/run.py; an inherited flag alone is refused there)
     inj = '' if name == 'run' else _inj.requested(args)
+    if inj:                                    # an injected run (named or inherited) never carries an allowance key
+        _set_allow_key(CFG, None)
     try:
         if inj:                                # an INJECTED run writes no production product (core/injected.py)
             try:
@@ -837,7 +903,8 @@ def main(argv=None):
         print(f'REFUSED: {e}', file=sys.stderr)
         return record.EXIT_REFUSED
     if getattr(mod, 'WRITES', True) and not args.dry_run:
-        why = _guard_out(out, _allow_key(name, args))
+        # a per-hour chain step's own key (PERHOUR_CHAIN), else the step's name in the 11-18 allowance (_allow_key)
+        why = _guard_out(out, CFG.allow_key or _allow_key(name, args))
         if why:
             print(f'REFUSED: {why}', file=sys.stderr)
             return record.EXIT_REFUSED

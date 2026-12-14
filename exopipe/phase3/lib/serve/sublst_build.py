@@ -627,6 +627,12 @@ def build_stage(run, plan):
                 u.add_input(os.path.join(lst_run(l), f))
         log = os.path.join(scripts.ops_root(), 'sublst_cumulative.log') if not plan.parity else \
             os.path.join(plan.out, 'sublst', 'sublst_cumulative.log')
+        # production's merge log is under paths.OPS_ROOT, never a production root of its own: while paths.PRODUCTION_WRITES
+        # is False a production build appends to it only when the run's per-hour allowance key names it as an exact file
+        # (paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES; R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED)
+        if not plan.parity and not _CFG().run_writes_allowed(log):
+            u.refuse(f'the merge log {log} is under paths.OPS_ROOT and paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES does not '
+                     f'name it for {_CFG().allow_key!r} (refactor window) - the served cumulative stays as it is')
         om = grouping_omission_table(plan, u) if _GS.mode().design_b else None
         table = om.path if om is not None else omission_table(plan, u)
         if os.path.isdir(B):

@@ -134,6 +134,8 @@ def force_no_production_writes(cfg=None):
     C = cfg or _cfg()
     C.paths.PRODUCTION_WRITES = False
     C.paths.PRODUCTION_WRITES_ALLOWED = {}                   # the narrow cutover allowance does not reach an injected run
+    C.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES = {}         # nor its exact files under paths.OPS_ROOT
+    C.allow_key = None                                       # nor a per-hour allowance key (config.ALLOW_KEY_ENV)
     return True
 
 
@@ -175,7 +177,8 @@ def refused_roots(cfg=None, extra=()):
     C = cfg or _cfg()
     out = []
     for k, v in C.paths.items():
-        if k in ('PRODUCTION_WRITES', 'PRODUCTION_WRITES_ALLOWED', 'PINNED_INPUTS', 'ARCHIVE_RUN'):
+        if k in ('PRODUCTION_WRITES', 'PRODUCTION_WRITES_ALLOWED', 'PRODUCTION_WRITES_ALLOWED_OPS_FILES', 'PINNED_INPUTS',
+                 'ARCHIVE_RUN'):
             continue
         out.extend(_paths_in(v))
         if k in RULING_FILES and isinstance(v, str):
@@ -425,6 +428,9 @@ def begin(why, out, explicit_out=True, work=None, default_out=None, writes=True,
     C = _cfg()
     C.paths.PRODUCTION_WRITES = False
     C.paths.PRODUCTION_WRITES_ALLOWED = {}
+    C.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES = {}
+    C.allow_key = None
+    os.environ.pop('EXOPIPE3_ALLOW_KEY', None)                # config.ALLOW_KEY_ENV: no child of an injected run inherits a key
     if writes and not explicit_out:
         raise _refusal(f'{LABEL}: an injected run ({why}) needs an explicit --out on scratch (a step\'s default --out is '
                        f'where it writes its production products: {default_out})')

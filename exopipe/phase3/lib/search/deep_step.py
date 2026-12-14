@@ -470,6 +470,33 @@ def production_tree(path):
     return None
 
 
+def gate_g3(out):
+    """Gate G3, the write roots of a run into ``out``: 'production' (the production work, attempt and archive roots:
+    search_run.PRODUCTION_WORK_ROOT, PRODUCTION_ATTEMPT_ROOT, paths.PHASE3_ARCHIVE_ROOT) or 'scratch' (the run's own work
+    root and <out>/archive_mirror). While paths.PRODUCTION_WRITES is False a --out under a production tree is refused - unless
+    the run's own allowance key opens it (CFG.run_writes_allowed: a per-hour chain step's key in
+    paths.PRODUCTION_WRITES_ALLOWED; R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED), and then
+    every production root of the search must be open to it too (never a production --out with scratch attempts, never a
+    silent fallback). No key: the flag alone, as before."""
+    from exopipe.phase3.core.record import Refusal
+    c = _cfg()
+    if c.paths.PRODUCTION_WRITES:
+        return 'production'
+    hit = production_tree(out)
+    if not hit:
+        return 'scratch'
+    if not c.run_writes_allowed(out):
+        raise Refusal(f'--out {out} is under the production tree {hit}, paths.PRODUCTION_WRITES is False and '
+                      f'paths.PRODUCTION_WRITES_ALLOWED does not open it to {c.allow_key!r} (gate G3); pass --out to your '
+                      f'own root')
+    roots = (c.search_run.PRODUCTION_WORK_ROOT, c.search_run.PRODUCTION_ATTEMPT_ROOT, c.paths.PHASE3_ARCHIVE_ROOT)
+    shut = [r for r in roots if not c.run_writes_allowed(r)]
+    if shut:
+        raise Refusal(f'gate G3: --out {out} is open to the allowance key {c.allow_key!r} but the production root(s) '
+                      f'{", ".join(shut)} of the search are not (paths.PRODUCTION_WRITES_ALLOWED)')
+    return 'production'
+
+
 def md5_file(path):
     h = hashlib.md5()
     with open(path, 'rb') as f:
@@ -1599,12 +1626,11 @@ def run(args, run):
         raise Refusal(f'--gate-backfill-write is a switch of --stages {GP.BACKFILL_STAGE} only; this run lists {listed or "all stages"}')
     stages = [GP.BACKFILL_STAGE] if backfill else resolve_stages(args, c.search.STAGES)
     out = os.path.abspath(run.out_root)
-    if not c.paths.PRODUCTION_WRITES:
-        hit = production_tree(out)
-        if hit:
-            run.no_records = True              # nothing at all under a production tree (not even the run summary)
-            raise Refusal(f'--out {out} is under the production tree {hit} and paths.PRODUCTION_WRITES is False (gate G3); '
-                          f'pass --out to your own root')
+    try:
+        roots_mode = gate_g3(out)              # gate G3: the flag, or the run's per-hour allowance key
+    except Refusal:
+        run.no_records = True                  # nothing at all under a production tree (not even the run summary)
+        raise
     dev = comparison_deviations()
     if dev and production_tree(out):
         raise Refusal(f'COMPARISON key(s) off their production value {dev} refused into the production root {out}')
@@ -1613,7 +1639,7 @@ def run(args, run):
             raise Refusal(f'--gate-backfill-write with COMPARISON key(s) off their production value {dev}: the row would '
                           f'freeze another rule into a published attempt - REFUSED')
         return gate_backfill(args, run, out)
-    if c.paths.PRODUCTION_WRITES:
+    if roots_mode == 'production':
         work = c.search_run.PRODUCTION_WORK_ROOT
         attempts, flow_root, tmp = c.search_run.PRODUCTION_ATTEMPT_ROOT, work, os.path.join(work, '_tmp')
         archive_root = c.paths.PHASE3_ARCHIVE_ROOT
