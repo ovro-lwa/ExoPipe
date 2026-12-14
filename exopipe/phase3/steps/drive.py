@@ -61,7 +61,9 @@ def add_arguments(p):
     p.add_argument('--nodes', help='nodes an hour may run on: a site pool name or host[,host] (default driver.NODE_POOL)')
     p.add_argument('--partition', help='Slurm partition of every job (default driver.PARTITIONS per tier)')
     p.add_argument('--code', metavar='COMMIT', help='every step of a newly started hour runs from a read-only worktree of '
-                                                   'COMMIT (the runner\'s --code)')
+                                                   'COMMIT (the runner\'s --code); retry: the retried hours\' steps run '
+                                                   'from it from now on (runner.repin_code; an hour that ended not-allowed '
+                                                   'needs the commit whose allowance lets its steps write)')
     p.add_argument('--interval', type=float, help='s between passes (loop; default driver.POLL_S)')
     p.add_argument('--all', action='store_true', help='finished hours too (status)')
     p.add_argument('--reason', help='retention-skip: why the hour is finished without its production record (required)')
@@ -131,7 +133,11 @@ def run(args, run):
             return 0
         if args.phase1_root and a != 'add':
             raise SystemExit('--phase1-root is an option of drive add')
-        p = driver.request(a, eps, args.tier if a == 'add' else None, args.phase1_root)
+        code = None
+        if a == 'retry' and args.code:             # the full sha now: a branch that moves later does not change the request
+            from exopipe.phase3.core import runner
+            code = runner.ensure_code_worktree(args.code)[0]
+        p = driver.request(a, eps, args.tier if a == 'add' else None, args.phase1_root, code=code)
         print(f'drive {a}: {len(eps)} hour(s) requested ({p}); the driver applies it at its next pass')
         return 0
     if a == 'retention-skip':

@@ -54,7 +54,9 @@ def add_arguments(p):
     p.add_argument('--items', help='items (any item grammar); default: the --cells value inside the step command')
     p.add_argument('--chain', help='run each item through the steps of runner.CHAINS[NAME] in order (submit)')
     p.add_argument('--code', metavar='COMMIT', help='run every step process from a read-only worktree of COMMIT '
-                                                   '(submit; update, default the clean HEAD of the package tree)')
+                                                   '(submit; update, default the clean HEAD of the package tree; retry: from '
+                                                   'then on every step of the job runs from it - the re-queued items and '
+                                                   'the items not yet claimed - runner.repin_code)')
     p.add_argument('--no-start', action='store_true', help='create the job record only; `run start JOB` starts it')
     p.add_argument('--after', help='wait until this job is finished before starting (submit)')
     p.add_argument('--retry', type=int, default=0, help='retries of an item that ends in error (submit)')
@@ -255,7 +257,8 @@ def run(args, run):
     elif a == 'drain':
         runner.drain(args.job, args.host)
     elif a == 'retry':
-        print(f'{runner.retry(args.job, tuple(args.which.split(",")))} items re-queued')
+        n = runner.retry(args.job, tuple(args.which.split(',')), code=args.code)
+        print(f'{n} items re-queued' + (f'; code {runner.load_job(args.job).get("code_commit")}' if n and args.code else ''))
     elif a == 'reorder':
         print(f'{runner.reorder(args.job, args.first.split(","))} items moved to the front')
     elif a == 'supervise':

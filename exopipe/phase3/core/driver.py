@@ -226,10 +226,11 @@ class Lock:
             self.fd = None
 
 
-def request(action, epochs, tier=None, phase1_root=None, reason=None):
+def request(action, epochs, tier=None, phase1_root=None, reason=None, code=None):
     """`drive add` / `drive retry` / `drive retention-skip`: a request file the driver applies at its next pass (it is the
     only writer of the hour records). phase1_root (`drive add --phase1-root`): the hours enter the front end at the wideband
-    step, from the Phase 1 run under that root (front.start). reason: `drive retention-skip`'s. Returns its path."""
+    step, from the Phase 1 run under that root (front.start). reason: `drive retention-skip`'s. code (`drive retry --code`):
+    the full sha the retried hours' steps run from (runner.repin_code). Returns its path."""
     d = os.path.join(root(), 'requests')
     p = os.path.join(d, f'{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}_{_host()}_{os.getpid()}_{os.urandom(4).hex()}_'
                         f'{action}.json')     # unique: two requests of one process in one second never share a file
@@ -238,6 +239,8 @@ def request(action, epochs, tier=None, phase1_root=None, reason=None):
         q['phase1_root'] = os.path.abspath(phase1_root)
     if reason:
         q['reason'] = reason
+    if code:
+        q['code'] = code
     _wjson(p, q)
     return p
 
@@ -286,27 +289,17 @@ def close_record(j, rec, status):
 
 
 def resume_steps(j, rec):
-    """The chain steps a retried hour runs again, by the runner's rule (runner._run_item): every step that did not end
-    done (no-input included), and in a chain of runner.CELL_REFUSAL_CHAINS or runner.NOT_ALLOWED_CHAINS (job.json
-    cell_refusals, not_allowed_goes_on) every step from its first step that ended neither done nor no-input on. Indexes, in
-    order."""
-    steps = rec.get('steps') or []
-    at = len(steps)
-    if j.get('cell_refusals') or j.get('not_allowed_goes_on'):
-        at = next((k for k, e in enumerate(steps) if e.get('status') not in ('done', 'no-input')), len(steps))
-    return [k for k in range(len(j['chain_steps'])) if k >= at or k >= len(steps) or steps[k].get('status') != 'done']
+    """The chain steps a retried hour runs again, by the runner's rule (runner.rerun_steps): every step that did not end
+    done (no-input and not-allowed included), every step after a step that ended cells-refused, and a done step of
+    runner.RETRY_RERUN_DONE (job.json retry_rerun_done) after any step that runs again. Indexes, in order."""
+    r = _runner()
+    return r.rerun_steps(rec.get('steps') or [], r.step_names(j), j.get('retry_rerun_done') or ())
 
 
 def requeue(job, item, rec, ks):
     """Set the entries of steps ``ks`` back to 'queued' (their earlier status kept as previous_status); written when one
     changed. The steps then run again (run_stage); --resume still skips their finished units."""
-    steps = rec.get('steps') or []
-    changed = False
-    for k in ks:
-        if k < len(steps) and steps[k].get('status') != 'queued':
-            steps[k]['previous_status'] = steps[k].get('status')
-            steps[k]['status'] = 'queued'
-            changed = True
+    changed = _runner().mark_rerun(rec.get('steps') or [], ks)
     if changed:
         _write_item(job, item, rec)
     return changed
@@ -395,6 +388,8 @@ def run_stage(job, item, k):
     entry = {'step': k, 'name': argvs[k][0], 'status': 'running', 'started': _now(), 'host': _host(),
              'attempt': int(prev.get('attempt', 0)) + 1, 'slurm_job': os.environ.get('SLURM_JOB_ID'),
              'slurm_restart': int(os.environ.get('SLURM_RESTART_COUNT') or 0)}
+    if j.get('code_commit'):
+        entry['code_commit'] = j['code_commit']    # the code this step ran (`drive retry --code` may re-pin the job)
     if k < len(steps):
         steps[k] = entry
     else:
@@ -1496,7 +1491,7 @@ def apply_requests(ps, hours, known):
             if q['action'] == 'add':
                 add_hour(ps, hours, known, epoch, q.get('tier') or 'backlog', 'add', q.get('phase1_root'))
             elif q['action'] == 'retry':
-                retry_hour(ps, hours, epoch)
+                retry_hour(ps, hours, epoch, q.get('code'))
             elif q['action'] == 'retention-skip':
                 skip_retention(ps, hours, epoch, q)
         done.append(p)
@@ -1520,9 +1515,11 @@ def add_hour(ps, hours, known, epoch, tier, source, phase1_root=None):
                                       else ''))
 
 
-def retry_hour(ps, hours, epoch):
-    """A finished hour that ended refused or failed (or whose closing steps did not finish): back to waiting, its retries
-    reset; its stage records are kept, so it resumes at the step that ended it."""
+def retry_hour(ps, hours, epoch, code=None):
+    """A finished hour that ended refused, failed, cells-refused or not-allowed (or whose closing steps did not finish):
+    back to waiting, its retries reset; its stage records are kept, so it runs the steps resume_steps names. ``code``
+    (`drive retry --code`): its runner job's steps run from that commit from now on (runner.repin_code) - an hour that
+    ended not-allowed needs the commit whose allowance lets its steps write."""
     if epoch in hours:
         ps.out(f'{epoch}: still {hours[epoch]["state"]}; retry applies to finished hours')
         return
@@ -1532,6 +1529,9 @@ def retry_hour(ps, hours, epoch):
         return
     if h.get('front') and not h.get('job'):        # it ended in its front end, before its chain had a runner job
         from exopipe.phase3.core import front
+        if code:
+            ps.out(f'{epoch}: ended in its front end, before its chain had a runner job: --code {code[:12]} does not '
+                   f'apply (its chain job is made with the loop\'s --code)')
         if not ps.dry and h.get('retention'):      # it runs again: its new end gets its own production record
             h.setdefault('retention_previous', []).append(h.pop('retention'))
         front.retry(ps, hours, h)
@@ -1541,9 +1541,13 @@ def retry_hour(ps, hours, epoch):
     ks = resume_steps(r.load_job(h['job']), rec) if h.get('job') else []
     ps.act(f'RETRY {epoch}: ended {h.get("outcome")}; '
            + (f'steps {",".join(str(k + 1) for k in ks)} run again (the runner\'s retry rule)' if ks else
-              'every step ended done: its closing steps run again'))
+              'every step ended done: its closing steps run again')
+           + (f'; code {code[:12]}' if code and h.get('job') else ''))
     if ps.dry:
         return
+    if code and h.get('job'):
+        sha, _, changed = r.repin_code(h['job'], code)
+        _note(h, f'code re-pinned to {sha}' if changed else f'code already {sha}')
     if ks:
         requeue(h['job'], epoch, rec, ks)
         rec['status'] = 'queued'

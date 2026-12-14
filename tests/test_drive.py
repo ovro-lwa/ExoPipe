@@ -543,6 +543,11 @@ def test_retry_keeps_node_and_reruns_no_input():
     assert driver.resume_steps({'chain_steps': [['s']] * 5, 'cell_refusals': True},
                                st('done', 'no-input', 'cells-refused', 'done', 'error')) == [1, 2, 3, 4]
     assert driver.resume_steps({'chain_steps': [['s']] * 4, 'cell_refusals': True}, st('done', 'error')) == [1, 2, 3]
+    # a done step after a not-allowed one keeps its products (runner.rerun_steps); after a cells-refused one it runs again
+    assert driver.resume_steps({'chain_steps': [['s']] * 5, 'cell_refusals': True, 'not_allowed_goes_on': True},
+                               st('done', 'not-allowed', 'done', 'no-input', 'not-allowed')) == [1, 3, 4]
+    assert driver.resume_steps({'chain_steps': [['s']] * 5, 'cell_refusals': True, 'not_allowed_goes_on': True},
+                               st('not-allowed', 'done', 'cells-refused', 'done', 'done')) == [0, 2, 3, 4]
     assert driver.resume_steps({'chain_steps': [['s']] * 2, 'cell_refusals': True}, st('done', 'done')) == []
     chain = ['s1 --epochs {item} --out OUT --units 1', 's2 --epochs {item} --out OUT --units 1 --rc 3',
              's3 --epochs {item} --out OUT --units 1 --rc 2 --fail-once FLAG']
@@ -579,6 +584,48 @@ def test_retry_keeps_node_and_reruns_no_input():
         assert S.count(f's1 {E} u0 start') == 1 and S.count(f's1 {E} u0 skip') == 0          # done: not run again
         assert S.count(f's2 {E} u0 start') == 1 and S.count(f's2 {E} u0 skip') == 1          # no-input: run again
     print('  11 retry keeps the node; the runner\'s retry rule: ok')
+
+
+def test_retry_repins_code():
+    """`drive retry --code COMMIT` (FINDING-20261214-V2-CHAIN-RETRY-RERUNS-DONE-STEPS): the request carries the full sha;
+    the driver re-pins the hour's runner job to it before its steps run again (runner.repin_code), keeps the earlier pin
+    and notes it in the hour."""
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import driver, runner
+    chain = ['s1 --epochs {item} --out OUT --units 1', 's2 --epochs {item} --out OUT --units 1 --rc 2 --fail-once FLAG']
+    E = '21h_2026-08-11'
+    with Scenario('repin', chain) as S:
+        repo = os.path.join(S.d, 'repo')
+        os.makedirs(repo)
+        open(os.path.join(repo, 'x.txt'), 'w').write('x\n')
+        g = lambda *a: subprocess.run(['git', '-C', repo] + list(a), check=True, capture_output=True,  # noqa: E731
+                                      text=True).stdout.strip()
+        subprocess.run(['git', 'init', '-q', repo], check=True, capture_output=True)
+        g('add', '-A')
+        g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'one')
+        sha = g('rev-parse', 'HEAD')
+        CFG.set('runner.CODE_REPO', repo)
+        CFG.set('runner.CODE_WORKTREES_ROOT', os.path.join(S.d, '_code'))
+        S.tick([E])
+        S.run_ready()
+        S.tick()
+        S.run_ready()
+        S.tick()
+        h = S.hour(E)
+        assert h['state'] == 'finished' and h['outcome'] == 'refused', h
+        assert runner.load_job(h['job']).get('code_commit') is None
+        p = driver.request('retry', [E], code=sha)
+        assert json.load(open(p))['code'] == sha
+        out = S.tick()
+        assert any(l.startswith(f'RETRY {E}') and f'code {sha[:12]}' in l for l in out), out
+        j = runner.load_job(h['job'])
+        assert j['code_commit'] == sha and j['code_root'] == os.path.join(S.d, '_code', sha), j
+        assert j['code_previous'] == [{'code_commit': None, 'code_root': None, 'until': j['code_previous'][0]['until']}]
+        assert any(f'code re-pinned to {sha}' in str(n) for n in driver.load_hours()[E].get('notes') or []), \
+            driver.load_hours()[E]
+        for root, dirs, files in os.walk(os.path.join(S.d, '_code')):      # the read-only worktree: let the scratch go
+            os.chmod(root, 0o755)
+    print('  12 drive retry --code re-pins the hour\'s job: ok')
 
 
 def test_save_each_submission():
@@ -1148,6 +1195,7 @@ def main():
     test_periodic()
     test_lock_and_dry_run_cli()
     test_retry_keeps_node_and_reruns_no_input()
+    test_retry_repins_code()
     test_save_each_submission()
     test_node_down_rebook()
     test_closing_job_failures()
