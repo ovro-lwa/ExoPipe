@@ -98,17 +98,32 @@ def chain_summary(record_path):
         return f'Phase 3 chain: done ({len(steps)} steps: {esc(counts)}).', True
     if status == 'no-input':
         return f'Phase 3 chain: every step had nothing to do for this hour ({len(steps)} steps).', False
+    # steps not yet allowed to write production while the chain went on (core/runner.py, runner.NOT_ALLOWED_CHAINS)
+    from exopipe.phase3.core.runner import step_label
+    stop = next((i for i, s in enumerate(steps) if s.get('status') not in ('done', 'no-input', 'cells-refused',
+                                                                           'not-allowed')), None)
+    # only the steps before the one that stopped the item: entries after it are an earlier attempt's (a retry that stopped
+    # sooner leaves them in the record)
+    na = [(step_label(s.get('argv')), (s.get('not_allowed') or {}).get('key')) for i, s in enumerate(steps)
+          if s.get('status') == 'not-allowed' and (stop is None or i < stop)]
+    na_list = ('<ul>' + ''.join(f'<li><code>{esc(n)}</code> (allowance key <code>{esc(k or "none")}</code>)</li>'
+                                for n, k in na) + '</ul>') if na else ''
+    if status == 'not-allowed':
+        return (f'<strong>Phase 3 chain: PARTIAL, {len(na)} of {len(steps)} steps not yet allowed to write '
+                f'production</strong> ({esc(counts)}); every other step ran. The products of these steps do not include '
+                f'this hour yet. Log: <code>{esc(rec.get("log"))}</code>. Not allowed yet:{na_list}'
+                + (f' Cells refused:{refused}' if cells else '')), False
     if status == 'cells-refused':
         n = len(cells)
         return (f'<strong>Phase 3 chain: COMPLETE with {n} refused cell{"" if n == 1 else "s"}</strong> ({len(steps)} '
                 f'steps: {esc(counts)}); the hour\'s other cells went on through every step. Log: '
                 f'<code>{esc(rec.get("log"))}</code>. Refused:{refused}'), False
-    stop = next((i for i, s in enumerate(steps) if s.get('status') not in ('done', 'no-input', 'cells-refused')), None)
     where = (f' at step {stop + 1} (<code>{esc(names[stop])}</code>, exit code {esc(steps[stop].get("rc"))})'
              if stop is not None else '')
     return (f'<strong>Phase 3 chain: {esc(str(status).upper())}{where}</strong>; steps before it: {esc(counts)}. '
             f'Log: <code>{esc(rec.get("log"))}</code>. The tables below hold what the finished steps wrote.'
-            + (f' Cells refused before it:{refused}' if cells else '')), False
+            + (f' Cells refused before it:{refused}' if cells else '')
+            + (f' Steps not yet allowed to write production before it:{na_list}' if na else '')), False
 
 
 def gal_lat(r, bold_below):

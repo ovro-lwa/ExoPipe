@@ -223,6 +223,12 @@ def _production_out(CFG, out):
     return CFG.production_root_of(out) or _under(out, _guard_roots(CFG))
 
 
+def production_root(CFG, out):
+    """The production root holding ``out`` for the CLI's --out guard (cli._guard_out): paths.PRODUCTION_ROOTS or this step's
+    own production trees (_guard_roots), so a chain run into them refuses at the guard, before the step runs."""
+    return _production_out(CFG, out)
+
+
 def _config_gates(CFG, out):
     """G13 (window-only values), ruled overrides into this step's production trees, G14 (chain rows), the production-write
     guard. Returns the list of refusals (dry-run prints them; a real run raises them). Overrides of PROTECTED_KEYS never

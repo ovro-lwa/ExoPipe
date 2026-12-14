@@ -606,6 +606,15 @@ class runner(_Section):
     # code UPSTREAM-REFUSED). The item then ends 'cells-refused' ("COMPLETE with N refused cells (...)"), never done. Any
     # other refusal and every error stop the item as in the other chains.
     CELL_REFUSAL_CHAINS = ('epoch',)
+    # Chains in which a step not yet allowed to write production does not stop the item (core/runner.py NOT_ALLOWED). Before
+    # the cutover a per-hour step writes production only once its key is in paths.PRODUCTION_WRITES_ALLOWED (R-GREGG-20261214-
+    # PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED: each step "once its check passes"), so the tiers go live one at
+    # a time. A step that cli.main refuses at its --out guard for that reason alone (cli._guard_out: nothing opened, no unit)
+    # is recorded 'not-allowed' with its key, and the chain goes on to the next step; the hour's email names it. The item then
+    # ends 'not-allowed' ("PARTIAL: N of M steps not allowed to write production yet (...)"), never done: not a good end for
+    # --after nor for the release of the hour's raw data (driver.retention_subbands). A retry resumes at its first not-allowed
+    # step. Every other refusal stops the item as before.
+    NOT_ALLOWED_CHAINS = ('epoch',)
 
 
 class space(_Section):

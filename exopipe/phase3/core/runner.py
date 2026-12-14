@@ -62,6 +62,17 @@ the same per-cell list for the hour's email. A job submitted with --after takes 
 items through the same exclusion (``carry_refused_cells``), and with after_ok an upstream item that ended
 'cells-refused' counts as finished well (``AFTER_OK``).
 
+Steps not yet allowed to write production (``CFG.runner.NOT_ALLOWED_CHAINS``, the per-hour chain 'epoch'): before the
+cutover each per-hour step may write production only once its key enters paths.PRODUCTION_WRITES_ALLOWED (Gregg
+2026-12-14: each step "once its check passes"), so the steps of a tier go live one tier at a time. A step that cli.main
+refuses at its --out guard for that reason alone (cli._guard_out: --out under a production root that the allowance does
+not open to the step's key; nothing opened, no unit) hands back ``not_allowed_outcome``; the runner records the step
+'not-allowed' with its key, --out and root, and the chain goes on with the next step. Every other refusal stops the item
+as before, and a later step that needs the skipped step's products refuses or ends no-input by its own gates. An item that
+ran to its end with such a step ends 'not-allowed', never done: its ``summary`` reads "PARTIAL: N of M steps not allowed
+to write production yet (<step> [<key>], ...)"; it is not a good end for --after (``AFTER_OK``) or for the release of the
+hour's raw data (driver.retention_subbands); a retry resumes at its first not-allowed step and runs every later one.
+
 Pinned code (``run submit --code COMMIT``): ``ensure_code_worktree`` makes ONE read-only ``git worktree add --detach``
 of the commit under ``CFG.runner.CODE_WORKTREES_ROOT/<sha>`` (reused by every later job of that commit) and every step
 process of the job runs from it (cwd and PYTHONPATH). The supervisor and worker loops run from the tree that submitted
@@ -82,7 +93,12 @@ import time
 from exopipe.phase3.core.record import UPSTREAM_ENV
 
 CELLS_REFUSED = 'cells-refused'         # a chain item (or step) that went on past refused cells: complete with refusals, not done
-TERMINAL = ('done', 'refused', 'no-input', 'failed', CELLS_REFUSED)
+# a chain step refused ONLY because it may not yet write production (cli._guard_out: its --out is under a production root and
+# paths.PRODUCTION_WRITES_ALLOWED does not open it to the step's key), in a chain of runner.NOT_ALLOWED_CHAINS: recorded and
+# the chain goes on. An item with such a step ends 'not-allowed' when it reaches its end: never done, not a good end for
+# --after (AFTER_OK) or for retention (driver.retention_subbands); a retry resumes at its first not-allowed step.
+NOT_ALLOWED = 'not-allowed'
+TERMINAL = ('done', 'refused', 'no-input', 'failed', CELLS_REFUSED, NOT_ALLOWED)
 # --after with after_ok (run update): the upstream job's items must all end in one of these. 'cells-refused' is one: its
 # refused cells carry over to the dependent job through the same exclusion (carry_refused_cells, record.UPSTREAM_ENV)
 AFTER_OK = ('done', 'no-input', CELLS_REFUSED)
@@ -434,6 +450,8 @@ def submit(name, step_argv, item_list, nodes, after=None, retry=0, gpu=False, py
          'chain_roots': roots,                # gate R-ROOTS on the node of each worker (with the forwarded overrides)
          # fixed at submit, as the steps are: a step's refusal of some cells is recorded per cell and the chain goes on
          'cell_refusals': bool(chain) and chain in (getattr(cfg.runner, 'CELL_REFUSAL_CHAINS', None) or ()),
+         # fixed at submit: a step not yet allowed to write production is recorded 'not-allowed' and the chain goes on
+         'not_allowed_goes_on': bool(chain) and chain in (getattr(cfg.runner, 'NOT_ALLOWED_CHAINS', None) or ()),
          'code_commit': code_commit, 'code_root': code_root, 'code_repo': code_repo() if code else None}
     _wjson(os.path.join(d, 'job.json'), j)
     if start:
@@ -745,6 +763,32 @@ def cell_refusals(outcome, rc):
     return out
 
 
+def not_allowed_outcome(name, key, out, root, reason):
+    """The outcome a step hands back when cli.main refused it at its --out guard (cli._guard_out), before any unit: --out
+    ``out`` lies under the production root ``root`` and paths.PRODUCTION_WRITES_ALLOWED does not open it to ``key``."""
+    return {'protocol': OUTCOME_PROTOCOL, 'step': name, 'rc': 2, 'unit_exit': None, 'run_id': None,
+            'run_reason': f'refused: {reason}', 'refusals_outside_units': None, 'record': None, 'units': [],
+            'not_allowed': {'key': key, 'out': str(out), 'root': str(root)}}
+
+
+def not_allowed_of(outcome, rc):
+    """{'key', 'out', 'root'} when the step's exit 2 is ONLY the production-write refusal of its --out (not_allowed_outcome:
+    process exit and outcome exit 2, no unit opened, the --out and its production root named), else None (the exit then
+    stops a chain item as any refusal does)."""
+    if rc != 2 or not isinstance(outcome, dict) or outcome.get('rc') != 2 or outcome.get('units'):
+        return None
+    na = outcome.get('not_allowed')
+    if not isinstance(na, dict) or not na.get('out') or not na.get('root'):
+        return None
+    return {'key': na.get('key'), 'out': str(na['out']), 'root': str(na['root'])}
+
+
+def not_allowed_steps(steps):
+    """'<step label> [<key>]' of every step of a chain item that was not allowed to write production, in step order."""
+    return [f"{step_label(s.get('argv'))} [{(s.get('not_allowed') or {}).get('key') or 'no key'}]"
+            for s in steps or [] if s.get('status') == NOT_ALLOWED]
+
+
 def upstream_of(refused):
     """The list the runner hands a later step (record.UPSTREAM_ENV): one entry per refused (cell, subband)."""
     out, seen = [], set()
@@ -805,15 +849,22 @@ def chain_outcome(status, steps, n_steps, carried=()):
     refused before it."""
     by = refused_by_cell(list(carried) + refused_cells_of(steps))
     listing = '; '.join(f"{e['cell']}: {', '.join(e['refusals'])}" for e in by)
+    na = not_allowed_steps(steps)
+    na_text = (f'{len(na)} of {n_steps} step{"" if n_steps == 1 else "s"} not allowed to write production yet '
+               f'({", ".join(na)})')
     if status == 'done':
         return f'COMPLETE ({n_steps} steps)'
+    if status == NOT_ALLOWED:
+        return f'PARTIAL: {na_text}' + (f'; {len(by)} refused cell{"" if len(by) == 1 else "s"} ({listing})' if by else '')
     if status == CELLS_REFUSED:
         return f'COMPLETE with {len(by)} refused cell{"" if len(by) == 1 else "s"} ({listing})'
     if status == 'no-input':
         return f'NO INPUT (none of the {n_steps} steps had anything to do)'
-    stop = next((s for s in reversed(steps or []) if s.get('status') not in ('done', 'no-input', CELLS_REFUSED)), None)
+    stop = next((s for s in reversed(steps or []) if s.get('status') not in ('done', 'no-input', CELLS_REFUSED,
+                                                                            NOT_ALLOWED)), None)
     where = f' at step {stop.get("step", 0) + 1} ({step_label(stop.get("argv"))}, exit {stop.get("rc")})' if stop else ''
-    return f'{str(status).upper()}{where}' + (f'; refused cells before it: {len(by)} ({listing})' if by else '')
+    return (f'{str(status).upper()}{where}' + (f'; refused cells before it: {len(by)} ({listing})' if by else '')
+            + (f'; before it {na_text}' if na else ''))
 
 
 def worker(job, lane=0):
@@ -900,11 +951,13 @@ def _run_item(j, job, it, st, host, lane):
     steps = list(st.get('steps') or []) if chain else None
     cellwise = chain and bool(j.get('cell_refusals'))
     resume_at = len(steps) if chain else 0
-    if cellwise:
+    goes_on = chain and bool(j.get('not_allowed_goes_on'))
+    if cellwise or goes_on:
         # runner.CELL_REFUSAL_CHAINS: a retried item resumes at its first step that ended neither done nor no-input (a
         # 'running' step of a worker that died included), and every step after it runs again (after a step that went on
         # past refused cells, the later steps must see the cells it re-runs). Earlier done steps are skipped; no entry is
-        # dropped: a later entry stays in the record until this attempt replaces it (its 'attempt' says which)
+        # dropped: a later entry stays in the record until this attempt replaces it (its 'attempt' says which).
+        # runner.NOT_ALLOWED_CHAINS: the same rule, so a retry once a step's allowance has entered runs it and every later step
         resume_at = next((k for k, s in enumerate(steps) if s.get('status') not in ('done', 'no-input')), len(steps))
     # cells refused in the --after job (carry_refused_cells): this item's refused cells from its start
     carried = [{'cell': e['cell'], 'subband': e.get('subband'), 'name': e.get('step'), 'code': e.get('code'),
@@ -964,15 +1017,25 @@ def _run_item(j, job, it, st, host, lane):
                     ofile.close()
             s = RC_STATUS.get(rc, 'error')
             cells = cell_refusals(outcome, rc) if cellwise else None
+            na = not_allowed_of(outcome, rc) if goes_on else None
             n_up = sum(1 for u in (outcome or {}).get('units') or [] if u.get('upstream')) if cells is not None else 0
             if chain:
-                entry.update(status=CELLS_REFUSED if cells is not None else s, rc=rc, finished=_now())
+                entry.update(status=CELLS_REFUSED if cells is not None else NOT_ALLOWED if na else s, rc=rc,
+                             finished=_now())
                 if outcome is not None:
                     entry['units'] = unit_counts(outcome)
                 if cells is not None:
                     entry['refused_cells'] = cells
                     entry['upstream_refused_units'] = n_up
+                if na:
+                    entry['not_allowed'] = na
                 _wjson(ipath, rec)
+            if na:                            # not yet allowed to write production: recorded, the chain goes on
+                lf.write(f'===== {_now()} step {k + 1}/{len(argvs)} not allowed to write production: --out {na["out"]} is '
+                         f'under the production root {na["root"]} and paths.PRODUCTION_WRITES_ALLOWED does not open it to '
+                         f'{na["key"]!r}; the chain goes on (the item ends not-allowed, never done)\n')
+                lf.flush()
+                continue
             if cells is not None:             # the step refused these cells only: recorded per cell, the chain goes on
                 for c in cells:
                     lf.write(f'===== {_now()} step {k + 1}/{len(argvs)} refused cell {c["cell"]}'
@@ -992,7 +1055,9 @@ def _run_item(j, job, it, st, host, lane):
     if chain:
         steps_now = steps[:ran_to + 1]        # entries of this attempt and the earlier ones it kept (later ones: stale)
     refused = ((carried if cellwise else []) + refused_cells_of(steps_now)) if chain else []
-    if chain and status == 'done' and refused:
+    if chain and status == 'done' and not_allowed_steps(steps_now):
+        status, rc = NOT_ALLOWED, 2           # ran to its end with steps not yet allowed to write production: never done
+    elif chain and status == 'done' and refused:
         status, rc = CELLS_REFUSED, 2         # ran to its end with refused cells: complete with N refused, never done
     elif chain and status == 'done' and n_noinput == len(argvs):
         status = 'no-input'                   # every step had nothing to do
