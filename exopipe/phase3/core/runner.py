@@ -35,8 +35,10 @@ forwarded --config/--set): a submit whose --nodes has no node that can read them
 exits with a worker record (``workers/``: refused, or error when the check itself raised); when every lane has such a
 record, the supervisor ends the unfinished items (refused, naming each lane's reason) and runs their closing steps. A
 retried chain item runs every step that did not end done again and keeps the steps that ended done, except that every
-step after a step that ended cells-refused (CELL_REFUSAL_CHAINS, below) runs again, done or not (``rerun_steps``; a later
-entry stays in the record until replaced). ``run retry --code COMMIT`` re-pins the job first (``repin_code``). Closing
+step after a step that ended cells-refused (CELL_REFUSAL_CHAINS, below) runs again, and a done step of
+``CFG.runner.RETRY_RERUN_DONE`` (forced, pages, serve, archive push: they rebuild from the state as it stands) runs again
+after any step that does (``rerun_steps``; a later entry stays in the record, set 'queued', until replaced).
+``run retry --code COMMIT`` re-pins the job first (``repin_code``). Closing
 steps (``CFG.runner.CHAIN_FINALLY[NAME]``, e.g. the hour's
 email): run for every item once its chain has ended in a terminal status - done, refused, no-input, failed or
 cells-refused, not when it is queued for a retry - with the item's record path for ``{record}``; the record then holds
@@ -72,7 +74,7 @@ as before, and a later step that needs the skipped step's products refuses or en
 ran to its end with such a step ends 'not-allowed', never done: its ``summary`` reads "PARTIAL: N of M steps not allowed
 to write production yet (<step> [<key>], ...)"; it is not a good end for --after (``AFTER_OK``) or for the release of the
 hour's raw data (driver.retention_subbands). A retry runs its not-allowed steps and every later step that did not end
-done; the steps that ended done keep their products (``rerun_steps``). The allowance is code: a retry once a key has
+done, and the RETRY_RERUN_DONE steps after them; the other steps that ended done keep their products (``rerun_steps``). The allowance is code: a retry once a key has
 entered runs with ``--code`` of a commit that holds it (``repin_code``).
 
 Pinned code (``run submit --code COMMIT``): ``ensure_code_worktree`` makes ONE read-only ``git worktree add --detach``
@@ -514,6 +516,8 @@ def submit(name, step_argv, item_list, nodes, after=None, retry=0, gpu=False, py
          'cell_refusals': bool(chain) and chain in (getattr(cfg.runner, 'CELL_REFUSAL_CHAINS', None) or ()),
          # fixed at submit: a step not yet allowed to write production is recorded 'not-allowed' and the chain goes on
          'not_allowed_goes_on': bool(chain) and chain in (getattr(cfg.runner, 'NOT_ALLOWED_CHAINS', None) or ()),
+         # fixed at submit: the steps that end done whatever the hour added, run again by a retry (rerun_steps)
+         'retry_rerun_done': list((getattr(cfg.runner, 'RETRY_RERUN_DONE', None) or {}).get(chain) or ()) if chain else [],
          'code_commit': code_commit, 'code_root': code_root, 'code_repo': code_repo() if code else None}
     _wjson(os.path.join(d, 'job.json'), j)
     if start:
@@ -904,23 +908,51 @@ def refused_by_cell(refused):
     return list(by.values())
 
 
-def rerun_steps(steps, n_steps):
-    """The chain steps a retried item runs (indexes, in order), from its record ``steps`` (one entry per step run so far):
-    every step that did not end done - no-input, not-allowed, cells-refused, refused, error, interrupted, a 'running'
-    step of a worker that died, a step never reached - and a step that ended done only when a step before it ended
-    cells-refused (a retry re-runs that step's refused cells, and the later steps must see them). A not-allowed step
-    (NOT_ALLOWED_CHAINS) wrote nothing, so a later step that ended done did not need its products (one that did ended
-    refused or no-input by its own gates and runs again): the done step keeps its products and is not run again. Its units
-    could not be resumed anyway once the allowance that lets the retry write has entered: entering a key changes the code
-    and the config the resume check compares (PR #234 review, FINDING-20261214-V2-CHAIN-RETRY-RERUNS-DONE-STEPS). The
-    Slurm driver applies the same rule (driver.resume_steps)."""
+def rerun_steps(steps, names, rerun_done=()):
+    """The chain steps a retried item runs (indexes, in order), from its record ``steps`` (one entry per step run so far)
+    and the chain's step names ``names`` (argv[0] of each step): every step that did not end done (no-input, not-allowed,
+    cells-refused, refused, error, interrupted, queued, a 'running' step of a worker that died, a step never reached);
+    every step after a step that ended cells-refused (a retry re-runs that step's refused cells, and the later steps must
+    see them); and a step that ended done when its name is in ``rerun_done`` (job.json retry_rerun_done, from
+    runner.RETRY_RERUN_DONE: steps that rebuild from the state as it stands and end done whether or not the hour added
+    anything - forced, pages, serve, archive push) and a step before it runs again. Every other step that ended done keeps
+    its products: it made the hour's own products once, and without its inputs it would have refused or ended no-input
+    (and so runs again); its units could not be resumed anyway once the allowance that lets the retry write has entered,
+    since entering a key changes the code and the config the resume check compares (PR #234 review,
+    FINDING-20261214-V2-CHAIN-RETRY-RERUNS-DONE-STEPS). The runner (_run_item, mark_rerun) and the Slurm driver
+    (driver.resume_steps, requeue) both apply it and persist it as 'queued' entries, so a retry that stops part way keeps
+    the decision for the next attempt."""
     cr = next((k for k, e in enumerate(steps) if e.get('status') == CELLS_REFUSED), len(steps))
-    return [k for k in range(n_steps) if k >= len(steps) or steps[k].get('status') != 'done' or k > cr]
+    out = []
+    for k in range(len(names)):
+        e = steps[k] if k < len(steps) else None
+        if e is None or e.get('status') != 'done' or k > cr or (out and names[k] in rerun_done):
+            out.append(k)
+    return out
+
+
+def mark_rerun(steps, ks):
+    """Set the entries of steps ``ks`` to 'queued' (their earlier status kept as previous_status): the retry's decision
+    stays in the record when the attempt stops before it reaches them (rerun_steps reads 'queued' as not done). Returns
+    whether any entry changed."""
+    changed = False
+    for k in ks:
+        if k < len(steps) and steps[k].get('status') != 'queued':
+            steps[k]['previous_status'] = steps[k].get('status')
+            steps[k]['status'] = 'queued'
+            changed = True
+    return changed
+
+
+def step_names(j):
+    """argv[0] of each step of chain job ``j`` (rerun_steps)."""
+    return [(a[0] if a else '') for a in j.get('chain_steps') or []]
 
 
 def repin_code(job, commit):
-    """Pin job ``job``'s step code to ``commit`` (`run retry --code`, `drive retry --code`): a retried item's steps run
-    from a read-only worktree of it (ensure_code_worktree). The earlier pin is kept in job.json 'code_previous' (commit,
+    """Pin job ``job``'s step code to ``commit`` (`run retry --code`, `drive retry --code`): from now on every step of the
+    job (each item's next attempt, re-queued or not yet claimed) runs from a read-only worktree of it (ensure_code_worktree;
+    one attempt never mixes code: _run_item takes the code root once per attempt). The earlier pin is kept in job.json 'code_previous' (commit,
     root, until), and each step entry names the commit it ran (entry 'code_commit'). For an item that ended not-allowed:
     the allowance that lets its steps write production is code, so its retry needs the commit that entered it. Returns
     (sha, path, changed)."""
@@ -1045,10 +1077,13 @@ def _run_item(j, job, it, st, host, lane):
     cellwise = chain and bool(j.get('cell_refusals'))
     goes_on = chain and bool(j.get('not_allowed_goes_on'))
     # the retry rule (rerun_steps): every step that did not end done runs again (no-input, not-allowed, cells-refused,
-    # refused, error, a 'running' step of a worker that died); a step that ended done runs again only after a step that
-    # ended cells-refused (the later steps must see the cells it re-runs). No entry is dropped: a later entry stays in the
-    # record until this attempt replaces it (its 'attempt' says which).
-    rerun = set(rerun_steps(steps, len(argvs))) if chain else None
+    # refused, error, queued, a 'running' step of a worker that died); a step that ended done runs again after a step that
+    # ended cells-refused (the later steps must see the cells it re-runs), and a step of runner.RETRY_RERUN_DONE after any
+    # step that runs again. No entry is dropped: a later entry stays in the record (set 'queued') until this attempt
+    # replaces it (its 'attempt' says which).
+    rerun = set(rerun_steps(steps, step_names(j), j.get('retry_rerun_done') or ())) if chain else None
+    if chain:
+        mark_rerun(steps, sorted(rerun))   # written with the record below: a stop before them keeps the decision
     # cells refused in the --after job (carry_refused_cells): this item's refused cells from its start
     carried = [{'cell': e['cell'], 'subband': e.get('subband'), 'name': e.get('step'), 'code': e.get('code'),
                 'unit': None, 'step': None, 'reason': f"refused in job {j['after']} (carried over by --after)"}

@@ -290,21 +290,16 @@ def close_record(j, rec, status):
 
 def resume_steps(j, rec):
     """The chain steps a retried hour runs again, by the runner's rule (runner.rerun_steps): every step that did not end
-    done (no-input and not-allowed included), and a step that ended done only after a step that ended cells-refused.
-    Indexes, in order."""
-    return _runner().rerun_steps(rec.get('steps') or [], len(j['chain_steps']))
+    done (no-input and not-allowed included), every step after a step that ended cells-refused, and a done step of
+    runner.RETRY_RERUN_DONE (job.json retry_rerun_done) after any step that runs again. Indexes, in order."""
+    r = _runner()
+    return r.rerun_steps(rec.get('steps') or [], r.step_names(j), j.get('retry_rerun_done') or ())
 
 
 def requeue(job, item, rec, ks):
     """Set the entries of steps ``ks`` back to 'queued' (their earlier status kept as previous_status); written when one
     changed. The steps then run again (run_stage); --resume still skips their finished units."""
-    steps = rec.get('steps') or []
-    changed = False
-    for k in ks:
-        if k < len(steps) and steps[k].get('status') != 'queued':
-            steps[k]['previous_status'] = steps[k].get('status')
-            steps[k]['status'] = 'queued'
-            changed = True
+    changed = _runner().mark_rerun(rec.get('steps') or [], ks)
     if changed:
         _write_item(job, item, rec)
     return changed
@@ -1534,6 +1529,9 @@ def retry_hour(ps, hours, epoch, code=None):
         return
     if h.get('front') and not h.get('job'):        # it ended in its front end, before its chain had a runner job
         from exopipe.phase3.core import front
+        if code:
+            ps.out(f'{epoch}: ended in its front end, before its chain had a runner job: --code {code[:12]} does not '
+                   f'apply (its chain job is made with the loop\'s --code)')
         if not ps.dry and h.get('retention'):      # it runs again: its new end gets its own production record
             h.setdefault('retention_previous', []).append(h.pop('retention'))
         front.retry(ps, hours, h)
