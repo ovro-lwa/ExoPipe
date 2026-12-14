@@ -1313,7 +1313,9 @@ def build_stats_stage(cell, args, run, out, ran_now):
     every cell production built (it writes none: masters_build.WRITE_BUILD_STATS False) - from that cell's own records, in
     the cell tree given (--deep-installed-root, default paths.COADD_SB_ROOT), written beside them:
     <cell>/coadd_final/build_stats.json (its sources are relative to the cell). A production root refuses while
-    paths.PRODUCTION_WRITES is False: until cutover the stage runs on a copy of the cell. --out holds the run records only.
+    paths.PRODUCTION_WRITES is False, unless the run has the one-time backfill key 'masters:deep:build-stats' (cli.
+    PERHOUR_BACKFILLS: this stage alone, without --fresh or another tree; entered 2026-12-14); otherwise until cutover the
+    stage runs on a copy of the cell. --out holds the run records only.
     Refuses when a night of the population is excluded now, when the cell fails membership.verify, when its records give no
     record (another stage-2 metric, or not one generation: build_stats.NoRecord) and when the cell already has a record -
     --fresh replaces it, of either basis, the old one moved aside to coadd_final/build_stats.superseded_<UTC to the

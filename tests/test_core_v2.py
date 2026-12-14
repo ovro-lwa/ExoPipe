@@ -165,12 +165,17 @@ def test_item1_narrow_cutover_allowance():
                                                           'pages', 'serve')),
                                                  ('sublst', ('frames', 'flow', 'search', 'catalog', 'pages', 'serve')))
                for st in sts}       # R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED (planned keys)
-    assert set(CFG.paths.PRODUCTION_WRITES_ALLOWED) <= {'hybrid', 'mosaic:v5', 'archive:hybrid', 'archive:mosaic_v5'} | perhour
+    backfill = set(CLI.PERHOUR_BACKFILLS)      # one-time backfills a per-hour step needs (cutover rows)
+    assert set(CFG.paths.PRODUCTION_WRITES_ALLOWED) <= ({'hybrid', 'mosaic:v5', 'archive:hybrid', 'archive:mosaic_v5'}
+                                                       | perhour | backfill)
     assert set(CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES) <= set(CFG.paths.PRODUCTION_WRITES_ALLOWED)
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('frames:sublst:epoch') == (
         CFG.paths.SUBLST_ROOT, '/fast/gh/main/phase3/pb_window_cache')                                    # entered 12-14
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('flow:sublst:epoch') == (CFG.paths.SUBLST_ROOT,)
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('search:sublst:epoch') == (CFG.paths.SUBLST_ROOT,)       # entered 12-14
+    deep = (CFG.paths.COADD_SB_ROOT, CFG.masters.DEEP_GEN_ROOT)                                            # entered 12-14
+    for k in ('masters:deep:epoch', 'flow:deep:epoch', 'masters:deep:build-stats'):
+        assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get(k) == deep, k
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES.get('frames:sublst:epoch') == (
         os.path.join(CFG.paths.OPS_ROOT, 'sublst_nonmember_nights.txt'),)
     work = os.path.join(CFG.hybrid.WORK_ROOT, 'Run_X')

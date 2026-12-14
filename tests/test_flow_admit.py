@@ -322,6 +322,51 @@ def test_read_only():
     check('the flow step runs its admit stage read-only', 'read_only()' in src and 'run_admit(u, args, run, cell)' in src)
 
 
+def test_production_flow_dir_needs_the_key():
+    """The admission flows' directory under a production root (paths.COADD_SB_ROOT/<cell>/admit/flow) is written only with
+    the flag or the run's allowance key (flow:deep:epoch, entered 2026-12-14): without either run_admit refuses before it
+    creates the directory; with the key the guard passes. The pair and reference are stand-ins (the guard runs before any
+    flow is read)."""
+    from exopipe.phase3.config import ALLOW_KEY_ENV
+    from exopipe.phase3 import cli as CLI
+    odir = os.path.join(CFG.paths.COADD_SB_ROOT, CELL, A.ADMIT_DIR, 'flow_perhour_guard_test_no_such_dir')
+    assert not os.path.exists(odir)
+    tmp = os.path.join(T, 'guard')
+    os.makedirs(tmp, exist_ok=True)
+    ref, tgt = os.path.join(tmp, 'ref.npy'), os.path.join(tmp, 'tgt.npy')
+    for p in (ref, tgt):
+        open(p, 'w').close()
+    real = (FD.admit_pairs, FD.admit_signature, CFG.allow_key, os.environ.get(ALLOW_KEY_ENV))
+    FD.admit_pairs = lambda out_root, cell: ([dict(reference=ref, target=tgt, out_dir=odir)], {})
+    FD.admit_signature = lambda r: 'sig'
+    try:
+        assert CFG.paths.PRODUCTION_WRITES is False
+        CLI._set_allow_key(CFG, None)
+        try:
+            FD.run_admit(None, args(), argparse.Namespace(out_root=tmp), CELL)
+            msg = None
+        except Refusal as e:
+            msg = str(e)
+        check('flow admit: no key - a production flow directory refuses before it is made',
+              msg is not None and 'production root' in msg and not os.path.exists(odir), (msg, os.path.exists(odir)))
+        CLI._set_allow_key(CFG, 'flow:deep:epoch')
+        check('flow admit: the flow:deep:epoch key opens it', FD.refuse_admit_flow_dir(CELL, odir) is None)
+        CLI._set_allow_key(CFG, 'flow:sublst:epoch')
+        try:
+            FD.refuse_admit_flow_dir(CELL, odir)
+            other = None
+        except Refusal as e:
+            other = str(e)
+        check('flow admit: another key does not', other is not None, other)
+    finally:
+        FD.admit_pairs, FD.admit_signature = real[0], real[1]
+        CLI._set_allow_key(CFG, real[2])
+        if real[3] is None:
+            os.environ.pop(ALLOW_KEY_ENV, None)
+        else:
+            os.environ[ALLOW_KEY_ENV] = real[3]
+
+
 def main():
     shutil.rmtree(T, ignore_errors=True)
     os.makedirs(T)
@@ -332,6 +377,7 @@ def main():
         test_record_and_stages(cd, out, d, pair)
         test_epochs_select_cells()
         test_read_only()
+        test_production_flow_dir_needs_the_key()
     finally:
         shutil.rmtree(T, ignore_errors=True)
     print(f'{N[0] - len(FAILS)} of {N[0]} checks passed')

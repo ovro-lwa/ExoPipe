@@ -207,6 +207,15 @@ PERHOUR_TIERS = ('deep', 'sublst')
 PERHOUR_NO_KEY = ('run', 'drive', 'archive')
 PERHOUR_FREE_ARGS = ('out', 'work', 'set', 'config', 'ruling_for', 'dry_run', 'resume', 'workers', 'cores', 'threads',
                      'gpus', 'step_argv')   # --gpus: which of the site's GPUs a flow step uses, not what or where it writes
+# One-time backfills a per-hour step needs on every production cell before its first production hour (cutover rows), each
+# an exact command form with its own key: {key: (step, its arguments)}. A run has the key when its arguments equal that
+# form apart from the free arguments and the cell selection (BACKFILL_FREE_ARGS) - never with --epochs, --fresh, another
+# stage list or tree, --parity or an injection. Like a per-hour key it opens nothing until it enters
+# paths.PRODUCTION_WRITES_ALLOWED in a pull request citing its check. 'masters:deep:build-stats': the build statistics of
+# each deep cell (<cell>/coadd_final/build_stats.json) that the per-hour admission reads (cutover row 5); without --fresh the
+# stage refuses a cell that has a record, so the backfill only adds files.
+PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', '--stages', 'build-stats'))}
+BACKFILL_FREE_ARGS = PERHOUR_FREE_ARGS + ('cells', 'lsts', 'scopes', 'exclude_cells')
 
 
 def _perhour_key(name, sp, args):
@@ -234,6 +243,26 @@ def _perhour_key(name, sp, args):
             continue
         if {k: v for k, v in vars(t).items() if k not in PERHOUR_FREE_ARGS} == want:
             return f'{name}:{tier}:epoch'
+    return None
+
+
+def _backfill_key(name, sp, args):
+    """The PERHOUR_BACKFILLS key whose command form this run is, else None."""
+    if getattr(args, 'epochs', None) or getattr(args, 'parity', False) or getattr(args, 'injected', False) \
+            or getattr(args, 'inject', None):
+        return None
+    import io
+    want = {k: v for k, v in vars(args).items() if k not in BACKFILL_FREE_ARGS}
+    for key, (step, form) in PERHOUR_BACKFILLS.items():
+        if step != name:
+            continue
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                t = sp.parse_args(list(form))
+        except SystemExit:
+            continue
+        if {k: v for k, v in vars(t).items() if k not in BACKFILL_FREE_ARGS} == want:
+            return key
     return None
 
 
@@ -854,9 +883,9 @@ def main(argv=None):
 
     from exopipe.phase3.config import CFG, ConfigRefusal, step_sections
     from exopipe.phase3.core import record
-    # the per-hour allowance key (PERHOUR_CHAIN), from the committed chain: before any override is applied; cleared below for
-    # an injected run (also one inherited from its parent)
-    _set_allow_key(CFG, _perhour_key(name, sp, args))
+    # the per-hour allowance key (PERHOUR_CHAIN; or a PERHOUR_BACKFILLS key), from the committed chain: before any override is
+    # applied; cleared below for an injected run (also one inherited from its parent)
+    _set_allow_key(CFG, _perhour_key(name, sp, args) or _backfill_key(name, sp, args))
     try:
         sections = step_sections(mod)          # CONFIG + shared sections: the step's resume hash (DESIGN 11.4)
         # Ruled keys may be overridden with --ruling-for or into a non-production --out; `run submit` and `drive` forward

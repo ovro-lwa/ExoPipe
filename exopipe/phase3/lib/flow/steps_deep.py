@@ -605,6 +605,16 @@ def admit_todo(pairs, flow_all=False):
     return out
 
 
+def refuse_admit_flow_dir(cell, odir):
+    """The admission flows' directory (<cell>/admit/flow, with its .reference_resolved) is written under a production root
+    only when this run may write there: the flag, or the run's allowance key (the per-hour chain's flow:deep:epoch)."""
+    root = C.cfg().production_root_of(odir)
+    if root is not None and not C.cfg().run_writes_allowed(odir):
+        raise Refusal(f'{cell}: the admission flows go to {odir}, under the production root {root}; paths.PRODUCTION_WRITES '
+                      f'is False and this run\'s allowance key ({C.cfg().allow_key!r}) does not open it - run on a copy of '
+                      f'the cell (--deep-installed-root) or as the per-hour chain\'s step')
+
+
 def run_admit(u, args, run, cell):
     """One cell's admission flows: the pairs of its admit-prep record, solved on the GPU where missing or stale (batch_flow:
     the build's script, interpreter and locks), each checked as a build's flow is (coadd_flow, flow_dewarp_image). The
@@ -625,6 +635,7 @@ def run_admit(u, args, run, cell):
     if gone:
         raise Refusal(f'{cell}: admit-prep outputs gone ({len(gone)}, e.g. {gone[0]}) - run admit-prep again')
     sig = admit_signature(ref)
+    refuse_admit_flow_dir(cell, odir)
     os.makedirs(odir, exist_ok=True)
     mk = os.path.join(odir, '.reference_resolved')
     old = open(mk).read().strip() if os.path.exists(mk) else None
