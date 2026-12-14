@@ -478,8 +478,8 @@ class catalog_sublst(_Section):
     FLUX_V1_TABLE = '/lustre/gh/main/phase3/sublst/catalog_inputs/shflux/flux_correction_v1_20260911.csv'   # unbaked frames only; sublst_catalogs.sh:68 [env:P3_FLUX_CORR_TABLE] (Gregg 2026-10-07 Q10)
     FLUX_BAKE_POLICY = 'branch'                           # 'branch' = baked/unbaked/mixed-refuses (today; B-72 b) | 'baked-only' (B-72 a); sublst_catalogs.sh:58-70 [step]
     TABLES_REQUIRED_METRIC = 'image-pixel'                # every sublst_ table key, elevation bands present; sublst_catalogs.sh:182-183 [step] (Gregg 2026-09-30/10-01)
-    TIER_RULE3_PIN = '/lustre/gh/main/phase3/deep_search_refusals/Run_P3S5_pin_20261008T025911Z/deep_search_pin.csv'   # phase3_tier_rules.py:37 [lit] (RULINGS-GREGG-20261008-TIER3-FREEZE-B2-RECHAIN-LABELS)
-    TIER_RULE3_PIN_MD5 = '29a53b8355146311b2b05954e9478a98'   # phase3_tier_rules.py:38 [lit]
+    TIER_RULE3_PIN = '/lustre/gh/main/phase3/deep_search_refusals/Run_P3S5_pin_20261213T013826Z/deep_search_pin.csv'   # phase3_tier_rules.py:37 [lit] (RULINGS-GREGG-20261008-TIER3-FREEZE-B2-RECHAIN-LABELS)
+    TIER_RULE3_PIN_MD5 = '942b0e5a39ebdf437db691bd544bc07a'   # phase3_tier_rules.py:38 [lit]
     COADD_RECORDS_FROZEN = '/lustre/gh/main/phase3/sublst/deep_coadd_records_frozen_20261008'   # phase3_tier_rules.py:45 [env:P3_COADD_RUN unset -> lit]
     MEMBERSHIP_VETO_PIN = '/lustre/gh/main/phase3/sublst/deep_coadd_records_frozen_20261008/membership_vetoes_pinned.csv'   # phase3_tier_rules.py:54 [lit]
     MEMBERSHIP_VETO_PIN_MD5 = '851b16d86fe059c8c8bf43b1afa72344'   # phase3_tier_rules.py:55 [lit]

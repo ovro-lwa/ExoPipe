@@ -188,7 +188,7 @@ PERHOUR_TIERS = ('deep', 'sublst')
 # writes the archive under its push class's own key, archive:<class>, which the ruling does not name)
 PERHOUR_NO_KEY = ('run', 'drive', 'archive')
 PERHOUR_FREE_ARGS = ('out', 'work', 'set', 'config', 'ruling_for', 'dry_run', 'resume', 'workers', 'cores', 'threads',
-                     'step_argv')
+                     'gpus', 'step_argv')   # --gpus: which of the site's GPUs a flow step uses, not what or where it writes
 
 
 def _perhour_key(name, sp, args):
