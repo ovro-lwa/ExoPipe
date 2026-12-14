@@ -515,8 +515,9 @@ def base_rules_refusal(base_attempt, rules, overlay=None):
     record refuses: removal_rules.attempt_rules). Option B (R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED): a base whose
     record is {'adopted', RULES_VERSION} - or an archived production attempt with its adoption ``overlay`` (adopt_overlay), which
     then counts as adopted - takes an append under {'once-in-search', RULES_VERSION} only; any other pair refuses. A production
-    base without an overlay refuses naming the adopt stage (the published attempts are adopted, never re-searched); an
-    adopted base at another rules version refuses: re-adopt."""
+    base without an overlay refuses naming both routes: adopt it (the adopt stage, option B step 2), or re-search the cell
+    (--fresh) when its adoption refuses; an adopted base at another rules version refuses - a rules-version bump needs a new
+    adoption design or a whole-cell re-search (an overlay is keyed by its archived attempt and written once)."""
     from exopipe.phase3.lib.search import removal_rules as RR
     name = os.path.basename(base_attempt.rstrip('/'))
     try:
@@ -541,13 +542,15 @@ def base_rules_refusal(base_attempt, rules, overlay=None):
         if have['version'] == want['version']:
             return None                                   # the one pair option B adds
         return (f'{name} was adopted at the rules version {have["version"]}; an append under {want["rules"]!r} (version '
-                f'{want["version"]}) would judge one attempt by two versions - re-adopt its archived attempt ({ADOPT_STAGE})')
+                f'{want["version"]}) would judge one attempt by two versions - a rules-version bump needs a new adoption design '
+                f'(an overlay is keyed by its archived attempt and written once: it is never re-adopted in place) or a '
+                f'whole-cell re-search (--fresh)')
     if have['rules'] == 'production' and want['rules'] == 'once-in-search':
         c = _cfg()
         return (f'{name} was searched under production\'s rules and has no adoption overlay '
                 f'({os.path.join(c.search_run.ADOPT_ROOT, name)}); an append under {want["rules"]!r} (version '
-                f'{want["version"]}) would mix the rules in one attempt - adopt it first ({ADOPT_STAGE}; option B: a '
-                f'published attempt is adopted, not re-searched)')
+                f'{want["version"]}) would mix the rules in one attempt - adopt it ({ADOPT_STAGE}, option B step 2: a '
+                f'published attempt is adopted, not re-searched), or, when its adoption refuses, re-search the cell (--fresh)')
     # the --set advice only when it can succeed: this code, under the base's rules, writes exactly the base's record
     fits = have['rules'] != want['rules'] and have == RR.rules_record(have['rules'])
     return (f'{name} was searched under search_detect.REMOVAL_RULES {have["rules"]!r} '
@@ -586,44 +589,54 @@ def adopt_overlay(base_attempt):
     bad = RR.adoption_mismatches(ad, base_attempt)
     if bad:
         return None, (f'the archived attempt {base_attempt} differs from its adoption ({ov}/{RR.ADOPTION_RECORD}) on '
-                      f'{len(bad)} record file(s): ' + '; '.join(bad[:3]) + f' - REFUSING (re-adopt it: {ADOPT_STAGE})')
+                      f'{len(bad)} record file(s): ' + '; '.join(bad[:3]) + ' - REFUSING (an archived attempt is never '
+                      'written: find what changed it; its overlay is written once and is never re-adopted in place - the '
+                      'way on is a whole-cell re-search, --fresh)')
     return ov, None
 
 
-def _same_bytes(a, b):
-    """True when the files ``a`` and ``b`` hold the same bytes (compared block by block)."""
-    with open(a, 'rb') as fa, open(b, 'rb') as fb:
-        while True:
-            x, y = fa.read(1 << 20), fb.read(1 << 20)
-            if x != y:
-                return False
-            if not x:
-                return True
+def overlay_allowed(label, cell):
+    """The paths (relative) an adoption overlay may hold - the design's list (OPTION_B_DEEP_ADOPT_DESIGN_DRAFT_20261214 (b)):
+    RULES_RECORD, ADOPTION_RECORD and REPRODUCTION_RECORD at its top; FRAME_NOISE, gate_population.FILE and TABLE_PULSAR in
+    transients/Run_<label>/; refusals/<cell>_datadecisions_excluded.csv there. Every one is carried by stage_publish."""
+    from exopipe.phase3.lib.search import gate_population as GP, removal_rules as RR
+    rd = os.path.join('transients', f'Run_{label}')
+    return ({RR.RULES_RECORD, RR.ADOPTION_RECORD, RR.REPRODUCTION_RECORD}
+            | {os.path.join(rd, n) for n in (RR.FRAME_NOISE, GP.FILE, RR.TABLE_PULSAR)}
+            | {os.path.join(rd, 'refusals', f'{cell}_datadecisions_excluded.csv')})
 
 
-def lay_overlay(overlay, attempt, label):
-    """Option B, the first append onto an adopted archived attempt: lay the overlay's files into the staged copy ``attempt`` at
-    their own paths (laid out like an attempt: RULES_RECORD, ADOPTION_RECORD and REPRODUCTION_RECORD at its top, the rest
-    under transients/Run_<label>/ - what stage_publish carries): the copied archived records compared with adoption.json's
-    sha1s first (laying never replaces one of them, so the comparison holds after it - an overlay's refusals/*.csv would
-    otherwise count as a record added since the adoption), then each laid file byte-compared with the overlay's. Refuses
-    (record.Refusal) an overlay file elsewhere, one the copy already holds (an overlay never replaces a record of the archived
-    attempt), a linked directory on a laid file's path, an overlay that is no longer as adopted, and any difference. Returns
-    the laid paths (relative). The overlay and the archived attempt are only read."""
+def lay_overlay(overlay, attempt, label, cell, archived):
+    """Option B, the first append onto the adopted archived attempt ``archived``: lay the overlay's files into its staged copy
+    ``attempt`` at their own paths (overlay_allowed). adoption.json is read again here and must name exactly ``archived`` and
+    ``overlay``; the overlay must be as adopted (removal_rules.overlay_mismatches), hold only overlay_allowed's paths, none of
+    them already in the copy (an overlay never replaces a record of the archived attempt) and none under a linked directory;
+    the copy's archived records are compared with adoption.json's sha1s before laying (laying never replaces one of them, so
+    the comparison holds after it). Each laid file is then compared with the sha1 adoption.json recorded for it - never with
+    the overlay's current bytes, which could have changed since the checks - and the laid adoption.json must be the record
+    read here. Every row of a laid refusal file must carry exactly the archived attempt's newest search tag, computed the
+    engine's way over the copy's refusal files before laying (gate_population.newest_search_tag; deep_search reads it as an
+    append's base tag): a newer tag would hide the archive's own refusal rows from the carry (gate_population.carried_refusals),
+    an older one is not the attempt's current refusals. Refuses (record.Refusal) on any of these. Returns the laid paths
+    (relative). The overlay and the archived attempt are only read."""
+    import csv as _csv
     from exopipe.phase3.core.record import Refusal
-    from exopipe.phase3.lib.search import removal_rules as RR
-    ad = RR.read_adoption(overlay)
+    from exopipe.phase3.lib.search import gate_population as GP, removal_rules as RR
+    ad = RR.read_adoption(overlay)                # read again: the record laid is the record checked here, not preflight's
+    if (os.path.realpath(ad['archived_attempt']) != os.path.realpath(archived)
+            or os.path.realpath(ad['overlay']) != os.path.realpath(overlay)):
+        raise Refusal(f'the adoption overlay {overlay} names the archived attempt {ad["archived_attempt"]} and the overlay '
+                      f'{ad["overlay"]}, not {archived} and {overlay} - REFUSING (an overlay adopts exactly one attempt)')
     bad = RR.overlay_mismatches(ad, overlay)
     if bad:
         raise Refusal(f'the adoption overlay {overlay} differs from its {RR.ADOPTION_RECORD}: ' + '; '.join(bad[:3])
                       + ' - REFUSING (an overlay is written once, never rewritten)')
     rels = RR.overlay_files(overlay)
-    top = (RR.RULES_RECORD, RR.ADOPTION_RECORD, RR.REPRODUCTION_RECORD)
-    run = os.path.join('transients', f'Run_{label}') + os.sep
-    out = [r for r in rels if not (r in top or r.startswith(run))]
+    allowed = overlay_allowed(label, cell)
+    out = sorted(set(rels) - allowed)
     if out:
-        raise Refusal(f'the adoption overlay {overlay} holds {out[:3]} outside {list(top)} and {run} - REFUSING (a laid file '
-                      f'would not be published with the attempt)')
+        raise Refusal(f'the adoption overlay {overlay} holds {out[:3]}, not among the files an overlay may hold '
+                      f'({sorted(allowed)}) - REFUSING')
     have = [r for r in rels if os.path.lexists(os.path.join(attempt, r))]
     if have:
         raise Refusal(f'the archived attempt copied into {attempt} already holds {have[:3]} of its adoption overlay {overlay} - '
@@ -637,15 +650,48 @@ def lay_overlay(overlay, attempt, label):
     if bad:
         raise Refusal(f'the copy {attempt} of the archived attempt {ad["archived_attempt"]} differs from its adoption on '
                       f'{len(bad)} record file(s): ' + '; '.join(bad[:3]) + ' - REFUSING')
+    refdir = os.path.join(attempt, 'transients', f'Run_{label}', 'refusals')
+    want_tag = GP.newest_search_tag(refdir, cell)   # the archived attempt's current refusals (the copy, as adopted)
     for r in rels:
         dst = os.path.join(attempt, r)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.copyfile(os.path.join(overlay, r), dst)
-    diff = [r for r in rels if os.path.islink(os.path.join(attempt, r))
-            or not _same_bytes(os.path.join(overlay, r), os.path.join(attempt, r))]
+    diff = []
+    for r in rels:
+        p = os.path.join(attempt, r)
+        if os.path.islink(p):
+            diff.append(f'{r}: a symbolic link')
+        elif r == RR.ADOPTION_RECORD:
+            try:
+                same = RR.read_adoption(attempt) == ad
+            except RuntimeError:
+                same = False
+            if not same:
+                diff.append(f'{r}: not the adoption record read at the lay')
+        elif RR.file_sha1(p) != ad['overlay_sha1'][r]:
+            diff.append(f'{r}: sha1 {RR.file_sha1(p)} != {ad["overlay_sha1"][r]} recorded in {RR.ADOPTION_RECORD}')
     if diff:
-        raise Refusal(f'{len(diff)} file(s) laid from the adoption overlay {overlay} into {attempt} differ from the overlay\'s: '
-                      f'{diff[:3]} - REFUSING')
+        raise Refusal(f'{len(diff)} file(s) laid from the adoption overlay {overlay} into {attempt} are not as adopted: '
+                      + '; '.join(diff[:3]) + ' - REFUSING')
+    for r in rels:
+        if os.path.dirname(r) != os.path.relpath(refdir, attempt):
+            continue
+        gate = os.path.basename(r)[len(cell) + 1:-len('_excluded.csv')]
+        with open(os.path.join(attempt, r), newline='') as fh:
+            rows = [x for x in _csv.reader(fh) if x]
+        wrong = set()
+        for x in rows:
+            if len(x) < 2 or x[0] + '_' + x[1] != cell:
+                wrong.add(f'a row of another cell ({",".join(x[:2])})')
+            elif want_tag is None or GP.refusal_tag(gate, x) != want_tag:
+                wrong.add(GP.refusal_tag(gate, x))
+        wrong = sorted(wrong)
+        if wrong:
+            raise Refusal(f'{r} of the adoption overlay {overlay}: row tag(s) {wrong[:3]}, the archived attempt\'s '
+                          f'newest search tag is {want_tag} (gate_population.newest_search_tag over its refusal files) - '
+                          f'REFUSING (an overlay refusal row carries exactly that tag: a newer one would hide the archive\'s '
+                          f'own refusal rows from the append\'s carry, an older one is not its current refusals'
+                          + ('; the archived attempt has no refusal row, so no tag is right' if want_tag is None else '') + ')')
     return rels
 
 
@@ -658,14 +704,15 @@ def append_links(attempt, label, item):
     would write through into the attempt it was copied from (option B: into the archive). Checked: every component of the
     paths of the records the engine appends to (APPEND_RECORDS, each refusals/ and sigstack/ file), of the directories it
     writes new files in (refusals, sigstack, candidates, the residual frames' Run_<label>/<iresid|vresid>/<cell>/), and of
-    the attempt's own files this step and the engine write (the rules and adoption records, the cell log, the archive
-    record, the PB-missing record). [] = none."""
+    the attempt's own files this step and the engine write (the rules and adoption records, the cell log, its base copy
+    (shutil.copy2) and the append's log (core/legacy.run appends to it), the archive record, the PB-missing record). [] =
+    none."""
     from exopipe.phase3.lib.search import removal_rules as RR
     rd = os.path.join('transients', f'Run_{label}')
     rels = [os.path.join(rd, n) for n in APPEND_RECORDS + ('refusals', 'sigstack', 'candidates')]
     rels += [os.path.join(f'Run_{label}', s, item.cell) for s in ('iresid', 'vresid')]
-    rels += [RR.RULES_RECORD, RR.ADOPTION_RECORD, RR.REPRODUCTION_RECORD, f'{item.cell}.log', ARCHIVE_RECORD,
-             f'pbcorr_missing_{item.lst}_{item.scope}.csv']
+    rels += [RR.RULES_RECORD, RR.ADOPTION_RECORD, RR.REPRODUCTION_RECORD, f'{item.cell}.log', f'{item.cell}.base.log',
+             f'{item.cell}.inc.log', ARCHIVE_RECORD, f'pbcorr_missing_{item.lst}_{item.scope}.csv']
     for sub in ('refusals', 'sigstack'):
         rels += [os.path.relpath(p, attempt) for p in sorted(glob.glob(os.path.join(attempt, rd, sub, '*')))]
     hit = set()
@@ -1226,7 +1273,8 @@ def stage_detect(u, item, ctx, f):
                           f'are symbolic links: {links[:3]} - REFUSING (the append would write through them into '
                           f'{f["base_attempt"]})')
         if ov:                                    # the first append: the overlay's records laid into the copy, compared
-            u.meta['adoption'] = dict(overlay=ov, archived_attempt=f['base_attempt'], laid=lay_overlay(ov, attempt, label))
+            u.meta['adoption'] = dict(overlay=ov, archived_attempt=f['base_attempt'],
+                                      laid=lay_overlay(ov, attempt, label, item.cell, f['base_attempt']))
         main_log = os.path.join(attempt, f'{item.cell}.log')
         if os.path.exists(main_log):
             shutil.copy2(main_log, os.path.join(attempt, f'{item.cell}.base.log'))

@@ -150,11 +150,12 @@ def test_b02_rules_record():
           and all('not a search rules record' in x and 'REFUSING' in x for x in w_bad), (w_v, w_v2, w_v3, w_bad))
     w = {(b, r): DS.base_rules_refusal(b, r) for b in (a_once, a_none) for r in ('once-in-search', 'production')}
     check("an append runs under its base's rules: 'once-in-search' onto a production base (or the reverse) refuses, naming "
-          "both and the way out (onto a production base: adopt it, option B - not the re-search, not --set production)",
+          "both and the way out (onto a production base: adopt it, option B, or re-search the cell when its adoption "
+          "refuses - not --set production)",
           w[(a_once, 'once-in-search')] is None and w[(a_none, 'production')] is None
           and 'would mix the rules' in (w[(a_none, 'once-in-search')] or '') and '--stages adopt'
           in (w[(a_none, 'once-in-search')] or '') and '--set' not in (w[(a_none, 'once-in-search')] or '')
-          and '--fresh' not in (w[(a_none, 'once-in-search')] or '') and 'would mix the rules' in (w[(a_once, 'production')] or ''), w)
+          and '--fresh' in (w[(a_none, 'once-in-search')] or '') and 'would mix the rules' in (w[(a_once, 'production')] or ''), w)
     src = inspect.getsource(DS.preflight) + inspect.getsource(DS.stage_detect)
     check('preflight gates an incremental base with it (with the base\'s adoption overlay, option B); stage_detect writes the '
           'record before the engine child starts', 'base_rules_refusal(b, rules, overlay=ov)' in src

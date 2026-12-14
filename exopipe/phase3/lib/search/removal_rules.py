@@ -38,7 +38,10 @@ RULES_VERSION = 'b02-3d'   # what a 'once-in-search' attempt applies: 3a - the d
 AUDIT_ENV = 'EXOPIPE3_SOLAR_AUDIT'                # the solar audit the search's daytime gate reads (search_tables.SOLAR_AUDIT)
 RULES_RECORD = 'search_rules.json'                # in each attempt directory: the rules it was searched under (deep_step)
 ADOPTED_VERSION = 'b02-3d'                        # the one rules version an 'adopted' record is at: the adopt stage reproduces the
-                                                  # archived attempt's records under these rules (a later RULES_VERSION re-adopts)
+                                                  # archived attempt's records under these rules (a later RULES_VERSION cannot
+                                                  # re-adopt in place: an overlay is keyed by its archived attempt and written
+                                                  # once - a rules-version bump needs a new adoption design or a whole-cell
+                                                  # re-search)
 ADOPTION_RECORD = 'adoption.json'                 # beside RULES_RECORD in an adopted attempt and in its overlay (read_adoption)
 REPRODUCTION_RECORD = 'reproduction.json'         # the adopt stage's comparisons, in the overlay; carried with the attempt
 ADOPTION_KEYS = ('archived_attempt', 'archived_sha1', 'overlay', 'overlay_sha1', 'adopted_nights', 'code_commit',
@@ -110,13 +113,16 @@ def attempt_rules(attempt_dir):
     if rec['rules'] == 'adopted':
         if rec['version'] != ADOPTED_VERSION:
             raise RuntimeError(f'{p}: adopted at rules version {rec["version"]!r}, an adoption is of the rules {ADOPTED_VERSION} - '
-                               f'REFUSING (re-adopt its archived attempt: exopipe3 search --tier deep --stages adopt)')
+                               f'REFUSING (a rules-version bump needs a new adoption design - an overlay is keyed by its '
+                               f'archived attempt and written once, so it is never re-adopted in place - or a whole-cell '
+                               f're-search, --fresh)')
         read_adoption(attempt_dir)         # refuses without one beside the record, or with one that is not an adoption record
     return rec
 
 
 _SHA1 = re.compile(r'^[0-9a-f]{40}$')
-_NIGHT = re.compile(r'^\d{4}-\d\d-\d\d$')
+_NIGHT = re.compile(r'^\d{4}-\d\d-\d\d(T\d\d)?$')    # the records' date forms (lib/search/tests._DATE): a night, or a night
+                                                    # and hour; adopted_dates compares on the date part
 
 
 def file_sha1(path):
@@ -174,7 +180,7 @@ def read_adoption(attempt_dir):
         if not (isinstance(an, dict) and set(an) <= {'I', 'V'} and any(an.values())
                 and all(isinstance(v, list) and len(set(v)) == len(v) and all(isinstance(d, str) and _NIGHT.match(d) for d in v)
                         for v in an.values())):
-            bad.append(f'adopted_nights {str(an)[:80]} is not {{I / V: [distinct nights YYYY-MM-DD]}} with a night')
+            bad.append(f'adopted_nights {str(an)[:80]} is not {{I / V: [distinct nights YYYY-MM-DD(THH)]}} with a night')
         if not (isinstance(rec['code_commit'], str) and rec['code_commit']):
             bad.append('no code_commit')
         if not isinstance(rec['reproduction'], dict):
@@ -182,6 +188,12 @@ def read_adoption(attempt_dir):
     if bad:
         raise RuntimeError(f'{p}: not an adoption record ({"; ".join(bad)}) - REFUSING')
     return rec
+
+
+def adopted_dates(adoption):
+    """{Stokes: {date part YYYY-MM-DD of each adopted night}} of an adoption record (read_adoption): the nights compared on
+    their date part, as a record row's date is (a night, or a night and hour)."""
+    return {st: {d[:10] for d in ds} for st, ds in adoption['adopted_nights'].items()}
 
 
 def archived_records(attempt_dir):

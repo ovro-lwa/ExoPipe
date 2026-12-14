@@ -852,11 +852,11 @@ def verdicts_applied_as_ruled(path, tier='deep', **ctx):
     exemption) and positive inputs, a kept one no note or an exemption's; applied as the attempt was searched - deep under
     production's rules 0 (record-only: the publish conformance applies the table once, with its derivation inputs), deep under
     the B-02 rules ('once-in-search', the attempt's search_rules.json) 1 (the search is the table's one application), deep
-    'adopted' (option B) per night - 0 on the adopted nights its adoption.json lists for the row's Stokes (searched under
-    production's rules), 1 on the others (appended under 'once-in-search') - the 10-minute tier (tier 'sublst') 1; every row
-    has its detection's gate-ledger row, and on the nights the record holds the ledger's 'table' rows are exactly its applied
-    cut verdicts (Stokes, night, pixel; an append's base searched before the record existed has ledger rows the record cannot
-    hold)."""
+    'adopted' (option B) per night - 0 on the adopted nights its adoption.json lists for the row's Stokes, compared on the date
+    part (removal_rules.adopted_dates; searched under production's rules), 1 on the others (appended under 'once-in-search')
+    - the 10-minute tier (tier 'sublst') 1; every row has its detection's gate-ledger row, and on the nights the record holds
+    the ledger's 'table' rows are exactly its applied cut verdicts (Stokes, night, pixel; an append's base searched before
+    the record existed has ledger rows the record cannot hold)."""
     import collections
     cols, rows = _rows(path)
     if cols != STR_COLS:
@@ -873,7 +873,7 @@ def verdicts_applied_as_ruled(path, tier='deep', **ctx):
         try:
             rules = RR.attempt_rules(att)['rules']
             if rules == 'adopted':
-                adopted = {st: set(ds) for st, ds in RR.read_adoption(att)['adopted_nights'].items()}
+                adopted = RR.adopted_dates(RR.read_adoption(att))   # compared on the date part (a night, or night and hour)
             else:
                 want = '1' if rules == 'once-in-search' else '0'
         except RuntimeError as e:
@@ -895,7 +895,7 @@ def verdicts_applied_as_ruled(path, tier='deep', **ctx):
         if want is not None and r['applied'] != want:
             probs.append(f'{k}: applied {r["applied"]}, the attempt\'s rules apply {want}')
         elif adopted is not None:
-            w = '0' if r['date'] in adopted.get(r['stokes'], ()) else '1'
+            w = '0' if r['date'][:10] in adopted.get(r['stokes'], ()) else '1'
             if r['applied'] != w:
                 probs.append(f'{k}: applied {r["applied"]}, {w} on ' + ('an adopted night (searched under production\'s rules)'
                              if w == '0' else 'a night appended to the adopted attempt (searched under \'once-in-search\')'))
@@ -923,7 +923,7 @@ def verdicts_applied_as_ruled(path, tier='deep', **ctx):
         return _fail(probs, len(rows))
     return True, len(rows), (f'{len(rows)} verdicts, {sum(r["verdict"] == "1" for r in rows)} cut, '
                              f'{sum(r["applied"] == "1" for r in rows)} applied'
-                             + (f'; {sum(1 for r in rows if r["date"] in adopted.get(r["stokes"], ()))} on adopted nights'
+                             + (f'; {sum(1 for r in rows if r["date"][:10] in adopted.get(r["stokes"], ()))} on adopted nights'
                                 if adopted is not None else ''))
 
 

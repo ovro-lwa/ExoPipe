@@ -10,22 +10,35 @@ Checks:
   1. removal_rules.attempt_rules reads 'adopted' at b02-3d only with an adoption.json beside it (none, a malformed one, or
      another version refuses); SEARCH_RULES (the config's values) is unchanged - 'adopted' is a recorded value only;
   2. deep_step.base_rules_refusal: an adopted base (or a production base with its overlay) takes an append under
-     {once-in-search, b02-3d} only; a production base without an overlay refuses naming the adopt stage; an adopted base
-     at another rules version refuses (re-adopt); an overlay on a base with its own record refuses;
-  3. deep_step.adopt_overlay: none -> none; an overlay naming another attempt, a changed overlay file, a changed archived
-     record or an overlay that is a symbolic link refuses;
+     {once-in-search, b02-3d} only; a production base without an overlay refuses naming both routes (the adopt stage, or
+     re-search the cell when its adoption refuses); an adopted base at another rules version refuses (a new adoption
+     design or a whole-cell re-search); an overlay on a base with its own record refuses;
+  3. deep_step.adopt_overlay: none -> none; an overlay naming another attempt or another overlay directory, a changed
+     overlay file, a changed archived record or an overlay that is a symbolic link refuses;
   4. the first append (deep_step.stage_detect with the engine child faked, then stage_publish): the overlay laid into the
      copy byte for byte, the attempt's record the BASE's 'adopted' (not the engine's 'once-in-search'), the frame-noise
      growth check run, the content tests passing - search_table_record applied 0 on the adopted nights, 1 on the appended
-     one; the archived attempt and the overlay byte-identical before and after (sha1 of every file); the publish carries
-     the adoption;
+     one; the archived attempt and the overlay byte-identical before and after (sha1 of every file); the staged copy shares
+     no inode with the archive (whose first frame is a hard link); the publish carries the adoption;
   5. a second append onto the published adopted attempt (no overlay any more): the record stays 'adopted', applied per night;
   6. the search_table_record content test fails applied 1 on an adopted night, 0 on an appended night, and an 'adopted'
-     attempt without its adoption.json;
+     attempt without its adoption.json; it compares nights on the date part (adopted nights and record dates in the
+     night-and-hour form YYYY-MM-DDTHH pass; another form refuses);
   7. a symbolic link where the append writes (a record file the engine appends to; a residual-frame directory, also on a
      base that is not adopted) refuses before the engine starts, the link's target unchanged;
-  8. an archived attempt changed after the adoption refuses at the copy (and adopt_overlay asks to re-adopt);
-  9. an append onto an adopted base after RULES_VERSION moved on refuses before the engine starts.
+  8. an archived attempt changed after the adoption refuses at the copy (and adopt_overlay names the whole-cell re-search);
+  9. an append onto an adopted base after RULES_VERSION moved on refuses before the engine starts;
+ 10. an overlay refusal row tagged newer or older than the archived attempt's newest search tag (gate_population.
+     newest_search_tag; the fixture's refusal tags differ from its directory tag, as production's do) refuses; with the
+     right tag the archive's search-tier rows are still the ones gate_population.carried_refusals carries;
+ 11. a symbolic link at <cell>.base.log or <cell>.inc.log in the archive refuses, its target unchanged;
+ 12-17. one test per check of the lay, each the only check that catches its case: the overlay never replaces an archived
+     file; a laid file's sha1 is adoption.json's (an overlay rewritten just before its lay); lay_overlay reads adoption.json
+     again (another attempt or overlay named after preflight); a file outside the design's list; the archive checked before
+     the copy (changed after preflight, changed back as copied); the copy checked before the lay (the archive as adopted,
+     its copy not);
+ 18. lay_overlay at function level, for the checks stage_detect's earlier ones shadow: an overlay file added after preflight,
+     a linked directory in the copy, a file laid as a link, adoption.json rewritten after the lay read it.
 NOT covered here: the preflight end to end (it needs a deep cell's co-adds, masters and the register: deep_step.preflight
 calls adopt_overlay and base_rules_refusal, which are tested at function level, plus a source check of its call), and the
 real engine child (deep_search.py, faked by a function that appends one night's rows as the engine's writers do).
@@ -104,9 +117,20 @@ def _fn(date, admitted, population, attempt):
     return [LST, SCOPE, 'I', date, repr(RMS[date]), admitted, population, '', '', '', attempt]
 
 
+def search_tag(name):
+    """The engine's search tag of a fixture attempt: its directory's UTC tag plus 25 s, as production's refusal rows are tagged
+    with the search's own clock, not the directory's (10h_Red_I_20261112T024207's rows read 20261112T024232)."""
+    t = name.rsplit('_', 1)[1]
+    return f'{t[:-2]}{(int(t[-2:]) + 25) % 60:02d}'
+
+
+OLD_TAG = '20261001T000000'                        # an earlier search's refusal rows (older than every fixture's search tag)
+
+
 def archived(name=ATT, nights=(D1, D2)):
-    """A published production attempt (no search_rules.json): its records with the table verdicts recorded (applied 0), a
-    beam refusal, the sigma stack, the residual frames with IMGRMS, the cell log."""
+    """A published production attempt (no search_rules.json): its records with the table verdicts recorded (applied 0), the
+    beam and search-tier refusals under its search tag (search_tag) and one search-tier row of an earlier search, the sigma
+    stack, the residual frames with IMGRMS (the first one a hard link, as the archive's frames are), the cell log."""
     a = os.path.join(S['W'], 'archive', 'attempts', name)
     rd = os.path.join(a, 'transients', f'Run_{LABEL}')
     _csv(os.path.join(rd, 'master_catalog.csv'), T.CAT_FIELDS, [_cat(D1, 0)])
@@ -116,19 +140,31 @@ def archived(name=ATT, nights=(D1, D2)):
     _csv(os.path.join(rd, 'search_table_record.csv'), T.STR_COLS, [_str(D1, 10, 11, 0, 0), _str(D1, 12, 13, 1, 0)])
     os.makedirs(os.path.join(rd, 'refusals'))
     with open(os.path.join(rd, 'refusals', f'{CELL}_beam_excluded.csv'), 'w') as fh:
-        fh.write(f'{LST},{SCOPE},2024-12-28,1.62,1.5,{name.rsplit("_", 1)[1]}\n')
+        fh.write(f'{LST},{SCOPE},2024-12-28,1.62,1.5,{search_tag(name)}\n')
+    with open(os.path.join(rd, 'refusals', f'{CELL}_searchtier_excluded.csv'), 'w') as fh:
+        fh.write(f'{LST},{SCOPE},2025-01-07,I,700.0,471.7,ratio2xmedian,{OLD_TAG}\n'
+                 f'{LST},{SCOPE},2025-01-06,I,649.5,471.7,ratio2xmedian,{search_tag(name)}\n')
     _frame(os.path.join(rd, 'sigstack', f'{CELL}_I_sigstack.fits'), 0.01)
-    for d in nights:
-        _frame(T.frame_path(a, LABEL, LST, SCOPE, d, 'I'), RMS[d])
+    for i, d in enumerate(nights):
+        fp = T.frame_path(a, LABEL, LST, SCOPE, d, 'I')
+        if i:
+            _frame(fp, RMS[d])
+            continue
+        src = os.path.join(S['W'], 'archive_run', name, os.path.basename(fp))   # the archive's own copy of the frame
+        _frame(src, RMS[d])
+        os.makedirs(os.path.dirname(fp), exist_ok=True)
+        os.link(src, fp)
     with open(os.path.join(a, f'{CELL}.log'), 'w') as fh:
         fh.write('the archived search\n')
     return a
 
 
-def overlay(a, names=None, nights=(D1, D2)):
+def overlay(a, names=None, nights=(D1, D2), rtag=None, extra=None, ov_named=None):
     """The adoption overlay of ``a`` at ADOPT_ROOT/<its name> (what the adopt stage writes, step 2): the record 'adopted',
-    the reproduction, the frame noise, the frozen beam population, the data_decisions refusals, adoption.json last.
-    ``names``: the archived attempt its adoption.json names (default ``a``)."""
+    the reproduction, the frame noise, the frozen beam population, the data_decisions refusals (tagged ``rtag``, default
+    the archived attempt's newest search tag computed the engine's way), adoption.json last. ``names``: the archived
+    attempt its adoption.json names (default ``a``); ``ov_named``: the overlay it names (default its own); ``extra``:
+    {relative path: text} of further files, listed in adoption.json."""
     name = os.path.basename(a)
     ov = os.path.join(S['ADOPT'], name)
     rd = os.path.join(ov, 'transients', f'Run_{LABEL}')
@@ -139,14 +175,30 @@ def overlay(a, names=None, nights=(D1, D2)):
         json.dump({'comparisons': 'test fixture'}, fh)
     _csv(os.path.join(rd, RR.FRAME_NOISE), RR.FRAME_NOISE_COLS, [_fn(d, 1, 1, name) for d in nights])
     _csv(os.path.join(rd, GP.FILE), GP.COLS, [GP.row(LST, SCOPE, 'beam', list(nights), 9.5, 1.5, 2, 'applied', 'backfill', name)])
+    if rtag is None:
+        rtag = GP.newest_search_tag(os.path.join(a, 'transients', f'Run_{LABEL}', 'refusals'), CELL)
     with open(os.path.join(rd, 'refusals', f'{CELL}_datadecisions_excluded.csv'), 'w') as fh:
-        fh.write(f'{LST},{SCOPE},2024-12-30,{name}\n')
+        fh.write(f'{LST},{SCOPE},2024-12-30,{rtag}\n')
+    for k, text in (extra or {}).items():
+        os.makedirs(os.path.dirname(os.path.join(ov, k)), exist_ok=True)
+        with open(os.path.join(ov, k), 'w') as fh:
+            fh.write(text)
     ad = dict(archived_attempt=names or a, archived_sha1={k: RR.file_sha1(p) for k, p in RR.archived_records(a).items()},
-              overlay=ov, overlay_sha1={k: RR.file_sha1(os.path.join(ov, k)) for k in RR.overlay_files(ov)},
+              overlay=ov_named or ov, overlay_sha1={k: RR.file_sha1(os.path.join(ov, k)) for k in RR.overlay_files(ov)},
               adopted_nights={'I': list(nights)}, code_commit='0123abcd', reproduction={'compared': len(nights)})
     with open(os.path.join(ov, RR.ADOPTION_RECORD), 'w') as fh:
         json.dump(ad, fh)
     return ov
+
+
+def inodes(d):
+    """{(device, inode)} of every regular file below ``d``."""
+    out = set()
+    for dp, _dns, fns in os.walk(d):
+        for n in fns:
+            st = os.lstat(os.path.join(dp, n))
+            out.add((st.st_dev, st.st_ino))
+    return out
 
 
 def tree_sha1(d):
@@ -202,6 +254,7 @@ def first_append():
     a = archived()
     ov = overlay(a)
     before = (tree_sha1(a), tree_sha1(ov))
+    arch_inodes = inodes(a) | inodes(os.path.join(S['W'], 'archive_run', ATT))   # the hard link's other name included
     got, why = DS.adopt_overlay(a)               # what preflight resolves and gates
     assert (got, why) == (ov, None), (got, why)
     assert DS.base_rules_refusal(a, 'once-in-search', overlay=got) is None
@@ -210,7 +263,8 @@ def first_append():
     assert S['calls'] == calls + 1, 'the engine child did not run'
     staged = f['attempt']
     pub = DS.stage_publish(u, DS.Item(CELL, 'I', 'incremental', dates=[D3]), S['ctx'], f)
-    S['first'] = dict(a=a, ov=ov, before=before, after=(tree_sha1(a), tree_sha1(ov)), u=u, f=f, staged=staged, pub=pub)
+    S['first'] = dict(a=a, ov=ov, before=before, after=(tree_sha1(a), tree_sha1(ov)), u=u, f=f, staged=staged, pub=pub,
+                      arch_inodes=arch_inodes, staged_inodes=inodes(staged))
     return S['first']
 
 
@@ -247,7 +301,8 @@ def test_attempt_rules_reads_adopted_only_with_its_adoption():
         RR.attempt_rules(ov)
         raise AssertionError("'adopted' accepted at another version")
     except RuntimeError as e:
-        assert "adopted at rules version 'b02-3c'" in str(e) and '--stages adopt' in str(e), e
+        assert ("adopted at rules version 'b02-3c'" in str(e) and 'new adoption design' in str(e)
+                and 'whole-cell re-search' in str(e)), e
 
 
 def test_base_rules_refusal_takes_one_pair_onto_an_adopted_base():
@@ -261,7 +316,8 @@ def test_base_rules_refusal_takes_one_pair_onto_an_adopted_base():
     assert DS.base_rules_refusal(ov, 'once-in-search') is None
     p = archived(f'{CELL}_I_20261103T000000')                   # a production base without an overlay
     w = DS.base_rules_refusal(p, 'once-in-search')
-    assert w and 'adopt it first' in w and DS.ADOPT_STAGE in w and '--set' not in w and '--fresh' not in w, w
+    assert (w and 'adopt it' in w and DS.ADOPT_STAGE in w and 'when its adoption refuses, re-search the cell (--fresh)' in w
+            and '--set' not in w), w
     assert os.path.join(S['ADOPT'], os.path.basename(p)) in w, w
     assert DS.base_rules_refusal(p, 'production') is None       # production onto production: unchanged
     old = RR.RULES_VERSION
@@ -270,7 +326,7 @@ def test_base_rules_refusal_takes_one_pair_onto_an_adopted_base():
         w = DS.base_rules_refusal(a, 'once-in-search', overlay=ov)
     finally:
         RR.RULES_VERSION = old
-    assert w and 're-adopt' in w and DS.ADOPT_STAGE in w, w
+    assert w and 'new adoption design' in w and 'whole-cell re-search (--fresh)' in w and DS.ADOPT_STAGE not in w, w
     o = os.path.join(S['W'], 'own_record')                      # an overlay onto a base with its own record
     shutil.copytree(a, o)
     RR.write_attempt_rules(o, 'once-in-search')
@@ -287,6 +343,10 @@ def test_adopt_overlay_refuses_another_attempt_or_a_changed_one():
     overlay(a, names=other)                                     # its adoption.json names another archived attempt
     ov, why = DS.adopt_overlay(a)
     assert ov is None and why and 'names the archived attempt' in why and other in why, why
+    e = archived(f'{CELL}_I_20261104T010000')
+    overlay(e, ov_named=os.path.join(S['ADOPT'], 'elsewhere'))   # its adoption.json names another overlay directory
+    ov, why = DS.adopt_overlay(e)
+    assert ov is None and why and 'records its overlay as' in why and 'elsewhere' in why, why
     b = archived(f'{CELL}_I_20261106T000000')
     ovb = overlay(b)
     with open(os.path.join(ovb, 'transients', f'Run_{LABEL}', RR.FRAME_NOISE), 'a') as fh:   # an overlay file rewritten
@@ -307,7 +367,10 @@ def test_first_append_lays_the_overlay_writes_adopted_and_keeps_the_archive():
     assert r['before'] == r['after'], 'the archived attempt or its overlay changed: ' + str(
         sorted(k for k in set(r['before'][0]) | set(r['after'][0]) if r['before'][0].get(k) != r['after'][0].get(k))
         + sorted(k for k in set(r['before'][1]) | set(r['after'][1]) if r['before'][1].get(k) != r['after'][1].get(k)))
-    assert len(r['before'][0]) == 9 and len(r['before'][1]) == 6, (len(r['before'][0]), len(r['before'][1]))   # every file of each
+    assert len(r['before'][0]) == 10 and len(r['before'][1]) == 6, (len(r['before'][0]), len(r['before'][1]))   # every file of each
+    assert os.stat(T.frame_path(r['a'], LABEL, LST, SCOPE, D1, 'I')).st_nlink == 2      # the archive's frame: a hard link
+    shared = r['arch_inodes'] & r['staged_inodes']
+    assert not shared, f'the staged copy shares {len(shared)} inode(s) with the archived attempt'
     assert u.meta['removal_rules'] == {'rules': 'adopted', 'version': 'b02-3d'}, u.meta['removal_rules']
     assert u.meta['adoption']['laid'] == RR.overlay_files(ov) and u.meta['adoption']['overlay'] == ov
     for dest in (st, r['pub']):                                 # the staged copy, then the published attempt
@@ -315,7 +378,7 @@ def test_first_append_lays_the_overlay_writes_adopted_and_keeps_the_archive():
         for k in RR.overlay_files(ov):
             if k.endswith(RR.FRAME_NOISE):                      # the engine appended the new night's frame to it
                 continue
-            assert DS._same_bytes(os.path.join(ov, k), os.path.join(dest, k)), f'{dest}: {k} differs from the overlay'
+            assert RR.file_sha1(os.path.join(dest, k)) == RR.file_sha1(os.path.join(ov, k)), f'{dest}: {k} differs'
         rd = os.path.join(dest, 'transients', f'Run_{LABEL}')
         fn = open(os.path.join(rd, RR.FRAME_NOISE)).read()
         assert fn.startswith(open(os.path.join(ov, 'transients', f'Run_{LABEL}', RR.FRAME_NOISE)).read()), 'frame noise'
@@ -330,7 +393,8 @@ def test_first_append_lays_the_overlay_writes_adopted_and_keeps_the_archive():
     assert u.meta['frame_noise']['rows'] == 3 and u.meta['frame_noise']['population'] == 2, u.meta['frame_noise']
     print(f'      archived attempt: {len(r["before"][0])} files, sha1 of each identical before and after; overlay: '
           f'{len(r["before"][1])} files identical; staged {os.path.basename(st)}: record {u.meta["removal_rules"]}, '
-          f'{len(u.meta["adoption"]["laid"])} overlay files laid; published {r["pub"]}', flush=True)
+          f'{len(u.meta["adoption"]["laid"])} overlay files laid; {len(r["staged_inodes"])} staged files, 0 inodes shared with '
+          f'the archive ({len(r["arch_inodes"])}); published {r["pub"]}', flush=True)
 
 
 def test_second_append_onto_the_published_adopted_attempt_stays_adopted():
@@ -343,7 +407,7 @@ def test_second_append_onto_the_published_adopted_attempt_stays_adopted():
     assert tree_sha1(base) == before, 'the base of the second append changed'
     assert u.meta['removal_rules'] == {'rules': 'adopted', 'version': 'b02-3d'} and 'adoption' not in u.meta
     for k in (RR.RULES_RECORD, RR.ADOPTION_RECORD, RR.REPRODUCTION_RECORD):
-        assert DS._same_bytes(os.path.join(r['ov'], k), os.path.join(f['attempt'], k)), k
+        assert RR.file_sha1(os.path.join(r['ov'], k)) == RR.file_sha1(os.path.join(f['attempt'], k)), k
     p = os.path.join(f['attempt'], 'transients', f'Run_{LABEL}', 'search_table_record.csv')
     ok, det = content('search_table_record', p)
     assert ok and '6 verdicts' in det and '4 applied' in det and '2 on adopted nights' in det, det
@@ -371,6 +435,35 @@ def test_the_content_test_applies_per_night():
     os.remove(os.path.join(d, RR.ADOPTION_RECORD))
     ok, det = content('search_table_record', os.path.join(d, 'transients', f'Run_{LABEL}', 'search_table_record.csv'))
     assert not ok and f'no {RR.ADOPTION_RECORD}' in det, det
+    # the records' date forms (lib/search/tests._DATE: a night, or a night and hour): nights compared on the date part
+    d = os.path.join(S['W'], 'neg', 'hour_form', 'attempts', os.path.basename(r['pub']))
+    shutil.copytree(r['pub'], d)
+    pa = os.path.join(d, RR.ADOPTION_RECORD)
+    ad = json.load(open(pa))
+    ad['adopted_nights'] = {'I': [f'{D1}T03', f'{D2}T03']}
+    with open(pa, 'w') as fh:
+        json.dump(ad, fh)
+    for n, cols in (('search_table_record.csv', T.STR_COLS), ('v_deep_ledger.csv', T.GLED_COLS)):   # the row and its ledger row
+        q = os.path.join(d, 'transients', f'Run_{LABEL}', n)
+        rows = list(csv.DictReader(open(q)))
+        for x in rows:
+            if x['date'] == D1 and x['pix_x'] == '12':
+                x['date'] = f'{D1}T04'                         # in the night-and-hour form, another hour of D1
+        with open(q, 'w', newline='') as fh:
+            w = csv.DictWriter(fh, fieldnames=cols)
+            w.writeheader()
+            w.writerows(rows)
+    p = os.path.join(d, 'transients', f'Run_{LABEL}', 'search_table_record.csv')
+    ok, det = content('search_table_record', p)
+    assert ok and '2 on adopted nights' in det, det
+    ad['adopted_nights'] = {'I': [f'{D1}T0300']}                # not a date form of the records
+    with open(pa, 'w') as fh:
+        json.dump(ad, fh)
+    try:
+        RR.read_adoption(d)
+        raise AssertionError('adopted_nights in a form the records do not use accepted')
+    except RuntimeError as e:
+        assert 'adopted_nights' in str(e), e
 
 
 def test_a_symbolic_link_where_the_append_writes_refuses_before_the_engine():
@@ -420,7 +513,7 @@ def test_an_archive_changed_after_the_adoption_refuses():
         assert 'differs from its adoption' in str(e) and 'master_catalog.csv' in str(e), e
     assert S['calls'] == calls
     ov2, why = DS.adopt_overlay(a)
-    assert ov2 is None and why and 're-adopt' in why, why
+    assert ov2 is None and why and 'never written' in why and '--fresh' in why, why
 
 
 def test_an_append_after_the_rules_moved_on_refuses():
@@ -439,12 +532,218 @@ def test_an_append_after_the_rules_moved_on_refuses():
     assert S['calls'] == calls
 
 
+def refused(base, ov, name, *needles):
+    """detect onto ``base`` with its overlay ``ov`` must refuse before the engine starts, naming every one of ``needles``."""
+    calls = S['calls']
+    try:
+        detect(base, D3, ov, name)
+    except Refusal as e:
+        assert all(n in str(e) for n in needles), (needles, str(e))
+        assert S['calls'] == calls, 'the engine child ran'
+        return str(e)
+    raise AssertionError(f'{name}: not refused (wanted {needles})')
+
+
+def test_overlay_refusal_rows_carry_the_archived_newest_search_tag():
+    rel = os.path.join('transients', f'Run_{LABEL}', 'refusals', f'{CELL}_datadecisions_excluded.csv')
+    for i, (rtag, kind) in enumerate((('20261114T000000', 'newer'), (OLD_TAG, 'older'))):
+        a = archived(f'{CELL}_I_2026111{3 + i}T000000')
+        want = search_tag(os.path.basename(a))
+        assert GP.newest_search_tag(os.path.join(a, 'transients', f'Run_{LABEL}', 'refusals'), CELL) == want
+        ov = overlay(a, rtag=rtag)
+        assert DS.adopt_overlay(a) == (ov, None)                # preflight passes: the overlay is as adopted
+        before = tree_sha1(a)
+        refused(a, ov, f'tag_{kind}', rel, f"row tag(s) ['{rtag}']", f'newest search tag is {want}')
+        assert tree_sha1(a) == before
+    # the right tag (the first append): the archive's search-tier rows under its newest tag are still the ones carried
+    r = first_append()
+    later = '20261214T000000'
+    for dest in (r['staged'], r['pub']):
+        refdir = os.path.join(dest, 'transients', f'Run_{LABEL}', 'refusals')
+        assert GP.newest_search_tag(refdir, CELL) == search_tag(ATT)
+        got = GP.carried_refusals(refdir, CELL, 'searchtier', lambda d: True, later)
+        assert got == [[LST, SCOPE, '2025-01-06', 'I', '649.5', '471.7', 'ratio2xmedian', later]], got
+        assert GP.carried_refusals(refdir, CELL, 'datadecisions', lambda d: True, later) == [
+            [LST, SCOPE, '2024-12-30', later]]
+    # why: the same refusal files with the overlay's row one second newer carry none of the archive's rows
+    demo = os.path.join(S['W'], 'carry_demo')
+    shutil.copytree(os.path.join(r['staged'], 'transients', f'Run_{LABEL}', 'refusals'), demo)
+    with open(os.path.join(demo, f'{CELL}_datadecisions_excluded.csv'), 'w') as fh:
+        fh.write(f'{LST},{SCOPE},2024-12-30,{search_tag(ATT)[:-2]}{int(search_tag(ATT)[-2:]) + 1:02d}\n')
+    assert GP.carried_refusals(demo, CELL, 'searchtier', lambda d: True, later) == []
+
+
+def test_a_linked_base_or_append_log_in_the_archive_refuses_before_the_engine():
+    for i, n in enumerate((f'{CELL}.base.log', f'{CELL}.inc.log')):
+        a = archived(f'{CELL}_I_2026111{5 + i}T000000')
+        tgt = os.path.join(S['W'], f'elsewhere_log{i}', n)
+        os.makedirs(os.path.dirname(tgt))
+        with open(tgt, 'w') as fh:
+            fh.write('not the archive\n')
+        os.symlink(tgt, os.path.join(a, n))                     # copytree(symlinks=True) copies the link as a link
+        ov = overlay(a)
+        assert DS.adopt_overlay(a) == (ov, None)
+        before = RR.file_sha1(tgt)
+        refused(a, ov, f'link_log{i}', 'symbolic links', n)
+        assert RR.file_sha1(tgt) == before, f'{n}: written through the link'
+
+
+def test_an_overlay_never_replaces_an_archived_file():
+    a = archived(f'{CELL}_I_20261117T000000')
+    _csv(os.path.join(a, 'transients', f'Run_{LABEL}', GP.FILE), GP.COLS,   # the archive has its own (not a checksummed record)
+         [GP.row(LST, SCOPE, 'beam', [D1], 9.0, 1.5, 2, 'applied', 'search', os.path.basename(a))])
+    ov = overlay(a)
+    assert DS.adopt_overlay(a) == (ov, None)
+    before = tree_sha1(a)
+    refused(a, ov, 'replaces', 'never replaces', GP.FILE)
+    assert tree_sha1(a) == before
+
+
+def test_a_laid_file_is_compared_with_the_sha1_adoption_recorded():
+    a = archived(f'{CELL}_I_20261118T000000')
+    ov = overlay(a)
+    assert DS.adopt_overlay(a) == (ov, None)
+    src = os.path.join(ov, 'transients', f'Run_{LABEL}', RR.FRAME_NOISE)
+    real = shutil.copyfile
+
+    def late(s_, d_, *args, **kw):                              # the overlay rewritten after the checks, just before its lay
+        if os.path.abspath(s_) == src:
+            with open(src, 'a') as fh:
+                fh.write(f'{LST},{SCOPE},I,2025-01-09,0.01,1,1,,,,x\n')
+        return real(s_, d_, *args, **kw)
+    shutil.copyfile = late
+    try:
+        refused(a, ov, 'late', 'not as adopted', RR.FRAME_NOISE, f'recorded in {RR.ADOPTION_RECORD}')
+    finally:
+        shutil.copyfile = real
+
+
+def test_lay_overlay_reads_the_adoption_again():
+    other = archived(f'{CELL}_I_20261119T000000')
+    for i, (key, val) in enumerate((('archived_attempt', other), ('overlay', os.path.join(S['ADOPT'], 'elsewhere2')))):
+        a = archived(f'{CELL}_I_2026112{i}T000000')
+        ov = overlay(a)
+        assert DS.adopt_overlay(a) == (ov, None)                # preflight passed ...
+        p = os.path.join(ov, RR.ADOPTION_RECORD)
+        ad = json.load(open(p))
+        ad[key] = val                                           # ... then adoption.json names another attempt or overlay
+        with open(p, 'w') as fh:
+            json.dump(ad, fh)
+        refused(a, ov, f'reread{i}', 'an overlay adopts exactly one attempt', val)
+
+
+def test_an_overlay_file_outside_the_design_list_refuses():
+    a = archived(f'{CELL}_I_20261122T000000')
+    extra = os.path.join('transients', f'Run_{LABEL}', 'extra.csv')
+    ov = overlay(a, extra={extra: 'x\n'})                       # listed in adoption.json: the overlay is as adopted
+    assert DS.adopt_overlay(a) == (ov, None)
+    refused(a, ov, 'extra', 'not among the files an overlay may hold', extra)
+
+
+def test_the_archive_is_checked_before_the_copy():
+    """Only the check before the copy catches it: the archive changed after preflight, then changed back as it is copied."""
+    a = archived(f'{CELL}_I_20261123T000000')
+    ov = overlay(a)
+    assert DS.adopt_overlay(a) == (ov, None)
+    p = os.path.join(a, 'transients', f'Run_{LABEL}', 'master_catalog.csv')
+    orig = open(p, 'rb').read()
+    with open(p, 'a') as fh:
+        fh.write(','.join(str(x) for x in _cat(D2, 1)) + '\n')
+    real = shutil.copytree
+
+    def back(s_, d_, *args, **kw):                              # (copytree calls itself for each subdirectory)
+        if os.path.abspath(s_) == a:
+            with open(p, 'wb') as fh:
+                fh.write(orig)
+        return real(s_, d_, *args, **kw)
+    shutil.copytree = back
+    try:
+        refused(a, ov, 'precopy', f'{CELL} I: the archived attempt {a} differs from its adoption', 'master_catalog.csv')
+    finally:
+        shutil.copytree = real
+
+
+def test_the_copy_is_checked_before_the_overlay_is_laid():
+    """Only the check on the copy catches it: the archive as adopted, its copy not."""
+    a = archived(f'{CELL}_I_20261124T000000')
+    ov = overlay(a)
+    assert DS.adopt_overlay(a) == (ov, None)
+    before = tree_sha1(a)
+    real = shutil.copytree
+
+    def bad_copy(s_, d_, *args, **kw):                          # (copytree calls itself for each subdirectory)
+        out = real(s_, d_, *args, **kw)
+        if os.path.abspath(s_) == a:
+            with open(os.path.join(d_, 'transients', f'Run_{LABEL}', 'master_catalog.csv'), 'a') as fh:
+                fh.write(','.join(str(x) for x in _cat(D2, 1)) + '\n')
+        return out
+    shutil.copytree = bad_copy
+    try:
+        refused(a, ov, 'oncopy', 'the copy', f'of the archived attempt {a} differs from its adoption', 'master_catalog.csv')
+    finally:
+        shutil.copytree = real
+    assert tree_sha1(a) == before
+
+
+def test_lay_overlay_refuses_a_changed_overlay_a_linked_directory_or_a_laid_link():
+    """At function level (deep_step.lay_overlay on a copy made here): the checks stage_detect's earlier ones shadow."""
+    def case(i, needle, prep=None, patch=None):
+        a = archived(f'{CELL}_I_2026112{5 + i}T000000')
+        ov = overlay(a)
+        assert DS.adopt_overlay(a) == (ov, None)
+        st = os.path.join(S['W'], 'fn_stage', os.path.basename(a))
+        shutil.copytree(a, st, symlinks=True)
+        if prep:
+            prep(a, ov, st)
+        real = shutil.copyfile
+        if patch:
+            shutil.copyfile = lambda s_, d_, *args, **kw: patch(real, ov, s_, d_, *args, **kw)
+        try:
+            DS.lay_overlay(ov, st, LABEL, CELL, a)
+            raise AssertionError(f'case {i}: not refused (wanted {needle!r})')
+        except Refusal as e:
+            assert needle in str(e), (needle, str(e))
+        finally:
+            shutil.copyfile = real
+
+    def added(a, ov, st):                         # (i) a file the overlay gained after preflight (in the design's list)
+        _csv(os.path.join(ov, 'transients', f'Run_{LABEL}', RR.TABLE_PULSAR), RR.TABLE_PULSAR_COLS, [])
+    case(0, f'differs from its {RR.ADOPTION_RECORD}', prep=added)
+
+    def linked(a, ov, st):                        # (ii) the copy's run directory a link (append_links refuses it first)
+        rd = os.path.join(st, 'transients', f'Run_{LABEL}')
+        shutil.move(rd, st + '_run')                # outside the copy: only the link check sees it
+        os.symlink(st + '_run', rd)
+    case(1, 'are symbolic links', prep=linked)
+
+    def as_link(real, ov, s_, d_, *args, **kw):   # (iii) a file laid as a link to the overlay
+        if os.path.abspath(s_) == os.path.join(ov, RR.REPRODUCTION_RECORD):
+            return os.symlink(s_, d_)
+        return real(s_, d_, *args, **kw)
+    case(2, f'{RR.REPRODUCTION_RECORD}: a symbolic link', patch=as_link)
+
+    def rewritten(real, ov, s_, d_, *args, **kw):   # (iv) adoption.json rewritten after lay_overlay read it
+        if os.path.abspath(s_) == os.path.join(ov, RR.ADOPTION_RECORD):
+            ad = json.load(open(s_))
+            ad['code_commit'] = 'fedcba98'
+            with open(s_, 'w') as fh:
+                json.dump(ad, fh)
+        return real(s_, d_, *args, **kw)
+    case(3, 'not the adoption record read at the lay', patch=rewritten)
+
+
 TESTS = [test_attempt_rules_reads_adopted_only_with_its_adoption, test_base_rules_refusal_takes_one_pair_onto_an_adopted_base,
          test_adopt_overlay_refuses_another_attempt_or_a_changed_one,
          test_first_append_lays_the_overlay_writes_adopted_and_keeps_the_archive,
          test_second_append_onto_the_published_adopted_attempt_stays_adopted, test_the_content_test_applies_per_night,
          test_a_symbolic_link_where_the_append_writes_refuses_before_the_engine,
-         test_an_archive_changed_after_the_adoption_refuses, test_an_append_after_the_rules_moved_on_refuses]
+         test_an_archive_changed_after_the_adoption_refuses, test_an_append_after_the_rules_moved_on_refuses,
+         test_overlay_refusal_rows_carry_the_archived_newest_search_tag,
+         test_a_linked_base_or_append_log_in_the_archive_refuses_before_the_engine,
+         test_an_overlay_never_replaces_an_archived_file, test_a_laid_file_is_compared_with_the_sha1_adoption_recorded,
+         test_lay_overlay_reads_the_adoption_again, test_an_overlay_file_outside_the_design_list_refuses,
+         test_the_archive_is_checked_before_the_copy, test_the_copy_is_checked_before_the_overlay_is_laid,
+         test_lay_overlay_refuses_a_changed_overlay_a_linked_directory_or_a_laid_link]
 
 
 def main():
