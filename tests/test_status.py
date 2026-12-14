@@ -1209,6 +1209,9 @@ def test_fleet_claim_done():
     from exopipe.phase3.lib.status import steps_coverage as SC
     S = CFG.status_snapshot
     ops = CFG.paths.OPS_ROOT
+    # synthetic markers only ever go into this run's own world (2026-12-14: 7 markers of this table were found in the REAL
+    # claim roots, written 2026-11-29 06:40Z by a run outside world()): refuse before writing anything else
+    assert os.path.realpath(ops).startswith(os.path.realpath(TMP) + os.sep), f'OPS_ROOT {ops} is not under {TMP}: not run'
     gpu_d, main_d, own_d, part_d = (os.path.join(ops, os.path.basename(x)) for x in
                                     (S.GPU_FLEET_CLAIMS, S.FLEET_CLAIMS, S.OWN_CLEAN_FLEET_CLAIMS, S.PARTEXCL_FLEET_CLAIMS))
     marks = {'18h_2099-03-01': [gpu_d], '18h_2099-03-02': [main_d], '18h_2099-03-03': [main_d, own_d],
