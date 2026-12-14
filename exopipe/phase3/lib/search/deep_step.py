@@ -2071,8 +2071,8 @@ def adopt_stage(args, run, out):
     REPORT ONLY by default: the overlay is written under <out>/adopt/<archived attempt name>/, laid out exactly as the overlay
     (the same bytes: its adoption.json names ADOPT_ROOT/<name>), and content-tested; a report of an earlier run is replaced.
     --adopt-write: written at search_run.ADOPT_ROOT/<name>/ - only when this run carries the allowance key adopt.ALLOW_KEY
-    (cli._adopt_key) and config.run_writes_allowed opens the overlay's path to it (paths.PRODUCTION_WRITES_ALLOWED: option B
-    step 3 enters the key after its check), from a clean code tree, with no override of the rules the overlay freezes; WRITTEN
+    (cli.PERHOUR_BACKFILLS, an exact command form) and config.run_writes_allowed opens the overlay's path to it
+    (paths.PRODUCTION_WRITES_ALLOWED: option B step 3 enters the key after its check), from a clean code tree, with no override of the rules the overlay freezes; WRITTEN
     ONCE: an existing overlay refuses (a changed reconstruction is a new adoption of a new archived attempt). Either way the
     overlay is written to a temporary sibling, content-tested there (adoption on the overlay; frame_noise, gate_population,
     table_pulsar_decisions and refusal_record on its files) and renamed into place only when every test passes. One unit per (cell, Stokes),

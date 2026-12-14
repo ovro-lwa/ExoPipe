@@ -61,8 +61,9 @@ import json
 import os
 import re
 
-ALLOW_KEY = 'search:deep:adopt'       # the adopt stage's allowance key (cli._adopt_key; config.writes_allowed). NOT entered in
-                                      # paths.PRODUCTION_WRITES_ALLOWED: option B step 3 enters it after its check (design (d))
+ALLOW_KEY = 'search:deep:adopt'       # the adopt stage's allowance key (cli.PERHOUR_BACKFILLS; config.writes_allowed). NOT
+                                      # entered in paths.PRODUCTION_WRITES_ALLOWED: option B step 3 enters it after its check
+                                      # (design (d))
 STAGE = 'adopt'                       # --stages adopt (deep_step.run; runs alone)
 FRAME_RMS_TOL_JY = 5e-6               # comparison 1: search_table_record.csv frame_rms_jy vs IMGRMS, "to that record's 5 decimals"
 V_SANITY_TOL_MJY = 0.05 + 1e-9        # comparison 4: a sanity_V row writes the rms and the median to 0.1 mJy ('%.1f')

@@ -24,7 +24,7 @@ Checks:
      nothing; a failed content test writes nothing; --adopt-write refuses without the key, with the key not entered in
      paths.PRODUCTION_WRITES_ALLOWED, from a dirty tree, with a frozen rule overridden; with the key entered it writes the
      overlay once - a second write refuses (written once); --adopt-write without --stages adopt and adopt with another stage
-     refuse; cli._adopt_key gives the key only to `search --tier deep --stages adopt --adopt-write`.
+     refuse; cli._backfill_key gives the key only to `search --tier deep --stages adopt --adopt-write` (cli.PERHOUR_BACKFILLS).
 Run:  python tests/test_deep_adopt_stage.py [test_name ...]
 """
 import argparse
@@ -715,14 +715,26 @@ def test_table_comparison_within_the_recorded_position_rounding_only():
 
 
 # ---- 5. the stage -------------------------------------------------------------------------------------------------------------
-def parsed(argv):
+def search_parser():
     import importlib
     from exopipe.phase3 import cli
     mod = importlib.import_module('exopipe.phase3.steps.search')
     sp = argparse.ArgumentParser(prog='exopipe3 search')
     mod.add_arguments(sp)
     cli._common(sp, mod)
-    return sp.parse_args(argv)
+    return sp
+
+
+def parsed(argv):
+    return search_parser().parse_args(argv)
+
+
+def key_of(name, argv):
+    """The allowance key cli.main gives `exopipe3 <name> <argv>` among the one-time keys (cli._backfill_key), parsed by the
+    search step's parser."""
+    from exopipe.phase3 import cli
+    sp = search_parser()
+    return cli._backfill_key(name, sp, sp.parse_args(argv))
 
 
 def stage(fx, case, write=False, commit='0123abcd', extra=(), run_reconstruct=None, dry_run=False):
@@ -730,9 +742,10 @@ def stage(fx, case, write=False, commit='0123abcd', extra=(), run_reconstruct=No
     it) on the fixture: (return code or the Refusal, the run, its out)."""
     from exopipe.phase3 import cli
     out = os.path.join(S['W'], case, 'out')
-    args = parsed(['--tier', 'deep', '--stages', 'adopt', '--cells', CELL, '--stokes', fx['st'], '--out', out, '--cores', 'none']
-                  + (['--adopt-write'] if write else []) + list(extra))
-    cli._set_allow_key(CFG, cli._adopt_key('search', args))
+    argv = (['--tier', 'deep', '--stages', 'adopt', '--cells', CELL, '--stokes', fx['st'], '--out', out, '--cores', 'none']
+            + (['--adopt-write'] if write else []) + list(extra))
+    args = parsed(argv)
+    cli._set_allow_key(CFG, key_of('search', argv))
     run = record.Run('search', ['test'], out, CFG, dry_run=dry_run)
     run.commit = commit
     real = (DS.resolve_published, DS.roots_table, AD.reconstruct)
@@ -901,12 +914,14 @@ def test_stage_switches_and_the_cli_key():
     except Refusal as e:
         assert 'adopts the published attempt of a whole cell' in str(e), str(e)
     base = ['--tier', 'deep', '--cells', CELL, '--out', out]
-    assert cli._adopt_key('search', parsed(base + ['--stages', 'adopt', '--adopt-write'])) == AD.ALLOW_KEY
+    assert key_of('search', base + ['--stages', 'adopt', '--adopt-write']) == AD.ALLOW_KEY
+    assert key_of('search', base + ['--stages', 'adopt', '--adopt-write', '--stokes', 'I']) == AD.ALLOW_KEY   # a unit selection
     for argv in (base + ['--stages', 'adopt'], base + ['--stages', 'adopt,preflight', '--adopt-write'],
                  ['--tier', 'snapshot', '--cells', CELL, '--out', out, '--stages', 'adopt', '--adopt-write'],
-                 base + ['--stages', 'adopt', '--adopt-write', '--parity']):
-        assert cli._adopt_key('search', parsed(argv)) is None, argv
-    assert cli._adopt_key('catalog', parsed(base + ['--stages', 'adopt', '--adopt-write'])) is None
+                 base + ['--stages', 'adopt', '--adopt-write', '--parity'],
+                 base + ['--stages', 'adopt', '--adopt-write', '--nights', NIGHTS[0]]):
+        assert key_of('search', argv) is None, argv
+    assert key_of('catalog', base + ['--stages', 'adopt', '--adopt-write']) is None
     assert AD.ALLOW_KEY not in CFG.paths.PRODUCTION_WRITES_ALLOWED      # option B step 3 enters it, not this step
     del fx
 
