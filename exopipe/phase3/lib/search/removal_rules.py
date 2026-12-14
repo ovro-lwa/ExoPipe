@@ -24,6 +24,11 @@ from exopipe.phase3.config import CFG
 
 ELEV_EPOCHS = ('mid-hour', 'frame-mid')
 SEARCH_RULES = ('once-in-search', 'production')   # search_detect.REMOVAL_RULES
+RECORD_VALUES = SEARCH_RULES + ('adopted',)       # what an attempt's RULES_RECORD may read (attempt_rules): a search's rules, or
+                                                  # 'adopted' - a RECORDED value, never a config value (option B,
+                                                  # R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED: a published production
+                                                  # attempt is adopted, not re-searched; its nights are judged again by the
+                                                  # catalog, the nights appended to it are searched under 'once-in-search')
 RULES_ENV = 'EXOPIPE3_REMOVAL_RULES'              # how the search step hands it to the engine child (deep_step.engine_env)
 RULES_VERSION = 'b02-3d'   # what a 'once-in-search' attempt applies: 3a - the daytime gate per frame, the Jupiter-track veto;
                            # 3b - one noise per frame, the elevation floor at the frame's mid-time, the table's derivation inputs;
@@ -32,6 +37,18 @@ RULES_VERSION = 'b02-3d'   # what a 'once-in-search' attempt applies: 3a - the d
                            # S/N| over the harvested ledger rows), not the frame noise (2026-11-27, decision (3))
 AUDIT_ENV = 'EXOPIPE3_SOLAR_AUDIT'                # the solar audit the search's daytime gate reads (search_tables.SOLAR_AUDIT)
 RULES_RECORD = 'search_rules.json'                # in each attempt directory: the rules it was searched under (deep_step)
+ADOPTED_VERSION = 'b02-3d'                        # the one rules version an 'adopted' record is at: the adopt stage reproduces the
+                                                  # archived attempt's records under these rules (a later RULES_VERSION cannot
+                                                  # re-adopt in place: an overlay is keyed by its archived attempt and written
+                                                  # once - a rules-version bump needs a new adoption design or a whole-cell
+                                                  # re-search)
+ADOPTION_RECORD = 'adoption.json'                 # beside RULES_RECORD in an adopted attempt and in its overlay (read_adoption)
+REPRODUCTION_RECORD = 'reproduction.json'         # the adopt stage's comparisons, in the overlay; carried with the attempt
+ADOPTION_KEYS = ('archived_attempt', 'archived_sha1', 'overlay', 'overlay_sha1', 'adopted_nights', 'code_commit',
+                 'reproduction')                  # adoption.json, exactly these keys (read_adoption)
+ADOPTED_RECORDS = ('master_catalog.csv', 'v_deep_ledger.csv', 'v_deep_images.csv', 'search_table_record.csv')   # in the
+                                                  # archived attempt's transients/Run_<label>/, with refusals/*.csv: the record
+                                                  # files adoption.json checksums (archived_records)
 ELEV_EPOCH_ENV = 'EXOPIPE3_DEEP_ELEV_EPOCH'         # the elevation convention the step hands the engine (catalog_conform)
 FRAME_NOISE = 'frame_noise.csv'                   # in the search's run directory (step 3b): each frame's noise, the medians
 FRAME_NOISE_COLS = ['lst', 'scope', 'stokes', 'date', 'noise_jy', 'admitted', 'population', 'tblnoise_jy', 'vsanmed_jy',
@@ -78,7 +95,9 @@ def attempt_rules(attempt_dir):
     'version': None} - every attempt without one was searched without the rules (made by a fleet, or by the step before
     B-02 step 3a). Two commits applied the rules without a published record - be86762 (none written) and 872e305 (written
     in the staged attempt only) - and neither made an attempt outside the tests. An unreadable or unknown record REFUSES
-    (RuntimeError): its attempt's rules cannot be told."""
+    (RuntimeError): its attempt's rules cannot be told. 'adopted' (RECORD_VALUES; option B) is accepted at ADOPTED_VERSION
+    only, and only with an ADOPTION_RECORD beside it that read_adoption accepts: an adopted attempt's nights are told apart
+    by it (its adopted nights, judged again by the catalog; the others appended under 'once-in-search')."""
     import json
     p = os.path.join(attempt_dir, RULES_RECORD)
     if not os.path.exists(p):
@@ -87,11 +106,154 @@ def attempt_rules(attempt_dir):
         rec = json.load(open(p))
     except (OSError, ValueError) as e:
         rec = f'{type(e).__name__}: {e}'
-    ok = (isinstance(rec, dict) and set(rec) == {'rules', 'version'} and rec['rules'] in SEARCH_RULES   # 'production' has no
+    ok = (isinstance(rec, dict) and set(rec) == {'rules', 'version'} and rec['rules'] in RECORD_VALUES   # 'production' has no
           and (rec['version'] is None if rec['rules'] == 'production' else isinstance(rec['version'], str)))   # version
     if not ok:
         raise RuntimeError(f'{p}: not a search rules record ({str(rec)[:120]}) - REFUSING (the attempt\'s rules cannot be told)')
+    if rec['rules'] == 'adopted':
+        if rec['version'] != ADOPTED_VERSION:
+            raise RuntimeError(f'{p}: adopted at rules version {rec["version"]!r}, an adoption is of the rules {ADOPTED_VERSION} - '
+                               f'REFUSING (a rules-version bump needs a new adoption design - an overlay is keyed by its '
+                               f'archived attempt and written once, so it is never re-adopted in place - or a whole-cell '
+                               f're-search, --fresh)')
+        read_adoption(attempt_dir)         # refuses without one beside the record, or with one that is not an adoption record
     return rec
+
+
+_SHA1 = re.compile(r'^[0-9a-f]{40}$')
+_NIGHT = re.compile(r'^\d{4}-\d\d-\d\d(T\d\d)?$')    # the records' date forms (lib/search/tests._DATE): a night, or a night
+                                                    # and hour; adopted_dates compares on the date part
+
+
+def file_sha1(path):
+    """The sha1 (hex) of a file's bytes, read in blocks (ordinary reads, never a memory map)."""
+    import hashlib
+    h = hashlib.sha1()
+    with open(path, 'rb') as fh:
+        for b in iter(lambda: fh.read(1 << 22), b''):
+            h.update(b)
+    return h.hexdigest()
+
+
+def _rel_ok(k):
+    """A path relative to its directory, normalized and inside it (no '..', not absolute)."""
+    return (isinstance(k, str) and bool(k) and not os.path.isabs(k) and os.path.normpath(k) == k
+            and '..' not in k.split(os.sep))
+
+
+def read_adoption(attempt_dir):
+    """The ADOPTION_RECORD of an adopted attempt or of its overlay (option B: written once by the adopt stage, carried unchanged
+    into every attempt appended from it), checked - a JSON object with exactly ADOPTION_KEYS:
+      archived_attempt  the archived attempt's directory (an absolute path; the archived attempt itself is never written);
+      archived_sha1     {path relative to it: sha1} of its record files (archived_records: ADOPTED_RECORDS and refusals/*.csv);
+      overlay           the overlay's directory (search_run.ADOPT_ROOT/<archived attempt name>; an absolute path);
+      overlay_sha1      {path relative to it: sha1} of every overlay file but this record (RULES_RECORD among them);
+      adopted_nights    {Stokes I / V: [nights]} the archived attempt searched under production's rules - its table verdicts
+                        recorded, not applied (search_table_record.csv applied 0); at least one night;
+      code_commit       the adopt stage's git commit;
+      reproduction      the summary of its comparisons (an object; REPRODUCTION_RECORD holds them all).
+    REFUSES (RuntimeError) when it is absent, unreadable or not such a record."""
+    import json
+    p = os.path.join(attempt_dir, ADOPTION_RECORD)
+    if not os.path.isfile(p):
+        raise RuntimeError(f'{attempt_dir}: no {ADOPTION_RECORD} beside its {RULES_RECORD} - REFUSING (an adopted attempt\'s '
+                           f'adopted nights cannot be told without it)')
+    try:
+        rec = json.load(open(p))
+    except (OSError, ValueError) as e:
+        raise RuntimeError(f'{p}: unreadable ({type(e).__name__}: {e}) - REFUSING')
+    bad = []
+    if not isinstance(rec, dict) or set(rec) != set(ADOPTION_KEYS):
+        bad.append(f'keys {sorted(rec) if isinstance(rec, dict) else type(rec).__name__} != {sorted(ADOPTION_KEYS)}')
+    else:
+        for k in ('archived_attempt', 'overlay'):
+            if not (isinstance(rec[k], str) and os.path.isabs(rec[k])):
+                bad.append(f'{k} {rec[k]!r} is not an absolute path')
+        for k in ('archived_sha1', 'overlay_sha1'):
+            m = rec[k]
+            if not (isinstance(m, dict) and m and all(_rel_ok(x) and isinstance(v, str) and _SHA1.match(v) for x, v in m.items())):
+                bad.append(f'{k} is not a non-empty map of relative paths to sha1s')
+        if isinstance(rec['overlay_sha1'], dict) and (RULES_RECORD not in rec['overlay_sha1']
+                                                      or ADOPTION_RECORD in rec['overlay_sha1']):
+            bad.append(f'overlay_sha1 must list {RULES_RECORD} and not {ADOPTION_RECORD}')
+        an = rec['adopted_nights']
+        if not (isinstance(an, dict) and set(an) <= {'I', 'V'} and any(an.values())
+                and all(isinstance(v, list) and len(set(v)) == len(v) and all(isinstance(d, str) and _NIGHT.match(d) for d in v)
+                        for v in an.values())):
+            bad.append(f'adopted_nights {str(an)[:80]} is not {{I / V: [distinct nights YYYY-MM-DD(THH)]}} with a night')
+        if not (isinstance(rec['code_commit'], str) and rec['code_commit']):
+            bad.append('no code_commit')
+        if not isinstance(rec['reproduction'], dict):
+            bad.append('reproduction is not an object')
+    if bad:
+        raise RuntimeError(f'{p}: not an adoption record ({"; ".join(bad)}) - REFUSING')
+    return rec
+
+
+def adopted_dates(adoption):
+    """{Stokes: {date part YYYY-MM-DD of each adopted night}} of an adoption record (read_adoption): the nights compared on
+    their date part, as a record row's date is (a night, or a night and hour)."""
+    return {st: {d[:10] for d in ds} for st, ds in adoption['adopted_nights'].items()}
+
+
+def archived_records(attempt_dir):
+    """{path relative to ``attempt_dir``: path} of an attempt's record files that adoption.json checksums (archived_sha1): the
+    ADOPTED_RECORDS and refusals/*.csv present in each transients/Run_<label>/."""
+    out = {}
+    for rd in sorted(glob.glob(os.path.join(attempt_dir, 'transients', 'Run_*'))):
+        for p in [os.path.join(rd, n) for n in ADOPTED_RECORDS] + sorted(glob.glob(os.path.join(rd, 'refusals', '*.csv'))):
+            if os.path.lexists(p):
+                out[os.path.relpath(p, attempt_dir)] = p
+    return out
+
+
+def _sha1_or_error(p):
+    try:
+        return file_sha1(p)
+    except OSError as e:
+        return f'unreadable ({type(e).__name__})'
+
+
+def adoption_mismatches(adoption, attempt_dir):
+    """The archived records of ``attempt_dir`` (the archived attempt, or a copy of it) that differ from adoption.json's
+    archived_sha1: a record file it does not list, one it lists that is gone, a sha1 that differs. [] = every record as
+    adopted."""
+    have, want = archived_records(attempt_dir), adoption['archived_sha1']
+    out = [f'{k}: not in {ADOPTION_RECORD} (a record file added since the adoption)' for k in sorted(set(have) - set(want))]
+    out += [f'{k}: listed in {ADOPTION_RECORD}, absent' for k in sorted(set(want) - set(have))]
+    for k in sorted(set(have) & set(want)):
+        got = _sha1_or_error(have[k])
+        if got != want[k]:
+            out.append(f'{k}: sha1 {got} != {want[k]} recorded at the adoption')
+    return out
+
+
+def overlay_files(overlay_dir):
+    """[path relative to ``overlay_dir``] of every entry below it that is not a directory (a symbolic link included), sorted."""
+    out = []
+    for dp, dns, fns in os.walk(overlay_dir):
+        out += [os.path.relpath(os.path.join(dp, n), overlay_dir) for n in fns]
+        out += [os.path.relpath(os.path.join(dp, n), overlay_dir) for n in dns if os.path.islink(os.path.join(dp, n))]
+    return sorted(out)
+
+
+def overlay_mismatches(adoption, overlay_dir):
+    """The files of an overlay that differ from adoption.json's overlay_sha1 (the overlay is written once, never rewritten): a
+    file it does not list (ADOPTION_RECORD aside), one it lists that is gone, a symbolic link or not a regular file, a sha1
+    that differs. [] = the overlay as adopted."""
+    have, want = set(overlay_files(overlay_dir)) - {ADOPTION_RECORD}, adoption['overlay_sha1']
+    out = [f'{ADOPTION_RECORD}: a symbolic link'] if os.path.islink(os.path.join(overlay_dir, ADOPTION_RECORD)) else []
+    out += [f'{k}: not in {ADOPTION_RECORD}' for k in sorted(have - set(want))]
+    out += [f'{k}: listed in {ADOPTION_RECORD}, absent' for k in sorted(set(want) - have)]
+    for k in sorted(have & set(want)):
+        p = os.path.join(overlay_dir, k)
+        if os.path.islink(p) or not os.path.isfile(p):
+            out.append(f'{k}: a symbolic link or not a regular file')
+            continue
+        got = _sha1_or_error(p)
+        if got != want[k]:
+            out.append(f'{k}: sha1 {got} != {want[k]} recorded at the adoption')
+    return out
 
 
 def f(x):

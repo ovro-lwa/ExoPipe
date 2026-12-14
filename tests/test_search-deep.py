@@ -140,22 +140,26 @@ def test_b02_rules_record():
     try:
         RR.RULES_VERSION = 'b02-test-next'
         w_v2 = DS.base_rules_refusal(a_once, 'production')    # a 3a attempt, an append under 'production' with later code
-        w_v3 = DS.base_rules_refusal(a_prod, 'once-in-search')   # ... and the advice that can succeed: --set production
+        w_v3 = DS.base_rules_refusal(a_prod, 'once-in-search')   # ... a production base: the adopt stage (option B), no --set
     finally:
         RR.RULES_VERSION = old_v
     check("the record's version is compared (an append of a later version refuses, with no --set advice - nor when only "
-          "the rules differ but the base's version is not this code's; --set advice where it can succeed); an unreadable or "
-          "unknown record refuses", w_v and 'b02-test-next' in w_v and '--set' not in w_v and w_v2 and '--set' not in w_v2
-          and '--set search_detect.REMOVAL_RULES=production' in (w_v3 or '')
+          "the rules differ but the base's version is not this code's; onto a production base the adopt stage, never --set "
+          "production - option B); an unreadable or unknown record refuses", w_v and 'b02-test-next' in w_v and '--set' not in w_v
+          and w_v2 and '--set' not in w_v2 and '--stages adopt' in (w_v3 or '') and '--set' not in (w_v3 or '')
           and all('not a search rules record' in x and 'REFUSING' in x for x in w_bad), (w_v, w_v2, w_v3, w_bad))
     w = {(b, r): DS.base_rules_refusal(b, r) for b in (a_once, a_none) for r in ('once-in-search', 'production')}
     check("an append runs under its base's rules: 'once-in-search' onto a production base (or the reverse) refuses, naming "
-          "both and the way out", w[(a_once, 'once-in-search')] is None and w[(a_none, 'production')] is None
-          and 'would mix the rules' in (w[(a_none, 'once-in-search')] or '') and '--set search_detect.REMOVAL_RULES=production'
-          in (w[(a_none, 'once-in-search')] or '') and 'would mix the rules' in (w[(a_once, 'production')] or ''), w)
+          "both and the way out (onto a production base: adopt it, option B, or re-search the cell when its adoption "
+          "refuses - not --set production)",
+          w[(a_once, 'once-in-search')] is None and w[(a_none, 'production')] is None
+          and 'would mix the rules' in (w[(a_none, 'once-in-search')] or '') and '--stages adopt'
+          in (w[(a_none, 'once-in-search')] or '') and '--set' not in (w[(a_none, 'once-in-search')] or '')
+          and '--fresh' in (w[(a_none, 'once-in-search')] or '') and 'would mix the rules' in (w[(a_once, 'production')] or ''), w)
     src = inspect.getsource(DS.preflight) + inspect.getsource(DS.stage_detect)
-    check('preflight gates an incremental base with it; stage_detect writes the record before the engine child starts',
-          'base_rules_refusal(b, rules)' in src and src.index('write_attempt_rules(attempt') < src.index('legacy.run(_CHILD_MODULE'))
+    check('preflight gates an incremental base with it (with the base\'s adoption overlay, option B); stage_detect writes the '
+          'record before the engine child starts', 'base_rules_refusal(b, rules, overlay=ov)' in src
+          and src.index('write_attempt_rules(attempt') < src.index('legacy.run(_CHILD_MODULE'))
     pins = [p[0] for p in DS.pinned_inputs('I')]
     fake = dict(base=os.path.join(TMP, 'b02_nocell'), m_i=None)
     small = DS.input_paths(DS.Item(CELL, 'I', 'bulk'), fake)[0]
