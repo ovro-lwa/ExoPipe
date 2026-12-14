@@ -448,8 +448,10 @@ class masters_sublst(_Section):
     # The frozen generation-4 masters the cubes were flowed to are masters_snapshot.FROZEN_ROOT (stack:74 MASTER_PATH; prep:29).
     # ---- pins read by the in-place tier rules (rules:37-55) ---------------------------------------------------------------
     MEMBERSHIP_VETO_PIN_MD5 = '851b16d86fe059c8c8bf43b1afa72344'   # md5 of <frozen records>/membership_vetoes_pinned.csv, 127 rows (rules:55)
-    DEEP_SEARCH_PIN = '/lustre/gh/main/phase3/deep_search_refusals/Run_P3S5_pin_20261008T025911Z/deep_search_pin.csv'   # tier rule 3 pin (rules:37)
-    DEEP_SEARCH_PIN_MD5 = '29a53b8355146311b2b05954e9478a98'      # (rules:38)
+    # The 2026-12-13 re-pin (RULINGS-GREGG-20261008-TIER3-FREEZE-B2-RECHAIN-LABELS item 1: "one re-pin when the deep re-search
+    # ends"; installed in clv15 by DONE-20261213-TIER-RULE-3-REPIN-INSTALLED); before it the 2026-10-08 pin (md5 29a53b83...).
+    DEEP_SEARCH_PIN = '/lustre/gh/main/phase3/deep_search_refusals/Run_P3S5_pin_20261213T013826Z/deep_search_pin.csv'   # tier rule 3 pin (rules:37)
+    DEEP_SEARCH_PIN_MD5 = '942b0e5a39ebdf437db691bd544bc07a'      # (rules:38)
     # ---- the stacker (stack) and the admit predictor (nocat:82-186) ------------------------------------------------------
     WINDOW_MIN = 10.0                         # min, sidereal window length (stack:197 --window-min default); a mirror because
                                               # loo:82 hard-codes six windows (spec section 3 lists it as an argument)

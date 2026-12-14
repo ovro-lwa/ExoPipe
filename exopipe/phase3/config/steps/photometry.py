@@ -428,7 +428,7 @@ class photometry_evaluate(_Section):
                                                            # 'cell,kinds,reason', 4 rows (DECISION-FORCED-CORRUPT-CUTOUT-CELLS-REFUSED)
     REFUSED_FILE = 'refused_cells_{kind}_{tag}.csv'        # per-kind 'cell,reason' list passed to the engine (reserve :138-147 names)
     ZONE_FLAGS_FILE = 'zones_recomputed_{tag}.csv'         # the Z1 recomputation of both kinds (reserve :159, --write)
-    DEEP_SEARCH_PIN = {'snapshot': '/lustre/gh/main/phase3/deep_search_refusals/Run_P3S5_pin_20261008T025911Z/deep_search_pin.csv'}
+    DEEP_SEARCH_PIN = {'snapshot': '/lustre/gh/main/phase3/deep_search_refusals/Run_P3S5_pin_20261213T013826Z/deep_search_pin.csv'}
                                                            # pinned input of tier rule 3 (RULINGS-GREGG-20261008-TIER3-FREEZE-B2-
                                                            # RECHAIN-LABELS); MIRROR phase3_tier_rules.py:37
     THRESHOLD_ROWS = {'deep': 4, 'snapshot': 8}            # rows of thresholds.csv: sample x Stokes (x tier for snapshot);
