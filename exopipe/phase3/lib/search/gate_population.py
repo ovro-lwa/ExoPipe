@@ -18,7 +18,8 @@ skipped and the skip counted - R-BEAM-GATE-FIVE-NIGHT-FLOOR-WAIVED-THIN-CELLS-SE
 complete Masters set."); 'off' (P3_BEAM_GATE_OFF=1). A thin cell is therefore a recorded value, never an absence: a reader tells
 "below the minimum, no gate" from "no record". basis 'search' = written by the search; 'backfill' = reconstructed for an attempt
 published before this record existed (backfill_attempt), from its own refusal records and the cell's product headers, and
-accepted only when the reconstruction reproduces the attempt's recorded beam-gate refusals exactly.
+accepted only when the reconstruction reproduces the attempt's recorded beam-gate refusals exactly (10-minute attempts:
+backfill_tenmin_attempt, every gate of the attempt).
 
 READ. An append (deep_search incremental mode: per hour, --nights) judges every night with the base attempt's row (frozen_beam):
 no row, two different rows, another factor or minimum, a base searched with the gate off, or a population holding a night
@@ -99,15 +100,17 @@ def read(run_dir, lst, scope, gate):
 
 
 def whole_cell_remedy(lst, scope):
-    """What a 10-minute append without a recorded population is told to do: the record is written by a whole-cell search."""
-    return f'search the cell whole again (search --tier sublst --cells {lst}_{scope})'
+    """What a 10-minute append without a recorded population is told to do: the record is written by a whole-cell search, or
+    reconstructed for an attempt published before it by the backfill (backfill_tenmin_attempt)."""
+    return (f'backfill the published attempt (search --tier sublst --stages {BACKFILL_STAGE} --cells {lst}_{scope}) or search '
+            f'the cell whole again (search --tier sublst --cells {lst}_{scope})')
 
 
 def frozen_beam(run_dir, lst, scope, factor, min_nights, excluded, remedy=None):
     """The base attempt's beam-gate population an append is judged by (module docstring, READ), or RuntimeError naming why it
     cannot be: missing, another factor / minimum, a base searched with the gate off, a population night ``excluded(date)`` now.
     ``remedy``: what the refusal for a missing record tells the reader to do; None is the deep tier's (the backfill stage or a
-    re-search), the 10-minute cadence passes whole_cell_remedy (it has no backfill)."""
+    re-search), the 10-minute cadence passes whole_cell_remedy (its own backfill stage or a whole-cell search)."""
     fz = read(run_dir, lst, scope, 'beam')
     if fz is None:
         raise RuntimeError(f'{lst} {scope}: BEAM GATE of an append - the base attempt holds no frozen beam-gate population '
@@ -333,7 +336,8 @@ def _backfill_one(att, cell, stokes, cell_dir, factor, min_nights, beam_area, ad
 # under the append's tag (carried_refusals), because the readers of the refusal record keep the rows of an attempt's newest
 # tag (exopipe_ops/p3s3_merge.py _cur_refusals; a file whose newest rows held one night only would drop every earlier
 # refusal). No row, another factor or minimum, an inconsistent row, or a population holding a night data_decisions excludes
-# now REFUSES the cell: the record is written by a whole-cell search, so the answer is to search the cell whole again.
+# now REFUSES the cell: the record is written by a whole-cell search, or for an attempt published before it by the backfill
+# (backfill_tenmin_attempt, below), so the answer is the backfill or a whole-cell search.
 TIER_GATES = {'I': 'search_tier_I', 'V': 'search_tier_V'}
 
 
@@ -407,3 +411,337 @@ def carried_refusals(refdir, cell, gate, keep, tag, base_tag=None):
     with open(p, newline='') as fh:
         rows = [r for r in csv.reader(fh) if r and r[0] + '_' + r[1] == cell]
     return [retagged(gate, r, tag) for r in rows if refusal_tag(gate, r) == newest and keep(r[2])]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the 10-minute backfill: the rows of an attempt published before FILE existed
+# ---------------------------------------------------------------------------------------------------------------------
+# Every published 10-minute attempt was searched before the record existed, so an append refuses (frozen_frames). Its rows
+# are reconstructed from the attempt's own records and the inputs its gates read, and accepted ONLY when the reconstruction
+# reproduces the attempt's recorded refusals exactly (backfill_attempt's rule at deep); anything else REFUSES with the reason
+# (search the cell whole again). What the engine read (production exopipe phase3_deep.run_deep_cell, cadence '10min', the
+# code of the attempts from 2026-11-11 on, whose gate code v2's deep_search.run_deep_cell keeps):
+#   frames D        the cell's Stokes I windows, <tree>/subtracted/<key>_I_sub_<band>.fits (links to the sub-LST window
+#                   residuals), less the data_decisions drops (the job log's 'dropped' line: no refusal file) and the 10x
+#                   sanity refusals ('sanity').
+#   search tier S   core.residuals.inner_rms of <tree>/subtracted/<key>_<S>_sub_<band>.fits as read (the streaming chain's
+#                   flows act on the stage-2 residual only, and the 10-minute chain runs with the refinement off); the
+#                   population = D's frames with a positive finite value; numpy median; refused when the value > factor x
+#                   median; rows 'searchtier' (value and threshold to 0.1, rule 'ratio<factor:g>xmedian').
+#   beam            D less the input-provenance refusals ('stale_input'); BMAJ x BMIN of the I window's header; the upper-
+#                   middle element; refused when the area > factor x median; rows 'beam' (ratio to 0.01, factor).
+#   v_sanity        (a V job only: an I job builds no V residual) the beam gate's survivors with a V window: (the window,
+#                   zapped, + the V master) - the V master, invalid pixels NaN then 0; search_v.get_uniform_rms with the
+#                   horizon mask of the I master's header at the 10-minute elevation floor; the upper-middle element; refused
+#                   when the value > factor x median; rows 'sanity_V' (value and median in mJy to 0.1).
+# The refusal rows carry values to their printed precision only, so a reproduced record pins the refused frame SET exactly and
+# the median to within the recorded rounding; the median written is the reconstruction's own, from inputs proven unchanged
+# since the attempt's first tag (tree entry and target mtimes; the masters a V job reads) - the population is never re-chosen.
+TENMIN_GATE_FILES = ('searchtier', 'beam', 'sanity', 'sanity_I', 'sanity_V', 'stale_input', 'extraction_I', 'extraction_V')
+TENMIN_RULE_CLAUSE = 'source extraction failed, image REFUSED and not searched'   # the completion line of the 10-minute
+#                    extraction refusal (production exopipe fab3131a, 2026-11-08): its code holds the 2.0 x median rule (702dd68)
+TENMIN_UNREADABLE = 'stage-1 rms unreadable'                       # the engine's log lines of a frame it left out of a
+TENMIN_V_SANITY_FAILED = 'V sanity gate could not run'                # population, and of a V sanity gate that did not run
+_TENMIN_LOG_TAG = re.compile(r'STREAMING chain \(.*_(\d{8}T\d{6})/flow\)')
+_TENMIN_DROPPED = re.compile(r'dropped \d+ data_decisions-excluded epoch\(s\): \[(.*)\]')
+_TENMIN_TIER_SKIP = re.compile(r'SEARCH-TIER GATE \(([IV])\) SKIPPED - only (\d+) frames')
+_TENMIN_BEAM_SKIP = re.compile(r'BEAM GATE SKIPPED - only (\d+) nights')
+_TENMIN_SUMMARY = re.compile(r'^\s*(\d\dh) (\S+): (\d+) epochs -> (\d+) candidates', re.M)
+_TENMIN_WINDOW = re.compile(r'^(\d{4}-\d\d-\d\dT\d\d)_([IV])_sub_(.+)\.fits$')
+
+
+def tenmin_tree_entries(tree, band):
+    """{(key, Stokes): (entry mtime, target path or None, target mtime or None)} of ``tree``/subtracted (stat calls only: the
+    entry's own lstat, its target's stat) and the directory's mtime, or (None, None) when the directory is absent."""
+    sd = os.path.join(tree, 'subtracted')
+    if not os.path.isdir(sd):
+        return None, None
+    out = {}
+    for e in os.scandir(sd):
+        m = _TENMIN_WINDOW.match(e.name)
+        if not m or m.group(3) != band:
+            continue
+        lm = os.lstat(e.path).st_mtime
+        try:
+            tm = os.stat(e.path).st_mtime
+        except OSError:
+            tm = None
+        out[(m.group(1), m.group(2))] = (lm, os.path.realpath(e.path) if tm is not None else None, tm)
+    return out, os.stat(sd).st_mtime
+
+
+def _rule_name(factor):
+    return f'ratio{float(factor):g}xmedian'
+
+
+def backfill_tenmin_attempt(att, cell, stokes, tree, masters, measure, excluded, tier, beam, v_sanity):
+    """(rows, report) for the published 10-minute attempt ``att`` of (cell, Stokes): the FILE rows a whole-cell search writes
+    (search_tier_I, search_tier_V, beam, and v_sanity for a V job), basis 'backfill', reconstructed per the block comment
+    above - or (None, report) with report['refused'] naming why. ``tree`` = the cell's frame tree (<tree root>/<cell>);
+    ``masters`` = (I master, V master) paths (a V job's V sanity reads them); ``measure(keys, vkeys)`` = {key: {'I': stage-1
+    rms or None, 'V': ..., 'area': BMAJ x BMIN or None, 'vu': V frame rms (vkeys only)}} (tenmin_measure on real frames; an
+    exception refuses); ``excluded(key)`` = data_decisions now (reported, never applied: frozen_frames refuses an append whose
+    population holds such a frame); ``tier`` / ``beam`` / ``v_sanity`` = (factor, minimum) of each gate. Accepted only when
+    (a) the attempt is one whole-cell search (one Run directory, one attempt tag, no incremental line), searched under the
+    search-tier rule of ``tier`` (its rows' rule column, or with none the job log's 10-minute extraction-refusal clause);
+    (b) the frames its records place (searched images, beam / input-provenance / extraction refusals) are exactly the tree's
+    Stokes I windows now, less the logged data_decisions drops, the 10x sanity refusals and windows added after the attempt
+    (entry and target both newer, in no record); (c) no frame of the populations has an entry or target newer than the
+    attempt's first tag, a V window missing in a tree changed since, or (a V job) a master newer; (d) each gate reproduces the
+    attempt's refusals exactly: the same frames, each recorded value and threshold equal at its printed precision, a gate
+    below its minimum with no refusal and the job log's skip line naming the same count."""
+    import numpy as np
+    lst, band = cell.split('_', 1)
+    rep = dict(attempt=att, cell=cell, stokes=stokes)
+
+    def no(why):
+        rep['refused'] = why
+        return None, rep
+    runs = sorted(glob.glob(os.path.join(att, 'transients', 'Run_*')))
+    if len(runs) != 1:
+        return no(f'{len(runs)} transients/Run_* directories')
+    rd = runs[0]
+    if os.path.exists(os.path.join(rd, FILE)):
+        return no(f'{os.path.join(rd, FILE)} exists: the attempt recorded its populations (nothing to backfill)')
+    rows = {}
+    for p in sorted(glob.glob(os.path.join(rd, 'refusals', f'{cell}_*_excluded.csv'))):
+        g = os.path.basename(p)[len(cell) + 1:-len('_excluded.csv')]
+        with open(p, newline='') as fh:
+            rr = [r for r in csv.reader(fh) if r]
+        if g not in TENMIN_GATE_FILES:
+            return no(f'refusal file {os.path.basename(p)}: gate {g!r} is not one the 10-minute search wrote '
+                      f'({", ".join(TENMIN_GATE_FILES)})')
+        bad = [r for r in rr if len(r) < 4 or r[0] + '_' + r[1] != cell]
+        if bad:
+            return no(f'{os.path.basename(p)}: {len(bad)} row(s) of another cell or malformed, e.g. {bad[0][:4]}')
+        rows[g] = rr
+    got = lambda g: {r[2] for r in rows.get(g, [])}
+    tags = {refusal_tag(g, r) for g, rr in rows.items() for r in rr}
+    log = os.path.join(att, f'{cell}.log')
+    if not os.path.exists(log):
+        return no(f'no job log {log}')
+    with open(log, errors='replace') as fh:
+        text = fh.read()
+    lt = _TENMIN_LOG_TAG.search(text)
+    log_tag = lt.group(1) if lt else None
+    bad_tags = sorted(t for t in tags if not _TAG.match(t))
+    if bad_tags or len(tags) > 1:
+        return no(f'refusal records under {len(tags)} attempt tag(s) {sorted(tags)[:3]}: not one whole-cell search')
+    if 'INCREMENTAL' in text:
+        return no('the job log records an incremental (appended) search')
+    for line, why in ((TENMIN_UNREADABLE, 'a window whose stage-1 rms the engine could not read (left out of its population)'),
+                      (TENMIN_V_SANITY_FAILED if stokes == 'V' else None, 'the V sanity gate did not run')):
+        if line and line in text:
+            return no(f'the job log records {why} ("{line}"): the population cannot be told')
+    if not tags and not log_tag:
+        return no('no attempt tag (refusal rows, job log)')
+    tag = next(iter(tags)) if tags else log_tag
+    first = min(t for t in (tag, log_tag) if t)
+    rep.update(tag=tag, first=first)
+    st_rows = rows.get('searchtier', [])
+    rule = _rule_name(tier[0])
+    old = [r for r in st_rows if len(r) != 8]
+    if old:
+        return no(f'{len(old)} search-tier refusal row(s) without the rule column: searched under the rule before 2026-10-30 '
+                  f'(median + 5 x 1.4826 MAD, 4 before 2026-09-13); a frozen {rule} row would judge its appends by another '
+                  f'rule - search the cell whole again')
+    other = sorted({r[6] for r in st_rows} - {rule})
+    if other:
+        return no(f'search-tier rows under the rule(s) {other}, not {rule}')
+    if not st_rows and TENMIN_RULE_CLAUSE not in text:
+        return no(f'no search-tier refusal and a job log without the 10-minute extraction-refusal clause ("{TENMIN_RULE_CLAUSE}", '
+                  f'code from 2026-11-08, after the {rule} rule of 2026-10-30): the rule it was searched under cannot be told')
+    other_x = 'extraction_' + ('V' if stokes == 'I' else 'I')
+    if rows.get(other_x) or (stokes == 'I' and rows.get('sanity_V')):
+        return no(f'{other_x if rows.get(other_x) else "sanity_V"} refusals in a Stokes {stokes} job')
+    img = os.path.join(rd, 'v_deep_images.csv')
+    if not os.path.exists(img):
+        return no(f'no image ledger {img}')
+    with open(img, newline='') as fh:
+        images = {r['date'] for r in csv.DictReader(fh) if r.get('stokes') == stokes and r['lst'] + '_' + r['scope'] == cell}
+    drops = set()
+    for m in _TENMIN_DROPPED.finditer(text):
+        drops |= set(re.findall(r"'([^']+)'", m.group(1)))
+    tr, dir_mtime = tenmin_tree_entries(tree, band)
+    if tr is None:
+        return no(f'no frame tree {tree}/subtracted')
+    cut = _utc(first)
+    treeI = {k for (k, s) in tr if s == 'I'}
+    placed = images | got('beam') | got('stale_input') | got(f'extraction_{stokes}')
+    pre = drops | got('sanity')
+    newer = lambda k, s: (k, s) in tr and (tr[(k, s)][0] > cut or tr[(k, s)][2] is None or tr[(k, s)][2] > cut)
+    added = {k for k in treeI - placed - pre if newer(k, 'I') and tr[(k, 'I')][2] is not None and tr[(k, 'I')][2] > cut
+             and tr[(k, 'I')][0] > cut}
+    D = treeI - pre - added
+    noV = sorted(k for k in D if (k, 'V') not in tr)
+    if noV and dir_mtime > cut:
+        return no(f'frame(s) {noV[:4]} without a V window now, in a tree changed since the attempt: whether they had one '
+                  f'cannot be told')
+    if stokes == 'V':
+        placed |= set(noV) - got('beam') - got('stale_input')     # a frame without a V window has no V image row
+    gone, unplaced = sorted(placed - treeI), sorted(D - placed)
+    rep.update(frames=len(D), images=len(images), dropped=len(drops), sanity10x=len(got('sanity')), added_after=len(added),
+               without_V=len(noV))
+    if gone or unplaced:
+        return no((f'frame(s) {unplaced[:4]} in the tree the attempt\'s records do not place' if unplaced else '')
+                  + ('; ' if unplaced and gone else '') + (f'recorded frame(s) {gone[:4]} without a window now' if gone else ''))
+    stale = sorted(f'{k} {s}' + (' (target gone)' if tr[(k, s)][2] is None else '') for k in D for s in 'IV' if newer(k, s))
+    if stale:
+        return no(f'{len(stale)} window(s) newer than the attempt\'s first tag {first} (entry or target), e.g. {stale[:3]}')
+    B = D - got('stale_input')
+    sm = _TENMIN_SUMMARY.findall(text)
+    if not sm or int(sm[-1][2]) != len(B - got('beam')):
+        return no(f'the job log\'s summary counts {sm[-1][2] if sm else "no"} epochs, the reconstruction '
+                  f'{len(B - got("beam"))} searched frames')
+    vkeys = sorted(k for k in B - got('beam') if (k, 'V') in tr) if stokes == 'V' else []
+    if stokes == 'V':
+        for p in masters:
+            if not os.path.exists(p) or os.path.getmtime(p) > cut:
+                return no(f'master {p} ' + ('missing' if not os.path.exists(p) else f'newer than the attempt\'s first tag {first}'))
+    try:
+        vals = measure(sorted(D), vkeys)
+    except Exception as e:
+        return no(f'a frame could not be measured: {type(e).__name__}: {e}')
+    out = []
+    for s in ('I', 'V'):                                                       # the search tier, per Stokes
+        rm = {k: vals[k].get(s) for k in D if vals[k].get(s) is not None}
+        pop = sorted(k for k, x in rm.items() if np.isfinite(x) and x > 0)
+        rec = {r[2]: r for r in st_rows if r[3] == s}
+        info = dict(n=len(pop), refused=len(rec))
+        if len(pop) >= tier[1]:
+            med = float(np.median(np.array(sorted(rm[k] for k in pop))))
+            thr = tier[0] * med
+            want = {k for k in D if rm.get(k, 0) > thr}
+            diff = sorted(want ^ set(rec))
+            badv = sorted(k for k in want & set(rec) if rec[k][4] != f'{rm[k]:.1f}' or rec[k][5] != f'{thr:.1f}')
+            info.update(median=med, threshold=thr)
+            rep[f'search_tier_{s}'] = info
+            if diff or badv:
+                return no(f'search tier ({s}): the reconstruction does not reproduce the attempt\'s refusals (frames differ: '
+                          f'{diff[:4]}; value or threshold: {badv[:4]}; median {med:.6g})')
+            out.append(row(lst, band, TIER_GATES[s], pop, med, tier[0], tier[1], 'applied', 'backfill', tag))
+        else:
+            sk = [int(n) for st, n in _TENMIN_TIER_SKIP.findall(text) if st == s]
+            rep[f'search_tier_{s}'] = info
+            if rec or sk != [len(pop)]:
+                return no(f'search tier ({s}): {len(pop)} frames (below the minimum {tier[1]}) but {len(rec)} refusal(s) '
+                          f'recorded and the job log\'s skip line(s) count {sk}')
+            out.append(row(lst, band, TIER_GATES[s], pop, None, tier[0], tier[1], 'below-minimum', 'backfill', tag))
+    areas = {k: vals[k].get('area') for k in B}                                # the beam gate
+    nob = sorted(k for k, a in areas.items() if not a)
+    if nob:
+        return no(f'beam: no beam area for {nob[:4]} (the engine refused such a cell)')
+    rec = {r[2]: r for r in rows.get('beam', [])}
+    rep['beam'] = dict(n=len(B), refused=len(rec))
+    if len(B) >= beam[1]:
+        med = sorted(areas.values())[len(B) // 2]
+        want = {k for k in B if areas[k] > beam[0] * med}
+        diff = sorted(want ^ set(rec))
+        badv = sorted(k for k in want & set(rec) if len(rec[k]) < 6 or rec[k][3] != f'{areas[k] / med:.2f}'
+                      or float(rec[k][4]) != float(beam[0]))
+        rep['beam']['median'] = med
+        if diff or badv:
+            return no(f'beam: the reconstruction does not reproduce the attempt\'s refusals (frames differ: {diff[:4]}; ratio '
+                      f'or factor: {badv[:4]})')
+        out.append(row(lst, band, 'beam', B, med, beam[0], beam[1], 'applied', 'backfill', tag))
+    else:
+        sk = [int(n) for n in _TENMIN_BEAM_SKIP.findall(text)]
+        if rec or sk != [len(B)]:
+            return no(f'beam: {len(B)} frames (below the minimum {beam[1]}) but {len(rec)} refusal(s) recorded and the job log\'s '
+                      f'skip line(s) count {sk}')
+        out.append(row(lst, band, 'beam', B, None, beam[0], beam[1], 'below-minimum', 'backfill', tag))
+    if stokes == 'V':                                                          # the V sanity gate (a V job)
+        vr = {k: vals[k].get('vu') for k in vkeys}
+        pop = sorted(k for k, x in vr.items() if x is not None and np.isfinite(x) and x > 0)
+        vf = sorted(vr[k] for k in pop)
+        rec = {r[2]: r for r in rows.get('sanity_V', [])}
+        rep['v_sanity'] = dict(n=len(pop), refused=len(rec))
+        if len(vf) >= v_sanity[1]:
+            med = vf[len(vf) // 2]
+            want = {k for k, x in vr.items() if x is not None and x > v_sanity[0] * med}
+            diff = sorted(want ^ set(rec))
+            badv = sorted(k for k in want & set(rec) if len(rec[k]) < 6 or rec[k][3] != f'{vr[k] * 1e3:.1f}'
+                          or rec[k][4] != f'{med * 1e3:.1f}')
+            rep['v_sanity']['median'] = med
+            if diff or badv:
+                return no(f'V sanity: the reconstruction does not reproduce the attempt\'s refusals (frames differ: {diff[:4]}; '
+                          f'value or median: {badv[:4]}; median {med * 1e3:.4f} mJy)')
+            out.append(row(lst, band, 'v_sanity', pop, med, v_sanity[0], v_sanity[1], 'applied', 'backfill', tag))
+        else:
+            if rec:
+                return no(f'V sanity: {len(pop)} frames (below the minimum {v_sanity[1]}) but {len(rec)} refusal(s) recorded')
+            out.append(row(lst, band, 'v_sanity', pop, None, v_sanity[0], v_sanity[1], 'below-minimum', 'backfill', tag))
+    rep['excluded_now_in_population'] = sorted({k for r in out for k in r[8].split(';') if k and excluded(k)})
+    return out, rep
+
+
+def tenmin_measure(tree, band, master_i, master_v, min_elevation, threads=4, cache=None, vu_all=False):
+    """The reader backfill_tenmin_attempt takes, on real frames: measure(keys, vkeys) -> {key: {'I', 'V', 'area', 'vu'}} with
+    the engine's expressions (block comment above): the stage-1 rms core.residuals.inner_rms of the window as read; the beam
+    area from the I window's header; for ``vkeys`` the V frame rms of the residual against the V master (deep_search._load's
+    zap, the streaming chain's _residual with the refinement and the striation model off). Every FITS read is memmap=False;
+    ``threads`` windows are read at once. ``cache`` (a dict, one per cell): values measured for the cell's other Stokes job
+    are taken from it and new ones added, so the I and V jobs of a cell read each window once. ``vu_all``: the V frame rms
+    of every window read (not ``vkeys`` only) when both Masters exist - for the cache, so a cell's V job after its I job reads
+    nothing again."""
+    def measure(keys, vkeys):
+        import numpy as np
+        from astropy.io import fits
+        from concurrent.futures import ThreadPoolExecutor
+        from exopipe.phase3.core.residuals import inner_rms
+        from exopipe.phase3.lib.search import search_v as SV
+        vset, mv, hmask = set(vkeys), None, None
+        todo = [k for k in keys if (k in vset or vu_all) and 'vu' not in ((cache or {}).get(k) or {})]
+        if todo and (vset or (master_v and master_i and os.path.exists(master_v) and os.path.exists(master_i))):
+            with fits.open(master_v, memmap=False) as h:
+                mv = _zapped(np.squeeze(h[0].data).astype(float))
+            hdr0 = fits.getheader(master_i)
+            old = SV.CONFIG['MIN_ELEVATION'], os.environ.get('P3_ATEAM_MASK_OFF')
+            try:                               # the engine sets both for a 10-minute run (deep_search.run_deep_cell)
+                SV.CONFIG['MIN_ELEVATION'] = float(min_elevation)
+                os.environ['P3_ATEAM_MASK_OFF'] = '1'
+                hmask = SV.make_masks(hdr0, mv.shape)[0]
+            finally:
+                SV.CONFIG['MIN_ELEVATION'] = old[0]
+                if old[1] is None:
+                    os.environ.pop('P3_ATEAM_MASK_OFF', None)
+                else:
+                    os.environ['P3_ATEAM_MASK_OFF'] = old[1]
+
+        def one(k):
+            r = dict(cache.get(k, {})) if cache is not None else {}
+            for s in ('I', 'V'):
+                if s in r and (s == 'I' or k not in vset or 'vu' in r):
+                    continue                   # measured by the cell's other job (the V frame rms too, when this job needs it)
+                r[s] = None
+                if s == 'I':
+                    r['area'] = None
+                p = os.path.join(tree, 'subtracted', f'{k}_{s}_sub_{band}.fits')
+                if not os.path.exists(p):
+                    continue
+                with fits.open(p, memmap=False) as h:
+                    a = np.squeeze(h[0].data).astype(float)
+                    hd = h[0].header
+                r[s] = float(inner_rms(a))
+                if s == 'I' and hd.get('BMAJ') and hd.get('BMIN'):
+                    r['area'] = float(hd['BMAJ']) * float(hd['BMIN'])
+                if s == 'V' and mv is not None:
+                    ep = _zapped(a) + mv
+                    bad = (ep == 0) | (mv == 0) | ~np.isfinite(ep)
+                    rv = np.where(bad, np.nan, ep - mv)
+                    r['vu'] = float(SV.get_uniform_rms(np.nan_to_num(rv, nan=0.0), hmask))
+            if cache is not None:
+                cache[k] = r
+            return k, r
+        with ThreadPoolExecutor(max(1, int(threads))) as ex:
+            return dict(ex.map(one, keys))
+    return measure
+
+
+def _zapped(a):
+    """deep_search._zap's pixels (non-finite and |value| > 1e6 set to 0), on a copy."""
+    import numpy as np
+    a = a.copy()
+    a[~np.isfinite(a)] = 0.0
+    a[np.abs(a) > 1.0e6] = 0.0
+    return a
