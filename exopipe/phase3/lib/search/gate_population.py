@@ -33,6 +33,7 @@ frame_noise.csv (removal_rules.base_vsanmed); when the base recorded none, this 
 (the base skipped the gate - the append skips it, counted, fallbacks.SEARCH_GATE_SKIP_PERHOUR_FALLBACK) from no row or an 'applied' row
 without a median, which refuse. Under the production rules an append recomputes the V median from its own frames, as before.
 """
+import contextlib
 import csv
 import glob
 import os
@@ -59,23 +60,18 @@ def row(lst, scope, gate, nights, median, factor, min_nights, outcome, basis, at
 
 def append(run_dir, rows):
     """Append ``rows`` to ``run_dir``/FILE under an exclusive lock, the header written first (deep_search._append_locked's
-    rule: rows are appended only under their own header - another header REFUSES). A new FILE is written aside and renamed
-    into place, so it appears whole or not at all."""
+    rule: rows are appended only under their own header - another header REFUSES). A new FILE is written aside and placed
+    (core/placement.atomic), so it appears whole or not at all."""
     import fcntl
+    from exopipe.phase3.core import placement
     p = os.path.join(run_dir, FILE)
     with open(p + '.lock', 'w') as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
-        if not os.path.exists(p):
-            tmp = f'{p}.part{os.getpid()}'
-            try:
-                with open(tmp, 'w', newline='') as fh:
-                    w = csv.writer(fh)
-                    w.writerow(COLS)
-                    w.writerows(rows)
-                os.replace(tmp, p)
-            finally:
-                if os.path.exists(tmp):
-                    os.remove(tmp)
+        if not os.path.exists(p):           # placed whole (core/placement.atomic: an exception removes the temporary file)
+            with placement.atomic(p) as tmp, open(tmp, 'w', newline='') as fh:
+                w = csv.writer(fh)
+                w.writerow(COLS)
+                w.writerows(rows)
             return
         with open(p, newline='') as fh:
             have = next(csv.reader(fh), None)
@@ -516,11 +512,21 @@ def tenmin_resid_entries(att, run_dir, cell, stokes, band):
     return d, out
 
 
-def _header(path):
-    """The primary header of a FITS file (memmap=False; the data are not read)."""
+@contextlib.contextmanager
+def _fits_open(path):
+    """fits.open (memmap=False) of ``path`` opened unbuffered. Python's buffered reader reads st_blksize at a time - 4 MiB
+    on Lustre - so astropy read about 8 MiB beyond each file's data (measured 2026-12-14 on a 9.1 MB window: 1.92 x its
+    size for the pixels, 0.92 x for the header alone; unbuffered 1.00 x, pixels and header identical)."""
     from astropy.io import fits
-    with fits.open(path, memmap=False) as h:
-        return h[0].header.copy()
+    with open(path, 'rb', buffering=0) as fh, fits.open(fh, memmap=False) as h:
+        yield h
+
+
+def _header(path):
+    """The primary header of a FITS file: its header blocks only, read unbuffered (see _fits_open; no data read)."""
+    from astropy.io import fits
+    with open(path, 'rb', buffering=0) as fh:
+        return fits.Header.fromfile(fh)
 
 
 def _retrying(fn, what, waits):
@@ -861,14 +867,13 @@ def tenmin_measure(tree, band, master_i, master_v, min_elevation, threads=4, cac
     cell's V job after its I job reads nothing again."""
     def measure(keys, vkeys):
         import numpy as np
-        from astropy.io import fits
         from concurrent.futures import ThreadPoolExecutor
         from exopipe.phase3.core.residuals import inner_rms
         from exopipe.phase3.lib.search import search_v as SV
         vset, mv, hmask = set(vkeys), None, None
         todo = [k for k in keys if (k in vset or vu_all) and 'vu' not in ((cache or {}).get(k) or {})]
         if todo and (vset or (master_v and master_i and os.path.exists(master_v) and os.path.exists(master_i))):
-            with fits.open(master_v, memmap=False) as h:
+            with _fits_open(master_v) as h:
                 mv = _zapped(np.squeeze(h[0].data).astype(float))
             with _MASK_LOCK:
                 hmask = _tenmin_hmask(master_i, mv.shape, min_elevation)
@@ -884,7 +889,7 @@ def tenmin_measure(tree, band, master_i, master_v, min_elevation, threads=4, cac
                 p = os.path.join(tree, 'subtracted', f'{k}_{s}_sub_{band}.fits')
                 if not os.path.exists(p):
                     continue
-                with fits.open(p, memmap=False) as h:
+                with _fits_open(p) as h:
                     a = np.squeeze(h[0].data).astype(float)
                     hd = h[0].header
                 r[s] = float(inner_rms(a))
@@ -910,17 +915,17 @@ def tenmin_archived(master_i, min_elevation, threads=4):
     horizon mask: _tenmin_hmask). ``threads`` files are read at once (at most BACKFILL_MAX_READERS)."""
     def archived(paths, vu):
         import numpy as np
-        from astropy.io import fits
         from concurrent.futures import ThreadPoolExecutor
         from exopipe.phase3.lib.search import search_v as SV
 
         def one(item):
             k, p = item
-            with fits.open(p, memmap=False) as h:
-                hd = h[0].header
-                r = dict(MSTRDIG=hd.get('MSTRDIG'), GITTAG=hd.get('GITTAG'), vu=None)
-                if vu:
-                    a = np.squeeze(h[0].data).astype(float)
+            if vu:
+                with _fits_open(p) as h:
+                    hd, a = h[0].header, np.squeeze(h[0].data).astype(float)
+            else:
+                hd = _header(p)                    # an I job: the header cards only
+            r = dict(MSTRDIG=hd.get('MSTRDIG'), GITTAG=hd.get('GITTAG'), vu=None)
             if vu:
                 with _MASK_LOCK:
                     hmask = _tenmin_hmask(master_i, a.shape, min_elevation)

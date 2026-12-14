@@ -186,6 +186,8 @@ EXCEPTIONS = {
     ('lib/search/tier_sublst.py', 'detect', 'os.replace'): (1, 'stays bare: the engine child\'s job spec (scratch)'),
     ('lib/search/tier_sublst.py', 'run_unit', 'os.rename'): (
         1, MOVED_ASIDE + ' - the earlier published search (--fresh)'),
+    ('lib/search/tier_sublst.py', '_set_aside_stale', 'os.replace'): (
+        1, MOVED_ASIDE + ' - a gate backfill\'s earlier report under --out, .stale-<UTC> when a rerun does not accept the unit'),
     # P6
     ('lib/flow/steps_snapshot.py', '_supersede_work', 'os.rename'): (
         1, MOVED_ASIDE + ' - this subband\'s earlier node-local flow work files'),

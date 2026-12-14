@@ -1205,7 +1205,7 @@ def gate_backfill(args, run):
                 if rows is None:
                     counts['refused'] = counts.get('refused', 0) + 1
                     if os.path.exists(prior) and not run.dry_run:      # an earlier run's report of this unit is stale now
-                        os.replace(prior, _stale_name(prior))
+                        _set_aside_stale(prior)
                         u.note(f'{prior}: an earlier accepted report, renamed .stale-<UTC> (this run refuses the unit)')
                     u.refuse(f'{cell} {S}: {att}: {rep["refused"]}')
                 key = 'accepted' + (' (a population holds a frame excluded now)' if rep.get('excluded_now_in_population')
@@ -1239,8 +1239,7 @@ def gate_backfill(args, run):
             record_failure(run, name, e, tier=TIER)
             print(f'[{name}] ERROR {type(e).__name__}: {e}', flush=True)
         if u is not None and u.status != 'done' and not run.dry_run and os.path.exists(prior):
-            stale = _stale_name(prior)      # any other outcome than done: an earlier run's report of the unit is stale
-            os.replace(prior, stale)
+            stale = _set_aside_stale(prior)     # any other outcome than done: an earlier run's report of the unit is stale
             print(f'[{name}] {u.status}: the earlier report {prior} renamed {stale}', flush=True)
     print(f'{GP.BACKFILL_STAGE}: ' + '; '.join(f'{k} {v}' for k, v in sorted(counts.items()))
           + ('' if write else ' (report only)'), flush=True)
@@ -1249,9 +1248,11 @@ def gate_backfill(args, run):
     return None
 
 
-def _stale_name(path):
-    """Where a gate backfill's earlier report goes when a rerun does not accept the unit: <path>.stale-<UTC>."""
-    return f'{path}.stale-{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}'
+def _set_aside_stale(path):
+    """A gate backfill's earlier report renamed <path>.stale-<UTC> when a rerun does not accept the unit; returns the name."""
+    stale = f'{path}.stale-{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}'
+    os.replace(path, stale)
+    return stale
 
 
 def per_hour_seed_names():

@@ -274,15 +274,17 @@ def _replace_keep_mtime(path):
 
 
 def _repoint(link):
-    """The link re-pointed to an old target (a sibling made with the old mtime): the link's mtime kept, its ctime new."""
+    """The link re-pointed to an old target (a sibling made with the old mtime): the link's, the target's and the
+    directory's mtimes kept, so only their ctimes show it."""
     t = os.path.realpath(link)
     alt = t + '.alt'
     shutil.copyfile(t, alt)
     os.utime(alt, (OLD, OLD))
-    lm = os.lstat(link).st_mtime
+    lm, dm = os.lstat(link).st_mtime, os.stat(os.path.dirname(link)).st_mtime
     os.remove(link)
     os.symlink(alt, link)
     os.utime(link, (lm, lm), follow_symlinks=False)
+    os.utime(os.path.dirname(link), (dm, dm))
 
 
 def test_reconstruction(T):
@@ -325,7 +327,7 @@ def test_reconstruction(T):
     check('the rows pass the content test and are read by frozen_frames (the medians round-trip exactly); the new record '
           'was written whole (no temporary file left)',
           ok_ct[0] and fz['median'] == fx['V']['med_I'] and vs['median'] == fx['V']['med_v']
-          and not glob.glob(os.path.join(d, GP.FILE + '.part*')), (ok_ct, fz, vs))
+          and not glob.glob(os.path.join(d, GP.FILE + '.*.tmp')), (ok_ct, fz, vs))
 
     class Bad:
         def __str__(self):
@@ -338,7 +340,7 @@ def test_reconstruction(T):
     except ValueError:
         raised = True
     check('a new record that fails while being written leaves no file (written aside, renamed into place)',
-          raised and not os.path.exists(os.path.join(d2, GP.FILE)) and not glob.glob(os.path.join(d2, GP.FILE + '.part*')))
+          raised and not os.path.exists(os.path.join(d2, GP.FILE)) and not glob.glob(os.path.join(d2, GP.FILE + '.*.tmp')))
     _, rx = run_bf(fx['I'], 'I', v, kw['no_v'], excluded=lambda k: k.startswith('2024-12-29'))
     check('a frame of a night data_decisions excludes now is reported, not applied (frozen_frames refuses its appends)',
           rx.get('excluded_now_in_population') and all(k.startswith('2024-12-29') for k in rx['excluded_now_in_population'])
