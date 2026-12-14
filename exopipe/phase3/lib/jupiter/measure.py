@@ -13,7 +13,6 @@ import glob
 import os
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 from exopipe.phase3.core import record
 from exopipe.phase3.core.record import NoInput, Refusal

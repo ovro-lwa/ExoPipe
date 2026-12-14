@@ -756,7 +756,7 @@ def budget_map(fn, items, charge_of, mem_budget_gb, max_units, run=None, name_of
       one is printed, not raised.
     - An interrupt (KeyboardInterrupt: the caller's, or one an item raised) is raised at once: budget_map starts no new
       item and waits for the running ones. (pool_map, the fixed pool, drains its queue on an interrupt as it always did.)"""
-    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+    from concurrent.futures import FIRST_COMPLETED, wait
     if not items:
         return
     charges = [float(charge_of(it)) for it in items]
@@ -780,7 +780,8 @@ def budget_map(fn, items, charge_of, mem_budget_gb, max_units, run=None, name_of
 
     first, told, running = None, False, {}
     try:
-        with ThreadPoolExecutor(max_workers=cap) as ex:
+        from exopipe.phase3.core.runner import UnitPool
+        with UnitPool(max_workers=cap) as ex:
             try:
                 while order or running:
                     # the charges of the running items, summed anew: exactly 0 when nothing runs (frame-scaled charges

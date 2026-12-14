@@ -1322,8 +1322,8 @@ class DeepRun:
         workers = int(self.args.workers or self.cfg.catalog.DEEP_ASSOC_WORKERS or 1)
         if workers <= 1 or len(self.keys) <= 1:
             return [self._associate_one(K) for K in self.keys]
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=workers) as ex:
+        from exopipe.phase3.core.runner import UnitPool
+        with UnitPool(max_workers=workers) as ex:
             return list(ex.map(self._associate_one, self.keys))
 
     def _fork_one(self, S):
