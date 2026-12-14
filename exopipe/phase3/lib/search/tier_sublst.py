@@ -1114,16 +1114,19 @@ def gate_backfill(args, run):
     populations of its published attempt (published_attempt) - search tier per Stokes, beam, and V sanity for a V job -
     reconstructed and checked by lib/search/gate_population.backfill_tenmin_attempt, so a per-hour append can be judged by them
     (R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS (2); gate_population_refusal). The rows are accepted only when the
-    reconstruction reproduces the attempt's recorded refusals exactly; anything else refuses the unit with the reason (search
-    the cell whole again). Report only unless --gate-backfill-write: then the rows are appended to the attempt's
+    reconstruction reproduces the attempt's recorded refusals exactly and the attempt's own archived residuals (iresid/,
+    vresid/) pin every population; anything else refuses the unit with the reason (search the cell whole again). Report only
+    unless --gate-backfill-write: then the rows are appended to the attempt's
     transients/Run_<label>/gate_population.csv - one under a production root refuses while paths.PRODUCTION_WRITES is False
     (gate G3), so a write goes to a copy of the attempt under --out (<out>/search_<arm>/<cell>_<S>/). Report only: the rows
     are written under --out (gate_backfill/<cell>_<S>/gate_population.csv, content-tested), the attempt untouched. An attempt
     that already holds every row is left as it is ('present'); one holding some of them refuses. One unit per (cell,
     Stokes), named gate-backfill_sublst-<arm>_<cell>_<S>: done (accepted; meta = the rows and the reconstruction's counts),
-    refused, no-input (no published attempt). The units run in turn; --workers windows are read at once (default 4); the I
-    and V jobs of a cell share the measured values (each window is read once per cell). --dry-run: the reconstruction only,
-    nothing written."""
+    refused, no-input (no published attempt); a unit refused where an earlier run left its report under --out renames that
+    report .stale-<UTC>. The units run in turn; --workers windows are read at once (default 4, more than
+    GP.BACKFILL_MAX_READERS refuses); the I and V jobs of a cell share the measured values (each window is read once per
+    cell); a transient read error (OSError) is retried, then recorded as the unit's error. --dry-run: the reconstruction
+    only, nothing written."""
     from exopipe.phase3.core.exclusions import refuse_frame_overrides
     from exopipe.phase3.core.record import NoInput, Refusal
     from exopipe.phase3.lib.masters.coadd import snapshot_exclusion_test
@@ -1150,6 +1153,9 @@ def gate_backfill(args, run):
     refuse_frame_overrides()            # the engine's 10-minute exclusion test (deep_search.run_deep_cell, cadence '10min')
     xt = snapshot_exclusion_test()
     threads = max(1, int(getattr(args, 'workers', None) or 4))
+    if threads > GP.BACKFILL_MAX_READERS:
+        raise Refusal(f'--workers {threads}: the backfill reads at most {GP.BACKFILL_MAX_READERS} windows at once (at most 6 '
+                      f'Lustre-heavy workers) - REFUSED')
     print(f'search --tier sublst --stages {GP.BACKFILL_STAGE}: {len(units)} unit(s), arm {arm}, out {run.out_root}'
           + ('' if write else ' (report only)'), flush=True)
     counts, caches = {}, {}
@@ -1161,6 +1167,9 @@ def gate_backfill(args, run):
             caches.pop(old)             # units come cell by cell (expand_units): one cell's values are kept at a time
         if run.upstream_refused(name, tier=TIER, cell=cell, stokes=S, stage=GP.BACKFILL_STAGE):
             continue   # refused by an earlier step of the chain item: recorded, never opened
+        rp = os.path.join(run.out_root, 'gate_backfill', f'{cell}_{S}')
+        prior = os.path.join(rp, GP.FILE)
+        u = None
         try:
             with run.unit(name, tier=TIER, cell=cell, stokes=S, stage=GP.BACKFILL_STAGE) as u:
                 att = published_attempt(run, arm, cell, S)
@@ -1188,33 +1197,40 @@ def gate_backfill(args, run):
                     att, cell, S, tree, (mI, mV),
                     GP.tenmin_measure(tree, band, mI, mV, float(s.MIN_ELEVATION_DEG), threads=threads, cache=cache,
                                       vu_all=cell in v_cells),
-                    lambda k, _l=lst, _b=band: xt(_l, _b, key_date(k)), tier, beam, vsan)
+                    lambda k, _l=lst, _b=band: xt(_l, _b, key_date(k)), tier, beam, vsan,
+                    GP.tenmin_archived(mI, float(s.MIN_ELEVATION_DEG), threads=threads),
+                    min_elevation=float(s.MIN_ELEVATION_DEG))
                 rep['seconds'] = round(time.time() - t0, 1)
                 u.meta['gate_backfill'] = dict(rep, rows=rows)
                 if rows is None:
                     counts['refused'] = counts.get('refused', 0) + 1
+                    if os.path.exists(prior) and not run.dry_run:      # an earlier run's report of this unit is stale now
+                        os.replace(prior, _stale_name(prior))
+                        u.note(f'{prior}: an earlier accepted report, renamed .stale-<UTC> (this run refuses the unit)')
                     u.refuse(f'{cell} {S}: {att}: {rep["refused"]}')
                 key = 'accepted' + (' (a population holds a frame excluded now)' if rep.get('excluded_now_in_population')
                                     else '')
-                counts[key] = counts.get(key, 0) + 1
                 summary = '; '.join(f'{r[2]} {r[7]} n {r[3]} median {r[4] or "-"}' for r in rows)
                 if run.dry_run:             # nothing written
+                    counts[key] = counts.get(key, 0) + 1
                     u.note(f'dry run: {summary} (nothing written)')
                     continue
                 if not write:               # the report: the rows under --out (content-tested), the attempt untouched
-                    rp = os.path.join(run.out_root, 'gate_backfill', f'{cell}_{S}')
-                    if os.path.exists(os.path.join(rp, GP.FILE)):
-                        os.remove(os.path.join(rp, GP.FILE))
+                    if os.path.exists(prior):
+                        os.remove(prior)
                     os.makedirs(rp, exist_ok=True)
                     GP.append(rp, rows)
-                    u.add_output(os.path.join(rp, GP.FILE), 'gate_population', cell=cell)
+                    counts[key] = counts.get(key, 0) + 1
+                    u.add_output(prior, 'gate_population', cell=cell)
                     u.note(f'report only: {summary} (--gate-backfill-write appends them to {rd})')
                     continue
                 hit = _production_root(rd)
                 if hit and not c.paths.PRODUCTION_WRITES:
+                    counts['refused'] = counts.get('refused', 0) + 1
                     u.refuse(f'{rd} is under the production root {hit} and paths.PRODUCTION_WRITES is False (gate G3): '
                              f'backfill a copy under --out')
                 GP.append(rd, rows)
+                counts[key] = counts.get(key, 0) + 1
                 u.add_output(os.path.join(rd, GP.FILE), 'gate_population', cell=cell)
                 u.note(f'written: {summary}')
         except Refusal:
@@ -1222,11 +1238,20 @@ def gate_backfill(args, run):
         except Exception as e:              # recorded as the unit's error (exit 1); the other units still run
             record_failure(run, name, e, tier=TIER)
             print(f'[{name}] ERROR {type(e).__name__}: {e}', flush=True)
+        if u is not None and u.status != 'done' and not run.dry_run and os.path.exists(prior):
+            stale = _stale_name(prior)      # any other outcome than done: an earlier run's report of the unit is stale
+            os.replace(prior, stale)
+            print(f'[{name}] {u.status}: the earlier report {prior} renamed {stale}', flush=True)
     print(f'{GP.BACKFILL_STAGE}: ' + '; '.join(f'{k} {v}' for k, v in sorted(counts.items()))
           + ('' if write else ' (report only)'), flush=True)
     if run.dry_run:
         return dry_exit(run, 'unit(s)')
     return None
+
+
+def _stale_name(path):
+    """Where a gate backfill's earlier report goes when a rerun does not accept the unit: <path>.stale-<UTC>."""
+    return f'{path}.stale-{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}'
 
 
 def per_hour_seed_names():
