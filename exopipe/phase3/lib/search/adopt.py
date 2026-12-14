@@ -11,7 +11,8 @@ WHAT THE OVERLAY HOLDS (design (b); deep_step.overlay_allowed lists the paths):
                      overlay (ADOPT_ROOT/<name>, also in a report-only copy, so the report is the overlay's bytes) and its
                      files' sha1s, the adopted nights (the archived frames' nights), the code's commit, a summary;
   reproduction.json  every comparison below with its counts, each population's median as searched and as recorded, the
-                     beam areas, and the nights data_decisions excludes now that still have a frame or catalog row (the
+                     nights of each population data_decisions excludes now (excluded_now: kept in it, listed), the beam
+                     areas, and the nights data_decisions excludes now that still have a frame or catalog row (the
                      judge-again removes those rows: exclusion is absolute);
   transients/Run_<label>/frame_noise.csv     one row per archived frame (removal_rules.FRAME_NOISE_COLS): noise_jy = the
                      frame's IMGRMS; admitted = an image-ledger row of a night the search did not refuse from its Stokes'
@@ -51,7 +52,8 @@ THE REPRODUCTION GATE (design (a), "What the reproduction gate compares"; any mi
                 reproduced (production never recorded it) and must be usable (removal_rules.table_noise_usable);
   6 archive     the sha1 of every archived record file (removal_rules.archived_records) is the same before and after.
 
-THE POPULATION RULE PENDING GREGG: ADOPT_POPULATION_DROPS_EXCLUDED and recorded_nights, below.
+THE POPULATION RULE (Gregg 2026-12-14, R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT):
+ADOPT_POPULATION_DROPS_EXCLUDED and recorded_nights, below.
 """
 import csv
 import io
@@ -69,15 +71,16 @@ KINDS = ('record', 'frames', 'admission', 'unplaced', 'changed-since', 'membersh
          'population-mismatch', 'below-minimum-with-refusals', 'population-thinned', 'v-noise-rule', 'table', 'table-noise',
          'archive-changed', 'content-test', 'written-once', 'allowance')
 
-# THE POPULATION AN OVERLAY RECORDS - PENDING GREGG (design (d) "Step 0 result" and (e); the refactor chat's step 2 brief,
-# 2026-12-14, contract (2)). 78 units (39 cells x I, V) hold 2025-10-15 in the beam population their search judged by, and
-# data_decisions excludes that night now. Exclusion is absolute, but the night's beam is part of the median the search
-# recorded its refusals with. The reproduction gate compares against the population AS SEARCHED (always); what the overlay
-# RECORDS for the appends (gate_population.csv, the V noise rule's median, the frame_noise.csv population) is this one
-# function's choice: True = the nights excluded now are left out and each median is taken again over the rest (an append's
-# reader, gate_population.frozen_beam, refuses a population holding a night excluded now); False = the population as
-# searched. Both medians go to reproduction.json. Change only on Gregg's decision.
-ADOPT_POPULATION_DROPS_EXCLUDED = True
+# THE POPULATION AN OVERLAY RECORDS - ruled by Gregg 2026-12-14, ledger R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-
+# EXCLUDED-SINCE-AS-BUILT (design (d) "Step 0 result" and (e)). Verbatim: "2. Keep all 72 cells' statistics as built. Those
+# nights are representative of conditions that we will see going forward." 78 units (39 cells x I, V) hold 2025-10-15 in
+# the beam population their search judged by, and data_decisions excludes that night now. The overlay records each
+# population AS SEARCHED (gate_population.csv, the V noise rule's median, the frame_noise.csv population), the nights
+# excluded now included and listed in reproduction.json (excluded_now); such a night never enters a co-add, a search or a
+# served product (the judge-again removes its frame and catalog rows). The reproduction gate compares against the
+# populations as searched (always). True would leave the nights excluded now out and take each median again over the rest
+# (reproduction.json keeps both medians either way).
+ADOPT_POPULATION_DROPS_EXCLUDED = False
 
 
 class Refused(RuntimeError):
@@ -89,7 +92,7 @@ class Refused(RuntimeError):
 
 def recorded_nights(nights, excluded):
     """The nights of a population as searched that the overlay records (ADOPT_POPULATION_DROPS_EXCLUDED; the one place the
-    rule pending Gregg is applied - beam, V noise rule and table populations alike). ``excluded(date)`` = data_decisions now."""
+    population rule is applied - beam, V noise rule and table populations alike). ``excluded(date)`` = data_decisions now."""
     if ADOPT_POPULATION_DROPS_EXCLUDED:
         return sorted(d for d in nights if not excluded(d))
     return sorted(nights)
@@ -318,7 +321,8 @@ def reconstruct(att, cell, stokes, cell_dir, admitted, excluded, beam_area, adop
     rep = dict(archived_attempt=att, cell=cell, stokes=stokes, overlay=os.path.join(adopt_root, name),
                rules=dict(rules='adopted', version=RR.ADOPTED_VERSION),
                population_drops_excluded=ADOPT_POPULATION_DROPS_EXCLUDED,
-               population_rule='pending Gregg (adopt.ADOPT_POPULATION_DROPS_EXCLUDED): the nights data_decisions excludes now '
+               population_rule='R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT '
+                               '(adopt.ADOPT_POPULATION_DROPS_EXCLUDED): the nights data_decisions excludes now '
                                'are ' + ('left out of' if ADOPT_POPULATION_DROPS_EXCLUDED else 'kept in')
                                + ' the populations the overlay records; the reproduction compares the populations as searched')
 
@@ -401,7 +405,8 @@ def reconstruct(att, cell, stokes, cell_dir, admitted, excluded, beam_area, adop
     rep['admission'] = dict(admitted=len(adm_img), skipped={d: skip[d] for d in sorted(skip) if d in resid},
                             masters_admitted=sorted(madm & set(resid)),
                             harvested_rows=sum(len(v) for v in by.values()), population_as_searched=len(pop_s),
-                            population_recorded=len(pop_r), dropped=sorted(set(pop_s) - set(pop_r)))
+                            population_recorded=len(pop_r), dropped=sorted(set(pop_s) - set(pop_r)),
+                            excluded_now=sorted(d for d in pop_s if excluded(d)))
 
     # (3) the beam gate: backfill_attempt (membership and change-time pinning included)
     r, brep = GP.backfill_attempt(att, cell, stokes, cell_dir, factor, min_nights, beam_area, madm, excluded)
@@ -415,6 +420,7 @@ def reconstruct(att, cell, stokes, cell_dir, admitted, excluded, beam_area, adop
     bout = 'applied' if bmed is not None else 'below-minimum'
     rep['beam'] = dict(n_as_searched=len(bn), median_as_searched=float(r[4]) if r[4] else None, outcome_as_searched=r[7],
                        n_recorded=len(brn), median_recorded=bmed, outcome_recorded=bout, dropped=sorted(set(bn) - set(brn)),
+                       excluded_now=sorted(d for d in bn if excluded(d)),
                        refusals=sorted(brep.get('refused_now', [])), first_run=r[10], areas_deg2=areas)
     if bout != r[7]:
         no('population-thinned', f'the beam population recorded ({len(brn)} nights, the nights excluded now left out) gives '
@@ -443,7 +449,7 @@ def reconstruct(att, cell, stokes, cell_dir, admitted, excluded, beam_area, adop
         vsanmed = upper_middle(vv[d] for d in vrn) if len(vrn) >= sanity_min else None
         vout = 'applied' if vsanmed is not None else 'below-minimum'
         rep['v_sanity'].update(n_recorded=len(vrn), median_recorded=vsanmed, outcome_recorded=vout,
-                               dropped=sorted(set(vv) - set(vrn)))
+                               dropped=sorted(set(vv) - set(vrn)), excluded_now=sorted(d for d in vv if excluded(d)))
         if (vsanmed is None) != (vmed is None):
             no('population-thinned', f'the V noise rule\'s population recorded ({len(vrn)} nights) gives the outcome {vout}, '
                                      f'the search\'s was {"applied" if vmed is not None else "below-minimum"} ({len(vv)})')
@@ -522,7 +528,9 @@ def reconstruct(att, cell, stokes, cell_dir, admitted, excluded, beam_area, adop
     summary = dict(frames=len(resid), admitted=len(adm_img), population=len(pop_r), beam=bout, beam_median=bmed,
                    v_sanity=(rep['v_sanity']['outcome_recorded'] if stokes == 'V' else None), vsanmed_jy=vsanmed,
                    tblnoise_jy=m_r, table_rows=len(str_rows), pulsar_decisions=len(tpd), datadecisions=len(ddx),
-                   population_drops_excluded=ADOPT_POPULATION_DROPS_EXCLUDED)
+                   population_drops_excluded=ADOPT_POPULATION_DROPS_EXCLUDED,
+                   excluded_now_in_population=sorted(set().union(*(rep[k]['excluded_now'] for k in ('admission', 'beam', 'v_sanity')
+                                                                   if k in rep))))
     files[RR.ADOPTION_RECORD] = (json.dumps(dict(
         archived_attempt=att, archived_sha1=sha_before, overlay=os.path.join(adopt_root, name),
         overlay_sha1={k: hashlib.sha1(v).hexdigest() for k, v in sorted(files.items())},

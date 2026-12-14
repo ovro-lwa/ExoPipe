@@ -997,7 +997,8 @@ def reproduces_the_archived_attempt(path, cell_dir=None, **ctx):
            if r['stokes'] == S and r['lst'] == lst and r['scope'] == scope and r['date'] not in skip}
     led = [r for r in RR.read_ledger(ard) if r.get('lst') == lst and r.get('scope') == scope and r.get('stokes') == S]
     by = RR.ledger_rms(led, lst, scope).get(S, {})
-    pop = AD.recorded_nights([d for d in img if d not in madm and by.get(d)], excluded)
+    xnow = {'admission': sorted(d for d in img if d not in madm and by.get(d) and excluded(d))}   # each population's nights
+    pop = AD.recorded_nights([d for d in img if d not in madm and by.get(d)], excluded)        # excluded now (listed)
     bad = sorted(d for d, r in fnS.items() if r['admitted'] != str(int(d in img)) or r['population'] != str(int(d in pop)))
     if bad or not img <= set(resid):
         probs.append(f'admitted / population not the image-ledger nights / the recorded population on {bad[:3]}'
@@ -1011,6 +1012,7 @@ def reproduces_the_archived_attempt(path, cell_dir=None, **ctx):
     else:
         bt = r[10]
         rn = AD.recorded_nights([x for x in r[8].split(';') if x], excluded)
+        xnow['beam'] = sorted(x for x in r[8].split(';') if x and excluded(x))
         med = AD.upper_middle(brep['areas'][d] for d in rn) if len(rn) >= mn else None
         want = [str(x) for x in GP.row(lst, scope, 'beam', rn, med, factor, mn, 'applied' if med is not None else 'below-minimum',
                                        'backfill', bt)]
@@ -1035,6 +1037,7 @@ def reproduces_the_archived_attempt(path, cell_dir=None, **ctx):
             probs.append(f'the V median rebuilt from the frames\' IMGRMS ({len(vv)} nights) does not reproduce the sanity_V '
                          f'refusals (rebuilt {sorted(vwant)[:3]}, recorded {sorted({x[2] for x in vrows})[:3]}, off {voff[:3]})')
         vrn = AD.recorded_nights(vv, excluded)
+        xnow['v_sanity'] = sorted(d for d in vv if excluded(d))
         vs = AD.upper_middle(vv[d] for d in vrn) if len(vrn) >= smin else None
         want = [str(x) for x in GP.row(lst, scope, 'v_sanity', vrn, vs, sx, smin, 'applied' if vs is not None else 'below-minimum',
                                        'backfill', bt or '')]
@@ -1085,6 +1088,10 @@ def reproduces_the_archived_attempt(path, cell_dir=None, **ctx):
     if (rep.get('excluded_now_with_rows') or {}).get('frames') != xf \
             or rep.get('population_drops_excluded') is not AD.ADOPT_POPULATION_DROPS_EXCLUDED:
         probs.append(f'reproduction.json: the frames of nights excluded now != {xf}, or another population rule')
+    xbad = sorted(k for k, v in xnow.items() if (rep.get(k) or {}).get('excluded_now') != v)
+    if xbad or (ad.get('reproduction') or {}).get('excluded_now_in_population') != sorted(set().union(*xnow.values())):
+        probs.append(f'reproduction.json: the nights excluded now of the {xbad or "adoption summary"} population(s) are not '
+                     f'listed as {[xnow[k] for k in xbad][:2] or sorted(set().union(*xnow.values()))}')
     if probs:
         return _fail(probs, len(resid))
     return True, len(resid), (f'{cell} {S}: {len(resid)} frames, {len(img)} admitted, population {len(pop)}, '

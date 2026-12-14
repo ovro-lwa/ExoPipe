@@ -278,9 +278,9 @@ def test_accepted_overlay_holds_the_design_files_and_passes_every_content_test()
         assert {r['date'] for r in fn if r['population'] == '1'} == adm
         gp = rows(os.path.join(ov, rdr, GP.FILE))
         beam = [r for r in gp if r['gate'] == 'beam']
-        assert len(beam) == 1 and beam[0]['nights'].split(';') == NIGHTS and beam[0]['n'] == '10' \
-            and float(beam[0]['median']) == sorted(AREA[d] for d in NIGHTS)[5] and beam[0]['basis'] == 'backfill' \
-            and beam[0]['attempt'] == TAG, beam                      # BEAMREF (excluded now) left out; the first run's tag
+        assert len(beam) == 1 and beam[0]['nights'].split(';') == sorted(NIGHTS + [BEAMREF]) and beam[0]['n'] == '11' \
+            and float(beam[0]['median']) == sorted(AREA[d] for d in NIGHTS + [BEAMREF])[5] and beam[0]['basis'] == 'backfill' \
+            and beam[0]['attempt'] == TAG, beam      # BEAMREF (excluded now) kept, as searched (the ruling); the first run's tag
         vs = [r for r in gp if r['gate'] == 'v_sanity']
         if st == 'V':
             assert len(vs) == 1 and vs[0]['n'] == '10' and float(vs[0]['median']) == 0.25 and vs[0]['outcome'] == 'applied', vs
@@ -291,9 +291,13 @@ def test_accepted_overlay_holds_the_design_files_and_passes_every_content_test()
         tpd = rows(os.path.join(ov, rdr, RR.TABLE_PULSAR))
         assert [(r['date'], r['pix_x'], r['pix_y'], r['cut']) for r in tpd] == [(PSR_NIGHT, '6', '6', '0')], tpd
         rp = json.load(open(os.path.join(ov, RR.REPRODUCTION_RECORD)))
-        assert rp['beam']['n_as_searched'] == 11 and rp['beam']['n_recorded'] == 10 and rp['beam']['dropped'] == [BEAMREF] \
+        assert rp['beam']['n_as_searched'] == rp['beam']['n_recorded'] == 11 and rp['beam']['dropped'] == [] \
+            and rp['beam']['excluded_now'] == [BEAMREF] and rp['admission']['excluded_now'] == [] \
             and rp['beam']['median_as_searched'] == rp['beam']['median_recorded'] == 0.11, rp['beam']
-        assert rp['population_drops_excluded'] is True and rp['excluded_now_with_rows'] == {'frames': [], 'catalog': []}
+        assert rp['population_drops_excluded'] is False and rp['excluded_now_with_rows'] == {'frames': [], 'catalog': []} \
+            and 'R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT' in rp['population_rule']
+        assert st == 'I' or rp['v_sanity']['excluded_now'] == [], rp['v_sanity']
+        assert json.load(open(os.path.join(ov, RR.ADOPTION_RECORD)))['reproduction']['excluded_now_in_population'] == [BEAMREF]
         ad = RR.read_adoption(ov)
         assert ad['archived_attempt'] == fx['att'] and ad['overlay'] == os.path.join(S['ADOPT'], fx['name']) \
             and ad['adopted_nights'] == {st: NIGHTS} and RR.overlay_mismatches(ad, ov) == [] \
@@ -491,6 +495,22 @@ def test_backfill_refusals_keep_their_kind():
 
 
 def test_population_thinned_refusals():
+    """Reachable only with ADOPT_POPULATION_DROPS_EXCLUDED = True (ruled False: R-GREGG-20261214-FROZEN-STATISTICS-KEEP-
+    NIGHTS-EXCLUDED-SINCE-AS-BUILT); the switch's other side stays tested."""
+    was = AD.ADOPT_POPULATION_DROPS_EXCLUDED
+    AD.ADOPT_POPULATION_DROPS_EXCLUDED = True
+    try:
+        _population_thinned_refusals()
+    finally:
+        AD.ADOPT_POPULATION_DROPS_EXCLUDED = was
+    fx = make('thin_kept')                                   # as ruled: the same nights excluded now are kept, accepted
+    files = recon(fx, excluded=lambda d: d in {BEAMREF} | set(NIGHTS[:6]))[0]
+    rp = json.loads(files[RR.REPRODUCTION_RECORD])
+    assert rp['beam']['excluded_now'] == sorted({BEAMREF} | set(NIGHTS[:6])) and rp['beam']['n_recorded'] == 11 \
+        and rp['beam']['outcome_recorded'] == 'applied', rp['beam']
+
+
+def _population_thinned_refusals():
     fx = make('thin_beam')                                   # 4 of the 10 recorded nights excluded now: below the minimum
     refused(fx, 'population-thinned', 'the beam population recorded', excluded=lambda d: d in {BEAMREF} | set(NIGHTS[:6]))
     fx = make('thin_v_outcome')                              # the V population recorded below sanity_min, the beam's not
@@ -592,8 +612,10 @@ def test_the_adoption_content_test_recomputes_each_comparison():
         ('pulsar', tpp, lambda r: r[:8] + ['1'] + r[9:], True, 'table_pulsar_decisions.csv'),
         ('datadecisions', ddp, lambda r: r[:2] + ['2021-01-12'] + r[3:], False, 'the datadecisions rows'),
         ('rowtag', ddp, lambda r: r[:3] + [TAG], False, 'row tag(s)'),
-        ('reproduction', RR.REPRODUCTION_RECORD, lambda d: d.update(population_drops_excluded=False), True, 'reproduction.json'),
+        ('reproduction', RR.REPRODUCTION_RECORD, lambda d: d.update(population_drops_excluded=True), True, 'reproduction.json'),
+        ('excluded_now', RR.REPRODUCTION_RECORD, lambda d: d['beam'].update(excluded_now=[]), True, 'nights excluded now of the'),
         ('rules', RR.RULES_RECORD, lambda d: d.update(version='b02-3c'), True, 'adopted at rules version'),
+        ('rules_other', RR.RULES_RECORD, lambda d: d.update(rules='once-in-search', version='b02-3d'), True, 'not adopted at'),
     ]
     assert fc[4] == 'noise_jy' and fc[6] == 'population' and fc[7] == 'tblnoise_jy' and fc[8] == 'vsanmed_jy'
     ok, why = content('adoption', write_overlay(fx, os.path.join(S['W'], 'tampered', 'none'), files), cell_dir=fx['cd'])
@@ -603,7 +625,9 @@ def test_the_adoption_content_test_recomputes_each_comparison():
         ok, why = content('adoption', ov, cell_dir=fx['cd'])
         assert not ok and needle in why and 'overlay:' not in why, (tag, why)
     for tag, fn, needle in (('named', lambda d: d.update(overlay='/elsewhere/' + fx['name']), 'names the overlay'),
-                            ('nights', lambda d: d['adopted_nights']['V'].pop(), 'adopted nights')):
+                            ('nights', lambda d: d['adopted_nights']['V'].pop(), 'adopted nights'),
+                            ('stokes', lambda d: d.update(adopted_nights={'I': d['adopted_nights']['V']}),
+                             "(one Stokes, the attempt's)")):
         ov = write_overlay(fx, os.path.join(S['W'], 'tampered', tag))
         p = os.path.join(ov, RR.ADOPTION_RECORD)
         d = json.load(open(p))
@@ -684,7 +708,7 @@ def parsed(argv):
     return sp.parse_args(argv)
 
 
-def stage(fx, case, write=False, commit='0123abcd', extra=(), run_reconstruct=None):
+def stage(fx, case, write=False, commit='0123abcd', extra=(), run_reconstruct=None, dry_run=False):
     """deep_step.run of `search --tier deep --stages adopt --cells CELL --stokes <S>` (cli.main's allowance key set as it sets
     it) on the fixture: (return code or the Refusal, the run, its out)."""
     from exopipe.phase3 import cli
@@ -692,7 +716,7 @@ def stage(fx, case, write=False, commit='0123abcd', extra=(), run_reconstruct=No
     args = parsed(['--tier', 'deep', '--stages', 'adopt', '--cells', CELL, '--stokes', fx['st'], '--out', out, '--cores', 'none']
                   + (['--adopt-write'] if write else []) + list(extra))
     cli._set_allow_key(CFG, cli._adopt_key('search', args))
-    run = record.Run('search', ['test'], out, CFG, dry_run=False)
+    run = record.Run('search', ['test'], out, CFG, dry_run=dry_run)
     run.commit = commit
     real = (DS.resolve_published, DS.roots_table, AD.reconstruct)
     DS.resolve_published = lambda cell, st, o: fx['att'] if (cell, st) == (CELL, fx['st']) else None
@@ -721,6 +745,12 @@ def _no_tmp(d):
 
 def test_stage_report_only_writes_the_reconstruction_under_out_and_replaces_an_earlier_report():
     fx = make('st_report')
+    for w in (False, True):     # --dry-run: the reconstruction only, nothing written (no output: no-input, as gate_backfill's)
+        rc, run, out = stage(fx, f'st_dry_{int(w)}', write=w, dry_run=True)
+        u = _unit(run)
+        assert rc == 0 and u.status == 'no-input' and u.meta['adopt']['kind'] == 'accepted' \
+            and any('dry run' in str(n) for n in u.notes) and not os.path.exists(os.path.join(out, 'adopt')) and not os.path.exists(os.path.join(S['ADOPT'], fx['name'])), \
+            (w, rc, u.status, getattr(u, 'reason', ''))
     rc, run, out = stage(fx, 'st_report')
     u = _unit(run)
     dst = os.path.join(out, 'adopt', fx['name'])
@@ -782,6 +812,13 @@ def test_stage_write_needs_the_entered_key_a_clean_tree_no_override_and_writes_o
         finally:
             CFG.overrides = ovr
         assert isinstance(rc, Refusal) and 'overridden' in str(rc) and not os.path.exists(dst), rc
+        real_dev = DS.comparison_deviations
+        DS.comparison_deviations = lambda: ['search_detect.BEAM_GATE_ON=False']
+        try:
+            rc, run, _o = stage(fx, 'st_write_comparison', write=True)
+        finally:
+            DS.comparison_deviations = real_dev
+        assert isinstance(rc, Refusal) and 'COMPARISON key(s) off' in str(rc) and not os.path.exists(dst), rc
         rc, run, _o = stage(fx, 'st_write_ok', write=True)
         assert rc == 0 and _unit(run).status == 'done' and os.path.isdir(dst) and _no_tmp(S['ADOPT']), rc
         res = all_content(dst, fx)
