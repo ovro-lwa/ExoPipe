@@ -994,6 +994,45 @@ def test_merge_refusal_record_keeps_extraction_rows():
     assert r['status'] == 'done' and any('content test PASS' in h for h in r['meta'].get('merge_refresh', [])), r['meta']
 
 
+def test_merge_widens_a_ledger_header_that_extends_another():
+    """Mixed gate-ledger headers (review of v2 PR 232, finding 1): a 10-minute cell's ledger upgraded by a per-hour append has
+    the 10 bright-parent-table columns more than a cell not appended; production's p3s3_merge.py wrote the FIRST attempt's
+    header over every attempt's rows (38 fields under 28 columns; p3s2_conform's dedup then raised on DictReader's list of
+    extra fields). The REAL merge (exopipe_ops, 2026-12-14): a header that extends another gives the wider header and the
+    narrower attempts' rows the added columns empty, whichever attempt comes first (V before I, published order); a header
+    that neither extends nor is a prefix of the merged one REFUSES before the merged ledger is written."""
+    extra = [f'tbl_{k}' for k in range(10)]
+
+    def attempt(cell, st):
+        rd = [r for r in glob.glob(f'{T}/collect/*/attempts/*/transients/Run_{LABEL}') if f'/{cell}_{st}_' in r]
+        assert len(rd) == 1, (cell, st, rd)
+        return rd[0]
+    for cell, st in (('05h_23MHz', 'I'), ('05h_Full', 'V')):      # the last attempt merged, then the first
+        make_world()
+        rd = attempt(cell, st)
+        led = rows(f'{rd}/v_deep_ledger.csv')
+        for i, x in enumerate(led):
+            x.update({k: f'{k}:{i}' for k in extra})
+        write_csv(f'{rd}/v_deep_ledger.csv', LED_COLS + extra, led)
+        cli('--stages', 'preflight,harvest,merge', expect=0)
+        with open(f'{U}/v_deep_ledger.csv', newline='') as f:
+            raw = list(csv.reader(f))
+        assert raw[0] == LED_COLS + extra, (cell, st, raw[0])
+        assert {len(r) for r in raw[1:]} == {len(raw[0])}, (cell, st, sorted({len(r) for r in raw[1:]}))
+        m = rows(f'{U}/v_deep_ledger.csv')
+        mine = [x for x in m if (x['scope'], x['stokes']) == (cell.split('_', 1)[1], st)]
+        assert len(mine) == len(led) and len(m) > len(led), (cell, st, len(mine), len(led), len(m))
+        assert all(x[k] for x in mine for k in extra), ('the wide attempt lost its added values', cell, st)
+        assert not [x for x in m if x not in mine and any(x[k] for k in extra)], ('a narrow row not padded empty', cell, st)
+    make_world()
+    rd = attempt('05h_23MHz', 'I')
+    led = rows(f'{rd}/v_deep_ledger.csv')
+    write_csv(f'{rd}/v_deep_ledger.csv', [{'lst': 'scope', 'scope': 'lst'}.get(c, c) for c in LED_COLS], led)
+    cli('--stages', 'preflight,harvest,merge', expect=2)
+    r = rec(f'{LABEL}.merge')
+    assert r['status'] == 'refused' and 'neither extends nor is a prefix' in r['reason'], (r['status'], r['reason'][:400])
+
+
 def test_b02_check_mode_in_the_chain():
     """B-02 steps 2 and 4 in the chain: under the ruled catalog_conform.MODE 'check' the pulsar stage runs between the merge
     and the check and refuses a run whose attempts were not searched under the once-in-search rules (the synthetic run's
@@ -1497,6 +1536,7 @@ ORDER = ['test_help_and_dry_run', 'test_b30_code_identity_gate_refuses_a_stub_ro
          'test_b30_unharvested_merge',
          'test_qa_percentiles_refuse_a_table_without_counts',
          'test_merge_refresh_replaces_a_changed_attempt', 'test_merge_refusal_record_keeps_extraction_rows',
+         'test_merge_widens_a_ledger_header_that_extends_another',
          'test_size_rule_in_the_chain', 'test_full_band_in_the_chain', 'test_b30_identity_pre_check',
          'test_b30_ephem_pre_check', 'test_b02_check_mode_in_the_chain', 'test_b02_check_chain_to_conform',
          'test_binding_against_production_and_a_mismatch', 'test_grouping_design_b_in_the_chain',

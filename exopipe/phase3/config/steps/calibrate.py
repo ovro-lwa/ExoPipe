@@ -274,7 +274,7 @@ class calibrate_template_k(_Section):
     SNR_KEY = 'snr_true'           # (a) injected S/N on the uniform rms (the deep definition, ledger 2285); kinj_deep.py:105
     BOOTSTRAP_N = 400              # resamplings for the 16-84 per cent interval; kinj_deep.py:110
     BOOTSTRAP_SEED = 1             # kinj_deep.py:108
-    K_BOUNDS = (0.0, 5.0)          # open interval; gate G16; sublst_fit_positions.py:148-151
+    K_BOUNDS = (0.0, 5.0)          # open interval; gate G16; sublst_fit_positions.py:167-170
     REPORT_DECIMALS = 3            # K is ratified to 3 decimals (fitting.K_TEMPLATE); kinj_deep.py:116
     # orientation of the template beam the trials were measured with (gate G17 compares it with fitting.TEMPLATE_BEAM_ORIENTATION):
     TRIALS_ORIENTATION = {'deep': 'wcs'}   # the stored trials of tables.K_RECORDS['deep'] (kcal_d5_20261013: fixed template clv15 44f0155, un-mirrored axis projection, deep_forced_kcal_20261013/kinj_deep.py:34; ledger 2322). The 2026-10-11 trials were 'legacy-mirrored' (ledger 2291)

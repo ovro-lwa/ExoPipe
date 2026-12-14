@@ -1576,11 +1576,13 @@ def frame_rel(label, r):
 
 def cutout_check(d, w, cut_path, ra, dec):
     """'' when the search's own residual cutout of this detection equals the frame's pixels at its location (NaN as 0,
-    value for value) and the detection's peak pixel is the cutout's centre (+- 1 px); else the reason (SFP:74-99).
+    value for value) and the detection's peak pixel is the cutout's centre (+- 1 px); else the reason (SFP:74-119).
     The cutout's grid is placed on the frame's through its CENTRE pixel, where the detection is, not through its corner
     (0, 0) as SFP does: a detection near the horizon has a cutout whose corner lies off the sky, where the projection gives
     no position (NaN), and SFP's int(round(NaN)) raised (10h Red I 2026-12-12, per-hour scratch run 2026-12-14). On a grid
-    that is the frame's, both give the same offset."""
+    that is the frame's, both give the same offset. The centre fixes the grid's offset only, so its scale and orientation
+    are tested too: a step of s = max(1, half the cutout's half-width) pixels along each cutout axis (either direction,
+    else one pixel, the first on the sky) must be the same step on the frame (review of PR 232, finding 4)."""
     import numpy as np
     from astropy.io import fits
     from astropy.wcs import WCS
@@ -1598,6 +1600,18 @@ def cutout_check(d, w, cut_path, ra, dec):
     xci, yci = int(round(xc)), int(round(yc))
     if not (abs(xc - xci) < 1e-3 and abs(yc - yci) < 1e-3):
         return f'cutout grid is not the frame grid (offset {xc - xci:+.4f}, {yc - yci:+.4f} px)'
+    s = max(1, min(cx, cy) // 2)                            # the grid's scale and orientation (the centre fixes its offset only)
+    for ex, ey in ((1, 0), (0, 1)):
+        for sg in (s, -s, 1, -1):
+            r2, d2 = [float(v) for v in wc.pixel_to_world_values(cx + sg * ex, cy + sg * ey)]
+            x2, y2 = [float(v) for v in w.world_to_pixel_values(r2, d2)]
+            if math.isfinite(x2) and math.isfinite(y2):
+                break
+        else:
+            return f'the cutout grid cannot be tested along its axis {1 if ex else 2}: no step from its centre is on the sky'
+        if not (abs(x2 - xc - sg * ex) < 1e-3 and abs(y2 - yc - sg * ey) < 1e-3):
+            return (f'cutout grid is not the frame grid (a step of {sg * ex}, {sg * ey} px on the cutout is '
+                    f'{x2 - xc:+.4f}, {y2 - yc:+.4f} px on the frame)')
     xi, yi = xci - cx, yci - cy
     H, W = d.shape
     ref = np.full((ny, nx), np.nan)
