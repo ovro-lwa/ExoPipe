@@ -614,6 +614,9 @@ def test_the_adoption_content_test_recomputes_each_comparison():
         ('rowtag', ddp, lambda r: r[:3] + [TAG], False, 'row tag(s)'),
         ('reproduction', RR.REPRODUCTION_RECORD, lambda d: d.update(population_drops_excluded=True), True, 'reproduction.json'),
         ('excluded_now', RR.REPRODUCTION_RECORD, lambda d: d['beam'].update(excluded_now=[]), True, 'nights excluded now of the'),
+        ('xframes', RR.REPRODUCTION_RECORD, lambda d: d['excluded_now_with_rows'].update(frames=[NIGHTS[0]]), True,
+         'the frames of nights excluded now'),
+        ('fn_stokes', fnp, lambda r: r[:2] + ['I'] + r[3:] if r[3] == NIGHTS[0] else r, True, 'distinct nights of V'),
         ('rules', RR.RULES_RECORD, lambda d: d.update(version='b02-3c'), True, 'adopted at rules version'),
         ('rules_other', RR.RULES_RECORD, lambda d: d.update(rules='once-in-search', version='b02-3d'), True, 'not adopted at'),
     ]
@@ -639,6 +642,16 @@ def test_the_adoption_content_test_recomputes_each_comparison():
     ov = _tampered(fx, 'missing', gpp, None)
     ok, why = content('adoption', ov, cell_dir=fx['cd'])
     assert not ok and 'missing' in why and GP.FILE in why, why
+    fi = make('ct_vrow_i', st='I')                         # a v_sanity row in a Stokes I overlay
+    ov = write_overlay(fi, os.path.join(S['W'], 'tampered', 'vrow_i'))
+    with open(os.path.join(ov, gpp), newline='') as fh:
+        rr = list(csv.reader(fh))
+    assert len(rr) == 2 and rr[1][2] == 'beam', rr
+    with open(os.path.join(ov, gpp), 'w', newline='') as fh:
+        csv.writer(fh).writerows(rr + [rr[1][:2] + ['v_sanity'] + rr[1][3:]])
+    _resha(ov)
+    ok, why = content('adoption', ov, cell_dir=fi['cd'])
+    assert not ok and 'a v_sanity row in a Stokes I overlay' in why, why
     ok, why = content('adoption', write_overlay(fx, os.path.join(S['W'], 'tampered', 'nocell')), cell_dir=fx['cd'] + '_gone')
     assert not ok and 'are not readable here' in why, why
     ov = write_overlay(fx, os.path.join(S['W'], 'tampered', 'extra'))
@@ -663,10 +676,14 @@ def test_the_adoption_content_test_recomputes_each_comparison():
             ('str', 'search_table_record.csv', lambda r: r[:9] + [str(1 - int(r[9]))] + r[10:] if r[3] == NIGHTS[1] and r[6] == '2'
              else r, 'table verdicts not given again'),
             ('sanv', os.path.join('refusals', f'{CELL}_sanity_V_excluded.csv'), lambda r: r[:4] + ['260.0'] + r[5:],
-             'does not reproduce the sanity_V')):
+             'does not reproduce the sanity_V'),
+            ('str_rms', 'search_table_record.csv', lambda r: r[:11] + [repr(float(r[11]) + 1e-4)] + r[12:] if r[3] == NIGHTS[1]
+             else r, 'frame_rms_jy not the frame\'s IMGRMS'),
+            ('beamrow', os.path.join('refusals', f'{CELL}_beam_excluded.csv'), lambda r: r[:3] + ['9.99'] + r[4:],
+             'the beam reconstruction refuses')):
         fa = make(f'ct_arch_{tag}')
         ov = write_overlay(fa, os.path.join(S['W'], 'tampered', f'arch_{tag}'))
-        _edit_rows(os.path.join(fa['rd'], rel), fn, header=(tag == 'str'))
+        _edit_rows(os.path.join(fa['rd'], rel), fn, header=tag.startswith('str'))
         ok, why = content('adoption', ov, cell_dir=fa['cd'])
         assert not ok and needle in why and 'archive:' in why, (tag, why)
     # the frames, recomputed: a frame's IMGRMS no longer the overlay's (the archived frame rewritten)
