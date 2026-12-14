@@ -1093,7 +1093,6 @@ def st_store(ctx, s, plan):
     if os.path.lexists(rep):
         shutil.rmtree(rep)
     os.makedirs(rep)
-    from concurrent.futures import ThreadPoolExecutor
 
     def one(cell):
         a = [cell, os.path.join(rep, '%s.csv' % cell)]
@@ -1102,7 +1101,8 @@ def st_store(ctx, s, plan):
         r = T.call(ctx, s, ctx.opsc('snapshot_store_repair.py'), a, 'py36', log=os.path.join(rep, '%s.log' % cell),
                    cwd=ctx.L)
         return cell, r
-    with ThreadPoolExecutor(c.LIST_PARALLEL) as ex:
+    from exopipe.phase3.core.runner import UnitPool
+    with UnitPool(c.LIST_PARALLEL) as ex:
         results = list(ex.map(one, [os.path.basename(p)[5:-4] for p in stores]))
     failed = [cl for cl, r in results if not r.ok]
     if failed:
@@ -1161,7 +1161,6 @@ def st_prefit(ctx, s, plan):
         return
     if not os.path.exists(ctx.S):
         refuse('prefit: no combined store %s (run the store stage)' % ctx.S)
-    from concurrent.futures import ThreadPoolExecutor
     ok, it = False, 0
     ndet = nload = 0
     per = {}
@@ -1177,7 +1176,8 @@ def st_prefit(ctx, s, plan):
                                    '--prefit-list-only']
             return cell, T.call(ctx, s, ctx.chain_py, a, 'py36', env=ctx.chain_env(), log=os.path.join(d, '%s.log' % cell),
                                 cwd=ctx.W)
-        with ThreadPoolExecutor(c.LIST_PARALLEL) as ex:
+        from exopipe.phase3.core.runner import UnitPool
+        with UnitPool(c.LIST_PARALLEL) as ex:
             res = list(ex.map(one, ctx.cells))
         failed = [cl for cl, r in res if not r.ok]
         if failed:

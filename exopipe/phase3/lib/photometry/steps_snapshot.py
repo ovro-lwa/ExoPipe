@@ -27,7 +27,6 @@ import json
 import os
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 from exopipe.phase3.core import cells as C
 from exopipe.phase3.core import placement
@@ -349,7 +348,8 @@ def measure_cell(run, args, cell, bands, files, root, stage1, man_name, targets=
             res, text = K.call(u, 'measure_snapshot', argv, 'snapshot', 'snapshot_measure', run,
                                'measure_%s_%s.log' % (cell, b), env_extra=K.adhoc_env(targets), threads=args.threads)
             out[b] = (res, text)
-        with ThreadPoolExecutor(max_workers=max(1, procs)) as ex:
+        from exopipe.phase3.core.runner import UnitPool
+        with UnitPool(max_workers=max(1, procs)) as ex:
             list(ex.map(one, withc))
         bad, crashed = [], []
         for b in withc:

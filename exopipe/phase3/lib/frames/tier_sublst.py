@@ -335,10 +335,10 @@ def try_resume(run, args, name, inputs, admitted):
 def parallel(fn, items, workers):
     """fn(item) for every item, ``workers`` at a time (threads: the work is in engine subprocesses). A unit's error is in
     its record already; it is printed and the others go on."""
-    from concurrent.futures import ThreadPoolExecutor
+    from exopipe.phase3.core.runner import UnitPool
     if not items:
         return
-    with ThreadPoolExecutor(max_workers=max(1, min(int(workers or 1), len(items)))) as ex:
+    with UnitPool(max_workers=max(1, min(int(workers or 1), len(items)))) as ex:
         futs = [ex.submit(fn, it) for it in items]
         for f in futs:
             try:

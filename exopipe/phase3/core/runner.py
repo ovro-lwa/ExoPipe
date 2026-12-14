@@ -91,6 +91,66 @@ import tempfile
 import time
 
 from exopipe.phase3.core.record import UPSTREAM_ENV
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
+# Set by the CLI's SIGTERM handler BEFORE it ends the step's children (cli._sigterm_interrupts; cleared when the handler is
+# installed): from then on no UnitPool unit starts, and no thread but the main one starts a child (refuse_if_interrupted).
+STEP_INTERRUPTED = threading.Event()
+
+
+class StepInterrupted(KeyboardInterrupt):
+    """Raised in a unit thread once the step was interrupted (STEP_INTERRUPTED): a unit not started, a child not launched.
+    A KeyboardInterrupt: a unit's record ends 'interrupted' (record.py), and the steps' `except Exception` loops let it pass
+    (an ordinary exception would be printed or recorded as the unit's error and the loop would go on)."""
+
+
+def refuse_if_interrupted(what):
+    """Raises StepInterrupted when the step was interrupted and this is not the main thread: called by core.legacy.run just
+    before it starts its child, so a unit that was before its child at the SIGTERM (waiting for a lease, preparing its
+    inputs) does not start one after the handler has ended the step's children (the handler stops when it finds none
+    live, and a child started later would run to its end while the pool's exit waits). The main thread is exempt: once
+    Terminated was raised there it runs the rollbacks, which may start children. Left open: a thread past this check and
+    not yet forked when the handler sets the flag (microseconds; the handler's second pass after the rollbacks ends it)."""
+    if STEP_INTERRUPTED.is_set() and threading.current_thread() is not threading.main_thread():
+        raise StepInterrupted(f'the step was interrupted (SIGTERM): {what} not started')
+
+
+class UnitPool(ThreadPoolExecutor):
+    """The thread pool of a step's units (each thread waits on its unit's child processes): a unit not yet started when the
+    step is interrupted never starts. On lwacalim07, 2026-12-14, ONE SIGTERM to `search --tier sublst --workers 2` ended
+    the running unit's engine child, the unit was recorded as an error, and its thread STARTED THE NEXT UNIT with a new
+    engine child; only a second SIGTERM stopped the step, and that engine was left running. The cause: while the SIGTERM
+    handler ends the step's children, before it raises Terminated (cli._sigterm_interrupts), a worker thread whose child it
+    ended takes the next queued unit. Here every unit checks STEP_INTERRUPTED, which the handler sets first, before it
+    starts; a unit skipped so raises StepInterrupted and runs none of its code. Also: on Python 3.8 the exit of a
+    ``with ThreadPoolExecutor(...)`` block waits for EVERY queued item whatever the exception (shutdown(cancel_futures=True)
+    is 3.9's; ``map`` cancels its own queued items when the exception passes through its iterator, a submit loop does
+    not): an exception leaving the block cancels every unit not yet started, and one a thread takes meanwhile does not
+    start, so the exit waits only for the running ones. A running unit that had not yet started its child at the SIGTERM
+    is stopped at the launch (refuse_if_interrupted, in core.legacy.run). tests/test_unit_pool.py"""
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self._unit_futures = []
+        self._unit_stop = False
+
+    def submit(self, fn, *a, **k):      # ThreadPoolExecutor.map submits through self.submit: its items are units too
+        def unit(*a, **k):
+            if self._unit_stop or STEP_INTERRUPTED.is_set():
+                raise StepInterrupted('the step was interrupted before this unit started')
+            return fn(*a, **k)
+        f = super().submit(unit, *a, **k)
+        self._unit_futures.append(f)
+        return f
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is not None:
+            self._unit_stop = True
+            for f in self._unit_futures:
+                f.cancel()              # False (and no effect) for a unit already running or done
+        return super().__exit__(exc_type, exc, tb)
+
 
 CELLS_REFUSED = 'cells-refused'         # a chain item (or step) that went on past refused cells: complete with refusals, not done
 # a chain step refused ONLY because it may not yet write production (cli._guard_out: its --out is under a production root and

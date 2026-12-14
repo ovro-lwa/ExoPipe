@@ -461,10 +461,10 @@ def pool_map(fn, items, workers, run=None, name_of=None):
     """fn(item) for every item, ``workers`` at a time (threads: every unit's work is a child process). A unit's error is in
     its record already; it is printed and the others go on. An exception raised BEFORE the item's unit opened (input
     discovery, resume check) is recorded as that unit's error (run + name_of(item)), never only printed."""
-    from concurrent.futures import ThreadPoolExecutor
+    from exopipe.phase3.core.runner import UnitPool
     if not items:
         return
-    with ThreadPoolExecutor(max_workers=max(1, int(workers))) as ex:
+    with UnitPool(max_workers=max(1, int(workers))) as ex:
         for it, f in [(it, ex.submit(fn, it)) for it in items]:
             try:
                 f.result()
@@ -756,7 +756,7 @@ def budget_map(fn, items, charge_of, mem_budget_gb, max_units, run=None, name_of
       one is printed, not raised.
     - An interrupt (KeyboardInterrupt: the caller's, or one an item raised) is raised at once: budget_map starts no new
       item and waits for the running ones. (pool_map, the fixed pool, drains its queue on an interrupt as it always did.)"""
-    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+    from concurrent.futures import FIRST_COMPLETED, wait
     if not items:
         return
     charges = [float(charge_of(it)) for it in items]
@@ -780,7 +780,8 @@ def budget_map(fn, items, charge_of, mem_budget_gb, max_units, run=None, name_of
 
     first, told, running = None, False, {}
     try:
-        with ThreadPoolExecutor(max_workers=cap) as ex:
+        from exopipe.phase3.core.runner import UnitPool
+        with UnitPool(max_workers=cap) as ex:
             try:
                 while order or running:
                     # the charges of the running items, summed anew: exactly 0 when nothing runs (frame-scaled charges

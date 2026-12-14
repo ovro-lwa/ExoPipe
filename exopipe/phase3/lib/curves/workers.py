@@ -29,7 +29,7 @@ Outcome of one (subband, Stokes) process (``classify``):
 import os
 import re
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from exopipe.phase3.core.runner import UnitPool
 
 SCRIPT = 'phase3_snapshot_lightcurves.py'
 # RuntimeError messages of the extractor -> the gate they are (spec curves.md section 5)
@@ -157,7 +157,7 @@ def run_all(specs, procs, unit=None, on_done=None):
     """Extract every subband, ``procs`` subbands at a time; {subband: {stokes: outcome}}. The child calls and their code
     fingerprints are added to the unit record (meta 'legacy_calls', 'legacy_code'), as core.legacy.run(unit=u) does."""
     out = {}
-    with ThreadPoolExecutor(max_workers=max(1, int(procs))) as ex:
+    with UnitPool(max_workers=max(1, int(procs))) as ex:
         futs = {ex.submit(extract_subband, s): s['subband'] for s in specs}
         for fut in futs:
             sb = futs[fut]

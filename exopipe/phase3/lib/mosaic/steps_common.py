@@ -552,7 +552,6 @@ def run_tasks(tasks, lane_sets, task_dir, label='task'):
     result is the worker's JSON plus 'rc', 'wall_s', 'legacy_code' (sha1 of the child's imported legacy/exopipe files)."""
     import queue
     import threading
-    from concurrent.futures import ThreadPoolExecutor
     from exopipe.phase3.core import legacy
     os.makedirs(task_dir, exist_ok=True)
     free = queue.Queue()
@@ -590,7 +589,8 @@ def run_tasks(tasks, lane_sets, task_dir, label='task'):
         finally:
             free.put(cores)
 
-    with ThreadPoolExecutor(max_workers=max(1, len(lane_sets))) as ex:
+    from exopipe.phase3.core.runner import UnitPool
+    with UnitPool(max_workers=max(1, len(lane_sets))) as ex:
         list(ex.map(one, tasks))
     return results
 

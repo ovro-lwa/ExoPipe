@@ -190,6 +190,8 @@ def run(target, args=(), python='default', module=False, env=None, cwd=None, log
             lf.flush()
             start = os.lseek(lf.fileno(), 0, os.SEEK_CUR)
         try:
+            from exopipe.phase3.core.runner import refuse_if_interrupted
+            refuse_if_interrupted(f'the child {target}')     # an interrupted step's unit threads start no child
             p = subprocess.run(argv, stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=cwd, env=child,
                                timeout=timeout, preexec_fn=(lambda: os.nice(int(nice))) if nice else None)
             rc = p.returncode

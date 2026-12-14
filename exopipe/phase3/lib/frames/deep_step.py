@@ -310,8 +310,8 @@ def _parallel(ctx, plans, fn):
         for p in plans:
             _guarded(fn, ctx, p)
         return
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=ctx.workers) as ex:
+    from exopipe.phase3.core.runner import UnitPool
+    with UnitPool(max_workers=ctx.workers) as ex:
         list(ex.map(lambda p: _guarded(fn, ctx, p), plans))
 
 

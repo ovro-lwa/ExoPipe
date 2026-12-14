@@ -20,7 +20,7 @@ import json
 import os
 import re
 import subprocess
-from concurrent.futures import ThreadPoolExecutor
+from exopipe.phase3.core.runner import UnitPool
 
 from exopipe.phase3.core import cells as C
 from exopipe.phase3.core import placement, record
@@ -565,7 +565,7 @@ def stage_measure(run, args):
             pass
     workers = args.workers or min(len(shards), max(1, len(os.sched_getaffinity(0))))
     n0 = len(run.units)
-    with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+    with UnitPool(max_workers=max(1, workers)) as ex:
         list(ex.map(one, shards))
     return run.units[n0:]
 

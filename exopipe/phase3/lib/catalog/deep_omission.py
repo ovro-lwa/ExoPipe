@@ -2025,7 +2025,6 @@ def rejudge_runs(runs, dec_path, proto, card2, work, u=None, elev=None, samples=
     catalogs each run was re-judged on). G9 a child that refused (a self-check: the chain not reproduced, served_tiers.csv not
     reproduced, the record incomplete) or failed. ``samples``: samples_gate(runs), which run_snapshot calls first of all (G9b);
     without it the gate runs here, before any child."""
-    from concurrent.futures import ThreadPoolExecutor
     from exopipe.phase3.core import legacy
     from exopipe.phase3.lib.catalog import run_samples as RS
     c = _c()
@@ -2059,7 +2058,8 @@ def rejudge_runs(runs, dec_path, proto, card2, work, u=None, elev=None, samples=
         r, jp, res, log = j
         return legacy.run(script, [jp], python=c.REJUDGE_PYTHON, log=log, unit=u, timeout=c.REJUDGE_TIMEOUT_S,
                           refusal_codes=(2,))
-    with ThreadPoolExecutor(max(1, min(int(c.REJUDGE_PROCS), len(jobs) or 1))) as ex:
+    from exopipe.phase3.core.runner import UnitPool
+    with UnitPool(max(1, min(int(c.REJUDGE_PROCS), len(jobs) or 1))) as ex:
         results = list(ex.map(one, jobs))
     rej = Rejudged()
     rej.samples = collections.OrderedDict((batch_tag(r), samples[r]) for r in runs)
