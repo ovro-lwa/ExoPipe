@@ -478,7 +478,7 @@ class search_sublst(_Section):
     FIT_FUNCTION = 'core'                   # 'core' = core.fitting.detection_position(tier='sublst'; K = fitting.K_TEMPLATE[sublst,S]);
                                             # 'legacy' = exopipe_ops deep_forced_radio.detection_position in place with the same K
                                             # (spec Q11: the two differ only in the observatory latitude, 37.23977727 vs 37.2398 deg)
-    FIT_NPROC = 16                          # processes over frames; SFP:159 (--nproc default)
+    FIT_NPROC = 16                          # processes over frames; SFP:179 (--nproc default)
     SEARCH_THREADS = 4                      # threads of the engine's per-frame reads from Lustre (the first read of every
                                             # window, the search-tier gate's stage-1 rms); DEEP_SEARCH_THREADS. Speed only:
                                             # results are applied in the serial order; 1 = production's serial loops. Kept at 4:

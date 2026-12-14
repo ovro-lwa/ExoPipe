@@ -326,6 +326,117 @@ def test_header_gate_refuses_where_the_engine_append_would():
         shutil.rmtree(root, ignore_errors=True)
 
 
+def test_seed_upgrades_an_older_ledger_header():
+    """A published gate ledger with the pre-2026-10-17 header (GLED_COLS_V1, 28 columns: every published 10-minute search)
+    under production's size rule is not refused by the plan's gate; the seed COPY is upgraded to the engine's 38 columns,
+    the published rows padded with empty fields, after seed_state (the publish still compares the published record with
+    what was seeded); the engine then appends under it. Any other older header is still refused, an upgrade of a ledger
+    with a row of another field count refuses, and an envelope cell's V1 ledger is not upgraded (per-hour trial of 10h
+    2026-12-12: all 36 cells refused at epoch.appended_headers)."""
+    append = _engine_function('_append_locked')
+    v1 = list(ST.GLED_COLS_V1)
+    assert list(ST.GLED_COLS)[:len(v1)] == v1 and len(ST.GLED_COLS) == len(v1) + 10
+    rows = [['03h', '73MHz', 'V', '2024-12-19'] + [str(i)] * (len(v1) - 4) for i in range(3)]
+    root = tempfile.mkdtemp(prefix='perhour_seed_')
+    try:
+        rd = _published(root, record=False)
+        p = os.path.join(rd, 'v_deep_ledger.csv')
+        with open(p, 'w', newline='') as f:
+            csv.writer(f).writerows([v1] + rows)
+        before = open(p, 'rb').read()
+        assert TS.append_header_refusal(rd) is None, TS.append_header_refusal(rd)
+        dst = os.path.join(root, 'att', 'transients', LABEL_DIR)
+        TS.seed_attempt(rd, dst)
+        state = TS.seed_state(dst)
+        assert TS.upgrade_seeded_headers(dst) == [('v_deep_ledger.csv', 28, 38, 3)]
+        got = list(csv.reader(open(os.path.join(dst, 'v_deep_ledger.csv'), newline='')))
+        assert got[0] == list(ST.GLED_COLS) and got[1:] == [r + [''] * 10 for r in rows], got[:2]
+        assert open(p, 'rb').read() == before                           # the published record itself is untouched
+        assert TS.seed_changed(rd, state) is None                       # the publish's check still holds
+        assert TS.upgrade_seeded_headers(dst) == []                     # once only
+        append(os.path.join(dst, 'v_deep_ledger.csv'), list(ST.GLED_COLS),
+               [['03h', '73MHz', 'V', '2024-12-27'] + ['1'] * (len(ST.GLED_COLS) - 4)])
+        assert len(list(csv.reader(open(os.path.join(dst, 'v_deep_ledger.csv'), newline='')))) == 5
+        # a row of another field count: refused, the copy unchanged
+        with open(p, 'w', newline='') as f:
+            csv.writer(f).writerows([v1] + rows + [rows[0][:-1]])
+        TS.seed_attempt(rd, dst)
+        was = open(os.path.join(dst, 'v_deep_ledger.csv'), 'rb').read()
+        try:
+            TS.upgrade_seeded_headers(dst)
+            raise AssertionError('a ledger row with 27 fields under a 28-column header was upgraded')
+        except Exception as e:                                          # noqa: BLE001 - core.record.Refusal
+            assert type(e).__name__ == 'Refusal' and 'line 5' in str(e), e
+        assert open(os.path.join(dst, 'v_deep_ledger.csv'), 'rb').read() == was
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    root = tempfile.mkdtemp(prefix='perhour_seed_')
+    try:                                                                # an envelope cell: a V1 ledger is refused, not upgraded
+        rd = _published(root, record=True)
+        with open(os.path.join(rd, 'v_deep_ledger.csv'), 'w', newline='') as f:
+            csv.writer(f).writerows([v1] + rows)
+        assert 'v_deep_ledger.csv' in (TS.append_header_refusal(rd) or '')
+        assert TS.upgrade_seeded_headers(rd) == []
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_cutout_check_near_the_horizon():
+    """The fit stage's cutout check places the cutout on the frame through its CENTRE pixel: a detection near the horizon,
+    whose cutout corner lies off the sky (the projection gives no position there), is checked like any other instead of
+    raising on NaN (10h Red I 2026-12-12, per-hour scratch run 2026-12-14); a cutout off the frame grid, with other pixels
+    or not centred on the detection is still named, and so is one whose scale is wrong around a right centre pixel (review of
+    PR 232, finding 4: the centre alone fixes the grid's offset only)."""
+    import warnings
+    import numpy as np
+    from astropy.io import fits
+    from astropy.wcs import WCS
+    n, half, z = 161, 10, 80                              # frame size, cutout half-width, zenith pixel (0-based)
+    w = WCS(naxis=2)
+    w.wcs.ctype = ['RA---SIN', 'DEC--SIN']
+    w.wcs.crval = [150.0, 37.2]
+    w.wcs.crpix = [z + 1.0, z + 1.0]
+    w.wcs.cdelt = [-1.0, 1.0]                             # horizon 1 / (1 deg in rad) = 57.3 px from the zenith pixel
+    yy, xx = np.mgrid[0:n, 0:n]
+    d = np.random.default_rng(7).normal(size=(n, n))
+    d[np.hypot(xx - z, yy - z) > 57.0] = np.nan
+
+    def cut(xd, yd, shift=0.0, alter=False, scale=1.0):
+        wc = w.deepcopy()
+        wc.wcs.crpix = [w.wcs.crpix[0] - (xd - half) + shift, w.wcs.crpix[1] - (yd - half)]
+        if scale != 1.0:                                  # the scale wrong by `scale` around the cutout's centre pixel
+            wc.wcs.crpix = [half + 1.0 - (half + 1.0 - c) / scale for c in wc.wcs.crpix]
+            wc.wcs.cdelt = [c * scale for c in w.wcs.cdelt]
+        data = d[yd - half:yd + half + 1, xd - half:xd + half + 1].copy()
+        if alter:
+            data[half, half] += 1.0
+        p = os.path.join(t, f'cut_{xd}_{yd}_{shift}_{alter}_{scale}.fits')
+        fits.PrimaryHDU(data, header=wc.to_header()).writeto(p)
+        return p, wc
+
+    with tempfile.TemporaryDirectory() as t, warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        xd, yd = z - 50, z                                # 50 px from the zenith pixel: about 29 deg elevation
+        p, wc = cut(xd, yd)
+        assert np.isnan(wc.pixel_to_world_values(0, 0)).any()              # the premise: the corner is off the sky
+        ra, dec = [float(v) for v in w.pixel_to_world_values(xd, yd)]
+        assert TS.cutout_check(d, w, p, ra, dec) == '', TS.cutout_check(d, w, p, ra, dec)
+        xi, yi = z + 20, z - 15                           # an interior detection: unchanged
+        pi, _ = cut(xi, yi)
+        rai, deci = [float(v) for v in w.pixel_to_world_values(xi, yi)]
+        assert TS.cutout_check(d, w, pi, rai, deci) == ''
+        assert TS.cutout_check(d, w, cut(xd, yd, shift=0.5)[0], ra, dec).startswith('cutout grid is not the frame grid')
+        assert TS.cutout_check(d, w, cut(xd, yd, alter=True)[0], ra, dec).startswith('cutout pixels differ from the frame')
+        for x_, y_, r_, d_ in ((xd, yd, ra, dec), (xi, yi, rai, deci)):
+            ps, ws = cut(x_, y_, scale=1.01)
+            assert np.allclose(ws.pixel_to_world_values(half, half), w.pixel_to_world_values(x_, y_))   # the centre is right
+            assert TS.cutout_check(d, w, ps, r_, d_).startswith('cutout grid is not the frame grid'), \
+                TS.cutout_check(d, w, ps, r_, d_)
+        ra3, dec3 = [float(v) for v in w.pixel_to_world_values(xd + 3, yd)]
+        assert TS.cutout_check(d, w, p, ra3, dec3).startswith('the detection is not at the cutout centre')
+        assert TS.cutout_check(d, w, os.path.join(t, 'none.fits'), ra, dec) == 'no search cutout'
+
+
 def test_publish_file_list_carries_the_two_records():
     root = tempfile.mkdtemp(prefix='perhour_seed_')
     try:
@@ -387,6 +498,25 @@ def test_detect_seeds_through_seed_attempt_and_the_plan_holds_the_gate():
     i_nm = eng.index("_nmw = sorted(set(_nm10) & {r['date'] for r in _wrows})")
     i_min = eng.index("Stokes I sanity gate, nights with a qa3 rms")
     assert i_nm < eng.index("handed as outside the window Masters are in the co-add record") < i_min
+
+
+def test_detect_upgrades_the_seed_after_its_state_and_before_the_engine():
+    """detect() (review of PR 232, finding 3): seed_attempt, then seed_state, then upgrade_seeded_headers on the same attempt
+    directory, then the engine (legacy_call), each once. Upgraded before seed_state, the publish would compare the published
+    28-column file with the hash of the upgraded copy and refuse every per-hour append to an older cell, after the search;
+    not upgraded, the engine would refuse the append at the end of the search."""
+    tree = ast.parse(open(STEP).read())
+    det = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'detect'][0]
+    at = {}
+    for n in ast.walk(det):
+        if isinstance(n, ast.Call) and getattr(n.func, 'id', '') in ('seed_attempt', 'seed_state', 'upgrade_seeded_headers',
+                                                                      'legacy_call'):
+            assert n.func.id not in at, f'{n.func.id} called twice in detect()'
+            at[n.func.id] = (n.lineno, ast.dump(n.args[0]) if n.args else None)
+    order = ('seed_attempt', 'seed_state', 'upgrade_seeded_headers', 'legacy_call')
+    assert set(at) == set(order), at
+    assert [at[k][0] for k in order] == sorted(at[k][0] for k in order), at
+    assert at['seed_state'][1] == at['upgrade_seeded_headers'][1], ('seed_state and the upgrade on different directories', at)
 
 
 def test_seed_state_names_a_record_changed_since_the_seed():

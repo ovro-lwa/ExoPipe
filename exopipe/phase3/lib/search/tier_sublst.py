@@ -1398,12 +1398,58 @@ def appended_headers(run_dir):
             'v_deep_images.csv': list(ST.GIMG_COLS), 'search_table_record.csv': list(ST.STR_COLS)}
 
 
+def upgradable_headers():
+    """{file name: [(older header, the engine's header it is upgraded to)]} for the per-hour seed (upgrade_seeded_headers):
+    an older header that is a PREFIX of the engine's, whose added columns are only appended. The gate ledger written before
+    2026-10-17 (GLED_COLS_V1, 28 columns: every published 10-minute search, by production's engine) lacks the 10 columns of
+    the bright-parent table's inputs (GLED_COLS_TABLE) that the engine appends since, under production's size rule
+    (GLED_COLS; a cell searched under the envelope rule has the rule's columns too and never a V1 header: not upgraded);
+    its rows are kept as they are and get those 10 columns empty (not recorded then), the night's rows get them filled."""
+    from exopipe.phase3.lib.search import tests as ST
+    return {'v_deep_ledger.csv': [(list(ST.GLED_COLS_V1), list(ST.GLED_COLS))]}
+
+
+def _upgradable(name, have, cols):
+    return any(have == old and cols == new and have == cols[:len(have)] for old, new in upgradable_headers().get(name, []))
+
+
+def upgrade_seeded_headers(run_dir):
+    """Rewrite each per-hour SEED copy under ``run_dir`` (the attempt's run directory, never the published one) whose header
+    is an upgradable older one (upgradable_headers) under the engine's header, every row padded with empty fields for the
+    added columns; a row with another field count than its old header REFUSES (the file is not what its header says).
+    Called after seed_state, so the publish still compares the published record with what was seeded (seed_changed); the
+    publish then replaces the published record and backs the old one up under <out>/_superseded/ (publish). Returns
+    [(name, old column count, new column count, rows)]."""
+    done = []
+    for name, cols in appended_headers(run_dir).items():
+        p = os.path.join(run_dir, name)
+        if not os.path.exists(p):
+            continue
+        with open(p, newline='') as f:
+            rows = list(csv.reader(f))
+        if not rows or not _upgradable(name, rows[0], cols):
+            continue
+        have = rows[0]
+        bad = [i for i, r in enumerate(rows[1:], 2) if len(r) != len(have)]
+        if bad:
+            raise refusal(f'per-hour seed: {p} has {len(bad)} row(s) whose field count is not its header\'s {len(have)} '
+                          f'(first: line {bad[0]}): its header is not upgraded and nothing is appended')
+        from exopipe.phase3.core import placement           # the copy's group, mode and ACL kept; a failure removes the temp
+        with placement.atomic(p) as tmp, open(tmp, 'w', newline='') as f:
+            w = csv.writer(f)
+            w.writerow(cols)
+            w.writerows(r + [''] * (len(cols) - len(have)) for r in rows[1:])
+        done.append((name, len(have), len(cols), len(rows) - 1))
+    return done
+
+
 def append_header_refusal(run_dir):
     """Why the per-hour mode cannot append the night's rows to the published records of ``run_dir``, or None. The engine
     appends under each file's own header and refuses, at the END of the search, a header that does not describe its rows
     (deep_search._append_locked: a record written by older code with another column set); an EMPTY file would receive
     rows without any header. The same test here refuses before the work. A file that does not exist is not a refusal: the
-    engine starts it."""
+    engine starts it. An upgradable older header (upgradable_headers) is not a refusal: the seed copy is upgraded
+    (upgrade_seeded_headers) before the engine appends."""
     for name, cols in appended_headers(run_dir).items():
         p = os.path.join(run_dir, name)
         if not os.path.exists(p):
@@ -1413,7 +1459,7 @@ def append_header_refusal(run_dir):
         if have is None:
             return (f'{p} is empty (no header): the engine would append the night\'s rows without one - restore the '
                     f'published record or re-search the cell (--fresh)')
-        if have != cols:
+        if have != cols and not _upgradable(name, have, cols):
             return (f'{p}: its header has {len(have)} columns, the engine writes {len(cols)} ({cols[-1]!r} last): the '
                     f'night\'s rows cannot be appended to a record written with another column set - re-search the cell '
                     f'(--fresh)')
@@ -1443,6 +1489,12 @@ def detect(run, u, plan, attempt):
                      f'the plan (the published cell was moved or removed): the engine would start new ledgers and the '
                      f'publish would leave a one-night cell - nothing is searched; run the unit again')
         plan['seed_state'] = seed_state(dst)      # compared with the published records at the publish (seed_changed)
+        up = upgrade_seeded_headers(dst)          # AFTER seed_state: an older published header, upgraded in the copy only
+        if up:
+            u.meta['upgraded_headers'] = [{'file': n, 'columns_before': a, 'columns_after': b, 'rows': k} for n, a, b, k in up]
+            for n, a, b, k in up:
+                u.note(f'per-hour seed: {n} upgraded from {a} to {b} columns in the attempt ({k} published rows kept, the '
+                       f'{b - a} added columns empty for them); the publish backs the published file up under _superseded/')
         # SPEED-UP 2026-11-11: the published parent catalogue of the cell (PyBDSF on the Robust -0.75 Master, about a minute
         # per job) is put where the engine looks for it. The engine decides: it reuses the catalogue only when its .gen.json
         # carries the md5 of the Master being searched, and rebuilds it otherwise (deep_search.py, CAT1/CAT2). The publish
@@ -1523,7 +1575,13 @@ def frame_rel(label, r):
 
 def cutout_check(d, w, cut_path, ra, dec):
     """'' when the search's own residual cutout of this detection equals the frame's pixels at its location (NaN as 0,
-    value for value) and the detection's peak pixel is the cutout's centre (+- 1 px); else the reason (SFP:74-99)."""
+    value for value) and the detection's peak pixel is the cutout's centre (+- 1 px); else the reason (SFP:74-119).
+    The cutout's grid is placed on the frame's through its CENTRE pixel, where the detection is, not through its corner
+    (0, 0) as SFP does: a detection near the horizon has a cutout whose corner lies off the sky, where the projection gives
+    no position (NaN), and SFP's int(round(NaN)) raised (10h Red I 2026-12-12, per-hour scratch run 2026-12-14). On a grid
+    that is the frame's, both give the same offset. The centre fixes the grid's offset only, so its scale and orientation
+    are tested too: a step of s = max(1, half the cutout's half-width) pixels along each cutout axis (either direction,
+    else one pixel, the first on the sky) must be the same step on the frame (review of PR 232, finding 4)."""
     import numpy as np
     from astropy.io import fits
     from astropy.wcs import WCS
@@ -1532,12 +1590,28 @@ def cutout_check(d, w, cut_path, ra, dec):
     with fits.open(cut_path, memmap=False) as hc:
         cdat = np.squeeze(hc[0].data).astype(np.float64)
         wc = WCS(hc[0].header).celestial
-    ra0, de0 = [float(v) for v in wc.pixel_to_world_values(0, 0)]
-    x0, y0 = [float(v) for v in w.world_to_pixel_values(ra0, de0)]
-    xi, yi = int(round(x0)), int(round(y0))
-    if not (abs(x0 - xi) < 1e-3 and abs(y0 - yi) < 1e-3):
-        return f'cutout grid is not the frame grid (offset {x0 - xi:+.4f}, {y0 - yi:+.4f} px)'
     ny, nx = cdat.shape
+    cx, cy = (nx - 1) // 2, (ny - 1) // 2
+    rac, dec_c = [float(v) for v in wc.pixel_to_world_values(cx, cy)]
+    xc, yc = [float(v) for v in w.world_to_pixel_values(rac, dec_c)]
+    if not all(math.isfinite(v) for v in (xc, yc)):
+        return 'the cutout centre has no position on the frame (off the sky)'
+    xci, yci = int(round(xc)), int(round(yc))
+    if not (abs(xc - xci) < 1e-3 and abs(yc - yci) < 1e-3):
+        return f'cutout grid is not the frame grid (offset {xc - xci:+.4f}, {yc - yci:+.4f} px)'
+    s = max(1, min(cx, cy) // 2)                            # the grid's scale and orientation (the centre fixes its offset only)
+    for ex, ey in ((1, 0), (0, 1)):
+        for sg in (s, -s, 1, -1):
+            r2, d2 = [float(v) for v in wc.pixel_to_world_values(cx + sg * ex, cy + sg * ey)]
+            x2, y2 = [float(v) for v in w.world_to_pixel_values(r2, d2)]
+            if math.isfinite(x2) and math.isfinite(y2):
+                break
+        else:
+            return f'the cutout grid cannot be tested along its axis {1 if ex else 2}: no step from its centre is on the sky'
+        if not (abs(x2 - xc - sg * ex) < 1e-3 and abs(y2 - yc - sg * ey) < 1e-3):
+            return (f'cutout grid is not the frame grid (a step of {sg * ex}, {sg * ey} px on the cutout is '
+                    f'{x2 - xc:+.4f}, {y2 - yc:+.4f} px on the frame)')
+    xi, yi = xci - cx, yci - cy
     H, W = d.shape
     ref = np.full((ny, nx), np.nan)
     ys, xs, ye, xe = max(0, yi), max(0, xi), min(H, yi + ny), min(W, xi + nx)

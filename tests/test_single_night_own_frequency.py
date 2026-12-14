@@ -297,14 +297,26 @@ def test_sublst_cell_refused_before_any_frame_is_published():
     seg = src[gate:gate + 7000]
     assert '_nofreq.append((d, _st))' in seg
     chk = src.index("if fallback.policy('fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK') == 'refuse':")
-    assert gate < chk and src.index('_nofreq = [x for x in _nofreq if x[0] in dates]') < chk
+    assert gate < chk and src.index('_nofreq = [x for x in _nofreq if x[0] in dates and (_inc is None or x[0] in _inc)]') < chk
     site = src.index("fallback.site('fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK'", chk)
     assert site - chk < 200
     pubs = [c.lineno for c in ast.walk(fn) if isinstance(c, ast.Call) and getattr(c.func, 'id', None) == '_archive_frame_publish']
     assert pubs and fn.lineno < line(chk) < min(pubs)
     # the check sits OUTSIDE the gate's try (whose except turns any exception into a RuntimeError, losing FallbackRefused)
     tail = src[src.index("input-provenance gate could not run ({_e}); REFUSING')"):chk]
-    assert '_nofreq = [x for x in _nofreq if x[0] in dates]' in tail
+    assert '_nofreq = [x for x in _nofreq if x[0] in dates and (_inc is None or x[0] in _inc)]' in tail
+    # an APPEND (included_dates, the per-hour mode) is judged by the listed windows' stacks only: the cell's earlier frames
+    # are published already (per-hour trial of 10h 2026-12-12: all 34 cells refused over earlier nights' stacks)
+    inc = '_inc = set(included_dates) if included_dates else None'
+    assert inc in tail and tail.index(inc) < tail.index('_nofreq = [x for x in _nofreq if x[0] in dates and (_inc is None or x[0] in _inc)]')
+    code = inc + '\n' + '_nofreq = [x for x in _nofreq if x[0] in dates and (_inc is None or x[0] in _inc)]' + '\n'
+    for included, want in ((None, [('2024-12-18', 'I'), ('2026-12-12', 'V')]),          # a whole-cell search: every night
+                           (['2026-12-12'], [('2026-12-12', 'V')]),                       # an append: the listed night only
+                           (['2026-12-13'], [])):                                         # an append of a night with its own
+        ns = dict(included_dates=included, dates=['2024-12-18', '2026-12-12', '2026-12-13'],
+                  _nofreq=[('2024-12-18', 'I'), ('2026-12-12', 'V'), ('2023-01-01', 'I')])  # 2023: not searched
+        exec(code, ns)
+        assert ns['_nofreq'] == want, (included, ns['_nofreq'])
 
 
 def test_sublst_frame_carries_the_stacks_own_frequency(tmp_path):
