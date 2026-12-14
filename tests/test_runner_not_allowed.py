@@ -14,7 +14,8 @@ stop the hour's other tiers, and the hour must never look done.
   2. a synthetic chain (fake step processes, base fixtures of test_runner_cell_refusal): a not-allowed step is recorded
      with its key and the chain goes on through a cell refusal to its end; the item ends 'not-allowed' (rc 2, never done),
      "PARTIAL: 1 of 3 steps not allowed to write production yet (...)", with the refused cell; the closing step runs; the
-     hour's email and `run status` say so; a retry resumes at the not-allowed step and runs every later step again
+     hour's email and `run status` say so; a retry runs the not-allowed step and every later step that did not end done
+     again (and every step after the cells-refused one)
   3. what still stops the item: the same outcome in a chain that is not in NOT_ALLOWED_CHAINS, and an exit 2 whose
      outcome is not the --out refusal
   4. the Slurm driver's rules: item_outcome, resume_steps, the step statuses after which the chain goes on and the
@@ -23,8 +24,11 @@ stop the hour's other tiers, and the hour must never look done.
   6. (PR #230 review) a key entered in the allowance that does not open --out is a misconfiguration: refused, nothing
      handed back, the item stops; a step's own production trees (curves) are refused at the guard with the same outcome;
      a refusal after a not-allowed step stops the item and the summary, email and `run status` name both; a NOT_ALLOWED
-     chain without cell refusals resumes at the not-allowed step; the email lists only steps before the stop; every
-     writer step of the per-hour chain is allowed or refused at its guard
+     chain without cell refusals runs its not-allowed step again on a retry; the email lists only steps before the stop;
+     every writer step of the per-hour chain is allowed or refused at its guard
+  7. (PR #234 review, FINDING-20261214-V2-CHAIN-RETRY-RERUNS-DONE-STEPS) a retry keeps the steps that ended done after a
+     not-allowed step (runner.rerun_steps; after a cells-refused step they run again), and `run retry --code COMMIT`
+     re-pins the job (runner.repin_code): the earlier pin is kept, each step entry names the commit it ran
 
 Run standalone:  python tests/test_runner_not_allowed.py [test_name ...]
 """
@@ -160,12 +164,14 @@ def test_chain_goes_on_past_not_allowed_steps():
                                env=dict(os.environ, PYTHONPATH=REPO))
             assert r.returncode == 0 and 'PARTIAL: 1 of 3 steps not allowed' in r.stdout, (r.stdout, r.stderr)
             assert 'not-allowed ' in r.stdout and 'steps 3/3' in r.stdout, r.stdout
-            # a retry resumes at the not-allowed step and runs every later step again
+            # a retry runs the not-allowed step and every step that did not end done again; a step after the cells-refused
+            # step runs again even when it ended done (it must see the re-run cells)
             assert runner.retry(job, ('not-allowed',), start=False) == 1
             runner.worker(job)
             st2 = runner.item_state(job, HOUR)
             log = open(st2['log']).read()
-            assert log.count('FAKE-STEP search') == 2 and log.count('FAKE-STEP pages') == 2, log
+            assert log.count('FAKE-STEP search') == 2 and log.count('FAKE-STEP frames') == 2, log
+            assert log.count('FAKE-STEP pages') == 2, log
             assert st2['status'] == 'not-allowed' and len(st2['steps']) == 3, st2
 
             # --- what still stops the item
@@ -189,16 +195,39 @@ def test_chain_goes_on_past_not_allowed_steps():
                                env=dict(os.environ, PYTHONPATH=REPO))
             assert r.returncode == 0 and 'before it 1 of 3 steps not allowed' in r.stdout, (r.stdout, r.stderr)
 
-            # --- a NOT_ALLOWED chain that is not a cell-refusal chain: the item ends not-allowed and a retry resumes at the
-            # not-allowed step (the runner's resume rule for not_allowed_goes_on alone)
+            # --- a NOT_ALLOWED chain without cell refusals: the item ends not-allowed; a retry runs the not-allowed step
+            # again and keeps the done step after it (runner.rerun_steps): its products stay, it is not run again
             job, st = run('ne')
             assert [s['status'] for s in st['steps']] == ['not-allowed', 'done'] and st['status'] == 'not-allowed', st
             assert runner.retry(job, ('not-allowed',), start=False) == 1
             runner.worker(job)
             st2 = runner.item_state(job, HOUR)
             log = open(st2['log']).read()
-            assert log.count('FAKE-STEP search') == 2 and log.count('FAKE-STEP pages') == 2, log
+            assert log.count('FAKE-STEP search') == 2 and log.count('FAKE-STEP pages') == 1, log
             assert st2['status'] == 'not-allowed' and [s['status'] for s in st2['steps']] == ['not-allowed', 'done'], st2
+            assert st2['steps'][1] == st['steps'][1], (st['steps'], st2['steps'])     # the done entry: kept as is
+            assert st2['steps'][0]['started'] >= st['steps'][0]['finished'], st2['steps']
+            assert st2['summary'].startswith('PARTIAL: 1 of 2 steps not allowed'), st2['summary']
+
+            # --- `run retry --code`: the retry runs from the commit that entered the key (runner.repin_code); the earlier
+            # pin is kept in job.json, every step entry names the code it ran (the kept done step: the first commit)
+            open(os.path.join(repo, 'entered_key.txt'), 'w').write('the allowance key entered\n')
+            base._git(repo, 'add', '-A')
+            base._git(repo, 'commit', '-q', '-m', 'enter a key')
+            sha2 = base._git(repo, 'rev-parse', 'HEAD')
+            assert runner.retry(job, ('done',), start=False, code=sha2) == 0       # nothing re-queued: no re-pin
+            assert runner.load_job(job)['code_commit'] == sha and 'code_previous' not in runner.load_job(job)
+            assert runner.retry(job, ('not-allowed',), start=False, code=sha2) == 1
+            jj = runner.load_job(job)
+            assert jj['code_commit'] == sha2 and jj['code_root'].endswith(sha2) and os.path.isdir(jj['code_root']), jj
+            assert [p['code_commit'] for p in jj['code_previous']] == [sha], jj['code_previous']
+            runner.worker(job)
+            st3 = runner.item_state(job, HOUR)
+            assert [(e['status'], e.get('code_commit')) for e in st3['steps']] == [('not-allowed', sha2), ('done', sha)], \
+                st3['steps']
+            assert open(st3['log']).read().count('FAKE-STEP pages') == 1
+            assert runner.repin_code(job, sha2)[2] is False                          # the same commit: unchanged
+            assert len(runner.load_job(job)['code_previous']) == 1
 
 
 def test_email_lists_only_steps_before_the_stop():
@@ -262,8 +291,12 @@ def test_driver_rules():
     assert driver.resume_steps(j, rec) == [1, 2]
     assert driver.resume_steps(dict(j, not_allowed_goes_on=False), rec) == [1, 2]      # not done: runs again either way
     rec2 = {'steps': [{'status': 'not-allowed'}, {'status': 'done'}, {'status': 'done'}]}
-    assert driver.resume_steps(j, rec2) == [0, 1, 2]
-    assert driver.resume_steps(dict(j, not_allowed_goes_on=False), rec2) == [0]       # the old rule: done steps skipped
+    # the done steps after a not-allowed step keep their products: a retry once the key has entered runs only the
+    # not-allowed step (their units could not resume: the key changed the code; FINDING-20261214-V2-CHAIN-RETRY-RERUNS-DONE-
+    # STEPS); the same with or without not_allowed_goes_on
+    assert driver.resume_steps(j, rec2) == [0]
+    assert driver.resume_steps(dict(j, not_allowed_goes_on=False), rec2) == [0]
+    assert driver.resume_steps(j, {'steps': [{'status': 'cells-refused'}, {'status': 'done'}]}) == [0, 1, 2]
     keep, why = driver.retention_subbands(j, {'outcome': 'not-allowed'}, {'status': 'not-allowed'})
     assert keep is None and 'ended not-allowed' in why, why
 

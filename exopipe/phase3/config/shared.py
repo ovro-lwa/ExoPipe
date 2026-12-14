@@ -612,8 +612,9 @@ class runner(_Section):
     # a time. A step that cli.main refuses at its --out guard for that reason alone (cli._guard_out: nothing opened, no unit)
     # is recorded 'not-allowed' with its key, and the chain goes on to the next step; the hour's email names it. The item then
     # ends 'not-allowed' ("PARTIAL: N of M steps not allowed to write production yet (...)"), never done: not a good end for
-    # --after nor for the release of the hour's raw data (driver.retention_subbands). A retry resumes at its first not-allowed
-    # step. Every other refusal stops the item as before.
+    # --after nor for the release of the hour's raw data (driver.retention_subbands). A retry (`drive retry --code COMMIT`,
+    # the commit whose allowance has entered) runs the not-allowed steps and every step that did not end done; the steps
+    # that ended done keep their products (runner.rerun_steps). Every other refusal stops the item as before.
     NOT_ALLOWED_CHAINS = ('epoch',)
 
 
