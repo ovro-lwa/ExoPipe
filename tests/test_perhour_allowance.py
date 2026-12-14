@@ -238,7 +238,9 @@ def test_as_committed_only_the_entered_keys_open():
     open only their own roots (and frames its one OPS file); every other key, and a run with none, is refused everywhere."""
     from exopipe.phase3.lib.masters import tier_sublst as MT
     entered = {k: v for k, v in CFG.paths.PRODUCTION_WRITES_ALLOWED.items() if k.endswith(':epoch')}
-    assert entered == {'frames:sublst:epoch': (CFG.paths.SUBLST_ROOT,), 'flow:sublst:epoch': (CFG.paths.SUBLST_ROOT,)}, entered
+    cache = '/fast/gh/main/phase3/pb_window_cache'          # the stacker's PB window cache (lib/masters/pb_apply.py)
+    assert entered == {'frames:sublst:epoch': (CFG.paths.SUBLST_ROOT, cache),
+                       'flow:sublst:epoch': (CFG.paths.SUBLST_ROOT,)}, entered
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES == {'frames:sublst:epoch': (MT.nonmember_file(),)}
     assert 'paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES' in __import__('exopipe.phase3.config.shared', fromlist=['x']).PROTECTED
     sub, tra = _paths()
@@ -246,6 +248,7 @@ def test_as_committed_only_the_entered_keys_open():
         with allowance(key=key, committed=True):
             assert CFG.run_writes_allowed(sub) == (key in entered) and not CFG.run_writes_allowed(tra), key
             assert CFG.run_writes_allowed(MT.nonmember_file()) == (key == 'frames:sublst:epoch'), key
+            assert CFG.run_writes_allowed(os.path.join(cache, 'x.npy')) == (key == 'frames:sublst:epoch'), key
             for g in GUARDS:
                 assert (g(sub) is None) == (key in entered), (key, g.__name__, sub)
                 assert g(tra), (key, g.__name__, tra)

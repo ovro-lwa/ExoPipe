@@ -93,7 +93,10 @@ class paths(_Section):
         # per-hour 10-minute keys (R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED; the block below):
         # each entered after its scratch first-hour check passed (RESULT-20261214-PERHOUR-TENMIN-SCRATCH-FIRST-HOUR-TRIAL-10H-
         # 2026-12-12: frames line 1 32 units, line 2 21 units, every content test passing; flow 15 units)
-        'frames:sublst:epoch': ('/lustre/gh/main/phase3/sublst',),                        # paths.SUBLST_ROOT
+        'frames:sublst:epoch': ('/lustre/gh/main/phase3/sublst',                          # paths.SUBLST_ROOT
+                                '/fast/gh/main/phase3/pb_window_cache'),    # the stacker's node-local PB window cache
+                                # (lib/masters/pb_apply.py P3_PB_WINDOW_CACHE default; written by the in-place stacker,
+                                # unguarded: listed so the allowance names every production path the key writes)
         'flow:sublst:epoch': ('/lustre/gh/main/phase3/sublst',),
     }
     # Exact FILES under paths.OPS_ROOT that a key of PRODUCTION_WRITES_ALLOWED may write (CFG.writes_allowed): the one opening

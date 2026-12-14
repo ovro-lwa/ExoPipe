@@ -167,7 +167,8 @@ def test_item1_narrow_cutover_allowance():
                for st in sts}       # R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED (planned keys)
     assert set(CFG.paths.PRODUCTION_WRITES_ALLOWED) <= {'hybrid', 'mosaic:v5', 'archive:hybrid', 'archive:mosaic_v5'} | perhour
     assert set(CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES) <= set(CFG.paths.PRODUCTION_WRITES_ALLOWED)
-    assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('frames:sublst:epoch') == (CFG.paths.SUBLST_ROOT,)       # entered 12-14
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('frames:sublst:epoch') == (
+        CFG.paths.SUBLST_ROOT, '/fast/gh/main/phase3/pb_window_cache')                                    # entered 12-14
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('flow:sublst:epoch') == (CFG.paths.SUBLST_ROOT,)
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES.get('frames:sublst:epoch') == (
         os.path.join(CFG.paths.OPS_ROOT, 'sublst_nonmember_nights.txt'),)
