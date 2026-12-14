@@ -85,15 +85,18 @@ def chain_commands(item=ITEM):
 
 
 @contextlib.contextmanager
-def allowance(roots=None, ops_files=None, key=None):
-    """The allowance maps and the run's key set for the block (the committed values restored after)."""
+def allowance(roots=None, ops_files=None, key=None, committed=False):
+    """The allowance maps and the run's key set for the block (the committed values restored after). The maps start from
+    the committed entries that are not per-hour keys (the mechanics tested do not depend on which per-hour keys are
+    entered), or, with ``committed``, from the committed maps as they are."""
     p = CFG.paths
     saved = (p.PRODUCTION_WRITES, p.PRODUCTION_WRITES_ALLOWED, p.PRODUCTION_WRITES_ALLOWED_OPS_FILES, CFG.allow_key,
              os.environ.get(ALLOW_KEY_ENV))
     try:
         assert p.PRODUCTION_WRITES is False
-        p.PRODUCTION_WRITES_ALLOWED = dict(saved[1], **(roots or {}))
-        p.PRODUCTION_WRITES_ALLOWED_OPS_FILES = dict(saved[2], **(ops_files or {}))
+        keep = (lambda m: dict(m)) if committed else (lambda m: {k: v for k, v in m.items() if not k.endswith(':epoch')})
+        p.PRODUCTION_WRITES_ALLOWED = dict(keep(saved[1]), **(roots or {}))
+        p.PRODUCTION_WRITES_ALLOWED_OPS_FILES = dict(keep(saved[2]), **(ops_files or {}))
         CLI._set_allow_key(CFG, key)
         yield
     finally:
@@ -230,18 +233,25 @@ def _paths():
     return sub, tra
 
 
-def test_as_committed_no_key_opens_anything():
-    """No entry of the ruling is in the allowance yet: a per-hour run with its key is refused everywhere, as before."""
-    assert not [k for k in CFG.paths.PRODUCTION_WRITES_ALLOWED if k.endswith(':epoch')], CFG.paths.PRODUCTION_WRITES_ALLOWED
-    assert CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES == {}
+def test_as_committed_only_the_entered_keys_open():
+    """The per-hour keys entered so far (each after its scratch check: frames and flow of the 10-minute tier, 2026-12-14)
+    open only their own roots (and frames its one OPS file); every other key, and a run with none, is refused everywhere."""
+    from exopipe.phase3.lib.masters import tier_sublst as MT
+    entered = {k: v for k, v in CFG.paths.PRODUCTION_WRITES_ALLOWED.items() if k.endswith(':epoch')}
+    cache = '/fast/gh/main/phase3/pb_window_cache'          # the stacker's PB window cache (lib/masters/pb_apply.py)
+    assert entered == {'frames:sublst:epoch': (CFG.paths.SUBLST_ROOT, cache),
+                       'flow:sublst:epoch': (CFG.paths.SUBLST_ROOT,)}, entered
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES == {'frames:sublst:epoch': (MT.nonmember_file(),)}
     assert 'paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES' in __import__('exopipe.phase3.config.shared', fromlist=['x']).PROTECTED
     sub, tra = _paths()
     for key in [None] + sorted(set(WANT_KEYS)):
-        with allowance(key=key):
-            assert not CFG.run_writes_allowed(sub) and not CFG.run_writes_allowed(tra), key
+        with allowance(key=key, committed=True):
+            assert CFG.run_writes_allowed(sub) == (key in entered) and not CFG.run_writes_allowed(tra), key
+            assert CFG.run_writes_allowed(MT.nonmember_file()) == (key == 'frames:sublst:epoch'), key
+            assert CFG.run_writes_allowed(os.path.join(cache, 'x.npy')) == (key == 'frames:sublst:epoch'), key
             for g in GUARDS:
-                for p in (sub, tra):
-                    assert g(p), (key, g.__name__, p)
+                assert (g(sub) is None) == (key in entered), (key, g.__name__, sub)
+                assert g(tra), (key, g.__name__, tra)
 
 
 def test_a_write_is_allowed_only_under_the_keys_roots():
@@ -497,7 +507,7 @@ def test_the_ten_minute_size_rule_of_the_chain():
 
 
 TESTS = [test_the_key_names_exactly_the_chain_steps, test_an_override_of_the_chain_never_makes_a_command_a_chain_step,
-         test_as_committed_no_key_opens_anything, test_a_write_is_allowed_only_under_the_keys_roots,
+         test_as_committed_only_the_entered_keys_open, test_a_write_is_allowed_only_under_the_keys_roots,
          test_a_non_epoch_run_of_the_same_step_still_refuses, test_ops_and_clv15_never_except_the_exact_files,
          test_the_deep_search_uses_production_roots_only_when_all_are_open, test_the_install_lock_and_the_merge_log_under_ops,
          test_an_injected_run_refuses, test_parity_is_unchanged_and_children_follow_the_parent,

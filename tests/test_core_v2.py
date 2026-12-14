@@ -161,7 +161,17 @@ def test_item1_narrow_cutover_allowance():
     from exopipe.phase3.core import injected
     from exopipe.phase3.lib.archive import common as K
     assert CFG.paths.PRODUCTION_WRITES is False and 'paths.PRODUCTION_WRITES_ALLOWED' in PROTECTED
-    assert set(CFG.paths.PRODUCTION_WRITES_ALLOWED) <= {'hybrid', 'mosaic:v5', 'archive:hybrid', 'archive:mosaic_v5'}  # the ruling
+    perhour = {f'{st}:{t}:epoch' for t, sts in (('deep', ('masters', 'flow', 'search', 'photometry', 'catalog', 'forced',
+                                                          'pages', 'serve')),
+                                                 ('sublst', ('frames', 'flow', 'search', 'catalog', 'pages', 'serve')))
+               for st in sts}       # R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED (planned keys)
+    assert set(CFG.paths.PRODUCTION_WRITES_ALLOWED) <= {'hybrid', 'mosaic:v5', 'archive:hybrid', 'archive:mosaic_v5'} | perhour
+    assert set(CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES) <= set(CFG.paths.PRODUCTION_WRITES_ALLOWED)
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('frames:sublst:epoch') == (
+        CFG.paths.SUBLST_ROOT, '/fast/gh/main/phase3/pb_window_cache')                                    # entered 12-14
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('flow:sublst:epoch') == (CFG.paths.SUBLST_ROOT,)
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES.get('frames:sublst:epoch') == (
+        os.path.join(CFG.paths.OPS_ROOT, 'sublst_nonmember_nights.txt'),)
     work = os.path.join(CFG.hybrid.WORK_ROOT, 'Run_X')
     arch = os.path.join(CFG.paths.PHASE3_ARCHIVE_ROOT, 'x')
     recs = os.path.join(CFG.archive.RECORDS_ROOT, 'x')
