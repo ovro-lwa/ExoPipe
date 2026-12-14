@@ -1209,10 +1209,11 @@ def test_fleet_claim_done():
     from exopipe.phase3.lib.status import steps_coverage as SC
     S = CFG.status_snapshot
     ops = CFG.paths.OPS_ROOT
-    gpu_d, main_d, own_d = (os.path.join(ops, os.path.basename(x)) for x in
-                            (S.GPU_FLEET_CLAIMS, S.FLEET_CLAIMS, S.OWN_CLEAN_FLEET_CLAIMS))
+    gpu_d, main_d, own_d, part_d = (os.path.join(ops, os.path.basename(x)) for x in
+                                    (S.GPU_FLEET_CLAIMS, S.FLEET_CLAIMS, S.OWN_CLEAN_FLEET_CLAIMS, S.PARTEXCL_FLEET_CLAIMS))
     marks = {'18h_2099-03-01': [gpu_d], '18h_2099-03-02': [main_d], '18h_2099-03-03': [main_d, own_d],
-             '18h_2099-03-04': [own_d], '18h_2099-03-05': [main_d], '18h_2099-03-06': [gpu_d], '18h_2099-03-07': []}
+             '18h_2099-03-04': [own_d], '18h_2099-03-05': [main_d], '18h_2099-03-06': [gpu_d], '18h_2099-03-07': [],
+             '18h_2099-03-08': [part_d]}
     gpu = {'18h_2099-03-01', '18h_2099-03-02', '18h_2099-03-03'}
     for c, ds in marks.items():
         for d in ds:
@@ -1225,19 +1226,21 @@ def test_fleet_claim_done():
     names = lambda v: sorted(os.path.basename(e.right.s) for e in (v.elts if isinstance(v, ast.Tuple) else [v]))  # noqa: E731
     check("production's claim roots are the config's (GPU fleet; main + own-CLEANed fleets)",
           len(fn) == 1 and names(consts['GPU_FLEET_CLAIMS']) == [os.path.basename(S.GPU_FLEET_CLAIMS)] and
-          names(consts['OTHER_FLEET_CLAIMS']) == sorted(os.path.basename(x) for x in (S.FLEET_CLAIMS, S.OWN_CLEAN_FLEET_CLAIMS)),
+          names(consts['OTHER_FLEET_CLAIMS']) == sorted(os.path.basename(x) for x in (S.FLEET_CLAIMS, S.OWN_CLEAN_FLEET_CLAIMS,
+                                                                                     S.PARTEXCL_FLEET_CLAIMS)),
           {k: names(v) for k, v in consts.items()})
-    g = dict(os=os, GPU_FLEET_CLAIMS=gpu_d, OTHER_FLEET_CLAIMS=(main_d, own_d))
+    g = dict(os=os, GPU_FLEET_CLAIMS=gpu_d, OTHER_FLEET_CLAIMS=(main_d, own_d, part_d))
     exec(compile(ast.Module(body=fn, type_ignores=[]), 'snapshot_batch_audit.py', 'exec'), g)
     got = {c: (SC.fleet_claim_done(c, gpu), g['shipped'](c, gpu)) for c in marks}
     want = {'18h_2099-03-01': True, '18h_2099-03-02': False, '18h_2099-03-03': False, '18h_2099-03-04': True,
-            '18h_2099-03-05': True, '18h_2099-03-06': False, '18h_2099-03-07': False}
-    check('fleet_claim_done = production shipped in 7 of 7 cases (a GPU-frame cell with only a main or own-CLEANed fleet '
-          'marker is not done; a non-GPU cell with only the GPU fleet marker is not done)',
+            '18h_2099-03-05': True, '18h_2099-03-06': False, '18h_2099-03-07': False, '18h_2099-03-08': True}
+    check('fleet_claim_done = production shipped in 8 of 8 cases (a GPU-frame cell with only a main or own-CLEANed fleet '
+          'marker is not done; a non-GPU cell with only the GPU fleet marker is not done; a cell with only the 12-04 '
+          'partly-excluded-cells fleet marker is done)',
           all(v == (want[c], want[c]) for c, v in got.items()), got)
     old = {c: os.path.exists(os.path.join(main_d, c, 'done')) for c in marks}       # the rule before e5fc9f1 (negative control)
-    check('negative control: the old main-fleet-only rule differs from production in 4 of 7 cases',
-          sum(old[c] != want[c] for c in marks) == 4, old)
+    check('negative control: the old main-fleet-only rule differs from production in 5 of 8 cases',
+          sum(old[c] != want[c] for c in marks) == 5, old)
 
 
 def test_violations_stale():

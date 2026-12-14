@@ -377,11 +377,12 @@ def fleet_claim_done(cell, gpu_cells):
     """snapshot_batch_audit.shipped (exopipe_ops e5fc9f1): the done marker of the fleet that ships the cell's current
     products - a GPU-frame cell ('<LST>_<date>' in ``gpu_cells``) only the Dec 18-27 GPU fleet's (its earlier dirty-frame
     products were moved aside, so an old main-fleet marker no longer describes it), any other cell the main fleet's or the
-    v11 own-CLEANed fleet's."""
+    v11 own-CLEANed fleet's or the v11 partly-excluded-cells fleet's (2026-12-04)."""
     S = K.cfg().status_snapshot
     if cell in gpu_cells:
         return os.path.exists(os.path.join(K.expand(S.GPU_FLEET_CLAIMS), cell, 'done'))
-    return any(os.path.exists(os.path.join(K.expand(d), cell, 'done')) for d in (S.FLEET_CLAIMS, S.OWN_CLEAN_FLEET_CLAIMS))
+    return any(os.path.exists(os.path.join(K.expand(d), cell, 'done'))
+               for d in (S.FLEET_CLAIMS, S.OWN_CLEAN_FLEET_CLAIMS, S.PARTEXCL_FLEET_CLAIMS))
 
 
 def snapshot_coverage(cells_spec, workers=None):
