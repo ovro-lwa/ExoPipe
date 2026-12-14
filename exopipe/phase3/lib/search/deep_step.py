@@ -2079,7 +2079,7 @@ def adopt_stage(args, run, out):
     named adopt_<cell>_<S>: done (accepted; meta = the reproduction summary), refused (adopt.Refused's kind and words, or a
     failed content test), no-input (no published attempt). --dry-run: the reconstruction only, nothing written. The archived
     attempt is only read."""
-    from exopipe.phase3.core import exclusions, validate
+    from exopipe.phase3.core import exclusions, placement, validate
     from exopipe.phase3.core.record import NoInput, Refusal
     from exopipe.phase3.lib.search import adopt as AD, admitted as ADS, gate_population as GP, removal_rules as RR
     from exopipe.phase3.lib.search import tests as _st      # noqa: F401 (registers the content tests)
@@ -2150,10 +2150,7 @@ def adopt_stage(args, run, out):
                 count('accepted (dry run)')
                 u.note('dry run: the reconstruction accepted, nothing written')
                 continue
-            if write:
-                os.makedirs(root, exist_ok=True)
-            else:
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
+            placement.make_dirs(os.path.dirname(dst))        # ADOPT_ROOT (write) or <out>/adopt (report only)
             tmp = os.path.join(os.path.dirname(dst), f'.{name}.tmp-{os.getpid()}')
             shutil.rmtree(tmp, ignore_errors=True)
             res = []

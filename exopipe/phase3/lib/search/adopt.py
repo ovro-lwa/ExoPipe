@@ -530,10 +530,16 @@ def reconstruct(att, cell, stokes, cell_dir, admitted, excluded, beam_area, adop
 
 
 def write_files(root, files):
-    """Write the overlay ``files`` ({relative path: bytes}) under the new directory ``root`` (it must not exist)."""
-    os.makedirs(root)
+    """Write the overlay ``files`` ({relative path: bytes}) under the new directory ``root`` (it must not exist), each
+    directory by placement.make_dirs and each file by placement.atomic (the group, mode and ACL its directory gives a
+    product; the caller renames ``root`` into place whole, which keeps them)."""
+    from exopipe.phase3.core import placement
+    if os.path.lexists(root):
+        raise FileExistsError(f'{root} exists (an overlay is written to a new temporary directory)')
+    placement.make_dirs(root)
     for rel, b in sorted(files.items()):
         p = os.path.join(root, rel)
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        with open(p, 'wb') as fh:
-            fh.write(b)
+        placement.make_dirs(os.path.dirname(p))
+        with placement.atomic(p) as tmp:
+            with open(tmp, 'wb') as fh:
+                fh.write(b)

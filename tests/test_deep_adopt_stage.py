@@ -423,6 +423,10 @@ def test_backfill_refusals_keep_their_kind():
     refused(fx, 'unplaced', '2021-01-20', 'do not place')
     fx = make('bf_changed', tag=OLD_TAG, stag=OLD_STAG)    # products changed (here: made) after the attempt's first run
     refused(fx, 'changed-since', 'changed after the attempt\'s first run', OLD_TAG)
+    fx = make('bf_ctime', tag=OLD_TAG, stag=OLD_STAG)     # mtimes set back before it: the inode change (ctime) still counts
+    for e in os.scandir(os.path.join(fx['cd'], 'subtracted')):
+        os.utime(e.path, (1.5e9, 1.5e9))                     # 2017
+    refused(fx, 'changed-since', 'changed after the attempt\'s first run', 'ctime')
     fx = make('bf_membership')
     p = T.frame_path(fx['att'], LABEL, LST, SCOPE, BEAMREF, 'V')
     shutil.copy2(T.frame_path(fx['att'], LABEL, LST, SCOPE, NIGHTS[0], 'V'), p)
