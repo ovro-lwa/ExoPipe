@@ -886,33 +886,48 @@ def test_snapshot_completeness_gates():
 
 
 def test_content_tests_negative():
-    """The snapshot content tests fail on corrupted copies of real shipped products (read from production, written to TMP)."""
-    src = '/lustre/gh/main/exopipe_ops/snapshot_fleet_out/08h_2025-04-15'
+    """The snapshot content tests fail on corrupted copies of real shipped products (read from production, written to TMP).
+    The night is the first (by name) of the production fleet output that holds the Blue V products, the V wideband outcome
+    and a night-refused V subband (nights are re-searched: 08h_2025-04-15, used until 2026-12-14, has none since)."""
+    root = '/lustre/gh/main/exopipe_ops/snapshot_fleet_out'
+    need = ('runinfo_Blue_V_median.json', 'noise_Blue_V_median.csv', 'candidates_Blue_V_median.csv', 'events_Blue_V_median.csv',
+            'candidates_Blue_V_median_1min.csv', 'noise_Blue_V_median_1min.csv', 'wideband_outcome_V.json',
+            'wideband_members_V.csv')
+    src = refused = None
+    for night in sorted(e.name for e in os.scandir(root) if e.is_dir()):     # one listing per night, stops at the first
+        names = set(os.listdir(os.path.join(root, night)))
+        nr = sorted(n for n in names if n.startswith('nightrefused_') and n.endswith('_V_median.json'))
+        if nr and all(n in names for n in need):
+            src, refused = os.path.join(root, night), nr
+            break
+    assert src, f'no night under {root} holds {need} and a nightrefused_*_V_median.json'
+    nr0 = refused[0]                                                   # e.g. nightrefused_18MHz_V_median.json
+    band0 = nr0[len('nightrefused_'):-len('_V_median.json')]
     d = os.path.join(TMP, 'neg')
     os.makedirs(d)
-    for n in ('runinfo_Blue_V_median.json', 'noise_Blue_V_median.csv', 'candidates_Blue_V_median.csv',
-              'events_Blue_V_median.csv', 'candidates_Blue_V_median_1min.csv', 'noise_Blue_V_median_1min.csv',
-              'nightrefused_18MHz_V_median.json', 'wideband_outcome_V.json', 'wideband_members_V.csv',
-              'nightrefused_Green_V_median.json'):
+    runinfos = sorted(n for n in names if n.startswith('runinfo_') and n.endswith('_V_median.json'))   # the wideband
+    for n in sorted(set(need) | set(refused) | set(runinfos)):                            # groups' outcomes need them
         shutil.copy2(os.path.join(src, n), d)
     for cls, n in (('snapshot_search', 'runinfo_Blue_V_median.json'), ('snapshot_1min', 'noise_Blue_V_median_1min.csv'),
-                   ('night_refusal', 'nightrefused_18MHz_V_median.json'), ('snapshot_wideband', 'wideband_outcome_V.json')):
+                   ('night_refusal', nr0), ('snapshot_wideband', 'wideband_outcome_V.json')):
         assert all(r['passed'] for r in validate.run(cls, os.path.join(d, n))), (cls, validate.run(cls, os.path.join(d, n)))
     with open(os.path.join(d, 'candidates_Blue_V_median.csv'), 'a') as f:      # one row more than runinfo counts
         f.write(open(os.path.join(src, 'candidates_Blue_V_median.csv')).read().splitlines()[1] + '\n')
     assert not all(r['passed'] for r in validate.run('snapshot_search', os.path.join(d, 'runinfo_Blue_V_median.json')))
     rows = open(os.path.join(d, 'noise_Blue_V_median_1min.csv')).read().splitlines()
-    parts = rows[1].split(',')
+    k = next(i for i, r in enumerate(rows[1:], 1) if r.split(',')[3])                # the first minute with members
+    parts = rows[k].split(',')
     parts[0] = parts[0][:11] + '%02d00' % ((int(parts[0][11:13]) + 7) % 60)       # members outside the block minute
-    open(os.path.join(d, 'noise_Blue_V_median_1min.csv'), 'w').write('\n'.join([rows[0], ','.join(parts)] + rows[2:]) + '\n')
+    open(os.path.join(d, 'noise_Blue_V_median_1min.csv'), 'w').write('\n'.join(rows[:k] + [','.join(parts)] + rows[k + 1:]) + '\n')
     assert not all(r['passed'] for r in validate.run('snapshot_1min', os.path.join(d, 'noise_Blue_V_median_1min.csv')))
-    shutil.copy2(os.path.join(src, 'runinfo_Blue_V_median.json'), os.path.join(d, 'runinfo_18MHz_V_median.json'))
-    assert not all(r['passed'] for r in validate.run('night_refusal', os.path.join(d, 'nightrefused_18MHz_V_median.json')))
+    shutil.copy2(os.path.join(src, 'runinfo_Blue_V_median.json'), os.path.join(d, f'runinfo_{band0}_V_median.json'))
+    assert not all(r['passed'] for r in validate.run('night_refusal', os.path.join(d, nr0)))
     w = json.load(open(os.path.join(d, 'wideband_outcome_V.json')))
     w['groups']['Blue'] = 'not-run'
     json.dump(w, open(os.path.join(d, 'wideband_outcome_V.json'), 'w'))
     assert not all(r['passed'] for r in validate.run('snapshot_wideband', os.path.join(d, 'wideband_outcome_V.json')))
-    print('content tests: pass on real shipped products, fail on corrupted copies (counts, minute, runinfo, not-run)')
+    print(f'content tests: pass on real shipped products ({os.path.basename(src)}; {nr0}), fail on corrupted copies (counts, '
+          f'minute, runinfo, not-run)')
 
 
 def test_cli_dry_run():
