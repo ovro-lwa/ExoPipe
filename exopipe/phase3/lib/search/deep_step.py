@@ -113,8 +113,9 @@ def add_arguments(p):
                    help='keep the staged attempts and flow work dirs (search_run.HYGIENE otherwise removes them once both '
                         'Stokes of a cell are published in this run)')
     g.add_argument('--gate-backfill-write', action='store_true',
-                   help='with --stages gate-backfill: write each accepted row into its attempt (default: report only). An '
-                        'attempt under a production tree refuses while paths.PRODUCTION_WRITES is False')
+                   help='with --stages gate-backfill (tier deep or sublst): write each accepted row into its attempt '
+                        '(default: report only). An attempt under a production tree refuses while paths.PRODUCTION_WRITES '
+                        'is False')
 
 
 def default_out(args):

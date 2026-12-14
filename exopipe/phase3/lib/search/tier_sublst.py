@@ -50,6 +50,9 @@ Stages (search_sublst.STAGES; --stages/--from/--until of the step pick a subset,
   publish    copy Run_<label>/, transients/, <cell>.log, catdir/, v110_out/ (+ the fit sidecar) to
              <out>/search_<arm>/<cell>_<S>/ (SP:53-55) and record every product there; the attempt is removed on success
              (SP:57), kept on any failure.
+  gate-backfill  (on request, alone) the frozen gate populations of a published attempt searched before the search recorded
+             them, reconstructed and accepted only when they reproduce its recorded refusals (gate_backfill; lib/search/
+             gate_population.backfill_tenmin_attempt): report only under --out unless --gate-backfill-write.
 
 Inputs:  <paths.SUBLST_ROOT>/<TREE_SUBDIRS[arm]>/<cell>/{subtracted/<YYYY-MM-DDTkk>_<S>_sub_<band>.fits, bin_masters/,
          frames.csv, NO_WINDOWS.txt}; <paths.SUBLST_ROOT>/coadd_<LST>/<cell>/{coadd_final/{I_deep_Taper_R0,I_deep_Taper_R075,V_deep_Taper_R0,PB_deep}_<band>.fits,
@@ -1079,8 +1082,179 @@ def gate_population_refusal(run_dir, lst, band):
     if miss:
         return (f'per-hour mode judges the night by the populations the cell was searched with (R-GREGG-20261112-PER-HOUR-STEPS-'
                 f'SIX-RULINGS (2)); the published attempt records none for {", ".join(miss)} ({os.path.join(run_dir, GP.FILE)}): '
-                f'it was searched before the search recorded them - run the full search of the cell first')
+                f'it was searched before the search recorded them - backfill them (--stages {GP.BACKFILL_STAGE}, '
+                f'--gate-backfill-write) or run the full search of the cell first')
     return None
+
+
+def published_attempt(run, arm, cell, stokes):
+    """The published attempt of (cell, Stokes) a backfill reads: <--out>/search_<arm>/<cell>_<S>/ when this run's --out holds
+    one (a copy of the published cell), else production's <paths.SUBLST_ROOT>/search_<arm>/<cell>_<S>/; None when neither
+    exists."""
+    c = cfg()
+    sub = c.search_sublst.PUBLISH_SUBDIR.format(arm=arm)
+    for root in (run.out_root, c.paths.SUBLST_ROOT):
+        d = os.path.join(root, sub, f'{cell}_{stokes}')
+        if os.path.isdir(d):
+            return d
+    return None
+
+
+def _production_root(path):
+    """The production root holding ``path`` (paths.PRODUCTION_ROOTS and paths.SUBLST_ROOT, production_guard's set), or None."""
+    c = cfg()
+    real = os.path.realpath(path)
+    for root in tuple(c.paths.PRODUCTION_ROOTS) + (c.paths.SUBLST_ROOT,):
+        r = os.path.realpath(root)
+        if real == r or real.startswith(r.rstrip('/') + '/'):
+            return root
+    return None
+
+
+def gate_backfill(args, run):
+    """`search --tier sublst --stages gate-backfill` (on request, alone): for each selected (cell, Stokes), the frozen gate
+    populations of its published attempt (published_attempt) - search tier per Stokes, beam, and V sanity for a V job -
+    reconstructed and checked by lib/search/gate_population.backfill_tenmin_attempt, so a per-hour append can be judged by them
+    (R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS (2); gate_population_refusal). The rows are accepted only when the
+    reconstruction reproduces the attempt's recorded refusals exactly and the attempt's own archived residuals (iresid/,
+    vresid/) pin every population; anything else refuses the unit with the reason (search the cell whole again). Report only
+    unless --gate-backfill-write: then the rows are appended to the attempt's
+    transients/Run_<label>/gate_population.csv - one under a production root refuses while paths.PRODUCTION_WRITES is False
+    (gate G3), so a write goes to a copy of the attempt under --out (<out>/search_<arm>/<cell>_<S>/). Report only: the rows
+    are written under --out (gate_backfill/<cell>_<S>/gate_population.csv, content-tested), the attempt untouched. An attempt
+    that already holds every row is left as it is ('present'); one holding some of them refuses. One unit per (cell,
+    Stokes), named gate-backfill_sublst-<arm>_<cell>_<S>: done (accepted; meta = the rows and the reconstruction's counts),
+    refused, no-input (no published attempt); a unit refused where an earlier run left its report under --out renames that
+    report .stale-<UTC>. The units run in turn; --workers windows are read at once (default 4, more than
+    GP.BACKFILL_MAX_READERS refuses); the I and V jobs of a cell share the measured values (each window is read once per
+    cell); a transient read error (OSError) is retried, then recorded as the unit's error. --dry-run: the reconstruction
+    only, nothing written."""
+    from exopipe.phase3.core.exclusions import refuse_frame_overrides
+    from exopipe.phase3.core.record import NoInput, Refusal
+    from exopipe.phase3.lib.masters.coadd import snapshot_exclusion_test
+    from exopipe.phase3.lib.search import gate_population as GP
+    from exopipe.phase3.tenmin_frames import key_date
+    c = cfg()
+    s = c.search_sublst
+    arm = _arm(args)
+    write = bool(getattr(args, 'gate_backfill_write', False)) and not run.dry_run
+    units = expand_units(args)
+    nights = sorted({f'{cell}_{d}' for cell, _, _, _, d in units if d})
+    if nights:
+        raise Refusal(f'--stages {GP.BACKFILL_STAGE} backfills a whole published cell: night cells / --epochs {nights[:3]} '
+                      f'name an append - select cells (--cells <LST>_<band>[_<S>], --lsts)')
+    keys = ('SEARCH_TIER_RATIO', 'SEARCH_TIER_MIN', 'BEAM_GATE_RATIO', 'BEAM_GATE_MIN_NIGHTS', 'SANITY_I_X', 'SANITY_MIN_NIGHTS',
+            'MIN_ELEVATION_DEG')
+    ov = [o[0] for o in getattr(c, 'overrides', []) if o[0].split('[')[0] in tuple(f'search_sublst.{k}' for k in keys)]
+    if write and ov:                    # a published attempt's rows freeze the ruled factors and minimums only
+        raise Refusal(f'--gate-backfill-write with {ov} overridden in this run: the rows would freeze another gate rule into '
+                      f'the published attempt - REFUSED')
+    tier = (float(s.SEARCH_TIER_RATIO), int(s.SEARCH_TIER_MIN))
+    beam = (float(s.BEAM_GATE_RATIO), int(s.BEAM_GATE_MIN_NIGHTS))
+    vsan = (float(s.SANITY_I_X), int(s.SANITY_MIN_NIGHTS))
+    refuse_frame_overrides()            # the engine's 10-minute exclusion test (deep_search.run_deep_cell, cadence '10min')
+    xt = snapshot_exclusion_test()
+    threads = max(1, int(getattr(args, 'workers', None) or 4))
+    if threads > GP.BACKFILL_MAX_READERS:
+        raise Refusal(f'--workers {threads}: the backfill reads at most {GP.BACKFILL_MAX_READERS} windows at once (at most 6 '
+                      f'Lustre-heavy workers) - REFUSED')
+    print(f'search --tier sublst --stages {GP.BACKFILL_STAGE}: {len(units)} unit(s), arm {arm}, out {run.out_root}'
+          + ('' if write else ' (report only)'), flush=True)
+    counts, caches = {}, {}
+    v_cells = {u[0] for u in units if u[3] == 'V'}
+    for cell, lst, band, S, _ in units:
+        name = f'{GP.BACKFILL_STAGE}_{_unit_name(arm, cell, S)}'
+        cache = caches.setdefault(cell, {})
+        for old in [k for k in caches if k != cell]:
+            caches.pop(old)             # units come cell by cell (expand_units): one cell's values are kept at a time
+        if run.upstream_refused(name, tier=TIER, cell=cell, stokes=S, stage=GP.BACKFILL_STAGE):
+            continue   # refused by an earlier step of the chain item: recorded, never opened
+        rp = os.path.join(run.out_root, 'gate_backfill', f'{cell}_{S}')
+        prior = os.path.join(rp, GP.FILE)
+        u = None
+        try:
+            with run.unit(name, tier=TIER, cell=cell, stokes=S, stage=GP.BACKFILL_STAGE) as u:
+                att = published_attempt(run, arm, cell, S)
+                if not att:
+                    raise NoInput(f'{cell} {S}: no published attempt (search_{arm}/{cell}_{S} under {run.out_root} or '
+                                  f'{c.paths.SUBLST_ROOT})')
+                u.add_input(att)
+                runs = sorted(glob.glob(os.path.join(att, 'transients', 'Run_*')))
+                rd = runs[0] if len(runs) == 1 else None
+                due = [GP.TIER_GATES['I'], GP.TIER_GATES['V'], 'beam'] + (['v_sanity'] if S == 'V' else [])
+                if rd and os.path.exists(os.path.join(rd, GP.FILE)):
+                    have = [g for g in due if GP.read(rd, lst, band, g) is not None]
+                    if len(have) != len(due):
+                        u.refuse(f'{cell} {S}: {rd}/{GP.FILE} holds the rows of {have} only (due: {due}) - a partial record '
+                                 f'is not completed by a backfill; search the cell whole again')
+                    counts['present'] = counts.get('present', 0) + 1
+                    u.note(f'{rd}/{GP.FILE}: every row is present ({", ".join(due)})')
+                    u.add_output(os.path.join(rd, GP.FILE), 'gate_population', cell=cell)
+                    continue
+                tree = os.path.join(tree_root(arm), cell)
+                cf = os.path.join(coadd_root(lst), cell, 'coadd_final')
+                mI, mV = (os.path.join(cf, f'{x}_deep_Taper_R0_{band}.fits') for x in ('I', 'V'))
+                t0 = time.time()
+                rows, rep = GP.backfill_tenmin_attempt(
+                    att, cell, S, tree, (mI, mV),
+                    GP.tenmin_measure(tree, band, mI, mV, float(s.MIN_ELEVATION_DEG), threads=threads, cache=cache,
+                                      vu_all=cell in v_cells),
+                    lambda k, _l=lst, _b=band: xt(_l, _b, key_date(k)), tier, beam, vsan,
+                    GP.tenmin_archived(mI, float(s.MIN_ELEVATION_DEG), threads=threads),
+                    min_elevation=float(s.MIN_ELEVATION_DEG))
+                rep['seconds'] = round(time.time() - t0, 1)
+                u.meta['gate_backfill'] = dict(rep, rows=rows)
+                if rows is None:
+                    counts['refused'] = counts.get('refused', 0) + 1
+                    if os.path.exists(prior) and not run.dry_run:      # an earlier run's report of this unit is stale now
+                        _set_aside_stale(prior)
+                        u.note(f'{prior}: an earlier accepted report, renamed .stale-<UTC> (this run refuses the unit)')
+                    u.refuse(f'{cell} {S}: {att}: {rep["refused"]}')
+                key = 'accepted' + (' (a population holds a frame excluded now)' if rep.get('excluded_now_in_population')
+                                    else '')
+                summary = '; '.join(f'{r[2]} {r[7]} n {r[3]} median {r[4] or "-"}' for r in rows)
+                if run.dry_run:             # nothing written
+                    counts[key] = counts.get(key, 0) + 1
+                    u.note(f'dry run: {summary} (nothing written)')
+                    continue
+                if not write:               # the report: the rows under --out (content-tested), the attempt untouched
+                    if os.path.exists(prior):
+                        os.remove(prior)
+                    os.makedirs(rp, exist_ok=True)
+                    GP.append(rp, rows)
+                    counts[key] = counts.get(key, 0) + 1
+                    u.add_output(prior, 'gate_population', cell=cell)
+                    u.note(f'report only: {summary} (--gate-backfill-write appends them to {rd})')
+                    continue
+                hit = _production_root(rd)
+                if hit and not c.paths.PRODUCTION_WRITES:
+                    counts['refused'] = counts.get('refused', 0) + 1
+                    u.refuse(f'{rd} is under the production root {hit} and paths.PRODUCTION_WRITES is False (gate G3): '
+                             f'backfill a copy under --out')
+                GP.append(rd, rows)
+                counts[key] = counts.get(key, 0) + 1
+                u.add_output(os.path.join(rd, GP.FILE), 'gate_population', cell=cell)
+                u.note(f'written: {summary}')
+        except Refusal:
+            raise                           # raised outside a unit (the space gate): the step stops
+        except Exception as e:              # recorded as the unit's error (exit 1); the other units still run
+            record_failure(run, name, e, tier=TIER)
+            print(f'[{name}] ERROR {type(e).__name__}: {e}', flush=True)
+        if u is not None and u.status != 'done' and not run.dry_run and os.path.exists(prior):
+            stale = _set_aside_stale(prior)     # any other outcome than done: an earlier run's report of the unit is stale
+            print(f'[{name}] {u.status}: the earlier report {prior} renamed {stale}', flush=True)
+    print(f'{GP.BACKFILL_STAGE}: ' + '; '.join(f'{k} {v}' for k, v in sorted(counts.items()))
+          + ('' if write else ' (report only)'), flush=True)
+    if run.dry_run:
+        return dry_exit(run, 'unit(s)')
+    return None
+
+
+def _set_aside_stale(path):
+    """A gate backfill's earlier report renamed <path>.stale-<UTC> when a rerun does not accept the unit; returns the name."""
+    stale = f'{path}.stale-{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}'
+    os.replace(path, stale)
+    return stale
 
 
 def per_hour_seed_names():
@@ -1939,6 +2113,16 @@ def run(args, run):
         raise refusal('--inject on tier sublst: the injected residual tree is built outside this step (OPS sublst_inject.py, '
                       'not in MOVE_PLAN; spec Q9) - search an injected tree with --sublst-arm BI')
     production_guard(run.out_root, (c.paths.SUBLST_ROOT,), run.dry_run)
+    from exopipe.phase3.lib.search import gate_population as GP
+    listed = [x.strip() for x in str(getattr(args, 'stages', None) or '').split(',') if x.strip()]
+    if GP.BACKFILL_STAGE in listed:     # on request, alone: the frozen gate populations of published attempts
+        if listed != [GP.BACKFILL_STAGE]:
+            raise refusal(f'--stages {GP.BACKFILL_STAGE} runs alone; also listed: '
+                          f'{[x for x in listed if x != GP.BACKFILL_STAGE]}')
+        return gate_backfill(args, run)
+    if getattr(args, 'gate_backfill_write', False):
+        raise refusal(f'--gate-backfill-write is a switch of --stages {GP.BACKFILL_STAGE} only; this run lists '
+                      f'{listed or "all stages"}')
     stages = stage_list(args, c.search_sublst.STAGES, tier=TIER)
     units = expand_units(args)
     from exopipe.phase3.core import fitsio
