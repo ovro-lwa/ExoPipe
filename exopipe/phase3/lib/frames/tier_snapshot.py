@@ -8,11 +8,11 @@ DESIGN 12.1; the same item kind in bulk).
   stage   unit <cell>_stage: Phase-1 10-s frames copied to node-local disk and decompressed (port of
           snapshot_fleet_node_v9.sh:92-122 / snapshot_cube_pass.sh:39-64): discovery per subband (frames_snapshot.DISCOVERY:
           'legacy' = clv15 phase3_snapshot_search.discover_frames, today's; 'integration' = core.inputs.phase1_frames, B-15),
-          copy without overwrite (COPY_PROCS at a time), funpack -S to <o>.tmp then rename (FUNPACK_PROCS at a time, every
-          exit status checked). Writes <stage root>/<cell>/<sb>/*-image.fits + .filelist [snapshot_stage]; the record lists
+          copy without overwrite (COPY_PROCS at a time), each copy checked whole (fitsio.fits_cut_short: funpack exits 0 on
+          a frame cut short), funpack -S to <o>.tmp then rename (FUNPACK_PROCS at a time, every exit status checked). Writes <stage root>/<cell>/<sb>/*-image.fits + .filelist [snapshot_stage]; the record lists
           per subband the staged I/V counts, the sha1 of the staged name set and the frames whose header says WSCNVIS = 0
           (flow compares sets, not counts). Gates: N-G1 free disk < MIN_FREE_GB[chain]; N-G2 staged set != discovery set
-          per subband and Stokes, or .fs/.fz/.tmp left, or 0 frames; N-G3 fewer than MIN_FRAMES[chain] frames (tested here,
+          per subband and Stokes, or a frame cut short, or .fs/.fz/.tmp left, or 0 frames; N-G3 fewer than MIN_FRAMES[chain] frames (tested here,
           before the GPU flow - production tests it after the flow).
   regrid  unit <cell>_regrid: N-G4 a broken Master link refuses the cell (v9:146-151). Chain 'search' (fleet, v9:124-138):
           a subband whose first frame has NAXIS1 != ON_GRID_NAXIS (1508) is regridded IN THE STAGING onto its OWN Master
@@ -70,7 +70,7 @@ import subprocess
 import sys
 import time
 
-from exopipe.phase3.core import placement
+from exopipe.phase3.core import fitsio, placement
 from exopipe.phase3.lib.frames.tier_sublst import (cfg, plan, say, split_list, requested_stages, refuse_production_writes,
                                                    check_overrides, interpreter_key, legacy_script, check_interpreter,
                                                    engine, refusal_line, try_resume, parallel, exclusions, report,
@@ -483,6 +483,21 @@ def stage_stage(ctx, cell, lst, date, sbs):
                 errors.append(f'copy {src}: {e}')
         jobs = [(p, os.path.join(d, sb, os.path.basename(p))) for sb, ps in lists.items() for p in ps]
         parallel(copy, jobs, S.COPY_PROCS)
+        # every staged copy holds the bytes its headers promise before funpack runs: funpack -S exits 0 on a frame cut short
+        # and writes zeros for the missing tiles (fitsio.fits_cut_short); such a frame is not decompressed and refuses N-G2
+        cut = {}
+
+        def whole(job):
+            src, dst = job
+            if os.path.lexists(dst):
+                why = fitsio.fits_cut_short(dst)
+                if why:
+                    try:
+                        ssz = os.path.getsize(src)
+                    except OSError:
+                        ssz = None
+                    cut[dst] = f'{why}; archived file {ssz} bytes'
+        parallel(whole, jobs, S.COPY_PROCS)
 
         def unpack(f):
             o = decompressed(f)
@@ -493,7 +508,7 @@ def stage_stage(ctx, cell, lst, date, sbs):
                 os.remove(f)
             else:
                 errors.append(f'funpack rc={rc} {f}')
-        comp = sorted(p for sb in lists for p in glob.glob(os.path.join(d, sb, '*.f[sz]')))
+        comp = sorted(p for sb in lists for p in glob.glob(os.path.join(d, sb, '*.f[sz]')) if p not in cut)
         parallel(unpack, comp, S.FUNPACK_PROCS)
         # N-G2: per subband and Stokes the staged set equals the discovery set; no leftovers; > 0 frames
         bad, total, summary = [], 0, {}
@@ -508,6 +523,10 @@ def stage_stage(ctx, cell, lst, date, sbs):
                 if w != h:
                     bad.append(f'{sb} {st}: staged {len(h)} != listed {len(w)} (missing {sorted(w - h)[:2]}, extra '
                                f'{sorted(h - w)[:2]})')
+            short = sorted(f for f in cut if os.path.dirname(f) == sd)
+            if short:
+                bad.append(f'{sb}: {len(short)} frame(s) cut short, not staged, e.g. {os.path.basename(short[0])}: '
+                           f'{cut[short[0]]}')
             if left:
                 bad.append(f'{sb}: {len(left)} compressed/tmp leftovers, e.g. {left[0]}')
             zero, unread = [], []

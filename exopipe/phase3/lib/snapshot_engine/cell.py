@@ -340,6 +340,12 @@ class Cell(object):
                 '    for ts, p in fr[st]: print(p)\n') % a.engine
         from concurrent.futures import ThreadPoolExecutor
         nlist = 0
+        cut = {}
+        try:
+            fio = _fitsio()
+        except Exception as e:                   # never unpack without the cut-short check
+            raise SystemExit('STAGE-REFUSED %s: core/fitsio.py (fits_cut_short, the check before funpack) cannot be loaded: '
+                             '%s' % (self.cell, e))
         for sb in self.subbands:
             d = os.path.join(self.stage, sb)
             os.makedirs(d, exist_ok=True)
@@ -362,6 +368,10 @@ class Cell(object):
                 list(ex.map(copy, paths))
 
             def unpack(f):
+                why = fio.fits_cut_short(f)      # funpack -S exits 0 on a tile-compressed file cut short and writes zeros
+                if why:                          # for the missing tiles: such a frame is never unpacked (the stage refuses)
+                    cut[f] = why
+                    return
                 o = f[:f.rindex('.')]
                 with open(o + '.tmp', 'wb') as out:
                     rc = subprocess.call([a.funpack, '-S', f], stdout=out, stderr=subprocess.DEVNULL)
@@ -371,6 +381,10 @@ class Cell(object):
             packed = glob.glob(os.path.join(d, '*.fs')) + glob.glob(os.path.join(d, '*.fz'))
             with ThreadPoolExecutor(max_workers=a.funpack_procs) as ex:
                 list(ex.map(unpack, packed))
+        if cut:
+            f0 = sorted(cut)[0]
+            raise SystemExit('STAGE-REFUSED %s: %d frame(s) cut short in the archive, not unpacked (funpack -S exits 0 on them '
+                             'and writes zeros), e.g. %s: %s' % (self.cell, len(cut), os.path.basename(f0), cut[f0]))
         nst = sum(len(self.staged(sb)) for sb in self.subbands)
         nleft = sum(len(glob.glob(os.path.join(self.stage, sb, pat))) for sb in self.subbands for pat in ('*.fs', '*.fz', '*.tmp', '*.part'))
         if nleft or nst != nlist:
@@ -869,6 +883,18 @@ def _mem_available_gb():
         return mod.mem_available_gb() or 0
     except Exception:            # a copy of this driver without core/nodemem.py beside it: 0, so the driver REFUSES on
         return 0                 # its budgets with a recorded line (or runs on --mem-budget-gb), never a bare traceback
+
+
+def _fitsio():
+    """core/fitsio.py, loaded by its path (this driver runs as a script outside the package): fits_cut_short, the check of
+    every packed frame before funpack (FINDING-20261214-FLEET-STAGING-GATE-PASSES-TRUNCATED-FRAMES-FUNPACK-EXIT-0). A copy
+    of this driver without core/fitsio.py beside it refuses its stage."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('exopipe3_fitsio', os.path.join(HERE, os.pardir, os.pardir, 'core',
+                                                                                  'fitsio.py'))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def _md5(path, block=1 << 22):
