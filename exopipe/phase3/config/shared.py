@@ -124,6 +124,20 @@ class paths(_Section):
         # written. Its check: RESULT-20261215-OPTION-B-ADOPT-REPORT-AT-MERGED-V2-912-ACCEPTED (report only at the
         # merged code: 912 of 912 accepted; 3,317 content tests on the overlays at their final paths, all passing).
         'search:deep:adopt': ('/lustre/gh/main/phase3_collect/p3s5_adopt',),              # search_run.ADOPT_ROOT
+        # the per-hour deep search (one night appended onto each cell's published attempt, option B), entered after its
+        # scratch first-hour check passed (RESULT-20261215-PERHOUR-DEEP-SEARCH-SCRATCH-FIRST-HOUR-CHECK-PASSED: 36 units of
+        # 10h 2026-12-12 appended, 2 refused on gate E5 as designed; G18 29 of 29; the archive gains the night's 72 frames
+        # and replaces none): the collect root (search_run.COLLECT_ROOT p3s5_collect_<host>: --out, published_<S>.csv and
+        # its lock, the run records; the overlays' ADOPT_ROOT below it is only read, each overlay sha1-checked at every lay),
+        # the engine's work root (search_run.PRODUCTION_WORK_ROOT: the flow root and the engine's tmp too), the staged
+        # attempts (search_run.PRODUCTION_ATTEMPT_ROOT) and the archive (paths.PHASE3_ARCHIVE_ROOT: the night's new search
+        # frames only; an append never quarantines).
+        'search:deep:epoch': ('/lustre/gh/main/phase3_collect', '/fast/gh/main/phase3/s2work_p3s5',
+                              '/fast/gh/main/phase3/p3s5_staging/attempts', '/lustre/pipeline/exopipe/phase3'),
+        # the launch file of the v2 deep search (lib/archive/quarantine.ALLOW_KEY; `archive quarantine --begin-launch`):
+        # archive_quarantine.LAUNCH_EPOCH_FILE alone, under archive.RECORDS_ROOT/frame_quarantine. The per-hour deep search
+        # fixes its launch epoch from it before any unit and refuses while it is absent; one launch begins the per-hour era.
+        'archive:search_deep': ('/lustre/gh/main/phase3/archive_ops/frame_quarantine',),
     }
     # Exact FILES under paths.OPS_ROOT that a key of PRODUCTION_WRITES_ALLOWED may write (CFG.writes_allowed): the one opening
     # of paths.OPS_ROOT, matched by equality (a named directory, or a file below a named path, opens nothing; paths.CLV15_ROOT,
@@ -142,7 +156,8 @@ class paths(_Section):
     # designed); 'masters:deep:epoch' and 'flow:deep:epoch' (2026-12-14, the deep admission's scratch first-hour check
     # passed: 18 cells admitted) with the build-statistics backfill key 'masters:deep:build-stats'; the 10-minute
     # gate-population backfill key 'search:sublst:gate-backfill' (2026-12-14); the option B adoption key 'search:deep:adopt'
-    # (2026-12-15, its report-only check at the merged code passed: 912 of 912 accepted); each other key
+    # (2026-12-15, its report-only check at the merged code passed: 912 of 912 accepted); 'search:deep:epoch' with the launch
+    # key 'archive:search_deep' (2026-12-15, the per-hour deep search's scratch first-hour check passed); each other key
     # enters in a pull request citing its passed check. Planned keys and the roots each will
     # need (the map of the pull request that added this block; every entry ENTERS AFTER ITS CHECK):
     #   deep tier (/data07/gh/phase3/transients/Run_P3S5 is a link to /fast/gh/main/phase3/Run_P3S5: a guard resolves it)
@@ -158,7 +173,7 @@ class paths(_Section):
     #                           /fast/gh/main/phase3/s2work_p3s5 (search_run.PRODUCTION_WORK_ROOT),
     #                           /fast/gh/main/phase3/p3s5_staging/attempts (search_run.PRODUCTION_ATTEMPT_ROOT),
     #                           /lustre/pipeline/exopipe/phase3 (paths.PHASE3_ARCHIVE_ROOT: the archived frames)
-    #                                                                                                 enters after its check
+    #                                                                                                 ENTERED 2026-12-15
     #   'photometry:deep:epoch' /fast/gh/main/phase3/deep_forced/Run_P3S5 (epoch_<item>, --out)    enters after its check
     #   'catalog:deep:epoch'    /fast/gh/main/phase3/Run_P3S5 (_nights/<LST>/<date> --out, _per_hour/nights.csv, the
     #                           grouping state, commit_pending.json)                                 enters after its check
