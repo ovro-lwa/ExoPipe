@@ -283,15 +283,23 @@ def _names_a_path(v):
     return False
 
 
+# Config keys that choose WHERE a run writes without naming a path (a directory name or a part of one): the arm and the
+# publish subdirectory of the 10-minute tier (search_<arm>/), the run labels (Run_<label>/). A keyed run never overrides
+# one (PR #239 review: `--set search_sublst.ARM=BI` kept the key and re-pointed the backfill into search_BI).
+KEYED_LOCATION_KEYS = ('search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'search_sublst.RUN_LABEL', 'search.RUN_LABEL')
+
+
 def keyed_path_overrides(CFG, sources_from=0):
     """The --set / --config overrides (CFG.overrides from index ``sources_from``) that re-point a path in a run holding an
-    allowance key: any key of section 'paths', and any key whose committed or new value names a path (_names_a_path). A key
-    is entered after a check of the committed paths, so a keyed run never re-points one - e.g. paths.COADD_SB_ROOT into the
-    generation root the key also opens, or catalog.INSTALL_LOCK to a private lock (PR #237 review). Empty without a key."""
+    allowance key: any key of section 'paths', any key of KEYED_LOCATION_KEYS, and any key whose committed or new value
+    names a path (_names_a_path). A key is entered after a check of the committed paths, so a keyed run never re-points one
+    - e.g. paths.COADD_SB_ROOT into the generation root the key also opens, or catalog.INSTALL_LOCK to a private lock (PR
+    #237 review), or search_sublst.ARM into another arm's tree (PR #239 review). Empty without a key."""
     if not CFG.allow_key:
         return []
     return [o for o in CFG.overrides[sources_from:]
-            if o[0].split('.', 1)[0] == 'paths' or _names_a_path(o[1]) or _names_a_path(o[2])]
+            if o[0].split('.', 1)[0] == 'paths' or o[0] in KEYED_LOCATION_KEYS or _names_a_path(o[1])
+            or _names_a_path(o[2])]
 
 
 def _set_allow_key(CFG, key):

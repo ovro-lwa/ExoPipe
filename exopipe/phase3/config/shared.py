@@ -113,10 +113,11 @@ class paths(_Section):
         'masters:deep:build-stats': ('/data07/gh/phase3/coadd_sb', '/fast/gh/main/phase3/rebuild_20261007'),
         # the one-time 10-minute gate-population backfill the per-hour append needs (cli.PERHOUR_BACKFILLS: `search --tier
         # sublst --stages gate-backfill --gate-backfill-write`): gate_population.csv in each published attempt under
-        # paths.SUBLST_ROOT (search_B/<cell>_<S>/transients/Run_<label>/). Its check: RESULT-20261214-TENMIN-GATE-BACKFILL-
+        # paths.SUBLST_ROOT (search_B/<cell>_<S>/transients/Run_<label>/; the root is search_B alone, the committed
+        # PUBLISH_SUBDIR of the committed ARM B: no other arm's or retired tree, PR #239 review). Its check: RESULT-20261214-TENMIN-GATE-BACKFILL-
         # REPORT-RUN-554-ACCEPTED-310-REFUSED (report only over the 864 attempts: 554 accepted, each reproducing its recorded
         # refusals and pinned by its archived residuals, 554 of 554 passing frozen_gate_population; 310 refused).
-        'search:sublst:gate-backfill': ('/lustre/gh/main/phase3/sublst',),
+        'search:sublst:gate-backfill': ('/lustre/gh/main/phase3/sublst/search_B',),
     }
     # Exact FILES under paths.OPS_ROOT that a key of PRODUCTION_WRITES_ALLOWED may write (CFG.writes_allowed): the one opening
     # of paths.OPS_ROOT, matched by equality (a named directory, or a file below a named path, opens nothing; paths.CLV15_ROOT,
