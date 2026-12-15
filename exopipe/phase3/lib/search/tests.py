@@ -916,6 +916,7 @@ def reproduces_the_archived_attempt(path, cell_dir=None, **ctx):
     ``cell_dir`` = the cell's products (default: roots.csv, as the stage reads them); they must be readable here."""
     import glob
     import json
+    import numpy as np
     from exopipe.phase3.config import CFG
     from exopipe.phase3.core import exclusions
     from exopipe.phase3.lib.search import adopt as AD, admitted as ADS, deep_step as D, gate_population as GP
@@ -993,9 +994,17 @@ def reproduces_the_archived_attempt(path, cell_dir=None, **ctx):
                      f'another Stokes')
     # (2) admission
     skip = AD.skipped_nights(os.path.join(ard, 'refusals'), cell, S)
-    img = {r['date'] for r in _rows(os.path.join(ard, 'v_deep_images.csv'))[1]
-           if r['stokes'] == S and r['lst'] == lst and r['scope'] == scope and r['date'] not in skip}
+    imgr = [r for r in _rows(os.path.join(ard, 'v_deep_images.csv'))[1]
+            if r['stokes'] == S and r['lst'] == lst and r['scope'] == scope]
+    img = {r['date'] for r in imgr if r['date'] not in skip}
     led = [r for r in RR.read_ledger(ard) if r.get('lst') == lst and r.get('scope') == scope and r.get('stokes') == S]
+    nofr = sorted({r['date'] for r in imgr} - set(resid))                 # every image-ledger row, a skipped night's too
+    nz = sorted(r['date'] for r in imgr if r['date'] in skip
+                and any(r.get(c) not in ('0', '') for c in ('n_ident5', 'n_after_morph', 'n_final', 'n_raw_floor')))
+    lnofr = sorted({r['date'] for r in led} - img)
+    if nofr or nz or lnofr:
+        probs.append(f'admission: image-ledger night(s) without an archived frame {nofr[:3]}; refused night(s) whose image-ledger '
+                     f'row counts candidates {nz[:3]}; gate-ledger rows of night(s) not searched {lnofr[:3]}')
     by = RR.ledger_rms(led, lst, scope).get(S, {})
     xnow = {'admission': sorted(d for d in img if d not in madm and by.get(d) and excluded(d))}   # each population's nights
     pop = AD.recorded_nights([d for d in img if d not in madm and by.get(d)], excluded)        # excluded now (listed)
@@ -1065,10 +1074,42 @@ def reproduces_the_archived_attempt(path, cell_dir=None, **ctx):
                      f'on {tbad[:3]}')
     tp = os.path.join(ov, rdr, RR.TABLE_PULSAR)
     have_tpd = [[x[c] for c in TPD_COLS] for x in _rows(tp)[1]] if os.path.exists(tp) else []
+    # the engine's two B-02 prefilters, recomputed here: the elevation floor at the frame's own mid-time, then the master's
+    # Jupiter track; a final either removes gets no decision (the stage's adopt.pulsar_decisions must agree)
+    fin = [x for x in led if x.get('final') == '1']
+    jsk = []
+    jt = RR.jupiter_track(lst, os.path.join(cd, 'coadd_final', 'weights.csv'), skipped=jsk) if fin else []
+    if jsk:
+        probs.append(f'the master\'s Jupiter track has no position for {jsk[:3]} (the stage refuses such a unit)')
+    floor, eep = float(CFG.catalog_conform.DEEP_ELEV_FLOOR_DEG), CFG.catalog_conform.DEEP_ELEV_EPOCH
+    kept, pre = [], []
+    for x in fin:
+        fr = frames.get(S, lst, scope, x['date'])
+        if 'error' in fr:
+            kept.append(x)                               # no position: pulsar_decisions refuses it below
+            continue
+        px, py = int(float(x['pix_x'])), int(float(x['pix_y']))
+        sk = fr['wcs'].pixel_to_world(px, py)
+        ra, dec = round(float(sk.ra.deg), 5), round(float(sk.dec.deg), 5)
+        if RR.deep_elevation(lst, ra, dec, epoch=eep, frame_time=fr['times'])[0] < floor:
+            pre.append([x['date'], px, py, 'elevation'])
+            continue
+        hit = next((d_ for (jra, jdec, d_) in jt if np.hypot(((jra - ra + 180.0) % 360.0 - 180.0) * np.cos(np.radians(dec)),
+                                                              jdec - dec) < RR.jupiter_track_radius(scope)), None)
+        if hit:
+            pre.append([x['date'], px, py, f'jupiter-track:{hit}'])
+            continue
+        kept.append(x)
+    have_pre = (rep.get('pulsar_decisions') or {}).get('prefiltered')
+    if have_pre != pre:
+        probs.append(f'reproduction.json pulsar_decisions.prefiltered ({have_pre if have_pre is None else len(have_pre)}) != the '
+                     f'finals the elevation floor and the Jupiter track remove ({len(pre)}): {[y for y in pre if y not in (have_pre or [])][:2]}')
     try:
-        want_tpd = [[str(v) for v in x] for x in AD.pulsar_decisions(
-            [x for x in led if x.get('final') == '1'], frames, {d: v for d, v in tw.items() if v is not None}, lst, scope, S,
-            G, PCT, CFG.catalog_conform.DEEP_ELEV_EPOCH)]
+        want_rows, again = AD.pulsar_decisions(kept, frames, {d: v for d, v in tw.items() if v is not None}, lst, scope, S, G,
+                                               PCT, eep, jt)
+        want_tpd = [[str(v) for v in x] for x in want_rows]
+        if again:
+            probs.append(f'adopt.pulsar_decisions removes finals this test kept: {again[:2]}')
     except RuntimeError as e:
         want_tpd = [f'refused: {e}']
     if have_tpd != want_tpd:

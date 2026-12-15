@@ -70,7 +70,7 @@ V_SANITY_TOL_MJY = 0.05 + 1e-9        # comparison 4: a sanity_V row writes the 
 FRAME_THREADS = 4                     # parallel header reads of the archived frames (Lustre-bound; at most 6 heavy workers)
 KINDS = ('record', 'frames', 'admission', 'unplaced', 'changed-since', 'membership', 'no-beam', 'ambiguous-population',
          'population-mismatch', 'below-minimum-with-refusals', 'population-thinned', 'v-noise-rule', 'table', 'table-noise',
-         'archive-changed', 'content-test', 'written-once', 'allowance')
+         'archive-changed', 'content-test', 'written-once', 'allowance', 'jupiter-track')
 
 # THE POPULATION AN OVERLAY RECORDS - ruled by Gregg 2026-12-14, ledger R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-
 # EXCLUDED-SINCE-AS-BUILT (design (d) "Step 0 result" and (e)). Verbatim: "2. Keep all 72 cells' statistics as built. Those
@@ -278,31 +278,56 @@ def table_verdict_misses(str_rows, lst, scope, G, PCT, within=None):
     return out
 
 
-def pulsar_decisions(finals, frames, noise, lst, scope, stokes, G, PCT, epoch):
-    """TABLE_PULSAR rows (removal_rules.TABLE_PULSAR_COLS) of the gate-ledger finals ``finals`` (dict rows of one Stokes): the
-    table's decision for each at the engine's B-02 inputs - the night's table noise (``noise`` {night: Jy}), the frame's BMAJ,
-    the pixel's sky position on the frame to 5 decimals (conform_check.sky), its elevation at the frame's mid-time under
-    ``epoch`` (conform_check.elevation) - kept when the note names an ATNF pulsar (removal_rules.names_pulsar), in the
-    ledger's order. RuntimeError when a final's frame cannot give a position."""
+def pulsar_decisions(finals, frames, noise, lst, scope, stokes, G, PCT, epoch, jtrack):
+    """(rows, prefiltered). ``rows``: TABLE_PULSAR rows (removal_rules.TABLE_PULSAR_COLS) of the gate-ledger finals ``finals``
+    (dict rows of one Stokes) that pass the engine's two B-02 prefilters - the table's decision for each at the engine's B-02
+    inputs: the night's table noise (``noise`` {night: Jy}), the frame's BMAJ, the pixel's sky position on the frame to 5
+    decimals (conform_check.sky), its elevation at the frame's mid-time under ``epoch`` (conform_check.elevation) - kept when
+    the note names an ATNF pulsar (removal_rules.names_pulsar), in the ledger's order. ``prefiltered``: [[night, pix_x, pix_y,
+    reason]] of the finals the prefilters remove, in the ledger's order. The prefilters are the engine's, in its order
+    (deep_search.py, Stokes I and V alike, before the table): the elevation floor at the frame's own mid-time
+    (removal_rules.elevation_reason: reason 'elevation'), then the master's Jupiter track ``jtrack``
+    (removal_rules.jupiter_track_hit: reason 'jupiter-track:<night>'). A final either removes gets no table decision under
+    b02. The archived attempts were searched under 'production' rules, where neither ran, so their finals hold rows below
+    the floor (review of PR 242: 09h 32 MHz I 2025-01-01 at 24.68 deg and 23h 32 MHz I 2025-09-03 at 24.74 deg, both
+    naming a pulsar). RuntimeError when a final's frame cannot give a position."""
     from exopipe.phase3.lib.catalog import conform_check as CC
     from exopipe.phase3.lib.search import removal_rules as RR
-    pos, el = {}, {}
+    pos, el, kept, pre = {}, {}, [], []
     for r in finals:
         fr = frames.get(stokes, lst, scope, r['date'])
         if 'error' in fr:
             raise RuntimeError(f'{stokes} {r["date"]}: the frame gives no position ({fr["error"]})')
         pos[id(r)] = CC.sky(fr, r)
-        el[id(r)] = CC.elevation(lst, pos[id(r)][0], pos[id(r)][1], fr, epoch)[0]   # (deg, the words naming the time)
-    dec = CC.table_decisions(finals, frames, {(stokes, lst, scope, d): v for d, v in noise.items()}, pos, el, G, PCT)
+        elw = CC.elevation(lst, pos[id(r)][0], pos[id(r)][1], fr, epoch)   # (deg, the words naming the time)
+        el[id(r)] = elw[0]
+        px, py = int(float(r['pix_x'])), int(float(r['pix_y']))
+        if RR.elevation_reason(*elw):
+            pre.append([r['date'], px, py, 'elevation'])
+            continue
+        jth = RR.jupiter_track_hit(pos[id(r)][0], pos[id(r)][1], scope, jtrack) if jtrack else None
+        if jth:
+            pre.append([r['date'], px, py, f'jupiter-track:{jth}'])
+            continue
+        kept.append(r)
+    dec = CC.table_decisions(kept, frames, {(stokes, lst, scope, d): v for d, v in noise.items()}, pos, el, G, PCT)
     out = []
-    for r in finals:
+    for r in kept:
         if id(r) not in dec:
             raise RuntimeError(f'{stokes} {r["date"]}: no table decision (no noise for the night)')
         cut, note = dec[id(r)]
         if RR.names_pulsar(note):
             out.append([lst, scope, stokes, r['date'], *pos[id(r)], int(float(r['pix_x'])), int(float(r['pix_y'])), int(bool(cut)),
                         note])
-    return out
+    return out, pre
+
+
+def master_jupiter_track(lst, cell_dir):
+    """(track, skipped): removal_rules.jupiter_track of the cell's master (<cell_dir>/coadd_final/weights.csv, its in_master
+    nights), as the engine builds it; ``skipped`` = the nights (or 'every night') it has no position for."""
+    from exopipe.phase3.lib.search import removal_rules as RR
+    skipped = []
+    return RR.jupiter_track(lst, os.path.join(cell_dir, 'coadd_final', 'weights.csv'), skipped=skipped), skipped
 
 
 def reconstruct(att, cell, stokes, cell_dir, admitted, excluded, beam_area, adopt_root, code_commit, factor, min_nights,
@@ -488,11 +513,16 @@ def reconstruct(att, cell, stokes, cell_dir, admitted, excluded, beam_area, adop
                                   {stokes: {'population': pop_r, 'night': tbl}}, vsanmed, name,
                                   sanity_x=sanity_x if vsanmed is not None else None)
     finals = [x for x in led if x.get('final') == '1']
+    jtrack, jskip = master_jupiter_track(lst, cell_dir) if finals else ([], [])
+    if jskip:
+        no('jupiter-track', f'the master\'s Jupiter track has no position for {len(jskip)} co-added night(s): {jskip[:3]} - the '
+                            f'B-02 prefilter of the pulsar decisions needs every one')
     try:
-        tpd = pulsar_decisions(finals, frames, tbl, lst, scope, stokes, G, PCT, elev_epoch)
+        tpd, tpre = pulsar_decisions(finals, frames, tbl, lst, scope, stokes, G, PCT, elev_epoch, jtrack)
     except RuntimeError as e:
         no('frames', str(e))
-    rep['pulsar_decisions'] = dict(finals=len(finals), named=len(tpd), cut=sum(x[8] for x in tpd), elev_epoch=elev_epoch)
+    rep['pulsar_decisions'] = dict(finals=len(finals), named=len(tpd), cut=sum(x[8] for x in tpd), elev_epoch=elev_epoch,
+                                   prefiltered=tpre, jupiter_track_points=len(jtrack))
 
     # the datadecisions record, and the nights excluded now that still have a frame or catalog row
     refdir = os.path.join(rd, 'refusals')

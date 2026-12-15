@@ -236,10 +236,12 @@ def _last_register_row(path, cell):
 def resolve_published(cell, stokes, out):
     """The newest published attempt of (cell, Stokes): this --out's own register first (<out>/published_<S>.csv ->
     <out>/attempts/...), else the production register (paths.OPS_ROOT / search_run.REGISTER) resolved over
-    search_run.COLLECT_ROOTS as p3s3_sources.attempt_dir does. None when there is none."""
+    search_run.COLLECT_ROOTS as p3s3_sources.attempt_dir does. ``out`` None: the production register only (a keyed
+    --adopt-write - a scratch register's attempt never gets a written-once production overlay; PR 242 review). None when
+    there is none."""
     c = _cfg()
     sr = c.search_run
-    row = _last_register_row(os.path.join(out, f'published_{stokes}.csv'), cell)
+    row = _last_register_row(os.path.join(out, f'published_{stokes}.csv'), cell) if out else None
     if row:
         d = os.path.join(out, 'attempts', f'{cell}_{stokes}_{row[1]}')
         if os.path.isdir(d):
@@ -252,6 +254,13 @@ def resolve_published(cell, stokes, out):
             if os.path.isdir(d):
                 return d
     return None
+
+
+def production_attempt(att):
+    """True when ``att`` (its real path) lies under one of search_run.COLLECT_ROOTS (their real paths), where the production
+    register's attempts are (resolve_published)."""
+    rp = os.path.realpath(att)
+    return any(rp.startswith(os.path.realpath(r).rstrip('/') + '/') for r in _cfg().search_run.COLLECT_ROOTS)
 
 
 def superseded_by(att, cell, stokes, out):
@@ -2121,13 +2130,17 @@ def adopt_stage(args, run, out):
         if run.upstream_refused(uname, tier=TIER, cell=it.cell, stokes=it.stokes):
             continue   # refused by an earlier step of the chain item: recorded, never opened
         with run.unit(uname, tier=TIER, cell=it.cell, stokes=it.stokes, stage=AD.STAGE) as u:
-            att = resolve_published(it.cell, it.stokes, out)
+            att = resolve_published(it.cell, it.stokes, None if write else out)   # a write: the production register only
             if not att:
                 count('no-input')
                 raise NoInput(f'{it.cell} {it.stokes}: no published attempt')
             u.add_input(att)
             name = os.path.basename(att.rstrip('/'))
             dst = os.path.join(root, name) if write else os.path.join(out, 'adopt', name)
+            if write and not production_attempt(att):
+                count('refused: allowance')
+                u.refuse(f'{it.cell} {it.stokes}: {att} is not under search_run.COLLECT_ROOTS - an adoption overlay is written '
+                         f'only for an attempt of the production register - REFUSED [allowance]')
             if write and os.path.lexists(dst):
                 count('refused: written-once')
                 u.refuse(f'{it.cell} {it.stokes}: the adoption overlay {dst} exists - REFUSED (an overlay is written once; a '
