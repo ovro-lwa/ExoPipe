@@ -224,9 +224,10 @@ def backfill_attempt(att, cell, stokes, cell_dir, factor, min_nights, beam_area,
         rep0['admitted_reading'] = f'kept ({len(adm)} admitted nights in the population: an engine without admissions)'
         return r0, rep0
     rep['admitted_reading'] = 'ambiguous'
+    rep['kind'] = 'ambiguous-population'
     rep['refused'] = (f'both readings of the {len(adm)} admitted night(s) reproduce the attempt\'s records with different '
                       f'populations (left out: n {r[3]}, median {r[4] or "-"}; kept: n {r0[3]}, median {r0[4] or "-"}): the '
-                      f'population it was searched with cannot be told - re-search the cell')
+                      f'population it was searched with cannot be told - re-search the one cell')
     return None, rep
 
 
@@ -236,17 +237,26 @@ def _backfill_one(att, cell, stokes, cell_dir, factor, min_nights, beam_area, ad
     reader (wideband_admission.beam_area); ``admitted`` = the cell's admitted nights; ``excluded(date)`` = data_decisions now.
     The population = the nights the attempt searched in its Stokes (v_deep_images.csv) or refused at or after the beam gate
     while they stayed in its set (beam, the 3x I / V sanity, search tier, wideband member, daytime, source extraction - the
-    last per run, not compared between runs), ``admitted`` nights left out. Accepted
+    last per run, not compared between runs), ``admitted`` nights and the nights a gate before the beam gate removed left
+    out (a search-tier row does not place a night the later input-provenance gate removed). Accepted
     only when (a) every night with an I product in the cell now is placed - in the population, refused before the gate by the
     attempt (data_decisions, night-image, epoch, 10x sanity, input provenance), admitted, or excluded now; (b) every gate file's
     nights agree between the attempt's runs (a base and its appends re-apply the gates to the whole cell); (c) no population
-    night's I product is newer than the attempt's first run; (d) the median of the population's areas reproduces the attempt's
-    beam refusals exactly - the same nights, each ratio to two decimals and the factor."""
+    night's I product - nor, for Stokes V, a survivor's V product - changed after the attempt's first run (its mtime or its
+    ctime: _changed, the 10-minute backfill's pinning; option B design (a) 3); (d) the attempt's archived residual frames of
+    its Stokes (<att>/Run_<label>/<iresid|vresid>/<cell>/, deep_resid_nights) are exactly the beam gate's survivors - the
+    population nights the gate did not refuse, with the admitted nights the attempt searched - those of Stokes V with a V
+    product (the engine archives a frame for every night of its search loop; option B design (a) 2, the pinning the 10-minute
+    review added on 2026-12-14); (e) the median of the population's areas reproduces the attempt's beam refusals exactly - the
+    same nights, each ratio to two decimals and the factor. A refusal names its kind in report['kind']: 'record', 'unplaced',
+    'changed-since', 'membership', 'no-beam', 'ambiguous-population' (the same nights refused, the ratios not reproduced: the
+    search's median cannot be pinned - backfill_attempt's two readings likewise), 'population-mismatch' (other nights refused)
+    or 'below-minimum-with-refusals'; the accepted report carries the population's areas (report['areas'], deg^2)."""
     lst, scope = cell.split('_', 1)
     runs = sorted(glob.glob(os.path.join(att, 'transients', 'Run_*')))
     rep = dict(attempt=att, cell=cell, stokes=stokes)
     if len(runs) != 1:
-        rep['refused'] = f'{len(runs)} transients/Run_* directories'
+        rep['refused'], rep['kind'] = f'{len(runs)} transients/Run_* directories', 'record'
         return None, rep
     rd = runs[0]
     adm = set(admitted)
@@ -256,32 +266,35 @@ def _backfill_one(att, cell, stokes, cell_dir, factor, min_nights, beam_area, ad
         bt = _by_tag(rows, adm, 5 if g in _AFTER else -1)
         tags |= set(bt)
         if g not in _AFTER and len({frozenset(v) for v in bt.values()}) > 1:
-            rep['refused'] = f'{g} refusals differ between the attempt\'s runs {sorted(bt)}'
+            rep['refused'], rep['kind'] = f'{g} refusals differ between the attempt\'s runs {sorted(bt)}', 'record'
             return None, rep
         sets[g] = set().union(*bt.values()) if bt else set()
         if g == 'beam':
             beam_rows = [r for r in rows if r[2] not in adm]
     bad_tags = sorted(t for t in tags if not _TAG.match(t))
     if bad_tags:
-        rep['refused'] = f'refusal rows without an attempt tag: {bad_tags[:3]}'
+        rep['refused'], rep['kind'] = f'refusal rows without an attempt tag: {bad_tags[:3]}', 'record'
         return None, rep
     m = re.search(r'_(\d{8}T\d{6})$', os.path.basename(att.rstrip('/')))
     first = min(list(tags) + ([m.group(1)] if m else []), default=None)
     if first is None:
-        rep['refused'] = 'no attempt tag (directory name or refusal rows)'
+        rep['refused'], rep['kind'] = 'no attempt tag (directory name or refusal rows)', 'record'
         return None, rep
     img = os.path.join(rd, 'v_deep_images.csv')
     searched = set()
     if os.path.exists(img):
         with open(img, newline='') as fh:
             searched = {r['date'] for r in csv.DictReader(fh) if r.get('stokes') == stokes and r['lst'] + '_' + r['scope'] == cell}
-    pop = (searched | sets['beam'] | set().union(*(sets[g] for g in _KEPT + _AFTER))) - adm
+    pre = set().union(*(sets[g] for g in _PRE))
+    # a night a gate before the beam gate removed is not in its population, even with a search-tier row: the engine's search
+    # tier (deep_search.py:2186) runs before its input-provenance gate (stale_input, :2295) and records a night that gate then
+    # removes (as the 10-minute backfill: B = D - stale_input)
+    pop = (searched | sets['beam'] | set().union(*(sets[g] for g in _KEPT + _AFTER))) - adm - pre
     have = set()
     for c in glob.glob(os.path.join(cell_dir, 'subtracted', f'*_I_sub_{scope}.fits')):
         mm = re.match(r'(\d{4}-\d\d-\d\d)_I_sub_', os.path.basename(c))
         if mm:
             have.add(mm.group(1))
-    pre = set().union(*(sets[g] for g in _PRE))
     unplaced = sorted(d for d in have - adm - pop - pre if not excluded(d))
     gone = sorted(pop - have)
     rep.update(n=len(pop), searched=len(searched), refused_before=len(pre), admitted=len(adm & have),
@@ -290,18 +303,36 @@ def _backfill_one(att, cell, stokes, cell_dir, factor, min_nights, beam_area, ad
         rep['refused'] = ((f'night(s) {unplaced[:4]} with an I product the attempt\'s records do not place' if unplaced else '')
                           + ('; ' if unplaced and gone else '')
                           + (f'population night(s) {gone[:4]} without an I product now' if gone else ''))
+        rep['kind'] = 'unplaced'
         return None, rep
-    newer = sorted(d for d in pop if os.path.getmtime(os.path.join(cell_dir, 'subtracted', f'{d}_I_sub_{scope}.fits'))
-                   > _utc(first))
+    surv = (pop - sets['beam']) | (adm & searched)          # the beam gate's survivors: the nights of the engine's search loop
+    vsub = lambda d: os.path.join(cell_dir, 'subtracted', f'{d}_V_sub_{scope}.fits')
+    pinned = [os.path.join(cell_dir, 'subtracted', f'{d}_I_sub_{scope}.fits') for d in sorted(pop)]
+    if stokes == 'V':                                        # the V products the V residuals were built from
+        pinned += [vsub(d) for d in sorted(surv) if os.path.exists(vsub(d))]
+    newer = sorted(os.path.basename(p) for p in pinned if _changed(os.stat(p)) > _utc(first))
     if newer:
-        rep['refused'] = f'I product(s) of {newer[:4]} newer than the attempt\'s first run {first}'
+        rep['refused'] = (f'product(s) {newer[:4]} changed after the attempt\'s first run {first} (mtime or ctime: an input '
+                          f'rebuilt, replaced or re-linked since the search)')
+        rep['kind'] = 'changed-since'
+        return None, rep
+    want = {d for d in surv if stokes == 'I' or os.path.exists(vsub(d))}
+    rdir, resid = deep_resid_nights(att, rd, cell, stokes)
+    rep['resid'] = dict(dir=rdir, n=len(resid), survivors=len(surv))
+    if set(resid) != want:
+        rep['refused'] = (f'the archived {TENMIN_RESID[stokes]} residuals ({len(resid)}, {rdir}) are not the beam gate\'s '
+                          f'survivors' + (' with a V product' if stokes == 'V' else '') + f' ({len(want)}): only archived '
+                          f'{sorted(set(resid) - want)[:4]}, not archived {sorted(want - set(resid))[:4]} (a residual the '
+                          f'engine did not build, or another population)')
+        rep['kind'] = 'membership'
         return None, rep
     areas = {d: beam_area(d) for d in sorted(pop)}
     nob = sorted(d for d, a in areas.items() if a is None)
     if nob:
-        rep['refused'] = f'no readable beam for {nob[:4]}'
+        rep['refused'], rep['kind'] = f'no readable beam for {nob[:4]}', 'no-beam'
         return None, rep
     n = len(pop)
+    rep['areas'] = areas
     if n >= min_nights:
         fin = sorted(areas.values())
         med = fin[n // 2]
@@ -313,12 +344,37 @@ def _backfill_one(att, cell, stokes, cell_dir, factor, min_nights, beam_area, ad
         if diff or badr:
             rep['refused'] = (f'the reconstructed population does not reproduce the attempt\'s beam refusals (differ: {diff[:4]}; '
                               f'ratio or factor: {badr[:4]})')
+            if not diff:                                     # the same nights refused, the recorded ratios not reproduced
+                rep['kind'] = 'ambiguous-population'
+                rep['refused'] += (': the median the search judged by cannot be pinned (an ambiguous population) - re-search '
+                                   'the one cell')
+            else:
+                rep['kind'] = 'population-mismatch'
             return None, rep
         return row(lst, scope, 'beam', pop, med, factor, min_nights, 'applied', 'backfill', first), rep
     if beam_rows:
         rep['refused'] = f'{n} population nights (below the minimum {min_nights}) but {len(beam_rows)} beam refusal(s) recorded'
+        rep['kind'] = 'below-minimum-with-refusals'
         return None, rep
     return row(lst, scope, 'beam', pop, None, factor, min_nights, 'below-minimum', 'backfill', first), rep
+
+
+_DEEP_RESID_FILE = re.compile(r'^(\d{4}-\d\d-\d\d)_([IV])_redo_resid_(?!pbcorr_)(.+)\.fits$')
+
+
+def deep_resid_nights(att, run_dir, cell, stokes):
+    """(directory, {night: path}) of a deep attempt's archived residual frames of ``stokes``: <att>/<Run_label>/<iresid|vresid>/
+    <cell>/<night>_<S>_redo_resid_<band>.fits (the pbcorr siblings aside; deep_search archives them there, P3_IRESID_ROOT /
+    P3_VRESID_ROOT of deep_step.engine_env); an absent directory is an empty set. Names only (one directory listing)."""
+    scope = cell.split('_', 1)[1]
+    d = os.path.join(att, os.path.basename(run_dir), TENMIN_RESID[stokes], cell)
+    out = {}
+    if os.path.isdir(d):
+        for e in os.scandir(d):
+            m = _DEEP_RESID_FILE.match(e.name)
+            if m and m.group(2) == stokes and m.group(3) == scope:
+                out[m.group(1)] = e.path
+    return d, out
 
 
 # ---------------------------------------------------------------------------------------------------------------------

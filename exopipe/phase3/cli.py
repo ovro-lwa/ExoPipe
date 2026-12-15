@@ -209,7 +209,8 @@ PERHOUR_FREE_ARGS = ('out', 'work', 'set', 'config', 'ruling_for', 'dry_run', 'r
                      'gpus', 'step_argv')   # --gpus: which of the site's GPUs a flow step uses, not what or where it writes
 # One-time backfills a per-hour step needs on every production cell before its first production hour (cutover rows), each
 # an exact command form with its own key: {key: (step, its arguments)}. A run has the key when its arguments equal that
-# form apart from the free arguments and the cell selection (BACKFILL_FREE_ARGS) - never with --epochs, --fresh, another
+# form apart from the free arguments and the unit selection: cells, LSTs, scopes, Stokes (BACKFILL_FREE_ARGS) - never
+# with --epochs, --fresh, another
 # stage list or tree, --parity or an injection. Like a per-hour key it opens nothing until it enters
 # paths.PRODUCTION_WRITES_ALLOWED in a pull request citing its check. 'masters:deep:build-stats': the build statistics of
 # each deep cell (<cell>/coadd_final/build_stats.json) that the per-hour admission reads (cutover row 5); without --fresh the
@@ -219,8 +220,12 @@ PERHOUR_FREE_ARGS = ('out', 'work', 'set', 'config', 'ruling_for', 'dry_run', 'r
 # appends only rows its reconstruction accepted, leaves an attempt holding them as it is and refuses one holding others.
 PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', '--stages', 'build-stats')),
                      'search:sublst:gate-backfill': ('search', ('--tier', 'sublst', '--stages', 'gate-backfill',
-                                                                '--gate-backfill-write'))}
-BACKFILL_FREE_ARGS = PERHOUR_FREE_ARGS + ('cells', 'lsts', 'scopes', 'exclude_cells')
+                                                                '--gate-backfill-write')),
+                     # option B's adopt write (lib/search/adopt.ALLOW_KEY; R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED): the
+                     # stage alone, a write requested; it opens nothing until option B step 3 enters it in
+                     # paths.PRODUCTION_WRITES_ALLOWED after its check (lib/search/deep_step.adopt_stage refuses until then)
+                     'search:deep:adopt': ('search', ('--tier', 'deep', '--stages', 'adopt', '--adopt-write'))}
+BACKFILL_FREE_ARGS = PERHOUR_FREE_ARGS + ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes')
 
 
 def _perhour_key(name, sp, args):

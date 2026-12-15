@@ -29,6 +29,7 @@ MODULES = ['core/manifest.py', 'lib/calibrate/common.py', 'lib/calibrate/fluxsca
            'lib/masters/sublst_nonmember.py', 'lib/masters/tier_snapshot.py', 'lib/mosaic/conform_v5.py',
            'lib/mosaic/steps_worker.py', 'lib/notify/qa.py', 'lib/photometry/steps_common.py', 'lib/photometry/steps_deep.py',
            'lib/photometry/tests_cutouts.py', 'lib/retention/plan.py', 'lib/search/c50.py', 'lib/search/deep_step.py',
+           'lib/search/adopt.py',          # option B step 2
            'phase3_i_deep_final.py', 'phase3_i_deep_package_deep.py', 'steps/followup.py', 'steps/hybrid.py',
            # P3
            'lib/jupiter/v2.py', 'lib/mosaic/gen_common.py', 'lib/pages/night.py', 'lib/pages/pages_input.py',
@@ -103,6 +104,8 @@ EXCEPTIONS = {
         1, 'stays bare: the published attempt, a directory renamed into place - its files were placed into it one by one '
            '(_copy_into: placement.copy); placement on a directory would set only the directory itself (plan P7)'),
     ('lib/search/deep_step.py', '_child', 'os.replace'): (1, 'stays bare: the child\'s result record in the run\'s scratch'),
+    ('lib/search/deep_step.py', 'adopt_stage', 'os.rename'): (
+        1, MOVED_DIR + ' (an adoption overlay\'s content-tested temporary sibling, written by placement, into place once)'),
     ('phase3_i_deep_package_deep.py', '_sweep_stale', 'shutil.move'): (1, MOVED_ASIDE + ' - stale review directories'),
     # P3
     ('lib/jupiter/v2.py', 'st_prepare', 'os.replace'): (

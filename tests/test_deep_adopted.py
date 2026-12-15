@@ -30,7 +30,9 @@ Checks:
   9. an append onto an adopted base after RULES_VERSION moved on refuses before the engine starts;
  10. an overlay refusal row tagged newer or older than the archived attempt's newest search tag (gate_population.
      newest_search_tag; the fixture's refusal tags differ from its directory tag, as production's do) refuses; with the
-     right tag the archive's search-tier rows are still the ones gate_population.carried_refusals carries;
+     right tag the archive's search-tier rows are still the ones gate_population.carried_refusals carries; an archived
+     attempt with no refusal row (no newest search tag): rows tagged with its directory's own tag are laid, any other
+     tag refuses (adopt.refusal_row_tag; the step 2 contract (1));
  11. a symbolic link at <cell>.base.log or <cell>.inc.log in the archive refuses, its target unchanged;
  12-17. one test per check of the lay, each the only check that catches its case: the overlay never replaces an archived
      file; a laid file's sha1 is adoption.json's (an overlay rewritten just before its lay); lay_overlay reads adoption.json
@@ -573,6 +575,29 @@ def test_overlay_refusal_rows_carry_the_archived_newest_search_tag():
     assert GP.carried_refusals(demo, CELL, 'searchtier', lambda d: True, later) == []
 
 
+def test_overlay_rows_of_an_archive_without_refusal_rows_carry_its_directory_tag():
+    """Step 2 contract (1): an archived attempt with no refusal row has no newest search tag; the overlay's rows then carry
+    the archived directory's own tag (adopt.refusal_row_tag) - laid; any other tag refuses, naming the directory's."""
+    for i, (rtag, ok) in enumerate((('20261130T000000', True), (search_tag(f'{CELL}_I_20261201T000000'), False))):
+        name = f'{CELL}_I_' + ('20261130T000000', '20261201T000000')[i]
+        a = archived(name)
+        for g in ('beam', 'searchtier'):
+            os.remove(os.path.join(a, 'transients', f'Run_{LABEL}', 'refusals', f'{CELL}_{g}_excluded.csv'))
+        assert GP.newest_search_tag(os.path.join(a, 'transients', f'Run_{LABEL}', 'refusals'), CELL) is None
+        ov = overlay(a, rtag=rtag)
+        assert DS.adopt_overlay(a) == (ov, None)
+        before = tree_sha1(a)
+        if ok:
+            calls = S['calls']
+            u, f = detect(a, D3, ov, 'dirtag_ok')
+            assert S['calls'] == calls + 1, 'the engine child did not run'
+            got = os.path.join(f['attempt'], 'transients', f'Run_{LABEL}', 'refusals', f'{CELL}_datadecisions_excluded.csv')
+            assert open(got).read().strip().endswith(',20261130T000000'), open(got).read()
+        else:
+            refused(a, ov, 'dirtag_other', f"row tag(s) ['{rtag}']", 'its directory\'s own tag', name[-15:])
+        assert tree_sha1(a) == before
+
+
 def test_a_linked_base_or_append_log_in_the_archive_refuses_before_the_engine():
     for i, n in enumerate((f'{CELL}.base.log', f'{CELL}.inc.log')):
         a = archived(f'{CELL}_I_2026111{5 + i}T000000')
@@ -739,6 +764,7 @@ TESTS = [test_attempt_rules_reads_adopted_only_with_its_adoption, test_base_rule
          test_a_symbolic_link_where_the_append_writes_refuses_before_the_engine,
          test_an_archive_changed_after_the_adoption_refuses, test_an_append_after_the_rules_moved_on_refuses,
          test_overlay_refusal_rows_carry_the_archived_newest_search_tag,
+         test_overlay_rows_of_an_archive_without_refusal_rows_carry_its_directory_tag,
          test_a_linked_base_or_append_log_in_the_archive_refuses_before_the_engine,
          test_an_overlay_never_replaces_an_archived_file, test_a_laid_file_is_compared_with_the_sha1_adoption_recorded,
          test_lay_overlay_reads_the_adoption_again, test_an_overlay_file_outside_the_design_list_refuses,
