@@ -320,8 +320,10 @@ def _copy_funpack(src, dst, retries=3):
             shutil.copyfile(src, dst)
             if os.path.getsize(dst) != ssz:          # truncated copy -> retry
                 continue
-            if fitsio.fits_cut_short(dst):           # the archived frame itself is cut short (a whole copy of it): funpack
-                return None                          #   would exit 0 with zeros for the missing tiles; no retry helps
+            why = fitsio.fits_cut_short(dst)         # the archived frame itself is cut short (a whole copy of it): funpack
+            if why:                                  #   would exit 0 with zeros for the missing tiles; no retry helps
+                print(f'  snapshot frame refused, cut short in the archive: {src} ({why})', flush=True)
+                return None
             r = subprocess.run([C.FUNPACK, '-F', dst], capture_output=True, timeout=180)
             if r.returncode == 0 and os.path.exists(fp):
                 return fp

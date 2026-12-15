@@ -435,12 +435,46 @@ def test_cutouts_are_trimmed_per_band():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _fits_bytes(cards_list, data_len):
+    """A FITS HDU (standard library only): its header of ``cards_list`` [(key, value)] and END, padded to 2880, then
+    ``data_len`` zero bytes padded to 2880."""
+    h = ''.join(f'{k:<8}= {v:>20}'.ljust(80) for k, v in cards_list) + 'END'.ljust(80)
+    h += ' ' * (-len(h) % 2880)
+    return h.encode('ascii') + b'\0' * (data_len + (-data_len % 2880))
+
+
+def test_stage_checks_each_packed_frame_before_funpack():
+    """funpack -S exits 0 on a tile-compressed frame cut short and writes zeros for the missing tiles: the stage loads
+    core/fitsio.py by its path (the driver runs as a script) and never unpacks a frame fits_cut_short refuses - the stage
+    refuses, naming it (PR #241 review). Here: the loader resolves from the driver's directory, and a whole frame passes
+    while the same frame cut by one block, or cut right after its primary header, is refused."""
+    fio = C._fitsio()
+    d = tempfile.mkdtemp(prefix='snapcell_fz_')
+    try:
+        whole = (_fits_bytes([('SIMPLE', 'T'), ('BITPIX', '8'), ('NAXIS', '0'), ('EXTEND', 'T')], 0)
+                 + _fits_bytes([('XTENSION', "'BINTABLE'"), ('BITPIX', '8'), ('NAXIS', '2'), ('NAXIS1', '8'),
+                                ('NAXIS2', '400'), ('PCOUNT', '0'), ('GCOUNT', '1'), ('TFIELDS', '1'), ('ZIMAGE', 'T')], 3200))
+        for name, blob, ok in (('whole.fits.fz', whole, True), ('cut.fits.fz', whole[:-2880], False),
+                               ('hdr.fits.fz', whole[:2880], False)):
+            p = os.path.join(d, name)
+            with open(p, 'wb') as f:
+                f.write(blob)
+            why = fio.fits_cut_short(p)
+            assert (why is None) == ok, (name, why)
+        src = open(os.path.join(REPO, 'exopipe', 'phase3', 'lib', 'snapshot_engine', 'cell.py')).read()
+        body = src[src.index('def unpack(f):'):]
+        assert body.index('fio.fits_cut_short(f)') < body.index("a.funpack, '-S'"), 'the check precedes funpack'
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 TESTS = [test_the_ordering_rules, test_priority_the_flows_first_and_never_waiting_for_cpu_work,
          test_a_flow_takes_the_device_with_a_free_slot, test_switches,
          test_the_scheduler_runs_the_plan_in_a_valid_order, test_what_fails_the_cell, test_refusals_before_any_work,
          test_run_always_leaves_a_record_and_never_a_half_shipped_cell, test_only_the_staged_subbands_are_planned,
          test_releasing_preallocation_changes_nothing_in_the_file, test_charges_follow_measured_use,
-         test_bulk_products_on_their_own_roots, test_cutouts_are_trimmed_per_band]
+         test_bulk_products_on_their_own_roots, test_cutouts_are_trimmed_per_band,
+         test_stage_checks_each_packed_frame_before_funpack]
 
 
 def main():
