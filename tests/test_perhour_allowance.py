@@ -230,6 +230,47 @@ def test_the_key_names_exactly_the_chain_steps():
         assert key_of(a) is None, a
 
 
+def test_a_deep_search_narrowed_to_some_of_the_hours_units_keeps_its_key():
+    """A redo of the hour's refused deep units (cli.PERHOUR_NARROWING_ARGS): --cells / --scopes / --exclude-cells / --stokes
+    on the deep search keep 'search:deep:epoch', since under --epochs they only narrow the item's LST's cells; any other
+    change, and the same selection on the 10-minute tier (where --cells adds units), has no key."""
+    base = ['search', '--tier', 'deep', '--epochs', ITEM]
+    assert key_of(base) == 'search:deep:epoch'
+    for extra in (['--cells', '10h_Full'], ['--cells', '10h_Full', '--stokes', 'I'], ['--stokes', 'V'],
+                  ['--scopes', '41MHz'], ['--exclude-cells', '10h_Blue'], ['--cells', '10h_Full,10h_41MHz', '--cores', 'none']):
+        assert key_of(base + extra) == 'search:deep:epoch', extra
+    for extra in (['--cells', '10h_Full', '--fresh'], ['--cells', '10h_Full', '--parity', '--out', '/x/y'],
+                  ['--lsts', '10h'], ['--cells', '10h_Full', '--stages', 'publish']):
+        assert key_of(base + extra) is None, extra
+    assert key_of(['search', '--tier', 'deep', '--cells', '10h_Full', '--stokes', 'I']) is None      # no --epochs
+    # the plan under --epochs: a cell of another LST selects nothing; the item's LST's cells only narrow
+    from exopipe.phase3.lib.search import deep_step as DS
+    sp = parser_of('search')
+    plan = lambda extra: [(i.cell, i.stokes) for i in DS.plan_items(sp.parse_args(base[1:] + extra), ['detect'])]
+    whole = plan([])
+    assert whole and all(c.startswith('10h_') for c, _s in whole), whole[:4]
+    for extra in (['--cells', '10h_Full'], ['--cells', '10h_Full', '--stokes', 'I'], ['--scopes', '41MHz'],
+                  ['--exclude-cells', '10h_Blue'], ['--cells', '11h_Full,10h_Red']):
+        got = plan(extra)
+        assert got and set(got) < set(whole), (extra, got)
+    assert plan(['--cells', '11h_Full']) == []
+    for extra in (['--cells', '10h_41MHz'], ['--scopes', '41MHz']):
+        assert key_of(['search', '--tier', 'sublst', '--epochs', ITEM] + extra) is None, extra
+    # no other step of the chain keeps its key under a unit selection
+    n = 0
+    for a in chain_commands():
+        tier = a[a.index('--tier') + 1] if '--tier' in a else 'deep'
+        if (a[0], tier) == ('search', 'deep') or key_of(a) is None:
+            continue
+        for extra in (['--cells', '10h_Full'], ['--stokes', 'I'], ['--scopes', 'Full'], ['--exclude-cells', '10h_Blue']):
+            try:
+                k = key_of(a + extra)
+            except SystemExit:
+                continue                                       # the step has no such argument
+            n += 1
+            assert k is None, (a, extra, k)
+    assert n, 'no other keyed chain step takes a unit selection: the check checked nothing'
+
 def test_an_override_of_the_chain_never_makes_a_command_a_chain_step():
     """cli.main reads the key before it applies --set / --config: a run that overrides runner.CHAINS gets the committed
     chain's answer (here: the --fresh search is no chain step, whatever the override says)."""
@@ -694,7 +735,9 @@ def test_the_ten_minute_size_rule_of_the_chain():
         assert ledger.has_id(RULING, real), f'{RULING} is not a row of {real}'
 
 
-TESTS = [test_the_key_names_exactly_the_chain_steps, test_an_override_of_the_chain_never_makes_a_command_a_chain_step,
+TESTS = [test_the_key_names_exactly_the_chain_steps,
+         test_a_deep_search_narrowed_to_some_of_the_hours_units_keeps_its_key,
+         test_an_override_of_the_chain_never_makes_a_command_a_chain_step,
          test_as_committed_only_the_entered_keys_open, test_the_build_stats_backfill_key, test_the_tenmin_gate_backfill_key,
          test_a_keyed_run_never_repoints_a_path,
          test_a_write_is_allowed_only_under_the_keys_roots,

@@ -228,6 +228,40 @@ def plan_items(args, stages):
     return items
 
 
+PERHOUR_KEY = 'search:deep:epoch'       # cli._perhour_key of the per-hour chain's deep search
+
+
+def perhour_redo(args):
+    """True when this run holds the per-hour key through a unit selection (cli.PERHOUR_NARROWING_ARGS: --cells, --scopes,
+    --exclude-cells, --stokes on `search --tier deep --epochs <item>`): a redo of some of the hour's units. When it writes the
+    production roots (gate G3 'production'), preflight admits a unit only through redo_refusal; a narrowed run into a scratch
+    --out (a check, a parity run) is not gated. The chain's own command has no selection, so a chain run is never a redo."""
+    if getattr(_cfg(), 'allow_key', None) != PERHOUR_KEY:
+        return False
+    from exopipe.phase3 import cli as _cli
+    return any(getattr(args, a, None) for a in _cli.PERHOUR_NARROWING_ARGS.get('search:deep', ()))
+
+
+def redo_refusal(item, out):
+    """None when a narrowed per-hour run (perhour_redo) may redo ``item``: its last record under this --out
+    (<out>/_records/search/<unit>.json) is the per-hour deep search's own refusal or error - written by a run holding the
+    per-hour key, and not a refusal handed down from an earlier step of the hour's chain (record.UPSTREAM_CODE: the chain
+    skipped that cell, and a standalone run does not see the chain's refusals). Else the reason it may not: no record, a done
+    or no-input unit, another run's record, or an upstream refusal (review of PR #247, 2026-12-15)."""
+    from exopipe.phase3.core import record as R
+    rec = R.load_record(out, 'search', item.name)
+    if rec is None:
+        return (f'no record of the hour\'s deep search for {item.name} under {out}: a narrowed per-hour run redoes only a unit '
+                f'that the hour\'s own search refused or failed')
+    rid, st, why = rec.get('run_id'), rec.get('status'), str(rec.get('reason') or '')
+    if rec.get('allow_key') != PERHOUR_KEY:
+        return f'its last record ({rid}) is not a per-hour deep search\'s (key {rec.get("allow_key")!r})'
+    if st not in ('refused', 'error'):
+        return f'its last record ({rid}) is {st}: nothing to redo'
+    if why.startswith(R.UPSTREAM_CODE):
+        return f'its last record ({rid}) is a refusal from an earlier step of the hour\'s chain ({why[:200]})'
+    return None
+
 def _last_register_row(path, cell):
     rows = _ATTS.register_rows(path, cell)        # the last row is current: production's rule (lib/search/attempts.py)
     return rows[-1] if rows else None
@@ -902,6 +936,12 @@ def preflight(item, ctx, u=None, fix=False, resume_probe=False):
         f['notes'].append(f'roots.csv root {root} != paths.COADD_SB_ROOT {c.paths.COADD_SB_ROOT} (roots.csv used, as the fleet)')
     base = os.path.join(root, item.cell)
     f.update(root=root, base=base)
+    if ctx.get('redo_only'):                    # a narrowed per-hour run: only the hour's own search refusals (redo_refusal)
+        why = redo_refusal(item, ctx['out'])
+        if why:
+            raise Refusal(f'{item.name}: {why} (gate PERHOUR-REDO)')
+        f['gates'].append(('PERHOUR-REDO the hour\'s own search refused or failed this unit', True,
+                           f'_records/search/{item.name}.json'))
     if item.mode == 'replay':
         att = item.base if item.base != 'published' else resolve_published(item.cell, item.stokes, ctx['out'])
         if not att or not os.path.isdir(att):
@@ -1953,7 +1993,8 @@ def run(args, run):
     ctx = dict(out=out, work_fs=work_fs,
                attempts=attempts, flow_root=flow_root, tmp=tmp, archive_root=archive_root, dry_run=run.dry_run,
                flow_from=getattr(args, 'deep_flow_from', None), keep_work=getattr(args, 'deep_keep_work', False),
-               label=args.run_label or c.search.RUN_LABEL, roots=roots_table(), t0=t0)
+               label=args.run_label or c.search.RUN_LABEL, roots=roots_table(), t0=t0,
+               redo_only=roots_mode == 'production' and perhour_redo(args))      # a scratch --out writes nothing of production's
     if not run.dry_run and stages != ['preflight'] and ('quarantine' in stages or
                                                       ('detect' in stages and c.search_inputs.ARCHIVE_WRITE)):
         launch, rnd = run_launch(ctx)              # ONCE, before any unit: every unit takes this launch and round

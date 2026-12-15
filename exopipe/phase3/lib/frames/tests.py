@@ -344,7 +344,8 @@ def pbcorr_matches_plain(path, pb_path=None, plain_path=None, floor=None, cell=N
     """Sibling only (plain frame: n/a). Search-frame sibling (phase3_deep.py:787-822; the pb_apply.sibling_check rule with
     the search-frame floor search_detect.PB_FLOOR = 0.05, carried in no card): PBCORR True; PBFILE = the robust-matched map
     (I -> PB_deep_R075_<scope>, V -> PB_deep_<scope>; 10 min -> PB_bin<k>); PRODNAME has _pbcorr_dewarped_; sibling x PB
-    == plain within 1e-5 relative where PB > floor, NaN at or below it. When the PB map cannot be located on this node:
+    == plain within 1e-5 relative where PB > floor, NaN at or below it, PB and floor compared in float32 as the writer
+    does. When the PB map cannot be located on this node:
     plain / sibling must lie in (floor, 1] (the PB values) wherever both are non-zero."""
     import numpy as np
     from astropy.io import fits
@@ -374,10 +375,14 @@ def pbcorr_matches_plain(path, pb_path=None, plain_path=None, floor=None, cell=N
         return False, None, f'shape {sib.shape} != plain {plain.shape}'
     pbp = pb_path or _resolve_pb(path, hdr, cell)
     if pbp:
-        pb = np.squeeze(fits.getdata(pbp)).astype(np.float32).astype(np.float64)    # the writer's float32 PB
+        pb = np.squeeze(fits.getdata(pbp)).astype(np.float32)                       # the writer's float32 PB
         if pb.shape != sib.shape:
             return False, None, f'PB map shape {pb.shape} != sibling {sib.shape}'
-        inside = pb > floor
+        # the writer's own comparison (deep_search._write_pbcorr_sibling: np.where(_pb > 0.05, ...) on the float32 map, the
+        # floor cast to float32): a pixel whose float32 PB equals float32(floor) (0.0500000007) is at the floor, NaN in the
+        # sibling. Compared in float64 it read above the floor: 11h 41 MHz I 2026-12-12, 1 pixel per frame (2026-12-15)
+        inside = pb > np.float32(floor)
+        pb = pb.astype(np.float64)
         k = inside & np.isfinite(plain)
         err = np.abs(sib[k] * pb[k] - plain[k])
         bad = int(np.count_nonzero(~(err <= 1e-5 * np.abs(plain[k]) + 1e-12)))
