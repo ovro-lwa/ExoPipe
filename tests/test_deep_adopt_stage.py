@@ -829,7 +829,7 @@ def test_stage_write_needs_the_entered_key_a_clean_tree_no_override_and_writes_o
     dst = os.path.join(S['ADOPT'], fx['name'])
     rc, run, _o = stage(fx, 'st_write_nokey', write=True, extra=['--parity'])   # a parity run carries no key
     assert isinstance(rc, Refusal) and 'need the allowance key' in str(rc) and not os.path.exists(dst), rc
-    rc, run, _o = stage(fx, 'st_write_notentered', write=True)     # the key, not entered in PRODUCTION_WRITES_ALLOWED
+    rc, run, _o = stage(fx, 'st_write_notentered', write=True)     # the key, entered for the committed ADOPT_ROOT only: not this root
     assert isinstance(rc, Refusal) and "'search:deep:adopt'" in str(rc) and not os.path.exists(dst), rc
     allowed = CFG.paths.PRODUCTION_WRITES_ALLOWED
     CFG.paths.PRODUCTION_WRITES_ALLOWED = dict(allowed, **{AD.ALLOW_KEY: (S['ADOPT'],)})
@@ -923,7 +923,10 @@ def test_stage_switches_and_the_cli_key():
                  base + ['--stages', 'adopt', '--adopt-write', '--nights', NIGHTS[0]]):
         assert key_of('search', argv) is None, argv
     assert key_of('catalog', base + ['--stages', 'adopt', '--adopt-write']) is None
-    assert AD.ALLOW_KEY not in CFG.paths.PRODUCTION_WRITES_ALLOWED      # option B step 3 enters it, not this step
+    # entered by option B step 3, for the committed search_run.ADOPT_ROOT alone (no archived attempt's root)
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED[AD.ALLOW_KEY] == (S['REAL_ADOPT'],) == ('/lustre/gh/main/phase3_collect/p3s5_adopt',), \
+        CFG.paths.PRODUCTION_WRITES_ALLOWED[AD.ALLOW_KEY]
+    assert not any(r.rstrip('/') in CFG.paths.PRODUCTION_WRITES_ALLOWED[AD.ALLOW_KEY] for r in S['REAL_COLLECT'])
     del fx
 
 
@@ -1091,6 +1094,7 @@ def main():
     warnings.simplefilter('ignore', FITSFixedWarning)     # the fixture frames' DATE-OBS / DATE-END, completed by astropy
     failed = 0
     real_roots = CFG.search_run.COLLECT_ROOTS
+    S.update(REAL_ADOPT=CFG.search_run.ADOPT_ROOT, REAL_COLLECT=tuple(real_roots))
     try:
         CFG.authorize(out=W)
         CFG.set('search_run.ADOPT_ROOT', S['ADOPT'])
