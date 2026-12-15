@@ -1000,30 +1000,38 @@ def test_merge_widens_a_ledger_header_that_extends_another():
     header over every attempt's rows (38 fields under 28 columns; p3s2_conform's dedup then raised on DictReader's list of
     extra fields). The REAL merge (exopipe_ops, 2026-12-14): a header that extends another gives the wider header and the
     narrower attempts' rows the added columns empty, whichever attempt comes first (V before I, published order); a header
-    that neither extends nor is a prefix of the merged one REFUSES before the merged ledger is written."""
+    that neither extends nor is a prefix of the merged one REFUSES before the merged ledger is written. 2026-12-15 (deep
+    per-hour appends: every published deep ledger is 36 columns, an appended one 46 with the 10 table columns INSERTED
+    before the size rule's 8): the added columns may sit anywhere, the narrower rows' values placed by column name."""
     extra = [f'tbl_{k}' for k in range(10)]
 
     def attempt(cell, st):
         rd = [r for r in glob.glob(f'{T}/collect/*/attempts/*/transients/Run_{LABEL}') if f'/{cell}_{st}_' in r]
         assert len(rd) == 1, (cell, st, rd)
         return rd[0]
-    for cell, st in (('05h_23MHz', 'I'), ('05h_Full', 'V')):      # the last attempt merged, then the first
-        make_world()
-        rd = attempt(cell, st)
-        led = rows(f'{rd}/v_deep_ledger.csv')
-        for i, x in enumerate(led):
-            x.update({k: f'{k}:{i}' for k in extra})
-        write_csv(f'{rd}/v_deep_ledger.csv', LED_COLS + extra, led)
-        cli('--stages', 'preflight,harvest,merge', expect=0)
-        with open(f'{U}/v_deep_ledger.csv', newline='') as f:
-            raw = list(csv.reader(f))
-        assert raw[0] == LED_COLS + extra, (cell, st, raw[0])
-        assert {len(r) for r in raw[1:]} == {len(raw[0])}, (cell, st, sorted({len(r) for r in raw[1:]}))
-        m = rows(f'{U}/v_deep_ledger.csv')
-        mine = [x for x in m if (x['scope'], x['stokes']) == (cell.split('_', 1)[1], st)]
-        assert len(mine) == len(led) and len(m) > len(led), (cell, st, len(mine), len(led), len(m))
-        assert all(x[k] for x in mine for k in extra), ('the wide attempt lost its added values', cell, st)
-        assert not [x for x in m if x not in mine and any(x[k] for k in extra)], ('a narrow row not padded empty', cell, st)
+    for at in (len(LED_COLS), 5):                                  # the added columns at the end, then inserted
+        wide = LED_COLS[:at] + extra + LED_COLS[at:]
+        for cell, st in (('05h_23MHz', 'I'), ('05h_Full', 'V')):      # the last attempt merged, then the first
+            make_world()
+            before = {tuple(x[c] for c in LED_COLS) for r in glob.glob(f'{T}/collect/*/attempts/*/transients/Run_{LABEL}')
+                      for x in rows(f'{r}/v_deep_ledger.csv')}
+            rd = attempt(cell, st)
+            led = rows(f'{rd}/v_deep_ledger.csv')
+            for i, x in enumerate(led):
+                x.update({k: f'{k}:{i}' for k in extra})
+            write_csv(f'{rd}/v_deep_ledger.csv', wide, led)
+            cli('--stages', 'preflight,harvest,merge', expect=0)
+            with open(f'{U}/v_deep_ledger.csv', newline='') as f:
+                raw = list(csv.reader(f))
+            assert raw[0] == wide, (at, cell, st, raw[0])
+            assert {len(r) for r in raw[1:]} == {len(raw[0])}, (at, cell, st, sorted({len(r) for r in raw[1:]}))
+            m = rows(f'{U}/v_deep_ledger.csv')
+            mine = [x for x in m if (x['scope'], x['stokes']) == (cell.split('_', 1)[1], st)]
+            assert len(mine) == len(led) and len(m) > len(led), (at, cell, st, len(mine), len(led), len(m))
+            assert all(x[k] for x in mine for k in extra), ('the wide attempt lost its added values', at, cell, st)
+            assert not [x for x in m if x not in mine and any(x[k] for k in extra)], ('a narrow row not padded empty', at, cell, st)
+            moved = [x for x in m if tuple(x[c] for c in LED_COLS) not in before]
+            assert not moved, ('a row\'s values not under their own column names', at, cell, st, moved[:1])
     make_world()
     rd = attempt('05h_23MHz', 'I')
     led = rows(f'{rd}/v_deep_ledger.csv')
