@@ -118,6 +118,12 @@ class paths(_Section):
         # REPORT-RUN-554-ACCEPTED-310-REFUSED (report only over the 864 attempts: 554 accepted, each reproducing its recorded
         # refusals and pinned by its archived residuals, 554 of 554 passing frozen_gate_population; 310 refused).
         'search:sublst:gate-backfill': ('/lustre/gh/main/phase3/sublst/search_B',),
+        # the one-time option B adoption of the published deep searches (R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED; cli.
+        # PERHOUR_BACKFILLS: `search --tier deep --stages adopt --adopt-write`): one overlay per published attempt, written once,
+        # at search_run.ADOPT_ROOT/<archived attempt name>/ (its temporary sibling there too); the archived attempts are never
+        # written. Its check: RESULT-20261215-OPTION-B-ADOPT-REPORT-AT-MERGED-V2-912-ACCEPTED (report only at the
+        # merged code: 912 of 912 accepted; 3,317 content tests on the overlays at their final paths, all passing).
+        'search:deep:adopt': ('/lustre/gh/main/phase3_collect/p3s5_adopt',),              # search_run.ADOPT_ROOT
     }
     # Exact FILES under paths.OPS_ROOT that a key of PRODUCTION_WRITES_ALLOWED may write (CFG.writes_allowed): the one opening
     # of paths.OPS_ROOT, matched by equality (a named directory, or a file below a named path, opens nothing; paths.CLV15_ROOT,
@@ -134,7 +140,9 @@ class paths(_Section):
     # 'frames:sublst:epoch' and 'flow:sublst:epoch' (2026-12-14, their scratch first-hour check passed), 'search:sublst:epoch'
     # (2026-12-14, its scratch first-hour check passed: 34 of the 36 units of 10h_2026-12-12 appended, 2 refused as
     # designed); 'masters:deep:epoch' and 'flow:deep:epoch' (2026-12-14, the deep admission's scratch first-hour check
-    # passed: 18 cells admitted) with the build-statistics backfill key 'masters:deep:build-stats'; each other key
+    # passed: 18 cells admitted) with the build-statistics backfill key 'masters:deep:build-stats'; the 10-minute
+    # gate-population backfill key 'search:sublst:gate-backfill' (2026-12-14); the option B adoption key 'search:deep:adopt'
+    # (2026-12-15, its report-only check at the merged code passed: 912 of 912 accepted); each other key
     # enters in a pull request citing its passed check. Planned keys and the roots each will
     # need (the map of the pull request that added this block; every entry ENTERS AFTER ITS CHECK):
     #   deep tier (/data07/gh/phase3/transients/Run_P3S5 is a link to /fast/gh/main/phase3/Run_P3S5: a guard resolves it)

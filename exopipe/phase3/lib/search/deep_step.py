@@ -119,8 +119,8 @@ def add_arguments(p):
     g.add_argument('--adopt-write', action='store_true',
                    help='with --stages adopt (tier deep): write each accepted adoption overlay at search_run.ADOPT_ROOT/<archived '
                         'attempt name> (default: report only under --out). Refused unless this run carries the allowance key '
-                        'search:deep:adopt and paths.PRODUCTION_WRITES_ALLOWED opens ADOPT_ROOT to it (option B step 3 enters '
-                        'it after its check); an existing overlay refuses (written once)')
+                        'search:deep:adopt and paths.PRODUCTION_WRITES_ALLOWED opens ADOPT_ROOT to it (entered by option B '
+                        'step 3 after its check); an existing overlay refuses (written once)')
 
 
 def default_out(args):
