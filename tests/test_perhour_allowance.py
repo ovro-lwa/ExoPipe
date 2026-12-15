@@ -258,11 +258,12 @@ def test_a_keyed_run_never_repoints_a_path():
     nokey = backfill + ['--fresh']
     common = ['--out', out, '--cores', 'none', '--dry-run']
 
-    def run(argv):
+    def run(argv, ledger=None):
         code = ('import sys; from exopipe.phase3 import cli; from exopipe.phase3.config import CFG\n'
                 'import exopipe.phase3.steps.masters as S, exopipe.phase3.steps.search as T\n'
                 'S.run = T.run = lambda args, run: print("RAN", repr(CFG.allow_key)) or 0\n'
-                f'sys.exit(cli.main({argv!r}))\n')
+                + (f'CFG.paths.FIX_LEDGER = {ledger!r}\n' if ledger else '')    # a scratch ledger (CI has no clv15)
+                + f'sys.exit(cli.main({argv!r}))\n')
         env = dict(os.environ, NUMPY_MADVISE_HUGEPAGE='0')
         env.pop(ALLOW_KEY_ENV, None)
         r = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=300, env=env,
@@ -289,8 +290,13 @@ def test_a_keyed_run_never_repoints_a_path():
               ['--set', 'search_sublst.RUN_LABEL=SLST{hh}BI'], ['--set', 'search.RUN_LABEL=P3S4']):
         rc, txt = run(gbf + common + s)
         assert rc == 2 and 're-point a path' in txt and 'RAN' not in txt, (s, rc, txt[-600:])
-    rc, txt = run(gbf + common + ['--set', 'search_sublst.SIZE_RULE=production', '--ruling-for',
-                                  'search_sublst.SIZE_RULE=R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED'])
+    rid = 'R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED'
+    os.makedirs(out, exist_ok=True)
+    led = os.path.join(out, 'fix_ledger.csv')                  # the ruling's row only: the chain's --ruling-for, data-free
+    with open(led, 'w', newline='') as f:
+        f.write(f'date,fix_id,files,description,authorized_by,status\r\n2026-12-14T21:00Z,{rid},,test only,,done\r\n')
+    rc, txt = run(gbf + common + ['--set', 'search_sublst.SIZE_RULE=production', '--ruling-for', f'search_sublst.SIZE_RULE={rid}'],
+                  ledger=led)
     assert rc == 0 and "RAN 'search:sublst:gate-backfill'" in txt, (rc, txt[-600:])   # another search_sublst key: allowed
     rc, txt = run(gbf[:-3] + ['--cells', '10h_18MHz_I'] + common + ['--set', 'search_sublst.ARM=BI'])   # no --gate-backfill-write
     assert 're-point a path' not in txt and 'RAN None' in txt, (rc, txt[-600:])                          # no key: not refused
