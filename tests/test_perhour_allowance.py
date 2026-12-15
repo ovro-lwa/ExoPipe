@@ -329,7 +329,9 @@ def test_as_committed_only_the_entered_keys_open():
     assert entered == {'masters:deep:epoch': deep, 'flow:deep:epoch': deep,
                        'frames:sublst:epoch': (CFG.paths.SUBLST_ROOT, cache),
                        'flow:sublst:epoch': (CFG.paths.SUBLST_ROOT,),
-                       'search:sublst:epoch': (CFG.paths.SUBLST_ROOT,)}, entered
+                       'search:sublst:epoch': (CFG.paths.SUBLST_ROOT,),
+                       'search:deep:epoch': (os.path.dirname(CFG.search_run.COLLECT_ROOT), CFG.search_run.PRODUCTION_WORK_ROOT,
+                                             CFG.search_run.PRODUCTION_ATTEMPT_ROOT, CFG.paths.PHASE3_ARCHIVE_ROOT)}, entered
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('masters:deep:build-stats') == deep
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('search:sublst:gate-backfill') == (
         os.path.join(CFG.paths.SUBLST_ROOT, CFG.search_sublst.PUBLISH_SUBDIR.format(arm=CFG.search_sublst.ARM)),)
@@ -499,6 +501,39 @@ def test_the_deep_search_uses_production_roots_only_when_all_are_open():
             assert 'gate G3' in (refuses(DS.gate_g3, out) or ''), other
 
 
+def test_the_deep_search_keys_as_entered():
+    """The committed per-hour deep search key opens exactly the four roots gate G3 needs (collect, work, staged attempts,
+    archive), so a production --out is 'production' under it and refused under any other key; the overlays are under the
+    collect root but only read. The launch key 'archive:search_deep' opens the launch file's directory alone: never
+    archive.RECORDS_ROOT's other directories, the archive, or the collect root."""
+    from exopipe.phase3.lib.search import deep_step as DS
+    from exopipe.phase3.lib.archive import quarantine as Q
+    from exopipe.phase3.lib.archive import common as K
+    c = CFG
+    out = c.search_run.COLLECT_ROOT.format(host='lwacalim07')
+    k = 'search:deep:epoch'
+    assert os.path.dirname(c.search_run.COLLECT_ROOT) == '/lustre/gh/main/phase3_collect'
+    assert c.search_run.ADOPT_ROOT.startswith(os.path.dirname(c.search_run.COLLECT_ROOT) + '/')
+    with allowance(key=k, committed=True):
+        assert DS.gate_g3(out) == 'production'
+        for p in (out, c.search_run.PRODUCTION_WORK_ROOT + '/x', c.search_run.PRODUCTION_ATTEMPT_ROOT + '/x',
+                  os.path.join(c.paths.PHASE3_ARCHIVE_ROOT, '10h', '2026-12-12')):
+            assert c.run_writes_allowed(p), p
+        for p in (c.paths.SUBLST_ROOT, c.paths.COADD_SB_ROOT, c.masters.DEEP_GEN_ROOT, c.archive.RECORDS_ROOT,
+                  '/fast/gh/main/phase3/Run_P3S5', '/fast/gh/main/phase3/p3s5_staging', os.path.join(c.paths.OPS_ROOT, 'x')):
+            assert not c.run_writes_allowed(p), p
+    for other in (None, 'search:sublst:epoch', 'search:deep:adopt', 'masters:deep:epoch'):
+        with allowance(key=other, committed=True):
+            assert 'gate G3' in (refuses(DS.gate_g3, out) or ''), other
+    lf = K.expand(c.archive_quarantine.LAUNCH_EPOCH_FILE)
+    assert c.paths.PRODUCTION_WRITES_ALLOWED.get(Q.ALLOW_KEY) == (os.path.dirname(lf),)
+    assert os.path.dirname(lf) == os.path.join(c.archive.RECORDS_ROOT, 'frame_quarantine')
+    assert c.writes_allowed(Q.ALLOW_KEY, lf)
+    for p in (os.path.join(c.archive.RECORDS_ROOT, 'x'), os.path.join(c.paths.PHASE3_ARCHIVE_ROOT, 'x'), out,
+              c.archive.RECORDS_ROOT + '/frame_quarantine_x'):
+        assert not c.writes_allowed(Q.ALLOW_KEY, p), p
+
+
 def test_the_install_lock_and_the_merge_log_under_ops():
     """The two other paths under paths.OPS_ROOT the per-hour steps reach: the deep install lock (admit) is only flocked
     when it exists and created only when the run may write it (an exact OPS file); the 10-minute cumulative build appends
@@ -664,7 +699,8 @@ TESTS = [test_the_key_names_exactly_the_chain_steps, test_an_override_of_the_cha
          test_a_keyed_run_never_repoints_a_path,
          test_a_write_is_allowed_only_under_the_keys_roots,
          test_a_non_epoch_run_of_the_same_step_still_refuses, test_ops_and_clv15_never_except_the_exact_files,
-         test_the_deep_search_uses_production_roots_only_when_all_are_open, test_the_install_lock_and_the_merge_log_under_ops,
+         test_the_deep_search_uses_production_roots_only_when_all_are_open, test_the_deep_search_keys_as_entered,
+         test_the_install_lock_and_the_merge_log_under_ops,
          test_an_injected_run_refuses, test_parity_is_unchanged_and_children_follow_the_parent,
          test_the_ten_minute_size_rule_of_the_chain]
 

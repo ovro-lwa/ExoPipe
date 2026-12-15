@@ -166,7 +166,8 @@ def test_item1_narrow_cutover_allowance():
                                                  ('sublst', ('frames', 'flow', 'search', 'catalog', 'pages', 'serve')))
                for st in sts}       # R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED (planned keys)
     backfill = set(CLI.PERHOUR_BACKFILLS)      # one-time backfills a per-hour step needs (cutover rows)
-    assert set(CFG.paths.PRODUCTION_WRITES_ALLOWED) <= ({'hybrid', 'mosaic:v5', 'archive:hybrid', 'archive:mosaic_v5'}
+    assert set(CFG.paths.PRODUCTION_WRITES_ALLOWED) <= ({'hybrid', 'mosaic:v5', 'archive:hybrid', 'archive:mosaic_v5',
+                                                        'archive:search_deep'}      # the deep search's launch file (12-15)
                                                        | perhour | backfill)
     assert set(CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES) <= set(CFG.paths.PRODUCTION_WRITES_ALLOWED)
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('frames:sublst:epoch') == (
@@ -178,6 +179,11 @@ def test_item1_narrow_cutover_allowance():
         assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get(k) == deep, k
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('search:sublst:gate-backfill') == (
         os.path.join(CFG.paths.SUBLST_ROOT, 'search_B'),)                                                  # 12-14
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('search:deep:epoch') == (                                # 12-15
+        '/lustre/gh/main/phase3_collect', '/fast/gh/main/phase3/s2work_p3s5', '/fast/gh/main/phase3/p3s5_staging/attempts',
+        CFG.paths.PHASE3_ARCHIVE_ROOT)
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('archive:search_deep') == (
+        os.path.join(CFG.archive.RECORDS_ROOT, 'frame_quarantine'),)                                       # 12-15
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES.get('frames:sublst:epoch') == (
         os.path.join(CFG.paths.OPS_ROOT, 'sublst_nonmember_nights.txt'),)
     work = os.path.join(CFG.hybrid.WORK_ROOT, 'Run_X')
@@ -200,6 +206,9 @@ def test_item1_narrow_cutover_allowance():
     assert CLI._allow_key('hybrid', argparse.Namespace()) == 'hybrid'
     assert CLI._allow_key('archive', argparse.Namespace(action='push', push_class='hybrid')) == 'archive:hybrid'
     assert CLI._allow_key('archive', argparse.Namespace(action='sync', push_class='hybrid')) == 'archive'
+    bl = CLI._allow_key('archive', argparse.Namespace(action='quarantine', begin_launch=True))
+    assert bl == 'archive:search_deep' and CLI._guard_out(recs, bl) is not None     # the launch file's directory alone
+    assert CLI._guard_out(os.path.join(CFG.archive.RECORDS_ROOT, 'frame_quarantine', 'x'), bl) is None
     assert CLI._guard_out(recs, 'archive:hybrid') is None and CLI._guard_out(recs, 'archive') is not None
     assert CLI._guard_out(recs, CLI._allow_key('archive', argparse.Namespace(action='push', push_class='mosaic_v5'))) is None
     assert CLI._guard_out(recs, CLI._allow_key('archive', argparse.Namespace(action='push', push_class='mosaic_v3'))) is not None
