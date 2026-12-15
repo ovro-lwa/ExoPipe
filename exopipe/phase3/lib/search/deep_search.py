@@ -2228,9 +2228,20 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
         except FileNotFoundError:
             raise RuntimeError(f'{lst} {scope}: coadd_final/weights.csv missing - the wideband member admission cannot find the '
                                f'nights\' images; REFUSING')
+        # D-ADMIT: an admitted night is not in the build's weights.csv; its Science dir is the one its admission's image is in
+        # (before 2026-12-15 it was looked up in weights.csv only, so every admitted night's wideband image was 'not found' and
+        # the night refused from the Red / Green / Blue / Full search in both Stokes - 10h 2026-12-12, the first production hour)
+        for _n, _r in _adm.items():
+            if _n not in _sci:
+                _sci[_n] = _WBA.admitted_sci_dir(_r, scope)
         _ex18 = lambda _n: scope in ('Red', 'Full') and (lst, '18', _n) in _excl
-        _imgs = {_kd(d): _WBA.image_findings(lst, scope, _sci.get(_kd(d), ''), _kd(d), _ex18(_kd(d))) for d in dates}
-        _wbr = _WBA.refusals(lst, scope, [_kd(d) for d in dates], _recs, _imgs)
+        # PER-HOUR (R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS (1): a new night does not change earlier verdicts, "Agreed."): an
+        # append judges its own nights only; the base's verdicts on its earlier nights are carried under the append's tag (the carry
+        # block below), never judged again from the members' current records (before 2026-12-15 they were: 10h Full I 2026-12-12
+        # refused 2025-01-10, a night its base had searched, and its verify refused the cell)
+        _wbn = [_kd(d) for d in dates if not _ph or d in included_dates]
+        _imgs = {_n: _WBA.image_findings(lst, scope, _sci.get(_n, ''), _n, _ex18(_n)) for _n in _wbn}
+        _wbr = _WBA.refusals(lst, scope, _wbn, _recs, _imgs)
         _wbI = {d for d in dates if (_kd(d), 'I') in _wbr}
         _skipV_wb = {d for d in dates if (_kd(d), 'V') in _wbr}
         if _wbr:
@@ -2427,8 +2438,8 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
             float(os.environ.get('P3_BEAM_GATE_RATIO', '1.5')), BEAM_GATE_MIN_NIGHTS,
             'off' if _boff else ('applied' if _bok else 'below-minimum'), 'search', _attempt)])
     if included_dates and _base_tag:                                   # PER-HOUR: an append (deep, 10-minute) judges the sanity_V,
-        _ckeep = lambda _k, _g=set(dates), _i=set(included_dates): _k in _g and _k not in _i   # daytime and source-extraction gates
-        for _cg in ('sanity_V', 'daytime', 'extraction_I', 'extraction_V'):   # on its own nights only (below): the base's current
+        _ckeep = lambda _k, _g=set(dates), _i=set(included_dates): _k in _g and _k not in _i   # daytime, source-extraction and (deep)
+        for _cg in ('sanity_V', 'daytime', 'extraction_I', 'extraction_V', 'wbmember'):   # wideband member gates on its own nights
             _crows = _GP.carried_refusals(_refdir, f'{lst}_{scope}', _cg, _ckeep, _attempt, base_tag=_base_tag)   # rows of the
             if _crows:                                                 # nights the gates admit and it does not list are written again
                 with open(f'{_refdir}/{lst}_{scope}_{_cg}_excluded.csv', 'a', newline='') as _cf:   # under its tag, every other

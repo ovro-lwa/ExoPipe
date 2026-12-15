@@ -12,14 +12,18 @@ refuse; 'below-minimum' is returned), read before the gate's try (a refusal is n
 member mirror: a searched member night without the value a running gate judges it by is refused in that Stokes, a gate below its
 minimum judges nobody, 18 MHz and a member the image does not hold are not judged, a record without unmeasured adds nothing.
 (d) the append's carry: the base attempt's current refusal tag is read before the append writes any row; the rows of that tag
-in the files an append writes for its own nights only (sanity_V, daytime, extraction_I/V) are written again under the append's
-tag for the nights the gates admit and the append does not list - before the first return after the gates - every other field
-unchanged (a source-extraction row keeps its UTC time); the newest-tag reading (p3s3_merge.py _cur_refusals) then holds the
+in the files an append writes for its own nights only (sanity_V, daytime, extraction_I/V, wbmember) are written again under the
+append's tag for the nights the gates admit and the append does not list - before the first return after the gates - every other
+field unchanged (a source-extraction row keeps its UTC time); the newest-tag reading (p3s3_merge.py _cur_refusals) then holds the
 base's rows of those nights beside the append's own; the engine's block is executed on a synthetic record.
+(e) the wideband member verdict (the engine's block, executed): an append judges its own nights only (R-GREGG-20261112-PER-HOUR-
+STEPS-SIX-RULINGS (1)), a whole-cell search every night; an admitted night's images are looked for in the Science dir of its
+admission's image (admitted_sci_dir), not refused as 'not found' for want of a weights.csv row (10h 2026-12-12, 2026-12-15).
 Real data (read only, the production co-add root; skipped without it): on three wideband cells the per-hour record and verdict
 (every present night searched) equal the whole-cell ones, unmeasured nights included (one rule on both paths, DECISION-20261114-
 PR27-WIDEBAND-UNMEASURED-MEMBER-NIGHT-ONE-RULE-BOTH-PATHS), and the refusals for an unmeasured member night are exactly those
-nights; the census of unmeasured present member nights over every subband cell is printed.
+nights; the census of unmeasured present member nights over every subband cell is printed; every admitted night of a wideband
+cell has both its images found in the Science dir of its admission's image, the I image the admission's own.
 Run: python tests/test_search_perhour_refusals.py
 """
 import csv
@@ -170,7 +174,7 @@ def test_wideband_synthetic():
           and all(r.startswith('member night unmeasured') for v in ref.values() for _, r in v), ref)
 
 
-CARRIED = ('sanity_V', 'daytime', 'extraction_I', 'extraction_V')
+CARRIED = ('sanity_V', 'daytime', 'extraction_I', 'extraction_V', 'wbmember')
 
 
 def _current(rd, cell):
@@ -208,6 +212,8 @@ def test_append_carry():
     w('extraction_I', [[lst, scope, n2, 'I', 'source extraction failed: no beam', base, '2026-11-01T00:00:05Z']])
     w('searchtier', [[lst, scope, n3, 'V', '9.0', '4.0', 'ratio2xmedian', drop]])
     w('beam', [[lst, scope, n5, '1.80', '1.5', base]])
+    w('wbmember', [[lst, scope, n1, 'I', '23MHz', 'search tier (I stage-1 rms 9.0 > 4.0 mJy)', base],
+                   [lst, scope, n4, 'V', '27MHz', 'beam gate (area 1.60 x the median)', base]])
     before = _current(rd, cell)
     bt = GP.newest_search_tag(rd, cell)
     check('(d) the base tag: the newest over every refusal file of the cell (an older search and a drop patch aside; a source-'
@@ -226,11 +232,12 @@ def test_append_carry():
     want = {'sanity_V': [r[:-1] + [app] for r in before['sanity_V'] if r[2] in (n1, n2)] + [[lst, scope, n4, '99.0', '8.1', app]],
             'daytime': [r[:-1] + [app] for r in before['daytime']],
             'extraction_I': [r[:5] + [app] + r[6:] for r in before['extraction_I']],
-            'searchtier': before['searchtier'], 'beam': [[lst, scope, n5, '1.80', '1.5', app]]}
-    check('(d) after the append the newest-tag reading holds the base\'s sanity_V, daytime and source-extraction rows of the '
-          'nights it does not list and the gates admit, every field but the tag unchanged (the extraction row keeps its UTC '
-          'time), beside its own row; not the night it lists, the night the gates refuse now, the older search\'s row; the drop '
-          'patch\'s row stays', cur == want and len(said) == 3, (cur, said))
+            'searchtier': before['searchtier'], 'beam': [[lst, scope, n5, '1.80', '1.5', app]],
+            'wbmember': [r[:-1] + [app] for r in before['wbmember'] if r[2] == n1]}
+    check('(d) after the append the newest-tag reading holds the base\'s sanity_V, daytime, source-extraction and wideband member '
+          'rows of the nights it does not list and the gates admit, every field but the tag unchanged (the extraction row keeps '
+          'its UTC time), beside its own row; not the night it lists, the night the gates refuse now, the older search\'s row; '
+          'the drop patch\'s row stays', cur == want and len(said) == 4, (cur, said))
     shutil.rmtree(os.path.join(T, 'carry'))
     os.makedirs(rd)
     bt0 = GP.newest_search_tag(rd, cell)                            # read as the engine reads it: before the append's first row
@@ -254,6 +261,59 @@ def test_append_carry():
           'gates, every refusal file written after the carry is a carried one, the 10-minute search-tier carry passes the base tag',
           i_bt < i_w < i_c < min(rets) and after and after <= set(CARRIED)
           and "_attempt, base_tag=_base_tag) if _base_tag else []" in src, (i_bt, i_w, i_c, rets, sorted(after)))
+
+
+def _wb_block(src):
+    """The engine's wideband member verdict (run_deep_cell), dedented: from the admitted nights' Science dirs to the I refusals."""
+    i = src.index('        for _n, _r in _adm.items():\n            if _n not in _sci:')
+    j = src.index('        _wbI = {d for d in dates', i)
+    return '\n'.join(ln[8:] for ln in src[i:j].splitlines()) + '\n'
+
+
+def test_wbmember_append():
+    """(e) the wideband member verdict of an append judges its own nights only (R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS (1));
+    an admitted night's images are looked for in the Science dir of its admission's image."""
+    rows = {'ok': {'image': '/p2/10h/2026-12-12/Science_1/Red/I/deep/Red_I_deep_Taper_Robust-0.75_dewarped_x.fits'},
+            'scope': {'image': '/p2/10h/2026-12-12/Science_1/Green/I/deep/Green_I_deep_x.fits'},
+            'stokes': {'image': '/p2/10h/2026-12-12/Science_1/Red/V/deep/Red_V_deep_x.fits'},
+            'flat': {'image': 'Red_I_deep_x.fits'}, 'blank': {'image': ''}, 'none': {}}
+    got = {k: W.admitted_sci_dir(r, 'Red') for k, r in rows.items()}
+    check('(e) admitted_sci_dir: <sci_dir>/<scope>/I/deep/<file> gives sci_dir; another scope or Stokes, a bare name, a blank or '
+          'missing image give \'\'', got == {'ok': '/p2/10h/2026-12-12/Science_1', 'scope': '', 'stokes': '', 'flat': '',
+                                         'blank': '', 'none': ''}, got)
+    n1, n2, n3 = '2025-01-10', '2025-04-22', '2026-12-12'
+    seen = []
+
+    def img(lst, scope, sci_dir, night, ex18=None):
+        seen.append(night)
+        if not sci_dir:
+            return {st: (None, ['wideband %s image not found' % st]) for st in ('I', 'V')}
+        return {st: ({'59MHz'}, []) for st in ('I', 'V')}
+
+    class WB:
+        image_findings = staticmethod(img)
+        refusals = staticmethod(W.refusals)
+        admitted_sci_dir = staticmethod(W.admitted_sci_dir)
+    rec = dict(present={n1, n2, n3}, both={n2: ['beam gate (area 1.58 x the median)']}, i_only={}, v_only={},
+               tier={'I': {n1: (986.2, 984.0)}, 'V': {}})
+    blk = _wb_block(_src())
+    out = {}
+    for name, ph, inc in (('whole', False, None), ('append', True, [n3])):
+        seen.clear()
+        ns = dict(_adm={n3: rows['ok']}, _sci={n1: '/p2/a', n2: '/p2/b'}, dates=[n1, n2, n3], included_dates=inc, _ph=ph,
+                  _kd=lambda d: d, _WBA=WB, _recs={'59MHz': rec}, lst='10h', scope='Red', _excl=set())
+        exec(blk, ns)
+        out[name] = (sorted(ns['_wbr']), sorted(seen), ns['_sci'].get(n3))
+    check('(e) whole cell: every night judged (the member refuses 2025-01-10 in I, 2025-04-22 in both); the admitted night\'s '
+          'Science dir comes from its admission\'s image, its images are found and it passes',
+          out['whole'] == ([(n1, 'I'), (n2, 'I'), (n2, 'V')], [n1, n2, n3], '/p2/10h/2026-12-12/Science_1'), out['whole'])
+    check('(e) append: only its own night is judged (no verdict on 2025-01-10 or 2025-04-22, their images not read); it passes',
+          out['append'] == ([], [n3], '/p2/10h/2026-12-12/Science_1'), out['append'])
+    ns = dict(_adm={n3: rows['scope']}, _sci={}, dates=[n3], included_dates=[n3], _ph=True, _kd=lambda d: d, _WBA=WB,
+              _recs={'59MHz': rec}, lst='10h', scope='Red', _excl=set())
+    exec(blk, ns)
+    check('(e) an admitted night whose image path is not the scope\'s alignment image: not found, refused in both Stokes',
+          sorted(ns['_wbr']) == [(n3, 'I'), (n3, 'V')], ns['_wbr'])
 
 
 def _real_cells():
@@ -367,6 +427,23 @@ def test_wideband_real():
     print(f'      census: {n_present} present member nights in the subband cells; unmeasured (reason, Stokes): '
           f'{sorted(cnt.items())}; cells: {cells_with[:12]}{" ..." if len(cells_with) > 12 else ""} ({len(cells_with)})')
     check('real census ran over the subband cells', n_present > 0, n_present)
+    # the admitted nights of the wideband cells: their Science dirs from their admissions' images, their images found there
+    n_adm, bad = 0, []
+    for cd in sorted(glob.glob(os.path.join(root, '*_Red')) + glob.glob(os.path.join(root, '*_Green'))
+                     + glob.glob(os.path.join(root, '*_Full'))):
+        lst, scope = os.path.basename(cd).split('_', 1)
+        if not os.path.exists(os.path.join(cd, 'coadd_final', 'admissions.csv')):
+            continue
+        for n, r in ADS.nights(cd, scope, 'deep')[0].items():
+            n_adm += 1
+            sd = W.admitted_sci_dir(r, scope)
+            f = W.image_findings(lst, scope, sd, n)
+            if not sd or any(f[st][0] is None for st in ('I', 'V')) or \
+                    C.find_wideband_alignment_image(sd, scope, lst, n) != r['image']:
+                bad.append((os.path.basename(cd), n, sd, f))
+    print(f'      admitted wideband nights: {n_adm}; without their images found: {len(bad)}')
+    check(f'real: every admitted night of a wideband cell ({n_adm}) has its Science dir from its admission\'s image, both its '
+          f'images found there, and the I image found is the admission\'s', not bad, bad[:3])
 
 
 def main():
@@ -377,6 +454,7 @@ def main():
         test_v_sanity_record()
         test_wideband_synthetic()
         test_append_carry()
+        test_wbmember_append()
         test_wideband_real()
     finally:
         shutil.rmtree(T, ignore_errors=True)

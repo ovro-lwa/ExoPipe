@@ -295,6 +295,19 @@ def unmeasured_nights(wrows, prows, adm, nights, p):
     return out
 
 
+def admitted_sci_dir(row, scope):
+    """The Phase 2 Science dir of a night admitted into the wideband cell (D-ADMIT): the dir its admissions.csv 'image' (the
+    alignment image the admission used, <sci_dir>/<scope>/I/deep/<file>) is in; '' when the path does not have that form (the
+    night's images are then not found, and image_findings refuses it). An admitted night is not in the build's weights.csv,
+    whose sci_dir column names the build's own nights only."""
+    img = str((row or {}).get('image') or '')
+    d = os.path.dirname(img)
+    if not img or os.path.basename(d) != 'deep' or os.path.basename(os.path.dirname(d)) != 'I' \
+            or os.path.basename(os.path.dirname(os.path.dirname(d))) != scope:
+        return ''
+    return os.path.dirname(os.path.dirname(os.path.dirname(d)))
+
+
 def image_findings(lst, scope, sci_dir, night, ex18=None):
     """{stokes: (stacked subband names {'23MHz', ...} or None, [reasons])} of the wideband's own Phase 2 images of the night (I: the
     alignment image, V: the Taper Robust-0 deep image), with lib/masters/coadd's helpers: a missing image, a set the headers cannot
