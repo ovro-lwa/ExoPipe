@@ -219,6 +219,7 @@ def test_append_carry():
     check('(d) the base tag: the newest over every refusal file of the cell (an older search and a drop patch aside; a source-'
           'extraction row\'s tag is its sixth field)', bt == base, bt)
     w('beam', [[lst, scope, n5, '1.80', '1.5', app]], 'a')          # the append's gates re-list the whole cell first
+    w('wbmember', [[lst, scope, n4, 'I', '23MHz', 'search tier (I stage-1 rms 9.9 > 4.0 mJy)', app]], 'a')   # and its own verdict
     late = _refuses(lambda: GP.carried_refusals(rd, cell, 'sanity_V', lambda k: True, app))
     check('(d) read once the append has written a row, the newest tag is its own and the carry refuses (why the engine reads the '
           'base tag first)', 'not older' in late, late)
@@ -233,7 +234,8 @@ def test_append_carry():
             'daytime': [r[:-1] + [app] for r in before['daytime']],
             'extraction_I': [r[:5] + [app] + r[6:] for r in before['extraction_I']],
             'searchtier': before['searchtier'], 'beam': [[lst, scope, n5, '1.80', '1.5', app]],
-            'wbmember': [r[:-1] + [app] for r in before['wbmember'] if r[2] == n1]}
+            'wbmember': [[lst, scope, n4, 'I', '23MHz', 'search tier (I stage-1 rms 9.9 > 4.0 mJy)', app]]
+            + [r[:-1] + [app] for r in before['wbmember'] if r[2] == n1]}
     check('(d) after the append the newest-tag reading holds the base\'s sanity_V, daytime, source-extraction and wideband member '
           'rows of the nights it does not list and the gates admit, every field but the tag unchanged (the extraction row keeps '
           'its UTC time), beside its own row; not the night it lists, the night the gates refuse now, the older search\'s row; '
@@ -265,7 +267,7 @@ def test_append_carry():
 
 def _wb_block(src):
     """The engine's wideband member verdict (run_deep_cell), dedented: from the admitted nights' Science dirs to the I refusals."""
-    i = src.index('        for _n, _r in _adm.items():\n            if _n not in _sci:')
+    i = src.index('        _admr = dict(_adm)')
     j = src.index('        _wbI = {d for d in dates', i)
     return '\n'.join(ln[8:] for ln in src[i:j].splitlines()) + '\n'
 
@@ -300,7 +302,8 @@ def test_wbmember_append():
     out = {}
     for name, ph, inc in (('whole', False, None), ('append', True, [n3])):
         seen.clear()
-        ns = dict(_adm={n3: rows['ok']}, _sci={n1: '/p2/a', n2: '/p2/b'}, dates=[n1, n2, n3], included_dates=inc, _ph=ph,
+        ns = dict(_adm={n3: rows['ok']}, _adm_bad={}, base='', _sci={n1: '/p2/a', n2: '/p2/b'}, dates=[n1, n2, n3],
+                  included_dates=inc, _ph=ph,
                   _kd=lambda d: d, _WBA=WB, _recs={'59MHz': rec}, lst='10h', scope='Red', _excl=set())
         exec(blk, ns)
         out[name] = (sorted(ns['_wbr']), sorted(seen), ns['_sci'].get(n3))
@@ -309,11 +312,25 @@ def test_wbmember_append():
           out['whole'] == ([(n1, 'I'), (n2, 'I'), (n2, 'V')], [n1, n2, n3], '/p2/10h/2026-12-12/Science_1'), out['whole'])
     check('(e) append: only its own night is judged (no verdict on 2025-01-10 or 2025-04-22, their images not read); it passes',
           out['append'] == ([], [n3], '/p2/10h/2026-12-12/Science_1'), out['append'])
-    ns = dict(_adm={n3: rows['scope']}, _sci={}, dates=[n3], included_dates=[n3], _ph=True, _kd=lambda d: d, _WBA=WB,
-              _recs={'59MHz': rec}, lst='10h', scope='Red', _excl=set())
+    ns = dict(_adm={n3: rows['scope']}, _adm_bad={}, base='', _sci={}, dates=[n3], included_dates=[n3], _ph=True,
+              _kd=lambda d: d, _WBA=WB, _recs={'59MHz': rec}, lst='10h', scope='Red', _excl=set())
     exec(blk, ns)
     check('(e) an admitted night whose image path is not the scope\'s alignment image: not found, refused in both Stokes',
           sorted(ns['_wbr']) == [(n3, 'I'), (n3, 'V')], ns['_wbr'])
+    from exopipe.phase3.lib.masters import admit as AM
+    asked, keep = [], AM.admitted_rows
+    AM.admitted_rows = lambda b: asked.append(b) or {n3: rows['ok'], '2026-12-13': rows['ok']}
+    try:
+        ns = dict(_adm={}, _adm_bad={n3: 'admitted night: I product without the admission\'s cards'}, base='/cells/10h_Red',
+                  _sci={}, dates=[n3], included_dates=[n3], _ph=True, _kd=lambda d: d, _WBA=WB, _recs={'59MHz': rec},
+                  lst='10h', scope='Red', _excl=set())
+        exec(blk, ns)
+    finally:
+        AM.admitted_rows = keep
+    check('(e) an admitted night the search refuses (E15): its Science dir from its admissions.csv row too (its wideband '
+          'verdict is its images\', not \'not found\'); an admitted row the search does not name is not taken',
+          asked == ['/cells/10h_Red'] and ns['_sci'] == {n3: '/p2/10h/2026-12-12/Science_1'} and ns['_wbr'] == {},
+          (asked, ns['_sci'], ns['_wbr']))
 
 
 def _real_cells():
@@ -428,12 +445,14 @@ def test_wideband_real():
           f'{sorted(cnt.items())}; cells: {cells_with[:12]}{" ..." if len(cells_with) > 12 else ""} ({len(cells_with)})')
     check('real census ran over the subband cells', n_present > 0, n_present)
     # the admitted nights of the wideband cells: their Science dirs from their admissions' images, their images found there
-    n_adm, bad = 0, []
+    n_adm, n_rows, bad = 0, 0, []
     for cd in sorted(glob.glob(os.path.join(root, '*_Red')) + glob.glob(os.path.join(root, '*_Green'))
-                     + glob.glob(os.path.join(root, '*_Full'))):
+                     + glob.glob(os.path.join(root, '*_Blue')) + glob.glob(os.path.join(root, '*_Full'))):
         lst, scope = os.path.basename(cd).split('_', 1)
-        if not os.path.exists(os.path.join(cd, 'coadd_final', 'admissions.csv')):
+        ap = os.path.join(cd, 'coadd_final', 'admissions.csv')
+        if not os.path.exists(ap):
             continue
+        n_rows += sum(1 for r in csv.DictReader(open(ap)) if r.get('verdict') == 'admitted')
         for n, r in ADS.nights(cd, scope, 'deep')[0].items():
             n_adm += 1
             sd = W.admitted_sci_dir(r, scope)
@@ -441,7 +460,10 @@ def test_wideband_real():
             if not sd or any(f[st][0] is None for st in ('I', 'V')) or \
                     C.find_wideband_alignment_image(sd, scope, lst, n) != r['image']:
                 bad.append((os.path.basename(cd), n, sd, f))
-    print(f'      admitted wideband nights: {n_adm}; without their images found: {len(bad)}')
+    print(f'      admitted wideband nights: {n_adm} ({n_rows} admissions.csv rows admitted); without their images found: '
+          f'{len(bad)}')
+    check('real: the wideband cells\' admitted nights are read (some are when admissions.csv admits any)',
+          n_adm > 0 or n_rows == 0, (n_adm, n_rows))
     check(f'real: every admitted night of a wideband cell ({n_adm}) has its Science dir from its admission\'s image, both its '
           f'images found there, and the I image found is the admission\'s', not bad, bad[:3])
 

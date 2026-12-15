@@ -2231,9 +2231,13 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
         # D-ADMIT: an admitted night is not in the build's weights.csv; its Science dir is the one its admission's image is in
         # (before 2026-12-15 it was looked up in weights.csv only, so every admitted night's wideband image was 'not found' and
         # the night refused from the Red / Green / Blue / Full search in both Stokes - 10h 2026-12-12, the first production hour)
-        for _n, _r in _adm.items():
+        _admr = dict(_adm)                                                  # WAVE2 D-ADMIT: the admitted nights' rows, with those the
+        if _adm_bad:                                                        # WAVE2 D-ADMIT: search refuses (E15): their wbmember reasons
+            from exopipe.phase3.lib.masters import admit as _AMr            # are then their images' own, not 'not found' (review)
+            _admr.update({_n: _r for _n, _r in _AMr.admitted_rows(base).items() if _n in _adm_bad})   # WAVE2 D-ADMIT
+        for _n, _r in _admr.items():                                        # WAVE2 D-ADMIT
             if _n not in _sci:
-                _sci[_n] = _WBA.admitted_sci_dir(_r, scope)
+                _sci[_n] = _WBA.admitted_sci_dir(_r, scope)                 # WAVE2 D-ADMIT
         _ex18 = lambda _n: scope in ('Red', 'Full') and (lst, '18', _n) in _excl
         # PER-HOUR (R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS (1): a new night does not change earlier verdicts, "Agreed."): an
         # append judges its own nights only; the base's verdicts on its earlier nights are carried under the append's tag (the carry
