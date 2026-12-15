@@ -1002,7 +1002,8 @@ def test_merge_widens_a_ledger_header_that_extends_another():
     narrower attempts' rows the added columns empty, whichever attempt comes first (V before I, published order); a header
     that neither extends nor is a prefix of the merged one REFUSES before the merged ledger is written. 2026-12-15 (deep
     per-hour appends: every published deep ledger is 36 columns, an appended one 46 with the 10 table columns INSERTED
-    before the size rule's 8): the added columns may sit anywhere, the narrower rows' values placed by column name."""
+    before the size rule's 8): the added columns may sit anywhere, the narrower rows' values placed by column name. A row
+    whose field count is not its file's header's (a blank line included) refuses on every path."""
     extra = [f'tbl_{k}' for k in range(10)]
 
     def attempt(cell, st):
@@ -1039,6 +1040,21 @@ def test_merge_widens_a_ledger_header_that_extends_another():
     cli('--stages', 'preflight,harvest,merge', expect=2)
     r = rec(f'{LABEL}.merge')
     assert r['status'] == 'refused' and 'neither extends nor is a prefix' in r['reason'], (r['status'], r['reason'][:400])
+    # a row whose field count is not its file's header's (a short row; a blank line) REFUSES on every path, the equal headers'
+    # and the mixed ones' alike (review of the deep header fix, 2026-12-15), and the chain records the merge's line
+    for mixed, tail in ((False, '05h,23MHz\r\n'), (True, '05h,23MHz\r\n'), (False, '\r\n'), (True, '\r\n')):
+        make_world()
+        if mixed:
+            rd = attempt('05h_Full', 'V')
+            led = rows(f'{rd}/v_deep_ledger.csv')
+            write_csv(f'{rd}/v_deep_ledger.csv', LED_COLS[:5] + extra + LED_COLS[5:], led)
+        rd = attempt('05h_23MHz', 'I')
+        with open(f'{rd}/v_deep_ledger.csv', 'a', newline='') as fh:
+            fh.write(tail)
+        cli('--stages', 'preflight,harvest,merge', expect=2)
+        r = rec(f'{LABEL}.merge')
+        assert r['status'] == 'refused' and 'merge gate: REFUSED' in r['reason'] and 'field count' in r['reason'] \
+            and f'{rd}/v_deep_ledger.csv' in r['reason'], (mixed, tail, r['status'], r['reason'][:400])
 
 
 def test_b02_check_mode_in_the_chain():

@@ -1184,7 +1184,26 @@ def assemble(ctx, epochs, excl, u=None):
             if not h2 or h2 == ['lst', 'date']:
                 continue
             if name in hdrs and hdrs[name] != h2:
-                raise Refusal(f'epoch block {e}: {name} columns differ from the other blocks')
+                # the gate ledger widens when a cell is first appended per hour (deep: 36 -> 46 columns, the 10 table
+                # columns inserted; 10-minute: 28 -> 38), so blocks extracted on either side of it differ: one header a
+                # subsequence of the other (tier_sublst.in_order, as p3s3_merge.py) gives the wider, the narrower rows
+                # placed by column name, the added columns empty; a row whose field count is not its header's, or any
+                # other difference, REFUSES
+                from exopipe.phase3.lib.search.tier_sublst import in_order
+                H = hdrs[name]
+                if name != 'ledger.csv' or not (in_order(H, h2) or in_order(h2, H)):
+                    raise Refusal(f'epoch block {e}: {name} columns differ from the other blocks')
+                bad = [i for i, r in enumerate(r2, 2) if len(r) != len(h2)]
+                if bad:
+                    raise Refusal(f'epoch block {e}: {name} has {len(bad)} row(s) whose field count is not its header\'s '
+                                  f'{len(h2)} (first: line {bad[0]}) - re-extract it')
+                wide, narrow = (h2, H) if in_order(H, h2) else (H, h2)
+                at = [narrow.index(c) if c in narrow else None for c in wide]
+                place = lambda rows: [[r[i] if i is not None else '' for i in at] for r in rows]   # noqa: E731
+                if wide is h2:
+                    acc[:] = place(acc)
+                else:
+                    r2, h2 = place(r2), H
             hdrs[name] = h2
             j = h2.index(scope_col) if scope_col in h2 else None
             acc += [r for r in r2 if j is None or r[j] not in xs]

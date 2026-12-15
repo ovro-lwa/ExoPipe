@@ -46,7 +46,11 @@ Checks:
      passes it and refuses the headers the engine would refuse; stage_detect upgrades the STAGED copy after the overlay is
      laid (each archived row's values under their own names, the table columns empty) and the engine's own _append_locked
      appends the night under its 46 columns; the archived attempt and the overlay unchanged (the scratch first-hour check
-     of 10h 2026-12-12, 2026-12-15: every append refused at the engine's _append_locked after its work).
+     of 10h 2026-12-12, 2026-12-15: every append refused at the engine's _append_locked after its work). A row whose
+     field count is not the header's: the gate refuses it in the same read, and stage_detect's upgrade refuses it before
+     the engine (archive and overlay unchanged).
+ 20. a REAL published deep base (10h 18 MHz V) upgraded in a copy: every value kept by name, the table columns empty,
+     stage_verify's 'gate_ledger' test passing (skipped where the attempt is not reachable).
 NOT covered here: the preflight end to end (it needs a deep cell's co-adds, masters and the register: deep_step.preflight
 calls adopt_overlay and base_rules_refusal, which are tested at function level, plus a source check of its call), and the
 real engine child (deep_search.py, faked by a function that appends one night's rows as the engine's writers do).
@@ -786,7 +790,7 @@ def test_the_published_deep_ledger_header_is_upgraded_in_the_staged_copy():
     old = list(T.GLED_COLS_V1) + list(T.GLED_COLS_SIZE)                  # every published deep attempt's gate ledger (36)
     new = list(T.GLED_COLS) + list(T.GLED_COLS_SIZE)                     # the engine's under the envelope rule (46)
     assert len(old) == 36 and len(new) == 46 and new[:len(old)] != old    # the table columns inserted: not a prefix
-    size = dict(size_rule='envelope', size_snr='8.0', size_thr='1.5', axis_thr='2.0', size_excess='0.41', axis_excess='0.3',
+    size = dict(size_rule='envelope:size_envelope_deep.json:e184ac13f6eb', size_snr='8.0', size_thr='1.5', axis_thr='2.0', size_excess='0.41', axis_excess='0.3',
                 size_verdict='point-like', size_role='gate')
 
     def envelope_attempt(name, header):
@@ -811,6 +815,27 @@ def test_the_published_deep_ledger_header_is_upgraded_in_the_staged_copy():
         a, rd, p = envelope_attempt(f'{CELL}_I_20261112T0243{i:02d}', header)
         why = TS.append_header_refusal(rd)
         assert why and 'v_deep_ledger.csv' in why and '--fresh' in why, (header[:3], why)
+    # a row whose field count is not the header's (a truncated line; a blank line counts): refused by the gate in the same
+    # read, and by the upgrade itself in stage_detect (the staged copy is not upgraded, the engine never runs)
+    a, rd, p = envelope_attempt(f'{CELL}_I_20261112T024320', old)
+    with open(p, 'a', newline='') as fh:
+        fh.write('03h,78MHz,I\r\n')
+    why = TS.append_header_refusal(rd)
+    assert why and '1 row(s) whose field count' in why and f'line {len(open(p).read().splitlines())}' in why, why
+    ov = overlay(a)
+    before = (tree_sha1(a), tree_sha1(ov))
+    ran = []
+    S['gled_append'] = lambda led, night: ran.append(night)
+    try:
+        detect(a, D3, ov, 'badrow')
+        raise AssertionError('stage_detect upgraded a ledger with a short row')
+    except Refusal as e:
+        assert 'field count' in str(e) and not ran, (str(e)[:200], ran)
+    finally:
+        S.pop('gled_append')
+    assert (tree_sha1(a), tree_sha1(ov)) == before, 'the archived attempt or its overlay changed (bad row)'
+    # preflight's order is read from its source: a real preflight needs a real cell (tests/test_search-deep.py
+    # test_preflight_review); the gate's own refusals above are what it raises
     src = inspect.getsource(DS.preflight)
     assert 0 < src.index('base_size_refusal(') < src.index('append_header_refusal('), 'preflight: no header gate after the size rule'
     src = inspect.getsource(DS.stage_detect)
@@ -848,7 +873,44 @@ def test_the_published_deep_ledger_header_is_upgraded_in_the_staged_copy():
           flush=True)
 
 
-TESTS = [test_attempt_rules_reads_adopted_only_with_its_adoption, test_base_rules_refusal_takes_one_pair_onto_an_adopted_base,
+def test_a_real_published_base_upgraded_passes_the_ledger_test():
+    """stage_verify's 'gate_ledger' test on the upgraded copy of a REAL published deep base (10h 18 MHz V, the base of the
+    scratch first-hour check): the records copied with plain reads to the test scratch, upgraded, every archived value kept
+    under its own column name, the 10 table columns empty, the test passing (the review of 2026-12-15 ran it on all 912).
+    Skipped where the published attempt is not reachable."""
+    import glob as _glob
+    from exopipe.phase3.lib.search import tier_sublst as TS
+    name = '10h_18MHz_V_20261107T043417'                 # its published attempt on 2026-12-15
+    hits = _glob.glob(os.path.join(CFG.search_run.COLLECT_ROOT.format(host='*'), 'attempts', name, 'transients', 'Run_P3S5'))
+    if len(hits) != 1:
+        print(f'      skip: the published attempt {name} is not reachable here ({len(hits)} found)', flush=True)
+        return
+    dst = os.path.join(S['W'], 'real_base', name, 'transients', 'Run_P3S5')
+    os.makedirs(os.path.join(dst, 'refusals'))
+    files = ['v_deep_ledger.csv', 'master_catalog.csv', 'size_rule.json', 'v_deep_images.csv', 'search_table_record.csv']
+    if os.path.isdir(os.path.join(hits[0], 'refusals')):
+        files += [os.path.join('refusals', x) for x in sorted(os.listdir(os.path.join(hits[0], 'refusals')))]
+    for fn in files:
+        src = os.path.join(hits[0], fn)
+        if os.path.isfile(src):
+            with open(src, 'rb') as fi:
+                b = fi.read()
+            assert len(b) == os.path.getsize(src), f'short read {src}'
+            with open(os.path.join(dst, fn), 'wb') as fo:
+                fo.write(b)
+    led = os.path.join(dst, 'v_deep_ledger.csv')
+    old = list(csv.DictReader(open(led, newline='')))
+    done = TS.upgrade_seeded_headers(dst)
+    assert done == [('v_deep_ledger.csv', 36, 46, len(old))], done
+    new = list(csv.DictReader(open(led, newline='')))
+    assert len(new) == len(old) and all(all(n[c] == v for c, v in o.items()) for o, n in zip(old, new))
+    assert all(n[c] == '' for n in new for c in T.GLED_COLS_TABLE)
+    ok, why = content('gate_ledger', led, stokes='V', cell='10h_18MHz', tier='deep')
+    assert ok, why
+    print(f'      {name}: {len(old)} rows upgraded 36 -> 46 by name; gate_ledger passes', flush=True)
+
+
+TESTS = [test_a_real_published_base_upgraded_passes_the_ledger_test, test_attempt_rules_reads_adopted_only_with_its_adoption, test_base_rules_refusal_takes_one_pair_onto_an_adopted_base,
          test_adopt_overlay_refuses_another_attempt_or_a_changed_one,
          test_first_append_lays_the_overlay_writes_adopted_and_keeps_the_archive,
          test_second_append_onto_the_published_adopted_attempt_stays_adopted, test_the_content_test_applies_per_night,

@@ -1419,11 +1419,13 @@ def upgradable_headers():
       - GLED_COLS_V1 (28 columns): every published 10-minute search, by production's engine under production's size rule;
         the engine's header is GLED_COLS (the 10 columns appended at the end);
       - GLED_COLS_V1 + GLED_COLS_SIZE (36 columns): every published deep search (Run_P3S5, all 912 searched under the
-        envelope rule, size-rule-2 or -3); the engine's header is GLED_COLS + GLED_COLS_SIZE (46), the 10 columns INSERTED
+        envelope rule, size-rule-3 in 912 of 912); the engine's header is GLED_COLS + GLED_COLS_SIZE (46), the 10 columns INSERTED
         between the two (refactor chat 2026-12-15, the scratch first-hour check of the per-hour deep search: every append
         onto an adopted deep attempt refused at the engine's _append_locked).
     The old rows keep every value under its own column name and get the 10 columns empty (not recorded then); the night's
-    rows get them filled. Only these exact pairs are upgraded; any other header refuses (append_header_refusal)."""
+    rows get them filled. Only these exact pairs are upgraded; any other header refuses (append_header_refusal). The pairs
+    are the same for both tiers: a 10-minute ledger with the 36-column header under the envelope rule (none is published:
+    a published 10-minute ledger has 28 columns, 38 after a per-hour append; 864 of 864 had 28 on 2026-12-15) would be upgraded by name too, where before 2026-12-15 it refused."""
     from exopipe.phase3.lib.search import tests as ST
     return {'v_deep_ledger.csv': [(list(ST.GLED_COLS_V1), list(ST.GLED_COLS)),
                                   (list(ST.GLED_COLS_V1) + list(ST.GLED_COLS_SIZE),
@@ -1481,13 +1483,22 @@ def append_header_refusal(run_dir):
     (deep_search._append_locked: a record written by older code with another column set); an EMPTY file would receive
     rows without any header. The same test here refuses before the work. A file that does not exist is not a refusal: the
     engine starts it. An upgradable older header (upgradable_headers) is not a refusal: the seed copy is upgraded
-    (upgrade_seeded_headers) before the engine appends."""
+    (upgrade_seeded_headers) before the engine appends - unless a row's field count is not the header's (a blank line
+    counts), which the upgrade refuses: counted here in the same read, so it refuses before the work too."""
     for name, cols in appended_headers(run_dir).items():
         p = os.path.join(run_dir, name)
         if not os.path.exists(p):
             continue
+        bad = []
         with open(p, newline='') as f:
-            have = next(csv.reader(f), None)
+            rd = csv.reader(f)
+            have = next(rd, None)
+            if have is not None and have != cols and _upgradable(name, have, cols):
+                bad = [i for i, r in enumerate(rd, 2) if len(r) != len(have)]
+        if bad:
+            return (f'{p}: {len(bad)} row(s) whose field count is not its header\'s {len(have)} (first: line {bad[0]}): '
+                    f'its header cannot be upgraded by column name - restore the published record or re-search the cell '
+                    f'(--fresh)')
         if have is None:
             return (f'{p} is empty (no header): the engine would append the night\'s rows without one - restore the '
                     f'published record or re-search the cell (--fresh)')

@@ -338,6 +338,49 @@ def test_assembly_order_independent():
         why = str(e)
     ok('assembly.qa_percentiles_refuse_table_without_counts', why.startswith('QA percentile table of ') and 'lacks' in why,
        why[:200])
+    # gate-ledger blocks extracted on either side of a cell's first per-hour append (the header widened, columns INSERTED):
+    # the wider header, every value under its own column name, the narrower rows' added columns empty, whichever block is
+    # first; another header, or a row whose field count is not its header's, refuses (review of the deep header fix)
+    LH = ['lst', 'scope', 'stokes', 'date', 'ra', 'dec', 'final']
+    WH = LH[:4] + ['tbl_a', 'tbl_b'] + LH[4:]
+    res = {}
+    for first_wide in (True, False):
+        wctx = _FakeCtx(os.path.join(TMP, f'asm_wide_{first_wide}'), os.path.join(TMP, 'srcrun'))
+        for e in sorted(by):
+            write_block(wctx.state_dir, e, list(by[e]), frames_root)
+        eps = I.epochs_in_state(wctx.state_dir)
+        for e in eps[0::2] if first_wide else eps[1::2]:
+            lp = os.path.join(wctx.state_dir, 'epochs', e, 'ledger.csv')
+            h, rr = I._read_csv(lp)
+            I._write_csv(lp, WH, [r[:4] + ['a', 'b'] + r[4:] for r in rr])
+        I.assemble(wctx, eps, _FakeExcl(()))
+        h, rr = I._read_csv(os.path.join(wctx.out, 'v_deep_ledger.csv'))
+        res[first_wide] = (h, sorted(map(tuple, rr)))
+    h, rr = res[True]
+    wide_ok = (h == WH and res[False][0] == WH and {len(r) for r in rr} == {len(WH)}
+               and {(r[4], r[5]) for r in rr} == {('a', 'b'), ('', '')}
+               and sorted(tuple(r[:4] + r[6:]) for r in rr) == sorted(tuple(r[:4] + r[6:]) for r in res[False][1]))
+    refusals = []
+    for tag, hdr_rows in (('other', lambda rr: (['scope', 'lst'] + LH[2:], rr)),
+                          ('short', lambda rr: (LH, rr + [rr[0][:3]]))):
+        rctx = _FakeCtx(os.path.join(TMP, f'asm_wide_{tag}'), os.path.join(TMP, 'srcrun'))
+        for e in sorted(by):
+            write_block(rctx.state_dir, e, list(by[e]), frames_root)
+        eps = I.epochs_in_state(rctx.state_dir)
+        lp = os.path.join(rctx.state_dir, 'epochs', eps[1], 'ledger.csv')
+        h0, rr0 = I._read_csv(lp)
+        if tag == 'short':
+            I._write_csv(os.path.join(rctx.state_dir, 'epochs', eps[0], 'ledger.csv'), WH,
+                         [r[:4] + ['a', 'b'] + r[4:] for r in I._read_csv(os.path.join(rctx.state_dir, 'epochs', eps[0], 'ledger.csv'))[1]])
+        I._write_csv(lp, *hdr_rows(rr0))
+        try:
+            I.assemble(rctx, eps, _FakeExcl(()))
+            refusals.append((tag, 'assembled'))
+        except I.Refusal as e:
+            refusals.append((tag, str(e)))
+    ref_ok = ('columns differ' in refusals[0][1] and 'field count' in refusals[1][1])
+    ok('assembly.ledger_blocks_widen_by_name', wide_ok and ref_ok,
+       f'wide header {h == WH}, {len(rr)} rows, either block first alike; refusals {[(t, w[:90]) for t, w in refusals]}')
     return out
 
 
