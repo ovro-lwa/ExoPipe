@@ -3,7 +3,8 @@ R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS (1) and (2)).
 
 Data-free. Checks: the record of the search-tier gate per Stokes, the beam gate and the V sanity gate round-trips and is read
 frozen (frozen_frames): a thin cell is the recorded outcome 'below-minimum', told apart from no record; no record, another
-factor or minimum, an 'off' row, an inconsistent row and a population holding a frame of a night excluded now refuse. The
+factor or minimum, an 'off' row and an inconsistent row refuse; a population holding a frame of a night excluded since is
+read as built, the frames listed (R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT). The
 verdict of a new night's windows is the frozen median's, whatever the windows' own values are. The earlier frames' refusal
 rows are carried under the append's tag (carried_refusals): only the rows of the attempt's newest search (the newest tag
 over EVERY refusal file of the cell, drop-patch rows aside), only the frames the caller keeps, every field but the tag
@@ -88,11 +89,13 @@ def test_record_and_reader():
           and f'search --tier deep --stages {GP.BACKFILL_STAGE}' in bdp, (b10, bdp))
     f1 = _refuses(lambda: GP.frozen_frames(d, LST, BAND, 'search_tier_I', 2.5, 5, no, what))
     f2 = _refuses(lambda: GP.frozen_frames(d, LST, BAND, 'search_tier_I', 2.0, 6, no, what))
-    f3 = _refuses(lambda: GP.frozen_frames(d, LST, BAND, 'search_tier_I', 2.0, 5, lambda k: k[:10] == '2024-12-29', what))
+    f3 = GP.frozen_frames(d, LST, BAND, 'search_tier_I', 2.0, 5, lambda k: k[:10] == '2024-12-29', what)
     f4 = _refuses(lambda: GP.frozen_frames(d, LST, '59MHz', 'search_tier_I', 2.0, 5, no, what))
-    check('another factor, another minimum, a population frame of a night excluded now and another cell\'s record refuse',
-          'mix the rules' in f1 and 'mix the rules' in f2 and 'excludes now' in f3 and '2024-12-29T00' in f3
-          and 'no frozen population' in f4, (f1, f2, f3, f4))
+    check('another factor, another minimum and another cell\'s record refuse',
+          'mix the rules' in f1 and 'mix the rules' in f2 and 'no frozen population' in f4, (f1, f2, f4))
+    check('a population frame of a night excluded since is kept as built, listed in excluded_since (R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT)',
+          f3['excluded_since'] and all(k[:10] == '2024-12-29' for k in f3['excluded_since'])
+          and set(f3['excluded_since']) <= set(f3['nights']) and f3['median'] == fz['median'], f3)
     bad = os.path.join(T, 'bad')
     os.makedirs(bad)
     GP.append(bad, [GP.row(LST, BAND, 'search_tier_I', [], None, 2.0, 5, 'off', 'search', BASE_TAG),

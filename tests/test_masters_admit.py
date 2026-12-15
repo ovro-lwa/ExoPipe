@@ -531,9 +531,11 @@ def test_admit_prep():
           (same, other, reim))
     from exopipe.phase3.core import exclusions as EXm
     real_load = EXm.load
-    pop_night = members[0]
+    pop_night = members[0]                        # a member of the master: in the co-add
 
-    class _ExPlus:                                # data_decisions.csv as it is, plus one population night excluded since
+    class _ExPlus:                                # data_decisions.csv as it is, plus one night excluded since
+        night = pop_night
+
         def __init__(self, base):
             self.base = base
 
@@ -541,16 +543,29 @@ def test_admit_prep():
             return getattr(self.base, k)
 
         def is_excluded(self, l, sc_, d):
-            return (l, sc_, d) == ('13h', '78MHz', pop_night) or self.base.is_excluded(l, sc_, d)
+            return (l, sc_, d) == ('13h', '78MHz', self.night) or self.base.is_excluded(l, sc_, d)
     EXm.load = lambda *a, **k: _ExPlus(real_load(*a, **k))
     try:
         why_pop = AS.population_problem(cd, cell, co)
         excl = DS._resume_ok(_Run(), name, 'admit-prep', cell, out, argparse.Namespace(deep_installed_root=wt, epochs=None))
     finally:
         EXm.load = real_load
-    check('admit-prep: a population night excluded after the build refuses the stage and makes --resume re-run (no input '
-          'file changes - fourth review)', why_pop and pop_night in why_pop and excl[0] is False and pop_night in excl[1],
-          (why_pop, excl))
+    check('admit-prep: a MEMBER of the master excluded after the build refuses the stage (an admission would extend a co-add '
+          'holding it) and makes --resume re-run (no input file changes - fourth review)',
+          why_pop and pop_night in why_pop and excl[0] is False and pop_night in excl[1], (why_pop, excl))
+    inm = {r['date'] for r in w if r.get('in_master') == '1'}
+    outside = [d for d in DS.build_stats_population(cd, cell)[0] if d not in inm]
+    why_base = AS.population_problem(cd, cell, co)
+    _ExPlus.night = outside[0] if outside else None
+    EXm.load = lambda *a, **k: _ExPlus(real_load(*a, **k))
+    try:
+        why_out = AS.population_problem(cd, cell, co)
+    finally:
+        EXm.load = real_load
+        _ExPlus.night = pop_night
+    check('admit-prep: a population night OUTSIDE the master excluded after the build is kept in the statistics, no '
+          'refusal on that account (R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT)',
+          outside and why_base is None and why_out is None, (outside[:3], why_base, why_out))
     refI = os.path.join(cd, A.ADMIT_DIR, 'ref', 'I_deep_Taper_R075_78MHz.fits')
     os.rename(refI, refI + '.aside')
     try:

@@ -61,12 +61,14 @@ def test_record_and_reader():
           'record refuses naming the backfill', fz['median'] == 0.25 and fz['n'] == 7 and fz['nights'] == nights
           and thin['outcome'] == 'below-minimum' and thin['n'] == 3 and thin['median'] is None
           and 'holds no frozen beam-gate population' in miss and GP.BACKFILL_STAGE in miss, (fz, thin, miss))
-    check('frozen_beam refuses another factor, another minimum, a base searched with the gate off, a population night excluded '
-          'now', all('REFUSING' in x for x in (
+    check('frozen_beam refuses another factor, another minimum, a base searched with the gate off', all('REFUSING' in x for x in (
               _refuses(lambda: GP.frozen_beam(d, '10h', 'Blue', 1.4, 5, no)),
               _refuses(lambda: GP.frozen_beam(d, '10h', 'Blue', 1.5, 4, no)),
-              _refuses(lambda: GP.frozen_beam(d, '10h', 'Red', 1.5, 5, no)),
-              _refuses(lambda: GP.frozen_beam(d, '10h', 'Blue', 1.5, 5, lambda n: n == nights[2])))))
+              _refuses(lambda: GP.frozen_beam(d, '10h', 'Red', 1.5, 5, no)))))
+    kept = GP.frozen_beam(d, '10h', 'Blue', 1.5, 5, lambda n: n == nights[2])
+    check('a population night excluded since the record was made stays in the population as built, listed in excluded_since '
+          '(R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT)', kept['nights'] == nights and kept['median'] == 0.25 and kept['n'] == 7
+          and kept['excluded_since'] == [nights[2]] and fz['excluded_since'] == [], kept)
     GP.append(d, [GP.row('10h', 'Blue', 'beam', nights, 0.25, 1.5, 5, 'applied', 'backfill', '20261102T000000')])
     same = GP.read(d, '10h', 'Blue', 'beam')
     GP.append(d, [GP.row('10h', 'Blue', 'beam', nights, 0.26, 1.5, 5, 'applied', 'search', '20261103T000000')])

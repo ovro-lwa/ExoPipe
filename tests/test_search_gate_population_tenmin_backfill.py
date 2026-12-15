@@ -343,7 +343,7 @@ def test_reconstruction(T):
     check('a new record that fails while being written leaves no file (written aside, renamed into place)',
           raised and not os.path.exists(os.path.join(d2, GP.FILE)) and not glob.glob(os.path.join(d2, GP.FILE + '.*.tmp')))
     _, rx = run_bf(fx['I'], 'I', v, kw['no_v'], excluded=lambda k: k.startswith('2024-12-29'))
-    check('a frame of a night data_decisions excludes now is reported, not applied (frozen_frames refuses its appends)',
+    check('a frame of a night data_decisions excludes now is reported, not applied (frozen_frames keeps it, as built)',
           rx.get('excluded_now_in_population') and all(k.startswith('2024-12-29') for k in rx['excluded_now_in_population'])
           and 'refused' not in rx, rx)
     m2 = stub(v, kw['no_v'], fail=2)

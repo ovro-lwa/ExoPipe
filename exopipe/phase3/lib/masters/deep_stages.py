@@ -1297,8 +1297,10 @@ def _build_stats_inputs(cell_src, cell, co):
 
 def build_stats_population(cell_src, cell):
     """(nights of the cell's build population - every night of residuals_provisional.csv, member or not -, those of them
-    data_decisions.csv excludes NOW). A population holding an excluded night is not one to judge an admitted night by:
-    exclusions are absolute (DESIGN 5 (d); the rule exclusion_stale applies to a build's admitted set)."""
+    data_decisions.csv excludes NOW). A night excluded after the build stays in the population's statistics and is listed,
+    never refused (R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT: Gregg 2026-12-14, "Keep all 72 cells' statistics as built. Those nights are representative of
+    conditions that we will see going forward."; it replaces DESIGN 5 (d)'s refusal). The exclusion stays absolute for what
+    a night is part of: the rule exclusion_stale refuses a build whose admitted (co-added) set holds one."""
     from exopipe.phase3.core import exclusions
     from exopipe.phase3.lib.masters import build_stats as BS
     lst, sc = cell.split('_', 1)
@@ -1316,7 +1318,8 @@ def build_stats_stage(cell, args, run, out, ran_now):
     paths.PRODUCTION_WRITES is False, unless the run has the one-time backfill key 'masters:deep:build-stats' (cli.
     PERHOUR_BACKFILLS: this stage alone, without --fresh or another tree; entered 2026-12-14); otherwise until cutover the
     stage runs on a copy of the cell. --out holds the run records only.
-    Refuses when a night of the population is excluded now, when the cell fails membership.verify, when its records give no
+    A night of the population excluded since the build is kept in the statistics and listed in the unit's record (check
+    masters_build_stats.population_excluded_since, never a refusal; R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT). Refuses when the cell fails membership.verify, when its records give no
     record (another stage-2 metric, or not one generation: build_stats.NoRecord) and when the cell already has a record -
     --fresh replaces it, of either basis, the old one moved aside to coadd_final/build_stats.superseded_<UTC to the
     microsecond>_<pid>.json (_place_build_stats). The record is written to a temporary name, content-tested and only then
@@ -1346,12 +1349,13 @@ def build_stats_stage(cell, args, run, out, ran_now):
             raise NoInput(f'build-stats: {cell} has no build record(s) {missing}')
         nights, stale = build_stats_population(cell_src, cell)
         u.set_admitted([d for d in nights if d not in stale])      # --resume compares it now (_resume_ok), as for a build
-        u.check('masters_build_stats.population_not_excluded', not stale, value=len(stale),
-                detail=(f'excluded now: {stale}' if stale else f'none of the {len(nights)} nights excluded'))
+        u.check('masters_build_stats.population_excluded_since', True, value=len(stale),
+                detail=(f'kept in the statistics as built (R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT): night(s) {stale} of the build population, excluded in '
+                        f'data_decisions.csv since; in no co-add' if stale
+                        else f'none of the {len(nights)} nights excluded'))
         if stale:
-            u.refuse(f'{cell}: night(s) {stale} of the build population (residuals_provisional.csv) are excluded in '
-                     f'data_decisions.csv now - a population holding them is not one to judge an admitted night by; '
-                     f'rebuild the cell (exclusions are absolute, DESIGN 5 (d))')
+            u.note(f'{cell}: night(s) {stale} of the build population (residuals_provisional.csv) are excluded in '
+                   f'data_decisions.csv now: kept in the statistics as built (R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT)')
         mods, _ = inplace(out)
         with IP.capture_stdout(_log(out, cell, 'build-stats'), echo=False):   # the stage-2 rule's notes: in the stage's log
             try:
@@ -1732,7 +1736,8 @@ def _plan_simple(stage):
             else:
                 _n, stale = build_stats_population(cs, cell)
                 if stale:
-                    gates.append(f'night(s) {stale} of the build population are excluded now (rebuild the cell)')
+                    lines.append(f'night(s) {stale} of the build population are excluded now: kept in the statistics as '
+                                 f'built (R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT)')
                 inplace(out)
                 try:
                     viol = _build_stats_violations(cs, _build_stats_held_18())   # as the stage reads it

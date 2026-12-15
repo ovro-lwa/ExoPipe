@@ -539,7 +539,7 @@ class runner(_Section):
         # (3), "Approved"; DECISION-20261114-PR21-ADMIT-STEPS-NOT-IN-EPOCH-CHAIN-YET): the per-night prep, its flow and
         # the admission into each cell of the LST that has to admit it. A member night (no cell has to admit it) ends these
         # three steps no-input; a cell that cannot admit it (no coadd_final/build_stats.json before the cutover backfill,
-        # an excluded build night, ...) is a cell refusal and the hour goes on for the other cells.
+        # a master holding a night excluded now, ...) is a cell refusal and the hour goes on for the other cells.
         # The deep photometry, the incremental deep catalog and the deep pages read the parent catalogues of the deep run's
         # latest finished table pass ('pass' = catalog.PARENT_FROM_PASS, gate P-PASS; production exports that pass's
         # snapshot as P3_PARENT_DIR, ops/fork_serve_p3s5_20261008.sh:15, 33) - never a default (B-59).
