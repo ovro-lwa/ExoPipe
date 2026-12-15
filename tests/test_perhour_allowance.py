@@ -256,6 +256,20 @@ def test_a_deep_search_narrowed_to_some_of_the_hours_units_keeps_its_key():
     assert plan(['--cells', '11h_Full']) == []
     for extra in (['--cells', '10h_41MHz'], ['--scopes', '41MHz']):
         assert key_of(['search', '--tier', 'sublst', '--epochs', ITEM] + extra) is None, extra
+    # no other step of the chain keeps its key under a unit selection
+    n = 0
+    for a in chain_commands():
+        tier = a[a.index('--tier') + 1] if '--tier' in a else 'deep'
+        if (a[0], tier) == ('search', 'deep') or key_of(a) is None:
+            continue
+        for extra in (['--cells', '10h_Full'], ['--stokes', 'I'], ['--scopes', 'Full'], ['--exclude-cells', '10h_Blue']):
+            try:
+                k = key_of(a + extra)
+            except SystemExit:
+                continue                                       # the step has no such argument
+            n += 1
+            assert k is None, (a, extra, k)
+    assert n, 'no other keyed chain step takes a unit selection: the check checked nothing'
 
 def test_an_override_of_the_chain_never_makes_a_command_a_chain_step():
     """cli.main reads the key before it applies --set / --config: a run that overrides runner.CHAINS gets the committed

@@ -68,8 +68,7 @@ def test_the_writers_sibling_passes_at_the_floor():
         sib = fits.getdata(sp)
         assert np.isnan(sib[3, 4]) and np.isnan(sib[5, 6]) and np.isfinite(sib[7, 8]), 'writer rule'
         pb = fits.getdata(pbp)
-        # the case: above the floor in float64, not in the writer's array comparison (an array against a Python float
-        # compares in float32; a NumPy scalar would promote to float64)
+        # the case: above the floor in float64, not in the writer's float32 array comparison
         assert pb.astype(np.float64)[3, 4] > 0.05 and not (pb > 0.05)[3, 4]
         ok, n, why = _check(sp, pbp, pp)
         assert ok and n == 16 * 16 - 2, (ok, n, why)
