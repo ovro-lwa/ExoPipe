@@ -550,8 +550,8 @@ def backfill_tenmin_attempt(att, cell, stokes, tree, masters, measure, excluded,
     ``masters`` = (I master, V master) paths; ``measure(keys, vkeys)`` = {key: {'I': stage-1 rms or None, 'V': ..., 'area':
     BMAJ x BMIN or None, 'vu': V frame rms (vkeys only)}} (tenmin_measure on real frames); ``archived(paths, vu)`` = {key:
     {'vu': V frame rms of the archived residual (vu only) or None, 'MSTRDIG': ..., 'GITTAG': ...}} for {key: path}
-    (tenmin_archived); ``excluded(key)`` = data_decisions now (reported, never applied: frozen_frames refuses an append whose
-    population holds such a frame); ``tier`` / ``beam`` / ``v_sanity`` = (factor, minimum) of each gate; ``min_elevation`` =
+    (tenmin_archived); ``excluded(key)`` = data_decisions now (reported, never applied: frozen_frames keeps such a frame in the
+    population and lists it); ``tier`` / ``beam`` / ``v_sanity`` = (factor, minimum) of each gate; ``min_elevation`` =
     the 10-minute elevation floor (deg). A reader's OSError is retried after each of ``retry_wait`` (seconds), then raised
     (an error of the unit, never a refusal); any other reader exception refuses. Accepted only when
     (a) the attempt is one whole-cell search (one Run directory, one attempt tag, no incremental line, the archived residuals

@@ -67,9 +67,10 @@ def prep_inputs(cell, args, co, held=()):
 
 
 def population_problem(cd, cell, co):
-    """Why the cell's population record is not one to judge an admitted night by, else None: missing, failing its content
-    test (build_stats.recheck - also a record a failed --fresh left in place). A night of the population excluded since the
-    build stays in the statistics the night is judged by (R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT; the build-stats stage's rule)."""
+    """Why the cell cannot admit a night, judged by its population record, else None: the record missing, failing its content
+    test (build_stats.recheck - also a record a failed --fresh left in place), or the cell's master holding a night excluded
+    now (master_nights_excluded: an admission would extend a co-add holding it). A population night OUTSIDE the master
+    excluded since the build stays in the statistics the night is judged by (R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT; the build-stats stage's rule)."""
     from exopipe.phase3.lib.masters import build_stats as BS, deep_stages as DS
     p = os.path.join(cd, 'coadd_final', BS.FILE)
     if not os.path.exists(p):
@@ -81,7 +82,32 @@ def population_problem(cd, cell, co):
         bad = [f'unreadable ({type(e).__name__}: {e})']
     if bad:
         return f'{p} fails its content test ({bad[0][:300]}) - re-run `masters --tier deep --stages build-stats --fresh`'
+    held = master_nights_excluded(cd, cell)
+    if held:
+        return (f'{cell}: night(s) {held} of the master (members, or admitted into it) are excluded in data_decisions.csv '
+                f'now - an admission would extend a co-add holding an excluded night (exclusion is absolute; rebuild the '
+                f'cell). Only a population night outside the master is kept as built (R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT)')
     return provisional_problem(cd, cell)
+
+
+def master_nights_excluded(cd, cell):
+    """The nights of the cell's master - its members (coadd_final/weights.csv in_master 1) and the nights admitted into it
+    (admit.admitted_rows) - that data_decisions.csv excludes now (core.exclusions, as build_stats_population reads it: the
+    wideband rule and its 18 MHz carve-out included). Exclusion is absolute for what a night is part of: a master holding
+    one is never extended by an admission. The frozen-statistics ruling (R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT) keeps a night excluded since in the
+    population's statistics only, never in a co-add."""
+    import csv
+    from exopipe.phase3.core import exclusions
+    from exopipe.phase3.lib.masters import admit as A
+    lst, sc = cell.split('_', 1)
+    held = set()
+    p = os.path.join(cd, 'coadd_final', 'weights.csv')
+    if os.path.exists(p):
+        with open(p, newline='') as f:
+            held = {r['date'] for r in csv.DictReader(f) if r.get('in_master') == '1'}
+    held |= set(A.admitted_rows(cd))
+    ex = exclusions.load()
+    return sorted(d for d in held if ex.is_excluded(lst, sc, d))
 
 
 def provisional_problem(cd, cell):
@@ -160,7 +186,7 @@ def reference_dict(co, path, ent):
 def admit_prep(cell, args, run, out, ran_now):
     """Slice 2: the flow inputs of the nights the installed cell admits (module docstring). Refuses in a production tree
     before cutover, when the cell's population record (build_stats.json: the numbers the admitted night is judged by) is
-    missing, fails its content test or holds a night excluded now (population_problem), and when the installed reference
+    missing or fails its content test, or its master holds a night excluded now (population_problem), and when the installed reference
     does not resolve; no input when no night qualifies (each night's reason recorded). With --epochs only cells of the
     named LSTs are selected (deep_stages.select_cells). Per night: a post-cutover survey image off the installed master's
     grid (or unreadable) is refused as an item (B-03 a: off_grid); its earlier prep files are moved aside (move_aside) and

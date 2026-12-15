@@ -2137,6 +2137,9 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
             for _st in ('I', 'V'):
                 _tfz[_st] = _GP.frozen_frames(run_root, lst, scope, _GP.TIER_GATES[_st], SEARCH_TIER_RATIO, SEARCH_TIER_MIN,
                                               lambda _n: _xtest(lst, scope, _kd(_n)), f'SEARCH-TIER GATE ({_st})')
+                if _tfz[_st].get('excluded_since'):            # listed (R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT)
+                    print(f'  {lst} {scope}: SEARCH-TIER GATE ({_st}) (append) - frozen population kept as built; night(s) '
+                          f'excluded since: {_tfz[_st]["excluded_since"]}')
         for _st, _rm in (('I', _rmsI), ('V', _rmsV)):
             _v = np.array(sorted(x for x in _rm.values() if np.isfinite(x) and x > 0))
             _fz = _tfz.get(_st)
@@ -2384,7 +2387,8 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                                                                    # cadence's own exclusion test: at 10 minutes _excl is not set)
             print(f'  {lst} {scope}: BEAM GATE (append) - the base attempt\'s frozen population: {_bfz["n"]} nights, '
                   f'{_bfz["outcome"]}' + (f', median {_bfz["median"]:.6g}' if _bfz['median'] is not None else '')
-                  + (f'; recomputed now {len(_fin)} nights' if len(_fin) != _bfz['n'] else ''))
+                  + (f'; recomputed now {len(_fin)} nights' if len(_fin) != _bfz['n'] else '')
+                  + (f'; kept as built, night(s) excluded since: {_bfz["excluded_since"]}' if _bfz.get('excluded_since') else ''))
         if _bfz is None:                                                   # PER-HOUR: a whole-cell search, as before
             _bok = _enough(len(_fin), BEAM_GATE_MIN_NIGHTS, f'{lst} {scope}: beam gate, nights with a beam area')   # WAVE2 B-30
         else:                                                              # PER-HOUR: the recorded outcome - below the minimum the
@@ -2667,6 +2671,9 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
     if _ph10 and resid_V:                                              # population its base recorded (a 10-minute attempt has no
         _vfz10 = _GP.frozen_frames(run_root, lst, scope, 'v_sanity', SANITY_I_X, SANITY_MIN_NIGHTS,   # frame_noise.csv); outside the
                                    lambda _n: _xtest(lst, scope, _kd(_n)), 'V SANITY GATE')   # try: a refusal, never caught
+        if _vfz10.get('excluded_since'):                               # listed (R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT)
+            print(f'  {lst} {scope}: V SANITY GATE (append) - frozen population kept as built; night(s) excluded since: '
+                  f'{_vfz10["excluded_since"]}')
     try:
         _vr = {}
         for _d, _rv in resid_V.items():
