@@ -181,7 +181,13 @@ def g_flow_admit(path):                   # flow --tier deep --stages admit: its
     return refuses(FD.refuse_admit_flow_dir, 'test', path)
 
 
-GUARDS = [g_out, g_frames_sublst, g_search_sublst, g_flow_lock, g_serve_register, g_deep_inplace, g_search_deep, g_flow_admit]
+def g_gate_backfill(path):               # search --tier sublst --stages gate-backfill --gate-backfill-write (gate G3)
+    from exopipe.phase3.lib.search import tier_sublst as ST
+    return ST.gate_backfill_write_refusal(path)
+
+
+GUARDS = [g_out, g_frames_sublst, g_search_sublst, g_flow_lock, g_serve_register, g_deep_inplace, g_search_deep, g_flow_admit,
+          g_gate_backfill]
 # the guards of the deep admission's writes (masters admit-prep / admit, flow admit, build-stats; the --out guard)
 DEEP_GUARDS = [g_out, g_flow_lock, g_deep_inplace, g_flow_admit]
 
@@ -252,11 +258,12 @@ def test_a_keyed_run_never_repoints_a_path():
     nokey = backfill + ['--fresh']
     common = ['--out', out, '--cores', 'none', '--dry-run']
 
-    def run(argv):
+    def run(argv, ledger=None):
         code = ('import sys; from exopipe.phase3 import cli; from exopipe.phase3.config import CFG\n'
-                'import exopipe.phase3.steps.masters as S\n'
-                'S.run = lambda args, run: print("RAN", repr(CFG.allow_key)) or 0\n'
-                f'sys.exit(cli.main({argv!r}))\n')
+                'import exopipe.phase3.steps.masters as S, exopipe.phase3.steps.search as T\n'
+                'S.run = T.run = lambda args, run: print("RAN", repr(CFG.allow_key)) or 0\n'
+                + (f'CFG.paths.FIX_LEDGER = {ledger!r}\n' if ledger else '')    # a scratch ledger (CI has no clv15)
+                + f'sys.exit(cli.main({argv!r}))\n')
         env = dict(os.environ, NUMPY_MADVISE_HUGEPAGE='0')
         env.pop(ALLOW_KEY_ENV, None)
         r = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=300, env=env,
@@ -275,6 +282,26 @@ def test_a_keyed_run_never_repoints_a_path():
     for s in repoint:
         rc, txt = run(nokey + common + s)
         assert 're-point a path' not in txt and 'RAN None' in txt, (s, rc, txt[-600:])
+    # the keys that choose where a run writes without naming a path (cli.KEYED_LOCATION_KEYS; PR #239 review: --set
+    # search_sublst.ARM=BI kept the gate-backfill key and re-pointed its write into search_BI)
+    gbf = ['search', '--tier', 'sublst', '--stages', 'gate-backfill', '--gate-backfill-write', '--cells', '10h_18MHz_I']
+    assert backfill_key_of(gbf) == 'search:sublst:gate-backfill'
+    for s in (['--set', 'search_sublst.ARM=BI'], ['--set', 'search_sublst.PUBLISH_SUBDIR=search_BI_retired_20260928_intable'],
+              ['--set', 'search_sublst.RUN_LABEL=SLST{hh}BI'], ['--set', 'search.RUN_LABEL=P3S4']):
+        rc, txt = run(gbf + common + s)
+        assert rc == 2 and 're-point a path' in txt and 'RAN' not in txt, (s, rc, txt[-600:])
+    rid = 'R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED'
+    os.makedirs(out, exist_ok=True)
+    led = os.path.join(out, 'fix_ledger.csv')                  # the ruling's row only: the chain's --ruling-for, data-free
+    with open(led, 'w', newline='') as f:
+        f.write(f'date,fix_id,files,description,authorized_by,status\r\n2026-12-14T21:00Z,{rid},,test only,,done\r\n')
+    rc, txt = run(gbf + common + ['--set', 'search_sublst.SIZE_RULE=production', '--ruling-for', f'search_sublst.SIZE_RULE={rid}'],
+                  ledger=led)
+    assert rc == 0 and "RAN 'search:sublst:gate-backfill'" in txt, (rc, txt[-600:])   # another search_sublst key: allowed
+    rc, txt = run(gbf[:-3] + ['--cells', '10h_18MHz_I'] + common + ['--set', 'search_sublst.ARM=BI'])   # no --gate-backfill-write
+    assert 're-point a path' not in txt and 'RAN None' in txt, (rc, txt[-600:])                          # no key: not refused
+    assert set(CLI.KEYED_LOCATION_KEYS) == {'search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'search_sublst.RUN_LABEL',
+                                            'search.RUN_LABEL'}
     # --out: a keyed run's records go where the chain's step writes them (its default) or into scratch, never into another
     # directory of the roots its key opens (here the cell tree)
     for form in (admit, backfill):
@@ -292,7 +319,8 @@ def _paths():
 
 def test_as_committed_only_the_entered_keys_open():
     """The per-hour keys entered so far, each after its scratch check (2026-12-14: frames, flow and search of the 10-minute
-    tier; the deep admission's masters and flow keys, with the build-statistics backfill key), open only their own roots
+    tier; the deep admission's masters and flow keys, with the build-statistics backfill key; the 10-minute gate-population
+    backfill key), open only their own roots
     (and frames its one OPS file); every other key, and a run with none, is refused everywhere."""
     from exopipe.phase3.lib.masters import tier_sublst as MT
     entered = {k: v for k, v in CFG.paths.PRODUCTION_WRITES_ALLOWED.items() if k.endswith(':epoch')}
@@ -303,14 +331,17 @@ def test_as_committed_only_the_entered_keys_open():
                        'flow:sublst:epoch': (CFG.paths.SUBLST_ROOT,),
                        'search:sublst:epoch': (CFG.paths.SUBLST_ROOT,)}, entered
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('masters:deep:build-stats') == deep
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('search:sublst:gate-backfill') == (
+        os.path.join(CFG.paths.SUBLST_ROOT, CFG.search_sublst.PUBLISH_SUBDIR.format(arm=CFG.search_sublst.ARM)),)
+    assert CFG.search_sublst.ARM == 'B' and CFG.search_sublst.PUBLISH_SUBDIR == 'search_{arm}'
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES == {'frames:sublst:epoch': (MT.nonmember_file(),)}
     assert 'paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES' in __import__('exopipe.phase3.config.shared', fromlist=['x']).PROTECTED
     sub, tra = _paths()
-    tenmin = {'frames:sublst:epoch', 'flow:sublst:epoch', 'search:sublst:epoch'}
+    tenmin = {'frames:sublst:epoch', 'flow:sublst:epoch', 'search:sublst:epoch', 'search:sublst:gate-backfill'}
     admit = {'masters:deep:epoch', 'flow:deep:epoch', 'masters:deep:build-stats'}
     cells = [os.path.join(CFG.paths.COADD_SB_ROOT, '10h_41MHz', d) for d in ('admit/flow', 'subtracted', 'coadd_final')]
     gen = os.path.join(CFG.masters.DEEP_GEN_ROOT, '_records')
-    for key in [None] + sorted(set(WANT_KEYS)) + ['masters:deep:build-stats']:
+    for key in [None] + sorted(set(WANT_KEYS)) + ['masters:deep:build-stats', 'search:sublst:gate-backfill']:
         with allowance(key=key, committed=True):
             assert CFG.run_writes_allowed(sub) == (key in tenmin) and not CFG.run_writes_allowed(tra), key
             assert CFG.run_writes_allowed(MT.nonmember_file()) == (key == 'frames:sublst:epoch'), key
@@ -323,6 +354,11 @@ def test_as_committed_only_the_entered_keys_open():
                 assert CFG.run_writes_allowed(p) == (key in admit), (key, p)
                 for g in DEEP_GUARDS:
                     assert (g(p) is None) == (key in admit), (key, g.__name__, p)
+    # the gate-backfill key opens search_B alone: never another arm's tree, a retired tree or the frame trees (PR #239 review)
+    with allowance(key='search:sublst:gate-backfill', committed=True):
+        for d in ('search_BI/10h_41MHz_I', 'search_A/10h_41MHz_I', 'search_BI_retired_20260928_intable/10h_41MHz_I',
+                  'search_Bx/10h_41MHz_I', '10h/10h_2026-12-12'):
+            assert not CFG.run_writes_allowed(os.path.join(CFG.paths.SUBLST_ROOT, d)), d
 
 
 def test_the_build_stats_backfill_key():
@@ -345,6 +381,30 @@ def test_the_build_stats_backfill_key():
               ['flow', '--tier', 'deep', '--stages', 'admit']):
         assert backfill_key_of(a) is None, a
     assert k not in WANT_KEYS and all(backfill_key_of(a) is None for a in chain_commands())
+
+
+def test_the_tenmin_gate_backfill_key():
+    """cli.PERHOUR_BACKFILLS: `search --tier sublst --stages gate-backfill --gate-backfill-write` over any cell selection, with
+    the free arguments, has the key 'search:sublst:gate-backfill'; the report-only form (no --gate-backfill-write, which
+    writes nothing under a production root), another arm, another stage list, --epochs, --parity or an injection does not.
+    The key is no chain step's. A --set of the arm or the publish subdirectory keeps the form but is refused before the step
+    (test_a_keyed_run_never_repoints_a_path), and the key's root is search_B alone (test_as_committed_only_the_entered_keys_open)."""
+    k = 'search:sublst:gate-backfill'
+    base = ['search', '--tier', 'sublst', '--stages', 'gate-backfill', '--gate-backfill-write']
+    assert backfill_key_of(base) == k
+    for extra in (['--cells', '10h_41MHz_I'], ['--lsts', '00h,01h'], ['--cells', '10h_*', '--workers', '4'],
+                  ['--out', '/x/y', '--resume', '--dry-run'], ['--set', 'runner.POLL_S=5', '--cores', 'none']):
+        assert backfill_key_of(base + extra) == k, extra
+        assert key_of(base + extra) is None, extra                       # not a per-hour chain step
+    for a in (base[:-1], base[:-1] + ['--cells', '10h_41MHz_I'], base + ['--sublst-arm', 'A'],
+              base + ['--sublst-arm', 'B'],                              # an explicit arm is another form (no key)
+              ['search', '--tier', 'sublst', '--stages', 'gate-backfill,preflight', '--gate-backfill-write'],
+              base + ['--epochs', ITEM], base + ['--parity', '--out', '/x/y'], base + ['--injected', '--out', '/x/y'],
+              ['search', '--tier', 'deep', '--stages', 'gate-backfill', '--gate-backfill-write'],
+              ['search', '--tier', 'sublst', '--cells', '10h_41MHz_I']):
+        assert backfill_key_of(a) is None, a
+    assert k not in WANT_KEYS and all(backfill_key_of(a) is None for a in chain_commands())
+    assert backfill_key_of(['masters', '--tier', 'deep', '--stages', 'build-stats']) == 'masters:deep:build-stats'
 
 
 def test_a_write_is_allowed_only_under_the_keys_roots():
@@ -600,7 +660,7 @@ def test_the_ten_minute_size_rule_of_the_chain():
 
 
 TESTS = [test_the_key_names_exactly_the_chain_steps, test_an_override_of_the_chain_never_makes_a_command_a_chain_step,
-         test_as_committed_only_the_entered_keys_open, test_the_build_stats_backfill_key,
+         test_as_committed_only_the_entered_keys_open, test_the_build_stats_backfill_key, test_the_tenmin_gate_backfill_key,
          test_a_keyed_run_never_repoints_a_path,
          test_a_write_is_allowed_only_under_the_keys_roots,
          test_a_non_epoch_run_of_the_same_step_still_refuses, test_ops_and_clv15_never_except_the_exact_files,

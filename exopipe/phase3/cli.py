@@ -213,8 +213,13 @@ PERHOUR_FREE_ARGS = ('out', 'work', 'set', 'config', 'ruling_for', 'dry_run', 'r
 # stage list or tree, --parity or an injection. Like a per-hour key it opens nothing until it enters
 # paths.PRODUCTION_WRITES_ALLOWED in a pull request citing its check. 'masters:deep:build-stats': the build statistics of
 # each deep cell (<cell>/coadd_final/build_stats.json) that the per-hour admission reads (cutover row 5); without --fresh the
-# stage refuses a cell that has a record, so the backfill only adds files.
-PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', '--stages', 'build-stats'))}
+# stage refuses a cell that has a record, so the backfill only adds files. 'search:sublst:gate-backfill': the frozen gate
+# populations of each published 10-minute attempt (<attempt>/transients/Run_<label>/gate_population.csv) that a per-hour
+# append is judged by (R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS (2): published attempts get a backfill row); the stage
+# appends only rows its reconstruction accepted, leaves an attempt holding them as it is and refuses one holding others.
+PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', '--stages', 'build-stats')),
+                     'search:sublst:gate-backfill': ('search', ('--tier', 'sublst', '--stages', 'gate-backfill',
+                                                                '--gate-backfill-write'))}
 BACKFILL_FREE_ARGS = PERHOUR_FREE_ARGS + ('cells', 'lsts', 'scopes', 'exclude_cells')
 
 
@@ -278,15 +283,23 @@ def _names_a_path(v):
     return False
 
 
+# Config keys that choose WHERE a run writes without naming a path (a directory name or a part of one): the arm and the
+# publish subdirectory of the 10-minute tier (search_<arm>/), the run labels (Run_<label>/). A keyed run never overrides
+# one (PR #239 review: `--set search_sublst.ARM=BI` kept the key and re-pointed the backfill into search_BI).
+KEYED_LOCATION_KEYS = ('search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'search_sublst.RUN_LABEL', 'search.RUN_LABEL')
+
+
 def keyed_path_overrides(CFG, sources_from=0):
     """The --set / --config overrides (CFG.overrides from index ``sources_from``) that re-point a path in a run holding an
-    allowance key: any key of section 'paths', and any key whose committed or new value names a path (_names_a_path). A key
-    is entered after a check of the committed paths, so a keyed run never re-points one - e.g. paths.COADD_SB_ROOT into the
-    generation root the key also opens, or catalog.INSTALL_LOCK to a private lock (PR #237 review). Empty without a key."""
+    allowance key: any key of section 'paths', any key of KEYED_LOCATION_KEYS, and any key whose committed or new value
+    names a path (_names_a_path). A key is entered after a check of the committed paths, so a keyed run never re-points one
+    - e.g. paths.COADD_SB_ROOT into the generation root the key also opens, or catalog.INSTALL_LOCK to a private lock (PR
+    #237 review), or search_sublst.ARM into another arm's tree (PR #239 review). Empty without a key."""
     if not CFG.allow_key:
         return []
     return [o for o in CFG.overrides[sources_from:]
-            if o[0].split('.', 1)[0] == 'paths' or _names_a_path(o[1]) or _names_a_path(o[2])]
+            if o[0].split('.', 1)[0] == 'paths' or o[0] in KEYED_LOCATION_KEYS or _names_a_path(o[1])
+            or _names_a_path(o[2])]
 
 
 def _set_allow_key(CFG, key):
