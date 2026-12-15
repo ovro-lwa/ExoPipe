@@ -23,7 +23,8 @@ On small FITS files (data-free): tenmin_measure returns core.residuals.inner_rms
 cell's values between its I and V jobs; a new gate_population.csv is written whole or not at all. The step (exopipe3 search
 --tier sublst --stages gate-backfill, paths.SUBLST_ROOT set to a scratch tree): report only under --out by default;
 --gate-backfill-write writes into a copy under --out, refuses an attempt under paths.SUBLST_ROOT (gate G3; counted refused,
-not accepted), refuses with the gate keys overridden, leaves a complete record as it is and refuses a partial one; a
+not accepted) in a run without the backfill key, refuses the keyed form that re-points paths.SUBLST_ROOT (exit 2, before the
+step), refuses with the gate keys overridden, leaves a complete record as it is and refuses a partial one; a
 refusing rerun renames the earlier report .stale-<UTC>; more than 6 readers refuse; the stage runs alone, and the switch
 needs the stage.
 Real data (read only; the published 10h_41MHz Stokes I and V attempts' records copied to scratch, their archived residuals,
@@ -342,7 +343,7 @@ def test_reconstruction(T):
     check('a new record that fails while being written leaves no file (written aside, renamed into place)',
           raised and not os.path.exists(os.path.join(d2, GP.FILE)) and not glob.glob(os.path.join(d2, GP.FILE + '.*.tmp')))
     _, rx = run_bf(fx['I'], 'I', v, kw['no_v'], excluded=lambda k: k.startswith('2024-12-29'))
-    check('a frame of a night data_decisions excludes now is reported, not applied (frozen_frames refuses its appends)',
+    check('a frame of a night data_decisions excludes now is reported, not applied (frozen_frames keeps it, as built)',
           rx.get('excluded_now_in_population') and all(k.startswith('2024-12-29') for k in rx['excluded_now_in_population'])
           and 'refused' not in rx, rx)
     m2 = stub(v, kw['no_v'], fail=2)
@@ -557,6 +558,9 @@ def test_measure_and_step(T):
                                  for x in arc.values()), arc)
     out = os.path.join(T, 'out')
     env = dict(os.environ, NUMPY_MADVISE_HUGEPAGE='0')
+    # the write runs below re-point paths.SUBLST_ROOT to the scratch tree: an explicit arm makes them another command form
+    # than the backfill key's (cli.PERHOUR_BACKFILLS), so they hold no key and gate G3 decides alone
+    NOKEY = ('--sublst-arm', 'B')
 
     def cli(*a, cells=f'{CELL}_I'):
         p = subprocess.run([sys.executable, '-m', 'exopipe.phase3', 'search', '--tier', 'sublst', '--cells', cells,
@@ -590,23 +594,27 @@ def test_measure_and_step(T):
           rc == 2 and not os.path.exists(rep_p) and len(stale) == 1, (rc, txt[-800:], stale))
     with open(log, 'w') as fh:
         fh.write(keep)
-    rc, txt = cli('--stages', 'gate-backfill', '--gate-backfill-write')
     run_dir = glob.glob(os.path.join(pub, 'transients', 'Run_*'))[0]
+    rc, txt = cli('--stages', 'gate-backfill', '--gate-backfill-write')
+    check('the keyed form (the one-time backfill key search:sublst:gate-backfill) with paths.SUBLST_ROOT re-pointed refuses '
+          'before the step runs (exit 2) and writes nothing', rc == 2 and 're-point a path' in txt
+          and 'search:sublst:gate-backfill' in txt and not os.path.exists(os.path.join(run_dir, GP.FILE)), (rc, txt[-1200:]))
+    rc, txt = cli('--stages', 'gate-backfill', '--gate-backfill-write', *NOKEY)
     check('--gate-backfill-write on an attempt under paths.SUBLST_ROOT refuses (gate G3), writes nothing, and counts the unit '
           'refused (not accepted)', rc == 2 and 'PRODUCTION_WRITES' in txt and 'gate-backfill: refused 1' in txt
           and 'accepted' not in txt.split('gate-backfill: ')[-1].split('\n')[0]
           and not os.path.exists(os.path.join(run_dir, GP.FILE)), (rc, txt[-1500:]))
     cp = os.path.join(out, 'search_B', f'{CELL}_I')
     shutil.copytree(pub, cp)
-    rc, txt = cli('--stages', 'gate-backfill', '--gate-backfill-write', '--set', 'search_sublst.BEAM_GATE_MIN_NIGHTS=5')
+    rc, txt = cli('--stages', 'gate-backfill', '--gate-backfill-write', *NOKEY, '--set', 'search_sublst.BEAM_GATE_MIN_NIGHTS=5')
     crd = glob.glob(os.path.join(cp, 'transients', 'Run_*'))[0]
     check('--gate-backfill-write with a gate key overridden (search_sublst.BEAM_GATE_MIN_NIGHTS) refuses and writes nothing',
           rc == 2 and 'overridden' in txt and not os.path.exists(os.path.join(crd, GP.FILE)), (rc, txt[-1200:]))
-    rc, txt = cli('--stages', 'gate-backfill', '--gate-backfill-write')
+    rc, txt = cli('--stages', 'gate-backfill', '--gate-backfill-write', *NOKEY)
     written = list(csv.DictReader(open(os.path.join(crd, GP.FILE)))) if os.path.exists(os.path.join(crd, GP.FILE)) else []
     check('--gate-backfill-write on a copy under --out: the rows appended to its Run directory, equal to the report\'s',
           rc == 0 and [dict(r) for r in written] == [dict(r) for r in rows], (rc, txt[-1500:]))
-    rc, txt = cli('--stages', 'gate-backfill', '--gate-backfill-write')
+    rc, txt = cli('--stages', 'gate-backfill', '--gate-backfill-write', *NOKEY)
     again = list(csv.DictReader(open(os.path.join(crd, GP.FILE))))
     check('a second write: the complete record is left as it is (present)',
           rc == 0 and len(again) == len(written) and 'present' in txt, (rc, txt[-800:]))
@@ -614,7 +622,7 @@ def test_measure_and_step(T):
         w = csv.writer(fh)
         w.writerow(GP.COLS)
         w.writerow([written[2][c] for c in GP.COLS])            # the beam row only
-    rc, txt = cli('--stages', 'gate-backfill', '--gate-backfill-write')
+    rc, txt = cli('--stages', 'gate-backfill', '--gate-backfill-write', *NOKEY)
     check('a partial record (the beam row only) refuses: a backfill never completes it',
           rc == 2 and 'partial record' in txt and len(list(csv.reader(open(os.path.join(crd, GP.FILE))))) == 2,
           (rc, txt[-800:]))

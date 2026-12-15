@@ -660,6 +660,26 @@ def test_snapshot_engines():
     st0 = records(os.path.join(T, 'snapout0')).get(f'{CELL}_stage', {})
     check('N-G2: a cell with no Phase-1 frame refuses the stage (cube pass :61)', rc == 2 and st0.get('status') == 'refused'
           and 'N-G2' in st0.get('reason', ''), f'{rc} {st0.get("reason")} {o[-300:]}')
+    p1c = os.path.join(T, 'phase1_cut')                 # one archived .fz cut short by a 2880-byte block: funpack -S exits 0
+    shutil.rmtree(p1c, ignore_errors=True)               #   on such a frame and writes zeros for the lost tiles
+    shutil.copytree(p1, p1c)
+    fzs = sorted(glob.glob(os.path.join(p1c, SLST, SDATE, '*', '18MHz', '*', '*.fits.fz')))
+    fzc, fzh = fzs[0], fzs[1]                            # one cut inside its data, one right after its primary header (1 HDU,
+    with open(fzc, 'r+b') as f:                          #   its size = its implied size, no compressed image)
+        f.truncate(os.path.getsize(fzc) - 2880)
+    with open(fzh, 'r+b') as f:
+        f.truncate(2880)
+    rc, o = exopipe3('--tier', 'snapshot', '--cells', f'{CELL}_18MHz', '--snap-discovery', 'integration',
+                     '--set', f'paths.PHASE1_ROOT={p1c}', '--set', 'frames_snapshot.MIN_FREE_GB[search]=0',
+                     '--set', 'frames_snapshot.MIN_FRAMES[search]=4', '--work', os.path.join(T, 'scratch_cut'),
+                     '--out', os.path.join(T, 'snapout_cut'), '--parity', '--stages', 'stage')
+    stc = records(os.path.join(T, 'snapout_cut')).get(f'{CELL}_stage', {})
+    sdc = os.path.join(T, 'scratch_cut', CFG.frames_snapshot.STAGE_SUBDIR, CELL, '18MHz')
+    check('N-G2: frames cut short (inside the data; right after the primary header) refuse the stage by name and are not '
+          'decompressed (fitsio.fits_cut_short; funpack exits 0 on them)', rc == 2 and stc.get('status') == 'refused'
+          and '2 frame(s) cut short' in stc.get('reason', '') and os.path.basename(fzc) in stc.get('reason', '')
+          and not any(os.path.exists(os.path.join(sdc, os.path.basename(x)[:-3])) for x in (fzc, fzh)),
+          f'{rc} {stc.get("reason")} {o[-300:]}')
     cube = os.path.join(dest, f'{CELL}_18MHz_I_flowcube.fits')
     with open(os.path.join(dest, 'MANIFEST.txt')) as f:
         txt = f.read()

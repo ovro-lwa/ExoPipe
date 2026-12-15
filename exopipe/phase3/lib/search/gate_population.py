@@ -22,8 +22,10 @@ accepted only when the reconstruction reproduces the attempt's recorded beam-gat
 backfill_tenmin_attempt, every gate of the attempt).
 
 READ. An append (deep_search incremental mode: per hour, --nights) judges every night with the base attempt's row (frozen_beam):
-no row, two different rows, another factor or minimum, a base searched with the gate off, or a population holding a night
-data_decisions excludes now refuses the cell (a gate refuses; it never falls back to recomputing). Whole-cell searches read
+no row, two different rows, another factor or minimum, or a base searched with the gate off refuses the cell (a gate
+refuses; it never falls back to recomputing). A population night data_decisions excludes since the record was made stays in
+it, listed (the reader's 'excluded_since'): R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT (Gregg 2026-12-14, "Keep all 72 cells' statistics as built. Those nights
+are representative of conditions that we will see going forward."); the night itself is never searched or co-added. Whole-cell searches read
 nothing (byte-identical gate; the row is an addition).
 
 THE V SANITY GATE ('v_sanity'). A whole-cell search that runs a V search records the gate's population too: the nights with a
@@ -113,7 +115,8 @@ def whole_cell_remedy(lst, scope):
 
 def frozen_beam(run_dir, lst, scope, factor, min_nights, excluded, remedy=None):
     """The base attempt's beam-gate population an append is judged by (module docstring, READ), or RuntimeError naming why it
-    cannot be: missing, another factor / minimum, a base searched with the gate off, a population night ``excluded(date)`` now.
+    cannot be: missing, another factor / minimum, a base searched with the gate off. Population nights ``excluded(date)`` now
+    stay in it, listed in fz['excluded_since'] (R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT).
     ``remedy``: what the refusal for a missing record tells the reader to do; None is the deep tier's (the backfill stage or a
     re-search), the 10-minute cadence passes whole_cell_remedy (its own backfill stage or a whole-cell search)."""
     fz = read(run_dir, lst, scope, 'beam')
@@ -133,11 +136,7 @@ def frozen_beam(run_dir, lst, scope, factor, min_nights, excluded, remedy=None):
             or (fz['outcome'] == 'applied') != (fz['median'] is not None and fz['median'] > 0):
         raise RuntimeError(f'{fz["path"]}: {lst} {scope} beam row inconsistent (n {fz["n"]}, {len(fz["nights"])} nights, outcome '
                            f'{fz["outcome"]}, median {fz["median"]}); REFUSING')
-    ex = sorted(d for d in fz['nights'] if excluded(d))
-    if ex:
-        raise RuntimeError(f'{lst} {scope}: BEAM GATE of an append - the frozen population holds night(s) {ex} that '
-                           f'data_decisions.csv excludes now: a population holding them is not one to judge a new night by '
-                           f'(exclusions are absolute; re-search the cell); REFUSING')
+    fz['excluded_since'] = sorted(d for d in fz['nights'] if excluded(d))
     return fz
 
 
@@ -405,7 +404,7 @@ TIER_GATES = {'I': 'search_tier_I', 'V': 'search_tier_V'}
 def frozen_frames(run_dir, lst, scope, gate, factor, min_frames, excluded, what):
     """10-minute cadence: the base attempt's population of ``gate`` (a TIER_GATES value or 'v_sanity') an append is judged
     by, or RuntimeError naming why it cannot be. ``what`` names the gate in the message; ``excluded(key)`` = data_decisions
-    now for the frame's night."""
+    now for the frame's night: such frames stay in the population, listed in fz['excluded_since'] (R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT)."""
     fz = read(run_dir, lst, scope, gate)
     if fz is None:
         raise RuntimeError(f'{lst} {scope}: {what} of an append - the base attempt holds no frozen population of it '
@@ -424,11 +423,7 @@ def frozen_frames(run_dir, lst, scope, gate, factor, min_frames, excluded, what)
             or applied != (fz['median'] is not None and fz['median'] > 0):
         raise RuntimeError(f'{fz["path"]}: {lst} {scope} {gate} row inconsistent (n {fz["n"]}, {len(fz["nights"])} frames, '
                            f'outcome {fz["outcome"]}, median {fz["median"]}); REFUSING')
-    ex = sorted(d for d in fz['nights'] if excluded(d))
-    if ex:
-        raise RuntimeError(f'{lst} {scope}: {what} of an append - the frozen population holds frame(s) {ex[:4]} of night(s) '
-                           f'data_decisions.csv excludes now: a population holding them is not one to judge a new night by '
-                           f'(exclusions are absolute; search the cell whole again); REFUSING')
+    fz['excluded_since'] = sorted(d for d in fz['nights'] if excluded(d))
     return fz
 
 
@@ -611,8 +606,8 @@ def backfill_tenmin_attempt(att, cell, stokes, tree, masters, measure, excluded,
     ``masters`` = (I master, V master) paths; ``measure(keys, vkeys)`` = {key: {'I': stage-1 rms or None, 'V': ..., 'area':
     BMAJ x BMIN or None, 'vu': V frame rms (vkeys only)}} (tenmin_measure on real frames); ``archived(paths, vu)`` = {key:
     {'vu': V frame rms of the archived residual (vu only) or None, 'MSTRDIG': ..., 'GITTAG': ...}} for {key: path}
-    (tenmin_archived); ``excluded(key)`` = data_decisions now (reported, never applied: frozen_frames refuses an append whose
-    population holds such a frame); ``tier`` / ``beam`` / ``v_sanity`` = (factor, minimum) of each gate; ``min_elevation`` =
+    (tenmin_archived); ``excluded(key)`` = data_decisions now (reported, never applied: frozen_frames keeps such a frame in the
+    population and lists it); ``tier`` / ``beam`` / ``v_sanity`` = (factor, minimum) of each gate; ``min_elevation`` =
     the 10-minute elevation floor (deg). A reader's OSError is retried after each of ``retry_wait`` (seconds), then raised
     (an error of the unit, never a refusal); any other reader exception refuses. Accepted only when
     (a) the attempt is one whole-cell search (one Run directory, one attempt tag, no incremental line, the archived residuals

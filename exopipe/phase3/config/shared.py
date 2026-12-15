@@ -111,6 +111,13 @@ class paths(_Section):
         # a record): <cell>/coadd_final/build_stats.json, the run records under the generation root. Same check (its step
         # 0: 19 cells, 19 done).
         'masters:deep:build-stats': ('/data07/gh/phase3/coadd_sb', '/fast/gh/main/phase3/rebuild_20261007'),
+        # the one-time 10-minute gate-population backfill the per-hour append needs (cli.PERHOUR_BACKFILLS: `search --tier
+        # sublst --stages gate-backfill --gate-backfill-write`): gate_population.csv in each published attempt under
+        # paths.SUBLST_ROOT (search_B/<cell>_<S>/transients/Run_<label>/; the root is search_B alone, the committed
+        # PUBLISH_SUBDIR of the committed ARM B: no other arm's or retired tree, PR #239 review). Its check: RESULT-20261214-TENMIN-GATE-BACKFILL-
+        # REPORT-RUN-554-ACCEPTED-310-REFUSED (report only over the 864 attempts: 554 accepted, each reproducing its recorded
+        # refusals and pinned by its archived residuals, 554 of 554 passing frozen_gate_population; 310 refused).
+        'search:sublst:gate-backfill': ('/lustre/gh/main/phase3/sublst/search_B',),
     }
     # Exact FILES under paths.OPS_ROOT that a key of PRODUCTION_WRITES_ALLOWED may write (CFG.writes_allowed): the one opening
     # of paths.OPS_ROOT, matched by equality (a named directory, or a file below a named path, opens nothing; paths.CLV15_ROOT,
@@ -532,7 +539,7 @@ class runner(_Section):
         # (3), "Approved"; DECISION-20261114-PR21-ADMIT-STEPS-NOT-IN-EPOCH-CHAIN-YET): the per-night prep, its flow and
         # the admission into each cell of the LST that has to admit it. A member night (no cell has to admit it) ends these
         # three steps no-input; a cell that cannot admit it (no coadd_final/build_stats.json before the cutover backfill,
-        # an excluded build night, ...) is a cell refusal and the hour goes on for the other cells.
+        # a master holding a night excluded now, ...) is a cell refusal and the hour goes on for the other cells.
         # The deep photometry, the incremental deep catalog and the deep pages read the parent catalogues of the deep run's
         # latest finished table pass ('pass' = catalog.PARENT_FROM_PASS, gate P-PASS; production exports that pass's
         # snapshot as P3_PARENT_DIR, ops/fork_serve_p3s5_20261008.sh:15, 33) - never a default (B-59).

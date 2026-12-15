@@ -788,7 +788,7 @@ def seed_base_beam(label_root, exclude=()):
     record of the served base: the backfill of the cell's published Stokes I attempt (read only), the copy's admitted nights
     left out (they were in no base) and the median taken over the rest by the engine's own expression. ``exclude``: the
     nights the run's exclusion device excludes, left out too - the base of such an append was searched under those
-    exclusions (a base population holding a night excluded now refuses the append: gate_population.frozen_beam)."""
+    exclusions (a night excluded since would stay in a base population as built, R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT)."""
     from exopipe.phase3.core import exclusions as EX
     from exopipe.phase3.lib.search import deep_step as D, gate_population as GP, wideband_admission as WBA
     src = os.path.join(CFG.paths.COADD_SB_ROOT, CELL)

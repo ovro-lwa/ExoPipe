@@ -1100,6 +1100,19 @@ def published_attempt(run, arm, cell, stokes):
     return None
 
 
+def gate_backfill_write_refusal(run_dir):
+    """Why --gate-backfill-write may not append to ``run_dir`` (gate G3), or None: a directory under a production root
+    (_production_root) is written only while paths.PRODUCTION_WRITES is True or the run holds an allowance key whose roots
+    take it (CFG.run_writes_allowed; the one-time backfill key search:sublst:gate-backfill, cli.PERHOUR_BACKFILLS)."""
+    c = cfg()
+    hit = _production_root(run_dir)
+    if not hit or c.paths.PRODUCTION_WRITES or c.run_writes_allowed(run_dir):
+        return None
+    return (f'{run_dir} is under the production root {hit} and paths.PRODUCTION_WRITES is False (gate G3), and this run '
+            f'has no allowance key for it (the one-time backfill key search:sublst:gate-backfill is this stage with '
+            f'--gate-backfill-write over a cell selection): backfill a copy under --out')
+
+
 def _production_root(path):
     """The production root holding ``path`` (paths.PRODUCTION_ROOTS and paths.SUBLST_ROOT, production_guard's set), or None."""
     c = cfg()
@@ -1120,7 +1133,8 @@ def gate_backfill(args, run):
     vresid/) pin every population; anything else refuses the unit with the reason (search the cell whole again). Report only
     unless --gate-backfill-write: then the rows are appended to the attempt's
     transients/Run_<label>/gate_population.csv - one under a production root refuses while paths.PRODUCTION_WRITES is False
-    (gate G3), so a write goes to a copy of the attempt under --out (<out>/search_<arm>/<cell>_<S>/). Report only: the rows
+    (gate G3) unless the run has the one-time backfill key search:sublst:gate-backfill (cli.PERHOUR_BACKFILLS, entered
+    2026-12-14), else a write goes to a copy of the attempt under --out (<out>/search_<arm>/<cell>_<S>/). Report only: the rows
     are written under --out (gate_backfill/<cell>_<S>/gate_population.csv, content-tested), the attempt untouched. An attempt
     that already holds every row is left as it is ('present'); one holding some of them refuses. One unit per (cell,
     Stokes), named gate-backfill_sublst-<arm>_<cell>_<S>: done (accepted; meta = the rows and the reconstruction's counts),
@@ -1226,11 +1240,10 @@ def gate_backfill(args, run):
                     u.add_output(prior, 'gate_population', cell=cell)
                     u.note(f'report only: {summary} (--gate-backfill-write appends them to {rd})')
                     continue
-                hit = _production_root(rd)
-                if hit and not c.paths.PRODUCTION_WRITES:
+                why = gate_backfill_write_refusal(rd)
+                if why:
                     counts['refused'] = counts.get('refused', 0) + 1
-                    u.refuse(f'{rd} is under the production root {hit} and paths.PRODUCTION_WRITES is False (gate G3): '
-                             f'backfill a copy under --out')
+                    u.refuse(why)
                 GP.append(rd, rows)
                 counts[key] = counts.get(key, 0) + 1
                 u.add_output(os.path.join(rd, GP.FILE), 'gate_population', cell=cell)
