@@ -194,7 +194,8 @@ def _allow_key(name, args):
 # passes). A step process gets the key '<step>:<tier>:epoch' (e.g. 'search:sublst:epoch', 'masters:deep:epoch') when, and only
 # when, its command IS a step of the per-hour chain runner.CHAINS[PERHOUR_CHAIN] for its --epochs item: parsed by the step's own
 # parser, every argument equal to that chain line's with {item} = this run's --epochs and the chain variables substituted -
-# except the arguments in PERHOUR_FREE_ARGS, which change neither what the step does nor where (the overrides are checked by
+# except the arguments in PERHOUR_FREE_ARGS, which change neither what the step does nor where, and a step's unit selection
+# in PERHOUR_NARROWING_ARGS, which only narrows it to some of the hour's units (the overrides are checked by
 # config.authorize as in any run; a ruled key still needs its ruling). The tier must be one of PERHOUR_TIERS: the 10-second
 # tier is not covered by the ruling. No key for PERHOUR_NO_KEY, a --parity run or an injected run. The key is read from the
 # COMMITTED chain, before any --set / --config is applied (an override of runner.CHAINS never makes a command a chain step).
@@ -207,6 +208,14 @@ PERHOUR_TIERS = ('deep', 'sublst')
 PERHOUR_NO_KEY = ('run', 'drive', 'archive')
 PERHOUR_FREE_ARGS = ('out', 'work', 'set', 'config', 'ruling_for', 'dry_run', 'resume', 'workers', 'cores', 'threads',
                      'gpus', 'step_argv')   # --gpus: which of the site's GPUs a flow step uses, not what or where it writes
+# A redo of an hour's refused units: a per-hour step whose --epochs plan only NARROWS the hour's units by a unit selection
+# keeps its key under that selection - the same step on fewer units writes nothing the whole step would not (e.g. a deep
+# cell whose verify refused, 2026-12-15: a whole-item `run retry` reruns every cell and the appended ones refuse "already
+# searched"). {'<step>:<tier>': the selection arguments}. Only the deep search: under --epochs its plan
+# (lib/search/deep_step.plan_items) takes the item's LST's cells and intersects them with --cells, then filters by --scopes,
+# --exclude-cells and --stokes. The 10-minute tier's --cells and --lsts add units to an --epochs selection
+# (lib/search/tier_sublst), so they are not narrowing and stay outside the key.
+PERHOUR_NARROWING_ARGS = {'search:deep': ('cells', 'scopes', 'exclude_cells', 'stokes')}
 # One-time backfills a per-hour step needs on every production cell before its first production hour (cutover rows), each
 # an exact command form with its own key: {key: (step, its arguments)}. A run has the key when its arguments equal that
 # form apart from the free arguments and the unit selection: cells, LSTs, scopes, Stokes (BACKFILL_FREE_ARGS) - never
@@ -239,7 +248,8 @@ def _perhour_key(name, sp, args):
         return None
     import io
     from exopipe.phase3.core import runner
-    want = {k: v for k, v in vars(args).items() if k not in PERHOUR_FREE_ARGS}
+    free = PERHOUR_FREE_ARGS + PERHOUR_NARROWING_ARGS.get(f'{name}:{tier}', ())
+    want = {k: v for k, v in vars(args).items() if k not in free}
     for argv in runner.chain_steps(PERHOUR_CHAIN):
         if not argv or argv[0] != name:
             continue
@@ -251,7 +261,7 @@ def _perhour_key(name, sp, args):
                 t = sp.parse_args(a[1:])
         except SystemExit:
             continue
-        if {k: v for k, v in vars(t).items() if k not in PERHOUR_FREE_ARGS} == want:
+        if {k: v for k, v in vars(t).items() if k not in free} == want:
             return f'{name}:{tier}:epoch'
     return None
 
