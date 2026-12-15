@@ -1413,25 +1413,43 @@ def appended_headers(run_dir):
 
 def upgradable_headers():
     """{file name: [(older header, the engine's header it is upgraded to)]} for the per-hour seed (upgrade_seeded_headers):
-    an older header that is a PREFIX of the engine's, whose added columns are only appended. The gate ledger written before
-    2026-10-17 (GLED_COLS_V1, 28 columns: every published 10-minute search, by production's engine) lacks the 10 columns of
-    the bright-parent table's inputs (GLED_COLS_TABLE) that the engine appends since, under production's size rule
-    (GLED_COLS; a cell searched under the envelope rule has the rule's columns too and never a V1 header: not upgraded);
-    its rows are kept as they are and get those 10 columns empty (not recorded then), the night's rows get them filled."""
+    an older header whose columns all appear in the engine's, once each and in the same order; the added columns are new
+    columns, appended or inserted. The gate ledger written before 2026-10-17 lacks the 10 columns of the bright-parent
+    table's inputs (GLED_COLS_TABLE) that the engine writes since, after GLED_COLS_V1:
+      - GLED_COLS_V1 (28 columns): every published 10-minute search, by production's engine under production's size rule;
+        the engine's header is GLED_COLS (the 10 columns appended at the end);
+      - GLED_COLS_V1 + GLED_COLS_SIZE (36 columns): every published deep search (Run_P3S5, all 912 searched under the
+        envelope rule, size-rule-2 or -3); the engine's header is GLED_COLS + GLED_COLS_SIZE (46), the 10 columns INSERTED
+        between the two (refactor chat 2026-12-15, the scratch first-hour check of the per-hour deep search: every append
+        onto an adopted deep attempt refused at the engine's _append_locked).
+    The old rows keep every value under its own column name and get the 10 columns empty (not recorded then); the night's
+    rows get them filled. Only these exact pairs are upgraded; any other header refuses (append_header_refusal)."""
     from exopipe.phase3.lib.search import tests as ST
-    return {'v_deep_ledger.csv': [(list(ST.GLED_COLS_V1), list(ST.GLED_COLS))]}
+    return {'v_deep_ledger.csv': [(list(ST.GLED_COLS_V1), list(ST.GLED_COLS)),
+                                  (list(ST.GLED_COLS_V1) + list(ST.GLED_COLS_SIZE),
+                                   list(ST.GLED_COLS) + list(ST.GLED_COLS_SIZE))]}
+
+
+def in_order(have, cols):
+    """True when ``have`` is a subsequence of ``cols``: each column of ``have`` appears in ``cols``, neither list names a column
+    twice, and the order of ``have`` is kept."""
+    have, cols = list(have), list(cols)
+    return (len(set(have)) == len(have) and len(set(cols)) == len(cols) and set(have) <= set(cols)
+            and [c for c in cols if c in set(have)] == have)
 
 
 def _upgradable(name, have, cols):
-    return any(have == old and cols == new and have == cols[:len(have)] for old, new in upgradable_headers().get(name, []))
+    return any(have == old and cols == new and in_order(have, cols) for old, new in upgradable_headers().get(name, []))
 
 
 def upgrade_seeded_headers(run_dir):
     """Rewrite each per-hour SEED copy under ``run_dir`` (the attempt's run directory, never the published one) whose header
-    is an upgradable older one (upgradable_headers) under the engine's header, every row padded with empty fields for the
-    added columns; a row with another field count than its old header REFUSES (the file is not what its header says).
-    Called after seed_state, so the publish still compares the published record with what was seeded (seed_changed); the
-    publish then replaces the published record and backs the old one up under <out>/_superseded/ (publish). Returns
+    is an upgradable older one (upgradable_headers) under the engine's header, every row's values placed by column name and
+    the added columns empty; a row with another field count than its old header REFUSES (the file is not what its header
+    says). The 10-minute tier calls it after seed_state, so the publish still compares the published record with what was
+    seeded (seed_changed); the publish then replaces the published record and backs the old one up under <out>/_superseded/
+    (publish). The deep tier calls it on the staged copy of the base attempt, after the adoption overlay is laid
+    (deep_step.stage_detect); the archived or published base is never written. Returns
     [(name, old column count, new column count, rows)]."""
     done = []
     for name, cols in appended_headers(run_dir).items():
@@ -1451,7 +1469,8 @@ def upgrade_seeded_headers(run_dir):
         with placement.atomic(p) as tmp, open(tmp, 'w', newline='') as f:
             w = csv.writer(f)
             w.writerow(cols)
-            w.writerows(r + [''] * (len(cols) - len(have)) for r in rows[1:])
+            at = [have.index(c) if c in have else None for c in cols]      # each value under its own column name
+            w.writerows([r[i] if i is not None else '' for i in at] for r in rows[1:])
         done.append((name, len(have), len(cols), len(rows) - 1))
     return done
 

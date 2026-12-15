@@ -381,6 +381,41 @@ def test_seed_upgrades_an_older_ledger_header():
         shutil.rmtree(root, ignore_errors=True)
 
 
+def test_seed_upgrades_the_published_deep_ledger_header():
+    """Every published DEEP gate ledger is GLED_COLS_V1 + the size rule's columns (36, envelope); the engine writes the 10
+    table columns between the two (46), so the old header is a subsequence, not a prefix. It is upgradable (one of the two
+    pairs), each row's values land under their own column names, the table columns empty; the engine then appends under its
+    46 columns. A size-rule-1 header (no size_role) or a reordered one is not upgradable (refactor chat 2026-12-15, the
+    scratch first-hour check of the per-hour deep search)."""
+    append = _engine_function('_append_locked')
+    old = list(ST.GLED_COLS_V1) + list(ST.GLED_COLS_SIZE)
+    new = list(ST.GLED_COLS) + list(ST.GLED_COLS_SIZE)
+    assert TS.in_order(old, new) and new[:len(old)] != old and not TS.in_order(new, old)
+    assert not TS.in_order(['a', 'a'], ['a', 'b']) and not TS.in_order(['b', 'a'], ['a', 'b']) and TS.in_order([], ['a'])
+    rows = [[f'{c}{i}' for c in old] for i in range(3)]                  # each value names its column: misplacement shows
+    root = tempfile.mkdtemp(prefix='perhour_seed_')
+    try:
+        rd = _published(root, record=True)
+        p = os.path.join(rd, 'v_deep_ledger.csv')
+        with open(p, 'w', newline='') as f:
+            csv.writer(f).writerows([old] + rows)
+        assert TS.appended_headers(rd)['v_deep_ledger.csv'] == new
+        assert TS.append_header_refusal(rd) is None, TS.append_header_refusal(rd)
+        assert TS.upgrade_seeded_headers(rd) == [('v_deep_ledger.csv', 36, 46, 3)]
+        got = list(csv.DictReader(open(p, newline='')))
+        for i, r in enumerate(got):
+            assert all(r[c] == f'{c}{i}' for c in old), [c for c in old if r[c] != f'{c}{i}']
+            assert all(r[c] == '' for c in ST.GLED_COLS_TABLE)
+        append(p, new, [[f'{c}N' for c in new]])
+        assert list(csv.DictReader(open(p, newline='')))[-1] == {c: f'{c}N' for c in new}
+        for header in (list(ST.GLED_COLS_V1) + list(ST.GLED_COLS_SIZE_V1), [old[1], old[0]] + old[2:]):
+            with open(p, 'w', newline='') as f:
+                csv.writer(f).writerows([header] + [r[:len(header)] for r in rows])
+            assert 'v_deep_ledger.csv' in (TS.append_header_refusal(rd) or ''), header[:3]
+            assert TS.upgrade_seeded_headers(rd) == []
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
 def test_cutout_check_near_the_horizon():
     """The fit stage's cutout check places the cutout on the frame through its CENTRE pixel: a detection near the horizon,
     whose cutout corner lies off the sky (the projection gives no position there), is checked like any other instead of

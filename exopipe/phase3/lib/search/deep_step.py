@@ -1033,6 +1033,19 @@ def preflight(item, ctx, u=None, fix=False, resume_probe=False):
             f['gates'].append(('size rule of the base attempt', why is None, why or f'{c.search_detect.SIZE_RULE}, as the base'))
             if why:
                 raise Refusal(f'{item.cell} {item.stokes}: {why}')
+            # the engine appends each record under its own header and refuses another one at the END of the unit
+            # (deep_search._append_locked): refused here, before the work, unless the header is one stage_detect upgrades in
+            # the staged copy (tier_sublst.upgradable_headers: every published deep gate ledger, GLED_COLS_V1 + the size
+            # rule's columns, lacks the 10 table columns the engine writes between them since 2026-10-17)
+            from exopipe.phase3.lib.search import tier_sublst as _TS
+            try:
+                why = _TS.append_header_refusal(os.path.join(b, 'transients', f'Run_{ctx["label"]}'))
+            except RuntimeError as e:
+                why = str(e)
+            f['gates'].append(('record headers of the base attempt', why is None,
+                               why or 'each as the engine writes it, or upgraded in the staged copy'))
+            if why:
+                raise Refusal(f'{item.cell} {item.stokes}: {why}')
     for name, path, ok, detail, refuse in pinned_inputs(item.stokes):
         f['gates'].append((f'G2 {name}', ok, detail))
         if not ok and refuse:
@@ -1297,6 +1310,11 @@ def stage_detect(u, item, ctx, f):
         if ov:                                    # the first append: the overlay's records laid into the copy, compared
             u.meta['adoption'] = dict(overlay=ov, archived_attempt=f['base_attempt'],
                                       laid=lay_overlay(ov, attempt, label, item.cell, f['base_attempt']))
+        # AFTER the overlay is laid (lay_overlay compares the copy's records with adoption.json's sha1s): an older record
+        # header (preflight's gate 'record headers of the base attempt') is upgraded in the staged copy only, each old row's
+        # values under their own column names, the added columns empty (tier_sublst.upgrade_seeded_headers)
+        from exopipe.phase3.lib.search import tier_sublst as _TSu
+        u.meta['header_upgrade'] = _TSu.upgrade_seeded_headers(os.path.join(attempt, 'transients', f'Run_{label}'))
         main_log = os.path.join(attempt, f'{item.cell}.log')
         if os.path.exists(main_log):
             shutil.copy2(main_log, os.path.join(attempt, f'{item.cell}.base.log'))

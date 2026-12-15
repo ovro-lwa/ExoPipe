@@ -41,6 +41,12 @@ Checks:
      its copy not);
  18. lay_overlay at function level, for the checks stage_detect's earlier ones shadow: an overlay file added after preflight,
      a linked directory in the copy, a file laid as a link, adoption.json rewritten after the lay read it.
+ 19. the published deep gate-ledger header (GLED_COLS_V1 + the size rule's columns, 36; the engine writes the 10 table
+     columns between them, 46): preflight's header gate (tier_sublst.append_header_refusal, a source check of its call)
+     passes it and refuses the headers the engine would refuse; stage_detect upgrades the STAGED copy after the overlay is
+     laid (each archived row's values under their own names, the table columns empty) and the engine's own _append_locked
+     appends the night under its 46 columns; the archived attempt and the overlay unchanged (the scratch first-hour check
+     of 10h 2026-12-12, 2026-12-15: every append refused at the engine's _append_locked after its work).
 NOT covered here: the preflight end to end (it needs a deep cell's co-adds, masters and the register: deep_step.preflight
 calls adopt_overlay and base_rules_refusal, which are tested at function level, plus a source check of its call), and the
 real engine child (deep_search.py, faked by a function that appends one night's rows as the engine's writers do).
@@ -222,7 +228,11 @@ def fake_engine(target, args=(), **kw):
     rd = os.path.join(att, 'transients', f'Run_{spec["label"]}')
     S['calls'] += 1
     _csv(os.path.join(rd, 'master_catalog.csv'), T.CAT_FIELDS, [_cat(night, 0)])
-    _csv(os.path.join(rd, 'v_deep_ledger.csv'), T.GLED_COLS, [_gled(night, 30, 31, 'table', 0), _gled(night, 32, 33)])
+    led = os.path.join(rd, 'v_deep_ledger.csv')
+    if 'gled_append' in S:                       # test 19: the engine's own writer, under its columns of the size rule
+        S['gled_append'](led, night)
+    else:
+        _csv(led, T.GLED_COLS, [_gled(night, 30, 31, 'table', 0), _gled(night, 32, 33)])
     _csv(os.path.join(rd, 'v_deep_images.csv'), T.GIMG_COLS, [_gimg(night)])
     _csv(os.path.join(rd, 'search_table_record.csv'), T.STR_COLS, [_str(night, 30, 31, 1, 1), _str(night, 32, 33, 0, 1)])
     _csv(os.path.join(rd, RR.FRAME_NOISE), RR.FRAME_NOISE_COLS, [_fn(night, 1, 0, os.path.basename(att))])
@@ -757,6 +767,87 @@ def test_lay_overlay_refuses_a_changed_overlay_a_linked_directory_or_a_laid_link
     case(3, 'not the adoption record read at the lay', patch=rewritten)
 
 
+def _engine_append():
+    """deep_search._append_locked compiled from the engine's source alone (importing the engine reads the site
+    configuration), as tests/test_search_sublst_perhour_seed.py does."""
+    import ast
+    import fcntl
+    src = os.path.join(os.path.dirname(os.path.abspath(DS.__file__)), 'deep_search.py')
+    fn = [n for n in ast.parse(open(src).read()).body if isinstance(n, ast.FunctionDef) and n.name == '_append_locked']
+    assert len(fn) == 1, f'_append_locked: {len(fn)} definitions in {src}'
+    ns = dict(csv=csv, fcntl=fcntl, os=os)
+    exec(compile(ast.Module(body=fn, type_ignores=[]), src, 'exec'), ns)
+    return ns['_append_locked']
+
+
+def test_the_published_deep_ledger_header_is_upgraded_in_the_staged_copy():
+    import types
+    from exopipe.phase3.lib.search import size_rule as SZ, tier_sublst as TS
+    old = list(T.GLED_COLS_V1) + list(T.GLED_COLS_SIZE)                  # every published deep attempt's gate ledger (36)
+    new = list(T.GLED_COLS) + list(T.GLED_COLS_SIZE)                     # the engine's under the envelope rule (46)
+    assert len(old) == 36 and len(new) == 46 and new[:len(old)] != old    # the table columns inserted: not a prefix
+    size = dict(size_rule='envelope', size_snr='8.0', size_thr='1.5', axis_thr='2.0', size_excess='0.41', axis_excess='0.3',
+                size_verdict='point-like', size_role='gate')
+
+    def envelope_attempt(name, header):
+        a = archived(name)
+        rd = os.path.join(a, 'transients', f'Run_{LABEL}')
+        p = os.path.join(rd, 'v_deep_ledger.csv')
+        rows = [dict(r, **size) for r in csv.DictReader(open(p, newline=''))]
+        with open(p, 'w', newline='') as fh:
+            w = csv.writer(fh)
+            w.writerow(header)
+            w.writerows([r[c] for c in header] for r in rows)
+        src = os.path.join(S['W'], 'size_record_' + name)
+        os.makedirs(src)
+        SZ.write_run_record(src, types.SimpleNamespace(source='/nowhere/size_envelope_deep.json',
+                                                       md5='e184ac13f6eb0123456789abcdef0123', full_band='off'))
+        shutil.copy2(os.path.join(src, SZ.RUN_RECORD), os.path.join(rd, SZ.RUN_RECORD))
+        return a, rd, p
+
+    # the gate refuses what the engine would refuse: the size-rule-1 columns, two columns swapped
+    for i, header in enumerate((list(T.GLED_COLS_V1) + list(T.GLED_COLS_SIZE_V1),
+                                [old[1], old[0]] + old[2:])):
+        a, rd, p = envelope_attempt(f'{CELL}_I_20261112T0243{i:02d}', header)
+        why = TS.append_header_refusal(rd)
+        assert why and 'v_deep_ledger.csv' in why and '--fresh' in why, (header[:3], why)
+    src = inspect.getsource(DS.preflight)
+    assert 0 < src.index('base_size_refusal(') < src.index('append_header_refusal('), 'preflight: no header gate after the size rule'
+    src = inspect.getsource(DS.stage_detect)
+    assert src.index('lay_overlay(') < src.index('upgrade_seeded_headers(') < src.index('legacy.run('), \
+        'stage_detect: the header upgrade is not after the lay and before the engine'
+
+    a, rd, p = envelope_attempt(f'{CELL}_I_20261112T024310', old)
+    ov = overlay(a)
+    assert TS.append_header_refusal(rd) is None, TS.append_header_refusal(rd)
+    archived_rows = list(csv.DictReader(open(p, newline='')))
+    before = (tree_sha1(a), tree_sha1(ov))
+    append = _engine_append()
+
+    def gled_append(led, night):                 # the engine's writer: refuses a header that does not describe its rows
+        g = dict(zip(T.GLED_COLS, _gled(night, 32, 33)), table_note='kept', table_key='03h|78MHz', **size)
+        append(led, new, [[g.get(c, '') for c in new]])
+    S['gled_append'] = gled_append
+    try:
+        u, f = detect(a, D3, ov, 'hdr')
+    finally:
+        S.pop('gled_append')
+    led = os.path.join(f['attempt'], 'transients', f'Run_{LABEL}', 'v_deep_ledger.csv')
+    assert u.meta['header_upgrade'] == [('v_deep_ledger.csv', 36, 46, len(archived_rows))], u.meta['header_upgrade']
+    assert next(csv.reader(open(led, newline=''))) == new
+    got = list(csv.DictReader(open(led, newline='')))
+    assert len(got) == len(archived_rows) + 1, (len(got), len(archived_rows))
+    for o, n in zip(archived_rows, got):
+        assert all(n[c] == o[c] for c in old), [c for c in old if n[c] != o[c]]
+        assert all(n[c] == '' for c in T.GLED_COLS_TABLE), {c: n[c] for c in T.GLED_COLS_TABLE}
+    assert (got[-1]['date'], got[-1]['table_note'], got[-1]['size_role'], got[-1]['size_excess']) == (D3, 'kept', 'gate', '0.41')
+    assert (tree_sha1(a), tree_sha1(ov)) == before, 'the archived attempt or its overlay changed'
+    assert next(csv.reader(open(p, newline=''))) == old                   # the archived ledger keeps its 36 columns
+    print(f'      staged {os.path.basename(f["attempt"])}: {u.meta["header_upgrade"]}; {len(archived_rows)} archived rows kept '
+          f'by name, the night appended by the engine\'s writer under {len(new)} columns; archive and overlay unchanged',
+          flush=True)
+
+
 TESTS = [test_attempt_rules_reads_adopted_only_with_its_adoption, test_base_rules_refusal_takes_one_pair_onto_an_adopted_base,
          test_adopt_overlay_refuses_another_attempt_or_a_changed_one,
          test_first_append_lays_the_overlay_writes_adopted_and_keeps_the_archive,
@@ -769,7 +860,8 @@ TESTS = [test_attempt_rules_reads_adopted_only_with_its_adoption, test_base_rule
          test_an_overlay_never_replaces_an_archived_file, test_a_laid_file_is_compared_with_the_sha1_adoption_recorded,
          test_lay_overlay_reads_the_adoption_again, test_an_overlay_file_outside_the_design_list_refuses,
          test_the_archive_is_checked_before_the_copy, test_the_copy_is_checked_before_the_overlay_is_laid,
-         test_lay_overlay_refuses_a_changed_overlay_a_linked_directory_or_a_laid_link]
+         test_lay_overlay_refuses_a_changed_overlay_a_linked_directory_or_a_laid_link,
+         test_the_published_deep_ledger_header_is_upgraded_in_the_staged_copy]
 
 
 def main():
