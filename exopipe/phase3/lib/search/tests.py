@@ -105,7 +105,11 @@ _SEARCHTIER_RULE = re.compile(r'^ratio[0-9.eE+-]+xmedian$')   # deep_search: f'r
 RECORD_ONLY_KINDS = ('datadecisions',)
 FIT_KINDS = ('gaussian', 'template', 'peak')
 FIT_EXTRA = ['frame', 'frame_sha1', 'fit_frac_px']
-FP_VERDICTS = frozenset({'FP', 'not-FP', 'marginal', 'inconclusive'})
+# every verdict the v110 gate writes (exopipe_ops/design/FP_PREDICTION/fp_gate_v110.py:867 vorder, less ''
+# = unverdicted);
+# 'ambiguous-polarity' = a strong artifact predicted with the opposite sign (:700), kept like 'inconclusive'
+# (search_fpgate.REMOVES = ('FP',)) - 08h 2026-12-12 23 MHz V, 2026-12-16, refused for it
+FP_VERDICTS = frozenset({'FP', 'marginal', 'ambiguous-polarity', 'inconclusive', 'not-FP'})
 _CID = re.compile(r'^(?P<s>[IV])(?P<c>[A-Z0-9])_(?P<lst>\d\dh)_(?P<date>\d{4}-\d\d-\d\d(?:T\d\d)?)_(?P<band>\w+?)_(?P<n>\d{4,})$')
 _REF = re.compile(r'^(?P<lst>\d\dh)_(?P<scope>\d+MHz|Red|Green|Blue|Full)_(?P<kind>.+)_excluded\.csv$')
 _DATE = re.compile(r'^\d{4}-\d\d-\d\d(T\d\d)?$')
