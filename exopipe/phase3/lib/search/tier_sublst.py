@@ -18,7 +18,10 @@ Two operating modes (DESIGN 12):
   window keys (every admission gate still runs on the whole cell), appended to a copy of the cell's PUBLISHED records
   (catalogue, ledgers, refusal records, persisted sigma-stack maps); the publish is transactional (the replaced cumulative
   files are backed up under <out>/_superseded/, the published cell is verified, and a failure rolls it back). Needs the
-  cell's full search published first; a night already in the published image ledger refuses. A night IN the window
+  cell's full search published first; a night already in the published image ledger refuses - except in a rerun of the
+  per-hour chain's own step (the key PERHOUR_KEY, not --fresh: `run retry` of an hour), where a unit whose last record is
+  the hour's own done search, and whose night's windows are ALL in the published image ledger, stands (skipped-valid,
+  nothing written: perhour_own_done, stand); some but not all of them there still refuses. A night IN the window
   Masters of the band (lib/masters/sublst_nonmember.band_member; a group when any member subband is) ends no-input
   (gate epoch.not_in_window_masters): the cell's full search is its search (Gregg 2026-11-13). search_sublst.EPOCHS_MODE =
   'refuse' turns per-hour mode off (spec G4). Two searches of ONE published cell and Stokes (per-hour or full) never
@@ -90,6 +93,7 @@ import uuid
 
 TIER = 'sublst'
 CONFIG = ('search_sublst', 'fitting', 'runner')       # the sections this tier reads (plus config.SHARED_SECTIONS)
+PERHOUR_KEY = 'search:sublst:epoch'     # cli._perhour_key of the per-hour chain's sub-LST search (config/shared.py allowances)
 _CELL_RE = re.compile(r'^(?:sublst-(?P<arm>A|B|BI)_)?(?P<lst>\d\dh)_(?P<band>\d+MHz|Red|Green|Blue|Full)'
                       r'(?:_(?P<stokes>[IV]))?(?:_(?P<date>\d{4}-\d\d-\d\d))?$')
 _SUMMARY_RE = re.compile(r'^\s*(\d\dh) (\S+): (\d+) epochs -> (\d+) candidates', re.M)
@@ -701,6 +705,100 @@ def _cards(path, *keys):
     return {k: c.get(k) for k in keys}
 
 
+def perhour_own_record(run, unit):
+    """In a rerun of the per-hour chain's own sub-LST search step (this run holds PERHOUR_KEY, not --fresh): ``unit``'s last
+    record under this --out when it is that step's own 'done' (a run holding PERHOUR_KEY), else None. A unit the hour
+    refused, failed or never reached has no done record and is judged as in a first run; a unit published without a done
+    record (a crash between the publish and the record) still refuses (fail closed). preflight stands the unit only when,
+    in addition, every window of its night is in the published image ledger and perhour_stand_refusal finds nothing."""
+    if run.fresh or getattr(cfg(), 'allow_key', None) != PERHOUR_KEY:
+        return None
+    from exopipe.phase3.core import record as R
+    try:
+        rec = R.load_record(run.out_root, run.step, unit)
+    except (OSError, ValueError):
+        return None
+    if rec is None or rec.get('status') != 'done' or rec.get('allow_key') != PERHOUR_KEY:
+        return None
+    return rec
+
+
+def perhour_own_done(run, unit):
+    """The run id of perhour_own_record(run, unit), or None."""
+    rec = perhour_own_record(run, unit)
+    return (rec.get('run_id') or '(no run id)') if rec else None
+
+
+def _coadd_inputs(coadd, band):
+    """The co-add files a search of the cell reads: the I R0 / R075 and V R0 Masters, the primary beam, the weights and the
+    search-tier table (residuals_provisional.csv)."""
+    cf = os.path.join(coadd, 'coadd_final')
+    return [os.path.join(cf, f'I_deep_Taper_R0_{band}.fits'), os.path.join(cf, f'I_deep_Taper_R075_{band}.fits'),
+            os.path.join(cf, f'V_deep_Taper_R0_{band}.fits'), os.path.join(cf, f'PB_deep_{band}.fits'),
+            os.path.join(cf, 'weights.csv'), os.path.join(coadd, 'residuals_provisional.csv')]
+
+
+def perhour_stand_refusal(run, rec, plan):
+    """Why the night of a per-hour unit whose last record is the hour's own done search (``rec``) must NOT stand in a rerun,
+    or None. The published rows are the night's search only while what it was searched from is unchanged (PR 254 review):
+      - the night is admitted now (a night excluded since its search refuses: exclusion is total, Gregg's standing rule);
+      - no full search of the cell (the unit without a date) holds a record newer than ``rec`` (a --fresh run republished
+        the cell: its rows are no longer the hour's);
+      - the night's inputs now are exactly the recorded ones, each with its recorded fingerprint (record.same_fingerprint):
+        the night's residuals (for Stokes V, its V and I residuals), the window Masters (bin_masters/), the co-add files
+        (_coadd_inputs) and, for Stokes V, the v110 null tables. A frames rerun that rewrote a residual, a window Master
+        installed since, or a reinstalled Master refuses. The cell's other nights (another per-hour item of the LST adds
+        its residuals to the same tree), frames.csv, data_decisions.csv (the exclusion is checked above) and the code (a
+        retry runs on the code of a fix by design) are not compared."""
+    from exopipe.phase3.core import record as R
+    date, stokes, band = plan['date'], plan['stokes'], plan['band']
+    if date not in (plan['admitted'] or []):
+        return f'{date} is excluded now (not in the admitted nights of {plan["lst"]} {band})'
+    try:
+        full = R.load_record(run.out_root, run.step, _unit_name(plan['arm'], plan['cell'], stokes))
+    except (OSError, ValueError) as e:
+        return f'the record of the full search of {plan["cell"]} {stokes} cannot be read ({e})'
+    if full is not None and str(full.get('finished', '')) > str(rec.get('finished', '')):
+        return (f'the full search {full.get("run_id")} of {plan["cell"]} {stokes} ({full.get("status")}, finished '
+                f'{full.get("finished")}) is newer than the hour\'s own search')
+    sub = os.path.abspath(os.path.join(plan['tree'], 'subtracted'))
+    bm = os.path.abspath(os.path.join(plan['tree'], 'bin_masters'))
+    pols = ('I',) if stokes == 'I' else ('V', 'I')
+    pat = re.compile(rf'{re.escape(date)}T\d\d_([IV])_sub_{re.escape(band)}\.fits')
+    s = cfg().search_sublst
+    fixed = {os.path.abspath(p) for p in _coadd_inputs(plan['coadd'], band)
+             + ([s.V110_NULL_TRIALS, s.V110_PA_NULL] if stokes == 'V' else [])}
+
+    def nights_own(p):
+        d, m = os.path.dirname(p), pat.fullmatch(os.path.basename(p))
+        return p in fixed or d == bm or (d == sub and m is not None and m.group(1) in pols)
+    now = {os.path.abspath(p) for p in glob.glob(os.path.join(sub, f'{date}T*_sub_{band}.fits'))
+           + glob.glob(os.path.join(bm, '*.fits')) if nights_own(os.path.abspath(p))}
+    now |= {p for p in fixed if os.path.exists(p)}
+    recorded = {os.path.abspath(p): fp for p, fp in (rec.get('inputs') or {}).items()}
+    was = {p for p in recorded if nights_own(p)}
+    if now != was:
+        return (f'the night\'s inputs differ from those of the hour\'s own search: new {sorted(now - was)[:3]}, gone '
+                f'{sorted(was - now)[:3]}')
+    for p in sorted(now):
+        if not R.same_fingerprint(recorded[p], R.fingerprint(p)):
+            return f'{p} changed since the hour\'s own search'
+    return None
+
+
+def stand(run, unit, plan):
+    """Record ``unit`` skipped-valid WITHOUT opening it: no record is written (its done record stays as it is), the space gate
+    is not consulted and no attempt or seed work is done. run_unit calls it after planning the unit again under the cell's
+    lease (so a standing unit waits behind a search holding that lease; the lease file is written and removed), which is
+    the only thing written for it."""
+    from exopipe.phase3.core.record import UnitRecord
+    u = UnitRecord(run, unit, dict(tier=TIER, cell=plan['cell'], stokes=plan['stokes'], arm=plan['arm'],
+                                   label=plan['label'], date=plan['date']))
+    u.status, u.reason = 'skipped-valid', plan['stand']
+    run.units.append(u)
+    return u
+
+
 def preflight(args, run, cell, lst, band, stokes, date):
     """The plan of one unit: paths, windows, admitted nights, inputs, and the first gate that stops it (refuse / no-input).
     Reads only headers and directory listings."""
@@ -715,7 +813,8 @@ def preflight(args, run, cell, lst, band, stokes, date):
     coadd = os.path.join(coadd_root(lst), cell)
     pub = os.path.join(run.out_root, s.PUBLISH_SUBDIR.format(arm=arm), f'{cell}_{stokes}')
     plan = dict(cell=cell, lst=lst, band=band, stokes=stokes, arm=arm, label=label, tree=tree, coadd=coadd, publish=pub,
-                date=date, inputs=[], gates=[], refuse=None, noinput=None, included_dates=None, nonmember_nights=None, windows=[],
+                date=date, inputs=[], gates=[], refuse=None, noinput=None, stand=None, included_dates=None, nonmember_nights=None,
+                windows=[],
                 admitted=[], excluded_nights=[])
 
     def gate(name, ok, detail):
@@ -833,6 +932,21 @@ def preflight(args, run, cell, lst, band, stokes, date):
         with open(prev_led, newline='') as f:
             done = {r['date'] for r in csv.DictReader(f) if r.get('stokes') == stokes}
         dup = sorted(set(inc) & done)
+        rec = perhour_own_record(run, _unit_name(arm, cell, stokes, date)) if dup and set(dup) == set(inc) else None
+        if rec:                           # a rerun of the hour's own step: the night is in the published cell already
+            own = rec.get('run_id') or '(no run id)'
+            why = perhour_stand_refusal(run, rec, plan)
+            if not gate('epoch.searched_by_this_hour', why is None,
+                        why or f'all {len(inc)} windows of {date} are in {prev_led}; the unit\'s last record is the hour\'s '
+                               f'own done search {own}; the night is admitted and its inputs are unchanged'):
+                plan['refuse'] = (f'windows {dup} of {date} are already in the published attempt {pub} (the hour\'s own '
+                                  f'search {own}), but {why}: a re-search of a night is a full run of the cell (--fresh), '
+                                  f'never a second append')
+                return plan
+            plan['stand'] = (f'done by the hour\'s own sub-LST search {own}: the published image ledger {prev_led} holds '
+                             f'all {len(inc)} windows of {date} (Stokes {stokes}), the night is admitted and its inputs are '
+                             f'unchanged - a rerun of the hour\'s chain step does not append them again')
+            return plan
         if not gate('epoch.not_yet_searched', not dup, f'already in the published image ledger: {dup}'):
             plan['refuse'] = (f'windows {dup} of {date} are already in the published attempt {pub}: a re-search of a night '
                               f'is a full run of the cell (--fresh), never a second append')
@@ -872,10 +986,8 @@ def preflight(args, run, cell, lst, band, stokes, date):
         ins += sorted(glob.glob(os.path.join(tree, 'subtracted', f'*_I_sub_{band}.fits')))   # the epoch list is I's
     ins += sorted(glob.glob(os.path.join(tree, 'bin_masters', '*.fits')))
     ins += [os.path.join(tree, 'frames.csv')]
-    ins += [mI, os.path.join(coadd, 'coadd_final', f'I_deep_Taper_R075_{band}.fits'), mV,
-            os.path.join(coadd, 'coadd_final', f'PB_deep_{band}.fits'),
-            os.path.join(coadd, 'coadd_final', 'weights.csv'), rp, c.paths.DATA_DECISIONS,
-            os.path.join(phase3_dir(), '..', 'common', 'parent_curve_tables.json')]
+    ins += _coadd_inputs(coadd, band) + [c.paths.DATA_DECISIONS,          # [mI, R075, mV, PB, weights, rp] + ...
+                                         os.path.join(phase3_dir(), '..', 'common', 'parent_curve_tables.json')]
     if stokes == 'V':
         ins += [s.V110_NULL_TRIALS, s.V110_PA_NULL]
     if s.SIZE_RULE == 'envelope':
@@ -2008,6 +2120,8 @@ def _print_plan(plan, stages, attempt):
         print(f"  gate {'PASS' if ok else 'STOP'} {name}: {det}")
     if plan['refuse']:
         print(f"  -> REFUSED: {plan['refuse']}")
+    elif plan.get('stand'):
+        print(f"  -> WOULD STAND: {plan['stand']}")
     elif plan['noinput']:
         print(f"  -> NO-INPUT: {plan['noinput']}")
     else:
@@ -2080,8 +2194,9 @@ def run_unit(args, run, cell, lst, band, stokes, date, stages, work_root):
         if replay:
             print(f'  replay attempt (read-only): {replay}')
         u = run.unit(unit, tier=TIER)
-        u.status = 'refused' if plan['refuse'] else ('no-input' if plan['noinput'] else 'planned')
-        u.reason = plan['refuse'] or plan['noinput'] or ''
+        u.status = 'refused' if plan['refuse'] else ('no-input' if plan['noinput'] else
+                                                     'skipped-valid' if plan.get('stand') else 'planned')
+        u.reason = plan['refuse'] or plan['noinput'] or plan.get('stand') or ''
         return
     if resume_skip(plan):
         return
@@ -2104,6 +2219,11 @@ def run_unit(args, run, cell, lst, band, stokes, date, stages, work_root):
     except BaseException:
         held.close()
         raise
+    if plan.get('stand'):                 # judged on the plan made under the lease (the cell as the last search left it)
+        held.close()
+        stand(run, unit, plan)
+        print(f'[{unit}] per-hour rerun: stands ({plan["stand"]})', flush=True)
+        return
     with held, run.unit(unit, tier=TIER, cell=cell, stokes=stokes, arm=arm, label=plan['label'], date=date) as u:
         if clease is not None:
             u.meta['cell_lease'] = dict(dir=clease.dir, waited_s=round(clease.waited_s, 1), planned_under_lease=True)
