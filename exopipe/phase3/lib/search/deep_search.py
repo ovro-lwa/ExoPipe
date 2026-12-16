@@ -2279,7 +2279,17 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
         _stale = []
         _vref = _same_state_refused_v(base)       # WAVE2 B-03: nights whose V input the masters build refused (same-state)
         _vref = _vref | _ADS.same_state_v(_adm)   # WAVE2 D-ADMIT: an admitted night's same-state V refusal (admissions.csv)
+        # PER-HOUR (R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS (1): a new night does not change earlier verdicts): an append
+        # (deep, 10-minute) judges its own nights here; an earlier night keeps its base attempt's verdict - the base's rows of
+        # this gate for the nights still listed are written again under this append's tag and those nights leave the list
+        # here, as the whole-cell search that wrote them left it. Re-judging them refused 23h Full I/V 2026-12-12 at verify
+        # (2025-09-06, searched by the base, refused by the own-frequency rule of 2026-12-11: its Phase-2 copies disagree)
+        _scar = (_GP.carried_refusals(_refdir, f'{lst}_{scope}', 'stale_input',
+                                      lambda _k, _g=set(dates), _i=set(included_dates): _k in _g and _k not in _i, _attempt,
+                                      base_tag=_base_tag) if included_dates and _base_tag else [])
         for d in dates:
+            if included_dates and d not in included_dates:
+                continue                          # PER-HOUR: an earlier night - the base's verdict (_scar), not judged again
             _why = ''
             if (_cur is not None and _kd(d) not in _cons and _kd(d) not in _cur and _kd(d) not in _adm   # WAVE2 D-ADMIT: admitted accepted
                     and _kd(d) not in _nm10):                              # PER-HOUR 10-minute: a night with its tree-entry record
@@ -2308,6 +2318,12 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                     _why = (_why + '; ' if _why else '') + f'{_st} product unreadable'
             if _why:
                 _stale.append((d, _why))
+        if _scar:                                 # PER-HOUR: the base's refusals of earlier nights, under this append's tag
+            dates = [d for d in dates if d not in {r[2] for r in _scar}]
+            with open(f'{_refdir}/{lst}_{scope}_stale_input_excluded.csv', 'a', newline='') as _sf:
+                csv.writer(_sf, lineterminator='\n').writerows(_scar)
+            print(f'  {lst} {scope}: INPUT-PROVENANCE GATE (append) - {len(_scar)} recorded refusal(s) of earlier nights '
+                  f'carried under this attempt\'s tag')
         if _stale:
             dates = [d for d in dates if d not in {x[0] for x in _stale}]
             with open(f'{_refdir}/{lst}_{scope}_stale_input_excluded.csv', 'a') as _sf:
