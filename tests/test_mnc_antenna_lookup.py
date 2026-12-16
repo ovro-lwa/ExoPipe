@@ -192,7 +192,7 @@ def test_unreadable_start_time_refuses(monkeypatch):
 
 # 4. the caller in staging ------------------------------------------------------------------------------------------------
 def _stage_env(monkeypatch, tmp_path, n, lookup):
-    """stage_and_calibrate with n staged sets; copies, the zero flag and calibration stubbed; lookup(ms) is
+    """stage_and_calibrate with n staged sets; copies, the zero, line and known-bad flags and calibration stubbed; lookup(ms) is
     run_antenna_flagging. Returns (process_subband, archive names, work directory, calls)."""
     from exopipe.phase1 import process_subband as PS
     work = str(tmp_path / 'work')
@@ -210,6 +210,7 @@ def _stage_env(monkeypatch, tmp_path, n, lookup):
     monkeypatch.setattr(PS.utils, 'copy_and_prepare_files', copy)
     monkeypatch.setattr(PS.aoflagger_step, 'flag_exact_zeros', lambda table, ms: (0, 0))
     monkeypatch.setattr(PS.line_channel_flag, 'flag_line_channels', lambda table, ms, raw: {'flagged_channels': []})
+    monkeypatch.setattr(PS.known_bad_flag, 'flag_known_bad', lambda table, ms, kb: {'rows_flagged': 0})
     monkeypatch.setattr(PS.utils, 'apply_calibration', lambda ms, *a: calls.append(('calibration', os.path.basename(ms))) or True)
     monkeypatch.setattr(PS.utils, 'run_antenna_flagging',
                         lambda ms, *a: calls.append(('antennas', os.path.basename(ms))) or lookup(os.path.basename(ms)))

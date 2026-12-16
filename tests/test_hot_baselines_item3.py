@@ -313,14 +313,13 @@ def _flags(ms, pr):
     return d["FLAG"][(d["ANTENNA1"] == pr[0]) & (d["ANTENNA2"] == pr[1])]
 
 
-def _hot_scenario(name):
-    """40 antennas; hot in XY and YX: 3-30 (longer than the cutoff, 48.60 m at 50 MHz) and 5-6 (28 m, shorter); antenna 12
-    dead (every sample flagged, junk at 1000).  Returns ms, n, pos, the long and short pair."""
-    n = 40
+def _hot_scenario(name, n=40, long_pair=(3, 30), short_pair=(5, 6), dead=12):
+    """40 antennas (or n); hot in XY and YX: 3-30 (longer than the cutoff, 48.60 m at 50 MHz) and 5-6 (28 m, shorter);
+    antenna 12 dead (every sample flagged, junk at 1000); other rows when given.  Returns ms, n, pos, the long and short
+    pair."""
     pos = _layout(n, 11)
-    pos[6] = pos[5] + np.array([28.0, 0.0, 0.0])
-    long_pair, short_pair, dead = (3, 30), (5, 6), 12
-    assert np.linalg.norm(pos[3] - pos[30]) > CUT50
+    pos[short_pair[1]] = pos[short_pair[0]] + np.array([28.0, 0.0, 0.0])
+    assert np.linalg.norm(pos[long_pair[0]] - pos[long_pair[1]]) > CUT50
 
     def amp(i, j, t, c, p):
         if dead in (i, j):
@@ -1299,19 +1298,26 @@ def test_the_step_refuses_a_test_switch_it_cannot_honor():
 
 
 def test_the_step_runs_the_worker_on_the_ms():
-    """run_step with the worker on a fake MS whose antennas include the shipped known-bad list's 28, with every value from
-    the step (the amp-vs-uv test on): the list is written in the QA directory; the long hot baseline is flagged and the
-    28 m one not; each of the list's 20 baselines is flagged and listed with its reason, the one with a dead antenna
-    (LWA133, every sample flagged before the step) noted as such; every row names the shipped list's sha256."""
-    ms, n, pos, long_pair, short_pair = _hot_scenario(os.path.abspath("step.ms"))   # run_step passes the absolute path
+    """run_step with the worker on a fake MS whose antennas are the shipped known-bad list's 352 (list_version 2 names every
+    antenna of the array: each is on a pair of adjacent ARX input slots), with every value from the step (the amp-vs-uv
+    test on): the list is written in the QA directory; the long hot baseline is flagged and the 28 m one not; each of the
+    list's 741 baselines is flagged and listed with its reason, the three with the dead antenna (LWA133, every sample
+    flagged before the step) noted as such; every row names the shipped list's sha256 and version 2."""
     kb = hbs.load_known_bad()
     list_ants = sorted({x for e in kb.entries for x in (e.number_a, e.number_b)})
-    assert len(kb.entries) == 20 and len(list_ants) == 28
-    names = [f"LWA{k:03d}" for k in list_ants] + [f"LWA{k:03d}" for k in range(300, 300 + n - len(list_ants))]
-    FakeTable.DB[ms + "::ANTENNA"]["NAME"] = np.array(names)
+    assert len(kb.entries) == 741 and len(list_ants) == 352
+    names = [f"LWA{k:03d}" for k in list_ants]
     row_of = {hbs.antenna_number(x): r for r, x in enumerate(names)}
     kb_pairs = {tuple(sorted((row_of[e.number_a], row_of[e.number_b]))): e for e in kb.entries}
-    assert row_of[133] == 12, "LWA133 is the scenario's dead antenna"
+    dead = row_of[133]                                   # the scenario's dead antenna, on three of the list's pairs
+    assert sum(dead in p for p in kb_pairs) == 3
+    long_pair = (3, 30)                                  # LWA004 & LWA031, not listed
+    short_pair = next((a, a + 1) for a in range(5, len(names) - 1)       # the first neighbors in row order not listed
+                      if (a, a + 1) not in kb_pairs and not {a, a + 1} & {dead, *long_pair})
+    assert long_pair not in kb_pairs and short_pair not in kb_pairs
+    ms, n, pos, long_pair, short_pair = _hot_scenario(os.path.abspath("step.ms"), n=len(names), long_pair=long_pair,
+                                                      short_pair=short_pair, dead=dead)   # run_step passes the absolute path
+    FakeTable.DB[ms + "::ANTENNA"]["NAME"] = np.array(names)
     with tempfile.TemporaryDirectory() as d:
         with _stubs(n, pos):
             assert hbs.run_step(True, hbw, ms, d, "50MHz", logging.getLogger("test")) is True
@@ -1323,9 +1329,9 @@ def test_the_step_runs_the_worker_on_the_ms():
         r = base[p]
         assert "known_bad" in r["tests"] and r["flagged"] == "true" and r["known_bad_reason"] == e.reason, r
         assert (r["name1"], r["name2"]) == (names[p[0]], names[p[1]]) and _flags(ms, p).all(), r
-        assert r["note"] == ("no unflagged sample before this step" if 12 in p else ""), r
+        assert r["note"] == ("no unflagged sample before this step" if dead in p else ""), r
     assert not _flags(ms, short_pair).any()
-    assert all(r["known_bad_sha256"] == kb.sha256 and r["known_bad_version"] == "1" for r in rows)
+    assert all(r["known_bad_sha256"] == kb.sha256 and r["known_bad_version"] == "2" for r in rows)
 
 
 def test_process_subband_runs_the_step():

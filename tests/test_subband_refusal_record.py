@@ -196,6 +196,7 @@ def _setup_env(monkeypatch, tmp_path, found=2, copy_error=None, lookup_error=Non
     monkeypatch.setattr(PS.utils, 'copy_and_prepare_files', copy)
     monkeypatch.setattr(PS.aoflagger_step, 'flag_exact_zeros', lambda table, ms: (0, 0))
     monkeypatch.setattr(PS.line_channel_flag, 'flag_line_channels', lambda table, ms, raw: {'flagged_channels': []})
+    monkeypatch.setattr(PS.known_bad_flag, 'flag_known_bad', lambda table, ms, kb: {'rows_flagged': 0})
 
     def lookup(ms, *a):
         if lookup_error:
@@ -307,6 +308,56 @@ def test_line_flag_refusals_remove_the_staged_sets_and_are_recorded(tmp_path, mo
         assert rec['removed_at_refusal'] == ['20251101_101000_46MHz.ms', '20251101_101200_46MHz.ms'], rec
         assert rec['line_flags']['20251101_101000_46MHz.ms'] == {'flagged_channels': [5]}, rec
         assert rec['line_flags']['list']['list_file'] == PS.line_channel_flag.LIST_FILE, rec
+
+
+@pytest.mark.parametrize('case', ['list', 'antenna'])
+def test_known_bad_flag_refusals_remove_the_staged_sets_and_are_recorded(tmp_path, monkeypatch, case):
+    """A known-bad list the loader refuses (a pair listed twice) refuses before anything is staged; a set whose ANTENNA
+    table does not name a listed antenna refuses the subband after an earlier set's FLAG write failed: every staged set is
+    gone, the refusal is a gate's (step known_bad_flag), and the record lists each set once (removed at the known-bad flag,
+    or removed at the refusal)."""
+    PS, args, work, archive, sbatch = _setup_env(monkeypatch, tmp_path, found=3)
+    copied = []
+    real_copy = PS.utils.copy_and_prepare_files
+    monkeypatch.setattr(PS.utils, 'copy_and_prepare_files', lambda *a, **k: copied.append(1) or real_copy(*a, **k))
+    if case == 'list':
+        dup = {'list_version': 9, 'ruling': 'R', 'date': '2026-12-16', 'baselines': [
+            {'antennas': ['LWA128', 'LWA160'], 'reason': 'r', 'evidence': 'e'},
+            {'antennas': ['LWA-160', 'LWA128'], 'reason': 'r', 'evidence': 'e'}]}
+        path = str(tmp_path / 'dup.json')
+        with open(path, 'w') as fh:
+            json.dump(dup, fh)
+        monkeypatch.setattr(PS.known_bad_flag.hot_baseline_step, 'KNOWN_BAD_PATH', path)
+    else:
+        def flag(table, ms, kb):
+            n = os.path.basename(ms)
+            if n == '20251101_101100_46MHz.ms':
+                raise OSError('FLAG write failed')
+            if n == '20251101_101200_46MHz.ms':
+                raise EX.SubbandRefusal(f'known-bad baseline flag: {n}: the MS has no antenna LWA160',
+                                        step=PS.known_bad_flag.STEP)
+            return {'rows_flagged': 2}
+        monkeypatch.setattr(PS.known_bad_flag, 'flag_known_bad', flag)
+    assert _exit(lambda: PS.run_stage_setup(args)) == EX.REFUSED_EXIT_CODE == 3
+    assert sbatch == [], 'a refused subband was submitted'
+    w, a = _records(work, archive)
+    assert w == a and w['step'] == 'known_bad_flag' and w['kind'] == 'gate', w
+    rec = w['staging_record']
+    left = [d for d in os.listdir(work) if d.endswith('.ms')]
+    assert left == [], left
+    if case == 'list':
+        assert copied == [], 'sets were staged before the known-bad list was checked'
+        assert 'repeats entry 0' in w['reason'] and 'repeats entry 0' in rec['known_bad_flag_refused'], w
+        assert 'staged' not in rec, rec
+    else:
+        assert copied == [1]
+        assert 'has no antenna LWA160' in rec['known_bad_flag_refused'], rec
+        assert [r['name'] for r in rec['removed_at_known_bad_flag']] == ['20251101_101100_46MHz.ms'], rec
+        assert 'FLAG write failed' in rec['removed_at_known_bad_flag'][0]['error'], rec
+        assert rec['removed_at_refusal'] == ['20251101_101000_46MHz.ms', '20251101_101200_46MHz.ms'], rec
+        assert rec['known_bad_flags']['20251101_101000_46MHz.ms'] == {'rows_flagged': 2}, rec
+        assert rec['known_bad_flags']['list']['list_version'] == 2, rec
+        assert rec['line_flags']['20251101_101100_46MHz.ms'] == {'flagged_channels': []}, rec
 
 
 def test_a_new_setup_clears_the_work_record_and_keeps_the_archive_record(tmp_path, monkeypatch):

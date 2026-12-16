@@ -229,7 +229,7 @@ def test_process_subband_checks_the_list_first_and_flags_lines_after_zeros_befor
     a = body.index("utils.run_antenna_flagging(")
     c = body.index("utils.apply_calibration(")
     assert ld < cp < z < fl < a < c                         # the list is checked before anything is staged
-    assert body.count("'line_flags': line_flags") == 3     # the line-flag refusal, the MNC refusal and the final record
+    assert body.count("'line_flags': line_flags") == 4     # the line-flag, known-bad-flag and MNC refusals, the final record
     assert "from exopipe.phase1 import line_channel_flag" in src
 
 
