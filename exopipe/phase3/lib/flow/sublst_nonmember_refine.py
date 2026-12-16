@@ -780,7 +780,11 @@ def run_stage(args, run, its, base):
                                                       'outputs pass their content tests'
                 print(f'flow sublst {name}: skipped (--resume)')
                 continue
-            done = None if run.dry_run else perhour_done(run, lst, sb, night, name)
+            try:
+                done = None if run.dry_run else perhour_done(run, lst, sb, night, name)
+            except Exception as e:                        # noqa: BLE001 - a read that failed: the unit runs, its own gates decide
+                print(f'flow sublst {name}: does not stand ({type(e).__name__}: {e})')
+                done = None
             if done:
                 stand(run, name, done, lst, sb)
                 print(f'flow sublst {name}: stands ({done})')
