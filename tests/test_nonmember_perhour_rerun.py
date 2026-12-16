@@ -8,15 +8,20 @@ refusals of the night; `run retry` of the hour then reruns the whole step, and e
 refused at G-C5 (its own residuals) with that refusal written over its done record.
 
   1. resource_errors picks the aligner's out-of-memory ERROR lines (JAX/XLA RESOURCE_EXHAUSTED, CUDA, cuFFT) and no other
-     ERROR line; aligner_errors maps each to its window by the '[i/n]' progress lines
+     ERROR line; aligner_errors maps each to its window by the '[i/n]' progress lines; oom_windows keeps only the lines of
+     windows whose flow did not come back (an unplaced line counts when a flow is missing)
   2. perhour_done: a unit stands only under the per-hour key, not --fresh, when its last record is this stage's own 'done'
-     of a per-hour run AND the night's x2 residuals on disk are exactly that record's outputs; no record, a refused or
-     errored record, another key, a missing or an extra residual, a record without outputs all run; another night's
-     residuals do not matter
+     of a per-hour run of the same kind (injected or ordinary), the night is not excluded now, the night's x2 residuals on
+     disk are exactly that record's outputs and pass their content tests with the recorded context, and the refine log does
+     not mark the night incomplete; no record, an unreadable record, a refused or errored record, another key, an injected
+     record, an excluded night (or exclusion readers that disagree), a missing or an extra residual, a failed content test,
+     a record without outputs and the night's NONMEMBER-INCOMPLETE marker all run; another night's residuals and another
+     night's marker do not matter
   3. stand records the unit skipped-valid without opening it: its done record is byte-identical afterwards, the space gate
      is not consulted and the run exits done
-  4. run_stage applies perhour_done after the --resume branch and before the unit is opened (stand + continue, no
-     run.unit); refine_unit raises RuntimeError (an error) on an out-of-memory line, after the exit-code check and before the
+  4. run_stage, run for real with the night's plan and refine_unit stubbed: a standing unit never reaches refine_unit and
+     is recorded skipped-valid, the other unit is opened and refined; the call sits after the --resume branch and before
+     the unit is opened; refine_unit raises RuntimeError (an error) on oom_windows, after the exit-code check and before the
      write phase (the lease), never Refusal; plan_stage reports a standing unit
 
 Run standalone:  python tests/test_nonmember_perhour_rerun.py
@@ -53,7 +58,7 @@ def _record(out, status, key=KEY, outputs=(), name=NAME):
     p = os.path.join(out, '_records', 'flow', f'{name}.json')
     os.makedirs(os.path.dirname(p), exist_ok=True)
     rec = dict(run_id='flow_test', status=status, reason='', step='flow', unit=name,
-               outputs=[{'class': 'sublst_x2_residual', 'path': q} for q in outputs])
+               outputs=[{'class': 'sublst_x2_residual', 'path': q, 'ctx': {'named': True}} for q in outputs])
     if key:
         rec['allow_key'] = key
     with open(p, 'w') as fh:
@@ -74,19 +79,38 @@ def _residuals(out, night=NIGHT, ks=(0, 1, 2)):
     return paths
 
 
-class _Cfg:
-    def __init__(self, key):
-        self.key = key
+class _Stubs:
+    """The per-hour key on the config; the exclusion gate (not excluded unless told) and the content tests (passing unless
+    told) stubbed - their own tests are theirs."""
+    def __init__(self, key=KEY, excluded=None, failing=(), raises=False):
+        self.key, self.excluded, self.failing, self.raises = key, excluded, set(failing), raises
+        self.tested = []
 
     def __enter__(self):
+        from exopipe.phase3.core import validate
+        from exopipe.phase3.core.record import Refusal
         from exopipe.phase3.lib.flow import steps_common as C
-        self.orig = C.cfg
+        from exopipe.phase3.lib.masters import sublst_nonmember as NM
+        self.orig = (C.cfg, NM._exclusion_gate, validate.run)
         C.cfg = lambda: types.SimpleNamespace(allow_key=self.key)
+
+        def gate(lst, sb, night):
+            if self.raises:
+                raise Refusal('G-M01: the two exclusion readers disagree')
+            return None, self.excluded
+        NM._exclusion_gate = gate
+
+        def run_tests(cls, path, **ctx):
+            self.tested.append((cls, path, ctx))
+            return [{'name': 'cards', 'passed': path not in self.failing}]
+        validate.run = run_tests
         return self
 
     def __exit__(self, *a):
+        from exopipe.phase3.core import validate
         from exopipe.phase3.lib.flow import steps_common as C
-        C.cfg = self.orig
+        from exopipe.phase3.lib.masters import sublst_nonmember as NM
+        C.cfg, NM._exclusion_gate, validate.run = self.orig
 
 
 def test_resource_errors_are_the_out_of_memory_lines_only():
@@ -100,6 +124,20 @@ def test_resource_errors_are_the_out_of_memory_lines_only():
         assert NMR.resource_errors([(4, ln)]) == [(4, ln)], ln
     for ln in ('ERROR: flow did not converge', 'ERROR: reference image all NaN', 'ERROR: shape mismatch (512, 512)'):
         assert NMR.resource_errors([(1, ln)]) == [], ln
+    work = tempfile.mkdtemp(dir=SCRATCH)
+    try:
+        assert NMR.oom_windows(errs, [0, 1, 2], work, NIGHT) == oom, 'no flow came back: every line counts'
+        open(NMR.flow_file(work, NIGHT, 0), 'wb').close()          # window 0 saved its flow after all
+        assert [k for k, _ in NMR.oom_windows(errs, [0, 1, 2], work, NIGHT)] == [1, 2]
+        for k in (1, 2):
+            open(NMR.flow_file(work, NIGHT, k), 'wb').close()
+        assert NMR.oom_windows(errs, [0, 1, 2], work, NIGHT) == [], 'every flow came back: no failure'
+        stray = [(None, 'ERROR: CUDA_ERROR_OUT_OF_MEMORY (pinned host buffer, retried)')]
+        assert NMR.oom_windows(stray, [0, 1, 2], work, NIGHT) == [], 'an unplaced line with every flow back'
+        os.remove(NMR.flow_file(work, NIGHT, 2))
+        assert NMR.oom_windows(stray, [0, 1, 2], work, NIGHT) == stray, 'an unplaced line with a flow missing'
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def test_perhour_done_stands_only_on_its_own_done_record_and_the_residuals():
@@ -107,7 +145,7 @@ def test_perhour_done_stands_only_on_its_own_done_record_and_the_residuals():
     out = tempfile.mkdtemp(dir=SCRATCH)
     try:
         run = types.SimpleNamespace(out_root=out, fresh=False)
-        with _Cfg(KEY):
+        with _Stubs() as stubs:
             assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) is None, 'no record'
             res = _residuals(out)
             for st in ('refused', 'error', 'no-input'):
@@ -134,9 +172,36 @@ def test_perhour_done_stands_only_on_its_own_done_record_and_the_residuals():
             run.fresh = True
             assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) is None, '--fresh'
             run.fresh = False
-        with _Cfg(None):
+            assert sorted(p for _c, p, _x in stubs.tested[-6:]) == sorted(res), 'every output content-tested'
+            assert all(c == 'sublst_x2_residual' and x == {'named': True} for c, _p, x in stubs.tested), 'the recorded ' \
+                'class and context'
+            log = os.path.join(out, f'{LST}_x2', 'logs', f'{LST}_{SB}.log')
+            os.makedirs(os.path.dirname(log), exist_ok=True)
+            with open(log, 'w') as fh:
+                fh.write(f'ALIGNED {LST} {SB} w0 2026-12-13 median_flow=0.1 px\n{NMR.INCOMPLETE} {SB} 2026-12-13: moved\n')
+            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) == why, 'another night\'s marker'
+            with open(log, 'a') as fh:
+                fh.write(f'{NMR.INCOMPLETE} {SB} {NIGHT}: earlier residuals moved aside\n')
+            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) is None, 'the night marked incomplete'
+            os.remove(log)
+            rp = _record(out, 'done', outputs=res)
+            rec = json.load(open(rp))
+            rec['injected'] = '--inject manifest.csv'
+            json.dump(rec, open(rp, 'w'))
+            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) is None, 'an injected run\'s record'
+            open(rp, 'w').write('{"status": "done", ')
+            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) is None, 'a record that cannot be read'
+            _record(out, 'done', outputs=res)
+            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) == why
+        with _Stubs(failing=[res[3]]):
+            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) is None, 'a residual fails its content test'
+        with _Stubs(excluded='N-1: excluded'):
+            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) is None, 'the night excluded since'
+        with _Stubs(raises=True):
+            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) is None, 'the exclusion readers disagree'
+        with _Stubs(key=None):
             assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) is None, 'not the per-hour key'
-        with _Cfg('flow:sublst:batch'):
+        with _Stubs(key='flow:sublst:batch'):
             assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) is None, 'another key'
     finally:
         shutil.rmtree(out, ignore_errors=True)
@@ -166,6 +231,29 @@ def test_stand_keeps_the_done_record():
         shutil.rmtree(out, ignore_errors=True)
 
 
+def test_run_stage_never_refines_a_standing_unit():
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import record
+    from exopipe.phase3.lib.flow import sublst_nonmember_refine as NMR
+    out = tempfile.mkdtemp(dir=SCRATCH)
+    orig = (NMR.night_units, NMR.refine_unit)
+    try:
+        _record(out, 'done', outputs=_residuals(out))               # 64 MHz done by the hour; 69 MHz has no record
+        refined = []
+        NMR.night_units = lambda run, args, lst, night, sbs, base: (list(sbs), [], 'test plan')
+        NMR.refine_unit = lambda u, args, run, lst, sb, night, base, files=(): refined.append(sb)
+        run = record.Run('flow', ['test'], out, CFG)
+        with _Stubs():
+            NMR.run_stage(types.SimpleNamespace(), run, [(LST, SB, [NIGHT]), (LST, '69MHz', [NIGHT])], out)
+        assert refined == ['69MHz'], refined
+        st = {u.name: u.status for u in run.units}
+        assert st == {NAME: 'skipped-valid', f'refine-nonmember_{LST}_69MHz_{NIGHT}': 'no-input'}, st   # opened: the stub
+        #                                                                         writes nothing, so its unit ends no-input
+    finally:
+        NMR.night_units, NMR.refine_unit = orig
+        shutil.rmtree(out, ignore_errors=True)
+
+
 def test_call_sites():
     src = open(os.path.join(REPO, 'exopipe', 'phase3', 'lib', 'flow', 'sublst_nonmember_refine.py')).read()
     body = src[src.index('\ndef run_stage(args, run, its, base):'):src.index('\ndef plan_stage(')]
@@ -177,7 +265,7 @@ def test_call_sites():
     assert 'stand(run, name, done, lst, sb)' in blk and 'run.unit(' not in blk, blk
     ru = src[src.index('\ndef refine_unit('):src.index('\ndef night_units(')]
     i_rc = ru.index('if res.rc not in tuple(fr.ALIGNER_OK_RC):')
-    i_oom = ru.index('oom = resource_errors(errs)')
+    i_oom = ru.index('oom = oom_windows(errs, ks, work, night)')
     i_lease = ru.index('lease = x2_lease(x2, lst, sb, u.name)')
     assert i_rc < i_oom < i_lease, 'the out-of-memory check after the exit-code check, before the write phase'
     oblk = ru[i_oom:ru.index('timing[\'aligner_and_lock\']', i_oom)]
@@ -188,7 +276,7 @@ def test_call_sites():
 
 TESTS = [test_resource_errors_are_the_out_of_memory_lines_only,
          test_perhour_done_stands_only_on_its_own_done_record_and_the_residuals, test_stand_keeps_the_done_record,
-         test_call_sites]
+         test_run_stage_never_refines_a_standing_unit, test_call_sites]
 
 
 def main():
