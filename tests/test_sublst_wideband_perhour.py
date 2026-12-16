@@ -826,15 +826,22 @@ def test_members_of_the_engine_log_must_be_the_group_stacks():
 def test_a_rerun_of_the_hours_own_unit_stands_on_its_unchanged_products():
     """The per-hour chain's rerun of its own wideband unit (allowance key frames:sublst:epoch) stands: skipped-valid, no
     engine call, its done record and its products' bytes and modification times untouched (11h 2026-12-12, 2026-12-16: the
-    rebuilt products' new modification times refused the hour's own done sub-LST search of Blue and Green). It runs again
-    under --fresh, when an input changed, when a product is gone, and outside the per-hour key."""
+    rebuilt products' new modification times refused the hour's own done sub-LST search of Blue and Green). A member's
+    refine input is the night's own refine record, so another night's refine rewriting the LST-wide log keeps the stand.
+    The unit runs again under --fresh, when the night's refine record changed, when a product is gone, fails its content
+    test or a file it did not write is in its directories (S-G12 then refuses), when a gate fails now, and outside the
+    per-hour key."""
+    from astropy.io import fits
+    from exopipe.phase3.lib.flow import sublst_nonmember_refine as RN
     from exopipe.phase3.lib.masters import tier_sublst as MT
     name = f'{LST}_wideband_{G}_{NIGHT}'
     with Root() as t:
         members_written(t)
         for sb in t.members:
             t.night_record(sb)
+            t.write_record('flow', RN.unit_name(LST, sb, NIGHT), 'done')
         rec = record.record_path(t.root, 'frames', name)
+        logs = os.path.join(t.root, f'{LST}_x2', 'logs')
 
         def state(u):
             outs = sorted(o['path'] for o in u.outputs)
@@ -844,23 +851,71 @@ def test_a_rerun_of_the_hours_own_unit_stands_on_its_unchanged_products():
             assert u.status == 'done' and len(t.calls) == 1, (why, u.status, u.reason, t.calls)
             return u
 
+        def stands(why):
+            s = only(t.run()[0], name)
+            assert s.status == 'skipped-valid' and not t.calls and "hour's own frames run" in s.reason, \
+                (why, s.status, s.reason)
+
         with Patch((FT, 'engine', wideband_engine(t)), (CFG, 'allow_key', MT.PERHOUR_KEY)):
             u = ran(only(t.run()[0], name), 'first run')
             assert len(u.outputs) == 10
+            rec_in = json.load(open(rec))['inputs']
+            assert all(record.record_path(t.root, 'flow', RN.unit_name(LST, sb, NIGHT)) in rec_in for sb in t.members)
+            assert not [p for p in rec_in if p.startswith(logs)], rec_in
             before = state(u)
-            s = only(t.run()[0], name)
-            assert s.status == 'skipped-valid' and not t.calls and "hour's own frames run" in s.reason, (s.status, s.reason)
+            stands('a rerun')
             assert state(u) == before, 'the stand wrote'
             u = ran(only(t.run(fresh=True)[0], name), '--fresh')
-            log = os.path.join(t.root, f'{LST}_x2', 'logs', f'{LST}_{t.members[1]}.log')
-            with open(log, 'a') as f:                      # a recorded input changed (still a complete refine log)
-                f.write('# rewritten\n')
-            u = ran(only(t.run()[0], name), 'an input changed')
-            assert only(t.run()[0], name).status == 'skipped-valid' and not t.calls
+            with open(os.path.join(logs, f'{LST}_{t.members[1]}.log'), 'a') as f:   # another night's refine (merge_log)
+                f.write(f'SUBLST-REFINE {LST} {t.members[1]} aligned=13 refused=0 refused_rule=0 refused_night=0\n')
+            stands("another night's refine rewrote the LST-wide log")
+            t.write_record('flow', RN.unit_name(LST, t.members[1], NIGHT), 'done', 'the night refined again')
+            u = ran(only(t.run()[0], name), "the night's own refine record changed")
+            stands('after the rerun')
             os.remove(product(t, G, 'V', 'pb'))
             ran(only(t.run()[0], name), 'a product gone')
+            st = product(t, G, 'I', 'stack')
+            with fits.open(st, memmap=False) as hd:
+                d, h = hd[0].data, hd[0].header.copy()
+            h['PRODNAME'] = 'not_a_stack_name'
+            fits.writeto(st, d, h, overwrite=True)
+            ran(only(t.run()[0], name), 'a product failing its content test')
+            part = os.path.join(os.path.dirname(st), 'leftover.part.fits')
+            open(part, 'w').close()
+            u = only(t.run()[0], name)
+            assert u.status == 'refused' and 'S-G12' in u.reason and not t.calls, (u.status, u.reason)
+            os.remove(part)         # the refusal replaced the done record: S-G12's remedy is --fresh
+            ran(only(t.run(fresh=True)[0], name), 'after the leftover is gone, --fresh')
         with Patch((FT, 'engine', wideband_engine(t))):      # an ordinary run (no per-hour key) never stands
             ran(only(t.run()[0], name), 'outside the per-hour key')
+            ran(only(t.run()[0], name), 'outside the per-hour key, again')
+        with Patch((FT, 'engine', wideband_engine(t)), (CFG, 'allow_key', MT.PERHOUR_KEY)):
+            ran(only(t.run()[0], name), 'back under the per-hour key: the last record is not the hour\'s own')
+            stands('back under the per-hour key, after its own run')
+            late = os.stat(os.path.join(logs, f'{LST}_{t.members[0]}.log')).st_mtime + 100
+            os.utime(product(t, t.members[0], 'I', 'stack'), (late, late))     # a gate fails now: arm A (stack newer)
+            u = only(t.run()[0], name)
+            assert u.status == 'refused' and 'arm A' in u.reason and not t.calls, (u.status, u.reason)
+
+
+def test_without_the_nights_refine_record_the_lst_wide_log_is_the_input():
+    """A member without a refine record of the night (LST-wide evidence): the LST-wide log is the recorded input, so a
+    rewrite of it runs the unit again."""
+    from exopipe.phase3.lib.masters import tier_sublst as MT
+    name = f'{LST}_wideband_{G}_{NIGHT}'
+    with Root() as t:
+        members_written(t)
+        for sb in t.members:
+            t.night_record(sb)
+        log = os.path.join(t.root, f'{LST}_x2', 'logs', f'{LST}_{t.members[1]}.log')
+        with Patch((FT, 'engine', wideband_engine(t)), (CFG, 'allow_key', MT.PERHOUR_KEY)):
+            u = only(t.run()[0], name)
+            assert u.status == 'done' and log in json.load(open(record.record_path(t.root, 'frames', name)))['inputs']
+            assert only(t.run()[0], name).status == 'skipped-valid' and not t.calls
+            with open(log, 'a') as f:
+                f.write('# rewritten\n')
+            u = only(t.run()[0], name)
+            assert u.status == 'done' and len(t.calls) == 1, (u.status, u.reason)
 
 
 def test_a_header_only_rewrite_keeps_the_data_bytes():
