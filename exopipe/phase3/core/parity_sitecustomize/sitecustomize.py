@@ -281,7 +281,9 @@ if _WR:
 # user owns ('dubious ownership'), a stall under Lustre load. With the parent's fallback policies in the environment (every
 # core.legacy.run child), the module is checked right after it loads, with the rule of record.code_identity_problems: the
 # value is a commit (7-40 hex digits) AND the tree it was resolved in (the directory holding exopipe/common/) is the top of
-# its own checkout - a copy inside another repository would stamp that repository's commit. Anything else reaches the site
+# its own checkout - a copy inside another repository would stamp that repository's commit. The top is found from the .git
+# entries above the module, not by running git a second time (_gt_toplevel: a fork of the loaded child fails for lack of
+# memory), and a GIT_DIR / GIT_WORK_TREE / GIT_COMMON_DIR in the environment refuses. Anything else reaches the site
 # fallbacks.GITTAG_FALLBACK under the parent's policy: 'refuse' (the ruled value) raises FallbackRefused at that import,
 # recorded for the parent (EXOPIPE3_FALLBACK_OUT: the unit refuses even when the child swallows the error); 'fallback'
 # (production's behavior, the parity file) counts it - once per process that loads the module - and the module keeps its
@@ -292,7 +294,49 @@ if os.environ.get('EXOPIPE3_FALLBACK_POLICY'):
     import importlib.abc as _iabc_g
     import importlib.util as _iutil_g
     import re as _re_g
-    import subprocess as _sp_g
+
+    _GT_GIT_ENV = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR')
+
+    def _gt_gitdir_ok(dot):
+        """Whether ``dot`` - a .git directory, or a .git file naming one (a linked worktree, a submodule) - is a git
+        directory by git's own test (setup.c is_git_directory): a HEAD file, and objects/ and refs/ in the directory or,
+        for a linked worktree, in the common directory its commondir file names."""
+        try:
+            gd = dot
+            if os.path.isfile(dot):
+                with open(dot) as fh:
+                    line = fh.readline().strip()
+                if not line.startswith('gitdir:'):
+                    return False
+                gd = line[len('gitdir:'):].strip()
+                gd = gd if os.path.isabs(gd) else os.path.join(os.path.dirname(dot), gd)
+            if not os.path.isfile(os.path.join(gd, 'HEAD')):
+                return False
+            common, cf = gd, os.path.join(gd, 'commondir')
+            if os.path.isfile(cf):
+                with open(cf) as fh:
+                    c = fh.read().strip()
+                common = c if os.path.isabs(c) else os.path.join(gd, c)
+            return os.path.isdir(os.path.join(common, 'objects')) and os.path.isdir(os.path.join(common, 'refs'))
+        except OSError:
+            return False
+
+    def _gt_toplevel(start):
+        """(top, '') - the top of the checkout `git -C start rev-parse` reads, by git's discovery: the nearest directory at
+        or above ``start`` holding a .git entry - else (None, why). Read with a few stat calls, NOT by running git: the
+        check runs inside the child right after its import, when the process may already hold its data, and a fork of a
+        large process fails under memory pressure (the 08h 2026-12-12 64 MHz stack refused on `[Errno 12] Cannot allocate
+        memory` from `git rev-parse --show-toplevel`, 2026-12-16). Stricter than git in one case: a .git entry that is not
+        a git directory refuses here, where git would look further up (a directory) and resolve an outer checkout."""
+        d = os.path.realpath(start)
+        while True:
+            dot = os.path.join(d, '.git')
+            if os.path.lexists(dot):
+                return (d, '') if _gt_gitdir_ok(dot) else (None, f'{dot} is not a git directory')
+            up = os.path.dirname(d)
+            if up == d:
+                return None, f'no .git at or above {start}'
+            d = up
 
     def _gt_problem(module):
         """'' when the loaded module's PIPELINE_GITTAG is its own code tree's commit, else why not."""
@@ -304,15 +348,13 @@ if os.environ.get('EXOPIPE3_FALLBACK_POLICY'):
         if not f:
             return f'GITTAG {g} in child process {pid} not checked: the module has no file, so no code tree'
         root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(f))))
-        try:                                    # Python 3.6 too: no capture_output / text
-            r = _sp_g.run(['git', '-C', root, 'rev-parse', '--show-toplevel'], stdout=_sp_g.PIPE, stderr=_sp_g.PIPE,
-                          universal_newlines=True, timeout=10)
-        except (OSError, _sp_g.SubprocessError) as e:
-            return f'GITTAG {g} in child process {pid} not checked against its code tree {root}: git failed ({e})'
-        top = r.stdout.strip()
-        if r.returncode != 0 or not top:
-            return (f'GITTAG {g} in child process {pid} not checked against its code tree {root}: git rev-parse '
-                    f'--show-toplevel exit {r.returncode}')
+        env = [k for k in _GT_GIT_ENV if os.environ.get(k)]
+        if env:                                 # git did not discover the checkout from the tree: it was told where it is
+            return (f'GITTAG {g} in child process {pid} not checked against its code tree {root}: {", ".join(env)} set '
+                    f'in its environment, so git read the repository named there, not the one holding the tree')
+        top, why = _gt_toplevel(os.path.dirname(os.path.abspath(f)))
+        if top is None:
+            return f'GITTAG {g} in child process {pid} not checked against its code tree {root}: {why}'
         if os.path.realpath(top) != os.path.realpath(root):
             return (f'GITTAG {g} in child process {pid} is the commit of the checkout {top}, not of its code tree {root} '
                     f'(a copy inside another repository)')
