@@ -501,7 +501,8 @@ class search_sublst(_Section):
                                             # enters a 10-minute product; SFP:56 (ruled 2026-10-08/10)
     FIT_STAT_FLOOR = '0.1'                  # arcsec; a fitted statistical error printed '0.0' is written as this and counted; SFP:131-134
     FIT_ON_CENTRE_PX = 0.01                 # px; F4: fitted positions within this of a pixel centre ...; SFP:57
-    FIT_ON_CENTRE_MAX_FRAC = 0.01           # ... at most this fraction of the fitted rows; SFP:57
+    FIT_ON_CENTRE_MAX_FRAC = 0.01           # ... at most this fraction of the fitted rows, or one row (core.fitting.on_centre_excess:
+                                            # one chance row in < 100 fitted rows never refuses); SFP:57
     # ---- pinned inputs of the V search's frozen FP gate (v110 reads them; search.md G2, K6) ----------------------------------
     V110_NULL_TRIALS = '/fast/gh/fp_artifact_investigation/null_trials_v4/null_trials.csv'   # node-local; missing = v110 crashes =
     V110_NULL_TRIALS_MD5 = 'f79e2487b18c5227d6b65be45c327abb'                                 # cell refused (fp_gate_v110.py:132,166-169)

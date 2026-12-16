@@ -571,7 +571,8 @@ def fitted_positions(path, **ctx):
         nf = int(s.get('fitted_rows') or 0)
         if s.get('refused'):
             msgs.append(f'summary records refusals {s["refused"]}')
-        if nf and int(s.get('fitted_on_pixel_centre') or 0) / nf > cfg.catalog_fitpos.ON_CENTRE_MAX_FRAC:
+        from exopipe.phase3.core.fitting import on_centre_excess
+        if on_centre_excess(int(s.get('fitted_on_pixel_centre') or 0), nf, cfg.catalog_fitpos.ON_CENTRE_MAX_FRAC):
             msgs.append(f'{s["fitted_on_pixel_centre"]} of {nf} fitted rows on a pixel centre')
     else:
         msgs.append('fit_positions_summary.json not found')

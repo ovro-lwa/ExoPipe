@@ -39,6 +39,15 @@ def _cfg():
     return CFG
 
 
+def on_centre_excess(on_centre, fitted, max_frac):
+    """True when too many fitted positions lie on a pixel centre: more than ``max_frac`` of the ``fitted`` rows, and more
+    than one row. A fitted position falls within 0.01 px of a pixel centre by chance about 0.03 per cent of the time
+    (sublst_fit_positions.py F4), so one such row among fewer than 100 fitted rows is chance, not a fit that snapped to
+    the pixel grid; from 100 fitted rows on, ``max_frac`` = 1 per cent allows that one row anyway. Shared by the sub-LST
+    search's F4 and the detection_positions / catalog fitpos content tests."""
+    return fitted > 0 and on_centre > max(1, max_frac * fitted)
+
+
 # =====================================================================================================================
 # Free 2-D Gaussian (the catalogue's fitter)
 # =====================================================================================================================

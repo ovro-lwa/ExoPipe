@@ -1915,7 +1915,7 @@ def fit_sidecar(root, label, out_dir, prev_dir=None, only_dates=None, nproc=None
     fp = [float(res[i]['fit_frac_px']) for i in res if res[i].get('fit_frac_px') not in ('', None)]
     on_ctr = sum(1 for x in fp if x < s.FIT_ON_CENTRE_PX)
     frac_on = on_ctr / len(fp) if fp else 0.0
-    if fp and frac_on > s.FIT_ON_CENTRE_MAX_FRAC:
+    if fitting.on_centre_excess(on_ctr, len(fp), s.FIT_ON_CENTRE_MAX_FRAC):
         bad.append(f'F4: {on_ctr} of {len(fp)} fitted rows ({100 * frac_on:.2f} per cent) within {s.FIT_ON_CENTRE_PX} px '
                    f'of a pixel centre')
     kinds, per_frame = {}, {}
