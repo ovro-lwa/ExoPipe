@@ -10,9 +10,12 @@ later step, or every hour once a later step's key enters - refused at the search
                'done' (a run holding the key); a refused or failed record, another key, no record, an unreadable record,
                --fresh or a run without the key give None
   preflight    stands (plan['stand'], gate epoch.searched_by_this_hour, nothing refused) only when EVERY window of the night
-               is in the published image ledger for that Stokes AND the unit's own done record exists; some windows there,
-               another key, --fresh or no record still refuse "already in the published attempt"; no window there goes on
-               to the later gates as before
+               is in the published image ledger for that Stokes AND the unit's own done record exists AND the night is
+               admitted now, no full search of the cell is newer, and the night's inputs (its residuals - V's and I's for
+               V -, the window Masters, the co-add files) are exactly the recorded ones with their fingerprints (PR 254
+               review); another night added to the tree, frames.csv or the code do not count. Some windows there, another
+               key, --fresh or no record still refuse "already in the published attempt"; the own record with a changed
+               night refuses so, saying why; no window there goes on to the later gates as before
   run_unit     a standing unit is planned again under the cell's lease, then recorded skipped-valid WITHOUT opening it:
                no record is written, no detect, no publish, the lease released; the dry run prints WOULD STAND
 
@@ -52,14 +55,16 @@ def _touch(p, text='x'):
     return p
 
 
-def _record(out, unit, status='done', key=TS.PERHOUR_KEY, raw=None):
+def _record(out, unit, status='done', key=TS.PERHOUR_KEY, raw=None, inputs=None, finished='2026-12-16T05:00:00Z',
+            run_id='search_hour_run'):
     p = os.path.join(out, '_records', 'search', f'{unit}.json')
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, 'w') as fh:
         if raw is not None:
             fh.write(raw)
         else:
-            rec = dict(run_id='search_hour_run', status=status, reason='', step='search', unit=unit)
+            rec = dict(run_id=run_id, status=status, reason='', step='search', unit=unit, finished=finished,
+                       inputs=inputs or {})
             if key:
                 rec['allow_key'] = key
             json.dump(rec, fh)
@@ -111,15 +116,23 @@ def _patched(*triples):
 
 
 def _cell(root, stokes, ledger_dates):
-    """The tree, co-add and published ledger of one cell under ``root`` (SUBLST_ROOT and --out); the ledger holds image rows
-    of ``ledger_dates`` for ``stokes`` and of every window for the other Stokes."""
+    """The tree (every night's I and V residuals, two window Masters, frames.csv), co-add and published ledger of one cell
+    under ``root`` (SUBLST_ROOT and --out); the ledger holds image rows of ``ledger_dates`` for ``stokes`` and of every
+    window for the other Stokes. Returns (unit, ledger, tree, coadd)."""
     c = TS.cfg()
     s = c.search_sublst
     arm = s.ARM
+    tree = os.path.join(TS.tree_root(arm), CELL)
+    for k in OTHER + WINDOWS:
+        for S in ('I', 'V'):
+            _touch(os.path.join(tree, 'subtracted', f'{k}_{S}_sub_{BAND}.fits'), f'{k} {S}')
+    for m in ('w0', 'w1'):
+        _touch(os.path.join(tree, 'bin_masters', f'{m}_{BAND}.fits'), m)
+    _touch(os.path.join(tree, 'frames.csv'), 'frames v1')
     coadd = os.path.join(TS.coadd_root(LST), CELL)
-    _touch(os.path.join(coadd, 'coadd_final', f'I_deep_Taper_R0_{BAND}.fits'))
-    _touch(os.path.join(coadd, 'coadd_final', f'V_deep_Taper_R0_{BAND}.fits'))
-    _touch(os.path.join(coadd, 'residuals_provisional.csv'))
+    _touch(os.path.join(coadd, 'coadd_final', f'I_deep_Taper_R0_{BAND}.fits'), 'I master')
+    _touch(os.path.join(coadd, 'coadd_final', f'V_deep_Taper_R0_{BAND}.fits'), 'V master')
+    _touch(os.path.join(coadd, 'residuals_provisional.csv'), 'table')
     pub = os.path.join(root, s.PUBLISH_SUBDIR.format(arm=arm), f'{CELL}_{stokes}')
     led = os.path.join(pub, 'transients', f'Run_{TS._label(LST, arm)}', 'v_deep_images.csv')
     os.makedirs(os.path.dirname(led), exist_ok=True)
@@ -131,21 +144,39 @@ def _cell(root, stokes, ledger_dates):
             w.writerow(dict(date=d, stokes=stokes, image=f'{d}.fits'))
         for d in OTHER + WINDOWS:
             w.writerow(dict(date=d, stokes=other, image=f'{d}.fits'))
-    return TS._unit_name(arm, CELL, stokes, NIGHT), led
+    return TS._unit_name(arm, CELL, stokes, NIGHT), led, tree, coadd
 
 
-def _preflight(root, stokes, ledger_dates, key=TS.PERHOUR_KEY, rec=None, fresh=False):
+def _recorded_inputs(tree, coadd, stokes):
+    """What the unit's done record lists: every file of the tree (all nights), the co-add files, the V tables for V, and a
+    code file of the run's own code tree (gone now: a retry runs other code) - fingerprinted as the run did."""
+    from exopipe.phase3.core import record
+    s = TS.cfg().search_sublst
+    paths = [os.path.join(dp, f) for dp, _d, fs in os.walk(tree) for f in fs]
+    paths += [os.path.join(dp, f) for dp, _d, fs in os.walk(coadd) for f in fs]
+    if stokes == 'V':
+        paths += [s.V110_NULL_TRIALS, s.V110_PA_NULL]
+    fps = {os.path.normpath(q): record.fingerprint(q) for q in paths}
+    fps['/nonexistent/jobs/_code/0000000/exopipe/phase3/lib/search/deep_search.py'] = {'size': 1, 'mtime_ns': 1}
+    return fps
+
+
+def _preflight(root, stokes, ledger_dates, key=TS.PERHOUR_KEY, rec=None, fresh=False, excluded=(), mutate=None):
     """preflight of the per-hour unit of (CELL, stokes, NIGHT) under a run holding ``key``; ``rec``: kwargs of the unit's
-    last record (None: no record). The later gates stop at a stand-in base_size_refusal ('LATER-GATES')."""
+    last record (None: no record; its inputs are the files as they are when it is written); ``excluded``: nights excluded
+    now; ``mutate(root, tree, coadd, stokes)``: a change made after the record. The later gates stop at a stand-in
+    base_size_refusal ('LATER-GATES')."""
     from exopipe.phase3.core import exclusions
     from exopipe.phase3.lib.masters import sublst_nonmember as NM
     from exopipe.phase3.lib.search import deep_step
-    ex = types.SimpleNamespace(admitted=lambda lst, band, nights: list(nights),
-                               excluded_constituents=lambda lst, band, nights: [])
+    ex = types.SimpleNamespace(admitted=lambda lst, band, nights: [n for n in nights if n not in excluded],
+                               excluded_constituents=lambda lst, band, nights: [n for n in nights if n in excluded])
     with _Cfg(key, root):
-        unit, led = _cell(root, stokes, ledger_dates)
+        unit, led, tree, coadd = _cell(root, stokes, ledger_dates)
         if rec is not None:
-            _record(root, unit, **rec)
+            _record(root, unit, **dict(dict(inputs=_recorded_inputs(tree, coadd, stokes)), **rec))
+        if mutate:
+            mutate(root, tree, coadd, stokes)
         run = types.SimpleNamespace(out_root=root, fresh=fresh, step='search', dry_run=False)
         with _patched((TS, '_windows', lambda t, b, S: OTHER + WINDOWS),
                       (TS, '_cards', lambda p, *k: {'COADDOP': TS.cfg().search_sublst.MASTER_GEN}),
@@ -154,6 +185,31 @@ def _preflight(root, stokes, ledger_dates, key=TS.PERHOUR_KEY, rec=None, fresh=F
                       (deep_step, 'base_size_refusal', lambda *a, **k: 'LATER-GATES')):
             plan = TS.preflight(types.SimpleNamespace(sublst_arm=None), run, CELL, LST, BAND, stokes, NIGHT)
     return plan, unit, led
+
+
+def _rewrite(path, text='rewritten'):
+    with open(path, 'w') as fh:
+        fh.write(text)
+
+
+def _night_residual(S, k=1):
+    return lambda root, tree, coadd, stokes: _rewrite(os.path.join(tree, 'subtracted', f'{WINDOWS[k]}_{S}_sub_{BAND}.fits'))
+
+
+def _full_record(finished):
+    def m(root, tree, coadd, stokes):
+        _record(root, TS._unit_name(TS.cfg().search_sublst.ARM, CELL, stokes), run_id='search_full_run', key=None,
+                finished=finished)
+    return m
+
+
+def _unrelated(root, tree, coadd, stokes):
+    """Another per-hour item of the LST adds its night to the tree, frames.csv changes, an earlier night's residual and a
+    code file of the run are different: none is the night's."""
+    for S in ('I', 'V'):
+        _touch(os.path.join(tree, 'subtracted', f'2026-12-30T00_{S}_sub_{BAND}.fits'), 'a later night')
+    _rewrite(os.path.join(tree, 'frames.csv'), 'frames v2')
+    _rewrite(os.path.join(tree, 'subtracted', f'{OTHER[0]}_{stokes}_sub_{BAND}.fits'))
 
 
 def test_own_done_rules():
@@ -184,28 +240,44 @@ def test_own_done_rules():
 
 def test_preflight_stands_only_with_every_window_and_the_own_record():
     for stokes in ('I', 'V'):
+        if stokes == 'V':
+            s = TS.cfg().search_sublst
+            if not all(os.path.exists(p) for p in (s.V110_NULL_TRIALS, s.V110_PA_NULL)):
+                continue                        # off the cluster: the V tables are not there
         cases = [
-            # (ledger windows of the night for this Stokes, key of the run, the unit's record, --fresh) -> outcome
-            (WINDOWS, TS.PERHOUR_KEY, {}, False, 'stand'),
-            (WINDOWS, TS.PERHOUR_KEY, None, False, 'dup'),                      # published without a done record
-            (WINDOWS, TS.PERHOUR_KEY, {'status': 'refused'}, False, 'dup'),
-            (WINDOWS, TS.PERHOUR_KEY, {'key': 'search:deep:epoch'}, False, 'dup'),
-            (WINDOWS, TS.PERHOUR_KEY, {}, True, 'dup'),                         # --fresh never stands
-            (WINDOWS, 'frames:sublst:epoch', {}, False, 'dup'),                 # a run without the key
-            (WINDOWS[:2], TS.PERHOUR_KEY, {}, False, 'dup'),                    # some of the night's windows only
-            ([], TS.PERHOUR_KEY, {}, False, 'later'),                           # none: judged as a first search
+            # (ledger windows of the night for this Stokes, key of the run, the unit's record, --fresh, excluded nights,
+            #  a change after the record) -> outcome
+            (WINDOWS, TS.PERHOUR_KEY, {}, False, (), None, 'stand'),
+            (WINDOWS, TS.PERHOUR_KEY, {}, False, (), _unrelated, 'stand'),      # other nights, frames.csv, code
+            (WINDOWS, TS.PERHOUR_KEY, {}, False, (), _full_record('2026-12-15T00:00:00Z'), 'stand'),  # an older full run
+            (WINDOWS, TS.PERHOUR_KEY, None, False, (), None, 'dup'),            # published without a done record
+            (WINDOWS, TS.PERHOUR_KEY, {'status': 'refused'}, False, (), None, 'dup'),
+            (WINDOWS, TS.PERHOUR_KEY, {'key': 'search:deep:epoch'}, False, (), None, 'dup'),
+            (WINDOWS, TS.PERHOUR_KEY, {}, True, (), None, 'dup'),               # --fresh never stands
+            (WINDOWS, 'frames:sublst:epoch', {}, False, (), None, 'dup'),       # a run without the key
+            (WINDOWS[:2], TS.PERHOUR_KEY, {}, False, (), None, 'dup'),          # some of the night's windows only
+            ([], TS.PERHOUR_KEY, {}, False, (), None, 'later'),                 # none: judged as a first search
+            # the PR 254 review: the published rows are the night's search only while its inputs are as searched
+            (WINDOWS, TS.PERHOUR_KEY, {}, False, (NIGHT,), None, f'{NIGHT} is excluded now'),
+            (WINDOWS, TS.PERHOUR_KEY, {}, False, (), _night_residual(stokes), 'changed since the hour'),
+            (WINDOWS, TS.PERHOUR_KEY, {}, False, (), _night_residual('I' if stokes == 'V' else 'V', 3),
+             'changed since the hour' if stokes == 'V' else 'stand'),           # V reads the night's I residuals; I not V's
+            (WINDOWS, TS.PERHOUR_KEY, {}, False, (), lambda r, t, c, S: os.remove(
+                os.path.join(t, 'subtracted', f'{WINDOWS[0]}_{S}_sub_{BAND}.fits')), 'inputs differ'),
+            (WINDOWS, TS.PERHOUR_KEY, {}, False, (), lambda r, t, c, S: _touch(
+                os.path.join(t, 'bin_masters', f'w2_{BAND}.fits')), 'inputs differ'),     # a window Master installed
+            (WINDOWS, TS.PERHOUR_KEY, {}, False, (), lambda r, t, c, S: _rewrite(
+                os.path.join(c, 'coadd_final', f'V_deep_Taper_R0_{BAND}.fits')), 'changed since the hour'),
+            (WINDOWS, TS.PERHOUR_KEY, {}, False, (), lambda r, t, c, S: _touch(
+                os.path.join(c, 'coadd_final', f'PB_deep_{BAND}.fits')), 'inputs differ'),  # a co-add file appeared
+            (WINDOWS, TS.PERHOUR_KEY, {}, False, (), _full_record('2026-12-16T06:00:00Z'), 'is newer than'),
         ]
-        for ledger, key, rec, fresh, want in cases:
-            if stokes == 'V':
-                from exopipe.phase3.lib.search import tier_sublst as _ts
-                s = _ts.cfg().search_sublst
-                paths = (s.V110_NULL_TRIALS, s.V110_PA_NULL)
-                if not all(os.path.exists(p) for p in paths):    # off the cluster: the V tables are not there
-                    continue
+        for ledger, key, rec, fresh, excluded, mutate, want in cases:
             d = _scratch()
             try:
-                plan, unit, led = _preflight(d, stokes, ledger, key=key, rec=rec, fresh=fresh)
-                tag = (stokes, ledger, key, rec, fresh)
+                plan, unit, led = _preflight(d, stokes, ledger, key=key, rec=rec, fresh=fresh, excluded=excluded,
+                                             mutate=mutate)
+                tag = (stokes, len(ledger), key, rec, fresh, excluded, getattr(mutate, '__name__', mutate), want)
                 gates = {g[0]: g for g in plan['gates']}
                 if want == 'stand':
                     assert plan['stand'] and not plan['refuse'] and not plan['noinput'], (tag, plan['refuse'])
@@ -215,9 +287,13 @@ def test_preflight_stands_only_with_every_window_and_the_own_record():
                     assert not plan['stand'] and 'already in the published attempt' in (plan['refuse'] or ''), \
                         (tag, plan['refuse'])
                     assert not gates['epoch.not_yet_searched'][1] and 'epoch.searched_by_this_hour' not in gates, tag
-                else:
+                elif want == 'later':
                     assert not plan['stand'] and plan['refuse'] == 'LATER-GATES', (tag, plan['refuse'])
                     assert gates['epoch.not_yet_searched'][1], tag
+                else:                           # the own done record, but the night no longer stands: refused, saying why
+                    r = plan['refuse'] or ''
+                    assert not plan['stand'] and 'already in the published attempt' in r and want in r, (tag, r)
+                    assert 'search_hour_run' in r and not gates['epoch.searched_by_this_hour'][1], tag
             finally:
                 shutil.rmtree(d, ignore_errors=True)
 
