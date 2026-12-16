@@ -587,6 +587,26 @@ def _inputs(a, plan_files):
     return sorted(p for p in set(a['inputs']) | set(plan_files) | {TS.cfg().paths.DATA_DECISIONS} if os.path.exists(p))
 
 
+def stand_gates(run, root, lst, cell, sb, stokes, how, plan_files):
+    """The unit's own gates before it writes, in its order (N-1 the night excluded, the night a Master member, assess:
+    N-3 .. N-8 including an excluded weighted constituent of an installed window Master, N-7 no window to subtract), for
+    tier_sublst.perhour_done: (refusal or None, the input paths the unit would record). A window Master installed since the
+    hour's run adds an input, so the unit runs."""
+    night = cell.split('_', 1)[1]
+    ex, why = _exclusion_gate(lst, sb, night)
+    if why:
+        return why, []
+    member = master_member(root, lst, sb, night)
+    if member:
+        return member_why(lst, night, sb, member), []
+    a = assess(run, root, lst, cell, sb, stokes, how, ex)
+    if a['refuse']:
+        return a['refuse'], []
+    if not any(it['refuse'] is None for it in a['items']):
+        return f'N-7: {cell} {sb}: no window of the night has an installed window Master', []
+    return None, _inputs(a, plan_files)
+
+
 def _unit(run, opts, root, lst, cell, sb, stokes, plan_files, how):
     night = cell.split('_', 1)[1]
     name = unit_name(lst, night, sb)
@@ -604,7 +624,7 @@ def _unit(run, opts, root, lst, cell, sb, stokes, plan_files, how):
     if run.upstream_refused(name, lst=lst, cell=cell, subband=sb):   # refused upstream (core/record.py)
         return
     if TS.perhour_stand(run, opts, name, lambda: _earlier(root, lst, cell, sb, stokes), [f'{night}/{sb}'],
-                        lambda: _exclusion_gate(lst, sb, night)[1],
+                        lambda: stand_gates(run, root, lst, cell, sb, stokes, how, plan_files),
                         lst=lst, cell=cell, subband=sb, stokes=list(stokes), stage=STAGE, stack_evidence=how):
         return                                                      # the hour's own run made them (a chain retry)
     with run.unit(name, lst=lst, cell=cell, subband=sb, stokes=list(stokes), stage=STAGE, stack_evidence=how) as u:
@@ -742,10 +762,15 @@ def stage_nonmember(run, opts, sel, root, planned_now=False):
                                                      admitted=[f'{night}/{sb}'])[0]):
                             TS.say(f'    {unit_name(lst, night, sb)}: valid by its record, WOULD BE SKIPPED (--resume)')
                             continue                         # what the real run does (tier_sublst.resume_skip)
-                        if not why and old and TS.perhour_done(run, opts, unit_name(lst, night, sb), old,
-                                                               [f'{night}/{sb}'], lambda: _exclusion_gate(lst, sb, night)[1]):
+                        try:                                 # what the real run does (tier_sublst.perhour_stand)
+                            stands = bool(not why and old and TS.perhour_done(
+                                run, opts, unit_name(lst, night, sb), old, [f'{night}/{sb}'],
+                                lambda: stand_gates(run, root, lst, c, sb, st, how, files)))
+                        except Exception:                    # noqa: BLE001 - a failed read: the real run runs the unit too
+                            stands = False
+                        if stands:
                             TS.say(f'    {unit_name(lst, night, sb)}: done by the hour\'s own run, WOULD STAND')
-                            continue                         # what the real run does (tier_sublst.perhour_stand)
+                            continue
                         if not why and old and not (opts.fresh and opts.supersede):
                             why = f'N-11 (G-S01): {len(old)} residual(s) of an earlier run, e.g. {old[0]} (no --fresh --supersede)'
                     except Refusal as e:

@@ -8,20 +8,26 @@ finished, and on the rerun each would refuse at G-S01 (products of an earlier ru
 written over its done record.
 
   1. perhour_done: a unit stands only under the per-hour key (not --fresh) when its last record is this
-     step's own 'done' under that key, of the same kind (injected or ordinary), the night is not excluded now, every
-     recorded input has its recorded fingerprint (data_decisions.csv aside: the exclusion reader reads it now), the admitted
-     set is the same, the unit's products on disk are exactly its recorded outputs and each passes its content tests with
-     its recorded context (a dry run's planner gets the same answer); no record, an unreadable record, a refused record,
-     another key on the run or the record, --fresh, an injected record, an excluded night (or an exclusion reader that refuses), a changed input, another
-     admitted set, a missing or an extra product, a record without outputs and a failed content test all run
+     step's own 'done' under that key, of the same kind (injected or ordinary), with no newer record of it under the
+     other step that records these units (a batch `masters` run), its own gates pass now (``now``), the inputs it would
+     record now are exactly its recorded inputs and each has its recorded fingerprint (data_decisions.csv aside: ``now``
+     reads its rows), the admitted set is the same, the unit's products on disk are exactly its recorded outputs and each
+     passes its content tests with its recorded context (a dry run's planner gets the same answer); no record, an
+     unreadable record, a refused record, another key on the run or the record, --fresh, an injected record, a newer batch
+     record, a gate that refuses now (or raises Refusal: the exclusion readers disagree), an input more or fewer (a Master
+     installed since), a changed input, another admitted set, a missing or an extra product, a record without outputs and
+     a failed content test all run
   2. stack_on_disk lists exactly the stack unit's products (windows, _nframes, _pb, admission, Stokes I flux record) and
      not the non-member residuals or the log beside them
   3. perhour_stand records the unit skipped-valid without opening it: its done record is byte-identical afterwards, the
      space gate is not consulted and the run exits done; a failed read (on_disk raising) means the unit runs, and a dry
      run never stands a unit
   4. _stack_unit and the non-member _unit, run for real with their engines stubbed: a standing unit is never opened (no
-     record, no assessment), the other is opened and decided by its own gates; the call sits after the upstream-refusal
-     guard and before the unit is opened in both
+     record), the other is opened and decided by its own gates; the call sits after the upstream-refusal guard and before
+     the unit is opened in both, and both dry-run planners ask perhour_done with the same gates as the real run
+  5. stack_gates_now and sublst_nonmember.stand_gates: a gate that refuses now (a missing input, the night excluded, a
+     weighted constituent of a window Master excluded since: N-8, the night now a Master member) or a Master installed
+     since (an input more) keeps a done unit from standing - it is opened and refused by its own gate, as before
 """
 import inspect
 import json
@@ -111,11 +117,12 @@ def _stack_products(root, sb=SB, ks=(0, 1, 2)):
     return sorted(out)
 
 
-def _record(root, name, status='done', key=KEY, outputs=(), inputs=None, admitted=None, injected=None):
+def _record(root, name, status='done', key=KEY, outputs=(), inputs=None, admitted=None, injected=None, step='frames',
+            finished='2026-12-16T05:00:00Z'):
     from exopipe.phase3.core import record
-    p = os.path.join(root, '_records', 'frames', f'{name}.json')
+    p = os.path.join(root, '_records', step, f'{name}.json')
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    rec = dict(run_id='frames_test', status=status, reason='', step='frames', unit=name,
+    rec = dict(run_id=f'{step}_test', status=status, reason='', step=step, unit=name, finished=finished,
                inputs={q: record.fingerprint(q) for q in (inputs or ())},
                admitted=admitted if admitted is not None else [f'{NIGHT}/{SB}'],
                outputs=[{'class': 'sublst_window', 'path': q, 'ctx': {'master': 'm.fits'}} for q in outputs])
@@ -129,6 +136,7 @@ def _record(root, name, status='done', key=KEY, outputs=(), inputs=None, admitte
 
 
 def test_perhour_done_rules():
+    from exopipe.phase3.core.record import Refusal
     from exopipe.phase3.lib.masters import tier_sublst as TS
     root = tempfile.mkdtemp(dir=SCRATCH)
     try:
@@ -139,8 +147,8 @@ def test_perhour_done_rules():
         opts = types.SimpleNamespace(fresh=False)
         adm = [f'{NIGHT}/{SB}']
 
-        def done(on_disk=None, admitted=adm, excluded=lambda: False):
-            return TS.perhour_done(run, opts, name, prods if on_disk is None else on_disk, admitted, excluded)
+        def done(on_disk=None, admitted=adm, now=lambda: (None, [cube, dd])):
+            return TS.perhour_done(run, opts, name, prods if on_disk is None else on_disk, admitted, now)
 
         with _Stubs(dd=dd) as stubs:
             assert done() is None, 'no record'
@@ -158,9 +166,22 @@ def test_perhour_done_rules():
             assert done(on_disk=prods[1:]) is None, 'a product missing on disk'
             assert done(on_disk=prods + [os.path.join(root, 'extra.fits')]) is None, 'an extra product on disk'
             assert done(admitted=[f'{NIGHT}/{SB}', f'2026-12-13/{SB}']) is None, 'another admitted set'
-            assert done(excluded=lambda: True) is None, 'the night excluded since'
+            assert done(now=lambda: ('N-1: excluded', [])) is None, 'the night excluded since'
+            assert done(now=lambda: ('N-8: a weighted constituent of the w1 Master is excluded', [cube, dd])) is None, 'N-8'
+
+            def refusal():
+                raise Refusal('G-M01: the two exclusion readers disagree')
+            assert done(now=refusal) is None, 'a gate raising Refusal'
+            master = _touch(os.path.join(root, 'in', 'master_w1.fits'))
+            assert done(now=lambda: (None, [cube, dd, master])) is None, 'a Master installed since: an input more'
+            assert done(now=lambda: (None, [cube])) is None, 'an input fewer'
             _touch(dd, 'x,y\n')
-            assert done() == why, 'data_decisions.csv changed: the exclusion reader decides, not its fingerprint'
+            assert done() == why, 'data_decisions.csv changed: the gates read it now, not its fingerprint'
+            _record(root, name, step='masters', finished='2026-12-16T04:00:00Z', outputs=prods)
+            assert done() == why, 'an older batch record'
+            _record(root, name, step='masters', finished='2026-12-16T06:00:00Z', outputs=prods)
+            assert done() is None, 'a newer batch record (a restack): the hour\'s record is not the unit\'s record'
+            os.unlink(os.path.join(root, '_records', 'masters', f'{name}.json'))
             _touch(cube, 'changed')
             assert done() is None, 'an input changed'
             _record(root, name, outputs=prods, inputs=[cube, dd])
@@ -185,7 +206,7 @@ def test_perhour_done_rules():
             assert done() is None, 'a product fails its content test'
         with _Stubs(dd=dd, raises=True):
             from exopipe.phase3.lib.masters import sublst_nonmember as NM
-            assert done(excluded=lambda: NM._exclusion_gate(LST, SB, NIGHT)[1]) is None, 'the exclusion readers disagree'
+            assert done(now=lambda: (NM._exclusion_gate(LST, SB, NIGHT)[1], [cube, dd])) is None, 'the readers disagree'
         for key in (None, 'flow:sublst:epoch'):
             with _Stubs(key=key, dd=dd):
                 assert done() is None, f'run key {key}'
@@ -229,12 +250,12 @@ def test_stand_keeps_the_done_record():
         with _Stubs():
             def boom():
                 raise OSError('Lustre read failed')
-            assert TS.perhour_stand(run, opts, name, boom, [f'{NIGHT}/{SB}'], lambda: False) is False, 'a failed read'
+            assert TS.perhour_stand(run, opts, name, boom, [f'{NIGHT}/{SB}'], lambda: (None, [])) is False, 'a failed read'
             run.dry_run = True
-            assert TS.perhour_stand(run, opts, name, lambda: prods, [f'{NIGHT}/{SB}'], lambda: False) is False, 'dry run'
+            assert TS.perhour_stand(run, opts, name, lambda: prods, [f'{NIGHT}/{SB}'], lambda: (None, [])) is False, 'dry run'
             run.dry_run = False
             assert run.units == []
-            assert TS.perhour_stand(run, opts, name, lambda: prods, [f'{NIGHT}/{SB}'], lambda: False,
+            assert TS.perhour_stand(run, opts, name, lambda: prods, [f'{NIGHT}/{SB}'], lambda: (None, []),
                                     lst=LST, subband=SB, stage='stack') is True
         [u] = run.units
         assert u.status == 'skipped-valid' and 'frames_test' in u.reason, (u.status, u.reason)
@@ -254,13 +275,15 @@ def test_stack_unit_never_opens_a_standing_unit():
     names = ('script', 'pins_ok', 'solar_audit_path', 'master_path', 'frozen_weights', 'run_engine')
     orig = {n: getattr(TS, n) for n in names}
     try:
-        _record(root, TS.stack_unit_name(LST, NIGHT, SB), outputs=_stack_products(root))   # 64 MHz done; 69 MHz no record
         engine = []
         TS.script = lambda n: os.path.join(root, 'no_such', f'{n}.py')
         TS.pins_ok = lambda: ([], [])
         TS.solar_audit_path = lambda: os.path.join(root, 'no_such', 'solar.csv')
-        TS.master_path = lambda lst, sb: os.path.join(root, 'no_such', f'master_{sb}.fits')
-        TS.frozen_weights = lambda lst, sb: os.path.join(root, 'no_such', f'weights_{sb}.csv')
+        TS.master_path = lambda lst, sb: os.path.join(root, 'in', f'master_{sb}.fits')
+        TS.frozen_weights = lambda lst, sb: os.path.join(root, 'in', f'weights_{sb}.csv')
+        cubes, master, weights = TS.stack_inputs(LST, CELL, SB, croot)
+        ins = [_touch(p) for p in cubes + [master, weights]]                              # 64 MHz's inputs only
+        _record(root, TS.stack_unit_name(LST, NIGHT, SB), outputs=_stack_products(root), inputs=ins)   # 69 MHz: no record
         TS.run_engine = lambda *a, **k: engine.append(a) or ('refused', 'stub', None)
         run = record.Run('frames', ['test'], root, CFG)
         with _Stubs():
@@ -285,22 +308,74 @@ def test_nonmember_unit_never_opens_a_standing_unit():
     root = tempfile.mkdtemp(dir=SCRATCH)
     orig = (NM.master_member, NM.assess)
     try:
-        res = sorted(_touch(os.path.join(root, LST, CELL, SB, S, f'sublst_{CELL}_{SB}_{S}_w{k}_resid_loo.fits'))
-                     for S in ('I', 'V') for k in (0, 1, 2))
-        _record(root, NM.unit_name(LST, NIGHT, SB), outputs=res)                     # 64 MHz done; 69 MHz no record
+        dd = _touch(os.path.join(root, 'in', 'data_decisions.csv'))
+        m1 = _touch(os.path.join(root, 'in', 'master_w1.fits'))
+        res = {}
+        for sb in (SB, '73MHz', '78MHz'):                                  # done by the hour's own run; 69 MHz: no record
+            res[sb] = sorted(_touch(os.path.join(root, LST, CELL, sb, S, f'sublst_{CELL}_{sb}_{S}_w{k}_resid_loo.fits'))
+                             for S in ('I', 'V') for k in (0, 1, 2))
+            _record(root, NM.unit_name(LST, NIGHT, sb), outputs=res[sb], inputs=[m1, dd], admitted=[f'{NIGHT}/{sb}'])
+        m2 = _touch(os.path.join(root, 'in', 'master_w2.fits'))
         assessed = []
+        now = {SB: (None, [m1]),                                           # stands
+               '69MHz': ('N-3: stub', [m1]),                               # no record: opened, its own gate
+               '73MHz': ('N-8: a weighted constituent of the w1 Master is excluded now', [m1]),   # excluded since
+               '78MHz': (None, [m1, m2])}                                  # a window Master installed since
         NM.master_member = lambda root, lst, sb, night: None
         NM.assess = lambda run, root, lst, cell, sb, stokes, how, ex: assessed.append(sb) or dict(
-            inputs=[], notes=[], refuse='N-3: stub', items=[])
+            inputs=now[sb][1], notes=[], refuse=now[sb][0], items=[{'refuse': None, 'resid': 'x', 'gate': None}])
         run = record.Run('frames', ['test'], root, CFG)
-        with _Stubs():
-            for sb in (SB, '69MHz'):
+        with _Stubs(dd=dd):
+            for sb in (SB, '69MHz', '73MHz', '78MHz'):
                 NM._unit(run, TS.Opts(), root, LST, CELL, sb, ('I', 'V'), [], 'record')
-        st = {u.name: (u.status, u.reason[:8]) for u in run.units}
-        assert st == {NM.unit_name(LST, NIGHT, SB): ('skipped-valid', 'done by '),
-                      NM.unit_name(LST, NIGHT, '69MHz'): ('refused', 'N-3: stu')}, st
-        assert assessed == ['69MHz'], assessed
-        assert all(os.path.exists(p) for p in res), 'the residuals stay'
+        st = {u.name: (u.status, u.reason[:6]) for u in run.units}
+        assert st == {NM.unit_name(LST, NIGHT, SB): ('skipped-valid', 'done b'),
+                      NM.unit_name(LST, NIGHT, '69MHz'): ('refused', 'N-3: s'),
+                      NM.unit_name(LST, NIGHT, '73MHz'): ('refused', 'N-8: a'),
+                      NM.unit_name(LST, NIGHT, '78MHz'): ('refused', 'G-S01:')}, st       # its own gates, as before
+        assert assessed == [SB, '69MHz', '73MHz', '73MHz', '78MHz', '78MHz'], assessed    # the standing one: gates only
+        assert all(os.path.exists(p) for p in res[SB]), 'the standing unit\'s residuals stay'
+    finally:
+        NM.master_member, NM.assess = orig
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_gates_now():
+    from exopipe.phase3.lib.masters import sublst_nonmember as NM
+    from exopipe.phase3.lib.masters import tier_sublst as TS
+    root = tempfile.mkdtemp(dir=SCRATCH)
+    orig = (NM.master_member, NM.assess)
+    try:
+        cubes = [os.path.join(root, f'cube_{S}.fits') for S in ('I', 'V')]
+        master, weights = os.path.join(root, 'master.fits'), os.path.join(root, 'weights.csv')
+        script = os.path.join(root, 'no_such_script.py')
+        ins = cubes + [master, weights, script]
+        with _Stubs():
+            why, _ = TS.stack_gates_now(LST, SB, NIGHT, cubes, master, weights, ins)
+            assert why.startswith('G-S04: missing input') and '4 missing' in why, why
+            for p in cubes + [master, weights]:
+                _touch(p)
+            assert TS.stack_gates_now(LST, SB, NIGHT, cubes, master, weights, ins) == (None, cubes + [master, weights])
+        with _Stubs(excluded=True):
+            why, _ = TS.stack_gates_now(LST, SB, NIGHT, cubes, master, weights, ins)
+            assert why.startswith('G-S04') and 'excluded' in why, why
+        dd = _touch(os.path.join(root, 'data_decisions.csv'))
+        plan = _touch(os.path.join(root, 'plan.txt'))
+        a = {'refuse': None, 'items': [{'refuse': None}], 'inputs': [master, os.path.join(root, 'gone.fits')]}
+        NM.assess = lambda *args: a
+        NM.master_member = lambda root, lst, sb, night: None
+        with _Stubs(dd=dd):
+            assert NM.stand_gates(None, root, LST, CELL, SB, ('I', 'V'), 'record', [plan]) == (None, sorted([master, plan, dd]))
+            NM.master_member = lambda root, lst, sb, night: [('I', 1, 0.5)]
+            why, _ = NM.stand_gates(None, root, LST, CELL, SB, ('I', 'V'), 'record', [plan])
+            assert why, 'the night a Master member now'
+            NM.master_member = lambda root, lst, sb, night: None
+            a['refuse'] = 'N-8: a weighted constituent is excluded'
+            assert NM.stand_gates(None, root, LST, CELL, SB, ('I', 'V'), 'record', [plan])[0] == a['refuse']
+            a['refuse'], a['items'] = None, [{'refuse': 'N-7: no Master'}]
+            assert NM.stand_gates(None, root, LST, CELL, SB, ('I', 'V'), 'record', [plan])[0].startswith('N-7')
+        with _Stubs(dd=dd, excluded=True):
+            assert NM.stand_gates(None, root, LST, CELL, SB, ('I', 'V'), 'record', [plan])[0] == 'N-1: excluded'
     finally:
         NM.master_member, NM.assess = orig
         shutil.rmtree(root, ignore_errors=True)
@@ -309,16 +384,22 @@ def test_nonmember_unit_never_opens_a_standing_unit():
 def test_call_sites():
     from exopipe.phase3.lib.masters import sublst_nonmember as NM
     from exopipe.phase3.lib.masters import tier_sublst as TS
-    for fn, call in ((TS._stack_unit, 'if perhour_stand(run, opts, name, lambda: stack_on_disk('),
-                     (NM._unit, 'if TS.perhour_stand(run, opts, name, lambda: _earlier(')):
+    for fn, call, gates in ((TS._stack_unit, 'if perhour_stand(run, opts, name, lambda: stack_on_disk(', 'stack_gates_now('),
+                            (NM._unit, 'if TS.perhour_stand(run, opts, name, lambda: _earlier(', 'stand_gates(')):
         src = inspect.getsource(fn)
         i_up, i_st, i_open = src.index('run.upstream_refused(name'), src.index(call), src.index('with run.unit(name')
         assert i_up < i_st < i_open, (fn.__name__, i_up, i_st, i_open)
         assert src.count('perhour_stand(') == 1, fn.__name__
+        assert src.index(gates) < i_open, (fn.__name__, 'the stand asks the unit\'s own gates')
+    for fn, gates in ((TS.stage_stack, 'lambda: stack_gates_now('), (NM.stage_nonmember, 'lambda: stand_gates(')):
+        src = inspect.getsource(fn)                                  # the dry-run planners ask the same gates
+        i = src.index('perhour_done(')
+        assert gates in src[i:i + 400] and src.count('perhour_done(') == 1, fn.__name__
 
 
 TESTS = [test_perhour_done_rules, test_stack_on_disk, test_stand_keeps_the_done_record,
-         test_stack_unit_never_opens_a_standing_unit, test_nonmember_unit_never_opens_a_standing_unit, test_call_sites]
+         test_stack_unit_never_opens_a_standing_unit, test_nonmember_unit_never_opens_a_standing_unit, test_gates_now,
+         test_call_sites]
 
 
 def main():
