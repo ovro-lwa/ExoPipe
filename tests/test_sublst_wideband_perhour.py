@@ -823,6 +823,46 @@ def test_members_of_the_engine_log_must_be_the_group_stacks():
         assert u.status == 'refused' and "the engine's log names members" in u.reason, u.reason
 
 
+def test_a_rerun_of_the_hours_own_unit_stands_on_its_unchanged_products():
+    """The per-hour chain's rerun of its own wideband unit (allowance key frames:sublst:epoch) stands: skipped-valid, no
+    engine call, its done record and its products' bytes and modification times untouched (11h 2026-12-12, 2026-12-16: the
+    rebuilt products' new modification times refused the hour's own done sub-LST search of Blue and Green). It runs again
+    under --fresh, when an input changed, when a product is gone, and outside the per-hour key."""
+    from exopipe.phase3.lib.masters import tier_sublst as MT
+    name = f'{LST}_wideband_{G}_{NIGHT}'
+    with Root() as t:
+        members_written(t)
+        for sb in t.members:
+            t.night_record(sb)
+        rec = record.record_path(t.root, 'frames', name)
+
+        def state(u):
+            outs = sorted(o['path'] for o in u.outputs)
+            return open(rec).read(), {p: (os.stat(p).st_mtime_ns, open(p, 'rb').read()) for p in outs}
+
+        def ran(u, why):
+            assert u.status == 'done' and len(t.calls) == 1, (why, u.status, u.reason, t.calls)
+            return u
+
+        with Patch((FT, 'engine', wideband_engine(t)), (CFG, 'allow_key', MT.PERHOUR_KEY)):
+            u = ran(only(t.run()[0], name), 'first run')
+            assert len(u.outputs) == 10
+            before = state(u)
+            s = only(t.run()[0], name)
+            assert s.status == 'skipped-valid' and not t.calls and "hour's own frames run" in s.reason, (s.status, s.reason)
+            assert state(u) == before, 'the stand wrote'
+            u = ran(only(t.run(fresh=True)[0], name), '--fresh')
+            log = os.path.join(t.root, f'{LST}_x2', 'logs', f'{LST}_{t.members[1]}.log')
+            with open(log, 'a') as f:                      # a recorded input changed (still a complete refine log)
+                f.write('# rewritten\n')
+            u = ran(only(t.run()[0], name), 'an input changed')
+            assert only(t.run()[0], name).status == 'skipped-valid' and not t.calls
+            os.remove(product(t, G, 'V', 'pb'))
+            ran(only(t.run()[0], name), 'a product gone')
+        with Patch((FT, 'engine', wideband_engine(t))):      # an ordinary run (no per-hour key) never stands
+            ran(only(t.run()[0], name), 'outside the per-hour key')
+
+
 def test_a_header_only_rewrite_keeps_the_data_bytes():
     """tier_sublst.set_primary_card: the card set or removed, every byte after the header unchanged (no pixel decode), a new
     file through os.replace (a reader of the old one keeps it), no temporary file left, a structural card refused."""

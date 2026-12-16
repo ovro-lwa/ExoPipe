@@ -340,7 +340,8 @@ def perhour_done(run, opts, name, on_disk, admitted, now):
     hour whose deep search refused a cell runs this step again over the units the hour's own run finished; without this
     they refuse at G-S01 on their own products, and that refusal becomes their last record (11h 2026-12-12, 2026-12-16).
     The rule of the deep search (#249) and the non-member refine (#251), with record.resume_check's tests except the code
-    and config identity (a retry runs on the code of a fix by design). The unit stands only when ALL hold:
+    and config identity (a retry runs on the code of a fix by design); the step's wideband unit of the night uses it too
+    (lib/frames/tier_sublst.wideband_stands). The unit stands only when ALL hold:
       - its last record is this step's own 'done' under PERHOUR_KEY, from a run of the same kind (injected or ordinary),
         and no other step that records these units (STACK_RECORD_STEPS: a batch `masters --tier sublst` run) holds a newer
         record of it;
