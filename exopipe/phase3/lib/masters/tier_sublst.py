@@ -331,6 +331,124 @@ def skip_unit(run, name, why):
     return u
 
 
+PERHOUR_KEY = 'frames:sublst:epoch'     # the per-hour chain's sub-LST frames step (config/shared.py allowances)
+
+
+def perhour_done(run, opts, name, on_disk, admitted, now):
+    """A rerun of the per-hour chain's own sub-LST frames step (the allowance key PERHOUR_KEY, not --fresh): why the unit
+    stands, or None. core/runner.rerun_steps re-runs every step after a step that ended cells-refused, so a retry of an
+    hour whose deep search refused a cell runs this step again over the units the hour's own run finished; without this
+    they refuse at G-S01 on their own products, and that refusal becomes their last record (11h 2026-12-12, 2026-12-16).
+    The rule of the deep search (#249) and the non-member refine (#251), with record.resume_check's tests except the code
+    and config identity (a retry runs on the code of a fix by design). The unit stands only when ALL hold:
+      - its last record is this step's own 'done' under PERHOUR_KEY, from a run of the same kind (injected or ordinary),
+        and no other step that records these units (STACK_RECORD_STEPS: a batch `masters --tier sublst` run) holds a newer
+        record of it;
+      - the unit's own gates pass now: ``now()`` runs them in the unit's order, before anything is written, and returns
+        (refusal or None, the input paths the unit would record) - stack_gates_now, sublst_nonmember.stand_gates. A
+        refusal, or a Refusal raised (the two exclusion readers disagree), means the unit runs and its gates refuse it;
+      - the inputs the unit would record now are exactly its recorded inputs (a Master installed since adds one), and each
+        has its recorded fingerprint, data_decisions.csv aside (``now`` reads its rows: the night's exclusion and, for the
+        non-member unit, every weighted constituent of the window Masters it subtracts, N-8);
+      - the admitted night set is ``admitted``;
+      - the unit's products on disk now (``on_disk``) are exactly its recorded outputs, and each output passes its content
+        tests now with its recorded context.
+    Otherwise None: the unit runs as before (and refuses at G-S01 on products of an earlier run). A dry run's planner asks
+    it too (WOULD STAND); perhour_stand, the real run's call, never stands a unit in a dry run."""
+    from exopipe.phase3.core import injected as INJ
+    from exopipe.phase3.core import validate
+    if opts.fresh or getattr(cfg(), 'allow_key', None) != PERHOUR_KEY:
+        return None
+    try:
+        rec = record.load_record(run.out_root, run.step, name)
+    except (OSError, ValueError):
+        return None
+    if rec is None or rec.get('status') != 'done' or rec.get('allow_key') != PERHOUR_KEY:
+        return None
+    for step in STACK_RECORD_STEPS:
+        other = None if step == run.step else record.load_record(run.out_root, step, name)
+        if other is not None and str(other.get('finished', '')) > str(rec.get('finished', '')):
+            return None                                     # a later batch run's record is the unit's record now
+    if bool(record.injected(rec)) != INJ.active():
+        return None
+    try:
+        refusal, inputs = now()
+    except Refusal:
+        return None
+    if refusal:
+        return None
+    recorded = rec.get('inputs') or {}
+    if {os.path.abspath(p) for p in inputs} != {os.path.abspath(p) for p in recorded}:
+        return None
+    dd = os.path.abspath(cfg().paths.DATA_DECISIONS)
+    for p, fp in recorded.items():
+        if p != dd and not record.same_fingerprint(fp, record.fingerprint(p)):
+            return None
+    if sorted(admitted) != (rec.get('admitted') or []):
+        return None
+    outs = {os.path.abspath(o['path']) for o in rec.get('outputs') or []}
+    if not outs or outs != {os.path.abspath(p) for p in on_disk}:
+        return None
+    for o in rec['outputs']:
+        if any(not r['passed'] for r in validate.run(o['class'], o['path'], **(o.get('ctx') or {}))):
+            return None
+    return (f"done by the hour's own {run.step} run {rec.get('run_id')}: its {len(outs)} product(s) are on disk exactly as "
+            f"recorded, its inputs are unchanged and its products pass their content tests - a rerun of the hour's chain "
+            f"step does not make them again")
+
+
+def perhour_stand(run, opts, name, on_disk, admitted, now, **meta):
+    """perhour_done, then record the unit skipped-valid WITHOUT opening it: no record is written (its done record stays
+    as it is) and the space gate is not consulted (Run.unit would write a refusal over the done record below the floor).
+    ``on_disk`` is a callable (its error, like any failed read here, means the unit runs and its own gates decide).
+    Returns whether the unit stood."""
+    if run.dry_run:
+        return False
+    try:
+        why = perhour_done(run, opts, name, on_disk(), admitted, now)
+    except Exception as e:                        # noqa: BLE001 - a read that failed: the unit runs, its own gates decide
+        say(f'  {name}: does not stand ({type(e).__name__}: {e})')
+        return False
+    if not why:
+        return False
+    u = record.UnitRecord(run, name, dict(meta))
+    u.status, u.reason = 'skipped-valid', why
+    run.units.append(u)
+    say(f'  {name}: stands ({why})')
+    return True
+
+
+def stack_unit_inputs(lst, cell, sb, croot, plan_files):
+    """The stack unit's inputs: (cubes, window Master, frozen weights, every path it records as an input when present)."""
+    cubes, master, weights = stack_inputs(lst, cell, sb, croot)
+    pins, _ = pins_ok()
+    return cubes, master, weights, cubes + [master, weights, script('stack'), solar_audit_path()] + pins + list(plan_files)
+
+
+def stack_gates_now(lst, sb, night, cubes, master, weights, inputs):
+    """The stack unit's own gates before it writes (G-S04: a missing input, the night excluded), for perhour_done:
+    (refusal or None, the input paths the unit would record)."""
+    from exopipe.phase3.core import exclusions
+    miss = [p for p in cubes + [master, weights] if not os.path.exists(p)]
+    if miss:
+        return f'G-S04: missing input {miss[0]} ({len(miss)} missing)', []
+    if exclusions.for_tier('sublst').is_excluded(lst, sb, night):
+        return f'G-S04: {lst} {sb} {night} is excluded in data_decisions.csv (core.exclusions)', []
+    return None, [p for p in inputs if os.path.exists(p)]
+
+
+def stack_on_disk(root, lst, cell, sb, stokes):
+    """The stack unit's products on disk now - what _stack_unit records as its outputs: per Stokes, every window and its
+    _nframes and _pb maps, the admission record, and (Stokes I) the flux-scale record."""
+    out = []
+    for S in stokes:
+        P = stack_products(root, lst, cell, sb, S)
+        for pat in ('w[0-9].fits', 'w[0-9]_nframes.fits', 'w[0-9]_pb.fits'):
+            out += glob.glob(os.path.join(P['dir'], f'sublst_{cell}_{sb}_{S}_{pat}'))
+        out += [p for p in (P['admission'], P['fluxdc'] if S == 'I' else None) if p and os.path.exists(p)]
+    return sorted(set(out))
+
+
 def resume_skip(run, opts, name, inputs, admitted):
     if not opts.resume or opts.fresh:
         return False
@@ -1479,13 +1597,15 @@ def _stack_unit(run, opts, root, lst, cell, sb, stokes, croot, plan_files):
     night = cell.split('_', 1)[1]
     name = stack_unit_name(lst, night, sb)
     odir = os.path.join(root, lst, cell, sb)
-    cubes, master, weights = stack_inputs(lst, cell, sb, croot)
-    pins, _ = pins_ok()
-    inputs = cubes + [master, weights, script('stack'), solar_audit_path()] + pins + list(plan_files)
+    cubes, master, weights, inputs = stack_unit_inputs(lst, cell, sb, croot, plan_files)
     if resume_skip(run, opts, name, [p for p in inputs if os.path.exists(p)], [f'{night}/{sb}']):
         return
     if run.upstream_refused(name, lst=lst, cell=cell, subband=sb):   # refused upstream (core/record.py)
         return
+    if perhour_stand(run, opts, name, lambda: stack_on_disk(root, lst, cell, sb, stokes), [f'{night}/{sb}'],
+                     lambda: stack_gates_now(lst, sb, night, cubes, master, weights, inputs),
+                     lst=lst, cell=cell, subband=sb, stokes=stokes, cube_root=croot, stage='stack'):
+        return                                                      # the hour's own run made it (a chain retry)
     with run.unit(name, lst=lst, cell=cell, subband=sb, stokes=stokes, cube_root=croot, stage='stack') as u:
         miss = [p for p in cubes + [master, weights] if not os.path.exists(p)]
         if miss:
@@ -1565,11 +1685,22 @@ def stage_stack(run, opts, sel, root, planned_now=False, lst_test=True):
                 py = None
                 say(f'    WOULD REFUSE every unit: {e}')
                 bad += 1
-            n_miss = n_old = 0
+            n_miss = n_old = n_stand = 0
             for i, (c, sb, st, cr) in enumerate(units):
                 cubes, master, weights = stack_inputs(lst, c, sb, cr)
                 miss = [p for p in cubes + [master, weights] if not os.path.exists(p)]
                 old = earlier_products([os.path.join(root, lst, c, sb)])
+                night = c.split('_', 1)[1]
+                try:                                    # the real run's perhour_stand (a rerun of the hour's chain step)
+                    ins = stack_unit_inputs(lst, c, sb, cr, files)[3]
+                    stands = bool(old) and bool(perhour_done(
+                        run, opts, stack_unit_name(lst, night, sb), stack_on_disk(root, lst, c, sb, st), [f'{night}/{sb}'],
+                        lambda: stack_gates_now(lst, sb, night, cubes, master, weights, ins)))
+                except Exception:                       # noqa: BLE001 - a failed read: the real run runs the unit too
+                    stands = False
+                n_stand += stands
+                if stands:
+                    old = []
                 n_miss += bool(miss)
                 n_old += bool(old) and not (opts.fresh and opts.supersede)
                 if i < 3:
@@ -1582,6 +1713,8 @@ def stage_stack(run, opts, sel, root, planned_now=False, lst_test=True):
                 say(f'    ... {len(units) - 3} more units')
             if n_miss:
                 say(f'    WOULD REFUSE (G-S04): {n_miss} unit(s) with a missing cube / master / frozen record')
+            if n_stand:
+                say(f'    WOULD STAND: {n_stand} unit(s) done by the hour\'s own run (a rerun of the per-hour chain step)')
             if n_old:
                 say(f'    WOULD REFUSE (G-S01): {n_old} unit(s) with earlier products under {root} (no --fresh --supersede)')
             bad += bool(n_miss or n_old)
