@@ -49,6 +49,12 @@ residuals removes them (as the arm-A unit), so a refused unit never leaves resid
 stages; when earlier residuals were moved aside the log carries the line NONMEMBER-INCOMPLETE <sb> <night> and no final
 line (the frames tier's refine gate refuses the subband) until the unit has run again.
 --resume skips a unit whose record is done and still describes what an assessment finds now.
+A rerun of the per-hour chain's own step (its allowance key PERHOUR_KEY, not --fresh; `run retry` after a unit of the step
+failed or was refused) leaves a unit STANDING (skipped-valid, nothing opened or written) when its last record is this
+stage's own 'done' of a per-hour run of the same kind (injected or ordinary), the night is not excluded now (N-1), the
+night's x2 residuals on disk are exactly that record's outputs and each passes its content tests now (with the context the
+record names), and the subband's refine log does not mark the night incomplete (perhour_done): without it the rerun
+refuses every finished unit at G-C5 (its own residuals) and writes that refusal over its done record.
 
 Failure modes (exit 2 = refused; every gate is checked before anything is moved or written):
   N-1..N-10  as the arm-A unit; N-5 = the night IS a member of an installed window Master: the batch stage `refine` -
@@ -66,8 +72,10 @@ Failure modes (exit 2 = refused; every gate is checked before anything is moved 
   G-C8   a written residual fails its content test.
   G-C11  no GPU, or no lock for it, on this host; no node-local scratch root; no interpreter for the aligner.
   --sublst-windows is the batch stage's option: the unit aligns every window of the night and refuses it.
-Exit 1 (error): the aligner ended with an exit code outside flow_refine.ALIGNER_OK_RC (for example a GPU out of memory);
-nothing was moved or written in the product tree at that point.
+Exit 1 (error): the aligner ended with an exit code outside flow_refine.ALIGNER_OK_RC, or its output reports that the GPU ran
+out of memory for a window whose flow did not come back (oom_windows; the aligner catches that per pair and exits 0, so
+before this the windows came back without a flow and the unit was REFUSED at G-C7 - a failure of room recorded as the
+night's); nothing was moved or written in the product tree at that point, and the unit runs again when the GPU has room.
 """
 import glob
 import os
@@ -84,6 +92,9 @@ CODE_COMMENT = 'exopipe3 lib/flow/sublst_nonmember_refine.py'
 # lock (lwacalim07, scipy 1.10.1: four warps in four threads 2.0 s, one after the other 6.5 s). An hour has six windows.
 WINDOW_THREADS = 6
 XLA_MEM_FRACTION_DEFAULT = 0.45     # refine.py:101, when the config names none for the tier
+PERHOUR_KEY = 'flow:sublst:epoch'   # cli._perhour_key of the per-hour chain's sub-LST flow steps
+# a pair the aligner gave up for lack of GPU memory (its ERROR lines: JAX/XLA 'RESOURCE_EXHAUSTED: Out of memory ...', cuFFT)
+RESOURCE_PAT = re.compile(r'RESOURCE_EXHAUSTED|out of memory|CUDA_ERROR_OUT_OF_MEMORY|CUFFT_ALLOC_FAILED', re.I)
 INCOMPLETE = 'NONMEMBER-INCOMPLETE'  # log line of a night whose earlier residuals were moved aside and not replaced yet
 LEASE_POLL_S = 2                    # s between attempts to take the subband's x2 lease (held for the write phase)
 LEASE_WAIT_S = 3600                 # s before a unit gives up waiting for it (error, retryable)
@@ -323,6 +334,24 @@ def aligner_errors(text, ks):
     return out
 
 
+def resource_errors(errors):
+    """The aligner_errors entries that say the GPU ran out of memory: a failure of room, not of the night."""
+    return [(k, ln) for k, ln in errors if RESOURCE_PAT.search(ln)]
+
+
+def flow_file(work, night, k):
+    """The flow the aligner saves for window k (--save_flow; it saves it last, after the pair succeeded)."""
+    return os.path.join(work, f'ep_{night}_w{k}_up2_flow.npy')
+
+
+def oom_windows(errors, ks, work, night):
+    """[(window or None, line)]: the out-of-memory lines (resource_errors) of windows whose flow did not come back. A
+    line of a window that still saved its flow is no failure; a line the progress lines do not place counts when any
+    window's flow is missing."""
+    missing = {k for k in ks if not os.path.exists(flow_file(work, night, k))}
+    return [(k, ln) for k, ln in resource_errors(errors) if (k in missing if k is not None else bool(missing))]
+
+
 def assess(run, base, lst, night, sb):
     """(refusal or None, arm-A assessment or None) of one unit, without writing: the exclusion gate and
     sublst_nonmember.assess on the stack root ``base``."""
@@ -488,7 +517,8 @@ def refine_unit(u, args, run, lst, sb, night, base, plan_files=()):
                 atext = f.read()
         except OSError:
             atext = res.tail or ''
-        for k, ln in aligner_errors(atext, ks):
+        errs = aligner_errors(atext, ks)
+        for k, ln in errs:
             night_lines.append(f'ALIGNER-ERROR {sb} w{"?" if k is None else k} {night}: {ln}')
         u.meta['aligner'] = dict(rc=res.rc, wall_s=res.wall_s, log=alog, pairs=len(pairs), gpu=g, locks=locks_held,
                                  env={k: str(v) for k, v in env.items()})
@@ -496,6 +526,14 @@ def refine_unit(u, args, run, lst, sb, night, base, plan_files=()):
             for ln in night_lines:
                 u.note(ln)
             raise RuntimeError(f'aligner exit {res.rc} for {cell} {sb} (log {alog}): {(res.tail or "")[-400:]}')
+        oom = oom_windows(errs, ks, work, night)
+        if oom:                                           # room, not the night: an error (retryable), never G-C7
+            for ln in night_lines:
+                u.note(ln)
+            wins = sorted({'?' if k is None else f'w{k}' for k, _ln in oom})
+            raise RuntimeError(f'the aligner ran out of GPU memory on GPU {g} for {cell} {sb} ({len(oom)} ERROR line(s), '
+                               f'window(s) {", ".join(wins)}; log {alog}): {oom[0][1][:200]} - nothing moved or written; '
+                               f'run the unit again when the GPU has room')
         timing['aligner_and_lock'] = round(time.time() - t0 - sum(timing.values()), 1)
     except BaseException:
         clean_work()                                      # nothing was moved or written in the product tree
@@ -509,7 +547,7 @@ def refine_unit(u, args, run, lst, sb, night, base, plan_files=()):
     def window_residuals(k):
         """The residuals of window k (Stokes I, then V with the same flow); the median flow, or None without a flow."""
         d, hh, m, mh, up = held.pop(k)
-        fp = os.path.join(work, f'ep_{night}_w{k}_up2_flow.npy')
+        fp = flow_file(work, night, k)
         if not os.path.exists(fp):
             return None
         fl = np.load(fp)
@@ -665,6 +703,59 @@ def resume_valid(run, base, lst, night, sb, plan_files, name):
     return False, why
 
 
+def perhour_done(run, lst, sb, night, name):
+    """A rerun of the per-hour chain's own step (the allowance key PERHOUR_KEY, not --fresh): why the unit stands, or None.
+    It stands only when ALL hold: its last record is this stage's own 'done' of a per-hour run, of the same kind as this
+    run (injected or ordinary; record.resume_check's rule); the night is not excluded now (N-1, else the unit runs and N-1
+    refuses it: exclusion is absolute); the night's x2 residuals on disk are exactly that record's outputs and each passes
+    its content tests now with the context the record names (as resume_check's retest - a residual rewritten by another
+    run fails the cards of its PRODNAME); and the subband's refine log does not mark the night incomplete. The code and the
+    config are NOT compared (a retry runs fixed code). Otherwise - a record that cannot be read too - the unit runs as
+    before."""
+    from exopipe.phase3.core import injected as INJ
+    from exopipe.phase3.core import record, validate
+    from exopipe.phase3.lib.flow import tests as T
+    from exopipe.phase3.lib.masters import sublst_nonmember as NM
+    if run.fresh or getattr(C.cfg(), 'allow_key', None) != PERHOUR_KEY:
+        return None
+    try:
+        rec = record.load_record(run.out_root, 'flow', name)
+    except (OSError, ValueError):
+        return None
+    if rec is None or rec.get('status') != 'done' or rec.get('allow_key') != PERHOUR_KEY:
+        return None
+    if bool(record.injected(rec)) != INJ.active():
+        return None
+    try:
+        if NM._exclusion_gate(lst, sb, night)[1]:
+            return None
+    except Refusal:                                       # G-M01: the unit runs and its assessment refuses the same way
+        return None
+    x2 = os.path.join(run.out_root, f'{lst}_x2')
+    outs = {os.path.abspath(o['path']) for o in rec.get('outputs', []) if o.get('path')}
+    have = {os.path.abspath(p) for p in T.residuals_on_disk(x2, lst, sb, {night}).values()}
+    if not outs or have != outs:
+        return None
+    if any(ln.startswith(f'{INCOMPLETE} {sb} {night}') for ln in (_log_lines(os.path.join(x2, 'logs', f'{lst}_{sb}.log'))
+                                                                  or [])):
+        return None
+    for o in rec['outputs']:
+        if any(not r['passed'] for r in validate.run(o['class'], o['path'], **(o.get('ctx') or {}))):
+            return None
+    return (f'done by the hour\'s own {STAGE} run {rec.get("run_id")}: its {len(outs)} x2 residual(s) of {night} {sb} are '
+            f'on disk and pass their content tests - a rerun of the hour\'s chain step does not align the night again')
+
+
+def stand(run, name, why, lst, sb):
+    """Record the unit skipped-valid without opening it: no record is written (its done record stays as it is) and the
+    space gate is not consulted (Run.unit would write a refusal over the done record below the floor)."""
+    from exopipe.phase3.core.record import UnitRecord
+    u = UnitRecord(run, name, dict(tier='sublst', lst=lst, subband=sb, stage=STAGE))
+    u.status, u.reason = 'skipped-valid', why
+    run.units.append(u)
+    return u
+
+
 def run_stage(args, run, its, base):
     for lst, night, sbs in by_night(its):
         try:
@@ -688,6 +779,15 @@ def run_stage(args, run, its, base):
                 u.status, u.reason = 'skipped-valid', 'record done; inputs, admitted night, code, config unchanged; ' \
                                                       'outputs pass their content tests'
                 print(f'flow sublst {name}: skipped (--resume)')
+                continue
+            try:
+                done = None if run.dry_run else perhour_done(run, lst, sb, night, name)
+            except Exception as e:                        # noqa: BLE001 - a read that failed: the unit runs, its own gates decide
+                print(f'flow sublst {name}: does not stand ({type(e).__name__}: {e})')
+                done = None
+            if done:
+                stand(run, name, done, lst, sb)
+                print(f'flow sublst {name}: stands ({done})')
                 continue
             try:
                 with run.unit(name, tier='sublst', lst=lst, subband=sb) as u:
@@ -716,6 +816,10 @@ def plan_stage(args, run, its, base):
             name = unit_name(lst, sb, night)
             if run.resume and not run.fresh and resume_valid(run, base, lst, night, sb, _files, name)[0]:
                 print(f'[plan]   {name}: valid by its record, WOULD BE SKIPPED (--resume)')
+                continue
+            done = perhour_done(run, lst, sb, night, name)
+            if done:
+                print(f'[plan]   {name}: STANDS - {done}')
                 continue
             g = '?'
             try:
