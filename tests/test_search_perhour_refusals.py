@@ -19,6 +19,11 @@ base's rows of those nights beside the append's own; the engine's block is execu
 (e) the wideband member verdict (the engine's block, executed): an append judges its own nights only (R-GREGG-20261112-PER-HOUR-
 STEPS-SIX-RULINGS (1)), a whole-cell search every night; an admitted night's images are looked for in the Science dir of its
 admission's image (admitted_sci_dir), not refused as 'not found' for want of a weights.csv row (10h 2026-12-12, 2026-12-15).
+(f) the input-provenance gate (the engine's block, executed): an append judges its own nights only (the same ruling (1)); the
+base's stale_input rows of the earlier nights it still lists are written again under the append's tag and those nights leave the
+list, an earlier night the base admitted is not judged again (23h Full I/V 2026-12-12: 2025-09-06, searched by the base, refused
+by the own-frequency rule of 2026-12-11, refused the cell at verify, 2026-12-16); a whole-cell search judges every night, and
+so does an append whose run dir holds no base records (a frame-only rebuild's fresh attempt).
 Real data (read only, the production co-add root; skipped without it): on three wideband cells the per-hour record and verdict
 (every present night searched) equal the whole-cell ones, unmeasured nights included (one rule on both paths, DECISION-20261114-
 PR27-WIDEBAND-UNMEASURED-MEMBER-NIGHT-ONE-RULE-BOTH-PATHS), and the refusals for an unmeasured member night are exactly those
@@ -333,6 +338,86 @@ def test_wbmember_append():
           (asked, ns['_sci'], ns['_wbr']))
 
 
+def _stale_block(src):
+    """The engine's input-provenance gate (run_deep_cell), dedented: from its co-add constituents to the gate's except."""
+    i = src.index("        _cons = {str(x).split()[-1] for x in hdr0.get('HISTORY', [])")
+    j = src.index("    except Exception as _e:\n        raise RuntimeError(f'{lst} {scope}: input-provenance gate could not run", i)
+    return '\n'.join(ln[8:] for ln in src[i:j].splitlines()) + '\n'
+
+
+def test_stale_input_append():
+    """(f) the input-provenance gate of an append judges its own nights only; the base's refusals of earlier nights are carried."""
+    from exopipe.phase3.core.products import OwnFrequencyRefused
+    lst, scope = '23h', 'Full'
+    cell = f'{lst}_{scope}'
+    root = os.path.join(T, 'stale')
+    rd, base, ebase = os.path.join(root, 'refusals'), os.path.join(root, 'cell'), os.path.join(root, 'tree')
+    for d_ in (rd, os.path.join(base, 'coadd_final'), os.path.join(ebase, 'subtracted')):
+        os.makedirs(d_)
+    bt, app = '20261110T053056', '20261216T010000'
+    n1, n2, n3, n4 = '2025-08-09', '2025-09-06', '2025-10-29', '2026-12-12'
+    with open(os.path.join(base, 'coadd_final', 'weights.csv'), 'w') as fh:
+        fh.write('date,weight\n' + ''.join(f'{d},1\n' for d in (n1, n2, n3)))
+    for d in (n1, n2, n4):                                          # n3: its products gone since the base searched it
+        for st in ('I', 'V'):
+            open(os.path.join(ebase, 'subtracted', f'{d}_{st}_sub_{scope}.fits'), 'w').close()
+    why2 = 'I product own frequency: copies of its own Phase-2 source disagree (RESTFRQ)'
+    with open(os.path.join(rd, f'{cell}_stale_input_excluded.csv'), 'w') as fh:
+        fh.write(f'{lst},{scope},{n2},"{why2}",{bt}\n')
+
+    class F:
+        @staticmethod
+        def getheader(sp):
+            if not os.path.exists(sp):
+                raise OSError(sp)
+            return {'BMAJ': 0.5, 'BMIN': 0.4}
+
+    def freq(sp, h, eb, d, sc, st, cad, what):
+        if d == n2:                                                 # the rule of 2026-12-11 refuses n2's own frequency now
+            raise OwnFrequencyRefused(f'{what}: copies of its own Phase-2 source disagree (RESTFRQ)')
+        return 5.7e7
+    blk = _stale_block(_src())
+    run_root = os.path.join(root, 'run')                            # the run dir: a searched attempt's copy holds its ledgers
+    os.makedirs(run_root)
+    open(os.path.join(run_root, 'v_deep_images.csv'), 'w').close()
+    out = {}
+    for name, inc in (('whole', None), ('append', [n4]), ('fresh', [n4]), ('no-rows', [n4])):
+        if name == 'fresh':                                         # a frame-only rebuild's fresh attempt: no base records
+            os.remove(os.path.join(run_root, 'v_deep_images.csv'))
+        if name == 'no-rows':                                       # a searched base that refused no night at any gate
+            open(os.path.join(run_root, 'v_deep_ledger.csv'), 'w').close()
+            os.rename(os.path.join(rd, f'{cell}_stale_input_excluded.csv'), os.path.join(root, 'stale.csv'))
+            open(os.path.join(rd, f'{cell}_stale_input_excluded.csv'), 'w').close()
+        said = []
+        ns = dict(hdr0={'HISTORY': []}, base=base, ebase=ebase, csv=csv, os=os, fits=F, _residual_frequency=freq,
+                  _same_state_refused_v=lambda b: set(), _ADS=type('A', (), {'same_state_v': staticmethod(lambda a: set())}),
+                  _adm={n4: {}}, _adm_bad={}, _nm10={}, _kd=lambda d: d, cadence='deep', _nofreq=[], _refdir=rd, lst=lst,
+                  scope=scope,                                      # n4: the hour's night, admitted (admissions.csv)
+                  _attempt=app if inc else '20261216T000000', dates=[n1, n2, n3, n4], included_dates=inc, _GP=GP,
+                  _base_tag=GP.newest_search_tag(rd, cell) if inc and name != 'fresh' else None, run_root=run_root,
+                  print=lambda *a, **k: said.append(' '.join(map(str, a))))
+        before = open(os.path.join(rd, f'{cell}_stale_input_excluded.csv')).read()
+        exec(blk, ns)
+        after = open(os.path.join(rd, f'{cell}_stale_input_excluded.csv')).read()
+        with open(os.path.join(rd, f'{cell}_stale_input_excluded.csv'), 'w') as fh:
+            fh.write(before)
+        rows = [r for r in csv.reader(after[len(before):].splitlines()) if r]
+        out[name] = (ns['dates'], sorted((r[2], r[-1]) for r in rows), rows)
+    check('(f) whole cell: every night judged - 2025-09-06 refused by its own frequency now, 2025-10-29 (products gone) refused, '
+          'the others searched', out['whole'][0] == [n1, n4]
+          and out['whole'][1] == [(n2, '20261216T000000'), (n3, '20261216T000000')], out['whole'][:2])
+    check('(f) append: its own night judged and searched; the base\'s refusal of 2025-09-06 carried under the append\'s tag, every '
+          'other field unchanged, and that night leaves the list; 2025-10-29 (admitted by the base) not judged again and kept',
+          out['append'][0] == [n1, n3, n4] and out['append'][2] == [[lst, scope, n2, why2, app]], out['append'])
+    check('(f) an append in a fresh run dir (no base ledgers, no base tag: the frame-only rebuild) judges every night, as '
+          'before - nothing is carried, 2025-09-06 and 2025-10-29 refused under its tag', out['fresh'][0] == [n1, n4]
+          and out['fresh'][1] == [(n2, app), (n3, app)], out['fresh'][:2])
+    check('(f) an append onto a searched base that refused no night (its ledgers, no refusal row: no base tag) judges its '
+          'own night only and carries nothing', out['no-rows'][0] == [n1, n2, n3, n4] and out['no-rows'][1] == [],
+          out['no-rows'][:2])
+    shutil.rmtree(root)
+
+
 def _real_cells():
     root = CFG.paths.COADD_SB_ROOT
     return root if os.path.isdir(os.path.join(root, '11h_59MHz')) else None
@@ -477,6 +562,7 @@ def main():
         test_wideband_synthetic()
         test_append_carry()
         test_wbmember_append()
+        test_stale_input_append()
         test_wideband_real()
     finally:
         shutil.rmtree(T, ignore_errors=True)
