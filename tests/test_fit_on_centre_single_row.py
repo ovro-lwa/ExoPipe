@@ -8,7 +8,8 @@ so 1 row in 95 is expected in about 3 per cent of such units).
                      one (> 1 per cent); no fitted rows never refuse
   test_gates_share   the sub-LST search's F4 (tier_sublst.fit_sidecar), the detection_positions content test
                      (lib/search/tests.fitted) and the catalog content test (lib/catalog/tests.fitted_positions) call
-                     on_centre_excess, and none of them still compares a fraction with its MAX_FRAC itself
+                     on_centre_excess as the test of an if (a discarded result fails), and none of them still compares
+                     a fraction with its MAX_FRAC itself
 
 Data-free.
 """
@@ -35,14 +36,15 @@ def test_rule():
 
 
 def _calls(path, func):
-    """(number of calls of ``on_centre_excess`` in ``func``, comparisons of anything with a name ending MAX_FRAC there)"""
+    """(number of ``if`` statements in ``func`` whose test is a call of ``on_centre_excess`` - a call whose result is
+    discarded gates nothing and is not counted -, comparisons of anything with a name ending MAX_FRAC there)"""
     tree = ast.parse(open(path).read())
     fn = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == func]
     assert len(fn) == 1, (path, func, len(fn))
     calls = cmps = 0
     for n in ast.walk(fn[0]):
-        if isinstance(n, ast.Call):
-            f = n.func
+        if isinstance(n, ast.If) and isinstance(n.test, ast.Call):
+            f = n.test.func
             name = f.attr if isinstance(f, ast.Attribute) else getattr(f, 'id', '')
             calls += name == 'on_centre_excess'
         if isinstance(n, ast.Compare):

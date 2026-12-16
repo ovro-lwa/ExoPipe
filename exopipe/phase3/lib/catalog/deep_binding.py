@@ -196,6 +196,7 @@ BINDINGS = [
     ('paths.PHASE3_ARCHIVE_ROOT', 'gate_inputs.py', envdefault('P3_ARCHIVE_ROOT'), None),
     ('paths.ARCHIVE_RUN', 'gate_inputs.py', envdefault('P3_ARCHIVE_RUN'), None),
     ('catalog.SITE_LAT_DEG[conform_mid_el]', 'p3s2_conform.py', in_func('_deep_mid_el', call_arg('radians', 0)), None),
+    # the value is bound; the v2 tests also allow one row below 100 fitted rows (core.fitting.on_centre_excess), D-G17 does not
     ('catalog_fitpos.ON_CENTRE_MAX_FRAC', 'deep_fit_positions.py', compare_const('frac_on'), None),
     ('catalog.COLLECT_ROOTS', 'p3s3_sources.py', assign('COLLECT_ROOTS'), None),
     ('catalog.DEEP_STAGING_ATTEMPTS', 'p3s3_sources.py', assign('STAGING'), None),

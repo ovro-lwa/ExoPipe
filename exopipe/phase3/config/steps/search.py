@@ -291,7 +291,8 @@ class search_fit(_Section):
     ON = True                                               # the fit stage is in search.STAGES; False skips it (recorded)
     LST_LON_DEG = -118.2817                                 # deg; LST at the frame's MJD-MID (deep_fit_positions.py:37,62 OVRO_LON)
     ON_CENTRE_PX = 0.01                                     # px (deep_fit_positions.py:147)
-    ON_CENTRE_MAX_FRAC = 0.01                               # of fitted rows (deep_fit_positions.py:149)
+    ON_CENTRE_MAX_FRAC = 0.01                               # of fitted rows, and more than one row (core.fitting.on_centre_excess;
+                                                            # deep_fit_positions.py:149)
     APPLY_AT = 'catalog-fitpos'                             # where ra/dec become the fitted position. 'catalog-fitpos' (window): catalog's fitpos
                                                             # stage refits after conformance as today (p3s3_pass.sh:48-52) and parity compares it
                                                             # with this sidecar; 'catalog-apply' (cutover): fitpos applies this sidecar; 'search' =
