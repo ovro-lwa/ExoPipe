@@ -15,8 +15,10 @@ record under the run's --out is the per-hour search's own refusal or error (redo
      record is the per-hour search's own 'done' AND the current published attempt holds image rows of its night; a refused,
      errored, unrecorded or other-key unit, a night missing from the attempt (or only in the other Stokes), no published
      attempt and a bulk unit all run
-  5. run() applies it only to the chain's own step into the production roots (not a narrowed redo, not --fresh, only under
-     the per-hour key), before the unit is opened, recording skipped-valid without writing over the done record
+  5. stand records the unit skipped-valid without opening it: its done record is byte-identical afterwards, the space gate
+     is not consulted, ctx['published'] gets its Stokes and the run exits done; run() applies perhour_done to a run into the
+     production roots under the per-hour key (the chain's own step and a narrowed redo alike, not --fresh), after the
+     upstream check and before the unit is opened, and the cell's hygiene runs on the standing path too
 
 Run standalone:  python tests/test_perhour_redo_gate.py
 """
@@ -140,6 +142,8 @@ def _attempt(out, tag, rows):
 def test_perhour_done_stands_only_on_the_record_and_the_content():
     from exopipe.phase3.lib.search import deep_step as DS
     out = tempfile.mkdtemp(dir=SCRATCH)
+    orig = DS._last_register_row
+    DS._last_register_row = lambda path, cell: orig(path, cell) if path.startswith(out + os.sep) else None   # no production
     try:
         it, night = _item(), '2026-12-12'
         assert DS.perhour_done(it, out, 'P3S5') is None                                   # no record, no attempt
@@ -154,6 +158,9 @@ def test_perhour_done_stands_only_on_the_record_and_the_content():
         _write(out, 'done', meta={'attempt': os.path.join(out, 'attempts', '10h_Full_I_20261216T010000')})
         got = DS.perhour_done(it, out, 'P3S5')
         assert got and 'a later one' in got, got                                          # the night is in a later attempt
+        _write(out, 'done', meta={})
+        got = DS.perhour_done(it, out, 'P3S5')
+        assert got and 'its record names no attempt' in got, got
         for st, key in (('refused', 'search:deep:epoch'), ('error', 'search:deep:epoch'), ('no-input', 'search:deep:epoch'),
                         ('done', None), ('done', 'search:sublst:epoch')):
             _write(out, st, 'x', key, meta={'attempt': att})
@@ -165,27 +172,52 @@ def test_perhour_done_stands_only_on_the_record_and_the_content():
         bulk = DS.Item('10h_Full', 'I', 'bulk')
         assert DS.perhour_done(bulk, out, 'P3S5') is None
     finally:
+        DS._last_register_row = orig
         shutil.rmtree(out, ignore_errors=True)
 
 
-def test_run_applies_it_to_the_chains_own_step_only():
+def test_stand_keeps_the_done_record_and_run_applies_it():
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import record
+    from exopipe.phase3.lib.search import deep_step as DS
+    out = tempfile.mkdtemp(dir=SCRATCH)
+    try:
+        _write(out, 'done', meta={'attempt': 'x'})
+        rp = os.path.join(out, '_records', 'search', f'{UNIT}.json')
+        before = open(rp, 'rb').read()
+        run = record.Run('search', ['test'], out, CFG)              # a real run (Run.unit skips the space gate on a dry run)
+
+        class _Full:                                                   # a space gate below its floor
+            def before_unit(self):
+                raise record.Refusal('below the space floor')
+        run.space_gate = _Full()
+        ctx = {}
+        u = DS.stand(run, _item(), 'done by the hour', ctx)
+        assert u.status == 'skipped-valid' and u.reason == 'done by the hour' and u.meta.get('mode') == 'incremental', u.meta
+        assert run.units == [u] and ctx['published'] == {'10h_Full': {'I'}}, (run.units, ctx)
+        assert open(rp, 'rb').read() == before, 'the done record was written over'
+        assert run.exit_code() == record.EXIT_DONE
+    finally:
+        shutil.rmtree(out, ignore_errors=True)
     src = open(os.path.join(REPO, 'exopipe', 'phase3', 'lib', 'search', 'deep_step.py')).read()
     body = src[src.index('\ndef run(args, run):'):]
     loop = body[body.index('    for it in items:\n'):]
-    want = ("        _done = (perhour_done(it, out, ctx['label']) if roots_mode == 'production' and not ctx['redo_only'] "
-            "and not run.fresh\n                 and getattr(c, 'allow_key', None) == PERHOUR_KEY else None)")
-    assert loop.count(want) == 1, 'run() must gate perhour_done on production roots, no redo, no --fresh, the per-hour key'
-    i_done, i_open = loop.index(want), loop.index('        with run.unit(it.name')
+    i_done = loop.index('_done = (perhour_done(it, out, ')
+    gate = loop[i_done:loop.index('else None)', i_done)]
+    for w in ("roots_mode == 'production'", 'not run.fresh', "getattr(c, 'allow_key', None) == PERHOUR_KEY"):
+        assert w in gate, (w, gate)
+    assert 'redo_only' not in gate, 'a narrowed redo applies it too (its redo gate would write over a done record)'
+    i_open = loop.index('        with run.unit(it.name')
     assert loop.index('run.upstream_refused(it.name') < i_done < i_open, 'perhour_done must run after the upstream check and ' \
         'before the unit is opened'
     blk = loop[i_done:loop.index('            continue\n', i_done)]
-    assert "u = run.unit(it.name, tier=TIER, cell=it.cell, stokes=it.stokes)" in blk and "'skipped-valid'" in blk, blk
-    assert 'with run.unit' not in blk, 'a standing unit is not opened (its done record is not written over)'
+    assert 'stand(run, it, _done, ctx)' in blk and '_cell_end(it)' in blk and 'run.unit(' not in blk, blk
+    assert loop.count('_cell_end(it)') == 3, 'hygiene at the end of a cell on the standing, resume and normal paths'
 
 
 TESTS = [test_redo_refusal_admits_only_the_hours_own_search_refusals, test_perhour_redo_needs_the_key_and_a_selection,
          test_preflight_applies_the_gate_first, test_perhour_done_stands_only_on_the_record_and_the_content,
-         test_run_applies_it_to_the_chains_own_step_only]
+         test_stand_keeps_the_done_record_and_run_applies_it]
 
 
 def main():

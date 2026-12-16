@@ -272,7 +272,12 @@ def perhour_done(item, out, label):
         night is in the attempt by content, not by the record alone.
     Without this a rerun appends every finished unit's night again, and preflight refuses each one ("already searched"),
     writing a refused record over its done one. A unit the hour refused or failed, or never reached, has no done record and
-    runs; a done record whose nights are not in the published attempt runs too (and is judged by preflight as any unit)."""
+    runs; a done record whose nights are not in the published attempt runs too (and is judged by preflight as any unit). A
+    narrowed redo (perhour_redo) applies it as well: a finished unit of a redone cell stands instead of reaching the redo gate,
+    whose refusal would write over its done record (#249 review). It does not judge exclusions again: a night excluded after
+    the hour's search is already in the published attempt (data_decisions.csv is honored by the readers of that attempt). It
+    fails closed: a unit published without a done record (a crash between the publish and the record) is refused by
+    preflight ("already searched"), as before."""
     from exopipe.phase3.core import record as R
     if item.mode != 'incremental' or not item.dates:
         return None
@@ -286,9 +291,23 @@ def perhour_done(item, out, label):
     if not set(item.dates) <= have:
         return None
     own = (rec.get('meta') or {}).get('attempt')
+    which = ('the one that run published' if own and os.path.realpath(own) == os.path.realpath(cur) else
+             'a later one' if own else 'its record names no attempt')
     return (f'done by the hour\'s own deep search {rec.get("run_id")}; the published attempt {os.path.basename(cur)} '
-            f'({"the one that run published" if own and os.path.realpath(own) == os.path.realpath(cur) else "a later one"}) '
-            f'holds image rows of {", ".join(item.dates)} - a rerun of the hour\'s chain step does not append them again')
+            f'({which}) holds image rows of {", ".join(item.dates)} - a rerun of the hour\'s chain step does not append them '
+            f'again')
+
+
+def stand(run, item, why, ctx):
+    """Record ``item`` skipped-valid WITHOUT opening it: no record is written (its done record stays as it is) and the space
+    gate (Run.unit) is not consulted - nothing is written for it, and a space refusal there would write over the done record
+    (#249 review). ``ctx['published']`` gets its Stokes, so the end-of-cell hygiene sees the cell's published pair."""
+    from exopipe.phase3.core.record import UnitRecord
+    u = UnitRecord(run, item.name, dict(tier=TIER, cell=item.cell, stokes=item.stokes, mode=item.mode))
+    u.status, u.reason = 'skipped-valid', why
+    run.units.append(u)
+    ctx.setdefault('published', {}).setdefault(item.cell, set()).add(item.stokes)
+    return u
 
 
 def _last_register_row(path, cell):
@@ -2035,18 +2054,21 @@ def run(args, run):
     print(f'search deep: {len(items)} unit(s); stages {",".join(stages)}; out {out}; work {work}; label {ctx["label"]}; '
           f'engine literals {len(engine_literals())} = config', flush=True)
     refused = 0
+
+    def _cell_end(it):                             # the cell's last unit: its flow work goes (hygiene) on every path
+        if not run.dry_run and (it is items[-1] or items[items.index(it) + 1].cell != it.cell):
+            hygiene(ctx, it.cell)
     for it in items:
         if run.upstream_refused(it.name, tier=TIER, cell=it.cell, stokes=it.stokes):   # refused upstream (core/record.py)
             continue
-        # the per-hour chain's own step (production roots, the per-hour key, no unit selection) rerun by `run retry`: a unit the
-        # hour's search finished stands (perhour_done); --fresh runs every unit
-        _done = (perhour_done(it, out, ctx['label']) if roots_mode == 'production' and not ctx['redo_only'] and not run.fresh
+        # the per-hour deep search into the production roots (the per-hour key: the chain's own step, rerun by `run retry`, or a
+        # narrowed redo): a unit the hour's search finished stands (perhour_done, stand); --fresh runs every unit
+        _done = (perhour_done(it, out, ctx['label']) if roots_mode == 'production' and not run.fresh
                  and getattr(c, 'allow_key', None) == PERHOUR_KEY else None)
         if _done:
             print(f'per-hour rerun {it.name}: stands ({_done})', flush=True)
-            u = run.unit(it.name, tier=TIER, cell=it.cell, stokes=it.stokes)
-            u.status, u.reason = 'skipped-valid', _done
-            ctx.setdefault('published', {}).setdefault(it.cell, set()).add(it.stokes)
+            stand(run, it, _done, ctx)
+            _cell_end(it)
             continue
         if run.resume and not run.fresh and it.mode != 'replay':
             try:
@@ -2068,6 +2090,7 @@ def run(args, run):
                 u = run.unit(it.name, tier=TIER, cell=it.cell, stokes=it.stokes)
                 u.status, u.reason = 'skipped-valid', why
                 ctx.setdefault('published', {}).setdefault(it.cell, set()).add(it.stokes)
+                _cell_end(it)
                 continue
         with run.unit(it.name, tier=TIER, cell=it.cell, stokes=it.stokes, mode=it.mode) as u:
             with cell_lock(ctx, it):
@@ -2080,8 +2103,7 @@ def run(args, run):
             print(f'REFUSED {it.name}: {u.reason}', flush=True)
         elif u.status in ('error', 'no-input'):
             print(f'{u.status.upper()} {it.name}: {u.reason[:300]}', flush=True)
-        if not run.dry_run and (it is items[-1] or items[items.index(it) + 1].cell != it.cell):
-            hygiene(ctx, it.cell)
+        _cell_end(it)
     if run.dry_run or stages == ['preflight']:      # plans: 'planned' counts as done; errors and refusals keep their exit
         st = [u.status for u in run.units]
         if 'error' in st:
