@@ -18,7 +18,10 @@ Two operating modes (DESIGN 12):
   window keys (every admission gate still runs on the whole cell), appended to a copy of the cell's PUBLISHED records
   (catalogue, ledgers, refusal records, persisted sigma-stack maps); the publish is transactional (the replaced cumulative
   files are backed up under <out>/_superseded/, the published cell is verified, and a failure rolls it back). Needs the
-  cell's full search published first; a night already in the published image ledger refuses. A night IN the window
+  cell's full search published first; a night already in the published image ledger refuses - except in a rerun of the
+  per-hour chain's own step (the key PERHOUR_KEY, not --fresh: `run retry` of an hour), where a unit whose last record is
+  the hour's own done search, and whose night's windows are ALL in the published image ledger, stands (skipped-valid,
+  nothing written: perhour_own_done, stand); some but not all of them there still refuses. A night IN the window
   Masters of the band (lib/masters/sublst_nonmember.band_member; a group when any member subband is) ends no-input
   (gate epoch.not_in_window_masters): the cell's full search is its search (Gregg 2026-11-13). search_sublst.EPOCHS_MODE =
   'refuse' turns per-hour mode off (spec G4). Two searches of ONE published cell and Stokes (per-hour or full) never
@@ -90,6 +93,7 @@ import uuid
 
 TIER = 'sublst'
 CONFIG = ('search_sublst', 'fitting', 'runner')       # the sections this tier reads (plus config.SHARED_SECTIONS)
+PERHOUR_KEY = 'search:sublst:epoch'     # cli._perhour_key of the per-hour chain's sub-LST search (config/shared.py allowances)
 _CELL_RE = re.compile(r'^(?:sublst-(?P<arm>A|B|BI)_)?(?P<lst>\d\dh)_(?P<band>\d+MHz|Red|Green|Blue|Full)'
                       r'(?:_(?P<stokes>[IV]))?(?:_(?P<date>\d{4}-\d\d-\d\d))?$')
 _SUMMARY_RE = re.compile(r'^\s*(\d\dh) (\S+): (\d+) epochs -> (\d+) candidates', re.M)
@@ -701,6 +705,38 @@ def _cards(path, *keys):
     return {k: c.get(k) for k in keys}
 
 
+def perhour_own_done(run, unit):
+    """In a rerun of the per-hour chain's own sub-LST search step (this run holds PERHOUR_KEY, not --fresh): the run id of
+    ``unit``'s last record under this --out when it is that step's own 'done' (a run holding PERHOUR_KEY), else None.
+    preflight stands the unit only when, in addition, every window of its night is in the published image ledger (the
+    night is in the published cell by content, not by the record alone). Without it a rerun of the step - `run retry` of an
+    hour that stopped at a later step, or once a later step's key enters - refuses every unit it finished ("already in the
+    published image ledger") and writes that refusal over its done record. A unit the hour refused, failed or never reached
+    has no done record and is judged as in a first run; a unit published without a done record (a crash between the
+    publish and the record) still refuses (fail closed)."""
+    if run.fresh or getattr(cfg(), 'allow_key', None) != PERHOUR_KEY:
+        return None
+    from exopipe.phase3.core import record as R
+    try:
+        rec = R.load_record(run.out_root, run.step, unit)
+    except (OSError, ValueError):
+        return None
+    if rec is None or rec.get('status') != 'done' or rec.get('allow_key') != PERHOUR_KEY:
+        return None
+    return rec.get('run_id') or '(no run id)'
+
+
+def stand(run, unit, plan):
+    """Record ``unit`` skipped-valid WITHOUT opening it: no record is written (its done record stays as it is), the space gate
+    is not consulted and no attempt, seed or lease work is done - nothing is written for it."""
+    from exopipe.phase3.core.record import UnitRecord
+    u = UnitRecord(run, unit, dict(tier=TIER, cell=plan['cell'], stokes=plan['stokes'], arm=plan['arm'],
+                                   label=plan['label'], date=plan['date']))
+    u.status, u.reason = 'skipped-valid', plan['stand']
+    run.units.append(u)
+    return u
+
+
 def preflight(args, run, cell, lst, band, stokes, date):
     """The plan of one unit: paths, windows, admitted nights, inputs, and the first gate that stops it (refuse / no-input).
     Reads only headers and directory listings."""
@@ -715,7 +751,8 @@ def preflight(args, run, cell, lst, band, stokes, date):
     coadd = os.path.join(coadd_root(lst), cell)
     pub = os.path.join(run.out_root, s.PUBLISH_SUBDIR.format(arm=arm), f'{cell}_{stokes}')
     plan = dict(cell=cell, lst=lst, band=band, stokes=stokes, arm=arm, label=label, tree=tree, coadd=coadd, publish=pub,
-                date=date, inputs=[], gates=[], refuse=None, noinput=None, included_dates=None, nonmember_nights=None, windows=[],
+                date=date, inputs=[], gates=[], refuse=None, noinput=None, stand=None, included_dates=None, nonmember_nights=None,
+                windows=[],
                 admitted=[], excluded_nights=[])
 
     def gate(name, ok, detail):
@@ -833,6 +870,14 @@ def preflight(args, run, cell, lst, band, stokes, date):
         with open(prev_led, newline='') as f:
             done = {r['date'] for r in csv.DictReader(f) if r.get('stokes') == stokes}
         dup = sorted(set(inc) & done)
+        own = perhour_own_done(run, _unit_name(arm, cell, stokes, date)) if dup and set(dup) == set(inc) else None
+        if own:                           # a rerun of the hour's own step: the night is in the published cell already
+            gate('epoch.searched_by_this_hour', True, f'all {len(inc)} windows of {date} are in {prev_led}; the unit\'s last '
+                                                      f'record is the hour\'s own done search {own}')
+            plan['stand'] = (f'done by the hour\'s own sub-LST search {own}: the published image ledger {prev_led} holds '
+                             f'all {len(inc)} windows of {date} (Stokes {stokes}) - a rerun of the hour\'s chain step does not '
+                             f'append them again')
+            return plan
         if not gate('epoch.not_yet_searched', not dup, f'already in the published image ledger: {dup}'):
             plan['refuse'] = (f'windows {dup} of {date} are already in the published attempt {pub}: a re-search of a night '
                               f'is a full run of the cell (--fresh), never a second append')
@@ -2008,6 +2053,8 @@ def _print_plan(plan, stages, attempt):
         print(f"  gate {'PASS' if ok else 'STOP'} {name}: {det}")
     if plan['refuse']:
         print(f"  -> REFUSED: {plan['refuse']}")
+    elif plan.get('stand'):
+        print(f"  -> WOULD STAND: {plan['stand']}")
     elif plan['noinput']:
         print(f"  -> NO-INPUT: {plan['noinput']}")
     else:
@@ -2080,8 +2127,9 @@ def run_unit(args, run, cell, lst, band, stokes, date, stages, work_root):
         if replay:
             print(f'  replay attempt (read-only): {replay}')
         u = run.unit(unit, tier=TIER)
-        u.status = 'refused' if plan['refuse'] else ('no-input' if plan['noinput'] else 'planned')
-        u.reason = plan['refuse'] or plan['noinput'] or ''
+        u.status = 'refused' if plan['refuse'] else ('no-input' if plan['noinput'] else
+                                                     'skipped-valid' if plan.get('stand') else 'planned')
+        u.reason = plan['refuse'] or plan['noinput'] or plan.get('stand') or ''
         return
     if resume_skip(plan):
         return
@@ -2104,6 +2152,11 @@ def run_unit(args, run, cell, lst, band, stokes, date, stages, work_root):
     except BaseException:
         held.close()
         raise
+    if plan.get('stand'):                 # judged on the plan made under the lease (the cell as the last search left it)
+        held.close()
+        stand(run, unit, plan)
+        print(f'[{unit}] per-hour rerun: stands ({plan["stand"]})', flush=True)
+        return
     with held, run.unit(unit, tier=TIER, cell=cell, stokes=stokes, arm=arm, label=plan['label'], date=date) as u:
         if clease is not None:
             u.meta['cell_lease'] = dict(dir=clease.dir, waited_s=round(clease.waited_s, 1), planned_under_lease=True)
