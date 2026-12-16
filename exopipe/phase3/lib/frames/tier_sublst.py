@@ -1114,6 +1114,52 @@ def name_wideband_residual(u, root, lst, night, G, S, k, path, members=None):
     return name
 
 
+def refine_input(ctx, lst, sb, night, log):
+    """The input a wideband unit records for a member's x2 refine: in a per-hour run of one night, the night's own
+    refine record (flow refine-nonmember_<LST>_<sb>_<night>) when this root holds one; else the LST-wide refine log
+    (S-G8's evidence, which the gate reads either way). The LST-wide log is rewritten by every later night's refine of
+    the LST (sublst_nonmember_refine.merge_log), so a recorded log would keep an earlier night's unit from ever standing
+    (wideband_stands); the night's record changes only when the night's own refine runs again."""
+    if night:
+        from exopipe.phase3.core import record as _rec
+        from exopipe.phase3.lib.flow import sublst_nonmember_refine as RN
+        p = _rec.record_path(ctx.root, 'flow', RN.unit_name(lst, sb, night))
+        if os.path.exists(p):
+            return p
+    return log
+
+
+def wideband_stands(ctx, name, lst, G, mem, ev, inputs, admitted, alln, root, x2):
+    """The per-hour chain's rerun of its own wideband unit of one night (masters/tier_sublst.perhour_stand, the rule of the
+    night's stack and non-member units in the same step): the unit stands - skipped-valid, nothing written, its done record
+    kept - when its last record is the hour's own 'done' under the per-hour frames key, the inputs it would record now are
+    its recorded ones with their recorded fingerprints, the admitted nights are the same, the files in its write directories
+    are exactly its recorded products and each passes its content tests. Without it every retry of an hour re-ran the engine,
+    and its byte-identical products' new modification times made the hour's own done sub-LST search of the group refuse its
+    stand (11h 2026-12-12 Blue and Green, 2026-12-16: a file over record's 16 MiB sha1 limit is compared by size, mtime and
+    DATASUM). ``ev``: the unit's arm-A and S-G8 evidence (its gates are judged on it, in the unit's order). A member's
+    refine input is the night's own refine record (refine_input). perhour_done's newer-record check sees no other step
+    here: a batch wideband unit is named without the night; the hour's sub-LST search compares its own input
+    fingerprints anyway."""
+    from exopipe.phase3.lib.masters import tier_sublst as MT
+    run_n = [n for n in alln if n in admitted]
+    outdirs = [os.path.join(r, f'{lst}_{n}', G, St) for n in run_n for r in (root, x2) for St in ('I', 'V')]
+
+    def now():
+        for sb in mem:
+            if sb in ev:
+                (aok, awhy, _, _), (rok, rwhy, _) = ev[sb]
+                if not aok:
+                    return f'arm A of {lst} {sb} not complete ({awhy})', inputs
+                if not rok:
+                    return f'S-G8 x2 refine of {lst} {sb} not complete: {rwhy}', inputs
+        return (None if run_n else 'no admitted night'), inputs
+
+    return MT.perhour_stand(ctx.run, ctx.args, name,
+                            lambda: [p for d in outdirs for p in glob.glob(os.path.join(d, '*'))],
+                            admitted, now, tier=TIER, stage='wideband', lst=lst, group=G, nights=alln)
+
+
 def stage_wideband(ctx, lst, nights, per_hour):
     from exopipe.phase3.core.record import NoInput
     from exopipe.phase3.lib.masters import sublst_nonmember as NM
@@ -1182,10 +1228,13 @@ def stage_wideband(ctx, lst, nights, per_hour):
         gone = {sb for sb, lo in left.items() if lo and lo[0]}     # left out: its arm-A and S-G8 evidence is not read
         ev = {sb: (wideband_arm_a(ctx, lst, sb, one_night), refine_complete(ctx, lst, sb)) for sb in mem if sb not in gone}
         from exopipe.phase3.core import record as _rec           # a left-out member's input is its refused night record
-        inputs = [p for sb in mem for p in ((ev[sb][0][2], ev[sb][1][2]) if sb in ev else
+        inputs = [p for sb in mem for p in ((ev[sb][0][2], refine_input(ctx, lst, sb, one_night, ev[sb][1][2]))
+                                            if sb in ev else
                                             (_rec.record_path(ctx.root, 'frames', NM.unit_name(lst, one_night, sb)),))
                   if os.path.exists(p)] + [script]
         admitted = ex.admitted(lst, G, alln)
+        if one_night and wideband_stands(ctx, name, lst, G, mem, ev, inputs, admitted, alln, root, x2):
+            return
         if try_resume(ctx.run, ctx.args, name, inputs, admitted):
             return
         with ctx.run.unit(name, tier=TIER, stage='wideband', lst=lst, group=G, nights=alln) as u:
