@@ -8,8 +8,10 @@ holding its cubes, could not fork `git rev-parse --show-toplevel` - [Errno 12] C
                            with its commit, tries no fork and reaches no fallback site (the old check refused here); a
                            child whose own resolution cannot fork still refuses ('clv15')
   test_git_env_refuses     GIT_DIR in the child's environment: git read the repository named there, not the tree's - refused
-  test_toplevel_rules      _gt_toplevel / _gt_gitdir_ok against git itself: a .git directory, a linked worktree's .git file,
-                           a subdirectory; an empty .git directory and a .git file that names nothing refuse
+  test_toplevel_rules      _gt_toplevel / _gt_commit against git itself (see its docstring); a broken HEAD inside an outer
+                           checkout, core.bare and a core.worktree elsewhere refuse
+  test_gittag_must_be_the_checkouts_head_commit
+                           a GITTAG that is not the commit its checkout's HEAD names refuses
 
 Data-free (a scratch git repository; the child runs this checkout's phase2_config). The copy-inside-another-repository and
 GIT_DIR-pointing-nowhere cases stay in tests/test_core_v2.py test_item7g_gittag_fallback_child (cluster suite).
@@ -48,6 +50,24 @@ class NoFork(_Popen):
 
 
 subprocess.Popen = NoFork
+
+
+def _guard(name):                       # a fork that bypasses subprocess fails the same way once armed
+    real = getattr(os, name, None)
+    if real is None:
+        return
+
+    def w(*a, **k):
+        if _armed[0]:
+            _failed[0] += 1
+            raise OSError(errno.ENOMEM, 'Cannot allocate memory')
+        return real(*a, **k)
+    setattr(os, name, w)
+
+
+for _name in ('fork', 'forkpty', 'system', 'popen', 'posix_spawn', 'posix_spawnp', 'spawnv', 'spawnve', 'spawnvp',
+              'spawnvpe', 'spawnl', 'spawnle', 'spawnlp', 'spawnlpe'):
+    _guard(_name)
 try:
     from exopipe.common import phase2_config
     print('GITTAG', phase2_config.PIPELINE_GITTAG, 'resolved', _armed[0], 'failed forks', _failed[0])
@@ -56,9 +76,20 @@ except Exception as e:                  # swallowed, as a legacy script may: the
 """
 
 PROBE = """
-import json, sys
+import json, os, sys, types
 import sitecustomize as s
-print(json.dumps({p: list(s._gt_toplevel(p)) for p in sys.argv[1:]}))
+out = {}
+for p in sys.argv[1:]:
+    top, why, gd, common = s._gt_toplevel(p)
+    out[p] = [top, why, s._gt_commit(gd, common) if gd else None]
+print(json.dumps(out))
+"""
+
+PROBLEM = """
+import json, sys, types
+import sitecustomize as s
+f, tags = sys.argv[1], sys.argv[2:]
+print(json.dumps({g: s._gt_problem(types.SimpleNamespace(PIPELINE_GITTAG=g, __file__=f)) for g in tags}))
 """
 
 
@@ -115,16 +146,47 @@ def test_git_env_refuses():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def _repo(path, commit=True):
+    os.makedirs(path, exist_ok=True)
+    _git('init', '-q', path)
+    if commit:
+        _git('-C', path, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'c')
+    return path
+
+
+def _probe(code, args):
+    p = subprocess.run([sys.executable, '-c', code] + list(args), env=_env(), stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, universal_newlines=True, timeout=120)
+    assert p.returncode == 0, p.stderr[-1500:]
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
 def test_toplevel_rules():
+    """_gt_toplevel / _gt_commit against git itself. Found as git finds them: a .git directory (HEAD on a loose ref, then on
+    a packed one), a subdirectory, a linked worktree (.git file + commondir), a detached HEAD, a symbolic-link start path, a
+    relative gitdir. Refused (git would look further up, or would not call the directory the top): an empty .git
+    directory, a .git file naming nothing or a missing directory, a .git directory with a 0-byte or junk HEAD inside an
+    outer checkout (review of PR 253: production stamps the OUTER commit there), core.bare, a core.worktree elsewhere."""
     d = _scratch()
     try:
-        a = os.path.join(d, 'a')
+        rp = os.path.realpath
+        a = _repo(os.path.join(d, 'a'))
         os.makedirs(os.path.join(a, 'x', 'y'))
-        _git('init', '-q', a)
-        _git('-C', a, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'a')
         w = os.path.join(d, 'w')
         _git('-C', a, 'worktree', 'add', '-q', w)                       # a linked worktree: .git is a file + commondir
         os.makedirs(os.path.join(w, 'sub'))
+        det = os.path.join(d, 'det')
+        _git('-C', a, 'worktree', 'add', '-q', '--detach', det)         # a detached HEAD (as jobs/_code/<sha>)
+        packed = _repo(os.path.join(d, 'packed'))
+        _git('-C', packed, 'pack-refs', '--all')                        # the branch only in packed-refs
+        assert not os.path.exists(os.path.join(packed, '.git', 'refs', 'heads', 'master')) and \
+            not os.path.exists(os.path.join(packed, '.git', 'refs', 'heads', 'main'))
+        link = os.path.join(d, 'link')
+        os.symlink(os.path.join(a, 'x'), link)                          # a start path through a symbolic link
+        rel = os.path.join(d, 'rel')                                    # a relative gitdir to a's git directory
+        os.makedirs(rel)
+        with open(os.path.join(rel, '.git'), 'w') as f:
+            f.write('gitdir: ../a/.git\n')
         bad = os.path.join(d, 'bad')                                    # an empty .git directory: not a git directory
         os.makedirs(os.path.join(bad, '.git'))
         os.makedirs(os.path.join(bad, 'x'))
@@ -136,25 +198,78 @@ def test_toplevel_rules():
         os.makedirs(gone)
         with open(os.path.join(gone, '.git'), 'w') as f:
             f.write('gitdir: ../no_such_dir\n')
-        paths = [os.path.join(a, 'x', 'y'), a, os.path.join(w, 'sub'), w, os.path.join(bad, 'x'), junk, gone]
-        p = subprocess.run([sys.executable, '-c', PROBE] + paths, env=_env(), stdout=subprocess.PIPE,
-                           stderr=subprocess.PIPE, universal_newlines=True, timeout=120)
-        assert p.returncode == 0, p.stderr[-1500:]
-        got = json.loads(p.stdout.strip().splitlines()[-1])
-        rp = os.path.realpath
-        for path, top in ((os.path.join(a, 'x', 'y'), a), (a, a), (os.path.join(w, 'sub'), w), (w, w)):
-            t, why = got[path]
+        outer = _repo(os.path.join(d, 'outer'))                         # copies with a broken HEAD inside a checkout
+        heads = {}
+        for name, head in (('empty_head', ''), ('junk_head', 'garbage\n')):
+            inner = _repo(os.path.join(outer, name))
+            with open(os.path.join(inner, '.git', 'HEAD'), 'w') as f:
+                f.write(head)
+            os.makedirs(os.path.join(inner, 'x'))
+            heads[name] = inner
+            # what production would stamp there: git skips the inner .git and reads the OUTER checkout
+            assert rp(_git('-C', os.path.join(inner, 'x'), 'rev-parse', '--show-toplevel')) == rp(outer), name
+        bare = _repo(os.path.join(d, 'bare'))
+        _git('-C', bare, 'config', 'core.bare', 'true')
+        away = _repo(os.path.join(d, 'away'))
+        _git('-C', away, 'config', 'core.worktree', os.path.join(d, 'elsewhere'))
+        home = _repo(os.path.join(d, 'home'))
+        _git('-C', home, 'config', 'core.worktree', home)               # core.worktree naming the directory itself
+        found = [(os.path.join(a, 'x', 'y'), a), (a, a), (os.path.join(w, 'sub'), w), (w, w), (det, det),
+                 (packed, packed), (link, a), (rel, rel), (home, home)]
+        refused = [(os.path.join(bad, 'x'), f'{rp(os.path.join(bad, ".git"))} is not a git directory'),
+                   (junk, f'{rp(os.path.join(junk, ".git"))} is not a git directory'),
+                   (gone, f'{rp(os.path.join(gone, ".git"))} is not a git directory'),
+                   (os.path.join(heads['empty_head'], 'x'),
+                    f'{rp(os.path.join(heads["empty_head"], ".git"))} is not a git directory'),
+                   (os.path.join(heads['junk_head'], 'x'),
+                    f'{rp(os.path.join(heads["junk_head"], ".git"))} is not a git directory'),
+                   (bare, f'{rp(os.path.join(bare, ".git"))} is a bare repository (core.bare)'),
+                   (away, f'sets core.worktree {os.path.join(d, "elsewhere")}: its work tree is not {rp(away)}')]
+        got = _probe(PROBE, [p for p, _ in found] + [p for p, _ in refused])
+        for path, top in found:
+            t, why, commit = got[path]
             assert t and rp(t) == rp(top) and why == '', (path, t, why)
-            assert rp(_git('-C', path, 'rev-parse', '--show-toplevel')) == rp(t), path    # git agrees
-        for path, dot in ((os.path.join(bad, 'x'), os.path.join(bad, '.git')), (junk, os.path.join(junk, '.git')),
-                          (gone, os.path.join(gone, '.git'))):
-            t, why = got[path]
-            assert t is None and why == f'{rp(dot)} is not a git directory', (path, t, why)
+            if path != rel:                     # git itself: the same top and the commit its HEAD names
+                assert rp(_git('-C', path, 'rev-parse', '--show-toplevel')) == rp(t), path
+            assert commit == _git('-C', top, 'rev-parse', 'HEAD'), (path, commit)
+        for path, why_end in refused:
+            t, why, commit = got[path]
+            assert t is None and commit is None and why.endswith(why_end), (path, t, why)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
 
-TESTS = [test_check_never_forks, test_git_env_refuses, test_toplevel_rules]
+def test_gittag_must_be_the_checkouts_head_commit():
+    """_gt_problem on a module of a checkout: its HEAD commit (short or full) passes; any other commit refuses, naming the
+    commit HEAD names; a copy of the module inside the checkout (a's commit is the one production would stamp) refuses; a
+    module whose checkout HEAD cannot be read refuses."""
+    d = _scratch()
+    try:
+        a = _repo(os.path.join(d, 'a'))
+        os.makedirs(os.path.join(a, 'exopipe', 'common'))
+        f = os.path.join(a, 'exopipe', 'common', 'phase2_config.py')
+        open(f, 'w').close()
+        full = _git('-C', a, 'rev-parse', 'HEAD')
+        short = _git('-C', a, 'rev-parse', '--short', 'HEAD')
+        other = ('0' if full[0] != '0' else '1') + full[1:8]
+        got = _probe(PROBLEM, [f, short, full, other])
+        assert got[short] == '' and got[full] == '', got
+        assert f'is not the commit {full[:12]} that the HEAD of its code tree' in got[other], got[other]
+        nested = os.path.join(a, 'nested', 'exopipe', 'common')        # a copy inside the checkout: a's commit, not its own
+        os.makedirs(nested)
+        nf = os.path.join(nested, 'phase2_config.py')
+        open(nf, 'w').close()
+        got = _probe(PROBLEM, [nf, short])
+        assert 'is the commit of the checkout' in got[short] and '(a copy inside another repository)' in got[short], got
+        ref = _git('-C', a, 'symbolic-ref', 'HEAD')                     # the branch file vanishes: no commit to compare
+        os.remove(os.path.join(a, '.git', *ref.split('/')))
+        got = _probe(PROBLEM, [f, short])
+        assert 'names no commit that can be read' in got[short], got
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+TESTS = [test_check_never_forks, test_git_env_refuses, test_toplevel_rules, test_gittag_must_be_the_checkouts_head_commit]
 
 
 def main():
