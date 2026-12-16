@@ -4,8 +4,10 @@ the steps because
 exopipe/common/pipeline_config.py must stay production's text, dewarp gate G-D0b): every RULED key names a value of its
 own module, every ruling ID has the ledger's form and, where the ledger is reachable (a local run), is one of its rows, and
 every ruled value equals the value pinned here, so a value cannot change without its ruling.  The known-bad baseline
-list the step flags (exopipe/phase1/known_bad_baselines.json) is pinned the same way: its version, its ruling (a ledger
-row where the ledger is reachable) and exactly its 20 pairs.
+list the step flags (exopipe/phase1/known_bad_baselines.json; flagged before the peel by known_bad_flag and after it by the
+hot-baseline step) is pinned the same way: its version, its rulings (each a ledger row where the ledger is reachable), the
+sha256 of its file (so exactly its 741 pairs, reasons and evidence), its 741 distinct pairs, and list_version 1's 20 pairs
+among them.
 Run: python tests/test_ruled_config.py
 """
 import csv
@@ -56,14 +58,25 @@ PINNED = {
     "diffractive_scale.JACKKNIFE_WIDENING_RDIFF_150MHZ": 1.13,
     "diffractive_scale.WINDOW_HOURS": 6,
 }
-# The known-bad list of Gregg's ruling PEEL-DECISIONS-6-GREGG-20261129 (decision 3): the seven pairs of the peel tests'
-# cfg/known_bad_short_pairs_20241229.json and 13 short baselines with a lasting cross-hand excess, as antenna numbers.
-# Change it here only together with a new ruling and a new list_version.
-KNOWN_BAD_VERSION = 1
-KNOWN_BAD_RULING = "PEEL-DECISIONS-6-GREGG-20261129"
-KNOWN_BAD_PAIRS = {(128, 160), (48, 51), (159, 160), (128, 159), (128, 158), (127, 160), (127, 158),
-                   (14, 15), (164, 197), (3, 7), (12, 38), (161, 165), (202, 225), (153, 188), (38, 41), (156, 158),
-                   (8, 38), (133, 161), (163, 193), (156, 181)}
+# The known-bad list, list_version 2 (Gregg 2026-12-16, R-GREGG-20261216-PEEL-FLAG-TIER1-AC-HOT-BASELINES-AND-ADJACENT-ARX-
+# LINES-KNOWN-BAD-LIST-V2: "Flag the tier 1 hot baselines and the adjacent ARX lines. It's good practice."; flagged early,
+# R-GREGG-20261215-PEEL-SHELTER-AC-LENNOX-PAIRS-ON-KNOWN-BAD-LIST-FLAGGED-EARLY-LWA128-LWA160-EXEMPLAR): 741 pairs = the 20
+# of list_version 1 unchanged + 422 shelter air-conditioner tier-1 pairs + 299 pairs on adjacent ARX input slots (built by
+# the peel chat, results/shelter/known_bad_v2_20261216/build_report.txt).  The file's "ruling" names the three rulings,
+# separated by "; " (the last with a note on what it covers).  Change it here only together with a new ruling and a new
+# list_version.
+KNOWN_BAD_VERSION = 2
+KNOWN_BAD_RULINGS = ("R-GREGG-20261216-PEEL-FLAG-TIER1-AC-HOT-BASELINES-AND-ADJACENT-ARX-LINES-KNOWN-BAD-LIST-V2",
+                     "R-GREGG-20261215-PEEL-SHELTER-AC-LENNOX-PAIRS-ON-KNOWN-BAD-LIST-FLAGGED-EARLY-LWA128-LWA160-EXEMPLAR",
+                     "PEEL-DECISIONS-6-GREGG-20261129")
+KNOWN_BAD_SHA256 = "5ce503b8a030c2fc48260b8032b10e559c3d16e2d623eb93f00203a9fbb5368b"
+KNOWN_BAD_N_PAIRS = 741
+# list_version 1 (Gregg's ruling PEEL-DECISIONS-6-GREGG-20261129, decision 3): the seven pairs of the peel tests'
+# cfg/known_bad_short_pairs_20241229.json and 13 short baselines with a lasting cross-hand excess, as antenna numbers; all
+# kept in list_version 2.
+KNOWN_BAD_V1_PAIRS = {(128, 160), (48, 51), (159, 160), (128, 159), (128, 158), (127, 160), (127, 158),
+                      (14, 15), (164, 197), (3, 7), (12, 38), (161, 165), (202, 225), (153, 188), (38, 41), (156, 158),
+                      (8, 38), (133, 161), (163, 193), (156, 181)}
 
 
 def _ruled():
@@ -106,13 +119,19 @@ def test_ruling_ids():
 
 def test_the_known_bad_list_is_pinned():
     kb = hot_baseline_step.load_known_bad()
-    assert (kb.list_version, kb.ruling) == (KNOWN_BAD_VERSION, KNOWN_BAD_RULING), (kb.list_version, kb.ruling)
+    rulings = tuple(part.split()[0] for part in kb.ruling.split("; "))
+    assert (kb.list_version, rulings) == (KNOWN_BAD_VERSION, KNOWN_BAD_RULINGS), (kb.list_version, kb.ruling)
+    assert kb.sha256 == KNOWN_BAD_SHA256, f"{kb.path} has sha256 {kb.sha256}, not the pinned {KNOWN_BAD_SHA256}"
     pairs = [(min(e.number_a, e.number_b), max(e.number_a, e.number_b)) for e in kb.entries]
-    assert len(pairs) == len(KNOWN_BAD_PAIRS) == 20 and set(pairs) == KNOWN_BAD_PAIRS, sorted(set(pairs) ^ KNOWN_BAD_PAIRS)
+    assert len(pairs) == len(set(pairs)) == KNOWN_BAD_N_PAIRS, (len(pairs), len(set(pairs)))
+    assert KNOWN_BAD_V1_PAIRS <= set(pairs) and len(KNOWN_BAD_V1_PAIRS) == 20, sorted(KNOWN_BAD_V1_PAIRS - set(pairs))
     assert all(e.name_a.startswith("LWA") and e.name_b.startswith("LWA") for e in kb.entries)
+    for rid in rulings:
+        assert re.fullmatch(r"[A-Z0-9][A-Z0-9-]+[A-Z0-9]", rid), f"{rid!r} is not a ledger ID"
     if os.path.exists(LEDGER):
         with open(LEDGER, newline="", encoding="utf-8") as f:
-            assert kb.ruling in {r["fix_id"] for r in csv.DictReader(f)}, f"{kb.ruling} is not a row of {LEDGER}"
+            ids = {r["fix_id"] for r in csv.DictReader(f)}
+        assert set(rulings) <= ids, f"not rows of {LEDGER}: {sorted(set(rulings) - ids)}"
 
 
 TESTS = [test_keys_exist_and_values_are_pinned, test_ruling_ids, test_the_known_bad_list_is_pinned]

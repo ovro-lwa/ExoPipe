@@ -15,7 +15,8 @@ nights, ledger PEEL-HOT-XYYX-MULTINIGHT-20261129-RESULT):
 - an antenna is bad when more than (antennas - 1) x HOT_BASELINE_PARAMS['bad_antenna_threshold'] of its baselines are
   listed by the tests;
 - the baselines of known_bad_baselines.json (beside this module) are flagged in every subband at any length; being on the
-  list does not count toward an antenna's verdict.
+  list does not count toward an antenna's verdict.  The same list, through load_known_bad and known_bad_rows, is flagged
+  before the peel too, on each staged set (known_bad_flag, process_subband's setup stage; Gregg 2026-12-15 and 2026-12-16).
 HOT_BASELINE_PARAMS' uv_cut_lambda, uv_window_size and heatmap_sigma belong to production's step (clv15); this step does not
 read them."""
 import collections
