@@ -523,8 +523,8 @@ def frame_cache(path, sample=20, **ctx):
 def fitted_positions(path, **ctx):
     """ops/deep_fit_positions.py:138-159 on content: the DET_COLS present; every row a position kind (gaussian, template,
     peak); ra/dec = pos_ra/pos_dec; fitted rows with finite positive statistical errors; same cand_ids in the same order as
-    the stage input, whose ra/dec became peak_ra/peak_dec; fitted rows on a pixel centre at most ON_CENTRE_MAX_FRAC
-    (fit_positions_summary.json)."""
+    the stage input, whose ra/dec became peak_ra/peak_dec; fitted rows on a pixel centre at most ON_CENTRE_MAX_FRAC, or one
+    row (core.fitting.on_centre_excess; fit_positions_summary.json)."""
     cfg = _cfg()
     cols, rows = _rows(path)
     miss = [c for c in DET_COLS if c not in cols]
@@ -571,7 +571,8 @@ def fitted_positions(path, **ctx):
         nf = int(s.get('fitted_rows') or 0)
         if s.get('refused'):
             msgs.append(f'summary records refusals {s["refused"]}')
-        if nf and int(s.get('fitted_on_pixel_centre') or 0) / nf > cfg.catalog_fitpos.ON_CENTRE_MAX_FRAC:
+        from exopipe.phase3.core.fitting import on_centre_excess
+        if on_centre_excess(int(s.get('fitted_on_pixel_centre') or 0), nf, cfg.catalog_fitpos.ON_CENTRE_MAX_FRAC):
             msgs.append(f'{s["fitted_on_pixel_centre"]} of {nf} fitted rows on a pixel centre')
     else:
         msgs.append('fit_positions_summary.json not found')

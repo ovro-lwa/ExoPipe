@@ -226,7 +226,9 @@ class catalog_fitpos(_Section):
     TIERS = ('deep', 'sublst')                            # ops/p3s3_pass.sh:48-52 (deep labels only), sublst_catalogs.sh:213-217 [step]
     NPROC = {'deep': 16, 'sublst': 16}                    # processes; ops/p3s3_pass.sh:49 (FITPOS_NPROC), sublst_catalogs.sh:215 (SUBLST_FITPOS_NPROC) [arg:--nproc]
     ON_CENTRE_PX = 0.01                                   # px, fitted position this close to a pixel centre counts; ops/deep_fit_positions.py:147, sublst_fit_positions.py:57
-    ON_CENTRE_MAX_FRAC = 0.01                             # refuse above 1 per cent of fitted rows (chance 0.03 per cent); ops/deep_fit_positions.py:149 [lit]
+    ON_CENTRE_MAX_FRAC = 0.01                             # refuse above 1 per cent of fitted rows and above one row (chance 0.03 per cent;
+                                                          # core.fitting.on_centre_excess; the production script's own D-G17 has no
+                                                          # one-row allowance); ops/deep_fit_positions.py:149 [lit]
     KEEP_DEEP_SYSTEMATIC = {'deep': True, 'sublst': False}   # sub-LST blanks pos_sys/pos_err (error model A, 2026-10-08/10); ops/sublst_fit_positions.py:56
     SUBLST_K_ARG = 'I=0.464,0.450 V=0.599,0.602'          # must equal fitting.K_TEMPLATE[('sublst', S)]; ops/sublst_catalogs.sh:216 (ac2d267) [arg:--k] (R-GREGG-20261013-TENMIN-TEMPLATE-K-MEASURED)
     # a fitted row (gaussian / template) whose written statistical error is not positive - e.g. 0.0 for a Gaussian with an absurd

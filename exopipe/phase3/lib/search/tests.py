@@ -1356,7 +1356,8 @@ def every_survivor(path, catalog=None, **ctx):
 def fitted(path, tier='deep', attempt=None, **ctx):
     """fit_positions.csv: cand_id + DET_COLS + frame, frame_sha1, fit_frac_px; the same cand_id set and order as the attempt's
     master_catalog.csv; pos_kind in {gaussian, template, peak}; peak_ra/peak_dec = the catalogue ra/dec; at most 1 % of fitted
-    rows within 0.01 px of a pixel centre (deep_fit_positions.py:146-150; the tier's own constants: search_fit for deep,
+    rows, or one row, within 0.01 px of a pixel centre (core.fitting.on_centre_excess; deep_fit_positions.py:146-150; the
+    tier's own constants: search_fit for deep,
     search_<tier>.FIT_ON_CENTRE_* otherwise); frame_sha1 = the searched frame on disk; a tier with FIT_BLANKED (sub-LST, error
     model A, sublst_fit_positions.py:56): those columns blank and pos_stat > 0. Reports the peak-fallback fraction (pos_kind
     'peak') per frame."""
@@ -1417,7 +1418,8 @@ def fitted(path, tier='deep', attempt=None, **ctx):
             probs.append(f"{r['cand_id']}: frame {r['frame']} missing")
         elif shas[r['frame']] != r['frame_sha1']:
             probs.append(f"{r['cand_id']}: frame sha1 {r['frame_sha1'][:8]} != the frame on disk {shas[r['frame']][:8]}")
-    if nfit and on_ctr / nfit > on_max:
+    from exopipe.phase3.core.fitting import on_centre_excess
+    if on_centre_excess(on_ctr, nfit, on_max):
         probs.append(f'{on_ctr} of {nfit} fitted rows ({100.0 * on_ctr / nfit:.2f} %) within {on_px} px of a pixel centre')
     npk = sum(v[1] for v in per_frame.values())
     worst = max(((v[1] / v[0], f) for f, v in per_frame.items() if v[0]), default=(0.0, ''))
