@@ -154,8 +154,8 @@ def _repo(path, commit=True):
     return path
 
 
-def _probe(code, args):
-    p = subprocess.run([sys.executable, '-c', code] + list(args), env=_env(), stdout=subprocess.PIPE,
+def _probe(code, args, **extra):
+    p = subprocess.run([sys.executable, '-c', code] + list(args), env=_env(**extra), stdout=subprocess.PIPE,
                        stderr=subprocess.PIPE, universal_newlines=True, timeout=120)
     assert p.returncode == 0, p.stderr[-1500:]
     return json.loads(p.stdout.strip().splitlines()[-1])
@@ -164,7 +164,8 @@ def _probe(code, args):
 def test_toplevel_rules():
     """_gt_toplevel / _gt_commit against git itself. Found as git finds them: a .git directory (HEAD on a loose ref, then on
     a packed one), a subdirectory, a linked worktree (.git file + commondir), a detached HEAD, a symbolic-link start path, a
-    relative gitdir. Refused (git would look further up, or would not call the directory the top): an empty .git
+    relative gitdir, a linked worktree of a repository whose config sets core.bare or core.worktree (git applies neither
+    to it), a non-ASCII config read by a child under the C locale. Refused (git would look further up, or would not call the directory the top): an empty .git
     directory, a .git file naming nothing or a missing directory, a .git directory with a 0-byte or junk HEAD inside an
     outer checkout (review of PR 253: production stamps the OUTER commit there), core.bare, a core.worktree elsewhere."""
     d = _scratch()
@@ -209,13 +210,21 @@ def test_toplevel_rules():
             # what production would stamp there: git skips the inner .git and reads the OUTER checkout
             assert rp(_git('-C', os.path.join(inner, 'x'), 'rev-parse', '--show-toplevel')) == rp(outer), name
         bare = _repo(os.path.join(d, 'bare'))
+        bare_w = os.path.join(d, 'bare_w')                              # linked worktrees ignore the common core.bare ...
+        _git('-C', bare, 'worktree', 'add', '-q', '--detach', bare_w)
         _git('-C', bare, 'config', 'core.bare', 'true')
         away = _repo(os.path.join(d, 'away'))
+        away_w = os.path.join(d, 'away_w')                              # ... and the common core.worktree (review round 2)
+        _git('-C', away, 'worktree', 'add', '-q', '--detach', away_w)
         _git('-C', away, 'config', 'core.worktree', os.path.join(d, 'elsewhere'))
+        uni = _repo(os.path.join(d, 'uni'))                             # a non-ASCII config, read by a child under C
+        _git('-C', uni, 'config', 'user.name', '\u00dcn\u00efc\u00f8d\u00e9')
+        _git('-C', uni, '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'c2')
+        _git('-C', uni, 'pack-refs', '--all')
         home = _repo(os.path.join(d, 'home'))
         _git('-C', home, 'config', 'core.worktree', home)               # core.worktree naming the directory itself
         found = [(os.path.join(a, 'x', 'y'), a), (a, a), (os.path.join(w, 'sub'), w), (w, w), (det, det),
-                 (packed, packed), (link, a), (rel, rel), (home, home)]
+                 (packed, packed), (link, a), (rel, rel), (home, home), (bare_w, bare_w), (away_w, away_w), (uni, uni)]
         refused = [(os.path.join(bad, 'x'), f'{rp(os.path.join(bad, ".git"))} is not a git directory'),
                    (junk, f'{rp(os.path.join(junk, ".git"))} is not a git directory'),
                    (gone, f'{rp(os.path.join(gone, ".git"))} is not a git directory'),
@@ -225,7 +234,7 @@ def test_toplevel_rules():
                     f'{rp(os.path.join(heads["junk_head"], ".git"))} is not a git directory'),
                    (bare, f'{rp(os.path.join(bare, ".git"))} is a bare repository (core.bare)'),
                    (away, f'sets core.worktree {os.path.join(d, "elsewhere")}: its work tree is not {rp(away)}')]
-        got = _probe(PROBE, [p for p, _ in found] + [p for p, _ in refused])
+        got = _probe(PROBE, [p for p, _ in found] + [p for p, _ in refused], LC_ALL='C', LANG='C')
         for path, top in found:
             t, why, commit = got[path]
             assert t and rp(t) == rp(top) and why == '', (path, t, why)

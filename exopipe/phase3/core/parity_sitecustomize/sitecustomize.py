@@ -299,8 +299,8 @@ if os.environ.get('EXOPIPE3_FALLBACK_POLICY'):
     _GT_GIT_ENV = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR')
     _GT_OID = _re_g.compile(r'^(?:[0-9a-f]{40}|[0-9a-f]{64})$')
 
-    def _gt_read(path):
-        with open(path) as fh:
+    def _gt_read(path):                 # utf-8 whatever the locale: a Python 3.6 child under C decodes text as ASCII, and
+        with open(path, encoding='utf-8', errors='surrogateescape') as fh:    # git files may hold any byte (a user.name)
             return fh.read()
 
     def _gt_dirs(dot):
@@ -323,7 +323,7 @@ if os.environ.get('EXOPIPE3_FALLBACK_POLICY'):
             if not (os.path.isdir(os.path.join(common, 'objects')) and os.path.isdir(os.path.join(common, 'refs'))):
                 return None
             return (gd, common) if _gt_head(gd) is not None else None
-        except OSError:
+        except (OSError, ValueError):
             return None
 
     def _gt_head(gd):
@@ -407,9 +407,12 @@ if os.environ.get('EXOPIPE3_FALLBACK_POLICY'):
                 if dirs is None:
                     return None, f'{dot} is not a git directory', None, None
                 gd, common = dirs
+                # a linked worktree (a commondir): git applies neither core.bare nor core.worktree of the common config
+                linked = os.path.isfile(os.path.join(gd, 'commondir'))
                 try:
-                    bare, wt = _gt_core([os.path.join(common, 'config'), os.path.join(gd, 'config.worktree')])
-                except OSError as e:
+                    bare, wt = _gt_core(([] if linked else [os.path.join(common, 'config')]) +
+                                        [os.path.join(gd, 'config.worktree')])
+                except (OSError, ValueError) as e:
                     return None, f'the config of {gd} cannot be read ({e})', None, None
                 if bare and not os.path.isfile(dot):
                     return None, f'{dot} is a bare repository (core.bare)', None, None
@@ -445,7 +448,7 @@ if os.environ.get('EXOPIPE3_FALLBACK_POLICY'):
                     f'(a copy inside another repository)')
         try:
             c = _gt_commit(gd, common)
-        except OSError as e:
+        except (OSError, ValueError) as e:
             c, why = None, f' ({e})'
         if c is None:
             return (f'GITTAG {g} in child process {pid} not checked against its code tree {root}: the HEAD of {gd} names '
