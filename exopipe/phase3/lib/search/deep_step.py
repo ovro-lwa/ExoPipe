@@ -262,6 +262,54 @@ def redo_refusal(item, out):
         return f'its last record ({rid}) is a refusal from an earlier step of the hour\'s chain ({why[:200]})'
     return None
 
+
+def perhour_done(item, out, label):
+    """In a rerun of the per-hour chain's own deep search step (`run retry` of an hour whose step stopped on an error - one
+    unit's engine error ends the step, so the units after it never ran: 11h 2026-12-12, a GPU out-of-memory in 11h Blue V),
+    the reason ``item`` stands as skipped-valid, else None (it runs as in a first run). It stands when BOTH hold:
+      - its last record under this --out is the per-hour deep search's own 'done' (a run holding the per-hour key);
+      - the current published attempt of (cell, Stokes) (resolve_published) holds image rows of every night of the unit - the
+        night is in the attempt by content, not by the record alone.
+    Without this a rerun appends every finished unit's night again, and preflight refuses each one ("already searched"),
+    writing a refused record over its done one. A unit the hour refused or failed, or never reached, has no done record and
+    runs; a done record whose nights are not in the published attempt runs too (and is judged by preflight as any unit). A
+    narrowed redo (perhour_redo) applies it as well: a finished unit of a redone cell stands instead of reaching the redo gate,
+    whose refusal would write over its done record (#249 review). It does not judge exclusions again: a night excluded after
+    the hour's search is already in the published attempt (data_decisions.csv is honored by the readers of that attempt). It
+    fails closed: a unit published without a done record (a crash between the publish and the record) is refused by
+    preflight ("already searched"), as before."""
+    from exopipe.phase3.core import record as R
+    if item.mode != 'incremental' or not item.dates:
+        return None
+    rec = R.load_record(out, 'search', item.name)
+    if rec is None or rec.get('allow_key') != PERHOUR_KEY or rec.get('status') != 'done':
+        return None
+    cur = resolve_published(item.cell, item.stokes, out)
+    if not cur:
+        return None
+    have = {r.get('date') for r in _image_rows(cur, label, item.stokes)}
+    if not set(item.dates) <= have:
+        return None
+    own = (rec.get('meta') or {}).get('attempt')
+    which = ('the one that run published' if own and os.path.realpath(own) == os.path.realpath(cur) else
+             'a later one' if own else 'its record names no attempt')
+    return (f'done by the hour\'s own deep search {rec.get("run_id")}; the published attempt {os.path.basename(cur)} '
+            f'({which}) holds image rows of {", ".join(item.dates)} - a rerun of the hour\'s chain step does not append them '
+            f'again')
+
+
+def stand(run, item, why, ctx):
+    """Record ``item`` skipped-valid WITHOUT opening it: no record is written (its done record stays as it is) and the space
+    gate (Run.unit) is not consulted - nothing is written for it, and a space refusal there would write over the done record
+    (#249 review). ``ctx['published']`` gets its Stokes, so the end-of-cell hygiene sees the cell's published pair."""
+    from exopipe.phase3.core.record import UnitRecord
+    u = UnitRecord(run, item.name, dict(tier=TIER, cell=item.cell, stokes=item.stokes, mode=item.mode))
+    u.status, u.reason = 'skipped-valid', why
+    run.units.append(u)
+    ctx.setdefault('published', {}).setdefault(item.cell, set()).add(item.stokes)
+    return u
+
+
 def _last_register_row(path, cell):
     rows = _ATTS.register_rows(path, cell)        # the last row is current: production's rule (lib/search/attempts.py)
     return rows[-1] if rows else None
@@ -2006,8 +2054,21 @@ def run(args, run):
     print(f'search deep: {len(items)} unit(s); stages {",".join(stages)}; out {out}; work {work}; label {ctx["label"]}; '
           f'engine literals {len(engine_literals())} = config', flush=True)
     refused = 0
+
+    def _cell_end(it):                             # the cell's last unit: its flow work goes (hygiene) on every path
+        if not run.dry_run and (it is items[-1] or items[items.index(it) + 1].cell != it.cell):
+            hygiene(ctx, it.cell)
     for it in items:
         if run.upstream_refused(it.name, tier=TIER, cell=it.cell, stokes=it.stokes):   # refused upstream (core/record.py)
+            continue
+        # the per-hour deep search into the production roots (the per-hour key: the chain's own step, rerun by `run retry`, or a
+        # narrowed redo): a unit the hour's search finished stands (perhour_done, stand); --fresh runs every unit
+        _done = (perhour_done(it, out, ctx['label']) if roots_mode == 'production' and not run.fresh
+                 and getattr(c, 'allow_key', None) == PERHOUR_KEY else None)
+        if _done:
+            print(f'per-hour rerun {it.name}: stands ({_done})', flush=True)
+            stand(run, it, _done, ctx)
+            _cell_end(it)
             continue
         if run.resume and not run.fresh and it.mode != 'replay':
             try:
@@ -2029,6 +2090,7 @@ def run(args, run):
                 u = run.unit(it.name, tier=TIER, cell=it.cell, stokes=it.stokes)
                 u.status, u.reason = 'skipped-valid', why
                 ctx.setdefault('published', {}).setdefault(it.cell, set()).add(it.stokes)
+                _cell_end(it)
                 continue
         with run.unit(it.name, tier=TIER, cell=it.cell, stokes=it.stokes, mode=it.mode) as u:
             with cell_lock(ctx, it):
@@ -2041,8 +2103,7 @@ def run(args, run):
             print(f'REFUSED {it.name}: {u.reason}', flush=True)
         elif u.status in ('error', 'no-input'):
             print(f'{u.status.upper()} {it.name}: {u.reason[:300]}', flush=True)
-        if not run.dry_run and (it is items[-1] or items[items.index(it) + 1].cell != it.cell):
-            hygiene(ctx, it.cell)
+        _cell_end(it)
     if run.dry_run or stages == ['preflight']:      # plans: 'planned' counts as done; errors and refusals keep their exit
         st = [u.status for u in run.units]
         if 'error' in st:
