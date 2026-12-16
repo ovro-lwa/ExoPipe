@@ -68,7 +68,8 @@ Failure modes (exit 2 = refused, the gate named in the record; nothing is writte
   N-9  the stack and the Master carry different flux scales (baked flag, pixel factor): production refuses such a window;
        or the stack's pixels do not carry the flux correction (FLUXBAKE is not True).
   N-10 the stack's own time block (DATE-OBS, DATE-END) cannot be read: no DURATION is assumed.
-  N-11 residuals of an earlier run where this unit writes, without --fresh --supersede TAG (G-S01).
+  N-11 residuals of an earlier run where this unit writes, without --fresh --supersede TAG (G-S01). A rerun of the
+       per-hour chain's own step keeps a unit the hour's own run finished (tier_sublst.perhour_stand).
   N-12 a written residual fails its content test (class sublst_nonmember_residual: the pixel identity, exact; never
        waivable): every residual the unit wrote is removed and the unit is refused.
 With --fresh --supersede TAG the earlier residuals are moved to <out>/_superseded/<TAG>/ (sha1 manifest) once every gate
@@ -602,6 +603,10 @@ def _unit(run, opts, root, lst, cell, sb, stokes, plan_files, how):
             return
     if run.upstream_refused(name, lst=lst, cell=cell, subband=sb):   # refused upstream (core/record.py)
         return
+    if TS.perhour_stand(run, opts, name, lambda: _earlier(root, lst, cell, sb, stokes), [f'{night}/{sb}'],
+                        lambda: _exclusion_gate(lst, sb, night)[1],
+                        lst=lst, cell=cell, subband=sb, stokes=list(stokes), stage=STAGE, stack_evidence=how):
+        return                                                      # the hour's own run made them (a chain retry)
     with run.unit(name, lst=lst, cell=cell, subband=sb, stokes=list(stokes), stage=STAGE, stack_evidence=how) as u:
         ex, excluded = _exclusion_gate(lst, sb, night)
         if excluded:
@@ -737,6 +742,10 @@ def stage_nonmember(run, opts, sel, root, planned_now=False):
                                                      admitted=[f'{night}/{sb}'])[0]):
                             TS.say(f'    {unit_name(lst, night, sb)}: valid by its record, WOULD BE SKIPPED (--resume)')
                             continue                         # what the real run does (tier_sublst.resume_skip)
+                        if not why and old and TS.perhour_done(run, opts, unit_name(lst, night, sb), old,
+                                                               [f'{night}/{sb}'], lambda: _exclusion_gate(lst, sb, night)[1]):
+                            TS.say(f'    {unit_name(lst, night, sb)}: done by the hour\'s own run, WOULD STAND')
+                            continue                         # what the real run does (tier_sublst.perhour_stand)
                         if not why and old and not (opts.fresh and opts.supersede):
                             why = f'N-11 (G-S01): {len(old)} residual(s) of an earlier run, e.g. {old[0]} (no --fresh --supersede)'
                     except Refusal as e:
