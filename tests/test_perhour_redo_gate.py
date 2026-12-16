@@ -11,6 +11,12 @@ record under the run's --out is the per-hour search's own refusal or error (redo
   2. perhour_redo: True only with the per-hour key AND a unit selection
   3. preflight refuses with gate PERHOUR-REDO before any input is read, and passes an admitted unit on to its next gate;
      run() sets ctx['redo_only'] from perhour_redo for a run into the production roots (a scratch --out is not gated)
+  4. perhour_done (a rerun of the chain's own step, `run retry` after an error stopped it): a unit stands only when its last
+     record is the per-hour search's own 'done' AND the current published attempt holds image rows of its night; a refused,
+     errored, unrecorded or other-key unit, a night missing from the attempt (or only in the other Stokes), no published
+     attempt and a bulk unit all run
+  5. run() applies it only to the chain's own step into the production roots (not a narrowed redo, not --fresh, only under
+     the per-hour key), before the unit is opened, recording skipped-valid without writing over the done record
 
 Run standalone:  python tests/test_perhour_redo_gate.py
 """
@@ -28,10 +34,10 @@ SCRATCH = os.environ.get('EXOPIPE3_TEST_SCRATCH') or None
 UNIT = '10h_Full_I_2026-12-12'
 
 
-def _write(out, status, reason='', key='search:deep:epoch', unit=UNIT):
+def _write(out, status, reason='', key='search:deep:epoch', unit=UNIT, meta=None):
     p = os.path.join(out, '_records', 'search', f'{unit}.json')
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    rec = dict(run_id='search_test', status=status, reason=reason, step='search', unit=unit)
+    rec = dict(run_id='search_test', status=status, reason=reason, step='search', unit=unit, meta=meta or {})
     if key:
         rec['allow_key'] = key
     with open(p, 'w') as fh:
@@ -119,8 +125,67 @@ def test_preflight_applies_the_gate_first():
         shutil.rmtree(out, ignore_errors=True)
 
 
+def _attempt(out, tag, rows):
+    """A published attempt of 10h_Full I under ``out`` (its register line last) with image rows [(date, stokes)]."""
+    att = os.path.join(out, 'attempts', f'10h_Full_I_{tag}')
+    d = os.path.join(att, 'transients', 'Run_P3S5')
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, 'v_deep_images.csv'), 'w') as fh:
+        fh.write('date,stokes,image\n' + ''.join(f'{a},{b},x.fits\n' for a, b in rows))
+    with open(os.path.join(out, 'published_I.csv'), 'a') as fh:
+        fh.write(f'10h_Full,lwacalim07,{tag}\n')
+    return att
+
+
+def test_perhour_done_stands_only_on_the_record_and_the_content():
+    from exopipe.phase3.lib.search import deep_step as DS
+    out = tempfile.mkdtemp(dir=SCRATCH)
+    try:
+        it, night = _item(), '2026-12-12'
+        assert DS.perhour_done(it, out, 'P3S5') is None                                   # no record, no attempt
+        _write(out, 'done', meta={'attempt': '/x/10h_Full_I_20261216T010000'})
+        assert DS.perhour_done(it, out, 'P3S5') is None                                   # no published attempt
+        att = _attempt(out, '20261216T010000', [('2025-01-10', 'I'), (night, 'V')])
+        assert DS.perhour_done(it, out, 'P3S5') is None                                   # the night only in the other Stokes
+        att = _attempt(out, '20261216T020000', [('2025-01-10', 'I'), (night, 'I')])     # the register's last line is current
+        _write(out, 'done', meta={'attempt': att})
+        got = DS.perhour_done(it, out, 'P3S5')
+        assert got and 'done by the hour\'s own deep search search_test' in got and 'the one that run published' in got, got
+        _write(out, 'done', meta={'attempt': os.path.join(out, 'attempts', '10h_Full_I_20261216T010000')})
+        got = DS.perhour_done(it, out, 'P3S5')
+        assert got and 'a later one' in got, got                                          # the night is in a later attempt
+        for st, key in (('refused', 'search:deep:epoch'), ('error', 'search:deep:epoch'), ('no-input', 'search:deep:epoch'),
+                        ('done', None), ('done', 'search:sublst:epoch')):
+            _write(out, st, 'x', key, meta={'attempt': att})
+            assert DS.perhour_done(it, out, 'P3S5') is None, (st, key)
+        _write(out, 'done', meta={'attempt': att})
+        assert DS.perhour_done(it, out, 'OTHER') is None                                  # another label's rows: none
+        _attempt(out, '20261216T030000', [('2025-01-10', 'I')])
+        assert DS.perhour_done(it, out, 'P3S5') is None                                   # the current attempt lacks the night
+        bulk = DS.Item('10h_Full', 'I', 'bulk')
+        assert DS.perhour_done(bulk, out, 'P3S5') is None
+    finally:
+        shutil.rmtree(out, ignore_errors=True)
+
+
+def test_run_applies_it_to_the_chains_own_step_only():
+    src = open(os.path.join(REPO, 'exopipe', 'phase3', 'lib', 'search', 'deep_step.py')).read()
+    body = src[src.index('\ndef run(args, run):'):]
+    loop = body[body.index('    for it in items:\n'):]
+    want = ("        _done = (perhour_done(it, out, ctx['label']) if roots_mode == 'production' and not ctx['redo_only'] "
+            "and not run.fresh\n                 and getattr(c, 'allow_key', None) == PERHOUR_KEY else None)")
+    assert loop.count(want) == 1, 'run() must gate perhour_done on production roots, no redo, no --fresh, the per-hour key'
+    i_done, i_open = loop.index(want), loop.index('        with run.unit(it.name')
+    assert loop.index('run.upstream_refused(it.name') < i_done < i_open, 'perhour_done must run after the upstream check and ' \
+        'before the unit is opened'
+    blk = loop[i_done:loop.index('            continue\n', i_done)]
+    assert "u = run.unit(it.name, tier=TIER, cell=it.cell, stokes=it.stokes)" in blk and "'skipped-valid'" in blk, blk
+    assert 'with run.unit' not in blk, 'a standing unit is not opened (its done record is not written over)'
+
+
 TESTS = [test_redo_refusal_admits_only_the_hours_own_search_refusals, test_perhour_redo_needs_the_key_and_a_selection,
-         test_preflight_applies_the_gate_first]
+         test_preflight_applies_the_gate_first, test_perhour_done_stands_only_on_the_record_and_the_content,
+         test_run_applies_it_to_the_chains_own_step_only]
 
 
 def main():

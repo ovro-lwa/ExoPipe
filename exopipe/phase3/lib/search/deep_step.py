@@ -262,6 +262,35 @@ def redo_refusal(item, out):
         return f'its last record ({rid}) is a refusal from an earlier step of the hour\'s chain ({why[:200]})'
     return None
 
+
+def perhour_done(item, out, label):
+    """In a rerun of the per-hour chain's own deep search step (`run retry` of an hour whose step stopped on an error - one
+    unit's engine error ends the step, so the units after it never ran: 11h 2026-12-12, a GPU out-of-memory in 11h Blue V),
+    the reason ``item`` stands as skipped-valid, else None (it runs as in a first run). It stands when BOTH hold:
+      - its last record under this --out is the per-hour deep search's own 'done' (a run holding the per-hour key);
+      - the current published attempt of (cell, Stokes) (resolve_published) holds image rows of every night of the unit - the
+        night is in the attempt by content, not by the record alone.
+    Without this a rerun appends every finished unit's night again, and preflight refuses each one ("already searched"),
+    writing a refused record over its done one. A unit the hour refused or failed, or never reached, has no done record and
+    runs; a done record whose nights are not in the published attempt runs too (and is judged by preflight as any unit)."""
+    from exopipe.phase3.core import record as R
+    if item.mode != 'incremental' or not item.dates:
+        return None
+    rec = R.load_record(out, 'search', item.name)
+    if rec is None or rec.get('allow_key') != PERHOUR_KEY or rec.get('status') != 'done':
+        return None
+    cur = resolve_published(item.cell, item.stokes, out)
+    if not cur:
+        return None
+    have = {r.get('date') for r in _image_rows(cur, label, item.stokes)}
+    if not set(item.dates) <= have:
+        return None
+    own = (rec.get('meta') or {}).get('attempt')
+    return (f'done by the hour\'s own deep search {rec.get("run_id")}; the published attempt {os.path.basename(cur)} '
+            f'({"the one that run published" if own and os.path.realpath(own) == os.path.realpath(cur) else "a later one"}) '
+            f'holds image rows of {", ".join(item.dates)} - a rerun of the hour\'s chain step does not append them again')
+
+
 def _last_register_row(path, cell):
     rows = _ATTS.register_rows(path, cell)        # the last row is current: production's rule (lib/search/attempts.py)
     return rows[-1] if rows else None
@@ -2008,6 +2037,16 @@ def run(args, run):
     refused = 0
     for it in items:
         if run.upstream_refused(it.name, tier=TIER, cell=it.cell, stokes=it.stokes):   # refused upstream (core/record.py)
+            continue
+        # the per-hour chain's own step (production roots, the per-hour key, no unit selection) rerun by `run retry`: a unit the
+        # hour's search finished stands (perhour_done); --fresh runs every unit
+        _done = (perhour_done(it, out, ctx['label']) if roots_mode == 'production' and not ctx['redo_only'] and not run.fresh
+                 and getattr(c, 'allow_key', None) == PERHOUR_KEY else None)
+        if _done:
+            print(f'per-hour rerun {it.name}: stands ({_done})', flush=True)
+            u = run.unit(it.name, tier=TIER, cell=it.cell, stokes=it.stokes)
+            u.status, u.reason = 'skipped-valid', _done
+            ctx.setdefault('published', {}).setdefault(it.cell, set()).add(it.stokes)
             continue
         if run.resume and not run.fresh and it.mode != 'replay':
             try:
