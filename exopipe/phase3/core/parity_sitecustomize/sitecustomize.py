@@ -281,7 +281,10 @@ if _WR:
 # user owns ('dubious ownership'), a stall under Lustre load. With the parent's fallback policies in the environment (every
 # core.legacy.run child), the module is checked right after it loads, with the rule of record.code_identity_problems: the
 # value is a commit (7-40 hex digits) AND the tree it was resolved in (the directory holding exopipe/common/) is the top of
-# its own checkout - a copy inside another repository would stamp that repository's commit. Anything else reaches the site
+# its own checkout - a copy inside another repository would stamp that repository's commit - AND the value is the commit
+# that checkout's HEAD names. Both are read from the .git files above the module, not by running git a second time
+# (_gt_toplevel, _gt_commit: a fork of the loaded child fails for lack of memory), and a GIT_DIR / GIT_WORK_TREE /
+# GIT_COMMON_DIR in the environment refuses. Anything else reaches the site
 # fallbacks.GITTAG_FALLBACK under the parent's policy: 'refuse' (the ruled value) raises FallbackRefused at that import,
 # recorded for the parent (EXOPIPE3_FALLBACK_OUT: the unit refuses even when the child swallows the error); 'fallback'
 # (production's behavior, the parity file) counts it - once per process that loads the module - and the module keeps its
@@ -292,7 +295,136 @@ if os.environ.get('EXOPIPE3_FALLBACK_POLICY'):
     import importlib.abc as _iabc_g
     import importlib.util as _iutil_g
     import re as _re_g
-    import subprocess as _sp_g
+
+    _GT_GIT_ENV = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR')
+    _GT_OID = _re_g.compile(r'^(?:[0-9a-f]{40}|[0-9a-f]{64})$')
+
+    def _gt_read(path):                 # utf-8 whatever the locale: a Python 3.6 child under C decodes text as ASCII, and
+        with open(path, encoding='utf-8', errors='surrogateescape') as fh:    # git files may hold any byte (a user.name)
+            return fh.read()
+
+    def _gt_dirs(dot):
+        """(git directory, common directory) of ``dot`` - a .git directory, or a .git file naming one (a linked worktree,
+        a submodule) - when it is a git directory by git's own test (setup.c is_git_directory: objects/ and refs/ in the
+        common directory its commondir file names, and a HEAD that validate_headref accepts: a symbolic link into refs/,
+        'ref: refs/...', or an object id); else None. A 0-byte HEAD (a short copy) is not one: git looks further up."""
+        try:
+            gd = dot
+            if os.path.isfile(dot):
+                line = _gt_read(dot).split('\n', 1)[0].strip()
+                if not line.startswith('gitdir:'):
+                    return None
+                gd = line[len('gitdir:'):].strip()
+                gd = gd if os.path.isabs(gd) else os.path.join(os.path.dirname(dot), gd)
+            common, cf = gd, os.path.join(gd, 'commondir')
+            if os.path.isfile(cf):
+                c = _gt_read(cf).strip()
+                common = c if os.path.isabs(c) else os.path.join(gd, c)
+            if not (os.path.isdir(os.path.join(common, 'objects')) and os.path.isdir(os.path.join(common, 'refs'))):
+                return None
+            return (gd, common) if _gt_head(gd) is not None else None
+        except (OSError, ValueError):
+            return None
+
+    def _gt_head(gd):
+        """What HEAD of git directory ``gd`` holds, as git's validate_headref accepts it: ('ref', 'refs/...') or ('oid',
+        id); None otherwise."""
+        h = os.path.join(gd, 'HEAD')
+        if os.path.islink(h):
+            t = os.readlink(h)
+            return ('ref', t) if t.startswith('refs/') else None
+        if not os.path.isfile(h):
+            return None
+        v = _gt_read(h).strip()
+        if v.startswith('ref:'):
+            r = v[4:].strip()
+            return ('ref', r) if r.startswith('refs/') else None
+        return ('oid', v) if _GT_OID.match(v) else None
+
+    def _gt_commit(gd, common):
+        """The commit HEAD of ``gd`` names - its object id, or its ref (a loose file in ``gd`` or ``common``, symbolic refs
+        followed, else the ref's line of common/packed-refs) - or None when it cannot be read."""
+        h = _gt_head(gd)
+        for _ in range(5):
+            if h is None:
+                return None
+            if h[0] == 'oid':
+                return h[1]
+            ref = h[1]
+            h = None
+            for base in (gd, common):
+                f = os.path.join(base, ref)
+                if os.path.isfile(f):
+                    v = _gt_read(f).strip()
+                    h = ('ref', v[4:].strip()) if v.startswith('ref:') else (('oid', v) if _GT_OID.match(v) else None)
+                    break
+            else:
+                pr = os.path.join(common, 'packed-refs')
+                if os.path.isfile(pr):
+                    for line in _gt_read(pr).splitlines():
+                        parts = line.split()
+                        if len(parts) == 2 and parts[1] == ref and _GT_OID.match(parts[0]):
+                            h = ('oid', parts[0])
+                            break
+        return None
+
+    def _gt_core(paths):
+        """core.bare and core.worktree as the config files ``paths`` set them (the later file wins): (bare, worktree)."""
+        bare, wt = False, None
+        for p in paths:
+            if not os.path.isfile(p):
+                continue
+            sec = ''
+            for line in _gt_read(p).splitlines():
+                t = line.split('#', 1)[0].split(';', 1)[0].strip()
+                if t.startswith('['):
+                    sec = t.strip('[]').strip().lower()
+                    continue
+                if sec != 'core' or not t:
+                    continue
+                k, eq, v = t.partition('=')
+                k, v = k.strip().lower(), v.strip().strip('"')
+                if k == 'bare':                 # a key without '=' is true in git's config
+                    bare = (not eq) or v.lower() in ('true', 'yes', 'on', '1')
+                elif k == 'worktree':
+                    wt = v
+        return bare, wt
+
+    def _gt_toplevel(start):
+        """(top, '', git directory, common directory) - the top of the checkout `git -C start rev-parse` reads, by git's
+        discovery: the nearest directory at or above ``start`` holding a .git entry - else (None, why, None, None). Read
+        from the files, NOT by running git: the check runs inside the child right after its import, when the process may
+        already hold its data, and a fork of a large process fails under memory pressure (the 08h 2026-12-12 64 MHz stack
+        refused on `[Errno 12] Cannot allocate memory` from `git rev-parse --show-toplevel`, 2026-12-16). Stricter than git
+        where git would look further up and resolve an outer checkout: a .git entry that is not a git directory (a 0-byte
+        HEAD, say) refuses here. A .git directory whose config sets core.bare, or a core.worktree that is not this
+        directory, refuses as well (git would not call this directory the top)."""
+        d = os.path.realpath(start)
+        while True:
+            dot = os.path.join(d, '.git')
+            if os.path.lexists(dot):
+                dirs = _gt_dirs(dot)
+                if dirs is None:
+                    return None, f'{dot} is not a git directory', None, None
+                gd, common = dirs
+                # a linked worktree (a commondir): git applies neither core.bare nor core.worktree of the common config
+                linked = os.path.isfile(os.path.join(gd, 'commondir'))
+                try:
+                    bare, wt = _gt_core(([] if linked else [os.path.join(common, 'config')]) +
+                                        [os.path.join(gd, 'config.worktree')])
+                except (OSError, ValueError) as e:
+                    return None, f'the config of {gd} cannot be read ({e})', None, None
+                if bare and not os.path.isfile(dot):
+                    return None, f'{dot} is a bare repository (core.bare)', None, None
+                if wt is not None:
+                    w = wt if os.path.isabs(wt) else os.path.join(gd, wt)
+                    if os.path.realpath(w) != d:
+                        return None, f'the config of {gd} sets core.worktree {wt}: its work tree is not {d}', None, None
+                return d, '', gd, common
+            up = os.path.dirname(d)
+            if up == d:
+                return None, f'no .git at or above {start}', None, None
+            d = up
 
     def _gt_problem(module):
         """'' when the loaded module's PIPELINE_GITTAG is its own code tree's commit, else why not."""
@@ -304,18 +436,26 @@ if os.environ.get('EXOPIPE3_FALLBACK_POLICY'):
         if not f:
             return f'GITTAG {g} in child process {pid} not checked: the module has no file, so no code tree'
         root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(f))))
-        try:                                    # Python 3.6 too: no capture_output / text
-            r = _sp_g.run(['git', '-C', root, 'rev-parse', '--show-toplevel'], stdout=_sp_g.PIPE, stderr=_sp_g.PIPE,
-                          universal_newlines=True, timeout=10)
-        except (OSError, _sp_g.SubprocessError) as e:
-            return f'GITTAG {g} in child process {pid} not checked against its code tree {root}: git failed ({e})'
-        top = r.stdout.strip()
-        if r.returncode != 0 or not top:
-            return (f'GITTAG {g} in child process {pid} not checked against its code tree {root}: git rev-parse '
-                    f'--show-toplevel exit {r.returncode}')
+        env = [k for k in _GT_GIT_ENV if os.environ.get(k)]
+        if env:                                 # git did not discover the checkout from the tree: it was told where it is
+            return (f'GITTAG {g} in child process {pid} not checked against its code tree {root}: {", ".join(env)} set '
+                    f'in its environment, so git read the repository named there, not the one holding the tree')
+        top, why, gd, common = _gt_toplevel(os.path.dirname(os.path.abspath(f)))
+        if top is None:
+            return f'GITTAG {g} in child process {pid} not checked against its code tree {root}: {why}'
         if os.path.realpath(top) != os.path.realpath(root):
             return (f'GITTAG {g} in child process {pid} is the commit of the checkout {top}, not of its code tree {root} '
                     f'(a copy inside another repository)')
+        try:
+            c = _gt_commit(gd, common)
+        except (OSError, ValueError) as e:
+            c, why = None, f' ({e})'
+        if c is None:
+            return (f'GITTAG {g} in child process {pid} not checked against its code tree {root}: the HEAD of {gd} names '
+                    f'no commit that can be read{why}')
+        if not c.startswith(g):
+            return (f'GITTAG {g} in child process {pid} is not the commit {c[:12]} that the HEAD of its code tree {root} '
+                    f'names')
         return ''
 
     def _gt_check(module):
