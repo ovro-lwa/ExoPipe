@@ -2283,12 +2283,17 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
         # (deep, 10-minute) judges its own nights here; an earlier night keeps its base attempt's verdict - the base's rows of
         # this gate for the nights still listed are written again under this append's tag and those nights leave the list
         # here, as the whole-cell search that wrote them left it. Re-judging them refused 23h Full I/V 2026-12-12 at verify
-        # (2025-09-06, searched by the base, refused by the own-frequency rule of 2026-12-11: its Phase-2 copies disagree)
+        # (2025-09-06, searched by the base, refused by the own-frequency rule of 2026-12-11: its Phase-2 copies disagree).
+        # The base's verdicts are its records in the run dir: an append run under a copy of the searched attempt holds its
+        # gate/image ledgers (written only at the end of a search, below) and its refusal files; a fresh run dir without them
+        # (lib/frames/deep_step's frame-only rebuild copies gate_population.csv alone) judges every night, as before (#248 review)
+        _sfrz = bool(included_dates) and (_base_tag is not None or any(os.path.exists(f'{run_root}/{_f}')
+                                                                      for _f in ('v_deep_ledger.csv', 'v_deep_images.csv')))
         _scar = (_GP.carried_refusals(_refdir, f'{lst}_{scope}', 'stale_input',
                                       lambda _k, _g=set(dates), _i=set(included_dates): _k in _g and _k not in _i, _attempt,
-                                      base_tag=_base_tag) if included_dates and _base_tag else [])
+                                      base_tag=_base_tag) if _sfrz and _base_tag else [])
         for d in dates:
-            if included_dates and d not in included_dates:
+            if _sfrz and d not in included_dates:
                 continue                          # PER-HOUR: an earlier night - the base's verdict (_scar), not judged again
             _why = ''
             if (_cur is not None and _kd(d) not in _cons and _kd(d) not in _cur and _kd(d) not in _adm   # WAVE2 D-ADMIT: admitted accepted
