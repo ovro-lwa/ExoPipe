@@ -41,6 +41,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 
 os.environ.setdefault('NUMPY_MADVISE_HUGEPAGE', '0')
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -302,7 +303,8 @@ def test_a_keyed_run_never_repoints_a_path():
     def run(argv, ledger=None):
         code = ('import sys; from exopipe.phase3 import cli; from exopipe.phase3.config import CFG\n'
                 'import exopipe.phase3.steps.masters as S, exopipe.phase3.steps.search as T\n'
-                'S.run = T.run = lambda args, run: print("RAN", repr(CFG.allow_key)) or 0\n'
+                'import exopipe.phase3.steps.catalog as K\n'
+                'S.run = T.run = K.run = lambda args, run: print("RAN", repr(CFG.allow_key)) or 0\n'
                 + (f'CFG.paths.FIX_LEDGER = {ledger!r}\n' if ledger else '')    # a scratch ledger (CI has no clv15)
                 + f'sys.exit(cli.main({argv!r}))\n')
         env = dict(os.environ, NUMPY_MADVISE_HUGEPAGE='0')
@@ -341,8 +343,19 @@ def test_a_keyed_run_never_repoints_a_path():
     assert rc == 0 and "RAN 'search:sublst:gate-backfill'" in txt, (rc, txt[-600:])   # another search_sublst key: allowed
     rc, txt = run(gbf[:-3] + ['--cells', '10h_18MHz_I'] + common + ['--set', 'search_sublst.ARM=BI'])   # no --gate-backfill-write
     assert 're-point a path' not in txt and 'RAN None' in txt, (rc, txt[-600:])                          # no key: not refused
+    # PR #260 review: the frozen 10-minute rebuild's key with another arm, 19h name or label (another catalog directory
+    # under the catalog root its key opens) refuses before the step; a plain catalog override keeps the key and runs
+    reb = ['catalog', '--tier', 'sublst', '--stages', 'build,buildv', '--lsts', '10h']
+    assert backfill_key_of(reb) == 'catalog:sublst:rebuild'
+    for s in (['--set', 'catalog_sublst.ARM=A'], ['--set', 'catalog_sublst.SFX_19H_LEGACY=False'],
+              ['--set', 'catalog_sublst.LABEL=SLST{hh}BI']):
+        rc, txt = run(reb + common + s)
+        assert rc == 2 and 're-point a path' in txt and 'RAN' not in txt, (s, rc, txt[-600:])
+    rc, txt = run(reb + common + ['--set', 'catalog_sublst.PERTIE_SHARDS=5'])
+    assert rc == 0 and "RAN 'catalog:sublst:rebuild'" in txt, (rc, txt[-600:])
     assert set(CLI.KEYED_LOCATION_KEYS) == {'search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'search_sublst.RUN_LABEL',
-                                            'search.RUN_LABEL'}
+                                            'search.RUN_LABEL', 'catalog_sublst.ARM', 'catalog_sublst.SFX_19H_LEGACY',
+                                            'catalog_sublst.LABEL'}
     # --out: a keyed run's records go where the chain's step writes them (its default) or into scratch, never into another
     # directory of the roots its key opens (here the cell tree)
     for form in (admit, backfill):
@@ -377,7 +390,12 @@ def test_as_committed_only_the_entered_keys_open():
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('search:sublst:gate-backfill') == (
         os.path.join(CFG.paths.SUBLST_ROOT, CFG.search_sublst.PUBLISH_SUBDIR.format(arm=CFG.search_sublst.ARM)),)
     assert CFG.search_sublst.ARM == 'B' and CFG.search_sublst.PUBLISH_SUBDIR == 'search_{arm}'
-    assert CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES == {'frames:sublst:epoch': (MT.nonmember_file(),)}
+    chain_logs = tuple(os.path.join(CFG.paths.OPS_ROOT, f'sublst_catalog_chain_{x}.log')
+                       for x in [f'{h:02d}h_B' for h in range(24) if h != 19] + ['B'])   # the frozen-state rebuild's
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES == {'frames:sublst:epoch': (MT.nonmember_file(),),
+                                                             'catalog:sublst:rebuild': chain_logs}
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('catalog:sublst:rebuild') == (
+        CFG.catalog_sublst.CAT_ROOT, os.path.join(os.path.dirname(CFG.catalog_sublst.CAT_ROOT), 'sublst_heavy.lock'))
     assert 'paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES' in __import__('exopipe.phase3.config.shared', fromlist=['x']).PROTECTED
     sub, tra = _paths()
     tenmin = {'frames:sublst:epoch', 'flow:sublst:epoch', 'search:sublst:epoch', 'search:sublst:gate-backfill'}
@@ -448,6 +466,59 @@ def test_the_tenmin_gate_backfill_key():
         assert backfill_key_of(a) is None, a
     assert k not in WANT_KEYS and all(backfill_key_of(a) is None for a in chain_commands())
     assert backfill_key_of(['masters', '--tier', 'deep', '--stages', 'build-stats']) == 'masters:deep:build-stats'
+
+
+def test_the_tenmin_frozen_rebuild_key():
+    """cli.PERHOUR_BACKFILLS: `catalog --tier sublst --stages build,buildv` over any --lsts, with the free arguments,
+    has the key 'catalog:sublst:rebuild' (the one-time rebuild of the frozen 10-minute state's builds, FIRST_RUN step 4
+    of lib/catalog/incremental_sublst); another stage list, a named grouping directory or arm, --epochs, --parity, an
+    injection or the deep tier does not. The key is no chain step's; it opens the catalog root, the heavy lock and
+    each LST's production chain log alone."""
+    k = 'catalog:sublst:rebuild'
+    base = ['catalog', '--tier', 'sublst', '--stages', 'build,buildv']
+    assert backfill_key_of(base) == k
+    for extra in (['--lsts', '10h'], ['--lsts', '10h', '--out', '/x/catalog_10h_B'],
+                  ['--lsts', '19h', '--cores', 'none'],
+                  ['--lsts', '00h', '--set', 'catalog_sublst.PERTIE_SHARDS=5', '--ruling-for', 'x.Y=R-1', '--resume']):
+        assert backfill_key_of(base + extra) == k, extra
+        assert key_of(base + extra) is None, extra                       # not a per-hour chain step
+    for a in (['catalog', '--tier', 'sublst', '--stages', 'build'],
+              ['catalog', '--tier', 'sublst', '--stages', 'group'],
+              ['catalog', '--tier', 'sublst', '--stages', 'build,buildv,view'], base + ['--sublst-grouping', '/x/g'],
+              base + ['--sublst-arm', 'B'], base + ['--epochs', ITEM], base + ['--parity', '--out', '/x/y'],
+              base + ['--injected', '--out', '/x/y'],
+              ['catalog', '--tier', 'sublst', '--incremental', '--epochs', ITEM],
+              ['catalog', '--tier', 'deep', '--stages', 'build,buildv']):
+        assert backfill_key_of(a) is None, a
+    assert k not in WANT_KEYS and all(backfill_key_of(a) is None for a in chain_commands())
+    lock = '/fast/gh/main/phase3/sublst_heavy.lock'
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get(k) == (CFG.catalog_sublst.CAT_ROOT, lock)
+    with allowance(key=k, committed=True):
+        assert CFG.run_writes_allowed(os.path.join(CFG.catalog_sublst.CAT_ROOT, 'catalog_10h_B', 'x')) \
+            and CFG.run_writes_allowed(lock)
+        for p in (os.path.join(CFG.paths.TRANSIENTS_ROOT, 'grouping_sublst', 'x'), lock + '.x', CFG.paths.SUBLST_ROOT,
+                  os.path.join(CFG.paths.TRANSIENTS_ROOT, 'Run_SLSTB'), os.path.join(CFG.paths.OPS_ROOT, 'x')):
+            assert not CFG.run_writes_allowed(p), p
+        # its exact ops files: each LST's production chain log (19h's suffix is 'B'), nothing else under OPS_ROOT
+        ops = CFG.paths.OPS_ROOT
+        logs = [os.path.join(ops, f'sublst_catalog_chain_{x}.log') for x in ('00h_B', '10h_B', '18h_B', '20h_B', 'B')]
+        assert len(CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES[k]) == 24
+        assert all(CFG.run_writes_allowed(p) for p in logs), logs
+        for p in ('sublst_catalog_chain_19h_B.log', 'sublst_catalog_chain_10h_BI.log', 'sublst_catalog_chain_A.log',
+                  'sublst_parentcheck_10h.txt', 'sublst_nonmember_nights.txt', 'sublst_heavy.lock'):
+            assert not CFG.run_writes_allowed(os.path.join(ops, p)), p
+        # the run's guard (lib/catalog/tier_sublst.chain_log_refusal): a production pass refuses a chain log its key
+        # does not name; a non-production pass (chain log under <out>/_side) never refuses
+        from exopipe.phase3.lib.catalog import tier_sublst as T
+        ctx = types.SimpleNamespace(prod=True, cfg=CFG, chain_log=logs[1])
+        assert T.chain_log_refusal(ctx) is None
+        ctx.chain_log = os.path.join(ops, 'sublst_catalog_chain_10h_BI.log')
+        assert 'sublst_catalog_chain_10h_BI.log' in (T.chain_log_refusal(ctx) or '')
+        ctx.prod = False
+        assert T.chain_log_refusal(ctx) is None
+    with allowance(key='search:sublst:epoch', committed=True):
+        ctx = types.SimpleNamespace(prod=True, cfg=CFG, chain_log=logs[1])
+        assert T.chain_log_refusal(ctx) and not CFG.run_writes_allowed(logs[1])
 
 
 def test_a_write_is_allowed_only_under_the_keys_roots():

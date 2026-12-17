@@ -233,7 +233,13 @@ PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', 
                      # option B's adopt write (lib/search/adopt.ALLOW_KEY; R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED): the
                      # stage alone, a write requested; it opens nothing until option B step 3 enters it in
                      # paths.PRODUCTION_WRITES_ALLOWED after its check (lib/search/deep_step.adopt_stage refuses until then)
-                     'search:deep:adopt': ('search', ('--tier', 'deep', '--stages', 'adopt', '--adopt-write'))}
+                     'search:deep:adopt': ('search', ('--tier', 'deep', '--stages', 'adopt', '--adopt-write')),
+                     # the one-time rebuild of the frozen 10-minute state's builds at the current builder record version
+                     # (FINDING-20261214-PERHOUR-TENMIN-NEW-NIGHT-BLOCKED-BY-CUTOVER-BACKFILLS-ESTIMATE-CORRECTED
+                     # item 3:
+                     # the per-hour item's delta builds read builder_frozen.json version 5 only): FIRST_RUN step (4) of
+                     # lib/catalog/incremental_sublst, `catalog --tier sublst --lsts L --out F_L --stages build,buildv`
+                     'catalog:sublst:rebuild': ('catalog', ('--tier', 'sublst', '--stages', 'build,buildv'))}
 BACKFILL_FREE_ARGS = PERHOUR_FREE_ARGS + ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes')
 
 
@@ -299,9 +305,13 @@ def _names_a_path(v):
 
 
 # Config keys that choose WHERE a run writes without naming a path (a directory name or a part of one): the arm and the
-# publish subdirectory of the 10-minute tier (search_<arm>/), the run labels (Run_<label>/). A keyed run never overrides
-# one (PR #239 review: `--set search_sublst.ARM=BI` kept the key and re-pointed the backfill into search_BI).
-KEYED_LOCATION_KEYS = ('search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'search_sublst.RUN_LABEL', 'search.RUN_LABEL')
+# publish subdirectory of the 10-minute tier (search_<arm>/), the run labels (Run_<label>/), the 10-minute catalog's
+# arm, 19h name and label (catalog_<LST>_<arm>/, catalog_<arm>/). A keyed run never overrides one (PR #239 review:
+# `--set search_sublst.ARM=BI` kept the key and re-pointed the backfill into search_BI; PR #260 review: `--set
+# catalog_sublst.ARM=A` kept the rebuild key and re-pointed --out into catalog_10h_A under the opened catalog root).
+KEYED_LOCATION_KEYS = ('search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'search_sublst.RUN_LABEL',
+                       'search.RUN_LABEL', 'catalog_sublst.ARM', 'catalog_sublst.SFX_19H_LEGACY',
+                       'catalog_sublst.LABEL')
 
 
 def keyed_path_overrides(CFG, sources_from=0):

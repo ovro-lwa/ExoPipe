@@ -620,6 +620,17 @@ def heavy_lock(path):
     return fh
 
 
+def chain_log_refusal(ctx):
+    """A production pass under an allowance key (the frozen state's one-time rebuild, cli.PERHOUR_BACKFILLS
+    'catalog:sublst:rebuild') appends to its chain log under paths.OPS_ROOT (ctx.chain_log, as sublst_catalog_chain.sh
+    does): the reason it may not, unless its key names that exact file (paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES) or
+    paths.PRODUCTION_WRITES is set; None for a non-production pass, whose chain log is under <out>/_side."""
+    if not ctx.prod or ctx.cfg.run_writes_allowed(ctx.chain_log):
+        return None
+    return (f'the production chain log {ctx.chain_log} is under paths.OPS_ROOT and neither paths.PRODUCTION_WRITES nor '
+            f'this run\'s allowance key ({ctx.cfg.allow_key!r}) names it in paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES')
+
+
 def mem_gate(ops, need_gb, wait_s, label, log):
     """ops/node_mem_gate.sh NEED WAIT LABEL (bash, in place; runner admission --mem-gb pending, K7). Returns (ok, line)."""
     os.makedirs(os.path.dirname(log), exist_ok=True)
@@ -2705,6 +2716,12 @@ def run(args, run):
             print(f'  --from {sel[0]}: needs the record {prev} done (now: {"missing" if r is None else r.get("status")}) '
                   f'and its outputs unchanged')
         return 0
+    why = chain_log_refusal(ctx)          # before any write of the run (check_from may restore outputs)
+    if why:
+        with run.unit(f'{ctx.unit}.{sel[0]}', tier=TIER, lst=ctx.lst, arm=ctx.arm, stage=sel[0],
+                      **night_meta(ctx)) as u:
+            u.refuse(why)
+        return None
     env_leaks(LEAKY_ENV)
     restored = check_from(ctx.U, ctx.unit, chain, first, ctx.recdir, IN_PLACE) if first > 0 else []
     lock = None
