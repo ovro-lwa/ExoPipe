@@ -108,7 +108,9 @@ class paths(_Section):
         # the frozen 10-minute state's table filter at the rebuilt builds (cli.PERHOUR_BACKFILLS
         # 'catalog:sublst:tablefilter': `catalog --tier sublst --lsts L --out F_L --stages tablefilter`, the existing
         # production stage S-G24): the v2 page re-place reads the frozen catalog's table_filter.csv and table_inputs.csv
-        # (P18), which the 12-12 build never wrote; its check: CHECK_PLACEHOLDER. The same roots as the rebuild.
+        # (P18), which the 12-12 build never wrote; its check: RESULT-20261217-TENMIN-TABLEFILTER-KEY-CHECK-10H-RO-SANDBOX
+        # (10h with every other production path read-only: table_filter.csv equal row by row to production's). The same
+        # roots as the rebuild.
         'catalog:sublst:tablefilter': ('/fast/gh/main/phase3/sublst_catalogs',
                                        '/fast/gh/main/phase3/sublst_heavy.lock'),
         # per-hour deep admission keys, entered after their scratch first-hour check passed (RESULT-20261214-PERHOUR-DEEP-
