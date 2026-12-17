@@ -836,8 +836,9 @@ def _sha256_file(path):
 
 def resolved_module_sha1(name):
     """(sha1, file) of the file this process would load for the gate module ``name`` that it has not loaded: importlib's
-    find_spec on the present sys.path, which imports a dotted name's parent packages but never the module itself. (None,
-    why) when it resolves to no file."""
+    find_spec on the present sys.path, which imports a dotted name's parent packages but never the module itself (in the
+    builder those packages are already imported, build_source_catalogs_v3.py:64, so the call imports nothing new).
+    (None, why) when it resolves to no file."""
     try:
         spec = importlib.util.find_spec(name)
     except Exception as e:                   # noqa: BLE001 - an unresolvable module is a refusal, never a pass

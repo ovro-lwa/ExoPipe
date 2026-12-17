@@ -418,9 +418,9 @@ def _paths():
 def test_as_committed_only_the_entered_keys_open():
     """The per-hour keys entered so far, each after its scratch check (2026-12-14: frames, flow and search of the 10-minute
     tier; the deep admission's masters and flow keys, with the build-statistics backfill key; the 10-minute gate-population
-    backfill key; 2026-12-17: the per-hour 10-minute catalog key, and the sub-LST pages' re-place key, not yet their
-    per-hour key, which follows the catalog's), open only their own roots (and frames its one OPS file); every other
-    key, and a run with none, is refused everywhere."""
+    backfill key; 2026-12-17: the per-hour 10-minute catalog key catalog:sublst:epoch, and the sub-LST pages' re-place
+    key, not yet their per-hour key, which follows the catalog's), open only their own roots (and frames its one OPS
+    file); every other key, and a run with none, is refused everywhere."""
     from exopipe.phase3.lib.masters import tier_sublst as MT
     entered = {k: v for k, v in CFG.paths.PRODUCTION_WRITES_ALLOWED.items() if k.endswith(':epoch')}
     cache = '/fast/gh/main/phase3/pb_window_cache'          # the stacker's PB window cache (lib/masters/pb_apply.py)

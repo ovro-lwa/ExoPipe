@@ -134,7 +134,7 @@ class paths(_Section):
         # read: the entered per-hour keys of a tier stay a prefix of its chain (tests/test_runner_not_allowed.py).
         'pages:sublst:replace': _PAGES_SUBLST_ROOTS,
         # the per-hour 10-minute catalog, entered after its scratch first-hour check passed (RESULT-20261217-PERHOUR-
-        # TENMIN-CATALOG-SCRATCH-CHECK-10H-RO-SANDBOX: 10h 2026-12-12 with every production root read-only, no write
+        # TENMIN-CATALOG-CHECK-RUN4-PASS: 10h 2026-12-12 with every production root read-only, 15 units done, no write
         # refused): the night directory (--out), the 10-minute grouping (its items' lock, tables, state, records;
         # guarded by lib/catalog/incremental_sublst.grouping_write_refusal) and the node's heavy-stage lock (the parent
         # of catalog_sublst.CAT_ROOT; created only when this key opens it, lib/catalog/tier_sublst.heavy_lock_refusal).
