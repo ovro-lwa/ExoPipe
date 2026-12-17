@@ -174,6 +174,12 @@ def test_item1_narrow_cutover_allowance():
         CFG.paths.SUBLST_ROOT, '/fast/gh/main/phase3/pb_window_cache')                                    # entered 12-14
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('flow:sublst:epoch') == (CFG.paths.SUBLST_ROOT,)
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('search:sublst:epoch') == (CFG.paths.SUBLST_ROOT,)       # entered 12-14
+    tra = CFG.paths.TRANSIENTS_ROOT                                                                     # entered 12-17
+    pages = (('/fast/gh/main/phase3/sublst_pages',)
+             + tuple(os.path.join(tra, f'Run_SLST{h:02d}B{x}') for h in range(24) for x in ('', '.versions'))
+             + (os.path.join(tra, 'Run_SLSTB.versions', '.coalesce'),))
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('pages:sublst:replace') == pages
+    assert 'pages:sublst:epoch' not in CFG.paths.PRODUCTION_WRITES_ALLOWED      # after catalog:sublst:epoch
     deep = (CFG.paths.COADD_SB_ROOT, CFG.masters.DEEP_GEN_ROOT)                                            # entered 12-14
     for k in ('masters:deep:epoch', 'flow:deep:epoch', 'masters:deep:build-stats'):
         assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get(k) == deep, k

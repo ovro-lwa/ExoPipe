@@ -242,7 +242,11 @@ PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', 
                      'catalog:sublst:rebuild': ('catalog', ('--tier', 'sublst', '--stages', 'build,buildv')),
                      # its table filter, the existing production stage (S-G24), once the rebuild has passed: the frozen
                      # catalog's table_filter.csv + table_inputs.csv for the v2 page re-place (P18)
-                     'catalog:sublst:tablefilter': ('catalog', ('--tier', 'sublst', '--stages', 'tablefilter'))}
+                     'catalog:sublst:tablefilter': ('catalog', ('--tier', 'sublst', '--stages', 'tablefilter')),
+                     # the one-time re-place of the 24 sub-LST page runs from the frozen all-nights catalogs
+                     # that rebuild writes (lib/pages/tier_sublst.frozen_catalogs), every stage, placed on the
+                     # review host as versions of Run_SLST<hh>B: `pages --tier sublst --lsts L --sublst-catalog-frozen`
+                     'pages:sublst:replace': ('pages', ('--tier', 'sublst', '--sublst-catalog-frozen'))}
 BACKFILL_FREE_ARGS = PERHOUR_FREE_ARGS + ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes')
 
 
@@ -311,10 +315,13 @@ def _names_a_path(v):
 # publish subdirectory of the 10-minute tier (search_<arm>/), the run labels (Run_<label>/), the 10-minute catalog's
 # arm, 19h name and label (catalog_<LST>_<arm>/, catalog_<arm>/). A keyed run never overrides one (PR #239 review:
 # `--set search_sublst.ARM=BI` kept the key and re-pointed the backfill into search_BI; PR #260 review: `--set
-# catalog_sublst.ARM=A` kept the rebuild key and re-pointed --out into catalog_10h_A under the opened catalog root).
+# catalog_sublst.ARM=A` kept the rebuild key and re-pointed --out into catalog_10h_A under the opened catalog root). The
+# sub-LST pages: the cumulative run's name (its coalescing slot, Run_SLSTB.versions/.coalesce) and the frozen code tree
+# the pages run (the page run's name, pages.RUN_DIR, is protected). An entry of a dict key ('serve.RUN_NAME[sublst]')
+# counts as its key.
 KEYED_LOCATION_KEYS = ('search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'search_sublst.RUN_LABEL',
                        'search.RUN_LABEL', 'catalog_sublst.ARM', 'catalog_sublst.SFX_19H_LEGACY',
-                       'catalog_sublst.LABEL')
+                       'catalog_sublst.LABEL', 'serve.RUN_NAME', 'pages_sublst.CODE_TREE')
 
 
 def keyed_path_overrides(CFG, sources_from=0):
@@ -326,7 +333,7 @@ def keyed_path_overrides(CFG, sources_from=0):
     if not CFG.allow_key:
         return []
     return [o for o in CFG.overrides[sources_from:]
-            if o[0].split('.', 1)[0] == 'paths' or o[0] in KEYED_LOCATION_KEYS or _names_a_path(o[1])
+            if o[0].split('.', 1)[0] == 'paths' or o[0].split('[', 1)[0] in KEYED_LOCATION_KEYS or _names_a_path(o[1])
             or _names_a_path(o[2])]
 
 

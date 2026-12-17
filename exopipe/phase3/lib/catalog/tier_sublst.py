@@ -666,6 +666,13 @@ def sfx_of(lst, arm):
     return arm if (lst == '19h' and _cfg().catalog_sublst.SFX_19H_LEGACY) else f'{lst}_{arm}'
 
 
+def lst_catalog_dir(lst, arm):
+    """Production catalogue directory of hour ``lst`` and ``arm``: catalog_sublst.CAT_ROOT/catalog_<SFX>
+    (sublst_catalogs.sh:27). default_out's rule; `pages --tier sublst --sublst-catalog-frozen` reads the frozen
+    catalog of an hour through it."""
+    return os.path.join(_cfg().catalog_sublst.CAT_ROOT, f'catalog_{sfx_of(lst, arm)}')
+
+
 def default_out(args):
     """Production catalogue directory of the LST: catalog_sublst.CAT_ROOT/catalog_<SFX> (sublst_catalogs.sh:27)."""
     c = _cfg().catalog_sublst
@@ -674,7 +681,7 @@ def default_out(args):
         lst = parse_lst(args)
     except SystemExit:
         return c.CAT_ROOT
-    return os.path.join(c.CAT_ROOT, f'catalog_{sfx_of(lst, arm)}')
+    return lst_catalog_dir(lst, arm)
 
 
 def night_out_refusal(out, lst, arm, unit):
@@ -1923,6 +1930,14 @@ def _all_nights_tie(ctx, L, FL):
         f = dict(root=ctx.sl, lst=L, arm=ctx.arm, tree=ctx.c.ARM_TREES[ctx.arm])
         return os.path.join(ctx.c.COMPARE_ROOT.format(**f), f'new_{ctx.arm}', 'tie', DB.TIE)
     return os.path.join(FL, '_side', f'compare_{L}', f'new_{ctx.arm}', 'tie', DB.TIE)
+
+
+def all_nights_tie(L, FL, arm):
+    """_all_nights_tie of hour L's all-nights catalog directory FL and ``arm``, with the committed roots
+    (paths.SUBLST_ROOT, catalog_sublst): the reference tie `pages --tier sublst --sublst-catalog-frozen` reads with
+    that catalog."""
+    cfg = _cfg()
+    return _all_nights_tie(types.SimpleNamespace(sl=cfg.paths.SUBLST_ROOT, c=cfg.catalog_sublst, arm=arm), L, FL)
 
 
 def _groupings(tables):
