@@ -109,6 +109,7 @@ import collections
 import copy
 import csv
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -188,7 +189,8 @@ HELD_ENV = 'EXOPIPE3_FROZEN_HELD'           # a delta build: JSON {"version": 1,
 SIZE_RULE_ENV = 'EXOPIPE3_FROZEN_SIZE_RULE'  # the size / axis rule the build's attempts were searched under (JSON: rule, md5, ...)
 SSTACK_SOURCE_ENV = 'EXOPIPE3_SSTACK_SOURCE'  # the file whose CONFIG['SIGMA_THRESHOLD'] is the sigma-stack threshold (config
                                               # catalog.SSTACK_SOURCE): a record or delta build refuses another threshold
-# the builder's gate modules (their file's sha1 is pinned in the record; a module the builder did not load is None)
+# the builder's gate modules (their file's sha1 is pinned in the record; a module the builder did not load is None;
+# a delta build without the rows that load one lazily resolves the file its path would load: module_pins_differ)
 # (build_source_catalogs_v3.py imports; p3s3_astrom: the offset percentile, gate_inputs: the elevation floor)
 GATE_MODULES = ('p3s2_frames', 'p3s3_astrom', 'astrom_frame', 'sublst_pertie', 'select_v3', 'gate_inputs',
                 'exopipe.phase3.search_i_transients', 'exopipe.phase3.phase3_final_csv', 'exopipe.phase3.identify',
@@ -832,6 +834,48 @@ def _sha256_file(path):
     return h.hexdigest()
 
 
+def resolved_module_sha1(name):
+    """(sha1, file) of the file this process would load for the gate module ``name`` that it has not loaded: importlib's
+    find_spec on the present sys.path, which imports a dotted name's parent packages but never the module itself (in the
+    builder those packages are already imported, build_source_catalogs_v3.py:64, so the call imports nothing new).
+    (None, why) when it resolves to no file."""
+    try:
+        spec = importlib.util.find_spec(name)
+    except Exception as e:                   # noqa: BLE001 - an unresolvable module is a refusal, never a pass
+        return None, f'{type(e).__name__}: {e}'
+    f = getattr(spec, 'origin', None) if spec is not None else None
+    if not f or not os.path.isfile(f):
+        return None, f'no file (origin {f!r})' if spec is not None else 'no module of that name on its path'
+    return _sha1_file(f), os.path.abspath(f)
+
+
+def module_pins_differ(want, got, resolve=resolved_module_sha1):
+    """The gate modules' test of a delta build (close_delta): ``want`` the record's {name: sha1 or None}, ``got``
+    this build's (pins()['modules']). Equal sha1s, or None in both, are equal. The builder imports some gate modules
+    lazily, inside a function that only a row calls (pb_at's exopipe.phase3.pb_apply), so a delta build without such
+    rows has None where its record has a sha1: that module is equal when the file this process would load for it
+    (``resolve``) has the recorded sha1. Everything else differs: another sha1, a module this build loaded that the
+    record did not, a module that resolves to another file's sha1 or to none, other module names. Returns (the
+    differences, {name: sha1} of the modules resolved unloaded)."""
+    if not isinstance(want, dict) or set(want) != set(got):
+        return [f'gate input modules: the record names {sorted(want or ())}, this build {sorted(got)}'], {}
+    bad, resolved = [], {}
+    for name in sorted(got):
+        w, g_ = want[name], got[name]
+        if w == g_:
+            continue
+        if w is not None and g_ is None:
+            sha, where = resolve(name)
+            if sha is not None and sha == w:
+                resolved[name] = sha
+                continue
+            bad.append(f'gate input modules: {name}: the record holds {w!r}; this build did not load it and its path '
+                       + (f'resolves {where} with sha1 {sha!r}' if sha else f'resolves no file ({where})'))
+            continue
+        bad.append(f'gate input modules: {name}: the record holds {w!r}, this build {g_!r}')
+    return bad, resolved
+
+
 def _write_json(path, obj):
     with open(path + '.tmp', 'w') as f:
         json.dump(obj, f, indent=1, sort_keys=True)
@@ -1373,7 +1417,9 @@ class Frozen:
             bad.append(f'{img} is not the all-nights build\'s image table (sha1)')
         pins = self.pins()                               # the gate inputs: the record's (the threshold, floor, rule, modules)
         bad += [f'gate input {k}: the record holds {rec["pins"].get(k)!r}, this build {pins[k]!r}'
-                for k in sorted(pins) if rec['pins'].get(k) != pins[k]]
+                for k in sorted(pins) if k != 'modules' and rec['pins'].get(k) != pins[k]]
+        mbad, resolved = module_pins_differ(rec['pins'].get('modules'), pins['modules'])
+        bad += mbad
         if bad:
             raise Refused('the delta build does not stand on the all-nights build it names: ' + '; '.join(bad[:6])
                           + (f' (+{len(bad) - 6} more)' if len(bad) > 6 else '') + ' - REFUSING')
@@ -1426,11 +1472,19 @@ class Frozen:
                             # F12: the touched identities' detections this build did not serve, with why (held by the next
                             # night's delta), and those it held: [band, date, why, where removed, identity]
                             builder_removed=removed_here, held=self.held_seen, held_file=self.held_file, pins=pins,
+                            # the gate modules this build did not load (None in pins), whose file on its path has the
+                            # record's sha1 (module_pins_differ)
+                            modules_resolved_unloaded=resolved,
                             checks=dict(sys_as=len(rec['sys_as']),
                                                          footprint='the record\'s; LSTs, Masters, beams, cross-match list '
                                                                    'and selection module equal to the all-nights build\'s',
                                                          images='same sha1 as the all-nights build',
-                                                         pins='the gate inputs are the record\'s')))
+                                                         pins='the gate inputs are the record\'s (a gate '
+                                                              'module this build did not load: its file on its '
+                                                              'path)')))
+        if resolved:
+            print(f'FROZEN-BUILDER delta: gate module(s) this build did not load, resolved on its path to the '
+                  f'record\'s file (sha1): {resolved}', flush=True)
         return p, len(touched), len(self.new)
 
 

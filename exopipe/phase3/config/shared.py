@@ -133,6 +133,15 @@ class paths(_Section):
         # 'pages:sublst:epoch') write the same roots but enter only after 'catalog:sublst:epoch', the chain step they
         # read: the entered per-hour keys of a tier stay a prefix of its chain (tests/test_runner_not_allowed.py).
         'pages:sublst:replace': _PAGES_SUBLST_ROOTS,
+        # the per-hour 10-minute catalog, entered after its scratch first-hour check passed (RESULT-20261217-PERHOUR-
+        # TENMIN-CATALOG-CHECK-RUN4-PASS: 10h 2026-12-12 with every production root read-only, 15 units done, no write
+        # refused): the night directory (--out), the 10-minute grouping (its items' lock, tables, state, records;
+        # guarded by lib/catalog/incremental_sublst.grouping_write_refusal) and the node's heavy-stage lock (the parent
+        # of catalog_sublst.CAT_ROOT; created only when this key opens it, lib/catalog/tier_sublst.heavy_lock_refusal).
+        # The frozen all-nights state (catalog_sublst.CAT_ROOT) is only read.
+        'catalog:sublst:epoch': ('/data07/gh/phase3/transients/sublst_nights',
+                                 '/data07/gh/phase3/transients/grouping_sublst',
+                                 '/fast/gh/main/phase3/sublst_heavy.lock'),
         # per-hour deep admission keys, entered after their scratch first-hour check passed (RESULT-20261214-PERHOUR-DEEP-
         # ADMISSION-SCRATCH-FIRST-HOUR-CHECK-PASSED: 18 cells of 10h admitted the night 2026-12-12, one admissions.csv row
         # each, 36 products with ADMITTED cards; 10h_Blue refused, no provisional master): the cell tree (paths.COADD_SB_ROOT:
@@ -200,7 +209,8 @@ class paths(_Section):
     # (2026-12-15, its report-only check at the merged code passed: 912 of 912 accepted); 'search:deep:epoch' with the launch
     # key 'archive:search_deep' (2026-12-15, the per-hour deep search's scratch first-hour check passed);
     # the sub-LST pages' re-place key 'pages:sublst:replace' (2026-12-17, refactor chat, with the guards of its place
-    # stage); each other key enters in a pull request citing its passed check.
+    # stage); 'catalog:sublst:epoch' (2026-12-17, its scratch first-hour check passed, every production root read-only);
+    # each other key enters in a pull request citing its passed check.
     # Planned keys and the roots each will need (the map of the pull request that added this block; every entry
     # ENTERS AFTER ITS CHECK):
     #   deep tier (/data07/gh/phase3/transients/Run_P3S5 is a link to /fast/gh/main/phase3/Run_P3S5: a guard resolves it)
@@ -241,8 +251,8 @@ class paths(_Section):
     #                           jobs/_leases; tier_sublst.lease_root), the runner's record area. Not moved: the cell lease
     #                           is the mutex between every searcher of a cell, so all would have to move at once.
     #   'catalog:sublst:epoch'  /data07/gh/phase3/transients/sublst_nights (the night directory, --out),
-    #                           /data07/gh/phase3/transients/grouping_sublst (the 10-minute grouping and its lock)
-    #                                                                                                 enters after its check
+    #                           /data07/gh/phase3/transients/grouping_sublst (the 10-minute grouping and its lock),
+    #                           /fast/gh/main/phase3/sublst_heavy.lock (the node's heavy-stage lock)  ENTERED 2026-12-17
     #   'pages:sublst:epoch'    /fast/gh/main/phase3/sublst_pages (pages.PRODUCTION_OUT['sublst'], --out) and,
     #                           in the place target's local directory /data07/gh/phase3/transients,
     #                           Run_SLST<hh>B and Run_SLST<hh>B.versions (00h..23h) and
