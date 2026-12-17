@@ -1307,17 +1307,24 @@ def tier_deep_moved():
     return None if os.path.realpath(r) == os.path.realpath(d) else (U, r)
 
 
+def moved_words(moved, when=''):
+    """The C-MOVED refusal of a tier_deep_moved() result; ``when`` names the moment a unit saw it."""
+    return ('C-MOVED: the deep tier cutouts read %s by literal path (photometry_tier_cutouts_20261025.py:46 DEEP, '
+            'mirrored by photometry_cutouts.TIER_DEEP_RUN), but the deep run %s is read from %s (a versioned run: '
+            'serve --tier deep --stages convert moved it)%s - the tool must name that directory first (an exopipe_ops '
+            'change)'
+            % (_cc().TIER_DEEP_RUN, moved[0], moved[1], when))
+
+
 def gate_tier_host(tier):
     """C-HOST (review F5): an input root of the tier tool that this host cannot read refuses the tier cutouts (exit 2) - the
     tool would cut no plane and the unit would end 'no input' (exit 3), which a chain records as nothing to do. The deep run
     is on /fast of the deep host only. C-MOVED first (tier_deep_moved): the deep run was converted, and the tool
-    still names its old real directory."""
+    still names its old real directory (the converted run's literal directory is gone: C-HOST would name the wrong
+    cause). The stage holds no writer lock of the deep run, so each deep unit checks C-MOVED again (tier_unit)."""
     moved = tier_deep_moved() if tier == 'deep' else None
     if moved:
-        raise Refusal('C-MOVED: the deep tier cutouts read %s by literal path (photometry_tier_cutouts_20261025.py:46 '
-                      'DEEP, mirrored by photometry_cutouts.TIER_DEEP_RUN), but the deep run %s is read from %s (a '
-                      'versioned run: serve --tier deep --stages convert moved it) - the tool must name that directory '
-                      'first (an exopipe_ops change)' % (_cc().TIER_DEEP_RUN, moved[0], moved[1]))
+        raise Refusal(moved_words(moved))
     bad = tier_inputs_unreadable(tier)
     if bad:
         raise Refusal('C-HOST: the %s tier cutouts read %s by literal path (photometry_cutouts.TIER_DEEP_RUN / '
@@ -1448,11 +1455,20 @@ def tier_unit(run, args, tier, cell, root, targets, planets, samples):
     lst, band = cell.split('_', 1)
     sfx = tag_suffix(targets)
     name = 'cutouts.%s.%s%s' % (token, cell, sfx)
+    umeta = dict(tier=tier, stage='cutouts', cell=cell, cutout_root=root, samples=samples,
+                 targets=['%s=%s' % t for t in targets], planets=planets)
+    # C-MOVED per deep unit, before the tool and after it (the stage's gate_tier_host ran once and the stage holds no
+    # writer lock of the deep run): a convert during the stage would make every later unit read a directory that is
+    # gone - C-NOCUT, exit 3 (nothing to do), and under --fresh nothing_written would quarantine the served cutouts
+    moved = tier_deep_moved() if tier == 'deep' else None
+    if moved:
+        with run.unit(name, **umeta) as u:
+            u.refuse(moved_words(moved, ', before the tier tool ran for %s (after the stage\'s gate)' % cell))
+        return run.units[-1:]
     inputs = tier_inputs(tier, cell) + ([p for _, p in targets] or list(K.sample_paths(tier, cut=True).values()))
     if K.run_resume_ok(run, name, ['%s:%s' % (token, cell)], {'inputs_listing_sha1': listing_sha1(inputs), 'cutout_root': root}):
         return run.units[-1:]
-    with run.unit(name, tier=tier, stage='cutouts', cell=cell, cutout_root=root, samples=samples,
-                  targets=['%s=%s' % t for t in targets], planets=planets, inputs_listing_sha1=listing_sha1(inputs)) as u:
+    with run.unit(name, **umeta, inputs_listing_sha1=listing_sha1(inputs)) as u:
         for p in inputs:
             if not p.endswith('.fits') or os.path.getsize(p) <= 16 * 2 ** 20:
                 u.add_input(p)
@@ -1463,6 +1479,9 @@ def tier_unit(run, args, tier, cell, root, targets, planets, samples):
         argv = ['--root', stage, '--tier', token, '--cells', cell, '--workers', '1']
         res, text = K.call(u, 'cutouts_tier', argv, tier, 'cutouts_tier', run, 'cutouts_%s_%s.log' % (token, cell),
                            env_extra=K.adhoc_env(targets, planets), threads=args.threads)
+        moved = tier_deep_moved() if tier == 'deep' else None
+        if moved:                    # converted while the tool read it: nothing placed, nothing quarantined
+            u.refuse(moved_words(moved, ', after the tier tool ran for %s (staging kept: %s)' % (cell, stage)))
         lines = [ln for ln in text.splitlines() if ln.startswith('%s %s ' % (token, cell))]
         if res.refused:              # the tool's own refusal (REFUSING: injected run / the old root): this unit, not the run
             u.refuse('C-ENGINE: %s (staging kept: %s)' % (res.reason, stage))

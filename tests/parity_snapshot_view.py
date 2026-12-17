@@ -8,7 +8,8 @@ inputs, into scratch. Spec: docs/specs/snapshot_combined_view.md, "Parity target
     $PY tests/parity_snapshot_view.py port    WORK REFUSALS FLEET RUN [RUN ...]   the stage (this tree)  -> WORK/port/snapshot/<VIEW>
     $PY tests/parity_snapshot_view.py compare PROD_VIEW PORT_VIEW [OUT_JSON]          file by file
 
-  REFUSALS  a copy of the deep refusal record (production's /fast/gh/main/phase3/Run_P3S5/refusals is on lwacalim07 only)
+  REFUSALS  a copy of the deep refusal record (catalog_omission.REFUSALS, read through the deep run's pointer
+            /data07/gh/phase3/transients/Run_P3S5/refusals, is on lwacalim07 only)
   FLEET     a copy of the fleet records of the runs' LSTs (noise_*_median*.csv, wideband_members_*.csv, admission_*.csv and the
             cells' per-image wideband member tables, exopipe_ops dde1760), frozen: the live tree is written by the snapshot chat and
             both sides must decide on the same files

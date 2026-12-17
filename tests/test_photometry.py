@@ -3407,21 +3407,73 @@ def tier_review_fixes(adhoc, root, tout, out):
     R = os.path.join(TMP, 'cmoved', 'fast', name + CFG.serve.RUN_VERSIONS_SUFFIX)
     for d in (T, os.path.join(R, '20261217T000000Z', name), os.path.join(R, 'work', name)):
         os.makedirs(d, exist_ok=True)
-    U = os.path.join(T, name)
+    U, VER, WORK = os.path.join(T, name), os.path.join(R, '20261217T000000Z', name), os.path.join(R, 'work', name)
+
+    def point(target):
+        if os.path.lexists(U):
+            os.unlink(U)
+        os.symlink(target, U)
     with patched(CFG.paths, TRANSIENTS_ROOT=T):
-        for target, moved in ((cc.TIER_DEEP_RUN, False), (os.path.join(R, '20261217T000000Z', name), True)):
-            if os.path.lexists(U):
-                os.unlink(U)
-            os.symlink(target, U)
+        point(cc.TIER_DEEP_RUN)
+        rc, txt = step(['photometry', '--stages', 'cutouts'] + common + ['--dry-run'])
+        check('... the pointer a link to the tool\'s directory (the deep run before the conversion): planned '
+              '(dry run, exit 0)', rc == 0 and 'C-MOVED' not in txt and 'WOULD REFUSE' not in txt
+              and 'cutouts.deep.%s' % TIER_CELL in txt, txt[-600:])
+        point(VER)
+        with patched(cc, TIER_DEEP_RUN=os.path.join(TMP, 'cmoved', 'gone', name)):
             rc, txt = step(['photometry', '--stages', 'cutouts'] + common + ['--dry-run'])
-            if moved:
-                check('C-MOVED: deep tier cutouts after the conversion (the pointer names a version, its writers read '
-                      'R/work/<name>, the tool still names the old real directory) refuse (dry run, exit 2)',
-                      rc == 2 and 'C-MOVED' in txt and os.path.join(R, 'work', name) in txt, txt[-600:])
-            else:
-                check('... the pointer a link to the tool\'s directory (the deep run before the conversion): planned '
-                      '(dry run, exit 0)', rc == 0 and 'C-MOVED' not in txt and 'WOULD REFUSE' not in txt
-                      and 'cutouts.deep.%s' % TIER_CELL in txt, txt[-600:])
+        check('C-MOVED: deep tier cutouts after the conversion (the pointer names a version, its writers read '
+              'R/work/<name>, the tool still names the old real directory, gone as the convert leaves it) refuse with '
+              'C-MOVED, not C-HOST (dry run, exit 2)',
+              rc == 2 and 'C-MOVED' in txt and WORK in txt and 'C-HOST' not in txt, txt[-600:])
+        rc, txt = step(['photometry', '--tier', 'sublst', '--stages', 'cutouts'] + common[2:] + ['--dry-run'])
+        check('... the 10-minute tier cutouts while the deep run is converted: planned (dry run, exit 0)',
+              rc == 0 and 'C-MOVED' not in txt and 'WOULD REFUSE' not in txt
+              and 'cutouts.10min.%s' % TIER_CELL in txt, txt[-600:])
+        # per unit (the stage holds no writer lock of the deep run): a convert between two units, then one while the
+        # tool runs - under --fresh, with the cell's served cutouts in the root
+        real_unit, real_call, tools, seen = SC.tier_unit, K.call, [], []
+
+        def counted_call(u, key, *a, **k):
+            tools.append(u.name)
+            return real_call(u, key, *a, **k)
+
+        def convert_before_second(*a):
+            seen.append(a[3])
+            if len(seen) == 2:
+                point(VER)
+            return real_unit(*a)
+        point(cc.TIER_DEEP_RUN)
+        s0, q0 = root_state(root), quarantine_rows(root)
+        other = TIER_CELL.split('_')[0] + '_55MHz'          # no input: its unit ends no-input
+        with patched(SC, tier_unit=convert_before_second, tier_items=lambda args, tier: [other, TIER_CELL]), \
+                patched(K, call=counted_call):
+            rc, txt = step(['photometry', '--stages', 'cutouts'] + common + ['--fresh'])
+        recs = records(out)
+        r1, r2 = (recs.get('cutouts.deep.%s.HWJ' % c, {}) for c in (other, TIER_CELL))
+        check('C-MOVED per unit: the deep run converted between two units - the first (its tool run) no input, the '
+              'second refused before its tool ran (exit 2); under --fresh nothing quarantined, nothing placed',
+              rc == 2 and r1.get('status') == 'no-input' and r2.get('status') == 'refused'
+              and 'C-MOVED' in r2.get('reason', '') and 'before the tier tool ran' in r2.get('reason', '')
+              and tools == ['cutouts.deep.%s.HWJ' % other] and root_state(root) == s0
+              and not new_rows(q0, quarantine_rows(root)),
+              (rc, r1.get('status'), r2.get('status'), r2.get('reason'), tools, txt[-600:]))
+
+        def convert_during_tool(u, key, *a, **k):
+            res = real_call(u, key, *a, **k)
+            point(VER)
+            return res
+        point(cc.TIER_DEEP_RUN)
+        with patched(K, call=convert_during_tool):
+            rc, txt = step(['photometry', '--stages', 'cutouts'] + common + ['--fresh'])
+        rec = records(out).get('cutouts.deep.%s.HWJ' % TIER_CELL, {})
+        check('... converted while the tool ran: refused after it (exit 2), the staging kept; under --fresh nothing '
+              'quarantined, nothing placed', rc == 2 and rec.get('status') == 'refused'
+              and 'C-MOVED' in rec.get('reason', '') and 'after the tier tool ran' in rec.get('reason', '')
+              and os.path.isdir(rec.get('meta', {}).get('staging') or '/nonexistent')
+              and root_state(root) == s0 and not new_rows(q0, quarantine_rows(root)),
+              (rc, rec.get('reason'), txt[-600:]))
+        os.unlink(U)
     with patched(cc, TIER_TENMIN_SEARCH=os.path.join(TMP, 'no_such_search_B')):
         rc, txt = step(['photometry', '--tier', 'sublst', '--stages', 'cutouts'] + common[2:] + ['--dry-run'])
         check('C-HOST: 10-minute tier cutouts where the 10-minute search root is not readable refuse (dry run, exit 2)',
