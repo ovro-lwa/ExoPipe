@@ -111,6 +111,7 @@ Failure modes (exit 2 = refused, the gate named in the record; 3 = nothing to do
   Any failing content test refuses its unit.
 """
 import importlib
+import os
 import sys
 
 SUMMARY = 'photometry of input samples (HWJ, 10 pc; snapshot also LPT; flare/UCD and 25 pc listed, not measured): deep and snapshot'
@@ -215,9 +216,25 @@ def default_out(args):
     return '/tmp/exopipe3_photometry_%s' % tier
 
 
+def keyed_no_bytecode():
+    """A run holding an allowance key (the per-hour 'photometry:deep:epoch') writes no Python bytecode:
+    PYTHONDONTWRITEBYTECODE=1 in the environment every engine inherits (core/legacy.run copies os.environ), and none in
+    this process. The in-place engines import modules beside them and under the legacy package (deep_forced_phot.py:
+    gate_inputs, deep_forced_radio under paths.OPS_ROOT; exopipe.phase3.* under /lustre/gh/main/exopipe), whose
+    __pycache__ lies outside the key's roots; a stale one would be rewritten by a write no guard sees. As
+    steps/serve.keyed_no_bytecode (PR #265) for the cumulative serve. True when set (a keyed run), else False."""
+    from exopipe.phase3.config import CFG
+    if not getattr(CFG, 'allow_key', None):
+        return False
+    os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
+    sys.dont_write_bytecode = True
+    return True
+
+
 def run(args, run):
     from exopipe.phase3.core import record
     from exopipe.phase3.lib.photometry import steps_common as K
+    keyed_no_bytecode()                    # a keyed run: no __pycache__ written beside the engines' imported code
     K.gate_tier(args.tier, args.stages)
     K.gate_env()
     K.gate_samples(args.tier)

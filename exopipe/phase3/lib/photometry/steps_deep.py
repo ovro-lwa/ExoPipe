@@ -172,6 +172,21 @@ def stage_root(args):
     return os.path.join(fitsio.scratch_root(args.work), K.cfg().photometry_frames.STAGE_SUBDIR)
 
 
+def stage_write_refusal(stg):
+    """The refusal text when the stage root ``stg`` (stage_root: --stage-root, else --work or the site SCRATCH_ROOT,
+    plus photometry_frames.STAGE_SUBDIR) lies under a production root (paths.PRODUCTION_ROOTS) that neither
+    paths.PRODUCTION_WRITES nor this run's allowance key opens (CFG.run_writes_allowed), else None. The stage writes
+    there (os.makedirs, rsync -aL of the inputs) outside --out, so the --out guard never saw it: a --work under a
+    production root wrote production unguarded."""
+    c = K.cfg()
+    root = c.production_root_of(stg)
+    if root is None or c.run_writes_allowed(stg):
+        return None
+    return ('S-ROOT: the stage root %s is under the production root %s, which paths.PRODUCTION_WRITES (False) and this '
+            'run\'s allowance key (%s) do not open: the stage copies go to node-local scratch (--work or the site '
+            'SCRATCH_ROOT) - nothing staged' % (stg, root, c.allow_key or 'none'))
+
+
 def unit_names(nsh, shards):
     return ['measure.shard_%02d' % s for s in shards]
 
@@ -411,13 +426,18 @@ def stage_stage(run, args):
     K.plan(run, '[stage] %d inputs under %s not readable on %s -> %s (from %s); outputs %s, %s'
            % (len(need), f.STAGE_PREFIX_ROOTS, K.hostname(), stg, sorted(map(str, hosts)),
               f.STAGED_FRAMES_FILE, f.STAGE_LIST_FILE))
+    why = stage_write_refusal(stg)
     if run.dry_run:
+        if why:
+            K.would_refuse(run, 'stage', why)
         return []
     if record_resumed(run, 'stage'):
         return run.units[-1:]
     out09 = os.path.join(run.out_root, f.STAGED_FRAMES_FILE)
     sl = os.path.join(run.out_root, f.STAGE_LIST_FILE)
     with run.unit('stage', tier='deep', stage='stage', stage_root=stg, frame_list=src) as u:
+        if why:
+            u.refuse(why)
         if None in hosts:
             u.refuse('S-STAGE: no host in the site NODE_LOCAL_ROOTS holds %s' % hosts[None][:3])
         u.add_input(src)
