@@ -777,7 +777,10 @@ def test_one_email_carries_the_deferred_wideband_report():
 def test_notify_holds_the_email_until_every_chain_step_is_allowed():
     """Gregg 2026-12-17: "there's no point sending the emails until all of these steps are ready". notify writes the
     email under <out>/notify/ and sends nothing while a writer step of the per-hour chain may not write production
-    (cli.epoch_steps_not_allowed) or the hour's chain record names a step not allowed; it sends once neither holds."""
+    (cli.epoch_steps_not_allowed) or the hour's chain record names a step not allowed; it sends once neither holds.
+    Amended the same day ("Should the emails start once the 10-minute and 1-hour steps are on (about 12-24)? I
+    recommend yes. - fine"): only the steps of notify.HOLD_TIERS (deep, sublst) hold it; the 10-second steps and the
+    archive push do not, and the sent email names them as not yet available."""
     from exopipe.common import phase2_config
     from exopipe.phase2 import phase2_science_agg as agg
     from exopipe.phase3 import cli
@@ -811,16 +814,23 @@ def test_notify_holds_the_email_until_every_chain_step_is_allowed():
             setattr(m, k, v)
         # the keys of this commit: the 10-minute catalog has entered, the pages of a night not yet
         held = cli.epoch_steps_not_allowed(item)
-        assert ('pages --tier sublst', 'pages:sublst:epoch') in held and all(k for _n, k in held), held
-        assert not any(n == 'catalog --tier sublst' for n, _k in held), held
+        assert ('pages --tier sublst', 'pages:sublst:epoch', 'sublst') in held and all(k for _n, k, _t in held), held
+        assert not any(n == 'catalog --tier sublst' for n, _k, _t in held), held
+        # the archive push names what it pushes with --tier: no tier of the chain, so it never holds the email
+        assert ('archive push', 'archive', None) in held, held
+        assert {t for _n, _k, t in held} == {'deep', 'sublst', 'snapshot', None}, held
         rd = _run_dir(os.path.join(d, 'phase2'))
         CFG.paths.PHASE1_ROOT, CFG.notify.SEND = os.path.join(d, 'phase1'), True
         recs = {}
-        for name, statuses in (('done', ['done', 'done']), ('na', ['done', 'not-allowed'])):
+        for name, statuses, key in (('done', ['done', 'done'], None), ('na', ['done', 'not-allowed'], None),
+                                    ('na_snap', ['done', 'not-allowed'], 'frames'),
+                                    ('na_arch', ['done', 'not-allowed'], 'archive'),
+                                    ('na_sub', ['done', 'not-allowed'], 'pages:sublst:epoch')):
             recs[name] = os.path.join(d, f'{name}.json')
             with open(recs[name], 'w') as f:
                 json.dump({'status': statuses[-1], 'chain_status': statuses[-1], 'log': os.path.join(d, 'x.log'),
-                           'steps': [{'step': i, 'argv': ['search', '--tier', 'deep'], 'status': s}
+                           'steps': [dict({'step': i, 'argv': ['search', '--tier', 'deep'], 'status': s},
+                                          **({'not_allowed': {'key': key}} if key and s == 'not-allowed' else {}))
                                      for i, s in enumerate(statuses)]}, f)
         argv = ['notify', '--epochs', item, '--phase2-run', rd, '--cores', 'none']
 
@@ -836,9 +846,30 @@ def test_notify_holds_the_email_until_every_chain_step_is_allowed():
         assert not run('done', 'out2') and len(sent) == 1, len(sent)
         # ... but the hour's record naming a step not allowed holds it (a retry that did not reach that step)
         assert run('na', 'out3') and len(sent) == 1, len(sent)
+        # a record entry with a 10-second key or the archive push's: sent; a 10-minute per-hour key: held
+        assert not run('na_snap', 'out5') and len(sent) == 2, len(sent)
+        assert not run('na_arch', 'out6') and len(sent) == 3, len(sent)
+        assert run('na_sub', 'out7') and len(sent) == 3, len(sent)
+        # only steps outside notify.HOLD_TIERS not allowed (as once the deep and 10-minute keys have entered): sent,
+        # and the email names those steps as not yet available
+        CFG.paths.PRODUCTION_WRITES = False
+        rest = [h for h in held if h[2] not in CFG.notify.HOLD_TIERS]
+        assert [h[0] for h in rest if h[2] is None] == ['archive push'] and len(rest) > 1, rest
+        real = cli.epoch_steps_not_allowed
+        cli.epoch_steps_not_allowed = lambda it: rest
+        try:
+            assert not run('done', 'out8') and len(sent) == 4, len(sent)
+        finally:
+            cli.epoch_steps_not_allowed = real
+        body = b''.join(p.get_payload(decode=True) or b'' for p in email.message_from_bytes(sent[-1]).walk()
+                        if not p.is_multipart()).decode('utf-8', 'replace')
+        assert 'Not yet available for this hour' in body and 'archive push' in body, body[:400]
+        assert 'Not yet available' not in b''.join(
+            p.get_payload(decode=True) or b'' for p in email.message_from_bytes(sent[0]).walk()
+            if not p.is_multipart()).decode('utf-8', 'replace')
         # the hold off: sent whatever the keys and the record
-        CFG.paths.PRODUCTION_WRITES, CFG.notify.HOLD_UNTIL_ALL_STEPS_ALLOWED = False, False
-        assert not run('na', 'out4') and len(sent) == 2, len(sent)
+        CFG.notify.HOLD_UNTIL_ALL_STEPS_ALLOWED = False
+        assert not run('na', 'out4') and len(sent) == 5, len(sent)
     finally:
         for m, k, v in old:
             setattr(m, k, v)

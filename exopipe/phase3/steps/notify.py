@@ -76,9 +76,13 @@ def run(args, run):
         lst, date = cells.parse_epoch(item)
         rd = args.phase2_run or inputs.latest_science_dir(lst, date)
         # Gregg 2026-12-17: "there's no point sending the emails until all of these steps are ready" (config notify)
-        held = ([f'{n} [{k}]' for n, k in cli.epoch_steps_not_allowed(item)]
-                + [f'{n} [this hour\'s chain record]' for n in block.record_not_allowed(args.chain_record)]
+        # (amended: only the steps of notify.HOLD_TIERS hold it; the others are named in the email as not yet available)
+        tiers = tuple(CFG.notify.HOLD_TIERS)
+        off = cli.epoch_steps_not_allowed(item)
+        held = ([f'{n} [{k}]' for n, k, t in off if t in tiers]
+                + [f'{n} [this hour\'s chain record]' for n in block.record_not_allowed(args.chain_record, tiers)]
                 if CFG.notify.HOLD_UNTIL_ALL_STEPS_ALLOWED else [])
+        later = [n for n, _k, t in off if t not in tiers]
         if run.dry_run:
             print(f'{item}: would build the highlights block and '
                   + (f'write {args.write_to}_{item}.eml/.html' if args.write_to
@@ -106,6 +110,10 @@ def run(args, run):
             limits += lim
             if wb_rec:
                 u.add_input(wb_rec)
+            if later:
+                limits.append('Not yet available for this hour: the 10-second and 1-minute forced-photometry lines and '
+                              'the other products of the chain steps not yet switched on: '
+                              + ', '.join(f'<code>{block.esc(n)}</code>' for n in later) + '.')
             html = block.build(item, chain_text, limits, targets, target_note, transients, n_pass, per_tier, top_n,
                                cfg=CFG.notify)
             keep = os.path.join(run.out_root, 'notify', f'{item}_highlights.html')

@@ -68,10 +68,12 @@ def table(columns, rows):
     return TABLE.format(head=head, rows=body)
 
 
-def record_not_allowed(record_path):
+def record_not_allowed(record_path, tiers=None):
     """The steps the hour's chain record holds as not allowed to write production (any attempt's entry, in step order:
     a later step a retry did not reach keeps its earlier not-allowed status, and its products lack the hour), as labels.
-    No record (an email built outside the chain): []. An unreadable record: ['the chain record is unreadable']."""
+    ``tiers``: only the entries whose allowance key is a per-hour key of one of these tiers ('<step>:<tier>:epoch'); an
+    entry without a recorded key counts. No record (an email built outside the chain): []. An unreadable record: ['the
+    chain record is unreadable']."""
     if not record_path:
         return []
     try:
@@ -80,7 +82,11 @@ def record_not_allowed(record_path):
     except (OSError, ValueError):
         return ['the chain record is unreadable']
     from exopipe.phase3.core.runner import step_label
-    return [step_label(s.get('argv')) for s in rec.get('steps') or [] if s.get('status') == 'not-allowed']
+    def counts(s):
+        key = str((s.get('not_allowed') or {}).get('key') or '')
+        part = key.split(':')
+        return tiers is None or not key or (len(part) == 3 and part[2] == 'epoch' and part[1] in tiers)
+    return [step_label(s.get('argv')) for s in rec.get('steps') or [] if s.get('status') == 'not-allowed' and counts(s)]
 
 
 def chain_summary(record_path):
