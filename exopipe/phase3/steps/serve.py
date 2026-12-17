@@ -223,6 +223,18 @@ def default_out(args):
     return CFG.paths.SNAPSHOT_REVIEW_ROOT if getattr(args, 'tier', 'deep') == 'snapshot' else CFG.paths.TRANSIENTS_ROOT
 
 
+def keyed_out_writes(args, out):
+    """The paths under --out that a run holding an allowance key writes OUTSIDE its guarded write sites
+    (cli._guard_out: --out passes when the key opens each). The sub-LST tier: its own records, <out>/_records/serve
+    (the core's unit and run records, the registration records and their warm-up tables, the page records); every
+    other write under --out (the cumulative Run_SLSTB, Run_SLSTB.versions, the build directory Run_SLSTB.build, the
+    build lock, the review hub's files) is guarded where it is made (register.guard, G23). None for another tier:
+    its key must open --out itself."""
+    if getattr(args, 'tier', None) != 'sublst':
+        return None
+    return [os.path.join(out, '_records', 'serve')]
+
+
 def _module(plan):
     """The module that serves the plan's family (lib/serve/plan.FAMILY_MODULES: the same module holds the family's PLAN_HOOK)."""
     from exopipe.phase3.lib.serve import plan as planmod

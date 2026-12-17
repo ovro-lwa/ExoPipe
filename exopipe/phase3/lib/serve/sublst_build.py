@@ -101,13 +101,20 @@ def build_dir(plan):
     return plan.U + _CFG().serve.SUBLST_BUILD_SUFFIX
 
 
+def build_lock_path(plan):
+    return os.path.join(os.path.dirname(plan.U), '.sublst_cumulative_build.lock')
+
+
 @contextlib.contextmanager
 def build_lock(plan):
     """flock on <runs root>/.sublst_cumulative_build.lock (production path of sublst_cumulative.sh:23); blocking, as the
-    production build waits for the other one."""
+    production build waits for the other one. G23: the lock file is created and opened for writing only when the run may
+    write it (a production serve: its allowance key names the file, paths.PRODUCTION_WRITES_ALLOWED)."""
     d = os.path.dirname(plan.U)
+    path = build_lock_path(plan)
+    versions._guard(path, 'the build lock')
     os.makedirs(d, exist_ok=True)
-    fd = os.open(os.path.join(d, '.sublst_cumulative_build.lock'), os.O_RDWR | os.O_CREAT, 0o664)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o664)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield
@@ -596,6 +603,15 @@ def pin_lsts(plan, u, stack):
     return pins
 
 
+def remove_stale_build(B):
+    """A build directory left by an earlier build removed before the merge (sublst_cumulative.sh's fresh build
+    directory). G23 first, whether or not one is left: the merge and the build's scripts write B next (in place,
+    unguarded), so B is removed or written only where the run may write."""
+    versions._guard(B, 'the build directory')
+    if os.path.isdir(B):
+        shutil.rmtree(B)
+
+
 def build_stage(run, plan):
     S = _CFG().serve
     B = build_dir(plan)
@@ -635,8 +651,7 @@ def build_stage(run, plan):
                      f'name it for {_CFG().allow_key!r} (refactor window) - the served cumulative stays as it is')
         om = grouping_omission_table(plan, u) if _GS.mode().design_b else None
         table = om.path if om is not None else omission_table(plan, u)
-        if os.path.isdir(B):
-            shutil.rmtree(B)
+        remove_stale_build(B)
         # the drop's RE-JUDGING judges a partial survivor's remaining single with the builder's own 7-8 sigma gate under the
         # configured 10-minute size rule (deep_omission.tenmin_size_gate: P3_SIZE_GATE_7_8 = inf under 'envelope', unset - the
         # drop's 1.7 - under 'production'); the stage's prediction (catalog --stages omit) uses the same value
@@ -756,13 +771,27 @@ def filters(u, B, log):
     default off). A failure refuses the views unit, so nothing is swapped in (G11; production: the served product and its pages
     untouched)."""
     S = _CFG().serve
+    extra = {'scintillation_index': scint_cache_args(B)}
     for name, fn in FILTER_OUTPUTS:
-        res = scripts.run(name, [B, '--tier', S.SUBLST_FILTER_TIER], log=log, unit=u, env={'NUMPY_MADVISE_HUGEPAGE': '0'})
+        res = scripts.run(name, [B, '--tier', S.SUBLST_FILTER_TIER] + extra.get(name, []), log=log, unit=u,
+                          env={'NUMPY_MADVISE_HUGEPAGE': '0'})
         if not res.ok:
             u.refuse(f'{scripts.SCRIPTS[name][0]} on the new build: {res.reason or scripts.last_line(res.tail)} - nothing swapped '
                      f'in (sublst_cumulative.sh:177-180)')
         u.note(f'{name}: {scripts.last_line(res.tail)[:200]}')
         u.add_output(os.path.join(B, fn), name, tier=S.SUBLST_FILTER_TIER)
+
+
+def scint_cache_args(B):
+    """scintillation_index.py's --cache for a build ``B``: a production build (B under a production root) passes
+    the shared cache serve.SUBLST_SCINT_CACHE, the tool's own default, which it rewrites when a table is new (its
+    temporary file beside it, under this guard) - G23 refuses before the tool runs unless the run may write that
+    file (its allowance key names it). A parity or scratch build passes nothing, as before."""
+    if _CFG().production_root_of(B) is None:
+        return []
+    cache = _CFG().serve.SUBLST_SCINT_CACHE
+    versions._guard(cache, 'the scintillation index cache')
+    return ['--cache', cache]
 
 
 def tess_coverage(u, plan, B, log):
@@ -1160,6 +1189,7 @@ def coalesced(args, run, plan, stages, body):
     from exopipe.phase3.lib.serve import coalesce
     versions._guard(plan.U, 'the coalescing slot of')
     slot = coalesce.slot_for(plan.U)
+    versions._guard(slot.d, 'the coalescing slot')       # its request, journal and builder files (G23)
     plans, failed = [plan], []
 
     def build():
@@ -1243,11 +1273,71 @@ def build_and_serve(args, run, plan, stages):
             u.add_output(plan.U, 'sublst_cumulative')
 
 
+def planned_writes(plan):
+    """[(path, what)]: where a serve of ``plan`` writes outside its own records (<out>/_records/serve), each guarded
+    where it is written (G23). For a production plan these are the roots of the allowance key 'serve:sublst:replace'
+    (paths.PRODUCTION_WRITES_ALLOWED, _OPS_FILES; tests/test_serve_sublst_replace.py); the dry run prints each with
+    its verdict."""
+    from exopipe.phase3.lib.serve import register
+    S = _CFG().serve
+    out = [(build_lock_path(plan), 'the build lock'),
+           (build_dir(plan), 'the build directory (a stale one removed, then the merge, views, filters, TESS)'),
+           (plan.U, 'the cumulative\'s pointer (a legacy run adopted at the first switch; the switch)'),
+           (versions.root_of(plan.U), 'its versions root (versions, locks, holds, catch-up record, pointer log, slot)')]
+    if plan.parity:
+        return out
+    out.append((os.path.join(scripts.ops_root(), 'sublst_cumulative.log'), 'the merge log (an exact OPS file)'))
+    out.append((S.SUBLST_SCINT_CACHE, 'the scintillation index\'s shared cache'))
+    out += [(os.path.join(plan.hub_dir, f), 'the review hub')
+            for f in ('registry.json', 'index.html', '.registry.lock')]
+    d = register.registry_dir(plan)
+    out += [(os.path.join(d, f), 'the two-port registry')
+            for f in (S.TWO_PORT_REGISTRY, S.TWO_PORT_REGISTERED, S.TWO_PORT_LOCK)]
+    out += [(versions.root_of(lst_run(l)), f'the reader hold on {l} (a hold file in its version, the root\'s .lock)')
+            for l in plan.lsts]
+    return out
+
+
+def describe_gates(plan):
+    """The read-only gates of the build stage, evaluated now for the dry run: G8 design-B grouping mix and G12."""
+    from exopipe.phase3.lib.catalog import grouping_stage as _GS
+    if _GS.mode().design_b:
+        try:
+            bad, tables, how = grouping_mix(plan.lsts)
+            print('  G8 design-B grouping mix: ' + (
+                f'ok ({len(how["certified"])} directory(ies) certified under the present table)' if not bad else
+                'WOULD REFUSE - ' + '; '.join(f'{l}: {w}' for l, w in bad)[:3000]))
+        except Exception as e:                     # noqa: BLE001 - the dry run reports, the build stage refuses
+            print(f'  G8 design-B grouping mix: WOULD REFUSE - {type(e).__name__}: {str(e)[:500]}')
+    from exopipe.phase3.lib.catalog import deep_omission as _DO
+    try:
+        rules = _DO.tenmin_rule_check(list(plan.lsts))
+        print(f'  G12 size rule: ok ({", ".join(sorted(set(rules.values()))) or "no LST"} on every LST\'s search jobs)')
+    except Exception as e:                         # noqa: BLE001
+        print(f'  G12 size rule: WOULD REFUSE - {str(e)[:800]}')
+
+
 def describe(plan, stages, args):
     print(f'  LST runs merged: {", ".join(lst_run(l) for l in plan.lsts) or "(none)"}')
     bad = generation_mix(plan.lsts)
     print('  G8 generation mix: ' + ('ok (every LST carries the window tie and fitted positions)' if not bad else
                                      'WOULD REFUSE - ' + '; '.join(f'{l}: {w}' for l, w in bad)))
+    if 'build' in stages:
+        describe_gates(plan)
+    key = getattr(_CFG(), 'allow_key', None)
+    print(f'  writes (each guarded where written, G23; allowance key {key!r}):')
+    for path, what in planned_writes(plan) + [(os.path.join(plan.out, '_records', 'serve'), 'the run\'s records')]:
+        print(f'    {"may write" if write_allowed(path) else "REFUSED  "} {path}  ({what})')
+
+
+def write_allowed(path):
+    """May this run write ``path``: outside every production root and paths.OPS_ROOT always, else under its allowance
+    (CFG.run_writes_allowed: the flag, or the run's key opens it)."""
+    C = _CFG()
+    ops = os.path.realpath(C.paths.OPS_ROOT).rstrip('/') + '/'
+    if C.production_root_of(path) is None and not os.path.realpath(path).startswith(ops):
+        return True
+    return C.run_writes_allowed(path)
     print(f'  build directory: {build_dir(plan)}; journals copied from {plan.U_src}')
     for line in versions.describe(plan.U):
         print(line)

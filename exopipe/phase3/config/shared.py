@@ -35,6 +35,20 @@ _PAGES_SUBLST_ROOTS = (('/fast/gh/main/phase3/sublst_pages',)
 # need the step's user to own the carried files (gh) or to have read and write access to them (protected_hardlinks):
 # under another user the hour REFUSES; it never copies
 _PAGES_SUBLST_NIGHT_OUT = ('/data07/gh/phase3/transients/_sublst_pages_night',)
+# the roots the sub-LST cumulative serve writes (paths.PRODUCTION_WRITES_ALLOWED 'serve:sublst:replace'; the planned
+# per-hour key 'serve:sublst:epoch' needs the same): never the transients root itself (cli._guard_out takes --out from
+# serve.keyed_out_writes: the step's records), each other path exactly
+_T = '/data07/gh/phase3/transients'
+_SERVE_SUBLST_ROOTS = ((f'{_T}/_records/serve', f'{_T}/Run_SLSTB', f'{_T}/Run_SLSTB.versions', f'{_T}/Run_SLSTB.build',
+                        f'{_T}/.sublst_cumulative_build.lock',
+                        f'{_T}/review_hub/registry.json', f'{_T}/review_hub/index.html',
+                        f'{_T}/review_hub/.registry.lock',
+                        '/lustre/gh/main/phase3/serve/registry.json',
+                        '/lustre/gh/main/phase3/serve/registered_pages.json',
+                        '/lustre/gh/main/phase3/serve/.registry.lock',
+                        '/lustre/gh/main/phase3/scintillation_index_cache/table_index_v2.json')
+                       + tuple(f'{_T}/Run_SLST{h:02d}B.versions' for h in range(24)))
+del _T
 
 
 class paths(_Section):
@@ -164,6 +178,23 @@ class paths(_Section):
         # refuses); the run records and leases stay under --out. The items' lock of the grouping directory is only
         # read (an flock on a read-only descriptor at the pointer switch, incremental_sublst.night_lock_read).
         'pages:sublst:epoch': _PAGES_SUBLST_ROOTS + _PAGES_SUBLST_NIGHT_OUT,
+        # the sub-LST cumulative serve once after that re-place (2026-12-17; cli.PERHOUR_BACKFILLS
+        # 'serve:sublst:replace': `serve --tier sublst`, every LST, every default stage). Exactly what the run writes
+        # (_SERVE_SUBLST_ROOTS), each guarded where it is written (G23, register.guard): its records <T>/_records/serve
+        # (cli._guard_out admits --out = <T> = paths.TRANSIENTS_ROOT through serve.keyed_out_writes, never <T> itself);
+        # the cumulative's pointer <T>/Run_SLSTB (lib/serve/versions: the first switch adopts the legacy run, the
+        # temporary pointer beside it written under that guard), its versions root <T>/Run_SLSTB.versions (the versions,
+        # .lock, the journal locks, CATCHUP_OWED.json, POINTER_LOG.jsonl, holds, the coalescing slot .coalesce) and
+        # build directory <T>/Run_SLSTB.build; the build lock <T>/.sublst_cumulative_build.lock; the review hub's
+        # registry.json, index.html and .registry.lock (build_review_hub.py's .part files beside them under that guard);
+        # the two-port registry's registry.json, registered_pages.json and .registry.lock in serve.TWO_PORT_DIR (their
+        # temporary files and the loader's validation file beside them under that guard); the scintillation index's
+        # shared cache serve.SUBLST_SCINT_CACHE; and the reader holds on the 24 LST runs it merges
+        # (Run_SLST<hh>B.versions: a hold file in the held version, the root's .lock). Never the LST pointers,
+        # review_lists, the grouping or the frames. The TESS orbit table is read with --no-refresh
+        # (lib/serve/tess.reader_args). The per-hour chain's serve ('serve:sublst:epoch') writes the same roots but
+        # enters only after 'pages:sublst:epoch' (the prefix rule).
+        'serve:sublst:replace': _SERVE_SUBLST_ROOTS,
         # per-hour deep admission keys, entered after their scratch first-hour check passed (RESULT-20261214-PERHOUR-DEEP-
         # ADMISSION-SCRATCH-FIRST-HOUR-CHECK-PASSED: 18 cells of 10h admitted the night 2026-12-12, one admissions.csv row
         # each, 36 products with ADMITTED cards; 10h_Blue refused, no provisional master): the cell tree (paths.COADD_SB_ROOT:
@@ -216,6 +247,8 @@ class paths(_Section):
                                         for x in [f'{h:02d}h_B' for h in range(24) if h != 19] + ['B']),
         'catalog:sublst:tablefilter': tuple(f'/lustre/gh/main/exopipe_ops/sublst_catalog_chain_{x}.log'
                                             for x in [f'{h:02d}h_B' for h in range(24) if h != 19] + ['B']),
+        # the cumulative serve's merge log (production's, lib/serve/sublst_build.build_stage guards it)
+        'serve:sublst:replace': ('/lustre/gh/main/exopipe_ops/sublst_cumulative.log',),
     }
     # PER-HOUR PUBLISH ALLOWANCE (RULED: R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED; Gregg
     # 2026-12-14 "Both approved"): "the per-hour 10-minute and deep steps may write under production roots, each step only
@@ -232,8 +265,9 @@ class paths(_Section):
     # key 'archive:search_deep' (2026-12-15, the per-hour deep search's scratch first-hour check passed);
     # the sub-LST pages' re-place key 'pages:sublst:replace' (2026-12-17, refactor chat, with the guards of its place
     # stage); 'catalog:sublst:epoch' (2026-12-17, its scratch first-hour check passed, every production root read-only);
-    # 'pages:sublst:epoch' (2026-12-17, its scratch check with every production root read-only);
-    # each other key enters in a pull request citing its passed check.
+    # 'pages:sublst:epoch' (2026-12-17, its scratch check with every production root read-only); the sub-LST cumulative
+    # serve's one-time key 'serve:sublst:replace' (2026-12-17, with the guards of its writes); each other key enters in
+    # a pull request citing its passed check.
     # Planned keys and the roots each will need (the map of the pull request that added this block; every entry
     # ENTERS AFTER ITS CHECK):
     #   deep tier (/data07/gh/phase3/transients/Run_P3S5 is a link to /fast/gh/main/phase3/Run_P3S5: a guard resolves
@@ -287,10 +321,14 @@ class paths(_Section):
     #                           'pages:sublst:replace')                                          ENTERED 2026-12-17
     #                           + /data07/gh/phase3/transients/_sublst_pages_night (pages_sublst.NIGHT_OUT: the
     #                           night's page runs and staged views, Fix A)          enters after its clone check
-    #   'serve:sublst:epoch'    /data07/gh/phase3/transients (--out: Run_SLSTB, the cumulative and its versions,
-    #                           _records/serve; review_hub; review_lists), /lustre/gh/main/phase3/serve (the two-port
-    #                           registry) + OPS file /lustre/gh/main/exopipe_ops/sublst_cumulative.log (production's merge
-    #                           log)                                                                 enters after its check
+    #   'serve:sublst:epoch'    _SERVE_SUBLST_ROOTS, as the entered one-time key 'serve:sublst:replace': in
+    #                           /data07/gh/phase3/transients (--out, admitted through serve.keyed_out_writes) the
+    #                           records _records/serve, Run_SLSTB, Run_SLSTB.versions, Run_SLSTB.build, the build lock
+    #                           and review_hub's three files (not review_lists: the server writes those); the two-port
+    #                           registry's three files in /lustre/gh/main/phase3/serve; the scintillation cache file;
+    #                           the 24 Run_SLST<hh>B.versions (holds) + OPS file
+    #                           /lustre/gh/main/exopipe_ops/sublst_cumulative.log (production's merge log)
+    #                           enters after 'pages:sublst:epoch', with its check
     #   No key: the 10-second tier (not covered by the ruling), `archive push --epochs` (its push class's own key,
     #   archive:<class>), every whole-cell, --parity or injected run.
     # Config keys ('section.KEY') whose values are PINNED inputs - frozen, checksummed inputs a ruling names (e.g. a

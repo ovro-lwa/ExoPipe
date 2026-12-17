@@ -172,10 +172,17 @@ def _write_page(path, text):
         f.write(text)
 
 
+def _guard(path, what):
+    from exopipe.phase3.lib.serve import register
+    register.guard(path, what)
+
+
 @contextlib.contextmanager
 def registry_lock(hub_dir):
+    path = os.path.join(hub_dir, '.registry.lock')
+    _guard(path, 'the hub registry lock')           # G23: created only where the run may write it
     os.makedirs(hub_dir, exist_ok=True)
-    fd = os.open(os.path.join(hub_dir, '.registry.lock'), os.O_RDWR | os.O_CREAT, 0o664)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o664)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield
@@ -217,6 +224,10 @@ def update(plan, entries, remove=(), tunnel=(), log_path=None, unit=None):
         index = os.path.join(plan.hub_dir, 'index.html')
         _write_page(index, page)
         return out, index, planned
+    # G23: build_review_hub.py rewrites the hub's registry.json and index.html (each through a .part file beside it,
+    # under this guard): refused before anything is written unless the run may write both (its allowance key names them)
+    for f in ('registry.json', 'index.html'):
+        _guard(os.path.join(plan.hub_dir, f), 'the review hub')
     with registry_lock(plan.hub_dir):
         R = os.path.join(plan.hub_dir, 'registry.json')
         te = tunnel_extra_with(json.load(open(R)), tunnel)

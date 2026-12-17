@@ -418,7 +418,9 @@ def test_a_keyed_run_never_repoints_a_path():
                                             'search.RUN_LABEL', 'catalog_sublst.ARM', 'catalog_sublst.SFX_19H_LEGACY',
                                             'catalog_sublst.LABEL', 'serve.RUN_NAME', 'pages_sublst.CODE_TREE',
                                             'pages_sublst.NIGHT_BASE_RUNS', 'pages_sublst.NIGHT_TIE',
-                                            'pages_sublst.NIGHT_OUT'}
+                                            'pages_sublst.NIGHT_OUT',
+                                            'serve.SUBLST_BUILD_SUFFIX', 'serve.COALESCE_SLOT_DIR',
+                                            'serve.SUBLST_LST_RUN', 'serve.SUBLST_LST_RUN_GLOB'}
     assert set(CLI.KEYED_GATE_KEYS) == {'pages_sublst.NIGHT_ALL_NIGHTS_FILES', 'pages_sublst.CODE_PINNED',
                                         'pages_sublst.SHARD_FAILURE', 'pages_sublst.FRESH_RUN_DIR',
                                         'pages_sublst.WIPE_CANDIDATES', 'pages.PAGE_SETS', 'pages.STAGES',
@@ -443,8 +445,9 @@ def test_as_committed_only_the_entered_keys_open():
     """The per-hour keys entered so far, each after its scratch check (2026-12-14: frames, flow and search of the 10-minute
     tier; the deep admission's masters and flow keys, with the build-statistics backfill key; the 10-minute gate-population
     backfill key; 2026-12-17: the per-hour 10-minute catalog key catalog:sublst:epoch, and the sub-LST pages' re-place
-    key, not yet their per-hour key, which follows the catalog's), open only their own roots (and frames its one OPS
-    file); every other key, and a run with none, is refused everywhere."""
+    key, not yet their per-hour key, which follows the catalog's; the cumulative serve's re-place key, its roots
+    tested in tests/test_serve_sublst_replace.py), open only their own roots (and frames its one OPS file); every
+    other key, and a run with none, is refused everywhere."""
     from exopipe.phase3.lib.masters import tier_sublst as MT
     entered = {k: v for k, v in CFG.paths.PRODUCTION_WRITES_ALLOWED.items() if k.endswith(':epoch')}
     cache = '/fast/gh/main/phase3/pb_window_cache'          # the stacker's PB window cache (lib/masters/pb_apply.py)
@@ -460,14 +463,17 @@ def test_as_committed_only_the_entered_keys_open():
                                              CFG.search_run.PRODUCTION_ATTEMPT_ROOT, CFG.paths.PHASE3_ARCHIVE_ROOT)}, entered
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('masters:deep:build-stats') == deep
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('pages:sublst:replace') == pages_roots()
+    from exopipe.phase3.config import shared
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('serve:sublst:replace') == shared._SERVE_SUBLST_ROOTS
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('search:sublst:gate-backfill') == (
         os.path.join(CFG.paths.SUBLST_ROOT, CFG.search_sublst.PUBLISH_SUBDIR.format(arm=CFG.search_sublst.ARM)),)
     assert CFG.search_sublst.ARM == 'B' and CFG.search_sublst.PUBLISH_SUBDIR == 'search_{arm}'
     chain_logs = tuple(os.path.join(CFG.paths.OPS_ROOT, f'sublst_catalog_chain_{x}.log')
                        for x in [f'{h:02d}h_B' for h in range(24) if h != 19] + ['B'])   # the frozen-state rebuild's
-    assert CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES == {'frames:sublst:epoch': (MT.nonmember_file(),),
-                                                             'catalog:sublst:rebuild': chain_logs,
-                                                             'catalog:sublst:tablefilter': chain_logs}
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES == {
+        'frames:sublst:epoch': (MT.nonmember_file(),), 'catalog:sublst:rebuild': chain_logs,
+        'catalog:sublst:tablefilter': chain_logs,
+        'serve:sublst:replace': (os.path.join(CFG.paths.OPS_ROOT, 'sublst_cumulative.log'),)}   # the merge log
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('catalog:sublst:rebuild') == (
         CFG.catalog_sublst.CAT_ROOT, os.path.join(os.path.dirname(CFG.catalog_sublst.CAT_ROOT), 'sublst_heavy.lock'))
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('catalog:sublst:tablefilter') == (
@@ -899,10 +905,12 @@ def test_the_install_lock_and_the_merge_log_under_ops():
     src = inspect.getsource(SB)
     i = src.index("log = os.path.join(scripts.ops_root(), 'sublst_cumulative.log')")
     j = src.index('if not plan.parity and not _CFG().run_writes_allowed(log):', i)
-    assert j < src.index("scripts.run('sublst_cumulative'", i) and j < src.index('shutil.rmtree(B)', i)
+    assert j < src.index("scripts.run('sublst_cumulative'", i) and j < src.index('remove_stale_build(B)', i)
     log = os.path.join(CFG.paths.OPS_ROOT, 'sublst_cumulative.log')
     with allowance(key='serve:sublst:epoch'):
         assert not CFG.run_writes_allowed(log)
+    with allowance(key='serve:sublst:replace', committed=True):      # the one-time cumulative build's exact OPS file
+        assert CFG.run_writes_allowed(log) and not CFG.run_writes_allowed(log + '.1')
     with allowance(ops_files={'serve:sublst:epoch': (log,)}, key='serve:sublst:epoch'):
         assert CFG.run_writes_allowed(log)
 
