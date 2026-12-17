@@ -12,8 +12,10 @@ class notify(_Section):
     significant first);
     targets of the Hot / Warm Jupiter and 10 pc samples: "Just detections!!". The recipients, the mail account and the Slack
     webhook are Phase 2's (exopipe/common/phase2_config.py): this section adds none."""
-    SEND = False                                                 # False: the email is WRITTEN (<out>/notify/<item>.eml, .html), not sent.
-                                                                 # True needs Gregg's go: the recipients are Phase 2's list
+    # SENT: Gregg's go 2026-12-17 after the test send of 10h 2026-12-12 ("The email looks fine"); ruling 2026-12-13:
+    # "I want an email for every hour. 211 emails is not a problem". The recipients are Phase 2's list.
+    # --set notify.SEND=False writes the email (<out>/notify/<item>.eml, .html) instead of sending it.
+    SEND = True
     TOP_N = 10                                                   # transient candidates listed per Stokes (V first, then I)
     OUT_ROOT = '/lustre/gh/main/exopipe_ops/status_reports'      # <out>/notify/<item>_highlights.html (one small file per hour)
     # The served review pages (two-port server): the registry gives each page's run directory, catalog directory and code.
