@@ -4,8 +4,9 @@
   - the place stage's guards: the target (P17), a run of fewer than every set under a production root (P17), and
     the cumulative run's coalescing slot (G23), all before any write;
   - one panel per server key (tier_sublst.same_frame_duplicates): two members of a page detected in the same 10-minute
-    frame - the lower rank kept, the other dropped and recorded, M14 (review_page.newest_is_served) passing; a carried
-    panel counted as the pass's own; a stale panel of an earlier pass untouched and still refused by M14;
+    frame - the lower rank (higher |S/N|) kept where the server showed the higher rank before, the other dropped and
+    recorded, M14 (review_page.newest_is_served) passing; a carried panel counted as the pass's own; a panel older
+    than the pass-start marker (pass_start) untouched;
   - the place stage's seal: the page run's own content tests compare its copies with the catalog prep read (the
     frozen one), never production's - a frozen rejected.csv that differs from production's is placed, and refused
     when the check compares with production's (PR-3 review);
@@ -13,8 +14,9 @@
     one;
   - --sublst-catalog-frozen: each hour's frozen all-nights catalog named as `catalog --tier sublst` names it (10h, and
     19h's catalog_B), the reference tie of that build (the all_nights_tie rule), the refusal before any write when a
-    served source_catalogs_noveto_* directory is missing or lacks its grouping record, prep's required files or the
-    build's parent catalogs are missing, and prep reading them, its parent_catalogs link naming the build's own.
+    served source_catalogs_noveto_* directory is missing or lacks its grouping record or prep's required files are
+    missing (the build's own parent catalogs are not checked: not used), and prep reading them, its parent_catalogs
+    link naming production's parent_catalogs_<LST> (PR-3 re-review).
 Every write goes into temporary directories (TMPDIR); production roots are replaced by a temporary one where a test
 needs one. Run:  python tests/test_pages_sublst_replace.py, or pytest.
 """
@@ -26,7 +28,6 @@ import os
 import shutil
 import sys
 import tempfile
-import time
 import types
 
 os.environ.setdefault('NUMPY_MADVISE_HUGEPAGE', '0')
@@ -350,12 +351,15 @@ def server_stub(W):
 
 def test_same_frame_duplicates_keep_one_panel_per_server_key():
     """Two members of one page detected in the same 10-minute frame (10h, 2025-01-05 bin 4, 27 MHz, as in the 10h
-    sandbox re-place): both panels written by this pass, the higher rank the newer (its shard finished last). The lower
-    rank is kept, the other deleted and recorded, and M14 passes on the kept one; a blind panel and another band are
-    left alone. A stale panel of an earlier pass (older than the pass start) is never touched, and M14 still refuses
-    it. A carried panel (the night path; a hard link to the earlier run's file, its old time kept) counts as the
-    pass's own: kept when its rank is lower (its time untouched), its name in the run deleted when a rendered one's
-    rank is lower (the earlier run's file stays)."""
+    sandbox re-place): both panels written by this pass, the higher rank the newer, as the builder writes them (whole
+    frames per shard, a frame's rows in rank order: build_tenmin_pages.py:348-349), so the server showed the
+    higher-rank (lower |S/N|) member and M14 refuses the other - the sandbox's refusal, reproduced. The lower rank is
+    kept (a deliberate change of the member shown), the other deleted and recorded, and M14 passes on the kept one; a
+    blind panel and another band are left alone. A panel older than the pass start (the marker's time: pass_start) is
+    never touched; with the kept panel newer it is not the one served and M14 refuses it (P holds none under the
+    keyed form). A carried panel (the night path; a hard link to the earlier run's file, its old time kept) counts as
+    the pass's own: kept when its rank is lower (its time untouched), its name in the run deleted when a rendered
+    one's rank is lower (the earlier run's file stays)."""
     from exopipe.phase3.lib.pages import tests as PT
     W = tmpdir('dups')
     try:
@@ -364,7 +368,9 @@ def test_same_frame_duplicates_keep_one_panel_per_server_key():
         P = os.path.join(W, 'Run_SLST10B')
         d = os.path.join(P, 'candidates', 'I', 'J0748+1105_10h_2025-01-05_27MHz')
         os.makedirs(d)
-        t0 = time.time()
+        t0 = TS.pass_start(P)
+        mark = os.path.join(P, 'logs', 'build_pass_start')
+        assert os.path.isfile(mark) and os.path.getmtime(mark) == t0 and open(mark).read().endswith('Z\n'), mark
 
         def panel(name, t, where=d):
             p = os.path.join(where, name)
@@ -415,9 +421,12 @@ def test_same_frame_duplicates_keep_one_panel_per_server_key():
         # the build stage drops them after its shards and before its content tests and outputs
         import inspect
         src = inspect.getsource(TS.stage_build)
-        assert src.index('t0 = time.time()') < src.index('ThreadPoolExecutor') < src.index('night.link_blocks') \
-            < src.index('same_frame_duplicates(P, png_re, t0, carried)') < src.index('night.test(') \
+        assert src.index('t0 = pass_start(P)') < src.index('ThreadPoolExecutor') < src.index('night.link_blocks') \
+            < src.index('same_frame_duplicates(P, png_re, t0, carried)') \
+            < src.index("night.test(P, sets, frames, dropped=[os.path.join(d['dir'], d['dropped']) for d in dups])") \
             < src.index("'review_page'"), 'stage_build order'
+        # the record keeps the count apart from the rows without an image (page_blocks.json, per set)
+        assert "same_frame_duplicates_dropped=counts[K]['same_frame_duplicates_dropped']" in src
     finally:
         shutil.rmtree(W, ignore_errors=True)
 
@@ -489,10 +498,11 @@ def test_frozen_catalogs_resolve_as_the_catalog_tier_names_them():
 def test_frozen_catalogs_refuse_before_any_write():
     """A complete catalog has no problem (its tie outside a production root: <catalog>/_side/compare_<LST>/new_B/tie;
     a source_catalogs_veto_* directory, which prep does not copy, is not checked); a served source_catalogs_noveto_*
-    directory without grouping_table.json, a missing served sb directory, a missing file prep requires, no parent
-    catalogs, a parent catalog that does not resolve or a missing catalog each refuse the WHOLE run before any write
-    (no page run, nothing under --out); the dry run names each; --epochs, --sublst-catalog-dir or no --lsts with
-    --sublst-catalog-frozen refuse at once."""
+    directory without grouping_table.json, a missing served sb directory, a missing file prep requires or a missing
+    catalog each refuse the WHOLE run before any write (no page run, nothing under --out); the build's own parent
+    catalogs are not checked (the page run links production's: PR-3 re-review), so none or a dangling one is no
+    problem; the dry run names each; --epochs, --sublst-catalog-dir or no --lsts with --sublst-catalog-frozen refuse
+    at once."""
     W = tmpdir('frozen')
     root = os.path.join(W, 'cats')
     out = os.path.join(W, 'out')
@@ -516,10 +526,8 @@ def test_frozen_catalogs_refuse_before_any_write():
             assert fz['11h']['problems'] == [f'{root}/catalog_11h_B lacks table_filter.csv'], fz['11h']
             assert fz['12h']['problems'] == [f'no catalog directory {root}/catalog_12h_B'], fz['12h']
             d13 = f'{root}/catalog_13h_B'
-            assert fz['13h']['problems'] == [
-                f'{d13} holds no source_catalogs_noveto_V_sb directory',
-                f'{d13} has no parent catalogs ({d13}/parent_catalogs/master_R075_*.gaul.csv)'], fz['13h']
-            assert fz['14h']['problems'] == [f'{g14} does not resolve to a file'], fz['14h']
+            assert fz['13h']['problems'] == [f'{d13} holds no source_catalogs_noveto_V_sb directory'], fz['13h']
+            assert fz['14h']['problems'] == [] and os.path.islink(g14) and not os.path.exists(g14), fz['14h']
             for lsts in ('10h,19h', '19h'):
                 args = parse(['--tier', 'sublst', '--lsts', lsts, '--sublst-catalog-frozen', '--out', out])
                 try:
@@ -550,10 +558,11 @@ def test_frozen_catalogs_refuse_before_any_write():
 
 def test_prep_reads_the_frozen_catalog_and_its_tie():
     """Prep of a frozen hour runs through the pinned one-line patch (wraps/prep_catalog.py) with the frozen catalog as
-    EXOPIPE3_PAGES_CATALOG and the build's tie as EXOPIPE3_PAGES_TIE; the page run's parent_catalogs link names the
-    frozen catalog's own parent_catalogs (the Master that build searched; PR-3 review), not production's
-    parent_catalogs_<LST> (pages_sublst.PARENT_LINK, still the link of every other run); its output's context is the
-    catalog read (catalog_read). The script is stubbed (its run captured; reported failed, then passed)."""
+    EXOPIPE3_PAGES_CATALOG and the build's tie as EXOPIPE3_PAGES_TIE; the page run's parent_catalogs link names
+    production's parent_catalogs_<LST> (pages_sublst.PARENT_LINK), as every other run's does, not the frozen
+    catalog's own (PR-3 re-review: durable on Lustre, the one set of the night passes and the cumulative); its
+    output's context is the catalog read (catalog_read). The script is stubbed (its run captured; reported failed,
+    then passed)."""
     from exopipe.phase3.lib.catalog import conform_inputs as CI
     W = tmpdir('prep')
     root, out = os.path.join(W, 'cats'), os.path.join(W, 'out')
@@ -581,13 +590,10 @@ def test_prep_reads_the_frozen_catalog_and_its_tie():
             TS.stage_prep(c, run, done, '19h')
             u = run.units[-1]
             link = os.path.join(out, 'Run_SLST19B', 'parent_catalogs')
-            fzp = os.path.join(root, 'catalog_B', 'parent_catalogs')
-            assert os.readlink(link) == fzp == u.meta['parent_catalogs'] == TS.parent_link(c, '19h'), os.readlink(link)
+            assert os.readlink(link) == f'{c.root}/parent_catalogs_19h' == u.meta['parent_catalogs'], os.readlink(link)
             assert u.outputs == [(os.path.join(out, 'Run_SLST19B'), 'sublst_page_run', True,
                                   {'cat_dir': os.path.join(root, 'catalog_B')})], u.outputs
             assert TS.catalog_read(c, '19h') == os.path.join(root, 'catalog_B') and done == {'19h:prep': 'done'}
-            c.frozen = None                                     # any other run: production's parent_catalogs_<LST>
-            assert TS.parent_link(c, '19h') == f'{c.root}/parent_catalogs_19h'
         (script, a, env) = seen[0]
         assert seen[1] == seen[0], seen
         assert script.endswith(os.path.join('wraps', 'prep_catalog.py')), script

@@ -223,7 +223,8 @@ def test_flow():
     check('base run: no earlier run, the whole set is rendered from the full selection',
           b['pl']['whole'] and b['sel'] == b['pl']['selection'] and b['rendered'] == 6 and not b['moves'], str(b['pl']['whole']))
     check('base run: content test passes; 6 images, 1 row without (its frame has no searched image)',
-          b['ok'] and b['counts'][K] == dict(rows=7, images=6, without_image=1), b['detail'])
+          b['ok'] and b['counts'][K] == dict(rows=7, images=6, without_image=1, same_frame_duplicates_dropped=0),
+          b['detail'])
     lm, wrote = mk_run(P, NEW_LINES, None, PERTIE_NEW, view_of=B, base=B, ident=ident)
     check('night run: the earlier run\'s window Masters are carried, the new night\'s are written',
           lm == dict(carried=5, not_carried=0, why='') and wrote == 2, f'{lm} {wrote}')
@@ -241,7 +242,9 @@ def test_flow():
           and red[0] == HEAD and [x.split(',')[1] for x in red[1:-1]] == ['D1', 'E1', 'F1', 'H1', 'A3'], str(red))
     check('night run: 4 images rendered and renamed to the full ranks, 1 row without image; 3 hard links',
           n['rendered'] == 4 and n['moved'] == 4 and len(n['none']) == 1 and n['got'] == dict(linked=3, copied=0), str(n))
-    check('night run: content test passes (7 images of 8 rows)', n['ok'] and n['counts'][K] == dict(rows=8, images=7, without_image=1), n['detail'])
+    check('night run: content test passes (7 images of 8 rows)',
+          n['ok'] and n['counts'][K] == dict(rows=8, images=7, without_image=1, same_frame_duplicates_dropped=0),
+          n['detail'])
     want = [f'candidates/V/A/rank00001_17h_{N1}_bin0_41MHz.png', f'candidates/V/A/rank00007_17h_{N2}_bin0_41MHz.png',
             f'candidates/V/A/rank00008_17h_{N3}_bin2_41MHz.png', f'candidates/V/B/rank00003_17h_{N1}_bin1_41MHz.png',
             f'candidates/V/E/rank00005_17h_{N1}_bin3_41MHz.png', f'candidates/V/F/rank00006_17h_{N2}_bin3_41MHz.png',
@@ -249,6 +252,23 @@ def test_flow():
     check('night run: every image under its rank in the full selection', images(P) == want, str(images(P)))
     check('night run: a carried image is the earlier run\'s file (B: rank 2 there, rank 3 here)',
           os.stat(f'{P}/{want[3]}').st_ino == os.stat(f'{B}/candidates/V/B/rank00002_17h_{N1}_bin1_41MHz.png').st_ino)
+    # an image the build dropped as a same-frame duplicate (tier_sublst.same_frame_duplicates) is counted under its own
+    # name, not as a row without an image; a dropped image no row names fails like a stray one
+    aside = f'{T}/dropped_aside.png'
+    os.rename(f'{P}/{want[4]}', aside)
+    try:
+        ok_d, det_d, cnt_d = NV.test(P, [K], None, dropped=[want[4]])
+        check('a dropped duplicate: counted as same_frame_duplicates_dropped, not without an image; the test passes',
+              ok_d and cnt_d[K] == dict(rows=8, images=6, without_image=1, same_frame_duplicates_dropped=1)
+              and 'dropped as a same-frame duplicate' in det_d, f'{cnt_d} {det_d}')
+        ok_n, _det_n, cnt_n = NV.test(P, [K], None)
+        check('without the drop list the same row is one without an image',
+              ok_n and cnt_n[K]['without_image'] == 2 and cnt_n[K]['same_frame_duplicates_dropped'] == 0, str(cnt_n))
+        ok_o, det_o, _cnt_o = NV.test(P, [K], None, dropped=[want[4], 'candidates/V/E/rank00099_17h_x_bin3_41MHz.png'])
+        check('a dropped image no selection row names fails', not ok_o and 'dropped image(s) no selection row names'
+              in det_o, det_o)
+    finally:
+        os.rename(aside, f'{P}/{want[4]}')
     mk_run(F, NEW_LINES, None, PERTIE_NEW, view_of=B)
     f = build(F, None, ident)
     check('night run = a full render of the night\'s selection: same image names, same bytes',

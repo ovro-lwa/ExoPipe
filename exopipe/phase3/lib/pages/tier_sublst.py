@@ -11,10 +11,11 @@ this tier (every block renders every publish, as today: sublst_pages_build.sh:9 
 
 Stages (core.legacy.run, site PYTHON['default'], code from a VERIFIED FROZEN TREE - gate P16, pages_sublst.CODE_PINNED):
   prep   sublst_pages_prep.py <ARM> P (SUBLST_LST=<LST>) after rm -rf P; then P/parent_catalogs -> <root>/parent_catalogs_<LST>
-         (the frozen catalog's own parent_catalogs under --sublst-catalog-frozen: parent_link)
+         (production's, under --sublst-catalog-frozen too: PR-3 re-review)
   input  p3t_pages_input.py P
   build  build_tenmin_pages.py P/source_catalogs/tenmin_selection_<K>.csv P <s> <n>, every shard of every set at once
          (SUBLST_SEARCH_ROOT, SUBLST_LOO_MASTER_DIR=P/loo_masters); a set whose selection holds only its header is skipped
+         - then one panel per server key in a page directory (same_frame_duplicates: the lowest rank kept)
   index  p3t_pages_index.py P <K> per set, in pages.SUBLST_INDEX_ORDER (a refusal refuses the LST: P15)
   place  P as a new version of <target> (place_version: rsync into the version, its content test against P and the page
          run's own against the catalog prep read (catalog_read), sealed, the pointer switched; production: rsync -a
@@ -214,10 +215,9 @@ def frozen_catalogs(lsts):
     may not exist, as in production, and prep then carries none); problems lists what refuses the run before any
     write (run): no served catalog directory source_catalogs_<SERVED_CATALOG_TAG>_<S>_sb (prep copies those, and the
     wideband ones when present: sublst_pages_prep.py:102-107), one of the served directories without its grouping
-    record, a file prep refuses without (REQUIRED_FILES and NIGHT_ALL_NIGHTS_FILES, sublst_pages_prep.py:39-48,
-    71-83), or no parent catalogs: <catalog>/parent_catalogs, the build's own (the Master it searched; the page run's
-    parent_catalogs link names it, stage_prep), without a master_R075_*.gaul.csv or with one that does not resolve.
-    REFUSES when the two config sections name other arms."""
+    record, or a file prep refuses without (REQUIRED_FILES and NIGHT_ALL_NIGHTS_FILES, sublst_pages_prep.py:39-48,
+    71-83). The build's own parent_catalogs are not used: the page run links production's parent_catalogs_<LST>
+    (stage_prep; PR-3 re-review). REFUSES when the two config sections name other arms."""
     from exopipe.phase3.lib.catalog import tier_sublst as CT
     from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
     S, K = common.CFG().pages_sublst, common.CFG().catalog_sublst
@@ -238,11 +238,6 @@ def frozen_catalogs(lsts):
             bad += [f'{p} has no {BG.PROVENANCE}' for p in sc if not os.path.isfile(os.path.join(p, BG.PROVENANCE))]
             bad += [f'{d} lacks {f}' for f in dict.fromkeys(tuple(S.REQUIRED_FILES) + tuple(S.NIGHT_ALL_NIGHTS_FILES))
                     if not os.path.exists(os.path.join(d, f))]
-            pc = os.path.join(d, 'parent_catalogs')
-            gaul = sorted(glob.glob(os.path.join(pc, 'master_R075_*.gaul.csv')))
-            if not gaul:
-                bad.append(f'{d} has no parent catalogs ({pc}/master_R075_*.gaul.csv)')
-            bad += [f'{p} does not resolve to a file' for p in gaul if not os.path.isfile(p)]
         out[lst] = dict(catalog=d, tie=CT.all_nights_tie(lst, d, S.ARM), problems=bad)
     return out
 
@@ -297,18 +292,6 @@ def catalog_read(c, lst):
     if c.catalog_dir or fz:
         return c.catalog_dir or fz['catalog']
     return S.CATALOG_DIR.format(root=c.root, lst=lst, arm=S.ARM)
-
-
-def parent_link(c, lst):
-    """What the page run's parent_catalogs link names (stage_prep; the page builder reads the parent catalogs of the
-    predicted I template from <P>/parent_catalogs/master_R075_<LST>_<band>.gaul.csv, build_tenmin_pages.py:213-225): the
-    frozen catalog's own parent_catalogs under --sublst-catalog-frozen (the Master that build searched, so the
-    template matches the catalog shown; PR-3 review, decided), else production's parent_catalogs_<LST> (PARENT_LINK,
-    sublst_publish_lst.sh:29)."""
-    fz = c.frozen[lst] if c.frozen else None
-    if fz:
-        return os.path.join(fz['catalog'], 'parent_catalogs')
-    return common.CFG().pages_sublst.PARENT_LINK.format(root=c.root, lst=lst)
 
 
 def frozen_of(c, lst, P, K):
@@ -445,7 +428,7 @@ def stage_prep(c, run, done, lst):
             raise common.Refusal(f'pages prep failed: {res.reason}')
         link = os.path.join(P, 'parent_catalogs')
         if not os.path.lexists(link):
-            os.symlink(parent_link(c, lst), link)                             # sublst_publish_lst.sh:29
+            os.symlink(S.PARENT_LINK.format(root=c.root, lst=lst), link)      # sublst_publish_lst.sh:29
         u.meta['parent_catalogs'] = os.readlink(link)
         u.add_output(P, 'sublst_page_run', cat_dir=cat)
         done[name] = 'done'
@@ -520,7 +503,7 @@ def stage_build(c, run, done, lst):
             for s in range(n):
                 jobs.append((K, s, n, sel))
         res = []
-        t0 = time.time()                                       # the pass start: a panel rendered by this pass is newer
+        t0 = pass_start(P)                                     # a panel this pass renders is no older than its marker
         if jobs:
             with ThreadPoolExecutor(max_workers=len(jobs)) as ex:
                 futs = [(K, s, ex.submit(common.lrun, u, script, [sel, P, s, n], 'default',
@@ -546,13 +529,14 @@ def stage_build(c, run, done, lst):
         dups = same_frame_duplicates(P, png_re, t0, carried)
         u.meta['same_frame_duplicates'] = dups
         if dups:
-            u.note(f'{len(dups)} panel(s) of another member of a page detected in the same 10-minute frame '
-                   f'dropped: the server shows one panel per (LST, night and bin, band) of a page directory, so '
-                   f'the one of the lowest rank (highest |S/N|) is kept; no catalog row or table changes '
-                   f'(same_frame_duplicates)')
-        ok, detail, counts = night.test(P, sets, frames)
+            u.note(f'{len(dups)} panel(s) dropped where two or more members of a page were detected in the same '
+                   f'10-minute frame: the server shows one panel per (LST, night and bin, band) of a page directory, '
+                   f'and the one kept is the lowest rank (highest |S/N|), where the server showed the highest rank '
+                   f'(the panel drawn last) before; no catalog row or table changes (same_frame_duplicates)')
+        ok, detail, counts = night.test(P, sets, frames, dropped=[os.path.join(d['dir'], d['dropped']) for d in dups])
         for K in sets:
-            blocks[K].update(images=counts[K]['images'], without_image=counts[K]['without_image'])
+            blocks[K].update(images=counts[K]['images'], without_image=counts[K]['without_image'],
+                             same_frame_duplicates_dropped=counts[K]['same_frame_duplicates_dropped'])
         u.check('blocks.content', ok, value=sum(b['images'] for b in blocks.values()), detail=detail)
         u.meta['page_blocks'] = dict(base=base, sets=blocks, test=detail)
         u.note(f'blocks of {lst}: ' + '; '.join(
@@ -573,25 +557,47 @@ def stage_build(c, run, done, lst):
 
 
 _RANK = re.compile(r'^rank(\d+)_')
+PASS_START = os.path.join('logs', 'build_pass_start')
+
+
+def pass_start(P):
+    """Write the build's pass-start marker <P>/logs/build_pass_start (its text the UTC time) just before the shards
+    and return its modification time: the file system's clock, the one that stamps the panels the shards write
+    (not the host clock; PR-3 re-review)."""
+    mark = os.path.join(P, PASS_START)
+    os.makedirs(os.path.dirname(mark), exist_ok=True)
+    if os.path.lexists(mark):
+        os.unlink(mark)
+    with open(mark, 'w') as f:
+        f.write(time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()) + '\n')
+    return os.stat(mark).st_mtime
 
 
 def same_frame_duplicates(P, png_re, t0, carried=()):
-    """ONE PANEL PER SERVER KEY (coordinator ruling 2026-12-17, from the 10h sandbox re-place): two members of one
-    page's source detected in the same 10-minute frame each get a panel from build_tenmin_pages.py, in the same page
-    directory candidates/<S>/<page id>/ and under the same server key (PNG_RE groups 1-3: LST, night and bin, band);
-    the review server shows only the newest file of a key (classify_transients.py:2397-2410 of the frozen tree), so
-    which member it showed depended on which shard finished last, and the content test review_page.newest_is_served
-    (M14) refused the other. Among the panels of THIS pass sharing a key in a directory - rendered by it (modification
-    time at or after ``t0``, the pass start) or carried by it from the earlier page run (``carried``: their names in
-    P; a carried panel keeps its earlier time, and deleting its name in P never touches the earlier run's file) - the
-    one of the lowest rank is kept (the builder's page order: the highest |S/N|) and the others are deleted. A panel
-    of neither kind (older than the pass and not carried: a stale panel of an earlier pass) is never touched: M14
-    refuses it as before. The kept panel is then the newest of its key: the others of the pass are gone and a stale
-    one is older than the pass; a kept panel rendered by this pass is given a later time should a rival still be
-    newer (never a carried one: its inode may be the earlier run's). Blind panels (PNG_RE group 4) are not rivals in
-    M14 and are left alone. No catalog row, selection or table changes: the other member stays in the catalog and the
-    tables; its block is counted as a row without an image (night.test), and a later night pass renders it again and
-    drops it again. Returns [dict(dir, dropped, kept)]."""
+    """ONE PANEL PER SERVER KEY (coordinator ruling 2026-12-17, from the 10h sandbox re-place; wording per the PR-3
+    re-review). Two or more members of one page's source can be detected in the same 10-minute frame. Each gets a
+    panel from build_tenmin_pages.py, in the same page directory candidates/<S>/<page id>/ and under the same server
+    key (PNG_RE groups 1-3: LST, night and bin, band). The review server shows only the newest file of a key
+    (classify_transients.py:2397-2410 of the frozen tree). Production was not nondeterministic: the builder assigns
+    whole frames to shards (ki % NSHARDS, build_tenmin_pages.py:348-349) and draws a frame's rows in rank order, so the
+    newest panel, the one shown, was always the highest rank (the lowest |S/N|); the served 10h run has 12 such keys,
+    all showing the lower-|S/N| member. The content test review_page.newest_is_served (M14) refuses every panel that is
+    not the one served, so it would refuse every hour with such a key. This is a deliberate change of the member shown:
+    among the panels of THIS pass sharing a key in a directory, the lowest rank (the builder's page order: the highest
+    |S/N|) is kept and the others are deleted, each recorded (dir, dropped, kept).
+    The panels of this pass are those rendered by it (modification time at or after ``t0``, the pass-start marker's:
+    pass_start) and those carried by it from the earlier page run (``carried``: their names in P; a carried panel
+    keeps its earlier time, and deleting its name in P never touches the earlier run's file). A later night pass
+    renders the dropped member's block again (its earlier run holds no image of it) while carrying the kept one, so a
+    rule on modification time alone would serve the re-rendered member there. Any other panel (older than the pass and
+    not carried) is never touched. On this tier M14 runs without a pass start, so such a panel alone for its key
+    passes, and one with a newer panel of its key is refused; under the keyed form (pages_sublst.FRESH_RUN_DIR,
+    WIPE_CANDIDATES) P holds none. The kept panel is the newest of the pass for its key: the others of the pass are
+    gone. A kept panel rendered by this pass is given a later time should another panel of its key still be newer
+    (never a carried one: its inode may be the earlier run's). Blind panels (PNG_RE group 4) are not rivals in M14 and
+    are left alone. No catalog row, selection or table changes: the other member stays in the catalog and the tables,
+    and night.test counts its row as same_frame_duplicates_dropped (``dropped``), not as a row without an image.
+    Returns [dict(dir, dropped, kept)]."""
     carried = {os.path.abspath(p) for p in carried}
     groups = {}
     for p in glob.glob(os.path.join(P, 'candidates', '*', '*', '*.png')):
@@ -913,7 +919,7 @@ def dry_run(c, run_):
             if fz:
                 print(f'    --sublst-catalog-frozen: reference tie {fz["tie"]} '
                       f'({"present" if os.path.isfile(fz["tie"]) else "absent: prep carries none"}); parent catalogs '
-                      f'{parent_link(c, lst)} (the frozen build\'s own)')
+                      f'{S.PARENT_LINK.format(root=c.root, lst=lst)} (production\'s)')
                 for p in fz['problems']:
                     refuse.append(f'{lst}: P18 frozen catalog: {p}')
         if c.base_runs:

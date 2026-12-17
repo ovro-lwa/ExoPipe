@@ -625,17 +625,22 @@ def link_masters(base, run, ident, sub_root):
 
 
 # ---- the content test of a page run's blocks ----------------------------------------------------------------------------
-def test(run, sets, frames=None):
+def test(run, sets, frames=None, dropped=()):
     """(ok, detail, counts): every image under <run>/candidates is the image of exactly one row of the selections of ``sets``
     under the rank and name the renderer gives it (no image of another rank, of a row no longer selected, or of an unknown
     name); two rows never share an image name; and, with ``frames`` (run_frames), every image is of a frame this module
     finds a searched image for (the renderer draws no block without one: an image without one means frame_ids no longer
-    lists the files the renderer reads). counts: {K: dict(rows, images, without_image)}; a row without an image is one whose
-    frame has no searched image (the renderer skips it) and is counted, not failed."""
+    lists the files the renderer reads). counts: {K: dict(rows, images, without_image,
+    same_frame_duplicates_dropped)}; a row without an image is one whose frame has no searched image (the renderer
+    skips it) and is counted, not failed.
+    ``dropped``: the images (paths relative to the run) the build deleted as same-frame duplicates
+    (tier_sublst.same_frame_duplicates: one panel per server key); their rows are counted under their own name, not as
+    rows without an image, and a dropped image no selection row names fails like a stray one."""
     expected, dup, counts, fk_of = {}, [], {}, {}
+    dropped = set(dropped)
     for K in sets:
         _h, _l, rows = read_selection(os.path.join(run, SELECTION.format(K=K)))
-        counts[K] = dict(rows=0, images=0, without_image=0)
+        counts[K] = dict(rows=0, images=0, without_image=0, same_frame_duplicates_dropped=0)
         for rank, i, night, k in ranked(rows):
             rel = block_rel(rows[i], rank, night, k)
             if rel in expected:
@@ -645,14 +650,20 @@ def test(run, sets, frames=None):
             counts[K]['rows'] += 1
     have = {os.path.relpath(p, run) for p in glob.glob(os.path.join(run, 'candidates', '*', '*', '*'))}
     stray = sorted(have - set(expected))
+    odd = sorted(dropped - set(expected))
     for rel, K in expected.items():
-        counts[K]['images' if rel in have else 'without_image'] += 1
+        kind = 'images' if rel in have else 'same_frame_duplicates_dropped' if rel in dropped else 'without_image'
+        counts[K][kind] += 1
     blind = sorted(rel for rel in expected if rel in have and frames is not None
                    and not (frames.get(fk_of[rel]) or {}).get('n_searched'))
-    ok = not stray and not dup and not blind
+    ok = not stray and not dup and not blind and not odd
     n_img, n_none = sum(c['images'] for c in counts.values()), sum(c['without_image'] for c in counts.values())
+    n_drop = sum(c['same_frame_duplicates_dropped'] for c in counts.values())
     detail = (f'{n_img} images of {len(expected)} selection rows in {len(counts)} set(s), {n_none} row(s) without an image'
+              + (f', {n_drop} row(s) whose image was dropped as a same-frame duplicate (one panel per server key)'
+                 if n_drop else '')
               + (f'; {len(stray)} image(s) no selection row names, e.g. {stray[:2]}' if stray else '')
+              + (f'; {len(odd)} dropped image(s) no selection row names, e.g. {odd[:2]}' if odd else '')
               + (f'; {len(dup)} image name(s) shared by two rows, e.g. {dup[:2]}' if dup else '')
               + (f'; {len(blind)} image(s) of a frame without a searched image this module finds, e.g. {blind[:2]}' if blind else ''))
     return ok, detail, counts
