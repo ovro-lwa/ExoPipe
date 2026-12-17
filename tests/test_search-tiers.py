@@ -357,12 +357,13 @@ def make_attempt(att, label='SLST09B', srcs=((100.37, 101.61, 60.0), (60.21, 140
     os.makedirs(rr, exist_ok=True)
     rows = []
     d32 = fits.getdata(fp).astype(np.float64)
+    from exopipe.phase3.lib.search.candidates import cutout_half_pix
+    r = cutout_half_pix(fits.getheader(fp))           # the search's own cutout half-size on this frame (40 px)
     for i, (x0, y0, a) in enumerate(srcs):
         xi, yi = int(round(x0)), int(round(y0))
         ra, dec = [float(v) for v in w.pixel_to_world_values(xi, yi)]
         cid = f'I1_09h_2025-01-02T01_18MHz_{i:04d}'
-        r = 10
-        cut = d32[yi - r:yi + r + 1, xi - r:xi + r + 1]
+        cut = d32[yi - r:yi + r + 1, xi - r:xi + r + 1]   # every source is at least r px from an edge: unclipped
         cc = dict(cards)
         cc['CRPIX1'] -= (xi - r)
         cc['CRPIX2'] -= (yi - r)
