@@ -239,7 +239,10 @@ PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', 
                      # item 3:
                      # the per-hour item's delta builds read builder_frozen.json version 5 only): FIRST_RUN step (4) of
                      # lib/catalog/incremental_sublst, `catalog --tier sublst --lsts L --out F_L --stages build,buildv`
-                     'catalog:sublst:rebuild': ('catalog', ('--tier', 'sublst', '--stages', 'build,buildv'))}
+                     'catalog:sublst:rebuild': ('catalog', ('--tier', 'sublst', '--stages', 'build,buildv')),
+                     # its table filter, the existing production stage (S-G24), once the rebuild has passed: the frozen
+                     # catalog's table_filter.csv + table_inputs.csv for the v2 page re-place (P18)
+                     'catalog:sublst:tablefilter': ('catalog', ('--tier', 'sublst', '--stages', 'tablefilter'))}
 BACKFILL_FREE_ARGS = PERHOUR_FREE_ARGS + ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes')
 
 
