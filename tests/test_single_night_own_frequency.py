@@ -32,6 +32,7 @@ Run standalone:  python tests/test_single_night_own_frequency.py
 """
 import ast
 import os
+import shutil
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -198,13 +199,15 @@ def _cell(tmp_path, freqsrc=False, weights_row=True, src=(SB50_OLD_REST, SB50_WS
     return str(base), hdr0, str(m), name
 
 
-def _frame(DS, base, hdr0, m, cadence='deep'):
-    return DS._archive_frame_header(hdr0, base, '2024-12-29', '50MHz', 'V', 1.0, 0.01, 0.1, 0.1, m, None, m, 'T',
+def _frame(DS, base, hdr0, m, cadence='deep', d='2024-12-29'):
+    return DS._archive_frame_header(hdr0, base, d, '50MHz', 'V', 1.0, 0.01, 0.1, 0.1, m, None, m, 'T',
                                     '10h 50MHz', cadence=cadence)
 
 
-def test_archive_frame_header_own_frequency(tmp_path):
+def test_archive_frame_header_own_frequency(tmp_path, monkeypatch):
     from exopipe.phase3.lib.search import deep_search as DS
+    from exopipe.phase3.lib.search import stack_frequency as SF
+    monkeypatch.setattr(SF, '_cube_path', lambda lst, date, sb, S: str(tmp_path / 'no_cubes' / f'{lst}_{sb}.fits'))
     DS._RFREQ.clear(); DS._WSCI.clear()
     base, hdr0, m, name = _cell(tmp_path / 'a')                       # production's residual: no FREQSRC
     h = _frame(DS, base, hdr0, m)
@@ -212,9 +215,9 @@ def test_archive_frame_header_own_frequency(tmp_path):
     assert h['FREQ_MIN'] == SB50['lo'] and h['FREQ_MAX'] == SB50['hi']
     sp = f'{base}/subtracted/2024-12-29_V_sub_50MHz.fits'
     assert DS._residual_frequency(sp, fits.getheader(sp), base, '2024-12-29', '50MHz', 'V', 'deep', 'x')['FREQSRC'] == name
-    from exopipe.phase3.core import fallback
-    with pytest.raises(fallback.FallbackRefused, match='SUBLST_FRAME_FREQUENCY_FALLBACK'):
-        _frame(DS, base, hdr0, m, cadence='10min')                    # a sub-LST stack without FREQSRC: refused (ruled)
+    # a sub-LST stack without FREQSRC: read from its night's frames (stack_frequency); no flow cube here: refused
+    with pytest.raises(pp.OwnFrequencyRefused, match='no flow cube'):
+        _frame(DS, base, hdr0, m, cadence='10min')
     base, hdr0, m, _ = _cell(tmp_path / 'b', freqsrc=True)            # v2's residual: its carried values
     h = _frame(DS, base, hdr0, m)
     assert (h['RESTFRQ'], h['CRVAL3'], h['FREQSRC']) == (52.4e6, 52.41e6, 'carried.fits')
@@ -260,26 +263,52 @@ def test_gate_lookup_refuses_what_the_writer_would(tmp_path):
         DS._residual_frequency(sp, fits.getheader(sp), base, '2024-12-29', '50MHz', 'V', 'deep', 'x')
 
 
-def test_sublst_frame_frequency_refused_without_the_stacks_own(tmp_path, monkeypatch):
+def test_sublst_frame_frequency_read_for_stacks_built_before_1211(tmp_path, monkeypatch):
     """Gregg 2026-12-11 (item 2): a sub-LST stack carries its own frequency (the stack chain records it), replacing the
-    band-center fallback: a 10-minute frame whose stack records none (built before 2026-12-11) is REFUSED by default
-    (fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK = 'refuse', RULED); 'fallback' (the parity config) = the band center, COUNTED
-    per published frame, never silent; a deep frame is never this site."""
+    band-center fallback. A 10-minute frame whose stack records none (built before 2026-12-11) carries the values read
+    the stack chain's way from the night's frames (lib/search/stack_frequency, 2026-12-17: the full re-search of 9
+    LSTs), never the band center and no fallback event; a stack whose frequency cannot be read, or lies outside the
+    cell's band, is REFUSED (OwnFrequencyRefused - the gate refuses that night). The fallback site stays ruled
+    'refuse' (a backstop); a deep frame is never it."""
     from exopipe.phase3.core import fallback
     from exopipe.phase3.config import CFG
     from exopipe.phase3.lib.search import deep_search as DS
+    from exopipe.phase3.lib.search import stack_frequency as SF
     assert CFG.fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK == 'refuse'
     assert CFG.fallbacks.RULED['SUBLST_FRAME_FREQUENCY_FALLBACK'].startswith('R-GREGG-20261211-RECOMMENDATIONS-APPROVED')
     DS._RFREQ.clear(); DS._WSCI.clear()
     base, hdr0, m, _ = _cell(tmp_path / 'a')
-    with pytest.raises(fallback.FallbackRefused, match='SUBLST_FRAME_FREQUENCY_FALLBACK'):
-        _frame(DS, base, hdr0, m, cadence='10min')
-    monkeypatch.setattr(fallback, 'policy', lambda k: 'fallback')
+    calls = []
+
+    def derived(value):
+        def f(lst, date, scope, stokes, hs, what):
+            calls.append((lst, date, scope, stokes, 'FREQSRC' in hs))
+            if isinstance(value, Exception):
+                raise value
+            return {'RESTFRQ': value, 'CRVAL3': value, 'FREQSRC': '50MHz-Clean-Snapshot-20241229_114918-image.fits.fz'}
+        return f
+    KEY = '2024-12-29T00'                                  # a real 10-minute key: the night and its window
+    shutil.copy(f'{base}/subtracted/2024-12-29_V_sub_50MHz.fits', f'{base}/subtracted/{KEY}_V_sub_50MHz.fits')
+    monkeypatch.setattr(SF, 'stack_frequency', derived(SB50_WSCLEAN))
     m0 = fallback.mark()
-    h = _frame(DS, base, hdr0, m, cadence='10min')
-    ev = fallback.since(m0)
-    assert 'FREQSRC' not in h and h['CRVAL3'] == SB50['center']
-    assert 'fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK' in str(ev), ev
+    h = _frame(DS, base, hdr0, m, cadence='10min', d=KEY)
+    assert (h['RESTFRQ'], h['CRVAL3'], h['FREQSRC']) == (SB50_WSCLEAN, SB50_WSCLEAN,
+                                                         '50MHz-Clean-Snapshot-20241229_114918-image.fits.fz')
+    assert calls == [('10h', '2024-12-29', '50MHz', 'V', False)], calls      # <lst>_<scope> tree dir, the night, Stokes
+    assert 'SUBLST_FRAME_FREQUENCY_FALLBACK' not in str(fallback.since(m0))
+    for value, match in ((pp.OwnFrequencyRefused('x: no flow cube'), 'no flow cube'), (40.0e6, "outside 50MHz's band")):
+        DS._RFREQ.clear()
+        monkeypatch.setattr(SF, 'stack_frequency', derived(value))
+        with pytest.raises(pp.OwnFrequencyRefused, match=match):
+            _frame(DS, base, hdr0, m, cadence='10min', d=KEY)
+    DS._RFREQ.clear()
+    sp = f'{base}/subtracted/{KEY}_V_sub_50MHz.fits'
+    with pytest.raises(pp.OwnFrequencyRefused, match="outside 50MHz's band"):    # the gate's own call: the same check
+        DS._residual_frequency(sp, fits.getheader(sp), base, KEY, '50MHz', 'V', '10min', 'x')
+    DS._RFREQ.clear()
+    other = tmp_path / 'b' / 'coadd' / 'not_a_cell'                    # a tree dir not named <lst>_<scope>: refused
+    with pytest.raises(pp.OwnFrequencyRefused, match='is not <lst>_50MHz'):
+        DS._residual_frequency(sp, fits.getheader(sp), str(other), KEY, '50MHz', 'V', '10min', 'x')
     m1 = fallback.mark()
     _frame(DS, base, hdr0, m, cadence='deep')
     assert 'SUBLST_FRAME_FREQUENCY_FALLBACK' not in str(fallback.since(m1)), 'a deep frame is never this fallback'

@@ -1157,11 +1157,15 @@ def _residual_frequency(sp, hs, base, d, scope, stokes, cadence, what):
       2. deep, otherwise (every residual written before 2026-12-11, production's included): read from the residual's OWN
          Phase-2 source - the file its HISTORY names (coadd.own_source_name, R1 amendment #1), found under the night's
          Science dir (weights.csv sci_dir) - by coadd._own_source_freq, the epoch stamp's one definition;
-      3. 10min, otherwise: None (_frame_frequency: fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK, ruled 'refuse'). Since
-         2026-12-11 the in-place clv15 stack chain records the frequency on every window (Gregg 2026-12-11, item 2: a subband
-         stack the night's own subband frequency, phase3_sublst_stack.night_own_frequency; a wideband stack the weighted mean
-         of its members' with the stack's own weights, phase3_sublst_wideband.py) and every residual copies the window's
-         header, so step 1 reads it; a residual without FREQSRC comes from a stack built before then.
+      3. 10min, otherwise (a residual without FREQSRC comes from a stack built before 2026-12-11): the same values read
+         the stack chain's way at search time, lib/search/stack_frequency.stack_frequency - a subband stack the night's
+         own subband frequency from its archived 10-s frames (phase3_sublst_stack.night_own_frequency), a wideband stack
+         the W-weighted mean of its members' (phase3_sublst_wideband.py; WBFREQ + sum(w x (f - c)), as the 12-11 archive
+         restamp). Since 2026-12-11 the in-place clv15 stack chain records the frequency on every window (Gregg
+         2026-12-11, item 2) and every residual copies the window's header, so step 1 reads it. The full re-search of 9
+         LSTs under the envelope rule (Gregg 2026-12-17) needs every earlier night's frame, which refused every cell
+         before this step. It never returns None now, so the fallback site fallbacks.SUBLST_FRAME_FREQUENCY_FALLBACK
+         (_frame_frequency and the gate's cell check) is a backstop only.
     OwnFrequencyRefused when a deep residual's own source cannot be read (no provenance, no weights.csv row, source not
     found, unreadable, copies disagree): never the band center for a deep frame; and when the frequency found (either way)
     lies outside ``scope``'s own band (products.refuse_out_of_band, the writer's own check, so the gate refuses every epoch
@@ -1173,7 +1177,15 @@ def _residual_frequency(sp, hs, base, d, scope, stokes, cadence, what):
     if 'FREQSRC' in hs:
         return prod.refuse_out_of_band(prod.carried_frequency(hs, what), scope)
     if cadence != 'deep':
-        return None
+        from exopipe.phase3.lib.search import stack_frequency as _SF
+        name = os.path.basename(str(base).rstrip('/'))            # the 10-minute tree's <lst>_<scope> directory
+        if not name.endswith(f'_{scope}'):
+            raise prod.OwnFrequencyRefused(f'{what}: the 10-minute tree directory {base} is not <lst>_{scope} - the '
+                                           "night's own frequency cannot be located (no cfg band center)")
+        from exopipe.phase3.tenmin_frames import key_date as _night
+        f = _SF.stack_frequency(name[:-len(scope) - 1], _night(str(d)), scope, stokes, hs, what)   # key -> night
+        _RFREQ[(sp, cadence)] = prod.refuse_out_of_band(f, scope)
+        return _RFREQ[(sp, cadence)]
     sci = _weights_sci_dir(base, d[:10])
     if not sci:
         raise prod.OwnFrequencyRefused(f"{what}: its night has no Science dir in {base}/coadd_final/weights.csv, so its own "
@@ -1276,7 +1288,8 @@ def _archive_frame_header(hdr0, base, d, scope, stokes, em, cd, thermnoi, imgrms
         lstbin=(int(hs['LSTBIN']) if cadence == '10min' and hs.get('LSTBIN') is not None else None),
         p1run=hs.get('P1RUN'), extra=extra, validate=False,
         # the night's own frequency (Gregg 2026-12-11): _residual_frequency (carried by the residual, else read from its own
-        # Phase-2 source for deep; a 10-minute sub-LST stack: the band center, None)
+        # Phase-2 source for deep; a 10-minute stack built before 2026-12-11: from its archived 10-s frames,
+        # lib/search/stack_frequency)
         freq=_frame_frequency(sp, hs, base, d, scope, stokes, cadence, f'{cell_tag} {d}: {os.path.basename(sp)}'))
     try:
         h['PRODNAME'] = (prod.build_name(
