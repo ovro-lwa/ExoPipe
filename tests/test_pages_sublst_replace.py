@@ -289,7 +289,8 @@ def test_frozen_catalogs_refuse_before_any_write():
         catalog(os.path.join(root, 'catalog_10h_B'))
         catalog(os.path.join(root, 'catalog_B'), ungrouped=('noveto_V_sb',))             # 19h
         catalog(os.path.join(root, 'catalog_11h_B'), skip=('table_filter.csv',))
-        with patched((CFG.catalog_sublst, 'CAT_ROOT', root)):
+        # the code tree is not this test's subject: the default roots, never the committed tree on /lustre
+        with patched((CFG.catalog_sublst, 'CAT_ROOT', root), (CFG.pages_sublst, 'CODE_TREE', None)):
             fz = TS.frozen_catalogs(['10h', '19h', '11h', '12h'])
             assert fz['10h']['problems'] == [], fz['10h']
             assert fz['10h']['tie'] == os.path.join(root, 'catalog_10h_B', '_side', 'compare_10h', 'new_B', 'tie',

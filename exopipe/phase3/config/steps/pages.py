@@ -234,8 +234,9 @@ class pages_sublst(_Section):
     # the frozen code tree the sub-LST pages run from when no --legacy-root is given: ops = <tree>/exopipe_ops,
     # clv15 = <tree>/clv15 (lib/pages/tier_sublst.context; gate P16 verifies it). None = the site's legacy roots
     # (P16 refuses them unless they are one frozen tree). A keyed run never overrides it (cli.KEYED_LOCATION_KEYS).
-    # NEW, refactor chat 2026-12-17
-    CODE_TREE = None
+    # NEW, refactor chat 2026-12-17. The 10-minute code frozen 2026-12-17 for the v2 page re-place and per-hour pages;
+    # FROZEN-AUDIT PASS, MANIFEST 1028 files
+    CODE_TREE = '/lustre/gh/main/phase3/sublst/code_frozen/cumulative_20261217T114008Z'
     NULLABLE_KEYS = ('CODE_TREE',)
     # THE PAGES OF A NIGHT (design 2.3a of plan/PER_HOUR_GAP_DESIGNS_20261111.md, stage 3; lib/pages/night.py)
     NIGHT_INDEX = 'hour_views.json'   # in a night pass's catalog directory: its view of every hour (lib/catalog/delta_build.INDEX)
