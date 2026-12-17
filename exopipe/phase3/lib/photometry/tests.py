@@ -190,6 +190,23 @@ def _excl(scope=None):
     return exclusions.load(scope=scope)
 
 
+def _decimal_tol(printed):
+    """Half a unit of the last printed decimal of a fixed-point value ('%.4f': 5e-5), plus a hair."""
+    d = printed.strip().lstrip('+-')
+    return 0.5 * 10 ** -(len(d.split('.', 1)[1]) if '.' in d else 0) * 1.001
+
+
+def pbcorr_tol(fp, vs, pbs):
+    """The bound on |flux_pbcorr - value / pb| recomputed from the PRINTED row (deep_forced_phot.py:291-292:
+    value '%.5g', pb '%.4f', flux_pbcorr '%.5g' of the unrounded value / pb): half a unit of flux_pbcorr's last digit
+    plus |value / pb| times the relative rounding of value and of pb. At pb 0.1-0.17 the pb rounding alone is 5e-4 to
+    3e-4 of the quotient (5e-5 / pb), which a fixed 3e-4 bound refused (lwacalim07 2026-12-17, 10h 2026-12-12: 9 rows
+    at pb 0.12-0.18)."""
+    v, pb = abs(float(vs)), float(pbs)
+    rel = (_sigfig_tol(vs) / v if v else 0.0) + _decimal_tol(pbs) / pb
+    return _sigfig_tol(fp) + (v / pb) * rel * 1.01
+
+
 def _sigfig_tol(printed):
     """Half a unit of the last printed digit of a '%.5g' value (relative 5e-5), plus a hair."""
     try:
@@ -527,7 +544,7 @@ def _table_pass(path):
                     b6.append('line %d: pb %s > %s but flux_pbcorr blank' % (n, pbs, pf))
                 elif not (pb > pf - 6e-5) and fp != '':
                     b6.append('line %d: pb %s <= %s but flux_pbcorr %s' % (n, pbs, pf, fp))
-                elif fp != '' and pb > 0 and abs(float(fp) - v / pb) > _sigfig_tol(fp) + abs(v / pb) * 3e-4:
+                elif fp != '' and pb > 0 and abs(float(fp) - v / pb) > pbcorr_tol(fp, row[ix['value']], pbs):
                     b6.append('line %d: flux_pbcorr %s != value/pb %.5g' % (n, fp, v / pb))
                 if has_pos and abs(s_) >= c.fitting.RADIO_SNR_FLOOR:
                     pk, pr = row[ix['pos_kind']], row[ix['pos_reason']]

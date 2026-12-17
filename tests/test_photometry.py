@@ -1119,6 +1119,47 @@ def test_deep_e2e(excluded):
     check('M-CHAIN: a shard without its done record refuses evaluate (exit 2)', rc == 2 and 'missing [1]' in txt, txt)
 
 
+def test_t6_printed_pb():
+    """T6_arithmetic bounds |flux_pbcorr - value / pb| by the printed precision of value ('%.5g') and pb ('%.4f'): the
+    9 real rows of 10h 2026-12-12 (lwacalim07 2026-12-17, pb 0.12-0.18) that the fixed 3e-4 relative bound refused pass,
+    and the same rows with flux_pbcorr off by 3 bounds fail; on a forced table, such a row passes T6 and a row off by
+    1.2e-3 of the quotient fails it."""
+    real = [('-0.11551', '0.1724', '-0.67022'), ('0.010318', '0.1777', '0.058046'), ('-0.65937', '0.1414', '-4.6617'),
+            ('-0.2033', '0.1263', '-1.6091'), ('-0.023111', '0.1414', '-0.16339'), ('0.043396', '0.1263', '0.34346'),
+            ('0.27466', '0.1461', '1.8806'), ('0.020998', '0.1243', '0.16887'), ('-0.045967', '0.1461', '-0.31473')]
+    dev = [abs(float(fp) - float(v) / float(pb)) for v, pb, fp in real]
+    tol = [T.pbcorr_tol(fp, v, pb) for v, pb, fp in real]
+    old = [T._sigfig_tol(fp) + abs(float(v) / float(pb)) * 3e-4 for v, pb, fp in real]
+    off = [abs(float(fp) + 3 * t * (1 if float(fp) > 0 else -1) - float(v) / float(pb))
+           for (v, pb, fp), t in zip(real, tol)]
+    check('T6 bound: the 9 real rows within the printed-precision bound (the fixed 3e-4 bound refused all 9); each '
+          'off by 3 bounds outside it', all(d <= t for d, t in zip(dev, tol)) and all(d > o for d, o in zip(dev, old))
+          and all(o_ > t for o_, t in zip(off, tol)), list(zip(dev, tol, old)))
+    H = list(T.FORCED_COLUMNS) + list(T.RADIO_COLUMNS) + list(T.ENTRY_COLUMNS)
+    ix = {h: i for i, h in enumerate(H)}
+
+    def one(fp):
+        def fn(r):
+            i = next(k for k, x in enumerate(r) if k and x[ix['kind']] == 'target' and x[ix['flux_pbcorr']])
+            x = list(r[i])
+            x[ix['value']], x[ix['pb']], x[ix['flux_pbcorr']] = '-0.2033', '0.1263', fp
+            x[ix['snr']] = '%.3f' % (-0.2033 / float(x[ix['rms']]))
+            r[i] = x
+            return r
+        return fn
+    fl = os.path.join(DEEP_OUT, 'frames_07.csv')
+    ctx = dict(frames_csv=fl, shard=0, nshards=4)
+    fo = os.path.join(DEEP_OUT, 'out', 'forced_000.csv.gz')
+    d = os.path.join(TMP, 't6_pb')
+    res_ok = run_tests('photometry_table', _csv_rewrite(fo, os.path.join(d, 'ok', 'forced_000.csv.gz'), one('-1.6091'),
+                                                        gz=True), **ctx)
+    res_bad = run_tests('photometry_table', _csv_rewrite(fo, os.path.join(d, 'bad', 'forced_000.csv.gz'),
+                                                         one('-1.6116'), gz=True), **ctx)
+    check('T6 on a forced table: a row at pb 0.1263 printed from the unrounded quotient passes; flux_pbcorr off by '
+          '1.2e-3 of the quotient fails', res_ok['T6_arithmetic']['passed'] and not res_bad['T6_arithmetic']['passed'],
+          (res_ok['T6_arithmetic']['detail'], res_bad['T6_arithmetic']['detail']))
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # 5. snapshot end to end (REAL engines in place, py36)
 # ---------------------------------------------------------------------------------------------------------------------
@@ -3740,6 +3781,7 @@ def main():
     make_snapshot(objs)
     test_gates()
     test_deep_e2e(excluded)
+    test_t6_printed_pb()
     with syn_world():
         test_snapshot_e2e()
         test_negative()
