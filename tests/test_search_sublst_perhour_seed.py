@@ -516,8 +516,18 @@ def test_cutout_check_edge_clipped_cutout():
         p = os.path.join(t, 'narrow.fits')                # 15 px wide, away from every edge: not a cut of the search
         fits.PrimaryHDU(d[70:91, 72:87].copy(), header=w[70:91, 72:87].to_header()).writeto(p)
         ra, dec = [float(v) for v in w.pixel_to_world_values(79, 80)]
-        assert TS.cutout_check(d, w, p, ra, dec, half=half).startswith('cutout of 15 px on axis 1'), \
+        assert TS.cutout_check(d, w, p, ra, dec, half=half).startswith('the detection is not where the search cut'), \
             TS.cutout_check(d, w, p, ra, dec, half=half)
+        for x, width in ((0, half), (n - half, half)):     # half px wide at an edge, the detection on its outer pixel
+            p = os.path.join(t, f'edge_{x}.fits')        # (review of PR 259, nit a): the search never cuts it
+            fits.PrimaryHDU(d[70:91, x:x + width].copy(), header=w[70:91, x:x + width].to_header()).writeto(p)
+            xo = 0 if x == 0 else n - 1
+            ra, dec = [float(v) for v in w.pixel_to_world_values(xo, 80)]
+            assert TS.cutout_check(d, w, p, ra, dec, half=half).startswith('the detection is not where the search cut')
+        p = os.path.join(t, 'whole.fits')                # a frame no wider than the window: the cutter takes all of it
+        fits.PrimaryHDU(d.copy(), header=w.to_header()).writeto(p)
+        ra, dec = [float(v) for v in w.pixel_to_world_values(n // 2, n // 2)]
+        assert TS.cutout_check(d, w, p, ra, dec, half=n) == '', TS.cutout_check(d, w, p, ra, dec, half=n)
 
 def test_publish_file_list_carries_the_two_records():
     root = tempfile.mkdtemp(prefix='perhour_seed_')

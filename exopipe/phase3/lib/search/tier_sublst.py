@@ -1730,7 +1730,8 @@ def frame_rel(label, r):
 
 def cutout_check(d, w, cut_path, ra, dec, half=None):
     """'' when the search's own residual cutout of this detection equals the frame's pixels at its location (NaN as 0,
-    value for value) and the detection's peak pixel is the cutout's centre (+- 1 px); else the reason (SFP:74-119).
+    value for value) and is the window the search cuts around the detection (with half; else the detection's peak pixel
+    is the cutout's centre, +- 1 px); else the reason (SFP:74-119).
     The cutout's grid is placed on the frame's through its CENTRE pixel, where the detection is, not through its corner
     (0, 0) as SFP does: a detection near the horizon has a cutout whose corner lies off the sky, where the projection gives
     no position (NaN), and SFP's int(round(NaN)) raised (10h Red I 2026-12-12, per-hour scratch run 2026-12-14). On a grid
@@ -1740,9 +1741,9 @@ def cutout_check(d, w, cut_path, ra, dec, half=None):
     half: the search's cutout half-size on this frame (candidates.cutout_half_pix of its header). The search cuts
     [x - half, x + half] around the detection's pixel on each axis, clipped at the frame's edges (candidates._cutout),
     so a detection within half pixels of an edge has a narrower cutout whose centre is not the detection: with half
-    given, the detection is expected where the search cut (07h 36-50 MHz I 2026-12-12: 101 x 103 px cutouts of
-    detections 49 columns from the right edge of a 2358 px frame, refused as off centre). Without it, the cutout's
-    centre (SFP)."""
+    given, the cutout must be exactly the search's window around the detection's pixel (07h 36-50 MHz I 2026-12-12:
+    101 x 103 px cutouts of detections 49 columns from the right edge of a 2358 px frame, refused as off centre).
+    Without it, the cutout's centre (SFP)."""
     import numpy as np
     from astropy.io import fits
     from astropy.wcs import WCS
@@ -1783,19 +1784,19 @@ def cutout_check(d, w, cut_path, ra, dec, half=None):
         return (f'cutout pixels differ from the frame (max |diff| '
                 f'{float(np.nanmax(np.abs(np.nan_to_num(ref) - np.nan_to_num(cdat)))):.4g})')
     xd, yd = [float(v) for v in w.world_to_pixel_values(ra, dec)]
-    ex, ey = xi + (nx - 1) / 2.0, yi + (ny - 1) / 2.0
-    if half is not None:
-        n, full, exp = H, 2 * half + 1, []          # candidates._cutout clips both axes at its frame's first axis
-        for k, (o, m) in enumerate(((xi, nx), (yi, ny))):
-            if m > full or (0 < o and o + m < n and m != full):
-                return f'cutout of {m} px on axis {k + 1}, where the search cuts {full} px (clipped only at an edge)'
-            if o == 0 and o + m >= n:
-                return f'the cutout spans the frame on axis {k + 1}: where the search cut it cannot be told'
-            exp.append(o + half if o > 0 else o + m - 1 - half)   # the window starts at x - half, or ends at x + half
-        ex, ey = exp
-    if abs(xd - ex) > 1.0 or abs(yd - ey) > 1.0:
+    if half is not None:            # candidates._cutout: [x - half, x + half] clipped to [0, n) on both axes, n its frame's
+        if not (math.isfinite(xd) and math.isfinite(yd)):                                          # first axis
+            return 'the detection has no position on the frame (off the sky)'
+        n, X, Y = H, int(round(xd)), int(round(yd))
+        want = (max(0, X - half), min(n, X + half + 1), max(0, Y - half), min(n, Y + half + 1))
+        if (xi, xi + nx, yi, yi + ny) != want:
+            return (f'the detection is not where the search cut its cutout (the cutout is x {xi}-{xi + nx - 1}, y '
+                    f'{yi}-{yi + ny - 1} on the frame; around the detection, pixel {X}, {Y}, the search cuts x '
+                    f'{want[0]}-{want[1] - 1}, y {want[2]}-{want[3] - 1})')
+        return ''
+    if abs((xd - xi) - (nx - 1) / 2.0) > 1.0 or abs((yd - yi) - (ny - 1) / 2.0) > 1.0:
         return (f'the detection is not where the search cut its cutout ({xd - xi:.1f}, {yd - yi:.1f} px in a '
-                f'{nx} x {ny} cutout; expected {ex - xi:.1f}, {ey - yi:.1f})')
+                f'{nx} x {ny} cutout, not at its centre)')
     return ''
 
 
