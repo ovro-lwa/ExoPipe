@@ -24,6 +24,10 @@ Stages (core.legacy.run, site PYTHON['default'], code from a VERIFIED FROZEN TRE
          (place_target), written only where the run's allowance key opens it; elsewhere the review-host copy is
          refused. Under a production root only a run of every set is placed (missing_sets), and only one this
          invocation made whole: prep, input, build and the index of every set (an earlier stage record is not enough).
+         THE EMPTY HOUR, A DEPARTURE FROM PRODUCTION (flagged, PR #264 review round 2): when no set has a selected
+         source in the hour's catalog (the build ends no-input), the place under a production root REFUSES and the
+         served run stands (empty_hour); production (sublst_pages_build.sh:13-19, sublst_publish_lst.sh) places the
+         empty run.
          The pages of a night then remove the hour's staging - P and its staged catalog view - once the place passed
          (remove_staging; its paths are checked before the place: guard_staging)
 THE FROZEN CATALOGS (--sublst-catalog-frozen, with --lsts): prep reads each hour's frozen all-nights catalog of
@@ -351,6 +355,15 @@ def gate_code(c, u):
     u.meta['code_tree'] = c.tree
 
 
+def settle(done, name, u):
+    """Record unit ``name`` in ``done`` - this invocation's completed units, read by the later stages' prerequisites
+    (common.prerequisite) and the place rule (unmade) - with the status core.record gave it when its block closed,
+    content tests included: 'done' or 'no-input'. A unit that ended refused or error is not recorded (PR #264 review
+    round 2: set inside the block, a unit whose content test failed at its close would count as done)."""
+    if getattr(u, 'status', None) in ('done', 'no-input'):
+        done[name] = u.status
+
+
 def has_sel(P, K):
     return common.n_rows(os.path.join(P, 'source_catalogs', f'tenmin_selection_{K}.csv')) > 0
 
@@ -437,7 +450,7 @@ def stage_prep(c, run, done, lst):
             os.symlink(S.PARENT_LINK.format(root=c.root, lst=lst), link)      # sublst_publish_lst.sh:29
         u.meta['parent_catalogs'] = os.readlink(link)
         u.add_output(P, 'sublst_page_run', cat_dir=cat)
-        done[name] = 'done'
+    settle(done, name, u)                                  # its final status, once the unit is closed
 
 
 def stage_input(c, run, done, lst):
@@ -460,7 +473,7 @@ def stage_input(c, run, done, lst):
                     u.add_output(p, 'pages_input', tier=TIER)
                     outs.append(p)
         u.meta['output_fp'] = common.output_fps(outs)
-        done[name] = 'done'
+    settle(done, name, u)                                  # its final status, once the unit is closed
 
 
 def stage_build(c, run, done, lst):
@@ -559,7 +572,7 @@ def stage_build(c, run, done, lst):
         for p in pngs:
             u.add_output(p, 'review_page', tier=TIER, roots=c.roots)
         u.meta['blocks'] = {S_: sum(1 for p in pngs if f'/candidates/{S_}/' in p) for S_ in ('I', 'V')}
-        done[name] = 'done'
+    settle(done, name, u)                                  # its final status, once the unit is closed
 
 
 _RANK = re.compile(r'^rank(\d+)_')
@@ -650,7 +663,6 @@ def stage_index(c, run, done, lst, K):
         gate_code(c, u)
         u.meta['test_ctx'] = {'roots': c.roots, 'tier': TIER}
         if not has_sel(P, K):
-            done[name] = 'no-input'                            # this invocation ran it: nothing to index (stage_place)
             raise common.NoInput(f'{lst} {K}: no selected source')
         common.prerequisite(run, done, f'{lst}:build')
         pin = os.path.join(P, 'source_catalogs', f'pages_input_{K}.csv')
@@ -666,7 +678,7 @@ def stage_index(c, run, done, lst, K):
                 u.add_output(p, 'page_index', roots=c.roots)
         u.add_output(os.path.join(P, 'judgements', f'queue_p3s3_{K}.txt'), 'review_queue')
         u.add_output(pin, 'pages_input', tier=TIER)
-        done[name] = 'done'
+    settle(done, name, u)                                  # its final status, once the unit is closed
 
 
 def place_target(c, P):
@@ -809,13 +821,34 @@ def missing_sets(c):
 
 
 def unmade(done, lst):
-    """The units of hour ``lst`` this invocation did not complete (``done``: 'done', or 'no-input' for the index of a
-    set with no selected source): prep, input, build and the index of every set (all_sets). A placement under a
-    production root refuses unless it is empty (stage_place; PR #264 review: --stages or pages.STAGES without a stage,
-    pages.SUBLST_INDEX_ORDER without a set, or an earlier invocation's done record would place a version with no
-    pages or no index)."""
-    want = [f'{lst}:{s}' for s in ('prep', 'input', 'build')] + [f'{lst}:index:{K}' for K in all_sets()]
-    return [n for n in want if n not in done]
+    """The units of hour ``lst`` this invocation did not complete: prep, input and build ending done, and the index of
+    every set (all_sets) ending done or no-input (a set with no selected source). ``done`` holds only units that ended
+    done or no-input (settle, after the unit's block closed and its content tests ran); the run loop also stops the
+    hour at its first refused or error unit (run). A placement under a production root refuses unless the list is
+    empty (stage_place; PR #264 review: --stages or pages.STAGES without a stage, pages.SUBLST_INDEX_ORDER without a
+    set, or an earlier invocation's done record would place a version with no pages or no index). The empty hour - a
+    build that ended no-input with no selected source in any set - has its own refusal first (empty_hour)."""
+    want = [(f'{lst}:{s}', ('done',)) for s in ('prep', 'input', 'build')]
+    want += [(f'{lst}:index:{K}', ('done', 'no-input')) for K in all_sets()]
+    return [n for n, ok in want if done.get(n) not in ok]
+
+
+def empty_hour(c, lst, P):
+    """The refusal text of THE EMPTY HOUR (PR #264 review round 2): no set has a selected source in the hour's catalog
+    (the build ended no-input; every index no-input). Under a production root it is not placed and the served run
+    stands; production (sublst_pages_build.sh:13-19, sublst_publish_lst.sh) would place an empty run - a departure,
+    flagged."""
+    from exopipe.phase3.lib.serve import versions
+    n = {K: common.n_rows(os.path.join(P, 'source_catalogs', f'tenmin_selection_{K}.csv')) for K in all_sets()}
+    U = target_run(c, P)
+    v = versions.served(U) if U else None
+    served = (f'the served version {v.vid} of {U} stands' if v else
+              f'the served run {U} stands (a directory, no version)' if U and os.path.isdir(U) else
+              f'nothing is served at {U}')
+    return (f'P17 place, {lst}: no set has a selected source in the hour\'s '
+            f'{"catalog view" if c.night_dir else "catalog"} {catalog_read(c, lst)} '
+            f'({", ".join(f"{K} {k}" for K, k in n.items())} selected rows); {served}, nothing placed; production '
+            f'(sublst_pages_build.sh:13-19, sublst_publish_lst.sh) would place an empty run - a departure, flagged')
 
 
 def target_run(c, P):
@@ -910,12 +943,16 @@ def stage_place(c, run, done, lst):
             raise common.Refusal(f'P17 place: {tgt} is a served run of every set {all_sets()}; this run built '
                                  f'{list(c.sets)} (--stokes / --sets), so the placed version would serve no pages of '
                                  f'{missing} - a placement under a production root builds every set')
+        if (CFG.production_root_of(tgt) and done.get(f'{lst}:build') == 'no-input'
+                and not any(has_sel(P, K) for K in all_sets())):
+            raise common.Refusal(empty_hour(c, lst, P))
         short = unmade(done, lst)
         if CFG.production_root_of(tgt) and short:
+            got = ', '.join(f'{n}: {done.get(n, "not run")}' for n in short)
             raise common.Refusal(f'P17 place: {tgt} is under the production root {CFG.production_root_of(tgt)}; this '
-                                 f'invocation did not complete {short} - a placement under a production root places '
-                                 f'only a page run this invocation made whole (prep, input, build and the index of '
-                                 f'every set; an earlier stage record is not enough: --stages, pages.STAGES, '
+                                 f'invocation did not complete {short} ({got}) - a placement under a production root '
+                                 f'places only a page run this invocation made whole (prep, input, build and the index '
+                                 f'of every set; an earlier stage record is not enough: --stages, pages.STAGES, '
                                  f'pages.SUBLST_INDEX_ORDER)')
         cat = catalog_read(c, lst)
         u.meta['catalog_read'] = cat
@@ -939,7 +976,7 @@ def stage_place(c, run, done, lst):
         slot.request(f'pages --tier sublst {name}: {tgt} placed')
         u.meta['build_requested'] = slot.d
         remove_staging(c, u, lst, P, tgt, sw)
-        done[name] = 'done'
+    settle(done, name, u)                                  # its final status, once the unit is closed
 
 
 STAGING_RUN = re.compile(r'Run_SLST[0-2][0-9]B')               # the hour's page run under the out root (P_of)
@@ -1223,6 +1260,9 @@ def dry_run(c, run_):
                             ' (the page run is made whole here)'))
                         if gap:
                             refuse.append(f'{lst}: P17 place: this invocation would not run {gap}')
+                        print('      empty hour: not foreseen by the dry run (input writes the selections): a build '
+                              'that finds no selected source in any set refuses the place, the served run standing '
+                              '(empty_hour)')
                     bad = [w for _p, _r, w in _staging(c, lst, P) if w] if c.night_dir else []
                     print(f'      staging: {P} and its staged catalog view ' + (
                         'removed once the place passed (remove_staging)' if c.night_dir else

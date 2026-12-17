@@ -103,6 +103,7 @@ class _Run:
         u = _U(name=name, **kw)
         self.units.append(u)
         yield u
+        u.status = 'done'                     # the block closed without a gate outcome (core.record: done)
 
 
 def parse(argv):
@@ -179,6 +180,7 @@ def test_place_target_local_on_the_review_host():
             rc = TS.dry_run(c2, None)
         txt = out.getvalue()
         assert rc == 2 and f'target {local.rstrip("/")}: WOULD REFUSE' in txt and 'coalescing slot ' in txt, txt
+        assert 'empty hour: not foreseen by the dry run (input writes the selections)' in txt, txt
 
 
 # ---- the place stage's guards ----------------------------------------------------------------------------------------
@@ -253,8 +255,37 @@ def test_place_stage_guards_target_and_slot_before_any_write():
                         raise AssertionError(f'no refusal without {drop or "any stage"}')
                     except Refusal as e:
                         assert str(e).startswith(f'P17 place: {U} is under the production root {D}; this invocation '
-                                                 f'did not complete {drop or list(whole)} - ') \
-                            and 'an earlier stage record is not enough' in str(e), e
+                                                 f'did not complete {drop or list(whole)} (') \
+                            and ': not run' in str(e) and 'an earlier stage record is not enough' in str(e), e
+                # a stage that ended no-input where it must end done: prep, input, build
+                for n in ('14h:prep', '14h:input'):
+                    try:
+                        TS.stage_place(c, _Run(E), dict(whole, **{n: 'no-input'}), '14h')
+                        raise AssertionError(f'{n} no-input: no refusal')
+                    except Refusal as e:
+                        assert f"did not complete ['{n}'] ({n}: no-input) - " in str(e), e
+                # PR #264 review round 2, THE EMPTY HOUR: no set has a selected source (the build and every index
+                # no-input) - its own refusal, the served run standing; with a selection the build's no-input is not
+                # an empty hour
+                empty = made('14h', build='no-input', **{f'index_{K}': 'no-input' for K in TS.all_sets()})
+                try:
+                    TS.stage_place(c, _Run(E), dict(empty), '14h')
+                    raise AssertionError('the empty hour: no refusal')
+                except Refusal as e:
+                    assert str(e) == (
+                        "P17 place, 14h: no set has a selected source in the hour's catalog "
+                        "/nonexistent/sublst/compare_14h/new_B/catalog (I_sb 0, V_sb 0, I_wb 0, V_wb 0 selected rows); "
+                        f"nothing is served at {U}, nothing placed; production (sublst_pages_build.sh:13-19, "
+                        "sublst_publish_lst.sh) would place an empty run - a departure, flagged"), e
+                sel = os.path.join(P, 'source_catalogs', 'tenmin_selection_V_wb.csv')
+                put(sel, 'a\n1\n')
+                try:
+                    TS.stage_place(c, _Run(E), dict(empty, **{'14h:index:V_wb': 'done'}), '14h')
+                    raise AssertionError('a build no-input with a selection: no refusal')
+                except Refusal as e:
+                    assert "did not complete ['14h:build'] (14h:build: no-input) - " in str(e), e
+                finally:
+                    os.remove(sel)
                 # the pages of a night: a staging run that is not the hour's own refuses before the place
                 E2 = tmpdir('out2')
                 os.symlink(P, os.path.join(E2, 'Run_SLST14B'))
@@ -285,6 +316,34 @@ def test_place_stage_guards_target_and_slot_before_any_write():
     finally:
         shutil.rmtree(D, ignore_errors=True)
         shutil.rmtree(E, ignore_errors=True)
+
+
+def test_settle_records_the_final_status():
+    """PR #264 review round 2: a unit enters this invocation's ``done`` with the status core.record gave it when its
+    block closed - done, or no-input (none written, or NoInput) - never when it ended refused (a content test that
+    failed at the close, or a Refusal) or with an error."""
+    from exopipe.phase3.core.record import NoInput, Run
+    W = tmpdir('settle')
+    try:
+        run, done, f = Run('pages', ['test'], W, CFG, config_sections=None), {}, os.path.join(W, 'x.csv')
+        put(f, 'a\n1\n')
+        for name, how in (('a', 'output'), ('b', 'nothing'), ('c', 'failed test'), ('d', 'Refusal'), ('e', 'NoInput')):
+            with run.unit(name) as u:
+                if how == 'output':
+                    u.add_output(f, 'pages_input', test=False)
+                elif how == 'failed test':
+                    u.add_output(f, 'pages_input', test=False)
+                    u.check('stand-in', False, detail='a content test that fails at the close')
+                elif how == 'Refusal':
+                    raise Refusal('a gate')
+                elif how == 'NoInput':
+                    raise NoInput('nothing to do')
+            TS.settle(done, name, u)
+        assert [u.status for u in run.units] == ['done', 'no-input', 'refused', 'refused', 'no-input'], \
+            [(u.name, u.status) for u in run.units]
+        assert done == {'a': 'done', 'b': 'no-input', 'e': 'no-input'}, done
+    finally:
+        shutil.rmtree(W, ignore_errors=True)
 
 
 def test_staging_space_gate():
@@ -420,6 +479,17 @@ def test_place_seal_compares_with_the_catalog_prep_read():
                 assert u.meta['staging'] == {'kept': P, 'why': 'not the pages of a night'} and os.path.isdir(P), u.meta
                 outs = [o for o in u.outputs if o[1] == 'sublst_page_run']
                 assert outs == [(U, 'sublst_page_run', False, {'cat_dir': fzd})], u.outputs
+                # the empty hour (PR #264 review round 2): the served version named, standing
+                empty = made('10h', build='no-input', **{f'index_{K}': 'no-input' for K in TS.all_sets()})
+                try:
+                    TS.stage_place(c, _Run(E), empty, '10h')
+                    raise AssertionError('the empty hour: no refusal')
+                except Refusal as e:
+                    assert str(e).startswith(f"P17 place, 10h: no set has a selected source in the hour's catalog "
+                                             f"{fzd} (I_sb 0, V_sb 0, I_wb 0, V_wb 0 selected rows); the served "
+                                             f"version {v1.vid} of {U} stands, nothing placed; production ") \
+                        and str(e).endswith('would place an empty run - a departure, flagged'), e
+                assert versions.served(U).vid == v1.vid and len(versions.all_versions(U)) == 1, versions.all_versions(U)
                 # the check as it was (production's catalog, the run name's default): refused before the switch
                 put(os.path.join(P, 'candidates', 'V', 'x.txt'), 'a changed page')
                 with patched((TS, 'catalog_read', lambda c_, lst: None)):

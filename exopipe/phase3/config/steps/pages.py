@@ -232,6 +232,9 @@ class pages_sublst(_Section):
     # free than the hour's base run - the served version's VERSION.json n_bytes, STAGING_EST_BYTES when the target
     # serves no version (a legacy directory) - plus STAGING_MIN_FREE_BYTES (lib/pages/tier_sublst.gate_staging_space).
     # A keyed run never overrides either (cli.KEYED_GATE_KEYS). NEW
+    # The margin: a floor left free for production night averaging, which shares /fast (full-size runs limit their
+    # disk there), NOT a measured requirement. The gate checks free space; it reserves none, so passes running at once
+    # share the one margin.
     STAGING_MIN_FREE_BYTES = 100 * 2 ** 30   # bytes (100 GiB): the margin left free beside the hour's staging run
     STAGING_EST_BYTES = 50 * 10 ** 9         # bytes (50 GB): an hour's staging run when no served version records it
                                              # (the versions re-placed 2026-12-17: 01h 8.5 GB, 00h 14.5 GB, 10h 42.8 GB)
