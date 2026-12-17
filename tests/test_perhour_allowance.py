@@ -197,9 +197,16 @@ def g_catalog_heavy_lock(path):          # the catalog's heavy-stage lock that d
     return refuses(CT.heavy_lock_refusal, os.path.join(path, 'no_such_sublst_heavy.lock'))
 
 
+def g_phot_stage(path):                  # photometry --tier deep: its stage root, outside --out (lib/photometry/
+    from exopipe.phase3.lib.photometry import steps_deep as PD           # steps_deep.stage_write_refusal)
+    return refuses(PD.stage_write_refusal, path)
+
+
 GUARDS = [g_out, g_frames_sublst, g_search_sublst, g_flow_lock, g_serve_register, g_deep_inplace, g_search_deep, g_flow_admit,
-          g_gate_backfill, g_catalog_grouping, g_catalog_heavy_lock]
+          g_gate_backfill, g_catalog_grouping, g_catalog_heavy_lock, g_phot_stage]
 CAT = 'catalog:sublst:epoch'
+PHOT = 'photometry:deep:epoch'
+PHOT_ROOT = '/fast/gh/main/phase3/deep_forced/Run_P3S5'   # photometry.OUT_ROOT['deep'] / the chain's deep run
 HEAVY_LOCK = '/fast/gh/main/phase3/sublst_heavy.lock'      # catalog tier_sublst Ctx.lock of a production night pass
 # the guards of the deep admission's writes (masters admit-prep / admit, flow admit, build-stats; the --out guard)
 DEEP_GUARDS = [g_out, g_flow_lock, g_deep_inplace, g_flow_admit]
@@ -419,8 +426,9 @@ def test_as_committed_only_the_entered_keys_open():
     """The per-hour keys entered so far, each after its scratch check (2026-12-14: frames, flow and search of the 10-minute
     tier; the deep admission's masters and flow keys, with the build-statistics backfill key; the 10-minute gate-population
     backfill key; 2026-12-17: the per-hour 10-minute catalog key catalog:sublst:epoch, and the sub-LST pages' re-place
-    key, not yet their per-hour key, which follows the catalog's), open only their own roots (and frames its one OPS
-    file); every other key, and a run with none, is refused everywhere."""
+    key, not yet their per-hour key, which follows the catalog's; the per-hour deep photometry key, its check pending),
+    open only their own roots (and frames its one OPS file); every other key, and a run with none, is refused
+    everywhere."""
     from exopipe.phase3.lib.masters import tier_sublst as MT
     entered = {k: v for k, v in CFG.paths.PRODUCTION_WRITES_ALLOWED.items() if k.endswith(':epoch')}
     cache = '/fast/gh/main/phase3/pb_window_cache'          # the stacker's PB window cache (lib/masters/pb_apply.py)
@@ -432,7 +440,8 @@ def test_as_committed_only_the_entered_keys_open():
                        CAT: (os.path.join(CFG.paths.TRANSIENTS_ROOT, 'sublst_nights'),
                              os.path.join(CFG.paths.TRANSIENTS_ROOT, 'grouping_sublst'), HEAVY_LOCK),
                        'search:deep:epoch': (os.path.dirname(CFG.search_run.COLLECT_ROOT), CFG.search_run.PRODUCTION_WORK_ROOT,
-                                             CFG.search_run.PRODUCTION_ATTEMPT_ROOT, CFG.paths.PHASE3_ARCHIVE_ROOT)}, entered
+                                             CFG.search_run.PRODUCTION_ATTEMPT_ROOT, CFG.paths.PHASE3_ARCHIVE_ROOT),
+                       PHOT: (PHOT_ROOT,)}, entered
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('masters:deep:build-stats') == deep
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('pages:sublst:replace') == pages_roots()
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('search:sublst:gate-backfill') == (
@@ -464,6 +473,13 @@ def test_as_committed_only_the_entered_keys_open():
             assert (g_serve_register(placed) is None) == (key in pages), key
             grp = os.path.join(CFG.paths.TRANSIENTS_ROOT, 'grouping_sublst', '.night_items.lock')
             assert CFG.run_writes_allowed(grp) == CFG.run_writes_allowed(HEAVY_LOCK) == (key == CAT), key
+            ep = os.path.join(PHOT_ROOT, 'epoch_' + ITEM)
+            assert CFG.run_writes_allowed(ep) == (g_out(ep) is None) == (key == PHOT), key
+            for p in (CFG.photometry.OUT_ROOT['deep'], os.path.join(CFG.photometry.OUT_ROOT['deep'], 'run3'),
+                      os.path.join(CFG.photometry.OUT_ROOT['deep'], 'stage'), PHOT_ROOT + 'x',
+                      os.path.join(CFG.photometry.OUT_ROOT['deep'], 'Run_P3S4', 'epoch_' + ITEM),
+                      '/fast/gh/main/phase3/Run_P3S5', os.path.join(CFG.paths.TRANSIENTS_ROOT, 'Run_P3S5')):
+                assert not CFG.run_writes_allowed(p), (key, p)
             for p in (os.path.join(CFG.paths.TRANSIENTS_ROOT, 'Run_SLSTB'), HEAVY_LOCK + '.x',
                       os.path.join(CFG.catalog_sublst.CAT_ROOT, 'catalog_10h_B'),     # the frozen all-nights state
                       os.path.join(CFG.paths.TRANSIENTS_ROOT, 'sublst_nights_x')):
@@ -811,6 +827,54 @@ def test_the_deep_search_keys_as_entered():
         assert not c.writes_allowed(Q.ALLOW_KEY, p), p
 
 
+def test_the_deep_photometry_key():
+    """The per-hour deep photometry key (photometry:deep:epoch, its sandbox check pending): the chain's command carries
+    it; its --out (default_out: photometry.OUT_ROOT['deep']/Run_P3S5/epoch_<item>) lies under the key's one root and
+    passes the --out guard under that key only; another deep run's command (--run P3S4) gets no key, and its --out is
+    not opened; the stage root (outside --out) refuses under a production root the key does not open (production's own
+    stage directory, the deep run) and passes in scratch; a keyed run writes no bytecode (steps/photometry.
+    keyed_no_bytecode), and a run without a key is unchanged."""
+    from exopipe.phase3.steps import photometry as P
+    from exopipe.phase3.lib.photometry import steps_deep as PD
+    lines = [a for a in chain_commands() if a[0] == 'photometry' and a[a.index('--tier') + 1] == 'deep']
+    assert len(lines) == 1 and key_of(lines[0]) == PHOT, lines
+    out = P.default_out(parser_of('photometry').parse_args(lines[0][1:]))
+    assert out == os.path.join(CFG.photometry.OUT_ROOT['deep'], 'Run_P3S5', 'epoch_' + ITEM), out
+    assert out.startswith(PHOT_ROOT + '/') and CFG.production_root_of(out) == '/fast/gh/main/phase3', out
+    other = ['photometry', '--tier', 'deep', '--run', 'P3S4', '--parent-dir', 'pass', '--epochs', ITEM]
+    assert key_of(other) is None
+    out4 = P.default_out(parser_of('photometry').parse_args(other[1:]))
+    prod_stages = (os.path.join(CFG.photometry.OUT_ROOT['deep'], 'stage'), '/fast/gh/main/phase3/Run_P3S5/w')
+    scratch_stage = os.path.join(SCRATCH, CFG.photometry_frames.STAGE_SUBDIR)
+    with allowance(key=PHOT, committed=True):
+        assert CLI._guard_out(out, PHOT, P) is None and CLI._guard_out(out4, PHOT, P), out4
+        for stg in prod_stages:
+            assert 'S-ROOT' in (PD.stage_write_refusal(stg) or ''), stg
+        assert PD.stage_write_refusal(scratch_stage) is None
+        assert PD.stage_write_refusal(os.path.join(PHOT_ROOT, 'w', CFG.photometry_frames.STAGE_SUBDIR)) is None
+    for k in (None, 'search:deep:epoch', 'forced:deep:epoch', 'catalog:deep:epoch'):
+        with allowance(key=k, committed=True):
+            assert CLI._guard_out(out, k or 'photometry', P), k
+            assert 'S-ROOT' in (PD.stage_write_refusal(os.path.join(PHOT_ROOT, 'w')) or ''), k
+            assert PD.stage_write_refusal(scratch_stage) is None, k
+    saved = (os.environ.get('PYTHONDONTWRITEBYTECODE'), sys.dont_write_bytecode)
+    try:
+        os.environ.pop('PYTHONDONTWRITEBYTECODE', None)
+        sys.dont_write_bytecode = False
+        with allowance(key=None, committed=True):
+            assert P.keyed_no_bytecode() is False
+            assert 'PYTHONDONTWRITEBYTECODE' not in os.environ and sys.dont_write_bytecode is False
+        with allowance(key=PHOT, committed=True):
+            assert P.keyed_no_bytecode() is True
+            assert os.environ.get('PYTHONDONTWRITEBYTECODE') == '1' and sys.dont_write_bytecode is True
+    finally:
+        if saved[0] is None:
+            os.environ.pop('PYTHONDONTWRITEBYTECODE', None)
+        else:
+            os.environ['PYTHONDONTWRITEBYTECODE'] = saved[0]
+        sys.dont_write_bytecode = saved[1]
+
+
 def test_the_install_lock_and_the_merge_log_under_ops():
     """The two other paths under paths.OPS_ROOT the per-hour steps reach: the deep install lock (admit) is only flocked
     when it exists and created only when the run may write it (an exact OPS file); the 10-minute cumulative build appends
@@ -976,9 +1040,12 @@ TESTS = [test_the_key_names_exactly_the_chain_steps,
          test_an_override_of_the_chain_never_makes_a_command_a_chain_step,
          test_as_committed_only_the_entered_keys_open, test_the_build_stats_backfill_key, test_the_tenmin_gate_backfill_key,
          test_a_keyed_run_never_repoints_a_path,
+         # defined since the sub-LST pages and 10-minute frozen-state keys but missing from this list (never run by CI)
+         test_the_sublst_pages_keys, test_the_tenmin_frozen_rebuild_key, test_the_tenmin_frozen_tablefilter_key,
          test_a_write_is_allowed_only_under_the_keys_roots,
          test_a_non_epoch_run_of_the_same_step_still_refuses, test_ops_and_clv15_never_except_the_exact_files,
          test_the_deep_search_uses_production_roots_only_when_all_are_open, test_the_deep_search_keys_as_entered,
+         test_the_deep_photometry_key,
          test_the_install_lock_and_the_merge_log_under_ops,
          test_an_injected_run_refuses, test_parity_is_unchanged_and_children_follow_the_parent,
          test_the_ten_minute_size_rule_of_the_chain]

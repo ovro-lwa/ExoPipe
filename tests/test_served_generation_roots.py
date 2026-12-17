@@ -115,7 +115,7 @@ GEN5_STEP = {
                                           'site is hwj10pc)', SCU + ':1494', 'TIER_FORCED_ROOTS'),
     'serve.FORCED_GENERATIONS{gen5}': ('V2 of a gen5 evaluation: the samples generation 5 measured (and G26 of a gen5 '
                                         'snapshot serve, lib/serve/forced.py:208; the served snapshot runs are gen6)',
-                                       'exopipe/phase3/lib/photometry/tests.py:1230', 'FORCED_GENERATIONS'),
+                                       'exopipe/phase3/lib/photometry/tests.py:1247', 'FORCED_GENERATIONS'),
     'forced_wide_search.MINUTE_RULE_OF_GENERATION{gen5}': ('W-MINUTE: the run\'s rule of a wide-area search of gen5 cutouts '
                                                            '(each unit checks its cells\' stage-1 minute_basis against it)',
                                                            'exopipe/phase3/lib/forced/wide_stages.py:385',

@@ -19,7 +19,9 @@ products are only READ.
 - deep end to end (FAKE frames and measure engines reached through the step's engine seam - the fake measure engine
   computes values with the production measure function on synthetic frames - and the REAL deep_forced_eval.py in place):
   frames -> stage (not needed) -> measure (2 of 4 shards own cells) -> evaluate in ONE invocation, every content test
-  passes; the per-hour form (--epochs, Stokes V noise gate over the full night list as an item refusal); M-CHAIN (frame
+  passes; the per-hour form (--epochs: the frames of the hour's PUBLISHED attempts through a replaced resolver, a night
+  only the attempts hold, no attempt = no input, an unsettled attempt refused F-PUBLISHED; Stokes V noise gate over the
+  full night list as an item refusal); M-CHAIN (frame
   list changed, a staged list of another frame list ignored, a missing shard record, stray forced / blank files);
   --resume (skipped in a clean tree; a record of a dirty tree is never resumed).
 - snapshot end to end (REAL snapshot_forced_phot.py and snapshot_forced_eval.py in place under the site py36 interpreter)
@@ -438,6 +440,40 @@ def excluded_frame():
 
 DEEP_COMMON = ['--tier', 'deep', '--src-run', SRC, '--parent-dir', PARENTS, '--cores', 'none',
                '--set', 'paths.COADD_SB_ROOT=%s' % COADD]
+ATT_ROOT = os.path.join(DEEP, 'collect', 't_collect_testnode', 'attempts')
+NEW_NIGHT = '2099-01-09'                  # in the published attempts only: the searched run's links never gain it
+
+
+def make_attempts():
+    """The hour's PUBLISHED search attempts, laid out as lib/search/deep_step publishes them
+    (<root>/t_collect_<node>/attempts/<cell>_<S>_<att>/Run_T/<iresid|vresid>/<cell>/): a copy of every searched frame of
+    the searched run SRC plus one frame of NEW_NIGHT per (cell, Stokes), which SRC does not hold. 10h_82MHz has none (no
+    published attempt). Returns the resolver's records [{cell, stokes, node, att, dir}]."""
+    from astropy.io import fits
+    out = []
+    for cell in ('10h_46MHz', '10h_Blue', '10h_Green'):
+        band = cell.split('_', 1)[1]
+        for S, sub in (('I', 'iresid'), ('V', 'vresid')):
+            d = os.path.join(ATT_ROOT, '%s_%s_20990110T000000' % (cell, S))
+            fd = os.path.join(d, 'Run_T', sub, cell)
+            os.makedirs(fd)
+            for q in sorted(glob.glob(os.path.join(SRC, sub, cell, '*.fits'))):
+                shutil.copy(q, fd)
+            with fits.open(os.path.join(SRC, sub, cell, '%s_%s_redo_resid_%s.fits' % (DATES[0], S, band)),
+                           memmap=False) as h:
+                img, hdr = h[0].data.copy(), h[0].header.copy()
+            hdr['DATE-OBS'], hdr['DATE-END'], hdr['MJD-MID'] = NEW_NIGHT + 'T10:00:00', NEW_NIGHT + 'T11:00:00', 51552.0
+            fits.writeto(os.path.join(fd, '%s_%s_redo_resid_%s.fits' % (NEW_NIGHT, S, band)), img, hdr)
+            out.append(dict(cell=cell, stokes=S, node='testnode', att='20990110T000000', dir=d))
+    return out
+
+
+def fake_hour_attempts(atts):
+    """steps_deep.hour_attempts replaced: the synthetic attempts of the LST (label T, the searched run Run_T)."""
+    def f(label, lst):
+        assert label == 'T', label
+        return [a for a in atts if a['cell'].split('_', 1)[0] == lst]
+    return f
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -976,19 +1012,71 @@ def test_deep_e2e(excluded):
         rc3, txt3 = step(argv + ['--resume'])
     check('--resume (dirty tree): never resumed - every unit re-runs', rc3 == 0 and 'dirty tree' in txt3
           and ': skipped (' not in txt3, txt3[-1500:])
-    # per hour: one night; the Stokes V noise gate decided over the full night list (an item refusal)
+    # per hour: one night of the hour's PUBLISHED attempts (the shared resolver, replaced by the synthetic attempts);
+    # the Stokes V noise gate decided over the attempt's full night list (an item refusal)
+    atts = make_attempts()
     out_e = os.path.join(TMP, 'deep_epoch')
-    rc, txt = step(['photometry'] + DEEP_COMMON + ['--epochs', '10h_%s' % NOISY_V_DATE, '--shards', '4', '--out', out_e])
+    with patched(KD, hour_attempts=fake_hour_attempts(atts)):
+        rc, txt = step(['photometry'] + DEEP_COMMON + ['--epochs', '10h_%s' % NOISY_V_DATE, '--shards', '4',
+                                                       '--out', out_e])
     re_ = records(out_e)
     fl = T.read_csv(os.path.join(out_e, 'frames_07.csv'))[1]
     ri = re_.get('frames', {}).get('refused_items') or []
     noise = [r for r in ri if r['gate'] == 'M-NOISE']
-    check('--epochs: frames + stage + measure of one night (no evaluate); the noisy V frames are M-NOISE item refusals '
-          '(the gate decided over the full night list), the other cells of the LST refused by their own gates',
+    check('--epochs: frames + stage + measure of one night (no evaluate) from the published attempts; the noisy V '
+          'frames are M-NOISE item refusals (the gate decided over the full night list), the other cells of the LST '
+          'refused by their own gates (10h_82MHz: no published attempt, no frame)',
           rc == 0 and sorted(re_) == ['frames', 'measure.shard_00', 'measure.shard_01'] and {r['date'] for r in fl} ==
-          {NOISY_V_DATE} and len(noise) == 2 and all('_V_' in r['path'] for r in noise)
-          and {r['stokes'] for r in fl} == {'I'} and {r['gate'] for r in ri} == {'M-NOISE', 'F-PARENTS', 'F-NOFRAMES'},
+          {NOISY_V_DATE} and len(noise) == 2 and all('_V_' in r['path'] and r['path'].startswith(ATT_ROOT + '/')
+                                                     for r in noise)
+          and {r['stokes'] for r in fl} == {'I'} and {r['gate'] for r in ri} == {'M-NOISE', 'F-PARENTS', 'F-NOFRAMES'}
+          and all(r['path'].startswith(ATT_ROOT + '/') for r in fl),
           (sorted(re_), ri, txt[-1500:]))
+    # a NEW night: in the published attempts, not in the searched run (whose links never gain a night)
+    out_n = os.path.join(TMP, 'deep_epoch_new')
+    assert not glob.glob(os.path.join(SRC, '*', '*', NEW_NIGHT + '_*'))
+    with patched(KD, hour_attempts=fake_hour_attempts(atts)):
+        rc, txt = step(['photometry'] + DEEP_COMMON + ['--epochs', '10h_' + NEW_NIGHT, '--shards', '4', '--out',
+                                                       out_n])
+    rn = records(out_n)
+    fl7n = os.path.join(out_n, 'frames_07.csv')
+    fl = T.read_csv(fl7n)[1] if os.path.exists(fl7n) else []
+    meta = rn.get('frames', {}).get('meta') or {}
+    adm = [r for s_ in ('000', '001') if os.path.exists(os.path.join(out_n, 'out', 'frames_%s.csv' % s_))
+           for r in T.read_csv(os.path.join(out_n, 'out', 'frames_%s.csv' % s_))[1]]
+    failed = {k: [t_['name'] for t_ in v['tests'] if not t_['passed']] for k, v in rn.items()}
+    check('--epochs of a night only the published attempts hold: its I and V frames of 10h_46MHz and 10h_Green listed '
+          'from the attempts and measured (every content test passed); the record names the attempts and the cell '
+          'without one; the temporary view of links removed',
+          rc == 0 and sorted(rn) == ['frames', 'measure.shard_00', 'measure.shard_01'] and len(fl) == 4
+          and {(r['band'], r['stokes'], r['date']) for r in fl} == {(b_, S, NEW_NIGHT) for b_ in ('46MHz', 'Green')
+                                                                     for S in 'IV'}
+          and all(r['path'].startswith(ATT_ROOT + '/') for r in fl) and not any(failed.values())
+          and len(adm) == 4 and all(r['admitted'] == '1' for r in adm)
+          and len(meta.get('published_attempts') or []) == 6 and meta.get('cells_without_published_attempt') ==
+          ['10h_82MHz'] and not glob.glob(os.path.join(out_n, '.published_frames_view.*')),
+          (sorted(rn), fl, adm, failed, meta.get('cells_without_published_attempt'), txt[-1500:]))
+    out_x = os.path.join(TMP, 'deep_epoch_none')
+    with patched(KD, hour_attempts=lambda label, lst: []):
+        rc, txt = step(['photometry'] + DEEP_COMMON + ['--epochs', '10h_' + NEW_NIGHT, '--shards', '4', '--out', out_x])
+    fx = records(out_x).get('frames') or {}
+    check('--epochs with no published attempt of the hour: no input (F-NOFRAMES, exit 3), not the searched run\'s '
+          'frames', rc == 3 and fx.get('status') == 'no-input' and 'F-NOFRAMES' in str(fx.get('reason'))
+          and 'published attempts' in str(fx.get('reason')), (fx.get('status'), fx.get('reason'), txt[-1500:]))
+
+    def unsettled(label, lst):
+        raise record.Refusal('2 published (cell, Stokes) of %s not settled by the shared resolver' % lst)
+    out_u = os.path.join(TMP, 'deep_epoch_unsettled')
+    with patched(KD, hour_attempts=unsettled):
+        rc, txt = step(['photometry'] + DEEP_COMMON + ['--epochs', '10h_' + NEW_NIGHT, '--out', out_u, '--dry-run'])
+        rc2, txt2 = step(['photometry'] + DEEP_COMMON + ['--epochs', '10h_' + NEW_NIGHT, '--out', out_u])
+    ru = records(out_u)
+    check('--epochs, an attempt the shared resolver does not settle: F-PUBLISHED, WOULD REFUSE in the dry run (exit 2, '
+          'nothing written) and the frames unit refused (exit 2, no frame list)',
+          rc == 2 and 'WOULD REFUSE' in txt and 'F-PUBLISHED' in txt and rc2 == 2 and 'F-PUBLISHED' in txt2
+          and (ru.get('frames') or {}).get('status') == 'refused' and not os.path.exists(os.path.join(out_u,
+                                                                                                 'frames_07.csv')),
+          (txt[-800:], txt2[-800:], {k: v.get('status') for k, v in ru.items()}))
     # M-CHAIN: a staged list made from ANOTHER frame list is never read
     fsha = recs['frames']['meta']['frame_list_sha1']
     srec = record.record_path(DEEP_OUT, 'photometry', 'stage')
@@ -1029,6 +1117,47 @@ def test_deep_e2e(excluded):
     rc, txt = step(['photometry'] + DEEP_COMMON + ['--stages', 'evaluate', '--out', DEEP_OUT])
     open(r1, 'w').write(keep)
     check('M-CHAIN: a shard without its done record refuses evaluate (exit 2)', rc == 2 and 'missing [1]' in txt, txt)
+
+
+def test_t6_printed_pb():
+    """T6_arithmetic bounds |flux_pbcorr - value / pb| by the printed precision of value ('%.5g') and pb ('%.4f'): the
+    9 real rows of 10h 2026-12-12 (lwacalim07 2026-12-17, pb 0.12-0.18) that the fixed 3e-4 relative bound refused pass,
+    and the same rows with flux_pbcorr off by 3 bounds fail; on a forced table, such a row passes T6 and a row off by
+    1.2e-3 of the quotient fails it."""
+    real = [('-0.11551', '0.1724', '-0.67022'), ('0.010318', '0.1777', '0.058046'), ('-0.65937', '0.1414', '-4.6617'),
+            ('-0.2033', '0.1263', '-1.6091'), ('-0.023111', '0.1414', '-0.16339'), ('0.043396', '0.1263', '0.34346'),
+            ('0.27466', '0.1461', '1.8806'), ('0.020998', '0.1243', '0.16887'), ('-0.045967', '0.1461', '-0.31473')]
+    dev = [abs(float(fp) - float(v) / float(pb)) for v, pb, fp in real]
+    tol = [T.pbcorr_tol(fp, v, pb) for v, pb, fp in real]
+    old = [T._sigfig_tol(fp) + abs(float(v) / float(pb)) * 3e-4 for v, pb, fp in real]
+    off = [abs(float(fp) + 3 * t * (1 if float(fp) > 0 else -1) - float(v) / float(pb))
+           for (v, pb, fp), t in zip(real, tol)]
+    check('T6 bound: the 9 real rows within the printed-precision bound (the fixed 3e-4 bound refused all 9); each '
+          'off by 3 bounds outside it', all(d <= t for d, t in zip(dev, tol)) and all(d > o for d, o in zip(dev, old))
+          and all(o_ > t for o_, t in zip(off, tol)), list(zip(dev, tol, old)))
+    H = list(T.FORCED_COLUMNS) + list(T.RADIO_COLUMNS) + list(T.ENTRY_COLUMNS)
+    ix = {h: i for i, h in enumerate(H)}
+
+    def one(fp):
+        def fn(r):
+            i = next(k for k, x in enumerate(r) if k and x[ix['kind']] == 'target' and x[ix['flux_pbcorr']])
+            x = list(r[i])
+            x[ix['value']], x[ix['pb']], x[ix['flux_pbcorr']] = '-0.2033', '0.1263', fp
+            x[ix['snr']] = '%.3f' % (-0.2033 / float(x[ix['rms']]))
+            r[i] = x
+            return r
+        return fn
+    fl = os.path.join(DEEP_OUT, 'frames_07.csv')
+    ctx = dict(frames_csv=fl, shard=0, nshards=4)
+    fo = os.path.join(DEEP_OUT, 'out', 'forced_000.csv.gz')
+    d = os.path.join(TMP, 't6_pb')
+    res_ok = run_tests('photometry_table', _csv_rewrite(fo, os.path.join(d, 'ok', 'forced_000.csv.gz'), one('-1.6091'),
+                                                        gz=True), **ctx)
+    res_bad = run_tests('photometry_table', _csv_rewrite(fo, os.path.join(d, 'bad', 'forced_000.csv.gz'),
+                                                         one('-1.6116'), gz=True), **ctx)
+    check('T6 on a forced table: a row at pb 0.1263 printed from the unrounded quotient passes; flux_pbcorr off by '
+          '1.2e-3 of the quotient fails', res_ok['T6_arithmetic']['passed'] and not res_bad['T6_arithmetic']['passed'],
+          (res_ok['T6_arithmetic']['detail'], res_bad['T6_arithmetic']['detail']))
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -3652,6 +3781,7 @@ def main():
     make_snapshot(objs)
     test_gates()
     test_deep_e2e(excluded)
+    test_t6_printed_pb()
     with syn_world():
         test_snapshot_e2e()
         test_negative()
