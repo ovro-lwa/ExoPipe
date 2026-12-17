@@ -1784,8 +1784,8 @@ def cutout_check(d, w, cut_path, ra, dec, half=None):
         return (f'cutout pixels differ from the frame (max |diff| '
                 f'{float(np.nanmax(np.abs(np.nan_to_num(ref) - np.nan_to_num(cdat)))):.4g})')
     xd, yd = [float(v) for v in w.world_to_pixel_values(ra, dec)]
-    if half is not None:            # candidates._cutout: [x - half, x + half] clipped to [0, n) on both axes, n its frame's
-        if not (math.isfinite(xd) and math.isfinite(yd)):                                          # first axis
+    if half is not None:            # candidates._cutout: [x - half, x + half] clipped to [0, n) on both axes,
+        if not (math.isfinite(xd) and math.isfinite(yd)):                         # n its frame's first axis
             return 'the detection has no position on the frame (off the sky)'
         n, X, Y = H, int(round(xd)), int(round(yd))
         want = (max(0, X - half), min(n, X + half + 1), max(0, Y - half), min(n, Y + half + 1))
