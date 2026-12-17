@@ -242,8 +242,17 @@ PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', 
                      'catalog:sublst:rebuild': ('catalog', ('--tier', 'sublst', '--stages', 'build,buildv')),
                      # its table filter, the existing production stage (S-G24), once the rebuild has passed: the frozen
                      # catalog's table_filter.csv + table_inputs.csv for the v2 page re-place (P18)
-                     'catalog:sublst:tablefilter': ('catalog', ('--tier', 'sublst', '--stages', 'tablefilter'))}
+                     'catalog:sublst:tablefilter': ('catalog', ('--tier', 'sublst', '--stages', 'tablefilter')),
+                     # the one-time re-place of the 24 sub-LST page runs from the frozen all-nights catalogs
+                     # that rebuild writes (lib/pages/tier_sublst.frozen_catalogs), every stage, placed on the
+                     # review host as versions of Run_SLST<hh>B: `pages --tier sublst --lsts L --sublst-catalog-frozen`
+                     'pages:sublst:replace': ('pages', ('--tier', 'sublst', '--sublst-catalog-frozen'))}
 BACKFILL_FREE_ARGS = PERHOUR_FREE_ARGS + ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes')
+# Unit-selection arguments that stay part of a backfill's form (never free for that key): a sub-LST page run placed
+# under production replaces the served run of every set whole, so `--stokes I` (the I sets only) would serve an hour
+# with no V pages (PR-3 review; the place stage refuses it too: lib/pages/tier_sublst.missing_sets); --cells does not
+# select sub-LST pages at all.
+BACKFILL_FIXED_ARGS = {'pages:sublst:replace': ('cells', 'stokes')}
 
 
 def _perhour_key(name, sp, args):
@@ -281,16 +290,17 @@ def _backfill_key(name, sp, args):
             or getattr(args, 'inject', None):
         return None
     import io
-    want = {k: v for k, v in vars(args).items() if k not in BACKFILL_FREE_ARGS}
     for key, (step, form) in PERHOUR_BACKFILLS.items():
         if step != name:
             continue
+        free = tuple(a for a in BACKFILL_FREE_ARGS if a not in BACKFILL_FIXED_ARGS.get(key, ()))
+        want = {k: v for k, v in vars(args).items() if k not in free}
         try:
             with contextlib.redirect_stderr(io.StringIO()):
                 t = sp.parse_args(list(form))
         except SystemExit:
             continue
-        if {k: v for k, v in vars(t).items() if k not in BACKFILL_FREE_ARGS} == want:
+        if {k: v for k, v in vars(t).items() if k not in free} == want:
             return key
     return None
 
@@ -311,10 +321,21 @@ def _names_a_path(v):
 # publish subdirectory of the 10-minute tier (search_<arm>/), the run labels (Run_<label>/), the 10-minute catalog's
 # arm, 19h name and label (catalog_<LST>_<arm>/, catalog_<arm>/). A keyed run never overrides one (PR #239 review:
 # `--set search_sublst.ARM=BI` kept the key and re-pointed the backfill into search_BI; PR #260 review: `--set
-# catalog_sublst.ARM=A` kept the rebuild key and re-pointed --out into catalog_10h_A under the opened catalog root).
+# catalog_sublst.ARM=A` kept the rebuild key and re-pointed --out into catalog_10h_A under the opened catalog root). The
+# sub-LST pages: the cumulative run's name (its coalescing slot, Run_SLSTB.versions/.coalesce) and the frozen code tree
+# the pages run (the page run's name, pages.RUN_DIR, is protected). An entry of a dict key ('serve.RUN_NAME[sublst]')
+# counts as its key.
 KEYED_LOCATION_KEYS = ('search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'search_sublst.RUN_LABEL',
                        'search.RUN_LABEL', 'catalog_sublst.ARM', 'catalog_sublst.SFX_19H_LEGACY',
-                       'catalog_sublst.LABEL')
+                       'catalog_sublst.LABEL', 'serve.RUN_NAME', 'pages_sublst.CODE_TREE')
+# Config keys whose override weakens a gate a keyed run was checked under, or narrows what it places, without naming a
+# path: refused under any allowance key (keyed_gate_overrides; PR-3 review). The sub-LST pages: the files whose absence
+# refuses a frozen catalog (P18, NIGHT_ALL_NIGHTS_FILES; REQUIRED_FILES is protected), the frozen-code gate (P16,
+# CODE_PINNED), a crashed page shard refusing the build (SHARD_FAILURE), the fresh run directory and candidates
+# (FRESH_RUN_DIR, WIPE_CANDIDATES: else stale pages would be placed) and the sets a page run builds (pages.PAGE_SETS:
+# the place stage refuses a run of fewer than every set). An entry of a dict key counts as its key.
+KEYED_GATE_KEYS = ('pages_sublst.NIGHT_ALL_NIGHTS_FILES', 'pages_sublst.CODE_PINNED', 'pages_sublst.SHARD_FAILURE',
+                   'pages_sublst.FRESH_RUN_DIR', 'pages_sublst.WIPE_CANDIDATES', 'pages.PAGE_SETS')
 
 
 def keyed_path_overrides(CFG, sources_from=0):
@@ -326,8 +347,16 @@ def keyed_path_overrides(CFG, sources_from=0):
     if not CFG.allow_key:
         return []
     return [o for o in CFG.overrides[sources_from:]
-            if o[0].split('.', 1)[0] == 'paths' or o[0] in KEYED_LOCATION_KEYS or _names_a_path(o[1])
+            if o[0].split('.', 1)[0] == 'paths' or o[0].split('[', 1)[0] in KEYED_LOCATION_KEYS or _names_a_path(o[1])
             or _names_a_path(o[2])]
+
+
+def keyed_gate_overrides(CFG, sources_from=0):
+    """The --set / --config overrides (CFG.overrides from index ``sources_from``) of a KEYED_GATE_KEYS key in a run
+    holding an allowance key; empty without a key."""
+    if not CFG.allow_key:
+        return []
+    return [o for o in CFG.overrides[sources_from:] if o[0].split('[', 1)[0] in KEYED_GATE_KEYS]
 
 
 def _set_allow_key(CFG, key):
@@ -970,6 +999,12 @@ def main(argv=None):
                                 + '; '.join(f'{o[0]} = {o[2]!r} ({o[3]})' for o in _repoint[:3])
                                 + ') - a check on copies binds them at the committed paths (a mount namespace); any other '
                                   'run uses a command that is not the keyed form')
+        _weaken = keyed_gate_overrides(CFG, _n0)
+        if _weaken:
+            raise ConfigRefusal(f'this run holds the production allowance key {CFG.allow_key!r}, entered after '
+                                f'a check of the committed gates: an override may not weaken a gate or narrow what it '
+                                f'places (' + '; '.join(f'{o[0]} = {o[2]!r} ({o[3]})' for o in _weaken[:3])
+                                + ') - any other run uses a command that is not the keyed form')
         # a step's own flags that set config keys (e.g. hybrid --clean-region; the step's config_overrides(args)): applied
         # here with --set's checks (protected and ruled keys), so a refusal exits 2 before any record is made and the
         # run's configuration carries the value from the start

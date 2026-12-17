@@ -544,8 +544,10 @@ def review_dir_links(path, **ctx):
 @content_test('sublst_page_run')
 def sublst_run(path, **ctx):
     """The prep products of a sub-LST page run (sublst_pages_prep.py): the window-tie table, the rejected record and the
-    localizations present and non-empty; the copied files byte-equal to the catalogue's (ctx cat_dir, or the catalogue of
-    the run's LST under CFG.paths.SUBLST_ROOT); every loo_master carries the LOOM card."""
+    localizations present and non-empty; the copied files byte-equal to the catalogue's (ctx cat_dir, the catalog prep
+    read: lib/pages/tier_sublst.catalog_read - a cat_dir given that is no directory fails, the copies cannot be
+    compared; else the catalogue of the run's LST under CFG.paths.SUBLST_ROOT); every loo_master carries the LOOM
+    card."""
     from exopipe.phase3.core.record import fits_primary_cards
     S = common.CFG().pages_sublst
     req = ('pertie_detections.csv', 'rejected.csv', 'rejected_index.npz', 'detection_ts.csv', 'master_catalog.csv',
@@ -554,6 +556,8 @@ def sublst_run(path, **ctx):
     if miss:
         return False, len(miss), f'missing or empty: {miss}'
     cat = ctx.get('cat_dir')
+    if cat and not os.path.isdir(cat):
+        return False, None, f'the catalog prep read, {cat}, is no directory: the copies cannot be compared with it'
     m = re.search(r'Run_SLST(\d\d)', os.path.basename(path.rstrip('/')))
     if not cat and m:
         cat = S.CATALOG_DIR.format(root=common.CFG().paths.SUBLST_ROOT, lst=f'{m.group(1)}h', arm=S.ARM)

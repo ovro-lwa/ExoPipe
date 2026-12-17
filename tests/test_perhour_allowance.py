@@ -303,8 +303,8 @@ def test_a_keyed_run_never_repoints_a_path():
     def run(argv, ledger=None):
         code = ('import sys; from exopipe.phase3 import cli; from exopipe.phase3.config import CFG\n'
                 'import exopipe.phase3.steps.masters as S, exopipe.phase3.steps.search as T\n'
-                'import exopipe.phase3.steps.catalog as K\n'
-                'S.run = T.run = K.run = lambda args, run: print("RAN", repr(CFG.allow_key)) or 0\n'
+                'import exopipe.phase3.steps.catalog as K, exopipe.phase3.steps.pages as G\n'
+                'S.run = T.run = K.run = G.run = lambda args, run: print("RAN", repr(CFG.allow_key)) or 0\n'
                 + (f'CFG.paths.FIX_LEDGER = {ledger!r}\n' if ledger else '')    # a scratch ledger (CI has no clv15)
                 + f'sys.exit(cli.main({argv!r}))\n')
         env = dict(os.environ, NUMPY_MADVISE_HUGEPAGE='0')
@@ -359,9 +359,35 @@ def test_a_keyed_run_never_repoints_a_path():
     assert rc == 2 and 're-point a path' in txt and 'RAN' not in txt, (rc, txt[-600:])
     rc, txt = run(tf + common)
     assert rc == 0 and "RAN 'catalog:sublst:tablefilter'" in txt, (rc, txt[-600:])
+    # the sub-LST pages' re-place key: the cumulative run's name (its coalescing slot; one entry of the dict) and the
+    # frozen code tree refuse before the step; the page run's name (the placed run is named after it) is protected; a
+    # plain override runs
+    rep = ['pages', '--tier', 'sublst', '--sublst-catalog-frozen', '--lsts', '10h']
+    assert backfill_key_of(rep) == 'pages:sublst:replace'
+    for s in (['--set', 'pages_sublst.CODE_TREE=/x/frozen_tree'], ['--set', 'serve.RUN_NAME[sublst]=Run_SLST10B']):
+        rc, txt = run(rep + common + s)
+        assert rc == 2 and 're-point a path' in txt and 'RAN' not in txt, (s, rc, txt[-600:])
+    rc, txt = run(rep + common + ['--set', 'pages.RUN_DIR[sublst]=Run_SLST11B'])
+    assert rc == 2 and 'PROTECTED' in txt and 'RAN' not in txt, (rc, txt[-600:])
+    rc, txt = run(rep + common + ['--set', 'runner.POLL_S=5'])
+    assert rc == 0 and "RAN 'pages:sublst:replace'" in txt, (rc, txt[-600:])
+    # PR-3 review: a keyed run never weakens a gate it was checked under or narrows what it places
+    # (cli.KEYED_GATE_KEYS), without naming a path
+    for s in (['--set', "pages_sublst.NIGHT_ALL_NIGHTS_FILES=('rejected.csv',)"],
+              ['--set', "pages.PAGE_SETS[sublst]=('I_sb', 'I_wb')"], ['--set', 'pages_sublst.FRESH_RUN_DIR=False'],
+              ['--set', 'pages_sublst.WIPE_CANDIDATES=False']):
+        rc, txt = run(rep + common + s)
+        assert rc == 2 and 'weaken a gate' in txt and 'RAN' not in txt, (s, rc, txt[-600:])
+    rc, txt = run(rep[:-3] + ['--lsts', '10h'] + common + ['--set', 'pages_sublst.FRESH_RUN_DIR=False'])   # no key
+    assert 'weaken a gate' not in txt and 'RAN None' in txt, (rc, txt[-600:])
+    rc, txt = run(rep[:-3] + ['--lsts', '10h'] + common + ['--set', 'serve.RUN_NAME[sublst]=Run_SLST10B'])   # no key
+    assert 're-point a path' not in txt and 'RAN None' in txt, (rc, txt[-600:])
     assert set(CLI.KEYED_LOCATION_KEYS) == {'search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'search_sublst.RUN_LABEL',
                                             'search.RUN_LABEL', 'catalog_sublst.ARM', 'catalog_sublst.SFX_19H_LEGACY',
-                                            'catalog_sublst.LABEL'}
+                                            'catalog_sublst.LABEL', 'serve.RUN_NAME', 'pages_sublst.CODE_TREE'}
+    assert set(CLI.KEYED_GATE_KEYS) == {'pages_sublst.NIGHT_ALL_NIGHTS_FILES', 'pages_sublst.CODE_PINNED',
+                                        'pages_sublst.SHARD_FAILURE', 'pages_sublst.FRESH_RUN_DIR',
+                                        'pages_sublst.WIPE_CANDIDATES', 'pages.PAGE_SETS'}
     # --out: a keyed run's records go where the chain's step writes them (its default) or into scratch, never into another
     # directory of the roots its key opens (here the cell tree)
     for form in (admit, backfill):
@@ -380,8 +406,9 @@ def _paths():
 def test_as_committed_only_the_entered_keys_open():
     """The per-hour keys entered so far, each after its scratch check (2026-12-14: frames, flow and search of the 10-minute
     tier; the deep admission's masters and flow keys, with the build-statistics backfill key; the 10-minute gate-population
-    backfill key), open only their own roots
-    (and frames its one OPS file); every other key, and a run with none, is refused everywhere."""
+    backfill key; 2026-12-17: the sub-LST pages' re-place key, not yet their per-hour key, which follows the catalog's),
+    open only their own roots (and frames its one OPS file); every other key, and a run with none, is refused
+    everywhere."""
     from exopipe.phase3.lib.masters import tier_sublst as MT
     entered = {k: v for k, v in CFG.paths.PRODUCTION_WRITES_ALLOWED.items() if k.endswith(':epoch')}
     cache = '/fast/gh/main/phase3/pb_window_cache'          # the stacker's PB window cache (lib/masters/pb_apply.py)
@@ -393,6 +420,7 @@ def test_as_committed_only_the_entered_keys_open():
                        'search:deep:epoch': (os.path.dirname(CFG.search_run.COLLECT_ROOT), CFG.search_run.PRODUCTION_WORK_ROOT,
                                              CFG.search_run.PRODUCTION_ATTEMPT_ROOT, CFG.paths.PHASE3_ARCHIVE_ROOT)}, entered
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('masters:deep:build-stats') == deep
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('pages:sublst:replace') == pages_roots()
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('search:sublst:gate-backfill') == (
         os.path.join(CFG.paths.SUBLST_ROOT, CFG.search_sublst.PUBLISH_SUBDIR.format(arm=CFG.search_sublst.ARM)),)
     assert CFG.search_sublst.ARM == 'B' and CFG.search_sublst.PUBLISH_SUBDIR == 'search_{arm}'
@@ -411,9 +439,15 @@ def test_as_committed_only_the_entered_keys_open():
     admit = {'masters:deep:epoch', 'flow:deep:epoch', 'masters:deep:build-stats'}
     cells = [os.path.join(CFG.paths.COADD_SB_ROOT, '10h_41MHz', d) for d in ('admit/flow', 'subtracted', 'coadd_final')]
     gen = os.path.join(CFG.masters.DEEP_GEN_ROOT, '_records')
-    for key in [None] + sorted(set(WANT_KEYS)) + ['masters:deep:build-stats', 'search:sublst:gate-backfill']:
+    pages = {'pages:sublst:replace'}                        # the per-hour 'pages:sublst:epoch' (WANT_KEYS): refused
+    placed = os.path.join(CFG.paths.TRANSIENTS_ROOT, 'Run_SLST10B')
+    for key in [None] + sorted(set(WANT_KEYS) | pages) + ['masters:deep:build-stats',
+                                                          'search:sublst:gate-backfill']:
         with allowance(key=key, committed=True):
             assert CFG.run_writes_allowed(sub) == (key in tenmin) and not CFG.run_writes_allowed(tra), key
+            for p in (placed, pages_roots()[-1], os.path.join(CFG.pages.PRODUCTION_OUT['sublst'], 'Run_SLST10B')):
+                assert CFG.run_writes_allowed(p) == (key in pages), (key, p)
+            assert (g_serve_register(placed) is None) == (key in pages), key
             assert CFG.run_writes_allowed(MT.nonmember_file()) == (key == 'frames:sublst:epoch'), key
             assert CFG.run_writes_allowed(os.path.join(cache, 'x.npy')) == (key == 'frames:sublst:epoch'), key
             assert CFG.run_writes_allowed(gen) == (key in admit), key
@@ -429,6 +463,77 @@ def test_as_committed_only_the_entered_keys_open():
         for d in ('search_BI/10h_41MHz_I', 'search_A/10h_41MHz_I', 'search_BI_retired_20260928_intable/10h_41MHz_I',
                   'search_Bx/10h_41MHz_I', '10h/10h_2026-12-12'):
             assert not CFG.run_writes_allowed(os.path.join(CFG.paths.SUBLST_ROOT, d)), d
+
+
+def pages_roots():
+    """The paths the sub-LST pages write, as the step derives them: --out (pages.PRODUCTION_OUT['sublst']), each
+    placed run Run_SLST<hh>B (pages.RUN_DIR) and its versions root in the place target's directory
+    (paths.TRANSIENTS_ROOT), and the cumulative run's coalescing slot (lib/serve/coalesce.slot_for of
+    serve.RUN_NAME['sublst'])."""
+    from exopipe.phase3.lib.serve import coalesce
+    tra = CFG.paths.TRANSIENTS_ROOT
+    runs = [os.path.join(tra, CFG.pages.RUN_DIR['sublst'].format(hh=f'{h:02d}')) for h in range(24)]
+    return ((CFG.pages.PRODUCTION_OUT['sublst'],) + tuple(r + x for r in runs for x in ('', '.versions'))
+            + (coalesce.slot_for(os.path.join(tra, CFG.serve.RUN_NAME['sublst'])).d,))
+
+
+def test_the_sublst_pages_keys():
+    """The sub-LST pages: the per-hour chain's `pages --tier sublst --epochs <item>` has the key
+    'pages:sublst:epoch', and cli.PERHOUR_BACKFILLS `pages --tier sublst --sublst-catalog-frozen` over any --lsts,
+    with the free arguments, the key 'pages:sublst:replace' (the one-time re-place from the frozen catalogs); another
+    code tree (--legacy-root), stage list, place target, catalog directory or night directory, a set selection (--sets,
+    --stokes: cli.BACKFILL_FIXED_ARGS; PR-3 review), --cells, --epochs, --parity or an injection does not. The
+    re-place key opens exactly the paths the run writes: --out, each Run_SLST<hh>B and its versions root, the
+    cumulative run's coalescing slot - never the cumulative run, its versions, the night or grouping directories, the
+    transients root, a writer lock or a temporary pointer beside a run (switch writes it under the
+    guard of the run itself). The per-hour key is not entered (it follows 'catalog:sublst:epoch', the chain step it
+    reads); its planned roots (config shared._PAGES_SUBLST_ROOTS) are the same and open the same when given it."""
+    k = 'pages:sublst:replace'
+    base = ['pages', '--tier', 'sublst', '--sublst-catalog-frozen']
+    assert key_of(['pages', '--tier', 'sublst', '--epochs', ITEM]) == 'pages:sublst:epoch'
+    assert 'pages:sublst:epoch' in WANT_KEYS
+    for extra in (['--lsts', '10h'], ['--lsts', '00h,01h'], ['--lsts', '19h', '--out', '/x/y', '--dry-run'],
+                  ['--lsts', '10h', '--set', 'runner.POLL_S=5', '--cores', 'none', '--resume']):
+        assert backfill_key_of(base + extra) == k, extra
+        assert key_of(base + extra) is None, extra                       # not a per-hour chain step
+    for a in (base[:-1] + ['--lsts', '10h'], base + ['--lsts', '10h', '--legacy-root', 'ops=/x/exopipe_ops'],
+              base + ['--lsts', '10h', '--stages', 'place'], base + ['--lsts', '10h', '--sublst-place-target', '/x/t'],
+              base + ['--lsts', '10h', '--sublst-catalog-dir', '/x/c'], base + ['--sublst-night-dir', '/x/n'],
+              base + ['--lsts', '10h', '--sublst-base-runs', '/x/b'], base + ['--epochs', ITEM],
+              base + ['--parity', '--out', '/x/y'], base + ['--injected', '--out', '/x/y'],
+              base + ['--lsts', '10h', '--stokes', 'I'], base + ['--lsts', '10h', '--stokes', 'I,V'],
+              base + ['--lsts', '10h', '--sets', 'I_sb'], base + ['--lsts', '10h', '--cells', '10h_Red'],
+              ['pages', '--tier', 'deep', '--sublst-catalog-frozen']):
+        assert backfill_key_of(a) is None, a
+    assert CLI.BACKFILL_FIXED_ARGS['pages:sublst:replace'] == ('cells', 'stokes')
+    # the other backfills keep their unit selection free
+    assert backfill_key_of(['catalog', '--tier', 'sublst', '--stages', 'tablefilter', '--lsts', '10h']) \
+        == 'catalog:sublst:tablefilter'
+    assert k not in WANT_KEYS and all(backfill_key_of(a) is None for a in chain_commands())
+    tra = '/data07/gh/phase3/transients'                  # the literal paths, as entered
+    want = (('/fast/gh/main/phase3/sublst_pages',)
+            + tuple(f'{tra}/Run_SLST{h:02d}B{x}' for h in range(24) for x in ('', '.versions'))
+            + (f'{tra}/Run_SLSTB.versions/.coalesce',))
+    assert pages_roots() == want and len(want) == 50
+    from exopipe.phase3.config import shared
+    allowed = CFG.paths.PRODUCTION_WRITES_ALLOWED
+    assert allowed.get(k) == shared._PAGES_SUBLST_ROOTS == want and 'pages:sublst:epoch' not in allowed
+    assert k not in CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES
+    for key, roots in ((k, None), ('pages:sublst:epoch', {'pages:sublst:epoch': shared._PAGES_SUBLST_ROOTS})):
+        with allowance(roots=roots, key=key, committed=True):
+            for p in ('/fast/gh/main/phase3/sublst_pages/Run_SLST10B/candidates/x.png',
+                      '/fast/gh/main/phase3/sublst_pages/_night/10h/catalog', f'{tra}/Run_SLST00B',
+                      f'{tra}/Run_SLST23B/x', f'{tra}/Run_SLST19B.versions/20261217T000000Z-1/Run_SLST19B/x',
+                      f'{tra}/Run_SLST10B.versions/.lock', f'{tra}/Run_SLSTB.versions/.coalesce/REQUESTED'):
+                assert CFG.run_writes_allowed(p), (key, p)
+            for p in (tra, f'{tra}/Run_SLSTB', f'{tra}/Run_SLSTB.versions', f'{tra}/Run_SLSTB.versions/x',
+                      f'{tra}/Run_SLSTB.versions/.coalescex', f'{tra}/Run_SLST24B', f'{tra}/Run_SLST10BI',
+                      f'{tra}/Run_SLST10B.versionsX', f'{tra}/.Run_SLST10B.versions.writer.lock',
+                      f'{tra}/.Run_SLST10B.pointer.123', f'{tra}/sublst_nights/10h_B', f'{tra}/grouping_sublst',
+                      f'{tra}/Run_P3S5', '/fast/gh/main/phase3/sublst_pages_x', '/fast/gh/main/phase3/sublst_catalogs',
+                      CFG.paths.SUBLST_ROOT, os.path.join(CFG.paths.OPS_ROOT, 'sublst_cumulative.log')):
+                assert not CFG.run_writes_allowed(p), (key, p)
+            assert g_out('/fast/gh/main/phase3/sublst_pages') is None and g_out(tra), key   # --out: the default only
 
 
 def test_the_build_stats_backfill_key():

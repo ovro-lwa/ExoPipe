@@ -488,7 +488,8 @@ def test_place():
     from exopipe.phase3.lib.pages import night, tier_sublst
     d = f'{TMP}/place'
     lst = '10h'
-    c = types.SimpleNamespace(out=f'{d}/pages_out', place_target=f'{d}/transients', sets=[])
+    c = types.SimpleNamespace(out=f'{d}/pages_out', place_target=f'{d}/transients', sets=[], night_dir=None,
+                              frozen=None, catalog_dir=None, root=f'{d}/sublst')
     P = tier_sublst.P_of(c, lst)
     name = os.path.basename(P)
     U = f'{d}/transients/{name}'
@@ -503,7 +504,7 @@ def test_place():
     from exopipe.phase3.core import validate
     real_validate, ran = validate.run, []
 
-    def page_run_check(r):                             # the seal's check: its results kept as page_run_check keeps them
+    def page_run_check(r, cat_dir):                    # the seal's check: its results kept as page_run_check keeps them
         tier_sublst._PAGE_RUN[os.path.realpath(r)] = [{'name': 'stand_in_page_run', 'passed': page_ok['ok'], 'value': None,
                                                        'detail': 'stand-in page-run test'}]
         return page_ok['ok'], f'stand-in page-run test on {r}'
@@ -563,8 +564,8 @@ def test_place():
     write(f'{P}/candidates/V/x.txt', 'hour 5')
     real_pv = tier_sublst.place_version
 
-    def changed_after_seal(u, P_, U_, note):
-        sw = real_pv(u, P_, U_, note)
+    def changed_after_seal(u, P_, U_, note, cat_dir):
+        sw = real_pv(u, P_, U_, note, cat_dir)
         write(f'{sw["current"].run}/candidates/V/x.txt', 'written after the seal')
         return sw
     ran.clear()
