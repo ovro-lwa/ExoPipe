@@ -468,9 +468,56 @@ def test_cutout_check_near_the_horizon():
             assert TS.cutout_check(d, w, ps, r_, d_).startswith('cutout grid is not the frame grid'), \
                 TS.cutout_check(d, w, ps, r_, d_)
         ra3, dec3 = [float(v) for v in w.pixel_to_world_values(xd + 3, yd)]
-        assert TS.cutout_check(d, w, p, ra3, dec3).startswith('the detection is not at the cutout centre')
+        assert TS.cutout_check(d, w, p, ra3, dec3).startswith('the detection is not where the search cut its cutout')
         assert TS.cutout_check(d, w, os.path.join(t, 'none.fits'), ra, dec) == 'no search cutout'
 
+
+def test_cutout_check_edge_clipped_cutout():
+    """A detection within the cutout half-size of the frame's edge has a cutout the search clipped at that edge
+    (candidates._cutout: [x - half, x + half] clipped to the frame), so its centre is not the detection: with the
+    search's half-size given, the check expects the detection where the search cut and passes it (07h 36-50 MHz I
+    2026-12-12, refused as off centre: 101 x 103 px cutouts of detections 49 columns from the right edge of a 2358 px
+    frame); a detection elsewhere in that cutout, or a narrow cutout away from every edge, is still refused."""
+    import warnings
+    import numpy as np
+    from astropy.io import fits
+    from astropy.wcs import WCS
+    from exopipe.phase3.lib.search import candidates as C
+    n = 161
+    w = WCS(naxis=2)
+    w.wcs.ctype = ['RA---SIN', 'DEC--SIN']
+    w.wcs.crval = [150.0, 37.2]
+    w.wcs.crpix = [81.0, 81.0]
+    w.wcs.cdelt = [-0.25, 0.25]                           # 5 deg cutouts are 21 px; the whole frame is on the sky
+    hdr = w.to_header()
+    half = C.cutout_half_pix(hdr)
+    assert half == 10
+    d = np.random.default_rng(11).normal(size=(n, n)).astype(np.float32)      # float32 frames, as the cutter writes
+    with tempfile.TemporaryDirectory() as t, warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+
+        def write(x, y):                                  # the search's own cutter
+            rc, _mc, rh = C._cutout(d, d, x, y, hdr)
+            p = os.path.join(t, f'cut_{x}_{y}.fits')
+            fits.PrimaryHDU(rc, header=rh).writeto(p)
+            return p, rc.shape
+
+        for x, y, shape in ((n - 1 - 4, 80, (21, 15)), (3, 80, (21, 14)), (80, n - 1 - 2, (13, 21)),
+                            (n - 1 - 4, 2, (13, 15)), (80, 80, (21, 21))):
+            p, got = write(x, y)
+            assert got == shape, (x, y, got)                                   # the premise: clipped at the edge
+            ra, dec = [float(v) for v in w.pixel_to_world_values(x, y)]
+            got_check = TS.cutout_check(d, w, p, ra, dec, half=half)
+            assert got_check == '', (x, y, got_check)
+            if got != (21, 21):
+                assert TS.cutout_check(d, w, p, ra, dec).startswith('the detection is not where the search cut'), (x, y)
+            r3, d3 = [float(v) for v in w.pixel_to_world_values(x - 3, y)]
+            assert TS.cutout_check(d, w, p, r3, d3, half=half).startswith('the detection is not where the search cut')
+        p = os.path.join(t, 'narrow.fits')                # 15 px wide, away from every edge: not a cut of the search
+        fits.PrimaryHDU(d[70:91, 72:87].copy(), header=w[70:91, 72:87].to_header()).writeto(p)
+        ra, dec = [float(v) for v in w.pixel_to_world_values(79, 80)]
+        assert TS.cutout_check(d, w, p, ra, dec, half=half).startswith('cutout of 15 px on axis 1'), \
+            TS.cutout_check(d, w, p, ra, dec, half=half)
 
 def test_publish_file_list_carries_the_two_records():
     root = tempfile.mkdtemp(prefix='perhour_seed_')

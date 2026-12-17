@@ -1728,7 +1728,7 @@ def frame_rel(label, r):
     return f"Run_{label}/{sub}/{r['lst']}_{r['band']}/{r['date']}_{r['stokes']}_redo_resid_{r['band']}.fits"
 
 
-def cutout_check(d, w, cut_path, ra, dec):
+def cutout_check(d, w, cut_path, ra, dec, half=None):
     """'' when the search's own residual cutout of this detection equals the frame's pixels at its location (NaN as 0,
     value for value) and the detection's peak pixel is the cutout's centre (+- 1 px); else the reason (SFP:74-119).
     The cutout's grid is placed on the frame's through its CENTRE pixel, where the detection is, not through its corner
@@ -1736,7 +1736,13 @@ def cutout_check(d, w, cut_path, ra, dec):
     no position (NaN), and SFP's int(round(NaN)) raised (10h Red I 2026-12-12, per-hour scratch run 2026-12-14). On a grid
     that is the frame's, both give the same offset. The centre fixes the grid's offset only, so its scale and orientation
     are tested too: a step of s = max(1, half the cutout's half-width) pixels along each cutout axis (either direction,
-    else one pixel, the first on the sky) must be the same step on the frame (review of PR 232, finding 4)."""
+    else one pixel, the first on the sky) must be the same step on the frame (review of PR 232, finding 4).
+    half: the search's cutout half-size on this frame (candidates.cutout_half_pix of its header). The search cuts
+    [x - half, x + half] around the detection's pixel on each axis, clipped at the frame's edges (candidates._cutout),
+    so a detection within half pixels of an edge has a narrower cutout whose centre is not the detection: with half
+    given, the detection is expected where the search cut (07h 36-50 MHz I 2026-12-12: 101 x 103 px cutouts of
+    detections 49 columns from the right edge of a 2358 px frame, refused as off centre). Without it, the cutout's
+    centre (SFP)."""
     import numpy as np
     from astropy.io import fits
     from astropy.wcs import WCS
@@ -1777,8 +1783,19 @@ def cutout_check(d, w, cut_path, ra, dec):
         return (f'cutout pixels differ from the frame (max |diff| '
                 f'{float(np.nanmax(np.abs(np.nan_to_num(ref) - np.nan_to_num(cdat)))):.4g})')
     xd, yd = [float(v) for v in w.world_to_pixel_values(ra, dec)]
-    if abs((xd - xi) - (nx - 1) / 2.0) > 1.0 or abs((yd - yi) - (ny - 1) / 2.0) > 1.0:
-        return f'the detection is not at the cutout centre ({xd - xi:.1f}, {yd - yi:.1f} px in a {nx} x {ny} cutout)'
+    ex, ey = xi + (nx - 1) / 2.0, yi + (ny - 1) / 2.0
+    if half is not None:
+        n, full, exp = H, 2 * half + 1, []          # candidates._cutout clips both axes at its frame's first axis
+        for k, (o, m) in enumerate(((xi, nx), (yi, ny))):
+            if m > full or (0 < o and o + m < n and m != full):
+                return f'cutout of {m} px on axis {k + 1}, where the search cuts {full} px (clipped only at an edge)'
+            if o == 0 and o + m >= n:
+                return f'the cutout spans the frame on axis {k + 1}: where the search cut it cannot be told'
+            exp.append(o + half if o > 0 else o + m - 1 - half)   # the window starts at x - half, or ends at x + half
+        ex, ey = exp
+    if abs(xd - ex) > 1.0 or abs(yd - ey) > 1.0:
+        return (f'the detection is not where the search cut its cutout ({xd - xi:.1f}, {yd - yi:.1f} px in a '
+                f'{nx} x {ny} cutout; expected {ex - xi:.1f}, {ey - yi:.1f})')
     return ''
 
 
@@ -1796,6 +1813,7 @@ def _fit_frame(job):
     from astropy.time import Time
     import astropy.units as au
     from exopipe.phase3.core import fitting
+    from exopipe.phase3.lib.search.candidates import cutout_half_pix
     s = cfg().search_sublst
     path = os.path.join(root, rel)
     h1 = hashlib.sha1()
@@ -1808,11 +1826,12 @@ def _fit_frame(job):
         h = hd[0].header
         d = np.squeeze(hd[0].data)
         w = WCS(h).celestial
+        half = cutout_half_pix(h)                       # the search's own cutout half-size on this frame
         lstd = Time(h['MJD-MID'], format='mjd').sidereal_time('apparent', longitude=s.FIT_LST_LON_DEG * au.deg).deg
         for i, r in rows:
             ra, dec, snr = float(r['ra']), float(r['dec']), float(r['snr'])
             cp_rel = f"transients/Run_{how['label']}/candidates/{r['cand_id']}/{r['cand_id']}_resid.fits"
-            chk = cutout_check(d, w, os.path.join(cutroot, cp_rel), ra, dec)
+            chk = cutout_check(d, w, os.path.join(cutroot, cp_rel), ra, dec, half=half)
             v, sg = fitting.forced_value_rms(d, w, ra, dec)       # verbatim deep_forced_radio.forced_value_rms (1d5d559)
             if how['function'] == 'legacy':
                 import deep_forced_radio as DFR                     # exopipe_ops in place (spec Q11 fallback)
