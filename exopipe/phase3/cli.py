@@ -310,7 +310,8 @@ def _names_a_path(v):
 # `--set search_sublst.ARM=BI` kept the key and re-pointed the backfill into search_BI; PR #260 review: `--set
 # catalog_sublst.ARM=A` kept the rebuild key and re-pointed --out into catalog_10h_A under the opened catalog root).
 KEYED_LOCATION_KEYS = ('search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'search_sublst.RUN_LABEL',
-                       'search.RUN_LABEL', 'catalog_sublst.ARM', 'catalog_sublst.SFX_19H_LEGACY', 'catalog_sublst.LABEL')
+                       'search.RUN_LABEL', 'catalog_sublst.ARM', 'catalog_sublst.SFX_19H_LEGACY',
+                       'catalog_sublst.LABEL')
 
 
 def keyed_path_overrides(CFG, sources_from=0):
