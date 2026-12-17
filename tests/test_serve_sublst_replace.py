@@ -612,6 +612,23 @@ def test_the_repoint_adopts_under_the_journal_locks_then_registers_at_the_fixed_
                                      argparse.Namespace(), plan, state)
             assert u.status == 'refused' and 'fp-sample-I' in u.reason and 'moved back' in u.reason, u.reason
             assert os.path.isdir(B) and not os.path.isdir(state['version'].dir), 'not moved back'
+            # an ERROR (not a refusal) in the registration or in the check unit moves the placed version back too
+            for n, broken in enumerate(('register', 'check')):
+                state = {'version': versions.place(U, B, note='test')}
+
+                def failing(r_, pp, st, utc, broken=broken):
+                    if broken == 'register':
+                        raise OSError(5, 'registry unwritable')
+                    st['served'].update({k: None for k in ('fp-sample-V', 'fp-sample-I')})   # unreadable records
+                with patched((pinned, 'register_stage', failing)):
+                    try:
+                        SB.repoint_stage(Run('serve', ['test'], os.path.join(d, f'out_err{n}'), CFG,
+                                             config_sections=None), argparse.Namespace(), plan, state)
+                    except (OSError, TypeError) as e:
+                        assert 'moved back' in str(e), (broken, e)
+                    else:
+                        raise AssertionError(f'{broken}: no error raised')
+                assert os.path.isdir(B) and not os.path.isdir(state['version'].dir), (broken, 'not moved back')
 
 
 if __name__ == '__main__':

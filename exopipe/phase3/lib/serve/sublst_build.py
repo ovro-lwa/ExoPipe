@@ -1306,9 +1306,10 @@ def repoint_stage(run, args, plan, state):
     registry names the fixed path as its run (pinned_version_pages with the registry). Only then the switch
     (build_and_serve): a label posted on a pinned page before it went to the files the fixed path names, and after the
     switch the page reads the same files - its run path is a version's, never moved or replaced by a switch. Nothing is
-    registered when the registry names the fixed path already. A refusal moves the placed version back to B
-    (versions.unplace): U is not switched. Without a pinned page, or in a parity serve (the pinned pages are
-    production's), only the gate runs: None when it passes (no unit), else the refused unit. Returns the last unit."""
+    registered when the registry names the fixed path already. A refusal or any other failure moves the placed
+    version back to B (versions.unplace): U is not switched. Without a pinned page, or in a parity serve (the pinned
+    pages are production's), only the gate runs: None when it passes (no unit), else the refused unit. Returns the
+    last unit."""
     S = _CFG().serve
     fixed = fixed_pages(plan)
     v = state.get('version')
@@ -1372,7 +1373,11 @@ def repoint_stage(run, args, plan, state):
         return u
     from exopipe.phase3.lib.serve import common, pinned
     st = flow.new_state()
-    pinned.register_stage(run, pp, st, common.utc_text())
+    try:
+        pinned.register_stage(run, pp, st, common.utc_text())
+    except Exception as e:                             # any failure: the placed version back to B, as in the units
+        move_back(e)
+        raise
     with run.unit(f'{name}_check', stage='swap', tier='sublst', parity=plan.parity) as u2:
         try:
             miss = [pg.key for pg in pp.pages if pg.key not in st['served']]
@@ -1385,7 +1390,7 @@ def repoint_stage(run, args, plan, state):
             if u2.failed_tests():
                 raise Refusal('the registry does not name the fixed path for every pinned page: '
                               + '; '.join(t.get('detail') or '' for t in u2.failed_tests())[:600])
-        except Refusal as e:
+        except Exception as e:
             move_back(e)
             raise
     return u2
