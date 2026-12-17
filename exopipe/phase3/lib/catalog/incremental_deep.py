@@ -44,10 +44,12 @@ One invocation takes ONE item; --out is the night's own directory (default catal
         time), and REFUSES a partial overlap.
   <label>.night.view   the hour's published attempts by the shared resolver (deep_chain.DeepRun.published_by_resolver),
         each cut to the night (night_view.build_deep, under <night directory>/_side/night_view) and the view's content test
-        (night_view.verify_deep). D-I10: every attempt of the hour reads its rules record 'once-in-search' at the current
-        rules version (conform_check.rules_findings) - else REFUSES (the re-search, step 2 of FIRST_RUN). D-I11: a cell of
-        the hour without a parent catalog in the all-nights pass's parent snapshot is a CELL refusal (left out of the view;
-        the hour goes on for the other cells). A view without a row of the night ends the item no-input.
+        (night_view.verify_deep). D-I10: every attempt of the hour was searched 'once-in-search' at the current rules
+        version or is adopted at it (option B: an archived attempt with its adoption overlay, or one appended to it;
+        conform_check.rules_findings) - else REFUSES with the words why (the adopt stage, deep_step.ADOPT_STAGE,
+        adopts an archived attempt). D-I11: a cell of the hour without a parent catalog in the all-nights pass's
+        parent snapshot is a CELL refusal (left out of the view; the hour goes on for the other cells).
+        A view without a row of the night ends the item no-input.
   <label>.preflight .. <label>.select   THE NIGHT PASS (deep_chain.DeepRun night mode: --deep-night, --deep-frozen-from,
         --deep-view): the full chain's stages on the night's rows only, read through the view, with the all-nights pass's
         parent snapshot; the pulsar stage adds the frozen evidence (no verdict for it). A merge with no row ends no-input.
@@ -457,8 +459,10 @@ def _view(run, u, st, out, cfg):
             raise rec.NoInput(f'no published deep attempt of {lst}')
         rules = CC.rules_findings(atts)
         if rules:
-            u.refuse(f'D-I10 {len(rules)} of the {len(atts)} published attempts of {lst} were not searched under the in-search '
-                     f'rules at the current version (e.g. {rules[:2]}): the check refuses them. {FIRST_RUN}')
+            from exopipe.phase3.lib.search import deep_step as DS
+            u.refuse(f'D-I10 {len(rules)} of the {len(atts)} published attempts of {lst} were neither searched under '
+                     f'the in-search rules nor adopted at the current version (e.g. {rules[:2]}): the check refuses '
+                     f'them (an archived attempt is adopted by {DS.ADOPT_STAGE})')
         why = {}
         _cells, miss = deep_ported.parents_missing(st['parent_dir'], cfg.paths.COADD_SB_ROOT, why)
         gone = sorted({a['cell'] for a in atts} & set(miss))

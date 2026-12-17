@@ -17,8 +17,11 @@ merged columns - deep_chain.ensure_master gives every stage its predecessor's re
 changed, with its words - the check puts them in the restored rows' conform_note), PULSAR_REMOVED (the rows it removed, with
 their reason) and PULSAR_GROUPS (every group: pulsar, members, separation, 99 % radius, consistent).
 
-check(U, manifest, label, merged): the check. It refuses, before reading a row, a run with an attempt not searched under
-'once-in-search' at the current RULES_VERSION. Then every removal rule is re-evaluated, from what the run recorded and
+check(U, manifest, label, merged): the check. It refuses, before reading a row, a run with an attempt neither searched
+under 'once-in-search' at the current RULES_VERSION nor adopted at it (option B,
+R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED: an archived attempt with its adoption overlay, or an attempt appended
+to one - adoption(); an archived attempt's records production's search did not write are read from its overlay, _rec).
+Then every removal rule is re-evaluated, from what the run recorded and
 today's inputs, in both directions: (a) every catalog row, final detection and searched frame passes every rule; (b) every
 detection or frame the search removed by one of them is still removed, and every night it left out as excluded by
 data_decisions (its record, refusals/<cell>_datadecisions_excluded.csv) is excluded still or has a frame in the attempt
@@ -192,6 +195,11 @@ def _write(path, cols, rows):
         w.writerows(rows)
 
 
+def _adopt_stage():
+    from exopipe.phase3.lib.search import deep_step as DS
+    return DS.ADOPT_STAGE
+
+
 def _veto(r):
     """A ledger row's B-02 rule ('elevation', 'jupiter-track', 'table', 'row-line') or ''."""
     v = r.get('veto_reason') or ''
@@ -204,30 +212,110 @@ def _veto(r):
 # ---------------------------------------------------------------------------------------------------------------------
 
 def attempts(manifest, label):
-    """[{cell, lst, scope, stokes, dir, rd}] of a manifest in the harvest manifest's columns (cell, stokes, node, att, dir, ...;
-    the chain passes MERGED_ATTEMPTS); rd = the attempt's run directory <dir>/transients/Run_<label>."""
+    """[{cell, lst, scope, stokes, dir, rd, ov, ovnames, adopted, why}] of a manifest in the harvest manifest's columns
+    (cell, stokes, node, att, dir, ...; the chain passes MERGED_ATTEMPTS); rd = the attempt's run directory
+    <dir>/transients/Run_<label>. Option B (adoption(), read once per attempt and call, ADOPTION_THREADS at a time):
+    ov = an archived attempt's adoption overlay run directory <overlay>/transients/Run_<label> and ovnames the records
+    it may hold there (deep_step.overlay_allowed; _rec reads them there), else None and (); adopted = the attempt's
+    adopted nights for its Stokes, {date} (adoption.json: an archived attempt's overlay's, an appended attempt's carried
+    copy), else None; why = adoption()'s words (rules_findings reports them), None for an attempt it accepts."""
+    from exopipe.phase3.lib.search import deep_step as DS
+    rows = _rows(manifest)
+    with ThreadPoolExecutor(ADOPTION_THREADS) as ex:
+        found = list(ex.map(lambda r: adoption(r['dir']), rows))
+    rd = os.path.join('transients', f'Run_{label}')
     out = []
-    for r in _rows(manifest):
+    for r, (_own, ovtop, adopted, why) in zip(rows, found):
         lst, scope = r['cell'].split('_', 1)
+        ovnames = tuple(sorted(os.path.relpath(p, rd) for p in DS.overlay_allowed(label, r['cell'])
+                               if p.startswith(rd + os.sep))) if ovtop else ()
         out.append(dict(cell=r['cell'], lst=lst, scope=scope, stokes=r['stokes'], dir=r['dir'],
-                        rd=os.path.join(r['dir'], 'transients', f'Run_{label}')))
+                        rd=os.path.join(r['dir'], rd), ov=os.path.join(ovtop, rd) if ovtop else None, ovnames=ovnames,
+                        adopted=None if adopted is None else set(adopted.get(r['stokes'], ())), why=why))
     return out
 
 
-def rules_findings(atts):
-    """The attempts not searched under 'once-in-search' at the current RULES_VERSION (an unreadable record included)."""
+ADOPTION_THREADS = 6    # adoption() of the attempts at a time (the Lustre-heavy worker limit; the read is mostly file
+#                         metadata on Lustre)
+
+
+def adoption(attempt_dir):
+    """Option B (R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED): (record, overlay, adopted, words) of an attempt
+    directory, read at every call (the sha1s of the overlay and of the archived records compared again, so an archive
+    changed after its adoption refuses).
+      record   its own rules record (removal_rules.attempt_rules), None when that refuses;
+      overlay  an archived attempt's (own record 'production') adoption overlay directory - deep_step.adopt_overlay: the
+               overlay as adopted and the archived records as adopted (their sha1s) - whose own record is 'adopted' at
+               the current RULES_VERSION; else None;
+      adopted  {Stokes: {date}} of its adopted nights (removal_rules.adopted_dates of adoption.json: the overlay's for
+               an archived attempt, its own carried copy for an attempt appended to one), else None;
+      words    None when the attempt was searched under 'once-in-search' at the current RULES_VERSION, is an appended
+               attempt adopted at it, or an archived attempt with such an overlay; else why not (rules_findings)."""
+    from exopipe.phase3.lib.search import deep_step as DS
+    d = attempt_dir
     want = RR.rules_record('once-in-search')
+    try:
+        rec = RR.attempt_rules(d)
+    except RuntimeError as e:
+        return None, None, None, str(e)
+    if rec == want:
+        return rec, None, None, None
+    if rec['rules'] == 'adopted':           # appended to an adopted attempt: its adoption.json carried (read there)
+        if rec['version'] != want['version']:
+            return rec, None, None, (f"adopted at rules version {rec['version']}, not {want['version']} - a "
+                                     f"rules-version bump needs a new adoption design or a whole-cell re-search "
+                                     f"(--fresh)")
+        try:
+            return rec, None, RR.adopted_dates(RR.read_adoption(d)), None
+        except RuntimeError as e:
+            return rec, None, None, str(e)
+    if rec['rules'] == 'production':
+        ov, why = DS.adopt_overlay(d)
+        if ov is None:
+            return rec, None, None, why or (
+                f"searched under 'production' and no adoption overlay at "
+                f"{os.path.join(CFG.search_run.ADOPT_ROOT, os.path.basename(d.rstrip('/')))} - adopt it "
+                f"({DS.ADOPT_STAGE}), or re-search the cell (--fresh) when its adoption refuses")
+        try:
+            orec, ad = RR.attempt_rules(ov), RR.read_adoption(ov)
+        except RuntimeError as e:
+            return rec, None, None, str(e)
+        if orec != {'rules': 'adopted', 'version': want['version']}:
+            return rec, None, None, (f"its adoption overlay {ov} records {orec['rules']!r} (rules version "
+                                     f"{orec['version']}), not 'adopted' at {want['version']}")
+        return rec, ov, RR.adopted_dates(ad), None
+    return rec, None, None, (f"searched under {rec['rules']!r} (rules version {rec['version']}), not 'once-in-search' "
+                             f"at {want['version']}")
+
+
+def rules_findings(atts):
+    """The attempts neither searched under 'once-in-search' at the current RULES_VERSION nor adopted at it (option B: an
+    archived attempt with its adoption overlay, or an attempt appended to one - adoption), with the words why (an
+    unreadable record, a missing or refused overlay included). ``atts``: dicts with cell, stokes and dir (attempts()'
+    dicts carry adoption()'s words already: not read again)."""
+    todo = [a for a in atts if 'why' not in a]          # attempts() read them already
+    with ThreadPoolExecutor(ADOPTION_THREADS) as ex:
+        read = dict(zip(map(id, todo), ex.map(lambda a: adoption(a['dir'])[3], todo)))
     bad = []
     for a in atts:
-        try:
-            rec = RR.attempt_rules(a['dir'])
-        except RuntimeError as e:
-            bad.append(f"{a['cell']} {a['stokes']}: {e}")
-            continue
-        if rec != want:
-            bad.append(f"{a['cell']} {a['stokes']}: searched under {rec['rules']!r} (rules version {rec['version']}), not "
-                       f"'once-in-search' at {want['version']}")
+        why = a['why'] if 'why' in a else read[id(a)]
+        if why:
+            bad.append(f"{a['cell']} {a['stokes']}: {why}")
     return bad
+
+
+def _rec(a, name):
+    """The path of the record ``name`` (relative to the attempt's run directory) the pulsar stage and the check read:
+    the attempt's own when it holds it; else, for an archived attempt, its adoption overlay's when the overlay may hold
+    it (a['ovnames'], deep_step.overlay_allowed: FRAME_NOISE, gate_population, TABLE_PULSAR and
+    refusals/<cell>_datadecisions_excluded.csv - the records production's search did not write; the adopt stage writes
+    TABLE_PULSAR and the data_decisions refusals only with a row, and an overlay never replaces a record of the archived
+    attempt, deep_step.lay_overlay). Every other record (the catalog, ledgers, production's refusal files,
+    size_rule.json) is the attempt's own."""
+    own = os.path.join(a['rd'], name)
+    if a.get('ov') and name in a.get('ovnames', ()) and not os.path.lexists(own):
+        return os.path.join(a['ov'], name)
+    return own
 
 
 _WCS_CARDS = ('CTYPE1', 'CTYPE2', 'CRVAL1', 'CRVAL2', 'CRPIX1', 'CRPIX2', 'CDELT1', 'CDELT2', 'CUNIT1', 'CUNIT2', 'PC1_1', 'PC1_2',
@@ -523,7 +611,8 @@ def pulsars(U, manifest, label, catalog_dir=None, out=print, evidence=None, nigh
         raise Refused(f'pulsar stage: no attempt in {manifest}')
     bad = rules_findings(atts)
     if bad:
-        raise Refused(f'pulsar stage: {len(bad)} attempt(s) not searched under the once-in-search rules: {bad[:3]}')
+        raise Refused(f'pulsar stage: {len(bad)} attempt(s) neither searched under the once-in-search rules nor '
+                      f'adopted (an archived attempt is adopted by {_adopt_stage()}): {bad[:3]}')
     src = os.path.join(CD, 'master_catalog.csv')
     raw = _rows(src)
     if not raw:
@@ -552,7 +641,7 @@ def pulsars(U, manifest, label, catalog_dir=None, out=print, evidence=None, nigh
     for a in atts:
         led = None
         seen = set()
-        for t in _rows(os.path.join(a['rd'], RR.TABLE_PULSAR)):
+        for t in _rows(_rec(a, RR.TABLE_PULSAR)):
             k = tuple(t.values())
             if k in seen:                   # an exact duplicate decision (a cell executed twice): once
                 continue
@@ -646,8 +735,9 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
         raise Refused(f'conform check: no attempt in {manifest}')
     bad = rules_findings(atts)
     if bad:
-        raise Refused(f'conform check: {len(bad)} attempt(s) not searched under the once-in-search rules (re-search those '
-                      f'cells, or publish with catalog_conform.MODE=remove under the ruling ID): {bad[:3]}')
+        raise Refused(f'conform check: {len(bad)} attempt(s) neither searched under the once-in-search rules nor '
+                      f'adopted (adopt an archived attempt: {_adopt_stage()}; or publish with '
+                      f'catalog_conform.MODE=remove under the ruling ID): {bad[:3]}')
     try:                                    # the size / axis rule (R-GREGG-20261022-ALL-APPROVED-SIZE-GATE-READMISSION-SUBAGENTS):
         szr = SZ.one_rule([a['rd'] for a in atts], want=SZ.configured_record('deep'))   # one rule, the configured one
     except RuntimeError as e:
@@ -696,9 +786,10 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                 record('jupiter-track', l, b, '', f'the Jupiter track has no position for {len(skipped)} co-added night(s): '
                                                   f'{skipped[:3]}')
         # ---- frame level: daytime, exclusions and the noise rules on every frame the attempt searched
-        fn = [r for r in _rows(os.path.join(a['rd'], RR.FRAME_NOISE)) if r['stokes'] == st and r['lst'] == l and r['scope'] == b]
+        fnp = _rec(a, RR.FRAME_NOISE)
+        fn = [r for r in _rows(fnp) if r['stokes'] == st and r['lst'] == l and r['scope'] == b]
         if not fn:
-            record('frame noise', l, b, st, f'{a["rd"]}/{RR.FRAME_NOISE}: no {st} row - the search recorded no frame')
+            record('frame noise', l, b, st, f'{fnp}: no {st} row - the search recorded no frame')
         ref = os.path.join(a['rd'], 'refusals')
         day_ref = {r[2]: r[4] for r in _headerless(os.path.join(ref, f'{l}_{b}_daytime_excluded.csv')) if len(r) > 4 and r[3] == st}
         xref = {r[2] for r in _headerless(os.path.join(ref, f'{l}_{b}_extraction_{st}_excluded.csv')) if len(r) > 2}
@@ -738,7 +829,8 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                 finding('b', 'daytime', dict(lst=l, scope=b, stokes=st, date=d), f'refused as {why!r}; today the daytime gate '
                                                                                  f'admits the frame')
         taken = {r['date'] for r in fn}     # nights the attempt built a frame of, whatever a per-Stokes gate then decided
-        for d in sorted({r[2] for r in _headerless(os.path.join(ref, f'{l}_{b}_datadecisions_excluded.csv')) if len(r) > 2}):
+        ddx = _rec(a, os.path.join('refusals', f'{l}_{b}_datadecisions_excluded.csv'))
+        for d in sorted({r[2] for r in _headerless(ddx) if len(r) > 2}):
             if not excluded(l, b, d) and d not in taken:   # left out as excluded, admitted now, and no frame of it
                 finding('b', 'excluded', dict(lst=l, scope=b, stokes=st, date=d),
                         'left out by the search as excluded by data_decisions; data_decisions admits it now and the attempt '

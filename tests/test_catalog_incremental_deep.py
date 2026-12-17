@@ -15,7 +15,8 @@ Asserts:
   (c) the item: ONE item, its own stages, a night directory never inside the all-nights pass other than its _nights/; a dry
       run prints the gate's verdict and writes nothing; the gate unit records its refusal; --inc-parents must name the
       all-nights pass's own parent snapshot (D-I12); a night directory of an earlier attempt needs --resume;
-  (d) the view unit: attempts not searched under the in-search rules refuse the hour (D-I10, naming step 2); a cell
+  (d) the view unit: attempts neither searched under the in-search rules nor adopted refuse the hour (D-I10, naming
+      the adopt stage; the same archived attempt with its adoption overlay passes the rules check); a cell
       without a parent catalog in the snapshot is a CELL refusal and the view holds the other cells (D-I11), recorded again
       when --resume reuses the view; a night the all-nights pass holds ends no-input when every image row of the view is
       among its rows and refuses a partial overlap;
@@ -489,12 +490,28 @@ def test_the_view_refuses_attempts_outside_the_in_search_rules_and_refuses_cells
     st = dict(lst=LST, night=NIGHT, label=LABEL, parent_dir=os.path.join(root, 'parents'))
     atts = [attempt(root, 'nodeA', f'{LST}_46MHz', 'V', '20261201T000000', rules=None),
             attempt(root, 'nodeA', f'{LST}_50MHz', 'V', '20261201T000000')]
+    from exopipe.phase3.lib.search import deep_step as DS
+    adopt_root = tmp('adopt')                # search_run.ADOPT_ROOT (never production's)
     with Patch((INC, 'hour_attempts', lambda label, lst, cfg=None: atts),
-               (DP, 'parents_missing', lambda par, coadd, why=None: ([], []))):
+               (DP, 'parents_missing', lambda par, coadd, why=None: ([], [])),
+               (CFG.search_run, 'ADOPT_ROOT', adopt_root)):
         out = tmp('view_out1')
         msg = raises(_Refused, INC._view, _RunR(), _Unit(), st, out, CFG)
-        assert msg.startswith('D-I10 1 of the 2 published attempts') and INC.FIRST_RUN in msg, msg
+        assert msg.startswith('D-I10 1 of the 2 published attempts') and DS.ADOPT_STAGE in msg, msg
+        assert INC.FIRST_RUN not in msg, msg     # option B: the adopt stage, not the re-search of FIRST_RUN
         assert not os.path.exists(os.path.join(out, INC.VIEW_DIR))
+        # option B: the same archived attempt with its adoption overlay passes D-I10 (conform_check.rules_findings)
+        ov = os.path.join(adopt_root, os.path.basename(atts[0]['dir']))
+        os.makedirs(ov)
+        with open(os.path.join(ov, RR.RULES_RECORD), 'w') as f:
+            json.dump({'rules': 'adopted', 'version': RR.ADOPTED_VERSION}, f)
+        with open(os.path.join(ov, RR.ADOPTION_RECORD), 'w') as f:
+            json.dump(dict(archived_attempt=atts[0]['dir'],
+                           archived_sha1={k: RR.file_sha1(p) for k, p in RR.archived_records(atts[0]['dir']).items()},
+                           overlay=ov, overlay_sha1={RR.RULES_RECORD: RR.file_sha1(os.path.join(ov, RR.RULES_RECORD))},
+                           adopted_nights={'V': [OTHER, NIGHT]}, code_commit='0123abcd', reproduction={}), f)
+        assert CC.rules_findings(atts) == [], CC.rules_findings(atts)
+        shutil.rmtree(ov)
     RR.write_attempt_rules(atts[0]['dir'], 'once-in-search')
 
     def missing(par, coadd, why=None):
