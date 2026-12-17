@@ -371,11 +371,23 @@ def test_a_keyed_run_never_repoints_a_path():
     assert rc == 2 and 'PROTECTED' in txt and 'RAN' not in txt, (rc, txt[-600:])
     rc, txt = run(rep + common + ['--set', 'runner.POLL_S=5'])
     assert rc == 0 and "RAN 'pages:sublst:replace'" in txt, (rc, txt[-600:])
+    # PR-3 review: a keyed run never weakens a gate it was checked under or narrows what it places
+    # (cli.KEYED_GATE_KEYS), without naming a path
+    for s in (['--set', "pages_sublst.NIGHT_ALL_NIGHTS_FILES=('rejected.csv',)"],
+              ['--set', "pages.PAGE_SETS[sublst]=('I_sb', 'I_wb')"], ['--set', 'pages_sublst.FRESH_RUN_DIR=False'],
+              ['--set', 'pages_sublst.WIPE_CANDIDATES=False']):
+        rc, txt = run(rep + common + s)
+        assert rc == 2 and 'weaken a gate' in txt and 'RAN' not in txt, (s, rc, txt[-600:])
+    rc, txt = run(rep[:-3] + ['--lsts', '10h'] + common + ['--set', 'pages_sublst.FRESH_RUN_DIR=False'])   # no key
+    assert 'weaken a gate' not in txt and 'RAN None' in txt, (rc, txt[-600:])
     rc, txt = run(rep[:-3] + ['--lsts', '10h'] + common + ['--set', 'serve.RUN_NAME[sublst]=Run_SLST10B'])   # no key
     assert 're-point a path' not in txt and 'RAN None' in txt, (rc, txt[-600:])
     assert set(CLI.KEYED_LOCATION_KEYS) == {'search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'search_sublst.RUN_LABEL',
                                             'search.RUN_LABEL', 'catalog_sublst.ARM', 'catalog_sublst.SFX_19H_LEGACY',
                                             'catalog_sublst.LABEL', 'serve.RUN_NAME', 'pages_sublst.CODE_TREE'}
+    assert set(CLI.KEYED_GATE_KEYS) == {'pages_sublst.NIGHT_ALL_NIGHTS_FILES', 'pages_sublst.CODE_PINNED',
+                                        'pages_sublst.SHARD_FAILURE', 'pages_sublst.FRESH_RUN_DIR',
+                                        'pages_sublst.WIPE_CANDIDATES', 'pages.PAGE_SETS'}
     # --out: a keyed run's records go where the chain's step writes them (its default) or into scratch, never into another
     # directory of the roots its key opens (here the cell tree)
     for form in (admit, backfill):
@@ -469,10 +481,11 @@ def test_the_sublst_pages_keys():
     """The sub-LST pages: the per-hour chain's `pages --tier sublst --epochs <item>` has the key
     'pages:sublst:epoch', and cli.PERHOUR_BACKFILLS `pages --tier sublst --sublst-catalog-frozen` over any --lsts,
     with the free arguments, the key 'pages:sublst:replace' (the one-time re-place from the frozen catalogs); another
-    code tree (--legacy-root), stage list, place target, catalog directory or night directory, --epochs, --parity or
-    an injection does not. The re-place key opens exactly the paths the run writes: --out, each Run_SLST<hh>B and its
-    versions root, the cumulative run's coalescing slot - never the cumulative run, its versions, the night or grouping
-    directories, the transients root, a writer lock or a temporary pointer beside a run (switch writes it under the
+    code tree (--legacy-root), stage list, place target, catalog directory or night directory, a set selection (--sets,
+    --stokes: cli.BACKFILL_FIXED_ARGS; PR-3 review), --cells, --epochs, --parity or an injection does not. The
+    re-place key opens exactly the paths the run writes: --out, each Run_SLST<hh>B and its versions root, the
+    cumulative run's coalescing slot - never the cumulative run, its versions, the night or grouping directories, the
+    transients root, a writer lock or a temporary pointer beside a run (switch writes it under the
     guard of the run itself). The per-hour key is not entered (it follows 'catalog:sublst:epoch', the chain step it
     reads); its planned roots (config shared._PAGES_SUBLST_ROOTS) are the same and open the same when given it."""
     k = 'pages:sublst:replace'
@@ -488,8 +501,14 @@ def test_the_sublst_pages_keys():
               base + ['--lsts', '10h', '--sublst-catalog-dir', '/x/c'], base + ['--sublst-night-dir', '/x/n'],
               base + ['--lsts', '10h', '--sublst-base-runs', '/x/b'], base + ['--epochs', ITEM],
               base + ['--parity', '--out', '/x/y'], base + ['--injected', '--out', '/x/y'],
+              base + ['--lsts', '10h', '--stokes', 'I'], base + ['--lsts', '10h', '--stokes', 'I,V'],
+              base + ['--lsts', '10h', '--sets', 'I_sb'], base + ['--lsts', '10h', '--cells', '10h_Red'],
               ['pages', '--tier', 'deep', '--sublst-catalog-frozen']):
         assert backfill_key_of(a) is None, a
+    assert CLI.BACKFILL_FIXED_ARGS['pages:sublst:replace'] == ('cells', 'stokes')
+    # the other backfills keep their unit selection free
+    assert backfill_key_of(['catalog', '--tier', 'sublst', '--stages', 'tablefilter', '--lsts', '10h']) \
+        == 'catalog:sublst:tablefilter'
     assert k not in WANT_KEYS and all(backfill_key_of(a) is None for a in chain_commands())
     tra = '/data07/gh/phase3/transients'                  # the literal paths, as entered
     want = (('/fast/gh/main/phase3/sublst_pages',)

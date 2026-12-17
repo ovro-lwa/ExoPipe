@@ -11,14 +11,16 @@ this tier (every block renders every publish, as today: sublst_pages_build.sh:9 
 
 Stages (core.legacy.run, site PYTHON['default'], code from a VERIFIED FROZEN TREE - gate P16, pages_sublst.CODE_PINNED):
   prep   sublst_pages_prep.py <ARM> P (SUBLST_LST=<LST>) after rm -rf P; then P/parent_catalogs -> <root>/parent_catalogs_<LST>
+         (the frozen catalog's own parent_catalogs under --sublst-catalog-frozen: parent_link)
   input  p3t_pages_input.py P
   build  build_tenmin_pages.py P/source_catalogs/tenmin_selection_<K>.csv P <s> <n>, every shard of every set at once
          (SUBLST_SEARCH_ROOT, SUBLST_LOO_MASTER_DIR=P/loo_masters); a set whose selection holds only its header is skipped
   index  p3t_pages_index.py P <K> per set, in pages.SUBLST_INDEX_ORDER (a refusal refuses the LST: P15)
-  place  P as a new version of <target> (place_version: rsync into the version, its content test against P, sealed, the
-         pointer switched; production: rsync -a --delete P/ <target>/ in place). A LOCAL target only: on the review
-         host the target is its local directory (place_target), written only where the run's allowance key opens
-         it; elsewhere the review-host copy is refused
+  place  P as a new version of <target> (place_version: rsync into the version, its content test against P and the page
+         run's own against the catalog prep read (catalog_read), sealed, the pointer switched; production: rsync -a
+         --delete P/ <target>/ in place). A LOCAL target only: on the review host the target is its local directory
+         (place_target), written only where the run's allowance key opens it; elsewhere the review-host copy is
+         refused. Under a production root only a run of every set is placed (missing_sets)
 THE FROZEN CATALOGS (--sublst-catalog-frozen, with --lsts): prep reads each hour's frozen all-nights catalog of
 `catalog --tier sublst` and that build's reference tie in place of the production hour's (frozen_catalogs): the
 one-time re-place of the page runs (cli.PERHOUR_BACKFILLS 'pages:sublst:replace').
@@ -46,6 +48,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from exopipe.phase3.lib.pages import common, mirror, night
@@ -209,9 +212,12 @@ def frozen_catalogs(lsts):
     catalog as `catalog --tier sublst` names it (lib/catalog/tier_sublst.lst_catalog_dir), the tie the reference-tie
     table that build stood on (its all_nights_tie rule: production's compare_<LST>/new_<arm>/tie/tie_members.csv; it
     may not exist, as in production, and prep then carries none); problems lists what refuses the run before any
-    write (run): no source_catalogs_* directory, one without its grouping record, or a file prep refuses without
-    (REQUIRED_FILES and NIGHT_ALL_NIGHTS_FILES, sublst_pages_prep.py:39-48, 71-83). REFUSES when the two config
-    sections name other arms."""
+    write (run): no served catalog directory source_catalogs_<SERVED_CATALOG_TAG>_<S>_sb (prep copies those, and the
+    wideband ones when present: sublst_pages_prep.py:102-107), one of the served directories without its grouping
+    record, a file prep refuses without (REQUIRED_FILES and NIGHT_ALL_NIGHTS_FILES, sublst_pages_prep.py:39-48,
+    71-83), or no parent catalogs: <catalog>/parent_catalogs, the build's own (the Master it searched; the page run's
+    parent_catalogs link names it, stage_prep), without a master_R075_*.gaul.csv or with one that does not resolve.
+    REFUSES when the two config sections name other arms."""
     from exopipe.phase3.lib.catalog import tier_sublst as CT
     from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
     S, K = common.CFG().pages_sublst, common.CFG().catalog_sublst
@@ -225,12 +231,18 @@ def frozen_catalogs(lsts):
         if not os.path.isdir(d):
             bad.append(f'no catalog directory {d}')
         else:
-            sc = sorted(glob.glob(os.path.join(d, 'source_catalogs_*')))
-            if not sc:
-                bad.append(f'{d} holds no source_catalogs_* directory')
+            tag = S.SERVED_CATALOG_TAG
+            sc = sorted(glob.glob(os.path.join(d, f'source_catalogs_{tag}_*')))
+            bad += [f'{d} holds no source_catalogs_{tag}_{k}_sb directory' for k in ('V', 'I')
+                    if not os.path.isdir(os.path.join(d, f'source_catalogs_{tag}_{k}_sb'))]
             bad += [f'{p} has no {BG.PROVENANCE}' for p in sc if not os.path.isfile(os.path.join(p, BG.PROVENANCE))]
             bad += [f'{d} lacks {f}' for f in dict.fromkeys(tuple(S.REQUIRED_FILES) + tuple(S.NIGHT_ALL_NIGHTS_FILES))
                     if not os.path.exists(os.path.join(d, f))]
+            pc = os.path.join(d, 'parent_catalogs')
+            gaul = sorted(glob.glob(os.path.join(pc, 'master_R075_*.gaul.csv')))
+            if not gaul:
+                bad.append(f'{d} has no parent catalogs ({pc}/master_R075_*.gaul.csv)')
+            bad += [f'{p} does not resolve to a file' for p in gaul if not os.path.isfile(p)]
         out[lst] = dict(catalog=d, tie=CT.all_nights_tie(lst, d, S.ARM), problems=bad)
     return out
 
@@ -269,6 +281,34 @@ def night_view(c, lst):
         raise common.NoInput(f'{lst}: the night pass {c.night_dir} changed nothing in this hour (it is viewed as its all-nights '
                              f'catalog directory {e.get("all_nights")}): the hour\'s earlier page run stands')
     return e
+
+
+def catalog_read(c, lst):
+    """The catalog directory prep reads for hour ``lst`` (stage_prep) - and so the one the page run's sublst_page_run
+    content tests compare its copied files with (lib/pages/tests.sublst_run, ctx cat_dir), at prep and at the place
+    stage's seal alike: the pages of a night's staged view (<out>/NIGHT_STAGING), else --sublst-catalog-dir, else the
+    frozen catalog (--sublst-catalog-frozen), else production's compare_<LST>/new_<arm>/catalog (CATALOG_DIR).
+    Without it the seal's test defaults to production's directory, whose rejected.csv differs from the frozen build's
+    in 23 of the 24 hours (PR-3 review): every re-placed version would be refused."""
+    S = common.CFG().pages_sublst
+    if night_view(c, lst):
+        return os.path.join(c.out, S.NIGHT_STAGING.format(lst=lst))
+    fz = c.frozen[lst] if c.frozen else None
+    if c.catalog_dir or fz:
+        return c.catalog_dir or fz['catalog']
+    return S.CATALOG_DIR.format(root=c.root, lst=lst, arm=S.ARM)
+
+
+def parent_link(c, lst):
+    """What the page run's parent_catalogs link names (stage_prep; the page builder reads the parent catalogs of the
+    predicted I template from <P>/parent_catalogs/master_R075_<LST>_<band>.gaul.csv, build_tenmin_pages.py:213-225): the
+    frozen catalog's own parent_catalogs under --sublst-catalog-frozen (the Master that build searched, so the
+    template matches the catalog shown; PR-3 review, decided), else production's parent_catalogs_<LST> (PARENT_LINK,
+    sublst_publish_lst.sh:29)."""
+    fz = c.frozen[lst] if c.frozen else None
+    if fz:
+        return os.path.join(fz['catalog'], 'parent_catalogs')
+    return common.CFG().pages_sublst.PARENT_LINK.format(root=c.root, lst=lst)
 
 
 def frozen_of(c, lst, P, K):
@@ -405,7 +445,8 @@ def stage_prep(c, run, done, lst):
             raise common.Refusal(f'pages prep failed: {res.reason}')
         link = os.path.join(P, 'parent_catalogs')
         if not os.path.lexists(link):
-            os.symlink(S.PARENT_LINK.format(root=c.root, lst=lst), link)      # sublst_publish_lst.sh:29
+            os.symlink(parent_link(c, lst), link)                             # sublst_publish_lst.sh:29
+        u.meta['parent_catalogs'] = os.readlink(link)
         u.add_output(P, 'sublst_page_run', cat_dir=cat)
         done[name] = 'done'
 
@@ -479,6 +520,7 @@ def stage_build(c, run, done, lst):
             for s in range(n):
                 jobs.append((K, s, n, sel))
         res = []
+        t0 = time.time()                                       # the pass start: a panel rendered by this pass is newer
         if jobs:
             with ThreadPoolExecutor(max_workers=len(jobs)) as ex:
                 futs = [(K, s, ex.submit(common.lrun, u, script, [sel, P, s, n], 'default',
@@ -487,18 +529,27 @@ def stage_build(c, run, done, lst):
         bad = [(K, s, r.reason) for K, s, r in res if not r.ok]
         u.meta.update(sets=sets, shards=len(jobs), failed_shards=bad)
         shard_failures(u, bad)
-        blocks, carried_any = {}, False
+        blocks, carried_any, carried = {}, False, []
         try:
             for K in sets:
                 pl = plans[K]
                 moved, none = night.rename(P, moves[K])
                 got = night.link_blocks(base, P, pl) if pl['link'] else dict(linked=0, copied=0)
                 carried_any = carried_any or bool(pl['link'])
+                carried += [os.path.join(P, pl['blocks'][pos][2]) for pos, _brel in pl['link']]
                 blocks[K] = dict(rows=len(pl['blocks']), rendered=len(pl['render']), carried=got['linked'] + got['copied'],
                                  carried_as_copies=got['copied'], rendered_whole=pl['whole'], rendered_why=pl['why'],
                                  renamed=moved, frozen=frozen_of(c, lst, P, K))
         except night.NightRefusal as e:
             raise common.Refusal(f'P18 blocks of {lst}: {e}')
+        png_re = common.server_png_re(c.roots)
+        dups = same_frame_duplicates(P, png_re, t0, carried)
+        u.meta['same_frame_duplicates'] = dups
+        if dups:
+            u.note(f'{len(dups)} panel(s) of another member of a page detected in the same 10-minute frame '
+                   f'dropped: the server shows one panel per (LST, night and bin, band) of a page directory, so '
+                   f'the one of the lowest rank (highest |S/N|) is kept; no catalog row or table changes '
+                   f'(same_frame_duplicates)')
         ok, detail, counts = night.test(P, sets, frames)
         for K in sets:
             blocks[K].update(images=counts[K]['images'], without_image=counts[K]['without_image'])
@@ -514,12 +565,59 @@ def stage_build(c, run, done, lst):
                    f'no later page run carries blocks of this one')
         night.write_record(P, dict(version=night.VERSION, complete=bool(ok), lst=lst, base=base, sets=blocks, test=detail,
                                    frames=frames, **idn))
-        png_re = common.server_png_re(c.roots)
         pngs = sorted(p for p in glob.glob(os.path.join(P, 'candidates', '*', '*', '*.png')) if png_re.match(os.path.basename(p)))
         for p in pngs:
             u.add_output(p, 'review_page', tier=TIER, roots=c.roots)
         u.meta['blocks'] = {S_: sum(1 for p in pngs if f'/candidates/{S_}/' in p) for S_ in ('I', 'V')}
         done[name] = 'done'
+
+
+_RANK = re.compile(r'^rank(\d+)_')
+
+
+def same_frame_duplicates(P, png_re, t0, carried=()):
+    """ONE PANEL PER SERVER KEY (coordinator ruling 2026-12-17, from the 10h sandbox re-place): two members of one
+    page's source detected in the same 10-minute frame each get a panel from build_tenmin_pages.py, in the same page
+    directory candidates/<S>/<page id>/ and under the same server key (PNG_RE groups 1-3: LST, night and bin, band);
+    the review server shows only the newest file of a key (classify_transients.py:2397-2410 of the frozen tree), so
+    which member it showed depended on which shard finished last, and the content test review_page.newest_is_served
+    (M14) refused the other. Among the panels of THIS pass sharing a key in a directory - rendered by it (modification
+    time at or after ``t0``, the pass start) or carried by it from the earlier page run (``carried``: their names in
+    P; a carried panel keeps its earlier time, and deleting its name in P never touches the earlier run's file) - the
+    one of the lowest rank is kept (the builder's page order: the highest |S/N|) and the others are deleted. A panel
+    of neither kind (older than the pass and not carried: a stale panel of an earlier pass) is never touched: M14
+    refuses it as before. The kept panel is then the newest of its key: the others of the pass are gone and a stale
+    one is older than the pass; a kept panel rendered by this pass is given a later time should a rival still be
+    newer (never a carried one: its inode may be the earlier run's). Blind panels (PNG_RE group 4) are not rivals in
+    M14 and are left alone. No catalog row, selection or table changes: the other member stays in the catalog and the
+    tables; its block is counted as a row without an image (night.test), and a later night pass renders it again and
+    drops it again. Returns [dict(dir, dropped, kept)]."""
+    carried = {os.path.abspath(p) for p in carried}
+    groups = {}
+    for p in glob.glob(os.path.join(P, 'candidates', '*', '*', '*.png')):
+        name = os.path.basename(p)
+        m, r = png_re.match(name), _RANK.match(name)
+        if not m or not r or m.group(4):
+            continue
+        if os.path.abspath(p) not in carried and os.path.getmtime(p) < t0:
+            continue                                           # a stale panel of an earlier pass: M14's business
+        groups.setdefault((os.path.dirname(p), m.groups()[:3]), []).append((int(r.group(1)), name))
+    out = []
+    for (d, key), panels in sorted(groups.items()):
+        if len(panels) < 2:
+            continue
+        panels.sort()
+        keep = panels[0][1]
+        for _rank, name in panels[1:]:
+            os.unlink(os.path.join(d, name))
+            out.append(dict(dir=os.path.relpath(d, P), dropped=name, kept=keep))
+        kp = os.path.join(d, keep)
+        newest = max([os.path.getmtime(os.path.join(d, fn)) for fn in os.listdir(d) if fn != keep
+                      and png_re.match(fn) and png_re.match(fn).groups()[:3] == key and not png_re.match(fn).group(4)]
+                     or [0.0])
+        if newest >= os.path.getmtime(kp) and os.path.abspath(kp) not in carried:
+            os.utime(kp, (os.path.getatime(kp), newest + 1.0))
+    return out
 
 
 def shard_failures(u, bad):
@@ -581,21 +679,23 @@ def place_target(c, P):
 _PAGE_RUN = {}            # realpath of a version's run -> the results of its seal's sublst_page_run tests (page_run_check)
 
 
-def page_run_check(run):
+def page_run_check(run, cat_dir):
     """(ok, detail): every content test of class sublst_page_run passes on ``run`` (the placed version before its switch: a
-    page run that fails them is never served). Its results are kept for the placement's output (_page_run_output)."""
+    page run that fails them is never served), its copies compared with ``cat_dir``, the catalog its prep read
+    (catalog_read). Its results are kept for the placement's output (_page_run_output)."""
     from exopipe.phase3.core import validate
-    res = validate.run('sublst_page_run', run)
+    res = validate.run('sublst_page_run', run, cat_dir=cat_dir)
     _PAGE_RUN[os.path.realpath(run)] = res
     bad = [r for r in res if not r['passed']]
     return not bad, ('; '.join(f'{r["name"]}: {r["detail"]}' for r in bad)[:600] if bad else
                      'every sublst_page_run content test passes')
 
 
-def _page_run_output(u, U, sw):
-    """The placed run U as the unit's output of class sublst_page_run. Its content tests are the seal's (page_run_check, keyed
-    by the version's manifest sha256 in place_version) when the version still holds that record and its run that manifest's
-    files, sizes and modification times (versions.unchanged); else they run again (add_output)."""
+def _page_run_output(u, U, sw, cat_dir):
+    """The placed run U as the unit's output of class sublst_page_run, with ``cat_dir`` (catalog_read) as its context,
+    so --resume and verify compare with the catalog prep read too. Its content tests are the seal's (page_run_check,
+    keyed by the version's manifest sha256 in place_version) when the version still holds that record and its run that
+    manifest's files, sizes and modification times (versions.unchanged); else they run again (add_output)."""
     from exopipe.phase3.lib.serve import versions
     v, rec = sw['current'], sw['record']
     key, res = sw.get('page_run') or (None, None)
@@ -604,16 +704,16 @@ def _page_run_output(u, U, sw):
     else:
         same, why = versions.unchanged(v, rec)
         if same:
-            u.add_output(U, 'sublst_page_run', test=False)
+            u.add_output(U, 'sublst_page_run', test=False, cat_dir=cat_dir)
             for r in res:
                 u.check(r['name'], r['passed'], r.get('value'), f'{r.get("detail", "")} [the seal\'s test of version {v.vid}, '
                         f'manifest sha256 {key[:16]}; unchanged since: {why}]', cls='sublst_page_run', path=U)
             return
     u.note(f'sublst_page_run run again on {U}: {why}')
-    u.add_output(U, 'sublst_page_run')
+    u.add_output(U, 'sublst_page_run', cat_dir=cat_dir)
 
 
-def place_version(u, P, U, note):
+def place_version(u, P, U, note, cat_dir):
     """THE PLACEMENT AS A VERSION (lib/serve/versions.py; plan/CUTOVER_READINESS.md:333-344 (a); requirement 11 of
     plan/ORCHESTRATION_DESIGN_20261117.md): the page run P becomes a new version of the placed run U, and U - a pointer - is
     switched to it once it is sealed. Production rsyncs P over the served run in place (rsync -a --delete,
@@ -630,8 +730,9 @@ def place_version(u, P, U, note):
       seal    the content tests as the seal's checks: the version holds exactly P's files, with P's sizes and the same sha256
               for every file not a binary and the stable sample of the binaries (versions.same_content), and the page run's
               own content tests pass on it (page_run_check: production placed first and tested after, so a failing run was
-              served; their results, keyed by the manifest's sha256, are the unit's output tests while the version is
-              unchanged: _page_run_output); then the manifest and the completion record (versions.seal);
+              served; their copies compared with ``cat_dir``, the catalog prep read: catalog_read; their results,
+              keyed by the manifest's sha256, are the unit's output tests while the version is unchanged:
+              _page_run_output); then the manifest and the completion record (versions.seal);
       switch  U switched to it (versions.switch; the first placement adopts the legacy run as a version and gives it its
               manifest: versions.publish).
     A refusal before the switch discards the version (U unchanged; a discard that fails is added to the refusal). Returns
@@ -654,8 +755,8 @@ def place_version(u, P, U, note):
 
         def equals_page_run(run):
             return versions.same_content(P, run, exclude=(night.REDUCED_DIR + '/*',), stats=stats)
-        sw = versions.publish(U, v, checks=[('equals_page_run', equals_page_run), ('sublst_page_run', page_run_check)],
-                              note=note)
+        sw = versions.publish(U, v, checks=[('equals_page_run', equals_page_run),
+                                            ('sublst_page_run', lambda run: page_run_check(run, cat_dir))], note=note)
         switched = True
     except BaseException as e:
         if not switched and os.path.isdir(v.dir):
@@ -680,6 +781,18 @@ def place_version(u, P, U, note):
     return sw
 
 
+def all_sets():
+    """Every set of a sub-LST page run (pages.PAGE_SETS['sublst']; a keyed run never overrides it:
+    cli.KEYED_GATE_KEYS)."""
+    return list(common.CFG().pages.PAGE_SETS['sublst'])
+
+
+def missing_sets(c):
+    """The sets of a sub-LST page run this run does not build (--stokes / --sets narrowed c.sets): a placement under a
+    production root refuses them (stage_place), since the placed version replaces the served run of every set whole."""
+    return [K for K in all_sets() if K not in c.sets]
+
+
 def stage_place(c, run, done, lst):
     from exopipe.phase3.config import CFG
     name = f'{lst}:place'
@@ -699,6 +812,13 @@ def stage_place(c, run, done, lst):
         if CFG.production_root_of(tgt) and not CFG.run_writes_allowed(tgt):    # the flag, or the run's allowance key
             raise common.Refusal(f'P17 place: {tgt} is under the production root {CFG.production_root_of(tgt)} and '
                                  f'paths.PRODUCTION_WRITES_ALLOWED does not open it to {CFG.allow_key!r}')
+        missing = missing_sets(c)
+        if CFG.production_root_of(tgt) and missing:
+            raise common.Refusal(f'P17 place: {tgt} is a served run of every set {all_sets()}; this run built '
+                                 f'{list(c.sets)} (--stokes / --sets), so the placed version would serve no pages of '
+                                 f'{missing} - a placement under a production root builds every set')
+        cat = catalog_read(c, lst)
+        u.meta['catalog_read'] = cat
         if os.path.basename(tgt) != run_name:
             tgt = os.path.join(tgt, run_name)
         # a placement requests a build of the cumulative run beside it (requirement 11, 2026-11-17: one coalescing builder -
@@ -713,8 +833,8 @@ def stage_place(c, run, done, lst):
         except versions.Refusal as e:
             raise common.Refusal(f'P17 place: {e}') from e
         os.makedirs(os.path.dirname(tgt), exist_ok=True)
-        sw = place_version(u, P, tgt, f'pages --tier sublst {name}')
-        _page_run_output(u, tgt, sw)
+        sw = place_version(u, P, tgt, f'pages --tier sublst {name}', cat)
+        _page_run_output(u, tgt, sw, cat)
         slot.request(f'pages --tier sublst {name}: {tgt} placed')
         u.meta['build_requested'] = slot.d
         done[name] = 'done'
@@ -793,7 +913,7 @@ def dry_run(c, run_):
             if fz:
                 print(f'    --sublst-catalog-frozen: reference tie {fz["tie"]} '
                       f'({"present" if os.path.isfile(fz["tie"]) else "absent: prep carries none"}); parent catalogs '
-                      f'{S.PARENT_LINK.format(root=c.root, lst=lst)}')
+                      f'{parent_link(c, lst)} (the frozen build\'s own)')
                 for p in fz['problems']:
                     refuse.append(f'{lst}: P18 frozen catalog: {p}')
         if c.base_runs:
@@ -822,6 +942,9 @@ def dry_run(c, run_):
         for K in c.sets:
             n = common.CFG().pages.SUBLST_PAGE_SHARDS[K]
             print(f'    build {K}: {c.shards or n} shards of build_tenmin_pages.py (tenmin_selection_{K}.csv written by input)')
+        if 'build' in c.stages:
+            print('    build: then one panel per server key - of members of a page detected in the same 10-minute '
+                  'frame, the lowest rank kept (same_frame_duplicates)')
         for st in c.stages:
             for l in mirror.plan_lines(c.roots, TIER, st):
                 print(l)
@@ -835,7 +958,8 @@ def dry_run(c, run_):
             else:
                 remote = ':' in tgt.split('/')[0]
                 print(f'    place: {P} as a new version of {tgt} (rsync -a --modify-window=-1 --link-dest the served version; '
-                      f'content test against {P}; sealed; switched)'
+                      f'content test against {P}, and the page run\'s own (copies compared with '
+                      f'{catalog_read(c, lst)}); sealed; switched)'
                       + ('  -> WOULD REFUSE (review host = production)' if remote else ''))
                 if remote:
                     refuse.append(f'{lst}: P17 place target {tgt} is production')
@@ -853,6 +977,13 @@ def dry_run(c, run_):
                                                      f'WOULD REFUSE (not opened to {CFG.allow_key!r})'))
                         if not ok:
                             refuse.append(f'{lst}: P17 {what} {p} not opened to {CFG.allow_key!r}')
+                    miss = missing_sets(c)
+                    if CFG.production_root_of(t):
+                        print(f'      sets built: {list(c.sets)}'
+                              + (f' - WOULD REFUSE (no pages of {miss}; a placement under a production root builds '
+                                 f'every set)' if miss else ' (every set)'))
+                        if miss:
+                            refuse.append(f'{lst}: P17 place builds only {list(c.sets)}: no pages of {miss}')
     for r in refuse:
         print(f'  WOULD REFUSE: {r}')
     return 2 if refuse else 0

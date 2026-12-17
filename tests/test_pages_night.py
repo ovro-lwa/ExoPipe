@@ -699,9 +699,9 @@ def test_review50():
     pu.note = pu.notes.append
     pu.add_output = lambda path, cls, **kw: pu.outputs.append((path, cls))
     real_check, err = TS.page_run_check, ''
-    TS.page_run_check = lambda r: (True, f'stand-in page-run test on {r}')
+    TS.page_run_check = lambda r, cat_dir: (True, f'stand-in page-run test on {r}')
     try:
-        TS.place_version(pu, PP, UU, 'test_pages_night: the place stage')
+        TS.place_version(pu, PP, UU, 'test_pages_night: the place stage', f'{T}/r50/place/catalog')
     except Exception as e:                       # noqa: BLE001 - the check below reports it
         err = f'{type(e).__name__}: {e}'
     finally:

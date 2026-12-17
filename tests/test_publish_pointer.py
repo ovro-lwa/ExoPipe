@@ -1000,13 +1000,15 @@ def test_coalescer_wired():
         sublst_build.build_and_serve, sublst_build._fresh_plan = real
     # the placement requests a build of the cumulative run beside the runs it placed
     lst = '05h'
-    c = types.SimpleNamespace(out=f'{d}/pages_out', place_target=f'{d}/transients', sets=[])
+    c = types.SimpleNamespace(out=f'{d}/pages_out', place_target=f'{d}/transients', sets=[], night_dir=None,
+                              frozen=None, catalog_dir=None, root=f'{d}/sublst')
     P = tier_sublst.P_of(c, lst)
     write(f'{P}/candidates/V/x.txt', 'hour')         # (the unit's sublst_page_run content test refuses this stand-in run)
     os.makedirs(f'{d}/transients')
     run = Run('pages', ['test'], f'{d}/pages_records', CFG, config_sections=None)
     real_check = tier_sublst.page_run_check
-    tier_sublst.page_run_check = lambda r: (True, 'stand-in: the page run\'s own content tests are not the subject')
+    tier_sublst.page_run_check = lambda r, cat_dir: (True, 'stand-in: the page run\'s own content tests are not the '
+                                                         'subject')
     try:
         tier_sublst.stage_place(c, run, {}, lst)
     finally:
