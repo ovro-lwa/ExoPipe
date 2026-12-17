@@ -329,6 +329,21 @@ def night_lock(gdir, wait_s, what):
     return _gs()._Lock(os.path.join(gdir, NIGHT_LOCK), f'per-hour 10-minute item {what}', wait_s=wait_s)
 
 
+def grouping_write_refusal(gdir, cfg=None):
+    """The item writes its grouping directory (the items' lock NIGHT_LOCK, the grouping run's tables, state and records,
+    _keep_last_done) without a guard of its own below this point: refuse up front when that directory lies under a
+    production root and neither paths.PRODUCTION_WRITES nor the run's own allowance key (CFG.run_writes_allowed;
+    'catalog:sublst:epoch') opens it. A run with a scratch --out alone would otherwise write the production grouping.
+    None, or the reason."""
+    cfg = cfg or _cfg()
+    root = cfg.production_root_of(gdir)
+    if root is None or cfg.run_writes_allowed(gdir):
+        return None
+    return (f'the 10-minute grouping directory {gdir} is under the production root {root}, and neither '
+            f'paths.PRODUCTION_WRITES nor this run\'s allowance key opens it: the item writes its lock, tables, '
+            f'state and records there. Give --sublst-grouping a directory outside every production root.')
+
+
 def night_keys_refusal(st, out, builds):
     """I-G7 for the night's own rows, checked after the night pass and BEFORE the grouping takes the night (else an item
     whose night has rows of a key the all-nights build never catalogued would be grouped and then refused by its delta build
@@ -635,6 +650,9 @@ def run(args, run, epochs):
             print(f'  {ln}')
         _night_pass(run, _night_args(args, lst, night, st['frozen_from'], gdir), unit, None)
         return 0
+    why = grouping_write_refusal(gdir, cfg)
+    if why:
+        raise rec.Refusal(why)
     os.makedirs(out, exist_ok=True)
     # 1. THE GATE: the frozen state must exist (refuses), and the night must not be in it already (no-input)
     with run.unit(f'{unit}.{STAGE_GATE}', tier='sublst', lst=lst, arm=arm, night=night, stage=STAGE_GATE) as u:

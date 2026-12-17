@@ -187,8 +187,20 @@ def g_gate_backfill(path):               # search --tier sublst --stages gate-ba
     return ST.gate_backfill_write_refusal(path)
 
 
+def g_catalog_grouping(path):            # catalog --tier sublst --incremental: its grouping directory (lib/catalog/
+    from exopipe.phase3.lib.catalog import incremental_sublst as CI      # incremental_sublst.grouping_write_refusal)
+    return refuses(CI.grouping_write_refusal, path, CFG)
+
+
+def g_catalog_heavy_lock(path):          # the catalog's heavy-stage lock that does not exist (lib/catalog/tier_sublst.
+    from exopipe.phase3.lib.catalog import tier_sublst as CT             # heavy_lock_refusal)
+    return refuses(CT.heavy_lock_refusal, os.path.join(path, 'no_such_sublst_heavy.lock'))
+
+
 GUARDS = [g_out, g_frames_sublst, g_search_sublst, g_flow_lock, g_serve_register, g_deep_inplace, g_search_deep, g_flow_admit,
-          g_gate_backfill]
+          g_gate_backfill, g_catalog_grouping, g_catalog_heavy_lock]
+CAT = 'catalog:sublst:epoch'
+HEAVY_LOCK = '/fast/gh/main/phase3/sublst_heavy.lock'      # catalog tier_sublst Ctx.lock of a production night pass
 # the guards of the deep admission's writes (masters admit-prep / admit, flow admit, build-stats; the --out guard)
 DEEP_GUARDS = [g_out, g_flow_lock, g_deep_inplace, g_flow_admit]
 
@@ -406,9 +418,9 @@ def _paths():
 def test_as_committed_only_the_entered_keys_open():
     """The per-hour keys entered so far, each after its scratch check (2026-12-14: frames, flow and search of the 10-minute
     tier; the deep admission's masters and flow keys, with the build-statistics backfill key; the 10-minute gate-population
-    backfill key; 2026-12-17: the sub-LST pages' re-place key, not yet their per-hour key, which follows the catalog's),
-    open only their own roots (and frames its one OPS file); every other key, and a run with none, is refused
-    everywhere."""
+    backfill key; 2026-12-17: the per-hour 10-minute catalog key, and the sub-LST pages' re-place key, not yet their
+    per-hour key, which follows the catalog's), open only their own roots (and frames its one OPS file); every other
+    key, and a run with none, is refused everywhere."""
     from exopipe.phase3.lib.masters import tier_sublst as MT
     entered = {k: v for k, v in CFG.paths.PRODUCTION_WRITES_ALLOWED.items() if k.endswith(':epoch')}
     cache = '/fast/gh/main/phase3/pb_window_cache'          # the stacker's PB window cache (lib/masters/pb_apply.py)
@@ -417,6 +429,8 @@ def test_as_committed_only_the_entered_keys_open():
                        'frames:sublst:epoch': (CFG.paths.SUBLST_ROOT, cache),
                        'flow:sublst:epoch': (CFG.paths.SUBLST_ROOT,),
                        'search:sublst:epoch': (CFG.paths.SUBLST_ROOT,),
+                       CAT: (os.path.join(CFG.paths.TRANSIENTS_ROOT, 'sublst_nights'),
+                             os.path.join(CFG.paths.TRANSIENTS_ROOT, 'grouping_sublst'), HEAVY_LOCK),
                        'search:deep:epoch': (os.path.dirname(CFG.search_run.COLLECT_ROOT), CFG.search_run.PRODUCTION_WORK_ROOT,
                                              CFG.search_run.PRODUCTION_ATTEMPT_ROOT, CFG.paths.PHASE3_ARCHIVE_ROOT)}, entered
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('masters:deep:build-stats') == deep
@@ -444,16 +458,22 @@ def test_as_committed_only_the_entered_keys_open():
     for key in [None] + sorted(set(WANT_KEYS) | pages) + ['masters:deep:build-stats',
                                                           'search:sublst:gate-backfill']:
         with allowance(key=key, committed=True):
-            assert CFG.run_writes_allowed(sub) == (key in tenmin) and not CFG.run_writes_allowed(tra), key
+            assert CFG.run_writes_allowed(sub) == (key in tenmin) and CFG.run_writes_allowed(tra) == (key == CAT), key
             for p in (placed, pages_roots()[-1], os.path.join(CFG.pages.PRODUCTION_OUT['sublst'], 'Run_SLST10B')):
                 assert CFG.run_writes_allowed(p) == (key in pages), (key, p)
             assert (g_serve_register(placed) is None) == (key in pages), key
+            grp = os.path.join(CFG.paths.TRANSIENTS_ROOT, 'grouping_sublst', '.night_items.lock')
+            assert CFG.run_writes_allowed(grp) == CFG.run_writes_allowed(HEAVY_LOCK) == (key == CAT), key
+            for p in (os.path.join(CFG.paths.TRANSIENTS_ROOT, 'Run_SLSTB'), HEAVY_LOCK + '.x',
+                      os.path.join(CFG.catalog_sublst.CAT_ROOT, 'catalog_10h_B'),     # the frozen all-nights state
+                      os.path.join(CFG.paths.TRANSIENTS_ROOT, 'sublst_nights_x')):
+                assert not CFG.run_writes_allowed(p), (key, p)
             assert CFG.run_writes_allowed(MT.nonmember_file()) == (key == 'frames:sublst:epoch'), key
             assert CFG.run_writes_allowed(os.path.join(cache, 'x.npy')) == (key == 'frames:sublst:epoch'), key
             assert CFG.run_writes_allowed(gen) == (key in admit), key
             for g in GUARDS:
                 assert (g(sub) is None) == (key in tenmin), (key, g.__name__, sub)
-                assert g(tra), (key, g.__name__, tra)
+                assert (g(tra) is None) == (key == CAT), (key, g.__name__, tra)
             for p in cells:
                 assert CFG.run_writes_allowed(p) == (key in admit), (key, p)
                 for g in DEEP_GUARDS:

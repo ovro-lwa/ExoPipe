@@ -611,6 +611,18 @@ class DryUnit:
         pass
 
 
+def heavy_lock_refusal(path):
+    """The heavy-stage lock file may be CREATED under a production root only when paths.PRODUCTION_WRITES or the run's
+    own allowance key (CFG.run_writes_allowed; 'catalog:sublst:epoch') opens it; an existing lock is only opened and
+    locked. None, or the reason."""
+    c = _cfg()
+    root = c.production_root_of(path)
+    if os.path.exists(path) or root is None or c.run_writes_allowed(path):
+        return None
+    return (f'the heavy-stage lock {path} does not exist and lies under the production root {root}; neither '
+            f'paths.PRODUCTION_WRITES nor this run\'s allowance key opens it, so the run may not create it')
+
+
 def heavy_lock(path):
     """flock of the node's heavy-stage lock (sublst_catalog_chain.sh:26); held until the returned file is closed."""
     import fcntl
@@ -2742,6 +2754,12 @@ def run(args, run):
     restored = check_from(ctx.U, ctx.unit, chain, first, ctx.recdir, IN_PLACE) if first > 0 else []
     lock = None
     if any(st in HEAVY for st in sel):
+        why = heavy_lock_refusal(ctx.lock)
+        if why:
+            with run.unit(f'{ctx.unit}.{sel[0]}', tier=TIER, lst=ctx.lst, arm=ctx.arm, stage=sel[0],
+                          **night_meta(ctx)) as u:
+                u.refuse(why)
+            return None
         lock = heavy_lock(ctx.lock)
         ok, line = mem_gate(ctx.ops, ctx.c.CHAIN_MEM_GB, ctx.c.CHAIN_MEM_WAIT_S, f'catalogue chain {ctx.sfx}', ctx.chain_log)
         if not ok:

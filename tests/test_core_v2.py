@@ -180,6 +180,9 @@ def test_item1_narrow_cutover_allowance():
              + (os.path.join(tra, 'Run_SLSTB.versions', '.coalesce'),))
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('pages:sublst:replace') == pages
     assert 'pages:sublst:epoch' not in CFG.paths.PRODUCTION_WRITES_ALLOWED      # after catalog:sublst:epoch
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('catalog:sublst:epoch') == (                             # 12-17
+        os.path.join(CFG.paths.TRANSIENTS_ROOT, 'sublst_nights'),
+        os.path.join(CFG.paths.TRANSIENTS_ROOT, 'grouping_sublst'), '/fast/gh/main/phase3/sublst_heavy.lock')
     deep = (CFG.paths.COADD_SB_ROOT, CFG.masters.DEEP_GEN_ROOT)                                            # entered 12-14
     for k in ('masters:deep:epoch', 'flow:deep:epoch', 'masters:deep:build-stats'):
         assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get(k) == deep, k
