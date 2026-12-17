@@ -17,12 +17,15 @@ bright-source screen, control-derived thresholds and completeness.
 
 Per hour vs intermittent (DESIGN 12): per hour, --epochs <LST>_<date> measures ONE night of one LST hour - deep: the
 frames, stage and measure stages over every band of that LST, restricted to that night (the Stokes V 3x noise gate still
-decided over the cell's full night list); snapshot: the measure stage of that night cell (the snapshot-cell chain step after
-`search --tier snapshot`). The evaluation (thresholds from the controls, completeness, the >= 4 sigma lists) is a CAMPAIGN
-step over a whole measurement (intermittent, DESIGN 12.2): deep `--stages evaluate` on a run directory, snapshot
-`--stages evaluate` over the measured cells. Item kinds (core/cells): deep cell 04h_Full (--cells), epoch 04h_2025-10-14
-(--epochs), snapshot night cell 18h_2025-04-11[_<band>] (--cells / --epochs). Tier sublst: the 10-minute tier cutouts and
-their forced measurement only, named with --stages (no default); any other stage refused (no production engine).
+decided over the cell's full night list), on the frames of the hour's PUBLISHED search attempts (the shared resolver,
+lib/catalog/incremental_deep.hour_attempts, as the per-hour deep catalog reads them; not the searched run's links, which
+never gain a new night: a departure from production, which has no per-hour photometry); snapshot: the measure stage of
+that night cell (the snapshot-cell chain step after `search --tier snapshot`). The evaluation (thresholds from the
+controls, completeness, the >= 4 sigma lists) is a CAMPAIGN step over a whole measurement (intermittent, DESIGN 12.2):
+deep `--stages evaluate` on a run directory, snapshot `--stages evaluate` over the measured cells. Item kinds
+(core/cells): deep cell 04h_Full (--cells), epoch 04h_2025-10-14 (--epochs), snapshot night cell 18h_2025-04-11[_<band>]
+(--cells / --epochs). Tier sublst: the 10-minute tier cutouts and their forced measurement only, named with --stages (no
+default); any other stage refused (no production engine).
 
 Deep tier (lib/photometry/steps_deep.py). --out = the RUN directory (default <photometry.OUT_ROOT[deep]>/Run_<label>).
 Inputs:  the searched run (--src-run DIR or --run LABEL -> <paths.TRANSIENTS_ROOT>/Run_<LABEL>; required, no default):

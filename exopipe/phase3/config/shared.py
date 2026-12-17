@@ -178,8 +178,9 @@ class paths(_Section):
         'search:deep:epoch': ('/lustre/gh/main/phase3_collect', '/fast/gh/main/phase3/s2work_p3s5',
                               '/fast/gh/main/phase3/p3s5_staging/attempts', '/lustre/pipeline/exopipe/phase3'),
         # the per-hour deep forced photometry (`photometry --tier deep --run P3S5 --parent-dir pass --epochs ITEM`:
-        # stages frames, stage, measure), entering after its sandbox check passes (CHECK PENDING: the pull request cites
-        # its RESULT row before merge): the deep run's forced root photometry.OUT_ROOT['deep']/Run_P3S5, whose
+        # stages frames, stage, measure, on the frames of the hour's published search attempts, read only), entering
+        # after its sandbox check passes (CHECK PENDING: the pull request cites its RESULT row before merge): the deep
+        # run's forced root photometry.OUT_ROOT['deep']/Run_P3S5, whose
         # epoch_<item> is the step's --out (default_out; the frame lists, out/forced_NNN.csv.gz, blank_NNN.csv,
         # frames_NNN.csv, _records/photometry and the engine logs). The node-local stage copies go to scratch; a stage
         # root under a production root this key does not open refuses (lib/photometry/steps_deep.stage_write_refusal).
