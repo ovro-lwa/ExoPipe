@@ -1182,7 +1182,8 @@ def _residual_frequency(sp, hs, base, d, scope, stokes, cadence, what):
         if not name.endswith(f'_{scope}'):
             raise prod.OwnFrequencyRefused(f'{what}: the 10-minute tree directory {base} is not <lst>_{scope} - the '
                                            "night's own frequency cannot be located (no cfg band center)")
-        f = _SF.stack_frequency(name[:-len(scope) - 1], str(d)[:10], scope, stokes, hs, what)
+        from exopipe.phase3.tenmin_frames import key_date as _night
+        f = _SF.stack_frequency(name[:-len(scope) - 1], _night(str(d)), scope, stokes, hs, what)   # key -> night
         _RFREQ[(sp, cadence)] = prod.refuse_out_of_band(f, scope)
         return _RFREQ[(sp, cadence)]
     sci = _weights_sci_dir(base, d[:10])

@@ -23,8 +23,9 @@ at search time:
   significant digits (WBWGTS), which moves a plain weighted mean by up to ~700 Hz (members span ~14 MHz), but it
   records WBFREQ = sum(W x c) / sum(W) at full precision, c = the members' configured centers (cfg.SUBBAND_FREQ_HZ).
   So, as the 12-11 archive restamp of the wideband 10-minute frames (exopipe_ops/freq_restamp_20261211/
-  tenmin_targets_20261211.py): F = WBFREQ + sum(w x (f - c)), w = WBWGTS renormalized to sum 1; the rounding then
-  enters only through the small offsets f - c (~0.01 Hz). RESTFRQ and FREQAXIS by the same formula; FREQSRC = the
+  tenmin_targets_20261211.py): F = WBFREQ + sum(w x (f - c)), w = WBWGTS renormalized to sum 1; the 4-digit
+  rounding then enters only through the spread of the offsets f - c about their mean (offsets about -12 kHz, spread
+  about 0.6 kHz: an error of about 0.01 Hz). RESTFRQ and FREQAXIS by the same formula; FREQSRC = the
   wideband window's name, as the chain writes it. Refused when WBFREQ is not the WBWGTS-weighted mean of the
   configured centers within the rounding.
 Checked 2026-12-17 against the restamp's targets (plan_tenmin.csv) on 40 wideband windows of 18 LSTs, Red/Green/Blue,

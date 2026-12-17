@@ -128,7 +128,7 @@ def _wideband(sky, offsets, W):
     hs['WBMEMB'] = ','.join(bands)
     hs['WBWGTS'] = ','.join('%.4g' % x for x in W / W.sum())
     hs['WBFREQ'] = float(np.sum(W * np.array([_c(b) for b in bands])) / W.sum())
-    hs['LSTWIN'] = 3
+    hs['LSTWIN'] = 0                                              # a first window: 0 is a window
     exact = float(np.sum(W * np.array([_c(b) + d for b, d in zip(bands, offsets)])) / W.sum())
     return hs, exact
 
@@ -141,7 +141,7 @@ def test_wideband_is_wbfreq_plus_the_weighted_member_offsets(sky):
     w = np.array([float(x) for x in hs['WBWGTS'].split(',')])
     bound = float(np.abs(W / W.sum() - w / w.sum()).sum() * np.abs(d - d.mean()).max())   # the restamp's bound
     assert bound < 2.0 and abs(got['RESTFRQ'] - exact) <= bound and abs(got['CRVAL3'] - exact) <= bound, (got, exact)
-    assert got['FREQSRC'] == 'sublst_13h_2025-04-05_Red_V_w3.fits'
+    assert got['FREQSRC'] == 'sublst_13h_2025-04-05_Red_V_w0.fits'
     # the plain mean with the 4-digit weights: far off
     naive = float(np.sum(w * np.array([got_m['RESTFRQ'] for got_m in (
         SF.night_subband_frequency(LST, DATE, b, 'I') for b in hs['WBMEMB'].split(','))])) / w.sum())
