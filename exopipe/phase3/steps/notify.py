@@ -109,7 +109,7 @@ def run(args, run):
             # Phase 2's own mailer, in this process: its two module lists are refilled from the run's files
             from exopipe.phase2 import phase2_science_agg as agg
             saved = agg.restore_email_inputs(rd)
-            # notify.SEND False (the default until Gregg's go): the email is written beside the block, never sent
+            # notify.SEND False (--set notify.SEND=False; the default is True since 2026-12-17): written, never sent
             copy = (f'{args.write_to}_{item}' if args.write_to
                     else None if CFG.notify.SEND else os.path.join(run.out_root, 'notify', item))
             sent = agg.send_email_report(rd, run_command=saved.get('run_command'), run_duration=saved.get('run_duration'),
