@@ -33,6 +33,10 @@ grouping_stage.assemble_tenmin_input with night directories).
               input that lacks a row of the all-nights build; a builder that is not the pinned one; the grouping in
               pass-through; a weighted null density; another image table (before any output); a Master image
               that changed; an unknown mode or touch value; builder_env's two refusals
+  unloaded_gate_modules  a gate module the record pins that the delta build did not load (a lazy import no row
+              reached): equal when the file on the build's path has the recorded sha1, listed in builder_delta.json
+              (modules_resolved_unloaded), refused for another sha1 or no file; None in both equal; a loaded module
+              refused when the record holds None or another sha1
   night_dirs  assemble_tenmin_input: a night directory's rows follow its LST's run; the same row twice is kept once; another
               content, an LST outside --lsts and a directory twice refuse
   omission    the deep omission (S-G28): a build whose input holds rows of OMIT cells (absent from the grouping) drops them
@@ -695,6 +699,131 @@ def test_refusals():
         check(f'builder_env: {what} REFUSES', 'REFUSING' in got, got)
 
 
+def test_unloaded_gate_modules():
+    """the sandbox check of 2026-12-17 (10h 2026-12-12, 17h V_sb: a delta build with no row refused 'gate input
+    modules'): the builder imports exopipe.phase3.pb_apply inside pb_at, which only a row calls, so the all-nights build
+    pinned its sha1 and a delta without rows had None. A gate module the record pins and this build did not load is
+    equal when the file the build's own path resolves for it has the recorded sha1 (named in builder_delta.json);
+    otherwise it refuses."""
+    bg = _bg()
+    # module_pins_differ on its own, with a stand-in resolver: the six cases and other module names
+    files = {'a': ('1' * 40, '/x/a.py'), 'b': ('2' * 40, '/x/b.py'), 'c': (None, 'no module of that name on its path')}
+    asked = []
+
+    def res(n):
+        asked.append(n)
+        return files[n]
+    one, nine = '1' * 40, '9' * 40
+    for what, want, got, n_bad, resolved, text in (
+            ('None in the record and in the build: equal, nothing resolved', dict(a=None), dict(a=None), 0, {}, ''),
+            ('the same sha1 loaded: equal, nothing resolved', dict(a=one), dict(a=one), 0, {}, ''),
+            ('unloaded, its file the recorded sha1: equal and listed', dict(a=one), dict(a=None), 0, {'a': one}, ''),
+            ('unloaded, its file another sha1: refused', dict(a=nine), dict(a=None), 1, {},
+             'resolves /x/a.py with sha1'),
+            ('unloaded and unresolvable: refused', dict(c='3' * 40), dict(c=None), 1, {}, 'resolves no file'),
+            ('loaded, the record None: refused', dict(a=None), dict(a=one), 1, {}, 'the record holds None, this build'),
+            ('loaded, another sha1: refused', dict(a=nine), dict(a=one), 1, {}, "this build '1111"),
+            ('other module names: refused', dict(a=None), dict(a=None, b=None), 1, {},
+             "the record names ['a'], this build"),
+            ('no modules in the record: refused', None, dict(a=None), 1, {}, 'the record names [], this build')):
+        del asked[:]
+        bad, got_res = bg.module_pins_differ(want, got, resolve=res)
+        loaded_case = what.startswith(('None', 'the same', 'loaded', 'other', 'no modules'))
+        check(f'module_pins_differ: {what}', len(bad) == n_bad and got_res == resolved and all(text in x for x in bad)
+              and all(x.startswith('gate input modules') for x in bad) and (not asked if loaded_case else bool(asked)),
+              (bad, got_res, asked))
+    # the resolver: the file the present path would load, without importing it (a top-level name and a dotted one)
+    d = f'{T}/resolve'
+    os.makedirs(f'{d}/pkg_gm', exist_ok=True)
+    open(f'{d}/gm_top_x.py', 'w').write('LOADED = 1\n')
+    open(f'{d}/pkg_gm/__init__.py', 'w').write('')
+    open(f'{d}/pkg_gm/gm_sub_x.py', 'w').write('LOADED = 2\n')
+    sys.path.insert(0, d)
+    try:
+        r_top, r_sub = bg.resolved_module_sha1('gm_top_x'), bg.resolved_module_sha1('pkg_gm.gm_sub_x')
+        r_none, r_pkg = bg.resolved_module_sha1('gm_no_such_x'), bg.resolved_module_sha1('pkg_gm.gm_no_such_x')
+        r_par = bg.resolved_module_sha1('no_such_pkg_x.gm_sub_x')
+    finally:
+        sys.path.remove(d)
+    check('resolved_module_sha1: a top-level and a dotted name resolve to their file\'s sha1 on the present path, '
+          'neither module imported; a missing name, submodule or parent package resolves to no file',
+          r_top == (bg._sha1_file(f'{d}/gm_top_x.py'), f'{d}/gm_top_x.py')
+          and r_sub == (bg._sha1_file(f'{d}/pkg_gm/gm_sub_x.py'), f'{d}/pkg_gm/gm_sub_x.py')
+          and 'gm_top_x' not in sys.modules and 'pkg_gm.gm_sub_x' not in sys.modules
+          and r_none[0] is None and r_pkg[0] is None and r_par[0] is None and 'ModuleNotFoundError' in r_par[1],
+          (r_top, r_sub, r_none, r_pkg, r_par))
+
+    # end to end: the stub builder loads no gate module; its directory is first on its path
+    d = f'{T}/unloaded'
+    b, sha, sel, tab, img, rc_r, txt_r = base_builds(d)
+    rec = f'{d}/out_r/builder_frozen.json'
+    s1, t1, _i = _night_worlds(d)['n1']
+    base = json.load(open(rec)) if rc_r == 0 else {}
+    check('unloaded: the stub\'s record pins no gate module (each None)',
+          rc_r == 0 and len(base['pins']['modules']) == 11 and set(base['pins']['modules'].values()) == {None},
+          (rc_r, txt_r[-300:]))
+    af = f'{d}/astrom_frame.py'
+    open(af, 'w').write('# a gate module the delta build does not load\n')
+
+    def delta(tag, **mods):
+        r_ = json.load(open(rec))
+        r_['pins']['modules'].update(mods)
+        json.dump(r_, open(f'{d}/rec_{tag}.json', 'w'))
+        shutil.rmtree(f'{d}/out_{tag}', ignore_errors=True)
+        rc, txt = run(d, b, sha, s1, f'out_{tag}', t1, img, frozen='delta', record=f'{d}/rec_{tag}.json')
+        p = f'{d}/out_{tag}/builder_delta.json'
+        return rc, txt, (json.load(open(p)) if rc == 0 and os.path.exists(p) else {})
+    rc, txt, dl = delta('same', astrom_frame=bg._sha1_file(af))
+    check('unloaded and the file on the build\'s path has the recorded sha1: the delta build runs; builder_delta.json '
+          'lists it in modules_resolved_unloaded and keeps this build\'s pins (None)',
+          rc == 0 and dl.get('modules_resolved_unloaded') == {'astrom_frame': bg._sha1_file(af)}
+          and dl['pins']['modules']['astrom_frame'] is None and 'resolved on its path' in txt, (rc, txt[-500:], dl))
+    rc, txt, dl = delta('plain')
+    check('a delta build whose record and build both have None: modules_resolved_unloaded is empty', rc == 0
+          and dl.get('modules_resolved_unloaded') == {} and 'resolved on its path' not in txt, (rc, txt[-300:]))
+    rc, txt, _dl = delta('other', astrom_frame='0' * 40)
+    check('unloaded and its file has another sha1: REFUSES', rc == 2 and 'gate input modules: astrom_frame' in txt
+          and f'resolves {af} with sha1' in txt and not os.path.exists(f'{d}/out_other/builder_delta.json'),
+          (rc, txt[-400:]))
+    rc, txt, _dl = delta('nofile', **{'exopipe.phase3.pb_apply': bg._sha1_file(af)})
+    check('unloaded and unresolvable on the build\'s path (no exopipe package there): REFUSES',
+          rc == 2 and 'gate input modules: exopipe.phase3.pb_apply' in txt and 'resolves no file' in txt,
+          (rc, txt[-400:]))
+    rc, txt, _dl = delta('nomod', sublst_pertie=bg._sha1_file(af))
+    check('unloaded and no file of that name on the build\'s path: REFUSES', rc == 2
+          and 'gate input modules: sublst_pertie' in txt and 'resolves no file' in txt, (rc, txt[-400:]))
+
+    # end to end, a builder that loads a gate module (the stub with one import appended)
+    d = f'{T}/loaded'
+    b, _sha = setup(d)
+    open(b, 'a').write('\nimport astrom_frame as _AF_TEST  # noqa: E402,F401 - a gate module this build loads\n')
+    sha = bg.normalized_sha1(b, open(b).read())
+    af = f'{d}/astrom_frame.py'
+    open(af, 'w').write('# a gate module the build loads\n')
+    sel, tab, img = write_world(d, 'base', BASE)
+    rc_r, txt_r = run(d, b, sha, sel, 'out_r', tab, img, frozen='record')
+    rec = f'{d}/out_r/builder_frozen.json'
+    s1, t1, _i = _night_worlds(d)['n1']
+    pinned = json.load(open(rec))['pins']['modules'] if rc_r == 0 else {}
+    check('loaded: the record pins the loaded module\'s sha1',
+          rc_r == 0 and pinned.get('astrom_frame') == bg._sha1_file(af), (rc_r, txt_r[-300:], pinned))
+    rc, txt = run(d, b, sha, s1, 'out_d', t1, img, frozen='delta', record=rec)
+    dl = json.load(open(f'{d}/out_d/builder_delta.json')) if rc == 0 else {}
+    check('loaded and the same sha1: the delta build runs, nothing resolved', rc == 0
+          and dl.get('modules_resolved_unloaded') == {} and dl['pins']['modules']['astrom_frame'] == bg._sha1_file(af),
+          (rc, txt[-300:]))
+    r_ = json.load(open(rec))
+    r_['pins']['modules']['astrom_frame'] = None
+    json.dump(r_, open(f'{d}/rec_none.json', 'w'))
+    rc, txt = run(d, b, sha, s1, 'out_n', t1, img, frozen='delta', record=f'{d}/rec_none.json')
+    check('loaded, the record None: REFUSES',
+          rc == 2 and 'gate input modules: astrom_frame: the record holds None, this build' in txt, (rc, txt[-400:]))
+    open(af, 'a').write('# changed\n')
+    rc, txt = run(d, b, sha, s1, 'out_c', t1, img, frozen='delta', record=rec)
+    check('loaded and another sha1: REFUSES', rc == 2 and 'gate input modules: astrom_frame: the record holds '
+          f'{pinned.get("astrom_frame")!r}, this build {bg._sha1_file(af)!r}' in txt, (rc, txt[-400:]))
+
+
 def test_night_dirs():
     d = f'{T}/night_dirs'
     shutil.rmtree(d, ignore_errors=True)
@@ -871,7 +1000,7 @@ def test_omission():
 
 
 ORDER = ['test_patches', 'test_modes', 'test_removed_before_builder', 'test_night', 'test_order', 'test_held_sequence',
-         'test_refusals', 'test_night_dirs', 'test_omission']
+         'test_refusals', 'test_unloaded_gate_modules', 'test_night_dirs', 'test_omission']
 
 
 def main(names):
