@@ -530,7 +530,6 @@ def test_the_tenmin_frozen_rebuild_key():
         assert T.chain_log_refusal(ctx) and not CFG.run_writes_allowed(logs[1])
 
 
-
 def test_the_tenmin_frozen_tablefilter_key():
     """cli.PERHOUR_BACKFILLS: `catalog --tier sublst --stages tablefilter` over any --lsts, with the free arguments, has
     the key 'catalog:sublst:tablefilter' (the existing table-filter stage on the rebuilt frozen 10-minute state, whose
@@ -560,6 +559,7 @@ def test_the_tenmin_frozen_tablefilter_key():
         for p in (os.path.join(CFG.paths.TRANSIENTS_ROOT, 'grouping_sublst', 'x'), CFG.paths.SUBLST_ROOT,
                   os.path.join(CFG.paths.TRANSIENTS_ROOT, 'Run_SLST10B'), os.path.join(CFG.paths.OPS_ROOT, 'x')):
             assert not CFG.run_writes_allowed(p), p
+
 
 def test_a_write_is_allowed_only_under_the_keys_roots():
     sub, tra = _paths()
