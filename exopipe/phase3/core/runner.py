@@ -572,20 +572,7 @@ def supervise(job):
         os.remove(os.path.join(wd, n))       # an earlier supervisor's workers' records (run retry starts a new one)
     for host, lanes in j['nodes']:
         for lane in range(int(lanes)):
-            wl = os.path.join(job_dir(job), 'logs', f'_worker_{host}_{lane}.log')
-            inner = (f'cd {shlex.quote(j["pkg_root"])} && '
-                     + ' '.join(f'{k}={shlex.quote(v)}' for k, v in sorted(_worker_env(j).items()))
-                     + f' nohup setsid {shlex.quote(j["python"])} -m exopipe.phase3 run worker {job} --lane {lane}'
-                     + f' --cores none ' + ' '.join(map(shlex.quote, _root_set(j)))
-                     + f' >> {shlex.quote(wl)} 2>&1 < /dev/null &')
-            if host in (me, 'localhost'):
-                subprocess.run(['bash', '-c', inner], check=False)
-            else:
-                env = dict(os.environ)
-                env.update(cfg.runner.SSH_PREFIX_ENV)
-                subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20', host, inner], env=env,
-                               check=False, timeout=60)
-            print(f'{_now()} started worker {host} lane {lane}', flush=True)
+            print(f'{_now()} {start_lane(j, job, host, lane, host in (me, "localhost"))}', flush=True)
     while job_state(job)[0] != 'finished':
         time.sleep(cfg.runner.POLL_S)
         n = end_unrunnable(job)
@@ -672,6 +659,48 @@ def carried_refused_cells(job, item):
 
 def _root_set(j):
     return ['--set', f"runner.JOBS_ROOT={j['jobs_root']}"]
+
+
+def worker_command(j, job, host, lane):
+    """The shell command that starts worker ``lane`` of ``job`` on ``host`` (locally by bash, else over ssh), in the
+    submitting tree (pkg_root), which must exist on ``host``. Only the worker itself goes to the background, with every
+    descriptor redirected: ``cd X && ... &`` backgrounded the whole list in a subshell that held ssh's output open until
+    the worker ended, so ssh waited, timed out at 60 s and the supervisor died at its first remote lane (2026-12-17,
+    lwacalim09). A tree missing on ``host`` exits 1 with the shell's message; the supervisor logs it (start_lane)."""
+    wl = os.path.join(job_dir(job), 'logs', f'_worker_{host}_{lane}.log')
+    return (f'cd {shlex.quote(j["pkg_root"])} || exit 1; '
+            + ' '.join(f'{k}={shlex.quote(v)}' for k, v in sorted(_worker_env(j).items()))
+            + f' nohup setsid {shlex.quote(j["python"])} -m exopipe.phase3 run worker {job} --lane {lane}'
+            + ' --cores none ' + ' '.join(map(shlex.quote, _root_set(j)))
+            + f' >> {shlex.quote(wl)} 2>&1 < /dev/null &')
+
+
+def start_lane(j, job, host, lane, local):
+    """Start worker ``lane`` on ``host`` (worker_command; bash locally, else ssh) and return the supervisor's log line:
+    'started worker ...', or 'FAILED to start worker ...' with the exit status and the shell's message. A lane that
+    cannot start never stops the supervisor: the job's other lanes run. A non-zero exit means no worker started: the
+    lane gets an 'error' worker record (code LANE-START), so a job none of whose lanes started ends (end_unrunnable)
+    instead of waiting. No answer in 60 s writes none - that worker may have started."""
+    inner = worker_command(j, job, host, lane)
+    if local:
+        argv, env = ['bash', '-c', inner], None
+    else:
+        env = dict(os.environ)
+        env.update(_cfg().runner.SSH_PREFIX_ENV)
+        argv = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20', host, inner]
+    try:
+        r = subprocess.run(argv, env=env, check=False, timeout=60, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except subprocess.TimeoutExpired:
+        return f'FAILED to start worker {host} lane {lane}: no answer in 60 s'
+    if r.returncode:
+        msg = ' '.join(r.stdout.decode(errors='replace').split())[-300:]
+        why = f'the worker did not start: exit {r.returncode} ({msg})'
+        _wjson(os.path.join(job_dir(job), WORKERS_DIR, f'{_safe(host)}_{lane}_start.json'),
+               {'status': 'error', 'code': 'LANE-START', 'host': host, 'lane': lane, 'pid': None, 'reason': why,
+                'time': _now()})
+        return f'FAILED to start worker {host} lane {lane}: exit {r.returncode} ({msg})'
+    return f'started worker {host} lane {lane}'
 
 
 def _worker_env(j):
