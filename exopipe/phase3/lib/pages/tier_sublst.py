@@ -21,7 +21,8 @@ Stages (core.legacy.run, site PYTHON['default'], code from a VERIFIED FROZEN TRE
          run's own against the catalog prep read (catalog_read), sealed, the pointer switched; production: rsync -a
          --delete P/ <target>/ in place). A LOCAL target only: on the review host the target is its local directory
          (place_target), written only where the run's allowance key opens it; elsewhere the review-host copy is
-         refused. Under a production root only a run of every set is placed (missing_sets)
+         refused. Under a production root only a run of every set is placed (missing_sets). The pages of a night then
+         remove the hour's staging - P and its staged catalog view - once the place passed (remove_staging)
 THE FROZEN CATALOGS (--sublst-catalog-frozen, with --lsts): prep reads each hour's frozen all-nights catalog of
 `catalog --tier sublst` and that build's reference tie in place of the production hour's (frozen_catalogs): the
 one-time re-place of the page runs (cli.PERHOUR_BACKFILLS 'pages:sublst:replace').
@@ -48,6 +49,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -843,7 +845,88 @@ def stage_place(c, run, done, lst):
         _page_run_output(u, tgt, sw, cat)
         slot.request(f'pages --tier sublst {name}: {tgt} placed')
         u.meta['build_requested'] = slot.d
+        remove_staging(c, u, lst, P, tgt, sw)
         done[name] = 'done'
+
+
+STAGING_RUN = re.compile(r'Run_SLST[0-2][0-9]B')               # the hour's page run under the out root (P_of)
+STAGING_CATALOG = re.compile(r'_night/[0-2][0-9]h/catalog')     # its staged catalog view (pages_sublst.NIGHT_STAGING)
+
+
+def _tree_bytes(path):
+    """(regular files, their bytes, the bytes their removal frees: the blocks of the files linked nowhere else)."""
+    n = size = freed = 0
+    for d, _dirs, files in os.walk(path):
+        for f in files:
+            st = os.lstat(os.path.join(d, f))
+            if stat.S_ISREG(st.st_mode):
+                n, size = n + 1, size + st.st_size
+                freed += st.st_blocks * 512 if st.st_nlink == 1 else 0
+    return n, size, freed
+
+
+def remove_staging(c, u, lst, P, U, sw):
+    """THE STAGING OF A NIGHT'S HOUR AFTER ITS PLACE (refactor chat 2026-12-17, PR-5): one night pass leaves ~40 GB per
+    viewed hour under the out root (P: the carried leave-one-out Masters are copied, not linked, across file
+    systems), 16 hours of 10h_2026-12-12 ~640 GB on /fast. Once the place switched U to a version sealed with every
+    check passed and the unit's own content tests passed, nothing reads P or the staged catalog view
+    (<out>/NIGHT_STAGING) again: the next pass of the hour removes both before it reads anything (stage_prep:
+    FRESH_RUN_DIR; night.stage_catalog) and carries from the placed run (NIGHT_BASE_RUNS); serve reads the placed runs
+    (serve.RUN_ROOT_KEY); --resume finds P's outputs missing and runs the hour from prep. Both are removed here, each
+    path with its file count and bytes in the unit's meta ('staging'). KEPT, with the reason: outside the pages of a
+    night (the re-place driver deletes its staging run itself after its own content test, asserting it is there) and
+    after a place that did not pass (the diagnosis). REFUSES, nothing removed, when a path is
+    not that directory directly under the out root: a link, or a link on the way, another name, another root."""
+    if not c.night_dir:
+        u.meta['staging'] = dict(kept=P, why='not the pages of a night')
+        return None
+    v, rec = sw['current'], sw.get('record') or {}
+    chk = rec.get('checks') or []
+    why = []
+    if rec.get('state') != 'sealed' or rec.get('version') != v.vid:
+        why.append(f'the record of version {v.vid} is {rec.get("state")!r} for {rec.get("version")!r}, '
+                   f'not sealed for it')
+    if not chk or not all(x.get('passed') for x in chk):
+        why.append(f'the seal\'s checks {[(x.get("name"), x.get("passed")) for x in chk]}')
+    if os.path.realpath(U) != os.path.realpath(v.run):
+        why.append(f'{U} does not name version {v.vid}')
+    bad = u.failed_tests()
+    if bad:
+        why.append(f'{len(bad)} content test(s) of the unit failed ({bad[0].get("name")})')
+    if why:
+        u.meta['staging'] = dict(kept=P, why='; '.join(why))
+        u.note(f'staging run {P} kept: the place did not pass ({"; ".join(why)[:600]})')
+        return None
+    out = os.path.realpath(c.out)
+    paths = ((P, STAGING_RUN, common.CFG().pages.RUN_DIR['sublst'].format(hh=lst[:2])),
+             (os.path.join(c.out, common.CFG().pages_sublst.NIGHT_STAGING.format(lst=lst)), STAGING_CATALOG, None))
+    todo = []
+    for p, rx, name in paths:
+        rel = os.path.relpath(os.path.abspath(p), os.path.abspath(c.out))
+        if not os.path.lexists(p):
+            continue
+        if (not rx.fullmatch(rel) or (name and rel != name) or os.path.islink(p) or not os.path.isdir(p)
+                or os.path.realpath(p) != os.path.join(out, rel)):
+            what = 'page run' if name else 'staged catalog'
+            raise common.Refusal(f'P17 staging removal, {lst}: {p} is not the {what} directory {rx.pattern} '
+                                 f'directly under the out root {out} (a link, a link on the way, another name or '
+                                 f'root) - nothing removed; the place of {U} stands (version {v.vid})')
+        todo.append((p, rel))
+    removed = []
+    for p, rel in todo:
+        n, size, freed = _tree_bytes(p)
+        shutil.rmtree(p)
+        removed.append(dict(path=p, files=n, bytes=size, freed_bytes=freed))
+        if rel != os.path.basename(rel):
+            try:
+                os.rmdir(os.path.dirname(p))                    # <out>/_night/<LST>, when nothing else is in it
+            except OSError:
+                pass
+    u.meta['staging'] = dict(removed=removed, version=v.vid)
+    u.note('staging removed after the place passed: ' + '; '.join(
+        f'{r["path"]} ({r["files"]} files, {r["bytes"] / 1e9:.1f} GB, {r["freed_bytes"] / 1e9:.1f} GB freed)'
+        for r in removed) if removed else 'no staging left to remove')
+    return removed
 
 
 def run(args, run_):
@@ -990,6 +1073,9 @@ def dry_run(c, run_):
                                  f'every set)' if miss else ' (every set)'))
                         if miss:
                             refuse.append(f'{lst}: P17 place builds only {list(c.sets)}: no pages of {miss}')
+                    print(f'      staging: {P} and its staged catalog view ' + (
+                        'removed once the place passed (remove_staging)' if c.night_dir else
+                        'kept (removed only in the pages of a night: remove_staging)'))
     for r in refuse:
         print(f'  WOULD REFUSE: {r}')
     return 2 if refuse else 0

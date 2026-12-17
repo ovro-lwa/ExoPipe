@@ -718,10 +718,10 @@ def test_review50():
     pu.meta, pu.notes, pu.outputs = {}, [], []
     pu.note = pu.notes.append
     pu.add_output = lambda path, cls, **kw: pu.outputs.append((path, cls))
-    real_check, err = TS.page_run_check, ''
+    real_check, err, sw = TS.page_run_check, '', None
     TS.page_run_check = lambda r, cat_dir: (True, f'stand-in page-run test on {r}')
     try:
-        TS.place_version(pu, PP, UU, 'test_pages_night: the place stage', f'{T}/r50/place/catalog')
+        sw = TS.place_version(pu, PP, UU, 'test_pages_night: the place stage', f'{T}/r50/place/catalog')
     except Exception as e:                       # noqa: BLE001 - the check below reports it
         err = f'{type(e).__name__}: {e}'
     finally:
@@ -732,6 +732,90 @@ def test_review50():
           and open(f'{UU}/candidates/V/x.txt').read() == 'the page run' and not os.path.exists(f'{UU}/{NV.REDUCED_DIR}')
           and os.path.isfile(f'{PP}/{NV.REDUCED_DIR}/sel.csv') and [c for _p, c in pu.outputs] == ['run_version'],
           err or (pu.meta.get('rsync'), pu.outputs))
+    test_remove_staging(TS, PP, UU, sw)
+
+
+def test_remove_staging(TS, PP, UU, sw):
+    """the staging of a night's hour after its place (tier_sublst.remove_staging, PR-5): kept outside the pages of a
+    night and after a place that did not pass (a failed or absent seal check, a record not sealed for the version, a
+    pointer naming another version, a failed content test of the unit); a path that is not that directory directly under
+    the out root REFUSES with nothing removed (another root, a link, a link on the way); after a place that passed, the
+    page run and the staged catalog view are removed, their files and bytes in the unit's meta, the placed version and
+    the files the staged links name untouched"""
+    from types import SimpleNamespace as NS
+    from exopipe.phase3.core.record import Refusal
+    OUT, src = os.path.dirname(PP), f'{T}/r50/place/catalog_src.csv'
+    ST = f'{OUT}/_night/17h/catalog'
+    put(src, 'the all-nights table')
+    os.makedirs(ST)
+    os.symlink(src, f'{ST}/master_catalog.csv')                    # night.stage_catalog stages links
+    fails = []
+    pu = NS(meta={}, notes=[], failed_tests=lambda: fails)
+    pu.note = pu.notes.append
+    night, other = NS(night_dir=f'{T}/r50', out=OUT), NS(night_dir=None, out=OUT)
+    rec = sw['record'] if sw else {}
+    there = lambda: os.path.isdir(PP) and os.path.isdir(ST)       # noqa: E731
+    kept = []
+    for why, c, sw_, bad in (
+            ('not the pages of a night', other, sw, []),
+            ('a failed seal check', night, dict(sw or {}, record=dict(rec, checks=[dict(name='equals_page_run',
+                                                                                       passed=False)])), []),
+            ('no seal check', night, dict(sw or {}, record=dict(rec, checks=[])), []),
+            ('not sealed', night, dict(sw or {}, record=dict(rec, state='adopted')), []),
+            ('a pointer naming another version', night,
+             dict(sw or {}, current=NS(vid=sw['current'].vid if sw else '', run=f'{T}/r50/place/elsewhere')), []),
+            ('a failed content test of the unit', night, sw, [dict(name='sublst_page_run.x', passed=False)])):
+        fails[:] = bad
+        pu.meta.clear()
+        try:
+            r = TS.remove_staging(c, pu, '17h', PP, UU, sw_)
+        except Exception as e:                                     # noqa: BLE001 - the check below reports it
+            r = e
+        st = pu.meta.get('staging') or {}
+        kept.append((why, r is None and there() and st.get('kept') == PP, st))
+    fails[:] = []
+    check('remove_staging: kept outside the pages of a night and after a place that did not pass (failed / absent seal '
+          'check, not sealed, pointer elsewhere, a failed test of the unit); the reason in the unit\'s meta',
+          sw is not None and all(ok for _w, ok, _m in kept), [(w, m) for w, ok, m in kept if not ok] or 'no sw')
+    # REFUSES: another root, a link, a link on the way - each before any removal
+    O2, O3, E3 = f'{T}/r50/place/out2', f'{T}/r50/place/out3', f'{T}/r50/place/elsewhere3'
+    os.makedirs(O2)
+    os.symlink(PP, f'{O2}/Run_SLST17B')
+    put(f'{O3}/Run_SLST17B/x.txt', 'a page run')
+    put(f'{E3}/17h/catalog/y.txt', 'a staged view elsewhere')
+    os.symlink(E3, f'{O3}/_night')
+    refused = []
+    for why, c, P in (('another root', NS(night_dir=f'{T}/r50', out=f'{T}/r50/place/other'), PP),
+                      ('the page run a link', NS(night_dir=f'{T}/r50', out=O2), f'{O2}/Run_SLST17B'),
+                      ('a link on the way to the staged view', NS(night_dir=f'{T}/r50', out=O3), f'{O3}/Run_SLST17B')):
+        try:
+            TS.remove_staging(c, pu, '17h', P, UU, sw)
+            refused.append((why, False, 'no refusal'))
+        except Refusal as e:
+            refused.append((why, str(e).startswith('P17 staging removal, 17h:'), str(e)[:200]))
+        except Exception as e:                                     # noqa: BLE001
+            refused.append((why, False, repr(e)))
+    check('remove_staging: REFUSES a path not directly under the out root (another root, a link, a link on the way), '
+          'nothing removed',
+          all(ok for _w, ok, _m in refused) and there() and os.path.islink(f'{O2}/Run_SLST17B')
+          and os.path.isfile(f'{O3}/Run_SLST17B/x.txt') and os.path.isfile(f'{E3}/17h/catalog/y.txt'),
+          [(w, m) for w, ok, m in refused if not ok])
+    # a place that passed: both removed, recorded; the placed version and the linked files untouched
+    pu.meta.clear()
+    try:
+        r = TS.remove_staging(night, pu, '17h', PP, UU, sw)
+    except Exception as e:                                         # noqa: BLE001
+        r = e
+    st = pu.meta.get('staging') or {}
+    got = {x['path']: (x['files'], x['bytes']) for x in st.get('removed', [])}
+    check('remove_staging: after a place that passed, the page run and the staged catalog view are removed (their file '
+          'counts and bytes in the unit\'s meta), <out>/_night/<LST> with them; the placed version and the files the '
+          'staged links name untouched',
+          isinstance(r, list) and not os.path.exists(PP) and not os.path.exists(f'{OUT}/_night/17h')
+          and got == {PP: (2, len('the page run') + len('the reduced selection')), ST: (0, 0)}
+          and st.get('version') == (sw['current'].vid if sw else None)
+          and open(f'{UU}/candidates/V/x.txt').read() == 'the page run' and open(src).read() == 'the all-nights table',
+          (r, st))
 
 
 def test_site_hooks():

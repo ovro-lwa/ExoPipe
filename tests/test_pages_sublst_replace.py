@@ -194,14 +194,15 @@ def test_place_stage_guards_target_and_slot_before_any_write():
     slot it does not refuses too (G23, as serve guards it); a run of fewer than every set (--stokes I) refuses with
     both open (P17: the placed version would serve no V pages) - each before any write (no versions root, no slot,
     the placement never called); with both open and every set built the run is placed, its seal and output compared
-    with the catalog prep read (catalog_read), and the slot's request written."""
+    with the catalog prep read (catalog_read), the slot's request written, and then the staging is handed to
+    remove_staging (PR-5: it decides; never after a refusal)."""
     D, E = tmpdir('prod'), tmpdir('out')
     P = os.path.join(E, 'Run_SLST14B')
     os.makedirs(P)
     U = os.path.join(D, 'Run_SLST14B')
     slot = os.path.join(D, 'Run_SLSTB.versions', '.coalesce')
     c = ctx_of(E, U)
-    calls, outs = [], []
+    calls, outs, rm = [], [], []
 
     def fake_place(u, P_, U_, note, cat_dir):
         calls.append((P_, U_, cat_dir))
@@ -210,7 +211,9 @@ def test_place_stage_guards_target_and_slot_before_any_write():
     assert sorted(TS.all_sets()) == ['I_sb', 'I_wb', 'V_sb', 'V_wb'], TS.all_sets()
     try:
         with patched((TS, 'place_version', fake_place),
-                     (TS, '_page_run_output', lambda u, U_, sw, cat: outs.append((U_, cat)))):
+                     (TS, '_page_run_output', lambda u, U_, sw, cat: outs.append((U_, cat))),
+                     (TS, 'remove_staging', lambda c_, u, lst, P_, U_, sw: rm.append(
+                         (lst, P_, U_, sw, os.path.exists(os.path.join(slot, 'REQUESTED')))))):
             with keyed(None, (), (D,)):
                 try:
                     TS.stage_place(c, _Run(E), {}, '14h')
@@ -231,13 +234,14 @@ def test_place_stage_guards_target_and_slot_before_any_write():
                     except Refusal as e:
                         assert str(e).startswith('P17 place:') and 'would serve no pages of' in str(e) \
                             and 'V_sb' in str(e), e
-            assert not calls and sorted(os.listdir(D)) == [], os.listdir(D)            # nothing written
+            assert not calls and not rm and sorted(os.listdir(D)) == [], os.listdir(D)            # nothing written
             with keyed(k, (U, U + '.versions', slot), (D,)):
                 done = {}
                 TS.stage_place(c, _Run(E), done, '14h')
             cat = '/nonexistent/sublst/compare_14h/new_B/catalog'
             assert TS.catalog_read(c, '14h') == cat
             assert calls == [(P, U, cat)] and outs == [(U, cat)] and done == {'14h:place': 'done'}, (calls, outs, done)
+            assert rm == [('14h', P, U, {'stub': True}, True)], rm                     # after the slot's request
             assert os.path.isfile(os.path.join(slot, 'REQUESTED')), os.listdir(slot)
             with keyed(None, (), ()):                  # outside the production roots (a parity run): fewer sets placed
                 done = {}
@@ -312,6 +316,8 @@ def test_place_seal_compares_with_the_catalog_prep_read():
                     assert f.read().endswith('frozen\n')
                 u = run.units[-1]
                 assert u.meta['catalog_read'] == fzd, u.meta
+                # PR-5: a re-place keeps its staging run (its driver deletes it after its own content test)
+                assert u.meta['staging'] == {'kept': P, 'why': 'not the pages of a night'} and os.path.isdir(P), u.meta
                 outs = [o for o in u.outputs if o[1] == 'sublst_page_run']
                 assert outs == [(U, 'sublst_page_run', False, {'cat_dir': fzd})], u.outputs
                 # the check as it was (production's catalog, the run name's default): refused before the switch
