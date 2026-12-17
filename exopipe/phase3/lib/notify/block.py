@@ -68,19 +68,30 @@ def table(columns, rows):
     return TABLE.format(head=head, rows=body)
 
 
-def record_not_allowed(record_path):
+def record_not_allowed_steps(record_path):
     """The steps the hour's chain record holds as not allowed to write production (any attempt's entry, in step order:
-    a later step a retry did not reach keeps its earlier not-allowed status, and its products lack the hour), as labels.
-    No record (an email built outside the chain): []. An unreadable record: ['the chain record is unreadable']."""
+    a later step a retry did not reach keeps its earlier not-allowed status, and its products lack the hour), as
+    [(label, tier)], the tier read from the entry's own command (cli.chain_step_tier: never from its allowance key,
+    which a refused step of any tier may record as the bare step name; 'unknown' when the command does not parse).
+    No record (an email built outside the chain): []. An unreadable record: [('the chain record is unreadable',
+    'unknown')]."""
     if not record_path:
         return []
     try:
         with open(record_path) as f:
             rec = json.load(f)
     except (OSError, ValueError):
-        return ['the chain record is unreadable']
+        return [('the chain record is unreadable', 'unknown')]
+    from exopipe.phase3 import cli
     from exopipe.phase3.core.runner import step_label
-    return [step_label(s.get('argv')) for s in rec.get('steps') or [] if s.get('status') == 'not-allowed']
+    return [(step_label(s.get('argv')), cli.chain_step_tier(s.get('argv')))
+            for s in rec.get('steps') or [] if s.get('status') == 'not-allowed']
+
+
+def record_not_allowed(record_path, tiers=None):
+    """The labels of record_not_allowed_steps; with ``tiers``, only the entries of one of these tiers or of an
+    unknown tier."""
+    return [n for n, t in record_not_allowed_steps(record_path) if tiers is None or t in tiers or t == 'unknown']
 
 
 def chain_summary(record_path):

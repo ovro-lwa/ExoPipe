@@ -284,11 +284,43 @@ def _perhour_key(name, sp, args):
     return None
 
 
+def _chain_step_tier(name, args):
+    """The tier of a per-hour chain step: its --tier as its own parser read it (a default included); None for a step
+    in PERHOUR_NO_KEY (the archive push's --tier names what it pushes, not a tier of the chain); 'unknown' for a
+    step without a tier."""
+    return None if name in PERHOUR_NO_KEY else (getattr(args, 'tier', None) or 'unknown')
+
+
+def chain_step_tier(argv):
+    """_chain_step_tier of one command of the per-hour chain, ``argv`` a chain line split or a chain record's argv
+    (everything up to and including 'exopipe.phase3' is dropped), parsed by this code's parser of the step; 'unknown'
+    when it does not parse."""
+    import io
+    argv = [str(a) for a in argv or []]
+    if 'exopipe.phase3' in argv:
+        argv = argv[argv.index('exopipe.phase3') + 1:]
+    if not argv:
+        return 'unknown'
+    if argv[0] in PERHOUR_NO_KEY:
+        return None
+    try:
+        mod = importlib.import_module(f'exopipe.phase3.steps.{argv[0]}')
+        sp = argparse.ArgumentParser(prog=argv[0])
+        mod.add_arguments(sp)
+        _common(sp, mod)
+        with contextlib.redirect_stderr(io.StringIO()):
+            args = sp.parse_args(argv[1:])
+    except (SystemExit, ImportError):
+        return 'unknown'
+    return _chain_step_tier(argv[0], args)
+
+
 def epoch_steps_not_allowed(item):
     """The writer steps of the per-hour chain (runner.CHAINS[PERHOUR_CHAIN]) for ``item`` that this code does not
-    yet allow to write production, [(label, key)] in chain order: each is refused at the --out guard as the step
-    itself would be (_guard_out with its own key, _perhour_key else _allow_key). Empty once every step's key has
-    entered (or production writes are on). The hour's email waits for it (notify.HOLD_UNTIL_ALL_STEPS_ALLOWED)."""
+    yet allow to write production, [(label, key, tier)] in chain order (tier: _chain_step_tier; 'unknown' for a
+    command that does not parse): each is refused at the --out guard as the step itself would be (_guard_out
+    with its own key, _perhour_key else _allow_key). Empty once every step's key has entered (or production writes
+    are on). The hour's email waits for the steps of notify.HOLD_TIERS (notify.HOLD_UNTIL_ALL_STEPS_ALLOWED)."""
     import io
     import shlex
     from exopipe.phase3.config import CFG
@@ -306,11 +338,11 @@ def epoch_steps_not_allowed(item):
             with contextlib.redirect_stderr(io.StringIO()):
                 args = sp.parse_args(argv[1:])
         except SystemExit:                        # a chain line this code cannot parse is not a step it allows
-            held.append((runner.step_label(argv), 'its command does not parse'))
+            held.append((runner.step_label(argv), 'its command does not parse', 'unknown'))
             continue
         key = _perhour_key(argv[0], sp, args) or _allow_key(argv[0], args)
         if _guard_out(args.out or mod.default_out(args), key, mod) is not None:
-            held.append((runner.step_label(argv), key))
+            held.append((runner.step_label(argv), key, _chain_step_tier(argv[0], args)))
     return held
 
 

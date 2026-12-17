@@ -22,6 +22,11 @@ class notify(_Section):
     # (cli.epoch_steps_not_allowed), or the hour's chain record names a step not allowed, the email is written to
     # <out>/notify/<item>.eml and .html and NOT sent; the hour's retry once the keys have entered sends it.
     HOLD_UNTIL_ALL_STEPS_ALLOWED = True
+    # Amended by Gregg the same day: "Should the emails start once the 10-minute and 1-hour steps are on (about
+    # 12-24)? I recommend yes. - fine". Only the steps of these tiers hold the email (deep = 1-hour, sublst =
+    # 10-minute); the 10-second steps and the archive push do not, and while they are off the email names them as
+    # not yet available.
+    HOLD_TIERS = ('deep', 'sublst')
     TOP_N = 10                                                   # transient candidates listed per Stokes (V first, then I)
     OUT_ROOT = '/lustre/gh/main/exopipe_ops/status_reports'      # <out>/notify/<item>_highlights.html (one small file per hour)
     # The served review pages (two-port server): the registry gives each page's run directory, catalog directory and code.
