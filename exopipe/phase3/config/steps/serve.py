@@ -330,7 +330,13 @@ class serve(_Section):
         # The FALSE-POSITIVE GROUND-TRUTH SAMPLES (Gregg's overnight task 2026-10-22, REFACTOR-FP-GROUNDTRUTH-SAMPLE-20261022,
         # ledger 2782: blind, stratified samples of identities on their own queue and labels, same code as their parents
         # p8766 p8768 p8787 p8788 then); p9411 / p9412 re-registered with --filter-defaults off (R-GREGG-20261023-DEEP-TRACKING-
-        # ON-BY-DEFAULT, ledger 2853); p9413 / p9414 serve the frozen tree their parent Run_SLSTB was published from
+        # ON-BY-DEFAULT, ledger 2853); p9413 / p9414 serve the frozen tree their parent Run_SLSTB was published from.
+        # version='adopted' (p9413 / p9414): the page is PINNED TO THE ADOPTED VERSION of its run - once Run_SLSTB is
+        # a pointer it reads the legacy tree at its fixed path Run_SLSTB.versions/<vid>-adopted/Run_SLSTB, never
+        # through the pointer: its queue, journal and catalogs are that tree's (the cumulative's builds carry only
+        # serve.SUBLST_JOURNALS, and their regrouped catalogs do not hold the sample's ids). The sub-LST serve adopts
+        # the run and re-registers these pages there before its first switch (lib/serve/sublst_build.repoint_stage);
+        # retention keeps a version a registered page reads (lib/serve/versions.registered_readers)
         ('deep', 'fp-sample-V'): dict(port=9411, family='pinned', program='classify', start='stages', stokes='V', kind='single',
                                       run='Run_P3S5', queue='judgements/queue_fpsample_V_20261022.txt',
                                       labels='judgements_fpsample_V_20261022', catalog='source_catalogs_V', env={},
@@ -346,6 +352,7 @@ class serve(_Section):
         ('sublst', 'fp-sample-V'): dict(port=9413, family='pinned', program='classify', start='stages', stokes='V', kind='single',
                                         run='Run_SLSTB', queue='judgements/queue_fpsample_V_20261022.txt',
                                         labels='judgements_fpsample_V_20261022', catalog='source_catalogs_V', loc_offsets=True,
+                                        version='adopted',
                                         code='/lustre/gh/main/phase3/sublst/code_frozen/SLSTB_20261022T072542Z/exopipe_ops/'
                                              'classify_transients.py',
                                         title='FP ground-truth sample 3 of 4: 10-minute Stokes V, 60 sources (blind: please '
@@ -353,6 +360,7 @@ class serve(_Section):
         ('sublst', 'fp-sample-I'): dict(port=9414, family='pinned', program='classify', start='stages', stokes='I', kind='single',
                                         run='Run_SLSTB', queue='judgements/queue_fpsample_I_20261022.txt',
                                         labels='judgements_fpsample_I_20261022', catalog='source_catalogs_I', loc_offsets=True,
+                                        version='adopted',
                                         code='/lustre/gh/main/phase3/sublst/code_frozen/SLSTB_20261022T072542Z/exopipe_ops/'
                                              'classify_transients.py',
                                         title='FP ground-truth sample 4 of 4: 10-minute Stokes I, 81 sources (blind: please '

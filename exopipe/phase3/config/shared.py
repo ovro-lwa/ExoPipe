@@ -46,8 +46,7 @@ _SERVE_SUBLST_ROOTS = ((f'{_T}/_records/serve', f'{_T}/Run_SLSTB', f'{_T}/Run_SL
                         '/lustre/gh/main/phase3/serve/registry.json',
                         '/lustre/gh/main/phase3/serve/registered_pages.json',
                         '/lustre/gh/main/phase3/serve/.registry.lock',
-                        '/lustre/gh/main/phase3/scintillation_index_cache/table_index_v2.json')
-                       + tuple(f'{_T}/Run_SLST{h:02d}B.versions' for h in range(24)))
+                        '/lustre/gh/main/phase3/scintillation_index_cache/table_index_v2.json'))
 del _T
 
 
@@ -182,18 +181,20 @@ class paths(_Section):
         # 'serve:sublst:replace': `serve --tier sublst`, every LST, every default stage). Exactly what the run writes
         # (_SERVE_SUBLST_ROOTS), each guarded where it is written (G23, register.guard): its records <T>/_records/serve
         # (cli._guard_out admits --out = <T> = paths.TRANSIENTS_ROOT through serve.keyed_out_writes, never <T> itself);
-        # the cumulative's pointer <T>/Run_SLSTB (lib/serve/versions: the first switch adopts the legacy run, the
-        # temporary pointer beside it written under that guard), its versions root <T>/Run_SLSTB.versions (the versions,
-        # .lock, the journal locks, CATCHUP_OWED.json, POINTER_LOG.jsonl, holds, the coalescing slot .coalesce) and
-        # build directory <T>/Run_SLSTB.build; the build lock <T>/.sublst_cumulative_build.lock; the review hub's
-        # registry.json, index.html and .registry.lock (build_review_hub.py's .part files beside them under that guard);
-        # the two-port registry's registry.json, registered_pages.json and .registry.lock in serve.TWO_PORT_DIR (their
-        # temporary files and the loader's validation file beside them under that guard); the scintillation index's
-        # shared cache serve.SUBLST_SCINT_CACHE; and the reader holds on the 24 LST runs it merges
-        # (Run_SLST<hh>B.versions: a hold file in the held version, the root's .lock). Never the LST pointers,
-        # review_lists, the grouping or the frames. The TESS orbit table is read with --no-refresh
-        # (lib/serve/tess.reader_args). The per-hour chain's serve ('serve:sublst:epoch') writes the same roots but
-        # enters only after 'pages:sublst:epoch' (the prefix rule).
+        # the cumulative's pointer <T>/Run_SLSTB (lib/serve/versions: the legacy run adopted before the first switch -
+        # sublst_build.repoint_stage - the temporary pointer beside it written under that guard), its versions root
+        # <T>/Run_SLSTB.versions (the versions, .lock, the journal locks, CATCHUP_OWED.json, POINTER_LOG.jsonl, holds,
+        # the coalescing slot .coalesce) and build directory <T>/Run_SLSTB.build; the build lock
+        # <T>/.sublst_cumulative_build.lock; the review hub's registry.json, index.html and .registry.lock
+        # (build_review_hub.py's .part files beside them under that guard); the two-port registry's registry.json,
+        # registered_pages.json and .registry.lock in serve.TWO_PORT_DIR (their temporary files and the loader's
+        # validation file beside them under that guard; the four pages, and the pinned FP samples p9413 / p9414
+        # re-registered at the adopted version); the scintillation index's shared cache serve.SUBLST_SCINT_CACHE (its
+        # temporary file beside it). Never the LST runs or their versions roots (the build's reader hold on each LST
+        # version, versions.hold, is a lease no guard checks: not a root), review_lists, pinned_pages.json, the grouping
+        # or the frames. The TESS orbit table is read with --no-refresh (lib/serve/tess.reader_args). The per-hour
+        # chain's serve ('serve:sublst:epoch') writes the same roots but enters only after 'pages:sublst:epoch' (the
+        # prefix rule).
         'serve:sublst:replace': _SERVE_SUBLST_ROOTS,
         # per-hour deep admission keys, entered after their scratch first-hour check passed (RESULT-20261214-PERHOUR-DEEP-
         # ADMISSION-SCRATCH-FIRST-HOUR-CHECK-PASSED: 18 cells of 10h admitted the night 2026-12-12, one admissions.csv row
@@ -325,8 +326,8 @@ class paths(_Section):
     #                           /data07/gh/phase3/transients (--out, admitted through serve.keyed_out_writes) the
     #                           records _records/serve, Run_SLSTB, Run_SLSTB.versions, Run_SLSTB.build, the build lock
     #                           and review_hub's three files (not review_lists: the server writes those); the two-port
-    #                           registry's three files in /lustre/gh/main/phase3/serve; the scintillation cache file;
-    #                           the 24 Run_SLST<hh>B.versions (holds) + OPS file
+    #                           registry's three files in /lustre/gh/main/phase3/serve; the scintillation cache file
+    #                           (12 roots) + OPS file
     #                           /lustre/gh/main/exopipe_ops/sublst_cumulative.log (production's merge log)
     #                           enters after 'pages:sublst:epoch', with its check
     #   No key: the 10-second tier (not covered by the ruling), `archive push --epochs` (its push class's own key,

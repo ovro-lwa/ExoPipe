@@ -270,9 +270,11 @@ BACKFILL_FREE_ARGS = PERHOUR_FREE_ARGS + ('cells', 'lsts', 'scopes', 'exclude_ce
 # under production replaces the served run of every set whole, so `--stokes I` (the I sets only) would serve an hour
 # with no V pages (PR-3 review; the place stage refuses it too: lib/pages/tier_sublst.missing_sets); --cells does not
 # select sub-LST pages at all. The sub-LST cumulative is ONE product of every LST run, so
-# `serve --tier sublst --lsts 10h` would replace it with a part of itself.
+# `serve --tier sublst --lsts 10h` would replace it with a part of itself; --config (overrides beyond its allowlist,
+# KEYED_OVERRIDE_ALLOWLIST, read from a file) and --resume (units skipped on earlier records) are not its form either.
 BACKFILL_FIXED_ARGS = {'pages:sublst:replace': ('cells', 'stokes'),
-                       'serve:sublst:replace': ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes')}
+                       'serve:sublst:replace': ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes', 'config',
+                                                'resume')}
 
 
 def _perhour_key(name, sp, args):
@@ -445,6 +447,28 @@ def keyed_path_overrides(CFG, sources_from=0):
     return [o for o in CFG.overrides[sources_from:]
             if o[0].split('.', 1)[0] == 'paths' or o[0].split('[', 1)[0] in KEYED_LOCATION_KEYS or _names_a_path(o[1])
             or _names_a_path(o[2])]
+
+
+# THE OVERRIDES A KEY ADMITS, an allowlist (PR #265 review): under a key listed here an override (--set) may name only
+# the listed config keys, and --ruling-for only those same keys; any other refuses (keyed_free_overrides) - a denylist
+# misses the next key. The one-time cumulative serve: only the 10-minute size rule its G12 gate checks on every LST's
+# search jobs (search_sublst.SIZE_RULE, R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED);
+# never serve.* (e.g. SUBLST_JOURNALS=() carries no label, HUB_REMOVE_TIERS removes other tiers' hub buttons) or
+# catalog_grouping.* (GROUPING=production writes the omission table and the master grouping outside the roots).
+KEYED_OVERRIDE_ALLOWLIST = {'serve:sublst:replace': ('search_sublst.SIZE_RULE',)}
+
+
+def keyed_free_overrides(CFG, ruling_for=(), sources_from=0):
+    """Under a key of KEYED_OVERRIDE_ALLOWLIST: the overrides (CFG.overrides from index ``sources_from``) and the
+    --ruling-for entries (``ruling_for``, 'SECTION.KEY=LEDGER_ID') that name a config key outside the key's allowlist,
+    as text; empty under any other key or none."""
+    allow = KEYED_OVERRIDE_ALLOWLIST.get(CFG.allow_key)
+    if allow is None:
+        return []
+    bad = [f'--set {o[0]} = {o[2]!r} ({o[3]})' for o in CFG.overrides[sources_from:]
+           if o[0].split('[', 1)[0] not in allow]
+    return bad + [f'--ruling-for {r}' for r in ruling_for or ()
+                  if str(r).split('=', 1)[0].strip().split('[', 1)[0] not in allow]
 
 
 def keyed_gate_overrides(CFG, sources_from=0):
@@ -1109,6 +1133,12 @@ def main(argv=None):
                                 f'a check of the committed gates: an override may not weaken a gate or narrow what it '
                                 f'places (' + '; '.join(f'{o[0]} = {o[2]!r} ({o[3]})' for o in _weaken[:3])
                                 + ') - any other run uses a command that is not the keyed form')
+        _free = keyed_free_overrides(CFG, args.ruling_for, _n0)
+        if _free:
+            raise ConfigRefusal(f'this run holds the production allowance key {CFG.allow_key!r}, whose overrides are '
+                                f'an allowlist ({", ".join(KEYED_OVERRIDE_ALLOWLIST[CFG.allow_key])}; --ruling-for for '
+                                f'the same keys): ' + '; '.join(_free[:3]) + ' - any other run uses a command that is '
+                                f'not the keyed form')
         # a step's own flags that set config keys (e.g. hybrid --clean-region; the step's config_overrides(args)): applied
         # here with --set's checks (protected and ruled keys), so a refusal exits 2 before any record is made and the
         # run's configuration carries the value from the start

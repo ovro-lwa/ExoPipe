@@ -235,6 +235,20 @@ def keyed_out_writes(args, out):
     return [os.path.join(out, '_records', 'serve')]
 
 
+def keyed_no_bytecode():
+    """A run holding an allowance key writes no Python bytecode: PYTHONDONTWRITEBYTECODE=1 in the environment that every
+    script it runs inherits (lib/serve/scripts and core/legacy take os.environ; the App probes too), and none in this
+    process. A stale __pycache__ beside a module a script imports lies outside the key's roots - sublst_cumulative.py
+    imports exopipe_ops/sublst_deep_omission_drop.py, the pinned pages' App probe imports their frozen page code - and
+    would be rewritten by an unguarded write. True when set (a keyed run), else False (nothing changed)."""
+    from exopipe.phase3.config import CFG
+    if not getattr(CFG, 'allow_key', None):
+        return False
+    os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
+    sys.dont_write_bytecode = True
+    return True
+
+
 def _module(plan):
     """The module that serves the plan's family (lib/serve/plan.FAMILY_MODULES: the same module holds the family's PLAN_HOOK)."""
     from exopipe.phase3.lib.serve import plan as planmod
@@ -334,6 +348,7 @@ def run(args, run):
     # an INJECTED run is never served (core/injected.py; DESIGN 11.2 'search --inject: recorded, never served'): its pages
     # carry synthetic sources - no server, registry, hub, journal or restart, parity ports included
     injected.refuse('serve', 'an injected run is never served (served run, serve registry, hub, judgement journals, restarts)')
+    keyed_no_bytecode()                                 # a keyed serve: no __pycache__ written beside imported code
     if args.restart or args.stop:
         if args.restart and args.stop:
             raise Refusal('give --restart or --stop, not both')
