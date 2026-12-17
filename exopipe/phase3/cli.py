@@ -284,6 +284,36 @@ def _perhour_key(name, sp, args):
     return None
 
 
+def epoch_steps_not_allowed(item):
+    """The writer steps of the per-hour chain (runner.CHAINS[PERHOUR_CHAIN]) for ``item`` that this code does not
+    yet allow to write production, [(label, key)] in chain order: each is refused at the --out guard as the step
+    itself would be (_guard_out with its own key, _perhour_key else _allow_key). Empty once every step's key has
+    entered (or production writes are on). The hour's email waits for it (notify.HOLD_UNTIL_ALL_STEPS_ALLOWED)."""
+    import io
+    import shlex
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import runner
+    held = []
+    for line in CFG.runner.CHAINS[PERHOUR_CHAIN]:
+        argv = runner._subst(shlex.split(line), item)
+        mod = importlib.import_module(f'exopipe.phase3.steps.{argv[0]}')
+        if not getattr(mod, 'WRITES', True):
+            continue
+        sp = argparse.ArgumentParser(prog=argv[0])
+        mod.add_arguments(sp)
+        _common(sp, mod)
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                args = sp.parse_args(argv[1:])
+        except SystemExit:                        # a chain line this code cannot parse is not a step it allows
+            held.append((runner.step_label(argv), 'its command does not parse'))
+            continue
+        key = _perhour_key(argv[0], sp, args) or _allow_key(argv[0], args)
+        if _guard_out(args.out or mod.default_out(args), key, mod) is not None:
+            held.append((runner.step_label(argv), key))
+    return held
+
+
 def _backfill_key(name, sp, args):
     """The PERHOUR_BACKFILLS key whose command form this run is, else None."""
     if getattr(args, 'epochs', None) or getattr(args, 'parity', False) or getattr(args, 'injected', False) \
