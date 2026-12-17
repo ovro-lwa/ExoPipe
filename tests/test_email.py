@@ -891,6 +891,9 @@ def test_notify_holds_the_email_until_every_chain_step_is_allowed():
         assert 'frames --tier snapshot' in body(sent[3]) and 'archive push' in body(sent[3])
         assert 'Not yet available for this hour: the products' in body(sent[4]) and '10-second' not in body(sent[4])
         assert 'Not yet available' not in body(sent[0])
+        # a not-held entry of the hour's record (the 10-second frames step) is named in the sent email
+        assert 'Not yet available for this hour: the 10-second' in body(sent[1])
+        assert 'frames --tier snapshot' in body(sent[1])
         # the hold off: sent whatever the keys and the record
         CFG.notify.HOLD_UNTIL_ALL_STEPS_ALLOWED = False
         assert not run('na', 'out4') and len(sent) == 6, len(sent)
