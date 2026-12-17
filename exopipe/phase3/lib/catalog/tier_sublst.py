@@ -622,9 +622,10 @@ def heavy_lock(path):
 
 def chain_log_refusal(ctx):
     """A production pass under an allowance key (the frozen state's one-time rebuild, cli.PERHOUR_BACKFILLS
-    'catalog:sublst:rebuild') appends to its chain log under paths.OPS_ROOT (ctx.chain_log, as sublst_catalog_chain.sh
-    does): the reason it may not, unless its key names that exact file (paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES) or
-    paths.PRODUCTION_WRITES is set; None for a non-production pass, whose chain log is under <out>/_side."""
+    'catalog:sublst:rebuild', or its table filter 'catalog:sublst:tablefilter') appends to its chain log under
+    paths.OPS_ROOT (ctx.chain_log, as sublst_catalog_chain.sh does): the reason it may not, unless its key names that
+    exact file (paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES) or paths.PRODUCTION_WRITES is set; None for a
+    non-production pass, whose chain log is under <out>/_side."""
     if not ctx.prod or ctx.cfg.run_writes_allowed(ctx.chain_log):
         return None
     return (f'the production chain log {ctx.chain_log} is under paths.OPS_ROOT and neither paths.PRODUCTION_WRITES nor '

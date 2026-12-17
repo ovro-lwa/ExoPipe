@@ -105,6 +105,12 @@ class paths(_Section):
         # 10H-RO-SANDBOX (10h rebuilt with every other production path read-only: every source catalog byte-identical).
         # The catalog root and the node's heavy-stage lock beside it.
         'catalog:sublst:rebuild': ('/fast/gh/main/phase3/sublst_catalogs', '/fast/gh/main/phase3/sublst_heavy.lock'),
+        # the frozen 10-minute state's table filter at the rebuilt builds (cli.PERHOUR_BACKFILLS
+        # 'catalog:sublst:tablefilter': `catalog --tier sublst --lsts L --out F_L --stages tablefilter`, the existing
+        # production stage S-G24): the v2 page re-place reads the frozen catalog's table_filter.csv and table_inputs.csv
+        # (P18), which the 12-12 build never wrote; its check: CHECK_PLACEHOLDER. The same roots as the rebuild.
+        'catalog:sublst:tablefilter': ('/fast/gh/main/phase3/sublst_catalogs',
+                                       '/fast/gh/main/phase3/sublst_heavy.lock'),
         # per-hour deep admission keys, entered after their scratch first-hour check passed (RESULT-20261214-PERHOUR-DEEP-
         # ADMISSION-SCRATCH-FIRST-HOUR-CHECK-PASSED: 18 cells of 10h admitted the night 2026-12-12, one admissions.csv row
         # each, 36 products with ADMITTED cards; 10h_Blue refused, no provisional master): the cell tree (paths.COADD_SB_ROOT:
@@ -150,11 +156,13 @@ class paths(_Section):
     # paths.DATA_DECISIONS and paths.FIX_LEDGER never). Protected; an injected run empties it (core/injected).
     PRODUCTION_WRITES_ALLOWED_OPS_FILES = {
         'frames:sublst:epoch': ('/lustre/gh/main/exopipe_ops/sublst_nonmember_nights.txt',),   # the night's line (L-1..L-6)
-        # the frozen state's rebuild appends to each LST's production chain log (lib/catalog/tier_sublst Ctx.chain_log,
-        # chain_log_refusal): sublst_catalog_chain_<SFX>.log, SFX '<LST>_B', and 'B' for 19h
+        # the frozen state's rebuild and table filter append to each LST's production chain log (lib/catalog/tier_sublst
+        # Ctx.chain_log, chain_log_refusal): sublst_catalog_chain_<SFX>.log, SFX '<LST>_B', and 'B' for 19h
         # (catalog_sublst.SFX_19H_LEGACY)
         'catalog:sublst:rebuild': tuple(f'/lustre/gh/main/exopipe_ops/sublst_catalog_chain_{x}.log'
                                         for x in [f'{h:02d}h_B' for h in range(24) if h != 19] + ['B']),
+        'catalog:sublst:tablefilter': tuple(f'/lustre/gh/main/exopipe_ops/sublst_catalog_chain_{x}.log'
+                                            for x in [f'{h:02d}h_B' for h in range(24) if h != 19] + ['B']),
     }
     # PER-HOUR PUBLISH ALLOWANCE (RULED: R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED; Gregg
     # 2026-12-14 "Both approved"): "the per-hour 10-minute and deep steps may write under production roots, each step only
