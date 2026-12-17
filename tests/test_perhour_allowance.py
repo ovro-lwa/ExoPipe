@@ -303,7 +303,8 @@ def test_a_keyed_run_never_repoints_a_path():
     def run(argv, ledger=None):
         code = ('import sys; from exopipe.phase3 import cli; from exopipe.phase3.config import CFG\n'
                 'import exopipe.phase3.steps.masters as S, exopipe.phase3.steps.search as T\n'
-                'S.run = T.run = lambda args, run: print("RAN", repr(CFG.allow_key)) or 0\n'
+                'import exopipe.phase3.steps.catalog as K\n'
+                'S.run = T.run = K.run = lambda args, run: print("RAN", repr(CFG.allow_key)) or 0\n'
                 + (f'CFG.paths.FIX_LEDGER = {ledger!r}\n' if ledger else '')    # a scratch ledger (CI has no clv15)
                 + f'sys.exit(cli.main({argv!r}))\n')
         env = dict(os.environ, NUMPY_MADVISE_HUGEPAGE='0')
@@ -342,8 +343,19 @@ def test_a_keyed_run_never_repoints_a_path():
     assert rc == 0 and "RAN 'search:sublst:gate-backfill'" in txt, (rc, txt[-600:])   # another search_sublst key: allowed
     rc, txt = run(gbf[:-3] + ['--cells', '10h_18MHz_I'] + common + ['--set', 'search_sublst.ARM=BI'])   # no --gate-backfill-write
     assert 're-point a path' not in txt and 'RAN None' in txt, (rc, txt[-600:])                          # no key: not refused
+    # PR #260 review: the frozen 10-minute rebuild's key with another arm, 19h name or label (another catalog directory
+    # under the catalog root its key opens) refuses before the step; a plain catalog override keeps the key and runs
+    reb = ['catalog', '--tier', 'sublst', '--stages', 'build,buildv', '--lsts', '10h']
+    assert backfill_key_of(reb) == 'catalog:sublst:rebuild'
+    for s in (['--set', 'catalog_sublst.ARM=A'], ['--set', 'catalog_sublst.SFX_19H_LEGACY=False'],
+              ['--set', 'catalog_sublst.LABEL=SLST{hh}BI']):
+        rc, txt = run(reb + common + s)
+        assert rc == 2 and 're-point a path' in txt and 'RAN' not in txt, (s, rc, txt[-600:])
+    rc, txt = run(reb + common + ['--set', 'catalog_sublst.PERTIE_SHARDS=5'])
+    assert rc == 0 and "RAN 'catalog:sublst:rebuild'" in txt, (rc, txt[-600:])
     assert set(CLI.KEYED_LOCATION_KEYS) == {'search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'search_sublst.RUN_LABEL',
-                                            'search.RUN_LABEL'}
+                                            'search.RUN_LABEL', 'catalog_sublst.ARM', 'catalog_sublst.SFX_19H_LEGACY',
+                                            'catalog_sublst.LABEL'}
     # --out: a keyed run's records go where the chain's step writes them (its default) or into scratch, never into another
     # directory of the roots its key opens (here the cell tree)
     for form in (admit, backfill):

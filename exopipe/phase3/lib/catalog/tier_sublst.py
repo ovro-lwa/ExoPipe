@@ -2716,14 +2716,14 @@ def run(args, run):
             print(f'  --from {sel[0]}: needs the record {prev} done (now: {"missing" if r is None else r.get("status")}) '
                   f'and its outputs unchanged')
         return 0
-    env_leaks(LEAKY_ENV)
-    restored = check_from(ctx.U, ctx.unit, chain, first, ctx.recdir, IN_PLACE) if first > 0 else []
-    why = chain_log_refusal(ctx)
+    why = chain_log_refusal(ctx)          # before any write of the run (check_from may restore outputs)
     if why:
         with run.unit(f'{ctx.unit}.{sel[0]}', tier=TIER, lst=ctx.lst, arm=ctx.arm, stage=sel[0],
                       **night_meta(ctx)) as u:
             u.refuse(why)
         return None
+    env_leaks(LEAKY_ENV)
+    restored = check_from(ctx.U, ctx.unit, chain, first, ctx.recdir, IN_PLACE) if first > 0 else []
     lock = None
     if any(st in HEAVY for st in sel):
         lock = heavy_lock(ctx.lock)

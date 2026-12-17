@@ -305,9 +305,12 @@ def _names_a_path(v):
 
 
 # Config keys that choose WHERE a run writes without naming a path (a directory name or a part of one): the arm and the
-# publish subdirectory of the 10-minute tier (search_<arm>/), the run labels (Run_<label>/). A keyed run never overrides
-# one (PR #239 review: `--set search_sublst.ARM=BI` kept the key and re-pointed the backfill into search_BI).
-KEYED_LOCATION_KEYS = ('search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'search_sublst.RUN_LABEL', 'search.RUN_LABEL')
+# publish subdirectory of the 10-minute tier (search_<arm>/), the run labels (Run_<label>/), the 10-minute catalog's
+# arm, 19h name and label (catalog_<LST>_<arm>/, catalog_<arm>/). A keyed run never overrides one (PR #239 review:
+# `--set search_sublst.ARM=BI` kept the key and re-pointed the backfill into search_BI; PR #260 review: `--set
+# catalog_sublst.ARM=A` kept the rebuild key and re-pointed --out into catalog_10h_A under the opened catalog root).
+KEYED_LOCATION_KEYS = ('search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'search_sublst.RUN_LABEL',
+                       'search.RUN_LABEL', 'catalog_sublst.ARM', 'catalog_sublst.SFX_19H_LEGACY', 'catalog_sublst.LABEL')
 
 
 def keyed_path_overrides(CFG, sources_from=0):
