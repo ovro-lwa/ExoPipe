@@ -233,7 +233,13 @@ PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', 
                      # option B's adopt write (lib/search/adopt.ALLOW_KEY; R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED): the
                      # stage alone, a write requested; it opens nothing until option B step 3 enters it in
                      # paths.PRODUCTION_WRITES_ALLOWED after its check (lib/search/deep_step.adopt_stage refuses until then)
-                     'search:deep:adopt': ('search', ('--tier', 'deep', '--stages', 'adopt', '--adopt-write'))}
+                     'search:deep:adopt': ('search', ('--tier', 'deep', '--stages', 'adopt', '--adopt-write')),
+                     # the one-time rebuild of the frozen 10-minute state's builds at the current builder record version
+                     # (FINDING-20261214-PERHOUR-TENMIN-NEW-NIGHT-BLOCKED-BY-CUTOVER-BACKFILLS-ESTIMATE-CORRECTED
+                     # item 3:
+                     # the per-hour item's delta builds read builder_frozen.json version 5 only): FIRST_RUN step (4) of
+                     # lib/catalog/incremental_sublst, `catalog --tier sublst --lsts L --out F_L --stages build,buildv`
+                     'catalog:sublst:rebuild': ('catalog', ('--tier', 'sublst', '--stages', 'build,buildv'))}
 BACKFILL_FREE_ARGS = PERHOUR_FREE_ARGS + ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes')
 
 
