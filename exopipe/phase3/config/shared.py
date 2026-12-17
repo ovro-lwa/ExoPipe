@@ -23,8 +23,8 @@ class instrument(_Section):
     del _p2
 
 
-# the roots the sub-LST pages write (paths.PRODUCTION_WRITES_ALLOWED 'pages:sublst:replace'; the planned per-hour key
-# 'pages:sublst:epoch' needs the same)
+# the roots the sub-LST pages write (paths.PRODUCTION_WRITES_ALLOWED 'pages:sublst:replace' and the per-hour key
+# 'pages:sublst:epoch': the same stages and place, so the same roots)
 _PAGES_SUBLST_ROOTS = (('/fast/gh/main/phase3/sublst_pages',)
                        + tuple(f'/data07/gh/phase3/transients/Run_SLST{h:02d}B{x}'
                                for h in range(24) for x in ('', '.versions'))
@@ -130,7 +130,7 @@ class paths(_Section):
         # (lib/pages/tier_sublst.stage_place guards it before the placement). Never the cumulative run Run_SLSTB,
         # its versions, the night directories or the grouping (read only). No writer lock: --out is no versioned
         # run (cli.main takes none). The per-hour chain's pages (`pages --tier sublst --epochs <item>`, key
-        # 'pages:sublst:epoch') write the same roots but enter only after 'catalog:sublst:epoch', the chain step they
+        # 'pages:sublst:epoch', below) write the same roots and enter after 'catalog:sublst:epoch', the chain step they
         # read: the entered per-hour keys of a tier stay a prefix of its chain (tests/test_runner_not_allowed.py).
         'pages:sublst:replace': _PAGES_SUBLST_ROOTS,
         # the per-hour 10-minute catalog, entered after its scratch first-hour check passed (RESULT-20261217-PERHOUR-
@@ -142,6 +142,16 @@ class paths(_Section):
         'catalog:sublst:epoch': ('/data07/gh/phase3/transients/sublst_nights',
                                  '/data07/gh/phase3/transients/grouping_sublst',
                                  '/fast/gh/main/phase3/sublst_heavy.lock'),
+        # the per-hour 10-minute pages (`pages --tier sublst --epochs <LST>_<date>`: the pages of the night whose
+        # 'catalog:sublst:epoch' pass wrote its directory, for every hour that pass viewed), entered after its scratch
+        # check (CHECK TO CITE: /fast/gh/claude_tmp/catcheck_20261217/run_pagesep.sh, 10h_2026-12-12, every production
+        # root read-only, the placed runs a ZFS clone taken after the 10h re-place): exactly the re-place's roots. Its
+        # writes beyond the re-place's are under --out: the staged catalog view of each hour (_night/<LST>/catalog,
+        # links into the night pass's view root: lib/pages/night.stage_catalog) and what the page run carries from the
+        # earlier page run (copies, or hard links on one file system, INTO the run: night.link_blocks, link_masters).
+        # The night directories (sublst_nights), the all-nights catalogs and the earlier page runs (the placed
+        # Run_SLST<hh>B, read through their pointers) are only read.
+        'pages:sublst:epoch': _PAGES_SUBLST_ROOTS,
         # per-hour deep admission keys, entered after their scratch first-hour check passed (RESULT-20261214-PERHOUR-DEEP-
         # ADMISSION-SCRATCH-FIRST-HOUR-CHECK-PASSED: 18 cells of 10h admitted the night 2026-12-12, one admissions.csv row
         # each, 36 products with ADMITTED cards; 10h_Blue refused, no provisional master): the cell tree (paths.COADD_SB_ROOT:
@@ -210,6 +220,7 @@ class paths(_Section):
     # key 'archive:search_deep' (2026-12-15, the per-hour deep search's scratch first-hour check passed);
     # the sub-LST pages' re-place key 'pages:sublst:replace' (2026-12-17, refactor chat, with the guards of its place
     # stage); 'catalog:sublst:epoch' (2026-12-17, its scratch first-hour check passed, every production root read-only);
+    # 'pages:sublst:epoch' (2026-12-17, its scratch check with every production root read-only);
     # each other key enters in a pull request citing its passed check.
     # Planned keys and the roots each will need (the map of the pull request that added this block; every entry
     # ENTERS AFTER ITS CHECK):
@@ -261,7 +272,7 @@ class paths(_Section):
     #                           in the place target's local directory /data07/gh/phase3/transients,
     #                           Run_SLST<hh>B and Run_SLST<hh>B.versions (00h..23h) and
     #                           Run_SLSTB.versions/.coalesce (_PAGES_SUBLST_ROOTS, as the entered re-place key
-    #                           'pages:sublst:replace')              enters after 'catalog:sublst:epoch', with its check
+    #                           'pages:sublst:replace')                                          ENTERED 2026-12-17
     #   'serve:sublst:epoch'    /data07/gh/phase3/transients (--out: Run_SLSTB, the cumulative and its versions,
     #                           _records/serve; review_hub; review_lists), /lustre/gh/main/phase3/serve (the two-port
     #                           registry) + OPS file /lustre/gh/main/exopipe_ops/sublst_cumulative.log (production's merge
