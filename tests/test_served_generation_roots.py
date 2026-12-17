@@ -112,7 +112,7 @@ GEN5_SERVED = {
 GEN5_STEP = {
     'photometry.TIER_FORCED_ROOTS[LPT]': ('cutmeasure writes LPT\'s tier forced root (the next tier page build reads it, '
                                           'tier_pages.py:182); no served page shows LPT at 10 minutes or 1 hour (the served '
-                                          'site is hwj10pc)', SCU + ':1494', 'TIER_FORCED_ROOTS'),
+                                          'site is hwj10pc)', SCU + ':1516', 'TIER_FORCED_ROOTS'),
     'serve.FORCED_GENERATIONS{gen5}': ('V2 of a gen5 evaluation: the samples generation 5 measured (and G26 of a gen5 '
                                         'snapshot serve, lib/serve/forced.py:208; the served snapshot runs are gen6)',
                                        'exopipe/phase3/lib/photometry/tests.py:1230', 'FORCED_GENERATIONS'),
