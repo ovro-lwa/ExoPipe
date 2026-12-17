@@ -1017,9 +1017,15 @@ class catalog_omission(_Section):
     """deep omission for the 10-s, 1-minute and 10-minute tiers: decisions per (LST, band, night, Stokes[, tier]) from the deep
     search's refusal record and the tier's own data, and the drop of the omitted detections (lib/catalog/deep_omission.py)."""
     # ---- the deep search's record (read only)
-    REFUSALS = '/fast/gh/main/phase3/Run_P3S5/refusals'   # the merged refusal record of the deep run, one file per cell and gate,
-                                                          # each cell's rows under its newest tag (exopipe_ops p3s3_merge.py, 10-30);
-                                                          # sublst_deep_omission.py:28 (canonical; /data07/.../Run_P3S5 links here)
+    REFUSALS = '/data07/gh/phase3/transients/Run_P3S5/refusals'   # the merged refusal record of the deep run,
+                                                          # one file per cell and gate, each cell's rows under
+                                                          # its newest tag (exopipe_ops p3s3_merge.py, 10-30);
+                                                          # read through the run's POINTER path (paths.
+                                                          # TRANSIENTS_ROOT/Run_P3S5: the served version once
+                                                          # the run is versioned - serve --stages convert moves
+                                                          # the real directory /fast/gh/main/phase3/Run_P3S5 to
+                                                          # its work directory, versions._to_work); production's
+                                                          # sublst_deep_omission.py:28 names the real directory
     PROPAGATE = ('nightimage', 'epochgate', 'sanity', 'sanity_I', 'sanity_V', 'searchtier', 'beam')   # the gates that propagate;
                                                           # NOT stale_input, extraction (the deep's own processing failures, Gregg
                                                           # 'Agreed'); sublst_deep_omission.py:32

@@ -1292,10 +1292,32 @@ def tier_inputs_unreadable(tier):
     return [r for r in tier_input_roots(tier) if not (os.path.isdir(r) and os.access(r, os.R_OK | os.X_OK))]
 
 
+def tier_deep_moved():
+    """C-MOVED: (pointer, directory its writer steps read) when the deep run the tier tool reads by literal path
+    (TIER_DEEP_RUN) is not the directory the deep run's other readers read: its pointer paths.TRANSIENTS_ROOT/<name>
+    resolves (versions.reads, as steps_deep.src_run) elsewhere - after serve --tier deep --stages convert moved the real
+    directory into its work directory, the literal names a directory that is gone or was made again. None when they
+    agree, or when this host has no such pointer."""
+    from exopipe.phase3.lib.serve import versions
+    d = _cc().TIER_DEEP_RUN
+    U = os.path.join(K.cfg().paths.TRANSIENTS_ROOT, os.path.basename(os.path.normpath(d)))
+    if not os.path.lexists(U):
+        return None
+    r = versions.reads(U)
+    return None if os.path.realpath(r) == os.path.realpath(d) else (U, r)
+
+
 def gate_tier_host(tier):
     """C-HOST (review F5): an input root of the tier tool that this host cannot read refuses the tier cutouts (exit 2) - the
     tool would cut no plane and the unit would end 'no input' (exit 3), which a chain records as nothing to do. The deep run
-    is on /fast of the deep host only."""
+    is on /fast of the deep host only. C-MOVED first (tier_deep_moved): the deep run was converted, and the tool
+    still names its old real directory."""
+    moved = tier_deep_moved() if tier == 'deep' else None
+    if moved:
+        raise Refusal('C-MOVED: the deep tier cutouts read %s by literal path (photometry_tier_cutouts_20261025.py:46 '
+                      'DEEP, mirrored by photometry_cutouts.TIER_DEEP_RUN), but the deep run %s is read from %s (a '
+                      'versioned run: serve --tier deep --stages convert moved it) - the tool must name that directory '
+                      'first (an exopipe_ops change)' % (_cc().TIER_DEEP_RUN, moved[0], moved[1]))
     bad = tier_inputs_unreadable(tier)
     if bad:
         raise Refusal('C-HOST: the %s tier cutouts read %s by literal path (photometry_cutouts.TIER_DEEP_RUN / '

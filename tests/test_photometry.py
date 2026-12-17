@@ -3401,6 +3401,27 @@ def tier_review_fixes(adhoc, root, tout, out):
         rc, txt = step(['photometry', '--stages', 'cutmeasure'] + [x if x != TIER_CELL else '18h_*' for x in common]
                        + ['--tier-out', tout, '--dry-run'])
         check('... a pattern over the tool\'s cells refuses there (C-HOST)', rc == 2 and 'C-HOST' in txt, txt[-600:])
+    # ---- C-MOVED: the deep run's pointer (paths.TRANSIENTS_ROOT/<name>) read from another directory than the tool's
+    # literal - serve --tier deep --stages convert moved the real directory into R/work/<name> (lib/serve/versions.py)
+    T, name = os.path.join(TMP, 'cmoved', 'transients'), os.path.basename(cc.TIER_DEEP_RUN)
+    R = os.path.join(TMP, 'cmoved', 'fast', name + CFG.serve.RUN_VERSIONS_SUFFIX)
+    for d in (T, os.path.join(R, '20261217T000000Z', name), os.path.join(R, 'work', name)):
+        os.makedirs(d, exist_ok=True)
+    U = os.path.join(T, name)
+    with patched(CFG.paths, TRANSIENTS_ROOT=T):
+        for target, moved in ((cc.TIER_DEEP_RUN, False), (os.path.join(R, '20261217T000000Z', name), True)):
+            if os.path.lexists(U):
+                os.unlink(U)
+            os.symlink(target, U)
+            rc, txt = step(['photometry', '--stages', 'cutouts'] + common + ['--dry-run'])
+            if moved:
+                check('C-MOVED: deep tier cutouts after the conversion (the pointer names a version, its writers read '
+                      'R/work/<name>, the tool still names the old real directory) refuse (dry run, exit 2)',
+                      rc == 2 and 'C-MOVED' in txt and os.path.join(R, 'work', name) in txt, txt[-600:])
+            else:
+                check('... the pointer a link to the tool\'s directory (the deep run before the conversion): planned '
+                      '(dry run, exit 0)', rc == 0 and 'C-MOVED' not in txt and 'WOULD REFUSE' not in txt
+                      and 'cutouts.deep.%s' % TIER_CELL in txt, txt[-600:])
     with patched(cc, TIER_TENMIN_SEARCH=os.path.join(TMP, 'no_such_search_B')):
         rc, txt = step(['photometry', '--tier', 'sublst', '--stages', 'cutouts'] + common[2:] + ['--dry-run'])
         check('C-HOST: 10-minute tier cutouts where the 10-minute search root is not readable refuse (dry run, exit 2)',

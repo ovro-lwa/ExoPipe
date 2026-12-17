@@ -74,6 +74,7 @@ os.environ.setdefault('NUMPY_MADVISE_HUGEPAGE', '0')
 os.environ.setdefault('EXOPIPE3_SITE', '/lustre/gh/main/exopipe_ops/exopipe3_site.py')
 SCRATCH = '/tmp/exopipe3_tests_deep_omission'
 OPS = '/lustre/gh/main/exopipe_ops'
+DEEP_RUN_POINTER = {'/fast/gh/main/phase3/Run_P3S5/refusals': '/data07/gh/phase3/transients/Run_P3S5/refusals'}
 TAG, OLD = '20261006T000000', '20261001T000000'
 NIGHTS = ['2025-01-0%d' % i for i in range(1, 9)]
 SUBBANDS = ('18MHz', '23MHz', '27MHz', '46MHz', '55MHz')
@@ -461,7 +462,11 @@ def test_drift():
     c = C.catalog_omission
     assert tuple(c.PROPAGATE) == tuple(PDO.PROPAGATE), (c.PROPAGATE, PDO.PROPAGATE)
     assert {g: list(v) for g, v in C.instrument.SUBBAND_BANDS.items()} == PDO.GROUPS
-    assert c.SIGMA == PDO.SIGMA and c.REFUSALS == PDO.REFUSALS and c.TENMIN_FRAME_RMS == PDO.FRAME_RMS
+    assert c.SIGMA == PDO.SIGMA and c.TENMIN_FRAME_RMS == PDO.FRAME_RMS
+    # the one recorded departure: the port reads the deep record through the run's POINTER, production's
+    # sublst_deep_omission.py:28 names the real directory that serve --tier deep --stages convert moves (flagged: an
+    # exopipe_ops change); any other difference is drift
+    assert c.REFUSALS == DEEP_RUN_POINTER.get(PDO.REFUSALS, PDO.REFUSALS), (c.REFUSALS, PDO.REFUSALS)
     assert tuple(c.SNAPSHOT_TIERS) == tuple(SDO.TIERS) and C.paths.SNAPSHOT_FLEET_OUT == SDO.PROTO
     assert os.path.join(C.paths.SUBLST_ROOT) == PDO.SL and C.paths.TRANSIENTS_ROOT == PDO.RUNS
     src_s = _ops_src('snapshot_deep_omission.py')
@@ -2098,6 +2103,66 @@ def test_injected_record():
     assert not os.path.exists(os.path.join(root, 'cli_out', 'deep_omission.csv'))
 
 
+def test_record_one_version():
+    """G1b: the refusal record read through the deep run's pointer is read from ONE version - run_snapshot
+    (decide_snapshot, which the snapshot view's G-V8 re-decision calls too) and tenmin_table (run_tenmin, the 10-minute
+    cumulative build) refuse when the run directory holding the record was switched while they read it (a publish or the
+    conversion of the deep run: a new link, lib/serve/versions.switch), and decide as before when it was not; the
+    configured record names the run's pointer (paths.TRANSIENTS_ROOT/Run_P3S5/refusals), never the real directory
+    /fast/gh/main/phase3/Run_P3S5 that serve --tier deep --stages convert moves."""
+    from exopipe.phase3.core.record import Refusal
+    DO, C = _DO(), _cfg()
+    assert C.catalog_omission.REFUSALS == os.path.join(C.paths.TRANSIENTS_ROOT, 'Run_P3S5', 'refusals'), \
+        C.catalog_omission.REFUSALS
+    sroot, srdir, proto, runs = snapshot_world('one_version', seed=5)
+    root, rdir, sl, tr, frms = tenmin_world('one_version_tenmin')
+    vids = ('20261217T000000Z', '20261217T010000Z')
+    U = os.path.join(root, 'pointer', 'Run_V')
+    os.makedirs(os.path.dirname(U))
+
+    def place(src):
+        vs = [os.path.join(root, 'Run_V.versions', v, 'Run_V') for v in vids]
+        for v in vs:
+            shutil.rmtree(v, ignore_errors=True)
+            shutil.copytree(src, os.path.join(v, 'refusals'))
+        if os.path.lexists(U):
+            os.unlink(U)
+        os.symlink(vs[0], U)
+        return vs
+    real = DO.load_refusals
+
+    def switching(vs):
+        def f(*a, **k):
+            os.symlink(vs[1], U + '.new')
+            os.replace(U + '.new', U)                  # the switch: a new link in one rename
+            DO.load_refusals = real
+            return real(*a, **k)
+        return f
+    ur = os.path.join(U, 'refusals')
+    cases = (('run_snapshot', srdir, lambda o: DO.run_snapshot(runs, os.path.join(sroot, o), rdir=ur, proto=proto)),
+             ('tenmin_table', rdir, lambda o: DO.tenmin_table(['05h', '06h'], os.path.join(root, o + '.csv'), rdir=ur,
+                                                              frame_rms=frms)))
+    with Patch((C.paths, 'SUBLST_ROOT', sl), (C.paths, 'TRANSIENTS_ROOT', tr)):
+        for what, src, fn in cases:
+            vs = place(src)
+            fn(what + '_ok')                           # not switched: decided
+            vs = place(src)
+            DO.load_refusals = switching(vs)
+            try:
+                fn(what + '_switched')
+                raise AssertionError(f'{what}: a record switched while it was read was used')
+            except Refusal as e:
+                assert 'G1b' in str(e) and U in str(e) and vs[1] in str(e), (what, str(e))
+            finally:
+                DO.load_refusals = real
+    assert os.path.exists(os.path.join(sroot, 'run_snapshot_ok', 'deep_omission.csv'))
+    assert os.path.exists(os.path.join(root, 'tenmin_table_ok.csv'))
+    assert not os.path.exists(os.path.join(sroot, 'run_snapshot_switched'))
+    assert not os.path.exists(os.path.join(root, 'tenmin_table_switched.csv'))
+    st = DO.record_stamp(srdir)                        # a plain directory: its stamp never changes
+    DO.record_unmoved(st, 'a plain record')
+
+
 def test_stage():
     """`exopipe3 catalog --tier snapshot|sublst --stages omit` through the step: records, classes, refusal on a missing record."""
     import argparse
@@ -2209,7 +2274,7 @@ def test_real_one_lst():
 TESTS = [test_production_pin, test_drift, test_snapshot, test_tenmin, test_tenmin_append_night, test_tenmin_window_status, test_tenmin_rejudge, test_serve_build, test_serve_build_merge,
          test_gates, test_content,
          test_kept_product, test_stage, test_refusals_override, test_pending_values, test_production_bugs_pinned,
-         test_injected_record, test_real_one_lst]
+         test_injected_record, test_record_one_version, test_real_one_lst]
 
 
 def main(argv):
