@@ -16,6 +16,12 @@ class notify(_Section):
     # "I want an email for every hour. 211 emails is not a problem". The recipients are Phase 2's list.
     # --set notify.SEND=False writes the email (<out>/notify/<item>.eml, .html) instead of sending it.
     SEND = True
+    # HELD until every step is allowed: Gregg 2026-12-17, after reading the chain section of an hour's email (17 of 25
+    # steps not yet allowed to write production): "there's no point sending the emails until all of these steps are
+    # ready". While a writer step of the per-hour chain may not write production in the code the email runs in
+    # (cli.epoch_steps_not_allowed), or the hour's chain record names a step not allowed, the email is written to
+    # <out>/notify/<item>.eml and .html and NOT sent; the hour's retry once the keys have entered sends it.
+    HOLD_UNTIL_ALL_STEPS_ALLOWED = True
     TOP_N = 10                                                   # transient candidates listed per Stokes (V first, then I)
     OUT_ROOT = '/lustre/gh/main/exopipe_ops/status_reports'      # <out>/notify/<item>_highlights.html (one small file per hour)
     # The served review pages (two-port server): the registry gives each page's run directory, catalog directory and code.

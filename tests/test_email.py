@@ -725,7 +725,7 @@ def test_one_email_carries_the_deferred_wideband_report():
              (agg, 'post_to_slack', lambda *a, **k: slack.append(a)),
              (phase2_config, 'SECRETS_FILE', os.path.join(d, 'no_secrets.json'))]
     old = [(m, k, getattr(m, k)) for m, k, _ in stubs]
-    cfg_old = (CFG.paths.PHASE1_ROOT, CFG.notify.SEND)
+    cfg_old = (CFG.paths.PHASE1_ROOT, CFG.notify.SEND, CFG.notify.HOLD_UNTIL_ALL_STEPS_ALLOWED)
     try:
         for m, k, v in stubs:
             setattr(m, k, v)
@@ -736,7 +736,9 @@ def test_one_email_carries_the_deferred_wideband_report():
         p1_run = os.path.join(d, 'phase1', '04h', '2024-12-19', 'Run_20260527_120000')
         rec, name = _wideband_record(p1_run)
         assert name == wideband.DEFERRED_EMAIL_FILE and os.path.isfile(rec), (name, rec)
+        # the hold (test_notify_holds_the_email_until_every_chain_step_is_allowed) off: this test is about what is sent
         CFG.paths.PHASE1_ROOT, CFG.notify.SEND = os.path.join(d, 'phase1'), True
+        CFG.notify.HOLD_UNTIL_ALL_STEPS_ALLOWED = False
         argv = ['notify', '--epochs', '04h_2024-12-19', '--phase2-run', rd, '--cores', 'none']
         rc = cli.main(argv + ['--out', os.path.join(d, 'out1')])
         assert rc == 0, rc
@@ -768,7 +770,80 @@ def test_one_email_carries_the_deferred_wideband_report():
     finally:
         for m, k, v in old:
             setattr(m, k, v)
-        CFG.paths.PHASE1_ROOT, CFG.notify.SEND = cfg_old
+        CFG.paths.PHASE1_ROOT, CFG.notify.SEND, CFG.notify.HOLD_UNTIL_ALL_STEPS_ALLOWED = cfg_old
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_notify_holds_the_email_until_every_chain_step_is_allowed():
+    """Gregg 2026-12-17: "there's no point sending the emails until all of these steps are ready". notify writes the
+    email under <out>/notify/ and sends nothing while a writer step of the per-hour chain may not write production
+    (cli.epoch_steps_not_allowed) or the hour's chain record names a step not allowed; it sends once neither holds."""
+    from exopipe.common import phase2_config
+    from exopipe.phase2 import phase2_science_agg as agg
+    from exopipe.phase3 import cli
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.lib.notify import qa, sources
+    item = '04h_2024-12-19'
+    d = tempfile.mkdtemp(prefix='test_email_hold_', dir=os.environ.get('TMPDIR'))
+    sent = []
+
+    class FakeSMTP:
+        def __init__(self, *a, **k):
+            pass
+
+        def send_message(self, msg):
+            sent.append(msg.as_bytes())
+
+        def quit(self):
+            pass
+    stubs = [(sources, 'targets', lambda item, C: ([], 'no target detections (stub)', [])),
+             (sources, 'transients', lambda item, C, n: ([], 0, {}, [])),
+             (qa, 'phase3_percentiles', lambda item, C: ('', [])),
+             (qa, 'ionosphere_rank', lambda rd, item, C, out: ({}, [])),
+             (agg.smtplib, 'SMTP', FakeSMTP),
+             (agg, 'post_to_slack', lambda *a, **k: None),
+             (phase2_config, 'SECRETS_FILE', os.path.join(d, 'no_secrets.json'))]
+    old = [(m, k, getattr(m, k)) for m, k, _ in stubs]
+    cfg_old = (CFG.paths.PHASE1_ROOT, CFG.notify.SEND, CFG.notify.HOLD_UNTIL_ALL_STEPS_ALLOWED,
+               CFG.paths.PRODUCTION_WRITES)
+    try:
+        for m, k, v in stubs:
+            setattr(m, k, v)
+        # the keys of this commit: the 10-minute catalog has entered, the pages of a night not yet
+        held = cli.epoch_steps_not_allowed(item)
+        assert ('pages --tier sublst', 'pages:sublst:epoch') in held and all(k for _n, k in held), held
+        assert not any(n == 'catalog --tier sublst' for n, _k in held), held
+        rd = _run_dir(os.path.join(d, 'phase2'))
+        CFG.paths.PHASE1_ROOT, CFG.notify.SEND = os.path.join(d, 'phase1'), True
+        recs = {}
+        for name, statuses in (('done', ['done', 'done']), ('na', ['done', 'not-allowed'])):
+            recs[name] = os.path.join(d, f'{name}.json')
+            with open(recs[name], 'w') as f:
+                json.dump({'status': statuses[-1], 'chain_status': statuses[-1], 'log': os.path.join(d, 'x.log'),
+                           'steps': [{'step': i, 'argv': ['search', '--tier', 'deep'], 'status': s}
+                                     for i, s in enumerate(statuses)]}, f)
+        argv = ['notify', '--epochs', item, '--phase2-run', rd, '--cores', 'none']
+
+        def run(rec, out):
+            rc = cli.main(argv + ['--chain-record', recs[rec], '--out', os.path.join(d, out)])
+            assert rc == 0, rc
+            return os.path.isfile(os.path.join(d, out, 'notify', f'{item}.eml'))
+        # a step not yet allowed in this code: held (written, nothing sent), even for a done chain record
+        assert run('done', 'out1') and sent == [], len(sent)
+        # every step allowed (production writes on): sent
+        CFG.paths.PRODUCTION_WRITES = True
+        assert cli.epoch_steps_not_allowed(item) == []
+        assert not run('done', 'out2') and len(sent) == 1, len(sent)
+        # ... but the hour's record naming a step not allowed holds it (a retry that did not reach that step)
+        assert run('na', 'out3') and len(sent) == 1, len(sent)
+        # the hold off: sent whatever the keys and the record
+        CFG.paths.PRODUCTION_WRITES, CFG.notify.HOLD_UNTIL_ALL_STEPS_ALLOWED = False, False
+        assert not run('na', 'out4') and len(sent) == 2, len(sent)
+    finally:
+        for m, k, v in old:
+            setattr(m, k, v)
+        (CFG.paths.PHASE1_ROOT, CFG.notify.SEND, CFG.notify.HOLD_UNTIL_ALL_STEPS_ALLOWED,
+         CFG.paths.PRODUCTION_WRITES) = cfg_old
         shutil.rmtree(d, ignore_errors=True)
 
 

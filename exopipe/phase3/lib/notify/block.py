@@ -68,6 +68,21 @@ def table(columns, rows):
     return TABLE.format(head=head, rows=body)
 
 
+def record_not_allowed(record_path):
+    """The steps the hour's chain record holds as not allowed to write production (any attempt's entry, in step order:
+    a later step a retry did not reach keeps its earlier not-allowed status, and its products lack the hour), as labels.
+    No record (an email built outside the chain): []. An unreadable record: ['the chain record is unreadable']."""
+    if not record_path:
+        return []
+    try:
+        with open(record_path) as f:
+            rec = json.load(f)
+    except (OSError, ValueError):
+        return ['the chain record is unreadable']
+    from exopipe.phase3.core.runner import step_label
+    return [step_label(s.get('argv')) for s in rec.get('steps') or [] if s.get('status') == 'not-allowed']
+
+
 def chain_summary(record_path):
     """One sentence on the hour's Phase 3 chain from the runner's item record (runner.CHAIN_FINALLY passes its path):
     the outcome and, for a chain that did not finish, the step that stopped it; every cell a step refused while the chain
