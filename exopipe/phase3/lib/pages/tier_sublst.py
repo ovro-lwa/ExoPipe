@@ -11,7 +11,8 @@ this tier (every block renders every publish, as today: sublst_pages_build.sh:9 
 
 Stages (core.legacy.run, site PYTHON['default'], code from a VERIFIED FROZEN TREE - gate P16, pages_sublst.CODE_PINNED):
   prep   sublst_pages_prep.py <ARM> P (SUBLST_LST=<LST>) after rm -rf P; then P/parent_catalogs -> <root>/parent_catalogs_<LST>
-         (production's, under --sublst-catalog-frozen too: PR-3 re-review)
+         (production's, under --sublst-catalog-frozen too: PR-3 re-review). Under a production root the hour is refused
+         before P is written when the out root's file system lacks room for it (gate_staging_space)
   input  p3t_pages_input.py P
   build  build_tenmin_pages.py P/source_catalogs/tenmin_selection_<K>.csv P <s> <n>, every shard of every set at once
          (SUBLST_SEARCH_ROOT, SUBLST_LOO_MASTER_DIR=P/loo_masters); a set whose selection holds only its header is skipped
@@ -21,8 +22,10 @@ Stages (core.legacy.run, site PYTHON['default'], code from a VERIFIED FROZEN TRE
          run's own against the catalog prep read (catalog_read), sealed, the pointer switched; production: rsync -a
          --delete P/ <target>/ in place). A LOCAL target only: on the review host the target is its local directory
          (place_target), written only where the run's allowance key opens it; elsewhere the review-host copy is
-         refused. Under a production root only a run of every set is placed (missing_sets). The pages of a night then
-         remove the hour's staging - P and its staged catalog view - once the place passed (remove_staging)
+         refused. Under a production root only a run of every set is placed (missing_sets), and only one this
+         invocation made whole: prep, input, build and the index of every set (an earlier stage record is not enough).
+         The pages of a night then remove the hour's staging - P and its staged catalog view - once the place passed
+         (remove_staging; its paths are checked before the place: guard_staging)
 THE FROZEN CATALOGS (--sublst-catalog-frozen, with --lsts): prep reads each hour's frozen all-nights catalog of
 `catalog --tier sublst` and that build's reference tie in place of the production hour's (frozen_catalogs): the
 one-time re-place of the page runs (cli.PERHOUR_BACKFILLS 'pages:sublst:replace').
@@ -403,6 +406,7 @@ def stage_prep(c, run, done, lst):
         u.add_input(loc)
         if S.FRESH_RUN_DIR and os.path.lexists(P):
             shutil.rmtree(P)                                   # sublst_publish_lst.sh:27
+        gate_staging_space(c, u, lst, P)                       # before P is written (its earlier run gone: not counted)
         os.makedirs(os.path.join(P, 'logs'), exist_ok=True)
         if base:
             # the earlier run's leave-one-out window Masters (the script writes only those the run does not hold)
@@ -646,6 +650,7 @@ def stage_index(c, run, done, lst, K):
         gate_code(c, u)
         u.meta['test_ctx'] = {'roots': c.roots, 'tier': TIER}
         if not has_sel(P, K):
+            done[name] = 'no-input'                            # this invocation ran it: nothing to index (stage_place)
             raise common.NoInput(f'{lst} {K}: no selected source')
         common.prerequisite(run, done, f'{lst}:build')
         pin = os.path.join(P, 'source_catalogs', f'pages_input_{K}.csv')
@@ -700,8 +705,10 @@ def page_run_check(run, cat_dir):
 
 
 def _page_run_output(u, U, sw, cat_dir):
-    """The placed run U as the unit's output of class sublst_page_run, with ``cat_dir`` (catalog_read) as its context,
-    so --resume and verify compare with the catalog prep read too. Its content tests are the seal's (page_run_check,
+    """The placed run U as the unit's output of class sublst_page_run, with ``cat_dir`` (catalog_read) as its recorded
+    context, so a re-test of the recorded output (core.record.resume_check passes the context back) compares with the
+    catalog prep read too; this tier calls no resume check - it runs every stage of an hour on every invocation,
+    --resume skipping none - so nothing in it re-tests the record. Its content tests are the seal's (page_run_check,
     keyed by the version's manifest sha256 in place_version) when the version still holds that record and its run that
     manifest's files, sizes and modification times (versions.unchanged); else they run again (add_output)."""
     from exopipe.phase3.lib.serve import versions
@@ -801,6 +808,84 @@ def missing_sets(c):
     return [K for K in all_sets() if K not in c.sets]
 
 
+def unmade(done, lst):
+    """The units of hour ``lst`` this invocation did not complete (``done``: 'done', or 'no-input' for the index of a
+    set with no selected source): prep, input, build and the index of every set (all_sets). A placement under a
+    production root refuses unless it is empty (stage_place; PR #264 review: --stages or pages.STAGES without a stage,
+    pages.SUBLST_INDEX_ORDER without a set, or an earlier invocation's done record would place a version with no
+    pages or no index)."""
+    want = [f'{lst}:{s}' for s in ('prep', 'input', 'build')] + [f'{lst}:index:{K}' for K in all_sets()]
+    return [n for n in want if n not in done]
+
+
+def target_run(c, P):
+    """The local run directory the place stage places P as (place_target, P's run name appended as stage_place appends
+    it), or None: no target, or the review host's host:path."""
+    target, _why = place_target(c, P)
+    if not target or ':' in target.split('/')[0]:
+        return None
+    t = target.rstrip('/')
+    return t if os.path.basename(t) == os.path.basename(P) else os.path.join(t, os.path.basename(P))
+
+
+def free_bytes(path):
+    """(bytes free to this user on the file system of ``path``, the directory asked: ``path`` or its nearest existing
+    parent)."""
+    d = os.path.abspath(path)
+    while not os.path.isdir(d) and os.path.dirname(d) != d:
+        d = os.path.dirname(d)
+    st = os.statvfs(d)
+    return st.f_bavail * st.f_frsize, d
+
+
+def staging_space(c, P):
+    """None when neither the out root nor the place target (target_run) is under a production root; else dict(free,
+    path, need, base, how, margin): the bytes free on the out root's file system, and those the hour needs - its base
+    run (the size VERSION.json records of the version the target serves now: a placed run is P copied; else
+    pages_sublst.STAGING_EST_BYTES) plus pages_sublst.STAGING_MIN_FREE_BYTES."""
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.lib.serve import versions
+    S = common.CFG().pages_sublst
+    U = target_run(c, P)
+    if not (CFG.production_root_of(c.out) or (U and CFG.production_root_of(U))):
+        return None
+    v = versions.served(U) if U else None
+    rec = (v.record() or {}) if v else {}
+    n = rec.get('n_bytes')
+    if v and rec.get('state') == 'sealed' and isinstance(n, int) and n >= 0:
+        base, how = n, f'the served version {v.vid} of {U} (VERSION.json n_bytes)'
+    else:
+        why = ('no local place target' if not U else f'{U} serves no version' if not v else
+               f'the record of version {v.vid} of {U} is no sealed one with its size')
+        base, how = S.STAGING_EST_BYTES, f'pages_sublst.STAGING_EST_BYTES ({why})'
+    free, d = free_bytes(c.out)
+    return dict(free=free, path=d, need=base + S.STAGING_MIN_FREE_BYTES, base=base, how=how,
+                margin=S.STAGING_MIN_FREE_BYTES)
+
+
+def gate_staging_space(c, u, lst, P):
+    """THE STAGING SPACE GATE (refactor chat 2026-12-17, PR #264 review): a pass that does not place an hour keeps the
+    hour's staging run (the diagnosis; remove_staging), ~40 GB, so failing passes would fill the out root's file
+    system hour by hour. Under a production root (staging_space) the hour REFUSES before its page run is written when
+    that file system has less free than the hour's base run plus pages_sublst.STAGING_MIN_FREE_BYTES; the refusal
+    names the bytes free, the bytes needed and the path. stage_prep calls it after removing the hour's own earlier
+    page run (FRESH_RUN_DIR), so that run is not counted twice. The figures go into the unit's meta
+    ('staging_space')."""
+    sp = staging_space(c, P)
+    if sp is None:
+        u.meta['staging_space'] = dict(checked=False, why='neither the out root nor the place target is under a '
+                                                          'production root')
+        return
+    u.meta['staging_space'] = dict(path=sp['path'], free_bytes=sp['free'], need_bytes=sp['need'],
+                                   base_bytes=sp['base'], base=sp['how'], margin_bytes=sp['margin'])
+    if sp['free'] < sp['need']:
+        raise common.Refusal(f'P17 staging space, {lst}: {sp["free"]} bytes ({sp["free"] / 2 ** 30:.1f} GiB) free on '
+                             f'the file system of {sp["path"]}; {sp["need"]} bytes ({sp["need"] / 2 ** 30:.1f} GiB) '
+                             f'needed: the base run, {sp["base"]} bytes ({sp["how"]}), plus '
+                             f'pages_sublst.STAGING_MIN_FREE_BYTES {sp["margin"]} - nothing of the hour\'s page run '
+                             f'written')
+
+
 def stage_place(c, run, done, lst):
     from exopipe.phase3.config import CFG
     name = f'{lst}:place'
@@ -825,6 +910,13 @@ def stage_place(c, run, done, lst):
             raise common.Refusal(f'P17 place: {tgt} is a served run of every set {all_sets()}; this run built '
                                  f'{list(c.sets)} (--stokes / --sets), so the placed version would serve no pages of '
                                  f'{missing} - a placement under a production root builds every set')
+        short = unmade(done, lst)
+        if CFG.production_root_of(tgt) and short:
+            raise common.Refusal(f'P17 place: {tgt} is under the production root {CFG.production_root_of(tgt)}; this '
+                                 f'invocation did not complete {short} - a placement under a production root places '
+                                 f'only a page run this invocation made whole (prep, input, build and the index of '
+                                 f'every set; an earlier stage record is not enough: --stages, pages.STAGES, '
+                                 f'pages.SUBLST_INDEX_ORDER)')
         cat = catalog_read(c, lst)
         u.meta['catalog_read'] = cat
         if os.path.basename(tgt) != run_name:
@@ -840,6 +932,7 @@ def stage_place(c, run, done, lst):
             versions._guard(slot.d, 'the coalescing slot')
         except versions.Refusal as e:
             raise common.Refusal(f'P17 place: {e}') from e
+        guard_staging(c, lst, P)            # before any write: no refusal of the staging after the switch
         os.makedirs(os.path.dirname(tgt), exist_ok=True)
         sw = place_version(u, P, tgt, f'pages --tier sublst {name}', cat)
         _page_run_output(u, tgt, sw, cat)
@@ -865,18 +958,53 @@ def _tree_bytes(path):
     return n, size, freed
 
 
+def _staging(c, lst, P):
+    """[(path, its path under the out root, problem or None)] of the hour's staging that exists: P and its staged
+    catalog view (<out>/NIGHT_STAGING). A problem when a path is not that directory directly under the out root: a
+    link, a link on the way, another name, another root."""
+    out = os.path.realpath(c.out)
+    rows = []
+    for p, rx, name in ((P, STAGING_RUN, common.CFG().pages.RUN_DIR['sublst'].format(hh=lst[:2])),
+                        (os.path.join(c.out, common.CFG().pages_sublst.NIGHT_STAGING.format(lst=lst)), STAGING_CATALOG,
+                         None)):
+        if not os.path.lexists(p):
+            continue
+        rel = os.path.relpath(os.path.abspath(p), os.path.abspath(c.out))
+        ok = (rx.fullmatch(rel) and (not name or rel == name) and not os.path.islink(p) and os.path.isdir(p)
+              and os.path.realpath(p) == os.path.join(out, rel))
+        rows.append((p, rel, None if ok else (
+            f'{p} is not the {"page run" if name else "staged catalog"} directory {rx.pattern} directly under the out '
+            f'root {out} (a link, a link on the way, another name or root)')))
+    return rows
+
+
+def guard_staging(c, lst, P):
+    """BEFORE THE PLACE (stage_place; PR #264 review): in the pages of a night, REFUSES - nothing placed - when the
+    staging remove_staging removes once the place passed is not the hour's own (_staging), so that no refusal of it can
+    come after the switch. Outside the pages of a night the staging is kept: nothing checked."""
+    if not c.night_dir:
+        return
+    bad = [w for _p, _r, w in _staging(c, lst, P) if w]
+    if bad:
+        raise common.Refusal(f'P17 place, {lst}: the staging this place removes once it passed is not the hour\'s own: '
+                             f'{"; ".join(bad)} - nothing placed')
+
+
 def remove_staging(c, u, lst, P, U, sw):
     """THE STAGING OF A NIGHT'S HOUR AFTER ITS PLACE (refactor chat 2026-12-17, PR-5): one night pass leaves ~40 GB per
     viewed hour under the out root (P: the carried leave-one-out Masters are copied, not linked, across file
     systems), 16 hours of 10h_2026-12-12 ~640 GB on /fast. Once the place switched U to a version sealed with every
     check passed and the unit's own content tests passed, nothing reads P or the staged catalog view
-    (<out>/NIGHT_STAGING) again: the next pass of the hour removes both before it reads anything (stage_prep:
-    FRESH_RUN_DIR; night.stage_catalog) and carries from the placed run (NIGHT_BASE_RUNS); serve reads the placed runs
-    (serve.RUN_ROOT_KEY); --resume finds P's outputs missing and runs the hour from prep. Both are removed here, each
-    path with its file count and bytes in the unit's meta ('staging'). KEPT, with the reason: outside the pages of a
-    night (the re-place driver deletes its staging run itself after its own content test, asserting it is there) and
-    after a place that did not pass (the diagnosis). REFUSES, nothing removed, when a path is
-    not that directory directly under the out root: a link, or a link on the way, another name, another root."""
+    (<out>/NIGHT_STAGING) again: the tier runs every stage of an hour on every invocation (it calls no resume check, so
+    --resume skips no unit of it and no later invocation reads an earlier one's P); the next pass of the hour removes
+    both before it reads anything (stage_prep: FRESH_RUN_DIR; night.stage_catalog) and carries from the placed run
+    (NIGHT_BASE_RUNS); serve reads the placed runs (serve.RUN_ROOT_KEY). Both are removed here, each path with its file
+    count and bytes in the unit's meta ('staging': removed). KEPT, with the reason ('staging': kept, why): outside the
+    pages of a night (the re-place driver deletes its staging run itself after its own content test, asserting it is
+    there), after a place that did not pass (the diagnosis), and when a path is no longer the hour's own directory
+    under the out root (guard_staging checked it before the place); after a removal that failed (OSError) the paths
+    left are kept ('staging': kept, why, and what was removed), with a note. Never a refusal or an error: the place
+    stands either way."""
     if not c.night_dir:
         u.meta['staging'] = dict(kept=P, why='not the pages of a night')
         return None
@@ -897,31 +1025,30 @@ def remove_staging(c, u, lst, P, U, sw):
         u.meta['staging'] = dict(kept=P, why='; '.join(why))
         u.note(f'staging run {P} kept: the place did not pass ({"; ".join(why)[:600]})')
         return None
-    out = os.path.realpath(c.out)
-    paths = ((P, STAGING_RUN, common.CFG().pages.RUN_DIR['sublst'].format(hh=lst[:2])),
-             (os.path.join(c.out, common.CFG().pages_sublst.NIGHT_STAGING.format(lst=lst)), STAGING_CATALOG, None))
-    todo = []
-    for p, rx, name in paths:
-        rel = os.path.relpath(os.path.abspath(p), os.path.abspath(c.out))
-        if not os.path.lexists(p):
-            continue
-        if (not rx.fullmatch(rel) or (name and rel != name) or os.path.islink(p) or not os.path.isdir(p)
-                or os.path.realpath(p) != os.path.join(out, rel)):
-            what = 'page run' if name else 'staged catalog'
-            raise common.Refusal(f'P17 staging removal, {lst}: {p} is not the {what} directory {rx.pattern} '
-                                 f'directly under the out root {out} (a link, a link on the way, another name or '
-                                 f'root) - nothing removed; the place of {U} stands (version {v.vid})')
-        todo.append((p, rel))
+    rows = _staging(c, lst, P)
+    bad = [w for _p, _r, w in rows if w]
+    if bad:                                     # changed since guard_staging passed it, before the place
+        u.meta['staging'] = dict(kept=P, why='; '.join(bad), version=v.vid)
+        u.note(f'staging kept, changed since its check before the place: {"; ".join(bad)[:600]}; the place of {U} '
+               f'stands (version {v.vid})')
+        return None
     removed = []
-    for p, rel in todo:
-        n, size, freed = _tree_bytes(p)
-        shutil.rmtree(p)
-        removed.append(dict(path=p, files=n, bytes=size, freed_bytes=freed))
-        if rel != os.path.basename(rel):
-            try:
-                os.rmdir(os.path.dirname(p))                    # <out>/_night/<LST>, when nothing else is in it
-            except OSError:
-                pass
+    try:
+        for p, rel, _w in rows:
+            n, size, freed = _tree_bytes(p)
+            shutil.rmtree(p)
+            removed.append(dict(path=p, files=n, bytes=size, freed_bytes=freed))
+            if rel != os.path.basename(rel):
+                try:
+                    os.rmdir(os.path.dirname(p))                # <out>/_night/<LST>, when nothing else is in it
+                except OSError:
+                    pass
+    except OSError as e:
+        left = [p for p, _r, _w in rows if os.path.lexists(p)]
+        u.meta['staging'] = dict(kept=left, why=f'removal failed: {str(e)[:600]}', removed=removed, version=v.vid)
+        u.note(f'staging removal failed after the place passed ({str(e)[:300]}); left {left}; the place of {U} stands '
+               f'(version {v.vid})')
+        return removed
     u.meta['staging'] = dict(removed=removed, version=v.vid)
     u.note('staging removed after the place passed: ' + '; '.join(
         f'{r["path"]} ({r["files"]} files, {r["bytes"] / 1e9:.1f} GB, {r["freed_bytes"] / 1e9:.1f} GB freed)'
@@ -1028,6 +1155,20 @@ def dry_run(c, run_):
         print(f'    gate P12/P13 required files: {"present" if not miss else "MISSING " + str(miss)}')
         if miss and 'prep' in c.stages:
             refuse.append(f'{lst}: P12/P13 {miss}')
+        sp = staging_space(c, P) if 'prep' in c.stages else None
+        if 'prep' in c.stages and sp is None:
+            print('    gate staging space: not checked (neither the out root nor the place target is under a '
+                  'production root)')
+        elif sp:                                 # prep removes the hour's earlier page run first (FRESH_RUN_DIR)
+            old = _tree_bytes(P)[2] if S.FRESH_RUN_DIR and os.path.isdir(P) and not os.path.islink(P) else 0
+            ok = sp['free'] + old >= sp['need']
+            print(f'    gate staging space: {(sp["free"] + old) / 2 ** 30:.1f} GiB free on {sp["path"]} once prep '
+                  f'removed the earlier page run ({old / 2 ** 30:.1f} GiB of it); {sp["need"] / 2 ** 30:.1f} GiB '
+                  f'needed (the base run, {sp["how"]}, plus pages_sublst.STAGING_MIN_FREE_BYTES)'
+                  + ('' if ok else ' - WOULD REFUSE'))
+            if not ok:
+                refuse.append(f'{lst}: P17 staging space: {sp["free"] + old} bytes free on {sp["path"]}, '
+                              f'{sp["need"]} needed')
         for K in c.sets:
             n = common.CFG().pages.SUBLST_PAGE_SHARDS[K]
             print(f'    build {K}: {c.shards or n} shards of build_tenmin_pages.py (tenmin_selection_{K}.csv written by input)')
@@ -1073,9 +1214,22 @@ def dry_run(c, run_):
                                  f'every set)' if miss else ' (every set)'))
                         if miss:
                             refuse.append(f'{lst}: P17 place builds only {list(c.sets)}: no pages of {miss}')
+                        order = common.CFG().pages.SUBLST_INDEX_ORDER
+                        gap = [st for st in ('prep', 'input', 'build', 'index') if st not in c.stages]
+                        gap += [f'index {K}' for K in all_sets() if K not in order]
+                        print(f'      stages run: {list(c.stages)}, index order {list(order)}' + (
+                            f' - WOULD REFUSE (this invocation would not run {gap}: a placement under a '
+                            f'production root places only a page run it made whole)' if gap else
+                            ' (the page run is made whole here)'))
+                        if gap:
+                            refuse.append(f'{lst}: P17 place: this invocation would not run {gap}')
+                    bad = [w for _p, _r, w in _staging(c, lst, P) if w] if c.night_dir else []
                     print(f'      staging: {P} and its staged catalog view ' + (
                         'removed once the place passed (remove_staging)' if c.night_dir else
-                        'kept (removed only in the pages of a night: remove_staging)'))
+                        'kept (removed only in the pages of a night: remove_staging)')
+                        + (f' - WOULD REFUSE ({bad[0]})' if bad else ''))
+                    if bad:
+                        refuse.append(f'{lst}: P17 staging not the hour\'s own: {bad[0]}')
     for r in refuse:
         print(f'  WOULD REFUSE: {r}')
     return 2 if refuse else 0

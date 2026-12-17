@@ -402,7 +402,11 @@ def test_a_keyed_run_never_repoints_a_path():
               ['--set', 'pages_sublst.NIGHT_DIR=/x/{lst}_{arm}/{night}'], ['--set', 'pages_sublst.CODE_TREE=/x/t']):
         rc, txt = run(night + common + s)
         assert rc == 2 and 're-point a path' in txt and 'RAN' not in txt, (s, rc, txt[-600:])
-    for s in (['--set', 'pages_sublst.WIPE_CANDIDATES=False'], ['--set', "pages.PAGE_SETS[sublst]=('I_sb',)"]):
+    # PR #264 review: the stages and index sets a keyed run runs, the stage-record chain and the staging space gate
+    for s in (['--set', 'pages_sublst.WIPE_CANDIDATES=False'], ['--set', "pages.PAGE_SETS[sublst]=('I_sb',)"],
+              ['--set', "pages.STAGES[sublst]=('prep', 'place')"], ['--set', 'pages.SUBLST_INDEX_ORDER=()'],
+              ['--set', 'pages.REQUIRE_STAGE_RECORDS=False'], ['--set', 'pages_sublst.STAGING_MIN_FREE_BYTES=0'],
+              ['--set', 'pages_sublst.STAGING_EST_BYTES=1']):
         rc, txt = run(night + common + s)
         assert rc == 2 and 'weaken a gate' in txt and 'RAN' not in txt, (s, rc, txt[-600:])
     rc, txt = run(night + common + ['--set', 'runner.POLL_S=5'])
@@ -415,7 +419,9 @@ def test_a_keyed_run_never_repoints_a_path():
                                             'pages_sublst.NIGHT_BASE_RUNS', 'pages_sublst.NIGHT_TIE'}
     assert set(CLI.KEYED_GATE_KEYS) == {'pages_sublst.NIGHT_ALL_NIGHTS_FILES', 'pages_sublst.CODE_PINNED',
                                         'pages_sublst.SHARD_FAILURE', 'pages_sublst.FRESH_RUN_DIR',
-                                        'pages_sublst.WIPE_CANDIDATES', 'pages.PAGE_SETS'}
+                                        'pages_sublst.WIPE_CANDIDATES', 'pages.PAGE_SETS', 'pages.STAGES',
+                                        'pages.SUBLST_INDEX_ORDER', 'pages.REQUIRE_STAGE_RECORDS',
+                                        'pages_sublst.STAGING_MIN_FREE_BYTES', 'pages_sublst.STAGING_EST_BYTES'}
     # --out: a keyed run's records go where the chain's step writes them (its default) or into scratch, never into another
     # directory of the roots its key opens (here the cell tree)
     for form in (admit, backfill):

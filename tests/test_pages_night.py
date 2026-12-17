@@ -739,7 +739,9 @@ def test_remove_staging(TS, PP, UU, sw):
     """the staging of a night's hour after its place (tier_sublst.remove_staging, PR-5): kept outside the pages of a
     night and after a place that did not pass (a failed or absent seal check, a record not sealed for the version, a
     pointer naming another version, a failed content test of the unit); a path that is not that directory directly under
-    the out root REFUSES with nothing removed (another root, a link, a link on the way); after a place that passed, the
+    the out root (another root, a link, a link on the way) is REFUSED before the place by guard_staging and KEPT by
+    remove_staging, nothing removed either way (PR #264 review: no refusal after the switch); a removal that fails
+    (OSError) keeps what is left, with its reason and what was removed, never raising; after a place that passed, the
     page run and the staged catalog view are removed, their files and bytes in the unit's meta, the placed version and
     the files the staged links name untouched"""
     from types import SimpleNamespace as NS
@@ -777,7 +779,7 @@ def test_remove_staging(TS, PP, UU, sw):
     check('remove_staging: kept outside the pages of a night and after a place that did not pass (failed / absent seal '
           'check, not sealed, pointer elsewhere, a failed test of the unit); the reason in the unit\'s meta',
           sw is not None and all(ok for _w, ok, _m in kept), [(w, m) for w, ok, m in kept if not ok] or 'no sw')
-    # REFUSES: another root, a link, a link on the way - each before any removal
+    # REFUSED before the place (guard_staging), KEPT after it (remove_staging): another root, a link, a link on the way
     O2, O3, E3 = f'{T}/r50/place/out2', f'{T}/r50/place/out3', f'{T}/r50/place/elsewhere3'
     os.makedirs(O2)
     os.symlink(PP, f'{O2}/Run_SLST17B')
@@ -789,17 +791,63 @@ def test_remove_staging(TS, PP, UU, sw):
                       ('the page run a link', NS(night_dir=f'{T}/r50', out=O2), f'{O2}/Run_SLST17B'),
                       ('a link on the way to the staged view', NS(night_dir=f'{T}/r50', out=O3), f'{O3}/Run_SLST17B')):
         try:
-            TS.remove_staging(c, pu, '17h', P, UU, sw)
-            refused.append((why, False, 'no refusal'))
+            TS.guard_staging(c, '17h', P)
+            refused.append((why, False, 'no refusal before the place'))
         except Refusal as e:
-            refused.append((why, str(e).startswith('P17 staging removal, 17h:'), str(e)[:200]))
+            ok = str(e).startswith('P17 place, 17h: the staging this place removes once it passed is not the hour\'s '
+                                   'own:') and 'nothing placed' in str(e)
+            refused.append((why, ok, str(e)[:200]))
         except Exception as e:                                     # noqa: BLE001
             refused.append((why, False, repr(e)))
-    check('remove_staging: REFUSES a path not directly under the out root (another root, a link, a link on the way), '
-          'nothing removed',
-          all(ok for _w, ok, _m in refused) and there() and os.path.islink(f'{O2}/Run_SLST17B')
+        pu.meta.clear()
+        try:
+            r = TS.remove_staging(c, pu, '17h', P, UU, sw)
+            st = pu.meta.get('staging') or {}
+            refused.append((why + ' (after the place)', r is None and st.get('kept') == P
+                            and 'directly under the out root' in st.get('why', ''), st))
+        except Exception as e:                                     # noqa: BLE001
+            refused.append((why + ' (after the place)', False, repr(e)))
+    TS.guard_staging(NS(night_dir=None, out=O2), '17h', f'{O2}/Run_SLST17B')     # outside a night: nothing checked
+    TS.guard_staging(night, '17h', PP)                                           # the hour's own: passes
+    check('guard_staging REFUSES before the place, remove_staging KEEPS after it, a path not directly under the out '
+          'root (another root, a link, a link on the way), nothing removed',
+          all(ok for _w, ok, _m in refused) and len(refused) == 6 and there() and os.path.islink(f'{O2}/Run_SLST17B')
           and os.path.isfile(f'{O3}/Run_SLST17B/x.txt') and os.path.isfile(f'{E3}/17h/catalog/y.txt'),
           [(w, m) for w, ok, m in refused if not ok])
+    # a removal that fails (OSError): kept, the reason and what was removed recorded, no exception (the place stands)
+    O4 = f'{T}/r50/place/out4'
+    put(f'{O4}/Run_SLST17B/x.txt', 'a page run')
+    put(f'{O4}/_night/17h/catalog/y.txt', 'a staged view')
+    real, calls = TS.shutil.rmtree, []
+
+    def boom(p, *a, **k):
+        calls.append(p)
+        if len(calls) > nreal:
+            raise PermissionError(13, 'Permission denied', p)
+        return real(p, *a, **k)
+    failed = []
+    try:
+        for nreal, left in ((0, [f'{O4}/Run_SLST17B', f'{O4}/_night/17h/catalog']), (1, [f'{O4}/_night/17h/catalog'])):
+            pu.meta.clear()
+            calls[:] = []
+            TS.shutil.rmtree = boom
+            try:
+                r = TS.remove_staging(NS(night_dir=f'{T}/r50', out=O4), pu, '17h', f'{O4}/Run_SLST17B', UU, sw)
+            except Exception as e:                                 # noqa: BLE001
+                r = e
+            finally:
+                TS.shutil.rmtree = real
+            st = pu.meta.get('staging') or {}
+            failed.append((nreal, isinstance(r, list) and st.get('kept') == left
+                           and st.get('why', '').startswith('removal failed: [Errno 13] Permission denied')
+                           and [x['path'] for x in st.get('removed', [])] == [f'{O4}/Run_SLST17B'][:nreal]
+                           and all(os.path.isdir(x) for x in left) and 'staging removal failed' in pu.notes[-1],
+                           (r, st)))
+    finally:
+        TS.shutil.rmtree = real
+    check('remove_staging: a removal that fails (OSError, at the first or the second path) keeps what is left, records '
+          'the reason and what was removed, and raises nothing',
+          sw is not None and [ok for _n, ok, _m in failed] == [True, True], [(n, m) for n, ok, m in failed if not ok])
     # a place that passed: both removed, recorded; the placed version and the linked files untouched
     pu.meta.clear()
     try:
