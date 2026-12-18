@@ -520,20 +520,32 @@ def frame_cache(path, sample=20, **ctx):
 
 
 def _pool_counts(records, px):
-    """(on, fitted, [missing or unreadable records]) summed over fit records (fit_positions_record.csv): a row with a
-    fit_frac_px is fitted, and on a pixel centre when fit_frac_px < px."""
+    """(on, fitted, [missing or unreadable records, each with its reason]) summed over fit records
+    (fit_positions_record.csv): a row with a fit_frac_px is fitted, and on a pixel centre when fit_frac_px < px. As the
+    stage counts them (tier_sublst.fit_record_counts; review of v2 PR 280): a record is unreadable when a row has fewer
+    or more fields than its header, or a fit_frac_px that is no finite number - never a row counted as fitted or as
+    unfitted."""
     on = fitted = 0
     bad = []
     for p in records:
+        n_on = n_fit = 0
         try:
             with open(p, newline='') as f:
                 for r in csv.DictReader(f):
                     x = r['fit_frac_px']
-                    if x not in ('', None):
-                        fitted += 1
-                        on += float(x) < px
-        except (OSError, KeyError, ValueError, TypeError):
-            bad.append(p)
+                    if None in r or x is None:
+                        raise ValueError('a row with fewer or more fields than the header')
+                    if x == '':
+                        continue
+                    v = float(x)
+                    if not math.isfinite(v):
+                        raise ValueError(f'fit_frac_px {x!r} of {r.get("cand_id")!r} is no finite number')
+                    n_fit += 1
+                    n_on += v < px
+        except (OSError, KeyError, ValueError, TypeError, csv.Error, UnicodeDecodeError) as e:
+            bad.append(f'{p} ({type(e).__name__}: {e})')
+            continue
+        on, fitted = on + n_on, fitted + n_fit
     return on, fitted, bad
 
 

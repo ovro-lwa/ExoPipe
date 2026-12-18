@@ -15,12 +15,16 @@ module.
 
 SELF-CONTAINED (stdlib only): the child's `exopipe` can be production's, so this file imports nothing from the branch.
 It REFUSES (exit 2, 'FIT-POSITIONS-NIGHT REFUSING: ...') before the module runs when:
+  - the module's path-normalized sha1 (its own code root read as the live /lustre/gh/main, as a frozen tree rewrites
+    it) is not one of EXOPIPE3_FIT_NIGHT_MODULE_SHA1 (config catalog_fitpos.NIGHT_MODULE_SHA1, comma-separated; empty
+    refuses): the versions this wrapper's census and F4 lines were checked on (review of v2 PR 280);
   - the module's source binds ON_CENTRE_MAX_FRAC other than once, at module level (an assignment of a module-level
     statement), or binds it in a function (assignment, global, parameter or default), or main() does not read it: the
     threshold must be the module global that main() reads at call time, or setting it here would change nothing;
   - the module's ON_CENTRE_MAX_FRAC or ON_CENTRE_PX after its import is not a finite number;
   - no --out is given, or --out is the catalog the module reads (<U>/master_catalog.csv): with F4 off, the module must
-    never replace the night's catalog - the catalog step does, after the pool.
+    never replace the night's catalog - the catalog step does, after the pool; or --out is given more than once
+    (argparse takes the last, a prefix --o or --ou too: one --out, read as the module reads it; review of v2 PR 280).
 The module is loaded from its file under its own name (registered in sys.modules, so its multiprocessing workers find
 its functions), its directory first on sys.path, sys.argv = [module] + its arguments; its exit status passes through.
 Machine lines (stdout): 'FIT-POSITIONS-NIGHT start: ...' before main(), the module's own lines, then
@@ -36,6 +40,9 @@ import sys
 
 NAME = 'ON_CENTRE_MAX_FRAC'
 PX = 'ON_CENTRE_PX'
+PINS = 'EXOPIPE3_FIT_NIGHT_MODULE_SHA1'      # the accepted modules (config catalog_fitpos.NIGHT_MODULE_SHA1)
+LIVE_ROOT = '/lustre/gh/main'               # the live code root a frozen tree's rewrites point away from
+OUT_FORMS = ('--o', '--ou', '--out')        # argparse (allow_abbrev) takes a unique prefix of --out as --out
 
 
 class Refused(Exception):
@@ -93,20 +100,50 @@ def census(src):
 
 
 def out_arg(args):
-    """The value of --out among the module's arguments (None when absent)."""
+    """The value of --out among the module's arguments (None when absent): --out X or --out=X, a prefix --o / --ou
+    counted as --out (argparse's allow_abbrev). REFUSES --out given more than once (argparse takes the last; review of
+    v2 PR 280) and an --out without its value."""
+    got = []
     for i, x in enumerate(args):
-        if x == '--out' and i + 1 < len(args):
-            return args[i + 1]
-        if x.startswith('--out='):
-            return x[len('--out='):]
-    return None
+        k, eq, v = x.partition('=')
+        if k not in OUT_FORMS:
+            continue
+        if not eq and i + 1 >= len(args):
+            raise Refused(f'{x} has no value')
+        got.append(v if eq else args[i + 1])
+    if len(got) > 1:
+        raise Refused(f'--out is given {len(got)} times ({", ".join(got)}): give it once (argparse takes the last)')
+    return got[0] if got else None
 
 
-def run(module, args):
+def normalized_sha1(module, src):
+    """sha1 of the module's source with its own code root (a frozen tree's <root>/) replaced by the live root (as
+    lib/pages/wraps/prep_catalog.normalized_sha1)"""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(module)))
+    if root != LIVE_ROOT:
+        src = src.replace(root + '/', LIVE_ROOT + '/')
+    return hashlib.sha1(src.encode()).hexdigest()
+
+
+def pinned(module, src, accepted):
+    """The module's path-normalized sha1 - REFUSES one that is not among ``accepted``, or an empty ``accepted``."""
+    accepted = [a.strip() for a in accepted if a.strip()]
+    norm = normalized_sha1(module, src)
+    if not accepted:
+        raise Refused(f'{PINS} is empty: the accepted modules must be named (config catalog_fitpos.NIGHT_MODULE_SHA1)')
+    if norm not in accepted:
+        raise Refused(f'the module {module} (path-normalized sha1 {norm}) is not one this wrapper was checked on '
+                      f'({len(accepted)} accepted, config catalog_fitpos.NIGHT_MODULE_SHA1) - check its census and F4 '
+                      f'lines again and pin it')
+    return norm
+
+
+def run(module, args, accepted=()):
     module = os.path.abspath(module)
     with open(module) as f:
         src = f.read()
     sha1 = hashlib.sha1(src.encode()).hexdigest()
+    norm = pinned(module, src, accepted)
     line = census(src)
     out = out_arg(args)
     pos = [x for x in args if not x.startswith('-')]
@@ -128,8 +165,8 @@ def run(module, args):
             raise Refused(f'the module\'s {k} is {v!r}, not a finite number')
     setattr(mod, NAME, math.inf)                        # this process only: F4 at the pool (the catalog step)
     sys.argv = [module] + list(args)
-    print(f'FIT-POSITIONS-NIGHT start: module {module} sha1 {sha1}; {NAME} {was!r} (line {line}) -> inf in this '
-          f'process (F4 at the LST pool); {PX} {px!r}; --out {out}', flush=True)
+    print(f'FIT-POSITIONS-NIGHT start: module {module} sha1 {sha1} (path-normalized {norm}, pinned); {NAME} {was!r} '
+          f'(line {line}) -> inf in this process (F4 at the LST pool); {PX} {px!r}; --out {out}', flush=True)
     mod.main()
     print(f'FIT-POSITIONS-NIGHT done: module sha1 {sha1}; {NAME} inf in this process (the module\'s {was!r}); {PX} '
           f'{px!r}; --out {out}', flush=True)
@@ -139,7 +176,7 @@ def main(argv):
     if len(argv) < 2:
         sys.exit('usage: fit_positions_night.py <sublst_fit_positions.py> <the module\'s arguments, --out included>')
     try:
-        run(argv[1], argv[2:])
+        run(argv[1], argv[2:], os.environ.get(PINS, '').split(','))
     except Refused as e:
         print(f'FIT-POSITIONS-NIGHT REFUSING: {e}', flush=True)
         sys.exit(2)

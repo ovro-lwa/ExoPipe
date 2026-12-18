@@ -118,13 +118,23 @@ if pytest is not None:
             restore()
 
     @pytest.fixture(autouse=True)
-    def _each():
-        """Every collected test: the deep served-run root under TMP before it runs (scratch_root), and none of its
+    def _each(request):
+        """Every collected test: the deep served-run root under TMP before it runs (each_test_guard), and none of its
         checks failed (check records a failure without raising)."""
-        scratch_root()
+        each_test_guard(request.node.name)
         before = len(FAILS)
         yield
         assert len(FAILS) == before, FAILS[before:]
+
+
+EACH = []       # the tests each_test_guard passed (under pytest, through _each): test_scratch_root_guard reads it
+
+
+def each_test_guard(name):
+    """The guard of every collected test (the autouse fixture _each): scratch_root, then ``name`` noted in EACH - so
+    test_scratch_root_guard notices a missing _each, or one that no longer calls this (review of #278, NIT 3)."""
+    scratch_root()
+    EACH.append(name)
 
 
 def A(key, label=LABEL):
@@ -480,6 +490,23 @@ def test_scratch_root_guard():
           'test refuses before any write - no check run, nothing written in TMP or the outside root',
           all(v[0].startswith('the deep served-run root ') and 'is not under the test scratch' in v[0] and v[1] and v[2]
               for v in got.values()) and len(got) == 3 and listed == [], (got, listed))
+    # review of #278, NIT 3: the per-test guard itself refuses a root outside TMP, and under pytest the autouse fixture
+    # _each ran it for this test (a missing _each, or one that skips the guard, fails here - asserted, since a check
+    # failure surfaces under pytest only through _each)
+    keep = SR.deep_root
+    SR.deep_root = lambda: f'{TMP}_outside/deeproot'
+    try:
+        each_test_guard('probe')
+        why_each = 'ran'
+    except AssertionError as e:
+        why_each = str(e)
+    finally:
+        SR.deep_root = keep
+    check('NIT 3: each_test_guard (run by the autouse fixture _each) refuses a deep served-run root outside TMP',
+          'is not under the test scratch' in why_each and 'probe' not in EACH, why_each)
+    if os.environ.get('PYTEST_CURRENT_TEST'):
+        assert EACH[-1:] == ['test_scratch_root_guard'], \
+            f'the autouse fixture _each did not run each_test_guard for this test (EACH ends {EACH[-3:]})'
 
 
 def test_members_replaced():
