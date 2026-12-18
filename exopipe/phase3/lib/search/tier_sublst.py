@@ -46,7 +46,9 @@ Stages (search_sublst.STAGES; --stages/--from/--until of the step pick a subset,
              the attempt dir, and the engine's tunables (search_sublst). Log: <attempt>/<cell>.log.
   fit        the FITTED position of every catalogue row on the frame the search wrote (core.fitting.detection_position,
              tier sublst, K = fitting.K_TEMPLATE[sublst,S]; deep systematic blanked = error model A; '0.0' written as '0.1')
-             -> sidecar fit_positions.csv + fit_positions_summary.json (content test F1-F4 of sublst_fit_positions.py).
+             -> sidecar fit_positions.csv + fit_positions_summary.json (content test F1-F3 of
+             sublst_fit_positions.py; its F4, rows on a pixel centre, is counted here and refused at the LST pool
+             by the catalog step, lib/catalog/tier_sublst.fit_on_centre_pool: production's S-G14 scope).
              The catalogue keeps the peak position; catalog's fitpos stays the operative fit in the window (spec K14).
   verify     the content test of every product (pre-publish): catalogue, gate ledger (zero in-search 'table' removals -
              the record-only rule, SP:49-50), image ledger, refusal records, sigma-stack maps, search frames, stamps.
@@ -1857,7 +1859,12 @@ def _fit_frame(job):
 def fit_sidecar(root, label, out_dir, prev_dir=None, only_dates=None, nproc=None, say=print):
     """Fit every row of <root>/transients/Run_<label>/master_catalog.csv on its frame under <root> (frames of rows not
     re-fitted are taken from prev_dir's sidecar, per-hour mode). Writes <out_dir>/fit_positions.csv and
-    fit_positions_summary.json; returns (csv path, json path, summary). Content test F1-F4 refuse."""
+    fit_positions_summary.json; returns (csv path, json path, summary). Content test F1-F3 refuse. F4 (fitted rows
+    within FIT_ON_CENTRE_PX of a pixel centre) does not refuse a unit: the summary records fitted_rows and
+    fitted_on_pixel_centre, and the 10-minute catalog step sums them over the LST's units and refuses there
+    (tier_sublst.fit_on_centre_pool in lib/catalog). Production's sublst_fit_positions.py ran F4 once per pooled LST
+    catalog (S-G14; 15h: 6 of 4,007 fitted rows, passed); a unit of tens of rows meets chance pairs (2 of 42,
+    15h 36 MHz V, 2026-12-18)."""
     from exopipe.phase3.core import fitting
     c = cfg()
     s = c.search_sublst
@@ -1932,12 +1939,12 @@ def fit_sidecar(root, label, out_dir, prev_dir=None, only_dates=None, nproc=None
             f3.append(f"{o['cand_id']}: peak_ra/peak_dec {o['peak_ra']},{o['peak_dec']} is not the input {r['ra']},{r['dec']}")
     if f3:
         bad.append(f'F3: {len(f3)} row(s), e.g. {f3[:3]}')
+    # F4 counted, not refused here: the catalog step refuses at the LST pool (sublst_fit_positions.py F4 / S-G14 scope)
     fp = [float(res[i]['fit_frac_px']) for i in res if res[i].get('fit_frac_px') not in ('', None)]
     on_ctr = sum(1 for x in fp if x < s.FIT_ON_CENTRE_PX)
-    frac_on = on_ctr / len(fp) if fp else 0.0
     if fitting.on_centre_excess(on_ctr, len(fp), s.FIT_ON_CENTRE_MAX_FRAC):
-        bad.append(f'F4: {on_ctr} of {len(fp)} fitted rows ({100 * frac_on:.2f} per cent) within {s.FIT_ON_CENTRE_PX} px '
-                   f'of a pixel centre')
+        say(f'F4 at this unit alone: {on_ctr} of {len(fp)} fitted rows within {s.FIT_ON_CENTRE_PX} px of a pixel '
+            f'centre - recorded; the catalog step tests the LST pool')
     kinds, per_frame = {}, {}
     for i in res:
         kk = f"{res[i]['stokes']}:{res[i]['pos_kind']}"

@@ -1733,11 +1733,49 @@ def st_conform(ctx, s, plan):
     s.keep_stage_copy()
 
 
+def fit_on_centre_pool(jobs, max_frac):
+    """F4 AT THE LST POOL, production's scope: sublst_fit_positions.py ran F4 (fitted rows within 0.01 px of a pixel
+    centre, at most 1 per cent of the fitted rows; :247-250) once per pooled LST catalog, in the catalog's S-G14 stage.
+    The sub-LST search fits every unit's rows and records the two counts in the unit's sidecar summary
+    (<job>/fit_positions_summary.json: fitted_rows, fitted_on_pixel_centre; lib/search/tier_sublst.fit_sidecar, which no
+    longer refuses a unit at F4: a unit holds tens of rows, and 2 chance rows of 42 refused 15h 36 MHz V on 2026-12-18).
+    Summed over ``jobs``, the LST's search jobs (a night pass: every job of the LST, never the night's view alone), the
+    pool REFUSES when core.fitting.on_centre_excess(on, fitted, max_frac). A job without a summary (a search before the
+    fit stage, or one without a detection) adds nothing and is listed; a summary whose counts are not integers
+    0 <= on <= fitted REFUSES. Returns {'on', 'fitted', 'units', 'without', 'summaries', 'detail'}."""
+    from exopipe.phase3.core import fitting
+    on = fitted = 0
+    used, without = [], []
+    for d in jobs:
+        p = os.path.join(d, 'fit_positions_summary.json')
+        if not os.path.exists(p):
+            without.append(os.path.basename(d))
+            continue
+        try:
+            sm = json.load(open(p))
+            a, b = sm['fitted_on_pixel_centre'], sm['fitted_rows']
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            refuse(f'S-G14 F4 at the LST pool: {p} unreadable ({type(e).__name__}: {e})')
+        if not (type(a) is int and type(b) is int and 0 <= a <= b):
+            refuse(f'S-G14 F4 at the LST pool: {p}: fitted_on_pixel_centre {a!r}, fitted_rows {b!r} are not integers '
+                   f'0 <= on <= fitted')
+        on, fitted = on + a, fitted + b
+        used.append(p)
+    detail = (f'F4 at the LST pool: {on} of {fitted} fitted rows of {len(used)} search jobs within a pixel centre '
+              f'(at most {100 * max_frac:g} per cent, or one row: core.fitting.on_centre_excess)'
+              + (f'; {len(without)} jobs without a fit summary: {", ".join(without[:6])}' if without else ''))
+    if fitting.on_centre_excess(on, fitted, max_frac):
+        refuse(f'S-G14 {detail} - REFUSED (sublst_fit_positions.py F4, pooled per LST)')
+    return {'on': on, 'fitted': fitted, 'units': len(used), 'without': without, 'summaries': used, 'detail': detail}
+
+
 def st_fitpos(ctx, s, plan):
     U = ctx.U
     script = ctx.opsc('sublst_fit_positions.py')
     a = ([U, '--search-root', ctx.src, '--label', ctx.label] + k_arg()
          + ['--nproc', str(shared('catalog_fitpos', 'NPROC', 'sublst'))])
+    plan.append(f'F4 at the LST pool (S-G14 scope): the search jobs\' fit summaries of {ctx.jobs_src} summed - fitted '
+                f'rows on a pixel centre at most search_sublst.FIT_ON_CENTRE_MAX_FRAC, or one row (fit_on_centre_pool)')
     plan.append(f'fitted positions: {ctx.py["default"]} {script} ' + ' '.join(a) + '   >> catalogs.log (S-G14: F1-F4 in the '
                 f'module)')
     plan.append(f'elevation floor at the fitted positions (in process): gate_inputs.window_elevation >= '
@@ -1746,6 +1784,12 @@ def st_fitpos(ctx, s, plan):
                 'master_catalog_ghost_removed.csv, written every run (S-G26; exopipe_ops d1616d6)')
     if ctx.dry:
         return
+    pool = fit_on_centre_pool(ctx.search_jobs(), _cfg().search_sublst.FIT_ON_CENTRE_MAX_FRAC)   # refuses on an excess
+    for p in pool['summaries']:
+        s.inp(p)
+    s.u.meta['f4_lst_pool'] = {k: pool[k] for k in ('on', 'fitted', 'units', 'without')}
+    ctx.log.say(pool['detail'])
+    s.u.note(pool['detail'])
     env_leaks(INPROC_ENV)
     s.code(script, ctx.opsc('deep_forced_radio.py'), ctx.opsc('gate_inputs.py'), ctx.opsc('sublst_frame_times.py'),
            os.path.join(ctx.clv, 'phase3_snapshot_chain.py'))

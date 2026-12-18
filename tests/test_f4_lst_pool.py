@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""F4 (fitted rows on a pixel centre) at production's scope: the LST pool, not the sub-LST search unit.
+
+Production's sublst_fit_positions.py ran F4 once per pooled LST catalog (S-G14, :247-250; 15h: 6 of 4,007 fitted rows,
+passed). v2's sub-LST search fits every unit (tens of rows) and refused 15h 36 MHz V at F4 with 2 chance rows of 42
+(RESULT-20261218-TENMIN-RESEARCH-15H-36MHZ-V-F4-FALSE-ALARM-PER-UNIT-SCOPE). Now:
+
+  test_unit_counts_not_refuses  lib/search/tier_sublst.fit_sidecar writes a unit with 2 of 42 fitted rows on a pixel
+                                centre and records the two counts; F1-F3 still refuse; the detection_positions content
+                                test passes the sub-LST sidecar and still fails the deep tier's
+  test_pool_refuses             lib/catalog/tier_sublst.fit_on_centre_pool refuses a pooled LST above 1 per cent
+                                (core.fitting.on_centre_excess), naming S-G14 and sublst_fit_positions.py F4
+  test_pool_sums                the counts are summed across the units: two units that pass alone refuse together;
+                                production's 15h pool (6 of 4,007) passes with the 2-of-42 unit in it
+  test_pool_inputs              a job without a summary adds nothing and is listed; a malformed summary refuses
+  test_st_fitpos                the catalog's fitpos stage refuses before the module runs, over the whole LST pool in a
+                                night pass (ctx.search_jobs over jobs_src, not the night view); a passing pool is
+                                recorded (unit meta, note, inputs); the dry form only plans
+
+Data-free; scratch under TMPDIR (tempfile), nothing under a fixed /tmp path.
+"""
+import csv
+import hashlib
+import json
+import os
+import shutil
+import sys
+import tempfile
+import types
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, REPO)
+
+from exopipe.phase3.core import record  # noqa: E402
+from exopipe.phase3.core import validate  # noqa: E402
+from exopipe.phase3.lib.search import tier_sublst as TS  # noqa: E402
+from exopipe.phase3.lib.search import tests as _search_tests  # noqa: E402,F401  (registers the content tests)
+from exopipe.phase3.lib.catalog import tier_sublst as CS  # noqa: E402
+
+TMP = tempfile.mkdtemp(prefix='test_f4_lst_pool_')
+LABEL = 'SLST15B'
+CAT = ['cand_id', 'lst', 'date', 'band', 'stokes', 'ra', 'dec', 'snr']
+
+
+def refuses(fn, *words):
+    try:
+        fn()
+    except record.Refusal as e:
+        for w in words:
+            assert w in str(e), (w, str(e))
+        return str(e)
+    raise AssertionError(f'no refusal (wanted {words})')
+
+
+# ---- a sub-LST search attempt whose fit is faked (the frames are placeholders) ------------------------------------
+def make_attempt(name, n=42, on=2, bad_stat=None):
+    """An attempt with n catalogue rows on one frame; the faked fit puts ``on`` of them within 0.01 px of a pixel
+    centre."""
+    att = os.path.join(TMP, name)
+    rr = os.path.join(att, 'transients', f'Run_{LABEL}')
+    os.makedirs(rr)
+    rows = [dict(cand_id=f'V1_15h_2025-01-02T01_36MHz_{i:04d}', lst='15h', date='2025-01-02T01', band='36MHz',
+                 stokes='V', ra=f'{200.0 + 0.01 * i:.5f}', dec=f'{40.0 + 0.01 * i:.5f}', snr='-6.50') for i in range(n)]
+    with open(os.path.join(rr, 'master_catalog.csv'), 'w', newline='') as f:
+        wr = csv.DictWriter(f, fieldnames=CAT)
+        wr.writeheader()
+        wr.writerows(rows)
+    rel = TS.frame_rel(LABEL, rows[0])
+    os.makedirs(os.path.dirname(os.path.join(att, rel)), exist_ok=True)
+    with open(os.path.join(att, rel), 'wb') as f:
+        f.write(b'frame placeholder')
+    fake = {'on': on, 'bad_stat': bad_stat}
+    return att, rows, fake
+
+
+def fake_fit_frame(fake):
+    from exopipe.phase3.core.fitting import DET_COLS
+    s = TS.cfg().search_sublst
+
+    def _fit(job):
+        root, rel, _cut, rows, _how = job
+        sha = hashlib.sha1(open(os.path.join(root, rel), 'rb').read()).hexdigest()
+        out = []
+        for i, r in rows:
+            o = dict.fromkeys(DET_COLS, '')
+            o.update(pos_kind='template', pos_ra=r['ra'], pos_dec=r['dec'], peak_ra=r['ra'], peak_dec=r['dec'],
+                     pos_stat_maj_arcsec='0.5', pos_stat_min_arcsec='0.4')
+            if fake['bad_stat'] == i:
+                o['pos_stat_maj_arcsec'] = 'nan'
+            for col in s.FIT_BLANKED:
+                o[col] = ''
+            fpx = '0.0040' if i < fake['on'] else '0.3000'
+            out.append((i, dict(cand_id=r['cand_id'], stokes=r['stokes'], frame=rel, frame_sha1=sha, fit_frac_px=fpx,
+                                _cutout='', _check='equal', _in_frac=0.4, _floor='', **o)))
+        return out
+    return _fit
+
+
+def run_sidecar(att, fake, out):
+    keep = TS._fit_frame
+    TS._fit_frame = fake_fit_frame(fake)
+    try:
+        return TS.fit_sidecar(att, LABEL, out, nproc=1, say=lambda m: None)
+    finally:
+        TS._fit_frame = keep
+
+
+def test_unit_counts_not_refuses():
+    att, rows, fake = make_attempt('unit_2of42')
+    out = os.path.join(TMP, 'unit_2of42_out')
+    p, js, summ = run_sidecar(att, fake, out)
+    assert os.path.exists(p) and os.path.exists(js)
+    assert summ['fitted_rows'] == 42 and summ['fitted_on_pixel_centre'] == 2 and summ['refused'] == [], summ
+    on_disk = json.load(open(js))
+    assert (on_disk['fitted_rows'], on_disk['fitted_on_pixel_centre']) == (42, 2)
+    # the unit's content test (lib/search/tests.fitted, tier sublst) does not refuse the unit's on-centre count ...
+    res = validate.run('detection_positions', p, tier='sublst', attempt=att)
+    assert res and all(r['passed'] for r in res), res
+    # ... while the deep tier keeps its own F4 (deep_fit_positions.py:146-150) on the same file
+    res = validate.run('detection_positions', p, tier='deep', attempt=att)
+    assert not all(r['passed'] for r in res) and any('pixel centre' in str(r['detail']) for r in res), res
+    # F1-F3 still refuse at the unit (sidecar not written)
+    att3, _r, fake3 = make_attempt('unit_f3', bad_stat=5)
+    refuses(lambda: run_sidecar(att3, fake3, os.path.join(TMP, 'unit_f3_out')), 'F3', 'statistical error')
+    assert not os.path.exists(os.path.join(TMP, 'unit_f3_out', 'fit_positions_summary.json'))
+    print('unit: 2 of 42 on a pixel centre recorded, not refused; deep content test keeps F4; F3 still refuses')
+
+
+# ---- the LST pool -------------------------------------------------------------------------------------------------
+def make_jobs(name, counts, ledger=True):
+    """A search root with one job per (cell, on, fitted); on None = a job without a fit summary; returns the root."""
+    root = os.path.join(TMP, name)
+    for cell, on, fitted in counts:
+        d = os.path.join(root, cell)
+        rr = os.path.join(d, 'transients', f'Run_{LABEL}')
+        os.makedirs(rr)
+        if ledger:
+            open(os.path.join(rr, 'v_deep_ledger.csv'), 'w').write('cand_id\n')
+        if on is not None:
+            json.dump(dict(fitted_rows=fitted, fitted_on_pixel_centre=on),
+                      open(os.path.join(d, 'fit_positions_summary.json'), 'w'))
+    return root
+
+
+def jobs_of(root):
+    return sorted(os.path.join(root, x) for x in os.listdir(root))
+
+
+def test_pool_refuses():
+    root = make_jobs('pool_excess', [('15h_36MHz_V', 2, 42), ('15h_41MHz_V', 1, 40), ('15h_46MHz_V', 0, 30)])
+    e = refuses(lambda: CS.fit_on_centre_pool(jobs_of(root), 0.01), 'S-G14', 'sublst_fit_positions.py F4',
+                '3 of 112 fitted rows of 3 search jobs')
+    assert 'REFUSED' in e
+    # 3 of 112 is 2.7 per cent: refused at 1 per cent, not at 5 (the configured fraction is the one used)
+    assert CS.fit_on_centre_pool(jobs_of(root), 0.05)['on'] == 3
+    print('pool: 3 of 112 refuses at the catalog step (S-G14, sublst_fit_positions.py F4)')
+
+
+def test_pool_sums():
+    one = make_jobs('pool_one', [('15h_36MHz_V', 1, 50)])
+    two = make_jobs('pool_two', [('15h_36MHz_V', 1, 50), ('15h_41MHz_V', 1, 50)])
+    r = CS.fit_on_centre_pool(jobs_of(one), 0.01)            # one chance row never refuses
+    assert (r['on'], r['fitted'], r['units']) == (1, 50, 1), r
+    refuses(lambda: CS.fit_on_centre_pool(jobs_of(two), 0.01), '2 of 100 fitted rows of 2 search jobs')
+    # production's 15h pool: 6 of 4,007, with the refused unit (2 of 42) among the jobs
+    prod = make_jobs('pool_15h', [('15h_36MHz_V', 2, 42), ('15h_41MHz_I', 3, 2000), ('15h_46MHz_I', 1, 1965)])
+    r = CS.fit_on_centre_pool(jobs_of(prod), 0.01)
+    assert (r['on'], r['fitted'], r['units'], r['without']) == (6, 4007, 3, []), r
+    assert len(r['summaries']) == 3 and all(p.endswith('fit_positions_summary.json') for p in r['summaries'])
+    print('pool: counts summed across units (1/50 + 1/50 refuses); 6 of 4,007 passes')
+
+
+def test_pool_inputs():
+    root = make_jobs('pool_without', [('15h_36MHz_V', 1, 42), ('15h_41MHz_V', None, None)])
+    r = CS.fit_on_centre_pool(jobs_of(root), 0.01)
+    assert (r['on'], r['fitted'], r['units'], r['without']) == (1, 42, 1, ['15h_41MHz_V']), r
+    assert '1 jobs without a fit summary: 15h_41MHz_V' in r['detail'], r['detail']
+    for i, (bad, why) in enumerate((({'fitted_rows': 42}, 'unreadable (KeyError'),
+                                    ('not a dict', 'unreadable (TypeError'),
+                                    ({'fitted_rows': 42, 'fitted_on_pixel_centre': '2'}, 'are not integers'),
+                                    ({'fitted_rows': 4, 'fitted_on_pixel_centre': 5}, 'are not integers'),
+                                    ({'fitted_rows': 42, 'fitted_on_pixel_centre': -1}, 'are not integers'),
+                                    ({'fitted_rows': 42.0, 'fitted_on_pixel_centre': 0}, 'are not integers'),
+                                    ({'fitted_rows': 42, 'fitted_on_pixel_centre': True}, 'are not integers'))):
+        d = make_jobs(f'pool_bad{i}', [('15h_36MHz_V', 0, 42)])
+        with open(os.path.join(d, '15h_36MHz_V', 'fit_positions_summary.json'), 'w') as f:
+            json.dump(bad, f)
+        refuses(lambda: CS.fit_on_centre_pool(jobs_of(d), 0.01), 'S-G14 F4 at the LST pool', why)
+    d = make_jobs('pool_unreadable', [('15h_36MHz_V', 0, 42)])
+    open(os.path.join(d, '15h_36MHz_V', 'fit_positions_summary.json'), 'w').write('{not json')
+    refuses(lambda: CS.fit_on_centre_pool(jobs_of(d), 0.01), 'unreadable')
+    print('pool: a job without a summary is listed and adds nothing; malformed summaries refuse')
+
+
+# ---- the catalog's fitpos stage -----------------------------------------------------------------------------------
+class _Stop(Exception):
+    pass
+
+
+def _ctx(jobs_src, src, dry=False):
+    U = os.path.join(TMP, f'U_{len(os.listdir(TMP))}')
+    os.makedirs(U)
+    said = []
+    o = types.SimpleNamespace(U=U, src=src, jobs_src=jobs_src, lst='15h', label=LABEL, dry=dry,
+                              py={'default': 'python3'}, c=types.SimpleNamespace(ELEV_FLOOR_DEG=20.0),
+                              clv=TMP, ops=TMP, opsc=lambda n: os.path.join(TMP, n), env=lambda: {},
+                              log=types.SimpleNamespace(say=said.append, path=os.path.join(U, 'catalogs.log')))
+    o.search_jobs = lambda: CS.Ctx.search_jobs(o)
+    st = types.SimpleNamespace(inputs=[], notes=[], meta={})
+    s = types.SimpleNamespace(inp=st.inputs.append, code=lambda *a: None,
+                              u=types.SimpleNamespace(meta=st.meta, note=st.notes.append))
+    return o, s, st, said
+
+
+def run_stage(o, s):
+    keep = CS.call
+    CS.call = lambda *a, **k: (_ for _ in ()).throw(_Stop())      # the module itself is not run here
+    try:
+        plan = []
+        CS.st_fitpos(o, s, plan)
+        return plan
+    finally:
+        CS.call = keep
+
+
+def test_st_fitpos():
+    # night pass: the night view holds one clean job; the LST's jobs (jobs_src) hold 3 of 112 -> refused, before the
+    # module
+    full = make_jobs('stage_full', [('15h_36MHz_V', 2, 42), ('15h_41MHz_V', 1, 40), ('15h_46MHz_V', 0, 30)])
+    view = make_jobs('stage_view', [('15h_46MHz_V', 0, 30)])
+    o, s, st, _said = _ctx(full, view)
+    refuses(lambda: run_stage(o, s), 'S-G14', '3 of 112')
+    assert st.meta == {} and st.inputs == []
+    # an unledgered directory is not a search job (Ctx.search_jobs), and another LST's jobs are not pooled
+    full2 = make_jobs('stage_pass', [('15h_36MHz_V', 2, 42), ('15h_41MHz_I', 3, 2000), ('15h_46MHz_I', 1, 1965),
+                                     ('16h_36MHz_V', 9, 40)])
+    os.makedirs(os.path.join(full2, '15h_51MHz_V'))                  # no ledger: not a completed job
+    json.dump(dict(fitted_rows=10, fitted_on_pixel_centre=10), open(os.path.join(full2, '15h_51MHz_V',
+                                                                                    'fit_positions_summary.json'), 'w'))
+    o, s, st, said = _ctx(full2, view)
+    try:
+        run_stage(o, s)
+        raise AssertionError('the stage did not reach the module')
+    except _Stop:
+        pass
+    assert st.meta['f4_lst_pool'] == {'on': 6, 'fitted': 4007, 'units': 3, 'without': []}, st.meta
+    assert sorted(x for x in st.inputs if x.endswith('.json')) == sorted(
+        os.path.join(full2, c, 'fit_positions_summary.json')
+        for c in ('15h_36MHz_V', '15h_41MHz_I', '15h_46MHz_I')), st.inputs
+    assert any('6 of 4007 fitted rows of 3 search jobs' in n for n in st.notes), st.notes
+    assert any('6 of 4007' in x for x in said), said
+    # the dry form plans the pool test and reads nothing
+    o, s, st, _said = _ctx(full, view, dry=True)
+    plan = run_stage(o, s)
+    assert any('F4 at the LST pool' in p and full in p for p in plan), plan
+    assert st.meta == {} and st.inputs == []
+    print('stage: the LST pool (jobs_src) refuses before the module; a passing pool is recorded; dry plans only')
+
+
+TESTS = [test_unit_counts_not_refuses, test_pool_refuses, test_pool_sums, test_pool_inputs, test_st_fitpos]
+
+
+def main():
+    failed = 0
+    try:
+        for t in TESTS:
+            try:
+                t()
+                print(f'PASS  {t.__name__}', flush=True)
+            except Exception as e:                 # noqa: BLE001
+                failed += 1
+                import traceback
+                traceback.print_exc()
+                print(f'FAIL  {t.__name__}: {type(e).__name__}: {e}', flush=True)
+    finally:
+        shutil.rmtree(TMP, ignore_errors=True)
+    print(f'{len(TESTS) - failed}/{len(TESTS)} passed')
+    return 1 if failed else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
