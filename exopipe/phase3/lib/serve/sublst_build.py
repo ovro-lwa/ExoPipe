@@ -4,6 +4,9 @@ build -> views -> test -> carry -> swap -> start -> hub -> verify (+ page-index 
 lines written on the old servers between the copy and the swap are appended at the swap, sublst_cumulative.sh:106-120).
 
 build  (unit sublst_<run>_build)  the build lock (G12; sublst_cumulative.sh:23 flock, servers never inherit it); the
+       --epochs item's night pass index compared with the present 10-minute grouping first (G8s, item_supersession: a
+       superseded item ends the build no-input, before any hold; F2 of DECISION-20261218-PERHOUR-PAGES-HARDLINK-STAGING-
+       PLACE-BY-INDEX-SUPERSESSION); the
        version each LST run names held while the build reads it (G31: a placement that switches one during the merge
        refuses the build, whose follow-up reads the new version; lib/serve/versions.pinned); the
        generation-mix gate G8 (every LST run has candidates/, pertie_detections.csv, a verified conform_inputs/ whose
@@ -612,6 +615,67 @@ def remove_stale_build(B):
         shutil.rmtree(B)
 
 
+def epoch_items(args):
+    """The --epochs items of the serve, [(lst, night)] (none without --epochs)."""
+    from exopipe.phase3.lib.pages import common as pages_common
+    return pages_common.epochs_of(args)
+
+
+def item_supersession(plan):
+    """F2 of DECISION-20261218-PERHOUR-PAGES-HARDLINK-STAGING-PLACE-BY-INDEX-SUPERSESSION for the per-hour chain's serve
+    (`serve --tier sublst --epochs <item>`, key 'serve:sublst:epoch'), before G8: the night pass index of each --epochs
+    item (incremental_sublst.night_dir, delta_build.INDEX) compared with the present 10-minute grouping as the pages of
+    that night compare it (lib/pages/tier_sublst.supersession: read again under the items' lock while a grouping run
+    replaces its tables; REFUSES when it cannot be read there). Returns (why, meta): ``why`` is the reason the build
+    ends no-input - the index of every item that has one is superseded: a later item grouped again, and its pages and
+    serve serve the present state - else None. An item whose catalog pass ended no-input has no index (its pages placed
+    nothing) and is recorded as such; an item with neither an index nor that record REFUSES (G8s), as its pages do
+    (P18). Nothing is compared, and the meta says why, without --epochs (the one-time serve, a serve of every LST) and
+    in a follow-up build of the coalescing slot (made for the requests that arrived while the last build ran: it serves
+    what is placed by then, whoever requested it, so a superseded item's request never drops a later item's)."""
+    from types import SimpleNamespace
+    from exopipe.phase3.lib.catalog import delta_build as DB
+    from exopipe.phase3.lib.catalog import incremental_sublst as IS
+    from exopipe.phase3.lib.pages import tier_sublst as PT
+    items = list(getattr(plan, 'items', None) or [])
+    if getattr(plan, 'follow_up', False):
+        return None, dict(checked=False, why='a follow-up build of the coalescing slot: it serves what is placed by '
+                                              'now')
+    if not items:
+        return None, dict(checked=False, why='no --epochs item: a serve of every LST, not of one night pass')
+    res = []
+    for lst, night in items:
+        it = f'{lst}_{night}'
+        nd = IS.night_dir(lst, night)
+        ixp = os.path.join(nd, DB.INDEX)
+        if not os.path.isfile(ixp):
+            why = PT.catalog_no_input(nd, lst, night)
+            if not why:
+                raise Refusal(f'G8s {it}: {nd} holds no {DB.INDEX} and its catalog pass did not end no-input: the '
+                              f'serve of a night is run after its catalog pass and pages - the served cumulative stays '
+                              f'as it is')
+            res.append(dict(item=it, index=None, superseded=False, detail=f'no index: the catalog pass ended no-input '
+                                                                           f'({why})'))
+            continue
+        try:
+            with open(ixp) as f:
+                ix = json.load(f)
+        except (OSError, ValueError) as e:
+            raise Refusal(f'G8s {it}: {ixp} unreadable ({e}) - the served cumulative stays as it is') from None
+        c = SimpleNamespace(index=dict(path=ixp, tables=ix.get('tables') or {}), superseded=None)
+        try:
+            w = PT.supersession(c, f'serve of {it} (before G8)')
+        except Refusal as e:
+            raise Refusal(f'G8s {it}: {e} - the served cumulative stays as it is') from None
+        res.append(dict(item=it, index=ixp, superseded=bool(w), detail=w or 'at the present grouping'))
+    meta = dict(checked=True, items=res)
+    indexed = [r for r in res if r['index']]
+    if indexed and all(r['superseded'] for r in indexed):
+        return ('; '.join(f'{r["item"]}: {r["detail"]}' for r in indexed)
+                + ' - nothing served by this item (the served cumulative stays as it is)'), meta
+    return None, meta
+
+
 def build_stage(run, plan):
     S = _CFG().serve
     B = build_dir(plan)
@@ -620,6 +684,9 @@ def build_stage(run, plan):
         flow.excl_note(u, 'sublst')
         if not plan.lsts:
             raise NoInput('no LST run to merge (no Run_SLST<hh>B under the runs root, or --lsts empty)')
+        why, u.meta['supersession'] = item_supersession(plan)      # F2, before G8 and before any reader hold
+        if why:
+            raise NoInput(why)
         pins = pin_lsts(plan, u, held)
         bad = generation_mix(plan.lsts)
         if bad:
@@ -1410,6 +1477,7 @@ def _fresh_plan(args, run_):
     plan = planmod.make(args, run_.out_root)
     if plan.gates:
         raise Refusal('; '.join(f'{g}: {m}' for g, m in plan.gates))
+    plan.items, plan.follow_up = epoch_items(args), True      # item_supersession: a follow-up is not the item's own
     return plan
 
 
@@ -1420,6 +1488,7 @@ def run(args, run, plan, stages):
         bad = pointer_readers(plan)
         if bad:
             raise Refusal(readers_refusal(plan, bad))
+    plan.items, plan.follow_up = epoch_items(args), False    # the build's F2 check (item_supersession)
     if not set(COALESCED_STAGES) & set(stages):
         return build_and_serve(args, run, plan, stages)
     return coalesced(args, run, plan, stages, build_and_serve)
@@ -1570,6 +1639,14 @@ def describe(plan, stages, args):
     print('  G8 generation mix: ' + ('ok (every LST carries the window tie and fitted positions)' if not bad else
                                      'WOULD REFUSE - ' + '; '.join(f'{l}: {w}' for l, w in bad)))
     if 'build' in stages:
+        plan.items, plan.follow_up = epoch_items(args), False
+        try:
+            why, meta = item_supersession(plan)
+            print('  G8s supersession: ' + (f'WOULD END NO-INPUT - {why}' if why else
+                                            '; '.join(f'{r["item"]}: {r["detail"]}' for r in meta.get('items') or [])
+                                            or f'not compared ({meta["why"]})')[:1500])
+        except Exception as e:                     # noqa: BLE001 - the dry run reports, the build stage refuses
+            print(f'  G8s supersession: WOULD REFUSE - {str(e)[:800]}')
         describe_gates(plan)
     print(f'  build directory: {build_dir(plan)}; journals copied from {plan.U_src}')
     for line in versions.describe(plan.U):

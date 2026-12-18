@@ -154,7 +154,9 @@ Failure modes (exit 2 = refused, the gate named in the record; a refused page ke
 Per-hour and intermittent use: serve is in the per-hour chain (runner.CHAINS['epoch'], after pages): a page loads its
   catalogues when it is built (classify_transients.py:2493-2510), so adding an hour's sources = re-serving the tier's pages
   from the updated catalogues - one registration, every page rebuilt (--epochs is accepted and recorded; the work is the
-  same re-serve). Survey use: after a full publish pass (deep), a cumulative rebuild (sub-LST), a chain batch (snapshot).
+  same re-serve; the sub-LST build first ends no-input when the item's night pass index is superseded by a later
+  grouping, lib/serve/sublst_build.item_supersession).
+  Survey use: after a full publish pass (deep), a cumulative rebuild (sub-LST), a chain batch (snapshot).
 """
 import os
 import sys
@@ -163,9 +165,10 @@ SUMMARY = 'review pages registered on the two-port server and the hub; served-qu
 TIERS = ('deep', 'sublst', 'snapshot', 'jupiter')
 SELECTORS = ('tier', 'run_label', 'stokes', 'lsts', 'epochs')
 CONFIG = ('serve', 'pages', 'catalog_omission', 'catalog_sublst', 'catalog_snapshot', 'exclusions', 'paths', 'runner',
-          'site', 'catalog_conform', 'catalog_grouping')
+          'site', 'catalog_conform', 'catalog_grouping', 'pages_sublst')
 # catalog_conform: APPROVED_SERVED_REMOVALS (the deep switch's gate); catalog_grouping: MULTIPLES_RULE
-# (deep.multiples_refusal: no deep publish under 'one-rule')
+# (deep.multiples_refusal: no deep publish under 'one-rule'); pages_sublst: ARM (the sub-LST build's supersession check
+# reads the item's catalog records as the pages of the night do, sublst_build.item_supersession)
 WRITES = True
 SPACE_GATE = False  # no space gate (cli.space_gate_of): pages and their indexes are small and the team reviews through them
                     # when room is low; a snapshot copy to the review disk keeps its own gate (G20, serve.SNAPSHOT_COPY_*)
