@@ -475,7 +475,7 @@ def test_b02_3b_units():
           "frames keep production's cards (no step-3b argument to the frame header)", sorted(calls) == [('I', 'I'), ('V', 'V')]
           and src.count("[c['_b02_pos'][0]], [c['_b02_pos'][1]]") == 1 and src.count("[c['_b02_pos'][0] for c in finals]") == 1
           and src.count("elev=[c['_b02_el']") == 2 and src.count('max(drI_, 1e-12), em * cd') == 1
-          and src.count('max(_rmsV, 1e-12), em * cd') == 1 and 'cards=' not in src and 'TBLNOISE' not in src
+          and src.count('max(_rmsV, 1e-12), em * cd') == 1 and not re.search(r'\bcards=', src) and 'TBLNOISE' not in src
           and "hdr0, ebase, d, scope, 'I', em, cd, None, _rmsI, mI, _loo_i, mI," in src
           and "hdr0, ebase, d, scope, 'V', em, cd, _tn, _tn, mVp, _loo_v, mI," in src, calls)
     # the proposed frames/search seam (lib/frames/deep_seam.py): a frames_only run reaches no step-3b name
@@ -860,7 +860,9 @@ def test_end_to_end():
     _SEED_EXCLUDE.update(nights)                     # B-02 step 3b: the admitted nights are in no base's population
     wt, out = os.path.join(M6.T, 'wt'), os.path.join(M6.T, 'out')
     cd = M6.copy_without(set(nights), wt)
-    common = ['--out', out, '--deep-installed-root', wt]
+    # --epochs: the two nights alone (the copy's build is dated before them, so every later Phase 2 night of the cell
+    # would qualify too - the nights Phase 2 adds keep coming)
+    common = ['--out', out, '--deep-installed-root', wt, '--epochs', ','.join(f'{LST}_{d}' for d in nights)]
     rc1, t1 = M6.cli('masters', '--stages', 'admit-prep', *common)
     for d in nights:
         for f in (f'{d}_scaled_flow.npy', f'{d}_scaled_dewarp.fits'):
@@ -874,11 +876,13 @@ def test_end_to_end():
     if sorted(rows) != nights:
         return
     # the rest of what a search reads, linked read only: the members' products, leave-one-out masters, PB maps; the
-    # admitted nights have no leave-one-out master (they are not in the master)
+    # admitted nights have no leave-one-out master (they are not in the master). Only the nights of the cell's record: a
+    # later Phase 2 night (its residual written, admitted into production's master alone) is no night of the copy
+    recorded = {r['date'] for r in w}
     for sub in ('subtracted', os.path.join('coadd_final', 'loo')):
         os.makedirs(os.path.join(cd, sub), exist_ok=True)
         for f in sorted(os.listdir(os.path.join(src, sub))):
-            if f[:10] not in nights and not os.path.exists(os.path.join(cd, sub, f)):
+            if f[:10] in recorded and f[:10] not in nights and not os.path.exists(os.path.join(cd, sub, f)):
                 os.symlink(os.path.join(src, sub, f), os.path.join(cd, sub, f))
     for f in os.listdir(os.path.join(src, 'coadd_final')):
         if f.startswith('PB_deep') and not os.path.exists(os.path.join(cd, 'coadd_final', f)):
