@@ -1009,11 +1009,14 @@ def test_coalescer_wired():
     real_check = tier_sublst.page_run_check
     tier_sublst.page_run_check = lambda r, cat_dir: (True, 'stand-in: the page run\'s own content tests are not the '
                                                          'subject')
+    done = {}
     try:
-        tier_sublst.stage_place(c, run, {}, lst)
+        tier_sublst.stage_place(c, run, done, lst)
     finally:
         tier_sublst.page_run_check = real_check
     u = run.units[-1]
+    check('a place unit whose content test fails at its close ends refused and is not counted done in the invocation '
+          '(tier_sublst.settle; PR #264 review round 2)', u.status == 'refused' and done == {}, (u.status, done))
     cum = coalesce.slot_for(os.path.join(f'{d}/transients', CFG.serve.RUN_NAME['sublst']))
     check('the sub-LST placement places the hour run and requests a build of the cumulative run beside it',
           os.path.isfile(f'{d}/transients/{os.path.basename(P)}/candidates/V/x.txt') and cum.pending()

@@ -103,6 +103,7 @@ class _Run:
         u = _U(name=name, **kw)
         self.units.append(u)
         yield u
+        u.status = 'done'                     # the block closed without a gate outcome (core.record: done)
 
 
 def parse(argv):
@@ -179,9 +180,17 @@ def test_place_target_local_on_the_review_host():
             rc = TS.dry_run(c2, None)
         txt = out.getvalue()
         assert rc == 2 and f'target {local.rstrip("/")}: WOULD REFUSE' in txt and 'coalescing slot ' in txt, txt
+        assert 'empty hour: not foreseen by the dry run (input writes the selections)' in txt, txt
 
 
 # ---- the place stage's guards ----------------------------------------------------------------------------------------
+
+def made(lst, **status):
+    """The units of hour ``lst`` an invocation completed before its place (unmade's list), each 'done' unless
+    ``status`` names it (e.g. index_V_wb='no-input')."""
+    units = [f'{lst}:{s}' for s in ('prep', 'input', 'build')] + [f'{lst}:index:{K}' for K in TS.all_sets()]
+    return {n: status.get(n.split(':', 1)[1].replace(':', '_'), 'done') for n in units}
+
 
 def ctx_of(E, U, sets=None, root='/nonexistent/sublst'):
     """A place-stage context: every set (or ``sets``), no night, no frozen or given catalog."""
@@ -192,16 +201,20 @@ def ctx_of(E, U, sets=None, root='/nonexistent/sublst'):
 def test_place_stage_guards_target_and_slot_before_any_write():
     """Under a production root: a target the run's key does not open refuses (P17); a target it opens but a coalescing
     slot it does not refuses too (G23, as serve guards it); a run of fewer than every set (--stokes I) refuses with
-    both open (P17: the placed version would serve no V pages) - each before any write (no versions root, no slot,
-    the placement never called); with both open and every set built the run is placed, its seal and output compared
-    with the catalog prep read (catalog_read), and the slot's request written."""
+    both open (P17: the placed version would serve no V pages); a run this invocation did not make whole - prep,
+    input, build and the index of every set, an earlier record not enough (P17, PR #264 review) - refuses; in the
+    pages of a night a staging that is not the hour's own refuses (guard_staging) - each before any write (no
+    versions root, no slot, the placement never called); with both open, every set built and the run made whole (an
+    index of a set with no selected source counts, 'no-input') the run is placed, its seal and output compared with
+    the catalog prep read (catalog_read), the slot's request written, and then the staging is handed to
+    remove_staging (PR-5: it decides; never after a refusal). Outside the production roots neither rule applies."""
     D, E = tmpdir('prod'), tmpdir('out')
     P = os.path.join(E, 'Run_SLST14B')
     os.makedirs(P)
     U = os.path.join(D, 'Run_SLST14B')
     slot = os.path.join(D, 'Run_SLSTB.versions', '.coalesce')
     c = ctx_of(E, U)
-    calls, outs = [], []
+    calls, outs, rm = [], [], []
 
     def fake_place(u, P_, U_, note, cat_dir):
         calls.append((P_, U_, cat_dir))
@@ -210,39 +223,180 @@ def test_place_stage_guards_target_and_slot_before_any_write():
     assert sorted(TS.all_sets()) == ['I_sb', 'I_wb', 'V_sb', 'V_wb'], TS.all_sets()
     try:
         with patched((TS, 'place_version', fake_place),
-                     (TS, '_page_run_output', lambda u, U_, sw, cat: outs.append((U_, cat)))):
+                     (TS, '_page_run_output', lambda u, U_, sw, cat: outs.append((U_, cat))),
+                     (TS, 'remove_staging', lambda c_, u, lst, P_, U_, sw: rm.append(
+                         (lst, P_, U_, sw, os.path.exists(os.path.join(slot, 'REQUESTED')))))):
             with keyed(None, (), (D,)):
                 try:
                     TS.stage_place(c, _Run(E), {}, '14h')
                     raise AssertionError('no refusal without a key')
                 except Refusal as e:
                     assert str(e).startswith('P17 place:') and 'PRODUCTION_WRITES_ALLOWED' in str(e), e
+            whole = made('14h')
             with keyed(k, (U, U + '.versions'), (D,)):
                 try:
-                    TS.stage_place(c, _Run(E), {}, '14h')
+                    TS.stage_place(c, _Run(E), dict(whole), '14h')
                     raise AssertionError('no refusal of the slot')
                 except Refusal as e:
                     assert str(e).startswith('P17 place: G23') and 'the coalescing slot' in str(e) and slot in str(e), e
             with keyed(k, (U, U + '.versions', slot), (D,)):
                 for sets in (['I_sb', 'I_wb'], []):                                   # --stokes I; no set
                     try:
-                        TS.stage_place(ctx_of(E, U, sets), _Run(E), {}, '14h')
+                        TS.stage_place(ctx_of(E, U, sets), _Run(E), dict(whole), '14h')
                         raise AssertionError(f'no refusal of the sets {sets}')
                     except Refusal as e:
                         assert str(e).startswith('P17 place:') and 'would serve no pages of' in str(e) \
                             and 'V_sb' in str(e), e
-            assert not calls and sorted(os.listdir(D)) == [], os.listdir(D)            # nothing written
+                # PR #264 review: only a page run this invocation made whole (an earlier stage record is not enough)
+                for drop in ([], ['14h:build'], ['14h:prep', '14h:index:V_wb'], ['14h:index:I_sb']):
+                    try:
+                        TS.stage_place(c, _Run(E), {n: v for n, v in whole.items() if n not in drop} if drop else {},
+                                       '14h')
+                        raise AssertionError(f'no refusal without {drop or "any stage"}')
+                    except Refusal as e:
+                        assert str(e).startswith(f'P17 place: {U} is under the production root {D}; this invocation '
+                                                 f'did not complete {drop or list(whole)} (') \
+                            and ': not run' in str(e) and 'an earlier stage record is not enough' in str(e), e
+                # a stage that ended no-input where it must end done: prep, input, build
+                for n in ('14h:prep', '14h:input'):
+                    try:
+                        TS.stage_place(c, _Run(E), dict(whole, **{n: 'no-input'}), '14h')
+                        raise AssertionError(f'{n} no-input: no refusal')
+                    except Refusal as e:
+                        assert f"did not complete ['{n}'] ({n}: no-input) - " in str(e), e
+                # PR #264 review round 2, THE EMPTY HOUR: no set has a selected source (the build and every index
+                # no-input) - its own refusal, the served run standing; with a selection the build's no-input is not
+                # an empty hour
+                empty = made('14h', build='no-input', **{f'index_{K}': 'no-input' for K in TS.all_sets()})
+                try:
+                    TS.stage_place(c, _Run(E), dict(empty), '14h')
+                    raise AssertionError('the empty hour: no refusal')
+                except Refusal as e:
+                    assert str(e) == (
+                        "P17 place, 14h: no set has a selected source in the hour's catalog "
+                        "/nonexistent/sublst/compare_14h/new_B/catalog (I_sb 0, V_sb 0, I_wb 0, V_wb 0 selected rows); "
+                        f"nothing is served at {U}, nothing placed; production (sublst_pages_build.sh:13-19, "
+                        "sublst_publish_lst.sh) would place an empty run - a departure, flagged"), e
+                sel = os.path.join(P, 'source_catalogs', 'tenmin_selection_V_wb.csv')
+                put(sel, 'a\n1\n')
+                try:
+                    TS.stage_place(c, _Run(E), dict(empty, **{'14h:index:V_wb': 'done'}), '14h')
+                    raise AssertionError('a build no-input with a selection: no refusal')
+                except Refusal as e:
+                    assert "did not complete ['14h:build'] (14h:build: no-input) - " in str(e), e
+                finally:
+                    os.remove(sel)
+                # the pages of a night: a staging run that is not the hour's own refuses before the place
+                E2 = tmpdir('out2')
+                os.symlink(P, os.path.join(E2, 'Run_SLST14B'))
+                cn = ctx_of(E2, U)
+                cn.night_dir, cn.views = '/nonexistent/night', {'14h': {'kind': 'view'}}
+                try:
+                    TS.stage_place(cn, _Run(E2), dict(whole), '14h')
+                    raise AssertionError('a linked staging run: no refusal')
+                except Refusal as e:
+                    assert str(e).startswith('P17 place, 14h: the staging this place removes once it passed is not '
+                                             'the hour\'s own:') and 'nothing placed' in str(e), e
+                finally:
+                    shutil.rmtree(E2, ignore_errors=True)
+            assert not calls and not rm and sorted(os.listdir(D)) == [], os.listdir(D)            # nothing written
             with keyed(k, (U, U + '.versions', slot), (D,)):
-                done = {}
+                done = made('14h', index_V_wb='no-input')
                 TS.stage_place(c, _Run(E), done, '14h')
             cat = '/nonexistent/sublst/compare_14h/new_B/catalog'
             assert TS.catalog_read(c, '14h') == cat
-            assert calls == [(P, U, cat)] and outs == [(U, cat)] and done == {'14h:place': 'done'}, (calls, outs, done)
+            assert calls == [(P, U, cat)] and outs == [(U, cat)] \
+                and done == dict(made('14h', index_V_wb='no-input'), **{'14h:place': 'done'}), (calls, outs, done)
+            assert rm == [('14h', P, U, {'stub': True}, True)], rm                     # after the slot's request
             assert os.path.isfile(os.path.join(slot, 'REQUESTED')), os.listdir(slot)
             with keyed(None, (), ()):                  # outside the production roots (a parity run): fewer sets placed
                 done = {}
                 TS.stage_place(ctx_of(E, U, ['I_sb', 'I_wb']), _Run(E), done, '14h')
             assert done == {'14h:place': 'done'} and len(calls) == 2, (calls, done)
+    finally:
+        shutil.rmtree(D, ignore_errors=True)
+        shutil.rmtree(E, ignore_errors=True)
+
+
+def test_settle_records_the_final_status():
+    """PR #264 review round 2: a unit enters this invocation's ``done`` with the status core.record gave it when its
+    block closed - done, or no-input (none written, or NoInput) - never when it ended refused (a content test that
+    failed at the close, or a Refusal) or with an error."""
+    from exopipe.phase3.core.record import NoInput, Run
+    W = tmpdir('settle')
+    try:
+        run, done, f = Run('pages', ['test'], W, CFG, config_sections=None), {}, os.path.join(W, 'x.csv')
+        put(f, 'a\n1\n')
+        for name, how in (('a', 'output'), ('b', 'nothing'), ('c', 'failed test'), ('d', 'Refusal'), ('e', 'NoInput')):
+            with run.unit(name) as u:
+                if how == 'output':
+                    u.add_output(f, 'pages_input', test=False)
+                elif how == 'failed test':
+                    u.add_output(f, 'pages_input', test=False)
+                    u.check('stand-in', False, detail='a content test that fails at the close')
+                elif how == 'Refusal':
+                    raise Refusal('a gate')
+                elif how == 'NoInput':
+                    raise NoInput('nothing to do')
+            TS.settle(done, name, u)
+        assert [u.status for u in run.units] == ['done', 'no-input', 'refused', 'refused', 'no-input'], \
+            [(u.name, u.status) for u in run.units]
+        assert done == {'a': 'done', 'b': 'no-input', 'e': 'no-input'}, done
+    finally:
+        shutil.rmtree(W, ignore_errors=True)
+
+
+def test_staging_space_gate():
+    """PR #264 review: under a production root (the out root or the place target) the hour needs its base run - the
+    size VERSION.json records of the version the target serves, else pages_sublst.STAGING_EST_BYTES - plus
+    pages_sublst.STAGING_MIN_FREE_BYTES (100 GiB) free on the out root's file system: one byte less REFUSES, naming the
+    bytes free, the bytes needed and the path; exactly enough passes; outside the production roots nothing is checked;
+    the figures go into the unit's meta. free_bytes asks the nearest existing directory."""
+    S = CFG.pages_sublst
+    D, E = tmpdir('spaceprod'), tmpdir('spaceout')
+    P, U = os.path.join(E, 'Run_SLST14B'), os.path.join(D, 'Run_SLST14B')
+    c = ctx_of(E, U)
+    free = {'n': 0}
+    assert S.STAGING_MIN_FREE_BYTES == 100 * 2 ** 30 and S.STAGING_EST_BYTES == 50 * 10 ** 9
+    try:
+        n, d = TS.free_bytes(os.path.join(E, 'not', 'yet'))
+        assert d == E and isinstance(n, int) and n > 0, (n, d)
+        with patched((TS, 'free_bytes', lambda p: (free['n'], p))):
+            with keyed(None, (), ()):                                       # no production root: not checked
+                u = _U()
+                TS.gate_staging_space(c, u, '14h', P)
+                assert u.meta['staging_space']['checked'] is False, u.meta
+            est = S.STAGING_EST_BYTES + S.STAGING_MIN_FREE_BYTES
+            vid = '20261217T000000Z'
+            for prod, base, how in (
+                    ((D,), S.STAGING_EST_BYTES, f'pages_sublst.STAGING_EST_BYTES ({U} serves no version)'),
+                    ((E,), S.STAGING_EST_BYTES, f'pages_sublst.STAGING_EST_BYTES ({U} serves no version)'),
+                    ((D,), 12345, f'the served version {vid} of {U} (VERSION.json n_bytes)')):
+                if base == 12345:                                            # the target serves a sealed version
+                    put(os.path.join(U + '.versions', vid, 'VERSION.json'),
+                        '{"state": "sealed", "version": "%s", "n_bytes": 12345}' % vid)
+                    os.makedirs(os.path.join(U + '.versions', vid, 'Run_SLST14B'))
+                    os.symlink(os.path.join('Run_SLST14B.versions', vid, 'Run_SLST14B'), U)
+                need = base + S.STAGING_MIN_FREE_BYTES
+                assert need == (est if base != 12345 else 12345 + S.STAGING_MIN_FREE_BYTES)
+                with keyed(None, (), prod):
+                    free['n'] = need - 1
+                    u = _U()
+                    try:
+                        TS.gate_staging_space(c, u, '14h', P)
+                        raise AssertionError(f'one byte short: no refusal ({prod})')
+                    except Refusal as e:
+                        assert str(e) == (
+                            f'P17 staging space, 14h: {need - 1} bytes ({(need - 1) / 2 ** 30:.1f} GiB) free on the '
+                            f'file system of {E}; {need} bytes ({need / 2 ** 30:.1f} GiB) needed: the base run, {base} '
+                            f'bytes ({how}), plus pages_sublst.STAGING_MIN_FREE_BYTES {S.STAGING_MIN_FREE_BYTES} - '
+                            f'nothing of the hour\'s page run written'), e
+                    free['n'] = need
+                    u = _U()
+                    TS.gate_staging_space(c, u, '14h', P)
+                    assert u.meta['staging_space'] == dict(path=E, free_bytes=need, need_bytes=need, base_bytes=base,
+                                                           base=how, margin_bytes=S.STAGING_MIN_FREE_BYTES), u.meta
+            assert not os.path.exists(P)
     finally:
         shutil.rmtree(D, ignore_errors=True)
         shutil.rmtree(E, ignore_errors=True)
@@ -267,9 +421,10 @@ def test_place_seal_compares_with_the_catalog_prep_read():
     """MUST-FIX 1 of the PR-3 review: the frozen catalog's rejected.csv differs from production's (as in 23 of the 24
     hours); the page run's copies are the frozen catalog's. The real place stage (place_version, versions.publish with
     the real sublst_page_run content test as the seal's check) compares the copies with the catalog prep read
-    (catalog_read: the frozen one) and places the run; the unit's output carries that catalog as its context, for
-    --resume and verify. The same check compared with production's catalog (the name's default, what the seal did
-    before) refuses before the switch, and the served version stays."""
+    (catalog_read: the frozen one) and places the run; the unit's output carries that catalog as its recorded context
+    (for a re-test of the record: core.record.resume_check). The same check compared with production's catalog (the
+    name's default, what the seal did before) refuses before the switch, and the served version stays. Under the
+    production root only a page run this invocation made whole is placed (PR #264 review)."""
     from exopipe.phase3.core import validate
     from exopipe.phase3.lib.serve import versions
     W = tmpdir('seal')
@@ -304,21 +459,42 @@ def test_place_seal_compares_with_the_catalog_prep_read():
             assert all(r['passed'] for r in validate.run('sublst_page_run', P, cat_dir=fzd))
             k = 'pages:sublst:replace'
             with keyed(k, (U, U + '.versions', slot), (D,)):
-                run, done = _Run(E), {}
+                # PR #264 review: the page run (no candidates/) is placed only as one this invocation made whole -
+                # the place stage alone (an earlier record of every other stage) is refused, nothing written
+                try:
+                    TS.stage_place(c, _Run(E), {}, '10h')
+                    raise AssertionError('the place stage alone: no refusal')
+                except Refusal as e:
+                    assert 'this invocation did not complete' in str(e), e
+                assert versions.served(U) is None and not os.path.exists(U + '.versions'), os.listdir(D)
+                run, done = _Run(E), made('10h')
                 TS.stage_place(c, run, done, '10h')
                 v1 = versions.served(U)
-                assert done == {'10h:place': 'done'} and v1 is not None, done
+                assert done == dict(made('10h'), **{'10h:place': 'done'}) and v1 is not None, done
                 with open(os.path.join(U, 'rejected.csv')) as f:
                     assert f.read().endswith('frozen\n')
                 u = run.units[-1]
                 assert u.meta['catalog_read'] == fzd, u.meta
+                # PR-5: a re-place keeps its staging run (its driver deletes it after its own content test)
+                assert u.meta['staging'] == {'kept': P, 'why': 'not the pages of a night'} and os.path.isdir(P), u.meta
                 outs = [o for o in u.outputs if o[1] == 'sublst_page_run']
                 assert outs == [(U, 'sublst_page_run', False, {'cat_dir': fzd})], u.outputs
+                # the empty hour (PR #264 review round 2): the served version named, standing
+                empty = made('10h', build='no-input', **{f'index_{K}': 'no-input' for K in TS.all_sets()})
+                try:
+                    TS.stage_place(c, _Run(E), empty, '10h')
+                    raise AssertionError('the empty hour: no refusal')
+                except Refusal as e:
+                    assert str(e).startswith(f"P17 place, 10h: no set has a selected source in the hour's catalog "
+                                             f"{fzd} (I_sb 0, V_sb 0, I_wb 0, V_wb 0 selected rows); the served "
+                                             f"version {v1.vid} of {U} stands, nothing placed; production ") \
+                        and str(e).endswith('would place an empty run - a departure, flagged'), e
+                assert versions.served(U).vid == v1.vid and len(versions.all_versions(U)) == 1, versions.all_versions(U)
                 # the check as it was (production's catalog, the run name's default): refused before the switch
                 put(os.path.join(P, 'candidates', 'V', 'x.txt'), 'a changed page')
                 with patched((TS, 'catalog_read', lambda c_, lst: None)):
                     try:
-                        TS.stage_place(c, _Run(E), {}, '10h')
+                        TS.stage_place(c, _Run(E), made('10h'), '10h')
                         raise AssertionError('production\'s catalog: no refusal')
                     except Refusal as e:
                         assert str(e).startswith('P17 place:') and 'sublst_page_run' in str(e) \
@@ -328,7 +504,7 @@ def test_place_seal_compares_with_the_catalog_prep_read():
                 # the catalog prep read gone at the seal: refused, never a compare silently skipped
                 with patched((TS, 'catalog_read', lambda c_, lst: os.path.join(W, 'gone'))):
                     try:
-                        TS.stage_place(c, _Run(E), {}, '10h')
+                        TS.stage_place(c, _Run(E), made('10h'), '10h')
                         raise AssertionError('an absent catalog: no refusal')
                     except Refusal as e:
                         assert 'is no directory' in str(e), e
@@ -545,6 +721,7 @@ def test_frozen_catalogs_refuse_before_any_write():
             txt = buf.getvalue()
             assert rc == 2 and 'WOULD REFUSE: 11h: P18 frozen catalog' in txt and 'table_filter.csv' in txt, txt
             assert f'catalogue {root}/catalog_10h_B' in txt and 'WOULD REFUSE: 10h: P18' not in txt, txt
+            assert txt.count('gate staging space: not checked (neither the out root nor the place target') == 2, txt
             for bad in (['--lsts', '10h', '--epochs', '10h_2026-12-12'], ['--epochs', '10h_2026-12-12'],
                         ['--lsts', '10h', '--sublst-catalog-dir', root], ['--sublst-night-dir', root]):
                 try:
@@ -576,7 +753,7 @@ def test_prep_reads_the_frozen_catalog_and_its_tie():
             return types.SimpleNamespace(ok=ok['ok'], reason='stub')
         with patched((CFG.catalog_sublst, 'CAT_ROOT', root), (CFG.pages_sublst, 'CODE_TREE', tree),
                      (CI, 'check', lambda *a: (True, 'stub')), (TS.mirror, 'gate', lambda *a: []),
-                     (common, 'lrun', fake_lrun)):
+                     (common, 'lrun', fake_lrun), (CFG.site, 'REVIEW_HOST', None)):
             args = parse(['--tier', 'sublst', '--lsts', '19h', '--sublst-catalog-frozen', '--out', out])
             c = TS.context(args, _Run(out))
             try:
@@ -594,8 +771,27 @@ def test_prep_reads_the_frozen_catalog_and_its_tie():
             assert u.outputs == [(os.path.join(out, 'Run_SLST19B'), 'sublst_page_run', True,
                                   {'cat_dir': os.path.join(root, 'catalog_B')})], u.outputs
             assert TS.catalog_read(c, '19h') == os.path.join(root, 'catalog_B') and done == {'19h:prep': 'done'}
+            assert u.meta['staging_space']['checked'] is False, u.meta
+            # PR #264 review, the staging space gate: under a production root, too little room refuses the hour after
+            # its earlier page run is removed and before anything of the new one is written (the script never runs)
+            P = os.path.join(out, 'Run_SLST19B')
+            need = CFG.pages_sublst.STAGING_EST_BYTES + CFG.pages_sublst.STAGING_MIN_FREE_BYTES
+            with keyed(None, (), (W,)):
+                for room in (need - 1, need):
+                    run, done = _Run(out), {}
+                    with patched((TS, 'free_bytes', lambda p: (room, p))):
+                        try:
+                            TS.stage_prep(c, run, done, '19h')
+                            assert room == need, 'one byte short: no refusal'
+                        except Refusal as e:
+                            assert room == need - 1 and str(e).startswith(
+                                f'P17 staging space, 19h: {need - 1} bytes') and f'file system of {out};' in str(e) \
+                                and '(pages_sublst.STAGING_EST_BYTES (no local place target))' in str(e), e
+                            assert not os.path.lexists(P) and len(seen) == 2 and done == {}, (os.listdir(out), seen)
+                    assert run.units[-1].meta['staging_space']['free_bytes'] == room, run.units[-1].meta
+            assert done == {'19h:prep': 'done'} and len(seen) == 3 and os.path.isdir(P), (done, seen)
         (script, a, env) = seen[0]
-        assert seen[1] == seen[0], seen
+        assert seen[1] == seen[0] == seen[2], seen
         assert script.endswith(os.path.join('wraps', 'prep_catalog.py')), script
         assert a == [os.path.join(tree, 'exopipe_ops', 'sublst_pages_prep.py'), 'B',
                      os.path.join(out, 'Run_SLST19B')], a

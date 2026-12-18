@@ -227,6 +227,17 @@ class pages_sublst(_Section):
     OLD_CHAIN_FLAG = True        # source_class OLD-CHAIN where compare_<lst>/old exists (10h, 19h); sublst_pages_prep.py:32, 95
     WIPE_CANDIDATES = True       # rm -rf <P>/candidates before the shards; sublst_pages_build.sh:9 (no fingerprint skip in this tier)
     FRESH_RUN_DIR = True         # rm -rf <P> before prep; sublst_publish_lst.sh:27
+    # THE STAGING SPACE GATE (refactor chat 2026-12-17, PR #264 review): under a production root (the out root or the
+    # place target) an hour's prep refuses, before its page run is written, when the out root's file system has less
+    # free than the hour's base run - the served version's VERSION.json n_bytes, STAGING_EST_BYTES when the target
+    # serves no version (a legacy directory) - plus STAGING_MIN_FREE_BYTES (lib/pages/tier_sublst.gate_staging_space).
+    # A keyed run never overrides either (cli.KEYED_GATE_KEYS). NEW
+    # The margin: a floor left free for production night averaging, which shares /fast (full-size runs limit their
+    # disk there), NOT a measured requirement. The gate checks free space; it reserves none, so passes running at once
+    # share the one margin.
+    STAGING_MIN_FREE_BYTES = 100 * 2 ** 30   # bytes (100 GiB): the margin left free beside the hour's staging run
+    STAGING_EST_BYTES = 50 * 10 ** 9         # bytes (50 GB): an hour's staging run when no served version records it
+                                             # (the versions re-placed 2026-12-17: 01h 8.5 GB, 00h 14.5 GB, 10h 42.8 GB)
     SHARD_FAILURE = 'refuse'     # B-30 (a): a crashed page shard (a failed sub-product) refuses the build; 'record' = production
                                  # (sublst_pages_build.sh:16-19 waits without checking; the LST is placed when every index passes)
     PLACE_TARGET = '{review_host}:/data07/gh/phase3/transients/{run}/'   # rsync -a --delete; sublst_publish_lst.sh:38 ({review_host} = the site file's REVIEW_HOST; no host name in config, README rule 2)
