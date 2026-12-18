@@ -399,7 +399,8 @@ def test_a_keyed_run_never_repoints_a_path():
     night = ['pages', '--tier', 'sublst', '--epochs', ITEM]
     assert key_of(night) == 'pages:sublst:epoch'
     for s in (['--set', 'pages_sublst.NIGHT_BASE_RUNS=x'], ['--set', 'pages_sublst.NIGHT_TIE=x.csv'],
-              ['--set', 'pages_sublst.NIGHT_DIR=/x/{lst}_{arm}/{night}'], ['--set', 'pages_sublst.CODE_TREE=/x/t']):
+              ['--set', 'pages_sublst.NIGHT_DIR=/x/{lst}_{arm}/{night}'], ['--set', 'pages_sublst.CODE_TREE=/x/t'],
+              ['--set', 'pages_sublst.NIGHT_OUT=/x/night_out']):
         rc, txt = run(night + common + s)
         assert rc == 2 and 're-point a path' in txt and 'RAN' not in txt, (s, rc, txt[-600:])
     # PR #264 review: the stages and index sets a keyed run runs, the stage-record chain and the staging space gate
@@ -416,7 +417,8 @@ def test_a_keyed_run_never_repoints_a_path():
     assert set(CLI.KEYED_LOCATION_KEYS) == {'search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'search_sublst.RUN_LABEL',
                                             'search.RUN_LABEL', 'catalog_sublst.ARM', 'catalog_sublst.SFX_19H_LEGACY',
                                             'catalog_sublst.LABEL', 'serve.RUN_NAME', 'pages_sublst.CODE_TREE',
-                                            'pages_sublst.NIGHT_BASE_RUNS', 'pages_sublst.NIGHT_TIE'}
+                                            'pages_sublst.NIGHT_BASE_RUNS', 'pages_sublst.NIGHT_TIE',
+                                            'pages_sublst.NIGHT_OUT'}
     assert set(CLI.KEYED_GATE_KEYS) == {'pages_sublst.NIGHT_ALL_NIGHTS_FILES', 'pages_sublst.CODE_PINNED',
                                         'pages_sublst.SHARD_FAILURE', 'pages_sublst.FRESH_RUN_DIR',
                                         'pages_sublst.WIPE_CANDIDATES', 'pages.PAGE_SETS', 'pages.STAGES',
@@ -453,7 +455,7 @@ def test_as_committed_only_the_entered_keys_open():
                        'search:sublst:epoch': (CFG.paths.SUBLST_ROOT,),
                        CAT: (os.path.join(CFG.paths.TRANSIENTS_ROOT, 'sublst_nights'),
                              os.path.join(CFG.paths.TRANSIENTS_ROOT, 'grouping_sublst'), HEAVY_LOCK),
-                       'pages:sublst:epoch': pages_roots(),
+                       'pages:sublst:epoch': pages_roots() + (night_out(),),
                        'search:deep:epoch': (os.path.dirname(CFG.search_run.COLLECT_ROOT), CFG.search_run.PRODUCTION_WORK_ROOT,
                                              CFG.search_run.PRODUCTION_ATTEMPT_ROOT, CFG.paths.PHASE3_ARCHIVE_ROOT)}, entered
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('masters:deep:build-stats') == deep
@@ -484,6 +486,8 @@ def test_as_committed_only_the_entered_keys_open():
             assert CFG.run_writes_allowed(sub) == (key in tenmin) and CFG.run_writes_allowed(tra) == (key == CAT), key
             for p in (placed, pages_roots()[-1], os.path.join(CFG.pages.PRODUCTION_OUT['sublst'], 'Run_SLST10B')):
                 assert CFG.run_writes_allowed(p) == (key in pages), (key, p)
+            in_night_out = os.path.join(night_out(), 'Run_SLST10B')
+            assert CFG.run_writes_allowed(in_night_out) == (key == 'pages:sublst:epoch'), key
             assert (g_serve_register(placed) is None) == (key in pages), key
             grp = os.path.join(CFG.paths.TRANSIENTS_ROOT, 'grouping_sublst', '.night_items.lock')
             assert CFG.run_writes_allowed(grp) == CFG.run_writes_allowed(HEAVY_LOCK) == (key == CAT), key
@@ -520,6 +524,12 @@ def pages_roots():
             + (coalesce.slot_for(os.path.join(tra, CFG.serve.RUN_NAME['sublst'])).d,))
 
 
+def night_out():
+    """pages_sublst.NIGHT_OUT as the step derives it (lib/pages/tier_sublst.night_root): the pages of a night's page
+    runs and staged catalog views, on the placed runs' file system (Fix A)."""
+    return CFG.pages_sublst.NIGHT_OUT.format(transients_root=CFG.paths.TRANSIENTS_ROOT)
+
+
 def test_the_sublst_pages_keys():
     """The sub-LST pages: the per-hour chain's `pages --tier sublst --epochs <item>` has the key
     'pages:sublst:epoch', and cli.PERHOUR_BACKFILLS `pages --tier sublst --sublst-catalog-frozen` over any --lsts,
@@ -530,12 +540,21 @@ def test_the_sublst_pages_keys():
     cumulative run's coalescing slot - never the cumulative run, its versions, the night or grouping directories, the
     transients root, a writer lock or a temporary pointer beside a run (switch writes it under the
     guard of the run itself). The per-hour key is entered after 'catalog:sublst:epoch', the chain step it reads, with
-    the same roots (config shared._PAGES_SUBLST_ROOTS): the same stages and place, plus, under --out, the staged
-    catalog view and the blocks carried from the earlier run."""
+    the same roots (config shared._PAGES_SUBLST_ROOTS): the same stages and place, plus (Fix A of
+    DECISION-20261218-PERHOUR-PAGES-HARDLINK-STAGING-PLACE-BY-INDEX-SUPERSESSION) pages_sublst.NIGHT_OUT, where a
+    night's page runs and staged catalog views are written on the placed runs' file system; the re-place never writes
+    it. The
+    recovery form `pages --tier sublst --epochs newest` (F2) has the chain step's key: no new opening."""
     k = 'pages:sublst:replace'
     base = ['pages', '--tier', 'sublst', '--sublst-catalog-frozen']
     assert key_of(['pages', '--tier', 'sublst', '--epochs', ITEM]) == 'pages:sublst:epoch'
     assert 'pages:sublst:epoch' in WANT_KEYS
+    # THE RECOVERY FORM (F2): `pages --tier sublst --epochs newest` is the chain line's shape, so its key is the chain
+    # step's (no new opening); with another argument it has none
+    assert key_of(['pages', '--tier', 'sublst', '--epochs', 'newest']) == 'pages:sublst:epoch'
+    for a in (['--lsts', '10h'], ['--sublst-night-dir', '/x/n'], ['--sublst-base-runs', '/x/b'],
+              ['--sublst-place-target', '/x/t']):
+        assert key_of(['pages', '--tier', 'sublst', '--epochs', 'newest'] + a) is None, a
     for extra in (['--lsts', '10h'], ['--lsts', '00h,01h'], ['--lsts', '19h', '--out', '/x/y', '--dry-run'],
                   ['--lsts', '10h', '--set', 'runner.POLL_S=5', '--cores', 'none', '--resume']):
         assert backfill_key_of(base + extra) == k, extra
@@ -561,7 +580,8 @@ def test_the_sublst_pages_keys():
     assert pages_roots() == want and len(want) == 50
     from exopipe.phase3.config import shared
     allowed = CFG.paths.PRODUCTION_WRITES_ALLOWED
-    assert allowed.get(k) == shared._PAGES_SUBLST_ROOTS == want == allowed.get('pages:sublst:epoch')
+    assert allowed.get(k) == shared._PAGES_SUBLST_ROOTS == want
+    assert allowed.get('pages:sublst:epoch') == want + (f'{tra}/_sublst_pages_night',) == want + (night_out(),)
     assert 'pages:sublst:epoch' not in CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES
     assert k not in CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES
     for key, roots in ((k, None), ('pages:sublst:epoch', None)):           # both as committed
@@ -578,6 +598,10 @@ def test_the_sublst_pages_keys():
                       f'{tra}/Run_P3S5', '/fast/gh/main/phase3/sublst_pages_x', '/fast/gh/main/phase3/sublst_catalogs',
                       CFG.paths.SUBLST_ROOT, os.path.join(CFG.paths.OPS_ROOT, 'sublst_cumulative.log')):
                 assert not CFG.run_writes_allowed(p), (key, p)
+            for p in (f'{tra}/_sublst_pages_night/Run_SLST10B/loo_masters/x.fits',
+                      f'{tra}/_sublst_pages_night/_night/10h/catalog'):
+                assert CFG.run_writes_allowed(p) == (key == 'pages:sublst:epoch'), (key, p)
+            assert not CFG.run_writes_allowed(f'{tra}/_sublst_pages_nightx'), key
             assert g_out('/fast/gh/main/phase3/sublst_pages') is None and g_out(tra), key   # --out: the default only
 
 

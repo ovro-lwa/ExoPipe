@@ -216,8 +216,8 @@ def test_place_stage_guards_target_and_slot_before_any_write():
     c = ctx_of(E, U)
     calls, outs, rm = [], [], []
 
-    def fake_place(u, P_, U_, note, cat_dir):
-        calls.append((P_, U_, cat_dir))
+    def fake_place(u, P_, U_, note, cat_dir, guard=None):
+        calls.append((P_, U_, cat_dir) + ((guard,) if guard else ()))
         return {'stub': True}
     k = 'pages:sublst:replace'
     assert sorted(TS.all_sets()) == ['I_sb', 'I_wb', 'V_sb', 'V_wb'], TS.all_sets()
@@ -292,7 +292,8 @@ def test_place_stage_guards_target_and_slot_before_any_write():
                 cn = ctx_of(E2, U)
                 cn.night_dir, cn.views = '/nonexistent/night', {'14h': {'kind': 'view'}}
                 try:
-                    TS.stage_place(cn, _Run(E2), dict(whole), '14h')
+                    with patched((CFG.pages_sublst, 'NIGHT_OUT', E2)):   # the pages of a night stage under NIGHT_OUT
+                        TS.stage_place(cn, _Run(E2), dict(whole), '14h')
                     raise AssertionError('a linked staging run: no refusal')
                 except Refusal as e:
                     assert str(e).startswith('P17 place, 14h: the staging this place removes once it passed is not '
@@ -394,8 +395,11 @@ def test_staging_space_gate():
                     free['n'] = need
                     u = _U()
                     TS.gate_staging_space(c, u, '14h', P)
+                    lk = ('nothing served' if base != 12345 else
+                          'not the pages of a night: what is carried may be copied')
                     assert u.meta['staging_space'] == dict(path=E, free_bytes=need, need_bytes=need, base_bytes=base,
-                                                           base=how, margin_bytes=S.STAGING_MIN_FREE_BYTES), u.meta
+                                                           linked_bytes=0, linked=lk, base=how,
+                                                           margin_bytes=S.STAGING_MIN_FREE_BYTES), u.meta
             assert not os.path.exists(P)
     finally:
         shutil.rmtree(D, ignore_errors=True)

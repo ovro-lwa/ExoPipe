@@ -29,6 +29,12 @@ _PAGES_SUBLST_ROOTS = (('/fast/gh/main/phase3/sublst_pages',)
                        + tuple(f'/data07/gh/phase3/transients/Run_SLST{h:02d}B{x}'
                                for h in range(24) for x in ('', '.versions'))
                        + ('/data07/gh/phase3/transients/Run_SLSTB.versions/.coalesce',))
+# the pages of a night's page runs and staged catalog views (pages_sublst.NIGHT_OUT, on the placed runs' file system:
+# Fix A of DECISION-20261218-PERHOUR-PAGES-HARDLINK-STAGING-PLACE-BY-INDEX-SUPERSESSION) and the leases of its hours.
+# Only 'pages:sublst:epoch' writes it; the re-place 'pages:sublst:replace' (--lsts, no night) never does. The hard links
+# need the step's user to own the carried files (gh) or to have read and write access to them (protected_hardlinks):
+# under another user the hour REFUSES; it never copies
+_PAGES_SUBLST_NIGHT_OUT = ('/data07/gh/phase3/transients/_sublst_pages_night',)
 
 
 class paths(_Section):
@@ -151,7 +157,13 @@ class paths(_Section):
         # earlier page run (copies, or hard links on one file system, INTO the run: night.link_blocks, link_masters).
         # The night directories (sublst_nights), the all-nights catalogs and the earlier page runs (the placed
         # Run_SLST<hh>B, read through their pointers) are only read.
-        'pages:sublst:epoch': _PAGES_SUBLST_ROOTS,
+        # FIX A (DECISION-20261218-PERHOUR-PAGES-HARDLINK-STAGING-PLACE-BY-INDEX-SUPERSESSION), entered after its own
+        # check (the ZFS-clone check of the 07h 2026-12-10 pass, every production root read-only, the staging root
+        # inside the clone): the page runs and staged catalog views of a night move to pages_sublst.NIGHT_OUT
+        # (_PAGES_SUBLST_NIGHT_OUT, the placed runs' file system: what the page run carries is a hard link there, a copy
+        # refuses); the run records and leases stay under --out. The items' lock of the grouping directory is only
+        # read (an flock on a read-only descriptor at the pointer switch, incremental_sublst.night_lock_read).
+        'pages:sublst:epoch': _PAGES_SUBLST_ROOTS + _PAGES_SUBLST_NIGHT_OUT,
         # per-hour deep admission keys, entered after their scratch first-hour check passed (RESULT-20261214-PERHOUR-DEEP-
         # ADMISSION-SCRATCH-FIRST-HOUR-CHECK-PASSED: 18 cells of 10h admitted the night 2026-12-12, one admissions.csv row
         # each, 36 products with ADMITTED cards; 10h_Blue refused, no provisional master): the cell tree (paths.COADD_SB_ROOT:
@@ -273,6 +285,8 @@ class paths(_Section):
     #                           Run_SLST<hh>B and Run_SLST<hh>B.versions (00h..23h) and
     #                           Run_SLSTB.versions/.coalesce (_PAGES_SUBLST_ROOTS, as the entered re-place key
     #                           'pages:sublst:replace')                                          ENTERED 2026-12-17
+    #                           + /data07/gh/phase3/transients/_sublst_pages_night (pages_sublst.NIGHT_OUT: the
+    #                           night's page runs and staged views, Fix A)          enters after its clone check
     #   'serve:sublst:epoch'    /data07/gh/phase3/transients (--out: Run_SLSTB, the cumulative and its versions,
     #                           _records/serve; review_hub; review_lists), /lustre/gh/main/phase3/serve (the two-port
     #                           registry) + OPS file /lustre/gh/main/exopipe_ops/sublst_cumulative.log (production's merge

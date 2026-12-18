@@ -641,8 +641,8 @@ def test_place():
     write(f'{P}/candidates/V/x.txt', 'hour 5')
     real_pv = tier_sublst.place_version
 
-    def changed_after_seal(u, P_, U_, note, cat_dir):
-        sw = real_pv(u, P_, U_, note, cat_dir)
+    def changed_after_seal(u, P_, U_, note, cat_dir, guard=None):
+        sw = real_pv(u, P_, U_, note, cat_dir, guard)
         write(f'{sw["current"].run}/candidates/V/x.txt', 'written after the seal')
         return sw
     ran.clear()

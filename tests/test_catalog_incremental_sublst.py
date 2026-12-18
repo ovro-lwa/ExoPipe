@@ -772,6 +772,9 @@ def test_a_retried_item_resumes_at_its_first_unit_that_does_not_stand():
         _a, r, rc, txt = _run(out, argv + ['--resume'])
     st = [(x.name.split('.')[-1], x.status) for x in r.units]
     assert st[0] == ('frozen-state', 'done') and st[-1] == ('build', 'refused') and ('group', 'skipped-valid') in st, st
+    with open(os.path.join(out, INC.GATE_RECORD)) as f:            # review of #282: the gate record names its run
+        gr = json.load(f)
+    assert (gr['run_id'], gr['gate_unit']) == (r.run_id, f'{u}.{INC.STAGE_GATE}'), (gr.get('run_id'), r.run_id)
     assert record.load_record(out, 'catalog', f'{u}.group')['status'] == 'done'
 
 
@@ -805,7 +808,10 @@ def test_the_pages_of_the_item_come_from_its_night_directory():
             json.dump({'hours': {LST: {'kind': 'view', 'written_here': True, 'root': nd},
                                  '18h': {'kind': 'all-nights', 'all_nights': '/x'}}, 'not_viewed': []}, f)
         c = PT.context(a, r)
-        assert c.night_dir == nd and c.lsts == [LST] and c.item == (LST, NIGHT), (c.night_dir, c.lsts)
+        # place by index (F1 of DECISION-20261218-PERHOUR-PAGES-HARDLINK-STAGING-PLACE-BY-INDEX-SUPERSESSION): every
+        # hour of the index, the one it views as its all-nights directory too (checked as a frozen catalog: /x is none)
+        assert c.night_dir == nd and c.lsts == [LST, '18h'] and c.item == (LST, NIGHT), (c.night_dir, c.lsts)
+        assert set(c.frozen) == {'18h'} and c.frozen['18h']['problems'], c.frozen
         assert c.base_runs == os.path.abspath(CFG.pages_sublst.NIGHT_BASE_RUNS.format(
             transients_root=CFG.paths.TRANSIENTS_ROOT))
         # an explicit --lsts keeps the LST-wide meaning of --epochs (its LSTs); --sublst-base-runs wins

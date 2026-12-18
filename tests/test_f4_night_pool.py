@@ -26,9 +26,10 @@ every other night appended to it and of this night before the .part replaces mas
                               cand_id in two records or twice in one, and a malformed record (a truncated or long row,
                               a fit_frac_px that is no finite number, no cand_id, not text) refuse; a row exactly
                               ON_CENTRE_PX from a pixel centre is not on it; another pass's record that is not the fit
-                              record of its own catalog refuses. The appended nights come from the item's gate record
-                              <U>/frozen_state.json, never the grouping directory: a missing, unreadable or other
-                              pass's record refuses; another LST's nights and the night itself (when already grouped)
+                              record of its own catalog, or without master_catalog.csv beside it, refuses. The appended
+                              nights come from the item's gate record <U>/frozen_state.json, never the grouping
+                              directory: a missing, unreadable or other pass's record, or one another run's gate
+                              wrote (run_id), refuses; another LST's nights and the night itself (when already grouped)
                               are not pooled twice; a regroup mid-swap (the grouping refused by recorded_inputs) passes
   test_stage_night            st_fitpos of a night pass: the wrapper is called with --out <U>/master_catalog.csv.part,
                               the pins of config; a passing pool replaces master_catalog.csv with the .part and is
@@ -395,11 +396,25 @@ class World:
         self.part = write_part(self.U, rec)
         g = os.path.join(self.d, 'g')
         R = os.path.realpath
-        self.state = dict(version=1, lst='15h', arm='B', night='2025-04-08', night_dir=R(self.U), grouping_dir=R(g),
+        self.run_id, self.no_catalog = 'catalog_20261218T000000Z_testhost_1', set()
+        self.state = dict(version=1, run_id=self.run_id, lst='15h', arm='B', night='2025-04-08', night_dir=R(self.U),
+                          grouping_dir=R(g),
                           frozen_from=R(self.F),
                           hours={'15h': R(self.F), '16h': R(os.path.join(self.d, 'catalog_16h_B'))},
                           nights_before=[['15h', R(D)] for D in self.N] + [['16h', R(self.other)]])
-        self.ctx = types.SimpleNamespace(U=self.U, frozen_from=self.F, lst='15h', grouping_dir=g, night='2025-04-08')
+        self.ctx = types.SimpleNamespace(U=self.U, frozen_from=self.F, lst='15h', grouping_dir=g, night='2025-04-08',
+                                         run=types.SimpleNamespace(run_id=self.run_id))
+
+    def write_catalogs(self):
+        """The other passes' own catalogs beside their fit records (pass_catalog), where none is written yet and the
+        record is readable - except for the directories in ``no_catalog``."""
+        for D in [self.F] + self.N:
+            if D in self.no_catalog or os.path.exists(os.path.join(D, 'master_catalog.csv')):
+                continue
+            try:
+                pass_catalog(D)
+            except (OSError, csv.Error, UnicodeDecodeError, KeyError):
+                pass                                   # a malformed record: it refuses before its catalog is read
 
     def write_state(self):
         p = os.path.join(self.U, 'frozen_state.json')
@@ -414,6 +429,7 @@ class World:
         """night_fit_pool with grouping_stage.recorded_inputs made to fail: the pool never reads the grouping
         directory (review of #280), only the gate's record."""
         self.write_state()
+        self.write_catalogs()
         keep = GS.recorded_inputs
         GS.recorded_inputs = no_grouping_read
         meta = {}
@@ -553,7 +569,8 @@ def test_pool():
     assert got is meta and (meta['on'], meta['fitted']) == (6, 4047), (got, meta)
     # another pass's record against its own catalog, where it is at hand (review of #280): the catalog's cand_ids plus
     # the rows the gates after the fit removed are the record's - passes; an extra catalog row, a catalog row the record
-    # lacks, or a removal file absent while rows were removed refuses; without master_catalog.csv nothing is compared
+    # lacks, or a removal file absent while rows were removed refuses; so does a record without master_catalog.csv
+    # beside it (review of #282: nothing could be compared)
     w = World('pool_catalog')
     pass_catalog(w.F, removed=(2, 1))
     pass_catalog(w.N[0])
@@ -573,6 +590,13 @@ def test_pool():
         assert isinstance(got, record.Refusal) and words in str(got) \
             and 'is not the fit record of its pass' in str(got) \
             and os.path.join(target, 'master_catalog.csv') in str(got), (what, got)
+    for which in ('F', 'N'):
+        w = World('pool_nocatalog_' + which)
+        target = w.F if which == 'F' else w.N[0]
+        w.no_catalog = {target}
+        got, _ = w.pool()
+        assert isinstance(got, record.Refusal) and 'no master_catalog.csv beside ' + os.path.join(
+            target, 'fit_positions_record.csv') in str(got) and 'REFUSED' in str(got), (which, got)
     # the appended nights come from the gate's record <U>/frozen_state.json, never from the grouping directory (no read:
     # World.pool makes grouping_stage.recorded_inputs fail); a missing or unreadable record refuses, and so does a
     # record of another pass (its hour, night, night directory, all-nights directory, grouping directory, or the
@@ -593,12 +617,24 @@ def test_pool():
                             ('night_dir', '/elsewhere/night', 'night_dir'),
                             ('frozen_from', '/elsewhere/F', 'frozen_from'),
                             ('grouping_dir', '/elsewhere/g', 'grouping_dir'),
-                            ('hours', {'15h': '/elsewhere/F', '16h': '/x'}, 'grouping_hour')):
+                            ('hours', {'15h': '/elsewhere/F', '16h': '/x'}, 'grouping_hour'),
+                            ('run_id', 'catalog_20261217T000000Z_testhost_9', 'run \'catalog_20261217T000000Z_')):
         w = World('pool_state_' + key)
         w.state[key] = val
         got, _ = w.pool()
         assert isinstance(got, record.Refusal) and 'is not this night pass\'s' in str(got) and words in str(got), \
             (key, got)
+    # the record is tied to the run whose gate wrote it (review of #282): one without a run_id (an older gate's), or a
+    # run without an id, refuses - a night pass run by hand never reuses an older gate's list of nights
+    w = World('pool_state_norun')
+    del w.state['run_id']
+    got, _ = w.pool()
+    assert isinstance(got, record.Refusal) and 'is not this night pass\'s: run None' in str(got) \
+        and 'a night pass run by hand' in str(got), got
+    w = World('pool_run_noid')
+    w.ctx.run = types.SimpleNamespace(dry_run=False)
+    got, _ = w.pool()
+    assert isinstance(got, record.Refusal) and 'this run has no run id' in str(got), got
     # another LST's nights are not pooled; this night, already grouped (a pass run again), is pooled once, from U
     w = World('pool_regroup')
     w.state['nights_before'].append(['15h', w.U + '/'])
@@ -632,7 +668,8 @@ def _stage_ctx(w, dry=False):
     said = []
     jobs = os.path.join(w.d, 'jobs')
     os.makedirs(jobs, exist_ok=True)
-    o = types.SimpleNamespace(U=w.U, src=os.path.join(w.U, '_side', 'night_view'), jobs_src=jobs, lst='15h',
+    o = types.SimpleNamespace(run=types.SimpleNamespace(run_id=w.run_id, dry_run=dry),
+                              U=w.U, src=os.path.join(w.U, '_side', 'night_view'), jobs_src=jobs, lst='15h',
                               label=LABEL, dry=dry, night=w.ctx.night, frozen_from=w.F, grouping_dir=w.ctx.grouping_dir,
                               py={'default': 'python3'}, c=types.SimpleNamespace(ELEV_FLOOR_DEG=20.0), clv=TMP,
                               ops=os.path.join(TMP, 'ops'), opsc=lambda n: os.path.join(TMP, 'ops', n),
@@ -654,6 +691,7 @@ def run_stage(w, o, s, module_px='0.01', fail=None, pool=None, envs=None):
     ``envs``: a list the calls' environments are appended to."""
     calls = []
     w.write_state()
+    w.write_catalogs()
 
     def fake_call(ctx, s_, target, args, **k):
         calls.append((target, list(args)))

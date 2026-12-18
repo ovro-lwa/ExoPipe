@@ -168,6 +168,10 @@ jobs:
         run: python tests/test_chain_cutover_fixes.py
       - name: the per-hour publish allowance (keys of the chain's deep and 10-minute steps, only the key's roots, exact OPS files, injected and parity unchanged) and the 10-minute size rule of the chain
         run: python tests/test_perhour_allowance.py
+      - name: the pages of a night (hard-link staging, place by index, supersession, one lease per page run)
+        run: python tests/test_pages_night_index.py
+      - name: the sub-LST re-place (pages --tier sublst --lsts with the frozen catalogs)
+        run: python tests/test_pages_sublst_replace.py
       - name: option B, step 1 - a deep append onto an adopted archived attempt (the overlay laid and compared, the record 'adopted', applied per night, the archive byte-identical, symbolic links refused)
         run: python tests/test_deep_adopted.py
       - name: option B, step 2 - the adopt stage (the reproduction gate's refusal kinds, the adoption content test per comparison, report only by default, the write key and written once)

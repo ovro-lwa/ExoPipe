@@ -179,7 +179,8 @@ def test_item1_narrow_cutover_allowance():
              + tuple(os.path.join(tra, f'Run_SLST{h:02d}B{x}') for h in range(24) for x in ('', '.versions'))
              + (os.path.join(tra, 'Run_SLSTB.versions', '.coalesce'),))
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('pages:sublst:replace') == pages
-    assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('pages:sublst:epoch') == pages   # 12-17, after catalog:sublst:epoch
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('pages:sublst:epoch') == (     # 12-17, after catalog:sublst:epoch;
+        pages + (os.path.join(tra, '_sublst_pages_night'),))                       # + the night's page runs (Fix A)
     assert 'serve:sublst:epoch' not in CFG.paths.PRODUCTION_WRITES_ALLOWED        # after pages:sublst:epoch
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('catalog:sublst:epoch') == (                             # 12-17
         os.path.join(CFG.paths.TRANSIENTS_ROOT, 'sublst_nights'),
