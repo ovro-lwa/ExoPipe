@@ -114,6 +114,7 @@ import csv
 import glob
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -1798,6 +1799,137 @@ def fit_on_centre_pool(jobs, max_frac, label):
             'partial': partial, 'summaries': used, 'detail': detail}
 
 
+F4N = "S-G14 F4 at the night's LST pool"                    # the refusals of the night pass's F4 pool name it
+
+
+def fit_positions_night_runner():
+    """Path of the night pass's fit wrapper (self-contained: loaded by path in the child, whose `exopipe` can be
+    production's): the module in place with its F4 threshold infinite in that process only
+    (wraps/fit_positions_night)."""
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wraps', 'fit_positions_night.py')
+
+
+def fit_record_counts(path, px):
+    """(on, fitted, cand_ids) of a fit record (sublst_fit_positions.py's fit_positions_record.csv, one row per detection
+    it fitted): a row with a fit_frac_px is fitted (the module's own count, its `fp`), and on a pixel centre when its
+    fit_frac_px < ``px``. REFUSES a missing record, one without the cand_id or fit_frac_px column, and a fit_frac_px
+    that is no finite number."""
+    if not os.path.isfile(path):
+        refuse(f'{F4N}: no fit record {path} - REFUSED (never a partial pool: in a night pass '
+               f'the pool is the only F4)')
+    on = fitted = 0
+    ids = []
+    with open(path, newline='') as f:
+        rd = csv.DictReader(f)
+        if not {'cand_id', 'fit_frac_px'} <= set(rd.fieldnames or ()):
+            refuse(f'{F4N}: {path} has no cand_id or no fit_frac_px column - REFUSED')
+        for r in rd:
+            ids.append(r['cand_id'])
+            x = r['fit_frac_px']
+            if x in ('', None):
+                continue
+            try:
+                v = float(x)
+            except ValueError:
+                v = math.nan
+            if not math.isfinite(v):
+                refuse(f'{F4N}: {path}: {r["cand_id"]} has fit_frac_px {x!r}, no number - '
+                       f'REFUSED')
+            fitted += 1
+            on += v < px
+    return on, fitted, ids
+
+
+def night_pool_sources(ctx):
+    """[(kind, fit record)] of a night pass's F4 pool: ('frozen', <--sublst-frozen-from>/fit_positions_record.csv), the
+    LST-wide pass's; ('night', <night>/fit_positions_record.csv) for each OTHER night of this LST appended to that pass,
+    as the latest done grouping run of each Stokes records them (grouping_stage.recorded_inputs: the nights a delta
+    build reads; on a first pass every one is an earlier night; a pass run again also pools the nights appended after
+    it); and ('this night', <U>/fit_positions_record.csv). REFUSES when a grouping record cannot be read, was not
+    assembled from --sublst-frozen-from for this LST (its nights were appended to another pass), or the Stokes I and V
+    records name different nights of this LST."""
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    U, F = ctx.U, ctx.frozen_from
+    real = os.path.realpath
+    got = None
+    for st in sorted({k[0] for k in SPLIT_KEYS}):
+        try:
+            runs, nd = GS.recorded_inputs(ctx.grouping_dir, st)
+        except GS.StageRefusal as e:
+            refuse(f'{F4N}: the nights appended to {ctx.lst} cannot be read: {e}')
+        if not (runs.get(ctx.lst) and real(runs[ctx.lst]) == real(F)):
+            refuse(f'{F4N}: the Stokes {st} grouping {ctx.grouping_dir} was assembled from {runs.get(ctx.lst)!r} '
+                   f'for {ctx.lst}, not from --sublst-frozen-from {F}: its appended nights are not that pass\'s - '
+                   f'REFUSED')
+        nights = {}
+        for L, D in nd:
+            if L == ctx.lst and real(D) != real(U):
+                nights.setdefault(real(D), D)
+        if got is not None and sorted(nights) != sorted(got):
+            refuse(f'{F4N}: the Stokes I and V groupings name different nights of {ctx.lst} '
+                   f'({sorted(set(nights) ^ set(got))[:4]}) - group again - REFUSED')
+        got = nights
+    return ([('frozen', os.path.join(F, 'fit_positions_record.csv'))]
+            + [('night', os.path.join(got[k], 'fit_positions_record.csv')) for k in sorted(got)]
+            + [('this night', os.path.join(U, 'fit_positions_record.csv'))])
+
+
+def _cand_ids(path):
+    """The cand_ids of a catalog CSV in order (the first cand_id column: master_catalog.csv repeats some names)."""
+    with open(path, newline='') as f:
+        rd = csv.reader(f)
+        hdr = next(rd, [])
+        if 'cand_id' not in hdr:
+            refuse(f'{F4N}: {path} has no cand_id column - REFUSED')
+        j = hdr.index('cand_id')
+        return [x[j] for x in rd]
+
+
+def night_fit_pool(ctx, part, px, max_frac, meta):
+    """F4 OF A PER-HOUR NIGHT PASS, AT THE LST POOL. DEPARTURE, named: production had no night pass. Its
+    sublst_fit_positions.py ran F4 once on the pooled LST catalog, every night fitted together (:246-250). v2's night
+    pass fits one night's rows, and the module's F4 on them would judge a handful of rows, not the LST. So the module
+    runs with its F4 threshold infinite (wraps/fit_positions_night.py), and this pool restores production's F4 scope -
+    the pooled LST catalog's fit stage input - for the night pass: the fit records of night_pool_sources (the LST-wide
+    pass, every other night appended to it, this night). This night's record must list the cand_ids of ``part`` (the
+    catalog the module wrote beside master_catalog.csv), in order; another record is stale. Fitted rows and rows on a
+    pixel centre are counted by fit_record_counts at ``px``, the module's own ON_CENTRE_PX. REFUSES when
+    core.fitting.on_centre_excess( on, fitted, max_frac); when a record is missing or unreadable (never a partial pool
+    here: in a night pass the pool is the only F4); and when a cand_id is in two records (a night counted twice).
+    ``meta`` is filled as the pool is read (on, fitted, sources, missing, detail), so a refusal leaves it recorded.
+    Returns ``meta``."""
+    from exopipe.phase3.core import fitting
+    meta.update(on=0, fitted=0, sources=[], missing=[], px=px, max_frac=max_frac)
+    srcs = night_pool_sources(ctx)
+    meta['missing'] = [p for _k, p in srcs if not os.path.isfile(p)]
+    if meta['missing']:
+        refuse(f'{F4N}: {len(meta["missing"])} fit record(s) missing: {", ".join(meta["missing"][:4])} - REFUSED '
+               f'(never a partial pool: in a night pass the pool is the only F4)')
+    seen = {}
+    for kind, p in srcs:
+        on, fitted, ids = fit_record_counts(p, px)
+        if kind == 'this night' and ids != _cand_ids(part):
+            refuse(f'{F4N}: {p} does not list the cand_ids of {part} in order: a stale fit '
+                   f'record - REFUSED')
+        dup = [c for c in ids if c in seen]
+        if dup:
+            refuse(f'{F4N}: {len(dup)} cand_id(s) of {p} are also in {seen[dup[0]]} (e.g. '
+                   f'{dup[0]}): a night counted twice - REFUSED')
+        seen.update((c, p) for c in ids)
+        meta['on'] += on
+        meta['fitted'] += fitted
+        meta['sources'].append(dict(kind=kind, record=p, on=on, fitted=fitted, rows=len(ids)))
+    lst_wide, others, mine = meta['sources'][0], meta['sources'][1:-1], meta['sources'][-1]
+    meta['detail'] = (f'F4 at the night\'s LST pool: {meta["on"]} of {meta["fitted"]} fitted rows within {px:g} px of '
+                      f'a pixel centre (at most {100 * max_frac:g} per cent, or one row: '
+                      f'core.fitting.on_centre_excess) - the LST-wide pass {lst_wide["on"]} of {lst_wide["fitted"]}, '
+                      f'{len(others)} other appended night(s) {sum(x["on"] for x in others)} of '
+                      f'{sum(x["fitted"] for x in others)}, this night {mine["on"]} of {mine["fitted"]}')
+    if fitting.on_centre_excess(meta['on'], meta['fitted'], max_frac):
+        refuse(f'S-G14 {meta["detail"]} - REFUSED (sublst_fit_positions.py F4, at the pooled LST catalog\'s scope)')
+    return meta
+
+
 def st_fitpos(ctx, s, plan):
     U = ctx.U
     script = ctx.opsc('sublst_fit_positions.py')
@@ -1805,8 +1937,23 @@ def st_fitpos(ctx, s, plan):
          + ['--nproc', str(shared('catalog_fitpos', 'NPROC', 'sublst'))])
     plan.append(f'F4 at the LST pool (S-G14 scope): the search jobs\' fit summaries of {ctx.jobs_src} summed - fitted '
                 f'rows on a pixel centre at most catalog_fitpos.ON_CENTRE_MAX_FRAC, or one row (fit_on_centre_pool)')
-    plan.append(f'fitted positions: {ctx.py["default"]} {script} ' + ' '.join(a) + '   >> catalogs.log (S-G14: F1-F4 in the '
-                f'module)')
+    # PER-HOUR NIGHT PASS (F4-NIGHT; departure named at night_fit_pool): the module fits the night's rows through
+    # wraps/fit_positions_night.py - F1-F3 in the module, its F4 threshold infinite in that process only - into
+    # master_catalog.csv.part, and F4 runs on the LST pool of fit records before the .part replaces master_catalog.csv.
+    # The LST-wide pass calls the module itself, exactly as before.
+    night, wrap, part = bool(ctx.night), fit_positions_night_runner(), f'{U}/master_catalog.csv.part'
+    if night:
+        plan.append(f'fitted positions (night pass): {ctx.py["default"]} {wrap} {script} '
+                    + ' '.join(a + ['--out', part])
+                    + '   >> catalogs.log (S-G14: F1-F3 in the module; its F4 threshold infinite in that process only)')
+        plan.append(f'F4 at the night\'s LST pool (S-G14 scope): the fit records of {ctx.frozen_from} (the LST-wide '
+                    f'pass), of every other night of {ctx.lst} the grouping appended to it, and of this night - fitted '
+                    f'rows within catalog_fitpos.ON_CENTRE_PX of a pixel centre at most '
+                    f'catalog_fitpos.ON_CENTRE_MAX_FRAC, or one row (night_fit_pool); a missing record refuses; then '
+                    f'{part} replaces master_catalog.csv')
+    else:
+        plan.append(f'fitted positions: {ctx.py["default"]} {script} ' + ' '.join(a)
+                    + '   >> catalogs.log (S-G14: F1-F4 in the module)')
     plan.append(f'elevation floor at the fitted positions (in process): gate_inputs.window_elevation >= '
                 f'{ctx.c.ELEV_FLOOR_DEG} deg -> master_catalog_elevation_floor_fitted.csv (S-G10; exopipe_ops 24d2b39)')
     plan.append('2024-12-28 ghost-track gate at the fitted positions (in process): gate_inputs.ghost_gate_tenmin -> '
@@ -1821,11 +1968,16 @@ def st_fitpos(ctx, s, plan):
     ctx.log.say(pool['detail'])
     s.u.note(pool['detail'])
     env_leaks(INPROC_ENV)
-    s.code(script, ctx.opsc('deep_forced_radio.py'), ctx.opsc('gate_inputs.py'), ctx.opsc('sublst_frame_times.py'),
-           os.path.join(ctx.clv, 'phase3_snapshot_chain.py'))
+    s.code(*((wrap,) if night else ()), script, ctx.opsc('deep_forced_radio.py'), ctx.opsc('gate_inputs.py'),
+           ctx.opsc('sublst_frame_times.py'), os.path.join(ctx.clv, 'phase3_snapshot_chain.py'))
     s.inp(f'{U}/master_catalog.csv')
     ctx.log.say(f'fitted detection positions on the searched frames (template K: {" ".join(k_arg())})')
-    res = call(ctx, s, script, a, env=ctx.env(), log=ctx.log.path, cwd=U)
+    if night:
+        if os.path.lexists(part):
+            os.remove(part)                                 # a refused pass's: never taken for this run's
+        res = call(ctx, s, wrap, [script] + a + ['--out', part], env=ctx.env(), log=ctx.log.path, cwd=U)
+    else:
+        res = call(ctx, s, script, a, env=ctx.env(), log=ctx.log.path, cwd=U)
     if not res.ok:
         ln = last_line(res.tail, r'^(REFUSED|FIT-POSITIONS)')
         ctx.log.say(f'REFUSING: fitted positions failed - {ln[:300]}')
@@ -1833,6 +1985,31 @@ def st_fitpos(ctx, s, plan):
     ok = last_line(res.tail, r'^FIT-POSITIONS-OK')
     ctx.log.say(ok[:400])
     s.u.note(ok)
+    pool = None
+    if night:
+        done = last_line(res.tail, r'^FIT-POSITIONS-NIGHT done')
+        m = re.search(r' ON_CENTRE_PX (\S+);', done)
+        px = shared('catalog_fitpos', 'ON_CENTRE_PX')
+        if not ok or not m or not os.path.isfile(part) or float(m.group(1)) != px:
+            with contextlib.suppress(OSError):
+                os.remove(part)
+            refuse(f'S-G14 fitted positions (night pass): no FIT-POSITIONS-OK line, no done line of the wrapper, no '
+                   f'{part}, or the module\'s ON_CENTRE_PX ({m.group(1) if m else "not printed"}) is not '
+                   f'catalog_fitpos.ON_CENTRE_PX ({px}) - master_catalog.csv untouched, REFUSED')
+        pool = s.u.meta.setdefault('f4_night_pool', {})
+        try:
+            night_fit_pool(ctx, part, px, shared('catalog_fitpos', 'ON_CENTRE_MAX_FRAC'), pool)    # refuses
+        except _record().Refusal as e:
+            ctx.log.say(f'REFUSING: {str(e)[:300]} - master_catalog.csv untouched')
+            with contextlib.suppress(OSError):
+                os.remove(part)
+            raise
+        for x in pool['sources'][:-1]:
+            s.inp(x['record'])
+        # only after the pool (F4 passed at the LST's scope); the replaced table's group and ACL (core/placement)
+        _placement().replace(part, f'{U}/master_catalog.csv', drop=True)
+        ctx.log.say(pool['detail'])
+        s.u.note(pool['detail'])
     try:
         with stdout_to(ctx.log.path):
             line = elevation_floor_fitted(U, ctx.ops)
@@ -1857,7 +2034,8 @@ def st_fitpos(ctx, s, plan):
     s.u.note(gline)
     s.out(f'{U}/master_catalog_elevation_floor_fitted.csv', 'tier_rule_removals')
     s.out(f'{U}/master_catalog_ghost_removed.csv', 'tier_rule_removals')
-    s.out(f'{U}/master_catalog.csv', 'fitted_catalog')
+    s.out(f'{U}/master_catalog.csv', 'fitted_catalog',
+          **({'f4_pool_records': [x['record'] for x in pool['sources']]} if pool else {}))
     if os.path.exists(f'{U}/fit_positions_record.csv'):
         s.out(f'{U}/fit_positions_record.csv', 'csv_table')
     if os.path.exists(f'{U}/fit_positions_summary.json'):
