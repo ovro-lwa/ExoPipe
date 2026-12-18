@@ -17,6 +17,12 @@ lib/catalog/incremental_sublst.py, lib/serve/versions.py):
     A superseded ends no-input after B's regroup, B places A's carried hours, B's regroup during A's switch (or while
     holding the lock A waits on) switches nothing of A's; a grouping being replaced is read again under the lock;
   THE RECOVERY FORM `pages --tier sublst --epochs newest`: the newest index at the present grouping.
+  REVIEW OF #284: S1, one lease per page run whatever --out (lease_root: the stage root's real path; the night's wait
+    pages_sublst.NIGHT_LEASE_WAIT_S); S2, an hour whose served version records a view of a NEWER index (index_order,
+    newest_night's order: written later, the tie by the greater path) is not placed over - at its pre-check and under
+    the items' lock at the switch - in both orders and at a tie, the step going on with its next hour; S3, every
+    carried file has the size and modification time the sealed manifest of its version records, at the end of the
+    build and again before the place (a write in place after the link REFUSES); a dry run probes no link.
 The prep, input, build and index stages are stand-ins in the run-level tests (the place stage, its versions, its seal
 and its switch are the real ones); the build's record is tested on its own. Every write goes into temporary directories
 (TMPDIR). Run:  python tests/test_pages_night_index.py, or pytest.
@@ -266,6 +272,7 @@ def stages(hooks=None, seal_hooks=None):
 
     def prep(c, run, done, lst):
         P = TS.P_of(c, lst)
+        c.carried[lst] = []                                 # as stage_prep: nothing carried by the stand-in
         with run.unit(f'{lst}:prep', tier='sublst', stage='prep', lst=lst) as u:
             u.meta['catalog_view'] = TS.catalog_view_record(c, lst)
             u.meta['catalog_read'] = TS.catalog_read(c, lst)
@@ -660,8 +667,10 @@ def test_build_writes_the_catalog_view_into_the_record():
                 P = TS.P_of(c, '06h')
                 os.makedirs(P)
                 run = _Run(w.OUT)
+                c.carried['06h'] = []                               # as prep leaves it
                 TS.stage_build(c, run, {'06h:input': 'done'}, '06h')
                 assert run.units[-1].status == 'done', run.units[-1].reason
+                assert ('carried.manifest', True) in [(n, ok) for n, ok, _k in run.units[-1].checks]
                 rec = NV.read_record(P)
                 assert rec['catalog_view'] == TS.catalog_view_record(c, '06h') and rec['catalog_view']['state_digest'] \
                     == 's6' and rec['sets'][K]['carried_linked'] == 0 and rec['sets'][K]['carried_as_copies'] == 0
@@ -921,6 +930,342 @@ def test_recovery_form_places_the_newest_index_at_the_present_grouping():
             for extra in (['--lsts', '08h'], ['--sublst-night-dir', w.night_dir(C_ITEM)]):
                 out, run, c = run_item(w, None, *extra)
                 assert out.startswith('refused: P18 --epochs newest: the pages of the newest night pass, alone'), out
+    finally:
+        w.close()
+
+
+# =====================================================================================================================
+# THE REVIEW OF #284: S1 (one lease per page run), S2 (a newer index's view is not placed over), S3 (the carried
+# files against the sealed manifest), the dry run
+# =====================================================================================================================
+def test_one_lease_per_page_run_whatever_the_out_root():
+    """S1: two runs of one item with different --out compute the same page run P under NIGHT_OUT and take the same
+    lease (lease_root: the stage root's real path, also through a link to the transients root): while one holds it the
+    other waits pages_sublst.NIGHT_LEASE_WAIT_S and REFUSES (P9), nothing placed; a holder that lets go within the wait
+    lets it run. Outside a night the lease stays under the out root and waits pages.LEASE_WAIT_S."""
+    w = World('lease')
+    try:
+        with w.ctx(), stages():
+            w.index(A_ITEM, {'06h': ('view', w.view(A_ITEM, '06h'), 's6', True)}, '2026-12-18T01:00:00Z')
+            other = os.path.join(w.W, 'out2')
+            with keyed(None, (), ()):
+                c1, c2 = TS.context(w.args(A_ITEM), _Run(w.OUT)), TS.context(w.args(A_ITEM), _Run(other))
+                assert c1.out != c2.out and TS.P_of(c1, '06h') == TS.P_of(c2, '06h')
+                assert TS.lease_root(c1) == TS.lease_root(c2) == os.path.join(w.TR, '_sublst_pages_night')
+                assert TS.lease_wait(c1) == CFG.pages_sublst.NIGHT_LEASE_WAIT_S
+                link = os.path.join(w.W, 'tr_link')
+                os.symlink(w.TR, link)
+                P1, R1 = TS.P_of(c1, '06h'), TS.lease_root(c1)
+                with patched((CFG.paths, 'TRANSIENTS_ROOT', link)):
+                    c3 = TS.context(w.args(A_ITEM), _Run(other))
+                    assert TS.P_of(c3, '06h') != P1 and TS.lease_root(c3) == R1
+                n = TS.context(parse(['--tier', 'sublst', '--lsts', '06h', '--out', other]), _Run(other))
+                assert TS.lease_root(n) == os.path.realpath(other) and TS.lease_wait(n) == CFG.pages.LEASE_WAIT_S
+            P = TS.P_of(c1, '06h')
+            with patched((CFG.pages_sublst, 'NIGHT_LEASE_WAIT_S', 1)):
+                with common.Lease(TS.lease_root(c1), P, 0):           # item A's step holds the hour
+                    run = _Run(other)
+                    try:
+                        with keyed(None, (), ()):
+                            TS.run(w.args(A_ITEM, '--out', other), run)
+                        raise AssertionError('two writers of one page run')
+                    except Refusal as e:
+                        assert str(e).startswith('P9: another exopipe3 pages job holds the lease of ' + P), e
+                assert w.served('06h') is None and not run.units
+            with patched((CFG.pages_sublst, 'NIGHT_LEASE_WAIT_S', 20)):
+                lease = common.Lease(TS.lease_root(c1), P, 0).__enter__()
+                t = threading.Timer(1.0, lambda: lease.__exit__(None, None, None))
+                t.start()
+                t0 = time.time()
+                run = _Run(other)
+                with keyed(None, (), ()):
+                    TS.run(w.args(A_ITEM, '--out', other), run)
+                t.join(5)
+                assert time.time() - t0 >= 0.9 and placed(run) == ['06h'], [(u.name, u.status) for u in run.units]
+    finally:
+        w.close()
+
+
+def place_other(w, L, item, written, root):
+    """A version of Run_SLST<L>B as another item's pages place it (its record's catalog view: the index of ``item``,
+    written ``written``, the view ``root``)."""
+    P = os.path.join(w.W, 'other', f'Run_SLST{L[:2]}B')
+    shutil.rmtree(P, ignore_errors=True)
+    put(os.path.join(P, 'x.txt'), f'{item} {L}')
+    NV.write_record(P, dict(version=NV.VERSION, complete=True, lst=L, catalog_view=dict(
+        index=os.path.join(w.night_dir(item), 'hour_views.json'), index_written=written, root=root, state_digest='sX')))
+    with patched((TS, 'page_run_check', lambda r, cat: (True, 'stand-in'))):
+        TS.place_version(_U(), P, os.path.join(w.TR, f'Run_SLST{L[:2]}B'), f'{item} places {L}', '/nonexistent')
+
+
+D_ITEM = ('23h', '2026-12-10')                 # a second item of A's night: its index at the same grouping tables
+
+
+def test_a_newer_indexs_view_is_never_placed_over():
+    """S2: the 07h and 23h passes of one night at the same grouping tables (both current: supersession passes both)
+    differ on hour 06h. The newer index (newest_night's order, index_order: written later, the tie by the greater path)
+    wins in both orders: run after the newer, the older pass's hour ends no-input at its pre-check ("newer night pass
+    index"), its other hours placed; run before it, the older's view is placed and the newer places over it. At a tie
+    of written times the greater path (23h's) is the newer. The placed record names the index, its time and its sha1."""
+    for tA, tD, newer in (('2026-12-18T01:00:00Z', '2026-12-18T02:00:00Z', 'D'),     # D written later
+                          ('2026-12-18T04:00:00Z', '2026-12-18T03:00:00Z', 'A'),     # A written later
+                          ('2026-12-18T05:00:00Z', '2026-12-18T05:00:00Z', 'D')):    # a tie: D's path is the greater
+        for newer_first in (False, True):
+            w = World('order')
+            try:
+                with w.ctx(), stages():
+                    rA, rD = w.view(A_ITEM, '06h'), w.view(D_ITEM, '06h')
+                    w.index(A_ITEM, {'06h': ('view', rA, 'sA', True), '07h': ('view', w.view(A_ITEM, '07h'), 's7',
+                                                                              True)}, tA)
+                    w.index(D_ITEM, {'06h': ('view', rD, 'sD', True)}, tD)
+                    new_it, old_it = (D_ITEM, A_ITEM) if newer == 'D' else (A_ITEM, D_ITEM)
+                    order = (new_it, old_it) if newer_first else (old_it, new_it)
+                    runs = {}
+                    for it in order:
+                        out, run, c = run_item(w, it)
+                        assert out == 'done', out
+                        runs[it] = run
+                    case = (tA, tD, newer, newer_first)
+                    assert '06h' in placed(runs[new_it]), (case, [(u.name, u.status, u.reason)
+                                                                  for u in runs[new_it].units])
+                    ro = runs[old_it]
+                    if newer_first:
+                        pu = ro.by('06h:prep')[0]
+                        assert pu.status == 'no-input' and 'newer night pass index' in pu.reason \
+                            and pu.meta['hour_superseded'] and not ro.by('06h:place'), (case, pu.status, pu.reason)
+                        assert '06h' not in placed(ro), case
+                    else:
+                        assert '06h' in placed(ro), (case, [(u.name, u.status, u.reason) for u in ro.units])
+                    if old_it == A_ITEM or not newer_first:
+                        assert '07h' in placed(runs[A_ITEM]), case
+                    cv = w.served('06h')[1]
+                    assert cv['index'] == os.path.join(w.night_dir(new_it), 'hour_views.json') and cv['root'] == \
+                        (rD if newer == 'D' else rA) and cv['index_written'] == (tD if newer == 'D' else tA), (case, cv)
+                    with open(cv['index'], 'rb') as f:
+                        assert cv['index_sha1'] == hashlib.sha1(f.read()).hexdigest()
+                    if newer == 'D' and newer_first:
+                        # the SAME index (path and time: rewritten within its second) at another state of the hour
+                        # is not newer than itself: placed over
+                        w.index(D_ITEM, {'06h': ('view', rD, 'sD2', True)}, tD)
+                        out, run, c = run_item(w, D_ITEM)
+                        assert out == 'done' and placed(run) == ['06h'] and w.served('06h')[1]['state_digest'] == \
+                            'sD2', (out, [(u.name, u.status, u.reason) for u in run.units])
+            finally:
+                w.close()
+
+
+def test_a_newer_view_placed_during_the_seal_switches_nothing():
+    """S2 at the pointer switch: A passes 06h's pre-check; while A seals 06h another item places 06h from a NEWER index
+    (at the same grouping tables). Under the items' lock A's switch guard finds the served version newer: nothing
+    switched (A's version discarded), the place unit no-input, and the step goes on: A's 07h is placed, the step done.
+    An OLDER index's version placed during the seal is placed over."""
+    w = World('newer')
+    try:
+        with w.ctx():
+            hA = {'06h': ('view', w.view(A_ITEM, '06h'), 's6', True),
+                  '07h': ('view', w.view(A_ITEM, '07h'), 's7', True)}
+            w.index(A_ITEM, hA, '2026-12-18T02:00:00Z')
+            rD = w.view(D_ITEM, '06h')
+            with stages(seal_hooks={(A_ITEM, '06h'): lambda: place_other(w, '06h', D_ITEM, '2026-12-18T03:00:00Z',
+                                                                         rD)}):
+                out, run, c = run_item(w, A_ITEM)
+            pu = run.by('06h:place')[0]
+            assert out == 'done' and placed(run) == ['07h'], (out, [(u.name, u.status, u.reason) for u in run.units])
+            assert pu.status == 'no-input' and 'newer night pass index' in pu.reason and 'not switched' in pu.reason, \
+                pu.reason
+            sg = pu.meta['switch_guard']
+            assert sg['superseded'] is None and sg['hour_superseded'] and sg['held_s'] < 5, sg
+            assert w.served('06h')[1]['root'] == rD and c.superseded is None
+            with stages(seal_hooks={(A_ITEM, '06h'): lambda: place_other(w, '06h', D_ITEM, '2026-12-18T01:00:00Z',
+                                                                         rD)}):
+                w.index(A_ITEM, dict(hA, **{'06h': ('view', w.view(A_ITEM, '06h'), 's6b', True)}),
+                        '2026-12-18T04:00:00Z')
+                out, run, c = run_item(w, A_ITEM)
+            assert out == 'done' and placed(run) == ['06h'] and w.served('06h')[1]['root'] == w.view(A_ITEM, '06h')
+    finally:
+        w.close()
+
+
+def served_base(w, L, files, mode):
+    """A sealed served version of Run_SLST<L>B holding ``files`` {rel: text} of ``mode`` (the mode placement gives a
+    new file in the page run, so a hard link can be made). Returns (U, its Version)."""
+    P0 = os.path.join(w.W, 'base', f'Run_SLST{L[:2]}B')
+    for rel, text in files.items():
+        put(os.path.join(P0, rel), text)
+        os.chmod(os.path.join(P0, rel), mode)
+    NV.write_record(P0, dict(version=NV.VERSION, complete=True, lst=L))
+    U = os.path.join(w.TR, f'Run_SLST{L[:2]}B')
+    with patched((TS, 'page_run_check', lambda r, cat: (True, 'stand-in'))):
+        TS.place_version(_U(), P0, U, 'the earlier page run', '/nonexistent')
+    return U, versions.served(U)
+
+
+def test_carried_files_against_the_sealed_manifest():
+    """S3: a carried file is a hard link of the served version's file, so the inode test (night.carried_test) passes a
+    write in place; carried_manifest_test compares every carried file (c.carried, from the version it was carried
+    from: carry_source) with the size and modification time (ns) that version's sealed MANIFEST.tsv records: an append
+    in place, a size changed with its time kept, a time changed with its size kept, a path not in the manifest, a carry
+    from a run that is no sealed version and an hour whose carried files this invocation does not know all fail; the
+    gate (carried.manifest) REFUSES in a night and checks nothing outside one."""
+    w = World('manifest')
+    try:
+        with w.ctx(), keyed(None, (), ()):
+            w.index(A_ITEM, {'06h': ('view', w.view(A_ITEM, '06h'), 's6', True)}, '2026-12-18T01:00:00Z')
+            c = TS.context(w.args(A_ITEM), _Run(w.OUT))
+            P = TS.P_of(c, '06h')
+            placement.make_dirs(P)
+            rm, rb = 'loo_masters/07h_2026-12-10/18MHz/I/loo_master_w0.fits', 'candidates/V/A/rank00001.png'
+            mode = placement.target_attrs(os.path.join(P, 'x'))['mode']
+            U, v = served_base(w, '06h', {rm: 'master', rb: 'png'}, mode)
+            bv, brun = TS.carry_source(U)
+            assert bv.vid == v.vid and brun == v.run and TS.carry_source(P) == (None, P)
+            c.carried['06h'] = []
+            pairs = []
+            for rel in (rm, rb):
+                placement.make_dirs(os.path.dirname(os.path.join(P, rel)))
+                assert NV._link(os.path.join(brun, rel), os.path.join(P, rel), 'link') == 'linked'
+                pairs.append((os.path.join(brun, rel), os.path.join(P, rel)))
+            TS.record_carried(c, '06h', bv, brun, pairs)
+            ok, detail, n = TS.carried_manifest_test(c, '06h')
+            assert ok and n == 2 and detail.startswith('2 of 2 carried file(s) have the size and modification'), detail
+            b = os.path.join(P, rm)
+            st0 = os.stat(b)
+            with open(b, 'ab') as f:                                  # a write in place after the link
+                f.write(b'+')
+            assert NV.carried_test(pairs, 'link')[0]                  # the inode test cannot see it
+            ok, detail, n = TS.carried_manifest_test(c, '06h')
+            assert not ok and 'written in place since its seal' in detail and rm in detail, detail
+            u = _U()
+            try:
+                TS.gate_carried_manifest(c, u, '06h', 'build')
+                raise AssertionError('an append in place passed')
+            except Refusal as e:
+                assert str(e).startswith('P18 carried files of 06h (build): 1 of 2') and 'nothing placed' in str(e), e
+            assert ('carried.manifest', False) in [(x, ok_) for x, ok_, _k in u.checks]
+            os.utime(b, ns=(st0.st_atime_ns, st0.st_mtime_ns))       # the size changed, the time kept
+            assert not TS.carried_manifest_test(c, '06h')[0]
+            os.truncate(b, st0.st_size)
+            os.utime(b, ns=(st0.st_atime_ns, st0.st_mtime_ns))
+            assert TS.carried_manifest_test(c, '06h')[0]
+            os.utime(b, ns=(st0.st_atime_ns, st0.st_mtime_ns + 1000))  # the time changed, the size kept
+            assert not TS.carried_manifest_test(c, '06h')[0]
+            os.utime(b, ns=(st0.st_atime_ns, st0.st_mtime_ns))
+            saved = list(c.carried['06h'])
+            c.carried['06h'].append((bv, brun, 'candidates/V/A/rank99999.png', os.path.join(P, rb)))
+            ok, detail, _n = TS.carried_manifest_test(c, '06h')
+            assert not ok and 'is not in the manifest of version' in detail, detail
+            c.carried['06h'] = saved + [(None, w.W, rb, os.path.join(P, rb))]
+            ok, detail, _n = TS.carried_manifest_test(c, '06h')
+            assert not ok and 'is not a sealed version' in detail, detail
+            c.carried['06h'] = saved
+            del c.carried['06h']
+            ok, detail, _n = TS.carried_manifest_test(c, '06h')
+            assert not ok and 'not known to this invocation' in detail, detail
+            c.night_dir = None
+            u = _U()
+            TS.gate_carried_manifest(c, u, '06h', 'place')
+            assert not u.checks
+    finally:
+        w.close()
+
+
+def test_a_carried_file_written_in_place_refuses_the_build_and_the_place():
+    """S3 on the real stages: the build carries a block from the served version (carry_source, a hard link) and
+    records it; an append in place to it before the build ends REFUSES the build (carried.manifest at its end); a page
+    run whose carried Master was appended in place after its build REFUSES the place before any version is begun,
+    the served version unchanged."""
+    w = World('s3stages')
+    try:
+        with w.ctx():
+            w.index(A_ITEM, {'06h': ('view', w.view(A_ITEM, '06h'), 's6', True)}, '2026-12-18T01:00:00Z')
+            K = 'V_sb'
+            with keyed(None, (), ()):
+                c = TS.context(w.args(A_ITEM), _Run(w.OUT))
+            P = TS.P_of(c, '06h')
+            placement.make_dirs(P)
+            rb = 'candidates/V/A/rank00001.png'
+            U, v = served_base(w, '06h', {rb: 'png'}, placement.target_attrs(os.path.join(P, 'x'))['mode'])
+            pl = dict(link=[(0, rb)], render=[], blocks=[(1, 0, 'candidates/V/A/rank00002.png')], whole='', why={},
+                      selection='sel', rows=[])
+            appended = []
+
+            def test_and_append(P_, sets, frames, dropped=()):
+                if appended:
+                    with open(os.path.join(P_, 'candidates/V/A/rank00002.png'), 'ab') as f:
+                        f.write(b'+')
+                return True, 'ok', {k: dict(images=1, without_image=0, same_frame_duplicates_dropped=0) for k in sets}
+            with patched((TS, 'gate_code', lambda c_, u: None), (TS.mirror, 'gate', lambda *a: []),
+                         (TS, 'has_sel', lambda P_, K_: K_ == K), (common, 'legacy_script', lambda *a: 'script'),
+                         (TS, 'code_env', lambda c_: {}), (NV, 'run_frames', lambda *a: {}),
+                         (NV, 'plan', lambda *a: pl), (NV, 'reduced', lambda *a: (None, [])),
+                         (NV, 'rename', lambda *a: (0, [])), (NV, 'test', test_and_append),
+                         (common, 'server_png_re', lambda roots: re.compile('x^')),
+                         (TS, 'ident', lambda c_: dict(code='c', samples={}, search_root='s'))), keyed(None, (), ()):
+                c.carried['06h'] = []
+                run = _Run(w.OUT)
+                TS.stage_build(c, run, {'06h:input': 'done'}, '06h')
+                u = run.units[-1]
+                assert u.status == 'done' and ('carried.manifest', True) in [(x, ok) for x, ok, _k in u.checks], \
+                    (u.status, u.reason)
+                assert [r[2:] for r in c.carried['06h']] == [(rb, os.path.join(P, 'candidates/V/A/rank00002.png'))]
+                assert c.carried['06h'][0][0].vid == v.vid and c.carried['06h'][0][1] == v.run   # its own directory
+                shutil.rmtree(P)
+                placement.make_dirs(P)
+                c.carried['06h'] = []
+                appended.append(1)
+                run = _Run(w.OUT)
+                TS.stage_build(c, run, {'06h:input': 'done'}, '06h')
+                u = run.units[-1]
+                assert u.status == 'refused' and u.reason.startswith('P18 carried files of 06h (build)') \
+                    and 'written in place since its seal' in u.reason, (u.status, u.reason)
+            # the place: the hour's page run carries a Master appended in place after its build
+            shutil.rmtree(P)
+            placement.make_dirs(P)
+            rm = 'loo_masters/07h_2026-12-10/18MHz/I/loo_master_w0.fits'
+            U, v = served_base(w, '06h', {rm: 'master'}, placement.target_attrs(os.path.join(P, 'x'))['mode'])
+            bv, brun = TS.carry_source(U)
+            placement.make_dirs(os.path.dirname(os.path.join(P, rm)))
+            NV._link(os.path.join(brun, rm), os.path.join(P, rm), 'link')
+            NV.write_record(P, dict(version=NV.VERSION, complete=True, lst='06h',
+                                    catalog_view=TS.catalog_view_record(c, '06h')))
+            c.carried['06h'] = []
+            TS.record_carried(c, '06h', bv, brun, [(os.path.join(brun, rm), os.path.join(P, rm))])
+            with open(os.path.join(P, rm), 'ab') as f:
+                f.write(b'+')
+            run = _Run(w.OUT)
+            with stages(), keyed(None, (), ()):
+                TS.stage_place(c, run, {}, '06h')
+            u = run.units[-1]
+            assert u.status == 'refused' and u.reason.startswith('P18 carried files of 06h (place)'), u.reason
+            assert w.served('06h')[0] == v.vid
+            vs = U + '.versions'
+            assert sorted(d for d in os.listdir(vs) if not d.startswith('.') and os.path.isdir(os.path.join(vs, d))) \
+                == sorted(x.vid for x in versions.all_versions(U))
+            assert not [x for x in versions.all_versions(U) if (x.record() or {}).get('state') != 'sealed']
+    finally:
+        w.close()
+
+
+def test_a_dry_run_probes_no_link():
+    """A dry run writes nothing: the hard link from the earlier page run into the page run is not probed (night.
+    link_probe not called, the page run's directory unchanged); the dry run says it is untested (prep probes it)."""
+    import io
+    w = World('dry')
+    try:
+        with w.ctx(), keyed(None, (), ()):
+            w.index(A_ITEM, {'06h': ('view', w.view(A_ITEM, '06h'), 's6', True)}, '2026-12-18T01:00:00Z')
+            c = TS.context(w.args(A_ITEM), _Run(w.OUT))
+            P = TS.P_of(c, '06h')
+            placement.make_dirs(P)
+            served_base(w, '06h', {'x.txt': 'x'}, 0o644)
+            calls = []
+            buf = io.StringIO()
+            with patched((NV, 'run_vouches', lambda b, i: ''), (NV, 'link_probe', lambda *a: calls.append(a) or ''),
+                         (TS, 'ident', lambda c_: dict(code='c', samples={}, search_root='s'))), \
+                    contextlib.redirect_stdout(buf):
+                TS.dry_run(c, _Run(w.OUT))
+            assert not calls and os.listdir(P) == [], (calls, os.listdir(P))
+            assert f'hard links from it into {P}: untested in a dry run' in buf.getvalue(), buf.getvalue()[-2000:]
     finally:
         w.close()
 

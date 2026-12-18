@@ -268,12 +268,18 @@ class pages_sublst(_Section):
     # where the pages of a night write each hour's page run Run_SLST<hh>B and its staged catalog view (NIGHT_STAGING):
     # on the file system of the placed runs NIGHT_BASE_RUNS, so every file carried from the earlier page run (its
     # leave-one-out window Masters and unchanged blocks) is a HARD LINK, never a copy - a copy REFUSES the hour
-    # (lib/pages/night._link, carry='link'). The run records and the leases stay under the out root (--out). A keyed run
-    # never overrides it (cli.KEYED_LOCATION_KEYS). NEW (Fix A of
+    # (lib/pages/night._link, carry='link'). The run records stay under the out root (--out); the hours' leases lie
+    # under it (<NIGHT_OUT>/_records/pages: every writer of one page run takes the same lease, tier_sublst.lease_root).
+    # A keyed run never overrides it (cli.KEYED_LOCATION_KEYS). A HARD LINK NEEDS the step's user to own the carried
+    # files or to have read and write access to them (fs.protected_hardlinks = 1): under another user the link fails
+    # (EPERM) and the hour REFUSES; it never copies. NEW (Fix A of
     # DECISION-20261218-PERHOUR-PAGES-HARDLINK-STAGING-PLACE-BY-INDEX-SUPERSESSION;
     # RESULT-20261218-PERHOUR-PAGES-CONCURRENCY-AND-COPY-COST-ANALYSIS: the copies across file systems were 309-846 s of
     # each hour's prep)
     NIGHT_OUT = '{transients_root}/_sublst_pages_night'
+    # s an hour of the pages of a night waits for its lease (P9) before it refuses: every item makes every hour of its
+    # index (F1), so two items' steps meet on one page run; one hour takes ~3-20 min. NEW (S1 of the #284 review)
+    NIGHT_LEASE_WAIT_S = 7200
     # the night pass's directory of a per-hour item, as `catalog --tier sublst --incremental` writes it: a COPY of
     # catalog_sublst.NIGHT_DIR with {arm} = ARM (the pages step does not declare the catalog's config sections, so a change
     # of the catalog's does not re-render every deep page under --resume); a per-hour pages run REFUSES when the two

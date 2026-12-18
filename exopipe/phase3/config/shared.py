@@ -30,8 +30,10 @@ _PAGES_SUBLST_ROOTS = (('/fast/gh/main/phase3/sublst_pages',)
                                for h in range(24) for x in ('', '.versions'))
                        + ('/data07/gh/phase3/transients/Run_SLSTB.versions/.coalesce',))
 # the pages of a night's page runs and staged catalog views (pages_sublst.NIGHT_OUT, on the placed runs' file system:
-# Fix A of DECISION-20261218-PERHOUR-PAGES-HARDLINK-STAGING-PLACE-BY-INDEX-SUPERSESSION). Only 'pages:sublst:epoch'
-# writes it; the re-place 'pages:sublst:replace' (--lsts, no night) never does
+# Fix A of DECISION-20261218-PERHOUR-PAGES-HARDLINK-STAGING-PLACE-BY-INDEX-SUPERSESSION) and the leases of its hours.
+# Only 'pages:sublst:epoch' writes it; the re-place 'pages:sublst:replace' (--lsts, no night) never does. The hard links
+# need the step's user to own the carried files (gh) or to have read and write access to them (protected_hardlinks):
+# under another user the hour REFUSES; it never copies
 _PAGES_SUBLST_NIGHT_OUT = ('/data07/gh/phase3/transients/_sublst_pages_night',)
 
 
