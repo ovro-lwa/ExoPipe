@@ -7,8 +7,9 @@ Asserts:
   (a) the per-hour chain's deep catalog line is this module's under design B (production's grouping keeps the whole-set
       replay of lib/catalog/incremental.py); its night directory is catalog_incremental.DEEP_NIGHT_DIR; the line parses;
   (b) THE GATE on the frozen all-nights state, part by part on a synthetic all-nights directory: each missing or moved part
-      REFUSES with its gate's name; a refusal for a state never written names what writes it (FIRST_RUN: the re-search under
-      the in-search rules, step 2, then the first all-nights design-B pass, step 3); a Master changed in content (not a
+      REFUSES with its gate's name; a refusal for a state never written names what writes it (FIRST_RUN, option B: the
+      adopt stage, then the all-nights pass with the judge-again into the deep run's work directory, then the switch); a
+      Master changed in content (not a
       byte-identical copy) is named per key and that key's delta refuses (D-I7); an exclusion added since refuses for the
       fitted catalog, the image table, a registered night and this night itself, registered or not (D-I8); a registry row of
       another frozen pass refuses (D-I9);
@@ -36,6 +37,11 @@ Asserts:
       earlier night stands on the registry up to it and ends skipped-valid on the same inputs, is built again when its
       delta record changed (and the later night after it); an exclusion added after the night registered refuses its rerun
       (D-I8). held_before and delta_valid on their own.
+  (i) OPTB_CATALOG_PLAN 2d: the all-nights pass F of a VERSIONED deep run is its work directory, never the sealed
+      version its pointer serves - by default (TRANSIENTS_ROOT/Run_<label>) and given (--deep-frozen-from the pointer or
+      the work directory); the item holds the run's writer lock shared; a pointer without a work directory refuses (the
+      default --out a ValueError); a night directory inside the versions root but not in the work directory refuses;
+      the item on a frozen state in the work directory reads and writes there, the served version byte-identical.
 The night pass, the grouping and the builds themselves are production code on real data (design section 6, step 7).
 
 Scratch: a fresh directory under $EXOPIPE3_TEST_SCRATCH, else the system temp directory, removed at exit.
@@ -221,9 +227,10 @@ def test_the_chain_line_is_this_module_under_design_b():
     assert '--resume' in line and line[line.index('--inc-parents') + 1] == CFG.catalog.PARENT_FROM_PASS, line
     a = parsed('catalog', line[1:] + ['--dry-run'])
     assert CFG.catalog_grouping.GROUPING == 'design-b' and INC.wants(a)
-    F = INC.frozen_dir(a, CFG)
-    assert F == f'{CFG.paths.TRANSIENTS_ROOT}/Run_{a.run_label}', F
-    assert step.default_out(a) == CFG.catalog_incremental.DEEP_NIGHT_DIR.format(frozen=F, lst=LST, night=NIGHT)
+    with Patch((CFG.paths, 'TRANSIENTS_ROOT', tmp('troot'))):   # a legacy run (not a pointer): F is the run itself
+        F = INC.frozen_dir(a, CFG)
+        assert F == f'{CFG.paths.TRANSIENTS_ROOT}/Run_{a.run_label}', F
+        assert step.default_out(a) == CFG.catalog_incremental.DEEP_NIGHT_DIR.format(frozen=F, lst=LST, night=NIGHT)
     b = parsed('catalog', line[1:] + ['--deep-frozen-from', '/x/Run_TEST'])
     assert step.default_out(b) == f'/x/Run_TEST/_nights/{LST}/{NIGHT}', step.default_out(b)
     with Patch((CFG.catalog_grouping, 'GROUPING', 'production'), (CFG.catalog_grouping, 'MULTIPLES_RULE', 'production')):
@@ -240,9 +247,13 @@ def test_the_gate_names_the_research_and_the_first_pass_when_nothing_is_frozen()
     out = tmp('g0_out')
     msg = raises(record.Refusal, gate, os.path.join(tmp('g0'), 'Run_P3S5'), out)
     assert msg.startswith('D-I2 no all-nights deep pass') and INC.FIRST_RUN in msg, msg
-    for words in ('step 2', '912 attempts', 'search:deep / archive:search_deep allowance', 'step 3', '--group-new-state',
-                  'builder_frozen.json', 'pulsar_evidence.csv'):
+    from exopipe.phase3.lib.search import deep_step as DS
+    for words in ('the adopt stage', DS.ADOPT_STAGE, 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED', 'judge-again',
+                  "into the deep run's work directory", '--group-new-state', 'builder_frozen.json',
+                  'pulsar_evidence.csv', 'the switch, `exopipe3 serve --tier deep --run <label>`'):
         assert words in INC.FIRST_RUN, words
+    for words in ('re-search', '912 attempts', 'step 2', 'search:deep / archive:search_deep allowance'):
+        assert words not in INC.FIRST_RUN, words        # option B: no re-search of the archived attempts
     F = all_nights(os.path.join(tmp('g0b'), 'Run_P3S5'))
     with excluded():
         for patch in ((CFG.catalog_grouping, 'GROUPING', 'production'), (CFG.catalog_conform, 'MODE', 'remove')):
@@ -498,7 +509,7 @@ def test_the_view_refuses_attempts_outside_the_in_search_rules_and_refuses_cells
         out = tmp('view_out1')
         msg = raises(_Refused, INC._view, _RunR(), _Unit(), st, out, CFG)
         assert msg.startswith('D-I10 1 of the 2 published attempts') and DS.ADOPT_STAGE in msg, msg
-        assert INC.FIRST_RUN not in msg, msg     # option B: the adopt stage, not the re-search of FIRST_RUN
+        assert INC.FIRST_RUN not in msg, msg     # option B: the adopt stage named alone, not FIRST_RUN
         assert not os.path.exists(os.path.join(out, INC.VIEW_DIR))
         # option B: the same archived attempt with its adoption overlay passes D-I10 (conform_check.rules_findings)
         ov = os.path.join(adopt_root, os.path.basename(atts[0]['dir']))
@@ -982,6 +993,99 @@ def test_earlier_deltas_removals_are_held_and_the_delta_record_is_valid_only_for
     json.dump(doc, open(p, 'w'))
     open(q, 'a').write(' ')
     assert 'is not the delta record named' in INC.delta_valid(p, inputs)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# (i) a versioned deep run: the all-nights pass is its work directory
+# ---------------------------------------------------------------------------------------------------------------------
+
+def _versioned(root):
+    """A versioned deep run Run_<LABEL> under ``root``: its versions root R, a sealed version R/<vid>/Run_<LABEL> the
+    pointer root/Run_<LABEL> names (holding an all-nights pass of its own), and the work directory R/work/Run_<LABEL>.
+    Returns (pointer, R, version run, work)."""
+    from exopipe.phase3.lib.serve import versions as V
+    R = os.path.join(root, f'Run_{LABEL}{V._suffix()}')
+    vrun = os.path.join(R, '20301231T000000Z', f'Run_{LABEL}')
+    work = os.path.join(R, V.WORK, f'Run_{LABEL}')
+    os.makedirs(work)
+    all_nights(vrun)
+    P = os.path.join(root, f'Run_{LABEL}')
+    os.symlink(os.path.relpath(vrun, root), P)
+    assert V.served(P).run == os.path.realpath(vrun)
+    return P, os.path.realpath(R), vrun, work
+
+
+def _tree(d):
+    """{relative path: bytes} of every file under ``d``."""
+    out = {}
+    for base, _dirs, files in os.walk(d):
+        for f in files:
+            p = os.path.join(base, f)
+            out[os.path.relpath(p, d)] = open(p, 'rb').read()
+    return out
+
+
+def _lock_taken_by_another(path):
+    """True when another process cannot take ``path`` EXCLUSIVE now (this process holds it shared)."""
+    code = ('import fcntl, os, sys\nfd = os.open(sys.argv[1], os.O_RDWR)\ntry:\n    fcntl.flock(fd, fcntl.LOCK_EX | '
+            'fcntl.LOCK_NB)\n    print("free")\nexcept OSError:\n    print("held")')
+    return subprocess.run([sys.executable, '-c', code, path], capture_output=True, text=True).stdout.strip() == 'held'
+
+
+def test_a_versioned_all_nights_pass_is_read_and_written_through_its_work_directory():
+    from exopipe.phase3.lib.serve import versions as V
+    from exopipe.phase3.steps import catalog as step
+    root = tmp('versioned')
+    P, R, vrun, work = _versioned(root)
+    before = _tree(vrun)
+    line = chain_line()
+    a = parsed('catalog', line[1:] + ['--dry-run'])
+    lockf = V.writer_lock_file(R)
+    held = V._WRITER.pop(R, None)
+    assert held is None, 'the writer lock of this test run held before the test'
+    try:
+        with Patch((CFG.paths, 'TRANSIENTS_ROOT', root)):
+            assert INC.frozen_dir(a, CFG) == work, INC.frozen_dir(a, CFG)          # the default: the pointer's
+            want = CFG.catalog_incremental.DEEP_NIGHT_DIR.format(frozen=work, lst=LST, night=NIGHT)
+            assert step.default_out(a) == want, step.default_out(a)
+            for given in (P, work):                                               # given: the pointer, the work dir
+                b = parsed('catalog', line[1:] + ['--deep-frozen-from', given])
+                assert INC.frozen_dir(b, CFG) == work, (given, INC.frozen_dir(b, CFG))
+            assert not os.path.exists(lockf) or not _lock_taken_by_another(lockf)
+            assert INC.frozen_dir(a, CFG, lock=True) == work and R in V._WRITER and _lock_taken_by_another(lockf), \
+                'the writer lock is not held shared after frozen_dir(lock=True)'
+            os.close(V._WRITER.pop(R))
+            # a pointer without its work directory: refused (the default --out: a ValueError cli reports)
+            P2, R2, vrun2, work2 = _versioned(tmp('versioned_nowork'))
+            os.rmdir(work2)
+            c = parsed('catalog', line[1:] + ['--deep-frozen-from', P2])
+            assert 'without a work directory' in raises(record.Refusal, INC.frozen_dir, c, CFG)
+            assert 'without a work directory' in raises(ValueError, step.default_out, c)
+            # the item: a night directory in the sealed version refused; the item on a frozen state in the work
+            # directory reads and writes there only, the served version byte-identical
+            argv = ['--tier', 'deep', '--incremental', '--run', LABEL, '--epochs', f'{LST}_{NIGHT}']
+            _a, r, rc, txt = _run(INC.night_dir(work, LST, NIGHT), argv, dry=True)
+            assert rc == record.EXIT_REFUSED and f'all-nights pass {work}' in txt and R not in V._WRITER, \
+                (rc, txt[-400:])                       # a dry run: the work directory, no lock taken
+            sealed_out = INC.night_dir(P, LST, NIGHT)
+            msg = raises(record.Refusal, _run, sealed_out, argv)
+            assert 'never written into a sealed version' in msg and work in msg, msg
+            os.close(V._WRITER.pop(R))
+            all_nights(work)
+            out = INC.night_dir(work, LST, NIGHT)
+            with excluded(), Patch((INC, 'hour_attempts', lambda label, lst, cfg=None: [])):
+                _a, r, rc, txt = _run(out, argv + ['--inc-parents', os.path.join(work, '_parents')])
+            assert [u.status for u in r.units] == ['done', 'no-input'], [(u.name, u.status, u.reason) for u in r.units]
+            assert R in V._WRITER and _lock_taken_by_another(lockf), 'the item does not hold the writer lock'
+            st = json.load(open(os.path.join(out, INC.GATE_RECORD)))
+            assert st['frozen_from'] == os.path.realpath(work) and st['frozen_records'] == {
+                'V_sb': os.path.join(work, 'source_catalogs_V_sb', DB.FROZEN_RECORD)}, st
+            assert f'all-nights pass {work}' in txt, txt[-600:]
+            assert _tree(vrun) == before, 'the item wrote into the sealed version'
+    finally:
+        fd = V._WRITER.pop(R, None)
+        if fd is not None:
+            os.close(fd)
 
 
 def main(argv):

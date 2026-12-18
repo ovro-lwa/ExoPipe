@@ -8,7 +8,11 @@ verdict ("no for earlier verdicts (a detection removed by a gate stays removed u
 statistics from earlier nights judge a new night, so the result does not depend on the order in which nights arrive.
 
 The frozen state is the all-nights deep pass's run directory F (default paths.TRANSIENTS_ROOT/Run_<label>, the run --run
-names; --deep-frozen-from another, e.g. a scratch pass): its grouping state F/<catalog_grouping.STATE_SUBDIR>, its grouping
+names; --deep-frozen-from another, e.g. a scratch pass), as its writer steps write it (frozen_dir,
+versions.writer_out): a versioned run's pointer is read and written through its WORK directory - the item writes
+F/_per_hour, F's grouping state and F/_nights, never the sealed version the pointer serves (OPTB_CATALOG_PLAN 2d) -
+and the item holds the run's writer lock shared (a snapshot never copies a half-written per-hour state); a legacy run
+is F itself. Its grouping state F/<catalog_grouping.STATE_SUBDIR>, its grouping
 tables F/grouping_<S>/detections.csv, the frozen record of each catalog key F/source_catalogs_<K>/builder_frozen.json (the
 associate stage writes it under design B, wraps/builder_grouping.py mode `record`), and its pulsar evidence
 F/pulsar_evidence.csv (conform_check.PULSAR_EVIDENCE, written by the pulsar stage). WHAT WRITES IT: FIRST_RUN.
@@ -112,13 +116,15 @@ DELTA = 'deep_delta.json'                # in the night directory: what the nigh
 DELTA_VERSION = 1
 # what writes the frozen state (named in every refusal of the gate)
 FIRST_RUN = ('The frozen state is written by the first all-nights deep pass under design B and catalog_conform.MODE \'check\' '
-             '(cutover row 64, design ROW64_DEEP_PER_HOUR_CATALOG_DESIGN_20261126 section 6), in this order: step 2, the v2 '
-             're-search of the deep attempts under the in-search rules (912 attempts: 456 cells x 2 Stokes; 0 of 912 read '
-             'their rules record today) - it waits on Gregg\'s search:deep / archive:search_deep allowance and is complete '
-             'when every merged attempt reads search_rules.json \'once-in-search\' at the current rules version; then step 3, '
-             '`exopipe3 catalog --tier deep --run <label> --group-new-state` (preflight..fork), `exopipe3 forced --tier deep '
-             '--run <label>`, `exopipe3 catalog --tier deep --run <label> --from union`, which writes the grouping state, '
-             'source_catalogs_<K>/builder_frozen.json of every key and pulsar_evidence.csv')
+             '(cutover row 64, design ROW64_DEEP_PER_HOUR_CATALOG_DESIGN_20261126 section 6; option B, '
+             'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED, OPTB_CATALOG_PLAN 2d), in this order: the adopt '
+             'stage (`exopipe3 search --tier deep --stages adopt`: the adoption overlay of each archived deep '
+             'attempt, done 2026-12-15); then the all-nights pass with the judge-again (conform_check: a rule\'s '
+             'finding on an adopted night is a removal), into the deep run\'s work directory - `exopipe3 catalog '
+             '--tier deep --run <label> --group-new-state` (preflight..fork), `exopipe3 forced --tier deep --run '
+             '<label>`, `exopipe3 catalog --tier deep --run <label> --from union`, which writes the grouping state, '
+             'source_catalogs_<K>/builder_frozen.json of every key and pulsar_evidence.csv; then the switch, '
+             '`exopipe3 serve --tier deep --run <label>`, which serves it')
 # arguments of a batch catalog run that the per-hour item sets itself
 OWN_ARGS = (('stages', '--stages'), ('from_stage', '--from'), ('until_stage', '--until'), ('group_mode', '--group-mode'),
             ('group_new_state', '--group-new-state'), ('cells', '--cells'), ('exclude_cells', '--exclude-cells'),
@@ -139,13 +145,18 @@ def _real(p):
     return os.path.realpath(p)
 
 
-def frozen_dir(args, cfg=None):
-    """The all-nights pass's run directory F: --deep-frozen-from, else paths.TRANSIENTS_ROOT/Run_<label>."""
+def frozen_dir(args, cfg=None, lock=False):
+    """The all-nights pass's run directory F (--deep-frozen-from, else paths.TRANSIENTS_ROOT/Run_<label>) as its
+    writer steps read and write it (versions.writer_out, as cli resolves a writer step's --out): a versioned run's
+    pointer -> its WORK directory (never the sealed version it serves; a pointer without one REFUSES); its work
+    directory, or a run that may be converted, -> itself; any other directory unchanged. ``lock``: the run's writer
+    lock taken SHARED and kept until this process ends (versions.hold_writer; a versioned or convertible run only)."""
+    from exopipe.phase3.lib.serve import versions
     cfg = cfg or _cfg()
     given = getattr(args, 'deep_frozen_from', None)
-    if given:
-        return os.path.abspath(given)
-    return f'{cfg.paths.TRANSIENTS_ROOT}/Run_{getattr(args, "run_label", None) or cfg.catalog.DEEP_RUN_LABEL}'
+    F = os.path.abspath(given) if given else \
+        f'{cfg.paths.TRANSIENTS_ROOT}/Run_{getattr(args, "run_label", None) or cfg.catalog.DEEP_RUN_LABEL}'
+    return versions.writer_out(F, lock=lock)
 
 
 def night_dir(F, lst, night, cfg=None):
@@ -156,7 +167,10 @@ def default_out(args):
     """The night directory of the ONE --epochs item; with none or several, the nights' root (run refuses)."""
     from exopipe.phase3.core import cells
     cfg = _cfg()
-    F = frozen_dir(args, cfg)
+    try:
+        F = frozen_dir(args, cfg)
+    except _rec().Refusal as e:         # cli reports a ValueError of the default --out (a pointer, no work directory)
+        raise ValueError(f'the per-hour deep item\'s all-nights pass: {e}') from None
     items = cells.expand_epochs(args.epochs) if getattr(args, 'epochs', None) else []
     if len(items) == 1:
         lst, night = cells.parse_epoch(items[0])
@@ -835,12 +849,18 @@ def run(args, run, epochs):
         raise rec.Refusal(f'catalog --tier deep --incremental runs its own stages and grouping: do not give {", ".join(named)}')
     label = getattr(args, 'run_label', None) or cfg.catalog.DEEP_RUN_LABEL
     args.run_label = label
-    F = frozen_dir(args, cfg)
+    F = frozen_dir(args, cfg, lock=not run.dry_run)      # the work directory of a versioned run, its writer lock held
     out = os.path.abspath(run.out_root)
     inside = _real(out) == _real(F) or _real(out).startswith(_real(F) + os.sep)
     if inside and not _real(out).startswith(os.path.join(_real(F), '_nights') + os.sep):
         raise rec.Refusal(f'--out {out}: the night directory is never the all-nights pass {F} itself nor a directory of it '
                           f'other than its _nights/')
+    from exopipe.phase3.lib.serve import versions
+    R = versions.work_root(F)
+    if R and not inside and (_real(out) + os.sep).startswith(_real(R) + os.sep):
+        raise rec.Refusal(f'--out {out}: inside the versions root {R} of the all-nights pass but not in its work '
+                          f'directory {F} - the night directory is never written into a sealed version (its _nights/ '
+                          f'is {os.path.join(F, "_nights")})')
     print(f'catalog --tier deep --incremental {lst}_{night}: night directory {out}; all-nights pass {F}', file=sys.stderr)
     if run.dry_run:
         try:
