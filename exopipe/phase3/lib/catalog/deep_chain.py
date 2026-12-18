@@ -26,6 +26,7 @@ here, the modules are called IN PLACE unchanged, DESIGN 11.1):
 - every in-place module runs through core.legacy.run (site interpreter catalog.DEEP_PYTHON, inherited P3_* cleared, parity
   guard in the child, child code fingerprint in the unit record) with the stage's environment set explicitly.
 """
+import contextlib
 import csv
 import fnmatch
 import hashlib
@@ -1132,10 +1133,20 @@ class DeepRun:
             self.ensure_master(u, pred, 'conform')
             d = self.stage_dir(u, 'conform')
             if mode == 'check':
-                rc, tail, hits = self.call(u, CHECK_MODULE, ['check', self.U, man, self.label, merge_copy, pc[CC.PULSAR_RECORD],
-                                                             pc[CC.PULSAR_REMOVED]]
-                                           + ([f'--left-out={left}'] if left else []),
-                                           self.env(parent_dir=par), self.log, keep=('conform check:', 'REFUSED'), module=True)
+                # the served state of each judge-again removal: the version the deep run's pointer names, held for the
+                # check (retire() never deletes a held version) when this chain writes that pointer's work directory
+                # (CC.served_run); else none, and why
+                served, why = CC.served_run(self.U, self.label, c)
+                from exopipe.phase3.lib.serve import versions as _versions
+                with (_versions.hold(os.path.join(c.paths.TRANSIENTS_ROOT, f'Run_{self.label}'),
+                                     note='deep conform check: the served state') if served
+                      else contextlib.nullcontext(f'none: {why}')) as sv:
+                    u.meta['served_run'] = sv if served else f'none ({why})'
+                    rc, tail, hits = self.call(u, CHECK_MODULE, ['check', self.U, man, self.label, merge_copy,
+                                                                 pc[CC.PULSAR_RECORD], pc[CC.PULSAR_REMOVED], sv]
+                                               + ([f'--left-out={left}'] if left else []),
+                                               self.env(parent_dir=par), self.log, keep=('conform check:', 'REFUSED'),
+                                               module=True)
                 rep = os.path.join(self.U, CC.CHECK_REPORT)
                 if rc != 0:
                     if os.path.exists(rep):
@@ -1160,6 +1171,9 @@ class DeepRun:
                 jp = os.path.join(self.U, CC.JUDGE_AGAIN_REPORT)
                 if not os.path.exists(jp):
                     u.refuse(f'the conform check passed without its {CC.JUDGE_AGAIN_REPORT} - REFUSING')
+                other = CC.served_mismatch(jp, u.meta['served_run'])   # each line's served state: the run held
+                if other:
+                    u.refuse(f'{other} - REFUSING')
                 u.meta['judged_again'] = self.copy(u, jp, d)
             self.write_stage_json(d, merge_copy=merge_copy, parent_dir=par, mode=mode,
                                   elev_epoch=c.catalog_conform.DEEP_ELEV_EPOCH if mode == 'check' else 'mid-hour')
