@@ -23,6 +23,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
@@ -671,6 +672,45 @@ def test_stat_pool(ident, B, P):
     check('stat_all: each distinct path once, in order; (size, modification time in ns), None without a file; the '
           'same under 1 and 8 threads', r1 == r8 and list(r8) == [a, b, gone] and r8[a] == (sa.st_size, sa.st_mtime_ns)
           and r8[gone] is None and sorted(seen) == sorted([a, b, gone] * 2), (r8, seen))
+    # only a missing file (OSError) is None: another exception of a stat propagates, under 1 and 8 threads - one a
+    # stat raises in a pool thread (RuntimeError) and a path with a NUL byte (os.stat's own ValueError) - and no pool
+    # thread outlives the call (returned or raised)
+    many = [f'{T}/sp/m{i}' for i in range(12)]
+    for x in many:
+        put(x, x)
+    real_st = NV._size_time
+
+    def pool_threads():
+        return {t for t in threading.enumerate() if t.name.startswith('ThreadPoolExecutor')}
+
+    def boom(path):
+        if path == many[5]:
+            raise RuntimeError('boom')
+        return real_st(path)
+    before, got = pool_threads(), {}
+    for n in (1, 8):
+        NV._size_time = boom
+        try:
+            NV.stat_all(many, n)
+            got[n, 'RuntimeError'] = 'returned'
+        except RuntimeError as e:
+            got[n, 'RuntimeError'] = f'raised {e}'
+        finally:
+            NV._size_time = real_st
+        got[n, 'RuntimeError', 'threads'] = len(pool_threads() - before)
+        try:
+            NV.stat_all(many + [f'{T}/sp/a\0b'], n)
+            got[n, 'NUL'] = 'returned'
+        except ValueError as e:
+            got[n, 'NUL'] = f'raised {"null" in str(e)}'
+        got[n, 'NUL', 'threads'] = len(pool_threads() - before)
+        NV.stat_all(many, n)
+        got[n, 'returned', 'threads'] = len(pool_threads() - before)
+    check('stat_all: a RuntimeError of a stat and the ValueError of a path with a NUL byte propagate, under 1 and 8 '
+          'threads; no pool thread is left after a call that returned or raised', all(
+              got[n, 'RuntimeError'] == 'raised boom' and got[n, 'NUL'] == 'raised True'
+              and got[n, 'RuntimeError', 'threads'] == got[n, 'NUL', 'threads'] == got[n, 'returned', 'threads'] == 0
+              for n in (1, 8)), got)
     # a variant of the night run with a window stack newer than its Master (masters_made_from None), restored after
     V = variant('sp', P)
     st0 = stack(N1, 0)

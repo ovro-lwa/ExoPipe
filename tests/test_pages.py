@@ -11,9 +11,11 @@ incremental re-run (0 rendered), one changed row (1 rendered), --full (all rende
 protected-key refusals, the environment scrub, M14 per-set layout + keyed merge, the singles pages-input port byte-identical to
 the production heredoc extracted from p3s3_pass.sh, the fork rows recomputation equal to the real p3s3_tier_pages_input.py,
 mirror drift detection, negative content tests.
-Read-only part: the content tests on existing production products (Run_P3S5 with a served page of each view, Run_SLST14B, and
-the snapshot combined view the review hub serves with one of its batches) - results are PRINTED, and every FAIL must be a known
-defect of EXPECTED_FAILURES, keyed by its defect id (any other FAIL fails the test).
+Read-only part: the content tests on existing production products (Run_P3S5 with a served page of each view,
+Run_SLST14B with its copies compared with the catalog its served version was prepped from, by its place record, and the
+snapshot combined view the review hub serves with one of its batches) - results are PRINTED, and every FAIL must be a
+known defect of EXPECTED_FAILURES, keyed by its defect id (any other FAIL fails the test). Every test runs, whatever an
+earlier one did; the failures are listed at the end (exit 1).
 """
 import csv
 import glob
@@ -24,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import time
+import traceback
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
@@ -643,6 +646,28 @@ def _expected_failure(name, rel, detail):
     return None
 
 
+def prepped_from(U):
+    """(the catalog directory prep read for the version the sub-LST page run pointer ``U`` serves, the record that
+    names it): the cat_dir (tier_sublst.catalog_read) of the sublst_page_run output of the done place unit record whose
+    run_version output is that version's VERSION.json, under the out roots a place writes its records in
+    (pages.PRODUCTION_OUT['sublst'], the pages of a night's NIGHT_OUT); (None, why) when no record names the version."""
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import record
+    from exopipe.phase3.lib.pages import tier_sublst as TS
+    unit = re.search(r'Run_SLST(\d\d)', os.path.basename(U.rstrip('/'))).group(1) + 'h:place'
+    vj = os.path.join(os.path.dirname(os.path.realpath(U)), 'VERSION.json')
+    for out in (CFG.pages.PRODUCTION_OUT['sublst'], TS.night_root()):
+        rec = record.load_record(out, 'pages', unit) or {}
+        outs = [o for o in rec.get('outputs') or [] if isinstance(o, dict)]
+        if rec.get('status') == 'done' and any(o.get('class') == 'run_version'
+                                               and os.path.realpath(o.get('path') or '/') == vj for o in outs):
+            cats = {(o.get('ctx') or {}).get('cat_dir') for o in outs if o.get('class') == 'sublst_page_run'}
+            if len(cats) == 1 and None not in cats:
+                return cats.pop(), record.record_path(out, 'pages', unit)
+            return None, f'{record.record_path(out, "pages", unit)} names {sorted(map(str, cats))} as its catalog'
+    return None, f'no done {unit} record under {CFG.pages.PRODUCTION_OUT["sublst"]} or {TS.night_root()} names {vj}'
+
+
 def test_real_products_read_only():
     """The content tests on existing production products (read only). Results printed; every FAIL must be a known defect
     listed in EXPECTED_FAILURES (keyed by its defect id) - any other FAIL, or a test that raised, fails."""
@@ -670,9 +695,18 @@ def test_real_products_read_only():
                 if row and row.get('review_dir'):
                     items += [('review_page', p) for p in sorted(glob.glob(f'{P5}/{glob.escape(row["review_dir"])}/rank*.png'))[:1]]
     S14 = '/data07/gh/phase3/transients/Run_SLST14B'
+    raised, unexpected, seen = [], [], set()
     if os.path.isdir(S14):
-        items += [('sublst_page_run', S14),
-                  ('review_queue', f'{S14}/judgements/queue_p3s3_V_sb.txt')]
+        # its copies compared with the catalog prep read for the served version (the review of #286: it was prepped
+        # from a frozen catalog, not the hour's catalog under paths.SUBLST_ROOT the content test falls back to)
+        cat, how = prepped_from(S14)
+        print(f'  {os.path.basename(S14)} served version prepped from: {cat} ({how})' if cat else
+              f'  FAIL {os.path.basename(S14)}: the catalog its served version was prepped from is unknown: {how}')
+        if cat:
+            items.append(('sublst_page_run', S14, dict(cat_dir=cat)))
+        else:
+            unexpected.append(('sublst_page_run', S14, how))
+        items += [('review_queue', f'{S14}/judgements/queue_p3s3_V_sb.txt')]
         items += [('review_page', p) for p in sorted(glob.glob(f'{S14}/candidates/I/*/rank*.png'))[:1]]
         items += [('page_index', p) for p in sorted(glob.glob(f'{S14}/source_catalogs/*_pages_index_V.csv'))[:1]]
     # the snapshot products served NOW (2026-11-02: the fixed sample Run_SNAPB1R_20261004, built 2026-10-06 before the own-error
@@ -685,14 +719,13 @@ def test_real_products_read_only():
         items += [('snapshot_page_run', SN), ('filter_catalog', f'{SN}/master_catalog.csv'), ('review_queue', f'{SN}/queue_V_10s.txt')]
         items += [('review_page', p) for p in sorted(glob.glob(f'{SN}/candidates/V/*/rank*.png'))[:1]]
     print(f'  snapshot products sampled: combined view {comb and os.path.basename(comb)}, batch {SN and os.path.basename(SN)}')
-    raised, unexpected, seen = [], [], set()
-    for cls, p in items:
+    for cls, p, *ctx in items:
         if not os.path.exists(p):
             print(f'  SKIP {cls} {p} (absent)')
             continue
         t = time.time()
         rel = os.path.relpath(p, '/data07/gh/phase3')
-        for r in validate.run(cls, p):
+        for r in validate.run(cls, p, **(ctx[0] if ctx else {})):
             k = None if r['passed'] else _expected_failure(r['name'], rel, str(r['detail']))
             print(f"  {'PASS' if r['passed'] else ('XFAIL' if k is not None else 'FAIL')} {r['name']:36s} "
                   f"{str(r['value'])[:14]:>14} {rel}  {str(r['detail'])[:150]}  ({time.time() - t:.1f}s)"
@@ -820,24 +853,47 @@ def main():
     if os.path.exists(T):
         shutil.rmtree(T)
     os.makedirs(T)
+    failed, ran = [], []
+
+    def run(f, *a):
+        """Each test runs whatever an earlier one did (the review of #286: one failure hid the two after it); its
+        failure is printed and counted, and the step exits 1 at the end."""
+        ran.append(f.__name__)
+        try:
+            return f(*a)
+        except Exception:
+            traceback.print_exc()
+            print(f'FAIL {f.__name__}')
+            failed.append(f.__name__)
+
+    def needs_out(f):                                   # a test of the run test_deep_chain_cli made
+        if out is None:
+            ran.append(f.__name__)
+            print(f'FAIL {f.__name__}: not run, test_deep_chain_cli made no run')
+            failed.append(f'{f.__name__} (not run)')
+        else:
+            run(f, out)
     try:
         make_stub_root()
-        test_heredoc_port_byte_identical()
-        out = test_deep_chain_cli()
-        test_fork_rows_equal_real_script()
-        test_dry_run_and_refusals(out)
-        test_review_fixes_resume_identity(out)
-        test_review_fixes_sublst_gates()
-        test_m14_per_set()
-        test_mirror_drift()
-        test_negative_content_tests()
-        test_snapshot_views_rule()
-        test_real_products_read_only()
-        test_stale_panels(out)
-        test_b30_page_failures()
+        run(test_heredoc_port_byte_identical)
+        out = run(test_deep_chain_cli)
+        run(test_fork_rows_equal_real_script)
+        needs_out(test_dry_run_and_refusals)
+        needs_out(test_review_fixes_resume_identity)
+        run(test_review_fixes_sublst_gates)
+        run(test_m14_per_set)
+        run(test_mirror_drift)
+        run(test_negative_content_tests)
+        run(test_snapshot_views_rule)
+        run(test_real_products_read_only)
+        needs_out(test_stale_panels)
+        run(test_b30_page_failures)
     finally:
         shutil.rmtree(T, ignore_errors=True) if not os.environ.get("KEEP_T") else None
-    print(f'ALL PASS in {time.time() - t0:.0f} s')
+    if failed:
+        print(f'FAILED {len(failed)} of {len(ran)} tests: {failed} ({time.time() - t0:.0f} s)')
+        sys.exit(1)
+    print(f'ALL PASS ({len(ran)} tests) in {time.time() - t0:.0f} s')
 
 
 if __name__ == '__main__':
