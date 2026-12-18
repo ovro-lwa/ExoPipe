@@ -1572,14 +1572,18 @@ def test_the_render_space_gate_refuses_before_the_shards():
             K = 'V_sb'
             pl = dict(link=[], render=[0, 2], blocks=[(1, 0, 'a'), (2, 1, 'b'), (3, 2, 'c')], whole='', why={},
                       selection='sel', rows=[])
-            shards, free = [], {'n': 0}
+            shards, free, threads = [], {'n': 0}, []
 
             def lrun(u, script, a, *r, **k):
                 shards.append(list(a))
                 return types.SimpleNamespace(ok=True, reason='')
+
+            def run_frames(P_, sets, search_root, sub_root, n):
+                threads.append(n)                                   # the build's pool: frame_stat_gate's
+                return {}
             with patched((TS, 'gate_code', lambda c, u: None), (TS.mirror, 'gate', lambda *a: []),
                          (TS, 'has_sel', lambda P, K_: K_ == K), (common, 'legacy_script', lambda *a: 'script'),
-                         (TS, 'code_env', lambda c: {}), (NV, 'run_frames', lambda *a: {}),
+                         (TS, 'code_env', lambda c: {}), (NV, 'run_frames', run_frames),
                          (NV, 'plan', lambda *a: pl), (NV, 'reduced', lambda *a: ('sel', [])),
                          (NV, 'rename', lambda *a: (0, [])), (common, 'lrun', lrun),
                          (TS, 'free_bytes', lambda p: (free['n'], p)),
@@ -1609,6 +1613,7 @@ def test_the_render_space_gate_refuses_before_the_shards():
                             and u.reason.endswith('- no block rendered') and not shards, (u.status, u.reason, shards)
                     else:
                         assert u.status == 'done' and shards and all(a[0] == 'sel' for a in shards), (u.reason, shards)
+                assert threads == [S.FRAME_STAT_THREADS] * 2 == [8, 8], threads
     finally:
         w.close()
 

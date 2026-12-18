@@ -844,10 +844,15 @@ def test_frozen_catalogs_refuse_before_any_write():
                 assert not os.path.exists(out), os.listdir(out)                       # nothing written
             args = parse(['--tier', 'sublst', '--lsts', '10h,11h', '--sublst-catalog-frozen', '--out', out,
                           '--dry-run'])
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
+            buf, real_sp, sp_args = io.StringIO(), TS.staging_space, []
+
+            def spy_sp(c_, P_, cat=None, lst=None):            # the dry run counts Masters from the catalog it reads
+                sp_args.append((cat, lst))
+                return real_sp(c_, P_, cat, lst)
+            with contextlib.redirect_stdout(buf), patched((TS, 'staging_space', spy_sp)):
                 rc = TS.run(args, _Run(out))
             txt = buf.getvalue()
+            assert sp_args == [(f'{root}/catalog_10h_B', '10h'), (f'{root}/catalog_11h_B', '11h')], sp_args
             assert rc == 2 and 'WOULD REFUSE: 11h: P18 frozen catalog' in txt and 'table_filter.csv' in txt, txt
             assert f'catalogue {root}/catalog_10h_B' in txt and 'WOULD REFUSE: 10h: P18' not in txt, txt
             assert txt.count('gate staging space: not checked (neither the out root nor the place target') == 2, txt

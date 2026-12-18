@@ -378,7 +378,10 @@ def test_sweep():
     u = unit()
     TS.sweep_prep_wrapper_copies(u)
     assert 'prep_wrapper_swept' not in u.meta
-    with TS.prep_wrapper_copy(unit()) as copy:
+    dead = mk('dead2', dict(pid=gone.pid, start=12345))                # prep_wrapper_copy sweeps first
+    u = unit()
+    with TS.prep_wrapper_copy(u) as copy:
+        assert not os.path.lexists(dead) and [x['path'] for x in u.meta['prep_wrapper_swept']] == [dead], u.meta
         own = json.load(open(os.path.join(os.path.dirname(copy), TS.PREP_WRAPPER_OWNER)))
         assert own == dict(pid=me, start=me_start), own
     for d in (live, bare, junk):

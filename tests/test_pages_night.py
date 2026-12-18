@@ -717,6 +717,29 @@ def test_stat_pool(ident, B, P):
           'threads; each input stat\'d once',
           res['ref'][:2] == res[1][:2] == res[8][:2] and res['ref'][0]['carried'] > 0
           and res[8][2] == 1, res)
+    # the pool the callers ask for is the one used: run_frames (the build) and link_masters (prep) pass their threads
+    pools, real_tpe = [], NV.ThreadPoolExecutor
+
+    class Recorded(real_tpe):
+        def __init__(self, max_workers=None, *a, **k):
+            pools.append(max_workers)
+            super().__init__(max_workers, *a, **k)
+    NV.ThreadPoolExecutor = Recorded
+    try:
+        got = {}
+        for n in (8, 1):
+            del pools[:]
+            NV.run_frames(B, [K], SR, SUB, n)
+            got[('run_frames', n)] = list(pools)
+            del pools[:]
+            os.makedirs(f'{T}/sp/lm_pool{n}')
+            NV.link_masters(B, f'{T}/sp/lm_pool{n}', ident, SUB, 'link', n)
+            got[('link_masters', n)] = list(pools)
+    finally:
+        NV.ThreadPoolExecutor = real_tpe
+    check('run_frames and link_masters: 8 threads stat by one pool of 8 each, 1 thread by none',
+          got == {('run_frames', 8): [8], ('link_masters', 8): [8], ('run_frames', 1): [], ('link_masters', 1): []},
+          got)
     try:
         NV.link_masters(B, f'{T}/sp/lm_bad', ident, SUB, 'link', 9)
         ok = False
