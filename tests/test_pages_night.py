@@ -12,6 +12,7 @@ prep runner's pins, patch and refusals, and production's script against the conf
 
 Scratch: /tmp/exopipe3_tests_pages_night (removed at the end unless EXOPIPE3_TEST_KEEP is set).
 """
+import collections
 import csv
 import errno
 import glob
@@ -215,7 +216,22 @@ def test_mirror():
     src = open(f'{OPS}/sublst_pages_prep.py').read()
     for what, text in (('window stack', "a = f'{SL}/{LST}/{LST}_{night}/{band}/{S}/sublst_{LST}_{night}_{band}_{S}_w{k}.fits'"),
                        ('leave-one-out residual', "r = a[:-5] + '_resid_loo.fits'"),
-                       ('written only when absent', 'if os.path.exists(o) or not (os.path.exists(a) and os.path.exists(r)):')):
+                       ('written only when absent',
+                        'if os.path.exists(o) or not (os.path.exists(a) and os.path.exists(r)):'),
+                       # the Masters it makes (tier_sublst.masters_prep_makes, the staging space gate)
+                       ('the sets', "for S, T in (('V', 'sb'), ('I', 'sb'), ('V', 'wb'), ('I', 'wb')):"),
+                       ('the sets\' catalogs', "src, dst = f'{CAT}/source_catalogs_noveto_{S}_{T}'"),
+                       ('member tables', "for mf in glob.glob(f'{d}/*_source_members.csv'):"),
+                       ('survivor tables', "sf = mf.replace('_source_members', '_sources_survivors')"),
+                       ('surviving members of the hour',
+                        "out += [r for r in csv.DictReader(open(mf)) if r['source_id'] in surv "
+                        "and f'_{LST}_' in r['cand_id']]"),
+                       ('the members of the copy', 'new = members(dst)'),
+                       ('band and detection', "band, key = m['band'], m['det_date']"),
+                       ('night and window', "night, k = key.split('T'); need.add((night, int(k), band))"),
+                       ('both Stokes', "for S in ('I', 'V'):"),
+                       ('the Master written',
+                        "o = f'{OUT}/loo_masters/{LST}_{night}/{band}/{S}/loo_master_w{k}.fits'")):
         check(f'production sublst_pages_prep.py still holds the mirrored line: {what}', src.count(text) == 1, text)
 
 
@@ -495,6 +511,256 @@ def test_files(ident, B, P):
     d1, d2, d3 = (NV.code_digest(f'{T}/trees/{t}') for t in ('t1', 't2', 't3'))
     check('code_digest: two frozen trees of one code agree (their own root normalized; the tree\'s bookkeeping left out)', d1 and d1 == d2)
     check('code_digest: another code differs; no tree gives \'\'', d3 and d3 != d1 and NV.code_digest(None) == '')
+
+
+# ---- the stat pool (pages_sublst.FRAME_STAT_THREADS): frame_ids and link_masters as before it, stat by stat ----
+REF_SEEN = []
+
+
+def ref_stat(path, name=None):
+    REF_SEEN.append(path)
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return [name or path, st.st_size, st.st_mtime_ns]
+
+
+def ref_masters_in(sub_root, lst, night, k, band):
+    st = []
+    for S in ('I', 'V'):
+        a = os.path.join(sub_root, lst, f'{lst}_{night}', band, S, f'sublst_{lst}_{night}_{band}_{S}_w{int(k)}.fits')
+        st += [ref_stat(a), ref_stat(a[:-5] + '_resid_loo.fits')]
+    return NV._digest(st)
+
+
+def ref_masters_made_from(run, sub_root, lst, night, k, band):
+    for S in ('I', 'V'):
+        m = ref_stat(os.path.join(run, 'loo_masters', f'{lst}_{night}', band, S, f'loo_master_w{int(k)}.fits'))
+        if m is None:
+            continue
+        a = os.path.join(sub_root, lst, f'{lst}_{night}', band, S, f'sublst_{lst}_{night}_{band}_{S}_w{int(k)}.fits')
+        if any(x is not None and x[2] > m[2] for x in (ref_stat(a), ref_stat(a[:-5] + '_resid_loo.fits'))):
+            return None
+    return ref_masters_in(sub_root, lst, night, k, band)
+
+
+def ref_frame_ids(run, search_root, sub_root, keys):
+    """night.frame_ids of v2 611fa7ba, before the stat pool (verbatim but for the stat function)"""
+    rdirs, preds, parents, out = {}, {}, {}, {}
+    for lst, night, k, band in sorted(keys):
+        dk = f'{night}T{int(k):02d}'
+        st, n = [], 0
+        for S in ('I', 'V'):
+            c = (lst, band, S)
+            if c not in rdirs:
+                rdirs[c] = sorted(glob.glob(os.path.join(search_root, f'{lst}_{band}_{S}', 'Run_*',
+                                                         'iresid' if S == 'I' else 'vresid', f'{lst}_{band}')))
+            for d in rdirs[c]:
+                for pb in ('', 'pbcorr_'):
+                    x = ref_stat(os.path.join(d, f'{dk}_{S}_redo_resid_{pb}{band}.fits'))
+                    if x:
+                        st.append(x)
+                        n += 1
+        c = (lst, band)
+        if c not in preds:
+            preds[c] = {}
+            d = os.path.realpath(os.path.join(run, 'v110_products', f'{lst}_{band}'))
+            try:
+                ents = list(os.scandir(d))
+            except OSError:
+                ents = []
+            for e in ents:
+                m = NV.PRED_NAME.search(e.name) if e.name.endswith('_predicted_cutout.fits') else None
+                if m and (m.group(1), m.group(2)) == c:
+                    x = ref_stat(os.path.join(d, e.name))
+                    if x:
+                        preds[c].setdefault(m.group(3), []).append(x)
+            parents[c] = ref_stat(os.path.realpath(os.path.join(run, 'parent_catalogs',
+                                                                f'master_R075_{lst}_{band}.gaul.csv')))
+        st += preds[c].get(dk, [])
+        st.append(parents[c])
+        rels = [os.path.join('loo_masters', f'{lst}_{night}', band, S, f'loo_master_w{int(k)}.fits')
+                for S in ('I', 'V')]
+        out[NV.frame_key(lst, night, k, band)] = dict(
+            searched=NV._digest(st), n_searched=n, masters_in=ref_masters_made_from(run, sub_root, lst, night, k, band),
+            masters=NV._digest([ref_stat(os.path.join(run, rel), rel) for rel in rels]))
+    return out
+
+
+def ref_link_masters(base, run, ident, sub_root, carry='any'):
+    """night.link_masters of v2 611fa7ba, before the stat pool (verbatim but for masters_in)"""
+    out = dict(carried=0, linked=0, copied=0, not_carried=0, why=NV.run_vouches(base, ident), pairs=[])
+    if out['why']:
+        return out
+    bframes = (NV.read_record(base) or {}).get('frames') or {}
+    same = {}
+    for d, _dirs, files in os.walk(os.path.join(base, 'loo_masters')):
+        for f in sorted(files):
+            a = os.path.join(d, f)
+            rel = os.path.relpath(a, base)
+            m = NV.MASTER_REL.match(rel.replace(os.sep, '/'))
+            if not m:
+                out['not_carried'] += 1
+                continue
+            lst, night, band, _S, k = m.groups()
+            fk = NV.frame_key(lst, night, k, band)
+            if fk not in same:
+                bm = bframes[fk].get('masters_in') if fk in bframes else None
+                same[fk] = bm is not None and bm == ref_masters_in(sub_root, lst, night, k, band)
+            b = os.path.join(run, rel)
+            if not same[fk] or os.path.lexists(b):
+                out['not_carried'] += 1
+                continue
+            NV.placement.make_dirs(os.path.dirname(b))
+            out[NV._link(a, b, carry)] += 1
+            out['carried'] += 1
+            out['pairs'].append((a, b))
+    return out
+
+
+class _Seen(list):
+    """The paths stat'd; .outside: those stat'd outside night.stat_all (not by the pool)."""
+
+
+def counting_stats():
+    """night._size_time and night.stat_all wrapped: (the list of paths stat'd, with .outside, the restore function)"""
+    seen, real, real_all, inside = _Seen(), NV._size_time, NV.stat_all, [0]
+    seen.outside = []
+
+    def counted(p):
+        seen.append(p)
+        if not inside[0]:
+            seen.outside.append(p)
+        return real(p)
+
+    def stat_all(paths, threads=1):
+        inside[0] += 1
+        try:
+            return real_all(paths, threads)
+        finally:
+            inside[0] -= 1
+    NV._size_time, NV.stat_all = counted, stat_all
+
+    def restore():
+        NV._size_time, NV.stat_all = real, real_all
+    return seen, restore
+
+
+def test_stat_pool(ident, B, P):
+    """stat_all, and frame_ids and link_masters under any pool size, against their code before the pool (ref_*): the
+    same output; every distinct file stat'd once; the same files stat'd"""
+    a, b, gone = f'{T}/sp/a', f'{T}/sp/b', f'{T}/sp/none'
+    put(a, 'aa')
+    put(b, 'bbb')
+    bad = []
+    for n in (0, 9, -1, True, 2.0, '8', None):
+        try:
+            NV.stat_all([a], n)
+            bad.append(n)
+        except ValueError:
+            pass
+    check('stat_all: threads other than an integer from 1 to STAT_THREADS_MAX (8) raise ValueError', not bad
+          and NV.STAT_THREADS_MAX == 8, bad)
+    seen, restore = counting_stats()
+    try:
+        r1, r8 = NV.stat_all([a, b, a, gone, b], 1), NV.stat_all([a, b, a, gone, b], 8)
+    finally:
+        restore()
+    sa = os.stat(a)
+    check('stat_all: each distinct path once, in order; (size, modification time in ns), None without a file; the '
+          'same under 1 and 8 threads', r1 == r8 and list(r8) == [a, b, gone] and r8[a] == (sa.st_size, sa.st_mtime_ns)
+          and r8[gone] is None and sorted(seen) == sorted([a, b, gone] * 2), (r8, seen))
+    # a variant of the night run with a window stack newer than its Master (masters_made_from None), restored after
+    V = variant('sp', P)
+    st0 = stack(N1, 0)
+    m0 = os.stat(st0)
+    om = os.stat(f'{V}/loo_masters/17h_{N1}/41MHz/V/loo_master_w0.fits').st_mtime_ns
+    os.utime(st0, ns=(m0.st_atime_ns, om + 10 ** 9))
+    try:
+        for run in (B, P, V):
+            keys = set()
+            keys |= NV.frames_of(NV.read_selection(os.path.join(run, NV.SELECTION.format(K=K)))[2])
+            keys.add(('17h', N3, 3, '41MHz'))                             # a frame no file names
+            del REF_SEEN[:]
+            ref = ref_frame_ids(run, SR, SUB, keys)
+            ref_seen = set(REF_SEEN)
+            # the inputs a frame whose masters_in is None (an input newer than a Master) may add: the code before the
+            # pool returned at that Master without the other Stokes' inputs; the pool stats every input first
+            spare = {p for fk, v in ref.items() if v['masters_in'] is None for S in ('I', 'V')
+                     for p in NV.master_inputs(SUB, *fk.split('|')[:3], fk.split('|')[3], S)}
+            outs, once = {}, {}
+            for n in (1, 2, 8):
+                seen, restore = counting_stats()
+                try:
+                    outs[n] = NV.frame_ids(run, SR, SUB, keys, n)
+                finally:
+                    restore()
+                once[n] = (max(collections.Counter(seen).values()) == 1,
+                           set(seen) >= ref_seen and set(seen) - ref_seen <= spare, not seen.outside,
+                           sorted(set(seen) ^ ref_seen)[:3], seen.outside[:3])
+            name = os.path.basename(run)
+            check(f'frame_ids ({name}): byte-identical (json, sort_keys) to the code before the pool under 1, 2 and 8 '
+                  f'threads',
+                  all(json.dumps(o, sort_keys=True) == json.dumps(ref, sort_keys=True) for o in outs.values())
+                  and len(ref) == len(keys), {n: o == ref for n, o in outs.items()})
+            check(f'frame_ids ({name}): every file stat\'d once, all by the pool (stat_all): the files the code before '
+                  f'the pool stat\'d, and the other Stokes\' inputs of a frame whose masters_in is None',
+                  all(x[:3] == (True, True, True) for x in once.values()), once)
+            if run == V:
+                fk = NV.frame_key('17h', N1, 0, '41MHz')
+                check('frame_ids: a window stack newer than the run\'s Master gives masters_in None (as before)',
+                      outs[8][fk]['masters_in'] is None and ref[fk]['masters_in'] is None, outs[8][fk])
+            del REF_SEEN[:]
+    finally:
+        os.utime(st0, ns=(m0.st_atime_ns, m0.st_mtime_ns))
+    # link_masters: the earlier run B into fresh runs, before the pool and under 1 and 8 threads
+    res = {}
+    for n in ('ref', 1, 8):
+        R = f'{T}/sp/lm_{n}'
+        os.makedirs(R)
+        seen, restore = counting_stats()
+        try:
+            got = (ref_link_masters(B, R, ident, SUB, 'link') if n == 'ref' else
+                   NV.link_masters(B, R, ident, SUB, 'link', n))
+        finally:
+            restore()
+        got['pairs'] = [(x, os.path.relpath(y, R)) for x, y in got['pairs']]
+        res[n] = (got, sorted(os.path.relpath(x, R) for x in glob.glob(f'{R}/loo_masters/*/*/*/*')),
+                  max(collections.Counter(seen).values(), default=1), seen.outside[:3])
+    check('link_masters: the same carry (counts, pairs, files linked) as the code before the pool under 1 and 8 '
+          'threads; each input stat\'d once, by the pool',
+          res['ref'][:2] == res[1][:2] == res[8][:2] and res['ref'][0]['carried'] > 0
+          and res[1][2:] == res[8][2:] == (1, []), res)
+    # the pool the callers ask for is the one used: run_frames (the build) and link_masters (prep) pass their threads
+    pools, real_tpe = [], NV.ThreadPoolExecutor
+
+    class Recorded(real_tpe):
+        def __init__(self, max_workers=None, *a, **k):
+            pools.append(max_workers)
+            super().__init__(max_workers, *a, **k)
+    NV.ThreadPoolExecutor = Recorded
+    try:
+        got = {}
+        for n in (8, 1):
+            del pools[:]
+            NV.run_frames(B, [K], SR, SUB, n)
+            got[('run_frames', n)] = list(pools)
+            del pools[:]
+            os.makedirs(f'{T}/sp/lm_pool{n}')
+            NV.link_masters(B, f'{T}/sp/lm_pool{n}', ident, SUB, 'link', n)
+            got[('link_masters', n)] = list(pools)
+    finally:
+        NV.ThreadPoolExecutor = real_tpe
+    check('run_frames and link_masters: 8 threads stat by one pool of 8 each, 1 thread by none',
+          got == {('run_frames', 8): [8], ('link_masters', 8): [8], ('run_frames', 1): [], ('link_masters', 1): []},
+          got)
+    try:
+        NV.link_masters(B, f'{T}/sp/lm_bad', ident, SUB, 'link', 9)
+        ok = False
+    except ValueError:
+        ok = not os.path.exists(f'{T}/sp/lm_bad')
+    check('link_masters: 9 threads raise ValueError before anything is linked', ok)
 
 
 def test_stage_catalog():
@@ -927,6 +1193,7 @@ def main():
         ident, B, P = test_flow()
         test_reasons(ident, B, P)
         test_files(ident, B, P)
+        test_stat_pool(ident, B, P)
         test_stage_catalog()
         test_wrap()
         test_review50()

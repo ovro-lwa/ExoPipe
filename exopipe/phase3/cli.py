@@ -402,12 +402,13 @@ KEYED_LOCATION_KEYS = ('search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'sea
 # (FRESH_RUN_DIR, WIPE_CANDIDATES: else stale pages would be placed), the sets a page run builds (pages.PAGE_SETS:
 # the place stage refuses a run of fewer than every set), the stages and index sets it runs and the stage-record chain
 # (pages.STAGES, pages.SUBLST_INDEX_ORDER, pages.REQUIRE_STAGE_RECORDS: a version with no pages or no index would be
-# placed; PR #264 review) and the staging space gate (pages_sublst.STAGING_MIN_FREE_BYTES, STAGING_EST_BYTES). An entry
-# of a dict key counts as its key.
+# placed; PR #264 review) and the staging and render space gates (pages_sublst.STAGING_MIN_FREE_BYTES,
+# STAGING_EST_BYTES, STAGING_BLOCK_EST_BYTES, STAGING_MASTER_EST_BYTES). An entry of a dict key counts as its key.
 KEYED_GATE_KEYS = ('pages_sublst.NIGHT_ALL_NIGHTS_FILES', 'pages_sublst.CODE_PINNED', 'pages_sublst.SHARD_FAILURE',
                    'pages_sublst.FRESH_RUN_DIR', 'pages_sublst.WIPE_CANDIDATES', 'pages.PAGE_SETS', 'pages.STAGES',
                    'pages.SUBLST_INDEX_ORDER', 'pages.REQUIRE_STAGE_RECORDS', 'pages_sublst.STAGING_MIN_FREE_BYTES',
-                   'pages_sublst.STAGING_EST_BYTES')
+                   'pages_sublst.STAGING_EST_BYTES', 'pages_sublst.STAGING_BLOCK_EST_BYTES',
+                   'pages_sublst.STAGING_MASTER_EST_BYTES')
 
 
 def keyed_path_overrides(CFG, sources_from=0):

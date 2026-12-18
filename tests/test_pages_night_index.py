@@ -1310,7 +1310,8 @@ def test_prep_records_the_masters_it_carried():
                 U, v = served_base(w, '08h', {rm: 'master', rb: 'png1'}, mode)
                 c.deferred['08h'] = 'a re-check left to the switch'        # NIT 1: recorded by the hour's prep unit
 
-                def link_masters(base, run, ident, sub_root, carry):
+                def link_masters(base, run, ident, sub_root, carry, threads=1):
+                    assert threads == CFG.pages_sublst.FRAME_STAT_THREADS == 8, threads   # frame_stat_gate's
                     a, b = os.path.join(base, rm), os.path.join(run, rm)
                     placement.make_dirs(os.path.dirname(b))
                     kind = NV._link(a, b, carry)
@@ -1513,6 +1514,106 @@ def test_the_night_lease_wait_exceeds_the_lock_wait_and_an_hour():
                     rc = TS.dry_run(TS.context(w.args(A_ITEM), _Run(w.OUT)), _Run(w.OUT))
                 assert rc == 2 and '  P9 pages of a night: pages_sublst.NIGHT_LEASE_WAIT_S' in buf.getvalue(), \
                     (rc, buf.getvalue()[-1500:])
+    finally:
+        w.close()
+
+
+def test_the_frame_stat_threads_are_bounded():
+    """pages_sublst.FRAME_STAT_THREADS (the pool that stats the files of the frames, night.stat_all): 8 in the
+    configuration; frame_stat_gate REFUSES anything but an integer from 1 to night.STAT_THREADS_MAX at the start of the
+    run - before any unit and any write - and the dry run names the refusal."""
+    import io
+    S = CFG.pages_sublst
+    assert S.FRAME_STAT_THREADS == 8 and NV.STAT_THREADS_MAX == 8
+    w = World('fst')
+    try:
+        with w.ctx(), stages():
+            rA = w.view(A_ITEM, '06h')
+            w.index(A_ITEM, {'06h': ('view', rA, 'sX', True)}, '2026-12-18T01:00:00Z')
+            with keyed(None, (), ()):
+                c = TS.context(w.args(A_ITEM), _Run(w.OUT))
+            assert TS.frame_stat_gate(c) == 8 and TS.frame_stat_gate(c, dry=True) is None
+            with patched((S, 'FRAME_STAT_THREADS', 1)):
+                assert TS.frame_stat_gate(c) == 1
+            recs = os.path.join(os.path.realpath(TS.stage_root(c)), '_records', 'pages')
+            for bad in (0, 9, True, 4.0, '8', None):
+                with patched((S, 'FRAME_STAT_THREADS', bad)):
+                    try:
+                        TS.frame_stat_gate(c)
+                        raise AssertionError(f'FRAME_STAT_THREADS = {bad!r} passed')
+                    except Refusal as e:
+                        assert str(e).startswith('pages --tier sublst: pages_sublst.FRAME_STAT_THREADS = '), e
+                    assert TS.frame_stat_gate(c, dry=True).startswith('pages --tier sublst: pages_sublst.FRAME_STAT')
+            with patched((S, 'FRAME_STAT_THREADS', 9)):
+                out, run, _c = run_item(w, A_ITEM)
+                assert out.startswith('refused: pages --tier sublst: pages_sublst.FRAME_STAT_THREADS = 9') \
+                    and not run.units and not os.path.isdir(recs) and w.served('06h') is None, \
+                    (out, [(u.name, u.status) for u in run.units])
+                buf = io.StringIO()
+                with keyed(None, (), ()), contextlib.redirect_stdout(buf):
+                    rc = TS.dry_run(TS.context(w.args(A_ITEM), _Run(w.OUT)), _Run(w.OUT))
+                assert rc == 2 and '  pages --tier sublst: pages_sublst.FRAME_STAT_THREADS = 9' in buf.getvalue() \
+                    and 'WOULD REFUSE' in buf.getvalue(), (rc, buf.getvalue()[-1500:])
+    finally:
+        w.close()
+
+
+def test_the_render_space_gate_refuses_before_the_shards():
+    """The follow-up of #284: the build counts the blocks every set renders (night.plan's render) and, under a
+    production root, REFUSES (P17 render space) before any shard starts when the stage root's file system has less
+    free than those blocks times a block's mean size (no earlier run carried from: pages_sublst.STAGING_BLOCK_EST_BYTES)
+    plus the margin (tier_sublst.gate_render_space); exactly enough starts the shards; the figures go into the build
+    unit's meta."""
+    S = CFG.pages_sublst
+    w = World('rsp')
+    try:
+        with w.ctx():
+            w.index(A_ITEM, {'06h': ('view', w.view(A_ITEM, '06h'), 's6', True)}, '2026-12-18T01:00:00Z')
+            K = 'V_sb'
+            pl = dict(link=[], render=[0, 2], blocks=[(1, 0, 'a'), (2, 1, 'b'), (3, 2, 'c')], whole='', why={},
+                      selection='sel', rows=[])
+            shards, free, threads = [], {'n': 0}, []
+
+            def lrun(u, script, a, *r, **k):
+                shards.append(list(a))
+                return types.SimpleNamespace(ok=True, reason='')
+
+            def run_frames(P_, sets, search_root, sub_root, n):
+                threads.append(n)                                   # the build's pool: frame_stat_gate's
+                return {}
+            with patched((TS, 'gate_code', lambda c, u: None), (TS.mirror, 'gate', lambda *a: []),
+                         (TS, 'has_sel', lambda P, K_: K_ == K), (common, 'legacy_script', lambda *a: 'script'),
+                         (TS, 'code_env', lambda c: {}), (NV, 'run_frames', run_frames),
+                         (NV, 'plan', lambda *a: pl), (NV, 'reduced', lambda *a: ('sel', [])),
+                         (NV, 'rename', lambda *a: (0, [])), (common, 'lrun', lrun),
+                         (TS, 'free_bytes', lambda p: (free['n'], p)),
+                         (NV, 'test', lambda P, sets, frames, dropped=(): (True, 'ok', {
+                             k: dict(images=0, without_image=0, same_frame_duplicates_dropped=0) for k in sets})),
+                         (common, 'server_png_re', lambda roots: re.compile('x^')),
+                         (TS, 'ident', lambda c: dict(code='c', samples={}, search_root='s'))), \
+                    keyed(None, (), (w.TR,)):
+                c = TS.context(w.args(A_ITEM), _Run(w.OUT))
+                P = TS.P_of(c, '06h')
+                assert CFG.production_root_of(TS.stage_root(c)), TS.stage_root(c)
+                need = 2 * S.STAGING_BLOCK_EST_BYTES + S.STAGING_MIN_FREE_BYTES
+                for room in (need - 1, need):
+                    os.makedirs(P, exist_ok=True)
+                    c.carried['06h'] = []                           # as prep leaves it
+                    free['n'], shards[:] = room, []
+                    run = _Run(w.OUT)
+                    TS.stage_build(c, run, {'06h:input': 'done'}, '06h')
+                    u = run.units[-1]
+                    assert u.meta['render_space'] == dict(
+                        path=TS.stage_root(c), free_bytes=room, need_bytes=need, blocks=2,
+                        block_bytes=S.STAGING_BLOCK_EST_BYTES, block='pages_sublst.STAGING_BLOCK_EST_BYTES',
+                        margin_bytes=S.STAGING_MIN_FREE_BYTES), u.meta
+                    if room < need:
+                        assert u.status == 'refused' \
+                            and u.reason.startswith(f'P17 render space, 06h: {need - 1} bytes') \
+                            and u.reason.endswith('- no block rendered') and not shards, (u.status, u.reason, shards)
+                    else:
+                        assert u.status == 'done' and shards and all(a[0] == 'sel' for a in shards), (u.reason, shards)
+                assert threads == [S.FRAME_STAT_THREADS] * 2 == [8, 8], threads
     finally:
         w.close()
 
