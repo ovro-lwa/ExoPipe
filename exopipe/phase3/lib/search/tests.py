@@ -179,6 +179,23 @@ def adopted_nights_of(path):
     return RR.adopted_dates(RR.read_adoption(att))
 
 
+def _adopted_by_stokes(dates, rows, probs):
+    """{Stokes: its adopted nights} for the Stokes of ``rows``, of an adopted attempt's adopted_dates ``dates`` ({} when
+    None: not adopted). An adoption with no night of a row's Stokes is a problem (removal_rules.adopted_of), never read
+    as every night appended."""
+    if dates is None:
+        return {}
+    from exopipe.phase3.lib.search import removal_rules as RR
+    out = {}
+    for s in sorted({r.get('stokes') for r in rows} & {'I', 'V'}):
+        try:
+            out[s] = RR.adopted_of(dates, s)
+        except RuntimeError as e:
+            probs.append(str(e))
+            out[s] = set()
+    return out
+
+
 def frame_path(attempt, label, lst, band, date, stokes):
     sub = 'iresid' if stokes == 'I' else 'vresid'
     return os.path.join(attempt, f'Run_{label}', sub, f'{lst}_{band}', f'{date}_{stokes}_redo_resid_{band}.fits')
@@ -861,7 +878,7 @@ def named_and_ledgered(path, **ctx):
         probs.append('empty (the engine writes the file only with a decision)')
     rd = records_of(path)[0]
     led = os.path.join(rd, 'v_deep_ledger.csv') if rd else None
-    adopted = adopted_nights_of(path) or {}
+    adopted = _adopted_by_stokes(adopted_nights_of(path), rows, probs)
     if led and os.path.exists(led):
         ix, fin = {}, set()
         for x in _rows(led)[1]:
@@ -1174,7 +1191,7 @@ def verdicts_applied_as_ruled(path, tier='deep', **ctx):
         try:
             rules = RR.attempt_rules(att)['rules']
             if rules == 'adopted':
-                adopted = RR.adopted_dates(RR.read_adoption(att))   # compared on the date part (a night, or night and hour)
+                adopted = _adopted_by_stokes(RR.adopted_dates(RR.read_adoption(att)), rows, probs)   # date part
             else:
                 want = '1' if rules == 'once-in-search' else '0'
         except RuntimeError as e:

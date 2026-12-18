@@ -196,6 +196,19 @@ def adopted_dates(adoption):
     return {st: {d[:10] for d in ds} for st, ds in adoption['adopted_nights'].items()}
 
 
+def adopted_of(dates, stokes):
+    """The adopted nights of ``stokes`` ({date part}) of an adopted attempt's adopted_dates ``dates``. REFUSES
+    (RuntimeError) when the adoption adopts no night of that Stokes: every reader tells an adopted attempt's nights
+    apart by this set (the catalog's judge-again, the search's content tests), so an empty set would pass every night
+    of the attempt as appended - read_adoption asks for a night of some Stokes, not of the attempt's own."""
+    got = set(dates.get(stokes) or ())
+    if not got:
+        raise RuntimeError(f"its adoption.json adopts no night of Stokes {stokes} (adopted_nights holds "
+                           f"{sorted(s for s, d in dates.items() if d)}) - an adopted attempt without an adopted night "
+                           f"of its Stokes is refused")
+    return got
+
+
 def archived_records(attempt_dir):
     """{path relative to ``attempt_dir``: path} of an attempt's record files that adoption.json checksums (archived_sha1): the
     ADOPTED_RECORDS and refusals/*.csv present in each transients/Run_<label>/."""

@@ -17,6 +17,11 @@ inconsistent one loses its pulsar-exempted detections. Writes <U>/master_catalog
 merged columns - deep_chain.ensure_master gives every stage its predecessor's recorded catalog), PULSAR_RECORD (every row it
 changed, with its words - the check puts them in the restored rows' conform_note), PULSAR_REMOVED (the rows it removed, with
 their reason) and PULSAR_GROUPS (every group: pulsar, members, separation, 99 % radius, consistent).
+Option B: on an adopted night of an attempt (its adoption.json; the judge-again below) production's search kept, as
+a final, a detection today's table cuts - its decision has no 'table' ledger row; its catalog row joins the groups IN
+PLACE as a table-cut detection: a consistent group keeps it (PULSAR_RECORD action 'kept': the check then makes no
+table finding of it, its words the row's conform_note), else it stays for the check, whose judge-again removes it by
+the table.
 
 check(U, manifest, label, merged): the check. It refuses, before reading a row, a run with an attempt neither searched
 under 'once-in-search' at the current RULES_VERSION nor adopted at it (option B,
@@ -44,11 +49,25 @@ code) follows catalog_conform.CONFORM_AXIS_UNDER_RULE: 'replace' (ruled, the sam
 and flagged; 'second_gate' - production's behavior (the parity file): the step stands as a second gate, as in every production
 conformance of the tier (the multiples fork, 10-minute S-G13): this check REMOVES the catalog rows it removes, in its words,
 into master_catalog_removed.csv (counted in the printed line).
+The judge-again (option B; OPTB_CATALOG_PLAN 2b, J1 - a behavior of MODE 'check', keyed by adoption.json): an
+adopted attempt's adopted nights were searched under production's rules, so a rule's direction-(a) finding dated on
+one of the attempt's adopted nights of its Stokes is not a finding but a REMOVAL - at the frame level (daytime,
+excluded, noise) every catalog row of the frame (the pulsar stage's restored rows included), at the final level
+(elevation floor, Jupiter track, table, row line) the catalog row the final backs (match), at the catalog level
+(duplicate, excluded) that row - into master_catalog_removed.csv with production's words for the first rule in
+production's order (JUDGE_AGAIN_ORDER; removal_reason: the declared templates of tests_per_instant), each decision
+listed in JUDGE_AGAIN_REPORT (level, rule, cell, night, Stokes, cand_id, position, the check's words, the attempt).
+A row removed so leaves its 'unbacked' finding too (production's backing test comes after its rules). Every other
+finding stays one and refuses: direction (b) (a lifted exclusion among them), 'record', the size / axis rule's and
+production's fixed steps (the adopted nights' search applied the rule itself), 'frame', 'unbacked', 'unpublished',
+and any finding on an appended night or of an attempt searched under 'once-in-search'.
 Any finding: CHECK_REPORT written, REFUSED
-(nothing published). Else production's outputs with nothing removed but the second gate's rows - master_catalog_asrun.csv (a
-copy of ``merged``, the merge's output), master_catalog.csv with the conform columns, master_catalog_removed.csv (the pulsar
-stage's removals, then the second gate's) - and the frame caches, as p3s2_conform.py writes them; so conformant + removed =
-as-run + the restored rows, as production's conformant + removed = as-run + the re-admitted VM_ rows.
+(nothing published; an earlier pass's JUDGE_AGAIN_REPORT removed). Else production's outputs with nothing removed
+but the judge-again's and the second gate's rows - master_catalog_asrun.csv (a copy of ``merged``, the merge's
+output), master_catalog.csv with the conform columns, master_catalog_removed.csv (the pulsar stage's removals, then the
+judge-again's, then the second gate's), JUDGE_AGAIN_REPORT (a header alone when it removed nothing) - and the frame
+caches, as p3s2_conform.py writes them; so conformant + removed = as-run + the restored rows, as production's
+conformant + removed = as-run + the re-admitted VM_ rows.
 Not seen: a lifted exclusion of a night the search never had - one the masters build left out as excluded, so the cell
 has no residual of it (at most 2,272 of today's excluded cell-nights, in 435 cells: the 2,355 without a residual less 83
 with no Phase 2 image of the cell at all; the record covers the 145 with a residual). The master then lacks a night
@@ -85,6 +104,9 @@ from exopipe.phase3.lib.search import size_rule as SZ
 MODES = ('check', 'remove')                       # catalog_conform.MODE
 CHECK_REPORT = 'conform_check.csv'                # every finding of a refused check
 CHECK_COLS = ['direction', 'rule', 'lst', 'scope', 'stokes', 'date', 'pix_x', 'pix_y', 'ra', 'dec', 'cand_id', 'words']
+JUDGE_AGAIN_REPORT = 'conform_judged_again.csv'   # option B: every removal a passing check made on an adopted night
+JUDGE_AGAIN_COLS = ['level', 'rule', 'lst', 'scope', 'stokes', 'date', 'cand_id', 'ra', 'dec', 'removal_reason',
+                    'words', 'attempt']
 PULSAR_RECORD = 'pulsar_stage.csv'                # every catalog row the pulsar stage restored or removed
 PULSAR_RECORD_COLS = ['action', 'lst', 'scope', 'stokes', 'date', 'pix_x', 'pix_y', 'ra', 'dec', 'cand_id', 'words']
 PULSAR_GROUPS = 'pulsar_groups.csv'               # every group the stage judged
@@ -248,12 +270,15 @@ def attempts(manifest, label):
 
 def _stokes_why(adopted, stokes):
     """Option B: the words refusing an adopted attempt whose adoption.json adopts no night of its Stokes (adopted:
-    adoption()'s {Stokes: {date}}, None for an attempt that is not adopted) - never passed as adopted with nothing
-    adopted; else None."""
-    if adopted is None or adopted.get(stokes):
+    adoption()'s {Stokes: {date}}, None for an attempt that is not adopted; removal_rules.adopted_of) - never passed as
+    adopted with nothing adopted; else None."""
+    if adopted is None:
         return None
-    return (f"its adoption.json adopts no night of Stokes {stokes} (adopted_nights holds "
-            f"{sorted(s for s, d in adopted.items() if d)}) - an adopted attempt without an adopted night is refused")
+    try:
+        RR.adopted_of(adopted, stokes)
+    except RuntimeError as e:
+        return str(e)
+    return None
 
 
 ADOPTION_THREADS = 6    # adoption() of the attempts at a time (the Lustre-heavy worker limit; the read is mostly file
@@ -390,6 +415,70 @@ def _rec(a, name):
     return own
 
 
+def _judged(a, date, level, target, reason):
+    """The judge-again's judgment of a rule's direction-'a' finding (option B, R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-
+    APPROVED; OPTB_CATALOG_PLAN 2b, J1 - a behavior of MODE 'check', keyed by adoption.json): (attempt, level, target,
+    removal reason) when ``date`` is among the attempt ``a``'s adopted nights of its Stokes (attempts()), else None -
+    the finding stays a finding (an appended night, an attempt searched under 'once-in-search', a row of no single
+    attempt). level 'frame' (target: the frame's (lst, band, Stokes, night) - every catalog row of it), 'final' (the
+    final's ledger row - the catalog row it backs) or 'catalog' (the catalog row's index). ``reason``: production's
+    words for the rule (the per-instant content test's declared templates, tests_per_instant.reason_templates)."""
+    if a is None or not a.get('adopted') or str(date)[:10] not in a['adopted']:
+        return None
+    return a, level, target, reason
+
+
+def _final_reason(rule, words, pos, band, track):
+    """Production's removal_reason for a final's rule: the elevation floor's and the table's are the check's words
+    already (removal_rules.elevation_reason, table_reason); the Jupiter track's and the row line's are removal_rules'
+    own (jupiter_track_reason - the check's words name the night, not production's radius - and rowline_reason, whose
+    members only gate its words: the final is one of them)."""
+    if rule == 'jupiter-track':
+        return RR.jupiter_track_reason(pos[0], pos[1], band, track)
+    if rule == 'row-line':
+        return RR.rowline_reason(pos[0], pos[1], [pos])
+    return words
+
+
+# production's conformance's order of its removal rules (ops/p3s2_conform.py:570-616): a row two rules remove carries
+# the first one's words; its backing test comes after them all (a row a rule removes never reaches it)
+JUDGE_AGAIN_ORDER = ('duplicate', 'excluded', 'elevation', 'daytime', 'jupiter-track', 'table', 'noise', 'row-line')
+
+
+def _judge_again(find, raw, backs):
+    """The judge-again: every finding carrying a judgment (_judged) leaves ``find`` and removes its catalog rows - a
+    frame's every row of ``raw`` (the pulsar stage's restored rows of it included), the row a final backs (``backs``:
+    id(ledger row) -> row index; a final backing none stays a finding, beside its 'unpublished' one), a catalog row.
+    A row removed so leaves its 'unbacked' finding too (production's backing test comes after its removal rules).
+    Returns ({row index: removal reason, the first rule's in production's order JUDGE_AGAIN_ORDER}, the
+    JUDGE_AGAIN_REPORT rows: one per judgment and row removed, one with no cand_id for a frame judgment that removes no
+    row)."""
+    rows_of = collections.defaultdict(list)
+    for i, r in enumerate(raw):
+        rows_of[(r['lst'], r['band'], r['stokes'], r['date'])].append(i)
+    removal, rank, rep, left = {}, {}, [], []
+    for x in find:
+        j = x.pop('judge', None)
+        if j is not None and j[1] == 'final' and id(j[2]) not in backs:
+            j = None
+        if j is None:
+            left.append(x)
+            continue
+        a, level, target, reason = j
+        idx = rows_of.get(target, []) if level == 'frame' else [backs[id(target)] if level == 'final' else target]
+        base = dict(level=level, rule=x['rule'], lst=x['lst'], scope=x['scope'], stokes=x['stokes'], date=x['date'],
+                    removal_reason=reason, words=x['words'], attempt=a['dir'])
+        k = JUDGE_AGAIN_ORDER.index(x['rule'])
+        for i in idx:
+            if k < rank.get(i, len(JUDGE_AGAIN_ORDER)):
+                removal[i], rank[i] = reason, k
+            rep.append(dict(base, cand_id=raw[i]['cand_id'], ra=raw[i]['ra'], dec=raw[i]['dec']))
+        if not idx:
+            rep.append(dict(base, cand_id='', ra='', dec=''))
+    find[:] = [x for x in left if not (x['rule'] == 'unbacked' and x.get('row') in removal)]
+    return removal, rep
+
+
 _WCS_CARDS = ('CTYPE1', 'CTYPE2', 'CRVAL1', 'CRVAL2', 'CRPIX1', 'CRPIX2', 'CDELT1', 'CDELT2', 'CUNIT1', 'CUNIT2', 'PC1_1', 'PC1_2',
               'PC2_1', 'PC2_2', 'CD1_1', 'CD1_2', 'CD2_1', 'CD2_2', 'LONPOLE', 'LATPOLE', 'RADESYS', 'EQUINOX')
 
@@ -466,6 +555,12 @@ class LazyDay:
 def match(crows, frows, cap=None):
     """(matched catalogue indices, matched final indices) of one key: catalogue rows [(i, RA, Dec)] and finals [(j, RA, Dec)]
     paired one-to-one by nearest position within ``cap`` deg (RA-wrapped) - the merge gate's rule (removal_rules.backed_rows)."""
+    pairs = paired(crows, frows, cap)
+    return set(pairs.values()), set(pairs)
+
+
+def paired(crows, frows, cap=None):
+    """{final index j: catalogue index i} of match()'s one-to-one pairs (the catalogue row each final backs)."""
     cap = CFG.catalog_merge.BACKING_CAP_DEG if cap is None else cap
     pairs = []
     for i, ra, dec in crows:
@@ -475,13 +570,13 @@ def match(crows, frows, cap=None):
             if d < cap:
                 pairs.append((d, i, j))
     pairs.sort()
-    uc, uf = set(), set()
+    uc, out = set(), {}
     for d, i, j in pairs:
-        if i in uc or j in uf:
+        if i in uc or j in out:
             continue
         uc.add(i)
-        uf.add(j)
-    return uc, uf
+        out[j] = i
+    return out
 
 
 def rowline(ys, min_n):
@@ -740,7 +835,7 @@ def pulsars(U, manifest, label, catalog_dir=None, out=print, evidence=None, nigh
     index = {(r['lst'], r['band'], r['stokes'], r['date'], round(RR.f(r['ra']), 5), round(RR.f(r['dec']), 5)): i
              for i, r in enumerate(raw)}
     rows = list(raw)
-    cut, cand, missing, n_line = {}, {}, [], 0
+    cut, cand, inplace, missing, n_line = {}, {}, {}, [], 0
     for a in atts:
         led = None
         seen = set()
@@ -767,6 +862,12 @@ def pulsars(U, manifest, label, catalog_dir=None, out=print, evidence=None, nigh
                 cut[i] = (False, t['note'])
             else:
                 lr = next((x for x in led.get(px, ()) if x.get('veto_reason') == 'table'), None)
+                i = index.get((t['lst'], t['scope'], t['stokes'], t['date']) + pos)
+                if lr is None and i is not None and a.get('adopted') and t['date'][:10] in a['adopted'] \
+                        and any(x.get('final') == '1' for x in led.get(px, ())):
+                    cut[i] = (True, t['note'])  # option B: an adopted night's detection production's search kept (its
+                    inplace[i] = t              # final, its catalog row) and today's table cuts - judged in place
+                    continue
                 if lr is None:
                     missing.append(f"cut {t['stokes']} {t['lst']}_{t['scope']} {t['date']} pixel ({t['pix_x']}, {t['pix_y']}): "
                                    f"no 'table' ledger row")
@@ -800,6 +901,11 @@ def pulsars(U, manifest, label, catalog_dir=None, out=print, evidence=None, nigh
             rec.append(dict(action='restored', lst=r['lst'], scope=r['band'], stokes=r['stokes'], date=r['date'],
                             pix_x=cand[i][1]['pix_x'], pix_y=cand[i][1]['pix_y'], ra=r['ra'], dec=r['dec'], cand_id=r['cand_id'],
                             words=words))
+        elif i in inplace and not x:       # option B: kept in place by a consistent group (the check reads it)
+            r = rows[i]
+            rec.append(dict(action='kept', lst=r['lst'], scope=r['band'], stokes=r['stokes'], date=r['date'],
+                            pix_x=inplace[i]['pix_x'], pix_y=inplace[i]['pix_y'], ra=r['ra'], dec=r['dec'],
+                            cand_id=r['cand_id'], words=words))
         elif i not in cand and x and not before[i][0]:   # a pulsar-exempted detection of an inconsistent group: removed
             r = rows[i]
             removed.add(i)
@@ -818,13 +924,16 @@ def pulsars(U, manifest, label, catalog_dir=None, out=print, evidence=None, nigh
             for (pn, n, sep, r99, kind), (_pn, mem, ok, _k) in zip(plog, members)])
     _write(os.path.join(CD, PULSAR_EVIDENCE), EVIDENCE_COLS, evid)
     used = sorted({ev[i - nr]['cand_id'] for _pn, mem, _ok, _k in members for i in mem if i >= nr})
+    n_inp = sum(1 for x in rec if x['action'] == 'kept')
     out(f'pulsar stage: {n_psr} pulsars in table decisions, {len(plog)} groups; restored {len(restored)} table-cut detections '
         f'of pulsar-consistent sources, removed {len(removed)} pulsar-exempted detections of inconsistent sources; '
         f'{n_line} table cut(s) on a row line left out (production\'s order: the line removed them first); '
+        + (f'kept in place {n_inp} of the {len(inplace)} table-cut detections of adopted nights (option B); '
+           if inplace else '') +
         f'{len(raw)} merged rows -> {len(kept)}; evidence recorded: {len(evid)} rows'
         + (f'; night {night}: {len(used)} of {len(ev)} frozen evidence rows joined a group' if night else ''), flush=True)
     return dict(raw=len(raw), kept=len(kept), restored=len(restored), removed=len(removed), groups=len(plog), evidence=len(evid),
-                evidence_used=len(used), on_line=n_line)
+                evidence_used=len(used), kept_in_place=n_inp, judged_in_place=len(inplace), on_line=n_line)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -870,14 +979,19 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                   for p in prec if p['action'] == 'restored'}
     p_removed = {(p['lst'], p['scope'], p['stokes'], p['date'], round(RR.f(p['ra']), 5), round(RR.f(p['dec']), 5)) for p in prec
                  if p['action'] == 'removed'}
+    # option B: an adopted night's table cut that a consistent group kept in place (pulsars(), action 'kept')
+    p_kept = {(p['lst'], p['scope'], p['stokes'], p['date'], round(RR.f(p['ra']), 5), round(RR.f(p['dec']), 5)):
+              p['words'] for p in prec if p['action'] == 'kept'}
     quar = RR.solar_quarantine(CFG.catalog.SOLAR_AUDIT)
     find = []
 
-    def finding(direction, rule, r, words, pos=None):
+    def finding(direction, rule, r, words, pos=None, judge=None):
+        """A finding; ``judge`` (_judged: a rule's direction-'a' finding on an adopted night) makes it the judge-again's
+        removal instead, resolved to its catalog rows after the backing (option B)."""
         ra, dec = pos if pos else (r.get('ra', ''), r.get('dec', ''))
         find.append(dict(direction=direction, rule=rule, lst=r.get('lst', ''), scope=r.get('scope', r.get('band', '')),
                          stokes=r.get('stokes', ''), date=r.get('date', ''), pix_x=r.get('pix_x', ''), pix_y=r.get('pix_y', ''),
-                         ra=ra, dec=dec, cand_id=r.get('cand_id', ''), words=words))
+                         ra=ra, dec=dec, cand_id=r.get('cand_id', ''), words=words, judge=judge))
 
     def record(rule, l, b, st, words, date=''):
         find.append(dict(dict.fromkeys(CHECK_COLS, ''), direction='record', rule=rule, lst=l, scope=b, stokes=st, date=date,
@@ -978,16 +1092,21 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
         for r in searched:
             k = (st, l, b, r['date'])
             row = dict(lst=l, scope=b, stokes=st, date=r['date'])
+            fk = (l, b, st, r['date'])          # the frame's catalog rows: a judge-again removal takes all of them
             if day.get(k):
-                finding('a', 'daytime', row, f'searched frame: {day[k]}')
+                finding('a', 'daytime', row, f'searched frame: {day[k]}',
+                        judge=_judged(a, r['date'], 'frame', fk, day[k]))
             if excluded(l, b, r['date']):
-                finding('a', 'excluded', row, RR.EXCLUDED)
+                finding('a', 'excluded', row, RR.EXCLUDED, judge=_judged(a, r['date'], 'frame', fk, RR.EXCLUDED))
             if st == 'V' and r['vsanmed_jy'] and float(r['noise_jy'] or 0) > float(r['vsanity_x']) * float(r['vsanmed_jy']):
                 finding('a', 'noise', row, f'searched V frame noise {r["noise_jy"]} > {r["vsanity_x"]} x the V median '
-                                           f'{r["vsanmed_jy"]} it was judged with')
+                                           f'{r["vsanmed_jy"]} it was judged with',
+                        judge=_judged(a, r['date'], 'frame', fk, RR.noise_reason('V')))
             if st == 'I' and inoise.get(base) and r['date'] in inoise[base]:
                 v, m = inoise[base][r['date']]
-                finding('a', 'noise', row, f'searched I frame: qa3 rms {v:.1f} mJy > {sd.SANITY_X:g} x the cell median {m:.1f}')
+                finding('a', 'noise', row, f'searched I frame: qa3 rms {v:.1f} mJy > {sd.SANITY_X:g} x the cell '
+                                           f'median {m:.1f}',
+                        judge=_judged(a, r['date'], 'frame', fk, RR.noise_reason('I')))
         judge_refusals(a, fn, day_ref, ft, day, base)
         # ---- candidate level: each ledger row through the search's rules in its order
         today, P, E = {}, {}, {}
@@ -1041,10 +1160,12 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                 finals[key6].append((r, pos))   # its catalogue row is backed by it whatever a rule says today
                 if rule == '?':
                     continue                # its table could not be judged: reported above
-                if rule:
-                    finding('a', rule, r, words, pos)
+                kept_psr = rule == 'table' and (key6 + pos) in p_kept and _judged(a, r['date'], 'final', r, '')
+                if rule and not kept_psr:   # on an adopted night: the judge-again removes the row this final backs
+                    finding('a', rule, r, words, pos,
+                            judge=_judged(a, r['date'], 'final', r, _final_reason(rule, words, pos, b, tracks[(l, b)])))
                     continue
-                notes[key6 + pos] = tab.get(id(r), (False, ''))[1]
+                notes[key6 + pos] = p_kept[key6 + pos] if kept_psr else tab.get(id(r), (False, ''))[1]
                 if szr['rule'] == 'envelope':   # the size / axis rule: the final passes by its own recorded verdict
                     for _r, rule_, words in SZ.final_findings([r], full_band=szr['full_band_size']):
                         finding('a', rule_, r, words, pos)
@@ -1074,34 +1195,49 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
 
     # ---- catalog level: duplicates, exclusions, backing (one catalog row per final, the pulsar stage's record apart)
     seen, groups = set(), collections.defaultdict(list)
+    owner = collections.defaultdict(list)       # (lst, band, Stokes) -> the attempts of it (one, in a merged set)
+    for a in atts:
+        owner[(a['lst'], a['scope'], a['stokes'])].append(a)
     for i, r in enumerate(raw):
         k6 = (r['lst'], r['band'], r['stokes'], r['date'], round(RR.f(r['ra']), 5), round(RR.f(r['dec']), 5))
         dk = k6[:4] + (round(RR.f(r['ra']), 4), round(RR.f(r['dec']), 4))
+        own = owner.get(k6[:3], [])
+        own = own[0] if len(own) == 1 else None     # a row of no attempt, or of two: never judged again
         if dk in seen:
-            finding('a', 'duplicate', r, RR.DUPLICATE)
+            finding('a', 'duplicate', r, RR.DUPLICATE, judge=_judged(own, r['date'], 'catalog', i, RR.DUPLICATE))
         seen.add(dk)
         if excluded(r['lst'], r['band'], r['date']):
-            finding('a', 'excluded', r, RR.EXCLUDED)
+            finding('a', 'excluded', r, RR.EXCLUDED, judge=_judged(own, r['date'], 'catalog', i, RR.EXCLUDED))
         if k6 in p_restored:
             continue
         groups[k6[:4]].append((i, RR.f(r['ra']), RR.f(r['dec'])))
+    backs = {}                                  # id(final ledger row) -> the catalog row it backs
     for k in set(groups) | set(finals):
         cr = groups.get(k, [])
         fl = finals.get(k, [])
-        uc, uf = match(cr, [(j, p[0], p[1]) for j, (_r, p) in enumerate(fl)])
+        pairs = paired(cr, [(j, p[0], p[1]) for j, (_r, p) in enumerate(fl)])
+        uc = set(pairs.values())
+        backs.update((id(fl[j][0]), i) for j, i in pairs.items())
         for i, _ra, _de in cr:
             if i not in uc:
                 finding('a', 'unbacked', raw[i], RR.UNBACKED)
+                find[-1]['row'] = i         # the judge-again's removal of the row takes this finding with it
         for j, (r, pos) in enumerate(fl):
-            if j not in uf:
+            if j not in pairs:
                 finding('b', 'unpublished', r, 'a final detection without its catalog row', pos)
+
+    # ---- the judge-again (option B; J1 of OPTB_CATALOG_PLAN 2b): a rule's direction-'a' finding on an adopted night
+    removal, judged_rep = _judge_again(find, raw, backs)
 
     vlab = RR.v110_labels(U)
     fkeys = {(r['stokes'], r['lst'], r['band'], r['date']) for r in raw}
     RR.frame_times(U, fkeys)
     BR, BM = RR.frame_beam_ratios(U), RR.frame_bmaj(U)
-    kept, second = [], []
-    for r in raw:
+    kept, second, judged = [], [], []
+    for i, r in enumerate(raw):
+        if i in removal:                        # the judge-again's: production's words for its first rule in its order
+            judged.append({**r, 'removal_reason': removal[i]})
+            continue
         r = dict(r)
         k6 = (r['lst'], r['band'], r['stokes'], r['date'], round(RR.f(r['ra']), 5), round(RR.f(r['dec']), 5))
         fk = (r['stokes'], r['lst'], r['band'], r['date'])
@@ -1118,12 +1254,16 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
             finding('a', 'size' if why.startswith('gaussfit') else 'axis', r, why)
         kept.append(r)
 
+    jp = os.path.join(CD, JUDGE_AGAIN_REPORT)
     if find:
         _write(os.path.join(CD, CHECK_REPORT), CHECK_COLS, find)
+        if os.path.exists(jp):
+            os.remove(jp)                       # a refused check removes nothing: no earlier pass's removals reported
         n = collections.Counter((x['direction'], x['rule']) for x in find)
         raise Refused(f'conform check: {len(find)} finding(s) - ' + ', '.join(f'{d}:{r} {v}' for (d, r), v in sorted(n.items()))
                       + f' (direction a: a published row or searched frame a rule removes; b: a removal no rule makes today) '
-                      f'- {CHECK_REPORT} written, nothing published; an archived attempt is adopted by '
+                      f'- {CHECK_REPORT} written, nothing published (the judge-again would have removed {len(judged)} '
+                      f'row(s) on adopted nights); an archived attempt is adopted by '
                       f'{_adopt_stage()}, a cell re-searched (--fresh) when its adoption refuses')
 
     # ---- passed: production's outputs, nothing removed
@@ -1133,19 +1273,24 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
     shutil.copy(merged or src, os.path.join(CD, 'master_catalog_asrun.csv'))
     ocols = cols + ['fp_prediction', 'size_beams', 'size_flag', 'axis_norm', 'axis_flag', 'conform_note']
     _write(src, ocols, kept)
-    _write(os.path.join(CD, 'master_catalog_removed.csv'), ocols + ['removal_reason'], removed + second)
+    _write(os.path.join(CD, 'master_catalog_removed.csv'), ocols + ['removal_reason'], removed + judged + second)
+    _write(jp, JUDGE_AGAIN_COLS, judged_rep)  # every pass (a header alone: nothing judged again removed)
     if os.path.exists(os.path.join(CD, CHECK_REPORT)):
         os.remove(os.path.join(CD, CHECK_REPORT))       # a passing check leaves no report of an earlier refusal
     sg = (f'; the size / axis rule\'s attempts: production\'s axis step (2.0 x beam above 8 sigma; production\'s behavior, '
           f'CONFORM_AXIS_UNDER_RULE=second_gate) as the second gate removed {len(second)}'
           if szr['rule'] == 'envelope' and SZ.conform_axis_step(szr) else '')
+    ja = (f'; the judge-again removed {len(judged)} on adopted nights ({len(judged_rep)} decisions in '
+          f'{JUDGE_AGAIN_REPORT})' if judged_rep else '')
+    by = [w for w, n in (('the judge-again', judged_rep), ('the second gate', second)) if n]
     out(f'conform check: {len(raw)} rows, every removal rule re-evaluated in both directions ({n_ledger} ledger rows, '
         f'{len(atts)} attempts' + (f'; the refusal rows of the night of {len(left)} left-out attempts' if left else '')
-        + '): ' + ('nothing removed, nothing missed' if not second else 'nothing missed, nothing removed but '
-                                      'by the second gate') + f' -> {len(kept)} conformant (the pulsar stage restored '
-        f'{len(p_restored)}, removed {len(p_removed)}{sg})', flush=True)
+        + '): ' + ('nothing missed, nothing removed but by ' + ' and '.join(by) if by else
+                   'nothing removed, nothing missed')
+        + f' -> {len(kept)} conformant (the pulsar stage restored {len(p_restored)}, removed {len(p_removed)}{sg}{ja})',
+        flush=True)
     return dict(raw=len(raw), kept=len(kept), ledger=n_ledger, attempts=len(atts), second_gate=len(second),
-                left_out=len(left))
+                judged_again=len(judged), left_out=len(left))
 
 
 def main(argv=None):
