@@ -1192,6 +1192,28 @@ def writer_lock_of(out):
     return None
 
 
+def sealed_out(out):
+    """The words why ``out`` is never a writer's output directory: its real path lies inside a versions root R (a
+    directory <dir>/<name><suffix>) but outside R's work directory R/<WORK>/<name> - in a version (sealed, or being
+    built by its builder) or among the root's own files. None for every other directory (a work directory, and any
+    directory outside a versions root). cli.main refuses such an --out before the run is made and writes no run
+    summary there."""
+    real = os.path.realpath(out)
+    sfx = _suffix()
+    p = real
+    while True:
+        b = os.path.basename(p)
+        if b.endswith(sfx) and len(b) > len(sfx) and os.path.isdir(p):
+            w = os.path.realpath(os.path.join(p, WORK, b[:-len(sfx)]))
+            if real != w and not real.startswith(w + os.sep):
+                return (f'{out} (real path {real}) lies inside the versions root {p} but outside its work '
+                        f'directory {w}: a version is never written in place - a writer writes the work directory only')
+        q = os.path.dirname(p)
+        if q == p:
+            return None
+        p = q
+
+
 def writer_out(out, lock=True):
     """A writer step's output directory (cli.main, before its record is made): a versioned run's pointer is written through
     its work directory (Refusal for a pointer without one); a work directory given as the output, and a run that may be

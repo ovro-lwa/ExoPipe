@@ -1004,6 +1004,14 @@ def space_gate_of(mod, args, out):
     return [out] + work, 'space'
 
 
+def _sealed_out(mod, name, out):
+    """versions.sealed_out(out) for a writer step (its run writes records under --out), else None."""
+    if not getattr(mod, 'WRITES', True) or name == 'run':
+        return None
+    from exopipe.phase3.lib.serve import versions
+    return versions.sealed_out(out)
+
+
 def main(argv=None):
     # a chain step of `exopipe3 run` hands its outcome back on this descriptor (core/runner.py step_outcome); taken out of
     # the environment first, so no process this step starts inherits it
@@ -1165,6 +1173,13 @@ def main(argv=None):
             print('REFUSED: --parity needs --out (the parity root)', file=sys.stderr)
             return record.EXIT_REFUSED
         _parity(args, out)
+    # a writer step never writes into a VERSION (sealed, or being built) nor among a versions root's own files: an --out
+    # whose real path lies inside a versions root but outside its work directory refuses here, before the run is made
+    # (its summary would land in the version: review of #275, M1); checked again before the summary is written (below)
+    why = _sealed_out(mod, name, out)
+    if why:
+        print(f'REFUSED: --out {out}: {why} - nothing written', file=sys.stderr)
+        return record.EXIT_REFUSED
     from exopipe.phase3.core import fallback, wrap
     fallback.export_env()                      # B-30: descendants use this step's policies; non-legacy ones spool here
     wrap.export_env()                          # B-32: descendants wrap the same in-place modules (core/wrap.py)
@@ -1198,9 +1213,16 @@ def main(argv=None):
             run.run_reason = f'interrupted: {type(e).__name__} {e}'.strip()
             raise
         finally:
-            summ = run.write_summary()
+            # a conversion that landed after the check above, before the step's own writer lock (the per-hour deep
+            # item's night directory, reached through the run's pointer): no run summary written into the version
+            late = _sealed_out(mod, name, out)
+            if late:
+                print(f'REFUSED: --out {out}: {late} - its run summary is not written', file=sys.stderr)
+            summ = None if late else run.write_summary()
     if rc is None:
         rc = run.exit_code()
+    if late and rc == record.EXIT_DONE:
+        rc = record.EXIT_REFUSED
     by = run.summary()
     for u in run.units:                  # why: one line per unit that did not end done (the record holds the rest)
         if u.status in ('refused', 'error') and u.reason:
