@@ -163,7 +163,9 @@ SUMMARY = 'review pages registered on the two-port server and the hub; served-qu
 TIERS = ('deep', 'sublst', 'snapshot', 'jupiter')
 SELECTORS = ('tier', 'run_label', 'stokes', 'lsts', 'epochs')
 CONFIG = ('serve', 'pages', 'catalog_omission', 'catalog_sublst', 'catalog_snapshot', 'exclusions', 'paths', 'runner',
-          'site', 'catalog_conform')   # catalog_conform: APPROVED_SERVED_REMOVALS (the deep switch's gate)
+          'site', 'catalog_conform', 'catalog_grouping')
+# catalog_conform: APPROVED_SERVED_REMOVALS (the deep switch's gate); catalog_grouping: MULTIPLES_RULE
+# (deep.multiples_refusal: no deep publish under 'one-rule')
 WRITES = True
 SPACE_GATE = False  # no space gate (cli.space_gate_of): pages and their indexes are small and the team reviews through them
                     # when room is low; a snapshot copy to the review disk keeps its own gate (G20, serve.SNAPSHOT_COPY_*)

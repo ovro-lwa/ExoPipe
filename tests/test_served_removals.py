@@ -32,7 +32,14 @@ multiples view, with their members and page indexes) against a copy changed one 
    replaced refuses ('members replaced'), the served queues compared (a source a served queue names that the new queue
    no longer names refuses, with the queue, its pages and the served panel), the derivation run by the views code's
    read-only mode (writing nothing), the snapshot's prune of a vanished band, and the dry form's refusals (never "the
-   switch would pass").
+   switch would pass");
+9. round 3 of the review: an approval whose run label names no deep run under the deep served-run root refuses at every
+   switch (R3-5); a kept source with no member in the new version is lost (R3-6); the read-only views create no
+   directory (R3-3); a view directory whose real path lies outside the snapshot run is neither written nor pruned
+   (R3-4); an empty later fork file of a name removes the earlier one's rows (R3-7); under MULTIPLES_RULE 'one-rule'
+   the views stage refuses a deep publish before writing, the served multiples chain never carried over (R3-2).
+
+The deep served-run root (paths[serve.RUN_ROOT_KEY['deep']]) is a scratch directory holding the runs the tests name.
 """
 import os
 import shutil
@@ -296,6 +303,48 @@ def test_per_run_approvals():
     check('no deep run label: refused', ok is None and 'no deep run label' in (why or ''), why)
 
 
+def test_unknown_run_label():
+    """R3-5: an approval whose run label names no deep run under the deep served-run root (neither Run_<label> nor its
+    versions root) refuses at EVERY switch - its own label's would-be run, another run's, a first publish, the dry
+    form; a run known by its versions root alone, or by a link, is a deep run."""
+    import types
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.lib.serve import deep, versions
+    S = served_run(f'{TMP}/ul/S')
+    W = served_run(f'{TMP}/ul/W', rows=[c for c in ROWS if c != 'ID_5'],
+                   sources=[s for s in SOURCES if s[2] != 'J0005+0005'])
+    good = [A('ID_5'), A('I_fsb/23MHz:J0005+0005')]
+    ok, why, _ = gate(S, W, good)
+    check('the approvals of known runs: passed', ok and why is None, why)
+    typo = good + [A('VD_1', 'P3SZ')]
+    for label in (LABEL, 'P3SY', 'Run_P3SY'):
+        ok, why, _ = gate(S, W, typo, label=label)
+        check(f'an entry of run P3SZ (no such deep run) at the switch of {label}: refused, the label named',
+              ok is None and 'run label(s) P3SZ name no deep run under ' in (why or '')
+              and 'neither Run_<label> nor its versions root' in (why or ''), why)
+    ok, why, _ = gate(f'{TMP}/ul/no_U', None, typo)
+    check('... and at a first publish (nothing served)', ok is None and 'P3SZ name no deep run' in (why or ''), why)
+    old = versions.served, versions.work_path, CFG.catalog_conform.APPROVED_SERVED_REMOVALS
+    versions.served, versions.work_path = (lambda U: types.SimpleNamespace(run=S, vid='v-test')), (lambda U: W)
+    CFG.catalog_conform.APPROVED_SERVED_REMOVALS = tuple(typo)
+    try:
+        dry = deep.removals_describe('U', LABEL)
+    finally:
+        versions.served, versions.work_path, CFG.catalog_conform.APPROVED_SERVED_REMOVALS = old
+    check('... and in the dry form', dry[0].startswith('  served removals: WOULD REFUSE THE SWITCH - ')
+          and 'P3SZ name no deep run' in dry[0], dry)
+    root = SR.deep_root()
+    os.makedirs(versions.root_of(os.path.join(root, 'Run_P3SV')))           # a versions root, no run directory
+    os.makedirs(f'{TMP}/ul/elsewhere/Run_P3SL')
+    os.symlink(f'{TMP}/ul/elsewhere/Run_P3SL', os.path.join(root, 'Run_P3SL'))     # a link, as Run_P3S5
+    ok, why, _ = gate(S, W, good + [A('VD_1', 'P3SV'), A('VD_1', 'Run_P3SL')])
+    check('a run known by its versions root alone, or by a link in the root: a deep run, passed', ok and why is None,
+          why)
+    check('unknown_runs: the labels without a run, each once', SR.unknown_runs(typo + [A('X', 'Run_P3SZ'),
+                                                                                       A('X', 'Q1')]) == ['P3SZ', 'Q1'],
+          SR.unknown_runs(typo))
+
+
 def test_members_replaced():
     """A kept or renamed source whose served and new members are both non-empty and disjoint: another source under its
     name - a disappearance ('members replaced'); a partial overlap stays a note."""
@@ -321,6 +370,21 @@ def test_members_replaced():
           and '  note: V/23MHz:J0001+0001: kept, without 1 of its 2 members (VD_2)' in lines, (ok, why, lines))
     ok, why, _ = gate(S, served_run(f'{TMP}/m/W4', sources=swap), [A('V/23MHz:J0001+0001')])
     check('members replaced, approved by its source key: passed', ok and why is None, (ok, why))
+    # R3-6: kept by its name (or renamed) but with no member in the new version - lost, never silent
+    empty = [s if s[2] != 'J0001+0001' else s[:4] + ([],) + s[5:] for s in SOURCES]
+    ok, why, lines = gate(S, served_run(f'{TMP}/m/W5', sources=empty))
+    check('R3-6: a source kept by its source_id with no member in the new version: refused, said', ok is None
+          and 'source V/23MHz:J0001+0001 (identity J0001+0001) NOT APPROVED' in (why or '')
+          and '; no members in the new version: served VD_1, VD_2' in (why or ''), (why, lines))
+    gone = [s if s[2] != 'J0002+0002' else (s[0], s[1], 'J0002+0003', s[3], [], s[5]) for s in SOURCES]
+    ok, why, _ = gate(S, served_run(f'{TMP}/m/W6', sources=gone))
+    check('R3-6: ... renamed with its identity and no member: refused (served as ...)', ok is None
+          and '; no members in the new version (served as J0002+0003 now): served VD_3' in (why or ''), why)
+    res = SR.compare(SR.read_state(S), SR.read_state(f'{TMP}/m/W5'))
+    check('R3-6 in compare: lost, not kept', [x['key'] for x in res['sources']] == ['V/23MHz:J0001+0001']
+          and res['kept'] == 4, res)
+    ok, why, _ = gate(S, served_run(f'{TMP}/m/W7', sources=empty), [A('V/23MHz:J0001+0001')])
+    check('R3-6: approved by its source key: passed', ok and why is None, why)
 
 
 QUEUED = {'queue_p3s3_V.txt': ['J0001+0001_05h_2025-01-01_23MHz', 'J0002+0002_05h_2025-01-01_23MHz',
@@ -585,6 +649,82 @@ def test_derived_views():
     check('a union file without a stokes column: refused (G2, as the views stage)', why and 'G2 deep union' in why, why)
 
 
+def test_views_round3():
+    """R3-3: the read-only views create no directory. R3-4: a view directory whose real path lies outside the snapshot
+    run (a link into the served version) is neither written nor pruned - refused, the other side untouched; a link
+    inside the run is the run's own. R3-7: of two fork files of one name the later decides, an empty one too - the
+    earlier file's rows are not served (derived and written alike)."""
+    from exopipe.phase3.lib.serve import queues, views
+    R = derive_run(f'{TMP}/r3/R')
+    for sub in ('source_catalogs_V', 'source_catalogs_I', 'views'):
+        shutil.rmtree(f'{R}/{sub}', ignore_errors=True)
+    dirs = lambda: sorted(os.path.relpath(dp, R) for dp, _, _ in os.walk(R))
+    before = dirs()
+    SR.read_state(R, derive=True)
+    _q, keep, _s = queues.deep_multi_queue(R, 'I', write=False)
+    views.deep_stokes_view(R, 'V', write=False, prune=True)
+    views.deep_multi_view(R, 'I', keep, write=False, prune=True)
+    check('R3-3: the read-only views (write=False) create no directory, the prune asked or not', dirs() == before
+          and not os.path.exists(f'{R}/source_catalogs_V') and not os.path.exists(f'{R}/views'),
+          sorted(set(dirs()) ^ set(before)))
+    # R3-4: the snapshot B's view directories are links to the served side O
+    O = f'{TMP}/r3/O'
+    write(f'{O}/multi/Old_sources_survivors.csv', 'source_id\nJold\n')
+    write(f'{O}/stokes/Old_sources_survivors.csv', 'source_id\nJold\n')
+    snap = lambda: {os.path.join(dp, f): open(os.path.join(dp, f)).read() for dp, _, fs in os.walk(O) for f in fs}
+    o0 = snap()
+    B = f'{TMP}/r3/B'
+    shutil.copytree(R, B)
+    os.makedirs(f'{B}/views')
+    os.symlink(f'{O}/multi', f'{B}/views/source_catalogs_I_multi')
+    os.symlink(f'{O}/stokes', f'{B}/source_catalogs_V')
+    _q, keep, _s = queues.deep_multi_queue(B, 'I', write=False)
+    out = {}
+    for name, fn in (('multi', lambda: views.deep_multi_view(B, 'I', keep, prune=True)),
+                     ('stokes', lambda: views.deep_stokes_view(B, 'V', prune=True)),
+                     ('prune', lambda: views._prune(f'{B}/views/source_catalogs_I_multi', set(), ('*',), B))):
+        try:
+            fn()
+            out[name] = None
+        except Refusal as e:
+            out[name] = str(e)
+    check('R3-4: a snapshot view directory linked outside the run: the multiples view, the Stokes view and the prune '
+          'each refuse, nothing written or removed on the other side', all(
+              out[k] and 'lies outside the run' in out[k] and 'REFUSED' in out[k] for k in out) and snap() == o0,
+          (out, sorted(snap())))
+    I = f'{TMP}/r3/I'
+    shutil.copytree(R, I)
+    os.makedirs(f'{I}/elsewhere_in_run/multi')
+    os.makedirs(f'{I}/views')
+    os.symlink(f'{I}/elsewhere_in_run/multi', f'{I}/views/source_catalogs_I_multi')
+    write(f'{I}/elsewhere_in_run/multi/Gone_sources_survivors.csv', 'source_id\nJgone\n')
+    v = views.deep_multi_view(I, 'I', keep, prune=True)
+    check('R3-4: a view directory linked inside the run is its own: written and pruned',
+          v['pruned'] == ['Gone_sources_survivors.csv']
+          and os.path.exists(f'{I}/elsewhere_in_run/multi/23MHz_sources_survivors.csv'), v)
+    # R3-7: I_fsb/Red holds J20 (queued), the later I_fwb/Red only J21 (not queued): the later, empty, decides
+    E = f'{TMP}/r3/E'
+    shutil.copytree(R, E)
+    write(f'{E}/source_catalogs_I_fsb/Red_sources_survivors.csv', 'source_id,band,identity_id,best_cand_id,best_date,'
+          'review_dir\nJ20,Red,J20,,,y\n')
+    write(f'{E}/source_catalogs_I_fsb/Red_source_members.csv', 'source_id,band,cand_id\nJ20,Red,ID_20\n')
+    write(f'{E}/source_catalogs_I_fwb/Red_sources_survivors.csv', 'source_id,band,identity_id,best_cand_id,best_date,'
+          'review_dir\nJ21,Red,J21,,,y\n')
+    write(f'{E}/judgements/queue_p3s3_I_fsb_raw.txt', 'J6_05h_2025-01-01_23MHz\nJ20_05h_2025-01-01_Red\n')
+    der = SR.read_state(E, derive=True)['sources']
+    pruned = build(E, f'{TMP}/r3/EB')
+    built = SR.read_state(f'{TMP}/r3/EB')['sources']
+    check('R3-7: an empty later fork file of a name overrides the earlier one: no Red source in the I multiples view, '
+          'derived or written (the written file removed)', not [k for k in der if k[:2] == ('I_multi', 'Red')]
+          and not [k for k in built if k[:2] == ('I_multi', 'Red')]
+          and not os.path.exists(f'{TMP}/r3/EB/views/source_catalogs_I_multi/Red_sources_survivors.csv')
+          and ('I_multi', '23MHz', 'J6') in der, (sorted(k for k in der if k[0] == 'I_multi'), pruned))
+    build(E, f'{TMP}/r3/EP', prune=False)              # in place (no prune): the view itself removes the earlier file
+    check('R3-7: ... without the prune too (the view removes the file the earlier fork file wrote)',
+          not os.path.exists(f'{TMP}/r3/EP/views/source_catalogs_I_multi/Red_sources_survivors.csv')
+          and not [k for k in SR.read_state(f'{TMP}/r3/EP')['sources'] if k[:2] == ('I_multi', 'Red')])
+
+
 def test_dry_form():
     """deep.removals_describe, the gate's dry form: the work directory (views derived) against the served version."""
     import types
@@ -670,6 +810,7 @@ def test_views_stage_prunes_in_a_snapshot():
              (views, 'deep_multi_view', view), (common, 'has_j_line', lambda p: True),
              (scripts, 'run', lambda *a, **k: types.SimpleNamespace(ok=True, tail=[], reason=None)),
              (queues, 'deep_multi_queue', lambda U, ST: (f'{U}/q.txt', set(), []))]
+    stubs.append((CFG.catalog_grouping, 'MULTIPLES_RULE', 'production'))     # one-rule refuses first (R3-2)
     old = [(o, k, getattr(o, k)) for o, k, _ in stubs]
     for o, k, v in stubs:
         setattr(o, k, v)
@@ -687,6 +828,81 @@ def test_views_stage_prunes_in_a_snapshot():
         ('V', 'single', True), ('I', 'multi', True), ('V', 'single', False), ('I', 'multi', False)], got)
 
 
+def test_views_stage_one_rule():
+    """R3-2: under catalog_grouping.MULTIPLES_RULE 'one-rule' the catalog pass skips the multiples fork (its products
+    and raw queues moved aside); the snapshot - the work directory, cloned from the served version - still holds the
+    served multiples views and queues. The views stage REFUSES the deep publish before it writes anything, naming the
+    pending decision, so the served multiples chain is never carried over silently; the dry form says so. A parity
+    mirror and MULTIPLES_RULE 'production' are not refused by it (the G3 page refusal as before)."""
+    import io
+    import contextlib
+    import hashlib
+    import types
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core.record import Run
+    from exopipe.phase3.lib.serve import deep, flow, mirror, register, scripts, views
+    U = f'{TMP}/or/snapshot/Run_T'
+    for ST in ('V', 'I'):                   # the served multiples chain, cloned; no fork raw queue, no fork set
+        write(f'{U}/views/source_catalogs_{ST}_multi/23MHz_sources_survivors.csv',
+              'source_id,band,review_dir\nJ9,23MHz,x\n')
+        write(f'{U}/judgements/queue_p3s3_{ST}_multi.txt', f'# queue_name: {ST}_multi\nJ9_05h_2025-01-01_23MHz\n')
+    files = lambda: {os.path.relpath(os.path.join(dp, f), U): hashlib.md5(open(os.path.join(dp, f), 'rb').read())
+                     .hexdigest() for dp, _, fs in os.walk(U) for f in fs}
+    f0 = files()
+    calls = []
+    stubs = [(flow, 'excl_note', lambda u, tier=None: calls.append('excl')),
+             (views, 'deep_merge_current', lambda U: calls.append('merge') or (True, 'current')),
+             (register, 'set_hold', lambda U, text: calls.append('hold') or ('hold', True)),
+             (mirror, 'build', lambda src, dst: calls.append('mirror') or {'copied': [], 'linked': 0}),
+             (scripts, 'run', lambda *a, **k: calls.append('script') or types.SimpleNamespace(ok=True, tail=[],
+                                                                                              reason=None))]
+    old = [(o, k, getattr(o, k)) for o, k, _ in stubs] + [(CFG.catalog_grouping, 'MULTIPLES_RULE',
+                                                           CFG.catalog_grouping.MULTIPLES_RULE)]
+    for o, k, v in stubs:
+        setattr(o, k, v)
+    pages = [types.SimpleNamespace(kind='multi', stokes=S, key=f'{S}_multi', family='review') for S in ('V', 'I')]
+    plan = types.SimpleNamespace(U=U, U_src=U, parity=False, label='T', log_path=f'{TMP}/or/log', run_name='Run_T',
+                                 pages=pages)
+    res = {}
+    try:
+        for rule, parity in (('one-rule', False), ('one-rule', True), ('production', False)):
+            CFG.catalog_grouping.MULTIPLES_RULE = rule
+            del calls[:]
+            state = {'refused': {}}
+            p = types.SimpleNamespace(**dict(vars(plan), parity=parity))
+            u = deep.views_stage(Run('serve', ['test'], f'{TMP}/or/rec_{rule}_{parity}', CFG, config_sections=None),
+                                 p, state, marker=parity)
+            res[(rule, parity)] = (u.status, u.reason or '', dict(state['refused']), list(calls), files() == f0)
+        CFG.catalog_grouping.MULTIPLES_RULE = 'one-rule'
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            try:
+                deep.describe(types.SimpleNamespace(**dict(vars(plan), pages=[])), ['views', 'test', 'start'],
+                              types.SimpleNamespace(carry_from=None))
+            except Exception as e:                  # noqa: BLE001 - its later reads need a world; the line is read
+                buf.write(f'describe raised {type(e).__name__}: {e}')
+    finally:
+        for o, k, v in old:
+            setattr(o, k, v)
+    st, why, refused, called, same = res[('one-rule', False)]
+    check('R3-2: one-rule, a publish whose fork was skipped: the views stage REFUSES before it writes or runs '
+          'anything, naming the pending decision; the snapshot unchanged',
+          st == 'refused' and deep.MULTIPLES_PENDING in why
+          and deep.MULTIPLES_PENDING == ('the deep multiples pages (fork sets, multiples views, multiples chain of the '
+                                         'main pages) have no design-B replacement - decision pending with Gregg')
+          and 'not published' in why and called == [] and refused == {} and same, res[('one-rule', False)])
+    check('R3-2: a parity mirror (production\'s products, in place) is not refused by the rule',
+          res[('one-rule', True)][0] != 'refused' and deep.MULTIPLES_PENDING not in res[('one-rule', True)][1],
+          res[('one-rule', True)])
+    st, why, refused, called, _same = res[('production', False)]
+    check('R3-2: MULTIPLES_RULE production: not refused by it - without a fork raw queue each multiples page is '
+          'refused (G3) as before', st != 'refused' and set(refused) == {'V_multi', 'I_multi'}
+          and all('G3 deep multiples need the fork' in v for v in refused.values()), res[('production', False)])
+    check('R3-2: the dry form says WOULD REFUSE (views), naming the pending decision',
+          '  WOULD REFUSE (views): catalog_grouping.MULTIPLES_RULE \'one-rule\'' in buf.getvalue()
+          and deep.MULTIPLES_PENDING in buf.getvalue(), buf.getvalue()[-1500:])
+
+
 def test_config():
     from exopipe.phase3.config import CFG
     from exopipe.phase3.steps import serve
@@ -702,26 +918,38 @@ def test_config():
           c.APPROVED_SERVED_REMOVALS)
     check('APPROVED_SERVED_REMOVALS: no entry for another deep run (the 7 are Run_P3S5\'s)',
           SR.approvals(c.APPROVED_SERVED_REMOVALS, 'P3S6') == {}, c.APPROVED_SERVED_REMOVALS)
-    check('APPROVED_SERVED_REMOVALS is protected (changed only by a commit); serve declares catalog_conform',
-          'APPROVED_SERVED_REMOVALS' in c.PROTECTED_KEYS and 'catalog_conform' in serve.CONFIG, serve.CONFIG)
+    check('APPROVED_SERVED_REMOVALS is protected (changed only by a commit); serve declares catalog_conform and '
+          'catalog_grouping (MULTIPLES_RULE, R3-2)', 'APPROVED_SERVED_REMOVALS' in c.PROTECTED_KEYS
+          and 'catalog_conform' in serve.CONFIG and 'catalog_grouping' in serve.CONFIG, serve.CONFIG)
 
 
 def main():
+    from exopipe.phase3.config import CFG
     shutil.rmtree(TMP, ignore_errors=True)
     os.makedirs(TMP)
+    # the deep served-run root: the runs the tests' approvals name (R3-5: a label naming no run there refuses)
+    key = CFG.serve.RUN_ROOT_KEY['deep']
+    root_was = getattr(CFG.paths, key)
+    setattr(CFG.paths, key, f'{TMP}/deeproot')
+    for lab in ('P3SX', 'P3SY', 'P3S5'):
+        os.makedirs(f'{TMP}/deeproot/Run_{lab}')
     try:
         test_unchanged()
         test_each_removal_refuses()
         test_approved_and_added()
         test_per_run_approvals()
+        test_unknown_run_label()
         test_members_replaced()
         test_queues()
         test_files_and_entries()
         test_derived_views()
+        test_views_round3()
         test_views_stage_prunes_in_a_snapshot()
+        test_views_stage_one_rule()
         test_dry_form()
         test_config()
     finally:
+        setattr(CFG.paths, key, root_was)
         shutil.rmtree(TMP, ignore_errors=True)
     print(f'{N[0] - len(FAILS)} of {N[0]} checks passed')
     return 1 if FAILS else 0

@@ -798,7 +798,11 @@ def test_deep():
              (flow, 'test_stage', test_stage), (flow, 'start_stage', start),
              (flow, 'hub_stage', lambda run, p, s: calls.append(('hub',))),
              (flow, 'verify_stage', lambda run, p: calls.append(('verify',)))]
-    # the production config's APPROVED_SERVED_REMOVALS stay in force: they are Run_P3S5's, ignored by this run's switch
+    # the production config's APPROVED_SERVED_REMOVALS stay in force: they are Run_P3S5's, ignored by this run's switch;
+    # the deep served-run root the approvals' run labels are checked against (R3-5) holds Run_P3S5 and Run_TEST
+    for lab in ('P3S5', plan.label):
+        os.makedirs(f'{d}/deeproot/Run_{lab}')
+    stubs.append((CFG.paths, CFG.serve.RUN_ROOT_KEY['deep'], f'{d}/deeproot'))
     default = [s for s in deep.STAGES if s not in deep.DEFAULT_OFF]
     with patch(*stubs):
         # THE DEEP TIER PUBLISHES ONLY THROUGH VERSIONS: a production (non-parity) serve of the unconverted run refuses,
@@ -980,6 +984,17 @@ def test_deep():
               and 'row VD_2 (master_catalog.csv and selected_all.csv) NOT APPROVED' in (sw.reason or '')
               and versions.served(U).vid == gcur.vid and 'WOULD REFUSE THE SWITCH - 1 rows' in dry[0],
               (sw.status, (sw.reason or '')[:300], dry[:1]))
+        # R3-5: the same approval beside an entry whose run label names no deep run (a mistyped label): refused
+        with patch((CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', ((plan.label, 'VD_2', 'R-TEST-GATE'),
+                                                                      ('P3S55', 'VD_2', 'R-TEST-GATE')))):
+            dry = deep.removals_describe(U, plan.label)
+            run = serve(default)
+        sw = [x for x in run.units if x.name == 'deep_Run_P3SX_switch'][0]
+        check('R3-5: an approval entry whose run label (P3S55) names no deep run under the deep root: the switch '
+              'refused at the seal (its own approval beside it notwithstanding), the dry form too, U unchanged',
+              sw.status == 'refused' and 'run label(s) P3S55 name no deep run under ' in (sw.reason or '')
+              and versions.served(U).vid == gcur.vid and 'WOULD REFUSE THE SWITCH' in dry[0]
+              and 'P3S55 name no deep run' in dry[0], (sw.status, (sw.reason or '')[:300], dry[:1]))
         with patch((CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', ((plan.label, 'VD_2', 'R-TEST-GATE'),))):
             dry = deep.removals_describe(U, plan.label)
             run = serve(default)

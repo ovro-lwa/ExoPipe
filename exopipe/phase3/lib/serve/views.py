@@ -44,11 +44,23 @@ def _write(out, fieldnames, rows, **kw):
         w.writerows(rows)
 
 
-def _prune(V, kept, patterns):
+def _own_dir(V, run):
+    """REFUSES when the real path of the view directory ``V`` lies outside the real path of ``run`` (the run the view
+    belongs to: the snapshot version being built): a view directory that is a link into the served version, or
+    anywhere else, is neither written nor pruned by a snapshot's views (review of #278, R3-4)."""
+    rv, rr = os.path.realpath(V), os.path.realpath(run)
+    if os.path.commonpath([rv, rr]) != rr:
+        raise Refusal(f'view {V} (real path {rv}) lies outside the run {run} (real path {rr}) - nothing written or '
+                      f'removed, REFUSED')
+
+
+def _prune(V, kept, patterns, run):
     """Remove the files of the view directory ``V`` whose name matches one of ``patterns`` (fnmatch) and that this build
     did not write (``kept``): a band the build no longer writes is not served from an earlier build's file. Returns the
     names removed. The deep views prune in a snapshot version only (their ``prune``, deep.views_stage): production's
-    heredocs leave them, and a parity view keeps them as production does."""
+    heredocs leave them, and a parity view keeps them as production does. REFUSES, removing nothing, when ``V`` is not
+    ``run``'s own directory (_own_dir)."""
+    _own_dir(V, run)
     gone = sorted(f for f in os.listdir(V) if f not in kept and any(fnmatch.fnmatch(f, p) for p in patterns))
     for f in gone:
         os.remove(os.path.join(V, f))
@@ -142,6 +154,8 @@ def deep_stokes_view(U, ST, review_dir='union', write=True, prune=False):
     removed (_prune)."""
     S = _S()
     V = f'{U}/source_catalogs_{ST}'
+    if write and prune:
+        _own_dir(V, U)                  # a snapshot writes only its own directories (R3-4)
     if write:
         os.makedirs(V, exist_ok=True)
     tiers = [f'{U}/source_catalogs_{ST}_{t}' for t in S.DEEP_SINGLES_TIERS]
@@ -197,7 +211,7 @@ def deep_stokes_view(U, ST, review_dir='union', write=True, prune=False):
             shutil.copy2(f'{U}/source_catalogs/{x}', f'{V}/{x}')
         if prune:
             pruned = _prune(V, set(files) | set(idx), ('*_sources_survivors.csv', '*_source_members.csv',
-                                                       '*_sources_master.csv', f'*_pages_index_{ST}.csv'))
+                                                       '*_sources_master.csv', f'*_pages_index_{ST}.csv'), U)
     return {'rows': n, 'review_dir_changed': changed, 'dir': V, 'files': files, 'pruned': pruned}
 
 
@@ -206,6 +220,8 @@ def deep_multi_view(U, ST, keep, write=True, prune=False):
     'pruned': [names removed]}; ``write`` and ``prune`` as deep_stokes_view's."""
     S = _S()
     V = f'{U}/views/source_catalogs_{ST}_multi'
+    if write and prune:
+        _own_dir(V, U)                  # a snapshot writes only its own directories (R3-4)
     if write:
         os.makedirs(V, exist_ok=True)
     n, files = 0, {}
@@ -262,7 +278,7 @@ def deep_multi_view(U, ST, keep, write=True, prune=False):
             shutil.copy2(f'{U}/source_catalogs/{x}', f'{V}/{x}')
         if prune:
             pruned = _prune(V, set(files) | set(idx), ('*_sources_survivors.csv', '*_source_members.csv',
-                                                       '*_sources_master.csv', f'*_pages_index_{ST}_f*.csv'))
+                                                       '*_sources_master.csv', f'*_pages_index_{ST}_f*.csv'), U)
     return {'rows': n, 'dir': V, 'files': files, 'pruned': pruned}
 
 

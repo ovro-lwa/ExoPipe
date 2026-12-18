@@ -1173,15 +1173,27 @@ def reads(U):
 
 def convertible(out):
     """True when ``out`` is a run that is, or may become, a versioned run with a work directory: one whose versions root or
-    writer lock file exists, or a run directly in the deep served-run root (paths[serve.RUN_ROOT_KEY['deep']]: the runs serve
-    --tier deep converts). Its writer steps take its writer lock whether or not it is converted yet."""
+    writer lock file exists, or a run of the deep served-run root (paths[serve.RUN_ROOT_KEY['deep']]: the runs serve
+    --tier deep converts) by ANY path to it - a run directly in the root, or a directory whose real path is the real
+    path of an entry of the root (the directory a run of the root links to, as Run_P3S5 ->
+    /fast/gh/main/phase3/Run_P3S5, or another link to it; review of #278, R3-1: a second path to a served run passed).
+    Its writer steps take its writer lock whether or not it is converted yet."""
     R = root_of(out)
     if os.path.isdir(R) or os.path.exists(writer_lock_file(R)):
         return True
     from exopipe.phase3.config import CFG
     key = (_S().RUN_ROOT_KEY or {}).get('deep')
     root = getattr(CFG.paths, key, None) if key else None
-    return bool(root) and os.path.realpath(os.path.dirname(os.path.abspath(out))) == os.path.realpath(root)
+    if not root:
+        return False
+    if os.path.realpath(os.path.dirname(os.path.abspath(out))) == os.path.realpath(root):
+        return True
+    real = os.path.realpath(out)
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return False
+    return any(os.path.realpath(os.path.join(root, n)) == real for n in names)
 
 
 def writer_lock_of(out):

@@ -85,6 +85,10 @@ PUBLISH = ('views', 'test', 'start')     # a versioned run: on one snapshot, tog
 # lib/catalog/deep_chain.unconverted_refusal)
 CONVERT_FIRST = ('convert first: exopipe3 serve --tier deep --run {label} --stages convert; without it the pass '
                  'rewrites the served run in place')
+# the refusal of a deep publish under catalog_grouping.MULTIPLES_RULE 'one-rule' (multiples_refusal; review of #278,
+# R3-2)
+MULTIPLES_PENDING = ('the deep multiples pages (fork sets, multiples views, multiples chain of the main pages) have no '
+                     'design-B replacement - decision pending with Gregg')
 
 
 def _S():
@@ -95,6 +99,26 @@ def _S():
 def _C():
     from exopipe.phase3.config import CFG
     return CFG.catalog_conform
+
+
+def multiples_refusal(plan):
+    """The refusal of a deep publish whose fork sets and multiples views were not rebuilt, else None (review of #278,
+    R3-2). Under catalog_grouping.MULTIPLES_RULE 'one-rule' the catalog pass never runs the multiples fork
+    (deep_chain._fork_one moves its products and raw queues aside): the fork sets source_catalogs_<S>_f{wb,sb} are
+    not rebuilt, the views stage cannot rebuild the multiples views (queues.deep_multi_queue refuses the page, G3), and
+    the snapshot - a copy of the work directory, itself cloned from the served version - would carry the served
+    views/source_catalogs_<S>_multi and judgements/queue_p3s3_<S>_multi.txt over unchanged, so the multiples pages would
+    keep serving production's fork chain through the new pointer. A parity mirror (production's products, in place) is
+    not refused."""
+    if plan.parity:
+        return None
+    from exopipe.phase3.config import CFG
+    rule = CFG.catalog_grouping.MULTIPLES_RULE
+    if rule != 'one-rule':
+        return None
+    return (f"catalog_grouping.MULTIPLES_RULE {rule!r}: the multiples fork is not run, so the fork sets and the "
+            f"multiples views are not rebuilt and the served multiples chain would carry over unchanged - "
+            f"{MULTIPLES_PENDING}; not published")
 
 
 def _views_unit(plan):
@@ -112,6 +136,9 @@ def views_stage(run, plan, state, marker=True):
     S = _S()
     U = plan.U
     with run.unit(_views_unit(plan), stage='views', tier='deep', run=plan.run_name, parity=plan.parity) as u:
+        why = multiples_refusal(plan)
+        if why:                         # before anything is written: the snapshot is discarded, nothing switched
+            u.refuse(why)
         flow.excl_note(u)
         if plan.parity:
             m = mirror.build(plan.U_src, U)
@@ -612,6 +639,9 @@ def describe(plan, stages, args):
                                              'NONE - the multiples page would refuse (G3)'))
     if getattr(args, 'carry_from', None):
         print(f'  carry from: {getattr(args, "carry_from")}')
+    why = multiples_refusal(plan)
+    if why:
+        print(f'  WOULD REFUSE (views): {why}')
     if not plan.parity:
         for line in versions.describe(plan.U):
             print(line)

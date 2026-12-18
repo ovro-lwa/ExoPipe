@@ -21,11 +21,12 @@ other served source (one target at most: two served sources of the identity that
 a merge; two new sources of it are a split). Otherwise it disappears, reported with its served panel, the served
 catalog rows among its members that the new version's master_catalog.csv no longer holds and, when other sources carry
 its identity, 'identity shared: served ...; new ...' (a merge or a split). A kept or renamed source whose served and new
-members are both non-empty and share none also disappears ('members replaced': another source under its name); one that
-lost some members (a row that stays in the catalog but left the source, or an approved row removal) is a note, never a
-refusal. A source a served queue names disappears from that queue when the new queue of the same name names neither it
-nor the source it was renamed to (reported with the queue, its served page ids and the source's served panel). Additions
-pass.
+members are both non-empty and share none also disappears ('members replaced': another source under its name), and so
+does one that had members and has none in the new version ('no members in the new version'; review of #278, R3-6); one
+that lost some members (a row that stays in the catalog but left the source, or an approved row removal) is a note,
+never a refusal. A source a served queue names disappears from that queue when the new queue of the same name names
+neither it nor the source it was renamed to (reported with the queue, its served page ids and the source's served
+panel). Additions pass.
 
 What is served must be complete (served_state): the gate passes unchecked only when U does not exist at all (a first
 publish); U that exists but serves no version (a broken pointer, a plain directory where the pointer was), a served
@@ -40,7 +41,9 @@ approves ('P3S5' or 'Run_P3S5'); the key is a cand_id (a row) or a source key '<
 the entries of the run being switched are checked; another run's entries are ignored there (approvals(entries, label)).
 An entry whose key names nothing the served version serves (neither a cand_id of its row files nor a served source nor
 a source a served queue names) REFUSES - a stale or mistyped approval; one that names something served but not lost is
-reported unused (a note). An entry that is not three non-empty strings refuses at every run's switch.
+reported unused (a note). An entry that is not three non-empty strings, or whose run label names no deep run under the
+deep served-run root (neither Run_<label> nor its versions root: a mistyped run label, review of #278 R3-5), refuses at
+every run's switch.
 
 The seal compares the snapshot after the publish's views stage. The dry form (deep.removals_describe) reads the work
 directory, whose main catalogs source_catalogs_{V,I}, multiples views and their queues the views stage has not rebuilt
@@ -243,7 +246,8 @@ def compare(served, new):
     'source_id', 'identity', 'panel', 'members', 'members_gone' (served catalog rows the new master_catalog.csv lacks; a
     forced set's or a multiples view's source may also hold rows the served catalog removed), 'shared' (the other served
     and the fresh new sources of its identity - a merge or a split; '' when none), 'replaced' ('members replaced: ...'
-    when a new source under its name, or its rename, shares none of its members; '' otherwise)}. A lost queue entry:
+    when a new source under its name, or its rename, shares none of its members; 'no members in the new version: ...'
+    when it had members and the new source has none; '' otherwise)}. A lost queue entry:
     {'key' (the source key of the queue's catalog), 'queue', 'pages' (the served page ids), 'panel'}."""
     lost_rows = {}
     for name in ROW_FILES:
@@ -276,6 +280,9 @@ def compare(served, new):
         if to and s['members'] and newm and not s['members'] & newm:      # another source under its name
             replaced = (f'members replaced{"" if to[2] == sid else f" (served as {to[2]} now)"}: served '
                         f'{", ".join(sorted(s["members"]))}; new {", ".join(sorted(newm))}')
+        elif to and s['members'] and not newm:          # its name stays, nothing of it does (R3-6): never silent
+            replaced = (f'no members in the new version{"" if to[2] == sid else f" (served as {to[2]} now)"}: '
+                        f'served {", ".join(sorted(s["members"]))}')
         if to is None or replaced:
             others = sorted(x for x in same.get(ik, []) if x != sid) if s['identity'] else []
             lost.append({'key': key, 'catalog': cat, 'band': band, 'source_id': sid, 'identity': s['identity'],
@@ -319,9 +326,36 @@ def run_label(label):
     return label[4:] if label.startswith('Run_') else label
 
 
+def deep_root():
+    """The deep served-run root (paths[serve.RUN_ROOT_KEY['deep']]: the runs serve --tier deep serves); Refusal when the
+    configuration names none."""
+    from exopipe.phase3.config import CFG
+    key = (CFG.serve.RUN_ROOT_KEY or {}).get('deep')
+    root = getattr(CFG.paths, key, None) if key else None
+    if not root:
+        raise Refusal('catalog_conform.APPROVED_SERVED_REMOVALS: no deep served-run root '
+                      '(serve.RUN_ROOT_KEY[\'deep\']) to check the approvals\' run labels against')
+    return root
+
+
+def unknown_runs(entries):
+    """The run labels of ``entries`` that name no deep run under deep_root(): neither its run directory Run_<label> (a
+    directory, a link to one, or a versions pointer) nor its versions root (versions.root_of) exists."""
+    from exopipe.phase3.lib.serve import versions
+    root = deep_root()
+    out = set()
+    for lab in {run_label(e[0]) for e in entries}:
+        run = os.path.join(root, f'Run_{lab}')
+        if not (os.path.isdir(run) or os.path.isdir(versions.root_of(run))):
+            out.add(lab)
+    return sorted(out)
+
+
 def approvals(entries, label):
     """{key: ruling ID} of the APPROVED_SERVED_REMOVALS entries of the deep run ``label`` (another run's entries are
-    ignored); Refusal for any entry that is not (deep run label, cand_id or source key, ruling ID), or no label."""
+    ignored); Refusal for any entry that is not (deep run label, cand_id or source key, ruling ID), for an entry whose
+    run label names no deep run under the deep served-run root (unknown_runs: a mistyped label would approve nothing
+    and be checked by no switch; every switch refuses until it is corrected), or no label."""
     if not run_label(label):
         raise Refusal('catalog_conform.APPROVED_SERVED_REMOVALS: no deep run label to select the approvals by')
     out = {}
@@ -331,6 +365,11 @@ def approvals(entries, label):
                           f'source key, ruling ID)')
         if run_label(e[0]) == run_label(label):
             out[e[1].strip()] = e[2].strip()
+    unknown = unknown_runs(entries)
+    if unknown:
+        raise Refusal(f'catalog_conform.APPROVED_SERVED_REMOVALS: run label(s) {", ".join(unknown)} name no deep run '
+                      f'under {deep_root()} (neither Run_<label> nor its versions root) - a mistyped run label; every '
+                      f'switch refuses until it is corrected')
     return out
 
 

@@ -451,7 +451,9 @@ def test_the_all_nights_pass_refuses_a_deep_run_that_is_not_converted():
     --group-new-state route of FIRST_RUN) on a deep run serve converts but has not converted (a run in the deep
     served-run root, no pointer) REFUSES before any unit, naming the convert (deep_chain.unconverted_refusal); its dry
     form says so. Not refused: its work directory, a night pass, MODE 'remove' (production's in-place pass), a run no
-    serve converts (a test or parity --out)."""
+    serve converts (a test or parity --out). Review of #278, R3-1: ANY path to a run of the root refuses alike - the
+    real directory a root entry links to (Run_P3S5 -> /fast/gh/main/phase3/Run_P3S5), another link to a root run, the
+    root reached through a link - and takes the same writer lock."""
     from exopipe.phase3.lib.catalog import deep_chain as DC
     from exopipe.phase3.lib.serve import deep as SD
     from exopipe.phase3.lib.serve import versions
@@ -474,6 +476,25 @@ def test_the_all_nights_pass_refuses_a_deep_run_that_is_not_converted():
         assert DC.unconverted_refusal(other, LABEL) is None                     # no serve converts it
         with Patch((CFG.catalog_conform, 'MODE', 'remove')):
             assert DC.unconverted_refusal(U, LABEL) is None
+        # R3-1: a second path to a run of the root. L2: the root entry links to a real directory outside the root (as
+        # Run_P3S5); L3: a real directory in the root, reached through a link elsewhere and through a link to the root
+        real2 = os.path.join(tmp('unconverted_real'), 'Run_L2')
+        os.makedirs(real2)
+        os.symlink(real2, os.path.join(root, 'Run_L2'))
+        os.makedirs(os.path.join(root, 'Run_L3'))
+        alias = os.path.join(tmp('unconverted_alias'), 'Run_L3')
+        os.symlink(os.path.join(root, 'Run_L3'), alias)
+        rlink = tmp('unconverted_rootlink') + '_root'
+        os.symlink(root, rlink)
+        for lab, out, via in (('L2', real2, os.path.join(root, 'Run_L2')), ('L3', alias, os.path.join(root, 'Run_L3')),
+                              ('L3', os.path.join(rlink, 'Run_L3'), os.path.join(root, 'Run_L3'))):
+            got = DC.unconverted_refusal(out, lab)
+            assert got and got.startswith(f"the all-nights deep pass (catalog_conform.MODE 'check', option B) writes "
+                                          f"{out}, a deep run that is not converted - convert first: exopipe3 serve "
+                                          f"--tier deep --run {lab} --stages convert"), (out, got)
+            assert DC.unconverted_refusal(via, lab), via
+            assert versions.writer_lock_of(out) == versions.writer_lock_of(via) is not None, (out, via)
+        assert DC.unconverted_refusal(other, LABEL) is None and versions.writer_lock_of(other) is None
         argv = ['--tier', 'deep', '--run', LABEL, '--group-new-state']
         a = parsed('catalog', argv + ['--out', U])
         r = record.Run('catalog', ['exopipe3', 'catalog'] + argv, U, CFG)
