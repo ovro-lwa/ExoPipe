@@ -23,7 +23,14 @@ multiples view, with their members and page indexes) against a copy changed one 
    raw queue id and a union without a stokes column refuse; the dry form (deep.removals_describe) passes, refuses
    naming the source, or says it did not compare;
 7. the config: the 7 rows of R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED, a protected key; `serve` declares the
-   section.
+   section;
+8. round 2 of the review: the served side complete (a served version without selected_all.csv or source_catalogs_I,
+   or not a directory, refuses; the parts it may lack are named), an approval naming nothing served refuses (stale or
+   mistyped) and one naming something kept is reported unused, a kept or renamed source whose members are all
+   replaced refuses ('members replaced'), the served queues compared (a source a served queue names that the new queue
+   no longer names refuses, with the queue, its pages and the served panel), the derivation run by the views code's
+   read-only mode (writing nothing), the snapshot's prune of a vanished band, and the dry form's refusals (never "the
+   switch would pass").
 """
 import os
 import shutil
@@ -67,9 +74,14 @@ SOURCES = [('source_catalogs_V', '23MHz', 'J0001+0001', 'J0001+0001', ['VD_1', '
             'candidates/I/J0006+0006_05h')]
 
 
-def served_run(d, rows=ROWS, sources=SOURCES, selected=None):
-    """A run directory: the row files, each catalog's survivors and members, its page index; every page directory."""
+def served_run(d, rows=ROWS, sources=SOURCES, selected=None, queues=None):
+    """A run directory: the row files, each catalog's survivors and members, its page index; every page directory; the
+    main catalogs' directories always (a served version holds them); ``queues`` {name: [page ids]} under judgements/."""
     write(f'{d}/master_catalog.csv', 'cand_id,ra\n' + ''.join(f'{c},1.0\n' for c in rows))
+    for sub in SR.REQUIRED_DIRS:
+        os.makedirs(f'{d}/{sub}', exist_ok=True)
+    for name, ids in (queues or {}).items():
+        write(f'{d}/judgements/{name}', f'# queue_name: {name}\n# selection: test\n' + ''.join(f'{i}\n' for i in ids))
     write(f'{d}/selected_all.csv', 'cand_id\n' + ''.join(f'{c}\n' for c in (rows if selected is None else selected)))
     by = {}
     for sub, band, sid, ident, members, rd in sources:
@@ -106,6 +118,12 @@ def test_unchanged():
     check('unchanged: the gate passes, nothing lost, no note', ok and why is None and 'no longer served, each approved'
           in ok and not [x for x in lines if 'note:' in x] and lines[0].startswith('0 served catalog rows and 0 of 5'),
           (ok, why, lines))
+    check('unchanged: the forced sets, multiples views and queues the served version lacks are named, not compared',
+          '  served side: source_catalogs_V_fsb, source_catalogs_V_fwb, source_catalogs_I_fwb, '
+          'views/source_catalogs_I_multi, judgements/queue_p3s3_V.txt, judgements/queue_p3s3_I.txt, '
+          'judgements/queue_p3s3_V_multi.txt, judgements/queue_p3s3_I_multi.txt, judgements/queue_strat_V.txt, '
+          'judgements/queue_strat_I.txt absent from the served version - nothing of them served, not compared' in lines,
+          lines)
     st = SR.read_state(S)
     check('read_state: the rows of both files, every catalog\'s sources by (catalog, band, source_id) with '
           'identity and members',
@@ -156,13 +174,30 @@ def test_approved_and_added():
     check('an approved row and an approved source pass; the report names each with its ruling', ok and why is None
           and f'  row ID_5 (master_catalog.csv and selected_all.csv) approved ({RULING})' in lines
           and any(x.startswith(f'  source I_fsb/23MHz:J0005+0005 (identity J0005+0005) approved ({RULING})')
-                  for x in lines) and '1 rows and 1 sources no longer served, each approved' in ok, (ok, why, lines))
+                  for x in lines) and '1 rows, 1 sources and 0 queue entries no longer served, each approved' in ok,
+          (ok, why, lines))
     ok, why, _ = gate(S, W, [('ID_5', RULING)])
     check('the row approved, its source not: refused, naming the source alone', ok is None
           and why.count(') NOT APPROVED') == 1 and 'source I_fsb/23MHz:J0005+0005' in why
           and 'NOT approved: 0 rows, 1 sources' in why, why)
     ok, why, _ = gate(S, W, [('ID_6', RULING), ('I_fsb/23MHz:J0005+0006', RULING), ('V/23MHz:J0005+0005', RULING)])
     check('entries naming other keys approve nothing', ok is None and 'NOT approved: 1 rows, 1 sources' in why, why)
+    check('an entry naming nothing served (a source key of no served source): STALE OR MISTYPED, refused, named; one '
+          'naming a served row the new version still serves: unused, a note', ok is None
+          and '2 STALE OR MISTYPED approvals' in why
+          and f'  approval I_fsb/23MHz:J0005+0006 ({RULING}) STALE OR MISTYPED: neither a served cand_id' in why
+          and f'  approval V/23MHz:J0005+0005 ({RULING}) STALE OR MISTYPED' in why
+          and f'  note: approval ID_6 ({RULING}) names something served that the new version still serves: unused'
+          in why, why)
+    ok, why, lines = gate(S, W, [('ID_5', RULING), ('I_fsb/23MHz:J0005+0005', RULING), ('VD_nope', RULING)])
+    check('every loss approved but one approval a mistyped cand_id: refused as stale, the losses approved', ok is None
+          and 'NOT approved: 0 rows, 0 sources, 0 queue entries; 1 STALE OR MISTYPED approvals' in why
+          and f'approval VD_nope ({RULING}) STALE OR MISTYPED' in why and 'or an approval names nothing served' in why,
+          why)
+    ok, why, lines = gate(S, W, [('ID_5', RULING), ('I_fsb/23MHz:J0005+0005', RULING), ('VD_1', RULING)])
+    check('an approval of a served row the new version keeps: passed, reported unused', ok and why is None
+          and '1 unused approvals' in ok and f'  note: approval VD_1 ({RULING}) names something served that the new '
+          'version still serves: unused' in lines, (ok, why, lines))
     W2 = served_run(f'{TMP}/a/W2', rows=ROWS + ['ID_9'],
                     sources=SOURCES + [('source_catalogs_I', 'Red', 'J0009+0009', 'J0009+0009', ['ID_9'], 'x')])
     ok, why, _ = gate(S, W2)
@@ -222,6 +257,100 @@ def test_approved_and_added():
           (ok, why, lines))
 
 
+def test_members_replaced():
+    """A kept or renamed source whose served and new members are both non-empty and disjoint: another source under its
+    name - a disappearance ('members replaced'); a partial overlap stays a note."""
+    S = served_run(f'{TMP}/m/S')
+    swap = [s if s[2] != 'J0001+0001' else s[:4] + (['VD_7'],) + s[5:] for s in SOURCES]
+    ok, why, _ = gate(S, served_run(f'{TMP}/m/W1', sources=swap))
+    check('a source kept by its source_id with none of its members: refused, members replaced', ok is None
+          and 'source V/23MHz:J0001+0001 (identity J0001+0001) NOT APPROVED' in (why or '')
+          and '; members replaced: served VD_1, VD_2; new VD_7' in (why or ''), why)
+    ren = [s if s[2] != 'J0002+0002' else (s[0], s[1], 'J0002+0003', s[3], ['VD_7'], s[5]) for s in SOURCES]
+    ok, why, _ = gate(S, served_run(f'{TMP}/m/W2', sources=ren))
+    check('a source renamed with its identity but with none of its members: refused, members replaced (served as ...)',
+          ok is None and 'source V/23MHz:J0002+0002 (identity J0002+0002) NOT APPROVED' in (why or '')
+          and '; members replaced (served as J0002+0003 now): served VD_3; new VD_7' in (why or '')
+          and 'served as J0002+0003 now (identity' not in (why or ''), why)
+    res = SR.compare(SR.read_state(S), SR.read_state(f'{TMP}/m/W2'))
+    check('members replaced in compare: lost, neither kept nor renamed, the new source an addition',
+          [x['key'] for x in res['sources']] == ['V/23MHz:J0002+0002'] and (res['kept'], res['renamed'],
+                                                                             res['added_sources']) == (4, 0, 1), res)
+    part = [s if s[2] != 'J0001+0001' else s[:4] + (['VD_1', 'VD_7'],) + s[5:] for s in SOURCES]
+    ok, why, lines = gate(S, served_run(f'{TMP}/m/W3', sources=part))
+    check('a partial overlap: kept, a note', ok and why is None
+          and '  note: V/23MHz:J0001+0001: kept, without 1 of its 2 members (VD_2)' in lines, (ok, why, lines))
+    ok, why, _ = gate(S, served_run(f'{TMP}/m/W4', sources=swap), [('V/23MHz:J0001+0001', RULING)])
+    check('members replaced, approved by its source key: passed', ok and why is None, (ok, why))
+
+
+QUEUED = {'queue_p3s3_V.txt': ['J0001+0001_05h_2025-01-01_23MHz', 'J0002+0002_05h_2025-01-01_23MHz',
+                               'J0002+0002_06h_2025-01-02_23MHz'],
+          'queue_p3s3_V_multi.txt': ['J0006+0006_05h_2025-01-01_23MHz'],
+          'queue_strat_I.txt': ['J0004+0004_05h_2025-01-01_Red', 'J0099+0099_05h_2025-01-01_Red']}
+
+
+def test_queues():
+    """The served queues: a source a served queue names that the new queue of that name no longer names refuses, with
+    the queue, its served pages and the source's served panel, unless its source key is approved."""
+    S = served_run(f'{TMP}/q/S', queues=QUEUED)
+    st = SR.read_state(S)
+    check('read_state: each queue\'s sources by (J-name, band), with their page ids',
+          st['queues']['queue_p3s3_V.txt'] == {('J0001+0001', '23MHz'): ['J0001+0001_05h_2025-01-01_23MHz'],
+                                               ('J0002+0002', '23MHz'): ['J0002+0002_05h_2025-01-01_23MHz',
+                                                                         'J0002+0002_06h_2025-01-02_23MHz']}
+          and 'judgements/queue_p3s3_I.txt' in st['absent'] and 'judgements/queue_p3s3_V.txt' not in st['absent'],
+          st['queues'])
+    ok, why, lines = gate(S, served_run(f'{TMP}/q/W0', queues=QUEUED))
+    check('the same queues: passed, the queue entries counted', ok and '5 queue entries served' in ok
+          and lines[0].startswith('0 served catalog rows and 0 of 5 served sources, 0 of 5 served queue entries'),
+          (ok, why, lines))
+    drop = dict(QUEUED, **{'queue_p3s3_V.txt': QUEUED['queue_p3s3_V.txt'][:1]})
+    ok, why, _ = gate(S, served_run(f'{TMP}/q/W1', queues=drop))
+    check('a source the new queue no longer names (its catalog source kept): refused, the queue, its served pages and '
+          'the served panel named', ok is None and '  queue queue_p3s3_V.txt: 1 sources no longer named' in (why or '')
+          and '  queue queue_p3s3_V.txt: source V/23MHz:J0002+0002 (served pages J0002+0002_05h_2025-01-01_23MHz, '
+          f'J0002+0002_06h_2025-01-02_23MHz) NOT APPROVED: served panel {S}/candidates/I/J0002+0002_05h' in (why or '')
+          and 'NOT approved: 0 rows, 0 sources, 1 queue entries' in (why or ''), why)
+    ok, why, _ = gate(S, f'{TMP}/q/W1', [('V/23MHz:J0002+0002', RULING)])
+    check('approved by its source key: passed', ok and why is None and '1 queue entries no longer served, each '
+          'approved' in ok, (ok, why))
+    moved = dict(QUEUED, **{'queue_p3s3_V.txt': QUEUED['queue_p3s3_V.txt'][:1] + ['J0002+0002_07h_2025-01-03_23MHz']})
+    ok, why, _ = gate(S, served_run(f'{TMP}/q/W2', queues=moved))
+    check('the source named under another page id (another cell of it): still named, passed', ok and why is None,
+          (ok, why))
+    renamed = [s if s[2] != 'J0002+0002' else (s[0], s[1], 'J0002+0003') + s[3:] for s in SOURCES]
+    rq = dict(QUEUED, **{'queue_p3s3_V.txt': QUEUED['queue_p3s3_V.txt'][:1] + ['J0002+0003_05h_2025-01-01_23MHz']})
+    ok, why, lines = gate(S, served_run(f'{TMP}/q/W3', sources=renamed, queues=rq))
+    check('a source renamed in its catalog and named in the queue by its new source_id: passed, the rename a note',
+          ok and why is None and '  note: V/23MHz:J0002+0002: served as J0002+0003 now (identity J0002+0002)' in lines,
+          (ok, why, lines))
+    ok, why, _ = gate(S, served_run(f'{TMP}/q/W3b', sources=renamed, queues=QUEUED))
+    check('renamed in the catalog, the queue still naming the served id: passed', ok and why is None, (ok, why))
+    noq = {k: v for k, v in QUEUED.items() if k != 'queue_strat_I.txt'}
+    ok, why, _ = gate(S, served_run(f'{TMP}/q/W4', queues=noq))
+    check('a queue the new version does not hold names nothing: each of its sources refused; a queued source no '
+          'served catalog holds named without a panel', ok is None and '  queue queue_strat_I.txt: 2 sources no longer '
+          'named' in (why or '') and '  queue queue_strat_I.txt: source I/Red:J0099+0099 (served pages '
+          'J0099+0099_05h_2025-01-01_Red) NOT APPROVED: served panel (not a served I source: no panel of '
+          'J0099+0099_05h_2025-01-01_Red named)' in (why or '')
+          and 'source I/Red:J0004+0004 (served pages' in (why or ''), why)
+    ok, why, _ = gate(S, f'{TMP}/q/W4', [('I/Red:J0004+0004', RULING), ('I/Red:J0099+0099', RULING)])
+    check('approved by source keys - one of a source only a queue names (not stale): passed', ok and why is None,
+          (ok, why))
+    mq = dict(QUEUED, **{'queue_p3s3_V_multi.txt': []})
+    ok, why, _ = gate(S, served_run(f'{TMP}/q/W5', queues=mq))
+    check('the multiples queue empty, its view kept: the multiples queue entry refused', ok is None
+          and '  queue queue_p3s3_V_multi.txt: source V_multi/23MHz:J0006+0006' in (why or ''), why)
+    write(f'{S}/judgements/queue_strat_V.txt', 'J0001_Red\n')
+    why = None
+    try:
+        SR.read_state(S)
+    except Refusal as e:
+        why = str(e)
+    check('a served queue id not <J-name>_<LST>_<date>_<band>: refused, named', why and "names 'J0001_Red'" in why, why)
+
+
 def test_files_and_entries():
     S = served_run(f'{TMP}/f/S')
     W = served_run(f'{TMP}/f/W')
@@ -261,6 +390,31 @@ def test_files_and_entries():
     ok, why, _ = gate(S1, f'{TMP}/f/W3')
     check('a served version without a source in any catalog: refused (a wrong path)', ok is None
           and 'holds no source in any catalog of SOURCE_DIRS' in (why or ''), why)
+    S2 = served_run(f'{TMP}/f/S2')
+    os.remove(f'{S2}/selected_all.csv')
+    ok, why, _ = gate(S2, f'{TMP}/f/W3')
+    check('a served version without selected_all.csv: refused (incomplete), never "nothing of it served"', ok is None
+          and f'the served version {S2} of {S2} holds no selected_all.csv - a served version is compared whole'
+          in (why or ''), why)
+    S3 = served_run(f'{TMP}/f/S3')
+    shutil.rmtree(f'{S3}/source_catalogs_I')
+    ok, why, _ = gate(S3, f'{TMP}/f/W3')
+    check('a served version without source_catalogs_I (its V sources there): refused, named', ok is None
+          and 'holds no source_catalogs_I - a served version is compared whole' in (why or ''), why)
+    shutil.rmtree(f'{S3}/source_catalogs_V')
+    os.remove(f'{S3}/master_catalog.csv')
+    ok, why, _ = gate(S3, f'{TMP}/f/W3')
+    check('each part a served version lacks named', ok is None and 'holds no master_catalog.csv, source_catalogs_V, '
+          'source_catalogs_I' in (why or ''), why)
+    write(f'{TMP}/f/S4', 'a file\n')
+    ok, why, _ = gate(f'{TMP}/f/S4', f'{TMP}/f/W3')
+    check('a served version that is not a directory: refused', ok is None and 'is not a directory' in (why or ''), why)
+    W = served_run(f'{TMP}/f/W5')
+    shutil.rmtree(f'{W}/source_catalogs_I')
+    ok, why, _ = gate(S, W)
+    check('the NEW side without source_catalogs_I serves none of it: its sources refused (not "incomplete")',
+          ok is None and 'source I/Red:J0004+0004 (identity J0004+0004) NOT APPROVED' in (why or '')
+          and 'compared whole' not in (why or ''), why)
     got = [SR._panel(S, ['candidates/I/nope', 'candidates/I/J0001+0001_05h']), SR._panel(S, ['candidates/I/nope', '']),
            SR._panel(S, ['', ''])]
     check('the served panel: the first named directory the served run holds; else the first named, marked absent; '
@@ -287,59 +441,105 @@ def derive_run(d):
               + ''.join(f'{x},{band},{c}\n' for x, c in rows))
     write(f'{d}/judgements/queue_p3s3_I_fsb_raw.txt', '# a header\nJ6_05h_2025-01-01_23MHz\nJ10_05h_2025-01-01_Full\n')
     write(f'{d}/judgements/queue_p3s3_I_fwb_raw.txt', 'J8_05h_2025-01-01_Full\n\n')
+    # the tier queues the pass wrote (the views stage sections them and p3s3_stokes_queue.py merges them)
+    write(f'{d}/judgements/queue_p3s3_V_wb.txt', '# queue_name: V_wb\nJ1_05h_2025-01-01_23MHz\n')
+    write(f'{d}/judgements/queue_p3s3_V_sb.txt',
+          '# queue_name: V_sb\nJ2_05h_2025-01-01_23MHz\nJ1_06h_2025-01-02_23MHz\n')
+    write(f'{d}/judgements/queue_p3s3_I_wb.txt', 'J4_05h_2025-01-01_23MHz\n')
     write(f'{d}/source_catalogs_V/23MHz_sources_survivors.csv', 'source_id,identity_id\nJ1,J1\nJ2,J2\nJ3,J3\n')
+    write(f'{d}/source_catalogs_V/Full_sources_survivors.csv', 'source_id,identity_id\nJ77,J77\n')  # a band gone
     write(f'{d}/views/source_catalogs_V_multi/23MHz_sources_survivors.csv', 'source_id\nJ9\n')
     write(f'{d}/views/source_catalogs_I_multi/23MHz_sources_survivors.csv', 'source_id\nJ6\nJ7\n')
     return d
 
 
-def test_derived_views():
-    """The dry form's derivation against the views stage's own builders run on a copy (parity), and what it changes."""
-    from exopipe.phase3.config import CFG
+def build(R, B, prune=True):
+    """The publish's views stage's builders (views, queues) run on a copy B of R, as in a snapshot (``prune``)."""
     from exopipe.phase3.lib.serve import queues, views
-    tiers = (CFG.serve.DEEP_SINGLES_TIERS, CFG.serve.DEEP_FORK_TIERS)
-    R = derive_run(f'{TMP}/d/R')
-    B = f'{TMP}/d/B'
     shutil.copytree(R, B)
+    pruned = {}
     for ST in ('V', 'I'):
-        views.deep_stokes_view(B, ST)
+        pruned[ST] = views.deep_stokes_view(B, ST, prune=prune)['pruned']
         try:
             _, keep, _ = queues.deep_multi_queue(B, ST)
         except Refusal:
             continue                              # V: no fork raw queue, the page refused (G3), its view as it was
-        views.deep_multi_view(B, ST, keep)
-    built = {k: (v['identity'], v['members']) for k, v in SR.read_state(B)['sources'].items()}
-    der = {k: (v['identity'], v['members']) for k, v in SR.read_state(R, derive=tiers)['sources'].items()}
-    check('derived_views: the views stage\'s own builders on a copy serve exactly the derived sources, identities and '
-          'members (the main catalogs from the union by Stokes and singles tier, the I multiples view from the forced '
-          'sets by the fork raw queues - of two files of one name the later path wins - and the V multiples view, '
-          'without a raw queue, as the run holds it)', built == der and sorted(k for k in der if k[0] == 'I_multi')
-          == [('I_multi', '23MHz', 'J6'), ('I_multi', 'Full', 'J8')] and ('V_multi', '23MHz', 'J9') in der
+        pruned[f'{ST}_multi'] = views.deep_multi_view(B, ST, keep, prune=prune)['pruned']
+    return pruned
+
+
+def test_derived_views():
+    """The dry form's derivation (the views code's read-only mode) against the same code writing a copy (parity), what
+    it changes, and the snapshot's prune of the band files a view no longer writes."""
+    R = derive_run(f'{TMP}/d/R')
+    before = {os.path.join(dp, f): open(os.path.join(dp, f)).read() for dp, _, fs in os.walk(R) for f in fs}
+    pruned = build(R, f'{TMP}/d/B')
+    built = {k: (v['identity'], v['members']) for k, v in SR.read_state(f'{TMP}/d/B')['sources'].items()}
+    st = SR.read_state(R, derive=True)
+    der = {k: (v['identity'], v['members']) for k, v in st['sources'].items()}
+    check('derived_views: the views stage\'s own code writing a copy serves exactly the derived sources, identities '
+          'and members (the main catalogs from the union by Stokes and singles tier, the I multiples view from the '
+          'forced sets by the fork raw queues - of two files of one name the later path wins - and the V multiples '
+          'view, without a raw queue, as the run holds it)', built == der
+          and sorted(k for k in der if k[0] == 'I_multi') == [('I_multi', '23MHz', 'J6'), ('I_multi', 'Full', 'J8')]
+          and ('V_multi', '23MHz', 'J9') in der
           and ('V', '23MHz', 'J3') not in der and ('V', '23MHz', 'J11') not in der   # J11: a union row of Stokes I only
-          and der[('V', '23MHz', 'J1')] == ('J1', frozenset({'VD_1', 'VD_2'})),
+          and ('V', 'Full', 'J77') not in der and der[('V', '23MHz', 'J1')] == ('J1', frozenset({'VD_1', 'VD_2'})),
           (sorted(set(built) ^ set(der)), [k for k in set(built) & set(der) if built[k] != der[k]]))
+    after = {os.path.join(dp, f): open(os.path.join(dp, f)).read() for dp, _, fs in os.walk(R) for f in fs}
+    check('the derivation writes nothing (the read-only mode)', before == after, sorted(set(before) ^ set(after)))
+    check('the snapshot\'s views prune the band file the view no longer writes (and only it)',
+          pruned == {'V': ['Full_sources_survivors.csv'], 'I': [], 'I_multi': []}, pruned)
+    build(R, f'{TMP}/d/B2', prune=False)
+    check('without the prune (in place, as production) the vanished band would still be served',
+          ('V', 'Full', 'J77') in SR.read_state(f'{TMP}/d/B2')['sources'])
+    q = st['queues']
+    check('derived queues: queue_p3s3_<S>.txt every id of the tier queues, queue_p3s3_I_multi.txt the fork raw '
+          'queues\'; no V multiples queue derived (no raw queue: as the run holds it)',
+          q['queue_p3s3_V.txt'] == {('J1', '23MHz'): ['J1_05h_2025-01-01_23MHz', 'J1_06h_2025-01-02_23MHz'],
+                                    ('J2', '23MHz'): ['J2_05h_2025-01-01_23MHz']}
+          and q['queue_p3s3_I.txt'] == {('J4', '23MHz'): ['J4_05h_2025-01-01_23MHz']}
+          and set(q['queue_p3s3_I_multi.txt']) == {('J6', '23MHz'), ('J10', 'Full'), ('J8', 'Full')}
+          and 'queue_p3s3_V_multi.txt' not in q, q)
+    check('the derived multiples queue equals the one the views code writes',
+          SR.read_state(f'{TMP}/d/B')['queues']['queue_p3s3_I_multi.txt'] == q['queue_p3s3_I_multi.txt'])
     # the served version serves J3 and J7 (its views built when a tier and the raw queue held them); the work directory
     # holds those stale views: read as it is, nothing is lost; derived, J3 and J7 are
     S = served_run(f'{TMP}/d/S', rows=[],
                    sources=[('source_catalogs_V', '23MHz', x, x, [], 'r') for x in ('J1', 'J2', 'J3')]
-                   + [('views/source_catalogs_I_multi', '23MHz', x, x, [], 'r') for x in ('J6', 'J7')])
+                   + [('views/source_catalogs_I_multi', '23MHz', x, x, [], 'r') for x in ('J6', 'J7')],
+                   queues={'queue_p3s3_V.txt': ['J1_05h_2025-01-01_23MHz', 'J3_05h_2025-01-01_23MHz']})
+    write(f'{R}/judgements/queue_p3s3_V.txt', 'J1_05h_2025-01-01_23MHz\nJ3_05h_2025-01-01_23MHz\n')   # stale
     plain = SR.compare(SR.read_state(S), SR.read_state(R))
-    dry = SR.compare(SR.read_state(S), SR.read_state(R, derive=tiers))
-    check('the dry form counts what the seal will: the work directory\'s stale views lose nothing, the derived views '
-          'lose J3 (no longer in a singles tier) and J7 (in no fork raw queue)', not plain['sources']
-          and sorted(x['key'] for x in dry['sources']) == ['I_multi/23MHz:J7', 'V/23MHz:J3'], (plain, dry['sources']))
+    dry = SR.compare(SR.read_state(S), SR.read_state(R, derive=True))
+    check('the dry form counts what the seal will: the work directory\'s stale views and queue lose nothing, the '
+          'derived ones lose J3 (no longer in a singles tier nor its queues) and J7 (in no fork raw queue)',
+          not plain['sources']
+          and not plain['queues'] and sorted(x['key'] for x in dry['sources']) == ['I_multi/23MHz:J7', 'V/23MHz:J3']
+          and [(x['queue'], x['key']) for x in dry['queues']] == [('queue_p3s3_V.txt', 'V/23MHz:J3')],
+          (plain, dry['sources'], dry['queues']))
     write(f'{R}/judgements/queue_p3s3_I_fwb_raw.txt', 'J8_Full\n')
     why = None
     try:
-        SR.read_state(R, derive=tiers)
+        SR.read_state(R, derive=True)
     except Refusal as e:
         why = str(e)
-    check('a fork raw queue id not <J-name>_<LST>_<date>_<band>: refused, named', why and "names 'J8_Full'" in why, why)
+    check('a fork raw queue id not <J-name>_<LST>_<date>_<band>: the views code fails on it, refused, named',
+          why and "the views stage's code fails on" in why and 'ValueError' in why, why)
     write(f'{R}/judgements/queue_p3s3_I_fwb_raw.txt', 'J8_05h_2025-01-01_Full\n')
+    write(f'{R}/judgements/queue_p3s3_I_sb.txt', 'J4_Red\n')
+    why = None
+    try:
+        SR.read_state(R, derive=True)
+    except Refusal as e:
+        why = str(e)
+    check('a tier queue id not <J-name>_<LST>_<date>_<band>: the derived queue refused, named',
+          why and "the derived queue_p3s3_I.txt names 'J4_Red'" in why, why)
+    os.remove(f'{R}/judgements/queue_p3s3_I_sb.txt')
     write(f'{R}/source_catalogs/Red_sources_survivors.csv', 'source_id,band\nJ5,Red\n')
     why = None
     try:
-        SR.read_state(R, derive=tiers)
+        SR.read_state(R, derive=True)
     except Refusal as e:
         why = str(e)
     check('a union file without a stokes column: refused (G2, as the views stage)', why and 'G2 deep union' in why, why)
@@ -348,14 +548,26 @@ def test_derived_views():
 def test_dry_form():
     """deep.removals_describe, the gate's dry form: the work directory (views derived) against the served version."""
     import types
+    from exopipe.phase3.config import CFG
     from exopipe.phase3.lib.serve import deep, versions
     S = served_run(f'{TMP}/x/S', rows=[],
-                   sources=[('source_catalogs_V', '23MHz', x, x, [], 'r') for x in ('J1', 'J2')])
+                   sources=[('source_catalogs_V', '23MHz', x, x, [], 'r') for x in ('J1', 'J2')],
+                   queues={'queue_p3s3_V.txt': ['J1_05h_2025-01-01_23MHz']})
     W = derive_run(f'{TMP}/x/W')                 # stale source_catalogs_V: J1 J2 J3; derived: J1 J2
-    old = versions.served, versions.work_path
+    old = versions.served, versions.work_path, CFG.catalog_conform.APPROVED_SERVED_REMOVALS
     versions.served, versions.work_path = (lambda U: types.SimpleNamespace(run=S, vid='v-test')), (lambda U: W)
+    CFG.catalog_conform.APPROVED_SERVED_REMOVALS = ()
     try:
         passed = deep.removals_describe('U')
+        CFG.catalog_conform.APPROVED_SERVED_REMOVALS = (('V/23MHz:J9', RULING),)       # J9 is served by no catalog
+        stale = deep.removals_describe('U')
+        CFG.catalog_conform.APPROVED_SERVED_REMOVALS = ()
+        tq = {t: open(f'{W}/judgements/queue_p3s3_V_{t}.txt').read() for t in ('wb', 'sb')}
+        for t in ('wb', 'sb'):                                                         # J1 left the derived queue
+            write(f'{W}/judgements/queue_p3s3_V_{t}.txt', 'J2_05h_2025-01-01_23MHz\n')
+        unqueued = deep.removals_describe('U')
+        for t, text in tq.items():
+            write(f'{W}/judgements/queue_p3s3_V_{t}.txt', text)
         write(f'{W}/source_catalogs_V_sb/23MHz_sources_survivors.csv', 'source_id,band\nJ11,23MHz\n')  # J2 left
         refused = deep.removals_describe('U')
         versions.work_path = lambda U: f'{TMP}/x/none'
@@ -368,22 +580,71 @@ def test_dry_form():
         versions.served = lambda U: None
         broken, first = deep.removals_describe(S), deep.removals_describe(f'{TMP}/x/no_U')
     finally:
-        versions.served, versions.work_path = old
+        versions.served, versions.work_path, CFG.catalog_conform.APPROVED_SERVED_REMOVALS = old
     check('the dry form refuses as the gate: U exists but serves no version; a served version without '
-          'master_catalog.csv; U absent: not compared (a first publish)',
+          'master_catalog.csv (never "would pass"); U absent: not compared (a first publish)',
+          'the switch would pass' not in ' '.join(broken + nomaster) and
           broken[0].startswith(f'  served removals: WOULD REFUSE THE SWITCH - served_removals_approved: {S} exists but '
                                'serves no version')
           and nomaster[0].startswith('  served removals: WOULD REFUSE THE SWITCH - ') and 'holds no master_catalog.csv'
           in nomaster[0] and first == [f'  served removals: not compared ({TMP}/x/no_U does not exist: a first '
                                        'publish)'], (broken, nomaster, first))
     check('the dry form: the derived views lose nothing - the switch would pass', 'the switch would pass' in passed[0]
-          and 'as the views stage would rebuild them' in passed[0], passed)
-    check('the dry form: a source the derived views lose - WOULD REFUSE THE SWITCH, named with its served panel',
-          'WOULD REFUSE THE SWITCH - 0 rows and 1 sources' in refused[0]
+          and 'as the views stage would rebuild them' in passed[0] and 'WOULD REFUSE' not in passed[0], passed)
+    check('the dry form: a source the derived views lose - WOULD REFUSE THE SWITCH (never "would pass"), named with '
+          'its served panel', refused[0].startswith('  served removals of the work directory ')
+          and 'WOULD REFUSE THE SWITCH - 0 rows and 1 sources and 0 queue entries without an approved entry'
+          in refused[0]
+          and 'the switch would pass' not in refused[0]
           and any(x.startswith('    source V/23MHz:J2 (identity J2) NOT APPROVED: served panel ') for x in refused),
           refused)
+    check('the dry form: a source the derived queue no longer names - WOULD REFUSE THE SWITCH, the queue named',
+          'WOULD REFUSE THE SWITCH - 0 rows and 0 sources and 1 queue entries' in unqueued[0]
+          and 'the switch would pass' not in unqueued[0]
+          and any(x.startswith('    queue queue_p3s3_V.txt: source V/23MHz:J1 (served pages J1_05h_2025-01-01_23MHz) '
+                               'NOT APPROVED: served panel ') for x in unqueued), unqueued)
+    check('the dry form: a stale approval - WOULD REFUSE THE SWITCH, named', '1 stale or mistyped approvals' in stale[0]
+          and 'the switch would pass' not in stale[0]
+          and f'    approval V/23MHz:J9 ({RULING}) STALE OR MISTYPED: neither a served cand_id of master_catalog.csv / '
+          'selected_all.csv nor a served source key - it names nothing the served version serves' in stale, stale)
     check('the dry form without a work directory: not compared, said', none == [f'  served removals: not compared (no '
                                                                              f'work directory {TMP}/x/none)'], none)
+
+
+def test_views_stage_prunes_in_a_snapshot():
+    """deep.views_stage asks the views to prune the band files they no longer write in a snapshot version (marker
+    False, the publish) and never in place (marker True: a parity mirror, as production's heredocs leave them)."""
+    import types
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core.record import Run
+    from exopipe.phase3.lib.serve import common, deep, flow, queues, register, scripts, views
+    U = f'{TMP}/vs/U'
+    os.makedirs(U)
+    got = []
+
+    def view(*a, **k):
+        got.append((a[1], 'multi' if len(a) > 2 else 'single', k.get('prune')))
+        return {'rows': 0, 'dir': U, 'review_dir_changed': [], 'pruned': []}
+    stubs = [(flow, 'excl_note', lambda u, tier=None: None), (views, 'deep_merge_current', lambda U: (True, 'current')),
+             (register, 'set_hold', lambda U, text: ('hold', True)), (views, 'deep_stokes_view', view),
+             (views, 'deep_multi_view', view), (common, 'has_j_line', lambda p: True),
+             (scripts, 'run', lambda *a, **k: types.SimpleNamespace(ok=True, tail=[], reason=None)),
+             (queues, 'deep_multi_queue', lambda U, ST: (f'{U}/q.txt', set(), []))]
+    old = [(o, k, getattr(o, k)) for o, k, _ in stubs]
+    for o, k, v in stubs:
+        setattr(o, k, v)
+    plan = types.SimpleNamespace(U=U, U_src=U, parity=False, label='T', log_path=f'{U}/log', run_name='Run_T',
+                                 pages=[types.SimpleNamespace(kind='single', stokes='V', key='V'),
+                                        types.SimpleNamespace(kind='multi', stokes='I', key='I_multi')])
+    try:
+        for marker in (False, True):
+            deep.views_stage(Run('serve', ['test'], f'{TMP}/vs/rec', CFG, config_sections=None), plan,
+                             {'refused': {}}, marker=marker)
+    finally:
+        for o, k, v in old:
+            setattr(o, k, v)
+    check('the views stage: a snapshot prunes (each view), in place never', got == [
+        ('V', 'single', True), ('I', 'multi', True), ('V', 'single', False), ('I', 'multi', False)], got)
 
 
 def test_config():
@@ -408,8 +669,11 @@ def main():
         test_unchanged()
         test_each_removal_refuses()
         test_approved_and_added()
+        test_members_replaced()
+        test_queues()
         test_files_and_entries()
         test_derived_views()
+        test_views_stage_prunes_in_a_snapshot()
         test_dry_form()
         test_config()
     finally:

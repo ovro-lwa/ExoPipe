@@ -137,6 +137,32 @@ def _rows_n(path):
         return max(0, sum(1 for _ in csv.reader(f)) - 1)
 
 
+def unconverted_refusal(U, label, night=None):
+    """The refusal of the option B all-nights pass on a deep run that is not converted (OPTB_CATALOG_PLAN;
+    incremental_deep FIRST_RUN: the convert comes before the pass), else None. The pass under catalog_conform.MODE
+    'check' (the judge-again, lib/catalog/conform_check) whose output ``U`` (the run directory cli resolved:
+    versions.writer_out) is a run that serve --tier deep converts (versions.convertible: a versions root or writer lock
+    beside it, or a run in the deep served-run root) - its pointer was never made, so the pass would rewrite the served
+    run in place while its pages read it. Not refused: a night pass (``night``: its own night directory), a pass under
+    MODE 'remove' (production's in-place pass, its parity), a run no serve converts (a test or parity --out), and the
+    work directory of a converted run (cli's --out of a pointer): no versions root or lock lies beside it, so it is not
+    convertible."""
+    from exopipe.phase3.lib.catalog import conform_check as CC
+    from exopipe.phase3.lib.serve import versions
+    if night:
+        return None
+    try:
+        if CC.conform_mode() != 'check':
+            return None
+    except RuntimeError:
+        return None                 # an unknown mode refuses at the first unit (first_unit_gates)
+    if not versions.convertible(U):
+        return None
+    from exopipe.phase3.lib.serve import deep as serve_deep       # its words, the serve's (deep.CONVERT_FIRST)
+    return (f'the all-nights deep pass (catalog_conform.MODE \'check\', option B) writes {U}, a deep run that is not '
+            f'converted - ' + serve_deep.CONVERT_FIRST.format(label=label))
+
+
 class DeepRun:
     """One invocation of the deep chain over a selected stage range."""
 
@@ -1663,6 +1689,9 @@ class DeepRun:
     # the chain
     # =================================================================================================================
     def execute(self):
+        why = unconverted_refusal(self.U, self.label, self.night)
+        if why:
+            raise Refusal(why + ' - nothing done')
         lock_stages = {'preflight', 'conform', 'fork'}
         if lock_stages & set(self.stages):
             self.take_lock()
@@ -1707,6 +1736,9 @@ class DeepRun:
         p(f'exopipe3 catalog --tier deep --run {self.label}: DRY RUN (nothing written, nothing run)')
         p(f'  run dir (--out) {self.U}  [{"PRODUCTION root: writes refused while paths.PRODUCTION_WRITES is False" if self.prod and not c.paths.PRODUCTION_WRITES else ("production" if self.prod else "non-production: side effects redirected under --out")}]')
         p(f'  stages {",".join(self.stages)}  (default range ends at {c.catalog.DEEP_DEFAULT_UNTIL}; forced runs between fork and union)')
+        why = unconverted_refusal(self.U, self.label, self.night)
+        if why:
+            p(f'  WOULD REFUSE: {why}')
         p(f'  in-place modules {self.ops}  python {self.py}  host {self.host}')
         res = self.compute_binding()
         bad = [r for r in res if not r['ok']]

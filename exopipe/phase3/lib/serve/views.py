@@ -9,6 +9,9 @@ union's review_dir column is written by `pages` (merge stage) and only READ here
                                        view's OWN Stokes index (the D9 residual; config serve.DEEP_VIEW_REVIEW_DIR)
   deep_multi_view(U, S, keep)          p3s3_serve_multiples.sh:86-131 (PYQ, fork branch): fork survivors of the queued
                                        sources, review_dir from the fork page indexes, members/master merged, indexes copied
+  Both deep views: write=False builds the view in memory only (returned as 'files'; the served-removals gate's dry
+  form, served_removals.derived_views); prune=True (a snapshot version's views stage) removes the view's files of
+  the kinds it writes that this build did not write, so a vanished band is not served from an earlier build's file
   sublst_union(U)                      sublst_serve.sh:34-51 (PYU): the sb + wb survivors of both Stokes with a 'stokes'
                                        column; a row whose stokes is not its tier's REFUSES (G5)
   sublst_stokes_view(U, S)             sublst_serve.sh:75-109 (PYV): one row per (J-name, band) of the Stokes; refuses a
@@ -17,6 +20,7 @@ union's review_dir column is written by `pages` (merge stage) and only READ here
                                        multi-integration queue
 """
 import csv
+import fnmatch
 import glob
 import os
 import shutil
@@ -38,6 +42,17 @@ def _write(out, fieldnames, rows, **kw):
         w = csv.DictWriter(f, fieldnames=fieldnames, **kw)
         w.writeheader()
         w.writerows(rows)
+
+
+def _prune(V, kept, patterns):
+    """Remove the files of the view directory ``V`` whose name matches one of ``patterns`` (fnmatch) and that this build
+    did not write (``kept``): a band the build no longer writes is not served from an earlier build's file. Returns the
+    names removed. The deep views prune in a snapshot version only (their ``prune``, deep.views_stage): production's
+    heredocs leave them, and a parity view keeps them as production does."""
+    gone = sorted(f for f in os.listdir(V) if f not in kept and any(fnmatch.fnmatch(f, p) for p in patterns))
+    for f in gone:
+        os.remove(os.path.join(V, f))
+    return gone
 
 
 def pages_merge_env(tier):
@@ -119,11 +134,16 @@ def own_stokes_review_dirs(U, ST):
     return resolve
 
 
-def deep_stokes_view(U, ST, review_dir='union'):
-    """Write <U>/source_catalogs_<ST>/. Returns {'rows': n, 'review_dir_changed': [(source_id, band, old, new)]}."""
+def deep_stokes_view(U, ST, review_dir='union', write=True, prune=False):
+    """Write <U>/source_catalogs_<ST>/. Returns {'rows': n, 'review_dir_changed': [(source_id, band, old, new)], 'dir',
+    'files': {name: rows} (the survivors, members and master files the view holds), 'pruned': [names removed]}.
+    ``write`` False: nothing written, the files only returned (the read-only mode: the served-removals gate's dry form,
+    served_removals.derived_views). ``prune``: the view's files of the kinds this builds that it did not write are
+    removed (_prune)."""
     S = _S()
     V = f'{U}/source_catalogs_{ST}'
-    os.makedirs(V, exist_ok=True)
+    if write:
+        os.makedirs(V, exist_ok=True)
     tiers = [f'{U}/source_catalogs_{ST}_{t}' for t in S.DEEP_SINGLES_TIERS]
     keep = set()
     for d in tiers:
@@ -133,7 +153,7 @@ def deep_stokes_view(U, ST, review_dir='union'):
     resolve = own_stokes_review_dirs(U, ST) if review_dir == 'own-stokes' else None
     if review_dir not in ('union', 'own-stokes'):
         raise Refusal(f'serve.DEEP_VIEW_REVIEW_DIR={review_dir!r}: expected union or own-stokes')
-    n, changed = 0, []
+    n, changed, files = 0, [], {}
     for p in glob.glob(f'{U}/source_catalogs/*_sources_survivors.csv'):
         rr = list(csv.DictReader(open(p)))
         if rr and 'stokes' not in rr[0]:
@@ -148,10 +168,12 @@ def deep_stokes_view(U, ST, review_dir='union'):
                     r['review_dir'] = new
         out = f'{V}/{os.path.basename(p)}'
         if not rows:
-            if os.path.exists(out):
+            if write and os.path.exists(out):
                 os.remove(out)
             continue
-        _write(out, list(rows[0].keys()), rows)
+        files[os.path.basename(p)] = rows
+        if write:
+            _write(out, list(rows[0].keys()), rows)
         n += len(rows)
     for kind in ('source_members', 'sources_master'):
         seen = {}
@@ -165,18 +187,28 @@ def deep_stokes_view(U, ST, review_dir='union'):
                     hdr = hdr or list(r.keys())
                     rows.append(r)
             if hdr:
-                _write(f'{V}/{name}', hdr, rows, extrasaction='ignore')
-    for p in glob.glob(f'{U}/source_catalogs/*_pages_index_{ST}.csv'):
-        shutil.copy2(p, f'{V}/{os.path.basename(p)}')
-    return {'rows': n, 'review_dir_changed': changed, 'dir': V}
+                files[name] = rows
+                if write:
+                    _write(f'{V}/{name}', hdr, rows, extrasaction='ignore')
+    pruned = []
+    if write:
+        idx = [os.path.basename(p) for p in glob.glob(f'{U}/source_catalogs/*_pages_index_{ST}.csv')]
+        for x in idx:
+            shutil.copy2(f'{U}/source_catalogs/{x}', f'{V}/{x}')
+        if prune:
+            pruned = _prune(V, set(files) | set(idx), ('*_sources_survivors.csv', '*_source_members.csv',
+                                                       '*_sources_master.csv', f'*_pages_index_{ST}.csv'))
+    return {'rows': n, 'review_dir_changed': changed, 'dir': V, 'files': files, 'pruned': pruned}
 
 
-def deep_multi_view(U, ST, keep):
-    """Write <U>/views/source_catalogs_<ST>_multi/ (fork mode). Returns {'rows': n, 'dir': V}."""
+def deep_multi_view(U, ST, keep, write=True, prune=False):
+    """Write <U>/views/source_catalogs_<ST>_multi/ (fork mode). Returns {'rows': n, 'dir': V, 'files': {name: rows},
+    'pruned': [names removed]}; ``write`` and ``prune`` as deep_stokes_view's."""
     S = _S()
     V = f'{U}/views/source_catalogs_{ST}_multi'
-    os.makedirs(V, exist_ok=True)
-    n = 0
+    if write:
+        os.makedirs(V, exist_ok=True)
+    n, files = 0, {}
     fdirs = [f'{U}/source_catalogs_{ST}_{ft}' for ft in S.DEEP_FORK_TIERS]
     src_files = sorted(sum((glob.glob(f'{d}/*_sources_survivors.csv') for d in fdirs), []))
     rd_exact, rd_bbd, rd_bb = {}, {}, {}
@@ -198,11 +230,14 @@ def deep_multi_view(U, ST, keep):
                                or rd_bbd.get((r['source_id'], r['band'], r.get('best_date', '')))
                                or rd_bb.get((r['source_id'], r['band'])) or r.get('review_dir', ''))
         out = f'{V}/{os.path.basename(p)}'
-        if not rows:
-            if os.path.exists(out):
+        if not rows:                    # of two files of one name the later decides, an empty one too
+            files.pop(os.path.basename(p), None)
+            if write and os.path.exists(out):
                 os.remove(out)
             continue
-        _write(out, list(rows[0].keys()), rows)
+        files[os.path.basename(p)] = rows
+        if write:
+            _write(out, list(rows[0].keys()), rows)
         n += len(rows)
     for kind in ('source_members', 'sources_master'):
         seen_f = {}
@@ -217,10 +252,18 @@ def deep_multi_view(U, ST, keep):
                         hdr = hdr or list(r.keys())
                         rows.append(r)
             if hdr:
-                _write(f'{V}/{name}', hdr, rows, extrasaction='ignore')
-    for p in glob.glob(f'{U}/source_catalogs/*_pages_index_{ST}_f*.csv'):
-        shutil.copy2(p, f'{V}/{os.path.basename(p)}')
-    return {'rows': n, 'dir': V}
+                files[name] = rows
+                if write:
+                    _write(f'{V}/{name}', hdr, rows, extrasaction='ignore')
+    pruned = []
+    if write:
+        idx = [os.path.basename(p) for p in glob.glob(f'{U}/source_catalogs/*_pages_index_{ST}_f*.csv')]
+        for x in idx:
+            shutil.copy2(f'{U}/source_catalogs/{x}', f'{V}/{x}')
+        if prune:
+            pruned = _prune(V, set(files) | set(idx), ('*_sources_survivors.csv', '*_source_members.csv',
+                                                       '*_sources_master.csv', f'*_pages_index_{ST}_f*.csv'))
+    return {'rows': n, 'dir': V, 'files': files, 'pruned': pruned}
 
 
 # ---- sub-LST ----------------------------------------------------------------------------------------------------------

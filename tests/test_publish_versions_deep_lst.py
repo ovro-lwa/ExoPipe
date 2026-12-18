@@ -752,6 +752,7 @@ def test_deep():
     for name in ('master_catalog.csv', 'selected_all.csv'):
         write(f'{real}/{name}', 'cand_id\nVD_0\n')
     write(f'{real}/source_catalogs_V/23MHz_sources_survivors.csv', 'source_id\nJ1\n')
+    write(f'{real}/source_catalogs_I/README.txt', 'no Stokes I source in this stand-in\n')   # a served run holds both
     U = f'{d}/served/Run_P3SX'
     os.makedirs(os.path.dirname(U))
     os.symlink(real, U)
@@ -772,7 +773,7 @@ def test_deep():
     def views(run, p, state, marker=True):
         calls.append(('views', p.U, marker))
         if not hooks.get('no_queue'):
-            write(f'{p.U}/judgements/queue_p3s3_V.txt', 'J1\n')
+            write(f'{p.U}/judgements/queue_p3s3_V.txt', hooks.get('queue', 'J1_05h_2025-01-01_23MHz\n'))  # page id
             write(f'{p.U}/source_catalogs_V/23MHz_sources_survivors.csv', 'source_id\nJ1\n')
         if hooks.get('views'):
             return hooks.pop('views')(run, p)
@@ -796,9 +797,36 @@ def test_deep():
                  f'{R}/page_index/manifest.json') else 'no index'), (deep, 'views_stage', views),
              (flow, 'test_stage', test_stage), (flow, 'start_stage', start),
              (flow, 'hub_stage', lambda run, p, s: calls.append(('hub',))),
-             (flow, 'verify_stage', lambda run, p: calls.append(('verify',)))]
+             (flow, 'verify_stage', lambda run, p: calls.append(('verify',))),
+             # production's approvals name rows this stand-in does not serve: stale there (the gate refuses them)
+             (CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', ())]
     default = [s for s in deep.STAGES if s not in deep.DEFAULT_OFF]
     with patch(*stubs):
+        # THE DEEP TIER PUBLISHES ONLY THROUGH VERSIONS: a production (non-parity) serve of the unconverted run refuses,
+        # naming the convert, nothing done; the dry form says so; a parity serve runs in place as before
+        before = sorted(os.listdir(real))
+        why = refuses(serve, default)
+        check('a non-parity serve of an unconverted deep run: REFUSED (convert first), nothing done', why
+              and f'{U} is not a versioned run: the deep tier publishes only through versions - convert first: '
+              'exopipe3 serve --tier deep --run TEST --stages convert; without it the pass rewrites the served run in '
+              'place; nothing done' in why and not calls and os.readlink(U) == real
+              and sorted(os.listdir(real)) == before
+              and not versions.all_versions(U), (why, calls))
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                deep.describe(types.SimpleNamespace(**dict(vars(plan), pages=[])), default, args)
+        except Exception as e:                      # noqa: BLE001 - reported by the check
+            buf.write(f'describe raised {type(e).__name__}: {e}')
+        check('its dry form: WOULD REFUSE, convert first', f'  WOULD REFUSE: {U} is not a versioned run - convert '
+              'first: exopipe3 serve --tier deep --run TEST' in buf.getvalue(), buf.getvalue())
+        ran = []
+        with patch((deep, 'in_place', lambda a, r, p, st: ran.append((p.parity, list(st))))):
+            why = refuses(serve, default)
+            with patch((plan, 'parity', True)):
+                serve(default)
+        check('the refusal comes before the in-place stages; a parity serve of the unconverted run runs them in place '
+              'as before', why and 'convert first' in why and ran == [(True, default)], (why, ran))
         # a writer step started before the conversion (on the legacy run, no versions root yet) blocks it
         wp = writer_step(U, 4)
         ln = line_with(wp.stdout, 'LOCKED')
@@ -913,9 +941,10 @@ def test_deep():
         write(f'{W}/selected_all.csv', 'cand_id\nVD_0\nVD_1\nVD_2\n')
         # the pass's union and singles tier of J1, from which the dry form derives the view the stub writes
         gin = [f'{W}/source_catalogs/23MHz_sources_survivors.csv',
-               f'{W}/source_catalogs_V_wb/23MHz_sources_survivors.csv']
+               f'{W}/source_catalogs_V_wb/23MHz_sources_survivors.csv', f'{W}/judgements/queue_p3s3_V_wb.txt']
         write(gin[0], 'source_id,band,stokes\nJ1,23MHz,V\n')
         write(gin[1], 'source_id,band\nJ1,23MHz\n')
+        write(gin[2], 'J1_05h_2025-01-01_23MHz\n')        # its tier queue, from which the dry form derives the queue
         run = serve(default)
         gcur = versions.served(U)
         check('the served-removals gate: rows added pass, three rows served', read(f'{U}/master_catalog.csv').split()
@@ -953,6 +982,17 @@ def test_deep():
               and read(f'{U}/master_catalog.csv').split() == ['cand_id', 'VD_0', 'VD_1']
               and 'row VD_2 (master_catalog.csv and selected_all.csv) approved (R-TEST-GATE)' in '\n'.join(sw.notes)
               and 'each approved' in str(sw.meta.get('served_removals')), (dry, sw.status, sw.reason, sw.notes[-1:]))
+        # a served queue's source the new queue no longer names (its catalog source kept): refused at the seal, named
+        gq, gn = versions.served(U), len(versions.all_versions(U))
+        hooks['queue'] = 'J2_05h_2025-01-01_23MHz\n'
+        run = serve(default)
+        hooks.pop('queue')
+        sw = [x for x in run.units if x.name == 'deep_Run_P3SX_switch'][0]
+        check('a source the served queue names that the new queue drops: the switch refused at the seal, the queue and '
+              'the served page named, the snapshot discarded, U unchanged', sw.status == 'refused'
+              and '  queue queue_p3s3_V.txt: source V/23MHz:J1 (served pages J1_05h_2025-01-01_23MHz) NOT APPROVED'
+              in (sw.reason or '') and versions.served(U).vid == gq.vid and len(versions.all_versions(U)) == gn,
+              (sw.status, (sw.reason or '')[:600]))
         for p in gin:
             os.remove(p)
             if not os.listdir(os.path.dirname(p)):
@@ -991,6 +1031,7 @@ def test_deep():
         for name in ('master_catalog.csv', 'selected_all.csv'):          # what the served-removals gate compares
             write(os.path.join(other.run, name), 'cand_id\nVD_0\n')
         write(os.path.join(other.run, 'source_catalogs_V/23MHz_sources_survivors.csv'), 'source_id\nJ1\n')
+        write(os.path.join(other.run, 'source_catalogs_I/README.txt'), 'no Stokes I source\n')
         orec = versions.seal(other, note='another serve')
 
         def switch_away(run, p):
@@ -1011,6 +1052,20 @@ def test_deep():
               '(served_removals_approved), the snapshot discarded, U unchanged',
               any(x.status == 'refused' and 'holds no master_catalog.csv' in (x.reason or '') for x in run.units)
               and versions.served(U).vid == bare.vid and len(versions.all_versions(U)) == nb,
+              [(x.name, x.status, (x.reason or '')[:160]) for x in run.units])
+        # U serving a version without source_catalogs_I (its rows and V sources there): the gate refuses, never "nothing
+        # of it served"
+        noI = versions.begin(U, note='a version without source_catalogs_I')
+        for name in ('master_catalog.csv', 'selected_all.csv'):
+            write(os.path.join(noI.run, name), 'cand_id\nVD_0\n')
+        write(os.path.join(noI.run, 'source_catalogs_V/23MHz_sources_survivors.csv'), 'source_id\nJ1\n')
+        versions.switch(U, noI, note='noI', record=versions.seal(noI, note='noI'))
+        nb = len(versions.all_versions(U))
+        run = serve(default)
+        check('U serving a version without source_catalogs_I: the switch refuses at the seal, the snapshot discarded, '
+              'U unchanged', any(x.status == 'refused' and 'holds no source_catalogs_I - a served version is compared '
+                               'whole' in (x.reason or '') for x in run.units)
+              and versions.served(U).vid == noI.vid and len(versions.all_versions(U)) == nb,
               [(x.name, x.status, (x.reason or '')[:160]) for x in run.units])
         versions.switch(U, v2, note='back')
         # a failed catch-up after the switch is owed; the next serve completes it first
