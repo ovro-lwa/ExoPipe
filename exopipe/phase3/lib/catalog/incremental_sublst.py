@@ -11,7 +11,8 @@ plan/PER_HOUR_GAP_DESIGNS_20261111.md.
 One invocation takes ONE item; --out is the night's own directory (default catalog_sublst.NIGHT_DIR). Units, in order (the
 first that does not end done stops the item):
   <LST>_<arm>.frozen-state   THE GATE. It refuses (exit 2) unless the frozen state the night stands on exists, and writes
-        what it found to <night directory>/frozen_state.json:
+        what it found to <night directory>/frozen_state.json, with the run's id (run_id: the night pass's F4 pool reads
+        the appended nights from it only in that run):
         I-G1  catalog_grouping.GROUPING is 'design-b' (the builder's frozen statistics exist only under it);
         I-G2  the latest grouping run of each Stokes in the 10-minute grouping directory (--sublst-grouping, default
               catalog_grouping.SUBLST_DIR) is done and its table unchanged (grouping_stage.recorded_inputs);
@@ -770,7 +771,9 @@ def run(args, run, epochs):
         start, why, stood = resume_point(run, unit, out, grouped) if run.resume else (TS.NIGHT_DEFAULT[0], 'no --resume', [])
         u.meta['resume'] = dict(start=start, why=why, standing=[s for s, _w in stood], grouped=grouped)
         p = os.path.join(out, GATE_RECORD)
-        rec.atomic_write_json(p, st)
+        # the run's id: the night pass's F4 pool (tier_sublst.night_pool_sources) takes the appended nights from this
+        # record only in the run whose gate wrote it, so a night pass run by hand never reuses an older gate's list
+        rec.atomic_write_json(p, dict(st, run_id=run.run_id, gate_unit=u.name))
         u.meta['frozen_state'] = dict(frozen_from=st['frozen_from'], grouping_dir=st['grouping_dir'], scope=st['scope'],
                                       nights_before=len(st['nights_before']))
         u.add_output(p, 'night_frozen_state')

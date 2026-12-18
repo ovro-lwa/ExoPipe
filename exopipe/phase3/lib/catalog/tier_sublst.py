@@ -1872,18 +1872,23 @@ def night_pool_sources(ctx):
     recorded_inputs checks the table's sha1). On a first pass every appended night is an earlier one; an item run again
     runs its gate again first, so a pass run again also pools the nights appended after it. REFUSES when the gate
     record is missing or unreadable, or is not this pass's (its hour, night, night directory, all-nights directory or
-    grouping directory differ, or its grouping holds another all-nights directory of the hour): a night pass is run by
-    its item (catalog --tier sublst --incremental), whose gate writes the record."""
+    grouping directory differ, or its grouping holds another all-nights directory of the hour), or was not written by
+    this run's gate (its run_id is not this run's: review of #282, so a night pass run by hand cannot quietly reuse an
+    older gate's list of nights): a night pass is run by its item (catalog --tier sublst --incremental), whose gate
+    writes the record in the same run."""
     from exopipe.phase3.lib.catalog import incremental_sublst as IS
     U, F = ctx.U, ctx.frozen_from
     real = os.path.realpath
     p = os.path.join(U, IS.GATE_RECORD)
+    mine = getattr(getattr(ctx, 'run', None), 'run_id', None)
+    if not mine:
+        refuse(f'{F4N}: this run has no run id, so the item\'s gate record {p} cannot be tied to it - REFUSED')
     try:
         with open(p) as f:
             st = json.load(f)
         nd = [(str(L), str(D)) for L, D in st['nights_before']]
         hours = {str(k): v for k, v in st['hours'].items()}
-        claim = dict(hour=(st['lst'], ctx.lst), night=(st['night'], ctx.night),
+        claim = dict(run=(st.get('run_id'), mine), hour=(st['lst'], ctx.lst), night=(st['night'], ctx.night),
                      night_dir=(real(st['night_dir']), real(U)), frozen_from=(real(st['frozen_from']), real(F)),
                      grouping_dir=(real(st['grouping_dir']), real(ctx.grouping_dir)),
                      grouping_hour=(real(hours.get(ctx.lst) or ''), real(F)))
@@ -1893,7 +1898,9 @@ def night_pool_sources(ctx):
                f'whose gate writes it under the items\' lock) - REFUSED')
     bad = [f'{k} {have!r} (this pass: {want!r})' for k, (have, want) in claim.items() if have != want]
     if bad:
-        refuse(f'{F4N}: the item\'s gate record {p} is not this night pass\'s: {"; ".join(bad)} - REFUSED')
+        refuse(f'{F4N}: the item\'s gate record {p} is not this night pass\'s: {"; ".join(bad)} - REFUSED (the gate '
+               f'of the item\'s own run writes it, catalog --tier sublst --incremental; a night pass run by hand, or a '
+               f'record of an earlier run, is not taken)')
     nights = {}
     for L, D in nd:
         if L == ctx.lst and real(D) != real(U):
@@ -1928,13 +1935,16 @@ def pass_catalog_refusal(rec, ids):
     where that catalog is at hand (review of #280): the rows its fit wrote are the cand_ids of the pass's
     master_catalog.csv beside the record plus those the gates after the fit removed (FIT_REMOVED; production's 24
     all-nights directories and its night directories hold exactly that, 2026-12-18). The record's cand_ids must be that
-    set (a record of another catalog, stale or extra, counts rows that are not the pass's). Without master_catalog.csv
-    beside the record nothing is compared. None, or the reason (a removal file that is missing beside the catalog counts
-    as no row removed, so a mismatch names it)."""
+    set (a record of another catalog, stale or extra, counts rows that are not the pass's). No master_catalog.csv beside
+    the record is a reason too (review of #282: nothing could be compared; every pass whose fit record is pooled wrote
+    its catalog before its fit, and production's 24 all-nights directories and its night directories hold one beside
+    every record, 2026-12-18). None, or the reason (a removal file that is missing beside the catalog counts as no row
+    removed, so a mismatch names it)."""
     d = os.path.dirname(rec)
     cat = os.path.join(d, 'master_catalog.csv')
     if not os.path.isfile(cat):
-        return None
+        return (f'{F4N}: no master_catalog.csv beside {rec}: the record cannot be compared with its pass\'s catalog '
+                f'(every pass writes its catalog before its fit) - REFUSED')
     want, absent = set(_cand_ids(cat)), []
     for n in FIT_REMOVED:
         q = os.path.join(d, n)

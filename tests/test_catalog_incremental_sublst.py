@@ -772,6 +772,9 @@ def test_a_retried_item_resumes_at_its_first_unit_that_does_not_stand():
         _a, r, rc, txt = _run(out, argv + ['--resume'])
     st = [(x.name.split('.')[-1], x.status) for x in r.units]
     assert st[0] == ('frozen-state', 'done') and st[-1] == ('build', 'refused') and ('group', 'skipped-valid') in st, st
+    with open(os.path.join(out, INC.GATE_RECORD)) as f:            # review of #282: the gate record names its run
+        gr = json.load(f)
+    assert (gr['run_id'], gr['gate_unit']) == (r.run_id, f'{u}.{INC.STAGE_GATE}'), (gr.get('run_id'), r.run_id)
     assert record.load_record(out, 'catalog', f'{u}.group')['status'] == 'done'
 
 
