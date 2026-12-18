@@ -360,20 +360,25 @@ def code_env(c):
 # records name the pinned file, core.legacy.run's record_as), so there is no silent code split: a byte-identical copy
 # in a private temporary directory on node-local disk runs it.
 PREP_WRAPPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wraps', 'prep_catalog.py')
-NETWORK_FS = ('lustre', 'nfs', 'nfs4', 'cifs', 'smb3', 'gpfs', 'beegfs', 'ceph')     # not node-local disk
+# node-local disk: the copy's filesystem must be one of these, any other (Lustre, NFS, an unknown type) refuses - an
+# allow-list, not a list of network filesystems (review of v2 PR 281)
+LOCAL_FS = ('xfs', 'ext4', 'tmpfs', 'zfs', 'btrfs')
+MOUNTS = '/proc/self/mounts'
+_MOUNT_ESCAPE = re.compile(r'\\([0-7]{3})')       # a mount point's \040 (space), \011, \012, \134 (the kernel's)
 
 
-def fs_type(path):
-    """The filesystem type of ``path``: the longest mount point of /proc/self/mounts above its real path ('' when
-    unknown)."""
+def fs_type(path, mounts=None):
+    """The filesystem type of ``path``: the longest mount point of ``mounts`` (MOUNTS, /proc/self/mounts) above its
+    real path ('' when unknown). A mount point's octal escapes (\\040 space, \\011 tab, \\012 newline, \\134 backslash)
+    are read back to their characters."""
     real, best, typ = os.path.realpath(path), '', ''
     try:
-        with open('/proc/self/mounts') as f:
+        with open(mounts or MOUNTS) as f:
             for ln in f:
                 parts = ln.split()
                 if len(parts) < 3:
                     continue
-                mp = parts[1].replace('\\040', ' ')
+                mp = _MOUNT_ESCAPE.sub(lambda m: chr(int(m.group(1), 8)), parts[1])
                 if (real == mp or real.startswith(mp.rstrip('/') + '/')) and len(mp) >= len(best):
                     best, typ = mp, parts[2]
     except OSError:
@@ -400,9 +405,11 @@ def _write_copy(src, dst):
 def prep_wrapper_copy(u):
     """Yields the path of a byte-identical copy of PREP_WRAPPER in a private temporary directory (tempfile.mkdtemp:
     mode 0700) on node-local disk, removed on exit whatever the launch did. REFUSES before any launch when the copy's
-    real path lies under a live code root (live_code_roots), its filesystem is a network one (NETWORK_FS: Lustre is not
-    node-local), or its sha1 differs from the pinned file's. Records meta.prep_wrapper: the pinned path, its sha1, the
-    copy's path and filesystem."""
+    real path lies under a live code root (live_code_roots), its filesystem is not one of LOCAL_FS (Lustre is not
+    node-local; an unknown type refuses too), or its sha1 differs from the pinned file's. Records meta.prep_wrapper:
+    the pinned path, its sha1, the copy's path and filesystem. The copy's path names where the launch ran from: it is
+    deleted on exit, never a file to read again (so are the argv core.legacy.run records and the ===== header of the
+    log, which name the pinned path beside it); the pinned path is the code."""
     d = tempfile.mkdtemp(prefix='exopipe3_pages_prep_wrapper_')
     try:
         copy = os.path.join(d, os.path.basename(PREP_WRAPPER))
@@ -412,9 +419,9 @@ def prep_wrapper_copy(u):
         if live:
             raise common.Refusal(f'the prep wrapper\'s copy {real} lies under the live code root {live[0]}: the '
                                  f'frozen-code guard would refuse it - set TMPDIR to node-local disk - REFUSED')
-        if fs in NETWORK_FS:
-            raise common.Refusal(f'the prep wrapper\'s copy {real} is on a {fs} filesystem, not node-local disk - set '
-                                 f'TMPDIR to node-local disk - REFUSED')
+        if fs not in LOCAL_FS:
+            raise common.Refusal(f'the prep wrapper\'s copy {real} is on a {fs or "unknown"} filesystem, not '
+                                 f'node-local disk ({", ".join(LOCAL_FS)}) - set TMPDIR to node-local disk - REFUSED')
         pin, got = (common.sha1_file(p, 40) for p in (PREP_WRAPPER, copy))
         if got != pin:
             raise common.Refusal(f'the prep wrapper\'s copy {copy} (sha1 {got}) is not byte-identical to the pinned '

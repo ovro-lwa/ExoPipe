@@ -25,10 +25,15 @@ and installs it in a fake frozen tree with a MANIFEST.sha256.
                          is gone after; meta.prep_wrapper names the pinned file, its sha1 and the copy; meta.legacy_code
                          and this process's code fingerprint name the pinned file, never the copy (no 'missing'); the
                          guard still refuses an import from a live root in the copy's run; a refusal of the wrapper
-                         (missing environment) also removes the copy
+                         (missing environment) also removes the copy; the result's fingerprint names the pinned file
+                         too, with and without a unit; the log's ===== header and meta.legacy_calls name the pinned
+                         file beside the deleted copy (review of PR 281)
   test_copy_refusals     prep_wrapper_copy REFUSES, launching nothing and removing its directory: a copy whose sha1
-                         differs, a copy under a live code root, a copy on a network file system; core.legacy.run's
-                         record_as REFUSES a target that is not a byte-identical copy (no child started)
+                         differs, a copy under a live code root, a copy on a filesystem not in LOCAL_FS (Lustre, NFS,
+                         an unknown type: an allow-list); core.legacy.run's record_as REFUSES a target that is not a
+                         byte-identical copy (no child started)
+  test_fs_type           fs_type reads a mount point's octal escapes (\\040, \\011, \\012, \\134) back to their
+                         characters, and takes the longest mount point above the path
 
 Data-free. Path redirects (tempfile.tempdir, the site interpreter) are made by an autouse fixture under pytest and by
 main() as a script, each asserting the scratch lies under TMPDIR; scratch removed at the end.
@@ -198,8 +203,16 @@ def test_new_launch():
     assert m['pinned'] == TS.PREP_WRAPPER and m['sha1'] == sha1(TS.PREP_WRAPPER), m
     assert os.path.basename(m['copy']) == 'prep_catalog.py' and _under(m['copy'], tempfile.gettempdir()), m
     assert not os.path.lexists(m['copy']) and not os.path.lexists(os.path.dirname(m['copy'])) and not copies_left()
-    assert m['filesystem'] not in TS.NETWORK_FS, m
+    assert m['filesystem'] in TS.LOCAL_FS, m
     assert res.argv[1] == m['copy'] and res.argv[2:] == [script, 'B', out], res.argv
+    # the argv that ran names the deleted copy; the header and the call's record name the pinned file beside it
+    head = [ln for ln in text.splitlines() if ln.startswith('===== ')]
+    assert len(head) == 1 and m['copy'] in head[0], head
+    note = f'(the script is a byte-identical copy of {TS.PREP_WRAPPER}, deleted after the launch)'
+    assert head[0].endswith(note), head
+    calls = u.meta['legacy_calls']
+    assert len(calls) == 1 and calls[0]['argv'] == res.argv and calls[0]['record_as'] == TS.PREP_WRAPPER, calls
+    assert not [k for k in res.fingerprint if _under(k, TMP) and k != script], res.fingerprint
     lc = u.meta['legacy_code']
     assert lc.get(TS.PREP_WRAPPER) == sha1(TS.PREP_WRAPPER)[:12], lc
     assert not [k for k in lc if _under(k, TMP) and k != script], lc
@@ -229,6 +242,26 @@ def test_new_launch():
     assert not os.path.lexists(u3.meta['prep_wrapper']['copy']) and not copies_left()
     assert u3.meta['legacy_code'].get(TS.PREP_WRAPPER) == sha1(TS.PREP_WRAPPER)[:12], u3.meta['legacy_code']
     assert not [k for k in u3.meta['legacy_code'] if _under(k, TMP) and k != script], u3.meta['legacy_code']
+    # the wrapper exited before it handed over, so the child's main script at exit is the copy: the RESULT's
+    # fingerprint names the pinned file too (renamed before the result is built; review of PR 281)
+    assert res.fingerprint.get(TS.PREP_WRAPPER) == sha1(TS.PREP_WRAPPER)[:12], res.fingerprint
+    assert not [k for k in res.fingerprint if _under(k, TMP)], res.fingerprint
+
+    # without a unit, the same early exit: the result's fingerprint names the pinned file all the same
+    log4 = os.path.join(out, 'logs', 'prep_nounit.log')
+    d = tempfile.mkdtemp(prefix='nounit_', dir=TMP)
+    try:
+        copy = os.path.join(d, 'prep_catalog.py')
+        shutil.copyfile(TS.PREP_WRAPPER, copy)
+        res = legacy.run(copy, [script, 'B', out], env=env3, cwd=out, log=log4, record_as=TS.PREP_WRAPPER)
+    finally:
+        shutil.rmtree(d)
+    assert res.refused and 'PAGES-PREP REFUSING' in open(log4).read(), open(log4).read()[-2000:]
+    assert res.fingerprint.get(TS.PREP_WRAPPER) == sha1(TS.PREP_WRAPPER)[:12], res.fingerprint
+    assert not [k for k in res.fingerprint if _under(k, TMP)], res.fingerprint
+    legacy.run(script, ['B', out], env=env, cwd=out, log=os.path.join(out, 'plain.log'))     # no record_as: no note
+    plain = [ln for ln in open(os.path.join(out, 'plain.log')).read().splitlines() if ln.startswith('===== ')]
+    assert len(plain) == 1 and 'byte-identical copy' not in plain[0], plain
 
 
 def refused(fn, *words):
@@ -257,12 +290,22 @@ def test_copy_refusals():
     finally:
         TS._write_copy = real_write
     assert not launched and not copies_left()
-    try:
-        TS.fs_type = lambda p: 'lustre'
-        refused(lambda: attempt(unit()), 'is on a lustre filesystem, not node-local disk')
-    finally:
-        TS.fs_type = real_fs
-    assert not launched and not copies_left()
+    for fs, says in (('lustre', 'lustre'), ('nfs4', 'nfs4'), ('fuse.sshfs', 'fuse.sshfs'), ('', 'unknown')):
+        try:
+            TS.fs_type = lambda p, mounts=None, fs=fs: fs
+            refused(lambda: attempt(unit()), f'is on a {says} filesystem, not node-local disk (xfs, ext4, tmpfs, zfs, '
+                                             f'btrfs)')
+        finally:
+            TS.fs_type = real_fs
+        assert not launched and not copies_left()
+    for fs in TS.LOCAL_FS:
+        try:
+            TS.fs_type = lambda p, mounts=None, fs=fs: fs
+            attempt(unit())
+        finally:
+            TS.fs_type = real_fs
+    assert launched == [1] * len(TS.LOCAL_FS) and not copies_left(), launched
+    launched.clear()
     site = common.CFG().site
     saved = site.LEGACY_CODE_ROOTS
     try:
@@ -276,7 +319,7 @@ def test_copy_refusals():
                for r in common.CFG().site.LEGACY_CODE_ROOTS or ()), TS.live_code_roots()
     if os.path.isdir('/lustre/gh/main'):
         assert TS.fs_type('/lustre/gh/main') == 'lustre'
-    assert TS.fs_type(tempfile.gettempdir()) not in TS.NETWORK_FS
+    assert TS.fs_type(tempfile.gettempdir()) in TS.LOCAL_FS
 
     # core.legacy.run's record_as: a target that is not a byte-identical copy is refused before any child starts
     other = os.path.join(TMP, 'other.py')
@@ -286,6 +329,32 @@ def test_copy_refusals():
     refused(lambda: legacy.run(TS.PREP_WRAPPER, [], record_as=TS.PREP_WRAPPER, log=log), 'is not a byte-identical copy')
     refused(lambda: legacy.run(os.path.join(TMP, 'gone.py'), [], record_as=TS.PREP_WRAPPER, log=log), 'cannot be read')
     assert not os.path.exists(log)
+
+
+def test_fs_type():
+    """fs_type: a mount point's octal escapes read back (the kernel's \\040 space, \\011 tab, \\012 newline, \\134
+    backslash), the longest mount point above the path wins, '' when none or the table cannot be read."""
+    mounts = os.path.join(TMP, 'mounts')
+    names = {'sp': 'a b', 'tab': 'a\tb', 'nl': 'a\nb', 'bs': 'a\\b', 'all': ' \t\n\\x'}
+    esc = {n: v.replace('\\', '\\134').replace(' ', '\\040').replace('\t', '\\011').replace('\n', '\\012')
+           for n, v in names.items()}
+    lines = ['rootfs / rootfs rw 0 0', f'srv {TMP} lustre rw 0 0']
+    lines += [f'dev_{n} {TMP}/{e} {"ext4" if n != "all" else "btrfs"} rw 0 0' for n, e in esc.items()]
+    lines += [f'dev_in {TMP}/{esc["sp"]}/inner xfs rw 0 0', 'short']
+    put(mounts, '\n'.join(lines) + '\n')
+    assert esc['bs'] == 'a\\134b' and esc['sp'] == 'a\\040b', esc
+    for n, v in names.items():
+        os.makedirs(os.path.join(TMP, v, 'x'), exist_ok=True)
+        assert TS.fs_type(os.path.join(TMP, v, 'x'), mounts) == ('btrfs' if n == 'all' else 'ext4'), n
+    os.makedirs(os.path.join(TMP, 'a b', 'inner', 'y'), exist_ok=True)
+    assert TS.fs_type(os.path.join(TMP, 'a b', 'inner', 'y'), mounts) == 'xfs'
+    assert TS.fs_type(os.path.join(TMP, 'a b', 'innerx'), mounts) == 'ext4'
+    os.makedirs(os.path.join(TMP, 'a\\134b'), exist_ok=True)     # a literal backslash-134 name is not 'a\b'
+    assert TS.fs_type(os.path.join(TMP, 'a\\134b'), mounts) == 'lustre'
+    assert TS.fs_type(os.path.join(TMP, 'other'), mounts) == 'lustre'
+    assert TS.fs_type('/', mounts) == 'rootfs'
+    assert TS.fs_type(TMP, os.path.join(TMP, 'no_such_table')) == ''
+    assert TS.MOUNTS == '/proc/self/mounts' and TS.fs_type(TMP) in TS.LOCAL_FS
 
 
 def main():
