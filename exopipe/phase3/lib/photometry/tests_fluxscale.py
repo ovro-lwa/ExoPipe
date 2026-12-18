@@ -114,7 +114,8 @@ def fs1_record(path, **ctx):
 # ---------------------------------------------------------------------------------------------------------------------
 
 def _elevation(ra, dec, lst_deg, lat):
-    """Elevation (deg), the writer's formula (phase3_snapshot_cutouts._elevation :142-145), written out."""
+    """Elevation (deg), the writer's formula (clv15 phase3_snapshot_cutouts._elevation :125-128, the in-place writer whose files
+    check (c) judges), written out."""
     ha = math.radians(ra - lst_deg)
     se = (math.sin(math.radians(dec)) * math.sin(math.radians(lat))
           + math.cos(math.radians(dec)) * math.cos(math.radians(lat)) * math.cos(ha))
@@ -123,7 +124,7 @@ def _elevation(ra, dec, lst_deg, lat):
 
 def planet_radec(body, ts):
     """Topocentric RA, Dec (deg) of ``body`` at the minute of frame time ``ts`` ('YYYYMMDD_HHMMSS'), the writer's computation
-    (phase3_snapshot_cutouts.planet_position :124-135: astropy get_body at the site, the GCRS RA/Dec taken as they are, no
+    (clv15 phase3_snapshot_cutouts.planet_position :103-118, in place: astropy get_body at the site, the GCRS RA/Dec taken as they are, no
     frame transformation), written out without its process-wide cache."""
     from astropy.coordinates import EarthLocation, get_body
     from astropy.time import Time
@@ -137,7 +138,8 @@ def planet_radec(body, ts):
 
 def expected_targets(cts, h0, shape, lists, planets):
     """(set of (sample, object directory), number of list entries selected) the writer selects for a cube with frame times
-    ``cts`` (the frames it cut), first valid frame header ``h0`` and frame shape ``shape`` (ny, nx) (write_cutouts :160-186)."""
+    ``cts`` (the frames it cut), first valid frame header ``h0`` and frame shape ``shape`` (ny, nx) (clv15 write_cutouts :131,
+    the planets by pos[nt // 2] :164)."""
     import numpy as np
     from astropy.wcs import WCS
     from exopipe.phase3.lib.photometry import tests as T

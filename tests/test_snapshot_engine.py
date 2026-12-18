@@ -695,25 +695,34 @@ def test_planet_position_per_minute_independent_of_order():
     from astropy.coordinates import EarthLocation, SkyCoord, get_body
     from astropy.time import Time
     import astropy.units as u
-    ts = ['20250107_065054', '20250107_065954', '20250107_065004', '20250107T065554', '20250107_070004']
-    saved = dict(SC._EPH)
+    from astropy.utils import iers
+    # a date inside astropy's bundled IERS-B table and no download: the exact comparisons below never see the table switch.
+    # The order makes the 10-minute rule order-dependent here: forward meets 06:50 first in the 06:5x bucket, reverse 06:59
+    ts = ['20220926_065054', '20220926_065004', '20220926T065554', '20220926_065954', '20220926_070004']
+    saved, auto = dict(SC._EPH), iers.conf.auto_download
+    iers.conf.auto_download = False
     try:
         SC._EPH.clear()
         fwd = [SC.planet_position('jupiter', t) for t in ts]
         keys = set(SC._EPH)
         SC._EPH.clear()
         rev = [SC.planet_position('jupiter', t) for t in reversed(ts)][::-1]
+        loc = EarthLocation(lat=37.2398 * u.deg, lon=-118.2817 * u.deg, height=1183.0 * u.m)
+        ref = []                                   # the position at the frame minute, under the same IERS setting
+        for t in ts:
+            b = get_body('jupiter', Time('%s-%s-%sT%s:%s:00' % (t[0:4], t[4:6], t[6:8], t[9:11], t[11:13]), format='isot',
+                                         scale='utc'), loc)
+            c = SkyCoord(b.ra, b.dec)
+            ref.append((float(c.ra.deg), float(c.dec.deg)))
     finally:
         SC._EPH.clear(); SC._EPH.update(saved)
+        iers.conf.auto_download = auto
     assert fwd == rev, f'planet positions depend on the order of the frames: {fwd} vs {rev}'
-    assert keys == {('jupiter', '202501070650'), ('jupiter', '202501070659'), ('jupiter', '202501070655'),
-                    ('jupiter', '202501070700')}, sorted(keys)
-    assert fwd[0] == fwd[2] and fwd[0] != fwd[1], 'one minute must share a position and two minutes of one 10-minute bucket not'
-    loc = EarthLocation(lat=37.2398 * u.deg, lon=-118.2817 * u.deg, height=1183.0 * u.m)
-    for t, p in zip(ts, fwd):
-        b = get_body('jupiter', Time('%s-%s-%sT%s:%s:00' % (t[0:4], t[4:6], t[6:8], t[9:11], t[11:13]), format='isot', scale='utc'), loc)
-        c = SkyCoord(b.ra, b.dec)
-        assert p == (float(c.ra.deg), float(c.dec.deg)), f'{t}: {p} is not the position at the frame minute'
+    assert keys == {('jupiter', '202209260650'), ('jupiter', '202209260659'), ('jupiter', '202209260655'),
+                    ('jupiter', '202209260700')}, sorted(keys)
+    assert fwd[0] == fwd[1] and fwd[0] != fwd[3], 'one minute must share a position and two minutes of one 10-minute bucket not'
+    for t, p, q in zip(ts, fwd, ref):
+        assert p == q, f'{t}: {p} is not the position at the frame minute {q}'
 
 
 def test_lightcurves_refuse_an_excluded_cell_band():
