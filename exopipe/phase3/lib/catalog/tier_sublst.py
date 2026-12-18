@@ -1733,11 +1733,78 @@ def st_conform(ctx, s, plan):
     s.keep_stage_copy()
 
 
+def _catalog_rows(path):
+    """The data rows of a CSV as fit_sidecar counts them (every record after the header; 0 when the file is missing or
+    empty: a search with no candidate writes no master_catalog.csv)."""
+    if not os.path.exists(path) or os.path.getsize(path) == 0:
+        return 0
+    with open(path, newline='') as f:
+        return max(0, sum(1 for _ in csv.reader(f)) - 1)
+
+
+def fit_on_centre_pool(jobs, max_frac, label):
+    """F4 AT THE LST POOL, production's scope: sublst_fit_positions.py ran F4 (fitted rows within 0.01 px of a pixel
+    centre, at most 1 per cent of the fitted rows; :247-250) once per pooled LST catalog, in the catalog's S-G14 stage.
+    The sub-LST search fits every unit's rows and records the counts in the unit's sidecar summary
+    (<job>/fit_positions_summary.json: rows, fitted_rows, fitted_on_pixel_centre; lib/search/tier_sublst.fit_sidecar,
+    which no longer refuses a unit at F4: a unit holds tens of rows, and 2 chance rows of 42 refused 15h 36 MHz V on
+    2026-12-18). Summed over ``jobs``, the LST's search jobs (a night pass: every job of the LST, never the night's view
+    alone), the pool REFUSES when core.fitting.on_centre_excess(on, fitted, max_frac).
+    A summary whose counts are not integers 0 <= on <= fitted <= rows REFUSES. A summary whose 'rows' (the row count of
+    the catalog it fitted) differs from the job's current transients/Run_<label>/master_catalog.csv REFUSES: it is stale
+    (e.g. a per-hour publish without the fit stage), so its counts are not the job's.
+    A job without a summary is listed with its catalog row count; those rows are not in the pool (uncovered_rows; the
+    pool is partial when they are not 0). Returns {'on', 'fitted', 'units', 'without' ({job: catalog rows}),
+    'uncovered_rows', 'partial', 'summaries', 'detail'}."""
+    from exopipe.phase3.core import fitting
+    on = fitted = uncovered = 0
+    used, without = [], {}
+    for d in jobs:
+        p = os.path.join(d, 'fit_positions_summary.json')
+        cat = os.path.join(d, 'transients', f'Run_{label}', 'master_catalog.csv')
+        n = _catalog_rows(cat)
+        if not os.path.exists(p):
+            # no fit summary (a search before the fit stage, a wideband job, a job without a detection): listed with its
+            # catalog rows, and the pool is recorded as partial - not refused: in a whole-LST build the module's own F4
+            # (sublst_fit_positions.py, run next on the pooled LST catalog: production's F4) covers those rows. In a
+            # per-hour night pass the module sees the night's rows only (its F4 at the night's scope: a separate fix)
+            without[os.path.basename(d)] = n
+            uncovered += n
+            continue
+        try:
+            with open(p) as f:
+                sm = json.load(f)
+            a, b, r = sm['fitted_on_pixel_centre'], sm['fitted_rows'], sm['rows']
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            refuse(f'S-G14 F4 at the LST pool: {p} unreadable ({type(e).__name__}: {e})')
+        if not all(type(x) is int for x in (a, b, r)) or not 0 <= a <= b <= r:
+            refuse(f'S-G14 F4 at the LST pool: {p}: fitted_on_pixel_centre {a!r}, fitted_rows {b!r}, rows {r!r} are '
+                   f'not integers 0 <= on <= fitted <= rows')
+        if r != n:
+            refuse(f'S-G14 F4 at the LST pool: {p} counts {r} catalog rows (its "rows") but {cat} holds {n} - a stale '
+                   f'fit summary (a publish without the fit stage?): its counts are not the job\'s - REFUSED')
+        on, fitted = on + a, fitted + b
+        used.append(p)
+    partial = uncovered > 0
+    detail = (f'F4 at the LST pool: {on} of {fitted} fitted rows of {len(used)} search jobs within a pixel centre '
+              f'(at most {100 * max_frac:g} per cent, or one row: core.fitting.on_centre_excess)'
+              + (f'; {len(without)} jobs without a fit summary ({uncovered} catalog rows not in the pool'
+                 f'{": a PARTIAL pool" if partial else ""}): '
+                 + ', '.join(f'{j} ({k} rows)' for j, k in list(without.items())[:6])
+                 + (', ...' if len(without) > 6 else '') if without else ''))
+    if fitting.on_centre_excess(on, fitted, max_frac):
+        refuse(f'S-G14 {detail} - REFUSED (sublst_fit_positions.py F4, pooled per LST)')
+    return {'on': on, 'fitted': fitted, 'units': len(used), 'without': without, 'uncovered_rows': uncovered,
+            'partial': partial, 'summaries': used, 'detail': detail}
+
+
 def st_fitpos(ctx, s, plan):
     U = ctx.U
     script = ctx.opsc('sublst_fit_positions.py')
     a = ([U, '--search-root', ctx.src, '--label', ctx.label] + k_arg()
          + ['--nproc', str(shared('catalog_fitpos', 'NPROC', 'sublst'))])
+    plan.append(f'F4 at the LST pool (S-G14 scope): the search jobs\' fit summaries of {ctx.jobs_src} summed - fitted '
+                f'rows on a pixel centre at most catalog_fitpos.ON_CENTRE_MAX_FRAC, or one row (fit_on_centre_pool)')
     plan.append(f'fitted positions: {ctx.py["default"]} {script} ' + ' '.join(a) + '   >> catalogs.log (S-G14: F1-F4 in the '
                 f'module)')
     plan.append(f'elevation floor at the fitted positions (in process): gate_inputs.window_elevation >= '
@@ -1746,6 +1813,13 @@ def st_fitpos(ctx, s, plan):
                 'master_catalog_ghost_removed.csv, written every run (S-G26; exopipe_ops d1616d6)')
     if ctx.dry:
         return
+    # the catalog step's own threshold (the protected catalog_fitpos.ON_CENTRE_MAX_FRAC): the gate is the catalog's
+    pool = fit_on_centre_pool(ctx.search_jobs(), shared('catalog_fitpos', 'ON_CENTRE_MAX_FRAC'), ctx.label)   # refuses
+    for p in pool['summaries']:
+        s.inp(p)
+    s.u.meta['f4_lst_pool'] = {k: pool[k] for k in ('on', 'fitted', 'units', 'without', 'uncovered_rows', 'partial')}
+    ctx.log.say(pool['detail'])
+    s.u.note(pool['detail'])
     env_leaks(INPROC_ENV)
     s.code(script, ctx.opsc('deep_forced_radio.py'), ctx.opsc('gate_inputs.py'), ctx.opsc('sublst_frame_times.py'),
            os.path.join(ctx.clv, 'phase3_snapshot_chain.py'))
