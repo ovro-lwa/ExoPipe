@@ -45,9 +45,14 @@ snapshot (unit deep_<run>_snapshot)  the owed catch-up first (sublst_build.catch
        version's judgement journals (versions.journal_dirs) copied into it under the journal locks.
 views, test, carry  as above on the snapshot (no publish marker: nobody reads it yet).
 switch (unit deep_<run>_switch)  the snapshot's page index, the seal (every page's queue and view present, the index
-       current, the clone its source wherever the publish did not write, G33: no file the pages read - serve.SERVED_READS:
-       queues, page JSON/CSV, HTML, the merge links, never a log - names the work directory and no link resolves into it, the
-       manifest), then under the journal locks - the served version's journal directories listed again under them until
+       current, THE SERVED-REMOVALS GATE served_removals_approved - OPTB_CATALOG_PLAN 2c, lib/serve/served_removals.py:
+       a catalog row or a source the served version serves and the snapshot does not refuses, each named, a source
+       with its served panel, unless catalog_conform.APPROVED_SERVED_REMOVALS names it with a ruling; its dry form is
+       the dry run's comparison of the work directory, its main catalogs and multiples views derived as the views
+       stage rebuilds them, removals_describe - the clone its source wherever the publish
+       did not write, G33: no file the pages read - serve.SERVED_READS: queues, page JSON/CSV, HTML, the merge links,
+       never a log - names the work directory and no link resolves into it, the manifest), then under the journal locks
+       - the served version's journal directories listed again under them until
        none is new, a new one copied in first - U switched to it (refused when U names another version than the one whose
        journals were copied) and the lines journalled on the old version since the copy appended (journals.append_between);
        a journal begun on the old version across the switch caught up under its own lock; a failure is OWED:
@@ -63,6 +68,7 @@ import sys
 
 from exopipe.phase3.core.record import NoInput, Refusal
 from exopipe.phase3.lib.serve import common, exclusion_gate, flow, journals, mirror, queues, register, scripts, versions, views
+from exopipe.phase3.lib.serve import served_removals as SR
 from exopipe.phase3.lib.serve.plan import ReviewHook
 
 STAGES = ('convert', 'views', 'test', 'carry', 'page-index', 'start', 'hub', 'verify', 'retire')
@@ -74,6 +80,11 @@ PUBLISH = ('views', 'test', 'start')     # a versioned run: on one snapshot, tog
 def _S():
     from exopipe.phase3.config import CFG
     return CFG.serve
+
+
+def _C():
+    from exopipe.phase3.config import CFG
+    return CFG.catalog_conform
 
 
 def _views_unit(plan):
@@ -377,12 +388,18 @@ def switch_stage(run, plan, state):
             u.refuse('no snapshot version (the snapshot unit did not make one)')
         try:
             flow.build_page_index(u, v.run)                # no publish marker on a version nobody reads yet
+            # the served-removals gate (OPTB_CATALOG_PLAN 2c): a served row or source the snapshot no longer serves
+            # refuses the seal unless catalog_conform.APPROVED_SERVED_REMOVALS names it
+            cur = versions.served(plan.U)
+            removals = SR.gate(cur.run if cur else None, _C().APPROVED_SERVED_REMOVALS)
             rec = versions.seal(v, required=SB.seal_required(plan, state, v.run),
-                                checks=[('page_index_current', SB.index_check)], note=_note(u),
-                                forbid=[versions.work_path(plan.U)])
+                                checks=[('page_index_current', SB.index_check), ('served_removals_approved', removals)],
+                                note=_note(u), forbid=[versions.work_path(plan.U)])
             u.note(f'version {v.vid} sealed: {rec["n_files"]} files, {rec["n_bytes"]} bytes (manifest walk {rec["walk_s"]} s; '
                    f'{rec["n_hashed"]} files, {rec["hashed_bytes"]} bytes hashed in {rec["hash_s"]} s); the clone is its '
                    f'source: {rec.get("source_check")}')
+            u.note('served removals (served_removals_approved): ' + '\n'.join(removals.lines))
+            u.meta['served_removals'] = [c['detail'] for c in rec['checks'] if c['name'] == 'served_removals_approved']
 
             def served_seed():
                 cur = versions.served(plan.U)
@@ -518,6 +535,28 @@ def in_place(args, run, plan, stages):
         flow.verify_stage(run, plan)
 
 
+def removals_describe(U):
+    """THE GATE'S DRY FORM (read-only): the served-removals comparison of U's work directory - what the next publish
+    would snapshot, its main catalogs and multiples views derived as the publish's views stage would rebuild them
+    (served_removals.derived_views) - against the version U serves, every line of served_removals.report; the gate's
+    words when it would refuse."""
+    cur, W = versions.served(U), versions.work_path(U)
+    if cur is None or not os.path.isdir(W):
+        return [f'  served removals: not compared ({"no served version" if cur is None else f"no work directory {W}"})']
+    try:
+        approved = SR.approvals(_C().APPROVED_SERVED_REMOVALS)
+        res = SR.compare(SR.read_state(cur.run), SR.read_state(W, derive=(_S().DEEP_SINGLES_TIERS,
+                                                                          _S().DEEP_FORK_TIERS)))
+    except Refusal as e:
+        return [f'  served removals: WOULD REFUSE - {e}']
+    rows, srcs = SR.unapproved(res, approved)
+    head = (f'  served removals of the work directory {W} (its main catalogs and multiples views as the views stage '
+            f'would rebuild them) against the served version {cur.vid} ({cur.run}): '
+            + (f'WOULD REFUSE THE SWITCH - {len(rows)} rows and {len(srcs)} sources without an approved entry '
+               f'(catalog_conform.APPROVED_SERVED_REMOVALS)' if rows or srcs else 'the switch would pass'))
+    return [head] + ['  ' + x for x in SR.report(res, approved)]
+
+
 def describe(plan, stages, args):
     """Dry-run plan of the deep tier (read-only)."""
     U = plan.U_src
@@ -557,5 +596,8 @@ def describe(plan, stages, args):
         elif versioned(plan) and set(stages) & set(PUBLISH):
             print(f'  versioned publish: snapshot of {versions.work_path(plan.U)}, views/test/[carry] on it, seal, switch of '
                   f'{plan.U}, then the registration')
+        if versioned(plan):
+            for line in removals_describe(plan.U):
+                print(line)
     if os.path.isdir(plan.U or '') and ('start' in stages or 'page-index' in stages):
         print(flow.page_index_describe(plan.U))

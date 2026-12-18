@@ -38,7 +38,9 @@ checks, runnable with python, under a minute. Scratch under $TMPDIR.
    copied in, the lines written on the old version during the publish caught up, a journal begun on it during the publish -
    a first label - in the served version, the old version unchanged), a journal begun on the old version across the switch
    merged with its lines first, G33 refuses an HTML page naming the work directory and an absolute link into it, G32 in a
-   publish refuses and frees the coalescing slot, a refused stage discards the snapshot, a switch of U by another serve during the publish refuses, a
+   publish refuses and frees the coalescing slot, the served-removals gate (a served catalog row the work directory
+   lost refuses the seal, named, the snapshot discarded; the dry form says so; approved, it switches), a refused stage
+   discards the snapshot, a switch of U by another serve during the publish refuses, a
    failed catch-up is owed and completed by the next serve, a partial stage selection refuses, convert twice is no-input, a
    parity convert refuses, retire runs for deep (a dry run; with --retire-apply its own plan applied, the served version kept).
 9. cli: an injected run with --out U (a versioned run) is guarded on U's work directory and its writer lock, never on the
@@ -46,6 +48,7 @@ checks, runnable with python, under a minute. Scratch under $TMPDIR.
 """
 import contextlib
 import fcntl
+import io
 import json
 import os
 import select
@@ -898,6 +901,60 @@ def test_deep():
                   any(x.status == 'refused' and 'G33' in (x.reason or '') for x in run.units)
                   and versions.served(U).vid == cur and len(versions.all_versions(U)) == n,
                   [(x.name, x.status, (x.reason or '')[:160]) for x in run.units])
+        # THE SERVED-REMOVALS GATE (OPTB_CATALOG_PLAN 2c): the work directory serves two catalog rows; a publish
+        # without one of them refuses at the seal, naming it, the snapshot discarded, U unchanged, and the dry form says
+        # so; with an approved entry it switches, its unit naming the removal with the ruling
+        hooks.pop('views', None)
+        write(f'{W}/master_catalog.csv', 'cand_id\nVD_1\nVD_2\n')
+        write(f'{W}/selected_all.csv', 'cand_id\nVD_1\nVD_2\n')
+        # the pass's union and singles tier of J1, from which the dry form derives the view the stub writes
+        gin = [f'{W}/source_catalogs/23MHz_sources_survivors.csv',
+               f'{W}/source_catalogs_V_wb/23MHz_sources_survivors.csv']
+        write(gin[0], 'source_id,band,stokes\nJ1,23MHz,V\n')
+        write(gin[1], 'source_id,band\nJ1,23MHz\n')
+        run = serve(default)
+        gcur = versions.served(U)
+        check('the served-removals gate: rows added pass, two rows served', read(f'{U}/master_catalog.csv').split()
+              == ['cand_id', 'VD_1', 'VD_2'] and gcur.vid != cur, [(x.name, x.status, (x.reason or '')[:200])
+                                                                   for x in run.units])
+        write(f'{W}/master_catalog.csv', 'cand_id\nVD_1\n')
+        write(f'{W}/selected_all.csv', 'cand_id\nVD_1\n')
+        gn, dry = len(versions.all_versions(U)), deep.removals_describe(U)
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):          # (the stand-in page carries no family: no page scan)
+                deep.describe(types.SimpleNamespace(**dict(vars(plan), pages=[])), default, args)
+        except Exception as e:                      # noqa: BLE001 - reported by the check
+            buf.write(f'describe raised {type(e).__name__}: {e}')
+        check('serve --dry-run (describe) prints the dry form: it would refuse the switch, naming the row',
+              'WOULD REFUSE THE SWITCH - 1 rows and 0 sources' in buf.getvalue()
+              and 'row VD_2 (master_catalog.csv and selected_all.csv) NOT APPROVED' in buf.getvalue(), buf.getvalue())
+        run = serve(default)
+        sw = [x for x in run.units if x.name == 'deep_Run_P3SX_switch'][0]
+        check('a served row the work directory lost: the switch refused at the seal (served_removals_approved), the '
+              'row named, the snapshot discarded, U unchanged; the dry form would refuse, naming it',
+              sw.status == 'refused'
+              and (sw.reason or '').startswith('served_removals_approved: the version')
+              and 'row VD_2 (master_catalog.csv and selected_all.csv) NOT APPROVED' in sw.reason
+              and versions.served(U).vid == gcur.vid and len(versions.all_versions(U)) == gn
+              and 'WOULD REFUSE THE SWITCH - 1 rows and 0 sources' in dry[0]
+              and any('row VD_2' in x and 'NOT APPROVED' in x for x in dry), (sw.status, sw.reason, dry))
+        with patch((CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', (('VD_2', 'R-TEST-GATE'),))):
+            dry = deep.removals_describe(U)
+            run = serve(default)
+        sw = [x for x in run.units if x.name == 'deep_Run_P3SX_switch'][0]
+        check('the removal approved: the dry form would pass; the publish switches, its unit naming the removal with '
+              'its ruling', 'the switch would pass' in dry[0] and sw.status == 'done'
+              and versions.served(U).vid != gcur.vid
+              and read(f'{U}/master_catalog.csv').split() == ['cand_id', 'VD_1']
+              and 'row VD_2 (master_catalog.csv and selected_all.csv) approved (R-TEST-GATE)' in '\n'.join(sw.notes)
+              and 'each approved' in str(sw.meta.get('served_removals')), (dry, sw.status, sw.reason, sw.notes[-1:]))
+        for p in gin + [f'{W}/master_catalog.csv', f'{W}/selected_all.csv']:
+            os.remove(p)
+            if not os.listdir(os.path.dirname(p)):
+                os.rmdir(os.path.dirname(p))
+        versions.switch(U, v2, note='back')
+        n, cur = len(versions.all_versions(U)), versions.served(U).vid
         # G32 in a publish: a writer step holds the lock past the wait; the snapshot refuses, the coalescing slot is free
         from exopipe.phase3.lib.serve import coalesce
         wp = writer_step(U, 3)

@@ -131,8 +131,13 @@ FIRST_RUN = ('The frozen state is written by the first all-nights deep pass unde
              'finding on an adopted night is a removal), into the deep run\'s work directory - `exopipe3 catalog '
              '--tier deep --run <label> --group-new-state` (preflight..fork), `exopipe3 forced --tier deep --run '
              '<label>`, `exopipe3 catalog --tier deep --run <label> --from union`, which writes the grouping state, '
-             'source_catalogs_<K>/builder_frozen.json of every key and pulsar_evidence.csv; then the switch, '
-             '`exopipe3 serve --tier deep --run <label>`, which serves it')
+             'source_catalogs_<K>/builder_frozen.json of every key and pulsar_evidence.csv; then the content test '
+             '(OPTB_CATALOG_PLAN item 4: the work directory against the served version); then the served-removals '
+             'count to Gregg, from the gate\'s dry form `exopipe3 serve --tier deep --run <label> --dry-run` (every '
+             'served catalog row and source the work directory no longer serves, each source with its served panel); '
+             'then the switch, `exopipe3 serve --tier deep --run <label>`, which serves it only with his ruling '
+             'entered for each removal (catalog_conform.APPROVED_SERVED_REMOVALS: the seal\'s gate '
+             'served_removals_approved refuses the switch otherwise, OPTB_CATALOG_PLAN 2c)')
 # arguments of a batch catalog run that the per-hour item sets itself
 OWN_ARGS = (('stages', '--stages'), ('from_stage', '--from'), ('until_stage', '--until'), ('group_mode', '--group-mode'),
             ('group_new_state', '--group-new-state'), ('cells', '--cells'), ('exclude_cells', '--exclude-cells'),
