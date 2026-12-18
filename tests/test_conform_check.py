@@ -1643,22 +1643,24 @@ def test_served_state():
     d = os.path.join(T, 'served', 'one')
     src = [('source_catalogs_V', 'Full', 'S1', 'A', 'ID1'), ('source_catalogs_V', '23MHz', 'S2', 'A', None),
            ('views/source_catalogs_V_multi', 'Red', 'S9', 'A', 'ID9'), ('source_catalogs_I', 'Full', 'S3', 'D', None),
-           ('source_catalogs_I', 'Full', 'S4', 'X', 'ID4')]
+           ('source_catalogs_I', 'Full', 'S4', 'X', 'ID4'), ('source_catalogs_V_fsb', '23MHz', 'F1', 'A', 'IDF1'),
+           ('source_catalogs_V_fwb', 'Red', 'F3', 'B', 'IDF3'), ('source_catalogs_I_fwb', 'Blue', 'F2', 'D', None)]
     sel = {'all': ['A', 'D', 'X'], 'V_sb': ['A'], 'I_wb': ['D']}
     rem = [('B', 'r1'), ('C', 'r2'), ('C', 'r3')]
     _served_dir(d, ['A', 'B', 'D', 'X'], rem, sel, src)
     st = CC.served_state(d, ['A', 'B', 'C', 'D', 'E'])
     e = dict(served_removal_reason='', served_selected='', served_sources='', served_survivors='')
     want = {'A': dict(e, served_row='catalog', served_selected='all;V_sb',
-                      served_sources='V/23MHz:S2;V/Full:S1;V_multi/Red:S9',
-                      served_survivors='V/Full:S1=ID1;V_multi/Red:S9=ID9'),
-            'B': dict(e, served_row='catalog+removed', served_removal_reason='r1'),
+                      served_sources='V/23MHz:S2;V/Full:S1;V_fsb/23MHz:F1;V_multi/Red:S9',
+                      served_survivors='V/Full:S1=ID1;V_fsb/23MHz:F1=IDF1;V_multi/Red:S9=ID9'),
+            'B': dict(e, served_row='catalog+removed', served_removal_reason='r1', served_sources='V_fwb/Red:F3',
+                      served_survivors='V_fwb/Red:F3=IDF3'),
             'C': dict(e, served_row='removed', served_removal_reason='r2 | r3'),
-            'D': dict(e, served_row='catalog', served_selected='all;I_wb', served_sources='I/Full:S3'),
+            'D': dict(e, served_row='catalog', served_selected='all;I_wb', served_sources='I/Full:S3;I_fwb/Blue:F2'),
             'E': dict(e, served_row='absent')}
     check("served state: each row's place in the served run (catalog / removed with its reasons / both / absent), its "
-          "selections, its sources (V, I and the multi views) and the surviving ones with their identity; only the "
-          "rows asked for", st == want, st)
+          "selections, its sources (V, I, the multi views and the forced sets the served pages show: V_fsb, V_fwb, "
+          "I_fwb here) and the surviving ones with their identity; only the rows asked for", st == want, st)
     rows = [dict(level='final', rule='table', cand_id='A'), dict(level='frame', rule='excluded', cand_id='')]
     got = CC.with_served(rows, d)
     check("with_served: a row's line carries its served state and the served run, a frame line with no row the served "
@@ -1729,6 +1731,12 @@ def test_served_state():
     got = CC.served_run(work, 'OTHER', cfg)
     check("served_run: no run of the label at TRANSIENTS_ROOT -> none", got[0] is None
           and 'is not the served deep run' in got[1], got)
+    ur = [CC.unserved_refusal(LABEL, 'a scratch pass', cfg), CC.unserved_refusal(LABEL, 'x', cfg2),
+          CC.unserved_refusal('OTHER', 'x', cfg)]
+    check("unserved_refusal: a versioned deep run (a pointer) refuses a pass with no served version, naming the run, "
+          "its work directory and why; a legacy run or no run of the label -> None (none accepted before the convert)",
+          ur[0] and 'is a versioned run' in ur[0] and ptr in ur[0] and work in ur[0] and 'a scratch pass' in ur[0]
+          and ur[1] is None and ur[2] is None, ur)
 
     sa = [CC.served_arg('none: a scratch pass'), CC.served_arg(d)]
     check("the check's served argument: 'none: <why>' -> (None, why); an absolute directory -> it",
@@ -1745,16 +1753,21 @@ def test_served_state():
     w3 = CC.served_mismatch(jp, d)
     wcsv(jp, CC.JUDGE_AGAIN_COLS[:-len(CC.SERVED_COLS)], [dict(cand_id='A')])
     w4 = CC.served_mismatch(jp, d)
-    check("the chain's report check: every line of the served run held -> none; another run, or no served_run column "
-          "-> the words why; a header alone -> none",
-          w1 is None and w2 and d in w2 and w3 is None and w4 and 'None' in w4, (w1, w2, w3, w4))
+    wcsv(jp, CC.JUDGE_AGAIN_COLS, [dict(cand_id='A', served_run=d),
+                                   dict(level='frame', cand_id='', served_run='none (another run)')])
+    w5 = CC.served_mismatch(jp, d)
+    check("the chain's report check: every line of the served run held -> none; another run (a frame line's too), or "
+          "no served_run column -> the words why; a header alone -> none",
+          w1 is None and w2 and d in w2 and w3 is None and w4 and 'None' in w4 and w5 and 'another run' in w5,
+          (w1, w2, w3, w4, w5))
 
 
 def test_judge_again_served():
     """The check writes each judge-again line's served state (OPTB_CATALOG_PLAN 2b, item 4 T3) from the served run it is
     given: the row line's five removals on an adopted night, each with its place in the served run, its selections,
     sources and survivors, the summary naming the served run; a served run the check cannot read refuses before any
-    output (the earlier pass's report removed, the catalog files untouched); nothing judged again does not read it."""
+    output (the earlier pass's report removed, the catalog files untouched); none is accepted while the deep run of the
+    label is not a versioned run, refused (before any output) once it is; nothing judged again does not read it."""
     case = next(c for c in _ja_cases() if c[0] == 'rowline')
     r = _ja_build('jas_rowline', case[1], case[2], True)
     ok, f, res = run_check(r)
@@ -1816,6 +1829,45 @@ def test_judge_again_served():
     check("served state in the check: a served run it cannot read refuses before any output - the catalog files "
           "untouched, the earlier pass's judge-again report removed", why and 'selected_all.csv' in why
           and after == before and not os.path.exists(os.path.join(r.U, CC.JUDGE_AGAIN_REPORT)), (why, before == after))
+    # 'none' is accepted only while the deep run is not a versioned run (before the convert): the check's command line
+    # with a legacy run of the label at TRANSIENTS_ROOT passes; with a versioned one (a pointer) it refuses before any
+    # output, given none or not given, and passes given the served run
+    from exopipe.phase3.lib.serve import versions as V
+    trv, trl = os.path.join(T, 'served', 'tr_versioned'), os.path.join(T, 'served', 'tr_legacy')
+    vrun = os.path.join(trv, f'Run_{LABEL}' + V._suffix(), '20301231T000000Z', f'Run_{LABEL}')
+    os.makedirs(vrun)
+    os.symlink(os.path.relpath(vrun, trv), os.path.join(trv, f'Run_{LABEL}'))
+    os.makedirs(os.path.join(trl, 'legacy_real'))
+    os.symlink(os.path.join(trl, 'legacy_real'), os.path.join(trl, f'Run_{LABEL}'))
+    keep_tr = CFG.paths.TRANSIENTS_ROOT
+    out = {}
+    try:
+        for name, tr_, extra in (('legacy', trl, []), ('versioned', trv, []),
+                                 ('versioned none', trv, ['none: scratch']), ('versioned served', trv, [d])):
+            CFG.paths.TRANSIENTS_ROOT = tr_            # the attribute: no override recorded
+            shutil.copy(r.merged, os.path.join(r.U, 'master_catalog.csv'))
+            with contextlib.redirect_stdout(io.StringIO()):
+                CC.main(argv + [d])                    # an earlier pass's report
+            shutil.copy(r.merged, os.path.join(r.U, 'master_catalog.csv'))
+            before = {n: open(os.path.join(r.U, n), 'rb').read() for n in ('master_catalog.csv',
+                                                                            'master_catalog_removed.csv')}
+            with contextlib.redirect_stdout(io.StringIO()):
+                why = _refusal(lambda: CC.main(argv + extra))
+            after = {n: open(os.path.join(r.U, n), 'rb').read() for n in before}
+            jp_ = os.path.join(r.U, CC.JUDGE_AGAIN_REPORT)
+            out[name] = (why, after == before, {x['served_run'] for x in _ja_outputs(r)[2]} if os.path.exists(jp_)
+                         else None)
+    finally:
+        CFG.paths.TRANSIENTS_ROOT = keep_tr
+    ptr = os.path.join(trv, f'Run_{LABEL}')
+    check("served state in the check: a legacy deep run (not versioned) - none accepted ('none (not given)' on each "
+          "line)", out['legacy'][0] is None and out['legacy'][2] == {'none (not given)'}, out['legacy'])
+    check("served state in the check: a versioned deep run - a pass with no served version (none given, or not given) "
+          "refuses before any output, naming the run (the catalog files untouched, the earlier report removed); the "
+          "served run given passes", all(out[k][0] and 'is a versioned run' in out[k][0] and ptr in out[k][0]
+                                         and out[k][1] and out[k][2] is None for k in ('versioned', 'versioned none'))
+          and 'scratch' in out['versioned none'][0] and out['versioned served'][0] is None
+          and out['versioned served'][2] == {d}, out)
     r = _ja_build('jas_clean', NIGHTS[2], None, True)    # an adopted run, nothing judged again
     ok, f, res = run_check(r)
     shutil.copy(r.merged, os.path.join(r.U, 'master_catalog.csv'))

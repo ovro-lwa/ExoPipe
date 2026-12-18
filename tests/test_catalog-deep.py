@@ -468,8 +468,9 @@ def patch_cfg():
     # pulsar stage (catalog_conform.MODE 'check', B-02 steps 2 and 4) are tested in tests/test_conform_check.py and below
     CFG.catalog_conform.MODE = getattr(sys.modules[__name__], '_MODE', 'remove')
     CFG.catalog_conform.DEEP_ELEV_EPOCH = getattr(sys.modules[__name__], '_EPOCH', 'mid-hour')
-    if getattr(sys.modules[__name__], '_TROOT', None):   # a served deep run's pointer in the test world (the check's
-        CFG.paths.TRANSIENTS_ROOT = sys.modules[__name__]._TROOT     # served state); else production's, only read
+    # a served deep run's pointer in the test world (the check's served state); else production's, only read (set
+    # back: CFG.reset() keeps an attribute set on it)
+    CFG.paths.TRANSIENTS_ROOT = getattr(sys.modules[__name__], '_TROOT', None) or _SAVED[('paths', 'TRANSIENTS_ROOT')]
     # production's grouping and its two multiples chains, as the parity file runs them (the stub builder carries none of the
     # grouping runner's patch points; design B in the chain: test_grouping_design_b_in_the_chain)
     CFG.catalog_grouping.GROUPING = getattr(sys.modules[__name__], '_GROUPING', 'production')
@@ -1101,8 +1102,11 @@ def test_b02_check_chain_to_conform():
     with it, the report is copied into the stage directory and recorded (meta judged_again). The served state of the
     judge-again lines (OPTB_CATALOG_PLAN 2b, item 4 T3): with no served deep run of the label the check is given none
     and the words why (recorded); with one whose work directory this chain writes (conform_check.served_run), the
-    version its pointer serves, held (versions.hold) for the check and released; a passing check whose report names
-    another served run than the unit's is refused, one that names the unit's is recorded."""
+    version its pointer serves, held (versions.hold) for the check and released - on a refusal and when the check's
+    child raises too; once the deep run is a versioned run, a pass whose work directory is not the pointer's is refused
+    before the check (CC.unserved_refusal); a crashed check's hold (its holder gone) is named in the unit and removed,
+    a live one kept; a passing check whose report names another served run than the unit's is refused, one that names
+    the unit's is recorded."""
     import json as _json
     from exopipe.phase3.lib.search import removal_rules as RR
     mod = sys.modules[__name__]
@@ -1132,6 +1136,7 @@ def test_b02_check_chain_to_conform():
             and cmd[0]['args'][-1] == 'none: ' + sv[len('none ('):-1], (sv, cmd[-1:])
         # a served deep run whose work directory the chain writes: its version held for the check, then released
         from exopipe.phase3.lib.catalog import conform_check as CC
+        from exopipe.phase3.lib.catalog import deep_chain as D
         from exopipe.phase3.lib.serve import versions as V
         tr = f'{T}/transients'
         vrun = f'{tr}/Run_{LABEL}{V._suffix()}/20301231T000000Z/Run_{LABEL}'
@@ -1140,9 +1145,12 @@ def test_b02_check_chain_to_conform():
         held, keep = [], (CC.served_run, V.hold)
 
         @contextlib.contextmanager
-        def hold(U, note=''):
-            with keep[1](U, note) as d:
-                held.append((U, note, d, sorted(os.listdir(V._holds_dir(V.served(U).dir)))))
+        def hold(U, note='', **k):
+            with keep[1](U, note, **k) as d:
+                hd_ = V._holds_dir(V.served(U).dir)
+                held.append((U, note, d, sorted(os.listdir(hd_)),
+                             [_json.load(open(os.path.join(hd_, x))).get('kind') for x in sorted(os.listdir(hd_))
+                              if x.endswith('.json') and not x.startswith('.')]))
                 yield d
         try:
             mod._TROOT = tr
@@ -1158,9 +1166,74 @@ def test_b02_check_chain_to_conform():
         run = V.served(f'{tr}/Run_{LABEL}').run
         assert c['status'] == 'refused' and c['meta'].get('served_run') == run and len(cmd) == 1 \
             and cmd[0]['args'][-1] == run and len(held) == 1 and held[0][:3] == (f'{tr}/Run_{LABEL}', held[0][1], run) \
-            and 'served state' in held[0][1] and len(held[0][3]) == 1 \
+            and 'served state' in held[0][1] and len([x for x in held[0][3] if not x.startswith('.')]) == 1 \
+            and held[0][4] == [D.CHECK_HOLD_KIND] \
             and not [x for x in os.listdir(V._holds_dir(V.served(f'{tr}/Run_{LABEL}').dir)) if x.endswith('.json')], \
             (c['status'], c['meta'].get('served_run'), cmd[-1:], held)
+        # a versioned deep run whose work directory this chain does not write (CC.served_run's none): refused before
+        # the check, nothing held ('none' is accepted only before the convert: CC.unserved_refusal)
+        hd = V._holds_dir(V.served(f'{tr}/Run_{LABEL}').dir)
+        try:
+            mod._TROOT = tr
+            time.sleep(1.1)
+            cli('--stages', 'conform', expect=2)
+        finally:
+            mod._TROOT = None
+        c = rec(f'{LABEL}.conform')
+        assert c['status'] == 'refused' and 'is a versioned run' in c['reason'] and f'{tr}/Run_{LABEL}' in c['reason'] \
+            and not [x for x in c['meta'].get('commands', []) if x['args'][:1] == ['check']] \
+            and not [x for x in os.listdir(hd) if x.endswith('.json')], \
+            (c['status'], c['reason'][-200:], [x['args'][:1] for x in c['meta'].get('commands', [])], os.listdir(hd))
+        # a crashed check's hold (its kind, its holder gone): named in the unit and removed; a live hold of the same
+        # kind and a dead one of another kind kept
+        import socket
+        who = dict(host=socket.gethostname(), pid=os.getpid(), utc='2030-12-31T00:00:00Z')
+        for k, h in (('dead', dict(who, start='0', note=D.CHECK_HOLD_NOTE, kind=D.CHECK_HOLD_KIND)),
+                     ('live', dict(who, start=V._proc_start(os.getpid()), note=D.CHECK_HOLD_NOTE,
+                                   kind=D.CHECK_HOLD_KIND)),
+                     ('other', dict(who, start='0', note=D.CHECK_HOLD_NOTE, kind='another-reader'))):
+            with open(os.path.join(hd, f'planted_{k}.json'), 'w') as f:
+                _json.dump(h, f)
+        call0 = D.DeepRun.call
+        try:
+            mod._TROOT = tr
+            CC.served_run = lambda U_, label, cfg=None: (V.served(f'{tr}/Run_{LABEL}').run, None)
+            time.sleep(1.1)
+            cli('--stages', 'conform', expect=2)
+        finally:
+            CC.served_run = keep[0]
+            mod._TROOT = None
+        c = rec(f'{LABEL}.conform')
+        left = sorted(x for x in os.listdir(hd) if x.endswith('.json'))
+        assert c['status'] == 'refused' and [x['file'] for x in c['meta'].get('leftover_holds', [])] == \
+            [os.path.join(hd, 'planted_dead.json')] and left == ['planted_live.json', 'planted_other.json'], \
+            (c['status'], c['meta'].get('leftover_holds'), left)
+        for x in left:
+            os.remove(os.path.join(hd, x))
+        # the check's child raising: the hold removed all the same (versions.hold's finally)
+
+        def boom(self, u, script, args, env, log, **k):
+            if args[:1] == ['check']:
+                raise RuntimeError('the check child crashed (test)')
+            return call0(self, u, script, args, env, log, **k)
+        try:
+            mod._TROOT = tr
+            CC.served_run = lambda U_, label, cfg=None: (V.served(f'{tr}/Run_{LABEL}').run, None)
+            D.DeepRun.call = boom
+            time.sleep(1.1)
+            try:
+                rc_, _txt = cli('--stages', 'conform')
+            except RuntimeError as e:   # the chain records the unit as an error and raises it on
+                rc_ = str(e)
+        finally:
+            D.DeepRun.call = call0
+            CC.served_run = keep[0]
+            mod._TROOT = None
+        c = rec(f'{LABEL}.conform') or {}
+        assert rc_ not in (0, None) and c.get('status') == 'error' \
+            and 'the check child crashed' in c.get('reason', '') \
+            and not [x for x in os.listdir(hd) if x.endswith('.json')], (rc_, c.get('status'),
+                                                                         c.get('reason', '')[:300])
         # the report: a passing check (the child replaced) without it refused; with it, its served state of another
         # run refused; of the unit's, copied and recorded
         from exopipe.phase3.lib.catalog import deep_chain as D
@@ -1175,7 +1248,7 @@ def test_b02_check_chain_to_conform():
                 write_csv(f'{U}/master_catalog_removed.csv', ['cand_id', 'removal_reason'], [])
                 if os.path.exists(jp):
                     os.remove(jp)
-                sv = args[-1]
+                sv = args[7]
                 run_ = other or (f'none ({sv[len("none: "):]})' if sv.startswith('none: ') else sv)
                 if report:
                     write_csv(jp, CC.JUDGE_AGAIN_COLS,

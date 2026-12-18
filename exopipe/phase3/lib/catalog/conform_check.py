@@ -118,9 +118,13 @@ JUDGE_AGAIN_REPORT = 'conform_judged_again.csv'   # option B: every removal a pa
 SERVED_COLS = ['served_run', 'served_row', 'served_removal_reason', 'served_selected', 'served_sources',
                'served_survivors']
 SERVED_SELECTED = ('all', 'V_sb', 'V_wb', 'I_sb', 'I_wb')                  # selected_<key>.csv; 'all' required
-SERVED_SOURCE_DIRS = (('V', 'source_catalogs_V', True), ('I', 'source_catalogs_I', True),     # (catalog, directory,
-                      ('V_multi', 'views/source_catalogs_V_multi', False),                     # required)
-                      ('I_multi', 'views/source_catalogs_I_multi', False))
+# (catalog, directory, required): the main catalogs (the sb and wb pages' sources), the multiples views, and the forced
+# sets the served deep pages show (pages.PAGE_SETS['deep'])
+SERVED_SOURCE_DIRS = (('V', 'source_catalogs_V', True), ('I', 'source_catalogs_I', True),
+                      ('V_multi', 'views/source_catalogs_V_multi', False),
+                      ('I_multi', 'views/source_catalogs_I_multi', False),
+                      ('V_fsb', 'source_catalogs_V_fsb', False), ('V_fwb', 'source_catalogs_V_fwb', False),
+                      ('I_fsb', 'source_catalogs_I_fsb', False), ('I_fwb', 'source_catalogs_I_fwb', False))
 JUDGE_AGAIN_COLS = ['level', 'rule', 'lst', 'scope', 'stokes', 'date', 'cand_id', 'ra', 'dec', 'removal_reason',
                     'words', 'attempt'] + SERVED_COLS
 PULSAR_RECORD = 'pulsar_stage.csv'                # every catalog row the pulsar stage restored or removed
@@ -336,6 +340,21 @@ def served_run(U, label, cfg=None):
     if os.path.lexists(P) and os.path.realpath(P) == os.path.realpath(U):
         return None, f'{P} is not a versioned run: written in place, its served state is the run this pass rewrites'
     return None, f'{U} is not the served deep run {P} or its work directory'
+
+
+def unserved_refusal(label, why, cfg=None):
+    """The words of the refusal of a check pass with no served version (``why``: served_run's or the command line's)
+    once the deep run paths.TRANSIENTS_ROOT/Run_<label> is a versioned run (a pointer: after the convert); None while it
+    is not. 'none (<why>)' is accepted only before the convert: a run written in place, a scratch pass. After it, a pass
+    writes the pointer's work directory and reads the version it serves (served_run). The chain refuses before the
+    check; the check refuses it too (its command line given 'none: <why>')."""
+    from exopipe.phase3.lib.serve import versions as V
+    cfg = cfg or CFG
+    P = os.path.join(cfg.paths.TRANSIENTS_ROOT, f'Run_{label}')
+    if V.is_pointer(P):
+        return (f'{P} is a versioned run: a check pass with no served version is refused ({why}); a pass writes its '
+                f'work directory {V.work_path(P)} and reads the version the pointer serves')
+    return None
 
 
 def _write(path, cols, rows):
@@ -1397,7 +1416,11 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
     removed = _rows(pulsar_removed)
     if len(removed) != len(p_removed):
         raise Refused(f'conform check: {pulsar_removed} holds {len(removed)} rows, the pulsar stage\'s record {len(p_removed)}')
-    try:                                # before any output: a served run it cannot read refuses, nothing published
+    try:                                # before any output: a served run it cannot read refuses, nothing published;
+        if served is None:              # so does none once the deep run is a versioned run (unserved_refusal)
+            bad = unserved_refusal(label, served_why)
+            if bad:
+                raise Refused(f'conform check: {bad}')
         judged_rep = with_served(judged_rep, served, served_why)
     except Refused:
         if os.path.exists(jp):

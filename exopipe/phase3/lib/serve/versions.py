@@ -1548,9 +1548,11 @@ def journal_dirs(*runs):
 
 # ---- holds ------------------------------------------------------------------------------------------------------------
 @contextlib.contextmanager
-def hold(U, note=''):
+def hold(U, note='', kind=None):
     """Resolve U ONCE and hold the version it names for the block: yields the run directory to read (that version's; U itself
-    when U is not a pointer - a legacy run, nothing to hold). retire() never deletes a held version."""
+    when U is not a pointer - a legacy run, nothing to hold). retire() never deletes a held version.
+    ``kind``: the holder's kind, written in the hold; retention names a hold of a kind whose holder no longer runs (a
+    crash left it)."""
     v = served(U)
     if v is None:
         yield os.path.abspath(U)
@@ -1560,11 +1562,11 @@ def hold(U, note=''):
         if v is None or not os.path.isdir(v.dir):
             raise Refusal(f'{U} names no version to hold now ({os.readlink(U) if os.path.islink(U) else "not a pointer"})')
         d = _holds_dir(v.dir)                          # group-writable: the review server's page backends hold here too
-        who = me(note)
+        who = dict(me(note), **({'kind': kind} if kind else {}))
         path = os.path.join(d, f'{who["host"]}_{who["pid"]}_{time.time_ns()}.json')
         _atomic_json(path, who, place=False)
-    renew(path)                                        # LEASES: a holder on another node stays alive while it holds
     try:
+        renew(path)                                    # LEASES: a holder on another node stays alive while it holds
         yield v.run
     finally:
         renew_stop(path)
@@ -1684,11 +1686,12 @@ def _hold_status(h, v, path):
 
 
 def _hold_text(path, h, why):
-    """A hold named for a retention reason: whose, why it decided, its file and (a page's) its saved state."""
+    """A hold named for a retention reason: whose (its kind when it has one), why it decided, its file and (a page's)
+    its saved state."""
     if h.get('kind') == 'page':
         return (f'review page {h.get("page")} ({h.get("listener")}), pid {h.get("pid")} on {h.get("host")} - {why}; hold '
                 f'{path}, state {h.get("state")}')
-    return f'pid {h.get("pid")} on {h.get("host")}; hold {path}'
+    return f'{h["kind"] + " " if h.get("kind") else ""}pid {h.get("pid")} on {h.get("host")}; hold {path}'
 
 
 def retention(U, keep=None, keep_adopted=False):
@@ -1709,6 +1712,7 @@ def retention(U, keep=None, keep_adopted=False):
         hs = [(p, h) + tuple(_hold_status(h, v, p)) for p, h in v.holds()]
         live_holds = [(p, h, why) for p, h, live, why in hs if live]
         ignored = [(p, h, why) for p, h, live, why in hs if not live and h.get('kind') == 'page']
+        gone = [(p, h, why) for p, h, live, why in hs if not live and h.get('kind') not in (None, 'page')]
         b = v.builder()
         state = (v.record() or {}).get('state') or 'unsealed'
         if cur is not None and v.vid == cur.vid:
@@ -1735,6 +1739,9 @@ def retention(U, keep=None, keep_adopted=False):
             if ignored:                              # page holds that no longer keep it (stale, expired), named
                 why += (f'; {len(ignored)} page hold(s) no longer keep it, e.g. ' + '; '.join(_hold_text(*x) for x in
                                                                                           ignored[:3]))
+            if gone:                                 # a hold of another kind whose holder no longer runs (a crash
+                why += (f'; {len(gone)} hold(s) whose holder no longer runs, e.g. '      # left it: a deep conform
+                        + '; '.join(_hold_text(*x) for x in gone[:3]))                    # check's), named
             out.append((v, 'retire', why))
     return out
 
