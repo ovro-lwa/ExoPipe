@@ -28,7 +28,8 @@ data_decisions (its record, refusals/<cell>_datadecisions_excluded.csv) is exclu
 (an append took it up) - else a lifted exclusion is a night never searched. A ledger row is evaluated where the search
 evaluated it: its pixel's sky position on its frame's grid (5 decimals - the catalog's position), the frame's own time
 block and BMAJ, the noise the search recorded for the frame (frame_noise.csv), the rules in the search's order (elevation
-floor, Jupiter track, bright-source table, row line). The search's own gates are not re-run (size above 8 sigma among
+floor, Jupiter track, bright-source table, row line - the row line counted before the table, its cuts included: Gregg
+2026-12-18, option (d)). The search's own gates are not re-run (size above 8 sigma among
 them: the ledger holds its inputs rounded, and production's deep conformance runs no size step); the axis ratio is checked
 at the search's limit on the finals and production's own computation on the catalog rows. Under the size / axis rule at
 every S/N (R-GREGG-20261022-ALL-APPROVED-SIZE-GATE-READMISSION-SUBAGENTS; lib/search/size_rule) the attempts must share the
@@ -482,8 +483,9 @@ def match(crows, frows, cap=None):
 
 
 def rowline(ys, min_n):
-    """The indices the search's row-line veto removes from one epoch's detections (pixel rows ``ys``): every detection within
-    +/-1 row of a row holding ``min_n`` or more (deep_search.py's loop, both Stokes)."""
+    """The indices the search's row-line veto counts as on a line among one epoch's detections (pixel rows ``ys``): every
+    detection within +/-1 row of a row holding ``min_n`` or more (deep_search.rowline_drop, both Stokes; the caller passes
+    every detection that reaches the table and removes only those the table keeps)."""
     ys = np.asarray(ys, int)
     drop = set()
     if len(ys) >= min_n:
@@ -981,13 +983,17 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                 today[id(r)] = ('?', '')
             elif tab[id(r)][0]:
                 today[id(r)] = ('table', RR.table_reason(tab[id(r)][1]))
-        epochs = collections.defaultdict(list)      # the row line, among what passes the table today (the search's set)
+        # the row line, COUNTED BEFORE THE TABLE (Gregg 2026-12-18, option (d); deep_search.rowline_drop): among every row
+        # that reaches the table today - its cuts (and a row it cannot judge) included - as the search counts it; only a
+        # row the table keeps is removed by the line, a table cut keeps the table's verdict
+        epochs = collections.defaultdict(list)
         for r in tab_rows:
-            if today[id(r)] == ('', ''):
-                epochs[r['date']].append(r)
+            epochs[r['date']].append(r)
         for rs in epochs.values():
             for i in rowline([int(float(r['pix_y'])) for r in rs], sd.ROWLINE_MIN):
-                today[id(rs[i])] = ('row-line', f'row-line: >= {sd.ROWLINE_MIN} detections of this epoch on one pixel row +/-1')
+                if today[id(rs[i])] == ('', ''):
+                    today[id(rs[i])] = ('row-line', f'row-line: >= {sd.ROWLINE_MIN} detections of this epoch on one pixel '
+                                                    f'row +/-1')
         for r in ledger:
             if id(r) not in today:
                 continue

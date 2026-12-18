@@ -13,7 +13,9 @@ group rule with the served localization's estimator - are the real functions.
       conformant_catalog content test; V and I attempts of the cell together (their refusal files share names) pass;
   (2) each rule faulted in each direction is refused with exactly its finding: a final below the floor / an 'elevation' row
       above it; a final on the track / a 'jupiter-track' row off it; the table cutting a final / not cutting a 'table' row
-      (one frame each); a row line among the finals / a 'row-line' row alone; a searched frame in daytime / a daytime
+      (one frame each); a row line among the finals / a 'row-line' row alone; the row line counted before the table (Gregg
+      2026-12-18, option (d)): three 'row-line' rows and two table cuts on one row pass (V and I), three finals with two
+      cuts are refused (row-line), a final the table cuts on a line keeps the table's finding; a searched frame in daytime / a daytime
       refusal at night; a searched V frame above the noise rule / a V noise refusal below it; the I noise rule both ways;
       a catalog row without its final / a final without its row; a duplicate; a searched night excluded now / a night
       the search left out as excluded that data_decisions admits now and no search took up since (each attempt's own
@@ -456,6 +458,29 @@ def test_faults():
         for x in [x for x in a.ledger if x['veto_reason'] == 'row-line'][1:]:
             a.ledger.remove(x)
     fault('b_rowline', lone_line, ('b', 'row-line'), "(b) a 'row-line' row alone on its row")
+
+    def line_cuts(st, finals):              # the row line counted BEFORE the table (Gregg 2026-12-18, option (d)): two of the
+        def edit(r):                        # line's five are 'table' rows night 1's table cuts today; the other three stay
+            a = r.att[st]                   # 'row-line' rows, or are finals (``finals``)
+            for k, z in enumerate([x for x in a.ledger if x['veto_reason'] == 'row-line']):
+                if k < 2:
+                    z['veto_reason'] = 'table'
+                    r.cutset.add((tblnoise(0),) + r.sky(int(z['pix_x']), int(z['pix_y'])))
+                elif finals:
+                    z['veto_reason'], z['final'] = '', 1
+        return edit
+    for st in ('V', 'I'):
+        fault(f'rowline_cuts_{st}', line_cuts(st, False), None, f"{st}: three 'row-line' rows and two 'table' rows the table cuts "
+              f"on one pixel row +/-1 (the line counted before the table, its cuts included: Gregg 2026-12-18 (d))", stokes=(st,))
+    fault('a_rowline_cuts', line_cuts('V', True), ('a', 'row-line'), '(a) three finals of one epoch on one pixel row +/-1 '
+          'with two detections the table cuts (the line counted before the table)')
+
+    def cut_final_on_line(r):               # a final the table cuts today, the fifth of a line: the table's finding, the
+        z = [x for x in r.att['V'].ledger if x['veto_reason'] == 'row-line'][0]   # line's four rows still a line
+        z['veto_reason'], z['final'] = '', 1
+        r.cutset.add((tblnoise(0),) + r.sky(int(z['pix_x']), int(z['pix_y'])))
+    fault('a_table_on_line', cut_final_on_line, ('a', 'table'), "(a) a final the table cuts today on a line with four 'row-line' "
+          "rows - the table's verdict (the line removes only what the table keeps), the four still a line")
 
     def daytime_frame(r):
         r.att['V'].headers[NIGHTS[3]] = frame_header(NIGHTS[3], 3, daytime=True)

@@ -113,6 +113,27 @@ def _enough(n, need, what, count=True, perhour=False):
     fallback.site('fallbacks.SEARCH_GATE_SKIP_FALLBACK', f'{what}: {n} (needs {need}) - the gate is skipped', n=1)
     return False
 ROWLINE_MIN = 5                                              # I finals on one pixel row +/-1 -> all removed (Gregg 2026-09-05)
+
+
+def rowline_drop(finals, table_cut, min_n=None):
+    """The ROW-LINE veto (Gregg 2026-09-05, ratified; Stokes I and V each on its own): the indices of ``finals`` (one Stokes,
+    one epoch) within +/-1 pixel row of a row that holds ``min_n`` (ROWLINE_MIN) or more of the epoch's detections.
+    The line is COUNTED BEFORE THE BRIGHT-SOURCE TABLE (Gregg 2026-12-18, option (d), "All approved."): the count is over the
+    finals AND ``table_cut``, the epoch's detections the table removed, as production counted it (its table ran later, in the
+    catalog step), on every night of every tier where both rules run. Which rules run is unchanged: a table removal keeps
+    its 'table' verdict, and only finals are removed by the line. With no table removal (the table record-only: deep under
+    production's rules, the sub-LST tier) the count is the finals', as before."""
+    min_n = ROWLINE_MIN if min_n is None else min_n
+    ys = np.array([int(c['pix_y']) for c in list(finals) + list(table_cut)], int)
+    drop = set()
+    if len(ys) >= min_n:
+        for y in set(ys.tolist()):
+            m = np.where(np.abs(ys - y) <= 1)[0]
+            if len(m) >= min_n:
+                drop.update(i for i in m.tolist() if i < len(finals))
+    return drop
+
+
 AXIS_REMOVE = float(os.environ.get('P3_AXIS_REMOVE', '1.5'))   # Gregg 2026-09-05, tightened 09-08 (same reasoning)
 AXIS_FLAG = 1.3
 SIZE_SNR_GATE = 8.0
@@ -3278,7 +3299,7 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
             _te_ = _eph_time(ebase, d_, scope, ot_)      # WAVE2 B-30: frame mid-time (ruled) | DATE-OBS (production)
             _jup = _body_skycoord('jupiter', _te_, _kd(d_))
             _moon = _body_skycoord('moon', _te_, _kd(d_))
-            finals = []
+            finals, _tcut = [], []                     # _tcut: the epoch's table removals, which the row line counts (option (d))
             for c in front:
                 _sky = _wI.pixel_to_world(int(c['pix_x']), int(c['pix_y']))
                 c['jupiter_deg'] = round(float(_sky.separation(_jup).deg), 3)
@@ -3350,24 +3371,23 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                 if cut:
                     gled_rows.append(_gled_row(lst, scope, 'I', d_, c, 1,
                                                reason='table', pass_ms=1))
+                    _tcut.append(c)
                     continue
                 finals.append(c)   # the final=1 ledger row is written after the row-line veto
-            # ROW-LINE veto (Gregg 2026-09-05, ratified): >= ROWLINE_MIN I finals of one epoch on
-            # one pixel row +/-1 = the CLEAN-divergence stripe -> all of them removed, ledgered
-            if len(finals) >= ROWLINE_MIN:
-                _ys = np.array([int(c['pix_y']) for c in finals]); _drop = set()
-                for _y in set(_ys.tolist()):
-                    _m = np.where(np.abs(_ys - _y) <= 1)[0]
-                    if len(_m) >= ROWLINE_MIN: _drop.update(_m.tolist())
-                if _drop:
-                    _keep = []
-                    for _i, c in enumerate(finals):
-                        if _i in _drop:
-                            gled_rows.append(_gled_row(lst, scope, 'I', d_, c, 1, reason='row-line', pass_ms=1))
-                        else:
-                            _keep.append(c)
-                    print(f'  {lst} {scope} {d_}: ROW-LINE veto removed {len(_drop)} of {len(finals)} I finals on one pixel row')
-                    finals = _keep
+            # ROW-LINE veto (Gregg 2026-09-05, ratified): >= ROWLINE_MIN I detections of one epoch on
+            # one pixel row +/-1 = the CLEAN-divergence stripe -> every final on it removed, ledgered;
+            # counted before the table, its removals included (Gregg 2026-12-18 (d); rowline_drop)
+            _drop = rowline_drop(finals, _tcut)
+            if _drop:
+                _keep = []
+                for _i, c in enumerate(finals):
+                    if _i in _drop:
+                        gled_rows.append(_gled_row(lst, scope, 'I', d_, c, 1, reason='row-line', pass_ms=1))
+                    else:
+                        _keep.append(c)
+                print(f'  {lst} {scope} {d_}: ROW-LINE veto removed {len(_drop)} of {len(finals)} I finals on one pixel row'
+                      f' (counted with the epoch\'s {len(_tcut)} table removal(s))')
+                finals = _keep
             for c in finals:
                 gled_rows.append(_gled_row(lst, scope, 'I', d_, c, 1, pass_ms=1, final=1))
             if d_ in _gimgI:   # n_after_jupiter (post-body vetoes) and n_final for the I image row
@@ -3408,6 +3428,7 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
         # PER-STOKES, PER-BAND TABLE R(S) for V (Gregg 2026-09-05/06): bright-parent residuals
         # that v110 passes; parents = the cell's I master catalog, S = parent peak / this
         # epoch's V frame global rms (drV_ when recorded, else the cell median)
+        _tcut = []                                                     # the epoch's table removals, counted by the row line (d)
         if finals and _parents:
             _pa_v = np.array(_parents)
             _rmsV = float(np.nanmedian([abs(float(c.get('flux', 0))) / abs(float(c.get('global_snr', c.get('snr', 1)) or 1)) for c in finals])) if finals else 0.0
@@ -3433,25 +3454,25 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                 if bool(_x) and _str_in[2]:
                     c['table_note'] = _n
                     gled_rows.append(_gled_row(lst, scope, 'V', d, c, 1, reason='table', pass_ms=c.get('_pm', ''), jup_veto=0))
+                    _tcut.append(c)
                 else:
                     if _n and not bool(_x):                            # 2026-10-17: an exemption's note kept for the ledger (a
                         c['table_note'] = _n                           # record-only verdict's note: search_table_record.csv)
                     _keepv.append(c)
             finals = _keepv
-        if len(finals) >= ROWLINE_MIN:   # ROW-LINE veto, V (Gregg 2026-09-05, independent of I)
-            _ys = np.array([int(c['pix_y']) for c in finals]); _drop = set()
-            for _y in set(_ys.tolist()):
-                _m = np.where(np.abs(_ys - _y) <= 1)[0]
-                if len(_m) >= ROWLINE_MIN: _drop.update(_m.tolist())
-            if _drop:
-                _keep = []
-                for _i, c in enumerate(finals):
-                    if _i in _drop:
-                        gled_rows.append(_gled_row(lst, scope, 'V', d, c, 1, reason='row-line', pass_ms=c.get('_pm', 1)))
-                    else:
-                        _keep.append(c)
-                print(f'  {lst} {scope} {d}: ROW-LINE veto removed {len(_drop)} of {len(finals)} V finals on one pixel row')
-                finals = _keep
+        # ROW-LINE veto, V (Gregg 2026-09-05, independent of I): counted before the table, its removals
+        # included (Gregg 2026-12-18 (d); rowline_drop)
+        _drop = rowline_drop(finals, _tcut)
+        if _drop:
+            _keep = []
+            for _i, c in enumerate(finals):
+                if _i in _drop:
+                    gled_rows.append(_gled_row(lst, scope, 'V', d, c, 1, reason='row-line', pass_ms=c.get('_pm', 1)))
+                else:
+                    _keep.append(c)
+            print(f'  {lst} {scope} {d}: ROW-LINE veto removed {len(_drop)} of {len(finals)} V finals on one pixel row'
+                  f' (counted with the epoch\'s {len(_tcut)} table removal(s))')
+            finals = _keep
         for c in finals:
             gled_rows.append(_gled_row(lst, scope, 'V', d, c, 1, pass_ms=c.get('_pm', 1),
                                        jup_veto=0 if c.get('_pm', 1) else '', final=1))
