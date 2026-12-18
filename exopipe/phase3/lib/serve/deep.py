@@ -406,7 +406,7 @@ def switch_stage(run, plan, state):
             # the served-removals gate (OPTB_CATALOG_PLAN 2c): a served row or source the snapshot no longer serves
             # refuses the seal unless catalog_conform.APPROVED_SERVED_REMOVALS names it
             cur = versions.served(plan.U)
-            removals = SR.gate(plan.U, cur.run if cur else None, _C().APPROVED_SERVED_REMOVALS)
+            removals = SR.gate(plan.U, cur.run if cur else None, _C().APPROVED_SERVED_REMOVALS, plan.label)
             rec = versions.seal(v, required=SB.seal_required(plan, state, v.run),
                                 checks=[('page_index_current', SB.index_check), ('served_removals_approved', removals)],
                                 note=_note(u), forbid=[versions.work_path(plan.U)])
@@ -554,14 +554,15 @@ def in_place(args, run, plan, stages):
         flow.verify_stage(run, plan)
 
 
-def removals_describe(U):
+def removals_describe(U, label):
     """THE GATE'S DRY FORM (read-only): the served-removals comparison of U's work directory - what the next publish
     would snapshot, its main catalogs, multiples views and their queues derived by the publish's views stage's own code
     in its read-only mode (served_removals.derived_views) - against the version U serves, every line of
-    served_removals.report; the gate's words when it would refuse."""
+    served_removals.report; the gate's words when it would refuse. ``label``: the deep run, whose approvals alone are
+    checked (served_removals.approvals)."""
     cur, W = versions.served(U), versions.work_path(U)
     try:
-        approved = SR.approvals(_C().APPROVED_SERVED_REMOVALS)
+        approved = SR.approvals(_C().APPROVED_SERVED_REMOVALS, label)
         st = SR.served_state(U, cur.run if cur else None)
         if st is None:
             return [f'  served removals: not compared ({U} does not exist: a first publish)']
@@ -576,7 +577,8 @@ def removals_describe(U):
             f'views stage would rebuild them) against the served version {cur.vid} ({cur.run}): '
             + (f'WOULD REFUSE THE SWITCH - {len(rows)} rows and {len(srcs)} sources and {len(qs)} queue entries '
                f'without an approved entry, {len(stale)} stale or mistyped approvals '
-               f'(catalog_conform.APPROVED_SERVED_REMOVALS)' if SR.refuses(res, approved) else 'the switch would pass'))
+               f'(catalog_conform.APPROVED_SERVED_REMOVALS of run {SR.run_label(label)})'
+               if SR.refuses(res, approved) else 'the switch would pass'))
     return [head] + ['  ' + x for x in SR.report(res, approved)]
 
 
@@ -623,7 +625,7 @@ def describe(plan, stages, args):
             print(f'  versioned publish: snapshot of {versions.work_path(plan.U)}, views/test/[carry] on it, seal, switch of '
                   f'{plan.U}, then the registration')
         if versioned(plan):
-            for line in removals_describe(plan.U):
+            for line in removals_describe(plan.U, plan.label):
                 print(line)
     if os.path.isdir(plan.U or '') and ('start' in stages or 'page-index' in stages):
         print(flow.page_index_describe(plan.U))

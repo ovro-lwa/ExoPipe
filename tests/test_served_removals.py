@@ -11,7 +11,9 @@ multiples view, with their members and page indexes) against a copy changed one 
    refusal naming it - a source with its served panel (the forced set's from the union page index, its own review_dir
    absent) and the served catalog rows among its members the new version lacks (never a member the served catalog had
    removed);
-3. an approved row or source passes, its ruling in the report; an entry naming another key does not;
+3. an approved row or source passes, its ruling in the report; an entry naming another key does not; an entry is
+   (deep run label, key, ruling ID) and only the switched run's entries count (another run's neither approve nor go
+   stale; 'Run_X' = 'X'; the production config's Run_P3S5 entries leave another run's switch alone);
 4. an added row and an added source pass; a row that stays in the catalog but leaves its source is a note; a source
    renamed with its identity is a note (one-to-one); a split (two new sources of the identity) and a merge (two served
    sources of one identity into one new source) refuse, naming the sources of the identity;
@@ -46,6 +48,12 @@ from exopipe.phase3.lib.serve import served_removals as SR      # noqa: E402
 
 FAILS, N = [], [0]
 RULING = 'R-TEST-20261218'
+LABEL = 'P3SX'                       # the deep run the gate switches
+
+
+def A(key, label=LABEL):
+    """An APPROVED_SERVED_REMOVALS entry of run ``label``."""
+    return (label, key, RULING)
 
 
 def check(what, ok, detail=''):
@@ -101,9 +109,10 @@ def served_run(d, rows=ROWS, sources=SOURCES, selected=None, queues=None):
     return d
 
 
-def gate(S, W, entries=(), U=None):
-    """(passed detail or None, refusal text or None, the report lines). ``U``: the served path (default: S itself)."""
-    g = SR.gate(U or S, S, entries)
+def gate(S, W, entries=(), U=None, label=LABEL):
+    """(passed detail or None, refusal text or None, the report lines). ``U``: the served path (default: S itself);
+    ``label``: the deep run being switched."""
+    g = SR.gate(U or S, S, entries, label)
     try:
         ok, detail = g(W)
         return detail if ok else None, None, g.lines
@@ -170,17 +179,17 @@ def test_approved_and_added():
     S = served_run(f'{TMP}/a/S')
     W = served_run(f'{TMP}/a/W', rows=[c for c in ROWS if c != 'ID_5'],
                    sources=[s for s in SOURCES if s[2] != 'J0005+0005'])
-    ok, why, lines = gate(S, W, [('ID_5', RULING), ('I_fsb/23MHz:J0005+0005', RULING)])
+    ok, why, lines = gate(S, W, [A('ID_5'), A('I_fsb/23MHz:J0005+0005')])
     check('an approved row and an approved source pass; the report names each with its ruling', ok and why is None
           and f'  row ID_5 (master_catalog.csv and selected_all.csv) approved ({RULING})' in lines
           and any(x.startswith(f'  source I_fsb/23MHz:J0005+0005 (identity J0005+0005) approved ({RULING})')
                   for x in lines) and '1 rows, 1 sources and 0 queue entries no longer served, each approved' in ok,
           (ok, why, lines))
-    ok, why, _ = gate(S, W, [('ID_5', RULING)])
+    ok, why, _ = gate(S, W, [A('ID_5')])
     check('the row approved, its source not: refused, naming the source alone', ok is None
           and why.count(') NOT APPROVED') == 1 and 'source I_fsb/23MHz:J0005+0005' in why
           and 'NOT approved: 0 rows, 1 sources' in why, why)
-    ok, why, _ = gate(S, W, [('ID_6', RULING), ('I_fsb/23MHz:J0005+0006', RULING), ('V/23MHz:J0005+0005', RULING)])
+    ok, why, _ = gate(S, W, [A('ID_6'), A('I_fsb/23MHz:J0005+0006'), A('V/23MHz:J0005+0005')])
     check('entries naming other keys approve nothing', ok is None and 'NOT approved: 1 rows, 1 sources' in why, why)
     check('an entry naming nothing served (a source key of no served source): STALE OR MISTYPED, refused, named; one '
           'naming a served row the new version still serves: unused, a note', ok is None
@@ -189,12 +198,12 @@ def test_approved_and_added():
           and f'  approval V/23MHz:J0005+0005 ({RULING}) STALE OR MISTYPED' in why
           and f'  note: approval ID_6 ({RULING}) names something served that the new version still serves: unused'
           in why, why)
-    ok, why, lines = gate(S, W, [('ID_5', RULING), ('I_fsb/23MHz:J0005+0005', RULING), ('VD_nope', RULING)])
+    ok, why, lines = gate(S, W, [A('ID_5'), A('I_fsb/23MHz:J0005+0005'), A('VD_nope')])
     check('every loss approved but one approval a mistyped cand_id: refused as stale, the losses approved', ok is None
           and 'NOT approved: 0 rows, 0 sources, 0 queue entries; 1 STALE OR MISTYPED approvals' in why
           and f'approval VD_nope ({RULING}) STALE OR MISTYPED' in why and 'or an approval names nothing served' in why,
           why)
-    ok, why, lines = gate(S, W, [('ID_5', RULING), ('I_fsb/23MHz:J0005+0005', RULING), ('VD_1', RULING)])
+    ok, why, lines = gate(S, W, [A('ID_5'), A('I_fsb/23MHz:J0005+0005'), A('VD_1')])
     check('an approval of a served row the new version keeps: passed, reported unused', ok and why is None
           and '1 unused approvals' in ok and f'  note: approval VD_1 ({RULING}) names something served that the new '
           'version still serves: unused' in lines, (ok, why, lines))
@@ -257,6 +266,36 @@ def test_approved_and_added():
           (ok, why, lines))
 
 
+def test_per_run_approvals():
+    """An entry is (deep run label, key, ruling ID): only the entries of the run being switched are checked; another
+    run's entries neither approve a loss nor count as stale there; 'Run_X' and 'X' are one run; the production config's
+    entries (Run_P3S5's) do not touch another run's switch."""
+    from exopipe.phase3.config import CFG
+    S = served_run(f'{TMP}/pr/S')
+    W = served_run(f'{TMP}/pr/W', rows=[c for c in ROWS if c != 'ID_5'],
+                   sources=[s for s in SOURCES if s[2] != 'J0005+0005'])
+    other = [A('ID_5', 'P3SY'), A('I_fsb/23MHz:J0005+0005', 'P3SY')]
+    ok, why, _ = gate(S, W, other)
+    check('another run\'s entries naming the losses approve nothing here: refused, both named', ok is None
+          and 'NOT approved: 1 rows, 1 sources' in (why or '') and 'of run P3SX' in (why or ''), why)
+    ok, why, _ = gate(S, W, other, label='P3SY')
+    check('the same entries at their own run\'s switch approve the losses', ok and why is None, why)
+    ok, why, lines = gate(S, W, [A('ID_5'), A('I_fsb/23MHz:J0005+0005'), A('VD_nope', 'P3SY'), A('VD_1', 'P3SY')])
+    check('another run\'s entries naming nothing served here, or something kept: neither stale nor unused here',
+          ok and why is None and 'STALE' not in '\n'.join(lines) and 'unused' not in '\n'.join(lines), (why, lines))
+    ok, why, _ = gate(S, W, [A('ID_5', 'Run_P3SX'), A('I_fsb/23MHz:J0005+0005')], label='Run_P3SX')
+    check('\'Run_P3SX\' and \'P3SX\' name one run (entry and switch alike)', ok and why is None, why)
+    U = served_run(f'{TMP}/pr/U')
+    ok, why, _ = gate(U, served_run(f'{TMP}/pr/U2'), CFG.catalog_conform.APPROVED_SERVED_REMOVALS)
+    check('the production config\'s entries (Run_P3S5\'s) at another run\'s switch: ignored, the gate passes',
+          ok and why is None, why)
+    ok, why, _ = gate(U, served_run(f'{TMP}/pr/U3'), CFG.catalog_conform.APPROVED_SERVED_REMOVALS, label='P3S5')
+    check('the same entries at a P3S5 switch that serves none of the 7: refused as 7 stale approvals', ok is None
+          and '7 STALE OR MISTYPED approvals' in (why or ''), why)
+    ok, why, _ = gate(S, W, [A('ID_5')], label='')
+    check('no deep run label: refused', ok is None and 'no deep run label' in (why or ''), why)
+
+
 def test_members_replaced():
     """A kept or renamed source whose served and new members are both non-empty and disjoint: another source under its
     name - a disappearance ('members replaced'); a partial overlap stays a note."""
@@ -280,7 +319,7 @@ def test_members_replaced():
     ok, why, lines = gate(S, served_run(f'{TMP}/m/W3', sources=part))
     check('a partial overlap: kept, a note', ok and why is None
           and '  note: V/23MHz:J0001+0001: kept, without 1 of its 2 members (VD_2)' in lines, (ok, why, lines))
-    ok, why, _ = gate(S, served_run(f'{TMP}/m/W4', sources=swap), [('V/23MHz:J0001+0001', RULING)])
+    ok, why, _ = gate(S, served_run(f'{TMP}/m/W4', sources=swap), [A('V/23MHz:J0001+0001')])
     check('members replaced, approved by its source key: passed', ok and why is None, (ok, why))
 
 
@@ -312,7 +351,7 @@ def test_queues():
           and '  queue queue_p3s3_V.txt: source V/23MHz:J0002+0002 (served pages J0002+0002_05h_2025-01-01_23MHz, '
           f'J0002+0002_06h_2025-01-02_23MHz) NOT APPROVED: served panel {S}/candidates/I/J0002+0002_05h' in (why or '')
           and 'NOT approved: 0 rows, 0 sources, 1 queue entries' in (why or ''), why)
-    ok, why, _ = gate(S, f'{TMP}/q/W1', [('V/23MHz:J0002+0002', RULING)])
+    ok, why, _ = gate(S, f'{TMP}/q/W1', [A('V/23MHz:J0002+0002')])
     check('approved by its source key: passed', ok and why is None and '1 queue entries no longer served, each '
           'approved' in ok, (ok, why))
     moved = dict(QUEUED, **{'queue_p3s3_V.txt': QUEUED['queue_p3s3_V.txt'][:1] + ['J0002+0002_07h_2025-01-03_23MHz']})
@@ -335,7 +374,7 @@ def test_queues():
           'J0099+0099_05h_2025-01-01_Red) NOT APPROVED: served panel (not a served I source: no panel of '
           'J0099+0099_05h_2025-01-01_Red named)' in (why or '')
           and 'source I/Red:J0004+0004 (served pages' in (why or ''), why)
-    ok, why, _ = gate(S, f'{TMP}/q/W4', [('I/Red:J0004+0004', RULING), ('I/Red:J0099+0099', RULING)])
+    ok, why, _ = gate(S, f'{TMP}/q/W4', [A('I/Red:J0004+0004'), A('I/Red:J0099+0099')])
     check('approved by source keys - one of a source only a queue names (not stale): passed', ok and why is None,
           (ok, why))
     mq = dict(QUEUED, **{'queue_p3s3_V_multi.txt': []})
@@ -367,10 +406,11 @@ def test_files_and_entries():
     ok, why, _ = gate(S, W)
     check('a row file without cand_id: refused, named',
           ok is None and 'master_catalog.csv has no column cand_id' in why, why)
-    for bad in ([('VD_1',)], [('VD_1', '')], ['VD_1'], [('VD_1', RULING, 'x')]):
+    for bad in ([('VD_1', RULING)], [(LABEL, 'VD_1', '')], [('', 'VD_1', RULING)], ['VD_1'],
+                [(LABEL, 'VD_1', RULING, 'x')], [A('VD_1'), ('OTHER', 'VD_1')]):
         ok, why, _ = gate(S, served_run(f'{TMP}/f/W3'), bad)
-        check(f'a malformed approval entry {bad!r}: refused', ok is None and 'is not (cand_id or source key, ruling ID)'
-              in (why or ''), why)
+        check(f'a malformed approval entry {bad!r} (another run\'s too): refused', ok is None
+              and 'is not (deep run label, cand_id or source key, ruling ID)' in (why or ''), why)
     ok, why, _ = gate(None, f'{TMP}/f/W3', U=f'{TMP}/f/no_U')
     check('no served version, U does not exist (a first publish): passes',
           ok and 'does not exist: a first publish' in ok, (ok, why))
@@ -558,27 +598,27 @@ def test_dry_form():
     versions.served, versions.work_path = (lambda U: types.SimpleNamespace(run=S, vid='v-test')), (lambda U: W)
     CFG.catalog_conform.APPROVED_SERVED_REMOVALS = ()
     try:
-        passed = deep.removals_describe('U')
-        CFG.catalog_conform.APPROVED_SERVED_REMOVALS = (('V/23MHz:J9', RULING),)       # J9 is served by no catalog
-        stale = deep.removals_describe('U')
+        passed = deep.removals_describe('U', LABEL)
+        CFG.catalog_conform.APPROVED_SERVED_REMOVALS = (A('V/23MHz:J9'),)       # J9 is served by no catalog
+        stale = deep.removals_describe('U', LABEL)
         CFG.catalog_conform.APPROVED_SERVED_REMOVALS = ()
         tq = {t: open(f'{W}/judgements/queue_p3s3_V_{t}.txt').read() for t in ('wb', 'sb')}
         for t in ('wb', 'sb'):                                                         # J1 left the derived queue
             write(f'{W}/judgements/queue_p3s3_V_{t}.txt', 'J2_05h_2025-01-01_23MHz\n')
-        unqueued = deep.removals_describe('U')
+        unqueued = deep.removals_describe('U', LABEL)
         for t, text in tq.items():
             write(f'{W}/judgements/queue_p3s3_V_{t}.txt', text)
         write(f'{W}/source_catalogs_V_sb/23MHz_sources_survivors.csv', 'source_id,band\nJ11,23MHz\n')  # J2 left
-        refused = deep.removals_describe('U')
+        refused = deep.removals_describe('U', LABEL)
         versions.work_path = lambda U: f'{TMP}/x/none'
-        none = deep.removals_describe('U')
+        none = deep.removals_describe('U', LABEL)
         versions.work_path = lambda U: W
         S0 = served_run(f'{TMP}/x/S0')
         os.remove(f'{S0}/master_catalog.csv')
         versions.served = lambda U: types.SimpleNamespace(run=S0, vid='v-test')
-        nomaster = deep.removals_describe('U')
+        nomaster = deep.removals_describe('U', LABEL)
         versions.served = lambda U: None
-        broken, first = deep.removals_describe(S), deep.removals_describe(f'{TMP}/x/no_U')
+        broken, first = deep.removals_describe(S, LABEL), deep.removals_describe(f'{TMP}/x/no_U', LABEL)
     finally:
         versions.served, versions.work_path, CFG.catalog_conform.APPROVED_SERVED_REMOVALS = old
     check('the dry form refuses as the gate: U exists but serves no version; a served version without '
@@ -656,8 +696,12 @@ def test_config():
              'ID_18h_2025-05-01_23MHz_0119')
     check('APPROVED_SERVED_REMOVALS: exactly the 7 approved rows (OPTB_CATALOG_PLAN item 4 T4), each with '
           'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED; ID_08h_2025-01-06_18MHz_0418 not approved',
-          SR.approvals(c.APPROVED_SERVED_REMOVALS) == dict.fromkeys(seven, OPTB)
-          and len(c.APPROVED_SERVED_REMOVALS) == 7, c.APPROVED_SERVED_REMOVALS)
+          SR.approvals(c.APPROVED_SERVED_REMOVALS, 'P3S5') == dict.fromkeys(seven, OPTB)
+          and SR.approvals(c.APPROVED_SERVED_REMOVALS, 'Run_P3S5') == dict.fromkeys(seven, OPTB)
+          and len(c.APPROVED_SERVED_REMOVALS) == 7 and {e[0] for e in c.APPROVED_SERVED_REMOVALS} == {'P3S5'},
+          c.APPROVED_SERVED_REMOVALS)
+    check('APPROVED_SERVED_REMOVALS: no entry for another deep run (the 7 are Run_P3S5\'s)',
+          SR.approvals(c.APPROVED_SERVED_REMOVALS, 'P3S6') == {}, c.APPROVED_SERVED_REMOVALS)
     check('APPROVED_SERVED_REMOVALS is protected (changed only by a commit); serve declares catalog_conform',
           'APPROVED_SERVED_REMOVALS' in c.PROTECTED_KEYS and 'catalog_conform' in serve.CONFIG, serve.CONFIG)
 
@@ -669,6 +713,7 @@ def main():
         test_unchanged()
         test_each_removal_refuses()
         test_approved_and_added()
+        test_per_run_approvals()
         test_members_replaced()
         test_queues()
         test_files_and_entries()

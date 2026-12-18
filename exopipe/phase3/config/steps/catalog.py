@@ -211,22 +211,23 @@ class catalog_conform(_Section):
     # `serve --tier deep`): a catalog row the served deep run serves (its cand_id, in master_catalog.csv or
     # selected_all.csv) or a source it serves ('<catalog>/<band>:<source_id>', e.g. 'I_fsb/18MHz:J2215+5136'; the
     # catalogs: served_removals.SOURCE_DIRS) that a new version no longer serves refuses the switch, unless it is listed
-    # here as (cand_id or source key, the ID of Gregg's ruling). An entry approves the one row or source it names (a
-    # source key also its entries in the served queues); an entry that names nothing the served version serves refuses
-    # (a stale or mistyped approval). New: production served what the pass wrote.
+    # here as (deep run label, cand_id or source key, the ID of Gregg's ruling). Only the entries of the run being
+    # switched are checked ('P3S5' = 'Run_P3S5'); another run's entries are ignored there. An entry approves the one row
+    # or source it names (a source key also its entries in the served queues); an entry that names nothing the served
+    # version serves refuses (a stale or mistyped approval). New: production served what the pass wrote.
     APPROVED_SERVED_REMOVALS = (
-        # Gregg 2026-12-11, "B approved." - the ledger row: judging the served sources again under v2 rules removes 7
-        # served sources, and this approval is his go for those 7 removals (OPTB_CATALOG_PLAN item 4 T4: the table
-        # rule). The 7 are exactly the 7 rows marked "Table noise population" in
+        # Run_P3S5. Gregg 2026-12-11, "B approved." - the ledger row: judging the served sources again under v2 rules
+        # removes 7 served sources, and this approval is his go for those 7 removals (OPTB_CATALOG_PLAN item 4 T4: the
+        # table rule). The 7 are exactly the 7 rows marked "Table noise population" in
         # plan/designs/ROW64_PARITY_RECORD_20261127.md (its per-row table and "Seven are still cut"), the record he
         # approved from; its pulsar-stage row ID_08h_2025-01-06_18MHz_0418 is not among them
-        ('VD_03h_2025-10-14_18MHz_0046', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
-        ('ID_03h_2024-12-22_18MHz_0016', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
-        ('VD_08h_2024-12-20_18MHz_0005', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
-        ('VD_08h_2025-01-03_18MHz_0013', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
-        ('VD_08h_2025-01-07_18MHz_0026', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
-        ('ID_18h_2025-04-22_23MHz_0102', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
-        ('ID_18h_2025-05-01_23MHz_0119', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'))
+        ('P3S5', 'VD_03h_2025-10-14_18MHz_0046', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
+        ('P3S5', 'ID_03h_2024-12-22_18MHz_0016', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
+        ('P3S5', 'VD_08h_2024-12-20_18MHz_0005', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
+        ('P3S5', 'VD_08h_2025-01-03_18MHz_0013', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
+        ('P3S5', 'VD_08h_2025-01-07_18MHz_0026', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
+        ('P3S5', 'ID_18h_2025-04-22_23MHz_0102', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
+        ('P3S5', 'ID_18h_2025-05-01_23MHz_0119', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'))
     RULED = {'MODE': 'R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32',
              'DEEP_ELEV_FLOOR_DEG': 'R-DEEP-SERVE-ELEVGATE-FLOOR25-INSEARCH-ELEV',
              'JUPITER_TRACK_RADIUS_DEG': 'R-JUPITER-TRACK-VETO-IMPLEMENTED-IN-THE-CONFORMANCE-STAGE-BOTH-TIERS',

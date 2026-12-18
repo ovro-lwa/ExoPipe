@@ -34,11 +34,13 @@ and one without a source in any catalog of SOURCE_DIRS (a wrong path or an incom
 REFUSE. The forced sets, the multiples views and the queues may be absent from a served version (none was built): the
 report names each one absent, never compared.
 
-An entry of APPROVED_SERVED_REMOVALS is (key, ruling ID): the key is a cand_id (a row) or a source key
-'<catalog>/<band>:<source_id>' (SOURCE_DIRS' catalog names); it approves that one row or source, and a source key also
-its entries in the queues. An entry whose key names nothing the served version serves (neither a cand_id of its row
-files nor a served source nor a source a served queue names) REFUSES - a stale or mistyped approval; one that names
-something served but not lost is reported unused (a note).
+An entry of APPROVED_SERVED_REMOVALS is (deep run label, key, ruling ID): the label names the deep run whose switch it
+approves ('P3S5' or 'Run_P3S5'); the key is a cand_id (a row) or a source key '<catalog>/<band>:<source_id>'
+(SOURCE_DIRS' catalog names); it approves that one row or source, and a source key also its entries in the queues. Only
+the entries of the run being switched are checked; another run's entries are ignored there (approvals(entries, label)).
+An entry whose key names nothing the served version serves (neither a cand_id of its row files nor a served source nor
+a source a served queue names) REFUSES - a stale or mistyped approval; one that names something served but not lost is
+reported unused (a note). An entry that is not three non-empty strings refuses at every run's switch.
 
 The seal compares the snapshot after the publish's views stage. The dry form (deep.removals_describe) reads the work
 directory, whose main catalogs source_catalogs_{V,I}, multiples views and their queues the views stage has not rebuilt
@@ -311,14 +313,24 @@ def compare(served, new):
             'n_queued': n_queued, 'absent': list(served.get('absent', ()))}
 
 
-def approvals(entries):
-    """{key: ruling ID} of APPROVED_SERVED_REMOVALS; Refusal for an entry that is not (key, ruling ID)."""
+def run_label(label):
+    """A deep run label as serve's plan holds it: 'Run_P3S5' and 'P3S5' are the same run."""
+    label = (label or '').strip()
+    return label[4:] if label.startswith('Run_') else label
+
+
+def approvals(entries, label):
+    """{key: ruling ID} of the APPROVED_SERVED_REMOVALS entries of the deep run ``label`` (another run's entries are
+    ignored); Refusal for any entry that is not (deep run label, cand_id or source key, ruling ID), or no label."""
+    if not run_label(label):
+        raise Refusal('catalog_conform.APPROVED_SERVED_REMOVALS: no deep run label to select the approvals by')
     out = {}
     for e in entries:
-        if not (isinstance(e, (tuple, list)) and len(e) == 2 and all(isinstance(x, str) and x.strip() for x in e)):
-            raise Refusal(f'catalog_conform.APPROVED_SERVED_REMOVALS: entry {e!r} is not (cand_id or source key, '
-                          f'ruling ID)')
-        out[e[0].strip()] = e[1].strip()
+        if not (isinstance(e, (tuple, list)) and len(e) == 3 and all(isinstance(x, str) and x.strip() for x in e)):
+            raise Refusal(f'catalog_conform.APPROVED_SERVED_REMOVALS: entry {e!r} is not (deep run label, cand_id or '
+                          f'source key, ruling ID)')
+        if run_label(e[0]) == run_label(label):
+            out[e[1].strip()] = e[2].strip()
     return out
 
 
@@ -428,14 +440,14 @@ def served_state(U, served_run):
     return st
 
 
-def gate(U, served_run, entries):
+def gate(U, served_run, entries, label):
     """The seal check (name 'served_removals_approved'): a callable(run) -> (True, detail) when every served row,
-    source and queue entry the version ``run`` no longer serves has an entry of ``entries`` and every entry names
-    something served; else Refusal naming each, a source and a queue entry with its served panel, and each stale entry.
-    ``served_run``: the run U serves now (versions.served(U).run; None when it serves none - passed only when U does
-    not exist, served_state)."""
+    source and queue entry the version ``run`` no longer serves has an entry of ``entries`` for the deep run ``label``
+    and every such entry names something served; else Refusal naming each, a source and a queue entry with its served
+    panel, and each stale entry. ``served_run``: the run U serves now (versions.served(U).run; None when it serves none
+    - passed only when U does not exist, served_state)."""
     def check(run):
-        approved = approvals(entries)
+        approved = approvals(entries, label)
         st = served_state(U, served_run)
         if st is None:
             return True, (f'{U} does not exist: a first publish, nothing served can disappear (the approvals name '
@@ -445,7 +457,8 @@ def gate(U, served_run, entries):
         if refuses(res, approved):
             raise Refusal(f'served_removals_approved: the version {run} stops serving what {served_run} serves '
                           f'without an approved entry, or an approval names nothing served - a stale or mistyped '
-                          f'approval (catalog_conform.APPROVED_SERVED_REMOVALS: cand_id or source key, ruling ID; '
+                          f'approval (catalog_conform.APPROVED_SERVED_REMOVALS of run {run_label(label)}: deep run '
+                          f'label, cand_id or source key, ruling ID; '
                           f'OPTB_CATALOG_PLAN 2c) - not sealed, not switched:\n' + '\n'.join(lines))
         check.lines = lines
         return True, (f'against {served_run}: {res["n_rows"]["master_catalog.csv"]} catalog rows, '

@@ -797,9 +797,8 @@ def test_deep():
                  f'{R}/page_index/manifest.json') else 'no index'), (deep, 'views_stage', views),
              (flow, 'test_stage', test_stage), (flow, 'start_stage', start),
              (flow, 'hub_stage', lambda run, p, s: calls.append(('hub',))),
-             (flow, 'verify_stage', lambda run, p: calls.append(('verify',))),
-             # production's approvals name rows this stand-in does not serve: stale there (the gate refuses them)
-             (CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', ())]
+             (flow, 'verify_stage', lambda run, p: calls.append(('verify',)))]
+    # the production config's APPROVED_SERVED_REMOVALS stay in force: they are Run_P3S5's, ignored by this run's switch
     default = [s for s in deep.STAGES if s not in deep.DEFAULT_OFF]
     with patch(*stubs):
         # THE DEEP TIER PUBLISHES ONLY THROUGH VERSIONS: a production (non-parity) serve of the unconverted run refuses,
@@ -952,7 +951,7 @@ def test_deep():
                                                                    for x in run.units])
         write(f'{W}/master_catalog.csv', 'cand_id\nVD_0\nVD_1\n')
         write(f'{W}/selected_all.csv', 'cand_id\nVD_0\nVD_1\n')
-        gn, dry = len(versions.all_versions(U)), deep.removals_describe(U)
+        gn, dry = len(versions.all_versions(U)), deep.removals_describe(U, plan.label)
         buf = io.StringIO()
         try:
             with contextlib.redirect_stdout(buf):          # (the stand-in page carries no family: no page scan)
@@ -972,8 +971,17 @@ def test_deep():
               and versions.served(U).vid == gcur.vid and len(versions.all_versions(U)) == gn
               and 'WOULD REFUSE THE SWITCH - 1 rows and 0 sources' in dry[0]
               and any('row VD_2' in x and 'NOT APPROVED' in x for x in dry), (sw.status, sw.reason, dry))
-        with patch((CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', (('VD_2', 'R-TEST-GATE'),))):
-            dry = deep.removals_describe(U)
+        # an approval of the same row for another deep run approves nothing here
+        with patch((CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', (('P3S5', 'VD_2', 'R-TEST-GATE'),))):
+            dry = deep.removals_describe(U, plan.label)
+            run = serve(default)
+        sw = [x for x in run.units if x.name == 'deep_Run_P3SX_switch'][0]
+        check('the row approved for another run (P3S5): refused here, the dry form too', sw.status == 'refused'
+              and 'row VD_2 (master_catalog.csv and selected_all.csv) NOT APPROVED' in (sw.reason or '')
+              and versions.served(U).vid == gcur.vid and 'WOULD REFUSE THE SWITCH - 1 rows' in dry[0],
+              (sw.status, (sw.reason or '')[:300], dry[:1]))
+        with patch((CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', ((plan.label, 'VD_2', 'R-TEST-GATE'),))):
+            dry = deep.removals_describe(U, plan.label)
             run = serve(default)
         sw = [x for x in run.units if x.name == 'deep_Run_P3SX_switch'][0]
         check('the removal approved: the dry form would pass; the publish switches, its unit naming the removal with '
