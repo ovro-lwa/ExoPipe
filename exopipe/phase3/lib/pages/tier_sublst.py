@@ -50,6 +50,7 @@ and the same production scripts, with two differences.
 Every page run of this tier ends its build with the content test of its blocks (night.test) and the record page_blocks.json a
 later run reads to carry blocks; a run that carried blocks REFUSES when the test fails.
 """
+import contextlib
 import glob
 import hashlib
 import json
@@ -58,6 +59,7 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -346,6 +348,93 @@ def code_env(c):
             'PYTHONPATH': os.path.join(c.tree, 'exopipe_ops', 'sublst_frozen_guard')}
 
 
+# THE PREP WRAPPER OF A CATALOG READ IN PLACE OF THE HOUR'S (the pages of a night, --sublst-catalog-dir,
+# --sublst-catalog-frozen) RUNS FROM A COPY (FIX-20261218-V2-PAGES-SUBLST-PREP-WRAPPER-UNDER-FROZEN-GUARD).
+# code_env puts the frozen-code guard (<frozen tree>/exopipe_ops/sublst_frozen_guard/sitecustomize.py) first on the
+# child's PYTHONPATH; it refuses a main script whose real path lies under a live code root (in production the site
+# LEGACY_CODE_ROOTS, /lustre/gh/main/{clv15,exopipe_ops,exopipe}/), and a production job's code tree is
+# <exopipe_ops>/jobs/_code/<commit>. The 23h 2026-12-10 retry (the first production run of pages:sublst:epoch)
+# refused at its prep for that reason. The frozen-code ruling (Gregg 2026-10-11, "run each 10-minute LST from a frozen
+# copy of the code taken at its launch") still holds: every production script runs from the frozen tree. The wrapper
+# is v2 code by the approved per-hour pages design, pinned by the job's commit and recorded (meta.prep_wrapper; the
+# records name the pinned file, core.legacy.run's record_as), so there is no silent code split: a byte-identical copy
+# in a private temporary directory on node-local disk runs it.
+PREP_WRAPPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wraps', 'prep_catalog.py')
+NETWORK_FS = ('lustre', 'nfs', 'nfs4', 'cifs', 'smb3', 'gpfs', 'beegfs', 'ceph')     # not node-local disk
+
+
+def fs_type(path):
+    """The filesystem type of ``path``: the longest mount point of /proc/self/mounts above its real path ('' when
+    unknown)."""
+    real, best, typ = os.path.realpath(path), '', ''
+    try:
+        with open('/proc/self/mounts') as f:
+            for ln in f:
+                parts = ln.split()
+                if len(parts) < 3:
+                    continue
+                mp = parts[1].replace('\\040', ' ')
+                if (real == mp or real.startswith(mp.rstrip('/') + '/')) and len(mp) >= len(best):
+                    best, typ = mp, parts[2]
+    except OSError:
+        return ''
+    return typ
+
+
+def live_code_roots():
+    """The roots a frozen-code run must not run a main script from: the site LEGACY_CODE_ROOTS (the guard's live roots
+    in production) and this checkout (the directory holding the exopipe package), each ending in '/'."""
+    pkg = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
+    return tuple(os.path.realpath(r).rstrip('/') + '/' for r in list(common.CFG().site.LEGACY_CODE_ROOTS or ()) + [pkg])
+
+
+def _write_copy(src, dst):
+    """``dst`` written with the bytes of ``src`` (read and write: no sendfile; the sha1 check follows)."""
+    with open(src, 'rb') as f:
+        data = f.read()
+    with open(dst, 'wb') as f:
+        f.write(data)
+
+
+@contextlib.contextmanager
+def prep_wrapper_copy(u):
+    """Yields the path of a byte-identical copy of PREP_WRAPPER in a private temporary directory (tempfile.mkdtemp:
+    mode 0700) on node-local disk, removed on exit whatever the launch did. REFUSES before any launch when the copy's
+    real path lies under a live code root (live_code_roots), its filesystem is a network one (NETWORK_FS: Lustre is not
+    node-local), or its sha1 differs from the pinned file's. Records meta.prep_wrapper: the pinned path, its sha1, the
+    copy's path and filesystem."""
+    d = tempfile.mkdtemp(prefix='exopipe3_pages_prep_wrapper_')
+    try:
+        copy = os.path.join(d, os.path.basename(PREP_WRAPPER))
+        _write_copy(PREP_WRAPPER, copy)
+        real, fs = os.path.realpath(copy), fs_type(d)
+        live = [r for r in live_code_roots() if real.startswith(r)]
+        if live:
+            raise common.Refusal(f'the prep wrapper\'s copy {real} lies under the live code root {live[0]}: the '
+                                 f'frozen-code guard would refuse it - set TMPDIR to node-local disk - REFUSED')
+        if fs in NETWORK_FS:
+            raise common.Refusal(f'the prep wrapper\'s copy {real} is on a {fs} filesystem, not node-local disk - set '
+                                 f'TMPDIR to node-local disk - REFUSED')
+        pin, got = (common.sha1_file(p, 40) for p in (PREP_WRAPPER, copy))
+        if got != pin:
+            raise common.Refusal(f'the prep wrapper\'s copy {copy} (sha1 {got}) is not byte-identical to the pinned '
+                                 f'{PREP_WRAPPER} (sha1 {pin}) - REFUSED, nothing launched')
+        u.meta['prep_wrapper'] = dict(pinned=PREP_WRAPPER, sha1=pin, copy=copy, filesystem=fs)
+        u.note(f'prep wrapper {PREP_WRAPPER} (sha1 {pin}) run from its byte-identical copy {copy} ({fs or "unknown"} '
+               f'filesystem): outside the frozen-code guard\'s live code roots (FIX-20261218-V2-PAGES-SUBLST-PREP-'
+               f'WRAPPER-UNDER-FROZEN-GUARD)')
+        yield copy
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def launch_prep_wrapper(u, script, args, env, cwd, log):
+    """stage_prep's launch of the prep wrapper (production's sublst_pages_prep.py ``script`` with ``args``): from its
+    copy (prep_wrapper_copy), the records naming PREP_WRAPPER (common.lrun's record_as). Returns the LegacyResult."""
+    with prep_wrapper_copy(u) as wrap:
+        return common.lrun(u, wrap, [script] + list(args), env=env, cwd=cwd, log=log, record_as=PREP_WRAPPER)
+
+
 def gate_code(c, u):
     S = common.CFG().pages_sublst
     if S.CODE_PINNED and not c.tree:
@@ -438,8 +527,8 @@ def stage_prep(c, run, done, lst):
                    os.path.join(os.path.dirname(os.path.abspath(cat)), 'tie', 'tie_members.csv'))
             env.update(EXOPIPE3_PAGES_CATALOG=cat, EXOPIPE3_PAGES_TIE=tie, EXOPIPE3_PAGES_PREP_SHA1=','.join(S.PREP_SHA1))
             u.meta['tie_table'] = dict(path=tie, present=os.path.isfile(tie))
-            wrap = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wraps', 'prep_catalog.py')
-            res = common.lrun(u, wrap, [script, S.ARM, P], env=env, cwd=P, log=os.path.join(P, 'logs', 'prep.log'))
+            # from a copy: the frozen-code guard refuses the package path (PREP_WRAPPER's comment)
+            res = launch_prep_wrapper(u, script, [S.ARM, P], env, P, os.path.join(P, 'logs', 'prep.log'))
             u.meta.setdefault('legacy_code', {})[os.path.abspath(script)] = common.sha1_file(script)
         else:
             res = common.lrun(u, script, [S.ARM, P], env=env, cwd=P, log=os.path.join(P, 'logs', 'prep.log'))

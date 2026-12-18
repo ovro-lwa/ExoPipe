@@ -125,14 +125,17 @@ def scrubbed_environ():
 
 
 def lrun(u, script, args, python='default', env=None, cwd=None, log=None, timeout=None, refusal_codes=(2,),
-         refusal_text=('REFUSED', 'REFUSING', 'REFUSE:')):
-    """core.legacy.run with the unit; the variables the step passed and the cwd are recorded beside core's call entry."""
+         refusal_text=('REFUSED', 'REFUSING', 'REFUSE:'), record_as=None):
+    """core.legacy.run with the unit; the variables the step passed and the cwd are recorded beside core's call entry.
+    ``record_as``: ``script`` is a byte-identical temporary copy of that file (core.legacy.run's record_as: refused
+    unless identical; the records name ``record_as``)."""
     from exopipe.phase3.core import legacy
     res = legacy.run(script, args, python=python, env=env or {}, cwd=cwd, log=log, timeout=timeout,
-                     refusal_codes=refusal_codes, refusal_text=refusal_text, unit=u)
+                     refusal_codes=refusal_codes, refusal_text=refusal_text, unit=u, record_as=record_as)
     # the script itself: core's child fingerprint misses it (in the child, __main__.__file__ is None at exit under
     # Python 3.8 - reported to the refactor chat) and covers only modules under the SITE roots (not a --legacy-root override)
-    u.meta.setdefault('legacy_code', {})[os.path.abspath(script)] = sha1_file(script)
+    named = record_as or script
+    u.meta.setdefault('legacy_code', {})[os.path.abspath(named)] = sha1_file(named)
     for c in reversed(u.meta.get('legacy_calls') or []):
         if c.get('argv') == res.argv and 'env_passed' not in c:
             c['env_passed'] = dict(env or {})
