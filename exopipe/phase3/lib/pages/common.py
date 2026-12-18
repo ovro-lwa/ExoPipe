@@ -128,7 +128,8 @@ def lrun(u, script, args, python='default', env=None, cwd=None, log=None, timeou
          refusal_text=('REFUSED', 'REFUSING', 'REFUSE:'), record_as=None):
     """core.legacy.run with the unit; the variables the step passed and the cwd are recorded beside core's call entry.
     ``record_as``: ``script`` is a byte-identical temporary copy of that file (core.legacy.run's record_as: refused
-    unless identical; the records name ``record_as``)."""
+    unless identical; the records name ``record_as``). A child started here must not start a daemon (a process that
+    outlives it): it inherits a night's lease (LEASE_FDS, Lease children=True) and would hold it."""
     from exopipe.phase3.core import legacy
     res = legacy.run(script, args, python=python, env=env or {}, cwd=cwd, log=log, timeout=timeout,
                      refusal_codes=refusal_codes, refusal_text=refusal_text, unit=u, record_as=record_as,
@@ -299,7 +300,8 @@ class Lease:
                     self.fh.seek(0)
                     holder = self.fh.read().strip()
                     self.fh.close()
-                    raise Refusal(f'P9: another exopipe3 pages job holds the lease of {self.run_dir} ({self.path}: '
+                    raise Refusal(f'P9: another exopipe3 pages job, or a child it started (fuser {self.path}), holds '
+                                  f'the lease of {self.run_dir} ({self.path}: '
                                   f'{holder or "holder unknown"}) - one writer per run directory (ledger 1457)')
                 time.sleep(2)
         self.fh.seek(0)

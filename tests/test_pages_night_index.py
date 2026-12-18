@@ -30,6 +30,11 @@ lib/catalog/incremental_sublst.py, lib/serve/versions.py):
     (the plan and the links from one version, whatever the pointer does in between); N5, the lease outlives the
     holder's children (a holder killed alone: the next waits until its last child exits); N6, a dry run reports an
     hour skipped for a newer index's view with the reason its prep unit would end with.
+  REVIEW OF THE FOLLOW-UP: NIT 1, the supersession check made again under the lease does not wait for the items' lock
+    (a grouping run in progress: the hour goes on, the check under the lock at its switch decides); NIT 2, a regroup
+    while the waiter waits ends its step no-input under the lease; NIT 3, night_lease_gate at the start of the run
+    (before any unit or write, also when every hour would be skipped; the dry run names it); NIT 4, the P9 text names
+    a child of the holder; NIT 5, prep resolves the hour's carry source and the build carries from the same version.
 The prep, input, build and index stages are stand-ins in the run-level tests (the place stage, its versions, its seal
 and its switch are the real ones); the build's record is tested on its own. Every write goes into temporary directories
 (TMPDIR). Run:  python tests/test_pages_night_index.py, or pytest.
@@ -978,7 +983,8 @@ def test_one_lease_per_page_run_whatever_the_out_root():
                             TS.run(w.args(A_ITEM, '--out', other), run)
                         raise AssertionError('two writers of one page run')
                     except Refusal as e:
-                        assert str(e).startswith('P9: another exopipe3 pages job holds the lease of ' + P), e
+                        assert str(e).startswith('P9: another exopipe3 pages job, or a child it started (fuser ') \
+                            and f'holds the lease of {P} (' in str(e), e
                 assert w.served('06h') is None and not run.units
             with patched((CFG.pages_sublst, 'NIGHT_LEASE_WAIT_S', 20), (CFG.pages_sublst, 'NIGHT_HOUR_WORST_S', 0),
                          (CFG.catalog_sublst, 'NIGHT_LOCK_WAIT_S', 0)):
@@ -1299,7 +1305,10 @@ def test_prep_records_the_masters_it_carried():
                 P = TS.P_of(c, '08h')
                 placement.make_dirs(P)
                 rm = 'loo_masters/08h_2026-12-10/18MHz/I/loo_master_w0.fits'
-                U, v = served_base(w, '08h', {rm: 'master'}, placement.target_attrs(os.path.join(P, 'x'))['mode'])
+                rb = 'candidates/V/A/rank00001.png'
+                mode = placement.target_attrs(os.path.join(P, 'x'))['mode']
+                U, v = served_base(w, '08h', {rm: 'master', rb: 'png1'}, mode)
+                c.deferred['08h'] = 'a re-check left to the switch'        # NIT 1: recorded by the hour's prep unit
 
                 def link_masters(base, run, ident, sub_root, carry):
                     a, b = os.path.join(base, rm), os.path.join(run, rm)
@@ -1312,13 +1321,28 @@ def test_prep_records_the_masters_it_carried():
                     TS.stage_prep(c, run, {}, '08h')
                 u = run.units[-1]
                 assert u.status == 'done', (u.status, u.reason)
+                assert u.meta['supersession_deferred'] == 'a re-check left to the switch', u.meta
                 b = os.path.join(P, rm)
                 assert [(r[0].vid, r[1], r[2], r[3]) for r in c.carried['08h']] == [(v.vid, v.run, rm, b)], c.carried
                 assert TS.carried_manifest_test(c, '08h')[0]
+                # NIT 5: prep resolved the hour's carry source; another version placed before the build, the build
+                # plans and links from prep's version, and every carried row of the hour names it
+                base = TS.base_run(c, '08h')
+                assert c.carry_src['08h'][0] == base and c.carry_src['08h'][1].vid == v.vid, c.carry_src
+                served_base(w, '08h', {rm: 'master2', rb: 'png2'}, mode)
+                seen, run = {}, _Run(w.OUT)
+                bu = build_with_stand_ins(c, run, '08h', seen)
+                assert bu.status == 'done' and seen == dict(plan=v.run, link=v.run), (bu.status, bu.reason, seen)
+                assert bu.meta['carry_source'] == dict(base=base, version=v.vid, run=v.run, resolved_by='prep'), \
+                    bu.meta['carry_source']
+                assert {r[0].vid for r in c.carried['08h']} == {v.vid} and len(c.carried['08h']) == 2, c.carried
+                with open(os.path.join(P, 'candidates/V/A/rank00002.png')) as f:
+                    assert f.read() == 'png1'
                 with open(b, 'ab') as f:                                  # a write in place after prep's link
                     f.write(b'+')
                 ok, detail, n = TS.carried_manifest_test(c, '08h')
-                assert not ok and n == 1 and rm in detail and 'written in place since its seal' in detail, detail
+                assert not ok and '1 do not' in detail and rm in detail \
+                    and 'written in place since its seal' in detail, detail
     finally:
         w.close()
 
@@ -1360,8 +1384,9 @@ def test_the_skip_is_decided_again_under_the_lease():
     """N2: a waiter passes the hour's pre-check while another writer holds its lease; the holder places the hour
     meanwhile - at the waiter's index entry's root and state (F1), or the view of a newer index (S2) - and lets go.
     Once the waiter holds the lease the same checks are made again: its prep unit ends no-input ('under the lease'),
-    and no page run is made or placed."""
-    for case in ('placed', 'newer'):
+    and no page run is made or placed. NIT 2 of the review of the follow-up: the holder's item grouped again meanwhile
+    (the grouping readable) - under the lease the waiter's step ends no-input, superseded, with no unit."""
+    for case in ('placed', 'newer', 'regroup'):
         w = World('n2')
         try:
             with w.ctx(), stages():
@@ -1377,13 +1402,19 @@ def test_the_skip_is_decided_again_under_the_lease():
                     def holder_places_and_lets_go():
                         if case == 'placed':
                             place_other(w, '06h', A_ITEM, '2026-12-18T01:00:00Z', rA)
-                        else:
+                        elif case == 'newer':
                             place_other(w, '06h', D_ITEM, '2026-12-18T02:00:00Z', w.view(D_ITEM, '06h'))
+                        else:
+                            w.regroup('gR')
                         lease.__exit__(None, None, None)
                     t = threading.Timer(1.0, holder_places_and_lets_go)
                     t.start()
                     out, run, _c = run_item(w, A_ITEM)
                     t.join(10)
+                if case == 'regroup':
+                    assert out.startswith('no-input: ') and 'superseded by grouping' in out and not run.units \
+                        and not os.path.exists(P), (out, [(u.name, u.status, u.reason) for u in run.units])
+                    continue
                 pu = run.by('06h:prep')
                 assert out == 'done' and len(pu) == 1 and pu[0].status == 'no-input' \
                     and pu[0].meta.get('skip_decided') == 'under the lease', \
@@ -1396,32 +1427,125 @@ def test_the_skip_is_decided_again_under_the_lease():
             w.close()
 
 
-def test_the_night_lease_wait_exceeds_the_lock_wait_and_an_hour():
-    """N3: a holder may wait catalog_sublst.NIGHT_LOCK_WAIT_S for the items' lock at its switch after building its hour
-    (at most pages_sublst.NIGHT_HOUR_WORST_S, above the 20 min measured): the night's lease wait is at least their sum
-    in the configuration, and lease_wait REFUSES (P9) a configuration with less, before any unit."""
-    S, K = CFG.pages_sublst, CFG.catalog_sublst
-    assert S.NIGHT_HOUR_WORST_S >= 20 * 60
-    assert S.NIGHT_LEASE_WAIT_S >= K.NIGHT_LOCK_WAIT_S + S.NIGHT_HOUR_WORST_S, (S.NIGHT_LEASE_WAIT_S,
-                                                                               K.NIGHT_LOCK_WAIT_S)
-    w = World('n3')
+def test_the_recheck_under_the_lease_does_not_wait_for_the_items_lock():
+    """NIT 1 of the review of the follow-up of #284: a waiter passes the hour's pre-check; while it waits for the lease
+    a grouping run starts replacing its tables (the items' lock held, the tables unreadable without it) and the holder
+    lets go. The supersession check made again under the lease does NOT wait for the items' lock (the holder's worst
+    case would otherwise exceed the next waiter's lease wait): it returns at once, the hour goes on with the reason kept
+    (c.deferred, recorded by the hour's prep unit), and the check under the items' lock at its switch decides - the
+    grouping run ends recorded while the hour builds, so the switch waits for the lock, finds the index superseded and
+    switches nothing."""
+    w = World('nit1')
     try:
         with w.ctx(), stages():
             w.index(A_ITEM, {'06h': ('view', w.view(A_ITEM, '06h'), 's6', True)}, '2026-12-18T01:00:00Z')
             with keyed(None, (), ()):
                 c = TS.context(w.args(A_ITEM), _Run(w.OUT))
+            P = TS.P_of(c, '06h')
+            calls, real, th = [], TS.supersession, []
+
+            def timed(c_, what, *a, **k):
+                t0 = time.time()
+                try:
+                    return real(c_, what, *a, **k)
+                finally:
+                    calls.append((what, k.get('lock_wait', True), time.time() - t0))
+            with patched((CFG.pages_sublst, 'NIGHT_LEASE_WAIT_S', 30), (CFG.pages_sublst, 'NIGHT_HOUR_WORST_S', 0),
+                         (CFG.catalog_sublst, 'NIGHT_LOCK_WAIT_S', 20), (TS, 'supersession', timed)):
+                lease = common.Lease(TS.lease_root(c), P, 0).__enter__()
+
+                def holder_lets_go_while_a_grouping_runs():
+                    t2 = w.regroup('gR', record=False)                       # its tables being replaced
+                    th.append(hold_lock(w, 3.0, lambda: w.record('gR', t2)))  # it holds the items' lock meanwhile
+                    lease.__exit__(None, None, None)
+                t = threading.Timer(1.0, holder_lets_go_while_a_grouping_runs)
+                t.start()
+                out, run, c2 = run_item(w, A_ITEM)
+                t.join(10)
+                th[0][0].join(10)
+            under = [x for x in calls if x[0].endswith('(under the lease)')]
+            assert len(under) == 1 and under[0][1] is False and under[0][2] < 1.0, calls
+            assert 'not waited for under the lease' in c2.deferred.get('06h', ''), c2.deferred
+            assert [u.name for u in run.units][:1] == ['06h:prep'], [(u.name, u.status) for u in run.units]
+            sg = run.by('06h:place')[0].meta['switch_guard']
+            assert out.startswith('no-input: ') and sg['waited_s'] >= 1.0 and sg['superseded'], (out, sg)
+            assert w.served('06h') is None
+    finally:
+        w.close()
+
+
+def test_the_night_lease_wait_exceeds_the_lock_wait_and_an_hour():
+    """N3: a holder may wait catalog_sublst.NIGHT_LOCK_WAIT_S for the items' lock at its switch after building its hour
+    (at most pages_sublst.NIGHT_HOUR_WORST_S, above the 20 min measured): the night's lease wait is at least their sum
+    in the configuration, and night_lease_gate REFUSES (P9) a configuration with less at the start of the run - before
+    any unit and any write (the lease root's records), also when every hour would be skipped (NIT 3 of the review of
+    the follow-up) - and the dry run names the refusal."""
+    S, K = CFG.pages_sublst, CFG.catalog_sublst
+    assert S.NIGHT_HOUR_WORST_S >= 20 * 60
+    assert S.NIGHT_LEASE_WAIT_S >= K.NIGHT_LOCK_WAIT_S + S.NIGHT_HOUR_WORST_S, (S.NIGHT_LEASE_WAIT_S,
+                                                                               K.NIGHT_LOCK_WAIT_S)
+    import io
+    w = World('n3')
+    try:
+        with w.ctx(), stages():
+            rA = w.view(A_ITEM, '06h')
+            w.index(A_ITEM, {'06h': ('view', rA, 'sX', True)}, '2026-12-18T01:00:00Z')
+            with keyed(None, (), ()):
+                c = TS.context(w.args(A_ITEM), _Run(w.OUT))
             assert TS.lease_wait(c) == S.NIGHT_LEASE_WAIT_S
+            TS.night_lease_gate(c)
+            recs = os.path.join(os.path.realpath(TS.stage_root(c)), '_records', 'pages')
             with patched((K, 'NIGHT_LOCK_WAIT_S', S.NIGHT_LEASE_WAIT_S - S.NIGHT_HOUR_WORST_S + 1)):
                 try:
-                    TS.lease_wait(c)
+                    TS.night_lease_gate(c)
                     raise AssertionError('a lease wait below the lock wait plus an hour passed')
                 except Refusal as e:
                     assert str(e).startswith('P9 pages of a night: pages_sublst.NIGHT_LEASE_WAIT_S'), e
-                out, run, _c = run_item(w, A_ITEM)
-                assert out.startswith('refused: P9 pages of a night') and not run.units and w.served('06h') is None, \
-                    out
+                for skipped in (False, True):
+                    if skipped:
+                        place_other(w, '06h', A_ITEM, '2026-12-18T01:00:00Z', rA)     # every hour placed at its state
+                    out, run, _c = run_item(w, A_ITEM)
+                    assert out.startswith('refused: P9 pages of a night') and not run.units \
+                        and not os.path.isdir(recs), (skipped, out, [(u.name, u.status) for u in run.units])
+                    assert skipped or w.served('06h') is None
+                buf = io.StringIO()
+                with keyed(None, (), ()), contextlib.redirect_stdout(buf):
+                    rc = TS.dry_run(TS.context(w.args(A_ITEM), _Run(w.OUT)), _Run(w.OUT))
+                assert rc == 2 and '  P9 pages of a night: pages_sublst.NIGHT_LEASE_WAIT_S' in buf.getvalue(), \
+                    (rc, buf.getvalue()[-1500:])
     finally:
         w.close()
+
+
+def build_with_stand_ins(c, run, lst, seen, during_plan=None):
+    """The real stage_build of hour ``lst`` (set V_sb only) with stand-ins for everything but the carry source, the
+    plan's base and the links: the plan carries block 0 (candidates/V/A/rank00001.png of the earlier run) as rank00002;
+    ``seen`` gets the run directory the plan and the links were given; ``during_plan`` runs while the build plans.
+    Returns the build unit."""
+    pl = dict(link=[(0, 'candidates/V/A/rank00001.png')], render=[], blocks=[(1, 0, 'candidates/V/A/rank00002.png')],
+              whole='', why={}, selection='sel', rows=[])
+
+    def plan(K_, P_, base, idn, frames):
+        seen['plan'] = base
+        if during_plan:
+            during_plan()
+        return pl
+    real_link_blocks = NV.link_blocks
+
+    def link_blocks(brun, P_, pl_, carry):
+        seen['link'] = brun
+        return real_link_blocks(brun, P_, pl_, carry)
+    with patched((TS, 'gate_code', lambda c_, u: None), (TS.mirror, 'gate', lambda *a: []),
+                 (TS, 'has_sel', lambda P_, K_: K_ == 'V_sb'), (common, 'legacy_script', lambda *a: 'script'),
+                 (TS, 'code_env', lambda c_: {}), (NV, 'run_frames', lambda *a: {}), (NV, 'plan', plan),
+                 (NV, 'reduced', lambda *a: (None, [])), (NV, 'rename', lambda *a: (0, [])),
+                 (NV, 'link_blocks', link_blocks),
+                 (NV, 'test', lambda P_, sets, frames, dropped=(): (True, 'ok', {
+                     k: dict(images=1, without_image=0, same_frame_duplicates_dropped=0) for k in sets})),
+                 (common, 'server_png_re', lambda roots: re.compile('x^')),
+                 (TS, 'ident', lambda c_: dict(code='c', samples={}, search_root='s'))), keyed(None, (), ()):
+        TS.stage_build(c, run, {f'{lst}:input': 'done'}, lst)
+    return run.units[-1]
 
 
 def test_the_build_plans_and_links_from_one_version():
@@ -1432,7 +1556,6 @@ def test_the_build_plans_and_links_from_one_version():
     try:
         with w.ctx():
             w.index(A_ITEM, {'06h': ('view', w.view(A_ITEM, '06h'), 's6', True)}, '2026-12-18T01:00:00Z')
-            K = 'V_sb'
             with keyed(None, (), ()):
                 c = TS.context(w.args(A_ITEM), _Run(w.OUT))
             P = TS.P_of(c, '06h')
@@ -1440,32 +1563,12 @@ def test_the_build_plans_and_links_from_one_version():
             rb = 'candidates/V/A/rank00001.png'
             mode = placement.target_attrs(os.path.join(P, 'x'))['mode']
             U, v1 = served_base(w, '06h', {rb: 'png1'}, mode)
-            pl = dict(link=[(0, rb)], render=[], blocks=[(1, 0, 'candidates/V/A/rank00002.png')], whole='', why={},
-                      selection='sel', rows=[])
             seen = {}
-
-            def plan(K_, P_, base, idn, frames):
-                seen['plan'] = base
-                served_base(w, '06h', {rb: 'png2'}, mode)              # another version placed meanwhile
-                return pl
-            real_link_blocks = NV.link_blocks
-
-            def link_blocks(brun, P_, pl_, carry):
-                seen['link'] = brun
-                return real_link_blocks(brun, P_, pl_, carry)
-            with patched((TS, 'gate_code', lambda c_, u: None), (TS.mirror, 'gate', lambda *a: []),
-                         (TS, 'has_sel', lambda P_, K_: K_ == K), (common, 'legacy_script', lambda *a: 'script'),
-                         (TS, 'code_env', lambda c_: {}), (NV, 'run_frames', lambda *a: {}), (NV, 'plan', plan),
-                         (NV, 'reduced', lambda *a: (None, [])), (NV, 'rename', lambda *a: (0, [])),
-                         (NV, 'link_blocks', link_blocks),
-                         (NV, 'test', lambda P_, sets, frames, dropped=(): (True, 'ok', {
-                             k: dict(images=1, without_image=0, same_frame_duplicates_dropped=0) for k in sets})),
-                         (common, 'server_png_re', lambda roots: re.compile('x^')),
-                         (TS, 'ident', lambda c_: dict(code='c', samples={}, search_root='s'))), keyed(None, (), ()):
-                c.carried['06h'] = []
-                run = _Run(w.OUT)
-                TS.stage_build(c, run, {'06h:input': 'done'}, '06h')
-            u = run.units[-1]
+            c.carried['06h'] = []
+            run = _Run(w.OUT)
+            u = build_with_stand_ins(c, run, '06h', seen,
+                                     lambda: served_base(w, '06h', {rb: 'png2'}, mode))  # another version meanwhile
+            assert u.meta['carry_source']['resolved_by'] == 'build', u.meta['carry_source']
             v2 = versions.served(U)
             assert v2.vid != v1.vid
             assert u.status == 'done' and seen == dict(plan=v1.run, link=v1.run), (u.status, u.reason, seen, v1.run)
@@ -1538,7 +1641,7 @@ def test_the_lease_outlives_the_holders_children():
                     pass
             except Refusal as e:
                 free = False
-                assert str(e).startswith('P9: another exopipe3 pages job holds the lease of'), e
+                assert str(e).startswith('P9: another exopipe3 pages job, or a child it started (fuser '), e
             assert free == (children == '0'), (children, free, h.returncode)
             put(flag + '.go', '')
             t0 = time.time()
