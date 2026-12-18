@@ -142,9 +142,11 @@ def run(target, args=(), python='default', module=False, env=None, cwd=None, log
     ``nice``: the child's niceness increment (os.nice in the child before it starts; None = the caller's).
     ``record_as``: ``target`` is a byte-identical temporary copy of the script ``record_as`` (a package file launched
     from outside the frozen-code guard's live roots - lib/pages/tier_sublst.prep_wrapper_copy). REFUSES before the
-    child starts unless the two files have the same sha1; this process's code fingerprint (inplace_script) and the
-    unit's meta.legacy_code then name ``record_as``, never the copy, which is gone after the launch (a record naming it
-    would never resume)."""
+    child starts unless the two files have the same sha1; this process's code fingerprint (inplace_script), the
+    result's fingerprint and the unit's meta.legacy_code then name ``record_as``, never the copy, which is gone after
+    the launch (a record naming it would never resume). The argv - the result's, the log's ===== header and the unit's
+    meta.legacy_calls - stays the command that ran, so it names the copy, a path deleted after the launch; the header
+    and the legacy_calls entry ('record_as') name the pinned file beside it (review of v2 PR 281)."""
     refuse_patch_path(target, 'core.legacy.run')
     for a in args:                                            # a patch script handed to an interpreter or shell as an argument
         refuse_patch_path(a, 'core.legacy.run')
@@ -194,7 +196,9 @@ def run(target, args=(), python='default', module=False, env=None, cwd=None, log
         lf = open(log, 'a') if log else tempfile.TemporaryFile(mode='w+')
         start = 0                       # where this call's own output starts in ``lf``
         if log:
-            lf.write(f'\n===== {time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())} {" ".join(argv)}\n')
+            lf.write(f'\n===== {time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())} {" ".join(argv)}'
+                     + (f'   (the script is a byte-identical copy of {copy_of}, deleted after the launch)' if copy_of
+                        else '') + '\n')
             lf.flush()
             start = os.lseek(lf.fileno(), 0, os.SEEK_CUR)
         try:
@@ -235,13 +239,14 @@ def run(target, args=(), python='default', module=False, env=None, cwd=None, log
               + (f' (+{len(map_refusals) - 1} more refused maps)' if len(map_refusals) > 1 else '') + ' - REFUSED')
         reason = f'{reason}; {mr}' if reason else mr + (f' (exit {rc})' if rc else '')
     refused = refused or sticky
+    if copy_of:                         # the child's main script is the copy: its entry names the pinned file, in the
+        tgt = os.path.abspath(os.path.join(cwd, target) if cwd else target)    # result and the unit alike (PR 281)
+        fp = {(copy_of if k == tgt else k): v for k, v in fp.items()}
     res = LegacyResult(rc, log, tail, fp, refused, reason, round(time.time() - t0, 1), argv, fb_counts, fb_refs,
                        map_refusals)
     if unit is not None:
-        unit.meta.setdefault('legacy_calls', []).append({'argv': argv, 'rc': rc, 'wall_s': res.wall_s, 'log': log})
-        if copy_of:                     # the child's main script is the copy: its entry names the pinned file
-            tgt = os.path.abspath(os.path.join(cwd, target) if cwd else target)
-            fp = {(copy_of if k == tgt else k): v for k, v in fp.items()}
+        unit.meta.setdefault('legacy_calls', []).append({'argv': argv, 'rc': rc, 'wall_s': res.wall_s, 'log': log,
+                                                         **({'record_as': copy_of} if copy_of else {})})
         merge_fingerprint(unit.meta.setdefault('legacy_code', {}), fp)
     return res
 

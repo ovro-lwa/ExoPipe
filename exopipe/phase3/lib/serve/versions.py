@@ -1197,25 +1197,41 @@ def _deep_root():
 def root_entry(out):
     """THE ENTRY OF THE DEEP SERVED-RUN ROOT that ``out`` is another path to, else None (review of #278 round 4, S1): an
     entry <root>/<name> of paths[serve.RUN_ROOT_KEY['deep']] whose real path is ``out``'s - never a pointer (its real
-    path is a sealed version, never written: a path into it stays refused by sealed_out) nor a versions root - when
-    ``out`` is not directly in the root itself: another link to the run under any name (as deep_current -> the root's
-    run) or the directory a root entry links to (Run_P3S5 -> /fast/gh/main/phase3/Run_P3S5). A writer of ``out`` is
-    resolved, and locked, as that entry (writable, writer_out, writer_lock_of): the writer lock is named after the run's
-    name (writer_lock_file), so a second name took a lock of its own that no snapshot's or conversion's exclusive lock
-    held off. Of two entries with one real path, the first by name."""
+    path is a sealed version, never written: a path into it stays refused by sealed_out) nor a versions root: another
+    link to the run under any name (as deep_current -> the root's run) or the directory a root entry links to (Run_P3S5
+    -> /fast/gh/main/phase3/Run_P3S5). A writer of ``out`` is resolved, and locked, as that entry (writable, writer_out,
+    writer_lock_of): the writer lock is named after the run's name (writer_lock_file), so a second name took a lock of
+    its own that no snapshot's or conversion's exclusive lock held off. An entry is its own (None).
+    TWO ENTRIES OF THE ROOT WITH ONE REAL PATH (a link in the root to another entry, or two links to one directory;
+    review of #278, NIT 1: a path directly in the root was never resolved, so such a link took a lock of its own): the
+    entry that is a directory is the run's; a link among them as the path, or a path to them when none of them is a
+    directory, is REFUSED (Refusal) - one run, one writer lock, never a lock under a second name."""
     root = _deep_root()
-    if not root or os.path.realpath(os.path.dirname(os.path.abspath(out))) == os.path.realpath(root):
+    if not root:
         return None
     real = os.path.realpath(out)
     try:
         names = sorted(os.listdir(root))
     except OSError:
         return None
-    for n in names:
-        e = os.path.join(root, n)
-        if not n.endswith(_suffix()) and os.path.realpath(e) == real and not is_pointer(e):
-            return e
-    return None
+    me = os.path.abspath(out)
+    in_root = os.path.realpath(os.path.dirname(me)) == os.path.realpath(root)
+    mine = os.path.basename(os.path.normpath(me)) if in_root else None      # the name of a path directly in the root
+    same = [n for n in names if not n.endswith(_suffix()) and os.path.realpath(os.path.join(root, n)) == real
+            and not is_pointer(os.path.join(root, n))]
+    if len(same) > 1:
+        dirs = [n for n in same if not os.path.islink(os.path.join(root, n))]
+        if len(dirs) != 1 or (mine in same and mine != dirs[0]):
+            raise Refusal(f'{out}: the entries {", ".join(same)} of the deep served-run root {root} name one run (real '
+                          f'path {real}) - '
+                          + (f'{mine} is a link to it, not the run\'s own entry {dirs[0]}' if len(dirs) == 1 else
+                             'none of them is the run\'s own directory')
+                          + ': a writer would take a writer lock under a second name - remove the extra link; nothing '
+                            'written')
+        same = dirs
+    if not same or mine == same[0]:
+        return None
+    return os.path.join(root, same[0])
 
 
 def convertible(out):
@@ -1226,7 +1242,12 @@ def convertible(out):
     another link to it under any name; review of #278, R3-1: a second path to a served run passed). A path into a sealed
     version is not, though its real path is a pointer entry's (review of #278 round 4, S1: a sealed sub-LST version
     .../Run_SLST02B.versions/<vid>/Run_SLST02B was, and cli made its writer lock inside the version). Its writer steps
-    take its writer lock whether or not it is converted yet."""
+    take its writer lock whether or not it is converted yet. A path whose name ends in the versions suffix (a versions
+    root, or a path that would be one) is not (review of #278, NIT 2: <root>/<run><suffix> was convertible, being
+    directly in the deep root, and cli took a writer lock beside it before the sealed check refused it)."""
+    if os.path.basename(os.path.normpath(os.path.abspath(out))).endswith(_suffix()):
+        return False
+    entry = root_entry(out)                 # first: a second name of one run of the root refuses here too (NIT 1)
     R = root_of(out)
     if os.path.isdir(R) or os.path.exists(writer_lock_file(R)):
         return True
@@ -1235,7 +1256,7 @@ def convertible(out):
         return False
     if os.path.realpath(os.path.dirname(os.path.abspath(out))) == os.path.realpath(root):
         return True
-    return root_entry(out) is not None
+    return entry is not None
 
 
 def writer_lock_of(out):

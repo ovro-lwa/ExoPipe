@@ -125,14 +125,24 @@ if pytest is not None:
             restore()
 
     @pytest.fixture(autouse=True)
-    def _each():
-        """Every collected test: the deep served-run root under TMP before it runs (scratch_root), and none of its
+    def _each(request):
+        """Every collected test: the deep served-run root under TMP before it runs (each_test_guard), and none of its
         checks failed (check records a failure without raising)."""
-        scratch_root()
+        each_test_guard(request.node.name)
         before = len(FAILS)
         yield
         release_writers()
         assert len(FAILS) == before, FAILS[before:]
+
+
+EACH = []       # the tests each_test_guard passed (under pytest, through _each): test_scratch_root_guard reads it
+
+
+def each_test_guard(name):
+    """The guard of every collected test (the autouse fixture _each): scratch_root, then ``name`` noted in EACH - so
+    test_scratch_root_guard notices a missing _each, or one that no longer calls this (review of #278, NIT 3)."""
+    scratch_root()
+    EACH.append(name)
 
 
 def check(what, ok, detail=''):
@@ -1358,6 +1368,66 @@ def test_aliases():
               versions.root_entry(f'{d}/links/vroot_alias'))
 
 
+def test_root_entries():
+    """Review of #278: NIT 1 - a path directly in the deep served-run root was never resolved (root_entry returned
+    None), so a link in the root to another entry took a writer lock of its own: a link in the root sharing its real
+    path with a directory entry is refused (root_entry, convertible, writer_lock_of, writer_out, writable; no lock
+    made), the directory entry is its own run and a path from outside resolves to it; two links of the root to one
+    directory refuse every path to it. NIT 2 - <root>/<run><suffix> (a versions root) was convertible, being directly
+    in the root, and cli took a writer lock beside it before the sealed check: never convertible, no writer lock,
+    writer_out unchanged with no lock taken, and sealed_out refuses it."""
+    d = f'{TMP}/rootent'
+    with patch((CFG.paths, CFG.serve.RUN_ROOT_KEY['deep'], f'{d}/root')):
+        root = scratch_root()                       # M1: before any write - this test makes runs in the deep root
+        os.makedirs(root)
+        legacy_run(f'{root}/Run_RD')                                # a run directory in the root
+        os.symlink(f'{root}/Run_RD', f'{root}/rd_alias')            # a link in the root to it
+        os.makedirs(f'{d}/links')
+        os.symlink(f'{root}/Run_RD', f'{d}/links/rd_out')           # a path from outside
+        before = sorted(os.listdir(root))
+        a = f'{root}/rd_alias'
+        why = [refuses(f, a) for f in (versions.root_entry, versions.convertible, versions.writer_lock_of,
+                                       versions.writer_out, versions.writable)]
+        check('NIT 1: a link in the root to a directory entry: refused by every resolver, naming the entry; no lock '
+              'taken or made', all(w and 'rd_alias is a link to it, not the run\'s own entry Run_RD' in w
+                                    and 'nothing written' in w for w in why)
+              and versions._WRITER == {} and sorted(os.listdir(root)) == before, why)
+        check('NIT 1: ... the directory entry is its own run (no alias) and a path from outside resolves to it',
+              versions.root_entry(f'{root}/Run_RD') is None and versions.convertible(f'{root}/Run_RD')
+              and versions.root_entry(f'{d}/links/rd_out') == f'{root}/Run_RD'
+              and versions.writer_out(f'{d}/links/rd_out', lock=False) == f'{root}/Run_RD',
+              versions.root_entry(f'{d}/links/rd_out'))
+        real = legacy_run(f'{d}/elsewhere/Run_RL')
+        os.symlink(real, f'{root}/Run_RL')                          # a root entry linking out, as Run_P3S5
+        check('NIT 1: a root entry linking out with no second name is its own run',
+              versions.root_entry(f'{root}/Run_RL') is None and versions.convertible(f'{root}/Run_RL'))
+        os.symlink(real, f'{root}/rl_second')                       # a second link of the root to the same directory
+        os.symlink(real, f'{d}/links/rl_out')
+        why = [refuses(versions.root_entry, p) for p in (f'{root}/Run_RL', f'{root}/rl_second', f'{d}/links/rl_out')]
+        check('NIT 1: two links of the root to one directory: every path to it refused, none of them the run\'s '
+              'own directory', all(w and 'none of them is the run\'s own directory' in w for w in why), why)
+        os.remove(f'{root}/rl_second')
+        check('NIT 1: ... the second link removed, the entry is its own run again',
+              versions.root_entry(f'{root}/Run_RL') is None
+              and versions.root_entry(f'{d}/links/rl_out') == f'{root}/Run_RL')
+        # NIT 2: a versions root of the root (a converted run) and a name with the suffix that does not exist
+        K = legacy_run(f'{root}/Run_RK')
+        v = versions.begin(K, note='test')
+        write(os.path.join(v.run, 'a.txt'), 'x')
+        versions.publish(K, v)
+        release_writers()
+        R = versions.root_of(K)
+        before = sorted(os.listdir(root))
+        got = {p: (versions.convertible(p), versions.writer_lock_of(p), versions.writer_out(p, lock=True),
+                   dict(versions._WRITER), sorted(os.listdir(root)) == before)
+               for p in (R, f'{root}/Run_NEW' + versions._suffix())}
+        check('NIT 2: <root>/<run><suffix>: not convertible, no writer lock, writer_out unchanged with no lock taken, '
+              'nothing made in the root', all(g == (False, None, p, {}, True) for p, g in got.items()), got)
+        sealed = versions.sealed_out(R)
+        check('NIT 2: ... and the sealed check refuses it as an --out',
+              sealed and 'lies inside the versions root' in sealed, sealed)
+
+
 def test_scratch_root_guard():
     """M1 (round 4): with the deep served-run root outside TMP (deep_root patched elsewhere), a test that makes runs in
     the root refuses before any write - no check run, nothing written under TMP or the outside root; a root under TMP
@@ -1396,6 +1466,23 @@ def test_scratch_root_guard():
           why.startswith('the deep served-run root ') and 'is not under the test scratch' in why and same
           and why_link.startswith(f'the deep served-run root {TMP}/linkroot (real path ') and listed == [],
           (why, same, why_link, listed))
+    # review of #278, NIT 3: the per-test guard itself refuses a root outside TMP, and under pytest the autouse fixture
+    # _each ran it for this test (a missing _each, or one that skips the guard, fails here - asserted, since a check
+    # failure surfaces under pytest only through _each)
+    keep = SR.deep_root
+    SR.deep_root = lambda: f'{TMP}_outside/deeproot'
+    try:
+        each_test_guard('probe')
+        why_each = 'ran'
+    except AssertionError as e:
+        why_each = str(e)
+    finally:
+        SR.deep_root = keep
+    check('NIT 3: each_test_guard (run by the autouse fixture _each) refuses a deep served-run root outside TMP',
+          'is not under the test scratch' in why_each and 'probe' not in EACH, why_each)
+    if os.environ.get('PYTEST_CURRENT_TEST'):
+        assert EACH[-1:] == ['test_scratch_root_guard'], \
+            f'the autouse fixture _each did not run each_test_guard for this test (EACH ends {EACH[-3:]})'
 
 
 def main():
@@ -1412,6 +1499,7 @@ def main():
         test_deep()
         test_cli_injected()
         test_aliases()
+        test_root_entries()
         test_scratch_root_guard()
     finally:
         restore()

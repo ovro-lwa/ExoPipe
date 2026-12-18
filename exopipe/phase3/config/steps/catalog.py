@@ -244,7 +244,7 @@ class catalog_conform(_Section):
 class catalog_fitpos(_Section):
     """fitted detection positions on the searched frame (R-GREGG-20261012-FITTED-DETECTION-POSITIONS-REQUIRED). Window-only stage:
     the target design fits inside `search` (B-31); K per tier/Stokes is fitting.K_TEMPLATE (bound to the in-place literal)."""
-    PROTECTED_KEYS = ('ON_CENTRE_MAX_FRAC',)               # window-bound
+    PROTECTED_KEYS = ('ON_CENTRE_MAX_FRAC', 'NIGHT_MODULE_SHA1')   # window-bound; a pin of in-place code
     TIERS = ('deep', 'sublst')                            # ops/p3s3_pass.sh:48-52 (deep labels only), sublst_catalogs.sh:213-217 [step]
     NPROC = {'deep': 16, 'sublst': 16}                    # processes; ops/p3s3_pass.sh:49 (FITPOS_NPROC), sublst_catalogs.sh:215 (SUBLST_FITPOS_NPROC) [arg:--nproc]
     ON_CENTRE_PX = 0.01                                   # px, fitted position this close to a pixel centre counts; ops/deep_fit_positions.py:147, sublst_fit_positions.py:57
@@ -252,6 +252,12 @@ class catalog_fitpos(_Section):
                                                           # core.fitting.on_centre_excess; the production script's own D-G17 has no
                                                           # one-row allowance); ops/deep_fit_positions.py:149 [lit]
     KEEP_DEEP_SYSTEMATIC = {'deep': True, 'sublst': False}   # sub-LST blanks pos_sys/pos_err (error model A, 2026-10-08/10); ops/sublst_fit_positions.py:56
+    # the sub-LST night pass's fit wrapper (lib/catalog/wraps/fit_positions_night.py, its F4 threshold infinite in that
+    # process only) runs only these sublst_fit_positions.py (path-normalized sha1: a frozen tree's own root read as the
+    # live /lustre/gh/main, as pages_sublst.PREP_SHA1), the versions its census and F4 lines were checked on (review of
+    # v2 PR 280). Not the frozen trees' version up to 2026-11-17 (12e7c993): it memory-maps the FITS frames it reads
+    NIGHT_MODULE_SHA1 = ('464498121d71fea3a769054c252b7443d68a790b',   # the frozen trees of 2026-11-18 .. 11-24
+                         'c3447917580ce458a07857c1fff68f66eb019fcc')   # live since 2026-12-14 (exopipe_ops ed67b812)
     SUBLST_K_ARG = 'I=0.464,0.450 V=0.599,0.602'          # must equal fitting.K_TEMPLATE[('sublst', S)]; ops/sublst_catalogs.sh:216 (ac2d267) [arg:--k] (R-GREGG-20261013-TENMIN-TEMPLATE-K-MEASURED)
     # a fitted row (gaussian / template) whose written statistical error is not positive - e.g. 0.0 for a Gaussian with an absurd
     # fitted S/N (2026-10-14: 2 rows of Run_P3S5, S/N 26,889 and 47,189) - fails the fitted_catalog content test ('refuse': B-32,
