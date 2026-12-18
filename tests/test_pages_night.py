@@ -619,17 +619,31 @@ def ref_link_masters(base, run, ident, sub_root, carry='any'):
     return out
 
 
+class _Seen(list):
+    """The paths stat'd; .outside: those stat'd outside night.stat_all (not by the pool)."""
+
+
 def counting_stats():
-    """night._size_time wrapped: (the list of paths stat'd, the restore function)"""
-    seen, real = [], NV._size_time
+    """night._size_time and night.stat_all wrapped: (the list of paths stat'd, with .outside, the restore function)"""
+    seen, real, real_all, inside = _Seen(), NV._size_time, NV.stat_all, [0]
+    seen.outside = []
 
     def counted(p):
         seen.append(p)
+        if not inside[0]:
+            seen.outside.append(p)
         return real(p)
-    NV._size_time = counted
+
+    def stat_all(paths, threads=1):
+        inside[0] += 1
+        try:
+            return real_all(paths, threads)
+        finally:
+            inside[0] -= 1
+    NV._size_time, NV.stat_all = counted, stat_all
 
     def restore():
-        NV._size_time = real
+        NV._size_time, NV.stat_all = real, real_all
     return seen, restore
 
 
@@ -683,15 +697,16 @@ def test_stat_pool(ident, B, P):
                 finally:
                     restore()
                 once[n] = (max(collections.Counter(seen).values()) == 1,
-                           set(seen) >= ref_seen and set(seen) - ref_seen <= spare, sorted(set(seen) ^ ref_seen)[:3])
+                           set(seen) >= ref_seen and set(seen) - ref_seen <= spare, not seen.outside,
+                           sorted(set(seen) ^ ref_seen)[:3], seen.outside[:3])
             name = os.path.basename(run)
             check(f'frame_ids ({name}): byte-identical (json, sort_keys) to the code before the pool under 1, 2 and 8 '
                   f'threads',
                   all(json.dumps(o, sort_keys=True) == json.dumps(ref, sort_keys=True) for o in outs.values())
                   and len(ref) == len(keys), {n: o == ref for n, o in outs.items()})
-            check(f'frame_ids ({name}): every file stat\'d once: the files the code before the pool stat\'d, and the '
-                  f'other Stokes\' inputs of a frame whose masters_in is None',
-                  all(x[:2] == (True, True) for x in once.values()), once)
+            check(f'frame_ids ({name}): every file stat\'d once, all by the pool (stat_all): the files the code before '
+                  f'the pool stat\'d, and the other Stokes\' inputs of a frame whose masters_in is None',
+                  all(x[:3] == (True, True, True) for x in once.values()), once)
             if run == V:
                 fk = NV.frame_key('17h', N1, 0, '41MHz')
                 check('frame_ids: a window stack newer than the run\'s Master gives masters_in None (as before)',
@@ -712,11 +727,11 @@ def test_stat_pool(ident, B, P):
             restore()
         got['pairs'] = [(x, os.path.relpath(y, R)) for x, y in got['pairs']]
         res[n] = (got, sorted(os.path.relpath(x, R) for x in glob.glob(f'{R}/loo_masters/*/*/*/*')),
-                  max(collections.Counter(seen).values(), default=1))
+                  max(collections.Counter(seen).values(), default=1), seen.outside[:3])
     check('link_masters: the same carry (counts, pairs, files linked) as the code before the pool under 1 and 8 '
-          'threads; each input stat\'d once',
+          'threads; each input stat\'d once, by the pool',
           res['ref'][:2] == res[1][:2] == res[8][:2] and res['ref'][0]['carried'] > 0
-          and res[8][2] == 1, res)
+          and res[1][2:] == res[8][2:] == (1, []), res)
     # the pool the callers ask for is the one used: run_frames (the build) and link_masters (prep) pass their threads
     pools, real_tpe = [], NV.ThreadPoolExecutor
 
