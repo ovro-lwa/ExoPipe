@@ -2006,7 +2006,8 @@ def st_fitpos(ctx, s, plan):
             raise
         for x in pool['sources'][:-1]:
             s.inp(x['record'])
-        os.replace(part, f'{U}/master_catalog.csv')         # only after the pool: F4 passed at the LST's scope
+        # only after the pool (F4 passed at the LST's scope); the replaced table's group and ACL (core/placement)
+        _placement().replace(part, f'{U}/master_catalog.csv', drop=True)
         ctx.log.say(pool['detail'])
         s.u.note(pool['detail'])
     try:
