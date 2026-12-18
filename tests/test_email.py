@@ -812,10 +812,10 @@ def test_notify_holds_the_email_until_every_chain_step_is_allowed():
     try:
         for m, k, v in stubs:
             setattr(m, k, v)
-        # the keys of this commit: the 10-minute catalog has entered, the pages of a night not yet
+        # the keys of this commit: the 10-minute catalog and the pages of a night have entered, their serve not yet
         held = cli.epoch_steps_not_allowed(item)
-        assert ('pages --tier sublst', 'pages:sublst:epoch', 'sublst') in held and all(k for _n, k, _t in held), held
-        assert not any(n == 'catalog --tier sublst' for n, _k, _t in held), held
+        assert ('serve --tier sublst', 'serve:sublst:epoch', 'sublst') in held and all(k for _n, k, _t in held), held
+        assert not any(n in ('catalog --tier sublst', 'pages --tier sublst') for n, _k, _t in held), held
         # the archive push names what it pushes with --tier: no tier of the chain, so it never holds the email
         assert ('archive push', 'archive', None) in held, held
         assert {t for _n, _k, t in held} == {'deep', 'sublst', 'snapshot', None}, held
