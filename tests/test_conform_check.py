@@ -43,12 +43,15 @@ group rule with the served localization's estimator - are the real functions.
       config overrides a unit holds reach the module child (forward_overrides / apply_forwarded).
   (6) option B (R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED): an archived production attempt with its adoption
       overlay (search_run.ADOPT_ROOT, here under the scratch root) - attempts() names the overlay's run directory and
-      the adopted nights, the records production's search did not write are read there (_rec), the check passes it and
-      refuses, from the overlay's records, a missing frame-noise row and a lifted exclusion; the pulsar stage reads the
-      overlay's table decisions; an attempt appended to an adopted one ('adopted' b02-3d, its adoption.json carried)
-      passes; refused before any row, with the words why: no overlay (naming the adopt stage), an archived record
-      changed after the adoption (read again in the same process), an overlay file changed, an overlay whose record is
-      not 'adopted' at the rules version, an 'adopted' attempt without its adoption.json; the B-02 unit inputs
+      the adopted nights of its own Stokes, the records production's search did not write are read there (_rec; the
+      attempt's own file first), the check passes it and refuses, from the overlay's records, a missing frame-noise
+      row, a searched frame on a night excluded since and a lifted exclusion; the pulsar stage reads the overlay's table
+      decisions; an attempt appended to an adopted one ('adopted' b02-3d, its adoption.json carried) passes; refused
+      before any row, with the words why: no overlay (naming the adopt stage), an archived record changed after the
+      adoption (read again in the same process), an overlay file changed, an overlay whose record is not 'adopted' at
+      the rules version, an archived attempt holding a file at a path an overlay may hold (the review's header-only
+      frame_noise.csv; a gate_population.csv its overlay does not hold), an adoption with no night of the attempt's
+      Stokes (archived or appended), an 'adopted' attempt without its adoption.json; the B-02 unit inputs
       (deep_chain._b02_inputs) hold the overlay's records.
 Run: python tests/test_conform_check.py
 """
@@ -1105,6 +1108,40 @@ def test_adopted():
           not ok and f == {('b', 'excluded')} and os.path.isfile(os.path.join(ov, 'transients', f'Run_{LABEL}', dd))
           and not os.path.exists(os.path.join(r.att['V'].rd, dd)), (ok, sorted(f), res))
 
+    r = fresh('adopted_a_excluded')         # (a) a frame the archived attempt searched, on a night excluded since: no
+    r.att['V'].ledger = [x for x in r.att['V'].ledger if x['date'] != NIGHTS[2]]   # row of it, so the frame alone
+    r.write()
+    adopt(r)
+    r.excluded = {NIGHTS[2]}
+    ok, f, res = run_check(r)
+    rep = CC._rows(os.path.join(r.U, CC.CHECK_REPORT)) if not ok else []
+    check("(a) an archived attempt with its overlay: a searched frame (the overlay's frame noise) on a night excluded "
+          "since, no row of that night - refused with ('a', 'excluded'), nothing else", not ok
+          and f == {('a', 'excluded')} and [x['date'] for x in rep] == [NIGHTS[2]], (ok, sorted(f), res))
+
+    r = fresh('adopted_planted').write()    # a file at a path an overlay may hold, in the archived attempt itself
+    adopt(r)
+    a0 = CC.attempts(r.man, LABEL)[0]        # read before the file is there: accepted
+    fnp = os.path.join(r.att['V'].rd, RR.FRAME_NOISE)
+    wcsv(fnp, RR.FRAME_NOISE_COLS, [])       # the review's reproduction: a header-only frame noise
+    check("_rec reads the attempt's own file first (the plan's order): a frame noise written into the archived attempt "
+          "after the read is the one it names", a0['why'] is None and CC._rec(a0, RR.FRAME_NOISE) == fnp, a0)
+    held = {}
+    for rel in (RR.FRAME_NOISE, 'gate_population.csv'):    # the overlay holds the first, not the second
+        p = os.path.join(r.att['V'].rd, rel)
+        if not os.path.exists(p):
+            open(p, 'w').write('x\n')
+        bad = CC.rules_findings(CC.attempts(r.man, LABEL))
+        ok, f, res = run_check(r)
+        held[rel] = (ok, f, bad)
+        os.remove(p)
+    check("an archived attempt holding a file at a path its overlay may hold (a header-only frame_noise.csv the "
+          "overlay holds, a gate_population.csv it does not) - refused before any row, the words naming the file; "
+          "accepted again without it", all(not ok and not f and len(bad) == 1 and rel in bad[0]
+                                  and 'among the paths its adoption overlay' in bad[0]
+                                  for rel, (ok, f, bad) in held.items())
+          and CC.rules_findings(CC.attempts(r.man, LABEL)) == [], held)
+
     r = fresh('adopted_iv', stokes=('V', 'I')).write()     # V archived with its overlay, I appended to an adopted one
     adopt(r, 'V')
     appended_adopted(r, 'I', NIGHTS[:4])
@@ -1120,6 +1157,34 @@ def test_adopted():
     ok, f, res = run_check(r)
     check("an 'adopted' attempt without its adoption.json - refused before any row with the words why",
           not ok and not f and len(bad) == 1 and RR.ADOPTION_RECORD in bad[0], (ok, f, bad))
+
+    r = fresh('adopted_stokes').write()     # adopted nights per Stokes: the attempt's own Stokes only
+    ov = adopt(r)
+    seal(ov, r.att['V'].A, {'V': list(NIGHTS[:3]), 'I': list(NIGHTS[3:])})
+    a = CC.attempts(r.man, LABEL)[0]
+    check("attempts(): an adoption of several Stokes gives the attempt the nights of its own Stokes",
+          a['why'] is None and a['adopted'] == set(NIGHTS[:3]), a['adopted'])
+    got = {}
+    for name, nights in (('empty', {'V': [], 'I': list(NIGHTS)}), ('absent', {'I': list(NIGHTS)})):
+        seal(ov, r.att['V'].A, nights)
+        bad = CC.rules_findings(CC.attempts(r.man, LABEL))
+        own = CC.rules_findings([dict(cell=CELL, stokes='V', dir=r.att['V'].A)])    # rules_findings' own read
+        ok, f, res = run_check(r)
+        got[name] = (ok, f, bad, own)
+    r = fresh('adopted_appended_empty').write()
+    appended_adopted(r, 'V', [])
+    with open(os.path.join(r.att['V'].A, RR.ADOPTION_RECORD)) as fh:     # read_adoption needs a night of some Stokes
+        ad = json.load(fh)
+    ad['adopted_nights']['I'] = list(NIGHTS)
+    with open(os.path.join(r.att['V'].A, RR.ADOPTION_RECORD), 'w') as fh:
+        json.dump(ad, fh)
+    bad = CC.rules_findings(CC.attempts(r.man, LABEL))
+    ok, f, res = run_check(r)
+    got['appended'] = (ok, f, bad, bad)
+    check("an adoption with no night of the attempt's Stokes (V empty, V absent; an appended attempt's carried copy) - "
+          "refused before any row, never passed as adopted", all(
+              not ok and not f and len(bad) == 1 and 'adopts no night of Stokes V' in bad[0] and own == bad
+              for ok, f, bad, own in got.values()), got)
 
     r, px = psr_run('psr_adopted', 0.0)   # the pulsar stage on the overlay's table decisions
     adopt(r)

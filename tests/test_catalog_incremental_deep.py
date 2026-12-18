@@ -503,14 +503,21 @@ def test_the_view_refuses_attempts_outside_the_in_search_rules_and_refuses_cells
         # option B: the same archived attempt with its adoption overlay passes D-I10 (conform_check.rules_findings)
         ov = os.path.join(adopt_root, os.path.basename(atts[0]['dir']))
         os.makedirs(ov)
+        held = CC._overlay_paths_held(atts[0]['dir'])   # the records the adopt stage writes in the overlay, not
+        for rel in held:                                 # in the archived attempt (one holding them refuses)
+            os.makedirs(os.path.dirname(os.path.join(ov, rel)), exist_ok=True)
+            shutil.move(os.path.join(atts[0]['dir'], rel), os.path.join(ov, rel))
         with open(os.path.join(ov, RR.RULES_RECORD), 'w') as f:
             json.dump({'rules': 'adopted', 'version': RR.ADOPTED_VERSION}, f)
         with open(os.path.join(ov, RR.ADOPTION_RECORD), 'w') as f:
             json.dump(dict(archived_attempt=atts[0]['dir'],
                            archived_sha1={k: RR.file_sha1(p) for k, p in RR.archived_records(atts[0]['dir']).items()},
-                           overlay=ov, overlay_sha1={RR.RULES_RECORD: RR.file_sha1(os.path.join(ov, RR.RULES_RECORD))},
+                           overlay=ov, overlay_sha1={k: RR.file_sha1(os.path.join(ov, k)) for k in RR.overlay_files(ov)
+                                                     if k != RR.ADOPTION_RECORD},
                            adopted_nights={'V': [OTHER, NIGHT]}, code_commit='0123abcd', reproduction={}), f)
-        assert CC.rules_findings(atts) == [], CC.rules_findings(atts)
+        assert held and CC.rules_findings(atts) == [], (held, CC.rules_findings(atts))
+        for rel in held:
+            shutil.move(os.path.join(ov, rel), os.path.join(atts[0]['dir'], rel))
         shutil.rmtree(ov)
     RR.write_attempt_rules(atts[0]['dir'], 'once-in-search')
 
