@@ -1285,6 +1285,47 @@ def test_a_dry_run_probes_no_link():
         w.close()
 
 
+def test_a_nights_dry_run_counts_masters_from_its_view():
+    """The review of #286: in the pages of a night the dry run's staging space counts the window Masters prep makes
+    (masters_prep_makes) from the hour's catalog view root - the catalog prep stages - not from the index's all-nights
+    catalog directory nor the hour's catalog under paths.SUBLST_ROOT (each holding other members here)."""
+    import io
+    w = World('drym')
+    try:
+        L, night = '06h', '2026-12-01'
+        V, A = w.view(A_ITEM, L), w.allnights(L)
+        R = os.path.join(w.W, 'sublst')
+
+        def members(cat, keys):                                   # a surviving source's members of the hour
+            d = os.path.join(cat, 'source_catalogs_noveto_V_sb')
+            put(os.path.join(d, 'a_source_members.csv'), 'source_id,cand_id,det_date,band\n' + ''.join(
+                f's1,c_{L}_{i},{night}T{k},{b}\n' for i, (k, b) in enumerate(keys)))
+            put(os.path.join(d, 'a_sources_survivors.csv'), 'source_id,n\ns1,1\n')
+        with w.ctx(), patched((CFG.paths, 'SUBLST_ROOT', R)):
+            w.index(A_ITEM, {L: ('view', V, 's6', True)}, '2026-12-18T01:00:00Z')
+            members(V, [(1, '41MHz')])
+            members(A, [(1, '41MHz'), (2, '41MHz'), (3, '41MHz')])
+            members(CFG.pages_sublst.CATALOG_DIR.format(root=R, lst=L, arm=CFG.pages_sublst.ARM),
+                    [(4, '41MHz'), (5, '41MHz')])
+            with keyed(None, (), ()):
+                served_base(w, L, {'x.txt': 'x'}, 0o644)
+            buf, real_sp, seen = io.StringIO(), TS.staging_space, []
+
+            def spy_sp(c_, P_, cat=None, lst=None):
+                seen.append((cat, lst))
+                return real_sp(c_, P_, cat, lst)
+            with keyed(None, (), (w.TR,)), patched(
+                    (NV, 'run_vouches', lambda b, i: ''), (TS, 'staging_space', spy_sp),
+                    (TS, 'ident', lambda c_: dict(code='c', samples={}, search_root='s'))), \
+                    contextlib.redirect_stdout(buf):
+                TS.dry_run(TS.context(w.args(A_ITEM), _Run(w.OUT)), _Run(w.OUT))
+            txt = buf.getvalue()
+            assert seen == [(V, L)], seen
+            assert 'plus 2 window Masters written anew' in txt and f'(2 Masters of {V} (' in txt, txt[-3000:]
+    finally:
+        w.close()
+
+
 # =====================================================================================================================
 # DELTA REVIEW OF #284 (N1-N6)
 # =====================================================================================================================
@@ -1563,7 +1604,8 @@ def test_the_render_space_gate_refuses_before_the_shards():
     production root, REFUSES (P17 render space) before any shard starts when the stage root's file system has less
     free than those blocks times a block's mean size (no earlier run carried from: pages_sublst.STAGING_BLOCK_EST_BYTES)
     plus the margin (tier_sublst.gate_render_space); exactly enough starts the shards; the figures go into the build
-    unit's meta."""
+    unit's meta. With no block to render (the review of #286) nothing is written: the gate checks nothing and the
+    build goes on with no free byte."""
     S = CFG.pages_sublst
     w = World('rsp')
     try:
@@ -1613,7 +1655,14 @@ def test_the_render_space_gate_refuses_before_the_shards():
                             and u.reason.endswith('- no block rendered') and not shards, (u.status, u.reason, shards)
                     else:
                         assert u.status == 'done' and shards and all(a[0] == 'sel' for a in shards), (u.reason, shards)
-                assert threads == [S.FRAME_STAT_THREADS] * 2 == [8, 8], threads
+                pl['render'] = []
+                c.carried['06h'], free['n'], shards[:] = [], 0, []
+                run = _Run(w.OUT)
+                TS.stage_build(c, run, {'06h:input': 'done'}, '06h')
+                u = run.units[-1]
+                assert u.status == 'done' and u.meta['render_space'] == dict(
+                    checked=False, why='no block to render: nothing is written'), (u.status, u.reason, u.meta)
+                assert threads == [S.FRAME_STAT_THREADS] * 3 == [8, 8, 8], threads
     finally:
         w.close()
 

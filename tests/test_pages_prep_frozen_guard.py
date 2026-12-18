@@ -335,14 +335,17 @@ def test_copy_refusals():
 
 
 def test_sweep():
-    """sweep_prep_wrapper_copies (at the start of every prep_wrapper_copy): a directory whose owner record names a
-    process that no longer runs is removed - its pid gone, or taken by a process started at another time - unless a
-    running process names it on its command line (the wrapper launched from it, its holder killed); a directory of a
-    running owner, or without a readable record, is left; prep_wrapper_copy records its own pid and start time."""
+    """sweep_prep_wrapper_copies (at the start of every prep_wrapper_copy): a directory whose owner record names this
+    host and a process that no longer runs is removed - its pid gone, or taken by a process started at another time -
+    unless a running process names it on its command line (the wrapper launched from it, its holder killed); a
+    directory of a running owner, without a readable record, or whose record names no host or another host (the review
+    of #286: a temporary directory another node shares) is left; prep_wrapper_copy records its own pid, start time and
+    host."""
     import json
+    import socket
     import subprocess
     root = tempfile.gettempdir()
-    me, me_start = os.getpid(), TS._proc_start(os.getpid())
+    me, me_start, host = os.getpid(), TS._proc_start(os.getpid()), socket.gethostname()
     gone = subprocess.Popen([sys.executable, '-c', 'pass'])
     gone.wait()
     assert me_start is not None and TS._proc_start(gone.pid) is None
@@ -354,19 +357,21 @@ def test_sweep():
         if owner is not None:
             put(os.path.join(d, TS.PREP_WRAPPER_OWNER), owner if isinstance(owner, str) else json.dumps(owner))
         return d
-    dead = mk('dead', dict(pid=gone.pid, start=12345))
-    reused = mk('reused', dict(pid=me, start=me_start + 1))
-    live = mk('live', dict(pid=me, start=me_start))
+    dead = mk('dead', dict(pid=gone.pid, start=12345, host=host))
+    reused = mk('reused', dict(pid=me, start=me_start + 1, host=host))
+    live = mk('live', dict(pid=me, start=me_start, host=host))
     bare = mk('bare', None)
     junk = mk('junk', '{"pid": "x"')
-    held = mk('held', dict(pid=gone.pid, start=12345))
+    held = mk('held', dict(pid=gone.pid, start=12345, host=host))
+    other = mk('other', dict(pid=gone.pid, start=12345, host=host + '-another'))
+    nohost = mk('nohost', dict(pid=gone.pid, start=12345))
     child = subprocess.Popen([sys.executable, '-c', 'import sys, time; time.sleep(60)',
                               os.path.join(held, 'prep_catalog.py')])
     try:
         u = unit()
         TS.sweep_prep_wrapper_copies(u)
-        assert [os.path.lexists(d) for d in (dead, reused, live, bare, junk, held)] == \
-            [False, False, True, True, True, True], copies_left()
+        assert [os.path.lexists(d) for d in (dead, reused, live, bare, junk, held, other, nohost)] == \
+            [False, False, True, True, True, True, True, True], copies_left()
         assert sorted(x['path'] for x in u.meta['prep_wrapper_swept']) == sorted([dead, reused]), u.meta
         assert TS._cmdlines_naming(held) == [child.pid]
     finally:
@@ -378,13 +383,13 @@ def test_sweep():
     u = unit()
     TS.sweep_prep_wrapper_copies(u)
     assert 'prep_wrapper_swept' not in u.meta
-    dead = mk('dead2', dict(pid=gone.pid, start=12345))                # prep_wrapper_copy sweeps first
+    dead = mk('dead2', dict(pid=gone.pid, start=12345, host=host))     # prep_wrapper_copy sweeps first
     u = unit()
     with TS.prep_wrapper_copy(u) as copy:
         assert not os.path.lexists(dead) and [x['path'] for x in u.meta['prep_wrapper_swept']] == [dead], u.meta
         own = json.load(open(os.path.join(os.path.dirname(copy), TS.PREP_WRAPPER_OWNER)))
-        assert own == dict(pid=me, start=me_start), own
-    for d in (live, bare, junk):
+        assert own == dict(pid=me, start=me_start, host=host), own
+    for d in (live, bare, junk, other, nohost):
         shutil.rmtree(d)
     assert not copies_left(), copies_left()
 

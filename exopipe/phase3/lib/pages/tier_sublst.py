@@ -89,6 +89,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import tempfile
@@ -701,7 +702,8 @@ def _write_copy(src, dst):
 
 
 PREP_WRAPPER_PREFIX = 'exopipe3_pages_prep_wrapper_'   # prep_wrapper_copy's temporary directories
-PREP_WRAPPER_OWNER = 'owner.json'                     # in each: the pid and start time of the process that made it
+PREP_WRAPPER_OWNER = 'owner.json'                     # in each: the pid, start time and host of the process that
+                                                      # made it
 
 
 def _proc_start(pid):
@@ -729,10 +731,12 @@ def _cmdlines_naming(d):
 
 def sweep_prep_wrapper_copies(u):
     """Remove the prep wrapper's temporary directories (prep_wrapper_copy) that a holder killed before its removal left
-    on this node (the review of the follow-up of #284): only one whose owner record names a process that no longer runs
-    (its pid gone, or taken by a process started at another time) and that no running process names on its command
-    line (the wrapper launched from it); a directory without a readable record (an older code's, or another user's) is
+    on this node (the review of the follow-up of #284): only one whose owner record names this host and a process that
+    no longer runs on it (its pid gone, or taken by a process started at another time) and that no running process
+    names on its command line (the wrapper launched from it); a directory without a readable record (an older code's,
+    or another user's) or whose record names no host or another host (a temporary directory another node shares) is
     left. The ones removed go into meta.prep_wrapper_swept."""
+    host = socket.gethostname()
     root, swept = tempfile.gettempdir(), []
     try:
         names = sorted(n for n in os.listdir(root) if n.startswith(PREP_WRAPPER_PREFIX))
@@ -743,8 +747,10 @@ def sweep_prep_wrapper_copies(u):
         try:
             with open(os.path.join(d, PREP_WRAPPER_OWNER)) as f:
                 own = json.load(f)
-            pid, start = int(own['pid']), int(own['start'])
+            pid, start, at = int(own['pid']), int(own['start']), own['host']
         except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if at != host:
             continue
         if _proc_start(pid) == start or _cmdlines_naming(d):
             continue
@@ -761,8 +767,8 @@ def sweep_prep_wrapper_copies(u):
 def prep_wrapper_copy(u):
     """Yields the path of a byte-identical copy of PREP_WRAPPER in a private temporary directory (tempfile.mkdtemp:
     mode 0700) on node-local disk, removed on exit whatever the launch did. First sweeps the copies a killed holder
-    left (sweep_prep_wrapper_copies), then records this process as the directory's owner (PREP_WRAPPER_OWNER: pid and
-    start time) before the copy is written. REFUSES before any launch when the copy's
+    left (sweep_prep_wrapper_copies), then records this process as the directory's owner (PREP_WRAPPER_OWNER: pid,
+    start time and host) before the copy is written. REFUSES before any launch when the copy's
     real path lies under a live code root (live_code_roots), its filesystem is not one of LOCAL_FS (Lustre is not
     node-local; an unknown type refuses too), or its sha1 differs from the pinned file's. Records meta.prep_wrapper:
     the pinned path, its sha1, the copy's path and filesystem. The copy's path names where the launch ran from: it is
@@ -772,7 +778,7 @@ def prep_wrapper_copy(u):
     d = tempfile.mkdtemp(prefix=PREP_WRAPPER_PREFIX)
     try:
         with open(os.path.join(d, PREP_WRAPPER_OWNER), 'w') as f:
-            json.dump(dict(pid=os.getpid(), start=_proc_start(os.getpid())), f)
+            json.dump(dict(pid=os.getpid(), start=_proc_start(os.getpid()), host=socket.gethostname()), f)
         copy = os.path.join(d, os.path.basename(PREP_WRAPPER))
         _write_copy(PREP_WRAPPER, copy)
         real, fs = os.path.realpath(copy), fs_type(d)
@@ -1631,10 +1637,13 @@ def gate_render_space(c, u, lst, P, n_render, v):
     """THE RENDER SPACE GATE (the follow-up of #284): the build writes every block it renders anew, so before the
     shards start, under a production root (as staging_space), the hour REFUSES when the stage root's file system has
     less free than the ``n_render`` blocks times a block's mean size (mean_size: the served version ``v`` the build
-    carries from, else pages_sublst.STAGING_BLOCK_EST_BYTES) plus pages_sublst.STAGING_MIN_FREE_BYTES. The figures
-    go into the unit's meta ('render_space')."""
+    carries from, else pages_sublst.STAGING_BLOCK_EST_BYTES) plus pages_sublst.STAGING_MIN_FREE_BYTES. With no
+    block to render nothing is written, and nothing is checked. The figures go into the unit's meta ('render_space')."""
     from exopipe.phase3.config import CFG
     S = common.CFG().pages_sublst
+    if n_render == 0:
+        u.meta['render_space'] = dict(checked=False, why='no block to render: nothing is written')
+        return
     U = target_run(c, P)
     if not (CFG.production_root_of(stage_root(c)) or (U and CFG.production_root_of(U))):
         u.meta['render_space'] = dict(checked=False, why='neither the out root nor the place target is under a '
