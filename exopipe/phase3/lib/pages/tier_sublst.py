@@ -699,17 +699,79 @@ def _write_copy(src, dst):
         f.write(data)
 
 
+PREP_WRAPPER_PREFIX = 'exopipe3_pages_prep_wrapper_'   # prep_wrapper_copy's temporary directories
+PREP_WRAPPER_OWNER = 'owner.json'                     # in each: the pid and start time of the process that made it
+
+
+def _proc_start(pid):
+    """The start time of process ``pid`` (/proc/<pid>/stat field 22, clock ticks after boot), or None without one."""
+    try:
+        with open(f'/proc/{int(pid)}/stat') as f:
+            return int(f.read().rsplit(')', 1)[1].split()[19])
+    except (OSError, ValueError, IndexError, TypeError):
+        return None
+
+
+def _cmdlines_naming(d):
+    """The pids of the processes whose command line names a path under ``d``."""
+    out, key = [], (d.rstrip('/') + '/').encode()
+    for n in os.listdir('/proc'):
+        if n.isdigit():
+            try:
+                with open(f'/proc/{n}/cmdline', 'rb') as f:
+                    if key in f.read():
+                        out.append(int(n))
+            except OSError:
+                pass
+    return out
+
+
+def sweep_prep_wrapper_copies(u):
+    """Remove the prep wrapper's temporary directories (prep_wrapper_copy) that a holder killed before its removal left
+    on this node (the review of the follow-up of #284): only one whose owner record names a process that no longer runs
+    (its pid gone, or taken by a process started at another time) and that no running process names on its command
+    line (the wrapper launched from it); a directory without a readable record (an older code's, or another user's) is
+    left. The ones removed go into meta.prep_wrapper_swept."""
+    root, swept = tempfile.gettempdir(), []
+    try:
+        names = sorted(n for n in os.listdir(root) if n.startswith(PREP_WRAPPER_PREFIX))
+    except OSError:
+        return
+    for n in names:
+        d = os.path.join(root, n)
+        try:
+            with open(os.path.join(d, PREP_WRAPPER_OWNER)) as f:
+                own = json.load(f)
+            pid, start = int(own['pid']), int(own['start'])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if _proc_start(pid) == start or _cmdlines_naming(d):
+            continue
+        shutil.rmtree(d, ignore_errors=True)
+        if not os.path.lexists(d):
+            swept.append(dict(path=d, pid=pid))
+    if swept:
+        u.meta['prep_wrapper_swept'] = swept
+        u.note(f'{len(swept)} prep wrapper cop(ies) left by a process that no longer runs removed: '
+               f'{[x["path"] for x in swept]}')
+
+
 @contextlib.contextmanager
 def prep_wrapper_copy(u):
     """Yields the path of a byte-identical copy of PREP_WRAPPER in a private temporary directory (tempfile.mkdtemp:
-    mode 0700) on node-local disk, removed on exit whatever the launch did. REFUSES before any launch when the copy's
+    mode 0700) on node-local disk, removed on exit whatever the launch did. First sweeps the copies a killed holder
+    left (sweep_prep_wrapper_copies), then records this process as the directory's owner (PREP_WRAPPER_OWNER: pid and
+    start time) before the copy is written. REFUSES before any launch when the copy's
     real path lies under a live code root (live_code_roots), its filesystem is not one of LOCAL_FS (Lustre is not
     node-local; an unknown type refuses too), or its sha1 differs from the pinned file's. Records meta.prep_wrapper:
     the pinned path, its sha1, the copy's path and filesystem. The copy's path names where the launch ran from: it is
     deleted on exit, never a file to read again (so are the argv core.legacy.run records and the ===== header of the
     log, which name the pinned path beside it); the pinned path is the code."""
-    d = tempfile.mkdtemp(prefix='exopipe3_pages_prep_wrapper_')
+    sweep_prep_wrapper_copies(u)
+    d = tempfile.mkdtemp(prefix=PREP_WRAPPER_PREFIX)
     try:
+        with open(os.path.join(d, PREP_WRAPPER_OWNER), 'w') as f:
+            json.dump(dict(pid=os.getpid(), start=_proc_start(os.getpid())), f)
         copy = os.path.join(d, os.path.basename(PREP_WRAPPER))
         _write_copy(PREP_WRAPPER, copy)
         real, fs = os.path.realpath(copy), fs_type(d)
