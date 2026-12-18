@@ -560,43 +560,99 @@ def rename(run, moves):
     return moved, none
 
 
-def _link(a, b):
+# _link's carry: 'any' = a hard link where it can be one, else a copy; 'link' = a hard link or REFUSED
+CARRY = ('any', 'link')
+
+
+def _link(a, b, carry='any'):
     """Carry the earlier run's image ``a`` to the new name ``b``. A hard link shares a's inode, so b would carry a's group,
     mode and ACL: it is made only when a already carries exactly those placement gives b (core/placement.target_attrs(b),
     this run's directory rule). Otherwise - or where the hard link cannot be made (another file system) - a copy with the
-    file's times, placed (the directory's rule, never a's attributes). Returns 'linked' / 'copied'."""
+    file's times, placed (the directory's rule, never a's attributes); with ``carry`` 'link' (the pages of a night:
+    Fix A of DECISION-20261218-PERHOUR-PAGES-HARDLINK-STAGING-PLACE-BY-INDEX-SUPERSESSION) no copy is made: REFUSES
+    (NightRefusal), nothing written at ``b``. Returns 'linked' / 'copied'."""
+    if carry not in CARRY:
+        raise NightRefusal(f'carry {carry!r} is not one of {CARRY} - REFUSING')
     want = placement.target_attrs(b)
     st = os.stat(a)
-    if (st.st_gid, placement.get_acl(a), st.st_mode & 0o777) == (want['gid'], want['acl'], want['mode']):
+    have = (st.st_gid, placement.get_acl(a), st.st_mode & 0o777)
+    why = ''
+    if have == (want['gid'], want['acl'], want['mode']):
         try:
             os.link(a, b)
             return 'linked'
         except OSError as e:
             if e.errno not in (errno.EXDEV, errno.EPERM, errno.EMLINK):
                 raise
+            why = f'the hard link failed ({errno.errorcode.get(e.errno, e.errno)}: {e.strerror})'
+    else:
+        why = (f'its attributes (group {have[0]}, mode {oct(have[2])}, ACL {"set" if have[1] else "none"}) are not the '
+               f'ones placement gives a new file there (group {want["gid"]}, mode {oct(want["mode"] or 0)}, ACL '
+               f'{"set" if want["acl"] else "none"}: the directory\'s rule)')
+    if carry == 'link':
+        raise NightRefusal(f'{a} would be COPIED to {b}, not hard-linked: {why}. The pages of a night carry by hard '
+                           f'link only (pages_sublst.NIGHT_OUT on the placed runs\' file system) - REFUSING')
     with placement.atomic(b) as tmp:
         shutil.copy2(a, tmp)
     return 'copied'
 
 
-def link_blocks(base, run, pl):
-    """Carry the plan's unchanged images from the earlier run under their names in this run. Returns {'linked': n, 'copied': n}."""
-    n = dict(linked=0, copied=0)
+def link_probe(base, run):
+    """'' when a file of the earlier page run ``base`` can be hard-linked into ``run`` (one link made and removed: its
+    RECORD, page_blocks.json), else the reason - a run on another file system, or behind another mount of it, would
+    copy every carried file. '' too when ``base`` holds no record (nothing is carried from it)."""
+    a = os.path.join(base, RECORD)
+    if not os.path.isfile(a):
+        return ''
+    b = os.path.join(run, f'.link_probe.{os.getpid()}')
+    try:
+        if os.path.lexists(b):
+            os.unlink(b)
+        os.link(a, b)
+    except OSError as e:
+        return (f'{a} cannot be hard-linked into {run} ({errno.errorcode.get(e.errno, e.errno)}: {e.strerror}): every '
+                f'carried file would be a copy')
+    os.unlink(b)
+    return ''
+
+
+def carried_test(pairs, carry='any'):
+    """THE CONTENT TEST OF THE CARRIED FILES: (ok, detail, n) - every (earlier run's file, this run's file) of ``pairs``
+    has the same size and modification time in ns; with ``carry`` 'link' the same inode too (device and inode: one
+    file, so a hard link)."""
+    bad = []
+    for a, b in pairs:
+        sa, sb = os.stat(a), os.stat(b)
+        same = (sa.st_size, sa.st_mtime_ns) == (sb.st_size, sb.st_mtime_ns)
+        if carry == 'link':
+            same = same and (sa.st_dev, sa.st_ino) == (sb.st_dev, sb.st_ino)
+        if not same:
+            bad.append(b)
+    what = 'inode, size and modification time' if carry == 'link' else 'size and modification time'
+    return (not bad, f'{len(pairs) - len(bad)} of {len(pairs)} carried file(s) have the earlier run\'s {what}'
+            + (f'; {len(bad)} do not, e.g. {bad[:2]}' if bad else ''), len(pairs))
+
+
+def link_blocks(base, run, pl, carry='any'):
+    """Carry the plan's unchanged images from the earlier run under their names in this run (``carry``: _link). Returns
+    {'linked': n, 'copied': n, 'pairs': [(earlier run's file, this run's file)]}."""
+    n = dict(linked=0, copied=0, pairs=[])
     for pos, brel in pl['link']:
         a, b = os.path.join(base, brel), os.path.join(run, pl['blocks'][pos][2])
         if os.path.lexists(b):
             raise NightRefusal(f'{b} exists already: the earlier run\'s image {a} cannot be carried to it - REFUSING')
-        os.makedirs(os.path.dirname(b), exist_ok=True)
-        n[_link(a, b)] += 1
+        placement.make_dirs(os.path.dirname(b))
+        n[_link(a, b, carry)] += 1
+        n['pairs'].append((a, b))
     return n
 
 
-def link_masters(base, run, ident, sub_root):
+def link_masters(base, run, ident, sub_root, carry='any'):
     """Carry the earlier run's leave-one-out window Masters into ``run`` (before sublst_pages_prep.py, which writes only
     the Masters a run does not hold): every Master whose inputs (masters_in: the night's window stack and leave-one-out
-    residual) are the files the earlier run recorded for the frame. Returns dict(carried, not_carried, why=<the reason
-    nothing is carried, or ''>)."""
-    out = dict(carried=0, not_carried=0, why=run_vouches(base, ident))
+    residual) are the files the earlier run recorded for the frame (``carry``: _link). Returns dict(carried, linked,
+    copied, not_carried, why=<the reason nothing is carried, or ''>, pairs=[(earlier run's file, this run's file)])."""
+    out = dict(carried=0, linked=0, copied=0, not_carried=0, why=run_vouches(base, ident), pairs=[])
     if out['why']:
         return out
     bframes = (read_record(base) or {}).get('frames') or {}
@@ -618,9 +674,10 @@ def link_masters(base, run, ident, sub_root):
             if not same[fk] or os.path.lexists(b):
                 out['not_carried'] += 1
                 continue
-            os.makedirs(os.path.dirname(b), exist_ok=True)
-            _link(a, b)
+            placement.make_dirs(os.path.dirname(b))
+            out[_link(a, b, carry)] += 1
             out['carried'] += 1
+            out['pairs'].append((a, b))
     return out
 
 

@@ -387,12 +387,14 @@ def _names_a_path(v):
 # sub-LST pages: the cumulative run's name (its coalescing slot, Run_SLSTB.versions/.coalesce) and the frozen code tree
 # the pages run (the page run's name, pages.RUN_DIR, is protected); the pages of a night ('pages:sublst:epoch'): the
 # earlier page runs it carries blocks and leave-one-out Masters from into the placed version (NIGHT_BASE_RUNS, committed
-# '{transients_root}': a value without '/', so _names_a_path misses it) and the name of the view's reference-tie table
-# prep copies (NIGHT_TIE). An entry of a dict key ('serve.RUN_NAME[sublst]') counts as its key.
+# '{transients_root}': a value without '/', so _names_a_path misses it), the name of the view's reference-tie table
+# prep copies (NIGHT_TIE) and the root its page runs and staged catalog views are written under (NIGHT_OUT, on the
+# placed runs' file system so carried files are hard links). An entry of a dict key ('serve.RUN_NAME[sublst]') counts as
+# its key.
 KEYED_LOCATION_KEYS = ('search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'search_sublst.RUN_LABEL',
                        'search.RUN_LABEL', 'catalog_sublst.ARM', 'catalog_sublst.SFX_19H_LEGACY',
                        'catalog_sublst.LABEL', 'serve.RUN_NAME', 'pages_sublst.CODE_TREE',
-                       'pages_sublst.NIGHT_BASE_RUNS', 'pages_sublst.NIGHT_TIE')
+                       'pages_sublst.NIGHT_BASE_RUNS', 'pages_sublst.NIGHT_TIE', 'pages_sublst.NIGHT_OUT')
 # Config keys whose override weakens a gate a keyed run was checked under, or narrows what it places, without naming a
 # path: refused under any allowance key (keyed_gate_overrides; PR-3 review). The sub-LST pages: the files whose absence
 # refuses a frozen catalog (P18, NIGHT_ALL_NIGHTS_FILES; REQUIRED_FILES is protected), the frozen-code gate (P16,

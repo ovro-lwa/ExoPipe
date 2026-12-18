@@ -265,6 +265,15 @@ class pages_sublst(_Section):
     # <LST>_<date>` without --sublst-base-runs): the placed runs Run_SLST<hh>B the cumulative serve reads (lib/serve
     # sublst lst_run; PLACE_TARGET's directory). NEW, refactor chat 2026-11-24
     NIGHT_BASE_RUNS = '{transients_root}'
+    # where the pages of a night write each hour's page run Run_SLST<hh>B and its staged catalog view (NIGHT_STAGING):
+    # on the file system of the placed runs NIGHT_BASE_RUNS, so every file carried from the earlier page run (its
+    # leave-one-out window Masters and unchanged blocks) is a HARD LINK, never a copy - a copy REFUSES the hour
+    # (lib/pages/night._link, carry='link'). The run records and the leases stay under the out root (--out). A keyed run
+    # never overrides it (cli.KEYED_LOCATION_KEYS). NEW (Fix A of
+    # DECISION-20261218-PERHOUR-PAGES-HARDLINK-STAGING-PLACE-BY-INDEX-SUPERSESSION;
+    # RESULT-20261218-PERHOUR-PAGES-CONCURRENCY-AND-COPY-COST-ANALYSIS: the copies across file systems were 309-846 s of
+    # each hour's prep)
+    NIGHT_OUT = '{transients_root}/_sublst_pages_night'
     # the night pass's directory of a per-hour item, as `catalog --tier sublst --incremental` writes it: a COPY of
     # catalog_sublst.NIGHT_DIR with {arm} = ARM (the pages step does not declare the catalog's config sections, so a change
     # of the catalog's does not re-render every deep page under --resume); a per-hour pages run REFUSES when the two

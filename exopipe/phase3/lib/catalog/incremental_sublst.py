@@ -344,6 +344,87 @@ def grouping_write_refusal(gdir, cfg=None):
             f'state and records there. Give --sublst-grouping a directory outside every production root.')
 
 
+# ---- THE SUPERSESSION OF A NIGHT PASS (DECISION-20261218-PERHOUR-PAGES-HARDLINK-STAGING-PLACE-BY-INDEX-SUPERSESSION,
+# F2) ------------------------------------------------------------------------------------------------------------------
+# A night pass's index (delta_build.INDEX, hour_views.json) names the grouping tables its views were made under
+# ('tables': {Stokes: path, sha1, sha256}). Every later item that groups again replaces those tables, and from then on
+# the index describes a state that is no longer the grouping's: its views are stale, and the pages of the night and the
+# cumulative must place nothing more from it (the later item's pages place its hours, carried roots included). Readers
+# that act on an index compare its tables with the grouping's present ones (index_superseded) before each hour, and
+# once more under the items' lock just before a served pointer is switched (night_lock_read), so a stale view is never
+# placed last.
+def index_superseded(tables, gdir=None, cfg=None):
+    """Whether the grouping tables an index names (``tables``: hour_views.json 'tables', {Stokes: {path, sha1,
+    sha256}}) are still the 10-minute grouping's tables (grouping_stage.recorded_table of each Stokes, in ``gdir``:
+    default catalog_grouping.SUBLST_DIR). Returns dict(superseded, sha1, present={Stokes: [path, sha1]}, detail):
+    ``sha1`` is the present table's sha1 of the first Stokes (I, then V) whose table is another (path or sha1), ''
+    when none is. Raises grouping_stage.StageRefusal when the present grouping cannot be read (its latest group run not
+    done, or its table changed since that run recorded it: a grouping run in progress) or the index names no table of
+    a Stokes."""
+    gs = _gs()
+    gdir = gdir or gs.sublst_dir(cfg)
+    want = dict(tables or {})
+    if not want:
+        raise gs.StageRefusal('the night pass\'s index names no grouping tables (hour_views.json \'tables\'): it '
+                              'predates the record of the tables its views were made under - REFUSING')
+    present, first = {}, ''
+    for S in sorted(want, key=lambda s: (s != 'I', s)):
+        table, sha = gs.recorded_table(gdir, S)
+        present[S] = [table, sha]
+        t = want[S] or {}
+        if not first and (os.path.abspath(str(t.get('path') or '')) != os.path.abspath(table) or t.get('sha1') != sha):
+            first = sha
+    detail = '; '.join(f'{S}: index {str((want[S] or {}).get("sha1"))[:12]}, present {present[S][1][:12]}'
+                       for S in sorted(present))
+    return dict(superseded=bool(first), sha1=first, present=present, detail=detail)
+
+
+class night_lock_read:
+    """The items' lock (night_lock) taken by a READER that writes nothing in the grouping directory (the pages of a
+    night at their pointer switch; its key opens no grouping path): an exclusive flock on a read-only descriptor of the
+    existing <grouping directory>/NIGHT_LOCK, polled for up to ``wait_s`` seconds, then REFUSES (StageRefusal) naming
+    the holder line the last item wrote. A missing lock file REFUSES too: the night pass that wrote the index made it.
+    The holder line is not rewritten, so an item that waits on it names the item before (the hold lasts seconds)."""
+
+    def __init__(self, gdir, wait_s, what):
+        self.path, self.wait_s, self.what = os.path.join(gdir, NIGHT_LOCK), float(wait_s), what
+        self.fd, self.waited_s = None, 0.0
+
+    def __enter__(self):
+        import fcntl
+        import time
+        gs = _gs()
+        try:
+            self.fd = os.open(self.path, os.O_RDONLY)
+        except OSError as e:
+            raise gs.StageRefusal(f'{self.what}: the items\' lock {self.path} cannot be opened ({e}): the night pass '
+                                  f'that wrote the index makes it - REFUSING') from None
+        t0 = time.time()
+        while True:
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except (BlockingIOError, PermissionError):
+                if time.time() - t0 < self.wait_s:
+                    time.sleep(min(10.0, max(0.1, self.wait_s - (time.time() - t0))))
+                    continue
+                holder = os.pread(self.fd, 400, 0).decode('utf-8', 'replace').strip()
+                os.close(self.fd)
+                self.fd = None
+                raise gs.StageRefusal(f'{self.what}: the items\' lock {self.path} is still held after '
+                                      f'{self.wait_s:.0f} s (last holder line: {holder or "none"}) - '
+                                      f'REFUSING') from None
+        self.waited_s = time.time() - t0
+        return self
+
+    def __exit__(self, *a):
+        import fcntl
+        if self.fd is not None:
+            fcntl.flock(self.fd, fcntl.LOCK_UN)
+            os.close(self.fd)
+            self.fd = None
+
+
 def night_keys_refusal(st, out, builds):
     """I-G7 for the night's own rows, checked after the night pass and BEFORE the grouping takes the night (else an item
     whose night has rows of a key the all-nights build never catalogued would be grouped and then refused by its delta build

@@ -1029,13 +1029,16 @@ def switch(U, v, note='', record=None, to_work=False):
             'converted': work_path(U) if converted else None}
 
 
-def publish(U, v, required=(), checks=(), note=''):
+def publish(U, v, required=(), checks=(), note='', switch_guard=None):
     """seal(v) then switch(U, v, record): the version complete, then served (one walk: the seal's); an adopted legacy run
     then gets its manifest (seal_adopted; the switch is done by then, so a refusal of that seal is returned as
-    'adopted_error' - the version stays 'adopted', kept by retention - not raised). Returns switch()'s dict with the record
-    (and 'adopted_record' or 'adopted_error') added."""
+    'adopted_error' - the version stays 'adopted', kept by retention - not raised). ``switch_guard``: a context-manager
+    factory entered after the seal and held around the switch alone (the caller's last check of what the version
+    stands on; an exception it raises switches nothing). Returns switch()'s dict with the record (and 'adopted_record'
+    or 'adopted_error') added."""
     rec = seal(v, required=required, checks=checks, note=note)
-    out = switch(U, v, note=note, record=rec)
+    with (switch_guard() if switch_guard else contextlib.nullcontext()):
+        out = switch(U, v, note=note, record=rec)
     out['record'] = rec
     if out['adopted'] is not None:
         try:

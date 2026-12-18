@@ -37,11 +37,36 @@ The review_dir merge of the served cumulative union happens at serve time (serve
 with pages.REVIEW_DIR_MERGE['sublst'].
 
 THE PAGES OF A NIGHT (design 2.3a of plan/PER_HOUR_GAP_DESIGNS_20261111.md, stage 3; lib/pages/night.py): the same stages
-and the same production scripts, with two differences.
+and the same production scripts, with these differences.
   --sublst-night-dir <the catalog directory of a per-hour night pass>: prep reads the hour's catalog VIEW of that pass (the
       index hour_views.json names its root) through a staged directory of links, by the one-line patch of
-      lib/pages/wraps/prep_catalog.py (pinned script versions: pages_sublst.PREP_SHA1). An hour the pass left unchanged has
-      no page run to make (its earlier run stands); an hour the pass did not view REFUSES.
+      lib/pages/wraps/prep_catalog.py (pinned script versions: pages_sublst.PREP_SHA1). An hour the index views as its
+      all-nights catalog directory is prepared from that directory, as the frozen catalogs are (its reference tie: the
+      all-nights build's; c.frozen); an hour the pass did not view REFUSES.
+  PLACE BY INDEX (F1 of DECISION-20261218-PERHOUR-PAGES-HARDLINK-STAGING-PLACE-BY-INDEX-SUPERSESSION): without --lsts,
+      every hour of the pass's index is made and placed whose served version is not already that entry's root at its
+      state digest: the view roots the pass wrote, those it carried from an earlier pass (written_here False) and the
+      hours it views as their all-nights directory alike (a later item's pages so place the hours an earlier,
+      superseded item never placed). The page run's record page_blocks.json names the catalog view it was made from
+      ('catalog_view': root, state digest, kind, the index and its grouping tables), so the placed version records
+      it; an hour whose served version records the entry's root and state digest is skipped (its prep unit ends
+      no-input). A served version without that record (the re-place of 2026-12-17; a night's pages before this) is not
+      at the state, so the hour is placed once more.
+  SUPERSESSION (F2): every later item that groups again replaces the grouping tables the index names (its 'tables'),
+      and its views are then stale. Before each hour's prep the index's tables are compared with the grouping's present
+      ones (incremental_sublst.index_superseded; while a grouping run is replacing them, again under the items' lock);
+      a superseded index ends the step no-input ("superseded by grouping <sha1>") and nothing more is placed. At the
+      pointer switch the place re-checks under the items' lock (incremental_sublst.night_lock_read: a read-only flock,
+      held for the switch alone; versions.publish switch_guard), so a stale view is never placed last: an item that
+      groups again holds that lock while it replaces the tables.
+  HARD-LINK STAGING (Fix A): the page runs and staged catalog views of a night are written under pages_sublst.NIGHT_OUT,
+      on the file system of the placed runs it carries from (the run records and the leases stay under --out). Every
+      file carried from the earlier page run is a hard link there: a carried file that would be a copy REFUSES the
+      hour (night._link carry='link'), each carried file's inode, size and modification time must be the earlier run's
+      (the content test carried.links), and the staging space gate counts only the bytes the hour writes unlinked.
+  THE RECOVERY FORM (`pages --tier sublst --epochs newest`): the pages of the NEWEST night pass whose index is at the
+      present grouping (newest_night), for when the item that superseded the others stops before its pages step; the
+      same command shape as the chain line, so the same allowance key 'pages:sublst:epoch' and the same roots.
   --sublst-base-runs <the directory of the earlier page runs>: build renders only the blocks the earlier run of the hour
       cannot vouch for (a changed or new selection row, window-tie row or reference-tie row; a frame whose searched,
       predicted or window-Master files changed; anything, when the code, the all-nights catalog build, E_params.json, the
@@ -63,6 +88,8 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+from exopipe.phase3.core import placement
+from exopipe.phase3.core.record import NoInput as _NoInput
 from exopipe.phase3.lib.pages import common, mirror, night
 
 TIER = 'sublst'
@@ -76,7 +103,8 @@ def add_arguments(p):
     g.add_argument('--sublst-night-dir', metavar='DIR',
                    help='THE PAGES OF A NIGHT: the catalog directory of a per-hour night pass (it holds hour_views.json, '
                         'written by the stage view of `catalog --tier sublst`); each LST hour is prepared from its catalog view '
-                        'of that pass. Without --lsts: every hour the pass wrote a view root for')
+                        'of that pass. Without --lsts: every hour of its index whose served version is not already at '
+                        'the entry\'s root and state digest (--epochs newest: the newest pass at the present grouping)')
     g.add_argument('--sublst-catalog-dir', metavar='DIR',
                    help='parity/scratch, one LST hour: prep reads THIS catalog directory in place of the production hour\'s '
                         '(through the same pinned one-line patch as the pages of a night)')
@@ -144,30 +172,37 @@ def context(args, run):
     if getattr(args, 'lsts', None):
         lsts = [cells.parse_lst(x) for x in cells.expand(args.lsts, universe=cells.LSTS, kind='LST')]
     nd, c.item = getattr(args, 'sublst_night_dir', None), None
-    eps = common.epochs_of(args)
+    c.recovery = getattr(args, 'epochs', None) == NEWEST
+    eps = [] if c.recovery else common.epochs_of(args)
     c.frozen = None
+    if c.recovery:
+        # THE RECOVERY FORM: the newest night pass at the present grouping (no item named; the chain line's shape)
+        if nd or lsts or getattr(args, 'sublst_catalog_dir', None) or getattr(args, 'sublst_catalog_frozen', False):
+            raise common.Refusal(f'P18 --epochs {NEWEST}: the pages of the newest night pass, alone (not with --lsts, '
+                                 f'--sublst-night-dir, --sublst-catalog-dir or --sublst-catalog-frozen)')
+        same_night_dirs()
+        nd, c.item, c.recovery = newest_night()
     if getattr(args, 'sublst_catalog_frozen', False):
         if eps or nd or getattr(args, 'sublst_catalog_dir', None) or not lsts:
             raise common.Refusal('P18 --sublst-catalog-frozen: the frozen all-nights catalogs of --lsts hours only '
                                  '(not with --epochs, --sublst-night-dir or --sublst-catalog-dir)')
         c.frozen = frozen_catalogs(lsts)
-    if eps and not (nd or lsts or getattr(args, 'sublst_catalog_dir', None)):
+    if c.recovery:
+        pass
+    elif eps and not (nd or lsts or getattr(args, 'sublst_catalog_dir', None)):
         # THE PER-HOUR CHAIN'S ITEM (runner.CHAINS['epoch']): the pages of the night whose `catalog --tier sublst
         # --incremental` pass wrote its own directory (pages_sublst.NIGHT_DIR), for every hour that pass viewed
         if len(eps) != 1:
             raise common.Refusal(f'P18 pages of a night: ONE --epochs item <LST>_<date> per invocation (got {len(eps)}): '
                                  f'each item is one night pass\'s directory')
         c.item = eps[0]
-        K = common.CFG().catalog_sublst
-        if (S.NIGHT_DIR, S.ARM) != (K.NIGHT_DIR, K.ARM):
-            raise common.Refusal(f'P18 pages of a night: pages_sublst.NIGHT_DIR / ARM ({S.NIGHT_DIR}, {S.ARM}) differ from the '
-                                 f'catalog\'s catalog_sublst.NIGHT_DIR / ARM ({K.NIGHT_DIR}, {K.ARM}): set both alike')
+        same_night_dirs()
         nd = night_item_dir(*c.item)
     else:
         for lst, _d in eps:
             if lst not in lsts:
                 lsts.append(lst)
-    c.night_dir, c.views, c.not_viewed = None, {}, []
+    c.night_dir, c.views, c.not_viewed, c.index, c.superseded = None, {}, [], None, None
     if nd:
         c.night_dir = os.path.abspath(nd)
         ixp = os.path.join(c.night_dir, S.NIGHT_INDEX)
@@ -181,10 +216,16 @@ def context(args, run):
         with open(ixp) as f:
             ix = json.load(f)
         c.views, c.not_viewed = ix.get('hours') or {}, list(ix.get('not_viewed') or [])
-        if not lsts:
-            lsts = sorted(L for L, e in c.views.items() if e.get('kind') == 'view' and e.get('written_here'))
+        c.index = dict(path=ixp, written=ix.get('written'), lst=ix.get('lst'), night=ix.get('night'),
+                       tables=ix.get('tables') or {})
+        if not lsts:                              # PLACE BY INDEX (F1): every hour of the index, whatever its kind
+            lsts = sorted(c.views)
             if not lsts:
-                raise common.NoInput(f'{c.night_dir}: the night pass wrote no view root (no hour changed): no page run to make')
+                raise common.NoInput(f'{c.night_dir}: the night pass\'s index views no hour: no page run to make')
+        # an hour the index views as its all-nights catalog directory: prepared from that directory, as the frozen
+        # catalogs are (F1: its served version may hold another item's stale view)
+        c.frozen = {L: frozen_entry(L, c.views[L].get('all_nights') or c.views[L].get('root') or '')
+                    for L in lsts if (c.views.get(L) or {}).get('kind') == 'all-nights'} or None
     base = getattr(args, 'sublst_base_runs', None)
     if not base and c.item:                       # the per-hour item: the placed page runs the cumulative serves (serve's lst_run)
         base = S.NIGHT_BASE_RUNS.format(transients_root=common.CFG().paths.TRANSIENTS_ROOT)
@@ -211,6 +252,14 @@ def context(args, run):
     return c
 
 
+def same_night_dirs():
+    """REFUSES when pages_sublst.NIGHT_DIR / ARM differ from catalog_sublst's (the night passes' own directories)."""
+    S, K = common.CFG().pages_sublst, common.CFG().catalog_sublst
+    if (S.NIGHT_DIR, S.ARM) != (K.NIGHT_DIR, K.ARM):
+        raise common.Refusal(f'P18 pages of a night: pages_sublst.NIGHT_DIR / ARM ({S.NIGHT_DIR}, {S.ARM}) differ from '
+                             f'the catalog\'s catalog_sublst.NIGHT_DIR / ARM ({K.NIGHT_DIR}, {K.ARM}): set both alike')
+
+
 def night_item_dir(lst, night):
     """The night pass's directory of one per-hour item (pages_sublst.NIGHT_DIR, a copy of catalog_sublst.NIGHT_DIR that
     context() checks: as `catalog --tier sublst --incremental` writes it)."""
@@ -230,27 +279,83 @@ def frozen_catalogs(lsts):
     71-83). The build's own parent_catalogs are not used: the page run links production's parent_catalogs_<LST>
     (stage_prep; PR-3 re-review). REFUSES when the two config sections name other arms."""
     from exopipe.phase3.lib.catalog import tier_sublst as CT
+    S = common.CFG().pages_sublst
+    return {lst: frozen_entry(lst, CT.lst_catalog_dir(lst, S.ARM), 'P18 --sublst-catalog-frozen') for lst in lsts}
+
+
+def frozen_entry(lst, d, what='P18 pages of a night'):
+    """frozen_catalogs' entry of one hour whose catalog is the all-nights directory ``d`` (--sublst-catalog-frozen: the
+    hour's frozen all-nights catalog; the pages of a night: the directory the night pass's index views the hour as,
+    kind 'all-nights'): dict(catalog, tie, problems). REFUSES when pages_sublst and catalog_sublst name other arms."""
+    from exopipe.phase3.lib.catalog import tier_sublst as CT
     from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
     S, K = common.CFG().pages_sublst, common.CFG().catalog_sublst
     if S.ARM != K.ARM:
-        raise common.Refusal(f'P18 --sublst-catalog-frozen: pages_sublst.ARM ({S.ARM}) differs from catalog_sublst.ARM '
-                             f'({K.ARM}): set both alike')
-    out = {}
-    for lst in lsts:
-        d = CT.lst_catalog_dir(lst, S.ARM)
-        bad = []
-        if not os.path.isdir(d):
-            bad.append(f'no catalog directory {d}')
-        else:
-            tag = S.SERVED_CATALOG_TAG
-            sc = sorted(glob.glob(os.path.join(d, f'source_catalogs_{tag}_*')))
-            bad += [f'{d} holds no source_catalogs_{tag}_{k}_sb directory' for k in ('V', 'I')
-                    if not os.path.isdir(os.path.join(d, f'source_catalogs_{tag}_{k}_sb'))]
-            bad += [f'{p} has no {BG.PROVENANCE}' for p in sc if not os.path.isfile(os.path.join(p, BG.PROVENANCE))]
-            bad += [f'{d} lacks {f}' for f in dict.fromkeys(tuple(S.REQUIRED_FILES) + tuple(S.NIGHT_ALL_NIGHTS_FILES))
-                    if not os.path.exists(os.path.join(d, f))]
-        out[lst] = dict(catalog=d, tie=CT.all_nights_tie(lst, d, S.ARM), problems=bad)
-    return out
+        raise common.Refusal(f'{what}: pages_sublst.ARM ({S.ARM}) differs from catalog_sublst.ARM ({K.ARM}): set both '
+                             f'alike')
+    bad = []
+    if not d or not os.path.isdir(d):
+        bad.append(f'no catalog directory {d or "(none named)"}')
+    else:
+        tag = S.SERVED_CATALOG_TAG
+        sc = sorted(glob.glob(os.path.join(d, f'source_catalogs_{tag}_*')))
+        bad += [f'{d} holds no source_catalogs_{tag}_{k}_sb directory' for k in ('V', 'I')
+                if not os.path.isdir(os.path.join(d, f'source_catalogs_{tag}_{k}_sb'))]
+        bad += [f'{p} has no {BG.PROVENANCE}' for p in sc if not os.path.isfile(os.path.join(p, BG.PROVENANCE))]
+        bad += [f'{d} lacks {f}' for f in dict.fromkeys(tuple(S.REQUIRED_FILES) + tuple(S.NIGHT_ALL_NIGHTS_FILES))
+                if not os.path.exists(os.path.join(d, f))]
+    return dict(catalog=d, tie=CT.all_nights_tie(lst, d, S.ARM) if d else '', problems=bad)
+
+
+NEWEST = 'newest'           # `pages --tier sublst --epochs newest`: THE RECOVERY FORM (newest_night)
+
+
+def newest_night():
+    """THE RECOVERY FORM (F2 of DECISION-20261218-PERHOUR-PAGES-HARDLINK-STAGING-PLACE-BY-INDEX-SUPERSESSION): the night
+    pass whose index (pages_sublst.NIGHT_INDEX) is at the present grouping and was written last, among every night
+    directory pages_sublst.NIGHT_DIR names (any hour, any night): for when the item that grouped last stops before its
+    pages step, so that no item would place the hours of the present state. Returns (its directory, (LST, night) of its
+    item, dict(index, written, candidates, at_present)). NO-INPUT when no index is at the present grouping (a grouping
+    run is replacing the tables: run it again after the item); REFUSES when the present grouping cannot be read."""
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    from exopipe.phase3.lib.catalog import incremental_sublst as IS
+    cfg = common.CFG()
+    S = cfg.pages_sublst
+    pat = os.path.join(S.NIGHT_DIR.format(transients_root=cfg.paths.TRANSIENTS_ROOT, lst='*', arm=S.ARM, night='*'),
+                       S.NIGHT_INDEX)
+    cands, at = sorted(glob.glob(pat)), []
+    for ixp in cands:
+        try:
+            with open(ixp) as f:
+                ix = json.load(f)
+            r = IS.index_superseded(ix.get('tables') or {}, index_grouping_dir(ix.get('tables') or {}))
+        except (OSError, ValueError) as e:
+            raise common.Refusal(f'P18 --epochs {NEWEST}: the index {ixp} cannot be read ({e})') from None
+        except GS.StageRefusal as e:
+            raise common.Refusal(f'P18 --epochs {NEWEST}: the present grouping cannot be read for {ixp}: {e}') from None
+        if not r['superseded']:
+            at.append((str(ix.get('written') or ''), ixp, ix))
+    if not at:
+        raise common.NoInput(f'--epochs {NEWEST}: none of the {len(cands)} night pass index(es) ({pat}) is at the '
+                             f'present grouping: no page run to make')
+    written, ixp, ix = max(at, key=lambda x: (x[0], x[1]))
+    item = (str(ix.get('lst') or ''), str(ix.get('night') or ''))
+    nd = os.path.dirname(ixp)
+    if os.path.realpath(night_item_dir(*item)) != os.path.realpath(nd):
+        raise common.Refusal(f'P18 --epochs {NEWEST}: the index {ixp} names the item {item[0]}_{item[1]}, whose night '
+                             f'directory is {night_item_dir(*item)}')
+    return nd, item, dict(index=ixp, written=written, candidates=len(cands), at_present=[x[1] for x in at])
+
+
+def index_grouping_dir(tables):
+    """The grouping directory whose tables an index names (<dir>/grouping_<S>/detections.csv: the directory above each
+    table's), '' when it names none. REFUSES when its tables lie in two directories."""
+    ds = {os.path.dirname(os.path.dirname(os.path.abspath(str((t or {}).get('path') or ''))))
+          for t in (tables or {}).values() if (t or {}).get('path')}
+    if len(ds) > 1:
+        raise common.Refusal(f'P18 pages of a night: the index names grouping tables in {len(ds)} directories '
+                             f'({sorted(ds)}): one grouping per pass')
+    return ds.pop() if ds else ''
 
 
 def catalog_no_input(night_dir, lst, night):
@@ -270,36 +375,64 @@ def catalog_no_input(night_dir, lst, night):
     return ''
 
 
+def night_root(c=None):
+    """pages_sublst.NIGHT_OUT with {transients_root} = paths.TRANSIENTS_ROOT: where the pages of a night write each
+    hour's page run and staged catalog view (Fix A: the placed runs' file system, so what a page run carries is a hard
+    link)."""
+    cfg = common.CFG()
+    return os.path.abspath(cfg.pages_sublst.NIGHT_OUT.format(transients_root=cfg.paths.TRANSIENTS_ROOT))
+
+
+def stage_root(c):
+    """The directory an hour's page run P and its staged catalog view lie in: night_root() in the pages of a night,
+    else the out root."""
+    return night_root(c) if c.night_dir else c.out
+
+
 def P_of(c, lst):
-    return os.path.join(c.out, common.CFG().pages.RUN_DIR['sublst'].format(hh=lst[:2]))
+    return os.path.join(stage_root(c), common.CFG().pages.RUN_DIR['sublst'].format(hh=lst[:2]))
+
+
+def staged_view(c, lst):
+    """<stage root>/NIGHT_STAGING of hour ``lst``: the staged catalog view prep reads in the pages of a night."""
+    return os.path.join(stage_root(c), common.CFG().pages_sublst.NIGHT_STAGING.format(lst=lst))
 
 
 def night_view(c, lst):
-    """None outside the pages of a night; else the hour's entry of the night pass's index (kind view: root, all_nights).
-    REFUSES for an hour the pass did not view; an hour the pass left as its all-nights directory has no page run to make."""
+    """None outside the pages of a night; else the hour's entry of the night pass's index when its kind is view (root,
+    all_nights, state_digest); None for an hour the index views as its all-nights catalog directory (F1: prepared from
+    that directory, c.frozen). REFUSES for an hour the pass did not view, or of another kind."""
     if not c.night_dir:
         return None
     e = c.views.get(lst)
     if e is None:
         raise common.Refusal(f'P18 pages of a night: the night pass {c.night_dir} did not view {lst}'
                              + (' (it lists the hour as not viewed)' if lst in c.not_viewed else ''))
+    if e.get('kind') == 'all-nights':
+        return None
     if e.get('kind') != 'view':
-        raise common.NoInput(f'{lst}: the night pass {c.night_dir} changed nothing in this hour (it is viewed as its all-nights '
-                             f'catalog directory {e.get("all_nights")}): the hour\'s earlier page run stands')
+        raise common.Refusal(f'P18 pages of a night: the index of {c.night_dir} names {lst} of kind {e.get("kind")!r}, '
+                             f'neither view nor all-nights')
     return e
+
+
+def frozen_of_hour(c, lst):
+    """The frozen all-nights catalog entry hour ``lst`` is prepared from (frozen_entry), or None."""
+    return (c.frozen or {}).get(lst)
 
 
 def catalog_read(c, lst):
     """The catalog directory prep reads for hour ``lst`` (stage_prep) - and so the one the page run's sublst_page_run
     content tests compare its copied files with (lib/pages/tests.sublst_run, ctx cat_dir), at prep and at the place
-    stage's seal alike: the pages of a night's staged view (<out>/NIGHT_STAGING), else --sublst-catalog-dir, else the
-    frozen catalog (--sublst-catalog-frozen), else production's compare_<LST>/new_<arm>/catalog (CATALOG_DIR).
+    stage's seal alike: the pages of a night's staged view (staged_view), else --sublst-catalog-dir, else the frozen
+    catalog (--sublst-catalog-frozen; the all-nights directory an index views the hour as), else production's
+    compare_<LST>/new_<arm>/catalog (CATALOG_DIR).
     Without it the seal's test defaults to production's directory, whose rejected.csv differs from the frozen build's
     in 23 of the 24 hours (PR-3 review): every re-placed version would be refused."""
     S = common.CFG().pages_sublst
     if night_view(c, lst):
-        return os.path.join(c.out, S.NIGHT_STAGING.format(lst=lst))
-    fz = c.frozen[lst] if c.frozen else None
+        return staged_view(c, lst)
+    fz = frozen_of_hour(c, lst)
     if c.catalog_dir or fz:
         return c.catalog_dir or fz['catalog']
     return S.CATALOG_DIR.format(root=c.root, lst=lst, arm=S.ARM)
@@ -315,6 +448,110 @@ def frozen_of(c, lst, P, K):
         return night.frozen_id(os.path.join(P, f'source_catalogs_{K}'))
     tag = common.CFG().pages_sublst.SERVED_CATALOG_TAG          # sublst_pages_prep.py:104 copies source_catalogs_<tag>_<K>
     return ((e.get('keys') or {}).get(f'{tag}_{K}') or {}).get('record_sha1') or ''
+
+
+def carry_of(c):
+    """How a page run carries the earlier run's files (night._link): 'link' in the pages of a night (Fix A: a copy
+    REFUSES), else 'any'."""
+    return 'link' if c.night_dir else 'any'
+
+
+def catalog_view_record(c, lst):
+    """F1: what the page run of hour ``lst`` of a night is made from, written into its record page_blocks.json (and so
+    placed with it): the index and its night directory, the hour's entry (kind, root, state digest, written here, its
+    all-nights directory) and the index's grouping tables (sha1 per Stokes). placed_at_state compares a served
+    version's with the index entry."""
+    e = c.views.get(lst) or {}
+    return dict(night_dir=c.night_dir, index=(c.index or {}).get('path'), index_written=(c.index or {}).get('written'),
+                lst=lst, kind=e.get('kind'), root=e.get('root'), state_digest=e.get('state_digest'),
+                written_here=e.get('written_here'), all_nights=e.get('all_nights'),
+                tables={S: (t or {}).get('sha1') for S, t in ((c.index or {}).get('tables') or {}).items()})
+
+
+def placed_at_state(c, lst, P):
+    """F1: (True, detail) when the version the place target serves for hour ``lst`` (target_run) already records
+    (page_blocks.json 'catalog_view') the index entry's root and state digest - the hour is skipped; else (False,
+    detail): no local target, nothing served, a version without the record (placed before it existed: placed once
+    more), or another root or state."""
+    from exopipe.phase3.lib.serve import versions
+    e = c.views.get(lst) or {}
+    U = target_run(c, P)
+    v = versions.served(U) if U else None
+    if v is None:
+        return False, ('no local place target' if not U else f'{U} serves no version')
+    cv = (night.read_record(v.run) or {}).get('catalog_view') or {}
+    if not cv:
+        return False, f'the served version {v.vid} of {U} records no catalog view (placed before F1)'
+    same = (os.path.realpath(str(cv.get('root') or '')) == os.path.realpath(str(e.get('root') or ''))
+            and cv.get('state_digest') == e.get('state_digest'))
+    return same, (f'the served version {v.vid} of {U} records the root {cv.get("root")} at state '
+                  f'{str(cv.get("state_digest"))[:12]}; the index entry: {e.get("root")} at '
+                  f'{str(e.get("state_digest"))[:12]}')
+
+
+class Superseded(_NoInput):
+    """F2: the night pass's index is superseded (incremental_sublst.index_superseded); a unit ends no-input with it, and
+    run() then ends the step no-input."""
+
+
+def supersession(c, what, locked=False):
+    """F2 (DECISION-20261218-PERHOUR-PAGES-HARDLINK-STAGING-PLACE-BY-INDEX-SUPERSESSION): None while the night pass's
+    index is at the present grouping, else the reason, 'superseded by grouping <sha1> ...' (also kept in
+    c.superseded). The grouping is the directory of the index's own tables (index_grouping_dir). When it cannot be
+    read - a grouping run is replacing its tables - the comparison is made again under the items' lock
+    (incremental_sublst.night_lock_read, waiting up to catalog_sublst.NIGHT_LOCK_WAIT_S); ``locked``: the caller holds
+    that lock already. REFUSES when the grouping cannot be read under the lock."""
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    from exopipe.phase3.lib.catalog import incremental_sublst as IS
+    tables = (c.index or {}).get('tables') or {}
+    gdir = index_grouping_dir(tables)
+    try:
+        r = IS.index_superseded(tables, gdir or None)
+    except GS.StageRefusal as e:
+        if locked:
+            raise common.Refusal(f'P18 {what}: the grouping {gdir} cannot be read under the items\' lock: '
+                                 f'{e}') from None
+        try:
+            with IS.night_lock_read(gdir or GS.sublst_dir(), common.CFG().catalog_sublst.NIGHT_LOCK_WAIT_S, what):
+                r = IS.index_superseded(tables, gdir or None)
+        except GS.StageRefusal as e2:
+            raise common.Refusal(f'P18 {what}: {e2}') from None
+    if not r['superseded']:
+        return None
+    c.superseded = (f'superseded by grouping {r["sha1"]}: the index {(c.index or {}).get("path")} was made under '
+                    f'other grouping tables ({r["detail"]}); a later item grouped again, and its pages place the '
+                    f'hours of the present state')
+    return c.superseded
+
+
+def switch_guard(c, lst, u):
+    """F2 at the pointer switch: a context-manager factory for versions.publish (switch_guard) that takes the items'
+    lock (night_lock_read) and compares the index with the present grouping again, held for the switch alone; a
+    superseded index raises Superseded (nothing switched; the version is discarded). The seconds waited and held go into
+    the unit's meta ('switch_guard')."""
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    from exopipe.phase3.lib.catalog import incremental_sublst as IS
+
+    @contextlib.contextmanager
+    def guard():
+        gdir = index_grouping_dir((c.index or {}).get('tables') or {}) or GS.sublst_dir()
+        what = f'pages of a night {lst}:place (pointer switch)'
+        try:
+            lock = IS.night_lock_read(gdir, common.CFG().catalog_sublst.NIGHT_LOCK_WAIT_S, what)
+            lock.__enter__()
+        except GS.StageRefusal as e:
+            raise common.Refusal(f'P18 {e}') from None
+        t0 = time.time()
+        try:
+            why = supersession(c, what, locked=True)
+            u.meta['switch_guard'] = dict(lock=lock.path, waited_s=round(lock.waited_s, 3), superseded=why)
+            if why:
+                raise Superseded(f'{lst}: {why} - not switched (the version is discarded)')
+            yield
+        finally:
+            lock.__exit__(None, None, None)
+            u.meta.setdefault('switch_guard', {})['held_s'] = round(time.time() - t0, 3)
+    return guard
 
 
 def base_run(c, lst):
@@ -473,18 +710,22 @@ def stage_prep(c, run, done, lst):
         gate_code(c, u)
         loc = S.LOC_REQUIRED.format(root=c.root, lst=lst, arm=S.ARM)
         view, base = night_view(c, lst), base_run(c, lst)
-        fz = c.frozen[lst] if c.frozen else None
+        fz = frozen_of_hour(c, lst)
         if fz and fz['problems']:                              # run() refuses first; a second look before rm -rf P
-            raise common.Refusal(f'P18 --sublst-catalog-frozen, {lst}: {"; ".join(fz["problems"])[:600]}')
+            raise common.Refusal(f'P18 frozen catalog of {lst}: {"; ".join(fz["problems"])[:600]}')
         if c.catalog_dir or fz:
             d = c.catalog_dir or fz['catalog']
             loc, cat = os.path.join(d, os.path.relpath(loc, cat)), d
             u.note(f'catalog directory {cat} in place of the production hour\'s ' + (
                 '(--sublst-catalog-dir)' if c.catalog_dir else
+                f'(pages of a night: the index {c.index["path"]} views the hour as its all-nights catalog directory)'
+                if c.night_dir else
                 '(--sublst-catalog-frozen: catalog_sublst\'s frozen all-nights catalog of the hour)'))
+        if c.night_dir:
+            u.meta['catalog_view'] = catalog_view_record(c, lst)
         if view:
             # THE PAGES OF A NIGHT: the hour's catalog view of the night pass, staged as the directory the script reads
-            staging = os.path.join(c.out, S.NIGHT_STAGING.format(lst=lst))
+            staging = staged_view(c, lst)
             try:
                 st = night.stage_catalog(staging, view['root'], S.NIGHT_ALL_NIGHTS_FILES, S.NIGHT_CONFORM_FILES)
             except night.NightRefusal as e:
@@ -516,20 +757,39 @@ def stage_prep(c, run, done, lst):
         if S.FRESH_RUN_DIR and os.path.lexists(P):
             shutil.rmtree(P)                                   # sublst_publish_lst.sh:27
         gate_staging_space(c, u, lst, P)                       # before P is written (its earlier run gone: not counted)
+        if c.night_dir:
+            placement.make_dirs(P)                             # the directory rule of NIGHT_OUT (the placed runs')
         os.makedirs(os.path.join(P, 'logs'), exist_ok=True)
         if base:
+            carry = carry_of(c)
+            if carry == 'link':                                # Fix A: refused here, before anything is rendered
+                why = night.link_probe(base, P)
+                if why:
+                    raise common.Refusal(f'P18 pages of a night, {lst}: {why} - the pages of a night carry by hard '
+                                         f'link only (pages_sublst.NIGHT_OUT {night_root(c)} on the file system of the '
+                                         f'earlier page runs {c.base_runs})')
             # the earlier run's leave-one-out window Masters (the script writes only those the run does not hold)
-            lm = night.link_masters(base, P, ident(c), c.root)
-            u.meta['loo_masters_carried'] = dict(base=base, **lm)
+            try:
+                lm = night.link_masters(base, P, ident(c), c.root, carry)
+            except night.NightRefusal as e:
+                raise common.Refusal(f'P18 leave-one-out window Masters of {lst}: {e}')
+            pairs = lm.pop('pairs')
+            u.meta['loo_masters_carried'] = dict(base=base, carry=carry, **lm)
+            ok, detail, n = night.carried_test(pairs, carry)
+            u.check('carried.links', ok, value=n, detail=f'leave-one-out window Masters: {detail}', path=P)
             u.note(f'leave-one-out window Masters of the earlier page run {base}: '
                    + (f'none carried ({lm["why"]})' if lm['why'] else
-                      f'{lm["carried"]} carried, {lm["not_carried"]} not (their window stack or residual changed)'))
+                      f'{lm["carried"]} carried ({lm["linked"]} hard-linked, {lm["copied"]} copied), '
+                      f'{lm["not_carried"]} not (their window stack or residual changed)'))
+            if not ok:
+                raise common.Refusal(f'P18 leave-one-out window Masters of {lst}: {detail}')
         script = common.legacy_script(c.roots, 'ops', 'sublst_pages_prep.py')
         env = dict(code_env(c), SUBLST_LST=lst)
         if view or c.catalog_dir or fz:
             # the tie table of the catalog read: the view's own (staged with it), the frozen build's
-            # (frozen_catalogs), or beside a catalog directory as production lays it out (<...>/new_<arm>/catalog
-            # and <...>/new_<arm>/tie/tie_members.csv)
+            # (frozen_entry: --sublst-catalog-frozen, or an hour a night's index views as its all-nights directory), or
+            # beside a catalog directory as production lays it out (<...>/new_<arm>/catalog and
+            # <...>/new_<arm>/tie/tie_members.csv)
             tie = (os.path.join(cat, S.NIGHT_TIE) if view else fz['tie'] if fz else
                    os.path.join(os.path.dirname(os.path.abspath(cat)), 'tie', 'tie_members.csv'))
             env.update(EXOPIPE3_PAGES_CATALOG=cat, EXOPIPE3_PAGES_TIE=tie, EXOPIPE3_PAGES_PREP_SHA1=','.join(S.PREP_SHA1))
@@ -627,19 +887,25 @@ def stage_build(c, run, done, lst):
         bad = [(K, s, r.reason) for K, s, r in res if not r.ok]
         u.meta.update(sets=sets, shards=len(jobs), failed_shards=bad)
         shard_failures(u, bad)
-        blocks, carried_any, carried = {}, False, []
+        blocks, carried_any, carried, pairs = {}, False, [], []
         try:
             for K in sets:
                 pl = plans[K]
                 moved, none = night.rename(P, moves[K])
-                got = night.link_blocks(base, P, pl) if pl['link'] else dict(linked=0, copied=0)
+                got = night.link_blocks(base, P, pl, carry_of(c)) if pl['link'] else dict(linked=0, copied=0, pairs=[])
                 carried_any = carried_any or bool(pl['link'])
                 carried += [os.path.join(P, pl['blocks'][pos][2]) for pos, _brel in pl['link']]
+                pairs += got['pairs']
                 blocks[K] = dict(rows=len(pl['blocks']), rendered=len(pl['render']), carried=got['linked'] + got['copied'],
-                                 carried_as_copies=got['copied'], rendered_whole=pl['whole'], rendered_why=pl['why'],
-                                 renamed=moved, frozen=frozen_of(c, lst, P, K))
+                                 carried_linked=got['linked'], carried_as_copies=got['copied'],
+                                 rendered_whole=pl['whole'], rendered_why=pl['why'], renamed=moved,
+                                 frozen=frozen_of(c, lst, P, K))
         except night.NightRefusal as e:
             raise common.Refusal(f'P18 blocks of {lst}: {e}')
+        ok, detail, n = night.carried_test(pairs, carry_of(c))      # before same_frame_duplicates drops any name
+        u.check('carried.links', ok, value=n, detail=f'blocks: {detail}', path=P)
+        if not ok:
+            raise common.Refusal(f'P18 blocks of {lst}: {detail}')
         png_re = common.server_png_re(c.roots)
         dups = same_frame_duplicates(P, png_re, t0, carried)
         u.meta['same_frame_duplicates'] = dups
@@ -662,8 +928,11 @@ def stage_build(c, run, done, lst):
         if not ok:
             u.note(f'the blocks do not pass the content test of lib/pages/night.py ({detail}): the record says not complete, and '
                    f'no later page run carries blocks of this one')
-        night.write_record(P, dict(version=night.VERSION, complete=bool(ok), lst=lst, base=base, sets=blocks, test=detail,
-                                   frames=frames, **idn))
+        rec = dict(version=night.VERSION, complete=bool(ok), lst=lst, base=base, sets=blocks, test=detail,
+                   frames=frames, **idn)
+        if c.night_dir:                                    # F1: the catalog view the run was made from, placed with it
+            rec['catalog_view'] = catalog_view_record(c, lst)
+        night.write_record(P, rec)
         pngs = sorted(p for p in glob.glob(os.path.join(P, 'candidates', '*', '*', '*.png')) if png_re.match(os.path.basename(p)))
         for p in pngs:
             u.add_output(p, 'review_page', tier=TIER, roots=c.roots)
@@ -836,7 +1105,7 @@ def _page_run_output(u, U, sw, cat_dir):
     u.add_output(U, 'sublst_page_run', cat_dir=cat_dir)
 
 
-def place_version(u, P, U, note, cat_dir):
+def place_version(u, P, U, note, cat_dir, guard=None):
     """THE PLACEMENT AS A VERSION (lib/serve/versions.py; plan/CUTOVER_READINESS.md:333-344 (a); requirement 11 of
     plan/ORCHESTRATION_DESIGN_20261117.md): the page run P becomes a new version of the placed run U, and U - a pointer - is
     switched to it once it is sealed. Production rsyncs P over the served run in place (rsync -a --delete,
@@ -857,7 +1126,8 @@ def place_version(u, P, U, note, cat_dir):
               keyed by the manifest's sha256, are the unit's output tests while the version is unchanged:
               _page_run_output); then the manifest and the completion record (versions.seal);
       switch  U switched to it (versions.switch; the first placement adopts the legacy run as a version and gives it its
-              manifest: versions.publish).
+              manifest: versions.publish) - with ``guard`` (the pages of a night: switch_guard, F2) entered around the
+              switch alone, so a superseded index switches nothing.
     A refusal before the switch discards the version (U unchanged; a discard that fails is added to the refusal). Returns
     versions.publish()'s dict, with 'page_run': (the manifest's sha256, the seal's sublst_page_run results)."""
     from exopipe.phase3.lib.serve import versions
@@ -879,7 +1149,8 @@ def place_version(u, P, U, note, cat_dir):
         def equals_page_run(run):
             return versions.same_content(P, run, exclude=(night.REDUCED_DIR + '/*',), stats=stats)
         sw = versions.publish(U, v, checks=[('equals_page_run', equals_page_run),
-                                            ('sublst_page_run', lambda run: page_run_check(run, cat_dir))], note=note)
+                                            ('sublst_page_run', lambda run: page_run_check(run, cat_dir))], note=note,
+                              switch_guard=guard)
         switched = True
     except BaseException as e:
         if not switched and os.path.isdir(v.dir):
@@ -968,15 +1239,17 @@ def free_bytes(path):
 
 
 def staging_space(c, P):
-    """None when neither the out root nor the place target (target_run) is under a production root; else dict(free,
-    path, need, base, how, margin): the bytes free on the out root's file system, and those the hour needs - its base
-    run (the size VERSION.json records of the version the target serves now: a placed run is P copied; else
-    pages_sublst.STAGING_EST_BYTES) plus pages_sublst.STAGING_MIN_FREE_BYTES."""
+    """None when neither the stage root (stage_root: the out root, or NIGHT_OUT in the pages of a night) nor the place
+    target (target_run) is under a production root; else dict(free, path, need, base, linked, how, margin): the bytes
+    free on the stage root's file system, and those the hour needs - its base run (the size VERSION.json records of
+    the version the target serves now: a placed run is P copied; else pages_sublst.STAGING_EST_BYTES) less, in the
+    pages of a night, the bytes it carries as hard links (Fix A: only unlinked bytes are counted; linked_bytes), plus
+    pages_sublst.STAGING_MIN_FREE_BYTES."""
     from exopipe.phase3.config import CFG
     from exopipe.phase3.lib.serve import versions
     S = common.CFG().pages_sublst
     U = target_run(c, P)
-    if not (CFG.production_root_of(c.out) or (U and CFG.production_root_of(U))):
+    if not (CFG.production_root_of(stage_root(c)) or (U and CFG.production_root_of(U))):
         return None
     v = versions.served(U) if U else None
     rec = (v.record() or {}) if v else {}
@@ -987,9 +1260,40 @@ def staging_space(c, P):
         why = ('no local place target' if not U else f'{U} serves no version' if not v else
                f'the record of version {v.vid} of {U} is no sealed one with its size')
         base, how = S.STAGING_EST_BYTES, f'pages_sublst.STAGING_EST_BYTES ({why})'
-    free, d = free_bytes(c.out)
-    return dict(free=free, path=d, need=base + S.STAGING_MIN_FREE_BYTES, base=base, how=how,
-                margin=S.STAGING_MIN_FREE_BYTES)
+    linked, lhow = linked_bytes(c, P, v, rec) if v else (0, 'nothing served')
+    free, d = free_bytes(stage_root(c))
+    return dict(free=free, path=d, need=max(0, base - linked) + S.STAGING_MIN_FREE_BYTES, base=base, linked=linked,
+                how=how + (f', less {linked} bytes carried as hard links ({lhow})' if linked else ''),
+                linked_how=lhow, margin=S.STAGING_MIN_FREE_BYTES)
+
+
+CARRIED_DIRS = ('loo_masters/', 'candidates/')     # what a page run carries from the earlier one (night.link_*)
+
+
+def linked_bytes(c, P, v, rec):
+    """(bytes, how): in the pages of a night, the bytes of the served version ``v`` (record ``rec``) under CARRIED_DIRS
+    by its manifest, when that version is the earlier page run the hour carries from (base_run) and that run vouches
+    for this code (night.run_vouches): those are hard links into P (a copy REFUSES), so they take no new space. Else 0
+    with the reason. An upper bound of what is linked: a block or window Master the hour renders again (its stack or
+    residual changed) is written anew, which the margin STAGING_MIN_FREE_BYTES covers."""
+    from exopipe.phase3.lib.serve import versions
+    if not c.night_dir:
+        return 0, 'not the pages of a night: what is carried may be copied'
+    if not c.base_runs:
+        return 0, 'no earlier page runs named'
+    b = os.path.join(c.base_runs, os.path.basename(P))
+    if os.path.realpath(b) != os.path.realpath(v.run):
+        return 0, f'the earlier page run {b} is not the served version {v.vid}'
+    why = night.run_vouches(b, ident(c))
+    if why:
+        return 0, why
+    try:
+        n = sum(size for k, rel, size, _mt, _tgt, _sha in versions._read_manifest(v.path(rec.get('manifest')
+                                                                                         or 'MANIFEST.tsv'))
+                if k == 'f' and rel.startswith(CARRIED_DIRS))
+    except (OSError, ValueError) as e:
+        return 0, f'the manifest of version {v.vid} cannot be read ({e})'
+    return n, f'the files under {", ".join(CARRIED_DIRS)} of version {v.vid} by its manifest'
 
 
 def gate_staging_space(c, u, lst, P):
@@ -1006,7 +1310,8 @@ def gate_staging_space(c, u, lst, P):
                                                           'production root')
         return
     u.meta['staging_space'] = dict(path=sp['path'], free_bytes=sp['free'], need_bytes=sp['need'],
-                                   base_bytes=sp['base'], base=sp['how'], margin_bytes=sp['margin'])
+                                   base_bytes=sp['base'], linked_bytes=sp['linked'], linked=sp['linked_how'],
+                                   base=sp['how'], margin_bytes=sp['margin'])
     if sp['free'] < sp['need']:
         raise common.Refusal(f'P17 staging space, {lst}: {sp["free"]} bytes ({sp["free"] / 2 ** 30:.1f} GiB) free on '
                              f'the file system of {sp["path"]}; {sp["need"]} bytes ({sp["need"] / 2 ** 30:.1f} GiB) '
@@ -1067,7 +1372,8 @@ def stage_place(c, run, done, lst):
             raise common.Refusal(f'P17 place: {e}') from e
         guard_staging(c, lst, P)            # before any write: no refusal of the staging after the switch
         os.makedirs(os.path.dirname(tgt), exist_ok=True)
-        sw = place_version(u, P, tgt, f'pages --tier sublst {name}', cat)
+        sw = place_version(u, P, tgt, f'pages --tier sublst {name}', cat,
+                           switch_guard(c, lst, u) if c.night_dir else None)
         _page_run_output(u, tgt, sw, cat)
         slot.request(f'pages --tier sublst {name}: {tgt} placed')
         u.meta['build_requested'] = slot.d
@@ -1092,22 +1398,23 @@ def _tree_bytes(path):
 
 
 def _staging(c, lst, P):
-    """[(path, its path under the out root, problem or None)] of the hour's staging that exists: P and its staged
-    catalog view (<out>/NIGHT_STAGING). A problem when a path is not that directory directly under the out root: a
-    link, a link on the way, another name, another root."""
-    out = os.path.realpath(c.out)
+    """[(path, its path under the stage root, problem or None)] of the hour's staging that exists: P and its staged
+    catalog view (staged_view). The stage root is stage_root: NIGHT_OUT in the pages of a night (Fix A), else the out
+    root. A problem when a path is not that directory directly under the stage root: a link, a link on the way,
+    another name, another root."""
+    top = stage_root(c)
+    out = os.path.realpath(top)
     rows = []
     for p, rx, name in ((P, STAGING_RUN, common.CFG().pages.RUN_DIR['sublst'].format(hh=lst[:2])),
-                        (os.path.join(c.out, common.CFG().pages_sublst.NIGHT_STAGING.format(lst=lst)), STAGING_CATALOG,
-                         None)):
+                        (staged_view(c, lst), STAGING_CATALOG, None)):
         if not os.path.lexists(p):
             continue
-        rel = os.path.relpath(os.path.abspath(p), os.path.abspath(c.out))
+        rel = os.path.relpath(os.path.abspath(p), os.path.abspath(top))
         ok = (rx.fullmatch(rel) and (not name or rel == name) and not os.path.islink(p) and os.path.isdir(p)
               and os.path.realpath(p) == os.path.join(out, rel))
         rows.append((p, rel, None if ok else (
-            f'{p} is not the {"page run" if name else "staged catalog"} directory {rx.pattern} directly under the out '
-            f'root {out} (a link, a link on the way, another name or root)')))
+            f'{p} is not the {"page run" if name else "staged catalog"} directory {rx.pattern} directly under the '
+            f'stage root {out} (a link, a link on the way, another name or root)')))
     return rows
 
 
@@ -1195,17 +1502,29 @@ def run(args, run_):
         return dry_run(c, run_)
     bad = [f'{lst}: {p}' for lst, e in (c.frozen or {}).items() for p in e['problems']]
     if bad:                                                    # before any write: no hour's page run is made
-        raise common.Refusal(f'P18 --sublst-catalog-frozen: {len(bad)} problem(s) in the frozen catalogs - '
-                             f'{"; ".join(bad)[:1500]}')
+        what = ('pages of a night, the all-nights catalog directories its index views' if c.night_dir else
+                '--sublst-catalog-frozen')
+        raise common.Refusal(f'P18 {what}: {len(bad)} problem(s) in the frozen catalogs - {"; ".join(bad)[:1500]}')
     C = common.CFG().pages
+    if c.night_dir:
+        night_root_gate(c)
     done = {}
     for lst in c.lsts:
         P = P_of(c, lst)
         os.makedirs(c.out, exist_ok=True)
-        if c.night_dir and (c.views.get(lst) or {}).get('kind', 'view') != 'view':
-            with run_.unit(f'{lst}:prep', tier=TIER, stage='prep', lst=lst):
-                night_view(c, lst)                             # NO-INPUT: the pass changed nothing in the hour
-            continue                                           # its earlier page run stands; no stage of the hour runs
+        if c.night_dir:
+            # F2: a superseded index places nothing more (the step ends no-input); F1: an hour already placed at the
+            # index entry's root and state is skipped (its prep unit ends no-input)
+            if supersession(c, f'pages of a night {lst}:prep'):
+                raise common.NoInput(superseded_text(c, done))
+            if 'place' in c.stages:
+                at, why = placed_at_state(c, lst, P)
+                if at:
+                    with run_.unit(f'{lst}:prep', tier=TIER, stage='prep', lst=lst) as u:
+                        u.meta['catalog_view'] = catalog_view_record(c, lst)
+                        raise common.NoInput(f'{lst}: already placed at the index entry\'s root and state ({why}): no '
+                                             f'page run to make')
+                    continue
         with common.Lease(run_.out_root, P, C.LEASE_WAIT_S):
             for st in c.stages:
                 if st == 'prep':
@@ -1220,15 +1539,52 @@ def run(args, run_):
                             stage_index(c, run_, done, lst, K)
                 elif st == 'place':
                     stage_place(c, run_, done, lst)
-                if any(u.status in ('refused', 'error') and u.meta.get('lst') == lst for u in run_.units):
+                if c.superseded or any(u.status in ('refused', 'error') and u.meta.get('lst') == lst
+                                       for u in run_.units):
                     break
+        if c.superseded:                                       # F2 at the pointer switch (switch_guard)
+            raise common.NoInput(superseded_text(c, done))
     return None
+
+
+def superseded_text(c, done):
+    """The no-input reason of a step that found its index superseded (F2): the hours it placed before, and those of
+    the index it did not place."""
+    placed = [L for L in c.lsts if done.get(f'{L}:place') == 'done']
+    rest = [L for L in c.lsts if L not in placed]
+    return (f'{c.night_dir}: {c.superseded}; this step placed {", ".join(placed) or "no hour"} before; nothing more '
+            f'is placed ({", ".join(rest) or "none"} not placed by it)')
+
+
+def night_root_gate(c):
+    """The pages of a night write their page runs and staged catalog views under night_root() (pages_sublst.NIGHT_OUT,
+    Fix A): REFUSES before any write when it lies under a production root that neither paths.PRODUCTION_WRITES nor the
+    run's allowance key opens; then makes it by the directory rule (placement.make_dirs: the placed runs' attributes,
+    so a carried file's group and mode are the ones a new file there takes, and the hard link is made)."""
+    from exopipe.phase3.config import CFG
+    R = night_root(c)
+    prod = CFG.production_root_of(R)
+    if prod and not CFG.run_writes_allowed(R):
+        raise common.Refusal(f'P17 pages of a night: pages_sublst.NIGHT_OUT {R} is under the production root {prod} '
+                             f'and paths.PRODUCTION_WRITES_ALLOWED does not open it to {CFG.allow_key!r} - nothing '
+                             f'written')
+    placement.make_dirs(R)
 
 
 def dry_run(c, run_):
     S = common.CFG().pages_sublst
     refuse = []
     print(f'exopipe3 pages --tier sublst: DRY RUN (nothing written); LSTs {", ".join(c.lsts)}; stages {",".join(c.stages)}')
+    if c.night_dir:
+        print(f'  PAGES OF A NIGHT {c.night_dir}: page runs and staged views under {night_root(c)} '
+              f'(pages_sublst.NIGHT_OUT)'
+              + (f'; THE RECOVERY FORM --epochs {NEWEST}: the newest of {c.recovery["candidates"]} index(es) at the '
+                 f'present grouping, {c.recovery["index"]} (written {c.recovery["written"]})' if c.recovery else ''))
+        why = supersession(c, 'pages of a night (dry run)')
+        print('  F2 supersession: ' + (f'{why} - the step would end NO-INPUT' if why else
+                                        'the index is at the present grouping'))
+        if why:
+            return None
     print(f'  legacy roots ' + ', '.join(f'{k}={v}' for k, v in sorted(c.roots.items())))
     if S.CODE_PINNED and not c.tree:
         refuse.append(f'P16 code not pinned: {c.tree_err}')
@@ -1240,27 +1596,38 @@ def dry_run(c, run_):
         cat = S.CATALOG_DIR.format(root=c.root, lst=lst, arm=S.ARM)
         loc = S.LOC_REQUIRED.format(root=c.root, lst=lst, arm=S.ARM)
         e = c.views.get(lst) if c.night_dir else None
-        if c.night_dir and (e is None or e.get('kind') != 'view'):
+        if c.night_dir and (e is None or e.get('kind') not in ('view', 'all-nights')):
             msg = (f'the night pass {c.night_dir} did not view the hour' if e is None else
-                   'the night pass changed nothing in this hour: its earlier page run stands (NO-INPUT)')
+                   f'the index names the hour of kind {e.get("kind")!r}')
             print(f'  {lst}: {msg}')
-            if e is None and 'prep' in c.stages:
+            if 'prep' in c.stages:
                 refuse.append(f'{lst}: P18 {msg}')
             continue
+        if c.night_dir and 'place' in c.stages:
+            at, why = placed_at_state(c, lst, P)
+            print(f'  {lst}: ' + (f'ALREADY PLACED at the index entry\'s root and state: skipped (NO-INPUT) - {why}'
+                                  if at else f'placed by this step: {why}'))
+            if at:
+                continue
+        if e and e.get('kind') == 'all-nights':
+            e = None                              # F1: prepared from its all-nights directory (c.frozen), below
         if e:
             # prep stages the view root's entries and, from the all-nights directory, the records a night does not write
             vroot, an = e['root'], e.get('all_nights') or ''
             loc = os.path.join(vroot, os.path.relpath(loc, cat))
-            print(f'  {lst}: page run {P}; PAGES OF A NIGHT: catalog view {vroot} (all-nights catalog directory {an}), staged '
-                  f'in {os.path.join(c.out, S.NIGHT_STAGING.format(lst=lst))}')
+            print(f'  {lst}: page run {P}; PAGES OF A NIGHT: catalog view {vroot} ('
+                  f'{"written by this pass" if e.get("written_here") else "carried from an earlier pass"}; all-nights '
+                  f'catalog directory {an}), staged in {staged_view(c, lst)}')
         else:
-            fz = c.frozen[lst] if c.frozen else None
+            fz = frozen_of_hour(c, lst)
             if c.catalog_dir or fz:
                 d = c.catalog_dir or fz['catalog']
                 loc, cat = os.path.join(d, os.path.relpath(loc, cat)), d
             print(f'  {lst}: page run {P}; catalogue {cat}')
             if fz:
-                print(f'    --sublst-catalog-frozen: reference tie {fz["tie"]} '
+                fz_what = 'all-nights catalog directory the index views' if c.night_dir else '--sublst-catalog-frozen'
+                print(f'    {fz_what}: '
+                      f'reference tie {fz["tie"]} '
                       f'({"present" if os.path.isfile(fz["tie"]) else "absent: prep carries none"}); parent catalogs '
                       f'{S.PARENT_LINK.format(root=c.root, lst=lst)} (production\'s)')
                 for p in fz['problems']:
@@ -1270,6 +1637,11 @@ def dry_run(c, run_):
             why = night.run_vouches(b, ident(c))
             print(f'    earlier page run {b}: ' + (f'every block is rendered ({why})' if why else
                                                     'its record is complete and of this code: unchanged blocks are carried'))
+            if c.night_dir and not why and os.path.isdir(P):
+                lw = night.link_probe(b, P)
+                print(f'    hard links from it into {P}: ' + (f'CANNOT BE MADE - {lw}' if lw else 'made (probe)'))
+                if lw and 'prep' in c.stages:
+                    refuse.append(f'{lst}: P18 {lw}')
         okloc = os.path.isfile(loc) and os.path.getsize(loc) > 0
         print(f'    gate P11 localizations: {"present" if okloc else "MISSING " + loc}')
         if not okloc and 'prep' in c.stages:

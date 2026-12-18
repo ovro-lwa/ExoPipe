@@ -111,6 +111,9 @@ def mk_run(P, lines, frozen, pertie, tie=None, view_of=None, base=None, ident=No
     os.makedirs(f'{P}/v110_products')
     os.symlink(f'{SR}/17h_41MHz_V/v110_out', f'{P}/v110_products/17h_41MHz')
     lm = NV.link_masters(base, P, ident, SUB) if base else None
+    if lm is not None:                  # the pairs carried (earlier run's file, this run's): their content test
+        pairs = lm.pop('pairs')
+        lm['test'] = NV.carried_test(pairs, 'link')[0] and len(pairs) == lm['carried']
     return lm, stub_prep(P, lines)
 
 
@@ -157,7 +160,8 @@ def build(P, base, ident):
     sel, moves = NV.reduced(pl, P)
     rendered = stub_render(sel, P) if sel else 0
     moved, none = NV.rename(P, moves)
-    got = NV.link_blocks(base, P, pl) if pl['link'] else dict(linked=0, copied=0)
+    got = NV.link_blocks(base, P, pl) if pl['link'] else dict(linked=0, copied=0, pairs=[])
+    got['test'] = NV.carried_test(got.pop('pairs'), 'link')[0]
     ok, detail, counts = NV.test(P, [K], frames)
     NV.write_record(P, dict(version=NV.VERSION, complete=bool(ok), frames=frames, **ident))
     return dict(pl=pl, sel=sel, moves=moves, rendered=rendered, moved=moved, none=none, got=got, ok=ok, detail=detail,
@@ -227,7 +231,7 @@ def test_flow():
           b['detail'])
     lm, wrote = mk_run(P, NEW_LINES, None, PERTIE_NEW, view_of=B, base=B, ident=ident)
     check('night run: the earlier run\'s window Masters are carried, the new night\'s are written',
-          lm == dict(carried=5, not_carried=0, why='') and wrote == 2, f'{lm} {wrote}')
+          lm == dict(carried=5, linked=5, copied=0, not_carried=0, why='', test=True) and wrote == 2, f'{lm} {wrote}')
     n = build(P, B, ident)
     pl = n['pl']
     mids = lambda poss: sorted(pl['rows'][pl['blocks'][p][1]]['member_cand_id'] for p in poss)    # noqa: E731
@@ -241,7 +245,8 @@ def test_flow():
           os.path.basename(n['sel']) == f'tenmin_selection_{K}.csv' and n['sel'] != pl['selection']
           and red[0] == HEAD and [x.split(',')[1] for x in red[1:-1]] == ['D1', 'E1', 'F1', 'H1', 'A3'], str(red))
     check('night run: 4 images rendered and renamed to the full ranks, 1 row without image; 3 hard links',
-          n['rendered'] == 4 and n['moved'] == 4 and len(n['none']) == 1 and n['got'] == dict(linked=3, copied=0), str(n))
+          n['rendered'] == 4 and n['moved'] == 4 and len(n['none']) == 1
+          and n['got'] == dict(linked=3, copied=0, test=True), str(n))
     check('night run: content test passes (7 images of 8 rows)',
           n['ok'] and n['counts'][K] == dict(rows=8, images=7, without_image=1, same_frame_duplicates_dropped=0),
           n['detail'])
@@ -387,7 +392,9 @@ def test_reasons(ident, B, P):
     os.utime(stack(N1, 3), ns=(st.st_atime_ns, st.st_mtime_ns + 1000))
     V = f'{T}/v_masters'
     lm = NV.link_masters(P, V, ident, SUB)
-    check('window Masters: the Master of a changed window stack is not carried', lm == dict(carried=6, not_carried=1, why=''), str(lm))
+    check('window Masters: the Master of a changed window stack is not carried',
+          {k: lm[k] for k in ('carried', 'not_carried', 'why')} == dict(carried=6, not_carried=1, why='')
+          and lm['linked'] == 6, str(lm))
     check('window Masters: not carried from a run that cannot vouch',
           NV.link_masters(P, f'{T}/v_masters2', dict(ident, code='c2'), SUB)['why'] != '' and not os.path.exists(f'{T}/v_masters2'))
     os.utime(stack(N1, 3), ns=(st.st_atime_ns, st.st_mtime_ns))
@@ -431,7 +438,9 @@ def test_files(ident, B, P):
         got = NV.link_blocks(P, V, pl)
     finally:
         os.link = real
-    check('link_blocks: another file system - copies with the file\'s times', got == dict(linked=0, copied=len(pl['link']))
+    check('link_blocks: another file system - copies with the file\'s times',
+          {k: got[k] for k in ('linked', 'copied')} == dict(linked=0, copied=len(pl['link']))
+          and NV.carried_test(got['pairs'])[0] and not NV.carried_test(got['pairs'], 'link')[0]
           and all(os.stat(os.path.join(V, pl['blocks'][p][2])).st_mtime_ns == os.stat(os.path.join(P, b)).st_mtime_ns for p, b in pl['link']))
     from exopipe.phase3.core import placement
     LA = f'{T}/link_attrs'
@@ -736,6 +745,23 @@ def test_review50():
 
 
 def test_remove_staging(TS, PP, UU, sw):
+    """_remove_staging with pages_sublst.NIGHT_OUT (Fix A: the stage root of the pages of a night) set to each test
+    context's out root for its call, restored after"""
+    S = TS.common.CFG().pages_sublst
+    saved = S.NIGHT_OUT
+
+    def staged(fn):
+        def call(c, *a, **k):
+            S.NIGHT_OUT = c.out
+            return fn(c, *a, **k)
+        return call
+    try:
+        _remove_staging(TS, PP, UU, sw, staged(TS.guard_staging), staged(TS.remove_staging))
+    finally:
+        S.NIGHT_OUT = saved
+
+
+def _remove_staging(TS, PP, UU, sw, guard_staging, remove_staging):
     """the staging of a night's hour after its place (tier_sublst.remove_staging, PR-5): kept outside the pages of a
     night and after a place that did not pass (a failed or absent seal check, a record not sealed for the version, a
     pointer naming another version, a failed content test of the unit); a path that is not that directory directly under
@@ -770,7 +796,7 @@ def test_remove_staging(TS, PP, UU, sw):
         fails[:] = bad
         pu.meta.clear()
         try:
-            r = TS.remove_staging(c, pu, '17h', PP, UU, sw_)
+            r = remove_staging(c, pu, '17h', PP, UU, sw_)
         except Exception as e:                                     # noqa: BLE001 - the check below reports it
             r = e
         st = pu.meta.get('staging') or {}
@@ -791,7 +817,7 @@ def test_remove_staging(TS, PP, UU, sw):
                       ('the page run a link', NS(night_dir=f'{T}/r50', out=O2), f'{O2}/Run_SLST17B'),
                       ('a link on the way to the staged view', NS(night_dir=f'{T}/r50', out=O3), f'{O3}/Run_SLST17B')):
         try:
-            TS.guard_staging(c, '17h', P)
+            guard_staging(c, '17h', P)
             refused.append((why, False, 'no refusal before the place'))
         except Refusal as e:
             ok = str(e).startswith('P17 place, 17h: the staging this place removes once it passed is not the hour\'s '
@@ -801,15 +827,15 @@ def test_remove_staging(TS, PP, UU, sw):
             refused.append((why, False, repr(e)))
         pu.meta.clear()
         try:
-            r = TS.remove_staging(c, pu, '17h', P, UU, sw)
+            r = remove_staging(c, pu, '17h', P, UU, sw)
             st = pu.meta.get('staging') or {}
             refused.append((why + ' (after the place)', r is None and st.get('kept') == P
-                            and 'directly under the out root' in st.get('why', ''), st))
+                            and 'directly under the stage root' in st.get('why', ''), st))
         except Exception as e:                                     # noqa: BLE001
             refused.append((why + ' (after the place)', False, repr(e)))
-    TS.guard_staging(NS(night_dir=None, out=O2), '17h', f'{O2}/Run_SLST17B')     # outside a night: nothing checked
-    TS.guard_staging(night, '17h', PP)                                           # the hour's own: passes
-    check('guard_staging REFUSES before the place, remove_staging KEEPS after it, a path not directly under the out '
+    guard_staging(NS(night_dir=None, out=O2), '17h', f'{O2}/Run_SLST17B')     # outside a night: nothing checked
+    guard_staging(night, '17h', PP)                                           # the hour's own: passes
+    check('guard_staging REFUSES before the place, remove_staging KEEPS after it, a path not directly under the stage '
           'root (another root, a link, a link on the way), nothing removed',
           all(ok for _w, ok, _m in refused) and len(refused) == 6 and there() and os.path.islink(f'{O2}/Run_SLST17B')
           and os.path.isfile(f'{O3}/Run_SLST17B/x.txt') and os.path.isfile(f'{E3}/17h/catalog/y.txt'),
@@ -832,7 +858,7 @@ def test_remove_staging(TS, PP, UU, sw):
             calls[:] = []
             TS.shutil.rmtree = boom
             try:
-                r = TS.remove_staging(NS(night_dir=f'{T}/r50', out=O4), pu, '17h', f'{O4}/Run_SLST17B', UU, sw)
+                r = remove_staging(NS(night_dir=f'{T}/r50', out=O4), pu, '17h', f'{O4}/Run_SLST17B', UU, sw)
             except Exception as e:                                 # noqa: BLE001
                 r = e
             finally:
@@ -851,7 +877,7 @@ def test_remove_staging(TS, PP, UU, sw):
     # a place that passed: both removed, recorded; the placed version and the linked files untouched
     pu.meta.clear()
     try:
-        r = TS.remove_staging(night, pu, '17h', PP, UU, sw)
+        r = remove_staging(night, pu, '17h', PP, UU, sw)
     except Exception as e:                                         # noqa: BLE001
         r = e
     st = pu.meta.get('staging') or {}
