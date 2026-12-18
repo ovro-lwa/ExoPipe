@@ -19,11 +19,18 @@ Asserts:
       the adopt stage; the same archived attempt with its adoption overlay passes the rules check); a cell
       without a parent catalog in the snapshot is a CELL refusal and the view holds the other cells (D-I11), recorded again
       when --resume reuses the view; a night the all-nights pass holds ends no-input when every image row of the view is
-      among its rows and refuses a partial overlap;
+      among its rows and refuses a partial overlap; an attempt without a frame of the night is left out of the view and
+      named in the unit's meta (again on --resume), and a night of which no attempt holds a frame ends no-input with no
+      view;
   (e) the deep night view (night_view.build_deep / verify_deep): each attempt cut to the night, its refusal files too, the
       node links, and the search state naming exactly the viewed attempts; its content test finds a changed row; it refuses
       an attempt given twice, a bad layout, a node in two roots; production's p3s3_sources.py (when the cluster has it)
-      names the view's attempts from the view's state;
+      names the view's attempts from the view's state; the night-pass gap (OPTB_CATALOG_PLAN 2e): in mode night an
+      attempt with no row of the night of its Stokes in its image table or frame-noise record is left out and listed (a
+      row in either record keeps it; a row of the other Stokes does not), its node is not linked, nothing is left out in
+      mode without, a night without any frame refuses NoFrame before writing; the content test fails on each side moved
+      (a left-out attempt that holds a frame now, a viewed one without, a left-out one viewed or in the tree, no list);
+      refusals/COLUMNS.csv (the refusal files' column names, no night) is linked, not cut, and a copy is a defect;
   (f) the frozen pulsar evidence: the night pass gives the night's rows the verdicts the all-nights pass gives them
       (a rescue across epochs, a removal within the night's epoch), the evidence rows take no verdict (ruling (1)), and an
       evidence row of a night excluded now never joins a group (exclusion is absolute);
@@ -472,6 +479,8 @@ def attempt(root, node, cell, st, att, nights=(OTHER, NIGHT), rules='once-in-sea
     os.makedirs(os.path.join(rd, 'refusals'))
     with open(os.path.join(rd, 'refusals', f'{cell}.csv'), 'w') as f:
         f.writelines(f'{lst},{band},{n},daytime\n' for n in nights)
+    with open(os.path.join(rd, 'refusals', 'COLUMNS.csv'), 'w') as f:      # deep_search._refusal_columns: no night
+        f.write('file_suffix,columns\n_daytime_excluded.csv,"lst,scope,date,stokes,reason,attempt"\n')
     for n in nights:
         os.makedirs(os.path.join(rd, 'candidates', f'{st}D_{lst}_{n}_{band}_0'))
     os.makedirs(os.path.join(d, f'Run_{LABEL}', 'vresid'))           # the searched frames (linked by the view)
@@ -555,6 +564,9 @@ def test_the_deep_view_cuts_each_attempt_to_the_night_and_names_them_in_its_stat
     atts = [attempt(root, 'nodeA', f'{LST}_46MHz', 'V', '20261201T000000'),
             attempt(root, 'nodeA', f'{LST}_46MHz', 'I', '20261201T000001'),
             attempt(root, 'nodeB', f'{LST}_50MHz', 'V', '20261202T000000')]
+    part = os.path.join(NV.run_dir(atts[0]['dir'], LABEL), 'refusals', 'COLUMNS.csv.part12345')
+    with open(part, 'w') as f:                # a crashed deep_search._refusal_columns: its temporary file
+        f.write('file_suffix,columns\n')
     view = os.path.join(tmp('dv_out'), 'view')
     rec = NV.build_deep(atts, view, LABEL, NIGHT)
     assert rec['kind'] == 'deep' and rec['rows']['master_catalog.csv'] == [6, 3], rec['rows']
@@ -562,10 +574,13 @@ def test_the_deep_view_cuts_each_attempt_to_the_night_and_names_them_in_its_stat
     assert ok, detail
     a = atts[0]
     v = NV.deep_attempt_view(view, LOW, a)
+    assert not os.path.lexists(os.path.join(NV.run_dir(v, LABEL), 'refusals', os.path.basename(part)))   # left out
     rows = list(csv.DictReader(open(os.path.join(NV.run_dir(v, LABEL), 'master_catalog.csv'))))
     assert [r['date'] for r in rows] == [NIGHT], rows
     assert open(os.path.join(NV.run_dir(v, LABEL), 'refusals', f'{a["cell"]}.csv')).read() == f'{LST},46MHz,{NIGHT},daytime\n'
     assert sorted(os.listdir(os.path.join(NV.run_dir(v, LABEL), 'candidates'))) == [f'VD_{LST}_{NIGHT}_46MHz_0']
+    cols_v, cols_s = (os.path.join(NV.run_dir(x, LABEL), 'refusals', 'COLUMNS.csv') for x in (v, a['dir']))
+    assert os.path.islink(cols_v) and os.readlink(cols_v) == cols_s      # the refusal column names: linked, not cut
     assert os.path.islink(os.path.join(v, f'Run_{LABEL}')) and os.path.islink(os.path.join(v, RR.RULES_RECORD))
     for node in ('nodeA', 'nodeB'):
         for e in DP_LINKS:
@@ -579,6 +594,13 @@ def test_the_deep_view_cuts_each_attempt_to_the_night_and_names_them_in_its_stat
         r = subprocess.run([sys.executable, PROD_SOURCES, 'V', 'I'], env=env, capture_output=True, text=True, check=True)
         got = {(x['cell'], x['stokes']): os.path.realpath(x['dir']) for x in DP.parse_sources_output(r.stdout, LABEL, [view])}
         assert got == {(x['cell'], x['stokes']): os.path.realpath(NV.deep_attempt_view(view, LOW, x)) for x in atts}, got
+    os.remove(cols_v)                                                     # ... and a copy in its place is a defect
+    shutil.copyfile(cols_s, cols_v)
+    ok, _n, detail = NV.verify_deep(view)
+    assert not ok and 'refusals/COLUMNS.csv: not a link' in detail, detail
+    os.remove(cols_v)
+    os.symlink(cols_s, cols_v)
+    assert NV.verify_deep(view)[0]
     # its content test finds a changed row
     p = os.path.join(NV.run_dir(v, LABEL), 'frame_noise.csv')
     open(p, 'a').write(f'{LST},46MHz,V,{OTHER},0.01\n')
@@ -593,6 +615,157 @@ def test_the_deep_view_cuts_each_attempt_to_the_night_and_names_them_in_its_stat
         msg = raises(NV.ViewRefusal, NV.build_deep, bad, dst, LABEL, NIGHT)
         assert words in msg, (words, msg)
         assert words == 'exists' or not os.path.exists(dst)
+
+
+def _strip_night(path, night):
+    """Remove the rows of ``night`` from a record file (header kept)."""
+    with open(path, newline='') as f:
+        rows = list(csv.reader(f))
+    wcsv(path, rows[0], [r for r in rows[1:] if r[rows[0].index('date')][:10] != night])
+
+
+def test_the_night_view_leaves_out_attempts_without_a_frame_of_the_night():
+    root = tmp('gap')
+    keep = attempt(root, 'nodeA', f'{LST}_46MHz', 'V', '20261201T000000')            # frames of both nights
+    arch = attempt(root, 'nodeA', f'{LST}_46MHz', 'I', '20261201T000001', nights=(OTHER,))   # never appended the night
+    fno = attempt(root, 'nodeB', f'{LST}_50MHz', 'V', '20261202T000000')            # a frame-noise row of the night
+    _strip_night(os.path.join(NV.run_dir(fno['dir'], LABEL), 'v_deep_images.csv'), NIGHT)
+    lone = attempt(root, 'nodeC', f'{LST}_59MHz', 'I', '20261203T000000', nights=(OTHER,))   # its node holds no frame
+    other = attempt(root, 'nodeB', f'{LST}_59MHz', 'V', '20261203T000001')          # rows of the night of Stokes I only
+    for e in NV.DEEP_FRAME_RECORDS:
+        p = os.path.join(NV.run_dir(other['dir'], LABEL), e)
+        rows = list(csv.reader(open(p, newline='')))
+        wcsv(p, rows[0], [r[:2] + ['I'] + r[3:] if r[3] == NIGHT else r for r in rows[1:]])
+    atts = [keep, arch, fno, lone, other]
+    assert {k: NV.has_frame(a['dir'], LABEL, NIGHT, a['stokes']) for k, a in zip('kafl', atts)} == \
+        dict(k=True, a=False, f=True, l=False), 'fixtures'
+    view = os.path.join(tmp('gap_out'), 'view')
+    rec = NV.build_deep(atts, view, LABEL, NIGHT)
+    left = {f'{LST}_46MHz_I', f'{LST}_59MHz_I', f'{LST}_59MHz_V'}
+    assert set(rec['left_out']) == left and set(rec['attempts']) == {f'{LST}_46MHz_V', f'{LST}_50MHz_V'}, rec
+    assert all(v['why'] == NV.NO_FRAME and v['dir'] == os.path.abspath(a['dir'])
+               for a in atts for k, v in rec['left_out'].items() if k == f'{a["cell"]}_{a["stokes"]}')
+    assert open(os.path.join(view, NV.STATE, 'published_I.csv')).read() == ''
+    assert open(os.path.join(view, NV.STATE, 'published_V.csv')).read() == \
+        f'{LST}_46MHz,nodeA,20261201T000000\n{LST}_50MHz,nodeB,20261202T000000\n'
+    assert not any(os.path.lexists(NV.deep_attempt_view(view, LOW, a)) for a in (arch, lone, other))
+    assert not os.path.lexists(os.path.join(view, f'{LOW}_collect_nodeC'))      # no viewed attempt there: no links
+    assert rec['rows']['v_deep_images.csv'][1] == 1 and rec['rows']['frame_noise.csv'][1] == 2, rec['rows']
+    ok, _n, detail = NV.verify_deep(view)
+    assert ok and f'3 left out ({NV.NO_FRAME})' in detail, detail
+    man_p = os.path.join(view, NV.MANIFEST)
+    man = json.load(open(man_p))
+
+    def fails(m, words):
+        json.dump(m, open(man_p, 'w'))
+        ok, _n, detail = NV.verify_deep(view)
+        json.dump(man, open(man_p, 'w'))
+        assert not ok and words in detail, (words, detail)
+    fails({k: v for k, v in man.items() if k != 'left_out'}, 'no readable deep')
+    fails(dict(man, left_out=[]), 'left_out is not an object')
+    fails(dict(man, left_out=sorted(man['left_out'])), 'left_out is not an object')
+    fails(dict(man, left_out=dict(man['left_out'], **{f'{LST}_46MHz_V': dict(man['left_out'][f'{LST}_46MHz_I'],
+                                                                             cell=f'{LST}_46MHz', stokes='V')})),
+          'viewed or misnamed')
+    fails(dict(man, left_out={k: dict(v, why='other') for k, v in man['left_out'].items()}), 'viewed or misnamed')
+    fails(dict(man, mode='without'), 'left out in mode without')
+    assert NV.verify_deep(view)[0]
+    # a left-out attempt in the view's tree
+    os.makedirs(NV.deep_attempt_view(view, LOW, arch))
+    ok, _n, detail = NV.verify_deep(view)
+    assert not ok and "in the view's tree" in detail, detail
+    os.rmdir(NV.deep_attempt_view(view, LOW, arch))
+    # a left-out attempt that holds a frame of the night now (read again from its own directory)
+    p = os.path.join(NV.run_dir(arch['dir'], LABEL), 'v_deep_images.csv')
+    before = open(p, newline='').read()
+    open(p, 'a', newline='').write(f'{LST},46MHz,I,{NIGHT}\r\n')
+    ok, _n, detail = NV.verify_deep(view)
+    assert not ok and 'holds a frame of the night now' in detail, detail
+    open(p, 'w', newline='').write(before)
+    # a viewed attempt whose job and view no longer hold a frame of the night (the job's cut still matches)
+    assert NV.verify_deep(view)[0]
+    for e in NV.DEEP_FRAME_RECORDS:
+        for d in (fno['dir'], NV.deep_attempt_view(view, LOW, fno)):
+            _strip_night(os.path.join(NV.run_dir(d, LABEL), e), NIGHT)
+    ok, _n, detail = NV.verify_deep(view)
+    assert not ok and 'viewed without a frame of the night' in detail and '; 1 defects' in detail, detail
+    # mode without: nothing left out
+    v2 = os.path.join(tmp('gap_out2'), 'view')
+    rec2 = NV.build_deep(atts, v2, LABEL, NIGHT, mode='without')
+    assert rec2['left_out'] == {} and len(rec2['attempts']) == 5 and NV.verify_deep(v2)[0], rec2['left_out']
+    # no attempt with a frame of the night: NoFrame, nothing written
+    v3 = os.path.join(tmp('gap_out3'), 'view')
+    try:
+        NV.build_deep([arch, lone], v3, LABEL, NIGHT)
+        raise AssertionError('no NoFrame')
+    except NV.NoFrame as e:
+        assert set(e.left_out) == {f'{LST}_46MHz_I', f'{LST}_59MHz_I'} and NV.NO_FRAME in str(e), (e.left_out, str(e))
+    assert not os.path.lexists(v3)
+    # a frame record without a stokes column refuses
+    p = os.path.join(NV.run_dir(lone['dir'], LABEL), 'frame_noise.csv')
+    wcsv(p, ['lst', 'band', 'date', 'noise'], [[LST, '59MHz', NIGHT, 0.01]])
+    assert 'no `stokes` column' in raises(NV.ViewRefusal, NV.frame_stokes, lone['dir'], LABEL, NIGHT)
+    assert 'no `stokes` column' in raises(NV.ViewRefusal, NV.build_deep, [keep, lone], os.path.join(tmp('gap4'), 'v'),
+                                          LABEL, NIGHT)
+
+
+def test_the_view_unit_leaves_out_attempts_without_a_frame_and_ends_no_input_without_any():
+    root = tmp('gap_unit')
+    st = dict(lst=LST, night=NIGHT, label=LABEL, parent_dir=os.path.join(root, 'parents'))
+    atts = [attempt(root, 'nodeA', f'{LST}_50MHz', 'V', '20261201T000000'),
+            attempt(root, 'nodeA', f'{LST}_59MHz', 'I', '20261201T000001', nights=(OTHER,))]
+    with Patch((INC, 'hour_attempts', lambda label, lst, cfg=None: atts),
+               (DP, 'parents_missing', lambda par, coadd, why=None: ([], []))):
+        out, u = tmp('gap_unit_out'), _Unit()
+        view = INC._view(_RunR(), u, st, out, CFG)
+        man = json.load(open(os.path.join(view, NV.MANIFEST)))
+        assert sorted(man['attempts']) == [f'{LST}_50MHz_V'] and sorted(man['left_out']) == [f'{LST}_59MHz_I'], man
+        assert u.meta['no_frame_of_night'] == [f'{LST}_59MHz_I'], u.meta
+        assert u.meta['night_rows'] == dict(detections=1, images=1), u.meta
+        assert any(NV.NO_FRAME in n and f'{LST}_59MHz_I' in n for n in u.notes), u.notes
+        assert [a[1] for a, _k in u.checks if a[0] == 'night-view.content'] == [True], u.checks
+        rr = _RunR()
+        rr.resume = True
+        u2 = _Unit()
+        assert INC._view(rr, u2, st, out, CFG) == view and u2.meta['no_frame_of_night'] == [f'{LST}_59MHz_I'], u2.meta
+        # --resume resolves the hour again: a new 59MHz_I attempt holding the night, published after the view was
+        # built, refuses the reuse (the view left the old one out: its rows would be lost); so does a cell published
+        # since and an attempt gone; the same attempts again: reused
+        old = atts[1]
+        atts[1] = attempt(root, 'nodeA', f'{LST}_59MHz', 'I', '20261201T000003')
+        assert NV.has_frame(atts[1]['dir'], LABEL, NIGHT, 'I')
+        msg = raises(_Refused, INC._view, rr, _Unit(), st, out, CFG)
+        assert msg.startswith(f'--resume: 1 (cell, Stokes) of {LST} resolve now to attempts other than') \
+            and '20261201T000001' in msg and '20261201T000003' in msg, msg
+        atts[1] = old
+        atts.append(attempt(root, 'nodeB', f'{LST}_64MHz', 'V', '20261201T000004'))
+        assert f"{LST}_64MHz" in raises(_Refused, INC._view, rr, _Unit(), st, out, CFG)
+        del atts[1:]
+        assert f"{LST}_59MHz" in raises(_Refused, INC._view, rr, _Unit(), st, out, CFG)
+        atts.append(old)
+        assert INC._view(rr, _Unit(), st, out, CFG) == view
+        # a view that refused a cell (D-I11, no parent catalog): --resume over the same hour reuses it, the refused
+        # cell's attempt apart, and records the refusal again
+        atts.append(attempt(root, 'nodeB', f'{LST}_73MHz', 'V', '20261201T000006'))
+        out2 = tmp('gap_unit_out2')
+        with Patch((DP, 'parents_missing', lambda par, coadd, why=None: ([], [f'{LST}_73MHz']))):
+            view2 = INC._view(_RunR(), _Unit(), st, out2, CFG)
+        u4 = _Unit()
+        assert INC._view(rr, u4, st, out2, CFG) == view2 and u4.meta['cells_refused'] == [f'{LST}_73MHz'] \
+            and [it[2] for it in u4.items] == ['D-I11'], (u4.meta, u4.items)
+        del atts[2:]
+        # no attempt with a frame of the night: no-input, no view, the attempts named, a cell without a parent catalog
+        # refused (D-I11) and recorded
+        atts[0] = attempt(root, 'nodeA', f'{LST}_46MHz', 'V', '20261201T000002', nights=(OTHER,))
+        atts.append(attempt(root, 'nodeB', f'{LST}_73MHz', 'V', '20261201T000005'))
+        out3, u3 = tmp('gap_unit_out3'), _Unit()
+        with Patch((DP, 'parents_missing', lambda par, coadd, why=None: ([], [f'{LST}_73MHz']))):
+            msg = raises(record.NoInput, INC._view, _RunR(), u3, st, out3, CFG)
+        assert NV.NO_FRAME in msg and f'the night {NIGHT} of {LST}' in msg, msg
+        assert u3.meta['no_frame_of_night'] == [f'{LST}_46MHz_V', f'{LST}_59MHz_I'], u3.meta
+        assert u3.meta['cells_refused'] == [f'{LST}_73MHz'] and [it[2] for it in u3.items] == ['D-I11'], \
+            (u3.meta, u3.items)
+        assert not os.path.lexists(os.path.join(out3, INC.VIEW_DIR))
 
 
 # ---------------------------------------------------------------------------------------------------------------------

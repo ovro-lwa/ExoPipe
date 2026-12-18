@@ -49,6 +49,11 @@ One invocation takes ONE item; --out is the night's own directory (default catal
         conform_check.rules_findings) - else REFUSES with the words why (the adopt stage, deep_step.ADOPT_STAGE,
         adopts an archived attempt). D-I11: a cell of the hour without a parent catalog in the all-nights pass's
         parent snapshot is a CELL refusal (left out of the view; the hour goes on for the other cells).
+        The gap of the night pass (OPTB_CATALOG_PLAN item 2e): an attempt with no frame of the night (no row of the
+        night of its Stokes in its image table or frame-noise record: an archived attempt the night was not appended to,
+        an excluded cell-night, an append that ended before a frame) is left out of the view, listed in night_view.json
+        `left_out` and in the unit's meta `no_frame_of_night`; when no attempt holds a frame of the night, the item ends
+        no-input.
         A view without a row of the night ends the item no-input.
   <label>.preflight .. <label>.select   THE NIGHT PASS (deep_chain.DeepRun night mode: --deep-night, --deep-frozen-from,
         --deep-view): the full chain's stages on the night's rows only, read through the view, with the all-nights pass's
@@ -449,6 +454,21 @@ def _view(run, u, st, out, cfg):
         except (OSError, ValueError) as e:
             u.refuse(f'--resume: the view {view} holds no record of its refused cells ({refused_p}: {type(e).__name__}) - '
                      f'give the item an empty night directory')
+        with open(os.path.join(view, NV.MANIFEST)) as f:
+            man = json.load(f)
+        left = man['left_out']
+        # the hour resolved again: a view is reused only for the attempts it was built from, viewed or left out (an
+        # attempt published since, e.g. one holding the night of a cell left out, would otherwise lose its rows)
+        was = {(a['cell'], a['stokes']): os.path.abspath(a['dir'])
+               for a in list(man['attempts'].values()) + list(left.values())}
+        refused_cells = {c for c, _w in gone}
+        now = {(a['cell'], a['stokes']): os.path.abspath(a['dir']) for a in hour_attempts(label, lst, cfg)
+               if a['cell'] not in refused_cells}
+        if now != was:
+            diff = [(k, was.get(k), now.get(k)) for k in sorted(set(now) | set(was)) if now.get(k) != was.get(k)]
+            u.refuse(f'--resume: {len(diff)} (cell, Stokes) of {lst} resolve now to attempts other than those the '
+                     f'view {view} was built from, viewed or left out ((cell, Stokes), then, now: {diff[:2]}) - give '
+                     f'the item an empty night directory')
         for cell, why_ in gone:                  # the view's D-I11 cell refusals, recorded again by this attempt
             u.refuse_item(os.path.join(cfg.paths.COADD_SB_ROOT, cell), why_, gate='D-I11')
         u.meta['cells_refused'] = [c for c, _w in gone]
@@ -475,7 +495,10 @@ def _view(run, u, st, out, cfg):
             u.refuse(f'D-I11 no cell of {lst} has a parent catalog in {st["parent_dir"]}')
         rec.atomic_write_json(refused_p, refused, place=False)   # read again by a --resume that reuses the view
         try:
-            NV.build_deep(atts, view, label, night)
+            left = NV.build_deep(atts, view, label, night)['left_out']
+        except NV.NoFrame as e:                  # the night-pass gap (OPTB_CATALOG_PLAN 2e): nothing of the night
+            u.meta['cells_refused'], u.meta['no_frame_of_night'] = gone, sorted(e.left_out)
+            raise rec.NoInput(f'the night {night} of {lst}: {e}')
         except NV.ViewRefusal as e:
             u.refuse(f'night view: {e}')
         ok, n, detail = NV.verify_deep(view)
@@ -483,6 +506,10 @@ def _view(run, u, st, out, cfg):
         if not ok:
             u.refuse(f'the night view fails its content test: {detail}')
         u.meta['cells_refused'] = gone
+    u.meta['no_frame_of_night'] = sorted(left)
+    if left:
+        u.note(f'{len(left)} published attempt(s) of {lst} left out of the night view ({NV.NO_FRAME}; '
+               f'{NV.MANIFEST} left_out): {sorted(left)[:6]}{" ..." if len(left) > 6 else ""}')
     u.add_output(os.path.join(view, NV.MANIFEST), 'night_view_manifest', test=False)
     dets, imgs = view_rows(view, night)
     u.meta['night_rows'] = dict(detections=dets, images=imgs)

@@ -325,6 +325,25 @@ class DeepRun:
             raise Refusal(f'the night view {self.view_root} is not a deep view of night {self.night} under label {self.label}')
         return out
 
+    def left_out_attempts(self):
+        """A night pass's CC.LEFT_OUT_ATTEMPTS, written in the run directory from its view's `left_out` (the hour's
+        published attempts without a frame of the night, night_view.build_deep): the conform check judges their refusal
+        rows of the night too. None in any other pass."""
+        if not self.night:
+            return None
+        from exopipe.phase3.lib.catalog import conform_check as CC
+        from exopipe.phase3.lib.catalog import night_view as NV
+        try:
+            with open(os.path.join(self.view_root, NV.MANIFEST)) as f:
+                left = json.load(f)['left_out']
+            atts = [dict(cell=a['cell'], stokes=a['stokes'], node=a['node'], att=a['att'], dir=a['dir'])
+                    for _k, a in sorted(left.items())]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            raise Refusal(f'the night view {self.view_root} has no readable left_out in {NV.MANIFEST} ({e})')
+        p = os.path.join(self.U, CC.LEFT_OUT_ATTEMPTS)
+        CC.write_left_out(p, atts, self.night)
+        return p
+
     def parent_dir(self):
         return self.chain.meta(self.u('preflight'), 'parent_dir')
 
@@ -956,12 +975,13 @@ class DeepRun:
                        f'rule\'s attempts removed {sg["rows"]} row(s) - {sg["basis"]}'
                        + (f'; e.g. {sg["examples"][0]}' if sg['examples'] else ''))
 
-    def _b02_inputs(self, u, man):
+    def _b02_inputs(self, u, man, left=None):
         """The inputs the pulsar stage and the check read (B-02 steps 2 and 4): the lists, the bright-source tables the check's
         table module reads (lib/search/parent_curve_table.PATH - the search's, not production's catalog.TABLES_DEEP copy),
         and every merged attempt's own records - its rules record, frame noise, pulsar-naming table decisions, gate ledger
         and refusal files; option B: its adoption.json (an appended attempt's carried copy) and, for an archived
-        attempt, its adoption overlay's rules record, adoption.json and records (conform_check.attempts)."""
+        attempt, its adoption overlay's rules record, adoption.json and records (conform_check.attempts). ``left``: a
+        night pass's left-out attempts (CC.LEFT_OUT_ATTEMPTS), their records the same."""
         c = self.cfg
         from exopipe.phase3.lib.catalog import conform_check as CC
         from exopipe.phase3.lib.search import parent_curve_table as PCT, removal_rules as RR
@@ -972,7 +992,9 @@ class DeepRun:
             u.add_input(p)
         u.add_input(man)
         import glob as _glob
-        for a in CC.attempts(man, self.label):
+        if left:
+            u.add_input(left)
+        for a in CC.attempts(man, self.label) + (CC.attempts(left, self.label) if left else []):
             ov = []
             if a['ov']:                          # option B: the archived attempt's adoption overlay
                 top = os.path.dirname(os.path.dirname(a['ov']))
@@ -1065,7 +1087,8 @@ class DeepRun:
                 if not pc.get('master_catalog.csv') or not pc.get(CC.MERGED_ATTEMPTS):
                     u.refuse("catalog_conform.MODE='check' needs the pulsar stage's record under 'check' (the one on record has "
                              "no catalogue: a 'remove' pass's no-input unit) - run the pulsars stage first")
-                man = self._b02_inputs(u, pc[CC.MERGED_ATTEMPTS])
+                left = self.left_out_attempts()   # a night pass: every published attempt of the hour is judged
+                man = self._b02_inputs(u, pc[CC.MERGED_ATTEMPTS], left)
                 pred = pc['master_catalog.csv']
                 for name in (CC.PULSAR_RECORD, CC.PULSAR_REMOVED):
                     u.add_input(pc[name])
@@ -1084,7 +1107,8 @@ class DeepRun:
             d = self.stage_dir(u, 'conform')
             if mode == 'check':
                 rc, tail, hits = self.call(u, CHECK_MODULE, ['check', self.U, man, self.label, merge_copy, pc[CC.PULSAR_RECORD],
-                                                             pc[CC.PULSAR_REMOVED]],
+                                                             pc[CC.PULSAR_REMOVED]]
+                                           + ([f'--left-out={left}'] if left else []),
                                            self.env(parent_dir=par), self.log, keep=('conform check:', 'REFUSED'), module=True)
                 rep = os.path.join(self.U, CC.CHECK_REPORT)
                 if rc != 0:
