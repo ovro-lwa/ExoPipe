@@ -1558,6 +1558,61 @@ def test_the_frame_stat_threads_are_bounded():
         w.close()
 
 
+def test_the_render_space_gate_refuses_before_the_shards():
+    """The follow-up of #284: the build counts the blocks every set renders (night.plan's render) and, under a
+    production root, REFUSES (P17 render space) before any shard starts when the stage root's file system has less
+    free than those blocks times a block's mean size (no earlier run carried from: pages_sublst.STAGING_BLOCK_EST_BYTES)
+    plus the margin (tier_sublst.gate_render_space); exactly enough starts the shards; the figures go into the build
+    unit's meta."""
+    S = CFG.pages_sublst
+    w = World('rsp')
+    try:
+        with w.ctx():
+            w.index(A_ITEM, {'06h': ('view', w.view(A_ITEM, '06h'), 's6', True)}, '2026-12-18T01:00:00Z')
+            K = 'V_sb'
+            pl = dict(link=[], render=[0, 2], blocks=[(1, 0, 'a'), (2, 1, 'b'), (3, 2, 'c')], whole='', why={},
+                      selection='sel', rows=[])
+            shards, free = [], {'n': 0}
+
+            def lrun(u, script, a, *r, **k):
+                shards.append(list(a))
+                return types.SimpleNamespace(ok=True, reason='')
+            with patched((TS, 'gate_code', lambda c, u: None), (TS.mirror, 'gate', lambda *a: []),
+                         (TS, 'has_sel', lambda P, K_: K_ == K), (common, 'legacy_script', lambda *a: 'script'),
+                         (TS, 'code_env', lambda c: {}), (NV, 'run_frames', lambda *a: {}),
+                         (NV, 'plan', lambda *a: pl), (NV, 'reduced', lambda *a: ('sel', [])),
+                         (NV, 'rename', lambda *a: (0, [])), (common, 'lrun', lrun),
+                         (TS, 'free_bytes', lambda p: (free['n'], p)),
+                         (NV, 'test', lambda P, sets, frames, dropped=(): (True, 'ok', {
+                             k: dict(images=0, without_image=0, same_frame_duplicates_dropped=0) for k in sets})),
+                         (common, 'server_png_re', lambda roots: re.compile('x^')),
+                         (TS, 'ident', lambda c: dict(code='c', samples={}, search_root='s'))), \
+                    keyed(None, (), (w.TR,)):
+                c = TS.context(w.args(A_ITEM), _Run(w.OUT))
+                P = TS.P_of(c, '06h')
+                assert CFG.production_root_of(TS.stage_root(c)), TS.stage_root(c)
+                need = 2 * S.STAGING_BLOCK_EST_BYTES + S.STAGING_MIN_FREE_BYTES
+                for room in (need - 1, need):
+                    os.makedirs(P, exist_ok=True)
+                    c.carried['06h'] = []                           # as prep leaves it
+                    free['n'], shards[:] = room, []
+                    run = _Run(w.OUT)
+                    TS.stage_build(c, run, {'06h:input': 'done'}, '06h')
+                    u = run.units[-1]
+                    assert u.meta['render_space'] == dict(
+                        path=TS.stage_root(c), free_bytes=room, need_bytes=need, blocks=2,
+                        block_bytes=S.STAGING_BLOCK_EST_BYTES, block='pages_sublst.STAGING_BLOCK_EST_BYTES',
+                        margin_bytes=S.STAGING_MIN_FREE_BYTES), u.meta
+                    if room < need:
+                        assert u.status == 'refused' \
+                            and u.reason.startswith(f'P17 render space, 06h: {need - 1} bytes') \
+                            and u.reason.endswith('- no block rendered') and not shards, (u.status, u.reason, shards)
+                    else:
+                        assert u.status == 'done' and shards and all(a[0] == 'sel' for a in shards), (u.reason, shards)
+    finally:
+        w.close()
+
+
 def build_with_stand_ins(c, run, lst, seen, during_plan=None):
     """The real stage_build of hour ``lst`` (set V_sb only) with stand-ins for everything but the carry source, the
     plan's base and the links: the plan carries block 0 (candidates/V/A/rank00001.png of the earlier run) as rank00002;

@@ -82,6 +82,7 @@ Every page run of this tier ends its build with the content test of its blocks (
 later run reads to carry blocks; a run that carried blocks REFUSES when the test fails.
 """
 import contextlib
+import csv
 import glob
 import hashlib
 import json
@@ -884,7 +885,7 @@ def stage_prep(c, run, done, lst):
             shutil.rmtree(P)                                   # sublst_publish_lst.sh:27
         c.carried[lst] = []                                    # S3: what this hour carries, and from which version
         c.carry_src.pop(lst, None)
-        gate_staging_space(c, u, lst, P)                       # before P is written (its earlier run gone: not counted)
+        gate_staging_space(c, u, lst, P, cat)                  # before P is written (its earlier run gone: not counted)
         if c.night_dir:
             placement.make_dirs(P)                             # the directory rule of NIGHT_OUT (the placed runs')
         os.makedirs(os.path.join(P, 'logs'), exist_ok=True)
@@ -1016,6 +1017,7 @@ def stage_build(c, run, done, lst):
                                        for _rank, i, _rel in (pl['blocks'][pos] for pos in pl['render'])})))
             for s in range(n):
                 jobs.append((K, s, n, sel))
+        gate_render_space(c, u, lst, P, sum(len(pl['render']) for pl in plans.values()), bv)    # before the shards
         res = []
         t0 = pass_start(P)                                     # a panel this pass renders is no older than its marker
         if jobs:
@@ -1379,13 +1381,75 @@ def free_bytes(path):
     return st.f_bavail * st.f_frsize, d
 
 
-def staging_space(c, P):
+def masters_prep_makes(cat, lst):
+    """{(night, window, band)} whose leave-one-out window Masters (both Stokes) sublst_pages_prep.py makes from the
+    hour's catalog directory ``cat`` (its lines 93-127, mirrored; tests/test_pages_night.py test_mirror): the members,
+    in each set's source_catalogs_noveto_<S>_<T>/*_source_members.csv, of the sources its *_sources_survivors.csv
+    lists, whose cand_id names the hour, by their detection's night and window. A set without its directory, and a row
+    that names no window, add nothing. An upper bound of what it writes: a Master whose window stack or residual is
+    missing is skipped by the script (its lines 150-156), and counted here."""
+    need = set()
+    for S, T in (('V', 'sb'), ('I', 'sb'), ('V', 'wb'), ('I', 'wb')):
+        for mf in sorted(glob.glob(os.path.join(cat, f'source_catalogs_noveto_{S}_{T}', '*_source_members.csv'))):
+            sf = mf.replace('_source_members', '_sources_survivors')
+            surv = set()
+            if os.path.exists(sf):
+                with open(sf, newline='') as f:
+                    surv = {r.get('source_id') for r in csv.DictReader(f)}
+            with open(mf, newline='') as f:
+                for r in csv.DictReader(f):
+                    if r.get('source_id') in surv and f'_{lst}_' in (r.get('cand_id') or ''):
+                        night, _t, k = (r.get('det_date') or '').partition('T')
+                        if k.isdigit():
+                            need.add((night, int(k), r.get('band')))
+    return need
+
+
+def version_files(v, rec):
+    """{'blocks': (bytes under candidates/, the block images rank*.png there), 'masters': (bytes under loo_masters/,
+    the files there), 'held': {the relative paths under loo_masters/}} of the served version ``v`` (record ``rec``) by
+    its sealed manifest; None when it is no sealed version or its manifest cannot be read."""
+    from exopipe.phase3.lib.serve import versions
+    if v is None or rec.get('state') != 'sealed':
+        return None
+    out = dict(blocks=[0, 0], masters=[0, 0], held=set())
+    try:
+        for k, rel, size, _mt, _tgt, _sha in versions._read_manifest(v.path(rec.get('manifest') or 'MANIFEST.tsv')):
+            if k != 'f':
+                continue
+            if rel.startswith('candidates/'):
+                out['blocks'][0] += size
+                b = os.path.basename(rel)
+                out['blocks'][1] += b.startswith('rank') and b.endswith('.png')
+            elif rel.startswith('loo_masters/'):
+                out['masters'][0] += size
+                out['masters'][1] += 1
+                out['held'].add(rel)
+    except (OSError, ValueError):
+        return None
+    return out
+
+
+def mean_size(files, what, est, key):
+    """(bytes each, how): the mean size of a block image (``what`` 'blocks': the bytes under candidates/ over the block
+    images) or of a leave-one-out window Master ('masters') of the served version's files (version_files); else the
+    configured estimate ``est`` (pages_sublst.<key>)."""
+    n_bytes, n = (files or {}).get(what) or (0, 0)
+    if n:
+        return int(round(n_bytes / n)), f'the mean of the {n} in the served version'
+    return est, f'pages_sublst.{key}'
+
+
+def staging_space(c, P, cat=None, lst=None):
     """None when neither the stage root (stage_root: the out root, or NIGHT_OUT in the pages of a night) nor the place
-    target (target_run) is under a production root; else dict(free, path, need, base, linked, how, margin): the bytes
-    free on the stage root's file system, and those the hour needs - its base run (the size VERSION.json records of
-    the version the target serves now: a placed run is P copied; else pages_sublst.STAGING_EST_BYTES) less, in the
-    pages of a night, the bytes it carries as hard links (Fix A: only unlinked bytes are counted; linked_bytes), plus
-    pages_sublst.STAGING_MIN_FREE_BYTES."""
+    target (target_run) is under a production root; else dict(free, path, need, base, linked, how, margin, masters,
+    master_bytes, masters_how): the bytes free on the stage root's file system, and those the hour needs - its base run
+    (the size VERSION.json records of the version the target serves now: a placed run is P copied; else
+    pages_sublst.STAGING_EST_BYTES) less, in the pages of a night, the bytes it carries as hard links (Fix A: only
+    unlinked bytes are counted; linked_bytes), plus the leave-one-out window Masters prep writes that the served version
+    does not hold (masters_prep_makes of the catalog directory ``cat``, both Stokes) times a Master's mean size
+    (mean_size), plus pages_sublst.STAGING_MIN_FREE_BYTES. The blocks the build renders are counted at the build
+    (gate_render_space)."""
     from exopipe.phase3.config import CFG
     from exopipe.phase3.lib.serve import versions
     S = common.CFG().pages_sublst
@@ -1395,17 +1459,29 @@ def staging_space(c, P):
     v = versions.served(U) if U else None
     rec = (v.record() or {}) if v else {}
     n = rec.get('n_bytes')
-    if v and rec.get('state') == 'sealed' and isinstance(n, int) and n >= 0:
+    sealed = bool(v and rec.get('state') == 'sealed' and isinstance(n, int) and n >= 0)
+    if sealed:
         base, how = n, f'the served version {v.vid} of {U} (VERSION.json n_bytes)'
     else:
         why = ('no local place target' if not U else f'{U} serves no version' if not v else
                f'the record of version {v.vid} of {U} is no sealed one with its size')
         base, how = S.STAGING_EST_BYTES, f'pages_sublst.STAGING_EST_BYTES ({why})'
     linked, lhow = linked_bytes(c, P, v, rec) if v else (0, 'nothing served')
+    files = version_files(v, rec) if sealed else None
+    each, ehow = mean_size(files, 'masters', S.STAGING_MASTER_EST_BYTES, 'STAGING_MASTER_EST_BYTES')
+    if files is None:                     # STAGING_EST_BYTES, an hour's whole run, stands for its Masters too
+        n_new, mhow = 0, 'none counted: the base run is no sealed served version with a readable manifest'
+    elif cat is None:
+        n_new, mhow = 0, 'none counted: no catalog directory'
+    else:
+        want = {night.master_rel(lst, nt, k, band, St) for nt, k, band in masters_prep_makes(cat, lst) for St in 'IV'}
+        n_new = len(want - files['held'])
+        mhow = (f'{len(want)} Masters of {cat} (sublst_pages_prep.py:93-127), {len(want) - n_new} held by the served '
+                f'version; {ehow}')
     free, d = free_bytes(stage_root(c))
-    return dict(free=free, path=d, need=max(0, base - linked) + S.STAGING_MIN_FREE_BYTES, base=base, linked=linked,
-                how=how + (f', less {linked} bytes carried as hard links ({lhow})' if linked else ''),
-                linked_how=lhow, margin=S.STAGING_MIN_FREE_BYTES)
+    return dict(free=free, path=d, need=max(0, base - linked) + n_new * each + S.STAGING_MIN_FREE_BYTES, base=base,
+                linked=linked, how=how + (f', less {linked} bytes carried as hard links ({lhow})' if linked else ''),
+                linked_how=lhow, margin=S.STAGING_MIN_FREE_BYTES, masters=n_new, master_bytes=each, masters_how=mhow)
 
 
 CARRIED_DIRS = ('loo_masters/', 'candidates/')     # what a page run carries from the earlier one (night.link_*)
@@ -1525,28 +1601,56 @@ def linked_bytes(c, P, v, rec):
     return n, f'the files under {", ".join(CARRIED_DIRS)} of version {v.vid} by its manifest'
 
 
-def gate_staging_space(c, u, lst, P):
+def gate_staging_space(c, u, lst, P, cat=None):
     """THE STAGING SPACE GATE (refactor chat 2026-12-17, PR #264 review): a pass that does not place an hour keeps the
     hour's staging run (the diagnosis; remove_staging), ~40 GB, so failing passes would fill the out root's file
     system hour by hour. Under a production root (staging_space) the hour REFUSES before its page run is written when
-    that file system has less free than the hour's base run plus pages_sublst.STAGING_MIN_FREE_BYTES; the refusal
-    names the bytes free, the bytes needed and the path. stage_prep calls it after removing the hour's own earlier
-    page run (FRESH_RUN_DIR), so that run is not counted twice. The figures go into the unit's meta
-    ('staging_space')."""
-    sp = staging_space(c, P)
+    that file system has less free than the hour's base run, plus the leave-one-out window Masters prep writes anew
+    (from the catalog directory ``cat``), plus pages_sublst.STAGING_MIN_FREE_BYTES; the refusal names the bytes free,
+    the bytes needed and the path. stage_prep calls it after removing the hour's own earlier page run (FRESH_RUN_DIR),
+    so that run is not counted twice. The figures go into the unit's meta ('staging_space')."""
+    sp = staging_space(c, P, cat, lst)
     if sp is None:
         u.meta['staging_space'] = dict(checked=False, why='neither the out root nor the place target is under a '
                                                           'production root')
         return
     u.meta['staging_space'] = dict(path=sp['path'], free_bytes=sp['free'], need_bytes=sp['need'],
                                    base_bytes=sp['base'], linked_bytes=sp['linked'], linked=sp['linked_how'],
-                                   base=sp['how'], margin_bytes=sp['margin'])
+                                   base=sp['how'], margin_bytes=sp['margin'], new_masters=sp['masters'],
+                                   master_bytes=sp['master_bytes'], masters=sp['masters_how'])
     if sp['free'] < sp['need']:
         raise common.Refusal(f'P17 staging space, {lst}: {sp["free"]} bytes ({sp["free"] / 2 ** 30:.1f} GiB) free on '
                              f'the file system of {sp["path"]}; {sp["need"]} bytes ({sp["need"] / 2 ** 30:.1f} GiB) '
-                             f'needed: the base run, {sp["base"]} bytes ({sp["how"]}), plus '
+                             f'needed: the base run, {sp["base"]} bytes ({sp["how"]}), plus {sp["masters"]} window '
+                             f'Masters written anew x {sp["master_bytes"]} bytes ({sp["masters_how"]}), plus '
                              f'pages_sublst.STAGING_MIN_FREE_BYTES {sp["margin"]} - nothing of the hour\'s page run '
                              f'written')
+
+
+def gate_render_space(c, u, lst, P, n_render, v):
+    """THE RENDER SPACE GATE (the follow-up of #284): the build writes every block it renders anew, so before the
+    shards start, under a production root (as staging_space), the hour REFUSES when the stage root's file system has
+    less free than the ``n_render`` blocks times a block's mean size (mean_size: the served version ``v`` the build
+    carries from, else pages_sublst.STAGING_BLOCK_EST_BYTES) plus pages_sublst.STAGING_MIN_FREE_BYTES. The figures
+    go into the unit's meta ('render_space')."""
+    from exopipe.phase3.config import CFG
+    S = common.CFG().pages_sublst
+    U = target_run(c, P)
+    if not (CFG.production_root_of(stage_root(c)) or (U and CFG.production_root_of(U))):
+        u.meta['render_space'] = dict(checked=False, why='neither the out root nor the place target is under a '
+                                                         'production root')
+        return
+    each, how = mean_size(version_files(v, (v.record() or {})) if v is not None else None, 'blocks',
+                          S.STAGING_BLOCK_EST_BYTES, 'STAGING_BLOCK_EST_BYTES')
+    free, d = free_bytes(stage_root(c))
+    need = n_render * each + S.STAGING_MIN_FREE_BYTES
+    u.meta['render_space'] = dict(path=d, free_bytes=free, need_bytes=need, blocks=n_render, block_bytes=each,
+                                  block=how, margin_bytes=S.STAGING_MIN_FREE_BYTES)
+    if free < need:
+        raise common.Refusal(f'P17 render space, {lst}: {free} bytes ({free / 2 ** 30:.1f} GiB) free on the file '
+                             f'system of {d}; {need} bytes ({need / 2 ** 30:.1f} GiB) needed: {n_render} blocks to '
+                             f'render x {each} bytes ({how}), plus pages_sublst.STAGING_MIN_FREE_BYTES '
+                             f'{S.STAGING_MIN_FREE_BYTES} - no block rendered')
 
 
 def stage_place(c, run, done, lst):
@@ -1992,7 +2096,7 @@ def dry_run(c, run_):
         print(f'    gate P12/P13 required files: {"present" if not miss else "MISSING " + str(miss)}')
         if miss and 'prep' in c.stages:
             refuse.append(f'{lst}: P12/P13 {miss}')
-        sp = staging_space(c, P) if 'prep' in c.stages else None
+        sp = staging_space(c, P, vroot if e else cat, lst) if 'prep' in c.stages else None
         if 'prep' in c.stages and sp is None:
             print('    gate staging space: not checked (neither the out root nor the place target is under a '
                   'production root)')
@@ -2001,7 +2105,9 @@ def dry_run(c, run_):
             ok = sp['free'] + old >= sp['need']
             print(f'    gate staging space: {(sp["free"] + old) / 2 ** 30:.1f} GiB free on {sp["path"]} once prep '
                   f'removed the earlier page run ({old / 2 ** 30:.1f} GiB of it); {sp["need"] / 2 ** 30:.1f} GiB '
-                  f'needed (the base run, {sp["how"]}, plus pages_sublst.STAGING_MIN_FREE_BYTES)'
+                  f'needed (the base run, {sp["how"]}, plus {sp["masters"]} window Masters written anew x '
+                  f'{sp["master_bytes"]} bytes ({sp["masters_how"]}), plus pages_sublst.STAGING_MIN_FREE_BYTES; the '
+                  f'blocks to render are counted at the build)'
                   + ('' if ok else ' - WOULD REFUSE'))
             if not ok:
                 refuse.append(f'{lst}: P17 staging space: {sp["free"] + old} bytes free on {sp["path"]}, '

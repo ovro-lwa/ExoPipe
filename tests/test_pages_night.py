@@ -216,7 +216,22 @@ def test_mirror():
     src = open(f'{OPS}/sublst_pages_prep.py').read()
     for what, text in (('window stack', "a = f'{SL}/{LST}/{LST}_{night}/{band}/{S}/sublst_{LST}_{night}_{band}_{S}_w{k}.fits'"),
                        ('leave-one-out residual', "r = a[:-5] + '_resid_loo.fits'"),
-                       ('written only when absent', 'if os.path.exists(o) or not (os.path.exists(a) and os.path.exists(r)):')):
+                       ('written only when absent',
+                        'if os.path.exists(o) or not (os.path.exists(a) and os.path.exists(r)):'),
+                       # the Masters it makes (tier_sublst.masters_prep_makes, the staging space gate)
+                       ('the sets', "for S, T in (('V', 'sb'), ('I', 'sb'), ('V', 'wb'), ('I', 'wb')):"),
+                       ('the sets\' catalogs', "src, dst = f'{CAT}/source_catalogs_noveto_{S}_{T}'"),
+                       ('member tables', "for mf in glob.glob(f'{d}/*_source_members.csv'):"),
+                       ('survivor tables', "sf = mf.replace('_source_members', '_sources_survivors')"),
+                       ('surviving members of the hour',
+                        "out += [r for r in csv.DictReader(open(mf)) if r['source_id'] in surv "
+                        "and f'_{LST}_' in r['cand_id']]"),
+                       ('the members of the copy', 'new = members(dst)'),
+                       ('band and detection', "band, key = m['band'], m['det_date']"),
+                       ('night and window', "night, k = key.split('T'); need.add((night, int(k), band))"),
+                       ('both Stokes', "for S in ('I', 'V'):"),
+                       ('the Master written',
+                        "o = f'{OUT}/loo_masters/{LST}_{night}/{band}/{S}/loo_master_w{k}.fits'")):
         check(f'production sublst_pages_prep.py still holds the mirrored line: {what}', src.count(text) == 1, text)
 
 

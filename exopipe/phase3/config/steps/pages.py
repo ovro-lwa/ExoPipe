@@ -238,6 +238,13 @@ class pages_sublst(_Section):
     STAGING_MIN_FREE_BYTES = 100 * 2 ** 30   # bytes (100 GiB): the margin left free beside the hour's staging run
     STAGING_EST_BYTES = 50 * 10 ** 9         # bytes (50 GB): an hour's staging run when no served version records it
                                              # (the versions re-placed 2026-12-17: 01h 8.5 GB, 00h 14.5 GB, 10h 42.8 GB)
+    # THE SIZES OF WHAT AN HOUR WRITES ANEW (the follow-up of #284: 07h's 0.90 GB unlinked write was ~40 new window
+    # Masters, not its ~200 rendered blocks): prep's gate adds the leave-one-out window Masters it makes that the served
+    # version does not hold, the build's (tier_sublst.gate_render_space) the blocks it renders, each at the mean size
+    # in the served version's manifest, these when it records none. Measured 2026-12-18 over the 24 served versions:
+    # 49,687 block images (rank*.png; the bytes under candidates/ over them), 29,904 Masters. NEW
+    STAGING_BLOCK_EST_BYTES = 258143         # bytes: a rendered block, its images and pages, per block image
+    STAGING_MASTER_EST_BYTES = 18892011      # bytes: a leave-one-out window Master (loo_master_w<k>.fits)
     SHARD_FAILURE = 'refuse'     # B-30 (a): a crashed page shard (a failed sub-product) refuses the build; 'record' = production
                                  # (sublst_pages_build.sh:16-19 waits without checking; the LST is placed when every index passes)
     PLACE_TARGET = '{review_host}:/data07/gh/phase3/transients/{run}/'   # rsync -a --delete; sublst_publish_lst.sh:38 ({review_host} = the site file's REVIEW_HOST; no host name in config, README rule 2)
