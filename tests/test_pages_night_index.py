@@ -1310,7 +1310,8 @@ def test_prep_records_the_masters_it_carried():
                 U, v = served_base(w, '08h', {rm: 'master', rb: 'png1'}, mode)
                 c.deferred['08h'] = 'a re-check left to the switch'        # NIT 1: recorded by the hour's prep unit
 
-                def link_masters(base, run, ident, sub_root, carry):
+                def link_masters(base, run, ident, sub_root, carry, threads=1):
+                    assert threads == CFG.pages_sublst.FRAME_STAT_THREADS == 8, threads   # frame_stat_gate's
                     a, b = os.path.join(base, rm), os.path.join(run, rm)
                     placement.make_dirs(os.path.dirname(b))
                     kind = NV._link(a, b, carry)
@@ -1513,6 +1514,46 @@ def test_the_night_lease_wait_exceeds_the_lock_wait_and_an_hour():
                     rc = TS.dry_run(TS.context(w.args(A_ITEM), _Run(w.OUT)), _Run(w.OUT))
                 assert rc == 2 and '  P9 pages of a night: pages_sublst.NIGHT_LEASE_WAIT_S' in buf.getvalue(), \
                     (rc, buf.getvalue()[-1500:])
+    finally:
+        w.close()
+
+
+def test_the_frame_stat_threads_are_bounded():
+    """pages_sublst.FRAME_STAT_THREADS (the pool that stats the files of the frames, night.stat_all): 8 in the
+    configuration; frame_stat_gate REFUSES anything but an integer from 1 to night.STAT_THREADS_MAX at the start of the
+    run - before any unit and any write - and the dry run names the refusal."""
+    import io
+    S = CFG.pages_sublst
+    assert S.FRAME_STAT_THREADS == 8 and NV.STAT_THREADS_MAX == 8
+    w = World('fst')
+    try:
+        with w.ctx(), stages():
+            rA = w.view(A_ITEM, '06h')
+            w.index(A_ITEM, {'06h': ('view', rA, 'sX', True)}, '2026-12-18T01:00:00Z')
+            with keyed(None, (), ()):
+                c = TS.context(w.args(A_ITEM), _Run(w.OUT))
+            assert TS.frame_stat_gate(c) == 8 and TS.frame_stat_gate(c, dry=True) is None
+            with patched((S, 'FRAME_STAT_THREADS', 1)):
+                assert TS.frame_stat_gate(c) == 1
+            recs = os.path.join(os.path.realpath(TS.stage_root(c)), '_records', 'pages')
+            for bad in (0, 9, True, 4.0, '8', None):
+                with patched((S, 'FRAME_STAT_THREADS', bad)):
+                    try:
+                        TS.frame_stat_gate(c)
+                        raise AssertionError(f'FRAME_STAT_THREADS = {bad!r} passed')
+                    except Refusal as e:
+                        assert str(e).startswith('pages --tier sublst: pages_sublst.FRAME_STAT_THREADS = '), e
+                    assert TS.frame_stat_gate(c, dry=True).startswith('pages --tier sublst: pages_sublst.FRAME_STAT')
+            with patched((S, 'FRAME_STAT_THREADS', 9)):
+                out, run, _c = run_item(w, A_ITEM)
+                assert out.startswith('refused: pages --tier sublst: pages_sublst.FRAME_STAT_THREADS = 9') \
+                    and not run.units and not os.path.isdir(recs) and w.served('06h') is None, \
+                    (out, [(u.name, u.status) for u in run.units])
+                buf = io.StringIO()
+                with keyed(None, (), ()), contextlib.redirect_stdout(buf):
+                    rc = TS.dry_run(TS.context(w.args(A_ITEM), _Run(w.OUT)), _Run(w.OUT))
+                assert rc == 2 and '  pages --tier sublst: pages_sublst.FRAME_STAT_THREADS = 9' in buf.getvalue() \
+                    and 'WOULD REFUSE' in buf.getvalue(), (rc, buf.getvalue()[-1500:])
     finally:
         w.close()
 
