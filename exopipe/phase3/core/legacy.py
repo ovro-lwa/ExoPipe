@@ -137,18 +137,26 @@ def interpreter(name='default'):
 
 def run(target, args=(), python='default', module=False, env=None, cwd=None, log=None, parity_root=None,
         timeout=None, refusal_codes=(2,), refusal_text=('REFUSED', 'REFUSING', 'REFUSE:'), unit=None, tail_lines=40,
-        nice=None):
+        nice=None, record_as=None):
     """Run ``target`` (a script path, or a module name with module=True) with ``args``. See the module docstring.
-    ``nice``: the child's niceness increment (os.nice in the child before it starts; None = the caller's)."""
+    ``nice``: the child's niceness increment (os.nice in the child before it starts; None = the caller's).
+    ``record_as``: ``target`` is a byte-identical temporary copy of the script ``record_as`` (a package file launched
+    from outside the frozen-code guard's live roots - lib/pages/tier_sublst.prep_wrapper_copy). REFUSES before the
+    child starts unless the two files have the same sha1; this process's code fingerprint (inplace_script) and the
+    unit's meta.legacy_code then name ``record_as``, never the copy, which is gone after the launch (a record naming it
+    would never resume)."""
     refuse_patch_path(target, 'core.legacy.run')
     for a in args:                                            # a patch script handed to an interpreter or shell as an argument
         refuse_patch_path(a, 'core.legacy.run')
     cfg = _cfg()
     py = interpreter(python)
     argv = [py] + (['-m', target] if module else [target]) + [str(a) for a in args]
+    copy_of = None
+    if record_as is not None:
+        copy_of = _same_file_or_refuse(target, record_as, module, cwd)
     if not module and target != '-c':
         from exopipe.phase3.core.record import inplace_script
-        inplace_script(target, cwd=cwd)       # the script's hash at launch, in this process's code fingerprint (records)
+        inplace_script(copy_of or target, cwd=cwd)   # the script's hash at launch, in this process's fingerprint
     clear = tuple(getattr(cfg.runner, 'CHILD_ENV_CLEAR_PREFIXES', ('P3_',)))
     child = {k: v for k, v in os.environ.items() if not k.startswith(clear)}
     child.update({k: str(v) for k, v in (env or {}).items()})
@@ -231,8 +239,35 @@ def run(target, args=(), python='default', module=False, env=None, cwd=None, log
                        map_refusals)
     if unit is not None:
         unit.meta.setdefault('legacy_calls', []).append({'argv': argv, 'rc': rc, 'wall_s': res.wall_s, 'log': log})
+        if copy_of:                     # the child's main script is the copy: its entry names the pinned file
+            tgt = os.path.abspath(os.path.join(cwd, target) if cwd else target)
+            fp = {(copy_of if k == tgt else k): v for k, v in fp.items()}
         merge_fingerprint(unit.meta.setdefault('legacy_code', {}), fp)
     return res
+
+
+def _same_file_or_refuse(target, record_as, module, cwd):
+    """The absolute path of ``record_as`` when ``target`` (a script path) is a byte-identical copy of it; else REFUSES
+    (run's ``record_as``)."""
+    import hashlib
+    from exopipe.phase3.core.record import Refusal
+
+    def sha1(p):
+        h = hashlib.sha1()
+        with open(p, 'rb') as f:
+            for blk in iter(lambda: f.read(1 << 20), b''):
+                h.update(blk)
+        return h.hexdigest()
+    tgt = os.path.abspath(os.path.join(cwd, target) if cwd else target)
+    pin = os.path.abspath(record_as)
+    try:
+        same = not module and target != '-c' and tgt != pin and sha1(tgt) == sha1(pin)
+    except OSError as e:
+        raise Refusal(f'core.legacy.run: the copy {tgt} of {pin} cannot be read ({e}) - REFUSED, no child started')
+    if not same:
+        raise Refusal(f'core.legacy.run: {tgt} is not a byte-identical copy of {pin} (record_as) - REFUSED, no child '
+                      f'started')
+    return pin
 
 
 def _fingerprints(fp_path):

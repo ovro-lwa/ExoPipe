@@ -746,10 +746,13 @@ def test_prep_reads_the_frozen_catalog_and_its_tie():
     try:
         tree = frozen_tree(os.path.join(W, 'frz'))
         catalog(os.path.join(root, 'catalog_B'))
-        seen, ok = [], {'ok': False}
+        seen, ok, copies = [], {'ok': False}, []
 
         def fake_lrun(u, script, a, env=None, cwd=None, log=None, **kw):
             seen.append((script, list(a), dict(env or {})))
+            # the wrapper runs from its byte-identical copy (FIX-20261218-V2-PAGES-SUBLST-PREP-WRAPPER-UNDER-FROZEN-
+            # GUARD), the records naming the pinned file
+            copies.append((script, kw.get('record_as'), os.path.isfile(script) and open(script, 'rb').read()))
             return types.SimpleNamespace(ok=ok['ok'], reason='stub')
         with patched((CFG.catalog_sublst, 'CAT_ROOT', root), (CFG.pages_sublst, 'CODE_TREE', tree),
                      (CI, 'check', lambda *a: (True, 'stub')), (TS.mirror, 'gate', lambda *a: []),
@@ -772,6 +775,7 @@ def test_prep_reads_the_frozen_catalog_and_its_tie():
                                   {'cat_dir': os.path.join(root, 'catalog_B')})], u.outputs
             assert TS.catalog_read(c, '19h') == os.path.join(root, 'catalog_B') and done == {'19h:prep': 'done'}
             assert u.meta['staging_space']['checked'] is False, u.meta
+            assert u.meta['prep_wrapper']['pinned'] == TS.PREP_WRAPPER and u.meta['prep_wrapper']['copy'] == seen[-1][0]
             # PR #264 review, the staging space gate: under a production root, too little room refuses the hour after
             # its earlier page run is removed and before anything of the new one is written (the script never runs)
             P = os.path.join(out, 'Run_SLST19B')
@@ -791,8 +795,15 @@ def test_prep_reads_the_frozen_catalog_and_its_tie():
                     assert run.units[-1].meta['staging_space']['free_bytes'] == room, run.units[-1].meta
             assert done == {'19h:prep': 'done'} and len(seen) == 3 and os.path.isdir(P), (done, seen)
         (script, a, env) = seen[0]
-        assert seen[1] == seen[0] == seen[2], seen
-        assert script.endswith(os.path.join('wraps', 'prep_catalog.py')), script
+        assert [x[1:] for x in seen[1:]] == [seen[0][1:]] * 2, seen
+        pinned = open(TS.PREP_WRAPPER, 'rb').read()
+        assert TS.PREP_WRAPPER.endswith(os.path.join('lib', 'pages', 'wraps', 'prep_catalog.py')), TS.PREP_WRAPPER
+        tmp = os.path.realpath(tempfile.gettempdir()) + '/'
+        assert len(copies) == 3 and all(
+            s != TS.PREP_WRAPPER and os.path.basename(s) == 'prep_catalog.py' and rec == TS.PREP_WRAPPER
+            and data == pinned and not os.path.lexists(os.path.dirname(s)) and os.path.realpath(s).startswith(tmp)
+            for s, rec, data in copies), copies
+        assert len({s for s, _, _ in copies}) == 3, copies          # a private directory per launch
         assert a == [os.path.join(tree, 'exopipe_ops', 'sublst_pages_prep.py'), 'B',
                      os.path.join(out, 'Run_SLST19B')], a
         assert env['EXOPIPE3_PAGES_CATALOG'] == os.path.join(root, 'catalog_B'), env

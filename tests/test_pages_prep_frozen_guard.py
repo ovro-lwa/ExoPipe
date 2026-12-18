@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""The prep wrapper (lib/pages/wraps/prep_catalog.py) of the sub-LST pages under the REAL frozen-code guard.
+
+FIX-20261218-V2-PAGES-SUBLST-PREP-WRAPPER-UNDER-FROZEN-GUARD: the 23h 2026-12-10 per-hour retry on v2 a267ba18, the first
+production run of pages:sublst:epoch, refused at 23h:prep. code_env puts the frozen tree's guard
+(exopipe_ops/sublst_frozen_guard/sitecustomize.py) first on the child's PYTHONPATH, and the guard refuses a main script
+under a live code root (/lustre/gh/main/{clv15,exopipe_ops,exopipe}/), where a production job's code tree lives
+(<exopipe_ops>/jobs/_code/<commit>). stage_prep now runs the wrapper from a byte-identical copy in a private temporary
+directory on node-local disk (tier_sublst.launch_prep_wrapper / prep_wrapper_copy), the records naming the pinned file
+(core.legacy.run's record_as).
+
+The guard is the real one: tests/fixtures/sublst_frozen_guard_sitecustomize.py is a byte copy of
+/lustre/gh/main/phase3/sublst/code_frozen/cumulative_20261217T114008Z/exopipe_ops/sublst_frozen_guard/sitecustomize.py
+(sha1 d0b4ca3ee317710756eda80367727cfa77b985e6, the copy in every frozen tree and in exopipe_ops on 2026-12-18). The
+test rewrites its live tuple to add this checkout (the test's own code location, standing in for the job's code tree)
+and installs it in a fake frozen tree with a MANIFEST.sha256.
+
+  test_guard_fixture     the fixture is the vendored guard (sha1); where production's guard is on this node, it is
+                         byte-identical; the rewrite adds this checkout to the live roots and changes nothing else
+  test_old_launch        the wrapper launched from the package path, as stage_prep did (common.lrun of PREP_WRAPPER
+                         with code_env's variables): FrozenCodeRefusal, "the main script ... is LIVE code"; the stub
+                         frozen script never runs
+  test_new_launch        tier_sublst.launch_prep_wrapper: the guard is installed and checked the main script, the
+                         wrapper runs the frozen script as __main__ with its own directory first on sys.path; the copy
+                         is gone after; meta.prep_wrapper names the pinned file, its sha1 and the copy; meta.legacy_code
+                         and this process's code fingerprint name the pinned file, never the copy (no 'missing'); the
+                         guard still refuses an import from a live root in the copy's run; a refusal of the wrapper
+                         (missing environment) also removes the copy
+  test_copy_refusals     prep_wrapper_copy REFUSES, launching nothing and removing its directory: a copy whose sha1
+                         differs, a copy under a live code root, a copy on a network file system; core.legacy.run's
+                         record_as REFUSES a target that is not a byte-identical copy (no child started)
+
+Data-free. Path redirects (tempfile.tempdir, the site interpreter) are made by an autouse fixture under pytest and by
+main() as a script, each asserting the scratch lies under TMPDIR; scratch removed at the end.
+"""
+import contextlib
+import hashlib
+import os
+import shutil
+import sys
+import tempfile
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, REPO)
+
+from exopipe.phase3.core import legacy, record  # noqa: E402
+from exopipe.phase3.lib.pages import common, tier_sublst as TS  # noqa: E402
+from exopipe.phase3.lib.pages.wraps import prep_catalog as PC  # noqa: E402
+
+GUARD_FIXTURE = os.path.join(REPO, 'tests', 'fixtures', 'sublst_frozen_guard_sitecustomize.py')
+GUARD_SHA1 = 'd0b4ca3ee317710756eda80367727cfa77b985e6'
+GUARD_PROD = '/lustre/gh/main/exopipe_ops/sublst_frozen_guard/sitecustomize.py'
+LIVE_LINE = "_LIVE = tuple('/lustre/gh/main/%s/' % _n for _n in ('clv15', 'exopipe_ops', 'exopipe'))\n"
+TMP = None          # the scratch directory (under TMPDIR), set by the redirects
+
+# the frozen tree's sublst_pages_prep.py, stubbed: the catalog assignment and tie path the wrapper replaces, an import
+# after the wrapper hands over (the guard is asked again), the guard's state, and an import from a live root on request
+STUB_PREP = '''import os, sys
+LST = os.environ.get('SUBLST_LST', ''); ARM, OUT = sys.argv[1], sys.argv[2]
+SL = '/nowhere'; CAT = f'{SL}/compare_{LST}/new_{ARM}/catalog'; OLD = f'{SL}/compare_{LST}/old'
+_RT = f'{SL}/compare_{LST}/new_{ARM}/tie/tie_members.csv'
+import decimal  # noqa
+G = [f for f in sys.meta_path if type(f).__name__ == 'FrozenCodeGuard']
+print('STUB', __name__, os.path.basename(__file__), sys.argv[1:], CAT, _RT,
+      sys.path[0] == os.path.dirname(os.path.abspath(__file__)), 'guards', len(G), [g.main_checked for g in G])
+if os.environ.get('STUB_IMPORT_FROM'):
+    sys.path.insert(0, os.environ['STUB_IMPORT_FROM'])
+    import prep_catalog  # noqa
+    print('STUB imported live code')
+'''
+
+
+def _under(p, root):
+    p, root = os.path.realpath(p), os.path.realpath(root)
+    return p == root or p.startswith(root.rstrip('/') + '/')
+
+
+@contextlib.contextmanager
+def redirects():
+    """The scratch (under TMPDIR) and every path redirect of this file, restored on exit: tempfile.tempdir (the wrapper's
+    copy and core.legacy.run's temporary files) and the site's 'default' interpreter (this one)."""
+    global TMP
+    base = tempfile.gettempdir()
+    TMP = tempfile.mkdtemp(prefix='test_pages_prep_frozen_guard_')
+    assert _under(TMP, base) and not _under(TMP, REPO), (TMP, base, REPO)
+    site = common.CFG().site
+    saved = (tempfile.tempdir, site.PYTHON)
+    tmp = os.path.join(TMP, 'tmp')
+    os.makedirs(tmp)
+    tempfile.tempdir = tmp
+    site.PYTHON = dict(site.PYTHON or {}, default=sys.executable)
+    try:
+        assert _under(tempfile.gettempdir(), base) and _under(tempfile.gettempdir(), TMP), tempfile.gettempdir()
+        yield
+    finally:
+        tempfile.tempdir, site.PYTHON = saved
+        shutil.rmtree(TMP, ignore_errors=True)
+        TMP = None
+
+
+try:
+    import pytest
+except ImportError:         # run as a script
+    pytest = None
+if pytest is not None:
+    @pytest.fixture(autouse=True)
+    def _redirects():
+        with redirects():
+            yield
+
+
+def sha1(p):
+    with open(p, 'rb') as f:
+        return hashlib.sha1(f.read()).hexdigest()
+
+
+def put(p, text):
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, 'w') as f:
+        f.write(text)
+
+
+def guard_text():
+    """The vendored guard with this checkout added to its live roots (the job's code tree stands under one)."""
+    src = open(GUARD_FIXTURE).read()
+    assert src.count(LIVE_LINE) == 1, 'the vendored guard\'s live tuple is not the one this test rewrites'
+    live = os.path.realpath(REPO).rstrip('/') + '/'
+    return src.replace(LIVE_LINE, LIVE_LINE.rstrip('\n') + f' + ({live!r},)\n'), live
+
+
+def frozen_tree():
+    """A fake frozen tree under TMP: MANIFEST.sha256, the rewritten guard, the stubbed sublst_pages_prep.py, a catalog
+    directory with its tie table; returns (tree, script, env as code_env + stage_prep give it, out)."""
+    tree = os.path.join(TMP, 'code_frozen', 'cumulative_test')
+    script = os.path.join(tree, 'exopipe_ops', 'sublst_pages_prep.py')
+    put(script, STUB_PREP)
+    put(os.path.join(tree, 'exopipe_ops', 'sublst_frozen_guard', 'sitecustomize.py'), guard_text()[0])
+    put(os.path.join(tree, 'MANIFEST.sha256'), f'{sha1(script)}  exopipe_ops/sublst_pages_prep.py\n')
+    cat = os.path.join(TMP, 'catalog')
+    put(os.path.join(cat, 'tie_members.csv'), 'tie\n')
+    out = os.path.join(TMP, 'out', 'Run_SLST23B')
+    os.makedirs(os.path.join(out, 'logs'))
+    env = dict(SUBLST_CODE_ROOT=tree, PYTHONPATH=os.path.join(tree, 'exopipe_ops', 'sublst_frozen_guard'),
+               SUBLST_LST='23h', EXOPIPE3_PAGES_CATALOG=cat, EXOPIPE3_PAGES_TIE=os.path.join(cat, 'tie_members.csv'),
+               EXOPIPE3_PAGES_PREP_SHA1=PC.normalized_sha1(script, STUB_PREP))
+    return tree, script, env, out
+
+
+def unit():
+    return record.UnitRecord(None, '23h:prep', {})
+
+
+def copies_left():
+    return [n for n in os.listdir(tempfile.gettempdir()) if n.startswith('exopipe3_pages_prep_wrapper_')]
+
+
+def test_guard_fixture():
+    assert sha1(GUARD_FIXTURE) == GUARD_SHA1, sha1(GUARD_FIXTURE)
+    if os.path.isfile(GUARD_PROD):
+        assert sha1(GUARD_PROD) == GUARD_SHA1, f'production\'s guard changed: {sha1(GUARD_PROD)} - vendor it again'
+    text, live = guard_text()
+    old = open(GUARD_FIXTURE).read()
+    assert text != old and text.replace(f' + ({live!r},)', '') == old
+    ns = {'__name__': 'guard_probe', '__file__': GUARD_FIXTURE}
+    saved = os.environ.pop('SUBLST_CODE_ROOT', None)
+    try:
+        exec(compile(text.split('# chain to any other sitecustomize')[0], GUARD_FIXTURE, 'exec'), ns)
+    finally:
+        if saved is not None:
+            os.environ['SUBLST_CODE_ROOT'] = saved
+    assert ns['_LIVE'] == ('/lustre/gh/main/clv15/', '/lustre/gh/main/exopipe_ops/', '/lustre/gh/main/exopipe/', live)
+    assert ns['_live'](TS.PREP_WRAPPER) and not ns['_live'](os.path.join(TMP, 'x.py'))
+
+
+def test_old_launch():
+    """The launch before the fix: the package's wrapper as the main script under the guard - refused."""
+    tree, script, env, out = frozen_tree()
+    u, log = unit(), os.path.join(out, 'logs', 'prep.log')
+    res = common.lrun(u, TS.PREP_WRAPPER, [script, 'B', out], env=env, cwd=out, log=log)
+    text = open(log).read()
+    assert not res.ok and 'FrozenCodeRefusal' in text, text[-2000:]
+    assert (f'REFUSING (frozen-code run, SUBLST_CODE_ROOT={tree}): the main script {TS.PREP_WRAPPER} is LIVE code'
+            in text), text[-2000:]
+    assert 'STUB' not in text and 'PAGES-PREP done' not in text, text[-2000:]
+
+
+def test_new_launch():
+    tree, script, env, out = frozen_tree()
+    u, log = unit(), os.path.join(out, 'logs', 'prep.log')
+    before = record.code_fingerprint()
+    res = TS.launch_prep_wrapper(u, script, ['B', out], env, out, log)
+    text = open(log).read()
+    cat = env['EXOPIPE3_PAGES_CATALOG']
+    assert res.ok and 'FrozenCodeRefusal' not in text and 'REFUSING' not in text, text[-2000:]
+    assert (f"STUB __main__ sublst_pages_prep.py ['B', '{out}'] {cat} {env['EXOPIPE3_PAGES_TIE']} True guards 1 [True]"
+            in text and 'PAGES-PREP done' in text), text[-2000:]
+    m = u.meta['prep_wrapper']
+    assert m['pinned'] == TS.PREP_WRAPPER and m['sha1'] == sha1(TS.PREP_WRAPPER), m
+    assert os.path.basename(m['copy']) == 'prep_catalog.py' and _under(m['copy'], tempfile.gettempdir()), m
+    assert not os.path.lexists(m['copy']) and not os.path.lexists(os.path.dirname(m['copy'])) and not copies_left()
+    assert m['filesystem'] not in TS.NETWORK_FS, m
+    assert res.argv[1] == m['copy'] and res.argv[2:] == [script, 'B', out], res.argv
+    lc = u.meta['legacy_code']
+    assert lc.get(TS.PREP_WRAPPER) == sha1(TS.PREP_WRAPPER)[:12], lc
+    assert not [k for k in lc if _under(k, TMP) and k != script], lc
+    changed = {}
+    fp = record.code_fingerprint(changed)
+    key = 'script:exopipe.phase3.lib.pages.wraps.prep_catalog'
+    assert fp.get(key) == sha1(TS.PREP_WRAPPER)[:12] and record.script_file(key) == TS.PREP_WRAPPER, fp
+    assert not [k for k in fp if TMP in k] and not [k for k in changed if k not in before], (fp, changed)
+    ok, why = record.code_current({'code': {key: fp[key]}, 'meta': {'legacy_code': {TS.PREP_WRAPPER: lc[TS.PREP_WRAPPER]}}})
+    assert ok, why
+    assert any('run from its byte-identical copy' in n for n in u.notes), u.notes
+
+    # the guard still governs the copy's run: an import from a live root (this checkout) is refused
+    u2, log2 = unit(), os.path.join(out, 'logs', 'prep_live.log')
+    env2 = dict(env, STUB_IMPORT_FROM=os.path.dirname(TS.PREP_WRAPPER))
+    res = TS.launch_prep_wrapper(u2, script, ['B', out], env2, out, log2)
+    text = open(log2).read()
+    assert not res.ok and 'FrozenCodeRefusal' in text and 'module prep_catalog resolves to LIVE code' in text, text[-2000:]
+    assert 'STUB imported live code' not in text and not copies_left()
+
+    # a refusal of the wrapper itself (no catalog named): the guard let it run, it refused, the copy is gone
+    u3, log3 = unit(), os.path.join(out, 'logs', 'prep_noenv.log')
+    env3 = {k: v for k, v in env.items() if k != 'EXOPIPE3_PAGES_CATALOG'}
+    res = TS.launch_prep_wrapper(u3, script, ['B', out], env3, out, log3)
+    text = open(log3).read()
+    assert res.refused and 'PAGES-PREP REFUSING' in text and 'FrozenCodeRefusal' not in text, text[-2000:]
+    assert not os.path.lexists(u3.meta['prep_wrapper']['copy']) and not copies_left()
+    assert u3.meta['legacy_code'].get(TS.PREP_WRAPPER) == sha1(TS.PREP_WRAPPER)[:12], u3.meta['legacy_code']
+    assert not [k for k in u3.meta['legacy_code'] if _under(k, TMP) and k != script], u3.meta['legacy_code']
+
+
+def refused(fn, *words):
+    try:
+        fn()
+    except record.Refusal as e:
+        for w in words:
+            assert w in str(e), (w, str(e))
+        return str(e)
+    raise AssertionError(f'no refusal (wanted {words})')
+
+
+def test_copy_refusals():
+    launched = []
+
+    def attempt(u):
+        with TS.prep_wrapper_copy(u):
+            launched.append(1)
+
+    real_write, real_fs = TS._write_copy, TS.fs_type
+    try:
+        TS._write_copy = lambda src, dst: (real_write(src, dst), open(dst, 'a').write('# changed\n'))
+        u = unit()
+        refused(lambda: attempt(u), 'is not byte-identical to the pinned', 'nothing launched')
+        assert 'prep_wrapper' not in u.meta
+    finally:
+        TS._write_copy = real_write
+    assert not launched and not copies_left()
+    try:
+        TS.fs_type = lambda p: 'lustre'
+        refused(lambda: attempt(unit()), 'is on a lustre filesystem, not node-local disk')
+    finally:
+        TS.fs_type = real_fs
+    assert not launched and not copies_left()
+    site = common.CFG().site
+    saved = site.LEGACY_CODE_ROOTS
+    try:
+        site.LEGACY_CODE_ROOTS = list(saved or []) + [TMP]
+        refused(lambda: attempt(unit()), 'lies under the live code root', 'frozen-code guard would refuse it')
+    finally:
+        site.LEGACY_CODE_ROOTS = saved
+    assert not launched and not copies_left()
+    assert os.path.realpath(REPO).rstrip('/') + '/' in TS.live_code_roots(), TS.live_code_roots()
+    assert all(os.path.realpath(r).rstrip('/') + '/' in TS.live_code_roots()
+               for r in common.CFG().site.LEGACY_CODE_ROOTS or ()), TS.live_code_roots()
+    if os.path.isdir('/lustre/gh/main'):
+        assert TS.fs_type('/lustre/gh/main') == 'lustre'
+    assert TS.fs_type(tempfile.gettempdir()) not in TS.NETWORK_FS
+
+    # core.legacy.run's record_as: a target that is not a byte-identical copy is refused before any child starts
+    other = os.path.join(TMP, 'other.py')
+    put(other, open(TS.PREP_WRAPPER).read() + '# changed\n')
+    log = os.path.join(TMP, 'never.log')
+    refused(lambda: legacy.run(other, [], record_as=TS.PREP_WRAPPER, log=log), 'is not a byte-identical copy of')
+    refused(lambda: legacy.run(TS.PREP_WRAPPER, [], record_as=TS.PREP_WRAPPER, log=log), 'is not a byte-identical copy')
+    refused(lambda: legacy.run(os.path.join(TMP, 'gone.py'), [], record_as=TS.PREP_WRAPPER, log=log), 'cannot be read')
+    assert not os.path.exists(log)
+
+
+def main():
+    names = sys.argv[1:] or [n for n in list(globals()) if n.startswith('test_')]
+    for n in names:
+        with redirects():
+            globals()[n]()
+        print(f'PASS {n}')
+    print(f'{len(names)}/{len(names)} passed')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
