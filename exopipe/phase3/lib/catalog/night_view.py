@@ -22,9 +22,20 @@ THE DEEP TIER (build_deep / verify_deep; the per-hour deep catalog, lib/catalog/
 attempt has the job's layout (<attempt>/transients/Run_<label>/, plus the searched frames <attempt>/Run_<label>/ and its rules
 record, linked). Its view also cuts the two records the deep check reads per frame and per decision (DEEP_RECORDS: frame noise,
 the table decisions naming a pulsar) and the headerless refusal files of refusals/ (DEEP_CUT_DIRS: the date is their third
-field). The views of an hour's attempts form a COLLECT ROOT (<view>/<label lower>_collect_<node>/attempts/<cell>_<S>_<att>, the
+field; refusals/COLUMNS.csv, which names their columns and holds no night, is linked: CUT_DIR_LINKED). The views of
+an hour's attempts form a COLLECT ROOT (<view>/<label lower>_collect_<node>/attempts/<cell>_<S>_<att>, the
 node's v110_products and parent_catalogs linked) with a search state naming them (<view>/_state/published_<S>.csv), which
 production's merge reads in place through P3S3_COLLECT_ROOTS and P3S3_STATE_DIR.
+
+A NIGHT VIEW HOLDS THE ATTEMPTS WITH A FRAME OF THE NIGHT (OPTB_CATALOG_PLAN item 2e, the night-pass gap): in mode
+'night' an attempt whose own run directory holds no frame of the night - no row of the night of its Stokes in its image
+table or in its frame-noise record (DEEP_FRAME_RECORDS; frame_stokes): an archived attempt the night was not appended
+to, an excluded cell-night, an append that ended before a frame - is left out of the view and of its state, and listed
+in night_view.json under `left_out` with the words NO_FRAME (the deep check refuses an attempt whose frame noise holds
+no row of its Stokes). Whether such a cell should have been searched stays with the deep omission and the search
+registers. An attempt with a row in either record stays in the view, and the check judges its frame. A night with no
+such attempt refuses (NoFrame). verify_deep reads both sides again: no left-out attempt holds a frame of the night,
+every viewed attempt's view holds one.
 
 Nothing here judges a row. build() refuses rather than guess: a record file without a `date` column, a row whose date is
 not a night or a window (YYYY-MM-DD or YYYY-MM-DDTnn), a record that spans lines, a candidate directory whose name
@@ -51,8 +62,12 @@ import time
 RECORDS = ('master_catalog.csv', 'v_deep_ledger.csv', 'v_deep_images.csv', 'search_table_record.csv')
 DEEP_RECORDS = RECORDS + ('frame_noise.csv', 'table_pulsar_decisions.csv')   # a deep attempt's run-directory records
 DEEP_CUT_DIRS = {'refusals': 2}                     # a deep attempt's headerless refusal files: the night is field index 2
+CUT_DIR_LINKED = ('COLUMNS.csv',)                   # in a cut directory: the refusal files' column names
+                                                    # (deep_search._refusal_columns), no row of a night: linked, not cut
 DEEP_NODE_LINKS = ('v110_products', 'parent_catalogs')   # a collect node's per-cell products the merge links (p3s3_merge.py)
 STATE = '_state'                                    # in a deep view: the search state naming its attempts
+DEEP_FRAME_RECORDS = ('v_deep_images.csv', 'frame_noise.csv')   # a deep attempt's frames: an image row or a frame noise
+NO_FRAME = 'no frame of the night'                  # the words of a deep attempt left out of a night view
 MODES = ('night', 'without')
 MANIFEST = 'night_view.json'
 _NIGHT = re.compile(r'^\d{4}-\d\d-\d\d$')
@@ -64,6 +79,14 @@ _LEFT_OUT = re.compile(r'(\.lock|\.tmp(\.\d+)?)$')                         # a l
 
 class ViewRefusal(RuntimeError):
     """The view cannot be built, or it is not what its jobs say."""
+
+
+class NoFrame(ViewRefusal):
+    """build_deep in mode 'night': no attempt given holds a frame of the night (``left_out``: {<cell>_<S>: attempt})."""
+
+    def __init__(self, msg, left_out):
+        super().__init__(msg)
+        self.left_out = left_out
 
 
 def _check(night, mode):
@@ -161,11 +184,15 @@ def _cut_headerless(src, dst, idx, night, mode):
 
 
 def _cut_dir(src, dst, idx, night, mode):
-    """Every file of a directory of headerless records cut (_cut_headerless); lock and temporary files left out."""
+    """Every file of a directory of headerless records cut (_cut_headerless); CUT_DIR_LINKED linked; lock and temporary
+    files left out."""
     os.makedirs(dst)
     out = [0, 0]
     for e in sorted(os.listdir(src)):
         if _LEFT_OUT.search(e) or not os.path.isfile(os.path.join(src, e)):
+            continue
+        if e in CUT_DIR_LINKED:
+            os.symlink(os.path.join(src, e), os.path.join(dst, e))
             continue
         n, k = _cut_headerless(os.path.join(src, e), os.path.join(dst, e), idx, night, mode)
         out = [out[0] + n, out[1] + k]
@@ -332,6 +359,10 @@ def _verify_job(job, v, name, label, night, mode, bad, records=RECORDS, cut_dirs
             for f_ in sorted(os.listdir(s)):
                 if _LEFT_OUT.search(f_) or not os.path.isfile(os.path.join(s, f_)):
                     continue
+                if f_ in CUT_DIR_LINKED:
+                    if not _is_link_to(os.path.join(d, f_), os.path.join(s, f_)):
+                        bad.append(f'{name}/{e}/{f_}: not a link to the job\'s')
+                    continue
                 try:
                     with open(os.path.join(s, f_), **_OPEN) as fh:
                         rows_s = [r for r in csv.reader(fh) if r]
@@ -387,13 +418,44 @@ def deep_attempt_view(dst, low, a):
     return os.path.join(dst, f'{low}_collect_{a["node"]}', 'attempts', f'{a["cell"]}_{a["stokes"]}_{a["att"]}')
 
 
+def frame_stokes(job, label, night):
+    """{record name: {Stokes}} of the rows of ``night`` in a job's DEEP_FRAME_RECORDS (its own run directory; an absent
+    record holds none): the Stokes the job holds a frame of the night of. REFUSES (ViewRefusal) a record read_record
+    cannot place or one without a `stokes` column."""
+    out = {}
+    for e in DEEP_FRAME_RECORDS:
+        p = os.path.join(run_dir(job, label), e)
+        if not os.path.isfile(p):
+            continue
+        hdr, rows = read_record(p)
+        cols = next(csv.reader([hdr]))
+        if 'stokes' not in cols:
+            raise ViewRefusal(f'{p}: no `stokes` column (columns {cols[:6]}...)')
+        i = cols.index('stokes')
+        out[e] = {r[i] if len(r) > i else '' for r in csv.reader([ln for d, ln in rows if d == night])}
+    return out
+
+
+def has_frame(job, label, night, stokes):
+    """Whether a job's own run directory holds a frame of ``night`` of ``stokes`` (frame_stokes)."""
+    return any(stokes in v for v in frame_stokes(job, label, night).values())
+
+
+def _left(a):
+    return dict(cell=a['cell'], stokes=a['stokes'], node=a['node'], att=a['att'], dir=os.path.abspath(a['dir']),
+                why=NO_FRAME)
+
+
 def build_deep(attempts, dst, label, night, mode='night'):
-    """The view of an hour's published deep attempts ([{cell, stokes, node, att, dir}], the shared resolver's) under ``dst``
-    (a new directory): each attempt cut to the night (build_job with DEEP_RECORDS and DEEP_CUT_DIRS), each node's
-    DEEP_NODE_LINKS linked from the collect node directory that holds the attempt, and the search state <dst>/_state/
-    published_<S>.csv naming the attempts (one row `cell,node,att` each). Writes <dst>/night_view.json; returns it. REFUSES an
-    attempt given twice for a (cell, Stokes), an attempt outside <root>/<label lower>_collect_<node>/attempts/, and two
-    attempts of one node from different collect roots."""
+    """The view of an hour's published deep attempts ([{cell, stokes, node, att, dir}], the shared resolver's) under
+    ``dst`` (a new directory): each attempt cut to the night (build_job with DEEP_RECORDS and DEEP_CUT_DIRS), each
+    node's DEEP_NODE_LINKS linked from the collect node directory that holds a viewed attempt, and the search state
+    <dst>/_state/ published_<S>.csv naming the viewed attempts (one row `cell,node,att` each). In mode 'night' an
+    attempt without a frame of the night (has_frame) is left out, and listed in the record's `left_out` ({<cell>_<S>:
+    {cell, stokes, node, att, dir, why}}, why NO_FRAME). Writes <dst>/night_view.json; returns it. REFUSES an attempt
+    given twice for a (cell, Stokes), an attempt outside <root>/<label lower>_collect_<node>/attempts/, two attempts of
+    one node from different collect roots, and (NoFrame, before anything is written) a night of which no attempt holds a
+    frame."""
     _check(night, mode)
     dst, low = os.path.abspath(dst), label.lower()
     if not attempts:
@@ -413,11 +475,22 @@ def build_deep(attempts, dst, label, night, mode='night'):
                               f'cannot name both')
     if os.path.lexists(dst):
         raise ViewRefusal(f'{dst} exists (a view is built once, in a new directory)')
+    left = {}
+    if mode == 'night':                                     # the night-pass gap (OPTB_CATALOG_PLAN 2e)
+        left = {f'{a["cell"]}_{a["stokes"]}': _left(a) for a in attempts
+                if not has_frame(a['dir'], label, night, a['stokes'])}
+        attempts = [a for a in attempts if f'{a["cell"]}_{a["stokes"]}' not in left]
+        if not attempts:
+            raise NoFrame(f'none of the {len(left)} attempts holds a frame of the night {night} ({NO_FRAME}: no row '
+                          f'of the night of its Stokes in {" or ".join(DEEP_FRAME_RECORDS)})', left)
     os.makedirs(dst)
     rec = {'kind': 'deep', 'night': night, 'mode': mode, 'label': label,
-           'utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'attempts': {}}
+           'utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'attempts': {}, 'left_out': left}
+    viewed_nodes = {a['node'] for a in attempts}
     try:
         for node, node_dir in sorted(nodes.items()):
+            if node not in viewed_nodes:
+                continue
             for e in DEEP_NODE_LINKS:
                 if os.path.isdir(os.path.join(node_dir, e)):
                     os.makedirs(os.path.join(dst, f'{low}_collect_{node}'), exist_ok=True)
@@ -448,7 +521,9 @@ def build_deep(attempts, dst, label, night, mode='night'):
 
 def verify_deep(dst):
     """The content test of a deep view (build_deep): (ok, record rows in the view, detail). Every attempt as _verify_job
-    judges a job (DEEP_RECORDS, DEEP_CUT_DIRS), and the state names exactly the viewed attempts."""
+    judges a job (DEEP_RECORDS, DEEP_CUT_DIRS), and the state names exactly the viewed attempts. In mode 'night' every
+    viewed attempt's view holds a frame of the night and every left-out attempt's own directory holds none (read again),
+    a left-out attempt is neither viewed nor in the view's tree; in mode 'without' nothing is left out."""
     dst = os.path.abspath(dst)
     try:
         with open(os.path.join(dst, MANIFEST)) as f:
@@ -457,9 +532,14 @@ def verify_deep(dst):
         _check(night, mode)
         if rec.get('kind') != 'deep':
             raise ValueError('not a deep view')
+        left = rec['left_out']
+        if not isinstance(left, dict):
+            raise ValueError('left_out is not an object')
     except (OSError, ValueError, KeyError, ViewRefusal) as e:
         return False, 0, f'{dst}: no readable deep {MANIFEST} ({e})'
     bad, nrows, nfiles, ncand = [], 0, 0, 0
+    if mode != 'night' and left:
+        bad.append(f'{len(left)} attempts left out in mode {mode}')
     for name, a in sorted(rec['attempts'].items()):
         try:
             nr, nf, nc = _verify_job(a['dir'], a['view'], name, label, night, mode, bad, DEEP_RECORDS, DEEP_CUT_DIRS)
@@ -467,6 +547,22 @@ def verify_deep(dst):
             bad.append(f'{name}: unreadable ({x})')
             continue
         nrows, nfiles, ncand = nrows + nr, nfiles + nf, ncand + nc
+        try:
+            if mode == 'night' and not has_frame(a['view'], label, night, a['stokes']):
+                bad.append(f'{name}: viewed without a frame of the night ({NO_FRAME})')
+        except (OSError, ViewRefusal) as x:
+            bad.append(f'{name}: frames unreadable ({x})')
+    low = label.lower()
+    for name, a in sorted(left.items()):
+        try:
+            if name in rec['attempts'] or name != f'{a["cell"]}_{a["stokes"]}' or a.get('why') != NO_FRAME:
+                bad.append(f'{name}: left out, and viewed or misnamed')
+            elif os.path.lexists(deep_attempt_view(dst, low, a)):
+                bad.append(f'{name}: left out, and in the view\'s tree')
+            elif has_frame(a['dir'], label, night, a['stokes']):
+                bad.append(f'{name}: left out ({NO_FRAME}), and its directory holds a frame of the night now')
+        except (OSError, KeyError, TypeError, AttributeError, ViewRefusal) as x:
+            bad.append(f'{name}: left out, unreadable ({type(x).__name__}: {x})')
     for st in ('V', 'I'):
         try:
             with open(os.path.join(dst, STATE, f'published_{st}.csv')) as f:
@@ -478,8 +574,8 @@ def verify_deep(dst):
         if got != want:
             bad.append(f'state {st}: {len(got)} rows, {len(want)} viewed attempts')
     detail = (f'{len(rec["attempts"])} attempts, {"the night" if mode == "night" else "every night except"} {night}: {nfiles} '
-              f'record files with {nrows} rows, {ncand} candidate directories' + (f'; {len(bad)} defects, e.g. {bad[:3]}' if bad
-                                                                                  else ''))
+              f'record files with {nrows} rows, {ncand} candidate directories; {len(left)} left out ({NO_FRAME})'
+              + (f'; {len(bad)} defects, e.g. {bad[:3]}' if bad else ''))
     return not bad, nrows, detail
 
 
