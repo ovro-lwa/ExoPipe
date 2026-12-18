@@ -454,12 +454,25 @@ def _view(run, u, st, out, cfg):
         except (OSError, ValueError) as e:
             u.refuse(f'--resume: the view {view} holds no record of its refused cells ({refused_p}: {type(e).__name__}) - '
                      f'give the item an empty night directory')
+        with open(os.path.join(view, NV.MANIFEST)) as f:
+            man = json.load(f)
+        left = man['left_out']
+        # the hour resolved again: a view is reused only for the attempts it was built from, viewed or left out (an
+        # attempt published since, e.g. one holding the night of a cell left out, would otherwise lose its rows)
+        was = {(a['cell'], a['stokes']): os.path.abspath(a['dir'])
+               for a in list(man['attempts'].values()) + list(left.values())}
+        refused_cells = {c for c, _w in gone}
+        now = {(a['cell'], a['stokes']): os.path.abspath(a['dir']) for a in hour_attempts(label, lst, cfg)
+               if a['cell'] not in refused_cells}
+        if now != was:
+            diff = [(k, was.get(k), now.get(k)) for k in sorted(set(now) | set(was)) if now.get(k) != was.get(k)]
+            u.refuse(f'--resume: {len(diff)} (cell, Stokes) of {lst} resolve now to attempts other than those the '
+                     f'view {view} was built from, viewed or left out ((cell, Stokes), then, now: {diff[:2]}) - give '
+                     f'the item an empty night directory')
         for cell, why_ in gone:                  # the view's D-I11 cell refusals, recorded again by this attempt
             u.refuse_item(os.path.join(cfg.paths.COADD_SB_ROOT, cell), why_, gate='D-I11')
         u.meta['cells_refused'] = [c for c, _w in gone]
         u.note(f'--resume: the view {view} reused (content test PASS: {detail})')
-        with open(os.path.join(view, NV.MANIFEST)) as f:
-            left = json.load(f)['left_out']
     else:
         atts = hour_attempts(label, lst, cfg)
         if not atts:

@@ -53,6 +53,11 @@ group rule with the served localization's estimator - are the real functions.
       frame_noise.csv; a gate_population.csv its overlay does not hold), an adoption with no night of the attempt's
       Stokes (archived or appended), an 'adopted' attempt without its adoption.json; the B-02 unit inputs
       (deep_chain._b02_inputs) hold the overlay's records.
+  (7) a night pass's left-out attempts (option B, OPTB_CATALOG_PLAN 2e; CC.LEFT_OUT_ATTEMPTS): every published attempt
+      of the hour is judged, viewed or left out - a left-out attempt's refusal rows of the night (a lifted
+      data_decisions exclusion; an I noise refusal today's qa3 values do not make) are refused as a viewed attempt's,
+      the same rows kept by today's rules pass, its rows of other nights are not judged, its rules record is; through
+      the command line (--left-out=); the file's refusals (unreadable, columns, nights).
 Run: python tests/test_conform_check.py
 """
 import csv
@@ -1319,6 +1324,188 @@ def test_mode():
                                                   'PR_V_05h', 'XR_05h')))
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# (7) a night pass's left-out attempts
+# ---------------------------------------------------------------------------------------------------------------------
+
+def left_run(name, edit, night, excluded=(), qa3=None, cli=False, st='I'):
+    """A clean run of the other Stokes (its attempt viewed) and the cell's ``st`` attempt left out of the night view
+    (no frame of ``night``: its frame, frame noise and ledger rows of it removed), ``edit`` applied to the left-out
+    attempt; the check given it. (passed, findings, result or exit, the report's (Stokes, date) rows)."""
+    r = fresh(name, stokes=('V',) if st == 'I' else ('I',))
+    if qa3:
+        r.qa3.update(qa3)
+    a = Attempt(r, st).build()
+    a.ledger = [x for x in a.ledger if x['date'] != night]
+    a.fnoise = [x for x in a.fnoise if x['date'] != night]
+    a.headers.pop(night, None)
+    edit(a)
+    r.write()
+    a.write()
+    r.excluded = set(excluded)
+    lo = os.path.join(r.root, CC.LEFT_OUT_ATTEMPTS)
+    CC.write_left_out(lo, [dict(cell=CELL, stokes=st, node='x', att='20261016T000000', dir=a.A)], night)
+    CC._deps = deps(r)
+    CC.cell_base = lambda cell, roots_csv=None: r.base
+    stage_record(r)
+    rep = os.path.join(r.U, CC.CHECK_REPORT)
+    try:
+        if cli:
+            CC.main(['check', r.U, r.man, LABEL, r.merged, os.path.join(r.U, CC.PULSAR_RECORD),
+                     os.path.join(r.U, CC.PULSAR_REMOVED), f'--left-out={lo}'])
+            res = None
+        else:
+            res = CC.check(r.U, r.man, LABEL, merged=r.merged, left_out=lo, **QUIET)
+        return True, set(), res, []
+    except SystemExit as e:
+        rows = CC._rows(rep) if os.path.exists(rep) else []
+        return (False, {(x['direction'], x['rule']) for x in rows}, getattr(e, 'reason', None) or str(e),
+                sorted((x['stokes'], x['date']) for x in rows))
+
+
+def test_left_out():
+    night = NIGHTS[4]
+    left = '2024-12-24'                     # a night of the cell no attempt searched (left out as excluded)
+
+    def other_nights(a):                    # refusal rows of other nights that today's rules would not make: not judged
+        a.ddrop.append([LST, SC, '2024-12-25', 'A1'])           # a night unsearched, not excluded
+        a.sanity_i.append([LST, SC, NIGHTS[2], '502.0', '503.0', 'A1'])
+        a.sanity_v.append([LST, SC, NIGHTS[2], '10.0', '11.0', 'A1'])
+        a.day_ref.append([LST, SC, NIGHTS[1], a.st, 'daytime: Sun 1.0 to 6.3 deg over the frame', 'A1'])
+        a.day_ref.append([LST, SC, '2024-12-26', a.st, 'daytime: Sun 1.0 to 6.3 deg over the frame', 'A1'])  # no frame
+    for st in ('I', 'V'):
+        ok, f, res, rows = left_run(f'lo_clean_{st}', other_nights, night, st=st)
+        check(f"left out: a {st} attempt without a frame of the night, its refusal rows of other nights (a lifted "
+              "exclusion, noise refusals today's rules do not make, daytime refusals - one of a frame the daytime "
+              "gate admits today, one of no frame) not judged - passes, the left-out attempt counted",
+              ok and res['left_out'] == 1 and res['attempts'] == 1, (ok, sorted(f), res))
+
+    def lifted(a):
+        a.ddrop.append([LST, SC, left, 'A1'])
+    ok, f, res, rows = left_run('lo_dd', lifted, left)
+    check("left out: the night left out as excluded by data_decisions, admitted now (the exclusion lifted) - refused "
+          "with ('b', 'excluded') for the left-out attempt's Stokes and the night, nothing else",
+          not ok and f == {('b', 'excluded')} and rows == [('I', left)], (ok, sorted(f), res, rows))
+    ok, f, res, rows = left_run('lo_dd_kept', lifted, left, excluded={left})
+    check('left out: the night left out as excluded by data_decisions, excluded still - passes', ok,
+          (ok, sorted(f), res))
+    ok, f, res, rows = left_run('lo_dd_cli', lifted, left, cli=True)
+    check("left out, through the command line (--left-out=): the lifted exclusion refused the same",
+          not ok and f == {('b', 'excluded')} and rows == [('I', left)], (ok, sorted(f), res, rows))
+
+    def i_refused(a):
+        a.sanity_i.append([LST, SC, night, '502.0', '503.0', 'A1'])
+    ok, f, res, rows = left_run('lo_inoise', i_refused, night)
+    check("left out: an I noise refusal of the night that today's qa3 values do not make - refused with ('b', 'noise') "
+          "for the night, nothing else", not ok and f == {('b', 'noise')} and rows == [('I', night)],
+          (ok, sorted(f), res, rows))
+    ok, f, res, rows = left_run('lo_inoise_kept', i_refused, night, qa3={night: 2000.0})
+    check("left out: an I noise refusal of the night that today's qa3 values make - passes", ok, (ok, sorted(f), res))
+    def v_refused(a):
+        a.sanity_v.append([LST, SC, night, '10.0', '11.0', 'A1'])
+    ok, f, res, rows = left_run('lo_vnoise', v_refused, night, st='V')
+    check("left out: a V noise refusal of the night with no frame noise row of it - refused with ('b', 'noise') "
+          "for the night, nothing else", not ok and f == {('b', 'noise')} and rows == [('V', night)],
+          (ok, sorted(f), res, rows))
+    def v_refused_noisy(a):                 # judged with the attempt's own frame noise row of the night
+        v_refused(a)
+        x = dict(next(r for r in a.fnoise if r['stokes'] == 'V'), date=night, admitted='0')
+        x['noise_jy'] = repr(float(x['vsanmed_jy']) * 3.5)
+        a.fnoise.append(x)
+    ok, f, res, rows = left_run('lo_vnoise_kept', v_refused_noisy, night, st='V')
+    check("left out: a V noise refusal of the night its own frame noise row makes (noise 3.5 x the V median) - passes",
+          ok, (ok, sorted(f), res))
+
+    def no_rules(a):
+        a.rules = {}
+    ok, f, res, rows = left_run('lo_rules', no_rules, night)
+    check('left out: a left-out attempt not searched under the in-search rules - refused before any row, naming it',
+          not ok and not f and 'neither searched under' in str(res), (ok, sorted(f), res))
+
+    # the file's refusals
+    d = os.path.join(T, 'lo_files')
+    os.makedirs(d, exist_ok=True)
+    p = os.path.join(d, CC.LEFT_OUT_ATTEMPTS)
+    att = dict(cell=CELL, stokes='I', node='x', att='a', dir='/nonexistent')
+    CC.write_left_out(p, [], night)
+    check('left out: a header-only file - no attempt, no night', CC.read_left_out(p, LABEL) == ([], None))
+
+    def refusal(fn):
+        try:
+            fn()
+        except SystemExit as e:
+            return getattr(e, 'reason', None) or str(e)
+        return None
+    why = refusal(lambda: CC.read_left_out(os.path.join(d, 'absent.csv'), LABEL))
+    check('left out: an unreadable file refused', why and 'unreadable' in why, why)
+    wcsv(p, [c for c in CC.LEFT_OUT_COLS if c != 'night'], [att])
+    why = refusal(lambda: CC.read_left_out(p, LABEL))
+    check("left out: a file without the column 'night' refused, naming it", why and "['night']" in why, why)
+    wcsv(p, CC.LEFT_OUT_COLS, [dict(att, night=night), dict(att, stokes='V', night=NIGHTS[0])])
+    why = refusal(lambda: CC.read_left_out(p, LABEL))
+    check('left out: rows of two nights refused', why and 'one night' in why, why)
+    wcsv(p, CC.LEFT_OUT_COLS, [dict(att, night='2024-12')])
+    why = refusal(lambda: CC.read_left_out(p, LABEL))
+    check('left out: a night not of the form YYYY-MM-DD refused', why and 'one night' in why, why)
+    for argv in (['pulsars', 'u', 'm', LABEL, f'--left-out={p}'], ['check', 'u', 'm', LABEL, 'c', f'--left-out={p}',
+                                                                   f'--left-out={p}']):
+        why = refusal(lambda: CC.main(argv))
+        check(f'left out: the command line refuses {argv[0]} with {argv.count(f"--left-out={p}")} --left-out',
+              why and 'usage' in why, why)
+
+    # the chain (deep_chain): a night pass writes its view's left-out attempts for the check and names their records
+    # among the unit's inputs; any other pass writes none
+    from exopipe.phase3.lib.catalog import deep_chain as D
+    from exopipe.phase3.lib.catalog import night_view as NV
+    r = fresh('lo_chain')
+    a = Attempt(r, 'I').build()
+    r.write()
+    a.write()
+    view = os.path.join(r.root, 'view')
+    os.makedirs(view)
+    lo = dict(cell=CELL, stokes='I', node='x', att='20261016T000000', dir=a.A, why=NV.NO_FRAME)
+    with open(os.path.join(view, NV.MANIFEST), 'w') as fh:
+        json.dump({'kind': 'deep', 'night': night, 'left_out': {f'{CELL}_I': lo}}, fh)
+    me = types.SimpleNamespace(night=night, view_root=view, U=r.U, label=LABEL)
+    path = D.DeepRun.left_out_attempts(me)
+    got = CC._rows(path)
+    check('the chain: a night pass writes its view\'s left-out attempts with the night (CC.LEFT_OUT_ATTEMPTS in the '
+          'run directory)', path == os.path.join(r.U, CC.LEFT_OUT_ATTEMPTS)
+          and got == [dict(cell=CELL, stokes='I', node='x', att='20261016T000000', dir=a.A, night=night)], got)
+    check('the chain: any other pass writes none', D.DeepRun.left_out_attempts(
+        types.SimpleNamespace(night=None, view_root=None, U=r.U, label=LABEL)) is None)
+    with open(os.path.join(view, NV.MANIFEST), 'w') as fh:
+        json.dump({'kind': 'deep', 'night': night}, fh)
+    try:
+        D.DeepRun.left_out_attempts(me)
+        why = None
+    except D.Refusal as e:
+        why = str(e)
+    check('the chain: a view without its left_out refuses', why and 'no readable left_out' in why, why)
+    stub = os.path.join(r.root, 'stub.csv')
+    open(stub, 'w').write('x\n')
+    seen = []
+    from exopipe.phase3.lib.search import parent_curve_table as PCT
+    keep = PCT.PATH
+    PCT.PATH = stub
+    try:
+        D.DeepRun._b02_inputs(types.SimpleNamespace(cfg=types.SimpleNamespace(
+            catalog=types.SimpleNamespace(SOLAR_AUDIT=stub, PULSARS_CSV=stub, DEEP_ROOTS_CSV=stub),
+            paths=types.SimpleNamespace(DATA_DECISIONS=stub)), label=LABEL),
+            types.SimpleNamespace(add_input=seen.append, refuse=None), r.man, path)
+    finally:
+        PCT.PATH = keep
+    check("the chain: the unit's inputs hold the left-out attempts' file and records (their refusal files)",
+          path in seen and os.path.join(a.rd, RR.FRAME_NOISE) in seen and os.path.join(a.A, RR.RULES_RECORD) in seen,
+          sorted(seen))
+    src = open(os.path.join(REPO, 'exopipe', 'phase3', 'lib', 'catalog', 'deep_chain.py')).read()
+    body = src[src.index('    def st_conform('):src.index('    def st_fitpos(')]
+    check('the chain: the conform stage passes the left-out attempts to the check (--left-out=) and among its inputs',
+          "left = self.left_out_attempts()" in body and "self._b02_inputs(u, pc[CC.MERGED_ATTEMPTS], left)" in body
+          and "+ ([f'--left-out={left}'] if left else [])" in body
+          and body.index('left = self.left_out_attempts()') < body.index("[f'--left-out={left}']"))
+
+
 def _raises(fn):
     try:
         fn()
@@ -1343,6 +1530,7 @@ def main():
         test_pulsar_stage()
         test_pulsar_stage_per_epoch()
         test_adopted()
+        test_left_out()
         test_chain_pieces()
     finally:
         CC._deps, CC.cell_base, RR.pulsar_positions, CFG.search_run.ADOPT_ROOT = keep

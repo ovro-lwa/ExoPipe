@@ -74,7 +74,8 @@ _NIGHT = re.compile(r'^\d{4}-\d\d-\d\d$')
 _WINDOW = re.compile(r'^(\d{4}-\d\d-\d\d)(T\d\d)?$')
 _CAND = re.compile(r'^[A-Za-z0-9]+_\d\dh_(\d{4}-\d\d-\d\d)(T\d\d)?_[A-Za-z0-9]+_\d+$')
 _OPEN = dict(newline='', encoding='utf-8', errors='surrogateescape')     # a kept row is written back byte for byte
-_LEFT_OUT = re.compile(r'(\.lock|\.tmp(\.\d+)?)$')                         # a lock, a writer's temporary file
+_LEFT_OUT = re.compile(r'(\.lock|\.tmp(\.\d+)?|\.part\d+)$')     # a lock, a writer's temporary file (a crashed
+#                                                             deep_search._refusal_columns: COLUMNS.csv.part<pid>)
 
 
 class ViewRefusal(RuntimeError):

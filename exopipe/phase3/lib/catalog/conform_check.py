@@ -67,6 +67,7 @@ import csv
 import json
 import math
 import os
+import re
 import shutil
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -96,6 +97,11 @@ PULSAR_EVIDENCE = 'pulsar_evidence.csv'
 EVIDENCE_COLS = ['cand_id', 'lst', 'band', 'stokes', 'date', 'ra', 'dec', 'snr', 'beam_deg', 'day', 'sig_arcsec', 'note_pulsar',
                  'rules_version']
 MERGED_ATTEMPTS = 'merged_attempts.csv'           # the attempts the merge merged (deep_chain writes it in the pulsars stage)
+# THE LEFT-OUT ATTEMPTS of a night pass (option B, OPTB_CATALOG_PLAN 2e): the published attempts of the hour its night
+# view left out (no frame of the night, night_view.build_deep), each with the night; the check judges their refusal
+# rows of the night as it judges a viewed attempt's (deep_chain writes it in the conform stage of a night pass)
+LEFT_OUT_ATTEMPTS = 'conform_left_out_attempts.csv'
+LEFT_OUT_COLS = ['cell', 'stokes', 'node', 'att', 'dir', 'night']
 RESTORED_TAG = 'R'                                # <S>R_<lst>_<date>_<band>_<n>: a restored row (VM_: a v110 re-admission)
 OVERRIDES_ENV = 'EXOPIPE3_CONFORM_CHECK_OVERRIDES'   # the chain's config overrides, for the module child
 B02_VETOES = ('elevation', 'jupiter-track', 'table', 'row-line')   # the search's removal rules a ledger row names
@@ -320,6 +326,31 @@ def _overlay_paths_held(d):
         out += [os.path.relpath(p, d) for p in [os.path.join(rd, n) for n in (RR.FRAME_NOISE, GP.FILE, RR.TABLE_PULSAR)]
                 + sorted(glob.glob(os.path.join(rd, 'refusals', '*_datadecisions_excluded.csv'))) if os.path.lexists(p)]
     return out
+
+
+def write_left_out(path, atts, night):
+    """Write LEFT_OUT_ATTEMPTS at ``path``: each attempt {cell, stokes, node, att, dir} with ``night``."""
+    _write(path, LEFT_OUT_COLS, [dict(cell=a['cell'], stokes=a['stokes'], node=a['node'], att=a['att'], dir=a['dir'],
+                                      night=night) for a in atts])
+
+
+def read_left_out(path, label):
+    """(attempts() of LEFT_OUT_ATTEMPTS at ``path``, the night); REFUSES a file without the columns, a row without a
+    night of the form YYYY-MM-DD or rows of two nights. An empty file: ([], None)."""
+    try:
+        with open(path, newline='') as fh:
+            rd = csv.DictReader(fh)
+            rows, cols = list(rd), rd.fieldnames or []
+    except OSError as e:
+        raise Refused(f'conform check: the left-out attempts {path} are unreadable ({e})')
+    if set(LEFT_OUT_COLS) - set(cols):
+        raise Refused(f'conform check: the left-out attempts {path} lack the columns '
+                      f'{sorted(set(LEFT_OUT_COLS) - set(cols))}')
+    nights = {r['night'] for r in rows}
+    if len(nights) > 1 or not all(re.match(r'^\d{4}-\d\d-\d\d$', n) for n in nights):
+        raise Refused(f'conform check: the left-out attempts {path} name the nights {sorted(nights)[:3]}: one night '
+                      f'pass, one night')
+    return attempts(path, label), (nights.pop() if nights else None)
 
 
 def rules_findings(atts):
@@ -760,9 +791,13 @@ def pulsars(U, manifest, label, catalog_dir=None, out=print, evidence=None, nigh
 # the check (step 2)
 # ---------------------------------------------------------------------------------------------------------------------
 
-def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_record=None, pulsar_removed=None):
+def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_record=None, pulsar_removed=None,
+          left_out=None):
     """The check (module docstring). Returns its counts; REFUSES (exit 2) on any finding. ``pulsar_record`` /
-    ``pulsar_removed``: the pulsar stage's recorded copies (the chain passes them; default <catalog dir>/PULSAR_*)."""
+    ``pulsar_removed``: the pulsar stage's recorded copies (the chain passes them; default <catalog dir>/PULSAR_*).
+    ``left_out``: a night pass's LEFT_OUT_ATTEMPTS (read_left_out) - every published attempt of the hour is judged,
+    viewed or left out: a left-out attempt's refusal rows of the night as a viewed attempt's (judge_refusals; its rules
+    record as every attempt's)."""
     D = _deps()
     G, PCT, excluded = D['G'], D['PCT'], D['excluded']
     c, sd = CFG.catalog_conform, CFG.search_detect
@@ -771,7 +806,8 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
     atts = attempts(manifest, label)
     if not atts:
         raise Refused(f'conform check: no attempt in {manifest}')
-    bad = rules_findings(atts)
+    left, left_night = read_left_out(left_out, label) if left_out else ([], None)
+    bad = rules_findings(atts + left)
     if bad:
         raise Refused(f'conform check: {len(bad)} attempt(s) neither searched under the once-in-search rules nor '
                       f'adopted (adopt an archived attempt: {_adopt_stage()}; or publish with '
@@ -808,14 +844,71 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                          words=words))
 
     finals, notes, n_ledger, bases, inoise, tracks = collections.defaultdict(list), {}, 0, {}, {}, {}
-    for a in atts:                          # one attempt at a time: its frames, then its ledger rows
+
+    def cell_of(a):                         # the attempt's coadd root and its I noise verdicts, once per cell
         l, b, st = a['lst'], a['scope'], a['stokes']
-        frames = Frames([a], label)
         base = bases[a['cell']] = bases[a['cell']] if a['cell'] in bases else cell_base(a['cell'])
         if base is None:
             record('roots', l, b, st, f'{a["cell"]} is not in {CFG.catalog.DEEP_ROOTS_CSV}: its weights.csv cannot be read')
         if base not in inoise:
             inoise[base] = i_noise_refused(base, b) if base else None
+        return base
+
+    def frame_times(a, frames, dates):      # {(S, lst, scope, date): frame times} of the attempt's frames of ``dates``
+        ft = {}
+        for d in dates:
+            fr = frames.get(a['stokes'], a['lst'], a['scope'], d)
+            if 'error' in fr:
+                record('frame', a['lst'], a['scope'], a['stokes'],
+                       f'search frame {fr["path"]} unreadable: {fr["error"]}', d)
+            else:
+                ft[(a['stokes'], a['lst'], a['scope'], d)] = fr['times']
+        return ft
+
+    def day_refused(a):                     # {date: words} of the attempt's daytime refusal rows of its Stokes
+        p = os.path.join(a['rd'], 'refusals', f'{a["lst"]}_{a["scope"]}_daytime_excluded.csv')
+        return {r[2]: r[4] for r in _headerless(p) if len(r) > 4 and r[3] == a['stokes']}
+
+    def judge_refusals(a, fn, day_ref, ft, day, base, night=None):
+        """Direction b on the attempt's refusal rows (of ``night`` alone when given: a night pass's left-out attempt,
+        whose ``day_ref`` the caller cuts to the night, its frames read for it alone): each refusal the daytime gate,
+        data_decisions or a noise rule made that it does not make today."""
+        l, b, st = a['lst'], a['scope'], a['stokes']
+        ref = os.path.join(a['rd'], 'refusals')
+        mine = (lambda d: d == night) if night else (lambda d: True)
+        for d, why in sorted(day_ref.items()):
+            k = (st, l, b, d)
+            if k in ft and not day.get(k):
+                finding('b', 'daytime', dict(lst=l, scope=b, stokes=st, date=d),
+                        f'refused as {why!r}; today the daytime gate admits the frame')
+        taken = {r['date'] for r in fn}     # nights the attempt built a frame of, whatever a per-Stokes gate decided
+        ddx = _rec(a, os.path.join('refusals', f'{l}_{b}_datadecisions_excluded.csv'))
+        for d in sorted({r[2] for r in _headerless(ddx) if len(r) > 2}):
+            if mine(d) and not excluded(l, b, d) and d not in taken:   # left out as excluded, admitted now, no frame
+                finding('b', 'excluded', dict(lst=l, scope=b, stokes=st, date=d),
+                        'left out by the search as excluded by data_decisions; data_decisions admits it now and the '
+                        'attempt holds no frame of it - an append to the attempt takes it up (an archived attempt is '
+                        f'adopted first: {_adopt_stage()}), or a re-search of the cell (--fresh) when its adoption '
+                        'refuses (when the master holds no record of the night, the '
+                        "master membership gate refuses the cell's whole search, every night and both Stokes, as "
+                        "ABSENT until the cell's masters are rebuilt)")
+        for r in _headerless(os.path.join(ref, f'{l}_{b}_sanity_V_excluded.csv')) if st == 'V' else ():
+            if not mine(r[2]):
+                continue
+            fnr = next((x for x in fn if x['date'] == r[2]), None)
+            if fnr is None or not fnr['vsanmed_jy'] or not (float(fnr['noise_jy'] or 0)
+                                                           > float(fnr['vsanity_x']) * float(fnr['vsanmed_jy'])):
+                finding('b', 'noise', dict(lst=l, scope=b, stokes='V', date=r[2]),
+                        'refused by the V noise rule; its recorded noise and median do not refuse it')
+        for r in _headerless(os.path.join(ref, f'{l}_{b}_sanity_I_excluded.csv')) if st == 'I' else ():
+            if mine(r[2]) and not (inoise.get(base) and r[2] in inoise[base]):
+                finding('b', 'noise', dict(lst=l, scope=b, stokes='I', date=r[2]),
+                        'refused by the I noise rule; today\'s qa3 values do not refuse it')
+
+    for a in atts:                          # one attempt at a time: its frames, then its ledger rows
+        l, b, st = a['lst'], a['scope'], a['stokes']
+        frames = Frames([a], label)
+        base = cell_of(a)
         if (l, b) not in tracks:
             skipped = []
             tracks[(l, b)] = RR.jupiter_track(l, os.path.join(base, 'coadd_final', 'weights.csv') if base else None,
@@ -829,20 +922,14 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
         if not fn:
             record('frame noise', l, b, st, f'{fnp}: no {st} row - the search recorded no frame')
         ref = os.path.join(a['rd'], 'refusals')
-        day_ref = {r[2]: r[4] for r in _headerless(os.path.join(ref, f'{l}_{b}_daytime_excluded.csv')) if len(r) > 4 and r[3] == st}
+        day_ref = day_refused(a)
         xref = {r[2] for r in _headerless(os.path.join(ref, f'{l}_{b}_extraction_{st}_excluded.csv')) if len(r) > 2}
         searched = [r for r in fn if r['admitted'] == '1' and r['date'] not in xref]   # extraction refused: not searched
         ledger = [r for r in _ledger(a) if r['final'] == '1' or _veto(r) or r.get('veto_reason') == 'v110:marginal']
         n_ledger += len(ledger)
         frames.prefetch({(st, l, b, r['date']) for r in searched} | {(st, l, b, d) for d in day_ref}
                         | {(st, l, b, r['date']) for r in ledger})
-        ft = {}
-        for d in {r['date'] for r in searched} | set(day_ref):
-            fr = frames.get(st, l, b, d)
-            if 'error' in fr:
-                record('frame', l, b, st, f'search frame {fr["path"]} unreadable: {fr["error"]}', d)
-            else:
-                ft[(st, l, b, d)] = fr['times']
+        ft = frame_times(a, frames, {r['date'] for r in searched} | set(day_ref))
         day = RR.daytime_verdicts(ft, quar)
         noise = {}
         for r in fn:
@@ -861,31 +948,7 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
             if st == 'I' and inoise.get(base) and r['date'] in inoise[base]:
                 v, m = inoise[base][r['date']]
                 finding('a', 'noise', row, f'searched I frame: qa3 rms {v:.1f} mJy > {sd.SANITY_X:g} x the cell median {m:.1f}')
-        for d, why in sorted(day_ref.items()):
-            k = (st, l, b, d)
-            if k in ft and not day.get(k):
-                finding('b', 'daytime', dict(lst=l, scope=b, stokes=st, date=d), f'refused as {why!r}; today the daytime gate '
-                                                                                 f'admits the frame')
-        taken = {r['date'] for r in fn}     # nights the attempt built a frame of, whatever a per-Stokes gate then decided
-        ddx = _rec(a, os.path.join('refusals', f'{l}_{b}_datadecisions_excluded.csv'))
-        for d in sorted({r[2] for r in _headerless(ddx) if len(r) > 2}):
-            if not excluded(l, b, d) and d not in taken:   # left out as excluded, admitted now, and no frame of it
-                finding('b', 'excluded', dict(lst=l, scope=b, stokes=st, date=d),
-                        'left out by the search as excluded by data_decisions; data_decisions admits it now and the attempt '
-                        'holds no frame of it - an append to the attempt takes it up (an archived attempt is adopted '
-                        f'first: {_adopt_stage()}), or a re-search of the cell (--fresh) when its adoption refuses '
-                        '(when the master holds no record of the night, the '
-                        "master membership gate refuses the cell's whole search, every night and both Stokes, as ABSENT "
-                        "until the cell's masters are rebuilt)")
-        for r in _headerless(os.path.join(ref, f'{l}_{b}_sanity_V_excluded.csv')) if st == 'V' else ():
-            fnr = next((x for x in fn if x['date'] == r[2]), None)
-            if fnr is None or not fnr['vsanmed_jy'] or not (float(fnr['noise_jy'] or 0) > float(fnr['vsanity_x']) * float(fnr['vsanmed_jy'])):
-                finding('b', 'noise', dict(lst=l, scope=b, stokes='V', date=r[2]), 'refused by the V noise rule; its recorded '
-                                                                                   'noise and median do not refuse it')
-        for r in _headerless(os.path.join(ref, f'{l}_{b}_sanity_I_excluded.csv')) if st == 'I' else ():
-            if not (inoise.get(base) and r[2] in inoise[base]):
-                finding('b', 'noise', dict(lst=l, scope=b, stokes='I', date=r[2]), 'refused by the I noise rule; today\'s '
-                                                                                   'qa3 values do not refuse it')
+        judge_refusals(a, fn, day_ref, ft, day, base)
         # ---- candidate level: each ledger row through the search's rules in its order
         today, P, E = {}, {}, {}
         for r in ledger:
@@ -957,6 +1020,14 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                     finding('b', _veto(r), r, f'removed by {r["veto_reason"]!r}; today that rule and the ones before it keep '
                                               f'it (it would reach the search\'s later gates)', pos)
 
+    for a in left:                          # a night pass's left-out attempts: their refusal rows of the night, judged
+        base = cell_of(a)                   # as a viewed attempt's (the frames of those rows from their own directory)
+        fn = [r for r in _rows(_rec(a, RR.FRAME_NOISE)) if r['stokes'] == a['stokes'] and r['lst'] == a['lst']
+              and r['scope'] == a['scope']]
+        day_ref = {d: w for d, w in day_refused(a).items() if d == left_night}
+        ft = frame_times(a, Frames([a], label), set(day_ref))
+        judge_refusals(a, fn, day_ref, ft, RR.daytime_verdicts(ft, quar), base, night=left_night)
+
     # ---- catalog level: duplicates, exclusions, backing (one catalog row per final, the pulsar stage's record apart)
     seen, groups = set(), collections.defaultdict(list)
     for i, r in enumerate(raw):
@@ -1025,17 +1096,23 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
           f'CONFORM_AXIS_UNDER_RULE=second_gate) as the second gate removed {len(second)}'
           if szr['rule'] == 'envelope' and SZ.conform_axis_step(szr) else '')
     out(f'conform check: {len(raw)} rows, every removal rule re-evaluated in both directions ({n_ledger} ledger rows, '
-        f'{len(atts)} attempts): ' + ('nothing removed, nothing missed' if not second else 'nothing missed, nothing removed but '
+        f'{len(atts)} attempts' + (f'; the refusal rows of the night of {len(left)} left-out attempts' if left else '')
+        + '): ' + ('nothing removed, nothing missed' if not second else 'nothing missed, nothing removed but '
                                       'by the second gate') + f' -> {len(kept)} conformant (the pulsar stage restored '
         f'{len(p_restored)}, removed {len(p_removed)}{sg})', flush=True)
-    return dict(raw=len(raw), kept=len(kept), ledger=n_ledger, attempts=len(atts), second_gate=len(second))
+    return dict(raw=len(raw), kept=len(kept), ledger=n_ledger, attempts=len(atts), second_gate=len(second),
+                left_out=len(left))
 
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if not ((len(argv) in (4, 6) and argv[0] == 'pulsars') or (len(argv) in (5, 7) and argv[0] == 'check')):
+    opt = [a for a in argv if a.startswith('--left-out=')]
+    argv = [a for a in argv if not a.startswith('--left-out=')]
+    if not ((len(argv) in (4, 6) and argv[0] == 'pulsars' and not opt)
+            or (len(argv) in (5, 7) and argv[0] == 'check' and len(opt) <= 1)):
         raise SystemExit('usage: conform_check pulsars <run dir> <merged attempts> <label> [<frozen evidence> <night>] | '
-                         'check <run dir> <merged attempts> <label> <merged catalogue> [<pulsar record> <pulsar removed>]')
+                         'check <run dir> <merged attempts> <label> <merged catalogue> [<pulsar record> '
+                         '<pulsar removed>] [--left-out=<a night pass\'s LEFT_OUT_ATTEMPTS>]')
     from exopipe.phase3.core import env
     env.legacy()
     n = apply_forwarded(os.environ.get(OVERRIDES_ENV, ''))
@@ -1045,7 +1122,8 @@ def main(argv=None):
         pulsars(argv[1], argv[2], argv[3], evidence=argv[4] if len(argv) == 6 else None, night=argv[5] if len(argv) == 6 else None)
     else:
         check(argv[1], argv[2], argv[3], merged=argv[4], pulsar_record=argv[5] if len(argv) == 7 else None,
-              pulsar_removed=argv[6] if len(argv) == 7 else None)
+              pulsar_removed=argv[6] if len(argv) == 7 else None,
+              left_out=opt[0][len('--left-out='):] if opt else None)
 
 
 if __name__ == '__main__':
