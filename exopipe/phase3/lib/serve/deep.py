@@ -391,7 +391,7 @@ def switch_stage(run, plan, state):
             # the served-removals gate (OPTB_CATALOG_PLAN 2c): a served row or source the snapshot no longer serves
             # refuses the seal unless catalog_conform.APPROVED_SERVED_REMOVALS names it
             cur = versions.served(plan.U)
-            removals = SR.gate(cur.run if cur else None, _C().APPROVED_SERVED_REMOVALS)
+            removals = SR.gate(plan.U, cur.run if cur else None, _C().APPROVED_SERVED_REMOVALS)
             rec = versions.seal(v, required=SB.seal_required(plan, state, v.run),
                                 checks=[('page_index_current', SB.index_check), ('served_removals_approved', removals)],
                                 note=_note(u), forbid=[versions.work_path(plan.U)])
@@ -541,14 +541,16 @@ def removals_describe(U):
     (served_removals.derived_views) - against the version U serves, every line of served_removals.report; the gate's
     words when it would refuse."""
     cur, W = versions.served(U), versions.work_path(U)
-    if cur is None or not os.path.isdir(W):
-        return [f'  served removals: not compared ({"no served version" if cur is None else f"no work directory {W}"})']
     try:
         approved = SR.approvals(_C().APPROVED_SERVED_REMOVALS)
-        res = SR.compare(SR.read_state(cur.run), SR.read_state(W, derive=(_S().DEEP_SINGLES_TIERS,
-                                                                          _S().DEEP_FORK_TIERS)))
+        st = SR.served_state(U, cur.run if cur else None)
+        if st is None:
+            return [f'  served removals: not compared ({U} does not exist: a first publish)']
+        if not os.path.isdir(W):
+            return [f'  served removals: not compared (no work directory {W})']
+        res = SR.compare(st, SR.read_state(W, derive=(_S().DEEP_SINGLES_TIERS, _S().DEEP_FORK_TIERS)))
     except Refusal as e:
-        return [f'  served removals: WOULD REFUSE - {e}']
+        return [f'  served removals: WOULD REFUSE THE SWITCH - {e}']
     rows, srcs = SR.unapproved(res, approved)
     head = (f'  served removals of the work directory {W} (its main catalogs and multiples views as the views stage '
             f'would rebuild them) against the served version {cur.vid} ({cur.run}): '

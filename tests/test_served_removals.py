@@ -13,9 +13,11 @@ multiples view, with their members and page indexes) against a copy changed one 
    removed);
 3. an approved row or source passes, its ruling in the report; an entry naming another key does not;
 4. an added row and an added source pass; a row that stays in the catalog but leaves its source is a note; a source
-   renamed with its identity is a note, two sources of that identity refuse;
+   renamed with its identity is a note (one-to-one); a split (two new sources of the identity) and a merge (two served
+   sources of one identity into one new source) refuse, naming the sources of the identity;
 5. a row file the new version lacks refuses every row; a file without a column it needs and a malformed approval
-   entry refuse; no served version passes;
+   entry refuse; no served version passes only when U does not exist (a first publish): U that exists (a directory, a
+   dangling link) refuses, and so does a served version without master_catalog.csv or without any source;
 6. the dry form's derivation (derived_views): the views stage's own builders run on a copy serve exactly the derived
    sources; a work directory's stale views lose nothing, derived they lose what the seal will see lost; a malformed fork
    raw queue id and a union without a stokes column refuse; the dry form (deep.removals_describe) passes, refuses
@@ -87,9 +89,9 @@ def served_run(d, rows=ROWS, sources=SOURCES, selected=None):
     return d
 
 
-def gate(S, W, entries=()):
-    """(passed detail or None, refusal text or None, the report lines)."""
-    g = SR.gate(S, entries)
+def gate(S, W, entries=(), U=None):
+    """(passed detail or None, refusal text or None, the report lines). ``U``: the served path (default: S itself)."""
+    g = SR.gate(U or S, S, entries)
     try:
         ok, detail = g(W)
         return detail if ok else None, None, g.lines
@@ -181,8 +183,9 @@ def test_approved_and_added():
     two = renamed + [('source_catalogs_V', '23MHz', 'J0002+0004', 'J0002+0002', ['VD_3'], 'y')]
     W5 = served_run(f'{TMP}/a/W5', sources=two)
     ok, why, _ = gate(S, W5)
-    check('two new sources of the identity: not matched, refused',
-          ok is None and 'source V/23MHz:J0002+0002' in why, why)
+    check('a split - two new sources of the identity: not matched, refused, the sources of the identity named',
+          ok is None and 'source V/23MHz:J0002+0002 (identity J0002+0002) NOT APPROVED' in why
+          and 'identity shared: served -; new J0002+0003, J0002+0004' in why, why)
     other = [s if s[2] != 'J0002+0002' else (s[0], s[1], 'J0002+0003', 'J0001+0001') + s[4:] for s in SOURCES]
     W6 = served_run(f'{TMP}/a/W6', sources=other)
     ok, why, _ = gate(S, W6)
@@ -195,6 +198,28 @@ def test_approved_and_added():
     ok, why, _ = gate(S, W7)
     check('a served source_id that now carries the identity of a lost source: not its rename, refused', ok is None
           and 'source V/23MHz:J0002+0002 (identity J0002+0002) NOT APPROVED' in (why or ''), why)
+    # a merge: served A and B of one identity X disappear into one new source C of X - neither is C's rename
+    SM = served_run(f'{TMP}/a/SM', rows=['ID_a', 'ID_b'],
+                    sources=[('source_catalogs_I', '27MHz', 'A', 'X', ['ID_a'], 'candidates/I/A'),
+                             ('source_catalogs_I', '27MHz', 'B', 'X', ['ID_b'], 'candidates/I/B')])
+    WM = served_run(f'{TMP}/a/WM', rows=['ID_a', 'ID_b'],
+                    sources=[('source_catalogs_I', '27MHz', 'C', 'X', ['ID_a', 'ID_b'], 'candidates/I/C')])
+    ok, why, _ = gate(SM, WM)
+    check('a merge - two served sources of one identity into one new source: both refused, the sources of the identity '
+          'named', ok is None and why.count(') NOT APPROVED') == 2
+          and 'source I/27MHz:A (identity X) NOT APPROVED' in why
+          and 'source I/27MHz:B (identity X) NOT APPROVED' in why
+          and 'identity shared: served B; new C' in why and 'identity shared: served A; new C' in why, why)
+    res = SR.compare(SR.read_state(SM), SR.read_state(WM))
+    check('the merge in compare: 2 lost, 0 kept, 0 renamed, C added', [x['key'] for x in res['sources']]
+          == ['I/27MHz:A', 'I/27MHz:B'] and (res['kept'], res['renamed'], res['added_sources']) == (0, 0, 1), res)
+    WR = served_run(f'{TMP}/a/WR', rows=['ID_a', 'ID_b'],
+                    sources=[('source_catalogs_I', '27MHz', 'A', 'X', ['ID_a'], 'candidates/I/A'),
+                             ('source_catalogs_I', '27MHz', 'C', 'X', ['ID_b'], 'candidates/I/C')])
+    ok, why, lines = gate(SM, WR)
+    check('one of the two served sources of the identity kept, the other into a fresh source: a one-to-one rename, '
+          'passed with its note', ok and why is None and '  note: I/27MHz:B: served as C now (identity X)' in lines,
+          (ok, why, lines))
 
 
 def test_files_and_entries():
@@ -217,8 +242,25 @@ def test_files_and_entries():
         ok, why, _ = gate(S, served_run(f'{TMP}/f/W3'), bad)
         check(f'a malformed approval entry {bad!r}: refused', ok is None and 'is not (cand_id or source key, ruling ID)'
               in (why or ''), why)
-    ok, why, _ = gate(None, f'{TMP}/f/W3')
-    check('no served version: passes (nothing served can disappear)', ok and 'nothing served' in ok, (ok, why))
+    ok, why, _ = gate(None, f'{TMP}/f/W3', U=f'{TMP}/f/no_U')
+    check('no served version, U does not exist (a first publish): passes',
+          ok and 'does not exist: a first publish' in ok, (ok, why))
+    ok, why, _ = gate(None, f'{TMP}/f/W3', U=S)
+    check('no served version but U exists (a broken pointer, a plain directory): refused, naming U', ok is None
+          and f'{S} exists but serves no version' in (why or ''), why)
+    os.symlink(f'{TMP}/f/nowhere', f'{TMP}/f/U_dangling')
+    ok, why, _ = gate(None, f'{TMP}/f/W3', U=f'{TMP}/f/U_dangling')
+    check('no served version, U a dangling link: refused', ok is None and 'exists but serves no version' in (why or ''),
+          why)
+    S0 = served_run(f'{TMP}/f/S0')
+    os.remove(f'{S0}/master_catalog.csv')
+    ok, why, _ = gate(S0, f'{TMP}/f/W3')
+    check('a served version without master_catalog.csv: refused (a wrong path)', ok is None
+          and f'the served version {S0} of {S0} holds no master_catalog.csv' in (why or ''), why)
+    S1 = served_run(f'{TMP}/f/S1', sources=[])
+    ok, why, _ = gate(S1, f'{TMP}/f/W3')
+    check('a served version without a source in any catalog: refused (a wrong path)', ok is None
+          and 'holds no source in any catalog of SOURCE_DIRS' in (why or ''), why)
     got = [SR._panel(S, ['candidates/I/nope', 'candidates/I/J0001+0001_05h']), SR._panel(S, ['candidates/I/nope', '']),
            SR._panel(S, ['', ''])]
     check('the served panel: the first named directory the served run holds; else the first named, marked absent; '
@@ -318,8 +360,22 @@ def test_dry_form():
         refused = deep.removals_describe('U')
         versions.work_path = lambda U: f'{TMP}/x/none'
         none = deep.removals_describe('U')
+        versions.work_path = lambda U: W
+        S0 = served_run(f'{TMP}/x/S0')
+        os.remove(f'{S0}/master_catalog.csv')
+        versions.served = lambda U: types.SimpleNamespace(run=S0, vid='v-test')
+        nomaster = deep.removals_describe('U')
+        versions.served = lambda U: None
+        broken, first = deep.removals_describe(S), deep.removals_describe(f'{TMP}/x/no_U')
     finally:
         versions.served, versions.work_path = old
+    check('the dry form refuses as the gate: U exists but serves no version; a served version without '
+          'master_catalog.csv; U absent: not compared (a first publish)',
+          broken[0].startswith(f'  served removals: WOULD REFUSE THE SWITCH - served_removals_approved: {S} exists but '
+                               'serves no version')
+          and nomaster[0].startswith('  served removals: WOULD REFUSE THE SWITCH - ') and 'holds no master_catalog.csv'
+          in nomaster[0] and first == [f'  served removals: not compared ({TMP}/x/no_U does not exist: a first '
+                                       'publish)'], (broken, nomaster, first))
     check('the dry form: the derived views lose nothing - the switch would pass', 'the switch would pass' in passed[0]
           and 'as the views stage would rebuild them' in passed[0], passed)
     check('the dry form: a source the derived views lose - WOULD REFUSE THE SWITCH, named with its served panel',

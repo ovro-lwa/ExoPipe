@@ -748,6 +748,10 @@ def test_deep():
     os.makedirs(f'{d}/real')
     real = legacy_run(f'{d}/real/Run_P3SX')
     write(f'{real}/judgements_V/judgements.jsonl', '{"line": 0}\n')
+    # what the served-removals gate compares (a served version without a catalog or a source refuses): a row, a source
+    for name in ('master_catalog.csv', 'selected_all.csv'):
+        write(f'{real}/{name}', 'cand_id\nVD_0\n')
+    write(f'{real}/source_catalogs_V/23MHz_sources_survivors.csv', 'source_id\nJ1\n')
     U = f'{d}/served/Run_P3SX'
     os.makedirs(os.path.dirname(U))
     os.symlink(real, U)
@@ -905,8 +909,8 @@ def test_deep():
         # without one of them refuses at the seal, naming it, the snapshot discarded, U unchanged, and the dry form says
         # so; with an approved entry it switches, its unit naming the removal with the ruling
         hooks.pop('views', None)
-        write(f'{W}/master_catalog.csv', 'cand_id\nVD_1\nVD_2\n')
-        write(f'{W}/selected_all.csv', 'cand_id\nVD_1\nVD_2\n')
+        write(f'{W}/master_catalog.csv', 'cand_id\nVD_0\nVD_1\nVD_2\n')
+        write(f'{W}/selected_all.csv', 'cand_id\nVD_0\nVD_1\nVD_2\n')
         # the pass's union and singles tier of J1, from which the dry form derives the view the stub writes
         gin = [f'{W}/source_catalogs/23MHz_sources_survivors.csv',
                f'{W}/source_catalogs_V_wb/23MHz_sources_survivors.csv']
@@ -914,11 +918,11 @@ def test_deep():
         write(gin[1], 'source_id,band\nJ1,23MHz\n')
         run = serve(default)
         gcur = versions.served(U)
-        check('the served-removals gate: rows added pass, two rows served', read(f'{U}/master_catalog.csv').split()
-              == ['cand_id', 'VD_1', 'VD_2'] and gcur.vid != cur, [(x.name, x.status, (x.reason or '')[:200])
+        check('the served-removals gate: rows added pass, three rows served', read(f'{U}/master_catalog.csv').split()
+              == ['cand_id', 'VD_0', 'VD_1', 'VD_2'] and gcur.vid != cur, [(x.name, x.status, (x.reason or '')[:200])
                                                                    for x in run.units])
-        write(f'{W}/master_catalog.csv', 'cand_id\nVD_1\n')
-        write(f'{W}/selected_all.csv', 'cand_id\nVD_1\n')
+        write(f'{W}/master_catalog.csv', 'cand_id\nVD_0\nVD_1\n')
+        write(f'{W}/selected_all.csv', 'cand_id\nVD_0\nVD_1\n')
         gn, dry = len(versions.all_versions(U)), deep.removals_describe(U)
         buf = io.StringIO()
         try:
@@ -946,13 +950,15 @@ def test_deep():
         check('the removal approved: the dry form would pass; the publish switches, its unit naming the removal with '
               'its ruling', 'the switch would pass' in dry[0] and sw.status == 'done'
               and versions.served(U).vid != gcur.vid
-              and read(f'{U}/master_catalog.csv').split() == ['cand_id', 'VD_1']
+              and read(f'{U}/master_catalog.csv').split() == ['cand_id', 'VD_0', 'VD_1']
               and 'row VD_2 (master_catalog.csv and selected_all.csv) approved (R-TEST-GATE)' in '\n'.join(sw.notes)
               and 'each approved' in str(sw.meta.get('served_removals')), (dry, sw.status, sw.reason, sw.notes[-1:]))
-        for p in gin + [f'{W}/master_catalog.csv', f'{W}/selected_all.csv']:
+        for p in gin:
             os.remove(p)
             if not os.listdir(os.path.dirname(p)):
                 os.rmdir(os.path.dirname(p))
+        for name in ('master_catalog.csv', 'selected_all.csv'):
+            write(f'{W}/{name}', 'cand_id\nVD_0\n')
         versions.switch(U, v2, note='back')
         n, cur = len(versions.all_versions(U)), versions.served(U).vid
         # G32 in a publish: a writer step holds the lock past the wait; the snapshot refuses, the coalescing slot is free
@@ -982,6 +988,9 @@ def test_deep():
         # another serve switches U during this publish: refused, discarded
         other = versions.begin(U, note='another serve')
         write(os.path.join(other.run, 'a.txt'), 'other')
+        for name in ('master_catalog.csv', 'selected_all.csv'):          # what the served-removals gate compares
+            write(os.path.join(other.run, name), 'cand_id\nVD_0\n')
+        write(os.path.join(other.run, 'source_catalogs_V/23MHz_sources_survivors.csv'), 'source_id\nJ1\n')
         orec = versions.seal(other, note='another serve')
 
         def switch_away(run, p):
@@ -992,6 +1001,17 @@ def test_deep():
               any(x.status == 'refused' and 'whose journals the snapshot holds' in (x.reason or '') for x in run.units)
               and versions.served(U).vid == other.vid and len(versions.all_versions(U)) == n + 1,
               [(x.name, x.status, (x.reason or '')[:120]) for x in run.units])
+        # U serving a version without master_catalog.csv (a wrong path, not "nothing served"): the gate refuses
+        bare = versions.begin(U, note='a version without a catalog')
+        write(os.path.join(bare.run, 'a.txt'), 'bare')
+        versions.switch(U, bare, note='bare', record=versions.seal(bare, note='bare'))
+        nb = len(versions.all_versions(U))
+        run = serve(default)
+        check('U serving a version without master_catalog.csv: the switch refuses at the seal '
+              '(served_removals_approved), the snapshot discarded, U unchanged',
+              any(x.status == 'refused' and 'holds no master_catalog.csv' in (x.reason or '') for x in run.units)
+              and versions.served(U).vid == bare.vid and len(versions.all_versions(U)) == nb,
+              [(x.name, x.status, (x.reason or '')[:160]) for x in run.units])
         versions.switch(U, v2, note='back')
         # a failed catch-up after the switch is owed; the next serve completes it first
         real_cu = sublst_build.catch_up

@@ -12,11 +12,18 @@ What is compared (read with csv, no memory map; a file a run does not hold serve
   the pages wrote, else the survivors row's review_dir).
 
 A served row disappears when the new version's file lacks its cand_id. A served source is kept when the new version's
-survivors of the same catalog and band hold its source_id, or else exactly one new source of its identity_id whose
-source_id was not served there (renamed: a note); otherwise it disappears, reported with its served panel and the
-served catalog rows among its members that the new version's master_catalog.csv no longer holds. A kept source that
-lost members (a row that stays in the catalog but left the source, or an approved row removal) is a note, never a
-refusal. Additions pass.
+survivors of the same catalog and band hold its source_id, or else it is RENAMED (a note): its (catalog, band,
+identity_id) has exactly one new source whose source_id was not served there, and that new source is the target of no
+other served source (one target at most: two served sources of the identity that both disappear into one new source are
+a merge; two new sources of it are a split). Otherwise it disappears, reported with its served panel, the served
+catalog rows among its members that the new version's master_catalog.csv no longer holds and, when other sources carry
+its identity, 'identity shared: served ...; new ...' (a merge or a split). A kept source that lost members (a row that
+stays in the catalog but left the source, or an approved row removal) is a note, never a refusal. Additions pass.
+
+What is served must be comparable (served_state): the gate passes unchecked only when U does not exist at all (a first
+publish); U that exists but serves no version (a broken pointer, a plain directory where the pointer was) and a served
+version without master_catalog.csv or without a source in any catalog of SOURCE_DIRS (a wrong path, not "nothing
+served") REFUSE.
 
 An entry of APPROVED_SERVED_REMOVALS is (key, ruling ID): the key is a cand_id (a row) or a source key
 '<catalog>/<band>:<source_id>' (SOURCE_DIRS' catalog names); it approves that one row or source.
@@ -191,31 +198,43 @@ def compare(served, new):
     source], 'notes': [text], 'kept', 'renamed', 'added_rows', 'added_sources', 'n_rows', 'n_sources'}. A lost source:
     {'key', 'catalog', 'band', 'source_id', 'identity', 'panel', 'members', 'members_gone' (served catalog rows the
     new master_catalog.csv lacks; a forced set's or a multiples view's source may also hold rows the served catalog
-    removed)}."""
+    removed), 'shared' (the other served and the fresh new sources of its identity - a merge or a split; '' when
+    none)}."""
     lost_rows = {}
     for name in ROW_FILES:
         for c in served['rows'][name] - new['rows'][name]:
             lost_rows.setdefault(c, []).append(name)
-    by_ident = {}
+    # (catalog, band, identity) -> the new sources whose source_id was not served (fresh); the served sources (same)
+    fresh, same = {}, {}
     for (cat, band, sid), s in new['sources'].items():
+        if s['identity'] and (cat, band, sid) not in served['sources']:
+            fresh.setdefault((cat, band, s['identity']), []).append(sid)
+    for (cat, band, sid), s in served['sources'].items():
         if s['identity']:
-            by_ident.setdefault((cat, band, s['identity']), []).append(sid)
-    served_sids = {(cat, band, sid) for cat, band, sid in served['sources']}
+            same.setdefault((cat, band, s['identity']), []).append(sid)
+    claims = {}                 # a new source -> the served sources that disappeared into it (its only fresh source)
+    for (cat, band, sid), s in served['sources'].items():
+        one = fresh.get((cat, band, s['identity']), []) if s['identity'] else []
+        if (cat, band, sid) not in new['sources'] and len(one) == 1:
+            claims.setdefault((cat, band, one[0]), []).append(sid)
     lost, notes, kept, renamed, matched = [], [], 0, 0, set()
     in_new, was = new['rows']['master_catalog.csv'], served['rows']['master_catalog.csv']
     for (cat, band, sid), s in sorted(served['sources'].items()):
         key = source_key(cat, band, sid)
         to = (cat, band, sid) if (cat, band, sid) in new['sources'] else None
-        if to is None and s['identity']:
-            cands = [x for x in by_ident.get((cat, band, s['identity']), []) if (cat, band, x) not in served_sids]
-            if len(cands) == 1:
-                to = (cat, band, cands[0])
-                renamed += 1
-                notes.append(f'{key}: served as {cands[0]} now (identity {s["identity"]})')
+        ik = (cat, band, s['identity'])
+        cands = fresh.get(ik, []) if s['identity'] else []
+        if to is None and len(cands) == 1 and claims[(cat, band, cands[0])] == [sid]:      # one target at most
+            to = (cat, band, cands[0])
+            renamed += 1
+            notes.append(f'{key}: served as {cands[0]} now (identity {s["identity"]})')
         if to is None:
+            others = sorted(x for x in same.get(ik, []) if x != sid) if s['identity'] else []
             lost.append({'key': key, 'catalog': cat, 'band': band, 'source_id': sid, 'identity': s['identity'],
                          'panel': _panel(served['run'], s['review_dirs']), 'members': sorted(s['members']),
-                         'members_gone': sorted((s['members'] & was) - in_new)})
+                         'members_gone': sorted((s['members'] & was) - in_new),
+                         'shared': (f'identity shared: served {", ".join(others) or "-"}; new '
+                                    f'{", ".join(sorted(cands)) or "-"}' if others or cands else '')})
             continue
         kept += 1
         matched.add(to)
@@ -262,7 +281,7 @@ def report(result, approved):
         tag = f'approved ({approved[s["key"]]})' if s['key'] in approved else 'NOT APPROVED'
         out.append(f'  source {s["key"]} (identity {s["identity"] or "-"}) {tag}: served panel {s["panel"]}; '
                    f'members no longer in the catalog: {", ".join(s["members_gone"]) or "none"} '
-                   f'(of {len(s["members"])})')
+                   f'(of {len(s["members"])})' + (f'; {s["shared"]}' if s.get('shared') else ''))
     for c in sorted(result['rows']):
         tag = f'approved ({approved[c]})' if c in approved else 'NOT APPROVED'
         out.append(f'  row {c} ({" and ".join(result["rows"][c])}) {tag}')
@@ -270,15 +289,40 @@ def report(result, approved):
     return out
 
 
-def gate(served_run, entries):
+def served_state(U, served_run):
+    """read_state of the run ``U`` serves (``served_run``, versions.served(U).run, None when it serves no version), or
+    None when U does not exist at all (a first publish: nothing served). REFUSES when U exists but serves no version (a
+    broken pointer, or a plain directory where the pointer was) and when the served version holds no master_catalog.csv
+    or no source in any catalog of SOURCE_DIRS: a served run with nothing to compare is a wrong path, not "nothing
+    served"."""
+    head = 'served_removals_approved: '
+    if served_run is None:
+        if not os.path.lexists(U):
+            return None
+        raise Refusal(f'{head}{U} exists but serves no version (versions.served: none - a broken pointer, or a plain '
+                      f'directory where the served pointer was) - nothing to compare, not sealed, not switched')
+    if not os.path.isfile(os.path.join(served_run, ROW_FILES[0])):
+        raise Refusal(f'{head}the served version {served_run} of {U} holds no {ROW_FILES[0]} - a wrong path, not '
+                      f'"nothing served": not sealed, not switched')
+    st = read_state(served_run)
+    if not st['sources']:
+        raise Refusal(f'{head}the served version {served_run} of {U} holds no source in any catalog of SOURCE_DIRS '
+                      f'({", ".join(sub for _, sub, _ in SOURCE_DIRS)}) - a wrong path, not "nothing served": not '
+                      f'sealed, not switched')
+    return st
+
+
+def gate(U, served_run, entries):
     """The seal check (name 'served_removals_approved'): a callable(run) -> (True, detail) when every served row and
     source the version ``run`` no longer serves has an entry of ``entries``; else Refusal naming each, a source with its
-    served panel. ``served_run``: the run U serves now (None: nothing is served, nothing can disappear)."""
+    served panel. ``served_run``: the run U serves now (versions.served(U).run; None when it serves none - passed only
+    when U does not exist, served_state)."""
     def check(run):
         approved = approvals(entries)
-        if served_run is None:
-            return True, 'no served version: nothing served can disappear'
-        res = compare(read_state(served_run), read_state(run))
+        st = served_state(U, served_run)
+        if st is None:
+            return True, f'{U} does not exist: a first publish, nothing served can disappear'
+        res = compare(st, read_state(run))
         rows, srcs = unapproved(res, approved)
         lines = report(res, approved)
         if rows or srcs:
