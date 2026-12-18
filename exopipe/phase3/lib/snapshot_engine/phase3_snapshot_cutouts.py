@@ -122,8 +122,12 @@ def _sep_arcmin(a, b):
 
 
 def planet_position(body, ts):
-    """Topocentric RA/Dec (deg) of a planet at the frame time, quantised to 10 minutes."""
-    key = (body, ts[:12])
+    """Topocentric RA/Dec (deg) of a planet at the frame's own UTC minute: ts = YYYYMMDD_HHMMSS or YYYYMMDDTHHMMSS, position at
+    HH:MM:00, cached per (body, minute), so a frame gets the same position whatever order a process meets the frames in.
+    (2026-12-11, R-GREGG-20261211-RECOMMENDATIONS-APPROVED-SUBLST-FREQ-ARCHIVE-RESTAMP-BEAM-13MHZ-EXACT-ZERO item 12: the cache was
+    keyed on the 10-minute bucket but stored the FIRST minute a process saw in it, so cutout planet positions depended on processing
+    order by up to 0.000626 deg - FINDING-20261208-PLANET-POSITION-CACHE-ORDER-DEPENDENT.)"""
+    key = (body, ts[:8] + ts[9:13])
     if key not in _EPH:
         from astropy.time import Time
         from astropy.coordinates import EarthLocation, get_body, SkyCoord
@@ -190,7 +194,7 @@ def write_cutouts(cube, model, meta, admitted, hdr, screen_x, screen_y, lst, dat
     ut0 = meta[0]["ts"]; utc = "%sT%s" % (ut0[:8], ut0[9:15])
     written = 0
     # SPEED-UP 2 (refactor, 2026-11-11; identical products): a fixed target has ONE position for every frame and a planet one per
-    # 10 minutes, so (a) the pixel position of a (ra, dec) is computed once and reused - the same call on the same WCS returns
+    # minute (clv15 0cac4e9; one per 10 minutes before), so (a) the pixel position of a (ra, dec) is computed once and reused - the same call on the same WCS returns
     # the same floats - and (b) the dewarp's coordinate arrays, which depend only on the box, are built once per box and passed
     # to the same map_coordinates call.  Production computed both for every frame (358 times per object).
     _w2p = {}

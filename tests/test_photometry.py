@@ -690,11 +690,11 @@ def test_mirrors():
     pl = cu.PLANET_SITE
     ok = (L.get('CUT_DEG') == cu.CUT_DEG and L.get('MIN_EL_DEG') == cu.MIN_EL_DEG and L.get('PLANETS') == cu.PLANETS
           and L.get('ROOT_DEFAULT') == ph.RETIRED_CUTOUT_ROOTS[0] and L.get('MERGE_ARCMIN') == cu.MERGE_ARCMIN
-          and 'lat=%s * u.deg, lon=%s * u.deg, height=%s * u.m' % pl in cs and 'key = (body, ts[:12])' in cs
-          and cu.PLANET_EPHEM_QUANTUM_MIN == 10
+          and 'lat=%s * u.deg, lon=%s * u.deg, height=%s * u.m' % pl in cs and 'key = (body, ts[:8] + ts[9:13])' in cs
+          and cu.PLANET_EPHEM_QUANTUM_MIN == 1
           and L.get('SAMPLES') == tuple((t, ph.SAMPLE_FILES[t]) for t in ph.SAMPLES_CUT))
-    check('mirror phase3_snapshot_cutouts.py (cutout side, floor, planets, the retired default root, planet site, 10-minute '
-          'ephemeris, the one-object merge radius, the sample lists = photometry.SAMPLES_CUT and their files: the one writer '
+    check('mirror phase3_snapshot_cutouts.py (cutout side, floor, planets, the retired default root, planet site, per-minute '
+          'ephemeris (clv15 0cac4e9), the one-object merge radius, the sample lists = photometry.SAMPLES_CUT and their files: the one writer '
           'list, which the tier tool cuts too, photometry_tier_cutouts_20261025.py:123)', ok, (L.get('SAMPLES'), ph.SAMPLES_CUT))
     L = mod_literals(os.path.join(CLV, 'phase3_snapshot_astro.py'))
     rep = {k: v for k, v in (L.get('BAND_REP_FREQ') or {}).items() if k != 'Full'}

@@ -160,10 +160,10 @@ def expected_targets(cts, h0, shape, lists, planets):
         exp.add((tag, T.safe_name(nm)))
         entries += 1
     mid = cts[len(cts) // 2]
-    first = next(t for t in cts if t[:12] == mid[:12])   # the writer's ephemeris entry: the first frame of the mid frame's
-    #                                                      10-minute key ts[:12] (planet_position :126, PLANET_EPHEM_QUANTUM_MIN)
+    # the writer's ephemeris entry: the mid frame's own UTC minute (planet_position, key ts[:8] + ts[9:13], PLANET_EPHEM_QUANTUM_MIN;
+    # clv15 0cac4e9 - before, the first frame of the mid frame's 10-minute key ts[:12])
     for body in planets:
-        ra0, dec0 = planet_radec(body, first)
+        ra0, dec0 = planet_radec(body, mid)
         if _elevation(ra0, dec0, lst_mid, lat) < cc.MIN_EL_DEG or not inside(ra0, dec0):
             continue
         exp.add((ph.PLANET_SAMPLE, body.capitalize()))

@@ -187,6 +187,13 @@ def load_rows(lst, sb, master_dir, run_dir, samples_dir):
 def extract(cell, sb, stage, proto_root, master_dir, run_dir, samples_dir, out_dir, stokes_list=("I", "V"), log=print,
             search_frames=False):
     lst, date = cell.split("_", 1)
+    # EXCLUSION GATE (2026-12-08, FINDING-20261205-FLEET-LIGHTCURVES-WRITTEN-FOR-EXCLUDED-SUBBANDS; exclusion is absolute and total, no
+    # code path re-admits an excluded cell): the search engine's own reader and test (phase3_snapshot_search.excluded_subbands, GPU-frame
+    # re-admission honored; the engine refuses the same subband with exit 3) - no light-curve table of an excluded cell-band is written
+    if sb in SS.excluded_subbands(lst, date):
+        print("EXCLUDED: %s %s %s carries verdict 'exclude' in %s - REFUSING to extract light curves (no output written)"
+              % (lst, date, sb, SS.DATA_DECISIONS), flush=True)
+        raise SystemExit(3)
     t_start = time.time()
     rows = load_rows(lst, sb, master_dir, run_dir, samples_dir)
     frames = discover_frames(lst, date, sb, stage_root=stage, flow_select=False)   # never toggle FLOW_MODE (2026-10-04)
