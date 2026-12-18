@@ -41,6 +41,18 @@ group rule with the served localization's estimator - are the real functions.
       ledger row is refused;
   (5) the chain's merged set (deep_chain._merged_attempts): a stale attempt left out, an unharvested one refused; the
       config overrides a unit holds reach the module child (forward_overrides / apply_forwarded).
+  (6) option B (R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED): an archived production attempt with its adoption
+      overlay (search_run.ADOPT_ROOT, here under the scratch root) - attempts() names the overlay's run directory and
+      the adopted nights of its own Stokes, the records production's search did not write are read there (_rec; the
+      attempt's own file first), the check passes it and refuses, from the overlay's records, a missing frame-noise
+      row, a searched frame on a night excluded since and a lifted exclusion; the pulsar stage reads the overlay's table
+      decisions; an attempt appended to an adopted one ('adopted' b02-3d, its adoption.json carried) passes; refused
+      before any row, with the words why: no overlay (naming the adopt stage), an archived record changed after the
+      adoption (read again in the same process), an overlay file changed, an overlay whose record is not 'adopted' at
+      the rules version, an archived attempt holding a file at a path an overlay may hold (the review's header-only
+      frame_noise.csv; a gate_population.csv its overlay does not hold), an adoption with no night of the attempt's
+      Stokes (archived or appended), an 'adopted' attempt without its adoption.json; the B-02 unit inputs
+      (deep_chain._b02_inputs) hold the overlay's records.
 Run: python tests/test_conform_check.py
 """
 import csv
@@ -72,6 +84,7 @@ from exopipe.phase3.lib.search import tests as ST                   # noqa: E402
 from exopipe.phase3.lib.search import size_rule as SZ               # noqa: E402
 
 T = '/tmp/exopipe3_tests_conform_check'
+ADOPT = os.path.join(T, 'adopt')            # search_run.ADOPT_ROOT for this test (main(); never production's)
 LST, SC, LABEL, CELL = '05h', '23MHz', 'CHKTEST', '05h_23MHz'
 NIGHTS = ['2024-12-18', '2024-12-19', '2024-12-20', '2024-12-21', '2024-12-22', '2024-12-23']
 N0 = 64
@@ -955,6 +968,262 @@ def test_pulsar_stage():
 # (5) the chain's merged set; the overrides the child receives
 # ---------------------------------------------------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------------------------------------------------
+# (6) option B: an archived attempt read with its adoption overlay; an attempt appended to an adopted one
+# ---------------------------------------------------------------------------------------------------------------------
+
+def seal(ov, archived, nights):
+    """The overlay ``ov``'s adoption.json: the sha1s of the archived records and overlay files as they are now,
+    ``nights`` {Stokes: [nights]} adopted."""
+    ad = dict(archived_attempt=archived,
+              archived_sha1={k: RR.file_sha1(p) for k, p in RR.archived_records(archived).items()}, overlay=ov,
+              overlay_sha1={k: RR.file_sha1(os.path.join(ov, k)) for k in RR.overlay_files(ov)
+                            if k != RR.ADOPTION_RECORD},
+              adopted_nights=nights, code_commit='0123abcd', reproduction={'compared': 1})
+    with open(os.path.join(ov, RR.ADOPTION_RECORD), 'w') as fh:
+        json.dump(ad, fh)
+
+
+def adopt(r, st='V'):
+    """The written run's ``st`` attempt as a published production attempt with its adoption overlay (what the adopt
+    stage writes, lib/search/adopt.py): no rules record in the attempt; the records production's search did not write
+    (frame noise, table pulsar decisions, data_decisions refusals) moved to the overlay
+    ADOPT/<attempt name>/transients/Run_<label>/, beside search_rules.json 'adopted' b02-3d and reproduction.json;
+    adoption.json last. Returns the overlay directory."""
+    a = r.att[st]
+    os.remove(os.path.join(a.A, RR.RULES_RECORD))
+    ov = os.path.join(ADOPT, os.path.basename(a.A))
+    shutil.rmtree(ov, ignore_errors=True)
+    ovr = os.path.join(ov, 'transients', f'Run_{LABEL}')
+    os.makedirs(os.path.join(ovr, 'refusals'))
+    for rel in (RR.FRAME_NOISE, RR.TABLE_PULSAR, os.path.join('refusals', f'{CELL}_datadecisions_excluded.csv')):
+        if os.path.exists(os.path.join(a.rd, rel)):
+            shutil.move(os.path.join(a.rd, rel), os.path.join(ovr, rel))
+    with open(os.path.join(ov, RR.RULES_RECORD), 'w') as fh:
+        json.dump({'rules': 'adopted', 'version': RR.ADOPTED_VERSION}, fh)
+    with open(os.path.join(ov, RR.REPRODUCTION_RECORD), 'w') as fh:
+        json.dump({'comparisons': 'test fixture'}, fh)
+    seal(ov, a.A, {st: list(NIGHTS)})
+    return ov
+
+
+def appended_adopted(r, st, nights, carry=True):
+    """The written run's ``st`` attempt as one appended to an adopted attempt: its record 'adopted' b02-3d and
+    (``carry``) its adoption.json carried from the overlay (its own records in its run directory, laid there by the
+    first append)."""
+    a = r.att[st]
+    with open(os.path.join(a.A, RR.RULES_RECORD), 'w') as fh:
+        json.dump({'rules': 'adopted', 'version': RR.ADOPTED_VERSION}, fh)
+    if carry:
+        name = f'{CELL}_{st}_20261001T000000'
+        with open(os.path.join(a.A, RR.ADOPTION_RECORD), 'w') as fh:
+            json.dump(dict(archived_attempt=f'/archive/attempts/{name}', archived_sha1={'v_deep_ledger.csv': '0' * 40},
+                           overlay=os.path.join(ADOPT, name), overlay_sha1={RR.RULES_RECORD: '1' * 40},
+                           adopted_nights={st: list(nights)}, code_commit='0123abcd', reproduction={}), fh)
+
+
+def test_adopted():
+    import source_localization as LOC
+    from exopipe.phase3.lib.search import deep_step as DS
+    r = fresh('adopted').write()
+    ov = adopt(r)
+    ovr = os.path.join(ov, 'transients', f'Run_{LABEL}')
+    a = CC.attempts(r.man, LABEL)[0]
+    dd = os.path.join('refusals', f'{CELL}_datadecisions_excluded.csv')
+    check("attempts(): an archived attempt names its overlay's run directory, the records the overlay may hold and its "
+          "adopted nights; _rec reads those from the overlay, the others from the attempt",
+          a['ov'] == ovr and a['adopted'] == set(NIGHTS) and a['ovnames'] == tuple(sorted(
+              (RR.FRAME_NOISE, RR.TABLE_PULSAR, 'gate_population.csv', dd)))
+          and CC._rec(a, RR.FRAME_NOISE) == os.path.join(ovr, RR.FRAME_NOISE)
+          and CC._rec(a, dd) == os.path.join(ovr, dd)
+          and CC._rec(a, 'v_deep_ledger.csv') == os.path.join(a['rd'], 'v_deep_ledger.csv')
+          and CC._rec(a, os.path.join('refusals', f'{CELL}_sanity_V_excluded.csv')) == os.path.join(
+              a['rd'], 'refusals', f'{CELL}_sanity_V_excluded.csv'), a)
+    ok, f, res = run_check(r)
+    check("an archived attempt with its adoption overlay passes the check (production's outputs, nothing removed)",
+          ok and not CC._rows(os.path.join(r.U, 'master_catalog_removed.csv')), (ok, sorted(f), res))
+    with open(os.path.join(a['rd'], 'v_deep_ledger.csv'), 'a') as fh:    # the archive changed after its adoption
+        fh.write('\n')
+    bad = CC.rules_findings(CC.attempts(r.man, LABEL))
+    ok, f, res = run_check(r)
+    check('an archived record changed after the adoption - read again in the same process, refused before any row with '
+          'the words why (the whole-cell re-search)', not ok and not f and len(bad) == 1
+          and 'differs from its adoption' in bad[0] and '--fresh' in bad[0], (ok, f, bad))
+
+    shutil.rmtree(ADOPT)                     # every run's attempt has one name: the overlays keyed by it go
+    r = fresh('adopted_none').write()       # production, no overlay
+    os.remove(os.path.join(r.att['V'].A, RR.RULES_RECORD))
+    bad = CC.rules_findings(CC.attempts(r.man, LABEL))
+    ok, f, res = run_check(r)
+    check("an archived attempt without an overlay - refused before any row, the words naming the overlay's path and "
+          "the adopt stage", not ok and not f and len(bad) == 1 and DS.ADOPT_STAGE in bad[0]
+          and os.path.join(ADOPT, os.path.basename(r.att['V'].A)) in bad[0], (ok, f, bad))
+    try:
+        CC._deps = deps(r)
+        CC.pulsars(r.U, r.man, LABEL, **QUIET)
+        why = None
+    except CC.Refused as e:
+        why = e.reason
+    check('... and the pulsar stage refuses it, naming the adopt stage', bool(why) and DS.ADOPT_STAGE in why, why)
+
+    def ov_file(r, ov):                     # an overlay file changed after the adoption
+        with open(os.path.join(ov, 'transients', f'Run_{LABEL}', RR.FRAME_NOISE), 'a') as fh:
+            fh.write('\n')
+
+    def ov_rules(r, ov):                    # the overlay's own record not 'adopted', sealed as such
+        with open(os.path.join(ov, RR.RULES_RECORD), 'w') as fh:
+            json.dump({'rules': 'once-in-search', 'version': RR.RULES_VERSION}, fh)
+        seal(ov, r.att['V'].A, {'V': list(NIGHTS)})
+    for name, edit, words in (('adopted_ovfile', ov_file, 'differs from its adoption.json'),
+                              ('adopted_ovrules', ov_rules, "not 'adopted' at")):
+        r = fresh(name).write()
+        ov = adopt(r)
+        edit(r, ov)
+        bad = CC.rules_findings(CC.attempts(r.man, LABEL))
+        ok, f, res = run_check(r)
+        check(f'{name}: ' + ('an overlay file changed after the adoption' if name == 'adopted_ovfile' else
+                             "an overlay whose own record is not 'adopted' (sealed as such)")
+              + ' - refused before any row with the words why', not ok and not f and len(bad) == 1 and words in bad[0],
+              (ok, f, bad))
+
+    got = {}
+    for name in ('adopted_fn_searched', 'adopted_fn'):   # no frame-noise row: as searched, and in the overlay
+        r = fresh(name)
+        r.att['V'].fnoise = []
+        r.write()
+        fnp = os.path.join(adopt(r), 'transients', f'Run_{LABEL}', RR.FRAME_NOISE) if name == 'adopted_fn' else None
+        ok, f, res = run_check(r)
+        got[name] = (ok, f, [x['words'] for x in CC._rows(os.path.join(r.U, CC.CHECK_REPORT))
+                             if x['rule'] == 'frame noise'] if not ok else [])
+    ok, f, words = got['adopted_fn']
+    check("the overlay's frame noise without a row - refused with the findings of a searched attempt without one, its "
+          "('record', 'frame noise') naming the overlay's file", not ok and ('record', 'frame noise') in f
+          and f == got['adopted_fn_searched'][1] and words and all(w.startswith(f'{fnp}: ') for w in words), got)
+    r = fresh('adopted_dd')
+    r.att['V'].ddrop.append([LST, SC, '2024-12-24', 'A1'])      # a night left out as excluded, admitted now
+    r.write()
+    ov = adopt(r)
+    ok, f, res = run_check(r)
+    check("the overlay's data_decisions refusals: a lifted exclusion - refused with ('b', 'excluded'), nothing else",
+          not ok and f == {('b', 'excluded')} and os.path.isfile(os.path.join(ov, 'transients', f'Run_{LABEL}', dd))
+          and not os.path.exists(os.path.join(r.att['V'].rd, dd)), (ok, sorted(f), res))
+
+    r = fresh('adopted_a_excluded')         # (a) a frame the archived attempt searched, on a night excluded since: no
+    r.att['V'].ledger = [x for x in r.att['V'].ledger if x['date'] != NIGHTS[2]]   # row of it, so the frame alone
+    r.write()
+    adopt(r)
+    r.excluded = {NIGHTS[2]}
+    ok, f, res = run_check(r)
+    rep = CC._rows(os.path.join(r.U, CC.CHECK_REPORT)) if not ok else []
+    check("(a) an archived attempt with its overlay: a searched frame (the overlay's frame noise) on a night excluded "
+          "since, no row of that night - refused with ('a', 'excluded'), nothing else", not ok
+          and f == {('a', 'excluded')} and [x['date'] for x in rep] == [NIGHTS[2]], (ok, sorted(f), res))
+
+    r = fresh('adopted_planted').write()    # a file at a path an overlay may hold, in the archived attempt itself
+    adopt(r)
+    a0 = CC.attempts(r.man, LABEL)[0]        # read before the file is there: accepted
+    fnp = os.path.join(r.att['V'].rd, RR.FRAME_NOISE)
+    wcsv(fnp, RR.FRAME_NOISE_COLS, [])       # the review's reproduction: a header-only frame noise
+    check("_rec reads the attempt's own file first (the plan's order): a frame noise written into the archived attempt "
+          "after the read is the one it names", a0['why'] is None and CC._rec(a0, RR.FRAME_NOISE) == fnp, a0)
+    held = {}
+    for rel in (RR.FRAME_NOISE, 'gate_population.csv'):    # the overlay holds the first, not the second
+        p = os.path.join(r.att['V'].rd, rel)
+        if not os.path.exists(p):
+            open(p, 'w').write('x\n')
+        bad = CC.rules_findings(CC.attempts(r.man, LABEL))
+        ok, f, res = run_check(r)
+        held[rel] = (ok, f, bad)
+        os.remove(p)
+    check("an archived attempt holding a file at a path its overlay may hold (a header-only frame_noise.csv the "
+          "overlay holds, a gate_population.csv it does not) - refused before any row, the words naming the file; "
+          "accepted again without it", all(not ok and not f and len(bad) == 1 and rel in bad[0]
+                                  and 'among the paths its adoption overlay' in bad[0]
+                                  for rel, (ok, f, bad) in held.items())
+          and CC.rules_findings(CC.attempts(r.man, LABEL)) == [], held)
+
+    r = fresh('adopted_iv', stokes=('V', 'I')).write()     # V archived with its overlay, I appended to an adopted one
+    adopt(r, 'V')
+    appended_adopted(r, 'I', NIGHTS[:4])
+    atts = {x['stokes']: x for x in CC.attempts(r.man, LABEL)}
+    ok, f, res = run_check(r)
+    check("an archived attempt (V) and an attempt appended to an adopted one (I: 'adopted', its adoption.json carried) "
+          "pass together; the appended one reads its own records and its carried adopted nights",
+          ok and res['attempts'] == 2 and atts['I']['ov'] is None and atts['I']['adopted'] == set(NIGHTS[:4])
+          and atts['V']['adopted'] == set(NIGHTS), (ok, sorted(f), res, atts['I']['adopted']))
+    r = fresh('adopted_nocarry').write()
+    appended_adopted(r, 'V', NIGHTS[:4], carry=False)
+    bad = CC.rules_findings(CC.attempts(r.man, LABEL))
+    ok, f, res = run_check(r)
+    check("an 'adopted' attempt without its adoption.json - refused before any row with the words why",
+          not ok and not f and len(bad) == 1 and RR.ADOPTION_RECORD in bad[0], (ok, f, bad))
+
+    r = fresh('adopted_stokes').write()     # adopted nights per Stokes: the attempt's own Stokes only
+    ov = adopt(r)
+    seal(ov, r.att['V'].A, {'V': list(NIGHTS[:3]), 'I': list(NIGHTS[3:])})
+    a = CC.attempts(r.man, LABEL)[0]
+    check("attempts(): an adoption of several Stokes gives the attempt the nights of its own Stokes",
+          a['why'] is None and a['adopted'] == set(NIGHTS[:3]), a['adopted'])
+    got = {}
+    for name, nights in (('empty', {'V': [], 'I': list(NIGHTS)}), ('absent', {'I': list(NIGHTS)})):
+        seal(ov, r.att['V'].A, nights)
+        bad = CC.rules_findings(CC.attempts(r.man, LABEL))
+        own = CC.rules_findings([dict(cell=CELL, stokes='V', dir=r.att['V'].A)])    # rules_findings' own read
+        ok, f, res = run_check(r)
+        got[name] = (ok, f, bad, own)
+    r = fresh('adopted_appended_empty').write()
+    appended_adopted(r, 'V', [])
+    with open(os.path.join(r.att['V'].A, RR.ADOPTION_RECORD)) as fh:     # read_adoption needs a night of some Stokes
+        ad = json.load(fh)
+    ad['adopted_nights']['I'] = list(NIGHTS)
+    with open(os.path.join(r.att['V'].A, RR.ADOPTION_RECORD), 'w') as fh:
+        json.dump(ad, fh)
+    bad = CC.rules_findings(CC.attempts(r.man, LABEL))
+    ok, f, res = run_check(r)
+    got['appended'] = (ok, f, bad, bad)
+    check("an adoption with no night of the attempt's Stokes (V empty, V absent; an appended attempt's carried copy) - "
+          "refused before any row, never passed as adopted", all(
+              not ok and not f and len(bad) == 1 and 'adopts no night of Stokes V' in bad[0] and own == bad
+              for ok, f, bad, own in got.values()), got)
+
+    r, px = psr_run('psr_adopted', 0.0)   # the pulsar stage on the overlay's table decisions
+    adopt(r)
+    res = _stage(r, LOC)
+    okc, f, _res = _check(r)
+    check("the pulsar stage reads an archived attempt's table decisions from its overlay: the consistent group's cut "
+          "detection restored, as for a searched attempt, and the check accepts it", res['restored'] == 1
+          and res['removed'] == 0 and okc, (res, okc, sorted(f)))
+
+    from exopipe.phase3.lib.catalog import deep_chain as D
+    from exopipe.phase3.lib.search import parent_curve_table as PCT
+    stub = os.path.join(T, 'stub.csv')
+    open(stub, 'w').write('x\n')
+    got = []
+
+    class U:
+        def add_input(self, p):
+            got.append(p)
+
+        def refuse(self, msg):
+            raise AssertionError(msg)
+    me = types.SimpleNamespace(cfg=types.SimpleNamespace(
+        catalog=types.SimpleNamespace(SOLAR_AUDIT=stub, PULSARS_CSV=stub, DEEP_ROOTS_CSV=stub),
+        paths=types.SimpleNamespace(DATA_DECISIONS=stub)), label=LABEL)
+    keep = PCT.PATH
+    PCT.PATH = stub
+    try:
+        D.DeepRun._b02_inputs(me, U(), r.man)
+    finally:
+        PCT.PATH = keep
+    ov = os.path.join(ADOPT, os.path.basename(r.att['V'].A))
+    ovr = os.path.join(ov, 'transients', f'Run_{LABEL}')
+    want = {os.path.join(ov, RR.RULES_RECORD), os.path.join(ov, RR.ADOPTION_RECORD), os.path.join(ovr, RR.FRAME_NOISE),
+            os.path.join(ovr, RR.TABLE_PULSAR), os.path.join(r.att['V'].rd, 'v_deep_ledger.csv')}
+    check("the B-02 unit inputs (deep_chain._b02_inputs) hold the overlay's rules record, adoption.json and records "
+          "beside the archived attempt's own", want <= set(got), sorted(want - set(got)))
+    shutil.rmtree(ADOPT)                     # no overlay left for a later test's attempt of the same name
+
+
 def test_chain_pieces():
     from exopipe.phase3.lib.catalog import deep_chain as D
     d = os.path.join(T, 'merged')
@@ -1061,7 +1330,9 @@ def _raises(fn):
 def main():
     shutil.rmtree(T, ignore_errors=True)
     os.makedirs(T)
-    keep = (CC._deps, CC.cell_base, RR.pulsar_positions)
+    keep = (CC._deps, CC.cell_base, RR.pulsar_positions, CFG.search_run.ADOPT_ROOT)
+    CFG.search_run.ADOPT_ROOT = ADOPT       # the attribute, not CFG.set: no override recorded (test_chain_pieces
+    #                                         counts them)
     try:
         test_mode()
         test_literal()
@@ -1071,9 +1342,10 @@ def main():
         test_full_band()
         test_pulsar_stage()
         test_pulsar_stage_per_epoch()
+        test_adopted()
         test_chain_pieces()
     finally:
-        CC._deps, CC.cell_base, RR.pulsar_positions = keep
+        CC._deps, CC.cell_base, RR.pulsar_positions, CFG.search_run.ADOPT_ROOT = keep
         if os.environ.get('KEEP_T') != '1':
             shutil.rmtree(T, ignore_errors=True)
     print(f'{N[0] - len(FAILS)} of {N[0]} checks passed')

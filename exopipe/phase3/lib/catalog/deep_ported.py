@@ -214,12 +214,46 @@ def harvest_rules_command(a, label, host, dest_root, staging, required):
     return dest, ['rsync'] + opts + [f'{node}:{src}', f'{dest}/'], {'SSH_AUTH_SOCK': ''}, True
 
 
+def harvest_adoption_command(a, label, host, dest_root, staging):
+    """Option B (R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED): the rsync of an adopted attempt's adoption records
+    (removal_rules.ADOPTION_RECORD and REPRODUCTION_RECORD: an attempt appended to an adopted archived attempt carries
+    them beside its rules record, deep_step.stage_publish; removal_rules.attempt_rules refuses an 'adopted' record
+    without its adoption.json). harvest_attempt runs it when the pulled rules record reads 'adopted'; both records must
+    be at the source (no --ignore-missing-args). Same destination, environment and host rule as harvest_commands.
+    Returns (destination dir, argv, env additions, remote?)."""
+    from exopipe.phase3.lib.search import removal_rules as RR
+    low = label.lower()
+    cell, st, node, att = a['cell'], a['stokes'], a['node'], a['att']
+    dest = f'{dest_root}/{low}_collect_{node}/attempts/{cell}_{st}_{att}'
+    srcs = [f'{staging}/{cell}_{st}_{att}/{n}' for n in (RR.ADOPTION_RECORD, RR.REPRODUCTION_RECORD)]
+    if node == host:
+        return dest, ['rsync', '-a'] + srcs + [f'{dest}/'], {}, False
+    return dest, ['rsync', '-a'] + [f'{node}:{s}' for s in srcs] + [f'{dest}/'], {'SSH_AUTH_SOCK': ''}, True
+
+
+def _reads_adopted(attempt_dir):
+    """Whether an attempt directory's rules record (as pulled, before its adoption records) reads 'adopted'; an
+    unreadable record is not (removal_rules.attempt_rules refuses it where it is read)."""
+    import json
+    from exopipe.phase3.lib.search import removal_rules as RR
+    try:
+        with open(os.path.join(attempt_dir, RR.RULES_RECORD)) as fh:
+            rec = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    return isinstance(rec, dict) and rec.get('rules') == 'adopted'
+
+
 def harvest_attempt(a, label, host, dest_root, staging, rules_required, run, pause=None):
-    """Pull one published, unharvested attempt: its rules record first (harvest_rules_command), then its run tree and log
+    """Pull one published, unharvested attempt: its rules record first (harvest_rules_command), then - when that record
+    reads 'adopted' (option B) - its adoption records (harvest_adoption_command), then its run tree and log
     (harvest_commands), each by ``run(argv, env additions) -> exit status``; ``pause()`` runs after each remote rsync (the
     connection-burst rule). Under ``rules_required`` a record missing at the source stops the attempt before its tree is
-    pulled, so the collect root never gains an attempt the check would refuse, and a record that is not at the destination
-    after the pull refuses too. Returns (destination dir, None) or (destination dir, the failure's words)."""
+    pulled, so the collect root never gains an attempt the check would refuse - as does a pulled record that
+    removal_rules.attempt_rules refuses (an adopted one at another rules version, say) - and a record that is not at the
+    destination after the pull refuses too. An adopted attempt whose adoption records are not at the source stops before
+    its tree in either mode. Returns (destination dir, None) or (destination
+    dir, the failure's words)."""
     from exopipe.phase3.lib.search import removal_rules as RR
     dest, argv, extra, remote = harvest_rules_command(a, label, host, dest_root, staging, rules_required)
     os.makedirs(dest, exist_ok=True)
@@ -232,6 +266,21 @@ def harvest_attempt(a, label, host, dest_root, staging, rules_required, run, pau
                       + (" - catalog_conform.MODE 'check' needs it: the attempt's removal rules cannot be told without it "
                          "(conform_check.rules_findings would read it as 'production'); the run tree was not pulled"
                          if rules_required else ''))
+    if _reads_adopted(dest):
+        dest, argv, extra, remote = harvest_adoption_command(a, label, host, dest_root, staging)
+        rc = run(argv, extra)
+        if remote and pause:
+            pause()
+        if rc != 0:
+            return dest, (f'{tag}: its rules record reads \'adopted\' and its adoption records {RR.ADOPTION_RECORD}, '
+                          f'{RR.REPRODUCTION_RECORD} were not pulled (rsync exit {rc}) - its adopted nights cannot be '
+                          f'told without them; the run tree was not pulled')
+    if rules_required and os.path.isfile(os.path.join(dest, RR.RULES_RECORD)):
+        try:
+            RR.attempt_rules(dest)
+        except RuntimeError as e:
+            return dest, (f"{tag}: catalog_conform.MODE 'check' cannot read the pulled attempt's rules: {e}; the run "
+                          f"tree was not pulled")
     dest, argv, extra, remote = harvest_commands(a, label, host, dest_root, staging)
     rc = run(argv, extra)
     if remote and pause:

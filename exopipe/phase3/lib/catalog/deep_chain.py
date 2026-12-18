@@ -761,8 +761,9 @@ class DeepRun:
                 if not self.prod:
                     u.refuse(f'D-G3: {len(todo)} published attempt(s) not harvested (e.g. {todo[0]["cell"]}/{todo[0]["stokes"]}); '
                              f'the harvest writes into the production collect root {c.catalog_merge.HARVEST_DEST_ROOT}')
-                # B-02: each attempt's rules record comes with it; under catalog_conform.MODE 'check' (the check reads every
-                # merged attempt's record, conform_check.rules_findings) one missing at the source refuses the attempt
+                # B-02: each attempt's rules record comes with it (option B: an adopted one's adoption records too,
+                # deep_ported.harvest_attempt); under catalog_conform.MODE 'check' (the check reads every merged
+                # attempt's record, conform_check.rules_findings) one missing at the source refuses the attempt
                 from exopipe.phase3.lib.catalog import conform_check as _CC
                 try:
                     rules_required = _CC.conform_mode() == 'check'
@@ -959,7 +960,8 @@ class DeepRun:
         """The inputs the pulsar stage and the check read (B-02 steps 2 and 4): the lists, the bright-source tables the check's
         table module reads (lib/search/parent_curve_table.PATH - the search's, not production's catalog.TABLES_DEEP copy),
         and every merged attempt's own records - its rules record, frame noise, pulsar-naming table decisions, gate ledger
-        and refusal files."""
+        and refusal files; option B: its adoption.json (an appended attempt's carried copy) and, for an archived
+        attempt, its adoption overlay's rules record, adoption.json and records (conform_check.attempts)."""
         c = self.cfg
         from exopipe.phase3.lib.catalog import conform_check as CC
         from exopipe.phase3.lib.search import parent_curve_table as PCT, removal_rules as RR
@@ -971,9 +973,14 @@ class DeepRun:
         u.add_input(man)
         import glob as _glob
         for a in CC.attempts(man, self.label):
-            for p in ([os.path.join(a['dir'], RR.RULES_RECORD)] + [os.path.join(a['rd'], n) for n in (
-                    RR.FRAME_NOISE, RR.TABLE_PULSAR, 'v_deep_ledger.csv')]
-                      + sorted(_glob.glob(os.path.join(a['rd'], 'refusals', '*_excluded.csv')))):
+            ov = []
+            if a['ov']:                          # option B: the archived attempt's adoption overlay
+                top = os.path.dirname(os.path.dirname(a['ov']))
+                ov = ([os.path.join(top, n) for n in (RR.RULES_RECORD, RR.ADOPTION_RECORD)]
+                      + [os.path.join(a['ov'], n) for n in a['ovnames']])
+            for p in ([os.path.join(a['dir'], n) for n in (RR.RULES_RECORD, RR.ADOPTION_RECORD)]
+                      + [os.path.join(a['rd'], n) for n in (RR.FRAME_NOISE, RR.TABLE_PULSAR, 'v_deep_ledger.csv')]
+                      + sorted(_glob.glob(os.path.join(a['rd'], 'refusals', '*_excluded.csv'))) + ov):
                 if os.path.exists(p):
                     u.add_input(p)
         u.add_input(c.paths.DATA_DECISIONS)

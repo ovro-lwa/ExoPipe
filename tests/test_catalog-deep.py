@@ -1059,8 +1059,9 @@ def test_merge_widens_a_ledger_header_that_extends_another():
 
 def test_b02_check_mode_in_the_chain():
     """B-02 steps 2 and 4 in the chain: under the ruled catalog_conform.MODE 'check' the pulsar stage runs between the merge
-    and the check and refuses a run whose attempts were not searched under the once-in-search rules (the synthetic run's
-    attempts are production-fleet ones: no rules record), naming them, before any conform; under 'remove' with the ruled
+    and the check and refuses a run whose attempts were neither searched under the once-in-search rules nor adopted (the
+    synthetic run's attempts are production-fleet ones: no rules record, no adoption overlay), naming them, before any
+    conform; under 'remove' with the ruled
     DEEP_ELEV_EPOCH 'frame-mid' the first unit refuses - production's conform judges at mid-hour, so the record would
     claim a convention it never applied."""
     mod = sys.modules[__name__]
@@ -1069,8 +1070,9 @@ def test_b02_check_mode_in_the_chain():
         mod._MODE, mod._EPOCH = 'check', 'frame-mid'
         cli('--stages', 'preflight,harvest,merge,pulsars,conform', expect=2)
         r = rec(f'{LABEL}.pulsars')
-        assert r['status'] == 'refused' and 'not searched under the once-in-search rules' in r['reason'] \
-            and "searched under 'production'" in r['reason'], r['reason'][:300]
+        assert r['status'] == 'refused' \
+            and 'neither searched under the once-in-search rules nor adopted' in r['reason'] \
+            and "searched under 'production' and no adoption overlay" in r['reason'], r['reason'][:300]
         assert rec(f'{LABEL}.conform') is None, 'conform ran after a refused pulsar stage'
         mod._MODE, mod._EPOCH = 'remove', 'frame-mid'
         cli('--stages', 'preflight', expect=2)
