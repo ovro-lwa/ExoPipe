@@ -519,12 +519,33 @@ def frame_cache(path, sample=20, **ctx):
     return _fail(msgs, len(rows), f'{len(rows)} keys; {n_hdr} of {len(pick)} sampled frames re-read')
 
 
+def _pool_counts(records, px):
+    """(on, fitted, [missing or unreadable records]) summed over fit records (fit_positions_record.csv): a row with a
+    fit_frac_px is fitted, and on a pixel centre when fit_frac_px < px."""
+    on = fitted = 0
+    bad = []
+    for p in records:
+        try:
+            with open(p, newline='') as f:
+                for r in csv.DictReader(f):
+                    x = r['fit_frac_px']
+                    if x not in ('', None):
+                        fitted += 1
+                        on += float(x) < px
+        except (OSError, KeyError, ValueError, TypeError):
+            bad.append(p)
+    return on, fitted, bad
+
+
 @content_test('fitted_catalog')
 def fitted_positions(path, **ctx):
     """ops/deep_fit_positions.py:138-159 on content: the DET_COLS present; every row a position kind (gaussian, template,
     peak); ra/dec = pos_ra/pos_dec; fitted rows with finite positive statistical errors; same cand_ids in the same order as
     the stage input, whose ra/dec became peak_ra/peak_dec; fitted rows on a pixel centre at most ON_CENTRE_MAX_FRAC, or one
-    row (core.fitting.on_centre_excess; fit_positions_summary.json)."""
+    row (core.fitting.on_centre_excess; fit_positions_summary.json). A sub-LST night pass gives ``f4_pool_records``, the
+    fit records of its LST pool (tier_sublst.night_fit_pool): F4 is then counted on those records' content at
+    catalog_fitpos.ON_CENTRE_PX (a row with a fit_frac_px is fitted), not on the night's own summary - production's F4
+    scope, the pooled LST catalog."""
     cfg = _cfg()
     cols, rows = _rows(path)
     miss = [c for c in DET_COLS if c not in cols]
@@ -572,8 +593,14 @@ def fitted_positions(path, **ctx):
         if s.get('refused'):
             msgs.append(f'summary records refusals {s["refused"]}')
         from exopipe.phase3.core.fitting import on_centre_excess
-        if on_centre_excess(int(s.get('fitted_on_pixel_centre') or 0), nf, cfg.catalog_fitpos.ON_CENTRE_MAX_FRAC):
-            msgs.append(f'{s["fitted_on_pixel_centre"]} of {nf} fitted rows on a pixel centre')
+        on, where = int(s.get('fitted_on_pixel_centre') or 0), ''
+        if ctx.get('f4_pool_records'):
+            on, nf, missing = _pool_counts(ctx['f4_pool_records'], cfg.catalog_fitpos.ON_CENTRE_PX)
+            where = f' of the LST pool ({len(ctx["f4_pool_records"])} fit records)'
+            if missing:
+                msgs.append(f'fit records of the LST pool missing or unreadable: {missing[:3]}')
+        if on_centre_excess(on, nf, cfg.catalog_fitpos.ON_CENTRE_MAX_FRAC):
+            msgs.append(f'{on} of {nf} fitted rows{where} on a pixel centre')
     else:
         msgs.append('fit_positions_summary.json not found')
     return _fail(msgs, len(rows), f'{len(rows)} rows: ' + ', '.join(f'{k} {v}' for k, v in nk.items()) + report)

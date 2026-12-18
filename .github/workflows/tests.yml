@@ -58,6 +58,8 @@ jobs:
         run: python tests/test_b30_child_no_fork.py
       - name: fitted positions on pixel centres - one chance row never refuses a unit (core.fitting.on_centre_excess)
         run: python tests/test_fit_on_centre_single_row.py
+      - name: F4 of a sub-LST per-hour night pass at the LST pool (the module through the wrapper with its F4 threshold infinite, F1-F3 unchanged; the night's fit record pooled with the LST-wide pass's and each other appended night's before the .part replaces master_catalog.csv; a missing record refuses; the LST-wide pass calls the module as before)
+        run: python tests/test_f4_night_pool.py
       - name: the fp_gate_verdicts content test knows every v110 verdict ('ambiguous-polarity' never refuses a unit)
         run: python tests/test_fp_verdict_vocabulary.py
       - name: no memory maps (R-GREGG-20261117-NO-MMAP-OF-LUSTRE-FILES-READ-OR-WRITE)

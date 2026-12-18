@@ -335,7 +335,9 @@ def _ctx(jobs_src, src, dry=False):
     U = os.path.join(TMP, f'U_{len(os.listdir(TMP))}')
     os.makedirs(U)
     said = []
-    o = types.SimpleNamespace(U=U, src=src, jobs_src=jobs_src, lst='15h', label=LABEL, dry=dry,
+    # night None: the search jobs' pool runs before the module's call (stubbed) in either pass; the night pass's call
+    # (the wrapper, then the pool of fit records) is tests/test_f4_night_pool.py's
+    o = types.SimpleNamespace(U=U, src=src, jobs_src=jobs_src, lst='15h', label=LABEL, dry=dry, night=None,
                               py={'default': 'python3'}, c=types.SimpleNamespace(ELEV_FLOOR_DEG=20.0),
                               clv=TMP, ops=TMP, opsc=lambda n: os.path.join(TMP, n), env=lambda: {},
                               log=types.SimpleNamespace(say=said.append, path=os.path.join(U, 'catalogs.log')))
