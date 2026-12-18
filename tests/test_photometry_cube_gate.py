@@ -439,6 +439,22 @@ def test_check_c(base):
           '-> PASS' % el, ok and el > 20, det)
     ok, nobj, det = TF.check_c([], cts, hj, (80, 80), lists={}, planets=('jupiter', 'saturn'))
     check('(c): the planet without its file -> FAIL', not ok and 'Jupiter' in det, det)
+    # the minute (c) takes is the mid frame's own (clv15 0cac4e9: the writer's pos[nt // 2] at that frame's UTC minute): 100
+    # frames 07:00:00-07:16:30, mid 07:08:20, in the 10-minute bucket of the first frame (07:00:00, the earlier rule's entry);
+    # a frame 0.0002 deg wide centered on Jupiter at 07:08 holds the planet, and Jupiter at 07:00 lies outside it
+    from astropy.wcs import WCS
+    ct2 = frame_ts(CELL, 100)
+    mid = ct2[len(ct2) // 2]
+    ra_m, dec_m = TF.planet_radec('jupiter', mid)
+    ra_0, dec_0 = TF.planet_radec('jupiter', ct2[0])
+    hm = h0.copy()
+    hm['CRVAL1'], hm['CRVAL2'], hm['CDELT1'], hm['CDELT2'], hm['CRPIX1'], hm['CRPIX2'] = ra_m, dec_m, -1e-5, 1e-5, 10.5, 10.5
+    px0, py0 = WCS(hm).celestial.all_world2pix(ra_0, dec_0, 0)
+    first_out = not (0 <= px0 < 20 and 0 <= py0 < 20)
+    ok, nobj, det = TF.check_c(jf, ct2, hm, (20, 20), lists={}, planets=('jupiter',))
+    check('(c): a planet is selected at the mid frame\'s own minute (%s UTC), not at the first frame of its 10-minute bucket '
+          '(%s UTC, outside the frame: pixel %.0f, %.0f) -> PASS' % (mid[9:13], ct2[0][9:13], px0, py0),
+          ok and first_out and mid[:12] == ct2[0][:12] and mid[11:13] != ct2[0][11:13], det)
 
 
 class Unit:

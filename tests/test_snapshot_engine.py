@@ -35,7 +35,12 @@ the same property on synthetic inputs, so CI catches a change that breaks it:
  11. cluster only (the clv15 repository present): every ported file's pinned blob is the blob of the pin commit, and the files
      production has changed since the pin are listed in ONE failure that names what to port, together with every cutout
      sample list (clv15 Hot_Warm_Jupiters.csv, 10pc.csv, LPTs.csv) whose sha1 is not the one photometry.SAMPLE_SHA1 pins.
-     Without clv15 this prints UNTESTED-PRODUCTION and does not fail.
+     Without clv15 this prints UNTESTED-PRODUCTION and does not fail;
+ 12. clv15 0cac4e9 (Gregg 2026-12-11 ruling item 12): planet_position is computed at the frame's own UTC minute (HH:MM:00) and
+     cached per (body, minute), for both time formats, so the positions of a cube's frames do not depend on the order a process
+     meets them in; two minutes of one 10-minute bucket are two entries;
+ 13. clv15 dcc2471: the light-curve extract of an excluded cell-band exits 3 before it reads anything or creates its output
+     directory (the light-curve module imports unported clv15 modules, so its extract is executed from source with stubs).
 Run: python tests/test_snapshot_engine.py   (or under pytest). On the cluster run it ALSO under the engine's own interpreter
 (site PYTHON['py36'], numpy 1.19.2): numpy's result dtype for an all-NaN first row differs between numpy versions, and a row
 median with the wrong rule is caught only where the engine actually runs (mutation-checked 2026-11-11: results applied out
@@ -685,6 +690,81 @@ def test_cube_dither_seed_comes_from_the_data():
                 assert abs(hl[0].header['FSAPPLD'] - 0.75) < 1e-12 and hl[0].header['NFRAMES'] == n
 
 
+def test_planet_position_per_minute_independent_of_order():
+    """12: the frame's own minute, cached per (body, minute); the same positions whatever order the frames come in."""
+    from astropy.coordinates import EarthLocation, SkyCoord, get_body
+    from astropy.time import Time
+    import astropy.units as u
+    from astropy.utils import iers
+    # a date inside astropy's bundled IERS-B table and no download: the exact comparisons below never see the table switch.
+    # The order makes the 10-minute rule order-dependent here: forward meets 06:50 first in the 06:5x bucket, reverse 06:59
+    ts = ['20220926_065054', '20220926_065004', '20220926T065554', '20220926_065954', '20220926_070004']
+    saved, auto = dict(SC._EPH), iers.conf.auto_download
+    iers.conf.auto_download = False
+    try:
+        SC._EPH.clear()
+        fwd = [SC.planet_position('jupiter', t) for t in ts]
+        keys = set(SC._EPH)
+        SC._EPH.clear()
+        rev = [SC.planet_position('jupiter', t) for t in reversed(ts)][::-1]
+        loc = EarthLocation(lat=37.2398 * u.deg, lon=-118.2817 * u.deg, height=1183.0 * u.m)
+        ref = []                                   # the position at the frame minute, under the same IERS setting
+        for t in ts:
+            b = get_body('jupiter', Time('%s-%s-%sT%s:%s:00' % (t[0:4], t[4:6], t[6:8], t[9:11], t[11:13]), format='isot',
+                                         scale='utc'), loc)
+            c = SkyCoord(b.ra, b.dec)
+            ref.append((float(c.ra.deg), float(c.dec.deg)))
+    finally:
+        SC._EPH.clear(); SC._EPH.update(saved)
+        iers.conf.auto_download = auto
+    assert fwd == rev, f'planet positions depend on the order of the frames: {fwd} vs {rev}'
+    assert keys == {('jupiter', '202209260650'), ('jupiter', '202209260659'), ('jupiter', '202209260655'),
+                    ('jupiter', '202209260700')}, sorted(keys)
+    assert fwd[0] == fwd[1] and fwd[0] != fwd[3], 'one minute must share a position and two minutes of one 10-minute bucket not'
+    for t, p, q in zip(ts, fwd, ref):
+        assert p == q, f'{t}: {p} is not the position at the frame minute {q}'
+
+
+def test_lightcurves_refuse_an_excluded_cell_band():
+    """13: extract() of an excluded cell-band exits 3 before any read and writes nothing; a band not excluded goes on."""
+    src = open(os.path.join(ENGINE, 'phase3_snapshot_lightcurves.py')).read()
+    start = src.index('def extract(cell, sb,')
+    end = src.index('\ndef ', start + 10)
+    calls = []
+
+    class _SS:
+        DATA_DECISIONS = '/stub/data_decisions.csv'
+
+        @staticmethod
+        def excluded_subbands(lst, date):
+            calls.append((lst, date))
+            return {'41MHz'}
+
+    class _Read(Exception):
+        pass
+
+    def _load_rows(*a, **k):
+        raise _Read('load_rows')
+
+    import csv as _csv, time as _time
+    ns = {'SS': _SS, 'load_rows': _load_rows, 'os': os, 'csv': _csv, 'time': _time, 'np': np}
+    exec(src[start:end], ns)
+    with tempfile.TemporaryDirectory() as d:
+        out = os.path.join(d, 'out')
+        try:
+            ns['extract']('06h_2025-01-07', '41MHz', d, d, d, d, d, out)
+            raise AssertionError('an excluded cell-band was not refused')
+        except SystemExit as e:
+            assert e.code == 3, f'exit {e.code}, expected 3'
+        assert not os.path.exists(out), 'the refused extract created its output directory'
+        assert calls == [('06h', '2025-01-07')], calls
+        try:
+            ns['extract']('06h_2025-01-07', '46MHz', d, d, d, d, d, out)
+            raise AssertionError('load_rows was not reached for a band not excluded')
+        except _Read:
+            pass
+
+
 def test_production_pin():
     """Cluster only. The pin is honest (each blob is the pin commit's) and production's later changes to a ported file are
     reported in one failure that names them: moving the pin is a port round."""
@@ -729,7 +809,8 @@ TESTS = [test_row_medians_equal_numpy, test_detect_is_the_serial_loop_for_every_
          test_member_cube_reader_carries_the_factor,
          test_cutouts_are_identical_for_every_thread_count,
          test_movie_frames_binned_identically_for_every_thread_count, test_cube_writer_arrays_equal_the_stacked_form,
-         test_cube_dither_seed_comes_from_the_data, test_production_pin]
+         test_cube_dither_seed_comes_from_the_data, test_planet_position_per_minute_independent_of_order,
+         test_lightcurves_refuse_an_excluded_cell_band, test_production_pin]
 
 
 def main():
