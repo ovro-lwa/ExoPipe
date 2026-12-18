@@ -1360,12 +1360,14 @@ def test_an_out_or_frozen_state_inside_a_version_refuses_before_any_write():
     """Review of #275: M1, an --out whose real path lies inside a versions root but outside its work directory refuses
     in cli.main before the run is made (its run summary never lands in the version), for every writer step, and a
     conversion that lands after that check writes no summary there either; S4, --deep-frozen-from given as a sealed
-    version's real path refuses (no lock taken, nothing read)."""
+    version's real path refuses (no lock taken, nothing read). Review of #278 round 4, S1: cli takes no writer lock for
+    such an --out, so none is made inside the version (<R>/<vid>/ holds what it held)."""
     from exopipe.phase3.lib.serve import versions as V
     root = tmp('sealed_out')
     P, R, vrun, work = _versioned(root)
     all_nights(work)
     before = _tree(vrun)
+    vdir_before = sorted(os.listdir(os.path.dirname(vrun)))
     argv = ['--tier', 'deep', '--incremental', '--run', LABEL, '--epochs', f'{LST}_{NIGHT}']
     try:
         with Patch((CFG.paths, 'TRANSIENTS_ROOT', root)):
@@ -1385,6 +1387,8 @@ def test_an_out_or_frozen_state_inside_a_version_refuses_before_any_write():
                     and 'nothing written' in txt and 'record ' not in txt, (out, rc, txt[-600:])
                 assert _tree(vrun) == before and not os.path.exists(os.path.join(R, 'x')), \
                     f'{out}: the refusal wrote into the version'
+                assert sorted(os.listdir(os.path.dirname(vrun))) == vdir_before, \
+                    f'{out}: a writer lock was made inside the version: {os.listdir(os.path.dirname(vrun))}'
                 fd = V._WRITER.pop(R, None)
                 if fd is not None:
                     os.close(fd)

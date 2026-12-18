@@ -44,6 +44,16 @@ def _write(out, fieldnames, rows, **kw):
         w.writerows(rows)
 
 
+def _copy_into(src, dst):
+    """shutil.copy2 of ``src`` to the view file ``dst``; REFUSES, copying nothing, when ``dst`` is a link: copy2 follows
+    a link at its destination and would write the file the link names - the served version's, or anywhere else (review
+    of #278 round 4, N3). Departure: production's heredocs copy with cp, which writes through such a link."""
+    if os.path.islink(dst):
+        raise Refusal(f'view file {dst} is a link (to {os.readlink(dst)}): a copy would write the file it names - '
+                      f'nothing copied, REFUSED')
+    shutil.copy2(src, dst)
+
+
 def _own_dir(V, run):
     """REFUSES when the real path of the view directory ``V`` lies outside the real path of ``run`` (the run the view
     belongs to: the snapshot version being built): a view directory that is a link into the served version, or
@@ -208,7 +218,7 @@ def deep_stokes_view(U, ST, review_dir='union', write=True, prune=False):
     if write:
         idx = [os.path.basename(p) for p in glob.glob(f'{U}/source_catalogs/*_pages_index_{ST}.csv')]
         for x in idx:
-            shutil.copy2(f'{U}/source_catalogs/{x}', f'{V}/{x}')
+            _copy_into(f'{U}/source_catalogs/{x}', f'{V}/{x}')
         if prune:
             pruned = _prune(V, set(files) | set(idx), ('*_sources_survivors.csv', '*_source_members.csv',
                                                        '*_sources_master.csv', f'*_pages_index_{ST}.csv'), U)
@@ -275,7 +285,7 @@ def deep_multi_view(U, ST, keep, write=True, prune=False):
     if write:
         idx = [os.path.basename(p) for p in glob.glob(f'{U}/source_catalogs/*_pages_index_{ST}_f*.csv')]
         for x in idx:
-            shutil.copy2(f'{U}/source_catalogs/{x}', f'{V}/{x}')
+            _copy_into(f'{U}/source_catalogs/{x}', f'{V}/{x}')
         if prune:
             pruned = _prune(V, set(files) | set(idx), ('*_sources_survivors.csv', '*_source_members.csv',
                                                        '*_sources_master.csv', f'*_pages_index_{ST}_f*.csv'), U)
@@ -351,9 +361,9 @@ def sublst_stokes_view(U, ST):
     for kind in ('source_members', 'sources_master'):
         for d in tiers:
             for p in glob.glob(f'{d}/*_{kind}.csv'):
-                shutil.copy2(p, f'{V}/{os.path.basename(p)}')
+                _copy_into(p, f'{V}/{os.path.basename(p)}')
     for p in glob.glob(f'{U}/source_catalogs/*_pages_index_{ST}.csv'):
-        shutil.copy2(p, f'{V}/{os.path.basename(p)}')
+        _copy_into(p, f'{V}/{os.path.basename(p)}')
     return {'rows': n, 'dir': V}
 
 

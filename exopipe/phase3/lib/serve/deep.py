@@ -526,10 +526,23 @@ def publish(args, run, plan, stages):
         flow.verify_stage(run, plan)
 
 
+# the stages a publish under MULTIPLES_RULE 'one-rule' is refused for, before any stage runs (multiples_refusal)
+PUBLISHING = ('views', 'test', 'carry', 'start')
+
+
 def run(args, run, plan, stages):
     """convert (when named), then a versioned publish (versioned(plan) and any of views, test, carry, start) or the stages in
     place (a legacy or parity run; page-index, hub, verify alone), then retire (when named)."""
     rest = [s for s in stages if s not in DEFAULT_OFF]
+    # a publish refused by the one rule (multiples_refusal) refuses HERE, before the convert (a lasting change of the
+    # run) and before the coalescing slot, the catch-up and the snapshot (a lock wait of up to serve.WRITER_LOCK_WAIT_S,
+    # a clone, a hash) - review of #278 round 4, S2; the views stage keeps its own check as the backstop. A convert
+    # alone (or page-index, hub, verify, retire) is not refused: it changes no served content (the version it seals is
+    # the run as served)
+    why = multiples_refusal(plan) if set(rest) & set(PUBLISHING) else None
+    if why:
+        raise Refusal(f'{why} - refused before any stage (the convert, the coalescing slot, the snapshot); '
+                      f'nothing done')
     if 'convert' in stages and flow.halts(convert_stage(run, plan), 'convert'):
         return
     if versioned(plan) and set(rest) & {'views', 'test', 'carry', 'start'}:
@@ -606,7 +619,8 @@ def removals_describe(U, label):
                f'without an approved entry, {len(stale)} stale or mistyped approvals '
                f'(catalog_conform.APPROVED_SERVED_REMOVALS of run {SR.run_label(label)})'
                if SR.refuses(res, approved) else 'the switch would pass'))
-    return [head] + ['  ' + x for x in SR.report(res, approved)]
+    return [head] + ['  ' + x for x in SR.report(res, approved,
+                                                 SR.approvals_elsewhere(_C().APPROVED_SERVED_REMOVALS, label))]
 
 
 def describe(plan, stages, args):
@@ -639,9 +653,9 @@ def describe(plan, stages, args):
                                              'NONE - the multiples page would refuse (G3)'))
     if getattr(args, 'carry_from', None):
         print(f'  carry from: {getattr(args, "carry_from")}')
-    why = multiples_refusal(plan)
+    why = multiples_refusal(plan) if set(stages) & set(PUBLISHING) else None
     if why:
-        print(f'  WOULD REFUSE (views): {why}')
+        print(f'  WOULD REFUSE (before any stage): {why}')
     if not plan.parity:
         for line in versions.describe(plan.U):
             print(line)

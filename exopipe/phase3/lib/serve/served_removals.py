@@ -54,6 +54,7 @@ tier queues, every id of them), so the dry form counts what the seal will.
 """
 import csv
 import os
+import socket
 
 from exopipe.phase3.core.record import Refusal
 
@@ -340,11 +341,18 @@ def deep_root():
 
 def unknown_runs(entries):
     """The run labels of ``entries`` that name no deep run under deep_root(): neither its run directory Run_<label> (a
-    directory, a link to one, or a versions pointer) nor its versions root (versions.root_of) exists."""
+    directory, a link to one, or a versions pointer) nor its versions root (versions.root_of) exists. Refusal when
+    there is a label to check and deep_root() is not a directory on this node (review of #278 round 4, N2: every label
+    would be "unknown" - the run is on the wrong node, not the labels mistyped)."""
     from exopipe.phase3.lib.serve import versions
     root = deep_root()
+    labels = {run_label(e[0]) for e in entries}
+    if labels and not os.path.isdir(root):
+        raise Refusal(f'catalog_conform.APPROVED_SERVED_REMOVALS: the deep served-run root {root} is not present on '
+                      f'{socket.gethostname()} - the approvals\' run labels cannot be checked here: run on the node '
+                      f'that holds it')
     out = set()
-    for lab in {run_label(e[0]) for e in entries}:
+    for lab in labels:
         run = os.path.join(root, f'Run_{lab}')
         if not (os.path.isdir(run) or os.path.isdir(versions.root_of(run))):
             out.add(lab)
@@ -370,6 +378,18 @@ def approvals(entries, label):
         raise Refusal(f'catalog_conform.APPROVED_SERVED_REMOVALS: run label(s) {", ".join(unknown)} name no deep run '
                       f'under {deep_root()} (neither Run_<label> nor its versions root) - a mistyped run label; every '
                       f'switch refuses until it is corrected')
+    return out
+
+
+def approvals_elsewhere(entries, label):
+    """{key: [(run label, ruling ID)]} of the entries of ``entries`` for OTHER deep runs than ``label`` (each a deep run
+    of the root: approvals refuses an unknown label). Named beside a loss of this run that one of them would approve (an
+    approval keyed to the wrong run; review of #278 round 4, N1). Malformed entries are approvals' to refuse."""
+    out = {}
+    for e in entries:
+        if isinstance(e, (tuple, list)) and len(e) == 3 and all(isinstance(x, str) for x in e) \
+                and run_label(e[0]) != run_label(label):
+            out.setdefault(e[1].strip(), []).append((run_label(e[0]), e[2].strip()))
     return out
 
 
@@ -403,10 +423,16 @@ def refuses(result, approved):
     return any(unapproved(result, approved)) or bool(result.get('stale'))
 
 
-def report(result, approved):
+def report(result, approved, elsewhere=None):
     """The lines that name every served row, source and queue entry the new version no longer serves (approved ones
-    with their ruling), each source and queue entry with its served panel; the stale and the unused approvals; the
-    served side's absent catalogs and queues; then the notes."""
+    with their ruling; an unapproved one that an approval of another deep run names, from ``elsewhere``
+    (approvals_elsewhere), with that run), each source and queue entry with its served panel; the stale and the unused
+    approvals; the served side's absent catalogs and queues; then the notes."""
+    def tag(k):
+        if k in approved:
+            return f'approved ({approved[k]})'
+        return 'NOT APPROVED' + ''.join(f' - an approval keyed to Run_{r} ({ruling}) matches this loss'
+                                        for r, ruling in (elsewhere or {}).get(k, ()))
     rows, srcs, qs = unapproved(result, approved)
     stale = result.get('stale', [])
     out = [f'{len(result["rows"])} served catalog rows and {len(result["sources"])} of {result["n_sources"]} served '
@@ -426,17 +452,15 @@ def report(result, approved):
         if byq.get(name):
             out.append(f'  queue {name}: {len(byq[name])} sources no longer named')
     for s in result['sources']:
-        tag = f'approved ({approved[s["key"]]})' if s['key'] in approved else 'NOT APPROVED'
-        out.append(f'  source {s["key"]} (identity {s["identity"] or "-"}) {tag}: served panel {s["panel"]}; '
+        out.append(f'  source {s["key"]} (identity {s["identity"] or "-"}) {tag(s["key"])}: served panel {s["panel"]}; '
                    f'members no longer in the catalog: {", ".join(s["members_gone"]) or "none"} '
                    f'(of {len(s["members"])})' + ''.join(f'; {s[k]}' for k in ('replaced', 'shared') if s.get(k)))
     for q in result['queues']:
-        tag = f'approved ({approved[q["key"]]})' if q['key'] in approved else 'NOT APPROVED'
-        out.append(f'  queue {q["queue"]}: source {q["key"]} (served pages {", ".join(q["pages"])}) {tag}: served '
+        out.append(f'  queue {q["queue"]}: source {q["key"]} (served pages {", ".join(q["pages"])}) '
+                   f'{tag(q["key"])}: served '
                    f'panel {q["panel"]}')
     for c in sorted(result['rows']):
-        tag = f'approved ({approved[c]})' if c in approved else 'NOT APPROVED'
-        out.append(f'  row {c} ({" and ".join(result["rows"][c])}) {tag}')
+        out.append(f'  row {c} ({" and ".join(result["rows"][c])}) {tag(c)}')
     for k in stale:
         out.append(f'  approval {k} ({approved[k]}) STALE OR MISTYPED: neither a served cand_id of '
                    f'{" / ".join(ROW_FILES)} nor a served source key - it names nothing the served version serves')
@@ -492,7 +516,7 @@ def gate(U, served_run, entries, label):
             return True, (f'{U} does not exist: a first publish, nothing served can disappear (the approvals name '
                           f'nothing served: not checked)')
         res = assess(st, read_state(run), approved)
-        lines = report(res, approved)
+        lines = report(res, approved, approvals_elsewhere(entries, label))
         if refuses(res, approved):
             raise Refusal(f'served_removals_approved: the version {run} stops serving what {served_run} serves '
                           f'without an approved entry, or an approval names nothing served - a stale or mistyped '

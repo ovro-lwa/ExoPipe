@@ -1058,12 +1058,13 @@ def work_path(U):
 
 def work_root(path):
     """The versions root R when ``path`` is the work directory R/<WORK>/<name> of a run (R = <dir>/<name><suffix>, an existing
-    directory), else None."""
-    p = os.path.normpath(os.path.abspath(path))
-    d, name = os.path.split(p)
-    R = os.path.dirname(d)
-    if os.path.basename(d) == WORK and os.path.basename(R) == name + _suffix() and os.path.isdir(R):
-        return R
+    directory), by its own path or by its real path (a link to the work directory under any name takes the run's writer
+    lock too: review of #278 round 4, S1), else None."""
+    for p in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
+        d, name = os.path.split(p)
+        R = os.path.dirname(d)
+        if os.path.basename(d) == WORK and os.path.basename(R) == name + _suffix() and os.path.isdir(R):
+            return R
     return None
 
 
@@ -1102,13 +1103,24 @@ def _flock_wait(fd, mode, path, what):
             time.sleep(min(0.5, left))
 
 
+def _lock_place(path):
+    """REFUSES the writer lock file ``path`` when its directory lies inside a versions root but outside its work
+    directory (sealed_out): no writer lock is ever made inside a version (review of #278 round 4, S1: a sealed version's
+    path given as a writer's --out made one in <R>/<vid>/ before cli's check of the --out refused it)."""
+    why = sealed_out(os.path.dirname(path))
+    if why:
+        raise Refusal(f'the writer lock {path} would be made inside a version ({why}) - no lock made, nothing written')
+
+
 def hold_writer(R):
     """A WRITER STEP's lock of the run whose versions root is R: its writer lock (writer_lock_file) SHARED, taken once and kept
     until this process ends; G32 after serve.WRITER_LOCK_WAIT_S. Close-on-exec (two_port.open_lock): the step's child processes
-    write while the step waits for them; none inherits it. Returns the lock file."""
+    write while the step waits for them; none inherits it. Returns the lock file. Refusal for a lock inside a version
+    (_lock_place)."""
     R = os.path.realpath(R)
     path = writer_lock_file(R)
     if R not in _WRITER:
+        _lock_place(path)
         fd = _open_lock(path)
         try:
             _flock_wait(fd, fcntl.LOCK_SH, path, f'the writer step pid {os.getpid()}')
@@ -1132,6 +1144,7 @@ def writer_lock(U, what=None):
         raise Refusal(f'this process is a writer step of {U} (it holds its writer lock shared): it does not also snapshot or '
                       f'convert the run')
     path = writer_lock_file(R)
+    _lock_place(path)
     fd = _open_lock(path)
     try:
         _flock_wait(fd, fcntl.LOCK_EX, path, what or f'the snapshot of {U}')
@@ -1154,7 +1167,10 @@ def writable(U, lock=True):
     itself (a legacy run, written in place as before; serve --tier deep --stages convert makes the deep run a versioned one).
     With ``lock`` the writer lock is taken SHARED first and kept until this process ends (hold_writer: the same file before and
     after a conversion), and U is resolved after it: a writer step that waited for a conversion writes the work directory the
-    conversion made, never the version U names now."""
+    conversion made, never the version U names now. Another path to a run of the deep served-run root (root_entry) is
+    resolved, and locked, as the root's entry."""
+    U = root_entry(U) or U                             # S1: one run, one writer lock, whatever path names it
+
     def no_work():
         if is_pointer(U) and not os.path.isdir(work_path(U)):
             raise Refusal(f'{U} is a versioned run without a work directory {work_path(U)}: its versions are placed whole by '
@@ -1171,34 +1187,62 @@ def reads(U):
     return writable(U, lock=False)
 
 
+def _deep_root():
+    """paths[serve.RUN_ROOT_KEY['deep']], the deep served-run root (None when the configuration names none)."""
+    from exopipe.phase3.config import CFG
+    key = (_S().RUN_ROOT_KEY or {}).get('deep')
+    return getattr(CFG.paths, key, None) if key else None
+
+
+def root_entry(out):
+    """THE ENTRY OF THE DEEP SERVED-RUN ROOT that ``out`` is another path to, else None (review of #278 round 4, S1): an
+    entry <root>/<name> of paths[serve.RUN_ROOT_KEY['deep']] whose real path is ``out``'s - never a pointer (its real
+    path is a sealed version, never written: a path into it stays refused by sealed_out) nor a versions root - when
+    ``out`` is not directly in the root itself: another link to the run under any name (as deep_current -> the root's
+    run) or the directory a root entry links to (Run_P3S5 -> /fast/gh/main/phase3/Run_P3S5). A writer of ``out`` is
+    resolved, and locked, as that entry (writable, writer_out, writer_lock_of): the writer lock is named after the run's
+    name (writer_lock_file), so a second name took a lock of its own that no snapshot's or conversion's exclusive lock
+    held off. Of two entries with one real path, the first by name."""
+    root = _deep_root()
+    if not root or os.path.realpath(os.path.dirname(os.path.abspath(out))) == os.path.realpath(root):
+        return None
+    real = os.path.realpath(out)
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return None
+    for n in names:
+        e = os.path.join(root, n)
+        if not n.endswith(_suffix()) and os.path.realpath(e) == real and not is_pointer(e):
+            return e
+    return None
+
+
 def convertible(out):
     """True when ``out`` is a run that is, or may become, a versioned run with a work directory: one whose versions root or
     writer lock file exists, or a run of the deep served-run root (paths[serve.RUN_ROOT_KEY['deep']]: the runs serve
-    --tier deep converts) by ANY path to it - a run directly in the root, or a directory whose real path is the real
-    path of an entry of the root (the directory a run of the root links to, as Run_P3S5 ->
-    /fast/gh/main/phase3/Run_P3S5, or another link to it; review of #278, R3-1: a second path to a served run passed).
-    Its writer steps take its writer lock whether or not it is converted yet."""
+    --tier deep converts) by ANY path to it - a run directly in the root, or another path to a root entry that is not a
+    pointer (root_entry: the directory a run of the root links to, as Run_P3S5 -> /fast/gh/main/phase3/Run_P3S5, or
+    another link to it under any name; review of #278, R3-1: a second path to a served run passed). A path into a sealed
+    version is not, though its real path is a pointer entry's (review of #278 round 4, S1: a sealed sub-LST version
+    .../Run_SLST02B.versions/<vid>/Run_SLST02B was, and cli made its writer lock inside the version). Its writer steps
+    take its writer lock whether or not it is converted yet."""
     R = root_of(out)
     if os.path.isdir(R) or os.path.exists(writer_lock_file(R)):
         return True
-    from exopipe.phase3.config import CFG
-    key = (_S().RUN_ROOT_KEY or {}).get('deep')
-    root = getattr(CFG.paths, key, None) if key else None
+    root = _deep_root()
     if not root:
         return False
     if os.path.realpath(os.path.dirname(os.path.abspath(out))) == os.path.realpath(root):
         return True
-    real = os.path.realpath(out)
-    try:
-        names = os.listdir(root)
-    except OSError:
-        return False
-    return any(os.path.realpath(os.path.join(root, n)) == real for n in names)
+    return root_entry(out) is not None
 
 
 def writer_lock_of(out):
     """The writer lock file (writer_lock_file) a writer step with the output directory ``out`` takes (writer_out), else None.
-    The injected-run guard allows that one file (cli, core/injected.begin): it lies beside the run, outside its --out."""
+    The injected-run guard allows that one file (cli, core/injected.begin): it lies beside the run, outside its --out.
+    Another path to a run of the root: the root entry's (root_entry)."""
+    out = root_entry(out) or out
     if is_pointer(out) or work_root(out) or convertible(out):
         return writer_lock_file(work_root(out) or root_of(out))
     return None
@@ -1230,7 +1274,9 @@ def writer_out(out, lock=True):
     """A writer step's output directory (cli.main, before its record is made): a versioned run's pointer is written through
     its work directory (Refusal for a pointer without one); a work directory given as the output, and a run that may be
     converted (convertible), take the writer lock (writable); any other directory is returned unchanged. ``lock`` False (a dry
-    run, and cli's resolution before its guards): the directory only."""
+    run, and cli's resolution before its guards): the directory only. Another path to a run of the deep served-run root
+    is convertible and resolved by writable as the root's entry (root_entry): every guard of cli checks, and the step
+    writes, that entry."""
     if is_pointer(out) or work_root(out) or convertible(out):
         return writable(out, lock=lock)
     return out

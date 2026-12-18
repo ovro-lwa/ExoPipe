@@ -37,9 +37,17 @@ multiples view, with their members and page indexes) against a copy changed one 
    switch (R3-5); a kept source with no member in the new version is lost (R3-6); the read-only views create no
    directory (R3-3); a view directory whose real path lies outside the snapshot run is neither written nor pruned
    (R3-4); an empty later fork file of a name removes the earlier one's rows (R3-7); under MULTIPLES_RULE 'one-rule'
-   the views stage refuses a deep publish before writing, the served multiples chain never carried over (R3-2).
+   the views stage refuses a deep publish before writing, the served multiples chain never carried over (R3-2);
+10. round 4 of the review: every test - run by main() as a script, or collected one by one under pytest - sees the
+   scratch deep served-run root (make_world: main() and the module fixture _world), and a test that makes runs in the
+   root refuses before any write unless the root lies under TMP (scratch_root; M1: pytest ran test_unknown_run_label
+   against the production root); an unapproved loss that another run's approval names says so (N1); an absent deep
+   root is named as absent on this node (N2); a view file that is a link is never copied through (N3).
 
 The deep served-run root (paths[serve.RUN_ROOT_KEY['deep']]) is a scratch directory holding the runs the tests name.
+Run it as a script or under pytest (each test then asserts its own checks):
+
+    env TMPDIR=<scratch> python -m pytest -q tests/test_served_removals.py
 """
 import os
 import shutil
@@ -56,6 +64,67 @@ from exopipe.phase3.lib.serve import served_removals as SR      # noqa: E402
 FAILS, N = [], [0]
 RULING = 'R-TEST-20261218'
 LABEL = 'P3SX'                       # the deep run the gate switches
+RUNS = ('P3SX', 'P3SY', 'P3S5')      # the deep runs of the scratch deep served-run root (the approvals name them)
+
+
+def make_world():
+    """THE SCRATCH WORLD every test runs in, as a script (main) and under pytest (the module fixture _world): TMP made
+    fresh, the deep served-run root (paths[serve.RUN_ROOT_KEY['deep']]) redirected to TMP/deeproot holding the RUNS
+    (R3-5: an approval naming no run there refuses). Returns the function that restores the root and removes TMP.
+    Review of #278 round 4, M1: the redirect lived in main() alone, so pytest ran each collected test against the
+    production root and test_unknown_run_label made Run_P3SV.versions and Run_P3SL in /data07/gh/phase3/transients."""
+    from exopipe.phase3.config import CFG
+    key = CFG.serve.RUN_ROOT_KEY['deep']
+    was = getattr(CFG.paths, key)
+
+    def restore():
+        setattr(CFG.paths, key, was)
+        shutil.rmtree(TMP, ignore_errors=True)
+    shutil.rmtree(TMP, ignore_errors=True)
+    os.makedirs(TMP)
+    setattr(CFG.paths, key, f'{TMP}/deeproot')
+    try:
+        root = scratch_root()
+        for lab in RUNS:
+            os.makedirs(f'{root}/Run_{lab}')
+    except BaseException:
+        restore()
+        raise
+    return restore
+
+
+def scratch_root():
+    """SR.deep_root(), REFUSED (AssertionError, before the caller writes anything) unless its real path lies under
+    TMP's: every test and helper that makes runs in the deep served-run root takes the root from here (M1)."""
+    root = SR.deep_root()
+    real, tmp = os.path.realpath(root), os.path.realpath(TMP)
+    if not real.startswith(tmp + os.sep):
+        raise AssertionError(f'the deep served-run root {root} (real path {real}) is not under the test scratch {tmp}: '
+                             f'a test makes runs in it - REFUSED, nothing written')
+    return root
+
+
+try:
+    import pytest
+except ImportError:                  # run as a script: main() makes the world
+    pytest = None
+if pytest is not None:
+    @pytest.fixture(autouse=True, scope='module')
+    def _world():
+        restore = make_world()
+        try:
+            yield
+        finally:
+            restore()
+
+    @pytest.fixture(autouse=True)
+    def _each():
+        """Every collected test: the deep served-run root under TMP before it runs (scratch_root), and none of its
+        checks failed (check records a failure without raising)."""
+        scratch_root()
+        before = len(FAILS)
+        yield
+        assert len(FAILS) == before, FAILS[before:]
 
 
 def A(key, label=LABEL):
@@ -285,6 +354,11 @@ def test_per_run_approvals():
     ok, why, _ = gate(S, W, other)
     check('another run\'s entries naming the losses approve nothing here: refused, both named', ok is None
           and 'NOT approved: 1 rows, 1 sources' in (why or '') and 'of run P3SX' in (why or ''), why)
+    hint = f'NOT APPROVED - an approval keyed to Run_P3SY ({RULING}) matches this loss'
+    check('N1: each loss another run\'s approval names says so, naming that run and its ruling (row and source)',
+          f'  row ID_5 (master_catalog.csv and selected_all.csv) {hint}' in (why or '').splitlines()
+          and any(x.startswith(f'  source I_fsb/23MHz:J0005+0005 (identity J0005+0005) {hint}: served panel ')
+                  for x in (why or '').splitlines()) and (why or '').count('an approval keyed to') == 2, why)
     ok, why, _ = gate(S, W, other, label='P3SY')
     check('the same entries at their own run\'s switch approve the losses', ok and why is None, why)
     ok, why, lines = gate(S, W, [A('ID_5'), A('I_fsb/23MHz:J0005+0005'), A('VD_nope', 'P3SY'), A('VD_1', 'P3SY')])
@@ -306,7 +380,10 @@ def test_per_run_approvals():
 def test_unknown_run_label():
     """R3-5: an approval whose run label names no deep run under the deep served-run root (neither Run_<label> nor its
     versions root) refuses at EVERY switch - its own label's would-be run, another run's, a first publish, the dry
-    form; a run known by its versions root alone, or by a link, is a deep run."""
+    form; a run known by its versions root alone, or by a link, is a deep run. N2 (round 4): a deep served-run root that
+    is absent on this node is named so (never "names no deep run"); with no entry to check it is not read."""
+    root = scratch_root()                       # M1: before ANY write - this test makes runs in the deep root
+    import socket
     import types
     from exopipe.phase3.config import CFG
     from exopipe.phase3.lib.serve import deep, versions
@@ -333,7 +410,6 @@ def test_unknown_run_label():
         versions.served, versions.work_path, CFG.catalog_conform.APPROVED_SERVED_REMOVALS = old
     check('... and in the dry form', dry[0].startswith('  served removals: WOULD REFUSE THE SWITCH - ')
           and 'P3SZ name no deep run' in dry[0], dry)
-    root = SR.deep_root()
     os.makedirs(versions.root_of(os.path.join(root, 'Run_P3SV')))           # a versions root, no run directory
     os.makedirs(f'{TMP}/ul/elsewhere/Run_P3SL')
     os.symlink(f'{TMP}/ul/elsewhere/Run_P3SL', os.path.join(root, 'Run_P3SL'))     # a link, as Run_P3S5
@@ -343,6 +419,67 @@ def test_unknown_run_label():
     check('unknown_runs: the labels without a run, each once', SR.unknown_runs(typo + [A('X', 'Run_P3SZ'),
                                                                                        A('X', 'Q1')]) == ['P3SZ', 'Q1'],
           SR.unknown_runs(typo))
+    key = CFG.serve.RUN_ROOT_KEY['deep']
+    gone = f'{TMP}/ul/no_deep_root'
+    old = getattr(CFG.paths, key)
+    setattr(CFG.paths, key, gone)
+    try:
+        ok, why, _ = gate(S, W, good)
+        empty = SR.approvals([], LABEL)
+    finally:
+        setattr(CFG.paths, key, old)
+    check('N2: the deep served-run root absent on this node: refused naming the root, the node and where to run - '
+          'never "names no deep run"; with no entry nothing is checked', ok is None
+          and f'the deep served-run root {gone} is not present on {socket.gethostname()} - the approvals\' run labels '
+          f'cannot be checked here: run on the node that holds it' in (why or '') and 'name no deep run' not in
+          (why or '') and empty == {}, why)
+
+
+def test_scratch_root_guard():
+    """M1 (round 4): with the deep served-run root outside TMP - the redirect missing (the root configured elsewhere),
+    deep_root itself patched elsewhere, a root under TMP that is a link out of it - the test that makes runs in the root
+    REFUSES before any write: no check run, nothing written under TMP or the outside root."""
+    from exopipe.phase3.config import CFG
+    key = CFG.serve.RUN_ROOT_KEY['deep']
+    out = f'{TMP}_outside'               # outside TMP; a scratch path still, never a production one
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(f'{out}/deeproot')
+    link = f'{TMP}/linkroot'
+    if not os.path.lexists(link):
+        os.symlink(f'{out}/deeproot', link)
+    tree = lambda: sorted((os.path.join(dp, f), os.lstat(os.path.join(dp, f)).st_mtime_ns)
+                          for top in (TMP, out) for dp, ds, fs in os.walk(top) for f in fs + ds)
+    real_deep_root, root_was = SR.deep_root, getattr(CFG.paths, key)
+    got = {}
+    try:
+        for case in ('configured elsewhere', 'deep_root patched', 'a link out of TMP'):
+            t0, n0, f0 = tree(), N[0], len(FAILS)
+            if case == 'configured elsewhere':
+                setattr(CFG.paths, key, f'{out}/deeproot')
+            elif case == 'deep_root patched':
+                SR.deep_root = lambda: f'{out}/deeproot'
+            else:
+                setattr(CFG.paths, key, link)
+            try:
+                test_unknown_run_label()
+                got[case] = 'ran'
+            except AssertionError as e:
+                got[case] = str(e)
+            finally:
+                SR.deep_root = real_deep_root
+                setattr(CFG.paths, key, root_was)
+            got[case] = (got[case], tree() == t0, N[0] == n0 and len(FAILS) == f0)
+    finally:
+        SR.deep_root = real_deep_root
+        setattr(CFG.paths, key, root_was)
+        if os.path.lexists(link):
+            os.remove(link)
+        listed = os.listdir(f'{out}/deeproot')
+        shutil.rmtree(out, ignore_errors=True)
+    check('M1: the deep served-run root outside TMP (configured elsewhere, deep_root patched, a link out of TMP): the '
+          'test refuses before any write - no check run, nothing written in TMP or the outside root',
+          all(v[0].startswith('the deep served-run root ') and 'is not under the test scratch' in v[0] and v[1] and v[2]
+              for v in got.values()) and len(got) == 3 and listed == [], (got, listed))
 
 
 def test_members_replaced():
@@ -723,6 +860,42 @@ def test_views_round3():
     check('R3-7: ... without the prune too (the view removes the file the earlier fork file wrote)',
           not os.path.exists(f'{TMP}/r3/EP/views/source_catalogs_I_multi/Red_sources_survivors.csv')
           and not [k for k in SR.read_state(f'{TMP}/r3/EP')['sources'] if k[:2] == ('I_multi', 'Red')])
+    # N3 (round 4): a view file that is a link (to the served side) is never copied through - the deep Stokes view (in a
+    # snapshot and in place), the multiples view and the sub-LST Stokes view refuse; the file the link names untouched
+    L = f'{TMP}/r3/L'
+    shutil.copytree(R, L)
+    write(f'{L}/source_catalogs/23MHz_pages_index_V.csv', 'source_id,band,review_dir\n')
+    write(f'{L}/source_catalogs/23MHz_pages_index_I_fsb.csv', 'source_id,band,review_dir\n')
+    M = f'{TMP}/r3/M'                                  # a sub-LST run: one tier's members file, nothing else
+    M2 = f'{TMP}/r3/M2'                                # a sub-LST run: its union's page index, nothing else
+    write(f'{M2}/source_catalogs/23MHz_pages_index_V.csv', 'source_id,band,review_dir\n')
+    write(f'{M}/source_catalogs_V_{views._S().SUBLST_TIERS[0]}/23MHz_source_members.csv', 'source_id,band,cand_id\n')
+    for name in ('V.csv', 'I.csv', 'members.csv', 'V2.csv'):
+        write(f'{O}/idx/{name}', 'served\n')
+    for target, at in (('V.csv', f'{L}/source_catalogs_V/23MHz_pages_index_V.csv'),
+                       ('I.csv', f'{L}/views/source_catalogs_I_multi/23MHz_pages_index_I_fsb.csv'),
+                       ('members.csv', f'{M}/source_catalogs_V/23MHz_source_members.csv'),
+                       ('V2.csv', f'{M2}/source_catalogs_V/23MHz_pages_index_V.csv')):
+        os.makedirs(os.path.dirname(at), exist_ok=True)
+        os.symlink(f'{O}/idx/{target}', at)
+    o1 = snap()
+    _q, keep_l, _s = queues.deep_multi_queue(L, 'I', write=False)
+    out = {}
+    for name, fn in (('stokes', lambda: views.deep_stokes_view(L, 'V', prune=True)),
+                     ('stokes in place', lambda: views.deep_stokes_view(L, 'V')),
+                     ('multi', lambda: views.deep_multi_view(L, 'I', keep_l, prune=True)),
+                     ('sub-LST', lambda: views.sublst_stokes_view(M, 'V')),
+                     ('sub-LST index', lambda: views.sublst_stokes_view(M2, 'V'))):
+        try:
+            fn()
+            out[name] = None
+        except Refusal as e:
+            out[name] = str(e)
+    check('N3: a view file that is a link: each view refuses before the copy, naming it; the file it names untouched',
+          all(v and v.startswith(('view file ' + L + '/', 'view file ' + M + '/', 'view file ' + M2 + '/'))
+              and 'is a link (to ' in v and 'nothing copied, REFUSED' in v for v in out.values()) and len(out) == 5
+          and 'source_members.csv' in out['sub-LST'] and 'pages_index_V.csv' in out['sub-LST index'] and snap() == o1,
+          (out, snap()))
 
 
 def test_dry_form():
@@ -750,6 +923,9 @@ def test_dry_form():
             write(f'{W}/judgements/queue_p3s3_V_{t}.txt', text)
         write(f'{W}/source_catalogs_V_sb/23MHz_sources_survivors.csv', 'source_id,band\nJ11,23MHz\n')  # J2 left
         refused = deep.removals_describe('U', LABEL)
+        CFG.catalog_conform.APPROVED_SERVED_REMOVALS = (A('V/23MHz:J2', 'P3SY'),)    # the loss, keyed to another run
+        keyed = deep.removals_describe('U', LABEL)
+        CFG.catalog_conform.APPROVED_SERVED_REMOVALS = ()
         versions.work_path = lambda U: f'{TMP}/x/none'
         none = deep.removals_describe('U', LABEL)
         versions.work_path = lambda U: W
@@ -778,6 +954,10 @@ def test_dry_form():
           and 'the switch would pass' not in refused[0]
           and any(x.startswith('    source V/23MHz:J2 (identity J2) NOT APPROVED: served panel ') for x in refused),
           refused)
+    check('N1: the dry form names the approval keyed to another run that matches the loss',
+          'WOULD REFUSE THE SWITCH - 0 rows and 1 sources' in keyed[0]
+          and any(x.startswith('    source V/23MHz:J2 (identity J2) NOT APPROVED - an approval keyed to Run_P3SY '
+                               f'({RULING}) matches this loss: served panel ') for x in keyed), keyed)
     check('the dry form: a source the derived queue no longer names - WOULD REFUSE THE SWITCH, the queue named',
           'WOULD REFUSE THE SWITCH - 0 rows and 0 sources and 1 queue entries' in unqueued[0]
           and 'the switch would pass' not in unqueued[0]
@@ -874,13 +1054,14 @@ def test_views_stage_one_rule():
                                  p, state, marker=parity)
             res[(rule, parity)] = (u.status, u.reason or '', dict(state['refused']), list(calls), files() == f0)
         CFG.catalog_grouping.MULTIPLES_RULE = 'one-rule'
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            try:
-                deep.describe(types.SimpleNamespace(**dict(vars(plan), pages=[])), ['views', 'test', 'start'],
-                              types.SimpleNamespace(carry_from=None))
-            except Exception as e:                  # noqa: BLE001 - its later reads need a world; the line is read
-                buf.write(f'describe raised {type(e).__name__}: {e}')
+        buf, buf_convert = io.StringIO(), io.StringIO()
+        for stages, b in ((['views', 'test', 'start'], buf), (['convert'], buf_convert)):
+            with contextlib.redirect_stdout(b):
+                try:
+                    deep.describe(types.SimpleNamespace(**dict(vars(plan), pages=[])), stages,
+                                  types.SimpleNamespace(carry_from=None))
+                except Exception as e:              # noqa: BLE001 - its later reads need a world; the line is read
+                    b.write(f'describe raised {type(e).__name__}: {e}')
     finally:
         for o, k, v in old:
             setattr(o, k, v)
@@ -898,9 +1079,12 @@ def test_views_stage_one_rule():
     check('R3-2: MULTIPLES_RULE production: not refused by it - without a fork raw queue each multiples page is '
           'refused (G3) as before', st != 'refused' and set(refused) == {'V_multi', 'I_multi'}
           and all('G3 deep multiples need the fork' in v for v in refused.values()), res[('production', False)])
-    check('R3-2: the dry form says WOULD REFUSE (views), naming the pending decision',
-          '  WOULD REFUSE (views): catalog_grouping.MULTIPLES_RULE \'one-rule\'' in buf.getvalue()
+    check('R3-2: the dry form says WOULD REFUSE (before any stage: S2, round 4), naming the pending decision',
+          '  WOULD REFUSE (before any stage): catalog_grouping.MULTIPLES_RULE \'one-rule\'' in buf.getvalue()
           and deep.MULTIPLES_PENDING in buf.getvalue(), buf.getvalue()[-1500:])
+    check('S2 (round 4): the dry form of a convert alone under one-rule says no WOULD REFUSE of the rule',
+          'MULTIPLES_RULE' not in buf_convert.getvalue() and 'pages merge' in buf_convert.getvalue(),
+          buf_convert.getvalue()[-800:])
 
 
 def test_config():
@@ -924,21 +1108,14 @@ def test_config():
 
 
 def main():
-    from exopipe.phase3.config import CFG
-    shutil.rmtree(TMP, ignore_errors=True)
-    os.makedirs(TMP)
-    # the deep served-run root: the runs the tests' approvals name (R3-5: a label naming no run there refuses)
-    key = CFG.serve.RUN_ROOT_KEY['deep']
-    root_was = getattr(CFG.paths, key)
-    setattr(CFG.paths, key, f'{TMP}/deeproot')
-    for lab in ('P3SX', 'P3SY', 'P3S5'):
-        os.makedirs(f'{TMP}/deeproot/Run_{lab}')
+    restore = make_world()
     try:
         test_unchanged()
         test_each_removal_refuses()
         test_approved_and_added()
         test_per_run_approvals()
         test_unknown_run_label()
+        test_scratch_root_guard()
         test_members_replaced()
         test_queues()
         test_files_and_entries()
@@ -949,14 +1126,9 @@ def main():
         test_dry_form()
         test_config()
     finally:
-        setattr(CFG.paths, key, root_was)
-        shutil.rmtree(TMP, ignore_errors=True)
+        restore()
     print(f'{N[0] - len(FAILS)} of {N[0]} checks passed')
     return 1 if FAILS else 0
-
-
-def test_all():
-    assert main() == 0
 
 
 if __name__ == '__main__':
