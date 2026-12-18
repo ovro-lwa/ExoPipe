@@ -459,13 +459,18 @@ def _judge_again(find, raw, backs):
     removal, rank, rep, left = {}, {}, [], []
     for x in find:
         j = x.pop('judge', None)
-        if j is not None and j[1] == 'final' and id(j[2]) not in backs:
-            j = None
-        if j is None:
+        idx = None
+        if j is not None:
+            a, level, target, reason = j
+            if level == 'frame':
+                idx = rows_of.get(target, [])
+            elif level == 'catalog':
+                idx = [target]
+            elif id(target) in backs:           # a final: the row it backs; one backing no row stays a finding (with
+                idx = [backs[id(target)]]       # its 'unpublished' one): the check refuses, its report written
+        if idx is None:
             left.append(x)
             continue
-        a, level, target, reason = j
-        idx = rows_of.get(target, []) if level == 'frame' else [backs[id(target)] if level == 'final' else target]
         base = dict(level=level, rule=x['rule'], lst=x['lst'], scope=x['scope'], stokes=x['stokes'], date=x['date'],
                     removal_reason=reason, words=x['words'], attempt=a['dir'])
         k = JUDGE_AGAIN_ORDER.index(x['rule'])

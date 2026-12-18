@@ -1094,7 +1094,9 @@ def test_b02_check_chain_to_conform():
     """B-02 steps 2 and 4 through the chain under the ruled 'check': the world's attempts given a once-in-search rules record,
     the pulsar stage runs to done (its catalogue recorded as class pulsar_catalog, whose content test passes: the merged
     rows, nothing restored or removed) and conform runs the check, which refuses cleanly - a 'refused' unit with its report
-    copied into the stage directory, not an error (the stub world's attempts hold no frame_noise.csv nor search frames)."""
+    copied into the stage directory, not an error (the stub world's attempts hold no frame_noise.csv nor search frames).
+    The judge-again report (option B): a passing check (its child replaced) without conform_judged_again.csv is refused;
+    with it, the report is copied into the stage directory and recorded (meta judged_again)."""
     import json as _json
     from exopipe.phase3.lib.search import removal_rules as RR
     mod = sys.modules[__name__]
@@ -1118,6 +1120,41 @@ def test_b02_check_chain_to_conform():
         c = rec(f'{LABEL}.conform')
         assert c['status'] == 'refused' and 'conform check exit 2' in c['reason'] and c['meta'].get('check_report') \
             and os.path.exists(c['meta']['check_report']), (c['status'], c['reason'][:300])
+        # the judge-again report: a passing check (the child replaced) without it refused; with it, copied
+        from exopipe.phase3.lib.catalog import conform_check as CC
+        from exopipe.phase3.lib.catalog import deep_chain as D
+        call = D.DeepRun.call
+        jp = f'{U}/{CC.JUDGE_AGAIN_REPORT}'
+
+        def fake(report):
+            def call_(self, u, script, args, env, log, **k):
+                if args[:1] != ['check']:
+                    return call(self, u, script, args, env, log, **k)
+                shutil.copy(f'{U}/master_catalog.csv', f'{U}/master_catalog_asrun.csv')
+                write_csv(f'{U}/master_catalog_removed.csv', ['cand_id', 'removal_reason'], [])
+                if os.path.exists(jp):
+                    os.remove(jp)
+                if report:
+                    write_csv(jp, CC.JUDGE_AGAIN_COLS, [dict(level='frame', rule='excluded', date=DATES[0])])
+                return 0, ['conform check: replaced'], ['conform check: replaced']
+            return call_
+        try:
+            D.DeepRun.call = fake(False)
+            time.sleep(1.1)             # a new run id (its second): the superseded stage directory of each rerun
+            cli('--stages', 'conform', expect=2)
+            c = rec(f'{LABEL}.conform')
+            assert c['status'] == 'refused' and f'passed without its {CC.JUDGE_AGAIN_REPORT}' in c['reason'] \
+                and not c['meta'].get('judged_again'), (c['status'], c['reason'][:400])
+            D.DeepRun.call = fake(True)
+            time.sleep(1.1)
+            cli('--stages', 'conform')
+            c = rec(f'{LABEL}.conform')
+            got = c['meta'].get('judged_again')
+            assert got and got != jp and os.path.basename(got) == CC.JUDGE_AGAIN_REPORT \
+                and open(got).read() == open(jp).read() and 'excluded' in open(got).read() \
+                and 'passed without its' not in (c['reason'] or ''), (c['status'], (c['reason'] or '')[:400], got)
+        finally:
+            D.DeepRun.call = call
     finally:
         mod._MODE, mod._EPOCH = 'remove', 'mid-hour'
 
