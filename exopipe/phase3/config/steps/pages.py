@@ -277,9 +277,14 @@ class pages_sublst(_Section):
     # RESULT-20261218-PERHOUR-PAGES-CONCURRENCY-AND-COPY-COST-ANALYSIS: the copies across file systems were 309-846 s of
     # each hour's prep)
     NIGHT_OUT = '{transients_root}/_sublst_pages_night'
+    # s one hour of the pages of a night may take from its lease to its switch, at worst (measured 2026-12-18 on the
+    # 07h 2026-12-10 index: 3-20 min per hour; an hour's margin). NEW (N3 of the #284 delta review)
+    NIGHT_HOUR_WORST_S = 3600
     # s an hour of the pages of a night waits for its lease (P9) before it refuses: every item makes every hour of its
-    # index (F1), so two items' steps meet on one page run; one hour takes ~3-20 min. NEW (S1 of the #284 review)
-    NIGHT_LEASE_WAIT_S = 7200
+    # index (F1), so two items' steps meet on one page run. The holder may itself wait catalog_sublst.NIGHT_LOCK_WAIT_S
+    # for the items' lock at its switch, after its build: this must be at least NIGHT_LOCK_WAIT_S + NIGHT_HOUR_WORST_S
+    # (tier_sublst.lease_wait REFUSES otherwise). NEW (S1 of the #284 review; N3 of its delta review: 7200 + 3600)
+    NIGHT_LEASE_WAIT_S = 7200 + 3600
     # the night pass's directory of a per-hour item, as `catalog --tier sublst --incremental` writes it: a COPY of
     # catalog_sublst.NIGHT_DIR with {arm} = ARM (the pages step does not declare the catalog's config sections, so a change
     # of the catalog's does not re-render every deep page under --resume); a per-hour pages run REFUSES when the two
