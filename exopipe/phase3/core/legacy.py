@@ -137,9 +137,11 @@ def interpreter(name='default'):
 
 def run(target, args=(), python='default', module=False, env=None, cwd=None, log=None, parity_root=None,
         timeout=None, refusal_codes=(2,), refusal_text=('REFUSED', 'REFUSING', 'REFUSE:'), unit=None, tail_lines=40,
-        nice=None, record_as=None):
+        nice=None, record_as=None, pass_fds=()):
     """Run ``target`` (a script path, or a module name with module=True) with ``args``. See the module docstring.
     ``nice``: the child's niceness increment (os.nice in the child before it starts; None = the caller's).
+    ``pass_fds``: descriptors the child inherits (subprocess pass_fds), e.g. a run-directory lease that must outlive
+    the child (lib/pages/common.Lease children=True).
     ``record_as``: ``target`` is a byte-identical temporary copy of the script ``record_as`` (a package file launched
     from outside the frozen-code guard's live roots - lib/pages/tier_sublst.prep_wrapper_copy). REFUSES before the
     child starts unless the two files have the same sha1; this process's code fingerprint (inplace_script), the
@@ -205,7 +207,8 @@ def run(target, args=(), python='default', module=False, env=None, cwd=None, log
             from exopipe.phase3.core.runner import refuse_if_interrupted
             refuse_if_interrupted(f'the child {target}')     # an interrupted step's unit threads start no child
             p = subprocess.run(argv, stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=cwd, env=child,
-                               timeout=timeout, preexec_fn=(lambda: os.nice(int(nice))) if nice else None)
+                               timeout=timeout, preexec_fn=(lambda: os.nice(int(nice))) if nice else None,
+                               pass_fds=tuple(pass_fds or ()))
             rc = p.returncode
         except subprocess.TimeoutExpired:
             rc = -9

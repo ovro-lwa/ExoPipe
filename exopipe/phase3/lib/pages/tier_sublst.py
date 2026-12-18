@@ -911,14 +911,17 @@ def stage_build(c, run, done, lst):
             u.note('pages_sublst.WIPE_CANDIDATES is False: no block is carried from the earlier page run (every block is rendered '
                    'over what the run directory holds)')
         idn = ident(c)
-        if base and os.path.isfile(os.path.join(base, night.RECORD)):
-            u.add_input(os.path.join(base, night.RECORD))
+        # N4 of the #284 delta review: the version the earlier run names, resolved ONCE - the plan reads its record and
+        # the unchanged blocks are linked from its directory, so a switch of the pointer in between cannot mix two
+        bv, brun = carry_source(base) if base else (None, None)
+        if brun and os.path.isfile(os.path.join(brun, night.RECORD)):
+            u.add_input(os.path.join(brun, night.RECORD))
         # the files of every frame, read BEFORE the shards (a file that changes while they run is seen by the next run)
         frames = night.run_frames(P, sets, idn['search_root'], c.root)
         plans, moves, jobs = {}, {}, []
         for K in sets:
             try:
-                pl = plans[K] = night.plan(K, P, base, idn, frames)
+                pl = plans[K] = night.plan(K, P, brun, idn, frames)
                 sel, moves[K] = night.reduced(pl, P)
             except night.NightRefusal as e:
                 raise common.Refusal(f'P18 blocks of {lst} {K}: {e}')
@@ -941,7 +944,6 @@ def stage_build(c, run, done, lst):
         u.meta.update(sets=sets, shards=len(jobs), failed_shards=bad)
         shard_failures(u, bad)
         blocks, carried_any, carried, pairs = {}, False, [], []
-        bv, brun = carry_source(base) if base else (None, None)
         try:
             for K in sets:
                 pl = plans[K]
@@ -974,7 +976,7 @@ def stage_build(c, run, done, lst):
             blocks[K].update(images=counts[K]['images'], without_image=counts[K]['without_image'],
                              same_frame_duplicates_dropped=counts[K]['same_frame_duplicates_dropped'])
         u.check('blocks.content', ok, value=sum(b['images'] for b in blocks.values()), detail=detail)
-        u.meta['page_blocks'] = dict(base=base, sets=blocks, test=detail)
+        u.meta['page_blocks'] = dict(base=base, base_version=bv.vid if bv else None, sets=blocks, test=detail)
         u.note(f'blocks of {lst}: ' + '; '.join(
             f'{K} {b["rendered"]} rendered + {b["carried"]} carried of {b["rows"]}'
             + (f' (whole set: {b["rendered_whole"]})' if b['rendered_whole'] and base else '') for K, b in blocks.items()))
@@ -1644,22 +1646,20 @@ def run(args, run_):
         os.makedirs(c.out, exist_ok=True)
         if c.night_dir:
             # F2: a superseded index places nothing more (the step ends no-input); F1: an hour already placed at the
-            # index entry's root and state is skipped (its prep unit ends no-input)
+            # index entry's root and state is skipped, and S2: an hour whose served version records a newer index's
+            # view (its prep unit ends no-input)
             if supersession(c, f'pages of a night {lst}:prep'):
                 raise common.NoInput(superseded_text(c, done))
-            if 'place' in c.stages:
-                at, why = placed_at_state(c, lst, P)
-                newer = None if at else hour_superseded(c, lst, P)      # S2: a view of a newer index is served
-                if at or newer:
-                    with run_.unit(f'{lst}:prep', tier=TIER, stage='prep', lst=lst) as u:
-                        u.meta['catalog_view'] = catalog_view_record(c, lst)
-                        if newer:
-                            u.meta['hour_superseded'] = newer
-                            raise common.NoInput(f'{newer}: no page run to make')
-                        raise common.NoInput(f'{lst}: already placed at the index entry\'s root and state ({why}): no '
-                                             f'page run to make')
+            if skip_hour(c, run_, lst, P, 'before the lease'):
+                continue
+        with common.Lease(lease_root(c), P, lease_wait(c), children=bool(c.night_dir)):
+            if c.night_dir:
+                # N2 of the #284 delta review: the lease may have been waited for while its holder placed this hour
+                # (or a regroup landed): the same checks once more, now that no other writer of P can place it
+                if supersession(c, f'pages of a night {lst}:prep (under the lease)'):
+                    raise common.NoInput(superseded_text(c, done))
+                if skip_hour(c, run_, lst, P, 'under the lease'):
                     continue
-        with common.Lease(lease_root(c), P, lease_wait(c)):
             for st in c.stages:
                 if st == 'prep':
                     stage_prep(c, run_, done, lst)
@@ -1679,6 +1679,41 @@ def run(args, run_):
         if c.superseded:                                       # F2 at the pointer switch (switch_guard)
             raise common.NoInput(superseded_text(c, done))
     return None
+
+
+def hour_skip(c, lst, P):
+    """F1 and S2: (kind, reason, detail) when this step makes no page run for hour ``lst`` - 'placed': the place
+    target already serves a version at the index entry's root and state (placed_at_state); 'newer': it serves the view
+    of a newer night pass index (hour_superseded) - else None (also when the step does not place). ``reason`` is the
+    no-input reason of the hour's prep unit; the real run (skip_hour, before the lease and again under it: N2) and the
+    dry run (N6) take it from here, so both say the same."""
+    if 'place' not in c.stages:
+        return None
+    at, why = placed_at_state(c, lst, P)
+    if at:
+        return 'placed', (f'{lst}: already placed at the index entry\'s root and state ({why}): no page run to '
+                          f'make'), why
+    newer = hour_superseded(c, lst, P)
+    if newer:
+        return 'newer', f'skipped: superseded by newer index - {newer}: no page run to make', newer
+    return None
+
+
+def skip_hour(c, run_, lst, P, when):
+    """In the pages of a night: True when hour_skip skips the hour - its prep unit then ends no-input with the reason
+    (meta: the catalog view, ``when`` the decision was made - 'before the lease' or 'under the lease' - and, for a
+    newer index's view, hour_superseded); else False."""
+    s = hour_skip(c, lst, P)
+    if s is None:
+        return False
+    kind, reason, detail = s
+    with run_.unit(f'{lst}:prep', tier=TIER, stage='prep', lst=lst) as u:
+        u.meta['catalog_view'] = catalog_view_record(c, lst)
+        u.meta['skip_decided'] = when
+        if kind == 'newer':
+            u.meta['hour_superseded'] = detail
+        raise common.NoInput(reason)
+    return True
 
 
 def superseded_text(c, done):
@@ -1705,8 +1740,20 @@ def lease_root(c):
 def lease_wait(c):
     """The seconds an hour waits for its lease before it REFUSES (P9): in the pages of a night every item makes every
     hour of its index (F1), so two items' steps meet on one P and the later one waits for the hour of the other
-    (pages_sublst.NIGHT_LEASE_WAIT_S); else pages.LEASE_WAIT_S."""
-    return common.CFG().pages_sublst.NIGHT_LEASE_WAIT_S if c.night_dir else common.CFG().pages.LEASE_WAIT_S
+    (pages_sublst.NIGHT_LEASE_WAIT_S); else pages.LEASE_WAIT_S. N3 of the #284 delta review: the holder may itself
+    wait up to catalog_sublst.NIGHT_LOCK_WAIT_S for the items' lock at its switch, after building its hour (at most
+    pages_sublst.NIGHT_HOUR_WORST_S): a night's lease wait shorter than the two together would refuse a waiter behind
+    a live holder - REFUSES (P9) when the configuration has them so."""
+    if not c.night_dir:
+        return common.CFG().pages.LEASE_WAIT_S
+    S, K = common.CFG().pages_sublst, common.CFG().catalog_sublst
+    if S.NIGHT_LEASE_WAIT_S < K.NIGHT_LOCK_WAIT_S + S.NIGHT_HOUR_WORST_S:
+        raise common.Refusal(f'P9 pages of a night: pages_sublst.NIGHT_LEASE_WAIT_S ({S.NIGHT_LEASE_WAIT_S} s) is less '
+                             f'than catalog_sublst.NIGHT_LOCK_WAIT_S ({K.NIGHT_LOCK_WAIT_S} s) + '
+                             f'pages_sublst.NIGHT_HOUR_WORST_S ({S.NIGHT_HOUR_WORST_S} s): a waiter would refuse '
+                             f'behind a live holder waiting for the items\' lock at its switch - set it to at least '
+                             f'their sum')
+    return S.NIGHT_LEASE_WAIT_S
 
 
 def night_root_gate(c):
@@ -1757,11 +1804,12 @@ def dry_run(c, run_):
                 refuse.append(f'{lst}: P18 {msg}')
             continue
         if c.night_dir and 'place' in c.stages:
-            at, why = placed_at_state(c, lst, P)
-            print(f'  {lst}: ' + (f'ALREADY PLACED at the index entry\'s root and state: skipped (NO-INPUT) - {why}'
-                                  if at else f'placed by this step: {why}'))
-            if at:
+            # F1 and S2 as the real run decides them (hour_skip; N6 of the #284 delta review): its prep unit's reason
+            sk = hour_skip(c, lst, P)
+            if sk:
+                print(f'  {lst}: SKIPPED (NO-INPUT, as its prep unit would end): {sk[1]}')
                 continue
+            print(f'  {lst}: placed by this step: {placed_at_state(c, lst, P)[1]}')
         if e and e.get('kind') == 'all-nights':
             e = None                              # F1: prepared from its all-nights directory (c.frozen), below
         if e:
