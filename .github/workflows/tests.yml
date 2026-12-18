@@ -210,6 +210,10 @@ jobs:
         run: python tests/test_catalog_stokes_link.py
       - name: the deep and per-LST publishes on the versioned pointer (work directory, snapshot, conversion, placement, G30)
         run: python tests/test_publish_versions_deep_lst.py
+      - name: the deep switch's served-removals gate (each loss approved per deep run, or the switch refuses)
+        run: python tests/test_served_removals.py
+      - name: the served-removals and versioned-publish tests under pytest (each test on the scratch deep root)
+        run: python -m pytest -q tests/test_served_removals.py tests/test_publish_versions_deep_lst.py
       - name: dewarp MDWSTAT on the leave-one-out masters (the header repair's rule; gate G-R5 refuses a leave-one-out master that is not its parent's or whose MDWARP disagrees, before any write; data bytes unchanged)
         run: python tests/test_dewarp_loo_mdwstat.py
       - name: dewarp gate G-D0b CI pins (each content-test child module's production-equivalent text hashes to its pin; on a change re-run G-D0b on a node and update the pin)

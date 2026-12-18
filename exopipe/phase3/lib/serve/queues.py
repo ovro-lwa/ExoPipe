@@ -78,11 +78,12 @@ def fork_raw_queues(U, ST):
     return out
 
 
-def deep_multi_queue(U, ST):
+def deep_multi_queue(U, ST, write=True):
     """Write judgements/queue_p3s3_<ST>_multi.txt from the fork raw queues, through a temporary file, placed
     (core/placement.atomic: the replaced queue's group, mode and ACL, or the directory's rule for a new one; a refusal -
     PlacementRefusal, a record.Refusal - renames nothing and removes the temporary file). Returns (queue path, keep set of
-    (J-name, band), sections [(header, ids)])."""
+    (J-name, band), sections [(header, ids)]). ``write`` False: nothing written (the read-only mode of
+    served_removals.derived_views)."""
     S = _S()
     H = S.QUEUE_HEADERS['deep_multi']
     fork = []
@@ -127,6 +128,8 @@ def deep_multi_queue(U, ST):
             base, lst, date, band = i.rsplit('_', 3)
             keep.add((base, band))
     dst = f'{U}/judgements/queue_p3s3_{ST}_multi.txt'
+    if not write:
+        return dst, keep, out_secs
     placement.sweep([dst])                      # a killed earlier write's temporary file
     with placement.atomic(dst) as tmp, open(tmp, 'w') as f:
         f.write('\n'.join(lines) + '\n')

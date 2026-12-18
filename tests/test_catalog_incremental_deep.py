@@ -258,12 +258,16 @@ def test_the_gate_names_the_research_and_the_first_pass_when_nothing_is_frozen()
     for words in ('the adopt stage', DS.ADOPT_STAGE, 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED', 'judge-again',
                   "into the deep run's work directory", '--group-new-state', 'builder_frozen.json',
                   'pulsar_evidence.csv', 'the switch, `exopipe3 serve --tier deep --run <label>`',
-                  '`exopipe3 serve --tier deep --run <label> --stages convert`'):
+                  '`exopipe3 serve --tier deep --run <label> --stages convert`', 'then the content test',
+                  '`exopipe3 serve --tier deep --run <label> --dry-run`', 'catalog_conform.APPROVED_SERVED_REMOVALS',
+                  'served_removals_approved', 'only with his ruling entered'):
         assert words in INC.FIRST_RUN, words
     order = [INC.FIRST_RUN.index(w) for w in ('the adopt stage', '--stages convert',
                                               "into the deep run's work directory", '--group-new-state',
-                                              'then the switch')]
-    assert order == sorted(order), ('FIRST_RUN order: adopt, convert, the pass, the switch', order)
+                                              'then the content test', 'served-removals count to Gregg', '--dry-run',
+                                              'then the switch', 'APPROVED_SERVED_REMOVALS')]
+    assert order == sorted(order), ('FIRST_RUN order: adopt, convert, the pass, the content test, the served-removals '
+                                    'count to Gregg from the dry form, the switch with his ruling entered', order)
     for words in ('re-search', '912 attempts', 'step 2', 'search:deep / archive:search_deep allowance'):
         assert words not in INC.FIRST_RUN, words        # option B: no re-search of the archived attempts
     F = all_nights(os.path.join(tmp('g0b'), 'Run_P3S5'))
@@ -440,6 +444,83 @@ def test_the_item_refuses_before_any_unit_and_records_the_gate():
         assert r.units[0].status == 'refused' and '--resume' in r.units[0].reason, r.units[0].reason
         _a, r, rc, txt = _run(out, argv + ['--resume'])
         assert [u.status for u in r.units] == ['done', 'no-input'], [(u.name, u.status, u.reason) for u in r.units]
+
+
+def test_the_all_nights_pass_refuses_a_deep_run_that_is_not_converted():
+    """OPTB_CATALOG_PLAN 2c, the review's R3a: the option B all-nights pass (catalog_conform.MODE 'check', the
+    --group-new-state route of FIRST_RUN) on a deep run serve converts but has not converted (a run in the deep
+    served-run root, no pointer) REFUSES before any unit, naming the convert (deep_chain.unconverted_refusal); its dry
+    form says so. Not refused: its work directory, a night pass, MODE 'remove' (production's in-place pass), a run no
+    serve converts (a test or parity --out). Review of #278, R3-1: ANY path to a run of the root refuses alike - the
+    real directory a root entry links to (Run_P3S5 -> /fast/gh/main/phase3/Run_P3S5), another link to a root run, the
+    root reached through a link - and takes the same writer lock."""
+    from exopipe.phase3.lib.catalog import deep_chain as DC
+    from exopipe.phase3.lib.serve import deep as SD
+    from exopipe.phase3.lib.serve import versions
+    root = tmp('unconverted')
+    U = os.path.join(root, f'Run_{LABEL}')
+    os.makedirs(U)
+    want = (f"the all-nights deep pass (catalog_conform.MODE 'check', option B) writes {U}, a deep run that is not "
+            f"converted - convert first: exopipe3 serve --tier deep --run {LABEL} --stages convert; without it the "
+            f"pass rewrites the served run in place")
+    assert SD.CONVERT_FIRST.format(label=LABEL) in want
+    W = os.path.join(root, f'Run_{LABEL}{versions._suffix()}', versions.WORK, f'Run_{LABEL}')
+    os.makedirs(W)
+    assert versions.work_root(W) and not versions.convertible(W)   # no versions root or writer lock lies beside it
+    other = os.path.join(tmp('unconverted_scratch'), f'Run_{LABEL}')
+    os.makedirs(other)
+    with Patch((CFG.paths, 'TRANSIENTS_ROOT', root), (CFG.catalog_conform, 'MODE', 'check')):
+        assert DC.unconverted_refusal(U, LABEL) == want, DC.unconverted_refusal(U, LABEL)
+        assert DC.unconverted_refusal(U, LABEL, night=NIGHT) is None
+        assert DC.unconverted_refusal(W, LABEL) is None                         # the work directory: the pass's place
+        assert DC.unconverted_refusal(other, LABEL) is None                     # no serve converts it
+        with Patch((CFG.catalog_conform, 'MODE', 'remove')):
+            assert DC.unconverted_refusal(U, LABEL) is None
+        # R3-1: a second path to a run of the root. L2: the root entry links to a real directory outside the root (as
+        # Run_P3S5); L3: a real directory in the root, reached through a link elsewhere and through a link to the root
+        real2 = os.path.join(tmp('unconverted_real'), 'Run_L2')
+        os.makedirs(real2)
+        os.symlink(real2, os.path.join(root, 'Run_L2'))
+        os.makedirs(os.path.join(root, 'Run_L3'))
+        alias = os.path.join(tmp('unconverted_alias'), 'Run_L3')
+        os.symlink(os.path.join(root, 'Run_L3'), alias)
+        rlink = tmp('unconverted_rootlink') + '_root'
+        os.symlink(root, rlink)
+        for lab, out, via in (('L2', real2, os.path.join(root, 'Run_L2')), ('L3', alias, os.path.join(root, 'Run_L3')),
+                              ('L3', os.path.join(rlink, 'Run_L3'), os.path.join(root, 'Run_L3'))):
+            got = DC.unconverted_refusal(out, lab)
+            assert got and got.startswith(f"the all-nights deep pass (catalog_conform.MODE 'check', option B) writes "
+                                          f"{out}, a deep run that is not converted - convert first: exopipe3 serve "
+                                          f"--tier deep --run {lab} --stages convert"), (out, got)
+            assert DC.unconverted_refusal(via, lab), via
+            assert versions.writer_lock_of(out) == versions.writer_lock_of(via) is not None, (out, via)
+        assert DC.unconverted_refusal(other, LABEL) is None and versions.writer_lock_of(other) is None
+        argv = ['--tier', 'deep', '--run', LABEL, '--group-new-state']
+        a = parsed('catalog', argv + ['--out', U])
+        r = record.Run('catalog', ['exopipe3', 'catalog'] + argv, U, CFG)
+        msg = raises(record.Refusal, DC.DeepRun(a, r, ['preflight', 'harvest']).execute)
+        assert msg == want + ' - nothing done', msg
+        assert not r.units and not os.listdir(U), (r.units, os.listdir(U))
+        buf = io.StringIO()
+        r = record.Run('catalog', ['exopipe3', 'catalog'] + argv, U, CFG, dry_run=True)
+        try:
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                DC.run(a, r, ['preflight', 'harvest'])
+        except Exception as e:                      # noqa: BLE001 - its later reads need a world; its head is read
+            buf.write(f'\n(plan raised {type(e).__name__})')
+        assert f'  WOULD REFUSE: {want}' in buf.getvalue(), buf.getvalue()[-2000:]
+        assert not os.listdir(U), os.listdir(U)
+        ran = []
+        stand_in = (lambda self: ran.append(self.U) or argparse.Namespace(status='done', name='preflight', reason=None))
+        with Patch((DC.DeepRun, 'take_lock', lambda self: None), (DC.DeepRun, 'release_lock', lambda self: None),
+                   (DC.DeepRun, 'skip_if_valid', lambda self, *a: False), (DC.DeepRun, 'st_preflight', stand_in)):
+            for out in (W, other):
+                a = parsed('catalog', argv + ['--out', out])
+                DC.DeepRun(a, record.Run('catalog', ['exopipe3', 'catalog'] + argv, out, CFG), ['preflight']).execute()
+            with Patch((CFG.catalog_conform, 'MODE', 'remove')):
+                DC.DeepRun(parsed('catalog', argv + ['--out', U]),
+                           record.Run('catalog', ['exopipe3', 'catalog'] + argv, U, CFG), ['preflight']).execute()
+        assert ran == [W, other, U], ran        # the work directory, a scratch run, MODE 'remove': the stages run
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1279,12 +1360,14 @@ def test_an_out_or_frozen_state_inside_a_version_refuses_before_any_write():
     """Review of #275: M1, an --out whose real path lies inside a versions root but outside its work directory refuses
     in cli.main before the run is made (its run summary never lands in the version), for every writer step, and a
     conversion that lands after that check writes no summary there either; S4, --deep-frozen-from given as a sealed
-    version's real path refuses (no lock taken, nothing read)."""
+    version's real path refuses (no lock taken, nothing read). Review of #278 round 4, S1: cli takes no writer lock for
+    such an --out, so none is made inside the version (<R>/<vid>/ holds what it held)."""
     from exopipe.phase3.lib.serve import versions as V
     root = tmp('sealed_out')
     P, R, vrun, work = _versioned(root)
     all_nights(work)
     before = _tree(vrun)
+    vdir_before = sorted(os.listdir(os.path.dirname(vrun)))
     argv = ['--tier', 'deep', '--incremental', '--run', LABEL, '--epochs', f'{LST}_{NIGHT}']
     try:
         with Patch((CFG.paths, 'TRANSIENTS_ROOT', root)):
@@ -1304,6 +1387,8 @@ def test_an_out_or_frozen_state_inside_a_version_refuses_before_any_write():
                     and 'nothing written' in txt and 'record ' not in txt, (out, rc, txt[-600:])
                 assert _tree(vrun) == before and not os.path.exists(os.path.join(R, 'x')), \
                     f'{out}: the refusal wrote into the version'
+                assert sorted(os.listdir(os.path.dirname(vrun))) == vdir_before, \
+                    f'{out}: a writer lock was made inside the version: {os.listdir(os.path.dirname(vrun))}'
                 fd = V._WRITER.pop(R, None)
                 if fd is not None:
                     os.close(fd)
