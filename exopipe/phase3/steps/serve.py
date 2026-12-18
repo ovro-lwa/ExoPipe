@@ -154,7 +154,9 @@ Failure modes (exit 2 = refused, the gate named in the record; a refused page ke
 Per-hour and intermittent use: serve is in the per-hour chain (runner.CHAINS['epoch'], after pages): a page loads its
   catalogues when it is built (classify_transients.py:2493-2510), so adding an hour's sources = re-serving the tier's pages
   from the updated catalogues - one registration, every page rebuilt (--epochs is accepted and recorded; the work is the
-  same re-serve). Survey use: after a full publish pass (deep), a cumulative rebuild (sub-LST), a chain batch (snapshot).
+  same re-serve; the sub-LST build first ends no-input when the item's night pass index is superseded by a later
+  grouping, lib/serve/sublst_build.item_supersession).
+  Survey use: after a full publish pass (deep), a cumulative rebuild (sub-LST), a chain batch (snapshot).
 """
 import os
 import sys
@@ -163,9 +165,10 @@ SUMMARY = 'review pages registered on the two-port server and the hub; served-qu
 TIERS = ('deep', 'sublst', 'snapshot', 'jupiter')
 SELECTORS = ('tier', 'run_label', 'stokes', 'lsts', 'epochs')
 CONFIG = ('serve', 'pages', 'catalog_omission', 'catalog_sublst', 'catalog_snapshot', 'exclusions', 'paths', 'runner',
-          'site', 'catalog_conform', 'catalog_grouping')
+          'site', 'catalog_conform', 'catalog_grouping', 'pages_sublst')
 # catalog_conform: APPROVED_SERVED_REMOVALS (the deep switch's gate); catalog_grouping: MULTIPLES_RULE
-# (deep.multiples_refusal: no deep publish under 'one-rule')
+# (deep.multiples_refusal: no deep publish under 'one-rule'); pages_sublst: ARM (the sub-LST build's supersession check
+# reads the item's catalog records as the pages of the night do, sublst_build.item_supersession)
 WRITES = True
 SPACE_GATE = False  # no space gate (cli.space_gate_of): pages and their indexes are small and the team reviews through them
                     # when room is low; a snapshot copy to the review disk keeps its own gate (G20, serve.SNAPSHOT_COPY_*)
@@ -221,6 +224,32 @@ def add_arguments(p):
 def default_out(args):
     from exopipe.phase3.config import CFG
     return CFG.paths.SNAPSHOT_REVIEW_ROOT if getattr(args, 'tier', 'deep') == 'snapshot' else CFG.paths.TRANSIENTS_ROOT
+
+
+def keyed_out_writes(args, out):
+    """The paths under --out that a run holding an allowance key writes OUTSIDE its guarded write sites
+    (cli._guard_out: --out passes when the key opens each). The sub-LST tier: its own records, <out>/_records/serve
+    (the core's unit and run records, the registration records and their warm-up tables, the page records); every
+    other write under --out (the cumulative Run_SLSTB, Run_SLSTB.versions, the build directory Run_SLSTB.build, the
+    build lock, the review hub's files) is guarded where it is made (register.guard, G23). None for another tier:
+    its key must open --out itself."""
+    if getattr(args, 'tier', None) != 'sublst':
+        return None
+    return [os.path.join(out, '_records', 'serve')]
+
+
+def keyed_no_bytecode():
+    """A run holding an allowance key writes no Python bytecode: PYTHONDONTWRITEBYTECODE=1 in the environment that every
+    script it runs inherits (lib/serve/scripts and core/legacy take os.environ; the App probes too), and none in this
+    process. A stale __pycache__ beside a module a script imports lies outside the key's roots - sublst_cumulative.py
+    imports exopipe_ops/sublst_deep_omission_drop.py, the pinned pages' App probe imports their frozen page code - and
+    would be rewritten by an unguarded write. True when set (a keyed run), else False (nothing changed)."""
+    from exopipe.phase3.config import CFG
+    if not getattr(CFG, 'allow_key', None):
+        return False
+    os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
+    sys.dont_write_bytecode = True
+    return True
 
 
 def _module(plan):
@@ -322,6 +351,7 @@ def run(args, run):
     # an INJECTED run is never served (core/injected.py; DESIGN 11.2 'search --inject: recorded, never served'): its pages
     # carry synthetic sources - no server, registry, hub, journal or restart, parity ports included
     injected.refuse('serve', 'an injected run is never served (served run, serve registry, hub, judgement journals, restarts)')
+    keyed_no_bytecode()                                 # a keyed serve: no __pycache__ written beside imported code
     if args.restart or args.stop:
         if args.restart and args.stop:
             raise Refusal('give --restart or --stop, not both')

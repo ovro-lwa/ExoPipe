@@ -161,19 +161,34 @@ def _allowance_entered(CFG, key):
                                 or key in dict(getattr(CFG.paths, 'PRODUCTION_WRITES_ALLOWED_OPS_FILES', None) or {}))
 
 
-def _guard_out(out, key=None, mod=None):
+def _guard_out(out, key=None, mod=None, args=None):
     """The refusal text when --out is a production root during the refactor window, else None (exit 2, not 1). ``key``: the
     step's name in the narrow cutover allowance (paths.PRODUCTION_WRITES_ALLOWED: 'hybrid', 'mosaic:v5', ..., or a per-hour
     chain step's '<step>:<tier>:epoch', _perhour_key). ``mod``: the step module, whose own production trees are guarded
-    too (_production_root), so such a step refuses here, before it runs, as every other step does (PR #230 review)."""
+    too (_production_root), so such a step refuses here, before it runs, as every other step does (PR #230 review).
+    A step whose --out is a shared root it writes only in part (`serve --tier sublst`: paths.TRANSIENTS_ROOT)
+    names those parts (its keyed_out_writes(args, out): the paths under --out written outside its guarded write
+    sites, e.g. its own records): --out passes when ``key`` opens each of them, so the key never opens the whole
+    root; every other write under --out is guarded where it is made (register.guard, G23) and refuses unless the
+    key opens it."""
     from exopipe.phase3.config import CFG
     if CFG.writes_allowed(key, out):
+        return None
+    parts = getattr(mod, 'keyed_out_writes', None) if key is not None and args is not None else None
+    parts = parts(args, out) if callable(parts) else None
+    if parts and all(_under_path(p, out) and CFG.writes_allowed(key, p) for p in parts):
         return None
     root = _production_root(CFG, out, mod)
     if root is not None:
         return (f'--out {out} is under the production root {root}, paths.PRODUCTION_WRITES is False (refactor window) and '
                 f'paths.PRODUCTION_WRITES_ALLOWED does not open it to {key!r}. Write parity/scratch output to your own root.')
     return None
+
+
+def _under_path(path, root):
+    """Is ``path`` ``root`` or below it (both resolved)?"""
+    real, r = os.path.realpath(path), os.path.realpath(root)
+    return real == r or real.startswith(r.rstrip('/') + '/')
 
 
 def _allow_key(name, args):
@@ -246,13 +261,20 @@ PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', 
                      # the one-time re-place of the 24 sub-LST page runs from the frozen all-nights catalogs
                      # that rebuild writes (lib/pages/tier_sublst.frozen_catalogs), every stage, placed on the
                      # review host as versions of Run_SLST<hh>B: `pages --tier sublst --lsts L --sublst-catalog-frozen`
-                     'pages:sublst:replace': ('pages', ('--tier', 'sublst', '--sublst-catalog-frozen'))}
+                     'pages:sublst:replace': ('pages', ('--tier', 'sublst', '--sublst-catalog-frozen')),
+                     # the one cumulative build after that re-place (Run_SLSTB from the 24 placed page runs; notify
+                     # reads its master_catalog.csv): `serve --tier sublst`, every default stage, the hub included
+                     'serve:sublst:replace': ('serve', ('--tier', 'sublst'))}
 BACKFILL_FREE_ARGS = PERHOUR_FREE_ARGS + ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes')
-# Unit-selection arguments that stay part of a backfill's form (never free for that key): a sub-LST page run placed
+# Unit-selection arguments that stay part of a backfill's form (never free for that key). A sub-LST page run placed
 # under production replaces the served run of every set whole, so `--stokes I` (the I sets only) would serve an hour
 # with no V pages (PR-3 review; the place stage refuses it too: lib/pages/tier_sublst.missing_sets); --cells does not
-# select sub-LST pages at all.
-BACKFILL_FIXED_ARGS = {'pages:sublst:replace': ('cells', 'stokes')}
+# select sub-LST pages at all. The sub-LST cumulative is ONE product of every LST run, so
+# `serve --tier sublst --lsts 10h` would replace it with a part of itself; --config (overrides beyond its allowlist,
+# KEYED_OVERRIDE_ALLOWLIST, read from a file) and --resume (units skipped on earlier records) are not its form either.
+BACKFILL_FIXED_ARGS = {'pages:sublst:replace': ('cells', 'stokes'),
+                       'serve:sublst:replace': ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes', 'config',
+                                                'resume')}
 
 
 def _perhour_key(name, sp, args):
@@ -389,12 +411,16 @@ def _names_a_path(v):
 # earlier page runs it carries blocks and leave-one-out Masters from into the placed version (NIGHT_BASE_RUNS, committed
 # '{transients_root}': a value without '/', so _names_a_path misses it), the name of the view's reference-tie table
 # prep copies (NIGHT_TIE) and the root its page runs and staged catalog views are written under (NIGHT_OUT, on the
-# placed runs' file system so carried files are hard links). An entry of a dict key ('serve.RUN_NAME[sublst]') counts as
-# its key.
+# placed runs' file system so carried files are hard links). The sub-LST cumulative serve: its build directory's
+# suffix (Run_SLSTB.build, removed before each build), its coalescing slot's directory and the LST runs' name and glob
+# (the runs it merges; their versions roots hold its reader holds). An entry of a dict key ('serve.RUN_NAME[sublst]')
+# counts as its key.
 KEYED_LOCATION_KEYS = ('search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'search_sublst.RUN_LABEL',
                        'search.RUN_LABEL', 'catalog_sublst.ARM', 'catalog_sublst.SFX_19H_LEGACY',
                        'catalog_sublst.LABEL', 'serve.RUN_NAME', 'pages_sublst.CODE_TREE',
-                       'pages_sublst.NIGHT_BASE_RUNS', 'pages_sublst.NIGHT_TIE', 'pages_sublst.NIGHT_OUT')
+                       'pages_sublst.NIGHT_BASE_RUNS', 'pages_sublst.NIGHT_TIE', 'pages_sublst.NIGHT_OUT',
+                       'serve.SUBLST_BUILD_SUFFIX', 'serve.COALESCE_SLOT_DIR', 'serve.SUBLST_LST_RUN',
+                       'serve.SUBLST_LST_RUN_GLOB')
 # Config keys whose override weakens a gate a keyed run was checked under, or narrows what it places, without naming a
 # path: refused under any allowance key (keyed_gate_overrides; PR-3 review). The sub-LST pages: the files whose absence
 # refuses a frozen catalog (P18, NIGHT_ALL_NIGHTS_FILES; REQUIRED_FILES is protected), the frozen-code gate (P16,
@@ -421,6 +447,28 @@ def keyed_path_overrides(CFG, sources_from=0):
     return [o for o in CFG.overrides[sources_from:]
             if o[0].split('.', 1)[0] == 'paths' or o[0].split('[', 1)[0] in KEYED_LOCATION_KEYS or _names_a_path(o[1])
             or _names_a_path(o[2])]
+
+
+# THE OVERRIDES A KEY ADMITS, an allowlist (PR #265 review): under a key listed here an override (--set) may name only
+# the listed config keys, and --ruling-for only those same keys; any other refuses (keyed_free_overrides) - a denylist
+# misses the next key. The one-time cumulative serve: only the 10-minute size rule its G12 gate checks on every LST's
+# search jobs (search_sublst.SIZE_RULE, R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED);
+# never serve.* (e.g. SUBLST_JOURNALS=() carries no label, HUB_REMOVE_TIERS removes other tiers' hub buttons) or
+# catalog_grouping.* (GROUPING=production writes the omission table and the master grouping outside the roots).
+KEYED_OVERRIDE_ALLOWLIST = {'serve:sublst:replace': ('search_sublst.SIZE_RULE',)}
+
+
+def keyed_free_overrides(CFG, ruling_for=(), sources_from=0):
+    """Under a key of KEYED_OVERRIDE_ALLOWLIST: the overrides (CFG.overrides from index ``sources_from``) and the
+    --ruling-for entries (``ruling_for``, 'SECTION.KEY=LEDGER_ID') that name a config key outside the key's allowlist,
+    as text; empty under any other key or none."""
+    allow = KEYED_OVERRIDE_ALLOWLIST.get(CFG.allow_key)
+    if allow is None:
+        return []
+    bad = [f'--set {o[0]} = {o[2]!r} ({o[3]})' for o in CFG.overrides[sources_from:]
+           if o[0].split('[', 1)[0] not in allow]
+    return bad + [f'--ruling-for {r}' for r in ruling_for or ()
+                  if str(r).split('=', 1)[0].strip().split('[', 1)[0] not in allow]
 
 
 def keyed_gate_overrides(CFG, sources_from=0):
@@ -1085,6 +1133,12 @@ def main(argv=None):
                                 f'a check of the committed gates: an override may not weaken a gate or narrow what it '
                                 f'places (' + '; '.join(f'{o[0]} = {o[2]!r} ({o[3]})' for o in _weaken[:3])
                                 + ') - any other run uses a command that is not the keyed form')
+        _free = keyed_free_overrides(CFG, args.ruling_for, _n0)
+        if _free:
+            raise ConfigRefusal(f'this run holds the production allowance key {CFG.allow_key!r}, whose overrides are '
+                                f'an allowlist ({", ".join(KEYED_OVERRIDE_ALLOWLIST[CFG.allow_key])}; --ruling-for for '
+                                f'the same keys): ' + '; '.join(_free[:3]) + ' - any other run uses a command that is '
+                                f'not the keyed form')
         # a step's own flags that set config keys (e.g. hybrid --clean-region; the step's config_overrides(args)): applied
         # here with --set's checks (protected and ruled keys), so a refusal exits 2 before any record is made and the
         # run's configuration carries the value from the start
@@ -1151,7 +1205,7 @@ def main(argv=None):
     if getattr(mod, 'WRITES', True) and not args.dry_run:
         # a per-hour chain step's own key (PERHOUR_CHAIN), else the step's name in the 11-18 allowance (_allow_key)
         key = CFG.allow_key or _allow_key(name, args)
-        why = _guard_out(out, key, mod)
+        why = _guard_out(out, key, mod, args)
         if why:
             print(f'REFUSED: {why}', file=sys.stderr)
             if outcome_fd and _allowance_entered(CFG, key):

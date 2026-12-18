@@ -3,7 +3,12 @@ fixed entry each (config serve.PAGES family 'pinned': run, queue, labels, catalo
 arguments):
   deep    fp-sample-V 9411, fp-sample-I 9412: the false-positive ground-truth samples 1 and 2 of 4 on Run_P3S5 (blind:
           --filter-defaults off), registered 2026-10-22;
-  sublst  fp-sample-V 9413, fp-sample-I 9414: samples 3 and 4 on Run_SLSTB, served by the frozen page code of that build;
+  sublst  fp-sample-V 9413, fp-sample-I 9414: samples 3 and 4 on Run_SLSTB, served by the frozen page code of that build
+          and PINNED TO ITS ADOPTED VERSION (config 'version': 'adopted'; Page.root = versions.adopted_run): once
+          Run_SLSTB is a pointer they read the legacy tree at its fixed path Run_SLSTB.versions/<vid>-adopted/Run_SLSTB
+          - their queues, journals and catalogs are that tree's, which the cumulative's later builds do not carry. The
+          sub-LST serve adopts the run and re-registers them there before its first switch
+          (lib/serve/sublst_build.repoint_stage);
           groupB-preview-I 9300, groupB-preview-V 9301: the grouping design B preview Run_SLSTB_GRPB_PREVIEW_20261026, served by
           its own page code (2026-10-26).
 register: unit <tier>_pinned_register (flow.register_pages): the two-port server is checked first, then per requested page (a
@@ -63,6 +68,8 @@ def hold_refusal(run_dir):
 def check_page(u, plan, pg):
     """The checks of one pinned page; returns (run, expected sources); raises Refusal (the page keeps its entry)."""
     U = pg.root
+    if getattr(pg, 'unpinned', None):
+        raise Refusal(f'{pg.unpinned} - entry kept')
     code = plan.code(pg)
     miss = [p for p in (U, pg.at('queue', U), pg.at('catalog', U), code) if not os.path.exists(p)]
     if miss:

@@ -51,14 +51,18 @@ def orbit_table():
 
 def reader_args(u, parity=False):
     """The reader's extra arguments (lib/pages/tess_orbits.reader_args, the deep TESS stage's policy); a table that must reach
-    now and does not refuses the unit (epochs after its end would get no coverage)."""
+    now and does not refuses the unit (epochs after its end would get no coverage). A run holding an allowance key
+    reads as a parity run does (--no-refresh): the shared table lies beside the tool under paths.OPS_ROOT, which no
+    key opens; the refresh step (python -m exopipe.phase3.lib.pages.tess_orbits) keeps it current."""
     from exopipe.phase3.lib.pages import tess_orbits
     table = orbit_table()
-    args, why = tess_orbits.reader_args(table, parity=parity)
+    keyed = bool(getattr(_CFG(), 'allow_key', None))
+    args, why = tess_orbits.reader_args(table, parity=parity or keyed)
     if why:
         u.refuse(f'TESS orbit table {table} {why} - the reader runs with --no-refresh ('
-                 + ('a parity run never writes the shared table' if parity and _CFG().pages_deep.TESS_REFRESH_IN_READER else
-                    'pages_deep.TESS_REFRESH_IN_READER False')
+                 + ('pages_deep.TESS_REFRESH_IN_READER False' if not _CFG().pages_deep.TESS_REFRESH_IN_READER else
+                    'a parity run never writes the shared table' if parity else
+                    f'a run holding the allowance key {_CFG().allow_key!r} never writes the shared table')
                  + ') and the refresh step (python -m exopipe.phase3.lib.pages.tess_orbits) has not kept it current')
     if '--no-refresh' in args:
         u.check('serve.tess_orbit_table_reaches_now', True, None, f'{table} reaches now', path=table)

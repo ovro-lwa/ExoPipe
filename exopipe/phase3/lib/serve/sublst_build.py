@@ -4,6 +4,9 @@ build -> views -> test -> carry -> swap -> start -> hub -> verify (+ page-index 
 lines written on the old servers between the copy and the swap are appended at the swap, sublst_cumulative.sh:106-120).
 
 build  (unit sublst_<run>_build)  the build lock (G12; sublst_cumulative.sh:23 flock, servers never inherit it); the
+       --epochs item's night pass index compared with the present 10-minute grouping first (G8s, item_supersession: a
+       superseded item ends the build no-input, before any hold; F2 of DECISION-20261218-PERHOUR-PAGES-HARDLINK-STAGING-
+       PLACE-BY-INDEX-SUPERSESSION); the
        version each LST run names held while the build reads it (G31: a placement that switches one during the merge
        refuses the build, whose follow-up reads the new version; lib/serve/versions.pinned); the
        generation-mix gate G8 (every LST run has candidates/, pertie_detections.csv, a verified conform_inputs/ whose
@@ -101,13 +104,20 @@ def build_dir(plan):
     return plan.U + _CFG().serve.SUBLST_BUILD_SUFFIX
 
 
+def build_lock_path(plan):
+    return os.path.join(os.path.dirname(plan.U), '.sublst_cumulative_build.lock')
+
+
 @contextlib.contextmanager
 def build_lock(plan):
     """flock on <runs root>/.sublst_cumulative_build.lock (production path of sublst_cumulative.sh:23); blocking, as the
-    production build waits for the other one."""
+    production build waits for the other one. G23: the lock file is created and opened for writing only when the run may
+    write it (a production serve: its allowance key names the file, paths.PRODUCTION_WRITES_ALLOWED)."""
     d = os.path.dirname(plan.U)
+    path = build_lock_path(plan)
+    versions._guard(path, 'the build lock')
     os.makedirs(d, exist_ok=True)
-    fd = os.open(os.path.join(d, '.sublst_cumulative_build.lock'), os.O_RDWR | os.O_CREAT, 0o664)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o664)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield
@@ -596,6 +606,76 @@ def pin_lsts(plan, u, stack):
     return pins
 
 
+def remove_stale_build(B):
+    """A build directory left by an earlier build removed before the merge (sublst_cumulative.sh's fresh build
+    directory). G23 first, whether or not one is left: the merge and the build's scripts write B next (in place,
+    unguarded), so B is removed or written only where the run may write."""
+    versions._guard(B, 'the build directory')
+    if os.path.isdir(B):
+        shutil.rmtree(B)
+
+
+def epoch_items(args):
+    """The --epochs items of the serve, [(lst, night)] (none without --epochs)."""
+    from exopipe.phase3.lib.pages import common as pages_common
+    return pages_common.epochs_of(args)
+
+
+def item_supersession(plan):
+    """F2 of DECISION-20261218-PERHOUR-PAGES-HARDLINK-STAGING-PLACE-BY-INDEX-SUPERSESSION for the per-hour chain's serve
+    (`serve --tier sublst --epochs <item>`, key 'serve:sublst:epoch'), before G8: the night pass index of each --epochs
+    item (incremental_sublst.night_dir, delta_build.INDEX) compared with the present 10-minute grouping as the pages of
+    that night compare it (lib/pages/tier_sublst.supersession: read again under the items' lock while a grouping run
+    replaces its tables; REFUSES when it cannot be read there). Returns (why, meta): ``why`` is the reason the build
+    ends no-input - the index of every item that has one is superseded: a later item grouped again, and its pages and
+    serve serve the present state - else None. An item whose catalog pass ended no-input has no index (its pages placed
+    nothing) and is recorded as such; an item with neither an index nor that record REFUSES (G8s), as its pages do
+    (P18). Nothing is compared, and the meta says why, without --epochs (the one-time serve, a serve of every LST) and
+    in a follow-up build of the coalescing slot (made for the requests that arrived while the last build ran: it serves
+    what is placed by then, whoever requested it, so a superseded item's request never drops a later item's)."""
+    from types import SimpleNamespace
+    from exopipe.phase3.lib.catalog import delta_build as DB
+    from exopipe.phase3.lib.catalog import incremental_sublst as IS
+    from exopipe.phase3.lib.pages import tier_sublst as PT
+    items = list(getattr(plan, 'items', None) or [])
+    if getattr(plan, 'follow_up', False):
+        return None, dict(checked=False, why='a follow-up build of the coalescing slot: it serves what is placed by '
+                                              'now')
+    if not items:
+        return None, dict(checked=False, why='no --epochs item: a serve of every LST, not of one night pass')
+    res = []
+    for lst, night in items:
+        it = f'{lst}_{night}'
+        nd = IS.night_dir(lst, night)
+        ixp = os.path.join(nd, DB.INDEX)
+        if not os.path.isfile(ixp):
+            why = PT.catalog_no_input(nd, lst, night)
+            if not why:
+                raise Refusal(f'G8s {it}: {nd} holds no {DB.INDEX} and its catalog pass did not end no-input: the '
+                              f'serve of a night is run after its catalog pass and pages - the served cumulative stays '
+                              f'as it is')
+            res.append(dict(item=it, index=None, superseded=False, detail=f'no index: the catalog pass ended no-input '
+                                                                           f'({why})'))
+            continue
+        try:
+            with open(ixp) as f:
+                ix = json.load(f)
+        except (OSError, ValueError) as e:
+            raise Refusal(f'G8s {it}: {ixp} unreadable ({e}) - the served cumulative stays as it is') from None
+        c = SimpleNamespace(index=dict(path=ixp, tables=ix.get('tables') or {}), superseded=None)
+        try:
+            w = PT.supersession(c, f'serve of {it} (before G8)')
+        except Refusal as e:
+            raise Refusal(f'G8s {it}: {e} - the served cumulative stays as it is') from None
+        res.append(dict(item=it, index=ixp, superseded=bool(w), detail=w or 'at the present grouping'))
+    meta = dict(checked=True, items=res)
+    indexed = [r for r in res if r['index']]
+    if indexed and all(r['superseded'] for r in indexed):
+        return ('; '.join(f'{r["item"]}: {r["detail"]}' for r in indexed)
+                + ' - nothing served by this item (the served cumulative stays as it is)'), meta
+    return None, meta
+
+
 def build_stage(run, plan):
     S = _CFG().serve
     B = build_dir(plan)
@@ -604,6 +684,9 @@ def build_stage(run, plan):
         flow.excl_note(u, 'sublst')
         if not plan.lsts:
             raise NoInput('no LST run to merge (no Run_SLST<hh>B under the runs root, or --lsts empty)')
+        why, u.meta['supersession'] = item_supersession(plan)      # F2, before G8 and before any reader hold
+        if why:
+            raise NoInput(why)
         pins = pin_lsts(plan, u, held)
         bad = generation_mix(plan.lsts)
         if bad:
@@ -635,8 +718,7 @@ def build_stage(run, plan):
                      f'name it for {_CFG().allow_key!r} (refactor window) - the served cumulative stays as it is')
         om = grouping_omission_table(plan, u) if _GS.mode().design_b else None
         table = om.path if om is not None else omission_table(plan, u)
-        if os.path.isdir(B):
-            shutil.rmtree(B)
+        remove_stale_build(B)
         # the drop's RE-JUDGING judges a partial survivor's remaining single with the builder's own 7-8 sigma gate under the
         # configured 10-minute size rule (deep_omission.tenmin_size_gate: P3_SIZE_GATE_7_8 = inf under 'envelope', unset - the
         # drop's 1.7 - under 'production'); the stage's prediction (catalog --stages omit) uses the same value
@@ -756,13 +838,27 @@ def filters(u, B, log):
     default off). A failure refuses the views unit, so nothing is swapped in (G11; production: the served product and its pages
     untouched)."""
     S = _CFG().serve
+    extra = {'scintillation_index': scint_cache_args(B)}
     for name, fn in FILTER_OUTPUTS:
-        res = scripts.run(name, [B, '--tier', S.SUBLST_FILTER_TIER], log=log, unit=u, env={'NUMPY_MADVISE_HUGEPAGE': '0'})
+        res = scripts.run(name, [B, '--tier', S.SUBLST_FILTER_TIER] + extra.get(name, []), log=log, unit=u,
+                          env={'NUMPY_MADVISE_HUGEPAGE': '0'})
         if not res.ok:
             u.refuse(f'{scripts.SCRIPTS[name][0]} on the new build: {res.reason or scripts.last_line(res.tail)} - nothing swapped '
                      f'in (sublst_cumulative.sh:177-180)')
         u.note(f'{name}: {scripts.last_line(res.tail)[:200]}')
         u.add_output(os.path.join(B, fn), name, tier=S.SUBLST_FILTER_TIER)
+
+
+def scint_cache_args(B):
+    """scintillation_index.py's --cache for a build ``B``: a production build (B under a production root) passes
+    the shared cache serve.SUBLST_SCINT_CACHE, the tool's own default, which it rewrites when a table is new (its
+    temporary file beside it, under this guard) - G23 refuses before the tool runs unless the run may write that
+    file (its allowance key names it). A parity or scratch build passes nothing, as before."""
+    if _CFG().production_root_of(B) is None:
+        return []
+    cache = _CFG().serve.SUBLST_SCINT_CACHE
+    versions._guard(cache, 'the scintillation index cache')
+    return ['--cache', cache]
 
 
 def tess_coverage(u, plan, B, log):
@@ -1133,6 +1229,245 @@ def recover_placed(plan):
     return v
 
 
+# ---- the pages pinned to the adopted legacy run: the 10-minute FP ground-truth samples p9413 / p9414 -----------------
+def fixed_pages(plan):
+    """The pages of the plan's tier PINNED TO THE ADOPTED VERSION of the served run (config serve.PAGES 'version':
+    'adopted' and run plan.run_name: p9413 / p9414, the 10-minute FP ground-truth samples on Run_SLSTB, served by the
+    frozen code of 2026-10-22). Their queues, journals and catalogs are the legacy tree's - the cumulative's builds
+    carry only serve.SUBLST_JOURNALS, and their regrouped catalogs do not hold the samples' ids - so they read that tree
+    at its fixed version path, never through the pointer (repoint_stage)."""
+    return [pg for pg in (getattr(plan, 'all_pages', None) or ())
+            if pg.c.get('version') == 'adopted' and pg.run_name == plan.run_name]
+
+
+def _labels_path(entry):
+    """The labels directory a registry entry's page writes, as the entry names it (two_port Store.labels_dir before
+    realpath): --labels-dir, else <--run>/judgements; None without either."""
+    a = entry.get('argv') or []
+    if '--labels-dir' in a and a.index('--labels-dir') + 1 < len(a):
+        return a[a.index('--labels-dir') + 1]
+    if '--run' in a and a.index('--run') + 1 < len(a):
+        return os.path.join(a[a.index('--run') + 1], 'judgements')
+    return None
+
+
+def pointer_readers(plan):
+    """THE GATE ON THE POINTER'S READERS: [(page id, path, why)] of the registered pages that read a path under the
+    pointer U (U itself or below it, as the entry names it: argv, env, code) which the switch would hand to the new
+    version without its content - every entry of registry.json and registered_pages.json in register.registry_dir(plan),
+    any family, any port. Covered (not listed): a page of this serve's family (the switch serves it the new version, and
+    the carry copies its labels directory when that is one of serve.SUBLST_JOURNALS - a labels directory under U that is
+    not one is listed); a page pinned to the adopted version (fixed_pages: repoint_stage re-registers it at the fixed
+    path before the switch); in any other page, a path inside a carried journal directory. A registry file that exists
+    and cannot be read is listed too (page id None). run() refuses on a non-empty list before any write, and
+    repoint_stage again right before the switch: a page added later cannot lose its labels or its sources silently."""
+    from exopipe.phase3.lib.serve import register
+    S = _CFG().serve
+    U = os.path.normpath(os.path.abspath(plan.U))
+    carried = set(S.SUBLST_JOURNALS)
+    own = {f'p{pg.port}' for pg in (getattr(plan, 'all_pages', None) or plan.pages) if pg.family == plan.family}
+    fixed = {f'p{pg.port}' for pg in fixed_pages(plan)}
+
+    def under(x):
+        n = os.path.normpath(x)
+        if n != U and not n.startswith(U + os.sep):
+            return None
+        return os.path.relpath(n, U).split(os.sep)[0] if n != U else ''
+    d = register.registry_dir(plan)
+    out, seen = [], set()
+    for f in (S.TWO_PORT_REGISTRY, S.TWO_PORT_REGISTERED):
+        path = os.path.join(d, f)
+        try:
+            with open(path) as fh:
+                pages = json.load(fh).get('pages') or []
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError) as e:
+            out.append((None, path, f'the registry could not be read ({type(e).__name__}: {str(e)[:200]})'))
+            continue
+        for e in pages:
+            pid = e.get('id')
+            if pid in fixed:
+                continue
+            if pid in own:
+                lab = _labels_path(e)
+                top = under(lab) if lab else None
+                why = f'its labels directory {top or "(the run itself)"} is not carried (serve.SUBLST_JOURNALS)'
+                hits = [(lab, why)] if top is not None and top not in carried else []
+            else:
+                hits = [(x, 'read through the pointer: neither carried by the switch (serve.SUBLST_JOURNALS) nor '
+                            'repointed (serve.PAGES version=\'adopted\')')
+                        for x in versions.entry_paths(e) + [_labels_path(e) or '']
+                        if under(x) is not None and under(x) not in carried]
+            for x, why in hits:
+                if (pid, os.path.normpath(x)) not in seen:
+                    seen.add((pid, os.path.normpath(x)))
+                    out.append((pid, x, why))
+    return out
+
+
+def readers_refusal(plan, bad):
+    """The refusal text of pointer_readers' list ``bad``."""
+    return (f'R4 pointer readers: {len(bad)} registered page path(s) read {plan.U} by the pointer and are neither '
+            f'carried nor repointed - the switch would serve them another version\'s content: '
+            + '; '.join(f'{pid or "registry"}: {x} ({why})' for pid, x, why in bad[:8])
+            + (' ...' if len(bad) > 8 else '') + ' - nothing written')
+
+
+def pinned_plan(args, plan):
+    """The plan of the pinned pages fixed_pages(plan) (family 'pinned', the same --out, port offset and parity), made
+    when it is used: after the adoption each Page.root is the adopted version's fixed path (versions.adopted_run)."""
+    import argparse
+    from exopipe.phase3.lib.serve import plan as planmod
+    keys = [pg.key for pg in fixed_pages(plan)]
+    a = argparse.Namespace(**{**vars(args), 'family': 'pinned', 'pages': ','.join(keys), 'stokes': None,
+                              'run_label': None})
+    pp = planmod.make(a, plan.out)
+    if pp.gates:
+        raise Refusal('the pinned pages\' plan: ' + '; '.join(f'{g}: {m}' for g, m in pp.gates))
+    return pp
+
+
+def describe_repoint(plan):
+    """Dry-run lines of the pointer-readers gate and the repoint (read only)."""
+    try:
+        bad = pointer_readers(plan)
+        out = ['  R4 pointer readers: ' + ('ok (every registered page that reads the run by its pointer is carried or '
+                                           'repointed)' if not bad else 'WOULD REFUSE - ' + readers_refusal(plan, bad))]
+    except Exception as e:                         # noqa: BLE001 - the dry run reports, run() refuses
+        out = [f'  R4 pointer readers: WOULD REFUSE - {type(e).__name__}: {str(e)[:300]}']
+    fixed = fixed_pages(plan)
+    if not fixed or plan.parity:
+        why = 'a parity serve: the pinned pages are production\'s' if fixed else 'no page pinned'
+        return out + [f'  repoint: {why} - nothing repointed']
+    fx = versions.adopted_run(plan.U)
+    adopt = versions.served(plan.U) is None and os.path.isdir(plan.U)
+    out.append(f'  repoint (before the switch): '
+               + (f'{plan.U} ADOPTED alone (versions.adopt, under the journal locks of serve.SUBLST_JOURNALS and the '
+                  f'pinned pages\' journals) as {versions.root_of(plan.U)}/<mtime>-adopted/{plan.run_name} and given '
+                  f'its manifest; then ' if adopt else '')
+               + ', '.join(f'{pg.key} p{pg.port}' for pg in fixed)
+               + (' re-registered there' if adopt else f' registered at {fx}' if fx else
+                  ' - REFUSED: the pointer has no single adopted version')
+               + ' (their own queue, journal, catalogs and frozen code); then the switch')
+    return out
+
+
+def pinned_files(pages):
+    """{page id: [queue, labels directory, catalog view]} of pinned pages (their config, relative to the run): what the
+    content test pinned_version_pages looks for in the adopted version."""
+    return {f'p{pg.port}': [pg.c['queue'], pg.c['labels'], pg.c['catalog']] for pg in pages}
+
+
+def repoint_stage(run, args, plan, state):
+    """THE REPOINT of the pages pinned to the adopted legacy run (fixed_pages: p9413 / p9414), right before the switch.
+    Unit sublst_<run>_repoint: the pointer-readers gate again (pointer_readers); then, when U is still the legacy
+    directory, U ADOPTED alone (versions.adopt: the run moved into its versions root as <mtime>-adopted, U pointed at
+    it; content unchanged) under the journal locks of serve.SUBLST_JOURNALS and of the pinned pages' journals - the
+    locks the two-port POSTs take, so no label write is half done across the move - and given its manifest
+    (versions.seal_adopted, outside the locks; class run_version_adopted); its output: the adopted run, class
+    pinned_version_pages (every pinned page's queue, journal and catalog in it). From then U and the fixed path name the
+    same files, so the re-registration has no window: the pinned pages registered at the fixed path
+    (pinned.register_stage on pinned_plan: their checks, App probe and ONE registration, each page's build waited on;
+    units sublst_pinned_register and one per page), then unit sublst_<run>_repoint_check: each was served, and the
+    registry names the fixed path as its run (pinned_version_pages with the registry). Only then the switch
+    (build_and_serve): a label posted on a pinned page before it went to the files the fixed path names, and after the
+    switch the page reads the same files - its run path is a version's, never moved or replaced by a switch. Nothing is
+    registered when the registry names the fixed path already. A refusal or any other failure moves the placed
+    version back to B (versions.unplace): U is not switched. Without a pinned page, or in a parity serve (the pinned
+    pages are production's), only the gate runs: None when it passes (no unit), else the refused unit. Returns the
+    last unit."""
+    S = _CFG().serve
+    fixed = fixed_pages(plan)
+    v = state.get('version')
+    name = f'sublst_{plan.run_name}_repoint'
+
+    def move_back(e):                                  # the placed version back to B; its outcome added to e's text
+        if v is not None and os.path.isdir(v.run):
+            try:
+                versions.unplace(v, build_dir(plan), sealed=True)
+                _add_failure(e, f' - version {v.vid} moved back to {build_dir(plan)}, {plan.U} not switched')
+            except Exception as e2:                    # noqa: BLE001 - added to the failure's text, never in its place
+                _add_failure(e, f' - AND version {v.vid} could not be moved back ({e2}): the next serve moves it back '
+                                f'(recover_placed) or it is retired')
+    bad = pointer_readers(plan)
+    if not bad and (plan.parity or not fixed):
+        why = 'a parity serve (the pinned pages are production\'s)' if fixed else 'no page pinned'
+        print(f'serve: repoint: {why} - nothing repointed', flush=True)
+        return None
+    need, pp, fx = [], None, None
+    with run.unit(name, stage='swap', tier='sublst', parity=plan.parity, pages=[pg.key for pg in fixed]) as u:
+        try:
+            if bad:
+                raise Refusal(readers_refusal(plan, bad))
+            if versions.served(plan.U) is None:
+                js = list(S.SUBLST_JOURNALS) + [pg.c['labels'] for pg in fixed]
+                with versions.journal_locks(plan.U, js):
+                    a = versions.adopt(plan.U, note=f'serve --tier sublst {u.name}')
+                u.note(f'{plan.U} adopted as version {a.vid} ({a.run}) under the journal locks of {", ".join(js)}: '
+                       f'the pointer names it; content unchanged')
+                u.meta['adopted'] = a.vid
+                try:
+                    arec = versions.seal_adopted(a, note=f'serve --tier sublst {u.name}')
+                except (Refusal, OSError) as e:        # kept by retention (a registered reader; no manifest)
+                    u.meta['adopted_seal_error'] = str(e)[:400]
+                    u.note(f'ADOPTED WITHOUT A MANIFEST: {a.vid} ({str(e)[:300]}) - kept by retention; '
+                           f'versions.seal_adopted gives it one')
+                else:
+                    u.note(f'the adopted legacy run {a.vid} given its manifest: {arec["n_files"]} files')
+                    u.add_output(a.path('VERSION.json'), 'run_version_adopted')
+            pp = pinned_plan(args, plan)
+            unp = [pg for pg in pp.pages if getattr(pg, 'unpinned', None)]
+            if unp:
+                raise Refusal(f'pages {", ".join(pg.key for pg in unp)}: {unp[0].unpinned}')
+            fx = versions.adopted_run(plan.U)
+            if any(os.path.normpath(pg.root) != os.path.normpath(fx) for pg in pp.pages):
+                raise Refusal(f'the pinned pages\' runs {sorted({pg.root for pg in pp.pages})} are not the adopted '
+                              f'version {fx}')
+            need = [pg for pg in pp.pages if pp.registered_run(pg) != pg.root]
+            u.meta['fixed'] = fx
+            u.note(f'pinned pages at the fixed path {fx}: {", ".join(pg.key for pg in pp.pages)}'
+                   + (f'; to register: {", ".join(pg.key for pg in need)}' if need else '; already registered there'))
+            u.add_output(fx, 'pinned_version_pages', pages=pinned_files(fixed),
+                         **({} if need else {'registry': _register_dir(plan)}))
+            if u.failed_tests():
+                raise Refusal('a content test failed before the switch: '
+                              + '; '.join(t.get('detail') or '' for t in u.failed_tests())[:600])
+        except Exception as e:
+            move_back(e)
+            raise
+    if u.status != 'done' or not need:
+        return u
+    from exopipe.phase3.lib.serve import common, pinned
+    st = flow.new_state()
+    try:
+        pinned.register_stage(run, pp, st, common.utc_text())
+    except Exception as e:                             # any failure: the placed version back to B, as in the units
+        move_back(e)
+        raise
+    with run.unit(f'{name}_check', stage='swap', tier='sublst', parity=plan.parity) as u2:
+        try:
+            miss = [pg.key for pg in pp.pages if pg.key not in st['served']]
+            if miss:
+                raise Refusal(f'pinned pages {", ".join(miss)} not registered and built at the fixed path {fx} (unit '
+                              f'sublst_pinned_register) - the switch would leave them reading the new version')
+            u2.note('pinned pages registered and built at the fixed path: '
+                    + ', '.join(f'{k} ({st["served"][k][0]})' for k in sorted(st['served'])))
+            u2.add_output(fx, 'pinned_version_pages', pages=pinned_files(fixed), registry=_register_dir(plan))
+            if u2.failed_tests():
+                raise Refusal('the registry does not name the fixed path for every pinned page: '
+                              + '; '.join(t.get('detail') or '' for t in u2.failed_tests())[:600])
+        except Exception as e:
+            move_back(e)
+            raise
+    return u2
+
+
+def _register_dir(plan):
+    from exopipe.phase3.lib.serve import register
+    return register.registry_dir(plan)
+
+
 COALESCED_STAGES = ('build', 'start')     # an invocation with either goes through the run's coalescing slot
 
 
@@ -1142,12 +1477,18 @@ def _fresh_plan(args, run_):
     plan = planmod.make(args, run_.out_root)
     if plan.gates:
         raise Refusal('; '.join(f'{g}: {m}' for g, m in plan.gates))
+    plan.items, plan.follow_up = epoch_items(args), True      # item_supersession: a follow-up is not the item's own
     return plan
 
 
 def run(args, run, plan, stages):
     """THE COALESCING BUILDER around build_and_serve (module text). Without build and start (page-index, retire, hub, verify
     alone) the stages run directly."""
+    if 'start' in stages:                              # the pointer-readers gate, before any write (pointer_readers)
+        bad = pointer_readers(plan)
+        if bad:
+            raise Refusal(readers_refusal(plan, bad))
+    plan.items, plan.follow_up = epoch_items(args), False    # the build's F2 check (item_supersession)
     if not set(COALESCED_STAGES) & set(stages):
         return build_and_serve(args, run, plan, stages)
     return coalesced(args, run, plan, stages, build_and_serve)
@@ -1160,6 +1501,7 @@ def coalesced(args, run, plan, stages, body):
     from exopipe.phase3.lib.serve import coalesce
     versions._guard(plan.U, 'the coalescing slot of')
     slot = coalesce.slot_for(plan.U)
+    versions._guard(slot.d, 'the coalescing slot')       # its request, journal and builder files (G23)
     plans, failed = [plan], []
 
     def build():
@@ -1226,6 +1568,8 @@ def build_and_serve(args, run, plan, stages):
             except Exception as e:                     # the unit is recorded 'error' (the serve exits 1 at the end); the
                 print(f'serve: PAGE-CONTEXT FAILED ({type(e).__name__}: {str(e)[:300]}) - the serve continues without the '
                       f'page text', file=sys.stderr)   # pages are still registered, as production's `|| say` does
+            if flow.halts(repoint_stage(run, args, plan, state), 'repoint', need_done=True):
+                return                                 # the pinned pages first (U adopted, they read its fixed path)
             if flow.halts(switch_stage(run, plan, state), 'switch', need_done=True):
                 return
             flow.start_stage(run, plan, state)        # U's page index: the version's, built before the switch (kept)
@@ -1243,11 +1587,67 @@ def build_and_serve(args, run, plan, stages):
             u.add_output(plan.U, 'sublst_cumulative')
 
 
+def planned_writes(plan):
+    """[(path, what)]: where a serve of ``plan`` writes outside its own records (<out>/_records/serve), each guarded
+    where it is written (G23). For a production plan these are the roots of the allowance key 'serve:sublst:replace'
+    (paths.PRODUCTION_WRITES_ALLOWED, _OPS_FILES; tests/test_serve_sublst_replace.py); the dry run prints each with
+    its verdict. Not listed: the build's reader hold on each LST run's version (versions.pinned -> versions.hold, a
+    lease file in that version's holds directory, removed after the merge), which no guard checks - the lease every
+    reader of a version takes (the review servers' page backends too); the key does not open the LST runs."""
+    from exopipe.phase3.lib.serve import register
+    S = _CFG().serve
+    out = [(build_lock_path(plan), 'the build lock'),
+           (build_dir(plan), 'the build directory (a stale one removed, then the merge, views, filters, TESS)'),
+           (plan.U, 'the cumulative\'s pointer (a legacy run adopted before the first switch - repoint_stage - or at '
+                    'it; the switch)'),
+           (versions.root_of(plan.U), 'its versions root (versions, locks, holds, catch-up record, pointer log, slot)')]
+    if plan.parity:
+        return out
+    out.append((os.path.join(scripts.ops_root(), 'sublst_cumulative.log'), 'the merge log (an exact OPS file)'))
+    out.append((S.SUBLST_SCINT_CACHE, 'the scintillation index\'s shared cache'))
+    out += [(os.path.join(plan.hub_dir, f), 'the review hub')
+            for f in ('registry.json', 'index.html', '.registry.lock')]
+    d = register.registry_dir(plan)
+    out += [(os.path.join(d, f), 'the two-port registry (the four pages; the pinned pages re-registered at the '
+                                 'adopted version, repoint_stage)')
+            for f in (S.TWO_PORT_REGISTRY, S.TWO_PORT_REGISTERED, S.TWO_PORT_LOCK)]
+    return out
+
+
+def describe_gates(plan):
+    """The read-only gates of the build stage, evaluated now for the dry run: G8 design-B grouping mix and G12."""
+    from exopipe.phase3.lib.catalog import grouping_stage as _GS
+    if _GS.mode().design_b:
+        try:
+            bad, tables, how = grouping_mix(plan.lsts)
+            print('  G8 design-B grouping mix: ' + (
+                f'ok ({len(how["certified"])} directory(ies) certified under the present table)' if not bad else
+                'WOULD REFUSE - ' + '; '.join(f'{l}: {w}' for l, w in bad)[:3000]))
+        except Exception as e:                     # noqa: BLE001 - the dry run reports, the build stage refuses
+            print(f'  G8 design-B grouping mix: WOULD REFUSE - {type(e).__name__}: {str(e)[:500]}')
+    from exopipe.phase3.lib.catalog import deep_omission as _DO
+    try:
+        rules = _DO.tenmin_rule_check(list(plan.lsts))
+        print(f'  G12 size rule: ok ({", ".join(sorted(set(rules.values()))) or "no LST"} on every LST\'s search jobs)')
+    except Exception as e:                         # noqa: BLE001
+        print(f'  G12 size rule: WOULD REFUSE - {str(e)[:800]}')
+
+
 def describe(plan, stages, args):
     print(f'  LST runs merged: {", ".join(lst_run(l) for l in plan.lsts) or "(none)"}')
     bad = generation_mix(plan.lsts)
     print('  G8 generation mix: ' + ('ok (every LST carries the window tie and fitted positions)' if not bad else
                                      'WOULD REFUSE - ' + '; '.join(f'{l}: {w}' for l, w in bad)))
+    if 'build' in stages:
+        plan.items, plan.follow_up = epoch_items(args), False
+        try:
+            why, meta = item_supersession(plan)
+            print('  G8s supersession: ' + (f'WOULD END NO-INPUT - {why}' if why else
+                                            '; '.join(f'{r["item"]}: {r["detail"]}' for r in meta.get('items') or [])
+                                            or f'not compared ({meta["why"]})')[:1500])
+        except Exception as e:                     # noqa: BLE001 - the dry run reports, the build stage refuses
+            print(f'  G8s supersession: WOULD REFUSE - {str(e)[:800]}')
+        describe_gates(plan)
     print(f'  build directory: {build_dir(plan)}; journals copied from {plan.U_src}')
     for line in versions.describe(plan.U):
         print(line)
@@ -1263,3 +1663,23 @@ def describe(plan, stages, args):
                                else 'a DRY RUN (the plan written, nothing deleted)'))
     if os.path.isdir(plan.U or '') and ('start' in stages or 'page-index' in stages):
         print(flow.page_index_describe(plan.U))
+    if 'start' in stages:
+        for line in describe_repoint(plan):
+            print(line)
+    key = getattr(_CFG(), 'allow_key', None)
+    print(f'  writes (each guarded where written, G23; allowance key {key!r}):')
+    for path, what in planned_writes(plan) + [(os.path.join(plan.out, '_records', 'serve'), 'the run\'s records')]:
+        print(f'    {"may write" if write_allowed(path) else "REFUSED  "} {path}  ({what})')
+    print(f'  not guarded, outside the roots by design: the reader hold on each LST run\'s version during the build '
+          f'(versions.pinned: a hold file in <LST run>.versions/<vid>/holds, removed after the merge - the lease every '
+          f'reader of a version takes, the review servers too)')
+
+
+def write_allowed(path):
+    """May this run write ``path``: outside every production root and paths.OPS_ROOT always, else under its allowance
+    (CFG.run_writes_allowed: the flag, or the run's key opens it)."""
+    C = _CFG()
+    ops = os.path.realpath(C.paths.OPS_ROOT).rstrip('/') + '/'
+    if C.production_root_of(path) is None and not os.path.realpath(path).startswith(ops):
+        return True
+    return C.run_writes_allowed(path)
