@@ -840,7 +840,7 @@ def stage_prep(c, run, done, lst):
             bv, brun = carry_source(base)
             c.carry_src[lst] = (base, bv, brun)
             try:
-                lm = night.link_masters(brun, P, ident(c), c.root, carry)
+                lm = night.link_masters(brun, P, ident(c), c.root, carry, frame_stat_gate(c))
             except night.NightRefusal as e:
                 raise common.Refusal(f'P18 leave-one-out window Masters of {lst}: {e}')
             pairs = lm.pop('pairs')
@@ -938,7 +938,7 @@ def stage_build(c, run, done, lst):
         if brun and os.path.isfile(os.path.join(brun, night.RECORD)):
             u.add_input(os.path.join(brun, night.RECORD))
         # the files of every frame, read BEFORE the shards (a file that changes while they run is seen by the next run)
-        frames = night.run_frames(P, sets, idn['search_root'], c.root)
+        frames = night.run_frames(P, sets, idn['search_root'], c.root, frame_stat_gate(c))
         plans, moves, jobs = {}, {}, []
         for K in sets:
             try:
@@ -1674,6 +1674,7 @@ def run(args, run_):
                 '--sublst-catalog-frozen')
         raise common.Refusal(f'P18 {what}: {len(bad)} problem(s) in the frozen catalogs - {"; ".join(bad)[:1500]}')
     C = common.CFG().pages
+    frame_stat_gate(c)                                         # before any write or unit
     if c.night_dir:
         night_root_gate(c)
         night_lease_gate(c)                                    # N3: before any write (the lease root) or unit
@@ -1802,6 +1803,22 @@ def night_lease_gate(c, dry=False):
     return None
 
 
+def frame_stat_gate(c, dry=False):
+    """pages_sublst.FRAME_STAT_THREADS, the threads that stat the files of the frames (night.stat_all, in the build's
+    frame_ids and prep's link_masters): REFUSES unless an integer from 1 to night.STAT_THREADS_MAX - at the start
+    of the run, before any write or unit, and in the dry run (``dry``: the reason returned, or None). Returns the
+    value."""
+    n = common.CFG().pages_sublst.FRAME_STAT_THREADS
+    if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= night.STAT_THREADS_MAX:
+        why = (f'pages --tier sublst: pages_sublst.FRAME_STAT_THREADS = {n!r}: the threads that stat the files of '
+               f'the frames must be an integer from 1 to {night.STAT_THREADS_MAX} (at most that many metadata RPCs '
+               f'in flight on the shared file system)')
+        if dry:
+            return why
+        raise common.Refusal(why)
+    return None if dry else n
+
+
 def night_root_gate(c):
     """The pages of a night write their page runs and staged catalog views under night_root() (pages_sublst.NIGHT_OUT,
     Fix A): REFUSES before any write when it lies under a production root that neither paths.PRODUCTION_WRITES nor the
@@ -1821,6 +1838,10 @@ def dry_run(c, run_):
     S = common.CFG().pages_sublst
     refuse = []
     print(f'exopipe3 pages --tier sublst: DRY RUN (nothing written); LSTs {", ".join(c.lsts)}; stages {",".join(c.stages)}')
+    why = frame_stat_gate(c, dry=True)
+    if why:
+        refuse.append(why)
+        print(f'  {why} - WOULD REFUSE')
     if c.night_dir:
         print(f'  PAGES OF A NIGHT {c.night_dir}: page runs and staged views under {night_root(c)} '
               f'(pages_sublst.NIGHT_OUT)'

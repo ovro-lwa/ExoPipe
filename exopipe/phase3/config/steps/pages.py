@@ -285,6 +285,12 @@ class pages_sublst(_Section):
     # for the items' lock at its switch, after its build: this must be at least NIGHT_LOCK_WAIT_S + NIGHT_HOUR_WORST_S
     # (tier_sublst.lease_wait REFUSES otherwise). NEW (S1 of the #284 review; N3 of its delta review: 7200 + 3600)
     NIGHT_LEASE_WAIT_S = 7200 + 3600
+    # threads that stat the files of the frames (lib/pages/night.stat_all: the build's frame_ids, prep's link_masters),
+    # each distinct file once: a stat of an existing Lustre file waits 15-100 ms for a metadata RPC and an OST size
+    # glimpse (measured 2026-12-18; the build's walk was 6122 of its 6770 s over the 24 hours of the 07h 2026-12-10
+    # index). At most this many RPCs in flight from the step, the same RPCs in number; 1 stats in turn. 1 to
+    # night.STAT_THREADS_MAX (8): another value REFUSES at the start of the run (tier_sublst.frame_stat_gate). NEW
+    FRAME_STAT_THREADS = 8
     # the night pass's directory of a per-hour item, as `catalog --tier sublst --incremental` writes it: a COPY of
     # catalog_sublst.NIGHT_DIR with {arm} = ARM (the pages step does not declare the catalog's config sections, so a change
     # of the catalog's does not re-render every deep page under --resume); a per-hour pages run REFUSES when the two
