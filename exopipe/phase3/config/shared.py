@@ -213,7 +213,10 @@ class paths(_Section):
     # each other key enters in a pull request citing its passed check.
     # Planned keys and the roots each will need (the map of the pull request that added this block; every entry
     # ENTERS AFTER ITS CHECK):
-    #   deep tier (/data07/gh/phase3/transients/Run_P3S5 is a link to /fast/gh/main/phase3/Run_P3S5: a guard resolves it)
+    #   deep tier (/data07/gh/phase3/transients/Run_P3S5 is a link to /fast/gh/main/phase3/Run_P3S5: a guard resolves
+    #   it; serve --tier deep --stages convert moves that directory to its work directory W =
+    #   /fast/gh/main/phase3/Run_P3S5.versions/work/Run_P3S5 and makes the link a pointer to a version: the deep writers
+    #   write W, versions.writable, never the old real path)
     #   'masters:deep:epoch'    /data07/gh/phase3/coadd_sb (paths.COADD_SB_ROOT: <cell>/admit, <cell>/subtracted,
     #                           <cell>/coadd_final of each admitted cell) + the masters generation root of the host
     #                           (/fast/gh/main/phase3/rebuild_20261007 or site MASTERS_GEN_ROOT: --out, the run records);
@@ -228,14 +231,15 @@ class paths(_Section):
     #                           /lustre/pipeline/exopipe/phase3 (paths.PHASE3_ARCHIVE_ROOT: the archived frames)
     #                                                                                                 ENTERED 2026-12-15
     #   'photometry:deep:epoch' /fast/gh/main/phase3/deep_forced/Run_P3S5 (epoch_<item>, --out)    enters after its check
-    #   'catalog:deep:epoch'    /fast/gh/main/phase3/Run_P3S5 (_nights/<LST>/<date> --out, _per_hour/nights.csv, the
-    #                           grouping state, commit_pending.json)                                 enters after its check
-    #   'forced:deep:epoch'     /fast/gh/main/phase3/Run_P3S5 (--out) + its writer lock
+    #   'catalog:deep:epoch'    W (_nights/<LST>/<date> --out, _per_hour/nights.csv, the grouping state,
+    #                           commit_pending.json)                                              enters after its check
+    #   'forced:deep:epoch'     W (--out) + its writer lock
     #                           /fast/gh/main/phase3/.Run_P3S5.versions.writer.lock                 enters after its check
-    #   'pages:deep:epoch'      /data07/gh/phase3/transients (--out: _records/pages, the lease) + /fast/gh/main/phase3/Run_P3S5
+    #   'pages:deep:epoch'      /data07/gh/phase3/transients (--out: _records/pages, the lease) + W
     #                           (the pages and their merge)                                          enters after its check
-    #   'serve:deep:epoch'      /data07/gh/phase3/transients (--out: _records/serve; review_hub), /fast/gh/main/phase3/Run_P3S5
-    #                           (served in place), /lustre/gh/main/phase3/serve (serve.TWO_PORT_DIR: the two-port registry)
+    #   'serve:deep:epoch'      /data07/gh/phase3/transients (--out: _records/serve; review_hub), W and its versions
+    #                           (served through the pointer), /lustre/gh/main/phase3/serve (serve.TWO_PORT_DIR: the
+    #                           two-port registry)
     #                                                                                                 enters after its check
     #   10-minute tier
     #   'frames:sublst:epoch'   /lustre/gh/main/phase3/sublst (paths.SUBLST_ROOT: <LST>/<LST>_<night>/ stacks, arm-A residuals,

@@ -102,7 +102,9 @@ window tables, served tables - as content digests in meta input_digests). --omit
 catalog_omission.REFUSALS through the config (as --set: --ruling-for or a non-production --out; recorded), Q review F8.
 
 Gates (refuse, exit 2): G1 the refusal record missing, empty or holding a row not of its file's LST, or (an ordinary run) lying
-under an injected run's start record, however it was named (Q fix verification N1); G4b a batch run whose per-tier survivors do
+under an injected run's start record, however it was named (Q fix verification N1); G1b the record read through a run
+directory that was switched while it was read (a publish or the conversion of the deep run: record_stamp); G4b a
+batch run whose per-tier survivors do
 not hold exactly the identities its served_tiers.csv serves in each tier, or without that file; G4c a kept per-tier source whose
 page holds no detection (detections.csv missing or empty: an incomplete batch run, never booked as a deep omission) (both
 V_combview review F4); G2 a served run without its
@@ -675,6 +677,7 @@ def decide_snapshot(lsts, served, rdir=None, proto=None, reader=None, cells=None
     c = _c()
     reader = reader or Reader()
     rdir = rdir or c.REFUSALS
+    g1b = record_stamp(rdir)
     recs = SnapshotRecords(proto or _cfg().paths.SNAPSHOT_FLEET_OUT, reader)
     G = groups()
     rows = []
@@ -734,6 +737,7 @@ def decide_snapshot(lsts, served, rdir=None, proto=None, reader=None, cells=None
             r['deep_threshold_meaning'] = _meaning(r)
             r['rate_definition'] = SNAPSHOT_RATE_DEF
         rows += lrows
+    record_unmoved(g1b, 'the 10-s / 1-minute decisions')
     return rows
 
 
@@ -2266,6 +2270,7 @@ def tenmin_table(lsts, out_csv, rdir=None, cache_dir=None, seed_dir=None, reader
     Returns (rows, TenminRecords). G1 the refusal record; G2 an LST without its detections; G13 (tenmin_cells)."""
     c = _c()
     rdir = rdir or c.REFUSALS
+    g1b = record_stamp(rdir)
     _record_gate(rdir)
     reader = reader or Reader()
     recs = TenminRecords(reader, cache_dir=cache_dir, seed_dir=seed_dir, frame_rms=frame_rms, lst_dirs=lst_dirs)
@@ -2278,6 +2283,7 @@ def tenmin_table(lsts, out_csv, rdir=None, cache_dir=None, seed_dir=None, reader
             refuse(f'G2: no 10-minute detections {recs.run_dir(L)}/master_catalog.csv for {L}'
                    + ('' if L in recs.lst_dirs else ' (its published run)'))
         rows += decide_tenmin(L, rdir=rdir, recs=recs, reader=reader)
+    record_unmoved(g1b, 'the 10-minute decision table')
     write_decisions(out_csv, rows, TIER_TENMIN)
     recs.cells = None
     if cells:
@@ -2732,6 +2738,30 @@ def _record_gate(rdir):
         refuse(f'G1: no deep refusal record {rdir}')
     if not glob.glob(os.path.join(rdir, '*_excluded.csv')):
         refuse(f'G1: the deep refusal record {rdir} holds no *_excluded.csv file')
+
+
+def record_stamp(rdir):
+    """G1b, ONE VERSION OF THE RECORD, its first half: (U, versions.stamp(U)) of the run directory U holding the refusal
+    record ``rdir``. catalog_omission.REFUSALS names the deep run's record through its POINTER
+    (paths.TRANSIENTS_ROOT/Run_P3S5/refusals), which serve --tier deep switches at each publish and at the conversion
+    (lib/serve/versions.py), and a pass reads the record file by file by that name."""
+    from exopipe.phase3.lib.serve import versions
+    U = os.path.dirname(os.path.abspath(rdir))
+    return U, versions.stamp(U)
+
+
+def record_unmoved(st, what):
+    """G1b, its second half: ``what`` refuses when the run directory holding the record (record_stamp) was switched
+    since the stamp - a publish or the conversion of the deep run while the pass read the record, whose decisions may
+    then mix two versions. A plain directory's stamp never changes (versions.stamp); nothing is held (the versions a
+    pass reads are kept by retention: serve.RUN_VERSIONS_KEEP)."""
+    from exopipe.phase3.lib.serve import versions
+    U, s = st
+    now = versions.stamp(U)
+    if now != s:
+        refuse(f'G1b: {what} read the deep refusal record under {U}, which was switched while it was read '
+               f'({s[0] if s else "absent"} -> {now[0] if now else "absent"}: a publish or the conversion of the deep '
+               f'run) - the decisions may mix two versions; run the stage again')
 
 
 def _write_summary(out, summ, n_om, line2):
