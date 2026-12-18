@@ -119,7 +119,10 @@ FIRST_RUN = ('The frozen state is written by the first all-nights deep pass unde
              '(cutover row 64, design ROW64_DEEP_PER_HOUR_CATALOG_DESIGN_20261126 section 6; option B, '
              'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED, OPTB_CATALOG_PLAN 2d), in this order: the adopt '
              'stage (`exopipe3 search --tier deep --stages adopt`: the adoption overlay of each archived deep '
-             'attempt, done 2026-12-15); then the all-nights pass with the judge-again (conform_check: a rule\'s '
+             'attempt, done 2026-12-15); then the convert, `exopipe3 serve --tier deep --run <label> --stages '
+             'convert`, which makes the served deep run a versioned run with a work directory (the pages read its '
+             'sealed version until the switch; without the convert the pass rewrites the served run in place); then '
+             'the all-nights pass with the judge-again (conform_check: a rule\'s '
              'finding on an adopted night is a removal), into the deep run\'s work directory - `exopipe3 catalog '
              '--tier deep --run <label> --group-new-state` (preflight..fork), `exopipe3 forced --tier deep --run '
              '<label>`, `exopipe3 catalog --tier deep --run <label> --from union`, which writes the grouping state, '
@@ -150,13 +153,19 @@ def frozen_dir(args, cfg=None, lock=False):
     writer steps read and write it (versions.writer_out, as cli resolves a writer step's --out): a versioned run's
     pointer -> its WORK directory (never the sealed version it serves; a pointer without one REFUSES); its work
     directory, or a run that may be converted, -> itself; any other directory unchanged. ``lock``: the run's writer
-    lock taken SHARED and kept until this process ends (versions.hold_writer; a versioned or convertible run only)."""
+    lock taken SHARED and kept until this process ends (versions.hold_writer; a versioned or convertible run only).
+    A directory that resolves into a versions root outside its work directory (a sealed version's real path given as
+    --deep-frozen-from) REFUSES (versions.sealed_out): it is neither read nor written as the frozen state."""
     from exopipe.phase3.lib.serve import versions
     cfg = cfg or _cfg()
     given = getattr(args, 'deep_frozen_from', None)
     F = os.path.abspath(given) if given else \
         f'{cfg.paths.TRANSIENTS_ROOT}/Run_{getattr(args, "run_label", None) or cfg.catalog.DEEP_RUN_LABEL}'
-    return versions.writer_out(F, lock=lock)
+    W = versions.writer_out(F, lock=lock)
+    bad = versions.sealed_out(W)
+    if bad:
+        raise _rec().Refusal(f'the all-nights pass {F}: {bad}; give the deep run (its pointer) or its work directory')
+    return W
 
 
 def night_dir(F, lst, night, cfg=None):
