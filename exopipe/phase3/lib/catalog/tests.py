@@ -329,7 +329,9 @@ def _mid_el(lst, ra, dec, lat):
 def conformance_record(path, tier='deep', **ctx):
     """ops/p3s2_conform.py:471-559 on content: the as-run copy is the merge output; conformant + removed rows = as-run
     rows + re-admitted VM_ rows (cand_ids) + (B-02 'check') the rows the pulsar stage restored - each named as restored in
-    its pulsar_stage.csv; every removed row has a removal_reason; no conformant row on an excluded epoch or (deep) below the
+    its pulsar_stage.csv, conformant or removed after (the second gate; option B's judge-again on an adopted night,
+    whose frame-level removal takes the frame's restored rows too); every removed row has a removal_reason; no
+    conformant row on an excluded epoch or (deep) below the
     floor at the stage's recorded convention (stage.json elev_epoch; a record without one is production's conformance's:
     mid-hour) - mid-hour (LST + 0.5 h), or the frame's own mid-time from the run's frame_times.csv - judged at the position
     conformance saw (peak_ra/peak_dec once fitted); every conformant V row carries an fp_prediction."""
@@ -356,7 +358,7 @@ def conformance_record(path, tier='deep', **ctx):
     restored = {x['cand_id'] for x in (_rows(psp)[1] if psp else []) if x.get('action') == 'restored'}
     aset = set(a_ids)
     vm = [c for c in c_ids if c.startswith('VM_') and c not in aset]
-    pr = [c for c in c_ids if CC.is_restored(c) and c not in aset]
+    pr = [c for c in c_ids + r_ids if CC.is_restored(c) and c not in aset]   # restored: conformant, or removed after
     if set(pr) - restored:
         msgs.append(f'{len(set(pr) - restored)} restored rows not named in {CC.PULSAR_RECORD}, e.g. {sorted(set(pr) - restored)[:3]}')
     if sorted(c_ids + r_ids) != sorted(a_ids + vm + pr):

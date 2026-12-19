@@ -1156,6 +1156,11 @@ class DeepRun:
                 self.copy(u, os.path.join(self.U, name), d)
             for name in ('master_catalog.csv', 'master_catalog_asrun.csv', 'master_catalog_removed.csv'):
                 self.out(u, os.path.join(self.U, name))
+            if mode == 'check':              # option B: the judge-again's removals on adopted nights, one line each
+                jp = os.path.join(self.U, CC.JUDGE_AGAIN_REPORT)
+                if not os.path.exists(jp):
+                    u.refuse(f'the conform check passed without its {CC.JUDGE_AGAIN_REPORT} - REFUSING')
+                u.meta['judged_again'] = self.copy(u, jp, d)
             self.write_stage_json(d, merge_copy=merge_copy, parent_dir=par, mode=mode,
                                   elev_epoch=c.catalog_conform.DEEP_ELEV_EPOCH if mode == 'check' else 'mid-hour')
             self.out(u, os.path.join(d, 'master_catalog.csv'), 'conformant_catalog', merge_copy=merge_copy,
@@ -1856,11 +1861,12 @@ class DeepRun:
                 p('    reads: master_catalog.csv (the pulsar stage record copy), every merged attempt\'s rules record, '
                   'frame_noise.csv, gate ledger, refusals and search frames; the tables, parents, exclusions, solar audit, '
                   'weights.csv of every cell')
-                p('    writes (passed): master_catalog.csv (conformant, nothing removed), master_catalog_asrun.csv (the merge '
-                  'output), master_catalog_removed.csv (the pulsar stage\'s removals), the frame caches; refused: '
-                  'conform_check.csv, nothing published')
+                p('    writes (passed): master_catalog.csv (conformant), master_catalog_asrun.csv (the merge output), '
+                  'master_catalog_removed.csv (the pulsar stage\'s removals, the judge-again\'s on adopted nights), '
+                  'conform_judged_again.csv, the frame caches; refused: conform_check.csv, nothing published')
                 p('    gates: B-02 (a) - every removal rule re-evaluated both ways (a: a published row a rule removes; b: a '
-                  'removal no rule makes today); any finding refuses')
+                  'removal no rule makes today); any finding refuses, but a rule\'s (a) on an adopted night, which the '
+                  'judge-again removes (option B)')
                 p(f'    {self.axis_plan()}')
             elif stage == 'conform':
                 preds(self.u('conform'))

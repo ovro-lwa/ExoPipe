@@ -50,8 +50,9 @@ group rule with the served localization's estimator - are the real functions.
   (6) option B (R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED): an archived production attempt with its adoption
       overlay (search_run.ADOPT_ROOT, here under the scratch root) - attempts() names the overlay's run directory and
       the adopted nights of its own Stokes, the records production's search did not write are read there (_rec; the
-      attempt's own file first), the check passes it and refuses, from the overlay's records, a missing frame-noise
-      row, a searched frame on a night excluded since and a lifted exclusion; the pulsar stage reads the overlay's table
+      attempt's own file first), the check passes it, refuses from the overlay's records a missing frame-noise row and
+      a lifted exclusion, and removes (the judge-again) a searched frame on a night excluded since; the pulsar stage
+      reads the overlay's table
       decisions; an attempt appended to an adopted one ('adopted' b02-3d, its adoption.json carried) passes; refused
       before any row, with the words why: no overlay (naming the adopt stage), an archived record changed after the
       adoption (read again in the same process), an overlay file changed, an overlay whose record is not 'adopted' at
@@ -64,6 +65,17 @@ group rule with the served localization's estimator - are the real functions.
       data_decisions exclusion; an I noise refusal today's qa3 values do not make) are refused as a viewed attempt's,
       the same rows kept by today's rules pass, its rows of other nights are not judged, its rules record is; through
       the command line (--left-out=); the file's refusals (unreadable, columns, nights).
+  (8) option B's judge-again (OPTB_CATALOG_PLAN 2b, J1): each removal rule's direction-(a) finding (elevation floor,
+      Jupiter track, table, row line, daytime, V noise, excluded, duplicate) on an adopted night removes its rows - the
+      check passes, production's words for the first rule in production's order (declared templates), each decision in
+      conform_judged_again.csv, the conformant_catalog and per-instant tests passing - and on a night appended to an
+      adopted attempt refuses; a frame with no row is listed with none; the size rule's (a), an unbacked row and a (b)
+      on an adopted night refuse; a refusal removes an earlier pass's report; a restored row on a removed frame goes
+      with it and the conformant_catalog test counts it.
+  (9) option B's pulsar stage: on an adopted night, a final production's search kept that today's table cuts (its
+      decision cut, no 'table' ledger row) joins the groups in place - kept by a consistent group (recorded 'kept',
+      no table finding, its words in conform_note), else removed by the judge-again's table; under the once-in-search
+      rules or on an appended night it is refused as before.
 Run: python tests/test_conform_check.py
 """
 import csv
@@ -407,6 +419,16 @@ def line_pixels(r, st, night, want, y=None):
 # (1) the clean run
 # ---------------------------------------------------------------------------------------------------------------------
 
+def _header_only(r):
+    """Whether the run's JUDGE_AGAIN_REPORT holds its header (JUDGE_AGAIN_COLS) and no row."""
+    jp = os.path.join(r.U, CC.JUDGE_AGAIN_REPORT)
+    if not os.path.isfile(jp):
+        return False
+    with open(jp, newline='') as fh:
+        rows = list(csv.reader(fh))
+    return rows == [CC.JUDGE_AGAIN_COLS]
+
+
 def test_clean():
     r = fresh('clean').write()
     ok, f, res = run_check(r)
@@ -418,6 +440,7 @@ def test_clean():
         check("passed: production's outputs - as-run = the merge's output byte for byte, every row conformant, none removed, the "
               "conform columns added", open(asrun, 'rb').read() == open(r.merged, 'rb').read() and len(rows) == len(r.cat)
               and not rem and 'conform_note' in rows[0] and all(x['fp_prediction'] for x in rows), (len(rows), len(rem)))
+        check('passed, no adopted night: conform_judged_again.csv written, its header alone', _header_only(r), r.U)
         from exopipe.phase3.lib.catalog import tests as CT
         cr = CT.conformance_record(os.path.join(r.U, 'master_catalog.csv'), merge_copy=r.merged)
         check("passed: the conformant_catalog content test passes on the check's output (the floor at the frame mid-time from "
@@ -1165,8 +1188,10 @@ def test_adopted():
           and CC._rec(a, os.path.join('refusals', f'{CELL}_sanity_V_excluded.csv')) == os.path.join(
               a['rd'], 'refusals', f'{CELL}_sanity_V_excluded.csv'), a)
     ok, f, res = run_check(r)
-    check("an archived attempt with its adoption overlay passes the check (production's outputs, nothing removed)",
-          ok and not CC._rows(os.path.join(r.U, 'master_catalog_removed.csv')), (ok, sorted(f), res))
+    check("an archived attempt with its adoption overlay passes the check (production's outputs, nothing removed; "
+          "conform_judged_again.csv its header alone)",
+          ok and not CC._rows(os.path.join(r.U, 'master_catalog_removed.csv')) and _header_only(r)
+          and res['judged_again'] == 0, (ok, sorted(f), res))
     with open(os.path.join(a['rd'], 'v_deep_ledger.csv'), 'a') as fh:    # the archive changed after its adoption
         fh.write('\n')
     bad = CC.rules_findings(CC.attempts(r.man, LABEL))
@@ -1239,10 +1264,11 @@ def test_adopted():
     adopt(r)
     r.excluded = {NIGHTS[2]}
     ok, f, res = run_check(r)
-    rep = CC._rows(os.path.join(r.U, CC.CHECK_REPORT)) if not ok else []
-    check("(a) an archived attempt with its overlay: a searched frame (the overlay's frame noise) on a night excluded "
-          "since, no row of that night - refused with ('a', 'excluded'), nothing else", not ok
-          and f == {('a', 'excluded')} and [x['date'] for x in rep] == [NIGHTS[2]], (ok, sorted(f), res))
+    rep = CC._rows(os.path.join(r.U, CC.JUDGE_AGAIN_REPORT)) if ok else []
+    check("(a) an archived attempt with its overlay: a searched frame (the overlay's frame noise) on an adopted night "
+          "excluded since, no row of that night - the judge-again's (option B): passes, its decision listed",
+          ok and [(x['rule'], x['date'], x['cand_id']) for x in rep] == [('excluded', NIGHTS[2], '')],
+          (ok, sorted(f), res))
 
     r = fresh('adopted_planted').write()    # a file at a path an overlay may hold, in the archived attempt itself
     adopt(r)
@@ -1347,6 +1373,307 @@ def test_adopted():
     check("the B-02 unit inputs (deep_chain._b02_inputs) hold the overlay's rules record, adoption.json and records "
           "beside the archived attempt's own", want <= set(got), sorted(want - set(got)))
     shutil.rmtree(ADOPT)                     # no overlay left for a later test's attempt of the same name
+
+
+PROD_TABLE_NOTE = 'table: parent S=40 at 0.50 bw < 1.00 (bin 25-50)'    # production's table note form (a template's)
+
+
+def _ja_cases():
+    """(name, night, edit applied before the run is written, the rules expected, the catalog rows a pass removes, the
+    attempt's Stokes) of each removal rule's direction-(a) finding (the fault cases' edits), on one night."""
+    def final_low(r):
+        x, y = r.pixels(NIGHTS[1], 0, 24, 1, avoid=r.used())[0]
+        r.att['V'].led(NIGHTS[1], x, y, final=1)
+
+    def final_track(r):
+        z = first(r.att['V'], lambda x: x['veto_reason'].startswith('jupiter-track'))
+        z['veto_reason'], z['final'] = '', 1
+
+    def table_cuts_final(r):
+        z = first(r.att['V'], lambda x: x['final'] == 1 and x['date'] == NIGHTS[3])
+        p = r.sky(int(z['pix_x']), int(z['pix_y']))
+        r.cutset.add((tblnoise(3),) + p)
+        r.notes[p] = PROD_TABLE_NOTE
+
+    def finals_line(r):
+        for z in [x for x in r.att['V'].ledger if x['veto_reason'] == 'row-line']:
+            z['veto_reason'], z['final'] = '', 1
+
+    def daytime_frame(r):
+        r.att['V'].headers[NIGHTS[3]] = frame_header(NIGHTS[3], 3, daytime=True)
+
+    def v_noisy(r):
+        fn = r.att['V'].fnoise[5]
+        fn['noise_jy'] = repr(float(fn['vsanmed_jy']) * 3.5)
+
+    def i_noisy(r):                         # the I noise rule: the night's qa3 rms above 3 x the cell median
+        r.qa3[NIGHTS[5]] = 2000.0
+    return (('floor', NIGHTS[1], final_low, {'elevation'}, 1, 'V'),
+            ('track', NIGHTS[0], final_track, {'jupiter-track'}, 1, 'V'),
+            ('table', NIGHTS[3], table_cuts_final, {'table'}, 1, 'V'),
+            ('rowline', NIGHTS[0], finals_line, {'row-line'}, 5, 'V'),
+            ('daytime', NIGHTS[3], daytime_frame, {'daytime', 'elevation'}, 2, 'V'),
+            ('vnoise', NIGHTS[5], v_noisy, {'noise'}, 2, 'V'), ('inoise', NIGHTS[5], i_noisy, {'noise'}, 2, 'I'),
+            ('excluded', NIGHTS[2], None, {'excluded'}, 2, 'V'), ('duplicate', NIGHTS[4], None, {'duplicate'}, 1, 'V'))
+
+
+def _ja_build(name, night, edit, adopted, stokes='V'):
+    """A run with the case's edit; its attempt (of ``stokes``) archived with its overlay (every night adopted) or,
+    ``adopted`` False, appended to an adopted attempt with ``night`` appended (the other nights adopted)."""
+    r = fresh(name, stokes=(stokes,))
+    if edit:
+        edit(r)
+    r.write()
+    if adopted:
+        adopt(r, stokes)
+    else:
+        appended_adopted(r, stokes, [d for d in NIGHTS if d != night])
+    if name.startswith('ja_excluded'):
+        r.excluded = {night}
+    if name.startswith('ja_duplicate'):     # the cell executed twice: one row again, under another ID
+        row = dict(next(x for x in r.cat if x['date'] == night), cand_id=f'VD_{LST}_{night}_{SC}_0099')
+        r.cat.append(row)
+        for p in (os.path.join(r.U, 'master_catalog.csv'), r.merged):
+            wcsv(p, ST.CAT_FIELDS, r.cat)
+    return r
+
+
+def _ja_outputs(r):
+    return (CC._rows(os.path.join(r.U, 'master_catalog.csv')),
+            CC._rows(os.path.join(r.U, 'master_catalog_removed.csv')),
+            CC._rows(os.path.join(r.U, CC.JUDGE_AGAIN_REPORT)))
+
+
+# production's conformance's order of its removal rules (ops/p3s2_conform.py:570-616), written out: the judge-again
+# gives a row two rules remove the first one's words
+PROD_ORDER = ('duplicate', 'excluded', 'elevation', 'daytime', 'jupiter-track', 'table', 'noise', 'row-line')
+
+
+def test_judge_again():
+    """Option B's judge-again (OPTB_CATALOG_PLAN 2b, J1): a rule's direction-(a) finding on an adopted night of an
+    archived attempt is a removal - the check passes, the rows removed in production's words (a declared template's,
+    the first rule in production's order), each decision in conform_judged_again.csv, the conformant_catalog and
+    per-instant content tests passing - and the same finding on an appended night refuses; direction (b), the size
+    rule's and the backing's findings on an adopted night refuse, a final with no catalog row on an adopted night that
+    a rule removes today too (its finding and its 'unpublished' one recorded); a refused check leaves no judge-again
+    report. The rule order is production's, written out (PROD_ORDER)."""
+    from exopipe.phase3.lib.catalog import tests as CT, tests_per_instant as TPI
+    import source_localization as LOC
+    check("judge-again: the rule order is production's conformance's (p3s2_conform.py:570-616)",
+          CC.JUDGE_AGAIN_ORDER == PROD_ORDER, CC.JUDGE_AGAIN_ORDER)
+    for name, night, edit, rules, n, st in _ja_cases():
+        r = _ja_build(f'ja_{name}', night, edit, True, st)
+        lines = []
+        CC._deps = deps(r)
+        CC.cell_base = lambda cell, roots_csv=None, _b=r.base: _b
+        stage_record(r)
+        try:
+            res = CC.check(r.U, r.man, LABEL, merged=r.merged, out=lambda *a, **k: lines.append(a[0]))
+            ok, f = True, set()
+        except SystemExit:
+            ok, res = False, None
+            f = {(x['direction'], x['rule']) for x in CC._rows(os.path.join(r.U, CC.CHECK_REPORT))}
+        kept, rem, rep = _ja_outputs(r) if ok else ([], [], [])
+        first_rule = {}                     # each row's removal reason: its first rule's in production's order
+        for x in rep:
+            k = PROD_ORDER.index(x['rule'])
+            if x['cand_id'] and k < first_rule.get(x['cand_id'], (99, ''))[0]:
+                first_rule[x['cand_id']] = (k, x['removal_reason'])
+        kinds = {x['cand_id']: TPI.reason_kind(x['removal_reason']) for x in rem}
+        check(f"judge-again, (a) {'/'.join(sorted(rules))} on an adopted night ({night}, {st}): the check passes, "
+              f"the {n} row(s) removed in production's words for the first rule (declared templates; the noise rule's "
+              f"naming the attempt's Stokes), each decision listed, nothing else removed",
+              ok and res['judged_again'] == n and len(rem) == n
+              and len(kept) + n == len(r.cat) and {x['rule'] for x in rep} == rules
+              and {x['date'] for x in rep} == {night} and {x['attempt'] for x in rep} == {r.att[st].A}
+              and {x['cand_id'] for x in rem} == set(first_rule)
+              and all(x['removal_reason'] == first_rule[x['cand_id']][1] for x in rem)
+              and (rules != {'noise'} or {x['removal_reason'] for x in rem} == {RR.noise_reason(st)})
+              and all(k[0] is not None for k in kinds.values())
+              and f'the judge-again removed {n} on adopted nights' in (lines[-1] if lines else ''),
+              (ok, sorted(f), res, [(x['cand_id'], x['removal_reason']) for x in rem], kinds, rep[:6]))
+        if ok:
+            cr = CT.conformance_record(os.path.join(r.U, 'master_catalog.csv'), merge_copy=r.merged)
+            pi = TPI.conform_per_instant(os.path.join(r.U, 'master_catalog.csv'), merge_copy=r.merged, tier='deep')
+            check(f"judge-again ({name}): the conformant_catalog test (conformant + removed = as-run) and the "
+                  f"per-instant test pass on the check's output", cr[0] and pi[0], (cr, pi))
+        r = _ja_build(f'ja_{name}_appended', night, edit, False, st)
+        ok, f, res = run_check(r)
+        want = {('a', x) for x in rules} | ({('a', 'unbacked')} if name == 'duplicate' else set())
+        check(f"judge-again, (a) {'/'.join(sorted(rules))} on a night appended to an adopted attempt ({night}): "
+              f"refused with {sorted(want)}, no judge-again report", not ok and f == want
+              and not os.path.exists(os.path.join(r.U, CC.JUDGE_AGAIN_REPORT)), (ok, sorted(f), res))
+
+    r = _ja_build('ja_frame_only', NIGHTS[2], lambda r: setattr(
+        r.att['V'], 'ledger', [x for x in r.att['V'].ledger if x['date'] != NIGHTS[2]]), True)
+    r.excluded = {NIGHTS[2]}                # a searched frame excluded since, no row of it
+    ok, f, res = run_check(r)
+    kept, rem, rep = _ja_outputs(r) if ok else ([], [], [])
+    check("judge-again: a searched frame on an adopted night excluded since, no row of it - passes, nothing removed, "
+          "its decision listed with no row", ok and not rem and len(kept) == len(r.cat)
+          and [(x['level'], x['rule'], x['date'], x['cand_id']) for x in rep] == [('frame', 'excluded', NIGHTS[2], '')],
+          (ok, sorted(f), res, rep))
+
+    def size_wide(r):
+        z = first(r.att['V'], lambda x: x['final'] == 1 and x['date'] == NIGHTS[1])
+        z.update(snr=6.0, size_beams=3.9, size_excess=1.05)
+
+    def elev_high(r):
+        x, y = r.pixels(NIGHTS[1], 50, 90, 1, avoid=r.used())[0]
+        r.att['V'].led(NIGHTS[1], x, y, veto='elevation')
+
+    def unbacked(r):
+        x, y = r.pixels(NIGHTS[1], 50, 90, 1, avoid=r.used())[0]
+        r.extra = (x, y)
+    for name, edit, want in (('size', size_wide, {('a', 'size')}), ('b_floor', elev_high, {('b', 'elevation')}),
+                             ('unbacked', unbacked, {('a', 'unbacked')})):
+        r = _ja_build(f'ja_{name}', NIGHTS[1], edit, True)
+        if name == 'unbacked':              # a catalog row of an adopted night that no final backs
+            ra, dec = r.sky(*r.extra)
+            r.cat.append(dict(r.cat[0], cand_id=f'VD_{LST}_{NIGHTS[1]}_{SC}_0098', date=NIGHTS[1], ra=ra, dec=dec))
+            for p in (os.path.join(r.U, 'master_catalog.csv'), r.merged):
+                wcsv(p, ST.CAT_FIELDS, r.cat)
+        ok, f, res = run_check(r)
+        check(f"judge-again: {sorted(want)} on an adopted night is not the judge-again's - refused with it, nothing "
+              f"else", not ok and f == want, (ok, sorted(f), res))
+
+    floor = next(c for c in _ja_cases() if c[0] == 'floor')
+    r = _ja_build('ja_unpublished', floor[1], floor[2], True)   # the low final of an adopted night, its row dropped
+    z = r.att['V'].ledger[-1]
+    pos = r.sky(int(z['pix_x']), int(z['pix_y']))
+    r.cat = [c for c in r.cat if not (c['date'] == floor[1] and (c['ra'], c['dec']) == pos)]
+    for p in (os.path.join(r.U, 'master_catalog.csv'), r.merged):
+        wcsv(p, ST.CAT_FIELDS, r.cat)
+    ok, f, res = run_check(r)
+    rep = CC._rows(os.path.join(r.U, CC.CHECK_REPORT)) if not ok else []
+    check("judge-again: a final of an adopted night that the elevation floor removes today and that backs no catalog "
+          "row - refused, its ('a', 'elevation') and ('b', 'unpublished') findings recorded for its night, no "
+          "judge-again report", not ok and f == {('a', 'elevation'), ('b', 'unpublished')}
+          and {x['date'] for x in rep} == {floor[1]} and z['final'] == 1
+          and not os.path.exists(os.path.join(r.U, CC.JUDGE_AGAIN_REPORT)), (ok, sorted(f), res))
+
+    r = _ja_build('ja_stale', NIGHTS[2], None, True)    # a pass, then a refusal on the same run directory
+    r.excluded = {NIGHTS[2]}
+    ok1, f1, _res = run_check(r)
+    had = os.path.exists(os.path.join(r.U, CC.JUDGE_AGAIN_REPORT))
+    shutil.copy(r.merged, os.path.join(r.U, 'master_catalog.csv'))
+    z = first(r.att['V'], lambda x: x['veto_reason'] == 'table' and x['date'] == NIGHTS[4])
+    r.cutset.discard((tblnoise(4),) + r.sky(int(z['pix_x']), int(z['pix_y'])))   # a table row kept today: (b)
+    CC._deps = deps(r)
+    try:
+        CC.check(r.U, r.man, LABEL, merged=r.merged, **QUIET)
+        why = None
+    except SystemExit:
+        why = 'refused'
+    f2 = {(x['direction'], x['rule']) for x in CC._rows(os.path.join(r.U, CC.CHECK_REPORT))}
+    check("judge-again: a (b) finding beside the judge-again's removals refuses, and the earlier pass's "
+          "conform_judged_again.csv is removed", ok1 and had and why and f2 == {('b', 'table')}
+          and not os.path.exists(os.path.join(r.U, CC.JUDGE_AGAIN_REPORT)), (ok1, f1, had, why, f2))
+
+    r, px = psr_run('ja_psr', 0.0)          # a restored row on a frame the judge-again removes (V noise, adopted)
+    r.att['V'].fnoise[2]['noise_jy'] = repr(float(r.att['V'].fnoise[2]['vsanmed_jy']) * 3.5)
+    r.write()
+    adopt(r)
+    res = _stage(r, LOC)
+    okc, f, cres = _check(r)
+    kept, rem, rep = _ja_outputs(r) if okc else ([], [], [])
+    restored_rem = [x for x in rem if CC.is_restored(x['cand_id'])]
+    cr = CT.conformance_record(os.path.join(r.U, 'master_catalog.csv'), merge_copy=r.merged) if okc else (False,)
+    check("judge-again: a frame removed on an adopted night takes the pulsar stage's restored row of it; the "
+          "conformant_catalog test counts it among the restored (conformant + removed = as-run + restored)",
+          res['restored'] == 1 and okc and len(restored_rem) == 1 and restored_rem[0]['date'] == NIGHTS[2]
+          and not any(CC.is_restored(x['cand_id']) for x in kept) and cr[0], (res, okc, sorted(f), cres, cr))
+    shutil.rmtree(ADOPT)                     # no overlay left for a later test's attempt of the same name
+
+
+# production's pulsar cut note form (parent_curve_table.removals)
+PSR_CUT_NOTE = (f'[el50-90] table: parent S=40 at 0.50 bw < 1.00 (bin 25-50); xm pulsars_atnf:{PSR} NOT exempting '
+                f'(only pulsars exempt, Gregg 2026-09-28); ATNF pulsar {PSR} within 1 beam NOT exempting: a '
+                f'triggering parent is not the pulsar (1.7 x the 3.034-sigma radius; Gregg 2026-09-28)')
+
+
+def psr_run_adopted(name, offset_deg, how='adopted'):
+    """psr_run's group with its night-3 detection a FINAL production's search kept (a catalog row, no 'table' ledger
+    row) that today's table cuts (its decision cut, the check's table cuts it); ``how``: 'adopted' (archived with its
+    overlay), 'appended' (night 3 appended to an adopted attempt) or 'searched' (once-in-search)."""
+    r = fresh(name)
+    a = r.att['V']
+    x, y = r.pixels(NIGHTS[1], 55, 90, 1, avoid=r.used())[0]
+    ra, dec = r.sky(x, y)
+    for d, c_ in ((NIGHTS[1], 0), (NIGHTS[2], 1), (NIGHTS[3], 0)):
+        note = f'[el50-90] table-exempt: ATNF pulsar {PSR} is the parent' if not c_ else PSR_CUT_NOTE
+        a.led(d, x, y, final=1, snr=20.0)
+        if c_:
+            r.cutset.add((tblnoise(NIGHTS.index(d)), ra, dec))
+        a.tpd.append(dict(lst=LST, scope=SC, stokes='V', date=d, ra=ra, dec=dec, pix_x=x, pix_y=y, cut=c_, note=note))
+    r.notes = {(ra, dec): PSR_CUT_NOTE}     # the check's table: the night-3 frame cuts it (its cutset), the others keep
+    r.psr = {PSR: (ra, dec + offset_deg)}
+    r.write()
+    if how == 'adopted':
+        adopt(r)
+    elif how == 'appended':
+        appended_adopted(r, 'V', [d for d in NIGHTS if d != NIGHTS[2]])
+    return r, (x, y)
+
+
+def test_pulsar_stage_adopted_in_place():
+    """Option B: an adopted night's final that today's table cuts (no 'table' ledger row) joins the pulsar groups in
+    place (conform_check.pulsars): a consistent group keeps it ('kept' in pulsar_stage.csv; the check makes no table
+    finding and gives it the stage's words), an inconsistent one leaves it to the judge-again (removed by the table);
+    under the once-in-search rules or on an appended night the decision does not join and is refused."""
+    from exopipe.phase3.lib.catalog import tests as CT, tests_per_instant as TPI
+    import source_localization as LOC
+    for name, off, want in (('psr_inplace_cons', 0.0, 'consistent'), ('psr_inplace_incons', 1.0, 'inconsistent')):
+        r, px = psr_run_adopted(name, off)
+        n0 = len(r.cat)
+        res = _stage(r, LOC)
+        rec = CC._rows(os.path.join(r.U, CC.PULSAR_RECORD))
+        cat = CC._rows(os.path.join(r.U, 'master_catalog.csv'))
+        pt = CT.pulsar_stage_record(os.path.join(r.U, 'master_catalog.csv'), merge_copy=r.merged)
+        if want == 'consistent':
+            ok = (res['judged_in_place'] == 1 and res['kept_in_place'] == 1 and res['restored'] == res['removed'] == 0
+                  and [(x['action'], x['date'], x['pix_x'], x['pix_y']) for x in rec]
+                  == [('kept', NIGHTS[2], str(px[0]), str(px[1]))]
+                  and 'pulsar-consistent' in rec[0]['words'] and len(cat) == n0)
+        else:
+            ok = res['judged_in_place'] == 1 and res['kept_in_place'] == 0 and rec == [] and len(cat) == n0
+        check(f"pulsar stage, an adopted night's final that today's table cuts ({want} group): joined in place - "
+              + ("recorded 'kept'" if want == 'consistent' else 'no record') + ', the catalog unchanged'
+              + '; the pulsar_catalog content test passes', ok and pt[0], (res, rec, pt))
+        okc, f, cres = _check(r)
+        kept, rem, rep = _ja_outputs(r) if okc else ([], [], [])
+        row3 = [x for x in kept if x['date'] == NIGHTS[2] and (float(x['ra']), float(x['dec'])) == r.sky(*px)]
+        if want == 'consistent':
+            ok = okc and not rem and rep == [] and len(row3) == 1 and row3[0]['conform_note'] == rec[0]['words']
+        else:
+            ok = (okc and [(x['date'], x['removal_reason']) for x in rem] == [(NIGHTS[2], RR.table_reason(
+                r.notes[r.sky(*px)]))] and [(x['level'], x['rule'], x['date']) for x in rep] == [('final', 'table',
+                                                                                                    NIGHTS[2])])
+        cr = CT.conformance_record(os.path.join(r.U, 'master_catalog.csv'), merge_copy=r.merged) if okc else (False,)
+        pi = (TPI.conform_per_instant(os.path.join(r.U, 'master_catalog.csv'), merge_copy=r.merged, tier='deep')
+              if okc else (False,))
+        check(f"the check on it ({want}): " + ("passes, no table finding, nothing removed, the row's conform_note the "
+              "stage's words" if want == 'consistent' else "passes, the judge-again removes it by the table in "
+              "production's words") + '; the conformant_catalog and per-instant tests pass', ok and cr[0] and pi[0],
+              (okc, sorted(f), cres, [(x['cand_id'], x['removal_reason']) for x in rem], rep, cr, pi))
+        shutil.rmtree(ADOPT)
+    for how in ('searched', 'appended', 'no final'):
+        r, px = psr_run_adopted(f'psr_inplace_{how.replace(" ", "")}', 0.0, 'searched' if how == 'no final' else how)
+        if how == 'no final':               # adopted, the catalog row there, but no final at the pixel in the ledger
+            z = first(r.att['V'], lambda x: x['date'] == NIGHTS[2] and (int(x['pix_x']), int(x['pix_y'])) == px)
+            z['final'] = 0
+            r.att['V'].write()              # the attempt's records alone: the catalog row stays
+            adopt(r)
+        try:
+            _stage(r, LOC)
+            why = None
+        except CC.Refused as e:
+            why = e.reason
+        where = {'searched': 'under the once-in-search rules', 'appended': 'on a night appended to an adopted attempt',
+                 'no final': 'on an adopted night with its catalog row but no final at the pixel'}[how]
+        check(f"pulsar stage: the same decision {where} does not join in place - refused, no 'table' ledger row",
+              bool(why) and "no 'table' ledger row" in why and NIGHTS[2] in why, why)
+    shutil.rmtree(ADOPT, ignore_errors=True)
 
 
 def test_chain_pieces():
@@ -1651,6 +1978,8 @@ def main():
         test_pulsar_stage_per_epoch()
         test_adopted()
         test_left_out()
+        test_judge_again()
+        test_pulsar_stage_adopted_in_place()
         test_chain_pieces()
     finally:
         CC._deps, CC.cell_base, RR.pulsar_positions, CFG.search_run.ADOPT_ROOT = keep
