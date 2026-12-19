@@ -199,7 +199,13 @@ def test_t3_split():
     # it (engine_elev_function: absent = 'formula', an older step's engine; an unknown value refuses); the engine judges both
     # Stokes' floors with it and keys both table bands on the formula (deep_search.run_deep_cell)
     from exopipe.phase3.lib.search import deep_step as DST
-    env = DST.engine_env('/x/coadd', '/x/att', '/x/flow', 'TEST', '/x/arch', '/x/tmp')
+    from exopipe.phase3.core import legacy
+    interp = legacy.interpreter
+    legacy.interpreter = lambda name: f'/x/python_{name}'      # the site file's interpreters (none in CI)
+    try:
+        env = DST.engine_env('/x/coadd', '/x/att', '/x/flow', 'TEST', '/x/arch', '/x/tmp')
+    finally:
+        legacy.interpreter = interp
     old = os.environ.pop(RR.ELEV_FUNCTION_ENV, None)
     try:
         got = [RR.engine_elev_function()]
