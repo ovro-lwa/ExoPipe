@@ -13,7 +13,12 @@ group rule with the served localization's estimator - are the real functions.
       conformant_catalog content test; V and I attempts of the cell together (their refusal files share names) pass;
   (2) each rule faulted in each direction is refused with exactly its finding: a final below the floor / an 'elevation' row
       above it; a final on the track / a 'jupiter-track' row off it; the table cutting a final / not cutting a 'table' row
-      (one frame each); a row line among the finals / a 'row-line' row alone; a searched frame in daytime / a daytime
+      (one frame each); a row line among the finals / a 'row-line' row alone; the row line counted before the table (Gregg
+      2026-12-18, option (d)): three 'row-line' rows and two table cuts on one row pass (V and I), three finals with two
+      cuts are refused (row-line), a final the table cuts on a line keeps the table's finding; the line in production's
+      order: 'elevation' and 'jupiter-track' rows counted (passes with 'row-line' rows, refuses finals; V and I), a V one v110
+      judged FP not counted ('b' row-line), one without a verdict counted, a 'row-line' row below the floor today still
+      counted (the ledger's count); a searched frame in daytime / a daytime
       refusal at night; a searched V frame above the noise rule / a V noise refusal below it; the I noise rule both ways;
       a catalog row without its final / a final without its row; a duplicate; a searched night excluded now / a night
       the search left out as excluded that data_decisions admits now and no search took up since (each attempt's own
@@ -38,7 +43,8 @@ group rule with the served localization's estimator - are the real functions.
   (4) the pulsar stage with production's group rule: a group consistent with its pulsar gets its cut detection back, an
       inconsistent one loses its exempted detections; both recorded (members included) and accepted by the check, which
       refuses a restored row the table no longer cuts; a kept decision that joins neither a catalog row nor a 'row-line'
-      ledger row is refused;
+      ledger row is refused; a cut on a row line is not restored (production's line removed it before its table), and the
+      check refuses a stage that restored it;
   (5) the chain's merged set (deep_chain._merged_attempts): a stale attempt left out, an unharvested one refused; the
       config overrides a unit holds reach the module child (forward_overrides / apply_forwarded).
   (6) option B (R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED): an archived production attempt with its adoption
@@ -371,6 +377,32 @@ def first(a, pred):
     return next(x for x in a.ledger if pred(x))
 
 
+def line_pixels(r, st, night, want, y=None):
+    """Pixels of ``night`` on one pixel row y +/-1 - ``y`` given, or the first row with no other ledger row of the night
+    within 3 rows: ``want`` {'low': n below the floor (< 24 deg) off the Jupiter track, 'track': n on the track above the
+    floor (>= 30 deg), 'high': n above it off the track} -> {kind: [(x, y)]}, the pixels apart and unused."""
+    a, used = r.att[st], r.used()
+    for y0 in ([y] if y is not None else range(6, N0 - 6)):
+        near = [z for z in a.ledger if z['date'] == night and abs(y0 - int(z['pix_y'])) <= 3]
+        if y is None and near:
+            continue
+        got = {k: [] for k in want}
+        for yy in (y0, y0 - 1, y0 + 1):
+            for x in range(4, N0 - 4):
+                if (x, yy) in used or any(abs(x - p[0]) < 2 and abs(yy - p[1]) < 2 for v in got.values() for p in v):
+                    continue
+                sk = r.sky(x, yy)
+                if not np.isfinite(sk[0]):
+                    continue
+                e, trk = r.el(night, x, yy), RR.jupiter_track_hit(*sk, SC, r.track)
+                k = 'low' if e < 24 and not trk else 'track' if e >= 30 and trk else 'high' if e >= 30 and not trk else ''
+                if k in got and len(got[k]) < want[k]:
+                    got[k].append((x, yy))
+        if all(len(got[k]) == want[k] for k in want):
+            return got
+    raise AssertionError(f'no pixel row of {night} holds {want}')
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # (1) the clean run
 # ---------------------------------------------------------------------------------------------------------------------
@@ -456,6 +488,69 @@ def test_faults():
         for x in [x for x in a.ledger if x['veto_reason'] == 'row-line'][1:]:
             a.ledger.remove(x)
     fault('b_rowline', lone_line, ('b', 'row-line'), "(b) a 'row-line' row alone on its row")
+
+    def line_cuts(st, finals):              # the row line counted BEFORE the table (Gregg 2026-12-18, option (d)): two of the
+        def edit(r):                        # line's five are 'table' rows night 1's table cuts today; the other three stay
+            a = r.att[st]                   # 'row-line' rows, or are finals (``finals``)
+            for k, z in enumerate([x for x in a.ledger if x['veto_reason'] == 'row-line']):
+                if k < 2:
+                    z['veto_reason'] = 'table'
+                    r.cutset.add((tblnoise(0),) + r.sky(int(z['pix_x']), int(z['pix_y'])))
+                elif finals:
+                    z['veto_reason'], z['final'] = '', 1
+        return edit
+    for st in ('V', 'I'):
+        fault(f'rowline_cuts_{st}', line_cuts(st, False), None, f"{st}: three 'row-line' rows and two 'table' rows the table cuts "
+              f"on one pixel row +/-1 (the line counted before the table, its cuts included: Gregg 2026-12-18 (d))", stokes=(st,))
+    fault('a_rowline_cuts', line_cuts('V', True), ('a', 'row-line'), '(a) three finals of one epoch on one pixel row +/-1 '
+          'with two detections the table cuts (the line counted before the table)')
+
+    def cut_final_on_line(r):               # a final the table cuts today, the fifth of a line: the table's finding, the
+        z = [x for x in r.att['V'].ledger if x['veto_reason'] == 'row-line'][0]   # line's four rows still a line
+        z['veto_reason'], z['final'] = '', 1
+        r.cutset.add((tblnoise(0),) + r.sky(int(z['pix_x']), int(z['pix_y'])))
+    fault('a_table_on_line', cut_final_on_line, ('a', 'table'), "(a) a final the table cuts today on a line with four 'row-line' "
+          "rows - the table's verdict (the line removes only what the table keeps), the four still a line")
+
+    # the row line in PRODUCTION'S ORDER (Gregg 2026-12-18, option (d): "as production did", one count for every night): the
+    # elevation floor's and the Jupiter track's removals are counted too - a V one unless v110 judged it FP (a blank verdict,
+    # a search before the verdict was recorded, counted) - and the count is the ledger's, whatever today's rules say
+    def b02_line(st, want, kind, fp='inconclusive'):
+        def edit(r):                        # on night 2: the ``want`` pixels of one row +/-1; 'low' -> 'elevation' rows,
+            a = r.att[st]                   # 'track' -> 'jupiter-track' rows, 'high' -> ``kind`` ('row-line' rows or finals)
+            px = line_pixels(r, st, NIGHTS[1], want)
+            kw = dict(fp_prediction=fp) if st == 'V' else {}
+            for x, y in px.get('low', ()):
+                a.led(NIGHTS[1], x, y, veto='elevation', **kw)
+            for x, y in px.get('track', ()):
+                a.led(NIGHTS[1], x, y, veto=f'jupiter-track:{RR.jupiter_track_hit(*r.sky(x, y), SC, r.track)}', **kw)
+            for x, y in px.get('high', ()):
+                a.led(NIGHTS[1], x, y, **(dict(final=1) if kind == 'final' else dict(veto=kind)))
+        return edit
+    for st in ('V', 'I'):
+        fault(f'rowline_floor_{st}', b02_line(st, dict(low=2, high=3), 'row-line'), None,
+              f"{st}: three 'row-line' rows and two 'elevation' rows on one pixel row +/-1 (the floor's removals counted)",
+              stokes=(st,))
+    fault('a_rowline_floor_I', b02_line('I', dict(low=2, high=3), 'final'), ('a', 'row-line'), "I: (a) three finals and two "
+          "'elevation' rows on one pixel row +/-1", stokes=('I',))
+    fault('a_rowline_floor_V', b02_line('V', dict(low=2, high=3), 'final'), ('a', 'row-line'), "V: (a) three finals and two "
+          "'elevation' rows v110 keeps on one pixel row +/-1")
+    fault('rowline_track_V', b02_line('V', dict(track=1, high=4), 'row-line'), None, "V: four 'row-line' rows and a "
+          "'jupiter-track' row on one pixel row +/-1 (the track's removals counted)")
+    fault('a_rowline_track_I', b02_line('I', dict(track=1, high=4), 'final'), ('a', 'row-line'), "I: (a) four finals and a "
+          "'jupiter-track' row on one pixel row +/-1", stokes=('I',))
+    fault('b_rowline_fp', b02_line('V', dict(low=2, high=3), 'row-line', fp='FP'), ('b', 'row-line'), "V: (b) three 'row-line' "
+          "rows whose line needs two 'elevation' rows v110 judged FP (production's v110 removed them before its line)")
+    fault('a_rowline_blank', b02_line('V', dict(low=2, high=3), 'final', fp=''), ('a', 'row-line'), "V: (a) three finals and "
+          "two 'elevation' rows without a v110 verdict (a search before the record: counted, so refused) on one pixel row +/-1")
+
+    def member_low_today(r):                # a line of five 'row-line' rows, one of them below the floor today (an adopted
+        a = r.att['V']                      # night: production's floor ran after its line): the count is the ledger's - the
+        px = line_pixels(r, 'V', NIGHTS[1], dict(low=1, high=4))   # four stay a line
+        for x, y in px['low'] + px['high']:
+            a.led(NIGHTS[1], x, y, veto='row-line')
+    fault('rowline_member_low_today', member_low_today, None, "five 'row-line' rows on one pixel row +/-1, one of them below "
+          "the floor today (the line counted from the ledger, not from today's survivors)")
 
     def daytime_frame(r):
         r.att['V'].headers[NIGHTS[3]] = frame_header(NIGHTS[3], 3, daytime=True)
@@ -957,6 +1052,31 @@ def test_pulsar_stage():
             okc, f, _res = _check(r)
             check("a row the pulsar stage restored as a table cut that its table no longer cuts - refused with ('b', "
                   "'pulsar'), nothing else", not okc and f == {('b', 'pulsar')}, (okc, sorted(f)))
+    # production's order (Gregg 2026-12-18, option (d)): a table cut on a row line was removed by production's line before its
+    # table, so the pulsar stage does not restore it; a stage that did is refused by the check
+    for name, old in (('psr_line', False), ('psr_line_restored', True)):
+        r, px = psr_run(name, 0.0)
+        a = r.att['V']
+        for x, y in line_pixels(r, 'V', NIGHTS[2], dict(high=4), y=px[1])['high']:
+            a.led(NIGHTS[2], x, y, veto='row-line')
+        r.write()
+        real = getattr(CC, 'on_line', None)
+        if old:
+            CC.on_line = lambda rows, min_n=None: set()     # a stage that does not know the line (the order before (d))
+        try:
+            res = _stage(r, LOC)
+        finally:
+            if real is not None:
+                CC.on_line = real
+        okc, f, _res = _check(r)
+        if old:
+            check("a stage that restored a table cut lying on a row line (four 'row-line' rows with it) - refused by the check "
+                  "with ('a', 'row-line'), nothing else", res['restored'] == 1 and not okc and f == {('a', 'row-line')},
+                  (res, okc, sorted(f)))
+        else:
+            check("pulsar stage: a table cut on a row line (four 'row-line' rows with it) of a consistent group is not restored "
+                  "(production's line removed it first); the check accepts it", res['restored'] == 0 and res.get('on_line') == 1
+                  and okc, (res, okc, sorted(f)))
     r, px = psr_run('psr_join', 0.0)          # a kept decision with no catalog row and no 'row-line' ledger row
     rows = [x for x in CC._rows(os.path.join(r.U, 'master_catalog.csv'))
             if not (x['date'] == NIGHTS[1] and (float(x['ra']), float(x['dec'])) == r.sky(*px))]

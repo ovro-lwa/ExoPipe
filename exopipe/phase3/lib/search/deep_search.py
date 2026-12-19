@@ -113,6 +113,30 @@ def _enough(n, need, what, count=True, perhour=False):
     fallback.site('fallbacks.SEARCH_GATE_SKIP_FALLBACK', f'{what}: {n} (needs {need}) - the gate is skipped', n=1)
     return False
 ROWLINE_MIN = 5                                              # I finals on one pixel row +/-1 -> all removed (Gregg 2026-09-05)
+
+
+def rowline_drop(finals, removed, min_n=None):
+    """The ROW-LINE veto (Gregg 2026-09-05, ratified; Stokes I and V each on its own): the indices of ``finals`` (one Stokes,
+    one epoch) within +/-1 pixel row of a row that holds ``min_n`` (ROWLINE_MIN) or more of the epoch's detections.
+    The line is COUNTED IN PRODUCTION'S ORDER (Gregg 2026-12-18, option (d), "All approved.": "as production did", archived
+    and new nights sharing one count): production's search ran its row line after its own gates (morphology, mstruct, size,
+    the Jupiter / Moon / A-team vetoes, V's v110) and BEFORE the rules the v2 search runs inside it that production ran later
+    (the elevation floor and the Jupiter track - B-02 - and the bright-source table, in its catalog step). The count is over
+    the finals AND ``removed``: the epoch's detections the elevation floor, the Jupiter track or the table removed (a V one
+    only when v110 keeps it, as production judged it before its line). Which rules run is unchanged: a removal keeps its
+    rule's verdict, and only finals are removed by the line. Where none of those rules removes anything (the table record-
+    only and no B-02 rules: deep under production's rules, the 10-minute cadence's sub-LST tier) the count is the finals'."""
+    min_n = ROWLINE_MIN if min_n is None else min_n
+    ys = np.array([int(c['pix_y']) for c in list(finals) + list(removed)], int)
+    drop = set()
+    if len(ys) >= min_n:
+        for y in set(ys.tolist()):
+            m = np.where(np.abs(ys - y) <= 1)[0]
+            if len(m) >= min_n:
+                drop.update(i for i in m.tolist() if i < len(finals))
+    return drop
+
+
 AXIS_REMOVE = float(os.environ.get('P3_AXIS_REMOVE', '1.5'))   # Gregg 2026-09-05, tightened 09-08 (same reasoning)
 AXIS_FLAG = 1.3
 SIZE_SNR_GATE = 8.0
@@ -171,6 +195,7 @@ GLED_COLS_V1 = list(GLED_COLS)   # the 28 columns of every ledger written before
 GLED_COLS_TABLE = ['parent_jy', 'parent_off_beams', 'table_note', 'table_key', 'table_margin', 'table_parent_S',
                    'table_parent_sep_bw', 'table_R', 'table_bin', 'table_frame_rms_jy']
 GLED_COLS = GLED_COLS_V1 + GLED_COLS_TABLE
+_GLED_FP = GLED_COLS.index('fp_prediction')    # a V row the elevation floor / Jupiter track removed: its v110 verdict (row line)
 from exopipe.phase3.lib.search.size_rule import GLED_COLS_SIZE   # WAVE2 SIZE-RULE: the size / axis rule's columns, written after GLED_COLS
 _GLED_EXTRA = ()                                                # WAVE2 SIZE-RULE: by run_deep_cell - GLED_COLS_SIZE under 'envelope'
 GIMG_COLS = ['lst', 'scope', 'stokes', 'date', 'n_ident5', 'n_after_morph',
@@ -2617,6 +2642,7 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
 
     gled_rows, gimg_rows, str_rows = [], [], []
     v_pending, i_pending = [], []
+    v_after = {}            # {epoch: the V detections the elevation floor / Jupiter track removed} of epochs with survivors
     _te_v = {}    # WAVE2 B-30: each V epoch's ephemeris time (its vetoes; its candidates' body labels)
     _gimgI = {}   # I image rows by date, completed after the post-loop curve stage
     _fhV, _fhI = {}, {}   # conformant frame headers per date (cutouts inherit them)
@@ -3141,7 +3167,7 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                 _te_v[d] = _te                            # WAVE2 B-30: the body labels below use the same time
                 jup = _body_skycoord('jupiter', _te, _kd(d)) if jrad else None
                 moon = _body_skycoord('moon', _te, _kd(d))
-                gated = []
+                gated, _after_v = [], []                       # _after_v: the B-02 removals the row line counts (v110 keeps)
                 for c in keptv:
                     xx, yy = int(c['pix_x']), int(c['pix_y'])
                     snr = abs(float(c.get('local_snr', c.get('snr', 0))))
@@ -3187,8 +3213,10 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                         c['_b02_el'] = _elw[0]                         # WAVE2 B-02: (the mask's geometry differs from it by up
                         if _RR.elevation_reason(*_elw):                # WAVE2 B-02: to 0.6 deg: tests/test_removal_rules.py)
                             c['veto_reason'] = 'elevation'             # WAVE2 B-02
+                            c['_gled_i'] = len(gled_rows)              # its ledger row takes its v110 verdict (row line)
                             gled_rows.append(_gled_row(lst, scope, 'V', d, c, 1, reason='elevation', pass_ms=1))   # WAVE2 B-02
                             vetoed_v.append(c)                         # WAVE2 B-02
+                            _after_v.append(c)                         # counted by the row line when v110 keeps it
                             continue                                   # WAVE2 B-02
                     _jth = None                                        # WAVE2 B-02: the Jupiter track - on any co-added night's
                     if _jtrack:                                        # WAVE2 B-02: Jupiter, at the catalogue's position (the
@@ -3197,11 +3225,15 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                                                      _jtrack)          # WAVE2 B-02: above; to 5 decimals, as the catalogue row)
                     if _jth:                                           # WAVE2 B-02
                         c['veto_reason'] = f'jupiter-track:{_jth}'     # WAVE2 B-02
+                        c['_gled_i'] = len(gled_rows)                  # its ledger row takes its v110 verdict (row line)
                         gled_rows.append(_gled_row(lst, scope, 'V', d, c, 1, reason=f'jupiter-track:{_jth}', pass_ms=1))   # WAVE2 B-02
                         vetoed_v.append(c)                             # WAVE2 B-02
+                        _after_v.append(c)                             # counted by the row line when v110 keeps it
                         continue                                       # WAVE2 B-02
                     gated.append(c)
                 keptv = gated
+                if keptv and _after_v:                                 # v110 judges them with the epoch's survivors (below)
+                    v_after[d] = _after_v
                 # RECORD the per-epoch surviving-candidate count on each row (Gregg
                 # 2026-06-30: this is a diagnostic, NOT a gate — never silently drop).
                 # A high count flags a likely artifact-ridden epoch; the user filters.
@@ -3278,7 +3310,8 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
             _te_ = _eph_time(ebase, d_, scope, ot_)      # WAVE2 B-30: frame mid-time (ruled) | DATE-OBS (production)
             _jup = _body_skycoord('jupiter', _te_, _kd(d_))
             _moon = _body_skycoord('moon', _te_, _kd(d_))
-            finals = []
+            finals, _after = [], []                    # _after: the epoch's removals by the rules production ran after its row line
+                                                       # (elevation floor, Jupiter track, table), which the line counts (option (d))
             for c in front:
                 _sky = _wI.pixel_to_world(int(c['pix_x']), int(c['pix_y']))
                 c['jupiter_deg'] = round(float(_sky.separation(_jup).deg), 3)
@@ -3306,11 +3339,13 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                     c['_b02_el'] = _elw[0]                             # WAVE2 B-02: function
                     if _RR.elevation_reason(*_elw):                    # WAVE2 B-02
                         gled_rows.append(_gled_row(lst, scope, 'I', d_, c, 1, reason='elevation', pass_ms=1))   # WAVE2 B-02
+                        _after.append(c)                               # counted by the row line (production's order)
                         continue                                       # WAVE2 B-02
                 _jth = (_RR.jupiter_track_hit(round(float(_sky.ra.deg), 5), round(float(_sky.dec.deg), 5), scope, _jtrack)   # WAVE2 B-02:
                         if _jtrack else None)                          # WAVE2 B-02: the track, at the catalogue row's position (the pixel's, 5 decimals)
                 if _jth:                                               # WAVE2 B-02
                     gled_rows.append(_gled_row(lst, scope, 'I', d_, c, 1, reason=f'jupiter-track:{_jth}', pass_ms=1))   # WAVE2 B-02
+                    _after.append(c)                                   # counted by the row line (production's order)
                     continue                                           # WAVE2 B-02
                 cut = False
                 if _ptree is not None:
@@ -3350,24 +3385,24 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                 if cut:
                     gled_rows.append(_gled_row(lst, scope, 'I', d_, c, 1,
                                                reason='table', pass_ms=1))
+                    _after.append(c)
                     continue
                 finals.append(c)   # the final=1 ledger row is written after the row-line veto
-            # ROW-LINE veto (Gregg 2026-09-05, ratified): >= ROWLINE_MIN I finals of one epoch on
-            # one pixel row +/-1 = the CLEAN-divergence stripe -> all of them removed, ledgered
-            if len(finals) >= ROWLINE_MIN:
-                _ys = np.array([int(c['pix_y']) for c in finals]); _drop = set()
-                for _y in set(_ys.tolist()):
-                    _m = np.where(np.abs(_ys - _y) <= 1)[0]
-                    if len(_m) >= ROWLINE_MIN: _drop.update(_m.tolist())
-                if _drop:
-                    _keep = []
-                    for _i, c in enumerate(finals):
-                        if _i in _drop:
-                            gled_rows.append(_gled_row(lst, scope, 'I', d_, c, 1, reason='row-line', pass_ms=1))
-                        else:
-                            _keep.append(c)
-                    print(f'  {lst} {scope} {d_}: ROW-LINE veto removed {len(_drop)} of {len(finals)} I finals on one pixel row')
-                    finals = _keep
+            # ROW-LINE veto (Gregg 2026-09-05, ratified): >= ROWLINE_MIN I detections of one epoch on
+            # one pixel row +/-1 = the CLEAN-divergence stripe -> every final on it removed, ledgered;
+            # counted in production's order, the elevation floor's, Jupiter track's and table's removals
+            # included (Gregg 2026-12-18 (d); rowline_drop)
+            _drop = rowline_drop(finals, _after)
+            if _drop:
+                _keep = []
+                for _i, c in enumerate(finals):
+                    if _i in _drop:
+                        gled_rows.append(_gled_row(lst, scope, 'I', d_, c, 1, reason='row-line', pass_ms=1))
+                    else:
+                        _keep.append(c)
+                print(f'  {lst} {scope} {d_}: ROW-LINE veto removed {len(_drop)} of {len(finals)} I finals on one pixel row'
+                      f' (counted with the epoch\'s {len(_after)} elevation-floor, Jupiter-track and table removal(s))')
+                finals = _keep
             for c in finals:
                 gled_rows.append(_gled_row(lst, scope, 'I', d_, c, 1, pass_ms=1, final=1))
             if d_ in _gimgI:   # n_after_jupiter (post-body vetoes) and n_final for the I image row
@@ -3383,10 +3418,15 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
     # ephemerides). One frozen-gate invocation over the cell's survivors;
     # fp_prediction in {FP, marginal} REMOVES (reading override
     # P3_V110_READING=strict; escape P3_V110_OFF=1 -> annotate only).
+    # The V detections the elevation floor or the Jupiter track removed (B-02) in an epoch with survivors are judged too,
+    # after the survivors in the same invocation (one verdict per detection): production judged every detection with v110
+    # BEFORE its row line, so the line counts such a detection when v110 keeps it (Gregg 2026-12-18, option (d),
+    # production's order). Its verdict goes on its own ledger row only; it stays removed by its rule.
+    _v_after = [(d, v_after[d], _vr, hdr, ot, _pm) for d, _k, _vr, hdr, ot, _pm in v_pending if d in v_after]
     verdicts = {}
     if v_pending and os.environ.get('P3_V110_OFF') != '1':
         verdicts = _v110_cell_verdicts(lst, scope, base, cell_work,
-                                       master_I, hdr0, em, cd, v_pending)
+                                       master_I, hdr0, em, cd, v_pending + _v_after)
     # Gregg 2026-09-04: FP removed; marginal AND inconclusive RETAINED and
     # LABELLED (fp_prediction on the catalog row). P3_V110_READING=marginal
     # restores the round-2 reading (marginal removed) for comparison only.
@@ -3405,9 +3445,17 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                 continue
             c['_pm'] = _pm
             finals.append(c)   # final=1 ledger row written after the row-line veto
+        _vafter = []                                                   # the epoch's elevation-floor / Jupiter-track removals v110
+        for c in v_after.get(d, ()):                                   # keeps: counted by the row line; each verdict recorded
+            _vk = f'{d}_{round(c["coord"].ra.deg,5)}_{round(c["coord"].dec.deg,5)}'   # on the removal's own ledger row
+            c['fp_prediction'] = verdicts.get(_vk, ('' if verdicts else 'gate-off'))
+            gled_rows[c['_gled_i']][_GLED_FP] = c['fp_prediction']
+            if c['fp_prediction'] not in _v110_removes:
+                _vafter.append(c)
         # PER-STOKES, PER-BAND TABLE R(S) for V (Gregg 2026-09-05/06): bright-parent residuals
         # that v110 passes; parents = the cell's I master catalog, S = parent peak / this
         # epoch's V frame global rms (drV_ when recorded, else the cell median)
+        _tcut = []                                                     # the epoch's table removals, counted by the row line (d)
         if finals and _parents:
             _pa_v = np.array(_parents)
             _rmsV = float(np.nanmedian([abs(float(c.get('flux', 0))) / abs(float(c.get('global_snr', c.get('snr', 1)) or 1)) for c in finals])) if finals else 0.0
@@ -3433,25 +3481,26 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                 if bool(_x) and _str_in[2]:
                     c['table_note'] = _n
                     gled_rows.append(_gled_row(lst, scope, 'V', d, c, 1, reason='table', pass_ms=c.get('_pm', ''), jup_veto=0))
+                    _tcut.append(c)
                 else:
                     if _n and not bool(_x):                            # 2026-10-17: an exemption's note kept for the ledger (a
                         c['table_note'] = _n                           # record-only verdict's note: search_table_record.csv)
                     _keepv.append(c)
             finals = _keepv
-        if len(finals) >= ROWLINE_MIN:   # ROW-LINE veto, V (Gregg 2026-09-05, independent of I)
-            _ys = np.array([int(c['pix_y']) for c in finals]); _drop = set()
-            for _y in set(_ys.tolist()):
-                _m = np.where(np.abs(_ys - _y) <= 1)[0]
-                if len(_m) >= ROWLINE_MIN: _drop.update(_m.tolist())
-            if _drop:
-                _keep = []
-                for _i, c in enumerate(finals):
-                    if _i in _drop:
-                        gled_rows.append(_gled_row(lst, scope, 'V', d, c, 1, reason='row-line', pass_ms=c.get('_pm', 1)))
-                    else:
-                        _keep.append(c)
-                print(f'  {lst} {scope} {d}: ROW-LINE veto removed {len(_drop)} of {len(finals)} V finals on one pixel row')
-                finals = _keep
+        # ROW-LINE veto, V (Gregg 2026-09-05, independent of I): counted in production's order, the table's
+        # removals and the elevation floor's and Jupiter track's that v110 keeps included (Gregg 2026-12-18 (d);
+        # rowline_drop)
+        _drop = rowline_drop(finals, _tcut + _vafter)
+        if _drop:
+            _keep = []
+            for _i, c in enumerate(finals):
+                if _i in _drop:
+                    gled_rows.append(_gled_row(lst, scope, 'V', d, c, 1, reason='row-line', pass_ms=c.get('_pm', 1)))
+                else:
+                    _keep.append(c)
+            print(f'  {lst} {scope} {d}: ROW-LINE veto removed {len(_drop)} of {len(finals)} V finals on one pixel row'
+                  f' (counted with the epoch\'s {len(_tcut) + len(_vafter)} elevation-floor, Jupiter-track and table removal(s))')
+            finals = _keep
         for c in finals:
             gled_rows.append(_gled_row(lst, scope, 'V', d, c, 1, pass_ms=c.get('_pm', 1),
                                        jup_veto=0 if c.get('_pm', 1) else '', final=1))
