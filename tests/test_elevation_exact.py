@@ -313,7 +313,7 @@ FORMULA_DEFS = {
     ('exopipe/phase3/lib/catalog/grouping.py', 'elevation_pa'): ('formula', 'the grouping covariance\'s elevation and angle'),
     ('exopipe/phase3/lib/catalog/tests.py', '_mid_el'): ('formula', 'a remove-mode stage re-judged at production\'s formula'),
     ('exopipe/phase3/lib/masters/shflux.py', 'elevation_deg'): ('formula', 'which calibrators are high enough to scale a Master'),
-    ('exopipe/phase3/lib/notify/sources.py', 'elevation_deg'): ('formula', 'the hour email\'s elevation value (mid-hour)'),
+    ('exopipe/phase3/lib/notify/sources.py', 'elevation_deg'): ('formula', 'the hour email\'s elevation filter (mid-hour)'),
     ('exopipe/phase3/lib/photometry/tests_fluxscale.py', '_elevation'): ('formula', 'the cutout writer\'s formula, re-run'),
     ('exopipe/phase3/lib/search/deep_search.py', '_mid_hour_elev'): ('formula', 'the engine\'s table band key'),
     ('exopipe/phase3/lib/search/removal_rules.py', '_elevation'): ('formula', 'removal_rules\' formula (band key, mid-hour)'),
@@ -422,7 +422,9 @@ FORMULA_SITES = {
                                                                            'choice (above 50 deg; not a catalog floor)'),
     ('exopipe/phase3/lib/notify/sources.py', 'targets', 'elevation_deg'): (1, False, 'the hour email\'s honed elevation '
                                                                            'filter at mid-hour (not a catalog floor; '
-                                                                           'flagged 2026-12-19)')}
+                                                                           'flagged 2026-12-19)'),
+    ('exopipe/phase3/lib/notify/sources.py', 'set_floor_elevations', 'deep_elevation'): (
+        1, False, 'the hour email\'s Elevation column: the deep floor\'s value, under catalog_conform.DEEP_ELEV_FUNCTION')}
 # the latitude literals (37.2...) in code and strings, per file - a ratchet: a new one fails; one removed updates this list.
 # The site's location is common/pipeline_config.OVRO_LOC; the rest are mirrors of production, recorded-input latitudes
 # (37.2398 of the table derivations), the frames' reference declination 37.2158 (not a latitude), vendored code, or
