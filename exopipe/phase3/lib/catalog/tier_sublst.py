@@ -3218,6 +3218,11 @@ def run(args, run):
 
 
 if __name__ == '__main__':          # child entry points run through core/legacy.run (stdlib + in-place modules only)
+    try:                            # run by path, exopipe/__init__.py does not run: astropy's FITS reads never memory-map
+        from astropy.io import fits as _fits_nommap   # (window_times; R-GREGG-20261117-NO-MMAP-OF-LUSTRE-FILES-READ-OR-WRITE)
+        _fits_nommap.conf.use_memmap = False
+    except ImportError:             # an interpreter without astropy reads no FITS file here
+        pass
     if len(sys.argv) >= 4 and sys.argv[1] == 'pcheck':
         sys.exit(pcheck_main(sys.argv[2], sys.argv[3]))
     sys.exit('usage: tier_sublst.py pcheck LST OPS_ROOT')
