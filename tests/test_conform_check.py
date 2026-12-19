@@ -1972,6 +1972,37 @@ def test_pulsar_stage_adopted_in_place():
     shutil.rmtree(ADOPT, ignore_errors=True)
 
 
+def test_pulsar_undecided():
+    """An adopted night's final whose table note names a pulsar today, with no recorded table decision in its overlay - one
+    the overlay's prefilter put below its elevation floor (an overlay prefiltered with the formula; reproduction.json
+    pulsar_decisions.prefiltered) and today's floor keeps (design 2026-12-19, section 3) - REFUSES the check (a 'record'
+    finding 'pulsar' naming the prefilter's reason): the pulsar stage never judged it, and the table alone does not decide it
+    (before, the judge-again removed it by the table). The same final with its recorded decision: no such finding
+    (test_pulsar_stage_adopted_in_place)."""
+    import source_localization as LOC
+    for name, pre in (('psr_undecided_elev', 'elevation'), ('psr_undecided_none', None)):
+        r, px = psr_run_adopted(name, 0.0)
+        a = r.att['V']
+        ov = os.path.join(ADOPT, os.path.basename(a.A))
+        tp = os.path.join(ov, 'transients', f'Run_{LABEL}', RR.TABLE_PULSAR)
+        rows = [x for x in CC._rows(tp) if x['date'] != NIGHTS[2]]
+        wcsv(tp, RR.TABLE_PULSAR_COLS, rows)
+        rep = {'comparisons': 'test fixture', 'pulsar_decisions': {'prefiltered': [[NIGHTS[2], px[0], px[1], pre]] if pre else []}}
+        with open(os.path.join(ov, RR.REPRODUCTION_RECORD), 'w') as fh:
+            json.dump(rep, fh)
+        seal(ov, a.A, {'V': list(NIGHTS)})
+        _stage(r, LOC)
+        okc, f, _res = _check(r)
+        words = [x['words'] for x in CC._rows(os.path.join(r.U, CC.CHECK_REPORT))
+                 if (x['direction'], x['rule']) == ('record', 'pulsar')] if not okc else []
+        want = f"prefiltered as {pre!r}" if pre else 'not prefiltered'
+        check(f"the check: an adopted night's final with a pulsar table note and no recorded decision ({want}) - refused, "
+              f"a 'record' finding 'pulsar' at its night and pixel naming the prefilter",
+              not okc and len(words) == 1 and want in words[0] and 'never judged it' in words[0]
+              and 'DEEP_ELEV_FUNCTION' in words[0], (okc, sorted(f), words))
+        shutil.rmtree(ADOPT, ignore_errors=True)
+
+
 def test_chain_pieces():
     from exopipe.phase3.lib.catalog import deep_chain as D
     d = os.path.join(T, 'merged')
@@ -2278,6 +2309,7 @@ def main():
         test_served_state()
         test_judge_again_served()
         test_pulsar_stage_adopted_in_place()
+        test_pulsar_undecided()
         test_chain_pieces()
     finally:
         CC._deps, CC.cell_base, RR.pulsar_positions, CFG.search_run.ADOPT_ROOT = keep

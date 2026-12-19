@@ -263,14 +263,21 @@ DET_COLS = ['lst', 'date', 'band', 'subband', 'stokes', 'ts', 'snr', 'ra', 'dec'
 BAND_CLASS = {'18MHz': 'Red', '23MHz': 'Red', '27MHz': 'Red', 'Red': 'Red', '46MHz': 'Green', '55MHz': 'Green', 'Green': 'Green'}
 
 
+# The exact elevation floor (exopipe_ops 4dec088f / e282055e) measures every record row at its own UTC time, which the synthetic
+# ts encodes as <night>_<LST hour>MMSS: on NIGHTS that is 05-06 h UTC, LST about 3.8-5.4 h at OVRO. The drawn positions (RA 40-41
+# deg, dec 20-21 deg) stand above 49 deg at every such time; SETTING (RA 0.5, dec 20) stands above 35 deg in the first ten minutes
+# of 05 h UTC and below 26 deg in those of 06 h UTC on NIGHTS[0] (the floor is 30 deg).
+SETTING = (0.5, 20.0)
+
+
 def detection(lst, night, sb, S, T, k, snr, rng, pos=None, elev_bin=None):
     """pos: (ra, dec) in deg (drawn from rng when absent); elev_bin: the chain record's (2 when absent; '-1' = the hour's first
-    1-min block, re-measured by the 1-minute elevation floor, exopipe_ops b114ff3)."""
+    1-min block, which production's exact floor counts apart)."""
     snr = snr + 0.013 if min(abs(snr - 10.0), abs(snr - 8.0)) < 0.006 else snr   # clear of the record's rounding at a floor
     ts = '%s_%02d%02d%02d' % (night.replace('-', ''), int(lst[:2]), k // 6, (k % 6) * 10)
     if T == '1min':
         ts = ts[:-2] + '00'
-    ra, dec = pos or (10 + rng.random(), 20 + rng.random())
+    ra, dec = pos or (40 + rng.random(), 20 + rng.random())
     d = dict(lst=lst, date=night, band=BAND_CLASS[sb], subband=sb, stokes=S, ts=ts, snr='%.2f' % snr, ra='%.5f' % ra,
              dec='%.5f' % dec, tier=T, instant=ts[:13] if T == '1min' else ts, cand_id=f'{lst}_{night}_{sb}_{S}_{T}_{ts}',
              ra_peak='%.5f' % (ra + 0.001), dec_peak='%.5f' % dec)
@@ -393,14 +400,22 @@ def snapshot_world(name='snap', seed=7):
                ('J0000+0003', [('05h', NIGHTS[1], '46MHz', 'V', '1min', k, 7.0 + k) for k in range(40)]),
                # Card 2 (dbc40a6): one of the two 10-s Stokes V frames flagged - its member row and panel leave the view
                ('J0000+0004', [('05h', NIGHTS[2], '23MHz', 'V', '10s', 7, 12.0), ('05h', NIGHTS[2], '23MHz', 'V', '10s', 8, 11.0)]),
-               # the 1-minute elevation floor (b114ff3): an elev_bin -1 1-min detection at dec -55 deg (below 30 deg at every
-               # time: removed - its panel and member row leave the page, which keeps a later block's detection, re-pointed to
-               # it) beside a kept 10-s one, and one at dec +89 deg (37 +- 1 deg: kept)
-               ('J0000+0005', [('05h', NIGHTS[0], '23MHz', 'I', '10s', 20, 15.0, dict(pos=(10.5, -55.0))),
-                               ('05h', NIGHTS[0], '23MHz', 'I', '1min', 21, 14.0, dict(pos=(10.5, -55.0), elev_bin='-1')),
-                               ('05h', NIGHTS[0], '23MHz', 'I', '1min', 45, 12.5, dict(pos=(10.5, -55.0)))]),
-               ('J0000+0006', [('05h', NIGHTS[0], '23MHz', 'I', '1min', 22, 13.0, dict(pos=(10.5, 89.0), elev_bin='-1'))])]
-    flagged = {'05h_%s_23MHz_V_10s_%s' % (NIGHTS[2], frame_ts('05h', NIGHTS[2], 8))}
+               # the exact elevation floor (4dec088f / e282055e), every tier: at SETTING the best 10-s and the best 1-min
+               # detection (06 h UTC, below 26 deg; the 1-min one in the hour's first block, elev_bin -1) are removed - their
+               # panels and member rows leave the pages, which keep a 05 h detection each (above 35 deg), re-pointed to it; at
+               # dec +89 deg (37-39 deg at any time) kept
+               ('J0000+0005', [('06h', NIGHTS[0], '23MHz', 'I', '10s', 20, 15.0, dict(pos=SETTING)),
+                               ('05h', NIGHTS[0], '23MHz', 'I', '10s', 30, 11.0, dict(pos=SETTING)),
+                               ('06h', NIGHTS[0], '23MHz', 'I', '1min', 21, 14.0, dict(pos=SETTING, elev_bin='-1')),
+                               ('05h', NIGHTS[0], '23MHz', 'I', '1min', 45, 12.5, dict(pos=SETTING))]),
+               ('J0000+0006', [('05h', NIGHTS[0], '23MHz', 'I', '1min', 22, 13.0, dict(pos=(10.5, 89.0), elev_bin='-1'))]),
+               # 10-s Stokes V at SETTING: a 06 h frame Card 2 flags (Card 2's: it is below the floor too), a 06 h frame below
+               # the floor only (the floor's), a 05 h frame kept (the page re-pointed to it)
+               ('J0000+0007', [('06h', NIGHTS[0], '23MHz', 'V', '10s', 24, 12.0, dict(pos=SETTING)),
+                               ('06h', NIGHTS[0], '23MHz', 'V', '10s', 26, 11.5, dict(pos=SETTING)),
+                               ('05h', NIGHTS[0], '23MHz', 'V', '10s', 25, 9.0, dict(pos=SETTING))])]
+    flagged = {'05h_%s_23MHz_V_10s_%s' % (NIGHTS[2], frame_ts('05h', NIGHTS[2], 8)),
+               '06h_%s_23MHz_V_10s_%s' % (NIGHTS[0], frame_ts('06h', NIGHTS[0], 24))}
     runs = [batch_run(os.path.join(root, 'review'), 'Run_SNAPT1A_20261101', cells_a, rng, fixed_a, card2=flagged),
             batch_run(os.path.join(root, 'review'), 'Run_SNAPT1B_20261101', cells_b, rng)]
     return root, rdir, proto, runs
@@ -545,17 +560,25 @@ def test_snapshot():
     assert port_det == prod_det and sum(port_det.values()) == summ['omitted'] > 0, (len(port_det), len(prod_det))
     assert {(r['batch'], r['identity']) for r in rec if r['kind'] == 'identity dropped'} == \
         {(r['batch'], r['identity']) for r in REC if r['kind'] == 'identity dropped'}
-    assert summ['served'] == n_all and summ['kept'] == n_all - summ['omitted'] - summ['card2'] - summ['elev1min']
+    assert summ['served'] == n_all and summ['kept'] == n_all - summ['omitted'] - summ['card2'] - summ['elevation']
     c2r = collections.Counter(K(r) for r in REC if r['kind'] == 'card2 detection')
     assert collections.Counter(K(r) for r in rec if r['kind'] == 'card2 detection') == c2r and sum(c2r.values()) == summ['card2'] > 0
-    # the 1-minute elevation floor (b114ff3): J0000+0005's dec -55 deg 1-min detection removed, J0000+0006's dec +89 deg one kept
-    elr = collections.Counter(K(r) for r in REC if r['kind'] == 'elevation-floor 1min detection')
-    assert collections.Counter(K(r) for r in rec if r['kind'] == 'elevation-floor 1min detection') == elr and \
-        sum(elr.values()) == summ['elev1min'] == 1, (elr, summ['elev1min'])
-    assert {k[1] for k in elr} == {'J0000+0005'}, elr
-    ec = summ['elev1min_counts']
-    assert (ec['rows_1min_elev_bin_minus1'], ec['below_floor_records'], ec['below_floor_served'], ec['removed_from_view']) == \
-        (2, 1, 1, 1) and ec['rows_1min'] > 2, ec
+    # the exact elevation floor (4dec088f / e282055e): J0000+0005's 06 h 10-s and 1-min detections and J0000+0007's 06 h 10-s V
+    # frame Card 2 did not flag removed (production's record, detection for detection); the frame Card 2 flagged is Card 2's
+    # (counted below the floor too); J0000+0006 (dec +89 deg) and the 05 h detections kept
+    elr = collections.Counter(K(r) for r in REC if r['kind'] == DO.ELEV_KIND)
+    assert collections.Counter(K(r) for r in rec if r['kind'] == DO.ELEV_KIND) == elr and \
+        sum(elr.values()) == summ['elevation'] == 3, (elr, summ['elevation'])
+    assert sorted((k[1], k[3], k[6], k[7]) for k in elr) == [('J0000+0005', '06h', 'I', '10s'), ('J0000+0005', '06h', 'I', '1min'),
+                                                             ('J0000+0007', '06h', 'V', '10s')], elr
+    assert any(r['kind'] == 'card2 detection' and r['identity'] == 'J0000+0007' and r['lst'] == '06h' for r in rec), rec
+    ec = summ['elev_exact_counts']
+    assert (ec['below_floor_records'], ec['below_floor_served'], ec['below_floor_1min_first_block'], ec['removed_from_view'],
+            ec['readmit_candidates_listed'], ec['chain_floor_removed_records']) == (4, 4, 1, 3, 0, 0), ec
+    assert ec['below_floor_by_tier_stokes'] == {'10s_I': 1, '10s_V': 2, '1min_I': 1} and ec['rows'] == n_all and \
+        ec['rows_10s'] + ec['rows_1min'] == n_all and ec['floor_deg'] == 30.0, ec
+    for J in ('J0000+0005', 'J0000+0007'):
+        assert any(r['kind'] == 'source partial' and r['identity'] == J and 're-pointed to 05h_' in r['note'] for r in rec), (J, rec)
     # hand-checked decisions
     D = _dec_by_key(_rows(os.path.join(out, 'deep_omission.csv')))
     one = lambda k, kind='decision': [r for r in D[k] if (r['gates'].startswith('member ')) == (kind == 'member')]
@@ -1778,14 +1801,14 @@ def test_kept_product():
     # the summary's digests: present, additive (kept + omitted = served), and required
     sj = json.load(open(os.path.join(out, 'deep_omission_summary.json')))
     dg = {k: DO.MultisetDigest(v) for k, v in sj['digests'].items()}
-    assert dg['kept'] + dg['omitted'] + dg['card2'] + dg['elev1min'] == dg['served'] and dg['kept'].n == summ['kept'] and \
-        dg['omitted'].n == summ['omitted'] and dg['card2'].n == summ['card2'] and dg['elev1min'].n == summ['elev1min'] == 1, sj
+    assert dg['kept'] + dg['omitted'] + dg['card2'] + dg['elevation'] == dg['served'] and dg['kept'].n == summ['kept'] and \
+        dg['omitted'].n == summ['omitted'] and dg['card2'].n == summ['card2'] and dg['elevation'].n == summ['elevation'] == 3, sj
     d = os.path.join(root, 'mut_kept_nodigest')
     shutil.rmtree(d, ignore_errors=True)
     shutil.copytree(out, d)
     json.dump(dict(sj, digests={}), open(os.path.join(d, 'deep_omission_summary.json'), 'w'))
     ok_, _v, det_ = TD.check_kept(os.path.join(d, 'deep_omission_kept.csv'))
-    assert not ok_ and 'has no served / kept / omitted / card2 / elev1min digests' in det_, det_
+    assert not ok_ and 'has no served / kept / omitted / card2 / elevation digests' in det_, det_
     # the record's detection rows are the omitted detections of the digest: one removed refuses
     shutil.copy(os.path.join(out, 'deep_omission_summary.json'), os.path.join(d, 'deep_omission_summary.json'))
     rp_ = os.path.join(d, 'deep_omission_dropped.csv')
@@ -1798,10 +1821,11 @@ def test_kept_product():
     # of each key, summing to the summary's served; a count changed, a key lost, or the file missing refuses
     sv = os.path.join(out, 'deep_omission_served.csv')
     ok_, val_, det_ = TD.check_served(sv)
-    assert ok_ and val_ == summ['served'] - summ['card2_served'] - summ['elev1min_served'] and summ['elev1min_served'] == 1, \
-        det_    # dbc40a6 / b114ff3: Card 2 and below-floor 1-min detections not counted
+    assert ok_ and val_ == summ['served'] - summ['card2_served'] - summ['elevation_served'] and summ['elevation_served'] == 3 \
+        and summ['card2_served'] == 2, det_    # dbc40a6 / 4dec088f: Card 2 and below-floor detections not counted (a row of both
+                                               # is Card 2's)
     pend_ = DO.served_identities(runs, DO.Reader())
-    assert DO.read_served(sv) == DO.served_counts(pend_, DO.Card2(runs), DO.Elev1min(runs))[0]   # less Card 2 and the floor
+    assert DO.read_served(sv) == DO.served_counts(pend_, DO.Card2(runs), DO.ElevExact(runs))[0]   # less Card 2 and the floor
     srows = _rows(sv)
     for name, fix, want_k5, want_sv in (('count', lambda rr: rr[0].update(n=str(int(rr[0]['n']) + 1)), 'K5 1 served counts',
                                          'the summary\'s served'),

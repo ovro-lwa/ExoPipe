@@ -312,6 +312,10 @@ def child_env(spec, cfg=None):
     s[_RR.ELEV_EPOCH_ENV] = cfg.catalog_conform.DEEP_ELEV_EPOCH          # B-02 step 3b (deep_step.engine_env)
     if s[_RR.ELEV_EPOCH_ENV] not in _RR.ELEV_EPOCHS:
         raise Refusal(f'catalog_conform.DEEP_ELEV_EPOCH {s[_RR.ELEV_EPOCH_ENV]!r} is not one of {_RR.ELEV_EPOCHS} - REFUSING')
+    s[_RR.ELEV_FUNCTION_ENV] = cfg.catalog_conform.DEEP_ELEV_FUNCTION    # the floor's function (deep_step.engine_env)
+    if s[_RR.ELEV_FUNCTION_ENV] not in _RR.ELEV_FUNCTIONS:
+        raise Refusal(f'catalog_conform.DEEP_ELEV_FUNCTION {s[_RR.ELEV_FUNCTION_ENV]!r} is not one of {_RR.ELEV_FUNCTIONS} - '
+                      f'REFUSING')
     s['DEEP_XLA_MEMFRAC'] = repr(v['flow_xla_mem_fraction'])
     if v['flow_lock']:
         s['P3_FLOW_LOCK'] = v['flow_lock']        # node-global lock shared with production searches (one GPU batch per node)

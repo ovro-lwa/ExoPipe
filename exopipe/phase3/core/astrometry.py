@@ -69,12 +69,121 @@ def offset_pct(sep_arcmin, band, elevation_deg, beam_fwhm_arcmin, snr):
     return 100.0 * (1.0 - math.exp(-0.5 * (float(sep_arcmin) / s) ** 2))
 
 
-def elevation_deg(ra_deg, dec_deg, lst_deg):
-    """Elevation (deg) of (ra, dec) at local sidereal angle lst_deg, at the observatory latitude."""
+def elevation_formula_deg(ra_deg, dec_deg, lst_deg):
+    """LEGACY: the spherical formula's elevation (deg) of (ra, dec) taken as of date at local sidereal angle lst_deg, at the
+    observatory latitude (no precession, nutation, aberration or refraction: up to ~0.3 deg from the exact elevation). Only
+    for quantities a recorded input was derived with (the table elevation band key, the table-noise harvest cut, the
+    snapshot search's domain mask; the exact-elevation pull request, 2026-12-19): tests/test_elevation_exact.py lists the
+    sites allowed to call it. Every elevation FLOOR uses elevation_exact_deg."""
     ha = math.radians(lst_deg - ra_deg)
     d = math.radians(dec_deg)
     lat = math.radians(observatory_lat_deg())
     return math.degrees(math.asin(math.sin(d) * math.sin(lat) + math.cos(d) * math.cos(lat) * math.cos(ha)))
+
+
+_EXACT_LOC = []
+
+
+def _ovro_loc():
+    """common/pipeline_config.OVRO_LOC - from the package, or, in a standalone load of this file (the snapshot view's Python 3.6
+    child loads it without the exopipe package: lib/catalog/deep_omission.astrometry), from that file beside it."""
+    try:
+        from exopipe.common.pipeline_config import OVRO_LOC
+        return OVRO_LOC
+    except ImportError:
+        import importlib.util
+        import os
+        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'common', 'pipeline_config.py')
+        spec = importlib.util.spec_from_file_location('exopipe3_pipeline_config_standalone', p)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        return m.OVRO_LOC
+
+
+def elevation_exact_deg(ra_deg, dec_deg, t_utc):
+    """Exact elevation (deg, numpy array) of ICRS (J2000) positions, each at its own UTC instant: astropy AltAz at the ONE
+    observatory location (common/pipeline_config.OVRO_LOC), pressure 0 (geometric, no refraction). ``t_utc``: astropy Time
+    (utc) or unix seconds, one for all or one per position. One AltAz frame per distinct instant, vectorized over that
+    instant's positions (a cell holds a few hundred instants); NaN where a position or a time is not finite. IERS tables
+    are never downloaded: the transforms run on the bundled IERS-B table (the effect of the bundled tables is <= 1.4e-5
+    deg, 2026-12-12), set for this call only (iers.earth_orientation_table) - never the process-wide
+    iers.conf.auto_download, which would leave every later apparent sidereal time of the process
+    (removal_rules.frame_mid_lst_deg) on IERS-B, refusing (IERSRangeError) a date past its end. Mirrors clv15
+    phase3_snapshot_astro.elevation_exact_deg (the snapshot tier's exact elevation, on astropy's default table)."""
+    import numpy as np
+    from astropy.time import Time
+    from astropy.coordinates import SkyCoord, AltAz
+    from astropy.utils import iers
+    import astropy.units as u
+    ra = np.atleast_1d(np.asarray(ra_deg, float))
+    dec = np.atleast_1d(np.asarray(dec_deg, float))
+    if isinstance(t_utc, Time):
+        t_utc = t_utc.utc.unix
+    t = np.broadcast_to(np.atleast_1d(np.asarray(t_utc, float)), ra.shape)
+    out = np.full(ra.shape, np.nan)
+    ok = np.isfinite(ra) & np.isfinite(dec) & np.isfinite(t)
+    if not ok.any():
+        return out
+    if not _EXACT_LOC:
+        _EXACT_LOC.append(_ovro_loc())
+    tu, inv = np.unique(t[ok], return_inverse=True)
+    idx = np.flatnonzero(ok)
+    order = np.argsort(inv, kind='stable')
+    bounds = np.searchsorted(inv[order], np.arange(len(tu) + 1))
+    with iers.earth_orientation_table.set(iers.IERS_B.open()):
+        for k in range(len(tu)):
+            sel = idx[order[bounds[k]:bounds[k + 1]]]
+            sc = SkyCoord(ra=ra[sel] * u.deg, dec=dec[sel] * u.deg, frame='icrs')
+            out[sel] = sc.transform_to(AltAz(obstime=Time(tu[k], format='unix', scale='utc'), location=_EXACT_LOC[0],
+                                             pressure=0 * u.hPa)).alt.deg
+    return out
+
+
+def frame_mid_utc(date_obs, date_end):
+    """The mid-time (astropy Time, utc) of a frame or a window stack: (DATE-OBS + DATE-END) / 2. Refuses (ValueError) when
+    either is missing or unreadable, or the end precedes the start: an elevation floor never falls back to a nominal LST."""
+    from astropy.time import Time
+    if not date_obs or not date_end:
+        raise ValueError(f'frame mid-time: DATE-OBS {date_obs!r} / DATE-END {date_end!r} missing')
+    a, b = Time(str(date_obs).strip(), scale='utc'), Time(str(date_end).strip(), scale='utc')
+    if b < a:
+        raise ValueError(f'frame mid-time: DATE-END {date_end} precedes DATE-OBS {date_obs}')
+    return a + (b - a) / 2
+
+
+def snapshot_time_unix(tier, instant_mid_unix, ts):
+    """The instant (unix s) a snapshot row's elevation is judged at: '10s' its record's instant_mid_unix (never the file-name
+    ts, which differs by -917 to +911 s); '1min' its block ts + 30 s (never the first member's instant, -51.6 to +71.4 s
+    from ts). Refuses (ValueError) an unknown tier or a missing time."""
+    import math as _m
+    if tier == '10s':
+        v = instant_mid_unix
+    elif tier == '1min':
+        v = None if ts is None else float(ts) + 30.0
+    else:
+        raise ValueError(f'snapshot tier {tier!r}: 10s or 1min')
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        raise ValueError(f'snapshot {tier} row without a time ({instant_mid_unix!r}, ts {ts!r})')
+    if not _m.isfinite(v):
+        raise ValueError(f'snapshot {tier} row without a finite time ({v})')
+    return v
+
+
+def snapshot_times_unix(tiers, instant_mid_unix, ts):
+    """snapshot_time_unix over arrays (a batch's detection record): the instant (unix s) of each row - '1min' ts + 30 s, '10s'
+    instant_mid_unix. Refuses (ValueError) a tier other than 10s / 1min or a row without a finite time."""
+    import numpy as np
+    t = np.asarray(tiers)
+    im, tsu = np.asarray(instant_mid_unix, float), np.asarray(ts, float)
+    bad = ~np.isin(t, ('10s', '1min'))
+    if bad.any():
+        raise ValueError(f'snapshot tiers {sorted(set(t[bad].tolist()))[:3]}: 10s or 1min')
+    out = np.where(t == '1min', tsu + 30.0, im)
+    if not np.isfinite(out).all():
+        raise ValueError(f'{int((~np.isfinite(out)).sum())} snapshot rows without a finite time')
+    return out
 
 
 def sep_arcmin(ra1, dec1, ra2, dec2):

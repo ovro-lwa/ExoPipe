@@ -403,7 +403,8 @@ def attempts(manifest, label):
         ovnames = tuple(sorted(os.path.relpath(p, rd) for p in DS.overlay_allowed(label, r['cell'])
                                if p.startswith(rd + os.sep))) if ovtop else ()
         out.append(dict(cell=r['cell'], lst=lst, scope=scope, stokes=r['stokes'], dir=r['dir'],
-                        rd=os.path.join(r['dir'], rd), ov=os.path.join(ovtop, rd) if ovtop else None, ovnames=ovnames,
+                        rd=os.path.join(r['dir'], rd), ov=os.path.join(ovtop, rd) if ovtop else None, ovtop=ovtop or None,
+                        ovnames=ovnames,
                         adopted=None if adopted is None else set(adopted.get(r['stokes'], ())), why=why))
     return out
 
@@ -553,6 +554,27 @@ def _rec(a, name):
     if a.get('ov') and name in a.get('ovnames', ()) and not os.path.lexists(own):
         return os.path.join(a['ov'], name)
     return own
+
+
+def pulsar_records(a):
+    """(recorded, prefiltered) of the attempt ``a``: {(Stokes, night, pix_x, pix_y)} of its recorded table decisions naming a
+    pulsar (TABLE_PULSAR; an adopted attempt's from its overlay, _rec) and {(Stokes, night, pix_x, pix_y): reason} of the finals
+    its overlay's prefilter left without a table decision (reproduction.json pulsar_decisions.prefiltered; {} without an
+    overlay). The pulsar stage groups recorded decisions only."""
+    rec = {(t['stokes'], t['date'], int(float(t['pix_x'])), int(float(t['pix_y']))) for t in _rows(_rec(a, RR.TABLE_PULSAR))}
+    pre = {}
+    rp = os.path.join(a['ovtop'], RR.REPRODUCTION_RECORD) if a.get('ovtop') else ''   # the overlay's top (adopt.py)
+    if rp and os.path.exists(rp):
+        with open(rp) as fh:
+            for night, px, py, why in (json.load(fh).get('pulsar_decisions') or {}).get('prefiltered') or ():
+                pre[(a['stokes'], night, int(px), int(py))] = why
+    return rec, pre
+
+
+PULSAR_UNDECIDED = ('an adopted night\'s final whose table note names a pulsar today ({note}) has no recorded table decision: '
+                    'the overlay\'s prefilter left it without one ({why}) and today\'s rules before the table keep it '
+                    '(the elevation floor {el:.2f} deg {words}, catalog_conform.DEEP_ELEV_FUNCTION {fn}) - the pulsar stage '
+                    'never judged it; the way on is a re-search of the whole cell (--fresh)')
 
 
 def _judged(a, date, level, target, reason):
@@ -774,9 +796,28 @@ def sky(fr, r):
     return round(float(s.ra.deg), 5), round(float(s.dec.deg), 5)
 
 
-def elevation(lst, ra, dec, fr, epoch):
-    """removal_rules.frame_elevation of a row on its frame (the same function, from the frame's own DATE-OBS / DATE-END)."""
-    return RR.deep_elevation(lst, ra, dec, epoch=epoch, frame_time=fr['times'])
+def elevation(lst, ra, dec, fr, epoch, function=None):
+    """removal_rules.frame_elevation of a row on its frame (the same function, from the frame's own DATE-OBS / DATE-END): the
+    FLOOR's (deg, the words naming the time), under catalog_conform.DEEP_ELEV_FUNCTION unless ``function`` is given."""
+    return RR.deep_elevation(lst, ra, dec, epoch=epoch, frame_time=fr['times'], function=function)
+
+
+def band_elevation(lst, ra, dec, fr, epoch):
+    """removal_rules.frame_band_elevation of a row on its frame: the table band's key (the formula, at the floor's time)."""
+    return RR.deep_band_elevation(lst, ra, dec, epoch=epoch, frame_time=fr['times'])
+
+
+def floor_elevations(rows, pos, frs, lst, epoch, function=None):
+    """{id(row): (deg, the words naming the time)} of the FLOOR for ``rows`` at their positions ``pos`` {id: (ra, dec)} on their
+    frames ``frs`` {id: frame}: elevation's values, in one batch (removal_rules.deep_elevations: one exact AltAz evaluation per
+    frame, not per row)."""
+    rows = [r for r in rows if id(r) in pos]
+    if not rows:
+        return {}
+    el = RR.deep_elevations(lst, [pos[id(r)][0] for r in rows], [pos[id(r)][1] for r in rows],
+                            [frs[id(r)]['times'] for r in rows], epoch=epoch, function=function)
+    words = 'at mid-hour' if (epoch or CFG.catalog_conform.DEEP_ELEV_EPOCH) == 'mid-hour' else 'at the frame mid-time'
+    return {id(r): (float(e), words) for r, e in zip(rows, el)}
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1256,19 +1297,26 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
         judge_refusals(a, fn, day_ref, ft, day, base)
         # ---- candidate level: each ledger row through the search's rules in its order
         today, P, E = {}, {}, {}
+        frs = {}                                # the floor's elevation of every row, one batch (floor_elevations)
+        for r in ledger:
+            if r.get('veto_reason') != 'v110:marginal':
+                fr = frs[id(r)] = frames.get(st, l, b, r['date'])
+                if 'error' not in fr:
+                    P[id(r)] = sky(fr, r)
+        FL = floor_elevations(ledger, P, frs, l, epoch)
         for r in ledger:
             if r.get('veto_reason') == 'v110:marginal':
                 finding('b', 'v110', r, 'a v110 marginal detection removed (marginal is kept and labelled, Gregg 2026-09-04)')
                 continue
-            fr = frames.get(st, l, b, r['date'])
+            fr = frs[id(r)]
             if 'error' in fr:
                 finding('a' if r['final'] == '1' else 'b', 'frame', r, f'search frame unreadable: {fr["error"]}')
                 if r['final'] == '1':           # its catalogue row is still backed by it (the ledger's position): one
                     finals[(l, b, st, r['date'])].append((r, (RR.f(r['ra']), RR.f(r['dec']))))   # finding per defect
                 continue
-            pos = P[id(r)] = sky(fr, r)
-            el, words = elevation(l, *pos, fr, epoch)
-            E[id(r)] = el
+            pos = P[id(r)]
+            el, words = FL[id(r)]               # the floor: exact AltAz at the frame mid-time (DEEP_ELEV_FUNCTION)
+            E[id(r)] = band_elevation(l, *pos, fr, epoch)   # the table band's key: the formula (the tables' derivation)
             why = RR.elevation_reason(el, words)
             if why:
                 today[id(r)] = ('elevation', why)
@@ -1280,6 +1328,18 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
             today[id(r)] = ('', '')
         tab_rows = [r for r in ledger if today.get(id(r)) == ('', '') and _veto(r) not in ('elevation', 'jupiter-track')]
         tab = table_decisions(tab_rows, frames, noise, P, E, G, PCT)
+        # an adopted night's final the table judges with a note naming a pulsar must have its recorded decision, which the
+        # pulsar stage groups: an overlay whose prefilter judged another elevation floor (the formula: pulsar_decisions without
+        # 'elevation') left none for a final it put below the floor that today's floor keeps - REFUSED, never judged by the
+        # table alone (design 2026-12-19, section 3)
+        psr_rec, psr_pre = pulsar_records(a) if a.get('adopted') else (set(), {})
+        for r in tab_rows:
+            k_ = (st, r['date'], int(float(r['pix_x'])), int(float(r['pix_y'])))
+            if r['final'] == '1' and id(r) in tab and RR.names_pulsar(tab[id(r)][1]) and k_ not in psr_rec \
+                    and _judged(a, r['date'], 'final', r, ''):
+                finding('record', 'pulsar', r, PULSAR_UNDECIDED.format(
+                    note=tab[id(r)][1], why=f'prefiltered as {psr_pre[k_]!r}' if k_ in psr_pre else 'not prefiltered',
+                    el=FL[id(r)][0], words=FL[id(r)][1], fn=CFG.catalog_conform.DEEP_ELEV_FUNCTION), P[id(r)])
         for r in tab_rows:
             if id(r) not in tab:
                 finding('a' if r['final'] == '1' else 'b', 'table', r, 'no frame noise recorded for the frame (frame_noise.csv)')
@@ -1329,7 +1389,11 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                     continue
                 if not rule:
                     finding('b', _veto(r), r, f'removed by {r["veto_reason"]!r}; today that rule and the ones before it keep '
-                                              f'it (it would reach the search\'s later gates)', pos)
+                                              f'it (it would reach the search\'s later gates)'
+                            + (f' - the floor today: {FL[id(r)][0]:.2f} deg {FL[id(r)][1]} under catalog_conform.'
+                               f'DEEP_ELEV_FUNCTION {CFG.catalog_conform.DEEP_ELEV_FUNCTION} (a night searched under '
+                               f'another function: its chain is rebased, search --tier deep --rebase-adopted)'
+                               if _veto(r) == 'elevation' else ''), pos)
 
     for a in left:                          # a night pass's left-out attempts: their refusal rows of the night, judged
         base = cell_of(a)                   # as a viewed attempt's (the frames of those rows from their own directory)

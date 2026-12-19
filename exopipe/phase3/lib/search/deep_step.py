@@ -870,6 +870,10 @@ def engine_env(cell_root_parent, attempt, flow_root, label, archive_root, tmpdir
     env[_RR.ELEV_EPOCH_ENV] = c.catalog_conform.DEEP_ELEV_EPOCH                    # B-02 step 3b: the floor's time, as the check's
     if env[_RR.ELEV_EPOCH_ENV] not in _RR.ELEV_EPOCHS:                             # refused here, not after the child's residuals
         raise Refusal(f'catalog_conform.DEEP_ELEV_EPOCH {env[_RR.ELEV_EPOCH_ENV]!r} is not one of {_RR.ELEV_EPOCHS} - REFUSING')
+    env[_RR.ELEV_FUNCTION_ENV] = c.catalog_conform.DEEP_ELEV_FUNCTION              # the floor's function: exact AltAz or the
+    if env[_RR.ELEV_FUNCTION_ENV] not in _RR.ELEV_FUNCTIONS:                       # formula (R-GREGG-20261219-ELEVATION-EXACT-...)
+        raise Refusal(f'catalog_conform.DEEP_ELEV_FUNCTION {env[_RR.ELEV_FUNCTION_ENV]!r} is not one of {_RR.ELEV_FUNCTIONS} - '
+                      f'REFUSING')
     if env[_RR.RULES_ENV] == 'once-in-search' and float(sd.ELEVATION_FLOOR_DEG) != float(c.catalog_conform.DEEP_ELEV_FLOOR_DEG):
         raise Refusal(f'search_detect.ELEVATION_FLOOR_DEG {sd.ELEVATION_FLOOR_DEG} (the detection masks) != catalog_conform.'   # B-02:
                       f'DEEP_ELEV_FLOOR_DEG {c.catalog_conform.DEEP_ELEV_FLOOR_DEG} (the search\'s floor per detection and the '   # one
@@ -1850,6 +1854,7 @@ def stage_detect(u, item, ctx, f):
         u.meta['frame_noise'] = _RR.frame_noise_summary(fn, item.stokes)
         u.meta['b02_conventions'] = {k: env.get(_RR.ELEV_EPOCH_ENV) if k == 'DEEP_ELEV_EPOCH' else c.catalog_conform.DEEP_ELEV_FLOOR_DEG
                                      for k in ('DEEP_ELEV_EPOCH', 'DEEP_ELEV_FLOOR_DEG')}
+        u.meta['b02_conventions']['DEEP_ELEV_FUNCTION'] = env.get(_RR.ELEV_FUNCTION_ENV)   # absent (older units) = 'formula'
 
 
 def _fit_frame(job):
@@ -2693,7 +2698,8 @@ def adopt_stage(args, run, out):
                 files, rep = AD.reconstruct(att, it.cell, it.stokes, cd, adm,
                                             lambda d, _it=it: excl.is_excluded(_it.lst, _it.scope, d),
                                             lambda d, _cd=cd, _it=it: WBA.beam_area(_cd, _it.scope, _it.lst, d), root,
-                                            run.commit, factor, mn, sx, smin, epoch, G=G, PCT=PCT)
+                                            run.commit, factor, mn, sx, smin, epoch, G=G, PCT=PCT,
+                                            elev_function=c.catalog_conform.DEEP_ELEV_FUNCTION)
             except AD.Refused as e:
                 u.meta['adopt'] = dict(kind=e.kind, refused=str(e), report=json.loads(json.dumps(e.report, default=str)))
                 count(f'refused: {e.kind}')

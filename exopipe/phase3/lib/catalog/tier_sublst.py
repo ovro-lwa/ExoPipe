@@ -1111,31 +1111,81 @@ def tier_rule4(U, clv):
             % (len(gone), len(rows)))
 
 
-def elevation_floor(U, ops):
-    """sublst_catalogs.sh:155-174 (PYE): rows below gate_inputs.TENMIN_ELEV_FLOOR_DEG at their window mid-time are removed;
-    a row whose elevation is not finite REFUSES."""
+_WINDOW_TIMES = {}       # {(lst, night, band, Stokes, k): (DATE-OBS, DATE-END, path) or None} of the default reader (one process)
+_WINDOW_KEY = re.compile(r'(\d{4}-\d\d-\d\d)T(\d+)')
+
+
+def window_exact_elevations(ops, rows, times=None):
+    """The 10-minute elevation floor's elevations (deg, numpy array, one per row) and the indices of the rows without a window
+    time. ``rows``: (lst, date = <night>T<k>, band, Stokes, ra, dec). Exact AltAz (core/astrometry.elevation_exact_deg,
+    geometric) at the row's OWN window mid-time, (DATE-OBS + DATE-END) / 2 of its window stack image as
+    exopipe_ops/sublst_frame_times.window_times reads it (the times fitpos writes to frame_times.csv) - Gregg 2026-12-19,
+    R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED; before it the floor judged gate_inputs.window_elevation
+    (the nominal LST 15(h + (k + 0.5)/6) and the formula). A row with no window time is NaN and listed: the floor REFUSES it,
+    never falling back to the nominal LST (the coordinator 2026-12-19: "refuse only when there is none"). ``times`` replaces
+    window_times (tests); the default reader's headers are read once per process."""
+    import numpy as np
+    from exopipe.phase3.core import astrometry as A
+    wt, cache = (times, {}) if times is not None else (_imp(ops, 'sublst_frame_times').window_times, _WINDOW_TIMES)
+    t, miss = np.full(len(rows), np.nan), []
+    for i, (lst, date, band, st, _ra, _dec) in enumerate(rows):
+        m = _WINDOW_KEY.fullmatch(str(date))
+        key = (lst, m.group(1), band, st, int(m.group(2))) if m else None
+        if key is not None and key not in cache:
+            cache[key] = wt(*key)
+        w = cache.get(key) if key is not None else None
+        try:
+            t[i] = A.frame_mid_utc(w[0], w[1]).unix if w else np.nan
+        except ValueError:
+            pass
+        if not np.isfinite(t[i]):
+            miss.append(i)
+    def _f(x):
+        try:
+            return float(x)
+        except (TypeError, ValueError):
+            return np.nan
+    el = A.elevation_exact_deg([_f(r[4]) for r in rows], [_f(r[5]) for r in rows], t) if rows else np.zeros(0)
+    return el, miss
+
+
+def _no_window_time(rows, miss, cid, where=''):
+    refuse(f"S-G10: REFUSING: no window time{where} for {len(miss)} of {len(rows)} row(s), e.g. "
+           f"{[cid(rows[i]) for i in miss[:5]]} (the floor is judged at the window's own mid-time, its stack image's "
+           f"DATE-OBS / DATE-END; there is no fallback to the nominal LST)")
+
+
+def elevation_floor(U, ops, times=None):
+    """sublst_catalogs.sh:155-174 (PYE): rows below catalog_sublst.ELEV_FLOOR_DEG (= gate_inputs.TENMIN_ELEV_FLOOR_DEG, the
+    preflight lock) at their window mid-time are removed - the exact elevation at the window's own mid-time
+    (window_exact_elevations; Gregg 2026-12-19). A row without a window time, or whose elevation is not finite, REFUSES."""
     import numpy as np
     G = _imp(ops, 'gate_inputs')
     rows, hdr = _read_catalog(U)
+    el, miss = window_exact_elevations(ops, [(r["lst"], r["date"], r["band"], r["stokes"], r["ra"], r["dec"]) for r in rows],
+                                       times)
+    if miss:
+        _no_window_time(rows, miss, lambda r: r['cand_id'])
     keep, gone = [], []
-    for r in rows:
-        e = float(G.window_elevation(r["lst"], r["date"], float(r["ra"]), float(r["dec"])))
+    for r, e in zip(rows, el):
+        e = float(e)
         if not np.isfinite(e):
             refuse(f"S-G10: REFUSING: no elevation for {r['cand_id']}")
         (keep if e >= G.TENMIN_ELEV_FLOOR_DEG else gone).append(
             r if e >= G.TENMIN_ELEV_FLOOR_DEG else dict(r, window_elevation_deg=round(e, 2)))
     _write_rule(U, hdr, keep, gone, 'window_elevation_deg', 'master_catalog_elevation_floor.csv')
-    return ("elevation floor: %d of %d detections removed (below %g deg at their window mid-time; Gregg 2026-10-01)"
-            % (len(gone), len(rows), G.TENMIN_ELEV_FLOOR_DEG))
+    return ("elevation floor: %d of %d detections removed (below %g deg at their window mid-time, exact; Gregg 2026-10-01, "
+            "2026-12-19)" % (len(gone), len(rows), G.TENMIN_ELEV_FLOOR_DEG))
 
 
-def elevation_floor_fitted(U, ops):
+def elevation_floor_fitted(U, ops, times=None):
     """sublst_catalogs.sh:221-247 (PYE2; exopipe_ops 24d2b39, 2026-10-14): the 10-minute elevation floor again, at the
     FITTED position - the fit moves a detection by up to ~100 arcsec, so one just above the floor at its peak can fall below
     it (06h 2025-01-06 59 MHz I_0156: 24.902 deg) and the window tie has no bin there; the ruled floor (Gregg 2026-10-01)
-    applies at the detection's best position. List rows, not dicts: after the fit master_catalog.csv repeats column names
-    (axis_flag, axis_norm, fp_prediction, size_beams, size_flag) - a column is read at its LAST occurrence, as the heredoc's
-    index map. A row whose elevation is not finite REFUSES."""
+    applies at the detection's best position, judged as elevation_floor (the exact elevation at the window's own mid-time,
+    Gregg 2026-12-19). List rows, not dicts: after the fit master_catalog.csv repeats column names (axis_flag, axis_norm,
+    fp_prediction, size_beams, size_flag) - a column is read at its LAST occurrence, as the heredoc's index map. A row
+    without a window time, or whose elevation is not finite, REFUSES."""
     import numpy as np
     G = _imp(ops, 'gate_inputs')
     with open(f"{U}/master_catalog.csv", newline="") as f:
@@ -1143,9 +1193,13 @@ def elevation_floor_fitted(U, ops):
         hdr = next(rd)
         rows = list(rd)
     ix = {c: i for i, c in enumerate(hdr)}
+    el, miss = window_exact_elevations(ops, [(r[ix["lst"]], r[ix["date"]], r[ix["band"]], r[ix["stokes"]], r[ix["ra"]],
+                                              r[ix["dec"]]) for r in rows], times)
+    if miss:
+        _no_window_time(rows, miss, lambda r: r[ix['cand_id']], ' at the fitted positions')
     keep, gone = [], []
-    for r in rows:
-        e = float(G.window_elevation(r[ix["lst"]], r[ix["date"]], float(r[ix["ra"]]), float(r[ix["dec"]])))
+    for r, e in zip(rows, el):
+        e = float(e)
         if not np.isfinite(e):
             refuse(f"S-G10: REFUSING: no elevation for {r[ix['cand_id']]} at its fitted position")
         (keep if e >= G.TENMIN_ELEV_FLOOR_DEG else gone).append(r if e >= G.TENMIN_ELEV_FLOOR_DEG else r + ["%.2f" % e])
@@ -1158,7 +1212,7 @@ def elevation_floor_fitted(U, ops):
             w = csv.writer(f)
             w.writerow(hdr + ["window_elevation_deg"])
             w.writerows(gone)
-    return ("elevation floor (fitted positions): %d of %d detections removed (below %g deg at their window mid-time)"
+    return ("elevation floor (fitted positions): %d of %d detections removed (below %g deg at their window mid-time, exact)"
             % (len(gone), len(rows), G.TENMIN_ELEV_FLOOR_DEG))
 
 
@@ -1487,13 +1541,13 @@ def st_tier_rules(ctx, s, plan):
                 f'{c.TIER_RULE3_PIN} md5 {c.TIER_RULE3_PIN_MD5} -> master_catalog_deepsearch_refused.csv')
     plan.append(f'tier rule 4 (in process): phase3_tier_rules.flux_scale_failed (frozen records {c.COADD_RECORDS_FROZEN}) '
                 f'-> master_catalog_fluxscale_refused.csv')
-    plan.append(f'elevation floor (in process): gate_inputs.window_elevation >= {c.ELEV_FLOOR_DEG} deg -> '
-                f'master_catalog_elevation_floor.csv')
+    plan.append(f'elevation floor (in process): exact elevation at the window mid-time (window_exact_elevations; '
+                f'sublst_frame_times.window_times) >= {c.ELEV_FLOOR_DEG} deg -> master_catalog_elevation_floor.csv')
     if ctx.dry:
         return
     env_leaks(INPROC_ENV)
     s.inp(f'{U}/master_catalog.csv', c.TIER_RULE3_PIN, c.MEMBERSHIP_VETO_PIN)
-    s.code(os.path.join(ctx.clv, 'phase3_tier_rules.py'), ctx.opsc('gate_inputs.py'))
+    s.code(os.path.join(ctx.clv, 'phase3_tier_rules.py'), ctx.opsc('gate_inputs.py'), ctx.opsc('sublst_frame_times.py'))
     for fn, root, name in ((tier_rule3, ctx.clv, 'tier rule 3 (deep-search refusals)'),
                            (tier_rule4, ctx.clv, 'tier rule 4 (failed flux scales)'),
                            (elevation_floor, ctx.ops, 'elevation floor')):
@@ -2041,8 +2095,9 @@ def st_fitpos(ctx, s, plan):
     else:
         plan.append(f'fitted positions: {ctx.py["default"]} {script} ' + ' '.join(a)
                     + '   >> catalogs.log (S-G14: F1-F4 in the module)')
-    plan.append(f'elevation floor at the fitted positions (in process): gate_inputs.window_elevation >= '
-                f'{ctx.c.ELEV_FLOOR_DEG} deg -> master_catalog_elevation_floor_fitted.csv (S-G10; exopipe_ops 24d2b39)')
+    plan.append(f'elevation floor at the fitted positions (in process): exact elevation at the window mid-time '
+                f'(window_exact_elevations) >= {ctx.c.ELEV_FLOOR_DEG} deg -> master_catalog_elevation_floor_fitted.csv '
+                f'(S-G10; exopipe_ops 24d2b39)')
     plan.append('2024-12-28 ghost-track gate at the fitted positions (in process): gate_inputs.ghost_gate_tenmin -> '
                 'master_catalog_ghost_removed.csv, written every run (S-G26; exopipe_ops d1616d6)')
     if ctx.dry:

@@ -373,6 +373,7 @@ def conformance_record(path, tier='deep', **ctx):
     epoch = _stage_info(path).get('elev_epoch') or 'mid-hour'   # what the stage applied: no record of it = production's
                                                                 # conformance (every record before B-02 step 2; the
                                                                 # incremental replay's), which judges at mid-hour
+    efn = _stage_info(path).get('elev_function') or 'formula'   # the floor's function the stage applied: no record = the formula
     FT = {}
     if tier == 'deep' and epoch == 'frame-mid':               # B-02 step 3b: judged at the frame's own mid-time
         ftp = _sibling(path, 'frame_times.csv', ctx)
@@ -392,7 +393,7 @@ def conformance_record(path, tier='deep', **ctx):
                     n_nt += 1
                 else:
                     from exopipe.phase3.lib.search import removal_rules as RR
-                    if RR.deep_elevation(r['lst'], ra, dec, epoch='frame-mid', frame_time=ft)[0] < floor - 1e-9:
+                    if RR.deep_elevation(r['lst'], ra, dec, epoch='frame-mid', frame_time=ft, function=efn)[0] < floor - 1e-9:
                         n_el += 1
             elif _mid_el(r['lst'], ra, dec, lat) < floor - 1e-9:
                 n_el += 1

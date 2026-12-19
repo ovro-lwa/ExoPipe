@@ -70,7 +70,11 @@ SCRATCH = '/tmp/exopipe3_tests_snapshot_view'
 OPS = '/lustre/gh/main/exopipe_ops'
 PY36 = '/opt/devel/pipeline/envs/development/bin/python'
 TAG, OLD = '20261006T000000', '20261001T000000'
-NIGHTS = ['2025-06-0%d' % i for i in range(1, 9)]       # no night of data_decisions.csv for 05h / 06h (the G17 gate at ready)
+# no night of data_decisions.csv for 05h / 06h (the G17 gate at ready); January, so that the synthetic ts (<night>_<LST hour>MMSS,
+# 05-06 h UTC: LST about 4.5-6.9 h at OVRO) puts the world's positions (RA 70-100 deg, dec 20-38 deg) above 60 deg - the exact
+# elevation floor (exopipe_ops 4dec088f / e282055e) measures every record row at its own UTC time
+NIGHTS = ['2026-01-1%d' % i for i in range(1, 9)]
+SETTING = (10.0, 20.0)      # above 35 deg in the first ten minutes of 05 h UTC on NIGHTS[0], below 26 deg in those of 06 h on NIGHTS[1]
 SUBBANDS = ('18MHz', '23MHz', '27MHz', '46MHz', '55MHz')
 SB_CLASS = {'18MHz': 'Red', '23MHz': 'Red', '27MHz': 'Red', 'Red': 'Red', '46MHz': 'Green', '55MHz': 'Green', 'Green': 'Green'}
 VIEW = 'Run_SNAPCOMB_T2_20261103'
@@ -340,7 +344,8 @@ def card2_file(run, idents, flagged):
                              identity_jname=J, stokes='V', tier='10s', served='1', peak_jyb='%.4g' % pk,
                              i_here_jy='%.6g' % (pk / ratio), v_over_i_here='%.5f' % ratio, card2_ratio='0.05',
                              card2_would_remove='1' if ratio <= 0.05 else '0'))
-    rows.append(dict(det_uid='u_unserved', cand_id='05h_2025-06-01_23MHz_V_10s_20250601_051950', ra_peak='1.00000',
+    rows.append(dict(det_uid='u_unserved', cand_id='05h_%s_23MHz_V_10s_%s_051950' % (NIGHTS[0], NIGHTS[0].replace('-', '')),
+                     ra_peak='1.00000',
                      dec_peak='2.00000', identity_jname='', stokes='V', tier='10s', served='0', peak_jyb='0.5', i_here_jy='25',
                      v_over_i_here='0.02000', card2_ratio='0.05', card2_would_remove='1'))
     _wcsv(os.path.join(run, 'card2_vleak.csv'), C2_COLS, rows)
@@ -392,12 +397,14 @@ def world(name='world', seed=31):
                                             det('05h', N[0], 'Green', 'I', '10s', 15, 9.5, 84.0, 36.0),     # 46 MHz: omitted per
                                             det('05h', N[1], '23MHz', 'I', '10s', 13, 16.0, 84.0, 36.0)]),  # image; frame 15 not
         ('J0612+2200', (93.0, 22.0, 60.0), [det('06h', N[1], 'Red', 'I', '10s', 14, 16.0, 93.0, 22.0)]),    # fail closed (06h)
-        # the 1-minute elevation floor (b114ff3): elev_bin -1 1-min detections, re-measured at their block's middle - at dec
-        # -55 deg below 30 deg at every time (removed: its member row and panel leave the 1-min page, which keeps a later
-        # block's detection and is re-pointed to it; the 10-s one stays), at dec +89 deg 37 +- 1 deg (kept)
-        ('J0524-5500', (81.0, -55.0, 60.0), [det('05h', N[0], '23MHz', 'I', '10s', 16, 15.0, 81.0, -55.0),
-                                             dict(det('05h', N[0], '23MHz', 'I', '1min', 17, 14.0, 81.0, -55.0), elev_bin='-1'),
-                                             det('05h', N[0], '23MHz', 'I', '1min', 45, 12.5, 81.0, -55.0)]),
+        # the exact elevation floor (4dec088f / e282055e), every tier, each row at its own time: at SETTING the best 10-s and
+        # the best 1-min detection (06 h UTC, below 26 deg; the 1-min one in the hour's first block, elev_bin -1) are removed -
+        # their member rows and panels leave the pages, which keep a 05 h detection each (above 35 deg) and are re-pointed to
+        # it; at dec +89 deg 37-39 deg at any time (kept)
+        ('J0040+2000', SETTING + (60.0,), [det('06h', N[1], '23MHz', 'I', '10s', 16, 15.0, *SETTING),
+                                           det('05h', N[0], '23MHz', 'I', '10s', 18, 11.0, *SETTING),
+                                           dict(det('06h', N[1], '23MHz', 'I', '1min', 17, 14.0, *SETTING), elev_bin='-1'),
+                                           det('05h', N[0], '23MHz', 'I', '1min', 45, 12.5, *SETTING)]),
         ('J0528+8900', (82.0, 89.0, 60.0), [dict(det('05h', N[1], '23MHz', 'I', '1min', 17, 13.0, 82.0, 89.0), elev_bin='-1')]),
     ]
     c2['A'] = {a[5][2][1]['cand_id']}
@@ -494,13 +501,29 @@ def prod_driver_heredoc():
     return src.split("<<'PYC'", 1)[1].split('\nPYC\n', 1)[0].split('\n', 1)[1]
 
 
+PROD_ASTROPY_CFG = '[io.fits]\nuse_memmap = False\n\n[utils.iers.iers]\nauto_download = False\n'
+
+
+def prod_astropy_config(root):
+    """An astropy configuration directory (XDG_CONFIG_HOME) for production's processes: the bundled IERS-B table
+    (auto_download False) and no memory map. The stage's exact elevation runs on the bundled table (core/astrometry,
+    set per call); production's phase3_snapshot_astro.elevation_exact_deg runs on astropy's default, the cached IERS-A
+    table when one is there - a difference of at most 1.4e-5 deg (2026-12-12) that moves the summary's
+    max_abs_exact_minus_recorded_10s_mdeg by a rounding step. Both sides on one table, the views are byte-equal."""
+    d = os.path.join(root, 'prod_xdg_config')
+    os.makedirs(os.path.join(d, 'astropy'), exist_ok=True)
+    with open(os.path.join(d, 'astropy', 'astropy.cfg'), 'w') as fh:
+        fh.write(PROD_ASTROPY_CFG)
+    return d
+
+
 def prod_view(root, rdir, proto, runs, batch_dir, out):
     """Production's builder (pinned) + the driver's filter catalogue (in place, live) and heredoc (pinned) into ``out``
     (production's interpreter)."""
     h = os.path.join(root, 'prod_harness.py')
     with open(h, 'w') as f:
         f.write(PROD_HARNESS)
-    env = dict(os.environ, NUMPY_MADVISE_HUGEPAGE='0')
+    env = dict(os.environ, NUMPY_MADVISE_HUGEPAGE='0', XDG_CONFIG_HOME=prod_astropy_config(root))
     for k in [k for k in env if k.startswith(('P3_', 'SNAP', 'EXOPIPE3_'))]:
         env.pop(k)
     r = subprocess.run([PY36, '-u', h, pinned_ops(), rdir, proto, out] + runs, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -534,6 +557,13 @@ def tree(d):
     return out
 
 
+def _json_diff(a, b, at=''):
+    """[(key path, value in a, value in b)] of the leaves where two JSON objects differ (nested objects by key)."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return [x for k in sorted(set(a) | set(b), key=str) for x in _json_diff(a.get(k), b.get(k), f'{at}.{k}' if at else str(k))]
+    return [] if a == b else [(at, a, b)]
+
+
 def compare_views(a, b):
     """[differences] between two view trees: the same files; every file byte for byte, but the summary's 'seconds'; a panel
     (a file of a candidates/<S>/ page directory other than detections.csv) the same inode (both hard links of one input)."""
@@ -547,7 +577,8 @@ def compare_views(a, b):
             ja.pop('seconds', None)
             jb.pop('seconds', None)
             if ja != jb or list(ja) != list(jb):
-                diff.append(f'{rel}: {set(k for k in ja if ja.get(k) != jb.get(k))}')
+                diff += [f'{rel}: {k}: {str(va)[:300]} vs {str(vb)[:300]}' for k, va, vb in _json_diff(ja, jb)] or \
+                    [f'{rel}: the key order']
             continue
         parts = rel.split(os.sep)
         if parts[0] == 'candidates' and parts[1] in ('I', 'V') and parts[-1] != 'detections.csv':
@@ -605,9 +636,16 @@ def test_drift():
     assert 'row = dict(row, best_cand_id="%s_%s_%s_%s" % (row["identity_id"], top["lst"], top["date"], band),' in src
     assert 'best_snr=top["snr"], ts=top["ts"], subband=top["subband"], fit_verdict=top.get("fit_verdict", ""),' in src
     assert DO.REPOINT_FIELDS == ('best_cand_id', 'best_snr', 'ts', 'subband', 'fit_verdict', 'peak_jy_best', 'deep_omission')
-    assert ('peak_jy_best="", deep_omission="%s' % DO.REPOINT_NOTE[:50]) in src.replace('"\n                                   "', '')
+    # the floor's words in the notes (4dec088f): EL_TXT, 'the elevation floor' in the exact mode the port runs
+    assert 'EL_TXT = "the elevation floor" if EL_MODE == "exact" else "the 1-min elevation floor"' in src
+    assert 'peak_jy_best="", deep_omission="best detection removed (deep omission, Card 2 or " + EL_TXT + "); re-pointed to the "' \
+        '\n                                   "largest-|SNR| detection it keeps")' in src
+    assert DO.REPOINT_NOTE == ('best detection removed (deep omission, Card 2 or ' + 'the elevation floor' +
+                               '); re-pointed to the ' + 'largest-|SNR| detection it keeps')
     assert 'note="best %s %s (%s) removed; re-pointed to %s (%s)" % (' in src
-    for t in (DO.SOURCE_EMPTY_NOTE, DO.SOURCE_EMPTY_CARD2_NOTE, DO.IDENTITY_EMPTY_NOTE):
+    assert 'else "every detection omitted or removed by Card 2 or %s" % EL_TXT)); continue' in src and \
+        DO.SOURCE_EMPTY_CARD2_NOTE == 'every detection omitted or removed by Card 2 or %s' % 'the elevation floor'
+    for t in (DO.SOURCE_EMPTY_NOTE, DO.IDENTITY_EMPTY_NOTE):
         assert '"%s"' % t in src, t
     assert 'rejudged_routes=REJ_ROUTES[(r, row["identity_id"], T)]' in src
     # Card 2 (dbc40a6): the key at 5 decimals, the 10-s Stokes V rule, the ratio, the per-frame rule of member rows and panels
@@ -615,13 +653,21 @@ def test_drift():
     assert 'd.get("tier") == "10s" and d.get("stokes") == "V"' in src
     assert 'CARD2_RATIO = 0.05' in srj and _cfg().catalog_omission.CARD2_RATIO == 0.05
     assert 'return JC_C2[(r, J, cand)] > 0 and JC_C2[(r, J, cand)] == JC_ALL[(r, J, cand)]' in src
-    assert 'if pm and ((S == "V" and T == "10s") or T == "1min") and JC_C2 and jc_card2(' in src
-    # the 1-minute elevation floor (b114ff3) and the flux-scale gate (5c49199)
-    assert 'def elev1min_removed(run):' in srj and 'lsts[r["ts"]] = lst_deg_at(datetime.strptime(r["ts"], "%Y%m%d_%H%M%S")' \
-        '.replace(tzinfo=timezone.utc).timestamp() + 30.0)' in srj and DO.ELEV1MIN_RULING in src
-    assert 'kind="card2 member row" if T == "10s" else "elevation-floor member row"' in src and \
-        'kind="card2 panel" if T == "10s" else "elevation-floor panel"' in src
-    assert 'return ";".join(w for w, on in (("omit", om), ("card2", c2), ("elev1min", el)) if on)' in srj
+    assert 'if pm and (EL_MODE == "exact" or (S == "V" and T == "10s") or T == "1min") and JC_C2 and jc_card2(' in src
+    # the exact elevation floor (4dec088f / e282055e; it supersedes b114ff3's 1-minute floor) and the flux-scale gate (5c49199):
+    # every tier, a 1-min row at ts + 30 s and a 10-s row at its instant, the gross-corruption bounds, the verdict vocabulary,
+    # the record kinds by which removal a member row's / panel's detections met, the re-judging's reason word
+    assert 'def elev_exact_removed(run):' in srj and 't_el = np.where(m1, tsu + 30.0, imid)' in srj and DO.ELEV_RULING in src
+    assert 'if np.any(m1 & ((tsu % 60 != 0) | (imid < tsu - 120.0) | (imid >= tsu + 120.0))):' in srj and \
+        DO.SNAP_1MIN_INSTANT_S == (-120, 120)
+    assert 'if np.any(m10 & (np.abs(imid - tsu) > 1200.0)):' in srj and DO.SNAP_10S_INSTANT_S == 1200
+    assert 'bad = ~np.isin(ge, ("pass", "remove"))' in srj
+    assert 'EL_KIND = "elevation-floor detection" if EL_MODE == "exact" else "elevation-floor 1min detection"' in src and \
+        DO.ELEV_KIND == 'elevation-floor detection'
+    assert 'return ("elevation-floor " if e_ == JC_C2[(r, J, cand)] else "card2 " if e_ == 0 else "card2 + elevation-floor ") + what' \
+        in src
+    assert 'REC.append(dict(kind=jc_kind(r, mm.group(1), row.get("cand_id", ""), "member row"),' in src
+    assert 'return ";".join(w for w, on in (("omit", om), ("card2", c2), ("elevation", el)) if on)' in srj
     assert 'if d.get("status") != "ok" or abs(d["factor"] - v) > 2e-6:' in src and 'mk = os.path.join(r, FS.APPLIED_RUN_FILE)' in src
     # the decisions (dde1760 / dbc40a6): the member reasons, the members' order, the fail-closed rule, the rate population
     flat_d = sdo.replace("'\n                                      '", '')
@@ -704,14 +750,19 @@ def test_parity():
     kinds = collections.Counter(x['kind'] for x in rec)
     assert summ['multi_batch_identities'] >= 2 and summ['renamed'] >= 1, summ
     for k in ('detection', 'identity dropped', 'source dropped', 'member row', 'panel', 'source partial', 'card2 detection',
-              'card2 member row', 'card2 panel', 'source re-judged', 'member row re-judged', 'elevation-floor 1min detection',
+              'card2 member row', 'card2 panel', 'source re-judged', 'member row re-judged', DO.ELEV_KIND,
               'elevation-floor member row', 'elevation-floor panel'):
         assert kinds.get(k), (k, kinds)
-    # b114ff3: J0524-5500's dec -55 deg 1-min detection removed, J0528+8900's dec +89 deg one kept (both elev_bin -1)
-    assert {x['identity'] for x in rec if x['kind'] == 'elevation-floor 1min detection'} == {'J0524-5500'}, rec
-    el = summ['elev1min']
-    assert (el['rows_1min_elev_bin_minus1'], el['below_floor_records'], el['below_floor_served'], el['removed_from_view']) == \
-        (2, 1, 1, 1), el
+    # 4dec088f / e282055e: J0040+2000's 06 h 10-s and 1-min detections removed (its pages re-pointed to its 05 h ones), J0528+8900
+    # (dec +89 deg) kept; nothing the chains removed is listed (the synthetic chains removed none)
+    assert sorted((x['identity'], x['lst'], x['tier']) for x in rec if x['kind'] == DO.ELEV_KIND) == \
+        [('J0040+2000', '06h', '10s'), ('J0040+2000', '06h', '1min')], rec
+    assert {x['source'] for x in rec if x['kind'] == 'source partial' and 're-pointed to 05h_' in x['note']} >= \
+        {'J0040+2000_23MHz'}, rec
+    el = summ['elev_exact']
+    assert (el['below_floor_records'], el['below_floor_served'], el['below_floor_1min_first_block'], el['removed_from_view'],
+            el['readmit_candidates_listed'], el['below_floor_by_tier_stokes']) == (2, 2, 1, 2, 0, {'10s_I': 1, '1min_I': 1}), el
+    assert _rows(os.path.join(W['port'], DO.ELEV_READMIT_FILE)) == [], 'no readmit row expected'
     # dde1760: a per-image wideband key (05h Green I night 1, 46 MHz omitted) omitted one Green detection (its frame holds 46
     # MHz) and kept the other (a frame stacked without it); a fail-closed key (06h, no member table) dropped J0612+2200
     assert summ['deep_omission']['omit_wb_image_keys'] >= 1, summ['deep_omission']
@@ -1234,7 +1285,7 @@ def test_m1_mutation():
     """F1, PROVEN on the reviewer's mutation M1 (V_combview review; RV/tools/mutate.py): a private copy of this tree whose build
     records an omitted panel as dropped but links it anyway (the `continue` removed) - the kept product and the build agree,
     production's T3 counts in the same loop, V5 counts the record. Before F1 every stage ended done and every test passed, the
-    view serving 4 panel files of the OMIT key 05h 2025-06-01 46 MHz I 10 s. Now the build's read-back refuses (V3: the panels'
+    view serving 4 panel files of the OMIT key 05h NIGHTS[0] 46 MHz I 10 s. Now the build's read-back refuses (V3: the panels'
     own keys; V7: the page's files against its member batch sources' less the panel drops), the built view is moved aside (F7)
     and nothing is left under its name."""
     W = shared_world()

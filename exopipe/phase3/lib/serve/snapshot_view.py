@@ -124,9 +124,12 @@ before the record existed (no rejudge_samples, or no record among a run's inputs
 runs and re-run the omit stage.
 G-V12 (exopipe_ops 5c49199) a batch without FLUXSCAL_APPLIED.json, or an hour-band it scaled that no longer has status ok and that
 factor (snapshot_fluxscal.band_factors, in place); the files it reads are inputs of the build unit (fluxscal_inputs), so a serve
-stage's require_done (G28) refuses once one changed. The 1-minute elevation floor (b114ff3; R-GREGG-20261112-1MIN-ELEVATION-POSTHOC-
-REPAIR) acts at every site Card 2 acts on (record kinds 'elevation-floor 1min detection', 'elevation-floor member row',
-'elevation-floor panel'; summary key elev1min), re-derived from each batch's detection record and checked against the omit product.
+stage's require_done (G28) refuses once one changed. The exact elevation floor (4dec088f / e282055e; R-GREGG-20261219-ELEVATION-
+EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED; it supersedes the 1-minute repair of b114ff3) acts in every tier at every site Card 2 acts
+on (record kinds 'elevation-floor detection', and for a member row or panel 'elevation-floor', 'card2' or 'card2 + elevation-floor'
+by which removals its frame met; summary key elev_exact), re-derived from each batch's detection record and checked against the
+omit product; the rows the chains removed that it passes are listed in elev_exact_readmit.csv, never re-admitted (a re-chain
+routes them).
 Production details carried for parity, not ruled (spec 'Pending Gregg'): the name-clash rule, the queue order, the survivors
 row of a combined source (its member row of largest |best S/N|), the duplicate batch_members column of production's survivors
 files.
@@ -271,7 +274,9 @@ class KeptProduct:
         self.per = {k: collections.Counter() for k in ('source dropped', 'source re-judged', 'member row dropped',
                                                        'member row re-judged', 'card2 member row dropped', 'panel dropped',
                                                        'card2 panel dropped', 'elevation-floor member row dropped',
-                                                       'elevation-floor panel dropped')}
+                                                       'elevation-floor panel dropped',
+                                                       'card2 + elevation-floor member row dropped',
+                                                       'card2 + elevation-floor panel dropped')}
         self.repoint = {}
         with open(self.path, newline='') as f:
             rd = csv.DictReader(f)
@@ -289,9 +294,10 @@ class KeptProduct:
                 elif kd in ('source dropped', 'source re-judged'):
                     self.per[kd][(r['run'], r['catalog'], r['source_id'], r['note'])] += 1
                 elif kd in ('member row dropped', 'member row re-judged', 'card2 member row dropped',
-                            'elevation-floor member row dropped'):
+                            'elevation-floor member row dropped', 'card2 + elevation-floor member row dropped'):
                     self.per[kd][(r['run'], r['catalog'], r['source_id'], r['cand_id'])] += 1
-                elif kd in ('panel dropped', 'card2 panel dropped', 'elevation-floor panel dropped'):
+                elif kd in ('panel dropped', 'card2 panel dropped', 'elevation-floor panel dropped',
+                            'card2 + elevation-floor panel dropped'):
                     self.per[kd][(r['run'], r['catalog'], r['source_id'], r['stokes'], r['tier'], r['note'])] += 1
                 elif kd in ('source re-pointed', 'source routes'):
                     k = (r['run'], r['catalog'], r['source_id'])
@@ -391,8 +397,8 @@ def build(job):
                                                    names=job['names']))
         # CARD 2 (snapshot_combined_view.py dbc40a6 section 0b), re-derived here from each batch's card2_vleak.csv
         C2 = DO.Card2(RUNS, None, ratio=job['card2_ratio'], name=job['card2_file'])
-        # THE 1-MINUTE ELEVATION FLOOR (snapshot_combined_view.py b114ff3 section 0c), re-derived here from each batch's record
-        EL = DO.Elev1min(RUNS)
+        # THE EXACT ELEVATION FLOOR (snapshot_combined_view.py 4dec088f, EL_MODE 'exact'), re-derived here from each batch's record
+        EL = DO.ElevExact(RUNS)
         # RE-JUDGING: the omit stage's (the chain's route functions cannot run in this build - V_combview review T5)
         REJ = DO.Rejudged.from_csv(os.path.join(K.dir, DO.REJUDGED_FILE), RUNS)
     except DO.OmissionRefusal as e:
@@ -400,7 +406,7 @@ def build(job):
     OM, OMWB = OMIS.OM, OMIS.OMWB
     d_omitted, d_card2, d_elev = OMIS.det, C2.det, EL.det
 
-    def d_pre(d):            # removed before the view: Card 2 or the 1-min elevation floor (production's d_pre, b114ff3)
+    def d_pre(d):            # removed before the view: Card 2 or the elevation floor (production's d_pre)
         return d_card2(d) or d_elev(d)
     c2want = K.summary.get('card2_counts') or {}
     for k_, v_ in (('removed_10s_v_records', C2.n['removed_10s']), ('removed_10s_v_served', C2.n['removed_10s_served']),
@@ -408,13 +414,13 @@ def build(job):
         if c2want.get(k_) != v_:
             raise ViewRefusal('G-V4 Card 2: the batches\' card2_vleak.csv give %s %s, the omit product %s - a file changed since '
                               'the omit stage' % (k_, v_, c2want.get(k_)))
-    elwant = K.summary.get('elev1min_counts') or {}
-    for k_, v_ in (('rows_1min', EL.n['rows_1min']), ('rows_1min_elev_bin_minus1', EL.n['rows_1min_elev_bin_minus1']),
-                   ('below_floor_records', EL.n['removed_1min']), ('below_floor_served', EL.n['removed_1min_served'])):
-        if elwant.get(k_) != v_:
-            raise ViewRefusal('G-V4 1-min elevation floor: the batches\' detection records give %s %s, the omit product %s - a '
-                              'record changed since the omit stage, or the omit product predates the floor (run it again)'
-                              % (k_, v_, elwant.get(k_)))
+    elwant = K.summary.get('elev_exact_counts') or {}
+    elhave = EL.counts(None)
+    for k_ in [x for x in elhave if x != 'removed_from_view']:
+        if elwant.get(k_) != json.loads(json.dumps(elhave[k_])):
+            raise ViewRefusal('G-V4 elevation floor: the batches\' detection records give %s %s, the omit product %s - a '
+                              'record changed since the omit stage, or the omit product predates the exact floor (run it again)'
+                              % (k_, elhave[k_], elwant.get(k_)))
     REC = []
 
     # ---- 1. clusters = served batch identities (production's step 1)
@@ -484,7 +490,7 @@ def build(job):
                 if on_om or on_c2 or on_el:
                     raise ViewRefusal('G-K %s %s: the kept product keeps %s, which the rule removes (%s)'
                                       % (TAG[r], J, d['cand_id'], 'an omitted key' if on_om else
-                                         ('Card 2' if on_c2 else 'the 1-min elevation floor')))
+                                         ('Card 2' if on_c2 else 'the elevation floor')))
                 keep.append(m)
             elif on_om:
                 REC.append(dict(kind='detection', batch=TAG[r], identity=J, cand_id=d['cand_id'], lst=d['lst'], band=okey(d)[1],
@@ -494,12 +500,13 @@ def build(job):
                                 band=okey(d)[1], night=d['date'], stokes=d['stokes'], tier=d['tier'], snr=d['snr']))
                 C2.JC_C2[(r, J, d['cand_id'])] += 1
             elif on_el:
-                REC.append(dict(kind='elevation-floor 1min detection', batch=TAG[r], identity=J, cand_id=d['cand_id'],
+                REC.append(dict(kind=DO.ELEV_KIND, batch=TAG[r], identity=J, cand_id=d['cand_id'],
                                 lst=d['lst'], band=okey(d)[1], night=d['date'], stokes=d['stokes'], tier=d['tier'], snr=d['snr']))
                 C2.JC_C2[(r, J, d['cand_id'])] += 1
+                C2.JC_EL[(r, J, d['cand_id'])] += 1
             else:
                 raise ViewRefusal('G-K %s %s: %s is neither kept by the kept product nor removed by the rule (an omitted key, '
-                                  'Card 2, the 1-min elevation floor)' % (TAG[r], J, d['cand_id']))
+                                  'Card 2, the elevation floor)' % (TAG[r], J, d['cand_id']))
             C2.JC_ALL[(r, J, d['cand_id'])] += 1
         if len(keep) != len(want_k):
             raise ViewRefusal('G-K %s %s: the kept product keeps %d detections the served identity does not hold'
@@ -517,7 +524,7 @@ def build(job):
     del pending
     n_om = sum(1 for x in REC if x['kind'] == 'detection')
     n_c2 = sum(1 for x in REC if x['kind'] == 'card2 detection')
-    n_el = sum(1 for x in REC if x['kind'] == 'elevation-floor 1min detection')
+    n_el = sum(1 for x in REC if x['kind'] == DO.ELEV_KIND)
     n_mixed_c2 = C2.n_mixed()
     log('deep omission: the kept product of %s applied - %d decisions (%d OMIT, %d of them wideband per image), %d of %d served '
         'detections omitted, %d batch identities dropped' % (K.dir, K.n_dec, len(OM) + len(OMWB), len(OMWB), n_om, n_all,
@@ -526,7 +533,7 @@ def build(job):
         % (DO.REJUDGED_FILE, len(REJ.OUT), len(REJ.ROUTES)))
     n_in = sum(len(c) for c in clusters)
     if n_in + n_om + n_c2 + n_el != n_all or n_in != K.n_kept:
-        raise ViewRefusal('G-K omission record %d + Card 2 record %d + 1-min elevation-floor record %d + kept %d != served %d '
+        raise ViewRefusal('G-K omission record %d + Card 2 record %d + elevation-floor record %d + kept %d != served %d '
                           '(kept product %d)' % (n_om, n_c2, n_el, n_in, n_all, K.n_kept))
     keys_in = collections.Counter(dkey(m['_row']) for c in clusters for m in c)
     dup_in = [k for k, n in keys_in.items() if n > 1]
@@ -657,11 +664,12 @@ def build(job):
                                             cand_id=row.get('cand_id', ''), stokes=S, tier=T, band=band))
                             continue
                         c2 = bool(mm and C2.jc_card2(r, mm.group(1), row.get('cand_id', '')))
-                        c2t = T == '10s'     # b114ff3: a 1-min frame's are the elevation floor's (JC_C2 counts both)
-                        c2k = 'card2 member row dropped' if c2t else 'elevation-floor member row dropped'
+                        # 4dec088f: the kind by which removals its frame met (JC_C2 counts both, JC_EL the floor's share)
+                        c2n = C2.jc_kind(r, mm.group(1), row.get('cand_id', ''), 'member row') if c2 else 'card2 member row'
+                        c2k = c2n + ' dropped'
                         agree(c2k, c2, K.take(c2k, mkey), what)
                         if c2:
-                            REC.append(dict(kind='card2 member row' if c2t else 'elevation-floor member row', batch=TAG[r],
+                            REC.append(dict(kind=c2n, batch=TAG[r],
                                             source=row['source_id'], cand_id=row.get('cand_id', ''), stokes=S, tier=T, band=band))
                             continue
                         if k is None:
@@ -742,16 +750,16 @@ def build(job):
                             REC.append(dict(kind='panel', batch=TAG[r], source=row['source_id'], stokes=S, tier=T,
                                             band=pm.group(3), note=fn))
                             continue
-                        # b114ff3: a 1-min panel too, of a frame where every detection is below the elevation floor
-                        c2 = bool(pm and ((S == 'V' and T == '10s') or T == '1min') and C2.JC_C2 and C2.jc_card2(
-                            r, row['identity_id'], '%s_%s_%s_%s_%s_%s_%s' % (pm.group(1), pm.group(2), pm.group(3), S, T,
-                                                                             pm.group(4)[:8], pm.group(4)[8:])))
-                        c2t = T == '10s'
-                        c2k = 'card2 panel dropped' if c2t else 'elevation-floor panel dropped'
+                        # 4dec088f: a panel of any tier, of a frame where every detection is a Card 2 or elevation-floor one
+                        pcand = ('%s_%s_%s_%s_%s_%s_%s' % (pm.group(1), pm.group(2), pm.group(3), S, T, pm.group(4)[:8],
+                                                           pm.group(4)[8:])) if pm else None
+                        c2 = bool(pm and C2.JC_C2 and C2.jc_card2(r, row['identity_id'], pcand))
+                        c2n = C2.jc_kind(r, row['identity_id'], pcand, 'panel') if c2 else 'card2 panel'
+                        c2k = c2n + ' dropped'
                         agree(c2k, c2, K.take(c2k, (r, row['review_dir'], row['source_id'], S, T, fn)),
                               '%s %s' % (row['review_dir'], fn))
                         if c2:
-                            REC.append(dict(kind='card2 panel' if c2t else 'elevation-floor panel', batch=TAG[r],
+                            REC.append(dict(kind=c2n, batch=TAG[r],
                                             source=row['source_id'], stokes=S, tier=T, band=pm.group(3), note=fn))
                             continue
                         n_link_expected += 1
@@ -937,15 +945,13 @@ def build(job):
         ('rejudge', collections.OrderedDict([(k_, rjs.get(k_)) for k_ in (
             'served_sources_reproduced', 'touched', 'still_qualify', 'rejudged_out', 'every_member_removed', 'per_tier_rows_dropped',
             'removed_detections_in_records', 'g3d_removals_sharing_a_group_with_card2')])),
-        # after 'rejudge', as production since fba778e (the view's summary order; test_parity compares it)
-        ('elev1min', collections.OrderedDict([('ruling', DO.ELEV1MIN_RULING), ('rows_1min', EL.n['rows_1min']),
-                                              ('rows_1min_elev_bin_minus1', EL.n['rows_1min_elev_bin_minus1']),
-                                              ('below_floor_records', EL.n['removed_1min']),
-                                              ('below_floor_served', EL.n['removed_1min_served']), ('removed_from_view', n_el)]))])
+        # after 'rejudge', as production since fba778e (the view's summary order; test_parity compares it); 4dec088f: elev_exact
+        ('elev_exact', EL.counts(n_el))])
+    write_csv(os.path.join(PART, DO.ELEV_READMIT_FILE), DO.ELEV_READMIT_COLS, EL.readmit)   # listed, not re-admitted (4dec088f)
     with open(os.path.join(PART, 'combined_view_summary.json'), 'w') as fh:
         json.dump(summ, fh, indent=1, default=str)
     os.rename(PART, OUT)
-    stats = dict(summary=summ, kept_dir=K.dir, kept_applied=dict(kept=n_in, omitted=n_om, card2=n_c2, elev1min=n_el,
+    stats = dict(summary=summ, kept_dir=K.dir, kept_applied=dict(kept=n_in, omitted=n_om, card2=n_c2, elevation=n_el,
                                                                  decisions=K.n_dec,
                                                                  omit_keys=len(OM), omit_wb_image_keys=len(OMWB)),
                  record=dict(omc), page_directories=len(PDETS), stale_best=len(T7_BEST),
