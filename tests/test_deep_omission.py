@@ -2295,7 +2295,100 @@ def test_real_one_lst():
     print(f'    07h on B6H ({n} served detections): {len(port)} decisions identical to production ({time.time() - t0:.0f} s)')
 
 
-TESTS = [test_production_pin, test_drift, test_snapshot, test_tenmin, test_tenmin_append_night, test_tenmin_window_status, test_tenmin_rejudge, test_serve_build, test_serve_build_merge,
+def test_elev_exact_removed():
+    """The snapshot floor's exact elevation (deep_omission.elev_exact_removed, the port of production's
+    snapshot_rejudge.elev_exact_removed at e282055e; R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED) on a
+    synthetic detection record, against production's function on the same record under one IERS table: equal removals, row
+    information, counts and re-admission list. The rows pin the times and the position: a 10-s row judged at its
+    instant_mid_unix 900 s after its file-name ts (below 30 deg there, above at ts) is removed and its twin (above there,
+    below at ts) kept; a 1-min row judged at ts + 30 s (below there, above at its first member's instant 31 s before ts) is
+    removed and its twin kept; a row whose peak position is below 30 deg and whose ra/dec is high is removed (the load
+    position); a row the chain removed ('remove') that the exact elevation passes is listed for re-admission, one it does
+    not pass is not. Refusals, in both: a verdict outside pass/remove, a 10-s instant 1,201 s from ts, a 1-min ts that is
+    not a minute start, a 1-min instant at ts + 120 s, a missing column."""
+    import gzip as _gz
+    import numpy as np
+    from astropy.utils import iers
+    DO = _DO()
+    _prod()
+    if snapshot_chain_fixture.CLV15 not in sys.path:
+        sys.path.append(snapshot_chain_fixture.CLV15)
+    import snapshot_rejudge as SRJ
+    A = DO.astrometry()
+    T0 = 1735880400.0                                   # 2025-01-03T05:00:00Z, a minute start
+    ra, dec = np.meshgrid(np.arange(0.0, 360.0, 0.05), np.arange(-30.0, 80.0, 1.0))
+    ra, dec = ra.ravel(), dec.ravel()
+    e = {k: A.elevation_exact_deg(ra, dec, T0 + k) for k in (-31.0, 0.0, 30.0, 900.0)}
+
+    def pick(m, what):
+        i = np.flatnonzero(m)
+        assert len(i), 'no grid position: ' + what
+        return '%.4f' % ra[i[0]], '%.1f' % dec[i[0]]
+    lo, hi = (lambda x: (x >= 26.0) & (x < 29.98)), (lambda x: (x >= 30.02) & (x < 34.0))
+    P = dict(s10=pick(lo(e[900.0]) & hi(e[0.0]), '10-s below at the instant, above at ts'),
+             s10k=pick(hi(e[900.0]) & lo(e[0.0]), '10-s above at the instant, below at ts'),
+             m1=pick(lo(e[30.0]) & hi(e[-31.0]), '1-min below at ts + 30 s, above at its first member'),
+             m1k=pick(hi(e[30.0]) & lo(e[-31.0]), '1-min above at ts + 30 s, below at its first member'),
+             hi=pick(e[0.0] > 60.0, 'high'), rd=pick((e[0.0] >= 30.05) & (e[0.0] < 33.0), 'above'),
+             low=pick((e[0.0] > 25.0) & (e[0.0] < 29.5) & (e[30.0] < 29.5), 'below at ts and at ts + 30 s'))
+    ts0, ts1 = '20250103_050000', '20250103_050000'
+    hdr = ['det_uid', 'cand_id', 'tier', 'stokes', 'ts', 'ra', 'dec', 'ra_peak', 'dec_peak', 'served', 'instant_mid_unix',
+           'elevation_deg', 'elev_bin', 'gate_elevation']
+
+    def row(uid, tier, st, pos, served, imid, gate, peak=None, ts=ts0):
+        rd_ = peak or pos
+        return [uid, 'C_' + uid, tier, st, ts, *pos, *(rd_ if peak else ('', '')), served, repr(imid), '31.0',
+                '-1' if tier == '1min' else '2', gate]
+    good = [row('u10', '10s', 'I', P['s10'], '1', T0 + 900.0, 'pass'),
+            row('u10k', '10s', 'V', P['s10k'], '1', T0 + 900.0, 'pass'),
+            row('u1m', '1min', 'I', P['m1'], '1', T0 - 31.0, 'pass', ts=ts1),
+            row('u1mk', '1min', 'V', P['m1k'], '0', T0 - 31.0, 'pass', ts=ts1),
+            row('upk', '10s', 'I', P['hi'], '1', T0, 'pass', peak=P['low']),        # the load position is the peak
+            row('uhi', '10s', 'I', P['hi'], '0', T0, 'pass'),
+            row('urd', '10s', 'I', P['rd'], '0', T0, 'remove'),
+            row('urk', '1min', 'I', P['low'], '0', T0 + 5.0, 'remove', ts=ts1)]
+
+    def run_dir(name, rows, cols=hdr):
+        d = os.path.join(SCRATCH, 'elev_exact', name)
+        os.makedirs(d, exist_ok=True)
+        with _gz.open(os.path.join(d, 'detection_record.csv.gz'), 'wt', newline='') as f:
+            w = csv.writer(f)
+            w.writerow(cols)
+            w.writerows([[x for c, x in zip(hdr, r) if c in cols] for r in rows])
+        return d
+
+    def both(d):
+        out = []
+        for fn in (DO.elev_exact_removed, SRJ.elev_exact_removed):
+            with iers.earth_orientation_table.set(iers.IERS_B.open()):
+                try:
+                    out.append(fn(d))
+                except Exception as x:          # noqa: BLE001 (a refusal of either is compared below)
+                    out.append(x)
+        return out
+    port, prod = both(run_dir('good', good))
+    assert not isinstance(port, Exception) and not isinstance(prod, Exception), (port, prod)
+    rem, info, n, readmit = port
+    assert rem == prod[0] and info == prod[1] and readmit == prod[3] and n.get('floor_deg') == 30.0 \
+        and {k: v for k, v in n.items() if k != 'floor_deg'} == dict(prod[2]), (port, prod)     # the port records its floor
+    assert rem == {'u10', 'u1m', 'upk'}, (rem, P)
+    assert set(readmit) == {'urd'} and readmit['urd'][:3] == ('10s', 'I', '0'), readmit
+    assert (n['removed'], n['removed_served'], n['removed_served_10s_I'], n['removed_served_1min_I'], n['chain_floor_removed'],
+            n['readmit_candidates'], n['rows_10s_instant_more_than_40s_from_ts'], n['rows_1min_instant_before_ts']) == \
+        (3, 3, 2, 1, 2, 1, 2, 2), dict(n)
+    assert info['upk'][1:3] == P['low'], info['upk']
+    bad = [('vocabulary', [r[:-1] + ['fail'] if r[0] == 'urd' else r for r in good], hdr),
+           ('10-s bound', good + [row('ub', '10s', 'I', P['hi'], '0', T0 + 1201.0, 'pass')], hdr),
+           ('1-min ts', good + [row('ub', '1min', 'I', P['hi'], '0', T0 + 10.0, 'pass', ts='20250103_050010')], hdr),
+           ('1-min bound', good + [row('ub', '1min', 'I', P['hi'], '0', T0 + 120.0, 'pass', ts=ts1)], hdr),
+           ('column', good, [c for c in hdr if c != 'instant_mid_unix'])]
+    for what, rows_, cols in bad:
+        port, prod = both(run_dir(what.replace(' ', '_'), rows_, cols))
+        assert isinstance(port, Exception) and 'G8 elevation floor' in str(port) and isinstance(prod, RuntimeError) \
+            and 'REFUSED' in str(prod), (what, port, prod)
+
+
+TESTS = [test_production_pin, test_drift, test_elev_exact_removed, test_snapshot, test_tenmin, test_tenmin_append_night, test_tenmin_window_status, test_tenmin_rejudge, test_serve_build, test_serve_build_merge,
          test_gates, test_content,
          test_kept_product, test_stage, test_refusals_override, test_pending_values, test_production_bugs_pinned,
          test_injected_record, test_record_one_version, test_real_one_lst]

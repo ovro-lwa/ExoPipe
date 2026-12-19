@@ -741,6 +741,8 @@ def flux_scale_failed(lst, date, band):
     return "degenerate-flatDC qa3_scale 5" if date == "2025-04-07" else ""
 '''
 STUB_GATE_INPUTS = 'exec(compile(open("/lustre/gh/main/exopipe_ops/gate_inputs.py").read(), "gate_inputs_real", "exec"))\n'
+STUB_FRAME_TIMES = ('exec(compile(open("/lustre/gh/main/exopipe_ops/sublst_frame_times.py").read(), "sublst_frame_times_real", '
+                    '"exec"))\n')      # the 10-minute floor's window times (tier_sublst.window_exact_elevations): the live reader
 STUB_MEMGATE = '#!/bin/bash\necho "$(date -u) MEM-GATE $3: pass on $(hostname -s) (stub, need $1)"\nexit 0\n'
 SNAP_STUBS = {
     'clv15/phase3_snapshot_tiecache.py': 'def _errmodel():\n    return "stat0.42floor5_newmodel"\n',
@@ -916,6 +918,7 @@ def build_stubs():
         os.makedirs(f'{st}/{d}', exist_ok=True)
     open(f'{st}/clv15/phase3_tier_rules.py', 'w').write(STUB_TIER_RULES)
     open(f'{st}/exopipe_ops/gate_inputs.py', 'w').write(STUB_GATE_INPUTS)
+    open(f'{st}/exopipe_ops/sublst_frame_times.py', 'w').write(STUB_FRAME_TIMES)
     open(f'{st}/exopipe_ops/node_mem_gate.sh', 'w').write(STUB_MEMGATE)
     from exopipe.phase3.lib.catalog import tier_sublst as S
     open(f'{st}/exopipe_ops/sublst_catalogs.sh', 'w').write('#!/bin/bash\n  FITPOS_K="%s"\n' % ' '.join(S.k_arg()))
