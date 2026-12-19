@@ -436,9 +436,9 @@ def test_a_keyed_run_never_repoints_a_path():
     for form in (rb, deep, sub):
         for s in (['--set', "search.STAGES=('preflight', 'detect', 'publish')"],
                   ['--set', "search_sublst.STAGES=('preflight', 'detect', 'publish')"], ['--set', 'search_fit.ON=False']):
-            rc, txt = run(form + common + s)
+            rc, txt = run(form + common + s, ledger=led)        # the 10-minute step's --ruling-for: the scratch ledger
             assert rc == 2 and 'weaken a gate' in txt and 'RAN' not in txt, (form, s, rc, txt[-600:])
-        rc, txt = run(form + common + ['--set', 'runner.POLL_S=5'])
+        rc, txt = run(form + common + ['--set', 'runner.POLL_S=5'], ledger=led)
         assert rc == 0 and 'RAN' in txt and 'RAN None' not in txt, (form, rc, txt[-600:])
     # --out: a keyed run's records go where the chain's step writes them (its default) or into scratch, never into another
     # directory of the roots its key opens (here the cell tree)
