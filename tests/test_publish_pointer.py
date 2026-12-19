@@ -308,6 +308,24 @@ def test_retention():
             vs[5].vid: 'keep', building.vid: 'keep', dead.vid: 'retire'}
     check('retention (keep 2): the pointer\'s, the newest 2, a held one, a linked one and one being built kept; older ones and '
           'an abandoned build retired', {k: a for k, (a, _) in rows.items()} == want, rows)
+    # a hold of a named kind whose holder no longer runs (a crashed deep conform check: versions.hold(kind=)) keeps
+    # nothing and is named in the retire reason; one without a kind is not named (as before)
+    os.makedirs(vs[3].path('holds'), exist_ok=True)
+    gone_k, gone_n = vs[3].path('holds/crashed_check.json'), vs[3].path('holds/crashed_plain.json')
+    versions._atomic_json(gone_k, dict(versions.me('a check'), start='0', kind='deep-conform-check'), place=False)
+    versions._atomic_json(gone_n, dict(versions.me('a reader'), start='0'), place=False)
+    rg = {v.vid: (act, why) for v, act, why in versions.retention(U, keep=2)}
+    os.remove(gone_k)
+    os.remove(gone_n)
+    check('retention: a hold of a named kind whose holder no longer runs keeps nothing and is named (its kind, its '
+          'file) in the retire reason; a dead hold without a kind is not named',
+          rg[vs[3].vid][0] == 'retire' and '1 hold(s) whose holder no longer runs' in rg[vs[3].vid][1]
+          and f'deep-conform-check pid {os.getpid()}' in rg[vs[3].vid][1] and gone_k in rg[vs[3].vid][1]
+          and gone_n not in rg[vs[3].vid][1] and {k: a for k, (a, _) in rg.items()} == want, rg[vs[3].vid])
+    with versions.hold(U, note='a kind', kind='deep-conform-check'):
+        hk = [h.get('kind') for _p, h in versions.served(U).holds()]
+    check('versions.hold(kind=) writes the kind in its hold, and removes the hold after', hk == ['deep-conform-check']
+          and not versions.served(U).holds(), hk)
     real_adopted = versions._is_adopted
     versions._is_adopted = lambda v: v.vid == vs[2].vid          # stands in for an adopted legacy run
     try:

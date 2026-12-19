@@ -56,7 +56,10 @@ excluded, noise) every catalog row of the frame (the pulsar stage's restored row
 (elevation floor, Jupiter track, table, row line) the catalog row the final backs (match), at the catalog level
 (duplicate, excluded) that row - into master_catalog_removed.csv with production's words for the first rule in
 production's order (JUDGE_AGAIN_ORDER; removal_reason: the declared templates of tests_per_instant), each decision
-listed in JUDGE_AGAIN_REPORT (level, rule, cell, night, Stokes, cand_id, position, the check's words, the attempt).
+listed in JUDGE_AGAIN_REPORT (level, rule, cell, night, Stokes, cand_id, position, the check's words, the attempt,
+and the row's SERVED STATE: in the served run's catalog or removed rows, its selections, its sources and their
+survivors - SERVED_COLS; the served run is the version the deep run's pointer names when the chain writes its work
+directory, served_run; none, and the words why, for a run written in place or a scratch pass).
 A row removed so leaves its 'unbacked' finding too (production's backing test comes after its rules). Every other
 finding stays one and refuses: direction (b) (a lifted exclusion among them), 'record', the size / axis rule's and
 production's fixed steps (the adopted nights' search applied the rule itself), 'frame', 'unbacked', 'unpublished',
@@ -105,8 +108,25 @@ MODES = ('check', 'remove')                       # catalog_conform.MODE
 CHECK_REPORT = 'conform_check.csv'                # every finding of a refused check
 CHECK_COLS = ['direction', 'rule', 'lst', 'scope', 'stokes', 'date', 'pix_x', 'pix_y', 'ra', 'dec', 'cand_id', 'words']
 JUDGE_AGAIN_REPORT = 'conform_judged_again.csv'   # option B: every removal a passing check made on an adopted night
+# the SERVED STATE of each removal (OPTB_CATALOG_PLAN 2b and item 4, T3): the run the pass replaces, as served - its
+# version's directory (served_run), or 'none (<why>)'; the row's place in it: a row of master_catalog.csv ('catalog'),
+# of master_catalog_removed.csv ('removed', with its served_removal_reason), or neither ('absent'); the selections
+# holding it (selected_<key>.csv, SERVED_SELECTED); the sources it is a member of (<catalog>/<band>:<source_id>, from
+# each SERVED_SOURCE_DIRS directory's <band>_source_members.csv) and those of them that survive (<band>_sources_
+# survivors.csv; <catalog>/<band>:<source_id>=<identity_id>). Read by served_state; a judgment with no row:
+# served_run only.
+SERVED_COLS = ['served_run', 'served_row', 'served_removal_reason', 'served_selected', 'served_sources',
+               'served_survivors']
+SERVED_SELECTED = ('all', 'V_sb', 'V_wb', 'I_sb', 'I_wb')                  # selected_<key>.csv; 'all' required
+# (catalog, directory, required): the main catalogs (the sb and wb pages' sources), the multiples views, and the forced
+# sets the served deep pages show (pages.PAGE_SETS['deep'])
+SERVED_SOURCE_DIRS = (('V', 'source_catalogs_V', True), ('I', 'source_catalogs_I', True),
+                      ('V_multi', 'views/source_catalogs_V_multi', False),
+                      ('I_multi', 'views/source_catalogs_I_multi', False),
+                      ('V_fsb', 'source_catalogs_V_fsb', False), ('V_fwb', 'source_catalogs_V_fwb', False),
+                      ('I_fsb', 'source_catalogs_I_fsb', False), ('I_fwb', 'source_catalogs_I_fwb', False))
 JUDGE_AGAIN_COLS = ['level', 'rule', 'lst', 'scope', 'stokes', 'date', 'cand_id', 'ra', 'dec', 'removal_reason',
-                    'words', 'attempt']
+                    'words', 'attempt'] + SERVED_COLS
 PULSAR_RECORD = 'pulsar_stage.csv'                # every catalog row the pulsar stage restored or removed
 PULSAR_RECORD_COLS = ['action', 'lst', 'scope', 'stokes', 'date', 'pix_x', 'pix_y', 'ra', 'dec', 'cand_id', 'words']
 PULSAR_GROUPS = 'pulsar_groups.csv'               # every group the stage judged
@@ -215,6 +235,126 @@ def _headerless(p):
         return []
     with open(p, newline='') as fh:
         return [r for r in csv.reader(fh) if r]
+
+
+def _column(path, names):
+    """{name: [values]} of the columns ``names`` of a CSV file, read row by row (the served catalogs hold some 150,000
+    rows of 60 columns: only the columns asked for are kept). REFUSES a file without one of them."""
+    with open(path, newline='') as fh:
+        rd = csv.reader(fh)
+        hdr = next(rd, [])
+        miss = [n for n in names if n not in hdr]
+        if miss:
+            raise Refused(f'served state: {path} has no column {miss} (columns {hdr[:6]}...)')
+        ix = [hdr.index(n) for n in names]
+        out = {n: [] for n in names}
+        for r in rd:
+            for n, i in zip(names, ix):
+                out[n].append(r[i] if i < len(r) else '')
+    return out
+
+
+def served_state(served, cand_ids):
+    """{cand_id: the SERVED_COLS values but served_run} of ``cand_ids`` in the served run directory ``served``
+    (SERVED_COLS' comment). REFUSES a served run without master_catalog.csv, master_catalog_removed.csv or
+    selected_all.csv, without a <band>_source_members.csv in a required SERVED_SOURCE_DIRS directory, or with a members
+    file whose survivors file is missing; an optional directory absent is no source of it."""
+    import glob
+    want = set(cand_ids)
+    for name in ('master_catalog.csv', 'master_catalog_removed.csv', 'selected_all.csv'):
+        if not os.path.isfile(os.path.join(served, name)):
+            raise Refused(f'served state: the served run {served} holds no {name}')
+    kept = want & set(_column(os.path.join(served, 'master_catalog.csv'), ['cand_id'])['cand_id'])
+    r = _column(os.path.join(served, 'master_catalog_removed.csv'), ['cand_id', 'removal_reason'])
+    gone = {}
+    for c, why in zip(r['cand_id'], r['removal_reason']):
+        if c in want:
+            gone.setdefault(c, []).append(why)
+    sel = collections.defaultdict(list)
+    for k in SERVED_SELECTED:
+        p = os.path.join(served, f'selected_{k}.csv')
+        if os.path.isfile(p):
+            for c in want & set(_column(p, ['cand_id'])['cand_id']):
+                sel[c].append(k)
+    src, surv = collections.defaultdict(list), collections.defaultdict(list)
+    for cat, sub, required in SERVED_SOURCE_DIRS:
+        members = sorted(glob.glob(os.path.join(served, sub, '*_source_members.csv')))
+        if not members and required:
+            raise Refused(f'served state: the served run {served} holds no {sub}/<band>_source_members.csv')
+        for m in members:
+            band = os.path.basename(m)[:-len('_source_members.csv')]
+            sp = os.path.join(served, sub, f'{band}_sources_survivors.csv')
+            if not os.path.isfile(sp):
+                raise Refused(f'served state: {m} has no survivors file {sp}')
+            x = _column(m, ['source_id', 'cand_id'])
+            y = _column(sp, ['source_id', 'identity_id'])
+            ident = dict(zip(y['source_id'], y['identity_id']))
+            for sid, c in zip(x['source_id'], x['cand_id']):
+                if c in want:
+                    src[c].append(f'{cat}/{band}:{sid}')
+                    if sid in ident:
+                        surv[c].append(f'{cat}/{band}:{sid}={ident[sid]}')
+    def place(c):
+        return '+'.join((['catalog'] if c in kept else []) + (['removed'] if c in gone else [])) or 'absent'
+    return {c: dict(served_row=place(c), served_removal_reason=' | '.join(gone.get(c, [])),
+                    served_selected=';'.join(sel.get(c, [])), served_sources=';'.join(sorted(set(src.get(c, [])))),
+                    served_survivors=';'.join(sorted(set(surv.get(c, []))))) for c in sorted(want)}
+
+
+def with_served(rows, served=None, why='no served run given'):
+    """The JUDGE_AGAIN_REPORT ``rows`` with their SERVED_COLS: from the served run directory ``served`` (served_state),
+    or, with none, served_run 'none (<why>)' and the other columns empty. No rows: none (the served run not read)."""
+    if not rows:
+        return []
+    if served is None:
+        return [dict(r, served_run=f'none ({why})', **dict.fromkeys(SERVED_COLS[1:], '')) for r in rows]
+    st = served_state(served, {r['cand_id'] for r in rows if r['cand_id']})
+    return [dict(r, served_run=served, **(st[r['cand_id']] if r['cand_id'] else dict.fromkeys(SERVED_COLS[1:], '')))
+            for r in rows]
+
+
+def served_mismatch(report, served):
+    """The words why the JUDGE_AGAIN_REPORT ``report`` is not of the served run ``served`` (the chain's: the directory
+    it held, or 'none (<why>)'): a line with another served_run, or a report without the column; None when every line
+    is."""
+    rows = _rows(report)
+    other = sorted({str(x.get('served_run')) for x in rows} - {served})
+    if other:
+        return f'{report}: the served state of {other[:3]}, not of the served run {served}'
+    return None
+
+
+def served_run(U, label, cfg=None):
+    """(the served run directory, None) or (None, why) of the deep run a chain at ``U`` writes: the version the deep
+    run's pointer paths.TRANSIENTS_ROOT/Run_<label> names (versions.served) when U is that pointer's work directory (the
+    pass writes the work directory, its served version stays sealed; the chain reads it under versions.hold); None
+    otherwise - a run written in place (its served state is the run the pass rewrites) or any other directory (a
+    scratch pass)."""
+    from exopipe.phase3.lib.serve import versions as V
+    cfg = cfg or CFG
+    P = os.path.join(cfg.paths.TRANSIENTS_ROOT, f'Run_{label}')
+    if V.is_pointer(P):
+        if os.path.realpath(V.work_path(P)) == os.path.realpath(U):
+            return V.served(P).run, None
+        return None, f'{U} is not the work directory {V.work_path(P)} of the served run {P}'
+    if os.path.lexists(P) and os.path.realpath(P) == os.path.realpath(U):
+        return None, f'{P} is not a versioned run: written in place, its served state is the run this pass rewrites'
+    return None, f'{U} is not the served deep run {P} or its work directory'
+
+
+def unserved_refusal(label, why, cfg=None):
+    """The words of the refusal of a check pass with no served version (``why``: served_run's or the command line's)
+    once the deep run paths.TRANSIENTS_ROOT/Run_<label> is a versioned run (a pointer: after the convert); None while it
+    is not. 'none (<why>)' is accepted only before the convert: a run written in place, a scratch pass. After it, a pass
+    writes the pointer's work directory and reads the version it serves (served_run). The chain refuses before the
+    check; the check refuses it too (its command line given 'none: <why>')."""
+    from exopipe.phase3.lib.serve import versions as V
+    cfg = cfg or CFG
+    P = os.path.join(cfg.paths.TRANSIENTS_ROOT, f'Run_{label}')
+    if V.is_pointer(P):
+        return (f'{P} is a versioned run: a check pass with no served version is refused ({why}); a pass writes its '
+                f'work directory {V.work_path(P)} and reads the version the pointer serves')
+    return None
 
 
 def _write(path, cols, rows):
@@ -946,12 +1086,13 @@ def pulsars(U, manifest, label, catalog_dir=None, out=print, evidence=None, nigh
 # ---------------------------------------------------------------------------------------------------------------------
 
 def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_record=None, pulsar_removed=None,
-          left_out=None):
+          left_out=None, served=None, served_why='no served run given'):
     """The check (module docstring). Returns its counts; REFUSES (exit 2) on any finding. ``pulsar_record`` /
     ``pulsar_removed``: the pulsar stage's recorded copies (the chain passes them; default <catalog dir>/PULSAR_*).
     ``left_out``: a night pass's LEFT_OUT_ATTEMPTS (read_left_out) - every published attempt of the hour is judged,
     viewed or left out: a left-out attempt's refusal rows of the night as a viewed attempt's (judge_refusals; its rules
-    record as every attempt's)."""
+    record as every attempt's). ``served``: the served run directory whose state JUDGE_AGAIN_REPORT gives each removal
+    (with_served; the chain's served_run), or None with ``served_why``."""
     D = _deps()
     G, PCT, excluded = D['G'], D['PCT'], D['excluded']
     c, sd = CFG.catalog_conform, CFG.search_detect
@@ -1275,6 +1416,16 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
     removed = _rows(pulsar_removed)
     if len(removed) != len(p_removed):
         raise Refused(f'conform check: {pulsar_removed} holds {len(removed)} rows, the pulsar stage\'s record {len(p_removed)}')
+    try:                                # before any output: a served run it cannot read refuses, nothing published;
+        if served is None:              # so does none once the deep run is a versioned run (unserved_refusal)
+            bad = unserved_refusal(label, served_why)
+            if bad:
+                raise Refused(f'conform check: {bad}')
+        judged_rep = with_served(judged_rep, served, served_why)
+    except Refused:
+        if os.path.exists(jp):
+            os.remove(jp)               # no earlier pass's removals reported
+        raise
     shutil.copy(merged or src, os.path.join(CD, 'master_catalog_asrun.csv'))
     ocols = cols + ['fp_prediction', 'size_beams', 'size_flag', 'axis_norm', 'axis_flag', 'conform_note']
     _write(src, ocols, kept)
@@ -1286,7 +1437,7 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
           f'CONFORM_AXIS_UNDER_RULE=second_gate) as the second gate removed {len(second)}'
           if szr['rule'] == 'envelope' and SZ.conform_axis_step(szr) else '')
     ja = (f'; the judge-again removed {len(judged)} on adopted nights ({len(judged_rep)} decisions in '
-          f'{JUDGE_AGAIN_REPORT})' if judged_rep else '')
+          f'{JUDGE_AGAIN_REPORT}, their served state from {judged_rep[0]["served_run"]})' if judged_rep else '')
     by = [w for w, n in (('the judge-again', judged_rep), ('the second gate', second)) if n]
     out(f'conform check: {len(raw)} rows, every removal rule re-evaluated in both directions ({n_ledger} ledger rows, '
         f'{len(atts)} attempts' + (f'; the refusal rows of the night of {len(left)} left-out attempts' if left else '')
@@ -1295,7 +1446,19 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
         + f' -> {len(kept)} conformant (the pulsar stage restored {len(p_restored)}, removed {len(p_removed)}{sg}{ja})',
         flush=True)
     return dict(raw=len(raw), kept=len(kept), ledger=n_ledger, attempts=len(atts), second_gate=len(second),
-                judged_again=len(judged), left_out=len(left))
+                judged_again=len(judged), left_out=len(left),
+                served_run=served if served is not None else f'none ({served_why})')
+
+
+def served_arg(sv):
+    """(served run directory, None) or (None, why) of the check's command-line served argument: an existing absolute
+    directory, or 'none: <why>' (the chain's, CC.served_run). REFUSES (exit) anything else."""
+    if sv.startswith('none:'):
+        return None, sv[len('none:'):].strip()
+    if not (os.path.isabs(sv) and os.path.isdir(sv)):
+        raise SystemExit(f'conform_check check: the served run {sv!r} is not an existing absolute directory or '
+                         f'"none: <why>"')
+    return sv, None
 
 
 def main(argv=None):
@@ -1303,10 +1466,11 @@ def main(argv=None):
     opt = [a for a in argv if a.startswith('--left-out=')]
     argv = [a for a in argv if not a.startswith('--left-out=')]
     if not ((len(argv) in (4, 6) and argv[0] == 'pulsars' and not opt)
-            or (len(argv) in (5, 7) and argv[0] == 'check' and len(opt) <= 1)):
+            or (len(argv) in (5, 7, 8) and argv[0] == 'check' and len(opt) <= 1)):
         raise SystemExit('usage: conform_check pulsars <run dir> <merged attempts> <label> [<frozen evidence> <night>] | '
                          'check <run dir> <merged attempts> <label> <merged catalogue> [<pulsar record> '
-                         '<pulsar removed>] [--left-out=<a night pass\'s LEFT_OUT_ATTEMPTS>]')
+                         '<pulsar removed> [<served run directory> | "none: <why>"]] '
+                         '[--left-out=<a night pass\'s LEFT_OUT_ATTEMPTS>]')
     from exopipe.phase3.core import env
     env.legacy()
     n = apply_forwarded(os.environ.get(OVERRIDES_ENV, ''))
@@ -1315,9 +1479,10 @@ def main(argv=None):
     if argv[0] == 'pulsars':
         pulsars(argv[1], argv[2], argv[3], evidence=argv[4] if len(argv) == 6 else None, night=argv[5] if len(argv) == 6 else None)
     else:
-        check(argv[1], argv[2], argv[3], merged=argv[4], pulsar_record=argv[5] if len(argv) == 7 else None,
-              pulsar_removed=argv[6] if len(argv) == 7 else None,
-              left_out=opt[0][len('--left-out='):] if opt else None)
+        served, why = served_arg(argv[7] if len(argv) == 8 else 'none: not given')
+        check(argv[1], argv[2], argv[3], merged=argv[4], pulsar_record=argv[5] if len(argv) >= 7 else None,
+              pulsar_removed=argv[6] if len(argv) >= 7 else None,
+              left_out=opt[0][len('--left-out='):] if opt else None, served=served, served_why=why)
 
 
 if __name__ == '__main__':

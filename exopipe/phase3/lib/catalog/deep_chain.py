@@ -26,6 +26,7 @@ here, the modules are called IN PLACE unchanged, DESIGN 11.1):
 - every in-place module runs through core.legacy.run (site interpreter catalog.DEEP_PYTHON, inherited P3_* cleared, parity
   guard in the child, child code fingerprint in the unit record) with the stage's environment set explicitly.
 """
+import contextlib
 import csv
 import fnmatch
 import hashlib
@@ -43,6 +44,8 @@ from exopipe.phase3.lib.catalog import deep_binding, deep_ported, deep_records
 
 _PKG_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
 CHECK_MODULE = 'exopipe.phase3.lib.catalog.conform_check'   # B-02 steps 2 and 4 (catalog_conform.MODE 'check')
+CHECK_HOLD_NOTE = 'deep conform check: the served state'     # the note and kind of the check's hold of the served
+CHECK_HOLD_KIND = 'deep-conform-check'                       # version (versions.hold; retention names a dead one)
 ENV_PREFIXES = ('P3S', 'FORK_', 'BDSF_')   # module switches blanked in the child unless the stage sets them (core.legacy.run
                                            # also clears runner.CHILD_ENV_CLEAR_PREFIXES; BDSF_ is not among those)
 CACHES = ('frame_times.csv', 'frame_beam_ratio.csv', 'frame_beam_bmaj.csv', 'fit_positions_cache.csv', 'stale_attempts.csv')
@@ -130,6 +133,17 @@ def ops_root(cfg):
 def python_for(cfg):
     """The interpreter of the in-place calls: the site PYTHON key catalog.DEEP_PYTHON (refuses when absent)."""
     return legacy.interpreter(cfg.catalog.DEEP_PYTHON)
+
+
+def leftover_check_holds(P):
+    """[(hold file, holder)] of the version the deep run's pointer ``P`` serves that a conform check took (its kind
+    CHECK_HOLD_KIND) and whose holder no longer runs (versions.alive: its pid with its start time on this host, its
+    lease on another): the leftovers of a crashed check (a hold is removed on every other exit: versions.hold's
+    finally, SIGTERM a KeyboardInterrupt in the CLI). retire() does not count them and names them in a retire reason;
+    the chain names them in the unit and removes them before it holds the version again."""
+    from exopipe.phase3.lib.serve import versions as V
+    v = V.served(P)
+    return [(p, h) for p, h in v.holds() if h.get('kind') == CHECK_HOLD_KIND and not V.alive(h)] if v else []
 
 
 def _rows_n(path):
@@ -1132,10 +1146,33 @@ class DeepRun:
             self.ensure_master(u, pred, 'conform')
             d = self.stage_dir(u, 'conform')
             if mode == 'check':
-                rc, tail, hits = self.call(u, CHECK_MODULE, ['check', self.U, man, self.label, merge_copy, pc[CC.PULSAR_RECORD],
-                                                             pc[CC.PULSAR_REMOVED]]
-                                           + ([f'--left-out={left}'] if left else []),
-                                           self.env(parent_dir=par), self.log, keep=('conform check:', 'REFUSED'), module=True)
+                # the served state of each judge-again removal: the version the deep run's pointer names, held for the
+                # check (retire() never deletes a held version) when this chain writes that pointer's work directory
+                # (CC.served_run); else none, and why - refused once the deep run is a versioned run
+                # (CC.unserved_refusal: 'none' is accepted only before the convert)
+                served, why = CC.served_run(self.U, self.label, c)
+                bad = None if served else CC.unserved_refusal(self.label, why, c)
+                if bad:
+                    u.refuse(f'{bad} - REFUSING')
+                P = os.path.join(c.paths.TRANSIENTS_ROOT, f'Run_{self.label}')
+                gone = leftover_check_holds(P) if served else []
+                if gone:                     # a crashed check's holds: named in the unit, removed
+                    u.meta['leftover_holds'] = [dict(file=p_, pid=h.get('pid'), host=h.get('host'), utc=h.get('utc'))
+                                                for p_, h in gone]
+                    for p_, _h in gone:
+                        with contextlib.suppress(FileNotFoundError):
+                            os.unlink(p_)
+                    self.say(f'removed {len(gone)} hold(s) of a crashed conform check on {served}: ' + ', '.join(
+                        f'pid {h.get("pid")} on {h.get("host")} ({h.get("utc")})' for _p, h in gone[:3]))
+                from exopipe.phase3.lib.serve import versions as _versions
+                with (_versions.hold(P, note=CHECK_HOLD_NOTE, kind=CHECK_HOLD_KIND) if served
+                      else contextlib.nullcontext(f'none: {why}')) as sv:
+                    u.meta['served_run'] = sv if served else f'none ({why})'
+                    rc, tail, hits = self.call(u, CHECK_MODULE, ['check', self.U, man, self.label, merge_copy,
+                                                                 pc[CC.PULSAR_RECORD], pc[CC.PULSAR_REMOVED], sv]
+                                               + ([f'--left-out={left}'] if left else []),
+                                               self.env(parent_dir=par), self.log, keep=('conform check:', 'REFUSED'),
+                                               module=True)
                 rep = os.path.join(self.U, CC.CHECK_REPORT)
                 if rc != 0:
                     if os.path.exists(rep):
@@ -1160,6 +1197,9 @@ class DeepRun:
                 jp = os.path.join(self.U, CC.JUDGE_AGAIN_REPORT)
                 if not os.path.exists(jp):
                     u.refuse(f'the conform check passed without its {CC.JUDGE_AGAIN_REPORT} - REFUSING')
+                other = CC.served_mismatch(jp, u.meta['served_run'])   # each line's served state: the run held
+                if other:
+                    u.refuse(f'{other} - REFUSING')
                 u.meta['judged_again'] = self.copy(u, jp, d)
             self.write_stage_json(d, merge_copy=merge_copy, parent_dir=par, mode=mode,
                                   elev_epoch=c.catalog_conform.DEEP_ELEV_EPOCH if mode == 'check' else 'mid-hour')
