@@ -399,9 +399,10 @@ def rebase_chain(cell, stokes, reg_out, label):
     base's image-row nights must all be adopted nights of the Stokes and no appended night an adopted one. The chain's steps are the register's attempts
     that carry the same adoption.json and whose night sets lie strictly between the base's and the current one's (both
     included at the top): in register order each must strictly contain the one before (a step that published the same
-    nights again - a redo - takes the later one's place); attempts of other lines (a step rolled back and re-run) are
-    skipped when their nights are not all in the current attempt, and two lines both inside it refuse (the order of their
-    nights cannot be told). Returns {register, register_out, current, current_tag, base, overlay, adoption_sha1, groups:
+    nights again - a redo, e.g. a rebase published into this register - takes the earlier one's place); attempts of other
+    lines are skipped when their nights are not all in the current attempt; inside it, a step with fewer nights than the one
+    registered before it (rolled back and re-run) or two steps neither of which contains the other refuse (which attempt
+    each step extended cannot be told). Returns {register, register_out, current, current_tag, base, overlay, adoption_sha1, groups:
     [[nights of each step, in order]], chain: [the step attempts]}. Refuses (record.Refusal) when it cannot be read as one
     line; record.NoInput when the current attempt is the base's adoption with nothing appended. Read only."""
     from exopipe.phase3.core.record import NoInput, Refusal
@@ -460,6 +461,10 @@ def rebase_chain(cell, stokes, reg_out, label):
         if line and n == line[-1][0]:
             line[-1] = (n, a)
             continue
+        if line and n < line[-1][0]:
+            raise Refusal(f'{cell} {stokes}: {os.path.basename(a)} holds fewer nights than {os.path.basename(line[-1][1])} '
+                          f'registered before it (without {sorted(line[-1][0] - n)[:3]}: a step rolled back and re-run) - '
+                          f'which attempt each later one extended cannot be told; REFUSING')
         if line and not line[-1][0] < n:
             raise Refusal(f'{cell} {stokes}: {os.path.basename(line[-1][1])} and {os.path.basename(a)} both hold nights of the '
                           f'current attempt and neither contains the other ({sorted(line[-1][0] - n)[:3]} / '
@@ -496,6 +501,24 @@ def rebase_base_refusal(b, item, ctx):
         return f'its overlay is not the planned {rb["overlay"]} as adopted: {why or ov}'
     if RR.file_sha1(os.path.join(ov, RR.ADOPTION_RECORD)) != rb['adoption_sha1']:
         return f'{ov}/{RR.ADOPTION_RECORD} is not the adoption.json the chain carries (sha1 {rb["adoption_sha1"]})'
+    return None
+
+
+def base_superseded_refusal(b, item, ctx, f):
+    """preflight's superseded check of an append's base ``b``: the refusal's words when the register of --out names another
+    attempt as current (the last register row, production's rule), else None. The one exemption: the first step of a rebase
+    (item.rebase, item.step 0), whose base the chain register supersedes by construction, takes rebase_base_refusal in its
+    place - an exact match only, recorded as a gate in f['gates']."""
+    if item.rebase is not None and item.step == 0:
+        why = rebase_base_refusal(b, item, ctx)
+        f['gates'].append(('REBASE the adopted base the chain register supersedes', why is None,
+                           why or f'{os.path.basename(b)}, superseded by the planned {item.rebase["current"]}'))
+        return f'{item.cell} {item.stokes}: --rebase-adopted: {why} - REFUSING' if why else None
+    sup = superseded_by(b, item.cell, item.stokes, ctx['out']) if item.base != 'published' else None
+    if sup:                                   # the register's current attempt is another one: an append to this one
+        return (f'{b} is superseded: the current published attempt of {item.cell} {item.stokes} is {sup} (the last register '
+                f'row, production\'s rule - a drop patch <UTC>stdrop is registered after the attempt it patched) - extending it '
+                f'would bring back what the later attempt removed; extend the current one')
     return None
 
 
@@ -572,7 +595,8 @@ def run_rebase(u, item, stages, ctx):
     the archive check (rebase_frames, every re-appended night: a frame not equal to its archived copy refuses - the archive
     is never written), then after_detect (fit, verify, publish once into --out, the register row; rebase_head_moved refuses
     the publish when the chain register's current attempt changed after planning). The caller holds the cell lock for the
-    whole unit (the per-hour search takes the same one). The private steps go after a publish (unless --deep-keep-work)."""
+    whole unit (the per-hour search takes the same one). The private steps go when the unit ends, published or
+    refused (unless --deep-keep-work)."""
     from exopipe.phase3.core.record import Refusal
     plan = rebase_chain(item.cell, item.stokes, ctx['rebase_out'], ctx['label'])
     n = len(plan['groups'])
@@ -584,6 +608,19 @@ def run_rebase(u, item, stages, ctx):
     if not plan_only and ('detect' not in stages or 'publish' not in stages):
         raise Refusal(f'--rebase-adopted runs every step through detect and publishes once: --stages {",".join(stages)}')
     inter = os.path.join(ctx['tmp'], 'rebase', f'{item.name}_{_utc_tag()}')    # the private steps (never registered)
+    try:
+        return _rebase_steps(u, item, stages, ctx, plan, rec, inter, plan_only)
+    finally:                                      # the private steps go on every path, a refusal's too (--deep-keep-work keeps)
+        if not plan_only and not ctx.get('keep_work'):
+            shutil.rmtree(inter, ignore_errors=True)
+            for s in rec['steps'][:-1]:
+                shutil.rmtree(s['staged'], ignore_errors=True)
+
+
+def _rebase_steps(u, item, stages, ctx, plan, rec, inter, plan_only):
+    """run_rebase's steps, in order (see there)."""
+    from exopipe.phase3.core.record import Refusal
+    n = len(plan['groups'])
     prev, f = plan['base'], None
     for k, nights in enumerate(plan['groups']):
         it = Item(item.cell, item.stokes, 'incremental', dates=nights, base=prev)
@@ -620,10 +657,6 @@ def run_rebase(u, item, stages, ctx):
                           f'{bad[0][4]}) - REFUSING (a rebase never writes the archive)')
         after_detect(u, it, ctx, f, stages)
         rec['published'] = u.meta.get('attempt')
-    if not plan_only and not ctx.get('keep_work'):
-        shutil.rmtree(inter, ignore_errors=True)
-        for s in rec['steps'][:-1]:
-            shutil.rmtree(s['staged'], ignore_errors=True)
     return f
 
 
@@ -1347,19 +1380,9 @@ def preflight(item, ctx, u=None, fix=False, resume_probe=False):
         if b:
             if not glob.glob(os.path.join(b, 'transients', f'Run_{ctx["label"]}')):
                 raise Refusal(f'{b}: no transients/Run_{ctx["label"]}/ to append to (label mismatch: --run {ctx["label"]})')
-            if item.rebase is not None and item.step == 0:   # --rebase-adopted: its first step onto the archived base the
-                why = rebase_base_refusal(b, item, ctx)     # register supersedes, on an exact match only
-                f['gates'].append(('REBASE the adopted base the chain register supersedes', why is None,
-                                   why or f'{os.path.basename(b)}, superseded by the planned {item.rebase["current"]}'))
-                if why:
-                    raise Refusal(f'{item.cell} {item.stokes}: --rebase-adopted: {why} - REFUSING')
-                sup = None
-            else:
-                sup = superseded_by(b, item.cell, item.stokes, ctx['out']) if item.base != 'published' else None
-            if sup:                                   # the register's current attempt is another one: an append to this one
-                raise Refusal(f'{b} is superseded: the current published attempt of {item.cell} {item.stokes} is {sup} (the last '
-                              f'register row, production\'s rule - a drop patch <UTC>stdrop is registered after the attempt it '
-                              f'patched) - extending it would bring back what the later attempt removed; extend the current one')
+            why = base_superseded_refusal(b, item, ctx, f)
+            if why:
+                raise Refusal(why)
             f['base_attempt'] = b
             # A night already searched in the base attempt would be appended twice; a night of the master's generation record
             # (weights.csv / HISTORY constituent: the nights the engine's input-provenance gate E15 admits) that the base did not
@@ -2255,6 +2278,7 @@ def after_detect(u, item, ctx, f, stages):
         if item.rebase is not None:             # --rebase-adopted: onto the current attempt it planned from only
             why = rebase_head_moved(item)
             if why:
+                from exopipe.phase3.core.record import Refusal
                 raise Refusal(why)
         dest = stage_publish(u, item, ctx, f, sides=copies)
         pairs = [(p, os.path.join(dest, os.path.relpath(p, f['attempt'])), cls, dict(tctx, attempt=dest)
@@ -2357,7 +2381,8 @@ def run(args, run):
                label=args.run_label or c.search.RUN_LABEL, roots=roots_table(), t0=t0,
                redo_only=roots_mode == 'production' and perhour_redo(args),      # a scratch --out writes nothing of production's
                rebase=rebase, rebase_out=default_out(args) if rebase else None)  # a rebase reads this host's chain register
-    if not run.dry_run and stages != ['preflight'] and ('quarantine' in stages or ('detect' in stages and archive_write(ctx))):
+    if not run.dry_run and stages != ['preflight'] and (('quarantine' in stages and not rebase) or
+                                                      ('detect' in stages and archive_write(ctx))):   # a rebase: neither
         launch, rnd = run_launch(ctx)              # ONCE, before any unit: every unit takes this launch and round
         print(f'search deep: launch epoch {launch} ({time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(launch))}), quarantine '
               f'round {rnd} - fixed for this run', flush=True)
