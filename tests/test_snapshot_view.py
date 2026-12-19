@@ -501,19 +501,37 @@ def prod_driver_heredoc():
     return src.split("<<'PYC'", 1)[1].split('\nPYC\n', 1)[0].split('\n', 1)[1]
 
 
-PROD_ASTROPY_CFG = '[io.fits]\nuse_memmap = False\n\n[utils.iers.iers]\nauto_download = False\n'
+PROD_IERS_URL = 'file://' + os.path.join(REPO, 'exopipe', 'common', 'iers', 'finals2000A_20261208.all')
+PROD_ASTROPY_CFG = ('[io.fits]\nuse_memmap = False\n\n[utils.iers.iers]\nauto_download = True\nauto_max_age = 1e9\n'
+                    f'iers_auto_url = {PROD_IERS_URL}\niers_auto_url_mirror = {PROD_IERS_URL}\n')
 
 
 def prod_astropy_config(root):
-    """An astropy configuration directory (XDG_CONFIG_HOME) for production's processes: the bundled IERS-B table
-    (auto_download False) and no memory map. The stage's exact elevation runs on the bundled table (core/astrometry,
+    """An astropy configuration directory (XDG_CONFIG_HOME) for production's processes: no memory map, and astropy's
+    default IERS table is the pinned IERS-A file (common/iers_config.IERS_TABLE_FILE), "downloaded" from its file:// URL
+    into the test's own cache (prod_astropy_cache; auto_max_age 1e9 days: no refresh, and the first leap-second file is
+    taken, so nothing is fetched from the network). The stage's exact elevation runs on that table (core/astrometry,
     set per call); production's phase3_snapshot_astro.elevation_exact_deg runs on astropy's default, the cached IERS-A
-    table when one is there - a difference of at most 1.4e-5 deg (2026-12-12) that moves the summary's
-    max_abs_exact_minus_recorded_10s_mdeg by a rounding step. Both sides on one table, the views are byte-equal."""
+    table - on the nodes the same 2026-12-08 file. Both sides on one table, the views are byte-equal (on the bundled
+    IERS-B table instead, the two differ by up to 3.7e-4 deg, which moves the summary's
+    max_abs_exact_minus_recorded_10s_mdeg by a rounding step)."""
+    import hashlib
+    from exopipe.common import iers_config
+    assert PROD_IERS_URL.endswith(iers_config.IERS_TABLE_FILE), (PROD_IERS_URL, iers_config.IERS_TABLE_FILE)
+    with open(PROD_IERS_URL[len('file://'):], 'rb') as fh:
+        assert hashlib.sha256(fh.read()).hexdigest() == iers_config.IERS_TABLE_SHA256, 'the pinned IERS table changed'
     d = os.path.join(root, 'prod_xdg_config')
     os.makedirs(os.path.join(d, 'astropy'), exist_ok=True)
     with open(os.path.join(d, 'astropy', 'astropy.cfg'), 'w') as fh:
         fh.write(PROD_ASTROPY_CFG)
+    return d
+
+
+def prod_astropy_cache(root):
+    """An astropy cache directory (XDG_CACHE_HOME) for production's processes: the pinned table lands here, not in the
+    user's ~/.astropy/cache (astropy uses $XDG_CACHE_HOME/astropy only when it exists)."""
+    d = os.path.join(root, 'prod_xdg_cache')
+    os.makedirs(os.path.join(d, 'astropy'), exist_ok=True)
     return d
 
 
@@ -523,7 +541,8 @@ def prod_view(root, rdir, proto, runs, batch_dir, out):
     h = os.path.join(root, 'prod_harness.py')
     with open(h, 'w') as f:
         f.write(PROD_HARNESS)
-    env = dict(os.environ, NUMPY_MADVISE_HUGEPAGE='0', XDG_CONFIG_HOME=prod_astropy_config(root))
+    env = dict(os.environ, NUMPY_MADVISE_HUGEPAGE='0', XDG_CONFIG_HOME=prod_astropy_config(root),
+               XDG_CACHE_HOME=prod_astropy_cache(root))
     for k in [k for k in env if k.startswith(('P3_', 'SNAP', 'EXOPIPE3_'))]:
         env.pop(k)
     r = subprocess.run([PY36, '-u', h, pinned_ops(), rdir, proto, out] + runs, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
