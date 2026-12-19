@@ -204,7 +204,13 @@ class paths(_Section):
         # 2026-12-14 item (2): "the per-hour 10-minute and deep steps may write under production roots, each step entering
         # only after its check passes"): the per-hour deep search's roots WITHOUT the archive - a rebase never writes the
         # archive (P3_ARCHIVE_WRITE=0; the frames of its re-appended nights must equal the archived ones pixel for pixel,
-        # deep_step.rebase_frames), so gate G3 does not ask for it. Its check: SCRATCH_CHECK_PENDING.
+        # deep_step.rebase_frames), so gate G3 does not ask for it. Its check: the scratch check of 2026-12-19 (every production
+        # root read-only; 11h Full I at a47ba65b, 11h Red I, 23h Red I and 23h Red V at 53d5ae6e, each published once into a
+        # scratch --out): 28 of 28 frames of the re-appended nights equal their archived copies pixel for pixel; the finals
+        # and ledger rows equal the current attempts' except the 6 row-line finals, now row-line rows (conform_check.on_line
+        # finds 0 finals on a line), and in 23h Red I the 19 finals (772 ledger rows) of 2026-12-12, an image the wideband
+        # member admission refused at the original append (2026-12-15T22:44Z) and admits now (a rebase searches with the
+        # inputs of its own run).
         'search:deep:rebase': ('/lustre/gh/main/phase3_collect', '/fast/gh/main/phase3/s2work_p3s5',
                                '/fast/gh/main/phase3/p3s5_staging/attempts'),
         # the launch file of the v2 deep search (lib/archive/quarantine.ALLOW_KEY; `archive quarantine --begin-launch`):
@@ -240,7 +246,8 @@ class paths(_Section):
     # key 'archive:search_deep' (2026-12-15, the per-hour deep search's scratch first-hour check passed);
     # the sub-LST pages' re-place key 'pages:sublst:replace' (2026-12-17, refactor chat, with the guards of its place
     # stage); 'catalog:sublst:epoch' (2026-12-17, its scratch first-hour check passed, every production root read-only);
-    # 'pages:sublst:epoch' (2026-12-17, its scratch check with every production root read-only);
+    # 'pages:sublst:epoch' (2026-12-17, its scratch check with every production root read-only); the rebase key
+    # 'search:deep:rebase' (the pull request that added it, its scratch check of 2026-12-19, with its entry above);
     # each other key enters in a pull request citing its passed check.
     # Planned keys and the roots each will need (the map of the pull request that added this block; every entry
     # ENTERS AFTER ITS CHECK):
