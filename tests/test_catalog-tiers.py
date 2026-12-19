@@ -290,6 +290,16 @@ def test_sublst_floor_exact():
             why = str(e)
         ok(f'floor: a row dated {date!r} (no window time) REFUSES, naming it', why and 'no window time' in why
            and "'N'" in why, why)
+        wcsv(f'{T}/{d}f/master_catalog.csv', hdr,
+             [[k, '14h', dt, '41MHz', 'I', *pos['K'], 'a1', 's1', *pos['K'], 'a2', 's2', 'gaussian']
+              for k, dt in (('K', '2025-04-06T00'), ('N', date))])
+        try:
+            S.elevation_floor_fitted(f'{T}/{d}f', OPS_REAL)
+            why = None
+        except Exception as e:
+            why = str(e)
+        ok(f'fitted floor: a row dated {date!r} (no window time) REFUSES, naming it', why and 'no window time at the fitted '
+           'positions' in why and "'N'" in why, why)
     # times injected (the reader's contract): DATE-OBS / DATE-END of the window, mid-time between them
     seen = []
     el, miss = S.window_exact_elevations(OPS_REAL, [('14h', '2025-04-06T00', '41MHz', 'I', *pos['C'])],
