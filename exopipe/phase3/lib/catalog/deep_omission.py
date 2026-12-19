@@ -120,9 +120,10 @@ without card2_vleak.csv, a file disagreeing with itself, or a served flagged row
 G9 a re-judging child refusing (the chain or served_tiers.csv not reproduced, the record incomplete) or failing, or its inputs
 missing; G10 (10-minute) a partial survivor whose survival rests on a statistic the drop does not re-derive; G11 (10-minute)
 re-judging removing a source without Gregg's go. The V3 round: the 10-minute re-judging's 7-8 sigma gate is the builder's under
-the configured size rule (tenmin_size_gate: none under 'envelope' - the rule judged every detection at the search - production's
-1.7 beams under 'production', the parity file; the merge's in-place drop gets the same through P3_SIZE_GATE_7_8), and G12 refuses
-LSTs whose search jobs were searched under another rule than the configured one (tenmin_rule_check); a re-judged-out source's
+the configured size rule of the source's LST (tenmin_size_gate(lst): search_sublst.SIZE_RULE_BY_LST - none under 'envelope', the
+rule judged every detection at the search - production's 1.7 beams under 'production', the parity file; the merge's in-place
+drop gets the same through P3_SIZE_GATE_7_8, one value for every LST it merges), and G12 refuses LSTs whose search jobs were
+searched under another rule than their LST's configured one (tenmin_rule_check); a re-judged-out source's
 members are not recorded one by one and production's page line counts them (summary rejudged_members).
 
 Per instant (Gregg 2026-10-18: a veto removes that instant's detections across frequency only, never other times or tiers;
@@ -1763,7 +1764,7 @@ def tenmin_detections(lsts, OM, why, recs, reader):
     source before its omission test - fixed in the V3 round: the V2 port listed its omitted members too). Returns (rows,
     {(lst, S, T, source_id, band): reason} of the re-judged-out sources, the member rows of those sources - production's
     page line counts them with the omitted detections)."""
-    rec, rej, gate, n_rjm = [], {}, None, 0
+    rec, rej, n_rjm = [], {}, 0
     keys4 = {k[:4]: k for k in OM}
     for L in lsts:
         R = recs.run_dir(L)
@@ -1791,8 +1792,7 @@ def tenmin_detections(lsts, OM, why, recs, reader):
         if os.path.exists(mp):
             for r in reader.rows(mp, 'tenmin_served', missing_ok=False):
                 master[r['cand_id']] = r
-        if gate is None:
-            gate = tenmin_size_gate()[0]
+        gate = tenmin_size_gate(L)[0]               # the builder's 7-8 sigma gate under THIS LST's size rule
         for S in ('I', 'V'):
             for T in ('sb', 'wb'):
                 for p in sorted(glob.glob(os.path.join(R, f'source_catalogs_{S}_{T}', '*_sources_survivors.csv'))):
@@ -1822,43 +1822,62 @@ def _tsnr(r, col='det_snr'):
         return 0.0
 
 
-def tenmin_size_gate():
+def tenmin_size_gate(lst):
     """(gate in beams, the merge's environment, the rule): the 7-8 sigma size/axis gate the 10-minute RE-JUDGING applies to a
-    partial survivor's remaining single - the catalogue builder's own under the configured 10-minute size rule
-    (search_sublst.SIZE_RULE; lib/search/size_rule.catalog_env), so the re-judging judges a remaining single as the builder of
+    partial survivor's remaining single of the LST ``lst`` - the catalogue builder's own under that LST's configured 10-minute
+    size rule (search_sublst.SIZE_RULE_BY_LST[lst], size_rule.lst_rule; lib/search/size_rule.catalog_env: the LST's catalogue
+    was built under it, S-G7), so the re-judging judges a remaining single as the builder of
     the same catalogues judged it and the tiers judge one way (the refactor chat, the V3 round 2026-11-04). Under 'envelope'
     (the refactor's default, R-GREGG-20261022-ALL-APPROVED-SIZE-GATE-READMISSION-SUBAGENTS) the builder's fixed gate is
     replaced by the rule: every detection a catalogue holds was kept by the rule's SNR-calibrated size and axis test at the
     search, so the remaining single carries the rule's verdict (kept) and no fixed gate acts - (inf, {P3_SIZE_GATE_7_8: inf},
     'envelope'), the environment the merge passes to its in-place drop (sublst_deep_omission_drop.SIZE_GATE_7_8 reads
-    P3_SIZE_GATE_7_8). Under 'production' (the parity file's search_sublst.SIZE_RULE) production's fixed
+    P3_SIZE_GATE_7_8). Under 'production' (the parity file's search_sublst.SIZE_RULE_BY_LST) production's fixed
     catalog_associate.SIZE_GATE_7_8 (1.7 beams) and nothing set - the drop's own default (P3_SIZE_GATE_7_8 unset, cleared
-    from any inherited environment by core.legacy.run)."""
+    from any inherited environment by core.legacy.run). An LST the mapping does not name refuses (G12)."""
     from exopipe.phase3.lib.search import size_rule as SZ
-    rule = SZ.rule_value(SZ.configured('10min')[0], 'search_sublst.SIZE_RULE')
+    try:
+        rule = SZ.lst_rule(lst)
+    except SZ.RuleRefusal as e:
+        refuse(f'G12: the 10-minute size rule of {lst} cannot be read: {e}')
     env = SZ.catalog_env({'rule': rule})
     v = env.get('P3_SIZE_GATE_7_8')
     return (float(v) if v is not None else float(_cfg().catalog_associate.SIZE_GATE_7_8)), env, rule
 
 
+def tenmin_size_gate_summary(lsts, rules):
+    """The record of the re-judging's 7-8 sigma gates of ``lsts`` (tenmin_size_gate of each; ``rules``: tenmin_rule_check's
+    {lst: rule}): {'rule', 'gate_beams'} - the one rule and gate the LSTs share, 'per LST' when they differ - with
+    'lst_rules' and 'lst_gate_beams' ({lst: gate}, as text)."""
+    gates = {L: tenmin_size_gate(L) for L in lsts}
+    one = sorted({g[2] for g in gates.values()})
+    beams = sorted({str(g[0]) for g in gates.values()})
+    return dict(rule=one[0] if len(one) == 1 else PER_LST, gate_beams=beams[0] if len(beams) == 1 else PER_LST,
+                lst_rules=rules, lst_gate_beams={L: str(g[0]) for L, g in gates.items()})
+
+
+PER_LST = 'per LST'                     # a record's rule / gate when the LSTs it covers do not share one
+
+
 def tenmin_rule_check(lsts):
-    """G12 (the V3 round): the re-judging applies the builder's 7-8 sigma gate of the CONFIGURED 10-minute size rule
-    (tenmin_size_gate), so every search job of the LSTs must have been searched under that rule - under 'envelope' the
+    """G12 (the V3 round): the re-judging applies the builder's 7-8 sigma gate of each LST's CONFIGURED 10-minute size rule
+    (tenmin_size_gate(lst): search_sublst.SIZE_RULE_BY_LST), so every search job of an LST must have been searched under that
+    LST's rule - under 'envelope' the
     remaining single's verdict is the rule's at the search (a job searched under production's fixed rule gave its detections no
     verdict of the rule: 2026-11-04, production's 08h J0645+4024, a 7.07-sigma single of 2.32 beams, would be kept unjudged);
     under 'production' the fixed gate presumes catalogues the rule never judged. Each LST's jobs (catalog_sublst.SEARCH_DIR/
-    <lst>_<band>_<S>/transients/Run_SLST<hh><arm>/size_rule.json; none = production) must hold ONE rule, the configured one
-    (lib/search/size_rule.one_rule, as the catalogue's S-G7 requires before it builds); under 'envelope' an LST without any job
-    refuses too (the verdict cannot be shown). Returns {lst: rule}."""
+    <lst>_<band>_<S>/transients/Run_SLST<hh><arm>/size_rule.json; none = production) must hold ONE rule, the LST's configured
+    one (lib/search/size_rule.one_rule with configured_record('10min', lst), as the catalogue's S-G7 requires before it
+    builds); under 'envelope' an LST without any job refuses too (the verdict cannot be shown). Returns {lst: rule}."""
     from exopipe.phase3.lib.search import size_rule as SZ
     cs = _cfg().catalog_sublst
     search = cs.SEARCH_DIR.format(root=_cfg().paths.SUBLST_ROOT, arm=cs.ARM)
-    try:
-        want = SZ.configured_record('10min')
-    except SZ.RuleRefusal as e:
-        refuse(f'G12: the configured 10-minute size rule cannot be read: {e}')
     out = {}
     for L in lsts:
+        try:
+            want = SZ.configured_record('10min', L)
+        except SZ.RuleRefusal as e:
+            refuse(f'G12: the configured 10-minute size rule of {L} cannot be read: {e}')
         runs = [os.path.join(j, 'transients', 'Run_SLST%s%s' % (L[:-1], cs.ARM))
                 for j in sorted(glob.glob(os.path.join(search, '%s_*_[IV]' % L)))]
         runs = [r for r in runs if os.path.isdir(r)]
@@ -1882,7 +1901,7 @@ def tenmin_rejudge(L, key, r, lf, master, gate=None):
     for an unpromoted single without a cross-match. G10 refuses where survival rests on a statistic the members left change and
     that is not re-derived (a repeat or cross-match E, a multi-band test) - production refuses the build there."""
     ca = _cfg().catalog_associate
-    THR, GATE = float(ca.SURVIVOR_SNR), (tenmin_size_gate()[0] if gate is None else float(gate))
+    THR, GATE = float(ca.SURVIVOR_SNR), (tenmin_size_gate(L)[0] if gate is None else float(gate))
     b = max(lf, key=_tsnr)
     a, n = _tsnr(b), len(lf)
     labels = [x for x in (r.get('promotion') or '').split('+') if x]
@@ -2317,15 +2336,13 @@ def run_tenmin(lsts, out, rdir=None, seed_dir=None, u=None, label='omit', frame_
                               seed_dir=seed_dir, reader=reader, frame_rms=frame_rms, lst_dirs=lst_dirs, cells=True)
     OM, why = omitted_keys(rows), why_of(rows)
     absent = absent_gate(rows, tenmin_served_of(recs))
-    rules = tenmin_rule_check(lsts)                     # G12: the LSTs' jobs searched under the configured size rule
+    rules = tenmin_rule_check(lsts)                     # G12: each LST's jobs searched under its configured size rule
     rec, rej, n_rjm = tenmin_detections(lsts, OM, why, recs, reader)
     tenmin_rejudge_gate(rej)
     write_record(os.path.join(out, 'deep_omission_dropped.csv'), rec, TENMIN_RECORD_COLS)
     n_det = sum(1 for x in rec if x['kind'] == 'detection')
-    g78, _env, g_rule = tenmin_size_gate()
     summ = dict(tier=TIER_TENMIN, label=label, lsts=list(lsts), refusals=os.path.abspath(rdir), omitted=n_det,
-                rejudged=len(rej), rejudged_members=n_rjm, rejudge_size_gate=dict(rule=g_rule, gate_beams=str(g78),
-                                                                                  lst_rules=rules),
+                rejudged=len(rej), rejudged_members=n_rjm, rejudge_size_gate=tenmin_size_gate_summary(lsts, rules),
                 decisions=len(rows), omit_keys=len(OM),
                 verdicts=dict(collections.Counter(r['verdict'] for r in rows)),
                 absent_with_served=len(absent), window_rms=dict(sorted(recs.n.items())), rms_cache_seed=seed_dir,
@@ -2698,7 +2715,7 @@ def append_night(parent, lst, night, night_dir, out, search_out=None, label=None
     keys = {k for k in V.keys if (k[0], k[2]) == (lst, night)}
     dropped = night_dropped(night_dir, keys, why_of([r for r in V.rows if (r['lst'], r['night']) == (lst, night)]), reader)
     write_record(os.path.join(out, 'deep_omission_dropped.csv'), dropped, TENMIN_RECORD_COLS)
-    g78, _env, g_rule = tenmin_size_gate()
+    g78, _env, g_rule = tenmin_size_gate(lst)
     summ = dict(base, status='appended', table=V.ref(), appended_rows=len(rows), appended_cells=len(V.cells - P.cells),
                 parent_rows_of_night=prior, verdicts=dict(collections.Counter(r['verdict'] for r in rows)),
                 omit_keys=len(V.keys - P.keys), detections=sum(mine.values()), omitted=len(dropped),

@@ -946,9 +946,10 @@ def test_e2e_sublst(site):
     ok('the pcheck child ran through core/legacy.run (recorded with its code fingerprint)',
        any('pcheck' in ' '.join(c['argv']) for c in rec['meta'].get('legacy_calls', [])))
     # S-G7, the size / axis rule of the search jobs (lib/search/size_rule; the 2026-11-03 review, finding 5): the jobs must share
-    # ONE rule and it must be the CONFIGURED one (search_sublst.SIZE_RULE) - checked at the preflight on real job directories
+    # ONE rule and it must be the CONFIGURED one of the LST (search_sublst.SIZE_RULE_BY_LST[14h], 'envelope' as committed) -
+    # checked at the preflight on real job directories
     from exopipe.phase3.lib.search import size_rule as SZ, deep_search as DS
-    srec = SZ.configured_record('10min')
+    srec = SZ.configured_record('10min', '14h')
     jobs = {}
     for job in ('14h_18MHz_I', '14h_18MHz_V'):
         jobs[job] = rd = f'{sl}/search_B/{job}/transients/Run_SLST14B'
@@ -970,10 +971,13 @@ def test_e2e_sublst(site):
     rc, out = cli(common + ['--stages', 'preflight'], site)
     ok("S-G7: production's search jobs under the configured rule refuse the preflight (as the deep check refuses), naming the "
        "configured rule", rc == 2 and 'S-G7' in out and 'the configuration applies envelope' in out, out[-400:])
-    rc, out = cli(common + ['--stages', 'preflight', '--set', 'search_sublst.SIZE_RULE=production'], site)
+    rc, out = cli(common + ['--stages', 'preflight', '--set', 'search_sublst.SIZE_RULE_BY_LST[13h]=production'], site)
+    ok("S-G7: another LST's entry set to production: 14h's own rule still decides and refuses", rc == 2 and 'S-G7' in out,
+       out[-400:])
+    rc, out = cli(common + ['--stages', 'preflight', '--set', 'search_sublst.SIZE_RULE_BY_LST[14h]=production'], site)
     rec = json.load(open(f'{U}/_records/catalog/14h_B.preflight.json'))
     g7 = [t for t in rec['tests'] if t['name'].endswith('S-G7.size-rule')]
-    ok("S-G7: the same jobs with the configuration set to production (the parity file's value): the preflight passes",
+    ok("S-G7: the same jobs with 14h's entry set to production (the parity file's value): the preflight passes",
        rc == 0 and g7 and g7[0]['passed'] and g7[0].get('value') == 'production', (rc, g7, out[-400:]))
     for rd in jobs.values():                                         # back to the configured rule for the stages below
         open(f'{rd}/v_deep_ledger.csv', 'w').write(','.join(DS.GLED_COLS + DS.GLED_COLS_SIZE) + '\n')
