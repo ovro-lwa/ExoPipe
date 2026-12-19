@@ -208,9 +208,11 @@ class paths(_Section):
         # root read-only; 11h Full I at a47ba65b, 11h Red I, 23h Red I and 23h Red V at 53d5ae6e, each published once into a
         # scratch --out): 28 of 28 frames of the re-appended nights equal their archived copies pixel for pixel; the finals
         # and ledger rows equal the current attempts' except the 6 row-line finals, now row-line rows (conform_check.on_line
-        # finds 0 finals on a line), and in 23h Red I the 19 finals (772 ledger rows) of 2026-12-12, an image the wideband
-        # member admission refused at the original append (2026-12-15T22:44Z) and admits now (a rebase searches with the
-        # inputs of its own run).
+        # finds 0 finals on a line), and in 23h Red I the 19 finals (772 ledger rows) of 2026-12-12, a night the original
+        # append (2026-12-15T22:44Z) never searched: its wideband member admission did not find the night's wideband I image
+        # ("wideband I image not found") and the append still published (deep_step.append_images_missing now refuses that);
+        # the image is found now (a rebase searches with the admission and inputs of its own run; the coordinator,
+        # 2026-12-19: no replay - additions need no approval).
         'search:deep:rebase': ('/lustre/gh/main/phase3_collect', '/fast/gh/main/phase3/s2work_p3s5',
                                '/fast/gh/main/phase3/p3s5_staging/attempts'),
         # the launch file of the v2 deep search (lib/archive/quarantine.ALLOW_KEY; `archive quarantine --begin-launch`):

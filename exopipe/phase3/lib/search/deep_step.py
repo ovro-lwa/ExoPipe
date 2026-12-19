@@ -1929,6 +1929,28 @@ def unaccounted_epochs(item, f):
     return sorted(cand - img - mine - extraction)
 
 
+IMAGE_NOT_FOUND = 'wideband {stokes} image not found'   # lib/search/wideband_admission.image_findings' reason, as written
+
+
+def append_images_missing(item, f):
+    """The nights of an append (an incremental step's own nights, item.dates) that the engine's wideband member admission refused
+    from this Stokes' search because the night's own wideband image of that Stokes was not found (refusals/
+    <cell>_wbmember_excluded.csv, reason IMAGE_NOT_FOUND). The engine still writes such a night's image row (no detections) and
+    its frame, so a published append holds the night as searched and no later run appends it again (perhour_done; preflight
+    refuses "already searched"): 23h Red I 2026-12-12, refused at its append 2026-12-15T22:44Z and published with 0 candidates,
+    never searched until a rebase. stage_verify refuses such an append instead; the refused unit is redone (perhour_redo). A
+    member subband failing the admission is a verdict on the night and stays a refusal row; a missing image is not. [] for any
+    other mode."""
+    if item.mode != 'incremental' or not item.dates:
+        return []
+    p = os.path.join(f['attempt'], 'transients', f'Run_{f["label"]}', 'refusals', f'{item.cell}_wbmember_excluded.csv')
+    if not os.path.exists(p):
+        return []
+    want, nights = IMAGE_NOT_FOUND.format(stokes=item.stokes), set(item.dates)
+    with open(p, newline='') as fh:
+        return sorted({r[2] for r in csv.reader(fh) if len(r) >= 6 and r[2] in nights and r[5] == want})   # want names the Stokes
+
+
 def outputs_of(item, ctx, f, fit_csv=None):
     """[(path, product class, test context)] of a staged / replayed attempt."""
     att, label, cell, S = f['attempt'], f['label'], item.cell, item.stokes
@@ -2056,6 +2078,11 @@ def stage_verify(u, item, ctx, f, outs, sides, raise_on_fail=True):
         sv.append(('search.unaccounted_epochs', mode == 'record' or not un, len(un),
                    (f'{len(un)} admitted epoch(s) with no image row and no refusal row: {un[:6]}' if un else 'none')
                    + (' (recorded, search.UNACCOUNTED_EPOCHS=record)' if un and mode == 'record' else '')))
+        miss = append_images_missing(item, f)
+        sv.append(('search.append_night_image_found', not miss, len(miss),
+                   (f'{len(miss)} appended night(s) whose own wideband {item.stokes} image the member admission did not find: '
+                    f'{miss[:6]} - REFUSING (published, the night would hold an image row and no search, and no later run '
+                    f'would append it; refused, the hour\'s redo runs it again)') if miss else 'none'))
     for name, ok, val, det in sv:
         u.check(name, ok, val, det)
         if not ok and not u.run.waived(name):
