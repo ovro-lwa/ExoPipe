@@ -9,7 +9,8 @@ writes that list, MERGED_ATTEMPTS, and refuses 'check' when the merge skipped an
 
 pulsars(U, manifest, label): the pulsar stage. The merged catalog and, per merged attempt, the search's table decisions that
 name a pulsar (table_pulsar_decisions.csv: kept as the pulsar's parent, or cut although it lies within a beam) and the
-gate-ledger rows of the cut ones; the groups are production's (removal_rules.pulsar_consistency): a group consistent with
+gate-ledger rows of the cut ones (a cut on a row line left out: production's line removed it before its table, Gregg
+2026-12-18, option (d)); the groups are production's (removal_rules.pulsar_consistency): a group consistent with
 its pulsar gets its cut detections back - rows built from their ledger rows, as the v110 re-admission builds one, the ID
 <S>R_<lst>_<date>_<band>_<pixel> in the catalog's shape (the VM_ rows' fields: downstream reads the LST from field 2) - and an
 inconsistent one loses its pulsar-exempted detections. Writes <U>/master_catalog.csv (the merged rows, changed only so, in the
@@ -28,8 +29,9 @@ data_decisions (its record, refusals/<cell>_datadecisions_excluded.csv) is exclu
 (an append took it up) - else a lifted exclusion is a night never searched. A ledger row is evaluated where the search
 evaluated it: its pixel's sky position on its frame's grid (5 decimals - the catalog's position), the frame's own time
 block and BMAJ, the noise the search recorded for the frame (frame_noise.csv), the rules in the search's order (elevation
-floor, Jupiter track, bright-source table, row line - the row line counted before the table, its cuts included: Gregg
-2026-12-18, option (d)). The search's own gates are not re-run (size above 8 sigma among
+floor, Jupiter track, bright-source table, row line - the row line counted in production's order, before those three rules,
+their removals included (line_members: Gregg 2026-12-18, option (d)); the pulsar stage restores no table cut on a line). The
+search's own gates are not re-run (size above 8 sigma among
 them: the ledger holds its inputs rounded, and production's deep conformance runs no size step); the axis ratio is checked
 at the search's limit on the finals and production's own computation on the catalog rows. Under the size / axis rule at
 every S/N (R-GREGG-20261022-ALL-APPROVED-SIZE-GATE-READMISSION-SUBAGENTS; lib/search/size_rule) the attempts must share the
@@ -485,7 +487,7 @@ def match(crows, frows, cap=None):
 def rowline(ys, min_n):
     """The indices the search's row-line veto counts as on a line among one epoch's detections (pixel rows ``ys``): every
     detection within +/-1 row of a row holding ``min_n`` or more (deep_search.rowline_drop, both Stokes; the caller passes
-    every detection that reaches the table and removes only those the table keeps)."""
+    every detection the search counts - line_members - and removes only those today's rules keep)."""
     ys = np.asarray(ys, int)
     drop = set()
     if len(ys) >= min_n:
@@ -494,6 +496,36 @@ def rowline(ys, min_n):
             if len(m) >= min_n:
                 drop.update(m.tolist())
     return drop
+
+
+def line_members(rows):
+    """{(stokes, date): [rows]}: the rows of one attempt's gate ledger (one cell and Stokes) its search's row line counts, in
+    PRODUCTION'S ORDER (Gregg 2026-12-18, option (d), "All approved.": "as production did", archived and new nights sharing one
+    count; deep_search.rowline_drop). Production's search ran its line after its own gates and before the rules the v2 search
+    runs inside it that production ran later, so the count is every final and every row the row line, the bright-source
+    table, the elevation floor or the Jupiter track removed - a Stokes V row of the last two only when v110 keeps it (the
+    search records its verdict on the row) or has no verdict on it (a search before that record: counted, so the check
+    refuses rather than misses a line). A row a gate before production's line removed (morphology, mstruct, size, the
+    Jupiter / Moon / A-team vetoes, v110) is not counted. One rule for every night: on an adopted night (production's search)
+    the ledger holds finals and 'row-line' rows only, which is the set its line counted."""
+    removes = set(CFG.search_fpgate.REMOVES)
+    out = collections.defaultdict(list)
+    for r in rows:
+        v = _veto(r)
+        if r['final'] == '1' or v in ('row-line', 'table') or (
+                v in ('elevation', 'jupiter-track') and (r['stokes'] == 'I' or (r.get('fp_prediction') or '') not in removes)):
+            out[(r['stokes'], r['date'])].append(r)
+    return out
+
+
+def on_line(rows, min_n=None):
+    """{id(row)}: the rows of one attempt's gate ledger on a row line of their epoch, counted among line_members (``min_n``
+    the search's ROWLINE_MIN by default)."""
+    min_n = CFG.search_detect.ROWLINE_MIN if min_n is None else min_n
+    ids = set()
+    for rs in line_members(rows).values():
+        ids.update(id(rs[i]) for i in rowline([int(float(r['pix_y'])) for r in rs], min_n))
+    return ids
 
 
 def sky(fr, r):
@@ -708,7 +740,7 @@ def pulsars(U, manifest, label, catalog_dir=None, out=print, evidence=None, nigh
     index = {(r['lst'], r['band'], r['stokes'], r['date'], round(RR.f(r['ra']), 5), round(RR.f(r['dec']), 5)): i
              for i, r in enumerate(raw)}
     rows = list(raw)
-    cut, cand, missing = {}, {}, []
+    cut, cand, missing, n_line = {}, {}, [], 0
     for a in atts:
         led = None
         seen = set()
@@ -719,7 +751,9 @@ def pulsars(U, manifest, label, catalog_dir=None, out=print, evidence=None, nigh
             seen.add(k)
             if led is None:
                 led = collections.defaultdict(list)
-                for r in _ledger(a):
+                lrows = _ledger(a)
+                online = on_line(lrows)     # the rows on a row line, counted in production's order (line_members)
+                for r in lrows:
                     led[(r['stokes'], r['date'], int(float(r['pix_x'])), int(float(r['pix_y'])))].append(r)
             px = (t['stokes'], t['date'], int(float(t['pix_x'])), int(float(t['pix_y'])))
             pos = (round(RR.f(t['ra']), 5), round(RR.f(t['dec']), 5))
@@ -736,6 +770,9 @@ def pulsars(U, manifest, label, catalog_dir=None, out=print, evidence=None, nigh
                 if lr is None:
                     missing.append(f"cut {t['stokes']} {t['lst']}_{t['scope']} {t['date']} pixel ({t['pix_x']}, {t['pix_y']}): "
                                    f"no 'table' ledger row")
+                    continue
+                if id(lr) in online:        # production's order (Gregg 2026-12-18, option (d)): its row line removed the
+                    n_line += 1             # detection before the table and the pulsar stage - no pulsar decision, not grouped
                     continue
                 rows.append(restored_row(cols, lr, t))
                 i = len(rows) - 1
@@ -783,10 +820,11 @@ def pulsars(U, manifest, label, catalog_dir=None, out=print, evidence=None, nigh
     used = sorted({ev[i - nr]['cand_id'] for _pn, mem, _ok, _k in members for i in mem if i >= nr})
     out(f'pulsar stage: {n_psr} pulsars in table decisions, {len(plog)} groups; restored {len(restored)} table-cut detections '
         f'of pulsar-consistent sources, removed {len(removed)} pulsar-exempted detections of inconsistent sources; '
+        f'{n_line} table cut(s) on a row line left out (production\'s order: the line removed them first); '
         f'{len(raw)} merged rows -> {len(kept)}; evidence recorded: {len(evid)} rows'
         + (f'; night {night}: {len(used)} of {len(ev)} frozen evidence rows joined a group' if night else ''), flush=True)
     return dict(raw=len(raw), kept=len(kept), restored=len(restored), removed=len(removed), groups=len(plog), evidence=len(evid),
-                evidence_used=len(used))
+                evidence_used=len(used), on_line=n_line)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -983,17 +1021,14 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                 today[id(r)] = ('?', '')
             elif tab[id(r)][0]:
                 today[id(r)] = ('table', RR.table_reason(tab[id(r)][1]))
-        # the row line, COUNTED BEFORE THE TABLE (Gregg 2026-12-18, option (d); deep_search.rowline_drop): among every row
-        # that reaches the table today - its cuts (and a row it cannot judge) included - as the search counts it; only a
-        # row the table keeps is removed by the line, a table cut keeps the table's verdict
-        epochs = collections.defaultdict(list)
-        for r in tab_rows:
-            epochs[r['date']].append(r)
-        for rs in epochs.values():
-            for i in rowline([int(float(r['pix_y'])) for r in rs], sd.ROWLINE_MIN):
-                if today[id(rs[i])] == ('', ''):
-                    today[id(rs[i])] = ('row-line', f'row-line: >= {sd.ROWLINE_MIN} detections of this epoch on one pixel '
-                                                    f'row +/-1')
+        # the row line, in PRODUCTION'S ORDER (Gregg 2026-12-18, option (d); deep_search.rowline_drop): counted among the
+        # rows the night's search counted (line_members: the table's, the elevation floor's and the Jupiter track's removals
+        # included), every night alike; only a row today's rules keep is removed by the line - an earlier rule's removal
+        # keeps its rule
+        online = on_line(ledger, sd.ROWLINE_MIN)
+        for r in ledger:
+            if id(r) in online and today.get(id(r)) == ('', ''):
+                today[id(r)] = ('row-line', f'row-line: >= {sd.ROWLINE_MIN} detections of this epoch on one pixel row +/-1')
         for r in ledger:
             if id(r) not in today:
                 continue
@@ -1021,6 +1056,9 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                 if (key6 + pos) in p_restored:
                     if rule != 'table':
                         finding('b', 'pulsar', r, f'restored by the pulsar stage as a table cut; today: {rule or "kept"}', pos)
+                    elif id(r) in online:   # production's order: the line removed it before the table and the pulsar stage
+                        finding('a', 'row-line', r, 'restored by the pulsar stage as a table cut, on a row line: production\'s '
+                                                    'order removes it by the line before the table', pos)
                     continue
                 if not rule:
                     finding('b', _veto(r), r, f'removed by {r["veto_reason"]!r}; today that rule and the ones before it keep '
