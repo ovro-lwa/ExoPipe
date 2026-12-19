@@ -425,7 +425,21 @@ def test_a_keyed_run_never_repoints_a_path():
                                         'pages_sublst.WIPE_CANDIDATES', 'pages.PAGE_SETS', 'pages.STAGES',
                                         'pages.SUBLST_INDEX_ORDER', 'pages.REQUIRE_STAGE_RECORDS',
                                         'pages_sublst.STAGING_MIN_FREE_BYTES', 'pages_sublst.STAGING_EST_BYTES',
-                                        'pages_sublst.STAGING_BLOCK_EST_BYTES', 'pages_sublst.STAGING_MASTER_EST_BYTES'}
+                                        'pages_sublst.STAGING_BLOCK_EST_BYTES', 'pages_sublst.STAGING_MASTER_EST_BYTES',
+                                        'search.STAGES', 'search_sublst.STAGES', 'search_fit.ON'}
+    # PR #289 review: a keyed search never publishes without its fit or its content tests - the stage lists and the fit
+    # switch refuse under the rebase key and the per-hour deep and 10-minute search keys; another override keeps the key
+    rb = ['search', '--tier', 'deep', '--rebase-adopted', '--cells', '23h_Red']
+    deep = [a for a in chain_commands() if a[:3] == ['search', '--tier', 'deep']][0]
+    sub = [a for a in chain_commands() if a[:3] == ['search', '--tier', 'sublst']][0]
+    assert (backfill_key_of(rb), key_of(deep), key_of(sub)) == ('search:deep:rebase', 'search:deep:epoch', 'search:sublst:epoch')
+    for form in (rb, deep, sub):
+        for s in (['--set', "search.STAGES=('preflight', 'detect', 'publish')"],
+                  ['--set', "search_sublst.STAGES=('preflight', 'detect', 'publish')"], ['--set', 'search_fit.ON=False']):
+            rc, txt = run(form + common + s)
+            assert rc == 2 and 'weaken a gate' in txt and 'RAN' not in txt, (form, s, rc, txt[-600:])
+        rc, txt = run(form + common + ['--set', 'runner.POLL_S=5'])
+        assert rc == 0 and 'RAN' in txt and 'RAN None' not in txt, (form, rc, txt[-600:])
     # --out: a keyed run's records go where the chain's step writes them (its default) or into scratch, never into another
     # directory of the roots its key opens (here the cell tree)
     for form in (admit, backfill):

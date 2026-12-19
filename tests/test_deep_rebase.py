@@ -33,7 +33,14 @@ Checks:
      attempt as a redo of the last step;
   7. the wiring: plan_items (one 'rebase' unit per cell and Stokes, never with --epochs, --nights or --replay-attempt),
      run (gate G3 without the archive root, no --resume, the chain register of the default --out), the cell lock taken
-     for a rebase unit as for the per-hour append.
+     for a rebase unit as for the per-hour append;
+  8. the PR #289 review: a rebase without fit or verify (or with search_fit.ON False) refuses before any step; a night of
+     the chain excluded in data_decisions.csv after its append, or without its epoch product, or a step finding nothing to
+     search refuses by name (never no-input, never published without it); under production roots the rebase holds the
+     per-hour append's lock at search_run.PRODUCTION_WORK_ROOT; a night the chain's admission refused is searched again
+     under today's (the engine's spec includes it; no recorded refusal carried); the production register's row of the
+     cell re-checked before the publish (section 3); a NaN equals a NaN of other bits (section 4); a refused last step's
+     staged attempt removed (section 6); a cell without a chain row is NoInput (section 1).
 The allowance key itself: tests/test_perhour_allowance.py (test_the_deep_rebase_key).
 NOT covered here: the real engine child and the real preflight (co-adds, masters and flows; the scratch check of the pull
 request runs them on real chains).
@@ -68,7 +75,7 @@ S = TA.S                                                    # one state for both
 CELL, LST, SCOPE, LABEL = TA.CELL, TA.LST, TA.SCOPE, TA.LABEL
 D1, D2, D3, D4 = TA.D1, TA.D2, TA.D3, TA.D4
 D5 = '2025-02-12'
-STAGES = ['preflight', 'detect', 'publish']
+STAGES = ['preflight', 'detect', 'fit', 'verify', 'publish']
 
 
 # ---- fixtures ----------------------------------------------------------------------------------------------------------------
@@ -170,6 +177,8 @@ def engine(target, args=(), **kw):
     night = spec['included_dates'][0]
     env = kw.get('env') or {}
     S['engine_log'].append((night, env.get('P3_ARCHIVE_WRITE'), os.path.basename(kw['cwd'])))
+    rf = os.path.join(kw['cwd'], 'transients', f'Run_{spec["label"]}', 'refusals', f'{CELL}_wbmember_excluded.csv')
+    S['specs'].append((spec, open(rf).read() if os.path.exists(rf) else ''))
     if S.get('during'):
         S['during'](night)
     time.sleep(1.1)                                          # attempt directories are named by the second
@@ -207,8 +216,22 @@ def preflight(item, ctx, u=None, fix=False, resume_probe=False):
         raise Refusal(why)
     if set(item.dates) & {r['date'] for r in DS._image_rows(b, ctx['label'], item.stokes)}:
         raise Refusal(f'{item.dates} already searched in {b}')
+    why = DS.rebase_nights_refusal(item, [d for d in item.dates if d not in S.get('no_product', ())], _Excl(), f['base'])
+    if why:                                                  # the real check, on today's exclusions (S['excluded'])
+        raise Refusal(why)
+    if S.get('noinput_step') == item.step:
+        raise NoInput(f'{item.cell}: {", ".join(item.dates)} nothing to search (test)')
     f.update(base_attempt=b, adopt_overlay=ov)
     return f
+
+
+class _Excl:
+    """data_decisions.csv as read today (test): S['excluded'] {(lst, scope, night)}."""
+    path = '/test/data_decisions.csv'
+
+    @staticmethod
+    def is_excluded(lst, scope, date):
+        return (lst, scope, date) in S.get('excluded', set())
 
 
 def chain_step(prev, night, ov=None):
@@ -340,7 +363,7 @@ def test_rebase_chain_refuses_what_it_cannot_read_as_one_line():
         attempt('20261205T000000', [D1, D3], ov)
     no('base_night_missing', 'does not hold every adopted night', base_night_missing)
 
-    no('no_row', 'no row in the chain register', lambda w: base(next(tags)))
+    no('no_row', 'no row in the chain register', lambda w: base(next(tags)), kind='NoInput')   # PR #289 review
 
     def nothing_appended(w):
         b, ov = base(next(tags))
@@ -429,6 +452,19 @@ def test_the_publish_refuses_a_moved_register_head():
     it.rebase = dict(plan, current_tag='20261208T020000')   # planned from the head: appended
     DS.register_row(w['reg'], it, '20261219T000001', dest='/x')
     assert open(reg).read().splitlines()[-1] == f'{CELL},{DS._host()},20261219T000001'
+    # PR #289 review: the production register's row of the cell is re-checked too (a re-search registered meanwhile)
+    assert plan['ops_register'] == w['ops'].format(stokes='I') and plan['ops_row'] == ['basenode', '20261123T000000'], plan
+    it.rebase = dict(plan, current_tag='20261219T000001')
+    assert DS.rebase_head_moved(it) is None
+    ops = w['ops'].format(stokes='I')
+    with kept(ops):
+        _row(ops, '20261218T000000', 'othernode')
+        why = DS.rebase_head_moved(it)
+        assert why and 'the production register' in why and 'othernode,20261218T000000' in why and 'REFUSING the publish' in why, why
+        before = open(reg).read()
+        k, why = refusal(DS.register_row, w['reg'], it, '20261219T000002', dest='/x/attempts/b')
+        assert k == 'Refusal' and 'the production register' in why and open(reg).read() == before, why
+    assert DS.rebase_head_moved(it) is None
     src = inspect.getsource(DS.after_detect)
     assert src.index('why = rebase_head_moved(item)') < src.index('dest = stage_publish(u, item, ctx, f, sides=copies)')
     assert 'register_row(ctx[\'out\'], item, f[\'att_tag\'], dest=dest)' in src
@@ -465,6 +501,12 @@ def test_rebase_frames_compares_pixel_for_pixel():
     with kept(archived_frame(D3)):
         write_frame(archived_frame(D3), D3, data=nan.copy())
         assert DS.rebase_frames(att, CELL, 'I', [D3], LABEL)[0][3]
+        other = nan.copy()                                   # PR #289 review: another NaN payload (other bits) is equal too
+        other.view(np.uint32)[0, 0] = 0x7fc00001
+        assert np.isnan(other[0, 0]) and other.tobytes() != nan.tobytes()
+        write_frame(archived_frame(D3), D3, data=other)
+        x = DS.rebase_frames(att, CELL, 'I', [D3], LABEL)[0]
+        assert x[3] and x[4] == '1 HDU(s) equal', x
     write_frame(T.frame_path(att, LABEL, LST, SCOPE, D4, 'I'), D4, name=False)
     x = DS.rebase_frames(att, CELL, 'I', [D4], LABEL)[0]
     assert not x[3] and x[4] == 'no PRODNAME', x
@@ -521,7 +563,8 @@ def test_run_rebase_end_to_end():
     inter = os.path.join(ctx['tmp'], 'rebase')
     assert S['preflights'][0] == (0, w['base'], [D3]), S['preflights']
     assert S['preflights'][1][0] == 1 and S['preflights'][1][1].startswith(inter + '/') and S['preflights'][1][2] == [D4]
-    assert len(S['verified']) == verifies + 1, 'the intermediate step was not verified'
+    assert len(S['verified']) == verifies + 2, 'the intermediate and the last step not both verified'
+    assert S['fitted'][-1:] == [rb['steps'][-1]['staged']] == S['verified'][-1:], (S['fitted'], S['verified'])   # PR #289
     pub = rb['published']
     assert os.listdir(os.path.join(out, 'attempts')) == [os.path.basename(pub)], os.listdir(os.path.join(out, 'attempts'))
     assert open(os.path.join(out, 'published_I.csv')).read().splitlines() == [
@@ -566,6 +609,7 @@ def test_a_rebase_refuses_an_unequal_frame_or_a_moved_head_publishing_nothing():
     assert any(t['name'] == 'search.rebase_frames_equal_archive' and not t['passed'] for t in u.tests)
     st = u.meta['rebase']['steps']
     assert not os.listdir(os.path.join(ctx['tmp'], 'rebase')) and not os.path.exists(st[0]['staged']), 'private steps kept'
+    assert len(st) == 2 and not os.path.exists(st[1]['staged']), 'the refused last step\'s staged attempt kept'   # PR #289
     with kept(reg):
         S['during'] = lambda night: night == D4 and _row(reg, os.path.basename(w['s1']).rsplit('_', 1)[1], 'chainnode')
         try:
@@ -618,24 +662,145 @@ def test_the_wiring():
         'search', ('--tier', 'deep', '--rebase-adopted'))
 
 
+# ---- 8. PR #289 review ------------------------------------------------------------------------------------------------------
+def test_a_rebase_requires_fit_and_verify():
+    """run_rebase refuses a stage list without fit or verify (a publish without the fitted positions or the content tests),
+    and search_fit.ON False, before any step runs; nothing is published."""
+    w = chain('stages', '20261127T000000')
+    for st in (['preflight', 'detect', 'publish'], ['preflight', 'detect', 'fit', 'publish'],
+               ['preflight', 'detect', 'verify', 'publish']):
+        out = os.path.join(w['root'], 'out_' + '_'.join(st))
+        os.makedirs(out)
+        u = S['run'].unit(f'stages_{len(S["units"])}')
+        S['units'].append(u)
+        S['engine_log'].clear()
+        k, why = refusal(DS.run_rebase, u, DS.Item(CELL, 'I', 'rebase'), st, rebase_ctx(out))
+        lack = [x for x in ('fit', 'verify') if x not in st]
+        assert k == 'Refusal' and f'lacks {",".join(lack)}' in why, (st, k, why)
+        assert not S['engine_log'] and not os.listdir(out), (st, S['engine_log'], os.listdir(out))
+    saved = CFG.search_fit.ON
+    CFG.search_fit.ON = False
+    try:
+        u = S['run'].unit(f'stages_{len(S["units"])}')
+        k, why = refusal(DS.run_rebase, u, DS.Item(CELL, 'I', 'rebase'), STAGES, rebase_ctx(os.path.join(w['root'], 'o')))
+    finally:
+        CFG.search_fit.ON = saved
+    assert k == 'Refusal' and 'search_fit.ON is False' in why, (k, why)
+    assert DS.REBASE_STAGES == ('detect', 'fit', 'verify', 'publish')
+
+
+def test_a_night_excluded_after_its_append_refuses_by_name():
+    """A night of the chain excluded in data_decisions.csv after its original append, or without its epoch product now,
+    refuses the rebase naming the night (deep_step.rebase_nights_refusal, which the real preflight calls) - never a
+    no-input, never a chain published without it; a step that finds nothing to search (NoInput) refuses too. Nothing is
+    published and the private steps go."""
+    w = chain('excluded', '20261128T000000')
+    for name, setup, needle in (('excl', lambda: S.update(excluded={(LST, SCOPE, D4)}), f"night(s) ['{D4}'] of the chain excluded by /test/data_decisions.csv for {LST} {SCOPE} now"),
+                                ('noprod', lambda: S.update(no_product=(D3,)), f"night(s) ['{D3}'] of the chain without an epoch product"),
+                                ('noinput', lambda: S.update(noinput_step=1), f'step 2 of 2 (night(s) {D4})')):
+        setup()
+        try:
+            out = os.path.join(w['root'], f'out_{name}')
+            u, ctx, why = rebase(out, name)
+        finally:
+            for k in ('excluded', 'no_product', 'noinput_step'):
+                S.pop(k, None)
+        assert why and needle in why and 'REFUSING' in why, (name, why)
+        assert not os.listdir(os.path.join(ctx['tmp'], 'rebase')), (name, 'private steps kept')
+        assert not os.path.isdir(os.path.join(out, 'attempts')) or not os.listdir(os.path.join(out, 'attempts')), name
+        assert not os.path.exists(os.path.join(out, 'published_I.csv')), name
+        assert all(not os.path.exists(x['staged']) for x in u.meta['rebase']['steps']), name
+    it = DS.Item(CELL, 'I', 'incremental', dates=[D3], base='/x')
+    assert DS.rebase_nights_refusal(it, [], _Excl(), '/c') is None              # not a rebase step: not judged here
+    src = inspect.getsource(DS)                              # the real preflight (DS.preflight is faked here)
+    src = src[src.index('\ndef preflight('):]
+    src = src[:src.index('\ndef ', 1)]
+    assert 'why = rebase_nights_refusal(item, dates_i, ex, base)' in src and src.index('rebase_nights_refusal') < src.index(
+        "raise NoInput(f'{item.cell}: no epoch product for"), 'preflight checks a rebase step\'s nights before any NoInput'
+
+
+def test_the_lock_is_the_per_hour_appends_at_the_production_flow_root():
+    """Under production roots (gate G3 'production', as the rebase key and the per-hour key run) the rebase unit holds the
+    lock the per-hour append takes: <search_run.PRODUCTION_WORK_ROOT>/.<cell>.search.lock - deep_step.run builds both
+    contexts (the run's units stubbed; PRODUCTION_WORK_ROOT pointed into the test's scratch)."""
+    sr = CFG.search_run
+    saved = (DS.gate_g3, DS.run_unit, DS.literal_mismatches, DS.comparison_deviations, DS.run_launch, DS.hygiene,
+             DS.perhour_done, DS.roots_table, sr.PRODUCTION_WORK_ROOT, sr.PRODUCTION_ATTEMPT_ROOT)
+    prod = os.path.join(S['W'], 'prodwork')
+    held = []
+
+    def unit(u, it, stages, ctx):
+        p = os.path.join(ctx['flow_root'], f'.{it.cell}.search.lock')
+        with open(p, 'a') as fh:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fh, fcntl.LOCK_UN)
+                held.append((it.mode, None))
+            except BlockingIOError:
+                held.append((it.mode, p))
+    try:
+        DS.gate_g3 = lambda out, archive=True: 'production'
+        DS.run_unit, DS.literal_mismatches, DS.comparison_deviations = unit, lambda: [], lambda: []
+        DS.run_launch, DS.hygiene, DS.perhour_done = (lambda ctx: (0.0, 'r')), (lambda ctx, cell: None), (lambda *a: None)
+        DS.roots_table = lambda: {}
+        sr.PRODUCTION_WORK_ROOT, sr.PRODUCTION_ATTEMPT_ROOT = prod, os.path.join(S['W'], 'prodatt')
+
+        class A:
+            stokes = 'I'; cells = CELL; lsts = None; epochs = None; nights = None; scopes = None; exclude_cells = None
+            replay_attempt = None; rebase_adopted = True; inject = None; stages = None; from_stage = None
+            until_stage = None; gate_backfill_write = False; adopt_write = False; run_label = None; work = None
+            deep_flow_from = None; deep_keep_work = False; out = None; fresh = False; dry_run = False
+        for k, kw in (('rebase', {}), ('perhour', dict(rebase_adopted=False, epochs=f'{LST}_{D4}'))):   # the append: --epochs
+            B = type('B', (A,), kw)
+            r = record.Run('search', ['test'], os.path.join(S['W'], f'lockrun_{k}'), CFG, dry_run=False)
+            DS.run(B, r)
+    finally:
+        (DS.gate_g3, DS.run_unit, DS.literal_mismatches, DS.comparison_deviations, DS.run_launch, DS.hygiene,
+         DS.perhour_done, DS.roots_table, sr.PRODUCTION_WORK_ROOT, sr.PRODUCTION_ATTEMPT_ROOT) = saved
+    want = os.path.join(prod, f'.{CELL}.search.lock')
+    assert held == [('rebase', want), ('incremental', want)], held
+
+
+def test_no_replay_of_a_recorded_admission():
+    """A night whose original append's wideband member admission refused it (the chain step's refusals/<cell>_
+    wbmember_excluded.csv: 'wideband I image not found') is searched again under today's admission: the spec handed to the
+    engine includes the night, and the attempt the engine runs in carries no refusal row of the chain's."""
+    w = chain('noreplay', '20261129T000000')
+    for att in (w['s1'], w['s2']):                          # the chain's record of the refusal (23h Red I 2026-12-12's case),
+        TA._csv(os.path.join(att, 'transients', f'Run_{LABEL}', 'refusals', f'{CELL}_wbmember_excluded.csv'),   # as the engine
+                ['lst', 'scope', 'date', 'stokes', 'member', 'reason', 'attempt'],                             # writes it
+                [[LST, SCOPE, D3, 'I', 'image', DS.IMAGE_NOT_FOUND.format(stokes='I'), os.path.basename(w['s1'])]])
+    assert DS.append_images_missing(DS.Item(CELL, 'I', 'incremental', dates=[D3]), dict(attempt=w['s1'], label=LABEL)) == [D3]
+    S['specs'] = []
+    u, ctx, why = rebase(os.path.join(w['root'], 'out'), 'noreplay')
+    assert why is None, why
+    assert [sp['included_dates'] for sp, _r in S['specs']] == [[D3], [D4]], S['specs']
+    assert all('image not found' not in r for _sp, r in S['specs']), S['specs']
+    keys = {tuple(sorted(sp)) for sp, _r in S['specs']}
+    assert keys == {('cadence', 'cell', 'included_dates', 'label', 'lst', 'markers', 'result', 'scope', 'stokes')}, keys
+
+
 TESTS = [test_rebase_chain_reads_one_line_in_register_order, test_rebase_chain_refuses_what_it_cannot_read_as_one_line,
          test_the_first_step_exemption_is_exact, test_the_publish_refuses_a_moved_register_head,
          test_rebase_frames_compares_pixel_for_pixel, test_a_rebase_never_writes_the_archive, test_run_rebase_end_to_end,
-         test_a_rebase_refuses_an_unequal_frame_or_a_moved_head_publishing_nothing, test_the_wiring]
+         test_a_rebase_refuses_an_unequal_frame_or_a_moved_head_publishing_nothing, test_the_wiring,
+         test_a_rebase_requires_fit_and_verify, test_a_night_excluded_after_its_append_refuses_by_name,
+         test_the_lock_is_the_per_hour_appends_at_the_production_flow_root, test_no_replay_of_a_recorded_admission]
 
 
 def main():
     want = set(sys.argv[1:])
     run = [t for t in TESTS if not want or t.__name__ in want]
     W = tempfile.mkdtemp(prefix='exopipe3_deep_rebase_', dir=os.environ.get('EXOPIPE3_TEST_SCRATCH') or None)
-    S.update(W=W, ADOPT=os.path.join(W, 'adopt'), calls=0, units=[], engine_log=[], preflights=[], verified=[])
+    S.update(W=W, ADOPT=os.path.join(W, 'adopt'), calls=0, units=[], engine_log=[], preflights=[], verified=[], fitted=[],
+             specs=[])
     S['ctx'] = dict(attempts=os.path.join(W, 'stage', 'attempts'), tmp=os.path.join(W, 'stage', 'tmp'),
                     flow_root=os.path.join(W, 'flow'), archive_root=os.path.join(W, 'archive_mirror'), label=LABEL,
                     out=os.path.join(W, 'out'), launch=(1795737600.0, '20261127'))
     for d in (S['ctx']['attempts'], S['ctx']['tmp'], S['ctx']['flow_root'], S['ADOPT']):
         os.makedirs(d)
     sr, pa = CFG.search_run, CFG.paths
-    saved = (legacy.run, DS.engine_env, DS.engine_tmpdir, DS.preflight, DS.add_inputs, DS.stage_verify,
+    saved = (legacy.run, DS.engine_env, DS.engine_tmpdir, DS.preflight, DS.add_inputs, DS.stage_verify, DS.stage_fit,
              sr.COLLECT_ROOTS, sr.REGISTER, pa.PHASE3_ARCHIVE_ROOT)
     S['real_engine_env'], S['real_preflight'] = DS.engine_env, DS.preflight
     legacy.run = engine
@@ -644,6 +809,7 @@ def main():
     DS.preflight = preflight
     DS.add_inputs = lambda u, item, f: None
     DS.stage_verify = lambda u, item, ctx, f, outs, sides, raise_on_fail=True: S['verified'].append(f['attempt']) or {}
+    DS.stage_fit = lambda u, item, ctx, f, out_csv: S['fitted'].append(f['attempt'])   # the fit stage, faked (None: no file)
     failed = 0
     try:
         CFG.authorize(out=W)
@@ -660,7 +826,7 @@ def main():
                 traceback.print_exc()
                 print(f'FAIL  {t.__name__}: {type(e).__name__}: {e}', flush=True)
     finally:
-        (legacy.run, DS.engine_env, DS.engine_tmpdir, DS.preflight, DS.add_inputs, DS.stage_verify,
+        (legacy.run, DS.engine_env, DS.engine_tmpdir, DS.preflight, DS.add_inputs, DS.stage_verify, DS.stage_fit,
          sr.COLLECT_ROOTS, sr.REGISTER, pa.PHASE3_ARCHIVE_ROOT) = saved
         CFG.reset()
         shutil.rmtree(W, ignore_errors=True)
