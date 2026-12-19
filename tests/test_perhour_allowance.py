@@ -425,7 +425,21 @@ def test_a_keyed_run_never_repoints_a_path():
                                         'pages_sublst.WIPE_CANDIDATES', 'pages.PAGE_SETS', 'pages.STAGES',
                                         'pages.SUBLST_INDEX_ORDER', 'pages.REQUIRE_STAGE_RECORDS',
                                         'pages_sublst.STAGING_MIN_FREE_BYTES', 'pages_sublst.STAGING_EST_BYTES',
-                                        'pages_sublst.STAGING_BLOCK_EST_BYTES', 'pages_sublst.STAGING_MASTER_EST_BYTES'}
+                                        'pages_sublst.STAGING_BLOCK_EST_BYTES', 'pages_sublst.STAGING_MASTER_EST_BYTES',
+                                        'search.STAGES', 'search_sublst.STAGES', 'search_fit.ON'}
+    # PR #289 review: a keyed search never publishes without its fit or its content tests - the stage lists and the fit
+    # switch refuse under the rebase key and the per-hour deep and 10-minute search keys; another override keeps the key
+    rb = ['search', '--tier', 'deep', '--rebase-adopted', '--cells', '23h_Red']
+    deep = [a for a in chain_commands() if a[:3] == ['search', '--tier', 'deep']][0]
+    sub = [a for a in chain_commands() if a[:3] == ['search', '--tier', 'sublst']][0]
+    assert (backfill_key_of(rb), key_of(deep), key_of(sub)) == ('search:deep:rebase', 'search:deep:epoch', 'search:sublst:epoch')
+    for form in (rb, deep, sub):
+        for s in (['--set', "search.STAGES=('preflight', 'detect', 'publish')"],
+                  ['--set', "search_sublst.STAGES=('preflight', 'detect', 'publish')"], ['--set', 'search_fit.ON=False']):
+            rc, txt = run(form + common + s, ledger=led)        # the 10-minute step's --ruling-for: the scratch ledger
+            assert rc == 2 and 'weaken a gate' in txt and 'RAN' not in txt, (form, s, rc, txt[-600:])
+        rc, txt = run(form + common + ['--set', 'runner.POLL_S=5'], ledger=led)
+        assert rc == 0 and 'RAN' in txt and 'RAN None' not in txt, (form, rc, txt[-600:])
     # --out: a keyed run's records go where the chain's step writes them (its default) or into scratch, never into another
     # directory of the roots its key opens (here the cell tree)
     for form in (admit, backfill):
@@ -850,7 +864,7 @@ def test_the_deep_search_keys_as_entered():
         for p in (c.paths.SUBLST_ROOT, c.paths.COADD_SB_ROOT, c.masters.DEEP_GEN_ROOT, c.archive.RECORDS_ROOT,
                   '/fast/gh/main/phase3/Run_P3S5', '/fast/gh/main/phase3/p3s5_staging', os.path.join(c.paths.OPS_ROOT, 'x')):
             assert not c.run_writes_allowed(p), p
-    for other in (None, 'search:sublst:epoch', 'search:deep:adopt', 'masters:deep:epoch'):
+    for other in (None, 'search:sublst:epoch', 'search:deep:adopt', 'masters:deep:epoch', 'search:deep:rebase'):
         with allowance(key=other, committed=True):
             assert 'gate G3' in (refuses(DS.gate_g3, out) or ''), other
     lf = K.expand(c.archive_quarantine.LAUNCH_EPOCH_FILE)
@@ -860,6 +874,46 @@ def test_the_deep_search_keys_as_entered():
     for p in (os.path.join(c.archive.RECORDS_ROOT, 'x'), os.path.join(c.paths.PHASE3_ARCHIVE_ROOT, 'x'), out,
               c.archive.RECORDS_ROOT + '/frame_quarantine_x'):
         assert not c.writes_allowed(Q.ALLOW_KEY, p), p
+
+
+def test_the_deep_rebase_key():
+    """cli.PERHOUR_BACKFILLS: `search --tier deep --rebase-adopted` over any --cells / --lsts / --scopes / --stokes selection,
+    with the free arguments, has the key 'search:deep:rebase' (lib/search/deep_step.REBASE_KEY); --epochs, --nights,
+    --replay-attempt, --fresh, --deep-keep-work, another stage list, --parity or an injection does not, nor the deep search
+    without --rebase-adopted. The key is no chain step's. As committed it opens the per-hour deep search's roots WITHOUT the
+    archive: gate G3 of a rebase (archive=False: its engine never writes the archive) is 'production' under it, the same
+    gate asking for the archive is refused, and the archive root is never writable to it."""
+    from exopipe.phase3.lib.search import deep_step as DS
+    c = CFG
+    k = 'search:deep:rebase'
+    base = ['search', '--tier', 'deep', '--rebase-adopted']
+    assert DS.REBASE_KEY == k and backfill_key_of(base) == k
+    for extra in (['--cells', '11h_Full'], ['--cells', '11h_Full,23h_Red', '--stokes', 'I'], ['--lsts', '11h', '--stokes', 'V'],
+                  ['--cells', '11h_*', '--scopes', 'Red', '--exclude-cells', '11h_Blue'],
+                  ['--out', '/x/y', '--work', '/x/w', '--dry-run'], ['--set', 'runner.POLL_S=5', '--cores', 'none']):
+        assert backfill_key_of(base + extra) == k, extra
+        assert key_of(base + extra) is None, extra                       # not a per-hour chain step
+    for a in (base + ['--epochs', ITEM], base + ['--nights', '2026-12-12'], base + ['--replay-attempt', 'published'],
+              base + ['--fresh'], base + ['--deep-keep-work'], base + ['--stages', 'detect,publish'],
+              base + ['--parity', '--out', '/x/y'], base + ['--injected', '--out', '/x/y'],
+              ['search', '--tier', 'deep', '--cells', '11h_Full'], ['search', '--tier', 'sublst', '--cells', '10h_41MHz_I']):
+        assert backfill_key_of(a) is None, a
+    assert k not in WANT_KEYS and all(backfill_key_of(a) is None for a in chain_commands())
+    out = c.search_run.COLLECT_ROOT.format(host='lwacalim07')
+    roots = (os.path.dirname(c.search_run.COLLECT_ROOT), c.search_run.PRODUCTION_WORK_ROOT, c.search_run.PRODUCTION_ATTEMPT_ROOT)
+    assert c.paths.PRODUCTION_WRITES_ALLOWED.get(k) == roots, c.paths.PRODUCTION_WRITES_ALLOWED.get(k)
+    with allowance(key=k, committed=True):
+        assert DS.gate_g3(out, archive=False) == 'production'
+        why = refuses(DS.gate_g3, out)
+        assert why and 'gate G3' in why and c.paths.PHASE3_ARCHIVE_ROOT in why, why
+        for p in (out, c.search_run.PRODUCTION_WORK_ROOT + '/x', c.search_run.PRODUCTION_ATTEMPT_ROOT + '/x'):
+            assert c.run_writes_allowed(p), p
+        for p in (c.paths.PHASE3_ARCHIVE_ROOT, os.path.join(c.paths.PHASE3_ARCHIVE_ROOT, '11h', '2026-12-12'),
+                  c.paths.SUBLST_ROOT, c.paths.COADD_SB_ROOT, c.archive.RECORDS_ROOT, os.path.join(c.paths.OPS_ROOT, 'x')):
+            assert not c.run_writes_allowed(p), p
+    for other in (None, 'search:sublst:epoch', 'search:deep:adopt'):
+        with allowance(key=other, committed=True):
+            assert 'gate G3' in (refuses(DS.gate_g3, out, archive=False) or ''), other
 
 
 def test_the_install_lock_and_the_merge_log_under_ops():
@@ -1030,6 +1084,7 @@ TESTS = [test_the_key_names_exactly_the_chain_steps,
          test_a_write_is_allowed_only_under_the_keys_roots,
          test_a_non_epoch_run_of_the_same_step_still_refuses, test_ops_and_clv15_never_except_the_exact_files,
          test_the_deep_search_uses_production_roots_only_when_all_are_open, test_the_deep_search_keys_as_entered,
+         test_the_deep_rebase_key,
          test_the_install_lock_and_the_merge_log_under_ops,
          test_an_injected_run_refuses, test_parity_is_unchanged_and_children_follow_the_parent,
          test_the_ten_minute_size_rule_of_the_chain]

@@ -121,6 +121,14 @@ def add_arguments(p):
                         'attempt name> (default: report only under --out). Refused unless this run carries the allowance key '
                         'search:deep:adopt and paths.PRODUCTION_WRITES_ALLOWED opens ADOPT_ROOT to it (entered by option B '
                         'step 3 after its check); an existing overlay refuses (written once)')
+    g.add_argument('--rebase-adopted', action='store_true',
+                   help='with --cells (or --lsts) and --stokes: re-append, in the chain\'s original order and grouping, every '
+                        'night the current published attempt of each cell and Stokes holds beyond its adopted archived base, '
+                        'onto that base (its overlay laid again), under this code; publish the result once, as the new '
+                        'current attempt (rebase_chain, run_rebase). The chain is read from the register of this host\'s '
+                        'collect root (search_run.COLLECT_ROOT), whatever --out is; the archive is never written (the frames '
+                        'of the re-appended nights must equal the archived ones pixel for pixel); a register whose current '
+                        'attempt changed after planning refuses the publish. Allowance key search:deep:rebase')
 
 
 def default_out(args):
@@ -135,17 +143,22 @@ def default_out(args):
 
 class Item:
     """One unit: a deep cell and a Stokes, in mode 'bulk' (whole cell), 'incremental' (gates on the whole cell, only `dates`
-    built and searched, appended to a copy of the base attempt) or 'replay' (fit/verify of an existing attempt, read only)."""
+    built and searched, appended to a copy of the base attempt), 'replay' (fit/verify of an existing attempt, read only) or
+    'rebase' (--rebase-adopted: the chain of appends of the current attempt re-run onto its adopted base, run_rebase). A step
+    of a rebase is an 'incremental' item whose ``rebase`` is the chain's plan (rebase_chain) and ``step`` its index."""
 
     def __init__(self, cell, stokes, mode, dates=None, base=None):
         self.cell, self.stokes, self.mode = cell, stokes, mode
         self.lst, self.scope = cell.split('_', 1)
         self.dates = list(dates) if dates else None
         self.base = base
+        self.rebase, self.step = None, None
         if mode == 'bulk':
             self.name = f'{cell}_{stokes}'
         elif mode == 'incremental':
             self.name = f'{cell}_{stokes}_{self.dates[0]}' + (f'+{len(self.dates) - 1}' if len(self.dates) > 1 else '')
+        elif mode == 'rebase':            # never a per-hour unit's name: its record (perhour_done, redo_refusal) is not touched
+            self.name = f'{cell}_{stokes}_rebase'
         else:
             att = _ATT_RE.match(os.path.basename(base.rstrip('/'))) if base and base != 'published' else None
             self.name = f'{cell}_{stokes}_replay_{att["att"] if att else "published"}'
@@ -183,6 +196,10 @@ def plan_items(args, stages):
     scopes = set(C.expand(args.scopes, universe=C.scopes(), kind='scope')) if getattr(args, 'scopes', None) else None
     excl = set(C.expand_cells(args.exclude_cells)) if getattr(args, 'exclude_cells', None) else set()
     replay = bool(args.replay_attempt) and 'detect' not in stages and not (epochs or nights)
+    rebase = bool(getattr(args, 'rebase_adopted', False))
+    if rebase and (epochs or nights or args.replay_attempt):
+        raise ValueError('--rebase-adopted re-runs each chain from its adopted base: not with --epochs, --nights or '
+                         '--replay-attempt')
 
     def keep(cell):
         return cell not in excl and (scopes is None or cell.split('_', 1)[1] in scopes)
@@ -219,7 +236,9 @@ def plan_items(args, stages):
         if not keep(cell):
             continue
         for s in stokes:
-            if nights:
+            if rebase:
+                items.append(Item(cell, s, 'rebase'))
+            elif nights:
                 items.append(Item(cell, s, 'incremental', dates=nights, base=args.replay_attempt or 'published'))
             elif replay:
                 items.append(Item(cell, s, 'replay', base='published'))
@@ -362,6 +381,337 @@ def superseded_by(att, cell, stokes, out):
 
 
 # =====================================================================================================================
+# --rebase-adopted: a chain of appends re-run onto its adopted base (route C)
+# =====================================================================================================================
+
+REBASE_KEY = 'search:deep:rebase'       # cli.PERHOUR_BACKFILLS: `search --tier deep --rebase-adopted`
+
+
+def _nights(attempt, label, stokes):
+    return {r['date'] for r in _image_rows(attempt, label, stokes)}
+
+
+def rebase_chain(cell, stokes, reg_out, label):
+    """The plan of a rebase of (cell, Stokes): the chain of appends its current attempt was built by, read from the register
+    under ``reg_out`` (<reg_out>/published_<S>.csv -> <reg_out>/attempts/<cell>_<S>_<tag>; the last row is current, production's
+    rule). The current attempt must be adopted (removal_rules.attempt_rules 'adopted'); its adoption.json names the archived
+    base, whose overlay must be valid (adopt_overlay) and byte-identical in its adoption.json to the one the chain carries; the
+    base's image-row nights must all be adopted nights of the Stokes and no appended night an adopted one. The chain's steps are the register's attempts
+    that carry the same adoption.json and whose night sets lie strictly between the base's and the current one's (both
+    included at the top): in register order each must strictly contain the one before (a step that published the same
+    nights again - a redo, e.g. a rebase published into this register - takes the earlier one's place); attempts of other
+    lines are skipped when their nights are not all in the current attempt; inside it, a step with fewer nights than the one
+    registered before it (rolled back and re-run) or two steps neither of which contains the other refuse (which attempt
+    each step extended cannot be told). Returns {register, register_out, current, current_tag, base, overlay, adoption_sha1, groups:
+    [[nights of each step, in order]], chain: [the step attempts]}. Refuses (record.Refusal) when it cannot be read as one
+    line; record.NoInput when the current attempt is the base's adoption with nothing appended, or the cell has no row in
+    the chain register. Also records the production register's (paths.OPS_ROOT / search_run.REGISTER) last row of the cell
+    (ops_register, ops_row), which rebase_head_moved re-checks. Read only."""
+    from exopipe.phase3.core.record import NoInput, Refusal
+    from exopipe.phase3.lib.search import removal_rules as RR
+    reg = os.path.join(reg_out, f'published_{stokes}.csv')
+    rows = _ATTS.register_rows(reg, cell)
+    if not rows:                                  # PR #289 review: a cell without a chain is not a refusal
+        raise NoInput(f'{cell} {stokes}: no row in the chain register {reg} - nothing to rebase')
+    atts = []
+    for _h, tag in rows:
+        d = os.path.join(reg_out, 'attempts', f'{cell}_{stokes}_{tag}')
+        if not os.path.isdir(d):
+            raise Refusal(f'{cell} {stokes}: the register {reg} lists {tag}, which is not at {d} - the chain cannot be read '
+                          f'(a missing step would merge two appends into one)')
+        atts.append(d)
+    cur = atts[-1]
+    try:
+        rules = RR.attempt_rules(cur)
+        if rules['rules'] != 'adopted':
+            raise Refusal(f'{cur}: searched under {rules["rules"]!r}, not an append chain on an adopted base - nothing a '
+                          f'rebase re-runs (an attempt of the cell\'s own search is re-searched with --fresh)')
+        ad = RR.read_adoption(cur)
+    except RuntimeError as e:
+        raise Refusal(f'{cell} {stokes}: {e}')
+    base, sha = ad['archived_attempt'], RR.file_sha1(os.path.join(cur, RR.ADOPTION_RECORD))
+    ov, why = adopt_overlay(base)
+    if why or not ov:
+        raise Refusal(f'{cell} {stokes}: the adopted base {base} of {os.path.basename(cur)}: '
+                      + (why or f'no adoption overlay at {os.path.join(_cfg().search_run.ADOPT_ROOT, os.path.basename(base))}'))
+    if os.path.realpath(ov) != os.path.realpath(ad['overlay']) or RR.file_sha1(os.path.join(ov, RR.ADOPTION_RECORD)) != sha:
+        raise Refusal(f'{cell} {stokes}: {os.path.basename(cur)} carries an adoption.json that is not its overlay\'s ({ov}) '
+                      f'byte for byte - REFUSING (the chain was not laid from this overlay)')
+    have = _nights(base, label, stokes)
+    adopted = set((ad.get('adopted_nights') or {}).get(stokes) or ())
+    if not have <= adopted:                      # (an adopted night may have no image row: 08h 50MHz I 2024-12-27, 2026-12-19)
+        raise Refusal(f'{cell} {stokes}: the archived base {base} has image rows of night(s) its adoption does not record as '
+                      f'adopted ({sorted(have - adopted)[:4]}) - REFUSING')
+    top = _nights(cur, label, stokes)
+    if (top - have) & adopted:
+        raise Refusal(f'{cell} {stokes}: {os.path.basename(cur)} holds appended rows of adopted night(s) '
+                      f'{sorted((top - have) & adopted)[:4]} - REFUSING (an adopted night is never appended)')
+    if top == have:
+        raise NoInput(f'{cell} {stokes}: the current attempt {os.path.basename(cur)} holds the adopted nights only - nothing '
+                      f'appended, nothing to rebase')
+    if not have < top:
+        raise Refusal(f'{cell} {stokes}: the current attempt {os.path.basename(cur)} does not hold every adopted night of its '
+                      f'base ({sorted(have - top)[:4]} missing) - REFUSING')
+    line = []                                     # [(nights, attempt)], strictly increasing
+    for a in atts:
+        if not os.path.isfile(os.path.join(a, RR.ADOPTION_RECORD)) or \
+                RR.file_sha1(os.path.join(a, RR.ADOPTION_RECORD)) != sha:
+            continue                              # another base's attempt (an earlier search of the cell)
+        n = _nights(a, label, stokes)
+        if not (have < n <= top):
+            continue                              # the adopted base itself, or a step of a line the current one left
+        if line and n == line[-1][0]:
+            line[-1] = (n, a)
+            continue
+        if line and n < line[-1][0]:
+            raise Refusal(f'{cell} {stokes}: {os.path.basename(a)} holds fewer nights than {os.path.basename(line[-1][1])} '
+                          f'registered before it (without {sorted(line[-1][0] - n)[:3]}: a step rolled back and re-run) - '
+                          f'which attempt each later one extended cannot be told; REFUSING')
+        if line and not line[-1][0] < n:
+            raise Refusal(f'{cell} {stokes}: {os.path.basename(line[-1][1])} and {os.path.basename(a)} both hold nights of the '
+                          f'current attempt and neither contains the other ({sorted(line[-1][0] - n)[:3]} / '
+                          f'{sorted(n - line[-1][0])[:3]}) - the order of the appends cannot be told; REFUSING')
+        line.append((n, a))
+    groups, prev = [], have
+    for n, _a in line:
+        groups.append(sorted(n - prev))
+        prev = n
+    ops = os.path.join(_cfg().paths.OPS_ROOT, _cfg().search_run.REGISTER.format(stokes=stokes))
+    ops_row = _last_register_row(ops, cell)       # the production register's current row: re-checked before the publish
+    return dict(register=reg, register_out=reg_out, current=cur, current_tag=rows[-1][1], base=base, overlay=ov,
+                adoption_sha1=sha, groups=groups, chain=[a for _n, a in line], ops_register=ops,
+                ops_row=list(ops_row) if ops_row else None)
+
+
+def rebase_base_refusal(b, item, ctx):
+    """The first step of a rebase appends onto the archived base the register supersedes - the one exemption from preflight's
+    superseded check, granted only on an exact match: ``b`` is the plan's base by path and name; the register of the chain
+    (and this --out's, when it judges it) names the plan's current attempt as what supersedes it, and nothing else; the
+    overlay is valid now (adopt_overlay) and is the plan's, its adoption.json byte-identical to the one the chain carries.
+    None, else the refusal's words."""
+    from exopipe.phase3.lib.search import removal_rules as RR
+    rb = item.rebase
+    if os.path.realpath(b) != os.path.realpath(rb['base']) or os.path.basename(b.rstrip('/')) != \
+            os.path.basename(rb['base'].rstrip('/')):
+        return f'{b} is not the planned adopted base {rb["base"]}'
+    sup = superseded_by(b, item.cell, item.stokes, rb['register_out'])
+    if not sup or os.path.realpath(sup) != os.path.realpath(rb['current']):
+        return (f'the chain register {rb["register"]} has {sup or "nothing"} superseding {os.path.basename(b)}, not the planned '
+                f'current attempt {rb["current"]}')
+    other = superseded_by(b, item.cell, item.stokes, ctx['out'])
+    if other and os.path.realpath(other) != os.path.realpath(rb['current']):
+        return f'{other} (the register of --out {ctx["out"]}) supersedes {os.path.basename(b)}, not {rb["current"]}'
+    ov, why = adopt_overlay(b)
+    if why or not ov or os.path.realpath(ov) != os.path.realpath(rb['overlay']):
+        return f'its overlay is not the planned {rb["overlay"]} as adopted: {why or ov}'
+    if RR.file_sha1(os.path.join(ov, RR.ADOPTION_RECORD)) != rb['adoption_sha1']:
+        return f'{ov}/{RR.ADOPTION_RECORD} is not the adoption.json the chain carries (sha1 {rb["adoption_sha1"]})'
+    return None
+
+
+def base_superseded_refusal(b, item, ctx, f):
+    """preflight's superseded check of an append's base ``b``: the refusal's words when the register of --out names another
+    attempt as current (the last register row, production's rule), else None. The one exemption: the first step of a rebase
+    (item.rebase, item.step 0), whose base the chain register supersedes by construction, takes rebase_base_refusal in its
+    place - an exact match only, recorded as a gate in f['gates']."""
+    if item.rebase is not None and item.step == 0:
+        why = rebase_base_refusal(b, item, ctx)
+        f['gates'].append(('REBASE the adopted base the chain register supersedes', why is None,
+                           why or f'{os.path.basename(b)}, superseded by the planned {item.rebase["current"]}'))
+        return f'{item.cell} {item.stokes}: --rebase-adopted: {why} - REFUSING' if why else None
+    sup = superseded_by(b, item.cell, item.stokes, ctx['out']) if item.base != 'published' else None
+    if sup:                                   # the register's current attempt is another one: an append to this one
+        return (f'{b} is superseded: the current published attempt of {item.cell} {item.stokes} is {sup} (the last register '
+                f'row, production\'s rule - a drop patch <UTC>stdrop is registered after the attempt it patched) - extending it '
+                f'would bring back what the later attempt removed; extend the current one')
+    return None
+
+
+def rebase_nights_refusal(item, dates_i, ex, base):
+    """preflight's check of a rebase step (item.rebase): every night of the step (item.dates, the chain's) has its epoch
+    product (``dates_i``, the cell's subtracted I nights under ``base``) and is admitted by the exclusions ``ex``
+    (data_decisions.csv) now. A night excluded after its original append, or without its product, refuses by name - fail
+    closed (PR #289 review): it would otherwise end the rebase as no-input or publish the chain without it. None for any
+    other item, else the refusal's words."""
+    if item.rebase is None:
+        return None
+    gone = [d for d in item.dates if d in dates_i and ex.is_excluded(item.lst, item.scope, d)]
+    nop = sorted(set(item.dates) - set(dates_i))
+    if not gone and not nop:
+        return None
+    src = getattr(ex, 'path', None) or 'data_decisions.csv'
+    return (f'{item.cell} {item.stokes}: --rebase-adopted step {item.step + 1}: '
+            + '; '.join(([f'night(s) {gone} of the chain excluded by {src} for {item.lst} {item.scope} now, after their '
+                          f'original append'] if gone else [])
+                        + ([f'night(s) {nop} of the chain without an epoch product in {base}/subtracted'] if nop else []))
+            + ' - REFUSING (a rebase re-appends every night of the chain or publishes nothing)')
+
+
+def rebase_head_moved(item):
+    """A rebase publishes only onto the current attempt it planned from: None while the chain register's last row is still
+    that attempt and the production register's last row of the cell (rebase_chain's ops_row) is unchanged, else the refusal's
+    words (the per-hour search appended meanwhile, another run published, or the production register moved)."""
+    rb = item.rebase
+    row = _last_register_row(rb['register'], item.cell)
+    if not row or row[1] != rb['current_tag']:
+        return (f'{item.cell} {item.stokes}: the chain register {rb["register"]} names {row[1] if row else "nothing"} as '
+                f'current, not {rb["current_tag"]} the rebase planned from - REFUSING the publish (rebase again from the new '
+                f'current attempt)')
+    if 'ops_register' in rb:                      # PR #289 review: the production register's row of the cell, as planned
+        o = _last_register_row(rb['ops_register'], item.cell)
+        if (list(o) if o else None) != rb['ops_row']:
+            return (f'{item.cell} {item.stokes}: the production register {rb["ops_register"]} names '
+                    f'{",".join(o) if o else "nothing"} as the cell\'s current row, not '
+                    f'{",".join(rb["ops_row"] or []) or "nothing"} as when the rebase planned - REFUSING the publish (rebase again)')
+    return None
+
+
+def rebase_frames(attempt, cell, stokes, nights, label):
+    """The archive check of a rebase (whose engine never writes the archive, P3_ARCHIVE_WRITE=0): every residual frame of the
+    re-appended ``nights`` in the rebased ``attempt`` against the archive's copy (paths.PHASE3_ARCHIVE_ROOT/<LST>/<night>/
+    paths.ARCHIVE_RUN/<scope>/<S>/deep/<PRODNAME>, where the chain's own appends wrote it), pixel for pixel: same HDUs, shapes,
+    data types and values of every data array (a NaN equals a NaN). Read with ordinary reads (memmap=False). [(night, frame, archived frame,
+    equal, detail)]; a night without a frame, a frame without a PRODNAME or an archive copy, counts as unequal."""
+    import numpy as np
+    from astropy.io import fits
+    from exopipe.phase3.core.record import fits_primary_cards
+    c = _cfg()
+    lst, scope = cell.split('_', 1)
+    sub = 'iresid' if stokes == 'I' else 'vresid'
+    out = []
+    for d in nights:
+        frames = sorted(glob.glob(os.path.join(attempt, f'Run_{label}', sub, cell, f'{d}_{stokes}_redo_resid_*.fits')))
+        if not frames:
+            out.append((d, None, None, False, 'no frame of the night in the rebased attempt'))
+        for p in frames:
+            name = str(fits_primary_cards(p, continued=True).get('PRODNAME', '') or '')
+            if not name:
+                out.append((d, p, None, False, 'no PRODNAME'))
+                continue
+            dst = os.path.join(c.paths.PHASE3_ARCHIVE_ROOT, lst, d, c.paths.ARCHIVE_RUN, scope, stokes, 'deep',
+                               name if name.endswith('.fits') else name + '.fits')
+            if not os.path.isfile(dst):
+                out.append((d, p, dst, False, 'no archived frame'))
+                continue
+            with fits.open(p, memmap=False) as ha, fits.open(dst, memmap=False) as hb:
+                if len(ha) != len(hb):
+                    out.append((d, p, dst, False, f'{len(ha)} HDUs, the archive {len(hb)}'))
+                    continue
+                why = ''
+                for i, (x, y) in enumerate(zip(ha, hb)):
+                    a, b = x.data, y.data
+                    if a is None or b is None:
+                        if (a is None) != (b is None):
+                            why = f'HDU {i}: data in one only'
+                            break
+                        continue
+                    if a.shape != b.shape or a.dtype != b.dtype:
+                        why = f'HDU {i}: {a.shape} {a.dtype}, the archive {b.shape} {b.dtype}'
+                        break
+                    if a.tobytes() != b.tobytes():         # a NaN equals a NaN whatever its payload bits (PR #289 review)
+                        ne = ~((a == b) | (np.isnan(a) & np.isnan(b))) if a.dtype.kind in 'fc' else a != b
+                        if not np.count_nonzero(ne):
+                            continue
+                        dif = np.abs(a.astype(float) - b.astype(float))[ne]
+                        why = (f'HDU {i}: {int(np.count_nonzero(ne))} of {a.size} pixel(s) differ (max |diff| '
+                               f'{float(np.nanmax(dif)) if dif.size else 0.0:.3g})')
+                        break
+                out.append((d, p, dst, not why, why or f'{len(ha)} HDU(s) equal'))
+    return out
+
+
+REBASE_STAGES = ('detect', 'fit', 'verify', 'publish')    # the stages a rebase requires (run_rebase; preflight always runs)
+
+
+def run_rebase(u, item, stages, ctx):
+    """--rebase-adopted, one (cell, Stokes): plan the chain (rebase_chain, from the register of ctx['rebase_out']), then re-run
+    its appends in order, each an 'incremental' step through preflight and stage_detect as the per-hour search runs it: the
+    first onto the archived base (its overlay laid again; preflight's rebase_base_refusal in place of the superseded check),
+    each later one onto the step before as published into a private root under the work tmp (stage_publish: the attempt as
+    the register would have carried it; never registered, never under --out), each verified (stage_verify). The last step:
+    the archive check (rebase_frames, every re-appended night: a frame not equal to its archived copy refuses - the archive
+    is never written), then after_detect (fit, verify, publish once into --out, the register row; rebase_head_moved refuses
+    the publish when the chain register's current attempt changed after planning). The caller holds the cell lock for the
+    whole unit (the per-hour search takes the same one). The private steps go when the unit ends, published or
+    refused (unless --deep-keep-work), a refused last step's staged attempt too. A stage list without every one of
+    REBASE_STAGES, or search_fit.ON False, refuses before any step (PR #289 review: a publish never lacks its fitted positions
+    or its content tests; cli.KEYED_GATE_KEYS refuses the same overrides under an allowance key). A step finding nothing to
+    search, or a night of the chain excluded in data_decisions.csv since its append, refuses by name (never no-input)."""
+    from exopipe.phase3.core.record import Refusal
+    plan = rebase_chain(item.cell, item.stokes, ctx['rebase_out'], ctx['label'])
+    n = len(plan['groups'])
+    u.meta['rebase'] = rec = dict(register=plan['register'], current=plan['current'], base=plan['base'], overlay=plan['overlay'],
+                                  groups=plan['groups'], chain=plan['chain'], steps=[])
+    print(f'== {item.name}: {os.path.basename(plan["current"])} = {os.path.basename(plan["base"])} (adopted) + {n} append(s) '
+          f'{" | ".join(",".join(g) for g in plan["groups"])} (register {plan["register"]})', flush=True)
+    plan_only = ctx['dry_run'] or stages == ['preflight']
+    lack = [s for s in REBASE_STAGES if s not in stages]
+    if not plan_only and lack:                   # PR #289 review: never a publish without the fit and the content tests
+        raise Refusal(f'--rebase-adopted runs every step through detect, fits and verifies the last one and publishes once: '
+                      f'--stages {",".join(stages)} lacks {",".join(lack)}')
+    if not plan_only and not _cfg().search_fit.ON:
+        raise Refusal('--rebase-adopted fits the published attempt: search_fit.ON is False')
+    inter = os.path.join(ctx['tmp'], 'rebase', f'{item.name}_{_utc_tag()}')    # the private steps (never registered)
+    try:
+        return _rebase_steps(u, item, stages, ctx, plan, rec, inter, plan_only)
+    finally:                                      # the private steps go on every path, a refusal's too (--deep-keep-work keeps)
+        if not plan_only and not ctx.get('keep_work'):
+            shutil.rmtree(inter, ignore_errors=True)
+            keep = rec['steps'][-1]['staged'] if rec.get('published') else None    # a published one's: hygiene's
+            for p in dict.fromkeys([x['staged'] for x in rec['steps']] + [u.meta.get('attempt_staged')]):
+                if p and p != keep:                   # every step's staged attempt, a failed last one's too (PR #289 review)
+                    shutil.rmtree(p, ignore_errors=True)
+
+
+def _rebase_steps(u, item, stages, ctx, plan, rec, inter, plan_only):
+    """run_rebase's steps, in order (see there). A step's NoInput (preflight or stage_detect finding nothing to search) is a
+    Refusal naming the step's nights: a rebase never ends as no-input midway, never publishes a chain without a night."""
+    from exopipe.phase3.core.record import NoInput, Refusal
+    n = len(plan['groups'])
+    prev, f = plan['base'], None
+    for k, nights in enumerate(plan['groups']):
+        it = Item(item.cell, item.stokes, 'incremental', dates=nights, base=prev)
+        it.rebase, it.step = plan, k
+        if plan_only:
+            if k == 0:
+                f = preflight(it, ctx, u=u, fix=False)
+                print_plan(it, f, stages, ctx)
+            else:
+                print(f'   step {k + 1}/{n}: nights {",".join(nights)} onto step {k}\'s attempt (preflight when it exists)',
+                      flush=True)
+            continue
+        try:                                      # a step that finds nothing to search refuses the rebase (PR #289 review):
+            f = preflight(it, ctx, u=u, fix=True)     # every night of the chain is appended again, or nothing is published
+            for x in f['notes']:
+                u.note(f'step {k + 1}: {x}')
+            add_inputs(u, it, f)
+            stage_detect(u, it, ctx, f)
+        except NoInput as e:
+            raise Refusal(f'{item.cell} {item.stokes}: --rebase-adopted step {k + 1} of {n} (night(s) {",".join(nights)}): '
+                          f'{e} - REFUSING (a rebase never drops a night of the chain)') from None
+        step = dict(nights=nights, base=prev, staged=f['attempt'], new_image_rows=f.get('new_image_rows'),
+                    gates=[list(g) for g in f['gates']], engine_result=u.meta.get('engine_result'))
+        rec['steps'].append(step)
+        if k < n - 1:
+            stage_verify(u, it, ctx, f, outputs_of(it, ctx, f), side_outputs(it, ctx, f))
+            prev = step['published_privately'] = stage_publish(u, it, dict(ctx, out=inter), f)
+            continue
+        frames = rebase_frames(f['attempt'], item.cell, item.stokes, [d for g in plan['groups'] for d in g], ctx['label'])
+        rec['archive_frames'] = [list(x) for x in frames]
+        bad = [x for x in frames if not x[3]]
+        u.check('search.rebase_frames_equal_archive', not bad, len(frames) - len(bad),
+                f'{len(frames) - len(bad)} of {len(frames)} frame(s) of the re-appended nights equal their archived copy'
+                + (f'; not: {[(x[0], os.path.basename(x[1] or ""), x[4]) for x in bad[:3]]}' if bad else ''))
+        if bad:
+            raise Refusal(f'{item.cell} {item.stokes}: {len(bad)} of {len(frames)} frame(s) of the re-appended nights are not '
+                          f'their archived copy pixel for pixel ({bad[0][0]} {os.path.basename(bad[0][1] or "")}: '
+                          f'{bad[0][4]}) - REFUSING (a rebase never writes the archive)')
+        after_detect(u, it, ctx, f, stages)
+        rec['published'] = u.meta.get('attempt')
+    return f
+
+
+# =====================================================================================================================
 # config truth: engine literals, environment, comparison keys, production trees, pinned inputs
 # =====================================================================================================================
 
@@ -472,11 +822,13 @@ def comparison_deviations():
     return [(k, c.get(k)) for k, prod in _COMPARISON if _norm(c.get(k)) != _norm(prod)]
 
 
-def engine_env(cell_root_parent, attempt, flow_root, label, archive_root, tmpdir, pred_roots=None, archive_record=None):
+def engine_env(cell_root_parent, attempt, flow_root, label, archive_root, tmpdir, pred_roots=None, archive_record=None,
+               archive_write=None):
     """The engine child's environment (spec 7.3), built from config. core.legacy.run clears every inherited P3_* first; COMPARISON
     keys at their production values set nothing (their variables stay unset, as in the fleet). ``pred_roots``: where the
     engine finds the frame each archive copy supersedes (P3_ARCHIVE_PREDECESSOR_ROOTS; archive_predecessor_roots);
-    ``archive_record``: where it records each archive frame with the frame it superseded, as used (P3_ARCHIVE_RECORD)."""
+    ``archive_record``: where it records each archive frame with the frame it superseded, as used (P3_ARCHIVE_RECORD);
+    ``archive_write``: the run's archive_write(ctx) (None: search_inputs.ARCHIVE_WRITE) - False sets P3_ARCHIVE_WRITE=0."""
     from exopipe.phase3.core import legacy
     from exopipe.phase3.core.record import Refusal
     c = _cfg()
@@ -522,7 +874,7 @@ def engine_env(cell_root_parent, attempt, flow_root, label, archive_root, tmpdir
         raise Refusal(f'search_detect.ELEVATION_FLOOR_DEG {sd.ELEVATION_FLOOR_DEG} (the detection masks) != catalog_conform.'   # B-02:
                       f'DEEP_ELEV_FLOOR_DEG {c.catalog_conform.DEEP_ELEV_FLOOR_DEG} (the search\'s floor per detection and the '   # one
                       f'check\'s): under the B-02 rules they are one floor - REFUSING')                                          # floor
-    if not si.ARCHIVE_WRITE:
+    if not (si.ARCHIVE_WRITE if archive_write is None else archive_write):
         env['P3_ARCHIVE_WRITE'] = '0'
     else:                                              # WAVE2 ARCHIVE-HEADER (decisions (3b), (7), 2026-11-27)
         if pred_roots:
@@ -567,14 +919,15 @@ def production_tree(path):
     return None
 
 
-def gate_g3(out):
+def gate_g3(out, archive=True):
     """Gate G3, the write roots of a run into ``out``: 'production' (the production work, attempt and archive roots:
     search_run.PRODUCTION_WORK_ROOT, PRODUCTION_ATTEMPT_ROOT, paths.PHASE3_ARCHIVE_ROOT) or 'scratch' (the run's own work
     root and <out>/archive_mirror). While paths.PRODUCTION_WRITES is False a --out under a production tree is refused - unless
     the run's own allowance key opens it (CFG.run_writes_allowed: a per-hour chain step's key in
     paths.PRODUCTION_WRITES_ALLOWED; R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED), and then
     every production root of the search must be open to it too (never a production --out with scratch attempts, never a
-    silent fallback). No key: the flag alone, as before."""
+    silent fallback). No key: the flag alone, as before. ``archive`` False (a run whose engine never writes the archive:
+    archive_write, --rebase-adopted): the archive root is not one of the roots its key must open."""
     from exopipe.phase3.core.record import Refusal
     c = _cfg()
     if c.paths.PRODUCTION_WRITES:
@@ -586,7 +939,8 @@ def gate_g3(out):
         raise Refusal(f'--out {out} is under the production tree {hit}, paths.PRODUCTION_WRITES is False and '
                       f'paths.PRODUCTION_WRITES_ALLOWED does not open it to {c.allow_key!r} (gate G3); pass --out to your '
                       f'own root')
-    roots = (c.search_run.PRODUCTION_WORK_ROOT, c.search_run.PRODUCTION_ATTEMPT_ROOT, c.paths.PHASE3_ARCHIVE_ROOT)
+    roots = (c.search_run.PRODUCTION_WORK_ROOT, c.search_run.PRODUCTION_ATTEMPT_ROOT) + ((c.paths.PHASE3_ARCHIVE_ROOT,)
+                                                                                         if archive else ())
     shut = [r for r in roots if not c.run_writes_allowed(r)]
     if shut:
         raise Refusal(f'gate G3: --out {out} is open to the allowance key {c.allow_key!r} but the production root(s) '
@@ -1059,6 +1413,9 @@ def preflight(item, ctx, u=None, fix=False, resume_probe=False):
         present = [d for d in item.dates if d in dates_i]
         live = [d for d in present if d in admitted]
         f['included'] = item.dates
+        why = rebase_nights_refusal(item, dates_i, ex, base)
+        if why:                                   # PR #289 review: a rebase never drops a night of the chain
+            raise Refusal(why)
         if not present:
             raise NoInput(f'{item.cell}: no epoch product for {", ".join(item.dates)} in {base}/subtracted (frames makes it)')
         if not live:
@@ -1077,11 +1434,9 @@ def preflight(item, ctx, u=None, fix=False, resume_probe=False):
         if b:
             if not glob.glob(os.path.join(b, 'transients', f'Run_{ctx["label"]}')):
                 raise Refusal(f'{b}: no transients/Run_{ctx["label"]}/ to append to (label mismatch: --run {ctx["label"]})')
-            sup = superseded_by(b, item.cell, item.stokes, ctx['out']) if item.base != 'published' else None
-            if sup:                                   # the register's current attempt is another one: an append to this one
-                raise Refusal(f'{b} is superseded: the current published attempt of {item.cell} {item.stokes} is {sup} (the last '
-                              f'register row, production\'s rule - a drop patch <UTC>stdrop is registered after the attempt it '
-                              f'patched) - extending it would bring back what the later attempt removed; extend the current one')
+            why = base_superseded_refusal(b, item, ctx, f)
+            if why:
+                raise Refusal(why)
             f['base_attempt'] = b
             # A night already searched in the base attempt would be appended twice; a night of the master's generation record
             # (weights.csv / HISTORY constituent: the nights the engine's input-provenance gate E15 admits) that the base did not
@@ -1259,7 +1614,8 @@ def print_plan(item, f, stages, ctx):
                          + (f' (adopted: its overlay {f["adopt_overlay"]} laid into the copy)' if f.get('adopt_overlay') else ''))
         lines.append(f'   flow cache: {f["flow_state"]} ({f["n_flows"]} flows) in {f["cell_work"]}; GPU here: {f["gpu"]}')
         lines.append(f'   attempt staged under {ctx["attempts"]}/{item.cell}_{item.stokes}_<UTC>/, published to '
-                     f'{ctx["out"]}/attempts/; archive copies -> {ctx["archive_root"]}')
+                     f'{ctx["out"]}/attempts/; ' + (f'archive copies -> {ctx["archive_root"]}' if archive_write(ctx) else
+                                                       'the archive is not written (P3_ARCHIVE_WRITE=0)'))
     for g, ok, d in f['gates']:
         lines.append(f'   gate {g}: {"ok" if ok else "NOT OK"} ({d})')
     for n in f['notes']:
@@ -1333,6 +1689,12 @@ def archive_predecessor_roots(ctx):
 
 
 ARCHIVE_RECORD = 'archive_record.csv'      # in the attempt: the engine's record of each archive frame and the frame it superseded
+
+
+def archive_write(ctx):
+    """Whether this run's engine writes the archive: search_inputs.ARCHIVE_WRITE, and never in a --rebase-adopted run
+    (ctx['rebase']: the frames of its re-appended nights are already archived by the chain's own appends; rebase_frames)."""
+    return bool(_cfg().search_inputs.ARCHIVE_WRITE) and not ctx.get('rebase')
 
 
 def stage_quarantine(u, item, ctx, f):
@@ -1417,12 +1779,16 @@ def stage_detect(u, item, ctx, f):
     tmpd = os.path.join(ctx['tmp'], item.name + '_' + tag)
     os.makedirs(tmpd, exist_ok=True)
     etmp = engine_tmpdir(c.search_run.ENGINE_TMP_ROOT, f'{item.cell}_{item.stokes}')     # short: AF_UNIX socket paths
-    f['archive_pred_roots'] = archive_predecessor_roots(ctx) if c.search_inputs.ARCHIVE_WRITE else None
-    if c.search_inputs.ARCHIVE_WRITE:
+    aw = archive_write(ctx)
+    f['archive_pred_roots'] = archive_predecessor_roots(ctx) if aw else None
+    if aw:
         u.meta.update(launch_epoch=run_launch(ctx)[0], quarantine_round=run_launch(ctx)[1])
-    f['archive_record'] = os.path.join(attempt, ARCHIVE_RECORD) if c.search_inputs.ARCHIVE_WRITE else None
+    f['archive_record'] = os.path.join(attempt, ARCHIVE_RECORD) if aw else None
     env = engine_env(os.path.dirname(f['base']), attempt, ctx['flow_root'], label, ctx['archive_root'], etmp,
-                     pred_roots=f['archive_pred_roots'], archive_record=f['archive_record'])
+                     pred_roots=f['archive_pred_roots'], archive_record=f['archive_record'], archive_write=aw)
+    if ctx.get('rebase') and env.get('P3_ARCHIVE_WRITE') != '0':      # --rebase-adopted never writes the archive
+        raise Refusal(f'{item.cell} {item.stokes}: a rebase step\'s engine environment has P3_ARCHIVE_WRITE '
+                      f'{env.get("P3_ARCHIVE_WRITE")!r}, not \'0\' - REFUSING (the archive is never written by a rebase)')
     spec = dict(lst=item.lst, scope=item.scope, cell=item.cell, label=label, stokes=item.stokes, cadence=c.search.CADENCE,
                 included_dates=item.dates if item.mode == 'incremental' else None, markers=list(c.search.REFUSAL_MARKERS),
                 result=os.path.join(tmpd, 'result.json'))
@@ -1617,6 +1983,29 @@ def unaccounted_epochs(item, f):
     return sorted(cand - img - mine - extraction)
 
 
+IMAGE_NOT_FOUND = 'wideband {stokes} image not found'   # lib/search/wideband_admission.image_findings' reason, as written
+
+
+def append_images_missing(item, f):
+    """The nights of an append (an incremental step's own nights, item.dates) that the engine's wideband member admission refused
+    from this Stokes' search because the night's own wideband image of that Stokes was not found (refusals/
+    <cell>_wbmember_excluded.csv, reason IMAGE_NOT_FOUND). The engine still writes such a night's image row (no detections) and
+    its frame, so a published append holds the night as searched and no later run appends it again (perhour_done; preflight
+    refuses "already searched"): 23h Red I 2026-12-12, refused at its append 2026-12-15T22:44Z and published with 0 candidates,
+    never searched until a rebase. stage_verify refuses such an append instead; the hour then ends cells-refused, and the unit
+    runs again only on `run retry` (nothing retries it automatically; PR #289 review). A
+    member subband failing the admission is a verdict on the night and stays a refusal row; a missing image is not. [] for any
+    other mode."""
+    if item.mode != 'incremental' or not item.dates:
+        return []
+    p = os.path.join(f['attempt'], 'transients', f'Run_{f["label"]}', 'refusals', f'{item.cell}_wbmember_excluded.csv')
+    if not os.path.exists(p):
+        return []
+    want, nights = IMAGE_NOT_FOUND.format(stokes=item.stokes), set(item.dates)
+    with open(p, newline='') as fh:
+        return sorted({r[2] for r in csv.reader(fh) if len(r) >= 6 and r[2] in nights and r[5] == want})   # want names the Stokes
+
+
 def outputs_of(item, ctx, f, fit_csv=None):
     """[(path, product class, test context)] of a staged / replayed attempt."""
     att, label, cell, S = f['attempt'], f['label'], item.cell, item.stokes
@@ -1744,6 +2133,11 @@ def stage_verify(u, item, ctx, f, outs, sides, raise_on_fail=True):
         sv.append(('search.unaccounted_epochs', mode == 'record' or not un, len(un),
                    (f'{len(un)} admitted epoch(s) with no image row and no refusal row: {un[:6]}' if un else 'none')
                    + (' (recorded, search.UNACCOUNTED_EPOCHS=record)' if un and mode == 'record' else '')))
+        miss = append_images_missing(item, f)
+        sv.append(('search.append_night_image_found', not miss, len(miss),
+                   (f'{len(miss)} appended night(s) whose own wideband {item.stokes} image the member admission did not find: '
+                    f'{miss[:6]} - REFUSING (published, the night would hold an image row and no search, and no later run '
+                    f'would append it; refused, the hour ends cells-refused and `run retry` runs it again)') if miss else 'none'))
     for name, ok, val, det in sv:
         u.check(name, ok, val, det)
         if not ok and not u.run.waived(name):
@@ -1824,13 +2218,24 @@ def stage_publish(u, item, ctx, f, sides=()):
     return dest
 
 
-def register_row(out, item, att_tag):
+def register_row(out, item, att_tag, dest=None):
+    """Append the row of the published attempt ``att_tag`` to <out>/published_<S>.csv under its lock. A rebase step
+    (item.rebase) whose chain register is this one is checked again under the lock (rebase_head_moved): a register that moved
+    between the check before the publish and here refuses, the published ``dest`` named with how to recover."""
+    from exopipe.phase3.core.record import Refusal
     p = os.path.join(out, f'published_{item.stokes}.csv')
     with open(p + '.lock', 'w') as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
-        with open(p, 'a') as fh:
-            fh.write(f'{item.cell},{_host()},{att_tag}\n')
-        fcntl.flock(lk, fcntl.LOCK_UN)
+        try:
+            if item.rebase is not None and os.path.realpath(item.rebase['register']) == os.path.realpath(p):
+                why = rebase_head_moved(item)
+                if why:
+                    raise Refusal(f'{why}; {dest} was published before the register moved and has no row: move it out of '
+                                  f'{os.path.dirname(dest or p)} (e.g. to {dest}.unregistered)')
+            with open(p, 'a') as fh:
+                fh.write(f'{item.cell},{_host()},{att_tag}\n')
+        finally:
+            fcntl.flock(lk, fcntl.LOCK_UN)
     return p
 
 
@@ -1868,6 +2273,9 @@ def _legacy_code_changed(rec):
 def run_unit(u, item, stages, ctx):
     from exopipe.phase3.core.record import Refusal
     c = _cfg()
+    if item.mode == 'rebase':
+        u.meta['mode'] = item.mode
+        return run_rebase(u, item, stages, ctx)
     f = preflight(item, ctx, u=u, fix=not ctx['dry_run'])
     u.meta.update(mode=item.mode, notes_preflight=f['notes'], gates=[list(g) for g in f['gates']])
     for n in f['notes']:
@@ -1949,11 +2357,16 @@ def after_detect(u, item, ctx, f, stages):
                                if os.path.isfile(q) and q != p]
                     tctx = dict(tctx, catalog=os.path.join(dest, 'transients', f'Run_{f["label"]}', 'master_catalog.csv'))
             side_pairs.append((p, final, cls, tctx))
+        if item.rebase is not None:             # --rebase-adopted: onto the current attempt it planned from only
+            why = rebase_head_moved(item)
+            if why:
+                from exopipe.phase3.core.record import Refusal
+                raise Refusal(why)
         dest = stage_publish(u, item, ctx, f, sides=copies)
         pairs = [(p, os.path.join(dest, os.path.relpath(p, f['attempt'])), cls, dict(tctx, attempt=dest)
                   if cls == 'detection_positions' else tctx) for p, cls, tctx in outs] + side_pairs
         record_outputs(u, pairs, verified)
-        reg = register_row(ctx['out'], item, f['att_tag'])
+        reg = register_row(ctx['out'], item, f['att_tag'], dest=dest)
         u.meta.update(attempt=dest, register=reg)
         ctx.setdefault('published', {}).setdefault(item.cell, set()).add(item.stokes)
     else:
@@ -1998,8 +2411,14 @@ def run(args, run):
         raise Refusal(f'--adopt-write is a switch of --stages {AD.STAGE} only; this run lists {listed or "all stages"}')
     stages = [GP.BACKFILL_STAGE] if backfill else [AD.STAGE] if adopt else resolve_stages(args, c.search.STAGES)
     out = os.path.abspath(run.out_root)
+    rebase = bool(getattr(args, 'rebase_adopted', False))
+    if rebase and (backfill or adopt):
+        raise Refusal(f'--rebase-adopted runs the search\'s own stages, not --stages {",".join(listed)}')
+    if rebase and run.resume:
+        raise Refusal('--rebase-adopted with --resume: a rebase is one unit per cell and Stokes, planned anew from the chain '
+                      'register each time (a refused or failed one publishes nothing)')
     try:
-        roots_mode = gate_g3(out)              # gate G3: the flag, or the run's per-hour allowance key
+        roots_mode = gate_g3(out, archive=not rebase)   # gate G3: the flag, or the run's allowance key (a rebase: no archive)
     except Refusal:
         run.no_records = True                  # nothing at all under a production tree (not even the run summary)
         raise
@@ -2042,9 +2461,10 @@ def run(args, run):
                attempts=attempts, flow_root=flow_root, tmp=tmp, archive_root=archive_root, dry_run=run.dry_run,
                flow_from=getattr(args, 'deep_flow_from', None), keep_work=getattr(args, 'deep_keep_work', False),
                label=args.run_label or c.search.RUN_LABEL, roots=roots_table(), t0=t0,
-               redo_only=roots_mode == 'production' and perhour_redo(args))      # a scratch --out writes nothing of production's
-    if not run.dry_run and stages != ['preflight'] and ('quarantine' in stages or
-                                                      ('detect' in stages and c.search_inputs.ARCHIVE_WRITE)):
+               redo_only=roots_mode == 'production' and perhour_redo(args),      # a scratch --out writes nothing of production's
+               rebase=rebase, rebase_out=default_out(args) if rebase else None)  # a rebase reads this host's chain register
+    if not run.dry_run and stages != ['preflight'] and (('quarantine' in stages and not rebase) or
+                                                      ('detect' in stages and archive_write(ctx))):   # a rebase: neither
         launch, rnd = run_launch(ctx)              # ONCE, before any unit: every unit takes this launch and round
         print(f'search deep: launch epoch {launch} ({time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(launch))}), quarantine '
               f'round {rnd} - fixed for this run', flush=True)
@@ -2070,7 +2490,7 @@ def run(args, run):
             stand(run, it, _done, ctx)
             _cell_end(it)
             continue
-        if run.resume and not run.fresh and it.mode != 'replay':
+        if run.resume and not run.fresh and it.mode not in ('replay', 'rebase'):
             try:
                 pf = preflight(it, ctx, fix=False, resume_probe=True)
                 small, big = input_paths(it, pf)

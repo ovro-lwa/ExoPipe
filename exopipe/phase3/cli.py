@@ -234,6 +234,10 @@ PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', 
                      # stage alone, a write requested; it opens nothing until option B step 3 enters it in
                      # paths.PRODUCTION_WRITES_ALLOWED after its check (lib/search/deep_step.adopt_stage refuses until then)
                      'search:deep:adopt': ('search', ('--tier', 'deep', '--stages', 'adopt', '--adopt-write')),
+                     # the rebase of each per-hour deep chain onto its adopted base, every stage (lib/search/deep_step.
+                     # run_rebase; route C of the exact-elevation design): over any --cells / --lsts / --stokes, never with
+                     # --epochs, --nights or --replay-attempt (plan_items refuses them); the archive is never written
+                     'search:deep:rebase': ('search', ('--tier', 'deep', '--rebase-adopted')),
                      # the one-time rebuild of the frozen 10-minute state's builds at the current builder record version
                      # (FINDING-20261214-PERHOUR-TENMIN-NEW-NIGHT-BLOCKED-BY-CUTOVER-BACKFILLS-ESTIMATE-CORRECTED
                      # item 3:
@@ -403,12 +407,15 @@ KEYED_LOCATION_KEYS = ('search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'sea
 # the place stage refuses a run of fewer than every set), the stages and index sets it runs and the stage-record chain
 # (pages.STAGES, pages.SUBLST_INDEX_ORDER, pages.REQUIRE_STAGE_RECORDS: a version with no pages or no index would be
 # placed; PR #264 review) and the staging and render space gates (pages_sublst.STAGING_MIN_FREE_BYTES,
-# STAGING_EST_BYTES, STAGING_BLOCK_EST_BYTES, STAGING_MASTER_EST_BYTES). An entry of a dict key counts as its key.
+# STAGING_EST_BYTES, STAGING_BLOCK_EST_BYTES, STAGING_MASTER_EST_BYTES). The searches: the stages a keyed search runs
+# (search.STAGES, search_sublst.STAGES) and the fit stage's switch (search_fit.ON) - without fit or verify a keyed append or
+# rebase would publish an attempt into the production register with neither its fitted positions nor its content tests
+# (PR #289 review). An entry of a dict key counts as its key.
 KEYED_GATE_KEYS = ('pages_sublst.NIGHT_ALL_NIGHTS_FILES', 'pages_sublst.CODE_PINNED', 'pages_sublst.SHARD_FAILURE',
                    'pages_sublst.FRESH_RUN_DIR', 'pages_sublst.WIPE_CANDIDATES', 'pages.PAGE_SETS', 'pages.STAGES',
                    'pages.SUBLST_INDEX_ORDER', 'pages.REQUIRE_STAGE_RECORDS', 'pages_sublst.STAGING_MIN_FREE_BYTES',
                    'pages_sublst.STAGING_EST_BYTES', 'pages_sublst.STAGING_BLOCK_EST_BYTES',
-                   'pages_sublst.STAGING_MASTER_EST_BYTES')
+                   'pages_sublst.STAGING_MASTER_EST_BYTES', 'search.STAGES', 'search_sublst.STAGES', 'search_fit.ON')
 
 
 def keyed_path_overrides(CFG, sources_from=0):
