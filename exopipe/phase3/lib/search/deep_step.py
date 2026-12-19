@@ -1854,7 +1854,8 @@ def stage_detect(u, item, ctx, f):
         u.meta['frame_noise'] = _RR.frame_noise_summary(fn, item.stokes)
         u.meta['b02_conventions'] = {k: env.get(_RR.ELEV_EPOCH_ENV) if k == 'DEEP_ELEV_EPOCH' else c.catalog_conform.DEEP_ELEV_FLOOR_DEG
                                      for k in ('DEEP_ELEV_EPOCH', 'DEEP_ELEV_FLOOR_DEG')}
-        u.meta['b02_conventions']['DEEP_ELEV_FUNCTION'] = env.get(_RR.ELEV_FUNCTION_ENV)   # absent (older units) = 'formula'
+        u.meta['b02_conventions']['DEEP_ELEV_FUNCTION'] = env.get(_RR.ELEV_FUNCTION_ENV)   # provenance: the function the engine
+        # judged with (always set: engine_env refuses without it); a unit recorded before 2026-12-19 has none = 'formula'
 
 
 def _fit_frame(job):

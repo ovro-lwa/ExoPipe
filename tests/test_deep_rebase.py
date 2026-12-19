@@ -192,7 +192,8 @@ def engine(target, args=(), **kw):
 def engine_env(parent, attempt_, *a, archive_write=None, **k):
     """engine_env faked: the rules, the staging root, and P3_ARCHIVE_WRITE=0 when archive_write is False (as the real one;
     test_a_rebase_never_writes_the_archive checks the real one)."""
-    env = {RR.RULES_ENV: CFG.search_detect.REMOVAL_RULES, RR.ELEV_EPOCH_ENV: 'frame', 'P3_STAGING_ROOT': attempt_}
+    env = {RR.RULES_ENV: CFG.search_detect.REMOVAL_RULES, RR.ELEV_EPOCH_ENV: 'frame', 'P3_STAGING_ROOT': attempt_,
+           RR.ELEV_FUNCTION_ENV: CFG.catalog_conform.DEEP_ELEV_FUNCTION}   # as the real one hands the engine
     if archive_write is False and not S.get('env_ignores_archive_write'):
         env['P3_ARCHIVE_WRITE'] = '0'
     return env

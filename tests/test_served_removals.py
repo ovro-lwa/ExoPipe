@@ -1229,6 +1229,36 @@ def test_approvals_files():
         except Refusal as e:
             why = str(e)
         check(f'approvals file: {what} - refused', why and words in why, why)
+    # a key approved twice anywhere refuses (the review of 2026-12-19): across two files, between the config's tuple and a
+    # file, in the config's tuple; approvals() refuses it too (a caller handing entries of its own)
+    other = 'run,key,ruling\nRun_P3SX,VD_7,R-Y\n'
+    write(f'{d}/c.csv', other)
+    sc = hashlib.sha256(other.encode()).hexdigest()
+    for what, cc, words in (
+            ('in two files (Run_P3SX = P3SX)', dict(APPROVED_SERVED_REMOVALS=(), APPROVED_SERVED_REMOVALS_FILES=(
+                ('a.csv', sha), ('c.csv', sc))), 'again'),
+            ('in the config\'s tuple and a file', dict(APPROVED_SERVED_REMOVALS=(('P3SX', 'VD_7', 'R-Z'),),
+                                                     APPROVED_SERVED_REMOVALS_FILES=(('a.csv', sha),)), 'approved twice'),
+            ('twice in the config\'s tuple', dict(APPROVED_SERVED_REMOVALS=(('P3SX', 'VD_7', 'R-Z'), ('Run_P3SX', 'VD_7',
+                                                                                                      'R-Z')),
+                                                  APPROVED_SERVED_REMOVALS_FILES=()), 'approved twice')):
+        files = cc['APPROVED_SERVED_REMOVALS_FILES']
+        saved = SR._config_dir
+        SR._config_dir = lambda: d
+        try:
+            SR.entries(type('cc', (), cc))
+            why = None
+        except Refusal as e:
+            why = str(e)
+        finally:
+            SR._config_dir = saved
+        check(f'a key approved twice, {what}: entries() refuses', why and words in why, (files, why))
+    try:
+        SR.approvals((('P3SX', 'VD_7', 'R-Z'), ('Run_P3SX', 'VD_7', 'R-Y')), 'P3SX')
+        why = None
+    except Refusal as e:
+        why = str(e)
+    check('a key approved twice in the entries handed to approvals(): refused', why and 'approved twice' in why, why)
 
 
 def test_config():

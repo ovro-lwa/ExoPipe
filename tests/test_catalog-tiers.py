@@ -218,8 +218,9 @@ def test_ported_sublst():
 def test_sublst_floor_exact():
     """The 10-minute elevation floor (Gregg 2026-12-19, R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED):
     tier_sublst.elevation_floor and elevation_floor_fitted judge the EXACT elevation at the window's own mid-time,
-    (DATE-OBS + DATE-END) / 2 of the window stack image as sublst_frame_times.window_times reads it (the live window
-    14h 2025-04-06 41 MHz I w0), not gate_inputs.window_elevation (the nominal LST and the formula; production's heredocs
+    (DATE-OBS + DATE-END) / 2 of the window stack image at the header's full precision (tier_sublst.window_times; the live
+    window 14h 2025-04-06 41 MHz I w0, whose times sublst_frame_times.window_times cuts to whole seconds), not
+    gate_inputs.window_elevation (the nominal LST and the formula; production's heredocs
     PYE / PYE2 still use it, so their bytes are no longer the port's). Positions are chosen on the live window's times:
     A kept by the exact elevation and removed by the formula, B the reverse, C rising through 25 deg before the mid-time,
     D setting through it after; K far above. A row without a window time REFUSES (no fallback to the nominal LST); the
@@ -229,8 +230,13 @@ def test_sublst_floor_exact():
     from exopipe.phase3.core import astrometry as A
     sys.path.insert(0, OPS_REAL)
     import sublst_frame_times as FT, gate_inputs as G
-    w = FT.window_times('14h', '2025-04-06', '41MHz', 'I', 0)
+    w = S.window_times(OPS_REAL, '14h', '2025-04-06', '41MHz', 'I', 0)
     ok('the live window 14h 2025-04-06 41 MHz I w0 has DATE-OBS / DATE-END', bool(w), w)
+    wc = FT.window_times('14h', '2025-04-06', '41MHz', 'I', 0)
+    ok('the floor\'s window time keeps the header\'s fractional seconds (2025-04-06T08:53:31.7 / 09:03:33.531; '
+       'sublst_frame_times.window_times cuts them to whole seconds)',
+       w[:2] == ('2025-04-06T08:53:31.7', '2025-04-06T09:03:33.531') and wc[:2] == ('2025-04-06T08:53:31',
+                                                                                   '2025-04-06T09:03:33'), (w, wc))
     t0, t1 = A.frame_mid_utc(w[0], w[0]).unix, A.frame_mid_utc(w[1], w[1]).unix
     tm = A.frame_mid_utc(w[0], w[1]).unix
     ra, dec = np.meshgrid(np.arange(0.0, 360.0, 0.05), np.arange(-30.0, 80.0, 1.0))

@@ -168,7 +168,12 @@ class catalog_conform(_Section):
                                                           # (core/astrometry.elevation_exact_deg); 'formula' = the spherical formula at
                                                           # the apparent LST (the search's floor before 2026-12-19; production, the
                                                           # parity file). The table band key stays on the formula (removal_rules.
-                                                          # deep_band_elevation)
+                                                          # deep_band_elevation). Kept as PROVENANCE: the step hands it to the
+                                                          # engine (EXOPIPE3_DEEP_ELEV_FUNCTION; unset or unknown refuses there);
+                                                          # the unit record (b02_conventions) keeps it as provenance only (no code
+                                                          # reads it); the conform stage.json records it and the conformant_catalog
+                                                          # content test re-judges at the recorded function ('formula' only
+                                                          # re-judges records made under it)
     DEEP_TABLE_NOISE_SNR_FLOOR = 5.0                      # |S/N| of a gate-ledger row the in-search table noise takes (removal_rules.
                                                           # table_noise_rms); ops/p3s3_curve_derive.py:94 (--floor), the installed deep
                                                           # singles tables' derivations (deep_tables_elev_20261006/derive.sh --floor 5;

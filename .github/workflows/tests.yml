@@ -226,7 +226,7 @@ jobs:
         run: python tests/test_served_removals.py
       - name: the served-removals and versioned-publish tests under pytest (each test on the scratch deep root)
         run: python -m pytest -q tests/test_served_removals.py tests/test_publish_versions_deep_lst.py
-      - name: the exact elevation (the function to 1e-6 deg at OVRO_LOC, pressure 0, IERS-B per call; the four times; the floor exact and the band key on the formula; the formula sites and latitude literals listed)
+      - name: the exact elevation (the function to 1e-6 deg at OVRO_LOC, pressure 0, the pinned IERS-A table per call - sha256, coverage refused, no download, no warning; the four times; the floor exact and the band key on the formula; the engine refuses without the floor's function; every formula call site and latitude literal listed)
         run: python tests/test_elevation_exact.py
       - name: dewarp MDWSTAT on the leave-one-out masters (the header repair's rule; gate G-R5 refuses a leave-one-out master that is not its parent's or whose MDWARP disagrees, before any write; data bytes unchanged)
         run: python tests/test_dewarp_loo_mdwstat.py

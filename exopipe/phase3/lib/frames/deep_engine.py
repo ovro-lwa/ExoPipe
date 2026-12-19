@@ -372,7 +372,7 @@ def archive_path(frame_path, spec):
     (phase3_deep.py:850-873; the night is the frame key's date part)."""
     from astropy.io import fits
     m = _FRAME_RE.match(os.path.basename(frame_path))
-    name = str(fits.getheader(frame_path).get('PRODNAME', '') or '')
+    name = str(fits.getheader(frame_path, memmap=False).get('PRODNAME', '') or '')
     if not m or not name or name == 'unknown':
         return None
     if not name.endswith('.fits'):

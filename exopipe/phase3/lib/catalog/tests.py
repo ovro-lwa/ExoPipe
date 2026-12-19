@@ -125,7 +125,7 @@ def master_digests(master_path):
     """(raw, NaN-zeroed) md5 of the float32 data of a master - the two digests ops/gate_inputs.parents accepts."""
     import numpy as np
     from astropy.io import fits
-    d = np.squeeze(fits.getdata(master_path)).astype(np.float32)
+    d = np.squeeze(fits.getdata(master_path, memmap=False)).astype(np.float32)
     return (hashlib.md5(np.ascontiguousarray(d).tobytes()).hexdigest(),
             hashlib.md5(np.ascontiguousarray(np.nan_to_num(d)).tobytes()).hexdigest())
 

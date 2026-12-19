@@ -1115,18 +1115,37 @@ _WINDOW_TIMES = {}       # {(lst, night, band, Stokes, k): (DATE-OBS, DATE-END, 
 _WINDOW_KEY = re.compile(r'(\d{4}-\d\d-\d\d)T(\d+)')
 
 
+def window_times(ops, lst, night, band, S, k):
+    """(DATE-OBS, DATE-END, path) of a 10-minute window, at the header's full precision (milliseconds kept), or None without a
+    window image or either card: the stack image exopipe_ops/sublst_frame_times.window_times opens (its SL / GROUPS layout: a
+    wideband group's window is its first member subband with that window image), read here because that reader cuts both
+    times to whole seconds (sublst_frame_times.py:27), which moves a mid-time by up to 0.87 s. The window's ONE time source
+    for both 10-minute floors: frame_times.csv carries the same times to 1 ms (240 of 240 windows of 24 catalogs, 2026-12-19)
+    but the conform stage writes it, after the tier-rules floor has run on a night's new windows."""
+    from astropy.io import fits
+    FT = _imp(ops, 'sublst_frame_times')
+    for sb in FT.GROUPS.get(band, [band]):
+        p = f'{FT.SL}/{lst}/{lst}_{night}/{sb}/{S}/sublst_{lst}_{night}_{sb}_{S}_w{k}.fits'
+        if os.path.exists(p):
+            h = fits.getheader(p, memmap=False)
+            if h.get('DATE-OBS') and h.get('DATE-END'):
+                return str(h['DATE-OBS']).strip(), str(h['DATE-END']).strip(), p
+    return None
+
+
 def window_exact_elevations(ops, rows, times=None):
     """The 10-minute elevation floor's elevations (deg, numpy array, one per row) and the indices of the rows without a window
     time. ``rows``: (lst, date = <night>T<k>, band, Stokes, ra, dec). Exact AltAz (core/astrometry.elevation_exact_deg,
-    geometric) at the row's OWN window mid-time, (DATE-OBS + DATE-END) / 2 of its window stack image as
-    exopipe_ops/sublst_frame_times.window_times reads it (the times fitpos writes to frame_times.csv) - Gregg 2026-12-19,
-    R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED; before it the floor judged gate_inputs.window_elevation
-    (the nominal LST 15(h + (k + 0.5)/6) and the formula). A row with no window time is NaN and listed: the floor REFUSES it,
-    never falling back to the nominal LST (the coordinator 2026-12-19: "refuse only when there is none"). ``times`` replaces
-    window_times (tests); the default reader's headers are read once per process."""
+    geometric) at the row's OWN window mid-time, (DATE-OBS + DATE-END) / 2 of its window stack image at the header's full
+    precision (window_times) - Gregg 2026-12-19, R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED; before it
+    the floor judged gate_inputs.window_elevation (the nominal LST 15(h + (k + 0.5)/6) and the formula). A row with no window
+    time is NaN and listed: the floor REFUSES it, never falling back to the nominal LST (the coordinator 2026-12-19: "refuse
+    only when there is none"). ``times`` replaces window_times' header read (tests: times(lst, night, band, S, k)); the
+    default reader's headers are read once per process."""
     import numpy as np
     from exopipe.phase3.core import astrometry as A
-    wt, cache = (times, {}) if times is not None else (_imp(ops, 'sublst_frame_times').window_times, _WINDOW_TIMES)
+    wt, cache = ((times, {}) if times is not None else
+                 (lambda *key: window_times(ops, *key), _WINDOW_TIMES))
     t, miss = np.full(len(rows), np.nan), []
     for i, (lst, date, band, st, _ra, _dec) in enumerate(rows):
         m = _WINDOW_KEY.fullmatch(str(date))
@@ -1152,7 +1171,7 @@ def window_exact_elevations(ops, rows, times=None):
 def _no_window_time(rows, miss, cid, where=''):
     refuse(f"S-G10: REFUSING: no window time{where} for {len(miss)} of {len(rows)} row(s), e.g. "
            f"{[cid(rows[i]) for i in miss[:5]]} (the floor is judged at the window's own mid-time, its stack image's "
-           f"DATE-OBS / DATE-END; there is no fallback to the nominal LST)")
+           f"DATE-OBS / DATE-END at full precision, tier_sublst.window_times; there is no fallback to the nominal LST)")
 
 
 def elevation_floor(U, ops, times=None):
@@ -1541,8 +1560,8 @@ def st_tier_rules(ctx, s, plan):
                 f'{c.TIER_RULE3_PIN} md5 {c.TIER_RULE3_PIN_MD5} -> master_catalog_deepsearch_refused.csv')
     plan.append(f'tier rule 4 (in process): phase3_tier_rules.flux_scale_failed (frozen records {c.COADD_RECORDS_FROZEN}) '
                 f'-> master_catalog_fluxscale_refused.csv')
-    plan.append(f'elevation floor (in process): exact elevation at the window mid-time (window_exact_elevations; '
-                f'sublst_frame_times.window_times) >= {c.ELEV_FLOOR_DEG} deg -> master_catalog_elevation_floor.csv')
+    plan.append(f'elevation floor (in process): exact elevation at the window mid-time (window_exact_elevations; the window '
+                f'stack header at full precision, window_times) >= {c.ELEV_FLOOR_DEG} deg -> master_catalog_elevation_floor.csv')
     if ctx.dry:
         return
     env_leaks(INPROC_ENV)

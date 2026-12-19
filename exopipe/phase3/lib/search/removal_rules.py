@@ -385,12 +385,15 @@ def deep_band_elevation(lst, ra, dec, epoch=None, frame_time=None):
 
 
 def engine_elev_function():
-    """The floor's elevation function in the engine child: the step's value (ELEV_FUNCTION_ENV, set by the search and frames
-    steps from catalog_conform.DEEP_ELEV_FUNCTION), else 'formula' - an engine started without it is an older step's, whose
-    floor was the formula (absent = formula, as an attempt's recorded b02_conventions); an unknown value refuses."""
-    v = os.environ.get(ELEV_FUNCTION_ENV) or 'formula'
+    """The floor's elevation function in the engine child: the step's value (ELEV_FUNCTION_ENV), which every launcher sets from
+    catalog_conform.DEEP_ELEV_FUNCTION (the search step's deep_step.engine_env, the frames step's deep_engine.child_env, the test
+    harnesses). Unset, empty or not one of ELEV_FUNCTIONS REFUSES (RuntimeError): the engine never falls back to a function the
+    step did not hand it (the review of 2026-12-19: a launcher without the variable judged the formula silently)."""
+    v = os.environ.get(ELEV_FUNCTION_ENV)
     if v not in ELEV_FUNCTIONS:
-        raise RuntimeError(f'{ELEV_FUNCTION_ENV} = {v!r} is not one of {ELEV_FUNCTIONS} - REFUSING')
+        raise RuntimeError(f'{ELEV_FUNCTION_ENV} = {v!r} ' + ('(unset: the launcher did not hand the engine the floor\'s '
+                                                               'function)' if v is None else f'is not one of {ELEV_FUNCTIONS}')
+                           + ' - REFUSING')
     return v
 
 

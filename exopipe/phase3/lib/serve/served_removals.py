@@ -361,18 +361,24 @@ def unknown_runs(entries):
 
 def approvals(entries, label):
     """{key: ruling ID} of the APPROVED_SERVED_REMOVALS entries of the deep run ``label`` (another run's entries are
-    ignored); Refusal for any entry that is not (deep run label, cand_id or source key, ruling ID), for an entry whose
+    ignored); Refusal for any entry that is not (deep run label, cand_id or source key, ruling ID), for a (run, key) that
+    repeats (in the config list, between it and an approvals file, or across files: one key, one ruling), for an entry whose
     run label names no deep run under the deep served-run root (unknown_runs: a mistyped label would approve nothing
     and be checked by no switch; every switch refuses until it is corrected), or no label."""
     if not run_label(label):
         raise Refusal('catalog_conform.APPROVED_SERVED_REMOVALS: no deep run label to select the approvals by')
-    out = {}
-    for e in entries:
+    out, seen = {}, {}
+    for i, e in enumerate(entries):
         if not (isinstance(e, (tuple, list)) and len(e) == 3 and all(isinstance(x, str) and x.strip() for x in e)):
             raise Refusal(f'catalog_conform.APPROVED_SERVED_REMOVALS: entry {e!r} is not (deep run label, cand_id or '
                           f'source key, ruling ID)')
-        if run_label(e[0]) == run_label(label):
-            out[e[1].strip()] = e[2].strip()
+        k = (run_label(e[0]), e[1].strip())
+        if k in seen:                 # in the config list, across the list and the files, or across files (entries)
+            raise Refusal(f'catalog_conform.APPROVED_SERVED_REMOVALS: {k[1]} of run {k[0]} is approved twice (entry {i}: '
+                          f'{tuple(e)!r}; first: entry {seen[k][0]} {seen[k][1]!r}) - one key, one approval: REFUSING')
+        seen[k] = (i, tuple(e))
+        if k[0] == run_label(label):
+            out[k[1]] = e[2].strip()
     unknown = unknown_runs(entries)
     if unknown:
         raise Refusal(f'catalog_conform.APPROVED_SERVED_REMOVALS: run label(s) {", ".join(unknown)} name no deep run '
@@ -441,11 +447,21 @@ def file_entries(files, base=None):
 
 def entries(cc=None):
     """Every approval entry: catalog_conform.APPROVED_SERVED_REMOVALS and the rows of catalog_conform.
-    APPROVED_SERVED_REMOVALS_FILES (file_entries). ``cc``: the catalog_conform section (default: the config's)."""
+    APPROVED_SERVED_REMOVALS_FILES (file_entries). ``cc``: the catalog_conform section (default: the config's). Refusal
+    when a (run, key) repeats anywhere among them (approvals' check, run here too so that every reader refuses)."""
     if cc is None:
         from exopipe.phase3.config import CFG
         cc = CFG.catalog_conform
-    return tuple(cc.APPROVED_SERVED_REMOVALS) + tuple(file_entries(getattr(cc, 'APPROVED_SERVED_REMOVALS_FILES', ())))
+    out = tuple(cc.APPROVED_SERVED_REMOVALS) + tuple(file_entries(getattr(cc, 'APPROVED_SERVED_REMOVALS_FILES', ())))
+    seen = {}
+    for i, e in enumerate(out):
+        if isinstance(e, (tuple, list)) and len(e) == 3 and all(isinstance(x, str) for x in e):
+            k = (run_label(e[0]), e[1].strip())
+            if k in seen:
+                raise Refusal(f'catalog_conform.APPROVED_SERVED_REMOVALS(_FILES): {k[1]} of run {k[0]} is approved twice '
+                              f'({tuple(e)!r}; first {seen[k]!r}) - one key, one approval: REFUSING')
+            seen[k] = tuple(e)
+    return out
 
 
 def reason_checked(cc=None):

@@ -668,7 +668,7 @@ class Frames:
         from astropy.io import fits
         p = self.path(*k)
         try:
-            h = fits.getheader(p)
+            h = fits.getheader(p, memmap=False)
             cards = tuple((c, h.get(c)) for c in _WCS_CARDS)
             return k, dict(path=p, times=(str(h['DATE-OBS']), str(h['DATE-END'])), bmaj=float(h['BMAJ']), cards=cards,
                            _h=h)

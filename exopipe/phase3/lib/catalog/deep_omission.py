@@ -941,7 +941,7 @@ class TenminRecords:
         if path not in self._wbm:
             from astropy.io import fits
             try:
-                v = str(fits.getheader(path).get('WBMEMB', ''))
+                v = str(fits.getheader(path, memmap=False).get('WBMEMB', ''))
             except Exception:
                 v = ''
             self._wbm[path] = set(v.split(',')) if v else set(sum(groups().values(), []))

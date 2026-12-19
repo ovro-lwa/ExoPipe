@@ -82,34 +82,87 @@ def elevation_formula_deg(ra_deg, dec_deg, lst_deg):
 
 
 _EXACT_LOC = []
+_PIPELINE_CONFIG = []
+_IERS = []          # [(table, path, (first MJD, last MJD))]: the pinned Earth-orientation table, loaded once per process
+
+
+def _pipeline_config():
+    """common/pipeline_config - from the package, or, in a standalone load of this file (the snapshot view's Python 3.6
+    child loads it without the exopipe package: lib/catalog/deep_omission.astrometry), from that file beside it."""
+    if not _PIPELINE_CONFIG:
+        try:
+            from exopipe.common import pipeline_config as m
+        except ImportError:
+            import importlib.util
+            import os
+            p = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'common', 'pipeline_config.py')
+            spec = importlib.util.spec_from_file_location('exopipe3_pipeline_config_standalone', p)
+            m = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m)
+        _PIPELINE_CONFIG.append(m)
+    return _PIPELINE_CONFIG[0]
 
 
 def _ovro_loc():
-    """common/pipeline_config.OVRO_LOC - from the package, or, in a standalone load of this file (the snapshot view's Python 3.6
-    child loads it without the exopipe package: lib/catalog/deep_omission.astrometry), from that file beside it."""
-    try:
-        from exopipe.common.pipeline_config import OVRO_LOC
-        return OVRO_LOC
-    except ImportError:
-        import importlib.util
+    """common/pipeline_config.OVRO_LOC (the package's, or the file's in a standalone load)."""
+    return _pipeline_config().OVRO_LOC
+
+
+LEAP_FREE_FROM_MJD = 57754.0    # 2017-01-01: no leap second after the one of 2016-12-31 (iers_table refuses a table with one)
+
+
+class IERSCoverageError(ValueError):
+    """A time the pinned Earth-orientation table does not cover (iers_table): the exact elevation refuses it."""
+
+
+def iers_table():
+    """(table, path, (first MJD, last MJD)) of the exact elevation's Earth orientation: the IERS-A table
+    common/pipeline_config.IERS_TABLE_FILE (beside that file; UT1-UTC and polar motion, its predictions included), read once
+    per process and never downloaded. A file whose sha256 is not IERS_TABLE_SHA256 REFUSES (ValueError). The coverage is the
+    span of rows with UT1-UTC and both polar-motion values."""
+    if not _IERS:
+        import hashlib
         import os
-        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'common', 'pipeline_config.py')
-        spec = importlib.util.spec_from_file_location('exopipe3_pipeline_config_standalone', p)
-        m = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(m)
-        return m.OVRO_LOC
+        import numpy as np
+        from astropy.utils import iers
+        cfg = _pipeline_config()
+        path = os.path.join(os.path.dirname(os.path.abspath(cfg.__file__)), cfg.IERS_TABLE_FILE)
+        with open(path, 'rb') as fh:
+            sha = hashlib.sha256(fh.read()).hexdigest()
+        if sha != cfg.IERS_TABLE_SHA256:
+            raise ValueError(f'IERS table {path}: sha256 {sha} is not pipeline_config.IERS_TABLE_SHA256 '
+                             f'{cfg.IERS_TABLE_SHA256} - REFUSING')
+        tab = iers.IERS_A.open(file=path)
+        mjd = np.asarray(getattr(tab['MJD'], 'value', tab['MJD']), float)
+        good = np.ones(len(mjd), bool)
+        for c in ('UT1_UTC', 'PM_x', 'PM_y'):
+            good &= ~np.ma.getmaskarray(tab[c]) & np.isfinite(np.asarray(getattr(tab[c], 'value', tab[c]), float))
+        if not good.any():
+            raise ValueError(f'IERS table {path}: no row with UT1-UTC and polar motion - REFUSING')
+        ut = np.asarray(getattr(tab['UT1_UTC'], 'value', tab['UT1_UTC']), float)[good]
+        step = np.flatnonzero((np.abs(np.diff(ut)) > 0.5) & (mjd[good][1:] > LEAP_FREE_FROM_MJD))
+        if step.size:
+            raise ValueError(f'IERS table {path}: a leap second (UT1-UTC step) at MJD {mjd[good][1:][step[0]]:.0f}, after the '
+                             f'last one of 2016-12-31 - the call\'s "dubious year" filter assumes none: REFUSING')
+        _IERS.append((tab, path, (float(mjd[good].min()), float(mjd[good].max()))))
+    return _IERS[0]
 
 
 def elevation_exact_deg(ra_deg, dec_deg, t_utc):
     """Exact elevation (deg, numpy array) of ICRS (J2000) positions, each at its own UTC instant: astropy AltAz at the ONE
-    observatory location (common/pipeline_config.OVRO_LOC), pressure 0 (geometric, no refraction). ``t_utc``: astropy Time
-    (utc) or unix seconds, one for all or one per position. One AltAz frame per distinct instant, vectorized over that
-    instant's positions (a cell holds a few hundred instants); NaN where a position or a time is not finite. IERS tables
-    are never downloaded: the transforms run on the bundled IERS-B table (the effect of the bundled tables is <= 1.4e-5
-    deg, 2026-12-12), set for this call only (iers.earth_orientation_table) - never the process-wide
-    iers.conf.auto_download, which would leave every later apparent sidereal time of the process
-    (removal_rules.frame_mid_lst_deg) on IERS-B, refusing (IERSRangeError) a date past its end. Mirrors clv15
-    phase3_snapshot_astro.elevation_exact_deg (the snapshot tier's exact elevation, on astropy's default table)."""
+    observatory location (common/pipeline_config.OVRO_LOC), pressure 0 (geometric, no refraction), with UT1-UTC and polar
+    motion from the pinned IERS-A table (iers_table: common/pipeline_config.IERS_TABLE_FILE, the table the snapshot chat's
+    production judged with). ``t_utc``: astropy Time (utc) or unix seconds, one for all or one per position. One AltAz frame
+    per distinct instant, vectorized over that instant's positions (a cell holds a few hundred instants); NaN where a position
+    or a time is not finite. A finite time outside the table's coverage (its predictions included) REFUSES
+    (IERSCoverageError, naming the time and the table). The table is set for this call only (iers.earth_orientation_table),
+    with iers.conf.auto_download off for the call only: nothing is downloaded and no IERS warning is raised, and the rest of
+    the process keeps astropy's default table (removal_rules.frame_mid_lst_deg). Leaving UT1-UTC and polar motion out (the
+    bundled IERS-B table ends 2023-01-15: UT1-UTC 0 s and the mean pole after it) moves an elevation by up to 3.7e-4 deg
+    (13,374 positions above the horizon, 2024-12-01 to 2026-12-19; measured 2026-12-19). ERFA's "dubious year" warning (the
+    interpreter's leap-second horizon, not the table) is filtered for the call: no leap second follows 2016-12-31 (iers_table
+    refuses a table with one). Mirrors clv15 phase3_snapshot_astro.elevation_exact_deg (the snapshot tier's exact
+    elevation, on astropy's default table, which on the nodes is this file)."""
     import numpy as np
     from astropy.time import Time
     from astropy.coordinates import SkyCoord, AltAz
@@ -126,11 +179,25 @@ def elevation_exact_deg(ra_deg, dec_deg, t_utc):
         return out
     if not _EXACT_LOC:
         _EXACT_LOC.append(_ovro_loc())
+    tab, path, (lo, hi) = iers_table()
     tu, inv = np.unique(t[ok], return_inverse=True)
+    mjd = 40587.0 + tu / 86400.0
+    off = (mjd < lo) | (mjd > hi)
+    if off.any():
+        raise IERSCoverageError(f'exact elevation: {Time(tu[off][0], format="unix", scale="utc").isot} UTC (and '
+                                f'{int(off.sum()) - 1} other instant(s)) is outside the IERS table {path} (UT1-UTC and polar '
+                                f'motion, predictions included: {Time(lo, format="mjd").iso[:10]} to '
+                                f'{Time(hi, format="mjd").iso[:10]}) - REFUSING; a newer table is a config change '
+                                f'(pipeline_config.IERS_TABLE_FILE / IERS_TABLE_SHA256)')
     idx = np.flatnonzero(ok)
     order = np.argsort(inv, kind='stable')
     bounds = np.searchsorted(inv[order], np.arange(len(tu) + 1))
-    with iers.earth_orientation_table.set(iers.IERS_B.open()):
+    import warnings
+    with iers.earth_orientation_table.set(tab), iers.conf.set_temp('auto_download', False), warnings.catch_warnings():
+        # ERFA's "dubious year": the interpreter's leap-second table ends ~5 years after its ERFA release (astropy 4.1 of the
+        # Python 3.6 children: 2024); there is no leap second after 2016-12-31 in the pinned table (iers_table), so TAI - UTC
+        # is 37 s throughout and the warning says nothing about the result
+        warnings.filterwarnings('ignore', message='.*dubious year')
         for k in range(len(tu)):
             sel = idx[order[bounds[k]:bounds[k + 1]]]
             sc = SkyCoord(ra=ra[sel] * u.deg, dec=dec[sel] * u.deg, frame='icrs')
