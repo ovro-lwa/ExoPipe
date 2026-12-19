@@ -911,7 +911,7 @@ def test_deep_publish():
     _write(os.path.join(att, 'transients', 'x.csv'), b'x\n')
     for n in ('c1.log', 'fit_positions.csv', 'fit_positions_summary.json'):
         _write(os.path.join(att, n), n.encode())
-    item = types.SimpleNamespace(cell='c1', lst='09h', scope='Red', stokes='I')
+    item = types.SimpleNamespace(cell='c1', lst='09h', scope='Red', stokes='I', rebase=None)   # rebase: not a --rebase-adopted step
     ctx, f = {'out': os.path.join(d, 'out')}, {'attempt': att, 'label': 'L', 'att_tag': 'A1'}
     u = types.SimpleNamespace(notes=[], note=lambda m: u.notes.append(m))
     dest = os.path.join(ctx['out'], 'attempts', 'A1')
