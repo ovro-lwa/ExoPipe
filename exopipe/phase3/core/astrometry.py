@@ -83,24 +83,36 @@ def elevation_formula_deg(ra_deg, dec_deg, lst_deg):
 
 _EXACT_LOC = []
 _PIPELINE_CONFIG = []
+_IERS_CONFIG = []
 _IERS = []          # [(table, path, (first MJD, last MJD))]: the pinned Earth-orientation table, loaded once per process
 
 
-def _pipeline_config():
-    """common/pipeline_config - from the package, or, in a standalone load of this file (the snapshot view's Python 3.6
-    child loads it without the exopipe package: lib/catalog/deep_omission.astrometry), from that file beside it."""
-    if not _PIPELINE_CONFIG:
+def _common_module(name, cache):
+    """common/<name> - from the package, or, in a standalone load of this file (the snapshot view's Python 3.6 child loads it
+    without the exopipe package: lib/catalog/deep_omission.astrometry), from that file beside it."""
+    if not cache:
         try:
-            from exopipe.common import pipeline_config as m
+            import importlib
+            m = importlib.import_module(f'exopipe.common.{name}')
         except ImportError:
             import importlib.util
             import os
-            p = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'common', 'pipeline_config.py')
-            spec = importlib.util.spec_from_file_location('exopipe3_pipeline_config_standalone', p)
+            p = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'common', f'{name}.py')
+            spec = importlib.util.spec_from_file_location(f'exopipe3_{name}_standalone', p)
             m = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(m)
-        _PIPELINE_CONFIG.append(m)
-    return _PIPELINE_CONFIG[0]
+        cache.append(m)
+    return cache[0]
+
+
+def _pipeline_config():
+    """common/pipeline_config (the package's, or the file's in a standalone load)."""
+    return _common_module('pipeline_config', _PIPELINE_CONFIG)
+
+
+def _iers_config():
+    """common/iers_config: the pinned IERS table's file and sha256 (the package's, or the file's in a standalone load)."""
+    return _common_module('iers_config', _IERS_CONFIG)
 
 
 def _ovro_loc():
@@ -117,7 +129,7 @@ class IERSCoverageError(ValueError):
 
 def iers_table():
     """(table, path, (first MJD, last MJD)) of the exact elevation's Earth orientation: the IERS-A table
-    common/pipeline_config.IERS_TABLE_FILE (beside that file; UT1-UTC and polar motion, its predictions included), read once
+    common/iers_config.IERS_TABLE_FILE (beside that file; UT1-UTC and polar motion, its predictions included), read once
     per process and never downloaded. A file whose sha256 is not IERS_TABLE_SHA256 REFUSES (ValueError). The coverage is the
     span of rows with UT1-UTC and both polar-motion values."""
     if not _IERS:
@@ -125,12 +137,12 @@ def iers_table():
         import os
         import numpy as np
         from astropy.utils import iers
-        cfg = _pipeline_config()
+        cfg = _iers_config()
         path = os.path.join(os.path.dirname(os.path.abspath(cfg.__file__)), cfg.IERS_TABLE_FILE)
         with open(path, 'rb') as fh:
             sha = hashlib.sha256(fh.read()).hexdigest()
         if sha != cfg.IERS_TABLE_SHA256:
-            raise ValueError(f'IERS table {path}: sha256 {sha} is not pipeline_config.IERS_TABLE_SHA256 '
+            raise ValueError(f'IERS table {path}: sha256 {sha} is not iers_config.IERS_TABLE_SHA256 '
                              f'{cfg.IERS_TABLE_SHA256} - REFUSING')
         tab = iers.IERS_A.open(file=path)
         mjd = np.asarray(getattr(tab['MJD'], 'value', tab['MJD']), float)
@@ -151,7 +163,7 @@ def iers_table():
 def elevation_exact_deg(ra_deg, dec_deg, t_utc):
     """Exact elevation (deg, numpy array) of ICRS (J2000) positions, each at its own UTC instant: astropy AltAz at the ONE
     observatory location (common/pipeline_config.OVRO_LOC), pressure 0 (geometric, no refraction), with UT1-UTC and polar
-    motion from the pinned IERS-A table (iers_table: common/pipeline_config.IERS_TABLE_FILE, the table the snapshot chat's
+    motion from the pinned IERS-A table (iers_table: common/iers_config.IERS_TABLE_FILE, the table the snapshot chat's
     production judged with). ``t_utc``: astropy Time (utc) or unix seconds, one for all or one per position. One AltAz frame
     per distinct instant, vectorized over that instant's positions (a cell holds a few hundred instants); NaN where a position
     or a time is not finite. A finite time outside the table's coverage (its predictions included) REFUSES
@@ -188,7 +200,7 @@ def elevation_exact_deg(ra_deg, dec_deg, t_utc):
                                 f'{int(off.sum()) - 1} other instant(s)) is outside the IERS table {path} (UT1-UTC and polar '
                                 f'motion, predictions included: {Time(lo, format="mjd").iso[:10]} to '
                                 f'{Time(hi, format="mjd").iso[:10]}) - REFUSING; a newer table is a config change '
-                                f'(pipeline_config.IERS_TABLE_FILE / IERS_TABLE_SHA256)')
+                                f'(iers_config.IERS_TABLE_FILE / IERS_TABLE_SHA256)')
     idx = np.flatnonzero(ok)
     order = np.argsort(inv, kind='stable')
     bounds = np.searchsorted(inv[order], np.arange(len(tu) + 1))

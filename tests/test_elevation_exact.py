@@ -6,7 +6,7 @@ seconds (the clv15 parity check runs where /lustre/gh/main/clv15 is readable, el
     NUMPY_MADVISE_HUGEPAGE=0 /opt/devel/pipeline/envs/py38_orca_nkosogor/bin/python3 tests/test_elevation_exact.py
 
 T1 the function (core/astrometry.elevation_exact_deg): a fixed table to 1e-6 deg (astropy AltAz at
-   common/pipeline_config.OVRO_LOC, pressure 0, the pinned IERS-A table common/pipeline_config.IERS_TABLE_FILE: UT1-UTC
+   common/pipeline_config.OVRO_LOC, pressure 0, the pinned IERS-A table common/iers_config.IERS_TABLE_FILE: UT1-UTC
    and polar motion); one frame per distinct instant equals an array obstime; NaN for a non-finite position or time; the
    table set for the call only (the process-wide table and auto_download untouched, a later apparent sidereal time of a
    current date still works); read once per process; no warning on any call; a time outside the table (after its last
@@ -79,10 +79,10 @@ def test_t1_function():
           not caught, [f'{w.category.__name__}: {str(w.message)[:100]}' for w in caught])
     tab, path, (lo, hi) = A.iers_table()
     import hashlib
-    from exopipe.common import pipeline_config as PC
+    from exopipe.common import iers_config as IC
     check('T1 the table is the pinned file, read once per process (one cached load, the same object every call)',
-          len(A._IERS) == 1 and A.iers_table()[0] is tab and path.endswith(PC.IERS_TABLE_FILE)
-          and hashlib.sha256(open(path, 'rb').read()).hexdigest() == PC.IERS_TABLE_SHA256
+          len(A._IERS) == 1 and A.iers_table()[0] is tab and path.endswith(IC.IERS_TABLE_FILE)
+          and hashlib.sha256(open(path, 'rb').read()).hexdigest() == IC.IERS_TABLE_SHA256
           and (Time(lo, format='mjd').iso[:10], Time(hi, format='mjd').iso[:10]) == ('1973-01-02', '2027-12-10'),
           (len(A._IERS), path, Time(lo, format='mjd').iso, Time(hi, format='mjd').iso))
     want = np.array([x[3] for x in TABLE])
@@ -119,19 +119,19 @@ def test_t1_function():
         check(f'T1 a time {what} REFUSES, naming the time and the table', why and when in why
               and path in why and 'REFUSING' in why, why)
     saved, A._IERS[:] = list(A._IERS), []
-    pin = PC.IERS_TABLE_SHA256
+    pin = IC.IERS_TABLE_SHA256
     try:
-        PC.IERS_TABLE_SHA256 = '0' * 64
-        A._PIPELINE_CONFIG[:] = [PC]
+        IC.IERS_TABLE_SHA256 = '0' * 64
+        A._IERS_CONFIG[:] = [IC]
         try:
             A.elevation_exact_deg(10.0, 20.0, 1735700000.0)
             why = None
         except ValueError as e:
             why = str(e)
     finally:
-        PC.IERS_TABLE_SHA256 = pin
+        IC.IERS_TABLE_SHA256 = pin
         A._IERS[:] = saved
-    check('T1 a table file whose sha256 is not pipeline_config.IERS_TABLE_SHA256 REFUSES', why and 'sha256' in why
+    check('T1 a table file whose sha256 is not iers_config.IERS_TABLE_SHA256 REFUSES', why and 'sha256' in why
           and 'REFUSING' in why, why)
     auto, default = iers.conf.auto_download, iers.earth_orientation_table.get()
     A.elevation_exact_deg(10.0, 20.0, 1735700000.0)

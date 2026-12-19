@@ -5,14 +5,6 @@ import astropy.units as u
 # --- Observatory Location (single source of truth) ---
 OVRO_LOC = EarthLocation(lat=37.23977727*u.deg, lon=-118.2816667*u.deg, height=1222*u.m)
 
-# --- Earth orientation of the exact elevation (phase3/core/astrometry.elevation_exact_deg) ---
-# The IERS-A table finals2000A.all (UT1-UTC and polar motion: measured to 2026-12-03, predicted to 2027-12-10) as astropy
-# cached it from https://datacenter.iers.org/data/9/finals2000A.all on 2026-12-08 02:21:57 UTC - the table the snapshot chat's
-# production judged its exact elevation floor with (astropy's default table on the nodes; the 4 runs reproduced exactly,
-# 2026-12-19). Path relative to this file; a file whose sha256 differs REFUSES, and a time outside the table refuses.
-IERS_TABLE_FILE = 'iers/finals2000A_20261208.all'
-IERS_TABLE_SHA256 = 'e39100e6c73bfac1c56ec81cf08152f39bad973947b320a21edaa6ae38a7c4cb'
-
 # --- Environment & Directories ---
 REQUIRED_CONDA_ENV = 'py38_orca_nkosogor'
 PARENT_OUTPUT_DIR = '/fast/gh/main/' 
