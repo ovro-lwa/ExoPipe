@@ -199,6 +199,14 @@ class paths(_Section):
         # frames only; an append never quarantines).
         'search:deep:epoch': ('/lustre/gh/main/phase3_collect', '/fast/gh/main/phase3/s2work_p3s5',
                               '/fast/gh/main/phase3/p3s5_staging/attempts', '/lustre/pipeline/exopipe/phase3'),
+        # the rebase of a per-hour deep chain onto its adopted base (`search --tier deep --rebase-adopted`, cli.
+        # PERHOUR_BACKFILLS; lib/search/deep_step.run_rebase), under the same ruling as the per-hour deep search (Gregg
+        # 2026-12-14 item (2): "the per-hour 10-minute and deep steps may write under production roots, each step entering
+        # only after its check passes"): the per-hour deep search's roots WITHOUT the archive - a rebase never writes the
+        # archive (P3_ARCHIVE_WRITE=0; the frames of its re-appended nights must equal the archived ones pixel for pixel,
+        # deep_step.rebase_frames), so gate G3 does not ask for it. Its check: SCRATCH_CHECK_PENDING.
+        'search:deep:rebase': ('/lustre/gh/main/phase3_collect', '/fast/gh/main/phase3/s2work_p3s5',
+                               '/fast/gh/main/phase3/p3s5_staging/attempts'),
         # the launch file of the v2 deep search (lib/archive/quarantine.ALLOW_KEY; `archive quarantine --begin-launch`):
         # archive_quarantine.LAUNCH_EPOCH_FILE alone, under archive.RECORDS_ROOT/frame_quarantine. The per-hour deep search
         # fixes its launch epoch from it before any unit and refuses while it is absent; one launch begins the per-hour era.
