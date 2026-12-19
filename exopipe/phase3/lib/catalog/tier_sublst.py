@@ -861,16 +861,16 @@ class Ctx:
 
     def size_rule(self):
         """The one size / axis rule the search jobs were searched under (each job's transients/Run_<label>/size_rule.json;
-        none = production), which must be the CONFIGURED one (search_sublst.SIZE_RULE and its product: size_rule.
-        configured_record('10min'), as the deep check's): under 'envelope' the builder's 7-8 sigma gate is replaced
-        (P3_SIZE_GATE_7_8 = inf), production's conformance must remove nothing by its fixed size step, and its fixed axis step
-        follows catalog_conform.CONFORM_AXIS_UNDER_RULE (second gate / replaced). Two rules among the jobs, or jobs of another
-        rule than configured, REFUSE (S-G7)."""
+        none = production), which must be the CONFIGURED one of this LST (search_sublst.SIZE_RULE_BY_LST[lst] and its
+        product: size_rule.configured_record('10min', lst), as the deep check's): under 'envelope' the builder's 7-8 sigma
+        gate is replaced (P3_SIZE_GATE_7_8 = inf), production's conformance must remove nothing by its fixed size step, and
+        its fixed axis step follows catalog_conform.CONFORM_AXIS_UNDER_RULE (second gate / replaced). Two rules among the
+        jobs, or jobs of another rule than configured, REFUSE (S-G7)."""
         if self._size is None:
             from exopipe.phase3.lib.search import size_rule as SZ
             try:
                 self._size = SZ.one_rule([f'{d}/transients/Run_{self.label}' for d in self.search_jobs()],
-                                         want=SZ.configured_record('10min'),
+                                         want=SZ.configured_record('10min', self.lst),
                                          what=f'the {self.lst} 10-minute search jobs in {self.jobs_src}')
             except RuntimeError as e:
                 refuse(f'S-G7: {e}')
@@ -1360,8 +1360,12 @@ def st_preflight(ctx, s, plan):
         s.code(ctx.opsc('gate_inputs.py'))
     from exopipe.phase3.lib.search import size_rule as SZ
     if ctx.dry:
+        try:
+            lr = repr(SZ.lst_rule(ctx.lst))
+        except SZ.RuleRefusal as e:
+            lr = f'(refuses: {e})'
         plan.append(f'S-G7 size / axis rule: the search jobs\' size_rule.json must be the configured '
-                    f'search_sublst.SIZE_RULE={ctx.cfg.search_sublst.SIZE_RULE!r}; the conformance\'s axis step on its attempts: '
+                    f'{SZ.lst_key(ctx.lst)}={lr}; the conformance\'s axis step on its attempts: '
                     f'catalog_conform.CONFORM_AXIS_UNDER_RULE={SZ.conform_axis_mode()!r}')
     else:
         szr = ctx.size_rule()                                      # S-G7: the jobs' one rule, the configured one (refuses)

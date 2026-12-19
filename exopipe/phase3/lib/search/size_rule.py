@@ -28,7 +28,8 @@ bright_source_contamination_20261020/{fp_size_common.py, size_filter2.py} (the 2
 never-merged branch fp-gates-v2, 8a52fa6 / 1851b13, lib/search/fp_gates_v2.py).
 
 Engine wiring (lib/search/deep_search._size_test, both cadences): the step hands the rule and the product to the engine child
-(RULE_ENV, ENVELOPE_ENV, ENVELOPE_MD5_ENV; search_detect / search_sublst SIZE_RULE, SIZE_ENVELOPE, SIZE_ENVELOPE_MD5);
+(RULE_ENV, ENVELOPE_ENV, ENVELOPE_MD5_ENV; search_detect SIZE_RULE / search_sublst SIZE_RULE_BY_LST, SIZE_ENVELOPE,
+SIZE_ENVELOPE_MD5 - the 10-minute tier's rule is per LST, ``lst_rule``);
 'production' keeps the fixed rule above 8 sigma unchanged (the parity file). Under 'envelope' the step first checks the
 product (pinned md5, every Stokes and band class), the floors (SIZE_FLOOR_BEAMS / AXIS_REMOVE must be the rule's 1.5:
 ``check_floors``) and the imaging configuration the product was calibrated on (SIZE_ENVELOPE_FRAMES: ``check_frames``); the
@@ -105,7 +106,7 @@ MAX_ZERO_FRAC = 0.10                      # deep search frames carry 2-5% isolat
 R_OUT_MAX_BEAMS = 10.0                    # the annulus reaches at most 6 + 4 beams
 EDGE_R_BEAMS = 6.0                        # near a frame edge: a stamp holding the annulus to 6 beams (the reference's fallback)
 
-RULES = ('envelope', 'production')        # search_detect / search_sublst SIZE_RULE
+RULES = ('envelope', 'production')        # search_detect.SIZE_RULE / the values of search_sublst.SIZE_RULE_BY_LST
 RULE_ENV = 'EXOPIPE3_SIZE_RULE'           # how the step hands the rule to the engine child
 ENVELOPE_ENV = 'EXOPIPE3_SIZE_ENVELOPE'   # ... the calibration product's path
 ENVELOPE_MD5_ENV = 'EXOPIPE3_SIZE_ENVELOPE_MD5'   # ... and its pinned md5
@@ -252,6 +253,30 @@ def rule_value(value, what='SIZE_RULE'):
     if value not in RULES:
         _refuse(f'{what} = {value!r} is not one of {RULES}')
     return value
+
+
+def lst_key(lst):
+    """The config key of a 10-minute LST's rule, as --set names one entry: search_sublst.SIZE_RULE_BY_LST[<lst>]."""
+    return f'search_sublst.SIZE_RULE_BY_LST[{lst}]'
+
+
+def lst_rule(lst):
+    """The size / axis rule of the 10-minute LST ``lst`` ('13h'): search_sublst.SIZE_RULE_BY_LST[lst], the ONE mapping every
+    10-minute reader takes its rule from - the search and its per-hour append, the catalog (S-G7), the deep omission's
+    re-judging and the cumulative serve (G12). A cell is judged by one rule (Gregg 2026-12-17, "The newer \"envelope\" rule",
+    R-GREGG-20261217-TENMIN-RESEARCH-9-LSTS-UNDER-ENVELOPE-SIZE-RULE: 13h-16h, 18h-21h and 23h 'envelope'; the other LSTs
+    'production' per R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED (1)). An LST the mapping does
+    not name, or an unknown rule, REFUSES - the tier has no rule of its own to fall back on."""
+    from exopipe.phase3.config import CFG
+    m = CFG.search_sublst.SIZE_RULE_BY_LST
+    if not isinstance(m, dict) or lst not in m:
+        _refuse(f'search_sublst.SIZE_RULE_BY_LST names no size rule for the 10-minute LST {lst!r} - the rule is per LST')
+    return rule_value(m[lst], lst_key(lst))
+
+
+def lst_rules(lsts):
+    """{lst: rule} of ``lsts`` (lst_rule of each; refuses as it does)."""
+    return {L: lst_rule(L) for L in lsts}
 
 
 PKG_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
@@ -674,11 +699,18 @@ def engine_early(c, reason, stokes, band, img, bmaj_deg, bmin_deg, cd_deg, env, 
     return reason
 
 
-def configured(cadence):
-    """(rule, envelope path, md5) in the config section of a cadence: search_detect (deep), search_sublst (10min)."""
+def configured(cadence, lst=None):
+    """(rule, envelope path, md5) in the config section of a cadence: search_detect (deep: its SIZE_RULE; ``lst`` unused),
+    search_sublst (10min: the rule of ``lst`` in SIZE_RULE_BY_LST, lst_rule). A 10-minute call without its LST REFUSES: the
+    tier's rule is per LST and there is no tier-wide value to read."""
     from exopipe.phase3.config import CFG
-    sec = CFG.search_detect if cadence == 'deep' else CFG.search_sublst
-    return sec.SIZE_RULE, resolve(sec.SIZE_ENVELOPE), sec.SIZE_ENVELOPE_MD5
+    if cadence == 'deep':
+        sec = CFG.search_detect
+        return sec.SIZE_RULE, resolve(sec.SIZE_ENVELOPE), sec.SIZE_ENVELOPE_MD5
+    if not lst:
+        _refuse('the 10-minute size rule is per LST (search_sublst.SIZE_RULE_BY_LST): no LST was named')
+    sec = CFG.search_sublst
+    return lst_rule(lst), resolve(sec.SIZE_ENVELOPE), sec.SIZE_ENVELOPE_MD5
 
 
 def step_env(rule, path, md5, what='SIZE_RULE', floors=None, frames=None):
@@ -700,15 +732,16 @@ def step_env(rule, path, md5, what='SIZE_RULE', floors=None, frames=None):
     return {RULE_ENV: rule, ENVELOPE_ENV: path, ENVELOPE_MD5_ENV: md5}
 
 
-def step_env_for(cadence, run_frames, what=None):
-    """step_env with every check, from the cadence's config section: search_detect (deep) or search_sublst (10min);
-    ``run_frames`` this search's imaging configuration (the keys of the section's SIZE_ENVELOPE_FRAMES). Under 'envelope' the
-    deep engine child also gets the fork's member window (MEMBER_ENV) and the Full band's size test (FULL_BAND_ENV:
-    search_detect.FULL_BAND_SIZE, checked)."""
+def step_env_for(cadence, run_frames, what=None, lst=None):
+    """step_env with every check, from the cadence's config section: search_detect (deep) or search_sublst (10min: the rule
+    of the LST ``lst``, lst_rule - required); ``run_frames`` this search's imaging configuration (the keys of the section's
+    SIZE_ENVELOPE_FRAMES). Under 'envelope' the deep engine child also gets the fork's member window (MEMBER_ENV) and the
+    Full band's size test (FULL_BAND_ENV: search_detect.FULL_BAND_SIZE, checked)."""
     from exopipe.phase3.config import CFG
     sec = CFG.search_detect if cadence == 'deep' else CFG.search_sublst
-    what = what or ('search_detect.SIZE_RULE' if cadence == 'deep' else 'search_sublst.SIZE_RULE')
-    env = step_env(sec.SIZE_RULE, sec.SIZE_ENVELOPE, sec.SIZE_ENVELOPE_MD5, what,
+    rule = configured(cadence, lst)[0]
+    what = what or ('search_detect.SIZE_RULE' if cadence == 'deep' else lst_key(lst))
+    env = step_env(rule, sec.SIZE_ENVELOPE, sec.SIZE_ENVELOPE_MD5, what,
                    floors=(sec.SIZE_FLOOR_BEAMS, sec.AXIS_REMOVE), frames=(sec.SIZE_ENVELOPE_FRAMES, run_frames))
     if env[RULE_ENV] == 'envelope' and cadence == 'deep':      # the fork's member window, for engine_early (deep only), and
         lo, hi = member_window('deep', from_env=False)          # the deep Full band's size test (search_detect.FULL_BAND_SIZE)
@@ -717,14 +750,15 @@ def step_env_for(cadence, run_frames, what=None):
     return env
 
 
-def engine_rule(cadence):
+def engine_rule(cadence, lst=None):
     """In the engine child: None under 'production' (the fixed rule above 8 sigma, unchanged), else the checked Envelope, with
     the deep Full band's size test the search applies (full_band_size: FULL_BAND_ENV; 'rule' at 10 minutes). From the step's
-    environment (step_env_for); a process no step started reads its cadence's config. REFUSED: an unknown rule, a product
-    missing, without its pinned md5 or with another, or without a Stokes or band class, an unknown FULL_BAND_SIZE."""
+    environment (step_env_for); a process no step started reads its cadence's config (10min: the rule of ``lst``). REFUSED: an
+    unknown rule, a product missing, without its pinned md5 or with another, or without a Stokes or band class, an unknown
+    FULL_BAND_SIZE, a 10-minute process with neither the step's environment nor its LST."""
     rule = os.environ.get(RULE_ENV)
     if rule is None:
-        rule, path, md5 = configured(cadence)
+        rule, path, md5 = configured(cadence, lst)
     else:
         path, md5 = os.environ.get(ENVELOPE_ENV, ''), os.environ.get(ENVELOPE_MD5_ENV, '')
     rule_value(rule)
@@ -830,10 +864,10 @@ def _words(r):
     return f'{r["rule"]} {r["md5"][:12]} ({r["version"]}' + (f', {fb})' if fb else ')')
 
 
-def configured_record(cadence):
+def configured_record(cadence, lst=None):
     """run_record of the configured rule and product of a cadence (the product checked: Envelope.require), with the configured
-    deep Full band's size test (full_band_size; 'rule' at 10 minutes)."""
-    rule, path, md5 = configured(cadence)
+    deep Full band's size test (full_band_size; 'rule' at 10 minutes). 10min: the rule of the LST ``lst`` (lst_rule)."""
+    rule, path, md5 = configured(cadence, lst)
     rule_value(rule)
     if rule == 'production':
         return run_record(None)

@@ -1874,7 +1874,7 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                            f'windows, each with a positive alignment rms (cadence {cadence}, included_dates '
                            f'{included_dates}) - REFUSING')
     from exopipe.phase3.lib.search import size_rule as _SZ              # WAVE2 SIZE-RULE (R-GREGG-20261022-ALL-APPROVED-SIZE-GATE-...):
-    _szr = _SZ.engine_rule(cadence)                                     # WAVE2 SIZE-RULE: None = production's fixed rule; else the checked
+    _szr = _SZ.engine_rule(cadence, lst)                                # WAVE2 SIZE-RULE: None = production's fixed rule; else the checked
     if _szr is not None:                                                # WAVE2 SIZE-RULE: the rule's floors are its 1.5 / 1.5 - another
         _SZ.check_floors(SIZE_FLOOR_BEAMS, AXIS_REMOVE, 'the engine (P3_SIZE_FLOOR_BEAMS, P3_AXIS_REMOVE)')   # WAVE2 SIZE-RULE: value refuses
     _szm = _SZ.member_window(cadence) if _szr is not None else None     # WAVE2 SIZE-RULE: the fork's member window (deep; 10min: none)
