@@ -111,8 +111,14 @@ class _RR:
     LOW, TRACK = set(), set()
 
     @staticmethod
-    def frame_elevation(lst, ra, dec, hdr, epoch=None):
+    def frame_elevation(lst, ra, dec, hdr, epoch=None, function=None):
+        assert function == 'exact-altaz', f'the floor judged under {function!r}, not the engine\'s function (_efn)'
         return (20.0 if (round(ra, 5), round(dec, 5)) in _RR.LOW else 60.0), 'the frame mid-time'
+
+    @staticmethod
+    def frame_band_elevation(lst, ra, dec, hdr, epoch=None):
+        """The table band's key (the formula at the floor's time): the same stand-in value as the floor's."""
+        return 20.0 if (round(ra, 5), round(dec, 5)) in _RR.LOW else 60.0
 
     @staticmethod
     def elevation_reason(el, words):
@@ -185,7 +191,7 @@ def run_engine(src, stokes, cadence, b02):
               _mid_hour_elev=lambda lst, ra, dec: np.full(len(ra), 45.0), hdr0={'CRVAL1': 150.0, 'CRVAL2': 40.0},
               em=1.5, cd=0.1, _parents=[[150.0, 40.0, 500.0]], _pa=np.array([[150.0, 40.0, 500.0]]), _ptree=_Tree(),
               _uv=lambda ra, dec: np.zeros((len(ra), 3)), GATE_LEDGER_ONLY=True, nwr=0, _tcut=[], _RR=_RR,
-              _eep='frame-mid', _jtrack=['track'] if b02 else [], _body_skycoord=lambda body, t, d: body, _kd=lambda d: d)
+              _eep='frame-mid', _efn='exact-altaz', _jtrack=['track'] if b02 else [], _body_skycoord=lambda body, t, d: body, _kd=lambda d: d)
     if stokes == 'I':
         ns.update(i_pending=[(d, _cands(d, 'I'), {}, None, 0.25) for d in nights], WCS=_WCS, JUPITER_VETO_DEG={'Blue': 0.5},
                   MOON_VETO_DEG=0.25, ATEAM_VETO_DEG_I=5.0, _ATEAM6_COORDS=_ATEAM, _eph_time=lambda *a: '2025-01-01T10:00:00',

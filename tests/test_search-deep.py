@@ -771,11 +771,11 @@ def test_b02_detect_frame_noise():
     rec = out.get('bulk, recorded', ())
     check("B-02 step 3b, detect: under 'once-in-search' an engine that recorded no frame refuses - a bulk attempt without "
           "frame_noise.csv, an append whose file holds only its base's rows; recorded, the unit record has the medians and "
-          "the conventions; under 'production' nothing is asked",
+          "the conventions (the floor's elevation function among them, 2026-12-19); under 'production' nothing is asked",
           out.get('bulk, no record', ('',))[0] == 'refused' and 'recorded no frame' in out['bulk, no record'][1]
           and out.get('append, base rows only', ('',))[0] == 'refused' and 'recorded no frame' in out['append, base rows only'][1]
           and rec[:1] == ('ok',) and rec[1] == dict(rows=2, admitted=2, population=2, tblnoise_median_jy=0.012, vsanmed_jy=[])
-          and rec[2] == {'DEEP_ELEV_EPOCH': 'frame-mid', 'DEEP_ELEV_FLOOR_DEG': 25.0}
+          and rec[2] == {'DEEP_ELEV_EPOCH': 'frame-mid', 'DEEP_ELEV_FLOOR_DEG': 25.0, 'DEEP_ELEV_FUNCTION': 'exact-altaz'}
           and out.get('production, no record') == ('ok',), out)
     check("B-02 step 3b, engine env: the elevation convention travels to the engine child (EXOPIPE3_DEEP_ELEV_EPOCH); under "
           "'once-in-search' a masks' floor other than the check's refuses (one floor)",

@@ -184,6 +184,14 @@ def test_t3_split():
         side = lambda v: 'below' if v < edge else 'above'                       # noqa: E731
         check(f'T3 {what}', side(band) == fside and side(floor) == xside and band == formula
               and abs(floor - band) > 0.1, (floor, band, formula))
+    # the array form (conform_check.floor_elevations: the conformance check and the adopt prefilter) gives the same floor
+    arr = RR.deep_elevations('05h', [c[2] for c in cases], [c[3] for c in cases], [c[4] for c in cases])
+    one = [RR.deep_elevation('05h', c[2], c[3], frame_time=c[4])[0] for c in cases]
+    frm = RR.deep_elevations('05h', [c[2] for c in cases], [c[3] for c in cases], [c[4] for c in cases], function='formula')
+    check('T3 deep_elevations (arrays) is the exact floor, row for row deep_elevation\'s; under function=\'formula\' the formula',
+          np.allclose(arr, one, rtol=0, atol=1e-9) and np.all(np.abs(arr - frm) > 0.1)
+          and np.allclose(frm, [RR.deep_band_elevation('05h', c[2], c[3], frame_time=c[4]) for c in cases], rtol=0, atol=1e-9),
+          (arr, one, frm))
     a = RR.frame_band_elevation('05h', 337.0458174937502, 53.86702193440409,
                                 {'DATE-OBS': '2025-01-17T04:37:00', 'DATE-END': '2025-01-17T05:37:00.000'})
     check('T3 the frame band key (header times) is the formula\'s', a < 25.0, a)
