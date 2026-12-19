@@ -218,8 +218,10 @@ def build(item, chain_text, limits, targets, target_note, transients, n_pass, pe
                    f'a Stokes with no passing deep candidate lists its most significant 10-minute candidates. '
                    f'One row per candidate, tier and Stokes: its most significant passing '
                    f'detection of the hour. S/N, local-empirical is the search\'s own local statistic; S/N, formal is given '
-                   f'where the tier\'s table records one. Galactic latitude is in bold below {cfg.GAL_LAT_BOLD_DEG:g} deg '
-                   f'from the plane.</p>')
+                   f'where the tier\'s table records one. Elevation is the value the tier\'s elevation floor judged, '
+                   f'at the floor\'s own time (deep: the frame\'s mid-time; 10-minute: the window\'s mid-time); the '
+                   f'elevation filter above uses the page\'s own value at the middle of the LST hour. Galactic latitude '
+                   f'is in bold below {cfg.GAL_LAT_BOLD_DEG:g} deg from the plane.</p>')
     if per_tier:
         out.append('<ul>' + ''.join(filter_sentence(n, c) for n, c in per_tier.items()) + '</ul>')
     bold = cfg.GAL_LAT_BOLD_DEG if cfg is not None else 10.0

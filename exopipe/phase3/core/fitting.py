@@ -354,7 +354,7 @@ def radio_position(d, w, hdr, ra, dec, value, rms, snr, band, stokes, lst_deg, k
         out.update(pos_kind='none', pos_reason=f'{kind} fit position or error not finite')
         return out
     pra %= 360.0
-    sy = A.sys_arcmin(band, A.elevation_deg(pra, pdec, lst_deg)) * 60.0 * A.sys_scale(stokes, band)
+    sy = A.sys_arcmin(band, A.elevation_formula_deg(pra, pdec, lst_deg)) * 60.0 * A.sys_scale(stokes, band)
     out.update(pos_kind=kind, pos_ra=f'{pra:.5f}', pos_dec=f'{pdec:.5f}', pos_err_maj_arcsec=f'{math.hypot(smaj, sy):.1f}',
                pos_err_min_arcsec=f'{math.hypot(smin, sy):.1f}', pos_err_pa_deg=pa, pos_stat_maj_arcsec=f'{smaj:.1f}',
                pos_stat_min_arcsec=f'{smin:.1f}', pos_sys_arcsec=f'{sy:.1f}', pos_snr=f'{psnr:.2f}',
@@ -375,7 +375,7 @@ def detection_position(d, w, hdr, ra, dec, value, rms, snr, band, stokes, lst_de
     s = abs(float(snr))
     st = A.stat_arcmin(bmaj * 60.0, s) * 60.0
     q = cd * 3600.0 / math.sqrt(12.0)
-    sy = A.sys_arcmin(band, A.elevation_deg(ra % 360.0, dec, lst_deg)) * 60.0 * A.sys_scale(stokes, band)
+    sy = A.sys_arcmin(band, A.elevation_formula_deg(ra % 360.0, dec, lst_deg)) * 60.0 * A.sys_scale(stokes, band)
     stq = math.hypot(st, q)
     e = math.hypot(stq, sy)
     out.update(pos_kind='peak', pos_ra=f'{ra % 360.0:.5f}', pos_dec=f'{dec:.5f}', pos_err_maj_arcsec=f'{e:.1f}',

@@ -215,38 +215,108 @@ def test_ported_sublst():
     ok('compare_copy content test fails on a changed file', not TS.compare_copy_equal(f'{T}/cmp/catalog', source=U)[0])
 
 
-def test_ported_sublst_floor_fitted():
-    """exopipe_ops 24d2b39: the port of the PYE2 heredoc writes the bytes production's own heredoc (read from the live
-    sublst_catalogs.sh) writes, on a catalogue that repeats column names as master_catalog.csv does after the fit."""
+def test_sublst_floor_exact():
+    """The 10-minute elevation floor (Gregg 2026-12-19, R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED):
+    tier_sublst.elevation_floor and elevation_floor_fitted judge the EXACT elevation at the window's own mid-time,
+    (DATE-OBS + DATE-END) / 2 of the window stack image at the header's full precision (tier_sublst.window_times; the live
+    window 14h 2025-04-06 41 MHz I w0, whose times sublst_frame_times.window_times cuts to whole seconds), not
+    gate_inputs.window_elevation (the nominal LST and the formula; production's heredocs
+    PYE / PYE2 still use it, so their bytes are no longer the port's). Positions are chosen on the live window's times:
+    A kept by the exact elevation and removed by the formula, B the reverse, C rising through 25 deg before the mid-time,
+    D setting through it after; K far above. A row without a window time REFUSES (no fallback to the nominal LST); the
+    tier-rule check passes on the outputs and fails on a wrong value."""
+    import numpy as np
     from exopipe.phase3.lib.catalog import tier_sublst as S, tests_sublst as TS
-    src = open(f'{OPS_REAL}/sublst_catalogs.sh').read()
-    a, b = src.find("<<'PYE2'"), src.find('\nPYE2\n')
-    ok('production sublst_catalogs.sh holds the PYE2 heredoc (24d2b39) - if not, the port is stale', 0 < a < b)
-    heredoc = src[src.index('\n', a) + 1:b + 1]
+    from exopipe.phase3.core import astrometry as A
+    sys.path.insert(0, OPS_REAL)
+    import sublst_frame_times as FT, gate_inputs as G
+    w = S.window_times(OPS_REAL, '14h', '2025-04-06', '41MHz', 'I', 0)
+    ok('the live window 14h 2025-04-06 41 MHz I w0 has DATE-OBS / DATE-END', bool(w), w)
+    wc = FT.window_times('14h', '2025-04-06', '41MHz', 'I', 0)
+    ok('the floor\'s window time keeps the header\'s fractional seconds (2025-04-06T08:53:31.7 / 09:03:33.531; '
+       'sublst_frame_times.window_times cuts them to whole seconds)',
+       w[:2] == ('2025-04-06T08:53:31.7', '2025-04-06T09:03:33.531') and wc[:2] == ('2025-04-06T08:53:31',
+                                                                                   '2025-04-06T09:03:33'), (w, wc))
+    t0, t1 = A.frame_mid_utc(w[0], w[0]).unix, A.frame_mid_utc(w[1], w[1]).unix
+    tm = A.frame_mid_utc(w[0], w[1]).unix
+    ra, dec = np.meshgrid(np.arange(0.0, 360.0, 0.05), np.arange(-30.0, 80.0, 1.0))
+    ra, dec = ra.ravel(), dec.ravel()
+    ex, e0, e1 = (A.elevation_exact_deg(ra, dec, t) for t in (tm, t0, t1))
+    fo = G.window_elevation('14h', '2025-04-06T00', ra, dec)
+    def pick(m, what):
+        i = np.flatnonzero(m)
+        ok(f'a grid position exists: {what}', len(i) > 0)
+        return '%.4f' % ra[i[0]], '%.1f' % dec[i[0]]
+    pos = dict(K=pick(ex > 60, 'K, exact > 60 deg'),
+               A=pick((ex >= 25.05) & (ex < 25.4) & (fo < 24.95), 'A, exact >= 25.05, formula < 24.95'),
+               B=pick((ex < 24.95) & (ex > 24.6) & (fo >= 25.05), 'B, exact < 24.95, formula >= 25.05'),
+               C=pick((ex >= 25.02) & (ex < 25.3) & (e0 < 24.98), 'C, >= 25 at the mid-time, < 25 at DATE-OBS'),
+               D=pick((ex < 24.98) & (ex > 24.7) & (e1 >= 25.02), 'D, < 25 at the mid-time, >= 25 at DATE-END'))
+    want_gone = ['B', 'D']
+    # the floor before the fit (dicts)
+    hdr = ['cand_id', 'lst', 'date', 'band', 'stokes', 'ra', 'dec']
+    rows = [[k, '14h', '2025-04-06T00', '41MHz', 'I', *pos[k]] for k in 'KABCD']
+    wcsv(f'{T}/fe/master_catalog.csv', hdr, rows)
+    line = S.elevation_floor(f'{T}/fe', OPS_REAL)
+    kept = [r[0] for r in rcsv_rows(f'{T}/fe/master_catalog.csv')]
+    gone = rcsv_rows(f'{T}/fe/master_catalog_elevation_floor.csv')
+    exact = {k: float(A.elevation_exact_deg(float(pos[k][0]), float(pos[k][1]), tm)[0]) for k in pos}
+    ok('floor: the exact elevation at the window mid-time removes B and D, keeps K, A and C; the value written is the exact one',
+       kept == ['K', 'A', 'C'] and [r[0] for r in gone] == want_gone
+       and all(abs(float(r[-1]) - round(exact[r[0]], 2)) < 1e-9 for r in gone) and '2 of 5' in line, (kept, gone, line, exact))
+    r = TS.tier_rules_recomputed(f'{T}/fe/master_catalog_elevation_floor.csv')
+    ok('tier_rule_removals passes on the floor\'s removals', r[0] and r[1] == 2, r)
+    # the fitted floor (list rows, repeated column names: the last occurrence is read, as the heredoc's index map)
     hdr = ['cand_id', 'lst', 'date', 'band', 'stokes', 'ra', 'dec', 'axis_flag', 'size_flag', 'peak_ra', 'peak_dec',
            'axis_flag', 'size_flag', 'pos_kind']
-    rows = [['I1', '14h', '2025-04-06T00', '41MHz', 'I', '210.0', '37.0', 'a1', 's1', '210.0', '37.0', 'a2', 's2', 'gaussian'],
-            ['I2', '14h', '2025-04-06T02', 'Full', 'I', '30.0', '-60.0', 'a1', 's1', '30.1', '-59.9', 'a2', 's2', 'template'],
-            ['V1', '14h', '2025-04-06T01', '18MHz', 'V', '211.0', '38.0', '', 's1', '211.0', '38.0', 'x', '', 'peak']]
-    for d in ('fa', 'fb'):
-        wcsv(f'{T}/{d}/master_catalog.csv', hdr, rows)
-    p = subprocess.run([PY, '-', f'{T}/fa'], input=heredoc, universal_newlines=True, stdout=subprocess.PIPE,
-                       stderr=subprocess.STDOUT)
-    line = S.elevation_floor_fitted(f'{T}/fb', OPS_REAL)
-    names = ('master_catalog.csv', 'master_catalog_elevation_floor_fitted.csv')
-    same = p.returncode == 0 and all(open(f'{T}/fa/{n}', 'rb').read() == open(f'{T}/fb/{n}', 'rb').read() for n in names)
-    with open(f'{T}/fb/master_catalog_elevation_floor_fitted.csv', newline='') as f:
+    rows = [[k, '14h', '2025-04-06T00', '41MHz', 'I', *pos[k], 'a1', 's1', *pos[k], 'a2', 's2', 'gaussian'] for k in 'KABCD']
+    wcsv(f'{T}/ff/master_catalog.csv', hdr, rows)
+    line = S.elevation_floor_fitted(f'{T}/ff', OPS_REAL)
+    with open(f'{T}/ff/master_catalog_elevation_floor_fitted.csv', newline='') as f:
         gone = list(csv.reader(f))
-    with open(f'{T}/fb/master_catalog.csv', newline='') as f:
-        kept_hdr = next(csv.reader(f))
-    ok('fitted-position floor: the port writes the bytes of production\'s heredoc; repeated columns kept; I2 removed',
-       same and line in p.stdout and kept_hdr == hdr and [r[0] for r in gone[1:]] == ['I2'], (p.returncode, p.stdout[-300:]))
-    r = TS.tier_rules_recomputed(f'{T}/fb/master_catalog_elevation_floor_fitted.csv')
-    ok('tier_rule_removals passes on the fitted-floor removals (below the floor, elevation written)', r[0] and r[1] == 1, r)
+    with open(f'{T}/ff/master_catalog.csv', newline='') as f:
+        kept_rows = list(csv.reader(f))
+    ok('fitted floor: removes B and D at the exact elevation, the value written as %.2f; repeated columns kept',
+       kept_rows[0] == hdr and [x[0] for x in kept_rows[1:]] == ['K', 'A', 'C'] and [x[0] for x in gone[1:]] == want_gone
+       and all(x[-1] == '%.2f' % exact[x[0]] for x in gone[1:]), (kept_rows, gone, line))
+    r = TS.tier_rules_recomputed(f'{T}/ff/master_catalog_elevation_floor_fitted.csv')
+    ok('tier_rule_removals passes on the fitted-floor removals (below the floor, elevation written)', r[0] and r[1] == 2, r)
     gone[1][-1] = '31.00'
     wcsv(f'{T}/fc/master_catalog_elevation_floor_fitted.csv', gone[0], gone[1:])
     ok('tier_rule_removals fails on a wrong elevation value', not TS.tier_rules_recomputed(
         f'{T}/fc/master_catalog_elevation_floor_fitted.csv')[0])
+    # no window time: refuses, for either floor (a window index with no image, and a date without a window)
+    for d, date in (('fn', '2025-04-06T9'), ('fm', '2025-04-06')):
+        wcsv(f'{T}/{d}/master_catalog.csv', ['cand_id', 'lst', 'date', 'band', 'stokes', 'ra', 'dec'],
+             [['K', '14h', '2025-04-06T00', '41MHz', 'I', *pos['K']], ['N', '14h', date, '41MHz', 'I', *pos['K']]])
+        try:
+            S.elevation_floor(f'{T}/{d}', OPS_REAL)
+            why = None
+        except Exception as e:
+            why = str(e)
+        ok(f'floor: a row dated {date!r} (no window time) REFUSES, naming it', why and 'no window time' in why
+           and "'N'" in why, why)
+        wcsv(f'{T}/{d}f/master_catalog.csv', hdr,
+             [[k, '14h', dt, '41MHz', 'I', *pos['K'], 'a1', 's1', *pos['K'], 'a2', 's2', 'gaussian']
+              for k, dt in (('K', '2025-04-06T00'), ('N', date))])
+        try:
+            S.elevation_floor_fitted(f'{T}/{d}f', OPS_REAL)
+            why = None
+        except Exception as e:
+            why = str(e)
+        ok(f'fitted floor: a row dated {date!r} (no window time) REFUSES, naming it', why and 'no window time at the fitted '
+           'positions' in why and "'N'" in why, why)
+    # times injected (the reader's contract): DATE-OBS / DATE-END of the window, mid-time between them
+    seen = []
+    el, miss = S.window_exact_elevations(OPS_REAL, [('14h', '2025-04-06T00', '41MHz', 'I', *pos['C'])],
+                                         times=lambda *k: seen.append(k) or (w[0], w[1], 'x'))
+    ok('window_exact_elevations reads the window by (lst, night, band, Stokes, k) and judges at its mid-time',
+       seen == [('14h', '2025-04-06', '41MHz', 'I', 0)] and miss == [] and abs(el[0] - exact['C']) < 1e-9, (seen, el))
+
+
+def rcsv_rows(path):
+    with open(path, newline='') as f:
+        return list(csv.reader(f))[1:]
 
 
 def test_ported_sublst_ghost_gate():
@@ -687,6 +757,8 @@ def flux_scale_failed(lst, date, band):
     return "degenerate-flatDC qa3_scale 5" if date == "2025-04-07" else ""
 '''
 STUB_GATE_INPUTS = 'exec(compile(open("/lustre/gh/main/exopipe_ops/gate_inputs.py").read(), "gate_inputs_real", "exec"))\n'
+STUB_FRAME_TIMES = ('exec(compile(open("/lustre/gh/main/exopipe_ops/sublst_frame_times.py").read(), "sublst_frame_times_real", '
+                    '"exec"))\n')      # the 10-minute floor's window times (tier_sublst.window_exact_elevations): the live reader
 STUB_MEMGATE = '#!/bin/bash\necho "$(date -u) MEM-GATE $3: pass on $(hostname -s) (stub, need $1)"\nexit 0\n'
 SNAP_STUBS = {
     'clv15/phase3_snapshot_tiecache.py': 'def _errmodel():\n    return "stat0.42floor5_newmodel"\n',
@@ -862,6 +934,7 @@ def build_stubs():
         os.makedirs(f'{st}/{d}', exist_ok=True)
     open(f'{st}/clv15/phase3_tier_rules.py', 'w').write(STUB_TIER_RULES)
     open(f'{st}/exopipe_ops/gate_inputs.py', 'w').write(STUB_GATE_INPUTS)
+    open(f'{st}/exopipe_ops/sublst_frame_times.py', 'w').write(STUB_FRAME_TIMES)
     open(f'{st}/exopipe_ops/node_mem_gate.sh', 'w').write(STUB_MEMGATE)
     from exopipe.phase3.lib.catalog import tier_sublst as S
     open(f'{st}/exopipe_ops/sublst_catalogs.sh', 'w').write('#!/bin/bash\n  FITPOS_K="%s"\n' % ' '.join(S.k_arg()))
@@ -1345,7 +1418,7 @@ def main():
         test_config()
         test_binding()
         test_ported_sublst()
-        test_ported_sublst_floor_fitted()
+        test_sublst_floor_exact()
         test_ported_sublst_ghost_gate()
         test_ported_snapshot()
         test_restore_marker()

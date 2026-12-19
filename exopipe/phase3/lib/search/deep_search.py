@@ -2845,6 +2845,7 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
     _fnz, _tbn, _tpd, _b02s = {'I': {}, 'V': {}}, {}, [], {}          # WAVE2 B-02
     if _b02:                                                           # WAVE2 B-02
         _eep = _RR.engine_elev_epoch()                                 # WAVE2 B-02: the floor's time, as the step passed it
+        _efn = _RR.engine_elev_function()                              # WAVE2 B-02: the floor's function, as the step passed it
         _fnz['V'] = {d: (_vr[d] if d in _vr and np.isfinite(_vr[d]) else None) for d in resid_V}   # WAVE2 B-02
         _hm_ = {}                                                      # WAVE2 B-02
         for _d, _ri in resid_I.items():                                # WAVE2 B-02
@@ -3209,8 +3210,8 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                     if _b02:                                           # WAVE2 B-02 (step 3b): the ELEVATION FLOOR at the frame's
                         _sk = wcs.pixel_to_world(xx, yy)               # WAVE2 B-02: own mid-time, at the catalogue position (the
                         c['_b02_pos'] = (round(float(_sk.ra.deg), 5), round(float(_sk.dec.deg), 5))   # WAVE2 B-02: pixel's, 5
-                        _elw = _RR.frame_elevation(lst, *c['_b02_pos'], _fhV[d], epoch=_eep)   # WAVE2 B-02: decimals) - the check's function
-                        c['_b02_el'] = _elw[0]                         # WAVE2 B-02: (the mask's geometry differs from it by up
+                        _elw = _RR.frame_elevation(lst, *c['_b02_pos'], _fhV[d], epoch=_eep, function=_efn)   # WAVE2 B-02: decimals) - the check's function
+                        c['_b02_el'] = _RR.frame_band_elevation(lst, *c['_b02_pos'], _fhV[d], epoch=_eep)   # WAVE2 B-02: the table band's key, the formula
                         if _RR.elevation_reason(*_elw):                # WAVE2 B-02: to 0.6 deg: tests/test_removal_rules.py)
                             c['veto_reason'] = 'elevation'             # WAVE2 B-02
                             c['_gled_i'] = len(gled_rows)              # its ledger row takes its v110 verdict (row line)
@@ -3335,8 +3336,8 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                     continue
                 if _b02:                                               # WAVE2 B-02 (step 3b): the ELEVATION FLOOR at the frame's
                     c['_b02_pos'] = (round(float(_sky.ra.deg), 5), round(float(_sky.dec.deg), 5))   # WAVE2 B-02: own mid-time, at
-                    _elw = _RR.frame_elevation(lst, *c['_b02_pos'], _fhI[d_], epoch=_eep)   # WAVE2 B-02: the catalogue position - the check's
-                    c['_b02_el'] = _elw[0]                             # WAVE2 B-02: function
+                    _elw = _RR.frame_elevation(lst, *c['_b02_pos'], _fhI[d_], epoch=_eep, function=_efn)   # WAVE2 B-02: the catalogue position - the check's
+                    c['_b02_el'] = _RR.frame_band_elevation(lst, *c['_b02_pos'], _fhI[d_], epoch=_eep)   # WAVE2 B-02: function; the table band's key, the formula
                     if _RR.elevation_reason(*_elw):                    # WAVE2 B-02
                         gled_rows.append(_gled_row(lst, scope, 'I', d_, c, 1, reason='elevation', pass_ms=1))   # WAVE2 B-02
                         _after.append(c)                               # counted by the row line (production's order)

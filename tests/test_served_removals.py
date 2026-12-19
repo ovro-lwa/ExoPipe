@@ -1114,6 +1114,153 @@ def test_views_stage_one_rule():
           buf_convert.getvalue()[-800:])
 
 
+RULING_EL = 'R-TEST-ELEVATION-20261219'     # a reason-checked ruling of the tests: {RULING_EL: 'elevation'}
+
+
+def judged_again(W, rows):
+    """W's judge-again report (served_removals.REASON_REPORT): one line per (cand_id, rule) of ``rows``."""
+    from exopipe.phase3.lib.catalog import conform_check as CC
+    write(f'{W}/{SR.REASON_REPORT}', ','.join(CC.JUDGE_AGAIN_COLS) + '\n' + ''.join(
+        ','.join({'level': 'row', 'rule': rule, 'cand_id': c}.get(k, '') for k in CC.JUDGE_AGAIN_COLS) + '\n'
+        for c, rule in rows))
+
+
+def test_reason_checked():
+    """An approval under a reason-checked ruling (catalog_conform.APPROVALS_REASON_CHECKED; the exact-elevation design
+    2026-12-19, section 7) approves a loss only when its rule made it, read from the new version's judge-again report:
+    a row by its first rule in production's order; a source by every served member it lost, none left in the catalog; a
+    queue entry only with its source lost. A table removal never passes under the elevation ruling; the same losses under
+    a ruling that is not reason-checked pass as before."""
+    S = served_run(f'{TMP}/rc/S')
+    E = {RULING_EL: 'elevation'}
+
+    def el(k):
+        return ('P3SX', k, RULING_EL)
+
+    def run(name, judged, **kw):
+        W = served_run(f'{TMP}/rc/{name}', **kw)
+        if judged is not None:
+            judged_again(W, judged)
+        return W
+
+    def g(W, ent):
+        gt = SR.gate(S, S, ent, LABEL, checked=E)
+        try:
+            return gt(W)[1], None
+        except Refusal as e:
+            return None, str(e)
+    no7 = dict(rows=[c for c in ROWS if c != 'VD_7'])
+    ok, why = g(run('w1', [('VD_7', 'elevation')], **no7), [el('VD_7')])
+    check('a row the elevation floor removed, approved under the elevation ruling: passed', ok and why is None, why)
+    ok, why = g(run('w2', [('VD_7', 'table')], **no7), [el('VD_7')])
+    check('a row the TABLE removed, approved under the elevation ruling: REFUSED, naming its rule', ok is None
+          and "approval VD_7 (R-TEST-ELEVATION-20261219) REASON NOT 'elevation': the row's removal is table" in why
+          and 'not sealed, not switched' in why, why)
+    ok, why = g(run('w3', [('VD_7', 'table'), ('VD_7', 'elevation')], **no7), [el('VD_7')])
+    check('a row both rules judged: its first rule in production\'s order (elevation before table) - passed',
+          ok and why is None, why)
+    ok, why = g(run('w4', [('VD_7', 'duplicate'), ('VD_7', 'elevation')], **no7), [el('VD_7')])
+    check('a row a rule before the floor removed (duplicate): REFUSED under the elevation ruling', ok is None
+          and "the row's removal is duplicate" in why, why)
+    ok, why = g(run('w5', None, **no7), [el('VD_7')])
+    check('no judge-again report in the version: REFUSED (the approval approves nothing unchecked)', ok is None
+          and f'{SR.REASON_REPORT} absent' in why, why)
+    ok, why = g(run('w6', [('VD_8', 'elevation')], **no7), [el('VD_7')])
+    check('a row the report does not name: REFUSED', ok is None and 'not in the judge-again report' in why, why)
+    ok, why = g(run('w7', [('VD_7', 'altitude')], **no7), [el('VD_7')])
+    check('a report naming a rule outside production\'s order: REFUSED', ok is None and "rule 'altitude' is not one of"
+          in why, why)
+    ok, why = g(run('w8', [('VD_7', 'table')], **no7), [A('VD_7')])
+    check('the same table removal under a ruling that is not reason-checked: passed, as before', ok and why is None, why)
+    # a source: J0001+0001 (VD_1, VD_2)
+    gone = dict(rows=[c for c in ROWS if c not in ('VD_1', 'VD_2')], sources=[x for x in SOURCES if x[2] != 'J0001+0001'])
+    src = 'V/23MHz:J0001+0001'
+    ok, why = g(run('s1', [('VD_1', 'elevation'), ('VD_2', 'elevation')], **gone), [el(src), el('VD_1'), el('VD_2')])
+    check('a source whose every served member the floor removed, approved with its rows: passed', ok and why is None, why)
+    ok, why = g(run('s2', [('VD_1', 'elevation'), ('VD_2', 'table')], **gone), [el(src), el('VD_1'), A('VD_2')])
+    check('a source one of whose members the table removed: REFUSED for the source, naming the member', ok is None
+          and f"approval {src} (R-TEST-ELEVATION-20261219) REASON NOT 'elevation': members removed by another rule: VD_2 "
+          'table' in why, why)
+    part = dict(rows=[c for c in ROWS if c != 'VD_1'], sources=[x for x in SOURCES if x[2] != 'J0001+0001'])
+    ok, why = g(run('s3', [('VD_1', 'elevation')], **part), [el(src), el('VD_1')])
+    check('a source lost with a member still in the catalog: REFUSED (not the floor\'s loss)', ok is None
+          and 'members still in the catalog: VD_2' in why, why)
+    ok, why = g(run('s4', [], sources=[x for x in SOURCES if x[2] != 'J0001+0001']), [el(src)])
+    check('a source lost with no member lost: REFUSED', ok is None and 'no served member lost' in why
+          and 'members still in the catalog: VD_1, VD_2' in why, why)
+    q = {'queue_p3s3_V.txt': ['J0001+0001_05h_2025-01-01_23MHz']}
+    S_q = served_run(f'{TMP}/rc/Sq', queues=q)
+    gt = SR.gate(S_q, S_q, [el(src)], LABEL, checked=E)
+    try:
+        gt(run('q2', [], queues={'queue_p3s3_V.txt': []}))
+        why = None
+    except Refusal as e:
+        why = str(e)
+    check('a queue entry lost while its source stays served, approved under the elevation ruling: REFUSED', why
+          and "queue queue_p3s3_V.txt lost the source, which the new version still serves" in why, why)
+
+
+def test_approvals_files():
+    """catalog_conform.APPROVED_SERVED_REMOVALS_FILES: committed CSV files of entries, each pinned by its sha256
+    (served_removals.file_entries; entries() adds them to the config's tuple). A file that differs from its pin, is
+    absent, has other columns, a malformed row or a repeated (run, key) refuses."""
+    import hashlib
+    d = f'{TMP}/files'
+    good = 'run,key,ruling\nP3SX,VD_7,R-X\nRun_P3SY,V/23MHz:J0001+0001,R-Y\n'
+    write(f'{d}/a.csv', good)
+    sha = hashlib.sha256(good.encode()).hexdigest()
+    check('a pinned file: its rows, in order', SR.file_entries([('a.csv', sha)], base=d)
+          == [('P3SX', 'VD_7', 'R-X'), ('Run_P3SY', 'V/23MHz:J0001+0001', 'R-Y')])
+    cc = type('cc', (), dict(APPROVED_SERVED_REMOVALS=(('P3SX', 'ID_4', 'R-Z'),), APPROVED_SERVED_REMOVALS_FILES=()))
+    check('entries(): the config\'s tuple, then the files\'', SR.entries(cc) == (('P3SX', 'ID_4', 'R-Z'),))
+    for what, files, text, words in (
+            ('a file that changed without its pin', [('a.csv', '0' * 64)], good, 'changed without its pin'),
+            ('an absent file', [('nope.csv', sha)], good, 'unreadable'),
+            ('other columns', None, 'run,key\nP3SX,VD_7\n', 'columns'),
+            ('a row with an empty key', None, 'run,key,ruling\nP3SX,,R-X\n', 'is not (deep run label'),
+            ('a repeated (run, key) - Run_X = X', None, 'run,key,ruling\nP3SX,VD_7,R-X\nRun_P3SX,VD_7,R-Y\n', 'again'),
+            ('an entry that is not (path, sha256)', [('a.csv',)], good, 'is not (path, sha256)')):
+        if files is None:
+            write(f'{d}/b.csv', text)
+            files = [('b.csv', hashlib.sha256(text.encode()).hexdigest())]
+        try:
+            SR.file_entries(files, base=d)
+            why = None
+        except Refusal as e:
+            why = str(e)
+        check(f'approvals file: {what} - refused', why and words in why, why)
+    # a key approved twice anywhere refuses (the review of 2026-12-19): across two files, between the config's tuple and a
+    # file, in the config's tuple; approvals() refuses it too (a caller handing entries of its own)
+    other = 'run,key,ruling\nRun_P3SX,VD_7,R-Y\n'
+    write(f'{d}/c.csv', other)
+    sc = hashlib.sha256(other.encode()).hexdigest()
+    for what, cc, words in (
+            ('in two files (Run_P3SX = P3SX)', dict(APPROVED_SERVED_REMOVALS=(), APPROVED_SERVED_REMOVALS_FILES=(
+                ('a.csv', sha), ('c.csv', sc))), 'again'),
+            ('in the config\'s tuple and a file', dict(APPROVED_SERVED_REMOVALS=(('P3SX', 'VD_7', 'R-Z'),),
+                                                     APPROVED_SERVED_REMOVALS_FILES=(('a.csv', sha),)), 'approved twice'),
+            ('twice in the config\'s tuple', dict(APPROVED_SERVED_REMOVALS=(('P3SX', 'VD_7', 'R-Z'), ('Run_P3SX', 'VD_7',
+                                                                                                      'R-Z')),
+                                                  APPROVED_SERVED_REMOVALS_FILES=()), 'approved twice')):
+        files = cc['APPROVED_SERVED_REMOVALS_FILES']
+        saved = SR._config_dir
+        SR._config_dir = lambda: d
+        try:
+            SR.entries(type('cc', (), cc))
+            why = None
+        except Refusal as e:
+            why = str(e)
+        finally:
+            SR._config_dir = saved
+        check(f'a key approved twice, {what}: entries() refuses', why and words in why, (files, why))
+    try:
+        SR.approvals((('P3SX', 'VD_7', 'R-Z'), ('Run_P3SX', 'VD_7', 'R-Y')), 'P3SX')
+        why = None
+    except Refusal as e:
+        why = str(e)
+    check('a key approved twice in the entries handed to approvals(): refused', why and 'approved twice' in why, why)
+
+
 def test_config():
     from exopipe.phase3.config import CFG
     from exopipe.phase3.steps import serve
@@ -1132,6 +1279,27 @@ def test_config():
     check('APPROVED_SERVED_REMOVALS is protected (changed only by a commit); serve declares catalog_conform and '
           'catalog_grouping (MULTIPLES_RULE, R3-2)', 'APPROVED_SERVED_REMOVALS' in c.PROTECTED_KEYS
           and 'catalog_conform' in serve.CONFIG and 'catalog_grouping' in serve.CONFIG, serve.CONFIG)
+    # the exact-elevation approvals (R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED)
+    EL = 'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED'
+    fe = SR.file_entries(c.APPROVED_SERVED_REMOVALS_FILES)
+    eight = {'V/59MHz:J1010-2311', 'V/69MHz:J1417+5737', 'V/69MHz:J2215+0756', 'V/69MHz:J2319+0555', 'V/73MHz:J1130+6023',
+             'V/78MHz:J0953+1011', 'V/Blue:J2319+0553', 'V/Full:J2319+0551'}
+    keys = [e[1] for e in fe]
+    check('the exact-elevation approvals file: 255 deep V rows and the 8 V sources of Run_P3S5, each under the ruling; '
+          'reason-checked (elevation); both keys protected; entries() = the 7 + the 263',
+          len(fe) == 263 and {e[0] for e in fe} == {'P3S5'} and {e[2] for e in fe} == {EL}
+          and set(k for k in keys if '/' in k) == eight and sum(k.startswith('VD_') for k in keys) == 255
+          and len(set(keys)) == 263 and c.APPROVALS_REASON_CHECKED == {EL: 'elevation'}
+          and SR.reason_checked() == {EL: 'elevation'}
+          and {'APPROVED_SERVED_REMOVALS_FILES', 'APPROVALS_REASON_CHECKED'} <= set(c.PROTECTED_KEYS)
+          and SR.entries() == tuple(c.APPROVED_SERVED_REMOVALS) + tuple(fe), (len(fe), keys[:10]))
+    from exopipe.phase3.lib.serve import deep as DP
+    import inspect
+    src = inspect.getsource(DP)
+    check('the deep switch and its dry form take every entry (the config\'s and the files\') and the reason check',
+          src.count('SR.entries(_C())') == 2 and 'checked=SR.reason_checked(_C())' in src
+          and 'SR.reason_failures(res, approved, new, W, SR.reason_checked(_C()))' in src
+          and '_C().APPROVED_SERVED_REMOVALS' not in src, 'deep.py')
 
 
 def main():
@@ -1151,6 +1319,8 @@ def main():
         test_views_stage_prunes_in_a_snapshot()
         test_views_stage_one_rule()
         test_dry_form()
+        test_reason_checked()
+        test_approvals_files()
         test_config()
     finally:
         restore()
