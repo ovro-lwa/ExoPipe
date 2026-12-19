@@ -187,6 +187,18 @@ def test_t3_split():
     a = RR.frame_band_elevation('05h', 337.0458174937502, 53.86702193440409,
                                 {'DATE-OBS': '2025-01-17T04:37:00', 'DATE-END': '2025-01-17T05:37:00.000'})
     check('T3 the frame band key (header times) is the formula\'s', a < 25.0, a)
+    # the deep chain's conform stage records the floor's function and epoch in its stage.json, which the conformant_catalog
+    # content test reads (lib/catalog/tests.conformance_record; its reading is tested in tests/test_conform_check.py
+    # test_conformant_floor_at_the_recorded_function): the configured ones in check mode, production's in remove mode
+    want = {'elev_function': "c.catalog_conform.DEEP_ELEV_FUNCTION if mode == 'check' else 'formula'",
+            'elev_epoch': "c.catalog_conform.DEEP_ELEV_EPOCH if mode == 'check' else 'mid-hour'"}
+    src = open(os.path.join(REPO, 'exopipe', 'phase3', 'lib', 'catalog', 'deep_chain.py')).read()
+    got = [{k.arg: ast.dump(k.value) for k in n.keywords if k.arg in want} for n in ast.walk(ast.parse(src))
+           if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == 'write_stage_json'
+           and any(k.arg in want for k in n.keywords)]
+    check("T3 the deep chain's conform stage records catalog_conform.DEEP_ELEV_FUNCTION / DEEP_ELEV_EPOCH in check mode "
+          "(stage.json, read by the conformant_catalog content test)",
+          got == [{k: ast.dump(ast.parse(v, mode='eval').body) for k, v in want.items()}], got)
 
 
 # T4: the sites allowed to call a formula elevation: (file, enclosing function, callee) -> calls. Each is a recorded input
