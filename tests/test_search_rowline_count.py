@@ -317,11 +317,35 @@ def test_engine_counts_in_productions_order():
     assert not bad, bad
 
 
+def _engine_ledger_defs(src):
+    """The engine's module-level ledger columns, its verdict column index _GLED_FP and its _gled_row, executed from its source."""
+    names = {'GLED_COLS', 'GLED_COLS_V1', 'GLED_COLS_TABLE', '_GLED_FP', '_GLED_EXTRA'}
+    body = [n for n in ast.parse(src).body
+            if (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in names for t in n.targets))
+            or (isinstance(n, ast.FunctionDef) and n.name == '_gled_row')]
+    ns = {}
+    exec(compile(ast.Module(body=body, type_ignores=[]), ENGINE, 'exec'), ns)
+    return ns
+
+
+def test_verdict_column_is_the_ledgers():
+    """The engine's _GLED_FP indexes the 'fp_prediction' column of the rows its own _gled_row writes. The tests above supply
+    their own column name, so a wrong index would pass them and, at run time, leave a V floor / track removal's ledger row
+    without its v110 verdict while overwriting another column (independent review of 12e62b00, 2026-12-19)."""
+    ns = _engine_ledger_defs(_src())
+    cols, i = ns['GLED_COLS'], ns['_GLED_FP']
+    assert cols[i] == 'fp_prediction', (i, cols[i])
+    row = ns['_gled_row']('10h', 'deep', 'V', '2026-12-09', {'ra': 1.0, 'dec': 2.0, 'fp_prediction': 'FP-MARK'}, 0)
+    assert len(row) == len(cols), (len(row), len(cols))
+    assert row[i] == 'FP-MARK' and row.count('FP-MARK') == 1, (i, row)
+
+
 def main():
     fails = 0
     tests = (('(1) rowline_drop: counted over the finals and the removals, finals only removed', test_rowline_drop),
              ('(2a) the oracle states production\'s order', test_oracle_pins_the_order),
-             ('(2b) the I and V code, deep B-02 / 10-minute / deep production rules', test_engine_counts_in_productions_order))
+             ('(2b) the I and V code, deep B-02 / 10-minute / deep production rules', test_engine_counts_in_productions_order),
+             ('(3) the V verdict goes to the ledger\'s fp_prediction column', test_verdict_column_is_the_ledgers))
     for name, fn in tests:
         try:
             fn()
