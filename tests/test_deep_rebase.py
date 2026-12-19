@@ -479,11 +479,15 @@ def test_a_rebase_never_writes_the_archive():
     assert CFG.search_inputs.ARCHIVE_WRITE is True
     assert DS.archive_write({}) is True and DS.archive_write(dict(rebase=False)) is True
     assert DS.archive_write(dict(rebase=True)) is False
-    real = S['real_engine_env']
-    env = real('/x/coadd', '/x/att', '/x/flow', 'P3S5', '/x/arch', '/x/tmp', archive_write=False)
-    assert env.get('P3_ARCHIVE_WRITE') == '0' and 'P3_ARCHIVE_RECORD' not in env, env.get('P3_ARCHIVE_WRITE')
-    env = real('/x/coadd', '/x/att', '/x/flow', 'P3S5', '/x/arch', '/x/tmp')
-    assert 'P3_ARCHIVE_WRITE' not in env, env.get('P3_ARCHIVE_WRITE')
+    real, interp = S['real_engine_env'], legacy.interpreter
+    legacy.interpreter = lambda name: f'/x/python_{name}'     # the site file's interpreters (none in CI)
+    try:
+        env = real('/x/coadd', '/x/att', '/x/flow', 'P3S5', '/x/arch', '/x/tmp', archive_write=False)
+        assert env.get('P3_ARCHIVE_WRITE') == '0' and 'P3_ARCHIVE_RECORD' not in env, env.get('P3_ARCHIVE_WRITE')
+        env = real('/x/coadd', '/x/att', '/x/flow', 'P3S5', '/x/arch', '/x/tmp')
+        assert 'P3_ARCHIVE_WRITE' not in env, env.get('P3_ARCHIVE_WRITE')
+    finally:
+        legacy.interpreter = interp
     world('never_writes')
     b, ov = base('20261124T000000')
     calls = S['calls']
