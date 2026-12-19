@@ -195,6 +195,36 @@ def test_t3_split():
     a = RR.frame_band_elevation('05h', 337.0458174937502, 53.86702193440409,
                                 {'DATE-OBS': '2025-01-17T04:37:00', 'DATE-END': '2025-01-17T05:37:00.000'})
     check('T3 the frame band key (header times) is the formula\'s', a < 25.0, a)
+    # the engine handoff: the search step hands the engine child the floor's function (deep_step.engine_env); the child reads
+    # it (engine_elev_function: absent = 'formula', an older step's engine; an unknown value refuses); the engine judges both
+    # Stokes' floors with it and keys both table bands on the formula (deep_search.run_deep_cell)
+    from exopipe.phase3.lib.search import deep_step as DST
+    env = DST.engine_env('/x/coadd', '/x/att', '/x/flow', 'TEST', '/x/arch', '/x/tmp')
+    old = os.environ.pop(RR.ELEV_FUNCTION_ENV, None)
+    try:
+        got = [RR.engine_elev_function()]
+        os.environ[RR.ELEV_FUNCTION_ENV] = 'exact-altaz'
+        got.append(RR.engine_elev_function())
+        os.environ[RR.ELEV_FUNCTION_ENV] = 'refracted'
+        try:
+            got.append(RR.engine_elev_function())
+        except RuntimeError as e:
+            got.append('refused' if 'REFUSING' in str(e) else repr(e))
+    finally:
+        os.environ.pop(RR.ELEV_FUNCTION_ENV, None)
+        if old is not None:
+            os.environ[RR.ELEV_FUNCTION_ENV] = old
+    check('T3 the step hands the engine the floor\'s function (engine_env); the engine reads it, absent = the formula, an '
+          'unknown value refuses', env.get(RR.ELEV_FUNCTION_ENV) == cc.DEEP_ELEV_FUNCTION == 'exact-altaz'
+          and got == ['formula', 'exact-altaz', 'refused'], (env.get(RR.ELEV_FUNCTION_ENV), got))
+    esrc = open(os.path.join(REPO, 'exopipe', 'phase3', 'lib', 'search', 'deep_search.py')).read()
+    counts = (esrc.count('_efn = _RR.engine_elev_function()'), esrc.count("_RR.frame_elevation(lst, *c['_b02_pos'], "),
+              esrc.count("_fhV[d], epoch=_eep, function=_efn)"), esrc.count("_fhI[d_], epoch=_eep, function=_efn)"),
+              esrc.count("c['_b02_el'] = _RR.frame_band_elevation(lst, *c['_b02_pos'], _fhV[d], epoch=_eep)"),
+              esrc.count("c['_b02_el'] = _RR.frame_band_elevation(lst, *c['_b02_pos'], _fhI[d_], epoch=_eep)"),
+              esrc.count("c['_b02_el'] = "))
+    check('T3 the engine judges the V and I floors with the step\'s function and keys both table bands on the formula',
+          counts == (1, 2, 1, 1, 1, 1, 2), counts)
     # the deep chain's conform stage records the floor's function and epoch in its stage.json, which the conformant_catalog
     # content test reads (lib/catalog/tests.conformance_record; its reading is tested in tests/test_conform_check.py
     # test_conformant_floor_at_the_recorded_function): the configured ones in check mode, production's in remove mode
