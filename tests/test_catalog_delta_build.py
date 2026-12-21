@@ -160,16 +160,20 @@ def test_assemble():
           'window-tie' in refusal(DB.assemble, f'{T}/a/b9', A, [N1], ('V_sb',), 'noveto'))
 
 
-def catalog(d, touched, masters, members, removed=(), record=True, dropped=None):
+def catalog(d, touched, masters, members, removed=(), record=True, dropped=None, omission=False):
     """A delta catalog directory: touched = [(band, source)], masters = [(band, source)], members = [(band, source, cand)];
-    dropped: the cand_ids the record names as dropped by the deep omission (None: the record holds no omission)."""
+    dropped: the cand_ids the record names as dropped by the deep omission (None: the record holds no omission key);
+    omission: the record's omission as written (None: null, as the builder writes it without one; a dict: the builder's
+    Omission.summary), in place of ``dropped``."""
     os.makedirs(d, exist_ok=True)
     if record:
+        om = ({} if dropped is None else dict(omission=dict(path='deep_omission.csv', dropped=len(dropped),
+                                                            dropped_cand_ids=sorted(dropped))))
+        if omission is not False:
+            om = dict(omission=omission)
         with open(f'{d}/builder_delta.json', 'w') as f:
             json.dump(dict(new_detections=2, touched=[dict(identity_id=f'GTI-{i}', kind='new', sources=[[b, s, 1]])
-                                                      for i, (b, s) in enumerate(touched)],
-                           **({} if dropped is None else dict(omission=dict(path='deep_omission.csv', dropped=len(dropped),
-                                                                            dropped_cand_ids=sorted(dropped))))), f)
+                                                      for i, (b, s) in enumerate(touched)], **om), f)
     for band in sorted({b for b, _s in masters} | {b for b, _s, _c in members}):
         put(f'{d}/{band}_sources_master.csv', ['source_id,best_snr'] + [f'{s},8.0' for b, s in masters if b == band])
         put(f'{d}/{band}_source_members.csv', ['source_id,cand_id'] + [f'{s},{c}' for b, s, c in members if b == band])
@@ -254,6 +258,139 @@ def test_content_omitted():
     ok, detail, c = DB.content_test(f'{D}/veto', ['n1', 'n2', 'n3', 'n6'], vetoed=['n2'], omitted=['n6'])
     check('content test (veto build): a leak-vetoed member still fails with an OMIT-cell detection beside it',
           not ok and c['vetoed_but_member'] == 1 and c['night_omitted'] == 1 and c['omission_mismatch'] == 0, detail)
+    # the builder never reads an OMIT row: an OMIT-cell detection in a removed table was read by the builder
+    catalog(f'{D}/omrem', *src, removed=['n3'], dropped=['n3'])
+    ok, detail, c = DB.content_test(f'{D}/omrem', ['n1', 'n2', 'n3'], omitted=['n3'])
+    check('content test: an OMIT-cell detection in a removed table fails (record and stage agree on it)',
+          not ok and c['omitted_but_removed'] == 1 and c['omission_mismatch'] == 0 and c['omitted_but_member'] == 0
+          and c['in_neither'] == 0 and "OMIT-cell detections in a removed table ['n3']" in detail, detail)
+    ok, detail, c = DB.content_test(f'{D}/omrem', ['n1', 'n2', 'n3'])
+    check('content test: a detection the delta record names as dropped that is in a removed table and in no OMIT cell fails',
+          not ok and c['omission_mismatch'] == 1 and c['omitted_but_removed'] == 0 and c['in_neither'] == 0
+          and "in no OMIT cell ['n3']" in detail, detail)
+    catalog(f'{D}/omboth', *src, removed=['n1', 'n3'], dropped=['n1'])
+    ok, detail, c = DB.content_test(f'{D}/omboth', ['n1', 'n2', 'n3'], omitted=['n1'])
+    check('content test: an OMIT-cell detection that is a member AND in a removed table counts as both',
+          not ok and c['omitted_but_member'] == 1 and c['omitted_but_removed'] == 1 and c['omission_mismatch'] == 0, detail)
+    # the builder writes "omission": null when it ran without one (wraps/builder_grouping.py, the delta record)
+    catalog(f'{D}/null', *src, removed=['n3'], omission=None)
+    ok, detail, c = DB.content_test(f'{D}/null', ['n1', 'n2', 'n3'])
+    check('content test: a delta record with "omission": null and no OMIT-cell detection passes (no stage table given)',
+          ok and c['omission_mismatch'] == 0 and c['night_omitted'] == 0 and c['omission_table_differs'] == 0, detail)
+    ok, detail, c = DB.content_test(f'{D}/null', ['n1', 'n2', 'n3', 'n5'], omitted=['n5'])
+    check('content test: a delta record with "omission": null fails when the stage reads an OMIT-cell detection',
+          not ok and c['omission_mismatch'] == 1 and c['in_neither'] == 0, detail)
+
+
+def omission_table(path, rows, rate):
+    """A real deep-omission decision table (deep_omission.csv) and its coverage record (wraps/builder_grouping.write_cells):
+    rows = [(lst, band, night, stokes, verdict, reason)], rate = {(lst, band, night, stokes): number of detections}."""
+    from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
+    put(path, ['lst,band,night,stokes,verdict,reason'] + [','.join(r) for r in rows])
+    BG.write_cells(path, rate)
+    return BG.Omission(path)
+
+
+OM_ROWS = [('23h', 'Blue', '2030-01-05', 'V', 'OMIT', 'wideband-member: 73MHz ABSENT this night'),
+           ('23h', 'Blue', '2030-01-01', 'V', 'OMIT', 'wideband-member: 73MHz ABSENT this night')]
+OM_RATE = {('23h', 'Blue', '2030-01-05', 'V'): 2, ('23h', 'Red', '2030-01-05', 'V'): 1, ('23h', 'Blue', '2030-01-01', 'V'): 1,
+           ('23h', 'Red', '2030-01-01', 'V'): 1, ('23h', 'Blue', '2030-01-05', 'I'): 1}
+
+
+def test_key_content_test():
+    """delta_build.key_content_test, the stage's one call per hour and key (tier_sublst._build_delta, both tags), on a REAL
+    deep omission (decision table + coverage record) and a catalog directory whose record holds the builder's own
+    Omission.summary of the rows wraps/builder_grouping.omission_input dropped from the build's input."""
+    from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
+    S = f'{T}/kc'
+    om = omission_table(f'{S}/omit/deep_omission.csv', OM_ROWS, OM_RATE)
+    A1, A2 = 'V1_23h_2030-01-01T00_Red_0001', 'V1_23h_2030-01-01T01_Blue_0002'          # all-nights rows (A2: OMIT cell)
+    n1, n2, n3 = 'V1_23h_2030-01-05T02_Blue_0063', 'V1_23h_2030-01-05T03_Blue_0064', 'V1_23h_2030-01-05T04_Red_0065'
+    sel = f'{S}/build/selected_V_wb.csv'
+    put(sel, ['cand_id,lst,band,date,stokes,snr', f'{A1},23h,Red,2030-01-01T00,V,7', f'{A2},23h,Blue,2030-01-01T01,V,7',
+              f'{n1},23h,Blue,2030-01-05T02,V,7', f'{n2},23h,Blue,2030-01-05T03,V,7', f'{n3},23h,Red,2030-01-05T04,V,7'])
+    _p, gone = BG.omission_input(sel, f'{S}/cat_ok', om)
+    summ = om.summary(gone)
+    check('key content test fixture: the builder wrap drops the night\'s two OMIT rows and the all-nights OMIT row',
+          sorted(summ['dropped_cand_ids']) == sorted([A2, n1, n2]), summ['dropped_cand_ids'])
+    src = ([('73MHz', 'J1')], [('73MHz', 'J1')], [('73MHz', 'J1', A1), ('73MHz', 'J1', n3)])
+    night = [n1, n2, n3]
+    catalog(f'{S}/cat_ok', *src, omission=summ)
+    ok, detail, c = DB.key_content_test(f'{S}/cat_ok', sel, night, om)
+    check('key content test: the night\'s OMIT-cell detections, dropped by the builder under the stage\'s table and in no '
+          'source, pass',
+          ok and c['night_omitted'] == 2 and c['night_members'] == 1 and c['omission_mismatch'] == 0
+          and c['omission_table_differs'] == 0 and c['omission_refused'] == 0
+          and '2 are in OMIT cells of the deep omission' in detail, detail)
+    ok, detail, c = DB.key_content_test(f'{S}/cat_ok', sel, night, om, vetoed=[n3])
+    check('key content test (veto build): the vetoed list reaches the test (a vetoed member fails)',
+          not ok and c['vetoed_but_member'] == 1 and c['night_omitted'] == 2, detail)
+    om2 = omission_table(f'{S}/other/deep_omission.csv', [r[:5] + ('another reason',) for r in OM_ROWS], OM_RATE)
+    ok, detail, c = DB.key_content_test(f'{S}/cat_ok', sel, night, om2)
+    check('key content test: a delta record whose omission is another table (same verdicts, other bytes) fails',
+          not ok and c['omission_table_differs'] == 1 and c['omission_mismatch'] == 0 and c['night_omitted'] == 2
+          and 'is not the table the stage read' in detail and om2.path in detail, detail)
+    catalog(f'{S}/cat_null', *src, omission=None)
+    ok, detail, c = DB.key_content_test(f'{S}/cat_null', sel, night, om)
+    check('key content test: a delta record with "omission": null fails (the builder ran without the stage\'s table)',
+          not ok and c['omission_table_differs'] == 1 and c['omission_mismatch'] == 2, detail)
+    catalog(f'{S}/cat_extra', *src, omission=dict(summ, dropped_cand_ids=sorted(summ['dropped_cand_ids'] + [n3])))
+    ok, detail, c = DB.key_content_test(f'{S}/cat_extra', sel, night, om)
+    check('key content test: a record naming a kept night detection as dropped fails as a mismatch, not by trusting the '
+          'record (the stage\'s own reading decides what is omitted)',
+          not ok and c['omission_mismatch'] == 1 and c['night_omitted'] == 2 and c['omitted_but_member'] == 0
+          and f"in no OMIT cell ['{n3}']" in detail, detail)
+    catalog(f'{S}/cat_short', *src, omission=dict(summ, dropped_cand_ids=sorted([A2, n1])))
+    ok, detail, c = DB.key_content_test(f'{S}/cat_short', sel, night, om)
+    check('key content test: a record that leaves out a night OMIT-cell detection fails',
+          not ok and c['omission_mismatch'] == 1 and f"does not name as dropped ['{n2}']" in detail, detail)
+    ok, detail, c = DB.key_content_test(f'{S}/cat_ok', sel, [n3], om)
+    check('key content test: the record\'s drops of other nights\' rows are not the night\'s (a night without OMIT-cell '
+          'detections passes)', ok and c['night_omitted'] == 0 and c['omission_mismatch'] == 0, detail)
+    n4 = 'V1_23h_2030-01-09T01_Blue_0070'
+    sel_unc = f'{S}/build_unc/selected_V_wb.csv'
+    put(sel_unc, ['cand_id,lst,band,date,stokes,snr', f'{n1},23h,Blue,2030-01-05T02,V,7', f'{n4},23h,Blue,2030-01-09T01,V,7'])
+    ok, detail, c = DB.key_content_test(f'{S}/cat_ok', sel_unc, [n1, n4], om)
+    check('key content test: a night detection of a cell the table does not decide fails with the S-G28 refusal (fail '
+          'closed, never a pass)',
+          not ok and detail.startswith('S-G28') and 'no verdict' in detail and '2030-01-09' in detail
+          and c.get('omission_refused') == 1, detail)
+    sel_bad = f'{S}/build_bad/selected_V_wb.csv'
+    put(sel_bad, ['cand_id,lst,band,date,stokes,snr', f'{n1},23h,Blue,2030-01-05T02,V,7', 'oddname,23h,Blue,2030-01-05T02,V,7'])
+    ok, detail, c = DB.key_content_test(f'{S}/cat_ok', sel_bad, [n1, 'oddname'], om)
+    check('key content test: a night detection whose cand_id names no cell fails with the S-G28 refusal',
+          not ok and detail.startswith('S-G28') and 'does not name' in detail and c.get('omission_refused') == 1, detail)
+    ok, detail, c = DB.key_content_test(f'{S}/cat_ok', sel_unc, [n1], om)
+    check('key content test: an undecided cell of a row outside the night\'s detections is not read', ok, detail)
+
+
+def test_omitted_in_parity():
+    """grouping_stage.omitted_in (the stage's reading) drops exactly what wraps/builder_grouping.omission_input (the
+    builder's wrap) drops, on a REAL deep omission: an empty Stokes (the cand_id's letter), a row Stokes other than the
+    cand_id's letter (the row's wins), no Stokes column, a kept cell and an all-nights OMIT row."""
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
+    S = f'{T}/parity'
+    om = omission_table(f'{S}/omit/deep_omission.csv', OM_ROWS, OM_RATE)
+    v1, v2 = 'V1_23h_2030-01-05T02_Blue_0001', 'V1_23h_2030-01-05T03_Blue_0002'
+    i3, v4, v5 = 'I1_23h_2030-01-05T03_Blue_0003', 'V1_23h_2030-01-05T04_Red_0004', 'V1_23h_2030-01-01T00_Blue_0005'
+    cases = {
+        'with_stokes': (['cand_id,lst,band,date,stokes', f'{v1},23h,Blue,2030-01-05T02,V', f'{v2},23h,Blue,2030-01-05T03,',
+                         f'{i3},23h,Blue,2030-01-05T03,V', f'{v4},23h,Red,2030-01-05T04,V', f'{v5},23h,Blue,2030-01-01T00,V'],
+                        {v1, v2, i3, v5}),
+        'no_stokes_column': (['cand_id,lst,band,date', f'{v1},23h,Blue,2030-01-05T02', f'{i3},23h,Blue,2030-01-05T03',
+                              f'{v4},23h,Red,2030-01-05T04'], {v1}),
+    }
+    for name, (lines, want) in cases.items():
+        sel = f'{S}/{name}/selected_V_wb.csv'
+        put(sel, lines)
+        ids = [ln.split(',')[0] for ln in lines[1:]]
+        _p, gone = BG.omission_input(sel, f'{S}/{name}/source_catalogs_noveto_V_wb', om)
+        builder = {r['cand_id'] for r in gone}
+        night = {c for c in ids if '2030-01-05' in c}
+        check(f'omitted_in parity ({name}): the stage reads exactly the builder\'s drop, over all rows and over the night\'s',
+              builder == want and GS.omitted_in(sel, ids, om) == builder
+              and GS.omitted_in(sel, night, om) == builder & night, (sorted(builder), sorted(want)))
 
 
 def test_omitted_in():
@@ -1062,6 +1199,8 @@ def main():
     test_content()
     test_content_omitted()
     test_omitted_in()
+    test_key_content_test()
+    test_omitted_in_parity()
     test_own_delta()
     test_recorded_inputs()
     test_view()

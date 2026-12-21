@@ -10,8 +10,11 @@ are tested without a chain (tests/test_catalog_delta_build.py):
       the delta build directory: per key the all-nights selected_<K>.csv with the selected rows of every appended night after
       it; the all-nights v_deep_images.csv (the wrap refuses another image table than the record's); the window-tie table and,
       for the veto build, the leak-veto tables, each the all-nights rows plus the nights'.
-  content_test(cat_dir, night_cands, vetoed=(), omitted=())
+  content_test(cat_dir, night_cands, vetoed=(), omitted=(), omission=None)
       the stage's content test on one delta catalog directory.
+  key_content_test(cat_dir, build_selected, night_cands, omission, vetoed=())
+      that test as the stage runs it per hour and key: the night's detections in OMIT cells of the deep omission read by the
+      stage itself over the build's input, then content_test.
 
 RULES. The all-nights rows keep their bytes and their order; the appended rows follow SORTED BY cand_id, whatever the order of the
 night directories, so a delta does not depend on the order in which nights arrived (ruling (2) of
@@ -223,7 +226,7 @@ def assemble(build_dir, frozen_from, night_dirs, keys, tag):
                 leakveto={n: r for n, (_t, r) in P['leakveto'].items()}, vetoed=P['vetoed'], digest=P['digest'])
 
 
-def content_test(cat_dir, night_cands, vetoed=(), omitted=()):
+def content_test(cat_dir, night_cands, vetoed=(), omitted=(), omission=None):
     """The stage's content test on one delta catalog directory (source_catalogs_<tag>_<K> of a night):
       - builder_delta.json is there and names the touched identities;
       - every source of the master tables is a source of a touched identity (no untouched source is in a delta);
@@ -232,8 +235,13 @@ def content_test(cat_dir, night_cands, vetoed=(), omitted=()):
         of none, or lies in an OMIT cell of the deep omission the build followed (``omitted``: the stage's own reading of
         the table over the build's input, grouping_stage.omitted_in; the runner drops those rows before the builder, as
         every 10-minute design-B build does, wraps/builder_grouping.py) and then is a member of none;
+      - an OMIT-cell detection is in no removed table either: the builder never reads an OMIT row, so one in a table the
+        builder removed it to was read by the builder;
       - the night's detections the delta record names as dropped by the deep omission (its omission.dropped_cand_ids) are
-        exactly the night's ``omitted`` detections: the builder dropped what the stage reads in the table, no more, no less.
+        exactly the night's ``omitted`` detections: the builder dropped what the stage reads in the table, no more, no less;
+      - with ``omission`` (the wraps/builder_grouping.Omission the stage read and handed the builder), the record's omission
+        names that table and its coverage record (Omission.same): the builder dropped under the table the stage reads. A
+        record without an omission (null) then fails.
     Returns (ok, detail, counts)."""
     night_cands, vetoed, omitted = set(night_cands), set(vetoed), set(omitted)
     rec = os.path.join(cat_dir, DELTA_RECORD)
@@ -264,6 +272,8 @@ def content_test(cat_dir, night_cands, vetoed=(), omitted=()):
     omit = night_cands & omitted
     dropped = night_cands & set((dl.get('omission') or {}).get('dropped_cand_ids') or ())
     omit_member = sorted(c for c in omit if c in member_of)
+    omit_removed = sorted(omit & removed)
+    other_table = omission is not None and not omission.same(dl.get('omission'))
     unrecorded, undecided = sorted(omit - dropped), sorted(dropped - omit)
     lost = sorted(c for c in night_cands - vetoed - omit if c not in member_of and c not in removed)
     counts = dict(sources=sources, touched_identities=len(dl.get('touched', [])), new_detections=dl.get('new_detections'),
@@ -271,8 +281,9 @@ def content_test(cat_dir, night_cands, vetoed=(), omitted=()):
                   night_removed=len([c for c in night_cands if c not in member_of and c in removed]),
                   night_vetoed=len(night_cands & vetoed), untouched_sources=len(untouched), in_two_sources=len(twice),
                   vetoed_but_member=len(back), in_neither=len(lost), night_omitted=len(omit),
-                  omitted_but_member=len(omit_member), omission_mismatch=len(unrecorded) + len(undecided))
-    ok = not (untouched or twice or back or lost or omit_member or unrecorded or undecided)
+                  omitted_but_member=len(omit_member), omitted_but_removed=len(omit_removed),
+                  omission_mismatch=len(unrecorded) + len(undecided), omission_table_differs=int(other_table))
+    ok = not (untouched or twice or back or lost or omit_member or omit_removed or unrecorded or undecided or other_table)
     detail = (f'{sources} source(s) of {counts["touched_identities"]} touched identities; of the night\'s {len(night_cands)} '
               f'selected detection(s) {counts["night_members"]} are members of a delta source, {counts["night_removed"]} are in a '
               f'removed table, {counts["night_vetoed"]} are leak-vetoed, {counts["night_omitted"]} are in OMIT cells of the '
@@ -280,10 +291,33 @@ def content_test(cat_dir, night_cands, vetoed=(), omitted=()):
     if not ok:
         detail += (f'; FAILED: sources of no touched identity {untouched[:5]}, detections in two sources {twice[:5]}, vetoed '
                    f'detections that are members {back[:5]}, detections in neither a source nor a removed table {lost[:5]}, '
-                   f'OMIT-cell detections that are members {omit_member[:5]}, OMIT-cell detections the delta record does not '
-                   f'name as dropped {unrecorded[:5]}, detections the delta record names as dropped that are in no OMIT cell '
-                   f'{undecided[:5]}')
+                   f'OMIT-cell detections that are members {omit_member[:5]}, OMIT-cell detections in a removed table '
+                   f'{omit_removed[:5]}, OMIT-cell detections the delta record does not name as dropped {unrecorded[:5]}, '
+                   f'detections the delta record names as dropped that are in no OMIT cell {undecided[:5]}')
+        if other_table:
+            ro = dl.get('omission') or {}
+            detail += (f'; the delta record\'s deep omission {ro.get("path") or "(none)"} (sha256 '
+                       f'{str(ro.get("sha256") or "-")[:12]}, coverage record {str(ro.get("cells_sha256") or "-")[:12]}) is '
+                       f'not the table the stage read {omission.path} (sha256 {omission.sha256[:12]}, coverage record '
+                       f'{omission.cells_sha256[:12]})')
     return ok, detail, counts
+
+
+def key_content_test(cat_dir, build_selected, night_cands, omission, vetoed=()):
+    """The stage's content test of one delta catalog directory as tier_sublst._build_delta runs it (per hour and key, both
+    tags): the night's detections ``night_cands`` that lie in OMIT cells of the deep omission ``omission`` (the
+    wraps/builder_grouping.Omission the stage read and handed the builder), read by the stage itself over the build's input
+    ``build_selected`` (grouping_stage.omitted_in: the row's cand_id, Stokes and LST, the test GS.covers applies), then
+    content_test with them and the table. Returns content_test's (ok, detail, counts), counts with omission_refused: a
+    detection of a cell the table does not decide, or a cand_id that names no cell, is ok False with that S-G28 refusal as
+    the detail (counts omission_refused 1) - never a pass."""
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    try:
+        omitted = GS.omitted_in(build_selected, night_cands, omission)
+    except GS.StageRefusal as e:
+        return False, f'{e}', dict(omission_refused=1)
+    ok, detail, counts = content_test(cat_dir, night_cands, vetoed=vetoed, omitted=omitted, omission=omission)
+    return ok, detail, dict(counts, omission_refused=0)
 
 
 # =====================================================================================================================
