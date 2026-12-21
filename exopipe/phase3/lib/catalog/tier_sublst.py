@@ -2392,7 +2392,9 @@ def _build_delta(ctx, s, plan, tag):
     grouping is design B; the latest done grouping run of each Stokes was assembled from --sublst-frozen-from for this LST
     and names this night's directory, both Stokes from the same directories; the hour's all-nights build wrote its frozen
     record for the key; the grouping holds every input row as selected (S-G18). Each catalog directory then passes
-    delta_build.content_test or the stage refuses, and gets the record of what it read (delta_inputs.json). The
+    delta_build.content_test or the stage refuses (both tags; the night's detections in OMIT cells of the deep omission the
+    build followed, grouping_stage.omitted_in over the build's input, count as accounted for when they are in no source and
+    the delta record names exactly them as dropped), and gets the record of what it read (delta_inputs.json). The
     localizations are the stage `view`'s (they are computed on the hour's whole view)."""
     from exopipe.phase3.lib.catalog import delta_build as DB
     from exopipe.phase3.lib.catalog import grouping_stage as GS
@@ -2498,7 +2500,11 @@ def _build_delta(ctx, s, plan, tag):
             if own and os.path.exists(f'{U}/selected_{k}.csv'):   # night's own rows
                 with open(f'{U}/selected_{k}.csv', newline='') as f:
                     mine_c |= {r['cand_id'] for r in csv.DictReader(f)}
-            ok, detail, counts = DB.content_test(d, sorted(mine_c), vetoed=asm['vetoed'])
+            try:                                       # the night's detections the runner dropped as OMIT cells of the deep
+                omitted = GS.omitted_in(f'{B}/selected_{k}.csv', mine_c, om)   # omission (the stage's own reading of om)
+            except GS.StageRefusal as e:
+                refuse(f'S-G28 delta build {L} {k} ({tag}): {e}')
+            ok, detail, counts = DB.content_test(d, sorted(mine_c), vetoed=asm['vetoed'], omitted=sorted(omitted))
             s.u.check(f'delta.content.{name}', ok, value=counts.get('sources'), detail=detail, path=d)
             meta['hours'][L]['keys'][k] = counts
             if own:

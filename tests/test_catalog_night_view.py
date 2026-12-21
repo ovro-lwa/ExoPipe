@@ -339,9 +339,17 @@ def test_wiring():
           and bd.index('content test failed') < bd.index("os.remove(f'{d}/{DELTA_STARTED}')") < bd.index('built.append((d, '))
     check('wiring: every delta catalog is content-tested on the night\'s own selected rows, recorded as a check, and a failed '
           'test refuses',
-          "mine_c = set(m['appended'])" in bd and "DB.content_test(d, sorted(mine_c), vetoed=asm['vetoed'])" in bd and "s.u.check(f'delta.content.{name}', ok" in bd
+          "mine_c = set(m['appended'])" in bd
+          and "DB.content_test(d, sorted(mine_c), vetoed=asm['vetoed'], omitted=sorted(omitted))" in bd
+          and "s.u.check(f'delta.content.{name}', ok" in bd
           and bd.index('DB.content_test(') < bd.index("content test failed") < bd.index('DB.write_inputs(')
           < bd.index('built.append((d, '))
+    check('wiring (S-G28): the night\'s detections in OMIT cells are read by the stage itself, from the one deep-omission '
+          'table it handed the builder, over the build\'s own input, before the content test; an undecided cell refuses',
+          "omitted = GS.omitted_in(f'{B}/selected_{k}.csv', mine_c, om)" in bd
+          and "refuse(f'S-G28 delta build {L} {k} ({tag}): {e}')" in bd
+          and bd.index("mine_c = set(m['appended'])") < bd.index('GS.omitted_in(') < bd.index('DB.content_test(')
+          and bd.index('om = GS.grouping_omission(') < bd.index('GS.omitted_in('))
     check('wiring: each delta catalog directory is content-tested (source_catalog) against the selection its build read, '
           'which holds the earlier nights\' members of a touched identity, not against the night\'s own selected rows',
           "built.append((d, os.path.join(B, DB.SELECTED.format(key=k))))" in bd
