@@ -10,7 +10,8 @@ T1 the function (core/astrometry.elevation_exact_deg): a fixed table to 1e-6 deg
    and polar motion); one frame per distinct instant equals an array obstime; NaN for a non-finite position or time; the
    table set for the call only (the process-wide table and auto_download untouched, a later apparent sidereal time of a
    current date still works); read once per process; no warning on any call; a time outside the table (after its last
-   prediction, before its first row) refuses, naming the time and the table; a table file whose sha256 is not the pin
+   prediction, at exactly its last row - astropy falls back there -, before its first row) refuses, naming the time and the
+   table, and one second before its last row computes without a warning; a table file whose sha256 is not the pin
    refuses; parity with clv15 phase3_snapshot_astro.elevation_exact_deg (the snapshot tier's) on 1e4 rows under the same
    table.
 T2 the times: a deep frame at its (DATE-OBS + DATE-END) / 2 (frame_mid_utc; refuses a missing or reversed pair); a
@@ -110,6 +111,8 @@ def test_t1_function():
           np.isfinite(bad[0]) and np.isnan(bad[1:]).all(), bad)
     check('T1 a single position and time: an array of one', A.elevation_exact_deg(10.0, 20.0, 1735700000.0).shape == (1,))
     for what, when in (('after the table\'s last prediction (2027-12-10)', '2027-12-11T00:00:00'),
+                       ('at exactly the table\'s last row (2027-12-10T00:00, where astropy falls back to the mean pole)',
+                        '2027-12-10T00:00:00'),
                        ('before its first row (1973-01-02)', '1972-06-01T00:00:00')):
         try:
             A.elevation_exact_deg([10.0, 11.0], [20.0, 21.0], [1735700000.0, Time(when, scale='utc').unix])
@@ -118,6 +121,13 @@ def test_t1_function():
             why = str(e)
         check(f'T1 a time {what} REFUSES, naming the time and the table', why and when in why
               and path in why and 'REFUSING' in why, why)
+    t_last = Time('2027-12-09T23:59:59', scale='utc').unix          # (the string's parse warns of ERFA's "dubious year")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        last = A.elevation_exact_deg(10.0, 20.0, t_last)
+    check('T1 one second before the table\'s last row computes (finite) with no warning (no fallback: astropy\'s IERS status '
+          'there is a prediction, not beyond the table)', np.isfinite(last).all() and not caught,
+          (last, [str(w.message)[:100] for w in caught]))
     saved, A._IERS[:] = list(A._IERS), []
     pin = IC.IERS_TABLE_SHA256
     try:
