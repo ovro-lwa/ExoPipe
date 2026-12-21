@@ -1239,15 +1239,30 @@ def test_serve_build():
         u2 = sublst_build.build_stage(record.Run('serve', ['test_serve_build_envrule'], out, C), plan)
     assert len(calls) == 2 and calls[1][2].get('P3_SIZE_GATE_7_8') == 'inf' and u2.meta['rejudge_size_gate'] == dict(
         rule='envelope', gate_beams='inf', env={'P3_SIZE_GATE_7_8': 'inf'}), (calls[1][2], u2.meta.get('rejudge_size_gate'))
-    # G12, the merge's ONE gate: production's drop takes one P3_SIZE_GATE_7_8 for every LST it merges - LSTs of two rules
-    # refuse before the merge (each LST's jobs under its own rule, so the per-LST check passes), naming each LST's rule
+    # G12, EACH LST'S GATE (Gregg 2026-12-19, R-GREGG-20261219-CUMULATIVE-DROP-PER-LST-SIZE-RULE-APPROVED): production's drop
+    # reads one P3_SIZE_GATE_7_8 for every LST it merges, so LSTs of two rules merge through the per-LST runner
+    # (scripts.run_through; lib/catalog/wraps/sublst_rejudge_per_lst.py) with each LST's gate and no P3_SIZE_GATE_7_8
+    thru = []
+
+    def fake_through(runner, name, args=(), env=None, **kw):
+        thru.append((runner, name, list(args), dict(env or {})))
+        return types.SimpleNamespace(ok=False, rc=1, tail='stopped by the test', reason='stopped by the test', refused=False)
     for m in (by_lst('envelope', ['05h']), by_lst('envelope', ['06h'])):
-        with pt(m):
+        with pt(m), Patch((sublst_build.scripts, 'run_through', fake_through)):
             set_job_rule(sl, 'configured')
             u3 = sublst_build.build_stage(record.Run('serve', ['test_serve_build_mixed'], out, C), plan)
-        assert u3.status == 'refused' and "G12 the merge's re-judging gate" in u3.reason and len(calls) == 2, (u3.reason, calls)
-        env_l = [L for L in plan.lsts if m[L] == 'envelope'][0]
-        assert f'envelope: {env_l}' in u3.reason and 'production: ' in u3.reason, u3.reason
+        assert u3.status == 'refused' and 'merge failed' in u3.reason and len(calls) == 2, (u3.reason, calls)
+        runner, name, args, env = thru[-1]
+        want = {L: 'inf' if m[L] == 'envelope' else '1.7' for L in plan.lsts}
+        assert (name == 'sublst_cumulative' and args[1:] == plan.lsts and os.path.isfile(runner)
+                and os.path.basename(runner) == 'sublst_rejudge_per_lst.py'), thru[-1]
+        assert ('P3_SIZE_GATE_7_8' not in env and json.loads(env['EXOPIPE3_SUBLST_REJUDGE_GATES']) == want
+                and env['SUBLST_DEEP_OMISSION'].endswith('Z.csv')), env
+        assert u3.meta['rejudge_size_gate'] == dict(rule='per LST', gate_beams='per LST', lst_rules={L: m[L] for L in plan.lsts},
+                                                    lst_gate_beams=want, runner='sublst_rejudge_per_lst.py'), u3.meta
+        assert os.path.abspath(runner) in u3.inputs and all(f'{L} {want[L]} beams' in ' '.join(u3.notes)
+                                                               for L in plan.lsts), (u3.inputs, u3.notes)
+    assert len(thru) == 2, thru
     set_job_rule(sl, 'configured')
     table = calls[0][2].get('SUBLST_DEEP_OMISSION', '')
     assert table.startswith(os.path.join(out, 'sublst', 'deep_omission', 'deep_omission_')) and table.endswith('Z.csv'), table

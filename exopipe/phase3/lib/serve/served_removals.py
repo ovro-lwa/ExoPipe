@@ -52,6 +52,7 @@ derives them with the views stage's own selection code in its read-only mode (de
 deep_multi_view, queues.deep_multi_queue with write=False; the Stokes queue p3s3_stokes_queue.py merges the sectioned
 tier queues, every id of them), so the dry form counts what the seal will.
 """
+import collections
 import csv
 import os
 import socket
@@ -73,6 +74,13 @@ QUEUES = (('queue_p3s3_V.txt', 'V'), ('queue_p3s3_I.txt', 'I'), ('queue_p3s3_V_m
 QUEUE_DIR = 'judgements'
 UNION_DIR = 'source_catalogs'           # the pages' index of every page set: <band>_pages_index_<set>.csv
 SURVIVORS, MEMBERS, INDEX = '_sources_survivors.csv', '_source_members.csv', '_pages_index_{K}.csv'
+
+
+# what a tier's served run serves, for read_state / compare / report / served_state - each field as ROW_FILES, SOURCE_DIRS,
+# QUEUES, REQUIRED_DIRS: DEEP the deep run's (the default of every function here), lib/serve/tenmin_removals.LAYOUT the
+# 10-minute cumulative's
+Layout = collections.namedtuple('Layout', 'row_files source_dirs queues required_dirs')
+DEEP = Layout(ROW_FILES, SOURCE_DIRS, QUEUES, REQUIRED_DIRS)
 
 
 def _rows(path, need):
@@ -194,18 +202,20 @@ def _derived_views(run):
     return out, cats, named
 
 
-def read_state(run, derive=False):
+def read_state(run, derive=False, layout=None):
     """What ``run`` serves: {'run', 'rows': {file: set of cand_ids}, 'sources': {(catalog, band, source_id):
     {'identity', 'members' (frozenset of cand_ids), 'review_dirs'}}, 'queues': {queue name: {(J-name, band): [page
     ids]}}, 'absent': [the catalog directories of SOURCE_DIRS and the queues of QUEUES the run does not hold]}.
     ``derive``: the main catalogs, the multiples views and their queues as the publish's views stage would rebuild them
-    (derived_views) - the dry form's reading of a work directory."""
+    (derived_views) - the dry form's reading of a work directory. ``layout``: what the run serves (Layout; default
+    DEEP)."""
+    lay = layout or DEEP
     rows = {}
-    for name in ROW_FILES:
+    for name in lay.row_files:
         p = os.path.join(run, name)
         rows[name] = {r['cand_id'] for r in _rows(p, ('cand_id',))} if os.path.isfile(p) else set()
     sources, absent = {}, []
-    for cat, sub, st in SOURCE_DIRS:
+    for cat, sub, st in lay.source_dirs:
         d = os.path.join(run, sub)
         if not os.path.isdir(d):
             absent.append(sub)
@@ -226,7 +236,7 @@ def read_state(run, derive=False):
                                              'members': frozenset(members.get(sid, ())),
                                              'review_dirs': idx.get(sid, []) + [r.get('review_dir') or '']}
     queues = {}
-    for name, _cat in QUEUES:
+    for name, _cat in lay.queues:
         p = os.path.join(run, QUEUE_DIR, name)
         if os.path.isfile(p):
             queues[name] = _queue(p)
@@ -240,7 +250,7 @@ def read_state(run, derive=False):
     return {'run': run, 'rows': rows, 'sources': sources, 'queues': queues, 'absent': absent}
 
 
-def compare(served, new):
+def compare(served, new, layout=None):
     """What ``new`` (read_state) no longer serves of ``served``: {'rows': {cand_id: [files]}, 'sources': [lost
     source], 'queues': [lost queue entry], 'notes': [text], 'kept', 'renamed', 'added_rows', 'added_sources',
     'n_rows', 'n_sources', 'n_queued', 'absent' (the served side's)}. A lost source: {'key', 'catalog', 'band',
@@ -249,9 +259,11 @@ def compare(served, new):
     and the fresh new sources of its identity - a merge or a split; '' when none), 'replaced' ('members replaced: ...'
     when a new source under its name, or its rename, shares none of its members; 'no members in the new version: ...'
     when it had members and the new source has none; '' otherwise)}. A lost queue entry:
-    {'key' (the source key of the queue's catalog), 'queue', 'pages' (the served page ids), 'panel'}."""
+    {'key' (the source key of the queue's catalog), 'queue', 'pages' (the served page ids), 'panel'}. ``layout``: what
+    the runs serve (Layout; default DEEP)."""
+    lay = layout or DEEP
     lost_rows = {}
-    for name in ROW_FILES:
+    for name in lay.row_files:
         for c in served['rows'][name] - new['rows'][name]:
             lost_rows.setdefault(c, []).append(name)
     # (catalog, band, identity) -> the new sources whose source_id was not served (fresh); the served sources (same)
@@ -304,7 +316,7 @@ def compare(served, new):
             notes.append(f'{key}: kept, without {len(left)} of its {len(s["members"])} members '
                          f'({", ".join(sorted(left))})')
     lost_q, n_queued = [], 0
-    for name, cat in QUEUES:
+    for name, cat in lay.queues:
         nq = new['queues'].get(name, {})                # a queue the new version does not hold names nothing
         for (j, band), pids in sorted(served['queues'].get(name, {}).items()):
             n_queued += 1
@@ -317,7 +329,7 @@ def compare(served, new):
     return {'rows': lost_rows, 'sources': lost, 'queues': lost_q, 'notes': notes, 'kept': kept, 'renamed': renamed,
             'added_rows': len(new['rows']['master_catalog.csv'] - served['rows']['master_catalog.csv']),
             'added_sources': len(set(new['sources']) - matched),
-            'n_rows': {n: len(served['rows'][n]) for n in ROW_FILES}, 'n_sources': len(served['sources']),
+            'n_rows': {n: len(served['rows'][n]) for n in lay.row_files}, 'n_sources': len(served['sources']),
             'n_queued': n_queued, 'absent': list(served.get('absent', ()))}
 
 
@@ -530,21 +542,21 @@ def reason_failures(result, approved, new, run, checked):
     return out
 
 
-def approval_use(approved, served, result):
+def approval_use(approved, served, result, layout=None):
     """(stale, unused) keys of ``approved`` ({key: ruling}) against the served state and the comparison ``result``:
     stale - the key names nothing ``served`` serves (neither a cand_id of its row files, nor a served source key, nor
     the source key of a source a served queue names): a stale or mistyped approval, refused; unused - it names something
     served that the new version still serves (a note)."""
     keys = set().union(*served['rows'].values()) | {source_key(*k) for k in served['sources']}
-    keys |= {source_key(cat, band, j) for name, cat in QUEUES for (j, band) in served['queues'].get(name, {})}
+    keys |= {source_key(cat, band, j) for name, cat in (layout or DEEP).queues for (j, band) in served['queues'].get(name, {})}
     lost = set(result['rows']) | {s['key'] for s in result['sources']} | {q['key'] for q in result['queues']}
     return sorted(k for k in approved if k not in keys), sorted(k for k in approved if k in keys and k not in lost)
 
 
-def assess(served, new, approved):
+def assess(served, new, approved, layout=None):
     """compare(served, new) with the approvals' use: the result's 'stale' and 'unused' keys (approval_use)."""
-    res = compare(served, new)
-    res['stale'], res['unused'] = approval_use(approved, served, res)
+    res = compare(served, new, layout)
+    res['stale'], res['unused'] = approval_use(approved, served, res, layout)
     return res
 
 
@@ -560,11 +572,12 @@ def refuses(result, approved):
     return any(unapproved(result, approved)) or bool(result.get('stale'))
 
 
-def report(result, approved, elsewhere=None):
+def report(result, approved, elsewhere=None, layout=None):
     """The lines that name every served row, source and queue entry the new version no longer serves (approved ones
     with their ruling; an unapproved one that an approval of another deep run names, from ``elsewhere``
     (approvals_elsewhere), with that run), each source and queue entry with its served panel; the stale and the unused
-    approvals; the served side's absent catalogs and queues; then the notes."""
+    approvals; the served side's absent catalogs and queues; then the notes. ``layout``: Layout (default DEEP)."""
+    lay = layout or DEEP
     def tag(k):
         if k in approved:
             return f'approved ({approved[k]})'
@@ -579,13 +592,13 @@ def report(result, approved, elsewhere=None):
     by = {}
     for s in result['sources']:
         by.setdefault(s['catalog'], []).append(s)
-    for cat, _, _ in SOURCE_DIRS:
+    for cat, _, _ in lay.source_dirs:
         if by.get(cat):
             out.append(f'  catalog {cat}: {len(by[cat])} sources lost')
     byq = {}
     for q in result['queues']:
         byq.setdefault(q['queue'], []).append(q)
-    for name, _ in QUEUES:
+    for name, _ in lay.queues:
         if byq.get(name):
             out.append(f'  queue {name}: {len(byq[name])} sources no longer named')
     for s in result['sources']:
@@ -600,7 +613,7 @@ def report(result, approved, elsewhere=None):
         out.append(f'  row {c} ({" and ".join(result["rows"][c])}) {tag(c)}')
     for k in stale:
         out.append(f'  approval {k} ({approved[k]}) STALE OR MISTYPED: neither a served cand_id of '
-                   f'{" / ".join(ROW_FILES)} nor a served source key - it names nothing the served version serves')
+                   f'{" / ".join(lay.row_files)} nor a served source key - it names nothing the served version serves')
     if result.get('absent'):
         out.append(f'  served side: {", ".join(result["absent"])} absent from the served version - nothing of them '
                    f'served, not compared')
@@ -610,13 +623,15 @@ def report(result, approved, elsewhere=None):
     return out
 
 
-def served_state(U, served_run):
+def served_state(U, served_run, layout=None):
     """read_state of the run ``U`` serves (``served_run``, versions.served(U).run, None when it serves no version), or
     None when U does not exist at all (a first publish: nothing served). REFUSES when U exists but serves no version (a
     broken pointer, or a plain directory where the pointer was), when the served version is not a directory or lacks a
     file of ROW_FILES or a directory of REQUIRED_DIRS, and when it holds no source in any catalog of SOURCE_DIRS: a
     served run with nothing to compare is a wrong path or an incomplete version, not "nothing served". (The forced
-    sets, the multiples views and the queues may be absent: read_state's 'absent', named in the report.)"""
+    sets, the multiples views and the queues may be absent: read_state's 'absent', named in the report.) ``layout``:
+    what U serves (Layout; default DEEP)."""
+    lay = layout or DEEP
     head = 'served_removals_approved: '
     if served_run is None:
         if not os.path.lexists(U):
@@ -626,16 +641,16 @@ def served_state(U, served_run):
     if not os.path.isdir(served_run):
         raise Refusal(f'{head}the served version {served_run} of {U} is not a directory - a wrong path, not "nothing '
                       f'served": not sealed, not switched')
-    miss = ([n for n in ROW_FILES if not os.path.isfile(os.path.join(served_run, n))]
-            + [d for d in REQUIRED_DIRS if not os.path.isdir(os.path.join(served_run, d))])
+    miss = ([n for n in lay.row_files if not os.path.isfile(os.path.join(served_run, n))]
+            + [d for d in lay.required_dirs if not os.path.isdir(os.path.join(served_run, d))])
     if miss:
         raise Refusal(f'{head}the served version {served_run} of {U} holds no {", ".join(miss)} - a served version is '
                       f'compared whole: a wrong path or an incomplete version, not "nothing served": not sealed, not '
                       f'switched')
-    st = read_state(served_run)
+    st = read_state(served_run, layout=lay)
     if not st['sources']:
         raise Refusal(f'{head}the served version {served_run} of {U} holds no source in any catalog of SOURCE_DIRS '
-                      f'({", ".join(sub for _, sub, _ in SOURCE_DIRS)}) - a wrong path, not "nothing served": not '
+                      f'({", ".join(sub for _, sub, _ in lay.source_dirs)}) - a wrong path, not "nothing served": not '
                       f'sealed, not switched')
     return st
 

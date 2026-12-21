@@ -18,8 +18,9 @@ Checks:
      production), at every LST: the search step's engine environment and the engine child's own lookup, the per-hour
      append's size gate (deep_step.base_size_refusal: an attempt of the LST's rule appends, one of the other rule refuses,
      naming the LST's entry), the 10-minute catalog's S-G7 (Ctx.size_rule), the deep omission's 7-8 sigma re-judging gate
-     and its G12 (tenmin_size_gate, tenmin_rule_check), and the cumulative serve's merge gate (sublst_build.tenmin_merge_gate:
-     LSTs of one rule give that rule's gate, LSTs of two rules refuse - production's drop takes one gate for every LST);
+     and its G12 (tenmin_size_gate, tenmin_rule_check), and the cumulative serve's merge (sublst_build.merge_call: LSTs of
+     one rule run production's merge with that rule's gate; LSTs of two rules run it through the per-LST runner, each LST
+     with its own gate - R-GREGG-20261219-CUMULATIVE-DROP-PER-LST-SIZE-RULE-APPROVED);
   5. a keyed chain step never overrides the mapping (cli.KEYED_GATE_KEYS, an entry counting as its key), and no chain line
      overrides it.
 The preflight of the per-hour append itself (plan['size_rule'], the gate epoch.size_rule_of_the_base on a published attempt)
@@ -328,39 +329,44 @@ def test_the_deep_omission_reads_the_lsts_rule():
 
 
 def test_the_serve_merge_reads_the_lsts_rule():
-    """The cumulative serve's merge gate (sublst_build.tenmin_merge_gate, G12): production's drop takes ONE P3_SIZE_GATE_7_8
-    for every LST it merges - LSTs of one rule give that rule's gate and environment; LSTs of two rules refuse, naming each
-    LST's rule (never one rule's gate on the other's LSTs)."""
-    from exopipe.phase3.core.record import Refusal
+    """The cumulative serve's merge (sublst_build.merge_call, G12; Gregg 2026-12-19,
+    R-GREGG-20261219-CUMULATIVE-DROP-PER-LST-SIZE-RULE-APPROVED: the drop uses each LST's own size rule): LSTs of one rule run
+    production's script itself with that rule's gate and environment; LSTs of two rules run it through the per-LST runner
+    (lib/catalog/wraps/sublst_rejudge_per_lst.py), each LST with its own gate, P3_SIZE_GATE_7_8 never set."""
     from exopipe.phase3.lib.serve import sublst_build as SB
-
-    class U:
-        def refuse(self, why):
-            raise Refusal(why)
     for name, m in _mappings():
         with _mapping(m):
             for rule in SZ.RULES:
                 ls = [L for L in LSTS if m[L] == rule]
                 if not ls:
                     continue
-                g, env, r = SB.tenmin_merge_gate(ls, U())
-                assert (str(g), env, r) == GATE[rule] + (rule,), (name, rule, g, env, r)
+                runner, env, rec = SB.merge_call(ls, 'T.csv')
+                g, genv = GATE[rule]
+                assert runner is None and env == dict(genv, SUBLST_DEEP_OMISSION='T.csv') \
+                    and rec == dict(rule=rule, gate_beams=g, env=genv), (name, rule, runner, env, rec)
             if len(set(m.values())) == 2:
-                w = _refuses(lambda: SB.tenmin_merge_gate(list(LSTS), U()), f'{name}: a merge of two rules', Refusal)
-                env_l = [L for L in LSTS if m[L] == 'envelope']
-                assert "G12 the merge's re-judging gate" in w and 'envelope: ' + ', '.join(env_l) in w, w
-    with _mapping(dict(CFG.search_sublst.SIZE_RULE_BY_LST)):        # the committed mapping: the whole tier refuses as one merge
-        w = _refuses(lambda: SB.tenmin_merge_gate(list(LSTS), U()), 'the committed mapping, all 24 LSTs', Refusal)
-        assert 'envelope: ' + ', '.join(ENVELOPE_LSTS) in w, w
+                runner, env, rec = SB.merge_call(list(LSTS), 'T.csv')
+                want = {L: GATE[m[L]][0] for L in LSTS}
+                assert runner == SB.rejudge_runner() and os.path.isfile(runner) and 'P3_SIZE_GATE_7_8' not in env \
+                    and json.loads(env['EXOPIPE3_SUBLST_REJUDGE_GATES']) == want and env['SUBLST_DEEP_OMISSION'] == 'T.csv', \
+                    (name, runner, env)
+                assert rec == dict(rule='per LST', gate_beams='per LST', lst_rules={L: m[L] for L in LSTS},
+                                   lst_gate_beams=want, runner='sublst_rejudge_per_lst.py'), (name, rec)
+    with _mapping(dict(CFG.search_sublst.SIZE_RULE_BY_LST)):        # the committed mapping: the whole tier merges per LST
+        runner, env, rec = SB.merge_call(list(LSTS), 'T.csv')
+        gates = json.loads(env['EXOPIPE3_SUBLST_REJUDGE_GATES'])
+        assert runner is not None and sorted(L for L, g in gates.items() if g == 'inf') == sorted(ENVELOPE_LSTS) \
+            and all(g == '1.7' for L, g in gates.items() if L not in ENVELOPE_LSTS), gates
 
 
 def test_the_engine_child_and_the_build_are_wired_to_it():
     """The engine (deep_search.run_deep_cell) asks the rule of its own LST when no step environment names one; the cumulative
-    build takes its drop's gate from tenmin_merge_gate (the build itself: tests/test_deep_omission.py test_serve_build)."""
+    build takes its drop's gates from merge_call (the build itself: tests/test_deep_omission.py test_serve_build)."""
     src = open(os.path.join(REPO, 'exopipe', 'phase3', 'lib', 'search', 'deep_search.py')).read()
     assert src.count('_SZ.engine_rule(cadence, lst)') == 1 and '_SZ.engine_rule(cadence)' not in src
     src = open(os.path.join(REPO, 'exopipe', 'phase3', 'lib', 'serve', 'sublst_build.py')).read()
-    assert src.count('= tenmin_merge_gate(plan.lsts, u)') == 1 and 'tenmin_size_gate()' not in src
+    assert src.count('= merge_call(plan.lsts, table)') == 1 and 'def tenmin_merge_gate(' not in src \
+        and 'tenmin_size_gate()' not in src
 
 
 # ---- 5. keyed runs and the chain ----------------------------------------------------------------------------------------------

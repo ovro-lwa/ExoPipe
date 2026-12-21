@@ -20,9 +20,10 @@ build  (unit sublst_<run>_build)  the build lock (G12; sublst_cumulative.sh:23 f
        per-instant test; its re-judging of a partial survivor's remaining single takes the builder's own 7-8 sigma gate under
        the configured 10-minute size rule of the LST - P3_SIZE_GATE_7_8 = inf under 'envelope', production's 1.7 under
        'production', deep_omission.tenmin_size_gate(lst); G12 refuses LSTs whose search jobs were searched under another rule
-       than their LST's in search_sublst.SIZE_RULE_BY_LST, and LSTs of two rules in one merge - the drop takes ONE gate for
-       every LST it merges, so a merge of envelope and production LSTs would judge one set by the other's gate,
-       tenmin_merge_gate); the MASTER IDENTITY (G13; Gregg 2026-11-17, R-GREGG-20261117-TENMIN-MASTER-
+       than their LST's in search_sublst.SIZE_RULE_BY_LST. The drop reads ONE P3_SIZE_GATE_7_8 for every LST it merges: LSTs
+       of one rule get that rule's environment, as before; LSTs of two rules merge through the runner
+       lib/catalog/wraps/sublst_rejudge_per_lst.py, which gives each LST's re-judging its own gate (Gregg 2026-12-19,
+       R-GREGG-20261219-CUMULATIVE-DROP-PER-LST-SIZE-RULE-APPROVED; tenmin_merge_gates); the MASTER IDENTITY (G13; Gregg 2026-11-17, R-GREGG-20261117-TENMIN-MASTER-
        IDENTITY-BEFORE-RELEASE1; sublst_cumulative.sh:102-108, exopipe_ops fa669f0): under production's grouping (the parity
        file) the design-B grouping of exactly B's detections (batch, into B.master_grouping beside B) and
        sublst_master_identity.py B <it>, which merges every served identity that grouping places together (merge-only;
@@ -569,24 +570,38 @@ def grouping_omission_table(plan, u, gdir=None):
     return om
 
 
-def tenmin_merge_gate(lsts, u):
-    """G12, THE MERGE'S ONE RE-JUDGING GATE: (gate in beams, the merge's environment, the rule) of deep_omission.
-    tenmin_size_gate for every LST of the merge. Production's drop (sublst_deep_omission_drop.py, in place) reads ONE
-    P3_SIZE_GATE_7_8 for every LST it merges, while the rule is per LST (search_sublst.SIZE_RULE_BY_LST): LSTs of two rules
-    in one merge REFUSE, naming each LST's rule - one gate would re-judge one set of LSTs by the other rule's gate (an
-    envelope LST's single by production's 1.7 beams, or a production LST's with none). New: the drop has no per-LST gate."""
+def tenmin_merge_gates(lsts):
+    """G12, THE MERGE'S RE-JUDGING GATES: {LST: (gate in beams, the drop's environment, the rule)} - deep_omission.
+    tenmin_size_gate of each LST of the merge (search_sublst.SIZE_RULE_BY_LST; an LST it does not name refuses there)."""
     from exopipe.phase3.lib.catalog import deep_omission as _DO
-    gates = {L: _DO.tenmin_size_gate(L) for L in lsts}
-    by = {}
-    for L, g in gates.items():
-        by.setdefault((str(g[0]), json.dumps(g[1], sort_keys=True), g[2]), []).append(L)
-    if len(by) > 1:
-        u.refuse('G12 the merge\'s re-judging gate: the LSTs merged are judged under ' + str(len(by)) + ' size rules ('
-                 + '; '.join(f'{k[2]}: {", ".join(v)} (7-8 sigma gate {k[0]} beams)' for k, v in sorted(by.items(),
-                                                                                                    key=lambda kv: kv[0][2]))
-                 + ', search_sublst.SIZE_RULE_BY_LST) and production\'s drop (sublst_deep_omission_drop.py, in place) '
-                   'takes ONE P3_SIZE_GATE_7_8 for every LST it merges - the served cumulative stays as it is')
-    return next(iter(gates.values()))                   # the build refuses an empty merge before (NoInput)
+    return {L: _DO.tenmin_size_gate(L) for L in lsts}
+
+
+def rejudge_runner():
+    """The runner that merges LSTs of two size rules with each LST's own re-judging gate (self-contained: loaded by path in
+    the child, whose `exopipe` can be production's; Gregg 2026-12-19, R-GREGG-20261219-CUMULATIVE-DROP-PER-LST-SIZE-RULE-
+    APPROVED)."""
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'catalog', 'wraps',
+                        'sublst_rejudge_per_lst.py')
+
+
+def merge_call(lsts, table):
+    """(runner or None, environment, record) of the merge (production's sublst_cumulative.py, in place) for the LSTs
+    ``lsts`` and the deep-omission decision table ``table``. The drop's re-judging takes each LST's gate
+    (tenmin_merge_gates). LSTs of ONE rule: production's script itself, with that rule's environment (P3_SIZE_GATE_7_8 =
+    inf under 'envelope'; nothing set, the drop's 1.7, under 'production'). LSTs of TWO rules: the runner rejudge_runner(),
+    which runs the same script with each LST's gate (EXOPIPE3_SUBLST_REJUDGE_GATES, {LST: beams}) and no P3_SIZE_GATE_7_8.
+    The record: {'rule', 'gate_beams', 'env'} for one rule; {'rule': 'per LST', 'gate_beams': 'per LST', 'lst_rules',
+    'lst_gate_beams', 'runner'} for two (deep_omission.PER_LST, as the stage's prediction records them)."""
+    from exopipe.phase3.lib.catalog import deep_omission as _DO
+    gates = tenmin_merge_gates(lsts)
+    if len({(str(g[0]), json.dumps(g[1], sort_keys=True), g[2]) for g in gates.values()}) == 1:
+        g78, g_env, g_rule = next(iter(gates.values()))     # the build refuses an empty merge before (NoInput)
+        return None, dict(g_env, SUBLST_DEEP_OMISSION=table), dict(rule=g_rule, gate_beams=str(g78), env=g_env)
+    per = {L: str(g[0]) for L, g in gates.items()}
+    return (rejudge_runner(), {'SUBLST_DEEP_OMISSION': table, 'EXOPIPE3_SUBLST_REJUDGE_GATES': json.dumps(per, sort_keys=True)},
+            dict(rule=_DO.PER_LST, gate_beams=_DO.PER_LST, lst_rules={L: g[2] for L, g in gates.items()},
+                 lst_gate_beams=per, runner=os.path.basename(rejudge_runner())))
 
 
 def check_merge_omission(B, om, u):
@@ -661,16 +676,23 @@ def build_stage(run, plan):
         if os.path.isdir(B):
             shutil.rmtree(B)
         # the drop's RE-JUDGING judges a partial survivor's remaining single with the builder's own 7-8 sigma gate under the
-        # configured 10-minute size rule of its LST (deep_omission.tenmin_size_gate(lst): P3_SIZE_GATE_7_8 = inf under
-        # 'envelope', unset - the drop's 1.7 - under 'production'); the stage's prediction (catalog --stages omit) uses the
-        # same value per LST
+        # configured 10-minute size rule of its LST (deep_omission.tenmin_size_gate(lst): inf under 'envelope', the drop's
+        # 1.7 under 'production'; LSTs of two rules through the per-LST runner, merge_call); the stage's prediction (catalog
+        # --stages omit) uses the same value per LST
         from exopipe.phase3.lib.catalog import deep_omission as _DO
         _DO.tenmin_rule_check(list(plan.lsts))           # G12: each LST's search jobs under its configured size rule
-        g78, g_env, g_rule = tenmin_merge_gate(plan.lsts, u)    # G12: the one gate the in-place drop can take
-        u.meta['rejudge_size_gate'] = dict(rule=g_rule, gate_beams=str(g78), env=g_env)
-        u.note(f're-judging 7-8 sigma gate: {g78} beams (size rule {g_rule!r}; merge environment {g_env or "none"})')
-        res = scripts.run('sublst_cumulative', [B] + list(plan.lsts), env=dict(g_env, SUBLST_DEEP_OMISSION=table), log=log,
-                          unit=u)
+        runner, m_env, gate_rec = merge_call(plan.lsts, table)   # G12: each LST's re-judging gate
+        u.meta['rejudge_size_gate'] = gate_rec
+        if runner is None:
+            u.note(f're-judging 7-8 sigma gate: {gate_rec["gate_beams"]} beams (size rule {gate_rec["rule"]!r}; merge '
+                   f'environment {gate_rec["env"] or "none"})')
+            res = scripts.run('sublst_cumulative', [B] + list(plan.lsts), env=m_env, log=log, unit=u)
+        else:
+            u.note('re-judging 7-8 sigma gates per LST (two size rules; the merge runs through '
+                   f'{gate_rec["runner"]}): ' + ', '.join(f'{L} {gate_rec["lst_gate_beams"][L]} beams '
+                                                         f'({gate_rec["lst_rules"][L]})' for L in plan.lsts))
+            u.add_input(runner)
+            res = scripts.run_through(runner, 'sublst_cumulative', [B] + list(plan.lsts), env=m_env, log=log, unit=u)
         if not res.ok:
             u.refuse(f'merge failed: {res.reason or scripts.last_line(res.tail)}')
         moved = versions.moved(pins)                     # the merge read each LST run by its name: one version of each?
@@ -930,6 +952,31 @@ def index_check(R):
     return not why, why or 'current'
 
 
+def served_removals_gate(U, served_run):
+    """The 10-minute switch's served-removals seal check (lib/serve/tenmin_removals.gate): every served row, source and
+    queue entry of ``served_run`` (the version U serves, or the legacy directory the first switch adopts) the new version
+    no longer serves has an approval of run SLSTB (catalog_conform.APPROVED_SERVED_REMOVALS(_FILES)), each under a
+    reason-checked ruling removed by its rule (catalog_conform.APPROVALS_REASON_CHECKED_TENMIN); else the seal refuses."""
+    from exopipe.phase3.lib.serve import served_removals as SR, tenmin_removals as TR
+    return TR.gate(U, served_run, SR.entries(), TR.LABEL)
+
+
+def removals_describe(plan):
+    """THE GATE'S DRY FORM (read-only): the served-removals comparison of the build directory (a build stage's output, not
+    yet placed) against what U serves, every line of the gate's report; the gate's words when it would refuse."""
+    from exopipe.phase3.lib.serve import served_removals as SR, tenmin_removals as TR
+    B = build_dir(plan)
+    if not os.path.isdir(B):
+        return [f'  served removals: not compared (no build directory {B}: run the build stage first)']
+    cur = versions.served(plan.U)
+    old = cur.run if cur is not None else (os.path.realpath(plan.U) if os.path.isdir(plan.U) else None)
+    try:
+        lines = TR.describe(plan.U, old, B, SR.entries(), TR.LABEL)
+    except Refusal as e:
+        return [f'  served removals: WOULD REFUSE THE SWITCH - {e}']
+    return ['  ' + x for x in lines]
+
+
 def switch_stage(run, plan, state):
     """THE SWITCH (unit sublst_<run>_switch): the placed version V's page index (flow.build_page_index), V sealed
     (versions.seal: the pages' queues and views present, the index current, the manifest) and U switched to V
@@ -956,14 +1003,22 @@ def switch_stage(run, plan, state):
         src, design_b, marks = state.get('carry_src'), state.get('design_b'), state.get('marks') or {}
         try:
             flow.build_page_index(u, v.run)                # no publish marker on a version nobody reads yet
-            rec = versions.seal(v, required=seal_required(plan, state, v.run), checks=[('page_index_current', index_check)],
-                                note=f'serve --tier sublst {u.name}')
-            u.note(f'version {v.vid} sealed: {rec["n_files"]} files, {rec["n_bytes"]} bytes (manifest walk {rec["walk_s"]} s; '
-                   f'{rec["n_hashed"]} files, {rec["hashed_bytes"]} bytes hashed in {rec["hash_s"]} s)')
             # the old run the catch-up reads: the parity source, the version U names, or the legacy directory it adopts
             cur = versions.served(plan.U)
             old = src if plan.parity else (cur.run if cur is not None else
                                            (os.path.realpath(plan.U) if os.path.isdir(plan.U) else None))
+            checks = [('page_index_current', index_check)]
+            removals = None
+            if not plan.parity:     # the served-removals gate: what U serves now (its version, or the legacy directory
+                removals = served_removals_gate(plan.U, old)    # the first switch adopts) is lost only when approved
+                checks.append(('served_removals_approved', removals))
+            rec = versions.seal(v, required=seal_required(plan, state, v.run), checks=checks,
+                                note=f'serve --tier sublst {u.name}')
+            u.note(f'version {v.vid} sealed: {rec["n_files"]} files, {rec["n_bytes"]} bytes (manifest walk {rec["walk_s"]} s; '
+                   f'{rec["n_hashed"]} files, {rec["hashed_bytes"]} bytes hashed in {rec["hash_s"]} s)')
+            if removals is not None:
+                u.note('served removals (served_removals_approved): ' + '\n'.join(removals.lines))
+                u.meta['served_removals'] = [c['detail'] for c in rec['checks'] if c['name'] == 'served_removals_approved']
             maps = journals.sublst_carry_maps(old, v.run) if design_b and old else None      # before the locks
             with versions.journal_locks(plan.U, S.SUBLST_JOURNALS):
                 sw = versions.switch(plan.U, v, note=f'serve --tier sublst {u.name}', record=rec)
@@ -1287,3 +1342,6 @@ def describe(plan, stages, args):
                                else 'a DRY RUN (the plan written, nothing deleted)'))
     if os.path.isdir(plan.U or '') and ('start' in stages or 'page-index' in stages):
         print(flow.page_index_describe(plan.U))
+    if 'start' in stages and not plan.parity:
+        for line in removals_describe(plan):
+            print(line)

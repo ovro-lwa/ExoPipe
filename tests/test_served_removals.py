@@ -64,7 +64,8 @@ from exopipe.phase3.lib.serve import served_removals as SR      # noqa: E402
 FAILS, N = [], [0]
 RULING = 'R-TEST-20261218'
 LABEL = 'P3SX'                       # the deep run the gate switches
-RUNS = ('P3SX', 'P3SY', 'P3S5')      # the deep runs of the scratch deep served-run root (the approvals name them)
+RUNS = ('P3SX', 'P3SY', 'P3S5', 'SLSTB')     # the runs of the scratch served-run root (the approvals name them: the
+#                                               committed files name Run_P3S5 and the 10-minute Run_SLSTB)
 
 
 def make_world():
@@ -1281,18 +1282,21 @@ def test_config():
           and 'catalog_conform' in serve.CONFIG and 'catalog_grouping' in serve.CONFIG, serve.CONFIG)
     # the exact-elevation approvals (R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED)
     EL = 'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED'
-    fe = SR.file_entries(c.APPROVED_SERVED_REMOVALS_FILES)
+    every = SR.file_entries(c.APPROVED_SERVED_REMOVALS_FILES)
+    fe = [e for e in every if SR.run_label(e[0]) == 'P3S5']       # the 10-minute files' (run SLSTB): test_tenmin_removals.py
     eight = {'V/59MHz:J1010-2311', 'V/69MHz:J1417+5737', 'V/69MHz:J2215+0756', 'V/69MHz:J2319+0555', 'V/73MHz:J1130+6023',
              'V/78MHz:J0953+1011', 'V/Blue:J2319+0553', 'V/Full:J2319+0551'}
     keys = [e[1] for e in fe]
     check('the exact-elevation approvals file: 255 deep V rows and the 8 V sources of Run_P3S5, each under the ruling; '
-          'reason-checked (elevation); both keys protected; entries() = the 7 + the 263',
+          'reason-checked (elevation); both keys protected; entries() = the 7 + every file\'s (the deep 263 and the '
+          '10-minute run SLSTB\'s)',
           len(fe) == 263 and {e[0] for e in fe} == {'P3S5'} and {e[2] for e in fe} == {EL}
           and set(k for k in keys if '/' in k) == eight and sum(k.startswith('VD_') for k in keys) == 255
           and len(set(keys)) == 263 and c.APPROVALS_REASON_CHECKED == {EL: 'elevation'}
           and SR.reason_checked() == {EL: 'elevation'}
           and {'APPROVED_SERVED_REMOVALS_FILES', 'APPROVALS_REASON_CHECKED'} <= set(c.PROTECTED_KEYS)
-          and SR.entries() == tuple(c.APPROVED_SERVED_REMOVALS) + tuple(fe), (len(fe), keys[:10]))
+          and SR.entries() == tuple(c.APPROVED_SERVED_REMOVALS) + tuple(every)
+          and {SR.run_label(e[0]) for e in every} == {'P3S5', 'SLSTB'}, (len(fe), keys[:10]))
     from exopipe.phase3.lib.serve import deep as DP
     import inspect
     src = inspect.getsource(DP)

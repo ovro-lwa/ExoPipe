@@ -119,7 +119,7 @@ class catalog_conform(_Section):
     PROTECTED_KEYS = ('SIZE_REMOVE_BEAMS', 'SIZE_FLAG_BEAMS', 'SIZE_SNR', 'NOMINAL_BEAM_ARCSEC', 'AXIS_REMOVE', 'AXIS_FLAG',
                       'SANITY_X', 'ROWLINE_MIN', 'DEEP_ELEV_FLOOR_DEG', 'JUPITER_TRACK_RADIUS_DEG',   # window-bound
                       'APPROVED_SERVED_REMOVALS', 'APPROVED_SERVED_REMOVALS_FILES',   # Gregg's go per entry: changed
-                      'APPROVALS_REASON_CHECKED')                                     # only by a commit
+                      'APPROVALS_REASON_CHECKED', 'APPROVALS_REASON_CHECKED_TENMIN')  # only by a commit
     SIZE_STEP = {'deep': False, 'sublst': False, 'fork': False}   # module default True (ops/p3s2_conform.py:23); the pass passes 0: ops/p3s3_pass.sh:42, sublst_catalogs.sh:186, multiples_fork.py:133 [env:P3_CONFORM_SIZE=0]
     SIZE_REMOVE_BEAMS = 2.5                               # beams (nominal band beam), above SIZE_SNR; ops/p3s2_conform.py:22 [lit] (Gregg 2026-09-04 ~20:00 UT)
     SIZE_FLAG_BEAMS = 2.0                                 # beams; ops/p3s2_conform.py:22 [lit]
@@ -247,13 +247,53 @@ class catalog_conform(_Section):
     # mid-time, and the 8 served V sources every served member of which is among them (4 of the 8 are also among the 180
     # sources of the noise-statistic decision that stay unapproved; the coordinator's decision 2026-12-19: they are
     # elevation removals). Generated read-only from Run_P3S5 as served on 2026-12-19. The 180 get no entry.
+    # The 10-minute cumulative Run_SLSTB's (run label SLSTB; the switch's gate lib/serve/tenmin_removals.py, which keys an
+    # entry by the SERVED cand_id or source key: a searched-again detection still present under another cand_id is matched
+    # and kept), generated read-only 2026-12-21 from Run_SLSTB as served since 2026-11-25 (the legacy directory the first
+    # switch adopts) against the nine LSTs' staged search again (/lustre/gh/main/tenmin_research_20261217/search_B; same LST,
+    # window, band, Stokes; search position within half the band's beam FWHM, any S/N), one file per cause; a served
+    # source key when every served catalog member of it is approved (its catalog V, I, V_multi or I_multi). Reason-checked
+    # (APPROVALS_REASON_CHECKED_TENMIN), each by its rule:
+    # tenmin_envelope_20261219.csv - R-GREGG-20261219-ENVELOPE-SIZE-CUT-BELOW-8SIGMA-AND-ON-STOKES-V-APPROVED (Gregg
+    #   2026-12-19: "I am pretty sure I stated on 12-17 that the data driven approach was to be carried forward. My
+    #   understanding is that allowed size constraints below 8-sigma. Sizes measured in Stokes I can be applied to Stokes
+    #   V."): 1,233 rows the envelope size rule vetoes in the search again at the nine LSTs, and 61 source keys;
+    # tenmin_search_tier_20261219.csv - R-GREGG-20261219-SEARCH-TIER-GATE-EXTENDED-TO-SERVED-10MIN-ROWS ("I don't know what
+    #   this refers to, but fine, go with your recommendation."): 93 rows of windows the search-tier gate (2x the cell
+    #   median) refuses, and 24 source keys;
+    # tenmin_row_line_20261219.csv - R-SANITY-3X-AND-ROWLINE-BOTH-STOKES-INDEPENDENT ("Both gates are approved and ratified
+    #   for production"): 52 rows the row-line veto removes, and 10 source keys;
+    # tenmin_measurement_4_sources_20261219.csv - R-GREGG-20261219-MEASUREMENT-CHANGE-4-SOURCES-ACCEPTED (Gregg 2026-12-19
+    #   on the measurement-change pages: "J2054+3339 is the only one that gives me pause."; the refactor chat read it as
+    #   accepting the other four and he did not object): the 4 rows and 4 V sources J0219+6541, J0900+4638 (local S/N),
+    #   J1516+0702 (structure), J2004+3552 (local S/N) - the other 39 rows whose S/N or structure measured again differs
+    #   get no entry;
+    # tenmin_elevation_exact_20261219.csv - R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED: at all 24
+    #   LSTs, 335 rows below the 25 deg floor at the exact elevation of their window's own mid-time (served
+    #   frame_times.csv) at the search or the fitted position (tier_sublst.window_exact_elevations), and 142 source keys.
     APPROVED_SERVED_REMOVALS_FILES = (
-        ('approvals/elevation_exact_20261219.csv', '24291d468cb391cd74e99051b1b198310218f88a27d257d377c99572402037cf'),)
+        ('approvals/elevation_exact_20261219.csv', '24291d468cb391cd74e99051b1b198310218f88a27d257d377c99572402037cf'),
+        ('approvals/tenmin_envelope_20261219.csv', '9a852e7c0215c9f8098139e4e3a21238abb5a473dbd4fdca5667141bdf894180'),
+        ('approvals/tenmin_search_tier_20261219.csv', 'd9c0612da74729770b21894f07431b57c5e51ac6cc21c4a47193e5f3c58cc672'),
+        ('approvals/tenmin_row_line_20261219.csv', '2021499fb0c613bc9b8045ae9784febeb77db0ad19ccbc7b6ad3d119469f12c1'),
+        ('approvals/tenmin_measurement_4_sources_20261219.csv',
+         '6c30685085e4d213306b4cc149a42266760476d2016e9fc294505bf2d140ebcd'),
+        ('approvals/tenmin_elevation_exact_20261219.csv', '145098e0920b6ecae213168eee54990c9c7ce2b767c87196807187b2dbbeddbe'))
     # a ruling whose entries approve only the removals ONE rule makes: {ruling ID: the rule}. An entry under it passes the
     # gate only when the new version's record gives that rule as the removal's reason (served_removals.reason_failures:
     # the deep judge-again's first rule, conform_check.JUDGE_AGAIN_ORDER) - for a source key, the reason of every served
     # member it lost, none kept - so a removal by another rule (a table removal) never passes under it.
     APPROVALS_REASON_CHECKED = {'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED': 'elevation'}
+    # the same for the 10-minute switch's entries (run SLSTB): {ruling ID: the rule of lib/serve/tenmin_removals.RULES} - an
+    # entry under it passes only when the removal's record (tenmin_removals.removal_reasons: the version's and its inputs'
+    # records of the removal) gives that rule; a source key, when one lost member is the rule's and every lost member is
+    # approved itself
+    APPROVALS_REASON_CHECKED_TENMIN = {
+        'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED': 'elevation',
+        'R-GREGG-20261219-ENVELOPE-SIZE-CUT-BELOW-8SIGMA-AND-ON-STOKES-V-APPROVED': 'envelope',
+        'R-GREGG-20261219-SEARCH-TIER-GATE-EXTENDED-TO-SERVED-10MIN-ROWS': 'search_tier',
+        'R-SANITY-3X-AND-ROWLINE-BOTH-STOKES-INDEPENDENT': 'row_line',
+        'R-GREGG-20261219-MEASUREMENT-CHANGE-4-SOURCES-ACCEPTED': 'measurement'}
     RULED = {'MODE': 'R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32',
              'DEEP_ELEV_FLOOR_DEG': 'R-DEEP-SERVE-ELEVGATE-FLOOR25-INSEARCH-ELEV',
              'JUPITER_TRACK_RADIUS_DEG': 'R-JUPITER-TRACK-VETO-IMPLEMENTED-IN-THE-CONFORMANCE-STAGE-BOTH-TIERS',

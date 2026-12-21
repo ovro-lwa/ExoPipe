@@ -485,6 +485,15 @@ def test_cli():
 
 
 # ---- 8. the sub-LST switch stage ---------------------------------------------------------------------------------------------
+def gate_passes(U, served_run):
+    """A stand-in for sublst_build.served_removals_gate that passes: these tests check the switch's mechanics; the gate is
+    tested in tests/test_tenmin_removals.py (whose switch test runs the real one)."""
+    def check(run):
+        return True, 'stand-in: nothing compared'
+    check.lines = []
+    return check
+
+
 def test_sublst_switch():
     from exopipe.phase3.core.record import Run
     from exopipe.phase3.lib.serve import flow, sublst_build
@@ -503,6 +512,8 @@ def test_sublst_switch():
     write(f'{B}/{J}/judgements.jsonl', '{"a": 1}\n')                       # the journal copied at the carry
     write(f'{U}/{J}/judgements.jsonl', '{"a": 1}\n{"b": 2}\n')             # a verdict between the carry and the switch
     orig = (flow.build_page_index, flow._index_current)
+    orig_gate = sublst_build.served_removals_gate
+    sublst_build.served_removals_gate = gate_passes     # the served-removals gate: tests/test_tenmin_removals.py
     flow.build_page_index = lambda u, R, publisher=False: None
     flow._index_current = lambda R: ''
     try:
@@ -570,6 +581,7 @@ def test_sublst_switch():
               'was served' in (refuses(versions.unplace, versions.served(U), f'{d}/elsewhere', sealed=True) or ''))
     finally:
         flow.build_page_index, flow._index_current = orig
+        sublst_build.served_removals_gate = orig_gate
 
 
 # ---- 9. no judgement lost after a switch (finding 1) -------------------------------------------------------------------------
@@ -1078,6 +1090,8 @@ def test_review_round2():
     def refusing(*a, **k):
         raise Refusal('stand-in: the switch refused')
     orig = (flow.build_page_index, flow._index_current)
+    orig_gate = sublst_build.served_removals_gate
+    sublst_build.served_removals_gate = gate_passes     # the served-removals gate: tests/test_tenmin_removals.py
     flow.build_page_index = lambda u, R, publisher=False: None
     flow._index_current = lambda R: ''
     try:
@@ -1205,6 +1219,7 @@ def test_review_round2():
         check('nothing owed: no catch-up unit', sublst_build.catchup_stage(new_run(), plan) is None)
     finally:
         flow.build_page_index, flow._index_current = orig
+        sublst_build.served_removals_gate = orig_gate
     # finding 8: adoption rolls back on any failure before U points at the new version
     L = f'{d}/adopt/Run_L'
     write(f'{L}/x.txt', 'legacy')

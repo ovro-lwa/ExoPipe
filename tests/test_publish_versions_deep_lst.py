@@ -881,7 +881,7 @@ def test_deep():
     default = [s for s in deep.STAGES if s not in deep.DEFAULT_OFF]
     with patch(*stubs):
         root = scratch_root()                       # M1: the root under TMP before a run is made in it
-        for lab in ('P3S5', plan.label):
+        for lab in ('P3S5', 'SLSTB', plan.label):   # the approvals' run labels (the 10-minute files': SLSTB)
             os.makedirs(f'{root}/Run_{lab}')
         # THE DEEP TIER PUBLISHES ONLY THROUGH VERSIONS: a production (non-parity) serve of the unconverted run refuses,
         # naming the convert, nothing done; the dry form says so; a parity serve runs in place as before

@@ -180,3 +180,17 @@ def run(name, args=(), python='default', env=None, cwd=None, log=None, unit=None
     clean = {k: v for k, v in (env or {}).items() if v not in (None, '')}
     return legacy.run(path(name), args, python=python, env=clean, cwd=cwd or ops_root(), log=log, unit=unit,
                       timeout=timeout or CFG.serve.LEGACY_TIMEOUT_S, **kw)
+
+
+def run_through(runner, name, args=(), python='default', env=None, cwd=None, log=None, unit=None, timeout=None, **kw):
+    """core.legacy.run on the branch RUNNER ``runner`` - a self-contained file of lib/*/wraps/ that runs the named production
+    script as its own __main__ with one stated change (e.g. lib/catalog/wraps/sublst_rejudge_per_lst.py) - with argv
+    [runner, <the script's path>, *args], cwd and timeout as run(). The production script is hashed into this process's
+    code fingerprint (core.record.inplace_script), since the child's main script is the runner. Returns the LegacyResult."""
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import legacy
+    from exopipe.phase3.core.record import inplace_script
+    script = inplace_script(path(name))
+    clean = {k: v for k, v in (env or {}).items() if v not in (None, '')}
+    return legacy.run(runner, [script] + list(args), python=python, env=clean, cwd=cwd or ops_root(), log=log, unit=unit,
+                      timeout=timeout or CFG.serve.LEGACY_TIMEOUT_S, **kw)
