@@ -1103,6 +1103,10 @@ def reproduces_the_archived_attempt(path, cell_dir=None, **ctx):
     if jsk:
         probs.append(f'the master\'s Jupiter track has no position for {jsk[:3]} (the stage refuses such a unit)')
     floor, eep = float(CFG.catalog_conform.DEEP_ELEV_FLOOR_DEG), CFG.catalog_conform.DEEP_ELEV_EPOCH
+    efn = (rep.get('pulsar_decisions') or {}).get('elevation', 'formula')   # the prefilter's version key (absent = the formula:
+    if efn not in RR.ELEV_FUNCTIONS:                                         # every overlay written before 2026-12-19)
+        probs.append(f'reproduction.json pulsar_decisions.elevation {efn!r} is not one of {RR.ELEV_FUNCTIONS}')
+        efn = 'formula'
     kept, pre = [], []
     for x in fin:
         fr = frames.get(S, lst, scope, x['date'])
@@ -1112,7 +1116,7 @@ def reproduces_the_archived_attempt(path, cell_dir=None, **ctx):
         px, py = int(float(x['pix_x'])), int(float(x['pix_y']))
         sk = fr['wcs'].pixel_to_world(px, py)
         ra, dec = round(float(sk.ra.deg), 5), round(float(sk.dec.deg), 5)
-        if RR.deep_elevation(lst, ra, dec, epoch=eep, frame_time=fr['times'])[0] < floor:
+        if RR.deep_elevation(lst, ra, dec, epoch=eep, frame_time=fr['times'], function=efn)[0] < floor:
             pre.append([x['date'], px, py, 'elevation'])
             continue
         hit = next((d_ for (jra, jdec, d_) in jt if np.hypot(((jra - ra + 180.0) % 360.0 - 180.0) * np.cos(np.radians(dec)),
@@ -1127,7 +1131,7 @@ def reproduces_the_archived_attempt(path, cell_dir=None, **ctx):
                      f'finals the elevation floor and the Jupiter track remove ({len(pre)}): {[y for y in pre if y not in (have_pre or [])][:2]}')
     try:
         want_rows, again = AD.pulsar_decisions(kept, frames, {d: v for d, v in tw.items() if v is not None}, lst, scope, S, G,
-                                               PCT, eep, jt)
+                                               PCT, eep, jt, function=efn)
         want_tpd = [[str(v) for v in x] for x in want_rows]
         if again:
             probs.append(f'adopt.pulsar_decisions removes finals this test kept: {again[:2]}')

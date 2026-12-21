@@ -786,7 +786,7 @@ def test_stage_report_only_writes_the_reconstruction_under_out_and_replaces_an_e
     u = _unit(run)
     dst = os.path.join(out, 'adopt', fx['name'])
     assert rc == 0 and u.status == 'done', (rc, u.status, getattr(u, 'reason', ''))
-    files = recon(fx)[0]
+    files = recon(fx, elev_function=CFG.catalog_conform.DEEP_ELEV_FUNCTION)[0]   # the stage's prefilter floor function (its version key)
     got = {k: open(os.path.join(dst, k), 'rb').read() for k in RR.overlay_files(dst)}
     adj = lambda b: b.replace(b'"code_commit": "0123abcd"', b'"code_commit": "X"')   # the same commit by construction
     assert {k: adj(v) for k, v in got.items()} == {k: adj(v) for k, v in files.items()}, sorted(set(got) ^ set(files))
@@ -977,6 +977,42 @@ def test_pulsar_decisions_follow_the_engines_b02_prefilters():
     refused(fx, 'jupiter-track', "Jupiter track has no position", 'every night')
 
 
+def test_the_prefilter_records_its_elevation_function():
+    """The exact-elevation design 2026-12-19, section 3: the elevation prefilter of the pulsar decisions is version-keyed. A
+    reconstruction under 'exact-altaz' (catalog_conform.DEEP_ELEV_FUNCTION, the adopt stage's) prefilters on the exact
+    elevation at the frame mid-time and records reproduction.json pulsar_decisions.elevation 'exact-altaz'; one under
+    'formula' (every overlay written before 2026-12-19) records no key. The adoption content test re-tests each overlay with
+    ITS recorded function, so both pass: with the floor set between the pulsar final's two elevations, the two overlays
+    prefilter it differently."""
+    fx = make('b02_ver', st='I')
+    psr = sky(*PSR_PIX)
+    ft = (f'{PSR_NIGHT}T09:00:00', f'{PSR_NIGHT}T10:00:00')             # the fixture frame's DATE-OBS / DATE-END
+    el = {fn: RR.deep_elevation(LST, psr[0], psr[1], epoch='frame-mid', frame_time=ft, function=fn)[0]
+          for fn in ('formula', 'exact-altaz')}
+    assert abs(el['formula'] - el['exact-altaz']) > 0.01, el
+    cc = CFG.catalog_conform
+    floor = cc.DEEP_ELEV_FLOOR_DEG
+    cc.DEEP_ELEV_FLOOR_DEG = (el['formula'] + el['exact-altaz']) / 2.0       # the pulsar final: one function below, one above
+    try:
+        got = {}
+        for fn in ('formula', 'exact-altaz'):
+            files, rep = recon(fx, elev_function=fn)
+            pd = rep['pulsar_decisions']
+            below = el[fn] < cc.DEEP_ELEV_FLOOR_DEG
+            assert ([PSR_NIGHT, PSR_PIX[0], PSR_PIX[1], 'elevation'] in pd['prefiltered']) == below, (fn, el, pd)
+            assert pd['named'] == (0 if below else 1), (fn, pd)
+            assert pd.get('elevation') == (None if fn == 'formula' else fn), (fn, pd)
+            rec = json.loads(files[RR.REPRODUCTION_RECORD].decode())['pulsar_decisions']
+            assert rec.get('elevation') == pd.get('elevation'), rec
+            ov = write_overlay(fx, os.path.join(S['W'], 'b02_ver_' + fn), files)
+            res = all_content(ov, fx)
+            assert all(ok for _c, ok, _d in res), (fn, res)
+            got[fn] = below
+        assert got['formula'] != got['exact-altaz'], got
+    finally:
+        cc.DEEP_ELEV_FLOOR_DEG = floor
+
+
 def test_a_write_adopts_the_production_registers_attempt_only():
     """PR 242 review: a report resolves this --out's register first; --adopt-write resolves from the production register only
     (resolve_published(out=None)) and refuses an attempt outside search_run.COLLECT_ROOTS (a link into them counts by its
@@ -1069,7 +1105,8 @@ TESTS = [test_accepted_overlay_holds_the_design_files_and_passes_every_content_t
          test_stage_report_only_writes_the_reconstruction_under_out_and_replaces_an_earlier_report,
          test_stage_refused_reconstruction_or_content_test_writes_nothing,
          test_stage_write_needs_the_entered_key_a_clean_tree_no_override_and_writes_once, test_stage_switches_and_the_cli_key,
-         test_pulsar_decisions_follow_the_engines_b02_prefilters, test_a_write_adopts_the_production_registers_attempt_only,
+         test_pulsar_decisions_follow_the_engines_b02_prefilters, test_the_prefilter_records_its_elevation_function,
+         test_a_write_adopts_the_production_registers_attempt_only,
          test_the_adoption_content_test_checks_the_admission_on_every_image_row]
 
 

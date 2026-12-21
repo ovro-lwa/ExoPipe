@@ -291,8 +291,8 @@ def _stub_pages(d):
     r1, r2, rev = os.path.join(d, 'run_deep'), os.path.join(d, 'run_tenmin'), os.path.join(d, 'review')
     good = dict(snr=9.5, elev=60.0, nve=12.0, size=1.0, axis=1.2, glat=5.04, fp_c_zone='clear')
 
-    def det(n, band='41MHz', date='2024-12-19', lst='04h', snr=9.5, **m):
-        return dict(cand_id=f'VD_{lst}_{date}_{band}_{n:04d}', lst=lst, date=date, band=band, snr=snr, ra=15.0, dec=10.0,
+    def det(n, band='41MHz', date='2024-12-19', lst='04h', snr=9.5, pre='VD', **m):
+        return dict(cand_id=f'{pre}_{lst}_{date}_{band}_{n:04d}', lst=lst, date=date, band=band, snr=snr, ra=15.0, dec=10.0,
                     m=dict(good, snr=abs(snr), **m))
 
     def src(dets, **row):
@@ -314,7 +314,8 @@ def _stub_pages(d):
     }
     c1, c2 = os.path.join(r1, 'cat_V'), os.path.join(r2, 'cat_I')
     _w(os.path.join(c1, 'sources.json'), json.dumps(S))
-    _w(os.path.join(c2, 'sources.json'), json.dumps({'J2000+2000': src([det(1, band='Red', date='2024-12-19T03', snr=8.0)])}))
+    _w(os.path.join(c2, 'sources.json'), json.dumps({'J2000+2000': src([det(1, band='Red', date='2024-12-19T03', snr=8.0,
+                                                                             pre='I1')])}))
     _w(os.path.join(r1, 'queue.txt'), ''.join(f'{s}\n' for s in S if s != 'J0300+3000') + 'J9999+9999\n')
     _w(os.path.join(r2, 'queue.txt'), 'J2000+2000\n')
     ref = {'nve': [float(i) * 40 / 90 for i in range(101)]}                 # the 90th percentile breakpoint: 40
@@ -322,16 +323,24 @@ def _stub_pages(d):
                    steps=[[1.0, 5.0]], mean_loss=0.0499, n_removed=1), open(os.path.join(r1, 'page_pD.json'), 'w'))
     json.dump(dict(stokes='I', ref=ref, defaults={}, removed=[], steps=[], mean_loss=0.0, n_removed=0),
               open(os.path.join(r2, 'page_pT.json'), 'w'))
-    _w(os.path.join(r1, 'master_catalog.csv'), 'cand_id,lst,date,band,stokes,n_v_epoch,global_snr\n'
-       'VD_04h_2024-12-19_41MHz_0001,04h,2024-12-19,41MHz,V,12,11.25\n'
-       'VD_04h_2024-12-19_41MHz_0002,04h,2024-12-19,41MHz,V,12,\n'
-       'VD_04h_2024-12-19_46MHz_0011,04h,2024-12-19,46MHz,V,50,\n'
-       'VD_04h_2024-12-20_41MHz_0001,04h,2024-12-20,41MHz,V,20,\n'
-       'VD_05h_2024-12-19_41MHz_0001,05h,2024-12-19,41MHz,V,4,\n'
-       'ID_04h_2024-12-19_41MHz_0001,04h,2024-12-19,41MHz,I,,\n')
-    _w(os.path.join(r2, 'master_catalog.csv'), 'cand_id,lst,date,band,stokes,n_v_epoch,global_snr\n'
-       'I1_04h_2024-12-19T03_Red_0001,04h,2024-12-19T03,Red,I,,\nI1_04h_2024-12-19T03_Red_0002,04h,2024-12-19T03,Red,I,,\n'
-       'I1_04h_2024-12-19T04_Red_0001,04h,2024-12-19T04,Red,I,,\nI1_07h_2024-12-19T01_Red_0001,07h,2024-12-19T01,Red,I,,\n')
+    # the positions the elevation floors judged: deep at the peak pixel once fitted (0001: 100, 40 deg), else at (ra, dec);
+    # 10-minute at (ra, dec) (0001: 35, 35 deg); their times: frame_times.csv (deep) and STUB_WINDOW_TIMES (10-minute)
+    _w(os.path.join(r1, 'master_catalog.csv'), 'cand_id,lst,date,band,stokes,n_v_epoch,global_snr,ra,dec,peak_ra,peak_dec\n'
+       'VD_04h_2024-12-19_41MHz_0001,04h,2024-12-19,41MHz,V,12,11.25,15.0,10.0,100.0,40.0\n'
+       'VD_04h_2024-12-19_41MHz_0002,04h,2024-12-19,41MHz,V,12,,15.0,10.0,,\n'
+       'VD_04h_2024-12-19_41MHz_0010,04h,2024-12-19,41MHz,V,12,,15.0,10.0,,\n'
+       'VD_04h_2024-12-19_41MHz_0011,04h,2024-12-19,41MHz,V,12,,15.0,10.0,,\n'
+       'VD_04h_2024-12-19_46MHz_0011,04h,2024-12-19,46MHz,V,50,,15.0,10.0,,\n'
+       'VD_04h_2024-12-20_41MHz_0001,04h,2024-12-20,41MHz,V,20,,15.0,10.0,,\n'
+       'VD_05h_2024-12-19_41MHz_0001,05h,2024-12-19,41MHz,V,4,,15.0,10.0,,\n'
+       'ID_04h_2024-12-19_41MHz_0001,04h,2024-12-19,41MHz,I,,,15.0,10.0,,\n')
+    _w(os.path.join(r1, 'frame_times.csv'), 'stokes,lst,band,date,date_obs,date_end\n'
+       'V,04h,41MHz,2024-12-19,2024-12-19T06:00:00.000,2024-12-19T06:59:50.000\n')
+    _w(os.path.join(r2, 'master_catalog.csv'), 'cand_id,lst,date,band,stokes,n_v_epoch,global_snr,ra,dec\n'
+       'I1_04h_2024-12-19T03_Red_0001,04h,2024-12-19T03,Red,I,,,35.0,35.0\n'
+       'I1_04h_2024-12-19T03_Red_0002,04h,2024-12-19T03,Red,I,,,15.0,10.0\n'
+       'I1_04h_2024-12-19T04_Red_0001,04h,2024-12-19T04,Red,I,,,15.0,10.0\n'
+       'I1_07h_2024-12-19T01_Red_0001,07h,2024-12-19T01,Red,I,,,15.0,10.0\n')
     img = 'lst,scope,stokes,date,n_ident5,n_after_morph,n_after_mstruct,n_after_jupiter,n_final,n_raw_floor,elev_min_deg\n'
     _w(os.path.join(r1, 'v_deep_images.csv'), img + '04h,41MHz,V,2024-12-19,90,80,12,12,12,90,25.0\n'
        '04h,41MHz,V,2024-12-20,90,80,20,20,20,95,25.0\n05h,41MHz,V,2024-12-19,90,80,4,4,4,60,25.0\n'
@@ -368,8 +377,16 @@ def _stub_pages(d):
     return reg, r1, rev
 
 
+def STUB_WINDOW_TIMES(lst, night, band, S, k):
+    """The stub's one 10-minute window time (window 4 of 6 of LST 04h on 2024-12-19, Red, Stokes I), as
+    tier_sublst.window_times returns it from the window stack image's header; None for any other window."""
+    if (lst, night, band, S, k) == ('04h', '2024-12-19', 'Red', 'I', 3):
+        return '2024-12-19T06:29:55.000', '2024-12-19T06:39:53.000', 'stub'
+    return None
+
+
 class _Config:
-    """config notify and paths pointed at the stub for the length of a test."""
+    """config notify and paths pointed at the stub for the length of a test (and the stub's window times)."""
 
     def __init__(self, reg, rev, pages, phase2_root=None, **notify):
         from exopipe.phase3.config import CFG
@@ -386,17 +403,19 @@ class _Config:
             for k, v in kv.items():
                 setattr(getattr(self.CFG, s), k, v)
         self._clear()
+        self.mods[0].WINDOW_TIMES = STUB_WINDOW_TIMES
         return self.CFG
 
     def _clear(self):
         sources, qa = self.mods
-        sources._CACHE.clear(); sources._RULES.clear(); qa._COUNTS.clear()
+        sources._CACHE.clear(); sources._RULES.clear(); qa._COUNTS.clear(); sources._FRAME_TIMES.clear()
 
     def __exit__(self, *exc):
         for s, kv in self.old.items():
             for k, v in kv.items():
                 setattr(getattr(self.CFG, s), k, v)
         self._clear()
+        self.mods[0].WINDOW_TIMES = None
 
 
 def test_sources_apply_the_filters_of_the_list_through_the_page_code():
@@ -495,6 +514,63 @@ def test_sources_apply_the_filters_of_the_list_through_the_page_code():
             assert [t['target'] for t in tg if t['found_by'] == 'forced photometry'] == [], tg
             assert 'S/N above 7: 6' in note and '90th percentile: 0, of which 0 are 10-second' in note, note
             assert '7 deep or 10-minute events fail it because their page' in note, note
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_email_elevation_is_the_floors_exact_value_not_the_formula():
+    """The Elevation column of the transient table is the value the tier's elevation FLOOR judged (the review of 2026-12-19:
+    a reader takes it for the floor's value): deep - removal_rules.deep_elevation under catalog_conform.DEEP_ELEV_EPOCH /
+    DEEP_ELEV_FUNCTION (exact AltAz at the frame's mid-time from the run's frame_times.csv, at the peak pixel once fitted);
+    10-minute - tier_sublst.window_exact_elevations (exact AltAz at the window's mid-time). The stub's positions are chosen
+    where the exact value differs by more than 0.2 deg from the formula at mid-hour (the column's value before) and from the
+    formula at the floor's own time (the frame's mid-time LST; the window's nominal LST), and where the shown whole degree
+    differs from the mid-hour formula's, so the column fails on any formula. A row without its floor time shows no value and
+    says so in the limits."""
+    from exopipe.phase3.config import CFG as C0
+    from exopipe.phase3.core import astrometry as A
+    from exopipe.phase3.lib.notify import block, sources
+    from exopipe.phase3.lib.search import removal_rules as RR
+    assert (C0.catalog_conform.DEEP_ELEV_EPOCH, C0.catalog_conform.DEEP_ELEV_FUNCTION) == ('frame-mid', 'exact-altaz')
+    d = tempfile.mkdtemp(prefix='test_email_')
+    try:
+        reg, r1, rev = _stub_pages(d)
+        pages = {('deep', 'V'): 'pD', ('10-minute', 'I'): 'pT'}
+        with _Config(reg, rev, pages, DEEP_MIN_FRACTION=0.0) as CFG:
+            parts, _n, _pt, limits = sources.transients('04h_2024-12-19', CFG, 10)
+            (_sv, rows_v, _nv), (_si, rows_i, _ni) = parts
+            assert not [x for x in limits if 'Elevation' in x], limits
+            v = {r['link_text']: r for r in rows_v}
+            frame = ('2024-12-19T06:00:00.000', '2024-12-19T06:59:50.000')
+            window = STUB_WINDOW_TIMES('04h', '2024-12-19', 'Red', 'I', 3)[:2]
+            cases = (('deep', v['J0100+1000'], 100.0, 40.0, RR.frame_mid_unix(*frame),
+                      RR.deep_elevation('04h', 100.0, 40.0, epoch='frame-mid', frame_time=frame, function='formula')[0]),
+                     ('10-minute', rows_i[0], 35.0, 35.0, A.frame_mid_utc(*window).unix,
+                      float(RR._elevation(15.0 * (4 + 3.5 / 6), 35.0, 35.0))))
+            for tier, r, ra, dec, t, own_formula in cases:
+                exact = float(A.elevation_exact_deg(ra, dec, t)[0])
+                mid_hour = sources.elevation_deg(4.5, ra, dec, CFG.notify.SITE_LAT_DEG)
+                assert r['tier'] == tier and r['elevation_deg'] is not None and abs(r['elevation_deg'] - exact) < 1e-9, \
+                    (tier, r['elevation_deg'], exact)
+                assert min(abs(r['elevation_deg'] - mid_hour), abs(r['elevation_deg'] - own_formula)) > 0.2 and \
+                    round(r['elevation_deg']) != round(mid_hour), (tier, r['elevation_deg'], mid_hour, own_formula)
+                html = block.table([('Elevation (deg)', lambda x: block.num(x.get('elevation_deg'), '.0f'))], [r])
+                assert f'>{exact:.0f}<' in html and f'>{mid_hour:.0f}<' not in html, (tier, html)
+            # the rows whose deep floor judged them at (ra, dec): no peak pixel recorded
+            for sid, cid in (('J1100+1100', 'VD_04h_2024-12-19_41MHz_0011'), ('J1000+1000', 'VD_04h_2024-12-19_41MHz_0010')):
+                want = RR.deep_elevation('04h', 15.0, 10.0, frame_time=frame)[0]
+                assert abs(v[sid]['elevation_deg'] - want) < 1e-9, (sid, cid, v[sid]['elevation_deg'], want)
+            # no floor time: no value, and the limits say so - never another elevation in its place
+            os.remove(os.path.join(r1, 'frame_times.csv'))
+            sources.WINDOW_TIMES = lambda *key: None
+            sources._CACHE.clear(); sources._RULES.clear(); sources._FRAME_TIMES.clear()
+            parts, _n, _pt, limits = sources.transients('04h_2024-12-19', CFG, 10)
+            rows = [r for _st, chosen, _c in parts for r in chosen]
+            assert len(rows) == 4 and all(r['elevation_deg'] is None for r in rows), rows
+            el = [x for x in limits if 'the Elevation column is empty' in x]
+            assert len(el) == 2 and el[0].startswith('deep Stokes V: the Elevation column is empty for 3 listed') and \
+                'frame-mid elevation needs' in el[0] and el[1].startswith('10-minute Stokes I: the Elevation column is '
+                                                                          'empty for 1 listed') and 'no window time' in el[1], el
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

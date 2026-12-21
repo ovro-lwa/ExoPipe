@@ -118,7 +118,8 @@ class catalog_conform(_Section):
     """publish-side conformance (B13; ops/p3s2_conform.py) - deep, sub-LST and the fork's two calls."""
     PROTECTED_KEYS = ('SIZE_REMOVE_BEAMS', 'SIZE_FLAG_BEAMS', 'SIZE_SNR', 'NOMINAL_BEAM_ARCSEC', 'AXIS_REMOVE', 'AXIS_FLAG',
                       'SANITY_X', 'ROWLINE_MIN', 'DEEP_ELEV_FLOOR_DEG', 'JUPITER_TRACK_RADIUS_DEG',   # window-bound
-                      'APPROVED_SERVED_REMOVALS')    # Gregg's go per entry: changed only by a commit
+                      'APPROVED_SERVED_REMOVALS', 'APPROVED_SERVED_REMOVALS_FILES',   # Gregg's go per entry: changed
+                      'APPROVALS_REASON_CHECKED')                                     # only by a commit
     SIZE_STEP = {'deep': False, 'sublst': False, 'fork': False}   # module default True (ops/p3s2_conform.py:23); the pass passes 0: ops/p3s3_pass.sh:42, sublst_catalogs.sh:186, multiples_fork.py:133 [env:P3_CONFORM_SIZE=0]
     SIZE_REMOVE_BEAMS = 2.5                               # beams (nominal band beam), above SIZE_SNR; ops/p3s2_conform.py:22 [lit] (Gregg 2026-09-04 ~20:00 UT)
     SIZE_FLAG_BEAMS = 2.0                                 # beams; ops/p3s2_conform.py:22 [lit]
@@ -163,6 +164,16 @@ class catalog_conform(_Section):
     DEEP_ELEV_EPOCH = 'frame-mid'                         # the frame's own mid-time (B-02 step 3b: the search's floor and the check;
                                                           # R-REFACTOR-20261016-B02-CONVENTIONS (2)); production 'mid-hour' = LST + 0.5 h,
                                                           # ops/p3s2_conform.py:187-189 (the parity file)
+    DEEP_ELEV_FUNCTION = 'exact-altaz'                    # the floor's elevation at 'frame-mid': astropy AltAz at the frame's mid-time
+                                                          # (core/astrometry.elevation_exact_deg); 'formula' = the spherical formula at
+                                                          # the apparent LST (the search's floor before 2026-12-19; production, the
+                                                          # parity file). The table band key stays on the formula (removal_rules.
+                                                          # deep_band_elevation). Kept as PROVENANCE: the step hands it to the
+                                                          # engine (EXOPIPE3_DEEP_ELEV_FUNCTION; unset or unknown refuses there);
+                                                          # the unit record (b02_conventions) keeps it as provenance only (no code
+                                                          # reads it); the conform stage.json records it and the conformant_catalog
+                                                          # content test re-judges at the recorded function ('formula' only
+                                                          # re-judges records made under it)
     DEEP_TABLE_NOISE_SNR_FLOOR = 5.0                      # |S/N| of a gate-ledger row the in-search table noise takes (removal_rules.
                                                           # table_noise_rms); ops/p3s3_curve_derive.py:94 (--floor), the installed deep
                                                           # singles tables' derivations (deep_tables_elev_20261006/derive.sh --floor 5;
@@ -228,6 +239,21 @@ class catalog_conform(_Section):
         ('P3S5', 'VD_08h_2025-01-07_18MHz_0026', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
         ('P3S5', 'ID_18h_2025-04-22_23MHz_0102', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
         ('P3S5', 'ID_18h_2025-05-01_23MHz_0119', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'))
+    # More entries of the same form, kept in committed CSV files (columns run,key,ruling; the path relative to
+    # exopipe/phase3/config), each pinned by its sha256: a file that differs refuses every switch (served_removals.entries).
+    # approvals/elevation_exact_20261219.csv - Run_P3S5, R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED
+    # (Gregg 2026-12-19: "I approved all your recommendations re the sources removed and added."): the 255 served deep V
+    # catalog rows (master_catalog.csv / selected_all.csv) below the 25 deg floor at the exact elevation of their frame's
+    # mid-time, and the 8 served V sources every served member of which is among them (4 of the 8 are also among the 180
+    # sources of the noise-statistic decision that stay unapproved; the coordinator's decision 2026-12-19: they are
+    # elevation removals). Generated read-only from Run_P3S5 as served on 2026-12-19. The 180 get no entry.
+    APPROVED_SERVED_REMOVALS_FILES = (
+        ('approvals/elevation_exact_20261219.csv', '24291d468cb391cd74e99051b1b198310218f88a27d257d377c99572402037cf'),)
+    # a ruling whose entries approve only the removals ONE rule makes: {ruling ID: the rule}. An entry under it passes the
+    # gate only when the new version's record gives that rule as the removal's reason (served_removals.reason_failures:
+    # the deep judge-again's first rule, conform_check.JUDGE_AGAIN_ORDER) - for a source key, the reason of every served
+    # member it lost, none kept - so a removal by another rule (a table removal) never passes under it.
+    APPROVALS_REASON_CHECKED = {'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED': 'elevation'}
     RULED = {'MODE': 'R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32',
              'DEEP_ELEV_FLOOR_DEG': 'R-DEEP-SERVE-ELEVGATE-FLOOR25-INSEARCH-ELEV',
              'JUPITER_TRACK_RADIUS_DEG': 'R-JUPITER-TRACK-VETO-IMPLEMENTED-IN-THE-CONFORMANCE-STAGE-BOTH-TIERS',
@@ -235,6 +261,7 @@ class catalog_conform(_Section):
              'PULSAR_ASSOC_K': 'R-ASSOCIATION-RADIUS-QUADRATURE', 'TABLE_XM_EXEMPT': 'R-TABLE-EXEMPTION-PULSARS-ONLY',
              'DEEP_ELEV_EPOCH': ('R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32',   # B-02 (a); the convention
                                  'R-REFACTOR-20261016-B02-CONVENTIONS'),                        # under the 2026-10-16 delegation
+             'DEEP_ELEV_FUNCTION': 'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED',
              'DEEP_TABLE_NOISE_SNR_FLOOR': 'R-REFACTOR-20261016-B02-CONVENTIONS',          # decision (3): the table applied with
              'DEEP_TABLE_NOISE_ELEV_FLOOR_DEG': 'R-REFACTOR-20261016-B02-CONVENTIONS',     # the inputs it was derived with
              'CONFORM_AXIS_UNDER_RULE': 'R-REFACTOR-20261104-AXIS-RULE-ALONE-FULLBAND-SIZE-OFF-FROM-PULSARS',   # (its comment)

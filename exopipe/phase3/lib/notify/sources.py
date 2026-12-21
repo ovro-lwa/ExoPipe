@@ -12,6 +12,9 @@ detection itself passes
   - the page's bright-source filter at the allowed mean sky loss of config notify;
 and its candidate is not credibly matched to a known pulsar. One row per candidate, tier and Stokes: the hour's most
 significant passing detection. <run>/master_catalog.csv gives the formal S/N (`global_snr`) where the tier records one.
+The listed row's elevation is the one its tier's elevation FLOOR judged, at the floor's own time and position
+(set_floor_elevations; the review of 2026-12-19: a reader takes the column for the floor's value); the elevation filter
+above stays the page's own value.
 
 Targets - the served forced-photometry event lists (config notify.FORCED_RUN: events at or above each sample's detection
 threshold, each with its association verdict from the astrometry module), under the same value filters, and the
@@ -127,6 +130,86 @@ def _xm(s):
     return m.group('sample'), m.group('name').strip(), pct, pch, amb
 
 
+_FRAME_TIMES = {}        # {(<deep run>/frame_times.csv, mtime, size): {(Stokes, LST, band, night): (DATE-OBS, DATE-END)}}
+WINDOW_TIMES = None      # tests: times(lst, night, band, Stokes, k) in place of the window stack images' header read
+
+
+def _frame_times(run):
+    """A deep run's frame_times.csv (the frames' DATE-OBS / DATE-END, the times its floor is judged at; the
+    conformant_catalog content test reads the same file), or None without one."""
+    p = os.path.join(run, 'frame_times.csv')
+    try:
+        st = os.stat(p)
+    except OSError:
+        return None
+    key = (p, st.st_mtime, st.st_size)
+    if key not in _FRAME_TIMES:
+        _FRAME_TIMES[key] = {(r['stokes'], r['lst'], r['band'], r['date']): (r['date_obs'], r['date_end']) for r in _rows(p)}
+    return _FRAME_TIMES[key]
+
+
+def floor_position(tier, r):
+    """(RA, Dec) deg at which the tier's elevation floor judged a master_catalog.csv row: deep - the peak pixel's
+    (peak_ra, peak_dec) once fitted, else (ra, dec), as the conformance and its content test (lib/catalog/tests.
+    conformance_record); 10-minute - (ra, dec), the fitted position the fitted floor judges (tier_sublst.
+    elevation_floor_fitted). None in place of a value the row does not have."""
+    if tier == 'deep' and _f(r.get('peak_ra')) is not None and _f(r.get('peak_dec')) is not None:
+        return _f(r['peak_ra']), _f(r['peak_dec'])
+    return _f(r.get('ra')), _f(r.get('dec'))
+
+
+def set_floor_elevations(rows, lst):
+    """Sets 'elevation_deg' of each listed row (sources.collect's, with its '_floor': tier, run, the position its floor
+    judged, its date) to the elevation its tier's elevation FLOOR judged - the same function at the same time and position
+    (the review of 2026-12-19: the email's column is read as the floor's value):
+      deep       removal_rules.deep_elevation under catalog_conform.DEEP_ELEV_EPOCH / DEEP_ELEV_FUNCTION (exact AltAz at the
+                 frame's mid-time), the frame's times from the run's frame_times.csv;
+      10-minute  tier_sublst.window_exact_elevations (exact AltAz at the window's mid-time, from its stack image's header).
+    A row whose position, time or tier floor is missing keeps None - the column shows no value, never another elevation -
+    and is named in the returned limit sentences."""
+    from exopipe.phase3.lib.search import removal_rules as RR
+    lost = {}
+
+    def miss(r, why):
+        r['elevation_deg'] = None
+        lost.setdefault((r['tier'], r['stokes'], why), []).append(r.get('link_text'))
+
+    tenmin = []
+    for r in rows:
+        tier, run, pos, date = r.get('_floor') or (r.get('tier'), None, None, '')
+        if pos is None or None in pos:
+            miss(r, 'no position: its detection is not in the run\'s master_catalog.csv with RA and Dec')
+        elif tier == 'deep':
+            ft = _frame_times(run)
+            t = ft.get((r['stokes'], lst, r['band'], date[:10])) if ft else None
+            try:
+                r['elevation_deg'] = float(RR.deep_elevation(lst, pos[0], pos[1], frame_time=t)[0])
+            except Exception as e:                  # noqa: BLE001 - no frame time (frame-mid refuses), a time outside the table
+                miss(r, f'no floor elevation ({type(e).__name__}: {e}); frame times: {os.path.join(run, "frame_times.csv")}')
+        elif tier == '10-minute':
+            tenmin.append((r, pos, date))
+        else:
+            miss(r, f'no elevation floor of tier {tier!r} is known here')
+    if tenmin:
+        try:
+            import numpy as np
+            from exopipe.phase3.core.env import legacy_root
+            from exopipe.phase3.lib.catalog import tier_sublst as TS
+            ops = legacy_root('exopipe_ops') if WINDOW_TIMES is None else None
+            el, _no_time = TS.window_exact_elevations(ops, [(lst, date, r['band'], r['stokes'], pos[0], pos[1])
+                                                            for r, pos, date in tenmin], times=WINDOW_TIMES)
+            for (r, _pos, _date), e in zip(tenmin, el):
+                if np.isfinite(e):
+                    r['elevation_deg'] = float(e)
+                else:
+                    miss(r, 'no window time: its window stack image or its DATE-OBS / DATE-END is missing')
+        except Exception as e:                      # noqa: BLE001 - said, not guessed
+            for r, _pos, _date in tenmin:
+                miss(r, f'the window times cannot be read ({type(e).__name__}: {e})')
+    return [f'{tier} Stokes {st}: the Elevation column is empty for {len(ids)} listed candidate(s), e.g. {ids[:3]} - {why}'
+            for (tier, st, why), ids in lost.items()]
+
+
 def collect(item, CFG):
     """Everything the block needs for one hour: (transient rows sorted by significance, per-page counts, target rows from
     the catalogs' cross-match, limits, {'images': per page (count at the percentile breakpoint, {epoch image: count}),
@@ -170,7 +253,7 @@ def collect(item, CFG):
         # each epoch image as the page counts it (Stokes V: the search's recorded n_v_epoch of the image; Stokes I: the
         # table's Stokes I rows of the band and night), for the forced-photometry events of the same images. The table is
         # streamed and only the hour's lines are parsed.
-        formal, count = {}, {}
+        formal, count, posn = {}, {}, {}           # posn: cand_id -> the position the tier's floor judged
         mc = os.path.join(p['run'], 'master_catalog.csv')
         if not os.path.exists(mc):
             count = None
@@ -182,6 +265,7 @@ def collect(item, CFG):
                     continue
                 if 'global_snr' in r:
                     formal[r['cand_id']] = _f(r.get('global_snr'))
+                posn[r['cand_id']] = floor_position(tier, r)
                 if stokes == 'V':
                     if _f(r.get('n_v_epoch')) is not None:
                         count[(r.get('band'), r.get('date'))] = _f(r.get('n_v_epoch'))
@@ -234,7 +318,8 @@ def collect(item, CFG):
                 best[sid] = {'tier': tier, 'band': band, 'stokes': stokes, '_abs': abs(snr), 'time_utc': when,
                              'ra_deg': ra if ra is not None else _f(d.get('ra')),
                              'dec_deg': dec if dec is not None else _f(d.get('dec')),
-                             'gal_lat_deg': m.get('glat'), 'elevation_deg': m.get('elev'),
+                             'gal_lat_deg': m.get('glat'), 'elevation_deg': None,
+                             '_floor': (tier, p['run'], posn.get(d.get('cand_id')), str(d.get('date') or '')),
                              'snr_formal': formal.get(d.get('cand_id')), 'snr_local': snr, 'cls': cls,
                              'link': url, 'link_text': sid}
         for sid, b in best.items():
@@ -297,7 +382,8 @@ def transients(item, CFG, top_n):
         for i, r in enumerate(sel):
             r['rank'] = i + 1
         parts.append((st, at_least_deep(sel, top_n, CFG.notify.DEEP_MIN_FRACTION), len(sel)))
-    return parts, len(rows), per_tier, list(limits)
+    limits = list(limits) + set_floor_elevations([r for _st, chosen, _n in parts for r in chosen], item.split('_', 1)[0])
+    return parts, len(rows), per_tier, limits
 
 
 def targets(item, CFG):

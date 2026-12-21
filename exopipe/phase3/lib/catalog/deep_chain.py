@@ -62,6 +62,7 @@ LIVE_KEYS = {
                 'DEEP_ASSOC_WORKERS', 'DEEP_LOG', 'DEEP_PYTHON', 'PARENTS_COMMAND', 'BINDING_CHECK', 'FORCED_STEP'),
     'catalog_merge': ('HARVEST_STOKES', 'HARVEST_SSH_SLEEP_S', 'HARVEST_DEST_ROOT', 'UNHARVESTED', 'TEST_BACKING_KEYS'),
     'catalog_conform': ('SIZE_STEP', 'TABLE_ELEV', 'MODE', 'DEEP_ELEV_EPOCH',   # MODE, DEEP_ELEV_EPOCH: B-02 steps 2 and 4 (the
+                        'DEEP_ELEV_FUNCTION',                                   # (and the floor's function, 2026-12-19)
                         'CONFORM_AXIS_UNDER_RULE'),                             # check judges with the epoch; 'remove' must name
                                                                                 # production's, first_unit_gates); the axis step on
                                                                                 # attempts under the size / axis rule (size_rule)
@@ -1202,7 +1203,8 @@ class DeepRun:
                     u.refuse(f'{other} - REFUSING')
                 u.meta['judged_again'] = self.copy(u, jp, d)
             self.write_stage_json(d, merge_copy=merge_copy, parent_dir=par, mode=mode,
-                                  elev_epoch=c.catalog_conform.DEEP_ELEV_EPOCH if mode == 'check' else 'mid-hour')
+                                  elev_epoch=c.catalog_conform.DEEP_ELEV_EPOCH if mode == 'check' else 'mid-hour',
+                                  elev_function=c.catalog_conform.DEEP_ELEV_FUNCTION if mode == 'check' else 'formula')
             self.out(u, os.path.join(d, 'master_catalog.csv'), 'conformant_catalog', merge_copy=merge_copy,
                      **({CC.PULSAR_RECORD: pc[CC.PULSAR_RECORD]} if mode == 'check' else {}))   # the copy the check read
             for name in ('frame_times.csv', 'frame_beam_ratio.csv', 'frame_beam_bmaj.csv'):   # bmaj: D8, ops 283a513

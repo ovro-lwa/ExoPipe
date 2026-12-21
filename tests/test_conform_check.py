@@ -1972,6 +1972,72 @@ def test_pulsar_stage_adopted_in_place():
     shutil.rmtree(ADOPT, ignore_errors=True)
 
 
+def test_conformant_floor_at_the_recorded_function():
+    """The conformant_catalog content test (lib/catalog/tests.conformance_record) judges the deep floor with the function the
+    stage recorded (stage.json elev_function, which deep_chain writes as catalog_conform.DEEP_ELEV_FUNCTION in check mode; no
+    record = the formula, every stage before 2026-12-19): a conformant row below 25 deg by the formula and above it exactly
+    (the T3 position of tests/test_elevation_exact.py) passes under 'exact-altaz' and fails under 'formula' or no record; a
+    row below exactly and above by the formula, the reverse. R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED."""
+    from exopipe.phase3.core import exclusions
+    from exopipe.phase3.lib.catalog import tests as CT
+    ex = exclusions.for_tier('deep')
+    cases = (('formula below, exact above', 337.0458174937502, 53.86702193440409, '2025-01-17',
+              ('2025-01-17T04:37:00', '2025-01-17T05:37:00.000'), {'exact-altaz': True, 'formula': False, None: False}),
+             ('exact below, formula above', 227.16339993972792, 35.70933014679157, '2025-01-18',
+              ('2025-01-18T09:05:00', '2025-01-18T10:05:00.000'), {'exact-altaz': False, 'formula': True, None: True}))
+    cols = ['cand_id', 'lst', 'date', 'band', 'stokes', 'ra', 'dec', 'peak_ra', 'peak_dec', 'fp_prediction']
+    for what, ra, dec, night, ft, want in cases:
+        band = next(b for b in ('41MHz', '46MHz', '50MHz', '55MHz', '59MHz') if not ex.is_excluded('05h', b, night))
+        row = dict(cand_id=f'ID_05h_{night}_{band}_0001', lst='05h', date=night, band=band, stokes='I', ra=ra, dec=dec,
+                   peak_ra='', peak_dec='', fp_prediction='')
+        for fn, passes in want.items():
+            d = os.path.join(T, 'conformant_floor', f'{night}_{fn}')
+            os.makedirs(d, exist_ok=True)
+            wcsv(os.path.join(d, 'master_catalog.csv'), cols, [row])
+            wcsv(os.path.join(d, 'master_catalog_asrun.csv'), cols, [row])
+            wcsv(os.path.join(d, 'master_catalog_removed.csv'), cols + ['removal_reason'], [])
+            wcsv(os.path.join(d, 'frame_times.csv'), ['stokes', 'lst', 'band', 'date', 'date_obs', 'date_end'],
+                 [dict(stokes='I', lst='05h', band=band, date=night, date_obs=ft[0], date_end=ft[1])])
+            stage = dict(elev_epoch='frame-mid', **({'elev_function': fn} if fn else {}))
+            with open(os.path.join(d, 'stage.json'), 'w') as fh:
+                json.dump(stage, fh)
+            cr = CT.conformance_record(os.path.join(d, 'master_catalog.csv'))
+            check(f"conformant_catalog at the recorded function: {what}, stage.json elev_function {fn!r}: "
+                  f"{'passes' if passes else 'fails (below the deep floor)'}",
+                  cr[0] == passes and (passes or 'below the deep floor' in str(cr[2])), cr)
+
+
+def test_pulsar_undecided():
+    """An adopted night's final whose table note names a pulsar today, with no recorded table decision in its overlay - one
+    the overlay's prefilter put below its elevation floor (an overlay prefiltered with the formula; reproduction.json
+    pulsar_decisions.prefiltered) and today's floor keeps (design 2026-12-19, section 3) - REFUSES the check (a 'record'
+    finding 'pulsar' naming the prefilter's reason): the pulsar stage never judged it, and the table alone does not decide it
+    (before, the judge-again removed it by the table). The same final with its recorded decision: no such finding
+    (test_pulsar_stage_adopted_in_place)."""
+    import source_localization as LOC
+    for name, pre in (('psr_undecided_elev', 'elevation'), ('psr_undecided_none', None)):
+        r, px = psr_run_adopted(name, 0.0)
+        a = r.att['V']
+        ov = os.path.join(ADOPT, os.path.basename(a.A))
+        tp = os.path.join(ov, 'transients', f'Run_{LABEL}', RR.TABLE_PULSAR)
+        rows = [x for x in CC._rows(tp) if x['date'] != NIGHTS[2]]
+        wcsv(tp, RR.TABLE_PULSAR_COLS, rows)
+        rep = {'comparisons': 'test fixture', 'pulsar_decisions': {'prefiltered': [[NIGHTS[2], px[0], px[1], pre]] if pre else []}}
+        with open(os.path.join(ov, RR.REPRODUCTION_RECORD), 'w') as fh:
+            json.dump(rep, fh)
+        seal(ov, a.A, {'V': list(NIGHTS)})
+        _stage(r, LOC)
+        okc, f, _res = _check(r)
+        words = [x['words'] for x in CC._rows(os.path.join(r.U, CC.CHECK_REPORT))
+                 if (x['direction'], x['rule']) == ('record', 'pulsar')] if not okc else []
+        want = f"prefiltered as {pre!r}" if pre else 'not prefiltered'
+        check(f"the check: an adopted night's final with a pulsar table note and no recorded decision ({want}) - refused, "
+              f"a 'record' finding 'pulsar' at its night and pixel naming the prefilter",
+              not okc and len(words) == 1 and want in words[0] and 'never judged it' in words[0]
+              and 'DEEP_ELEV_FUNCTION' in words[0], (okc, sorted(f), words))
+        shutil.rmtree(ADOPT, ignore_errors=True)
+
+
 def test_chain_pieces():
     from exopipe.phase3.lib.catalog import deep_chain as D
     d = os.path.join(T, 'merged')
@@ -2278,6 +2344,8 @@ def main():
         test_served_state()
         test_judge_again_served()
         test_pulsar_stage_adopted_in_place()
+        test_conformant_floor_at_the_recorded_function()
+        test_pulsar_undecided()
         test_chain_pieces()
     finally:
         CC._deps, CC.cell_base, RR.pulsar_positions, CFG.search_run.ADOPT_ROOT = keep

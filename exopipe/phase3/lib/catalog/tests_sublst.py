@@ -125,10 +125,12 @@ def tier_rules_recomputed(path, **ctx):
                or not TR.flux_scale_failed(r['lst'], r['date'][:10], r['band'])]
         return not bad, len(rows), f'{len(rows)} removed by tier rule 4, {len(bad)} not satisfying it' + (
             f' e.g. {bad[:3]}' if bad else '')
-    if base == 'master_catalog_elevation_floor.csv':
+    from exopipe.phase3.lib.catalog.tier_sublst import window_exact_elevations as WE   # the floor's own elevation (exact,
+    if base == 'master_catalog_elevation_floor.csv':                                       # the window's own mid-time)
         bad = []
-        for r in rows:
-            e = float(G.window_elevation(r['lst'], r['date'], float(r['ra']), float(r['dec'])))
+        els = WE(ops, [(r['lst'], r['date'], r['band'], r['stokes'], r['ra'], r['dec']) for r in rows])[0]
+        for r, e in zip(rows, els):
+            e = float(e)
             if not (np.isfinite(e) and e < floor) or abs(round(e, 2) - float(r['window_elevation_deg'])) > 0.011:
                 bad.append(r['cand_id'])
         return not bad, len(rows), f'{len(rows)} removed below {floor} deg, {len(bad)} not below it / wrong value' + (
@@ -137,8 +139,10 @@ def tier_rules_recomputed(path, **ctx):
         lhdr, lrows = _list_rows(path)          # the catalogue repeats column names after the fit: last occurrence, as the stage
         ix = {c: i for i, c in enumerate(lhdr)}
         bad = []
-        for r in lrows:
-            e = float(G.window_elevation(r[ix['lst']], r[ix['date']], float(r[ix['ra']]), float(r[ix['dec']])))
+        els = WE(ops, [(r[ix['lst']], r[ix['date']], r[ix['band']], r[ix['stokes']], r[ix['ra']], r[ix['dec']])
+                       for r in lrows])[0]
+        for r, e in zip(lrows, els):
+            e = float(e)
             if not (np.isfinite(e) and e < floor) or r[ix['window_elevation_deg']] != '%.2f' % e:
                 bad.append(r[ix['cand_id']])
         return not bad, len(lrows), f'{len(lrows)} removed below {floor} deg at their fitted positions, {len(bad)} not ' \
@@ -162,14 +166,15 @@ def tier_rules_recomputed(path, **ctx):
         b3 = b4 = be = 0
         ex = []
         rac, decc = ('peak_ra', 'peak_dec') if 'peak_ra' in hdr else ('ra', 'dec')
-        for r in rows:
+        els = WE(ops, [(r['lst'], r['date'], r['band'], r['stokes'], r[rac], r[decc]) for r in rows])[0]
+        for r, e in zip(rows, els):
             if TR.deep_search_refused(r['lst'], r['date'][:10], r['band'], r['stokes']):
                 b3 += 1
                 ex.append(r['cand_id'])
             if TR.flux_scale_failed(r['lst'], r['date'][:10], r['band']):
                 b4 += 1
                 ex.append(r['cand_id'])
-            e = float(G.window_elevation(r['lst'], r['date'], float(r[rac]), float(r[decc])))
+            e = float(e)
             if not (np.isfinite(e) and e >= floor):
                 be += 1
                 ex.append(r['cand_id'])
@@ -413,11 +418,13 @@ def sublst_fitted_positions(path, **ctx):
                 or any(r.get(c) for c in blank):
             bad.append(r['cand_id'])
     import numpy as np
-    _legacy('exopipe_ops')
+    ops = _legacy('exopipe_ops')
     import gate_inputs as G
+    from exopipe.phase3.lib.catalog.tier_sublst import window_exact_elevations as WE   # the floor's own elevation
     low = []
-    for r in rows:
-        e = float(G.window_elevation(r['lst'], r['date'], float(r['ra']), float(r['dec'])))
+    els = WE(ops, [(r['lst'], r['date'], r['band'], r['stokes'], r['ra'], r['dec']) for r in rows])[0]
+    for r, e in zip(rows, els):
+        e = float(e)
         if not (np.isfinite(e) and e >= G.TENMIN_ELEV_FLOOR_DEG):
             low.append(r['cand_id'])
     return not bad and not low, len(rows), f'{len(rows)} rows {kinds}; {len(bad)} failing F3/blank' + (

@@ -433,7 +433,8 @@ def switch_stage(run, plan, state):
             # the served-removals gate (OPTB_CATALOG_PLAN 2c): a served row or source the snapshot no longer serves
             # refuses the seal unless catalog_conform.APPROVED_SERVED_REMOVALS names it
             cur = versions.served(plan.U)
-            removals = SR.gate(plan.U, cur.run if cur else None, _C().APPROVED_SERVED_REMOVALS, plan.label)
+            removals = SR.gate(plan.U, cur.run if cur else None, SR.entries(_C()), plan.label,
+                               checked=SR.reason_checked(_C()))
             rec = versions.seal(v, required=SB.seal_required(plan, state, v.run),
                                 checks=[('page_index_current', SB.index_check), ('served_removals_approved', removals)],
                                 note=_note(u), forbid=[versions.work_path(plan.U)])
@@ -602,15 +603,22 @@ def removals_describe(U, label):
     checked (served_removals.approvals)."""
     cur, W = versions.served(U), versions.work_path(U)
     try:
-        approved = SR.approvals(_C().APPROVED_SERVED_REMOVALS, label)
+        ent = SR.entries(_C())
+        approved = SR.approvals(ent, label)
         st = SR.served_state(U, cur.run if cur else None)
         if st is None:
             return [f'  served removals: not compared ({U} does not exist: a first publish)']
         if not os.path.isdir(W):
             return [f'  served removals: not compared (no work directory {W})']
-        res = SR.assess(st, SR.read_state(W, derive=True), approved)
+        new = SR.read_state(W, derive=True)
+        res = SR.assess(st, new, approved)
+        bad = SR.reason_failures(res, approved, new, W, SR.reason_checked(_C()))
     except Refusal as e:
         return [f'  served removals: WOULD REFUSE THE SWITCH - {e}']
+    if bad:
+        return [f'  served removals of the work directory {W}: WOULD REFUSE THE SWITCH - {len(bad)} approvals under a '
+                f'reason-checked ruling (catalog_conform.APPROVALS_REASON_CHECKED) whose loss that rule did not make'] + \
+            ['  ' + x for x in bad] + ['  ' + x for x in SR.report(res, approved, SR.approvals_elsewhere(ent, label))]
     rows, srcs, qs = SR.unapproved(res, approved)
     stale = res['stale']
     head = (f'  served removals of the work directory {W} (its main catalogs, multiples views and their queues as the '
@@ -619,8 +627,7 @@ def removals_describe(U, label):
                f'without an approved entry, {len(stale)} stale or mistyped approvals '
                f'(catalog_conform.APPROVED_SERVED_REMOVALS of run {SR.run_label(label)})'
                if SR.refuses(res, approved) else 'the switch would pass'))
-    return [head] + ['  ' + x for x in SR.report(res, approved,
-                                                 SR.approvals_elsewhere(_C().APPROVED_SERVED_REMOVALS, label))]
+    return [head] + ['  ' + x for x in SR.report(res, approved, SR.approvals_elsewhere(ent, label))]
 
 
 def describe(plan, stages, args):
