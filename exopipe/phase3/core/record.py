@@ -506,50 +506,82 @@ def git_commit(path):
         return 'unknown'
 
 
-def _tree_problem(root):
-    """Why the code tree ``root`` names no commit of its own ('' = it does): `git -C root rev-parse --show-toplevel --short
-    HEAD` (phase2_config._resolve_gittag's 10 s timeout) must succeed, give a hex commit, and give ``root`` itself as the top
-    of the checkout - a tree inside another repository (an export or a copy under exopipe_ops) would get that repository's
-    commit, which does not identify the code."""
+# The tags of the code trees a step runs, exported by check_code_identity for every descendant: {real path of the tree: its
+# `git rev-parse --short HEAD`}. A child whose own resolution failed (production's phase2_config keeps 'clv15' when its 10 s
+# `git rev-parse` times out under Lustre load: the 10h 2026-12-08 55 MHz V stack child, 2026-12-20) takes its tree's tag from
+# here, under GITTAG_FALLBACK 'refuse' only, and only when it is the commit that tree's HEAD names, read from the .git files
+# (core/parity_sitecustomize/sitecustomize.py _gt_step_tag; the name is kept equal there by tests/test_b30_child_no_fork.py).
+GITTAG_TREES_ENV = 'EXOPIPE3_GITTAG_TREES'
+GIT_TIMEOUT_S = 60          # per attempt of tree_tag's `git rev-parse` (production's own resolution allows 10 s)
+GIT_ATTEMPTS = 3            # attempts when git did not answer (a timeout, a fork that failed); an answer is never retried
+GIT_RETRY_PAUSE_S = 5
+
+
+def tree_tag(root):
+    """(tag, '') when the code tree ``root`` names a commit of its own - tag = `git rev-parse --short HEAD` there, byte for
+    byte what production's phase2_config._resolve_gittag stamps in that tree - else ('', why not): `git -C root rev-parse
+    --show-toplevel --short HEAD` must succeed, give a hex commit, and give ``root`` itself as the top of the checkout - a
+    tree inside another repository (an export or a copy under exopipe_ops) would get that repository's commit, which does
+    not identify the code. A git that does not answer (GIT_TIMEOUT_S, or a fork that fails) is asked again, GIT_ATTEMPTS in
+    all; an answer, a refusal included, is final."""
     import re
     import subprocess
-    try:
-        r = subprocess.run(['git', '-C', root, 'rev-parse', '--show-toplevel', '--short', 'HEAD'], capture_output=True,
-                           text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError) as e:
-        return f'git rev-parse failed ({e})'
+    for attempt in range(1, GIT_ATTEMPTS + 1):
+        try:
+            r = subprocess.run(['git', '-C', root, 'rev-parse', '--show-toplevel', '--short', 'HEAD'], capture_output=True,
+                               text=True, timeout=GIT_TIMEOUT_S)
+            break
+        except (OSError, subprocess.SubprocessError) as e:
+            if attempt == GIT_ATTEMPTS:
+                return '', f'git rev-parse failed ({e}; {GIT_ATTEMPTS} attempts)'
+            time.sleep(GIT_RETRY_PAUSE_S)
     if r.returncode != 0:
-        return f'git rev-parse failed ({(r.stderr.strip().splitlines() or ["exit %d" % r.returncode])[0][:200]})'
+        return '', f'git rev-parse failed ({(r.stderr.strip().splitlines() or ["exit %d" % r.returncode])[0][:200]})'
     lines = r.stdout.strip().splitlines()
     if len(lines) != 2 or not re.match(r'^[0-9a-f]{7,40}$', lines[1].strip()):
-        return f'git rev-parse gave no commit ({r.stdout.strip()[:200]!r})'
+        return '', f'git rev-parse gave no commit ({r.stdout.strip()[:200]!r})'
     if os.path.realpath(lines[0].strip()) != os.path.realpath(root):
-        return f'not a checkout of its own: inside the git repository {lines[0].strip()}'
-    return ''
+        return '', f'not a checkout of its own: inside the git repository {lines[0].strip()}'
+    return lines[1].strip(), ''
 
 
-def code_identity_problems():
-    """The code trees a step runs whose commit cannot be read ([] = every one names its commit): this package - the GITTAG
-    this process stamps (phase2_config.PIPELINE_GITTAG; its static fallback 'clv15' when `git rev-parse` fails) and its
-    tree's own checkout - and each site LEGACY_CODE_ROOTS tree that exists (production modules run in place stamp GITTAG
-    from their own tree). Causes: not a git checkout (an export, or a copy inside another repository), or git refuses the
-    tree for this user - 'detected dubious ownership' when user pipeline runs a tree owned by gh (git >= 2.35.2): a
-    safe.directory entry in that user's git config, or the tree owned by that user."""
+def _tree_problem(root):
+    """Why the code tree ``root`` names no commit of its own ('' = it does; tree_tag)."""
+    return tree_tag(root)[1]
+
+
+def code_identity():
+    """(problems, tags). problems: the code trees a step runs whose commit cannot be read ([] = every one names its commit):
+    this package - the GITTAG this process stamps (phase2_config.PIPELINE_GITTAG; its static fallback 'clv15' when `git
+    rev-parse` fails) and its tree's own checkout - and each site LEGACY_CODE_ROOTS tree that exists (production modules run
+    in place stamp GITTAG from their own tree). Causes: not a git checkout (an export, or a copy inside another repository),
+    or git refuses the tree for this user - 'detected dubious ownership' when user pipeline runs a tree owned by gh (git >=
+    2.35.2): a safe.directory entry in that user's git config, or the tree owned by that user. tags: {real path: tag} of
+    each of these trees that names its commit (tree_tag)."""
     import re
     from exopipe.common import phase2_config
     from exopipe.phase3.config import CFG
-    out = []
+    out, tags = [], {}
     g = str(phase2_config.PIPELINE_GITTAG)
     pkg = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(phase2_config.__file__))))
-    why = _tree_problem(pkg)
+    tag, why = tree_tag(pkg)
     if why or not re.match(r'^[0-9a-f]{7,40}$', g):
         out.append(f'{pkg}: GITTAG would be {g!r}' + (f'; {why}' if why else ''))
+    if not why:
+        tags[os.path.realpath(pkg)] = tag
     for root in CFG.site.LEGACY_CODE_ROOTS:
         if os.path.isdir(root):
-            why = _tree_problem(root)
+            tag, why = tree_tag(root)
             if why:
                 out.append(f'{root}: {why}')
-    return out
+            else:
+                tags[os.path.realpath(root)] = tag
+    return out, tags
+
+
+def code_identity_problems():
+    """The problems of code_identity()."""
+    return code_identity()[0]
 
 
 def check_code_identity():
@@ -557,9 +589,16 @@ def check_code_identity():
     - no unit started, no product written; the run summary records the refusal. The step refuses (under 'fallback',
     production's behavior, it is counted once) when code_identity_problems() is not empty. Once per process because the
     code identity is fixed at import; a check at each header write would refuse after the product's pixels were on disk.
-    Not covered: a child process (core.legacy.run, a spawned worker) resolves GITTAG again through production's
-    phase2_config, whose 10 s timeout still falls back to 'clv15' silently on a transient stall (plan/CUTOVER_READINESS.md)."""
-    bad = code_identity_problems()
+    A child process (core.legacy.run, a spawned worker) resolves GITTAG again through production's phase2_config, whose 10 s
+    timeout falls back to 'clv15' on a transient stall; the child's check (core/parity_sitecustomize/sitecustomize.py)
+    refuses that value, unless this process resolved the tag of the child's code tree here: the tags of every tree that
+    names its commit go to every descendant in GITTAG_TREES_ENV (replacing any this process inherited), and the child takes
+    its tree's tag only when it is the commit that tree's HEAD names."""
+    bad, tags = code_identity()
+    if tags:
+        os.environ[GITTAG_TREES_ENV] = json.dumps(tags, sort_keys=True)
+    else:
+        os.environ.pop(GITTAG_TREES_ENV, None)
     if bad:
         from exopipe.phase3.core import fallback
         fallback.site('fallbacks.GITTAG_FALLBACK', 'code tree(s) whose commit cannot be read, so products would carry no '
