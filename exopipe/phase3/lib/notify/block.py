@@ -166,7 +166,10 @@ def filter_sentence(name, c):
     """One page's counts: the hour's detections of listed candidates that pass each filter, and all of them."""
     b = c['bright']
     return (f'<li>{esc(name)}: {c["served"]} detections of {c["candidates"]} listed candidates in this hour. Passing S/N: '
-            f'{c["snr"]}; elevation: {c["elev"]}; count in the epoch image (at most {num(c["n_max"], "g")}): {c["nve"]}; '
+            f'{c["snr"]}; elevation: {c["elev"]}'
+            + (f' ({c["elev_page"]} of the {c["served"]} detections have no floor elevation and are judged on the page\'s '
+               f'value at the middle of the LST hour)' if c.get('elev_page') else '')
+            + f'; count in the epoch image (at most {num(c["n_max"], "g")}): {c["nve"]}; '
             f'size: {c["size"]}; axis ratio: {c["axis"]}; the page\'s default filters: {c["defaults"]}; the bright-source '
             f'filter: {c["bright_pass"]} (mean sky loss {100 * b["mean_sky_loss"]:.1f}% over {b["bands"]} searched bands; it '
             f'removes {b["candidates_removed"]} of the page\'s {b["listed"]} listed candidates; '
@@ -207,7 +210,8 @@ def build(item, chain_text, limits, targets, target_note, transients, n_pass, pe
                f'filter)</h4>')
     if cfg is not None:
         out.append(f'<p>Listed: a detection of this hour with |S/N| above {cfg.SNR_MIN:g}, elevation above '
-                   f'{cfg.ELEVATION_MIN_DEG:g} deg at the middle of the LST hour, a count of detections of its Stokes in its '
+                   f'{cfg.ELEVATION_MIN_DEG:g} deg (the Elevation column\'s value, below), a count of detections of its '
+                   f'Stokes in its '
                    f'epoch image at or below the {cfg.N_EPOCH_MAX_PERCENTILE}th percentile of its page\'s slider, a fitted '
                    f'size below {cfg.SIZE_MAX_BEAMS:g} beams and a fitted axis ratio below {cfg.AXIS_RATIO_MAX:g}; passing '
                    f'its page\'s default filters; not removed by its page\'s bright-source filter at an allowed mean sky '
@@ -219,8 +223,10 @@ def build(item, chain_text, limits, targets, target_note, transients, n_pass, pe
                    f'One row per candidate, tier and Stokes: its most significant passing '
                    f'detection of the hour. S/N, local-empirical is the search\'s own local statistic; S/N, formal is given '
                    f'where the tier\'s table records one. Elevation is the value the tier\'s elevation floor judged, '
-                   f'at the floor\'s own time (deep: the frame\'s mid-time; 10-minute: the window\'s mid-time); the '
-                   f'elevation filter above uses the page\'s own value at the middle of the LST hour. Galactic latitude '
+                   f'at the floor\'s own time (deep: the frame\'s mid-time; 10-minute: the window\'s mid-time), and the '
+                   f'elevation filter above judges that value; a detection without one (no position in its run\'s '
+                   f'catalog, no frame or window time) is judged on its page\'s value at the middle of the LST hour, '
+                   f'counted below. Galactic latitude '
                    f'is in bold below {cfg.GAL_LAT_BOLD_DEG:g} deg from the plane.</p>')
     if per_tier:
         out.append('<ul>' + ''.join(filter_sentence(n, c) for n, c in per_tier.items()) + '</ul>')
