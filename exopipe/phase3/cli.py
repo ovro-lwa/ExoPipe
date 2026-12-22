@@ -568,6 +568,8 @@ _CHILD_KILL_S = 5.0           # s: then SIGKILL, and this long to end, before th
 _CHILD_POLL_S = 0.1           # s: between two looks at them (only the step's descendants are read)
 _PR_SET_CHILD_SUBREAPER = 36  # prctl(2) options (linux/prctl.h)
 _PR_GET_CHILD_SUBREAPER = 37
+_OWN_TREES = {}               # pid -> start time: processes this step forked that end their own descendants on SIGTERM (own_tree:
+#                               lib/search/deep_step's cell workers); _end_descendants leaves each with its whole tree
 
 
 def _block_sigterm_for_fork():
@@ -782,6 +784,25 @@ def _pool_workers():
     return {p.pid for p in list(getattr(proc, '_children', ())) if 'PoolWorker-' in (p.name or '') and p.pid}
 
 
+def own_tree(pid):
+    """Registers ``pid``, a process this step forked that runs under its own _sigterm_interrupts (lib/search/deep_step's
+    cell workers): the step's handler leaves it and its whole tree to that handler (_end_descendants), as it leaves a Pool
+    worker to its pool, and the code that forked it ends it (deep_step.run_cells_parallel). Keyed by its start time: a pid
+    taken again by another process is not covered."""
+    st = _proc_stat(pid)
+    if st is not None:
+        _OWN_TREES[pid] = st[3]
+
+
+def own_tree_end(pid=None):
+    """Drops ``pid`` (own_tree) once it has been joined; None drops every one (a forked worker's first act: its parent's
+    other workers are not its own)."""
+    if pid is None:
+        _OWN_TREES.clear()
+    else:
+        _OWN_TREES.pop(pid, None)
+
+
 def _how_ended(pid):
     """How the step's own child ``pid`` (ended, not yet reaped) ended, read without reaping it (WNOWAIT)."""
     try:
@@ -831,24 +852,33 @@ def _end_descendants(name, when):
     """Ends the descendants of the interrupted step's process (_sigterm_interrupts, "Descendants of an interrupted step"):
     they are found by descent (_descendants; every _CHILD_POLL_S), each gets SIGTERM (again after an exec) for _CHILD_TERM_S,
     then SIGKILL, and has _CHILD_KILL_S more to end; every signal is checked first (_signal_checked). The step's own Pool
-    workers are left to their pool; their descendants are not. The step's own children are not reaped here (how they ended is
-    read with WNOWAIT): their pids cannot be taken by another process before their last signal, and they stay for the code
+    workers are left to their pool; their descendants are not. A process registered with own_tree is left with its whole
+    tree: its own handler ends its descendants and records its unit. The step's own children are not reaped here (how they
+    ended is read with WNOWAIT): their pids cannot be taken by another process before their last signal, and they stay for the code
     that started them (a Popen) to reap. One stderr line names every descendant found alive and how it ended (``when``:
     before or after the rollbacks; one already ended when first found, such as an orphan's zombie the step has not reaped,
     is not named), the pool workers left, and any process still there after SIGKILL. Returns the pids of those."""
     import signal
     import time
     me, sid = os.getpid(), os.getsid(0)
-    seen, how, termed, killed, pool_left, alive = {}, {}, {}, set(), set(), set()
+    seen, how, termed, killed, pool_left, tree_left, alive = {}, {}, {}, set(), set(), set(), set()
     t_kill = time.monotonic() + _CHILD_TERM_S
     t_end = t_kill + _CHILD_KILL_S
     while True:
         pool = _pool_workers()
         cur = _descendants(me, sid)
+        trees = set()
+        for t, t0 in list(_OWN_TREES.items()):
+            if t in cur and cur[t][3] == t0:
+                tree_left.add(t)
+                trees.add(t)
+                trees.update(_descendants(t, sid))
         live = []
         for pid, st in cur.items():
             if pid in pool:
                 pool_left.add(pid)
+                continue
+            if pid in trees:
                 continue
             if pid not in seen or seen[pid][0] != st[3]:        # first found, or its pid now another descendant's
                 seen[pid] = [st[3], st[4], _exe(pid)]
@@ -871,10 +901,12 @@ def _end_descendants(name, when):
         for pid in live:
             _signal_checked(name, pid, signal.SIGTERM if now < t_kill else signal.SIGKILL, seen[pid], sid, termed, killed)
         time.sleep(_CHILD_POLL_S)
-    if alive or pool_left:
+    if alive or pool_left or tree_left:
         print(f"SIGTERM: exopipe3 {name}: the step's descendants, {when}: "
               + (', '.join(f'{pid} ({seen[pid][1]}: {how.get(pid, "still there")})' for pid in sorted(alive)) or 'none')
               + (f'; Pool workers left to their pool: {", ".join(map(str, sorted(pool_left)))}' if pool_left else '')
+              + (f'; workers left with their trees to their own handlers: {", ".join(map(str, sorted(tree_left)))}'
+                 if tree_left else '')
               + (f'; still there {_CHILD_KILL_S:g} s after SIGKILL: {", ".join(map(str, sorted(live)))}' if live else ''),
               file=sys.stderr, flush=True)
     return live

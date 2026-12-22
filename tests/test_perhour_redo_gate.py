@@ -200,8 +200,10 @@ def test_stand_keeps_the_done_record_and_run_applies_it():
     finally:
         shutil.rmtree(out, ignore_errors=True)
     src = open(os.path.join(REPO, 'exopipe', 'phase3', 'lib', 'search', 'deep_step.py')).read()
-    body = src[src.index('\ndef run(args, run):'):]
-    loop = body[body.index('    for it in items:\n'):]
+    run_src = src[src.index('\ndef run(args, run):'):src.index('\ndef cell_groups(')]
+    assert 'run_cell(run, ctx, g, stages, roots_mode)' in run_src, 'run runs each cell\'s units through run_cell'
+    body = src[src.index('\ndef run_cell('):]                  # the units of one cell (serial, or in a cell worker)
+    loop = body[body.index('    for it in cell_items:\n'):]
     i_done = loop.index('_done = (perhour_done(it, out, ')
     gate = loop[i_done:loop.index('else None)', i_done)]
     for w in ("roots_mode == 'production'", 'not run.fresh', "getattr(c, 'allow_key', None) == PERHOUR_KEY"):
