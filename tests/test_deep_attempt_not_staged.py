@@ -12,6 +12,7 @@ Checks:
      inode alone for the files that were not staged and its content test passes; the record of candidate_stamps on the
      published attempt carries no list of absent files; the next append and its removal work on that attempt;
   2. everything is staged: the first append on an adoption (an archived base), a run without the publish stage, a rebase;
+     without the verify stage the published attempt is tested, and with no list of absent files;
   3. the base's file replaced, or gone, between the staging and the publish: refused, nothing published, <attempt>.part removed;
   4. a file the system does not link, or of another mode, is copied from the base with equal bytes and counted; a failed copy
      publishes nothing;
@@ -19,7 +20,8 @@ Checks:
   6. the content test candidate_stamps accepts the absence of a master cutout or picture only when its name is given, and never that of a
      residual cutout; a published attempt that lacks one fails;
   7. links_test fails when such a file is another inode than recorded, when the base's is another, when it is missing, and when a
-     record gives no size for any other file; links of those names in the base are staged as before;
+     record gives no size for any other file; a link of those names in the base, and a file of such a name that is not the
+     candidate's own, are staged as before;
   8. core/placement.identity equals os.lstat, also without statx, and raises for a missing file.
 NOT covered here: that the real engine reads neither file (PR text: two real cells run by both forms, compared file by file), and
 Lustre.
@@ -36,7 +38,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import test_deep_attempt_files as TF                        # noqa: E402  (the chain, the fakes, the layout, main)
-from exopipe.phase3.core import placement as PL, record     # noqa: E402
+from exopipe.phase3.core import placement as PL, record, validate     # noqa: E402
 from exopipe.phase3.lib.search import attempt_files as AF, deep_step as DS, removal_rules as RR, tests as T   # noqa: E402
 
 S, D, RUN, LABEL, CELL = TF.S, TF.D, TF.RUN, TF.LABEL, TF.CELL
@@ -78,6 +80,7 @@ def published(w):
 def test_two_files_per_candidate_are_not_staged_and_are_linked():
     w = TF.chain('unstaged', 1)
     s1 = w['steps'][0]
+    TF.put(os.path.join(s1, RUN, 'master_catalog.csv.lock'), b'')    # never staged, before this rule and with it
     b1, a = TF.files(s1), below(s1)
     assert UNREAD <= set(a), sorted(a)
     seen, real = {}, DS.stage_verify
@@ -93,7 +96,8 @@ def test_two_files_per_candidate_are_not_staged_and_are_linked():
     assert u.status == 'done', u.reason
     staged = u.meta['attempt_staged']
     left_out = {r for r in a if r not in below(staged)}
-    assert left_out - {r for r in a if r.endswith('.lock')} == UNREAD and not seen['files'] & UNREAD, left_out ^ UNREAD
+    locks = {r for r in a if r.endswith('.lock')}
+    assert locks and locks | UNREAD == left_out and not seen['files'] & UNREAD, left_out ^ UNREAD
     ctx, = [c for _p, cls, c in seen['outs'] if cls == 'candidate_stamps']
     assert ctx == {'not_staged': {os.path.basename(r) for r in UNREAD}}, ctx
     b, st = below(s2), below(staged)
@@ -154,6 +158,25 @@ def test_everything_is_staged_where_the_publish_links_nothing():
     DS.run_cell(run, ctx, [DS.Item(CELL, 'I', 'incremental', dates=[D[2]])], ['preflight', 'detect', 'fit', 'verify'], 'scratch')
     u = run.units[-1]
     assert a <= set(below(u.meta['attempt_staged'])) and len(published(w)) == 1, (u.status, u.reason)
+
+
+def test_without_the_verify_stage_the_published_attempt_is_tested_whole():
+    w = TF.chain('noverify', 1)
+    seen, stages, run = [], TF.STAGES, validate.run
+
+    def spy(cls, path, **ctx):
+        if cls == 'candidate_stamps':
+            seen.append((path, ctx))
+        return run(cls, path, **ctx)
+    validate.run, TF.STAGES = spy, [s for s in stages if s != 'verify']
+    try:
+        u, s2 = TF.append(w, D[1])
+    finally:
+        validate.run, TF.STAGES = run, stages
+    top = os.path.join(s2, RUN, 'candidates')                # (the unit is refused: this file's tables are not an engine's)
+    assert seen == [(top, {})] and UNREAD <= set(below(s2)), seen
+    o, = [o for o in u.outputs if o['class'] == 'candidate_stamps']
+    assert o == {'path': top, 'class': 'candidate_stamps'}, o
 
 
 def _refused(w, night, needle):
@@ -332,9 +355,12 @@ def test_links_test_of_a_file_without_size_and_time():
         no(f'{r}: not the file {os.path.basename(s1)} holds')
     with TF.changed(b, gone=True):
         no(f'{r}: not the file {os.path.basename(s1)} holds')
-    for other in (cand(BASE[0], '_resid.fits'), f'{RUN}/sigstack/{CELL}_I_sigstack_{BASE[0]}.fits',
-                  f'{RUN}/candidates/{cid(BASE[0])}/{cid(BASE[1])}.png'):
-        ino = os.lstat(os.path.join(s2, other)).st_ino if os.path.exists(os.path.join(s2, other)) else 1
+    # two files of such a name, but not of the candidate whose directory they lie in, or not among the candidates
+    odd = [f'{RUN}/candidates/{cid(BASE[0])}/{cid(BASE[1])}.png', f'{RUN}/sigstack/{cid(BASE[0])}/{cid(BASE[0])}.png']
+    for x in odd:
+        TF.put(os.path.join(s2, x), b'odd')
+    for other in [cand(BASE[0], '_resid.fits'), f'{RUN}/sigstack/{CELL}_I_sigstack_{BASE[0]}.fits'] + odd:
+        ino = os.lstat(os.path.join(s2, other)).st_ino
         with TF.changed(p, json.dumps(dict(rec, linked=dict(rec['linked'], **{other: [ino, None, None]}))).encode()):
             no(f'{other}: recorded without size and time')
     with TF.changed(s1, gone=True):
@@ -350,6 +376,7 @@ def test_links_test_of_a_file_without_size_and_time():
         ignore, left = AF.not_staged(s2, LABEL, 'I')
         shutil.copytree(s2, os.path.join(w['root'], 'copy'), symlinks=True, ignore=ignore)
     assert cand(BASE[1], '.png') not in left and os.path.islink(os.path.join(w['root'], 'copy', cand(BASE[1], '.png')))
+    assert all(os.path.exists(os.path.join(w['root'], 'copy', x)) for x in odd), 'a file the publish does not link was not staged'
     assert len(left) == 7 and all(os.lstat(os.path.join(s2, x)).st_ino == i for x, i in left.items()), left
 
 
@@ -405,6 +432,7 @@ def test_identity_is_what_lstat_says():
 
 
 TF.TESTS = [test_two_files_per_candidate_are_not_staged_and_are_linked, test_everything_is_staged_where_the_publish_links_nothing,
+            test_without_the_verify_stage_the_published_attempt_is_tested_whole,
             test_a_base_file_replaced_or_gone_before_the_publish_refuses, test_what_is_not_linked_is_copied_from_the_base,
             test_a_file_the_append_wrote_is_the_one_published, test_candidate_stamps_accepts_an_absent_file_only_by_name,
             test_links_test_of_a_file_without_size_and_time, test_identity_is_what_lstat_says]
