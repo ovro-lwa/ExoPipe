@@ -198,6 +198,9 @@ SOURCES = [('source_catalogs_V', '23MHz', 'J0001+0001', 'J0001+0001', ['VD_1', '
             'candidates/I/J0006+0006_05h')]
 
 
+SNR = {'VD_3': -7.02}           # the S/N column of the member files; the other detections have none
+
+
 def served_run(d, rows=ROWS, sources=SOURCES, selected=None, queues=None, removed=('ID_99',)):
     """A run directory: the row files, each catalog's survivors and members, its page index; every page directory; the
     main catalogs' directories always (a served version holds them); ``queues`` {name: [page ids]} under judgements/;
@@ -216,8 +219,8 @@ def served_run(d, rows=ROWS, sources=SOURCES, selected=None, queues=None, remove
     for (sub, band), lst in by.items():
         write(f'{d}/{sub}/{band}_sources_survivors.csv', 'rank,source_id,identity_id,review_dir\n'
               + ''.join(f'r{i},{sid},{ident},{rd}\n' for i, (sid, ident, _, rd) in enumerate(lst)))
-        write(f'{d}/{sub}/{band}_source_members.csv', 'source_id,band,cand_id\n'
-              + ''.join(f'{sid},{band},{c}\n' for sid, _, members, _ in lst for c in members))
+        write(f'{d}/{sub}/{band}_source_members.csv', 'source_id,band,cand_id,det_snr\n'
+              + ''.join(f'{sid},{band},{c},{SNR.get(c, "")}\n' for sid, _, members, _ in lst for c in members))
         for sid, _, _, rd in lst:
             if not rd.startswith('candidates/23MHz'):
                 os.makedirs(f'{d}/{rd}', exist_ok=True)
@@ -271,7 +274,8 @@ def test_each_removal_refuses():
          'row ID_8 (selected_all.csv) NOT APPROVED', None),
         ('a removed survivor source (its row kept)', dict(sources=[s for s in SOURCES if s[2] != 'J0002+0002']),
          'source V/23MHz:J0002+0002 (identity J0002+0002) NOT APPROVED: served panel '
-         f'{TMP}/r/S/candidates/I/J0002+0002_05h; members no longer in the catalog: none (of 1)', 'V/23MHz:J0002+0002'),
+         f'{TMP}/r/S/candidates/I/J0002+0002_05h; members: 1; still in the catalog, in no V source of 23MHz: VD_3 (-7.02 sigma)',
+         'V/23MHz:J0002+0002'),
         ('a removed source of the main I catalog with its row',
          dict(rows=[c for c in ROWS if c != 'ID_4'], sources=[s for s in SOURCES if s[2] != 'J0004+0004']),
          f'source I/Red:J0004+0004 (identity J0004+0004) NOT APPROVED: served panel {TMP}/r/S/candidates/I/'
@@ -377,8 +381,8 @@ def test_followed_by_detections():
     ok, why, lines = run(swap('J0001+0001', ('J0001+0001', 'J0001+0001', ['VD_1'])))
     check('a detection that stays in the catalog but on no source, its source kept by name: refused, the detection and the '
           'rest named', ok is None and 'source V/23MHz:J0001+0001 (identity J0001+0001) NOT APPROVED' in (why or '')
-          and 'members no longer in the catalog: none (of 2); detections in the new catalog that no V source of 23MHz holds: '
-          'VD_2 (its others: J0001+0001)' in (why or '') and 'NOT approved: 0 rows, 1 sources' in (why or ''), (ok, why))
+          and '; members: 2; still in the catalog, in no V source of 23MHz: VD_2 (no S/N) (its others: J0001+0001)' in (why or '')
+          and 'NOT approved: 0 rows, 1 sources' in (why or ''), (ok, why))
     ok, why, _ = run(swap('J0001+0001', ('J0001+0001', 'J0001+0001', ['VD_1'])), [A('VD_1'), A('VD_2')])
     note = f'  note: approval %s ({RULING}) names something served that %s: unused'
     check('... an approval of each detection approves neither: unused, the one said to leave the page with its source, the other '
@@ -393,13 +397,14 @@ def test_followed_by_detections():
                         ('a fork catalog only', ('source_catalogs_V_fsb', '23MHz'))):
         ok, why, _ = run(gone + [extra + ('J0002+0002', 'J0002+0002', ['VD_3'], 'y')])
         check(f'its detection on a source of {what}: refused', ok is None and 'source V/23MHz:J0002+0002 ' in (why or '')
-              and 'no V source of 23MHz holds: VD_3' in (why or '') and why.count(') NOT APPROVED') == 1, (ok, why))
+              and '; still in the catalog, in no V source of 23MHz: VD_3 (-7.02 sigma)' in (why or '')
+              and why.count(') NOT APPROVED') == 1, (ok, why))
     ok, why, _ = run(swap('J0002+0002', ('J0002+0002', 'J0002+0002', ['VD_7'])))
     check('its name left with another detection only: refused, what the name holds now said', ok is None
-          and 'holds: VD_3; the new source of its name holds VD_7' in (why or ''), (ok, why))
+          and 'VD_3 (-7.02 sigma); the new source of its name holds VD_7' in (why or ''), (ok, why))
     ok, why, _ = run(swap('J0002+0002', ('J0002+0002', 'J0002+0002', [])))
     check('its name left without a detection (review of #278, R3-6): refused, said', ok is None
-          and 'holds: VD_3; the new source of its name holds no detection' in (why or ''), (ok, why))
+          and 'VD_3 (-7.02 sigma); the new source of its name holds no detection' in (why or ''), (ok, why))
 
     # detections removed from the catalog: rows, approved as rows; the source stands on what is left
     left = [c for c in ROWS if c != 'VD_2']
@@ -413,8 +418,8 @@ def test_followed_by_detections():
           and 'NOT approved: 1 rows, 0 sources' in (why or '') and '  row VD_2 ' in (why or ''), why)
     ok, why, _ = run(swap('J0001+0001'), [A('VD_2')], rows=left)
     check('one detection removed (approved), the other on no source: refused, the source lost', ok is None
-          and 'NOT approved: 0 rows, 1 sources' in (why or '') and 'members no longer in the catalog: VD_2 (of 2); detections '
-          'in the new catalog that no V source of 23MHz holds: VD_1' in (why or ''), why)
+          and 'NOT approved: 0 rows, 1 sources' in (why or '') and 'members no longer in the catalog: VD_2 (of 2); still '
+          'in the catalog, in no V source of 23MHz: VD_1 (no S/N)' in (why or ''), why)
     ok, why, _ = run(swap('J0001+0001'), [A('VD_1'), A('VD_2')], rows=[c for c in left if c != 'VD_1'])
     check('every detection removed, each row approved: the source is lost and needs its own approval', ok is None
           and 'NOT approved: 0 rows, 1 sources' in (why or '') and 'members no longer in the catalog: VD_1, VD_2 (of 2)\n'
@@ -568,7 +573,7 @@ def test_removed_before():
     check('a source whose EVERY detection was removed before, gone: refused, the source lost under both its keys', ok is None
           and 'NOT approved: 0 rows, 2 sources, 0 queue' in why and all(f'  source {k} (identity {J}) NOT APPROVED' in why
                                                                        for k in keys)
-          and why.count(f'members no longer in the catalog: none (of 2); removed from the served catalog before: {F}, ID_98') == 2
+          and why.count(f'; members: 2; removed from the served catalog before: {F}, ID_98') == 2
           and 'STALE' not in why, why)
     ok, why, _ = run(S6, [], ent[:2])
     check('... approved by its source keys: passed', ok and why is None and '0 rows, 2 sources' in ok, (ok, why))
