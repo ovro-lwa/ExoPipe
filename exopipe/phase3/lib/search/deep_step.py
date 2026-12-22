@@ -1794,8 +1794,8 @@ def stage_detect(u, item, ctx, f):
         u.meta.update(launch_epoch=run_launch(ctx)[0], quarantine_round=run_launch(ctx)[1])
     f['archive_record'] = os.path.join(attempt, ARCHIVE_RECORD) if aw else None
     env = engine_env(os.path.dirname(f['base']), attempt, ctx['flow_root'], label, ctx['archive_root'], etmp,
-                     pred_roots=f['archive_pred_roots'], archive_record=f['archive_record'], archive_write=aw,
-                     stokes=item.stokes)
+                     pred_roots=f['archive_pred_roots'], archive_record=f['archive_record'],
+                     stokes=item.stokes, archive_write=aw)
     if ctx.get('rebase') and env.get('P3_ARCHIVE_WRITE') != '0':      # --rebase-adopted never writes the archive
         raise Refusal(f'{item.cell} {item.stokes}: a rebase step\'s engine environment has P3_ARCHIVE_WRITE '
                       f'{env.get("P3_ARCHIVE_WRITE")!r}, not \'0\' - REFUSING (the archive is never written by a rebase)')

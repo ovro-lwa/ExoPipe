@@ -292,7 +292,8 @@ def test_every_caller_names_its_stokes():
     step, sub = src('search', 'deep_step.py'), src('search', 'tier_sublst.py')
     assert step.count('size_rule_env(item.stokes)') == 1 and step.count('env.update(size_rule_env(stokes))') == 1
     assert step.count("base_size_refusal(b, ctx['label'], stokes=item.stokes)") == 1
-    assert re.search(r'env = engine_env\([^)]*(\([^)]*\)[^)]*)*stokes=item\.stokes\)', step), 'the detect stage\'s engine_env'
+    assert re.search(r'env = engine_env\([^)]*(\([^)]*\)[^)]*)*stokes=item\.stokes, archive_write=aw\)', step), \
+        'the detect stage\'s engine_env'
     assert step.count("SZ.product('deep', item.stokes)[0]") == 1 and step.count("SZ.product('deep', stokes)") == 1
     assert sub.count("lst=lst, stokes=stokes)") == 2 and sub.count("SZ.product('10min', stokes)") == 2
     assert src('search', 'deep_search.py').count('_SZ.engine_rule(cadence, lst, stokes)') == 1
