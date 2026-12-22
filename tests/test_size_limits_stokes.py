@@ -583,6 +583,8 @@ def test_switched_the_merge_gate():
         for what, kw in (
                 ('no function', dict(text=GATE_HEAD + GATE_TAIL)),
                 ('the function twice', dict(text=body + GATE)),
+                ('a second one that a condition can put in its place',
+                 dict(text=body.replace('_size_rules =', 'if atts:\n    def _size_rule_of(a):\n        return ()\n_size_rules ='))),
                 ('the function not at module level', dict(text='if 1:\n' + ''.join('    ' + x for x in body.splitlines(True)))),
                 ('another argument', dict(text=body.replace('_size_rule_of(a)', '_size_rule_of(b)'))),
                 ('the function kept under another name', dict(text=body.replace('_size_rules =', 'g = _size_rule_of\n_size_rules ='))),
