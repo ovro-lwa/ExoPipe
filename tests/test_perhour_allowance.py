@@ -997,6 +997,9 @@ def test_the_deep_search_uses_production_roots_only_when_all_are_open():
         assert why and Q.records_root() in why and c.paths.PHASE3_ARCHIVE_ROOT not in why, why
         assert DS.gate_g3(out, archive=False) == 'production'          # a run that never writes the archive needs neither
     every = roots + (c.paths.PHASE3_ARCHIVE_ROOT, Q.records_root())
+    arch = c.paths.PHASE3_ARCHIVE_ROOT                            # the one directory of every round's records and the launch file
+    assert Q.records_root() == os.path.dirname(Q.K.expand(c.archive_quarantine.LAUNCH_EPOCH_FILE)) \
+        == os.path.dirname(Q.round_records_dir(arch, 'Run_A')) == os.path.dirname(Q.round_records_dir(arch, 'Run_B'))
     with allowance(roots={k: every}, key=k):
         assert DS.gate_g3(out) == 'production'
     for other in (None, 'search:sublst:epoch'):
