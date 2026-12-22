@@ -4,11 +4,11 @@ plain checks, runnable with python in seconds. Scratch under $TMPDIR.
 
     NUMPY_MADVISE_HUGEPAGE=0 /opt/devel/pipeline/envs/py38_orca_nkosogor/bin/python3 tests/test_served_removals.py
 
-A served run of catalog rows (master_catalog.csv, selected_all.csv) and sources (the main catalogs, a forced set, a
-multiples view, with their members and page indexes) against a copy changed one way at a time:
+A served run of catalog rows (master_catalog.csv, selected_all.csv) and sources (the main catalogs, a tier catalog of the
+multiples fork, a multiples view, with their members and page indexes) against a copy changed one way at a time:
 1. unchanged: the gate passes, no note;
-2. a removed row, a removed survivor source, a removed forced-set source and a removed multiples entry each refuse, the
-   refusal naming it - a source with its served panel (the forced set's from the union page index, its own review_dir
+2. a removed row, a removed survivor source, a removed source of a fork catalog and a removed multiples entry each refuse, the
+   refusal naming it - a source with its served panel (the fork's from the union page index, its own review_dir
    absent) and the served catalog rows among its members the new version lacks (never a member the served catalog had
    removed);
 3. an approved row or source passes, its ruling in the report; an entry naming another key does not; an entry is
@@ -54,6 +54,7 @@ Run it as a script or under pytest (each test then asserts its own checks):
 
     env TMPDIR=<scratch> python -m pytest -q tests/test_served_removals.py
 """
+import contextlib
 import os
 import shutil
 import sys
@@ -68,6 +69,7 @@ from exopipe.phase3.lib.serve import served_removals as SR      # noqa: E402
 
 FAILS, N = [], [0]
 RULING = 'R-TEST-20261218'
+CHECKED = {RULING: None}             # a ruling whose entries' cause is not checked (APPROVALS_REASON_CHECKED)
 LABEL = 'P3SX'                       # the deep run the gate switches
 # approvals/deep_table_removals_20261222.csv: its source entries by catalog, and its row entries by Stokes
 TABLE_SOURCES = dict(V=23, I=153, V_fsb=2, V_fwb=0, I_fsb=44, I_fwb=5, V_multi=2, I_multi=49)
@@ -167,15 +169,26 @@ def write(path, text):
         f.write(text)
 
 
+@contextlib.contextmanager
+def pages_judged(yes=True):
+    """While it holds, the comparison's result bears the mark of the retired multiples pages' check ('retired')."""
+    real_compare = SR.compare
+    if yes:
+        SR.compare = lambda served, new: dict(real_compare(served, new), retired={})
+    try:
+        yield
+    finally:
+        SR.compare = real_compare
+
+
 ROWS = ['VD_1', 'VD_2', 'VD_3', 'ID_4', 'ID_5', 'ID_6', 'VD_7', 'ID_8']
 # (catalog directory, band, source_id, identity_id, members, review_dir of the survivors row)
 SOURCES = [('source_catalogs_V', '23MHz', 'J0001+0001', 'J0001+0001', ['VD_1', 'VD_2'],
             'candidates/I/J0001+0001_05h'),
            ('source_catalogs_V', '23MHz', 'J0002+0002', 'J0002+0002', ['VD_3'], 'candidates/I/J0002+0002_05h'),
            ('source_catalogs_I', 'Red', 'J0004+0004', 'J0004+0004', ['ID_4'], 'candidates/I/J0004+0004_05h'),
-           # a forced set: its review_dir is not the page's (the union's page index names it); a member the served
-           # catalog removed (ID_99)
-           ('source_catalogs_I_fsb', '23MHz', 'J0005+0005', 'J0005+0005', ['ID_5', 'ID_99'], 'candidates/23MHz/rank1'),
+           # a tier catalog of the multiples fork: its review_dir is not the page's (the union's page index names it)
+           ('source_catalogs_I_fsb', '23MHz', 'J0005+0005', 'J0005+0005', ['ID_5'], 'candidates/23MHz/rank1'),
            ('views/source_catalogs_V_multi', '23MHz', 'J0006+0006', 'J0006+0006', ['ID_6'],
             'candidates/I/J0006+0006_05h')]
 
@@ -203,17 +216,17 @@ def served_run(d, rows=ROWS, sources=SOURCES, selected=None, queues=None, remove
         for sid, _, _, rd in lst:
             if not rd.startswith('candidates/23MHz'):
                 os.makedirs(f'{d}/{rd}', exist_ok=True)
-    # the union page index of the forced set: the page '<source_id>_<LST>_<date>_<band>' and its review directory
+    # the union page index of the fork catalog: the page '<source_id>_<LST>_<date>_<band>' and its review directory
     write(f'{d}/source_catalogs/23MHz_pages_index_I_fsb.csv',
           'source_id,band,review_dir\nJ0005+0005_05h_2025-01-01_23MHz,23MHz,candidates/I/J0005+0005_05h\n')
     os.makedirs(f'{d}/candidates/I/J0005+0005_05h', exist_ok=True)
     return d
 
 
-def gate(S, W, entries=(), U=None, label=LABEL):
+def gate(S, W, entries=(), U=None, label=LABEL, checked=CHECKED):
     """(passed detail or None, refusal text or None, the report lines). ``U``: the served path (default: S itself);
-    ``label``: the deep run being switched."""
-    g = SR.gate(U or S, S, entries, label)
+    ``label``: the deep run being switched; ``checked``: the rulings an entry may cite."""
+    g = SR.gate(U or S, S, entries, label, checked=checked)
     try:
         ok, detail = g(W)
         return detail if ok else None, None, g.lines
@@ -228,7 +241,7 @@ def test_unchanged():
     check('unchanged: the gate passes, nothing lost, no note', ok and why is None and 'no longer served, each approved'
           in ok and not [x for x in lines if 'note:' in x] and lines[0].startswith('0 served catalog rows and 0 of 5'),
           (ok, why, lines))
-    check('unchanged: the forced sets, multiples views and queues the served version lacks are named, not compared',
+    check('unchanged: the fork catalogs, multiples views and queues the served version lacks are named, not compared',
           '  served side: source_catalogs_V_fsb, source_catalogs_V_fwb, source_catalogs_I_fwb, '
           'views/source_catalogs_I_multi, judgements/queue_p3s3_V.txt, judgements/queue_p3s3_I.txt, '
           'judgements/queue_p3s3_V_multi.txt, judgements/queue_p3s3_I_multi.txt, judgements/queue_strat_V.txt, '
@@ -258,11 +271,11 @@ def test_each_removal_refuses():
          dict(rows=[c for c in ROWS if c != 'ID_4'], sources=[s for s in SOURCES if s[2] != 'J0004+0004']),
          f'source I/Red:J0004+0004 (identity J0004+0004) NOT APPROVED: served panel {TMP}/r/S/candidates/I/'
          'J0004+0004_05h; members no longer in the catalog: ID_4 (of 1)', 'I/Red:J0004+0004'),
-        ('a removed forced-set source: its served panel from the union page index, the served catalog rows among its '
+        ('a removed source of a fork catalog: its served panel from the union page index, the served catalog rows among its '
          'members only',
          dict(rows=[c for c in ROWS if c != 'ID_5'], sources=[s for s in SOURCES if s[2] != 'J0005+0005']),
          f'source I_fsb/23MHz:J0005+0005 (identity J0005+0005) NOT APPROVED: served panel {TMP}/r/S/candidates/I/'
-         'J0005+0005_05h; members no longer in the catalog: ID_5 (of 2)', 'I_fsb/23MHz:J0005+0005'),
+         'J0005+0005_05h; members no longer in the catalog: ID_5 (of 1)', 'I_fsb/23MHz:J0005+0005'),
         ('a removed multiples entry', dict(sources=[s for s in SOURCES if s[0] != 'views/source_catalogs_V_multi']),
          f'source V_multi/23MHz:J0006+0006 (identity J0006+0006) NOT APPROVED: served panel {TMP}/r/S/candidates/I/'
          'J0006+0006_05h', 'V_multi/23MHz:J0006+0006')]
@@ -271,7 +284,7 @@ def test_each_removal_refuses():
         ok, why, _ = gate(S, W)
         check(f'{what}: refused, named', ok is None and why and why.startswith('served_removals_approved: the version')
               and 'not sealed, not switched' in why and words in why
-              and why.count(') NOT APPROVED') == (2 if 'with its row' in what or 'forced' in what else 1), (words, why))
+              and why.count(') NOT APPROVED') == (2 if 'with its row' in what or 'fork' in what else 1), (words, why))
         if key:
             check(f'{what}: the catalog\'s count named', f'catalog {key.split("/")[0]}: 1 sources lost' in why, why)
 
@@ -365,7 +378,7 @@ def test_followed_by_detections():
     check('... approved by its source key: passed', ok and why is None, why)
     gone = [s for s in SOURCES if s[2] != 'J0002+0002']
     for what, extra in (('another band', ('source_catalogs_V', '27MHz')), ('the other Stokes', ('source_catalogs_I', '23MHz')),
-                        ('a forced set only', ('source_catalogs_V_fsb', '23MHz'))):
+                        ('a fork catalog only', ('source_catalogs_V_fsb', '23MHz'))):
         ok, why, _ = run(gone + [extra + ('J0002+0002', 'J0002+0002', ['VD_3'], 'y')])
         check(f'its detection on a source of {what}: refused', ok is None and 'source V/23MHz:J0002+0002 ' in (why or '')
               and 'no V source of 23MHz holds: VD_3' in (why or '') and why.count(') NOT APPROVED') == 1, (ok, why))
@@ -394,12 +407,14 @@ def test_followed_by_detections():
     check('every detection removed, each row approved: the source is lost and needs its own approval', ok is None
           and 'NOT approved: 0 rows, 1 sources' in (why or '') and 'members no longer in the catalog: VD_1, VD_2 (of 2)\n'
           in (why or '') + '\n', why)
-    # a forced set's source may hold rows the served catalog had removed (ID_99): kept with them, kept without them
-    ok, why, lines = run(swap('J0005+0005', ('J0005+0006', 'X', ['ID_5'])))
-    check('a forced-set source without a member no catalog held: kept, a note', ok and why is None
+    # a fork source may hold rows the served catalog had removed (ID_99): kept with them, kept without them
+    S9 = served_run(f'{TMP}/f/S9', sources=swap('J0005+0005', ('J0005+0005', 'J0005+0005', ['ID_5', 'ID_99'])))
+    ok, why, lines = run(swap('J0005+0005', ('J0005+0006', 'X', ['ID_5'])), [A('ID_99')], of=S9)
+    check('a fork source without the member that the served catalog had removed (approved): kept, a note', ok and why is None
           and '  note: I_fsb/23MHz:J0005+0005: kept, without 1 of its 2 members (ID_99: no longer in the catalog), 1 of '
           'them removed from the served catalog before' in lines, (ok, why, lines))
-    ok, why, lines = run(swap('J0005+0005', ('J0005+0006', 'X', ['ID_99'])), [A('ID_5')], rows=[c for c in ROWS if c != 'ID_5'])
+    ok, why, lines = run(swap('J0005+0005', ('J0005+0006', 'X', ['ID_99'])), [A('ID_5')], of=S9,
+                         rows=[c for c in ROWS if c != 'ID_5'])
     check('... and one left with that member alone: kept', ok and why is None
           and '  note: I_fsb/23MHz:J0005+0005: served as J0005+0006 now' in lines, (ok, why, lines))
     # a served source without a recorded member: by its own name alone
@@ -416,10 +431,9 @@ def test_followed_by_detections():
 
 
 def test_members_only_a_source_shows():
-    """A detection only a source shows (a forced detection of another night, FI5_*, in a forced set and its multiples view,
-    never in master_catalog.csv) is a served row: lost, it needs an approval of its own, beside its source's (review of
-    #311: 27MHz:J1107+3617, whose list showed Gregg two detections and whose forced pages show three). One that the served
-    version's own removal record names was removed before: named, no approval."""
+    """A detection only a source shows (one of the multiples fork's own, 5 to 7 sigma, FI5_*, in its tier catalog and the
+    multiples view, never in master_catalog.csv) is a served row: lost, it needs an approval of its own, beside its source's
+    (review of #311: 27MHz:J1107+3617, whose list showed Gregg two detections and whose multiples pages show three)."""
     TWO, F = ['ID_15h_2025-04-12_27MHz_0602', 'ID_15h_2025-05-03_27MHz_0691'], 'FI5_15h_2025-04-10_27MHz_0735306'
     J, fsb, multi = 'J1107+3617', 'source_catalogs_I_fsb', 'views/source_catalogs_I_multi'
     keys = [f'I_fsb/27MHz:{J}', f'I_multi/27MHz:{J}']
@@ -428,7 +442,7 @@ def test_members_only_a_source_shows():
     S = served_run(f'{TMP}/o/S', rows=rows, sources=SOURCES + src)
     n = [0]
 
-    def run(sources, ent=(), of=S, rows=ROWS, checked=None, judged=(), **kw):
+    def run(sources, ent=(), of=S, rows=ROWS, checked=CHECKED, judged=(), **kw):
         n[0] += 1
         W = served_run(f'{TMP}/o/W{n[0]}', rows=rows, sources=SOURCES + sources, **kw)
         judged_again(W, [(c, 'table') for c in judged])
@@ -439,8 +453,9 @@ def test_members_only_a_source_shows():
             return None, str(e), g.lines
     ent = [A(k) for k in keys + TWO]
     ok, why, _ = run([], ent)
-    check('a source and the two detections of its list approved, its forced detection gone with them: refused, that detection '
-          'alone not approved, named with the catalogs that showed it', ok is None and why.count(') NOT APPROVED') == 1
+    check('a source and the two detections of its list approved, the fork\'s detection gone with them: refused, that '
+          'detection alone not approved, named with the catalogs that showed it', ok is None
+          and why.count(') NOT APPROVED') == 1
           and f'  row {F} ({fsb} and {multi}) NOT APPROVED' in why and 'NOT approved: 1 rows, 0 sources, 0 queue' in why
           and '3 served catalog rows (1 of them detections that only a source shows, outside master_catalog.csv)' in why
           and 'STALE' not in why, why)
@@ -452,7 +467,7 @@ def test_members_only_a_source_shows():
           and f'  approval {F} ({RULING}) REASON NOT \'table\': the row\'s removal is not in the judge-again report' in why
           and why.count('REASON NOT') == 1, why)
     ok, why, _ = run([(sub, '27MHz', J, J, TWO, 'y') for sub in (fsb, multi)], rows=rows)
-    check('the source kept with its two catalog rows, the forced detection gone: refused for it alone', ok is None
+    check('the source kept with its two catalog rows, the fork\'s detection gone: refused for it alone', ok is None
           and why.count(') NOT APPROVED') == 1 and f'  row {F} ({fsb} and {multi}) NOT APPROVED' in why
           and f'  note: I_fsb/27MHz:{J}: kept, without 1 of its 3 members ({F}: no longer in the catalog)' in why, why)
     ok, why, _ = run([(fsb, '27MHz', J, J, TWO + [F], 'y'), (multi, '27MHz', J, J, TWO, 'y')], rows=rows)
@@ -460,29 +475,116 @@ def test_members_only_a_source_shows():
           and f'  row {F} ({multi}) NOT APPROVED' in why and why.count(') NOT APPROVED') == 1, why)
     ok, why, lines = run([(fsb, '27MHz', 'J1107+3618', 'X', [F], 'y'), (multi, '27MHz', 'J1107+3618', 'X', [F], 'y')],
                          [A(c) for c in TWO])
-    check('the two catalog rows removed (approved), the forced detection on a source of another name: both sources kept', ok
+    check('the two catalog rows removed (approved), the fork\'s detection on a source of another name: both sources kept', ok
           and why is None and '2 rows, 0 sources' in ok, (ok, why, lines))
-    # removed from the served catalog before: the served version's own record names it
-    S2 = served_run(f'{TMP}/o/S2', rows=rows, sources=SOURCES + src, removed=('ID_99', F))
-    ok, why, lines = run([], ent, of=S2)
-    check('a member that the served version\'s removal record names: no approval needed, named with its source', ok
-          and why is None and sum(f'(of 3); removed from the served catalog before: {F}' in x for x in lines) == 2
+    # a lost row of selected_all.csv that a fork source also shows is a row of a file, not one "that only a source shows"
+    Sx = served_run(f'{TMP}/o/Sx', rows=rows, selected=rows + [F], sources=SOURCES + src)
+    ok, why, _ = run([(sub, '27MHz', J, J, TWO, 'y') for sub in (fsb, multi)], of=Sx, rows=rows)
+    check('a detection outside master_catalog.csv that selected_all.csv holds: a lost row, not counted as one that only a '
+          'source shows', ok is None and f'  row {F} (selected_all.csv and {fsb} and {multi}) NOT APPROVED' in why
+          and '1 served catalog rows and 0 of' in why and 'only a source shows' not in why, why)
+
+
+def test_removed_before():
+    """A detection that a source shows and that the served version's own removal record names (removed from the served
+    catalog before). Of a source of the multiples fork's catalogs, whose pages are retired: no approval as a row where the
+    check of the retired pages judged its source (the result's 'retired'), each counted and named; where that check did not
+    run, and on a source of a main catalog always, a lost row as any other. Its source, when it disappears, is lost whatever
+    was removed before; an approval of such a detection that is no lost row is stale (review of #319, 2026-12-22)."""
+    TWO, F, G = ['ID_15h_2025-04-12_27MHz_0602', 'ID_15h_2025-05-03_27MHz_0691'], 'ID_15h_2025-04-10_27MHz_0735', 'FI5_X'
+    J, fsb, multi = 'J1107+3617', 'source_catalogs_I_fsb', 'views/source_catalogs_I_multi'
+    keys = [f'I_fsb/27MHz:{J}', f'I_multi/27MHz:{J}']
+    rows = ROWS + TWO
+    n = [0]
+
+    def fork(mem, sid=J):
+        return [(sub, '27MHz', sid, sid, mem, 'y') for sub in (fsb, multi)]
+
+    def state(name, sources, removed=('ID_99', 'ID_98', 'ID_97', F), rows=rows):
+        return served_run(f'{TMP}/b/{name}', rows=rows, sources=SOURCES + sources, removed=removed)
+
+    def run(of, sources, ent=(), rows=rows, retired=True, **kw):
+        """The gate; ``retired``: with a check of the retired pages that judged the fork's sources (its mark in the result)."""
+        n[0] += 1
+        W = served_run(f'{TMP}/b/W{n[0]}', rows=rows, sources=SOURCES + sources, **kw)
+        with pages_judged(retired):
+            return gate(of, W, ent)
+
+    def said(d, src):
+        return (f'{d} detections of {src} served sources were removed from the served catalog before (master_catalog_removed.csv '
+                f'of the served version names them): no approval as rows, each named with its source below; the check of the '
+                f'retired multiples pages judged their sources')
+    ent = [A(k) for k in keys + TWO]
+    S = state('S', fork(TWO + [F]))
+    ok, why, lines = run(S, [], ent, rows=ROWS)
+    check('a fork source gone, its detection of the removal record judged by the retired-page check: no approval as a row, '
+          'named with its source', ok and why is None
+          and sum(f'(of 3); removed from the served catalog before: {F}' in x for x in lines) == 2
           and not any(x.startswith(f'  row {F}') for x in lines), (ok, why, lines))
-    said = ('1 detections of 2 served sources were removed from the served catalog before (master_catalog_removed.csv of the '
-            'served version names them): no approval as rows, each named with its source below; the check of the retired '
-            'multiples pages (lib/serve/retired.py) judges their sources')
-    check('... the report and the seal\'s own text say how many, of how many sources, and what judges those', ok
-          and lines[1] == '  ' + said and ok.endswith('; ' + said), (ok, lines[:3]))
-    ok, why, lines = run([(fsb, '27MHz', J, J, TWO, 'y'), (multi, '27MHz', J, J, TWO + [F], 'y')], of=S2, rows=rows)
-    check('... gone from one of its two sources, both kept: one source counted', ok and why is None
-          and lines[1] == '  ' + said.replace('of 2 served', 'of 1 served'), (ok, why, lines[:3]))
-    S3 = served_run(f'{TMP}/o/S3', rows=rows, sources=SOURCES + src, removed=None)
-    ok, why, _ = run(src, of=S3, rows=rows)
-    check('a served version without a removal record, nothing lost: passed', ok and why is None, why)
-    check('... and nothing said of earlier removals', 'before' not in ok, ok)
-    ok, why, _ = run([], ent, of=S3)
+    check('... the report and the seal\'s own text say how many, of how many sources (the fork\'s catalog and its page\'s '
+          'view hold one source, counted once), and what judged those', ok and lines[1] == '  ' + said(1, 1)
+          and ok.endswith('; ' + said(1, 1)), (ok, lines[:3]))
+    for what, new, e in (('its source gone', [], ent), ('its source kept', fork(TWO), [])):
+        ok, why, _ = run(S, new, e, rows=rows if new else ROWS, retired=False)
+        check(f'the same, no check of the retired pages having run, {what}: refused, a lost row, the reason said', ok is None
+              and f'  row {F} ({fsb} and {multi}) NOT APPROVED' in why and why.count(') NOT APPROVED') == 1
+              and 'NOT approved: 1 rows, 0 sources' in why and 'no approval as rows' not in why
+              and '(1 of them detections that only a source shows, outside master_catalog.csv)' in why
+              and '  note: 1 of the lost rows were removed from the served catalog before (master_catalog_removed.csv of the '
+              'served version names them): counted as rows, because no check of the retired multiples pages judged their '
+              'sources' in why, why)
+    ok, why, _ = run(S, [], ent + [A(F)], rows=ROWS, retired=False)
+    check('... approved as a row there: passed, not stale', ok and why is None, why)
+    ok, why, lines = run(S, [(fsb, '27MHz', J, J, TWO, 'y'), (multi, '27MHz', J, J, TWO + [F], 'y')])
+    check('... gone from one of the two catalogs, both sources kept: one source counted', ok and why is None
+          and lines[1] == '  ' + said(1, 1), (ok, why, lines[:3]))
+    # the counts and the notes: three detections of one source, two of them of a second; beside one not removed before
+    S4 = state('S4', fork(TWO + [F, 'ID_98', 'ID_97']) + fork(['ID_98', F, 'ID_5'], 'J1107+3700'))
+    ok, why, lines = run(S4, fork(TWO) + fork(['ID_5'], 'J1107+3700'))
+    check('three such detections on two sources: 3 of 2, neither summed over the catalogs nor over the detections', ok
+          and why is None and lines[1] == '  ' + said(3, 2), (ok, why, lines[:3]))
+    S5 = state('S5', fork(TWO + [F, G]))
+    ok, why, _ = run(S5, fork(TWO))
+    check('a source kept that lost one such detection and one that nothing removed before: the note counts both, and the '
+          'one removed before; the other is refused as a row', ok is None and f'  row {G} ({fsb} and {multi}) NOT APPROVED' in why
+          and why.count(') NOT APPROVED') == 1 and f'  note: I_fsb/27MHz:{J}: kept, without 2 of its 4 members ({G}, {F}: no '
+          'longer in the catalog), 1 of them removed from the served catalog before' in why.split('\n'), why)
+    # every detection of the source was removed before: the source itself is lost, refused until approved
+    S6 = state('S6', fork([F, 'ID_98']))
+    ok, why, _ = run(S6, [])
+    check('a source whose EVERY detection was removed before, gone: refused, the source lost under both its keys', ok is None
+          and 'NOT approved: 0 rows, 2 sources, 0 queue' in why and all(f'  source {k} (identity {J}) NOT APPROVED' in why
+                                                                       for k in keys)
+          and why.count(f'members no longer in the catalog: none (of 2); removed from the served catalog before: {F}, ID_98') == 2
+          and 'STALE' not in why, why)
+    ok, why, _ = run(S6, [], ent[:2])
+    check('... approved by its source keys: passed', ok and why is None and '0 rows, 2 sources' in ok, (ok, why))
+    # a main catalog's source: never excepted (no check of the retired pages judges it)
+    for what, m, rec in (('that the removal record names', F, True), ('that nothing removed before', G, False)):
+        Sm = state(f'M{m[:3]}', [('source_catalogs_I', '27MHz', J, J, TWO + [m], 'y')])
+        ok, why, lines = run(Sm, [('source_catalogs_I', '27MHz', J, J, TWO, 'y')])
+        check(f'a source of a MAIN catalog kept without a detection {what}: refused as a row, retired-page check or not',
+              ok is None and f'  row {m} (source_catalogs_I) NOT APPROVED' in why and why.count(') NOT APPROVED') == 1
+              and 'no approval as rows' not in why and f'({m}: no longer in the catalog)' in why
+              and 'of them removed from the served catalog before' not in why, why)
+        ok, why, _ = run(Sm, [('source_catalogs_I', '27MHz', J, J, TWO, 'y')], [A(m)])
+        check('... approved as a row: passed, not stale', ok and why is None, why)
+    # an approval of a detection of the removal record that is no lost row approves nothing: stale
+    for what, of, new, k in (('that the retired-page check judged', S, fork(TWO), F),
+                             ('that the new version shows too', S, fork(TWO + [F]), F),
+                             ('that no source shows', S, fork(TWO + [F]), 'ID_98')):
+        ok, why, _ = run(of, new, [A(k)])
+        check(f'an approval of a detection of the removal record {what}: refused as stale', ok is None
+              and f'  approval {k} ({RULING}) STALE OR MISTYPED: ' in why and 'or a detection master_catalog_removed.csv of it '
+              'names, removed before' in why and '1 STALE OR MISTYPED approvals' in why and 'unused' not in why, why)
+    # the record that counts is the served version's
+    S3 = state('S3', fork(TWO + [F]), removed=None)
+    ok, why, _ = run(S3, fork(TWO + [F]))
+    check('a served version without a removal record, nothing lost: passed, nothing said of earlier removals', ok
+          and why is None and 'removed from the served catalog before' not in ok, (ok, why))
+    ok, why, _ = run(S3, [], ent, rows=ROWS)
     check('... a member lost: nothing says it was removed before, refused', ok is None and f'  row {F} (' in why, why)
-    ok, why, _ = run([], ent, removed=('ID_99', F))
+    ok, why, _ = run(S3, [], ent, rows=ROWS, removed=('ID_99', F))
     check('only the served version\'s record counts, not the new one\'s: refused', ok is None and f'  row {F} (' in why, why)
 
 
@@ -511,10 +613,12 @@ def test_per_run_approvals():
     ok, why, _ = gate(S, W, [A('ID_5', 'Run_P3SX'), A('I_fsb/23MHz:J0005+0005')], label='Run_P3SX')
     check('\'Run_P3SX\' and \'P3SX\' name one run (entry and switch alike)', ok and why is None, why)
     U = served_run(f'{TMP}/pr/U')
-    ok, why, _ = gate(U, served_run(f'{TMP}/pr/U2'), CFG.catalog_conform.APPROVED_SERVED_REMOVALS)
+    ok, why, _ = gate(U, served_run(f'{TMP}/pr/U2'), CFG.catalog_conform.APPROVED_SERVED_REMOVALS,
+                      checked=SR.reason_checked())
     check('the production config\'s entries (Run_P3S5\'s) at another run\'s switch: ignored, the gate passes',
           ok and why is None, why)
-    ok, why, _ = gate(U, served_run(f'{TMP}/pr/U3'), CFG.catalog_conform.APPROVED_SERVED_REMOVALS, label='P3S5')
+    ok, why, _ = gate(U, served_run(f'{TMP}/pr/U3'), CFG.catalog_conform.APPROVED_SERVED_REMOVALS, label='P3S5',
+                      checked=SR.reason_checked())
     check('the same entries at a P3S5 switch that serves none of the 7: refused as 7 stale approvals', ok is None
           and '7 STALE OR MISTYPED approvals' in (why or ''), why)
     ok, why, _ = gate(S, W, [A('ID_5')], label='')
@@ -545,13 +649,16 @@ def test_unknown_run_label():
               and 'neither Run_<label> nor its versions root' in (why or ''), why)
     ok, why, _ = gate(f'{TMP}/ul/no_U', None, typo)
     check('... and at a first publish (nothing served)', ok is None and 'P3SZ name no deep run' in (why or ''), why)
-    old = versions.served, versions.work_path, CFG.catalog_conform.APPROVED_SERVED_REMOVALS
+    old = versions.served, versions.work_path, CFG.catalog_conform.APPROVED_SERVED_REMOVALS, \
+        CFG.catalog_conform.APPROVALS_REASON_CHECKED
+    CFG.catalog_conform.APPROVALS_REASON_CHECKED = {**old[3], **CHECKED}
     versions.served, versions.work_path = (lambda U: types.SimpleNamespace(run=S, vid='v-test')), (lambda U: W)
     CFG.catalog_conform.APPROVED_SERVED_REMOVALS = tuple(typo)
     try:
         dry = deep.removals_describe('U', LABEL)
     finally:
-        versions.served, versions.work_path, CFG.catalog_conform.APPROVED_SERVED_REMOVALS = old
+        versions.served, versions.work_path, CFG.catalog_conform.APPROVED_SERVED_REMOVALS, \
+            CFG.catalog_conform.APPROVALS_REASON_CHECKED = old
     check('... and in the dry form', dry[0].startswith('  served removals: WOULD REFUSE THE SWITCH - ')
           and 'P3SZ name no deep run' in dry[0], dry)
     os.makedirs(versions.root_of(os.path.join(root, 'Run_P3SV')))           # a versions root, no run directory
@@ -798,7 +905,7 @@ def test_files_and_entries():
 
 
 def derive_run(d):
-    """A work directory as the pass leaves it: the union, the singles tiers, the forced sets and the I fork raw queues;
+    """A work directory as the pass leaves it: the union, the singles tiers, the I fork's catalogs and raw queues;
     stale main catalogs and multiples views (the served version's, cloned) that the publish's views stage rebuilds."""
     write(f'{d}/source_catalogs/23MHz_sources_survivors.csv', 'source_id,band,stokes,identity_id,review_dir\n'
           'J1,23MHz,V,J1,x\nJ2,23MHz,V,J2,x\nJ3,23MHz,V,J3,x\nJ4,23MHz,I,J4,x\nJ1,23MHz,I,J1,x\nJ11,23MHz,I,J11,x\n')
@@ -854,7 +961,7 @@ def test_derived_views():
     der = {k: (v['identity'], v['members']) for k, v in st['sources'].items()}
     check('derived_views: the views stage\'s own code writing a copy serves exactly the derived sources, identities '
           'and members (the main catalogs from the union by Stokes and singles tier, the I multiples view from the '
-          'forced sets by the fork raw queues - of two files of one name the later path wins - and the V multiples '
+          'fork catalogs by the fork raw queues - of two files of one name the later path wins - and the V multiples '
           'view, without a raw queue, as the run holds it)', built == der
           and sorted(k for k in der if k[0] == 'I_multi') == [('I_multi', '23MHz', 'J6'), ('I_multi', 'Full', 'J8')]
           and ('V_multi', '23MHz', 'J9') in der
@@ -1041,7 +1148,9 @@ def test_dry_form():
                    sources=[('source_catalogs_V', '23MHz', x, x, [], 'r') for x in ('J1', 'J2')],
                    queues={'queue_p3s3_V.txt': ['J1_05h_2025-01-01_23MHz']})
     W = derive_run(f'{TMP}/x/W')                 # stale source_catalogs_V: J1 J2 J3; derived: J1 J2
-    old = versions.served, versions.work_path, CFG.catalog_conform.APPROVED_SERVED_REMOVALS
+    old = versions.served, versions.work_path, CFG.catalog_conform.APPROVED_SERVED_REMOVALS, \
+        CFG.catalog_conform.APPROVALS_REASON_CHECKED
+    CFG.catalog_conform.APPROVALS_REASON_CHECKED = {**old[3], **CHECKED}
     versions.served, versions.work_path = (lambda U: types.SimpleNamespace(run=S, vid='v-test')), (lambda U: W)
     CFG.catalog_conform.APPROVED_SERVED_REMOVALS = ()
     try:
@@ -1070,7 +1179,8 @@ def test_dry_form():
         versions.served = lambda U: None
         broken, first = deep.removals_describe(S, LABEL), deep.removals_describe(f'{TMP}/x/no_U', LABEL)
     finally:
-        versions.served, versions.work_path, CFG.catalog_conform.APPROVED_SERVED_REMOVALS = old
+        versions.served, versions.work_path, CFG.catalog_conform.APPROVED_SERVED_REMOVALS, \
+            CFG.catalog_conform.APPROVALS_REASON_CHECKED = old
     check('the dry form refuses as the gate: U exists but serves no version; a served version without '
           'master_catalog.csv (never "would pass"); U absent: not compared (a first publish)',
           'the switch would pass' not in ' '.join(broken + nomaster) and
@@ -1100,7 +1210,8 @@ def test_dry_form():
     check('the dry form: a stale approval - WOULD REFUSE THE SWITCH, named', '1 stale or mistyped approvals' in stale[0]
           and 'the switch would pass' not in stale[0]
           and f'    approval V/23MHz:J9 ({RULING}) STALE OR MISTYPED: neither a served cand_id of master_catalog.csv / '
-          'selected_all.csv or of a served source nor a served source key - it names nothing the served version serves' in stale, stale)
+          'selected_all.csv or of a served source nor a served source key - it names nothing the served version serves, '
+          f'or a detection {SR.REMOVED_FILE} of it names, removed before' in stale, stale)
     check('the dry form without a work directory: not compared, said', none == [f'  served removals: not compared (no '
                                                                              f'work directory {TMP}/x/none)'], none)
 
@@ -1149,7 +1260,6 @@ def test_views_stage_one_rule():
     pending decision, so the served multiples chain is never carried over silently; the dry form says so. A parity
     mirror and MULTIPLES_RULE 'production' are not refused by it (the G3 page refusal as before)."""
     import io
-    import contextlib
     import hashlib
     import types
     from exopipe.phase3.config import CFG
@@ -1279,7 +1389,7 @@ def test_reason_checked():
     queue entry only with its source lost. A table removal never passes under the elevation ruling; the same losses under
     a ruling that is not reason-checked pass as before."""
     S = served_run(f'{TMP}/rc/S')
-    E = {RULING_EL: 'elevation'}
+    E = {RULING_EL: 'elevation', **CHECKED}
 
     def el(k):
         return ('P3SX', k, RULING_EL)
@@ -1357,7 +1467,7 @@ def test_per_entry_causes():
     cause that is no rule, and a cause under a ruling that does not check it refuse every switch."""
     import hashlib
     S = served_run(f'{TMP}/pe/S')
-    E = {RULING_EL: 'elevation', RULING_PE: SR.PER_ENTRY}
+    E = {RULING_EL: 'elevation', RULING_PE: SR.PER_ENTRY, **CHECKED}
 
     def pe(k, cause='table'):
         return ('P3SX', k, RULING_PE, cause)
@@ -1404,7 +1514,12 @@ def test_per_entry_causes():
             ('the same, an entry of another deep run', ('P3SY', 'VD_1', RULING_PE), 'records no cause'),
             ('a cause that is no rule of the judge-again', pe('VD_1', 'tables'), "the cause 'tables' is not one of"),
             ('a cause under a ruling of one rule', ('P3SX', 'VD_1', RULING_EL, 'table'), 'its ruling does not check'),
-            ('a cause under a ruling that is not reason-checked', A('VD_1') + ('table',), 'its ruling does not check')):
+            ('a cause under a ruling that is not reason-checked', A('VD_1') + ('table',), 'its ruling does not check'),
+            # item 5 of the review of #319: only a ruling the configuration names, whatever the run and the form
+            ('a ruling the configuration does not name', ('P3SX', 'VD_1', 'x'), 'does not name its ruling'),
+            ('a mistyped ID of a reason-checked ruling', ('P3SX', 'VD_1', RULING_EL + '0'), 'does not name its ruling'),
+            ('the same with a cause', ('P3SX', 'VD_1', RULING_PE.lower(), 'table'), 'does not name its ruling'),
+            ('the same, an entry of another deep run', ('P3SY', 'VD_1', 'x'), 'does not name its ruling')):
         try:
             SR.causes([ent], LABEL, E)
             why = None
@@ -1529,18 +1644,18 @@ def test_config():
              'V/78MHz:J0953+1011', 'V/Blue:J2319+0553', 'V/Full:J2319+0551'}
     keys = [e[1] for e in fe]
     check('the exact-elevation approvals file: 255 deep V rows and the 8 V sources of Run_P3S5, each under the ruling; '
-          'reason-checked (elevation); both keys protected; entries() = the 7 + the 263 + the table removals\' file',
+          'reason-checked (elevation), the 7 rows\' too (table), no other ruling named; both keys protected; entries() = the 7 + the 263 + the table removals\' file',
           files == ['elevation_exact_20261219.csv', 'deep_table_removals_20261222.csv'] and len(fe) == 263
           and {e[0] for e in fe} == {'P3S5'} and {e[2] for e in fe} == {EL}
           and set(k for k in keys if '/' in k) == eight and sum(k.startswith('VD_') for k in keys) == 255
           and len(set(keys)) == 263 and SR.reason_checked() == c.APPROVALS_REASON_CHECKED
-          and c.APPROVALS_REASON_CHECKED == {EL: 'elevation', TB: SR.PER_ENTRY}
+          and c.APPROVALS_REASON_CHECKED == {OPTB: 'table', EL: 'elevation', TB: SR.PER_ENTRY}
           and {'APPROVED_SERVED_REMOVALS_FILES', 'APPROVALS_REASON_CHECKED'} <= set(c.PROTECTED_KEYS)
           and SR.entries() == tuple(c.APPROVED_SERVED_REMOVALS) + tuple(fe) + tuple(fd), (len(fe), keys[:10]))
     kd = [e[1] for e in fd]
     by = {x: sum(k.startswith(f'{x}/') for k in kd) for x, _, _ in SR.SOURCE_DIRS}
     check('the table removals\' file (answer 8 of 2026-12-22): Run_P3S5, one ruling, each entry with its own cause '
-          '(table); the 153 I and 23 V sources of the pages, their forced-set and multiples sources, their served rows; no '
+          '(table); the 153 I and 23 V sources of the pages, their sources in the fork catalogs and the multiples view, their served rows; no '
           'key of the other entries',
           {e[0] for e in fd} == {'P3S5'} and {e[2] for e in fd} == {TB} and {e[3] for e in fd} == {'table'}
           and by == TABLE_SOURCES and sum(k.startswith('ID_') for k in kd) == TABLE_ROWS['I']
@@ -1552,13 +1667,14 @@ def test_config():
              (('elevation_rows', keys, False), ('table_rows', kd, False), ('table_sources', kd, True))}
     check('the approvals files name exactly the pinned detections and sources: a swapped entry fails here even when the '
           'file\'s own sha256 is pinned again', named == KEYS_SHA256, named)
-    forced = [f'{cat}/{x}' for cat in ('I_fsb', 'I_multi')
+    fi5 = [f'{cat}/{x}' for cat in ('I_fsb', 'I_multi')
               for x in ('27MHz:J1049+6547', '27MHz:J1107+3617', '41MHz:J0200+8119', '46MHz:J0807+7846')]
-    check('no entry for the 8 forced-set and multiples sources that show forced detections Gregg was not shown (FI5_*)',
-          not set(kd) & set(forced), sorted(set(kd) & set(forced)))
-    check('causes() of the config\'s entries: elevation for the 263, table for the table removals\' file, none for the 7',
+    check('no entry for the 8 fork and multiples sources that show 5 to 7 sigma detections Gregg was not shown (FI5_*)',
+          not set(kd) & set(fi5), sorted(set(kd) & set(fi5)))
+    check('causes() of the config\'s entries: elevation for the 263, table for the table removals\' file and the 7',
           SR.causes(SR.entries(), 'P3S5', SR.reason_checked()) == {**dict.fromkeys(keys, 'elevation'),
-                                                                   **dict.fromkeys(kd, 'table')})
+                                                                   **dict.fromkeys(kd, 'table'),
+                                                                   **dict.fromkeys(seven, 'table')})
     from exopipe.phase3.lib.serve import deep as DP
     import inspect
     src = inspect.getsource(DP)
@@ -1573,8 +1689,9 @@ def real(judged):
     """BY HAND (--real <judged>), read-only on production: the config's entries against Run_P3S5 as served. ``judged``:
     the output of the deep conform check over the published attempts, its master_catalog.csv (the rows it keeps) and
     conform_judged_again.csv. Two new versions are written under TMP from the served one: (a) without the served rows that
-    are lost and approved, and the sources every served member of which is among them (a forced-set or multiples source
-    that also shows a forced detection, FI5_*, stays with it) - the gate passes, no stale key, each cause the check's own;
+    are lost and approved, and the sources every served member of which is among them (a fork or multiples source
+    that also shows a 5 to 7 sigma detection of the fork, FI5_*, stays with it) - the gate refuses for the detections the
+    served catalog had removed before alone, and passes where the retired multiples pages' check has judged them (its mark), no stale key, each cause the check's own;
     (b) without every lost served row - the gate refuses, and the rows and sources it calls not approved are exactly the
     lost ones that have no entry, with the detections that only those sources showed; no approval fails its cause."""
     import collections
@@ -1595,7 +1712,7 @@ def real(judged):
             w.writerow(cols)
             w.writerows(rows)
 
-    def version(name, gone, forced_stay=False):
+    def version(name, gone, fi5_stay=False):
         W = f'{TMP}/real/{name}'
         for fn in SR.ROW_FILES:
             table(f'{W}/{fn}', ['cand_id'], [[c] for c in sorted(st['rows'][fn] - gone)])
@@ -1603,7 +1720,7 @@ def real(judged):
         sub, surv, mem, dropped = {c: d for c, d, _ in SR.SOURCE_DIRS}, collections.defaultdict(list), {}, set()
         for (cat, band, sid), s in st['sources'].items():
             served = s['members'] & was
-            if served and served <= gone and not (forced_stay and any(m.startswith('FI5_') for m in s['members'])):
+            if served and served <= gone and not (fi5_stay and any(m.startswith('FI5_') for m in s['members'])):
                 dropped.add((cat, band, sid))
                 continue
             surv[(cat, band)].append([sid, s['identity'], ''])
@@ -1619,13 +1736,24 @@ def real(judged):
                                  for p in ps)
         return W, dropped
     ok_rows = lost & set(approved)
-    W, dropped = version('approved', ok_rows, forced_stay=True)
+    W, dropped = version('approved', ok_rows, fi5_stay=True)
     g = SR.gate(S, S, ent, label)
+    before = {m for k in dropped for m in st['sources'][k]['members']} & st['removed'] - was
     try:
-        detail, why = g(W)[1], None
+        why = g(W)[1]
+        named = None
+    except Refusal as e:
+        why = str(e)
+        named = {ln.split()[1] for ln in why.split('\n') if ln.startswith('  row ') and ' NOT APPROVED' in ln}
+    check('real, (a) without the check of the retired multiples pages: refused for exactly the detections of those sources '
+          'that the served catalog had removed before', before and named == before
+          and f'NOT approved: {len(before)} rows, 0 sources, 0 queue entries' in why and 'STALE OR' not in why, (len(before), why[:1000]))
+    try:
+        with pages_judged():
+            detail, why = g(W)[1], None
     except Refusal as e:
         detail, why = None, str(e)
-    print('(a)', detail or why[:3000])
+    print('(a)', len(before), 'detections removed before;', detail or why[:3000])
     un = sorted({SR.source_key(*k) for k in dropped} - set(approved))
     check('real, (a): the approved losses alone pass the gate: no stale key, each removal by its recorded cause, each source '
           'and queue entry they take named by an entry', why is None and not un, (un[:10], why and why[:1000]))
@@ -1634,7 +1762,8 @@ def real(judged):
     check('real, (a): every entry with a cause of its own names a loss (none unused)', mine and not unused, unused[:10])
     W, dropped = version('all', lost)
     try:
-        why = SR.gate(S, S, ent, label)(W)[1]
+        with pages_judged():
+            why = SR.gate(S, S, ent, label)(W)[1]
         check('real, (b): every lost row: refused', lost == ok_rows, why)
     except Refusal as e:
         lines = str(e).split('\n')
@@ -1670,6 +1799,7 @@ def main():
         test_each_removal_refuses()
         test_approved_and_added()
         test_members_only_a_source_shows()
+        test_removed_before()
         test_per_run_approvals()
         test_unknown_run_label()
         test_scratch_root_guard()

@@ -878,6 +878,9 @@ def test_deep():
     # the publishes below run under MULTIPLES_RULE 'production' (the views stage is stubbed); 'one-rule' (the
     # configured value) refuses a publish before any stage (S2), tested on its own below
     stubs.append((CFG.catalog_grouping, 'MULTIPLES_RULE', 'production'))
+    # the ruling of this test's approvals is one the configuration names (an approval under any other refuses)
+    stubs.append((CFG.catalog_conform, 'APPROVALS_REASON_CHECKED',
+                  {**CFG.catalog_conform.APPROVALS_REASON_CHECKED, 'R-TEST-GATE': None}))
     default = [s for s in deep.STAGES if s not in deep.DEFAULT_OFF]
     with patch(*stubs):
         root = scratch_root()                       # M1: the root under TMP before a run is made in it

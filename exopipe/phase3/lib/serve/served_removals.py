@@ -5,9 +5,10 @@ without an entry in catalog_conform.APPROVED_SERVED_REMOVALS. New: production se
 
 What is compared (read with csv, no memory map; a file the NEW version does not hold serves nothing):
 - the catalog rows: the cand_ids of master_catalog.csv and of selected_all.csv (ROW_FILES), and the detections that only a
-  source shows (its members outside master_catalog.csv: the forced detections of a forced set and its multiples view);
-- the served sources of each catalog of SOURCE_DIRS - the main catalogs source_catalogs_{V,I}, the forced sets
-  source_catalogs_{V,I}_{fsb,fwb} the served deep pages show (pages.PAGE_SETS['deep']) and the multiples views
+  source shows (its members outside master_catalog.csv: the multiples fork's own detections of 5 to 7 sigma, FI5_*, and the
+  detections that the served catalog removed after the fork had taken them);
+- the served sources of each catalog of SOURCE_DIRS - the main catalogs source_catalogs_{V,I}, the multiples fork's tier
+  catalogs source_catalogs_{V,I}_{fsb,fwb} (lib/catalog/deep_chain._fork_one) and the multiples pages' views of them
   views/source_catalogs_{V,I}_multi: each row of <band>_sources_survivors.csv by its source_id and identity_id, with its
   members (<band>_source_members.csv) and its served panel (the review directory of the source's pages: the page index
   the pages wrote, else the survivors row's review_dir);
@@ -21,11 +22,12 @@ its name: a regrouping renames, splits and merges sources without losing one of 
 name). It is kept when each of its served detections (its members) that the new version's master_catalog.csv holds is a
 member of a source of the same catalog and band, under any name, and at least one is; a member the new catalog no longer
 holds is a removed row, which needs its own approval as a row. So does a member outside the served master_catalog.csv that
-no new source of the catalog and band holds (a forced detection of another night, FI5_*: the list that a source's approval
-rests on need not have shown it; review of #311, 2026-12-22) - unless the served version's own removal record
-(REMOVED_FILE) names it: it was removed from the served catalog before, with its reason. Such members need no approval as
-rows; the report counts them with the sources that show them and names each. Only the retired multiples pages' catalogs
-(forced sets, multiples views) show them, and the check of those pages (lib/serve/retired.py) judges their sources.
+no new source of the catalog and band holds (a detection of the multiples fork, FI5_*: the list that a source's approval
+rests on need not have shown it; review of #311, 2026-12-22). One exception, for the fork's catalogs alone (FORK_CATALOGS,
+never a main catalog): a member that the served version's own removal record (REMOVED_FILE) names was removed from the
+served catalog before, with its reason; it needs no approval as a row WHERE THE CHECK OF THE RETIRED MULTIPLES PAGES HAS
+JUDGED ITS SOURCE (the result's 'retired'), and the report counts and names each with its source. Where that check did not
+run, it is a removed row as any other (assess).
 Notes, never a refusal: the source is served under one other name; it is SPLIT, its detections on several new sources; the
 new source also holds other served sources' detections (merged); it lost members to row removals. Otherwise it
 disappears - every member removed, or (UNSHOWN) a member that the new catalog holds but no source of its catalog and band
@@ -41,27 +43,29 @@ What is served must be complete (served_state): the gate passes unchecked only w
 publish); U that exists but serves no version (a broken pointer, a plain directory where the pointer was), a served
 version that is not a directory or lacks master_catalog.csv, selected_all.csv, source_catalogs_V or source_catalogs_I,
 and one without a source in any catalog of SOURCE_DIRS (a wrong path or an incomplete version, not "nothing served")
-REFUSE. The forced sets, the multiples views and the queues may be absent from a served version (none was built): the
+REFUSE. The fork's catalogs, the multiples views and the queues may be absent from a served version (none was built): the
 report names each one absent, never compared.
 
 An entry of APPROVED_SERVED_REMOVALS is (deep run label, key, ruling ID): the label names the deep run whose switch it
 approves ('P3S5' or 'Run_P3S5'); the key is a cand_id (a row) or a source key '<catalog>/<band>:<source_id>'
 (SOURCE_DIRS' catalog names); it approves that one row or source, and a source key also its entries in the queues. Only
 the entries of the run being switched are checked; another run's entries are ignored there (approvals(entries, label)).
-An entry whose key names nothing the served version serves (neither a cand_id of its row files nor a served source nor
-a source a served queue names) REFUSES - a stale or mistyped approval; one that names something served but not lost is
-reported unused (a note). An entry that is not three non-empty strings (four: PER_ENTRY below), or whose run label names
-no deep run under the deep served-run root (neither Run_<label> nor its versions root: a mistyped run label, review of
-#278 R3-5), refuses at every run's switch.
+An entry whose key names nothing the served version serves (neither a cand_id of its row files nor of a served source's
+members, a served source, or a source a served queue names) REFUSES - a stale or mistyped approval, and so does one for a
+detection of REMOVED_FILE that this switch does not count as a lost row (it was removed before); one that names something
+served but not lost is reported unused (a note). An entry that is not three non-empty strings (four: PER_ENTRY below), or
+whose run label names no deep run under the deep served-run root (neither Run_<label> nor its versions root: a mistyped run
+label, review of #278 R3-5), refuses at every run's switch.
 
-A ruling of catalog_conform.APPROVALS_REASON_CHECKED approves the removals of one rule only: the same rule for all its
-entries, or (PER_ENTRY) the cause each entry records for itself as a fourth string, the rule that removed what Gregg was
-shown (causes). A loss approved under it passes only when the new version's judge-again gives that rule for the row, and
-for a source for each served member it lost (reason_failures).
+catalog_conform.APPROVALS_REASON_CHECKED names EVERY ruling an entry may cite; an entry under another ruling ID (a mistyped
+one) refuses at every run's switch. A ruling approves the removals of one rule only: the same rule for all its entries, or
+(PER_ENTRY) the cause each entry records for itself as a fourth string, the rule that removed what Gregg was shown
+(causes); or its value is None: no cause is checked. A loss approved under a rule passes only when the new version's
+judge-again gives that rule for the row, and for a source for each served member it lost (reason_failures).
 
 The seal compares the snapshot after the publish's views stage. The dry form (deep.removals_describe) reads the work
 directory, whose main catalogs source_catalogs_{V,I}, multiples views and their queues the views stage has not rebuilt
-yet (the pass writes the union, the tiers, the forced sets and the tier and fork raw queues): read_state(derive=True)
+yet (the pass writes the union, the tiers, the fork's catalogs and the tier and fork raw queues): read_state(derive=True)
 derives them with the views stage's own selection code in its read-only mode (derived_views: views.deep_stokes_view /
 deep_multi_view, queues.deep_multi_queue with write=False; the Stokes queue p3s3_stokes_queue.py merges the sectioned
 tier queues, every id of them), so the dry form counts what the seal will.
@@ -74,11 +78,12 @@ from exopipe.phase3.core.record import Refusal
 
 ROW_FILES = ('master_catalog.csv', 'selected_all.csv')
 REMOVED_FILE = 'master_catalog_removed.csv'     # the rows a version's own catalog step removed, each with its reason
-# (catalog, directory in the run, Stokes of its page index): the main catalogs, the forced sets, the multiples views
+# (catalog, directory in the run, Stokes of its page index): the main catalogs, the multiples fork's, its pages' views
 SOURCE_DIRS = (('V', 'source_catalogs_V', 'V'), ('I', 'source_catalogs_I', 'I'),
                ('V_fsb', 'source_catalogs_V_fsb', 'V'), ('V_fwb', 'source_catalogs_V_fwb', 'V'),
                ('I_fsb', 'source_catalogs_I_fsb', 'I'), ('I_fwb', 'source_catalogs_I_fwb', 'I'),
                ('V_multi', 'views/source_catalogs_V_multi', 'V'), ('I_multi', 'views/source_catalogs_I_multi', 'I'))
+FORK_CATALOGS = tuple(cat for cat, _, st in SOURCE_DIRS if cat != st)       # all but the main catalogs V and I
 REQUIRED_DIRS = ('source_catalogs_V', 'source_catalogs_I')      # with ROW_FILES: what every served version holds
 # the served queues under judgements/ and the catalog whose sources each names: the deep pages' queues (serve.PAGES
 # deep: queue, mchain_queue) and the stratified pages' (p8791 I, p8792 V: --queue judgements/queue_strat_<S>.txt with
@@ -257,17 +262,23 @@ def read_state(run, derive=False):
     return {'run': run, 'rows': rows, 'sources': sources, 'queues': queues, 'removed': removed, 'absent': absent}
 
 
+def _source_only(rows):
+    """How many of the lost ``rows`` (compare) only a source shows: in no file of ROW_FILES."""
+    return sum(not set(f) & set(ROW_FILES) for f in rows.values())
+
+
 def compare(served, new):
     """What ``new`` (read_state) no longer serves of ``served``: {'rows': {cand_id: [the files that lost it; for
     a detection that only a source shows, the catalog directories]}, 'n_source_only' (how many of them only a source shows),
-    'removed_before' ({cand_id: [source key]}: the members that no new source of the catalog and band holds and that the
-    served version's own removal record names, with the served sources that show them),
+    'removed_before' ({cand_id: [source key]}: the members of a source of FORK_CATALOGS that no new source of the catalog
+    and band holds and that the served version's own removal record names, with the served sources that show them; not in
+    'rows', see assess),
     'sources': [lost source], 'queues': [lost queue entry], 'notes': [text], 'kept', 'renamed', 'split', 'merged',
     'added_rows', 'added_sources', 'n_rows', 'n_sources', 'n_queued', 'absent' (the served side's)}. 'kept' counts every
     kept source, 'renamed' those under one other name, 'split' those under several, 'merged' the new sources that hold
     detections of several served ones. A lost source: {'key', 'catalog', 'band', 'source_id', 'identity', 'panel', 'members', 'members_gone' (served catalog rows the
-    new master_catalog.csv lacks; a forced set's or a multiples view's source may also hold rows the served catalog
-    removed), 'removed_before' (the members that no new source holds and REMOVED_FILE of the served version names), 'unshown'
+    new master_catalog.csv lacks; a source of FORK_CATALOGS may also hold rows the served catalog removed),
+    'removed_before' (the members that no new source holds and REMOVED_FILE of the served version names), 'unshown'
     (its members that the new catalog holds and no source of its catalog and band does), 'why' (text: those, and what its
     name holds now; '' when the new catalog holds no member and no source has its name)}. A lost queue entry: {'key' (the
     source key of the queue's catalog), 'queue', 'pages' (the served page ids), 'panel', 'unnamed' (the source_ids the new
@@ -290,7 +301,7 @@ def compare(served, new):
         names = sorted(set().union(*at.values()))
         unshown = sorted(m for m in at if not at[m] and m in in_new)
         off = {m for m in at if not at[m] and m not in in_new and m not in was}     # only its source showed it
-        before = sorted(off & served.get('removed', set()))
+        before = sorted(off & served.get('removed', set())) if cat in FORK_CATALOGS else []
         for m in before:
             earlier.setdefault(m, []).append(key)
         for m in off - set(before):
@@ -340,7 +351,7 @@ def compare(served, new):
             lost_q.append({'key': source_key(cat, band, j), 'queue': name, 'pages': pids, 'unnamed': unnamed,
                            'panel': _panel(served['run'], s['review_dirs']) if s else
                            f'(not a served {cat} source: no panel of {", ".join(pids)} named)'})
-    return {'rows': lost_rows, 'n_source_only': sum(not set(f) & set(ROW_FILES) for f in lost_rows.values()),
+    return {'rows': lost_rows, 'n_source_only': _source_only(lost_rows),
             'removed_before': earlier, 'sources': lost, 'queues': lost_q, 'notes': notes, 'kept': kept, 'renamed': renamed,
             'split': split, 'merged': len(merged),
             'added_rows': len(new['rows']['master_catalog.csv'] - served['rows']['master_catalog.csv']),
@@ -435,15 +446,20 @@ PER_ENTRY = 'per entry'         # APPROVALS_REASON_CHECKED: the ruling's entries
 
 
 def causes(entries, label, checked):
-    """{key: the one rule whose removal it approves} of the entries of the deep run ``label`` under a ruling of ``checked``
-    (catalog_conform.APPROVALS_REASON_CHECKED): the ruling's rule, or with PER_ENTRY the cause the entry itself records.
-    Refusal, whatever the run, for an entry under a PER_ENTRY ruling that records no cause, for a cause that is no rule of
-    the judge-again (conform_check.JUDGE_AGAIN_ORDER: a mistyped cause), and for a cause recorded under any other ruling
-    (nothing would check it)."""
+    """{key: the one rule whose removal it approves} of the entries of the deep run ``label`` under a ruling that ``checked``
+    (catalog_conform.APPROVALS_REASON_CHECKED) gives a rule, or PER_ENTRY: the cause the entry itself records. Refusal,
+    whatever the run, for an entry whose ruling ``checked`` does not name (a mistyped ID, whose cause nothing would check;
+    a ruling without a cause check is named with None), for an entry under a PER_ENTRY ruling that records no cause, for a
+    cause that is no rule of the judge-again (conform_check.JUDGE_AGAIN_ORDER: a mistyped cause), and for a cause recorded
+    under any other ruling (nothing would check it)."""
     from exopipe.phase3.lib.catalog import conform_check as CC
     out = {}
     for e in entries:
-        rule, own = checked.get(e[2].strip()), e[3].strip() if len(e) == 4 else None
+        if e[2].strip() not in checked:
+            raise Refusal(f'catalog_conform.APPROVED_SERVED_REMOVALS: entry {tuple(e)!r}: catalog_conform.'
+                          f'APPROVALS_REASON_CHECKED does not name its ruling - a mistyped ruling ID, or a ruling to be '
+                          f'added there with the cause it covers; every switch refuses')
+        rule, own = checked[e[2].strip()], e[3].strip() if len(e) == 4 else None
         if (rule == PER_ENTRY) != (own is not None):
             raise Refusal(f'catalog_conform.APPROVED_SERVED_REMOVALS: entry {tuple(e)!r} '
                           + ('records no cause, and its ruling approves each entry for its own recorded cause only'
@@ -526,7 +542,8 @@ def entries(cc=None):
 
 
 def reason_checked(cc=None):
-    """catalog_conform.APPROVALS_REASON_CHECKED: {ruling ID: the one rule its entries approve removals by, or PER_ENTRY}."""
+    """catalog_conform.APPROVALS_REASON_CHECKED: {ruling ID: the one rule its entries approve removals by, PER_ENTRY, or None
+    (no cause checked)}."""
     if cc is None:
         from exopipe.phase3.config import CFG
         cc = CFG.catalog_conform
@@ -594,18 +611,29 @@ def reason_failures(result, approved, new, run, rules):
 def approval_use(approved, served, result):
     """(stale, unused) keys of ``approved`` ({key: ruling}) against the served state and the comparison ``result``:
     stale - the key names nothing ``served`` serves (neither a cand_id of its row files or of a served source's members, nor a
-    served source key, nor the source key of a source a served queue names): a stale or mistyped approval, refused; unused -
-    it names something served that the new version still serves (a note)."""
-    keys = set().union(*served['rows'].values()) | {source_key(*k) for k in served['sources']}
-    keys = keys.union(*(s['members'] for s in served['sources'].values()))
+    served source key, nor the source key of a source a served queue names), or a detection of its removal record that
+    ``result`` does not count as a lost row: a stale or mistyped approval, refused; unused - it names something served that
+    the new version still serves (a note)."""
+    keys = set().union(*(s['members'] for s in served['sources'].values())) - served.get('removed', set())
+    keys = keys.union(result['rows'], *served['rows'].values()) | {source_key(*k) for k in served['sources']}
     keys |= {source_key(cat, band, j) for name, cat in QUEUES for (j, band) in served['queues'].get(name, {})}
     lost = set(result['rows']) | {s['key'] for s in result['sources']} | {q['key'] for q in result['queues']}
     return sorted(k for k in approved if k not in keys), sorted(k for k in approved if k in keys and k not in lost)
 
 
 def assess(served, new, approved):
-    """compare(served, new) with the approvals' use: the result's 'stale' and 'unused' keys (approval_use)."""
+    """compare(served, new) with the approvals' use: the result's 'stale' and 'unused' keys (approval_use). Unless the check
+    of the retired multiples pages judged the fork's sources (the result's 'retired'), the detections of 'removed_before' are
+    lost rows as any other, each needing its approval, and a note says why."""
     res = compare(served, new)
+    if res.get('retired') is None and res['removed_before']:
+        subdir = {cat: sub for cat, sub, _ in SOURCE_DIRS}
+        res['notes'].insert(0, f'{len(res["removed_before"])} of the lost rows were removed from the served catalog before '
+                               f'({REMOVED_FILE} of the served version names them): counted as rows, because no check of '
+                               f'the retired multiples pages judged their sources')
+        for m, keys in res['removed_before'].items():
+            res['rows'][m] = res['rows'].get(m, []) + [subdir[k.split('/')[0]] for k in keys]
+        res['removed_before'], res['n_source_only'] = {}, _source_only(res['rows'])
     res['stale'], res['unused'] = approval_use(approved, served, res)
     return res
 
@@ -624,11 +652,12 @@ def refuses(result, approved):
 
 def earlier_text(removed_before):
     """The count of the members that the served version's own removal record names (compare's 'removed_before'), of their
-    served sources, and what judges those sources."""
-    n = len({k for keys in removed_before.values() for k in keys})
+    served sources - one of a fork catalog and of its page's view is one source: per Stokes, band and name - and what judged
+    those sources."""
+    n = len({(k[0], k.split('/', 1)[1]) for keys in removed_before.values() for k in keys})
     return (f'{len(removed_before)} detections of {n} served sources were removed from the served catalog before '
             f'({REMOVED_FILE} of the served version names them): no approval as rows, each named with its source below; the '
-            f'check of the retired multiples pages (lib/serve/retired.py) judges their sources')
+            f'check of the retired multiples pages judged their sources')
 
 
 def report(result, approved, elsewhere=None):
@@ -681,7 +710,7 @@ def report(result, approved, elsewhere=None):
     for k in stale:
         out.append(f'  approval {k} ({approved[k]}) STALE OR MISTYPED: neither a served cand_id of '
                    f'{" / ".join(ROW_FILES)} or of a served source nor a served source key - it names nothing the '
-                   f'served version serves')
+                   f'served version serves, or a detection {REMOVED_FILE} of it names, removed before')
     if result.get('absent'):
         out.append(f'  served side: {", ".join(result["absent"])} absent from the served version - nothing of them '
                    f'served, not compared')
@@ -696,8 +725,8 @@ def served_state(U, served_run):
     None when U does not exist at all (a first publish: nothing served). REFUSES when U exists but serves no version (a
     broken pointer, or a plain directory where the pointer was), when the served version is not a directory or lacks a
     file of ROW_FILES or a directory of REQUIRED_DIRS, and when it holds no source in any catalog of SOURCE_DIRS: a
-    served run with nothing to compare is a wrong path or an incomplete version, not "nothing served". (The forced
-    sets, the multiples views and the queues may be absent: read_state's 'absent', named in the report.)"""
+    served run with nothing to compare is a wrong path or an incomplete version, not "nothing served". (The fork's
+    catalogs, the multiples views and the queues may be absent: read_state's 'absent', named in the report.)"""
     head = 'served_removals_approved: '
     if served_run is None:
         if not os.path.lexists(U):

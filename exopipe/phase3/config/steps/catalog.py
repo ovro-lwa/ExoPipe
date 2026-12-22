@@ -269,22 +269,25 @@ class catalog_conform(_Section):
     # approvals/deep_table_removals_20261222.csv - Run_P3S5, R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-
     # PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS, answer 8 (Gregg 2026-12-22: "just remove them"): the other 176
     # of the 180 (153 Stokes I, 23 Stokes V), each shown to him as removed by the bright-source tables (cause 'table'); their
-    # served rows; and the forced-set and multiples sources every member of which is one of those rows, or one the tables
-    # had removed from the served catalog before. A served row that is lost while its source stays served, a source that was
-    # not shown, and the forced-set and multiples sources of 27MHz:J1049+6547, 27MHz:J1107+3617, 41MHz:J0200+8119 and
-    # 46MHz:J0807+7846 (each shows forced detections of other nights, FI5_*, that he was not shown) get no entry: the
-    # switch refuses on them until they are ruled on.
+    # served rows; and the multiples fork's sources (I_fsb, I_multi, ...) every member of which is one of those rows, or one
+    # the tables had removed from the served catalog before. A served row that is lost while its source stays served, a source
+    # that was not shown, and the fork's sources 27MHz:J1049+6547, 27MHz:J1107+3617, 41MHz:J0200+8119 and
+    # 46MHz:J0807+7846 (each shows detections of 5 to 7 sigma of other nights, FI5_*, that he was not shown) get no entry:
+    # the switch refuses on them until they are ruled on.
     # AFTER THE SWITCH these entries are REMOVED by a commit, and APPROVED_SERVED_REMOVALS' with them: they then name
     # nothing the served version serves, and the gate refuses the next publish on stale approvals (all 755 of Run_P3S5).
     APPROVED_SERVED_REMOVALS_FILES = (
         ('approvals/elevation_exact_20261219.csv', '24291d468cb391cd74e99051b1b198310218f88a27d257d377c99572402037cf'),
         ('approvals/deep_table_removals_20261222.csv', '9a9927f12c6546081d07582feb610b6874366f871bd4312677073349920cb4d3'))
-    # a ruling whose entries approve only the removals ONE rule makes: {ruling ID: the rule}. An entry under it passes the
-    # gate only when the new version's record gives that rule as the removal's reason (served_removals.reason_failures:
-    # the deep judge-again's first rule, conform_check.JUDGE_AGAIN_ORDER) - for a source key, the reason of every served
-    # member it lost, none kept - so a removal by another rule (a table removal) never passes under it. 'per entry': each
-    # entry of the ruling records the one rule Gregg was shown for it (the column cause) and is checked against that.
+    # every ruling an entry may cite, and the ONE rule whose removals its entries approve: {ruling ID: the rule}; an entry
+    # under an ID that is not here refuses every switch (a mistyped ruling). An entry under a rule passes the gate only when
+    # the new version's record gives that rule as the removal's reason (served_removals.reason_failures: the deep
+    # judge-again's first rule, conform_check.JUDGE_AGAIN_ORDER) - for a source key, the reason of every served member it
+    # lost, none kept - so a removal by another rule (a table removal) never passes under it. 'per entry': each entry of
+    # the ruling records the one rule Gregg was shown for it (the column cause) and is checked against that.
+    # None (no ruling now): a ruling that approves its entries whatever removed them, e.g. detections no rule judges.
     APPROVALS_REASON_CHECKED = {
+        'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED': 'table',         # the 7 rows' cause in the record he approved from
         'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED': 'elevation',
         'R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS':
             'per entry'}
