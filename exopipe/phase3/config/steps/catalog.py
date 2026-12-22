@@ -521,7 +521,7 @@ class catalog_sublst(_Section):
     # pinned inputs (spec 'protected') + every [lit] key (bound to the in-place literal at preflight)
     PROTECTED_KEYS = ('TIER_RULE3_PIN', 'TIER_RULE3_PIN_MD5', 'COADD_RECORDS_FROZEN', 'MEMBERSHIP_VETO_PIN',
                       'MEMBERSHIP_VETO_PIN_MD5', 'FLUX_V1_TABLE', 'TIER_RULE4_RANGE', 'ELEV_FLOOR_DEG', 'REJECTED_SYS_ARCSEC',
-                      'REJECTED_BEAM_ARCSEC')
+                      'REJECTED_BEAM_ARCSEC', 'PERTIE_FALLBACK_CLAMP_MIN_DEG')
     # the sub-LST root is config.paths.SUBLST_ROOT (/lustre/gh/main/phase3/sublst; sublst_catalogs.sh:22)
     ARM_TREES = {'A': 'tenmin_root', 'B': 'tenmin_root_x2', 'BI': 'tenmin_root_x2_inj'}   # under paths.SUBLST_ROOT; sublst_catalogs.sh:20 [env:P3_TENMIN_ROOT]
     ARM = 'B'                                             # served arm; sublst_catalog_publish.sh:38, sublst_resume_from_catalogs.sh:21 [step]
@@ -542,6 +542,23 @@ class catalog_sublst(_Section):
     MEMBERSHIP_VETO_PIN_MD5 = '851b16d86fe059c8c8bf43b1afa72344'   # phase3_tier_rules.py:55 [lit]
     TIER_RULE4_RANGE = (0.33, 3.0)                        # qa3_scale outside -> night refused when degenerate-flatDC; phase3_tier_rules.py:151 [lit] (RULING-TIER-RULE-4-FAILED-FLUX-SCALE; B-21 open)
     ELEV_FLOOR_DEG = 25.0                                 # deg at the window mid-time; gate_inputs.py:94 [lit] (IMPLEMENTED-10MIN-ELEVATION-FLOOR-25-DEG; B-25 open)
+    # The window tie's untied-row fallback tables (sublst_pertie_fallback.json, sublst_pertie_frame_fallback.json; bins 25-35,
+    # 35-50, 50-90 deg) are keyed on the nominal-LST FORMULA elevation they were derived with (sublst_pertie.py:411,
+    # gate_inputs.window_elevation), while the floor is exact (ELEV_FLOOR_DEG at window_exact_elevations). A row the exact
+    # floor admits whose formula elevation is below the lowest edge takes the lowest bin when that elevation is at or above
+    # this, and REFUSES below it (an inconsistency): the window tie runs through
+    # lib/catalog/wraps/sublst_pertie_fallback_clamp.py (clv15 fix_ledger AMEND-20261222-ELEVATION-CONVENTIONS-A4). The SAME
+    # value clamps the conformance's bright-parent table elevation BAND KEY (formula elevation; band el25-35 in [23.5, 25.0)
+    # deg, refused below): P6 of lib/catalog/wraps/conform_noise.py (AMEND-20261222-ELEVATION-CONVENTIONS-A5). [step]
+    # The bound (review of PR 302, 2026-12-22): exact minus formula elevation is at most the hour angle between a window's
+    # mid-time and the formula's bin center - at most 5 min (4.77 min measured over 4,849 production windows) = 1.25 deg of
+    # hour angle, times cos(latitude) = at most 1.00 deg of elevation - plus J2000 to date, which adds at most about 0.38
+    # deg in 2026 and grows by about 0.01 deg per year: together below 1.4 deg. A correct row at exact 25.0 deg has a
+    # formula elevation of at least 23.634 deg in 2026-12 (worst case: mid-time at the bin edge, every azimuth; 23.592 deg
+    # in 2030-01, 23.530 deg in 2035-01), so 23.5 deg is outside anything a correct row reaches; the bound reaches 23.5
+    # deg a few years after 2035. (24.0 deg, the first value, refused 20 short production windows: lowest formula
+    # elevation at exact 25.0 deg 23.834 deg, 00h 2025-09-02T01.)
+    PERTIE_FALLBACK_CLAMP_MIN_DEG = 23.5                  # deg, formula elevation
     PERTIE_SHARDS = 16                                    # CASA imfit shards; sublst_catalogs.sh:46-49 [arg:--shards]
     PERTIE_WORKERS = 16                                   # few-frame stage workers; sublst_catalogs.sh:48-49 [arg:--workers]
     PERTIE_TEST_PIXELS = 40                               # reference fits re-measured in the window pixels (T3); sublst_catalog_chain.sh:37 [arg:--pixels]
@@ -577,6 +594,10 @@ class catalog_sublst(_Section):
     NIGHT_LOCK_WAIT_S = 7200
     RULED = {'TIER_RULE4_RANGE': 'RULING-TIER-RULE-4-FAILED-FLUX-SCALE',
              'ELEV_FLOOR_DEG': 'IMPLEMENTED-10MIN-ELEVATION-FLOOR-25-DEG',
+             'PERTIE_FALLBACK_CLAMP_MIN_DEG': ('AMEND-20261222-ELEVATION-CONVENTIONS-A4-TENMIN-PERTIE-FALLBACK-BIN-KEY-STAYS-ON-'
+                                               'FORMULA-CLAMPED',
+                                               'AMEND-20261222-ELEVATION-CONVENTIONS-A5-TENMIN-CONFORM-BRIGHT-SOURCE-TABLE-BAND-'
+                                               'KEY-CLAMPED'),
              'FLUX_BAKE_POLICY': 'IMPLEMENTED-Q10-DEEP-FLUX-SCALE-BAKED-AND-Q1-FRAME-TIME-IN-10MIN-STACKS',
              'TABLES_REQUIRED_METRIC': ('R-SUBLST-TABLES-GO-ELEVATION-BANDS',
                                         'RULINGS-GREGG-20261013-DECISIONS-1-7-AND-TENMIN-TABLES'),
