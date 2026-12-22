@@ -63,8 +63,8 @@ UPSTREAM_CODE = 'UPSTREAM-REFUSED'
 
 
 class SpaceRefused(Refusal):
-    """The space gate (core/space.Gate, set by cli.main) refused before a unit: the unit is recorded refused and the step
-    stops (Run.unit)."""
+    """The space gate (core/space.Gate, set by cli.main) refused before a unit: the unit is refused, its earlier record
+    with status done stays (Run.unit), and the step stops."""
 
 
 class UpstreamRefused(Refusal):
@@ -900,9 +900,17 @@ class Run:
                 # refused as a whole). The runner then stops the chain item, to be retried when there is room: room is not
                 # a property of a cell, so the hour's cells are never recorded refused as gaps (runner.cell_refusals).
                 u.status, u.reason = 'refused', f'{e} (the space gate, before this unit: the step stops here)'
+                # A record of this unit with status done stays as it is: the unit was not opened, so nothing it describes
+                # changed, and --resume judges it again by its inputs, nights, code, config and content tests. The run
+                # summary and the step outcome (both from self.units) carry the refusal.
                 self.units.append(u)
                 self.run_reason = getattr(self, 'run_reason', None) or f'refused: {e}'
-                u._write_outcome()
+                try:
+                    was = (load_record(self.out_root, self.step, name) or {}).get('status')
+                except (OSError, ValueError, AttributeError):
+                    was = None                         # unreadable: no done record to keep
+                if was != 'done':
+                    u._write_outcome()
                 raise SpaceRefused(str(e)) from None
         u.upstream = upstream_hit(meta, self._upstream_list())   # opened: refuses the step (UnitRecord.__enter__)
         self.units.append(u)

@@ -23,11 +23,13 @@ stub statvfs. Asserts:
     for a dry run, not for a step that writes nothing, not for a step with SPACE_GATE = False (retention, notify, status,
     serve), with a step's space_gate(args, out) roots and floors (archive push/sync: the archive root too, its moves none;
     photometry --campaign: its file system and floors); record.Run.unit refuses a later unit once the room is low (the units
-    before it stay done): the refused unit's record is written with its cell meta, the run ends refused even when the step
+    before it stay done): the refused unit's record is written with its cell meta (a record with status done of an earlier
+    run stays as it is, any other record is replaced), the run ends refused even when the step
     goes on after the refusal, and the runner's per-cell handling does not take it as a cell refusal (the chain item stops);
   - the command `python -m exopipe.phase3.core.space`: exit 0 with ROOM, 2 with REFUSED and the codes.
 """
 import contextlib
+import glob
 import io
 import json
 import os
@@ -453,6 +455,38 @@ def test_wiring(d):
             if swallow:
                 check('... the step that goes on: u2 refused too (sticky), never written', any(
                     u.get('unit') == 'u2' and u.get('status') == 'refused' for u in (o or {}).get('units', [])), o)
+        # a unit an earlier run finished: a later run refused before that unit leaves its record as it was
+        out = os.path.join(d, 'w_done_kept')
+        state['ok'] = [True]
+        rc, err = go(fake_step(units=2), out)
+        rec = os.path.join(out, '_records', STEP, 'u1.json')
+        before = open(rec, 'rb').read()
+        st0 = os.stat(rec)
+        check('a first run with room: u1 done', rc == 0 and json.loads(before.decode())['status'] == 'done', (rc, err))
+        for swallow in (False, True):
+            state['ok'] = [True, True, False]
+            oc = os.path.join(d, 'outcome_done_%s.json' % swallow)
+            rc, err = go(fake_step(units=2, swallow=swallow), out, outcome=oc)
+            st1 = os.stat(rec)
+            check('Run.unit (goes on: %s): low before u1, which an earlier run finished -> exit 2 and u1\'s done record '
+                  'untouched (same bytes, inode and time)' % swallow, rc == 2 and open(rec, 'rb').read() == before
+                  and (st0.st_ino, st0.st_mtime_ns) == (st1.st_ino, st1.st_mtime_ns), (rc, json.load(open(rec)).get('status')))
+            o = outcome_of(oc)
+            check('... and the step outcome and the run summary say u1 refused (%s)' % swallow,
+                  [u['status'] for u in (o or {}).get('units', [])] == ['done', 'refused']
+                  and str(o.get('run_reason')).startswith('refused: SPACE-QUOTA')
+                  and any([u['status'] for u in json.load(open(f)).get('units', [])] == ['done', 'refused'] for f in
+                          glob.glob(os.path.join(out, '_records', STEP, '_runs', '*.json'))), o)
+        for name, text in (('refused', json.dumps(dict(json.loads(before.decode()), status='refused', reason='earlier'))),
+                           ('error', json.dumps(dict(json.loads(before.decode()), status='error', reason='earlier'))),
+                           ('unreadable', '{"status": "do'), ('not a mapping', '["done"]')):
+            with open(rec, 'w') as f:
+                f.write(text)
+            state['ok'] = [True, True, False]
+            rc, err = go(fake_step(units=2), out)
+            r1 = json.load(open(rec))
+            check('... an earlier record that is not done (%s) is replaced by the refusal' % name, rc == 2
+                  and r1.get('status') == 'refused' and str(r1.get('reason')).startswith('SPACE-QUOTA'), (rc, r1))
         state['ok'] = [True]
         n = len(reads)
         m = fake_step(hook=lambda args, out: ([out, '/lustre'], 'photometry_campaign'))
