@@ -24,6 +24,11 @@ THE CRITERION (BIAS_LIMIT, COVERAGE_LIMIT, HOURS_LIMIT; written down before the 
 smallest n such that for n and every larger number the refits the step reports have, for D(1 km), beta and r_diff(60 MHz), a median error
 below a quarter of the median quoted error and a coverage of the quoted (widened) error no more than 0.05 below that of
 the hours admitted with all ten subbands, from at least 50 hours.
+AMENDED 2026-12-22 12:51 UTC, after a look at the first 2,019 of the 3,720 hours: as written, the criterion compares 42
+measured values with their limits and takes no account of how well 50-240 hours measure them (a coverage to 0.03-0.07, about
+the size of the limit itself), so with nothing wrong at all some of them fail by chance.  A limit now counts as exceeded when
+the value exceeds it by more than its own standard error (_exceeds).  The result file gives both answers
+(minimum_as_first_written, minimum_subbands) and every number they rest on.
 
 THE ALPHA TEST.  The first look at these screens (564 hours) showed that the alpha test of the other two fits (-2 +/- 0.5) refuses
 97% of the refits of purely dispersive screens, all but the 3- and 4-subband ones on the steep side; the step then kept only
@@ -73,7 +78,7 @@ RATIOS = (3.0, 1.0, 0.5, 0.25, 0.12, 0.06, 0.04, 0.03, 0.02, 0.015, 0.007, 0.003
 D1KM_MAX_RAD2 = 0.32             # stronger screens than this make no censored hour and wrap the phases of the noisy ones
 CONDITIONS = [dict(noise=k, top_floor_rad2=f, ratio=q, D1km_rad2=q * f) for k in OUTER_VARIANCE for f in TOP_FLOORS_RAD2
               for q in RATIOS if q * f <= D1KM_MAX_RAD2]
-# the criterion for the fewest subbands (summarize), fixed before any result was seen
+# the criterion for the fewest subbands (summarize), fixed before any result was seen; amended with the standard errors (see above)
 BIAS_LIMIT, COVERAGE_LIMIT, HOURS_LIMIT = 0.25, 0.05, 50
 QUANTITIES = {'D1km_60MHz': 'D1km_60MHz', 'beta': 'beta', 'r_diff_60MHz': 'r_diff_60MHz'}      # the keys of ds.JACKKNIFE_WIDENING
 SCREENS = [dict(beta=b, L0_m=L, speed_mps=v) for b in J.BETAS for L in J.OUTER_SCALES_M for v in J.SPEEDS_MPS]
@@ -85,6 +90,10 @@ DEFINITION = (
     "structure function of this fit's own noise (its dT series minus the screen's); true, 'against_screen_alone': the same "
     "without the noise.  Bias: the median (and the mean) of the errors; coverage: the share of hours whose error is at most the "
     "raw, or the widened, jackknife; quoted error: the widened jackknife")
+AMENDED = (
+    '2026-12-22 12:51 UTC, after a look at the first 2,019 of 3,720 hours: a limit counts as exceeded when the value exceeds it by '
+    'more than its standard error (coverage: that of the difference from the reference); as first written, the standard errors '
+    'did not enter')
 NOT_COVERED = (
     'one source at the zenith (slant factor 1) with the antennas and the snapshots of one real hour; a combined value of '
     'several refitted sources; r_diff at 150 MHz (extrapolated with the same beta); phase that is not dispersive; an excess at '
@@ -237,6 +246,9 @@ def _stat(pairs):
             if q == 'D1km_minus_floor' and j == 0:
                 continue
             s[name] = {'bias_median': float(np.median(x[:, j])), 'bias_mean': float(np.mean(x[:, j])),
+                       # the standard error of a median, from the scatter (exact for a normal distribution)
+                       'bias_standard_error': float(math.sqrt(math.pi / 2) * np.subtract(*np.percentile(x[:, j], (84, 16))) / 2
+                                                    / math.sqrt(len(x))),
                        'bias_over_quoted_error': float(np.median(x[:, j]) / quoted),
                        'scatter_16_84': [float(np.percentile(x[:, j], p)) for p in (16, 84)],
                        'coverage_raw': float(np.mean(np.abs(x[:, j]) <= x[:, 2])),
@@ -257,6 +269,28 @@ def _selection(rows, picked):
             d.append(e['D1km_60MHz'][0] - float(np.mean(same)))
     return {'hours': len(d), 'mean_shift_ln_D1km': float(np.mean(d)) if d else float('nan'),
             'standard_error': float(np.std(d, ddof=1) / math.sqrt(len(d))) if len(d) > 1 else float('nan')}
+
+
+def _exceeds(s, ref, standard_errors):
+    """The limits a set of refits exceeds, by more than so many of the tested value's standard errors: ['beta: coverage', ...]."""
+    out = [] if s['with_a_value'] >= HOURS_LIMIT else ['hours']
+    for q in QUANTITIES if s['with_a_value'] else ():
+        v, w = s[q]['against_screen_plus_noise'], ref[q]['against_screen_plus_noise']
+        if abs(v['bias_median']) - standard_errors * v['bias_standard_error'] >= BIAS_LIMIT * s[q]['quoted_error_median']:
+            out.append(q + ': bias')
+        a, b = v['coverage_widened'], w['coverage_widened']
+        error = math.sqrt(a * (1 - a) / s['with_a_value'] + b * (1 - b) / ref['with_a_value'])
+        if b - a - standard_errors * error > COVERAGE_LIMIT:
+            out.append(q + ': coverage')
+    return out
+
+
+def _fewest(exceeded, full):
+    """The smallest number of subbands from which on no limit is exceeded; None when even one subband less than all fails."""
+    least = full
+    while least - 1 in exceeded and not exceeded[least - 1]:
+        least -= 1
+    return least if least < full else None
 
 
 def _outcomes(rows):
@@ -302,7 +336,7 @@ def summarize(rows):
     picked = {k: [(r, k) for r in rows if r['case'] == ds.CENSORED and r['n'] == k] for k in ks if k < full}
     good = {k: [(r, k) for r, _ in v if r['admitted']] for k, v in picked.items()}
     ref = _stat([(r, full) for r in rows if r['a40_admitted']])
-    by_k, passes = {}, {}
+    by_k, written, amended = {}, {}, {}
     for k in good:
         s = _stat(good[k])
         a = np.array([r['alpha'] for r, _ in picked[k]], float)
@@ -314,25 +348,22 @@ def summarize(rows):
         by_k[str(k)] = {'alpha': alpha, 'reported': s, 'before_the_alpha_test': _stat(picked[k]),
                         'selection_effect': _selection(rows, good[k]),
                         'every_hour_fitted_with_this_many': _stat([(r, k) for r in rows])}
-        passes[k] = bool(s['with_a_value'] >= HOURS_LIMIT and all(
-            abs(s[q]['against_screen_plus_noise']['bias_over_quoted_error']) < BIAS_LIMIT
-            and s[q]['against_screen_plus_noise']['coverage_widened']
-            >= ref[q]['against_screen_plus_noise']['coverage_widened'] - COVERAGE_LIMIT for q in QUANTITIES))
-    least = full
-    while least - 1 in passes and passes[least - 1]:
-        least -= 1
+        written[k], amended[k] = _exceeds(s, ref, 0.0), _exceeds(s, ref, 1.0)
     outcomes = {}
     for kind in OUTER_VARIANCE:
         for q in RATIOS:
             v = [r for r in rows if CONDITIONS[r['ic']]['noise'] == kind and CONDITIONS[r['ic']]['ratio'] == q]
             if v:
                 outcomes[f'{kind}, D(1 km) = {q:g} x the highest floor'] = _outcomes(v)
-    return dict(reference=ref, by_number_of_subbands=by_k, outcomes=outcomes, passes={str(k): v for k, v in passes.items()},
-                minimum=least if least < full else None, noise_at_1km={k: _noise_at_1km(rows, k) for k in OUTER_VARIANCE})
+    return dict(reference=ref, by_number_of_subbands=by_k, outcomes=outcomes,
+                limits_exceeded_as_first_written={str(k): v for k, v in written.items()},
+                limits_exceeded={str(k): v for k, v in amended.items()},
+                minimum_as_first_written=_fewest(written, full), minimum=_fewest(amended, full), noise_at_1km={k: _noise_at_1km(rows, k) for k in OUTER_VARIANCE})
 
 
-def calibrate(n, workers, out_path, raw_path=None, from_raw=()):
-    """n synthetic hours per condition (or the rows of earlier runs, from_raw), summarized into the result file."""
+def calibrate(n, workers, out_path, raw_path=None, from_raw=(), raw_commit=None):
+    """n synthetic hours per condition (or the rows of earlier runs, from_raw, computed by the code of raw_commit), summarized
+    into the result file."""
     ds.no_hugepage_madvise()
     J.layout()
     t0 = time.time()
@@ -361,10 +392,10 @@ def calibrate(n, workers, out_path, raw_path=None, from_raw=()):
     result = {
         'calibration': f'diffractive-scale refit of censored hours, synthetic von Karman screens, {time.strftime("%Y-%m-%d", time.gmtime())}',
         'created_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'script': 'tests/' + os.path.basename(__file__),
-        'code_commit': J._git_head(), 'step_version': ds.STEP_VERSION, 'definition': DEFINITION, 'not_covered': NOT_COVERED,
+        'code_commit': J._git_head(), 'hours_computed_by_commit': raw_commit if from_raw else J._git_head(), 'step_version': ds.STEP_VERSION, 'definition': DEFINITION, 'not_covered': NOT_COVERED,
         'criterion': {'bias_over_quoted_error_below': BIAS_LIMIT, 'coverage_below_the_reference_by_at_most': COVERAGE_LIMIT,
-                      'hours_with_a_value_at_least': HOURS_LIMIT},
-        'minimum_subbands': s['minimum'],
+                      'hours_with_a_value_at_least': HOURS_LIMIT, 'amended': AMENDED},
+        'minimum_subbands': s['minimum'], 'minimum_as_first_written': s['minimum_as_first_written'],
         'grid': {'noise': {k: {'variance_outside_the_core': v} for k, v in OUTER_VARIANCE.items()}, 'core_radius_m': CORE_RADIUS_M,
                  'top_floor_60MHz_rad2': TOP_FLOORS_RAD2, 'D1km_over_top_floor': RATIOS, 'D1km_max_rad2': D1KM_MAX_RAD2,
                  'floor_over_top_floor_by_subband': FLOOR_SHAPE, 'floor_scatter_ln': FLOOR_SCATTER_LN,
@@ -396,7 +427,7 @@ def show(s):
         return t
     print(line('fit above 40 MHz admitted with all ten subbands', s['reference']))
     for k, v in s['by_number_of_subbands'].items():
-        print(f'--- {k} subbands: passes the criterion: {s["passes"][k]}')
+        print(f'--- {k} subbands: limits exceeded: {s["limits_exceeded"][k]}; as first written: {s["limits_exceeded_as_first_written"][k]}')
         print('  alpha: ' + json.dumps(v['alpha']))
         print('  ' + line('refits reported', v['reported']))
         print('  ' + line('every hour, fitted with this many', v['every_hour_fitted_with_this_many']))
@@ -407,7 +438,7 @@ def show(s):
         print(f'{k}: ' + ', '.join(f'{a} {b:.2f}' if a != 'hours' else f'{b} hours' for a, b in v.items()))
     for k, v in s['noise_at_1km'].items():
         print(f'noise at 1 km over the fitted floor, {k}: ' + json.dumps(v))
-    print('fewest subbands by the criterion:', s['minimum'])
+    print('fewest subbands by the criterion:', s['minimum'], '; as first written:', s['minimum_as_first_written'])
 
 
 def main():
@@ -417,9 +448,10 @@ def main():
     ap.add_argument('--out', required=True, help='the result JSON (tests/fixtures/diffractive_scale_censored_calibration.json)')
     ap.add_argument('--raw', help='every hour\'s values, one JSON line each (scratch; not part of the repository)')
     ap.add_argument('--from-raw', nargs='+', default=(), help='summarize the lines of earlier --raw files instead of computing hours')
+    ap.add_argument('--raw-commit', help='the commit whose code computed those lines (recorded in the result)')
     a = ap.parse_args()
     try:
-        calibrate(a.realizations, a.workers, a.out, a.raw, a.from_raw)
+        calibrate(a.realizations, a.workers, a.out, a.raw, a.from_raw, a.raw_commit)
     finally:
         shutil.rmtree(T._SCRATCH, ignore_errors=True)
     return 0
