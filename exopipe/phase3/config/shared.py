@@ -179,8 +179,10 @@ class paths(_Section):
         # the one-time identity records of the provisional masters (cli.PERHOUR_BACKFILLS: `masters --tier deep --stages
         # provisional-identity` over the cells, never --fresh, so it never replaces a record), without which the admission
         # refuses the cell (admit_stages.provisional_problem): <cell>/coadd_provisional/PROVENANCE.json, the run records under
-        # the generation root. Its check: the sandbox run over the 456 cells in the pull request that
-        # adds this entry.
+        # the generation root. Its check (2026-12-22, this command form on the production paths, both roots behind
+        # copy-on-write overlays, every real file system read-only): 456 of 456 cells done, 456 PROVENANCE.json and no other
+        # file written in the cell tree, a separate content test of the 912 masters without a difference, the admission's
+        # gate refusing 456 cells before and none after.
         'masters:deep:provisional-identity': ('/data07/gh/phase3/coadd_sb', '/fast/gh/main/phase3/rebuild_20261007'),
         # the one-time 10-minute gate-population backfill the per-hour append needs (cli.PERHOUR_BACKFILLS: `search --tier
         # sublst --stages gate-backfill --gate-backfill-write`): gate_population.csv in each published attempt under
@@ -248,7 +250,9 @@ class paths(_Section):
     # 'frames:sublst:epoch' and 'flow:sublst:epoch' (2026-12-14, their scratch first-hour check passed), 'search:sublst:epoch'
     # (2026-12-14, its scratch first-hour check passed: 34 of the 36 units of 10h_2026-12-12 appended, 2 refused as
     # designed); 'masters:deep:epoch' and 'flow:deep:epoch' (2026-12-14, the deep admission's scratch first-hour check
-    # passed: 18 cells admitted) with the build-statistics backfill key 'masters:deep:build-stats'; the 10-minute
+    # passed: 18 cells admitted) with the build-statistics backfill key 'masters:deep:build-stats'; the backfill key of the
+    # provisional masters' identity records 'masters:deep:provisional-identity' (2026-12-22, its sandbox check on the 456
+    # cells passed); the 10-minute
     # gate-population backfill key 'search:sublst:gate-backfill' (2026-12-14); the option B adoption key 'search:deep:adopt'
     # (2026-12-15, its report-only check at the merged code passed: 912 of 912 accepted); 'search:deep:epoch' with the launch
     # key 'archive:search_deep' (2026-12-15, the per-hour deep search's scratch first-hour check passed);
