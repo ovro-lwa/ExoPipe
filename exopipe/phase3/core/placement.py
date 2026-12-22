@@ -54,6 +54,7 @@ be placed, only when that file already carries what a copy there would be given;
 writes one name in place writes the other: it is for files nothing rewrites (lib/search/attempt_files.py).
 """
 import contextlib
+import ctypes
 import errno
 import grp
 import hashlib
@@ -386,6 +387,34 @@ def copy(src, dst, times=False):
     return m
 
 
+class _Statx(ctypes.Structure):                 # struct statx (linux/stat.h): the fields up to the inode, and the device
+    _fields_ = [('mask', ctypes.c_uint32), ('blksize', ctypes.c_uint32), ('attributes', ctypes.c_uint64),
+                ('nlink', ctypes.c_uint32), ('uid', ctypes.c_uint32), ('gid', ctypes.c_uint32), ('mode', ctypes.c_uint16),
+                ('_pad', ctypes.c_uint16), ('ino', ctypes.c_uint64), ('size', ctypes.c_uint64), ('_a', ctypes.c_uint8 * 88),
+                ('dev_major', ctypes.c_uint32), ('dev_minor', ctypes.c_uint32), ('_b', ctypes.c_uint8 * 112)]
+
+
+_STATX_IDENTITY = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x100      # STATX_TYPE, MODE, NLINK, UID, GID, INO: no size, no time
+_LIBC = ctypes.CDLL(None, use_errno=True)
+
+
+def identity(path):
+    """(device, inode, mode with the file type, group) of ``path`` itself (a link is not followed), without asking for its size
+    or times: on Lustre those come from the storage servers (the first os.lstat of a small file took about 60 ms on 2026-12-22),
+    these four from the metadata server alone (about 0.2 ms). The values are os.lstat's own, which is used where the C library
+    or the file system does not give them."""
+    b = _Statx()
+    if hasattr(_LIBC, 'statx') and ctypes.sizeof(b) == 256:
+        if _LIBC.statx(-100, os.fsencode(path), 0x100, _STATX_IDENTITY, ctypes.byref(b)) == 0:     # AT_FDCWD, AT_SYMLINK_NOFOLLOW
+            if b.mask & _STATX_IDENTITY == _STATX_IDENTITY:
+                return os.makedev(b.dev_major, b.dev_minor), b.ino, b.mode, b.gid
+        elif ctypes.get_errno() not in (errno.ENOSYS, errno.EINVAL, errno.EPERM):
+            e = ctypes.get_errno()
+            raise OSError(e, os.strerror(e), path)
+    st = os.lstat(path)
+    return st.st_dev, st.st_ino, st.st_mode, st.st_gid
+
+
 def link(src, dst):
     """Place ``dst``, a new name, as a hard link of the regular file ``src``. '' when it was made; else the reason it cannot be
     one, with nothing made (the caller places a copy): ``dst`` exists, ``src`` is not a regular file or is a symbolic link, its
@@ -394,11 +423,11 @@ def link(src, dst):
     ``dst`` must be ``src``'s inode, else it is removed and PlacementRefusal raised."""
     if os.path.lexists(dst):
         return 'the destination exists'
-    st = os.lstat(src)
-    if not stat.S_ISREG(st.st_mode):
+    dev, ino, mode, gid = identity(src)
+    if not stat.S_ISREG(mode):
         return 'not a regular file'
     want = target_attrs(dst)
-    have = _attrs(src)
+    have = gid, get_acl(src), stat.S_IMODE(mode) & 0o777
     if have != (want['gid'], want['acl'], want['mode']):
         return (f'group {have[0]} mode {have[2]:o} ACL {"set" if have[1] else "none"}, a new file there takes group {want["gid"]} '
                 f'mode {want["mode"]:o} ACL {"set" if want["acl"] else "none"}')
@@ -408,10 +437,10 @@ def link(src, dst):
         if os.path.lexists(dst):                # made by another writer meanwhile: never taken for this call's
             raise PlacementRefusal(f'placement: {dst} appeared while it was linked to {src} ({e})') from e
         return f'link refused: {errno.errorcode.get(e.errno, e.errno)}'
-    got = os.lstat(dst)
-    if (got.st_dev, got.st_ino) != (st.st_dev, st.st_ino):
+    got = identity(dst)
+    if got[:2] != (dev, ino):
         _remove(dst)
-        raise PlacementRefusal(f'placement: {dst} was linked to {src} but is not its inode ({got.st_ino}, not {st.st_ino}) - '
+        raise PlacementRefusal(f'placement: {dst} was linked to {src} but is not its inode ({got[1]}, not {ino}) - '
                                f'removed')
     return ''
 
