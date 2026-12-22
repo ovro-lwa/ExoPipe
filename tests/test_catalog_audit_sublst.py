@@ -821,6 +821,38 @@ def test_refusals_at_the_plan():
         refused(w, *NIGHT, says='has not finished its views')
 
 
+def all_nights_again(w, change):
+    """What the 10-minute switch does: the all-nights directory of H3 made again at its path, each row through ``change``, and
+    one tier-wide regrouping of the hours and the nights appended so far, with its views."""
+    rows = [row(n, H3, D0) for n, s in SOURCES.items() if (H3, D0) in s[5]]
+    tables(w.all_nights(H3), [change(r) for r in rows])
+    om = BG.Omission(os.path.join(w.dir(H1, D2), 'deep_omission', 'deep_omission.csv')).ref()
+    IS.grouping_run(w.run(w.g), Unit(), w.g, {L: w.all_nights(L) for L in (H1, H2, H3)}, [[L, w.dir(L, n)] for L, n in w.order], om,
+                    mode='regroup')
+    views(w.run(w.dir(H1, D2)), types.SimpleNamespace(sublst_grouping=w.g, sublst_night=D2), f'{H1}_B', 'build,buildv,view')
+
+
+def test_an_all_nights_pass_made_again_at_its_path_is_refused():
+    """An hour's all-nights directory that a new search replaced AT THE SAME PATH and a tier-wide regrouping took in: the state a
+    night grouped before it was appended to belongs to detections that are gone, or measured otherwise. The plan names the hour
+    and counts them; so does an audit planned and rehearsed before it, at its commit. A regrouping of the same detections, and a
+    night grouped after the new pass, can be audited."""
+    with World('switched') as w:
+        all_nights_again(w, dict)
+        assert w.audit(*NIGHT, '--until', 'compare')[0] == 0
+        all_nights_again(w, lambda r: dict(r, cand_id=r['cand_id'] + '9') if r['stokes'] == 'I' else dict(r, snr='7.777'))
+        differ = f'and of the served one differ (LST, Stokes, detections: {H3} I (2), {H3} V (1))'
+        st0 = w.state()
+        code, text = w.audit(*NIGHT)
+        assert code == 2 and f'3 detection(s) of the grouping before {H1} {D1} {differ}' in text and w.state() == st0, (code, text)
+        w.judged[:] = []
+        code, text = w.audit(*NIGHT, name='a2')
+        assert code == 2 and f'3 detection(s) of the grouping before {H1} {D1} {differ}' in text and w.state() == st0, (code, text)
+        assert not w.judged and not os.path.exists(os.path.join(w.out('a2'), A.PLAN)), text
+        w.append(H2, D2)
+        assert w.audit('--audit-nights', f'{H2}_{D2}', '--dry-run', name='a3')[0] == 0
+
+
 def test_an_excluded_carried_night_or_band_is_refused_by_name():
     """What the audit would carry into the grouping without judging it - another hour's night, a band of it, a band of an
     all-nights pass - and data_decisions.csv excludes now: refused at the plan, by name."""

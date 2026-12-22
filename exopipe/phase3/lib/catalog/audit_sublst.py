@@ -44,9 +44,11 @@ that has them (incremental_sublst.lst_lock): an item that started from an older 
 REFUSALS OF THE PLAN: no night selected; a night the served grouping does not hold; an appended night, audited or not, that
 data_decisions.csv excludes as a whole now, or a grouped detection on a band it excludes now, unless its night is audited (read
 fresh, and again at every later step up to the switch); an hour of the grouping, audited or not, whose searches ran under
-another size rule than the configured one (the view step refuses it); a missing search (a window stack exists, the search's
-records name no such window) unless --audit-accept-missing-searches; an LST whose item is running, by its lock or by the runner's
-item records, or without a lock file (no item of this code ran for it yet) unless --audit-feeder-stopped; no earlier grouping state to start from; no current views.
+another size rule than the configured one (the view step refuses it); an hour whose all-nights catalog was made again since the
+first audited night was grouped (no grouping state of its detections before that night exists); a missing search (a window stack
+exists, the search's records name no such window) unless --audit-accept-missing-searches; an LST whose item is running, by its
+lock or by the runner's item records, or without a lock file (no item of this code ran for it yet) unless --audit-feeder-stopped;
+no earlier grouping state to start from; no current views.
 <out> is sublst_nights/_audit/<id>; the audited nights and R stay there for good (the served grouping reads them).
 """
 import collections
@@ -400,6 +402,21 @@ def excluded_cells(P, det):
     return {(L, d, b): k for (L, d, b), k in sorted(n.items()) if P.is_excluded(L, b, d) or P.is_whole_night_excluded(L, d)}
 
 
+def same_before(was, now, later, first):
+    """Refuses unless the detections of the hours and nights grouped before the night ``first`` (LST, night) are the same in the
+    grouping rows ``was`` (the one the audit starts from) and ``now`` (the served ones), with their positions and S/N; ``later``:
+    that night and every one after it. A new all-nights search of an hour lies at the path of the old one: only this shows it."""
+    a, b = ({c: (r['lst'], r['stokes'], r['ra'], r['dec'], r['snr']) for c, r in det.items() if (r['lst'], r['night']) not in later}
+            for det in (was, now))
+    n = collections.Counter((a.get(c) or b[c])[:2] for c in set(a) | set(b) if a.get(c) != b.get(c))
+    if n:
+        raise _mods()[2].Refusal(f'{sum(n.values())} detection(s) of the grouping before {first[0]} {first[1]} and of the served one '
+                                 f'differ (LST, Stokes, detections: {_names([f"{L} {S} ({k})" for (L, S), k in sorted(n.items())])}): '
+                                 f'a catalog grouped before that night, such as an hour\'s all-nights catalog, was made again since. '
+                                 f'The grouping state the night was appended to is not one of the present detections, so the night '
+                                 f'cannot be audited')
+
+
 # ---- THE VIEWS' SOURCES, AS lib/serve/served_removals.compare READS A SERVED STATE ------------------------------------------------
 def view_sources(roots, build, name=lambda c: c):
     """{(catalog '<LST> <build>_<key>', band, source_id): dict(identity, members, review_dirs)} of the view roots {LST: root};
@@ -682,12 +699,14 @@ class _Audit:
         if {x: _real(y) for x, y in doc['hours'].items()} != g['hours']:
             raise rec.Refusal(f'the all-nights directories changed since {L} {n} was grouped: a new all-nights pass has its own state')
         parent = _json(os.path.join(recs.get(D, D), DO.APPEND_DIR, DO.APPEND_RECORD))['parent']
-        states = {}
+        states, then = {}, {}
         for S in STOKES:
-            p = GS.state_path(os.path.join(grouping_folder(doc, S), 'state_previous'), TIER, S)
+            d = grouping_folder(doc, S)
+            p, then[S] = GS.state_path(os.path.join(d, 'state_previous'), TIER, S), dict(path=os.path.join(d, GS.DETECTIONS))
             if not os.path.isfile(p):
                 raise rec.Refusal(f'{p}: the grouping state before {L} {n} is missing')
             states[S] = dict(path=p, sha256=_sha256(p))
+        same_before(detections(then), was, {(x[0], x[1]) for x in seq[k:]}, (L, n))
         from exopipe.phase3.core.record import utcnow
         return dict(version=1, audit=self.id, date=utcnow()[:10], written=utcnow(), ruling=ruling, rule=rule, reason=reason,
                     selection=sel, arm=self.arm, grouping_dir=self.gdir, first=first, nights=nights, sequence=seq,
@@ -964,6 +983,8 @@ class _Audit:
         """The staged directory of (this served grouping, this replay), with copies of the served tables and states."""
         _IS, GS, _rec = _mods()
         from exopipe.phase3.core import placement
+        later = [(x['lst'], x['night']) for x in tgt[self.plan['base']['nights']:]]
+        same_before(detections(rep['tables']), detections(g['tables']), set(later), later[0])
         key = [g['tables'], [[x['lst'], x['new']] for x in tgt], rep['tables'], rep['omission'],
                {S: _sha256(GS.state_path(self.gdir, TIER, S)) for S in STOKES}]
         d = os.path.join(self.out, 'staged', hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()[:12])
