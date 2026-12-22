@@ -1170,8 +1170,13 @@ def _placed_judgements(raw, J, old_members, cat_dirs):
     return out, at, row_of, newest
 
 
+WAYS_OUT = ('Two ways out for each, on the reviewer\'s word: RETRACT it (append to that journal a line with action "retract", scope '
+            '"source" and the id above as source_id; the page itself has no such button), or MOVE it (label the page row it '
+            'belongs to on the served page, then retract this one). Then run the step again')
+
+
 def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', carried_from_run='', on_page=None,
-                     lines=None, append=False, since=0, old_catalogs=None):
+                     lines=None, append=False, since=0, old_catalogs=None, check=False, explain=None):
     """Carry the judgements of ``journal`` (judgements.jsonl, keyed by the OLD page ids) to the NEW identities by member
     detections - the existing carry rule (exopipe_ops deep_carry_judgements.py; the preview's carry_labels): ``old_members`` =
     {old page id: [detection dicts: cand_id, band, lst, date, ra, dec]} (the membership the judgements were made on, e.g.
@@ -1203,8 +1208,11 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
     there by that row's detections; of a row's own and the so placed judgements the newest line of the journal is carried
     (carried_by_position names the id it was given under), the report names the others. One that fits no page row or more
     than one is not carried: reported with the row(s) and the numbers. And no real-type judgement (REAL_VERDICTS) is
-    dropped: the seed carry REFUSES, nothing written, when one reaches no new detection for any reason; an append, which
-    runs after the switch, reports and counts it (real_unmatched)."""
+    dropped: the seed carry REFUSES, nothing written, when one reaches no new detection for any reason. An append does so
+    with ``check``: it writes nothing at all, and the switch runs it before it switches (serve.journals.sublst_carry_between);
+    without it, after the switch, the append reports and counts it (real_unmatched). The refusal names the id the judgement
+    was given under, its page row, why each of the row's detections left - ``explain``, a function [cand_id] -> {cand_id: why}
+    - and the two ways out."""
     newdets = table_detections(new) if isinstance(new, str) else list(new)
     match = _Matcher(newdets)
     raw = lines if lines is not None else open(journal).read().splitlines()
@@ -1260,7 +1268,8 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
                     group_identity_id=iid, retract_carried_from_run=carried_from_run, retract_reason=why)
 
     recs, rows, conflicts = [], [], []
-    os.makedirs(out_dir, exist_ok=True)
+    if not check:
+        os.makedirs(out_dir, exist_ok=True)
     jp, rp = os.path.join(out_dir, 'judgements.jsonl'), os.path.join(out_dir, 'carry_report.csv')
     cnt = collections.Counter()
     if not append:
@@ -1273,7 +1282,7 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
         targets = sorted({n for p in touched_pages for n in reach.get(p, ())})
         cur = _latest_state(jp)
         done = set()
-        if os.path.exists(rp):
+        if os.path.exists(rp) and not check:             # one listed as another verdict's can be a real-type one now
             with open(rp, newline='') as f:
                 done = {r['old_sources'] for r in csv.DictReader(f) if r['outcome'].startswith('old judgement')}
         unmatched = [s0 for s0 in sorted(touched_pages) if s0 in J and not reach[s0] and s0 not in done]
@@ -1288,13 +1297,20 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
         return 'old judgement reached no new detection' + (
             ': no page row at its stored position' if near else ': no page row has its id, none lies near a stored position'
             if s0 in at else ''), [near]
-    if real_unmatched and old_catalogs is not None and not append:
-        raise StageRefusal('%d real-type judgement(s) of %s would be dropped, nothing written - REFUSING: %s' % (
-            len(real_unmatched), journal, '; '.join('%s (%s): %s%s' % (
+    if real_unmatched and old_catalogs is not None and (check or not append):
+        dets = {s0: [d['cand_id'] for d in old_members.get(s0, [])] for s0 in real_unmatched}
+        left = explain(sorted(set(sum(dets.values(), [])))) if explain and any(dets.values()) else {}
+        raise StageRefusal('%d real-type judgement(s) of %s would be dropped, nothing written - REFUSING: %s. %s' % (
+            len(real_unmatched), journal, '; '.join('%s (%s): %s%s%s' % (
                 newest.get(s0, s0), J[s0]['judge_confidence'], why_unmatched(s0)[0], ''.join(
                     ' [%s %s: %s arcmin, %s sigma, probability of one source %s]' % tuple(c[k] for k in (
                         'position_row', 'position_band', 'sep_arcmin', 'offset_sigma', 'p_one_source'))
-                    for c in why_unmatched(s0)[1] if c)) for s0 in real_unmatched)))
+                    for c in why_unmatched(s0)[1] if c),
+                ' - page row %s: %s' % (s0, ', '.join('%s %s' % (c, left.get(c, 'reason not read')) for c in dets[s0]))
+                if dets[s0] else '') for s0 in real_unmatched),
+            WAYS_OUT))
+    if check:
+        return {}
     lost_conf = [s0 for s0 in sorted(old_conf) if not reach[s0]]
     have_conf = set()
     if append and os.path.exists(os.path.join(out_dir, MERGE_CONFLICTS)):

@@ -694,6 +694,33 @@ def removal_reasons(lost, served, run, radius, evidence=None, dropped=None, serv
     return out
 
 
+def why_left(served_run, run, S, cands, evidence=None, radius=None):
+    """{cand_id: text}: why no page of the version ``run`` shows the served detections ``cands`` of Stokes ``S`` - for a label
+    whose detections all left (serve.journals). Its night is excluded now (core.exclusions, read afresh); or the version's
+    catalog holds it (match) under the cand_id named, and the builder's test left it off the pages (SinglesTests); or its
+    removal reason (removal_reasons), with the ruling of the approval that names it for that cause."""
+    from exopipe.phase3.core.exclusions import night_of
+    from exopipe.phase3.lib.serve.exclusion_gate import fresh_exclusions
+    rows, ev, px, rad = catalog_rows(served_run), evidence or Evidence(), match_pixels(), radii(radius)
+    ex, tests, entries, out = fresh_exclusions('sublst'), SinglesTests(run), SR.entries(), {}
+    for c in cands:
+        if c in rows and ex.is_excluded(rows[c][0], rows[c][2], rows[c][1]):
+            out[c] = f'its night is excluded: {rows[c][0]} {rows[c][2]} {night_of(rows[c][1])} (data_decisions.csv)'
+    rest = [c for c in cands if c not in out]
+    cells = {rows[c][:4] for c in rest if c in rows}
+    m = match(*({c: r for c, r in x.items() if r[:4] in cells} for x in (rows, catalog_rows(run))), rad, ev.grid, px)
+    now = {s: n for n, s in m['map'].items()}
+    why = removal_reasons([c for c in rest if c not in now], rows, run, rad, ev, served_run=served_run, pixels=px)
+    approved, want = SR.approvals(entries, LABEL), causes(entries)
+    for c in rest:
+        if c in now:
+            out[c] = f'in the new catalog as {now[c]}, left off the pages: {tests.why(S, now[c])}'
+        else:
+            ok = c in approved and c in want and _made_by(why[c], want[c])
+            out[c] = f'removed, {why[c][0]} - {why[c][1]} ({"approved: " + approved[c] if ok else "no approval"})'
+    return out
+
+
 def _made_by(reason, cause):
     """True when the removal's ``reason`` (rule, detail) is ``cause``: a rule, or 'measurement/<veto>' (_ledger_class ends the
     detail with the veto)."""

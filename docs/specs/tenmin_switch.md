@@ -314,7 +314,7 @@ number of appended detections in the placed page runs equals the number the grou
 Open on 2026-12-22: no key for this step is entered. PR #265 brings `serve:sublst:replace`, with guards on each write. It
 allows `--set search_sublst.SIZE_RULE` under the key, which must go now that the config key has ended.
 
-Before this step: the branch rf/v2-deep-switch-keys is merged and part of the switch commit. Without it the serve step looks
+Before this step: PR #321 (branch rf/v2-deep-switch-keys; not merged on 2026-12-22) is merged and part of the switch commit. Without it the serve step looks
 for the 10-minute catalogs where only the deep tier has them, and two of its content tests fail on every 10-minute version.
 Content test, read-only on the served version, with the switch commit's code (all three lines must begin with "(True"):
 
@@ -352,7 +352,13 @@ its lost detections, the one left, its row on the main page and its label:
 
 The new version groups its detections by the design-B rule, which the served version does not. Served sources whose
 detections meet the tests for singles under that rule disappear or keep fewer detections. No rule or approval covers them:
-the gate refuses each by name until Gregg has decided (asked on 2026-12-22).
+the gate refuses each by name until Gregg has decided (asked on 2026-12-22). Step 7 groups all detections at once, while the
+served nights were grouped one after the other, so a detection can gain or lose its partners at an LST that was not rebuilt too.
+Take the names for his decision from the builds of step 8, not from the catalogs that exist before the switch.
+
+A detection can also stay in the new catalog and still leave the page: the new search measures its S/N again, and a single below
+7 sigma is not shown. The gate counts it as lost. On 2026-12-22 these are J1906+1835 (14h, 55 MHz), J0400+7151 (19h, 59 MHz) and
+J1434-2358 (15h, 78 MHz), all Stokes V and without an approval.
 
 Gregg's labels are carried to the new rows when the build is placed, before the gate runs. A label is stored under the name the
 row had when he gave it. If the served page has no row of that name any more, the label is placed on the page row at its
@@ -363,10 +369,15 @@ carry_report.csv beside each journal gives for each such label the row, the sepa
 one source and that of a chance coincidence. A label that fits no page row, or more than one, is listed there and not carried.
 
 The step refuses before anything is placed when a real, probably-real or lean-real label reaches no row of the new version or
-is ambiguous. To resolve it, Gregg labels the row it belongs to or withdraws the label on the served page; then run the step
-again. A label he gives between the carry and the gate makes condition 4 refuse: run the step again. One he gives between the
-gate and the switch is carried after the switch, where a real-type label that reaches no row is counted (`real_unmatched`) and
-reported, not refused.
+is ambiguous. The refusal names the label's row, each detection of that row with the reason it left (its night is excluded, an
+approved removal and its ruling, a removal without approval, or the test that keeps it off the pages) and the two ways out, on
+Gregg's word: retract the label, or label the page row it belongs to on the served page and then retract the old one. The page
+has no button to retract; a retraction is one line appended to the journal, and the refusal gives its form. Then run the step
+again.
+
+A label he gives between the carry and the gate makes condition 4 refuse: run the step again. One he gives after the gate is
+looked up by the switch itself, under the locks of the journals and before it moves the pointer. If such a real-type label
+reaches no row, the switch refuses with the same text, the served page stays as it is and the build goes back to its place.
 
 Content test: the gate prints 0 unapproved losses. `real_unmatched` is 0 for each journal in the swap unit's record
 (`journal_carry`) and in the switch unit's note on the journal lines. An approval whose detection is still served is reported;

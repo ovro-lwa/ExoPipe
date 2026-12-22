@@ -997,11 +997,13 @@ def switch_stage(run, plan, state):
     switch carried (design B) or appended from the version U named before. The switch and that catch-up run under the run's
     JOURNAL LOCKS (versions.journal_locks), the locks the two-port server's POSTs to these journals take: a label sent on an
     old page is written before the switch (into the old version, then caught up here) or after the catch-up by a page of V
-    (two_port Store.get current) - none is left behind in the old version. An adopted legacy run then gets its manifest
+    (two_port Store.get current) - none is left behind in the old version. Under the same locks, before the switch, a
+    design-B catch-up is tried without writing: a real-type label it would drop refuses the switch (the refactor chat,
+    2026-12-22: "switch refuses when real_unmatched > 0"). An adopted legacy run then gets its manifest
     (versions.seal_adopted). A refusal before the switch - the seal's, or the switch's after a seal - moves V back to B
     (versions.unplace; a sealed, never served V loses its record first): U unchanged; that refusal is the one raised (a
     failure of the move back is added to its text, never in its place). The catalogues and member maps of a design-B
-    catch-up are loaded before the locks: under them run only the switch, the read of the old journals' tails and the
+    catch-up are loaded before the locks: under them run only the switch, the reads of the old journals' tails and the
     append. A catch-up that fails after the switch is OWED (versions.owe_catchup: the old version and the marks): every later
     build or switch of U refuses and the old version is retained until catchup_stage completes it. Returns the unit."""
     S = _CFG().serve
@@ -1038,6 +1040,8 @@ def switch_stage(run, plan, state):
                 u.meta['served_removals_one_left'] = getattr(removals, 'one_left', {})
             maps = journals.sublst_carry_maps(old, v.run) if design_b and old else None      # before the locks
             with versions.journal_locks(plan.U, S.SUBLST_JOURNALS):
+                if maps is not None:          # a real-type label given since the carry that reaches no page row: not switched
+                    journals.sublst_carry_between(old, v.run, marks, maps=maps, check=True)
                 sw = versions.switch(plan.U, v, note=f'serve --tier sublst {u.name}', record=rec)
                 switched = True
                 prev = sw['previous']

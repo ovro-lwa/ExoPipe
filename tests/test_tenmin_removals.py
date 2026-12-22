@@ -27,7 +27,11 @@ gate (lib/catalog/wraps/sublst_rejudge_per_lst.py, sublst_build.merge_call / scr
      epochgate and 08h 18 MHz 2025-01-02 searchtier cells), and the gate's approvals by the deep-omission rule (OMIT cell,
      wideband member, the counts per LST, band and Stokes in the report and the switch's record);
   8. the gate's approvals of a multiples source left with one detection (one_left_by_rule): each of its five conditions
-     holds and fails, the report and the switch's record; and on the finished 19h rebuild when it is present.
+     holds and fails, the report and the switch's record; and the eight such sources of 19h, with the values of the served
+     run, of the finished 19h rebuild and of the committed approvals (EIGHT);
+  9. why_left, the reasons in the refusal of a label carry: an excluded night (a window date against a list by night), a
+     detection still in the catalog and the builder's test that left it off the pages, a removal with and without an
+     approval for its own cause.
 
 Run: python3 tests/test_tenmin_removals.py, or pytest. Scratch under tempfile.gettempdir() (TMPDIR)."""
 import contextlib
@@ -1971,6 +1975,119 @@ def test_one_left_by_rule():
         and lines[0].endswith(': 3 - Stokes I 2, V 1, 13h I 2, 14h V 1') and lines[4].endswith(': 0 - Stokes I 0, V 0'), lines
 
 
+# The served multiples sources of 19h that keep one detection, with what became of them in the finished design-B build of the
+# 19h rebuild (2026-12-22): (source key, the lost detection, the rule its records gave, the one left, its new cand_id, the new
+# main-page source or None, whether the multiples page shows that source too, the stacked-noise test (S/N, ratio, limit))
+EIGHT = (
+    ('I_multi/23MHz:J1730-2116', 'I1_19h_2025-08-09T01_23MHz_1405', 'search_tier', 'I1_19h_2025-05-06T00_23MHz_0432',
+     'I1_19h_2025-05-06T00_23MHz_0449', 'J1730-2125', True, None),
+    ('I_multi/32MHz:J1358+3227', 'I1_19h_2025-05-07T00_32MHz_0272', 'envelope', 'I1_19h_2025-10-14T01_32MHz_1249',
+     'I1_19h_2025-10-14T01_32MHz_1292', 'J1359+3228', False, None),
+    ('I_multi/36MHz:J0431+7228', 'I1_19h_2025-08-06T05_36MHz_0639', 'elevation', 'I1_19h_2025-08-08T05_36MHz_0745',
+     'I1_19h_2025-08-08T05_36MHz_0793', None, False, ('10.99', '1.83', '12.81')),
+    ('I_multi/36MHz:J1537+1348', 'I1_19h_2025-08-09T01_36MHz_0773', 'search_tier', 'I1_19h_2025-08-09T03_36MHz_0815',
+     'I1_19h_2025-08-09T03_36MHz_0853', 'J1537+1343', False, None),
+    ('I_multi/46MHz:J0214+6009', 'I1_19h_2025-05-01T01_46MHz_0012', 'elevation', 'I1_19h_2025-05-01T02_46MHz_0014',
+     'I1_19h_2025-05-01T02_46MHz_0014', 'J0214+6010', True, None),
+    ('I_multi/Red:J2022-2221', 'I1_19h_2025-08-09T01_Red_3159', 'search_tier', 'I1_19h_2025-05-07T00_Red_0879',
+     'I1_19h_2025-05-07T00_Red_0920', None, False, ('7.4', '1.39', '9.73')),
+    ('V_multi/23MHz:J1935-0020', 'V1_19h_2025-08-08T01_23MHz_0025', 'envelope', 'V1_19h_2025-08-06T00_23MHz_0022',
+     'V1_19h_2025-08-06T00_23MHz_0018', 'J1936-0009', False, None),
+    ('V_multi/69MHz:J1557+5904', 'V1_19h_2025-05-07T04_69MHz_0041', 'envelope', 'V1_19h_2025-05-07T04_69MHz_0039',
+     'V1_19h_2025-05-07T04_69MHz_0037', 'J1557+5901', False, None))
+
+
+def test_the_eight_of_19h():
+    """The rule on EIGHT with the committed approvals: two stay on the multiples page (their partners are in other bands), four
+    pass, two refuse with the stacked-noise test; without the committed entries none of the six passes."""
+    d = fresh('eight')
+    was, now, qw, qn, removed = {}, {}, {}, {}, {}
+    for key, lost, _why, left, new, sid, multi, stack in EIGHT:
+        cat, (band, old) = key.split('/')[0], key.split('/')[1].split(':')
+        S = cat[0]
+        page = lambda j, c: f'{j}_19h_{c.split("_")[2]}_{band}'                                        # noqa: E731
+        for c in (S, cat):
+            was[(f'source_catalogs_{c}', band, old)] = [lost, left]
+            qw.setdefault(f'queue_p3s3_{c}.txt', []).append(page(old, left))
+            if sid and (c == S or multi):
+                now[(f'source_catalogs_{c}', band, sid)] = [new]
+                qn.setdefault(f'queue_p3s3_{c}.txt', []).append(page(sid, new))
+        if stack:
+            removed[f'{band}_sigma_stack_singleton_removed.csv'] = [dict(cand_id=new, snr=stack[0], sstack=stack[1], thr=stack[2])]
+    U = make_run(f'{d}/Run_SLSTB', [mc_row(c, 110.0, 20.0) for e in EIGHT for c in (e[1], e[3])], was, qw)
+    N = make_run(f'{d}/new', [mc_row(e[4], 110.0, 20.0) for e in EIGHT], now, qn)
+    for S in 'IV':
+        for t in ('sb', 'wb'):
+            write_csv(f'{N}/selected_{S}_{t}.csv', ['cand_id', 'lst'], [dict(cand_id=e[4], lst='19h') for e in EIGHT
+                                                                       if e[4][0] == S and (e[4].split('_')[3] == 'Red') == (t == 'wb')])
+    for f, rows in removed.items():
+        write_csv(f'{N}/source_catalogs_I_{"wb" if f.startswith("Red") else "sb"}/{f}', ['cand_id', 'snr', 'sstack', 'thr'], rows)
+    names = {e[4]: e[3] for e in EIGHT}
+    st, new = SR.read_state(U, layout=TR.LAYOUT), TR.translate(SR.read_state(N, layout=TR.LAYOUT), names)
+    why = {e[1]: (e[2], 'the record of 19h') for e in EIGHT}
+
+    def rule(entries):
+        ok = SR.approvals(entries, 'SLSTB')
+        res = SR.assess(st, new, ok, layout=TR.LAYOUT)
+        return ok, res, TR.one_left_by_rule(res, ok, TR.causes(entries), {}, why, st, new, N, {o: n for n, o in names.items()})
+    ok, res, (by, got) = rule(SR.entries())
+    assert all(e[1] in ok and e[0] not in ok for e in EIGHT), sorted(e[0] for e in EIGHT if e[1] not in ok or e[0] in ok)
+    lost = {s['key'] for s in res['sources'] if s['catalog'].endswith('_multi')}
+    assert lost == {e[0] for e in EIGHT if not e[6]} and len(lost) == 6, lost
+    assert set(by) == {e[0] for e in EIGHT if e[5] and not e[6]} and len(by) == 4, by
+    assert {r['key']: r['row'] for r in got['passed']} == {e[0]: e[5] for e in EIGHT if e[5] and not e[6]}, got['passed']
+    assert {r['key']: r['why'] for r in got['refused']} == {
+        e[0]: [f'the main page does not show its detection {e[3]} (new {e[4]}): sigma-stack singleton (S/N {e[7][0]}, limit '
+               f'{e[7][2]} = 7 x the local noise ratio {e[7][1]})'] for e in EIGHT if e[7]}, got['refused']
+    _ok, _res, (by, got) = rule(())
+    assert not by and len(got['refused']) == 6 and all('is not approved for its own cause' in r['why'][0] for r in got['refused']), got
+
+
+def test_why_left():
+    """the reason of each served detection of a label's row that no page of the new version shows"""
+    from exopipe.phase3.core import exclusions as E
+    from exopipe.phase3.lib.serve import exclusion_gate as EG
+    d = fresh('why_left')
+    S, N, W = reasons_world(d)
+    # two more served detections stay in the new catalog, one of them renamed and moved: a single below its limit, a survivor
+    one, new1, shown = ('V1_13h_2025-04-02T01_23MHz_0001', 'V1_13h_2025-04-02T01_23MHz_0007', 'V1_13h_2025-04-02T02_23MHz_0002')
+    for run, rows in ((S, [mc_row(one, 120.0, 20.0), mc_row(shown, 121.0, 20.0)]),
+                      (N, [mc_row(new1, 120.0, 20.05), mc_row(shown, 121.0, 20.0)])):
+        with open(f'{run}/master_catalog.csv', 'a', newline='') as f:
+            csv.DictWriter(f, MC_COLS, lineterminator='\n').writerows(rows)
+    write_csv(f'{N}/selected_V_sb.csv', ['cand_id', 'lst'], [dict(cand_id=c, lst='13h') for c in (new1, shown)])
+    write_csv(f'{N}/selected_V_wb.csv', ['cand_id', 'lst'], [])
+    write_csv(f'{N}/source_catalogs_V_sb/23MHz_sigma_stack_singleton_removed.csv', ['cand_id', 'snr', 'thr', 'sstack'],
+              [dict(cand_id=new1, snr='7.2', thr='8.4', sstack='1.2')])
+    # the exclusion list is by night: windows T05 of 2025-04-01 and of no other night, in 23 MHz only
+    write_csv(f'{d}/data_decisions.csv', ['lst', 'subband', 'date', 'verdict', 'reason'],
+              [('13h', '23MHz', '2025-04-03', 'exclude', 'a test'), ('13h', '27MHz', '2025-04-01', 'exclude', 'another band'),
+               ('12h', '23MHz', '2025-04-01', 'exclude', 'another hour')])
+    out_night = 'V1_13h_2025-04-03T05_23MHz_0004'
+    with open(f'{S}/master_catalog.csv', 'a', newline='') as f:
+        csv.DictWriter(f, MC_COLS, lineterminator='\n').writerow(mc_row(out_night, 122.0, 20.0))
+    entries = (('SLSTB', W(7), ENV_R), ('SLSTB', W(9), ENV_R), ('SLSTB', W(8), R0), ('P3S5', W(3), ENV_R))
+    asked = [W(3), W(7), W(8), W(9), one, shown, out_night, 'V1_gone']
+
+    def tier(name, **k):
+        assert name == 'sublst', name
+        return E.for_tier(name, fresh=True, path=f'{d}/data_decisions.csv')
+    with patch((EG, 'fresh_exclusions', tier), (SR, 'entries', lambda cc=None: entries),
+               (TR, 'reason_checked', lambda cc=None: {ENV_R: 'envelope', R0: 'row_line'})):
+        got = TR.why_left(S, N, 'V', asked, evidence=evidence(d), radius=RAD)
+        again = TR.why_left(S, N, 'V', [W(7)], evidence=evidence(d), radius=RAD)
+    assert sorted(got) == sorted(asked) and again == {W(7): got[W(7)]}, (got, again)
+    assert got[out_night] == 'its night is excluded: 13h 23MHz 2025-04-03 (data_decisions.csv)', got
+    assert got[one] == f'in the new catalog as {new1}, left off the pages: sigma-stack singleton (S/N 7.2, limit 8.4 = 7 x ' \
+                       'the local noise ratio 1.2)', got
+    assert got[shown].startswith(f'in the new catalog as {shown}, left off the pages: no record of a test for singles'), got
+    assert got[W(3)].startswith('removed, elevation - ') and got[W(3)].endswith('(no approval)'), got      # the deep's entry
+    assert got[W(7)].startswith('removed, envelope - ') and got[W(7)].endswith(f'(approved: {ENV_R})'), got
+    assert got[W(8)].startswith('removed, row_line - ') and got[W(8)].endswith(f'(approved: {R0})'), got
+    assert got[W(9)].startswith('removed, measurement - ') and got[W(9)].endswith('(no approval)'), got    # another cause's
+    assert got['V1_gone'].startswith('removed, unexplained - not in the served master_catalog.csv'), got
+
+
 def test_singles_of_the_grouping_refuse():
     """Served main-page sources whose detections all stay in the catalog, but which the new version's builder drops as singles
     of its own grouping: no rule approves them, and no approval of a detection does - each needs an entry of its source."""
@@ -2127,7 +2244,7 @@ def main():
              test_ledger_tie_refuses, test_search_floor, test_mask_elevation,
              test_switch, test_both_tiers_approvals_together, test_committed,
              test_omission_record, test_tier_rules_keep, test_tier_rule3_keep, test_served_test_keep_wrap, test_omission_by_rule,
-             test_one_left_by_rule, test_singles_of_the_grouping_refuse,
+             test_one_left_by_rule, test_the_eight_of_19h, test_why_left, test_singles_of_the_grouping_refuse,
              test_runner_gates_and_census, test_runner_merge, test_run_through]
     assert {t.__name__ for t in tests} == {n for n in globals() if n.startswith('test_')}, 'a test is not listed'
     tests = [t for t in tests if not sys.argv[1:] or t.__name__ in sys.argv[1:]]    # optional: the named tests only

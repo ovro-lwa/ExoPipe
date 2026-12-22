@@ -5,8 +5,9 @@ rows_at, carry_judgements(old_catalogs=); serve/journals.sublst_carry_journals a
 The four real cases of the served 10-minute run on 2026-12-22 are the fixtures: the page renamed the rows J0922+5038 (Stokes V,
 probably-real), J1049+3542 (V, FP), J0212+5223 (I, probably-FP) and J2215+5134 (I, real) after Gregg had judged them. Their
 page rows and detections are copied values (a part of each page row's band rows and detections). Also: a label on two page
-rows, on none, without a position; the refusal of a carry that would drop a real-type label; the labels given between the
-carry and the switch. Standard library, numpy, scipy; a scratch directory of its own."""
+rows, on none, without a position; the refusal of a carry that would drop a real-type label, with its row, why each of the row's
+detections left and the ways out; the labels given between the carry and the switch, and the switch's question before it
+(sublst_carry_between(check=True)). Standard library, numpy, scipy; a scratch directory of its own."""
 import csv
 import json
 import os
@@ -19,6 +20,7 @@ from exopipe.phase3.config.steps import catalog as CC              # noqa: E402
 from exopipe.phase3.lib.catalog import grouping as G               # noqa: E402
 from exopipe.phase3.lib.catalog import grouping_stage as GS        # noqa: E402
 from exopipe.phase3.lib.serve import journals                      # noqa: E402
+from exopipe.phase3.lib.serve import tenmin_removals as TR         # noqa: E402
 from exopipe.phase3.lib.serve import tests as ST                   # noqa: E402
 
 Refusal = journals.Refusal
@@ -139,6 +141,20 @@ class World:
         self.write(S, labels)
         self.counts = journals.sublst_carry_between(self.run, self.B, self.marks)
         return self
+
+    def asked(self, S, labels):
+        """the switch's question about the lines given since the carry: '' or the refusal; nothing is written either way"""
+        def files():
+            return {p: open(p, 'rb').read() for t, _d, ff in os.walk(self.B) for p in [os.path.join(t, f) for f in ff]}
+        self.write(S, labels)
+        was, dirs = files(), sorted(os.listdir(self.B))
+        try:
+            got, why = journals.sublst_carry_between(self.run, self.B, self.marks, check=True), ''
+            assert not any(got.values()), got
+        except Refusal as e:
+            why = str(e)
+        assert files() == was and sorted(os.listdir(self.B)) == dirs, 'the check wrote'
+        return why
 
     def report(self, S):
         with open(f'{self.B}/judgements_{S}/carry_report.csv', newline='') as f:
@@ -309,8 +325,69 @@ def test_real_label_whose_detections_are_gone():
     assert (c['carried'], c['unmatched'], c['placed_by_position']) == (0, 2, 0), c
 
 
+def test_the_refusal_says_why_and_the_ways_out():
+    """the id the label was given under, its page row, each detection of the row with the reason it left, the two ways out; a
+    reason that cannot be read never stands in the refusal's place"""
+    four = [c for c, _a, _b in V_ROWS[1][7]] + [V_ROWS[2][7][0][0]]            # the four detections of page row J1049+3540
+    asked, real = [], TR.why_left
+
+    def stand_in(served, new, S, cands):
+        asked.append((os.path.basename(served), os.path.basename(new), S, sorted(cands)))
+        return {c: f'left for reason {i}' for i, c in enumerate(sorted(cands)[:-1])}           # none for the last
+    lost = [dict(V2, judge_confidence='lean-real')]
+    try:
+        TR.why_left = stand_in
+        why = World(V=lost, drop=four).refused('V')
+        assert asked == [('Run_OLD', 'Run_NEW', 'V', sorted(four))], asked
+        assert 'J1049+3542 (lean-real): old judgement reached no new detection' in why, why
+        assert ' - page row J1049+3540: ' in why and why.count(' left for reason ') == 3, why
+        assert all(f'{c} left for reason {i}' in why for i, c in enumerate(sorted(four)[:-1])), why
+        assert f'{sorted(four)[-1]} reason not read' in why, why
+        assert GS.WAYS_OUT in why and 'RETRACT it' in why and 'MOVE it' in why, why
+        # a carry that refuses nothing, and a label that lies on no page row, ask for no reasons
+        del asked[:]
+        World(V=lost).seed()
+        World(V=[dict(V2, judge_confidence='FP')], drop=four).seed()
+        why = World(V=[label('J1300+1000', 'real', '', '195.0', '10.0')]).refused('V')
+        assert asked == [] and ' - page row ' not in why and GS.WAYS_OUT in why, (asked, why)
+    finally:
+        TR.why_left = real
+    # this world's runs hold no master_catalog.csv: the reasons cannot be read, and the carry refuses all the same
+    why = World(V=lost, drop=four).refused('V')
+    assert why.count('reason not read (') == 4 and 'master_catalog.csv' in why and GS.WAYS_OUT in why, why
+
+
+def test_the_switch_asks_first():
+    """a line given since the carry that leaves a real-type label without a page row refuses the switch, and nothing is written;
+    every other line passes, and nothing is written either"""
+    lost = label('J1300+1000', 'real', '', '195.0', '10.0')
+    own = label('J0922+5039', 'real')
+    gone = ['V1_09h_2025-01-10T03_50MHz_0041']
+    w = World(V=[V1]).seed()
+    assert w.asked('V', []) == ''
+    why = w.asked('V', [lost])
+    assert 'judgements_V' in why and '1 real-type judgement(s)' in why and 'J1300+1000 (real): ' in why and GS.WAYS_OUT in why, why
+    assert 'J1300+1000 (real)' in w.asked('V', [])                              # it refuses until the label is taken back
+    assert w.asked('V', [retract('J1300+1000')]) == ''
+    for conf in ('probably-real', 'lean-real'):
+        assert f'J1300+1000 ({conf})' in World().seed().asked('V', [dict(lost, judge_confidence=conf)])
+    # the lines that pass: a verdict of another type that reaches nothing; a real one on a row, by its id or by its position
+    for rec in (dict(lost, judge_confidence='FP'), dict(lost, judge_confidence='unsure'), own, V1):
+        assert World().seed().asked('V', [rec]) == '', rec
+    # its page row's detections are all gone, and the carry listed the row's FP as unmatched: relabeled real, it refuses
+    w = World(V=[dict(own, judge_confidence='FP')], drop=gone).seed()
+    assert outcomes(w.report('V')) == [('J0922+5039', 'old judgement reached no new detection')]
+    why = w.asked('V', [own])
+    assert 'J0922+5039 (real): ' in why and f' - page row J0922+5039: {gone[0]} reason not read (' in why, why
+    # a label that the carry itself had to refuse is not asked about again: only the lines since the carry
+    w = World(V=[V1]).seed()
+    w.marks['judgements_V'] = 2
+    assert w.asked('V', [lost]) == ''
+
+
 def test_labels_between_the_carry_and_the_switch():
-    """a line under the old name reaches the row it is placed on, in the journal's order; nothing refuses after the switch"""
+    """a line under the old name reaches the row it is placed on, in the journal's order; nothing refuses after the switch
+    (the switch asked before: test_the_switch_asks_first)"""
     w = World(V=[V1]).seed()
     assert verdicts(w.state('V')) == {'J0922+5039': ('probably-real', 'low-significance', 'J0922+5038')}
     w.between('V', [retract('J0922+5038')])

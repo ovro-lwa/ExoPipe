@@ -1148,7 +1148,8 @@ def test_review_round2():
         journals.sublst_carry_journals = lambda src, B_, snapshot=None, maps=None: (
             events.append(('carry', snapshot, maps)) or ({J: {}}, {J: len(snapshot[J])}))
         journals.sublst_copy_journals = lambda src, B_: events.append('copy') or real[4](src, B_)
-        journals.sublst_carry_between = lambda P, U_, marks, maps=None: events.append(('between', P, marks, maps)) or {J: 0}
+        journals.sublst_carry_between = lambda P, U_, marks, maps=None, check=False: (
+            events.append(('asked' if check else 'between', P, U_, os.path.realpath(U), marks, maps)) or {J: 0})
         try:
             GS.mode = lambda: types.SimpleNamespace(design_b=True)
             st = flow.new_state()
@@ -1172,13 +1173,34 @@ def test_review_round2():
             state = flow.new_state()
             state.update(version=versions.place(U, B), carry_src=U, design_b=True, marks={J: 1})
             v1 = state['version']
+            stub_between = journals.sublst_carry_between
+
+            def dropping(P, U_, marks, maps=None, check=False):
+                stub_between(P, U_, marks, maps=maps, check=check)
+                raise Refusal('stand-in: a real-type label reaches no page row')
+            journals.sublst_carry_between = dropping
+            try:
+                u = sublst_build.switch_stage(new_run(), plan, state)
+            finally:
+                journals.sublst_carry_between = stub_between
+            asked = ('asked', legacy_real, v1.run, legacy_real, {J: 1}, {'V': ('old', 'new')})
+            check('a real-type label given since the carry that reaches no page row: refused under the journal locks before '
+                  'the switch - U unchanged, nothing caught up or owed, the build moved back to B', u.status == 'refused'
+                  and 'stand-in: a real-type label' in (u.reason or '') and 'SWITCHED' not in u.reason
+                  and events == [('maps', legacy_real, v1.run), 'lock', asked] and os.path.realpath(U) == legacy_real
+                  and os.path.isdir(B) and not os.path.exists(v1.dir) and versions.owed_catchup(U) is None,
+                  (u.status, u.reason, events))
+            events.clear()
+            state = flow.new_state()
+            state.update(version=versions.place(U, B), carry_src=U, design_b=True, marks={J: 1})
+            v1 = state['version']
             u = sublst_build.switch_stage(new_run(), plan, state)
             prev = versions.Version(v1.root, u.meta.get('previous') or '', 'Run_SLSTB')
             check('design-B catch-up: the maps of the old run (the legacy directory, adopted by this switch) and the new '
-                  'version loaded before the locks; under them only the switch and the tail carried with those maps',
-                  u.status == 'done' and events == [('maps', legacy_real, v1.run), 'lock',
-                                                    ('between', prev.run, {J: 1}, {'V': ('old', 'new')}), 'unlock'],
-                  (u.status, u.reason, events))
+                  'version loaded before the locks; under them only the question, the switch and the tail carried with '
+                  'those maps', u.status == 'done' and events == [
+                      ('maps', legacy_real, v1.run), 'lock', ('asked', legacy_real, v1.run) + (legacy_real, {J: 1}, asked[5]),
+                      ('between', prev.run, U, v1.run, {J: 1}, asked[5]), 'unlock'], (u.status, u.reason, events))
         finally:
             (versions.journal_locks, journals.sublst_carry_maps, journals.sublst_journal_snapshot,
              journals.sublst_carry_journals, journals.sublst_copy_journals, journals.sublst_carry_between, GS.mode) = real
