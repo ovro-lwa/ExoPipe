@@ -492,6 +492,7 @@ def test_an_audit_end_to_end():
         # `low` was the only detection of its source: the source is gone; `pair` keeps the all-nights detection
         assert (c['detections']['removed'], c['detections']['added'], c['refused'], len(c['sources_removed'])) == (2, 1, [], 1), c
         assert c['sources_removed'][0]['identity'] == det0[low]['identity_id'], c['sources_removed']
+        assert any(f'kept, without 1 of its 2 members ({pair})' in x for x in c['notes']), c['notes']
         # the old directories: aside, whole; links at their paths; the carried night untouched
         for n in (D1, D2):
             old = os.path.join(w.nights, A.SUPERSEDED, f'{H1}_B', f'{n}.a1')
@@ -629,6 +630,14 @@ def test_the_gate_compares_the_sources():
             code, text = w.audit(*NIGHT)
             c = jload(glob.glob(os.path.join(w.out(), 'staged', '*', A.COMPARE))[0])
             assert code == 0 and [s['members'] for s in c['sources_merged']] == [[two]] and not c['refused'], (text, c)
+        with World('renamed') as w:                                         # a served source under another name: passes, by name
+            SOURCE_ID = lambda i, c: ('R' if i == sky else 'J') + i   # noqa: E731
+            code, text = w.audit(*NIGHT)
+            c = jload(glob.glob(os.path.join(w.out(), 'staged', '*', A.COMPARE))[0])
+            names = sorted(x for x in c['notes'] if ' served as ' in x)
+            assert code == 0 and names == [f'{L} noveto_I_sb/Red:J{sky}: served as R{sky} now (identity {sky})'
+                                           for L in (H1, H2)], (names, c)
+            assert c['sources_renamed'] == 2 and not c['refused'] and not c['sources_merged'], c
     finally:
         SOURCE_ID = was
     with World('outside') as w:

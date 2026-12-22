@@ -955,9 +955,12 @@ class _Audit:
                                         rows=len(rows)),
                        hours_compared=hours, sources_served=cmp_['n_sources'], sources_kept=cmp_['kept'], sources_renamed=cmp_['renamed'],
                        sources_added=cmp_['added_sources'], sources_removed=gone, sources_merged=merged,
-                       named_removals=sorted(named), refused=refused)
+                       # by name: every source served under another name now (a name follows the mean position, and becomes the
+                       # short one when the only other source of that short name goes: also a source of a night not audited), and
+                       # every source that lost a detection
+                       notes=cmp_['notes'], named_removals=sorted(named), refused=refused)
             rec.atomic_write_json(p, doc)
-            u.meta['compare'] = {k: (len(v) if isinstance(v, list) and k.startswith('sources') else v) for k, v in doc.items()
+            u.meta['compare'] = {k: (len(v) if isinstance(v, list) and k.startswith(('sources', 'notes')) else v) for k, v in doc.items()
                                  if k not in ('refused',)}
             if refused:
                 u.refuse(f'THE SERVED-REMOVALS GATE: {len(refused)} change(s) the ruling {self.plan["ruling"]} (rule: '
