@@ -174,6 +174,9 @@ For each LST, one at a time, with the worker settings of the staged builds:
 
 The key writes a catalog directory only from absent, or resumes one that it wrote itself.
 
+Start each LST only when MemAvailable is at least twice the peak memory of the staged 13h build, the largest of the nine
+(resident memory summed over its process tree; the report of the staged builds gives the number).
+
 `--sublst-noise-from` names the LST's catalog directory that step 4 C moved. The bright-parent table compares a parent's flux
 with one noise value per LST, band and Stokes, the median frame noise of the catalog's rows. The values recorded by the catalogs
 built 2026-12-09 to 12-12 judge every appended night, and a rebuild is judged by the same values, not by medians of its own
@@ -314,8 +317,9 @@ number of appended detections in the placed page runs equals the number the grou
 Open on 2026-12-22: no key for this step is entered. PR #265 brings `serve:sublst:replace`, with guards on each write. It
 allows `--set search_sublst.SIZE_RULE` under the key, which must go now that the config key has ended.
 
-Before this step: PR #321 (branch rf/v2-deep-switch-keys; not merged on 2026-12-22) is merged and part of the switch commit. Without it the serve step looks
-for the 10-minute catalogs where only the deep tier has them, and two of its content tests fail on every 10-minute version.
+Precondition: PR #321 (branch rf/v2-deep-switch-keys) is merged and part of the switch commit. It was reviewed on 2026-12-22
+(merge after small fixes) and was not merged yet. Without it the page-index tests of the serve step, folders_cover_catalogs and
+records_current, look for the 10-minute catalogs where only the deep tier has them, so they fail on every 10-minute version.
 Content test, read-only on the served version, with the switch commit's code (all three lines must begin with "(True"):
 
     EXOPIPE3_SITE=/lustre/gh/main/exopipe_ops/exopipe3_site.py python3 -c "
@@ -357,8 +361,16 @@ served nights were grouped one after the other, so a detection can gain or lose 
 Take the names for his decision from the builds of step 8, not from the catalogs that exist before the switch.
 
 A detection can also stay in the new catalog and still leave the page: the new search measures its S/N again, and a single below
-7 sigma is not shown. The gate counts it as lost. On 2026-12-22 these are J1906+1835 (14h, 55 MHz), J0400+7151 (19h, 59 MHz) and
-J1434-2358 (15h, 78 MHz), all Stokes V and without an approval.
+7 sigma is not shown. The gate counts it as lost. On 2026-12-22 these are J1906+1835 (14h, 55 MHz, S/N 7.13 to 6.77), J0400+7151
+(19h, 59 MHz, 7.19 to 6.96) and J1434-2358 (15h, 78 MHz, 7.08 to 6.94), all Stokes V and without an approval.
+
+The cause is the 25-degree elevation mask of the Stokes V search. 66 served cells (14h, 15h, 19h and 23h, all bands but 14h
+18 MHz, 14h Green, 15h Green, 19h 18 MHz, 23h 82 MHz and 23h Blue) were searched on 2026-10-09 to 10-12, when that mask was
+drawn around the image center. Since 2026-10-13 it is drawn around the zenith at the window's own time, so near the edge it
+covers other pixels of the ring in which the local noise is measured. The two searches read identical residual frames. The new
+search found 3,106 Stokes V rows of these 66 cells again. The change touches the ring of 372: 344 of them have another S/N, their
+noise changed by factors of 0.95 to 1.07, up in 180 and down in 162. The other 2,734 have the same S/N, and so have all
+5,585 rows of the other 96 cells, which were searched with the present mask.
 
 Gregg's labels are carried to the new rows when the build is placed, before the gate runs. A label is stored under the name the
 row had when he gave it. If the served page has no row of that name any more, the label is placed on the page row at its
