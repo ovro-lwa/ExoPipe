@@ -214,11 +214,13 @@ def row_keys(row):
 
 
 def scan_csv(args):
-    """(hits, n_rows, n_keyed, error) of one CSV of a served run of the tier."""
+    """(hits, n_rows, n_keyed, error) of one CSV of a served run of the tier. A row whose date names no night cannot be judged
+    (core.exclusions.night_of refuses it): the file's error names how many and the first, and the audit's unit refuses."""
     import csv
+    from exopipe.phase3.core.record import Refusal
     path, run, rel, tier = args
     ex = tier_read(tier)
-    hits, n, nk, cache = [], 0, 0, {}
+    hits, n, nk, cache, undated = [], 0, 0, {}, []
     try:
         with open(path, newline='', encoding='utf-8') as fh:     # undecodable = unreadable (the gate's rule, :67-85)
             rd = csv.DictReader(fh)
@@ -233,6 +235,9 @@ def scan_csv(args):
                     if k not in cache:
                         try:
                             cache[k] = ex.is_excluded(k[0], k[2], k[1])
+                        except Refusal as e:
+                            cache[k] = None
+                            undated.append(f'row {n}: {e}')
                         except Exception:              # noqa: BLE001 - an unparseable key is not a scope
                             cache[k] = False
                     if cache[k]:
@@ -242,7 +247,7 @@ def scan_csv(args):
                                          note=READ_NOTE.get(tier, 'excluded now (core.exclusions)')))
     except (OSError, csv.Error, UnicodeDecodeError) as e:
         return hits, n, nk, f'{rel}: {e}'
-    return hits, n, nk, ''
+    return hits, n, nk, f'{rel}: {len(undated)} key(s) not judged, the first: {undated[0]}' if undated else ''
 
 
 def served_run_files(run_dir, tier=None):

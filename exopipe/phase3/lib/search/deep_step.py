@@ -1789,13 +1789,19 @@ def stage_detect(u, item, ctx, f):
             if bad:
                 raise Refusal(f'{item.cell} {item.stokes}: the archived attempt {f["base_attempt"]} differs from its adoption '
                               f'({ov}) on {len(bad)} record file(s): ' + '; '.join(bad[:3]) + ' - REFUSING')
-        shutil.copytree(f['base_attempt'], attempt, symlinks=True,
-                        ignore=shutil.ignore_patterns('fit_positions*', 'verify_report*', '*.lock', AF.LINKS_RECORD))
         # the publish links the image files carried over from the base instead of copying them back (attempt_files): only from
-        # an attempt beside the one to be published, never from an archived one (the first append on an adoption), never in a rebase
-        if item.rebase is None and not ov and os.path.realpath(os.path.dirname(f['base_attempt'].rstrip('/'))) == \
-                os.path.realpath(os.path.join(ctx['out'], 'attempts')):
-            f['carried'] = AF.carried(f['base_attempt'].rstrip('/'), attempt, label, item.stokes)
+        # an attempt beside the one to be published, never from an archived one (the first append on an adoption), never in a
+        # rebase. Then two files per candidate need not be on the node at all, when this run publishes (f['publish'], run_unit)
+        beside = item.rebase is None and not ov and os.path.realpath(os.path.dirname(f['base_attempt'].rstrip('/'))) == \
+            os.path.realpath(os.path.join(ctx['out'], 'attempts'))
+        skip = shutil.ignore_patterns('fit_positions*', 'verify_report*', '*.lock', AF.LINKS_RECORD)
+        less, left = AF.not_staged(f['base_attempt'], label, item.stokes) if beside and f.get('publish') else (None, None)
+        t_copy = time.time()
+        shutil.copytree(f['base_attempt'], attempt, symlinks=True,
+                        ignore=(lambda d, names: set(skip(d, names)) | less(d, names)) if less else skip)
+        if beside:
+            f['carried'] = AF.carried(f['base_attempt'].rstrip('/'), attempt, label, item.stokes, left=left)
+        u.meta['staged_s'] = round(time.time() - t_copy, 1)       # the copy of the base to the node
         links = append_links(attempt, label, item)
         if links:                                 # a write there would go through the link, into the base (the archive)
             raise Refusal(f'{item.cell} {item.stokes}: {len(links)} path(s) of the staged copy {attempt} that the search writes '
@@ -2082,7 +2088,9 @@ def outputs_of(item, ctx, f, fit_csv=None):
     for p in sorted(glob.glob(os.path.join(rd, 'refusals', f'{cell}_*_excluded.csv'))):
         out.append((p, 'refusal_record', {}))
     if os.path.isdir(os.path.join(rd, 'candidates')):
-        out.append((os.path.join(rd, 'candidates'), 'candidate_stamps', {}))
+        left = (f.get('carried') or {}).get('not_staged')
+        out.append((os.path.join(rd, 'candidates'), 'candidate_stamps',
+                    {'not_staged': {os.path.basename(p) for p in left}} if left else {}))
     ss = os.path.join(rd, 'sigstack', f'{cell}_{S}_sigstack.fits')
     if os.path.exists(ss):
         out.append((ss, 'noise_map', {}))
@@ -2252,7 +2260,8 @@ def stage_publish(u, item, ctx, f, sides=()):
             if os.path.exists(os.path.join(att, n)):
                 _copy_into(os.path.join(att, n), os.path.join(dest + '.part', n), place_link=links and links.place)
                 done.append(n)
-        if links is not None:                   # the record of the linked files, and its content test before the publish
+        if links is not None:                   # the files not staged, the record of the links, its content test before the publish
+            links.place_not_staged()
             ok, _n, why = AF.links_test(links.write(os.path.basename(dest)), base=f['carried']['base'], publishing=True)
     except (placement.PlacementRefusal, OSError) as e:    # nothing published: the partial copy (this call's own directory) goes
         shutil.rmtree(dest + '.part', ignore_errors=True)
@@ -2385,6 +2394,7 @@ def run_unit(u, item, stages, ctx):
     if 'detect' not in stages:
         raise Refusal('stages without detect operate on an existing attempt: give --replay-attempt DIR|published '
                       '(read-only replay of fit/verify)')
+    f['publish'] = 'publish' in stages
     stage_detect(u, item, ctx, f)
     after_detect(u, item, ctx, f, stages)
     return f
@@ -2422,9 +2432,12 @@ def after_detect(u, item, ctx, f, stages):
             if why:
                 from exopipe.phase3.core.record import Refusal
                 raise Refusal(why)
+        t_pub = time.time()
         dest = stage_publish(u, item, ctx, f, sides=copies)
+        u.meta['published_s'] = round(time.time() - t_pub, 1)
         pairs = [(p, os.path.join(dest, os.path.relpath(p, f['attempt'])), cls, dict(tctx, attempt=dest)
-                  if cls == 'detection_positions' else tctx) for p, cls, tctx in outs] + side_pairs
+                  if cls == 'detection_positions' else {} if cls == 'candidate_stamps' else tctx)     # published: every file is there
+                 for p, cls, tctx in outs] + side_pairs
         record_outputs(u, pairs, verified)
         if f.get('links'):                      # the published attempt's own record, tested where it is now
             u.meta['links'] = f['links']
@@ -2465,7 +2478,9 @@ def prune_superseded(u, item, ctx):
         u.meta['pruned'] = done
         for r in done:
             print(f'{item.name}: ' + (f'PRUNED {r["attempt"]}: {r["files"]} image files in {r["folders"]} directories '
-                                      f'removed in {r["seconds"]} s' if r['pruned'] else
+                                      f'removed in {r["seconds"]} s'
+                                      + (f', {r["kept_images"]} kept for the night directory of {", ".join(r["kept_for"])}'
+                                         if r.get('kept_for') else '') if r['pruned'] else
                                       f'NOT PRUNED {r["attempt"] or ""}: {r["why"]}'), flush=True)
         if done:
             _add_to_record(u, pruned=done)
