@@ -37,6 +37,10 @@ THE ALPHA TEST.  The first look at these screens (564 hours) showed that the alp
 the shallow side for the refit.  by_number_of_subbands gives alpha's range and how often each side is passed, and noise_at_1km gives
 the cause: the noise at 1 km against the floor fitted from the short baselines.
 
+BY NOISE PATTERN (by_noise_pattern; review 2026-12-22).  Against the screen alone the two spreads of the noise over the antennas give
+different answers: D(1 km) is high by a few percent where the core antennas are the noisier ones, by half where every antenna
+has the same noise.  They are therefore given apart, each beside three medians that a real refit has too.
+
 Run (about 25 core-hours; 60 hours per condition are two rounds of the 30 kinds of screens):
     python tests/calibrate_diffractive_scale_censored.py --realizations 60 --workers 10 --raw /fast/.../every_hour.jsonl \\
         --out tests/fixtures/diffractive_scale_censored_calibration.json
@@ -330,6 +334,33 @@ def _noise_at_1km(rows, kind):
             'two_sided_alpha_test_passed_with_that_noise': float(np.mean(ok)) if ok else float('nan')}
 
 
+def _by_noise_pattern(rows, least):
+    """The refits the step reports (from ``least`` subbands on) apart for each spread of the noise over the antennas
+    (OUTER_VARIANCE), and within it for each level of the highest subband's floor: against the screen alone the two spreads give
+    very different answers, and an average over both describes neither.  With three medians that a real refit has too, which
+    say how far these figures can stand for real hours (diffractive_scale.CENSORED_CALIBRATION_FOUND quotes the real ones)."""
+    out = {}
+    for kind in OUTER_VARIANCE:
+        mine = [r for r in rows if CONDITIONS[r['ic']]['noise'] == kind]
+        refits = [(r, r['n']) for r in mine if r['case'] == ds.CENSORED and r['admitted'] and r['n'] >= least]
+        if not refits:
+            continue
+        of_joint = []
+        for r, k in refits:                          # ln(median over the subbands of their own D(1 km) at 60 MHz / the joint fit's)
+            own = np.array(r['D1km_by_subband'][:k], float) * (np.array(r['freq_hz'][:k]) / ds.REFERENCE_FREQ_HZ) ** 2
+            of_joint.append(float(np.median(np.log(own)) - math.log(r['fits'][str(k)]['D'])))
+        out[kind] = {
+            'refits': _stat(refits),
+            'refits_by_top_floor_60MHz_rad2': {f'{v:g}': _stat([(r, k) for r, k in refits if CONDITIONS[r['ic']]['top_floor_rad2'] == v])
+                                               for v in TOP_FLOORS_RAD2},
+            'all_ten_subbands': _stat([(r, len(BANDS)) for r in mine if r['a40_admitted']]),
+            'to_compare_with_real_refits': {
+                'ln_median_subband_D1km_over_joint_D1km': float(np.median(of_joint)),
+                'floor_over_D1km': float(np.median([r['fits'][str(k)]['floor'] / r['fits'][str(k)]['D'] for r, k in refits])),
+                'raw_jackknife_error_over_D1km': float(np.median([_errors(r, k)['D1km_60MHz'][2] for r, k in refits]))}}
+    return out
+
+
 def summarize(rows):
     """The result: per number of subbands kept, the refits the step reports, the same before the alpha test and the gate, and
     every hour fitted with that many; the criterion's answer; and how the hours end, by kind of noise and ratio."""
@@ -358,6 +389,7 @@ def summarize(rows):
             if v:
                 outcomes[f'{kind}, D(1 km) = {q:g} x the highest floor'] = _outcomes(v)
     return dict(reference=ref, by_number_of_subbands=by_k, outcomes=outcomes,
+                by_noise_pattern=_by_noise_pattern(rows, _fewest(written, full) or full),
                 limits_exceeded_as_first_written={str(k): v for k, v in written.items()},
                 limits_exceeded_with_standard_errors={str(k): v for k, v in amended.items()},
                 minimum_as_first_written=_fewest(written, full), minimum_with_standard_errors=_fewest(amended, full), noise_at_1km={k: _noise_at_1km(rows, k) for k in OUTER_VARIANCE})
@@ -436,6 +468,12 @@ def show(s):
         e = v['selection_effect']
         print(f'  picking the subbands by their own values shifts ln D(1 km) by {e["mean_shift_ln_D1km"]:+.3f} +/- {e["standard_error"]:.3f} '
               f'({e["hours"]} hours)')
+    for k, v in s['by_noise_pattern'].items():
+        print(f'--- {k}: medians to compare with real refits: ' + json.dumps(v['to_compare_with_real_refits']))
+        print('  ' + line('refits reported', v['refits']))
+        for f, e in v['refits_by_top_floor_60MHz_rad2'].items():
+            print('  ' + line(f'refits reported, highest floor {f} rad^2 at 60 MHz', e))
+        print('  ' + line('fit with all ten subbands', v['all_ten_subbands']))
     for k, v in s['outcomes'].items():
         print(f'{k}: ' + ', '.join(f'{a} {b:.2f}' if a != 'hours' else f'{b} hours' for a, b in v.items()))
     for k, v in s['noise_at_1km'].items():
