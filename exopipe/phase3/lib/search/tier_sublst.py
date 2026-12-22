@@ -1121,6 +1121,7 @@ def preflight(args, run, cell, lst, band, stokes, date):
             if not gate('epoch.searched_by_this_hour', why is None,
                         why or f'all {len(inc)} windows of {date} are in {prev_led}; the unit\'s last record is the hour\'s '
                                f'own done search {own}; the night is admitted and its inputs are unchanged'):
+                plan['untouched'] = date in plan['admitted']     # (a night excluded since: its done record does not stay)
                 plan['refuse'] = (f'windows {dup} of {date} are already in the published attempt {pub} (the hour\'s own '
                                   f'search {own}), but {why}: a re-search of a night is a full run of the cell (--fresh), '
                                   f'never a second append')
@@ -1130,6 +1131,8 @@ def preflight(args, run, cell, lst, band, stokes, date):
                              f'unchanged - a rerun of the hour\'s chain step does not append them again')
             return plan
         if not gate('epoch.not_yet_searched', not dup, f'already in the published image ledger: {dup}'):
+            # every window is published and the night is admitted: a done record of the unit is still true, and stays
+            plan['untouched'] = set(dup) == set(inc) and date in plan['admitted']
             plan['refuse'] = (f'windows {dup} of {date} are already in the published attempt {pub}: a re-search of a night '
                               f'is a full run of the cell (--fresh), never a second append')
             return plan
@@ -2843,6 +2846,7 @@ def run_unit(args, run, cell, lst, band, stokes, date, stages, work_root):
         if not date and 'publish' in stages and os.path.isdir(plan['publish']) and not run.fresh and not plan['refuse'] \
                 and not plan['noinput']:
             plan['gates'].append(('publish.starts_clean', False, f'{plan["publish"]} exists'))
+            plan['untouched'] = True
             plan['refuse'] = (f'{plan["publish"]} holds the published search of an earlier run: a pass starts clean '
                               f'(NOCAT:62-68) - --fresh moves it to {run.out_root}/_superseded/ first, or search one '
                               f'night with --epochs')
@@ -2907,7 +2911,8 @@ def run_unit(args, run, cell, lst, band, stokes, date, stages, work_root):
             if ok or not (plan['noinput'] and not plan['refuse']):
                 u.check(f'preflight:{name}', ok, detail=det)
         if plan['refuse']:
-            u.refuse(plan['refuse'])
+            # already searched: the published cell is as it was, and so is a done record of the unit (RefusedUntouched)
+            u.refuse(plan['refuse'], untouched=plan.get('untouched', False))
         if plan['noinput']:
             raise no_input(plan['noinput'])
         u.set_admitted(plan['admitted'])
