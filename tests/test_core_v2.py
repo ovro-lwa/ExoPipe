@@ -1797,7 +1797,8 @@ def test_item7_gittag_fallback_site():
     from exopipe.phase3.core import fallback, record
     from exopipe.phase3.steps import notify, status
     k = 'fallbacks.GITTAG_FALLBACK'
-    with cfg_restored() as CFG, Scratch('gittag') as d:
+    # os.environ restored: check_code_identity exports the step's code tags (record.GITTAG_TREES_ENV) to every child
+    with cfg_restored() as CFG, Scratch('gittag') as d, mock.patch.dict(os.environ):
         assert record.code_identity_problems() == [], record.code_identity_problems()
         m = fallback.mark()
         record.check_code_identity()
