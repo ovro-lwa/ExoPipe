@@ -6,7 +6,7 @@ ExoPipe will run as user pipeline (uid 1002), whose Lustre quota it shares with 
 pipeline takes the recorders' room, and a full quota stops the recorders' writes. This module generalizes the photometry
 campaign's space gate (gen6_space_ok.sh; lib/photometry/campaign.space, which now calls it with its own floors) to every
 writer step (cli.main before the step runs, record.Run.unit before each unit: a refusal there writes the unit's refused
-record, its cell meta included, and stops the step) and to any writer outside v2
+record, its cell meta included, unless its record is a done one, which stays, and stops the step) and to any writer outside v2
 (`python -m exopipe.phase3.core.space --path P`, exit 0 room / 2 refused).
 
 Which steps: every step with WRITES = True, in a run that is not a dry run, on its --out and --work - unless the step

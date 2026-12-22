@@ -1251,20 +1251,22 @@ def verdicts_applied_as_ruled(path, tier='deep', **ctx):
 
 # ---- candidate stamps -------------------------------------------------------------------------------------------------------
 @content_test('candidate_stamps')
-def match_frame(path, **ctx):
+def match_frame(path, only=None, **ctx):
     """candidates/ (one directory per catalogue row): <cid>_resid.fits, <cid>_master.fits and <cid>.png present; the resid
     header passes validate_header(standard), CANDID = cand_id; the stamp's pixels equal the searched frame's pixels at their
     position (NaN as 0; the stamp keeps the residual's NaN, the frame zeroes them) and the catalogue pixel lies at the stamp
-    centre +/- 1 px (sublst_fit_positions.py F1)."""
+    centre +/- 1 px (sublst_fit_positions.py F1). ``only`` (a per-hour append's verify, tier_sublst.verify_append): the
+    cand_ids whose stamps are read; the others were proven unchanged, with their rows and frames, since this test passed
+    on them. The stamp directories are matched against every catalogue row either way."""
     import warnings
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')          # astropy FITSFixedWarning (4-axis WCS on a 2-D image) on every stamp
         from astropy.utils.exceptions import AstropyWarning
         warnings.simplefilter('ignore', AstropyWarning)
-        return _match_frame(path)
+        return _match_frame(path, only)
 
 
-def _match_frame(path):
+def _match_frame(path, only=None):
     import numpy as np
     from astropy.io import fits
     from astropy.wcs import WCS
@@ -1286,6 +1288,8 @@ def _match_frame(path):
     ok = 0
     for r in rows:
         cid = r['cand_id']
+        if only is not None and cid not in only:
+            continue
         d = os.path.join(path, cid)
         fr, fm, fp = (os.path.join(d, f'{cid}_resid.fits'), os.path.join(d, f'{cid}_master.fits'), os.path.join(d, f'{cid}.png'))
         miss = [os.path.basename(x) for x in (fr, fm, fp) if not os.path.exists(x)]
@@ -1339,7 +1343,8 @@ def _match_frame(path):
             probs.append(f'{cid}: {type(e).__name__}: {e}')
     if probs:
         return _fail(probs, len(rows))
-    return True, len(rows), f'{ok} stamps = their searched frames, centred'
+    rest = f'; {len(rows) - ok} unchanged since verified, not read' if only is not None else ''
+    return True, len(rows), f'{ok} stamps = their searched frames, centred{rest}'
 
 
 # ---- v110 verdicts ----------------------------------------------------------------------------------------------------------

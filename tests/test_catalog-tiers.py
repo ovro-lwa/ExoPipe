@@ -722,6 +722,26 @@ def test_from_copied_run():
     notes = S.check_from(A, '14h_B', stages, 2, rd, ('master_catalog.csv',))
     ok('--from in the source directory still restores the in-place file from the stage copy',
        any('restored' in n for n in notes) and open(f'{A}/master_catalog.csv').read() == 'cand_id\nV1\nV2\nV3\n', notes)
+    # a stage run again leaves the done record of a later stage standing when that one was refused before it was opened (a
+    # space refusal, core/record.Run.unit): --from the stage after it must not take that old record for the new files
+    rp = record.record_path(A, 'catalog', '14h_B.merge')
+    m = json.load(open(rp))
+    t = json.load(open(record.record_path(A, 'catalog', '14h_B.tier-rules')))
+    for started, fin, want in (('2026-12-22T01:00:00Z', '2026-12-22T01:05:00Z', False),
+                               ('2026-12-22T01:10:00Z', '2026-12-22T01:10:00Z', False),
+                               ('2026-12-22T03:00:00Z', '2026-12-22T03:05:00Z', True)):
+        record.atomic_write_json(rp, dict(m, started=started, finished=fin))
+        record.atomic_write_json(record.record_path(A, 'catalog', '14h_B.tier-rules'),
+                                 dict(t, started='2026-12-22T01:10:00Z', finished='2026-12-22T01:12:00Z'))
+        open(f'{A}/master_catalog.csv', 'w').write('cand_id\nV1\n')
+        try:
+            S.check_from(A, '14h_B', stages, 2, rd, ('master_catalog.csv',))
+            refused = ''
+        except record.Refusal as e:
+            refused = str(e)
+        ok(f'--from conform, merge ended {fin}, tier-rules started 01:10:00Z: ' + ('refused, nothing restored' if want else 'taken'),
+           (('ran again since; run --from tier-rules' in refused and open(f'{A}/master_catalog.csv').read() == 'cand_id\nV1\n')
+            if want else refused == ''), refused[:300])
 
 
 def test_from_snapshot_production_roots():
@@ -1268,7 +1288,7 @@ def sg13_size_rule(site, common):
         line = {'today': 'AXIS_STEP = True', 'patched': sw}[kind] + '   # AXIS-SWITCH'
         open(conform, 'w').write(STUB_CONFORM_SUBLST.replace('AXIS_STEP = True   # AXIS-SWITCH', line))
 
-    def setup(pre=(), conf=()):
+    def setup(pre=(), conf=(), extra=()):
         """A fresh run directory: the preflight (``pre``: its --set), the conformance's input (a fabricated tie-pulsars record),
         then the conformance stage alone (``conf``)."""
         shutil.rmtree(U, ignore_errors=True)
@@ -1281,7 +1301,7 @@ def sg13_size_rule(site, common):
                                               ['I3', '14h', '2025-04-06T01', '18MHz', 'I', '10min', '211.0', '38.0', '9', '2.0', '2.4',
                                                '1.6'],
                                               ['I4', '14h', '2025-04-06T02', '18MHz', 'I', '10min', '212.0', '39.0', '9.5', '2.1',
-                                               '1.8', '1.2']])
+                                               '1.8', '1.2']] + [list(x) for x in extra])
         os.makedirs(f'{U}/pertie', exist_ok=True)                       # the window tie 1 of 2 (its tables)
         wcsv(f'{U}/pertie/pertie_detections.csv', ['cand_id', 'tie_status', 'sys_arcmin', 'sys_source'], [['V1', 'tied', '0.5', 'T1']])
         wcsv(f'{U}/pertie/pertie_frames.csv', ['frame', 'scale'], [['w1', '1.0']])
@@ -1314,8 +1334,9 @@ def sg13_size_rule(site, common):
     ok("S-G13, 'second_gate' (production's behavior, the parity file's value) with production's script as it is: the stage "
        "completes, the 9-sigma axis-2.4 row removed in production's words and recorded (S-G13.size-rule-axis-step 1), the "
        "conformant catalog's content tests passing", rc == 0 and rec.get('status') == 'done' and rem == ['I3'] and g
-       and g[0]['value'] == 1 and g[0]['passed'] and 'second gate' in g[0]['detail'] and all(t['passed'] for t in rec['tests']),
-       (rc, rec.get('status'), rec.get('reason'), rem, g, out[-500:]))
+       and g[0]['value'] == 1 and g[0]['passed'] and 'second gate' in g[0]['detail'] and all(t['passed'] for t in rec['tests'])
+       and str((rec.get('meta') or {}).get('table_key_clamp', '')).startswith('CONFORM-KEY-CLAMP off: the noise record off'),
+       (rc, rec.get('status'), rec.get('reason'), rem, g, (rec.get('meta') or {}).get('table_key_clamp'), out[-500:]))
     ci = [t for t in rec.get('tests', []) if t['name'] == 'S-G13.conform-inputs']
     from exopipe.phase3.lib.catalog import conform_inputs as CI, tier_sublst as S
     ok("S-G13 conform inputs (refactor-chat ruling 2026-10-18, sublst_catalogs.sh:183-196): the stage recorded "
@@ -1348,6 +1369,44 @@ def sg13_size_rule(site, common):
     rem = [r['cand_id'] for r in rcsv(f'{U}/master_catalog_removed.csv')] if rc == 0 else None
     ok("S-G13, 'second_gate' with the patched script (P3_CONFORM_AXIS unset: its default on): the row removed as today",
        rc == 0 and rem == ['I3'], (rc, rem, out[-300:]))
+    # the noise record off (this stand-in path) runs the module directly, without the runner's band-key clamp
+    # (AMEND-20261222-ELEVATION-CONVENTIONS-A5; the review of PR 302, decision 2): a row whose formula elevation is below the
+    # tables' lowest edge while its band's table is installed (sublst_V_18MHz_el25-35 here) would take the all-elevation
+    # table - removed with an '[all-elevation]' note, or KEPT with none, which S-G13 TABLE-NOTES cannot see. The stage
+    # refuses before the module runs, either way. V9: RA 211.25 deg = the window's formula LST (14h, window 00), Dec -28.3
+    # deg: formula elevation 24.46 deg.
+    at_risk = [('V9', '14h', '2025-04-06T00', '18MHz', 'V', '10min', '211.25', '-28.3', '6', '0.5', '1.1', '1.0')]
+    tail = 'oc = cols + [c for c in ("fp_prediction", "axis_flag") if c not in cols]\n'
+    assert STUB_CONFORM_SUBLST.count(tail) == 1
+    for how, stub_src in (('removed with an [all-elevation] note', STUB_CONFORM_SUBLST.replace(tail, (
+            'rem += [dict(r, removal_reason="per-band per-Stokes table: [all-elevation] table: parent S=27 at 0.45 bw '
+            '(image-pixel) < 1.00 (bin 20-35) (Gregg 2026-09-05/06)") for r in out if r["cand_id"] == "V9"]\n'
+            'out = [r for r in out if r["cand_id"] != "V9"]\n') + tail)),
+                          ('kept with no note', STUB_CONFORM_SUBLST)):
+        open(conform, 'w').write(stub_src)
+        rc, out = setup(pre=SG, conf=SG, extra=at_risk)
+        rec = conform_rec()
+        why = rec.get('reason') or ''
+        ok(f"S-G13 with the noise record off: a row needing the band-key clamp ({how} by the all-elevation table) REFUSES "
+           f"before the module runs (exit 2, no master_catalog_asrun.csv), naming the count and the row",
+           rc == 2 and rec.get('status') == 'refused' and 'without the band-key clamp, and 1 row(s)' in why and 'V9 (V 18MHz' in why
+           and 'formula 24.4' in why and not os.path.exists(f'{U}/master_catalog_asrun.csv'),
+           (rc, rec.get('status'), why[:400], out[-300:]))
+    # the same stand-in path with no such row (I4 at formula elevation above 25 deg): an '[all-elevation]' table note still
+    # refuses at S-G13 TABLE-NOTES - the path without the clamp cannot pass a note silently either
+    tail = 'oc = cols + [c for c in ("fp_prediction", "axis_flag") if c not in cols]\n'
+    assert STUB_CONFORM_SUBLST.count(tail) == 1
+    open(conform, 'w').write(STUB_CONFORM_SUBLST.replace(tail, (
+        'rem += [dict(r, removal_reason="per-band per-Stokes table: [all-elevation] table: parent S=27 at 0.45 bw (image-pixel) '
+        '< 1.00 (bin 20-35) (Gregg 2026-09-05/06)") for r in out if r["cand_id"] == "I4"]\n'
+        'out = [r for r in out if r["cand_id"] != "I4"]\n') + tail))
+    rc, out = setup(pre=SG, conf=SG)
+    rec = conform_rec()
+    lg = open(f'{U}/catalogs.log').read() if os.path.exists(f'{U}/catalogs.log') else ''
+    ok("S-G13 with the noise record off (no band-key clamp, logged): an '[all-elevation]' table note REFUSES at TABLE-NOTES "
+       "(exit 2)", rc == 2 and rec.get('status') == 'refused' and 'TABLE-NOTES' in (rec.get('reason') or '')
+       and '1 without an elevation band' in (rec.get('reason') or '') and 'CONFORM-KEY-CLAMP off: the noise record off' in lg,
+       (rc, rec.get('status'), (rec.get('reason') or '')[:300], lg[-400:]))
     os.remove(conform)
 
 
