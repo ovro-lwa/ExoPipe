@@ -1453,8 +1453,8 @@ def preflight(item, ctx, u=None, fix=False, resume_probe=False):
             dup = sorted(set(live) & searched)
             readm = sorted((set(live) & generation_nights(base, m_i)) - searched)
             if dup or readm:
-                # every night of the unit searched: a done record of the unit is still true, and stays (RefusedUntouched)
-                kind = RefusedUntouched if set(dup) == set(live) else Refusal
+                # every night the unit names is searched and admitted: a done record of it is still true, and stays
+                kind = RefusedUntouched if set(dup) == set(item.dates) else Refusal
                 raise kind(f'{item.cell} {item.stokes}: ' + '; '.join(
                     ([f'{", ".join(dup)} already searched in {os.path.basename(b)} (an append would duplicate its rows)']
                      if dup else [])

@@ -131,6 +131,24 @@ def test_a_later_unit_outcome_is_written():
         assert json.loads(read(p))['status'] == 'error'
 
 
+def test_the_space_gate_keeps_a_done_record_only():
+    """Below a space floor the unit is refused before it is opened: the same rule (test_space_gate.py has the whole gate)."""
+    def low():
+        raise record.Refusal('SPACE-QUOTA: low')
+    for status in ('done', 'refused'):
+        with scratch() as d:
+            p, before = put(d, 'u', status=status)
+            run = record.Run('search', ['test'], d, CFG)
+            run.space_gate = types.SimpleNamespace(before_unit=low)
+            try:
+                run.unit('u')
+                raise AssertionError('the unit was opened')
+            except record.SpaceRefused:
+                pass
+            assert run.units[-1].status == 'refused'
+            assert read(p) == before if status == 'done' else refused_over(p, before, 'SPACE-QUOTA')
+
+
 # ---- the deep append ---------------------------------------------------------------------------------------------------
 class DeepWorld:
     """One cell with four nights, whose current attempt under ``out`` holds N1 and N2 (N3, N4 admitted, not searched), and what
@@ -156,13 +174,14 @@ class DeepWorld:
               'date,stokes,image\n' + ''.join(f'{x},I,x.fits\n' for x in (N1, N2)))
         write(os.path.join(self.out, 'published_I.csv'), f'{CELL},lwacalim07,20261216T010000\n')
 
-    def run(self, nights, resume=True, mode=None, key=None, args=None):
-        """The unit of ``nights`` through deep_step.run_cell. Returns (run, unit name)."""
+    def run(self, nights, resume=True, mode=None, key=None, excluded=()):
+        """The unit of ``nights`` through deep_step.run_cell, ``excluded`` of them excluded now. Returns (run, unit name)."""
         from exopipe.phase3.core import exclusions
         from exopipe.phase3.lib.masters import membership
         from exopipe.phase3.lib.search import admitted, deep_step as DS
-        ex = types.SimpleNamespace(admitted=lambda lst, band, n: list(n), excluded_constituents=lambda *a: [],
-                                   fingerprint=lambda: {}, is_excluded=lambda *a: False)
+        ex = types.SimpleNamespace(admitted=lambda lst, band, n: [x for x in n if x not in excluded],
+                                   excluded_constituents=lambda lst, band, n: [x for x in n if x in excluded],
+                                   fingerprint=lambda: {}, is_excluded=lambda lst, band, n: n in excluded)
         it = DS.Item(CELL, 'I', 'incremental', dates=list(nights), base='published')
         run = record.Run('search', ['test'], self.out, CFG, resume=resume)
         ctx = dict(out=self.out, roots={CELL: self.root}, redo_only=False, label='P3S5', dry_run=False, work_fs=self.d,
@@ -231,20 +250,48 @@ def test_deep_refusals_that_still_write():
                 (nights, status, gen, json.loads(read(p))['reason'])
 
 
+def test_a_deep_unit_keeps_its_record_only_while_every_night_it_names_stands():
+    """A unit of two nights, both searched, and what became of them since: the done record names both."""
+    from exopipe.phase3.lib.search import deep_step as DS
+    unit = DS.Item(CELL, 'I', 'incremental', dates=[N1, N2], base='published').name
+    for excluded, product_gone, status, words in (
+            ((), None, 'kept', 'already searched in'),
+            ((N1,), None, 'refused', 'already searched in'),            # one night excluded since: the record is not true
+            ((N2,), None, 'refused', 'already searched in'),
+            ((N1, N2), None, 'no-input', 'excluded by data_decisions.csv'),
+            ((), N2, 'refused', 'already searched in')):                # a night whose epoch product is gone
+        with scratch() as d:
+            w = DeepWorld(d)
+            if product_gone:
+                os.remove(os.path.join(w.root, CELL, 'subtracted', f'{product_gone}_I_sub_{SCOPE}.fits'))
+            p, before = put(w.out, unit, meta={'attempt': w.att})
+            run, name = w.run([N1, N2], excluded=excluded)
+            u = run.units[-1]
+            assert name == unit and words in u.reason, (excluded, product_gone, u.reason)
+            if status == 'kept':
+                assert u.status == 'refused' and read(p) == before, 'the refusal was written over the done record'
+            else:
+                r = json.loads(read(p))
+                assert (u.status, r['status']) == (status, status) and words in r['reason'], (excluded, product_gone, r)
+
+
 # ---- the 10-minute search ----------------------------------------------------------------------------------------------
 def test_sublst_preflight_marks_only_a_fully_searched_night():
     import test_search_sublst_perhour_rerun as SR
     W = SR.WINDOWS
     key = SR.TS.PERHOUR_KEY
-    for ledger, rec, excluded, want in (
-            (W, None, (), True),                                    # every window published
-            (W, {'status': 'refused'}, (), True),                   # (the record is kept only when it is done)
-            (W, {}, (SR.NIGHT,), True),                             # the hour's own done search, its night excluded since
-            (W[:2], {}, (), False),                                 # two of the night's four windows
-            ([], {}, (), False)):                                   # none: LATER-GATES
+    gone = (SR.NIGHT,)                                              # the night excluded since its search
+    for ledger, rec, excluded, change, want, words in (
+            (W, None, (), None, True, 'a re-search of a night'),    # every window published
+            (W, {'status': 'refused'}, (), None, True, 'a re-search of a night'),    # (kept only when the record is a done one)
+            (W, {}, (), SR._night_residual('I'), True, 'the hour\'s own search'),    # the hour's own search, an input rewritten
+            (W, {}, gone, None, False, 'is excluded now'),
+            (W, None, gone, None, False, 'a re-search of a night'),
+            (W[:2], {}, (), None, False, 'a re-search of a night'),  # two of the night's four windows
+            ([], {}, (), None, False, 'LATER-GATES')):
         with scratch() as d:
-            plan, _u, _l = SR._preflight(d, 'I', ledger, key=key, rec=rec, excluded=excluded)
-            assert plan['refuse'] and bool(plan.get('untouched')) is want, (len(ledger), rec, excluded, plan['refuse'])
+            plan, _u, _l = SR._preflight(d, 'I', ledger, key=key, rec=rec, excluded=excluded, mutate=change)
+            assert words in plan['refuse'] and bool(plan.get('untouched')) is want, (len(ledger), rec, excluded, plan['refuse'])
 
 
 def _sublst_unit(d, date, plan_of, **run_kw):
