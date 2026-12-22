@@ -167,8 +167,8 @@ def filter_sentence(name, c):
     b = c['bright']
     return (f'<li>{esc(name)}: {c["served"]} detections of {c["candidates"]} listed candidates in this hour. Passing S/N: '
             f'{c["snr"]}; elevation: {c["elev"]}'
-            + (f' ({c["elev_page"]} of the {c["served"]} detections have no floor elevation and are judged on the page\'s '
-               f'value at the middle of the LST hour)' if c.get('elev_page') else '')
+            + (f' ({c["elev_page"]} of the {c["served"]} detections have no exact elevation at the floor\'s time and are '
+               f'judged on the page\'s value at the middle of the LST hour)' if c.get('elev_page') else '')
             + f'; count in the epoch image (at most {num(c["n_max"], "g")}): {c["nve"]}; '
             f'size: {c["size"]}; axis ratio: {c["axis"]}; the page\'s default filters: {c["defaults"]}; the bright-source '
             f'filter: {c["bright_pass"]} (mean sky loss {100 * b["mean_sky_loss"]:.1f}% over {b["bands"]} searched bands; it '
@@ -222,11 +222,12 @@ def build(item, chain_text, limits, targets, target_note, transients, n_pass, pe
                    f'a Stokes with no passing deep candidate lists its most significant 10-minute candidates. '
                    f'One row per candidate, tier and Stokes: its most significant passing '
                    f'detection of the hour. S/N, local-empirical is the search\'s own local statistic; S/N, formal is given '
-                   f'where the tier\'s table records one. Elevation is the value the tier\'s elevation floor judged, '
-                   f'at the floor\'s own time (deep: the frame\'s mid-time; 10-minute: the window\'s mid-time), and the '
-                   f'elevation filter above judges that value; a detection without one (no position in its run\'s '
-                   f'catalog, no frame or window time) is judged on its page\'s value at the middle of the LST hour, '
-                   f'counted below. Galactic latitude '
+                   f'where the tier\'s table records one. Elevation is the exact elevation at the floor\'s time (as ruled '
+                   f'2026-12-19; deep: the frame\'s mid-time; 10-minute: the window\'s mid-time), and the '
+                   f'elevation filter above judges that value. A served run floored before that ruling applied another '
+                   f'elevation (the limits say so per page). A detection without one (no position in its run\'s catalog '
+                   f'or as-run catalog, no frame or window time) is judged on its page\'s value at the middle of the LST '
+                   f'hour, counted below. Galactic latitude '
                    f'is in bold below {cfg.GAL_LAT_BOLD_DEG:g} deg from the plane.</p>')
     if per_tier:
         out.append('<ul>' + ''.join(filter_sentence(n, c) for n, c in per_tier.items()) + '</ul>')

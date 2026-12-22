@@ -459,13 +459,18 @@ def test_sources_apply_the_filters_of_the_list_through_the_page_code():
             assert pick('tttttt', 4) == [1, 2, 3, 4] and pick('ttttttd', 4) == [1, 7]   # no deep: top 10-minute rows
             assert pick('tdt', 3) == [1, 2] and pick('tttt', 3, 0.0) == [1, 2, 3] and pick('', 4) == []
             CFG.notify.DEEP_MIN_FRACTION = 0.0
-            # the missing page; and the deep detections judged on the page's own elevation (no floor elevation: 7 not in
-            # master_catalog.csv, the 46MHz one without a frame time)
-            nf = [x for x in limits if 'have no floor elevation' in x]
-            assert len(limits) == 2 and sum('pGone' in x for x in limits) == 1 and len(nf) == 1 and nf[0].startswith(
-                'deep Stokes V: 8 of the 12 served detections of this hour have no floor elevation; the elevation filter '
-                'judges them on the page\'s own value') and '7 - no position' in nf[0] \
+            # the missing page; the deep detections judged on the page's own elevation (no exact elevation at the floor's
+            # time: 7 in neither master_catalog.csv nor an as-run catalog, the 46MHz one without a frame time); and both
+            # served runs floored on the formula (no stage.json: production's code, the conformance content test's rule)
+            nf = [x for x in limits if 'have no exact elevation at the floor\'s time' in x]
+            fl = [x for x in limits if 'was floored on the formula' in x]
+            assert len(limits) == 4 and sum('pGone' in x for x in limits) == 1 and len(nf) == 1 and nf[0].startswith(
+                'deep Stokes V: 8 of the 12 served detections of this hour have no exact elevation at the floor\'s time; the '
+                'elevation filter judges them on the page\'s own value') and '7 - no position' in nf[0] \
                 and '1 - no floor elevation (ValueError: 04h: the frame-mid elevation needs' in nf[0], limits
+            assert [x.split(':')[0] for x in fl] == ['deep Stokes V', '10-minute Stokes I'] and \
+                'at the middle of the LST hour (no record of its floor\'s function' in fl[0] and \
+                'at the window\'s nominal LST (no record' in fl[1], fl
             # the page's environment and the module path are as before; each page had its own module
             assert os.environ.get('P3_PAGE_ID') == env0 and sys.path == path0
             assert sources._RULES['pD'].CT is not sources._RULES['pT'].CT and 'stub page: loading' in sources._RULES['pD'].log
@@ -545,7 +550,7 @@ def test_email_elevation_is_the_floors_exact_value_not_the_formula():
         with _Config(reg, rev, pages, DEEP_MIN_FRACTION=0.0) as CFG:
             parts, _n, _pt, limits = sources.transients('04h_2024-12-19', CFG, 10)
             (_sv, rows_v, _nv), (_si, rows_i, _ni) = parts
-            assert not [x for x in limits if 'Elevation' in x], limits
+            assert not [x for x in limits if 'the Elevation column is empty' in x], limits
             v = {r['link_text']: r for r in rows_v}
             frame = ('2024-12-19T06:00:00.000', '2024-12-19T06:59:50.000')
             window = STUB_WINDOW_TIMES('04h', '2024-12-19', 'Red', 'I', 3)[:2]
@@ -591,7 +596,8 @@ def _add_elevation_cases(d, r1, rev, lat):
          'J0852+2800': (133.0, 28.0),     # deep: formula 35.14, exact 34.84
          'J0028+1500': (7.0, 15.0),       # 10-minute window 1 of 6: formula 32.36, exact at the window's mid-time 37.59
          'J0832+2500': (128.0, 25.0),     # 10-minute window 1 of 6: formula 37.67, exact 32.42
-         'J0832+2501': (128.0, 25.0)}     # the same, without a row in master_catalog.csv: no floor elevation
+         'J0832+2501': (128.0, 25.0),     # the same, without a row in master_catalog.csv: no floor elevation
+         'J0056+1001': (14.0, 10.0)}      # deep, as J0056+1000, but only in master_catalog_asrun.csv (conformance-removed)
 
     def src(n, name, band, date, pre):
         ra, dec = P[name]
@@ -602,7 +608,8 @@ def _add_elevation_cases(d, r1, rev, lat):
                 'bands': {band: {'ra': str(ra), 'dec': str(dec)}}}
     for run, cat, new, mc in (
             (r1, 'cat_V', {'J0056+1000': src(21, 'J0056+1000', '41MHz', '2024-12-19', 'VD'),
-                           'J0852+2800': src(22, 'J0852+2800', '41MHz', '2024-12-19', 'VD')},
+                           'J0852+2800': src(22, 'J0852+2800', '41MHz', '2024-12-19', 'VD'),
+                           'J0056+1001': src(26, 'J0056+1001', '41MHz', '2024-12-19', 'VD')},
              ['VD_04h_2024-12-19_41MHz_0021,04h,2024-12-19,41MHz,V,12,,14.0,10.0,,\n',
               'VD_04h_2024-12-19_41MHz_0022,04h,2024-12-19,41MHz,V,12,,133.0,28.0,,\n']),
             (r2, 'cat_I', {'J0028+1500': src(23, 'J0028+1500', 'Red', '2024-12-19T00', 'I1'),
@@ -618,14 +625,24 @@ def _add_elevation_cases(d, r1, rev, lat):
             f.write(''.join(f'{s}\n' for s in new))
         with open(os.path.join(run, 'master_catalog.csv'), 'a') as f:
             f.write(''.join(mc))
-    # forced events at the same kind of positions: deep (the frame of 41MHz), 10-minute (window 1 of 6), 10-s (no floor)
+    # the as-run catalog (the merge output, before the conformance removed rows; not fitted): the detection the conformance
+    # removed, which its page shows as a filtered row, is judged at its as-run (ra, dec)
+    _w(os.path.join(r1, 'master_catalog_asrun.csv'), 'cand_id,lst,date,band,stokes,n_v_epoch,global_snr,ra,dec\n'
+       'VD_04h_2024-12-19_41MHz_0021,04h,2024-12-19,41MHz,V,12,,14.0,10.0\n'
+       'VD_04h_2024-12-19_41MHz_0026,04h,2024-12-19,41MHz,V,12,,14.0,10.0\n')
+    # forced events at the same kind of positions: deep (the frame of 41MHz), 10-minute (window 1 of 6), 1-minute (the
+    # middle of the block's minute, 06:05:30 UTC), 10-s (no instant in the event lists: the formula), and one 10-minute event
+    # without a position (not judged)
     head = ('cand_id,identity_id,sample,target,band,tier,ts,snr,identity_label,ra,dec,sep_target_arcsec,pct_target,bg_name,'
             'pct_bg\n')
     fits = 'cand_id,fit_peak_jyb,size_beams,axis_ratio,fit_ra_deg,fit_dec_deg\n'
     for run, cases in (('Run_SNAPFORCED_Vdeep_gen5', (('2024-12-19_41MHz_deep', 'GJ_21', 'J0056+1000'),
                                                       ('2024-12-19_41MHz_deep', 'GJ_22', 'J0852+2800'))),
                        ('Run_SNAPFORCED_I10min_gen5', (('2024-12-19T00_Red_10min', 'GJ_23', 'J0028+1500'),
-                                                       ('2024-12-19T00_Red_10min', 'GJ_24', 'J0832+2500'))),
+                                                       ('2024-12-19T00_Red_10min', 'GJ_24', 'J0832+2500'),
+                                                       ('2024-12-19T00_Red_10min', 'GJ_28', None))),
+                       ('Run_SNAPFORCED_V1min_gen6', (('2024-12-19_41MHz_1min_20241219_060500', 'GJ_26', 'J0028+1500'),
+                                                      ('2024-12-19_41MHz_1min_20241219_060500', 'GJ_27', 'J0832+2500'))),
                        ('Run_SNAPFORCED_V10s_gen6', (('2024-12-19_41MHz_10s', 'GJ_25', 'J0832+2500'),))):
         fr = os.path.join(rev, run)
         os.makedirs(fr, exist_ok=True)
@@ -638,20 +655,25 @@ def _add_elevation_cases(d, r1, rev, lat):
             for key, who, name in cases:
                 cid = f'F_04h_{key}_10pc_{who}'
                 band = key.split('_')[1]
-                f_ev.write(f'{cid},{who},10pc,{who},{band},x,20241219_060500,9.5,target,{P[name][0]},{P[name][1]},30,17,,\n')
+                ra, dec = P[name] if name else ('', '')
+                f_ev.write(f'{cid},{who},10pc,{who},{band},x,20241219_060500,9.5,target,{ra},{dec},30,17,,\n')
                 f_fi.write(f'{cid},-7.5,1.1,1.3\n')
     return P
 
 
 def test_email_elevation_filter_judges_the_floors_exact_value():
     """The 35-deg elevation filter of the transient list and of the forced events judges the value the Elevation column
-    shows - the tier's elevation floor at its own time and position (floor_elevations; the follow-up of PR #290) - not the
+    shows - the exact elevation at the tier floor's time and position (floor_elevations; the follow-up of PR #290) - not the
     formula at the middle of the LST hour (the page's own value, review_filters.py:441). Detections and events at positions
-    where the two fall on opposite sides of 35 deg: deep (the frame of 2024-12-19 06:00-07:00 UTC; ~0.15 deg each side) and
-    10-minute (window 1 of 6, 06:00-06:10 UTC; ~2.6 deg each side). The one below 35 by the formula and above it exactly is
-    listed with that value; the one above by the formula and below exactly is not. Without a floor elevation (no row in
-    master_catalog.csv; a 10-s event, whose tier has no floor here) the page's value, the formula, still judges - counted in
-    the limits and in the note."""
+    where the two fall on opposite sides of 35 deg: deep (the frame of 2024-12-19 06:00-07:00 UTC; ~0.15 deg each side),
+    10-minute (window 1 of 6, 06:00-06:10 UTC; ~2.6 deg each side) and 1-minute forced events (06:05:30 UTC, the middle of
+    the block's minute). The one below 35 by the formula and above it exactly is listed with that value; the one above by
+    the formula and below exactly is not. A deep detection only in master_catalog_asrun.csv (conformance-removed) is judged
+    at its as-run position. Without an exact value (no row in either catalog; a 10-s event, whose instant the event lists do
+    not carry) the page's value, the formula, still judges - counted in the limits and the note; a forced event without a
+    position is not judged and fails. A window whose time cannot be used takes only its own rows' values. A served run
+    without a record of its floor's function is said to be floored on the formula; one whose stage.json records the exact
+    elevation is not."""
     from exopipe.phase3.core import astrometry as A
     from exopipe.phase3.lib.notify import block, sources
     from exopipe.phase3.lib.search import removal_rules as RR
@@ -668,7 +690,7 @@ def test_email_elevation_filter_judges_the_floors_exact_value():
             frame = ('2024-12-19T06:00:00.000', '2024-12-19T06:59:50.000')
             exact = {'deep': lambda ra, dec: RR.deep_elevation('04h', ra, dec, frame_time=frame)[0],
                      '10-minute': lambda ra, dec: float(A.elevation_exact_deg(ra, dec, A.frame_mid_utc(*w1).unix)[0])}
-            want = {'J0056+1000': ('deep', True), 'J0852+2800': ('deep', False),
+            want = {'J0056+1000': ('deep', True), 'J0852+2800': ('deep', False), 'J0056+1001': ('deep', True),
                     'J0028+1500': ('10-minute', True), 'J0832+2500': ('10-minute', False)}
             for name, (tier, up) in want.items():         # the stub's positions straddle 35 deg as described
                 f_, e_ = sources.elevation_deg(4.5, *P[name], lat), exact[tier](*P[name])
@@ -686,20 +708,67 @@ def test_email_elevation_filter_judges_the_floors_exact_value():
             r = listed.get('J0832+2501')
             assert r is not None and r['elevation_deg'] is None, (sorted(listed), r)
             nf = [x for x in limits if x.startswith('10-minute Stokes I: 1 of the 4 served detections of this hour have no '
-                                                     'floor elevation')]
+                                                     'exact elevation at the floor\'s time')]
             assert len(nf) == 1 and '1 - no position' in nf[0], limits
             assert any(x.startswith('10-minute Stokes I: the Elevation column is empty for 1 listed') and 'J0832+2501' in x
                        for x in limits), limits
             ct = per_tier['10-minute Stokes I']
             assert (ct['served'], ct['elev'], ct['elev_page'], ct['pass']) == (4, 3, 1, 3), ct
-            assert '(1 of the 4 detections have no floor elevation' in block.filter_sentence('x', dict(
+            assert '(1 of the 4 detections have no exact elevation at the floor\'s time' in block.filter_sentence('x', dict(
                 ct, bright=dict(ct['bright'], candidates_removed=0))), ct
-            # the forced events: the deep and 10-minute ones judged on the floor's value; the 10-s one on the formula
-            tg, note, _lim = sources.targets('04h_2024-12-19', CFG)
+            # the forced events: the deep, 10-minute and 1-minute ones judged on the exact value; the 10-s one on the
+            # formula (said in the limits); the one without a position not judged
+            t1 = A.snapshot_time_unix('1min', None, A.frame_mid_utc('2024-12-19T06:05:00', '2024-12-19T06:05:00').unix)
+            for name, up in (('J0028+1500', True), ('J0832+2500', False)):
+                f_, e_ = sources.elevation_deg(4.5, *P[name], lat), float(A.elevation_exact_deg(*P[name], t1)[0])
+                assert (e_ > 35.1) == up and (f_ > 35.1) != up and min(abs(f_ - 35), abs(e_ - 35)) > 0.1, (name, f_, e_)
+            one = sources.floor_elevations([('1-minute', None, P['J0028+1500'], '20241219_060500', '41MHz', 'V'),
+                                            ('1-minute', None, P['J0028+1500'], '20241219_060510', '41MHz', 'V'),
+                                            ('10-s', None, P['J0028+1500'], '20241219', '41MHz', 'V')], '04h')
+            assert abs(one[0][0] - float(A.elevation_exact_deg(*P['J0028+1500'], t1)[0])) < 1e-9 and \
+                one[1][0] is None and 'not a block\'s minute start' in one[1][1] and one[2][0] is None and \
+                'instant_mid_unix' in one[2][1], one
+            tg, note, lim = sources.targets('04h_2024-12-19', CFG)
             forced = {t['target'] for t in tg if t['found_by'] == 'forced photometry'}
-            assert {'GJ 21', 'GJ 23', 'GJ 25'} <= forced and not {'GJ 22', 'GJ 24'} & forced, forced
-            assert 'elevation above 35 deg: 9 (the elevation the tier\'s floor judges at the frame\'s or window\'s ' \
-                   'mid-time; for 3 events without one' in note, note
+            assert {'GJ 21', 'GJ 23', 'GJ 25', 'GJ 26'} <= forced and not {'GJ 22', 'GJ 24', 'GJ 27', 'GJ 28'} & forced, forced
+            assert 'deep: the frame\'s mid-time; 10-minute: the window\'s mid-time; 1-minute: the middle of the block\'s ' \
+                   'UTC minute; for 3 events without one - 10-second events' in note and \
+                   '1 events have no position: not judged, they fail it' in note, note
+            fl = [x for x in lim if x.startswith('forced photometry, 10-s Stokes V: 1 of the 1 events of this hour have no '
+                                                 'exact elevation at the floor\'s time')]
+            fd = [x for x in lim if 'have no exact elevation' in x and '10-s' not in x]   # the stub's 46 and 59 MHz events
+            assert len(fl) == 1 and '1 - no 10-second instant' in fl[0] and len(fd) == 1 and fd[0].startswith(
+                'forced photometry, deep Stokes V: 2 of the 9 events') and '2 - no floor elevation (ValueError: 04h: the ' \
+                'frame-mid elevation needs' in fd[0], lim
+            # a window whose time cannot be used (an unreadable header; a time the IERS table does not cover) takes only its
+            # own rows' values: window 4 of 6 (J2000+2000) keeps its exact value
+            for bad in (lambda: (_ for _ in ()).throw(OSError('unreadable header')),
+                        lambda: ('2031-01-01T00:00:00.000', '2031-01-01T00:09:58.000', 'stub')):
+                sources.WINDOW_TIMES = lambda *k, bad=bad: bad() if k == ('04h', '2024-12-19', 'Red', 'I', 0) \
+                    else STUB_WINDOW_TIMES(*k)
+                sources._CACHE.clear(); sources._RULES.clear(); sources._FRAME_TIMES.clear()
+                parts, _n, per_tier, limits = sources.transients('04h_2024-12-19', CFG, 20)
+                listed = {r['link_text']: r for _st, chosen, _c in parts for r in chosen}
+                ct = per_tier['10-minute Stokes I']
+                nf = [x for x in limits if x.startswith('10-minute Stokes I: 3 of the 4 served detections')]
+                assert ct['elev_page'] == 3 and len(nf) == 1 and '2 - the window time of 04h 2024-12-19T00 Red I cannot be ' \
+                    'used (' in nf[0] and '1 - no position' in nf[0], (ct, limits)
+                r = listed['J2000+2000']
+                assert r['elevation_deg'] is not None and abs(r['elevation_deg'] - float(A.elevation_exact_deg(
+                    35.0, 35.0, A.frame_mid_utc(*STUB_WINDOW_TIMES('04h', '2024-12-19', 'Red', 'I', 3)[:2]).unix)[0])) \
+                    < 1e-9, r
+            # the served runs' floors: no stage.json - floored on the formula (the content test's rule); a stage.json with
+            # the exact elevation at the frame's mid-time - no sentence; one with the formula at the frame's mid-time - said
+            fl = [x for x in limits if 'was floored on' in x]
+            assert [x.split(':')[0] for x in fl] == ['deep Stokes V', '10-minute Stokes I'], fl
+            for st, want_fl in (({'elev_epoch': 'frame-mid', 'elev_function': 'exact-altaz'}, None),
+                                ({'elev_epoch': 'frame-mid', 'elev_function': 'formula'},
+                                 'was floored on the formula at the frame\'s mid-time (as its ')):
+                json.dump(st, open(os.path.join(r1, 'stage.json'), 'w'))
+                sources._CACHE.clear(); sources._RULES.clear(); sources._FRAME_TIMES.clear()
+                limits = sources.transients('04h_2024-12-19', CFG, 20)[3]
+                fl = [x for x in limits if x.startswith('deep Stokes V') and 'was floored' in x]
+                assert (fl == []) if want_fl is None else (len(fl) == 1 and want_fl in fl[0]), (st, fl)
     finally:
         sources.WINDOW_TIMES = None
         shutil.rmtree(d, ignore_errors=True)

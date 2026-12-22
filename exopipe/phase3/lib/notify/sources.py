@@ -12,16 +12,22 @@ detection itself passes
   - the page's bright-source filter at the allowed mean sky loss of config notify;
 and its candidate is not credibly matched to a known pulsar. One row per candidate, tier and Stokes: the hour's most
 significant passing detection. <run>/master_catalog.csv gives the formal S/N (`global_snr`) where the tier records one.
-The elevation is the one its tier's elevation FLOOR judges, at the floor's own time and position (floor_elevations; the
-review of 2026-12-19: a reader takes the column for the floor's value): the listed row's Elevation column
-(set_floor_elevations) and the elevation filter above (collect) are the same value. A detection without one (not in the
-run's master_catalog.csv, or without its frame or window time) is judged on the page's own value, the formula at the
-middle of the LST hour, as before; the limits count those.
+The elevation is the EXACT elevation at its tier floor's time (as ruled 2026-12-19,
+R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED), at the position that floor judges (floor_elevations):
+the listed row's Elevation column (set_floor_elevations) and the elevation filter above (collect) are the same value. It
+is computed here under the current config, so it is not always the value the served run was floored on: a run floored
+before that ruling, or one without a record of its floor's function (the conformance content test's rule: production's
+code, the formula), applied another elevation - the limits say so per page (floored_as). The position is the run's
+master_catalog.csv row, else its master_catalog_asrun.csv row (a detection the conformance removed, which the page shows
+as a filtered row). A detection with neither, or without its frame or window time, is judged on the page's own value,
+the formula at the middle of the LST hour, as before; the limits count those.
 
 Targets - the served forced-photometry event lists (config notify.FORCED_RUN: events at or above each sample's detection
 threshold, each with its association verdict from the astrometry module), under the same value filters (the elevation:
-the floor's value of a deep or 10-minute event, else the formula at the middle of the LST hour - targets), and the
-cross-match columns of the catalogs above (xm_best, offset percentile, chance-coincidence probability).
+the exact elevation at the floor's time of a deep, 10-minute or 1-minute event; a 10-second event's integration instant
+is not in the event lists the email reads, so it keeps the formula at the middle of the LST hour, said in the limits; an
+event without a position is not judged and fails - targets), and the cross-match columns of the catalogs above (xm_best,
+offset percentile, chance-coincidence probability).
 """
 import csv
 import json
@@ -163,27 +169,48 @@ def floor_position(tier, r):
 
 def floor_elevations(specs, lst):
     """[(elevation deg, None) or (None, why there is none)], one per spec (tier, run, (RA, Dec) deg or None, date, band,
-    Stokes): the elevation the tier's elevation FLOOR judges at that position and time - the same function at the same time
-    and position (the review of 2026-12-19: the email's column is read as the floor's value). The one implementation of the
-    email's elevation: its Elevation column (set_floor_elevations) and its elevation filter (collect, targets) read it.
+    Stokes): the EXACT elevation at the tier floor's time (as ruled 2026-12-19) at that position - the function the floor
+    applies under the current config, at the same time and position. It is not the value a served run was floored on when
+    that run was floored before the ruling (floored_as says so). The one implementation of the email's elevation: its
+    Elevation column (set_floor_elevations) and its elevation filter (collect, targets) read it.
       deep       removal_rules.deep_elevations under catalog_conform.DEEP_ELEV_EPOCH / DEEP_ELEV_FUNCTION (exact AltAz at the
                  frame's mid-time; one evaluation per frame), the frame's times from <run>/frame_times.csv (date: the night);
       10-minute  tier_sublst.window_exact_elevations (exact AltAz at the window's mid-time, from its stack image's header;
-                 date: <night>T<window>).
+                 date: <night>T<window>), one call per window: a window whose header cannot be read, or whose time the
+                 IERS table does not cover, takes only its own rows' values;
+      1-minute   core/astrometry.elevation_exact_deg at the snapshot floor's instant, snapshot_time_unix('1min'): the middle
+                 of the block's own UTC minute, its ts + 30 s (date: the block's ts, YYYYMMDD_HHMMSS, a minute start);
+      10-s       none: the snapshot floor judges a 10-s row at its integration's mid-instant (instant_mid_unix), which the
+                 forced event lists do not carry, and the file-name time differs from it by up to 15 min.
     A spec whose position, time or tier floor is missing has none - never another elevation in its place."""
+    import calendar
+    import time as _time
     import numpy as np
     from exopipe.phase3.lib.search import removal_rules as RR
     out = [None] * len(specs)
-    frames, tenmin = {}, []
+    frames, windows, minutes = {}, {}, {}
     for i, (tier, run, pos, date, band, stokes) in enumerate(specs):
         if pos is None or None in pos:
-            out[i] = (None, 'no position: its detection is not in the run\'s master_catalog.csv with RA and Dec')
+            out[i] = (None, 'no position: neither the run\'s master_catalog.csv nor its master_catalog_asrun.csv has its RA '
+                            'and Dec')
         elif tier == 'deep':
             ft = _frame_times(run) if run else None
             t = ft.get((stokes, lst, band, str(date)[:10])) if ft else None
             frames.setdefault((run, t), []).append(i)
         elif tier == '10-minute':
-            tenmin.append(i)
+            windows.setdefault((str(date), band, stokes), []).append(i)
+        elif tier == '1-minute':
+            try:
+                ts = calendar.timegm(_time.strptime(str(date), '%Y%m%d_%H%M%S'))
+            except ValueError:
+                ts = None
+            if ts is None or ts % 60:
+                out[i] = (None, f'no 1-minute instant: its ts {date!r} is not a block\'s minute start (YYYYMMDD_HHMMSS)')
+            else:
+                minutes.setdefault(ts, []).append(i)
+        elif tier == '10-s':
+            out[i] = (None, 'no 10-second instant: the forced event lists carry the file-name time, not the integration\'s '
+                            'mid-instant (instant_mid_unix) the snapshot floor judges at; they differ by up to 15 min')
         else:
             out[i] = (None, f'no elevation floor of tier {tier!r} is known here')
     for (run, t), ii in frames.items():
@@ -198,32 +225,83 @@ def floor_elevations(specs, lst):
             for i in ii:
                 out[i] = (None, f'no floor elevation ({type(e).__name__}: {e}); frame times: '
                                 f'{os.path.join(run or "<no deep page run>", "frame_times.csv")}')
-    if tenmin:
+    if windows:
         try:
             from exopipe.phase3.core.env import legacy_root
             from exopipe.phase3.lib.catalog import tier_sublst as TS
             ops = legacy_root('exopipe_ops') if WINDOW_TIMES is None else None
-            el, _no_time = TS.window_exact_elevations(ops, [(lst, specs[i][3], specs[i][4], specs[i][5], specs[i][2][0],
-                                                             specs[i][2][1]) for i in tenmin], times=WINDOW_TIMES)
-            for i, e in zip(tenmin, el):
-                out[i] = (float(e), None) if np.isfinite(e) else \
-                    (None, 'no window time: its window stack image or its DATE-OBS / DATE-END is missing')
         except Exception as e:                      # noqa: BLE001 - said, not guessed
-            for i in tenmin:
-                out[i] = (None, f'the window times cannot be read ({type(e).__name__}: {e})')
+            for ii in windows.values():
+                for i in ii:
+                    out[i] = (None, f'the window times cannot be read ({type(e).__name__}: {e})')
+            windows = {}
+        for (date, band, stokes), ii in windows.items():   # one window per call: a failure stays in its window
+            try:
+                el, _no_time = TS.window_exact_elevations(ops, [(lst, str(specs[i][3]), specs[i][4], specs[i][5],
+                                                                 specs[i][2][0], specs[i][2][1]) for i in ii],
+                                                          times=WINDOW_TIMES)
+                for i, e in zip(ii, el):
+                    out[i] = (float(e), None) if np.isfinite(e) else \
+                        (None, 'no window time: its window stack image or its DATE-OBS / DATE-END is missing')
+            except Exception as e:                  # noqa: BLE001 - said, not guessed
+                for i in ii:
+                    out[i] = (None, f'the window time of {lst} {date} {band} {stokes} cannot be used '
+                                    f'({type(e).__name__}: {e})')
+    if minutes:
+        from exopipe.phase3.core import astrometry as A
+        for ts, ii in minutes.items():              # one instant per call: a time outside the IERS table stays in its minute
+            try:
+                el = A.elevation_exact_deg([specs[i][2][0] for i in ii], [specs[i][2][1] for i in ii],
+                                           A.snapshot_time_unix('1min', None, ts))
+                for i, e in zip(ii, el):
+                    out[i] = (float(e), None) if np.isfinite(e) else (None, 'no finite exact elevation')
+            except Exception as e:                  # noqa: BLE001 - said, not guessed
+                for i in ii:
+                    out[i] = (None, f'no exact elevation at the 1-minute instant ({type(e).__name__}: {e})')
     return out
+
+
+def floored_as(tier, run, CFG):
+    """None when the served run's elevation floor applied the elevation the email shows (floor_elevations), else the words
+    saying what it applied. The rule is the conformance content test's (lib/catalog/tests.py conformance_record): the
+    elev_epoch / elev_function of the run's stage.json, and a run without that record was floored by production's code with
+    the formula - deep: at the middle of the LST hour (production's conformance); 10-minute: at the window's nominal LST
+    (gate_inputs.window_elevation, the 10-minute floor before 2026-12-19)."""
+    p = os.path.join(run, 'stage.json')
+    try:
+        with open(p) as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        st = {}
+    epoch, fn = st.get('elev_epoch'), st.get('elev_function')
+    src = f'as its {p} records' if (epoch or fn) else f'no record of its floor\'s function ({p}): production\'s code'
+    if tier == 'deep':
+        cc = CFG.catalog_conform
+        epoch, fn = epoch or 'mid-hour', fn or 'formula'
+        if (epoch, fn) == (cc.DEEP_ELEV_EPOCH, cc.DEEP_ELEV_FUNCTION):
+            return None
+        how = ('on the formula at the middle of the LST hour' if epoch == 'mid-hour' else
+               f'on the {fn} at the frame\'s mid-time' if epoch == 'frame-mid' else f'at {epoch} with the {fn}')
+        return f'{how} ({src})'
+    if tier == '10-minute':
+        if fn == 'exact-altaz':
+            return None
+        return (f'on the {fn} ({src})' if fn else
+                f'on the formula at the window\'s nominal LST ({src}, before 2026-12-19)')
+    return None
 
 
 def _floor_spec(r):
     """floor_elevations' spec of a listed row (sources.collect's, with its '_floor': tier, run, the position its floor
-    judged, its date)."""
+    judges, its date)."""
     tier, run, pos, date = r.get('_floor') or (r.get('tier'), None, None, '')
     return tier, run, pos, date, r.get('band'), r.get('stokes')
 
 
 def set_floor_elevations(rows, lst):
-    """Sets 'elevation_deg' of each listed row to the elevation its tier's elevation FLOOR judged (floor_elevations): the
-    value collect() judged the row's elevation filter on ('_floor_el'), else floor_elevations of its '_floor'. A row without
+    """Sets 'elevation_deg' of each listed row to the exact elevation at its tier floor's time (floor_elevations; as ruled
+    2026-12-19): the value collect() judged the row's elevation filter on ('_floor_el'), else floor_elevations of its
+    '_floor'. A row without
     one keeps None - the column shows no value, never another elevation - and is named in the returned limit sentences."""
     lost = {}
     need = [r for r in rows if '_floor_el' not in r]
@@ -280,7 +358,8 @@ def collect(item, CFG):
         # each epoch image as the page counts it (Stokes V: the search's recorded n_v_epoch of the image; Stokes I: the
         # table's Stokes I rows of the band and night), for the forced-photometry events of the same images. The table is
         # streamed and only the hour's lines are parsed.
-        formal, count, posn = {}, {}, {}           # posn: cand_id -> the position the tier's floor judged
+        formal, count, posn = {}, {}, {}           # posn: cand_id -> the position the tier's floor judges
+        hour = list(hour)
         mc = os.path.join(p['run'], 'master_catalog.csv')
         if not os.path.exists(mc):
             count = None
@@ -299,13 +378,23 @@ def collect(item, CFG):
                 else:
                     k = (r.get('band'), r.get('date', '')[:10])
                     count[k] = count.get(k, 0) + 1
+        # a served detection the conformance removed (bright-source table; the page shows it as a filtered row) is not in
+        # master_catalog.csv: its position is its master_catalog_asrun.csv row's, the one the conformance judged
+        # (floor_position: the as-run rows are not fitted, so (ra, dec), as conformance_record judges them)
+        lost = {d.get('cand_id') for _sid, _pos, d, _m, _s in hour} - set(posn) - {None}
+        ar = os.path.join(p['run'], 'master_catalog_asrun.csv')
+        if lost and os.path.exists(ar):
+            for r in _rows(ar, needle):
+                if r.get('cand_id') in lost and r.get('lst') == lst and r.get('date', '')[:10] == date \
+                        and r.get('stokes', stokes) == stokes:
+                    posn[r['cand_id']] = floor_position(tier, r)
         images[(tier, stokes)] = (n_max, count)
         cnt = dict.fromkeys(('served',) + HONED + ('elev_page', 'defaults', 'bright_pass', 'bright_no_data', 'pulsar',
                                                    'pass'), 0)
         best, bands, seen = {}, {}, set()            # identity -> best passing detection; its passing bands; served identities
-        # the elevation filter judges the floor's value (floor_elevations), the one the listed row's Elevation column shows;
-        # a detection without one is judged on the page's own value (the formula at the middle of the LST hour), counted
-        hour = list(hour)
+        # the elevation filter judges the exact elevation at the floor's time (floor_elevations), the value the listed row's
+        # Elevation column shows; a detection without one is judged on the page's own value (the formula at the middle of
+        # the LST hour), counted
         fel = floor_elevations([(tier, p['run'], posn.get(d.get('cand_id')), str(d.get('date') or ''), d.get('band'), stokes)
                                 for _sid, _pos, d, _m, _s in hour], lst)
         no_floor = {}
@@ -365,9 +454,14 @@ def collect(item, CFG):
                 b['cls'] = (b['cls'] + '; ' if b['cls'] else '') + f'{len(bands[sid])} bands this hour'
         rows += list(best.values())
         if no_floor:
-            limits.append(f'{name}: {cnt["elev_page"]} of the {cnt["served"]} served detections of this hour have no floor '
-                          f'elevation; the elevation filter judges them on the page\'s own value (the formula at the middle '
-                          f'of the LST hour): ' + '; '.join(f'{n} - {why}' for why, n in no_floor.items()))
+            limits.append(f'{name}: {cnt["elev_page"]} of the {cnt["served"]} served detections of this hour have no exact '
+                          f'elevation at the floor\'s time; the elevation filter judges them on the page\'s own value (the '
+                          f'formula at the middle of the LST hour): ' + '; '.join(f'{n} - {why}' for why, n in no_floor.items()))
+        fa = floored_as(tier, p['run'], CFG) if seen else None
+        if fa:
+            limits.append(f'{name}: the served run {p["run"]} was floored {fa}, not on the exact elevation at the floor\'s '
+                          f'time (as ruled 2026-12-19) that the Elevation column shows and the elevation filter judges: a '
+                          f'listed elevation is not the value that run was floored on')
         if seen:
             per_tier[name] = dict(cnt, candidates=len(seen), listed=len(best), n_max=n_max, bright=rule.bright)
         else:
@@ -440,7 +534,7 @@ def targets(item, CFG):
         lst_h = float(lst[:2])
     except ValueError:
         lst_h = None
-    fcnt = dict.fromkeys(('events',) + HONED + ('elev_formula', 'pass', 'no_fit', 'no_fit_low_snr', 'no_page',
+    fcnt = dict.fromkeys(('events',) + HONED + ('elev_formula', 'no_pos', 'pass', 'no_fit', 'no_fit_low_snr', 'no_page',
                                                  'no_image_count', 'no_count_fail'), 0)
     listed_tiers = {t for t, _s in c.PAGES}
     try:
@@ -477,13 +571,16 @@ def targets(item, CFG):
             pos = [(_f(r.get('ra')) if _f(r.get('ra')) is not None else _f(fits.get(r['cand_id'], {}).get('fit_ra_deg')),
                     _f(r.get('dec')) if _f(r.get('dec')) is not None else _f(fits.get(r['cand_id'], {}).get('fit_dec_deg')))
                    for r in hour]
-            # the elevation: the floor's value at the event's position (floor_elevations: deep - the frame's mid-time, from
-            # the frame_times.csv of the same Stokes' deep page run; 10-minute - the window's mid-time), the value the
-            # transient list judges; an event without one (10-s and 1-minute events: no floor here; no frame or window
-            # time) keeps the formula at the middle of the LST hour
-            fel = floor_elevations([(tier, deep_run[stokes], ps, (r.get('cand_id') or '').split('_')[2]
-                                     if (r.get('cand_id') or '').count('_') >= 2 else '', r.get('band'), stokes)
-                                    for r, ps in zip(hour, pos)], lst)
+            # the elevation: the exact elevation at the floor's time at the event's position (floor_elevations: deep - the
+            # frame's mid-time, from the frame_times.csv of the same Stokes' deep page run; 10-minute - the window's
+            # mid-time; 1-minute - the middle of the block's UTC minute, its ts + 30 s), as the transient list judges; an
+            # event without one (10-s events: their integration's instant is not in these lists; no frame or window
+            # time) keeps the formula at the middle of the LST hour, said in the limits; one without a position is not
+            # judged and fails
+            fel = floor_elevations([(tier, deep_run[stokes], ps, r.get('ts') if tier == '1-minute' else
+                                     (r.get('cand_id') or '').split('_')[2] if (r.get('cand_id') or '').count('_') >= 2
+                                     else '', r.get('band'), stokes) for r, ps in zip(hour, pos)], lst)
+            formula = {}
             for r, (ra, dec), fe in zip(hour, pos, fel):
                 # THE SAME FILTERS AS THE TRANSIENT LIST (Gregg 2026-11-14: "Apply the following filters to *all* of
                 # these"), from the event's own tables: S/N, elevation at the event's position (above), the fitted size
@@ -492,7 +589,11 @@ def targets(item, CFG):
                 # an image without a catalog detection and of a tier without a listed page. The bright-source filter and
                 # the pulsar match are the pages' and do not exist for a forced event.
                 fit = fits.get(r['cand_id'], {})
-                fcnt['elev_formula'] += fe[0] is None
+                if None in (ra, dec):
+                    fcnt['no_pos'] += 1                          # not judged: no elevation, it fails the filter
+                elif fe[0] is None:
+                    fcnt['elev_formula'] += 1
+                    formula[fe[1]] = formula.get(fe[1], 0) + 1
                 m = {'snr': abs(_f(r.get('snr'))) if _f(r.get('snr')) is not None else None,
                      'elev': fe[0] if fe[0] is not None else
                      elevation_deg(lst_h + 0.5, ra, dec, c.SITE_LAT_DEG) if None not in (ra, dec, lst_h) else None,
@@ -534,6 +635,11 @@ def targets(item, CFG):
                              'p_chance': _f(i_.get('target_pcc')), 'note': note, '_label': label,
                              'link': f'{CFG.notify.HUB_URL}/p/{pid}/source/{r.get("identity_id")}' if pid else None,
                              '_abs': abs(_f(r.get('snr')) or 0.0)})
+            if formula:
+                limits.append(f'forced photometry, {tier} Stokes {stokes}: {sum(formula.values())} of the {len(hour)} events '
+                              f'of this hour have no exact elevation at the floor\'s time; the elevation filter judges them on '
+                              f'the formula at the middle of the LST hour: '
+                              + '; '.join(f'{n} - {why}' for why, n in formula.items()))
     # one row per target, tier, Stokes and association verdict: the hour's most significant event, with the count.
     # Events the association gives to a catalogued background source, or to no source at the target, are not detections
     # of the target: they are counted in the sentence under the table and stay on the forced pages.
@@ -561,9 +667,12 @@ def targets(item, CFG):
     rows += xm
     others = '; '.join(f'{n} given to {"a catalogued " + k if k == "background source" else k}' for k, n in sorted(other.items()))
     passing = (f'{fcnt["pass"]} pass every filter (S/N above {c.SNR_MIN:g}: {fcnt["snr"]}; elevation above '
-               f'{c.ELEVATION_MIN_DEG:g} deg: {fcnt["elev"]} (the elevation the tier\'s floor judges at the frame\'s or '
-               f'window\'s mid-time; for {fcnt["elev_formula"]} events without one - 10-second and 1-minute events, or no '
-               f'frame or window time - the formula at the middle of the LST hour); fitted size below '
+               f'{c.ELEVATION_MIN_DEG:g} deg: {fcnt["elev"]} (the exact elevation at the floor\'s time, as ruled '
+               f'2026-12-19 - deep: the frame\'s mid-time; 10-minute: the window\'s mid-time; 1-minute: the middle of the '
+               f'block\'s UTC minute; for {fcnt["elev_formula"]} events without one - 10-second events, whose integration '
+               f'instant the event lists do not carry, or no frame or window time; see the limits - the formula at the '
+               f'middle of the LST hour; {fcnt["no_pos"]} events have no position: not judged, they fail it); fitted size '
+               f'below '
                f'{c.SIZE_MAX_BEAMS:g} beams: {fcnt["size"]}; '
                f'fitted axis ratio below {c.AXIS_RATIO_MAX:g}: {fcnt["axis"]}; count of the epoch image at or below the '
                f'{c.N_EPOCH_MAX_PERCENTILE}th percentile: {fcnt["nve"]}, of which {fcnt["no_page"]} are 10-second or '
