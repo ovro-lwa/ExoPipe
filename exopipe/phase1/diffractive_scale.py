@@ -1,6 +1,8 @@
 """Ionospheric diffractive scale per hour from the sky peel solutions (design plan/designs/DIFFRACTIVE_SCALE_STEP_DESIGN_20261208.md,
 approved by Gregg 2026-12-08, ledger R-GREGG-20261208-DIFFRACTIVE-SCALE-DECISIONS-PROCEED).  A measurement, not a filter: it removes
-nothing.  It is a standalone command-line tool that the pipeline also calls (Gregg, decision 3: "a standalone script that can be
+nothing.  The headline fit, the refit of quiet hours and the low-band excess (HEADLINE, CENSORED HOURS and LOW-BAND EXCESS in
+STEP 2) are Gregg's approval of 2026-12-22 (design plan/designs/PEEL_QA_IN_V2_DESIGN_20261217.md sections 3.1, 3.3, 3.4; ledger
+R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS).  It is a standalone command-line tool that the pipeline also calls (Gregg, decision 3: "a standalone script that can be
 used by the pipeline but also be used by other users at the command line by pointing it at the peeling solutions"):
 
     python -m exopipe.phase1.diffractive_scale reduce <band>_<date>_<LST>_sky.npz [...] --out DIR [--positions FILE]
@@ -84,9 +86,29 @@ when a fitted parameter sits at a bound of the fit, a jackknife error is undefin
 finite; the floor fraction N / D(1 km) is a column without a threshold.  SECOND FIT (review 2026-12-08): the same joint fit
 over the subbands at or above SECOND_FIT_ABOVE_HZ only, in its own columns (suffix _above40MHz), with its own admission (the
 solved fraction and the dispersive check over those subbands alone: a failure below 40 MHz does not refuse it) and its own
-gate; the primary value stays the fit over all subbands, and the sources of the second fit are listed beside it (they can
-differ from the primary fit's: the two combined values are then not of the same directions).  It is tried whatever the
+gate; its sources are listed beside its value (they can differ from those of the fit over all subbands: the two combined
+values are then not of the same directions).  It is tried whatever the
 fit over all subbands gave, and each fit records its own reasons for a missing value (review 2026-12-09).
+HEADLINE (Gregg 2026-12-22): the hour's value is this second fit, above 40 MHz, because the subbands at 18-32 MHz carry an
+excess at short baselines that is not ionospheric.  Its status, values, errors, sources and subbands are the record's
+'headline' and the headline_... columns, and they come first in the plot, the log and the output of 'fit'.  The fit over all subbands is
+reported second; its keys and columns (status, combined, beta, ...) keep their names, meaning and values, so 'status' is the
+status of the fit over all subbands and 'headline_status' the hour's.  The 6-hour window (STEP 3) still uses the dT series of
+the fit over all subbands.  CENSORED HOURS (Gregg 2026-12-22; _censored_fit): in a quiet hour the screen falls below the noise
+floor in the highest subbands first.  Where D(1 km) minus the floor is not positive in the highest subbands only (every failing
+subband above every passing one, CENSORED_MIN_SUBBANDS or more passing), the fit above 40 MHz is repeated without them, and
+an hour with no source admitted above 40 MHz takes its headline from those refits: 'measured, highest subbands below the noise
+floor', with the subbands used and left out.  Failures that are scattered, in the middle, at the low end or nearly
+everywhere, and subbands without a measured D(1 km), stay 'no measurement: data problem', with the subbands named.  When
+the alpha test ALONE fails (positive everywhere, but not falling as nu^-2) no subband is left out and there is no
+measurement, as before.  In the refit itself only the shallow side of the alpha test refuses (an excess that falls more
+slowly than nu^-1.5): leaving out subbands at the floor, and a floor fitted between the noisier core antennas, make a purely
+dispersive screen look steeper than nu^-2.5 (_censored_fit).
+Its calibration on synthetic screens: tests/calibrate_diffractive_scale_censored.py.
+LOW-BAND EXCESS (Gregg 2026-12-22; _low_band_excess): per source, the structure function at the baseline bin nearest
+LOW_BAND_EXCESS_AT_M scaled to 60 MHz by (nu / 60 MHz)^2, its median over 18-32 MHz divided by its median over 36-50 MHz; the
+hour's is that of the first source of the headline, with the source's and Jupiter's elevation.  About 1 for turbulence alone.
+A diagnostic: it removes nothing and has no threshold.
 DIAGNOSTIC: D(1 km) with
 each antenna's 10-minute-block mean subtracted instead of its hour mean.  Anisotropy: elliptical contours (q, psi).  The
 geomagnetic field angle is left EMPTY with the reason FIELD_ANGLE_REASON (no IGRF model is installed; none is vendored).
@@ -156,7 +178,7 @@ import warnings
 
 import numpy as np
 
-STEP_VERSION = "diffractive_scale 1.5 (2026-12-09)"
+STEP_VERSION = "diffractive_scale 1.6 (2026-12-22)"
 # The reduction has its own version: a change to the fit alone leaves the reduced products the same product.  1.2 adds ONE
 # array, hour_mean_phasor (reduced schema 2); every array of schema 1 is unchanged, bit for bit (checked array by array on
 # the 30 real band-hours of LST 01h and 03h, 2024-12-22).  Products of 1.0 (schema 1) still give the hourly values.
@@ -165,8 +187,9 @@ REDUCE_STEP_VERSION = "diffractive_scale 1.2 (2026-12-08)"
 INSTRUMENT_TERMS = {False: 'once per hour', True: 'per 10-minute block'}
 REDUCED_SCHEMA = 2                   # 2: hour_mean_phasor added (what the 6-hour window needs)
 REDUCED_SCHEMAS_READ = (1, 2)        # schema 1 has no hour means: hourly values only, the 6-hour value is 'not available'
-RECORD_SCHEMA = 6                    # 6: every source carries its second fit's entry (above_40MHz), tried whatever the
-#                                      all-subband fit gave, with that fit's own reasons (5: jackknife_delete_one)
+RECORD_SCHEMA = 7                    # 7: headline, combined_censored_above_40MHz, low_band_excess and jupiter_elevation_deg, per
+#                                      source censored_above_40MHz and low_band_excess; every key of schema 6 is unchanged
+#                                      (6: every source carries its second fit's entry, above_40MHz)
 REFUSED_EXIT_CODE = 3
 
 # ---- the design's values (approved 2026-12-08); tests/test_ruled_config.py pins them ------------------------------------------
@@ -226,6 +249,22 @@ RULED.update({'diffractive_scale.' + k: _DEFAULTS_RULING for k in (
     'JACKKNIFE_WIDENING_D1KM', 'JACKKNIFE_WIDENING_BETA', 'JACKKNIFE_WIDENING_RDIFF_60MHZ', 'JACKKNIFE_WIDENING_RDIFF_150MHZ',
     'WINDOW_HOURS')})
 
+# ---- Gregg's approval of 2026-12-22: the headline, the censored hours, the low-band excess (design PEEL_QA_IN_V2 3.1, 3.3, 3.4) -
+_HEADLINE_RULING = ('R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-'
+                    'MEASUREMENTS',)
+SECOND_FIT_ABOVE_HZ = 40.0e6         # the HEADLINE fit: only subbands with every channel at or above this (the second joint fit
+#                                      of review 2026-12-08; the headline since 2026-12-22, _headline)
+# CENSORED HOURS: the fewest subbands a refit without the highest ones may use (_censored_fit)
+CENSORED_MIN_SUBBANDS = 3            # a TEC, a delay and a constant per antenna need 3; to be set from the synthetic screens
+CENSORED_CALIBRATION = None
+CENSORED_CALIBRATION_FOUND = None
+# LOW-BAND EXCESS (_low_band_excess): a diagnostic, it removes nothing and has no threshold
+LOW_BAND_EXCESS_AT_M = 100.0         # the baseline bin whose median length is nearest this
+LOW_BAND_EXCESS_LOW = ('18MHz', '23MHz', '27MHz', '32MHz')           # the median over these subbands ...
+LOW_BAND_EXCESS_REFERENCE = ('36MHz', '41MHz', '46MHz', '50MHz')     # ... divided by the median over these
+RULED.update({'diffractive_scale.' + k: _HEADLINE_RULING for k in (
+    'SECOND_FIT_ABOVE_HZ', 'CENSORED_MIN_SUBBANDS', 'LOW_BAND_EXCESS_AT_M', 'LOW_BAND_EXCESS_LOW', 'LOW_BAND_EXCESS_REFERENCE')})
+
 # ---- implementation settings (not science thresholds; recorded in every product) ------------------------------------------------
 EARTH_RADIUS_M = 6371.0e3
 N_LOG_BINS = 20                      # bins between BIN_MIN_M and BIN_MAX_M (a factor 1.32 per bin)
@@ -241,7 +280,6 @@ CURVATURE_FLOOR = 0.1                # cos(residual) floor in the von Mises curv
 DELAY_SCALE_NS = 1.0e-9              # the fit works in ns for the delay and milli-TECU for dT (conditioning)
 TEC_SCALE = 1.0e-3                   # 1 milli-TECU in TECU
 THIRD_ORDER_MIN_SUBBANDS = 4         # with the nu^-3 term: an antenna's valid subbands in a snapshot (2 per-snapshot terms + 2)
-SECOND_FIT_ABOVE_HZ = 40.0e6         # the second joint fit: only subbands with every channel at or above this (review 2026-12-08)
 WINDOW_MAX_GAP_S = 600.0             # hours of a window follow each other: a gap longer than one 10-minute block ends the run
 WINDOW_MIN_SUBBANDS = 5              # the window's fit of an hour mean has 3 values per antenna and hour (dT, delay, constant):
 #                                      2 subbands more than values, as an hour's fit has for a snapshot (3 subbands for dT)
@@ -294,7 +332,8 @@ def _settings(fit=False):
     if fit:
         names += ['THIRD_ORDER_MIN_SUBBANDS', 'SECOND_FIT_ABOVE_HZ', 'JACKKNIFE_WIDENING_D1KM', 'JACKKNIFE_WIDENING_BETA',
                   'JACKKNIFE_WIDENING_RDIFF_60MHZ', 'JACKKNIFE_WIDENING_RDIFF_150MHZ', 'JACKKNIFE_CALIBRATION',
-                  'WINDOW_HOURS', 'WINDOW_MAX_GAP_S', 'WINDOW_MIN_SUBBANDS']
+                  'WINDOW_HOURS', 'WINDOW_MAX_GAP_S', 'WINDOW_MIN_SUBBANDS', 'CENSORED_MIN_SUBBANDS', 'CENSORED_CALIBRATION',
+                  'LOW_BAND_EXCESS_AT_M', 'LOW_BAND_EXCESS_LOW', 'LOW_BAND_EXCESS_REFERENCE']
     g = globals()
     return {n: g[n] for n in names}
 
@@ -1278,8 +1317,8 @@ def _dispersive(per, idx):
 
 def _second_fit(sub, per, dphi, wgt, iblock, r, block, m2, el, used_t, primary=None):
     """The second joint fit of one source (its entry above_40MHz): the subbands at or above SECOND_FIT_ABOVE_HZ only, without
-    the nu^-3 term (review 2026-12-08: on two real hours the two fits differed 1.5-6 fold in r_diff); the primary value stays
-    the fit over all subbands.  Its admission is its own (the same two conditions on ITS subbands): a subband below 40 MHz
+    the nu^-3 term (review 2026-12-08: on two real hours the two fits differed 1.5-6 fold in r_diff).  It is the hour's
+    headline since 2026-12-22 (_headline).  Its admission is its own (the same two conditions on ITS subbands): a subband below 40 MHz
     that the source fails in does not refuse the fit that leaves that subband out.  It is tried whatever the fit over all
     subbands gave (review 2026-12-09: a failed structure-function fit of the all-subband series ended the source before this
     fit was tried), and 'reasons' holds ITS reasons for a missing value, never the other fit's.  The arguments are
@@ -1297,22 +1336,139 @@ def _second_fit(sub, per, dphi, wgt, iblock, r, block, m2, el, used_t, primary=N
     if len(hi) < 3:
         a40['reasons'].append(f'{len(hi)} subbands at or above {SECOND_FIT_ABOVE_HZ / 1e6:.0f} MHz: too few for the joint fit')
     else:
-        if primary is not None and hi == primary[0]:                # the same fit
-            _, dT, vT, use = primary
-        else:
-            dT = tec_fit(dphi[hi], wgt[hi], [sub[i]['x1'] for i in hi], [sub[i]['xn'] for i in hi],
-                         [sub[i]['x3'] for i in hi], iblock, False)['dT']
-            vT = np.isfinite(dT)
-            use = _antennas_in_use(vT)
-            a40['antennas_used'] = int(use.sum())
-        jv2 = _joint_values(dT, vT, use, r, block, m2, 'joint fit, subbands above 40 MHz',
-                            _delete_block(dT, vT, r, block, el, used_t))
-        a40['reasons'].extend(jv2.pop('reasons'))
-        for k in ('fit', 'bins', 'blocks'):
-            jv2.pop(k, None)
-        a40.update(jv2)
+        same = primary[1:] if primary is not None and hi == primary[0] else None        # the same fit
+        _joint_above(a40, hi, 'joint fit, subbands above 40 MHz', sub, dphi, wgt, iblock, r, block, m2, el, used_t, same)
     a40['admitted'] = not a40['reasons']
     return a40
+
+
+def _joint_above(entry, idx, label, sub, dphi, wgt, iblock, r, block, m2, el, used_t, fitted=None):
+    """The joint fit on the subbands idx alone, without the nu^-3 term: its values, and the gate's reasons, are added to
+    ``entry`` (_second_fit's or _censored_fit's, whose arguments these are).  fitted: (dT, where it is finite, the antennas
+    in use) when that very fit exists already."""
+    if fitted is not None:
+        dT, vT, use = fitted
+    else:
+        dT = tec_fit(dphi[idx], wgt[idx], [sub[i]['x1'] for i in idx], [sub[i]['xn'] for i in idx],
+                     [sub[i]['x3'] for i in idx], iblock, False)['dT']
+        vT = np.isfinite(dT)
+        use = _antennas_in_use(vT)
+        entry['antennas_used'] = int(use.sum())
+    jv = _joint_values(dT, vT, use, r, block, m2, label, _delete_block(dT, vT, r, block, el, used_t))
+    entry['reasons'].extend(jv.pop('reasons'))
+    for k in ('fit', 'bins', 'blocks'):
+        jv.pop(k, None)
+    entry.update(jv)
+
+
+# What the noise-floor test says of a source in the subbands at or above SECOND_FIT_ABOVE_HZ (_censored_fit's 'case')
+NOT_NEEDED = 'not needed: the fit above 40 MHz is admitted'
+CENSORED = 'highest subbands below the noise floor'
+DATA_PROBLEM = 'data problem'
+OTHER_REASON = 'not a matter of the noise floor'
+
+
+def _censored_fit(sub, per, a40, dphi, wgt, iblock, r, block, m2, el, used_t):
+    """The refit of one source without its highest subbands (its entry censored_above_40MHz; design PEEL_QA_IN_V2 3.3, Gregg
+    2026-12-22: "refit censored hours with the subbands above the noise floor instead of dropping them").  A quiet hour's
+    screen falls as nu^-2 and drops below the noise floor in the highest subbands first; that is a weak ionosphere, not bad
+    data.  'case' says what the noise-floor test of the dispersive admission (_dispersive: D(1 km) minus the subband's
+    fitted floor is positive) found in the subbands at or above SECOND_FIT_ABOVE_HZ:
+      NOT_NEEDED    a40 (_second_fit's entry) is admitted: there is nothing to refit;
+      CENSORED      the test fails in the highest subbands only: every failing subband lies above every passing one, at least
+                    CENSORED_MIN_SUBBANDS pass, D(1 km) and the floor are measured in every subband and the source is solved
+                    in enough snapshots of each.  The joint fit is repeated on the passing subbands.  Its admission is the
+                    measurement gate and the shallow side of the alpha test: an excess that falls more slowly than
+                    nu^(ALPHA_EXPECTED + ALPHA_TOLERANCE) over those subbands is not dispersive, and no floor explains it.
+                    The steep side does not refuse it.  The excess of the highest passing subband is by selection close to
+                    zero, and the fitted floor (that of the short baselines, between the noisier core antennas) is higher
+                    than the noise at 1 km; both make the excess of a purely dispersive screen fall faster than nu^-2.5 in
+                    nearly every synthetic hour (CENSORED_CALIBRATION).  'alpha' is recorded whatever it is;
+      DATA_PROBLEM  the test fails in scattered subbands, in the middle, at the low end or nearly everywhere, or D(1 km) or
+                    the floor could not be measured in a subband (no antenna pairs near 1 km, for one).  No refit; the
+                    subbands are named;
+      OTHER_REASON  no subband fails the test: the source is refused for another reason (its own, in a40), and no subband is
+                    left out for it.  When the alpha test alone fails, that is this case: an excess that is positive
+                    everywhere and does not fall as nu^-2 is not explained by a floor in the highest subbands.
+    The gate's reasons against the fit above 40 MHz (a parameter at its bound, for one) do not count against a CENSORED
+    source: they come from the fit that holds the subbands without signal.  'reasons' holds this entry's own reasons."""
+    hi = [i for i, x in enumerate(sub) if x['freq_min_hz'] >= SECOND_FIT_ABOVE_HZ]
+    ex = [per[i].get('excess_rad2') for i in hi]
+    good = [i for i, x in zip(hi, ex) if _finite(x) and x > 0]
+    bad = [i for i, x in zip(hi, ex) if _finite(x) and x <= 0]
+    unknown = [i for i, x in zip(hi, ex) if not _finite(x)]
+    unsolved = [i for i in hi if sub[i]['solved_fraction'] < MIN_SOLVED_FRACTION]
+
+    def names(ix):
+        return [sub[i]['band'] for i in ix]
+    out = {'case': OTHER_REASON, 'subbands': [], 'subbands_left_out': [], 'subbands_above_floor': names(good),
+           'subbands_below_floor': names(bad), 'subbands_not_measured': names(unknown), 'reasons': [], 'admitted': False}
+    if a40['admitted']:
+        out['case'] = NOT_NEEDED
+        return out
+    if unsolved or not (bad or unknown):
+        out['reasons'] = list(a40['reasons'])
+        return out
+    if unknown:
+        out['reasons'].append('D(1 km) or its floor is not measured in ' + ', '.join(names(unknown)))
+    if bad and good and min(bad) < max(good):
+        out['reasons'].append(f'D(1 km) minus the floor is not positive in {", ".join(names(bad))}, and these are not the '
+                              'highest subbands only')
+    elif bad and len(good) < CENSORED_MIN_SUBBANDS:
+        out['reasons'].append(f'D(1 km) minus the floor is not positive in {", ".join(names(bad))}, which leaves {len(good)} '
+                              f'subbands of the {CENSORED_MIN_SUBBANDS} a refit needs')
+    if out['reasons']:
+        out['case'] = DATA_PROBLEM
+        return out
+    out.update(case=CENSORED, subbands=names(good), subbands_left_out=names(bad))
+    out['alpha'] = _dispersive(per, good)[1]
+    if out['alpha'] > ALPHA_EXPECTED + ALPHA_TOLERANCE:
+        out['reasons'].append(f'not dispersive: excess falls as nu^{out["alpha"]:.2f}, more slowly than '
+                              f'nu^{ALPHA_EXPECTED + ALPHA_TOLERANCE:.1f}')
+    _joint_above(out, good, 'joint fit, highest subbands left out', sub, dphi, wgt, iblock, r, block, m2, el, used_t)
+    out['admitted'] = not out['reasons']
+    return out
+
+
+def _low_band_excess(per):
+    """The low-band excess ratio of one source (design PEEL_QA_IN_V2 3.4): each subband's structure function at the baseline bin
+    whose median length is nearest LOW_BAND_EXCESS_AT_M, scaled to REFERENCE_FREQ_HZ by (nu / 60 MHz)^2; the median over the
+    subbands LOW_BAND_EXCESS_LOW divided by the median over LOW_BAND_EXCESS_REFERENCE.  A dispersive phase alone gives 1;
+    noise that rises faster than nu^-2 toward the low end, or a second source in the beam, gives more.  A diagnostic: nothing
+    is removed and there is no threshold.  The number of subbands that entered each median is part of the value."""
+    vals, at = {}, {}
+    for e in per:
+        cv = [b for b in e.get('curve') or [] if _finite(b.get('D')) and _finite(b.get('r_med'))]
+        if cv:
+            b = min(cv, key=lambda b: abs(b['r_med'] - LOW_BAND_EXCESS_AT_M))
+            vals[e['band']] = b['D'] * (e['freq_mean_hz'] / REFERENCE_FREQ_HZ) ** 2
+            at[e['band']] = b['r_med']
+    lo = [vals[b] for b in LOW_BAND_EXCESS_LOW if b in vals]
+    ref = [vals[b] for b in LOW_BAND_EXCESS_REFERENCE if b in vals]
+    out = {'ratio': float('nan'), 'n_low_subbands': len(lo), 'n_reference_subbands': len(ref),
+           'low_median_60MHz_rad2': float(np.median(lo)) if lo else float('nan'),
+           'reference_median_60MHz_rad2': float(np.median(ref)) if ref else float('nan'),
+           'D_60MHz_rad2_by_subband': {b: vals[b] for b in LOW_BAND_EXCESS_LOW + LOW_BAND_EXCESS_REFERENCE if b in vals},
+           'baseline_m_by_subband': {b: at[b] for b in LOW_BAND_EXCESS_LOW + LOW_BAND_EXCESS_REFERENCE if b in at}}
+    if lo and ref and out['reference_median_60MHz_rad2'] > 0:
+        out['ratio'] = out['low_median_60MHz_rad2'] / out['reference_median_60MHz_rad2']
+    return out
+
+
+def jupiter_elevation_deg(mjd_s):
+    """Jupiter's elevation (deg) at the array at one time (MJD seconds, UTC).  No network: astropy's built-in ephemeris and the
+    Earth-orientation table it carries (its age moves the elevation by far less than an arc minute).  The planet's position
+    goes to horizontal coordinates directly, never through ICRS (it is a barycentric direction there, not the one seen)."""
+    import astropy.units as u
+    from astropy.coordinates import AltAz, get_body
+    from astropy.time import Time
+    from astropy.utils import iers
+    from exopipe.common.pipeline_config import OVRO_LOC
+    with iers.conf.set_temp('auto_download', False), warnings.catch_warnings():
+        warnings.simplefilter('ignore')              # astropy's notes on the range of its Earth-orientation table
+        t = Time(mjd_s / 86400.0, format='mjd', scale='utc', location=OVRO_LOC)
+        body = get_body('jupiter', t, location=OVRO_LOC)
+        return float(body.transform_to(AltAz(obstime=t, location=OVRO_LOC)).alt.to_value(u.deg))
 
 
 def analyze_source(name, sub, grid, block, enu, third, block_terms=False, window_input=None):
@@ -1349,6 +1505,8 @@ def analyze_source(name, sub, grid, block, enu, third, block_terms=False, window
             'subbands': [x['band'] for x in sub if x['present'] and x['freq_min_hz'] >= SECOND_FIT_ABOVE_HZ],
             'reasons': [f'never solved in this hour in a subband at or above {SECOND_FIT_ABOVE_HZ / 1e6:.0f} MHz'],
             'admitted': False}
+        rec['censored_above_40MHz'] = {'case': OTHER_REASON, 'subbands': [], 'subbands_left_out': [],
+                                       'reasons': list(rec['above_40MHz']['reasons']), 'admitted': False}
         return rec
     elu = el[used_t]
     rec['elevation_deg'] = {'min': float(np.nanmin(elu)), 'max': float(np.nanmax(elu)), 'mean': float(np.nanmean(elu))}
@@ -1399,6 +1557,7 @@ def analyze_source(name, sub, grid, block, enu, third, block_terms=False, window
                  curve=_curve(bins, fit if fit.get('ok') else None))
         per.append(e)
     rec['subbands'] = per
+    rec['low_band_excess'] = _low_band_excess(per)
 
     why, alpha = _dispersive(per, range(len(sub)))
     rec['reasons'].extend(why)
@@ -1409,8 +1568,11 @@ def analyze_source(name, sub, grid, block, enu, third, block_terms=False, window
     iblock = block if block_terms else np.zeros_like(block)    # the blocks of the delay and constant (one for the hour)
 
     def second(primary=None):
-        # the second joint fit, tried on its own admission whatever this fit gives (_second_fit; review 2026-12-09)
-        return _second_fit(sub, per, dphi, wgt, iblock, r, block, m2, el, used_t, primary)
+        # the second joint fit, tried on its own admission whatever this fit gives (_second_fit; review 2026-12-09), and where
+        # it is refused because the highest subbands hold no signal, the refit without them (_censored_fit)
+        a40 = _second_fit(sub, per, dphi, wgt, iblock, r, block, m2, el, used_t, primary)
+        rec['censored_above_40MHz'] = _censored_fit(sub, per, a40, dphi, wgt, iblock, r, block, m2, el, used_t)
+        return a40
     if len(present) < 3:
         rec['reasons'].append(f'{len(present)} subbands: too few for the joint fit')
         rec['above_40MHz'] = second()               # it has no more subbands than this fit: its entry says so itself
@@ -1809,6 +1971,68 @@ def exclusion_status(lst, date, bands, decisions=None, skip=False):
             'note': 'a measurement, not a co-add or a search: excluded hours are computed and marked (design section 1)'}
 
 
+# The hour's headline (_headline): which fit it is ...
+HEADLINE_FIT = 'subbands above 40 MHz'
+HEADLINE_FIT_CENSORED = 'subbands above 40 MHz without the highest ones, which are below the noise floor'
+# ... and its status
+MEASURED = 'measured'
+MEASURED_CENSORED = 'measured, highest subbands below the noise floor'
+NO_MEASUREMENT = 'no measurement'
+NO_MEASUREMENT_DATA_PROBLEM = 'no measurement: data problem'
+# the values of a combination (combine_sources) that the headline quotes
+HEADLINE_VALUES = ['D1km_60MHz_vertical_rad2', 'D1km_60MHz_vertical_err_formal_rad2', 'D1km_60MHz_vertical_err_jackknife_rad2',
+                   'D1km_60MHz_vertical_err_widened_jackknife_rad2', 'D1km_60MHz_vertical_minus_floor_rad2',
+                   'beta', 'beta_err_formal', 'beta_err_jackknife', 'beta_err_widened_jackknife', 'r_diff_60MHz_m',
+                   'r_diff_60MHz_err_formal_m', 'r_diff_60MHz_err_jackknife_m', 'r_diff_60MHz_err_widened_jackknife_m',
+                   'r_diff_150MHz_m', 'r_diff_150MHz_err_formal_m', 'r_diff_150MHz_err_jackknife_m',
+                   'r_diff_150MHz_err_widened_jackknife_m', 'noise_floor_60MHz_vertical_rad2', 'noise_floor_fraction_of_D1km',
+                   'jackknife_blocks']
+
+
+def _above_40mhz_entry(s):
+    """The entry of a source that speaks for it above 40 MHz: the refit without its highest subbands where these are below the
+    noise floor, else the fit above 40 MHz itself."""
+    cens = s['censored_above_40MHz']
+    return cens if cens['case'] == CENSORED else s['above_40MHz']
+
+
+def _headline(sources, comb40, combc):
+    """The hour's headline (Gregg 2026-12-22, design PEEL_QA_IN_V2 3.1 and 3.3): its value is the combined fit above 40 MHz
+    (comb40).  Only when NO source is admitted in that fit does the headline come from the sources refitted without their
+    highest subbands (combc, _censored_fit); a source refitted that way is never mixed into comb40.  Without a value the
+    status is 'no measurement: data problem' when the noise-floor test of a source fails in a way that a quiet screen does
+    not explain, and the subbands are named; else 'no measurement', with each source's own reasons.  The record's older
+    keys (status, combined) stay those of the fit over all subbands, which is reported second."""
+    c, fit, status = comb40, HEADLINE_FIT, MEASURED
+    if not comb40['n_sources'] and combc['n_sources']:
+        c, fit, status = combc, HEADLINE_FIT_CENSORED, MEASURED_CENSORED
+    by = {s['source']: s for s in sources}
+    out = {'status': status, 'fit': fit, 'sources': list(c['sources']),
+           'subbands': {n: _above_40mhz_entry(by[n])['subbands'] for n in c['sources']},
+           'subbands_left_out': {n: by[n]['censored_above_40MHz']['subbands_left_out'] for n in c['sources']}}
+    if c['n_sources'] and not c['reasons']:
+        out.update({k: c.get(k) for k in HEADLINE_VALUES})
+        return out
+    bad = {n: s['censored_above_40MHz'] for n, s in by.items() if s['censored_above_40MHz']['case'] == DATA_PROBLEM}
+    out.update(status=NO_MEASUREMENT_DATA_PROBLEM if bad and not c['n_sources'] else NO_MEASUREMENT, fit=None,
+               data_problem_subbands={n: e['subbands_below_floor'] + e['subbands_not_measured'] for n, e in bad.items()},
+               reasons={n: ((bad[n]['reasons'] if n in bad else [])
+                            + [x for x in _above_40mhz_entry(s)['reasons'] if n not in bad or 'the floor is not positive' not in x])
+                        or ['not admitted'] for n, s in by.items() if n not in c['sources']})
+    if c['n_sources']:                            # admitted sources, but their combined fit failed the gate
+        out['reasons']['combined'] = c['reasons']
+    return out
+
+
+def headline_text(rec):
+    """The headline's status in one line, with the subbands left out or at fault by source."""
+    h = rec['headline']
+    named = h['subbands_left_out'] if h['status'] == MEASURED_CENSORED else h.get('data_problem_subbands') or {}
+    what = 'left out' if h['status'] == MEASURED_CENSORED else 'failing'
+    named = '; '.join(f'{n}: {", ".join(b)}' for n, b in named.items() if b)
+    return h['status'] + (f' ({what}: {named})' if named else '')
+
+
 def analyze_hour(reduced, enu=None, pos_prov=None, excl=None, third_order=False, block_instrument_terms=False,
                  refused_subbands=None, window_input=None):
     """The hour record from its reduced products (one per subband).  third_order: fit the nu^-3 term (the --third-order
@@ -1889,6 +2113,9 @@ def analyze_hour(reduced, enu=None, pos_prov=None, excl=None, third_order=False,
         comb40['no_measurement_reasons'] = {s['source']: s['above_40MHz']['reasons'] or ['not admitted'] for s in sources}
         if comb40['n_sources']:
             comb40['no_measurement_reasons']['combined'] = comb40['reasons']
+    cens = [dict(s['censored_above_40MHz'], source=s['source'], slant_factor_sq_mean=s.get('slant_factor_sq_mean', float('nan')))
+            for s in sources]
+    combc = combine_sources(cens, 'combined fit, highest subbands left out', secondary=True)
     dt = float(np.median(np.diff(grid))) if len(grid) > 1 else 10.031
     rec = {'record': 'ionospheric diffractive scale, one hour', 'schema': RECORD_SCHEMA, 'created_utc': _utcnow(),
            'code': _code_version(fit=True), 'settings': _settings(fit=True), 'name_fields': NAME_FIELDS, 'date': date, 'lst': lst,
@@ -1910,19 +2137,33 @@ def analyze_hour(reduced, enu=None, pos_prov=None, excl=None, third_order=False,
                'applies_to': '..._err_widened_jackknife... = factor x ..._err_jackknife..., the raw delete-one jackknife over '
                              'the 10-minute blocks (kept beside it, with the formal error), for D(1 km), beta and r_diff at 60 '
                              'and 150 MHz, wherever an hourly value carries a jackknife error: per source and combined, in '
-                             'the fit over all subbands and in the second fit (jackknife_blocks says how many blocks an '
-                             'hour had)',
+                             'the fit over all subbands, in the second fit and in the refit of censored hours '
+                             '(jackknife_blocks says how many blocks an hour had)',
                'calibration_covers': JACKKNIFE_CALIBRATION_COVERS,
                'delete_one_values': JACKKNIFE_RULE,
                'not_covered': "the factors widen the jackknife to the scatter of an estimate about this fit's value for the "
                               "screen's expected curve with the hour's noise floor; the fitted beta moves down as the floor "
                               'rises (and r_diff with it), and against the slope a noise-free measurement would give the '
                               'widened errors of beta and r_diff cover in well under 68% of the synthetic hours (the '
-                              "calibration file's against_noise_free_fit and whole_step_check)"}}
+                              "calibration file's against_noise_free_fit and whole_step_check)"},
+           'censored_refit': {
+               'minimum_subbands': CENSORED_MIN_SUBBANDS, 'calibration': CENSORED_CALIBRATION,
+               'alpha_test': f'refused when the excess falls more slowly than nu^{ALPHA_EXPECTED + ALPHA_TOLERANCE:.1f} over the '
+                             'subbands used; a faster fall does not refuse it (_censored_fit)',
+               'found': CENSORED_CALIBRATION_FOUND}}
     from exopipe.common import config as cfg
     rec['subbands_missing'] = [b for b in cfg.ALL_SUBBANDS if b not in bands]
     rec['combined'] = comb
     rec['combined_above_40MHz'] = comb40
+    rec['combined_censored_above_40MHz'] = combc
+    rec['headline'] = _headline(sources, comb40, combc)
+    # the diagnostic of the low subbands for the headline's first source, with the two elevations it may depend on
+    rec['jupiter_elevation_deg'] = jupiter_elevation_deg(0.5 * (grid[0] + grid[-1]))
+    first = next((s for s in sources if s['source'] in rec['headline']['sources']), None)
+    rec['low_band_excess'] = dict({'source': None, 'reason': 'no source is admitted in the headline fit'} if first is None else
+                                  dict(first['low_band_excess'], source=first['source'],
+                                       source_elevation_deg=first['elevation_deg']['mean']),
+                                  jupiter_elevation_deg=rec['jupiter_elevation_deg'])
     rec['sources'] = sources
     if comb['n_sources'] and not comb['reasons']:
         rec['status'] = 'measured'
@@ -2493,9 +2734,25 @@ A40_NIGHT_KEYS = ['D1km_60MHz_vertical_rad2', 'D1km_60MHz_vertical_err_formal_ra
                   'r_diff_150MHz_err_jackknife_m', 'r_diff_150MHz_err_widened_jackknife_m', 'noise_floor_60MHz_vertical_rad2',
                   'noise_floor_fraction_of_D1km']
 SOURCE_COLUMNS += [_a40(k) for k in A40_SOURCE_KEYS]
+
+
+def _cens(k):
+    """The column name of a value of the refit without the highest subbands (_censored_fit)."""
+    return _suffixed(k, '_censored')
+
+
+CENSORED_SOURCE_KEYS = ['case', 'subbands', 'subbands_left_out', 'subbands_below_floor',
+                        'subbands_not_measured'] + A40_SOURCE_KEYS
+LOW_BAND_KEYS = ['ratio', 'n_low_subbands', 'n_reference_subbands']
+SOURCE_COLUMNS += ['headline_source'] + [_cens(k) for k in CENSORED_SOURCE_KEYS] + [
+    'low_band_excess_' + k for k in LOW_BAND_KEYS] + ['elevation_mean_deg', 'jupiter_elevation_deg']
+HEADLINE_COLUMNS = ['headline_status', 'headline_fit', 'headline_sources', 'headline_subbands',
+                    'headline_subbands_left_out'] + ['headline_' + k for k in HEADLINE_VALUES] + [
+                        'headline_data_problem_subbands', 'headline_reasons']
 DR_COLUMNS = ['date', 'lst', 'source', 'curve', 'freq_mean_hz', 'r_lo_m', 'r_hi_m', 'r_med_m', 'n_pairs', 'D_rad2', 'D_err_rad2',
               'D_fit_rad2', 'residual_log']
-NIGHT_COLUMNS = ['date', 'lst', 'status', 'utc_start', 'utc_end', 'n_subbands', 'n_sources_admitted', 'sources_admitted',
+# the headline first, then the fit over all subbands ('status' and the columns without a prefix or suffix), then the rest
+NIGHT_COLUMNS = ['date', 'lst'] + HEADLINE_COLUMNS + ['status', 'utc_start', 'utc_end', 'n_subbands', 'n_sources_admitted', 'sources_admitted',
                  'D1km_60MHz_vertical_rad2', 'D1km_60MHz_vertical_err_formal_rad2', 'D1km_60MHz_vertical_err_jackknife_rad2',
                  'D1km_60MHz_vertical_err_widened_jackknife_rad2', 'jackknife_blocks',
                  'D1km_60MHz_vertical_minus_floor_rad2', 'r_diff_60MHz_m', 'r_diff_60MHz_err_formal_m',
@@ -2507,7 +2764,9 @@ NIGHT_COLUMNS = ['date', 'lst', 'status', 'utc_start', 'utc_end', 'n_subbands', 
                  'noise_floor_fraction_of_D1km', 'fit_r_min_m', 'fit_r_max_m', 'D1km_60MHz_vertical_blockmean_subtracted_rad2',
                  'third_order_term', 'instrument_terms', 'refused_subbands', 'status_above40MHz',
                  'n_sources_admitted_above40MHz', 'sources_admitted_above40MHz'] + [
-                     _a40(k) for k in A40_NIGHT_KEYS] + ['reasons_above40MHz'] + WINDOW_COLUMNS + [
+                     _a40(k) for k in A40_NIGHT_KEYS] + ['reasons_above40MHz'] + ['low_band_excess_source'] + [
+                     'low_band_excess_' + k for k in LOW_BAND_KEYS] + [
+                 'low_band_excess_source_elevation_deg', 'jupiter_elevation_deg'] + WINDOW_COLUMNS + [
                  'hour_excluded_full', 'excluded_subbands', 'record', 'refusal', 'reasons']
 
 
@@ -2566,6 +2825,11 @@ def source_rows(rec):
                    q=an.get('q'), psi_deg=an.get('psi_deg'))
         a40 = s.get('above_40MHz') or {}
         row.update({_a40(k): a40.get(k) for k in A40_SOURCE_KEYS})
+        row.update({_cens(k): s['censored_above_40MHz'].get(k) for k in CENSORED_SOURCE_KEYS})
+        row.update({'low_band_excess_' + k: (s.get('low_band_excess') or {}).get(k) for k in LOW_BAND_KEYS})
+        row.update(headline_source=s['source'] in rec['headline']['sources'],
+                   elevation_mean_deg=(s.get('elevation_deg') or {}).get('mean'),
+                   jupiter_elevation_deg=rec['jupiter_elevation_deg'])
         rows.append(row)
     return rows
 
@@ -2617,6 +2881,12 @@ def night_row(rec, record_name):
         row.update({k: c.get(k) for k in NIGHT_COLUMNS if k in c and k != 'reasons'})
     if m40:
         row.update({_a40(k): c40.get(k) for k in A40_NIGHT_KEYS})
+    h, x = rec['headline'], rec['low_band_excess']
+    row.update({'headline_' + k: h.get(k) for k in ['status', 'fit', 'sources'] + HEADLINE_VALUES})
+    row.update({'headline_' + k: json.dumps(h[k]) if h.get(k) else ''
+                for k in ('subbands', 'subbands_left_out', 'data_problem_subbands', 'reasons')})
+    row.update({'low_band_excess_' + k: x.get(k) for k in ['source', 'source_elevation_deg'] + LOW_BAND_KEYS})
+    row.update(jupiter_elevation_deg=rec['jupiter_elevation_deg'])
     return row
 
 
@@ -2671,7 +2941,9 @@ _INK, _MUTED = '#0b0b0b', '#52514e'
 
 
 def plot_hour(rec, path):
-    """Color diagnostic, one row per source: (a) D(r) at 60 MHz (slant) from the joint fit with the fitted power law and floor;
+    """Color diagnostic, one row per source, the headline in the title and the fit over all subbands in its second line: (a) D(r)
+    at 60 MHz (slant) from the joint fit above 40 MHz (without the highest subbands where these are below the noise floor)
+    with the fitted power law and floor, and the points of the joint fit over all subbands in gray;
     (b) each subband's own D(r), scaled by (nu/60 MHz)^2, colored by frequency; (c) D / r^beta against position angle for
     baselines of 0.6-2.4 km with the fitted psi (the field direction is not drawn: FIELD_ANGLE_REASON)."""
     import matplotlib
@@ -2681,33 +2953,45 @@ def plot_hour(rec, path):
     n = max(len(srcs), 1)
     fig, axes = plt.subplots(n, 3, figsize=(15, 3.6 * n + 0.8), squeeze=False)
     fig.patch.set_facecolor('#fcfcfb')
-    title = (f'Diffractive scale, LST {rec["lst"]} {rec["date"]} ({rec["utc_start"][:16]} to {rec["utc_end"][11:16]} UTC): '
-             f'{rec["status"]}')
+    def values(c):
+        return (f'combined vertical D(1 km, 60 MHz) = {c["D1km_60MHz_vertical_rad2"]:.2e} rad$^2$, '
+                f'r$_{{diff}}$(60 MHz) = {c.get("r_diff_60MHz_m", float("nan")) / 1e3:.1f} km, beta = {c.get("beta", float("nan")):.2f}')
+    h = rec['headline']
+    title = (f'Diffractive scale, LST {rec["lst"]} {rec["date"]} ({rec["utc_start"][:16]} to {rec["utc_end"][11:16]} UTC), above '
+             f'40 MHz: {headline_text(rec)}')
+    title = '\n'.join(textwrap.wrap(title, 170))
+    if h['fit']:
+        title += '\n' + values(h)
     c = rec.get('combined', {})
-    if c.get('n_sources'):
-        title += (f'; combined vertical D(1 km, 60 MHz) = {c["D1km_60MHz_vertical_rad2"]:.2e} rad$^2$, '
-                  f'r$_{{diff}}$(60 MHz) = {c.get("r_diff_60MHz_m", float("nan")) / 1e3:.1f} km, beta = {c.get("beta", float("nan")):.2f}')
-    fig.suptitle(title, fontsize=11, color=_INK)
+    title += f'\nall subbands: {rec["status"]}' + ('; ' + values(c) if c.get('n_sources') else '')
+    fig.suptitle(title, fontsize=11, color=_INK, y=1 - 0.08 / fig.get_figheight(), va='top')
     for row, s in enumerate(srcs):
         ax0, ax1, ax2 = axes[row]
         for ax in (ax0, ax1, ax2):
             ax.set_facecolor('#fcfcfb')
             ax.grid(True, which='both', color='#e4e3df', linewidth=0.6)
             ax.tick_params(colors=_MUTED, labelsize=8)
-        status = 'admitted' if s.get('admitted') else 'not admitted: ' + '; '.join(s.get('reasons', []))
+        hs = _above_40mhz_entry(s)
+        status = ('admitted' + (f', without {", ".join(hs["subbands_left_out"])}' if hs.get('subbands_left_out') else '')
+                  if hs['admitted'] else 'not admitted above 40 MHz: ' + '; '.join(hs['reasons']))
         status = textwrap.shorten(status, 230, placeholder=' ...')
         status = '\n'.join(textwrap.wrap(status, 66))         # stays within the left panel's width
-        cv = s.get('curve_60MHz', [])
+        cv, cv_all = hs.get('curve_60MHz', []), s.get('curve_60MHz', [])
+        if cv_all:
+            ax0.plot([b['r_med'] for b in cv_all], [b['D'] for b in cv_all], 'o', ms=4, mfc='none', color=_MUTED,
+                     label='measured, all subbands')
         if cv:
             r = np.array([b['r_med'] for b in cv])
             d = np.array([b['D'] for b in cv])
             e = np.array([b['D_err'] for b in cv])
-            ax0.errorbar(r, d, yerr=e, fmt='o', ms=4, color=_SERIES[0], elinewidth=1, label='measured (bin median)')
-            if s.get('beta') is not None and 'r_diff_60MHz_slant_m' in s:
+            ax0.errorbar(r, d, yerr=e, fmt='o', ms=4, color=_SERIES[0], elinewidth=1,
+                         label=f'measured (bin median), {len(hs["subbands"])} subbands above 40 MHz')
+            if hs.get('beta') is not None and 'r_diff_60MHz_slant_m' in hs:
                 rr = np.logspace(np.log10(BIN_MIN_M), np.log10(BIN_MAX_M), 100)
-                ax0.plot(rr, (rr / s['r_diff_60MHz_slant_m']) ** s['beta'] + s['noise_floor_60MHz_rad2'], color=_SERIES[1],
-                         lw=2, label=f'fit: beta {s["beta"]:.2f}, r_diff {s["r_diff_60MHz_slant_m"] / 1e3:.1f} km (slant)')
-                ax0.axhline(s['noise_floor_60MHz_rad2'], color=_SERIES[2], lw=1.5, ls='--', label='fitted floor N')
+                ax0.plot(rr, (rr / hs['r_diff_60MHz_slant_m']) ** hs['beta'] + hs['noise_floor_60MHz_rad2'], color=_SERIES[1],
+                         lw=2, label=f'fit: beta {hs["beta"]:.2f}, r_diff {hs["r_diff_60MHz_slant_m"] / 1e3:.1f} km (slant)')
+                ax0.axhline(hs['noise_floor_60MHz_rad2'], color=_SERIES[2], lw=1.5, ls='--', label='fitted floor N')
+        if cv or cv_all:
             ax0.set_xscale('log')
             ax0.set_yscale('log')
             ax0.legend(fontsize=7, loc='upper left')
@@ -2867,10 +3151,10 @@ def run(folders, out_dir, positions_file=None, decisions=None, no_exclusions=Fal
                                  third_order, block_instrument_terms, bad, wi)
             inputs_by_night.setdefault(date, []).append(wi)
             row = night_row(rec, os.path.basename(dsts['record']))
-            log(f'hour {lst} {date}: {rec["status"]} ({time.time() - t0:.0f} s)')
+            log(f'hour {lst} {date}: {headline_text(rec)}; all subbands: {rec["status"]} ({time.time() - t0:.0f} s)')
         except DiffScaleRefusal as e:
             refused += 1
-            row = dict(date=date, lst=lst, status='refused', refusal=str(e), reasons=str(e), refused_subbands=json.dumps(bad))
+            row = dict(date=date, lst=lst, status='refused', headline_status='refused', refusal=str(e), reasons=str(e), refused_subbands=json.dumps(bad))
             refused_by_night.setdefault(date, []).append({'lst': lst, 'reason': str(e)})
             log(f'REFUSED hour {lst} {date} (nothing of it written by this run): {e}')
         rows_by_night.setdefault(date, []).append(row)
@@ -2924,10 +3208,11 @@ def refit(folders, out_dir, positions_file=None, decisions=None, no_exclusions=F
                                  block_instrument_terms, window_input=wi)
             inputs_by_night.setdefault(date, []).append(wi)
             row = night_row(rec, os.path.basename(dsts['record']))
-            log(f'hour {lst} {date}: {rec["status"]} from {len(fl)} reduced subbands ({time.time() - t0:.0f} s)')
+            log(f'hour {lst} {date}: {headline_text(rec)}; all subbands: {rec["status"]}; from {len(fl)} reduced subbands '
+                f'({time.time() - t0:.0f} s)')
         except DiffScaleRefusal as e:
             refused += 1
-            row = dict(date=date, lst=lst, status='refused', refusal=str(e), reasons=str(e))
+            row = dict(date=date, lst=lst, status='refused', headline_status='refused', refusal=str(e), reasons=str(e))
             refused_by_night.setdefault(date, []).append({'lst': lst, 'reason': str(e)})
             log(f'REFUSED hour {lst} {date} (nothing of it written by this run): {e}')
         rows_by_night.setdefault(date, []).append(row)
@@ -3126,7 +3411,11 @@ def main(argv=None):
             rec, dsts = fit_hour(a.inputs, a.out, a.positions, a.decisions, a.no_exclusions, not a.no_plot,
                                  third_order=a.third_order, block_instrument_terms=a.block_instrument_terms)
             c = rec['combined']
-            print(json.dumps({'status': rec['status'], 'products': dsts, 'n_sources': c.get('n_sources'),
+            h = rec['headline']                    # quoted first; the other values are the fit over all subbands
+            print(json.dumps({'headline': {k: h.get(k) for k in (
+                                  'status', 'fit', 'sources', 'subbands', 'subbands_left_out', 'D1km_60MHz_vertical_rad2',
+                                  'r_diff_60MHz_m', 'beta')},
+                              'status': rec['status'], 'products': dsts, 'n_sources': c.get('n_sources'),
                               'D1km_60MHz_vertical_rad2': c.get('D1km_60MHz_vertical_rad2'),
                               'r_diff_60MHz_m': c.get('r_diff_60MHz_m'), 'beta': c.get('beta')}, default=_json_default))
             return 0

@@ -57,6 +57,14 @@ PINNED = {
     "diffractive_scale.JACKKNIFE_WIDENING_RDIFF_60MHZ": 1.13,
     "diffractive_scale.JACKKNIFE_WIDENING_RDIFF_150MHZ": 1.13,
     "diffractive_scale.WINDOW_HOURS": 6,
+    # Gregg's approval of 2026-12-22 (plan/designs/PEEL_QA_IN_V2_DESIGN_20261217.md 3.1, 3.3, 3.4): the headline fit's lowest
+    # frequency; the fewest subbands of a censored hour's refit (the calibration's result,
+    # tests/fixtures/diffractive_scale_censored_calibration.json); the low-band excess ratio's baseline and subbands
+    "diffractive_scale.SECOND_FIT_ABOVE_HZ": 40.0e6,
+    "diffractive_scale.CENSORED_MIN_SUBBANDS": 3,
+    "diffractive_scale.LOW_BAND_EXCESS_AT_M": 100.0,
+    "diffractive_scale.LOW_BAND_EXCESS_LOW": ("18MHz", "23MHz", "27MHz", "32MHz"),
+    "diffractive_scale.LOW_BAND_EXCESS_REFERENCE": ("36MHz", "41MHz", "46MHz", "50MHz"),
 }
 # The known-bad list, list_version 2 (Gregg 2026-12-16, R-GREGG-20261216-PEEL-FLAG-TIER1-AC-HOT-BASELINES-AND-ADJACENT-ARX-
 # LINES-KNOWN-BAD-LIST-V2: "Flag the tier 1 hot baselines and the adjacent ARX lines. It's good practice."; flagged early,
