@@ -454,6 +454,8 @@ def make_admission_copy(cell, night, root):
     BS.write(dst, BS.compute(dst, lst, sc, co, CFG, 'stage'))   # the population without the night
     bad = BS.recheck(os.path.join(dst, 'coadd_final', BS.FILE), co)
     assert not bad, bad                                          # the copy is one consistent build
+    from provisional_fixture import identify_copy
+    identify_copy(dst)                                           # and its provisional masters are that build's
     names = [re.match(A.SCIENCE_DIR, os.path.basename(x)) for x in glob.glob(f'{co.PHASE2_ROOT}/{lst}/{night}/Science_*')]
     first = min(calendar.timegm(time.strptime(m.group(1) + m.group(2), '%Y%m%d%H%M%S')) for m in names if m)
     t = first - 86400

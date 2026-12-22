@@ -45,6 +45,7 @@ import sys
 import time
 
 from exopipe.phase3.core import placement
+from exopipe.phase3.lib.search import attempt_files as AF
 from exopipe.phase3.lib.search import attempts as _ATTS
 
 TIER = 'deep'
@@ -289,8 +290,8 @@ def perhour_done(item, out, label):
       - its last record under this --out is the per-hour deep search's own 'done' (a run holding the per-hour key);
       - the current published attempt of (cell, Stokes) (resolve_published) holds image rows of every night of the unit - the
         night is in the attempt by content, not by the record alone.
-    Without this a rerun appends every finished unit's night again, and preflight refuses each one ("already searched"),
-    writing a refused record over its done one. A unit the hour refused or failed, or never reached, has no done record and
+    Without this a rerun would run every finished unit again and preflight would refuse each one ("already searched"; the done
+    record stays, but the step ends refused). A unit the hour refused or failed, or never reached, has no done record and
     runs; a done record whose nights are not in the published attempt runs too (and is judged by preflight as any unit). A
     narrowed redo (perhour_redo) applies it as well: a finished unit of a redone cell stands instead of reaching the redo gate,
     whose refusal would write over its done record (#249 review). It does not judge exclusions again: a night excluded after
@@ -315,6 +316,26 @@ def perhour_done(item, out, label):
     return (f'done by the hour\'s own deep search {rec.get("run_id")}; the published attempt {os.path.basename(cur)} '
             f'({which}) holds image rows of {", ".join(item.dates)} - a rerun of the hour\'s chain step does not append them '
             f'again')
+
+
+def pruned_stands(item, out, label):
+    """--resume of an append whose attempt has lost its image files since (attempts.pruned: PRUNED.json, or the one-off removal of
+    2026-12-22 without it): the reason it stands as skipped-valid, else None. Its recorded outputs are gone by rule, so
+    resume_check would find it invalid and run it again; preflight would refuse the run ("already searched") and write a refused
+    record over the done one. It stands when its last record is 'done' and the current published attempt holds image rows of
+    every night of the unit (as perhour_done). None for any other unit: resume_check judges it."""
+    from exopipe.phase3.core import record as R
+    if item.mode != 'incremental' or not item.dates:
+        return None
+    rec = R.load_record(out, 'search', item.name)
+    own = ((rec or {}).get('meta') or {}).get('attempt')
+    if not own or rec.get('status') != 'done' or not os.path.isdir(own) or not _ATTS.pruned(own):
+        return None
+    cur = resolve_published(item.cell, item.stokes, out)
+    if not cur or _ATTS.pruned(cur) or not set(item.dates) <= {r.get('date') for r in _image_rows(cur, label, item.stokes)}:
+        return None
+    return (f'{_ATTS.pruned_words(own)}; done by {rec.get("run_id")}, and the published attempt {os.path.basename(cur)} holds '
+            f'image rows of {", ".join(item.dates)}')
 
 
 def stand(run, item, why, ctx):
@@ -420,8 +441,8 @@ def rebase_chain(cell, stokes, reg_out, label):
             raise Refusal(f'{cell} {stokes}: the register {reg} lists {tag}, which is not at {d} - the chain cannot be read '
                           f'(a missing step would merge two appends into one)')
         atts.append(d)
-    cur = atts[-1]
-    try:
+    cur = atts[-1]                                # the chain's attempts are read for their nights and records only, which stay in
+    try:                                          # an attempt whose image files were removed (attempt_files.prune)
         rules = RR.attempt_rules(cur)
         if rules['rules'] != 'adopted':
             raise Refusal(f'{cur}: searched under {rules["rules"]!r}, not an append chain on an adopted base - nothing a '
@@ -437,6 +458,8 @@ def rebase_chain(cell, stokes, reg_out, label):
     if os.path.realpath(ov) != os.path.realpath(ad['overlay']) or RR.file_sha1(os.path.join(ov, RR.ADOPTION_RECORD)) != sha:
         raise Refusal(f'{cell} {stokes}: {os.path.basename(cur)} carries an adoption.json that is not its overlay\'s ({ov}) '
                       f'byte for byte - REFUSING (the chain was not laid from this overlay)')
+    if _ATTS.pruned(base):                        # the first step appends onto it
+        raise Refusal(f'{cell} {stokes}: the adopted base: {_ATTS.pruned_words(base)} - REFUSING')
     have = _nights(base, label, stokes)
     adopted = set((ad.get('adopted_nights') or {}).get(stokes) or ())
     if not have <= adopted:                      # (an adopted night may have no image row: 08h 50MHz I 2024-12-27, 2026-12-19)
@@ -1334,7 +1357,7 @@ def preflight(item, ctx, u=None, fix=False, resume_probe=False):
     resume_probe=True (the --resume identity check): an incremental unit's base attempt is not re-resolved (after a publish
     the newest register row is the unit's own attempt) - its record's own base inputs are re-fingerprinted instead."""
     from exopipe.phase3.core import exclusions
-    from exopipe.phase3.core.record import NoInput, Refusal
+    from exopipe.phase3.core.record import NoInput, RefusedUntouched, Refusal
     c = _cfg()
     si = c.search_inputs
     f = {'notes': [], 'gates': []}
@@ -1358,6 +1381,8 @@ def preflight(item, ctx, u=None, fix=False, resume_probe=False):
         m = _ATT_RE.match(os.path.basename(att.rstrip('/')))
         if not m or (m['cell'], m['s']) != (item.cell, item.stokes):
             raise Refusal(f'{att} is not an attempt of {item.cell} Stokes {item.stokes}')
+        if _ATTS.pruned(att):                         # the fit reads the frame of every catalogue row
+            raise Refusal(f'{item.name}: {_ATTS.pruned_words(att)} - a replay fits and verifies on those files: REFUSING')
         runs = sorted(glob.glob(os.path.join(att, 'transients', 'Run_*')))
         if not runs:
             raise Refusal(f'{att}: no transients/Run_<label>/ (not a search attempt)')
@@ -1441,6 +1466,9 @@ def preflight(item, ctx, u=None, fix=False, resume_probe=False):
         if b:
             if not glob.glob(os.path.join(b, 'transients', f'Run_{ctx["label"]}')):
                 raise Refusal(f'{b}: no transients/Run_{ctx["label"]}/ to append to (label mismatch: --run {ctx["label"]})')
+            if _ATTS.pruned(b):                       # an append publishes every image file of its base again
+                raise Refusal(f'{item.cell} {item.stokes}: {_ATTS.pruned_words(b)} - an append to it would publish an attempt '
+                              f'without them: REFUSING')
             why = base_superseded_refusal(b, item, ctx, f)
             if why:
                 raise Refusal(why)
@@ -1453,7 +1481,9 @@ def preflight(item, ctx, u=None, fix=False, resume_probe=False):
             dup = sorted(set(live) & searched)
             readm = sorted((set(live) & generation_nights(base, m_i)) - searched)
             if dup or readm:
-                raise Refusal(f'{item.cell} {item.stokes}: ' + '; '.join(
+                # every night the unit names is searched and admitted: a done record of it is still true, and stays
+                kind = RefusedUntouched if set(dup) == set(item.dates) else Refusal
+                raise kind(f'{item.cell} {item.stokes}: ' + '; '.join(
                     ([f'{", ".join(dup)} already searched in {os.path.basename(b)} (an append would duplicate its rows)']
                      if dup else [])
                     + ([f'{", ".join(readm)} in the master\'s generation record: a re-admitted epoch is searched by a full '
@@ -1758,7 +1788,12 @@ def stage_detect(u, item, ctx, f):
                 raise Refusal(f'{item.cell} {item.stokes}: the archived attempt {f["base_attempt"]} differs from its adoption '
                               f'({ov}) on {len(bad)} record file(s): ' + '; '.join(bad[:3]) + ' - REFUSING')
         shutil.copytree(f['base_attempt'], attempt, symlinks=True,
-                        ignore=shutil.ignore_patterns('fit_positions*', 'verify_report*', '*.lock'))
+                        ignore=shutil.ignore_patterns('fit_positions*', 'verify_report*', '*.lock', AF.LINKS_RECORD))
+        # the publish links the image files carried over from the base instead of copying them back (attempt_files): only from
+        # an attempt beside the one to be published, never from an archived one (the first append on an adoption), never in a rebase
+        if item.rebase is None and not ov and os.path.realpath(os.path.dirname(f['base_attempt'].rstrip('/'))) == \
+                os.path.realpath(os.path.join(ctx['out'], 'attempts')):
+            f['carried'] = AF.carried(f['base_attempt'].rstrip('/'), attempt, label, item.stokes)
         links = append_links(attempt, label, item)
         if links:                                 # a write there would go through the link, into the base (the archive)
             raise Refusal(f'{item.cell} {item.stokes}: {len(links)} path(s) of the staged copy {attempt} that the search writes '
@@ -2166,15 +2201,15 @@ def stage_verify(u, item, ctx, f, outs, sides, raise_on_fail=True):
     return results
 
 
-def _copy_into(src, dst):
+def _copy_into(src, dst, place_link=None):
     """A directory: core/placement.copy_tree into a new ``dst`` - every file copied and checked against its source (size,
     md5) before it is placed, every new directory by its parent's rule (never copytree's copy2 mode and ACL); a failure
     removes the partial tree and refuses. A file: core/placement.copy - copied to a temporary file beside ``dst``, checked,
     then placed with the replaced file's group, mode and ACL or the directory's rule for a new one (never src's). Both keep
     src's file times as copy2 gave them; a copy that differs (CopyNotVerified) or a placement refusal (PlacementRefusal)
-    leaves no temporary file."""
+    leaves no temporary file. ``place_link``: copy_tree's (a directory only)."""
     if os.path.isdir(src):
-        placement.copy_tree(src, dst, times=True)
+        placement.copy_tree(src, dst, times=True, place_link=place_link)
     else:
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         placement.sweep([dst])              # a killed earlier copy's temporary file (not modified for an hour)
@@ -2202,6 +2237,7 @@ def stage_publish(u, item, ctx, f, sides=()):
         shutil.rmtree(dest + '.part')           # cell lock): this unit's own scratch
         u.note(f'publish: a killed earlier run\'s unpublished {dest}.part removed before the copy')
     os.makedirs(dest + '.part')
+    links = AF.Links(att, dest + '.part', f['carried']) if f.get('carried') else None
     from exopipe.phase3.lib.search import removal_rules as RR
     names = [f'Run_{label}', 'transients', f'{item.cell}.log', f'{item.cell}.base.log', f'{item.cell}.inc.log',
              'fit_positions.csv', 'fit_positions_summary.json', f'pbcorr_missing_{item.lst}_{item.scope}.csv',
@@ -2211,12 +2247,19 @@ def stage_publish(u, item, ctx, f, sides=()):
     try:
         for n in names:
             if os.path.exists(os.path.join(att, n)):
-                _copy_into(os.path.join(att, n), os.path.join(dest + '.part', n))
+                _copy_into(os.path.join(att, n), os.path.join(dest + '.part', n), place_link=links and links.place)
                 done.append(n)
-    except placement.PlacementRefusal as e:    # nothing published: the partial copy (this call's own directory) goes
+        if links is not None:                   # the record of the linked files, and its content test before the publish
+            ok, _n, why = AF.links_test(links.write(os.path.basename(dest)), base=f['carried']['base'], publishing=True)
+    except (placement.PlacementRefusal, OSError) as e:    # nothing published: the partial copy (this call's own directory) goes
         shutil.rmtree(dest + '.part', ignore_errors=True)
         raise placement.PlacementRefusal(f'{e} - the attempt is not published: {dest}.part (with {done or "nothing"} copied '
                                          f'before it) removed') from e
+    if links is not None:
+        f['links'] = links.summary()
+        if not ok:
+            shutil.rmtree(dest + '.part', ignore_errors=True)
+            raise Refusal(f'{AF.LINKS_RECORD}: {why} - the attempt is not published: {dest}.part removed')
     placed = []
     try:                                        # the side products, before the attempt is published
         for p, final in sides:
@@ -2292,6 +2335,8 @@ def run_unit(u, item, stages, ctx):
     u.meta.update(mode=item.mode, notes_preflight=f['notes'], gates=[list(g) for g in f['gates']])
     for n in f['notes']:
         u.note(n)
+    if f.get('base_attempt'):
+        u.meta['base_attempt'] = f['base_attempt']
     if ctx['dry_run'] or stages == ['preflight']:
         print_plan(item, f, stages, ctx)
         return f
@@ -2378,6 +2423,9 @@ def after_detect(u, item, ctx, f, stages):
         pairs = [(p, os.path.join(dest, os.path.relpath(p, f['attempt'])), cls, dict(tctx, attempt=dest)
                   if cls == 'detection_positions' else tctx) for p, cls, tctx in outs] + side_pairs
         record_outputs(u, pairs, verified)
+        if f.get('links'):                      # the published attempt's own record, tested where it is now
+            u.meta['links'] = f['links']
+            u.add_output(os.path.join(dest, AF.LINKS_RECORD), 'attempt_links', base=f['carried']['base'])
         reg = register_row(ctx['out'], item, f['att_tag'], dest=dest)
         u.meta.update(attempt=dest, register=reg)
         ctx.setdefault('published', {}).setdefault(item.cell, set()).add(item.stokes)
@@ -2387,6 +2435,51 @@ def after_detect(u, item, ctx, f, stages):
         u.meta['attempt'] = f['attempt']
         u.note('not published (publish not among the stages): outputs recorded in node-local scratch')
     return f
+
+
+def prune_superseded(u, item, ctx):
+    """After an append: every attempt of the chain older than the rollback loses its image files (attempt_files.prune;
+    search_run.PRUNE_SUPERSEDED, PRUNE_HOLD_FILE). ``u``: the append's unit, ENDED - its record is on disk before the first file
+    goes, so a run stopped during the removal leaves a done append, which its rerun lets stand, and the next append finishes
+    the removal. Only after an append that is done with every content test passed, never in a rebase or a full search. Under
+    the cell lock, taken anew: while another search of the cell holds it nothing is removed. What it did, or why not, is printed
+    and added to the unit's record (meta.pruned); it never fails the append."""
+    c = _cfg()
+    dest, reg = u.meta.get('attempt'), u.meta.get('register')
+    if not reg or item.mode != 'incremental' or item.rebase is not None or not c.search_run.PRUNE_SUPERSEDED:
+        return
+    label = ctx['label']
+    try:
+        if u.status != 'done' or u.failed_tests():
+            done = [dict(attempt=None, pruned=False, why=f'this append ended {u.status}'
+                         + (', a content test failed' if u.failed_tests() else '') + ': nothing removed')]
+        else:
+            with cell_lock(ctx, item, wait=False) as held:
+                done = AF.prune(ctx['out'], reg, label, item.cell, item.stokes, os.path.basename(dest), item.lst,
+                                os.path.join(c.paths.OPS_ROOT, c.search_run.PRUNE_HOLD_FILE),
+                                lambda a: _nights(a, label, item.stokes), by=u.run.run_id) if held else \
+                    [dict(attempt=None, pruned=False, why='another search of the cell runs: left to the next append')]
+        u.meta['pruned'] = done
+        for r in done:
+            print(f'{item.name}: ' + (f'PRUNED {r["attempt"]}: {r["files"]} image files in {r["folders"]} directories '
+                                      f'removed in {r["seconds"]} s' if r['pruned'] else
+                                      f'NOT PRUNED {r["attempt"] or ""}: {r["why"]}'), flush=True)
+        if done:
+            _add_to_record(u, pruned=done)
+    except Exception as e:          # noqa: BLE001 - the append is published, registered and recorded: it stands
+        print(f'{item.name}: the removal of superseded image files, or its entry in the record, failed '
+              f'({type(e).__name__}: {e}); the append stands', flush=True)
+
+
+def _add_to_record(u, **meta):
+    """Add ``meta`` to the record on disk of the ended unit ``u``, which this run wrote: every other field as it is. Raises, the
+    record as it was, when the record there is not this run's or cannot be written."""
+    from exopipe.phase3.core import record
+    p = record.record_path(u.run.out_root, u.run.step, u.name)
+    rec = record.load_record(u.run.out_root, u.run.step, u.name)
+    if (rec or {}).get('run_id') != u.run.run_id:
+        raise RuntimeError(f'{p} is not the record this run wrote')
+    record.atomic_write_json(p, dict(rec, meta=dict(rec['meta'], **meta)), durable=True, place=False)
 
 
 def hygiene(ctx, cell):
@@ -2583,6 +2676,12 @@ def run_cell(run, ctx, cell_items, stages, roots_mode, report=None):
             report(stand(run, it, _done, ctx))
             _cell_end(it)
             continue
+        _gone = pruned_stands(it, out, ctx['label']) if run.resume and not run.fresh else None
+        if _gone:
+            print(f'resume {it.name}: skipped ({_gone})', flush=True)
+            report(stand(run, it, _gone, ctx))
+            _cell_end(it)
+            continue
         if run.resume and not run.fresh and it.mode not in ('replay', 'rebase'):
             try:
                 pf = preflight(it, ctx, fix=False, resume_probe=True)
@@ -2618,6 +2717,8 @@ def run_cell(run, ctx, cell_items, stages, roots_mode, report=None):
             print(f'REFUSED {it.name}: {u.reason}', flush=True)
         elif u.status in ('error', 'no-input'):
             print(f'{u.status.upper()} {it.name}: {u.reason[:300]}', flush=True)
+        if u.meta.get('register'):                 # published: the removal, after the unit's record is on disk
+            prune_superseded(u, it, ctx)
         _cell_end(it)
     return refused
 
@@ -3129,7 +3230,7 @@ def gate_backfill(args, run, out):
             if not att:
                 raise NoInput(f'{it.cell} {it.stokes}: no published attempt')
             cd = os.path.join(roots.get(it.cell, c.paths.COADD_SB_ROOT), it.cell)
-            adm = set(ADS.nights(cd, it.scope, 'deep')[0])
+            adm = ADS.nights(cd, it.scope, 'deep')[0]        # {night: its admissions.csv row}
             r, rep = GP.backfill_attempt(att, it.cell, it.stokes, cd, factor, mn,
                                          lambda d, _cd=cd, _it=it: WBA.beam_area(_cd, _it.scope, _it.lst, d), adm,
                                          lambda d, _it=it: excl.is_excluded(_it.lst, _it.scope, d))
@@ -3247,7 +3348,7 @@ def adopt_stage(args, run, out):
             if not write and os.path.lexists(os.path.join(root, name)):
                 u.note(f'an adoption overlay exists at {os.path.join(root, name)} (report only: not compared)')
             cd = os.path.join(roots.get(it.cell, c.paths.COADD_SB_ROOT), it.cell)
-            adm = set(ADS.nights(cd, it.scope, 'deep')[0])
+            adm = ADS.nights(cd, it.scope, 'deep')[0]        # {night: its admissions.csv row}
             try:
                 files, rep = AD.reconstruct(att, it.cell, it.stokes, cd, adm,
                                             lambda d, _it=it: excl.is_excluded(_it.lst, _it.scope, d),
@@ -3307,23 +3408,27 @@ def adopt_stage(args, run, out):
 
 
 @contextlib.contextmanager
-def cell_lock(ctx, item):
+def cell_lock(ctx, item, wait=True):
     """One search of a cell at a time on this work root: the flow cache of a cell is never dropped, counted or written while
     another search of the cell runs (p3s5_search_fleet.sh:94,169 wait for any run_deep_cell of the cell; p3s4_incremental_
     fleet.sh:58; dc7910b). An exclusive flock on <flow root>/.<cell>.search.lock, held for the whole unit; a second unit waits.
-    Plans (--dry-run) and read-only replays take no lock."""
+    Plans (--dry-run) and read-only replays take no lock. Yields True; with ``wait`` False, False (no lock held) when another
+    search holds it."""
     if ctx['dry_run'] or item.mode == 'replay':
-        yield
+        yield True
         return
     p = os.path.join(ctx['flow_root'], f'.{item.cell}.search.lock')
     with open(p, 'a') as fh:
         try:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            if not wait:
+                yield False
+                return
             print(f'{item.name}: another search of {item.cell} holds {p} - waiting for it to finish', flush=True)
             fcntl.flock(fh, fcntl.LOCK_EX)
         try:
-            yield
+            yield True
         finally:
             fcntl.flock(fh, fcntl.LOCK_UN)
 

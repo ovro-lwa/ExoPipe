@@ -590,7 +590,7 @@ def removals_describe(U, label):
     cur, W = versions.served(U), versions.work_path(U)
     try:
         ent = SR.entries(_C())
-        approved = SR.approvals(ent, label)
+        approved, rules = SR.approvals(ent, label), SR.causes(ent, label, SR.reason_checked(_C()))
         st = SR.served_state(U, cur.run if cur else None)
         if st is None:
             return [f'  served removals: not compared ({U} does not exist: a first publish)']
@@ -598,7 +598,7 @@ def removals_describe(U, label):
             return [f'  served removals: not compared (no work directory {W})']
         new = SR.read_state(W, derive=True)
         res = SR.assess(st, new, approved)
-        bad = SR.reason_failures(res, approved, new, W, SR.reason_checked(_C()))
+        bad = SR.reason_failures(res, approved, new, W, rules)
     except Refusal as e:
         return [f'  served removals: WOULD REFUSE THE SWITCH - {e}']
     if bad:

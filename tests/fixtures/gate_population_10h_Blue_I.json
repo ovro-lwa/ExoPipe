@@ -1,0 +1,49 @@
+{
+ "about": "The records the beam gate's backfill reads of one deep attempt, for tests/test_search_gate_population.py: the attempt's refusal rows, the nights of its image ledger and of its archived residual frames, and per night with a Stokes I subtracted product its fitted-beam area (deg^2), the last change of the product (the later of mtime and ctime, UTC) and whether data_decisions excludes it; the nights admitted into the installed Master with the time of the admission. Copied 2026-12-22.",
+ "attempt": "/lustre/gh/main/phase3_collect/p3s5_collect_lwacalim09/attempts/10h_Blue_I_20261112T034107",
+ "cell": "10h_Blue",
+ "stokes": "I",
+ "run": "Run_P3S5",
+ "refusals": {
+  "beam": [["10h", "Blue", "2024-12-24", "4.35", "1.5", "20261112T034147"], ["10h", "Blue", "2025-04-22", "1.63", "1.5", "20261112T034147"]],
+  "sanity_I": [["10h", "Blue", "2024-12-24", "366.6", "105.1", "20261112T034147"]],
+  "searchtier": [["10h", "Blue", "2024-12-24", "I", "282.0", "109.8", "ratio2xmedian", "20261112T034147"], ["10h", "Blue", "2025-04-22", "I", "130.7", "109.8", "ratio2xmedian", "20261112T034147"], ["10h", "Blue", "2024-12-24", "V", "48.4", "42.0", "ratio2xmedian", "20261112T034147"]]
+ },
+ "searched": ["2024-12-18", "2024-12-19", "2024-12-20", "2024-12-21", "2024-12-22", "2024-12-23", "2024-12-27", "2024-12-28", "2024-12-29", "2024-12-31", "2025-01-02", "2025-01-03", "2025-01-05", "2025-01-07", "2025-01-08", "2025-01-09", "2025-01-10", "2025-01-11", "2025-03-09", "2025-04-06", "2025-04-07", "2025-04-08", "2025-04-09", "2025-04-10", "2025-04-14", "2025-04-21", "2025-05-05"],
+ "residuals": ["2024-12-18", "2024-12-19", "2024-12-20", "2024-12-21", "2024-12-22", "2024-12-23", "2024-12-27", "2024-12-28", "2024-12-29", "2024-12-31", "2025-01-02", "2025-01-03", "2025-01-05", "2025-01-07", "2025-01-08", "2025-01-09", "2025-01-10", "2025-01-11", "2025-03-09", "2025-04-06", "2025-04-07", "2025-04-08", "2025-04-09", "2025-04-10", "2025-04-14", "2025-04-21", "2025-05-05"],
+ "products": {
+  "2024-12-18": {"beam_area": 0.010881528529187728, "changed": "20261002T075537", "excluded": false},
+  "2024-12-19": {"beam_area": 0.011098053983727171, "changed": "20261002T075553", "excluded": false},
+  "2024-12-20": {"beam_area": 0.010545773559979137, "changed": "20261002T075608", "excluded": false},
+  "2024-12-21": {"beam_area": 0.00990175224481908, "changed": "20261002T075619", "excluded": false},
+  "2024-12-22": {"beam_area": 0.009339124158510187, "changed": "20261002T075638", "excluded": false},
+  "2024-12-23": {"beam_area": 0.009451330477814995, "changed": "20261002T075646", "excluded": false},
+  "2024-12-24": {"beam_area": 0.04273425080868905, "changed": "20261002T075652", "excluded": false},
+  "2024-12-27": {"beam_area": 0.009370211041187496, "changed": "20261002T075711", "excluded": false},
+  "2024-12-28": {"beam_area": 0.009545216339513702, "changed": "20261002T075725", "excluded": false},
+  "2024-12-29": {"beam_area": 0.009335500763516755, "changed": "20261002T075739", "excluded": false},
+  "2024-12-31": {"beam_area": 0.012992657303470023, "changed": "20261002T075749", "excluded": false},
+  "2025-01-02": {"beam_area": 0.009304744016195037, "changed": "20261002T075808", "excluded": false},
+  "2025-01-03": {"beam_area": 0.009681438656867256, "changed": "20261002T075816", "excluded": false},
+  "2025-01-05": {"beam_area": 0.009147849387788053, "changed": "20261002T075832", "excluded": false},
+  "2025-01-07": {"beam_area": 0.010160159101457485, "changed": "20261002T075846", "excluded": false},
+  "2025-01-08": {"beam_area": 0.009815949528208577, "changed": "20261002T075905", "excluded": false},
+  "2025-01-09": {"beam_area": 0.009477370665221672, "changed": "20261002T075913", "excluded": false},
+  "2025-01-10": {"beam_area": 0.01014608916814249, "changed": "20261002T075923", "excluded": false},
+  "2025-01-11": {"beam_area": 0.010052458536916808, "changed": "20261002T075930", "excluded": false},
+  "2025-03-09": {"beam_area": 0.010412303409148728, "changed": "20261002T075938", "excluded": false},
+  "2025-04-06": {"beam_area": 0.009582184101380547, "changed": "20261002T075946", "excluded": false},
+  "2025-04-07": {"beam_area": 0.009300666594671464, "changed": "20261002T075956", "excluded": false},
+  "2025-04-08": {"beam_area": 0.009555320003661473, "changed": "20261002T080008", "excluded": false},
+  "2025-04-09": {"beam_area": 0.012976889176709498, "changed": "20261002T080018", "excluded": false},
+  "2025-04-10": {"beam_area": 0.009807762241101086, "changed": "20261002T080025", "excluded": false},
+  "2025-04-14": {"beam_area": 0.01049407047237565, "changed": "20261002T080030", "excluded": false},
+  "2025-04-21": {"beam_area": 0.009895660449215223, "changed": "20261002T080045", "excluded": false},
+  "2025-04-22": {"beam_area": 0.01601424013489313, "changed": "20261002T080105", "excluded": false},
+  "2025-05-05": {"beam_area": 0.00971021872675038, "changed": "20261002T080119", "excluded": false},
+  "2026-12-07": {"beam_area": 0.009829184198364961, "changed": "20261222T044523", "excluded": false}
+ },
+ "admitted": {
+  "2026-12-07": {"utc": "2026-12-22T04:44:59Z", "verdict": "admitted"}
+ }
+}

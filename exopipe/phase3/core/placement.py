@@ -48,6 +48,10 @@ ACL mask). ``copy_verified(src, tmp)`` is that copy and check alone, for the tem
 block; a copy that is not verified refuses (CopyNotVerified, a PlacementRefusal) with its temporary file removed.
 ``copy_tree(src, dst)`` copies a directory tree that way: every file placed by copy, every new directory made by make_dirs
 (the parent directory's rule, never the source directory's mode or ACL); a failure removes what the call made and refuses.
+
+``link(src, dst)`` places a second name of the file ``src`` (a hard link: one inode, no bytes written) where a copy of it would
+be placed, only when that file already carries what a copy there would be given; else it makes nothing and says why. Whoever
+writes one name in place writes the other: it is for files nothing rewrites (lib/search/attempt_files.py).
 """
 import contextlib
 import errno
@@ -382,6 +386,36 @@ def copy(src, dst, times=False):
     return m
 
 
+def link(src, dst):
+    """Place ``dst``, a new name, as a hard link of the regular file ``src``. '' when it was made; else the reason it cannot be
+    one, with nothing made (the caller places a copy): ``dst`` exists, ``src`` is not a regular file or is a symbolic link, its
+    group, ACL or permission bits are not those a new file at ``dst`` takes (target_attrs: a link cannot have its own), or the
+    system refuses the link (another file system, the file's link limit, no permission, the parity guard). After the link
+    ``dst`` must be ``src``'s inode, else it is removed and PlacementRefusal raised."""
+    if os.path.lexists(dst):
+        return 'the destination exists'
+    st = os.lstat(src)
+    if not stat.S_ISREG(st.st_mode):
+        return 'not a regular file'
+    want = target_attrs(dst)
+    have = _attrs(src)
+    if have != (want['gid'], want['acl'], want['mode']):
+        return (f'group {have[0]} mode {have[2]:o} ACL {"set" if have[1] else "none"}, a new file there takes group {want["gid"]} '
+                f'mode {want["mode"]:o} ACL {"set" if want["acl"] else "none"}')
+    try:
+        os.link(src, dst)
+    except OSError as e:
+        if os.path.lexists(dst):                # made by another writer meanwhile: never taken for this call's
+            raise PlacementRefusal(f'placement: {dst} appeared while it was linked to {src} ({e})') from e
+        return f'link refused: {errno.errorcode.get(e.errno, e.errno)}'
+    got = os.lstat(dst)
+    if (got.st_dev, got.st_ino) != (st.st_dev, st.st_ino):
+        _remove(dst)
+        raise PlacementRefusal(f'placement: {dst} was linked to {src} but is not its inode ({got.st_ino}, not {st.st_ino}) - '
+                               f'removed')
+    return ''
+
+
 def make_dirs(path):
     """os.makedirs(path, exist_ok=True) by the directory rule: each directory made here takes what its parent gives a new
     directory - the kernel's set-group-ID group and bit and the inherited default ACL - and, under a parent without a
@@ -414,17 +448,19 @@ def make_dirs(path):
     return made
 
 
-def copy_tree(src, dst, times=False, merge=False):
+def copy_tree(src, dst, times=False, merge=False, place_link=None):
     """Place a copy of the directory tree ``src`` at ``dst`` (as shutil.copytree(symlinks=True), without copy2's
     attributes): every directory made by make_dirs (its parent's rule), every file copied with copy_verified into atomic's
     temporary file beside its product and placed (a replaced file's group, mode and ACL, or the directory's rule), every
     symbolic link made anew with its target as it is. ``merge`` False: ``dst`` must not exist (refused before anything is
     written); True: the tree is merged into ``dst`` (rsync -a: files replaced, other files kept; an existing link with the
     same target kept). ``times``: each file has its source's times (shutil.copy2); directories have the time they were made.
+    ``place_link``: called as place_link(a, b) for each regular file ``a`` whose place ``b`` is free; True = it placed ``b``
+    itself, as a hard link of a file known to hold the same bytes (link), False = nothing made, ``b`` is copied as every other.
     Any failure - a copy not verified, a placement refusal, an OSError - removes what this call made (every directory it
     created, with all in it, and every file it placed where none was) and refuses: CopyNotVerified for a copy that differs,
     else PlacementRefusal, naming the file, what was removed, and in a merge the files already replaced (they stay).
-    Returns {placed file: md5}."""
+    Returns {copied file: md5} (a file place_link placed is not in it: none of its bytes were read)."""
     src, dst = os.path.abspath(src), os.path.abspath(dst)
     if not os.path.isdir(src):
         raise PlacementRefusal(f'placement: copy_tree source {src} is not a directory - nothing written')
@@ -452,6 +488,9 @@ def copy_tree(src, dst, times=False, merge=False):
                     made += make_dirs(b)
                 else:
                     existed = os.path.lexists(b)
+                    if place_link is not None and not existed and place_link(a, b):
+                        new.append(b)
+                        continue
                     md5s[b] = copy(a, b, times=times)
                     (replaced if existed else new).append(b)
     except BaseException as e:
