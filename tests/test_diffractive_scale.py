@@ -770,11 +770,11 @@ def test_the_measurement_gate():
         ds.fit_power_law = orig
     s = _src(rec, 'SynIso')
     assert not s['admitted'] and any('joint fit, all subbands: fitted beta 4 at its upper bound' in x for x in s['reasons'])
-    assert rec['status'] == 'no measurement' and 'SynIso' in rec['no_measurement_reasons']
-    assert rec['combined_above_40MHz']['status'] == 'no measurement'
+    assert rec['status'] == rec['status_all_subbands'] == 'no measurement' and 'SynIso' in rec['no_measurement_reasons_all_subbands']
+    assert rec['combined_above_40MHz']['status'] == 'no measurement' and 'upper bound' in str(rec['no_measurement_reasons']['SynIso'])
     row = ds.night_row(rec, 'x.json')
     assert row['status'] == 'no measurement' and row.get('D1km_60MHz_vertical_rad2') is None and row.get('beta') is None
-    assert 'upper bound' in row['reasons'] and row.get(ds._a40('D1km_60MHz_vertical_rad2')) is None
+    assert 'upper bound' in row['reasons_all_subbands'] and 'upper bound' in row['reasons'] and row.get(ds._a40('D1km_60MHz_vertical_rad2')) is None
     REPORT.append('measurement gate: ' + '; '.join(s['reasons']))
 
 def test_recovers_a_strong_screen_with_phase_wraps():
@@ -842,7 +842,15 @@ def test_solved_fraction_missing_subband_and_no_measurement():
     assert any('59MHz' in x and 'solved in fewer' in x for x in g['reasons']), g['reasons']
     assert not m['admitted'] and m['solved_fraction_by_subband']['69MHz'] == 0.0
     assert any('69MHz' in x for x in m['reasons']), m['reasons']
-    assert rec['status'] == 'no measurement' and set(rec['no_measurement_reasons']) == {'SynGappy', 'SynMissing'}
+    assert rec['status_all_subbands'] == 'no measurement' and set(rec['no_measurement_reasons_all_subbands']) == {'SynGappy', 'SynMissing'}
+    # the hour's own status: a subband that is solved too seldom, or lacks the source, is a data problem and is named for that
+    assert rec['status'] == 'no measurement: data problem', rec['status_text']
+    assert rec['headline']['data_problem_subbands'] == {'SynGappy': ['59MHz'], 'SynMissing': ['69MHz']}
+    assert rec['status_text'] == 'no measurement: data problem (failing: SynGappy: 59MHz; SynMissing: 69MHz)', rec['status_text']
+    for x, b in ((g, '59MHz'), (m, '69MHz')):
+        c = x['censored_above_40MHz']
+        assert c['case'] == ds.DATA_PROBLEM and c['subbands_not_solved'] == [b] and c['subbands_below_floor'] == c['subbands_not_measured'] == [], c
+        assert c['reasons'] == [f'solved in fewer than 90% of the snapshots in {b}'], c['reasons']
     assert 'beta' in g and np.isfinite(g['D1km_60MHz_slant_rad2'])          # measured all the same (a recorded diagnostic)
 
 
@@ -917,7 +925,7 @@ def test_the_second_fit_has_its_own_admission():
     assert not s['admitted'] and any('18MHz' in x and 'solved in fewer' in x for x in s['reasons']), s['reasons']
     assert a['admitted'] and a['reasons'] == [] and a['subbands'] == ['46MHz', '55MHz', '64MHz', '73MHz', '82MHz'], a['reasons']
     assert abs(a['alpha'] + 2) <= 0.1 and np.isfinite(a['D1km_60MHz_slant_rad2']), a['alpha']
-    assert rec['status'] == 'no measurement' and rec['combined_above_40MHz']['status'] == 'measured'
+    assert rec['status_all_subbands'] == 'no measurement' and rec['status'] == rec['combined_above_40MHz']['status'] == 'measured'
     nr = ds.night_row(rec, 'x.json')
     assert not nr.get('D1km_60MHz_vertical_rad2') and nr[ds._a40('D1km_60MHz_vertical_rad2')] > 0
     # the night table lists each fit's own sources: they differ here
@@ -970,12 +978,13 @@ def test_the_second_fit_is_tried_whatever_the_all_subband_fit_gives():
     a = s['above_40MHz']
     assert a['admitted'] and a['reasons'] == [] and a['subbands'] == ['46MHz', '55MHz', '64MHz', '73MHz', '82MHz'], a['reasons']
     assert text(a) == text(s0['above_40MHz'])                       # the second fit does not depend on the first one's outcome
-    assert rec['status'] == 'no measurement' and rec['no_measurement_reasons'] == {'SynLow': why}
+    assert rec['status_all_subbands'] == 'no measurement' and rec['no_measurement_reasons_all_subbands'] == {'SynLow': why}
+    assert rec['status'] == 'measured' and 'no_measurement_reasons' not in rec
     c = rec['combined_above_40MHz']
     assert c['status'] == 'measured' and c['sources'] == ['SynLow'] and text(c) == text(ref['combined_above_40MHz'])
     nr, row = ds.night_row(rec, 'x.json'), ds.source_rows(rec)[0]
-    assert nr['status'] == 'no measurement' and not nr.get('D1km_60MHz_vertical_rad2') and nr['n_sources_admitted'] == 0
-    assert nr['status_above40MHz'] == 'measured' and nr['sources_admitted_above40MHz'] == ['SynLow']
+    assert nr['status_all_subbands'] == 'no measurement' and not nr.get('D1km_60MHz_vertical_rad2') and nr['n_sources_admitted'] == 0
+    assert nr['status'] == nr['status_above40MHz'] == 'measured' and nr['sources_admitted_above40MHz'] == ['SynLow']
     assert nr[ds._a40('D1km_60MHz_vertical_rad2')] == c['D1km_60MHz_vertical_rad2'] > 0 and nr[ds._a40('beta')] == c['beta']
     assert row['admitted'] is False and row['beta'] is None and row['reasons'] == why
     assert row[ds._a40('admitted')] is True and row[ds._a40('beta')] == a['beta'] and row[ds._a40('reasons')] == []
@@ -991,9 +1000,17 @@ def test_the_second_fit_is_tried_whatever_the_all_subband_fit_gives():
     assert any('solved in fewer' in x and '46MHz' in x and '18MHz' not in x for x in lo['above_40MHz']['reasons'])
     assert nv['above_40MHz']['reasons'] == ['never solved in this hour in a subband at or above 40 MHz']
     c2 = rec2['combined_above_40MHz']
-    assert rec2['status'] == 'no measurement' and c2['status'] == 'no measurement'
+    assert rec2['status'] == rec2['status_all_subbands'] == 'no measurement' and c2['status'] == 'no measurement'
     assert c2['no_measurement_reasons'] == {'SynBelow': lo['above_40MHz']['reasons'], 'SynNever': nv['above_40MHz']['reasons']}
-    assert rec2['no_measurement_reasons'] == {'SynBelow': lo['reasons'], 'SynNever': nv['reasons']}
+    assert rec2['no_measurement_reasons_all_subbands'] == {'SynBelow': lo['reasons'], 'SynNever': nv['reasons']}
+    # neither source is solved in any subband above 40 MHz: no data problem, and the hour's reasons are those of that fit
+    assert rec2['headline']['data_problem_subbands'] == {} and rec2['status_text'] == 'no measurement'
+    assert lo['censored_above_40MHz']['case'] == nv['censored_above_40MHz']['case'] == ds.NOT_SOLVED == 'solved in too few snapshots'
+    assert set(lo['censored_above_40MHz']) == set(nv['censored_above_40MHz'])
+    assert lo['censored_above_40MHz']['subbands_not_solved'] == nv['censored_above_40MHz']['subbands_not_solved'] == BANDS_LOW[3:]
+    # (without that fit's sentence on the floor, which would call the unsolved subbands "not positive (or not measured)")
+    assert 'not positive' in lo['above_40MHz']['reasons'][1] and rec2['no_measurement_reasons'] == {
+        'SynBelow': [lo['above_40MHz']['reasons'][0], lo['above_40MHz']['reasons'][2]], 'SynNever': nv['above_40MHz']['reasons']}
     assert not any('2 subbands: too few' in x for x in c2['no_measurement_reasons']['SynBelow'])
     rows2 = {r['source']: r for r in ds.source_rows(rec2)}
     assert rows2['SynBelow'][ds._a40('admitted')] is False and rows2['SynNever'][ds._a40('reasons')] == nv['above_40MHz']['reasons']
@@ -1179,6 +1196,29 @@ def test_the_censored_refit_calibration():
     assert c['minimum_subbands'] == ds.CENSORED_MIN_SUBBANDS and c['calibration'] == ds.CENSORED_CALIBRATION
     assert c['found'] == ds.CENSORED_CALIBRATION_FOUND and rec['settings']['CENSORED_CALIBRATION'] == ds.CENSORED_CALIBRATION
     assert ds.CENSORED_MIN_SUBBANDS == cal['minimum_subbands']
+    # what the record says it found, against the file.  By number of subbands, against the screen plus the fit's own noise:
+    found, x = ds.CENSORED_CALIBRATION_FOUND, [res['by_number_of_subbands'][k]['reported']['D1km_60MHz'] for k in '789']
+    low = [round(-100 * math.expm1(e[truth]['bias_median']), 1) for e in x]
+    cover = [round(100 * e[truth]['coverage_widened']) for e in x]
+    assert f'low by {min(low)}-{max(low)}%' in found and f'covers in {min(cover)}-{max(cover)}% of the hours' in found, (low, cover)
+    # against the screen alone, apart for the two spreads of the noise over the antennas and by the floor at 82 MHz
+    core, flat = (res['by_noise_pattern'][k] for k in ('core noisier', 'uniform'))
+    alone = lambda e: e['D1km_60MHz']['against_screen_alone']         # noqa: E731
+    high = lambda e: round(100 * math.expm1(alone(e)['bias_median']))  # noqa: E731
+    covers = lambda e: round(100 * alone(e)['coverage_widened'])      # noqa: E731
+    fc, ff = ([x['refits_by_top_floor_60MHz_rad2'][k] for k in ('0.015', '0.3', '2.5')] for x in (core, flat))
+    ten = 'all ten subbands: {}%, {}%'
+    for text in ('Core antennas noisier than the outer ones ({} hours): D(1 km) high by {}, {} and {}%'.format(core['refits']['hours'], *map(high, fc)),
+                 'the quoted error covers in {}, {} and {}% of the hours ('.format(*map(covers, fc)) + ten.format(high(core['all_ten_subbands']), covers(core['all_ten_subbands'])),
+                 'The same noise at every antenna ({} hours): D(1 km) high by {}, {} and {}% ({:.2f}, {:.2f} and {:.2f} in ln)'.format(
+                     flat['refits']['hours'], *map(high, ff), *(alone(e)['bias_median'] for e in ff)),
+                 'the quoted error covers in {}% ('.format(covers(flat['refits'])) + ten.format(high(flat['all_ten_subbands']), covers(flat['all_ten_subbands'])),
+                 'synthetic {:.2f} and {:.2f}'.format(*(x['to_compare_with_real_refits']['ln_median_subband_D1km_over_joint_D1km'] for x in (core, flat))),
+                 'the floor is 0.06 of D(1 km) ({:.2f} and {:.2f})'.format(*(x['to_compare_with_real_refits']['floor_over_D1km'] for x in (core, flat))),
+                 'a synthetic one {:.2f} and {:.2f}'.format(*(x['to_compare_with_real_refits']['raw_jackknife_error_over_D1km'] for x in (core, flat)))):
+        assert text in found, text
+    assert [round(e['beta']['against_screen_alone']['bias_median'], 2) for e in fc] == [0.05, 0.05, 0.08] and 'beta high by 0.05-0.08' in found
+    assert 'DO NOT CARRY OVER TO REAL HOURS' in found
 
 
 # ---- the headline above 40 MHz, the refit without the highest subbands, the low-band excess (Gregg 2026-12-22; design
@@ -1255,11 +1295,11 @@ def test_a_quiet_hour_is_refitted_without_its_highest_subbands():
     assert _text({k: c[k] for k in cut['above_40MHz']}) == _text(cut['above_40MHz'])
     # what existed before stays: both older fits refuse the source for the two subbands
     why = 'D(1 km) minus the floor is not positive (or not measured) in 78MHz, 82MHz'
-    assert rec['status'] == rec['combined_above_40MHz']['status'] == 'no measurement'
-    assert s['reasons'] == s['above_40MHz']['reasons'] == [why] and rec['no_measurement_reasons']['SynQuiet'] == [why], s['reasons']
+    assert rec['status_all_subbands'] == rec['combined_above_40MHz']['status'] == 'no measurement'
+    assert s['reasons'] == s['above_40MHz']['reasons'] == [why] and rec['no_measurement_reasons_all_subbands']['SynQuiet'] == [why], s['reasons']
     # the headline
     hl = rec['headline']
-    assert hl['status'] == 'measured, highest subbands below the noise floor' and hl['fit'] == ds.HEADLINE_FIT_CENSORED
+    assert rec['status'] == hl['status'] == 'measured, highest subbands below the noise floor' and hl['fit'] == ds.HEADLINE_FIT_CENSORED
     assert hl['sources'] == ['SynQuiet'] and hl['subbands'] == {'SynQuiet': QUIET_USED}
     assert hl['subbands_left_out'] == {'SynQuiet': QUIET_LEFT_OUT}
     m2 = s['slant_factor_sq_mean']
@@ -1268,28 +1308,35 @@ def test_a_quiet_hour_is_refitted_without_its_highest_subbands():
     assert abs(hl['D1km_60MHz_vertical_err_widened_jackknife_rad2'] / hl['D1km_60MHz_vertical_err_jackknife_rad2']
                / ds.JACKKNIFE_WIDENING_D1KM - 1) < 1e-12
     assert hl['r_diff_60MHz_m'] > 0 and hl['r_diff_150MHz_m'] > hl['r_diff_60MHz_m'] and hl['jackknife_blocks'] == 6
-    assert ds.headline_text(rec) == ('measured, highest subbands below the noise floor (left out: SynQuiet: 78MHz, 82MHz)')
+    assert rec['status_text'] == ds.headline_text(rec) == ('measured, highest subbands below the noise floor (subbands above 40 MHz: '
+                                                           'SynQuiet 7, left out 78MHz, 82MHz)'), rec['status_text']
+    assert hl['reasons'] == hl['data_problem_subbands'] == {} and 'no_measurement_reasons' not in rec      # there is a value
     # the data problem of the other source
     b = bad['censored_above_40MHz']
     assert b['case'] == 'data problem' and b['subbands'] == [] and not b['admitted'] and 'beta' not in b
     assert b['subbands_below_floor'] == SCATTERED and '59MHz, 82MHz' in b['reasons'][0], b['reasons']
     only = recs[('SynScattered',)]
-    assert only['headline']['status'] == 'no measurement: data problem' and only['headline']['fit'] is None
+    assert only['status'] == only['headline']['status'] == 'no measurement: data problem' and only['headline']['fit'] is None
+    assert only['status_all_subbands'] == 'no measurement' and only['no_measurement_reasons'] == only['headline']['reasons']
+    # every value key is there in every hour, null without a value, in the record as written too
+    assert set(only['headline']) == set(hl) and all(only['headline'][k] is None for k in ds.HEADLINE_VALUES)
+    assert json.loads(_text(only['headline']))['D1km_60MHz_vertical_rad2'] is None
     assert only['headline']['data_problem_subbands'] == {'SynScattered': SCATTERED} and only['headline']['sources'] == []
-    assert only['headline']['reasons'] == {'SynScattered': b['reasons']} and 'beta' not in only['headline']
-    assert ds.headline_text(only) == 'no measurement: data problem (failing: SynScattered: 59MHz, 82MHz)'
+    assert only['headline']['reasons'] == {'SynScattered': b['reasons']}
+    assert only['status_text'] == ds.headline_text(only) == 'no measurement: data problem (failing: SynScattered: 59MHz, 82MHz)'
     # the tables: the headline's columns, and the older ones as they were
     nr, no = ds.night_row(rec, 'x.json'), ds.night_row(only, 'x.json')
-    assert ds.NIGHT_COLUMNS[:4] == ['date', 'lst', 'headline_status', 'headline_fit'] and set(nr) <= set(ds.NIGHT_COLUMNS)
-    assert nr['headline_status'] == hl['status'] and nr['headline_sources'] == ['SynQuiet'] and nr['headline_fit'] == hl['fit']
+    assert ds.NIGHT_COLUMNS[:3] == ['date', 'lst', 'status'] and set(nr) <= set(ds.NIGHT_COLUMNS)
+    assert nr['status'] == hl['status'] and nr['status_text'] == rec['status_text'] and nr['headline_sources'] == ['SynQuiet'] and nr['headline_fit'] == hl['fit']
     assert json.loads(nr['headline_subbands']) == {'SynQuiet': QUIET_USED}
-    assert json.loads(nr['headline_subbands_left_out']) == {'SynQuiet': QUIET_LEFT_OUT} and nr['headline_reasons'] == ''
+    assert json.loads(nr['headline_subbands_left_out']) == {'SynQuiet': QUIET_LEFT_OUT} and nr['reasons'] == ''
+    assert json.loads(nr['reasons_all_subbands'])['SynQuiet'] == [why]
     assert all(nr['headline_' + k] == hl[k] for k in ds.HEADLINE_VALUES)
-    assert nr['status'] == nr['status_above40MHz'] == 'no measurement' and nr['sources_admitted'] == nr['sources_admitted_above40MHz'] == []
+    assert nr['status_all_subbands'] == nr['status_above40MHz'] == 'no measurement' and nr['sources_admitted'] == nr['sources_admitted_above40MHz'] == []
     assert not nr.get('beta') and not nr.get(ds._a40('beta'))
-    assert no['headline_status'] == 'no measurement: data problem' and no['headline_beta'] is None and no['headline_fit'] is None
+    assert no['status'] == 'no measurement: data problem' and no['status_text'] == only['status_text'] and no['headline_beta'] is None and no['headline_fit'] is None
     assert json.loads(no['headline_data_problem_subbands']) == {'SynScattered': SCATTERED}
-    assert json.loads(no['headline_reasons']) == only['headline']['reasons']
+    assert json.loads(no['reasons']) == only['headline']['reasons']
     rows = {r['source']: r for r in ds.source_rows(rec)}
     q, w = rows['SynQuiet'], rows['SynScattered']
     assert set(q) <= set(ds.SOURCE_COLUMNS) and q['headline_source'] is True and w['headline_source'] is False
@@ -1306,14 +1353,15 @@ def test_the_headline_is_the_fit_above_40_mhz():
     """Gregg 2026-12-22 (design 3.1).  An hour in which a source is admitted above 40 MHz has that fit as its headline, whatever
     the refit of another source gives: the refitted source keeps its own entry, the same as in the hour without the good
     source, and is mixed into no combination of admitted sources.  An hour the fit over all subbands cannot measure (a
-    failure at 23 MHz) is 'measured' in the headline and 'no measurement' in the older status, which stays that fit's."""
+    failure at 23 MHz) is 'measured', and 'no measurement' in that fit's own status, status_all_subbands."""
     h, red, recs = quiet_hour()
     rec = recs['SynQuiet', 'SynScattered', 'SynGood']
     hl, c40 = rec['headline'], rec['combined_above_40MHz']
     hi = [b for b in QUIET_BANDS if int(b[:-3]) > 40]
     assert hl['status'] == 'measured' and hl['fit'] == ds.HEADLINE_FIT == 'subbands above 40 MHz', hl
     assert hl['sources'] == c40['sources'] == ['SynGood'] and hl['subbands'] == {'SynGood': hi} and hl['subbands_left_out'] == {'SynGood': []}
-    assert all(hl[k] == c40[k] for k in ds.HEADLINE_VALUES) and ds.headline_text(rec) == 'measured'
+    assert all(hl[k] == c40[k] for k in ds.HEADLINE_VALUES)
+    assert rec['status'] == 'measured' and rec['status_text'] == ds.headline_text(rec) == 'measured (subbands above 40 MHz: SynGood 9)'
     t = h.truth('SynGood')
     assert abs(hl['D1km_60MHz_vertical_rad2'] * _src(rec, 'SynGood')['slant_factor_sq_mean'] / t['D1km'] - 1) <= TOL['D1km_rel']
     assert _src(rec, 'SynGood')['censored_above_40MHz']['case'] == ds.NOT_NEEDED
@@ -1326,9 +1374,10 @@ def test_the_headline_is_the_fit_above_40_mhz():
     low = next(x for x in cut if x['band'] == '23MHz')
     low['arrays'] = dict(low['arrays'], solved=np.where(np.arange(N_SNAP) < 0.12 * N_SNAP, False, low['arrays']['solved']))
     rec2 = ds.analyze_hour(cut)
-    assert rec2['status'] == 'no measurement' and rec2['headline']['status'] == 'measured', (rec2['status'], rec2['headline']['status'])
+    assert rec2['status_all_subbands'] == 'no measurement' and rec2['status'] == rec2['headline']['status'] == 'measured', rec2['status_text']
+    assert 'no_measurement_reasons' not in rec2 and list(rec2['no_measurement_reasons_all_subbands']) == ['SynGood']
     nr = ds.night_row(rec2, 'x.json')
-    assert nr['status'] == 'no measurement' and nr['headline_status'] == 'measured' and nr['headline_beta'] == nr[ds._a40('beta')] > 0
+    assert nr['status_all_subbands'] == 'no measurement' and nr['status'] == 'measured' and nr['headline_beta'] == nr[ds._a40('beta')] > 0
     REPORT.append(f'headline: with a source admitted above 40 MHz it is that fit (D(1 km) vertical {hl["D1km_60MHz_vertical_rad2"]:.3e} '
                   f'rad^2, beta {hl["beta"]:.2f}), the refitted source beside it unchanged; a gap at 23 MHz leaves it measured')
 
@@ -1399,9 +1448,23 @@ def test_only_failures_in_the_highest_subbands_are_refitted():
     # the alpha test alone fails: no subband is left out for it, and the source's own reasons stand
     c, _ = _censored('+' * 10, slope=-3.0)
     assert c['case'] == ds.OTHER_REASON and c['reasons'] == ['reason of the fit above 40 MHz'] and c['subbands_left_out'] == []
-    # a subband solved in too few snapshots, beside subbands below the floor: not the noise floor's matter
-    c, _ = _censored('++++++++--', solved=(3,))
-    assert c['case'] == ds.OTHER_REASON and c['reasons'] == ['reason of the fit above 40 MHz'], c
+    # a subband solved in too few snapshots is a data problem and is named for that, not as below the floor, whatever its own
+    # result says and wherever it is: in the middle, beside subbands below the floor, and the highest one
+    for pattern, solved, says in (('++++++++++', (3,), []), ('+++-++++++', (3,), []), ('+++++++++-', (9,), []), ('+++++++++?', (9,), []),
+                                  ('++++++++--', (3,), ['D(1 km) minus the floor is not positive in 78MHz, 82MHz']),
+                                  ('++++++++--', (9,), ['D(1 km) minus the floor is not positive in 78MHz'])):
+        c, bands = _censored(pattern, solved=solved)
+        first = 'solved in fewer than 90% of the snapshots in ' + ', '.join(bands[i] for i in solved)
+        assert c['case'] == ds.DATA_PROBLEM and c['reasons'] == [first] + says, (pattern, solved, c)
+        assert c['subbands_not_solved'] == [bands[i] for i in solved] and c['subbands'] == c['subbands_left_out'] == [], c
+        assert not set(c['subbands_not_solved']) & set(c['subbands_below_floor'] + c['subbands_not_measured'] + c['subbands_above_floor']), c
+    # solved in too few snapshots of EVERY subband (a source that rises or sets): neither the floor's matter nor a data problem
+    c, bands = _censored('+' * 8 + '--', solved=range(10))
+    assert c['case'] == ds.NOT_SOLVED and c['subbands_not_solved'] == bands and c['subbands_below_floor'] == [], c
+    assert c['reasons'] == ['solved in fewer than 90% of the snapshots in ' + ', '.join(bands)], c['reasons']
+    # an unmeasured subband below subbands under the floor: a data problem that names each for what it is
+    c, _ = _censored('++++?+++--')
+    assert c['case'] == ds.DATA_PROBLEM and c['subbands_not_measured'] == ['59MHz'] and c['subbands_below_floor'] == ['78MHz', '82MHz'], c
     # an admitted fit above 40 MHz needs no refit
     c, _ = _censored('+' * 10, admitted=True)
     assert c['case'] == ds.NOT_NEEDED and c['reasons'] == [] and not c['admitted']
@@ -1428,19 +1491,59 @@ def test_only_failures_in_the_highest_subbands_are_refitted():
     REPORT.append(f'the noise-floor test above 40 MHz on hand-made patterns: failures in the highest 1 to {10 - n} of 10 subbands '
                   f'are refitted and reported, in the highest {11 - n} to 7 refitted and not reported; scattered, middle, low-end, '
                   'nearly everywhere (fewer than 3 pass) and not-measured ones are '
-                  f'a data problem; the alpha test alone, or a subband solved in too few snapshots, is neither; the refit is refused '
+                  f'a data problem, and so is a subband solved in too few snapshots, named for that; the alpha test alone is neither; the refit is refused '
                   'when its excess falls more slowly than nu^-1.5, not when it falls faster than nu^-2.5')
+
+
+def test_one_bad_subband_at_82_mhz():
+    """What one bad subband at the high end makes of an hour whose source is good everywhere else (the module docstring says it):
+    solved in 0% of the snapshots, or absent from the 82 MHz file, a data problem that names 82 MHz and does not call it below
+    the noise floor; the 82 MHz FILE absent from the hour, an ordinary fit from the subbands that are there, whose number the
+    status text gives.  (Below the floor: a refit without it, test_a_quiet_hour_is_refitted_without_its_highest_subbands.)"""
+    red = _only(quiet_hour()[1], ['SynGood'])
+    top = lambda x: x['band'] == '82MHz'                              # noqa: E731
+    unsolved = [dict(x, arrays=dict(x['arrays'], solved=np.zeros_like(x['arrays']['solved']))) if top(x) else x for x in red]
+    renamed = [dict(x, names=['SynOther']) if top(x) else x for x in red]
+    for what, hour in (('solved in 0%', unsolved), ('absent from the file', renamed)):
+        rec = ds.analyze_hour(hour)
+        s = _src(rec, 'SynGood')
+        c = s['censored_above_40MHz']
+        assert rec['status'] == 'no measurement: data problem' and s['solved_fraction_by_subband']['82MHz'] == 0.0, (what, rec['status_text'])
+        assert rec['status_text'].startswith('no measurement: data problem (failing: SynGood: 82MHz'), (what, rec['status_text'])
+        assert rec['headline']['data_problem_subbands']['SynGood'] == ['82MHz'], what
+        assert c['case'] == ds.DATA_PROBLEM and c['reasons'] == ['solved in fewer than 90% of the snapshots in 82MHz'], (what, c)
+        assert rec['no_measurement_reasons']['SynGood'][0] == c['reasons'][0] and rec['subbands_missing'] == [
+            b for b in cfg.ALL_SUBBANDS if b not in QUIET_BANDS], what
+    rec = ds.analyze_hour([x for x in red if not top(x)])
+    assert rec['status'] == 'measured' and '82MHz' in rec['subbands_missing'], rec['status_text']
+    assert rec['status_text'] == 'measured (subbands above 40 MHz: SynGood 8)' and rec['headline']['fit'] == ds.HEADLINE_FIT
+    REPORT.append('82 MHz solved in 0% of the snapshots, or without the source: "no measurement: data problem" naming it; its '
+                  f'file absent: "{rec["status_text"]}"')
+
+
+def test_the_columns_of_earlier_tables_come_first():
+    """The night and source tables begin with the columns of version 1.5 (record schema 6), in their order; every new column comes
+    after them.  Pinned as the checksum of the names joined by commas, taken from version 1.5's code."""
+    import hashlib
+    for columns, n, want in ((ds.NIGHT_COLUMNS, 87, 'b7ad2c842cd3179854e72bcdf2d2d1afb62171c8bd1698b47bb17f75de5414ff'),
+                             (ds.SOURCE_COLUMNS, 72, 'bc941118d12f29b921cee926a034c65b4111b29904c1ab7efeef9c3c886f71ca')):
+        assert hashlib.sha256(','.join(columns[:n]).encode()).hexdigest() == want, columns[:n]
+        assert len(set(columns)) == len(columns) > n
+    assert {'status_text', 'headline_beta', 'status_all_subbands', 'reasons_all_subbands'} <= set(ds.NIGHT_COLUMNS[87:])
+    assert not {'headline_status', 'headline_reasons'} & set(ds.NIGHT_COLUMNS)             # one status, the hour's
 
 
 def test_the_headline_without_a_value():
     """What the headline says when there is no value, on hand-made entries: a data problem is named only when no source gives a
     value; a source refused for another reason keeps its reasons; and admitted sources whose combined fit fails the
     measurement gate give no value, no refit in their place and the gate's reasons."""
-    def src(name, case, admitted=False, admitted40=False, reasons=(), below=()):
+    def src(name, case, admitted=False, admitted40=False, reasons=(), below=(), unknown=(), unsolved=()):
         return {'source': name, 'above_40MHz': {'admitted': admitted40, 'subbands': ['41MHz', '82MHz'], 'reasons': [] if admitted40 else ['why ' + name]},
                 'censored_above_40MHz': {'case': case, 'admitted': admitted, 'reasons': list(reasons), 'subbands': ['41MHz'] if case == ds.CENSORED else [],
                                          'subbands_left_out': ['82MHz'] if case == ds.CENSORED else [],
-                                         'subbands_below_floor': list(below), 'subbands_not_measured': []}}
+                                         'subbands_below_floor': list(below), 'subbands_not_measured': list(unknown),
+                                         'subbands_not_solved': list(unsolved)}}
+    none = lambda h: h['fit'] is None and all(h[k] is None for k in ds.HEADLINE_VALUES)          # noqa: E731
 
     def comb(names=(), reasons=()):
         return dict({k: 1.0 for k in ds.HEADLINE_VALUES}, sources=list(names), n_sources=len(names), reasons=list(reasons))
@@ -1450,7 +1553,7 @@ def test_the_headline_without_a_value():
     cens_refused = src('D', ds.CENSORED, reasons=['not dispersive'], below=['82MHz'])
     good = src('E', ds.NOT_NEEDED, admitted40=True)
     h = ds._headline([other, cens_refused], comb(), comb())
-    assert h['status'] == 'no measurement' and h['fit'] is None and 'beta' not in h, h
+    assert h['status'] == 'no measurement' and none(h), h
     assert h['reasons'] == {'A': ['why A'], 'D': ['not dispersive']} and h['data_problem_subbands'] == {}
     h = ds._headline([other, prob, cens_refused], comb(), comb())
     assert h['status'] == 'no measurement: data problem' and h['data_problem_subbands'] == {'B': ['59MHz']}
@@ -1458,10 +1561,19 @@ def test_the_headline_without_a_value():
     h = ds._headline([prob, cens], comb(), comb(['C']))
     assert h['status'] == ds.MEASURED_CENSORED and h['subbands_left_out'] == {'C': ['82MHz']} and h['beta'] == 1.0
     h = ds._headline([prob, cens, good], comb(['E'], ['combined fit: beta at its bound']), comb(['C']))
-    assert h['status'] == 'no measurement' and h['fit'] is None and 'beta' not in h and h['sources'] == ['E'], h
+    assert h['status'] == 'no measurement' and none(h) and h['sources'] == ['E'], h
     assert h['reasons']['combined'] == ['combined fit: beta at its bound'] and 'E' not in h['reasons'], h['reasons']
     h = ds._headline([prob, cens], comb(), comb(['C'], ['combined fit: beta at its bound']))
-    assert h['status'] == 'no measurement' and 'beta' not in h and h['reasons']['combined'] == ['combined fit: beta at its bound']
+    assert h['status'] == 'no measurement' and none(h) and h['reasons']['combined'] == ['combined fit: beta at its bound']
+    # an admitted source and a reported refit in one hour: the value is the admitted fit's, never the refit's
+    ordinary, refit = comb(['E']), dict(comb(['C']), beta=9.0)
+    h = ds._headline([cens, good], ordinary, refit)
+    assert (h['status'], h['fit'], h['sources'], h['beta']) == ('measured', ds.HEADLINE_FIT, ['E'], 1.0), h
+    # a data problem names the subbands below the floor, those without a measured D(1 km) and those not solved
+    p3 = src('F', ds.DATA_PROBLEM, reasons=['three kinds'], below=['59MHz'], unknown=['64MHz'], unsolved=['69MHz'])
+    h = ds._headline([p3], comb(), comb())
+    assert h['data_problem_subbands'] == {'F': ['59MHz', '64MHz', '69MHz']}, h
+    assert ds.headline_text({'headline': h}) == 'no measurement: data problem (failing: F: 59MHz, 64MHz, 69MHz)'
     REPORT.append('headline without a value: "no measurement: data problem" only when no source gives a value; the gate\'s '
                   'refusal of the combined fit is not replaced by a refit')
 
@@ -1501,7 +1613,9 @@ def test_the_low_band_excess_ratio():
     x = rec['low_band_excess']
     assert x['source'] == 'SynQuiet' and x['ratio'] == q['ratio'] and abs(x['source_elevation_deg'] - 58.5) < 0.2, x
     assert x['jupiter_elevation_deg'] == rec['jupiter_elevation_deg']
-    assert recs['SynQuiet', 'SynScattered', 'SynGood']['low_band_excess']['source'] == 'SynGood'
+    all3 = recs['SynQuiet', 'SynScattered', 'SynGood']
+    assert all3['sources'][0]['source'] == 'SynQuiet' and all3['headline']['sources'] == ['SynGood']
+    assert all3['low_band_excess']['source'] == 'SynGood' and all3['low_band_excess']['ratio'] == _src(all3, 'SynGood')['low_band_excess']['ratio']
     none = recs[('SynScattered',)]['low_band_excess']
     assert none['source'] is None and 'ratio' not in none and 'no source' in none['reason'] and np.isfinite(none['jupiter_elevation_deg'])
     nr, rows = ds.night_row(rec, 'x.json'), {r['source']: r for r in ds.source_rows(rec)}
@@ -1576,11 +1690,11 @@ def test_the_plot_and_the_fit_command_quote_the_headline_first():
     q, b, g = (' '.join(t.split('\n')[:-1]) for t in titles)
     last = [t.split('\n')[-1] for t in titles]
     hq, hg = recs['SynQuiet', 'SynScattered']['headline'], recs['SynQuiet', 'SynScattered', 'SynGood']['headline']
-    assert 'above 40 MHz: measured, highest subbands below the noise floor (left out: SynQuiet: 78MHz, 82MHz)' in q, q
+    assert 'above 40 MHz: measured, highest subbands below the noise floor (subbands above 40 MHz: SynQuiet 7, left out 78MHz, 82MHz)' in q, q
     assert f'{hq["D1km_60MHz_vertical_rad2"]:.2e} rad' in q and f'beta = {hq["beta"]:.2f}' in q, q
     assert last[0] == last[1] == 'all subbands: no measurement', last
     assert 'above 40 MHz: no measurement: data problem (failing: SynScattered: 59MHz, 82MHz)' in b and 'beta' not in b, b
-    assert 'above 40 MHz: measured' in g and f'{hg["D1km_60MHz_vertical_rad2"]:.2e} rad' in g and 'left out' not in g, g
+    assert 'above 40 MHz: measured (subbands above 40 MHz: SynGood 9)' in g and f'{hg["D1km_60MHz_vertical_rad2"]:.2e} rad' in g and 'left out' not in g, g
     c = recs['SynQuiet', 'SynScattered', 'SynGood']['combined']
     assert last[2].startswith('all subbands: measured; ') and f'{c["D1km_60MHz_vertical_rad2"]:.2e} rad' in last[2], last[2]
     # the 'fit' command prints the headline before the values of the fit over all subbands, and those stay that fit's own
@@ -1597,11 +1711,11 @@ def test_the_plot_and_the_fit_command_quote_the_headline_first():
             ds.fit_hour = real_fit
         printed[names] = json.loads(text.getvalue())
     p = printed['SynQuiet', 'SynScattered']
-    assert list(p)[:2] == ['headline', 'status'] and p['status'] == 'no measurement' and p['beta'] is None, p
-    assert p['headline']['status'] == hq['status'] and p['headline']['beta'] == hq['beta'] and p['headline']['subbands_left_out'] == {
+    assert list(p)[:3] == ['status', 'status_text', 'headline'] and p['status_all_subbands'] == 'no measurement' and p['beta'] is None, p
+    assert p['status'] == hq['status'] and p['status_text'] == recs['SynQuiet', 'SynScattered']['status_text'] and p['headline']['beta'] == hq['beta'] and p['headline']['subbands_left_out'] == {
         'SynQuiet': QUIET_LEFT_OUT}, p['headline']
     p = printed['SynQuiet', 'SynScattered', 'SynGood']
-    assert p['status'] == 'measured' and p['headline']['beta'] == hg['beta'] and p['beta'] == c['beta'] != hg['beta'], p
+    assert p['status'] == p['status_all_subbands'] == 'measured' and p['headline']['beta'] == hg['beta'] and p['beta'] == c['beta'] != hg['beta'], p
     REPORT.append(f'plot title: "{titles[0]}"')
 
 
@@ -2203,7 +2317,10 @@ def _sha(path):
 
 
 # what an hour record without a value has beside its older entries (record schema 7)
-NO_HEADLINE = dict(headline={'status': ds.NO_MEASUREMENT, 'fit': None, 'sources': []}, low_band_excess={}, jupiter_elevation_deg=None)
+NO_HEADLINE = dict(headline=dict({'status': ds.NO_MEASUREMENT, 'fit': None, 'sources': [], 'subbands': {}, 'subbands_left_out': {},
+                                  'data_problem_subbands': {}, 'reasons': {}}, **dict.fromkeys(ds.HEADLINE_VALUES)),
+                   status_text=ds.NO_MEASUREMENT, status_all_subbands=ds.NO_MEASUREMENT, no_measurement_reasons_all_subbands={},
+                   low_band_excess={}, jupiter_elevation_deg=None)
 
 
 def test_night_table_in_time_order():
@@ -2465,7 +2582,7 @@ def test_command_line_end_to_end():
             first = f.readline()
         assert first.startswith('# provenance: ')
         prov = json.loads(first[len('# provenance: '):])
-        assert 'code' in prov and 'settings' in prov, csvp
+        assert 'code' in prov and 'settings' in prov and prov['record_schema'] == ds.RECORD_SCHEMA, csvp
         if not csvp.startswith('diffscaleNight'):
             assert {i['input_sha256'] for i in prov['inputs']} == {_sha(files[b]) for b in bands}
     with open(os.path.join(out1, 'reduced', red[0]), 'rb') as f:
@@ -2481,12 +2598,12 @@ def test_command_line_end_to_end():
     night = os.path.join(out1, next(x for x in top if x.startswith('diffscaleNight')))
     with open(night) as f:
         lines = f.read().splitlines()
-    assert len(lines) == 3 and lines[2].split(',')[2] == 'measured' and night.endswith('_N001.csv'), lines    # headline_status
+    assert len(lines) == 3 and lines[2].split(',')[2] == 'measured' and night.endswith('_N001.csv'), lines    # the hour's status
     # the night's 6-hour windows: one hour is in no window, and says so in the night table and in the window record
     import csv as _csv
     wkey = f'window{ds.WINDOW_HOURS}h'
     nrow = list(_csv.DictReader(lines[1:]))[0]
-    assert nrow['headline_status'] == nrow['status'] == 'measured' and nrow['headline_fit'] == 'subbands above 40 MHz', nrow
+    assert nrow['status'] == nrow['status_all_subbands'] == 'measured' and nrow['status_text'] == 'measured (subbands above 40 MHz: SynD 4)' and nrow['headline_fit'] == 'subbands above 40 MHz', nrow
     assert nrow['headline_beta'] == nrow[ds._a40('beta')] and nrow['headline_sources'] == 'SynD', nrow
     assert nrow[wkey + '_status'].startswith('not available: in no 6-hour window') and not nrow[wkey], nrow[wkey + '_status']
     assert not nrow[ds._suffixed('D1km_60MHz_vertical_rad2', ds.WINDOW_SUFFIX)]
@@ -2512,7 +2629,7 @@ def test_command_line_end_to_end():
     with open(res['products']['record']) as f:
         recf = json.load(f)
     assert recf['exclusion'] == {'checked': False, 'reason': '--no-exclusions given'}
-    assert list(res)[0] == 'headline' and res['headline']['status'] == 'measured', res            # quoted before the fit over all subbands
+    assert list(res)[:3] == ['status', 'status_text', 'headline'] and res['status_all_subbands'] == 'measured', res     # the headline first
     assert res['headline']['beta'] == recf['headline']['beta'] == recf['combined_above_40MHz']['beta'], res['headline']
     # refit (review 2026-12-08): every hour in folders of reduced products, without the peel solutions; the reduced products
     # are read, never rewritten; the same value as run; the night table is written; --out may not hold the inputs
@@ -2645,14 +2762,14 @@ def test_command_line_end_to_end():
     p = _cli('run', only, '--out', out1, '--positions', POSITIONS_CSV, '--decisions', dd, '--no-plot')
     assert p.returncode == ds.REFUSED_EXIT_CODE and 'no band-hour survived' in p.stdout, p.stdout[-2000:]
     assert state() == before
-    # ... and without an earlier record the refused hour's row says so in the headline's status too, after run and after refit
+    # ... and without an earlier record the refused hour's row says so, with no other status, after run and after refit
     p = _cli('run', only, '--out', os.path.join(_SCRATCH, 'cli', 'out_refused'), '--positions', POSITIONS_CSV, '--decisions', dd, '--no-plot')
     assert p.returncode == ds.REFUSED_EXIT_CODE, p.stderr[-2000:]
     for x in ('out_refused', 'out_refit_no_means'):
         dst = os.path.join(_SCRATCH, 'cli', x)
         with open(os.path.join(dst, next(y for y in os.listdir(dst) if y.startswith('diffscaleNight')))) as f:
             rows = list(_csv.DictReader(f.read().splitlines()[1:]))
-        assert [(y['status'], y['headline_status'], y['headline_beta']) for y in rows] == [('refused', 'refused', '')], (x, rows)
+        assert [(y['status'], y['status_all_subbands'], y['headline_beta']) for y in rows] == [('refused', '', '')], (x, rows)
     os.remove(one)
     # reduce: the good inputs are written, the refused ones listed with their reasons (exit code 3)
     out3 = os.path.join(_SCRATCH, 'cli', 'out_reduce_bad')
@@ -2713,7 +2830,8 @@ TESTS = [test_a_constant_bandpass_phase_cancels_exactly, test_generator_matches_
          test_slant_vertical_frequency_scaling_and_secondary_columns, test_the_widened_jackknife_and_its_calibration,
          test_the_censored_refit_calibration,
          test_a_quiet_hour_is_refitted_without_its_highest_subbands, test_the_headline_is_the_fit_above_40_mhz,
-         test_only_failures_in_the_highest_subbands_are_refitted, test_the_headline_without_a_value,
+         test_only_failures_in_the_highest_subbands_are_refitted, test_one_bad_subband_at_82_mhz,
+         test_the_columns_of_earlier_tables_come_first, test_the_headline_without_a_value,
          test_the_low_band_excess_ratio, test_jupiter_elevation_without_the_network,
          test_the_plot_and_the_fit_command_quote_the_headline_first,
          test_the_reduction_keeps_each_hour_mean, test_six_hour_window_recovers_the_window_value,
