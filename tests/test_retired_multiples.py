@@ -702,6 +702,68 @@ def test_gate():
           and len([s for s in r['sources'] if s['catalog'] in retired.CATALOGS]) == len(FORK), r['sources'])
 
 
+def test_gate_removed_before():
+    """The gate, with the real split, on fork sources whose EVERY detection the served version's own removal record names
+    (1,546 served sources of the deep run held such a detection at 7 sigma or more on 2026-12-22): the source is judged as any
+    other of the fork - nothing of it leaves unnamed (review of #319, 2026-12-22)."""
+    def runs(name, edit=None):
+        out = []
+        for side in ('served', 'new'):
+            U = make_run(f'{TMP}/before/{name}/{side}/Run_P3SX', fork=False)
+            if side == 'served':
+                add_catalog(f'{U}/views/source_catalogs_I_multi', 'Red', [('J0090+0090', [('IF_90', 8.0), ('IF_91', 5.0)], {}),
+                                                                          ('J0091+0091', [('IF_92', -6.5)], {})])
+                add_catalog(f'{U}/source_catalogs_I_fsb', 'Red', [('J0091+0091', [('IF_92', -6.5)], {})])
+                write(f'{U}/{SR.REMOVED_FILE}', 'cand_id\nIF_90\nIF_91\nIF_92\n')
+            v = main_view(U)
+            for st in ('V', 'I') if side == 'new' else ():
+                retired.chain_queue(U, st, *v[st])
+            out.append(U)
+        return out
+    S, W = runs('a')
+    root = f'{TMP}/before/root'
+    os.makedirs(f'{root}/Run_P3SX')
+
+    def gate(*keys):
+        with patched((CFG.paths, CFG.serve.RUN_ROOT_KEY['deep'], root)):
+            g = SR.gate(S, S, [('P3SX', k, 'R-TEST') for k in keys], 'P3SX', checked=RULINGS)
+            try:
+                return g(W)[1], g.lines
+            except Refusal as e:
+                return f'REFUSED {e}', str(e).split('\n')
+    key = 'I_multi/Red:J0090+0090'
+    why, text = gate()
+    check('a fork source whose every detection was removed before, one at 8 sigma: refused under its key, its detections and '
+          'their S/N named, and no rows', why.startswith('REFUSED') and 'NOT approved: 0 rows, 1 sources, 0 queue' in why
+          and any(l.startswith(f'  source {key} (identity J0090+0090) NOT APPROVED') and 'removed from the served catalog '
+                  'before: IF_90, IF_91; the former multiples chain showed IF_90 +8.00 sigma, IF_91 +5.00 sigma (2 detections, '
+                  'highest |S/N| 8.00)' in l for l in text), why)
+    check('... the one whose only detection is below 7 sigma leaves by the ruling, named', any(l.startswith(
+        '  former multiples chain, below 7 sigma: I_multi/Red:J0091+0091 leaves (1 detections, highest |S/N| 6.50)') for l in text)
+          and any(l == '  former multiples chain, lost detection: IF_92 (-6.50 sigma, Red) of I_multi/Red:J0091+0091: removed '
+                  'from the served catalog before; below 7 sigma, leaves by the ruling' for l in text), why)
+    said = (f'  3 detections of 2 served sources were removed from the served catalog before ({SR.REMOVED_FILE} of the served '
+            'version names them): no approval as rows, each named with its source below; the check of the retired multiples '
+            'pages judged their sources')
+    check('... and the report counts the detections removed before', text.count(said) == 1, text[:6])
+    ok, lines = gate(key)
+    check('... passes with an approval of the source', not ok.startswith('REFUSED') and '0 rows, 1 sources' in ok
+          and ok.endswith('; ' + said.strip()), ok)
+    note = lambda k, words: f'  note: approval {k} (R-TEST) names something served that {words}: unused'
+    ruled = 'leaves with the former multiples chain by the ruling'
+    with_source = f'leaves the page with its lost source {key}, which the approval of that source decides'
+    want = {'IF_90': with_source, 'IF_91': with_source, 'IF_92': ruled, 'I_multi/Red:J0091+0091': ruled,
+            'I_fsb/Red:J0091+0091': ruled, 'VD_1': 'the new version still serves',
+            'V/Red:J0001+0001': 'the new version still serves'}
+    ok, lines = gate(key, *want)
+    check('an approval of a detection removed before, of either key of a source that leaves by the ruling, or of what stays is '
+          'unused, never stale; the note says what became of what it names', not ok.startswith('REFUSED') and sorted(
+              l for l in lines if l.startswith('  note: approval ')) == sorted(note(k, w) for k, w in want.items()), (ok, lines))
+    why, text = gate('IF_90')
+    check('... an approval of its detection does not approve the source', why.startswith('REFUSED') and note('IF_90', with_source)
+          in text and 'NOT approved: 0 rows, 1 sources' in why, why)
+
+
 def test_later_publish():
     """Once the served version holds nothing of the fork: the chain is the main catalog's own queue."""
     def run_of(name, main):
@@ -1145,7 +1207,8 @@ def test_publish():
         (register, 'registry_dir', lambda plan: d), (register, 'listeners', lambda plan: (1, 2)),
         (register, 'check_server', lambda ports, d: {}), (register, 'built_inspection', lambda st: []),
         (register, 'wait_built', wait), (servers, 'app_probe', lambda plan, pg, U, unit=None: {'n': 1, 'kind': 'x'}),
-        (exclusion_gate, 'scan_server_page', scan)]
+        (exclusion_gate, 'scan_server_page', scan),
+        (flow, 'excl_note', lambda u, tier=None: None)]      # no exclusion list on a CI runner (not the subject)
     args = ns()
 
     def make():
@@ -1186,6 +1249,19 @@ def test_publish():
               got[0] == 'refused' and 'I_multi/Green:J0060+0060' in got[1] and 'row VF_2 (' in got[1]
               and versions.served(U).vid == v1.vid and open(f'{d}/registry.json').read() == reg0 and calls == [], got)
         need = [(label, k, 'R-TEST') for k in ('I_multi/Green:J0060+0060', 'I_multi/Green:J0070+0070', 'VF_1', 'VF_2', 'VF_4')]
+        # an error inside the check of the retired pages is no pass, whatever is approved
+        def broken(*a):
+            raise KeyError('stand-in: the check of the retired pages fails')
+        for name in ('page_rows', 'classify'):
+            try:
+                with patched((retired, name, broken)):
+                    got = 'no error', serve(default, need)[2]
+            except KeyError as e:
+                got = str(e)
+            check(f'an exception inside the check of the retired pages ({name}) stops the publish: nothing sealed, the served '
+                  'version and the registry stay', 'the check of the retired pages fails' in got
+                  and [v.vid for v in versions.all_versions(U)] == [v1.vid] and versions.served(U).vid == v1.vid
+                  and open(f'{d}/registry.json').read() == reg0 and calls == [], (got, versions.all_versions(U)))
         run, said, why = serve(default, need)
         v2, st = versions.served(U), units(run)
         check('the publish passes with an approval of each: a new version without a product of the fork', why == ''
@@ -1203,7 +1279,7 @@ def test_publish():
         check('... with the entries they were served by, theirs and the main pages\'', [
             r[k] for _, r in sorted(rec.items()) for k in ('entry', 'successor_entry')]
             == [former[2], former[0], former[3], former[1]], rec)
-        steps = (f'exopipe3 serve --tier deep --run {label} --switch-to {v1.vid}',
+        steps = (f'versions.switch({U!r}, versions.Version({v1.root!r}, {v1.vid!r}, {v1.name!r}))',
                  f'exopipe3 serve --tier deep --run {label} --stages restore-pages')
         check('the publish prints both steps of the way back', [l for l in said.split('\n') if 'the way back to version' in l
                                                                and all(x in l for x in steps)]
@@ -1212,7 +1288,12 @@ def test_publish():
         run, _, why = serve(['restore-pages'])
         check('restore-pages while U names the new version refuses, naming what is missing and the first step', why
               and f'the former entry of p8772 reads {U}/views/source_catalogs_V_multi, which the run does not hold' in why
-              and '--switch-to <version id>' in why and sorted(titles(d)) == ['p8766', 'p8768'], why)
+              and f'{U} is to name that version first (the Python call versions.switch' in why
+              and sorted(titles(d)) == ['p8766', 'p8768'], why)
+        call = steps[0]                                     # the printed call is one that works: U names v1 again
+        eval(call, {'versions': versions})
+        check('the first step as printed points U at the former version, and forward again', versions.served(U).vid == v1.vid
+              and versions.switch(U, v2)['current'].vid == v2.vid, versions.served(U))
         with pointed_at(U, v1):
             check('the dry form names what it would register', described() and 'the former entries of' in described()[0]
                   and all(f'p{i}' in described()[0] for i in (8766, 8768, 8772, 8773)), described())
@@ -1268,7 +1349,7 @@ def test_publish():
 
 
 class pointed_at:
-    """U names the version ``v`` for a block: what `--switch-to` does (its own command and tests are not this change's)."""
+    """U names the version ``v`` for a block (the link alone: versions.switch verifies the content each time)."""
 
     def __init__(self, U, v):
         self.U, self.v = U, v
@@ -1287,7 +1368,7 @@ class pointed_at:
         self.point(self.was)
 
 
-TESTS = (test_plan, test_chain, test_version, test_gate, test_later_publish, test_registry, test_crash_points,
+TESTS = (test_plan, test_chain, test_version, test_gate, test_gate_removed_before, test_later_publish, test_registry, test_crash_points,
          test_register_pages, test_server, test_publish)
 
 

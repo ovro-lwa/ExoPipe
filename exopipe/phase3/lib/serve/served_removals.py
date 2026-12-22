@@ -650,14 +650,28 @@ def approval_use(approved, served, result):
     """(stale, unused) keys of ``approved`` ({key: ruling}) against the served state and the comparison ``result``:
     stale - the key names nothing ``served`` serves (neither a cand_id of its row files or of a served source's members, nor a
     served source key, nor the source key of a source a served queue names), or a detection of its removal record that
-    ``result`` does not count as a lost row: a stale or mistyped approval, refused; unused - it names something served that
-    the new version still serves (a note)."""
-    keys = set().union(*(s['members'] for s in served['sources'].values())) - served.get('removed', set())
+    ``result`` does not count as a lost row and that no source of the multiples fork (retired.CATALOGS) shows: a stale or
+    mistyped approval, refused; unused - it names something served that is no loss of its own (a note says why:
+    unused_text)."""
+    keys = set().union(*(s['members'] - (set() if k[0] in retired.CATALOGS else served.get('removed', set()))
+                         for k, s in served['sources'].items()))
     keys = keys.union(result['rows'], *served['rows'].values()) | {source_key(*k) for k in served['sources']}
     keys |= {source_key(retired.queue_catalog(name, cat, served['sources']), band, j) for name, cat in QUEUES
              for (j, band) in served['queues'].get(name, {})}
     lost = set(result['rows']) | {k for x in result['sources'] + result['queues'] for k in _keys(x)}
     return sorted(k for k in approved if k not in keys), sorted(k for k in approved if k in keys and k not in lost)
+
+
+def unused_text(key, result):
+    """What became of the source or detection an unused approval (approval_use) of ``key`` names."""
+    got = result.get('retired')
+    if got and (any(key in x['keys'] for x in got['below']) or any(key == x['cand_id'] for x in got['lost'])):
+        return 'leaves with the former multiples chain by the ruling'
+    for s in result['sources']:
+        # 'also': a retired page's source of 'other' (retired.split), none of its detections is on the page
+        if key in (s['members'] if 'also' in s else s['unshown']):
+            return f'leaves the page with its lost source {s["key"]}, which the approval of that source decides'
+    return 'the new version still serves'
 
 
 def assess(served, new, approved):
@@ -716,7 +730,6 @@ def report(result, approved, elsewhere=None):
                                         for r, ruling in sorted({x for k in keys for x in (elsewhere or {}).get(k, ())}))
     rows, srcs, qs = unapproved(result, approved)
     stale, got = result.get('stale', []), result.get('retired')
-    ruled = {x['key'] for x in got['below']} | {x['cand_id'] for x in got['lost']} if got else set()
     only = result['n_source_only']
     out = [f'{len(result["rows"])} served catalog rows'
            + (f' ({only} of them detections that only a source shows, outside master_catalog.csv)' if only and not got else '')
@@ -761,9 +774,7 @@ def report(result, approved, elsewhere=None):
     if result.get('absent'):
         out.append(f'  served side: {", ".join(result["absent"])} absent from the served version - nothing of them '
                    f'served, not compared')
-    out += [f'  note: approval {k} ({approved[k]}) names something served that '
-            + ('leaves with the former multiples chain by the ruling: unused' if k in ruled else
-               'the new version still serves: unused')
+    out += [f'  note: approval {k} ({approved[k]}) names something served that {unused_text(k, result)}: unused'
             for k in result.get('unused', [])]
     out += [f'  note: {n}' for n in result['notes']]
     return out

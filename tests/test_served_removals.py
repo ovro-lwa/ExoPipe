@@ -379,6 +379,13 @@ def test_followed_by_detections():
           'rest named', ok is None and 'source V/23MHz:J0001+0001 (identity J0001+0001) NOT APPROVED' in (why or '')
           and 'members no longer in the catalog: none (of 2); detections in the new catalog that no V source of 23MHz holds: '
           'VD_2 (its others: J0001+0001)' in (why or '') and 'NOT approved: 0 rows, 1 sources' in (why or ''), (ok, why))
+    ok, why, _ = run(swap('J0001+0001', ('J0001+0001', 'J0001+0001', ['VD_1'])), [A('VD_1'), A('VD_2')])
+    note = f'  note: approval %s ({RULING}) names something served that %s: unused'
+    check('... an approval of each detection approves neither: unused, the one said to leave the page with its source, the other '
+          'to be served still', ok is None and 'NOT approved: 0 rows, 1 sources' in why and 'STALE' not in why
+          and note % ('VD_1', 'the new version still serves') in why.split('\n')
+          and note % ('VD_2', 'leaves the page with its lost source V/23MHz:J0001+0001, which the approval of that source '
+                      'decides') in why.split('\n'), why)
     ok, why, _ = run(swap('J0001+0001', ('J0001+0001', 'J0001+0001', ['VD_1'])), [A('V/23MHz:J0001+0001')])
     check('... approved by its source key: passed', ok and why is None, why)
     gone = [s for s in SOURCES if s[2] != 'J0002+0002']
@@ -495,7 +502,8 @@ def test_removed_before():
     catalog before). Of a source of the multiples fork's catalogs, whose pages are retired: no approval as a row where the
     check of the retired pages judged its source (the result's 'retired'), each counted and named; where that check did not
     run, and on a source of a main catalog always, a lost row as any other. Its source, when it disappears, is lost whatever
-    was removed before; an approval of such a detection that is no lost row is stale (review of #319, 2026-12-22)."""
+    was removed before. An approval of such a detection that is no lost row: unused where a source of the fork shows it, else
+    stale (reviews of #319, 2026-12-22)."""
     TWO, F, G = ['ID_15h_2025-04-12_27MHz_0602', 'ID_15h_2025-05-03_27MHz_0691'], 'ID_15h_2025-04-10_27MHz_0735', 'FI5_X'
     J, fsb, multi = 'J1107+3617', 'source_catalogs_I_fsb', 'views/source_catalogs_I_multi'
     keys = [f'I_fsb/27MHz:{J}', f'I_multi/27MHz:{J}']
@@ -574,9 +582,15 @@ def test_removed_before():
               and 'of them removed from the served catalog before' not in why, why)
         ok, why, _ = run(Sm, [('source_catalogs_I', '27MHz', J, J, TWO, 'y')], [A(m)])
         check('... approved as a row: passed, not stale', ok and why is None, why)
-    # an approval of a detection of the removal record that is no lost row approves nothing: stale
-    for what, of, new, k in (('that the retired-page check judged', S, fork(TWO), F),
-                             ('that the new version shows too', S, fork(TWO + [F]), F),
+    # an approval of a detection of the removal record that is no lost row approves nothing
+    for what, new in (('that the retired-page check judged', fork(TWO)), ('that the new version shows too', fork(TWO + [F]))):
+        ok, why, lines = run(S, new, [A(F)])
+        check(f'an approval of a detection of the removal record {what}: unused, not stale', ok and why is None
+              and ', 1 unused approvals' in ok and sum(x.startswith(f'  note: approval {F} ({RULING}) names something served '
+                                                                    'that ') and x.endswith(': unused') for x in lines) == 1
+              and 'STALE' not in '\n'.join(lines), (ok, why, lines))
+    main = [('source_catalogs_I', '27MHz', J, J, TWO + [F], 'y')]
+    for what, of, new, k in (('that only a source of a main catalog shows, still there', state('S7', main), main, F),
                              ('that no source shows', S, fork(TWO + [F]), 'ID_98')):
         ok, why, _ = run(of, new, [A(k)])
         check(f'an approval of a detection of the removal record {what}: refused as stale', ok is None
