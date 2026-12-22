@@ -293,7 +293,7 @@ class photometry_frames(_Section):
     RSYNC = ('rsync', '-aL')                     # run_deep_forced_20260928.sh:27 (rsync -aL --files-from=<list> SRC DST)
     REFUSED_RE = r'^\s*REFUSED (\S+): (.*)$'     # the engine's per-cell refusal lines on stderr (deep_forced_frames.py:59-60)
     # content test sampling (photometry_frame_list): frames whose existence FL2 checks, cells whose master digest FL4
-    # recomputes, V rows whose THERMNOI FL5 re-reads (orchestration only)
+    # recomputes, V rows whose THERMNOI FL5 re-reads (never overridden under an allowance key: cli.KEYED_GATE_KEYS)
     FL2_EXISTENCE_ROWS = 500
     FL4_DIGEST_CELLS = 4
     FL5_THERMNOI_ROWS = 50
@@ -383,8 +383,10 @@ class photometry_measure(_Section):
                                                    # /fast/gh/main/phase3/snapshot_forced_work, snapshot_forced_fleet.sh:15)
     MANIFEST_NAME = 'forced_manifest.csv'          # merged manifest of a cell (snapshot_forced_fleet.sh:22 SF_MANIFEST default)
     MANIFEST_HEADER = 'file,status,ring_beams,n_ctl'   # snapshot_forced_fleet.sh:38 (header LF, body rows as the engine wrote them)
-    # ---- content-test sampling (orchestration only; the tests recompute these rows / frames with code of their own)
-    T4_FRAMES = 3                                  # photometry_table T4: frames per shard file re-measured
+    # ---- content-test sampling (the tests recompute these rows / frames with code of their own; never overridden under an
+    #      allowance key: cli.KEYED_GATE_KEYS)
+    T4_FRAMES = 3                                  # photometry_table T4: frames per shard file re-measured (split evenly over the
+                                                   # Stokes present and rounded up: 2 + 2 of Stokes I and V; at least 1 of each)
     T4_ROWS_PER_FRAME = 7                          # photometry_table T4: target rows per frame re-measured
     N4_TARGETS = 2                                 # photometry_snapshot_npz N4: targets per npz re-measured from the cutout
     N4_FRAMES = 5                                  # photometry_snapshot_npz N4: frames per target

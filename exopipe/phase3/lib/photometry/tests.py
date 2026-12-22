@@ -597,33 +597,54 @@ def _exact_position(lists, smp, nm, ras, decs):
     return exact[0] + (True,) if exact else (float(ras), float(decs), False)
 
 
+def _t4_sample(keys, n):
+    """The frames T4 re-measures: of the (lst, band, date, Stokes) ``keys`` with target rows, the same number per Stokes,
+    n / (Stokes present) rounded up and at least 1 (n = 3: three frames of one Stokes, two of each of two), evenly spaced in
+    sorted order with the first and the last. Until 2026-12-22 one fixed step ran over all the keys: an even step picked no
+    Stokes V frame (three dates in both Stokes: the three I frames)."""
+    by = {}
+    for k in sorted(set(keys)):
+        by.setdefault(k[3], []).append(k)
+    out = []
+    for S in sorted(by):
+        q = min(len(by[S]), max(1, math.ceil(n / len(by))))
+        out += [by[S][i * (len(by[S]) - 1) // max(1, q - 1)] for i in range(q)]
+    return out
+
+
 def _t4(path, res):
-    """Re-measure T4_ROWS_PER_FRAME target rows on T4_FRAMES frames of the shard file (frame path from the sibling
+    """Re-measure T4_ROWS_PER_FRAME target rows on each frame of _t4_sample (T4_FRAMES; frame path from the sibling
     admission file frames_NNN.csv) at the target's EXACT list position (the entry of the current list whose position
-    prints as the row's ra/dec); a row whose entry is no longer in the lists is re-measured at its printed position."""
+    prints as the row's ra/dec); a row whose entry is no longer in the lists is re-measured at its printed position.
+    Every Stokes with an admitted frame needs a re-measured one, else the test fails: a Stokes without target rows, a missing
+    frame file, or frames this host cannot read (node-local to another host) leave nothing measured."""
     import numpy as np
     from astropy.io import fits
     from astropy.wcs import WCS
     m = _cfg().photometry_measure
     rows = res.get('_t4') or {}
-    if not rows:
-        return True, 0, 'no target row to re-measure'
     adm = os.path.join(os.path.dirname(path), re.sub(r'^forced_(\d+)\.csv\.gz$', r'frames_\1.csv', os.path.basename(path)))
     if not os.path.exists(adm):
         return False, None, 'sibling admission file %s missing (frame paths)' % os.path.basename(adm)
     _, ar = read_csv(adm)
-    fpath = {(r['lst'], r['band'], r['date'], r['stokes']): r['path'] for r in ar}
-    keys = sorted(rows)
-    step = max(1, len(keys) // max(1, m.T4_FRAMES))
+    fpath = {(r['lst'], r['band'], r['date'], r['stokes']): r['path'] for r in ar if r['admitted'] == '1'}
+    if not rows and not fpath:
+        return True, 0, 'no admitted frame and no target row'
     bad, done, n_else, n_printed = [], 0, 0, 0
-    lists = _list_positions()
-    for k in keys[::step][:m.T4_FRAMES]:
+    frames = {}                                                  # {Stokes: frames re-measured}
+    lists, smap = _list_positions(), _stage_map(os.path.dirname(os.path.abspath(path)))   # stage_list.txt is beside out/
+    for k in _t4_sample(rows, m.T4_FRAMES):
         p = fpath.get(k)
         if not p:
-            bad.append('%s: no admission row' % '_'.join(k))
+            bad.append('%s: target rows without an admitted frame in %s' % ('_'.join(k), os.path.basename(adm)))
             continue
-        if _exists_or_elsewhere(p) != 'ok':
+        p = p if os.path.exists(p) else _unstage(p, smap)
+        st = _exists_or_elsewhere(p)
+        if st == 'elsewhere':
             n_else += 1
+            continue
+        if st == 'missing':
+            bad.append('missing frame %s' % p)
             continue
         with fits.open(p, memmap=False) as h:
             d = np.squeeze(h[0].data).astype(np.float64)
@@ -636,9 +657,15 @@ def _t4(path, res):
             if not (abs(v - float(vs)) <= _sigfig_tol(vs) and abs(r_ - float(rs)) <= _sigfig_tol(rs)):
                 bad.append('line %d (%s): value/rms %s/%s, recomputed %.5g/%.5g' % (n, '_'.join(k), vs, rs, v, r_))
             done += 1
+            frames.setdefault(k[3], set()).add(k)
+    for S in sorted({k[3] for k in fpath} - set(frames)):
+        bad.append('Stokes %s: none of its %d admitted frames re-measured (%s)' % (
+            S, sum(k[3] == S for k in fpath), 'its sampled frames are missing or node-local to another host: run this test '
+            'where the frames are' if any(k[3] == S for k in rows) else 'no target row in the table'))
     if bad:
         return False, len(bad), _fmt(bad)
-    return True, done, '%d target rows re-measured on their frames: value and stamp rms equal to 5 significant figures' % done \
+    return True, done, '%d target rows re-measured on their frames (%s): value and stamp rms equal to 5 significant figures' % (
+        done, ', '.join('%d Stokes %s' % (len(v), S) for S, v in sorted(frames.items()))) \
         + ('; %d at the printed position (entry no longer in the lists)' % n_printed if n_printed else '') \
         + ('; %d frames not checkable here (node-local to another host)' % n_else if n_else else '')
 

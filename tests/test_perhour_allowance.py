@@ -30,10 +30,14 @@ Checks:
   7. the size rule: no chain line overrides the 10-minute size rule (the three per-hour steps that read it - search,
      catalog, serve of the 10-minute tier - read search_sublst.SIZE_RULE_BY_LST as committed); the mapping is ruled: a
      production-root run overrides an entry only with --ruling-for (the ID a row of the ledger; the authority recorded),
-     a keyed chain step never (cli.KEYED_GATE_KEYS), and the retired tier-wide key search_sublst.SIZE_RULE is no key.
+     a keyed chain step never (cli.KEYED_GATE_KEYS), and the retired tier-wide key search_sublst.SIZE_RULE is no key;
+  8. the photometry content tests under the per-hour photometry key: every setting they read (parsed from their source) is
+     protected, names a path or is in cli.KEYED_GATE_KEYS, and a keyed --set of each refuses with exit 2; the two left open
+     cannot empty or loosen a test (PHOT_TEST_OPEN says why).
 Run:  python tests/test_perhour_allowance.py [test_name ...]
 """
 import argparse
+import ast
 import contextlib
 import csv
 import importlib
@@ -310,6 +314,76 @@ def test_an_override_of_the_chain_never_makes_a_command_a_chain_step():
     assert line and line[0].startswith('KEY None') and '--fresh' in line[0], (r.returncode, r.stdout[-800:], r.stderr[-800:])
 
 
+# the settings the photometry content tests read that are in cli.KEYED_GATE_KEYS (PR #267), each with a value that would empty
+# or loosen a test
+PHOT_TEST_GATES = {
+    'photometry_measure.T4_FRAMES': '0', 'photometry_measure.T4_ROWS_PER_FRAME': '0', 'photometry_measure.N4_TARGETS': '0',
+    'photometry_measure.N4_FRAMES': '0', 'photometry_measure.SHARDS[deep]': '0', 'photometry_frames.FL2_EXISTENCE_ROWS': '0',
+    'photometry_frames.FL4_DIGEST_CELLS': '0', 'photometry_frames.FL5_THERMNOI_ROWS': '0',
+    'photometry_frames.FRAMES_FILE': 'x.csv', 'photometry_frames.STAGED_FRAMES_FILE': 'x.csv',
+    'photometry_frames.STAGE_LIST_FILE': 'x.txt', 'photometry_frames.REFUSED_RE': '^never$',
+    'photometry.SNAPSHOT_BANDS': "('18MHz', 'Full')", 'photometry_campaign.STAGE1_DIR_FMT': 'x_{generation}',
+    'photometry_evaluate.EVAL_DIR': "{'sb': 'x_{tag}', 'wb': 'y_{tag}'}", 'fitting.RADIO_SNR_FLOOR': '1.0e+9',
+    'instrument.SUBBAND_BANDS': "{'Red': (), 'Green': (), 'Blue': ()}", 'site.NODE_LOCAL_ROOTS': "{'x': ('y',)}",
+    'site.SCRATCH_ROOT': "{'x': 'y'}"}
+# the settings they read that stay open under a key: why none of them can empty or loosen a test
+PHOT_TEST_OPEN = {
+    'instrument.SUBBAND_FREQ_HZ': 'core/exclusions.py: the subband names a do-not-delete row may carry, which no photometry '
+                                  'test asks; an exclusion row is matched by its own text and instrument.SUBBAND_BANDS',
+    'photometry_evaluate.CONTENT_TEST_PROCS': 'how many processes recompute an evaluation, not what they compare'}
+# two the step hands to the tests instead (lib/photometry/steps_deep.py): the shard count and the engine's refusal lines
+PHOT_TEST_HANDED = ('photometry_measure.SHARDS', 'photometry_frames.REFUSED_RE')
+
+
+def photometry_test_settings(sources=('lib/photometry/tests.py', 'core/exclusions.py')):
+    """{'<section>.<KEY>': 'protected' | 'path' | 'gate' | 'open'} of every configuration key the photometry content tests read:
+    parsed from the source, `<section>.<KEY>` through any chain (CFG.x.KEY, _cfg().x.KEY) or a local name of the section."""
+    sections = CFG._sections
+    keys, loose = set(PHOT_TEST_HANDED), []
+    for src in sources:
+        tree = ast.parse(open(os.path.join(os.path.dirname(CLI.__file__), src)).read())
+        for top in tree.body:                               # a function, a class, or a module statement: its own local names
+            local = {}
+            for n in ast.walk(top):
+                if isinstance(n, ast.Assign):               # x = c.section, or x, y = c.section, c.section
+                    for t in n.targets:
+                        pair = zip(t.elts, n.value.elts) if isinstance(t, ast.Tuple) and isinstance(n.value, ast.Tuple) \
+                            else [(t, n.value)]
+                        for a, v in pair:
+                            if isinstance(a, ast.Name) and isinstance(v, ast.Attribute) and v.attr in sections:
+                                local.setdefault(a.id, set()).add(v.attr)
+                if isinstance(n, ast.Call) and getattr(n.func, 'id', '') == 'getattr':
+                    loose.append('getattr, line %d of %s' % (n.lineno, src))
+            for n in ast.walk(top):
+                if not (isinstance(n, ast.Attribute) and n.attr.isupper() and isinstance(n.ctx, ast.Load)):
+                    continue
+                b = n.value
+                sec = {b.attr} if isinstance(b, ast.Attribute) else local.get(getattr(b, 'id', None), set())
+                hit = {'%s.%s' % (x, n.attr) for x in sec if x in sections and hasattr(sections[x], n.attr)}
+                if not hit:
+                    loose.append(getattr(b, 'id', '?') + '.' + n.attr)
+                keys |= hit
+    assert loose == ['TC.TIER_RE'], loose                    # a constant of lib/photometry/tests_cutouts.py, no setting
+    keys = {i for k in keys for i in (CFG.derived(k).inputs if CFG.derived(k) else (k,))}    # a computed setting: its inputs
+    how = {}
+    for k in keys:
+        sec, name = k.split('.')
+        how[k] = ('protected' if CFG.protected(k) else 'path' if sec == 'paths' or CLI._names_a_path(getattr(sections[sec], name))
+                  else 'gate' if k in CLI.KEYED_GATE_KEYS else 'open')
+    return how
+
+
+def test_every_setting_the_photometry_content_tests_read_is_closed_under_the_key():
+    """PR #267 (a production key must not allow a run whose content test measures nothing): every configuration key the
+    photometry content tests read is protected in every run, names a path, or is in cli.KEYED_GATE_KEYS; the ones left open are
+    the two of PHOT_TEST_OPEN. A content test that reads a new setting fails here until the setting is placed."""
+    how = photometry_test_settings()
+    assert {k for k, v in how.items() if v == 'open'} == set(PHOT_TEST_OPEN), sorted(k for k, v in how.items() if v == 'open')
+    assert {k for k, v in how.items() if v == 'gate'} == {k.split('[')[0] for k in PHOT_TEST_GATES}, how
+    assert how['photometry_measure.PB_FLOOR'] == how['paths.DATA_DECISIONS'] == 'protected', how
+    assert how['paths.COADD_SB_ROOT'] == 'path' and len(how) > 60, (len(how), how)
+
+
 def test_a_keyed_run_never_repoints_a_path():
     """cli.main: a run holding an allowance key refuses a --set / --config override that re-points a path (any paths.* key,
     any value naming a path - the cell tree into the generation root the key also opens, the install lock to a private one;
@@ -440,7 +514,8 @@ def test_a_keyed_run_never_repoints_a_path():
                                         'pages_sublst.STAGING_MIN_FREE_BYTES', 'pages_sublst.STAGING_EST_BYTES',
                                         'pages_sublst.STAGING_BLOCK_EST_BYTES', 'pages_sublst.STAGING_MASTER_EST_BYTES',
                                         'search.STAGES', 'search_sublst.STAGES', 'search_fit.ON',
-                                        'photometry.EPOCH_STAGES', 'search_sublst.SIZE_RULE_BY_LST'}
+                                        'photometry.EPOCH_STAGES', 'search_sublst.SIZE_RULE_BY_LST'
+                                        } | {k.split('[')[0] for k in PHOT_TEST_GATES}
     # PR #289 review: a keyed search never publishes without its fit or its content tests - the stage lists and the fit
     # switch refuse under the rebase key and the per-hour deep and 10-minute search keys; another override keeps the key
     rb = ['search', '--tier', 'deep', '--rebase-adopted', '--cells', '23h_Red']
@@ -467,6 +542,28 @@ def test_a_keyed_run_never_repoints_a_path():
         assert 'weaken a gate' not in txt and 'RAN None' in txt, (s, rc, txt[-600:])
     rc, txt = run(phot + common + ['--set', 'runner.POLL_S=5'])
     assert rc == 0 and "RAN 'photometry:deep:epoch'" in txt, (rc, txt[-600:])
+    # PR #267: nor does it empty or loosen its content tests: a --set of each setting they read refuses with exit 2 under the
+    # key (without it, all of them together are plain overrides), as do the settings that are protected in every run and the
+    # ones that name a path; an override FILE refuses alike
+    for k, v in PHOT_TEST_GATES.items():
+        rc, txt = run(phot + common + ['--set', f'{k}={v}'])
+        assert rc == 2 and 'weaken a gate' in txt and k in txt and 'RAN' not in txt, (k, rc, txt[-600:])
+    rc, txt = run(phot + ['--stages', 'frames'] + common + [x for k, v in PHOT_TEST_GATES.items() for x in ('--set', f'{k}={v}')])
+    assert 'weaken a gate' not in txt and 'RAN None' in txt, (rc, txt[-600:])
+    os.makedirs(SCRATCH, exist_ok=True)
+    over = os.path.join(SCRATCH, 'photometry_test_gates.txt')
+    with open(over, 'w') as f:
+        f.write('photometry_measure.T4_FRAMES = 0\n')
+    rc, txt = run(phot + common + ['--config', over])
+    assert rc == 2 and 'weaken a gate' in txt and 'photometry_measure.T4_FRAMES' in txt and 'RAN' not in txt, (rc, txt[-600:])
+    how = photometry_test_settings()
+    for k in sorted(how):
+        if how[k] in ('protected', 'path'):
+            sec, name = k.split('.')
+            v = 0 if how[k] == 'protected' else () if isinstance(getattr(getattr(CFG, sec), name), tuple) else '/x/y'
+            rc, txt = run(phot + common + ['--set', f'{k}={v}'])
+            assert rc == 2 and ('is PROTECTED' if how[k] == 'protected' else 're-point a path') in txt and 'RAN' not in txt, (
+                k, how[k], rc, txt[-600:])
     # --out: a keyed run's records go where the chain's step writes them (its default) or into scratch, never into another
     # directory of the roots its key opens (here the cell tree)
     for form in (admit, backfill):
@@ -1180,7 +1277,8 @@ TESTS = [test_the_key_names_exactly_the_chain_steps,
          test_the_deep_rebase_key,
          test_the_install_lock_and_the_merge_log_under_ops,
          test_an_injected_run_refuses, test_parity_is_unchanged_and_children_follow_the_parent,
-         test_the_ten_minute_size_rule_of_the_chain]
+         test_the_ten_minute_size_rule_of_the_chain,
+         test_every_setting_the_photometry_content_tests_read_is_closed_under_the_key]
 
 
 def main():
