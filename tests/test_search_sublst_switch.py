@@ -547,6 +547,22 @@ def test_no_catalog():
         assert SW.zero_note(SW.completeness(lay, SW.cell_states(lay)[0])).endswith(f'1 unit(s) searched with no detection '
                                                                                  f'kept (no catalog file): {c}')
 
+        # the plan's content test: a unit whose completeness row names neither a catalog nor a zero result, whatever else
+        # the plan says (its sha256 of the table is the changed table's)
+        from exopipe.phase3.lib.search import tests_sublst as TL
+        pj = os.path.join(_plan(W), SW.PLAN)
+        assert TL.switch_plan_complete(pj, cells=4)[0] is True
+        p = json.load(open(pj))
+        comp = p['files']['completeness.csv']
+        rows = list(csv.DictReader(open(comp['path'])))
+        for r in rows:
+            r['catalog'] = '' if r['cell'] == c else r['catalog']
+        _wcsv(comp['path'], list(rows[0]), [list(r.values()) for r in rows])
+        comp['sha256'] = TL._sha256(comp['path'])
+        _w(pj, json.dumps(p))
+        ok, _n, why = TL.switch_plan_complete(pj, cells=4)
+        assert not ok and why == f"completeness: 1 unit(s) neither with a catalog nor a zero result, e.g. {[c]}", why
+
         def no(words):
             ok, row = one()
             assert not ok and row['catalog'] == SW.CATALOG_MISSING and words in row['why'], (words, row)

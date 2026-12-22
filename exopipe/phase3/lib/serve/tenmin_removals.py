@@ -898,14 +898,14 @@ def describe_omission(om, rule):
     return out
 
 
-def assess(U, served_run, run, entries, label=LABEL, checked=None, radius=None, evidence=None, causes=None):
+def assess(U, served_run, run, entries, label=LABEL, checked=None, radius=None, evidence=None):
     """The comparison of the version ``run`` with what U serves (``served_run``: its served version, or the legacy directory
     the first switch adopts): None when U does not exist; else {'result' (served_removals.assess on the translated state),
-    'approved', 'lines' (the report), 'reasons', 'match', 'failures' (reason_failures), 'served_run'}. ``causes``: {(run
-    label, key): (item, cause)} (default: the configured files', served_removals.entry_causes)."""
+    'approved', 'lines' (the report), 'reasons', 'match', 'failures' (reason_failures, with the item and cause of each entry
+    of the configured files: served_removals.entry_causes), 'served_run'}."""
     approved = SR.approvals(entries, label)
     chk = reason_checked() if checked is None else checked
-    own = {k: v for (r, k), v in (SR.entry_causes() if causes is None else causes).items() if r == SR.run_label(label)}
+    own = {k: v for (r, k), v in SR.entry_causes().items() if r == SR.run_label(label)}
     rad = radii(radius)
     st = SR.served_state(U, served_run, layout=LAYOUT)
     if st is None:
@@ -958,13 +958,13 @@ def describe_reasons(res, why, approved):
     return out
 
 
-def gate(U, served_run, entries, label=LABEL, checked=None, radius=None, evidence=None, causes=None):
+def gate(U, served_run, entries, label=LABEL, checked=None, radius=None, evidence=None):
     """The seal check (name 'served_removals_approved') of the 10-minute switch: callable(run) -> (True, detail) when every
     served row, source and queue entry the version ``run`` no longer serves is approved (and, under a reason-checked
     ruling, removed by its rule), no approval is stale and the match is unambiguous; else Refusal naming each. Its
     report lines are left on the callable (.lines) for the switch's notes."""
     def check(run):
-        a = assess(U, served_run, run, entries, label, checked, radius, evidence, causes)
+        a = assess(U, served_run, run, entries, label, checked, radius, evidence)
         if a is None:
             return True, f'{U} does not exist: a first publish, nothing served can disappear (not checked)'
         res, approved, lines = a['result'], a['approved'], a['lines']
@@ -996,10 +996,10 @@ def gate(U, served_run, entries, label=LABEL, checked=None, radius=None, evidenc
     return check
 
 
-def describe(U, served_run, run, entries, label=LABEL, checked=None, radius=None, evidence=None, causes=None):
+def describe(U, served_run, run, entries, label=LABEL, checked=None, radius=None, evidence=None):
     """The dry form: the gate's report lines for the built (unplaced) version ``run`` - what the switch would refuse, and
     why - without raising for what it would refuse (a Refusal of the inputs is raised)."""
-    a = assess(U, served_run, run, entries, label, checked, radius, evidence, causes)
+    a = assess(U, served_run, run, entries, label, checked, radius, evidence)
     if a is None:
         return [f'served removals: {U} does not exist - a first publish, nothing served can disappear']
     res, approved = a['result'], a['approved']
