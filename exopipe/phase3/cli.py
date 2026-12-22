@@ -219,7 +219,8 @@ PERHOUR_NARROWING_ARGS = {'search:deep': ('cells', 'scopes', 'exclude_cells', 's
 # One-time backfills a per-hour step needs on every production cell before its first production hour (cutover rows), each
 # an exact command form with its own key: {key: (step, its arguments)}. A run has the key when its arguments equal that
 # form apart from the free arguments and the unit selection: cells, LSTs, scopes, Stokes (BACKFILL_FREE_ARGS) - never
-# with --epochs, --parity or an injection, nor with --fresh, a stage list or a tree the form does not name. Like a per-hour key it opens nothing until it enters
+# with --epochs, --parity or an injection, nor with --fresh, a stage list or a tree the form does not name. Like a per-hour
+# key it opens nothing until it enters
 # paths.PRODUCTION_WRITES_ALLOWED in a pull request citing its check. 'masters:deep:build-stats': the build statistics of
 # each deep cell (<cell>/coadd_final/build_stats.json) that the per-hour admission reads (cutover row 5); without --fresh the
 # stage refuses a cell that has a record, so the backfill only adds files. 'masters:deep:provisional-identity': the identity

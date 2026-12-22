@@ -1374,6 +1374,11 @@ def test_switch_to():
         refused_both('a version without a page\'s queue', v1.vid, f'version {v1.vid} holds no judgements/queue_p3s3_V.txt: page '
                      f'V cannot be built on it')
         os.rename(f'{d}/q', f'{v1.run}/judgements/queue_p3s3_V.txt')
+        os.rename(f'{v1.run}/source_catalogs_V', f'{d}/c')
+        state['v1'] = tree(v1.run)
+        refused_both('a version without a page\'s catalog', v1.vid, f'version {v1.vid} holds no source_catalogs_V: page V '
+                     f'cannot be built on it')
+        os.rename(f'{d}/c', f'{v1.run}/source_catalogs_V')
         st = os.stat(f'{v1.run}/sub/b.csv')
         good = read(f'{v1.run}/sub/b.csv')
         write(f'{v1.run}/sub/b.csv', good.replace('1', '7'))
@@ -1442,9 +1447,15 @@ def test_switch_to():
             write(f'{v2.run}/{J}', '{"line": "during the switch"}\n', mode='a')
             write(f'{v2.run}/judgements_Q/judgements.jsonl', '{"first": "page Q, during the switch"}\n')
             slot.request('a publish asked for meanwhile')
+        pointed = versions.switch
+
+        def begun_at_the_switch(*a, **k):                  # a page's first label, after the journals to lock were listed
+            write(f'{v2.run}/judgements_R/judgements.jsonl', '{"first": "page R, at the switch"}\n')
+            return pointed(*a, **k)
         hooks['index'] = label_during
-        err = io.StringIO()
-        with patch((planmod, 'make', make)), contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+        out, err = io.StringIO(), io.StringIO()
+        with patch((planmod, 'make', make), (versions, 'switch', begun_at_the_switch)), contextlib.redirect_stderr(err), \
+                contextlib.redirect_stdout(out):
             run = runs_as(lambda run: step.run(alone, run))
         u = run.units[-1]
         check('--switch-to: U names the earlier version again, its content as sealed', [x.name for x in run.units] == [
@@ -1455,8 +1466,15 @@ def test_switch_to():
               'labelled on it', read(f'{U}/{J}').splitlines() == ['{"line": 0}', '{"line": "on v2"}',
                                                                   '{"line": "during the switch"}']
               and read(f'{U}/judgements_I/judgements.jsonl') == '{"first": "page I, on v2"}\n'
-              and read(f'{U}/judgements_Q/judgements.jsonl') == '{"first": "page Q, during the switch"}\n',
-              (read(f'{U}/{J}'), sorted(os.listdir(U))))
+              and read(f'{U}/judgements_Q/judgements.jsonl') == '{"first": "page Q, during the switch"}\n'
+              and os.path.isfile(f'{U}/judgements_R/judgements.jsonl')
+              and read(f'{U}/judgements_R/judgements.jsonl') == '{"first": "page R, at the switch"}\n'
+              and list(u.meta.get('late_journals') or ()) == ['judgements_R'],
+              (read(f'{U}/{J}'), sorted(os.listdir(U)), u.meta.get('late_journals')))
+        check('it says, on the screen and in its unit, that the work directory keeps the newer state and that the former page '
+              'entries are a step of their own, by its command', all(any(w in x for x in u.notes) and w in out.getvalue() for w in (
+                  'keeps the newer state', 'is a separate step after this one',
+                  '(exopipe3 serve --tier deep --run TEST --stages restore-pages)')), (out.getvalue(), u.notes))
         diff = u.meta.get('differences') or {}
         check('the unit records the versions, the journals, and by name the sources and queue entries served no longer and again',
               u.meta.get('version') == v1.vid and u.meta.get('previous') == v2.vid

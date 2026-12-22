@@ -48,6 +48,7 @@ import subprocess
 import sys
 import tempfile
 import types
+from unittest import mock
 
 os.environ.setdefault('NUMPY_MADVISE_HUGEPAGE', '0')
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -1191,8 +1192,14 @@ def test_the_deep_switch_keys():
                 if form[0] == 'forced' and extra[0] == '--lsts':
                     extra = ['--cells', '09h_32MHz']                                      # forced has no --lsts
                 assert backfill_key_of(form + extra) is None, (k, extra)
+        for extra in {'catalog': (['--exclude-cells', '09h_32MHz'],),                          # the steps that have these
+                      'search': (['--exclude-cells', '09h_32MHz'], ['--scopes', '32MHz'])}.get(form[0], ()):
+            assert backfill_key_of(form + extra) is None, (k, extra)
     serve, back = SWITCH_FORMS['serve:deep:switch'], SWITCH_FORMS['serve:deep:switch-to']
     assert backfill_key_of(serve + ['--switch-to', '20261001T000000Z-adopted']) == 'serve:deep:switch-to'
+    only = {k: v for k, v in CLI.PERHOUR_BACKFILLS.items() if k != 'serve:deep:switch'}
+    with mock.patch.object(CLI, 'PERHOUR_BACKFILLS', only):
+        assert backfill_key_of(serve) is None, 'the plain switch under the key of --switch-to'
     for extra in (['--stages', 'publish'], ['--from', 'hub'], ['--until', 'publish'], ['--no-hub'], ['--port-offset', '1'],
                   ['--retire-plan', '/x/p.csv']):
         assert backfill_key_of(serve + extra) is None and backfill_key_of(back + extra) is None, extra
