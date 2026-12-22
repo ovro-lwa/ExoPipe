@@ -18,8 +18,11 @@ build  (unit sublst_<run>_build)  the build lock (G12; sublst_cumulative.sh:23 f
        rm -rf B; SUBLST_DEEP_OMISSION=<table> sublst_cumulative.py B LSTs (the merge drops the OMIT rows per LST in place,
        sublst_deep_omission_drop.py, and records them: B/deep_omission_dropped.csv, class omission_record, with its
        per-instant test; its re-judging of a partial survivor's remaining single takes the builder's own 7-8 sigma gate under
-       the configured 10-minute size rule - P3_SIZE_GATE_7_8 = inf under 'envelope', production's 1.7 under 'production',
-       deep_omission.tenmin_size_gate); the MASTER IDENTITY (G13; Gregg 2026-11-17, R-GREGG-20261117-TENMIN-MASTER-
+       the configured 10-minute size rule of the LST - P3_SIZE_GATE_7_8 = inf under 'envelope', production's 1.7 under
+       'production', deep_omission.tenmin_size_gate(lst); G12 refuses LSTs whose search jobs were searched under another rule
+       than their LST's in search_sublst.SIZE_RULE_BY_LST, and LSTs of two rules in one merge - the drop takes ONE gate for
+       every LST it merges, so a merge of envelope and production LSTs would judge one set by the other's gate,
+       tenmin_merge_gate); the MASTER IDENTITY (G13; Gregg 2026-11-17, R-GREGG-20261117-TENMIN-MASTER-
        IDENTITY-BEFORE-RELEASE1; sublst_cumulative.sh:102-108, exopipe_ops fa669f0): under production's grouping (the parity
        file) the design-B grouping of exactly B's detections (batch, into B.master_grouping beside B) and
        sublst_master_identity.py B <it>, which merges every served identity that grouping places together (merge-only;
@@ -566,6 +569,26 @@ def grouping_omission_table(plan, u, gdir=None):
     return om
 
 
+def tenmin_merge_gate(lsts, u):
+    """G12, THE MERGE'S ONE RE-JUDGING GATE: (gate in beams, the merge's environment, the rule) of deep_omission.
+    tenmin_size_gate for every LST of the merge. Production's drop (sublst_deep_omission_drop.py, in place) reads ONE
+    P3_SIZE_GATE_7_8 for every LST it merges, while the rule is per LST (search_sublst.SIZE_RULE_BY_LST): LSTs of two rules
+    in one merge REFUSE, naming each LST's rule - one gate would re-judge one set of LSTs by the other rule's gate (an
+    envelope LST's single by production's 1.7 beams, or a production LST's with none). New: the drop has no per-LST gate."""
+    from exopipe.phase3.lib.catalog import deep_omission as _DO
+    gates = {L: _DO.tenmin_size_gate(L) for L in lsts}
+    by = {}
+    for L, g in gates.items():
+        by.setdefault((str(g[0]), json.dumps(g[1], sort_keys=True), g[2]), []).append(L)
+    if len(by) > 1:
+        u.refuse('G12 the merge\'s re-judging gate: the LSTs merged are judged under ' + str(len(by)) + ' size rules ('
+                 + '; '.join(f'{k[2]}: {", ".join(v)} (7-8 sigma gate {k[0]} beams)' for k, v in sorted(by.items(),
+                                                                                                    key=lambda kv: kv[0][2]))
+                 + ', search_sublst.SIZE_RULE_BY_LST) and production\'s drop (sublst_deep_omission_drop.py, in place) '
+                   'takes ONE P3_SIZE_GATE_7_8 for every LST it merges - the served cumulative stays as it is')
+    return next(iter(gates.values()))                   # the build refuses an empty merge before (NoInput)
+
+
 def check_merge_omission(B, om, u):
     """G6c after the merge: production's drop names the table it loaded (deep_omission_summary.txt 'decision table: <path>',
     sublst_deep_omission_drop.finish) and copies it into the build (deep_omission.csv): the path must be the grouping's
@@ -638,11 +661,12 @@ def build_stage(run, plan):
         if os.path.isdir(B):
             shutil.rmtree(B)
         # the drop's RE-JUDGING judges a partial survivor's remaining single with the builder's own 7-8 sigma gate under the
-        # configured 10-minute size rule (deep_omission.tenmin_size_gate: P3_SIZE_GATE_7_8 = inf under 'envelope', unset - the
-        # drop's 1.7 - under 'production'); the stage's prediction (catalog --stages omit) uses the same value
+        # configured 10-minute size rule of its LST (deep_omission.tenmin_size_gate(lst): P3_SIZE_GATE_7_8 = inf under
+        # 'envelope', unset - the drop's 1.7 - under 'production'); the stage's prediction (catalog --stages omit) uses the
+        # same value per LST
         from exopipe.phase3.lib.catalog import deep_omission as _DO
-        _DO.tenmin_rule_check(list(plan.lsts))           # G12: every LST's search jobs under the configured size rule
-        g78, g_env, g_rule = _DO.tenmin_size_gate()
+        _DO.tenmin_rule_check(list(plan.lsts))           # G12: each LST's search jobs under its configured size rule
+        g78, g_env, g_rule = tenmin_merge_gate(plan.lsts, u)    # G12: the one gate the in-place drop can take
         u.meta['rejudge_size_gate'] = dict(rule=g_rule, gate_beams=str(g78), env=g_env)
         u.note(f're-judging 7-8 sigma gate: {g78} beams (size rule {g_rule!r}; merge environment {g_env or "none"})')
         res = scripts.run('sublst_cumulative', [B] + list(plan.lsts), env=dict(g_env, SUBLST_DEEP_OMISSION=table), log=log,
@@ -684,6 +708,15 @@ def build_stage(run, plan):
             res = scripts.run('pages_index', [B, K], log=log, unit=u, refusal_codes=(1, 2))
             if not res.ok:
                 u.refuse(f'G10 pages index {K}: {res.reason or scripts.last_line(res.tail)}')
+        # THE FLOOR RECORD of the cumulative (lib/catalog/floor_record.py): <B>/_records/floor.json, per LST the floor record
+        # of the version the merge read (pinned, G31) - 'unrecorded' with the reason for an LST run without one, never a
+        # refusal - and the sha256 of B's master_catalog.csv
+        from exopipe.phase3.lib.catalog import floor_record
+        frec = floor_record.cumulative_record(B, {l: (lst_run(l), pins[lst_run(l)][0]) for l in plan.lsts})
+        u.meta['floor_record'] = dict(path=floor_record.write(B, frec), lsts={
+            l: (e['elev_function'], e['elev_epoch'], e['reason']) for l, e in frec['lsts'].items()})
+        n_un = sum(e['elev_function'] == floor_record.UNRECORDED for e in frec['lsts'].values())
+        u.note(f'floor record: {len(frec["lsts"]) - n_un} LST(s) recorded, {n_un} unrecorded')
         u.add_output(B, 'sublst_cumulative', with_served_tests=False)
     return u
 

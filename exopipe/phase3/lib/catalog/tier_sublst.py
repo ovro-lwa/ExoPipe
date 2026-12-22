@@ -138,6 +138,17 @@ OPTIONAL = ('build', 'buildv', 'tablefilter', 'record', 'compare', 'reftie')   #
 NIGHT_DEFAULT = ('preflight', 'merge', 'tier-rules', 'tie-pulsars', 'conform', 'fitpos', 'select', 'tie', 'veto')
 NIGHT_STAGES = NIGHT_DEFAULT + ('build', 'buildv', 'view')
 IN_PLACE = ('master_catalog.csv',)                    # rewritten in place by merge, tier-rules, conform, fitpos
+# THE RECORD OF THE 10-MINUTE FLOOR (FINDING-20261222-TENMIN-CHAIN-DOES-NOT-RECORD-FLOOR-ELEVATION-FUNCTION): each stage
+# that applies the elevation floor (tier-rules: elevation_floor; fitpos: elevation_floor_fitted) writes stage.json beside
+# its stage copy of master_catalog.csv, <recdir>/stage_<name>/, in the deep chain's layout and vocabulary (deep_chain
+# write_stage_json; search/removal_rules ELEV_EPOCHS, ELEV_FUNCTIONS): the floor's elevation is the exact one
+# (window_exact_elevations: astropy AltAz) at the frame's own mid-time - a 10-minute frame is its window, (DATE-OBS +
+# DATE-END) / 2, the row of frame_times.csv whose date is <night>T<k>. The served runs carry their own floor record derived
+# from these (lib/catalog/floor_record.py: the page placement and the cumulative build), which the hour email reads
+# (lib/notify/sources.py floored_as)
+FLOOR_STAGES = ('tier-rules', 'fitpos')
+FLOOR_ELEV_EPOCH = 'frame-mid'
+FLOOR_ELEV_FUNCTION = 'exact-altaz'
 SPLIT_KEYS = ('V_sb', 'I_sb', 'V_wb', 'I_wb')         # sublst_catalogs.sh:235, :255 (order of the --rows and of the builds)
 # environment variables the in-place sub-LST modules read that core/legacy.run does not clear (it clears P3_* only): a value
 # inherited from the caller's shell would change a child's result silently, so the step refuses while one is set
@@ -579,12 +590,31 @@ class Stage:
         self.written.append(path)
 
     def keep_stage_copy(self):
+        """The stage copy of the in-place files (<recdir>/stage_<name>/); a stage that applies the elevation floor
+        (FLOOR_STAGES) also writes stage.json there, the record of the floor's elevation that copy went through, with the
+        sha256 of the copy it describes (master_catalog_sha256) - written only when this call made that copy, an earlier
+        run's record removed before the copy is replaced. A copy rewritten later by a tree without this writer (v2
+        603a6dcb and older: copies only) no longer has the record's sha256, so the record is not its record
+        (lib/catalog/floor_record.py catalog_floor)."""
         d = os.path.join(self.ctx.recdir, f'stage_{self.name}')
+        sj = os.path.join(d, 'stage.json')
+        floor = self.name in FLOOR_STAGES
+        if floor and os.path.lexists(sj):
+            os.remove(sj)
+        copied = []
         for name in self.in_place:
             p = os.path.join(self.ctx.U, name)
             if os.path.exists(p):
                 os.makedirs(d, exist_ok=True)
                 shutil.copy2(p, os.path.join(d, name))
+                copied.append(name)
+        if floor and 'master_catalog.csv' in copied:
+            from exopipe.phase3.lib.catalog import floor_record
+            _record().atomic_write_json(sj, dict(           # the stage's run record, not a product
+                stage=self.name, elev_epoch=FLOOR_ELEV_EPOCH, elev_function=FLOOR_ELEV_FUNCTION,
+                master_catalog_sha256=floor_record.sha256_file(os.path.join(d, 'master_catalog.csv')), run_dir=self.ctx.U,
+                label=self.ctx.unit, run_id=getattr(getattr(self.ctx, 'run', None), 'run_id', None), written=utc()),
+                place=False)
 
     def close(self):
         self.u.meta['output_fingerprints'] = output_fingerprints(self.written)
@@ -861,16 +891,16 @@ class Ctx:
 
     def size_rule(self):
         """The one size / axis rule the search jobs were searched under (each job's transients/Run_<label>/size_rule.json;
-        none = production), which must be the CONFIGURED one (search_sublst.SIZE_RULE and its product: size_rule.
-        configured_record('10min'), as the deep check's): under 'envelope' the builder's 7-8 sigma gate is replaced
-        (P3_SIZE_GATE_7_8 = inf), production's conformance must remove nothing by its fixed size step, and its fixed axis step
-        follows catalog_conform.CONFORM_AXIS_UNDER_RULE (second gate / replaced). Two rules among the jobs, or jobs of another
-        rule than configured, REFUSE (S-G7)."""
+        none = production), which must be the CONFIGURED one of this LST (search_sublst.SIZE_RULE_BY_LST[lst] and its
+        product: size_rule.configured_record('10min', lst), as the deep check's): under 'envelope' the builder's 7-8 sigma
+        gate is replaced (P3_SIZE_GATE_7_8 = inf), production's conformance must remove nothing by its fixed size step, and
+        its fixed axis step follows catalog_conform.CONFORM_AXIS_UNDER_RULE (second gate / replaced). Two rules among the
+        jobs, or jobs of another rule than configured, REFUSE (S-G7)."""
         if self._size is None:
             from exopipe.phase3.lib.search import size_rule as SZ
             try:
                 self._size = SZ.one_rule([f'{d}/transients/Run_{self.label}' for d in self.search_jobs()],
-                                         want=SZ.configured_record('10min'),
+                                         want=SZ.configured_record('10min', self.lst),
                                          what=f'the {self.lst} 10-minute search jobs in {self.jobs_src}')
             except RuntimeError as e:
                 refuse(f'S-G7: {e}')
@@ -1433,8 +1463,12 @@ def st_preflight(ctx, s, plan):
         s.code(ctx.opsc('gate_inputs.py'))
     from exopipe.phase3.lib.search import size_rule as SZ
     if ctx.dry:
+        try:
+            lr = repr(SZ.lst_rule(ctx.lst))
+        except SZ.RuleRefusal as e:
+            lr = f'(refuses: {e})'
         plan.append(f'S-G7 size / axis rule: the search jobs\' size_rule.json must be the configured '
-                    f'search_sublst.SIZE_RULE={ctx.cfg.search_sublst.SIZE_RULE!r}; the conformance\'s axis step on its attempts: '
+                    f'{SZ.lst_key(ctx.lst)}={lr}; the conformance\'s axis step on its attempts: '
                     f'catalog_conform.CONFORM_AXIS_UNDER_RULE={SZ.conform_axis_mode()!r}')
     else:
         szr = ctx.size_rule()                                      # S-G7: the jobs' one rule, the configured one (refuses)
@@ -2392,7 +2426,10 @@ def _build_delta(ctx, s, plan, tag):
     grouping is design B; the latest done grouping run of each Stokes was assembled from --sublst-frozen-from for this LST
     and names this night's directory, both Stokes from the same directories; the hour's all-nights build wrote its frozen
     record for the key; the grouping holds every input row as selected (S-G18). Each catalog directory then passes
-    delta_build.content_test or the stage refuses, and gets the record of what it read (delta_inputs.json). The
+    delta_build.key_content_test or the stage refuses (both tags; the night's detections in OMIT cells of the deep omission
+    the build followed, read over the build's input, count as accounted for when they are in no source and no removed table
+    and the delta record names exactly them as dropped under the table the stage read; an undecided cell fails, S-G28), and
+    gets the record of what it read (delta_inputs.json). The
     localizations are the stage `view`'s (they are computed on the hour's whole view)."""
     from exopipe.phase3.lib.catalog import delta_build as DB
     from exopipe.phase3.lib.catalog import grouping_stage as GS
@@ -2498,7 +2535,8 @@ def _build_delta(ctx, s, plan, tag):
             if own and os.path.exists(f'{U}/selected_{k}.csv'):   # night's own rows
                 with open(f'{U}/selected_{k}.csv', newline='') as f:
                     mine_c |= {r['cand_id'] for r in csv.DictReader(f)}
-            ok, detail, counts = DB.content_test(d, sorted(mine_c), vetoed=asm['vetoed'])
+            # the night's detections in OMIT cells of om are read by the content test itself over the build's input
+            ok, detail, counts = DB.key_content_test(d, f'{B}/selected_{k}.csv', sorted(mine_c), om, vetoed=asm['vetoed'])
             s.u.check(f'delta.content.{name}', ok, value=counts.get('sources'), detail=detail, path=d)
             meta['hours'][L]['keys'][k] = counts
             if own:

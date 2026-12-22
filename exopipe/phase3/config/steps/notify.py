@@ -42,7 +42,11 @@ class notify(_Section):
     # catalog, page or archive. Each is evaluated by the served page's own code (lib/notify/page_rule.py), on top of the
     # page's default filters.
     SNR_MIN = 7.0                    # |S/N| of the detection above this
-    ELEVATION_MIN_DEG = 35.0         # elevation of the detection at the middle of its LST hour above this, degrees
+    ELEVATION_MIN_DEG = 35.0         # elevation of the detection above this, degrees: the exact elevation at its tier floor's
+                                     # time (deep: the frame's mid-time; 10-minute: the window's; 1-minute: the middle of the
+                                     # block's UTC minute; as ruled 2026-12-19, lib/notify/sources.floor_elevations); without
+                                     # one (10-s events; a detection without a position, frame or window time) the page's
+                                     # formula at the middle of the LST hour; a forced event without a position fails
     N_EPOCH_MAX_PERCENTILE = 90      # detections of the page's Stokes in the detection's epoch image: at or below this
                                      # percentile breakpoint of the page's slider (the page's population of epoch images)
     SIZE_MAX_BEAMS = 1.75            # Gaussian-fit size below this, in beams

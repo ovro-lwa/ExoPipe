@@ -72,7 +72,8 @@ def _record(out, unit, status='done', key=TS.PERHOUR_KEY, raw=None, inputs=None,
 
 
 class _Cfg:
-    """TS.cfg() with the allowance key of the run, a production size rule (the chain's --set) and the scratch roots."""
+    """TS.cfg() with the allowance key of the run and the scratch roots (the size rule is the LST's in
+    search_sublst.SIZE_RULE_BY_LST, read by size_rule.lst_rule: 03h production's as committed)."""
 
     def __init__(self, key, root):
         self.key, self.root = key, root
@@ -80,16 +81,12 @@ class _Cfg:
     def __enter__(self):
         real, me = TS.cfg(), self
 
-        class _S:
-            def __getattr__(self, k):
-                return 'production' if k == 'SIZE_RULE' else getattr(real.search_sublst, k)
-
         class _P:
             def __getattr__(self, k):
                 return me.root if k == 'SUBLST_ROOT' else getattr(real.paths, k)
 
         class _C:
-            search_sublst, paths = _S(), _P()
+            search_sublst, paths = real.search_sublst, _P()
 
             def __getattr__(self, k):
                 return me.key if k == 'allow_key' else getattr(real, k)
@@ -359,8 +356,62 @@ def test_run_unit_stands_without_opening_the_unit():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def _append_preflight(root, stokes, rec_rule):
+    """preflight of the per-hour append of (CELL, stokes, NIGHT) (no record of the unit, the night not yet in the published
+    attempt) with the REAL size gate (deep_step.base_size_refusal): the published attempt searched under ``rec_rule``
+    ('envelope': its transients/Run_<label>/size_rule.json, the engine's record of the LST's configured product; 'production':
+    none). The later gates stop at a stand-in gate_population_refusal ('LATER-GATES')."""
+    from exopipe.phase3.core import exclusions
+    from exopipe.phase3.lib.masters import sublst_nonmember as NM
+    from exopipe.phase3.lib.search import size_rule as SZ
+    ex = types.SimpleNamespace(admitted=lambda lst, band, nights: list(nights), excluded_constituents=lambda *a: [])
+    with _Cfg(TS.PERHOUR_KEY, root):
+        _unit, led, _tree, _coadd = _cell(root, stokes, [])
+        if rec_rule == 'envelope':
+            with open(os.path.join(os.path.dirname(led), SZ.RUN_RECORD), 'w') as fh:
+                json.dump(SZ.configured_record('10min', '13h'), fh)
+        run = types.SimpleNamespace(out_root=root, fresh=False, step='search', dry_run=False)
+        with _patched((TS, '_windows', lambda t, b, S: OTHER + WINDOWS),
+                      (TS, '_cards', lambda p, *k: {'COADDOP': TS.cfg().search_sublst.MASTER_GEN}),
+                      (exclusions, 'for_tier', lambda tier: ex), (NM, 'band_member', lambda *a: None),
+                      (TS, 'gate_population_refusal', lambda *a, **k: 'LATER-GATES')):
+            return TS.preflight(types.SimpleNamespace(sublst_arm=None), run, CELL, LST, BAND, stokes, NIGHT)
+
+
+def test_the_append_takes_the_size_rule_of_its_lst():
+    """The append's size gate (epoch.size_rule_of_the_base) judges the published attempt by THE LST'S rule in
+    search_sublst.SIZE_RULE_BY_LST (R-GREGG-20261217-TENMIN-RESEARCH-9-LSTS-UNDER-ENVELOPE-SIZE-RULE: a cell is judged by one
+    rule): at 03h (production's rule as committed) an attempt without a size record appends and one with the envelope's
+    record refuses; at 13h (envelope) the reverse; plan['size_rule'] is the LST's rule. A refusal names the LST's entry and
+    the remedy (the cell re-searched under its rule, --fresh)."""
+    global LST, CELL
+    from exopipe.phase3.lib.search import size_rule as SZ
+    keep = (LST, CELL)
+    try:
+        for lst, rule in (('03h', 'production'), ('13h', 'envelope')):
+            LST, CELL = lst, f'{lst}_{BAND}'
+            assert SZ.lst_rule(lst) == rule, (lst, SZ.lst_rule(lst))
+            for rec_rule in ('production', 'envelope'):
+                d = _scratch()
+                try:
+                    plan = _append_preflight(d, 'I', rec_rule)
+                    gates = {g[0]: g for g in plan['gates']}
+                    assert plan['size_rule'] == rule and gates['G2.size_rule_of_the_lst'][1], (lst, plan.get('size_rule'))
+                    g = gates['epoch.size_rule_of_the_base']
+                    if rec_rule == rule:
+                        assert g[1] and plan['refuse'] == 'LATER-GATES' and g[2] == f'{rule}, as the published attempt', \
+                            (lst, rec_rule, plan['refuse'], g)
+                    else:
+                        r = plan['refuse'] or ''
+                        assert not g[1] and SZ.lst_key(lst) in r and repr(rule) in r and '--fresh' in r, (lst, rec_rule, r)
+                finally:
+                    shutil.rmtree(d, ignore_errors=True)
+    finally:
+        LST, CELL = keep
+
+
 TESTS = [test_own_done_rules, test_preflight_stands_only_with_every_window_and_the_own_record,
-         test_run_unit_stands_without_opening_the_unit]
+         test_run_unit_stands_without_opening_the_unit, test_the_append_takes_the_size_rule_of_its_lst]
 
 
 def main():

@@ -166,8 +166,9 @@ def elevation_exact_deg(ra_deg, dec_deg, t_utc):
     motion from the pinned IERS-A table (iers_table: common/iers_config.IERS_TABLE_FILE, the table the snapshot chat's
     production judged with). ``t_utc``: astropy Time (utc) or unix seconds, one for all or one per position. One AltAz frame
     per distinct instant, vectorized over that instant's positions (a cell holds a few hundred instants); NaN where a position
-    or a time is not finite. A finite time outside the table's coverage (its predictions included) REFUSES
-    (IERSCoverageError, naming the time and the table). The table is set for this call only (iers.earth_orientation_table),
+    or a time is not finite. A finite time outside the table's coverage (its predictions included; from its first row's
+    instant to before its last row's - at the last row astropy already falls back) REFUSES (IERSCoverageError, naming the
+    time and the table). The table is set for this call only (iers.earth_orientation_table),
     with iers.conf.auto_download off for the call only: nothing is downloaded and no IERS warning is raised, and the rest of
     the process keeps astropy's default table (removal_rules.frame_mid_lst_deg). Leaving UT1-UTC and polar motion out (the
     bundled IERS-B table ends 2023-01-15: UT1-UTC 0 s and the mean pole after it) moves an elevation by up to 3.7e-4 deg
@@ -194,7 +195,9 @@ def elevation_exact_deg(ra_deg, dec_deg, t_utc):
     tab, path, (lo, hi) = iers_table()
     tu, inv = np.unique(t[ok], return_inverse=True)
     mjd = 40587.0 + tu / 86400.0
-    off = (mjd < lo) | (mjd > hi)
+    # the last row itself is outside: astropy interpolates between a row and the NEXT one (searchsorted side='right'), so at
+    # exactly the last row's MJD it reports TIME_BEYOND_IERS_RANGE and falls back (the mean pole, degraded UT1-UTC)
+    off = (mjd < lo) | (mjd >= hi)
     if off.any():
         raise IERSCoverageError(f'exact elevation: {Time(tu[off][0], format="unix", scale="utc").isot} UTC (and '
                                 f'{int(off.sum()) - 1} other instant(s)) is outside the IERS table {path} (UT1-UTC and polar '

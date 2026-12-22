@@ -645,7 +645,7 @@ def test_the_wiring():
             raise AssertionError(f'--rebase-adopted with --{k} accepted')
         except ValueError as e:
             assert '--rebase-adopted' in str(e), e
-    src = inspect.getsource(DS.run)
+    src = inspect.getsource(DS.run) + inspect.getsource(DS.run_cell)    # run_cell: one cell's units (serial or a cell worker)
     for s in ("if rebase and run.resume:\n        raise Refusal('--rebase-adopted with --resume", 'rebase_out=default_out(args) if rebase else None',
               "it.mode not in ('replay', 'rebase')", 'with cell_lock(ctx, it):\n                run_unit(u, it, stages, ctx)'):
         assert s in src, s

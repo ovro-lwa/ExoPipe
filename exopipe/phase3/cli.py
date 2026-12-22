@@ -410,12 +410,18 @@ KEYED_LOCATION_KEYS = ('search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'sea
 # STAGING_EST_BYTES, STAGING_BLOCK_EST_BYTES, STAGING_MASTER_EST_BYTES). The searches: the stages a keyed search runs
 # (search.STAGES, search_sublst.STAGES) and the fit stage's switch (search_fit.ON) - without fit or verify a keyed append or
 # rebase would publish an attempt into the production register with neither its fitted positions nor its content tests
-# (PR #289 review). An entry of a dict key counts as its key.
+# (PR #289 review). The 10-minute size rule of each LST (search_sublst.SIZE_RULE_BY_LST, ruled per LST: R-GREGG-20261217-
+# TENMIN-RESEARCH-9-LSTS-UNDER-ENVELOPE-SIZE-RULE, R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED):
+# no per-hour chain line overrides it, and the one-rule gates (the append's epoch.size_rule_of_the_base, the catalog's S-G7,
+# the serve's G12) compare the records on disk with the configured rule only - an override that agrees with the records
+# but not with the ruling (e.g. production at an envelope LST whose units have not been re-searched yet) would pass them and
+# write production rows under a rule Gregg did not set. An entry of a dict key counts as its key.
 KEYED_GATE_KEYS = ('pages_sublst.NIGHT_ALL_NIGHTS_FILES', 'pages_sublst.CODE_PINNED', 'pages_sublst.SHARD_FAILURE',
                    'pages_sublst.FRESH_RUN_DIR', 'pages_sublst.WIPE_CANDIDATES', 'pages.PAGE_SETS', 'pages.STAGES',
                    'pages.SUBLST_INDEX_ORDER', 'pages.REQUIRE_STAGE_RECORDS', 'pages_sublst.STAGING_MIN_FREE_BYTES',
                    'pages_sublst.STAGING_EST_BYTES', 'pages_sublst.STAGING_BLOCK_EST_BYTES',
-                   'pages_sublst.STAGING_MASTER_EST_BYTES', 'search.STAGES', 'search_sublst.STAGES', 'search_fit.ON')
+                   'pages_sublst.STAGING_MASTER_EST_BYTES', 'search.STAGES', 'search_sublst.STAGES', 'search_fit.ON',
+                   'search_sublst.SIZE_RULE_BY_LST')
 
 
 def keyed_path_overrides(CFG, sources_from=0):
@@ -549,7 +555,10 @@ class Terminated(KeyboardInterrupt):
     """The step process received SIGTERM (an operator's kill, a node shutdown, a scheduler's stop). Raised in its main
     thread while the step runs (_sigterm_interrupts), so everything written for Ctrl-C runs for it too: a placement in
     progress is undone (lib/photometry/steps_cutouts.placement), the unit is recorded 'interrupted' (core/record), the run
-    summary is written - and the process then ends as after Ctrl-C (fix verification N2, 2026-11-03)."""
+    summary is written - and the process then ends as after Ctrl-C (fix verification N2, 2026-11-03). ``at``: the
+    time.monotonic() of the SIGTERM's arrival, before the handler ended the step's descendants (up to _CHILD_TERM_S +
+    _CHILD_KILL_S): a stop with a deadline counts from it (lib/search/deep_step.run_cells_parallel)."""
+    at = None
 
 
 _FORK_RESET = set()           # handlers of _sigterm_interrupts installed: the at-fork hooks and wrappers act only while one is
@@ -562,6 +571,8 @@ _CHILD_KILL_S = 5.0           # s: then SIGKILL, and this long to end, before th
 _CHILD_POLL_S = 0.1           # s: between two looks at them (only the step's descendants are read)
 _PR_SET_CHILD_SUBREAPER = 36  # prctl(2) options (linux/prctl.h)
 _PR_GET_CHILD_SUBREAPER = 37
+_OWN_TREES = {}               # pid -> start time: processes this step forked that end their own descendants on SIGTERM (own_tree:
+#                               lib/search/deep_step's cell workers); _end_descendants leaves each with its whole tree
 
 
 def _block_sigterm_for_fork():
@@ -776,6 +787,25 @@ def _pool_workers():
     return {p.pid for p in list(getattr(proc, '_children', ())) if 'PoolWorker-' in (p.name or '') and p.pid}
 
 
+def own_tree(pid):
+    """Registers ``pid``, a process this step forked that runs under its own _sigterm_interrupts (lib/search/deep_step's
+    cell workers): the step's handler leaves it and its whole tree to that handler (_end_descendants), as it leaves a Pool
+    worker to its pool, and the code that forked it ends it (deep_step.run_cells_parallel). Keyed by its start time: a pid
+    taken again by another process is not covered."""
+    st = _proc_stat(pid)
+    if st is not None:
+        _OWN_TREES[pid] = st[3]
+
+
+def own_tree_end(pid=None):
+    """Drops ``pid`` (own_tree) once it has been joined; None drops every one (a forked worker's first act: its parent's
+    other workers are not its own)."""
+    if pid is None:
+        _OWN_TREES.clear()
+    else:
+        _OWN_TREES.pop(pid, None)
+
+
 def _how_ended(pid):
     """How the step's own child ``pid`` (ended, not yet reaped) ended, read without reaping it (WNOWAIT)."""
     try:
@@ -787,20 +817,21 @@ def _how_ended(pid):
     return ('exit %d' if i.si_code == os.CLD_EXITED else 'signal %d') % i.si_status
 
 
-def _signal_checked(name, pid, sig, rec, sid, termed, killed):
+def _signal_checked(name, pid, sig, rec, sid, termed, killed, tag='SIGTERM'):
     """Sends ``sig`` to ``pid`` only if it is still the process the look recorded (``rec``: [start time, name, executable]):
     its start time (stat field 22) is read again and must be the recorded one (a pid freed and taken again has another), and
     it must still be in the step's session ``sid``. A changed name or executable with the same start time is an exec of that
     process since the look: accepted, recorded in ``rec`` and said. SIGTERM goes once per program (``termed``: pid -> the
     (name, executable) it went to; again after an exec, which a SIGTERM caught before it may not survive), SIGKILL once
-    (``killed``). Each signal sent and each one withheld is a line on stderr: pid, name, and the check."""
+    (``killed``). Each signal sent and each one withheld is a line on stderr (``tag``: what the ending is for): pid, name, and
+    the check."""
     import signal
     st = _proc_stat(pid)
     if st is None or st[0] in 'ZX':
         return                                          # ended since the look: nothing to send
     sname = signal.Signals(sig).name
     if st[3] != rec[0] or st[2] != sid:
-        print(f'SIGTERM: exopipe3 {name}: {sname} not sent to {pid} ({st[4]}): start time {st[3]} ticks after boot in session '
+        print(f'{tag}: exopipe3 {name}: {sname} not sent to {pid} ({st[4]}): start time {st[3]} ticks after boot in session '
               f'{st[2]}, at the look {rec[0]} in session {sid}: not the process found', file=sys.stderr, flush=True)
         return
     exe = _exe(pid)
@@ -817,32 +848,46 @@ def _signal_checked(name, pid, sig, rec, sid, termed, killed):
         termed[pid] = prog
     else:
         killed.add(pid)
-    print(f'SIGTERM: exopipe3 {name}: {sname} to {pid} ({st[4]}, {exe}): start time {st[3]} ticks after boot, as at the '
+    print(f'{tag}: exopipe3 {name}: {sname} to {pid} ({st[4]}, {exe}): start time {st[3]} ticks after boot, as at the '
           f'look{note}', file=sys.stderr, flush=True)
 
 
-def _end_descendants(name, when):
+def _end_descendants(name, when, tag='SIGTERM', term_s=None, kill_s=None):
     """Ends the descendants of the interrupted step's process (_sigterm_interrupts, "Descendants of an interrupted step"):
     they are found by descent (_descendants; every _CHILD_POLL_S), each gets SIGTERM (again after an exec) for _CHILD_TERM_S,
     then SIGKILL, and has _CHILD_KILL_S more to end; every signal is checked first (_signal_checked). The step's own Pool
-    workers are left to their pool; their descendants are not. The step's own children are not reaped here (how they ended is
-    read with WNOWAIT): their pids cannot be taken by another process before their last signal, and they stay for the code
+    workers are left to their pool; their descendants are not. A process registered with own_tree is left with its whole
+    tree: its own handler ends its descendants and records its unit. The step's own children are not reaped here (how they
+    ended is read with WNOWAIT): their pids cannot be taken by another process before their last signal, and they stay for the code
     that started them (a Popen) to reap. One stderr line names every descendant found alive and how it ended (``when``:
     before or after the rollbacks; one already ended when first found, such as an orphan's zombie the step has not reaped,
-    is not named), the pool workers left, and any process still there after SIGKILL. Returns the pids of those."""
+    is not named), the pool workers left, and any process still there after SIGKILL. Returns the pids of those. ``tag``
+    begins every line (the cause: SIGTERM to the step, or ORPHANS for what a killed cell worker left,
+    lib/search/deep_step.run_cells_parallel); ``term_s`` and ``kill_s``, when given, replace _CHILD_TERM_S and _CHILD_KILL_S
+    (a caller's own deadline; term_s 0: SIGKILL at once)."""
     import signal
     import time
     me, sid = os.getpid(), os.getsid(0)
-    seen, how, termed, killed, pool_left, alive = {}, {}, {}, set(), set(), set()
-    t_kill = time.monotonic() + _CHILD_TERM_S
-    t_end = t_kill + _CHILD_KILL_S
+    seen, how, termed, killed, pool_left, tree_left, alive = {}, {}, {}, set(), set(), set(), set()
+    term_s = _CHILD_TERM_S if term_s is None else term_s
+    kill_s = _CHILD_KILL_S if kill_s is None else kill_s
+    t_kill = time.monotonic() + term_s
+    t_end = t_kill + kill_s
     while True:
         pool = _pool_workers()
         cur = _descendants(me, sid)
+        trees = set()
+        for t, t0 in list(_OWN_TREES.items()):
+            if t in cur and cur[t][3] == t0:
+                tree_left.add(t)
+                trees.add(t)
+                trees.update(_descendants(t, sid))
         live = []
         for pid, st in cur.items():
             if pid in pool:
                 pool_left.add(pid)
+                continue
+            if pid in trees:
                 continue
             if pid not in seen or seen[pid][0] != st[3]:        # first found, or its pid now another descendant's
                 seen[pid] = [st[3], st[4], _exe(pid)]
@@ -863,13 +908,15 @@ def _end_descendants(name, when):
         if not live or now >= t_end:
             break
         for pid in live:
-            _signal_checked(name, pid, signal.SIGTERM if now < t_kill else signal.SIGKILL, seen[pid], sid, termed, killed)
+            _signal_checked(name, pid, signal.SIGTERM if now < t_kill else signal.SIGKILL, seen[pid], sid, termed, killed, tag)
         time.sleep(_CHILD_POLL_S)
-    if alive or pool_left:
-        print(f"SIGTERM: exopipe3 {name}: the step's descendants, {when}: "
+    if alive or pool_left or tree_left:
+        print(f"{tag}: exopipe3 {name}: the step's descendants, {when}: "
               + (', '.join(f'{pid} ({seen[pid][1]}: {how.get(pid, "still there")})' for pid in sorted(alive)) or 'none')
               + (f'; Pool workers left to their pool: {", ".join(map(str, sorted(pool_left)))}' if pool_left else '')
-              + (f'; still there {_CHILD_KILL_S:g} s after SIGKILL: {", ".join(map(str, sorted(live)))}' if live else ''),
+              + (f'; workers left with their trees to their own handlers: {", ".join(map(str, sorted(tree_left)))}'
+                 if tree_left else '')
+              + (f'; still there {kill_s:g} s after SIGKILL: {", ".join(map(str, sorted(live)))}' if live else ''),
               file=sys.stderr, flush=True)
     return live
 
@@ -943,6 +990,7 @@ def _sigterm_interrupts(name):
     A child the handler itself runs in (one forked by C code that then runs Python without the at-fork hooks) ends by the
     default action."""
     import signal
+    import time
     if name == 'run' or threading.current_thread() is not threading.main_thread() \
             or signal.getsignal(signal.SIGTERM) != signal.SIG_DFL:
         yield
@@ -960,6 +1008,8 @@ def _sigterm_interrupts(name):
         if getattr(_FORK_TLS, 'in_fork', False):    # inside a wrapped fork call: raised once it has returned (_forked)
             _FORK_TLS.deferred = True
             return
+        e_ = Terminated('SIGTERM')
+        e_.at = time.monotonic()
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
         if not fired:
             print(f'SIGTERM: exopipe3 {name} interrupted as for Ctrl-C (a placement in progress is undone); a second SIGTERM '
@@ -970,7 +1020,7 @@ def _sigterm_interrupts(name):
             _end_descendants(name, 'ended before the rollbacks')
         except Exception as e:                      # never in the way of the interruption itself
             print(f"SIGTERM: exopipe3 {name}: ending the step's descendants failed: {e!r}", file=sys.stderr, flush=True)
-        raise Terminated('SIGTERM')
+        raise e_
 
     if not _FORK_HOOKS:
         _register_fork_hooks()
@@ -1034,6 +1084,11 @@ def main(argv=None):
     # a chain step of `exopipe3 run` hands its outcome back on this descriptor (core/runner.py step_outcome); taken out of
     # the environment first, so no process this step starts inherits it
     outcome_fd = os.environ.pop('EXOPIPE3_STEP_OUTCOME_FD', None)
+    # B-30: the code tags a parent step exported (core/record.GITTAG_TREES_ENV) are not this step's: its descendants see
+    # only the tags its own check_code_identity resolves below; a step that skips the check (WRITES or PRODUCTS False)
+    # passes none
+    from exopipe.phase3.core.record import GITTAG_TREES_ENV
+    os.environ.pop(GITTAG_TREES_ENV, None)
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ('-h', '--help'):
         build_parser().print_help()
