@@ -24,11 +24,13 @@ THE CRITERION (BIAS_LIMIT, COVERAGE_LIMIT, HOURS_LIMIT; written down before the 
 smallest n such that for n and every larger number the refits the step reports have, for D(1 km), beta and r_diff(60 MHz), a median error
 below a quarter of the median quoted error and a coverage of the quoted (widened) error no more than 0.05 below that of
 the hours admitted with all ten subbands, from at least 50 hours.
-AMENDED 2026-12-22 12:51 UTC, after a look at the first 2,019 of the 3,720 hours: as written, the criterion compares 42
+A SECOND FORM, 2026-12-22 12:51 UTC, after a look at the first 2,019 of the 3,720 hours: as written, the criterion compares 42
 measured values with their limits and takes no account of how well 50-240 hours measure them (a coverage to 0.03-0.07, about
-the size of the limit itself), so with nothing wrong at all some of them fail by chance.  A limit now counts as exceeded when
-the value exceeds it by more than its own standard error (_exceeds).  The result file gives both answers
-(minimum_as_first_written, minimum_subbands) and every number they rest on.
+the size of the limit itself), so with nothing wrong at all some of them fail by chance.  In a second form a limit
+counts as exceeded when the value exceeds it by more than its own standard error (_exceeds).  The result file gives both answers
+and every number they rest on.  THE STEP USES THE FIRST FORM (minimum_subbands): all 3,720 hours give 7 with it and 4 with the
+second (minimum_with_standard_errors), and a form written after half of the hours had been seen is not a reason to report
+refits from fewer subbands.
 
 THE ALPHA TEST.  The first look at these screens (564 hours) showed that the alpha test of the other two fits (-2 +/- 0.5) refuses
 97% of the refits of purely dispersive screens, all but the 3- and 4-subband ones on the steep side; the step then kept only
@@ -78,7 +80,7 @@ RATIOS = (3.0, 1.0, 0.5, 0.25, 0.12, 0.06, 0.04, 0.03, 0.02, 0.015, 0.007, 0.003
 D1KM_MAX_RAD2 = 0.32             # stronger screens than this make no censored hour and wrap the phases of the noisy ones
 CONDITIONS = [dict(noise=k, top_floor_rad2=f, ratio=q, D1km_rad2=q * f) for k in OUTER_VARIANCE for f in TOP_FLOORS_RAD2
               for q in RATIOS if q * f <= D1KM_MAX_RAD2]
-# the criterion for the fewest subbands (summarize), fixed before any result was seen; amended with the standard errors (see above)
+# the criterion for the fewest subbands (summarize), fixed before any result was seen; its second form, with the standard errors, is reported beside it (see above)
 BIAS_LIMIT, COVERAGE_LIMIT, HOURS_LIMIT = 0.25, 0.05, 50
 QUANTITIES = {'D1km_60MHz': 'D1km_60MHz', 'beta': 'beta', 'r_diff_60MHz': 'r_diff_60MHz'}      # the keys of ds.JACKKNIFE_WIDENING
 SCREENS = [dict(beta=b, L0_m=L, speed_mps=v) for b in J.BETAS for L in J.OUTER_SCALES_M for v in J.SPEEDS_MPS]
@@ -91,9 +93,9 @@ DEFINITION = (
     "without the noise.  Bias: the median (and the mean) of the errors; coverage: the share of hours whose error is at most the "
     "raw, or the widened, jackknife; quoted error: the widened jackknife")
 AMENDED = (
-    '2026-12-22 12:51 UTC, after a look at the first 2,019 of 3,720 hours: a limit counts as exceeded when the value exceeds it by '
-    'more than its standard error (coverage: that of the difference from the reference); as first written, the standard errors '
-    'did not enter')
+    'written 2026-12-22 12:51 UTC, after a look at the first 2,019 of 3,720 hours: a limit counts as exceeded when the value exceeds it by '
+    'more than its standard error (coverage: that of the difference from the reference); in the first form, which sets the '
+    'minimum of the step, the standard errors do not enter')
 NOT_COVERED = (
     'one source at the zenith (slant factor 1) with the antennas and the snapshots of one real hour; a combined value of '
     'several refitted sources; r_diff at 150 MHz (extrapolated with the same beta); phase that is not dispersive; an excess at '
@@ -357,8 +359,8 @@ def summarize(rows):
                 outcomes[f'{kind}, D(1 km) = {q:g} x the highest floor'] = _outcomes(v)
     return dict(reference=ref, by_number_of_subbands=by_k, outcomes=outcomes,
                 limits_exceeded_as_first_written={str(k): v for k, v in written.items()},
-                limits_exceeded={str(k): v for k, v in amended.items()},
-                minimum_as_first_written=_fewest(written, full), minimum=_fewest(amended, full), noise_at_1km={k: _noise_at_1km(rows, k) for k in OUTER_VARIANCE})
+                limits_exceeded_with_standard_errors={str(k): v for k, v in amended.items()},
+                minimum_as_first_written=_fewest(written, full), minimum_with_standard_errors=_fewest(amended, full), noise_at_1km={k: _noise_at_1km(rows, k) for k in OUTER_VARIANCE})
 
 
 def calibrate(n, workers, out_path, raw_path=None, from_raw=(), raw_commit=None):
@@ -394,8 +396,8 @@ def calibrate(n, workers, out_path, raw_path=None, from_raw=(), raw_commit=None)
         'created_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'script': 'tests/' + os.path.basename(__file__),
         'code_commit': J._git_head(), 'hours_computed_by_commit': raw_commit if from_raw else J._git_head(), 'step_version': ds.STEP_VERSION, 'definition': DEFINITION, 'not_covered': NOT_COVERED,
         'criterion': {'bias_over_quoted_error_below': BIAS_LIMIT, 'coverage_below_the_reference_by_at_most': COVERAGE_LIMIT,
-                      'hours_with_a_value_at_least': HOURS_LIMIT, 'amended': AMENDED},
-        'minimum_subbands': s['minimum'], 'minimum_as_first_written': s['minimum_as_first_written'],
+                      'hours_with_a_value_at_least': HOURS_LIMIT, 'second_form': AMENDED},
+        'minimum_subbands': s['minimum_as_first_written'], 'minimum_with_standard_errors': s['minimum_with_standard_errors'],
         'grid': {'noise': {k: {'variance_outside_the_core': v} for k, v in OUTER_VARIANCE.items()}, 'core_radius_m': CORE_RADIUS_M,
                  'top_floor_60MHz_rad2': TOP_FLOORS_RAD2, 'D1km_over_top_floor': RATIOS, 'D1km_max_rad2': D1KM_MAX_RAD2,
                  'floor_over_top_floor_by_subband': FLOOR_SHAPE, 'floor_scatter_ln': FLOOR_SCATTER_LN,
@@ -427,7 +429,7 @@ def show(s):
         return t
     print(line('fit above 40 MHz admitted with all ten subbands', s['reference']))
     for k, v in s['by_number_of_subbands'].items():
-        print(f'--- {k} subbands: limits exceeded: {s["limits_exceeded"][k]}; as first written: {s["limits_exceeded_as_first_written"][k]}')
+        print(f'--- {k} subbands: limits exceeded as first written: {s["limits_exceeded_as_first_written"][k]}; with standard errors: {s["limits_exceeded_with_standard_errors"][k]}')
         print('  alpha: ' + json.dumps(v['alpha']))
         print('  ' + line('refits reported', v['reported']))
         print('  ' + line('every hour, fitted with this many', v['every_hour_fitted_with_this_many']))
@@ -438,7 +440,7 @@ def show(s):
         print(f'{k}: ' + ', '.join(f'{a} {b:.2f}' if a != 'hours' else f'{b} hours' for a, b in v.items()))
     for k, v in s['noise_at_1km'].items():
         print(f'noise at 1 km over the fitted floor, {k}: ' + json.dumps(v))
-    print('fewest subbands by the criterion:', s['minimum'], '; as first written:', s['minimum_as_first_written'])
+    print('fewest subbands by the criterion as first written:', s['minimum_as_first_written'], '; with standard errors:', s['minimum_with_standard_errors'])
 
 
 def main():
