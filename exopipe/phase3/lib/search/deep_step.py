@@ -1206,23 +1206,26 @@ def size_rule_env():
         raise Refusal(str(e))
 
 
-def base_size_refusal(base_attempt, label, cadence='deep'):
+def base_size_refusal(base_attempt, label, cadence='deep', lst=None):
     """The size / axis rule (R-GREGG-20261022-ALL-APPROVED-SIZE-GATE-READMISSION-SUBAGENTS): one attempt, one rule - None when an
     append under the configured rule may extend ``base_attempt``, else the refusal's words (an attempt without the engine's
-    record, transients/Run_<label>/size_rule.json, was searched under 'production'; an unreadable record refuses)."""
+    record, transients/Run_<label>/size_rule.json, was searched under 'production'; an unreadable record refuses). 10min: the
+    configured rule is the LST's, search_sublst.SIZE_RULE_BY_LST[lst] (size_rule.lst_rule) - an append at an LST of the
+    envelope rule to an attempt searched under production's (or the reverse) refuses."""
     from exopipe.phase3.lib.search import size_rule as SZ
     try:
         have = SZ.read_run_record(os.path.join(base_attempt, 'transients', f'Run_{label}'))
-        want = SZ.configured_record(cadence)
+        want = SZ.configured_record(cadence, lst)
     except RuntimeError as e:
         return str(e)
     if SZ.same_rule(have, want):
         return None
-    sec = 'search_detect' if cadence == 'deep' else 'search_sublst'
+    if cadence == 'deep':
+        how = 'run it with --set search_detect.SIZE_RULE=production, or ' if have['rule'] == 'production' else ''
+    else:                 # the 10-minute rule is ruled per LST: the remedy is the cell searched under its LST's rule
+        how = f'{SZ.lst_key(lst)} is {want["rule"]!r}: '
     return (f'{os.path.basename(base_attempt.rstrip("/"))} was searched under the size rule {SZ._words(have)}; an append under '
-            f'{SZ._words(want)} would mix two rules in one attempt - '
-            + (f'run it with --set {sec}.SIZE_RULE=production, or ' if have['rule'] == 'production' else '')
-            + 're-search the cell (--fresh)')
+            f'{SZ._words(want)} would mix two rules in one attempt - ' + how + 're-search the cell (--fresh)')
 
 
 def pinned_inputs(stokes):
