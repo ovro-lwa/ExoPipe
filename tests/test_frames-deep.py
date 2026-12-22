@@ -709,10 +709,20 @@ def test_real():
     d = _fresh('real')
     rc, o, e = _cli(['frames', '--tier', 'deep', '--stages', 'verify', '--deep-adopt', REAL_ATT_V, '--cores', 'none',
                      '--out', os.path.join(d, 'adopt')])
-    assert rc == 0, (rc, e[-500:])
     rec = json.load(open(os.path.join(d, 'adopt', '_records', 'frames', '07h_18MHz_V_adopt_20261012T212735_verify.json')))
-    assert rec['status'] == 'done' and all(t['passed'] for t in rec['tests'])
     assert {'attempt_after_current_masters', 'exclusion_conformance', 'frame_count'} <= {t['name'] for t in rec['tests']}
+    # the real cell keeps admitting nights after the attempt was made (2026-10-12): 2026-12-08/09/10/12 since December. The
+    # attempt has no frame of a night observed after it, so frame_count refuses it, naming exactly those nights - the
+    # adoption rule judges the cell as it is now. Every other test passes; with no later night the attempt is adopted.
+    att_day = '2026-10-12'
+    late = [x for x in rec['admitted'] if x[:10] > att_day]
+    bad = {t['name']: t for t in rec['tests'] if not t['passed']}
+    if not late:
+        assert rc == 0 and rec['status'] == 'done' and not bad, (rc, sorted(bad), e[-500:])
+    else:
+        fc = bad.get('frame_count', {})
+        assert rc == 2 and rec['status'] == 'refused' and set(bad) == {'frame_count'} \
+            and fc.get('detail', '').endswith(f': {late[:6]}'), (rc, late, sorted(bad), fc.get('detail'), e[-500:])
     # an attempt made before the cell's current masters (2026-10-05 < masters 2026-10-10) is never adopted (fleet D6)
     old_att = REAL_ATT_V.replace('20261012T212735', '20261005T090523')
     if os.path.isdir(old_att):
@@ -723,11 +733,16 @@ def test_real():
         bad = {t['name'] for t in rec['tests'] if not t['passed']}
         assert rc == 2 and rec['status'] == 'refused' and 'attempt_after_current_masters' in bad, (rc, sorted(bad))
         lines.append('adopt 07h_18MHz_V_20261005T090523 (before the current masters): refused attempt_after_current_masters')
-    lines.append(f"adopt {os.path.basename(REAL_ATT_V)}: {len(rec['outputs'])} outputs, {len(rec['tests'])} tests pass")
+    lines.append(f"adopt {os.path.basename(REAL_ATT_V)}: {len(rec['outputs'])} outputs, "
+                 + (f"{len(rec['tests'])} tests pass" if not late else
+                    f"refused on frame_count alone: {len(late)} nights after the attempt {late}"))
     rc, o, e = _cli(['frames', '--tier', 'deep', '--cells', '07h_18MHz', '--stokes', 'V', '--dry-run', '--cores', 'none',
                      '--out', os.path.join(d, 'dry'), '--work', os.path.join(d, 'work')])
     assert rc == 2 and 'owed frames' in o and 'PASS D-G3' in o and 'REFUSE deep-producer' in o, (rc, o[-800:], e[-300:])
-    assert '18 against their LOO V master, 1 against the central master' in o, o
+    # 18 nights of the master against their LOO V master; 2024-12-27 (outside the master) and every later night against
+    # the central master
+    assert (f'{19 + len(late)}: 18 against their LOO V master, {1 + len(late)} against the central master' in o
+            and f"nights outside the master {['2024-12-27'] + late}" in o), (late, o)
     # D-G3 through the per-hour CLI on a real cell. Since the 2026-11-08 rebuild no installed deep cell holds a membership
     # violation (all 456 scanned 2026-11-13; the 07h Red case this used is gone, and its 2025-10-15 is excluded): 7 Red cells
     # hold 12 nights with their excluded 18 MHz. 16h_Red holds 2025-04-05 so - the 18 MHz exception keeps that night until
@@ -758,7 +773,8 @@ def test_real():
     assert 'PASS D-G3' in o and "nights outside the master ['2025-10-14']" in o, o[-800:]
     assert 'PASS beam-population' in o or 'REFUSE beam-population' in o, o[-800:]     # the published attempt's record
     assert not os.path.exists(os.path.join(d, 'dry')), 'the dry run wrote something'
-    lines.append('dry-run 07h_18MHz V: 19 owed frames (18 LOO, 1 central); per-hour 07h_2025-10-14 Blue: central master')
+    lines.append(f'dry-run 07h_18MHz V: {19 + len(late)} owed frames (18 LOO, {1 + len(late)} central); per-hour '
+                 f'07h_2025-10-14 Blue: central master')
     print('real:\n  ' + '\n  '.join(lines))
 
 
