@@ -1,8 +1,9 @@
 """The note "verdict changed at audit <date>" on a 10-minute source page (R-GREGG-20261222-ELEVEN-ANSWERS-..., answer 7).
 
-The audit pass (lib/catalog/audit_sublst.py) adds every detection it removed or readmitted to <10-minute grouping>/
-verdict_changes.csv. A build of the served runs copies that table beside its pages (copy_table, called by lib/serve/
-sublst_build.stokes_link_stage with the grouping the build reads), so the notes appear, and go back, with the pages of a build.
+The audit pass (lib/catalog/audit_sublst.py) adds every detection it removed or readmitted, and every source it gave another
+name, to <10-minute grouping>/verdict_changes.csv. A build of the served runs copies that table beside its pages (copy_table,
+called by lib/serve/sublst_build.stokes_link_stage with the grouping the build reads), so the notes appear, and go back, with
+the pages of a build.
 The two-port server shows html_for at the top of the page of the identity a removed detection belonged to, or a readmitted one
 joined (its successor when a grouping run merged it since). A source that lost its only detection has no page: it is in the
 table and in the audit's compare.json."""
@@ -55,6 +56,8 @@ def changes(page):
 
 
 def _line(r):
+    if r['change'] == 'source name':
+        return html.escape(f'{r["lst"]} {r["band"]} Stokes {r["stokes"]}: source {r["before"]} is named {r["after"]} now')
     el = f', exact elevation {float(r["exact_elevation_deg"]):.2f} deg' if r['exact_elevation_deg'] else ''
     what = (f'removed ({r["after_rule"].replace("_", " ")}: {r["after_reason"]})' if r['after'] != 'kept' else
             f'readmitted (it had been removed: {r["before_rule"].replace("_", " ")}, {r["before_reason"]})')
@@ -68,9 +71,10 @@ def html_for(page, sid, gids):
     out = []
     for date, audit in sorted({(r['audit_date'], r['audit']) for r in rows}, reverse=True):
         mine = sorted((r for r in rows if (r['audit_date'], r['audit']) == (date, audit)), key=lambda r: r['cand_id'])
-        out.append(f'<b>Verdict changed at audit {html.escape(date)}</b> ({html.escape(mine[0]["reason"])}; ruling '
-                   f'{html.escape(mine[0]["ruling"])}): {len(mine)} detection{"s" if len(mine) > 1 else ""} of this source<br>'
-                   + '<br>'.join(_line(r) for r in mine))
+        n = sum(r['change'] == 'verdict' for r in mine)
+        out.append(f'<b>{"Verdict" if n else "Source name"} changed at audit {html.escape(date)}</b> ({html.escape(mine[0]["reason"])}; '
+                   f'ruling {html.escape(mine[0]["ruling"])})' + (f': {n} detection{"s" if n > 1 else ""} of this source' if n else '')
+                   + '<br>' + '<br>'.join(_line(r) for r in mine))
     if not out:
         return ''
     return ('<div class="audit-note" style="font-family:sans-serif;font-size:14px;border:2px solid #b60;background:#fff4e0;'

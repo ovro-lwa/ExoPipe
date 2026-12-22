@@ -243,7 +243,8 @@ def read_state(run, derive=False):
 def compare(served, new):
     """What ``new`` (read_state) no longer serves of ``served``: {'rows': {cand_id: [files]}, 'sources': [lost
     source], 'queues': [lost queue entry], 'notes': [text], 'kept', 'renamed', 'added_rows', 'added_sources',
-    'n_rows', 'n_sources', 'n_queued', 'absent' (the served side's)}. A lost source: {'key', 'catalog', 'band',
+    'n_rows', 'n_sources', 'n_queued', 'absent' (the served side's), 'changed' [kept sources that have another name now or
+    lost members: {'key', 'catalog', 'band', 'source_id', 'now' (its name), 'identity', 'left' (the members)}]}. A lost source: {'key', 'catalog', 'band',
     'source_id', 'identity', 'panel', 'members', 'members_gone' (served catalog rows the new master_catalog.csv lacks; a
     forced set's or a multiples view's source may also hold rows the served catalog removed), 'shared' (the other served
     and the fresh new sources of its identity - a merge or a split; '' when none), 'replaced' ('members replaced: ...'
@@ -267,7 +268,7 @@ def compare(served, new):
         one = fresh.get((cat, band, s['identity']), []) if s['identity'] else []
         if (cat, band, sid) not in new['sources'] and len(one) == 1:
             claims.setdefault((cat, band, one[0]), []).append(sid)
-    lost, notes, kept, renamed, matched, moved = [], [], 0, 0, set(), {}
+    lost, notes, changed, kept, renamed, matched, moved = [], [], [], 0, 0, set(), {}
     in_new, was = new['rows']['master_catalog.csv'], served['rows']['master_catalog.csv']
     for (cat, band, sid), s in sorted(served['sources'].items()):
         key = source_key(cat, band, sid)
@@ -299,8 +300,11 @@ def compare(served, new):
         kept += 1
         matched.add(to)
         moved[(cat, band, sid)] = to[2]
-        left = s['members'] - newm
-        if left and s['members'] and newm:
+        left = s['members'] - newm if newm else set()
+        if left or to[2] != sid:
+            changed.append({'key': key, 'catalog': cat, 'band': band, 'source_id': sid, 'now': to[2], 'identity': s['identity'],
+                            'left': sorted(left)})
+        if left:
             notes.append(f'{key}: kept, without {len(left)} of its {len(s["members"])} members '
                          f'({", ".join(sorted(left))})')
     lost_q, n_queued = [], 0
@@ -318,7 +322,7 @@ def compare(served, new):
             'added_rows': len(new['rows']['master_catalog.csv'] - served['rows']['master_catalog.csv']),
             'added_sources': len(set(new['sources']) - matched),
             'n_rows': {n: len(served['rows'][n]) for n in ROW_FILES}, 'n_sources': len(served['sources']),
-            'n_queued': n_queued, 'absent': list(served.get('absent', ()))}
+            'n_queued': n_queued, 'absent': list(served.get('absent', ())), 'changed': changed}
 
 
 def run_label(label):

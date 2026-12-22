@@ -456,6 +456,19 @@ def builder_runner():
 
 
 UNIT_LOCK = '.grouping.lock'              # the 10-minute unit's lock in its output (the shared state's) directory
+AUDIT_SWITCH = '.audit_switch.json'       # stands while an audit pass replaces the grouping (audit_sublst._Audit.switch)
+
+
+def refuse_in_audit_switch(grouping_dir):
+    """Refuses while an audit pass's marker stands in the 10-minute grouping: the audit was cut off while it replaced it, so its
+    tables, states and records may not belong together. The same audit command puts the grouping back first."""
+    p = os.path.join(grouping_dir, AUDIT_SWITCH)
+    if not os.path.exists(p):
+        return
+    with open(p) as f:
+        m = json.load(f)
+    raise StageRefusal(f'the audit {m["audit"]} was cut off while it replaced the grouping {grouping_dir} ({p}, {m["written"]}): '
+                       f'run its command again first (with --until compare it only puts the grouping back)')
 
 
 def _latest_group_record(grouping_dir, stokes):
@@ -1532,6 +1545,8 @@ def run(args, run):
                           "by J-name (the parity file) - no grouping stage")
         lock = _Lock(os.path.join(out, UNIT_LOCK), 'the 10-minute grouping')
         try:
+            if getattr(args, 'group_mode', None) != 'audit':
+                refuse_in_audit_switch(out)
             lock.__enter__()                  # the whole unit: one grouping of the shared 10-minute state at a time (F2)
         except StageRefusal as e:
             u.refuse(str(e))

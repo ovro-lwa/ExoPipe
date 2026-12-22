@@ -819,6 +819,21 @@ def test_the_audit_ends_an_item_after_its_grouping():
             assert f'the audit pass holds the nights of {LST}' in msg and f'pid {os.getpid()} host' in msg, msg
 
 
+def test_the_gate_refuses_a_grouping_an_audit_left_half_replaced():
+    """The audit pass was cut off while it replaced the served grouping (its marker stands): the item ends at its gate, by name."""
+    g, F = tmp('switch_g'), all_nights(os.path.join(tmp('switch_F'), 'F'))
+    grouping(g, {LST: F})
+    argv, ran = ['--tier', 'sublst', '--incremental', '--epochs', f'{LST}_{NIGHT}', '--sublst-grouping', g, '--sublst-view-hours', LST], []
+    with open(os.path.join(g, '.audit_switch.json'), 'w') as f:
+        json.dump(dict(audit='a7', written='2026-12-22T00:00:00Z'), f)
+    with Patch((INC, '_night_pass', lambda *a: ran.append(1) or {})):
+        x = _run(tmp('switch_out'), argv)[1].units[0]
+        assert x.status == 'refused' and 'the audit a7 was cut off while it replaced the grouping' in x.reason and not ran, x.reason
+        os.remove(os.path.join(g, '.audit_switch.json'))
+        x = _run(tmp('switch_out2'), argv)[1].units[0]
+        assert (x.status, ran) == ('done', [1]), (x.status, x.reason)
+
+
 def test_an_attempt_judged_beside_a_night_audited_since_is_refused():
     """An item resumed after the audit pass judged an earlier night of its hour again: its night pass was judged beside the old
     directory, which the grouping no longer holds - REFUSED by name; beside the nights the grouping holds it goes on."""
@@ -827,6 +842,8 @@ def test_an_attempt_judged_beside_a_night_audited_since_is_refused():
     grouping(g, {LST: F}, nights=[(LST, new)])
     out, u = tmp('since_out'), f'{LST}_{ARM}'
     _stage_records(out, u, list(TS.NIGHT_DEFAULT)[:3])
+    os.rename(old, old + '.superseded')                      # as the audit's commit leaves it: aside, a link at its path
+    os.symlink(new, old)
     argv = ['--tier', 'sublst', '--incremental', '--epochs', f'{LST}_{NIGHT}', '--sublst-grouping', g, '--sublst-view-hours', LST,
             '--resume']
 

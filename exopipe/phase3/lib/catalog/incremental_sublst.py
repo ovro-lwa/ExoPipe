@@ -657,14 +657,17 @@ def _group(run, u, st, out, parent, om, record_dir=None):
 
 def audited_since(out, lst, nights):
     """The night directories of ``lst`` an earlier attempt of the item in ``out`` was judged beside (its GATE_RECORD: the F4
-    pool and the rates of its night pass) that are not among the grouping's ``nights`` [(LST, directory)] now."""
+    pool and the rates of its night pass) that are not among the grouping's ``nights`` [(LST, directory)] now. An audit leaves
+    a link to the audited night at the old one's path, so the last part of a path is compared as it is written: the grouping
+    names the audited directory itself."""
     try:
         with open(os.path.join(out, GATE_RECORD)) as f:
             before = json.load(f).get('nights_before') or []
     except (OSError, ValueError):
         return []
-    now = {_real(D) for _L, D in nights}
-    return sorted(D for L, D in before if L == lst and _real(D) not in now)
+    named = lambda D: os.path.join(_real(os.path.dirname(os.path.abspath(D))), os.path.basename(os.path.abspath(D)))   # noqa: E731
+    now = {named(D) for _L, D in nights}
+    return sorted(D for L, D in before if L == lst and named(D) not in now)
 
 
 def item_units():
@@ -801,6 +804,7 @@ def _run_item(args, run, lst, night, arm, out, gdir, builds, view_hours, until):
     with run.unit(f'{unit}.{STAGE_GATE}', tier='sublst', lst=lst, arm=arm, night=night, stage=STAGE_GATE) as u:
         try:                                      # read under the items' lock: never while another item's grouping runs
             with night_lock(gdir, c.NIGHT_LOCK_WAIT_S, f'{lst}_{night} (gate)'):
+                GS.refuse_in_audit_switch(gdir)
                 st = frozen_state(lst, night, arm, out, gdir, builds, view_hours, cfg)
         except GS.StageRefusal as e:
             u.refuse(f'the gate could not read the grouping: {e}')

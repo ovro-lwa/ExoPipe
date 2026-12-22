@@ -20,22 +20,33 @@ the grouping is made again in arrival order; the builds and views of every hour 
   audit.regroup   a private grouping N (<out>/staged/<digest>/grouping): R's partition carried onto the identities already
                   served (grouping mode 'audit': an identity keeps its number with the group that holds most of it)
   audit.views     build, buildv and view of every hour whose detections or groups changed, at N
-  audit.compare   every verdict before and after -> verdict_changes.csv; THE SERVED-REMOVALS GATE: a served detection or source
-                  that disappears must be explained by the one rule the named ruling changed (catalog_sublst.AUDIT_RULINGS), with
-                  its exact elevation computed again below the floor, or be named in catalog_sublst.AUDIT_APPROVED_REMOVALS;
-                  anything else is listed and REFUSES. `--until compare` ends here: a rehearsal, nothing served is touched
+  audit.compare   every verdict before and after, and every source served under another name -> verdict_changes.csv; THE
+                  SERVED-REMOVALS GATE: a served detection or source that disappears, and a detection still kept that its source
+                  loses, must be explained by the one rule the named ruling changed (catalog_sublst.AUDIT_RULINGS), with the
+                  detection's exact elevation computed again below the floor, or be named in
+                  catalog_sublst.AUDIT_APPROVED_REMOVALS; anything else is listed and REFUSES. `--until compare` ends here: a
+                  rehearsal, nothing served is touched
   audit.commit    under the exclusive locks of the audited LSTs and the items' lock: nights appended meanwhile are replayed
-                  first; a sha256 manifest of the old night directories; the same regrouping in the served directory (its table
-                  must equal N's byte for byte); the verdict changes added to <served grouping>/verdict_changes.csv (the pages'
-                  "verdict changed at audit <date>", lib/serve/audit_note.py); its view; the old directories renamed to
-                  sublst_nights/_superseded/<LST>_<arm>/<night>.<id> and links to the audited ones at their paths. Each
-                  step looks at its own result first, so an interrupted commit rolls forward
+                  first; data_decisions.csv read again; a sha256 manifest of the old night directories; a checked copy of the
+                  served grouping, then the same regrouping there (its table must equal N's byte for byte): THE SWITCH; the
+                  changes added to <served grouping>/verdict_changes.csv (the pages' "verdict changed at audit <date>",
+                  lib/serve/audit_note.py); its view; the old directories renamed to
+                  sublst_nights/_superseded/<LST>_<arm>/<night>.<id> and links to the audited ones at their paths. A switch that
+                  fails is undone from the copy at once; one that is cut off leaves a marker (grouping_stage.AUDIT_SWITCH) that
+                  refuses every item's grouping, and the same command (also with --until compare) first puts the copy back. After
+                  the switch each step looks at its own result first, so an interrupted commit rolls forward
   audit.verify    the completion test, `--stages verify` for anyone: verify() below.
 What viewers see changes at the existing switches only: run `pages` and `serve --tier sublst` for the night the commit names.
 
-REFUSALS OF THE PLAN: no night selected; a night the served grouping does not hold; a night data_decisions.csv excludes as a
-whole (read fresh); a missing search (a window stack exists, the search's image ledger has no row of the night) unless
---audit-accept-missing-searches; an LST whose item is running; no earlier grouping state to start from; no current views.
+BEFORE IT IS RUN: STOP THE FEEDER, and let the items of the hours it audits end. The locks above hold only against items of code
+that has them (incremental_sublst.lst_lock): an item that started from an older commit runs unseen by them.
+
+REFUSALS OF THE PLAN: no night selected; a night the served grouping does not hold; an appended night, audited or not, that
+data_decisions.csv excludes as a whole now, or a grouped detection on a band it excludes now, unless its night is audited (read
+fresh, and again at every later step up to the switch); an hour whose searches ran under another size rule than the configured
+one; a missing search (a window stack exists, the search's records name no such window) unless --audit-accept-missing-searches;
+an LST whose item is running, by its lock or by the runner's item records, or without a lock file (no item of this code ran for
+it yet) unless --audit-feeder-stopped; no earlier grouping state to start from; no current views.
 <out> is sublst_nights/_audit/<id>; the audited nights and R stay there for good (the served grouping reads them).
 """
 import collections
@@ -49,6 +60,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 
 AUDIT_DIR, SUPERSEDED = '_audit', '_superseded'       # under the root of the night directories
 PLAN, REPLAY, INTENT, COMMIT, VERIFY = 'plan.json', 'replay.json', 'commit_intent.json', 'commit.json', 'verify.json'
@@ -59,7 +71,12 @@ ALLOW_KEY = 'catalog:sublst:audit'                    # its key in paths.PRODUCT
 STOKES = ('I', 'V')
 TIER = '10min'
 ID_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
-SEARCH_UNFIXED = 'no row of the night in the search\'s image ledger'
+SEARCH_UNFIXED = 'the search\'s records do not name the window'
+SERVED_CHANGES = ('verdict', 'source name')           # the changes of verdict_changes.csv the served table and the pages show
+NIGHT_RECORD = 'audited_night.json'                   # in an audited night: its audit, and the searches it was judged without
+GROUPING_BEFORE = 'grouping_before_'                  # in the staged directory: a copy of the served grouping, and its list <copy>.csv
+LIST_COLS = ('file', 'kind', 'size', 'mtime_ns', 'sha256', 'link_target')
+STACK_WINDOW, NIGHT_WINDOW = re.compile(r'sublst_.*_w(\d+)\.fits'), re.compile(r'(\d{4}-\d\d-\d\d)T(\d+)')
 # A night directory's tables of removed detections: (file, the rule, the column that says why)
 REMOVED = (('master_catalog_elevation_floor.csv', 'elevation', 'window_elevation_deg'),
            ('master_catalog_elevation_floor_fitted.csv', 'elevation', 'window_elevation_deg'),
@@ -135,14 +152,18 @@ def add_arguments(g):
     g.add_argument('--audit-nights', nargs='+', metavar='LST_DATE', help='the nights, e.g. 07h_2026-12-09 (or --lsts: every '
                    'grouped night of those hours)')
     g.add_argument('--audit-differing', action='store_true', help='every grouped night whose recorded elevation rule or size rule '
-                   'is missing or is not the current one')
+                   'is missing or is not the current one, or a search of which ran after it was judged')
     g.add_argument('--audit-ruling', metavar='LEDGER_ID', help='the ruling the audit applies (catalog_sublst.AUDIT_RULINGS)')
     g.add_argument('--audit-reason', metavar='TEXT', help='why, for the record and the pages')
     g.add_argument('--audit-accept-missing-searches', action='store_true', help='audit nights although searches of theirs never '
                    'ran (the plan names them; the audit cannot make them)')
+    g.add_argument('--audit-feeder-stopped', action='store_true', help='the operator\'s statement that the feeder is stopped and '
+                   'no item of the audited hours runs: needed for an hour without a lock file, which no item of this code made yet '
+                   '(an item of an older commit holds no such lock)')
 
 
-OPTIONS = ('audit_nights', 'audit_differing', 'audit_ruling', 'audit_reason', 'audit_accept_missing_searches')
+OPTIONS = ('audit_nights', 'audit_differing', 'audit_ruling', 'audit_reason', 'audit_accept_missing_searches',
+           'audit_feeder_stopped')
 
 
 def wants(args):
@@ -216,23 +237,52 @@ def rules_differ(d, lst, arm):
     return out
 
 
-def missing_searches(lst, nights, arm, cfg=None):
-    """{night: ['Green I', ...]}: the band and Stokes whose 10-minute search never ran on a night although a window stack of it
-    exists: the search's image ledger (v_deep_images.csv, one row per searched window) has no row of the night."""
+def search_run(lst, band, S, arm, cfg=None, night_dir=None):
+    """The run directory of a 10-minute search, <job>/transients/Run_<label>: the published one, or its part of one night a
+    night directory was judged with (<night directory>/_side/night_view)."""
+    cfg = cfg or _cfg()
+    c = cfg.catalog_sublst
+    top = os.path.join(night_dir, '_side', 'night_view') if night_dir else c.SEARCH_DIR.format(root=cfg.paths.SUBLST_ROOT, arm=arm)
+    return os.path.join(top, f'{lst}_{band}_{S}', 'transients', 'Run_' + c.LABEL.format(hh=lst[:2], arm=arm))
+
+
+def searched_since(d, lst, arm, cfg=None):
+    """['Green I', ...]: the searches whose image ledger (v_deep_images.csv, one row per searched window) has other rows of the
+    night now than the part the night directory ``d`` was judged with: they ran, or ran again, after it was judged."""
+    from exopipe.phase3.core import cells
+    night, out = night_of(d), []
+    for b in [x for x in cells.scopes() if x != 'Full']:          # no Full band at 10 minutes
+        for S in STOKES:
+            then, now = ([tuple(r.items()) for r in _rows(os.path.join(p, 'v_deep_images.csv')) if r['date'][:10] == night]
+                         for p in (search_run(lst, b, S, arm, cfg, d), search_run(lst, b, S, arm, cfg)))
+            if then != now:
+                out.append(f'{b} {S}')
+    return out
+
+
+def missing_searches(lst, nights, arm, cfg=None, night_dir=None):
+    """{night: ['Green I', 'Red V (2 of 6 windows never searched)', ...]}: the band and Stokes whose 10-minute search never ran
+    on windows of a night although their stacks exist: neither the search's image ledger (v_deep_images.csv, one row per
+    searched window) nor its table of refused images (refusals/*_excluded.csv) names them. ``night_dir``: the searches as that
+    night directory was judged with them (search_run), instead of the published ones."""
     from exopipe.phase3.core import cells
     cfg = cfg or _cfg()
     c, root = cfg.catalog_sublst, cfg.paths.SUBLST_ROOT
-    sroot, label = c.SEARCH_DIR.format(root=root, arm=arm), 'Run_' + c.LABEL.format(hh=lst[:2], arm=arm)
     out = {n: [] for n in nights}
     for b in [x for x in cells.scopes() if x != 'Full']:          # no Full band at 10 minutes
         for S in STOKES:
-            p = os.path.join(sroot, f'{lst}_{b}_{S}', 'transients', label, 'v_deep_images.csv')
-            have = {r['date'][:10] for r in _rows(p)}
+            p = search_run(lst, b, S, arm, cfg, night_dir)
+            named = [r['date'] for r in _rows(os.path.join(p, 'v_deep_images.csv'))]
+            for q in glob.glob(os.path.join(p, 'refusals', '*_excluded.csv')):        # these tables have no header
+                with open(q, newline='') as f:
+                    named += [x for r in csv.reader(f) for x in r]
+            have = {(m.group(1), int(m.group(2))) for m in map(NIGHT_WINDOW.fullmatch, named) if m}
             for n in nights:
                 d = os.path.join(c.STACK_ROOT.format(root=root, lst=lst), f'{lst}_{n}', b, S)
-                if n not in have and os.path.isdir(d) and any(x.startswith('sublst_') and '_w' in x and x.endswith('.fits')
-                                                              for x in os.listdir(d)):
-                    out[n].append(f'{b} {S}')
+                want = {int(m.group(1)) for m in map(STACK_WINDOW.fullmatch, os.listdir(d) if os.path.isdir(d) else ()) if m}
+                left = {w for w in want if (n, w) not in have}
+                if left:
+                    out[n].append(f'{b} {S}' + (f' ({len(left)} of {len(want)} windows never searched)' if left != want else ''))
     return {n: v for n, v in out.items() if v}
 
 
@@ -331,6 +381,24 @@ def elevation_separate_deg(ra_deg, dec_deg, unix):
     return np.degrees(np.arcsin(s))
 
 
+def excluded_now():
+    """What data_decisions.csv excludes of the 10-minute tier as it is now: never an earlier reading of the file."""
+    from exopipe.phase3.core import exclusions
+    return exclusions.for_tier('sublst', fresh=True)
+
+
+def detections(tables):
+    """{cand_id: row} of both Stokes of a grouping's ``tables``."""
+    _IS, GS, _rec = _mods()
+    return {k: r for S in STOKES for k, r in GS.read_detections(tables[S]['path']).items()}
+
+
+def excluded_cells(P, det):
+    """{(LST, night, band): the number of grouped detections} on the cells of the grouping's rows ``det`` that ``P`` excludes."""
+    n = collections.Counter((r['lst'], r['night'], r['band']) for r in det.values())
+    return {(L, d, b): k for (L, d, b), k in sorted(n.items()) if P.is_excluded(L, b, d) or P.is_whole_night_excluded(L, d)}
+
+
 # ---- THE VIEWS' SOURCES, AS lib/serve/served_removals.compare READS A SERVED STATE ------------------------------------------------
 def view_sources(roots, build, name=lambda c: c):
     """{(catalog '<LST> <build>_<key>', band, source_id): dict(identity, members, review_dirs)} of the view roots {LST: root};
@@ -350,6 +418,29 @@ def view_sources(roots, build, name=lambda c: c):
                     out[(f'{L} {build}_{K}', band, r['source_id'])] = dict(
                         identity=r.get('group_identity_id') or r.get('identity_id') or '', members=frozenset(mem[r['source_id']]),
                         review_dirs=[])
+    return out
+
+
+def view_digest(L, root, build):
+    """dict(root, sources, members, sha256 of every source with its identity and members) of one hour's view."""
+    s = sorted([*k, v['identity'], sorted(v['members'])] for k, v in view_sources({L: root}, build).items())
+    return dict(root=_real(root), sources=len(s), members=sum(len(x[-1]) for x in s),
+                sha256=hashlib.sha256(json.dumps(s).encode()).hexdigest())
+
+
+def view_faults(root, build):
+    """What one hour's view lacks by itself: a source without a member detection, a member row without its source."""
+    from exopipe.phase3.lib.catalog import delta_build as DB
+    from exopipe.phase3.lib.catalog import tier_sublst as TS
+    out = []
+    for K in TS.SPLIT_KEYS:
+        d = os.path.join(root, DB.CAT.format(tag=build, key=K))
+        for band in sorted({os.path.basename(p)[:-len(x)] for x in ('_sources_survivors.csv', DB.MEMBERS)
+                            for p in glob.glob(os.path.join(d, '*' + x))}):
+            src = {r['source_id'] for r in _rows(os.path.join(d, band + '_sources_survivors.csv'))}
+            mem = {r['source_id'] for r in _rows(os.path.join(d, band + DB.MEMBERS))}
+            out += [f'{K}/{band}:{s} has no member' for s in sorted(src - mem)] + [f'{K}/{band}: member rows of {s}, no such source'
+                                                                                  for s in sorted(mem - src)]
     return out
 
 
@@ -377,6 +468,10 @@ class _Audit:
         """What the latest grouping runs of ``gdir`` recorded, both Stokes assembled from the same directories."""
         _IS, GS, rec = _mods()
         got = {}
+        m = self.marker() if gdir == self.gdir else None
+        if m and m['audit'] != self.id:
+            raise rec.Refusal(f'the audit {m["audit"]} was cut off while it replaced the served grouping {gdir} ({m["written"]}): '
+                              f'give its command again first (with --until compare it only puts the grouping back)')
         try:
             for S in STOKES:
                 runs, nights, (table, sha) = GS.recorded_inputs(gdir, S, with_table=True)
@@ -387,6 +482,11 @@ class _Audit:
         if got['I'][0] != got['V'][0]:
             raise rec.Refusal(f'the Stokes I and V groupings in {gdir} were assembled from different directories or decision tables')
         return dict(got['I'][0], tables={S: got[S][1] for S in STOKES})
+
+    def marker(self):
+        """The marker an unfinished switch left in the served grouping (switch), or None."""
+        p = os.path.join(self.gdir, _mods()[1].AUDIT_SWITCH)
+        return _json(p) if os.path.exists(p) else None
 
     def new_dir(self, L, n):
         return os.path.join(self.out, f'{L}_{self.arm}', n)
@@ -440,15 +540,26 @@ class _Audit:
 
     def refused_nights(self, nights):
         """Refuses nights data_decisions.csv excludes as a whole now, by name; returns {night: [bands excluded]} of the others."""
-        from exopipe.phase3.core import cells, exclusions
-        rec = _mods()[2]
-        P = exclusions.for_tier('sublst', fresh=True)
+        from exopipe.phase3.core import cells
+        rec, P = _mods()[2], excluded_now()
         whole = [f'{L}_{n}' for L, n in nights if P.is_whole_night_excluded(L, n)]
         if whole:
-            raise rec.Refusal(f'{len(whole)} night(s) are excluded by data_decisions.csv since they were grouped: {_names(whole)}. '
-                              f'Exclusion is absolute: they are not judged again, and an audit of an earlier night of their LST '
-                              f'would judge them (they are in the grouping). They must leave the grouping first')
+            raise rec.Refusal(f'{len(whole)} appended night(s) are excluded by data_decisions.csv since they were grouped: '
+                              f'{_names(whole)}. Exclusion is absolute and total: they are neither judged again nor carried into the '
+                              f'audited grouping. They must leave the grouping first')
         return {f'{L}_{n}': b for L, n in nights for b in [[b for b in cells.scopes() if P.is_excluded(L, b, n)]] if b}
+
+    @staticmethod
+    def excluded_rows(det, what, but=()):
+        """Refuses when a grouping's rows ``det`` hold a detection on a cell data_decisions.csv excludes now, by name; ``but``: the
+        nights [(LST, night)] this audit will judge again, which drops the cell."""
+        bad = [f'{L} {n} {b} ({k})' for (L, n, b), k in excluded_cells(excluded_now(), det).items() if (L, n) not in but]
+        if bad:
+            raise _mods()[2].Refusal(f'{what} holds detections on {len(bad)} cell(s) data_decisions.csv excludes now (LST, night, '
+                                     f'band, detections): {_names(bad)}. Exclusion is absolute and total. An appended night loses an '
+                                     f'excluded band when it is judged again: start an audit that names it (each served detection '
+                                     f'that goes so is approved by name, catalog_sublst.AUDIT_APPROVED_REMOVALS); an all-nights '
+                                     f'pass must be freed of it first')
 
     def searches(self, nights, accept):
         """The searches that never ran on ``nights`` [(LST, night)]; refuses unless accepted."""
@@ -463,6 +574,29 @@ class _Audit:
                               + '. The audit judges detections, it cannot make a search: run them first, or give '
                                 '--audit-accept-missing-searches')
         return miss
+
+    def accepted(self, x, missing):
+        """Refuses searches ``missing`` of the audited night ``x`` that neither this command nor the plan accepted (a night
+        appended after the plan was made, or a stack made since)."""
+        k = f'{x["lst"]}_{x["night"]}'
+        new = [m for m in missing if m not in self.plan['missing_searches'].get(k, [])]
+        if new and not getattr(self.args, 'audit_accept_missing_searches', False):
+            raise _mods()[2].Refusal(f'{k}: {len(new)} search(es) never ran although a window stack exists, and the plan does not '
+                                     f'name them: {", ".join(new)}. Run them first, or give --audit-accept-missing-searches')
+
+    def searched_rule(self, L):
+        """Refuses an hour whose searches ran under another size rule than the configured one, which the night pass would refuse
+        (S-G7) after the nights before it were replayed."""
+        from exopipe.phase3.lib.search import size_rule
+        c = self.cfg.catalog_sublst
+        runs = [d for d in sorted(glob.glob(os.path.dirname(search_run(L, '*', '[IV]', self.arm, self.cfg)) + '/Run_'
+                                            + c.LABEL.format(hh=L[:2], arm=self.arm)))
+                if os.path.isfile(os.path.join(d, 'v_deep_ledger.csv'))]
+        try:
+            size_rule.one_rule(runs, want=size_rule.configured_record(TIER, L), what=f'the {L} 10-minute searches')
+        except RuntimeError as e:
+            raise _mods()[2].Refusal(f'{L} cannot be judged again yet: {e}. Search the hour again first; until then name the other '
+                                     f'hours (--lsts)')
 
     def make_plan(self):
         """The plan (module text), read under the items' lock on a read-only descriptor; writes nothing."""
@@ -484,9 +618,11 @@ class _Audit:
                 g = self.read(self.gdir)
                 cur = self.current_index(g)
                 recs = record_dirs(self.gdir)
+                seq = [[L, night_of(D), D] for L, D in g['nights']]
+                partial = self.refused_nights([(L, n) for L, n, _D in seq])
+                was = detections(g['tables'])
         except GS.StageRefusal as e:
             raise rec.Refusal(str(e))
-        seq = [[L, night_of(D), D] for L, D in g['nights']]
         have = {(L, n): i for i, (L, n, _D) in enumerate(seq)}
         why = {}
         if 'nights' in sel:
@@ -501,14 +637,19 @@ class _Audit:
             if none:
                 raise rec.Refusal(f'--lsts: the served grouping holds no per-hour night of {", ".join(none)}')
         else:
-            why = {(L, n): w for L, n, D in seq for w in [rules_differ(D, L, self.arm)] if w}
+            for L, n, D in seq:
+                w, late = rules_differ(D, L, self.arm), searched_since(D, L, self.arm, self.cfg)
+                w += [f'searches that ran after the night was judged: {", ".join(late)}'] if late else []
+                if w:
+                    why[(L, n)] = w
             want = list(why)
         gone = [f'{L}_{n}' for L, n in want if (L, n) not in have]
         if gone:
             raise rec.Refusal(f'the served grouping {self.gdir} does not hold {_names(gone)}: the audit judges grouped nights again; '
                               f'a night never grouped is its own item\'s (catalog --tier sublst --incremental)')
         if not want:
-            raise rec.Refusal('no grouped night is selected (every grouped night recorded the current rules): nothing to audit')
+            raise rec.Refusal('no grouped night is selected (every grouped night recorded the current rules and searches): nothing '
+                              'to audit')
         first = {}
         for L, n in sorted(want, key=have.get):
             first.setdefault(L, n)
@@ -516,14 +657,15 @@ class _Audit:
         nights = [dict(lst=L, night=n, dir=D, added=(L, n) not in want, differs=why.get((L, n), []))
                   for i, (L, n, D) in enumerate(seq) if L in first and i >= have[(L, first[L])]]
         names = [(x['lst'], x['night']) for x in nights]
-        partial = self.refused_nights(names)
+        self.excluded_rows(was, 'the served grouping', but=names)
+        for L in sorted(first):
+            self.searched_rule(L)
         miss = self.searches(names, getattr(a, 'audit_accept_missing_searches', False))
         for x in nights:
             if _real(self.night_path(x['lst'], x['night'])) != x['dir']:
                 raise rec.Refusal(f'the served grouping reads {x["lst"]} {x["night"]} from {x["dir"]}, not from '
                                   f'{self.night_path(x["lst"], x["night"])}')
-        for L in sorted(first):
-            self.busy(L)
+        self.busy(sorted(first))
         if cur is None:
             raise rec.Refusal(f'no night directory holds views made under the served tables (sha1 '
                               f'{g["tables"]["I"]["sha1"][:12]}, {g["tables"]["V"]["sha1"][:12]}): the last grouped item, '
@@ -546,23 +688,68 @@ class _Audit:
                     selection=sel, arm=self.arm, grouping_dir=self.gdir, first=first, nights=nights, sequence=seq,
                     hours=g['hours'], served_tables=g['tables'], views=cur[0],
                     base=dict(nights=k, states=states, omission=parent),
-                    missing_searches=miss, missing_searches_accepted=bool(miss), excluded_bands=partial, argv=list(self.run.argv))
+                    missing_searches=miss, missing_searches_accepted=bool(miss), excluded_bands=partial,
+                    feeder_stopped=bool(getattr(a, 'audit_feeder_stopped', False)), argv=list(self.run.argv))
 
-    def busy(self, L):
-        """Refuses while an item of the LST runs (it holds the hour's lock shared); looks only, writes nothing."""
+    def busy(self, lsts):
+        """Refuses while an item of one of the hours runs: it holds the hour's lock shared, or the runner's records say so
+        (running_items); and where no lock can show one (no_lock_file). Looks only, writes nothing."""
         import fcntl
         IS, _GS, rec = _mods()
-        p = os.path.join(self.gdir, IS.LST_LOCK.format(lst=L))
-        if not os.path.exists(p):
-            return                                                    # no item of this code ever ran for the hour
-        fd = os.open(p, os.O_RDONLY)
+        self.running_items(lsts)
+        for L in lsts:
+            p = os.path.join(self.gdir, IS.LST_LOCK.format(lst=L))
+            if not os.path.exists(p):
+                continue
+            fd = os.open(p, os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except (BlockingIOError, PermissionError):
+                raise rec.Refusal(f'an item of {L} is running ({os.pread(fd, 400, 0).decode("utf-8", "replace").strip()} holds {p}): '
+                                  f'audit the hour when it has ended') from None
+            finally:
+                os.close(fd)
+        self.no_lock_file(lsts)
+
+    def no_lock_file(self, lsts):
+        """Refuses an hour without a lock file unless this command says that the feeder is stopped: no item of this code ran for
+        it yet, and one of an older commit would run unseen. Asked at the plan and again before the commit makes the files."""
+        IS, _GS, rec = _mods()
+        none = [L for L in lsts if not os.path.exists(os.path.join(self.gdir, IS.LST_LOCK.format(lst=L)))]
+        if none and not getattr(self.args, 'audit_feeder_stopped', False):
+            raise rec.Refusal(f'no lock file {IS.LST_LOCK.format(lst="<LST>")} in {self.gdir} for {", ".join(none)}: no item of this '
+                              f'code ran for the hour(s) yet, and an item of an older commit would run unseen. Stop the feeder, let '
+                              f'the items of the audited hours end, then give --audit-feeder-stopped')
+
+    def running_items(self, lsts):
+        """Refuses while the runner's item records (<runner.JOBS_ROOT>/<job>/items/<item>.json) say that an item of one of the
+        hours runs in a job of the 10-minute tier: the items of code older than the hours' locks show there only."""
+        from exopipe.phase3.core import runner
+        rec, root, on = _mods()[2], runner.jobs_root(), []
+        mine = re.compile(rf'({"|".join(lsts)})(_.*)?\.json')
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except (BlockingIOError, PermissionError):
-            raise rec.Refusal(f'an item of {L} is running ({os.pread(fd, 400, 0).decode("utf-8", "replace").strip()} holds {p}): '
-                              f'audit the hour when it has ended') from None
-        finally:
-            os.close(fd)
+            jobs = sorted(j for j in os.listdir(root) if not j.startswith('_') and os.path.isdir(os.path.join(root, j, 'items')))
+            for j in jobs:
+                for f in sorted(filter(mine.fullmatch, os.listdir(os.path.join(root, j, 'items')))):
+                    r = _json(os.path.join(root, j, 'items', f))
+                    if r.get('status') == 'running' and self.tenmin_job(os.path.join(root, j)):
+                        on.append(f'job {j}, item {f[:-5]}: {r.get("host")} pid {r.get("pid")}, started {r.get("started")}')
+        except (OSError, ValueError) as e:
+            raise rec.Refusal(f'the runner\'s item records under {root} cannot be read ({type(e).__name__}: {e}): whether an item of '
+                              f'the audited hours runs is unknown')
+        if on:
+            raise rec.Refusal(f'{len(on)} item(s) of the audited hours run by the runner\'s records: {"; ".join(on)}. Stop the '
+                              f'feeder and let them end (a dead worker\'s item stays "running" until `exopipe3 run retry <job> --which '
+                              f'running` queues it again)')
+
+    @staticmethod
+    def tenmin_job(d):
+        """Whether a job of the runner has a step of the 10-minute tier (or cannot be told)."""
+        try:
+            j = _json(os.path.join(d, 'job.json'))
+        except (OSError, ValueError):
+            return True
+        return 'sublst' in json.dumps([j.get(k) for k in ('chain', 'chain_steps', 'step_argv')])
 
     def load_plan(self):
         """The plan already written, which this command must name again."""
@@ -584,6 +771,11 @@ class _Audit:
                    + ''.join(f'; {w}' for w in x['differs'])
                    + (f'; searches that never ran: {", ".join(p["missing_searches"][k])}' if k in p['missing_searches'] else '')
                    + (f'; excluded bands: {", ".join(p["excluded_bands"][k])}' if k in p['excluded_bands'] else ''))
+        mine = {f'{x["lst"]}_{x["night"]}' for x in p['nights']}
+        yield from (f'  {k} (not judged again); excluded bands, of which no detection is grouped: {", ".join(b)}'
+                    for k, b in sorted(p['excluded_bands'].items()) if k not in mine)
+        if p['feeder_stopped']:
+            yield '  the operator says the feeder is stopped (--audit-feeder-stopped)'
         later = p['sequence'][p['base']['nights']:]
         yield (f'  {len(p["nights"])} night(s) judged again, {len(later) - len(p["nights"])} later night(s) of other LSTs carried; '
                f'the grouping starts from the state after {p["base"]["nights"]} night(s)')
@@ -649,6 +841,7 @@ class _Audit:
         """One audited night: the per-hour item, from an empty directory, up to its grouping in R."""
         IS, GS, rec = _mods()
         self.refused_nights([(x['lst'], x['night'])])
+        self.accepted(x, missing_searches(x['lst'], [x['night']], self.arm, self.cfg).get(x['night'], []))
         a = self.item_args()
         a.sublst_grouping = self.R
         nrun = self.nested(x['new'])
@@ -661,6 +854,16 @@ class _Audit:
         bad = [f'{y.name} {y.status}: {(y.reason or "")[:400]}' for y in nrun.units if y.status not in ('done', 'skipped-valid')]
         if code or bad:
             u.refuse(f'{x["lst"]} {x["night"]} judged again: ' + ('; '.join(bad) or f'the item ended with exit code {code}'))
+
+    def night_record(self, x):
+        """<audited night>/audited_night.json: its audit, and the searches that had not run when it was judged."""
+        p = os.path.join(x['new'], NIGHT_RECORD)
+        if not os.path.exists(p):
+            miss = missing_searches(x['lst'], [x['night']], self.arm, self.cfg, night_dir=x['new']).get(x['night'], [])
+            self.accepted(x, miss)
+            _mods()[2].atomic_write_json(p, dict(version=1, audit=self.id, lst=x['lst'], night=x['night'], date=self.plan['date'],
+                                                 ruling=self.plan['ruling'], reason=self.plan['reason'], missing_searches=miss))
+        return p
 
     def carry(self, u, x, g):
         """One later night of another LST: the same directory, the same verdicts, grouped after the audited ones."""
@@ -707,6 +910,8 @@ class _Audit:
                     self.judge_again(u, x)
                 else:
                     self.carry(u, x, g)
+                if x['audited']:
+                    self.night_record(x)
                 self.current_rules(u, x)
                 u.add_output(p, 'night_grouping_record', night_dir=x['new'])
                 now = self.read(self.R)['nights']
@@ -854,7 +1059,7 @@ class _Audit:
         served_name = lambda c: same[c] if c in same else (f'new:{c}' if c in other else c)     # noqa: E731
         now = {served_name(c): dict(r, new_name=c) for c, r in now.items()}
         O0, O1 = (BG.Omission(o['path'], o['sha256'], o['cells_sha256']) for o in (st['served']['omission'], st['omission']))
-        rows, problems, mine = [], [], set()
+        rows, problems, mine, P = [], [], set(), excluded_now()
         for x in [x for x in st['target'] if x['audited']]:
             key = (x['lst'], x['night'])
             g0, g1 = ({c: r for c, r in t.items() if (r['lst'], r['night']) == key} for t in (was, now))
@@ -864,6 +1069,8 @@ class _Audit:
             problems += [f'{c} ({x["lst"]} {x["night"]}): kept by the audit and also {v["both"]}' for c, v in v1.items() if v.get('both')]
             for c in sorted(set(v0) | set(v1)):
                 none = dict(verdict='absent', rule='not_redetected', reason='in no table of the night', row={})
+                if c not in v1 and P.is_excluded(x['lst'], window_of(v0[c]['row'])[2], x['night']):
+                    none.update(rule='excluded', reason='data_decisions.csv excludes its band of the night')
                 a, b = v0.get(c, none), v1.get(c, none)
                 moved = c in v0 and c in v1 and (search_position(a['row']) != search_position(b['row']) or g1.get(c, {}).get(
                     'new_name', c) != c)
@@ -911,8 +1118,9 @@ class _Audit:
         from exopipe.phase3.lib.serve import served_removals as SR
         c, p = self.cfg.catalog_sublst, os.path.join(st['dir'], COMPARE)
         with self.run.unit('audit.compare', stage='compare', audit=self.id) as u:
+            self.refused_nights([(x['lst'], x['night']) for x in st['target']])
+            self.excluded_rows(detections(st['tables']), 'the audited grouping')
             rows, problems, (was, now, name) = self.verdict_changes(st)
-            _write_csv(os.path.join(st['dir'], CHANGES), CHANGE_COLS, rows)
             lost = {r['cand_id']: r for r in rows if r['before'] == 'kept' and r['after'] != 'kept'}
             verdict, named = self.approvals(lost, c.ELEV_FLOOR_DEG)
             refused = list(problems) + [f'{k}: {why}' for k, why in sorted(verdict.items()) if why]
@@ -944,9 +1152,24 @@ class _Audit:
                     (gone if rest or not in_other else merged).append(dict(s, removed_members=rest))
                 else:
                     refused.append(f'source {s["key"]} ({s["identity"]}): ' + ('; '.join(w for w in why if w) or 'no members recorded'))
-            stale = sorted(named - set(lost) - {s['key'] for s in cmp_['sources']})
+            for s in cmp_['changed']:                             # a kept source: its new name, and the detections it lost
+                if s['now'] != s['source_id']:
+                    rows.append(dict(cand_id=s['key'], lst=s['catalog'].split()[0], band=s['band'], change='source name',
+                                     stokes=s['catalog'].split(f' {c.SERVED_BUILD}_')[1][0], before=s['source_id'], after=s['now'],
+                                     identity_before=s['identity'], identity_after=s['identity'], audit=self.id,
+                                     audit_date=self.plan['date'], ruling=self.plan['ruling'], reason=self.plan['reason']))
+                for m in s['left']:
+                    if m not in verdict and not {m, s['key']} & named:                 # in ``verdict``: a rule removed it
+                        to = sorted(sid for (cat, band, sid), y in new.items() if (cat, band) == (s['catalog'], s['band'])
+                                    and m in y['members'])
+                        refused.append(f'source {s["key"]} ({s["identity"]}) loses {m}: kept, but '
+                                       + (f'in source {", ".join(to)} now' if to else 'in no source of this catalog and band'))
+            _write_csv(os.path.join(st['dir'], CHANGES), CHANGE_COLS, rows)
+            stale = sorted(named - set(lost) - {s['key'] for s in cmp_['sources']}
+                           - {k for s in cmp_['changed'] if s['left'] for k in [s['key'], *s['left']]})
             refused += [f'catalog_sublst.AUDIT_APPROVED_REMOVALS names {k}, which this audit does not remove' for k in stale]
-            n = collections.Counter((r['change'], r['before'], r['after'], r['before_rule'] or r['after_rule']) for r in rows)
+            n = collections.Counter((r['change'], r['before'], r['after'], r['before_rule'] or r['after_rule']) for r in rows
+                                    if r['change'] != 'source name')
             doc = dict(version=1, audit=self.id, digest=os.path.basename(st['dir']), served_tables=st['served']['tables'],
                        tables=st['tables'], detections=dict(served=len(was), audited=len(now), removed=len(was - now),
                                                             added=len(now - was)),
@@ -958,10 +1181,11 @@ class _Audit:
                        # by name: every source served under another name now (a name follows the mean position, and becomes the
                        # short one when the only other source of that short name goes: also a source of a night not audited), and
                        # every source that lost a detection
-                       notes=cmp_['notes'], named_removals=sorted(named), refused=refused)
+                       notes=cmp_['notes'], named_removals=sorted(named), refused=refused,
+                       views={L: view_digest(L, r1[L], c.SERVED_BUILD) for L in sorted(st['hours'])})
             rec.atomic_write_json(p, doc)
             u.meta['compare'] = {k: (len(v) if isinstance(v, list) and k.startswith(('sources', 'notes')) else v) for k, v in doc.items()
-                                 if k not in ('refused',)}
+                                 if k not in ('refused', 'views')}
             if refused:
                 u.refuse(f'THE SERVED-REMOVALS GATE: {len(refused)} change(s) the ruling {self.plan["ruling"]} (rule: '
                          f'{self.plan["rule"] or "none"}) does not explain, listed in {p}: {"; ".join(refused[:6])}'
@@ -1012,6 +1236,97 @@ class _Audit:
                 raise rec.Refusal(f'neither {path} nor {dst} exists: the old night directory is gone')
             os.symlink(x['new'], path)
 
+    @staticmethod
+    def not_copied(name):
+        """The entries of the grouping no grouping run changes: locks and markers, the tables of earlier runs."""
+        return name.startswith('.') or '.superseded_' in name
+
+    def keep_grouping(self, st):
+        """The served grouping's present tables, states and records copied to a new <staged>/grouping_before_* (some 0.2 GB; the
+        tables of earlier runs, which no run changes, stay where they are and are only named), each file read back and compared
+        by its sha256 with the list <copy>.csv; returns what the marker of the switch must say."""
+        rec = _mods()[2]
+        files = tree_files(self.gdir, skip=self.not_copied)
+        need = 2 * sum(f['size'] for f in files)                      # this copy, and the same again to put it back
+        for d in (self.gdir, st['dir']):
+            free = shutil.disk_usage(d).free
+            if free < need:
+                raise rec.Refusal(f'{free / 1e9:.2f} GB are free at {d}; the copy of the served grouping made before it is replaced '
+                                  f'needs {need / 1e9:.2f} GB')
+        dst = new_dir(st['dir'], GROUPING_BEFORE)
+        lst = dst + '.csv'
+        copy_entries(self.gdir, dst, [n for n in os.listdir(self.gdir) if not self.not_copied(n)])
+        bad = files_differ(files, tree_files(dst))
+        if bad:
+            raise rec.Refusal(f'the copy {dst} is not the served grouping: {_names(bad, 6)}')
+        _write_csv(lst, LIST_COLS, files)
+        return dict(copy=dst, list=lst, list_sha256=_sha256(lst), others=sorted(n for n in os.listdir(self.gdir) if '.superseded_' in n))
+
+    def restore_grouping(self, m):
+        """The served grouping as it was before the switch that left the marker ``m``, from the copy it names: copied beside it
+        and checked first, then what the switch left is moved aside (.audit_broken_<id>_*, kept) and the copy moved in, its
+        records last. May be repeated from any point; the marker goes last."""
+        _IS, GS, rec = _mods()
+        files = _rows(m['list'])
+        names = sorted({f['file'].split(os.sep)[0] for f in files}, key=lambda n: (n == '_records', n))
+        bad = [] if files and _sha256(m['list']) == m['list_sha256'] else [f'{m["list"]} changed']
+        bad += files_differ(files, tree_files(m['copy']))
+        if not bad:
+            tmp = new_dir(self.gdir, f'.audit_restored_{self.id}_')
+            copy_entries(m['copy'], tmp, names)
+            bad = files_differ(files, tree_files(tmp))
+        if bad:
+            raise rec.Refusal(f'the served grouping {self.gdir} cannot be put back from {m["copy"]}: {_names(bad, 6)}')
+        aside = new_dir(self.gdir, f'.audit_broken_{self.id}_')
+        for n in sorted(os.listdir(self.gdir), key=lambda n: (n != '_records', n)):
+            if not n.startswith('.') and n not in m['others']:
+                os.rename(os.path.join(self.gdir, n), os.path.join(aside, n))
+        for n in names:
+            os.rename(os.path.join(tmp, n), os.path.join(self.gdir, n))
+        bad = files_differ(files, tree_files(self.gdir, skip=self.not_copied))
+        if bad:                                                       # the marker stays
+            raise rec.Refusal(f'the served grouping {self.gdir} put back from {m["copy"]} differs from it: {_names(bad, 6)}')
+        os.rmdir(tmp)
+        os.remove(os.path.join(self.gdir, GS.AUDIT_SWITCH))
+        return aside
+
+    def switch(self, u, st):
+        """THE SWITCH: the grouping run that makes the served grouping the compared one. It replaces two Stokes, their states
+        and records one after the other, so a copy is made before and a marker stands meanwhile (grouping_stage.AUDIT_SWITCH):
+        a run that fails, or makes another table than the compared one, is undone here; one that is cut off, by the next
+        command (execute). Returns the served grouping."""
+        IS, GS, rec = _mods()
+        m = dict(audit=self.id, written=rec.utcnow(), **self.keep_grouping(st))
+        rec.atomic_write_json(os.path.join(self.out, INTENT), st)
+        rec.atomic_write_json(os.path.join(self.gdir, GS.AUDIT_SWITCH), m)
+        try:
+            IS.grouping_run(self.run, u, self.gdir, st['hours'], st['nights'], st['omission'], mode='audit',
+                            partition=st['partition'], what='with the audited nights')
+            g = self.read(self.gdir)
+            bad = [f'Stokes {S}' for S in STOKES if g['tables'][S]['sha1'] != st['tables'][S]['sha1']]
+            if bad or g['nights'] != st['nights']:
+                u.refuse(f'the served {" and ".join(bad) or "list of nights"} would not be the one compared: the grouping run is not '
+                         f'reproducible here')
+        except Exception as e:
+            try:
+                u.note(f'the served grouping was put back as it was before ({type(e).__name__}); what the switch had made is in '
+                       f'{self.restore_grouping(m)}')
+            except Exception as e2:                                   # the marker stays: items refuse, the next command restores
+                u.note(f'the served grouping was NOT put back ({type(e2).__name__}: {e2}): give the same command again')
+            raise e
+        os.remove(os.path.join(self.gdir, GS.AUDIT_SWITCH))
+        return g
+
+    @contextlib.contextmanager
+    def locked(self):
+        """The audited hours' locks, exclusive and in order, then the items' lock."""
+        IS = _mods()[0]
+        with contextlib.ExitStack() as held:
+            for L in sorted(self.plan['first']):
+                held.enter_context(IS.lst_lock(self.gdir, L, self.wait, f'audit {self.id}', shared=False))
+            held.enter_context(IS.night_lock(self.gdir, self.wait, f'audit {self.id}'))
+            yield
+
     def commit(self, st):
         """The served grouping, views and night directories become the audited ones (module text), under the locks."""
         IS, _GS, rec = _mods()
@@ -1019,11 +1334,11 @@ class _Audit:
         with self.run.unit('audit.commit', stage='commit', audit=self.id) as u:
             g = self.read(self.gdir)
             if not self.switched(self.target(g['nights'])):
-                m = self.manifest(audited)
-                rec.atomic_write_json(os.path.join(self.out, INTENT), {k: v for k, v in st.items()})
-                IS.grouping_run(self.run, u, self.gdir, st['hours'], st['nights'], st['omission'], mode='audit',
-                                partition=st['partition'], what='with the audited nights')
-                g = self.read(self.gdir)
+                self.manifest(audited)
+                self.running_items(sorted(self.plan['first']))
+                self.refused_nights([(x['lst'], x['night']) for x in st['target']])
+                self.excluded_rows(detections(st['tables']), 'the audited grouping')
+                g = self.switch(u, st)
             m = os.path.join(self.out, MANIFEST)
             u.add_output(m, 'audit_manifest')
             if g['nights'][:len(st['nights'])] != st['nights']:
@@ -1035,10 +1350,9 @@ class _Audit:
                         detail=f'the served Stokes {S} table {"is" if same else "is NOT"} the one compared (sha1 '
                                f'{st["tables"][S]["sha1"][:12]})' + (', nights were appended to it since' if appended else ''))
                 if not (same or appended):
-                    u.refuse(f'the served Stokes {S} table is not the one compared: the grouping run is not reproducible here. The '
-                             f'state before it is in the newest grouping_{S}.superseded_<UTC>/ and its successor\'s state_previous/')
+                    u.refuse(f'the served Stokes {S} table is not the one compared, although no night was appended since')
             cum = os.path.join(self.gdir, CHANGES)                    # before the views: pages are built from current views only
-            mine = [r for r in _rows(os.path.join(st['dir'], CHANGES)) if r['change'] == 'verdict']
+            mine = [r for r in _rows(os.path.join(st['dir'], CHANGES)) if r['change'] in SERVED_CHANGES]
             _write_csv(cum, CHANGE_COLS, [r for r in _rows(cum) if r['audit'] != self.id] + mine)
             u.add_output(cum, 'verdict_changes')
             if not (appended and self.current_index(g)):              # an item grouped since, with the views of its own
@@ -1047,17 +1361,26 @@ class _Audit:
             cur = self.current_index(g)
             if cur is None:
                 u.refuse('no current views after the commit\'s view run')
+            digests = {L: view_digest(L, e['root'], self.cfg.catalog_sublst.SERVED_BUILD) for L, e in sorted(cur[1]['hours'].items())}
+            want = _json(os.path.join(st['dir'], COMPARE))['views']
+            bad = [L for L in want if (digests.get(L) or {}).get('sha256') != want[L]['sha256']]
+            if bad and not appended:
+                u.refuse(f'the served views of {_names(bad)} do not hold the sources compared')
             item = f'{st["carrier"]["lst"]}_{st["carrier"]["night"]}'
+            names = sum(r['change'] == 'source name' for r in mine)
             doc = dict(version=1, audit=self.id, committed=rec.utcnow(), out=self.out, replay=os.path.join(self.out, REPLAY),
                        tables=g['tables'], staged=st['dir'], manifest=dict(path=m, sha256=_sha256(m)), views=cur[0],
-                       changes=dict(path=cum, rows=len(mine)), pages_item=item,
-                       nights=[dict(lst=x['lst'], night=x['night'], dir=x['new'], superseded=self.superseded(x)) for x in audited])
+                       view_digests=digests, changes=dict(path=cum, rows=len(mine)), pages_item=item,
+                       feeder_stopped=self.plan['feeder_stopped'] or bool(getattr(self.args, 'audit_feeder_stopped', False)),
+                       nights=[dict(lst=x['lst'], night=x['night'], dir=x['new'], superseded=self.superseded(x),
+                                    missing_searches=_json(self.night_record(x))['missing_searches']) for x in audited])
             p = os.path.join(self.out, COMMIT)
             rec.atomic_write_json(p, doc)
             os.makedirs(os.path.join(self.gdir, AUDITS), exist_ok=True)
             rec.atomic_write_json(os.path.join(self.gdir, AUDITS, f'{self.id}.json'), doc)
             u.add_output(p, 'audit_commit')
-            msg = (f'committed: {len(audited)} night(s) replaced, {len(mine)} verdict(s) changed. The pages follow with `pages --tier '
+            msg = (f'committed: {len(audited)} night(s) replaced, {len(mine) - names} verdict(s) changed, {names} source(s) served '
+                   f'under another name. The pages follow with `pages --tier '
                    f'sublst --epochs {item}` and `serve --tier sublst --epochs {item}`')
             u.note(msg)
             print(msg, file=sys.stderr)
@@ -1069,7 +1392,7 @@ class _Audit:
 
     def execute(self, stages):
         IS, GS, rec = _mods()
-        if 'commit' in stages:
+        if 'commit' in stages or self.marker():
             for p in (self.gdir, self.nights_root):
                 why = IS.grouping_write_refusal(p, self.cfg)
                 if why:
@@ -1079,6 +1402,18 @@ class _Audit:
         if self.committed():
             print(f'audit {self.id}: committed already', file=sys.stderr)
             return self.verify_unit() if 'verify' in stages else None
+        if self.marker():                                             # an earlier command was cut off in the switch
+            with self.locked(), self.run.unit('audit.restore', stage='commit', audit=self.id) as u:
+                m = self.marker()
+                if m['audit'] != self.id:
+                    self.read(self.gdir)                              # refuses, naming the other audit
+                self.running_items(sorted(self.plan['first']))
+                u.note(f'the switch begun {m["written"]} was cut off: the served grouping is put back from {m["copy"]}; what it had '
+                       f'made is in {self.restore_grouping(m)}')
+                for S, t in self.read(self.gdir)['tables'].items():
+                    u.add_output(t['path'], 'grouping_table', tier='10min', stokes=S)
+            if u.status != 'done':
+                return None
         intent = os.path.join(self.out, INTENT)
         with self.lock(False, 'the served grouping'):
             tgt = self.target(self.read(self.gdir)['nights'])
@@ -1086,11 +1421,9 @@ class _Audit:
         if st is None or 'commit' not in stages:
             return None
         if not self.switched(tgt):
+            self.no_lock_file(sorted(self.plan['first']))
             self.manifest([x for x in st['target'] if x['audited']])
-        with contextlib.ExitStack() as held:                          # the hours' locks in order, then the items'
-            for L in sorted(self.plan['first']):
-                held.enter_context(IS.lst_lock(self.gdir, L, self.wait, f'audit {self.id}', shared=False))
-            held.enter_context(IS.night_lock(self.gdir, self.wait, f'audit {self.id}'))
+        with self.locked():
             g = self.read(self.gdir)
             if not self.switched(self.target(g['nights'])) and g['tables'] != st['served']['tables']:
                 st = self.prepare(held=True)                          # nights were appended since: replayed, compared again
@@ -1111,36 +1444,47 @@ class _Audit:
                 tests.append(dict(name=name, passed=bool(ok), value=value, detail=detail))
                 print(f'verify {name}: {"pass" if ok else "FAIL"}: {detail}', file=sys.stderr)
             p = os.path.join(self.out, VERIFY)
-            rec.atomic_write_json(p, dict(version=1, audit=self.id, verified=rec.utcnow(), tests=tests))
+            miss = {f'{x["lst"]}_{x["night"]}': x['missing_searches'] for x in _json(os.path.join(self.out, COMMIT))['nights']}
+            rec.atomic_write_json(p, dict(version=1, audit=self.id, verified=rec.utcnow(), missing_searches=miss, tests=tests))
             u.add_output(p, 'audit_verify')
         return None
 
     def verify(self):
-        """The completion test, from the files alone; yields (name, passed, value, detail):
-        elevation  every detection the audited nights' searches gave is judged, once; a kept one is at or above the floor and a
-                   floor-removed one below it by the separate calculation (elevation_separate_deg)
+        """The completion test, from the files alone; yields (name, passed, value, detail). The audited nights are the replay's.
+        elevation  every detection of the night's searches (their catalogs in its _side/night_view) is in its merged table, and
+                   judged, once; a kept one is at or above the floor and a floor-removed one below it by the separate
+                   calculation (elevation_separate_deg)
+        commit     the commit's record and its copy in the grouping name every audited night; its path is a link to its audited
+                   directory, its old directory stands aside, the searches it was judged without are the recorded ones
         manifest   every file of every old night directory is where the manifest says, with its sha256, and none beside it
+        changes    the served verdict_changes.csv holds exactly this audit's changed verdicts and source names, as compared
+        exclusions no night and no detection of the served grouping is excluded by data_decisions.csv now
         grouping   the served grouping holds every night it held at the plan and, for each, exactly the kept detections of its
                    directory
-        views      every hour's view, under the served tables, names only detections of the grouping"""
+        views      every hour's view, under the served tables, names only detections of the grouping; the views of the commit
+                   hold the sources and members compared, a later one no source without a member and no member without a source"""
         _IS, GS, rec = _mods()
         from exopipe.phase3.lib.catalog import tier_sublst as TS
         BG, c, com = GS._bg(), self.cfg.catalog_sublst, _json(os.path.join(self.out, COMMIT))
+        nights = [x for x in _json(os.path.join(self.out, REPLAY))['nights'] if x['audited']]
+        compared, P = _json(os.path.join(com['staged'], COMPARE)), excluded_now()
         g = self.read(self.gdir)
         O = BG.Omission(g['omission']['path'], g['omission']['sha256'], g['omission']['cells_sha256'])
-        det = {}
-        for S in STOKES:
-            det.update(GS.read_detections(g['tables'][S]['path']))
-        by = collections.defaultdict(dict)
+        det, by = detections(g['tables']), collections.defaultdict(dict)
         for k, r in det.items():
             by[(r['lst'], r['night'])][k] = r
         ops, wt = TS.legacy_root('exopipe_ops'), {}
-        for x in com['nights']:
+        for x in nights:
             key, bad, near, n, worst = (x['lst'], x['night']), [], 0, collections.Counter(), 0.0
             v = night_verdicts(x['dir'], x['lst'], by[key], O)
             merged = os.path.join(x['dir'], '_records', 'catalog', f'{x["lst"]}_{self.arm}', 'stage_merge', 'master_catalog.csv')
             given = {r['cand_id'] for r in _rows(merged)}             # none: a night whose searches found nothing
             bad += [] if os.path.isfile(merged) else [f'{merged} is missing']
+            seen = glob.glob(search_run(x['lst'], '*', '[IV]', self.arm, self.cfg, x['dir']))
+            bad += [] if seen else [f'{x["dir"]} holds no search of the night']
+            own = {r['cand_id'] for d in seen for r in _rows(os.path.join(d, 'master_catalog.csv'))
+                   if window_of(r)[1][:10] == x['night'] and not P.is_excluded(x['lst'], window_of(r)[2], x['night'])}
+            bad += [f'{k} of the searches is not in the merged table' for k in sorted(own - given)]
             bad += [f'{k} has no verdict' for k in sorted(given - set(v))] + [f'{k} has two verdicts' for k, y in v.items() if y.get('both')]
             groups = collections.defaultdict(list)
             for k, y in v.items():
@@ -1170,6 +1514,27 @@ class _Audit:
                    f'{len(given)} detection(s) of the searches, {n["kept"]} kept and {n["removed"]} removed by the {c.ELEV_FLOOR_DEG:g}-deg '
                    f'floor, by a separate calculation ({near} within {ELEV_TOL_DEG} deg of it; largest difference to the elevation '
                    f'written {worst:.3f} deg)' + (f'; {len(bad)} WRONG: {_names(bad, 6)}' if bad else ''))
+        served, by_night = os.path.join(self.gdir, AUDITS, f'{self.id}.json'), {(x['lst'], x['night']): x for x in com['nights']}
+        bad = [] if _json(served) == com else [f'{served} is not {os.path.join(self.out, COMMIT)}']
+        if sorted(by_night) != sorted((x['lst'], x['night']) for x in nights) or len(by_night) != len(com['nights']):
+            bad.append(f'the commit names {len(com["nights"])} night(s), {len(nights)} were judged again')
+        miss = {}
+        for x in nights:
+            k, p, y = f'{x["lst"]}_{x["night"]}', self.night_path(x['lst'], x['night']), by_night.get((x['lst'], x['night']))
+            if not os.path.islink(p) or _real(p) != _real(x['dir']):
+                bad.append(f'{p} is not a link to {x["dir"]}')
+            if y is None:
+                continue
+            if y['dir'] != x['dir'] or not os.path.isdir(y['superseded']):
+                bad.append(f'{k}: the commit names {y["dir"]}, its old directory {y["superseded"]}')
+            miss[k] = missing_searches(x['lst'], [x['night']], self.arm, self.cfg, night_dir=x['dir']).get(x['night'], [])
+            p = os.path.join(x['dir'], NIGHT_RECORD)
+            if not (os.path.exists(p) and _json(p)['audit'] == self.id and _json(p)['missing_searches'] == y['missing_searches'] == miss[k]):
+                bad.append(f'{k}: judged without {_names(miss[k]) or "no search"}; {p} or the commit says otherwise')
+        yield 'commit', not bad, len(nights), (
+            f'{len(nights)} night(s) served from their audited directories, the old ones kept; judged without a search: '
+            + ('; '.join(f'{k}: {", ".join(v)}' for k, v in sorted(miss.items()) if v) or 'none')
+            + (f'; WRONG: {_names(bad, 6)}' if bad else ''))
         rows = _rows(com['manifest']['path'])
         bad = [] if _sha256(com['manifest']['path']) == com['manifest']['sha256'] else ['the manifest changed since the commit']
         roots = collections.defaultdict(dict)
@@ -1180,12 +1545,26 @@ class _Audit:
             now = {f['file']: (f['kind'], str(f['size']), f['sha256'], f['link_target']) for f in tree_files(d)}
             bad += [f'{d}/{f}: {"missing" if f not in now else "changed" if f in files else "not in the manifest"}'
                     for f in sorted(set(files) | set(now)) if files.get(f) != now.get(f)]
-        want = {(x['lst'], x['night']) for x in com['nights']}
+        want = {(x['lst'], x['night']) for x in nights}
         bad += [f'{L} {n}: not in the manifest' for L, n in sorted(want - {(r['lst'], r['night']) for r in rows})]
         yield 'manifest', not bad, len(rows), (f'{len(rows)} file(s) of {len(roots)} old night directories, each with its sha256'
                                                + (f'; WRONG: {_names(bad, 6)}' if bad else ''))
-        bad, held = [], {(L, night_of(D)): D for L, D in g['nights']}
-        bad += [f'{x["lst"]} {x["night"]} is grouped from {held.get((x["lst"], x["night"]))}' for x in com['nights']
+        p, q = os.path.join(com['staged'], CHANGES), os.path.join(self.gdir, CHANGES)
+        as_text = lambda rows: sorted(json.dumps(r, sort_keys=True) for r in rows)      # noqa: E731
+        want = [r for r in _rows(p) if r['change'] in SERVED_CHANGES]
+        have = [r for r in _rows(q) if r['audit'] == self.id]
+        bad = [] if os.path.isfile(p) and _sha256(p) == compared['changes_csv']['sha256'] else [f'{p} is not the table compared']
+        bad += [] if os.path.isfile(q) else [f'{q} is missing']
+        bad += [] if as_text(want) == as_text(have) else [f'{q} holds {len(have)} row(s) of the audit, not the {len(want)} compared']
+        yield 'changes', not bad, len(have), (f'{len(have)} changed verdict(s) and source name(s) served'
+                                              + (f'; WRONG: {_names(bad, 6)}' if bad else ''))
+        held = {(L, night_of(D)): D for L, D in g['nights']}
+        bad = [f'{L} {n} (the whole night)' for L, n in sorted(held) if P.is_whole_night_excluded(L, n)]
+        bad += [f'{L} {n} {b}: {k} detection(s)' for (L, n, b), k in excluded_cells(P, det).items()]
+        yield 'exclusions', not bad, len(det), (f'{len(det)} detection(s) of {len({(r["lst"], r["night"], r["band"]) for r in det.values()})} '
+                                                f'cells (LST, night, band), none excluded by data_decisions.csv'
+                                                + (f'; WRONG, excluded now: {_names(bad, 6)}' if bad else ''))
+        bad = [f'{x["lst"]} {x["night"]} is grouped from {held.get((x["lst"], x["night"]))}' for x in nights
                 if held.get((x['lst'], x['night'])) != _real(x['dir'])]
         bad += [f'{L} {n}, grouped at the plan, is not grouped' for L, n, _D in self.plan['sequence'] if (L, n) not in held]
         for (L, n), D in held.items():
@@ -1194,7 +1573,9 @@ class _Audit:
                 bad.append(f'{L} {n}: {len(m)} kept in the night, {len(by[(L, n)])} in the grouping')
         yield 'grouping', not bad, len(det), (f'{len(det)} detection(s) of {len(held)} appended night(s) and the all-nights state'
                                               + (f'; WRONG: {_names(bad, 6)}' if bad else ''))
-        cur, bad, m = self.current_index(g), [], 0
+        cur, bad, m, same = self.current_index(g), [], 0, 0
+        if sorted(com.get('view_digests') or {}) != sorted(compared['views']):
+            bad.append('the commit does not name the view of every hour compared')
         if cur is None:
             bad.append('no views under the served tables')
         else:
@@ -1206,7 +1587,13 @@ class _Audit:
                 ids = {x for s in view_sources({L: root}, c.SERVED_BUILD).values() for x in s['members']}
                 m += len(ids)
                 bad += [f'{L}: {k} is not in the grouping' for k in sorted(ids - set(det))]
-        yield 'views', not bad, m, (f'{m} member detection(s) in the views of {len(g["hours"])} hours, each in the served grouping'
+                bad += [f'{L}: {x}' for x in view_faults(root, c.SERVED_BUILD)]
+                d = (com.get('view_digests') or {}).get(L) or {}
+                same += d.get('root') == _real(root)
+                if d.get('root') == _real(root) and view_digest(L, root, c.SERVED_BUILD) != d:
+                    bad.append(f'{L}: the view {root} no longer holds the {d["sources"]} sources and {d["members"]} members of the commit')
+        yield 'views', not bad, m, (f'{m} member detection(s) in the views of {len(g["hours"])} hours, each in the served grouping; '
+                                    f'{same} view(s) are the commit\'s, with the sources and members compared'
                                     + (f'; WRONG: {_names(bad, 6)}' if bad else ''))
 
 
@@ -1215,12 +1602,46 @@ def _mid_unix(w):
     return A.frame_mid_utc(w[0], w[1]).unix
 
 
-def tree_files(d, known=None):
+def new_dir(parent, prefix):
+    """A new, empty directory of a name of its own in ``parent``: nothing an earlier, cut off copy left is in it."""
+    d = tempfile.mkdtemp(prefix=prefix, dir=parent)
+    os.chmod(d, 0o775)
+    return d
+
+
+def copy_entries(src, dst, names):
+    """The entries ``names`` of the directory ``src`` copied into ``dst`` (core/placement: each file read back; a link, as
+    stokes_link is, by its target)."""
+    from exopipe.phase3.core import placement
+    placement.make_dirs(dst)
+    for n in names:
+        a, b = os.path.join(src, n), os.path.join(dst, n)
+        if os.path.islink(a):
+            os.symlink(os.readlink(a), b)
+        elif os.path.isdir(a):
+            placement.copy_tree(a, b, times=True)
+        else:
+            placement.copy(a, b, times=True)
+
+
+def files_differ(files, now):
+    """[text] for every file of the list ``files`` that ``now`` (both: tree_files) lacks or has with another content, and for
+    every one it has besides."""
+    what = lambda f: (f['kind'], str(f['size']), f['sha256'], f['link_target'])     # noqa: E731
+    was, now = ({f['file']: what(f) for f in x} for x in (files, now))
+    return [f'{n} is {"missing" if n not in now else "not of it" if n not in was else "different"}'
+            for n in sorted(set(was) | set(now)) if was.get(n) != now.get(n)]
+
+
+def tree_files(d, known=None, skip=None):
     """[dict(file, kind, size, mtime_ns, sha256, link_target)] of a directory tree, links by their target, in name order.
-    ``known``: {file: its row of before}: a file of the same size and modification time keeps the sha256 read then."""
+    ``known``: {file: its row of before}: a file of the same size and modification time keeps the sha256 read then. ``skip``:
+    a function of a name in ``d`` itself: such an entry is left out."""
     out = []
     for r, dirs, files in os.walk(d):
         dirs.sort()
+        if skip and r == d:
+            dirs[:], files = ([n for n in x if not skip(n)] for x in (dirs, files))
         for n in sorted(files + [x for x in dirs if os.path.islink(os.path.join(r, x))]):
             p = os.path.join(r, n)
             f = dict(file=os.path.relpath(p, d), kind='file', size=0, mtime_ns=0, sha256='', link_target='')
