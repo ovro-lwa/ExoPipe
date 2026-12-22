@@ -72,7 +72,8 @@ REMOVED = (('master_catalog_elevation_floor.csv', 'elevation', 'window_elevation
 CHANGE_COLS = ('cand_id', 'lst', 'night', 'band', 'stokes', 'ra', 'dec', 'snr', 'change', 'before', 'before_rule', 'before_reason',
                'after', 'after_rule', 'after_reason', 'exact_elevation_deg', 'identity_before', 'identity_after', 'audit',
                'audit_date', 'ruling', 'reason')
-MANIFEST_COLS = ('lst', 'night', 'directory_before', 'directory_after', 'file', 'kind', 'size', 'mtime_ns', 'sha256', 'link_target')
+MANIFEST_COLS = ('lst', 'night', 'directory_before', 'directory_after', 'file', 'kind', 'size', 'mtime_ns', 'sha256', 'link_target',
+                 'link_target_after')
 ELEV_TOL_DEG = 0.001    # the two elevation calculations may differ by this much (the separate one leaves out polar motion and
 #                         UT1-UTC, up to 3.7e-4 deg: core/astrometry.elevation_exact_deg); a row this near the floor is counted
 
@@ -969,9 +970,14 @@ class _Audit:
     def manifest(self, audited):
         """superseded_manifest.csv: every file of every old night directory, its size and sha256, before anything is moved. Made
         before the locks are taken (a night holds some 19,000 files) and again under them, where only a file whose size or
-        modification time changed since is read again."""
+        modification time changed since is read again. A night directory holds links to its own absolute path (its _side folder):
+        nothing in it is rewritten, so after the move they lead to the AUDITED night; ``link_target_after`` says where the file
+        such a link was made to lies then."""
         path = os.path.join(self.out, MANIFEST)
         rows, have = [], collections.defaultdict(dict)
+        moved = [(self.night_path(x['lst'], x['night']), self.superseded(x)) for x in audited]
+        moved = [(a + '/', b + '/') for a, b in moved if not os.path.islink(a)]
+        after = lambda t: next((b + t[len(a):] for a, b in moved if t.startswith(a)), '')   # noqa: E731
         for r in _rows(path):
             have[r['lst'], r['night']][r['file']] = r
         for x in audited:
@@ -980,7 +986,7 @@ class _Audit:
             base = dict(lst=x['lst'], night=x['night'], directory_before=src, directory_after=_real(src) if link else dst)
             if link:
                 rows.append(dict(base, file='', kind='link', size=0, sha256='', link_target=os.readlink(src)))
-            rows += [dict(base, **f) for f in tree_files(_real(src), have[x['lst'], x['night']])]
+            rows += [dict(base, **f, link_target_after=after(f['link_target'])) for f in tree_files(_real(src), have[x['lst'], x['night']])]
         _write_csv(path, MANIFEST_COLS, rows)
         return path
 

@@ -457,6 +457,12 @@ def test_an_audit_end_to_end():
     """Two nights judged again and one carried: what changes in the grouping, the night directories, the record; and that nothing
     else does. Then the same command again, the completion test alone, and an item of the next night."""
     with World('whole') as w:
+        # a real night directory holds links to its own absolute path (its _side folder)
+        table = os.path.join(w.dir(H1, D1), 'master_catalog.csv')
+        for n in (D1, D2):
+            os.symlink(table, os.path.join(w.dir(H1, n), 'by_path'))
+        os.symlink('master_catalog.csv', os.path.join(w.dir(H1, D1), 'by_name'))
+        first_table = open(table, 'rb').read()
         det0, st0 = w.det(), w.state()
         code, text = w.audit(*NIGHT)
         assert code == 0 and '07h_2025-01-11 (added' in text and '1 later night(s) of other LSTs carried' in text, text
@@ -496,6 +502,13 @@ def test_an_audit_end_to_end():
         assert {k: v for k, v in st0.items() if k.startswith(w.dir(H2, D1))} == {k: v for k, v in now.items() if k.startswith(w.dir(H2, D1))}
         man = rcsv(os.path.join(w.out(), A.MANIFEST))
         assert len(man) == sum(k.startswith((w.dir(H1, D1) + '/', w.dir(H1, D2) + '/')) for k in st0), len(man)
+        # such a link now leads to the audited night: the manifest names the old file it was made to
+        links = {(x['night'], x['file']): x for x in man if x['kind'] == 'link'}
+        kept = os.path.join(w.nights, A.SUPERSEDED, f'{H1}_B', f'{D1}.a1', 'master_catalog.csv')
+        assert {k: (x['link_target'], x['link_target_after']) for k, x in links.items() if k[1].startswith('by_')} == {
+            (D1, 'by_path'): (table, kept), (D2, 'by_path'): (table, kept), (D1, 'by_name'): ('master_catalog.csv', '')}, links
+        assert open(kept, 'rb').read() == first_table != open(table, 'rb').read()
+        assert not any(x['link_target_after'] for x in man if x['kind'] != 'link')
         v = jload(os.path.join(w.out(), A.VERIFY))
         assert [t['name'] for t in v['tests']] == [f'elevation.{H1}_{D1}', f'elevation.{H1}_{D2}', 'manifest', 'grouping', 'views']
         assert all(t['passed'] for t in v['tests'])
