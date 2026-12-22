@@ -39,7 +39,7 @@ step after a step that ended cells-refused (CELL_REFUSAL_CHAINS, below) runs aga
 ``CFG.runner.RETRY_RERUN_DONE`` (forced, pages, serve, archive push: they rebuild from the state as it stands) runs again
 after any step that does (``rerun_steps``; a later entry stays in the record, set 'queued', until replaced).
 ``run retry --code COMMIT`` re-pins the job first (``repin_code``). Closing
-steps (``CFG.runner.CHAIN_FINALLY[NAME]``, e.g. the hour's
+steps (``CFG.runner.CHAIN_FINALLY[NAME]``, e.g. the hour's peel measurements and its
 email): run for every item once its chain has ended in a terminal status - done, refused, no-input, failed or
 cells-refused, not when it is queued for a retry - with the item's record path for ``{record}``; the record then holds
 ``chain_status``, ``refused_cells``, ``summary`` and the steps so far. Their exit codes are recorded under ``finally``

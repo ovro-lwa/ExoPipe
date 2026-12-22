@@ -43,6 +43,7 @@ STEPS = [
     ('pages', 'review pages (served queues, inspection twins, multiples), incremental or full', 'per hour'),
     ('serve', 'review servers and the hub; served-queue and exclusion content tests; exact-pid restart', 'per hour'),
     ('archive', 'manifest, checksum transfer, content audit, quarantine; retire excluded nights; rollback', 'per hour'),
+    ('peelqa', "the hour's diffractive scale and per-antenna beam response, from its sky peel solutions", 'per hour'),
     ('notify', "the hour's one email: the Phase 2 report plus the Phase 3 highlights (target detections, top transients)", 'per hour'),
     # survey (intermittent): many hours on disk (DESIGN 12.2)
     ('masters', 'co-add masters + LOO + QA gates; V clean; flux scale; PB maps; source catalogue (all tiers)', 'survey'),
@@ -203,6 +204,9 @@ def _allow_key(name, args):
 # paths.OPS_ROOT, paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES) in its own pull request, citing its passed check.
 PERHOUR_CHAIN = 'epoch'
 PERHOUR_TIERS = ('deep', 'sublst')
+# The closing steps of the chain (runner.CHAIN_FINALLY) that write under a production root: the same rule, compared with the
+# chain's closing lines, and the key '<step>:epoch', for they have no tier. The email has none (its --out is its own).
+PERHOUR_CLOSING = ('peelqa',)
 # no key: the runner and the driver (they launch the steps; each step process computes its own), and the archive push (it
 # writes the archive under its push class's own key, archive:<class>, which the ruling does not name)
 PERHOUR_NO_KEY = ('run', 'drive', 'archive')
@@ -264,18 +268,19 @@ BACKFILL_FIXED_ARGS = {'pages:sublst:replace': ('cells', 'stokes')}
 
 def _perhour_key(name, sp, args):
     """'<step>:<tier>:epoch' when this command is a step of the per-hour chain for its --epochs item (see PERHOUR_CHAIN),
-    else None. ``sp``: the step's parser, as main built it; ``args``: what it parsed."""
+    '<step>:epoch' when it is a closing step of it (PERHOUR_CLOSING), else None. ``sp``: the step's parser, as main built it;
+    ``args``: what it parsed."""
     if name in PERHOUR_NO_KEY or not getattr(args, 'epochs', None) or getattr(args, 'parity', False) \
             or getattr(args, 'injected', False) or getattr(args, 'inject', None):
         return None
-    tier = getattr(args, 'tier', None)
-    if tier not in PERHOUR_TIERS:
+    tier, closing = getattr(args, 'tier', None), name in PERHOUR_CLOSING
+    if tier not in PERHOUR_TIERS and not closing:
         return None
     import io
     from exopipe.phase3.core import runner
     free = PERHOUR_FREE_ARGS + PERHOUR_NARROWING_ARGS.get(f'{name}:{tier}', ())
     want = {k: v for k, v in vars(args).items() if k not in free}
-    for argv in runner.chain_steps(PERHOUR_CHAIN):
+    for argv in (runner.chain_finally if closing else runner.chain_steps)(PERHOUR_CHAIN):
         if not argv or argv[0] != name:
             continue
         a = [x.replace('{item}', args.epochs) for x in runner._subst_vars(list(argv))]
@@ -287,7 +292,7 @@ def _perhour_key(name, sp, args):
         except SystemExit:
             continue
         if {k: v for k, v in vars(t).items() if k not in free} == want:
-            return f'{name}:{tier}:epoch'
+            return f'{name}:epoch' if closing else f'{name}:{tier}:epoch'
     return None
 
 

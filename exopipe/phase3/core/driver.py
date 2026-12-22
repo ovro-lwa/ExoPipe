@@ -21,7 +21,7 @@ the runner's chain does, cell refusals included (runner.CELL_REFUSAL_CHAINS, the
 refusals all name their cell is recorded 'cells-refused' and the chain goes on; every later step gets the refused cells in
 record.UPSTREAM_ENV; the hour then ends 'cells-refused' with refused_cells, refused_by_cell and summary for the email). After
 the chain ends (done, no-input, cells-refused, refused or failed) one closing job `drive finally <job> <epoch>` runs the
-chain's closing steps (runner.CHAIN_FINALLY: the hour's email).
+chain's closing steps (runner.CHAIN_FINALLY: the peel measurements, then the hour's email).
 
 EACH PASS (tick, once a minute under `drive loop`):
   1. requests of `drive add` / `drive retry` (files under requests/; the loop is the only writer of the hour records);
@@ -493,7 +493,9 @@ def run_stage(job, item, k):
 def run_finally(job, item):
     """The body of an hour's closing job: the chain's closing steps (runner.CHAIN_FINALLY), each once, with the item record
     for {record}; their exit codes are recorded under 'finally' and never change the item's status (the runner's rule).
-    Requeue-safe: a closing step that has ended is not run again."""
+    Requeue-safe: a closing step that has ended is not run again. A closing step before the last one (the email) in which
+    driver.RETRY closing jobs ended without recording its outcome (the job killed outright: out of memory, node failure) is
+    recorded as an error and passed over: it must not cost the hour its email."""
     r = _runner()
     j = r.load_job(job)
     tmpls = j.get('chain_finally') or []
@@ -508,12 +510,20 @@ def run_finally(job, item):
     root_ = j.get('code_root') or j['pkg_root']
     head = [j['python']] + list(_cfg().driver.STEP_HEAD)
     for k, tmpl in enumerate(tmpls):
-        if k < len(fin) and fin[k].get('status') not in (None, 'running'):
+        prev = fin[k] if k < len(fin) else {}
+        if prev.get('status') not in (None, 'running'):
+            continue
+        tries = int(prev.get('tries') or 0)
+        if k < len(tmpls) - 1 and tries >= max(1, _cfg().driver.RETRY):
+            prev.update(status='error', finished=_now(), reason=f'the closing job ended {tries} times in this step '
+                        '(out of memory, or a node failure)')
+            _write_item(job, item, rec)
+            print(f'{_now()} closing step {k + 1}/{len(tmpls)} ({tmpl[0]}) given up: {prev["reason"]}', flush=True)
             continue
         full = head + [a.replace('{item}', item).replace('{record}', ipath) for a in r._subst_vars(tmpl)] \
             + list(j.get('forward_argv') or [])
         entry = {'step': k, 'name': tmpl[0], 'argv': full, 'status': 'running', 'started': _now(), 'host': _host(),
-                 'slurm_job': os.environ.get('SLURM_JOB_ID')}
+                 'slurm_job': os.environ.get('SLURM_JOB_ID'), 'tries': tries + 1}
         if k < len(fin):
             fin[k] = entry
         else:

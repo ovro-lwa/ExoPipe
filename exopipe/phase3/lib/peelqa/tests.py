@@ -1,0 +1,165 @@
+"""Content tests of the files `exopipe3 peelqa` writes (lib/peelqa/stages.py). Context keys are optional, so
+`exopipe3 verify <class> <file>` runs them alone.
+
+  peelqa_diffscale_reduced  reduced_values    the tool reads it back; it is of the band-hour and the input file named; every
+                                              source with a solved snapshot has phasors, and at least one source has some
+  peelqa_antresp_reduced    reduced_values    the same: every source has values or a recorded reason, at least one has values
+  peelqa_diffscale_record   record_values     its lst and date; one of the tool's statuses; a measured hour has positive
+                                              scales with r_diff(150 MHz) > r_diff(60 MHz) and errors, any other has none
+  peelqa_antresp_combined   combined_values   made from the reductions named (sha256); its values are finite
+  peelqa_table              table_rows        the provenance line, then the columns, then rows of that many cells
+  peelqa_plot               plot_pixels       a PNG that decodes and is not one color
+  peelqa_hour_record        hour_record       one entry per subband; the counts and the file list agree with the entries; every
+                                              file is there (the reductions with their sha256), and reduced/ holds no other
+"""
+import csv
+import glob
+import io
+import json
+import os
+
+import numpy as np
+
+from exopipe.phase1 import beam_response as br
+from exopipe.phase1 import diffractive_scale as ds
+from exopipe.phase3.core.validate import content_test
+from exopipe.phase3.lib.peelqa import stages
+
+
+def _other_cell(d, ctx):
+    """What of the product differs from the band-hour and input it should be of ('' = nothing)."""
+    return '; '.join(f'{k} {d.get(k)}, not {ctx[k]}' for k in ('band', 'date', 'lst', 'input_sha256')
+                     if k in ctx and d.get(k) != ctx[k])
+
+
+@content_test('peelqa_diffscale_reduced', 'reduced_values')
+def diffscale_reduced(path, **ctx):
+    d = ds.read_reduced(path)
+    bad = _other_cell(dict(d, input_sha256=(d['prov'].get('input') or {}).get('sha256')), ctx)
+    if bad:
+        return False, None, bad
+    a = d['arrays']
+    used = a['n_valid'] > 0                                         # (source, antenna, snapshot)
+    if not np.isfinite(a['phasor'][used]).all():
+        return False, None, 'a phasor counted as valid is not finite'
+    empty = [n for n, u, s in zip(d['names'], used, a['solved'].astype(bool)) if s.any() and not u.any()]
+    if empty or not used.any():
+        return False, int(used.sum()), f'solved, but without one phasor: {", ".join(empty)}' if empty else 'no phasor of any source'
+    n = int(used.any(axis=(1, 2)).sum())
+    return True, n, f'{n} of {len(d["names"])} sources with phasors'
+
+
+@content_test('peelqa_antresp_reduced', 'reduced_values')
+def antresp_reduced(path, **ctx):
+    d = br.read_reduced(path)
+    with np.load(path, allow_pickle=False) as z:                    # an ordinary read: an npz is never memory-mapped
+        prov = json.loads(str(z['provenance_json']))
+    bad = _other_cell(dict(d, input_sha256=prov['input']['sha256']), ctx)
+    if bad:
+        return False, None, bad
+    has = np.isfinite(d['response']).any(axis=(1, 2, 3))
+    why = prov.get('sources_without_values') or {}
+    silent = [n for n, h in zip(d['source_names'], has) if not h and n not in why]
+    if silent or not has.any():
+        return False, int(has.sum()), (f'without values and without a reason: {", ".join(silent)}' if silent else
+                                       f'no source has values: {why}')
+    return True, int(has.sum()), f'{int(has.sum())} of {len(has)} sources with values'
+
+
+@content_test('peelqa_diffscale_record')
+def record_values(path, **ctx):
+    with open(path) as f:
+        r = json.load(f)
+    if r.get('schema') != ds.RECORD_SCHEMA:
+        return False, r.get('schema'), f'schema {r.get("schema")!r}, not {ds.RECORD_SCHEMA}'
+    bad = [f'{k} {r.get(k)}, not {ctx[k]}' for k in ('lst', 'date') if k in ctx and r.get(k) != ctx[k]]
+    h, st = r['headline'], r['status']
+    if st not in (ds.MEASURED, ds.MEASURED_CENSORED, ds.NO_MEASUREMENT, ds.NO_MEASUREMENT_DATA_PROBLEM):
+        bad.append(f'status {st!r}')
+    keys = ('D1km_60MHz_vertical_rad2', 'r_diff_60MHz_m', 'r_diff_150MHz_m')
+    vals = [h.get(k) for k in keys]
+    errs = [h.get(k) for k in ('D1km_60MHz_vertical_err_widened_jackknife_rad2', 'r_diff_60MHz_err_widened_jackknife_m',
+                               'r_diff_150MHz_err_widened_jackknife_m')]
+    if st in (ds.MEASURED, ds.MEASURED_CENSORED):
+        if any(v is None or not np.isfinite(v) or v <= 0 for v in vals):
+            bad.append(f'measured with {dict(zip(keys, vals))}')
+        elif vals[2] <= vals[1]:
+            bad.append(f'r_diff(150 MHz) {vals[2]:.0f} m is not larger than r_diff(60 MHz) {vals[1]:.0f} m')
+        if any(e is not None and not e >= 0 for e in errs):
+            bad.append(f'negative error in {errs}')
+        if not h.get('sources'):
+            bad.append('measured from no source')
+    elif any(v is not None for v in vals):
+        bad.append(f'{st}, with values {dict(zip(keys, vals))}')
+    return not bad, st, '; '.join(bad) or f'{st}: {len(r["subbands"])} subbands'
+
+
+@content_test('peelqa_antresp_combined')
+def combined_values(path, **ctx):
+    with np.load(path, allow_pickle=False) as z:
+        prov = json.loads(str(z['provenance_json']))
+        values = {k: z[k] for k in z.files if k.endswith('__value')}
+    if prov.get('schema') != br.COMBINED_SCHEMA:
+        return False, prov.get('schema'), f'schema {prov.get("schema")!r}, not {br.COMBINED_SCHEMA}'
+    made = sorted(i['sha256'] for i in prov['inputs'])
+    if 'inputs_sha256' in ctx and made != sorted(ctx['inputs_sha256']):
+        return False, len(made), 'made from other reductions than the hour record names'
+    n = {k: int(np.isfinite(v).sum()) for k, v in values.items()}
+    return any(n.values()), sum(n.values()), f'finite values: {n}'
+
+
+@content_test('peelqa_table')
+def table_rows(path, **ctx):
+    with open(path, newline='') as f:
+        first, rest = f.readline(), f.read()
+    if not first.startswith('# provenance: '):
+        return False, None, 'no provenance line'
+    json.loads(first[len('# provenance: '):])
+    rows = list(csv.reader(io.StringIO(rest)))
+    if not rows or ('columns' in ctx and rows[0] != list(ctx['columns'])):
+        return False, None, f'columns {rows[0] if rows else None}'
+    bad = [i for i, r in enumerate(rows[1:], 1) if len(r) != len(rows[0])]
+    return not bad and len(rows) > 1, len(rows) - 1, f'rows of another length: {bad[:5]}' if bad else f'{len(rows) - 1} rows'
+
+
+@content_test('peelqa_plot')
+def plot_pixels(path, **ctx):
+    import matplotlib
+    matplotlib.use('Agg')
+    from matplotlib import image
+    a = image.imread(path, format='png')
+    spread = float(a.max() - a.min())
+    return a.size > 0 and spread > 0, spread, f'{a.shape[1]} x {a.shape[0]} pixels'
+
+
+@content_test('peelqa_hour_record')
+def hour_record(path, **ctx):
+    r = stages.read_hour_record(path)
+    if r is None:
+        return False, None, f'not an hour record of schema {stages.SCHEMA}'
+    d, ents, bad = os.path.dirname(os.path.abspath(path)), r['band_hours'], []
+    if os.path.basename(path) != f'{stages.STEP}_{r["lst"]}_{r["date"]}.json':
+        bad.append(f'it is of {r["lst"]} {r["date"]}')
+    bands = [e['subband'] for e in ents]
+    if len(set(bands)) != len(bands) or ('subbands' in ctx and bands != list(ctx['subbands'])):
+        bad.append(f'subbands {bands}')
+    if r['n_measurements'] != sum(1 for e in ents if set(e['reductions']) == set(stages.TOOLS)):
+        bad.append(f'{r["n_measurements"]} measurements counted')
+    for e in ents:
+        if (e['reductions'] and not e['input']) or e['both_passed'] != (set(e['reductions']) == set(stages.TOOLS)):
+            bad.append(f'{e["subband"]}: reductions {sorted(e["reductions"])}, both_passed {e["both_passed"]}')
+        if e['status'] in (stages.BAND_NONE, stages.BAND_REFUSED) and not e['reason']:
+            bad.append(f'{e["subband"]}: {e["status"]} without a reason')
+        for x in e['reductions'].values():
+            p = os.path.join(d, stages.REDUCED_DIR, x['file'])
+            if not os.path.isfile(p) or stages._file(p) != x:
+                bad.append(f'{x["file"]}: missing or not the file recorded')
+    products = [os.path.join(stages.REDUCED_DIR, x['file']) for e in ents for x in e['reductions'].values()] + [
+        p['file'] for k in ('diffractive_scale', 'beam_response') for p in (r[k] or {}).get('products', [])]
+    if r['files'] != sorted(products):
+        bad.append(f'its file list is not that of its products: {sorted(set(r["files"]) ^ set(products))}')
+    bad += [f'{f}: missing' for f in r['files'] if not os.path.isfile(os.path.join(d, f))]
+    have = {os.path.join(stages.REDUCED_DIR, os.path.basename(p)) for p in glob.glob(os.path.join(d, stages.REDUCED_DIR, '*.npz'))}
+    if have - set(r['files']):
+        bad.append(f'not listed: {sorted(have - set(r["files"]))}')
+    return not bad, r['n_measurements'], '; '.join(bad) or f'{r["status"]}: {r["n_measurements"]} of {len(ents)} subbands measured'

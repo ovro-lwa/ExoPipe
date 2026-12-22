@@ -54,7 +54,9 @@ Checked:
     is timed out; a pass runs at most driver.RETENTION_PASS_MAX records and starts none after RETENTION_PASS_BUDGET_S;
     `drive retention-skip` needs a reason, finishes an hour waiting for its record with 'skipped' (reason, user, the
     previous attempt kept) and leaves other hours alone;
-24. a step not yet allowed to write production (runner.NOT_ALLOWED_CHAINS; its outcome from the CLI's --out guard) is
+24. a closing step before the last one (the email) in which driver.RETRY closing jobs were killed outright is recorded as an
+    error with the reason, and the last one runs; one that ends in time is not given up, and the last one never is;
+25. a step not yet allowed to write production (runner.NOT_ALLOWED_CHAINS; its outcome from the CLI's --out guard) is
     recorded not-allowed with its key, its job exits 0 and the chain goes on; the hour ends not-allowed with the PARTIAL
     summary, its closing job runs, and it gets no retention record (its raw data are never released).
 """
@@ -93,6 +95,11 @@ class Scenario:
     def __init__(self, name, chain, fin=True, **drv):
         self.name, self.chain, self.fin, self.drv = name, chain, fin, drv
 
+    def closing(self):
+        """The chain's closing steps: the ones given (``fin`` a list), then the one that writes fin_<epoch>.json."""
+        more = [c.replace('OUT', self.out) for c in self.fin] if isinstance(self.fin, list) else []
+        return more + ['fin --epochs {item} --record {record} --out ' + self.out] if self.fin else []
+
     def __enter__(self):
         from exopipe.phase3.config import CFG
         from exopipe.phase3.core import driver
@@ -106,7 +113,7 @@ class Scenario:
         lines = [f"runner.JOBS_ROOT = {self.jobs_root!r}",
                  "runner.FREE_CORES_CMD = 'echo 0-4095'",
                  f"runner.CHAINS[epoch] = {chain!r}",
-                 f"runner.CHAIN_FINALLY[epoch] = {['fin --epochs {item} --record {record} --out ' + self.out] if self.fin else []!r}",
+                 f"runner.CHAIN_FINALLY[epoch] = {self.closing()!r}",
                  "runner.CHAIN_REQUIRED_ROOTS[epoch] = ()",     # the fake nodes read no root (gate R-ROOTS: its own test)
                  f"driver.STEP_HEAD = {(STEP,)!r}"]
         for k in ('SBATCH', 'SQUEUE', 'SACCT', 'SCANCEL', 'SINFO', 'SRUN'):
@@ -736,6 +743,45 @@ def test_closing_job_failures():
     print('  14 closing job: refused sbatch not counted, ended jobs counted, rebooked off a drained node: ok')
 
 
+def test_closing_step_that_kills_its_job():
+    E = '19h_2026-08-04'
+
+    def closing(S, jobs):
+        """Run the hour with one closing job per pass; returns its 'finally' entries after each."""
+        S.tick([E])
+        S.run_ready()
+        seen = []
+        for _ in range(jobs):
+            S.tick()
+            S.run_ready()
+            seen.append([dict(e) for e in S.item(E)['finally']])
+        return seen
+    made = 'peel --epochs {item} --out OUT --units 1 --kill-job '
+    # two killed jobs (RETRY = 2), then the step is given up and the last closing step still runs
+    with Scenario('killfin', CHAIN3, fin=[made + '9'], RETRY=2) as S:
+        seen = closing(S, 3)
+        assert [[(e['name'], e['status'], e['tries']) for e in s] for s in seen] == [
+            [('peel', 'running', 1)], [('peel', 'running', 2)], [('peel', 'error', 2), ('fin', 'done', 1)]], seen
+        assert 'the closing job ended 2 times in this step' in seen[-1][0]['reason'], seen[-1]
+        assert S.count(f'peel {E} started') == 2 and S.count(f'fin {E} done') == 1, S.ran()
+        assert os.path.isfile(os.path.join(S.out, f'fin_{E}.json'))
+        out = S.tick()
+        assert any(l.startswith(f'FINISH {E}') and 'closing steps ended' in l for l in out), out
+    # killed once: the second job runs it to its end
+    with Scenario('killonce', CHAIN3, fin=[made + '1'], RETRY=2) as S:
+        seen = closing(S, 2)
+        assert [(e['name'], e['status'], e['tries']) for e in seen[-1]] == [('peel', 'done', 2), ('fin', 'done', 1)], seen
+    # the last closing step is never given up: the hour ends without it only by the closing jobs' own limit
+    with Scenario('killlast', CHAIN3, RETRY=1) as S:
+        from exopipe.phase3.config import CFG
+        CFG.set('runner.CHAIN_FINALLY', {'epoch': [made.replace('OUT', S.out) + '9']})
+        seen = closing(S, 2)
+        assert [(e['name'], e['status'], e['tries']) for e in seen[-1]] == [('peel', 'running', 2)], seen
+        out = S.tick()
+        assert any(l.startswith(f'FINISH {E}') and 'closing steps unfinished after 2 jobs' in l for l in out), out
+    print('  24 closing step that kills its job: given up after RETRY jobs, the email step still runs: ok')
+
+
 def test_accounting_before_finished():
     from exopipe.phase3.core import driver
     E = '20h_2026-08-04'
@@ -836,7 +882,7 @@ def test_not_allowed():
         assert S.hour(E)['outcome'] == 'not-allowed' and S.hour(E)['failures'] == {}
         rt = S.hour(E)['retention']                         # never a release of the hour's raw data
         assert rt['status'] == 'none' and 'ended not-allowed' in rt['why'], rt
-    print('  24 not-allowed: the chain goes on, the hour ends not-allowed, no retention record: ok')
+    print('  25 not-allowed: the chain goes on, the hour ends not-allowed, no retention record: ok')
 
 
 def test_kill_on_invalid_dep():
@@ -1199,6 +1245,7 @@ def main():
     test_save_each_submission()
     test_node_down_rebook()
     test_closing_job_failures()
+    test_closing_step_that_kills_its_job()
     test_accounting_before_finished()
     test_free_space_cache_and_shared_helpers()
     test_cells_refused()

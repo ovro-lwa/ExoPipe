@@ -809,6 +809,16 @@ def reduce_in_memory(path, out_dir, positions_file=None, positions_cache=None):
     t0 = time.time()
     pf = read_peel_file(path)
     t_read = time.time() - t0
+    dst, raw, summary = reduce_opened(pf, out_dir, positions_file, positions_cache)
+    summary.update(read_s=round(t_read, 2), total_s=round(time.time() - t0, 2))
+    return dst, raw, summary
+
+
+def reduce_opened(pf, out_dir, positions_file=None, positions_cache=None):
+    """``reduce_in_memory`` of a solution file already read (``pf`` = ``read_peel_file``): one read of a 0.6 GB file then
+    serves this reduction and the per-antenna beam response (exopipe/phase1/beam_response.py ``reduce_opened``).  Nothing is
+    written.  Returns (destination path in out_dir, the product's npz bytes, summary)."""
+    path = pf['path']
     key = positions_file or pf['meta'].get('bp_table')
     if positions_cache is not None and key in positions_cache:
         positions = positions_cache[key]
@@ -843,8 +853,7 @@ def reduce_in_memory(path, out_dir, positions_file=None, positions_cache=None):
     dst = os.path.join(out_dir, name)
     raw = _npz_bytes(arrays, dst)
     summary = {'output': dst, 'input': pf['path'], 'band': pf['band'], 'date': pf['date'], 'lst': pf['lst'],
-               'sources': pf['source_names'], 'snapshots': int(len(t)), 'read_s': round(t_read, 2),
-               'total_s': round(time.time() - t0, 2)}
+               'sources': pf['source_names'], 'snapshots': int(len(t))}
     return dst, raw, summary
 
 

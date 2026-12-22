@@ -62,7 +62,11 @@ class driver(_Section):
     # each step's measured peak memory and time and sets this to that run's record (its ledger ID). The driver prints it in
     # `drive status` and at the start of `drive loop`, and records it with each stage submission.
     STEP_RESOURCES_MEASURED = None
-    FINALLY_RESOURCES = {'cpus': 2, 'mem': '8G', 'time': '00:30:00'}   # the closing job (the hour's email)
+    # The closing job: the peel measurements, then the hour's email. The measurements are the larger part. Measured 2026-12-22 on
+    # lwacalim07 (2 cores, load average about 100) for the hour with the most peel data on disk, LST 11h 2026-12-22 (15 solution
+    # files, 14.5 GB read from Lustre): 482 s wall, 508 s of CPU, 2.5 GB peak memory. A job killed for memory or time in the
+    # measurements is not repeated for ever (driver.run_finally), and the email says so.
+    FINALLY_RESOURCES = {'cpus': 2, 'mem': '8G', 'time': '01:00:00'}
     # sbatch --licenses of every stage job: 'lustre_heavy:1' once slurm.conf declares Licenses=lustre_heavy:6 (design 5.1,
     # plan step 1). '' = none (no license is configured today; a request for an unknown license is refused by sbatch).
     LICENSES = ''
