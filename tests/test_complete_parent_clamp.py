@@ -269,7 +269,7 @@ def test_runner():
     skips = ops('ops_skips', script=SCRIPT.replace("exec(SEG_TABLE, ns)\n    return dict(ns['_TROWS'])",
                                                    "exec(SEG_TABLE and '', ns)\n    return {i: (False, '') for i in range(len(raw))}"))
     cases = [('below', p, below, None, 'below 23.5 deg'),
-             ('noenv', p, cd, {k: v for k, v in ENV.items() if k != CN.CLAMP_ENV}, 'is not set'),
+             ('noenv', p, cd, {k: v for k, v in ENV.items() if k != CN.CLAMP_ENV}, 'the complete-parent verdicts need'),
              ('badenv', p, cd, dict(ENV, **{CN.CLAMP_ENV: '25.0'}), 'not "<min_deg>,<floor_deg>"'),
              ('order', p, cd, dict(ENV, **{CN.CLAMP_ENV: '25,23.5'}), 'below the floor'),
              ('noelev', p, cd, dict(ENV, P3_TABLE_ELEV='0'), "P3_TABLE_ELEV='0'"),

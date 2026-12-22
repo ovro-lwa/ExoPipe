@@ -1147,6 +1147,24 @@ def tier_view(U, S_, rows):
 
 
 @contextlib.contextmanager
+def gate_inputs_stub(CT):
+    """Production's gate_inputs replaced by a stand-in with the elevation floor alone, and tests_sublst._legacy (``CT``) by a
+    no-op: the content test's own code runs without production's code roots."""
+    stub = types.ModuleType('gate_inputs')
+    stub.TENMIN_ELEV_FLOOR_DEG = 25.0
+    had = sys.modules.get('gate_inputs')
+    sys.modules['gate_inputs'] = stub
+    try:
+        with patch((CT, '_legacy', lambda name: '')):
+            yield
+    finally:
+        if had is None:
+            sys.modules.pop('gate_inputs', None)
+        else:
+            sys.modules['gate_inputs'] = had
+
+
+@contextlib.contextmanager
 def tier_rules_stub(refused, flux=None, attempt=PIN_ATTEMPT):
     """phase3_tier_rules stubbed: deep_search_refused -> ``refused`` {(lst, night, band, S): gate}; deep_search_published ->
     'node,<attempt>' for each refused (LST_band, S) (``attempt`` a str, or {(lst, band, S): tag}); flux_scale_failed ->
@@ -1284,14 +1302,9 @@ def test_tier_rule3_keep():
         except Ref as e:
             assert 'tier rule 3: the deep-omission table' in str(e) and 'the pin 0000' in str(e), e
     assert len(list(csv.DictReader(open(f'{U}/master_catalog.csv')))) == 4         # nothing written
-    # the content test recomputes the rule (it imports production's gate_inputs: on a node only)
-    try:
-        from exopipe.phase3.lib.catalog import tests_sublst as CT
-        CT._legacy('exopipe_ops')
-        import gate_inputs  # noqa: F401
-    except Exception:                   # noqa: BLE001 - data-free: no production code roots
-        return
-    with tier_rules_stub(refused):
+    # the content test recomputes the rule (production's gate_inputs is a stand-in: the floor alone is read here)
+    from exopipe.phase3.lib.catalog import tests_sublst as CT
+    with gate_inputs_stub(CT), tier_rules_stub(refused):
         TS.tier_rule3(U, d, kt=kt)
         with patch((c, 'TIER_RULE3_KEEP_TABLE', table), (c, 'TIER_RULE3_KEEP_SHA256', kt.sha256)):
             got = [CT.tier_rules_recomputed(f'{U}/{n}') for n in ('master_catalog_deepsearch_refused.csv', TS.RULE3_KEPT)]
@@ -1320,8 +1333,11 @@ def test_tier_rule3_keep():
             write_csv(f'{U}/{TS.RULE3_KEPT}', hdr + ['deep_search_gate', 'deep_omission'], held)
             fl = f'{U}/master_catalog_elevation_floor.csv'
 
-            def kept_case(master, floor):
+            def kept_case(master, floor, fluxscale=None):
                 write_csv(f'{U}/master_catalog.csv', hdr, [r for r in cat if r['cand_id'] in master])
+                if fluxscale is not None:
+                    write_csv(f'{U}/master_catalog_fluxscale_refused.csv', hdr + ['flux_scale_rule'],
+                              [dict(r, flux_scale_rule='t') for r in cat if r['cand_id'] in fluxscale])
                 if floor is None:
                     if os.path.exists(fl):
                         os.remove(fl)
@@ -1347,6 +1363,23 @@ def test_tier_rule3_keep():
             r = kept_case(['V0', 'V3'], [])                        # kept AND in the refused file: fails
             assert r[0] is False and '0 in none of them, 0 in two or more, 1 also in ' \
                 'master_catalog_deepsearch_refused.csv e.g. [\'V0\']' in r[2], r
+            write_csv(f'{U}/master_catalog_deepsearch_refused.csv', hdr + ['deep_search_gate', 'deep_omission'],
+                      list(gone.values()))
+            write_csv(f'{U}/{TS.RULE3_KEPT}', hdr + ['deep_search_gate', 'deep_omission'], held + held)
+            r = kept_case(['V0', 'V3'], [])                        # listed twice in the kept record: fails
+            assert r[0] is False and '1 listed twice in the kept record e.g. [\'V0\']' in r[2] and '0 in none' in r[2], r
+            write_csv(f'{U}/{TS.RULE3_KEPT}', hdr + ['deep_search_gate', 'deep_omission'], held)
+            r = kept_case(['V3'], [], ['V0'])                      # removed by tier rule 4 after tier rule 3: passes
+            assert r[0] is True and '1 in master_catalog_fluxscale_refused.csv' in r[2] and 'not written' not in r[2], r
+            r = kept_case(['V3'], ['V0'], ['V0'])                  # in two removal lists: fails
+            assert r[0] is False and '1 in two or more' in r[2], r
+            kept_case(['V3'], ['V0'], [])
+            os.remove(f'{U}/master_catalog.csv')                   # no catalog: an error, never "no row of it"
+            try:
+                r = CT.tier_rules_recomputed(f'{U}/{TS.RULE3_KEPT}')
+            except FileNotFoundError:
+                r = None
+            assert r is None, r
 
 
 SERVED_SCRIPT = """import sys
