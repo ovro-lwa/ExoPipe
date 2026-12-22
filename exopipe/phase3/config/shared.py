@@ -216,12 +216,13 @@ class paths(_Section):
         'search:deep:rebase': ('/lustre/gh/main/phase3_collect', '/fast/gh/main/phase3/s2work_p3s5',
                                '/fast/gh/main/phase3/p3s5_staging/attempts'),
         # the per-hour deep forced photometry (`photometry --tier deep --run P3S5 --parent-dir pass --epochs ITEM`:
-        # stages frames, stage, measure, on the frames of the hour's published search attempts, read only), entering
-        # after its sandbox check passes (CHECK PENDING: the pull request cites its RESULT row before merge): the deep
-        # run's forced root photometry.OUT_ROOT['deep']/Run_P3S5, whose
-        # epoch_<item> is the step's --out (default_out; the frame lists, out/forced_NNN.csv.gz, blank_NNN.csv,
-        # frames_NNN.csv, _records/photometry and the engine logs). The node-local stage copies go to scratch; a stage
-        # root under a production root this key does not open refuses (lib/photometry/steps_deep.stage_write_refusal).
+        # stages frames, stage, measure, on the frames of the hour's published search attempts, read only), after its
+        # sandbox check on 10h 2026-12-12 with every production root read-only
+        # (RESULT-20261222-PR267-BEAM-MAP-CHECK-ON-10H-20261212): the deep run's forced root
+        # photometry.OUT_ROOT['deep']/Run_P3S5, whose epoch_<item> is the step's --out (default_out; the frame lists,
+        # out/forced_NNN.csv.gz, blank_NNN.csv, frames_NNN.csv, hour_account.csv, _records/photometry and the engine logs).
+        # The node-local stage copies go to scratch; a stage root under a production root this key does not open refuses
+        # (lib/photometry/steps_deep.stage_write_refusal).
         'photometry:deep:epoch': ('/fast/gh/main/phase3/deep_forced/Run_P3S5',),
         # the launch file of the v2 deep search (lib/archive/quarantine.ALLOW_KEY; `archive quarantine --begin-launch`):
         # archive_quarantine.LAUNCH_EPOCH_FILE alone, under archive.RECORDS_ROOT/frame_quarantine. The per-hour deep search
@@ -258,7 +259,7 @@ class paths(_Section):
     # stage); 'catalog:sublst:epoch' (2026-12-17, its scratch first-hour check passed, every production root read-only);
     # 'pages:sublst:epoch' (2026-12-17, its scratch check with every production root read-only); the rebase key
     # 'search:deep:rebase' (the pull request that added it, its scratch check of 2026-12-19, with its entry above);
-    # 'photometry:deep:epoch' (its sandbox check PENDING; cited before merge);
+    # 'photometry:deep:epoch' (its sandbox check, RESULT-20261222-PR267-BEAM-MAP-CHECK-ON-10H-20261212);
     # each other key enters in a pull request citing its passed check.
     # Planned keys and the roots each will need (the map of the pull request that added this block; every entry
     # ENTERS AFTER ITS CHECK):
@@ -280,7 +281,7 @@ class paths(_Section):
     #                           /lustre/pipeline/exopipe/phase3 (paths.PHASE3_ARCHIVE_ROOT: the archived frames)
     #                                                                                                 ENTERED 2026-12-15
     #   'photometry:deep:epoch' /fast/gh/main/phase3/deep_forced/Run_P3S5 (epoch_<item>, --out)
-    #                                                                              ENTERED with its check (PENDING)
+    #                                          ENTERED (RESULT-20261222-PR267-BEAM-MAP-CHECK-ON-10H-20261212)
     #   'catalog:deep:epoch'    W (_nights/<LST>/<date> --out, _per_hour/nights.csv, the grouping state,
     #                           commit_pending.json)                                              enters after its check
     #   'forced:deep:epoch'     W (--out) + its writer lock

@@ -18,6 +18,8 @@ shared resolver, lib/catalog/incremental_deep.hour_attempts, as the per-hour dee
 temporary view of links handed to deep_forced_frames.py as its searched run; the searched run's own iresid/ vresid/
 links name the attempts of the all-nights search and never gain a new night. Production has no per-hour photometry: a
 departure, flagged. The night's rows are kept; the Stokes V noise gate is decided over the attempt's full night list.
+After measure, every (cell, Stokes) of the hour is accounted for by name (hour_account.py, unit hour); a cell that is neither
+measured nor explained by a verdict on the night is a refused unit hour.<cell>.
 """
 import contextlib
 import csv
@@ -34,6 +36,7 @@ from exopipe.phase3.core import cells as C
 from exopipe.phase3.core import placement, record
 from exopipe.phase3.core.record import NoInput, Refusal
 from exopipe.phase3.lib.catalog import deep_records
+from exopipe.phase3.lib.photometry import hour_account
 from exopipe.phase3.lib.photometry import steps_common as K
 
 
@@ -271,6 +274,39 @@ def owned_shards(rows, nsh):
 # stage frames
 # ---------------------------------------------------------------------------------------------------------------------
 
+def frame_inputs(cells, roots, par, src, dirs, eps):
+    """([files and directories the frame list is made from], [the files whose presence alone decides]) of the ``cells``: the
+    parent catalogue and its digest, the R075 master, the frame directories; and the beam maps and weights.csv, which
+    the engine names in the list without reading them. Whether each exists is not looked at here."""
+    f = K.cfg().photometry_frames
+    read, named = [], []
+    for x in cells:
+        lst, band = x.split('_', 1)
+        p, d = os.path.join(par or '', f.PARENT_NAME.format(lst=lst, band=band)), os.path.join(roots[x], x, 'coadd_final')
+        read += [p, p + '.gen.json', os.path.join(d, f.MASTER_NAME.format(band=band))]
+        read += [q for q in (dirs.get((x, S)) if eps else os.path.join(src or '', f.FRAME_SUBDIR[S], x) for S in ('I', 'V'))
+                 if q]
+        named += [os.path.join(d, n) for n in sorted({v.format(band=band) for v in f.PB_NAME.values()} | {f.WEIGHTS_NAME})]
+    return read, named
+
+
+def frames_identity(args, cells, roots, par, src, dirs, atts, eps):
+    """What a --resume of the frames unit compares with its record (K.run_resume_ok), besides the recorded inputs. Those name
+    only what the EARLIER run read: a cell whose attempt, parent catalogue or beam map appeared since then was in none of
+    them, and the unit was skipped with its outdated list (until 2026-12-22). Three digests, so that the reason names the
+    kind of change: the selection and roots, the inputs that exist now, and per hour each published attempt with its real
+    directory and the night's frames in it (path, size, time)."""
+    read, named = frame_inputs(cells, roots, par, src, dirs, eps)
+    att = [(a['cell'], a['stokes'], a['att'], os.path.realpath(a['frames']),
+            [(p, os.stat(p).st_size, os.stat(p).st_mtime_ns) for p in night_frames(a['frames'], a['cell'], a['stokes'], eps)])
+           for a in atts]
+    sha = lambda v: hashlib.sha1(json.dumps(v, sort_keys=True).encode()).hexdigest()       # noqa: E731
+    return {'identity_selection': sha([cells, sorted((l, sorted(d)) for l, d in eps.items()), args.stokes, src, par,
+                                       K.cfg().paths.COADD_SB_ROOT, sorted((x, roots[x]) for x in cells)]),
+            'identity_attempts': sha(sorted(att)),          # before the files, which hold the attempts' directories too
+            'identity_files': sha([q for q in read + named if os.path.exists(q)])}
+
+
 def stage_frames(run, args):
     c = K.cfg()
     f = c.photometry_frames
@@ -290,6 +326,13 @@ def stage_frames(run, args):
                                        par, coadd))
     if not cells:
         raise NoInput('no deep cell selected (roots table %s, --cells/--epochs/--scopes/--exclude-cells)' % f.ROOTS_CSV)
+    if eps:
+        up = hour_account.chain_refused(cells)
+        if up:
+            K.plan(run, '[frames]   refused by an earlier step of this chain item, not listed: %s' % sorted(up))
+            cells = [x for x in cells if x not in up]
+            if not cells:
+                return []
     # per hour (--epochs): the frames are the hour's PUBLISHED search attempts' (the shared resolver, as the per-hour
     # deep catalog's night view reads them), not the searched run's links, which name the attempts of the all-nights
     # search and never gain a new night (a departure from production, which has no per-hour photometry: flagged)
@@ -317,6 +360,10 @@ def stage_frames(run, args):
             K.plan(run, '[frames]   frames from the hour\'s published attempts (shared resolver): %d (cell, Stokes) '
                         'of %d cells, %d of them hold a frame of the night; no published attempt: %s'
                    % (len(dirs), len(cells), len(held), sorted(set(cells) - {x for x, _S in dirs}) or 'none'))
+            lack = ['%s_%s' % (x, S) for x in cells for S in ('I', 'V') if S in (args.stokes or 'I,V') and (x, S) not in held]
+            if lack:
+                K.plan(run, '[frames]   no frame of the night as of now: %s; after measure %s says why for each (exit 2 when '
+                            'the cell was refused or nothing explains it)' % (lack, hour_account.FILE))
         for what, p in (('searched run (F-SRCRUN)', src), ('parent catalogues (F-PARENTDIR)', par),
                         ('roots table', f.ROOTS_CSV)):
             if p and os.path.isdir(p) or (what == 'roots table' and p and os.path.exists(p)):
@@ -337,9 +384,10 @@ def stage_frames(run, args):
                    % args.stokes)
         K.plan(run, '[frames]   unit frames -> output %s (photometry_frame_list)' % fl)
         return []
-    if record_resumed(run, 'frames'):
+    ident = {} if par_why or pub_why else frames_identity(args, cells, roots, par, src, dirs, atts, eps)
+    if ident and K.run_resume_ok(run, 'frames', None, ident):
         return run.units[-1:]
-    with run.unit('frames', tier='deep', stage='frames', src_run=src, parent_dir=par, cells=len(cells)) as u:
+    with run.unit('frames', tier='deep', stage='frames', src_run=src, parent_dir=par, cells=len(cells), **ident) as u:
         if not src or not os.path.isdir(src):
             u.refuse('F-SRCRUN: the searched deep run is required (--src-run DIR or --run LABEL; no default, D7): %s'
                      % (src or 'not given'))
@@ -357,15 +405,9 @@ def stage_frames(run, args):
                 u.refuse('cell root %s is not readable on %s: run the frames stage on the host that holds it (site '
                          'NODE_LOCAL_ROOTS: %s)' % (r_, K.hostname(), holder_of(r_) or 'unknown'))
         u.add_input(f.ROOTS_CSV)
-        for x in cells:
-            lst, band = x.split('_', 1)
-            p = os.path.join(par, f.PARENT_NAME.format(lst=lst, band=band))
-            fd = [dirs.get((x, S)) for S in ('I', 'V')] if eps else [os.path.join(src, f.FRAME_SUBDIR[S], x)
-                                                                       for S in ('I', 'V')]
-            mp = os.path.join(roots[x], x, 'coadd_final', f.MASTER_NAME.format(band=band))
-            for q in [p, p + '.gen.json', mp] + fd:
-                if q and os.path.exists(q):
-                    u.add_input(q)
+        for q in frame_inputs(cells, roots, par, src, dirs, eps)[0]:
+            if os.path.exists(q):
+                u.add_input(q)
         if eps:
             u.meta.update(frames_from='the hour\'s published attempts (shared resolver)', published_attempts=atts,
                           cells_without_published_attempt=sorted(set(cells) - {x for x, _S in dirs}),
@@ -399,7 +441,7 @@ def stage_frames(run, args):
                 raise RuntimeError('deep_forced_frames.py exit %d: %s' % (res.rc, res.tail[-800:]))
             cols, rows = read_rows(tmp)
             n_engine = len(rows)
-            keep = rows
+            keep, noise = rows, []
             if eps:
                 bad = v_noise_bad(rows)
                 keep = []
@@ -410,8 +452,10 @@ def stage_frames(run, args):
                         u.refuse_item(r['path'], 'M-NOISE: Stokes V THERMNOI over %g x the cell median of the full night list '
                                       '(deep_forced_phot.py:241-242; applied here because the per-hour list holds one night)'
                                       % c.photometry_measure.NOISE_GATE_X['deep'], gate='M-NOISE')
+                        noise.append(['%s_%s' % (r['lst'], r['band']), r['stokes'], r['date'], r['path']])
                         continue
                     keep.append(r)
+                u.meta['noise_refused'] = noise
             if args.stokes:
                 ss = {s.strip() for s in args.stokes.split(',')}
                 keep = [r for r in keep if r['stokes'] in ss]
@@ -433,8 +477,15 @@ def stage_frames(run, args):
         listed = {'%s_%s' % (r['lst'], r['band']) for r in keep}
         silent = [x for x in cells if x not in listed and x not in {cl for cl, _ in refused}
                   and not (eps or args.stokes)]
+        if eps:         # per hour the engine's own list is short on purpose; what it may not leave out is a night's frame
+            ss = {s.strip() for s in (args.stokes or 'I,V').split(',')}
+            listed = {('%s_%s' % (r['lst'], r['band']), r['stokes'], r['date']) for r in keep} | {tuple(q[:3]) for q in noise}
+            silent = ['%s_%s_%s' % (x, S, n) for (x, S), d in sorted(dirs.items()) for n in sorted(eps[x.split('_', 1)[0]])
+                      if S in ss and x not in whole and not (S == 'I' and x in i_frame) and (x, S, n) not in listed
+                      and night_frames(d, x, S, {x.split('_', 1)[0]: {n}})]
         u.check('frames.cells_listed_or_refused', not silent, len(silent),
-                'every selected cell listed or refused' if not silent else 'neither listed nor refused: %s' % silent[:10])
+                'neither listed nor refused: %s' % silent[:10] if silent else
+                ('every frame of the night' if eps else 'every selected cell') + ' listed or refused')
         u.meta.update(frame_list_sha1=K.sha1_file(fl), n_rows=len(keep), n_engine_rows=n_engine)
         u.add_output(fl, 'photometry_frame_list', refused_cells=whole, refused_stokes_i_cells=sorted(i_frame))
     return run.units[-1:]
@@ -662,6 +713,9 @@ def stage_measure(run, args):
         if len(shards) > 4:
             K.plan(run, '[measure]   ... %d more shard units' % (len(shards) - 4))
         return []
+    eps = epochs_of(args)
+    if eps:
+        hour_account.clear_strays(run, eps, set(shards))
     os.makedirs(outd, exist_ok=True)
     samples = list(K.sample_paths('deep').values())
     pinned = [m.PARENT_TABLES['deep'], m.SOLAR_AUDIT['deep'], c.paths.DATA_DECISIONS]
@@ -672,7 +726,7 @@ def stage_measure(run, args):
         my = [r for r in rows if (r['lst'], r['band']) in mine]
         try:
             adm = K.admitted_epochs(my)
-            if record_resumed(run, name, admitted=adm):
+            if K.run_resume_ok(run, name, adm, {'nshards': nsh}):
                 return
         except Exception:       # noqa: BLE001 - never lose a shard silently: record the error as the shard's unit
             try:
@@ -688,10 +742,15 @@ def stage_measure(run, args):
                     u.add_input(p)
                 for p in sorted({r[k] for r in my for k in ('weights_path', 'parent_path') if r[k]}):
                     u.add_input(p)
-                # frames and PB maps (9-39 MB FITS, no DATASUM): size + mtime + processing cards, never a full sha1 of
-                # every frame (spec blocker 8: 16,697 frames per run)
-                for p in sorted({r[k] for r in my for k in ('path', 'pb_path') if r[k]}):
+                # frames (9-39 MB FITS, no DATASUM): size + mtime + processing cards, never a full sha1 of every frame (spec
+                # blocker 8: 16,697 frames per run). The beam maps, two per cell, with their sha1, taken before the engine
+                # reads them: T7 divides by the same bytes
+                pb = {}
+                for p in sorted({r['path'] for r in my}):
                     u.inputs[os.path.abspath(p)] = record.fingerprint(p, hash_limit_bytes=0)
+                for p in sorted({r['pb_path'] for r in my if r['pb_path']}):
+                    u.inputs[os.path.abspath(p)] = record.fingerprint(p, hash_limit_bytes=os.path.getsize(p))
+                    pb[p] = u.inputs[os.path.abspath(p)]['sha1']
                 u.set_admitted(adm)
                 fo = os.path.join(outd, 'forced_%03d.csv.gz' % s)
                 bo = os.path.join(outd, 'blank_%03d.csv' % s)
@@ -707,7 +766,7 @@ def stage_measure(run, args):
                 ctx = dict(frames_csv=path, shard=s, nshards=nsh)
                 u.add_output(ao, 'photometry_admission', **ctx)
                 u.add_output(bo, 'photometry_blank_null', **ctx)
-                u.add_output(fo, 'photometry_table', **ctx)
+                u.add_output(fo, 'photometry_table', pb_sha1=pb, **ctx)
         except Exception:       # noqa: BLE001 - recorded as the unit's error by the unit's own __exit__
             pass
     workers = args.workers or min(len(shards), max(1, len(os.sched_getaffinity(0))))
@@ -804,12 +863,18 @@ STAGE_FUNCS = {'cutouts': _stage_cutouts, 'cutmeasure': _stage_cutmeasure, 'fram
 
 def run_tier(run, args, stages):
     args.photometry_stages = list(stages)      # a dry run plans a stage from an earlier stage of this invocation
+    hour = bool(epochs_of(args)) and 'measure' in stages and not run.dry_run
     for st in stages:
         units = STAGE_FUNCS[st](run, args)
         if run.dry_run:
             continue
-        if K.stop_after(args, st, units):
+        stop = K.stop_after(args, st, units) or (st == 'frames' and not units)     # no unit: every cell refused upstream
+        if hour and (st == 'measure' or stop):
+            hour_account.account(run, args)
+            hour = False
+        if stop:
             K.say('photometry deep: stage %s did not complete (%s) - later stages not run'
-                  % (st, ', '.join('%s %s' % (u.name, u.status) for u in units if u.status not in ('done', 'skipped-valid'))))
+                  % (st, ', '.join('%s %s' % (u.name, u.status) for u in units if u.status not in ('done', 'skipped-valid'))
+                     or 'every selected cell was refused by an earlier step'))
             break
     return None

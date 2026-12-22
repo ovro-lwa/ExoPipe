@@ -35,11 +35,14 @@ Inputs:  the searched run (--src-run DIR or --run LABEL -> <paths.TRANSIENTS_ROO
          sample lists (photometry.SAMPLE_FILES, sha1-pinned); data_decisions.csv; the solar audit; parent_curve_tables.json.
 Outputs: frames_07.csv (photometry_frame_list); stage: frames_09.csv (photometry_frame_list), stage_list.txt
          (photometry_stage_list), node-local copies under --stage-root; out/forced_NNN.csv.gz (photometry_table),
-         out/blank_NNN.csv (photometry_blank_null), out/frames_NNN.csv (photometry_admission), NNN = shard; out/eval/
+         out/blank_NNN.csv (photometry_blank_null), out/frames_NNN.csv (photometry_admission), NNN = shard; per hour
+         hour_account.csv (photometry_hour_account: one row per (cell, Stokes, night), measured or why not); out/eval/
          {exceedance, thresholds, completeness, targets_ge4, targets_above_threshold}.csv + exceedance.png (photometry_eval).
 Stages:  frames (deep_forced_frames.py in place, on the host that reads the cell roots), stage (copies the inputs this host
          cannot read; skipped when every input is readable), measure (deep_forced_phot.py, one child per shard owning cells,
-         one BLAS thread each), evaluate (deep_forced_eval.py). Units: frames, stage, measure.shard_NN, evaluate.
+         one BLAS thread each), evaluate (deep_forced_eval.py). Units: frames, stage, measure.shard_NN, evaluate; per hour also
+         hour (the account) and one refused unit hour.<cell> per cell it cannot account for as measured or as a verdict on
+         the night.
 
 Snapshot tier (lib/photometry/steps_snapshot.py). --out = the snapshot forced root (default photometry.OUT_ROOT[snapshot]).
 Inputs:  the photometry cutouts of the SERVED GENERATION <cutout root>/<sample>/<band>/<object>/<object>_<LST>_<UTC>_<S>.fits
@@ -79,7 +82,14 @@ Failure modes (exit 2 = refused, the gate named in the record; 3 = nothing to do
   previous stage, a frame list changed since its record, a staged list made from another frame list, inputs not readable
   without a stage, shards missing, forced or blank files no shard record lists); F-NOFRAMES vs F-PARENTS/F-PB when the
   frame-list engine wrote no row (exit 3 only when no selected cell has a search frame, else refused); E-ORDER /
-  E-POSCOLS / E-RADIO (the evaluation's own refusals); M-NOISE per hour (item refusal).
+  E-POSCOLS / E-RADIO (the evaluation's own refusals); M-NOISE per hour (item refusal). Per hour, after measure, one refused
+  unit hour.<cell> that names its cell, so that the chain records the step as cells-refused and goes on (core/runner.
+  cell_refusals): F-MISSING (a (cell, Stokes) neither measured nor explained by any record), F-UPSTREAM (the deep search or
+  the deep co-add's admission refused it: the record is quoted), F-PARENTS / F-PB (this step refused it), UPSTREAM-REFUSED (an
+  earlier step of this chain item did). A night refused by a verdict (data_decisions, a refusal ledger of the search, M-NOISE, an
+  admission reason of the engine) or without input upstream is named in the account and is complete, as in the search.
+  M-STRAY: files of shards the frame list does not own, with nights this run does not measure (those of an earlier run of the
+  same hour are moved to <out>/quarantine_superseded_photometry_<run id>/stray/).
   snapshot: SM-NOCUT (no cutout: exit 3), SM-DONE (a band refused, a REFUSED manifest row, no ok row; a crash = error),
   SM-SUBSET (a band subset over a full-band manifest), SM-STALE (npz of measured bands not rewritten; --fresh moves them
   to <out>/quarantine_superseded_photometry_<run id>/<cell>/ with a sha256 manifest - never deleted), SE-LISTED, SE-NONE,

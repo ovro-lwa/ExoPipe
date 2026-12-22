@@ -185,7 +185,7 @@ def test_item1_narrow_cutover_allowance():
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('catalog:sublst:epoch') == (                             # 12-17
         os.path.join(CFG.paths.TRANSIENTS_ROOT, 'sublst_nights'),
         os.path.join(CFG.paths.TRANSIENTS_ROOT, 'grouping_sublst'), '/fast/gh/main/phase3/sublst_heavy.lock')
-    assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('photometry:deep:epoch') == (                    # check pending
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('photometry:deep:epoch') == (                    # checked on 10h 2026-12-12
         os.path.join(CFG.photometry.OUT_ROOT['deep'], 'Run_P3S5'),)
     deep = (CFG.paths.COADD_SB_ROOT, CFG.masters.DEEP_GEN_ROOT)                                            # entered 12-14
     for k in ('masters:deep:epoch', 'flow:deep:epoch', 'masters:deep:build-stats'):

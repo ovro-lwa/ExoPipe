@@ -112,6 +112,8 @@ jobs:
         run: python tests/test_photometry_beam_map.py
       - name: deep forced target table, T4 re-measures a frame of every Stokes (1 to 40 frames, I only, V only, mixed; mutants)
         run: python tests/test_photometry_t4_sample.py
+      - name: per-hour deep photometry, the account of every (cell, Stokes) of the hour (states, evidence, exit codes, H1, stray shards)
+        run: python tests/test_photometry_hour_account.py
       - name: hybrid route PR-1 (config sections, unit plan, stage gates, token-card rule, CLI skeleton refusals)
         run: python tests/test_hybrid_config.py
       - name: parent-catalog union (one config value for the current union; MANIFEST.md5 digest gate M1-M4; hybrid recon reader)

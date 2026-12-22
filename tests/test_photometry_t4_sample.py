@@ -12,7 +12,8 @@ Stokes V only and mixed (every split for the choice of frames; one V frame, one 
      Stokes V frame (or the only Stokes I frame) fails, and so does a frame wrong in every row of one Stokes;
   3. nothing measured fails: an empty table with admitted frames, a Stokes without target rows, a missing frame file, frames
      node-local to another host (one Stokes or all), a table without its columns; target rows without an admitted frame fail;
-     a shard with neither passes; a staged copy that is gone is read at its original;
+     a shard whose every frame the admission file refuses passes as '0 rows', the frames and their reasons named, one whose
+     admission file lists no frame fails; a staged copy that is gone is read at its original;
   4. mutants: the old choice (one step over all the frames) refuses right tables, and without the per-Stokes check lets a wrong
      Stokes V frame through at the counts listed; without that check an empty table passes.
 Data-free: the sample lists and the exclusion list are replaced. Run: python tests/test_photometry_t4_sample.py
@@ -262,7 +263,11 @@ def test_nothing_measured():
     os.remove(os.path.join(RUN, 'out', 'frames_000.csv'))
     refused('no admission file', p, 'admission file frames_000.csv missing')
     p = shard([], rows=[], refused=fr)
-    check('no admitted frame and no target row: passes, 0 measured', t4(p)[:2] == (True, 0), t4(p))
+    ok, k, detail = t4(p)
+    check('every frame refused by the admission file as excluded, no target row: passes, 0 measured, "excluded, 0 rows" and the '
+          'frames named', (ok, k) == (True, 0) and detail.startswith('excluded, 0 rows') and '%s %s' % (LST, BAND) in detail
+          .replace('_', ' ') and all(d in detail for d, _ in fr), (ok, k, detail))
+    refused('no target row and an admission file that lists no frame', shard([], rows=[]), 'nothing to test', 'lists no frame')
 
     # frames node-local to another host: a stand-in for node_local_elsewhere that knows the directory /elsewhere
     real = T.node_local_elsewhere
@@ -292,12 +297,13 @@ def test_nothing_measured():
 
 
 def test_through_the_class():
-    """The product class (core.validate.run), as the step runs it: T4 of the right table passes, of the wrong V frame fails."""
+    """The product class (core.validate.run), as the step runs it: T4 of the right table passes, of the wrong V frame fails. T7
+    and T8 need the shard's frame list, which this synthetic shard has not (test_photometry_beam_map.py, test_photometry.py)."""
     from exopipe.phase3.core import validate
     fr = [(d, 'I') for d in DATES[:3]] + [(DATES[1], 'V')]
     for wrong, want in (((), True), (((DATES[1], 'V'),), False)):
         r = {x['name'].split('.')[-1]: x['passed'] for x in validate.run('photometry_table', shard(fr, wrong=wrong))}
-        others = [k for k, v in r.items() if k.startswith('T') and k[:2] not in ('T4', 'T7') and v is not True]
+        others = [k for k, v in r.items() if k.startswith('T') and k[:2] not in ('T4', 'T7', 'T8') and v is not True]
         check('class photometry_table, 3 I + 1 V%s: T4 %s, T1 T2 T3 T5 T6 pass' % (' (V wrong)' if wrong else '', want),
               [v for k, v in r.items() if k.startswith('T4')] == [want] and not others, r)
 

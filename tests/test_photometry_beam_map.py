@@ -11,14 +11,19 @@ Asserts:
      are swapped (every row), and it fails when one row's pb is one unit off in the 4th decimal or printed with 1 decimal;
   3. the frame list decides: V rows that name the Stokes I map fail even when the table agrees with that map; a row the list
      does not hold, a missing list, a missing map fail; without ctx the list beside out/ is read, frames_07.csv then frames_09.csv;
-  4. a map node-local to another host is counted, not failed, and the other map is still compared; a target outside the map
-     prints 'nan'; an entry no longer in the sample lists is looked up at its printed position;
+  4. the map is identified by its content (the review of 2026-12-22): with tables that AGREE with the file on disk, it fails when
+     that file holds the Robust -0.75 map under the Robust 0 name, another LST's or band's map, no robust weighting, or not the
+     bytes whose sha1 the unit recorded before its engine started; a map with NaN at the targets or at one target, a target
+     outside the map, a map this host cannot read (another host's disk) and a table without rows fail too; an entry no longer in
+     the sample lists is looked up at its printed position;
   5. mutants of _t7 (the map of the cell's first frame, the Stokes swapped, the tolerance widened to 0.05, a sample of the
-     first frame only) each let at least one wrong table through or refuse the right one: the assertions above notice each.
+     first frame only, positions without a value skipped, the header or the sha1 not compared, a map that cannot be read
+     skipped) each let at least one wrong table through or refuse the right one: the assertions above notice each.
 Data-free: the sample lists and the exclusion list are replaced. Run: python tests/test_photometry_beam_map.py
 """
 import csv
 import gzip
+import hashlib
 import inspect
 import os
 import shutil
@@ -39,10 +44,10 @@ from exopipe.phase3.lib.photometry import tests as T                 # noqa: E40
 
 FAILS = []
 LST, BAND, DATES = '10h', '46MHz', ('2099-01-01', '2099-01-02')
-RA0, DEC0, NPIX, CD = 154.25, 49.8, 200, 0.05                        # deg, deg, pixels, deg / pixel
+RA0, DEC0, NPIX, CD = 157.5, 49.8, 200, 0.05                         # deg (the middle of LST 10h), deg, pixels, deg / pixel
 TARGETS = [('HWJ', 'T%d' % i, RA0 + a, DEC0 + b) for i, (a, b) in enumerate(
     ((0.0, 0.0), (1.4315001, 0.3287), (-1.422896123, -0.34941617), (2.5, -2.25), (-3.1, 2.75)))]
-OUTSIDE = ('10pc', 'off the map', RA0 + 7.2, DEC0)                   # < 25 px from the map edge: pb nan, flux_pbcorr blank
+OUTSIDE = ('10pc', 'off the map', RA0 + 7.2, DEC0)                   # < 25 px from the map edge: the engine prints pb nan
 FLUX = 0.12345                                                       # Jy/beam at every target
 SCRATCH = tempfile.mkdtemp(prefix='beam_map_', dir=os.environ.get('EXOPIPE3_TEST_SCRATCH') or None)
 
@@ -63,10 +68,17 @@ T._excl = lambda scope=None: _NoExclusion
 T._list_positions = lambda: {(t, n): [(ra, dec)] for t, n, ra, dec in TARGETS + [OUTSIDE]}
 
 
-def map_header():
+def map_header(S, lst=LST, band=BAND):
+    """The header of a deep beam map as masters writes it: centered on the middle of its LST hour, with its robust weighting.
+    Of another ``lst`` the pixel grid stays on the targets, so that only the cards tell the maps apart."""
     h = fits.Header()
-    for k, v in (('CTYPE1', 'RA---SIN'), ('CTYPE2', 'DEC--SIN'), ('CRVAL1', RA0), ('CRVAL2', DEC0), ('CRPIX1', NPIX / 2 + 0.5),
-                 ('CRPIX2', NPIX / 2 + 0.5), ('CDELT1', -CD), ('CDELT2', CD), ('CUNIT1', 'deg'), ('CUNIT2', 'deg')):
+    ra = (int(lst[:2]) + 0.5) * 15.0
+    shift = (RA0 - ra) * np.cos(np.radians(DEC0)) / CD
+    for k, v in (('CTYPE1', 'RA---SIN'), ('CTYPE2', 'DEC--SIN'), ('CRVAL1', ra), ('CRVAL2', DEC0), ('CRPIX1', NPIX / 2 + 0.5 + shift),
+                 ('CRPIX2', NPIX / 2 + 0.5), ('CDELT1', -CD), ('CDELT2', CD), ('CUNIT1', 'deg'), ('CUNIT2', 'deg'),
+                 ('PBROBUST', T.PB_MAP_ROBUST[S]), ('PBWINDOW', T.PB_MAP_WINDOW),
+                 ('PRODNAME', '%s_I_deep_Taper_Robust%+.2f_shflux_dewarped_aligned_coadd_LST%s_20990101-20990102_N002.fits' % (
+                     band, float(T.PB_MAP_ROBUST[S]), lst))):
         h[k] = v
     return h
 
@@ -96,7 +108,7 @@ def cell(name, listed=None):
     maps = {}
     for S, g in gains().items():
         maps[S] = os.path.join(cf, CFG.photometry_frames.PB_NAME[S].format(band=BAND))
-        fits.writeto(maps[S], g.astype(np.float32), map_header())
+        fits.writeto(maps[S], g.astype(np.float32), map_header(S))
     rows = [dict(lst=LST, band=BAND, date=d, stokes=S, path='%s/%s_%s.fits' % (run, d, S), pb_path=maps[(listed or {}).get(S, S)],
                  parent_path='', weights_path='', thermnoi='') for S in 'IV' for d in DATES]
     write_list(os.path.join(run, 'frames_07.csv'), rows)
@@ -110,12 +122,12 @@ def write_list(path, rows):
         w.writerows(rows)
 
 
-def table(run, rows, pick, edit=None):
+def table(run, rows, pick, edit=None, targets=TARGETS):
     """out/forced_000.csv.gz as the engine prints it, the beam map of frame row ``r`` = pick(r); ``edit`` changes printed rows."""
     H = list(T.FORCED_COLUMNS) + list(T.RADIO_COLUMNS) + list(T.ENTRY_COLUMNS)
     out = []
     for r in rows:
-        for tag, nm, ra, dec in TARGETS + [OUTSIDE]:
+        for tag, nm, ra, dec in targets:
             pb = pb_at(pick(r), ra, dec)
             x = dict.fromkeys(H, '')
             x.update(sample=tag, target=nm, lst=r['lst'], band=r['band'], date=r['date'], stokes=r['stokes'], kind='target',
@@ -156,8 +168,27 @@ def set_pb(k, text):
     return fn
 
 
-N_PER_FRAME = len(TARGETS) + 1
-IN_MAP = len(TARGETS)                                                # rows of a frame inside the map (the other prints nan)
+def sha1_of(maps):
+    return {p: hashlib.sha1(open(p, 'rb').read()).hexdigest() for p in maps.values()}
+
+
+def rewrite(S, header=None, edit=None):
+    """prep for tables(): the beam map of Stokes ``S`` replaced under its own name, before the table is made from it."""
+    def fn(maps):
+        d, h = fits.getdata(maps[S]).astype(np.float32), fits.getheader(maps[S])
+        fits.writeto(maps[S], edit(d) if edit else d, header if header is not None else h, overwrite=True)
+    return fn
+
+
+def nan_at(target):
+    def fn(d):
+        x, y = WCS(map_header('V')).celestial.world_to_pixel_values(target[2], target[3])
+        d[int(round(float(y))), int(round(float(x)))] = np.nan
+        return d
+    return fn
+
+
+N_PER_FRAME = len(TARGETS)
 
 
 def tables(t7):
@@ -165,26 +196,55 @@ def tables(t7):
     they must be. The same cases judge the shipped _t7 and each mutant."""
     wrong = {}
 
-    def expect(case, pick, passed, value, edit=None):
-        run, rows, _ = cell(tempfile.mktemp(prefix='c_', dir='').lstrip('/'))
-        p = table(run, rows, pick(rows), edit)
+    def expect(case, pick, passed, value, edit=None, prep=None, after=None, sha1=None, said='', targets=TARGETS):
+        """``prep`` changes the maps before the table is made from them, ``after`` once it is made; ``sha1`` (maps) -> the
+        digests the unit recorded; ``said``: what the detail must hold."""
+        run, rows, maps = cell(tempfile.mktemp(prefix='c_', dir='').lstrip('/'))
+        if prep:
+            prep(maps)
+        p = table(run, rows, pick(rows), edit, targets)
+        ctx = dict(frames_csv=os.path.join(run, 'frames_07.csv'))
+        if sha1:
+            ctx['pb_sha1'] = sha1(maps)
+        if after:
+            after(maps)
         try:
-            got = t7(p, dict(frames_csv=os.path.join(run, 'frames_07.csv')))
+            got = t7(p, ctx)
         except Exception as e:                                       # noqa: BLE001 - validate.run records it as a failure
             got = (False, None, '%s: %s' % (type(e).__name__, e))
-        if (got[0], got[1]) != (passed, value):
-            wrong[case] = 'expected %s %s, got %s' % (passed, value, got)
+        if (got[0], got[1]) != (passed, value) or said not in got[2]:
+            wrong[case] = 'expected %s %s %r, got %s' % (passed, value, said, got)
         t6 = T.t6(p)
         if not t6[0]:
             wrong[case + ' (T6)'] = t6[2]
         shutil.rmtree(run)
-    n = N_PER_FRAME * len(DATES)
-    expect('right maps', own, True, 2 * n)
-    expect('map of the first frame', first_frame, False, IN_MAP * len(DATES))
-    expect('Stokes swapped', swapped, False, 2 * IN_MAP * len(DATES))
+    nd = len(DATES)
+    n = N_PER_FRAME * nd                                             # rows of one Stokes
+    expect('right maps', own, True, 2 * n, said='sha1 not compared (no record given)')
+    expect('right maps, sha1 recorded', own, True, 2 * n, sha1=sha1_of, said='sha1 = the one recorded before the engine started')
+    expect('map of the first frame', first_frame, False, n)
+    expect('Stokes swapped', swapped, False, 2 * n)
     for k in (0, 2 * n - 2):                                         # an I row of the first frame, a V row of the last
         expect('row %d one unit off in the 4th decimal' % k, own, False, 1, set_pb(k, lambda s: '%.4f' % (float(s) + 1e-4)))
     expect('one row printed with 1 decimal', own, False, 1, set_pb(3, lambda s: '%.1f' % float(s)))
+    # by content: the table agrees with the file on disk in every row (n_bad 0 where only the identity is wrong)
+    expect('Robust -0.75 map under the Robust 0 name', own, False, 0, prep=lambda m: shutil.copyfile(m['I'], m['V']),
+           said="PBROBUST '-0.75', not '0'")
+    no_robust = map_header('V')
+    del no_robust['PBROBUST']
+    expect('no robust weighting in the header', own, False, 0, prep=rewrite('V', no_robust), said='PBROBUST None')
+    expect('map of another LST', own, False, 0, prep=rewrite('V', map_header('V', lst='09h')), said='CRVAL1 142.5')
+    expect('map of another band', own, False, 0, prep=rewrite('V', map_header('V', band='55MHz')), said='is not of 10h 46MHz')
+    expect('sha1 of another file', own, False, 0, sha1=sha1_of, after=rewrite('V', edit=lambda d: d + np.float32(1e-7)),
+           said='is not the file the unit recorded before its engine started')
+    expect('sha1 recorded for one map only', own, False, 0, sha1=lambda m: sha1_of({'I': m['I']}),
+           said='is not the file the unit recorded before its engine started')
+    expect('NaN everywhere in one map', own, False, n, prep=rewrite('V', edit=lambda d: d * np.nan),
+           said='has no value at %d of %d rows' % (n, n))
+    expect('NaN at one target of one map', own, False, nd, prep=rewrite('V', edit=nan_at(TARGETS[3])),
+           said='has no value at %d of %d rows' % (nd, n))
+    expect('a target outside the map', own, False, 2 * nd, targets=TARGETS + [OUTSIDE], said='outside the map')
+    expect('a map gone', own, False, n, after=lambda m: os.remove(m['V']), said='%d rows not compared: beam map' % n)
     return wrong
 
 
@@ -196,7 +256,9 @@ check('synthetic cell: the two maps differ by 0.005 to 0.03 at every target', 0.
 # ---- 1., 2. the shipped test on right and wrong tables
 wrong = tables(lambda p, ctx: T.t7(p, **ctx))
 check('T7: the right table passes on every target row; the first frame\'s map fails exactly the Stokes V rows, swapped Stokes '
-      'fail every row, one row 0.0001 off or printed with 1 decimal fails; T6 passes all of them', not wrong, wrong)
+      'fail every row, one row 0.0001 off or printed with 1 decimal fails; a table that agrees with the wrong file fails by the '
+      'file\'s robust weighting, LST, band or sha1; NaN, a target outside the map and a map gone fail; T6 passes all of them',
+      not wrong, wrong)
 
 # ---- 3. the frame list
 run, rows, maps = cell('names_i_map', listed={'V': 'I'})
@@ -218,25 +280,24 @@ os.remove(os.path.join(run, 'frames_09.csv'))
 r, r2 = T.t7(p), T.t7(p, frames_csv=os.path.join(run, 'frames_07.csv'))
 check('T7: no frame list fails, given or not', not r[0] and not r2[0] and 'frame list missing' in r[2] + r2[2], (r, r2))
 
-# ---- 4. what this host cannot read; targets off the map; entries no longer listed
+# ---- 4. what this host cannot read, a table without rows, entries no longer listed
 run, rows, maps = cell('elsewhere')
 fl = os.path.join(run, 'frames_07.csv')
 p = table(run, rows, first_frame(rows))                              # the V rows are wrong, the I rows right
-hidden = {S: m + '.hidden' for S, m in maps.items()}
 real = T.node_local_elsewhere
-os.rename(maps['V'], hidden['V'])
-r = T.t7(p, frames_csv=fl)
-check('T7: a map missing on every host fails', not r[0] and 'missing beam map' in r[2], r)
-T.node_local_elsewhere = lambda path: 'lwacalim07' if path == maps['V'] else None
-r = T.t7(p, frames_csv=fl)
-check('T7: a map node-local to another host is counted, not failed; the rows of the other map are compared',
-      r[0] and r[1] == 2 * N_PER_FRAME and '1 maps not checkable here (node-local to another host)' in r[2], r)
-os.rename(hidden['V'], maps['V'])
-os.rename(maps['I'], hidden['I'])
-T.node_local_elsewhere = lambda path: 'lwacalim07' if path == maps['I'] else None
-r = T.t7(p, frames_csv=fl)
-check('T7: with the Stokes I map on another host the wrong Stokes V rows still fail', not r[0] and r[1] == IN_MAP * len(DATES), r)
+T.node_local_elsewhere = lambda path: 'lwacalim07' if path in maps.values() else None
+for S in 'VI':
+    os.rename(maps[S], maps[S] + '.hidden')
+    r = T.t7(p, frames_csv=fl)
+    want = N_PER_FRAME * len(DATES) * (1 if S == 'V' else 2)
+    check('T7: %s on another host\'s disk: its rows are not compared, and that fails (until 2026-12-22 a table with wrong Stokes V '
+          'rows passed so)' % ('the Stokes V map' if S == 'V' else 'both maps'),
+          not r[0] and r[1] == want and '%d rows not compared: beam map' % (N_PER_FRAME * len(DATES)) in r[2], r)
 T.node_local_elsewhere = real
+run, rows, maps = cell('norows')
+p = table(run, rows, own(rows), targets=[])
+r = T.t7(p, frames_csv=os.path.join(run, 'frames_07.csv'))
+check('T7: a table without a target row fails', not r[0], r)
 run, rows, maps = cell('unlisted')
 p = table(run, rows, own(rows))
 full = T._list_positions
@@ -247,18 +308,22 @@ r2 = T.t7(p, frames_csv=os.path.join(run, 'frames_07.csv'))
 T._list_positions = full
 check('T7: an entry no longer in the sample lists is looked up at its printed position (and still fails on the wrong map)',
       r[0] and '; 4 at the printed position (entry no longer in the lists)' in r[2] and not r2[0]
-      and r2[1] == IN_MAP * len(DATES), (r, r2))
+      and r2[1] == N_PER_FRAME * len(DATES), (r, r2))
 
 # ---- 5. mutants of the test itself: each must be noticed by the cases of 1. and 2.
 SRC = inspect.getsource(T._t7)
 MUTANTS = [
-    ('the map of the cell\'s first frame', 'by_map.setdefault(p, []).append(k)',
-     'by_map.setdefault(next(iter(named.values())), []).append(k)', 'map of the first frame'),
-    ('the Stokes swapped', 'by_map.setdefault(p, []).append(k)',
-     "by_map.setdefault(named[k[:3] + ('V' if k[3] == 'I' else 'I',)], []).append(k)", 'Stokes swapped'),
-    ('the tolerance widened to 0.05', "if '%.4f' % v != r[7] and", 'if not (abs(v - float(r[7])) <= 0.05 or v != v) and',
+    ('the map of the cell\'s first frame', 'by_map.setdefault((p,) + k[:2]', 'by_map.setdefault((next(iter(named.values())),) + k[:2]',
      'map of the first frame'),
-    ('a sample: the rows of the first frame only', 'for k in sorted(rows):', 'for k in sorted(rows)[:1]:', 'map of the first frame')]
+    ('the Stokes swapped', 'by_map.setdefault((p,) + k[:2]',
+     "by_map.setdefault((named[k[:3] + ('V' if k[3] == 'I' else 'I',)],) + k[:2]", 'Stokes swapped'),
+    ('the tolerance widened to 0.05', "'%.4f' % v != r[7] and", 'abs(v - float(r[7])) > 0.05 and', 'map of the first frame'),
+    ('a sample: the rows of the first frame only', 'for k in sorted(rows):', 'for k in sorted(rows)[:1]:', 'map of the first frame'),
+    ('positions without a value skipped', 'if not np.isfinite(v)]', 'if False]', 'a target outside the map'),
+    ('the header of the map not compared', 'why, w = _map_identity(h[0].header, lst, band, S),', "why, w = '',",
+     'Robust -0.75 map under the Robust 0 name'),
+    ('the sha1 of the map not compared', 'if sha1 is not None and hashlib', 'if False and hashlib', 'sha1 of another file'),
+    ('a map that cannot be read skipped', "bad.append('%s: %d rows not compared", "str('%s: %d rows not compared", 'a map gone')]
 for name, old, new, case in MUTANTS:
     assert SRC.count(old) == 1, 'mutant pattern %r must occur exactly once in _t7' % old
     ns = dict(vars(T))

@@ -272,7 +272,9 @@ class photometry_frames(_Section):
     run_deep_forced_20260928.sh:14-31: node-local copies of the inputs the measuring host cannot read)."""
     SRC_RUN = None                  # the SEARCHED deep run directory: required, no default (DEEP_FORCED_SRC_RUN,
                                     # deep_forced_frames.py:20; D7 fix exopipe_ops a8b8a9c); --src-run DIR or --run LABEL
-    SRC_RUN_DIR = 'Run_{label}'     # --run LABEL -> <paths.TRANSIENTS_ROOT>/Run_<LABEL> (the path deep_forced_frames.py:20 names)
+    SRC_RUN_DIR = 'Run_{label}'     # --run LABEL -> <paths.TRANSIENTS_ROOT>/Run_<LABEL> (the path deep_forced_frames.py:20 names);
+                                    # also inside a published attempt. Never overridden under an allowance key
+                                    # (cli.KEYED_LOCATION_KEYS)
     PARENT_DIR = None               # the Robust -0.75 parent catalogue directory the deep table pass used: required, no default
                                     # (gate_inputs.py:19 P3_PARENT_DIR falls back to the stale Run_P3S4/parent_catalogs); --parent-dir
     ROOTS_CSV = '/lustre/gh/main/exopipe_ops/s2search_state/roots.csv'   # pinned input, 456 cells; MIRROR deep_forced_frames.py:21
