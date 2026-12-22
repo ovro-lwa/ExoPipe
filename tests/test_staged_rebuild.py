@@ -39,6 +39,7 @@ def build(root, utc, seconds, scratch):
     write(root, 'pertie/pertie.log', f'{utc} start {root}\n')
     write(root, 'catalogs.log', f'{utc} CATALOG {root}\n')
     write(root, 'leakveto.err', f'{utc}\n')
+    write(root, 'leakveto/leakveto_19h_18MHz_I.csv', f'cand_id,verdict\n{CAND},keep\n')
     write(root, '_records/catalog/19h_B.merge.json', json.dumps(dict(utc=utc)))
     write(root, f'candidates/{CAND}/{CAND}_resid.fits', 'pixels')
     write(root, 'collect_B/attempts/19h_18MHz_I_x/iresid/19h_18MHz/t_18MHz.fits', 'frame')
@@ -77,6 +78,9 @@ FAIL = [
      'column image'),
     ('a row more', lambda r: edit(r, 'merge_provenance.csv', '19h_18MHz,I,', '19h_23MHz,I,a/b,c\n19h_18MHz,I,'),
      '1 rows of 4 columns against 2 rows'),
+    ('a field more in a row', lambda r: edit(r, 'fit_positions_record.csv', '357.5', '357.5,1'), 'row 1: 4 fields against 5'),
+    ('a verdict of a veto table', lambda r: edit(r, 'leakveto/leakveto_19h_18MHz_I.csv', ',keep', ',veto'),
+     'leakveto/leakveto_19h_18MHz_I.csv: bytes differ'),
     ('a count of the fit summary', lambda r: edit(r, 'fit_positions_summary.json', '"rows": 1', '"rows": 2'), "key(s) ['rows']"),
     ('a file more', lambda r: write(r, 'refusals/19h_18MHz_beam_excluded.csv', 'x\n'),
      'refusals/19h_18MHz_beam_excluded.csv: only in the rebuilt directory'),
@@ -98,7 +102,7 @@ def main():
     res = [r for r in validate.run('staged_rebuild', b, staged=a) if r]
     assert res and 'staged_rebuild_equal' in str(res), res
     ok, seen, why = TS.staged_rebuild_equal(b, staged=a)
-    assert ok and seen == 10, (seen, why)          # 9 files and 1 link; the logs and the unit records are not compared
+    assert ok and seen == 11, (seen, why)          # 10 files and 1 link; the logs and the unit records are not compared
     n += 1
     for what, change, text in FAIL:
         b = f'{top}/{n}/catalog_B'
