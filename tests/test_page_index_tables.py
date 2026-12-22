@@ -15,11 +15,13 @@ every table, so no page index of a real deep or 10-minute run could pass it.
 2. a deep and a 10-minute run whose per-tier folders do not exist pass, with the absent folders counted per table;
 3. each table a page reads still needs every folder; a table that nobody declared does too;
 4. a table a page reads that the index does not record, and a registered page of the run that reads a table the pages'
-   definition does not name, fail; an unreadable registry fails; the registration is by the run's name, on a version too;
+   definition does not name, fail (its arguments in two words or in one, --catalog-dir=X); a page's table that is a symbolic link
+   to a per-tier table needs its folders; an unreadable registry fails; the registration is by the run's name, on a version too;
 5. a per-tier folder is recorded as the disk has it;
 6. records_current samples only folders a page opens, and names one that is gone.
 7. sources_listed (the served_page test): an index that the review server sends in parts, as it does above 5000 sources, is read to
-   its last part; a source missing from a part, a part that does not answer and a server that repeats the first part fail.
+   its last part, on a page's own port and at /p/<id>/ on the hub; a source missing from a part, a part that does not answer and a
+   server that repeats the first part fail.
 """
 import argparse
 import csv
@@ -206,6 +208,19 @@ def test_page_tables_strict():
     ok, _, detail = cover(run)
     check('a table that neither the pages nor the view builders declare needs its folders too',
           not ok and '1 recorded as not a folder' in detail and 'rank0009_new' in detail, detail)
+    for what in ('directory', 'file'):
+        run = make_run(f'linked_{what}', 'deep')
+        t, f = f'{run}/views/source_catalogs_I_multi', 'Red_sources_survivors.csv'
+        if what == 'directory':
+            os.rename(t, f'{run}/aside')
+            os.symlink('../source_catalogs_I_fsb', t)
+        else:
+            os.rename(f'{t}/{f}', f'{run}/aside')
+            os.symlink(f'../../source_catalogs_I_fsb/{f}', f'{t}/{f}')
+        index(run)
+        ok, _, detail = cover(run)
+        check(f'a page\'s table that is a symbolic link to a per-tier table ({what}) needs that table\'s folders', not ok
+              and '2 recorded as not a folder' in detail and '_source_catalogs_I_fsb' in detail, detail)
     o_pages = S.PAGES
     S.PAGES = {**o_pages, ('deep', 'new'): dict(o_pages[('deep', 'I')], mchain_catalog='source_catalogs_I_fsb')}
     try:
@@ -257,6 +272,15 @@ def test_which_tables():
         check(f'a registered page of the run that reads a per-tier table ({flag}) fails and is named',
               not ok and 'a registered page reads a table that no page of serve.PAGES names' in detail
               and 'source_catalogs_I_sb (page p9)' in detail, detail)
+    for what, argv in (('--catalog-dir=', ['--run', ptr, f'--catalog-dir={ptr}/source_catalogs_I_sb']),
+                       ('--mchain-catalog-dir=', ['--run', ptr, f'--mchain-catalog-dir={ptr}/source_catalogs_I_sb']),
+                       ('--run=', [f'--run={ptr}', '--catalog-dir', f'{ptr}/source_catalogs_I_sb'])):
+        ok, _, detail = cover(run, registry=registry('oneword' + what, [dict(id='p9', argv=argv)]))
+        check(f'the same with {what}<value> written in one word', not ok and 'source_catalogs_I_sb (page p9)' in detail, detail)
+    argv = ['--run', '/a/R', '--port=8766', '--queue-dir=/q', '--note=a=b', '--last']
+    got = [procs.argv_value(argv, f) for f in ('--run', '--port', '--queue-dir', '--note', '--queue', '--last')]
+    check('an argument is read whole in both forms; another flag that begins the same and a flag without a value give none',
+          got == ['/a/R', '8766', '/q', 'a=b', None, None], got)
     ok, n, detail = cover(run, registry=registry('torn', [], text='{"pages": ['))
     check('a registry that cannot be read fails (which pages read what is unknown)',
           not ok and n is None and detail.startswith('the registered pages of the run: JSONDecodeError'), detail)
@@ -301,9 +325,12 @@ def test_records_current():
 
 class Index(http.server.BaseHTTPRequestHandler):
     """An index of sources in parts of 10 rows, its pager as classify_transients.App._pager writes it. The server's ``mode``:
-    'parts', 'gone' (part 3 answers 404), 'repeats' (?page= is ignored)."""
+    'parts', 'gone' (part 3 answers 404), 'repeats' (?page= is ignored). Its ``at`` is the path of the index: '/' on a page's own
+    port, '/p/<id>/' on the hub's, which serves another page's index everywhere else."""
     def do_GET(self):
         u = urllib.parse.urlsplit(self.path)
+        if u.path != self.server.at:
+            return self.answer(b'<a href="/source/J9999">J9999</a>')
         ids, k = self.server.ids, int(urllib.parse.parse_qs(u.query).get('page', ['1'])[0])
         npg = max(1, -(-len(ids) // 10))
         if self.server.mode == 'gone' and k == 3:
@@ -314,6 +341,9 @@ class Index(http.server.BaseHTTPRequestHandler):
         pager = '' if npg == 1 else ' '.join(f'<b class="chip">page {q} of {npg}</b>' if q == k else link(q, q) for q in near)
         body = (pager + ''.join(f'<tr><td><a href="/source/{urllib.parse.quote(s)}">{s}</a></td></tr>'
                                 for s in ids[(k - 1) * 10:k * 10])).encode()
+        self.answer(body)
+
+    def answer(self, body):
         self.send_response(200)
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
@@ -328,12 +358,20 @@ def test_sources_listed_in_parts():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     rec = os.path.join(TMP, 'served_page.json')
 
-    def listed(n, mode='parts', expected=None):
-        srv.ids, srv.mode = [f'J{i:04d}+01' for i in range(n)], mode
-        json.dump({'port': srv.server_address[1], 'program': 'classify', 'expected_kind': 'app',
-                   'expected_sources': n if expected is None else expected}, open(rec, 'w'))
+    def listed(n, mode='parts', expected=None, page=None):
+        srv.ids, srv.mode, srv.at = [f'J{i:04d}+01' for i in range(n)], mode, f'/p/{page}/' if page else '/'
+        port = srv.server_address[1]
+        json.dump({**(dict(registered=True, listener=port, id=page, port=1) if page else dict(port=port)), 'program': 'classify',
+                   'expected_kind': 'app', 'expected_sources': n if expected is None else expected}, open(rec, 'w'))
         return content.sources_listed(rec)
     try:
+        for n in (7, 43):
+            r = listed(n, page='p8768')
+            check(f'sources_listed: the index of a registered page, {n} sources, is read at /p/<id>/ on the hub, every part of it',
+                  r[:2] == (True, n) and ('in 5 parts of the index' in r[2]) == (n == 43), r)
+        r = listed(43, 'gone', page='p8768')
+        check('sources_listed: a part of a registered page that does not answer fails', r[:2] == (False, 404)
+              and 'part 3 of 5' in r[2], r)
         for n in (0, 9, 10):
             r = listed(n)
             check(f'sources_listed: an index of {n} sources in one part', r[:2] == (True, n) and 'parts' not in r[2], r)

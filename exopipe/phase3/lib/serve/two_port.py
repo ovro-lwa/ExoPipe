@@ -4687,9 +4687,28 @@ def _opt(argv, name):
     return argv[argv.index(name) + 1] if name in argv else None
 
 
+SEED_NEVER = '/tmp'          # a server whose code or run lies here was started by a test
+
+
+def _not_a_page(cwd, code, run):
+    """Why a running server is no page of the registry, None when it is one: its code or its --run directory lies under
+    SEED_NEVER or does not exist. (2026-12-22: a server a test had started on its scratch run was seeded, and pinned: a page
+    nobody asked for, and one rebuild of every page.)"""
+    for what, p in (('its code', code), ('its --run', run)):
+        if p is None:
+            continue
+        p = os.path.normpath(os.path.join(cwd, p))
+        if any(q == SEED_NEVER or q.startswith(SEED_NEVER + '/') for q in (p, os.path.realpath(p))):
+            return f'{what} {p} lies under {SEED_NEVER}'
+        if not os.path.exists(p):
+            return f'{what} {p} does not exist'
+    return None
+
+
 def seed_from_proc(script='classify_transients.py'):
     """Registry entries for every review server running now: its code (absolute), argv (without --port / --inspect / --host),
-    P3_* environment and port; an --inspect twin of the same argv marks its page greenlit and is not an entry of its own."""
+    P3_* environment and port; an --inspect twin of the same argv marks its page greenlit and is not an entry of its own. A
+    server that is no page (_not_a_page) is left out and named on stderr."""
     import glob
     found = []
     for d in glob.glob('/proc/[0-9]*'):
@@ -4713,6 +4732,11 @@ def seed_from_proc(script='classify_transients.py'):
             if x == '--inspect':
                 continue
             argv.append(x)
+        why = _not_a_page(cwd, code, next((x[len('--run='):] for x in rest if x.startswith('--run=')), _opt(rest, '--run')))
+        if why:
+            print(f'two-port seed: the server {os.path.basename(d)} (port {_opt(rest, "--port")}) is not entered: {why}',
+                  file=sys.stderr, flush=True)
+            continue
         found.append(dict(code=code, argv=argv, env={k: v for k, v in env.items() if k.startswith('P3_')},
                           port=int(_opt(rest, '--port') or 0), inspect='--inspect' in rest))
     def _key(f):                                   # a twin differs only in --inspect, its port and its title

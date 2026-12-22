@@ -28,8 +28,9 @@ LAYOUT (name = basename(U); R = the VERSIONS ROOT, <dir>/<name><serve.RUN_VERSIO
                            page_<host>_<page>_<listener>_<pid>_<start>[_front].json: a review-server page backend's
                            (two_port.take_holds, kind 'page'; HOLDS). holds/ is made group-writable with the version
   R/POINTER_LOG.jsonl      one line per switch (UTC, from, to, the switcher)
-  R/CATCHUP_OWED.json      a switch whose catch-up of the old version's journal lines failed (owe_catchup): every later
-                           begin/place/switch of U refuses and the old version is retained until catchup_done removes it
+  R/CATCHUP_OWED.json      a switch whose catch-up of the old version's journal lines failed (owe_catchup) or did not end
+                           (switch's ``owe``): every later begin/place/switch of U refuses and the old version is retained
+                           until catchup_done removes it
   R/RETIRE_LOG.jsonl       per retired or discarded version: 'retiring' (logged before it is renamed out), 'retired'
                            (after its deletion); 'leftover': a .retiring_<vid> whose deletion did not finish, found by a
                            later retire
@@ -85,10 +86,12 @@ verify() without the seal's record (the content tests) walks the run and re-hash
 sample of the binaries and every file whose size or mtime differs from the manifest; a file whose content differs, or one
 changed with no hash to compare, fails it, as does any file missing or added.
 
-OWED CATCH-UP. A switch is followed by the catch-up of the journal lines written on the old version (sublst_build). If that
-fails after the switch, owe_catchup() records it (R/CATCHUP_OWED.json: the old and new versions, the marks); until
-catchup_done() removes it, begin(), place() and switch() of U refuse and retention keeps the old version. The sub-LST serve
-retries the owed catch-up before it builds.
+OWED CATCH-UP. A switch is followed by the catch-up of the journal lines written on the old version (sublst_build). switch()
+with ``owe`` records it as owed BEFORE it moves the pointer (R/CATCHUP_OWED.json: the old and new versions, the marks, 'begun'),
+and the caller removes the record when the catch-up has ended: a process killed at any moment in between leaves it. A
+catch-up that fails records its error there (owe_catchup). Until catchup_done() removes it, begin(), place() and switch() of U
+refuse and retention keeps the old version. The next serve of the run (sub-LST or deep) completes the owed catch-up before it
+builds. A 'begun' record whose version U does not name is of a switch that never moved the pointer: drop_unmoved() removes it.
 
 RETENTION (retire). Kept: the version the pointer names (and any version another link in U's directory names), the newest
 serve.RUN_VERSIONS_KEEP sealed versions (an adopted version without its manifest cannot be switched back to: it is not one of
@@ -975,13 +978,16 @@ def seal_adopted(v, note=''):
     return rec
 
 
-def switch(U, v, note='', record=None, to_work=False):
+def switch(U, v, note='', record=None, to_work=False, owe=None):
     """Point U at version ``v`` atomically: verify(v, record) (a refusal switches nothing; ``record``: the record seal()
     returned to this caller, whose walk stands for the switch's), then a new link under a temporary name renamed over U. The
     first switch of a legacy run adopts it first (see ADOPTION; the caller then calls seal_adopted, outside the lock) - or,
-    with ``to_work`` (CONVERSION, WORK), moves it to U's work directory instead (``v`` is then its clone). Returns
-    {'previous': Version or None, 'current': Version, 'adopted': Version or None, 'verify': detail, 'converted': the work
-    directory or None}. Refusal when ``v`` is not a version of U's root."""
+    with ``to_work`` (CONVERSION, WORK), moves it to U's work directory instead (``v`` is then its clone). ``owe`` (OWED
+    CATCH-UP: what the catch-up after this switch needs - design_b, marks, journals, note; from_run when it is not the run U
+    names) is recorded as owed just before the pointer moves and removed when it did not move; the caller removes it with
+    settled() when its catch-up has ended. Returns {'previous': Version or None, 'current': Version, 'adopted': Version or
+    None, 'verify': detail, 'converted': the work directory or None, 'owed': the owed record or None}. Refusal when ``v`` is
+    not a version of U's root."""
     _guard(U, 'the pointer')
     name = os.path.basename(os.path.normpath(U))
     if v.name != name:
@@ -996,7 +1002,7 @@ def switch(U, v, note='', record=None, to_work=False):
         prev, adopted = served(U), None
         if prev is not None and prev.vid == v.vid:
             raise Refusal(f'{U} already names version {v.vid}')
-        converted = None
+        converted = owed = None
         if prev is None and os.path.lexists(U):
             if to_work:                                # CONVERSION: the legacy run becomes U's work directory
                 real = converted = _to_work(U, v.root)
@@ -1008,10 +1014,20 @@ def switch(U, v, note='', record=None, to_work=False):
             if os.path.lexists(tmp):
                 os.unlink(tmp)
             os.symlink(_link_target(U, v), tmp)
+            old = (owe or {}).get('from_run') or (work_path(U) if converted else prev.run if prev else None)
+            if owe is not None and old:
+                owe_catchup(U, dict(owe, from_version=prev.vid if prev else None, from_run=old, to_version=v.vid, begun=True,
+                                    error='begun by the switch; its end is not recorded'))
+                owed = owed_catchup(U)
             os.replace(tmp, U)
         except BaseException as e:                     # U does not point at v: an adopted run goes back where it was
             with contextlib.suppress(OSError):
                 os.unlink(tmp)
+            now = served(U)
+            if now is not None and now.vid == v.vid:   # an interrupt after the rename: U names v, the catch-up stays owed
+                raise
+            with contextlib.suppress(OSError, Refusal):  # (one left behind goes with the next drop_unmoved)
+                _drop_unmoved(U)
             undo = _unadopt(adopted, real) if adopted is not None else (_unwork(U, v.root, real) if converted else None)
             if not isinstance(e, Exception):           # an interrupt stays an interrupt; what was not undone is printed
                 if undo:
@@ -1026,7 +1042,7 @@ def switch(U, v, note='', record=None, to_work=False):
                        'adopted': adopted.vid if adopted else None, 'by': me(note),
                        **({'converted_from': converted, 'work': work_path(U)} if converted else {})})
     return {'previous': prev, 'current': v, 'adopted': adopted, 'verify': detail,
-            'converted': work_path(U) if converted else None}
+            'converted': work_path(U) if converted else None, 'owed': owed}
 
 
 def publish(U, v, required=(), checks=(), note='', switch_guard=None):
@@ -1618,7 +1634,8 @@ def refuse_owed(U, what):
     """Refusal when U owes a journal catch-up (OWED CATCH-UP)."""
     rec = owed_catchup(U)
     if rec is not None:
-        raise Refusal(f'{what}: {U} owes the catch-up of the journal lines of version {rec.get("from_version")} into '
+        raise Refusal(f'{what}: {U} owes the catch-up of the journal lines of version '
+                      f'{rec.get("from_version") or rec.get("from_run")} into '
                       f'{rec.get("to_version")} (failed {rec.get("utc")}: {str(rec.get("error"))[:200]}; '
                       f'{os.path.join(root_of(U), OWED_FILE)}) - the next serve of the run (--tier sublst or deep) retries it first')
 
@@ -1628,6 +1645,27 @@ def owe_catchup(U, rec):
     p = os.path.join(root_of(U), OWED_FILE)
     _atomic_json(p, dict(rec, format=FORMAT, utc=_utc(), by=me(rec.get('note', ''))), place=False)
     return p
+
+
+def settled(U, owed):
+    """The catch-up of a switch has ended: remove the record switch() made before it moved the pointer (its 'owed'). A record
+    that is no longer that one stays (a failure recorded since)."""
+    if owed is not None and owed_catchup(U) == owed:
+        os.unlink(os.path.join(root_of(U), OWED_FILE))
+
+
+def drop_unmoved(U):
+    """Remove the record of a switch that was killed before it moved the pointer ('begun', and U does not name its version):
+    nothing was switched, so nothing is owed. Under the lock a switch holds from the record to the rename."""
+    if (owed_catchup(U) or {}).get('begun'):
+        with _lock(root_of(U)):
+            _drop_unmoved(U)
+
+
+def _drop_unmoved(U):
+    rec, now = owed_catchup(U) or {}, served(U)
+    if rec.get('begun') and (now is None or now.vid != rec.get('to_version')):
+        os.unlink(os.path.join(root_of(U), OWED_FILE))
 
 
 def catchup_done(U, rec):
@@ -1643,8 +1681,9 @@ def catchup_done(U, rec):
 
 # ---- retention --------------------------------------------------------------------------------------------------------
 def _linked_vids(U, R):
-    """The vids named by a link in U's directory or in R's parent (the pointer and any other link to a version)."""
-    out = set()
+    """The vids named by a link in U's directory or in R's parent (the pointer and any other link to a version; not the
+    temporary link of a switch killed before its rename, which never named what is served)."""
+    out, unmoved = set(), f'.{os.path.basename(os.path.normpath(U))}.pointer.'
     for d in {os.path.dirname(os.path.abspath(U)), os.path.dirname(R)}:
         try:
             names = os.listdir(d)
@@ -1652,7 +1691,7 @@ def _linked_vids(U, R):
             continue
         for n in names:
             p = os.path.join(d, n)
-            if os.path.islink(p):
+            if os.path.islink(p) and not n.startswith(unmoved):
                 real = os.path.realpath(p)
                 if real.startswith(R + os.sep):
                     out.add(os.path.relpath(real, R).split(os.sep)[0])

@@ -70,6 +70,7 @@ import json
 import os
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -1236,7 +1237,7 @@ def test_deep():
 def test_switch_to():
     """serve --tier deep --switch-to VERSION (lib/serve/deep.switch_to, steps/serve.switch_to)."""
     from exopipe.phase3 import cli
-    from exopipe.phase3.lib.serve import coalesce, deep, exclusion_gate, flow, sublst_build
+    from exopipe.phase3.lib.serve import coalesce, deep, exclusion_gate, flow, journals, sublst_build
     from exopipe.phase3.lib.serve import plan as planmod
     from exopipe.phase3.steps import serve as step
     d = f'{TMP}/switch_to'
@@ -1493,15 +1494,17 @@ def test_switch_to():
               (u.status, u.reason))
         real_cu = sublst_build.catch_up
 
-        def failing(*a, **k):
+        def failing(*a, **k):                              # (and a line written past the locks: only the old version has it)
+            write(f'{v2.run}/{J}', '{"line": "owed"}\n', mode='a')
             raise OSError('stand-in: the catch-up failed')
-        write(f'{U}/{J}', '{"line": "owed"}\n', mode='a')
+        write(f'{U}/{J}', '{"line": "before the switch"}\n', mode='a')
         with patch((sublst_build, 'catch_up', failing)):
             run = back(v1.vid)
         u, owed = run.units[-1], versions.owed_catchup(U)
-        check('a failed catch-up: the switch made, the catch-up OWED', u.status == 'refused' and 'OWED' in u.reason
-              and versions.served(U).vid == v1.vid and owed and owed['from_version'] == v2.vid
-              and '{"line": "owed"}' not in read(f'{U}/{J}'), (u.status, u.reason, owed))
+        check('a failed catch-up: the switch made, the catch-up OWED; what was posted before the switch is served', u.status
+              == 'refused' and 'OWED' in u.reason and versions.served(U).vid == v1.vid and owed
+              and owed['from_version'] == v2.vid and '{"line": "owed"}' not in read(f'{U}/{J}')
+              and read(f'{U}/{J}').count('{"line": "before the switch"}') == 1, (u.status, u.reason, owed))
         dry = '\n'.join(deep.describe_switch_to(plan, v3.vid))
 
         def refusing(*a, **k):
@@ -1517,6 +1520,18 @@ def test_switch_to():
               and f'first the owed journal catch-up of version {v2.vid} into {v1.vid}' in dry
               and versions.served(U).vid == v3.vid and versions.owed_catchup(U) is None
               and '{"line": "owed"}' in read(f'{U}/{J}'), ([(x.name, x.status, x.reason) for x in run.units], dry))
+        # the labels cannot be copied before the switch: refused, nothing switched, nothing owed
+        write(f'{U}/{J}', '{"line": "not copied"}\n', mode='a')
+        for what, exc in (('fails', OSError(28, 'stand-in: no space left')), ('refuses', Refusal('stand-in: placement'))):
+            def no_copy(*a, **k):
+                raise exc
+            with patch((journals, 'append_between', no_copy)):
+                run = back(v1.vid)
+            u = run.units[-1]
+            check(f'the copy of the labels before the switch {what}: refused, U unchanged, nothing owed', u.status == 'refused'
+                  and f'not switched: the labels of {v3.run} could not be copied into version {v1.vid}' in u.reason
+                  and 'stand-in' in u.reason and versions.served(U).vid == v3.vid and versions.owed_catchup(U) is None,
+                  (u.status, u.reason))
         # a version left whose catalogs cannot be read is what a switch back is for: named, not a refusal
         os.remove(f'{v3.run}/master_catalog.csv')
         run = back(v1.vid)
@@ -1528,6 +1543,215 @@ def test_switch_to():
         out = '\n'.join(deep.describe_switch_to(plan, v3.vid))
         check('a version that cannot be read for the comparison: named, no refusal', 'could not be compared (Refusal: ' in out
               and 'has no column cand_id' in out and f'would switch {U}' in out and 'WOULD REFUSE' not in out, out)
+
+
+def killed_at(points, sig, fn):
+    """fn() in a child process that gets the signal ``sig`` at a point: ``points(kill)`` returns the patch items (patch) that
+    call kill() there. Returns True when the child ended by it (SIGINT: as the KeyboardInterrupt it raises)."""
+    sys.stdout.flush()
+    pid = os.fork()
+    if pid == 0:
+        code = 98
+        try:
+            null = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(null, 1)
+            os.dup2(null, 2)
+            signal.signal(signal.SIGINT, signal.default_int_handler)
+
+            def kill():
+                os.kill(os.getpid(), sig)
+                time.sleep(30)                             # (the interrupt is raised here at once)
+            for item in points(kill):                      # one by one: a later one wraps the earlier (the child ends anyway)
+                setattr(*item())
+            fn()
+            code = 97
+        except KeyboardInterrupt:
+            code = 42
+        finally:
+            os._exit(code)
+    st = os.waitpid(pid, 0)[1]
+    return (os.WIFSIGNALED(st) and os.WTERMSIG(st) == sig) if sig == signal.SIGKILL else \
+        (os.WIFEXITED(st) and os.WEXITSTATUS(st) == 42)
+
+
+def at(mod, name, kill, after=False, only=lambda *a: True, do=None, nth=1):
+    """A patch item, made when it is applied: ``mod.name`` that calls ``do()`` and then kill() before (``after``: after) its
+    ``nth`` call for which ``only(*args)`` holds."""
+    def make():
+        real, left = getattr(mod, name), [nth]
+
+        def w(*a, **k):
+            left[0] -= bool(only(*a))
+            now = not left[0] and only(*a)
+            if now:
+                if do:
+                    do()
+                if not after and kill:
+                    kill()
+            got = real(*a, **k)
+            if now and after and kill:
+                kill()
+            return got
+        return mod, name, w
+    return make
+
+
+def test_killed_switch():
+    """No label is lost, and none is served twice, whatever moment a switch of the deep run is killed at (SIGKILL, SIGINT): what
+    was posted before the switch is served without a further command; a rerun or the next publish completes the rest first."""
+    from exopipe.phase3.core import placement
+    from exopipe.phase3.lib.serve import deep, flow, journals
+    page_j, conflicts = 'judgements_V/judgements.jsonl', 'judgements_V/merge_conflicts.jsonl'
+    rels = {'queue': 'judgements/queue_p3s3_V.txt', 'catalog': 'source_catalogs_V'}
+    page = types.SimpleNamespace(key='V', kind='single', stokes='V', extra_argv=lambda *a, **k: [],
+                                 at=lambda f, root=None: os.path.join(root, rels[f]) if f in rels else None)
+    ex = types.SimpleNamespace(is_excluded=lambda lst, band, date: False)
+
+    def world(name):
+        d = f'{TMP}/killed/{name}'
+        os.makedirs(f'{d}/real')
+        real, U = legacy_run(f'{d}/real/Run_P3SX'), f'{d}/served/Run_P3SX'
+        write(f'{real}/{page_j}', '{"line": 0}\n')
+        for f in ('master_catalog.csv', 'selected_all.csv'):
+            write(f'{real}/{f}', 'cand_id\nVD_0\n')
+        write(f'{real}/source_catalogs_V/23MHz_sources_survivors.csv', 'source_id\nJ1\n')
+        write(f'{real}/source_catalogs_I/README.txt', 'no Stokes I source in this stand-in\n')
+        write(f'{real}/{rels["queue"]}', 'J1_05h_2025-01-01_23MHz\n')
+        os.makedirs(os.path.dirname(U))
+        os.symlink(real, U)
+        plan = types.SimpleNamespace(U=U, U_src=U, run_name='Run_P3SX', parity=False, pages=[page], tier='deep', label='TEST',
+                                     log_path=f'{U}/incremental.log', family='deep', out=f'{d}/out', gates=[], retired=[])
+
+        def runs(fn, *a):
+            run = Run('serve', ['test'], f'{d}/rec', CFG, config_sections=None)
+            try:
+                fn(run, *a)
+            finally:
+                release_writers()
+            return run
+        pargs = types.SimpleNamespace(carry_from=None, no_hub=False, retire_plan=None)
+        w = types.SimpleNamespace(U=U, plan=plan, real=real, want={page_j: ['{"line": 0}']})
+        w.convert = lambda: runs(lambda run: deep.run(pargs, run, plan, ['convert']))
+        w.publish = lambda: runs(lambda run: deep.run(pargs, run, plan, [s for s in deep.STAGES if s not in deep.DEFAULT_OFF]))
+        w.back = lambda vid: runs(deep.switch_to, plan, vid)
+
+        def post(R, f, line):                              # a page's server, on the run R it serves
+            write(f'{R}/{f}', line + '\n', mode='a')
+            w.want.setdefault(f, []).append(line)
+        w.post = post
+        w.labels = lambda: {os.path.relpath(x, os.path.realpath(U)): read(x).splitlines() for x in
+                            [os.path.join(p, f) for p, _, fs in os.walk(os.path.realpath(U)) for f in fs
+                             if os.path.basename(p).startswith('judgements') and f.endswith('.jsonl')]}
+        return w
+
+    # the moments, in the order a switch passes them: (name, the pointer has moved, points(world, the served run) -> patch items)
+    def label(w, old):                                     # a first label on a page of the old version, at the switch
+        return at(versions, 'switch', None, do=lambda: write(f'{old}/judgements_S/judgements.jsonl', LATE + '\n', mode='a'))
+    moments = [
+        ('before the labels are copied', 0, lambda w, old, kill: [at(journals, 'append_between', kill)]),
+        ('while a label file is written', 0, lambda w, old, kill: [
+            at(placement, 'replace', kill, only=lambda tmp, dst, *a: dst.endswith('/judgements.jsonl'))]),
+        ('after the copy, before the switch', 0, lambda w, old, kill: [at(versions, 'switch', kill)]),
+        ('between the owed record and the pointer', 0, lambda w, old, kill: [
+            at(os, 'replace', kill, only=lambda a, b: b == w.U)]),
+        ('right after the pointer moved', 1, lambda w, old, kill: [
+            label(w, old), at(os, 'replace', kill, after=True, only=lambda a, b: b == w.U)]),
+        ('before the second copy', 1, lambda w, old, kill: [label(w, old), at(journals, 'append_between', kill, nth=2)]),
+        ('after the second copy', 1, lambda w, old, kill: [label(w, old), at(journals, 'append_between', kill, after=True, nth=2)]),
+        ('before the owed record is removed', 1, lambda w, old, kill: [label(w, old), at(versions, 'settled', kill)]),
+        ('after the owed record is removed', 1, lambda w, old, kill: [
+            label(w, old), at(versions, 'settled', kill, after=True)])]
+
+    def one(w, k, what, moved, points, sig, act, target, again):
+        """Label, kill ``act`` at the moment, label again, ``again()``; the labels each time against what was posted."""
+        global LATE
+        name = f'{act.__name__}, killed ({sig.name}) {what}'
+        old, before, LATE = os.path.realpath(w.U), versions.served(w.U), f'{{"line": "first, {k}"}}'
+        w.post(old, page_j, f'{{"line": "before {k}"}}')
+        w.post(old, conflicts, f'{{"conflict": "before {k}"}}')
+        during = f'{{"line": "during {k}"}}'                # (posted while the command runs, before its first copy)
+        ended = killed_at(lambda kill: points(w, old, kill) + [at(
+            journals, 'append_between', None, do=lambda: write(f'{old}/{page_j}', during + '\n', mode='a'))], sig, act)
+        w.want[page_j].append(during)
+        if moved:                                          # (it reached the switch: the late first label is on the old run)
+            w.want.setdefault('judgements_S/judgements.jsonl', []).append(LATE)
+        now = versions.served(w.U)
+        have = w.labels()
+        late = 'judgements_S/judgements.jsonl'
+        check(f'{name}: {"switched" if moved else "not switched"}, every label posted before is served without a further command',
+              ended and (now is not None and (before is None or now.vid != before.vid) if moved else
+                         (now and now.vid) == (before and before.vid))
+              and all(have.get(f) == v for f, v in w.want.items() if f != late)
+              and (target is None or not moved or now.vid == target), (ended, now and now.vid, have, w.want))
+        w.post(os.path.realpath(w.U), page_j, f'{{"line": "after {k}"}}')
+        if moved and what != 'after the owed record is removed':   # the page of the late label, on the version served now
+            w.post(os.path.realpath(w.U), late, f'{{"line": "first page, after {k}"}}')
+        elif moved:
+            check(f'{name}: the first label posted at the switch is served too', have.get(late) == w.want[late], have)
+        run = again()
+        v = versions.served(w.U)
+        check(f'{name}: the next command leaves every label served once, in the order posted, nothing owed; the version is its '
+              f'manifest', w.labels() == w.want and versions.owed_catchup(w.U) is None and versions.verify(v)[0]
+              and versions.verify(versions.Version(v.root, now.vid, v.name) if now else v)[0],
+              ([(x.name, x.status, (x.reason or '')[:300]) for x in run.units], w.labels(), w.want, versions.verify(v)))
+        return run
+
+    def build_index(u, R, publisher=False):
+        write(f'{R}/page_index/manifest.json', '{}')
+    with patch((flow, 'build_page_index', build_index), (deep, 'views_stage', lambda *a, **k: None),
+               (flow, '_index_current', lambda R: '' if os.path.isfile(f'{R}/page_index/manifest.json') else 'no index'),
+               (flow, 'test_stage', lambda *a, **k: None), (flow, 'start_stage', lambda *a: None),
+               (flow, 'hub_stage', lambda *a, **k: None), (flow, 'verify_stage', lambda *a: None),
+               (deep.exclusion_gate, 'fresh_exclusions', lambda tier=None: ex),
+               (CFG.paths, CFG.serve.RUN_ROOT_KEY['deep'], f'{TMP}/killed/deeproot')):
+        for lab in ('P3S5', 'TEST'):
+            os.makedirs(f'{scratch_root()}/Run_{lab}')
+        w = world('switch')
+        w.convert()
+        first = versions.served(w.U)
+        w.publish()
+        for k, (what, moved, points) in enumerate(moments):
+            for sig in (signal.SIGKILL, signal.SIGINT):
+                def switch_to():
+                    w.back(first.vid)
+                run = one(w, f'{k}{sig.name}', what, moved, points, sig, switch_to, first.vid, lambda: w.back(first.vid))
+                got = [(x.name[len('deep_Run_P3SX_'):], x.status) for x in run.units]
+                want = ([] if not moved or what == 'after the owed record is removed' else [('catchup', 'done')]) + [
+                    ('switch_to', 'refused' if moved else 'done')]
+                check(f'switch_to, killed ({sig.name}) {what}, run again: '
+                      + (f'the owed copy completed first, then "serves version X already"' if len(want) > 1 else
+                         'the version is served already' if moved else 'switched'), got == want
+                      and versions.served(w.U).vid == first.vid
+                      and (not moved or f'serves version {first.vid} already' in (run.units[-1].reason or '')),
+                      [(x.name, x.status, x.reason) for x in run.units])
+                w.publish()
+                check(f'switch_to, killed ({sig.name}) {what}: the next publish serves every label once',
+                      versions.served(w.U).vid != first.vid and w.labels() == w.want, (w.labels(), w.want))
+        for k, (what, moved, points) in enumerate(moments):
+            for sig in (signal.SIGKILL, signal.SIGINT):
+                def publish():
+                    w.publish()
+                n = len(versions.all_versions(w.U))
+                run = one(w, f'p{k}{sig.name}', what, moved, points, sig, publish, None, w.publish)
+                check(f'publish, killed ({sig.name}) {what}: the next publish {"completes the owed copy and " if moved else ""}'
+                      f'serves a new version', [x.name for x in run.units if x.name.endswith('_catchup')]
+                      == (['deep_Run_P3SX_catchup'] if moved and what != 'after the owed record is removed' else [])
+                      and run.units[-1].status == 'done' and len(versions.all_versions(w.U)) > n,
+                      [(x.name, x.status, x.reason) for x in run.units])
+        for k, (what, moved, points) in enumerate(moments):
+            if what == 'between the owed record and the pointer':
+                continue                                   # (the legacy run is moved by then: put back by hand)
+            for sig in (signal.SIGKILL, signal.SIGINT):
+                w = world(f'convert{k}{sig.name}')
+
+                def convert():
+                    w.convert()
+                run = one(w, f'c{k}{sig.name}', what, moved, points, sig, convert, None, w.convert)
+                check(f'convert, killed ({sig.name}) {what}, run again: converted', versions.served(w.U) is not None
+                      and os.path.isdir(versions.work_path(w.U)), [(x.name, x.status, x.reason) for x in run.units])
+
+
+LATE = ''
 
 
 def test_slot_held():
@@ -1808,6 +2032,7 @@ def main():
         test_g6c()
         test_deep()
         test_switch_to()
+        test_killed_switch()
         test_slot_held()
         test_cli_injected()
         test_aliases()
