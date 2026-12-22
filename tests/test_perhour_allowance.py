@@ -1156,6 +1156,72 @@ def test_the_deep_rebase_key():
             assert 'gate G3' in (refuses(DS.gate_g3, out, archive=False) or ''), other
 
 
+# the deep switch's commands (cli.PERHOUR_BACKFILLS), in run order, then the switch back and the new search of two cells
+SWITCH_FORMS = {
+    'serve:deep:convert': ['serve', '--tier', 'deep', '--run', 'P3S5', '--stages', 'convert'],
+    'catalog:deep:rejudge': ['catalog', '--tier', 'deep', '--run', 'P3S5', '--group-new-state'],
+    'forced:deep:rejudge': ['forced', '--tier', 'deep', '--run', 'P3S5'],
+    'catalog:deep:union': ['catalog', '--tier', 'deep', '--run', 'P3S5', '--from', 'union'],
+    'pages:deep:rebuild': ['pages', '--tier', 'deep', '--run', 'P3S5'],
+    'serve:deep:switch': ['serve', '--tier', 'deep', '--run', 'P3S5'],
+    'serve:deep:switch-to': ['serve', '--tier', 'deep', '--run', 'P3S5', '--switch-to', '20261222T120000Z'],
+    'search:deep:pulsar-cells': ['search', '--tier', 'deep', '--cells', '09h_32MHz,23h_32MHz', '--stokes', 'I', '--fresh']}
+
+
+def test_the_deep_switch_keys():
+    """cli.PERHOUR_BACKFILLS, the deep switch: each command has its own key and only as the whole command - with the free
+    arguments (--work, --dry-run, --resume, the workers and cores), never with a unit selection, --set, --config, --ruling-for,
+    another --out, stage list or run, --epochs, --parity or an injection. --switch-to counts by its presence, whichever version
+    it names, and never opens the plain switch's key. The new search of the two cells with an older pulsar record: those two
+    cells, Stokes I, --fresh, nothing wider or narrower. No key is a chain step's; one not entered opens no path."""
+    assert set(SWITCH_FORMS) <= set(CLI.PERHOUR_BACKFILLS) and not set(SWITCH_FORMS) & set(WANT_KEYS)
+    assert {k: v for k, v in CLI.BACKFILL_FIXED_ARGS.items() if k != 'pages:sublst:replace'} == {
+        k: CLI.DEEP_SWITCH_FIXED for k in SWITCH_FORMS}
+    assert CLI.BACKFILL_PRESENCE_ARGS == {'serve:deep:switch-to': ('switch_to',)}
+    for k, form in SWITCH_FORMS.items():
+        assert backfill_key_of(form) == k, (k, backfill_key_of(form))
+        assert key_of(form) is None, k                                                    # not a per-hour chain step
+        for extra in (['--work', '/x/w'], ['--dry-run'], ['--resume'], ['--cores', 'none', '--workers', '3']):
+            assert backfill_key_of(form + extra) == k, (k, extra)
+        for extra in (['--set', 'runner.POLL_S=5'], ['--config', '/x/c.yaml'], ['--ruling-for', 'serve.PAGES=x'],
+                      ['--out', '/x/y'], ['--epochs', ITEM], ['--parity', '--out', '/x/y'], ['--injected', '--out', '/x/y']):
+            assert backfill_key_of(form + extra) is None, (k, extra)
+        if form[0] != 'search':
+            for extra in (['--run', 'P3S4'], ['--fresh'], ['--stokes', 'I'], ['--stages', 'verify'], ['--lsts', '09h']):
+                if form[0] == 'forced' and extra[0] == '--lsts':
+                    extra = ['--cells', '09h_32MHz']                                      # forced has no --lsts
+                assert backfill_key_of(form + extra) is None, (k, extra)
+    serve, back = SWITCH_FORMS['serve:deep:switch'], SWITCH_FORMS['serve:deep:switch-to']
+    assert backfill_key_of(serve + ['--switch-to', '20261001T000000Z-adopted']) == 'serve:deep:switch-to'
+    for extra in (['--stages', 'publish'], ['--from', 'hub'], ['--until', 'publish'], ['--no-hub'], ['--port-offset', '1'],
+                  ['--retire-plan', '/x/p.csv']):
+        assert backfill_key_of(serve + extra) is None and backfill_key_of(back + extra) is None, extra
+    for a in (['catalog', '--tier', 'deep', '--run', 'P3S5'],                             # the grouping state not built new
+              ['catalog', '--tier', 'deep', '--run', 'P3S5', '--group-new-state', '--from', 'union'],
+              ['catalog', '--tier', 'deep', '--run', 'P3S5', '--from', 'conform'],
+              ['catalog', '--tier', 'deep', '--run', 'P3S5', '--group-new-state', '--omit-lst-dir', '09h=/x'],
+              ['forced', '--tier', 'deep', '--run', 'P3S5', '--stages', 'panels'],
+              ['pages', '--tier', 'deep', '--run', 'P3S5', '--sets', 'I'],
+              ['pages', '--tier', 'deep', '--run', 'P3S5', '--only-pages', 'x'],
+              ['serve', '--tier', 'sublst'], ['serve', '--tier', 'deep', '--run', 'P3S5', '--stages', 'convert,publish']):
+        assert backfill_key_of(a) is None, a
+    fresh = ['search', '--tier', 'deep', '--fresh']
+    for a in (fresh, fresh + ['--cells', '09h_32MHz,23h_32MHz'], fresh + ['--cells', '09h_32MHz', '--stokes', 'I'],
+              fresh + ['--cells', '09h_32MHz,23h_32MHz', '--stokes', 'V'], fresh + ['--cells', '09h_*,23h_*', '--stokes', 'I'],
+              fresh + ['--cells', '09h_32MHz,23h_32MHz,10h_32MHz', '--stokes', 'I'],
+              fresh + ['--cells', '09h_32MHz,23h_32MHz', '--stokes', 'I', '--lsts', '10h'],
+              ['search', '--tier', 'deep', '--cells', '09h_32MHz,23h_32MHz', '--stokes', 'I']):
+        assert backfill_key_of(a) is None, a
+    runs = ('/fast/gh/main/phase3/Run_P3S5', '/fast/gh/main/phase3/Run_P3S5.versions/work/Run_P3S5',
+            os.path.join(CFG.paths.TRANSIENTS_ROOT, 'Run_P3S5'), CFG.serve.TWO_PORT_DIR, CFG.paths.PHASE3_ARCHIVE_ROOT)
+    for k in SWITCH_FORMS:
+        if k in CFG.paths.PRODUCTION_WRITES_ALLOWED:
+            continue
+        with allowance(key=k, committed=True):
+            for p in runs:
+                assert not CFG.run_writes_allowed(p), (k, p)
+
+
 def test_the_install_lock_and_the_merge_log_under_ops():
     """The two other paths under paths.OPS_ROOT the per-hour steps reach: the deep install lock (admit) is only flocked
     when it exists and created only when the run may write it (an exact OPS file); the 10-minute cumulative build appends
@@ -1334,6 +1400,7 @@ TESTS = [test_the_key_names_exactly_the_chain_steps,
          test_the_deep_search_uses_production_roots_only_when_all_are_open, test_the_deep_search_keys_as_entered,
          test_the_deep_photometry_key,
          test_the_deep_rebase_key,
+         test_the_deep_switch_keys,
          test_the_install_lock_and_the_merge_log_under_ops,
          test_an_injected_run_refuses, test_parity_is_unchanged_and_children_follow_the_parent,
          test_the_ten_minute_size_rule_of_the_chain,

@@ -302,6 +302,23 @@ class paths(_Section):
     #                           (served through the pointer), /lustre/gh/main/phase3/serve (serve.TWO_PORT_DIR: the
     #                           two-port registry)
     #                                                                                                 enters after its check
+    #   the deep switch (cli.PERHOUR_BACKFILLS, whole commands, once; V = /fast/gh/main/phase3/Run_P3S5.versions, W as above)
+    #   'serve:deep:convert'    /data07/gh/phase3/transients (--out: _records/serve, the pointer Run_P3S5 and its temporary
+    #                           name), /fast/gh/main/phase3/Run_P3S5 (moved into W), V, its writer lock
+    #                           /fast/gh/main/phase3/.Run_P3S5.versions.writer.lock                  enters after its check
+    #   'catalog:deep:rejudge', 'forced:deep:rejudge', 'catalog:deep:union'
+    #                           W (--out) + its writer lock                                          enter after their check
+    #   'pages:deep:rebuild'    /data07/gh/phase3/transients (--out: _records/pages, the lease) + W + its writer lock
+    #                                                                                                 enters after its check
+    #   'serve:deep:switch'     /data07/gh/phase3/transients (--out: _records/serve, the pointer; review_hub), V (W, the
+    #                           sealed versions, the journals' store, the coalescing slot) + its writer lock,
+    #                           /lustre/gh/main/phase3/serve (serve.TWO_PORT_DIR)                     enters after its check
+    #   'serve:deep:switch-to'  /data07/gh/phase3/transients (--out, the pointer), V                  enters after its check
+    #   'search:deep:pulsar-cells'  the per-hour deep search's roots, the archive included (a new search replaces the frames
+    #                           of the cells' nights: gate G3). It MAY NOT ENTER before the frames it replaces are quarantined
+    #                           under a key too: lib/search/deep_step.stage_quarantine only plans while PRODUCTION_WRITES is
+    #                           False, so the archived frames would be replaced with no copy kept (archive.RECORDS_ROOT is
+    #                           then a root of it as well)
     #   10-minute tier
     #   'frames:sublst:epoch'   /lustre/gh/main/phase3/sublst (paths.SUBLST_ROOT: <LST>/<LST>_<night>/ stacks, arm-A residuals,
     #                           <LST>_x2/ wideband, the tree entry, _records/, _plans/) + OPS file
