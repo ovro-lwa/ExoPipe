@@ -104,8 +104,10 @@ def tier_rules_recomputed(path, **ctx):
     """Tier rules 3/4 and the 10-minute elevation floor recomputed with the in-place functions: every removed row satisfies
     its rule (and carries it), no kept row of master_catalog.csv satisfies any - tier rule 3 as tier_sublst.rule3 applies
     it: a refused cell the deep omission's pinned table keeps is not removed, and every row of master_catalog_deepsearch_
-    kept.csv is such a row and in master_catalog.csv (kept rows at their PEAK position when
-    fitted positions were added later). The floor at the FITTED positions (exopipe_ops 24d2b39): every row of
+    kept.csv is such a row, accounted for EXACTLY ONCE in master_catalog.csv or in one removal list of a rule the stage
+    applies after tier rule 3 (tier_sublst.RULE3_AFTER: tier rule 4, the elevation floor; a list not written counts as
+    empty), and never in master_catalog_deepsearch_refused.csv - the stage's own outputs, as written (kept rows at their
+    PEAK position when fitted positions were added later). The floor at the FITTED positions (exopipe_ops 24d2b39): every row of
     master_catalog_elevation_floor_fitted.csv lies below the floor at its fitted position, with that elevation written. The
     2024-12-28 ghost-track gate (exopipe_ops d1616d6): every row of master_catalog_ghost_removed.csv is of a GHOST_DATES night,
     within its gate radius and absent from master_catalog.csv beside it, and the gate run again on that master_catalog.csv
@@ -117,8 +119,9 @@ def tier_rules_recomputed(path, **ctx):
     base = os.path.basename(path)
     hdr, rows = _rows(path)
     floor = G.TENMIN_ELEV_FLOOR_DEG
-    from exopipe.phase3.lib.catalog.tier_sublst import RULE3_KEPT, keep_table, rule3   # tier rule 3 with the deep
-    kt = None                                                                           # omission's KEEP (one rule)
+    from exopipe.phase3.lib.catalog.tier_sublst import RULE3_AFTER, RULE3_KEPT, keep_table, rule3   # tier rule 3 with
+    kt = None                                                                                       # the deep omission's
+                                                                                                    # KEEP (one rule)
 
     def r3(r):
         nonlocal kt
@@ -130,12 +133,34 @@ def tier_rules_recomputed(path, **ctx):
                                    f'kept by the deep omission)' + (f' e.g. {bad[:3]}' if bad else '') + (
             f'; table {kt.ref()}' if kt else '')
     if base == RULE3_KEPT:
-        _h, beside = _rows(os.path.join(os.path.dirname(os.path.abspath(path)), 'master_catalog.csv'))
-        ids = {r['cand_id'] for r in beside}
-        bad = [r['cand_id'] for r in rows if r['cand_id'] not in ids or (lambda v: not (v[0] and v[1]))(r3(r))]
-        return not bad, len(rows), f'{len(rows)} of refused cells kept by the deep omission, {len(bad)} not refused, not ' \
-                                   f'kept or not in master_catalog.csv' + (f' e.g. {bad[:3]}' if bad else '') + (
-            f'; table {kt.ref()}' if kt else '')
+        import collections
+        d = os.path.dirname(os.path.abspath(path))
+        where = ('master_catalog.csv',) + tuple(RULE3_AFTER)          # a kept row is in exactly one of these
+        seen, absent = {}, []
+        for name in where + ('master_catalog_deepsearch_refused.csv',):
+            p = os.path.join(d, name)
+            if name != 'master_catalog.csv' and not os.path.exists(p):
+                absent.append(name)                                    # a rule's list not written: no row of it
+                seen[name] = collections.Counter()
+                continue
+            seen[name] = collections.Counter(r['cand_id'] for r in _rows(p)[1])
+        ids = [r['cand_id'] for r in rows]
+        per = {name: sum(seen[name][i] for i in ids) for name in where}
+        n_at = {i: sum(seen[name][i] for name in where) for i in ids}
+        none = [i for i in ids if n_at[i] == 0]
+        many = [i for i in ids if n_at[i] > 1]
+        refd = [i for i in ids if seen['master_catalog_deepsearch_refused.csv'][i]]
+        dup = [i for i, n in collections.Counter(ids).items() if n > 1]
+        notk = [r['cand_id'] for r in rows if (lambda v: not (v[0] and v[1]))(r3(r))]
+        bad = none + many + refd + dup + notk
+        return not bad, len(rows), (
+            f'{len(rows)} of refused cells kept by the deep omission: ' + ', '.join(f'{per[n]} in {n}' for n in where) +
+            f'; {len(none)} in none of them' + (f' e.g. {none[:3]}' if none else '') +
+            f', {len(many)} in two or more' + (f' e.g. {many[:3]}' if many else '') +
+            f', {len(refd)} also in master_catalog_deepsearch_refused.csv' + (f' e.g. {refd[:3]}' if refd else '') +
+            f', {len(dup)} listed twice in the kept record' + (f' e.g. {dup[:3]}' if dup else '') +
+            f', {len(notk)} not refused or not kept' + (f' e.g. {notk[:3]}' if notk else '') +
+            (f' (not written: {", ".join(absent)})' if absent else '') + (f'; table {kt.ref()}' if kt else ''))
     if base == 'master_catalog_fluxscale_refused.csv':
         bad = [r['cand_id'] for r in rows if not r.get('flux_scale_rule')
                or not TR.flux_scale_failed(r['lst'], r['date'][:10], r['band'])]

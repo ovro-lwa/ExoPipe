@@ -1227,6 +1227,41 @@ def test_tier_rule3_keep():
             bad = [CT.tier_rules_recomputed(f'{U}/{n}') for n in ('master_catalog_deepsearch_refused.csv', TS.RULE3_KEPT)]
             assert bad[0][0] is False and '1 not satisfying it' in bad[0][2] and "'V0'" in bad[0][2] \
                 and bad[1][0] is False and "'V1'" in bad[1][2], bad
+            # the kept record's accounting (13h staged build, 2026-12-22: 15 kept rows the elevation floor removed): every
+            # kept row once in master_catalog.csv or in one removal list of a rule after tier rule 3, never in the refused
+            # file - counts per list in the text
+            write_csv(f'{U}/master_catalog_deepsearch_refused.csv', hdr + ['deep_search_gate', 'deep_omission'],
+                      list(gone.values()))
+            write_csv(f'{U}/{TS.RULE3_KEPT}', hdr + ['deep_search_gate', 'deep_omission'], held)
+            fl = f'{U}/master_catalog_elevation_floor.csv'
+
+            def kept_case(master, floor):
+                write_csv(f'{U}/master_catalog.csv', hdr, [r for r in cat if r['cand_id'] in master])
+                if floor is None:
+                    if os.path.exists(fl):
+                        os.remove(fl)
+                else:
+                    write_csv(fl, hdr + ['window_elevation_deg'], [dict(r, window_elevation_deg='24.10') for r in cat
+                                                                    if r['cand_id'] in floor])
+                return CT.tier_rules_recomputed(f'{U}/{TS.RULE3_KEPT}')
+            r = kept_case(['V0', 'V3'], [])
+            assert r[0] is True and r[1] == 1 and '1 in master_catalog.csv, 0 in master_catalog_fluxscale_refused.csv, ' \
+                '0 in master_catalog_elevation_floor.csv; 0 in none of them, 0 in two or more, 0 also in' in r[2] \
+                and 'not written: master_catalog_fluxscale_refused.csv' in r[2], r
+            r = kept_case(['V3'], ['V0'])                          # removed by the elevation floor after tier rule 3: passes
+            assert r[0] is True and '0 in master_catalog.csv, 0 in master_catalog_fluxscale_refused.csv, 1 in ' \
+                'master_catalog_elevation_floor.csv; 0 in none of them' in r[2], r
+            r = kept_case(['V3'], None)                            # in no file: fails
+            assert r[0] is False and '1 in none of them e.g. [\'V0\']' in r[2] \
+                and 'not written: master_catalog_fluxscale_refused.csv, master_catalog_elevation_floor.csv' in r[2], r
+            r = kept_case(['V0', 'V3'], ['V0'])                    # in two files: fails
+            assert r[0] is False and '1 in master_catalog.csv' in r[2] and '1 in master_catalog_elevation_floor.csv' \
+                in r[2] and '1 in two or more e.g. [\'V0\']' in r[2] and '0 in none of them' in r[2], r
+            write_csv(f'{U}/master_catalog_deepsearch_refused.csv', hdr + ['deep_search_gate', 'deep_omission'],
+                      list(gone.values()) + [dict(held[0])])
+            r = kept_case(['V0', 'V3'], [])                        # kept AND in the refused file: fails
+            assert r[0] is False and '0 in none of them, 0 in two or more, 1 also in ' \
+                'master_catalog_deepsearch_refused.csv e.g. [\'V0\']' in r[2], r
 
 
 SERVED_SCRIPT = """import sys

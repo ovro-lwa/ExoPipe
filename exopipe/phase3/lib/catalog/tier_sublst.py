@@ -1193,6 +1193,9 @@ def _imp(root, name):
 
 
 RULE3_KEPT = 'master_catalog_deepsearch_kept.csv'      # tier rule 3's rows of refused cells the deep omission keeps
+# the removal lists of the rules the tier-rules stage applies AFTER tier rule 3 (tier rule 4, the elevation floor): a row
+# tier rule 3 kept can be removed by either, so a kept row is accounted for in master_catalog.csv OR in one of these
+RULE3_AFTER = ('master_catalog_fluxscale_refused.csv', 'master_catalog_elevation_floor.csv')
 
 
 def keep_table():
