@@ -1015,8 +1015,13 @@ def test_committed():
     assert {k: tuple(v) for k, v in cnt.items()} == ITEM_COUNTS, cnt
     for item, keys in (('1', ITEM_1), ('2', NOT_REDETECTED), ('3', ITEM_3), ('4', ITEM_4)):
         assert {cau[('SLSTB', k)][0] for k in keys} == {item}, (item, [k for k in keys if cau[('SLSTB', k)][0] != item])
-    assert set(TR.causes_checked(SR.approvals(SR.entries(), TR.LABEL), chk, {k: v for (_r, k), v in cau.items()})) \
-        == set(SR.approvals(SR.entries(), TR.LABEL))
+    # the run labels are checked against a root that holds exactly the two runs the committed entries may name
+    d = fresh('committed_roots')
+    for lab in ('P3S5', TR.LABEL):
+        os.makedirs(f'{d}/Run_{lab}')
+    with patch((SR, 'deep_root', lambda: d)):
+        apr = SR.approvals(SR.entries(), TR.LABEL)
+    assert set(TR.causes_checked(apr, chk, {k: v for (_r, k), v in cau.items()})) == set(apr)
     byrule = {e[1] for rel in TENMIN_FILES for e in SR.file_entries(((rel, files[rel]),))}
     assert not byrule & {k for _r, k in cau}, byrule & {k for _r, k in cau}
     # the rows the new search's own horizon mask hid are elevation rows (2026-12-22, the refactor chat's check)
