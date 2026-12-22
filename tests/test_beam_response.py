@@ -395,6 +395,33 @@ def test_small_functions():
     assert np.isnan(br.average_nights(v[:1])['error_nights']).all()
 
 
+def test_differences_and_hour_pairs_on_values_made_by_hand():
+    # two 6-minute bins of 36 and 18 snapshots in one elevation bin
+    items = [(np.full((2, 3), x), np.full((2, 3), e), np.full((2, 3), n), el, 90.0) for x, e, n, el in ((1.0, 0.1, 36, 41.0), (4.0, 0.2, 18, 43.0))]
+    v = br._weighted(items)
+    assert np.allclose(v.x, 2.0) and np.allclose(v.e, np.hypot(3.6, 3.6) / 54) and v.el == 42.0 and np.isclose(v.az, 90.0)
+    # a difference: zero at the median of the core (the first three antennas), errors in quadrature, the place of the first
+    a = br.Value(np.array([[5.0, 6.0, 8.0, 1.0]] * 2), np.full((2, 4), 3.0), 50.0, 100.0)
+    b = br.Value(np.array([[1.0, 1.0, 1.0, 1.0]] * 2), np.full((2, 4), 4.0), 20.0, 200.0)
+    v = br._difference(a, b, np.array([True, True, True, False]))
+    assert np.allclose(v.x, [[-1.0, 0.0, 2.0, -5.0]] * 2) and np.allclose(v.e, 5.0) and (v.el, v.az) == (50.0, 100.0)
+    # the hour before 00h is 23h, but only where it came just before: in a UTC date that starts within LST 00h, 23h is its last hour
+    comp = br.comparability({'bp_table': '/synthetic/cal1.B.flagged', 'sky_model': '/synthetic/sources.json', 'peel': PEEL})
+
+    def band_hour(lst, start, el):
+        return {'core_antennas': np.ones(4, bool), 'date': '2024-12-21', 'lst': lst, 'band': '55MHz', 'comparability': comp,
+                'source_names': ['Cas A'], 'hour_response': np.zeros((1, 2, 4)), 'hour_error': np.ones((1, 2, 4)), 'hour_elevation_deg': [el],
+                'elevation_deg': np.array([[el]]), 'azimuth_deg': np.array([[90.0]]), 'response': np.zeros((1, 2, 4, 1)),
+                'response_error': np.ones((1, 2, 4, 1)), 'n_snapshots': np.full((1, 2, 4, 1), 36),
+                'time_range_mjd_seconds': np.array([start, start + 3580.0])}
+    for starts, pairs in (((0.0, 3590.0), {('00h', '23h', 46.0, 41.0)}), ((23 * 3590.0, 0.0), set())):
+        found, skipped, reference = br.collect([band_hour('23h', starts[0], 41.0), band_hour('00h', starts[1], 46.0)],
+                                               {br.settings_key(comp): 1})
+        assert {k[1][5:7] + (v.el, v.az) for k, n in found.items() if k[0] == 'hour_difference' for v in n.values()} == pairs and not skipped
+        # both elevation bins are held by one night: the higher one is the reference
+        assert reference == {(1, 'Cas A'): ('rising', 45.0)}
+
+
 # =================================================================================================================================
 # nights together
 # =================================================================================================================================
@@ -422,6 +449,8 @@ def test_differences_over_nights_recover_the_response_and_their_errors_cover_it(
     for kind, match, a, b in cases:
         i = rows_of(z, kind, **match)
         assert len(i) == 1 and z[f'{kind}__nights'][i[0]] == '2024-12-21 2024-12-22 2024-12-23', (kind, match, i)
+        el = [np.median(br.azimuth_elevation(n, times(h, '2024-12-22'))[1]) for h, n in (a, b)]
+        assert np.allclose([z[f'{kind}__{q}'][i[0]] for q in ('elevation_deg', 'elevation_2_deg')], el, atol=0.1), (kind, el)
         want = expected(truth, a, b)
         diff = z[f'{kind}__value'][i[0]] - want
         assert np.isnan(diff[:, ~UP]).all() and (z[f'{kind}__n_nights'][i[0]][:, UP] == 3).all()
@@ -457,6 +486,8 @@ def test_differences_over_nights_recover_the_response_and_their_errors_cover_it(
     # the summary table: the scatter between two nights, from the arrays and from the simulated changes
     r = [x for x in table if x['kind'] == 'source_difference' and x['lst'] == '03h' and x['antennas'] == 'core' and x['feed'] == 'X']
     assert len(r) == 1 and r[0]['n_nights'] == '3' and r[0]['n_night_pairs'] == '3' and int(r[0]['n_antennas']) == (CORE & UP).sum()
+    far = np.hypot(*(ENU[:, :2] - np.median(ENU[:, :2], axis=0)).T) >= 300.0
+    assert {int(x['n_antennas']) for x in table if x['antennas'] == 'outer' and x['kind'] == 'source_difference'} == {(far & UP).sum()}
     assert 0.008 < float(r[0]['repeatability']) < 0.016, r[0]['repeatability']      # 0.5 % x sqrt(2 nights x 2 sources) and noise
     assert float(r[0]['repeatability_expected_from_errors_within']) < 0.6 * float(r[0]['repeatability'])
     x = z['source_difference__value'][rows_of(z, 'source_difference', lst='03h')[0]][0, CORE]
