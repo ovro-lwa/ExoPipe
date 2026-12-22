@@ -1026,7 +1026,9 @@ def transient_list_rows(path, **ctx):
     """ops/p3s2_transient_list.py:26-101 (M15, ops 0c1580c) on content: the header's per-tier counts equal the rows; one row
     per (tier, Stokes, source_id) over the eight tier catalogues only; V rows before I rows, each by |best_snr|
     descending; every page link uses its tier's port and identity_id else source_id; the _latest symlink beside it
-    resolves to the newest list."""
+    resolves to the newest list. Under the one multiples rule a row of a multiples fork tier is refused: no fork runs, and its
+    link names a page the deep publish retires (lib/serve/retired.py)."""
+    from exopipe.phase3.lib.serve import retired
     cfg = _cfg()
     with open(path, newline='') as f:
         text = f.read().splitlines()
@@ -1063,6 +1065,10 @@ def transient_list_rows(path, **ctx):
                f"{(r.get('identity_id') or '').strip() or r['source_id']}"
         if r.get('page') != want:
             msgs.append(f"{r['source_id']}: page {r.get('page')} != {want}")
+    fork = [r['source_id'] for r in rows if '_f' in r['tier']] if retired.applies() else []
+    if fork:
+        msgs.append(f'{len(fork)} rows of the multiples fork, which the one multiples rule does not run: their links name the '
+                    f'retired pages p8772 / p8773, e.g. {fork[0]}')
     if not cnt:
         msgs.append('no per-tier count line in the header')
     elif cnt != got:

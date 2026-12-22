@@ -14,9 +14,12 @@ Argv per page family reproduces the launchers exactly (orders included); a revie
 '--port' (register.page_entry), as the production entries do:
   deep review single  p3s3_serve_stokes.sh:79      --run --queue --labels-dir --catalog-dir --port --title
                       --mchain-queue --mchain-catalog-dir (the multiples chain, Gregg 2026-10-27: exopipe_ops 4c42f91;
-                      the two-port registry entries p8766/p8768 - no launcher passes them)
+                      the two-port registry entries p8766/p8768 - no launcher passes them); where the multiples pages are
+                      retired (lib/serve/retired.applies) without --mchain-catalog-dir: every multiple is in the page's own
+                      catalog
   deep review multi   p3s3_serve_multiples.sh:152  --run --queue --labels-dir --catalog-dir --port --title (the title of the
-                      served entries p8772/p8773 since 2026-10-31; the launcher's per-port server has none, divergence D2)
+                      served entries p8772/p8773 since 2026-10-31; the launcher's per-port server has none, divergence D2);
+                      not in a plan that retires them (Plan.retired)
   sub-LST review      sublst_serve.sh:140 / sublst_cumulative.sh:139-140  ... --port [--loc-offsets] --title
                       [--mchain-queue] (singles: the two-port registry entries p8787/p8788, which sublst_register_pages.py
                       re-registers as they are)
@@ -35,7 +38,7 @@ import os
 import re
 
 from exopipe.phase3.core.record import Refusal
-from exopipe.phase3.lib.serve import scripts
+from exopipe.phase3.lib.serve import retired, scripts
 
 SERVER_DEFAULT_FP_REASON = 'bilobe'      # classify_transients.py:2438 (the in-place server's own default)
 # the order of the key=value arguments each launcher passes to build_review_hub.py --set (the registry entry's key order)
@@ -168,6 +171,7 @@ class Plan:
         self.title_from = {}     # page key -> the run directory its title and hub words are read from when that is not the
                                  # directory it is served from: a staged build before its swap (lib/serve/forced_tier)
         self.forced_view = None  # the transient-search view the forced pages are paired with (forced.paired_view; the switch)
+        self.retired = []        # the deep pages this serve retires (serve.DEEP_RETIRED_PAGES; lib/serve/retired.applies)
 
     def refuse_later(self, gate, msg):
         self.gates.append((gate, msg))
@@ -424,9 +428,20 @@ def make(args, out):
 
     # ---- pages ----------------------------------------------------------------------------------------------------
     p.all_pages = [Page(p, k, S.PAGES[(t, k)]) for (t, k) in S.PAGES if t == p.tier]
+    if p.tier == 'deep' and p.family == 'review' and not restart_like and retired.applies(p.parity):
+        p.retired = [pg for pg in p.all_pages if pg.key in S.DEEP_RETIRED_PAGES]
+        p.all_pages = [pg for pg in p.all_pages if pg.key not in S.DEEP_RETIRED_PAGES]
+        for pg in p.all_pages:
+            if pg.key in S.DEEP_RETIRED_PAGES.values():
+                pg.c.pop('mchain_catalog', None)        # every multiple is in the page's own catalog (retired.chain_queue)
     fam = [pg for pg in p.all_pages if pg.family == p.family]
     keys = [pg.key for pg in fam]
     want = [x.strip() for x in (getattr(args, 'pages', None) or '').split(',') if x.strip()]
+    gone = [w for w in want if w in [pg.key for pg in p.retired]]
+    if gone:
+        raise Refusal(f'--pages {",".join(gone)}: retired under the one multiples rule (serve.DEEP_RETIRED_PAGES, Gregg '
+                      f'2026-10-27) - its sources are on page '
+                      f'{", ".join(sorted({S.DEEP_RETIRED_PAGES[w] for w in gone}))}, as its multiples chain')
     bad = [w for w in want if w not in keys]
     if bad:
         raise Refusal(f'--pages {",".join(bad)}: not a page of tier {p.tier} family {p.family} (pages: {", ".join(keys)})')

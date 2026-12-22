@@ -36,8 +36,8 @@ multiples fork, a multiples view, with their members and page indexes) against a
 9. round 3 of the review: an approval whose run label names no deep run under the deep served-run root refuses at every
    switch (R3-5); a kept source with no member in the new version is lost (R3-6); the read-only views create no
    directory (R3-3); a view directory whose real path lies outside the snapshot run is neither written nor pruned
-   (R3-4); an empty later fork file of a name removes the earlier one's rows (R3-7); under MULTIPLES_RULE 'one-rule'
-   the views stage refuses a deep publish before writing, the served multiples chain never carried over (R3-2);
+   (R3-4); an empty later fork file of a name removes the earlier one's rows (R3-7); without a fork raw queue each
+   multiples page is refused, G3 (R3-2; the one rule's retirement of those pages: tests/test_retired_multiples.py);
 10. round 4 of the review: every test - run by main() as a script, or collected one by one under pytest - sees the
    scratch deep served-run root (make_world: main() and the module fixture _world), and a test that makes runs in the
    root refuses before any write unless the root lies under TMP (scratch_root; M1: pytest ran test_unknown_run_label
@@ -86,13 +86,18 @@ def make_world():
     fresh, the deep served-run root (paths[serve.RUN_ROOT_KEY['deep']]) redirected to TMP/deeproot holding the RUNS
     (R3-5: an approval naming no run there refuses). Returns the function that restores the root and removes TMP.
     Review of #278 round 4, M1: the redirect lived in main() alone, so pytest ran each collected test against the
-    production root and test_unknown_run_label made Run_P3SV.versions and Run_P3SL in /data07/gh/phase3/transients."""
+    production root and test_unknown_run_label made Run_P3SV.versions and Run_P3SL in /data07/gh/phase3/transients.
+    The world's multiples rule is the fork's ('production'): these tests compare the fork sets and the multiples views as any
+    catalog; what the configured rule 'one-rule' does to them is tests/test_retired_multiples.py's."""
     from exopipe.phase3.config import CFG
     key = CFG.serve.RUN_ROOT_KEY['deep']
     was = getattr(CFG.paths, key)
+    rule = CFG.catalog_grouping.MULTIPLES_RULE
+    CFG.catalog_grouping.MULTIPLES_RULE = 'production'
 
     def restore():
         setattr(CFG.paths, key, was)
+        CFG.catalog_grouping.MULTIPLES_RULE = rule
         shutil.rmtree(TMP, ignore_errors=True)
     shutil.rmtree(TMP, ignore_errors=True)
     os.makedirs(TMP)
@@ -1235,11 +1240,10 @@ def test_views_stage_prunes_in_a_snapshot():
              (views, 'deep_multi_view', view), (common, 'has_j_line', lambda p: True),
              (scripts, 'run', lambda *a, **k: types.SimpleNamespace(ok=True, tail=[], reason=None)),
              (queues, 'deep_multi_queue', lambda U, ST: (f'{U}/q.txt', set(), []))]
-    stubs.append((CFG.catalog_grouping, 'MULTIPLES_RULE', 'production'))     # one-rule refuses first (R3-2)
     old = [(o, k, getattr(o, k)) for o, k, _ in stubs]
     for o, k, v in stubs:
         setattr(o, k, v)
-    plan = types.SimpleNamespace(U=U, U_src=U, parity=False, label='T', log_path=f'{U}/log', run_name='Run_T',
+    plan = types.SimpleNamespace(U=U, U_src=U, parity=False, label='T', log_path=f'{U}/log', run_name='Run_T', retired=[],
                                  pages=[types.SimpleNamespace(kind='single', stokes='V', key='V'),
                                         types.SimpleNamespace(kind='multi', stokes='I', key='I_multi')])
     try:
@@ -1253,14 +1257,10 @@ def test_views_stage_prunes_in_a_snapshot():
         ('V', 'single', True), ('I', 'multi', True), ('V', 'single', False), ('I', 'multi', False)], got)
 
 
-def test_views_stage_one_rule():
-    """R3-2: under catalog_grouping.MULTIPLES_RULE 'one-rule' the catalog pass skips the multiples fork (its products
-    and raw queues moved aside); the snapshot - the work directory, cloned from the served version - still holds the
-    served multiples views and queues. The views stage REFUSES the deep publish before it writes anything, naming the
-    pending decision, so the served multiples chain is never carried over silently; the dry form says so. A parity
-    mirror and MULTIPLES_RULE 'production' are not refused by it (the G3 page refusal as before)."""
-    import io
-    import hashlib
+def test_views_stage_without_a_fork():
+    """MULTIPLES_RULE 'production' without a fork raw queue: each multiples page is refused (G3) as before; a parity mirror
+    (production's products, in place) likewise, under the one rule too. What a publish does under the one rule:
+    tests/test_retired_multiples.py."""
     import types
     from exopipe.phase3.config import CFG
     from exopipe.phase3.core.record import Run
@@ -1270,65 +1270,36 @@ def test_views_stage_one_rule():
         write(f'{U}/views/source_catalogs_{ST}_multi/23MHz_sources_survivors.csv',
               'source_id,band,review_dir\nJ9,23MHz,x\n')
         write(f'{U}/judgements/queue_p3s3_{ST}_multi.txt', f'# queue_name: {ST}_multi\nJ9_05h_2025-01-01_23MHz\n')
-    files = lambda: {os.path.relpath(os.path.join(dp, f), U): hashlib.md5(open(os.path.join(dp, f), 'rb').read())
-                     .hexdigest() for dp, _, fs in os.walk(U) for f in fs}
-    f0 = files()
-    calls = []
-    stubs = [(flow, 'excl_note', lambda u, tier=None: calls.append('excl')),
-             (views, 'deep_merge_current', lambda U: calls.append('merge') or (True, 'current')),
-             (register, 'set_hold', lambda U, text: calls.append('hold') or ('hold', True)),
-             (mirror, 'build', lambda src, dst: calls.append('mirror') or {'copied': [], 'linked': 0}),
-             (scripts, 'run', lambda *a, **k: calls.append('script') or types.SimpleNamespace(ok=True, tail=[],
-                                                                                              reason=None))]
+    stubs = [(flow, 'excl_note', lambda u, tier=None: None),
+             (views, 'deep_merge_current', lambda U: (True, 'current')),
+             (register, 'set_hold', lambda U, text: ('hold', True)),
+             (mirror, 'build', lambda src, dst: {'copied': [], 'linked': 0}),
+             (scripts, 'run', lambda *a, **k: types.SimpleNamespace(ok=True, tail=[], reason=None))]
     old = [(o, k, getattr(o, k)) for o, k, _ in stubs] + [(CFG.catalog_grouping, 'MULTIPLES_RULE',
                                                            CFG.catalog_grouping.MULTIPLES_RULE)]
     for o, k, v in stubs:
         setattr(o, k, v)
     pages = [types.SimpleNamespace(kind='multi', stokes=S, key=f'{S}_multi', family='review') for S in ('V', 'I')]
-    plan = types.SimpleNamespace(U=U, U_src=U, parity=False, label='T', log_path=f'{TMP}/or/log', run_name='Run_T',
-                                 pages=pages)
     res = {}
     try:
-        for rule, parity in (('one-rule', False), ('one-rule', True), ('production', False)):
+        for rule, parity in (('one-rule', True), ('production', False)):
             CFG.catalog_grouping.MULTIPLES_RULE = rule
-            del calls[:]
             state = {'refused': {}}
-            p = types.SimpleNamespace(**dict(vars(plan), parity=parity))
+            p = types.SimpleNamespace(U=U, U_src=U, parity=parity, label='T', log_path=f'{TMP}/or/log', run_name='Run_T',
+                                      pages=pages, retired=[])
             u = deep.views_stage(Run('serve', ['test'], f'{TMP}/or/rec_{rule}_{parity}', CFG, config_sections=None),
                                  p, state, marker=parity)
-            res[(rule, parity)] = (u.status, u.reason or '', dict(state['refused']), list(calls), files() == f0)
-        CFG.catalog_grouping.MULTIPLES_RULE = 'one-rule'
-        buf, buf_convert = io.StringIO(), io.StringIO()
-        for stages, b in ((['views', 'test', 'start'], buf), (['convert'], buf_convert)):
-            with contextlib.redirect_stdout(b):
-                try:
-                    deep.describe(types.SimpleNamespace(**dict(vars(plan), pages=[])), stages,
-                                  types.SimpleNamespace(carry_from=None))
-                except Exception as e:              # noqa: BLE001 - its later reads need a world; the line is read
-                    b.write(f'describe raised {type(e).__name__}: {e}')
+            res[(rule, parity)] = (u.status, u.reason or '', dict(state['refused']),
+                                   os.path.isdir(f'{U}/views/source_catalogs_V_multi'))
     finally:
         for o, k, v in old:
             setattr(o, k, v)
-    st, why, refused, called, same = res[('one-rule', False)]
-    check('R3-2: one-rule, a publish whose fork was skipped: the views stage REFUSES before it writes or runs '
-          'anything, naming the pending decision; the snapshot unchanged',
-          st == 'refused' and deep.MULTIPLES_PENDING in why
-          and deep.MULTIPLES_PENDING == ('the deep multiples pages (fork sets, multiples views, multiples chain of the '
-                                         'main pages) have no design-B replacement - decision pending with Gregg')
-          and 'not published' in why and called == [] and refused == {} and same, res[('one-rule', False)])
-    check('R3-2: a parity mirror (production\'s products, in place) is not refused by the rule',
-          res[('one-rule', True)][0] != 'refused' and deep.MULTIPLES_PENDING not in res[('one-rule', True)][1],
-          res[('one-rule', True)])
-    st, why, refused, called, _same = res[('production', False)]
-    check('R3-2: MULTIPLES_RULE production: not refused by it - without a fork raw queue each multiples page is '
-          'refused (G3) as before', st != 'refused' and set(refused) == {'V_multi', 'I_multi'}
-          and all('G3 deep multiples need the fork' in v for v in refused.values()), res[('production', False)])
-    check('R3-2: the dry form says WOULD REFUSE (before any stage: S2, round 4), naming the pending decision',
-          '  WOULD REFUSE (before any stage): catalog_grouping.MULTIPLES_RULE \'one-rule\'' in buf.getvalue()
-          and deep.MULTIPLES_PENDING in buf.getvalue(), buf.getvalue()[-1500:])
-    check('S2 (round 4): the dry form of a convert alone under one-rule says no WOULD REFUSE of the rule',
-          'MULTIPLES_RULE' not in buf_convert.getvalue() and 'pages merge' in buf_convert.getvalue(),
-          buf_convert.getvalue()[-800:])
+    for key, what in ((('one-rule', True), 'a parity mirror under the one rule'),
+                      (('production', False), 'MULTIPLES_RULE production')):
+        st, why, refused, there = res[key]
+        check(f'R3-2: {what}: without a fork raw queue each multiples page is refused (G3) as before, its view kept',
+              st != 'refused' and set(refused) == {'V_multi', 'I_multi'} and there
+              and all('G3 deep multiples need the fork' in v for v in refused.values()), res[key])
 
 
 RULING_EL = 'R-TEST-ELEVATION-20261219'     # a reason-checked ruling of the tests: {RULING_EL: 'elevation'}
@@ -1686,21 +1657,23 @@ def test_config():
 
 
 def real(judged):
-    """BY HAND (--real <judged>), read-only on production: the config's entries against Run_P3S5 as served. ``judged``:
-    the output of the deep conform check over the published attempts, its master_catalog.csv (the rows it keeps) and
-    conform_judged_again.csv. Two new versions are written under TMP from the served one: (a) without the served rows that
-    are lost and approved, and the sources every served member of which is among them (a fork or multiples source
-    that also shows a 5 to 7 sigma detection of the fork, FI5_*, stays with it) - the gate refuses for the detections the
-    served catalog had removed before alone, and passes where the retired multiples pages' check has judged them (its mark), no stale key, each cause the check's own;
-    (b) without every lost served row - the gate refuses, and the rows and sources it calls not approved are exactly the
-    lost ones that have no entry, with the detections that only those sources showed; no approval fails its cause."""
+    """BY HAND (--real <judged>), read-only on production: the config's entries against Run_P3S5 as served, under the
+    configured multiples rule 'one-rule'. ``judged``: the output of the deep conform check over the published attempts, its
+    master_catalog.csv (the rows it keeps) and conform_judged_again.csv. Two new versions are written under TMP from the
+    served one, as the publish leaves them: no catalog, view or raw queue of the multiples fork, the main catalogs and their
+    queues without the rows lost and the sources that lose every detection, an empty multiples chain; its sources are NOT
+    grouped again, so far more of the former multiples chain is refused than a real publish would lose. (a) takes the lost
+    rows that have an entry, (b) every lost row. The gate refuses both; the rows, sources and queue entries it calls not approved
+    are exactly those that counted() finds without lib/serve/retired.py; no key is stale and no approval fails its cause."""
     import collections
     import csv
-    S, label = os.path.realpath(os.path.join(SR.deep_root(), 'Run_P3S5')), 'P3S5'
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.lib.serve import retired as RT
+    S, label, floor = os.path.realpath(os.path.join(SR.deep_root(), 'Run_P3S5')), 'P3S5', CFG.serve.DEEP_RETIRED_SNR_FLOOR
     ent = SR.entries()
     approved = SR.approvals(ent, label)
     st = SR.served_state(S, S)
-    was = st['rows']['master_catalog.csv']
+    was, src, qs = st['rows']['master_catalog.csv'], st['sources'], st['queues']
     with open(f'{judged}/master_catalog.csv', newline='') as f:
         kept = {r['cand_id'] for r in csv.DictReader(f)}
     lost = {c for name in SR.ROW_FILES for c in st['rows'][name]} - kept
@@ -1712,15 +1685,16 @@ def real(judged):
             w.writerow(cols)
             w.writerows(rows)
 
-    def version(name, gone, fi5_stay=False):
+    def version(name, gone):
         W = f'{TMP}/real/{name}'
         for fn in SR.ROW_FILES:
             table(f'{W}/{fn}', ['cand_id'], [[c] for c in sorted(st['rows'][fn] - gone)])
         shutil.copy(f'{judged}/{SR.REASON_REPORT}', f'{W}/{SR.REASON_REPORT}')
         sub, surv, mem, dropped = {c: d for c, d, _ in SR.SOURCE_DIRS}, collections.defaultdict(list), {}, set()
-        for (cat, band, sid), s in st['sources'].items():
-            served = s['members'] & was
-            if served and served <= gone and not (fi5_stay and any(m.startswith('FI5_') for m in s['members'])):
+        for (cat, band, sid), s in src.items():
+            if cat in RT.CATALOGS:
+                continue
+            if s['members'] and s['members'] <= gone:
                 dropped.add((cat, band, sid))
                 continue
             surv[(cat, band)].append([sid, s['identity'], ''])
@@ -1730,58 +1704,68 @@ def real(judged):
             table(f'{W}/{sub[cat]}/{band}{SR.MEMBERS}', ['source_id', 'cand_id'], mem.get((cat, band), []))
         os.makedirs(f'{W}/{SR.QUEUE_DIR}', exist_ok=True)
         for q, cat in SR.QUEUES:
-            if q in st['queues']:
+            if q in qs:
                 with open(f'{W}/{SR.QUEUE_DIR}/{q}', 'w') as f:
-                    f.writelines(p + '\n' for (j, band), ps in st['queues'][q].items() if (cat, band, j) not in dropped
-                                 for p in ps)
+                    f.writelines(p + '\n' for (j, band), ps in qs[q].items()
+                                 if cat not in RT.CATALOGS and (cat, band, j) not in dropped for p in ps)
         return W, dropped
-    ok_rows = lost & set(approved)
-    W, dropped = version('approved', ok_rows, fi5_stay=True)
-    g = SR.gate(S, S, ent, label)
-    before = {m for k in dropped for m in st['sources'][k]['members']} & st['removed'] - was
-    try:
-        why = g(W)[1]
-        named = None
-    except Refusal as e:
-        why = str(e)
-        named = {ln.split()[1] for ln in why.split('\n') if ln.startswith('  row ') and ' NOT APPROVED' in ln}
-    check('real, (a) without the check of the retired multiples pages: refused for exactly the detections of those sources '
-          'that the served catalog had removed before', before and named == before
-          and f'NOT approved: {len(before)} rows, 0 sources, 0 queue entries' in why and 'STALE OR' not in why, (len(before), why[:1000]))
-    try:
-        with pages_judged():
-            detail, why = g(W)[1], None
-    except Refusal as e:
-        detail, why = None, str(e)
-    print('(a)', len(before), 'detections removed before;', detail or why[:3000])
-    un = sorted({SR.source_key(*k) for k in dropped} - set(approved))
-    check('real, (a): the approved losses alone pass the gate: no stale key, each removal by its recorded cause, each source '
-          'and queue entry they take named by an entry', why is None and not un, (un[:10], why and why[:1000]))
-    mine = {e[1] for e in ent if e[2] in [r for r, x in SR.reason_checked().items() if x == SR.PER_ENTRY]}
-    unused = sorted(mine & {ln.split()[2] for ln in g.lines if ln.startswith('  note: approval ')})
-    check('real, (a): every entry with a cause of its own names a loss (none unused)', mine and not unused, unused[:10])
-    W, dropped = version('all', lost)
-    try:
-        with pages_judged():
-            why = SR.gate(S, S, ent, label)(W)[1]
-        check('real, (b): every lost row: refused', lost == ok_rows, why)
-    except Refusal as e:
-        lines = str(e).split('\n')
-        rows = {ln.split()[1] for ln in lines if ln.startswith('  row ') and 'NOT APPROVED' in ln}
-        srcs = {ln.split()[1] for ln in lines if ln.startswith('  source ') and 'NOT APPROVED' in ln}
-        want = {SR.source_key(*k) for k in dropped} - set(approved)
-        only = {m for k in dropped for m in st['sources'][k]['members']} - was - st['removed'] - set(approved)
-        print('(b)', lines[1])
-        print('(b) not approved: rows', dict(collections.Counter(c[0] for c in rows)), 'sources',
-              dict(collections.Counter(k.split('/')[0] for k in srcs)))
-        for m in sorted(only):
-            print('(b) shown by a source only:', m, ' '.join(sorted(SR.source_key(*k) for k in dropped
-                                                                    if m in st['sources'][k]['members'])))
-        check('real, (b): refused; not approved are exactly the lost rows, the detections only a lost source '
-              'showed, and the sources without an entry; no stale key, no approval whose cause is not the removal\'s',
-              rows == (lost - set(approved)) | only and srcs == want
-              and 'STALE OR' not in str(e) and 'REASON NOT' not in str(e),
-              (len(rows), len(lost - set(approved)), len(only), len(srcs), len(want), [x for x in lines if 'REASON NOT' in x][:5]))
+
+    def counted(gone, dropped):
+        """What must be refused, counted here on its own: (rows, source keys, queue entries' keys) without an entry."""
+        page = {(ST, band, c) for (ST, band, sid), s in src.items() if ST in ('V', 'I') and (ST, band, sid) not in dropped
+                and (sid, band) in qs[f'queue_p3s3_{ST}.txt'] for c in s['members'] - gone}
+        fork = {}
+        for (cat, band, sid), s in src.items():
+            if cat in RT.CATALOGS:
+                u = fork.setdefault((cat[0], band, sid), [set(), set(), set()])
+                u[0].add(SR.source_key(cat, band, sid))
+                u[1] |= s['members']
+                u[2] |= {c for c, v in s['snr'].items() if v is None or abs(v) >= floor}
+        rows, sources = set(gone & set().union(*st['rows'].values())), {SR.source_key(*k) for k in dropped}
+        queues = {SR.source_key(cat, band, j) for q, cat in SR.QUEUES if cat not in RT.CATALOGS
+                  for (j, band) in qs.get(q, {}) if (cat, band, j) in dropped}
+        n = collections.Counter()
+        for (ST, band, sid), (keys, members, high) in fork.items():
+            if any((ST, band, c) in page for c in members):
+                n['stays'] += 1
+                rows |= {c for c in high if (ST, band, c) not in page}
+            elif members and not high:
+                n[f'leaves, every detection below {floor:g} sigma'] += 1
+            else:
+                n[f'leaves, a detection at {floor:g} sigma or more'] += 1
+                if not keys & set(approved):
+                    sources.add(f'{ST}_multi/{band}:{sid}' if f'{ST}_multi/{band}:{sid}' in keys else min(keys))
+                    queues |= {f'{ST}_multi/{band}:{sid}'} if (sid, band) in qs[f'queue_p3s3_{ST}_multi.txt'] else set()
+        return rows - set(approved), sources - set(approved), queues - set(approved), dict(n)
+    for name, gone in (('a', lost & set(approved)), ('b', lost)):
+        W, dropped = version(name, gone)
+        g = SR.gate(S, S, ent, label)
+        try:
+            why = 'PASSED: ' + g(W)[1]
+        except Refusal as e:
+            why = str(e)
+        lines = why.split('\n')[1:]
+        named = {k: {ln.split()[i] for ln in lines if ln.startswith(f'  {k} ') and ' NOT APPROVED' in ln}
+                 for k, i in (('row', 1), ('source', 1), ('queue', 3))}
+        rows, sources, queues, n = counted(gone, dropped)
+        print(f'({name})', len(gone), 'served rows gone;', next((x for x in lines if 'served catalog rows' in x), why[:300]))
+        print(f'({name}) the former multiples chain:', n)
+        print(f'({name}) not approved: rows', dict(collections.Counter(c.split('_')[0] for c in named['row'])), 'sources',
+              dict(collections.Counter(k.split('/')[0] for k in named['source'])), 'queue entries',
+              dict(collections.Counter(k.split('/')[0] for k in named['queue'])))
+        diff = {k: (len(got - want), len(want - got), sorted(got ^ want)[:5]) for (k, got), want in
+                zip(named.items(), (rows, sources, queues))}
+        check(f'real, ({name}): refused; not approved are exactly the rows, sources and queue entries counted here',
+              why[:7] != 'PASSED:' and rows and not any(x[0] or x[1] for x in diff.values()), diff)
+        check(f'real, ({name}): no stale key, no approval whose cause is not the removal\'s', 'STALE OR' not in why
+              and 'REASON NOT' not in why, [x for x in why.split('\n') if 'REASON NOT' in x or 'STALE OR' in x][:5])
+        mine = {e[1] for e in ent if e[2] in [r for r, x in SR.reason_checked().items() if x == SR.PER_ENTRY]}
+        unused = {ln.split()[2]: ln for ln in lines if ln.startswith('  note: approval ') and ln.split()[2] in mine}
+        by_ruling = [k for k, ln in unused.items() if 'leaves with the former multiples chain by the ruling' in ln]
+        print(f'({name}) entries with a cause of their own:', len(mine), 'of them unused:', len(unused), '- of a source that '
+              'leaves by the ruling on the multiples:', len(by_ruling))
+        check(f'real, ({name}): every entry with a cause of its own names a loss, or a source that leaves by the ruling',
+              mine and len(by_ruling) == len(unused), sorted(set(unused.values()))[:5])
 
 
 def main():
@@ -1809,7 +1793,7 @@ def main():
         test_derived_views()
         test_views_round3()
         test_views_stage_prunes_in_a_snapshot()
-        test_views_stage_one_rule()
+        test_views_stage_without_a_fork()
         test_dry_form()
         test_dry_form_reason_checked()
         test_reason_checked()

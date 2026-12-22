@@ -426,6 +426,8 @@ class catalog_localize(_Section):
     SNAPSHOT_TIERS = ('10s', '1min')                      # ops/snapshot_localize_tiers.sh:18 [step]
     SNAPSHOT_ALLOW_MODEL_ERRORS = False                   # ops/snapshot_localize_tiers.sh:61 [env:P3_LOC_ALLOW_MODEL_ERRORS] (Gregg 2026-10-07 item 24)
     LIST_TIERS = ('V_wb', 'V_sb', 'I_wb', 'I_sb', 'V_fwb', 'V_fsb', 'I_fwb', 'I_fsb')   # ops/p3s2_transient_list.py:30 [lit] (M15, ops 0c1580c)
+    # the fork tiers' ports are of the pages serve retires (serve.DEEP_RETIRED_PAGES): under the one multiples rule no fork
+    # runs, and the content test transient_list_rows refuses a list that holds a row of one
     LIST_PORTS = {('V', False): 8766, ('I', False): 8768, ('V', True): 8772, ('I', True): 8773}   # must equal serve ports; ops/p3s2_transient_list.py:31 [lit]
     LIST_NAME = 'TRANSIENT_LIST_{label}_{utc}.csv'        # utc = %Y%m%dT%H%M; symlink TRANSIENT_LIST_{label}_latest.csv; ops/p3s3_pass.sh:136 [step]
 

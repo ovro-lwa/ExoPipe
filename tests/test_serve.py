@@ -3349,6 +3349,21 @@ def _frozen_to_live(live, pid, ops):
     return [base + x[len(root):] if x.startswith(root + '/') else x for x in live], root
 
 
+def _plan_as_served(a, root):
+    """The plan of the pages production serves today: the deep tier's with its multiples pages, which a publish by v2 retires
+    under the one multiples rule (lib/serve/retired.py). After that switch production's registry no longer has them and this
+    helper goes."""
+    from exopipe.phase3.lib.serve import retired
+    if a.tier != 'deep':
+        return planmod.make(a, root)
+    keep = retired.applies
+    retired.applies = lambda parity: False
+    try:
+        return planmod.make(a, root)
+    finally:
+        retired.applies = keep
+
+
 def test_production_readonly():
     import argparse
     import re
@@ -3392,7 +3407,7 @@ def test_production_readonly():
     for tier, run in (('deep', 'P3S5'), ('sublst', None)):
         a = argparse.Namespace(tier=tier, run_label=run, port_offset=0, pages=None, stokes=None, lsts=None, label=None,
                                source=None, family=None, forced_tag=None, restart=None, stop=None)
-        p = planmod.make(a, CFG.paths.TRANSIENTS_ROOT)
+        p = _plan_as_served(a, CFG.paths.TRANSIENTS_ROOT)
         for pg in p.pages:
             e = entries.get(pg.port)
             if e is None:
@@ -3416,6 +3431,24 @@ def test_production_readonly():
     ok(f'planned argv and environment == the live two-port registry entries on {n_pages} deep and sub-LST pages (multiples '
        f'chain on {n_chain}: p8766/p8768 queue + view, p8787/p8788 queue; the deep pages\' P3_LOC_COMMON_LINKS / '
        f'P3_XTIER_FRAME; the deep multiples pages\' title), read only')
+    # the deep pages as v2 publishes them: the two main pages, each production's argv without the chain's second catalog
+    # (every multiple of the one rule is in the page's own catalog), and the two multiples pages retired
+    a = argparse.Namespace(tier='deep', run_label='P3S5', port_offset=0, pages=None, stokes=None, lsts=None, label=None,
+                           source=None, family=None, forced_tag=None, restart=None, stop=None)
+    p = planmod.make(a, CFG.paths.TRANSIENTS_ROOT)
+    assert [pg.port for pg in p.pages] == [8766, 8768] and [pg.port for pg in p.retired] == [8772, 8773], \
+        ([pg.port for pg in p.pages], [pg.port for pg in p.retired])
+    for pg in p.pages:
+        live = list(entries[pg.port]['argv'])
+        if '--mchain-catalog-dir' in live:
+            k = live.index('--mchain-catalog-dir')
+            del live[k:k + 2]
+        m = re.search(r'served (\d{4}-\d\d-\d\d \d\d:\d\d UT)', procs.argv_value(live, '--title') or '')
+        mine = p.argv(pg, m.group(1) if m else '')
+        i = mine.index('--port')
+        assert mine[2:i] + mine[i + 2:] == live and '--mchain-queue' in live, (pg.key, mine, live)
+    ok('the deep pages as v2 publishes them: p8766/p8768 with the live entry\'s argv less the chain\'s second catalog, '
+       'p8772/p8773 retired, read only')
     # the ENTRY each page would be registered as (register.page_entry with Gregg's greenlit layer, both read only) = the live
     # entry, every key: deep and 10-minute (the 10-minute pages' code is the frozen tree their run was published from, B-51:
     # same file name, the live tree in the window) and the forced pages (their siblings from the live registry, as the gen5
@@ -3433,7 +3466,7 @@ def test_production_readonly():
         a = argparse.Namespace(tier=tier, run_label=run, port_offset=0, pages=None, stokes=None, lsts=None, label=None,
                                source=None, family=extra.get('family'), forced_tag=extra.get('forced_tag'), restart=None,
                                stop=None)
-        p = planmod.make(a, CFG.paths.SNAPSHOT_REVIEW_ROOT if tier == 'snapshot' else CFG.paths.TRANSIENTS_ROOT)
+        p = _plan_as_served(a, CFG.paths.SNAPSHOT_REVIEW_ROOT if tier == 'snapshot' else CFG.paths.TRANSIENTS_ROOT)
         for pg in p.pages:
             e = entries.get(pg.port)
             if e is None:
@@ -3487,7 +3520,8 @@ def test_production_readonly():
     p = subprocess.run([PY, '-m', 'exopipe.phase3', 'serve', '--tier', 'deep', '--run', 'P3S5', '--dry-run', '--cores', 'none'],
                        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
     txt = p.stdout.decode()
-    assert p.returncode == 0 and 'PLAN exopipe3 serve --tier deep' in txt and 'page V-multi: p8772 [registered' in txt \
+    assert p.returncode == 0 and 'PLAN exopipe3 serve --tier deep' in txt and 'page V: p8766 [registered' in txt \
+        and 'page V-multi' not in txt and 'multiples pages retired' in txt and 'p8772 -> p8766, p8773 -> p8768' in txt \
         and f'pages registered in {TWO_PORT_REGISTRY} (one registration)' in txt, txt[-600:]
     ok('serve --tier deep --run P3S5 --dry-run: plan printed (the pages registered in the live registry, read only), exit 0, '
        'nothing written')
