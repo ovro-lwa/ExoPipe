@@ -585,7 +585,8 @@ def _tree_problem(root):
 
 def _tree_tags(roots):
     """{root: tree_tag(root)} of every root, resolved concurrently within one deadline (GIT_DEADLINE_S from now); a tree
-    whose resolution has not ended by then (its git left in D state) is reported unresolved."""
+    whose resolution has not ended 2 * GIT_KILL_WAIT_S after the deadline (its git left in D state) is reported
+    unresolved: the call returns then at the latest, however many trees are stuck."""
     import threading
     deadline = time.monotonic() + GIT_DEADLINE_S
     got = {}
@@ -598,8 +599,9 @@ def _tree_tags(roots):
     ts = [threading.Thread(target=one, args=(r,), name=f'tree_tag {r}', daemon=True) for r in roots]
     for t in ts:
         t.start()
+    end = deadline + 2 * GIT_KILL_WAIT_S        # one end for every join (a killed git's wait included), not a grace each
     for t in ts:
-        t.join(max(0.0, deadline - time.monotonic()) + 2 * GIT_KILL_WAIT_S)
+        t.join(max(0.0, end - time.monotonic()))
     return {r: got.get(r) or ('', f'git rev-parse did not end within the {GIT_DEADLINE_S} s deadline') for r in roots}
 
 

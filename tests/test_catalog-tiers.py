@@ -314,6 +314,55 @@ def test_sublst_floor_exact():
        seen == [('14h', '2025-04-06', '41MHz', 'I', 0)] and miss == [] and abs(el[0] - exact['C']) < 1e-9, (seen, el))
 
 
+
+def test_sublst_floor_record():
+    """The record of the 10-minute floor (FINDING-20261222-TENMIN-CHAIN-DOES-NOT-RECORD-FLOOR-ELEVATION-FUNCTION): the
+    stages that apply the elevation floor (tier_sublst.FLOOR_STAGES: tier-rules, fitpos) write stage.json beside their
+    stage copy of master_catalog.csv, in the deep chain's vocabulary (removal_rules.ELEV_EPOCHS / ELEV_FUNCTIONS): the
+    exact elevation at the frame's (window's) mid-time; the other stages write none; an earlier run's record is removed
+    before the copy is replaced, so a failed write leaves no record beside the new copy."""
+    import types
+    from exopipe.phase3.lib.catalog import tier_sublst as S
+    from exopipe.phase3.lib.search import removal_rules as RR
+    U = f'{T}/fr'
+    rd = f'{U}/_records/catalog/14h_B'
+    ctx = types.SimpleNamespace(U=U, unit='14h_B', recdir=rd, run=types.SimpleNamespace(run_id='run-1'))
+    wcsv(f'{U}/master_catalog.csv', ['cand_id', 'lst'], [['A', '14h']])
+    for name in ('merge', 'tier-rules', 'conform', 'fitpos'):
+        S.Stage(ctx, name, S.DryUnit()).keep_stage_copy()
+    got = {}
+    for name in ('merge', 'tier-rules', 'conform', 'fitpos'):
+        sj = f'{rd}/stage_{name}/stage.json'
+        got[name] = json.load(open(sj)) if os.path.exists(sj) else None
+    ok('the floor stages record the exact elevation at the frame\'s mid-time; merge and conform record none',
+       got['merge'] is None and got['conform'] is None and all(
+           (got[n]['stage'], got[n]['elev_epoch'], got[n]['elev_function'], got[n]['label'], got[n]['run_id'],
+            got[n]['run_dir']) == (n, 'frame-mid', 'exact-altaz', '14h_B', 'run-1', U) for n in ('tier-rules', 'fitpos'))
+       and S.FLOOR_ELEV_EPOCH in RR.ELEV_EPOCHS and S.FLOOR_ELEV_FUNCTION in RR.ELEV_FUNCTIONS, got)
+    ok('each record stands beside a stage copy equal to master_catalog.csv',
+       all(open(f'{rd}/stage_{n}/master_catalog.csv', 'rb').read() == open(f'{U}/master_catalog.csv', 'rb').read()
+           for n in ('tier-rules', 'fitpos')))
+    wcsv(f'{U}/master_catalog.csv', ['cand_id', 'lst'], [['B', '14h']])
+    keep = S._record
+
+    def failing():
+        def atomic_write_json(*a, **k):
+            raise OSError('disk full')
+        return types.SimpleNamespace(atomic_write_json=atomic_write_json)
+    S._record = failing
+    try:
+        try:
+            S.Stage(ctx, 'fitpos', S.DryUnit()).keep_stage_copy()
+            why = None
+        except OSError as e:
+            why = str(e)
+    finally:
+        S._record = keep
+    ok('a record that cannot be written fails the stage and leaves no earlier record beside the new copy',
+       why == 'disk full' and not os.path.exists(f'{rd}/stage_fitpos/stage.json')
+       and rcsv(f'{rd}/stage_fitpos/master_catalog.csv') == [{'cand_id': 'B', 'lst': '14h'}], why)
+
+
 def rcsv_rows(path):
     with open(path, newline='') as f:
         return list(csv.reader(f))[1:]
@@ -1090,6 +1139,13 @@ def test_e2e_sublst(site):
                                                'master_catalog_fluxscale_refused.csv': ['I1'],
                                                'master_catalog_elevation_floor.csv': ['I2']}
        and rec['status'] == 'done' and all(t['passed'] for t in rec['tests']), (rc, kept, gone, out[-500:]))
+    st = json.load(open(f'{U}/_records/catalog/14h_B/stage_tier-rules/stage.json'))
+    ok('tier-rules records its floor beside its stage copy: the exact elevation at the frame\'s (window\'s) mid-time',
+       (st['elev_epoch'], st['elev_function'], st['stage'], st['label']) == ('frame-mid', 'exact-altaz', 'tier-rules',
+                                                                             '14h_B')
+       and open(f'{U}/_records/catalog/14h_B/stage_tier-rules/master_catalog.csv', 'rb').read()
+       == open(f'{U}/master_catalog.csv', 'rb').read()
+       and not os.path.exists(f'{U}/_records/catalog/14h_B/stage_merge/stage.json'), st)
     first = open(f'{U}/master_catalog_elevation_floor.csv', 'rb').read()
     open(f'{U}/master_catalog.csv', 'a').write('Z9,14h,x,y,z,10min,1,1,1\n')        # the in-place file changed since
     rc, out = cli(common + ['--from', 'tier-rules', '--until', 'tier-rules'], site)
@@ -1430,6 +1486,7 @@ def main():
         test_binding()
         test_ported_sublst()
         test_sublst_floor_exact()
+        test_sublst_floor_record()
         test_ported_sublst_ghost_gate()
         test_ported_snapshot()
         test_restore_marker()

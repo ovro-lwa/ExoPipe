@@ -730,6 +730,15 @@ def build_stage(run, plan):
             res = scripts.run('pages_index', [B, K], log=log, unit=u, refusal_codes=(1, 2))
             if not res.ok:
                 u.refuse(f'G10 pages index {K}: {res.reason or scripts.last_line(res.tail)}')
+        # THE FLOOR RECORD of the cumulative (lib/catalog/floor_record.py): <B>/_records/floor.json, per LST the floor record
+        # of the version the merge read (pinned, G31) - 'unrecorded' with the reason for an LST run without one, never a
+        # refusal - and the sha256 of B's master_catalog.csv
+        from exopipe.phase3.lib.catalog import floor_record
+        frec = floor_record.cumulative_record(B, {l: (lst_run(l), pins[lst_run(l)][0]) for l in plan.lsts})
+        u.meta['floor_record'] = dict(path=floor_record.write(B, frec), lsts={
+            l: (e['elev_function'], e['elev_epoch'], e['reason']) for l, e in frec['lsts'].items()})
+        n_un = sum(e['elev_function'] == floor_record.UNRECORDED for e in frec['lsts'].values())
+        u.note(f'floor record: {len(frec["lsts"]) - n_un} LST(s) recorded, {n_un} unrecorded')
         u.add_output(B, 'sublst_cumulative', with_served_tests=False)
     return u
 

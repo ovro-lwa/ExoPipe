@@ -284,7 +284,7 @@ if _WR:
 # its own checkout - a copy inside another repository would stamp that repository's commit - AND the value is the commit
 # that checkout's HEAD names. Both are read from the .git files above the module, not by running git a second time
 # (_gt_toplevel, _gt_commit: a fork of the loaded child fails for lack of memory), and a GIT_DIR / GIT_WORK_TREE /
-# GIT_COMMON_DIR in the environment refuses. Anything else reaches the site
+# GIT_COMMON_DIR in the environment (any value: git takes it, an empty one too) refuses. Anything else reaches the site
 # fallbacks.GITTAG_FALLBACK under the parent's policy: 'refuse' (the ruled value) raises FallbackRefused at that import,
 # recorded for the parent (EXOPIPE3_FALLBACK_OUT: the unit refuses even when the child swallows the error); 'fallback'
 # (production's behavior, the parity file) counts it - once per process that loads the module - and the module keeps its
@@ -300,8 +300,9 @@ if _WR:
 # --short never prints it) - and the module's PIPELINE_GITTAG is set to it before the import returns, so every reader
 # (`from exopipe.common.phase2_config import PIPELINE_GITTAG` too) sees it; a line on stderr and a NOTE in the child's
 # fallback dump (core/fallback.py: the unit record's meta.legacy_calls[].notes) say so. No tag for the tree, one from a
-# process that is not an ancestor, or one that fails the rule: the site, as before. A module that resolved a commit is
-# never given another; under 'fallback' nothing is replaced. The tag is the step's own git output, so its length is git's
+# process that is not an ancestor, one that fails the rule, or a GIT_CEILING_DIRECTORIES / GIT_DISCOVERY_ACROSS_FILESYSTEM
+# that git applies (the child's own resolution may have failed for that reason, not for lack of time): the site, as before.
+# A module that resolved a commit is never given another; under 'fallback' nothing is replaced. The tag is the step's own git output, so its length is git's
 # at the step's start; git lengthens it only when the repository's packed object count crosses 4**n (production: 18,597
 # packed objects, 8 characters until 65,536) or a new object shares the prefix.
 _GT_MOD = 'exopipe.common.phase2_config'
@@ -311,8 +312,17 @@ if os.environ.get('EXOPIPE3_FALLBACK_POLICY'):
     import json as _json_g
     import re as _re_g
 
-    # set in the environment, each changes which repository or how far up git looks: the module's tree is not what git read
-    _GT_GIT_ENV = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_CEILING_DIRECTORIES', 'GIT_DISCOVERY_ACROSS_FILESYSTEM')
+    # set in the environment, with any value (git takes an empty one too, and fails), each names the repository git reads:
+    # the module's tree is not what git read
+    _GT_GIT_ENV = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR')
+    # GIT_CEILING_DIRECTORIES and GIT_DISCOVERY_ACROSS_FILESYSTEM change how far up git looks for the checkout
+    # (_gt_git_walk_env). A module that resolved a commit is checked as git found it: _gt_toplevel walks as git does - a
+    # ceiling can only stop git short of the .git that walk finds, and a commit git found across a filesystem boundary
+    # (discovery on) refuses at that boundary. A tag from the step process is not taken when either is set to a value git
+    # applies, since the child's own resolution may have failed for that reason. ANY absolute ceiling entry counts: also
+    # one above the checkout, which does not bound this walk, and one git drops because it does not resolve (the value is
+    # judged, not where git would stop). The values git reads as false (config.c git_parse_maybe_bool):
+    _GT_GIT_FALSE = _re_g.compile(r'(?:|false|no|off|[ \t\n\v\f\r]*[+-]?0(?:x0+|0*)[kmg]?)\Z', _re_g.I | _re_g.A)
     _GT_OID = _re_g.compile(r'^(?:[0-9a-f]{40}|[0-9a-f]{64})$')
     _GT_COMMIT = _re_g.compile(r'^[0-9a-f]{7,40}$')
     _GT_KEY = 'fallbacks.GITTAG_FALLBACK'
@@ -417,11 +427,12 @@ if os.environ.get('EXOPIPE3_FALLBACK_POLICY'):
         refused on `[Errno 12] Cannot allocate memory` from `git rev-parse --show-toplevel`, 2026-12-16). Stricter than git
         where git would look further up and resolve an outer checkout: a .git entry that is not a git directory (a 0-byte
         HEAD, say) refuses here. A .git directory whose config sets core.bare, or a core.worktree that is not this
-        directory, refuses as well (git would not call this directory the top). As git (setup.c, without
-        GIT_DISCOVERY_ACROSS_FILESYSTEM, which _gt_problem refuses), the walk never enters a directory on another device
-        than ``start``: a tree whose exopipe/common is a mount of another filesystem (a tmpfs, or a bind mount from another
-        filesystem; a bind within one filesystem keeps its device) has no checkout top - git itself stops at the boundary
-        and fails there."""
+        directory, refuses as well (git would not call this directory the top). As git without
+        GIT_DISCOVERY_ACROSS_FILESYSTEM (setup.c), the walk never enters a directory on another device than ``start``,
+        whatever that variable says: a tree whose exopipe/common is a mount of another filesystem (a tmpfs, or a bind mount
+        from another filesystem; a bind within one filesystem keeps its device) has no checkout top. git itself stops at
+        the boundary and fails there; with discovery on it may cross and resolve a commit of an outer checkout, which is
+        refused here, and a tag from the step process is not taken with discovery on (_gt_problem)."""
         d = os.path.realpath(start)
         try:
             dev = os.stat(d).st_dev
@@ -456,9 +467,26 @@ if os.environ.get('EXOPIPE3_FALLBACK_POLICY'):
             except OSError as e:
                 return None, f'{up} cannot be read ({e})', None, None
             if other:
-                return (None, f'no .git at or above {start} on its filesystem: {up} is on another device, and git stops '
-                        f'at that boundary', None, None)
+                return (None, f'no .git at or above {start} on its filesystem: {up} is on another device, and the '
+                        f'checkout top is never looked for across that boundary (git stops there unless '
+                        f'GIT_DISCOVERY_ACROSS_FILESYSTEM is on)', None, None)
             d = up
+
+    def _gt_git_walk_env():
+        """['NAME=value', ...] of the variables that change how far up git looks, in the environment, that git applies:
+        GIT_CEILING_DIRECTORIES with ANY absolute entry (setup.c canonicalize_ceiling_entry drops empty and relative ones;
+        an absolute one counts here even where it would not bound this walk: above the checkout, or not resolving);
+        GIT_DISCOVERY_ACROSS_FILESYSTEM unless git reads it as false (config.c git_parse_maybe_bool: '', false / no / off
+        in any case, an integer 0 - '0x0', '-0', '0k' too); a value git cannot read (it stops: 'bad boolean environment
+        value') counts."""
+        on = []
+        v = os.environ.get('GIT_CEILING_DIRECTORIES')
+        if v is not None and any(e.startswith('/') for e in v.split(':')):
+            on.append(f'GIT_CEILING_DIRECTORIES={v!r}')
+        v = os.environ.get('GIT_DISCOVERY_ACROSS_FILESYSTEM')
+        if v is not None and not _GT_GIT_FALSE.match(v):
+            on.append(f'GIT_DISCOVERY_ACROSS_FILESYSTEM={v!r}')
+        return on
 
     def _gt_problem(module, tag=None):
         """'' when ``tag`` (default: the loaded module's PIPELINE_GITTAG) is its own code tree's commit, else why not."""
@@ -470,10 +498,15 @@ if os.environ.get('EXOPIPE3_FALLBACK_POLICY'):
         if not f:
             return f'GITTAG {g} in child process {pid} not checked: the module has no file, so no code tree'
         root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(f))))
-        env = [k for k in _GT_GIT_ENV if os.environ.get(k)]
+        env = [k for k in _GT_GIT_ENV if k in os.environ]
         if env:                                 # git did not discover the checkout from the tree: it was told where it is
             return (f'GITTAG {g} in child process {pid} not checked against its code tree {root}: {", ".join(env)} set '
                     f'in its environment, so git read the repository named there, not the one holding the tree')
+        walk = _gt_git_walk_env() if tag is not None else []
+        if walk:                                # the step's tag only: the child's own git may have failed for this reason
+            return (f'GITTAG {g} passed to child process {pid} not taken for its code tree {root}: {", ".join(walk)} set '
+                    f'in its environment, which git applies when it looks for the checkout, so its own git rev-parse may '
+                    f'have failed for that reason, not for lack of time')
         top, why, gd, common = _gt_toplevel(os.path.dirname(os.path.abspath(f)))
         if top is None:
             return f'GITTAG {g} in child process {pid} not checked against its code tree {root}: {why}'
