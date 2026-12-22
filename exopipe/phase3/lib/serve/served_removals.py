@@ -248,8 +248,8 @@ def _derived_views(run):
 
 def read_state(run, derive=False):
     """What ``run`` serves: {'run', 'rows': {file: set of cand_ids}, 'sources': {(catalog, band, source_id):
-    {'identity', 'members' (frozenset of cand_ids), 'review_dirs'; of a catalog of retired.CATALOGS also 'snr' {cand_id:
-    S/N or None}}}, 'queues': {queue name: {(J-name, band): [page ids]}}, 'removed': the cand_ids of REMOVED_FILE (empty when
+    {'identity', 'members' (frozenset of cand_ids), 'review_dirs', 'snr' {cand_id: S/N or None}; the last not of a derived
+    one}}, 'queues': {queue name: {(J-name, band): [page ids]}}, 'removed': the cand_ids of REMOVED_FILE (empty when
     the run holds none), 'absent': [the catalog directories of SOURCE_DIRS and the queues of QUEUES the run does not hold]}.
     ``derive``: the main catalogs, the multiples views and their queues as the publish's views stage would rebuild them
     (derived_views) - the dry form's reading of a work directory."""
@@ -272,16 +272,14 @@ def read_state(run, derive=False):
             if os.path.isfile(mp):
                 for r in _rows(mp, ('source_id', 'cand_id')):
                     members.setdefault(r['source_id'], set()).add(r['cand_id'])
-                    if cat in retired.CATALOGS:
-                        snr.setdefault(r['source_id'], {})[r['cand_id']] = retired.snr_of(r)
+                    snr.setdefault(r['source_id'], {})[r['cand_id']] = retired.snr_of(r)
             idx = _panels(run, cat, sub, st, band)
             for r in _rows(os.path.join(d, fn), ('source_id',)):
                 sid = r['source_id']
                 sources[(cat, band, sid)] = {'identity': r.get('identity_id') or '',
                                              'members': frozenset(members.get(sid, ())),
-                                             'review_dirs': idx.get(sid, []) + [r.get('review_dir') or '']}
-                if cat in retired.CATALOGS:
-                    sources[(cat, band, sid)]['snr'] = snr.get(sid, {})
+                                             'review_dirs': idx.get(sid, []) + [r.get('review_dir') or ''],
+                                             'snr': snr.get(sid, {})}
     queues = {}
     for name, _cat in QUEUES:
         p = os.path.join(run, QUEUE_DIR, name)
@@ -350,7 +348,9 @@ def compare(served, new):
         if not names or unshown:
             why = []
             if unshown:
-                why.append(f'detections in the new catalog that no {cat} source of {band} holds: {", ".join(unshown)}'
+                snr = s.get('snr', {})
+                why.append(f'still in the catalog, in no {cat} source of {band}: '
+                           + ', '.join(f'{m} ({retired._sigma(snr.get(m))})' for m in unshown)
                            + (f' (its others: {", ".join(names)})' if names else ''))
             if same and sid not in names:
                 why.append(f'the new source of its name holds {", ".join(sorted(same["members"])) or "no detection"}')
@@ -755,8 +755,8 @@ def report(result, approved, elsewhere=None):
     out += retired.report(got)
     for s in result['sources']:
         out.append(f'  source {s["key"]} (identity {s["identity"] or "-"}) {tag(*_keys(s))}: served panel {s["panel"]}; '
-                   f'members no longer in the catalog: {", ".join(s["members_gone"]) or "none"} '
-                   f'(of {len(s["members"])})'
+                   + (f'members no longer in the catalog: {", ".join(s["members_gone"])} (of {len(s["members"])})'
+                      if s['members_gone'] else f'members: {len(s["members"])}')
                    + (f'; removed from the served catalog before: {", ".join(s["removed_before"])}'
                       if s['removed_before'] else '')
                    + (f'; {s["why"]}' if s['why'] else ''))

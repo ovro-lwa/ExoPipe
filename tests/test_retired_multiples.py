@@ -925,14 +925,16 @@ def test_registry():
     register.register([rev(8766, 'V2')], e2)
     check('a registry without retired pages gets neither a retired nor a pinned file', sorted(os.listdir(e2))
           == ['.registry.lock', 'registered_pages.json', 'registry.json'], os.listdir(e2))
-    # a retired file that cannot be read stops the registration that retires, no other one
-    for what, text in (('cut short', '{"pages": {"p8772"'), ('of another form', '{"pages": []}'), ('empty', '')):
-        d = registry(f'bad_{len(what)}')
-        write(f'{d}/{TP.RETIRED_FILE}', text)
+    # a retired file or a pinned file that cannot be read stops the registration that retires, no other one
+    for i, (name, what, text) in enumerate([(f, *x) for f, other in ((TP.RETIRED_FILE, '{"pages": []}'), (
+            'pinned_pages.json', '{"pages": [{"title": "no id"}]}')) for x in (
+                ('cut short', '{"pages": {"p8772"'), ('of another form', other), ('of no table', '[]'), ('empty', ''))]):
+        d = registry(f'bad_{i}')
+        write(f'{d}/{name}', text)
         raw = {f: open(f'{d}/{f}').read() for f in os.listdir(d)}
         why = refusal(register.prepare, new, d, retire=GONE)
-        check(f'a retired file {what}: a registration that retires pages refuses with a sentence, nothing written',
-              TP.RETIRED_FILE in why and 'cannot be read' in why and 'repair it or move it aside' in why and 'nothing written' in why
+        check(f'{name} {what}: a registration that retires pages refuses with a sentence, nothing written',
+              name in why and 'cannot be read' in why and 'repair it or move it aside' in why and 'nothing written' in why
               and {f: open(f'{d}/{f}').read() for f in os.listdir(d)} == raw, why)
         err, sys.stderr = sys.stderr, io.StringIO()
         try:
@@ -941,8 +943,8 @@ def test_registry():
         finally:
             sys.stderr = err
         check('... another tier\'s registration goes on, says so, and leaves the file as it is', why == ''
-              and 'p8990' in ids_of(d)['registry.json'] and 'goes on without that file' in said
-              and open(f'{d}/{TP.RETIRED_FILE}').read() == text, (why, said))
+              and 'p8990' in titles(d) and 'goes on without that file' in said and name in said
+              and open(f'{d}/{name}').read() == text, (why, said))
     # the plan's pages as retire= takes them
     pages = [types.SimpleNamespace(key=k, port=p, twin=t, stokes=k[0]) for k, p, t in (('V', 8766, 8796), ('I', 8768, 8797))]
     gone = [types.SimpleNamespace(key=k, port=p, twin=t, stokes=k[0]) for k, p, t in (('V-multi', 8772, 8793),
