@@ -23,7 +23,8 @@ products are only READ.
   only the attempts hold, an unsettled attempt refused F-PUBLISHED; Stokes V noise gate over the full night list as an item
   refusal; every (cell, Stokes) of the hour in hour_account.csv with its state, a cell refused upstream or MISSING refused by
   name, exit 2; --resume after the hour changed - a new or superseding attempt, a new parent catalogue, another selection,
-  one cell fewer - lists and measures the hour as it is now, no cell in two tables); M-CHAIN (frame
+  one cell fewer - lists and measures the hour as it is now, no cell in two tables, no old shard overwritten by another
+  cell's; another night on the same --out refused, M-STRAY); M-CHAIN (frame
   list changed, a staged list of another frame list ignored, a missing shard record, stray forced / blank files);
   --resume (skipped in a clean tree; a record of a dirty tree is never resumed).
 - snapshot end to end (REAL snapshot_forced_phot.py and snapshot_forced_eval.py in place under the site py36 interpreter)
@@ -1178,19 +1179,38 @@ def test_deep_per_hour_rerun():
     """The per-hour form run again with --resume (the driver always adds it, core/driver.py) after the hour changed: until
     2026-12-22 the frames unit was skipped with its outdated list, an attempt without the night's frame ended `done`, and
     a rerun with fewer cells left the earlier run's shards beside its own (PR #267 review, findings 1, 2 and 6). Also a frame
-    the list engine drops without a word, and the beam maps' checksums reaching the content test."""
+    the list engine drops without a word, the beam maps' checksums reaching the content test, one BLAS thread while shards
+    are measured, and a run of another night on this --out."""
     from astropy.io import fits
+    from threadpoolctl import threadpool_info
     out = os.path.join(TMP, 'deep_epoch_rerun')
     att = {}
     for d in sorted(glob.glob(os.path.join(ATT_ROOT, '*'))):
         cell, S, a = os.path.basename(d).rsplit('_', 2)
         att[(cell, S)] = dict(cell=cell, stokes=S, node='testnode', att=a, dir=d)
     argv = ['photometry'] + DEEP_COMMON + ['--epochs', '10h_' + NEW_NIGHT, '--shards', '4', '--out', out]
+    blas, real_call = [], K.call
+
+    def call(u, name, *a, **kw):
+        if name == 'measure_deep':
+            blas.extend(d['num_threads'] for d in threadpool_info() if d['user_api'] == 'blas')
+        return real_call(u, name, *a, **kw)
+
+    def shard_bytes():
+        """{file name: bytes} of the shard files and shard records of --out."""
+        return {os.path.basename(p): open(p, 'rb').read() for p in glob.glob(os.path.join(out, 'out', '*_00?.csv*'))
+                + glob.glob(os.path.join(out, '_records', 'photometry', 'measure.shard_*.json'))}
+
+    def stray():
+        """{file name: bytes} of what the last run moved to its quarantine directory (with its manifest)."""
+        q = max(glob.glob(os.path.join(out, 'quarantine_superseded_photometry_*')), key=os.path.getmtime)
+        assert os.path.exists(os.path.join(q, 'MANIFEST_sha256.csv'))
+        return {os.path.basename(p): open(p, 'rb').read() for p in glob.glob(os.path.join(q, 'stray', '*'))}
 
     def run(*more):
         """(exit code, text, records, {(cell, Stokes): state}, {(cell, Stokes): frame path measured}, {table: its cells})"""
         with patched(KD, hour_attempts=fake_hour_attempts(list(att.values()))), \
-                patched(record, git_commit=lambda path: 'abc1234'):
+                patched(record, git_commit=lambda path: 'abc1234'), patched(K, call=call):
             rc, txt = step(argv + list(more))
         cell_of = lambda r: '%s_%s' % (r['lst'], r['band'])                                               # noqa: E731
         meas = {(cell_of(r), r['stokes']): r['path'] for p in glob.glob(os.path.join(out, 'out', 'frames_*.csv'))
@@ -1224,9 +1244,22 @@ def test_deep_per_hour_rerun():
     check('per hour, the content test of every shard compares the beam maps with the checksums taken before the engine started',
           len(t7) == len(tabs) == 2 and all(t['passed'] and 'sha1 = the one recorded before the engine started' in t['detail']
                                             for t in t7), t7)
+    check('per hour, while the shards are measured the BLAS of this process has one thread', blas and set(blas) == {1}, blas)
     rc, txt, rec, st2, _m, _t = run('--resume')
-    check('per hour, --resume with nothing changed: the frame list and both shards skipped, the hour accounted for again',
-          rc == 2 and txt.count(': skipped (') == 3 and 'not skipped' not in txt and st2 == st, (rc, txt[-2000:]))
+    check('per hour, --resume with nothing changed: the frame list and both shards skipped, the hour accounted for again, '
+          'nothing moved', rc == 2 and txt.count(': skipped (') == 3 and 'not skipped' not in txt and st2 == st
+          and not glob.glob(os.path.join(out, 'quarantine_*')), (rc, txt[-2000:]))
+    had = {p: open(p, 'rb').read() for p in glob.glob(os.path.join(out, '**'), recursive=True) if os.path.isfile(p)}
+    other = argv[:argv.index('10h_' + NEW_NIGHT)] + ['10h_2099-01-11'] + argv[argv.index('10h_' + NEW_NIGHT) + 1:]
+    with patched(KD, hour_attempts=fake_hour_attempts(list(att.values()))), patched(record, git_commit=lambda path: 'abc1234'):
+        rc, txt = step(other + ['--resume'])
+    now = {p: open(p, 'rb').read() for p in glob.glob(os.path.join(out, '**'), recursive=True) if os.path.isfile(p)}
+    new = [p for p in set(had) | set(now) if had.get(p) != now.get(p)]       # (two runs within one second share a run id here)
+    check('per hour, another night (2099-01-11) with this --out: refused (M-STRAY, exit 2), the files and their night named; every '
+          'file as before, only the record of the refused run added', rc == 2 and 'M-STRAY: ' in txt
+          and all('%s (10h_%s)' % (f, NEW_NIGHT) in txt for f in ('frames_07.csv', 'hour_account.csv', 'out/forced_000.csv.gz'))
+          and [os.path.basename(os.path.dirname(p)) for p in new] == ['_runs'],
+          (rc, new, txt[-1500:]))
     os.rename(v46 + '.away', v46)
     rc, txt, rec, st, meas, _t = run('--resume')
     check('per hour, --resume after the night\'s frame appeared in the attempt: the frame list made again and the frame '
@@ -1248,23 +1281,25 @@ def test_deep_per_hour_rerun():
     try:
         shutil.copy(par % 'Green', par % 'Blue')
         json.dump(gen, open(par % 'Blue' + '.gen.json', 'w'))
+        was = shard_bytes()
         rc, txt, rec, st, _m, tabs = run('--resume')
         check('per hour, --resume after the parent catalogue of a refused cell (10h_Blue) appeared: the cell is listed and '
               'measured', 'resume frames: not skipped (identity_files changed)' in txt
               and (st[('10h_Blue', 'I')], st[('10h_Blue', 'V')]) == ('MEASURED', 'MEASURED') and 'hour.10h_Blue' not in rec
               and tabs == {'forced_000.csv.gz': ['10h_46MHz'], 'forced_001.csv.gz': ['10h_Blue'],
                            'forced_002.csv.gz': ['10h_Green']}, (st, tabs, txt[-2000:]))
+        check('per hour, shard 1 was 10h_Green and is now 10h_Blue: its old tables and record are in quarantine, not '
+              'overwritten; shard 0 (10h_46MHz as before) is not', stray() == {k: v for k, v in was.items() if '1.' in k}
+              and len(stray()) == 4, sorted(stray()))
         gone = {k: att.pop(k) for k in list(att) if k[0] == '10h_46MHz'}
+        was = shard_bytes()
         rc, txt, rec, st, _m, tabs = run('--resume')
         att.update(gone)
-        q = glob.glob(os.path.join(out, 'quarantine_superseded_photometry_*', 'stray', '*'))
-        check('per hour, a rerun with one cell fewer: every cell in one table; the files and record of the shard no longer '
-              'there are in quarantine with their manifest; the cell gone is MISSING, exit 2',
+        check('per hour, a rerun with one cell fewer: every cell in one table; all three old shards, whose numbers are now of '
+              'other cells or of none, are in quarantine as they were; the cell gone is MISSING, exit 2',
               rc == 2 and tabs == {'forced_000.csv.gz': ['10h_Blue'], 'forced_001.csv.gz': ['10h_Green']}
-              and sorted(map(os.path.basename, q)) == ['blank_002.csv', 'forced_002.csv.gz', 'frames_002.csv',
-                                                       'measure.shard_02.json']
-              and glob.glob(os.path.join(out, 'quarantine_superseded_photometry_*', 'MANIFEST_sha256.csv'))
-              and 'measure.shard_02' not in rec and st[('10h_46MHz', 'I')] == 'MISSING', (rc, tabs, q, st, txt[-2000:]))
+              and stray() == was and len(was) == 12
+              and 'measure.shard_02' not in rec and st[('10h_46MHz', 'I')] == 'MISSING', (rc, tabs, sorted(stray()), st, txt[-2000:]))
         rc, txt, rec, st, meas, _t = run('--resume', '--stokes', 'I')
         check('per hour, --resume with another selection (--stokes I): the frame list made again; the hour is Stokes I alone',
               'resume frames: not skipped (identity_selection changed)' in txt and {S for _c, S in st} == {S for _c, S in meas}

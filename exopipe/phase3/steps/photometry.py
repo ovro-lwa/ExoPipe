@@ -88,8 +88,12 @@ Failure modes (exit 2 = refused, the gate named in the record; 3 = nothing to do
   the deep co-add's admission refused it: the record is quoted), F-PARENTS / F-PB (this step refused it), UPSTREAM-REFUSED (an
   earlier step of this chain item did). A night refused by a verdict (data_decisions, a refusal ledger of the search, M-NOISE, an
   admission reason of the engine) or without input upstream is named in the account and is complete, as in the search.
-  M-STRAY: files of shards the frame list does not own, with nights this run does not measure (those of an earlier run of the
-  same hour are moved to <out>/quarantine_superseded_photometry_<run id>/stray/).
+  Per hour, before the first stage: M-STRAY: --out holds files of a night --epochs does not name, or shard files and nothing
+  that says of which hour. The shards of an earlier run of the same hour that are not this frame list's (another cell under
+  the number, no such number, cut short) are moved to <out>/quarantine_superseded_photometry_<run id>/stray/ before any
+  shard is measured.
+  deep (not cutouts, cutmeasure): M-LOCK (another run holds --out), M-BLAS (no threadpoolctl: this process measures its units in
+  threads and must hold BLAS to one).
   snapshot: SM-NOCUT (no cutout: exit 3), SM-DONE (a band refused, a REFUSED manifest row, no ok row; a crash = error),
   SM-SUBSET (a band subset over a full-band manifest), SM-STALE (npz of measured bands not rewritten; --fresh moves them
   to <out>/quarantine_superseded_photometry_<run id>/<cell>/ with a sha256 manifest - never deleted), SE-LISTED, SE-NONE,

@@ -15,20 +15,26 @@ ledgers and co-add admissions are written here, one cell per case; the account r
   3. a rerun: the unit hour.<cell> of a cell explained since then is removed; no account after a refused frames unit;
   4. H1 refuses an account that is not what the tables and records hold (a row left out, another count, a state its record
      contradicts, a cell in two tables, a table of no shard, no context);
-  5. files of shards the frame list no longer has are moved to quarantine with their checksums, also when cut short; those of
-     a night the run does not measure refuse (M-STRAY) and stay.
-  6. the code the measure units run in threads calls no BLAS (it can deadlock with the fork that starts another unit's engine).
+  5. shards that are not this frame list's (no such number, another cell or Stokes under the number, cut short) are moved to
+     quarantine with their checksums before any shard is measured, also when there is nothing to measure;
+  6. files of another hour in --out, whatever their shard number and also when only a record names it, refuse before the first
+     stage (M-STRAY), nothing moved or written; a killed run of the same hour does not stop its retry;
+  7. a second run on the same --out is refused while the first runs (M-LOCK);
+  8. the measure stage holds BLAS to one thread, and the code its units run in threads calls none (it can deadlock with the
+     fork that starts another unit's engine).
 Data-free. Run: python tests/test_photometry_hour_account.py
 """
 import argparse
 import ast
 import contextlib
 import csv
+import glob
 import gzip
 import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -49,6 +55,7 @@ SCRATCH = tempfile.mkdtemp(prefix='hour_account_', dir=os.environ.get('EXOPIPE3_
 LST, DATE = '10h', '2099-01-09'
 ATT, SITES, COADD = (os.path.join(SCRATCH, x) for x in ('attempts', 'site', 'coadd'))
 NSH = 8
+ALL = ['frames', 'measure', 'account']             # what a per-hour run of these two stages calls
 COLUMNS = list(T.FORCED_COLUMNS) + list(T.RADIO_COLUMNS) + list(T.ENTRY_COLUMNS)
 
 # {scope: (state in Stokes I, in V, gate in I, in V)}: one case each
@@ -69,7 +76,9 @@ CASES = {
     '82MHz': (MI, MI, 'F-MISSING', 'F-MISSING'),        # an attempt without the night's frame, nothing on record
     '36MHz': (MI, MI, 'F-MISSING', 'F-MISSING'),        # the attempt holds the frames, the list does not name them
     '27MHz': (MI, MI, 'F-MISSING', 'F-MISSING'),        # listed, its shard refused
-    '23MHz': (M, MI, '', 'F-MISSING')}                  # listed and admitted in V, no target measured
+    '23MHz': (M, MI, '', 'F-MISSING'),                  # listed and admitted in V, no target measured
+    '18MHz': (MI, MI, 'F-MISSING', 'F-MISSING'),        # searched; the search's ledger refuses another night only
+    'Full': (MI, MI, 'F-MISSING', 'F-MISSING')}         # the search of it ended in an error
 LISTED = {'46MHz': 'IV', 'Green': 'I', '59MHz': 'IV', '50MHz': 'V', '27MHz': 'IV', '23MHz': 'IV'}
 HOLDS = dict(LISTED, Green='IV', **{'78MHz': 'IV', '36MHz': 'IV', '50MHz': 'IV'})      # the published attempt has the frame
 NO_ATTEMPT = ('Blue', '69MHz', '73MHz')
@@ -155,6 +164,9 @@ def make_upstream():
         # an older `done` record on one node, the newest one on another refused
         search_record('one', 'Blue', S, 'done', finished='2099-01-09T00:00:00Z')
         search_record('two', 'Blue', S, 'refused', WHY_BLUE)
+        search_record('one', '18MHz', S, 'done')
+        ledger('18MHz', S, 'epochgate', [LST, '18MHz', '2099-01-08', '18_a'])
+        search_record('one', 'Full', S, 'error', 'OSError: a truncated frame')
     put_rows(os.path.join(COADD, '10h_69MHz', 'coadd_final', 'admissions.csv'), ['date', 'verdict', 'reason', 'utc'],
              [{'date': '2099-01-08', 'verdict': 'admitted', 'reason': '', 'utc': 'u0'},
               {'date': DATE, 'verdict': 'refused', 'reason': 'A-RMS: the night is over the limit', 'utc': 'u1'}])
@@ -188,7 +200,8 @@ def make_run(name, bands, frames=None):
     put(record.record_path(out, 'photometry', 'frames'), json.dumps(rec))
     for i, b in enumerate(sorted(listed)):
         put(record.record_path(out, 'photometry', 'measure.shard_%02d' % i), json.dumps(
-            {'status': 'refused', 'reason': 'M-X: a gate of the engine'} if b == '27MHz' else {'status': 'done'}))
+            dict({'status': 'refused', 'reason': 'M-X: a gate of the engine'} if b == '27MHz' else {'status': 'done'},
+                 meta={'cells': ['%s_%s' % (LST, b)]}, admitted=['%s_%s:%s' % (LST, b, DATE)])))
         if b == '27MHz':
             continue
         adm = []
@@ -200,7 +213,8 @@ def make_run(name, bands, frames=None):
         put_rows(os.path.join(out, 'out', 'frames_%03d.csv' % i), list(adm[0]), adm)
         put_rows(os.path.join(out, 'out', 'forced_%03d.csv.gz' % i), COLUMNS,
                  [r for a in adm if a['n_targets'] for r in table_rows(b, a['stokes'])])
-        put_rows(os.path.join(out, 'out', 'blank_%03d.csv' % i), ['lst', 'date'], [{'lst': LST, 'date': DATE}])
+        put_rows(os.path.join(out, 'out', 'blank_%03d.csv' % i), ['lst', 'band', 'date', 'stokes', 'n'],
+                 [dict(lst=LST, band=b, date=DATE, stokes=S, n=9) for S in listed[b]])
     return out
 
 
@@ -261,6 +275,9 @@ def test_states():
               ('82MHz', 'V'): ('no unit record of the deep search', ''),
               ('41MHz', 'V'): ('is done: ; no frame of the night and no refusal of it in ' + attempt_dir('41MHz', 'V'),
                                '/one/_records/search/10h_41MHz_V_%s.json' % DATE),
+              ('18MHz', 'I'): ('is done: ; no frame of the night and no refusal of it in ' + attempt_dir('18MHz', 'I'),
+                               '/one/_records/search/10h_18MHz_I_%s.json' % DATE),
+              ('Full', 'V'): ('is error: OSError: a truncated frame', '/one/_records/search/10h_Full_V_%s.json' % DATE),
               ('36MHz', 'I'): ('the frame list does not name it', os.path.dirname(frame('36MHz', 'I'))),
               ('27MHz', 'I'): ('M-X: a gate of the engine', '/_records/photometry/measure.shard_%02d.json' % sorted(LISTED).index('27MHz'))}
     bad = {k: (rows[k]['evidence'], rows[k]['source']) for k, (e, s) in quoted.items()
@@ -371,37 +388,226 @@ def test_h1(good):
     refuses('to compare with nothing (no cells given)', copy('ctx'), 'nothing to compare', cells=())
 
 
+def tree(out):
+    """{file under <out>: its bytes}"""
+    return {os.path.relpath(os.path.join(d, f), out): open(os.path.join(d, f), 'rb').read()
+            for d, _, fs in os.walk(out) for f in fs}
+
+
+def shard_files(s):
+    return ['blank_%03d.csv' % s, 'forced_%03d.csv.gz' % s, 'frames_%03d.csv' % s, 'measure.shard_%02d.json' % s]
+
+
+def cut(out, s, record_too=False):
+    """Shard ``s`` as an interrupted write leaves it: none of its tables can be read."""
+    for f in shard_files(s)[:3]:
+        with open(os.path.join(out, 'out', f), 'r+b') as fh:
+            fh.truncate(20)
+    if record_too:
+        with open(record.record_path(out, 'photometry', 'measure.shard_%02d' % s), 'r+b') as fh:
+            fh.truncate(20)
+
+
 def test_strays():
-    bands = ('46MHz', 'Green', '59MHz')
+    bands = ('46MHz', '59MHz', 'Green')                         # shards 0, 1, 2
+    def clear(out, owner):
+        run = record.Run('photometry', ['test'], out, CFG)
+        with contextlib.redirect_stdout(io.StringIO()):
+            moved = HA.clear_strays(run, {s: {('10h_' + b, S) for b, ss in o.items() for S in ss} for s, o in owner.items()})
+        return moved, os.path.join(out, 'quarantine_superseded_photometry_%s' % run.run_id)
+
     out = make_run('strays', bands)
-    names = lambda: sorted(os.listdir(os.path.join(out, 'out')))                                          # noqa: E731
-    with open(os.path.join(out, 'out', 'forced_002.csv.gz'), 'rb') as f:
-        cut = f.read()[:60]
-    with open(os.path.join(out, 'out', 'forced_002.csv.gz'), 'wb') as f:
-        f.write(cut)                                            # an interrupted write
-    before = names()
-    run = record.Run('photometry', ['test'], out, CFG)
-    with contextlib.redirect_stdout(io.StringIO()) as buf:
-        HA.clear_strays(run, {LST: {DATE}}, {0, 1, 2})
-        same = names() == before and 'quarantine' not in buf.getvalue()
-        moved = HA.clear_strays(run, {LST: {DATE}}, {0, 1})
-    q = os.path.join(out, 'quarantine_superseded_photometry_%s' % run.run_id)
-    man = T.read_csv(os.path.join(q, 'MANIFEST_sha256.csv'))[1] if os.path.isdir(q) else []
-    want = sorted(['forced_002.csv.gz', 'blank_002.csv', 'frames_002.csv', 'measure.shard_02.json'])
-    check('5. the files and record of a shard the list no longer has are moved to quarantine, each in the manifest; the '
-          'owned shards stay; with every shard owned nothing moves', same and sorted(moved) == want
-          and sorted(os.listdir(os.path.join(q, 'stray'))) == want and sorted(os.path.basename(r['moved_to']) for r in man) == want
-          and names() == [x for x in before if '_002.' not in x]
-          and not os.path.exists(record.record_path(out, 'photometry', 'measure.shard_02')), (same, moved, man, names()))
-    out = make_run('other_night', bands)
-    before = names()
+    cut(out, 2)
+    before = tree(out)
+    same = clear(out, {0: {'46MHz': 'IV'}, 1: {'59MHz': 'IV'}, 2: {'Green': 'I'}})[0] == [] and tree(out) == before
+    moved, q = clear(out, {0: {'46MHz': 'IV'}, 1: {'59MHz': 'IV'}})
+    after, man = tree(out), T.read_csv(os.path.join(q, 'MANIFEST_sha256.csv'))[1]
+    want = shard_files(2)
+    check('5. the files and record of a shard the list no longer has (cut short, named by its record) are moved to quarantine '
+          'unchanged, each in the manifest; the owned shards stay; with every shard owned nothing moves', same
+          and sorted(moved) == want == sorted(os.path.basename(r['moved_to']) for r in man)
+          and sorted(x for x in before if x not in after) == sorted(
+              os.path.join('out', f) if f.endswith(('csv', 'gz')) else os.path.join('_records', 'photometry', f) for f in want)
+          and sorted(before[x] for x in before if x not in after) == sorted(
+              v for k, v in after.items() if k not in before and '/stray/' in k)
+          and all(after[x] == before[x] for x in after if x in before), (same, moved, man, sorted(after)))
+    out = make_run('renumbered', bands)
+    moved, _ = clear(out, {0: {'59MHz': 'IV'}, 1: {'Green': 'I'}})
+    check('5. a retry without 10h 46 MHz numbers the shards again: 0 and 1 are now other cells, and their old files and '
+          'records are moved too, before anything is written over them', sorted(moved) == sorted(
+              shard_files(0) + shard_files(1) + shard_files(2)) and not os.listdir(os.path.join(out, 'out')), moved)
+    out = make_run('one_fewer_stokes', bands)
+    moved, _ = clear(out, {0: {'46MHz': 'I'}, 1: {'59MHz': 'IV'}, 2: {'Green': 'I'}})
+    check('5. a shard with rows of a Stokes the list no longer has is moved, the others stay', sorted(moved) == shard_files(0), moved)
+    out = make_run('record_only', bands)
+    for f in shard_files(0)[:3]:
+        os.remove(os.path.join(out, 'out', f))
+    moved, _ = clear(out, {0: {'59MHz': 'IV'}, 1: {'59MHz': 'IV'}, 2: {'Green': 'I'}})
+    check('5. a record without tables, of another cell than the shard now has, is moved', moved == shard_files(0)[3:], moved)
+    out = make_run('nothing_says', bands)
+    cut(out, 1, record_too=True)
+    moved, _ = clear(out, {0: {'46MHz': 'IV'}, 1: {'59MHz': 'IV'}, 2: {'Green': 'I'}})
+    check('5. a shard whose tables and record all are cut short is moved, whatever its number', sorted(moved) == shard_files(1), moved)
+
+    from exopipe.phase3.lib.photometry import steps_snapshot as SS
+    out = make_run('bad_move', bands)
+    real = os.replace
+
+    def damages(src, dst):
+        real(src, dst)
+        with open(dst, 'ab') as f:
+            f.write(b'x')
+    os.replace = damages
     try:
-        HA.clear_strays(record.Run('photometry', ['test'], out, CFG), {LST: {'2099-01-10'}}, {0, 1})
-        why = ''
+        SS.quarantine(record.Run('photometry', ['test'], out, CFG), 'stray', [os.path.join(out, 'out', 'blank_000.csv')], 'x')
+        why = 'no refusal'
     except record.Refusal as e:
         why = str(e)
-    check('5. shard files of a night this run does not measure refuse (M-STRAY), nothing moved', why.startswith('M-STRAY: ')
-          and '10h_' + DATE in why and names() == before, (why, names()))
+    finally:
+        os.replace = real
+    check('5. a moved file whose checksum differs after the move is refused', why.startswith('SM-STALE: quarantine checksum of ')
+          and 'blank_000.csv' in why, why)
+
+    none = ('Red', '55MHz')
+    out = make_run('no_rows_strays', ('46MHz',))
+    os.remove(os.path.join(out, 'frames_07.csv'))
+    make_run('no_rows_strays', none)                            # the hour again: an empty list, the earlier shard still there
+    rc, run, rows, txt = account(out, none, frames_unit='no-input')
+    check('5. an hour without a frame to measure: the shards an earlier run left are moved before the account; exit 3, H1 passes',
+          rc == 3 and not os.listdir(os.path.join(out, 'out')) and len(glob.glob(os.path.join(out, 'quarantine_*', 'stray', '*'))) == 4
+          and h1(out, none)[0], (rc, txt, h1(out, none)))
+
+
+def tier_run(out, night=DATE, dry_run=False, stages=('frames', 'measure'), stage=None):
+    """(the refusal or None, [stages called, the account], [what a dry run says it would refuse]) of steps_deep.run_tier with
+    its stages replaced by ``stage(run, args)`` and the account by none."""
+    called = []
+
+    def fake(st):
+        def f(run, args):
+            called.append(st)
+            if stage:
+                stage(run, args)
+            return [argparse.Namespace(name=st, status='done')]
+        return f
+    args = argparse.Namespace(frames=None, shards=NSH, stokes=None, cells=None, epochs='%s_%s' % (LST, night), scopes=None,
+                              exclude_cells=None, src_run=SCRATCH, run_label='P3S5')
+    run = record.Run('photometry', ['test'], out, CFG, dry_run=dry_run)
+    old = D.STAGE_FUNCS, HA.account
+    D.STAGE_FUNCS, HA.account = {st: fake(st) for st in old[0]}, lambda run, args: called.append('account')
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            D.run_tier(run, args, list(stages))
+        why = None
+    except record.Refusal as e:
+        why = str(e)
+    finally:
+        D.STAGE_FUNCS, HA.account = old
+    return why, called, getattr(run, 'photometry_would_refuse', [])
+
+
+def test_other_hour():
+    """--out holds files of 10h 2099-01-09 and the run is of 10h 2099-01-10, shards 0, 1, 2 its own as well."""
+    bands, other = ('46MHz', '59MHz', 'Green'), '2099-01-10'
+    lists = ('frames_07.csv',)
+
+    def left(name, drop=(), cuts=(), records_too=False):
+        out = make_run(name, bands)
+        for s in cuts:
+            cut(out, s, records_too)
+        for f in drop:
+            os.remove(os.path.join(out, f))
+        return out
+    recs = [os.path.join('_records', 'photometry', 'measure.shard_%02d.json' % s) for s in range(3)]
+    tabs = [os.path.join('out', f) for s in range(3) for f in shard_files(s)[:3]]
+    cases = {'its tables': (left('o_tables', lists + tuple(recs)), tabs),
+             'tables cut short, named by their records': (left('o_records', lists, (0, 1, 2)), recs),
+             'one shard cut short with its record, beside two that can be read': (
+                 left('o_cut', lists, (1,), True), [x for x in tabs + recs if '01' not in x]),
+             'its frame list alone': (left('o_list', tabs + recs), list(lists))}
+    out = left('o_account', tabs + recs + list(lists))
+    account(make_run('o_full', bands), bands)
+    shutil.copy(os.path.join(SCRATCH, 'o_full', HA.FILE), out)
+    cases['its account alone'] = (out, [HA.FILE])
+    out = left('o_hour_record', tabs + recs + list(lists))
+    shutil.copy(record.record_path(os.path.join(SCRATCH, 'o_full'), 'photometry', 'hour'), os.path.join(out, '_records', 'photometry'))
+    cases['the record of its account alone'] = (out, [os.path.join('_records', 'photometry', 'hour.json')])
+    for what, (out, named) in cases.items():
+        before = tree(out)
+        why, called, _ = tier_run(out, other)
+        check('6. files of another hour refuse before the first stage, each named with its night, nothing moved or written: '
+              + what, (why or '').startswith('M-STRAY: ') and 'holds %d files of other nights' % len(named) in why
+              and all('%s (10h_%s)' % (f, DATE) in why for f in named) and not called and tree(out) == before, (why, called))
+        why, called, _ = tier_run(out)
+        check('6. the same files are no obstacle to a run of their own hour: ' + what, (why, called) == (None, ALL), (why, called))
+    out = cases['its tables'][0]
+    why, called, would = tier_run(out, other, dry_run=True)
+    check('6. a dry run says it would refuse, and plans on', why is None and len(would) == 1 and 'M-STRAY: ' in would[0]
+          and called == ['frames', 'measure'], (why, called, would))
+    out = left('o_unknown', lists, (0, 1, 2), True)
+    before = tree(out)
+    why, called, _ = tier_run(out)
+    check('6. shard files that cannot be read, with nothing beside them that says which hour: refused, all named, nothing moved',
+          (why or '').startswith('M-STRAY: ') and 'nothing that says which hour' in why and all(f in why for f in tabs + recs)
+          and not called and tree(out) == before, (why, called))
+    out = left('o_killed', (), (0, 1, 2), True)
+    check('6. the same beside this hour\'s frame list (a run of the hour that was killed): the retry runs',
+          tier_run(out)[:2] == (None, ALL), tier_run(out))
+    check('6. an empty --out, and one that does not exist yet: the run starts', tier_run(os.path.join(SCRATCH, 'o_new'))[0] is None
+          and tier_run(os.path.join(SCRATCH, 'o_new'))[0] is None)
+
+
+def test_lock():
+    out = make_run('locked', ('46MHz',))
+    before, inside = tree(out), []
+    why, called, _ = tier_run(out, stage=lambda run, args: inside.append(tier_run(out)))
+    check('7. a second run on the same --out while the first is in a stage is refused (M-LOCK, --out named), no stage '
+          'called, nothing moved or written; the first goes on', (why, called) == (None, ALL) and len(inside) == 2
+          and all((w or '').startswith('M-LOCK: ') and out in w and not c for w, c, _ in inside) and tree(out) == before, (why, inside))
+
+    def fails(run, args):
+        raise record.Refusal('x')
+    check('7. the lock ends with the run, also with one that was refused', tier_run(out, stage=fails)[0] == 'x'
+          and tier_run(out)[0] is None)
+    child = ('import fcntl, os, sys\nfcntl.flock(os.open(sys.argv[1], os.O_RDONLY), fcntl.LOCK_EX | fcntl.LOCK_NB)\nprint("held", flush=True)\n'
+             'sys.stdin.read()\n')
+    p = subprocess.Popen([sys.executable, '-c', child, out], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        p.stdout.readline()
+        got = tier_run(out)[0], tier_run(out, dry_run=True)[0], tier_run(out, stages=('cutouts', 'cutmeasure'))[0]
+    finally:
+        p.communicate()
+    check('7. held by another process: refused; a dry run and the tier cutouts, which use no shard, do not ask for it; free '
+          'when that process ends', (got[0] or '').startswith('M-LOCK: ') and got[1:] == (None, None) and tier_run(out)[0] is None, got)
+
+
+def test_blas_threads():
+    """steps_common.one_blas_thread in a fresh process: numpy's pool is loaded before it, SciPy brings its own inside."""
+    child = ('import os, sys\nsys.path.insert(0, sys.argv[1])\nimport numpy\nfrom threadpoolctl import threadpool_info\n'
+             'from exopipe.phase3.lib.photometry import steps_common as K\n'
+             'n = lambda: sorted(d["num_threads"] for d in threadpool_info())\n'
+             'e = lambda: [os.environ.get(k) for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")]\n'
+             'a, e0 = n(), e()\nwith K.one_blas_thread():\n    b = n()\n    import scipy.linalg\n    c = n()\n'
+             'print("@", a, b, c, n()[-1:] == a[-1:], e() == e0 == ["2", None, None], flush=True)\n')
+    env = {k: v for k, v in os.environ.items() if k not in ('OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS')}
+    p = subprocess.run([sys.executable, '-c', child, REPO], env=dict(env, OMP_NUM_THREADS='2'), stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT)
+    txt = p.stdout.decode()
+    check('8. while the shards are measured every BLAS pool of the process has one thread, numpy\'s that was loaded and '
+          'SciPy\'s that loads meanwhile; afterwards the threads and the environment are as before',
+          p.returncode == 0 and '@ [2] [1] [1, 1] True True' in txt, txt)
+    old = sys.modules.get('threadpoolctl')
+    sys.modules['threadpoolctl'] = None
+    try:
+        with K.one_blas_thread():
+            why = 'ran'
+    except record.Refusal as e:
+        why = str(e)
+    finally:
+        sys.modules.pop('threadpoolctl')
+        if old is not None:
+            sys.modules['threadpoolctl'] = old
+    check('8. without threadpoolctl the measure stage is refused (M-BLAS)', why.startswith('M-BLAS: '), why)
 
 
 def blas_calls(source):
@@ -415,24 +621,29 @@ def blas_calls(source):
             out.append((x.lineno, x.attr))
         elif isinstance(x, ast.keyword) and x.arg == 'optimize':        # einsum with it goes through tensordot
             out.append((x.value.lineno, 'optimize'))
+        elif isinstance(x, (ast.Import, ast.ImportFrom)):               # from numpy import dot; import scipy.linalg
+            what = (getattr(x, 'module', None) or '').split('.') + [w for a in x.names for w in a.name.split('.')]
+            out += [(x.lineno, w) for w in what if w in names][:1]
     return sorted(out)
 
 
 def test_no_blas():
     """The measure units run as threads of one process: one starts its engine (fork) while others run their content tests. OpenBLAS
     stops its thread pool at a fork, so a threaded product in another thread can wait for it for ever, and the step hangs (10h
-    2026-12-12 on 2026-12-22, in T8_complete). The code those threads run therefore calls no BLAS."""
+    2026-12-12 on 2026-12-22, in T8_complete). The code those threads run therefore calls no BLAS; what the modules it calls
+    do is not seen here: for them the measure stage holds BLAS to one thread (test_blas_threads)."""
     found = {}
     for mod in (T, HA, D, K, validate, record, runner):
         with open(mod.__file__) as f:
             b = blas_calls(f.read())
         if b:
             found[os.path.basename(mod.__file__)] = b
-    check('6. no BLAS product in the code the measure units run in threads', not found, found)
+    check('8. no BLAS product in the code the measure units run in threads', not found, found)
     seen = blas_calls('a @ b\na @= b\nnp.dot(a, b)\na.dot(b)\nnp.linalg.norm(a)\nnp.einsum("ij,jk", a, b, optimize=True)\n'
+                      'from numpy import dot\nimport scipy.linalg\nfrom numpy.linalg import norm\nfrom numpy import sum\n'
                       'np.einsum("ij,jk", a, b)\nnp.sum(a * b)\n')
-    check('6. the scan sees @, @=, dot, linalg and an optimized einsum, and passes a plain einsum and a sum',
-          [x[0] for x in seen] == [1, 2, 3, 4, 5, 6], seen)
+    check('8. the scan sees @, @=, dot, linalg, an optimized einsum and their imports, and passes a plain einsum, a sum and '
+          'another import', [x[0] for x in seen] == [1, 2, 3, 4, 5, 6, 7, 8, 9], seen)
 
 
 def main():
@@ -443,6 +654,9 @@ def main():
         test_rerun()
         test_h1(good)
         test_strays()
+        test_other_hour()
+        test_lock()
+        test_blas_threads()
         test_no_blas()
     finally:
         shutil.rmtree(SCRATCH, ignore_errors=True)

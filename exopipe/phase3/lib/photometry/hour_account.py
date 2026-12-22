@@ -19,11 +19,14 @@ it had nothing to search in. A cell with a CELL-REFUSED or MISSING row becomes a
 cell, so the step ends exit 2 and the chain records it as `cells-refused` (core/runner.cell_refusals), the state it gives
 the deep search when that refuses a cell: the item goes on with its other cells, and never ends `done`. An hour without a
 frame to measure in which every row is explained ends `no-input` (exit 3), not `done`."""
+import contextlib
 import csv
+import fcntl
 import glob
 import json
 import os
 import re
+import zlib
 
 from exopipe.phase3.core import record
 from exopipe.phase3.core.record import NoInput, Refusal
@@ -209,47 +212,118 @@ class Facts(object):
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# shards of an earlier run of the same hour
+# what earlier runs left in --out
 # ---------------------------------------------------------------------------------------------------------------------
 
-def _nights_in(path):
-    """{(lst, date)} of the rows of a shard file (as far as it reads: an interrupted write leaves a cut table)."""
+@contextlib.contextmanager
+def out_lock(out):
+    """One photometry run at a time in ``out``: a non-blocking exclusive flock on the directory itself (no lock file among the
+    products), held until the run ends, else Refusal (M-LOCK). Each run numbers the shards from its own frame list: until
+    2026-12-22 a second run with --cells moved a table the first was still writing, and ended `done`. Made for the per-hour
+    root, which is node-local; between two nodes, on a Lustre --out, it was not tested."""
+    os.makedirs(out, exist_ok=True)
+    fd = os.open(out, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refusal('M-LOCK: another photometry run is writing --out %s (`fuser %s` names its process): nothing moved or '
+                          'overwritten' % (out, out)) from None
+        yield
+    finally:
+        os.close(fd)
+
+
+def _rows_in(path):
+    """The rows of a table that name their (cell, date, Stokes), as far as it reads (an interrupted write leaves a cut table
+    with a cut last row)."""
     import gzip
-    out = set()
+    out = []
     try:
         with (gzip.open(path, 'rt', newline='') if path.endswith('.gz') else open(path, newline='')) as f:
             for r in csv.DictReader(f):
-                if r.get('lst') and r.get('date'):
-                    out.add((r['lst'], r['date']))
-    except (OSError, EOFError, ValueError, csv.Error):
+                if None not in r.values() and all(r.get(k) for k in ('lst', 'band', 'date', 'stokes')):
+                    out.append(r)
+    except (OSError, EOFError, ValueError, csv.Error, zlib.error):
         pass
     return out
 
 
-def clear_strays(run, eps, owned):
-    """Move the shard files and shard records in <out> that no shard of this run's frame list owns (``owned``: shard
-    numbers) to <out>/quarantine_superseded_photometry_<run id>/stray/ (steps_snapshot.quarantine: with checksums, nothing
-    deleted). A retry of the hour with fewer cells numbers its shards again, and the old files then hold a cell a second
-    time. Refuses (M-STRAY) when one holds a night this run does not measure: --out is then another measurement's
-    directory. Returns the names moved."""
-    outd, recs = os.path.join(run.out_root, 'out'), os.path.join(run.out_root, '_records', run.step)
-    found = []
-    for pat, rx in ((os.path.join(outd, '*'), r'^(?:forced|blank|frames)_(\d+)\.csv(?:\.gz)?$'),
+def left_in(run):
+    """[(path, shard number or None, {(lst, date)}, {(cell, Stokes)})] of what earlier runs left in <out>: the frame lists,
+    the account and its record, the shard files and the shard records (which name cells, no Stokes: (cell, None)). The sets
+    are empty for a file that cannot be read or has no row."""
+    f, recs = K.cfg().photometry_frames, os.path.join(run.out_root, '_records', run.step)
+    found = [(p, None) for p in [os.path.join(run.out_root, n) for n in (f.FRAMES_FILE, f.STAGED_FRAMES_FILE, FILE)]
+             + [record.record_path(run.out_root, run.step, 'hour')] if os.path.exists(p)]
+    for pat, rx in ((os.path.join(run.out_root, 'out', '*'), r'^(?:forced|blank|frames)_(\d+)\.csv(?:\.gz)?$'),
                     (os.path.join(recs, 'measure.shard_*.json'), r'^measure\.shard_(\d+)\.json$')):
         for p in sorted(glob.glob(pat)):
             m = re.match(rx, os.path.basename(p))
-            if m and int(m.group(1)) not in owned:
-                found.append(p)
-    other = sorted({'%s_%s' % n for p in found if not p.endswith('.json') for n in _nights_in(p)
-                    if n[1] not in eps.get(n[0], ())})
+            if m:
+                found.append((p, int(m.group(1))))
+    out = []
+    for p, s in found:
+        if p.endswith('.json'):
+            try:
+                with open(p) as fh:
+                    r = json.load(fh)
+            except (OSError, ValueError):
+                r = {}
+            meta = r.get('meta') or {}
+            nights = {(x.split('_', 1)[0], x.rsplit(':', 1)[1]) for x in r.get('admitted') or ()}      # <cell>:<date>
+            nights |= {tuple(x.split('_', 1)) for x in meta.get('epochs') or ()}
+            keys = {(x, None) for x in meta.get('cells') or ()}
+        else:
+            rows = _rows_in(p)
+            nights = {(r['lst'], r['date']) for r in rows}
+            keys = {('%s_%s' % (r['lst'], r['band']), r['stokes']) for r in rows}
+        out.append((p, s, nights, keys))
+    return out
+
+
+def other_hour(run, eps):
+    """Why this run must not write into --out (M-STRAY), or None: it holds files with nights that --epochs ``eps`` does not
+    name, under whatever shard number, or shard files while nothing there that can be read says which hour they are of (a
+    killed run leaves its frame list, which does). Asked before the first stage, while nothing is moved or written."""
+    left = left_in(run)
+    name = lambda p: os.path.relpath(p, run.out_root)                                                    # noqa: E731
+    what = '--epochs %s' % ','.join(sorted('%s_%s' % (l, d) for l in eps for d in eps[l]))
+    other = [(name(p), sorted('%s_%s' % n for n in nights if n[1] not in eps.get(n[0], ()))) for p, _s, nights, _k in left]
+    other = [(p, n) for p, n in other if n]
     if other:
-        raise Refusal('M-STRAY: %s holds shard files (%s) with nights this run does not measure (%s): not the output directory '
-                      'of --epochs %s' % (outd, ', '.join(os.path.basename(p) for p in found[:5]), ', '.join(other[:5]),
-                                          ','.join(sorted('%s_%s' % (l, d) for l in eps for d in eps[l]))))
+        return 'M-STRAY: --out %s is not the directory of %s: it holds %d files of other nights: %s; nothing moved or overwritten' % (
+            run.out_root, what, len(other), ', '.join('%s (%s%s)' % (p, ', '.join(n[:3]), ', ...' if n[3:] else '')
+                                                      for p, n in other))
+    shard = [name(p) for p, s, _n, _k in left if s is not None]
+    if shard and not any(nights for _p, _s, nights, _k in left):
+        return 'M-STRAY: --out %s holds %d shard files and nothing that says which hour they are of (cut short or empty), so it is ' \
+               'not known to be the directory of %s: %s; nothing moved or overwritten' % (run.out_root, len(shard), what,
+                                                                                         ', '.join(shard))
+    return None
+
+
+def clear_strays(run, owner):
+    """Move every shard whose files or record are not this run's to <out>/quarantine_superseded_photometry_<run id>/stray/
+    (steps_snapshot.quarantine: with checksums, nothing deleted), before any measure unit writes. ``owner``: {shard number:
+    {(cell, Stokes)} of its frames in the list measured now}. A shard is this run's when its files name (cell, Stokes) of
+    that shard and no other: a retry of the hour with fewer cells numbers its shards again, and an old table would be left
+    beside the new ones, or be overwritten when its number is used again (until 2026-12-22). Files that name none (cut
+    short) go too. Returns the names moved."""
+    shards = {}
+    for p, s, _nights, keys in left_in(run):
+        if s is not None:
+            shards.setdefault(s, []).append((p, keys))
+    found = []
+    for s, files in sorted(shards.items()):
+        own = owner.get(s, set())
+        keys = set().union(*(k for _p, k in files))
+        if not keys or keys - own - {(c, None) for c, _S in own}:
+            found += [p for p, _k in files]
     if found:
         from exopipe.phase3.lib.photometry.steps_snapshot import quarantine
-        quarantine(run, 'stray', found, 'no shard of the frame list measured now owns it')
-        print('photometry deep: %d files of shards the frame list no longer has, moved to %s: %s' % (
+        quarantine(run, 'stray', found, 'not of the shard the frame list measured now gives this number, or cut short')
+        print('photometry deep: %d files of shards that are not those of the frame list measured now, moved to %s: %s' % (
             len(found), os.path.join(run.out_root, 'quarantine_superseded_photometry_%s' % run.run_id, 'stray'),
             ', '.join(os.path.basename(p) for p in found)), flush=True)
     return [os.path.basename(p) for p in found]
@@ -268,7 +342,7 @@ def account(run, args):
         return
     fx = Facts(run, args)
     if not fx.rows:
-        clear_strays(run, fx.eps, ())
+        clear_strays(run, {})
     out = os.path.join(run.out_root, FILE)
     rows = []
     for cell in fx.cells:

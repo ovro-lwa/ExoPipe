@@ -713,9 +713,12 @@ def stage_measure(run, args):
         if len(shards) > 4:
             K.plan(run, '[measure]   ... %d more shard units' % (len(shards) - 4))
         return []
-    eps = epochs_of(args)
-    if eps:
-        hour_account.clear_strays(run, eps, set(shards))
+    if epochs_of(args):
+        of = {x: s for s in shards for x in shard_cells(rows, s, nsh)}
+        owner = {s: set() for s in shards}
+        for r in rows:
+            owner[of[(r['lst'], r['band'])]].add(('%s_%s' % (r['lst'], r['band']), r['stokes']))
+        hour_account.clear_strays(run, owner)
     os.makedirs(outd, exist_ok=True)
     samples = list(K.sample_paths('deep').values())
     pinned = [m.PARENT_TABLES['deep'], m.SOLAR_AUDIT['deep'], c.paths.DATA_DECISIONS]
@@ -771,7 +774,7 @@ def stage_measure(run, args):
             pass
     workers = args.workers or min(len(shards), max(1, len(os.sched_getaffinity(0))))
     n0 = len(run.units)
-    with UnitPool(max_workers=max(1, workers)) as ex:
+    with K.one_blas_thread(), UnitPool(max_workers=max(1, workers)) as ex:
         list(ex.map(one, shards))
     return run.units[n0:]
 
@@ -863,6 +866,17 @@ STAGE_FUNCS = {'cutouts': _stage_cutouts, 'cutmeasure': _stage_cutmeasure, 'fram
 
 def run_tier(run, args, stages):
     args.photometry_stages = list(stages)      # a dry run plans a stage from an earlier stage of this invocation
+    own = set(stages) - {'cutouts', 'cutmeasure'}       # the stages that write or read the frame list and shards of --out
+    with hour_account.out_lock(run.out_root) if own and not run.dry_run else contextlib.nullcontext():
+        why = hour_account.other_hour(run, epochs_of(args)) if own and epochs_of(args) else None
+        if why and not run.dry_run:
+            raise Refusal(why)
+        if why:
+            K.would_refuse(run, 'photometry', why)
+        return run_stages(run, args, stages)
+
+
+def run_stages(run, args, stages):
     hour = bool(epochs_of(args)) and 'measure' in stages and not run.dry_run
     for st in stages:
         units = STAGE_FUNCS[st](run, args)
