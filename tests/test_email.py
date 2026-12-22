@@ -26,6 +26,7 @@ import os
 import shutil
 import sys
 import tempfile
+import types
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
@@ -679,7 +680,11 @@ def test_email_elevation_filter_judges_the_floors_exact_value():
     (<run>/_records/catalog/<label>/stage_conform/stage.json, a stage copy with the catalog's content): a record of the
     exact elevation at the frame's mid-time gives no sentence, another record is said as recorded, a run without chain
     records predates them (the formula at mid-hour), and records that do not belong or disagree are no record. A 10-minute
-    run without a stage.json is floored on the formula only when its catalog was written before 2026-12-19."""
+    run's floor is read from the records the 10-minute chain writes (tier_sublst.Stage.keep_stage_copy of its tier-rules and
+    fitpos stages: <run>/_records/catalog/<label>/stage_<name>/stage.json), when its stage_fitpos copy has the catalog's
+    content: both records exact at the frame's (window's) mid-time give no sentence; a record missing, records that
+    disagree or do not belong are no record; a run without chain records is floored on the formula only when its catalog
+    was written before 2026-12-19."""
     from exopipe.phase3.core import astrometry as A
     from exopipe.phase3.lib.notify import block, sources
     from exopipe.phase3.lib.search import removal_rules as RR
@@ -764,7 +769,7 @@ def test_email_elevation_filter_judges_the_floors_exact_value():
                     35.0, 35.0, A.frame_mid_utc(*STUB_WINDOW_TIMES('04h', '2024-12-19', 'Red', 'I', 3)[:2]).unix)[0])) \
                     < 1e-9, r
             # the served runs' floors (floored_as): deep from the deep chain's conform stage record that belongs to the
-            # served catalog; 10-minute from <run>/stage.json, else the catalog's write time against 2026-12-19
+            # served catalog; 10-minute from the 10-minute chain's floor stage records (below)
             def fl_of(page):
                 sources._CACHE.clear(); sources._RULES.clear(); sources._FRAME_TIMES.clear()
                 return [x for x in sources.transients('04h_2024-12-19', CFG, 20)[3] if x.startswith(page) and (
@@ -815,25 +820,102 @@ def test_email_elevation_filter_judges_the_floors_exact_value():
                 fl = fl_of('deep Stokes V')
                 assert (fl == []) if want is None else (len(fl) == 1 and want in fl[0]), (want, fl)
             shutil.rmtree(os.path.join(r1, '_records'))
-            # 10-minute: Run_SLSTB's case (no stage.json, its catalog written 2026-11-25) - the formula at the window's
-            # nominal LST; a stage.json of the exact elevation - no sentence; of the formula - said as recorded
+            # 10-minute: the 10-minute chain's floor records (tier_sublst.Stage.keep_stage_copy of its tier-rules and fitpos
+            # stages, <run>/_records/catalog/<label>/stage_<name>/stage.json) that belong to the served catalog (the
+            # stage_fitpos copy has its content); only a run with no chain records is judged by its catalog's write time
+            # against 2026-12-19 (Run_SLSTB's case: written 2026-11-25 - the formula at the window's nominal LST)
+            from exopipe.phase3.lib.catalog import tier_sublst as TSL
             r2 = os.path.join(d, 'run_tenmin')
-            os.utime(os.path.join(r2, 'master_catalog.csv'), (1795588474, 1795588474))     # 2026-11-25 06:34:34 UTC
+            mc2, rec2 = os.path.join(r2, 'master_catalog.csv'), os.path.join(r2, '_records', 'catalog')
+            os.utime(mc2, (1795588474, 1795588474))     # 2026-11-25 06:34:34 UTC
+            json.dump({'elev_epoch': 'frame-mid', 'elev_function': 'exact-altaz'},
+                      open(os.path.join(r2, 'stage.json'), 'w'))                 # the old place: not a record of the chain
             fl = fl_of('10-minute Stokes I')
             assert len(fl) == 1 and 'was floored on the formula at the window\'s nominal LST (no record of its floor\'s ' \
-                'method, ' + os.path.join(r2, 'stage.json') + '; its master_catalog.csv was written 2026-11-25 06:34 UTC, ' \
-                'before the exact 10-minute floor entered the code on 2026-12-19: built by the formula code), not on ' \
+                'method: no 10-minute-chain records, ' + rec2 + '; its master_catalog.csv was written 2026-11-25 06:34 ' \
+                'UTC, before the exact 10-minute floor entered the code on 2026-12-19: built by the formula code), not on ' \
                 'the exact elevation' in fl[0], fl
-            for st, want in (({'elev_function': 'exact-altaz'}, None),
-                             ({'elev_function': 'formula'}, 'was floored on the formula (as its ')):
-                json.dump(st, open(os.path.join(r2, 'stage.json'), 'w'))
-                fl = fl_of('10-minute Stokes I')
-                assert (fl == []) if want is None else (len(fl) == 1 and want in fl[0]), (st, fl)
             os.unlink(os.path.join(r2, 'stage.json'))
-            os.utime(os.path.join(r2, 'master_catalog.csv'), (1797811200, 1797811200))     # 2026-12-21 00:00 UTC
+            os.utime(mc2, (1797811200, 1797811200))     # 2026-12-21 00:00 UTC
             fl = fl_of('10-minute Stokes I')
-            assert len(fl) == 1 and 'has no record of the elevation its floor applied (no ' in fl[0] and \
-                'written 2026-12-21 00:00 UTC, not before the exact 10-minute floor' in fl[0], fl
+            assert len(fl) == 1 and 'has no record of the elevation its floor applied (no 10-minute-chain records, ' \
+                + rec2 + '; its master_catalog.csv was written 2026-12-21 00:00 UTC, not before the exact 10-minute floor' \
+                in fl[0], fl
+            os.utime(mc2, (1795588474, 1795588474))     # from here on the write time must not matter: the run has records
+            ctx2 = types.SimpleNamespace(U=r2, unit='04h_B', recdir=os.path.join(rec2, '04h_B'),
+                                         run=types.SimpleNamespace(run_id='test-run'))
+
+            def keep(*stages):          # the chain's own writer: each stage's copy of the served catalog and its record
+                for name in stages:
+                    TSL.Stage(ctx2, name, TSL.DryUnit()).keep_stage_copy()
+
+            def put(stage, st=None, copy=None):
+                sd = os.path.join(rec2, '04h_B', f'stage_{stage}')
+                os.makedirs(sd, exist_ok=True)
+                if st is not None:
+                    json.dump(st, open(os.path.join(sd, 'stage.json'), 'w'))
+                if copy is not None:
+                    _w(os.path.join(sd, 'master_catalog.csv'), copy)
+            txt2 = open(mc2).read()
+
+            def twin():                 # the fitted copy: the served catalog's size and time, other bytes
+                cp = os.path.join(rec2, '04h_B', 'stage_fitpos', 'master_catalog.csv')
+                b = bytearray(open(mc2, 'rb').read())
+                b[-2] = ord('X') if b[-2] != ord('X') else ord('Y')
+                open(cp, 'wb').write(bytes(b))
+                t_ = os.stat(mc2)
+                os.utime(cp, ns=(t_.st_atime_ns, t_.st_mtime_ns))
+            FMT = {'elev_epoch': 'frame-mid', 'elev_function': 'formula'}
+            sjt, sjf = (os.path.join(rec2, '04h_B', f'stage_{x}', 'stage.json') for x in ('tier-rules', 'fitpos'))
+            for case, want in (
+                    (lambda: keep('tier-rules', 'fitpos'), None),           # the chain's records: no sentence
+                    (lambda: keep('merge', 'tier-rules', 'conform', 'fitpos'), None),
+                    (lambda: (keep('tier-rules', 'fitpos'), put('tier-rules', FMT), put('fitpos', FMT)),
+                     'was floored on the formula at the frame\'s mid-time (as its ' + sjf + ' (and 1 more alike) records), '
+                     'not on the exact elevation'),
+                    (lambda: (keep('tier-rules', 'fitpos'), put('tier-rules', FMT)),
+                     'has no record of the elevation its floor applied (the 10-minute-chain floor stage records that '
+                     'belong to its master_catalog.csv disagree: '),
+                    (lambda: (keep('tier-rules', 'fitpos'), os.unlink(sjt)),
+                     'has no record of the elevation its floor applied (' + sjt + ', a 10-minute-chain floor stage record '
+                     'of the label whose stage copy is its master_catalog.csv, is missing'),
+                    (lambda: (keep('tier-rules', 'fitpos'), put('fitpos', copy=txt2 + 'changed\n')),
+                     'has no record of the elevation its floor applied (none of the 1 10-minute-chain floor stage records '
+                     'under ' + rec2 + ' belongs to its master_catalog.csv: no stage copy has its content)'),
+                    (lambda: (keep('tier-rules', 'fitpos'), put('fitpos', copy=txt2 + 'changed\n'),
+                              put('conform', copy=txt2)),                    # only the fitted copy is the 10-minute catalog
+                     'none of the 1 10-minute-chain floor stage records under '),
+                    (lambda: (keep('tier-rules', 'fitpos'), twin()),          # compared by content, not size and time
+                     'none of the 1 10-minute-chain floor stage records under '),
+                    (lambda: (keep('tier-rules', 'fitpos'), put('fitpos', {'mode': 'x'}), put('tier-rules', {'mode': 'x'})),
+                     'names no elev_epoch / elev_function'),
+                    (lambda: keep('merge', 'conform'), 'has no record of the elevation its floor applied (' + rec2
+                     + ' holds no 10-minute-chain floor stage record)'),
+                    (lambda: os.makedirs(rec2), 'has no record of the elevation its floor applied (' + rec2 + ' holds no '
+                     '10-minute-chain floor stage record)')):
+                shutil.rmtree(os.path.join(r2, '_records'), ignore_errors=True)
+                case()
+                fl = fl_of('10-minute Stokes I')
+                assert (fl == []) if want is None else (len(fl) == 1 and want in fl[0]), (want, fl)
+            # the records the chain wrote: the deep chain's vocabulary, beside a stage copy equal to the served catalog
+            shutil.rmtree(os.path.join(r2, '_records'))
+            keep('merge', 'tier-rules', 'conform', 'fitpos')
+            for x, sj in (('tier-rules', sjt), ('fitpos', sjf)):
+                st = json.load(open(sj))
+                assert (st['elev_epoch'], st['elev_function'], st['stage'], st['label'], st['run_id'], st['run_dir']) == \
+                    ('frame-mid', 'exact-altaz', x, '04h_B', 'test-run', r2) and RR.ELEV_EPOCHS.count(st['elev_epoch']) \
+                    and RR.ELEV_FUNCTIONS.count(st['elev_function']), st
+                assert open(os.path.join(os.path.dirname(sj), 'master_catalog.csv')).read() == txt2
+            assert not any(os.path.exists(os.path.join(rec2, '04h_B', f'stage_{x}', 'stage.json'))
+                           for x in ('merge', 'conform')), 'a stage that applies no floor wrote a floor record'
+            f0 = CFG.catalog_conform.DEEP_ELEV_FUNCTION         # the 10-minute floor's own convention, not the deep config's
+            CFG.catalog_conform.DEEP_ELEV_FUNCTION = 'formula'
+            try:
+                fl = fl_of('10-minute Stokes I')
+            finally:
+                CFG.catalog_conform.DEEP_ELEV_FUNCTION = f0
+            assert fl == [], fl
+            shutil.rmtree(os.path.join(r2, '_records'))
     finally:
         sources.WINDOW_TIMES = None
         shutil.rmtree(d, ignore_errors=True)

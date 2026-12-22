@@ -138,6 +138,16 @@ OPTIONAL = ('build', 'buildv', 'tablefilter', 'record', 'compare', 'reftie')   #
 NIGHT_DEFAULT = ('preflight', 'merge', 'tier-rules', 'tie-pulsars', 'conform', 'fitpos', 'select', 'tie', 'veto')
 NIGHT_STAGES = NIGHT_DEFAULT + ('build', 'buildv', 'view')
 IN_PLACE = ('master_catalog.csv',)                    # rewritten in place by merge, tier-rules, conform, fitpos
+# THE RECORD OF THE 10-MINUTE FLOOR (FINDING-20261222-TENMIN-CHAIN-DOES-NOT-RECORD-FLOOR-ELEVATION-FUNCTION): each stage
+# that applies the elevation floor (tier-rules: elevation_floor; fitpos: elevation_floor_fitted) writes stage.json beside
+# its stage copy of master_catalog.csv, <recdir>/stage_<name>/, in the deep chain's layout and vocabulary (deep_chain
+# write_stage_json; search/removal_rules ELEV_EPOCHS, ELEV_FUNCTIONS): the floor's elevation is the exact one
+# (window_exact_elevations: astropy AltAz) at the frame's own mid-time - a 10-minute frame is its window, (DATE-OBS +
+# DATE-END) / 2, the row of frame_times.csv whose date is <night>T<k>. The hour email reads it (lib/notify/sources.py
+# floored_as)
+FLOOR_STAGES = ('tier-rules', 'fitpos')
+FLOOR_ELEV_EPOCH = 'frame-mid'
+FLOOR_ELEV_FUNCTION = 'exact-altaz'
 SPLIT_KEYS = ('V_sb', 'I_sb', 'V_wb', 'I_wb')         # sublst_catalogs.sh:235, :255 (order of the --rows and of the builds)
 # environment variables the in-place sub-LST modules read that core/legacy.run does not clear (it clears P3_* only): a value
 # inherited from the caller's shell would change a child's result silently, so the step refuses while one is set
@@ -579,12 +589,25 @@ class Stage:
         self.written.append(path)
 
     def keep_stage_copy(self):
+        """The stage copy of the in-place files (<recdir>/stage_<name>/); a stage that applies the elevation floor
+        (FLOOR_STAGES) also writes stage.json there, the record of the floor's elevation that copy went through - an
+        earlier run's record removed before the copy is replaced, so a record never stands beside a copy it did not
+        describe."""
         d = os.path.join(self.ctx.recdir, f'stage_{self.name}')
+        sj = os.path.join(d, 'stage.json')
+        floor = self.name in FLOOR_STAGES
+        if floor and os.path.lexists(sj):
+            os.remove(sj)
         for name in self.in_place:
             p = os.path.join(self.ctx.U, name)
             if os.path.exists(p):
                 os.makedirs(d, exist_ok=True)
                 shutil.copy2(p, os.path.join(d, name))
+        if floor and os.path.isdir(d):
+            _record().atomic_write_json(sj, dict(           # the stage's run record, not a product
+                stage=self.name, elev_epoch=FLOOR_ELEV_EPOCH, elev_function=FLOOR_ELEV_FUNCTION, run_dir=self.ctx.U,
+                label=self.ctx.unit, run_id=getattr(getattr(self.ctx, 'run', None), 'run_id', None), written=utc()),
+                place=False)
 
     def close(self):
         self.u.meta['output_fingerprints'] = output_fingerprints(self.written)
