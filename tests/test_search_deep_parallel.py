@@ -24,24 +24,33 @@ Checks:
     UpstreamRefused are raised as their own class (exit 2), a no-input outside a unit as NoInput (exit 3); every unit
     no-input: no exception, exit 3, the serial run's statuses.
  6. a cell worker killed (SIGKILL, as by the OOM killer): with a unit open, the unit is recorded 'error' / 'interrupted' by
-    the step's process, and the engine child and forked descendant it left (one holding its pipe open) are ended by the
-    step (cli._end_descendants), none left alive; after its unit recorded itself (killed in the hygiene), that record is
-    kept; the other cell finishes and is kept, the step raises RuntimeError (exit 1), the killed worker's map refusal file
-    is removed. A worker whose channel broke (a message that cannot be read) gets SIGTERM: its unit rolls back and records
-    itself 'interrupted', the units it reported before are kept, no process is left.
+    the step's process (also over a truncated record of it), and the engine child and forked descendant it left (one
+    holding its pipe open) are ended by the step (cli._end_descendants, its lines tagged ORPHANS), none left alive, while
+    the other cell's engine child runs on and ends by itself; after its unit recorded itself (killed in the hygiene), that
+    record is kept; the other cell finishes and is kept, the step raises RuntimeError (exit 1), the killed worker's map
+    refusal file is removed. A worker whose channel broke (a message that cannot be read) gets SIGTERM: its unit rolls back
+    and records itself 'interrupted', the units it reported before are kept, no process is left; a rollback that outlasts
+    the broken channel's grace is cut by SIGKILL and the unit whose start message was lost is recorded 'error' /
+    'interrupted' by the step, over an earlier run's 'done' record. The step's child subreaper setting is as before the run
+    (off, and on).
  7. SIGTERM under the CLI's handler (a fresh interpreter; the signal to the step's process only, as the driver sends it):
     the step ends with Terminated, no further unit starts, each running unit is recorded 'interrupted' (status error) in its
     record and in the step's run, no worker, unit child or map refusal file is left. The step's handler leaves the workers'
     trees to their own handlers: with an engine child that ignores SIGTERM (the worker's handler SIGKILLs it after
     cli._CHILD_TERM_S) and with a 7 s rollback, each worker records its own unit; a worker whose rollback outlasts the stop
-    grace (shortened here) is ended with SIGKILL and its unit recorded by the step's process.
+    (deep_step._STOP_S, shortened here) is ended with SIGKILL and its unit recorded by the step's process. A channel that
+    broke just before the SIGTERM: the other worker gets its SIGTERM at once and the broken one keeps its grace, both
+    rollbacks run at once and record their units; with rollbacks that outlast a shortened stop and leave a child that ignores
+    SIGTERM, the whole stop (the broken channel's grace and the end of what the killed workers left included) ends within
+    deep_step._STOP_S, real waits. Ctrl-C to the step, then SIGTERM during its wait for the workers: the stop starts at
+    once; SIGTERM, then Ctrl-C during the stop: the stop goes on; either way each worker records its unit.
  8. memory: the first cell always starts; a further one only while the node's MemAvailable (stubbed) >=
     search_run.UNIT_WORKERS_MIN_AVAIL_GIB + search_run.UNIT_PEAK_GIB x the cells running: below the floor, and above it
     but below floor + one peak, one cell at a time; at floor + one peak, two at once; at most one start per look
     (deep_step._ADMIT_S apart); the MemAvailable parse (/proc/meminfo is in kB).
  9. unit_workers: a plan (--dry-run, --stages preflight) and a cell in two groups run serially; --workers above 6 or below 1
-    is refused; the default is the config's search_run.UNIT_WORKERS; never more workers than cells; the stop grace
-    (cli._CHILD_TERM_S + deep_step._STOP_GRACE_S) at most 25 s, inside Slurm's KillWait (30 s).
+    is refused; the default is the config's search_run.UNIT_WORKERS; never more workers than cells; the whole stop
+    (deep_step._STOP_S) at most 25 s, inside Slurm's KillWait (30 s).
 10. registrations (cli.own_tree): a cell worker holds none of the step's (cli.own_tree_end at its start); a registration
     whose start time is not the process's (a pid taken again) does not exempt it from cli._end_descendants.
 
@@ -130,10 +139,18 @@ def fake_run_unit(u, it, stages, ctx):
             _log(ctx['log'], ['child', it.name, p.pid])
             try:
                 p.wait()
+                _log(ctx['log'], ['child-end', it.name, p.returncode])
             except KeyboardInterrupt:
                 if beh.get('rollback_s'):
                     _log(ctx['log'], ['rollback', it.name, os.getpid(), time.time()])
+                    q = None
+                    if beh.get('rollback_child'):       # a child of the rollback that ignores SIGTERM (the stop's budget)
+                        q = subprocess.Popen(['bash', '-c', 'trap "" TERM; exec sleep 60'])
+                        _log(ctx['log'], ['rollback-child', it.name, q.pid])
                     time.sleep(beh['rollback_s'])
+                    if q is not None:
+                        q.kill()
+                        q.wait()
                     _log(ctx['log'], ['rollback-end', it.name, os.getpid(), time.time()])
                 raise
             finally:
@@ -169,12 +186,13 @@ def fake_run_unit(u, it, stages, ctx):
     return {}
 
 
-def _setup(tag, behavior=None, cells=CELLS, rows=ROWS):
+def _setup(tag, behavior=None, cells=CELLS, rows=ROWS, keep=False):
     from exopipe.phase3.config import CFG
     from exopipe.phase3.core import record
     from exopipe.phase3.lib.search import deep_step as DS
     base = os.path.join(ROOT, tag)
-    shutil.rmtree(base, ignore_errors=True)
+    if not keep:                           # keep: a further run over the same --out (an earlier run's records stay)
+        shutil.rmtree(base, ignore_errors=True)
     out, fr = os.path.join(base, 'out'), os.path.join(base, 'flow')
     for c in cells:
         os.makedirs(os.path.join(fr, c), exist_ok=True)
@@ -235,9 +253,22 @@ def _patch():
     DS.hygiene = hygiene
 
 
-def _go(workers, tag, behavior=None, cells=CELLS, rows=ROWS, gate=None):
+def _reaper():
+    """This process's child subreaper setting (prctl PR_GET_CHILD_SUBREAPER): 1 or 0."""
+    import ctypes
+    v = ctypes.c_int(-1)
+    assert ctypes.CDLL(None, use_errno=True).prctl(37, ctypes.byref(v), 0, 0, 0) == 0, ctypes.get_errno()
+    return v.value
+
+
+def _go(workers, tag, behavior=None, cells=CELLS, rows=ROWS, gate=None, keep=False, reaper=None):
+    """One run of the step's units (``workers`` > 1: run_cells_parallel); ``reaper``: this process's child subreaper setting
+    during the run (as under the CLI's handler: on), which the run must leave as it found it."""
+    from exopipe.phase3 import cli
     from exopipe.phase3.lib.search import deep_step as DS
-    run, ctx, items = _setup(tag, behavior, cells, rows)
+    run, ctx, items = _setup(tag, behavior, cells, rows, keep)
+    pre = None if reaper is None else cli._child_subreaper(bool(reaper))
+    before = _reaper()
     if gate is not None:
         run.space_gate = gate
     groups = DS.cell_groups(items)
@@ -260,6 +291,10 @@ def _go(workers, tag, behavior=None, cells=CELLS, rows=ROWS, gate=None):
         signal.alarm(0)
         signal.signal(signal.SIGALRM, old)
         DS._ADMIT_S = ADMIT_S
+        after = _reaper()
+        if pre is not None:
+            cli._child_subreaper(bool(pre))
+    assert after == before, (tag, 'child subreaper', before, after)     # restored only when the run had set it
     dt = time.time() - t0
     summ = run.write_summary()
     return run, ctx, items, err, dt, summ, run.fallback_outside()   # before the next run's events
@@ -513,9 +548,13 @@ def test_killed_worker():
     from exopipe.phase3.lib.search import deep_step as DS
     two = CELLS[:2]
     # killed with its unit open (the OOM killer): the step's process records the unit; the other cell finishes
-    beh = {'00h_18MHz_V': {'child_s': 60, 'grandchild_s': 20}, '00h_23MHz_V': {'sleep': 1.0}, '00h_23MHz_I': {'sleep': 0.3}}
+    # (the other cell's engine child runs meanwhile: it is not the step's to end; and a truncated record of the killed unit,
+    # as a worker killed while writing it leaves, is not this run's record and does not stop the step's accounting)
+    beh = {'00h_18MHz_V': {'child_s': 60, 'grandchild_s': 20}, '00h_23MHz_V': {'child_s': 10, 'sleep': 0.1},
+           '00h_23MHz_I': {'sleep': 0.3}}
     run, ctx, items = _setup('killed', beh, cells=two, rows=1)
     gone = []
+    recp = R.record_path(ctx['out'], 'search', '00h_18MHz_V')
 
     def killer():
         t_end = time.time() + 30
@@ -526,27 +565,35 @@ def test_killed_worker():
                 w = [r for r in rows if r[0] == 'start' and r[1] == '00h_18MHz_V'][0][2]
                 gone.append(w)
                 os.kill(w, signal.SIGKILL)        # the cell worker (its start row's pid), not yet reaped
+                os.makedirs(os.path.dirname(recp), exist_ok=True)
+                with open(recp, 'w') as fh:
+                    fh.write('{"status": "do')      # truncated
                 return
             time.sleep(0.05)
     th = threading.Thread(target=killer, daemon=True)
     th.start()
     err = None
     t0 = time.time()
-    buf = io.StringIO()
+    buf, ebuf = io.StringIO(), io.StringIO()
+    reaper0 = _reaper()
     try:
-        with contextlib.redirect_stdout(buf):
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(ebuf):
             DS.run_cells_parallel(run, ctx, DS.cell_groups(items), ['detect'], 'scratch', 2)
     except Exception as e:                 # noqa: BLE001
         err = e
     dt = time.time() - t0
     th.join()
+    assert _reaper() == reaper0 == 0, (reaper0, _reaper())
     # the engine child and the forked descendant (it held the killed worker's pipe open) it left: ended by the step
     orphans = [r[2] for r in _read_log(ctx['log']) if r[0] in ('child', 'grandchild') and r[1] == '00h_18MHz_V']
     left = _end_left(orphans)
     assert len(orphans) == 2 and not left, (orphans, left, buf.getvalue()[-2000:])
     assert 'the processes it left are ended' in buf.getvalue(), buf.getvalue()[-2000:]
+    assert 'ORPHANS: exopipe3 search: ' in ebuf.getvalue() and 'SIGTERM: exopipe3' not in ebuf.getvalue(), ebuf.getvalue()
+    sib = [r for r in _read_log(ctx['log']) if r[0] == 'child-end' and r[1] == '00h_23MHz_V']
+    assert [r[2] for r in sib] == [0], (sib, ebuf.getvalue())     # the other cell's engine child ended by itself
     assert type(err) is RuntimeError and 'without its end message' in str(err) and 'exit code -9' in str(err), repr(err)
-    assert _cli_exit(run, err) == 1 and dt < 12, dt        # its exit seen though a descendant holds its pipe (20 s)
+    assert _cli_exit(run, err) == 1 and dt < 16, dt        # its exit seen though a descendant holds its pipe (20 s)
     assert _units(run) == [('00h_18MHz_V', 'error', 'interrupted'), ('00h_23MHz_V', 'done', ''), ('00h_23MHz_I', 'done', '')], \
         _units(run)
     rec = R.load_record(ctx['out'], 'search', '00h_18MHz_V')
@@ -556,7 +603,7 @@ def test_killed_worker():
     assert gone and not _maps_left(gone), _maps_left(gone)
     # killed after its last unit recorded itself (in the hygiene): that record is kept
     beh = {'00h_23MHz_V': {'sleep': 1.0}, 'hygiene:00h_18MHz': 'SIGKILL'}
-    run, ctx, items, err, *_x = _go(2, 'killed2', beh, cells=two, rows=1)
+    run, ctx, items, err, *_x = _go(2, 'killed2', beh, cells=two, rows=1, reaper=1)    # a subreaper before: still one after
     assert type(err) is RuntimeError and 'without its end message' in str(err), repr(err)
     assert [u.status for u in run.units] == ['done'] * 4, _units(run)
     rec = R.load_record(ctx['out'], 'search', '00h_18MHz_I')
@@ -586,14 +633,47 @@ def test_killed_worker():
     w3 = {r[2] for r in rows if r[0] == 'start'}
     assert not _maps_left(w3), _maps_left(w3)
     assert 'its channel broke' in buf.getvalue() and 'SIGTERM, SIGKILL after' in buf.getvalue(), buf.getvalue()[-2000:]
+    # the same, its rollback longer than the grace (3 s here), over an earlier run's 'done' records: SIGKILL cuts the rollback;
+    # the unit whose start message was lost, without a record of this run, is recorded by the step
+    _x, ctx, *_y = _go(2, 'broke_long', {}, cells=two, rows=1)
+    old = R.load_record(ctx['out'], 'search', '00h_18MHz_I')
+    assert old['status'] == 'done', old
+    while time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) in old['run_id']:
+        time.sleep(0.05)                   # a run id is the step, the second, the host and the pid: a further run of this process
+    beh = {'00h_18MHz_I': {'child_s': 30, 'rollback_s': 20}, '00h_23MHz_V': {'sleep': 1.0}}   # needs its own second
+    BROKE['00h_18MHz_I'] = os.path.join(ROOT, 'broke_long', 'log.jsonl')
+    grace, DS._BROKE_GRACE_S = DS._BROKE_GRACE_S, 3.0
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            run, ctx, items, err, dt4, *_x = _go(2, 'broke_long', beh, cells=two, rows=1, keep=True)
+    finally:
+        BROKE.clear()
+        DS._BROKE_GRACE_S = grace
+    rows = _read_log(ctx['log'])
+    kids = [r[2] for r in rows if r[0] in ('child', 'grandchild')]
+    left = _end_left(kids + [r[2] for r in rows if r[0] == 'start'])
+    assert not left, (left, buf.getvalue()[-2000:])
+    rb = [r[1] for r in rows if r[0] == 'rollback']                    # the earlier run's units had no engine child
+    assert rb == ['00h_18MHz_I'] and not [r for r in rows if r[0] == 'rollback-end'] and dt4 < 12, (rows, dt4)   # cut at 3 s
+    assert _units(run) == [('00h_18MHz_V', 'done', ''), ('00h_18MHz_I', 'error', 'interrupted'), ('00h_23MHz_V', 'done', ''),
+                           ('00h_23MHz_I', 'done', '')], _units(run)
+    rec = R.load_record(ctx['out'], 'search', '00h_18MHz_I')
+    assert rec['status'] == 'error' and rec['reason'] == 'interrupted' and rec['run_id'] == run.header()['run_id'] \
+        and rec['run_id'] != old['run_id'] and any('possibly open' in x and "recorded by the step's process" in x
+                                                   for x in rec['notes']), rec
+    assert type(err) is RuntimeError and _cli_exit(run, err) == 1, repr(err)
     print(f'PASS killed worker: its open unit recorded interrupted by the step ({dt:.1f} s), the engine child and forked '
           f'descendant it left ended by the step, the other cell kept, RuntimeError (exit 1), its map refusal file removed; '
           f'killed after its unit recorded itself: that record kept; its channel broken: SIGTERM, the unit rolled back and '
-          f'recorded by its worker ({dt3:.1f} s), nothing left')
+          f'recorded by its worker ({dt3:.1f} s), nothing left; its rollback cut by SIGKILL after the grace: the unit recorded by '
+          f'the step over an earlier run\'s record ({dt4:.1f} s); the other cell\'s engine child left alone; a truncated record '
+          f'read as not this run\'s; the child subreaper setting restored (off, on)')
 
 
 STEP = r'''
-import json, os, sys
+import json, os, signal, sys
+signal.signal(signal.SIGINT, signal.default_int_handler)   # Ctrl-C raises, also when the harness started it ignored
 sys.path.insert(0, sys.argv[1])
 sys.path.insert(0, os.path.join(sys.argv[1], 'tests'))
 import test_search_deep_parallel as T
@@ -602,12 +682,14 @@ from exopipe.phase3.core import fallback
 from exopipe.phase3.lib.search import deep_step as DS
 fallback.export_env()
 T._patch()
-if os.environ.get('TDP_GRACE'):
-    DS._STOP_GRACE_S = float(os.environ['TDP_GRACE'])
+if os.environ.get('TDP_STOP'):
+    DS._STOP_S = float(os.environ['TDP_STOP'])
 if os.environ.get('TDP_SIGINT_WAIT'):
     DS._SIGINT_WAIT_S = float(os.environ['TDP_SIGINT_WAIT'])
 beh = {f'{c}_V': dict(child_s=120, **json.loads(os.environ['TDP_BEH'])) for c in T.CELLS}
 run, ctx, items = T._setup(os.environ['TDP_TAG'], beh, rows=1)
+if os.environ.get('TDP_BROKE'):
+    T.BROKE[os.environ['TDP_BROKE']] = ctx['log']
 print('READY', os.getpid(), ctx['log'], flush=True)
 try:
     with cli._sigterm_interrupts('search'):
@@ -627,13 +709,17 @@ def _sig_mask(pid, field):
         return 0
 
 
-def _sigterm_case(tag, beh, grace=None, sig=signal.SIGTERM, group=False, sigint_wait=None):
+def _sigterm_case(tag, beh, stop=None, sig=signal.SIGTERM, group=False, sigint_wait=None, broke=None, then=None):
     """The step (STEP, a fresh interpreter, 2 cell workers) interrupted by one signal ``sig`` - to its own process, or to its
-    whole process group (``group``: as Slurm or a terminal's Ctrl-C sends it) - once both running units' engine children run:
-    (seconds to its end, its stdout, its stderr, its log rows, its --out)."""
+    whole process group (``group``: as Slurm or a terminal's Ctrl-C sends it) - once both running units' engine children run;
+    ``then``: (seconds, signal) a second signal to the step's process that long after the first; ``broke``: the unit whose
+    'start' message the step cannot read; ``stop``: deep_step._STOP_S: (seconds from the first signal to its end, its stdout,
+    its stderr, its log rows, its --out, its pid)."""
     env = dict(os.environ, TDP_ROOT=ROOT, TDP_TAG=tag, PYTHONPATH=REPO, TDP_BEH=json.dumps(beh))
-    if grace is not None:
-        env['TDP_GRACE'] = str(grace)
+    if stop is not None:
+        env['TDP_STOP'] = str(stop)
+    if broke is not None:
+        env['TDP_BROKE'] = broke
     if sigint_wait is not None:
         env['TDP_SIGINT_WAIT'] = str(sigint_wait)
     p = subprocess.Popen([sys.executable, '-c', STEP, REPO], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -658,6 +744,9 @@ def _sigterm_case(tag, beh, grace=None, sig=signal.SIGTERM, group=False, sigint_
         os.killpg(p.pid, sig)              # the step leads its own process group (start_new_session)
     else:
         os.kill(p.pid, sig)                # the step's process only, as the driver forwards SIGTERM (core/driver.py _Term)
+    if then is not None:
+        time.sleep(then[0])
+        os.kill(p.pid, then[1])
     out, err = p.communicate(timeout=90)
     return time.time() - t0, out, err, _read_log(log), os.path.join(ROOT, tag, 'out'), p.pid
 
@@ -667,9 +756,14 @@ def test_sigterm():
     res = []
     T, I = signal.SIGTERM, signal.SIGINT
     for tag, beh, kw in (('sigterm', {}, {}), ('sigterm_ignore', {'child_ignores_term': True}, {}),
-                         ('sigterm_rollback', {'rollback_s': 7}, {}), ('sigterm_grace', {'rollback_s': 30}, {'grace': 1.0}),
+                         ('sigterm_rollback', {'rollback_s': 7}, {}), ('sigterm_grace', {'rollback_s': 30}, {'stop': 8.0}),
                          ('sigterm_pool', {'idle_pool': True}, {}), ('sigterm_group', {'rollback_s': 3}, {'group': True}),
-                         ('sigint_group', {}, {'sig': I, 'group': True}), ('sigint_step', {}, {'sig': I, 'sigint_wait': 1.0})):
+                         ('sigint_group', {}, {'sig': I, 'group': True}), ('sigint_step', {}, {'sig': I, 'sigint_wait': 1.0}),
+                         ('sigterm_broke', {'rollback_s': 4}, {'broke': '00h_23MHz_V'}),
+                         ('sigterm_broke_budget', {'rollback_s': 30, 'rollback_child': True},
+                          {'broke': '00h_23MHz_V', 'stop': 10.0}),
+                         ('sigint_then_sigterm', {'rollback_s': 2}, {'sig': I, 'sigint_wait': 20.0, 'then': (1.0, T)}),
+                         ('sigterm_then_sigint', {'rollback_s': 3}, {'then': (1.0, I)})):
         dt, out, err, rows, outd, step = _sigterm_case(tag, beh, **kw)
         starts = sorted(r[1] for r in rows if r[0] == 'start')
         assert starts == ['00h_18MHz_V', '00h_23MHz_V'], (tag, starts, err[-2000:])
@@ -677,14 +771,19 @@ def test_sigterm():
         assert f'EXC {exc}' in out, (tag, out, err[-2000:])
         units = json.loads([ln for ln in out.splitlines() if ln.startswith('UNITS ')][0][6:])
         assert sorted(units) == [['00h_18MHz_V', 'error', 'interrupted'], ['00h_23MHz_V', 'error', 'interrupted']], (tag, units)
-        by_step = tag == 'sigterm_grace'   # the worker SIGKILLed after the (shortened) stop grace: the step records its unit
+        by_step = tag in ('sigterm_grace', 'sigterm_broke_budget')   # the workers SIGKILLed at the end of the (shortened)
+        #                                                             stop: the step records their units
         for n in ('00h_18MHz_V', '00h_23MHz_V'):
             rec = record.load_record(outd, 'search', n)
             assert rec['status'] == 'error' and rec['reason'] == 'interrupted', (tag, n, rec['status'], rec['reason'])
             assert any("recorded by the step's process" in x for x in rec['notes']) == by_step, (tag, n, rec['notes'], err[-3000:])
         ends = [r for r in rows if r[0] == 'rollback-end']
-        if tag in ('sigterm_rollback', 'sigterm_group'):
-            assert len(ends) == 2 and beh['rollback_s'] <= dt < 30, (tag, ends, dt)
+        if tag in ('sigterm_rollback', 'sigterm_group', 'sigint_then_sigterm', 'sigterm_then_sigint'):
+            assert len(ends) == 2 and dt < 30, (tag, ends, dt)
+        elif tag == 'sigterm_broke':       # both rollbacks at once (4 s each), the broken one's within its grace
+            assert len(ends) == 2 and dt < 6.5 and 'its channel broke' in out, (tag, ends, dt, out[-1500:])
+        elif tag == 'sigterm_broke_budget':   # SIGKILL 8 s after the SIGTERM, then what they left: all within the 10 s stop
+            assert not ends and 7 <= dt < 11.5 and 'its channel broke' in out, (tag, ends, dt, out[-1500:], err[-3000:])
         elif tag == 'sigterm_grace':
             assert not ends and 'SIGKILL' in out and 5 <= dt < 20, (tag, ends, dt, out[-1500:])
         elif tag == 'sigterm_ignore':
@@ -696,7 +795,9 @@ def test_sigterm():
         if tag in ('sigterm', 'sigterm_pool', 'sigterm_group', 'sigint_group'):
             assert 'SIGKILL' not in out, (tag, out[-1500:])
         workers = {r[2] for r in rows if r[0] == 'start'}
-        kids = {r[2] for r in rows if r[0] == 'child'} | {q for r in rows if r[0] == 'pool' for q in r[2]}
+        kids = {r[2] for r in rows if r[0] in ('child', 'rollback-child')} | {q for r in rows if r[0] == 'pool' for q in r[2]}
+        if tag == 'sigterm_broke_budget':
+            assert len([r for r in rows if r[0] == 'rollback-child']) == 2, (tag, rows)
         time.sleep(0.5)
         left = [q for q in workers | kids if os.path.exists(f'/proc/{q}')
                 and open(f'/proc/{q}/stat').read().rsplit(')', 1)[1].split()[0] != 'Z']
@@ -705,8 +806,9 @@ def test_sigterm():
         res.append(f'{tag} {dt:.1f} s')
     print(f'PASS sigterm: Terminated (KeyboardInterrupt after Ctrl-C); 2 units started, none after; both recorded interrupted '
           f'(record and run) by their worker (an engine child ignoring SIGTERM, a 7 s rollback, an idle fork pool, the signal '
-          f'to the whole group, Ctrl-C to the group or to the step only), by the step after the stop grace; no worker, child, '
-          f'pool worker or map file left ({", ".join(res)})')
+          f'to the whole group, Ctrl-C to the group or to the step only, a broken channel just before, Ctrl-C then SIGTERM, '
+          f'SIGTERM then Ctrl-C), by the step at the end of the stop (also with a broken channel and children that ignore '
+          f'SIGTERM, within the stop); no worker, child, pool worker or map file left ({", ".join(res)})')
 
 
 def test_unit_workers():
@@ -738,9 +840,9 @@ def test_unit_workers():
         except Refusal:
             pass
     from exopipe.phase3 import cli
-    assert cli._CHILD_TERM_S + DS._STOP_GRACE_S <= 25, DS._STOP_GRACE_S      # Slurm's KillWait is 30 s (core/driver._Term)
+    assert DS._STOP_S <= 25 and cli._CHILD_TERM_S < DS._STOP_S - DS._KILL_S and DS._KILL_S >= 1, (DS._STOP_S, DS._KILL_S)
     print(f'PASS unit_workers: plans and a cell in two groups serial; 1..6; the default is the config\'s ({dflt}); at most one '
-          f'worker per cell; stop grace {cli._CHILD_TERM_S + DS._STOP_GRACE_S:.0f} s')
+          f'worker per cell; the whole stop within {DS._STOP_S:.0f} s (Slurm\'s KillWait: 30 s)')
 
 
 OWN_TREE = r'''
