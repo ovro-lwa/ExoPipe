@@ -125,7 +125,8 @@ RECORD_COLS = ('record', 'path_before', 'path_after', 'sha256', 'bytes', 'mtime_
 REREAD_COLS = ('cell', 'files', 'bytes', 'links', 'mismatches', 'first')
 COMPLETE_COLS = ('cell', 'ok', 'status', 'published', 'rule', 'env_rule', 'floor', 'inputs', 'changed', 'night_pass',
                  'excluded_rec', 'excluded_now', 'windows', 'in_ledger', 'refused', 'by_log', 'unexplained', 'added',
-                 'added_nights', 'why')
+                 'added_nights', 'catalog', 'why')
+CATALOG_PRESENT, CATALOG_ZERO, CATALOG_MISSING = 'present', 'searched, 0 kept', 'missing'      # completeness 'catalog'
 MANIFESTS = ('manifest_cells.csv', 'manifest_catalog.csv', 'manifest_links.csv', 'manifest_nightcopy.csv',
              'manifest_nights_aside.csv', 'manifest_records.csv', 'census_before.csv', 'census_after.csv',
              'completeness.csv', 'reread.csv')
@@ -320,10 +321,77 @@ def _epoch(stamp):
         return float('inf')            # no 'finished' time: nothing counts as rewritten after it
 
 
-def research_complete(name, rec, cell_dir, research_cell, excluded_now=None):
+def _ledger_rows(path, S, cols):
+    """The rows of one Stokes of a search ledger, ``cols`` only - ValueError when a column is missing or a row is short."""
+    out = []
+    with open(path, newline='') as f:
+        rd = csv.DictReader(f)
+        gone = [c for c in ('stokes',) + tuple(cols) if c not in (rd.fieldnames or ())]
+        if gone:
+            raise ValueError(f'{path} has no column {gone}')
+        for r in rd:
+            if r['stokes'] == S:
+                if any(r[c] is None for c in cols):
+                    raise ValueError(f'{path}: a short row')
+                out.append(tuple(r[c] for c in cols))
+    return out
+
+
+def catalog_state(run_dir, S, production_run_dir, excluded):
+    """(CATALOG_PRESENT | CATALOG_ZERO | CATALOG_MISSING, [reasons]) of one searched cell's run directory.
+
+    The search writes no master_catalog.csv when it keeps no detection, so a cell without one is either a zero result or an
+    incomplete search. It is a zero result only when the cell's own files prove it (ledger FINDING-20261222-TENMIN-16H-
+    73MHZ-STOKES-I-HAS-NO-CATALOG-BECAUSE-NO-DETECTION-PASSED):
+      - v_deep_images.csv has one row per searched window, each with n_final = 0;
+      - the windows are those the production cell (``production_run_dir``) searched, the nights data_decisions excludes
+        left out of both (``excluded(nights)`` returns the excluded ones);
+      - v_deep_ledger.csv has, in every window, the image list's number of detections (n_raw_floor: a cut file does not
+        pass), and none with final = 1.
+    Every reason why not is returned with CATALOG_MISSING."""
+    if os.path.exists(os.path.join(run_dir, 'master_catalog.csv')):
+        return CATALOG_PRESENT, []
+    why = []
+    try:
+        img = _ledger_rows(os.path.join(run_dir, 'v_deep_images.csv'), S, ('date', 'n_final', 'n_raw_floor'))
+        led = _ledger_rows(os.path.join(run_dir, 'v_deep_ledger.csv'), S, ('date', 'final'))
+        old = _ledger_rows(os.path.join(production_run_dir, 'v_deep_images.csv'), S, ('date',))
+    except (OSError, ValueError) as e:
+        return CATALOG_MISSING, [f'a ledger cannot be read ({e})']
+    wins = [d for d, _n, _r in img]
+    if not wins:
+        why.append('the image list has no window')
+    twice = sorted({d for d in wins if wins.count(d) > 1})
+    if twice:
+        why.append(f'windows listed more than once: {twice[:3]}')
+    kept = sorted(d for d, n, _r in img if n != '0')
+    if kept:
+        why.append(f'{len(kept)} window(s) with n_final other than 0: {kept[:3]}')
+    prod = {d for d, in old}
+    out = set(excluded(sorted({d[:10] for d in set(wins) | prod})))
+    a, b = ({d for d in s if d[:10] not in out} for s in (set(wins), prod))
+    if a != b:
+        why.append(f'{len(a)} windows, the production cell {len(b)} (excluded nights left out); only in the production '
+                   f'cell {sorted(b - a)[:3]}, only here {sorted(a - b)[:3]}')
+    n = {}
+    for d, _f in led:
+        n[d] = n.get(d, 0) + 1
+    short = sorted(d for d, _n, r in img if str(n.get(d, 0)) != r)
+    if short or set(n) - set(wins):
+        why.append(f'the detection ledger does not hold the image list\'s detections: {len(short)} window(s) with another '
+                   f'number {short[:3]}, {len(set(n) - set(wins))} window(s) not in the list')
+    fin = sum(f != '0' for _d, f in led)
+    if fin:
+        why.append(f'{fin} detection(s) with final other than 0 in the ledger')
+    return (CATALOG_MISSING, why) if why else (CATALOG_ZERO, [])
+
+
+def research_complete(name, rec, cell_dir, research_cell, excluded_now=None, production_cell=None):
     """O3 for one unit '<LST>_<band>_<S>': (ok, row) from its research record ``rec`` and the cell's files at ``cell_dir``
     (the research cell, or the promoted cell after step D). Every reason is listed in row['why'].
-    ``excluded_now(lst, band, nights)``: the nights data_decisions excludes now (default: core.exclusions, tier sublst)."""
+    ``excluded_now(lst, band, nights)``: the nights data_decisions excludes now (default: core.exclusions, tier sublst).
+    ``production_cell``: the cell this one replaces, where it is now (the windows of a cell without a catalog are compared
+    with its windows, catalog_state)."""
     from exopipe.phase3.core.record import fingerprint, same_fingerprint
     s = cfg().search_sublst
     lst, rest = name.split('_', 1)
@@ -432,6 +500,10 @@ def research_complete(name, rec, cell_dir, research_cell, excluded_now=None):
         why.append(f'image-ledger windows that are no recorded input: {stray[:3]}')
     if not wins:
         why.append('the record holds no input window of the band')
+    row['catalog'], no = catalog_state(rd, S, os.path.join(production_cell or '', 'transients', f'Run_{m.get("label")}'),
+                                       lambda ns: excluded_now(lst, band, ns))
+    if no:
+        why.append('no master_catalog.csv, and the cell\'s ledgers do not show a search that kept nothing: ' + '; '.join(no))
     row['why'] = '; '.join(why)
     row['ok'] = not why
     return not why, row
@@ -449,8 +521,15 @@ def completeness(lay, state):
             rows.append(dict(cell=c, ok=False, why=f'the research record {rp} cannot be read ({e})'))
             continue
         where = os.path.join(lay['P'] if state.get(c) == 'promoted' else lay['R'], c)
-        rows.append(research_complete(c, rec, where, os.path.join(lay['R'], c))[1])
+        old = os.path.join(lay['P'] if state.get(c) == 'initial' else lay['Q'], c)
+        rows.append(research_complete(c, rec, where, os.path.join(lay['R'], c), production_cell=old)[1])
     return rows
+
+
+def zero_note(rows):
+    """The run note naming the units searched with no detection kept (no master_catalog.csv, a zero result)."""
+    z = [r['cell'] for r in rows if r.get('catalog') == CATALOG_ZERO]
+    return f'{len(z)} unit(s) searched with no detection kept (no catalog file): {", ".join(z) or "none"}'
 
 
 # ---- the cells' states ----------------------------------------------------------------------------------------------
@@ -762,6 +841,7 @@ def plan_stage(args, run):
     workers = readers()
     with run.unit(f'{STAGE_PLAN}_sublst-{lay["arm"]}', tier='sublst', stage=STAGE_PLAN) as u:
         _st, comp = checks(lay, plan_only=True)
+        u.note(zero_note(comp))
         rows = census(lay)
         files = {'completeness.csv': write_csv(os.path.join(out, 'completeness.csv'), COMPLETE_COLS, comp),
                  'census.csv': write_csv(os.path.join(out, 'census.csv'), CENSUS_COLS, rows)}

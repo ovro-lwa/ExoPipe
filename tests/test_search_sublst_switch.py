@@ -14,6 +14,8 @@ catalogue directories carry no LST suffix, and 23h, with the self-contained and 
   refusals        no STOP file, an unclassified link, a link into a research cell, an absolute link in a research cell, a
                   live cell lease, a legacy writer process, --out, a changed tree, a changed plan file, a grouped night set
                   aside, too little free space, another arm, a unit selection, another stage listed with it
+  no catalog      a cell without a master_catalog.csv passes only as a zero result its own ledgers prove (each reason why
+                  not), in the plan's completeness and in the promotion's content test
   key             cli._backfill_key: the exact form only
   after           a per-hour unit of a switched cell after the promotion: no own record and no image row of the night, so
                   perhour_stand_refusal is never reached (the night's re-search goes on to the later gates)
@@ -77,6 +79,20 @@ def _wcsv(p, cols, rows):
         w.writerow(cols)
         w.writerows(rows)
     return p
+
+
+ZERO_CELL = f'23h_{BAND}_V'                  # the unit whose searches kept no detection
+
+
+def _ledgers(rd, S, wins, n_final=0, rows=2, final=0, images=None):
+    """The two ledgers of a search's run directory: the image list (one row per window) and the detection ledger
+    (``rows`` detections per window; the last window's last one with ``final``)."""
+    _wcsv(os.path.join(rd, 'v_deep_images.csv'), ['lst', 'stokes', 'date', 'n_final', 'n_raw_floor'],
+          images if images is not None else [['x', S, w, n_final, 2] for w in wins])
+    led = [['x', S, w, 'reject_local_snr', 0] for w in wins for _ in range(rows)]
+    if led:
+        led[-1][-1] = final
+    _wcsv(os.path.join(rd, 'v_deep_ledger.csv'), ['lst', 'stokes', 'date', 'veto_reason', 'final'], led)
 
 
 class World:
@@ -158,7 +174,12 @@ class World:
             rd = os.path.join(r, 'transients', f'Run_{label}')
             _w(os.path.join(rd, 'size_rule.json'), json.dumps({'rule': 'envelope'}))
             wins = WINDOWS[L]
-            _wcsv(os.path.join(rd, 'v_deep_images.csv'), ['date', 'stokes', 'image'], [[w, S, f'{w}.fits'] for w in wins[:2]])
+            # the production cell searched the same windows; 23h Stokes V kept no detection in either search: no catalog file
+            for d in (rd, os.path.join(p, 'transients', f'Run_{label}')):
+                kept = int(c != ZERO_CELL)
+                _ledgers(d, S, wins[:2], n_final=kept, final=kept)
+                if kept:
+                    _w(os.path.join(d, 'master_catalog.csv'), f'cand_id\n{c}_1\n')
             _wcsv(os.path.join(rd, 'refusals', f'{L}_{BAND}_excluded.csv'), ['a', 'b', 'date'], [['x', 'y', wins[2]]])
             _w(os.path.join(r, f'{L}_{BAND}.log'), f"... ('{wins[3]}', 'not a constituent of the window masters') ...\n")
             _w(os.path.join(r, 'v110_out', 'cut.png'), f'new cutout {c}')
@@ -339,6 +360,17 @@ def test_end_to_end():
         assert len(rr) == 4 and all(r['mismatches'] == '0' for r in rr)
         tests = [json.loads(x) for x in open(os.path.join(Q, SW.TESTS))]
         assert tests and all(t['passed'] for t in tests)
+        # a promoted cell without its catalog passes the promotion's content test only as a zero result by its own ledgers
+        from exopipe.phase3.lib.search import tests_sublst as TL
+        pj = os.path.join(Q, SW.SUMMARY)
+        assert TL.switch_promoted(pj, cells=4)[0] is True and not os.path.exists(os.path.join(
+            lay['P'], ZERO_CELL, 'transients', 'Run_SLST23B', 'master_catalog.csv'))
+        mc = os.path.join(lay['P'], f'19h_{BAND}_V', 'transients', 'Run_SLST19B', 'master_catalog.csv')
+        os.rename(mc, mc + '.gone')
+        ok, _n, why = TL.switch_promoted(pj, cells=4)
+        assert ok is False and f'19h_{BAND}_V: no master_catalog.csv, not a zero result' in why, why
+        os.rename(mc + '.gone', mc)
+        assert TL.switch_promoted(pj, cells=4)[0] is True
         # the audit reads the quarantine back
         run, ua = _run(SW.STAGE_AUDIT, os.path.join(W.d, 'scratch', 'audit'))
         assert ua.status == 'done' and all(t['passed'] for t in ua.tests), (ua.status, ua.reason, ua.tests)
@@ -418,7 +450,8 @@ def test_completeness():
 
         def one(c):
             rec = json.load(open(os.path.join(lay['RREC'], f'sublst-B_{c}.json')))
-            return SW.research_complete(c, rec, os.path.join(lay['R'], c), os.path.join(lay['R'], c))
+            return SW.research_complete(c, rec, os.path.join(lay['R'], c), os.path.join(lay['R'], c),
+                                        production_cell=os.path.join(lay['P'], c))
 
         ok, row = one(c23)
         assert ok and row['night_pass'] == 2 and row['added_nights'] == '2026-12-08', row
@@ -445,10 +478,10 @@ def test_completeness():
         # a stray ledger window
         p = os.path.join(lay['R'], c19, 'transients', 'Run_SLST19B', 'v_deep_images.csv')
         with open(p, 'a') as f:
-            f.write(f'2025-06-01T00,I,x.fits\n')
+            f.write('x,I,2025-06-01T00,0,2\n')
         ok, row = one(c19)
         assert not ok and 'no recorded input' in row['why'], row
-        _wcsv(p, ['date', 'stokes', 'image'], [[w, 'I', f'{w}.fits'] for w in WINDOWS['19h'][:2]])
+        _ledgers(os.path.dirname(p), 'I', WINDOWS['19h'][:2])
         # the size rule file
         _w(os.path.join(lay['R'], c19, 'transients', 'Run_SLST19B', 'size_rule.json'), json.dumps({'rule': 'frames'}))
         ok, row = one(c19)
@@ -492,6 +525,76 @@ def test_completeness():
         W.record(c19, status='refused')
         _unit_refused(SW.STAGE_PLAN, os.path.join(W.d, 'scratch', 'p_incomplete'), None, 'not complete by its own ledgers',
                       'O3')
+
+
+def test_no_catalog():
+    """A unit without a master_catalog.csv is 'searched, 0 kept' only when its own ledgers prove it."""
+    with World('nocat') as W:
+        lay = W.build()
+        c, wins = ZERO_CELL, WINDOWS['23h'][:2]
+        rd, pd = (os.path.join(lay[k], c, 'transients', 'Run_SLST23B') for k in ('R', 'P'))
+        rec = json.load(open(os.path.join(lay['RREC'], f'sublst-B_{c}.json')))
+
+        def one(cell=c):
+            r = rec if cell == c else json.load(open(os.path.join(lay['RREC'], f'sublst-B_{cell}.json')))
+            return SW.research_complete(cell, r, os.path.join(lay['R'], cell), os.path.join(lay['R'], cell),
+                                        production_cell=os.path.join(lay['P'], cell))
+        assert not os.path.exists(os.path.join(rd, 'master_catalog.csv'))
+        ok, row = one()
+        assert ok and row['catalog'] == SW.CATALOG_ZERO, row
+        ok, row = one(f'19h_{BAND}_I')
+        assert ok and row['catalog'] == SW.CATALOG_PRESENT, row
+        assert SW.zero_note(SW.completeness(lay, SW.cell_states(lay)[0])).endswith(f'1 unit(s) searched with no detection '
+                                                                                 f'kept (no catalog file): {c}')
+
+        def no(words):
+            ok, row = one()
+            assert not ok and row['catalog'] == SW.CATALOG_MISSING and words in row['why'], (words, row)
+            _ledgers(rd, 'V', wins)
+            _ledgers(pd, 'V', wins)
+            assert one()[0]
+        # the image list: a window that kept a detection; an empty number; no window; a window twice; no n_final column
+        _ledgers(rd, 'V', wins, n_final=1)
+        no('n_final other than 0')
+        _ledgers(rd, 'V', wins, n_final='')
+        no('n_final other than 0')
+        _ledgers(rd, 'V', wins, images=[])
+        no('the image list has no window')
+        _ledgers(rd, 'V', wins, images=[['x', 'V', w, 0, 2] for w in wins + wins[:1]])
+        no('listed more than once')
+        _wcsv(os.path.join(rd, 'v_deep_images.csv'), ['stokes', 'date', 'n_raw_floor'], [['V', w, 2] for w in wins])
+        no("has no column ['n_final']")
+        # another set of windows than the production cell's, in either direction (the counts equal in the third case)
+        _ledgers(pd, 'V', wins + ['2025-05-09T00'])
+        no("only in the production cell ['2025-05-09T00']")
+        _ledgers(pd, 'V', wins[:1])
+        no(f"only here ['{wins[1]}']")
+        _ledgers(pd, 'V', wins[:1] + ['2025-05-09T00'])
+        no("only in the production cell ['2025-05-09T00']")
+        # ... unless data_decisions excludes that night
+        _ledgers(pd, 'V', wins + ['2025-05-09T00'])
+        W.excluded = {'2025-05-09'}
+        ok, row = one()
+        assert ok and row['catalog'] == SW.CATALOG_ZERO, row
+        W.excluded = set()
+        _ledgers(pd, 'V', wins)
+        # the detection ledger: a kept detection; cut short; a window more; gone
+        _ledgers(rd, 'V', wins, final=1)
+        no('final other than 0')
+        _ledgers(rd, 'V', wins, rows=1)
+        no('does not hold the image list')
+        _ledgers(rd, 'V', wins + ['2025-05-09T00'], images=[['x', 'V', w, 0, 2] for w in wins])
+        no("1 window(s) not in the list")
+        os.unlink(os.path.join(rd, 'v_deep_ledger.csv'))
+        no('a ledger cannot be read')
+        # no production cell to compare with
+        os.unlink(os.path.join(pd, 'v_deep_images.csv'))
+        no('a ledger cannot be read')
+        # the plan refuses a cell with no catalog that is no zero result
+        os.unlink(os.path.join(lay['R'], f'19h_{BAND}_V', 'transients', 'Run_SLST19B', 'master_catalog.csv'))
+        _ledgers(os.path.join(lay['R'], f'19h_{BAND}_V', 'transients', 'Run_SLST19B'), 'V', WINDOWS['19h'][:2], final=1)
+        _unit_refused(SW.STAGE_PLAN, os.path.join(W.d, 'scratch', 'p_nocat'), None, 'not complete by its own ledgers',
+                      f'19h_{BAND}_V', 'no master_catalog.csv')
 
 
 def test_refusals():

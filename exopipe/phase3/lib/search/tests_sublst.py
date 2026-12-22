@@ -128,7 +128,8 @@ def _sha256(path):
 @content_test('switch_promotion_plan')
 def switch_plan_complete(path, **ctx):
     """plan.json of `search --tier sublst --stages promote-plan`: every file it names still has its recorded sha256; the
-    completeness table holds one row per unit of the switch (ctx cells), every one ok (O3: complete by its own ledgers);
+    completeness table holds one row per unit of the switch (ctx cells), every one ok (O3: complete by its own ledgers),
+    with a catalog or shown by its ledgers to have kept no detection (sublst_switch.catalog_state);
     the census has no link without a fate; the before-manifests hold every file of the production and research cells,
     each with an md5. Value: the number of units."""
     with open(path) as f:
@@ -146,6 +147,11 @@ def switch_plan_complete(path, **ctx):
     comp = _csv_rows(files['completeness.csv']['path'])
     if len(comp) != n or any(r.get('ok') != 'True' for r in comp):
         probs.append(f'completeness: {len(comp)} rows for {n} units, {sum(r.get("ok") != "True" for r in comp)} not ok')
+    from exopipe.phase3.lib.search.sublst_switch import CATALOG_PRESENT, CATALOG_ZERO
+    zero = [r['cell'] for r in comp if r.get('catalog') == CATALOG_ZERO]
+    nocat = [r['cell'] for r in comp if r.get('catalog') not in (CATALOG_PRESENT, CATALOG_ZERO)]
+    if nocat:
+        probs.append(f'completeness: {len(nocat)} unit(s) neither with a catalog nor a zero result, e.g. {nocat[:3]}')
     cen = _csv_rows(files['census.csv']['path'])
     if any(not r.get('fate') for r in cen):
         probs.append(f'census: {sum(not r.get("fate") for r in cen)} link(s) without a fate')
@@ -158,16 +164,37 @@ def switch_plan_complete(path, **ctx):
             probs.append(f'{k}: a file without an md5')
     if probs:
         return False, n, '; '.join(probs)
-    return True, n, (f'{n} units complete by their own ledgers; census {plan.get("census")}; '
+    return True, n, (f'{n} units complete by their own ledgers, {len(zero)} of them with no detection kept {zero}; '
+                     f'census {plan.get("census")}; '
                      f'night copies {plan.get("copy_bytes")} bytes')
+
+
+def _no_catalog(lay, cell):
+    """[reasons] why a promoted cell without a master_catalog.csv is not a search that kept nothing ([]: it has one, or
+    its ledgers show the zero result)."""
+    from exopipe.phase3.core import exclusions
+    from exopipe.phase3.lib.search import sublst_switch
+    lst, rest = cell.split('_', 1)
+    band, S = rest.rsplit('_', 1)
+    try:
+        with open(os.path.join(lay['PREC'], f'sublst-{lay["arm"]}_{cell}.json')) as f:
+            run = f'Run_{json.load(f)["meta"]["label"]}'
+    except (OSError, ValueError, KeyError) as e:
+        return [f'its record names no run ({e})']
+    ex = exclusions.for_tier('sublst').excluded_constituents
+    return sublst_switch.catalog_state(os.path.join(lay['P'], cell, 'transients', run), S,
+                                       os.path.join(lay['Q'], cell, 'transients', run),
+                                       lambda nights: ex(lst, band, nights))[1]
 
 
 @content_test('switch_promotion')
 def switch_promoted(path, **ctx):
     """promotion.json of `--stages promote`, from the layout it records: each manifest has its recorded sha256; every unit
     of the switch is promoted (production cell a directory, quarantined cell a directory, research cell gone), with a
-    'quarantined' and a 'promoted' manifest row; the promoted record in production is byte for byte the research record
-    (sha256 and modification time as in the record manifest) and still names the research cell it published
+    'quarantined' and a 'promoted' manifest row; each promoted cell has a master_catalog.csv, or its ledgers show that the
+    search kept no detection (sublst_switch.catalog_state, against the quarantined cell); the promoted record in production
+    is byte for byte the research record (sha256 and modification time as in the record manifest) and still names the
+    research cell it published
     (published.dir never respelled); the read-back of the promoted cells found no mismatch; the census after the moves
     has no link from outside a promoted cell into it and none into the research root; every night directory set aside is
     at its new place only. Value: the number of promoted units."""
@@ -197,6 +224,9 @@ def switch_promoted(path, **ctx):
                          f'research {os.path.lexists(r)})')
         if kinds.get(c) != {'quarantined', 'promoted'}:
             probs.append(f'{c}: manifest rows {sorted(kinds.get(c) or ())}')
+        why = _no_catalog(lay, c)
+        if why:
+            probs.append(f'{c}: no master_catalog.csv, not a zero result: {"; ".join(why)}')
     recs = [r for r in _csv_rows(os.path.join(Q, 'manifest_records.csv')) if r['reason'].startswith('copied')]
     if len(recs) != n:
         probs.append(f'manifest_records: {len(recs)} records copied, not {n}')
