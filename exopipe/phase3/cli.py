@@ -268,7 +268,13 @@ PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', 
                      # the one-time re-place of the 24 sub-LST page runs from the frozen all-nights catalogs
                      # that rebuild writes (lib/pages/tier_sublst.frozen_catalogs), every stage, placed on the
                      # review host as versions of Run_SLST<hh>B: `pages --tier sublst --lsts L --sublst-catalog-frozen`
-                     'pages:sublst:replace': ('pages', ('--tier', 'sublst', '--sublst-catalog-frozen'))}
+                     'pages:sublst:replace': ('pages', ('--tier', 'sublst', '--sublst-catalog-frozen')),
+                     # the 10-minute switch's promotion (docs/specs/tenmin_switch.md step P; lib/search/sublst_switch): the
+                     # 324 re-searched cells renamed into production after its cells were moved whole into the switch's
+                     # quarantine Run, the links into them re-pointed, the records copied; the stage alone, every unit of the
+                     # switch (no --cells / --lsts / --stokes); --promote-plan (free for this key) names the read-only plan
+                     # run it checks by sha256 (sublst_switch.load_plan); --out must be paths.SUBLST_ROOT itself
+                     'search:sublst:promote': ('search', ('--tier', 'sublst', '--stages', 'promote'))}
 BACKFILL_FREE_ARGS = PERHOUR_FREE_ARGS + ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes')
 # Unit-selection arguments that stay part of a backfill's form (never free for that key): a sub-LST page run placed
 # under production replaces the served run of every set whole, so `--stokes I` (the I sets only) would serve an hour
@@ -278,14 +284,17 @@ BACKFILL_FIXED_ARGS = {'pages:sublst:replace': ('cells', 'stokes'),
                        # the re-rate takes its LSTs from --lsts alone (deep_omission.splice_tenmin checks them)
                        'catalog:sublst:omit-splice': ('cells', 'scopes', 'exclude_cells', 'stokes'),
                        # the regroup groups every LST (no --lsts) and both Stokes (regroup_key_refusal checks them)
-                       'catalog:sublst:regroup': ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes')}
+                       'catalog:sublst:regroup': ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes'),
+                       # the promotion moves the 324 cells of the switch together (sublst_switch.cells), never a selection
+                       'search:sublst:promote': ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes')}
 # Arguments free for one backfill key only, each checked by its stage under that key (never a path the key opens: the
 # stage refuses any value but the exact production directories): the re-rate's --omit-lst-dir LST=DIR (each DIR must be
 # the LST's catalog directory holding the switch's all-nights rebuild: deep_omission.splice_key_refusal); the regroup's
 # --group-omission, --group-lst-dir and --group-night-dir (the splice table, every LST's catalog directory, the present
 # grouping's night directories exactly: grouping_stage.regroup_key_refusal).
 BACKFILL_KEY_FREE_ARGS = {'catalog:sublst:omit-splice': ('omit_lst_dir',),
-                          'catalog:sublst:regroup': ('group_omission', 'group_lst_dir', 'group_night_dir')}
+                          'catalog:sublst:regroup': ('group_omission', 'group_lst_dir', 'group_night_dir'),
+                          'search:sublst:promote': ('promote_plan',)}
 
 
 def _perhour_key(name, sp, args):

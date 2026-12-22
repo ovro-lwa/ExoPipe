@@ -315,6 +315,15 @@ class paths(_Section):
     #                           (--out, grouping_stage.default_out: its tables, state, records and the items' lock). Every
     #                           input exactly the present grouping's, the all-nights directories every LST's catalog
     #                           directory                                enters after its check (a sandbox run, the spec)
+    #   'search:sublst:promote'  the switch's promotion of the 324 re-searched cells (cli.PERHOUR_BACKFILLS; lib/search/
+    #                           sublst_switch, --out paths.SUBLST_ROOT exactly): /lustre/gh/main/phase3/sublst (search_B/<cell>
+    #                           renamed, _quarantine/<search_sublst.SWITCH_RUN>/ with its manifests, _records/search),
+    #                           /fast/gh/main/phase3/sublst_catalogs (catalog_/collect_/state_<SFX> of the nine LSTs renamed
+    #                           out) and /fast/gh/main/phase3/_quarantine/<SWITCH_RUN> (search_sublst.SWITCH_CAT_QUARANTINE),
+    #                           /data07/gh/phase3/transients (sublst_nights: the 23h night copies and the night set aside;
+    #                           the census's re-pointed links in Run_SLST*, sublst_nights, _sublst_pages_night) and
+    #                           /fast/gh/main/phase3/sublst_pages (re-pointed links); the research root is only read and
+    #                           emptied of the cells it promotes                 enters after its check (a sandbox run, the spec)
     #   'pages:sublst:epoch'    /fast/gh/main/phase3/sublst_pages (pages.PRODUCTION_OUT['sublst'], --out) and,
     #                           in the place target's local directory /data07/gh/phase3/transients,
     #                           Run_SLST<hh>B and Run_SLST<hh>B.versions (00h..23h) and

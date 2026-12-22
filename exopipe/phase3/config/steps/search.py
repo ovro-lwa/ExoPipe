@@ -556,6 +556,30 @@ class search_sublst(_Section):
     V110_PA_NULL = '/fast/gh/fp_artifact_investigation/null_pa_profile_v4/null_pa_profile.csv'   # missing = PA term silently
     V110_PA_NULL_MD5 = '157f7c2eb0c60bfd08497599abc2cfb7'                                       # disabled (fp_gate_v110.py:199,243-244)
     PA_NULL_REQUIRED = False                # B-68 / Q6 (Gregg): True would refuse a V unit without PA_NULL; today the term is dropped
+    # ---- the 10-minute switch's promotion (lib/search/sublst_switch.py; docs/specs/tenmin_switch.md step P; route R1 (d)) -------
+    SWITCH_RESEARCH_ROOT = '/lustre/gh/main/tenmin_research_20261217'   # the re-search's product root (its search_<arm> + _records)
+    SWITCH_LSTS = ('13h', '14h', '15h', '16h', '18h', '19h', '20h', '21h', '23h')   # R-GREGG-20261217-TENMIN-RESEARCH-9-LSTS-...
+    SWITCH_RUN = 'Run_TENMIN_SWITCH_20261222'   # the quarantine Run: <SUBLST_ROOT>/_quarantine/<it> and <SWITCH_CAT_QUARANTINE>/<it>
+    SWITCH_CAT_QUARANTINE = '/fast/gh/main/phase3/_quarantine'   # the catalogue generation's quarantine (a rename on /fast)
+    SWITCH_STOP_FILE = '/lustre/gh/main/exopipe_ops/refactor_20261012/perhour_backlog_20261215/STOP'   # the feeder's (O2)
+    SWITCH_ADDED_NIGHTS = {'23h': ('2026-12-08',)}   # (LST, nights) whose windows may have entered the tree after the search
+                                            # (the 12-08 night pass of 2026-12-20, retry 20261220T093337Z_epoch_23h_2026-12-08);
+                                            # measured: the only added night in the 324 cells (p7/scan_research.json, 2026-12-22)
+    SWITCH_NIGHT_PASS_INPUTS = ('frames.csv', 'bin_masters/PB_bin*_{band}.fits')   # tree tables (relative to the record's tree)
+                                            # a night pass rewrites; may differ only at the LSTs of SWITCH_ADDED_NIGHTS
+    SWITCH_SELF_CONTAIN = {'23h': ('2026-12-08', '2026-12-09', '2026-12-10')}   # night directories made self-contained (6(ii))
+    SWITCH_NIGHTS_ASIDE = {'23h': ('2026-12-09',)}   # night directories renamed under sublst_nights/_superseded (6(iii))
+    SWITCH_CENSUS_ROOTS = ('{transients_root}', '{cat_parent}', '{sublst_root}/compare_*', '{sublst_root}/forced_*')
+                                            # the census's roots (globs; {transients_root}, {sublst_root}, {cat_root}, {cat_parent});
+                                            # one that matches nothing refuses. The moved trees and research cells are always read
+    SWITCH_LINK_FATES = ('{transients_root}/Run_SLST*', '{transients_root}/sublst_nights', '{transients_root}/_sublst_pages_night',
+                         '{cat_parent}/sublst_pages', '{sublst_root}/compare_*', '{sublst_root}/forced_*')
+                                            # trees whose links into a moved tree are re-pointed to its new place; a census link
+                                            # outside them (and outside every moved tree) refuses the stage as unclassified
+    SWITCH_LEGACY_WRITERS = ('sublst_run_lst.sh', 'sublst_run_lst_nocat.sh', 'sublst_search_pass.sh', 'sublst_catalogs.sh',
+                             'sublst_publish_lst.sh', 'sublst_resume_from_*.sh', 'sublst_rebuild_*.sh')   # basenames (fnmatch)
+    SWITCH_MIN_FREE_TB = 1.0                # TB that must stay free after the night copies (the refactor chat 2026-12-22 (a))
+    SWITCH_READERS = 6                      # md5 reader threads (at most 6 Lustre-heavy workers)
     RULED = {'MIN_ELEVATION_DEG': 'R-BATTERY-CARD-SECTION-9-APPROVED-10MIN-ELEVATION-25-VHF-LABEL-ONLY-RATIO-2',
              'MIN_EPOCHS': 'R-SEARCH-MIN-EPOCHS-3-FOR-THIS-RUN',
              'TABLE_PREFIX': 'CORRECTION-SUBLST-SEARCH-APPLIED-OLD-10MIN-TABLE-IN-SEARCH',
@@ -574,7 +598,10 @@ class search_sublst(_Section):
     # engine-hard-coded (CADENCE: the tier IS the 10-minute cadence; I_MASK_FLOOR_DEG: search_i's module constant) and pinned
     # (MASTER_GEN: R-TILT-REMOVED-NEXTGEN; the trees; the v110 null tables and their md5s)
     PROTECTED_KEYS = ('CADENCE', 'I_MASK_FLOOR_DEG', 'MASTER_GEN', 'TREE_SUBDIRS', 'V110_NULL_TRIALS', 'V110_NULL_TRIALS_MD5',
-                      'V110_PA_NULL', 'V110_PA_NULL_MD5', 'SIZE_ENVELOPE', 'SIZE_ENVELOPE_MD5', 'SIZE_ENVELOPE_FRAMES')
+                      'V110_PA_NULL', 'V110_PA_NULL_MD5', 'SIZE_ENVELOPE', 'SIZE_ENVELOPE_MD5', 'SIZE_ENVELOPE_FRAMES',
+                      'SWITCH_RESEARCH_ROOT', 'SWITCH_LSTS', 'SWITCH_RUN', 'SWITCH_CAT_QUARANTINE', 'SWITCH_STOP_FILE',
+                      'SWITCH_ADDED_NIGHTS', 'SWITCH_NIGHT_PASS_INPUTS', 'SWITCH_SELF_CONTAIN', 'SWITCH_NIGHTS_ASIDE',
+                      'SWITCH_CENSUS_ROOTS', 'SWITCH_LINK_FATES', 'SWITCH_LEGACY_WRITERS', 'SWITCH_MIN_FREE_TB')
 
 
 class search_snapshot(_Section):

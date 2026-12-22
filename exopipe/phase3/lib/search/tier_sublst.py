@@ -574,6 +574,9 @@ def add_arguments(p):
                         'injections (default search_sublst.ARM); sets the label SLST<hh><arm> and <out>/search_<arm>/')
     g.add_argument('--sublst-keep-attempt', action='store_true',
                    help='keep the node-local attempt dir after a published success (default: removed, as SP:57)')
+    g.add_argument('--promote-plan', default=None, metavar='DIR',
+                   help='the 10-minute switch (--stages promote, or promote-plan to carry unchanged md5s): the directory '
+                        'of a promote-plan run, its files checked by sha256 (lib/search/sublst_switch)')
 
 
 def default_out(args):
@@ -2560,6 +2563,20 @@ def run(args, run):
         return gate_backfill(args, run)
     if getattr(args, 'gate_backfill_write', False):
         raise refusal(f'--gate-backfill-write is a switch of --stages {GP.BACKFILL_STAGE} only; this run lists '
+                      f'{listed or "all stages"}')
+    from exopipe.phase3.lib.search import sublst_switch as SW
+    sw = [x for x in listed if x in SW.STAGES]
+    if sw:                              # the 10-minute switch's promotion (docs/specs/tenmin_switch.md step P), alone
+        if listed != sw[:1]:
+            raise refusal(f'--stages {sw[0]} runs alone; also listed: {[x for x in listed if x != sw[0]]}')
+        sel = [f'--{a.replace("_", "-")}' for a in ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes', 'epochs')
+               if getattr(args, a, None)]
+        if sel:
+            raise refusal(f'--stages {sw[0]} acts on every unit of the switch together (search_sublst.SWITCH_LSTS); '
+                          f'it takes none of {sel}')
+        return SW.run_stage(sw[0], args, run)
+    if getattr(args, 'promote_plan', None):
+        raise refusal(f'--promote-plan is an argument of --stages {SW.STAGE_APPLY} / {SW.STAGE_PLAN} only; this run lists '
                       f'{listed or "all stages"}')
     stages = stage_list(args, c.search_sublst.STAGES, tier=TIER)
     workers = max(1, int(getattr(args, 'workers', None) or 1))

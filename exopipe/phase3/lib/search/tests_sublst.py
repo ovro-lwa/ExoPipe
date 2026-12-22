@@ -12,6 +12,11 @@ Classes registered here:
                          no REFUSING line - plus M = the catalogue rows of the searched windows when the catalogue is beside it.
   sublst_verify_report   verify_report.json written by a --replay-attempt or no-publish run: parses, names its root and unit,
                          every test entry has name/passed, every path it names exists.
+  switch_promotion_plan  the 10-minute switch's plan.json (lib/search/sublst_switch.plan_stage): its files unchanged,
+                         every unit complete by its own ledgers, every census link with a fate, the before-manifests whole.
+  switch_promotion       the switch's promotion.json: every unit promoted and quarantined, records copied unchanged, the
+                         read-back clean, no old-generation link into a promoted cell.
+  switch_promotion_audit the switch's audit.json: the quarantine and the night copies read back equal.
 """
 import csv
 import json
@@ -103,3 +108,131 @@ def well_formed(path, **ctx):
     if probs:
         return False, nfail, '; '.join(probs)
     return True, nfail, f'{len(tests)} tests recorded ({nfail} failed) on {rep.get("root")}'
+
+
+# ---- the 10-minute switch's promotion (lib/search/sublst_switch.py; docs/specs/tenmin_switch.md step P) ----------------
+def _csv_rows(path):
+    with open(path, newline='') as f:
+        return list(csv.DictReader(f))
+
+
+def _sha256(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for b in iter(lambda: f.read(1 << 22), b''):
+            h.update(b)
+    return h.hexdigest()
+
+
+@content_test('switch_promotion_plan')
+def switch_plan_complete(path, **ctx):
+    """plan.json of `search --tier sublst --stages promote-plan`: every file it names still has its recorded sha256; the
+    completeness table holds one row per unit of the switch (ctx cells), every one ok (O3: complete by its own ledgers);
+    the census has no link without a fate; the before-manifests hold every file of the production and research cells,
+    each with an md5. Value: the number of units."""
+    with open(path) as f:
+        plan = json.load(f)
+    probs, n = [], ctx.get('cells', plan.get('cells'))
+    files = plan.get('files') or {}
+    for k in ('completeness.csv', 'census.csv', 'before_P.csv', 'before_R.csv', 'before_cat.csv'):
+        v = files.get(k)
+        if not v or not os.path.exists(v.get('path', '')):
+            probs.append(f'{k}: not in the plan or gone')
+        elif _sha256(v['path']) != v.get('sha256'):
+            probs.append(f'{k}: sha256 differs from the plan')
+    if probs:
+        return False, n, '; '.join(probs)
+    comp = _csv_rows(files['completeness.csv']['path'])
+    if len(comp) != n or any(r.get('ok') != 'True' for r in comp):
+        probs.append(f'completeness: {len(comp)} rows for {n} units, {sum(r.get("ok") != "True" for r in comp)} not ok')
+    cen = _csv_rows(files['census.csv']['path'])
+    if any(not r.get('fate') for r in cen):
+        probs.append(f'census: {sum(not r.get("fate") for r in cen)} link(s) without a fate')
+    for k in ('before_P.csv', 'before_R.csv'):
+        rows = _csv_rows(files[k]['path'])
+        cells = {os.path.basename(r['root']) for r in rows}
+        if len(cells) != n:
+            probs.append(f'{k}: {len(cells)} cells, not {n}')
+        if any(r['kind'] == 'file' and len(r.get('md5') or '') != 32 for r in rows):
+            probs.append(f'{k}: a file without an md5')
+    if probs:
+        return False, n, '; '.join(probs)
+    return True, n, (f'{n} units complete by their own ledgers; census {plan.get("census")}; '
+                     f'night copies {plan.get("copy_bytes")} bytes')
+
+
+@content_test('switch_promotion')
+def switch_promoted(path, **ctx):
+    """promotion.json of `--stages promote`, from the layout it records: each manifest has its recorded sha256; every unit
+    of the switch is promoted (production cell a directory, quarantined cell a directory, research cell gone), with a
+    'quarantined' and a 'promoted' manifest row; the promoted record in production is byte for byte the research record
+    (sha256 and modification time as in the record manifest) and still names the research cell it published
+    (published.dir never respelled); the read-back of the promoted cells found no mismatch; the census after the moves
+    has no link from outside a promoted cell into it and none into the research root; every night directory set aside is
+    at its new place only. Value: the number of promoted units."""
+    with open(path) as f:
+        summ = json.load(f)
+    lay = summ['layout']
+    Q = lay['QRUN']
+    probs = []
+    for m, sha in sorted((summ.get('files') or {}).items()):
+        p = os.path.join(Q, m)
+        if not os.path.exists(p) or _sha256(p) != sha:
+            probs.append(f'{m}: gone or its sha256 differs from the summary')
+    if probs:
+        return False, None, '; '.join(probs)
+    cells = sorted({r['cell'] for r in _csv_rows(os.path.join(Q, 'manifest_cells.csv'))})
+    n = ctx.get('cells', summ.get('cells'))
+    if len(cells) != n:
+        probs.append(f'manifest_cells: {len(cells)} cells, not {n}')
+    man = _csv_rows(os.path.join(Q, 'manifest_cells.csv'))
+    kinds = {}
+    for r in man:
+        kinds.setdefault(r['cell'], set()).add(r['reason'].split(':')[0])
+    for c in cells:
+        p, q, r = (os.path.join(lay[k], c) for k in ('P', 'Q', 'R'))
+        if os.path.islink(p) or not os.path.isdir(p) or not os.path.isdir(q) or os.path.lexists(r):
+            probs.append(f'{c}: not promoted (production dir {os.path.isdir(p)}, quarantine {os.path.isdir(q)}, '
+                         f'research {os.path.lexists(r)})')
+        if kinds.get(c) != {'quarantined', 'promoted'}:
+            probs.append(f'{c}: manifest rows {sorted(kinds.get(c) or ())}')
+    recs = [r for r in _csv_rows(os.path.join(Q, 'manifest_records.csv')) if r['reason'].startswith('copied')]
+    if len(recs) != n:
+        probs.append(f'manifest_records: {len(recs)} records copied, not {n}')
+    for r in recs:
+        dst = r['path_after']
+        if not os.path.exists(dst) or _sha256(dst) != r['sha256'] or str(os.stat(dst).st_mtime_ns) != r['mtime_ns']:
+            probs.append(f'{dst}: not the copied research record (sha256 or modification time)')
+            continue
+        with open(dst) as f:
+            pub = ((json.load(f).get('meta') or {}).get('published') or {}).get('dir')
+        cell = r['record'].split('_', 1)[1][:-len('.json')]
+        if pub != os.path.join(lay['R'], cell):
+            probs.append(f'{dst}: published.dir {pub!r}, not the research cell')
+    rr = _csv_rows(os.path.join(Q, 'reread.csv'))
+    if len(rr) != n or any(int(x['mismatches']) for x in rr):
+        probs.append(f'reread: {len(rr)} cells, {sum(int(x["mismatches"]) > 0 for x in rr)} with mismatches')
+    for x in _csv_rows(os.path.join(Q, 'census_after.csv')):
+        if x['into'].startswith('rcell:') or (x['into'].startswith('cell:') and x['own'] != x['into']):
+            probs.append(f'census after: {x["link"]} -> {x["resolved"]}')
+    for a in _csv_rows(os.path.join(Q, 'manifest_nights_aside.csv')):
+        if os.path.lexists(a['path_before']) or not os.path.isdir(a['path_after']):
+            probs.append(f'night set aside: {a["path_before"]} still there or {a["path_after"]} missing')
+    if probs:
+        return False, n, '; '.join(probs[:6]) + (f' (+{len(probs) - 6} more)' if len(probs) > 6 else '')
+    return True, n, (f'{n} units promoted; {sum(int(x["files"]) for x in rr)} files read back equal; '
+                     f'{len(_csv_rows(os.path.join(Q, "manifest_links.csv")))} links re-pointed')
+
+
+@content_test('switch_promotion_audit')
+def switch_quarantine_read_back(path, **ctx):
+    """audit.json of `--stages promote-audit`: every quarantined file, catalogue file and night copy read back equal to the
+    md5 recorded before it moved (rows > 0, no mismatch). Value: the number of mismatches."""
+    with open(path) as f:
+        a = json.load(f)
+    if not a.get('finished') or not a.get('rows'):
+        return False, None, 'no finished time or no rows read'
+    if a.get('n_bad'):
+        return False, a['n_bad'], f'{a["n_bad"]} mismatch(es), e.g. {a.get("bad", [])[:3]}'
+    return True, 0, f'{a["rows"]} quarantined entries ({a["files"]} files) and {a["night_copies"]} night copies read back equal'

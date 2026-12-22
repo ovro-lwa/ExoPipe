@@ -1,0 +1,675 @@
+#!/usr/bin/env python3
+"""The 10-minute switch's promotion (lib/search/sublst_switch.py; docs/specs/tenmin_switch.md step P) in a sandbox: every
+production, research and quarantine root is a scratch directory (the configuration patched), two LSTs (19h, whose
+catalogue directories carry no LST suffix, and 23h, with the self-contained and set-aside nights) and one band.
+
+  end to end      promote-plan, promote and promote-audit: the cells quarantined and promoted, the served run's link, the
+                  catalogue directories' links and the night links re-pointed or replaced by verified copies (one copy,
+                  hard links for the next nights), 12-09 set aside, the per-hour records moved and the research records
+                  copied with their times, the census after the moves clean, every content test passed
+  resume          a promotion stopped after the first cell's quarantine finishes on a second run, one manifest row per move
+  completeness    O3 by the cells' own ledgers: each of its refusals (not done, respelled published.dir, size rule, floor,
+                  a changed input, a night pass's table outside the allowed LST, an added window on another night, an
+                  unexplained window, exclusions changed); the allowed 23h night pass passes
+  refusals        no STOP file, an unclassified link, a link into a research cell, an absolute link in a research cell, a
+                  live cell lease, a legacy writer process, --out, a changed tree, a changed plan file, a grouped night set
+                  aside, too little free space, another arm, a unit selection, another stage listed with it
+  key             cli._backfill_key: the exact form only
+  after           a per-hour unit of a switched cell after the promotion: no own record and no image row of the night, so
+                  perhour_stand_refusal is never reached (the night's re-search goes on to the later gates)
+
+Synthetic files only. Run standalone:  python tests/test_search_sublst_switch.py"""
+import contextlib
+import csv
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import types
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, REPO)
+
+from exopipe.phase3.config import CFG                            # noqa: E402
+from exopipe.phase3.core import record                            # noqa: E402
+from exopipe.phase3.core.record import Refusal                    # noqa: E402
+from exopipe.phase3.lib.search import sublst_switch as SW        # noqa: E402
+
+BAND = '27MHz'
+LSTS = ('19h', '23h')
+FINISHED = '2026-12-19T04:01:36Z'
+WINDOWS = {'19h': ['2025-05-02T00', '2025-05-02T01', '2025-05-03T00', '2025-05-03T01'],
+           '23h': ['2026-12-01T00', '2026-12-01T01', '2026-12-09T00', '2026-12-10T00']}
+ADDED = {'23h': ['2026-12-08T00', '2026-12-08T01']}     # the night pass of 12-20 added 12-08 to the tree after the search
+NIGHTS23 = ('2026-12-08', '2026-12-09', '2026-12-10')
+
+
+def _scratch(name):
+    r = os.environ.get('EXOPIPE3_TEST_SCRATCH') or tempfile.gettempdir()
+    d = os.path.join(r, f'test_search_sublst_switch_{name}')
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    return d
+
+
+def _w(p, text='x'):
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, 'w') as f:
+        f.write(text)
+    return p
+
+
+def _fits(p, v=0.0):
+    import numpy as np
+    from astropy.io import fits
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    fits.PrimaryHDU(np.full((2, 2), v, 'f4')).writeto(p, overwrite=True)
+    return p
+
+
+def _wcsv(p, cols, rows):
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, 'w', newline='') as f:
+        w = csv.writer(f)
+        w.writerow(cols)
+        w.writerows(rows)
+    return p
+
+
+class World:
+    """The sandbox roots and the configuration patched onto them."""
+
+    def __init__(self, name):
+        self.d = _scratch(name)
+        self.lus = os.path.join(self.d, 'lustre', 'phase3', 'sublst')            # paths.SUBLST_ROOT
+        self.res = os.path.join(self.d, 'lustre', 'research')                    # SWITCH_RESEARCH_ROOT
+        self.tr = os.path.join(self.d, 'data07', 'transients')                   # paths.TRANSIENTS_ROOT
+        self.fp = os.path.join(self.d, 'fast', 'phase3')                         # /fast/gh/main/phase3
+        self.cat = os.path.join(self.fp, 'sublst_catalogs')                      # catalog_sublst.CAT_ROOT
+        self.stop = os.path.join(self.d, 'ops', 'STOP')
+        self.leases = os.path.join(self.d, 'leases')
+        self.ddec = _w(os.path.join(self.d, 'ops', 'data_decisions.csv'), 'lst,scope,date\n')
+        s = CFG.search_sublst
+        self.items = [
+            (CFG.paths, 'SUBLST_ROOT', self.lus), (CFG.paths, 'TRANSIENTS_ROOT', self.tr),
+            (CFG.paths, 'DATA_DECISIONS', self.ddec),
+            (CFG.paths, 'PRODUCTION_ROOTS', tuple(CFG.paths.PRODUCTION_ROOTS) + (os.path.join(self.d, 'lustre', 'phase3'),
+                                                                                 self.tr, self.fp)),
+            (CFG.paths, 'PRODUCTION_WRITES_ALLOWED', dict(CFG.paths.PRODUCTION_WRITES_ALLOWED or {})),
+            (CFG.catalog_sublst, 'CAT_ROOT', self.cat),
+            (s, 'SWITCH_RESEARCH_ROOT', self.res), (s, 'SWITCH_LSTS', LSTS), (s, 'BANDS', (BAND,)),
+            (s, 'SWITCH_CAT_QUARANTINE', os.path.join(self.fp, '_quarantine')), (s, 'SWITCH_STOP_FILE', self.stop),
+            (s, 'SWITCH_ADDED_NIGHTS', {'23h': ('2026-12-08',)}),
+            (s, 'SWITCH_SELF_CONTAIN', {'23h': NIGHTS23}), (s, 'SWITCH_NIGHTS_ASIDE', {'23h': ('2026-12-09',)}),
+            (s, 'SWITCH_CENSUS_ROOTS', ('{transients_root}', '{cat_parent}')),
+            (s, 'SWITCH_LINK_FATES', ('{transients_root}/Run_SLST*', '{transients_root}/sublst_nights',
+                                      '{cat_parent}/sublst_pages')),
+            (s, 'SWITCH_LEGACY_WRITERS', ('sublst_switch_test_writer_*.sh',)),
+            (s, 'SWITCH_MIN_FREE_TB', 0.0), (s, 'SWITCH_READERS', 2), (s, 'LEASE_ROOT', self.leases),
+            (s, 'LEASE_HEARTBEAT_S', 1), (CFG, 'allow_key', None)]
+        self.saved = []
+
+    def __enter__(self):
+        for o, k, v in self.items:
+            self.saved.append((o, k, getattr(o, k)))
+            setattr(o, k, v)
+        from exopipe.phase3.core import exclusions
+        self.saved.append((exclusions, 'for_tier', exclusions.for_tier))
+        exclusions.for_tier = lambda tier, **k: types.SimpleNamespace(
+            excluded_constituents=lambda lst, band, nights: [n for n in nights if n in self.excluded])
+        self.excluded = set()
+        return self
+
+    def __exit__(self, *a):
+        for o, k, v in reversed(self.saved):
+            setattr(o, k, v)
+
+    # ---- the files ----------------------------------------------------------------------------------------------------
+    def tree(self, L):
+        return os.path.join(self.lus, 'tenmin_root_x2', f'{L}_{BAND}')
+
+    def build(self):
+        """Production cells, research cells and records, the trees, catalogue directories, a served run, night
+        directories, the per-hour records and the page tree's link."""
+        lay = SW.layout()
+        for L in LSTS:
+            t = self.tree(L)
+            for k in WINDOWS[L]:
+                for S in ('I', 'V'):
+                    _fits(os.path.join(t, 'subtracted', f'{k}_{S}_sub_{BAND}.fits'))
+            _wcsv(os.path.join(t, 'frames.csv'), ['key', 'n'], [[k, 1] for k in WINDOWS[L]])
+            _fits(os.path.join(t, 'bin_masters', f'PB_bin2_{BAND}.fits'))
+        for c in SW.cells():
+            L, S = c.split('_')[0], c.split('_')[-1]
+            label = f'SLST{L[:2]}B'
+            # production cell: a few files, an absolute link to itself, a relative link inside
+            p = os.path.join(lay['P'], c)
+            _w(os.path.join(p, f'{L}_{BAND}.log'), 'old log')
+            _w(os.path.join(p, 'v110_out', 'cut.png'), f'old cutout {c}')
+            _w(os.path.join(p, 'v110_out', 'profile.csv'), f'old profile {c}')
+            os.symlink('v110_out/cut.png', os.path.join(p, 'cur.png'))
+            if c == f'19h_{BAND}_I':        # a relative link out of the cell into another cell: made absolute, re-pointed
+                os.symlink(f'../19h_{BAND}_V/v110_out/profile.csv', os.path.join(p, 'up.csv'))
+            # research cell: ledgers, size rule, log; one window refused, one by the log's provenance refusal
+            r = os.path.join(lay['R'], c)
+            rd = os.path.join(r, 'transients', f'Run_{label}')
+            _w(os.path.join(rd, 'size_rule.json'), json.dumps({'rule': 'envelope'}))
+            wins = WINDOWS[L]
+            _wcsv(os.path.join(rd, 'v_deep_images.csv'), ['date', 'stokes', 'image'], [[w, S, f'{w}.fits'] for w in wins[:2]])
+            _wcsv(os.path.join(rd, 'refusals', f'{L}_{BAND}_excluded.csv'), ['a', 'b', 'date'], [['x', 'y', wins[2]]])
+            _w(os.path.join(r, f'{L}_{BAND}.log'), f"... ('{wins[3]}', 'not a constituent of the window masters') ...\n")
+            _w(os.path.join(r, 'v110_out', 'cut.png'), f'new cutout {c}')
+            _w(os.path.join(r, 'v110_out', 'profile.csv'), f'new profile {c}')
+            os.symlink('v110_out/cut.png', os.path.join(r, 'cur.png'))
+            self.record(c)
+        # added windows of 23h 12-08 after the search (the night pass): files, frames.csv and PB_bin2 rewritten later
+        t = self.tree('23h')
+        for k in ADDED['23h']:
+            for S in ('I', 'V'):
+                _fits(os.path.join(t, 'subtracted', f'{k}_{S}_sub_{BAND}.fits'))
+        _wcsv(os.path.join(t, 'frames.csv'), ['key', 'n'], [[k, 1] for k in sorted(WINDOWS['23h'] + ADDED['23h'])])
+        _fits(os.path.join(t, 'bin_masters', f'PB_bin2_{BAND}.fits'), 1.0)
+        later = time.time() + 5
+        for p in (os.path.join(t, 'frames.csv'), os.path.join(t, 'bin_masters', f'PB_bin2_{BAND}.fits')):
+            os.utime(p, (later, later))
+        # catalogue directories (19h without suffix), each with a link into a production cell
+        for n in SW.cat_names('B'):
+            L = '19h' if n.endswith('_B') and n.count('_') == 1 else n.split('_')[1]
+            _w(os.path.join(self.cat, n, 'master_catalog.csv'), f'{n}\n')
+            os.symlink(os.path.join(lay['P'], f'{L}_{BAND}_V', 'v110_out'), os.path.join(self.cat, n, 'v110_link'))
+        # the served run's v110_products link, a page tree's link into a catalogue directory
+        for L in LSTS:
+            os.makedirs(os.path.join(self.tr, f'Run_SLST{L[:2]}B', 'v110_products'))
+            os.symlink(os.path.join(lay['P'], f'{L}_{BAND}_V', 'v110_out'),
+                       os.path.join(self.tr, f'Run_SLST{L[:2]}B', 'v110_products', f'{L}_{BAND}'))
+        os.makedirs(os.path.join(self.fp, 'sublst_pages', 'p'))
+        os.symlink(os.path.join(self.cat, 'catalog_B', 'master_catalog.csv'),
+                   os.path.join(self.fp, 'sublst_pages', 'p', 'cat.csv'))
+        # night directories of 23h: a directory link and a file link into production cells; the same targets each night
+        for n in NIGHTS23:
+            nd = SW.night_dir('23h', n)
+            os.makedirs(os.path.join(nd, 'v110_products'))
+            os.symlink(os.path.join(lay['P'], f'23h_{BAND}_V', 'v110_out'), os.path.join(nd, 'v110_products', f'23h_{BAND}'))
+            os.symlink(os.path.join(lay['P'], f'23h_{BAND}_I', f'23h_{BAND}.log'), os.path.join(nd, 'search.log'))
+            _w(os.path.join(nd, 'own.csv'), n)
+        # another night of 19h links into its production cell: re-pointed
+        nd = SW.night_dir('19h', '2026-12-15')
+        os.makedirs(nd)
+        os.symlink(os.path.join(lay['P'], f'19h_{BAND}_I', 'v110_out'), os.path.join(nd, 'v110_19h'))
+        # per-hour production records of the switched cells (moved) and of another LST (kept)
+        for c in SW.cells():
+            _w(os.path.join(lay['PREC'], f'sublst-B_{c}_2026-12-09.json'), json.dumps({'status': 'done', 'cell': c}))
+        _w(os.path.join(lay['PREC'], f'sublst-B_00h_{BAND}_I_2026-12-09.json'), '{}')
+        return lay
+
+    def record(self, c, **over):
+        from exopipe.phase3.core.record import fingerprint
+        lay = SW.layout()
+        L, S = c.split('_')[0], c.split('_')[-1]
+        t = self.tree(L)
+        ins = {p: fingerprint(p) for p in sorted(os.path.join(dp, f) for dp, _d, fs in os.walk(t) for f in fs)}
+        ins[self.ddec] = fingerprint(self.ddec)
+        ins['/nonexistent/code/deep_search.py'] = {'size': 1, 'mtime_ns': 1}
+        rec = dict(status='done', finished=FINISHED, unit=f'sublst-B_{c}', inputs=ins,
+                   meta=dict(label=f'SLST{L[:2]}B', tree=t, excluded_nights=[],
+                             published=dict(dir=os.path.join(lay['R'], c), files=3),
+                             engine=dict(env=dict(EXOPIPE3_SIZE_RULE='envelope', P3_TENMIN_MIN_ELEVATION='25.0'))))
+        for k, v in over.items():
+            if k == 'meta':
+                rec['meta'].update(v)
+            else:
+                rec[k] = v
+        _w(os.path.join(lay['RREC'], f'sublst-B_{c}.json'), json.dumps(rec))
+
+    def allow(self):
+        """The promotion's key entered for the sandbox roots, held by the run."""
+        CFG.paths.PRODUCTION_WRITES_ALLOWED[SW.ALLOW_KEY] = (self.lus, self.tr, self.fp)
+        CFG.allow_key = SW.ALLOW_KEY
+
+
+def _args(stage, plan=None, **k):
+    a = dict(stages=stage, promote_plan=plan, sublst_arm=None, cells=None, lsts=None, scopes=None, exclude_cells=None,
+             stokes=None, epochs=None)
+    a.update(k)
+    return types.SimpleNamespace(**a)
+
+
+def _run(stage, out, plan=None, **k):
+    """One stage through tier_sublst.run (the step's dispatch); returns (run, unit)."""
+    from exopipe.phase3.lib.search import tier_sublst as TS
+    run = record.Run('search', ['exopipe3', 'search', '--tier', 'sublst', '--stages', stage], out, CFG)
+    TS.run(_args(stage, plan, **k), run)
+    return run, (run.units[-1] if run.units else None)
+
+
+def _refused(fn, *words):
+    try:
+        fn()
+    except Refusal as e:
+        assert all(w in str(e) for w in words), (words, str(e))
+        return str(e)
+    raise AssertionError(f'no refusal ({words})')
+
+
+def _unit_refused(stage, out, plan, *words, **k):
+    run, u = _run(stage, out, plan, **k)
+    assert u is not None and u.status == 'refused', (u and u.status, u and u.reason)
+    assert all(w in u.reason for w in words), (words, u.reason)
+    return u.reason
+
+
+def _plan(W, name='plan'):
+    out = os.path.join(W.d, 'scratch', name)
+    run, u = _run(SW.STAGE_PLAN, out)
+    assert u.status == 'done', (u.status, u.reason)
+    assert all(t['passed'] for t in u.tests) and u.tests, u.tests
+    return out
+
+
+def _promote(W, plan):
+    W.allow()
+    _w(W.stop, 'stop')
+    return _run(SW.STAGE_APPLY, W.lus, plan)
+
+
+def test_end_to_end():
+    with World('e2e') as W:
+        lay = W.build()
+        plan = _plan(W)
+        p = json.load(open(os.path.join(plan, SW.PLAN)))
+        assert p['cells'] == 4 and p['census'].get('copy') == 6 and p['census'].get('repoint'), p['census']
+        assert p['copy_bytes'] > 0
+        inode_before = os.stat(os.path.join(lay['R'], f'19h_{BAND}_I', 'v110_out', 'cut.png')).st_ino
+        run, u = _promote(W, plan)
+        assert u.status == 'done', (u.status, u.reason)
+        names = {t['name'] for t in u.tests}
+        assert 'switch_promotion.switch_promoted' in names and all(t['passed'] for t in u.tests), u.tests
+        Q = lay['QRUN']
+        for c in SW.cells():
+            assert open(os.path.join(lay['P'], c, 'v110_out', 'profile.csv')).read() == f'new profile {c}'
+            assert open(os.path.join(lay['Q'], c, 'v110_out', 'profile.csv')).read() == f'old profile {c}'
+            assert not os.path.exists(os.path.join(lay['R'], c))
+        # a rename, never a copy: the promoted file is the research file's inode
+        assert os.stat(os.path.join(lay['P'], f'19h_{BAND}_I', 'v110_out', 'cut.png')).st_ino == inode_before
+        up = os.path.join(lay['Q'], f'19h_{BAND}_I', 'up.csv')
+        assert os.readlink(up) == os.path.join(lay['Q'], f'19h_{BAND}_V', 'v110_out', 'profile.csv'), os.readlink(up)
+        assert open(up).read() == f'old profile 19h_{BAND}_V'
+        # the served run's link now names the quarantined cell; the old target is in the manifest
+        s19 = os.path.join(W.tr, 'Run_SLST19B', 'v110_products', f'19h_{BAND}')
+        assert os.readlink(s19) == os.path.join(lay['Q'], f'19h_{BAND}_V', 'v110_out'), os.readlink(s19)
+        links = list(csv.DictReader(open(os.path.join(Q, 'manifest_links.csv'))))
+        row = [r for r in links if r['link'] == s19]
+        assert row and row[0]['stored_before'] == os.path.join(lay['P'], f'19h_{BAND}_V', 'v110_out'), row
+        # the other 19h night's link re-pointed too
+        assert os.readlink(os.path.join(SW.night_dir('19h', '2026-12-15'), 'v110_19h')).startswith(lay['Q'])
+        # the catalogue generation moved by name (19h: catalog_B, collect_B, state_B), its links re-pointed
+        for n in ('catalog_B', 'collect_B', 'state_B', 'catalog_23h_B', 'collect_23h_B', 'state_23h_B'):
+            assert not os.path.exists(os.path.join(W.cat, n)) and os.path.isdir(os.path.join(lay['CATQ'], n)), n
+            assert os.readlink(os.path.join(lay['CATQ'], n, 'v110_link')).startswith(lay['Q']), n
+        assert os.readlink(os.path.join(W.fp, 'sublst_pages', 'p', 'cat.csv')) == \
+            os.path.join(lay['CATQ'], 'catalog_B', 'master_catalog.csv')
+        # nights: 12-08 and 12-10 self-contained (12-10's files hard links to 12-08's copies), 12-09 copied then set aside
+        n08, n10 = SW.night_dir('23h', '2026-12-08'), SW.night_dir('23h', '2026-12-10')
+        for nd in (n08, n10):
+            d = os.path.join(nd, 'v110_products', f'23h_{BAND}')
+            assert not os.path.islink(d) and open(os.path.join(d, 'profile.csv')).read() == f'old profile 23h_{BAND}_V'
+            assert not os.path.islink(os.path.join(nd, 'search.log'))
+        assert not os.path.exists(SW.night_dir('23h', '2026-12-09'))
+        aside = os.path.join(W.tr, 'sublst_nights', '_superseded', '23h_B', f'2026-12-09.{lay["run"]}')
+        assert os.path.isfile(os.path.join(aside, 'own.csv')) and not os.path.islink(os.path.join(aside, 'search.log'))
+        # one copy, hard links for the other two nights (12-09 is self-contained before it is set aside)
+        st = [os.stat(os.path.join(nd, 'v110_products', f'23h_{BAND}', 'profile.csv')) for nd in (n08, aside, n10)]
+        assert len({x.st_ino for x in st}) == 1 and st[0].st_nlink == 3, [(x.st_ino, x.st_nlink) for x in st]
+        copies = list(csv.DictReader(open(os.path.join(Q, 'manifest_nightcopy.csv'))))
+        assert len(copies) == 6 and {r['how'] for r in copies} >= {'copied', 'hard-linked'}, copies
+        # records: the per-hour records moved, the research records copied with their times, published.dir kept
+        recs = list(csv.DictReader(open(os.path.join(Q, 'manifest_records.csv'))))
+        assert sum(r['reason'].startswith('quarantined') for r in recs) == 4
+        assert sum(r['reason'].startswith('copied') for r in recs) == 4
+        assert os.path.exists(os.path.join(lay['PREC'], f'sublst-B_00h_{BAND}_I_2026-12-09.json'))
+        for c in SW.cells():
+            assert not os.path.exists(os.path.join(lay['PREC'], f'sublst-B_{c}_2026-12-09.json'))
+            src, dst = os.path.join(lay['RREC'], f'sublst-B_{c}.json'), os.path.join(lay['PREC'], f'sublst-B_{c}.json')
+            assert open(src).read() == open(dst).read() and os.stat(src).st_mtime_ns == os.stat(dst).st_mtime_ns
+            assert json.load(open(dst))['meta']['published']['dir'] == os.path.join(lay['R'], c)
+        rr = list(csv.DictReader(open(os.path.join(Q, 'reread.csv'))))
+        assert len(rr) == 4 and all(r['mismatches'] == '0' for r in rr)
+        tests = [json.loads(x) for x in open(os.path.join(Q, SW.TESTS))]
+        assert tests and all(t['passed'] for t in tests)
+        # the audit reads the quarantine back
+        run, ua = _run(SW.STAGE_AUDIT, os.path.join(W.d, 'scratch', 'audit'))
+        assert ua.status == 'done' and all(t['passed'] for t in ua.tests), (ua.status, ua.reason, ua.tests)
+        # a changed quarantined file fails the audit
+        _w(os.path.join(lay['Q'], f'19h_{BAND}_I', 'v110_out', 'profile.csv'), 'changed')
+        run, ub = _run(SW.STAGE_AUDIT, os.path.join(W.d, 'scratch', 'audit2'))
+        assert any(not t['passed'] for t in ub.tests), ub.tests
+        # a second promotion over a finished one changes nothing and passes
+        run, u2 = _run(SW.STAGE_APPLY, W.lus, plan)
+        assert u2.status == 'done', (u2.status, u2.reason)
+        assert len(list(csv.DictReader(open(os.path.join(Q, 'manifest_cells.csv'))))) == len(
+            [r for r in csv.DictReader(open(os.path.join(Q, 'manifest_cells.csv')))])
+
+
+def _stopped(W, what, nth):
+    """A promotion stopped (KeyboardInterrupt) at the ``nth`` _move_tree of ``what``, before that move."""
+    real = SW._move_tree
+    calls = []
+
+    def stop(old, new, w, *a, **k):
+        if w == what:
+            calls.append(old)
+            if len(calls) == nth:
+                raise KeyboardInterrupt('stopped')
+        return real(old, new, w, *a, **k)
+    SW._move_tree = stop
+    try:
+        try:
+            _promote(W, _plan(W))
+            raise AssertionError('not stopped')
+        except KeyboardInterrupt:
+            pass
+    finally:
+        SW._move_tree = real
+
+
+def _resumed(W, lay):
+    run, u = _run(SW.STAGE_APPLY, W.lus, os.path.join(W.d, 'scratch', 'plan'))
+    assert u.status == 'done', (u.status, u.reason)
+    assert all(t['passed'] for t in u.tests) and u.tests, u.tests
+    man = list(csv.DictReader(open(os.path.join(lay['QRUN'], 'manifest_cells.csv'))))
+    per = {}
+    for r in man:
+        k = (r['reason'].split(':')[0], r['path_before'])
+        per[k] = per.get(k, 0) + 1
+    assert set(per.values()) == {1}, 'one manifest row per moved entry'
+    assert {r['cell'] for r in man} == set(SW.cells())
+    up = os.path.join(lay['Q'], f'19h_{BAND}_I', 'up.csv')
+    assert os.readlink(up) == os.path.join(lay['Q'], f'19h_{BAND}_V', 'v110_out', 'profile.csv'), os.readlink(up)
+    for c in SW.cells():
+        assert open(os.path.join(lay['P'], c, 'v110_out', 'profile.csv')).read() == f'new profile {c}'
+
+
+def test_resume():
+    # stopped in step D between a cell's quarantine and its research cell's promotion: the catalogue directories are in
+    # the quarantine with links into production cells not yet moved (the first census holds them at their old place)
+    with World('resume') as W:
+        lay = W.build()
+        _stopped(W, 'the research cell', 2)
+        st, bad = SW.cell_states(lay)
+        assert not bad and sorted(st.values()) == ['initial', 'initial', 'promoted', 'quarantined'], st
+        _resumed(W, lay)
+    # stopped after the first cell's escaping relative link was made absolute, before the cell moved: the pre-check
+    # compares that link by the target it had in the plan
+    with World('resume2') as W:
+        lay = W.build()
+        _stopped(W, 'the production cell', 1)
+        assert os.path.isabs(os.readlink(os.path.join(lay['P'], f'19h_{BAND}_I', 'up.csv')))
+        assert sorted(SW.cell_states(lay)[0].values()) == ['initial'] * 4
+        _resumed(W, lay)
+
+
+def test_completeness():
+    with World('complete') as W:
+        lay = W.build()
+        c19, c23 = f'19h_{BAND}_I', f'23h_{BAND}_V'
+
+        def one(c):
+            rec = json.load(open(os.path.join(lay['RREC'], f'sublst-B_{c}.json')))
+            return SW.research_complete(c, rec, os.path.join(lay['R'], c), os.path.join(lay['R'], c))
+
+        ok, row = one(c23)
+        assert ok and row['night_pass'] == 2 and row['added_nights'] == '2026-12-08', row
+        ok, row = one(c19)
+        assert ok and row['in_ledger'] == 2 and row['refused'] == 1 and row['by_log'] == 1, row
+
+        def bad(c, words, **over):
+            W.record(c, **over)
+            ok, row = one(c)
+            assert not ok and words in row['why'], (words, row['why'])
+            W.record(c)
+        bad(c19, 'not done', status='refused')
+        bad(c19, 'not the research cell', meta=dict(published=dict(dir=os.path.join(lay['P'], c19))))
+        bad(c19, 'not the envelope rule', meta=dict(engine=dict(env=dict(EXOPIPE3_SIZE_RULE='frames',
+                                                                         P3_TENMIN_MIN_ELEVATION='25.0'))))
+        bad(c19, 'elevation floor', meta=dict(engine=dict(env=dict(EXOPIPE3_SIZE_RULE='envelope',
+                                                                   P3_TENMIN_MIN_ELEVATION='20.0'))))
+        bad(c19, 'the record holds no input window', inputs={})
+        # an unexplained window: the log's provenance line gone
+        _w(os.path.join(lay['R'], c19, f'19h_{BAND}.log'), 'nothing\n')
+        ok, row = one(c19)
+        assert not ok and 'neither in the image ledger' in row['why'], row
+        _w(os.path.join(lay['R'], c19, f'19h_{BAND}.log'), f"('{WINDOWS['19h'][3]}', 'not a constituent')\n")
+        # a stray ledger window
+        p = os.path.join(lay['R'], c19, 'transients', 'Run_SLST19B', 'v_deep_images.csv')
+        with open(p, 'a') as f:
+            f.write(f'2025-06-01T00,I,x.fits\n')
+        ok, row = one(c19)
+        assert not ok and 'no recorded input' in row['why'], row
+        _wcsv(p, ['date', 'stokes', 'image'], [[w, 'I', f'{w}.fits'] for w in WINDOWS['19h'][:2]])
+        # the size rule file
+        _w(os.path.join(lay['R'], c19, 'transients', 'Run_SLST19B', 'size_rule.json'), json.dumps({'rule': 'frames'}))
+        ok, row = one(c19)
+        assert not ok and "size rule 'frames'" in row['why'], row
+        _w(os.path.join(lay['R'], c19, 'transients', 'Run_SLST19B', 'size_rule.json'), json.dumps({'rule': 'envelope'}))
+        # exclusion changed since the search
+        W.excluded = {'2025-05-02'}
+        ok, row = one(c19)
+        assert not ok and 'data_decisions excludes now' in row['why'], row
+        W.excluded = set()
+        # a changed input at 19h (a night pass's table, but not at an allowed LST)
+        fr = os.path.join(W.tree('19h'), 'frames.csv')
+        _wcsv(fr, ['key', 'n'], [[k, 2] for k in WINDOWS['19h']])
+        later = time.time() + 5
+        os.utime(fr, (later, later))
+        ok, row = one(c19)
+        assert not ok and 'recorded input(s) differ now' in row['why'], row
+        # an added window on a night not allowed (19h)
+        W.record(c19)
+        _fits(os.path.join(W.tree('19h'), 'subtracted', f'2025-07-01T00_I_sub_{BAND}.fits'))
+        ok, row = one(c19)
+        assert not ok and 'windows added to the tree after the search' in row['why'], row
+        # 23h: frames.csv rewritten after the search without one of the record's windows
+        fr = os.path.join(W.tree('23h'), 'frames.csv')
+        _wcsv(fr, ['key', 'n'], [[k, 1] for k in sorted(WINDOWS['23h'][1:] + ADDED['23h'])])
+        os.utime(fr, (later, later))
+        ok, row = one(c23)
+        assert not ok and 'no longer listed' in row['why'], row
+        # 23h: frames.csv rewritten with a window of a night not allowed
+        _wcsv(fr, ['key', 'n'], [[k, 1] for k in sorted(WINDOWS['23h'] + ADDED['23h'] + ['2026-12-11T00'])])
+        os.utime(fr, (later, later))
+        ok, row = one(c23)
+        assert not ok and 'nights not allowed' in row['why'], row
+        # 23h: a night pass's table rewritten BEFORE the search finished is a changed input
+        _wcsv(fr, ['key', 'n'], [[k, 1] for k in sorted(WINDOWS['23h'] + ADDED['23h'])])
+        os.utime(fr, (1e9, 1e9))
+        ok, row = one(c23)
+        assert not ok and 'recorded input(s) differ now' in row['why'], row
+        # the plan refuses an incomplete research search, naming O3
+        os.utime(fr, (later, later))
+        W.record(c19, status='refused')
+        _unit_refused(SW.STAGE_PLAN, os.path.join(W.d, 'scratch', 'p_incomplete'), None, 'not complete by its own ledgers',
+                      'O3')
+
+
+def test_refusals():
+    with World('refuse') as W:
+        lay = W.build()
+        sc = os.path.join(W.d, 'scratch')
+        # the plan's --out: never under a production root or the research root
+        _unit_refused_or_raised(lambda: _run(SW.STAGE_PLAN, os.path.join(W.tr, 'plan')), 'under the production root')
+        _unit_refused_or_raised(lambda: _run(SW.STAGE_PLAN, os.path.join(W.res, 'plan')), 'never under a production root or the research root')
+        # an unclassified link (outside every tree of SWITCH_LINK_FATES) and a link into a research cell
+        bad = os.path.join(W.fp, 'other', 'x')
+        os.makedirs(os.path.dirname(bad))
+        os.symlink(os.path.join(lay['P'], f'19h_{BAND}_I', 'v110_out'), bad)
+        r = _unit_refused(SW.STAGE_PLAN, os.path.join(sc, 'p1'), None, 'have no fate', bad)
+        assert os.path.exists(os.path.join(sc, 'p1', 'census.csv')), 'the census is written before the refusal'
+        os.unlink(bad)
+        os.symlink(os.path.join(lay['R'], f'19h_{BAND}_I', 'v110_out'), bad)
+        _unit_refused(SW.STAGE_PLAN, os.path.join(sc, 'p2'), None, 'into a research cell from outside')
+        os.unlink(bad)
+        ab = os.path.join(lay['R'], f'19h_{BAND}_I', 'abs.png')
+        os.symlink(os.path.join(lay['R'], f'19h_{BAND}_I', 'v110_out', 'cut.png'), ab)
+        _unit_refused(SW.STAGE_PLAN, os.path.join(sc, 'p3'), None, 'absolute or leaves the cell')
+        os.unlink(ab)
+        # a census root that does not exist
+        with _patch((CFG.search_sublst, 'SWITCH_CENSUS_ROOTS', ('{transients_root}/nothing_here',))):
+            _unit_refused(SW.STAGE_PLAN, os.path.join(sc, 'p4'), None, 'does not exist on')
+        plan = _plan(W, 'p_ok')
+        # promote: --out must be SUBLST_ROOT itself; the key must open the roots; --promote-plan needed
+        W.allow()
+        _unit_refused_or_raised(lambda: _run(SW.STAGE_APPLY, os.path.join(W.d, 'scratch', 'x'), plan),
+                                'is not paths.SUBLST_ROOT')
+        _unit_refused_or_raised(lambda: _run(SW.STAGE_APPLY, W.lus, None), 'needs --promote-plan')
+        CFG.allow_key = None
+        _unit_refused_or_raised(lambda: _run(SW.STAGE_APPLY, W.lus, plan), 'paths.PRODUCTION_WRITES')
+        W.allow()
+        # no STOP file
+        _unit_refused(SW.STAGE_APPLY, W.lus, plan, 'STOP file')
+        _w(W.stop, 'stop')
+        # a legacy writer running on this node
+        script = _w(os.path.join(W.d, 'sublst_switch_test_writer_1.sh'), 'sleep 30\n')
+        pr = subprocess.Popen(['bash', script])
+        try:
+            time.sleep(0.3)
+            _unit_refused(SW.STAGE_APPLY, W.lus, plan, 'legacy writer')
+        finally:
+            pr.kill()
+            pr.wait()
+        # a live holder of a cell lease
+        from exopipe.phase3.lib.search import tier_sublst as TS
+        key = __import__('hashlib').md5(os.path.realpath(os.path.join(lay['P'], f'23h_{BAND}_V')).encode()).hexdigest()[:10]
+        L = TS.Lease(W.leases, f'search_sublst-cell-23h_{BAND}_V-{key}', 'node-memory', info={'unit': 'a search'})
+        assert L.try_acquire()[0]
+        try:
+            _unit_refused(SW.STAGE_APPLY, W.lus, plan, 'has a live holder', 'O4')
+        finally:
+            L.release()
+        assert not any(os.listdir(os.path.join(W.leases, n, 'holders')) for n in os.listdir(W.leases)
+                       if os.path.isdir(os.path.join(W.leases, n, 'holders'))), 'every lease released'
+        # a changed plan file
+        bp = os.path.join(plan, 'before_P.csv')
+        keep = open(bp).read()
+        _w(bp, keep + '\n')
+        _unit_refused_or_raised(lambda: _run(SW.STAGE_APPLY, W.lus, plan), 'changed since the plan')
+        _w(bp, keep)
+        # too little space
+        with _patch((CFG.search_sublst, 'SWITCH_MIN_FREE_TB', 1e9)):
+            _unit_refused(SW.STAGE_APPLY, W.lus, plan, 'SWITCH_MIN_FREE_TB')
+        # a tree changed since the plan (nothing moved: the cell is checked before its move)
+        _w(os.path.join(lay['P'], f'19h_{BAND}_I', 'v110_out', 'new.png'), 'new')
+        _unit_refused(SW.STAGE_APPLY, W.lus, plan, 'differs from its before-manifest', 'make the plan again')
+        os.unlink(os.path.join(lay['P'], f'19h_{BAND}_I', 'v110_out', 'new.png'))
+        # ... and refused before the first change: nothing copied, set aside or moved
+        assert os.path.islink(os.path.join(SW.night_dir('23h', '2026-12-08'), 'search.log'))
+        assert os.path.isdir(SW.night_dir('23h', '2026-12-09')) and os.path.isdir(os.path.join(W.cat, 'catalog_B'))
+        assert sorted(SW.cell_states(lay)[0].values()) == ['initial'] * 4
+        # the night to set aside is listed by the present grouping
+        from exopipe.phase3.lib.catalog import grouping_stage as GS
+        os.makedirs(GS.sublst_dir(), exist_ok=True)
+        with _patch((GS, 'recorded_inputs', lambda d, S: ({}, [('23h', SW.night_dir('23h', '2026-12-09'))]))):
+            _unit_refused(SW.STAGE_APPLY, W.lus, plan, 'input of the present grouping record')
+        # the dispatch: another arm, a unit selection, another stage with it, --promote-plan on a search
+        _unit_refused_or_raised(lambda: _run(SW.STAGE_PLAN, os.path.join(sc, 'p5'), sublst_arm='A'), 'search_sublst.ARM')
+        _unit_refused_or_raised(lambda: _run(SW.STAGE_PLAN, os.path.join(sc, 'p6'), cells='19h_27MHz'), 'takes none of')
+        _unit_refused_or_raised(lambda: _run('promote-plan,detect', os.path.join(sc, 'p7')), 'runs alone')
+        _unit_refused_or_raised(lambda: _run('detect', os.path.join(sc, 'p8'), plan), 'is an argument of')
+
+
+def _unit_refused_or_raised(fn, *words):
+    try:
+        run, u = fn()
+    except Refusal as e:
+        assert all(w in str(e) for w in words), (words, str(e))
+        return
+    assert u is not None and u.status == 'refused' and all(w in u.reason for w in words), (u and u.status,
+                                                                                         u and u.reason, words)
+
+
+@contextlib.contextmanager
+def _patch(*items):
+    saved = [(o, k, getattr(o, k)) for o, k, _v in items]
+    for o, k, v in items:
+        setattr(o, k, v)
+    try:
+        yield
+    finally:
+        for o, k, v in reversed(saved):
+            setattr(o, k, v)
+
+
+def test_key_form():
+    """cli._backfill_key gives 'search:sublst:promote' to the exact form only (with --promote-plan and --out free)."""
+    import argparse
+    import importlib
+    from exopipe.phase3 import cli
+    mod = importlib.import_module('exopipe.phase3.steps.search')
+    sp = argparse.ArgumentParser(prog='exopipe3 search')
+    mod.add_arguments(sp)
+    cli._common(sp, mod)
+    assert cli.PERHOUR_BACKFILLS['search:sublst:promote'] == ('search', ('--tier', 'sublst', '--stages', 'promote'))
+    assert cli.BACKFILL_KEY_FREE_ARGS['search:sublst:promote'] == ('promote_plan',)
+    assert set(cli.BACKFILL_FIXED_ARGS['search:sublst:promote']) == {'cells', 'lsts', 'scopes', 'exclude_cells', 'stokes'}
+
+    def key(argv):
+        args = sp.parse_args(argv)
+        args.step_argv = []
+        return cli._backfill_key('search', sp, args)
+    base = ['--tier', 'sublst', '--stages', 'promote']
+    assert key(base + ['--promote-plan', '/x', '--out', '/y']) == 'search:sublst:promote'
+    assert key(base) == 'search:sublst:promote'
+    for extra in (['--cells', '19h_27MHz'], ['--lsts', '19h'], ['--stokes', 'I'], ['--scopes', '27MHz'],
+                  ['--exclude-cells', '19h_27MHz'], ['--sublst-arm', 'A']):
+        assert key(base + extra) is None, extra
+    assert key(['--tier', 'sublst', '--stages', 'promote,detect']) is None
+    assert key(['--tier', 'sublst', '--stages', 'promote-plan']) is None
+    assert key(['--tier', 'sublst', '--stages', 'promote-audit']) is None
+    assert key(['--tier', 'sublst', '--promote-plan', '/x']) != 'search:sublst:promote'
+
+
+def test_a_switched_cell_is_not_stood_after_the_promotion():
+    """After the promotion the per-hour records of the switched cells are in the quarantine and the promoted image ledger
+    holds no row of the re-searched nights; a per-hour unit of such a night then never reaches perhour_stand_refusal (it
+    needs the unit's own record) nor epoch.not_yet_searched (it needs the night's rows): it goes on to the later gates."""
+    with World('after') as W:
+        lay = W.build()
+        _promote(W, _plan(W))
+        for c in SW.cells():
+            led = os.path.join(lay['P'], c, 'transients', f'Run_SLST{c[:2]}B', 'v_deep_images.csv')
+            dates = {r['date'][:10] for r in csv.DictReader(open(led))}
+            assert '2026-12-09' not in dates and '2026-12-11' not in dates, dates
+            assert not [f for f in os.listdir(lay['PREC']) if f.startswith(f'sublst-B_{c}_')]
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import test_search_sublst_perhour_rerun as H
+    for S in ('I', 'V'):
+        root = H._scratch()
+        try:
+            plan, _u, _l = H._preflight(root, S, ledger_dates=[], rec=None)
+            assert plan.get('refuse') == 'LATER-GATES', plan.get('refuse')
+            plan, _u, _l = H._preflight(root, S, ledger_dates=H.WINDOWS[:1], rec=None)    # rows there, no record
+            assert plan.get('refuse') and plan['refuse'] != 'LATER-GATES', plan.get('refuse')
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+def main():
+    bad = 0
+    for name, fn in sorted(globals().items()):
+        if name.startswith('test_') and callable(fn):
+            try:
+                fn()
+                print('PASS', name, flush=True)
+            except (Exception, SystemExit) as e:
+                import traceback
+                bad += 1
+                print('FAIL', name, type(e).__name__, str(e)[:400], flush=True)
+                traceback.print_exc()
+    print('FAILED' if bad else 'ALL PASS', bad)
+    return 1 if bad else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
