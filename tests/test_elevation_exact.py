@@ -391,6 +391,9 @@ FORMULA_SITES = {
     ('exopipe/phase3/lib/calibrate/cuts.py', 'compare', 'elev_window'): (1, False, 'the dry-run diff\'s band label'),
     ('exopipe/phase3/lib/calibrate/cuts.py', 'cuts', 'elev_mid_hour'): (1, False, _BAND),
     ('exopipe/phase3/lib/calibrate/cuts.py', 'cuts', 'elev_window'): (1, False, _BAND),
+    ('exopipe/phase3/lib/calibrate/cuts.py', 'band_key_at_risk', 'elev_window'): (1, False, _BAND + ' (the rows the 10-minute '
+                                                                                  'band-key clamp would key, counted where '
+                                                                                  'it does not run: a refusal)'),
     ('exopipe/phase3/lib/search/adopt.py', 'table_verdict_misses', 'mid_hour_elevations'): (2, False, _BAND),
     ('exopipe/phase3/lib/search/adopt.py', 'pulsar_decisions', 'band_elevation'): (1, False, _BAND),
     ('exopipe/phase3/lib/search/adopt.py', 'pulsar_decisions', 'elevation'): (1, False, 'the floor, under '
