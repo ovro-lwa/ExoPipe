@@ -181,8 +181,9 @@ def problem(cell_dir):
     p = path_of(cell_dir)
     if not os.path.exists(p):
         return (f'{p} missing: nothing shows that the provisional masters are the ones the cell\'s stage-2 values were '
-                f'measured against - run `masters --tier deep --stages provisional-identity` on the cell first (a cell '
-                f'built from now on gets the record from its build)')
+                f'measured against. For the cells installed on 2026-12-22, their files unchanged since, `masters --tier deep '
+                f'--stages provisional-identity` writes it from the evidence table (it refuses every other cell); any other '
+                f'cell needs a rebuild and its installation (the build writes the record)')
     try:
         bad = recheck(p)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:

@@ -675,8 +675,9 @@ def add_identity_output(u, cdir):
     """The identity record of the installed cell's provisional masters (coadd_provisional/PROVENANCE.json) is an output of
     the install unit: its content test compares it with the provisional masters and the stage-2 records where they landed.
     phase3_install copies coadd_provisional/ whole (CELL_DIRS) and the stage-2 records with it (CELL_FILES, CELL_TOP), so a
-    cell installed from a build of this code has it; one from an earlier build has none (the admission refuses it until
-    `masters --tier deep --stages provisional-identity` or a rebuild)."""
+    cell installed from a build of this code has it; one from an earlier build has none, and the admission refuses it until
+    the cell is rebuilt (the provisional-identity stage takes only the files of its evidence table: the cells installed on
+    2026-12-22)."""
     from exopipe.phase3.lib.masters import provisional as PV
     if os.path.exists(PV.path_of(cdir)):
         u.add_output(PV.path_of(cdir), 'provisional_identity')

@@ -1473,6 +1473,13 @@ def _provisional_identity_inputs(cell_src):
             + [os.path.join(cell_src, r) for r in PV.record_paths(cell_src) if os.path.exists(os.path.join(cell_src, r))])
 
 
+def _provisional_identity_exists(dest):
+    """The refusal of a cell that has a record, and what makes another one: --fresh is refused under a production root."""
+    return (f'{dest} exists and is not replaced (nothing to do when the admission accepts it). To make it again: in a copy of the '
+            f'cell --fresh, which moves the old record aside; under a production root, where --fresh is refused, rename the old '
+            f'record by hand and run the stage again')
+
+
 def _provisional_identity(cell_src, cell, run_id='', commit=''):
     """The identity record of a built cell from the pinned evidence table. Refuses when the table is not the pinned one, holds
     no row of the cell, or describes other files or stage-2 records than the ones on disk (provisional.from_evidence)."""
@@ -1508,7 +1515,7 @@ def provisional_identity_stage(cell, args, run, out, ran_now):
             raise NoInput(f'provisional-identity: {cell} has no provisional master in {d}')
         hold.enter_context(build_stats_lock(d, cell, 'provisional-identity'))      # from the check below to the placement
         if os.path.exists(dest) and not args.fresh:
-            u.refuse(f'{dest} exists - --fresh makes it again from the evidence table (the old record is moved aside)')
+            u.refuse(_provisional_identity_exists(dest))
         rec = _provisional_identity(cell_src, cell, run_id=run.run_id, commit=run.commit)
         for p in _provisional_identity_inputs(cell_src):
             u.add_input(p)
@@ -1798,7 +1805,7 @@ def _plan_simple(stage):
             if r and not s.paths.PRODUCTION_WRITES and not s.run_writes_allowed(os.path.dirname(dest)):
                 gates.append(f'{cs} is under the production root {r} (run on a copy of the cell: --deep-installed-root)')
             if os.path.exists(dest) and not args.fresh:
-                gates.append(f'{dest} exists (--fresh makes it again)')
+                gates.append(_provisional_identity_exists(dest))
             if not PV.files_of(cs):
                 gates.append(f'no provisional master in {os.path.dirname(dest)} (no input)')
             else:

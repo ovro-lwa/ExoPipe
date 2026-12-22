@@ -15,6 +15,8 @@ build recorded for its own nights, so the files must be the ones those values we
            --fresh, a table that is not the pinned one, a cell without rows, files the table does not describe, and a
            production root without the backfill key.
   install  the record is an output of the install unit, tested where it landed.
+  wiring   the statements of the build that write it, run on a constructed cell; an input of the admission; the evidence table's
+           sha1 is protected and that of the file (compared where the file exists: not in CI).
 
 Run standalone:  python tests/test_masters_provisional_identity.py
 Under pytest:    pytest tests/test_masters_provisional_identity.py
@@ -334,6 +336,9 @@ def test_stage():
         rc, r, txt = run_stage(root)
         check('a second run refuses (--fresh) and changes nothing', rc == 2 and '--fresh' in r.get('reason', '')
               and tree(cd) == after, (rc, r.get('reason')))
+        rc, _r, txt = run_stage(root, '--dry-run')
+        check('dry run of a cell that has a record: says the stage would refuse', rc == 2
+              and f'GATE would refuse: {dest} exists' in txt and tree(cd) == after, (rc, txt[-600:]))
         rc, r, txt = run_stage(root, '--fresh')
         now = tree(cd)
         aside = [k for k in now if k.startswith('coadd_provisional/PROVENANCE.superseded_')]
@@ -376,6 +381,19 @@ def test_stage():
         rc, r, txt = run_stage(None, out=f'{ROOT}/out3')
         check('... with the entry, the backfill form: written, the gate passes', rc == 0 and gate(cd2) is None,
               (rc, r.get('reason'), txt[-400:]))
+        rc, r, _t = run_stage(None, out=f'{ROOT}/out3')
+        os.rename(PV.path_of(cd2), PV.path_of(cd2) + '.old')
+        rc2, r2, txt = run_stage(None, out=f'{ROOT}/out3')
+        check('... again: refused, the reason says to rename the record by hand; renamed, the stage writes it again', rc == 2
+              and 'by hand' in r.get('reason', '') and rc2 == 0 and gate(cd2) is None, (rc, r.get('reason'), rc2, r2.get('reason')))
+        for _st, n in PV.files_of(cd2):
+            os.remove(os.path.join(cd2, PV.DIR, n))
+        os.remove(PV.path_of(cd2))
+        rc, _r, txt = run_stage(None, '--dry-run', out=f'{ROOT}/out3')
+        rc2, r, _t = run_stage(None, out=f'{ROOT}/out3')
+        check('a cell without provisional masters: the dry run says so, the unit ends as no-input, nothing written',
+              rc == 2 and 'GATE would refuse: no provisional master in' in txt and rc2 == R.EXIT_NO_INPUT
+              and r.get('status') == 'no-input' and not os.path.exists(PV.path_of(cd2)), (rc, txt[-400:], rc2, r.get('reason')))
 
 
 def test_resume():
@@ -411,8 +429,70 @@ def test_resume():
           (same, other, added, again, changed))
 
 
+def test_build_writes():
+    """The statements of deep_stages.build from its import of ``provisional`` to the registration of the outputs, run as they
+    are on a constructed cell: the co-add before them needs Phase 2 images."""
+    import ast
+    import inspect
+    import textwrap
+    import types
+    body = ast.parse(textwrap.dedent(inspect.getsource(DS.build))).body[0].body[-1].body         # `with run.unit(...) as u:`
+    at = next(i for i, s in enumerate(body) if isinstance(s, ast.ImportFrom) and 'PV' in [a.asname for a in s.names])
+    code = compile(ast.Module(body=body[at:-1], type_ignores=[]), 'build', 'exec')
+
+    def build(cd):
+        got = []
+        exec(code, dict(vars(DS), cell=CELL, cell_dir=cd, run=types.SimpleNamespace(run_id='r1', commit='c1'),
+                        u=types.SimpleNamespace(add_output=lambda p, cls, **k: got.append((p, cls)), refuse=_refuse)))
+        return got
+    cd = cell('build')
+    got = build(cd)
+    rec = PV.read(cd) if os.path.exists(PV.path_of(cd)) else {}
+    check('the build writes the record (basis build, its run and commit) and lists it as an output; the gate passes',
+          got == [(PV.path_of(cd), 'provisional_identity')] and gate(cd) is None
+          and [rec.get(k) for k in ('basis', 'run_id', 'commit')] == ['build', 'r1', 'c1'], (got, rec, gate(cd)))
+    cd = cell('build_bad')
+    fits_file(f'{cd}/coadd_provisional/{V_NAME}', 5, 2)
+    ok, why = raises(lambda: build(cd), 'do not agree', V_NAME)
+    check('a build whose files and record do not agree is refused, no record written',
+          ok and not os.path.exists(PV.path_of(cd)), why)
+
+
+def _refuse(why):
+    raise DS.Refusal(why)
+
+
+def test_admission_input():
+    """admit_stages.admit_inputs with its other sources stubbed (no night, no screen, done prep and flow records)."""
+    import argparse
+    from unittest import mock
+    from exopipe.phase3.lib.masters import admit as A
+    cd = identified('admission')
+    done = dict(status='done', run_id='p', meta=dict(admit=dict(admit_prep_record='p')))
+    with mock.patch.object(AS, 'prep_inputs', lambda *a, **k: ([], {}, [])), mock.patch.object(R, 'load_record', lambda *a: done), \
+            mock.patch.object(A, 'screen_inputs', lambda *a: []):
+        inputs = AS.admit_inputs(CELL, argparse.Namespace(deep_installed_root=os.path.dirname(cd)), None, f'{ROOT}/out_adm')[1]
+    check('the identity record is an input of the admission, with the two files it names', {PV.path_of(cd)} | {
+        f'{cd}/coadd_provisional/{n}' for n in (I_NAME, V_NAME)} <= set(inputs), inputs)
+
+
+def test_pin():
+    c = CFG.masters_admit
+    check('no override may change the evidence table or its sha1', CFG.protected('masters_admit.PROVISIONAL_EVIDENCE')
+          and CFG.protected('masters_admit.PROVISIONAL_EVIDENCE_SHA1'))
+    if os.path.exists(c.PROVISIONAL_EVIDENCE):
+        sha1 = IP.sha1_file(c.PROVISIONAL_EVIDENCE)
+        check('the committed sha1 is that of the evidence table', sha1 == c.PROVISIONAL_EVIDENCE_SHA1, sha1)
+    else:
+        print(f'not compared: {c.PROVISIONAL_EVIDENCE} is not on this machine')
+
+
 def test_install_output():
+    import inspect
     from exopipe.phase3.lib.install import install as PI, steps_deep as ISD
+    check('the install and the recover both list it (each run on a synthetic cell in test_install.py)',
+          'add_identity_output(u, plan.cdir)' in inspect.getsource(ISD.install_cell)
+          and 'add_identity_output(u, roots.cdir(cell))' in inspect.getsource(ISD.recover_cell))
     got = []
 
     class _U:
@@ -431,11 +511,15 @@ def test_install_output():
     check('install: a copy that lost a file fails the content test', not content(landed))
 
 
+TESTS = (test_gate, test_compute, test_from_evidence, test_stage, test_resume, test_build_writes, test_admission_input, test_pin,
+         test_install_output)
+
+
 def run():
     global ROOT
     ROOT = tempfile.mkdtemp(prefix='provisional_identity_')
     try:
-        for t in (test_gate, test_compute, test_from_evidence, test_stage, test_resume, test_install_output):
+        for t in TESTS:
             t()
     finally:
         shutil.rmtree(ROOT, ignore_errors=True)
@@ -447,7 +531,7 @@ def test_masters_provisional_identity():
     assert run() == 0, FAILS
 
 
-for _t in (test_gate, test_compute, test_from_evidence, test_stage, test_resume, test_install_output):
+for _t in TESTS:
     _t.__test__ = False                          # they need ROOT: run() calls them, pytest collects the one above
 
 
