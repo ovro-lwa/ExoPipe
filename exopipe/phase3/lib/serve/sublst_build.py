@@ -956,7 +956,10 @@ def served_removals_gate(U, served_run):
     """The 10-minute switch's served-removals seal check (lib/serve/tenmin_removals.gate): every served row, source and
     queue entry of ``served_run`` (the version U serves, or the legacy directory the first switch adopts) the new version
     no longer serves has an approval of run SLSTB (catalog_conform.APPROVED_SERVED_REMOVALS(_FILES)), each under a
-    reason-checked ruling removed by its rule (catalog_conform.APPROVALS_REASON_CHECKED_TENMIN); else the seal refuses."""
+    reason-checked ruling removed by its rule (catalog_conform.APPROVALS_REASON_CHECKED_TENMIN), or is approved by the
+    deep-omission rule (tenmin_removals.omission_by_rule: an OMIT cell of the version's own decision table, a detection of its
+    deep_omission_dropped.csv; counted per LST, band and Stokes in the report and the switch's record); else the seal
+    refuses."""
     from exopipe.phase3.lib.serve import served_removals as SR, tenmin_removals as TR
     return TR.gate(U, served_run, SR.entries(), TR.LABEL)
 
@@ -1019,6 +1022,9 @@ def switch_stage(run, plan, state):
             if removals is not None:
                 u.note('served removals (served_removals_approved): ' + '\n'.join(removals.lines))
                 u.meta['served_removals'] = [c['detail'] for c in rec['checks'] if c['name'] == 'served_removals_approved']
+                # the deep-omission rule's removals, per LST, band and Stokes: for Gregg before serving (R-GREGG-20261104-
+                # DEEP-OMISSION-SHORT-TIERS-ANSWERS: "the count of removed sources shown to Gregg before serving")
+                u.meta['served_removals_by_omission'] = getattr(removals, 'omission', {})
             maps = journals.sublst_carry_maps(old, v.run) if design_b and old else None      # before the locks
             with versions.journal_locks(plan.U, S.SUBLST_JOURNALS):
                 sw = versions.switch(plan.U, v, note=f'serve --tier sublst {u.name}', record=rec)

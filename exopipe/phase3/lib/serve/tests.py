@@ -433,7 +433,14 @@ def review_dir_page(path, **ctx):
 @content_test('served_view')
 def tier_rules(path, **ctx):
     """Sub-LST views: every row's best detection and every member pass tier rules 3 and 4 (phase3_tier_rules, in place;
-    sublst_reserve_test_served.py:43-62); LSTs in SUBLST_SERVED_TEST_OLD_LSTS reported apart, not failed."""
+    sublst_reserve_test_served.py:43-62); LSTs in SUBLST_SERVED_TEST_OLD_LSTS reported apart, not failed.
+    Tier rule 3 as the deep-omission rule applies it to the short tiers (R-GREGG-20261024-DEEP-OMISSION-DESIGN-APPROVED-AND-
+    10MIN-HOLD-RELEASED: for every propagating gate, the tier's own rms and rate tests - "pass both = keep"; R-GREGG-20261104-
+    DEEP-OMISSION-SHORT-TIERS-ANSWERS: "no need to veto shorter timescales if longer timescales fail QA"): a detection of a
+    (LST, band, night, Stokes) cell the deep search refused passes rule 3 only when the build's own deep-omission record
+    (tenmin_removals.BuildOmission of the view's run: the decision table its deep_omission_summary.txt names, the copy
+    deep_omission.csv with that sha256 and the pin ctx 'omission_sha256' when given) holds KEEP for the cell, every decision
+    row of it; OMIT, ABSENT, no row, or a record that is missing or does not match fail. Rule 4 is unchanged."""
     vk = _view_kind(path, ctx)
     if vk is None:
         return False, None, f'not a view directory: {path}'
@@ -443,12 +450,13 @@ def tier_rules(path, **ctx):
     from exopipe.phase3.core import env
     env.legacy()
     from phase3_tier_rules import deep_search_refused, flux_scale_failed     # clv15, in place
+    from exopipe.phase3.lib.serve import tenmin_removals as TR
     old = set(_S().SUBLST_SERVED_TEST_OLD_LSTS)
     mem = defaultdict(list)
     for p in glob.glob(os.path.join(path, '*_source_members.csv')):
         for m in _rows(p):
             mem[(m['source_id'], m['band'])].append(m)
-    bad, nold, nd = [], 0, 0
+    bad, nold, nd, nkeep, om = [], 0, 0, 0, None
     for p, rr in _view_rows(path):
         for r in rr:
             dets = sorted({(m['cand_id'], m['det_date']) for m in mem.get((r['source_id'], r['band']), [])}
@@ -459,14 +467,23 @@ def tier_rules(path, **ctx):
                     continue
                 lst, night = c[1], date[:10]
                 nd += 1
-                why = deep_search_refused(lst, night, r['band'], S_) or flux_scale_failed(lst, night, r['band'])
+                why = deep_search_refused(lst, night, r['band'], S_)
+                if why:                                    # rule 3: kept only by the deep omission's KEEP of the cell
+                    om = om or TR.BuildOmission(U, ctx.get('omission_sha256'))
+                    cell = (lst, r['band'], night, S_)
+                    if om.keeps(cell):
+                        why, nkeep = '', nkeep + 1
+                    else:
+                        why = f'{why}; deep omission {om.problem or "verdict " + (om.verdict(cell) or "no row")}'
+                why = why or flux_scale_failed(lst, night, r['band'])
                 if why:
                     if lst in old:
                         nold += 1
                     else:
                         bad.append((r['source_id'], r['band'], cid, why))
-    return not bad, len(bad), (f'{nd} detections pass tier rules 3 and 4 ({nold} in not-yet-re-run LSTs {sorted(old)})'
-                               if not bad else f'{len(bad)} detections fail tier rule 3 or 4, e.g. {bad[:2]}')
+    kept = f'; {nkeep} in deep-refused cells the deep omission keeps, record {om.ref()}' if nkeep else ''
+    return not bad, len(bad), (f'{nd} detections pass tier rules 3 and 4 ({nold} in not-yet-re-run LSTs {sorted(old)}{kept})'
+                               if not bad else f'{len(bad)} detections fail tier rule 3 or 4, e.g. {bad[:2]}{kept}')
 
 
 # =====================================================================================================================

@@ -251,34 +251,40 @@ class catalog_conform(_Section):
     # entry by the SERVED cand_id or source key: a searched-again detection still present under another cand_id is matched
     # and kept), generated read-only 2026-12-21 from Run_SLSTB as served since 2026-11-25 (the legacy directory the first
     # switch adopts) against the nine LSTs' staged search again (/lustre/gh/main/tenmin_research_20261217/search_B; same LST,
-    # window, band, Stokes; search position within half the band's beam FWHM, any S/N), one file per cause; a served
+    # window, band, Stokes; search position within half the band's beam FWHM, any S/N; then, over the rows both sides left
+    # unmatched, the served catalog position within half a beam or the search positions within 2 pixels of the band's
+    # master grid - regenerated 2026-12-22, the refactor chat's check of the rows not re-detected), one file per cause; a served
     # source key when every served catalog member of it is approved (its catalog V, I, V_multi or I_multi). Reason-checked
     # (APPROVALS_REASON_CHECKED_TENMIN), each by its rule:
     # tenmin_envelope_20261219.csv - R-GREGG-20261219-ENVELOPE-SIZE-CUT-BELOW-8SIGMA-AND-ON-STOKES-V-APPROVED (Gregg
     #   2026-12-19: "I am pretty sure I stated on 12-17 that the data driven approach was to be carried forward. My
     #   understanding is that allowed size constraints below 8-sigma. Sizes measured in Stokes I can be applied to Stokes
-    #   V."): 1,233 rows the envelope size rule vetoes in the search again at the nine LSTs, and 61 source keys;
+    #   V."): 1,230 rows the envelope size rule vetoes in the search again at the nine LSTs, and 61 source keys;
     # tenmin_search_tier_20261219.csv - R-GREGG-20261219-SEARCH-TIER-GATE-EXTENDED-TO-SERVED-10MIN-ROWS ("I don't know what
-    #   this refers to, but fine, go with your recommendation."): 93 rows of windows the search-tier gate (2x the cell
-    #   median) refuses, and 24 source keys;
+    #   this refers to, but fine, go with your recommendation."): 92 rows of windows the search-tier gate (2x the cell
+    #   median) refuses, and 23 source keys;
     # tenmin_row_line_20261219.csv - R-SANITY-3X-AND-ROWLINE-BOTH-STOKES-INDEPENDENT ("Both gates are approved and ratified
     #   for production"): 52 rows the row-line veto removes, and 10 source keys;
-    # tenmin_measurement_4_sources_20261219.csv - R-GREGG-20261219-MEASUREMENT-CHANGE-4-SOURCES-ACCEPTED (Gregg 2026-12-19
-    #   on the measurement-change pages: "J2054+3339 is the only one that gives me pause."; the refactor chat read it as
-    #   accepting the other four and he did not object): the 4 rows and 4 V sources J0219+6541, J0900+4638 (local S/N),
-    #   J1516+0702 (structure), J2004+3552 (local S/N) - the other 39 rows whose S/N or structure measured again differs
-    #   get no entry;
+    # the 43 V rows whose S/N or structure measured again differs (the local S/N veto 34, the structure veto 9) get NO
+    #   entry, nor do their sources (page sources J0219+6541, J0900+4638, J1516+0702, J2004+3552 lost, J1950+1537 keeps 1
+    #   of 2): R-GREGG-20261219-CUMULATIVE-DROP-PER-LST-SIZE-RULE-APPROVED decision 3, "removals of those 5 WAIT for his
+    #   review" (no later words of Gregg's accept them); nor do the 3 V rows the search again does not re-detect (the mask
+    #   edge truncates the island: no PyBDSF source; V1_15h_2025-05-01T02_18MHz_0019, V1_19h_2025-05-05T05_36MHz_0011,
+    #   V1_23h_2025-09-01T00_73MHz_0041);
     # tenmin_elevation_exact_20261219.csv - R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED: at all 24
-    #   LSTs, 335 rows below the 25 deg floor at the exact elevation of their window's own mid-time (served
-    #   frame_times.csv) at the search or the fitted position (tier_sublst.window_exact_elevations), and 142 source keys.
+    #   LSTs, 339 rows below the 25 deg floor at the exact elevation of their window's own mid-time (served
+    #   frame_times.csv) at the search or the fitted position (tier_sublst.window_exact_elevations) - 5 of them rows the
+    #   search again did not find because its own horizon mask hid them (the gate's reason: search_v.zenith_elevation_deg
+    #   at the frame pixel holding the served search position, the frame's MJD-MID) - and 142 source keys;
+    #   HELD (no entry): J2054+3339 (59 MHz, V; its one row V1_15h_2025-04-21T02_59MHz_0042 at 24.99 deg), one of the five
+    #   sources of decision 3 above whose removals WAIT for Gregg's review.
+    # Removals by the DEEP-OMISSION RULE get no entry: the gate approves them by rule (tenmin_removals.omission_by_rule).
     APPROVED_SERVED_REMOVALS_FILES = (
         ('approvals/elevation_exact_20261219.csv', '24291d468cb391cd74e99051b1b198310218f88a27d257d377c99572402037cf'),
-        ('approvals/tenmin_envelope_20261219.csv', '9a852e7c0215c9f8098139e4e3a21238abb5a473dbd4fdca5667141bdf894180'),
-        ('approvals/tenmin_search_tier_20261219.csv', 'd9c0612da74729770b21894f07431b57c5e51ac6cc21c4a47193e5f3c58cc672'),
+        ('approvals/tenmin_envelope_20261219.csv', '7397b4a5aba5eccf473bc9ddfc2341753c86101d8146118b00c9f543d1c87363'),
+        ('approvals/tenmin_search_tier_20261219.csv', 'ae36b2cdea937524b77ab9c6d7b01c3e86a89c2854969efd30d308c0dd05adf1'),
         ('approvals/tenmin_row_line_20261219.csv', '2021499fb0c613bc9b8045ae9784febeb77db0ad19ccbc7b6ad3d119469f12c1'),
-        ('approvals/tenmin_measurement_4_sources_20261219.csv',
-         '6c30685085e4d213306b4cc149a42266760476d2016e9fc294505bf2d140ebcd'),
-        ('approvals/tenmin_elevation_exact_20261219.csv', '145098e0920b6ecae213168eee54990c9c7ce2b767c87196807187b2dbbeddbe'))
+        ('approvals/tenmin_elevation_exact_20261219.csv', 'afb562d9c803a218f2b16017dc41ec4b202bb3da3f0965218b87576e6696dc08'))
     # a ruling whose entries approve only the removals ONE rule makes: {ruling ID: the rule}. An entry under it passes the
     # gate only when the new version's record gives that rule as the removal's reason (served_removals.reason_failures:
     # the deep judge-again's first rule, conform_check.JUDGE_AGAIN_ORDER) - for a source key, the reason of every served
@@ -292,8 +298,7 @@ class catalog_conform(_Section):
         'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED': 'elevation',
         'R-GREGG-20261219-ENVELOPE-SIZE-CUT-BELOW-8SIGMA-AND-ON-STOKES-V-APPROVED': 'envelope',
         'R-GREGG-20261219-SEARCH-TIER-GATE-EXTENDED-TO-SERVED-10MIN-ROWS': 'search_tier',
-        'R-SANITY-3X-AND-ROWLINE-BOTH-STOKES-INDEPENDENT': 'row_line',
-        'R-GREGG-20261219-MEASUREMENT-CHANGE-4-SOURCES-ACCEPTED': 'measurement'}
+        'R-SANITY-3X-AND-ROWLINE-BOTH-STOKES-INDEPENDENT': 'row_line'}
     RULED = {'MODE': 'R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32',
              'DEEP_ELEV_FLOOR_DEG': 'R-DEEP-SERVE-ELEVGATE-FLOOR25-INSEARCH-ELEV',
              'JUPITER_TRACK_RADIUS_DEG': 'R-JUPITER-TRACK-VETO-IMPLEMENTED-IN-THE-CONFORMANCE-STAGE-BOTH-TIERS',

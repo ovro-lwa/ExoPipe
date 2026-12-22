@@ -8,16 +8,26 @@ under the envelope size rule, R-GREGG-20261217-TENMIN-RESEARCH-9-LSTS-UNDER-ENVE
 still there another cand_id, and its position moves (the fit, the frame). The served and the new master_catalog.csv rows are
 matched first (match): same LST, window, band and Stokes; search position (peak_ra, peak_dec) within the band's match radius
 (serve.SUBLST_REMOVALS_MATCH_ARCMIN, half the 10-minute beam FWHM), any S/N; equal cand_ids at matching positions first,
-then one to one, nearest first. A matched row is KEPT, renamed or moved - counted and named in the report, never a removal
+then one to one, nearest first; then, a SECOND pass over the rows both sides left unmatched (the refactor chat 2026-12-22:
+near the horizon one pixel is more than half a beam), a pair whose served CATALOG position (ra, dec) lies within the radius
+of the new search position, or whose two search positions lie within serve.SUBLST_REMOVALS_MATCH_PIXELS pixels on the
+band's master grid (the WCS of the LST's I master, serve.SUBLST_REMOVALS_GRID_FILE), one to one, nearest first (search
+separation), its own ambiguity. A matched row is KEPT, renamed or moved - counted and named in the report, never a removal
 (the refactor chat 2026-12-19: "a detection still present but renamed or moved counts as KEPT"). The new version's rows,
 selections and source members are translated to the served cand_ids (translate) before the comparison: a source keeps its
-members across a rename. TWO candidates for one row within the radius (on either side) REFUSE: the match would be a guess.
+members across a rename. TWO candidates for one row within the radius (on either side; in the second pass, two admitted by
+its tests) REFUSE: the match would be a guess.
 
 THE REMOVAL'S REASON (removal_reasons) - read from the records of the version's own inputs, never recomputed: for each served
 row the version no longer serves, in this order, the first record within the match radius of its search position in the
 same LST, window, band and Stokes:
   'elevation'      a row of the LST run's master_catalog_elevation_floor(_fitted).csv (the exact-elevation floors,
-                   tier_sublst.elevation_floor / elevation_floor_fitted);
+                   tier_sublst.elevation_floor / elevation_floor_fitted); else - a row the new search did not find - the
+                   new search's own horizon mask at the served search position: search_v.zenith_elevation_deg (the mask's
+                   function) at the center of the pixel of the frame's own WCS that holds the position (the mask is
+                   judged per pixel), at search_v.frame_mid_time (MJD-MID) of the frame the served frame_times.csv names,
+                   below catalog_sublst.ELEV_FLOOR_DEG (the refactor chat 2026-12-22: "the value that actually hid the
+                   row"; a frame that cannot be read REFUSES);
   'deep_omission'  a row of the version's deep_omission_dropped.csv (the cumulative merge's drop; its position from the LST
                    run's master_catalog.csv);
   'conformance'    a row of the LST run's rejected.csv (the conformance's vetoes; the veto named);
@@ -31,6 +41,19 @@ same LST, window, band and Stokes:
   'search_veto'    vetoed by another search veto (named); 'unexplained' - the ledger row passes, and no later record
                    removes it;
   'not_redetected' no gate-ledger row within the radius.
+Every record lookup admits a record as the match does: within the radius of the served search position or of its catalog
+position, or within the pixels of the served search position on the band's master grid.
+
+THE DEEP-OMISSION RULE APPROVES BY RULE (omission_by_rule; R-GREGG-20261024-DEEP-OMISSION-DESIGN-APPROVED-AND-10MIN-HOLD-
+RELEASED, R-GREGG-20261104-DEEP-OMISSION-SHORT-TIERS-ANSWERS: its removals are approved by the rule, "the count of removed
+sources shown to Gregg before serving"): a lost served row whose reason is 'deep_omission' is approved without an entry when
+the version's own deep-omission record (BuildOmission: the decision table its deep_omission_summary.txt names, the copy
+deep_omission.csv with that table's sha256) holds a whole-night OMIT for the dropped detection's (LST, band, night, Stokes)
+cell - or, for a wideband detection the drop removed as a wideband member ('member <band> OMIT, ...'), for every member
+cell it names - and the detection is a 'detection' row of the version's deep_omission_dropped.csv; a lost source (and its
+queue entries) when every member it lost is such a row and none is still in the catalog. Anything else the drop removed
+(an ABSENT member, a re-judged source's remaining detection, a record whose table does not match) needs an entry. The
+report and the switch's record give the rule's removed rows and sources per LST, band and Stokes (describe_omission).
 
 THE APPROVALS: catalog_conform.APPROVED_SERVED_REMOVALS(_FILES) entries of the run label 'SLSTB' (Run_SLSTB), keyed by the
 SERVED cand_id or source key, as the deep gate's. An entry under a ruling of catalog_conform.APPROVALS_REASON_CHECKED_TENMIN
@@ -47,8 +70,10 @@ changed without its pin; a reason record unreadable or lacking its columns.
 import collections
 import csv
 import glob
+import hashlib
 import math
 import os
+import re
 
 from exopipe.phase3.core import astrometry as AST
 from exopipe.phase3.core.record import Refusal
@@ -105,15 +130,61 @@ def _float(x, what):
     return v
 
 
+def _finite(x):
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return float('nan')
+    return v if math.isfinite(v) else float('nan')
+
+
 def catalog_rows(run):
-    """{cand_id: row} of ``run``'s master_catalog.csv, each row (lst, date, band, stokes, ra, dec, snr) at its search
-    position (peak_ra, peak_dec); Refusal when a column of KEY_COLS is absent or a position is not finite."""
+    """{cand_id: row} of ``run``'s master_catalog.csv, each row (lst, date, band, stokes, peak_ra, peak_dec, snr, ra, dec):
+    its search position (peak_ra, peak_dec) and its catalog position (ra, dec; NaN when absent - it then admits no match);
+    Refusal when a column of KEY_COLS is absent or a search position is not finite."""
     p = os.path.join(run, 'master_catalog.csv')
     out = {}
     for r in SR._rows(p, KEY_COLS):
         out[r['cand_id']] = (r['lst'], r['date'], r['band'], r['stokes'], _float(r['peak_ra'], f'{p} {r["cand_id"]}'),
-                             _float(r['peak_dec'], f'{p} {r["cand_id"]}'), r.get('snr', ''))
+                             _float(r['peak_dec'], f'{p} {r["cand_id"]}'), r.get('snr', ''), _finite(r.get('ra')),
+                             _finite(r.get('dec')))
     return out
+
+
+def match_pixels(pixels=None):
+    """The second pass's pixel tolerance: ``pixels`` or serve.SUBLST_REMOVALS_MATCH_PIXELS (0 = none)."""
+    if pixels is None:
+        from exopipe.phase3.config import CFG
+        pixels = getattr(CFG.serve, 'SUBLST_REMOVALS_MATCH_PIXELS', 0)
+    return float(pixels or 0)
+
+
+def _sep_or_inf(ra1, dec1, ra2, dec2):
+    if not all(math.isfinite(v) for v in (ra1, dec1, ra2, dec2)):
+        return float('inf')
+    return sep_arcmin(ra1, dec1, ra2, dec2)
+
+
+def _one_to_one(pairs, used_s, used_n, out, how=None):
+    """Pair ``pairs`` [(arcmin, served, new)] one to one, nearest first (into out['map'], 'renamed', 'moved'); a pair with
+    another candidate on either side is AMBIGUOUS. ``how``: {(served, new): the test} of a second pass (out['widened'])."""
+    per_s, per_n = collections.Counter(s for _, s, _ in pairs), collections.Counter(n for _, _, n in pairs)
+    near = collections.defaultdict(list)
+    for _, s, n in pairs:
+        near[s].append(n)
+    for d, s, n in pairs:
+        if s in used_s or n in used_n:
+            continue
+        used_s.add(s)
+        used_n.add(n)
+        if per_s[s] > 1 or per_n[n] > 1:
+            out['ambiguous'].append((s, sorted(set(near[s]) | {n})))
+        out['map'][n] = s
+        out['renamed'].append((s, n, round(d, 3)))
+        if d > 0.1:
+            out['moved'].append((s, n, round(d, 3)))
+        if how is not None:
+            out['widened'].append((s, n, how[(s, n)]))
 
 
 def _group(rows):
@@ -123,13 +194,16 @@ def _group(rows):
     return g
 
 
-def match(served, new, radius):
+def match(served, new, radius, grid=None, pixels=0.0):
     """Served rows to new rows ({cand_id: row}, catalog_rows): {'map': {new cand_id: served cand_id}, 'ambiguous':
-    [(served cand_id, [new cand_ids within the radius])], 'renamed': [(served, new, arcmin)], 'moved': [(served, new,
-    arcmin)] (> 0.1 arcmin)}. Same LST, window, band, Stokes; within radius[band]; equal cand_ids within the radius first,
-    then one to one, nearest first. A pair of the second pass with another candidate within the radius on either side is
-    AMBIGUOUS (listed; the gate refuses). Refusal for a band without a radius."""
-    out = {'map': {}, 'ambiguous': [], 'renamed': [], 'moved': []}
+    [(served cand_id, [new cand_ids admitted])], 'renamed': [(served, new, arcmin)], 'moved': [(served, new, arcmin)]
+    (> 0.1 arcmin), 'widened': [(served, new, the test)]}. Same LST, window, band, Stokes; search positions within
+    radius[band]: equal cand_ids first, then one to one, nearest first; then, over the rows both sides left unmatched, the
+    served catalog position within the radius of the new search position or the two search positions within ``pixels``
+    pixels of ``grid``(lst, band) (a function (ras, decs) -> [(x, y)]), one to one, nearest first (search separation). A
+    pair with another candidate of its pass on either side is AMBIGUOUS (listed; the gate refuses). Refusal for a band
+    without a radius."""
+    out = {'map': {}, 'ambiguous': [], 'renamed': [], 'moved': [], 'widened': []}
     ng = _group(new)
     for key, scs in sorted(_group(served).items()):
         band = key[2]
@@ -151,22 +225,24 @@ def match(served, new, radius):
         rs = [c for c in scs if c not in used_s]
         rn = [c for c in ncs if c not in used_n]
         pairs = sorted((sep_arcmin(served[s][4], served[s][5], new[n][4], new[n][5]), s, n) for s in rs for n in rn)
-        pairs = [p for p in pairs if p[0] <= h]
-        per_s, per_n = collections.Counter(s for _, s, _ in pairs), collections.Counter(n for _, _, n in pairs)
-        near = collections.defaultdict(list)
-        for _, s, n in pairs:
-            near[s].append(n)
-        for d, s, n in pairs:
-            if s in used_s or n in used_n:
-                continue
-            used_s.add(s)
-            used_n.add(n)
-            if per_s[s] > 1 or per_n[n] > 1:
-                out['ambiguous'].append((s, sorted(set(near[s]) | {n})))
-            out['map'][n] = s
-            out['renamed'].append((s, n, round(d, 3)))
-            if d > 0.1:
-                out['moved'].append((s, n, round(d, 3)))
+        _one_to_one([p for p in pairs if p[0] <= h], used_s, used_n, out)
+        rs = [c for c in rs if c not in used_s]         # the second pass: the rows both sides left unmatched
+        rn = [c for c in rn if c not in used_n]
+        if not (rs and rn):
+            continue
+        to_pix = grid(key[0], band) if (grid is not None and pixels > 0) else None
+        if to_pix is not None:
+            ps = dict(zip(rs, to_pix([served[s][4] for s in rs], [served[s][5] for s in rs])))
+            pn = dict(zip(rn, to_pix([new[n][4] for n in rn], [new[n][5] for n in rn])))
+        second, how = [], {}
+        for s in rs:
+            for n in rn:
+                dc = _sep_or_inf(served[s][7], served[s][8], new[n][4], new[n][5])
+                dp = math.hypot(ps[s][0] - pn[n][0], ps[s][1] - pn[n][1]) if to_pix is not None else float('inf')
+                if dc <= h or dp <= pixels:
+                    second.append((sep_arcmin(served[s][4], served[s][5], new[n][4], new[n][5]), s, n))
+                    how[(s, n)] = (f'catalog position {dc:.2f} arcmin' if dc <= h else f'{dp:.2f} pixels')
+        _one_to_one(sorted(second), used_s, used_n, out, how)
     return out
 
 
@@ -182,11 +258,15 @@ def translate(state, mapping):
 # ---- the removal's reason ---------------------------------------------------------------------------------------------
 class Evidence:
     """Where the reason records are: lst_run(lst) - the LST run the merge read (serve.SUBLST_LST_RUN under the sublst runs
-    root); search_job(lst, band, S) - the search job (catalog_sublst.SEARCH_DIR/<lst>_<band>_<S>/transients/Run_<label>).
-    Tests give their own."""
-    def __init__(self, lst_run=None, search_job=None):
+    root); search_job(lst, band, S) - the search job (catalog_sublst.SEARCH_DIR/<lst>_<band>_<S>/transients/Run_<label>);
+    grid(lst, band) - the band's master grid, a function (ras, decs) -> [(x, y)] (serve.SUBLST_REMOVALS_GRID_FILE under
+    catalog_sublst.COADD_DIR); frame_header(image) - the header of a window frame the served frame_times.csv names. Tests
+    give their own."""
+    def __init__(self, lst_run=None, search_job=None, grid=None, frame_header=None):
         self.lst_run = lst_run or _lst_run
         self.search_job = search_job or _search_job
+        self.grid = grid or _grid
+        self.frame_header = frame_header or _frame_header
 
 
 def _lst_run(lst):
@@ -201,13 +281,69 @@ def _search_job(lst, band, S):
     return os.path.join(root, f'{lst}_{band}_{S}', 'transients', 'Run_' + c.LABEL.format(hh=lst.rstrip('h'), arm=c.ARM))
 
 
-def _nearest(row, cands, h):
-    """The (arcmin, record) of ``cands`` [(ra, dec, record)] nearest ``row`` within ``h``; None when none."""
+_GRIDS = {}
+
+
+def wcs_grid(path):
+    """(ras, decs) -> [(x, y)] (0-based pixels) by the celestial WCS of the FITS header of ``path`` (read once per process,
+    never memory-mapped); Refusal when the file is missing."""
+    if path not in _GRIDS:
+        if not os.path.isfile(path):
+            raise Refusal(f'served_removals_approved: the master grid {path} is missing - a served row cannot be matched '
+                          f'by pixels on it')
+        from astropy.io import fits
+        from astropy.wcs import WCS
+        import numpy as np
+        w = WCS(fits.getheader(path, memmap=False)).celestial
+
+        def to_pix(ras, decs, w=w):
+            x, y = w.all_world2pix(np.asarray(ras, float), np.asarray(decs, float), 0)
+            return list(zip(np.atleast_1d(x).tolist(), np.atleast_1d(y).tolist()))
+        _GRIDS[path] = to_pix
+    return _GRIDS[path]
+
+
+def _grid(lst, band):
+    """The band's master grid of LST ``lst`` (wcs_grid of serve.SUBLST_REMOVALS_GRID_FILE under catalog_sublst.COADD_DIR)."""
+    from exopipe.phase3.config import CFG
+    return wcs_grid(os.path.join(CFG.catalog_sublst.COADD_DIR.format(root=CFG.paths.SUBLST_ROOT, lst=lst),
+                                 CFG.serve.SUBLST_REMOVALS_GRID_FILE.format(lst=lst, band=band)))
+
+
+def _frame_header(image):
+    """The header of the window frame ``image`` (never memory-mapped); Refusal when it cannot be read."""
+    from astropy.io import fits
+    try:
+        return fits.getheader(image, memmap=False)
+    except (OSError, ValueError) as e:
+        raise Refusal(f'served_removals_approved: the window frame {image} the served frame_times.csv names cannot be '
+                      f'read ({type(e).__name__}: {e}) - the new search\'s horizon mask cannot be judged at its rows')
+
+
+def _near(row, ra, dec, h, pix=None, pixels=0.0):
+    """The record position (ra, dec) is near the served ``row``: (arcmin, test) when within ``h`` of its search or its
+    catalog position, or within ``pixels`` pixels of its search position (``pix``: the grid function); else None."""
+    d = sep_arcmin(row[4], row[5], ra, dec)
+    if d <= h:
+        return d, 'search position'
+    dc = _sep_or_inf(row[7], row[8], ra, dec) if len(row) > 8 else float('inf')
+    if dc <= h:
+        return d, 'catalog position'
+    if pix is not None and pixels > 0:
+        (a, b), (x, y) = pix([row[4], ra], [row[5], dec])
+        if math.hypot(a - x, b - y) <= pixels:
+            return d, 'pixels'
+    return None
+
+
+def _nearest(row, cands, h, pix=None, pixels=0.0):
+    """The (arcmin, record) of ``cands`` [(ra, dec, record)] nearest ``row`` (search separation) of those _near it; None
+    when none."""
     best = None
     for ra, dec, rec in cands:
-        d = sep_arcmin(row[4], row[5], ra, dec)
-        if d <= h and (best is None or d < best[0]):
-            best = (d, rec)
+        t = _near(row, ra, dec, h, pix, pixels)
+        if t is not None and (best is None or t[0] < best[0]):
+            best = (t[0], rec)
     return best
 
 
@@ -225,8 +361,67 @@ def _window(cand_id):
 
 class _Records:
     """The reason records, each file read once (only for the LSTs and jobs a lost row needs)."""
-    def __init__(self, run, ev):
-        self.run, self.ev, self._c = run, ev, {}
+    def __init__(self, run, ev, served_run=None):
+        self.run, self.ev, self._c, self.served_run = run, ev, {}, served_run
+        self.dropped_cand = {}          # {record label of dropped(): the dropped cand_id}
+
+    def frame_times(self):
+        """{(stokes, lst, band, date): image} of the served run's frame_times.csv."""
+        def f():
+            if self.served_run is None:
+                raise Refusal('served_removals_approved: no served run to read frame_times.csv of - the new search\'s '
+                              'horizon mask cannot be judged')
+            p = os.path.join(self.served_run, 'frame_times.csv')
+            if not os.path.isfile(p):
+                raise Refusal(f'served_removals_approved: {p} is missing - the new search\'s horizon mask cannot be judged')
+            return {(r['stokes'], r['lst'], r['band'], r['date']): r['image']
+                    for r in SR._rows(p, ('stokes', 'lst', 'band', 'date', 'image'))}
+        return self._memo('frame_times', f)
+
+    def frame(self, image):
+        """(mid-time, celestial WCS, (width, height)) of the window frame ``image``: search_v.frame_mid_time of its header
+        (MJD-MID, else the DATE-OBS..DATE-END midpoint) and its own WCS; Refusal when it carries no mid-time, no celestial
+        WCS or no NAXIS1/NAXIS2."""
+        def f():
+            from exopipe.phase3.lib.search import search_v as SV
+            from astropy.wcs import WCS
+            hdr = self.ev.frame_header(image)
+            try:
+                t = SV.frame_mid_time(hdr)
+            except RuntimeError as e:          # the header carries no mid-time (frame_mid_time refuses)
+                raise Refusal(f'served_removals_approved: {image}: {e}')
+            wcs = WCS(hdr).celestial
+            if wcs.naxis != 2 or not (hdr.get('NAXIS1') and hdr.get('NAXIS2')):
+                raise Refusal(f'served_removals_approved: {image} carries no celestial WCS or no NAXIS1/NAXIS2 - the new '
+                              f'search\'s horizon mask cannot be judged at its rows')
+            return t, wcs, (int(hdr['NAXIS1']), int(hdr['NAXIS2']))
+        return self._memo(('frame', image), f)
+
+    def mask_elevation(self, row):
+        """(deg, frame, (x, y)) - the new search's horizon mask at the served row: the pixel of the frame's own WCS that holds
+        its search position (the mask is judged per pixel, at make_masks' pixel centers), search_v.zenith_elevation_deg
+        (make_masks' function) at that pixel's center at the frame's mid-time (``frame``) - the value that hid the row; the
+        frame the served frame_times.csv names. Refusal when the frame has no row there, cannot be read, or the pixel lies
+        outside it."""
+        L, w, band, S = row[:4]
+        image = self.frame_times().get((S, L, band, w))
+        if not image:
+            raise Refusal(f'served_removals_approved: the served frame_times.csv has no frame of {S} {L} {band} {w} - '
+                          f'the new search\'s horizon mask cannot be judged at its rows')
+        import numpy as np
+        from astropy.coordinates import SkyCoord
+        from exopipe.phase3.lib.search import search_v as SV
+        t, wcs, (nx, ny) = self.frame(image)
+        x, y = wcs.all_world2pix(np.array([row[4]], float), np.array([row[5]], float), 0)
+        if not (np.isfinite(x[0]) and np.isfinite(y[0])):
+            raise Refusal(f'served_removals_approved: the search position ({row[4]}, {row[5]}) has no pixel on {image}')
+        xi, yi = int(math.floor(x[0] + 0.5)), int(math.floor(y[0] + 0.5))
+        if not (0 <= xi < nx and 0 <= yi < ny):
+            raise Refusal(f'served_removals_approved: the search position ({row[4]}, {row[5]}) lies at pixel ({xi}, {yi}), '
+                          f'outside {image} ({nx} x {ny}) - the new search\'s horizon mask cannot be judged there')
+        ra, dec = wcs.all_pix2world(np.array([[xi]]), np.array([[yi]]), 0)      # as make_masks: integer pixel indices
+        el = SV.zenith_elevation_deg(SkyCoord(ra, dec, unit='deg'), t)
+        return float(np.asarray(el).ravel()[0]), image, (xi, yi)
 
     def _memo(self, key, fn):
         if key not in self._c:
@@ -266,7 +461,9 @@ class _Records:
                 if x is None:
                     raise Refusal(f'served_removals_approved: {p} drops {c}, which the LST run '
                                   f'{self.ev.lst_run(r["lst"])} does not hold - its position is unknown')
-                out[x[:4]].append((x[4], x[5], f'{DROPPED} {c} ({r["why"]})'))
+                label = f'{DROPPED} {c} ({r["why"]})'
+                self.dropped_cand[label] = c
+                out[x[:4]].append((x[4], x[5], label))
             return out
         return self._memo('dropped', f)
 
@@ -301,11 +498,12 @@ class _Records:
         return self._memo(('job', lst, band, S), f)
 
 
-def _ledger_reason(row, led, rows, h):
+def _ledger_reason(row, led, rows, h, pix=None, pixels=0.0):
     near = []
     for g in rows.get(row[1], ()):
-        d = sep_arcmin(row[4], row[5], _float(g['ra'], led), _float(g['dec'], led))
-        if d <= h:
+        t = _near(row, _float(g['ra'], led), _float(g['dec'], led), h, pix, pixels)
+        if t is not None:
+            d = t[0]
             try:
                 ds = abs(float(g['snr']) - float(row[6]))
             except (TypeError, ValueError):
@@ -327,10 +525,16 @@ def _ledger_reason(row, led, rows, h):
     return 'search_veto', f'{what}: {v or "(no veto named)"}'
 
 
-def removal_reasons(lost, served, run, radius, evidence=None):
+def removal_reasons(lost, served, run, radius, evidence=None, dropped=None, served_run=None, pixels=0.0, floor=None):
     """{served cand_id: (rule of RULES, detail)} of the rows ``lost`` (served cand_ids; ``served``: catalog_rows of the served
-    run) - the records of the version ``run`` and of its inputs (Evidence), in the module's order."""
-    rec, out = _Records(run, evidence or Evidence()), {}
+    run ``served_run``) - the records of the version ``run`` and of its inputs (Evidence), in the module's order; a record
+    is near a row as _near (``pixels`` on the band's grid). ``dropped`` (a dict, when given) receives {served cand_id: the
+    cand_id of its deep_omission_dropped.csv row} of the 'deep_omission' reasons. ``floor``: the mask's elevation floor
+    (deg; catalog_sublst.ELEV_FLOOR_DEG)."""
+    if floor is None:
+        from exopipe.phase3.config import CFG
+        floor = float(CFG.catalog_sublst.ELEV_FLOOR_DEG)
+    rec, out = _Records(run, evidence or Evidence(), served_run), {}
     for c in sorted(lost):
         row = served.get(c)
         if row is None:                 # a selected_all.csv row the served master_catalog.csv lacks: no position
@@ -338,15 +542,23 @@ def removal_reasons(lost, served, run, radius, evidence=None):
             continue
         L, w, band, S = row[:4]
         h = radius[band]
-        hit = _nearest(row, rec.floor_records(L).get(row[:4], ()), h)
+        pix = rec.ev.grid(L, band) if pixels > 0 else None
+        hit = _nearest(row, rec.floor_records(L).get(row[:4], ()), h, pix, pixels)
         if hit:
             out[c] = ('elevation', f'{hit[1]} at {hit[0]:.2f} arcmin')
             continue
-        hit = _nearest(row, rec.dropped().get(row[:4], ()), h)
+        el, image, (xi, yi) = rec.mask_elevation(row)
+        if el < floor:
+            out[c] = ('elevation', f'hidden by the new search\'s horizon mask: elevation {el:.4f} deg < {floor:g} at the '
+                                   f'search position\'s pixel ({xi}, {yi}), the frame\'s mid-time ({image})')
+            continue
+        hit = _nearest(row, rec.dropped().get(row[:4], ()), h, pix, pixels)
         if hit:
             out[c] = ('deep_omission', f'{hit[1]} at {hit[0]:.2f} arcmin')
+            if dropped is not None:
+                dropped[c] = rec.dropped_cand[hit[1]]
             continue
-        hit = _nearest(row, rec.rejected(L).get(row[:4], ()), h)
+        hit = _nearest(row, rec.rejected(L).get(row[:4], ()), h, pix, pixels)
         if hit:
             out[c] = ('conformance', f'{hit[1]} at {hit[0]:.2f} arcmin')
             continue
@@ -358,7 +570,7 @@ def removal_reasons(lost, served, run, radius, evidence=None):
         if (w, S) in excl:
             out[c] = ('search_tier', excl[(w, S)])
             continue
-        out[c] = _ledger_reason(row, led, rows, h)
+        out[c] = _ledger_reason(row, led, rows, h, pix, pixels)
     return out
 
 
@@ -410,6 +622,141 @@ def reason_checked(cc=None):
     return out
 
 
+# ---- the version's deep-omission record: the rule's approvals (here) and the KEEP verdicts of served_view.tier_rules ---
+OMISSION_TABLE = 'deep_omission.csv'            # the build's copy of the decision table the merge's drop loaded
+OMISSION_SUMMARY = 'deep_omission_summary.txt'  # its line 'decision table: <path>; ...' (sublst_deep_omission_drop.finish)
+OMISSION_RULINGS = ('R-GREGG-20261024-DEEP-OMISSION-DESIGN-APPROVED-AND-10MIN-HOLD-RELEASED',
+                    'R-GREGG-20261104-DEEP-OMISSION-SHORT-TIERS-ANSWERS')
+BY_RULE = 'BY RULE: the deep omission (' + ', '.join(OMISSION_RULINGS) + ')'
+_MEMBERS = re.compile(r'^member ([^:]+):')       # deep_omission_dropped.csv 'why' of a wideband member's drop
+
+
+class BuildOmission:
+    """The deep-omission record of a 10-minute build or version ``B``, from its own files only (never "the newest table"):
+    the decision table its deep_omission_summary.txt names (exactly one 'decision table: <path>' line), whose sha256 the
+    copy B/deep_omission.csv must have (and ``sha256``, a pin, when given), the cells' verdicts read from that copy, and the
+    'detection' rows of B/deep_omission_dropped.csv. ``problem``: None, or why the record cannot be used - a missing file,
+    no or two tables named, a sha256 that does not match, a table without its columns; every reader then fails closed
+    (keeps() and omitted() are False)."""
+
+    def __init__(self, B, sha256=None):
+        self.B, self.path, self.sha256, self.problem = B, None, None, None
+        self.cells, self.omit, self.dropped = {}, set(), {}
+        try:
+            self.problem = self._load(sha256)
+        except (OSError, csv.Error, UnicodeDecodeError, KeyError) as e:
+            self.problem = f'the deep-omission record of {B} is unreadable ({type(e).__name__}: {e})'
+
+    def _load(self, pin):
+        from exopipe.phase3.lib.catalog import deep_omission as DO
+        sp, cp = os.path.join(self.B, OMISSION_SUMMARY), os.path.join(self.B, OMISSION_TABLE)
+        for f in (sp, cp, os.path.join(self.B, DROPPED)):
+            if not os.path.isfile(f):
+                return f'no deep-omission record: {f} is missing'
+        with open(sp) as f:
+            named = sorted({os.path.abspath(x[len('decision table: '):].rsplit(';', 1)[0].strip())
+                            for x in f.read().splitlines() if x.startswith('decision table: ')})
+        if len(named) != 1:
+            return f'{sp} names {len(named)} decision tables ({", ".join(named) or "none"}), not one'
+        self.path = named[0]
+        if not os.path.isfile(self.path):
+            return f'the decision table {self.path} that {sp} names is gone: the copy cannot be checked against it'
+        with open(cp, 'rb') as f:
+            data = f.read()
+        self.sha256 = hashlib.sha256(data).hexdigest()
+        with open(self.path, 'rb') as f:
+            named_sha = hashlib.sha256(f.read()).hexdigest()
+        if named_sha != self.sha256:
+            return (f'the copy {cp} (sha256 {self.sha256[:12]}) is not the decision table {self.path} the build names '
+                    f'(sha256 {named_sha[:12]})')
+        if pin and pin != self.sha256:
+            return f'the decision table {self.path} has sha256 {self.sha256[:12]}, the pin {str(pin)[:12]}'
+        rows = list(csv.DictReader(data.decode('utf-8').splitlines()))
+        miss = [c for c in ('lst', 'band', 'night', 'stokes', 'verdict') if not rows or c not in rows[0]]
+        if miss:
+            return f'the decision table {self.path} has ' + (f'no column {", ".join(miss)}' if rows else 'no row')
+        for r in rows:
+            self.cells.setdefault((r['lst'], r['band'], r['night'], r['stokes']), set()).add(r['verdict'])
+        self.omit = {k[:4] for k in DO.omitted_keys(rows)}     # whole-night OMIT rows: what the merge's drop omits
+        for r in SR._rows(os.path.join(self.B, DROPPED), ('kind', 'lst', 'stokes', 'band', 'cand_id', 'night', 'why')):
+            if r['kind'] == 'detection' and r['cand_id']:
+                self.dropped[r['cand_id']] = r
+        return None
+
+    def verdict(self, cell):
+        """The cell's verdicts in the table, sorted and joined by ';' ('' = no row)."""
+        return ';'.join(sorted(self.cells.get(tuple(cell), ())))
+
+    def keeps(self, cell):
+        """True only when the record is usable and every decision row of the (LST, band, night, Stokes) cell is KEEP."""
+        return self.problem is None and self.cells.get(tuple(cell)) == {'KEEP'}
+
+    def omitted(self, cand_id):
+        """(True, why) when the drop removed ``cand_id`` (a 'detection' row of the record) under a whole-night OMIT of its
+        cell, or as a wideband member whose every named member cell is a whole-night OMIT; else (False, why)."""
+        if self.problem is not None:
+            return False, self.problem
+        d = self.dropped.get(cand_id)
+        if d is None:
+            return False, f'{cand_id or "(no dropped detection)"} is no detection row of {DROPPED}'
+        cell = (d['lst'], d['band'], d['night'], d['stokes'])
+        if cell in self.omit:
+            return True, f'cell {"/".join(cell)} OMIT'
+        m = _MEMBERS.match(d['why'])
+        if m:
+            named = [x.split() for x in m.group(1).split(',')]
+            cells = [(d['lst'], b, d['night'], d['stokes']) for b, _v in (x for x in named if len(x) == 2)]
+            if named and all(len(x) == 2 and x[1] == 'OMIT' for x in named) and all(c in self.omit for c in cells):
+                return True, 'wideband member cells ' + ', '.join('/'.join(c) for c in cells) + ' OMIT'
+            return False, (f'wideband member drop ({m.group(1)}): member verdicts in the table '
+                           + ', '.join(f'{b} {self.verdict((d["lst"], b, d["night"], d["stokes"])) or "no row"}'
+                                       for b, _v in (x for x in named if len(x) == 2)))
+        return False, f'cell {"/".join(cell)} verdict {self.verdict(cell) or "no row"}, not OMIT'
+
+    def ref(self):
+        return f'{self.path} (sha256 {str(self.sha256)[:16]})' if self.problem is None else f'UNUSABLE: {self.problem}'
+
+
+def omission_by_rule(result, why, dropped, om, kept, served):
+    """The rule's approvals: ({key: BY_RULE} of the rows and sources (and so of the sources' queue entries), {'rows': {cand_id: why}, 'sources':
+    [keys], 'not': [(cand_id, why)], 'cells': {(LST, band, Stokes): [rows, sources]}}). ``why``/``dropped``:
+    removal_reasons and its dropped map; ``om``: BuildOmission of the version; ``kept``: the new version's catalog cand_ids
+    (translated); ``served``: catalog_rows of the served run."""
+    rows, nots = {}, []
+    for c in sorted(result['rows']):
+        if why.get(c, ('',))[0] != 'deep_omission':
+            continue
+        ok, w = om.omitted(dropped.get(c))
+        if ok:
+            rows[c] = w
+        else:
+            nots.append((c, w))
+    srcs = sorted(s['key'] for s in result['sources']
+                  if s['members_gone'] and all(m in rows for m in s['members_gone']) and not set(s['members']) & kept)
+    cells = collections.defaultdict(lambda: [0, 0])
+    for c in rows:
+        r = served.get(c)
+        cells[(r[0], r[2], r[3]) if r else ('?', '?', '?')][0] += 1
+    gone = {s['key']: s['members_gone'] for s in result['sources']}
+    for k in srcs:
+        S_ = k.split('/')[0][0]
+        for L in sorted({m.split('_')[1] for m in gone[k] if len(m.split('_')) > 2}) or ['?']:
+            cells[(L, k.split('/')[1].split(':')[0], S_)][1] += 1
+    approved = {c: BY_RULE for c in rows}
+    approved.update({k: BY_RULE for k in srcs})          # a queue entry is keyed by its source's key: approved with it
+    return approved, {'rows': rows, 'sources': srcs, 'not': nots, 'cells': dict(cells)}
+
+
+def describe_omission(om, rule):
+    """Report lines of the rule's approvals: the record, the counts per (LST, band, Stokes) - for Gregg before serving
+    (R-GREGG-20261104-DEEP-OMISSION-SHORT-TIERS-ANSWERS) - and the deep-omission removals the rule does not approve."""
+    out = [f'removed by the deep-omission rule ({BY_RULE}; record {om.ref()}): {len(rule["rows"])} rows, '
+           f'{len(rule["sources"])} sources (catalog and multi pages) - per LST, band, Stokes: ' + (', '.join(
+               f'{L} {b} {S_} {n[0]} rows / {n[1]} sources' for (L, b, S_), n in sorted(rule['cells'].items())) or 'none')]
+    out += [f'  deep omission NOT approved by rule: {c} - {w}' for c, w in rule['not']]
+    return out
+
+
 def assess(U, served_run, run, entries, label=LABEL, checked=None, radius=None, evidence=None):
     """The comparison of the version ``run`` with what U serves (``served_run``: its served version, or the legacy directory
     the first switch adopts): None when U does not exist; else {'result' (served_removals.assess on the translated state),
@@ -421,20 +768,28 @@ def assess(U, served_run, run, entries, label=LABEL, checked=None, radius=None, 
     if st is None:
         return None
     srows = catalog_rows(st['run'])
-    m = match(srows, catalog_rows(run), rad)
+    ev, px = evidence or Evidence(), match_pixels()
+    m = match(srows, catalog_rows(run), rad, ev.grid, px)
     new = translate(SR.read_state(run, layout=LAYOUT), m['map'])
     res = SR.assess(st, new, approved, layout=LAYOUT)
-    why = removal_reasons(res['rows'], srows, run, rad, evidence)
-    lines = SR.report(res, approved, SR.approvals_elsewhere(entries, label), layout=LAYOUT)
-    lines += describe_match(m) + describe_reasons(res, why, approved)
-    return {'result': res, 'approved': approved, 'lines': lines, 'reasons': why, 'match': m,
-            'failures': reason_failures(res, approved, new, why, chk), 'served_run': st['run']}
+    dropped = {}
+    why = removal_reasons(res['rows'], srows, run, rad, ev, dropped=dropped, served_run=st['run'], pixels=px)
+    om = BuildOmission(run)
+    by_rule, rule = omission_by_rule(res, why, dropped, om, new['rows'].get('master_catalog.csv', set()), srows)
+    every = dict(by_rule, **approved)               # an entry of the lists keeps its own ruling
+    lines = describe_omission(om, rule) + SR.report(res, every, SR.approvals_elsewhere(entries, label), layout=LAYOUT)
+    lines += describe_match(m) + describe_reasons(res, why, every)
+    return {'result': res, 'approved': every, 'listed': approved, 'by_rule': rule, 'omission': om.ref(), 'lines': lines,
+            'reasons': why, 'match': m, 'failures': reason_failures(res, approved, new, why, chk), 'served_run': st['run']}
 
 
 def describe_match(m, n=10):
     """Report lines of match's renames, moves and ambiguities (the first ``n`` of each)."""
     out = [f'matched: {len(m["map"])} new rows to served rows; {len(m["renamed"])} renamed, {len(m["moved"])} moved more '
-           f'than 0.1 arcmin, {len(m["ambiguous"])} ambiguous (kept, not removed)']
+           f'than 0.1 arcmin, {len(m.get("widened", ()))} by the second pass (catalog position or pixels), '
+           f'{len(m["ambiguous"])} ambiguous (kept, not removed)']
+    for s, nn, how in m.get('widened', ()):
+        out.append(f'  second pass: served {s} = new {nn} ({how})')
     for what, xs in (('renamed', m['renamed']), ('moved', m['moved'])):
         for s, nn, d in xs[:n]:
             out.append(f'  {what}: served {s} = new {nn} ({d} arcmin)')
@@ -481,13 +836,17 @@ def gate(U, served_run, entries, label=LABEL, checked=None, radius=None, evidenc
                           f'APPROVED_SERVED_REMOVALS(_FILES) of run {SR.run_label(label)}: run label, served cand_id or '
                           f'source key, ruling ID) - not sealed, not switched:\n' + '\n'.join(lines))
         check.lines = lines
+        check.omission = dict(record=a['omission'], rows=len(a['by_rule']['rows']), sources=len(a['by_rule']['sources']),
+                              per_lst_band_stokes={' '.join(k): v for k, v in sorted(a['by_rule']['cells'].items())})
         return True, (f'against {a["served_run"]}: {res["n_rows"]["master_catalog.csv"]} catalog rows, '
                       f'{res["n_sources"]} sources and {res["n_queued"]} queue entries served; {len(res["rows"])} rows, '
                       f'{len(res["sources"])} sources and {len(res["queues"])} queue entries no longer served, each '
-                      f'approved; {len(a["match"]["renamed"])} rows renamed or moved (matched); {res["kept"]} sources '
+                      f'approved ({len(a["by_rule"]["rows"])} rows and {len(a["by_rule"]["sources"])} sources by the '
+                      f'deep-omission rule); {len(a["match"]["renamed"])} rows renamed or moved (matched); '
+                      f'{res["kept"]} sources '
                       f'kept ({res["renamed"]} renamed), {len(res["unused"])} unused approvals; added '
                       f'{res["added_rows"]} rows, {res["added_sources"]} sources')
-    check.lines = []
+    check.lines, check.omission = [], {}
     return check
 
 

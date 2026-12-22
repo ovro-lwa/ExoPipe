@@ -36,7 +36,8 @@ class serve(_Section):
                       'SNAPVIEW_FLOOD_FACTOR', 'SNAPVIEW_FLOOD_MIN', 'SNAPVIEW_ALIGN_FAILED', 'SNAPVIEW_ALIGN_HELD',
                       'SNAPVIEW_FP_ALIGN', 'SNAPVIEW_FP_FLOOD',   # the view's default hides: the snapshot chat's ruled content
                       'RUN_VERSIONS_SUFFIX',                                        # the pointer form (lib/serve/versions.py)
-                      'SUBLST_REMOVALS_MATCH_ARCMIN')     # the 10-minute served-removals gate's match (tenmin_removals)
+                      'SUBLST_REMOVALS_MATCH_ARCMIN', 'SUBLST_REMOVALS_MATCH_PIXELS',   # the 10-minute served-removals
+                      'SUBLST_REMOVALS_GRID_FILE')                                      # gate's match (tenmin_removals)
 
     # ---- served runs (production product roots, from config.paths; PROTECTED) ----------------------------------------
     RUN_ROOT_KEY = {'deep': 'TRANSIENTS_ROOT',        # /data07/gh/phase3/transients; p3s3_serve_stokes.sh:9
@@ -59,6 +60,13 @@ class serve(_Section):
                                     '41MHz': 8.42, '46MHz': 7.66, '50MHz': 7.06, '55MHz': 6.5, '59MHz': 6.16, '64MHz': 5.68,
                                     '69MHz': 5.37, '73MHz': 5.09, '78MHz': 4.83, '82MHz': 4.7, 'Blue': 5.21, 'Green': 7.18,
                                     'Red': 10.56}
+    # its second pass (the refactor chat 2026-12-22, the check of the rows not re-detected: near the horizon a 1-2 pixel
+    # shift of the search peak exceeds half a beam): over the rows both sides left unmatched, a pair whose search positions
+    # lie within this many pixels on the band's master grid (or whose served catalog position lies within the radius) is
+    # the same detection, one to one, nearest first; the grid is the celestial WCS of this file under
+    # catalog_sublst.COADD_DIR (the LST's I master of the band)
+    SUBLST_REMOVALS_MATCH_PIXELS = 2.0
+    SUBLST_REMOVALS_GRID_FILE = '{lst}_{band}/coadd_final/I_deep_Taper_R0_{band}.fits'
     # ---- run versions and the pointer (lib/serve/versions.py; plan/CUTOVER_REMAINING_20261124.md row 8, CUTOVER_READINESS.md:
     # 333-344): a served run U is a symbolic link to <dir>/<name><RUN_VERSIONS_SUFFIX>/<vid>/<name>, switched by one atomic rename
     # once the new version is sealed; the sub-LST swap places its build as a new version (production instead renames U to
