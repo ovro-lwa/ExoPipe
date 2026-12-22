@@ -10,6 +10,7 @@ catalogue directories carry no LST suffix, and 23h, with the self-contained and 
   resume          a promotion stopped after the first cell's quarantine finishes on a second run, one manifest row per move
   every write     a promotion stopped before, in or after any one write of a manifest: the second run leaves every moved
                   entry, re-pointed link, copied night link and quarantined record with exactly one row, and the audit passes
+  aside           a night to set aside that is at neither place refuses
   read back       a night copy without its manifest row is accepted on a resumed run only when it holds its source's entries
                   and bytes
   completeness    O3 by the cells' own ledgers: each of its refusals (not done, respelled published.dir, size rule, floor,
@@ -558,6 +559,22 @@ def test_a_night_copy_without_its_row_is_read_back():
         assert u.status == 'refused' and 'an interrupted copy' in u.reason, (u.status, u.reason)
         assert os.path.islink(os.path.join(nd, 'search.log'))
         os.rename(os.path.join(nd, '.search.log.switch_copy'), os.path.join(W.d, 'half'))
+        run, u = _run(SW.STAGE_APPLY, W.lus, plan)
+        assert u.status == 'done', (u.status, u.reason)
+
+
+def test_a_night_to_set_aside_at_neither_place_refuses():
+    with World('aside_gone') as W:
+        lay = W.build()
+        plan = _plan(W)
+        assert _stopped_at_write(W, plan, 'manifest_nights_aside.csv', 1, 'before')
+        (o, new), = SW.aside_dirs(lay)
+        assert os.path.isdir(new) and not os.path.lexists(o)
+        os.rename(new, new + '.gone')
+        run, u = _run(SW.STAGE_APPLY, W.lus, plan)
+        assert u.status == 'refused' and f'{o} to set aside is absent and not at {new}' in u.reason, (u.status, u.reason)
+        assert os.path.isdir(os.path.join(lay['P'], f'19h_{BAND}_I')) and not os.path.exists(lay['CATQ'])
+        os.rename(new + '.gone', new)
         run, u = _run(SW.STAGE_APPLY, W.lus, plan)
         assert u.status == 'done', (u.status, u.reason)
 
