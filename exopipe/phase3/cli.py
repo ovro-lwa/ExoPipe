@@ -1034,6 +1034,11 @@ def main(argv=None):
     # a chain step of `exopipe3 run` hands its outcome back on this descriptor (core/runner.py step_outcome); taken out of
     # the environment first, so no process this step starts inherits it
     outcome_fd = os.environ.pop('EXOPIPE3_STEP_OUTCOME_FD', None)
+    # B-30: the code tags a parent step exported (core/record.GITTAG_TREES_ENV) are not this step's: its descendants see
+    # only the tags its own check_code_identity resolves below; a step that skips the check (WRITES or PRODUCTS False)
+    # passes none
+    from exopipe.phase3.core.record import GITTAG_TREES_ENV
+    os.environ.pop(GITTAG_TREES_ENV, None)
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ('-h', '--help'):
         build_parser().print_help()
