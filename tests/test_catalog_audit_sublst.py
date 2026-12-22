@@ -369,14 +369,15 @@ class Clock:
 
 
 class Policy:
-    """exclusions.for_tier('sublst'): nights of WHOLE [(LST, night)] excluded, cells of CELLS [(LST, band, night)]."""
+    """exclusions.for_tier('sublst') on a list written here, read by the real reader (core.exclusions.PerNight): nights of
+    WHOLE [(LST, night)] excluded, cells of CELLS [(LST, band, night)]."""
     WHOLE, CELLS = (), ()
 
-    def is_whole_night_excluded(self, L, n):
-        return (L, n) in self.WHOLE
-
-    def is_excluded(self, L, b, n):
-        return (L, b, n) in self.CELLS
+    def __new__(cls):
+        rows = [(L, b, n) for L, n in cls.WHOLE for b in BANDS] + list(cls.CELLS)
+        p = wcsv(os.path.join(tmp('policy'), 'data_decisions.csv'), ['lst', 'subband', 'date', 'verdict', 'reason'],
+                 [(L, b, n, 'exclude', 'a test') for L, b, n in rows])
+        return exclusions.PerNight(p, gpu_cells=(), fresh=True)
 
 
 NOTHING = types.SimpleNamespace(is_whole_night_excluded=lambda *_a: False, is_excluded=lambda *_a: False)
@@ -1137,6 +1138,23 @@ def test_a_night_excluded_after_the_plan_is_not_judged():
         with Patch((Policy, 'WHOLE', ((H1, D1),))):
             code, text = w.audit(*NIGHT)
         assert code == 2 and f'since they were grouped: {H1}_{D1}' in w.unit(f'audit.replay.{H1}_{D1}')['reason'] and not w.judged, text
+
+
+def test_exclusions_go_by_the_night_of_a_window_date():
+    """What the commit asks of a grouping's rows is the rule of the 10-minute dates (core.exclusions.night_of): a row dated by
+    its window is excluded with its night, and one whose date names no night refuses."""
+    det = lambda *nights: {str(i): dict(lst=H1, band='Red', night=n) for i, n in enumerate(nights)}               # noqa: E731
+    for k, v in (('WHOLE', ((H1, D1),)), ('CELLS', ((H1, 'Red', D1),))):
+        with Patch((Policy, k, v), (exclusions, 'for_tier', lambda tier, fresh=False, path=None: Policy())):
+            got = A.excluded_cells(A.excluded_now(), det(D1, D1 + 'T02', D1 + 'T02', D2, D2 + 'T02'))
+            assert got == {(H1, D1, 'Red'): 1, (H1, D1 + 'T02', 'Red'): 2}, got
+            for rows, says in ((det(D1 + 'T02'), f'{H1} {D1}T02 Red (1)'), (det('20250110'), 'an exclusion was asked for the date')):
+                try:
+                    A._Audit.excluded_rows(rows, 'the audited grouping')
+                except record.Refusal as e:
+                    assert says in str(e), e
+                else:
+                    raise AssertionError(f'{rows} passed')
 
 
 def test_what_is_excluded_after_the_rehearsal_is_not_served():
