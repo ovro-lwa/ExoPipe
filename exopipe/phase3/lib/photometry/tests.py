@@ -9,9 +9,14 @@ Classes (one product each):
   photometry_stage_list   stage_list.txt                           SL1 sorted unique absolute paths under a stage prefix, named
                                                                    by the sibling frames_07.csv
   photometry_table        out/forced_NNN.csv.gz                    T1 header, T2 entry join, T3 radio record, T4 re-measure,
-                                                                   T5 floors + exclusions, T6 arithmetic
-  photometry_blank_null   out/blank_NNN.csv                        B1 counts, admitted frames only
-  photometry_admission    out/frames_NNN.csv                       A1 reasons, exclusions recomputed, coverage of the shard's cells
+                                                                   T5 floors + exclusions, T6 arithmetic, T7 pb = the beam
+                                                                   map of the row's own LST, band and Stokes (header, sha1),
+                                                                   T8 every target and control of every admitted frame
+  photometry_blank_null   out/blank_NNN.csv                        B1 counts, one row per admitted frame
+  photometry_admission    out/frames_NNN.csv                       A1 reasons, exclusions recomputed, coverage of the shard's
+                                                                   cells, row counts = the forced table's
+  photometry_hour_account hour_account.csv (--epochs)              H1 every (cell, Stokes) of the hour once, state and evidence,
+                                                                   measured ones = the tables on disk, no cell in two tables
   photometry_eval         out/eval/ (deep) or eval[_wb]_<tag>/     deep E1 thresholds recomputed, E2 lists, E3 exceedance, E4 png;
                           (snapshot)                               snapshot G1-G6 grid, V1 kind + exclusions, V2 classes, Z1 zones
                                                                    recomputed, S stage 1 present and newer than its search
@@ -22,9 +27,13 @@ Classes (one product each):
   photometry_zone_flags   zones_recomputed_<tag>.csv                ZF1 header, every row's file screen = its recomputed screen
 
 A test returns (passed, value, detail). A check that needs data this host cannot read (a node-local path of another host)
-says so in its detail and does not fail; every other missing input fails. Optional context (ctx) from the step: frames_csv,
-shard, nshards, refused_cells, cutout_root, stage1, max_cells (limits the Z1 / S cells - real-product spot checks only).
+says so in its detail and does not fail, except in T4, T7 and T8, which then have nothing to compare; every other missing input
+fails. A deep table (T4, T7, T8, B1) without rows fails too, unless the admission file beside it refuses every frame of the shard
+by name: then the detail says "excluded, 0 rows" and names them. Optional context (ctx) from the step: frames_csv, shard,
+nshards, pb_sha1 ({beam map path: its sha1 before the engine started}), refused_cells, cutout_root, stage1, max_cells (limits
+the Z1 / S cells - real-product spot checks only).
 """
+import array
 import csv
 from exopipe.phase3.core.fitsio import hdu_shape
 import datetime
@@ -37,7 +46,7 @@ import re
 
 from exopipe.phase3.core.validate import content_test
 
-# The deep forced table's columns in production order (deep_forced_phot.py:201-207, deep_forced_radio.RADIO_COLS :73-74):
+# The deep forced table's columns in production order (deep_forced_phot.py:209-215, deep_forced_radio.RADIO_COLS :73-74):
 # a FORMAT contract of the product, compared with the engine source by tests/test_photometry.py.
 FORCED_COLUMNS = ('sample', 'target', 'lst', 'band', 'date', 'stokes', 'kind', 'ctrl', 'ra', 'dec', 'mjd', 'elev', 'value',
                   'rms', 'snr', 'pb', 'flux_pbcorr', 'zone', 'zone_parent_jy', 'zone_sep_beams', 'ateam_deg', 'jup_deg',
@@ -47,9 +56,22 @@ RADIO_COLUMNS = ('pos_kind', 'pos_ra', 'pos_dec', 'pos_err_maj_arcsec', 'pos_err
                  'pos_stat_maj_arcsec', 'pos_stat_min_arcsec', 'pos_sys_arcsec', 'pos_snr', 'pos_offset_arcmin', 'pos_reason')
 ENTRY_COLUMNS = ('target_ra', 'target_dec')
 KEY = ('sample', 'target', 'lst', 'band', 'date', 'stokes')
-BLANK_COLUMNS = ('lst', 'band', 'date', 'stokes', 'n', 'ge3', 'ge4', 'ge5', 'ge6', 'ge7')       # deep_forced_phot.py:209
-ADMISSION_COLUMNS = ('lst', 'band', 'date', 'stokes', 'path', 'admitted', 'reason', 'n_targets', 'n_controls')   # :211
+BLANK_COLUMNS = ('lst', 'band', 'date', 'stokes', 'n', 'ge3', 'ge4', 'ge5', 'ge6', 'ge7')       # deep_forced_phot.py:217
+ADMISSION_COLUMNS = ('lst', 'band', 'date', 'stokes', 'path', 'admitted', 'reason', 'n_targets', 'n_controls')   # :219
+HOUR_COLUMNS = ('lst', 'band', 'date', 'stokes', 'state', 'n_targets', 'n_controls', 'gate', 'evidence', 'source')
+HOUR_STATES = ('MEASURED', 'NIGHT-REFUSED', 'NO-FRAME', 'CELL-REFUSED', 'MISSING')      # hour_account.py writes them
 POS_KINDS = ('gaussian', 'template', 'none')
+# What a deep beam map says about itself (T7; the cards lib/masters writes and lib/masters/tests.py reads): PBROBUST of the
+# Robust -0.75 map of the Stokes I rows and of the Robust 0 map of the Stokes V rows, PBWINDOW; the LST is in CRVAL1 (its
+# middle) and PRODNAME, the band in PRODNAME. All 912 deep maps carry them (2026-12-22). Constants, not settings: a run must
+# not be able to choose what its test accepts.
+PB_MAP_ROBUST = {'I': '-0.75', 'V': '0'}
+PB_MAP_WINDOW = '60min-deep'
+# T8: a target or control position this close to its limit may be measured or not. Elevation: 0.005 deg = 1.2 s of sidereal
+# time, more than any change of the Earth-rotation table between the measurement and the test (UT1 - UTC < 0.9 s).
+# Separation from a bright source: rounding only.
+T8_ELEVATION_TOL_DEG = 0.005
+T8_SEPARATION_TOL_DEG = 1e-6
 NPZ_KEYS = ('names', 'ra', 'dec', 'ring_beams', 'ts', 'admitted', 'val10', 'rms10', 'bts', 'bn', 'val1', 'rms1')
 MANIFEST_STATUS_RE = re.compile(r'^(ok|skipped: not in the current \S+ list|REFUSED: .*)$')
 ZONE_FLAG_COLUMNS = ('cell', 'target', 'band', 'stokes', 'tier', 'ts', 'screen_file', 'screen_recomputed')
@@ -188,6 +210,23 @@ def _cached(kind, path, fn):
 def _excl(scope=None):
     from exopipe.phase3.core import exclusions
     return exclusions.load(scope=scope)
+
+
+def _decimal_tol(printed):
+    """Half a unit of the last printed decimal of a fixed-point value ('%.4f': 5e-5), plus a hair."""
+    d = printed.strip().lstrip('+-')
+    return 0.5 * 10 ** -(len(d.split('.', 1)[1]) if '.' in d else 0) * 1.001
+
+
+def pbcorr_tol(fp, vs, pbs):
+    """The bound on |flux_pbcorr - value / pb| recomputed from the PRINTED row (deep_forced_phot.py:299-300:
+    value '%.5g', pb '%.4f', flux_pbcorr '%.5g' of the unrounded value / pb): half a unit of flux_pbcorr's last digit
+    plus |value / pb| times the relative rounding of value and of pb. At pb 0.1-0.17 the pb rounding alone is 5e-4 to
+    3e-4 of the quotient (5e-5 / pb), which a fixed 3e-4 bound refused (lwacalim07 2026-12-17, 10h 2026-12-12: 9 rows
+    at pb 0.12-0.18)."""
+    v, pb = abs(float(vs)), float(pbs)
+    rel = (_sigfig_tol(vs) / v if v else 0.0) + _decimal_tol(pbs) / pb
+    return _sigfig_tol(fp) + (v / pb) * rel * 1.01
 
 
 def _sigfig_tol(printed):
@@ -472,7 +511,7 @@ def _table_pass(path):
                                                                        [h for h in hdr if h not in want],
                                                                        'same' if [h for h in hdr if h in want] ==
                                                                        [h for h in want if h in ix] else 'differs'))
-        need = [k for k in KEY + ('kind', 'ra', 'dec', 'elev', 'value', 'rms', 'snr', 'pb', 'flux_pbcorr') if k not in ix]
+        need = [k for k in KEY + ('kind', 'ctrl', 'ra', 'dec', 'elev', 'value', 'rms', 'snr', 'pb', 'flux_pbcorr') if k not in ix]
         if need:
             for t in ('T2', 'T3', 'T4', 'T5', 'T6'):
                 res[t] = (False, None, 'columns missing: %s' % need)
@@ -485,7 +524,7 @@ def _table_pass(path):
         last = None
         excl = _excl()
         exc_cache = {}
-        t4_rows = {}
+        t4_rows, ctl = {}, {}
         for n, row in enumerate(rd, 2):
             if len(row) != len(hdr):
                 b2.append('line %d: %d fields' % (n, len(row)))
@@ -501,7 +540,7 @@ def _table_pass(path):
                 b6.append('line %d: snr %s != value/rms %.4f' % (n, row[ix['snr']], v / r_ if r_ else float('nan')))
             if kind == 'target':
                 n_t += 1
-                last = (key, row[ix['ra']], row[ix['dec']])
+                last = (key, row[ix['ra']], row[ix['dec']], n)
                 if has_entry and (abs(float(row[ix['target_ra']]) - float(row[ix['ra']])) > 1e-5 or
                                   abs(float(row[ix['target_dec']]) - float(row[ix['dec']])) > 1e-5):
                     b2.append('line %d: target row target_ra/dec != its ra/dec' % n)
@@ -527,7 +566,7 @@ def _table_pass(path):
                     b6.append('line %d: pb %s > %s but flux_pbcorr blank' % (n, pbs, pf))
                 elif not (pb > pf - 6e-5) and fp != '':
                     b6.append('line %d: pb %s <= %s but flux_pbcorr %s' % (n, pbs, pf, fp))
-                elif fp != '' and pb > 0 and abs(float(fp) - v / pb) > _sigfig_tol(fp) + abs(v / pb) * 3e-4:
+                elif fp != '' and pb > 0 and abs(float(fp) - v / pb) > pbcorr_tol(fp, row[ix['value']], pbs):
                     b6.append('line %d: flux_pbcorr %s != value/pb %.5g' % (n, fp, v / pb))
                 if has_pos and abs(s_) >= c.fitting.RADIO_SNR_FLOOR:
                     pk, pr = row[ix['pos_kind']], row[ix['pos_reason']]
@@ -535,7 +574,7 @@ def _table_pass(path):
                         b3.append('line %d: |snr| %s without a radio-position record (pos_kind %r)' % (n, row[ix['snr']], pk))
                 fk = key[2:]
                 t4_rows.setdefault(fk, []).append((row[ix['ra']], row[ix['dec']], row[ix['value']], row[ix['rms']], n,
-                                                   key[0], key[1]))
+                                                   key[0], key[1], pbs))
             elif kind == 'control':
                 n_c += 1
                 if last is None:
@@ -546,6 +585,14 @@ def _table_pass(path):
                 elif has_entry and (abs(float(row[ix['target_ra']]) - float(last[1])) > 1e-5 or
                                     abs(float(row[ix['target_dec']]) - float(last[2])) > 1e-5):
                     b2.append('line %d: control target_ra/dec != the target row it follows' % n)
+                try:
+                    cc = int(row[ix['ctrl']]), float(row[ix['ra']]), float(row[ix['dec']])
+                except ValueError:
+                    b2.append('line %d: control number or position not a number' % n)
+                    continue
+                a = ctl.setdefault(key[2:], tuple(array.array(t) for t in 'qqdd'))    # target line, number, RA, Dec
+                for x, y in zip(a, (last[3],) + cc):
+                    x.append(y)
             else:
                 b2.append('line %d: kind %r' % (n, kind))
         res['T2'] = (not b2, len(b2), _fmt(b2) if b2 else '%d target rows, %d controls, each after its own target entry%s'
@@ -559,13 +606,13 @@ def _table_pass(path):
                      'epoch (%d epochs checked)' % (floor, len(exc_cache)))
         res['T6'] = (not b6, len(b6), _fmt(b6) if b6 else 'snr = value/rms on %d rows; flux_pbcorr blank exactly where pb <= %g'
                      % (n_t + n_c, m.PB_FLOOR['deep']))
-        res['_t4'] = t4_rows
+        res['_t4'], res['_ctl'] = t4_rows, ctl
     return res
 
 
 def _list_positions():
     """{(sample, name): [(ra, dec)]} of the measured sample lists - the exact positions the engine measured at
-    (deep_forced_phot.py:86-89 floats of ra_current / dec_current); a row prints them to 5 decimals (:288), and the 10 pc
+    (deep_forced_phot.py:86-89 floats of ra_current / dec_current); a row prints them to 5 decimals (:298), and the 10 pc
     list carries up to 9, so a re-measurement at the printed position differs by the rounding (0.04 arcsec)."""
     out = {}
     for tag, nm, ra, dec in sample_targets('deep', writer_names=False):
@@ -573,54 +620,387 @@ def _list_positions():
     return out
 
 
+def _exact_position(lists, smp, nm, ras, decs):
+    """(ra, dec, True) of the list entry whose position prints as the row's ra/dec, else (the printed position, False)."""
+    exact = [(a, b) for a, b in lists.get((smp, nm), ()) if '%.5f' % a == ras and '%.5f' % b == decs]
+    return exact[0] + (True,) if exact else (float(ras), float(decs), False)
+
+
+def _t4_sample(keys, n):
+    """The frames T4 re-measures: of the (lst, band, date, Stokes) ``keys`` with target rows, the same number per Stokes,
+    n / (Stokes present) rounded up and at least 1 (n = 3: three frames of one Stokes, two of each of two), evenly spaced in
+    sorted order with the first and the last. Until 2026-12-22 one fixed step ran over all the keys: an even step picked no
+    Stokes V frame (three dates in both Stokes: the three I frames)."""
+    by = {}
+    for k in sorted(set(keys)):
+        by.setdefault(k[3], []).append(k)
+    out = []
+    for S in sorted(by):
+        q = min(len(by[S]), max(1, math.ceil(n / len(by))))
+        out += [by[S][i * (len(by[S]) - 1) // max(1, q - 1)] for i in range(q)]
+    return out
+
+
+def _admission(path):
+    """(name, rows or None when missing) of the admission file frames_NNN.csv beside a forced or blank table."""
+    p = _sibling(path, 'frames')
+    return os.path.basename(p or path), read_csv(p)[1] if p and os.path.exists(p) else None
+
+
+def _no_rows(adm, ar):
+    """The verdict on a deep table without rows: nothing was tested, so it fails - unless the admission file lists the frames
+    of the shard and refuses every one of them with its reason; then the detail names them."""
+    if not ar or any(r['admitted'] != '0' or not r['reason'] for r in ar):
+        return False, 0, 'nothing to test: no row, and %s %s' % (adm, 'lists no frame' if not ar else 'admits %d of its %d '
+                                                                 'frames' % (sum(r['admitted'] != '0' for r in ar), len(ar)))
+    by = {}
+    for r in ar:
+        by.setdefault(r['reason'], []).append('%s_%s %s Stokes %s' % (r['lst'], r['band'], r['date'], r['stokes']))
+    excluded = re.compile(_cfg().photometry_measure.ADMISSION_REASONS['deep'][0])
+    return True, 0, '%s, 0 rows: %s' % ('excluded' if all(excluded.match(w) for w in by) else 'refused', '; '.join(
+        '%s (%s)' % (', '.join(sorted(v)), w) for w, v in sorted(by.items())))
+
+
 def _t4(path, res):
-    """Re-measure T4_ROWS_PER_FRAME target rows on T4_FRAMES frames of the shard file (frame path from the sibling
+    """Re-measure T4_ROWS_PER_FRAME target rows on each frame of _t4_sample (T4_FRAMES; frame path from the sibling
     admission file frames_NNN.csv) at the target's EXACT list position (the entry of the current list whose position
-    prints as the row's ra/dec); a row whose entry is no longer in the lists is re-measured at its printed position."""
+    prints as the row's ra/dec); a row whose entry is no longer in the lists is re-measured at its printed position.
+    Every Stokes with an admitted frame needs a re-measured one, else the test fails: a Stokes without target rows, a missing
+    frame file, or frames this host cannot read (node-local to another host) leave nothing measured."""
     import numpy as np
     from astropy.io import fits
     from astropy.wcs import WCS
     m = _cfg().photometry_measure
     rows = res.get('_t4') or {}
-    if not rows:
-        return True, 0, 'no target row to re-measure'
-    adm = os.path.join(os.path.dirname(path), re.sub(r'^forced_(\d+)\.csv\.gz$', r'frames_\1.csv', os.path.basename(path)))
-    if not os.path.exists(adm):
-        return False, None, 'sibling admission file %s missing (frame paths)' % os.path.basename(adm)
-    _, ar = read_csv(adm)
-    fpath = {(r['lst'], r['band'], r['date'], r['stokes']): r['path'] for r in ar}
-    keys = sorted(rows)
-    step = max(1, len(keys) // max(1, m.T4_FRAMES))
+    adm, ar = _admission(path)
+    if ar is None:
+        return False, None, 'sibling admission file %s missing (frame paths)' % adm
+    fpath = {(r['lst'], r['band'], r['date'], r['stokes']): r['path'] for r in ar if r['admitted'] == '1'}
+    if not rows and not fpath:
+        return _no_rows(adm, ar)
     bad, done, n_else, n_printed = [], 0, 0, 0
-    lists = _list_positions()
-    for k in keys[::step][:m.T4_FRAMES]:
+    frames = {}                                                  # {Stokes: frames re-measured}
+    lists, smap = _list_positions(), _stage_map(os.path.dirname(os.path.abspath(path)))   # stage_list.txt is beside out/
+    for k in _t4_sample(rows, m.T4_FRAMES):
         p = fpath.get(k)
         if not p:
-            bad.append('%s: no admission row' % '_'.join(k))
+            bad.append('%s: target rows without an admitted frame in %s' % ('_'.join(k), adm))
             continue
-        if _exists_or_elsewhere(p) != 'ok':
+        p = p if os.path.exists(p) else _unstage(p, smap)
+        st = _exists_or_elsewhere(p)
+        if st == 'elsewhere':
             n_else += 1
+            continue
+        if st == 'missing':
+            bad.append('missing frame %s' % p)
             continue
         with fits.open(p, memmap=False) as h:
             d = np.squeeze(h[0].data).astype(np.float64)
             w = WCS(h[0].header).celestial
-        for ras, decs, vs, rs, n, smp, nm in rows[k][:m.T4_ROWS_PER_FRAME]:
-            exact = [(a, b) for a, b in lists.get((smp, nm), ()) if '%.5f' % a == ras and '%.5f' % b == decs]
-            if exact:
-                ra, dec = exact[0]
-            else:
-                ra, dec = float(ras), float(decs)
-                n_printed += 1
+        for ras, decs, vs, rs, n, smp, nm, _ in rows[k][:m.T4_ROWS_PER_FRAME]:
+            ra, dec, exact = _exact_position(lists, smp, nm, ras, decs)
+            n_printed += not exact
             v, r_ = _measure_one(d, w, ra, dec, m.EDGE_PX['deep'], m.STAMP_PX, m.STAMP_CORE_PX,
                                  m.STAMP_MIN_PIXELS['deep'], m.RMS_MAD_FACTOR)
             if not (abs(v - float(vs)) <= _sigfig_tol(vs) and abs(r_ - float(rs)) <= _sigfig_tol(rs)):
                 bad.append('line %d (%s): value/rms %s/%s, recomputed %.5g/%.5g' % (n, '_'.join(k), vs, rs, v, r_))
             done += 1
+            frames.setdefault(k[3], set()).add(k)
+    for S in sorted({k[3] for k in fpath} - set(frames)):
+        bad.append('Stokes %s: none of its %d admitted frames re-measured (%s)' % (
+            S, sum(k[3] == S for k in fpath), 'its sampled frames are missing or node-local to another host: run this test '
+            'where the frames are' if any(k[3] == S for k in rows) else 'no target row in the table'))
     if bad:
         return False, len(bad), _fmt(bad)
-    return True, done, '%d target rows re-measured on their frames: value and stamp rms equal to 5 significant figures' % done \
+    return True, done, '%d target rows re-measured on their frames (%s): value and stamp rms equal to 5 significant figures' % (
+        done, ', '.join('%d Stokes %s' % (len(v), S) for S, v in sorted(frames.items()))) \
         + ('; %d at the printed position (entry no longer in the lists)' % n_printed if n_printed else '') \
         + ('; %d frames not checkable here (node-local to another host)' % n_else if n_else else '')
+
+
+def _frame_list_path(path, ctx):
+    """The frame list a deep table was measured from (ctx frames_csv, else the list beside out/), else None."""
+    f, up = _cfg().photometry_frames, os.path.dirname(os.path.dirname(os.path.abspath(path)))
+    p = ctx.get('frames_csv') or next((p for p in (os.path.join(up, n) for n in (f.FRAMES_FILE, f.STAGED_FRAMES_FILE))
+                                       if os.path.exists(p)), None)
+    return p if p and os.path.exists(p) else None
+
+
+def _readable(p, smap):
+    """(path to read, '') of an input named in a frame list or an admission file (a staged copy that is gone: its original),
+    or (None, why this host cannot read it)."""
+    q = p if os.path.exists(p) else _unstage(p, smap)
+    st = _exists_or_elsewhere(q)
+    return (q, '') if st == 'ok' else (None, '%s %s' % (p, 'is missing' if st == 'missing' else 'is node-local to %s: run this '
+                                                        'test there' % node_local_elsewhere(q)))
+
+
+def _map_identity(h, lst, band, S):
+    """What of the deep beam map's own header ``h`` is not that of (lst, band, Stokes); '' when it is the right map."""
+    bad = []
+    for k, want in (('PBROBUST', PB_MAP_ROBUST[S]), ('PBWINDOW', PB_MAP_WINDOW)):
+        if str(h.get(k, '')).strip() != want:
+            bad.append('%s %r, not %r' % (k, h.get(k), want))
+    ra, mid = h.get('CRVAL1'), (float(lst.rstrip('h')) + 0.5) * 15.0
+    if not isinstance(ra, (int, float)) or abs((ra - mid + 180.0) % 360.0 - 180.0) > 0.01:
+        bad.append('CRVAL1 %r, the middle of LST %s is %.1f deg' % (ra, lst, mid))
+    name = str(h.get('PRODNAME', ''))
+    if not (name.startswith(band + '_') and re.search(r'_LST%s(_|$)' % lst, name)):
+        bad.append('PRODNAME %r is not of %s %s' % (name, lst, band))
+    return '; '.join(bad)
+
+
+def _t7(path, res, ctx):
+    """The printed pb of EVERY target row against the beam map of the row's OWN LST, band and Stokes. The map is the pb_path the
+    measured frame list (_frame_list_path) gives the row's (lst, band, date, Stokes). It is identified by content, not by its
+    name alone: name photometry_frames.PB_NAME[Stokes], header cards (_map_identity), and the sha1 the measuring unit took
+    before its engine started (ctx pb_sha1; a run by hand has none and says so). The map, bilinear at the target's exact list
+    position, must print ('%.4f') as the row's pb; a map without a value there (NaN, or outside it), a map this host cannot
+    read, and a table without rows (_no_rows) fail. T6 compares flux_pbcorr with value / the PRINTED pb only, so until
+    2026-12-22 nothing noticed that the engine divided the Stokes V rows by the Stokes I map (up to 0.029 in pb, 13.8% in
+    flux; DEFECT-20261222-DEEP-FORCED-STOKES-V-CORRECTED-WITH-THE-STOKES-I-BEAM-MAP). Not sampled: one map read per cell and
+    Stokes covers every row."""
+    import hashlib
+    import io
+    import numpy as np
+    from astropy.io import fits
+    from astropy.wcs import WCS
+    from scipy.ndimage import map_coordinates
+    c = _cfg()
+    f, edge = c.photometry_frames, c.photometry_measure.EDGE_PX['deep']
+    rows = res.get('_t4') or {}
+    if not rows:
+        return _no_rows(*_admission(path))
+    fl = _frame_list_path(path, ctx)
+    if not fl:
+        return False, None, 'frame list missing (the beam map of every row): %s' % (ctx.get('frames_csv') or 'none beside out/')
+    named = {(r['lst'], r['band'], r['date'], r['stokes']): r['pb_path'] for r in read_csv(fl)[1]}
+    bad, by_map = [], {}
+    n_bad = done = n_maps = n_printed = 0
+    for k in sorted(rows):
+        want, p = f.PB_NAME[k[3]].format(band=k[1]), named.get(k)
+        if p is None or os.path.basename(p) != want:
+            bad.append('%s: %s' % ('_'.join(k), 'not in %s' % os.path.basename(fl) if p is None else
+                                   'the frame list names %s, Stokes %s needs %s' % (os.path.basename(p), k[3], want)))
+            n_bad += len(rows[k])
+        else:
+            by_map.setdefault((p,) + k[:2] + k[3:], []).append(k)
+    lists, smap, sha1 = _list_positions(), _stage_map(fl), ctx.get('pb_sha1')
+    for p, lst, band, S in sorted(by_map):
+        keys = by_map[(p, lst, band, S)]
+        cell = '%s_%s Stokes %s' % (lst, band, S)
+        rr = [r for k in keys for r in rows[k]]
+        q, why = _readable(p, smap)
+        if why:
+            bad.append('%s: %d rows not compared: beam map %s' % (cell, len(rr), why))
+            n_bad += len(rr)
+            continue
+        with open(q, 'rb') as fh:
+            raw = fh.read()
+        if sha1 is not None and hashlib.sha1(raw).hexdigest() != sha1.get(p):
+            bad.append('%s: %s is not the file the unit recorded before its engine started (sha1 %s, recorded %s)'
+                       % (cell, p, hashlib.sha1(raw).hexdigest()[:12], str(sha1.get(p))[:12]))
+        with fits.open(io.BytesIO(raw)) as h:
+            d = np.squeeze(h[0].data).astype(np.float64)
+            why, w = _map_identity(h[0].header, lst, band, S), WCS(h[0].header).celestial
+        if why:
+            bad.append('%s: %s is another map: %s' % (cell, p, why))
+        pos = [_exact_position(lists, smp, nm, ras, decs) for ras, decs, _, _, _, smp, nm, _ in rr]
+        x, y = (np.asarray(v, float) for v in w.world_to_pixel_values([a[0] for a in pos], [a[1] for a in pos]))
+        ny, nx = d.shape
+        pb = np.full(len(rr), np.nan)
+        ok = np.isfinite(x) & np.isfinite(y) & (x > edge) & (y > edge) & (x < nx - edge - 1) & (y < ny - edge - 1)
+        if ok.any():
+            pb[ok] = map_coordinates(d, [y[ok], x[ok]], order=1, mode='constant', cval=np.nan)
+        none = [r for r, v in zip(rr, pb) if not np.isfinite(v)]
+        if none:
+            bad.append('%s: %s has no value at %d of %d rows (NaN, or outside the map), first line %d'
+                       % (cell, os.path.basename(p), len(none), len(rr), none[0][4]))
+            n_bad += len(none)
+        # an entry no longer in the lists is looked up at its printed position (0.04 arcsec off): its last digit may turn
+        off = [(r, v) for r, v, a in zip(rr, pb, pos) if np.isfinite(v) and '%.4f' % v != r[7] and
+               (a[2] or not (len(r[7].partition('.')[2]) == 4 and abs(v - float(r[7])) <= 5.1e-5))]
+        if off:
+            r, v = max(off, key=lambda t: abs(t[1] - float(t[0][7] or 'nan')))
+            bad.append('%s: %d of %d rows do not print %s; largest difference line %d: pb %s, map %.4f'
+                       % (cell, len(off), len(rr), os.path.basename(p), r[4], r[7], v))
+            n_bad += len(off)
+        done += len(rr)
+        n_maps += 1
+        n_printed += sum(not a[2] for a in pos)
+    if bad:
+        return False, n_bad, _fmt(bad)
+    return True, done, '%d target rows on %d beam maps: the printed pb is the map of the row\'s own Stokes to 4 decimals; LST, ' \
+        'band and robust weighting from each map\'s header, %s' % (done, n_maps, 'sha1 = the one recorded before the engine '
+                                                                  'started' if sha1 is not None else 'sha1 not compared (no record '
+                                                                  'given)') \
+        + ('; %d at the printed position (entry no longer in the lists)' % n_printed if n_printed else '')
+
+
+def _elevation(ra, dec, mjd):
+    """Elevation (deg) of RA/Dec (deg, arrays) at ``mjd`` (UTC) as the deep engine computes it for its floor
+    (deep_forced_phot.py:81-83: catalogue RA/Dec against the apparent sidereal time at photometry_measure.SITE, no precession)."""
+    import numpy as np
+    from astropy import units as u
+    from astropy.time import Time
+    lat, lon = (float(x) for x in _cfg().photometry_measure.SITE['deep'][:2])
+    lst = Time(mjd, format='mjd', scale='utc').sidereal_time('apparent', longitude=lon * u.deg).deg
+    ha, de, la = np.radians(lst - np.asarray(ra)), np.radians(dec), math.radians(lat)
+    return np.degrees(np.arcsin(np.clip(np.sin(de) * math.sin(la) + np.cos(de) * math.cos(la) * np.cos(ha), -1, 1)))
+
+
+def _unit(ra, dec):
+    import numpy as np
+    a, d = np.radians(ra), np.radians(dec)
+    return np.stack([np.cos(d) * np.cos(a), np.cos(d) * np.sin(a), np.sin(d)], axis=-1)
+
+
+def _bright_sources(path, floor_jy):
+    """Unit vectors of the sources above ``floor_jy`` (peak) of a Master parent catalogue (.gaul.csv: field 4 RA, 6 Dec, 10 peak)."""
+    import numpy as np
+    pos = []
+    with open(path) as fh:
+        for line in fh:
+            q = line.split(',')
+            if line.startswith('#') or not line.strip():
+                continue
+            try:
+                ra, dec, pk = float(q[4]) % 360, float(q[6]), float(q[10])
+            except (ValueError, IndexError):
+                continue
+            if pk > floor_jy and math.isfinite(ra) and math.isfinite(dec):
+                pos.append((ra, dec))
+    return _unit(*np.array(pos, float).reshape(-1, 2).T)
+
+
+def _t8(path, res, ctx):
+    """The table holds every target and every control it should, and nothing else. For every admitted frame (the admission file
+    beside the table) the expected rows are worked out here: the targets are the entries of the sample lists above the
+    elevation floor of the frame's Stokes at its MJD-MID; the controls of a measured target are the N_CONTROLS positions at
+    RING_BEAMS beams (the frame's BMAJ) around it, 30 deg apart, that lie above the same floor and farther than AVOID_BEAMS
+    beams from every source above AVOID_JY of the cell's parent catalogue (deep_forced_phot.py, module docstring). An expected
+    row may be absent only where the frame has no value or no noise estimate at the position (re-measured here, _measure_one).
+    Positions within T8_ELEVATION_TOL_DEG / T8_SEPARATION_TOL_DEG of a limit may be there or not. Until 2026-12-22 nothing
+    compared a table with the lists: half the targets, or every control, could be missing."""
+    import numpy as np
+    from collections import Counter
+    from astropy.io import fits
+    from astropy.wcs import WCS
+    m = _cfg().photometry_measure
+    rows, ctl = res.get('_t4') or {}, res.get('_ctl') or {}
+    adm, ar = _admission(path)
+    if ar is None:
+        return False, None, 'sibling admission file %s missing (the frames measured)' % adm
+    frames = {(r['lst'], r['band'], r['date'], r['stokes']): r['path'] for r in ar if r['admitted'] == '1'}
+    if not rows and not frames:
+        return _no_rows(adm, ar)
+    fl = _frame_list_path(path, ctx)
+    if not fl:
+        return False, None, 'frame list missing (the parent catalogue of every cell): %s' % (
+            ctx.get('frames_csv') or 'none beside out/')
+    parent, bright, smap = {}, {}, _stage_map(fl)
+    for r in read_csv(fl)[1]:
+        parent.setdefault((r['lst'], r['band']), r['parent_path'])
+    lists = _list_positions()
+    targets = [k + p for k, v in lists.items() for p in v]
+    names = [(t, n, '%.5f' % ra, '%.5f' % dec) for t, n, ra, dec in targets]
+    RA, DEC = (np.array([t[i] for t in targets], float) for i in (2, 3))
+    bad = ['%s: %d target rows, but %s does not admit the frame' % ('_'.join(k), len(rows[k]), adm)
+           for k in sorted(set(rows) - set(frames))]
+    n_t = n_c = n_none = n_edge = 0
+    ang = np.radians(np.arange(m.N_CONTROLS) * 360.0 / m.N_CONTROLS)
+    for k in sorted(frames):
+        key, cell = '_'.join(k), k[:2]
+        if cell not in bright:
+            q, why = _readable(parent.get(cell, ''), smap)
+            bright[cell] = None if why else _bright_sources(q, m.AVOID_JY)
+            if why:
+                bad.append('%s_%s: the parent catalogue %s' % (cell + (why,)))
+        q, why = _readable(frames[k], smap)
+        if why or bright[cell] is None:
+            bad += ['%s: not compared: the frame %s' % (key, why)] if why else []
+            continue
+        with fits.open(q, memmap=False) as h:
+            hd, w = h[0].header, WCS(h[0].header).celestial
+            bmaj, floor = float(hd['BMAJ']), m.MIN_ELEVATION_DEG['deep'][k[3]]
+            data = []
+
+            def measurable(ra, dec):
+                """The positions where this frame gives a value and a noise estimate."""
+                if not data:
+                    data.append(np.squeeze(h[0].data).astype(np.float64))
+                got = [_measure_one(data[0], w, a, b, m.EDGE_PX['deep'], m.STAMP_PX, m.STAMP_CORE_PX, m.STAMP_MIN_PIXELS['deep'],
+                                    m.RMS_MAD_FACTOR) for a, b in zip(ra, dec)]
+                return np.array([np.isfinite(v) and r > 0 for v, r in got], bool)
+
+            # ---- targets
+            el = _elevation(RA, DEC, float(hd['MJD-MID']))
+            have = Counter((r[5], r[6], r[0], r[1]) for r in rows.get(k, ()))
+            left = Counter(have)
+            absent, low = [], []
+            for i, nm in enumerate(names):
+                if left[nm] > 0:
+                    left[nm] -= 1
+                    low += [nm] if el[i] < floor - T8_ELEVATION_TOL_DEG else []
+                elif el[i] >= floor + T8_ELEVATION_TOL_DEG:
+                    absent.append(i)
+                elif el[i] >= floor - T8_ELEVATION_TOL_DEG:
+                    n_edge += 1
+            seen = measurable(RA[absent], DEC[absent])
+            lost = [names[i] for i, s in zip(absent, seen) if s]
+            n_none += int((~seen).sum())
+            extra = list(left.elements())
+            for what, x in (('targets of the lists missing though the frame measures them', lost),
+                            ('target rows of no entry of the lists as they are now (or twice)', extra),
+                            ('target rows below the elevation floor %g deg' % floor, low)):
+                if x:
+                    bad.append('%s: %d %s: %s' % (key, len(x), what, _fmt(['%s %s' % (t[0], t[1]) for t in x])))
+            if not have:
+                bad.append('%s: admitted, but the table has no target row of it' % key)
+                continue
+            n_t += sum(have.values())
+            # ---- controls, one row of 12 per target row
+            tr = rows[k]
+            line = {r[4]: i for i, r in enumerate(tr)}
+            pos = np.array([_exact_position(lists, r[5], r[6], r[0], r[1])[:2] for r in tr], float)
+            rad = m.RING_BEAMS * bmaj
+            cdec = pos[:, 1:] + rad * np.sin(ang)
+            cra = (pos[:, :1] + rad * np.cos(ang) / np.maximum(np.cos(np.radians(pos[:, 1:])), 0.05)) % 360
+            cel = _elevation(cra, cdec, float(hd['MJD-MID']))
+            if len(bright[cell]):
+                # einsum, not @: a threaded BLAS product here can deadlock with the subprocess another unit's thread starts
+                cosd = np.einsum('...i,ji->...j', _unit(cra, cdec), bright[cell]).max(axis=-1)
+                chord = np.sqrt(np.maximum(0, 2 - 2 * cosd))
+                sep = np.degrees(2 * np.arcsin(np.minimum(1, chord / 2)))
+            else:
+                sep = np.full(cra.shape, 180.0)
+            near = m.AVOID_BEAMS * bmaj
+            sure = (cel >= floor + T8_ELEVATION_TOL_DEG) & (sep > near + T8_SEPARATION_TOL_DEG)
+            may = (cel >= floor - T8_ELEVATION_TOL_DEG) & (sep > near - T8_SEPARATION_TOL_DEG)
+            n_edge += int((may & ~sure).sum())
+            got = np.zeros(cra.shape, bool)
+            wrong = []
+            for ln, c, ra, dec in zip(*ctl.get(k, ((), (), (), ()))):
+                i = line.get(ln)
+                if i is None or not 0 <= c < m.N_CONTROLS or got[i, c] or not may[i, c] or abs(dec - cdec[i, c]) > 1.1e-5 \
+                        or abs((ra - cra[i, c] + 180) % 360 - 180) > 1.1e-5:
+                    wrong.append('%s number %d at %.5f %.5f' % ('another frame\'s target' if i is None else tr[i][6], c, ra, dec))
+                else:
+                    got[i, c] = True
+            i, c = np.nonzero(sure & ~got)
+            seen = measurable(cra[i, c], cdec[i, c])
+            n_none += int((~seen).sum())
+            lost = ['%s number %d' % (tr[a][6], b) for a, b, s in zip(i, c, seen) if s]
+            for what, x in (('controls missing though the frame measures them', lost), ('controls that are not on the ring, twice, '
+                            'too low or too close to a bright source', wrong)):
+                if x:
+                    bad.append('%s: %d %s: %s' % (key, len(x), what, _fmt(x)))
+            n_c += int(got.sum())
+    if bad:
+        return False, len(bad), _fmt(bad)
+    return True, n_t + n_c, 'every target of the lists above the elevation floor (%d rows) and every ring control (%d rows) of the ' \
+        '%d admitted frames, none other; %d positions without a value on their frame, %d within the tolerance of a limit' % (
+            n_t, n_c, len(frames), n_none, n_edge)
 
 
 def _table(path):
@@ -655,6 +1035,16 @@ def t5(path, **ctx):
 @content_test('photometry_table', 'T6_arithmetic')
 def t6(path, **ctx):
     return _table(path)['T6']
+
+
+@content_test('photometry_table', 'T7_beam_map')
+def t7(path, **ctx):
+    return _t7(path, _table(path), ctx)
+
+
+@content_test('photometry_table', 'T8_complete')
+def t8(path, **ctx):
+    return _t8(path, _table(path), ctx)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -692,13 +1082,14 @@ def b1(path, **ctx):
             bad.append('%s: n %d outside 1..%d' % ('_'.join(k), n, nmax))
         if any(b > a for a, b in zip(g, g[1:])) or g[0] > n or min(g) < 0:
             bad.append('%s: counts %s not non-increasing within n %d' % ('_'.join(k), g, n))
-    adm = _sibling(path, 'frames')
-    if adm and os.path.exists(adm):
-        _, ar = read_csv(adm)
+    adm, ar = _admission(path)
+    if ar is not None:
         ok = {(r['lst'], r['band'], r['date'], r['stokes']) for r in ar if r['admitted'] == '1'}
-        stray = sorted('_'.join(k) for k in seen - ok)
-        if stray:
-            bad.append('blank rows of frames not admitted: %s' % _fmt(stray))
+        if not rows and not ok:
+            return _no_rows(adm, ar)
+        for what, x in (('blank rows of frames not admitted', seen - ok), ('admitted frames without a blank row', ok - seen)):
+            if x:
+                bad.append('%s: %s' % (what, _fmt(sorted('_'.join(k) for k in x))))
     elif ctx.get('need_admission', True):
         bad.append('sibling admission file missing')
     if bad:
@@ -728,6 +1119,13 @@ def a1(path, **ctx):
     excl = _excl()
     bad, seen = [], set()
     nadm = 0
+    if not rows:
+        bad.append('no frame listed')
+    forced = _sibling(path, 'forced')
+    tab = _table(forced) if forced and os.path.exists(forced) else None
+    if tab is None:
+        bad.append('the forced table %s is missing: nothing to compare the counts with' % (forced and os.path.basename(forced)))
+    n_of = lambda k: (len((tab.get('_t4') or {}).get(k, ())), len(((tab.get('_ctl') or {}).get(k) or ((),))[0]))    # noqa: E731
     for r in rows:
         k = (r['lst'], r['band'], r['date'], r['stokes'])
         if k in seen:
@@ -740,6 +1138,9 @@ def a1(path, **ctx):
                 bad.append('%s admitted with reason %r' % ('_'.join(k), r['reason']))
             if ex:
                 bad.append('%s admitted but excluded (core.exclusions)' % '_'.join(k))
+            if tab is not None and (r['n_targets'], r['n_controls']) != tuple(str(n) for n in n_of(k)):
+                bad.append('%s: %s targets and %s controls counted, the table has %d and %d' % (
+                    ('_'.join(k), r['n_targets'], r['n_controls']) + n_of(k)))
         elif r['admitted'] == '0':
             if not any(x.match(r['reason']) for x in rx):
                 bad.append('%s refused with an unknown reason %r' % ('_'.join(k), r['reason']))
@@ -750,6 +1151,11 @@ def a1(path, **ctx):
                 bad.append('%s refused but measured' % '_'.join(k))
         else:
             bad.append('%s admitted %r' % ('_'.join(k), r['admitted']))
+    if tab is not None:
+        stray = sorted('_'.join(k) for k in set(tab.get('_t4') or {}) - {(r['lst'], r['band'], r['date'], r['stokes'])
+                                                                       for r in rows if r['admitted'] == '1'})
+        if stray:
+            bad.append('table rows of frames not admitted here: %s' % _fmt(stray))
     cover = ''
     fl = _frame_list_rows(ctx)
     if fl is not None and ctx.get('shard') is not None and ctx.get('nshards'):
@@ -763,8 +1169,84 @@ def a1(path, **ctx):
         cover = '; every frame of the shard\'s %d cells listed once' % len(mine)
     if bad:
         return False, len(bad), _fmt(bad)
-    return True, len(rows), '%d frames (%d admitted); refusal reasons known; exclusions agree with core.exclusions%s' % (
+    return True, len(rows), '%d frames (%d admitted); refusal reasons known; exclusions agree with core.exclusions; targets and ' \
+        'controls counted = the rows of the forced table%s' % (
         len(rows), nadm, cover)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# photometry_hour_account (--epochs)
+# ---------------------------------------------------------------------------------------------------------------------
+
+@content_test('photometry_hour_account', 'H1_account')
+def h1(path, cells=(), stokes=(), epochs=(), frames_csv=None, nshards=None, **ctx):
+    """Every (cell, Stokes, night) of ``cells`` x ``stokes`` x ``epochs`` once, in a known state; every state but MISSING with
+    its gate or count, evidence and an existing source, a quoted unit record of the deep search in the status that state
+    means; and the tables in out/ as they are on disk: the MEASURED rows, with their numbers of targets and controls, are
+    exactly what the tables hold, no cell is in two of them, and each is a shard of the frame list (an old one left by a
+    run with more cells is not). A row that is MISSING passes: this tests the account, and the units hour.<cell> refuse."""
+    cols, rows = read_csv(path)
+    if tuple(cols) != HOUR_COLUMNS:
+        return False, None, 'columns %s' % cols
+    if not (cells and stokes and epochs):
+        return False, None, 'the unit gives no cells, Stokes or epochs: nothing to compare the account with'
+    want = sorted(tuple(c.split('_', 1)) + (e.split('_', 1)[1], S) for c in cells for e in epochs for S in stokes
+                  if e.split('_', 1)[0] == c.split('_', 1)[0])
+    keyed = [((r['lst'], r['band'], r['date'], r['stokes']), r) for r in rows]
+    have, bad = sorted(k for k, _ in keyed), []
+    if have != want:
+        bad.append('not every (cell, Stokes, night) once: missing %s, extra or repeated %s' % (
+            _fmt(['_'.join(k) for k in sorted(set(want) - set(have))]),
+            _fmt(['_'.join(k) for i, k in enumerate(have) if k not in want or have.index(k) != i])))
+    listed = {(r['lst'], r['band'], r['date'], r['stokes']) for r in (read_csv(frames_csv)[1] if frames_csv else ())}
+    said = {}
+    for k, r in keyed:
+        nm, st, src = '_'.join(k), r['state'], r['source']
+        if st not in HOUR_STATES:
+            bad.append('%s: state %r' % (nm, st))
+        if not r['evidence'] or (st != 'MISSING' and not src) or (st != 'MEASURED' and not r['gate']):
+            bad.append('%s: %s without gate, evidence or source' % (nm, st))
+        if src.startswith('/') and _exists_or_elsewhere(src) == 'missing':
+            bad.append('%s: its source %s does not exist' % (nm, src))
+        elif '/_records/search/' in src and st in HOUR_STATES and os.path.exists(src):
+            with open(src) as f:
+                got = json.load(f).get('status')
+            if got != {'NO-FRAME': 'no-input', 'CELL-REFUSED': 'refused'}.get(st, got):
+                bad.append('%s: %s, but the record it quotes is %s (%s)' % (nm, st, got, src))
+        if k not in listed and st == 'MEASURED':
+            bad.append('%s: MEASURED without a frame in the list' % nm)
+        said[k] = (r['n_targets'], r['n_controls']) if st == 'MEASURED' else None
+        if st != 'MEASURED' and (r['n_targets'], r['n_controls']) != ('0', '0'):
+            bad.append('%s: %s with counts %s, %s' % (nm, st, r['n_targets'], r['n_controls']))
+    in_list = sorted({k[:2] for k in listed})
+    owner = {c: i % int(nshards) for i, c in enumerate(in_list)} if nshards else {}
+    where, n_tab = {}, 0
+    for p in sorted(glob.glob(os.path.join(os.path.dirname(os.path.abspath(path)), 'out', '*.csv*'))):
+        m = re.match(r'^(forced|blank|frames)_(\d+)\.csv(?:\.gz)?$', os.path.basename(p))
+        if m and int(m.group(2)) not in owner.values():
+            bad.append('%s is of no shard of the frame list' % os.path.basename(p))
+        if m and m.group(1) == 'forced':
+            n_tab += 1
+            tab = _table(p)
+            ctl = tab.get('_ctl') or {}
+            for k, rr in (tab.get('_t4') or {}).items():
+                where.setdefault(k[:2], set()).add(os.path.basename(p))
+                n = (str(len(rr)), str(len(ctl.get(k, ((),))[0])))
+                if said.get(k) != n:
+                    bad.append('%s: %s targets and %s controls in %s, the account says %s' % (
+                        ('_'.join(k),) + n + (os.path.basename(p), said.get(k) or 'not measured')))
+                said.pop(k, None)
+    for c, ps in sorted(where.items()):
+        if len(ps) > 1:
+            bad.append('%s_%s is in %d tables: %s' % (c + (len(ps), ', '.join(sorted(ps)))))
+    gone = sorted('_'.join(k) for k, n in said.items() if n)
+    if gone:
+        bad.append('MEASURED, but in no table: %s' % _fmt(gone))
+    if bad:
+        return False, len(bad), _fmt(bad)
+    count = ', '.join('%d %s' % (sum(r['state'] == s for r in rows), s) for s in HOUR_STATES)
+    return True, len(rows), '%d (cell, Stokes, night), each once: %s; the measured ones are the rows of the %d tables, no cell in ' \
+        'two' % (len(rows), count, n_tab)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
