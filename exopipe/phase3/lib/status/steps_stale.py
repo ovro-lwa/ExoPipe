@@ -88,7 +88,7 @@ def record_staleness(rec, ex):
         why.append(cwhy)
     from exopipe.phase3.lib.search import attempts
     for o in rec.get('outputs') or ():
-        # (an image file of a deep attempt superseded twice is gone by rule when the attempt's PRUNED.json names it)
+        # (an image file of a deep attempt older than the rollback is gone by rule when the attempt's PRUNED.json names it)
         if not os.path.exists(o['path']) and not attempts.removed_by_rule(o['path']):
             why.append(f"output missing: {o['path']}")
             break

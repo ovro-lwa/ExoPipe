@@ -1898,6 +1898,9 @@ def stage_detect(u, item, ctx, f):
                                      for k in ('DEEP_ELEV_EPOCH', 'DEEP_ELEV_FLOOR_DEG')}
         u.meta['b02_conventions']['DEEP_ELEV_FUNCTION'] = env.get(_RR.ELEV_FUNCTION_ENV)   # provenance: the function the engine
         # judged with (always set: engine_env refuses without it); a unit recorded before 2026-12-19 has none = 'formula'
+        u.meta['b02_conventions']['DEEP_TABLE_CLAMP_MIN_DEG'] = c.catalog_conform.DEEP_TABLE_CLAMP_MIN_DEG   # provenance: a row
+        # the exact floor keeps below every band was judged by the 25-35 deg table (removal_rules.deep_table_key), down to this
+        # formula elevation; a unit without it judged such a row by the all-elevation table
 
 
 def _fit_frame(job):
@@ -2252,14 +2255,14 @@ def stage_publish(u, item, ctx, f, sides=()):
             if os.path.exists(os.path.join(att, n)):
                 _copy_into(os.path.join(att, n), os.path.join(dest + '.part', n), place_link=links and links.place)
                 done.append(n)
-        if links is not None:
+        if links is not None:                   # the files not staged, the record of the links, its content test before the publish
             links.place_not_staged()
-    except placement.PlacementRefusal as e:    # nothing published: the partial copy (this call's own directory) goes
+            ok, _n, why = AF.links_test(links.write(os.path.basename(dest)), base=f['carried']['base'], publishing=True)
+    except (placement.PlacementRefusal, OSError) as e:    # nothing published: the partial copy (this call's own directory) goes
         shutil.rmtree(dest + '.part', ignore_errors=True)
         raise placement.PlacementRefusal(f'{e} - the attempt is not published: {dest}.part (with {done or "nothing"} copied '
                                          f'before it) removed') from e
-    if links is not None:                       # the record of the linked files, and its content test before the publish
-        ok, _n, why = AF.links_test(links.write(os.path.basename(dest)), base=f['carried']['base'], publishing=True)
+    if links is not None:
         f['links'] = links.summary()
         if not ok:
             shutil.rmtree(dest + '.part', ignore_errors=True)
@@ -2437,7 +2440,6 @@ def after_detect(u, item, ctx, f, stages):
         reg = register_row(ctx['out'], item, f['att_tag'], dest=dest)
         u.meta.update(attempt=dest, register=reg)
         ctx.setdefault('published', {}).setdefault(item.cell, set()).add(item.stokes)
-        prune_superseded(u, item, ctx, f['label'], dest, reg)
     else:
         record_outputs(u, [(p, p, cls, tctx) for p, cls, tctx in outs] + [(p, p, cls, tctx) for p, cls, tctx, _ in sides],
                        verified)
@@ -2446,25 +2448,49 @@ def after_detect(u, item, ctx, f, stages):
     return f
 
 
-def prune_superseded(u, item, ctx, label, dest, reg):
-    """After an append has published ``dest`` and the register ``reg`` names it: the attempt before the rollback loses its image
-    files (attempt_files.prune; search_run.PRUNE_SUPERSEDED, PRUNE_HOLD_FILE). Only after an append whose every content test
-    passed, never in a rebase or a full search. What it did, or why not, is in the unit's record (meta.pruned) and printed; it
-    never fails the append."""
+def prune_superseded(u, item, ctx):
+    """After an append: every attempt of the chain older than the rollback loses its image files (attempt_files.prune;
+    search_run.PRUNE_SUPERSEDED, PRUNE_HOLD_FILE). ``u``: the append's unit, ENDED - its record is on disk before the first file
+    goes, so a run stopped during the removal leaves a done append, which its rerun lets stand, and the next append finishes
+    the removal. Only after an append that is done with every content test passed, never in a rebase or a full search. Under
+    the cell lock, taken anew: while another search of the cell holds it nothing is removed. What it did, or why not, is printed
+    and added to the unit's record (meta.pruned); it never fails the append."""
     c = _cfg()
-    if item.mode != 'incremental' or item.rebase is not None or not c.search_run.PRUNE_SUPERSEDED:
+    dest, reg = u.meta.get('attempt'), u.meta.get('register')
+    if not reg or item.mode != 'incremental' or item.rebase is not None or not c.search_run.PRUNE_SUPERSEDED:
         return
-    if u.failed_tests():
-        done = [dict(attempt=None, pruned=False, why='a content test of this append failed: nothing removed')]
-    else:
-        done = AF.prune(ctx['out'], reg, label, item.cell, item.stokes, os.path.basename(dest), item.lst,
-                        os.path.join(c.paths.OPS_ROOT, c.search_run.PRUNE_HOLD_FILE),
-                        lambda a: _nights(a, label, item.stokes), by=u.run.run_id)
-    u.meta['pruned'] = done
-    for r in done:
-        print(f'{item.name}: ' + (f'{r["attempt"]}, superseded twice: {r["files"]} image files in {r["folders"]} directories '
-                                  f'removed in {r["seconds"]} s' if r['pruned'] else
-                                  f'NOT PRUNED {r["attempt"] or ""}: {r["why"]}'), flush=True)
+    label = ctx['label']
+    try:
+        if u.status != 'done' or u.failed_tests():
+            done = [dict(attempt=None, pruned=False, why=f'this append ended {u.status}'
+                         + (', a content test failed' if u.failed_tests() else '') + ': nothing removed')]
+        else:
+            with cell_lock(ctx, item, wait=False) as held:
+                done = AF.prune(ctx['out'], reg, label, item.cell, item.stokes, os.path.basename(dest), item.lst,
+                                os.path.join(c.paths.OPS_ROOT, c.search_run.PRUNE_HOLD_FILE),
+                                lambda a: _nights(a, label, item.stokes), by=u.run.run_id) if held else \
+                    [dict(attempt=None, pruned=False, why='another search of the cell runs: left to the next append')]
+        u.meta['pruned'] = done
+        for r in done:
+            print(f'{item.name}: ' + (f'PRUNED {r["attempt"]}: {r["files"]} image files in {r["folders"]} directories '
+                                      f'removed in {r["seconds"]} s' if r['pruned'] else
+                                      f'NOT PRUNED {r["attempt"] or ""}: {r["why"]}'), flush=True)
+        if done:
+            _add_to_record(u, pruned=done)
+    except Exception as e:          # noqa: BLE001 - the append is published, registered and recorded: it stands
+        print(f'{item.name}: the removal of superseded image files, or its entry in the record, failed '
+              f'({type(e).__name__}: {e}); the append stands', flush=True)
+
+
+def _add_to_record(u, **meta):
+    """Add ``meta`` to the record on disk of the ended unit ``u``, which this run wrote: every other field as it is. Raises, the
+    record as it was, when the record there is not this run's or cannot be written."""
+    from exopipe.phase3.core import record
+    p = record.record_path(u.run.out_root, u.run.step, u.name)
+    rec = record.load_record(u.run.out_root, u.run.step, u.name)
+    if (rec or {}).get('run_id') != u.run.run_id:
+        raise RuntimeError(f'{p} is not the record this run wrote')
+    record.atomic_write_json(p, dict(rec, meta=dict(rec['meta'], **meta)), durable=True, place=False)
 
 
 def hygiene(ctx, cell):
@@ -2702,6 +2728,8 @@ def run_cell(run, ctx, cell_items, stages, roots_mode, report=None):
             print(f'REFUSED {it.name}: {u.reason}', flush=True)
         elif u.status in ('error', 'no-input'):
             print(f'{u.status.upper()} {it.name}: {u.reason[:300]}', flush=True)
+        if u.meta.get('register'):                 # published: the removal, after the unit's record is on disk
+            prune_superseded(u, it, ctx)
         _cell_end(it)
     return refused
 
@@ -3391,23 +3419,27 @@ def adopt_stage(args, run, out):
 
 
 @contextlib.contextmanager
-def cell_lock(ctx, item):
+def cell_lock(ctx, item, wait=True):
     """One search of a cell at a time on this work root: the flow cache of a cell is never dropped, counted or written while
     another search of the cell runs (p3s5_search_fleet.sh:94,169 wait for any run_deep_cell of the cell; p3s4_incremental_
     fleet.sh:58; dc7910b). An exclusive flock on <flow root>/.<cell>.search.lock, held for the whole unit; a second unit waits.
-    Plans (--dry-run) and read-only replays take no lock."""
+    Plans (--dry-run) and read-only replays take no lock. Yields True; with ``wait`` False, False (no lock held) when another
+    search holds it."""
     if ctx['dry_run'] or item.mode == 'replay':
-        yield
+        yield True
         return
     p = os.path.join(ctx['flow_root'], f'.{item.cell}.search.lock')
     with open(p, 'a') as fh:
         try:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            if not wait:
+                yield False
+                return
             print(f'{item.name}: another search of {item.cell} holds {p} - waiting for it to finish', flush=True)
             fcntl.flock(fh, fcntl.LOCK_EX)
         try:
-            yield
+            yield True
         finally:
             fcntl.flock(fh, fcntl.LOCK_UN)
 
