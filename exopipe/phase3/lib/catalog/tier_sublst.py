@@ -1637,34 +1637,58 @@ def st_tier_rules(ctx, s, plan):
     s.keep_stage_copy()
 
 
+PERTIE_CLAMP_ENV = 'EXOPIPE3_PERTIE_FALLBACK_CLAMP'
+
+
+def pertie_clamp_runner():
+    """Path of the window tie's fallback-bin clamp runner (self-contained: production's sublst_pertie.py in place, its
+    fallback_key clamped; clv15 fix_ledger AMEND-20261222-ELEVATION-CONVENTIONS-A4)."""
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wraps', 'sublst_pertie_fallback_clamp.py')
+
+
+def pertie_clamp_env(c):
+    """{env: '<min_deg>,<floor_deg>'} the clamp runner reads (catalog_sublst.PERTIE_FALLBACK_CLAMP_MIN_DEG, ELEV_FLOOR_DEG)."""
+    return {PERTIE_CLAMP_ENV: f'{float(c.PERTIE_FALLBACK_CLAMP_MIN_DEG)!r},{float(c.ELEV_FLOOR_DEG)!r}'}
+
+
 def _pertie(ctx, s, plan, rows, near_pulsars, what):
     U, c = ctx.U, ctx.c
-    script = ctx.opsc('sublst_pertie.py')
+    script, wrap = ctx.opsc('sublst_pertie.py'), pertie_clamp_runner()
     common = ['--lst', ctx.lst, '--out', ctx.pt, '--stack-root', ctx.stack_root, '--parents', ctx.parents]
     rows_a = [x for r in rows for x in ('--rows', r)] + (['--near-pulsars'] if near_pulsars else [])
     scr = ['--scratch', os.path.join(ctx.scratch, 'sublst_pertie_scratch')] if ctx.scratch else []
     m_args = ['measure'] + common + ['--shards', str(c.PERTIE_SHARDS)] + rows_a + scr
     f_args = ['frames'] + common + ['--workers', str(c.PERTIE_WORKERS), '--shards', str(c.PERTIE_SHARDS)] + rows_a + scr
-    plan.append(f'window tie measure: {ctx.py["default"]} {script} ' + ' '.join(m_args) + f'   (cwd {U}) >> catalogs.log')
-    plan.append(f'window tie frames:  {ctx.py["flow"]} {script} ' + ' '.join(f_args))
+    # the fallback tables' bin key stays on the formula elevation they were derived with; a key-less formula elevation in
+    # [PERTIE_FALLBACK_CLAMP_MIN_DEG, ELEV_FLOOR_DEG) takes the lowest bin, below it the runner refuses (AMEND-20261222-
+    # ELEVATION-CONVENTIONS-A4: the exact floor admits rows whose formula elevation is under 25 deg)
+    cl = pertie_clamp_env(c)
+    plan.append(f'window tie measure: {ctx.py["default"]} {wrap} {script} ' + ' '.join(m_args)
+                + f'   (cwd {U}; {PERTIE_CLAMP_ENV}={cl[PERTIE_CLAMP_ENV]}) >> catalogs.log')
+    plan.append(f'window tie frames:  {ctx.py["flow"]} {wrap} {script} ' + ' '.join(f_args))
     if ctx.dry:
         return
-    s.code(script)
+    s.code(wrap, script)
     s.inp(*[os.path.join(U, r) for r in rows])
     ctx.log.say(f'window tie ({what})')
     # production runs `python -u` (unbuffered); legacy.run takes no interpreter options - output order in the log is the same
-    res = call(ctx, s, script, m_args, 'default', env=ctx.env(), log=ctx.log.path, cwd=U)
+    res = call(ctx, s, wrap, [script] + m_args, 'default', env=ctx.env(**cl), log=ctx.log.path, cwd=U)
     need_ok(res, f'S-G11 window tie measure ({what})', r'REFUS|MEASURED|Error',
             say=lambda: ctx.log.say(f'REFUSING: window tie ({what}) failed - see catalogs.log'))
     ml = last_line(res.tail, 'MEASURED')
     ctx.log.say(ml[21:] if len(ml) > 21 else ml)
-    res = call(ctx, s, script, f_args, 'flow', env=ctx.env(), log=ctx.log.path, cwd=U)
+    clamped = [last_line(res.tail, '^PERTIE-CLAMP done')]
+    res = call(ctx, s, wrap, [script] + f_args, 'flow', env=ctx.env(**cl), log=ctx.log.path, cwd=U)
     need_ok(res, f'S-G11 few-frame stage ({what})', r'REFUS|FRAMES-DONE|Error',
             say=lambda: ctx.log.say(f'REFUSING: few-frame stage ({what}) failed - see catalogs.log'))
     fl = last_line(res.tail, 'FRAMES-DONE')
     ctx.log.say(fl[21:] if len(fl) > 21 else fl)
+    clamped.append(last_line(res.tail, '^PERTIE-CLAMP done'))
     s.u.note(ml)
     s.u.note(fl)
+    for ln in filter(None, clamped):
+        ctx.log.say(ln)
+        s.u.note(ln)
     s.out(os.path.join(ctx.pt, 'pertie_detections.csv'), 'window_tie', selected_dir=U, near_pulsars=near_pulsars)
 
 
@@ -3034,16 +3058,19 @@ def st_test(ctx, s, plan):
     t_args = ['test', U, '--pixels', str(c.PERTIE_TEST_PIXELS), '--lightcurves', str(c.PERTIE_TEST_LIGHTCURVES)]
     a_args = ['test', str(c.ASTROM_FRAME_TEST_SCREENS)]
     pd = os.path.join(ctx.pt, 'pertie_detections.csv')
-    plan.append(f'PERTIE-TEST: P3_TENMIN_PERTIE={pd} P3S2_ROOTS_CSV={ctx.roots_csv} {ctx.py["flow"]} {pert} ' + ' '.join(t_args))
+    wrap = pertie_clamp_runner()            # T2 re-derives the fallback key: the same clamp as measure (AMEND-...-A4)
+    plan.append(f'PERTIE-TEST: P3_TENMIN_PERTIE={pd} P3S2_ROOTS_CSV={ctx.roots_csv} {ctx.py["flow"]} {wrap} {pert} '
+                + ' '.join(t_args))
     plan.append(f'ASTROM-FRAME-TEST: {ctx.py["default"]} {af} ' + ' '.join(a_args))
     both = {'veto', 'noveto'} <= set(ctx.builds)       # one build: no per-detection record to copy (st_record)
     plan.append(f'copy the small products to {ctx.cmp_catalog}; pertie_detections.csv byte-identical there (S-G22)'
                 + ('' if both else '; no per-detection record (one build, --sublst-builds)'))
     if ctx.dry:
         return
-    s.code(pert, af)
+    s.code(wrap, pert, af)
     s.inp(pd)
-    res = call(ctx, s, pert, t_args, 'flow', env=ctx.chain_env(P3_TENMIN_PERTIE=pd, P3S2_ROOTS_CSV=ctx.roots_csv),
+    res = call(ctx, s, wrap, [pert] + t_args, 'flow',
+               env=ctx.chain_env(P3_TENMIN_PERTIE=pd, P3S2_ROOTS_CSV=ctx.roots_csv, **pertie_clamp_env(c)),
                log=ctx.chain_log, cwd=U)
     line = last_line(res.tail, r'^PERTIE-TEST')
     s.u.check('S-G21.PERTIE-TEST', res.ok, value=res.rc, detail=line, cls='window_tie', path=pd)
