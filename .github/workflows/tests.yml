@@ -142,6 +142,8 @@ jobs:
         run: python tests/test_snapshot_schedule.py && python tests/test_snapshot_cell.py
       - name: the hour's one email (Phase 2 report rebuilt, highlights block, table readers)
         run: python tests/test_email.py
+      - name: the floor record of the served 10-minute runs (the chain's floor stage records; per LST from a catalog directory or a night view, derived or 'unrecorded' with the reason; the cumulative's per-LST map from the versions the merge read; the reader's sha256 and LST entry)
+        run: python tests/test_floor_record.py
       - name: per-hour 10-minute search seed (size-rule record, table record, header gate)
         run: python tests/test_search_sublst_perhour_seed.py
       - name: per-hour 10-minute search rerun keeps the hour's own done units (data-free)

@@ -143,8 +143,9 @@ IN_PLACE = ('master_catalog.csv',)                    # rewritten in place by me
 # its stage copy of master_catalog.csv, <recdir>/stage_<name>/, in the deep chain's layout and vocabulary (deep_chain
 # write_stage_json; search/removal_rules ELEV_EPOCHS, ELEV_FUNCTIONS): the floor's elevation is the exact one
 # (window_exact_elevations: astropy AltAz) at the frame's own mid-time - a 10-minute frame is its window, (DATE-OBS +
-# DATE-END) / 2, the row of frame_times.csv whose date is <night>T<k>. The hour email reads it (lib/notify/sources.py
-# floored_as)
+# DATE-END) / 2, the row of frame_times.csv whose date is <night>T<k>. The served runs carry their own floor record derived
+# from these (lib/catalog/floor_record.py: the page placement and the cumulative build), which the hour email reads
+# (lib/notify/sources.py floored_as)
 FLOOR_STAGES = ('tier-rules', 'fitpos')
 FLOOR_ELEV_EPOCH = 'frame-mid'
 FLOOR_ELEV_FUNCTION = 'exact-altaz'

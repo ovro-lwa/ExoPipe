@@ -1850,6 +1850,85 @@ def test_a_dry_run_reports_an_hour_skipped_for_a_newer_index():
         w.close()
 
 
+def test_the_placed_run_carries_its_floor_record():
+    """Option (a) of FINDING-20261222-TENMIN-CHAIN-DOES-NOT-RECORD-FLOOR-ELEVATION-FUNCTION (lib/catalog/floor_record.py):
+    the place stage writes <P>/_records/floor.json before the placement, so the placed version carries it (the seal's
+    equals_page_run holds it): 06h, a view of the night pass - derived from the view root's record and the chain records
+    of its all-nights directory and its night; 07h, a view whose night's records (formula) disagree with the all-nights
+    directory's - 'unrecorded' with the reason, the hour still placed; 08h, an hour the index views as its all-nights
+    directory - derived from that directory's chain records. The served version's record is the one the reader reads."""
+    from exopipe.phase3.lib.catalog import delta_build as DB
+    from exopipe.phase3.lib.catalog import floor_record as FR
+    from exopipe.phase3.lib.catalog import tier_sublst as TSL
+    head = 'cand_id,lst,band,stokes,snr\n'
+
+    def chain(d, L, rows, fn=None):           # the 10-minute chain's own floor stage writer over the directory d
+        put(os.path.join(d, 'master_catalog.csv'), head + ''.join(rows))
+        ctx = types.SimpleNamespace(U=d, unit=f'{L}_B', recdir=os.path.join(d, '_records', 'catalog', f'{L}_B'), run=None)
+        for s in TSL.FLOOR_STAGES:
+            TSL.Stage(ctx, s, TSL.DryUnit()).keep_stage_copy()
+            if fn:
+                sj = os.path.join(ctx.recdir, f'stage_{s}', 'stage.json')
+                json.dump(dict(json.load(open(sj)), elev_function=fn), open(sj, 'w'))
+        return d
+    w = World('floor')
+    try:
+        with w.ctx(), stages():
+            FL = w.allnights('08h')
+            hours = {'06h': ('view', w.view(A_ITEM, '06h'), 's6', True), '07h': ('view', w.view(A_ITEM, '07h'), 's7', True),
+                     '08h': ('all-nights', FL, 's8', False)}
+            w.index(A_ITEM, hours, '2026-12-18T01:00:00Z')
+            chain(FL, '08h', ['c001,08h,Red,V,7.5\n'])
+            src = {}
+            for L in ('06h', '07h'):
+                A, N, V = w.allnights(L), os.path.join(w.W, 'nights', L), hours[L][1]
+                chain(A, L, [f'c001,{L},Red,V,7.5\n'])
+                chain(N, L, [f'c101,{L},Red,V,6.6\n', f'c100,{L},Blue,I,7.7\n'], fn='formula' if L == '07h' else None)
+                DB.merge(os.path.join(A, 'master_catalog.csv'), [os.path.join(N, 'master_catalog.csv')],
+                         os.path.join(V, 'master_catalog.csv'), 'detection table')
+                put(os.path.join(V, DB.ROOT_RECORD), json.dumps(dict(version=1, complete=True, lst=L, all_nights=A,
+                                                                     nights=[N])))
+                src[L] = (A, N)
+            stand_in = TS.stage_prep
+
+            def prep(c, run, done, lst):          # the stand-in prep, and the catalog prep reads copied into the run
+                stand_in(c, run, done, lst)
+                v = TS.night_view(c, lst)
+                shutil.copy2(os.path.join(v['root'] if v else TS.catalog_read(c, lst), 'master_catalog.csv'),
+                             os.path.join(TS.P_of(c, lst), 'master_catalog.csv'))
+            with patched((TS, 'stage_prep', prep)):
+                out, run, c = run_item(w, A_ITEM)
+            assert out == 'done' and placed(run) == ['06h', '07h', '08h'], (out, [(u.name, u.status, u.reason)
+                                                                                  for u in run.units])
+            recs = {}
+            for L in hours:
+                v = versions.served(os.path.join(w.TR, f'Run_SLST{L[:2]}B'))
+                fj = os.path.join(v.run, FR.FLOOR_JSON)
+                r = recs[L] = json.load(open(fj))
+                assert (r['kind'], r['lst'], r['master_catalog_sha256']) == \
+                    ('per-lst', L, FR.sha256_file(os.path.join(v.run, 'master_catalog.csv'))), r
+                mu = run.by(f'{L}:place')[0].meta['floor_record']
+                assert (mu['elev_function'], mu['source']) == (r['elev_function'], r['source']), (mu, r)
+                assert FR.read_served(v.run, L)[:2] == ((r['elev_epoch'], r['elev_function']) if r['reason'] is None
+                                                        else (None, None)), (L, FR.read_served(v.run, L))
+            r6, r7, r8 = (recs[L] for L in ('06h', '07h', '08h'))
+            assert (r6['elev_epoch'], r6['elev_function'], r6['reason'], r6['source'], r6['source_kind']) == \
+                ('frame-mid', 'exact-altaz', None, hours['06h'][1], 'night-view'), r6
+            A6, N6 = src['06h']
+            assert [e['path'] for e in r6['derived_from']] == [os.path.join(hours['06h'][1], DB.ROOT_RECORD)] + [
+                os.path.join(x, '_records', 'catalog', '06h_B', s, f) for x in (A6, N6)
+                for s, f in (('stage_fitpos', 'master_catalog.csv'), ('stage_tier-rules', 'stage.json'),
+                             ('stage_fitpos', 'stage.json'))], r6['derived_from']
+            assert (r7['elev_epoch'], r7['elev_function'], r7['source_kind']) == ('unrecorded', 'unrecorded', 'night-view') \
+                and r7['reason'] == ("the floor records of the view's inputs disagree: " + src['07h'][0]
+                                     + " records 'frame-mid', 'exact-altaz'; " + src['07h'][1]
+                                     + " records 'frame-mid', 'formula'"), r7
+            assert (r8['elev_epoch'], r8['elev_function'], r8['reason'], r8['source'], r8['source_kind']) == \
+                ('frame-mid', 'exact-altaz', None, FL, 'catalog-directory'), r8
+    finally:
+        w.close()
+
+
 def main():
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_') and callable(f)]
     bad = []

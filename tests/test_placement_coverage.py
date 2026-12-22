@@ -18,7 +18,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 P3 = 'exopipe/phase3/'
 MODULES = ['core/manifest.py', 'lib/calibrate/common.py', 'lib/calibrate/fluxscale.py', 'lib/catalog/conform_check.py',
            'lib/catalog/deep_chain.py', 'lib/catalog/deep_omission.py', 'lib/catalog/deep_ported.py', 'lib/catalog/delta_build.py',
-           'lib/catalog/grouping_stage.py', 'lib/catalog/incremental.py', 'lib/catalog/incremental_deep.py',
+           'lib/catalog/floor_record.py', 'lib/catalog/grouping_stage.py', 'lib/catalog/incremental.py',
+           'lib/catalog/incremental_deep.py',
            'lib/catalog/restore_wave.py',
            'lib/catalog/tier_sublst.py',
            # P2
