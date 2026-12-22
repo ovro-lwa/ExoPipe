@@ -75,8 +75,12 @@ def record_staleness(rec, ex):
     why = []
     if str(rec.get('commit') or '').endswith('-dirty'):
         why.append(f"written from a dirty tree ({rec.get('commit')})")
+    from exopipe.phase3.lib.search import attempts
     for p, fp in (rec.get('inputs') or {}).items():
-        if not R.same_fingerprint(fp, R.fingerprint(p)):
+        now = R.fingerprint(p)
+        # (an image file of a deep attempt older than the rollback - a frame the per-hour photometry measured - is gone by
+        # rule when the attempt's PRUNED.json names it; any other missing input, and one that is there and differs, is changed)
+        if not R.same_fingerprint(fp, now) and not (now.get('missing') and attempts.removed_by_rule(p)):
             why.append(f'input changed: {p}')
             break
     secs = rec.get('config_sections')
@@ -89,7 +93,6 @@ def record_staleness(rec, ex):
     ok, cwhy = R.code_current(rec)                         # the one code rule of --resume (core.record.code_current)
     if not ok:
         why.append(cwhy)
-    from exopipe.phase3.lib.search import attempts
     for o in rec.get('outputs') or ():
         # (an image file of a deep attempt older than the rollback is gone by rule when the attempt's PRUNED.json names it)
         if not os.path.exists(o['path']) and not attempts.removed_by_rule(o['path']):
