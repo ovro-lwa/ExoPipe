@@ -1369,6 +1369,14 @@ def test_tier_rule3_keep():
             r = kept_case(['V0', 'V3'], [])                        # listed twice in the kept record: fails
             assert r[0] is False and '1 listed twice in the kept record e.g. [\'V0\']' in r[2] and '0 in none' in r[2], r
             write_csv(f'{U}/{TS.RULE3_KEPT}', hdr + ['deep_search_gate', 'deep_omission'], held)
+            write_csv(f'{U}/{TS.RULE3_KEPT}', hdr + ['deep_search_gate', 'deep_omission'], held + [gone['V1']])
+            write_csv(f'{U}/master_catalog_deepsearch_refused.csv', hdr + ['deep_search_gate', 'deep_omission'], [gone['V2']])
+            r = kept_case(['V0', 'V1', 'V3'], [])                  # in one place, but of a cell the table does not keep: fails
+            assert r[0] is False and '1 not refused or not kept e.g. [\'V1\']' in r[2] and '0 in none of them, 0 in two or ' \
+                'more, 0 also in master_catalog_deepsearch_refused.csv, 0 listed twice' in r[2], r
+            write_csv(f'{U}/master_catalog_deepsearch_refused.csv', hdr + ['deep_search_gate', 'deep_omission'],
+                      list(gone.values()))
+            write_csv(f'{U}/{TS.RULE3_KEPT}', hdr + ['deep_search_gate', 'deep_omission'], held)
             r = kept_case(['V3'], [], ['V0'])                      # removed by tier rule 4 after tier rule 3: passes
             assert r[0] is True and '1 in master_catalog_fluxscale_refused.csv' in r[2] and 'not written' not in r[2], r
             r = kept_case(['V3'], ['V0'], ['V0'])                  # in two removal lists: fails
