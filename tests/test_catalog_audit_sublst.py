@@ -1243,7 +1243,8 @@ def test_a_commit_that_fails_inside_the_grouping_replacement():
 
 def test_the_copy_made_before_the_switch():
     """The copy of the served grouping: refused before anything is replaced when the disk has no room for it twice; one that was
-    altered is not put back, and the marker stays; whole again, it is."""
+    altered is not put back, and the marker stays; whole again, it is. A rehearsal that would put it back writes the served
+    grouping, so it needs the leave to write there as a commit does."""
     with World('copy') as w:
         assert w.audit(*NIGHT, '--until', 'compare')[0] == 0
         st0 = w.state()
@@ -1256,7 +1257,10 @@ def test_the_copy_made_before_the_switch():
         assert code == 2 and 'is not the served grouping: grouping_V/' in text and w.state() == st0, text
         with grouping_renames(w, 4, Stop('cut off')):
             assert w.audit(*NIGHT)[0] == 'cut off'
-        m = jload(os.path.join(w.g, GS.AUDIT_SWITCH))
+        m, st1 = jload(os.path.join(w.g, GS.AUDIT_SWITCH)), w.state()
+        with Patch((A._mods()[0], 'grouping_write_refusal', lambda p, cfg: 'no leave to write there.')):
+            code, text = w.audit(*NIGHT, '--until', 'compare')
+        assert code == 2 and f'has to put {w.g} back first: no leave to write there.' in text and w.state() == st1, text
         p = os.path.join(m['copy'], 'grouping_I', GS.DETECTIONS)
         b = open(p, 'rb').read()
         with open(p, 'ab') as f:

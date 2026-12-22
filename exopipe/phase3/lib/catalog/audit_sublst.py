@@ -1396,7 +1396,8 @@ class _Audit:
             for p in (self.gdir, self.nights_root):
                 why = IS.grouping_write_refusal(p, self.cfg)
                 if why:
-                    raise rec.Refusal(f'the audit\'s commit replaces {p}: {why} `--until compare` rehearses it without writing there')
+                    raise rec.Refusal(f'the audit\'s commit replaces {p}: {why} `--until compare` rehearses it without writing there'
+                                      if 'commit' in stages else f'a commit was cut off, and this command has to put {p} back first: {why}')
         if not self.plan_unit() or stages[-1] == 'plan':
             return None
         if self.committed():
