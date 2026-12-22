@@ -1321,10 +1321,10 @@ def test_older_files_are_reread_in_turn():
 
 def test_reread_shares_follow_the_night_and_window():
     """The re-read share of a frame is (its night's day number + its 10-minute window, the T00-T05 of its name) mod
-    VERIFY_REREAD_EVERY: the window frames of consecutive nights fill the shares evenly (a hash spread them unevenly); a frame's pbcorr partner and the stamps
-    compared with it (keyed by the frame tests.frame_path names for their row) have its share; a frame name without a
-    date falls back to a hash, fixed per name; every share lies in 0 .. every-1, so each frame is re-read within
-    ``every`` appends of the rotating share."""
+    VERIFY_REREAD_EVERY: the window frames of consecutive nights fill the shares evenly (a hash spread them unevenly);
+    a frame's pbcorr partner and the stamps compared with it (keyed by the frame tests.frame_path names for their row)
+    have its share; a frame name without a date falls back to a hash, fixed per name; every share lies in
+    0 .. every-1, so each frame is re-read within ``every`` appends of the rotating share."""
     import datetime
     for every in (8, 5, 3):
         counts = [0] * every
