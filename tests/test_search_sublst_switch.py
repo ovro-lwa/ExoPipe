@@ -45,6 +45,7 @@ from exopipe.phase3.core.record import Refusal                    # noqa: E402
 from exopipe.phase3.lib.search import sublst_switch as SW        # noqa: E402
 
 BAND = '27MHz'
+WRITER = f'sublst_switch_test_writer_{os.getpid()}'       # of this run: another run on the node is no writer here
 LSTS = ('19h', '23h')
 FINISHED = '2026-12-19T04:01:36Z'
 WINDOWS = {'19h': ['2025-05-02T00', '2025-05-02T01', '2025-05-03T00', '2025-05-03T01'],
@@ -127,7 +128,7 @@ class World:
             (s, 'SWITCH_CENSUS_ROOTS', ('{transients_root}', '{cat_parent}')),
             (s, 'SWITCH_LINK_FATES', ('{transients_root}/Run_SLST*', '{transients_root}/sublst_nights',
                                       '{cat_parent}/sublst_pages')),
-            (s, 'SWITCH_LEGACY_WRITERS', ('sublst_switch_test_writer_*.sh',)),
+            (s, 'SWITCH_LEGACY_WRITERS', (f'{WRITER}_*.sh',)),
             (s, 'SWITCH_MIN_FREE_TB', 0.0), (s, 'SWITCH_READERS', 2), (s, 'LEASE_ROOT', self.leases),
             (s, 'LEASE_HEARTBEAT_S', 1), (CFG, 'allow_key', None)]
         self.saved = []
@@ -797,7 +798,7 @@ def test_refusals():
         _unit_refused(SW.STAGE_APPLY, W.lus, plan, 'STOP file')
         _w(W.stop, 'stop')
         # a legacy writer running on this node
-        script = _w(os.path.join(W.d, 'sublst_switch_test_writer_1.sh'), 'sleep 30\n')
+        script = _w(os.path.join(W.d, f'{WRITER}_1.sh'), 'sleep 30\n')
         pr = subprocess.Popen(['bash', script])
         try:
             time.sleep(0.3)
