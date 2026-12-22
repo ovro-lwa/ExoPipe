@@ -440,7 +440,9 @@ def tier_rules(path, **ctx):
     (LST, band, night, Stokes) cell the deep search refused passes rule 3 only when the build's own deep-omission record
     (tenmin_removals.BuildOmission of the view's run: the decision table its deep_omission_summary.txt names, the copy
     deep_omission.csv with that sha256 and the pin ctx 'omission_sha256' when given) holds KEEP for the cell, every decision
-    row of it; OMIT, ABSENT, no row, or a record that is missing or does not match fail. Rule 4 is unchanged."""
+    row of it, judging the refusal the pin names (its gate among the row's gates, the row's tag at or after the pin's attempt
+    and within a day: lib/catalog/wraps/omission_keep.py); OMIT, ABSENT, no row, another gate or tag, or a record that is
+    missing or does not match fail. Rule 4 is unchanged."""
     vk = _view_kind(path, ctx)
     if vk is None:
         return False, None, f'not a view directory: {path}'
@@ -449,7 +451,8 @@ def tier_rules(path, **ctx):
         return True, None, 'n/a: tier rules 3 and 4 are tested on the sub-LST views (deep: catalog)'
     from exopipe.phase3.core import env
     env.legacy()
-    from phase3_tier_rules import deep_search_refused, flux_scale_failed     # clv15, in place
+    from phase3_tier_rules import deep_search_refused, deep_search_published, flux_scale_failed     # clv15, in place
+    from exopipe.phase3.lib.catalog.wraps import omission_keep as OK
     from exopipe.phase3.lib.serve import tenmin_removals as TR
     old = set(_S().SUBLST_SERVED_TEST_OLD_LSTS)
     mem = defaultdict(list)
@@ -470,11 +473,12 @@ def tier_rules(path, **ctx):
                 why = deep_search_refused(lst, night, r['band'], S_)
                 if why:                                    # rule 3: kept only by the deep omission's KEEP of the cell
                     om = om or TR.BuildOmission(U, ctx.get('omission_sha256'))
-                    cell = (lst, r['band'], night, S_)
-                    if om.keeps(cell):
+                    keep, note = om.keeps((lst, r['band'], night, S_), why,
+                                          OK.pin_attempt(deep_search_published(), lst, r['band'], S_))
+                    if keep:
                         why, nkeep = '', nkeep + 1
                     else:
-                        why = f'{why}; deep omission {om.problem or "verdict " + (om.verdict(cell) or "no row")}'
+                        why = f'{why}; {note}'
                 why = why or flux_scale_failed(lst, night, r['band'])
                 if why:
                     if lst in old:
@@ -1570,9 +1574,26 @@ def candidates_listing(run):
     return out
 
 
+SERVED_KEEP_RUNNER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'catalog', 'wraps',
+                                  'sublst_reserve_test_served_keep.py')
+
+
+def served_keep_env(path, pin=None):
+    """The KEEP wrap's env for the run ``path``: its own deep-omission record (tenmin_removals.BuildOmission: the copy
+    deep_omission.csv and its sha256, ``pin`` when given), or the problem that makes it unusable (every refusal stands)."""
+    from exopipe.phase3.lib.serve import tenmin_removals as TR
+    om = TR.BuildOmission(path, pin)
+    if om.problem is not None:
+        return {'EXOPIPE3_SERVED_KEEP_PROBLEM': om.problem}
+    return {'EXOPIPE3_SERVED_KEEP_TABLE': os.path.join(path, TR.OMISSION_TABLE), 'EXOPIPE3_SERVED_KEEP_SHA256': om.sha256}
+
+
 @content_test('sublst_cumulative')
 def served_tests_c_d(path, with_served_tests=True, **ctx):
-    """sublst_reserve_test_served.py (in place) on the run with a listing made in process: SERVED-TEST PASS."""
+    """sublst_reserve_test_served.py (in place) on the run with a listing made in process: SERVED-TEST PASS. It runs
+    through lib/catalog/wraps/sublst_reserve_test_served_keep.py: check C's tier rule 3 honors the deep omission's KEEP of
+    the run's own record, as tier_rules and the catalog's tier rule 3 do (review of PR 295, blocker 1); the rest is
+    production's."""
     if not with_served_tests:
         return True, None, 'n/a: tests (c)+(d) run on the swapped-in run (verify), as production (sublst_catalog_publish.sh:101-108)'
     from exopipe.phase3.lib.serve import scripts
@@ -1581,12 +1602,14 @@ def served_tests_c_d(path, with_served_tests=True, **ctx):
     try:
         with os.fdopen(fd, 'w') as f:
             f.write('\n'.join(candidates_listing(path)) + '\n')
-        res = scripts.run('sublst_served_test', [path, lst, '--old-lsts', ' '.join(S.SUBLST_SERVED_TEST_OLD_LSTS)],
-                          refusal_codes=(1, 2))
+        res = scripts.run_through(SERVED_KEEP_RUNNER, 'sublst_served_test',
+                                  [path, lst, '--old-lsts', ' '.join(S.SUBLST_SERVED_TEST_OLD_LSTS)],
+                                  env=served_keep_env(path, ctx.get('omission_sha256')), refusal_codes=(1, 2))
     finally:
         os.unlink(lst)
     line = next((l for l in res.tail.splitlines() if l.startswith('SERVED-TEST')), scripts.last_line(res.tail))
-    return res.rc == 0 and 'PASS' in line, res.rc, line
+    keep = next((l for l in res.tail.splitlines() if l.startswith('KEEP-WRAP: ') and 'lookups' in l), '')
+    return res.rc == 0 and 'PASS' in line, res.rc, line + (f' ({keep[len("KEEP-WRAP: "):]})' if keep else '')
 
 
 # =====================================================================================================================

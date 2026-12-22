@@ -64,7 +64,9 @@ class serve(_Section):
     # shift of the search peak exceeds half a beam): over the rows both sides left unmatched, a pair whose search positions
     # lie within this many pixels on the band's master grid (or whose served catalog position lies within the radius) is
     # the same detection, one to one, nearest first; the grid is the celestial WCS of this file under
-    # catalog_sublst.COADD_DIR (the LST's I master of the band)
+    # catalog_sublst.COADD_DIR (the LST's I master of the band). The pixel route admits a pair only within 2 radii of search
+    # separation and with consistent peak fluxes (tenmin_removals.PIXEL_CAP_RADII, FLUX_SIGMA, FLUX_FRACTION; the review of
+    # PR 295, 2026-12-22)
     SUBLST_REMOVALS_MATCH_PIXELS = 2.0
     SUBLST_REMOVALS_GRID_FILE = '{lst}_{band}/coadd_final/I_deep_Taper_R0_{band}.fits'
     # ---- run versions and the pointer (lib/serve/versions.py; plan/CUTOVER_REMAINING_20261124.md row 8, CUTOVER_READINESS.md:

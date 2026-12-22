@@ -57,7 +57,7 @@ Inputs:  search outputs paths.SUBLST_ROOT/search_<arm>/<LST>_*_[IV]/, the arm's 
          stacks SUBLST_ROOT/<LST>/, the cubes, the search state ops/sublst_search_state_<arm>/{done,claims,failed},
          data_decisions.csv (merge staleness gate, in place), the sub-LST bright-parent tables of the code tree.
 Outputs (product classes): master_catalog.csv (merged_record -> tier_rule_removals -> conformant_catalog -> fitted_catalog),
-         master_catalog_{deepsearch_refused,fluxscale_refused,elevation_floor,elevation_floor_fitted,ghost_removed}.csv
+         master_catalog_{deepsearch_refused,deepsearch_kept,fluxscale_refused,elevation_floor,elevation_floor_fitted,ghost_removed}.csv
          (tier_rule_removals), frame_times.csv
          (frame_table), selected_*.csv (selection), pertie/pertie_detections.csv (window_tie), pertie/conform_inputs/
          (csv_table: the tie tables conformance read + SHA256SUMS), table_filter.csv + table_inputs.csv + complete_parent/
@@ -1064,18 +1064,25 @@ def _read_catalog(U):
     return rows, (list(rows[0].keys()) if rows else ['cand_id'])
 
 
-def _write_rule(U, hdr, keep, gone, extra_col, removed_name):
+def _write_rule(U, hdr, keep, gone, extra_col, removed_name, also=None):
     """The heredocs' writes: csv.DictWriter, the kept rows to a temporary file, the removed rows, then the kept table placed
-    over master_catalog.csv (core/placement.atomic: the replaced table's group and ACL)."""
+    over master_catalog.csv (core/placement.atomic: the replaced table's group and ACL). ``extra_col``: a column name or a
+    tuple of them; ``also``: (name, columns, rows) of one more record beside it (tier rule 3's rows kept by the KEEP)."""
+    extra = [extra_col] if isinstance(extra_col, str) else list(extra_col)
     with _placement().atomic(f'{U}/master_catalog.csv') as tmp:
         with open(tmp, 'w', newline='') as f:
             w = csv.DictWriter(f, fieldnames=hdr)
             w.writeheader()
             w.writerows(keep)
         with open(f'{U}/{removed_name}', 'w', newline='') as f:
-            w = csv.DictWriter(f, fieldnames=hdr + [extra_col])
+            w = csv.DictWriter(f, fieldnames=hdr + extra)
             w.writeheader()
             w.writerows(gone)
+        if also is not None:
+            with open(f'{U}/{also[0]}', 'w', newline='') as f:
+                w = csv.DictWriter(f, fieldnames=hdr + list(also[1]))
+                w.writeheader()
+                w.writerows(also[2])
 
 
 def _imp(root, name):
@@ -1085,17 +1092,53 @@ def _imp(root, name):
     return importlib.import_module(name)
 
 
-def tier_rule3(U, clv):
-    """sublst_catalogs.sh:112-128 (PYR): rows of an (LST, night, band, Stokes) the deep search refused are removed."""
+RULE3_KEPT = 'master_catalog_deepsearch_kept.csv'      # tier rule 3's rows of refused cells the deep omission keeps
+
+
+def keep_table():
+    """Tier rule 3's deep-omission decision table: catalog_sublst.TIER_RULE3_KEEP_TABLE read and checked against
+    TIER_RULE3_KEEP_SHA256 (omission_keep.KeepTable; its ``problem`` names a mismatch or an unreadable table)."""
+    from exopipe.phase3.lib.catalog.wraps import omission_keep as OK
+    c = _cfg().catalog_sublst
+    return OK.KeepTable(c.TIER_RULE3_KEEP_TABLE, c.TIER_RULE3_KEEP_SHA256)
+
+
+def rule3(TR, kt, lst, night, band, stokes):
+    """Tier rule 3 of one detection: (gate, kept, note). gate '' = the deep search did not refuse the cell; else ``kept``
+    True when the deep omission's table ``kt`` keeps the refused cell (the pin's gate and attempt: omission_keep)."""
+    g = TR.deep_search_refused(lst, night, band, stokes)
+    if not g:
+        return '', False, ''
+    from exopipe.phase3.lib.catalog.wraps import omission_keep as OK
+    kept, note = kt.keeps((lst, band, night, stokes), g, OK.pin_attempt(TR.deep_search_published(), lst, band, stokes))
+    return g, kept, note
+
+
+def tier_rule3(U, clv, kt=None):
+    """sublst_catalogs.sh:112-128 (PYR): rows of an (LST, night, band, Stokes) the deep search refused are removed - unless
+    the deep omission KEEPS the cell (R-GREGG-20261024-DEEP-OMISSION-DESIGN-APPROVED-AND-10MIN-HOLD-RELEASED "pass both =
+    keep"; rule3, keep_table): those stay, each recorded in RULE3_KEPT; each removed row carries its gate and why the
+    omission did not keep it. A table that is unreadable or not the pinned one refuses (never a silent removal)."""
     TR = _imp(clv, 'phase3_tier_rules')
+    kt = kt or keep_table()
+    if kt.problem is not None:
+        refuse(f'tier rule 3: {kt.problem}')
     rows, hdr = _read_catalog(U)
-    keep, gone = [], []
+    keep, gone, kept = [], [], []
     for r in rows:
-        g = TR.deep_search_refused(r["lst"], r["date"][:10], r["band"], r["stokes"])
-        (gone if g else keep).append(dict(r, deep_search_gate=g) if g else r)
-    _write_rule(U, hdr, keep, gone, 'deep_search_gate', 'master_catalog_deepsearch_refused.csv')
-    return ("tier rule 3: %d of %d detections removed (deep search refused their night/band/Stokes; records %s)"
-            % (len(gone), len(rows), TR.DEEP_REFUSALS))
+        g, k, note = rule3(TR, kt, r["lst"], r["date"][:10], r["band"], r["stokes"])
+        if not g:
+            keep.append(r)
+        elif k:
+            keep.append(r)
+            kept.append(dict(r, deep_search_gate=g, deep_omission=note))
+        else:
+            gone.append(dict(r, deep_search_gate=g, deep_omission=note))
+    _write_rule(U, hdr, keep, gone, ('deep_search_gate', 'deep_omission'), 'master_catalog_deepsearch_refused.csv',
+                also=(RULE3_KEPT, ('deep_search_gate', 'deep_omission'), kept))
+    return ("tier rule 3: %d of %d detections removed (deep search refused their night/band/Stokes; records %s); %d of "
+            "refused cells kept by the deep omission's KEEP (table %s, sha256 %s)"
+            % (len(gone), len(rows), TR.DEEP_REFUSALS, len(kept), kt.path, str(kt.sha256)[:16]))
 
 
 def tier_rule4(U, clv):
@@ -1561,7 +1604,9 @@ def st_merge(ctx, s, plan):
 def st_tier_rules(ctx, s, plan):
     U, c = ctx.U, ctx.c
     plan.append(f'tier rule 3 (in process, as the heredoc): phase3_tier_rules.deep_search_refused of {ctx.clv}; pin '
-                f'{c.TIER_RULE3_PIN} md5 {c.TIER_RULE3_PIN_MD5} -> master_catalog_deepsearch_refused.csv')
+                f'{c.TIER_RULE3_PIN} md5 {c.TIER_RULE3_PIN_MD5} -> master_catalog_deepsearch_refused.csv; a refused cell '
+                f'the deep omission keeps stays ({c.TIER_RULE3_KEEP_TABLE} sha256 {c.TIER_RULE3_KEEP_SHA256[:16]}) -> '
+                f'{RULE3_KEPT}')
     plan.append(f'tier rule 4 (in process): phase3_tier_rules.flux_scale_failed (frozen records {c.COADD_RECORDS_FROZEN}) '
                 f'-> master_catalog_fluxscale_refused.csv')
     plan.append(f'elevation floor (in process): exact elevation at the window mid-time (window_exact_elevations; the window '
@@ -1569,7 +1614,7 @@ def st_tier_rules(ctx, s, plan):
     if ctx.dry:
         return
     env_leaks(INPROC_ENV)
-    s.inp(f'{U}/master_catalog.csv', c.TIER_RULE3_PIN, c.MEMBERSHIP_VETO_PIN)
+    s.inp(f'{U}/master_catalog.csv', c.TIER_RULE3_PIN, c.MEMBERSHIP_VETO_PIN, c.TIER_RULE3_KEEP_TABLE)
     s.code(os.path.join(ctx.clv, 'phase3_tier_rules.py'), ctx.opsc('gate_inputs.py'), ctx.opsc('sublst_frame_times.py'))
     for fn, root, name in ((tier_rule3, ctx.clv, 'tier rule 3 (deep-search refusals)'),
                            (tier_rule4, ctx.clv, 'tier rule 4 (failed flux scales)'),
@@ -1585,7 +1630,7 @@ def st_tier_rules(ctx, s, plan):
             refuse(f'{name} failed: {type(e).__name__}: {e}')
         ctx.log.say(line)
         s.u.note(line)
-    for name in ('master_catalog_deepsearch_refused.csv', 'master_catalog_fluxscale_refused.csv',
+    for name in ('master_catalog_deepsearch_refused.csv', RULE3_KEPT, 'master_catalog_fluxscale_refused.csv',
                  'master_catalog_elevation_floor.csv', 'master_catalog.csv'):
         s.out(f'{U}/{name}', 'tier_rule_removals')
     s.u.set_admitted(_admitted(U))

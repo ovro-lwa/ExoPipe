@@ -48,7 +48,7 @@ RUNNER = os.path.join(REPO, 'exopipe', 'phase3', 'lib', 'catalog', 'wraps', 'sub
 RAD = {'23MHz': 14.06, '32MHz': 10.6}
 R0, RE = 'R-TEST-PLAIN', 'R-TEST-ELEV'      # an unchecked ruling; a ruling checked by 'elevation'
 CHECKED = {RE: 'elevation'}
-MC_COLS = ['cand_id', 'lst', 'date', 'band', 'stokes', 'ra', 'dec', 'snr', 'peak_ra', 'peak_dec']
+MC_COLS = ['cand_id', 'lst', 'date', 'band', 'stokes', 'ra', 'dec', 'snr', 'peak_ra', 'peak_dec', 'peak_jy']
 A, B2, LOST, IK = ('V1_13h_2025-04-01T01_23MHz_0001', 'V1_13h_2025-04-01T01_23MHz_0002', 'V1_13h_2025-04-01T02_23MHz_0000',
                    'I1_13h_2025-04-01T01_23MHz_0003')
 
@@ -77,10 +77,11 @@ def write_csv(path, cols, rows, header=True):
             w.writerow([r.get(c, '') for c in cols] if isinstance(r, dict) else r)
 
 
-def mc_row(cid, ra, dec, snr='7.0'):
+def mc_row(cid, ra, dec, snr='7.0', peak=None):
+    """A master_catalog row: search position (ra, dec), catalog position 0.001 deg east, peak flux 0.1 x S/N Jy."""
     p = cid.split('_')
     return dict(cand_id=cid, lst=p[1], date=p[2], band=p[3], stokes=p[0][0], ra=ra + 0.001, dec=dec, snr=snr, peak_ra=ra,
-                peak_dec=dec)
+                peak_dec=dec, peak_jy=round(0.1 * float(snr), 6) if peak is None else peak)
 
 
 # the new search's horizon mask in the tests: every window frame's MJD-MID is T_HIGH unless FRAME_MJD names its image
@@ -116,7 +117,8 @@ def evidence(d, jobs='jobs', **k):
     """The Evidence of the world ``d``: its LST runs d/lst_<L>, its search jobs d/<jobs>/<L>_<band>_<S>, the test grid and
     frame headers (``k`` overrides)."""
     return TR.Evidence(lambda L: f'{d}/lst_{L}', lambda L, b, S_: f'{d}/{jobs}/{L}_{b}_{S_}',
-                       **dict(dict(grid=grid, frame_header=frame_header), **k))
+                       **dict(dict(grid=grid, frame_header=frame_header,
+                                   search_floor=lambda L, b, S_: (25.0, 'the test search record')), **k))
 
 
 def make_run(d, rows, sources, queues):
@@ -394,37 +396,73 @@ def test_reason_check():
 def test_second_pass():
     import numpy as np
     from astropy.io import fits
-    R32 = {'32MHz': 10.6}       # half a beam (arcmin); a test pixel is 15 arcmin, 2 pixels 30 arcmin
-    W1 = ('13h', '2025-04-01T01', '32MHz', 'V')
+    R32 = {'32MHz': 10.6}       # half a beam (arcmin), the pixel route's cap 2 radii = 21.2 arcmin; a test pixel is 0.25
+    W1 = ('13h', '2025-04-01T01', '32MHz', 'V')       # deg of RA or Dec: 15 arcmin in Dec, 7.5 arcmin of RA at Dec 60
 
-    def row(ra, dec, cra=None, cdec=None):
-        return W1 + (ra, dec, '7.0', ra if cra is None else cra, dec if cdec is None else cdec)
-    # the served catalog position (search separation 31 arcmin, 2.4 pixels): matched by it; 1.8 pixels (27 arcmin): by
-    # pixels; exactly 2 pixels: matched; 2.4 pixels (36 arcmin): not
-    served = {'S1': row(100.0, 30.0, 100.6, 30.0), 'S2': row(105.0, 30.0), 'S3': row(108.0, 30.0), 'S4': row(111.0, 30.0)}
-    new = {'N1': row(100.6, 30.0), 'N2': row(105.0, 30.45), 'N3': row(108.0, 30.5), 'N4': row(111.0, 30.6)}
+    def row(ra, dec, cra=None, cdec=None, snr='7.0', peak=0.7):
+        return W1 + (ra, dec, snr, ra if cra is None else cra, dec if cdec is None else cdec, peak)
+    # the served catalog position (search separation 31 arcmin, 2.4 pixels): matched by it; at Dec 60, 1.8 pixels of RA
+    # (13.5 arcmin) and exactly 2 pixels (15.0 arcmin), equal peaks: by pixels; 2.4 pixels (18 arcmin): not
+    served = {'S1': row(100.0, 30.0, 100.6, 30.0), 'S2': row(105.0, 60.0), 'S3': row(115.0, 60.0), 'S4': row(125.0, 60.0)}
+    new = {'N1': row(100.6, 30.0), 'N2': row(105.45, 60.0), 'N3': row(115.5, 60.0), 'N4': row(125.6, 60.0)}
     m = TR.match(served, new, R32, grid, 2.0)
-    assert m['map'] == {'N1': 'S1', 'N2': 'S2', 'N3': 'S3'} and not m['ambiguous'], m
+    assert m['map'] == {'N1': 'S1', 'N2': 'S2', 'N3': 'S3'} and not m['ambiguous'] and not m['refused_pixels'], m
     how = {(a, b): h for a, b, h in m['widened']}
-    assert how == {('S1', 'N1'): 'catalog position 0.00 arcmin', ('S2', 'N2'): '1.80 pixels',
-                   ('S3', 'N3'): '2.00 pixels'}, how
+    assert how == {('S1', 'N1'): 'catalog position 0.00 arcmin',
+                   ('S2', 'N2'): '1.80 pixels, 13.50 arcmin, peak 0.7 vs 0.7 Jy, 0.00 sigma apart (limit 3)',
+                   ('S3', 'N3'): '2.00 pixels, 15.00 arcmin, peak 0.7 vs 0.7 Jy, 0.00 sigma apart (limit 3)'}, how
     # without the grid, or at 0 pixels, only the catalog position widens; a row without a catalog position admits nothing
     assert TR.match(served, new, R32)['map'] == {'N1': 'S1'} == TR.match(served, new, R32, grid, 0.0)['map']
     nan = dict(served, S1=row(100.0, 30.0, float('nan'), float('nan')))
     assert 'N1' not in TR.match(nan, new, R32, grid, 2.0)['map']
-    # one to one, never a row the first pass took: N6 lies within 2 pixels of S5 (the first pass's match of N5) and of S6:
-    # it pairs with S6, unambiguously; S7, within 2 pixels of N5 only, stays unmatched (N5 is taken)
-    m = TR.match({'S5': row(114.0, 30.0), 'S6': row(114.0, 30.9), 'S7': row(114.0, 29.55)},
-                 {'N5': row(114.0, 30.0), 'N6': row(114.0, 30.45)}, R32, grid, 2.0)
+    # THE PIXEL ROUTE'S CAP AND FLUX (the review of PR 295): 1.8 pixels of Dec at Dec 30 is 27 arcmin, beyond 2 radii (21.2):
+    # not admitted, equal peaks or not; 1.8 pixels of RA at Dec 60 (13.5 arcmin) with the new peak 4.3 x the served
+    # (S/N 30 vs 7: 2.3 Jy apart, 3 sigma = 0.42 Jy): not admitted; a peak 0.1 Jy apart (0.66 sigma): admitted; no peak
+    # flux on either side: not admitted; S/N unknown: within 25% of the larger peak (0.7 vs 0.8: 12.5%) admitted, 0.7 vs
+    # 1.0 (30%) not
+    cases = {'cap': (row(130.0, 30.0), row(130.0, 30.45)), 'flux': (row(135.0, 60.0), row(135.45, 60.0, snr='30.0', peak=3.0)),
+             'near_flux': (row(140.0, 60.0), row(140.45, 60.0, peak=0.8)),
+             'nan_new': (row(145.0, 60.0), row(145.45, 60.0, peak=float('nan'))),
+             'no_peak': (row(150.0, 60.0)[:9], row(150.45, 60.0)),
+             'frac_ok': (row(155.0, 60.0, snr=''), row(155.45, 60.0, snr='', peak=0.8)),
+             'frac_bad': (row(160.0, 60.0, snr=''), row(160.45, 60.0, snr='', peak=1.0))}
+    m = TR.match({'S' + k: v[0] for k, v in cases.items()}, {'N' + k: v[1] for k, v in cases.items()}, R32, grid, 2.0)
+    assert m['map'] == {'Nnear_flux': 'Snear_flux', 'Nfrac_ok': 'Sfrac_ok'} and not m['ambiguous'], m
+    ref = {a: w for a, _b, w in m['refused_pixels']}
+    assert set(ref) == {'Scap', 'Sflux', 'Snan_new', 'Sno_peak', 'Sfrac_bad'}, ref
+    assert ref['Scap'] == '1.80 pixels; search positions 27.00 arcmin apart, beyond 2 radii (21.20 arcmin)', ref
+    assert ref['Sflux'].startswith('1.80 pixels; peak flux inconsistent: peak 0.7 vs 3 Jy, 16.') and \
+        'beyond' not in ref['Sflux'], ref
+    assert 'no peak flux to compare' in ref['Snan_new'] and 'no peak flux to compare' in ref['Sno_peak'], ref
+    assert '30.0% apart (no S/N; limit 25%)' in ref['Sfrac_bad'], ref
+    assert {(a, b): h for a, b, h in m['widened']}[('Snear_flux', 'Nnear_flux')].endswith('0.66 sigma apart (limit 3)'), m
+    # either side of the limits: 2.83 sigma admitted, 3.54 not (each error 0.1 Jy); 25% admitted, 26% not
+    assert TR.flux_consistent(row(0, 0, snr='10.0', peak=1.0), row(0, 0, snr='14.0', peak=1.4))[0] is True
+    assert TR.flux_consistent(row(0, 0, snr='10.0', peak=1.0), row(0, 0, snr='15.0', peak=1.5))[0] is False
+    ok3 = TR.flux_consistent(row(0, 0, snr='10.0', peak=1.0), row(0, 0, snr='10.0', peak=1.0))
+    assert ok3 == (True, 'peak 1 vs 1 Jy, 0.00 sigma apart (limit 3)'), ok3
+    assert TR.flux_consistent(row(0, 0, snr='', peak=0.75), row(0, 0, snr='', peak=1.0))[0] is True
+    assert TR.flux_consistent(row(0, 0, snr='', peak=0.74), row(0, 0, snr='', peak=1.0))[0] is False
+    assert TR.flux_consistent(row(0, 0, snr='0', peak=0.7), row(0, 0, snr='7', peak=0.7))[1].endswith('(no S/N; limit 25%)')
+    # the report names each pixel-route pair not admitted
+    lines = TR.describe_match(m)
+    assert any(x.startswith('  second pass NOT admitted: served Scap - new Ncap (1.80 pixels; search positions') for x in
+               lines), lines
+    # one to one, never a row the first pass took (Dec 60, 1.8 pixels of RA = 13.5 arcmin): N6 lies within 2 pixels of S5
+    # (the first pass's match of N5) and of S6: it pairs with S6, unambiguously; S7, within 2 pixels of N5 only, stays
+    # unmatched (N5 is taken)
+    m = TR.match({'S5': row(114.0, 60.0), 'S6': row(114.9, 60.0), 'S7': row(113.55, 60.0)},
+                 {'N5': row(114.0, 60.0), 'N6': row(114.45, 60.0)}, R32, grid, 2.0)
     assert m['map'] == {'N5': 'S5', 'N6': 'S6'} and not m['ambiguous'] \
         and [x[:2] for x in m['widened']] == [('S6', 'N6')], m
     # two new rows within 2 pixels of one served row, and one new row within 2 pixels of two served rows: AMBIGUOUS
-    m = TR.match({'S8': row(117.0, 30.0)}, {'N8a': row(117.0, 30.45), 'N8b': row(117.0, 29.55)}, R32, grid, 2.0)
+    m = TR.match({'S8': row(117.0, 60.0)}, {'N8a': row(117.45, 60.0), 'N8b': row(116.55, 60.0)}, R32, grid, 2.0)
     assert m['ambiguous'] == [('S8', ['N8a', 'N8b'])], m
-    m = TR.match({'S9a': row(120.0, 30.45), 'S9b': row(120.0, 29.55)}, {'N9': row(120.0, 30.0)}, R32, grid, 2.0)
+    m = TR.match({'S9a': row(120.45, 60.0), 'S9b': row(119.55, 60.0)}, {'N9': row(120.0, 60.0)}, R32, grid, 2.0)
     assert len(m['ambiguous']) == 1 and m['ambiguous'][0][1] == ['N9'], m
     # the gate (the configured pixels, the Evidence's grid): LOST re-detected 1.8 pixels away (27 arcmin, beyond the 14.06
-    # arcmin radius) is kept; two such re-detections refuse as ambiguous; at 0 pixels it is lost (refused)
+    # arcmin radius, within 2 radii = 28.12 arcmin) is kept; two such re-detections refuse as ambiguous; at 0 pixels it is
+    # lost (refused)
     d = fresh('second_gate')
     served_world(f'{d}/Run_SLSTB')
 
@@ -439,37 +477,233 @@ def test_second_pass():
     assert CFG.serve.SUBLST_REMOVALS_MATCH_PIXELS == 2.0 and 'SUBLST_REMOVALS_MATCH_PIXELS' in CFG.serve.PROTECTED_KEYS
     ok, lines = run_gate(d, (), moved('near', 20.45))
     assert ok[0] is True and '0 rows, 0 sources and 0 queue entries no longer served' in ok[1], ok
-    assert f'  second pass: served {LOST} = new V1_13h_2025-04-01T02_23MHz_0009 (1.80 pixels)' in lines, lines
+    assert f'  second pass: served {LOST} = new V1_13h_2025-04-01T02_23MHz_0009 (1.80 pixels, 27.00 arcmin, peak 0.7 vs ' \
+        f'0.7 Jy, 0.00 sigma apart (limit 3))' in lines, lines
     why, _ = run_gate(d, (), moved('two', 20.45, 19.55))
     assert 'ambiguously' in why and 'AMBIGUOUS: served ' + LOST in why, why
     with patch((CFG.serve, 'SUBLST_REMOVALS_MATCH_PIXELS', 0)):
         why, _ = run_gate(d, (), moved('near0', 20.45))
     assert 'without an approved entry' in why and LOST in why, why
-    # the record lookups admit as the match does: within the radius of the CATALOG position, or within 2 pixels
+    # the record lookups admit as the match does: within the radius of the CATALOG position, or within 2 pixels and 2
+    # radii (28.12 arcmin): X(5)'s record 2.0 pixels away is 30 arcmin away - not admitted
     e = fresh('second_records')
     X = lambda k: f'V1_13h_2025-04-01T{k:02d}_23MHz_0000'
     S = make_run(f'{e}/Run_SLSTB', [dict(mc_row(X(1), 100.0, 30.0), ra=100.6), mc_row(X(2), 105.0, 30.0),
-                                    mc_row(X(3), 108.0, 30.0), mc_row(X(4), 111.0, 30.0)], {}, {})
+                                    mc_row(X(3), 108.0, 30.0), mc_row(X(4), 111.0, 30.0), mc_row(X(5), 113.0, 30.0)], {}, {})
     N = make_run(f'{e}/new', [], {}, {})
     write_csv(f'{e}/lst_13h/master_catalog_elevation_floor_fitted.csv', MC_COLS + ['window_elevation_deg'],
               [dict(mc_row('V1_13h_2025-04-01T04_23MHz_0007', 111.0, 30.45), window_elevation_deg='24.9')])
     write_csv(f'{e}/jobs/13h_23MHz_V/v_deep_ledger.csv', ['date', 'ra', 'dec', 'snr', 'final', 'veto_reason'], [
         dict(date='2025-04-01T01', ra=100.6, dec=30.0, snr=7.0, final=0, veto_reason='row-line'),
         dict(date='2025-04-01T02', ra=105.0, dec=30.45, snr=7.0, final=0, veto_reason='row-line'),
-        dict(date='2025-04-01T03', ra=108.0, dec=30.6, snr=7.0, final=0, veto_reason='row-line')])
-    cr, lost = TR.catalog_rows(S), [X(k) for k in range(1, 5)]
+        dict(date='2025-04-01T03', ra=108.0, dec=30.6, snr=7.0, final=0, veto_reason='row-line'),
+        dict(date='2025-04-01T05', ra=113.0, dec=30.5, snr=7.0, final=0, veto_reason='row-line')])
+    cr, lost = TR.catalog_rows(S), [X(k) for k in range(1, 6)]
     why = TR.removal_reasons(lost, cr, N, RAD, evidence(e), served_run=S, pixels=2.0)
-    assert {k: why[X(k)][0] for k in range(1, 5)} == {1: 'row_line', 2: 'row_line', 3: 'not_redetected',
-                                                      4: 'elevation'}, why
+    assert {k: why[X(k)][0] for k in range(1, 6)} == {1: 'row_line', 2: 'row_line', 3: 'not_redetected',
+                                                      4: 'elevation', 5: 'not_redetected'}, why
     why = TR.removal_reasons(lost, cr, N, RAD, evidence(e), served_run=S)
-    assert {k: why[X(k)][0] for k in range(1, 5)} == {1: 'row_line', 2: 'not_redetected', 3: 'not_redetected',
-                                                      4: 'not_redetected'}, why
+    assert {k: why[X(k)][0] for k in range(1, 6)} == {1: 'row_line', 2: 'not_redetected', 3: 'not_redetected',
+                                                      4: 'not_redetected', 5: 'not_redetected'}, why
     # the master grid: the celestial WCS of a FITS header; a missing file REFUSES
     fits.PrimaryHDU(np.zeros((8, 8), np.float32), header=fits.Header(dict(FRAME_WCS, NAXIS1=8, NAXIS2=8))).writeto(
         f'{e}/grid.fits')
     (x, y), = TR.wcs_grid(f'{e}/grid.fits')([0.05], [0.03])
     assert abs(x - 5.0) < 1e-9 and abs(y - 3.0) < 1e-9, (x, y)
     assert 'is missing' in refuses(TR.wcs_grid, f'{e}/none.fits') and 'is missing' in refuses(TR._grid, '99h', '32MHz')
+
+
+# ---- 3d. the review of PR 295 (2026-12-22): its cases - the holes it found now refuse ----------------------------------
+ENV_R = 'R-GREGG-20261219-ENVELOPE-SIZE-CUT-BELOW-8SIGMA-AND-ON-STOKES-V-APPROVED'
+LED_COLS = ['date', 'ra', 'dec', 'snr', 'final', 'veto_reason', 'size_role', 'size_verdict']
+N42 = 'V1_13h_2025-04-01T02_23MHz_0042'
+SRCX = 'V/23MHz:JX'
+
+
+def led_row(veto, snr=7.0, final=0, role='', ra=110.0, dec=20.0):
+    return dict(date='2025-04-01T02', ra=ra, dec=dec, snr=snr, final=final, veto_reason=veto, size_role=role,
+                size_verdict=veto)
+
+
+def review_world(name, new_rows=(), ledger=(), x=(110.0, 20.0), in_a=False, new_src=None, extra=()):
+    """Served: A and LOST at ``x`` (S/N 7; in source JX, or with A in J0640+3000 when ``in_a``); new: A and ``new_rows``;
+    the search job's gate ledger of LOST's window ``ledger``."""
+    d = fresh('rev_' + name)
+    src = ({('source_catalogs_V', '23MHz', 'J0640+3000'): [A, LOST]} if in_a else
+           {('source_catalogs_V', '23MHz', 'J0640+3000'): [A], ('source_catalogs_V', '23MHz', 'JX'): [LOST]})
+    make_run(f'{d}/Run_SLSTB', [mc_row(A, 100.0, 30.0), mc_row(LOST, *x)] + list(extra), src, {})
+    N = make_run(f'{d}/new', [mc_row(A, 100.0, 30.0)] + list(new_rows),
+                 new_src if new_src is not None else {('source_catalogs_V', '23MHz', 'J0640+3000'): [A]}, {})
+    write_csv(f'{d}/jobs/13h_23MHz_V/v_deep_ledger.csv', LED_COLS, list(ledger))
+    return d, N
+
+
+def gate_checked(d, N, entries):
+    return run_gate(d, tuple(('SLSTB', k, r) for k, r in entries), N, checked=TR.reason_checked())
+
+
+def test_pixel_route_hides_nothing():
+    """The review's finding: LOST, lost to the local-S/N veto (unapproved), was absorbed by an UNRELATED new row of its
+    window 1.9 master-grid pixels away (28.5 arcmin, beyond 2 radii = 28.12 arcmin), S/N 30 against 7. Now the pair is not
+    admitted (cap and flux, each alone too), whether the new row is in its own source, in LOST's kept source, or in none."""
+    veto = [led_row('reject_local_snr', snr=5.1)]
+    for name, dec, snr, in_a, src, want in (
+            ('hide', 20.0 + 1.9 / GRID_PX, '30.0', False, {N42: 'J0720+2028'}, ('beyond 2 radii', 'peak flux inconsistent')),
+            ('hide2', 20.0 + 1.9 / GRID_PX, '30.0', True, {N42: 'J0640+3000'}, ('beyond 2 radii', 'peak flux inconsistent')),
+            ('hide3', 20.0 + 1.9 / GRID_PX, '30.0', True, {}, ('beyond 2 radii', 'peak flux inconsistent')),
+            ('cap_only', 20.0 + 1.9 / GRID_PX, '7.0', False, {}, ('beyond 2 radii',)),
+            ('flux_only', 20.0 + 1.8 / GRID_PX, '30.0', False, {}, ('peak flux inconsistent',))):
+        ns = {('source_catalogs_V', '23MHz', 'J0640+3000'): [A] + ([N42] if src.get(N42) == 'J0640+3000' else [])}
+        if src.get(N42) == 'J0720+2028':
+            ns[('source_catalogs_V', '23MHz', 'J0720+2028')] = [N42]
+        d, N = review_world(name, [mc_row(N42, 110.0, dec, snr=snr)], veto, in_a=in_a, new_src=ns)
+        out, _ = gate_checked(d, N, [])
+        assert isinstance(out, str) and 'without an approved entry' in out and LOST in out, (name, out)
+        lines = out.splitlines()        # a refusal carries the report
+        nadm = [x for x in lines if x.startswith(f'  second pass NOT admitted: served {LOST} - new {N42}')]
+        assert len(nadm) == 1 and all(w in nadm[0] for w in want) and \
+            all(w not in nadm[0] for w in {'beyond 2 radii', 'peak flux inconsistent'} - set(want)), (name, nadm)
+        assert any(x.startswith(f'  reason {LOST} (NOT APPROVED): measurement') for x in lines), (name, lines)
+    # the same row within the cap and of a consistent flux (1.8 pixels, 27 arcmin, S/N 7): kept, as before
+    d, N = review_world('kept', [mc_row(N42, 110.0, 20.0 + 1.8 / GRID_PX)], veto, in_a=True,
+                        new_src={('source_catalogs_V', '23MHz', 'J0640+3000'): [A, N42]})
+    out, lines = gate_checked(d, N, [])
+    assert out[0] is True and '0 rows, 0 sources' in out[1], out
+
+
+def test_equal_cand_id_ambiguity():
+    """The review's finding: equal cand_ids paired before any ambiguity count. Served LOST (_0000) and Y (_0001) 7 arcmin
+    apart; the new search numbers Y's re-detection _0000: AMBIGUOUS (the gate refuses), not LOST kept and Y lost. Two
+    neighbors within the radius that both keep their numbers are ambiguous too: a swap of the numbers looks the same."""
+    d = fresh('rev_eqid')
+    Y = 'V1_13h_2025-04-01T02_23MHz_0001'
+    S = make_run(f'{d}/Run_SLSTB', [mc_row(A, 100.0, 30.0), mc_row(LOST, 110.0, 20.0), mc_row(Y, 110.0, 20.0 + 7 / 60)],
+                 {('source_catalogs_V', '23MHz', 'J0640+3000'): [A, LOST, Y]}, {})
+    N = make_run(f'{d}/new', [mc_row(A, 100.0, 30.0), mc_row(LOST, 110.0, 20.0 + 7 / 60)],
+                 {('source_catalogs_V', '23MHz', 'J0640+3000'): [A, LOST]}, {})
+    m = TR.match(TR.catalog_rows(S), TR.catalog_rows(N), RAD)
+    assert m['ambiguous'] == [(LOST, [LOST])] and m['map'][A] == A, m
+    out, _ = run_gate(d, (), N)
+    assert 'ambiguously' in out and 'AMBIGUOUS: served ' + LOST in out, out
+    for name, rows in (('swap', [mc_row(LOST, 110.0, 20.0 + 7 / 60), mc_row(Y, 110.0, 20.0)]),
+                       ('both', [mc_row(LOST, 110.0, 20.0), mc_row(Y, 110.0, 20.0 + 7 / 60)])):
+        N2 = make_run(f'{d}/{name}', [mc_row(A, 100.0, 30.0)] + rows, {}, {})
+        m = TR.match(TR.catalog_rows(S), TR.catalog_rows(N2), RAD)
+        assert sorted(a for a, _ in m['ambiguous']) == [LOST, Y], (name, m)
+    # one side only: a new row (a new number) within the radius of served LOST, which keeps its number (another new row
+    # could be LOST's re-detection); served LOST alone vs new LOST and Y - each side counts
+    N4 = make_run(f'{d}/one_new', [mc_row(A, 100.0, 30.0), mc_row(LOST, 110.0, 20.0), mc_row(Y, 110.0, 20.0 + 7 / 60)], {}, {})
+    S4 = make_run(f'{d}/one_srv', [mc_row(A, 100.0, 30.0), mc_row(LOST, 110.0, 20.0)], {}, {})
+    m = TR.match(TR.catalog_rows(S4), TR.catalog_rows(N4), RAD)
+    assert m['ambiguous'] == [(LOST, [LOST, Y])], m
+    # a neighbor beyond the radius: no ambiguity
+    N3 = make_run(f'{d}/far', [mc_row(A, 100.0, 30.0), mc_row(LOST, 110.0, 20.0), mc_row(Y, 110.0, 20.0 + 20 / 60)], {}, {})
+    S3 = make_run(f'{d}/sfar', [mc_row(A, 100.0, 30.0), mc_row(LOST, 110.0, 20.0), mc_row(Y, 110.0, 20.0 + 20 / 60)], {}, {})
+    m = TR.match(TR.catalog_rows(S3), TR.catalog_rows(N3), RAD)
+    assert not m['ambiguous'] and m['map'] == {A: A, LOST: LOST, Y: Y}, m
+
+
+def test_row_only_wrong_reason_refuses():
+    """The review's case: the source kept (A stays), its member LOST lost to the local-S/N veto and listed under the
+    ENVELOPE ruling: the row check alone must refuse (the source check does not apply: the source is not lost)."""
+    d, N = review_world('rowonly', ledger=[led_row('reject_local_snr', snr=5.1)], in_a=True)
+    out, _ = gate_checked(d, N, [(LOST, ENV_R)])
+    assert isinstance(out, str) and f"approval {LOST} ({ENV_R}) REASON NOT 'envelope'" in out and 'measurement' in out, out
+
+
+def test_source_approval_with_member_still_served_refuses():
+    """The review's case: served JX = {LOST, Z}; in the new version LOST is lost to the envelope veto and Z is still in the
+    catalog under another source: JX's loss is the regrouping, not the rule - REASON NOT ('members still in the catalog')."""
+    Z = 'V1_13h_2025-04-01T03_23MHz_0000'
+    d = fresh('rev_still')
+    make_run(f'{d}/Run_SLSTB', [mc_row(A, 100.0, 30.0), mc_row(LOST, 110.0, 20.0), mc_row(Z, 112.0, 21.0)],
+             {('source_catalogs_V', '23MHz', 'J0640+3000'): [A], ('source_catalogs_V', '23MHz', 'JX'): [LOST, Z]}, {})
+    N = make_run(f'{d}/new', [mc_row(A, 100.0, 30.0), mc_row(Z, 112.0, 21.0)],
+                 {('source_catalogs_V', '23MHz', 'J0640+3000'): [A], ('source_catalogs_V', '23MHz', 'J0730+2100'): [Z]}, {})
+    write_csv(f'{d}/jobs/13h_23MHz_V/v_deep_ledger.csv', LED_COLS, [led_row('gaussfit-size', role='gate:envelope')])
+    out, _ = gate_checked(d, N, [(LOST, ENV_R), (SRCX, ENV_R)])
+    assert isinstance(out, str) and f"approval {SRCX} ({ENV_R}) REASON NOT 'envelope'" in out \
+        and f'members still in the catalog: {Z}' in out, out
+    # the control: Z lost too, by the envelope veto as well, both listed: passes
+    N2 = make_run(f'{d}/new2', [mc_row(A, 100.0, 30.0)], {('source_catalogs_V', '23MHz', 'J0640+3000'): [A]}, {})
+    write_csv(f'{d}/jobs/13h_23MHz_V/v_deep_ledger.csv', LED_COLS, [
+        led_row('gaussfit-size', role='gate:envelope'),
+        dict(led_row('gaussfit-size', role='gate:envelope', ra=112.0, dec=21.0), date='2025-04-01T03')])
+    out, _ = gate_checked(d, N2, [(LOST, ENV_R), (Z, ENV_R), (SRCX, ENV_R)])
+    assert out[0] is True, out
+
+
+def test_gate_boundaries():
+    """Through gate(): the match radius (23 MHz, 14.06 arcmin) at Dec 70, where an RA offset beyond the radius is more than 2
+    pixels (the pixel route cannot take it): 13.9 arcmin kept, 14.3 arcmin lost; the 2-pixel tolerance at Dec 60 (a pixel
+    of RA 7.5 arcmin, within 2 radii): 2.0 pixels kept, 2.5 pixels lost; and the record lookups' 2 pixels: an envelope
+    gate-ledger row 2.0 pixels from LOST makes it an 'envelope' removal, 2.5 pixels away it is 'not_redetected' (REASON NOT
+    under the envelope ruling)."""
+    import math
+    ra_for = lambda arcmin, dec: 110.0 + arcmin / 60.0 / math.cos(math.radians(dec))
+    for name, dec, off, kept in (('r_in', 70.0, 13.9, True), ('r_out', 70.0, 14.3, False),
+                                 ('p_in', 60.0, None, True), ('p_out', 60.0, None, False)):
+        ra = ra_for(off, dec) if off is not None else 110.0 + (2.0 if kept else 2.5) / GRID_PX
+        d, N = review_world(name, [mc_row(N42, ra, dec)], x=(110.0, dec), in_a=True,
+                            new_src={('source_catalogs_V', '23MHz', 'J0640+3000'): [A, N42]})
+        out, lines = gate_checked(d, N, [])
+        if kept:
+            assert out[0] is True and '0 rows, 0 sources' in out[1], (name, out)
+        else:
+            assert isinstance(out, str) and 'without an approved entry' in out and LOST in out, (name, out)
+    for name, px, want in (('l_in', 2.0, True), ('l_out', 2.5, False)):
+        d, N = review_world(name, x=(110.0, 60.0),
+                            ledger=[led_row('gaussfit-size', role='gate:envelope', ra=110.0 + px / GRID_PX, dec=60.0)])
+        out, lines = gate_checked(d, N, [(LOST, ENV_R), (SRCX, ENV_R)])
+        if want:
+            assert out[0] is True, (name, out)
+        else:
+            assert isinstance(out, str) and f"approval {LOST} ({ENV_R}) REASON NOT 'envelope'" in out \
+                and 'not_redetected' in out, (name, out)
+
+
+def test_ledger_tie_refuses():
+    """Two gate-ledger rows tie as LOST's record (same position, same S/N) and give different reasons: REFUSED (a tie never
+    picks the reason); tied rows that agree: their reason."""
+    d, N = review_world('tie', ledger=[led_row('row-line'), led_row('gaussfit-size', role='gate:envelope')])
+    S = f'{d}/Run_SLSTB'
+    why = refuses(TR.removal_reasons, [LOST], TR.catalog_rows(S), N, RAD, evidence(d), served_run=S)
+    assert why and 'tie as the record' in why and 'row_line' in why and 'envelope' in why, why
+    out, _ = gate_checked(d, N, [])
+    assert isinstance(out, str) and 'tie as the record' in out, out
+    d, N = review_world('tie_same', ledger=[led_row('row-line'), led_row('row-line')])
+    S = f'{d}/Run_SLSTB'
+    assert TR.removal_reasons([LOST], TR.catalog_rows(S), N, RAD, evidence(d), served_run=S)[LOST][0] == 'row_line'
+    # not a tie: the closer S/N decides, then the nearer position
+    d, N = review_world('tie_no', ledger=[led_row('row-line', snr=7.2), led_row('gaussfit-size', role='gate:envelope',
+                                                                              snr=7.1, dec=20.05)])
+    S = f'{d}/Run_SLSTB'
+    assert TR.removal_reasons([LOST], TR.catalog_rows(S), N, RAD, evidence(d), served_run=S)[LOST][0] == 'envelope'
+
+
+def test_search_floor():
+    """The horizon mask's reason is judged by the floor the search ran with (its record's P3_TENMIN_MIN_ELEVATION): a
+    search masked at another floor than catalog_sublst.ELEV_FLOOR_DEG REFUSES; _search_floor reads the record, or the
+    configured search floor when the job has none; an unreadable record REFUSES."""
+    d, N = review_world('floor', ledger=[led_row('reject_local_snr', snr=5.1)])
+    S = f'{d}/Run_SLSTB'
+    why = refuses(TR.removal_reasons, [LOST], TR.catalog_rows(S), N, RAD,
+                  evidence(d, search_floor=lambda L, b, S_: (20.0, 'rec.json P3_TENMIN_MIN_ELEVATION')), served_run=S)
+    assert why and 'masked the horizon below 20 deg (rec.json P3_TENMIN_MIN_ELEVATION), not the floor 25 deg' in why, why
+    assert TR.removal_reasons([LOST], TR.catalog_rows(S), N, RAD, evidence(d), served_run=S)[LOST][0] == 'measurement'
+    e = fresh('floor_rec')
+    arm = CFG.catalog_sublst.ARM
+    with patch((CFG.paths, 'SUBLST_ROOT', e)):
+        assert TR._search_floor('13h', '23MHz', 'V') == (float(CFG.search_sublst.MIN_ELEVATION_DEG),
+                                                         'search_sublst.MIN_ELEVATION_DEG (no search record)')
+        p = f'{e}/_records/search/sublst-{arm}_13h_23MHz_V.json'
+        write(p, json.dumps({'meta': {'engine': {'env': {'P3_TENMIN_MIN_ELEVATION': '25.0'}}}}))
+        assert TR._search_floor('13h', '23MHz', 'V') == (25.0, f'{p} P3_TENMIN_MIN_ELEVATION')
+        write(p, json.dumps({'meta': {'engine': {'env': {}}}}))
+        assert 'gives no elevation floor' in refuses(TR._search_floor, '13h', '23MHz', 'V')
+        write(p, '{not json')
+        assert 'gives no elevation floor' in refuses(TR._search_floor, '13h', '23MHz', 'V')
+    assert CFG.search_sublst.MIN_ELEVATION_DEG == CFG.catalog_sublst.ELEV_FLOOR_DEG == 25.0
 
 
 # ---- 3c. the new search's horizon mask as the reason (the refactor chat 2026-12-22) ------------------------------------
@@ -538,8 +772,9 @@ def test_mask_elevation():
     # the floor's edge: a row AT the floor is not hidden
     c0 = below[0]
     el0 = rec.mask_elevation(cr[c0])[0]
-    assert TR.removal_reasons([c0], cr, N, RAD, ev, served_run=S, floor=el0)[c0][0] == 'row_line'
-    assert TR.removal_reasons([c0], cr, N, RAD, ev, served_run=S, floor=el0 + 1e-9)[c0][0] == 'elevation'
+    at = lambda f: evidence(d, frame_header=lambda image: hdr, search_floor=lambda L, b, S_: (f, 'the test record'))
+    assert TR.removal_reasons([c0], cr, N, RAD, at(el0), served_run=S, floor=el0)[c0][0] == 'row_line'
+    assert TR.removal_reasons([c0], cr, N, RAD, at(el0 + 1e-9), served_run=S, floor=el0 + 1e-9)[c0][0] == 'elevation'
     # before every other record: a hidden row never reached the catalog stages, so a deep-omission drop, a conformance
     # rejection or a search-tier refusal of its window does not take it - each record also placed at a row above the
     # floor, which it does take (the record is live)
@@ -658,9 +893,17 @@ def test_switch():
 TENMIN_FILES = {'approvals/tenmin_envelope_20261219.csv': ('envelope', 1230, 61),
                 'approvals/tenmin_search_tier_20261219.csv': ('search_tier', 92, 23),
                 'approvals/tenmin_row_line_20261219.csv': ('row_line', 52, 10),
-                'approvals/tenmin_elevation_exact_20261219.csv': ('elevation', 339, 142)}
+                'approvals/tenmin_elevation_exact_20261219.csv': ('elevation', 290, 117)}
 NOT_REDETECTED = ('V1_15h_2025-05-01T02_18MHz_0019', 'V1_19h_2025-05-05T05_36MHz_0011', 'V1_23h_2025-09-01T00_73MHz_0041')
-MASKED = ('V1_14h_2025-05-07T01_32MHz_0040', 'V1_19h_2025-04-14T00_41MHz_0000')   # hidden by the new search's mask
+MASKED = ('V1_14h_2025-05-07T01_32MHz_0040', 'I1_15h_2025-05-08T05_Green_3782',   # hidden by the new search's mask
+          'I1_18h_2025-04-10T05_Green_2312')
+# not covered by the elevation ruling as Gregg approved it (review of PR 295, process finding 5): held for Gregg - rows at
+# 19h (the RESULT never read 19h; two of them hidden by the mask), rows below 25 deg only at the peak position, their
+# source keys and the 4 keys not among the RESULT's sources
+F5_HELD = ('V1_19h_2025-04-14T00_41MHz_0000', 'I1_21h_2025-08-27T04_Red_6760', 'I1_19h_2025-05-01T01_46MHz_0012',
+           'I1_19h_2025-05-01T01_41MHz_0021', 'I1_00h_2025-09-02T04_36MHz_0568', 'I1_00h_2025-09-03T04_Red_2172',
+           'I/27MHz:J0152+4351', 'I/36MHz:J0655+6938', 'I/23MHz:J1202-1021', 'I/36MHz:J1218-0705',
+           'I_multi/36MHz:J1218-0705', 'I/Red:J1143-0022', 'I_multi/Red:J1143-0022')
 HELD = ('V1_15h_2025-04-21T02_59MHz_0042', 'V/59MHz:J2054+3339')    # decision 3's WAIT: J2054+3339 (24.99 deg)
 UNAPPROVED_MEASUREMENT = ('V/23MHz:J1516+0702', 'V/23MHz:J0219+6541', 'V/32MHz:J2004+3552', 'V/32MHz:J0900+4638',
                           'V1_14h_2025-04-09T03_32MHz_0009', 'V1_14h_2025-05-06T00_32MHz_0036',
@@ -684,8 +927,8 @@ def test_committed():
     # APPROVED decision 3): no file, no entry, no ruling checked by 'measurement'
     every = {e[1] for rel in files if rel.startswith('approvals/tenmin_') for e in SR.file_entries(((rel, files[rel]),))}
     assert not any('measurement' in rel for rel in files) and 'measurement' not in chk.values(), (files, chk)
-    assert not (set(HELD) | set(UNAPPROVED_MEASUREMENT) | set(NOT_REDETECTED)) & every, \
-        set(HELD + UNAPPROVED_MEASUREMENT + NOT_REDETECTED) & every
+    assert not (set(HELD) | set(UNAPPROVED_MEASUREMENT) | set(NOT_REDETECTED) | set(F5_HELD)) & every, \
+        set(HELD + UNAPPROVED_MEASUREMENT + NOT_REDETECTED + F5_HELD) & every
     # the rows the new search's own horizon mask hid are elevation rows (2026-12-22, the refactor chat's check)
     elev = {e[1] for e in SR.file_entries((('approvals/tenmin_elevation_exact_20261219.csv',
                                             files['approvals/tenmin_elevation_exact_20261219.csv']),))}
@@ -700,16 +943,18 @@ def test_committed():
 
 
 # ---- 7. the deep-omission record, tier_rules under it, the gate's approvals by rule -----------------------------------
-OM_COLS = ['lst', 'band', 'night', 'stokes', 'gates', 'verdict', 'reason']
+OM_COLS = ['lst', 'band', 'night', 'stokes', 'gates', 'deep_attempt', 'verdict', 'reason']
+PIN_ATTEMPT, TABLE_TAG = '20261201T000000', '20261201T020000'     # the pin's attempt; the table's tag 2 h later (in order)
 DROP_COLS = ['kind', 'lst', 'stokes', 'view', 'source_id', 'band', 'cand_id', 'night', 'why', 'detail']
 
 
 def omission_record(B, cells, dropped=(), table=None, summary=None):
-    """B's deep-omission record: the decision table ``cells`` [(lst, band, night, stokes, verdict)] written outside B
-    (``table``) and copied into B, the summary naming it, B/deep_omission_dropped.csv of ``dropped`` (dicts). Returns the
-    table's path."""
+    """B's deep-omission record: the decision table ``cells`` [(lst, band, night, stokes, verdict[, gates[, deep_attempt]])]
+    (gates 'searchtier' and tag TABLE_TAG unless given) written outside B (``table``) and copied into B, the summary naming
+    it, B/deep_omission_dropped.csv of ``dropped`` (dicts). Returns the table's path."""
     table = table or os.path.join(os.path.dirname(B), 'decisions', f'deep_omission_{os.path.basename(B)}.csv')
-    rows = [dict(lst=l, band=b, night=n, stokes=S_, gates='searchtier', verdict=v, reason='test') for l, b, n, S_, v in cells]
+    rows = [dict(lst=c[0], band=c[1], night=c[2], stokes=c[3], verdict=c[4], gates=c[5] if len(c) > 5 else 'searchtier',
+                 deep_attempt=c[6] if len(c) > 6 else TABLE_TAG, reason='test') for c in cells]
     write_csv(table, OM_COLS, rows)
     shutil.copyfile(table, os.path.join(B, TR.OMISSION_TABLE))
     write(os.path.join(B, TR.OMISSION_SUMMARY), summary if summary is not None else
@@ -745,9 +990,13 @@ def test_omission_record():
     om = TR.BuildOmission(B)
     assert om.problem is None and om.path == table and len(om.sha256) == 64, om.problem
     K = lambda b: ('13h', b, '2025-04-01', 'V')
+    keeps = lambda o, c, gate='searchtier', attempt=PIN_ATTEMPT: o.keeps(c, gate, attempt)[0]
     # KEEP only when every decision row of the cell is KEEP
-    assert om.keeps(K('23MHz')) and om.keeps(K('41MHz')) and not om.keeps(K('27MHz')) and not om.keeps(K('32MHz')) \
-        and not om.keeps(K('36MHz')) and not om.keeps(K('46MHz')) and not om.keeps(('13h', '23MHz', '2025-04-01', 'I'))
+    assert keeps(om, K('23MHz')) and keeps(om, K('41MHz')) and not keeps(om, K('27MHz')) and not keeps(om, K('32MHz')) \
+        and not keeps(om, K('36MHz')) and not keeps(om, K('46MHz')) and not keeps(om, ('13h', '23MHz', '2025-04-01', 'I'))
+    # ... of the pin's refusal: its gate judged, the table's tag at or after the pin's attempt and within 24 h
+    assert not keeps(om, K('23MHz'), 'epochgate') and not keeps(om, K('23MHz'), attempt='20261201T020001') \
+        and not keeps(om, K('23MHz'), attempt='20261130T015959') and keeps(om, K('23MHz'), attempt='20261130T020000')
     assert om.verdict(K('27MHz')) == 'KEEP;OMIT' and om.verdict(K('46MHz')) == ''
     # omitted: a whole-night OMIT cell (also KEEP;OMIT, as the merge's drop reads it), a wideband member whose every named
     # member cell is OMIT; never an ABSENT member, a member the table keeps, a KEEP cell or a detection not dropped
@@ -766,7 +1015,7 @@ def test_omission_record():
         shutil.copytree(B, e)
         fix(e)
         o = TR.BuildOmission(e)
-        assert o.problem and words in o.problem and not o.keeps(K('23MHz')) \
+        assert o.problem and words in o.problem and not keeps(o, K('23MHz')) \
             and not o.omitted('V1_13h_2025-04-01T01_36MHz_0001')[0], (words, o.problem)
     broken(lambda e: os.remove(f'{e}/{TR.OMISSION_SUMMARY}'), 'is missing')
     broken(lambda e: os.remove(f'{e}/{TR.DROPPED}'), 'is missing')
@@ -777,7 +1026,7 @@ def test_omission_record():
     broken(lambda e: write(f'{e}/{TR.OMISSION_SUMMARY}', f'decision table: {table}.gone; 2\n'), 'is gone')
     broken(lambda e: write(f'{e}/{TR.OMISSION_TABLE}', open(table).read().replace('KEEP', 'OMIT', 1)), 'is not the decision')
     o = TR.BuildOmission(B, '0' * 64)
-    assert o.problem and 'the pin' in o.problem and not o.keeps(K('23MHz')), o.problem
+    assert o.problem and 'the pin' in o.problem and not keeps(o, K('23MHz')), o.problem
     e = f'{d}/nocol'
     shutil.copytree(B, e)
     t2 = f'{d}/decisions/nocol.csv'
@@ -808,13 +1057,18 @@ def tier_view(U, S_, rows):
 
 
 @contextlib.contextmanager
-def tier_rules_stub(refused, flux=None):
-    """phase3_tier_rules stubbed: deep_search_refused -> ``refused`` {(lst, night, band, S): gate}; flux_scale_failed ->
+def tier_rules_stub(refused, flux=None, attempt=PIN_ATTEMPT):
+    """phase3_tier_rules stubbed: deep_search_refused -> ``refused`` {(lst, night, band, S): gate}; deep_search_published ->
+    'node,<attempt>' for each refused (LST_band, S) (``attempt`` a str, or {(lst, band, S): tag}); flux_scale_failed ->
     ``flux`` {(lst, night, band): why}; env.legacy a no-op."""
     from exopipe.phase3.core import env
     stub = types.ModuleType('phase3_tier_rules')
     stub.deep_search_refused = lambda lst, date, band, S_: refused.get((lst, date, band, S_), '')
+    stub.deep_search_published = lambda: {(f'{l}_{b}', S_): 'lwacalim07,' + (attempt if isinstance(attempt, str) else
+                                                                              attempt.get((l, b, S_), ''))
+                                          for l, _n, b, S_ in refused}
     stub.flux_scale_failed = lambda lst, date, band: (flux or {}).get((lst, date, band), '')
+    stub.DEEP_REFUSALS = 'stub pin'
     had = sys.modules.get('phase3_tier_rules')
     sys.modules['phase3_tier_rules'] = stub
     try:
@@ -831,20 +1085,25 @@ def test_tier_rules_keep():
     from exopipe.phase3.lib.serve import tests as TT
     d = fresh('tierrules')
     U = f'{d}/Run_SLSTB'
-    cells = [c for g in REAL.values() for c in g]
-    refused = {(l, n, b, S_): g for g, cs in REAL.items() for l, b, n, S_, _c in cs}
+    cells = [c[:4] + (g,) for g, cs in REAL.items() for c in cs]                  # (lst, band, night, S, the pin's gate)
+    refused = {(l, n, b, S_): g for l, b, n, S_, g in cells}
     VI = tier_view(U, 'I', [('J1100+3000', 'Red', REAL['epochgate'][0][4]), ('J1101+3000', 'Red',
                                                                             'I1_12h_2025-01-01T00_Red_0001')])
     VV = tier_view(U, 'V', [('J1100+3000', 'Red', REAL['epochgate'][1][4]), ('J0709+1011', '18MHz', REAL['searchtier'][0][4])])
 
+    def keep(v='KEEP', gate=None, tag=TABLE_TAG, only=None):
+        """The record of every cell: verdict ``v`` with the pin's gate (or ``gate``) and ``tag``; ``only``: a Stokes."""
+        omission_record(U, [(l, b, n, S_, v if only in (None, S_) else 'KEEP', gate or g if only in (None, S_) else g,
+                             tag if only in (None, S_) else TABLE_TAG) for l, b, n, S_, g in cells])
+
     def run(V, **ctx):
-        with tier_rules_stub(refused, ctx.pop('flux', None)):
+        with tier_rules_stub(refused, ctx.pop('flux', None), ctx.pop('attempt', PIN_ATTEMPT)):
             return TT.tier_rules(V, tier='sublst', **ctx)
     # no record: the deep-refused detections fail (tier rule 3 alone), the others pass
     r = run(VI)
     assert r[0] is False and r[1] == 1 and 'epochgate; deep omission no deep-omission record' in r[2], r
-    # the served record: KEEP ("passes both") - every detection passes, the keeps counted with the record
-    omission_record(U, [(l, b, n, S_, 'KEEP') for l, b, n, S_, _c in cells])
+    # the served record: KEEP ("passes both") of the pin's refusal - every detection passes, the keeps counted
+    keep()
     for V, n in ((VI, 1), (VV, 2)):
         r = run(V)
         assert r[0] is True and r[1] == 0 and f'{n} in deep-refused cells the deep omission keeps' in r[2], r
@@ -855,20 +1114,190 @@ def test_tier_rules_keep():
     r = run(VV, flux={('08h', '2025-01-02', '18MHz'): 'flux scale failed'})
     assert r[0] is False and r[1] == 1 and 'flux scale failed' in r[2], r
     for v, words in (('OMIT', 'verdict OMIT'), ('ABSENT', 'verdict ABSENT')):
-        omission_record(U, [(l, b, n, S_, v if S_ == 'V' else 'KEEP') for l, b, n, S_, _c in cells])
+        keep(v, only='V')
         r = run(VV)
         assert r[0] is False and r[1] == 2 and words in r[2] and 'searchtier' in r[2], (v, r)
         assert run(VI)[0] is True
-    omission_record(U, [(l, b, n, S_, 'KEEP') for l, b, n, S_, _c in cells] + [('08h', '18MHz', '2025-01-02', 'V', 'OMIT')])
+    omission_record(U, [c[:4] + ('KEEP', c[4]) for c in cells] + [('08h', '18MHz', '2025-01-02', 'V', 'OMIT')])
     r = run(VV)
     assert r[0] is False and r[1] == 1 and 'verdict KEEP;OMIT' in r[2], r
-    omission_record(U, [(l, b, n, S_, 'KEEP') for l, b, n, S_, _c in cells if S_ == 'I'])
+    omission_record(U, [c[:4] + ('KEEP', c[4]) for c in cells if c[3] == 'I'])
     r = run(VV)
-    assert r[0] is False and r[1] == 2 and 'verdict no row' in r[2], r
-    omission_record(U, [(l, b, n, S_, 'KEEP') for l, b, n, S_, _c in cells])
+    assert r[0] is False and r[1] == 2 and 'deep omission: no row' in r[2], r
+    # the KEEP judged another gate than the pin's (review of PR 295, item 4): it does not keep the pin's refusal
+    keep(gate='rmsgate', only='V')
+    r = run(VV)
+    assert r[0] is False and r[1] == 2 and "judged gates rmsgate, not the pin's gate" in r[2], r
+    assert run(VI)[0] is True
+    keep(gate='rmsgate;searchtier;epochgate', only='V')
+    assert run(VV)[0] is True
+    # the ordering check: the table's tag at or after the pin's attempt and within 24 h (equal and +24 h: kept; 1 s
+    # before or 1 s past 24 h, no tag, or a pin with no attempt: removed)
+    for tag, ok in ((PIN_ATTEMPT, True), ('20261202T000000', True), ('20261130T235959', False),
+                    ('20261202T000001', False), ('', False), ('2026-12-01', False)):
+        keep(tag=tag, only='V')
+        r = run(VV)
+        assert (r[0] is True) is ok and (ok or (r[1] == 2 and 'not at or after' in r[2])), (tag, r)
+    keep()
+    r = run(VV, attempt='')
+    assert r[0] is False and r[1] == 2 and 'the pin names no attempt tag' in r[2], r
+    r = run(VV, attempt={('11h', 'Red', 'V'): PIN_ATTEMPT, ('08h', '18MHz', 'V'): '20261201T020001'})
+    assert r[0] is False and r[1] == 1 and 'not at or after the pin\'s attempt 20261201T020001' in r[2], r   # per cell
+    keep()
     write(f'{U}/{TR.OMISSION_TABLE}', open(f'{U}/{TR.OMISSION_TABLE}').read() + '\n')
     r = run(VV)
     assert r[0] is False and r[1] == 2 and 'is not the decision table' in r[2], r
+
+
+def test_tier_rule3_keep():
+    """The catalog's tier rule 3 (tier_sublst.tier_rule3, the per-LST stage) keeps a refused cell the pinned deep-omission
+    table keeps - the pin's gate judged, the tag in order - and removes the others naming why; a table that is not the
+    pinned one refuses; the content test recomputes the same rule (review of PR 295, blocker 1)."""
+    from exopipe.phase3.core.record import Refusal as Ref
+    from exopipe.phase3.lib.catalog import tier_sublst as TS
+    from exopipe.phase3.lib.catalog.wraps import omission_keep as OK
+    d = fresh('rule3keep')
+    U = f'{d}/lst_11h'
+    hdr = ['cand_id', 'lst', 'date', 'band', 'stokes']
+    cat = [dict(cand_id=f'V{i}', lst='11h', date=f'{n}T03', band=b, stokes='V') for i, (b, n) in enumerate(
+        [('Red', '2024-12-23'), ('18MHz', '2025-01-02'), ('23MHz', '2025-01-03'), ('27MHz', '2025-01-04')])]
+    write_csv(f'{U}/master_catalog.csv', hdr, cat)
+    refused = {('11h', '2024-12-23', 'Red', 'V'): 'epochgate', ('11h', '2025-01-02', '18MHz', 'V'): 'searchtier',
+               ('11h', '2025-01-03', '23MHz', 'V'): 'searchtier'}
+    table = f'{d}/deep_omission_test.csv'
+    write_csv(table, OM_COLS, [dict(lst='11h', band='Red', night='2024-12-23', stokes='V', gates='epochgate',
+                                    deep_attempt=TABLE_TAG, verdict='KEEP', reason='t'),
+                               dict(lst='11h', band='18MHz', night='2025-01-02', stokes='V', gates='rmsgate',
+                                    deep_attempt=TABLE_TAG, verdict='KEEP', reason='t'),
+                               dict(lst='11h', band='23MHz', night='2025-01-03', stokes='V', gates='searchtier',
+                                    deep_attempt=TABLE_TAG, verdict='OMIT', reason='t')])
+    kt = OK.KeepTable(table)
+    with tier_rules_stub(refused):
+        note = TS.tier_rule3(U, d, kt=kt)
+    kept = [r['cand_id'] for r in csv.DictReader(open(f'{U}/master_catalog.csv'))]
+    gone = {r['cand_id']: r for r in csv.DictReader(open(f'{U}/master_catalog_deepsearch_refused.csv'))}
+    held = list(csv.DictReader(open(f'{U}/{TS.RULE3_KEPT}')))
+    assert kept == ['V0', 'V3'] and sorted(gone) == ['V1', 'V2'] and [r['cand_id'] for r in held] == ['V0'], (kept, gone)
+    assert held[0]['deep_search_gate'] == 'epochgate' and 'deep omission KEEP (gate epochgate' in held[0]['deep_omission']
+    assert gone['V1']['deep_search_gate'] == 'searchtier' and "not the pin's gate searchtier" in gone['V1']['deep_omission']
+    assert 'verdict OMIT' in gone['V2']['deep_omission'] and '2 of 4 detections removed' in note \
+        and '1 of refused cells kept' in note, (gone, note)
+    # the configured pin: the table at TIER_RULE3_KEEP_TABLE with TIER_RULE3_KEEP_SHA256, refused otherwise
+    c = CFG.catalog_sublst
+    with patch((c, 'TIER_RULE3_KEEP_TABLE', table), (c, 'TIER_RULE3_KEEP_SHA256', kt.sha256)):
+        assert TS.keep_table().problem is None
+    write_csv(f'{U}/master_catalog.csv', hdr, cat)
+    with patch((c, 'TIER_RULE3_KEEP_TABLE', table), (c, 'TIER_RULE3_KEEP_SHA256', '0' * 64)), tier_rules_stub(refused):
+        try:
+            TS.tier_rule3(U, d)
+            raise AssertionError('tier rule 3 ran on a table that is not the pinned one')
+        except Ref as e:
+            assert 'tier rule 3: the deep-omission table' in str(e) and 'the pin 0000' in str(e), e
+    assert len(list(csv.DictReader(open(f'{U}/master_catalog.csv')))) == 4         # nothing written
+    # the content test recomputes the rule (it imports production's gate_inputs: on a node only)
+    try:
+        from exopipe.phase3.lib.catalog import tests_sublst as CT
+        CT._legacy('exopipe_ops')
+        import gate_inputs  # noqa: F401
+    except Exception:                   # noqa: BLE001 - data-free: no production code roots
+        return
+    with tier_rules_stub(refused):
+        TS.tier_rule3(U, d, kt=kt)
+        with patch((c, 'TIER_RULE3_KEEP_TABLE', table), (c, 'TIER_RULE3_KEEP_SHA256', kt.sha256)):
+            got = [CT.tier_rules_recomputed(f'{U}/{n}') for n in ('master_catalog_deepsearch_refused.csv', TS.RULE3_KEPT)]
+            assert all(g[0] is True for g in got), got
+            # a kept row moved to the removed file, or a refused row the table does not keep back in the kept record: fail
+            write_csv(f'{U}/master_catalog_deepsearch_refused.csv', hdr + ['deep_search_gate', 'deep_omission'],
+                      list(gone.values()) + [dict(held[0])])
+            write_csv(f'{U}/{TS.RULE3_KEPT}', hdr + ['deep_search_gate', 'deep_omission'], held + [gone['V1']])
+            bad = [CT.tier_rules_recomputed(f'{U}/{n}') for n in ('master_catalog_deepsearch_refused.csv', TS.RULE3_KEPT)]
+            assert bad[0][0] is False and '1 not satisfying it' in bad[0][2] and "'V0'" in bad[0][2] \
+                and bad[1][0] is False and "'V1'" in bad[1][2], bad
+
+
+SERVED_SCRIPT = """import sys
+sys.path.insert(0, {lib!r})
+from phase3_tier_rules import deep_search_refused, flux_scale_failed
+for cell in [('11h', '2024-12-23', 'Red', 'V'), ('08h', '2025-01-02', '18MHz', 'V'), ('12h', '2025-01-01', 'Red', 'V')]:
+    print('C', cell, repr(deep_search_refused(*cell) or flux_scale_failed(*cell[:3])))
+print('SERVED-TEST PASS')
+"""
+FAKE_TR = """REFUSED = {('11h', '2024-12-23', 'Red', 'V'): 'epochgate', ('08h', '2025-01-02', '18MHz', 'V'): 'searchtier'}
+def deep_search_refused(lst, date, band, S):
+    return REFUSED.get((lst, date, band, S), '')
+def deep_search_published():
+    return {('11h_Red', 'V'): 'lwacalim07,20261201T000000', ('08h_18MHz', 'V'): 'lwacalim07,20261201T000000'}
+def flux_scale_failed(lst, date, band):
+    return ''
+"""
+
+
+def test_served_test_keep_wrap():
+    """Production's served test (check C) through lib/catalog/wraps/sublst_reserve_test_served_keep.py: census, the KEEP of
+    the run's record (gate + ordering), fail closed (review of PR 295, blocker 1)."""
+    from exopipe.phase3.lib.catalog.wraps import sublst_reserve_test_served_keep as W
+    from exopipe.phase3.lib.serve import tests as TT
+    d = fresh('servedkeep')
+    lib = f'{d}/lib'
+    write(f'{lib}/phase3_tier_rules.py', FAKE_TR)
+    src = SERVED_SCRIPT.format(lib=lib)
+    write(f'{d}/served.py', src)
+    bad, paths = W.census(src)
+    assert bad == [] and paths == [lib], (bad, paths)
+    prod = '/lustre/gh/main/exopipe_ops/sublst_reserve_test_served.py'
+    if os.path.isfile(prod):                                    # production's own file holds the census (data-free: n/a)
+        with open(prod) as f:
+            bad, paths = W.census(f.read())
+        assert bad == [] and paths == ['/lustre/gh/main/clv15', '/lustre/gh/main/exopipe_ops'], (bad, paths)
+    imp = 'from phase3_tier_rules import deep_search_refused, flux_scale_failed'
+    for change, words in (((imp, imp.replace('refused,', 'refused as dsr,')), 'unaliased'),
+                          ((imp, imp + '\nimport phase3_tier_rules'), 'imported as a module'),
+                          ((imp, imp + '\n' + imp), '2 time(s)'),
+                          ((imp, imp + '\nf = deep_search_refused'), 'other than as the callee'),
+                          ((imp, imp + '\nimport phase3_tier_rules as T\nT.deep_search_refused'), 'as an attribute'),
+                          ((imp, imp + '\ndef deep_search_refused(*a): return ""'), 'defined or declared again'),
+                          ((imp, imp + '\nfrom x import y as deep_search_refused'), 'another import'),
+                          (("repr(deep_search_refused(*cell) or ", "repr("), 'never called')):
+        assert src.count(change[0]) == 1
+        bad, _p = W.census(src.replace(*change))
+        assert any(words in b for b in bad), (words, bad)
+
+    def run(**env):
+        e = {k: v for k, v in os.environ.items() if not k.startswith('EXOPIPE3_SERVED_KEEP')}
+        e.update(env)
+        p = subprocess.run([sys.executable, W.__file__, f'{d}/served.py', 'RUN', 'LISTING'], env=e,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        return p.returncode, p.stdout
+    U = f'{d}/Run_SLSTB'
+    os.makedirs(U)
+    table = omission_record(U, [('11h', 'Red', '2024-12-23', 'V', 'KEEP', 'epochgate'),
+                                ('08h', '18MHz', '2025-01-02', 'V', 'KEEP', 'rmsgate')])       # 08h: not the pin's gate
+    env = TT.served_keep_env(U)
+    assert env == {'EXOPIPE3_SERVED_KEEP_TABLE': f'{U}/{TR.OMISSION_TABLE}',
+                   'EXOPIPE3_SERVED_KEEP_SHA256': TR.BuildOmission(U).sha256}, env
+    rc, out = run(**env)
+    assert rc == 0 and "C ('11h', '2024-12-23', 'Red', 'V') ''" in out \
+        and "C ('08h', '2025-01-02', '18MHz', 'V') \"searchtier; deep omission KEEP judged gates rmsgate, not the pin's " \
+            "gate searchtier\"" in out and "C ('12h', '2025-01-01', 'Red', 'V') ''" in out and 'SERVED-TEST PASS' in out \
+        and 'KEEP-WRAP: 2 deep-refused detection lookups of check C, 1 kept by the deep omission' in out, out
+    # the table's tag before the pin's attempt: the refusal stands
+    omission_record(U, [('11h', 'Red', '2024-12-23', 'V', 'KEEP', 'epochgate', '20261130T235959')], table=table)
+    rc, out = run(**TT.served_keep_env(U))
+    assert rc == 0 and "C ('11h', '2024-12-23', 'Red', 'V') \"epochgate; deep omission KEEP of the refusal record tagged " \
+        "20261130T235959: not at or after" in out, out
+    # fail closed: another sha256 refuses; a record problem keeps no refusal; nothing given refuses
+    rc, out = run(EXOPIPE3_SERVED_KEEP_TABLE=f'{U}/{TR.OMISSION_TABLE}', EXOPIPE3_SERVED_KEEP_SHA256='0' * 64)
+    assert rc == 2 and 'REFUSING: the deep-omission table' in out and 'C (' not in out, out
+    os.remove(f'{U}/{TR.OMISSION_SUMMARY}')
+    env = TT.served_keep_env(U)
+    assert list(env) == ['EXOPIPE3_SERVED_KEEP_PROBLEM'] and 'is missing' in env['EXOPIPE3_SERVED_KEEP_PROBLEM'], env
+    rc, out = run(**env)
+    assert rc == 0 and "'epochgate; deep omission no deep-omission record" in out and 'NO record' in out, out
+    rc, out = run()
+    assert rc == 2 and 'REFUSING: neither' in out, out
+    write(f'{d}/served.py', src.replace(imp, imp + '\nimport phase3_tier_rules'))
+    rc, out = run(**env)
+    assert rc == 2 and 'REFUSING: the KEEP wrap does not hold' in out and 'C (' not in out, out
 
 
 def omission_world(d, why_lost='searchtier: tier rms above threshold', verdict='OMIT', extra_cells=()):
@@ -1092,9 +1521,12 @@ def test_run_through():
 
 
 def main():
-    tests = [test_match, test_gate, test_reasons, test_reason_check, test_second_pass, test_mask_elevation,
+    tests = [test_match, test_gate, test_reasons, test_reason_check, test_second_pass, test_pixel_route_hides_nothing,
+             test_equal_cand_id_ambiguity, test_row_only_wrong_reason_refuses,
+             test_source_approval_with_member_still_served_refuses, test_gate_boundaries, test_ledger_tie_refuses,
+             test_search_floor, test_mask_elevation,
              test_switch, test_committed,
-             test_omission_record, test_tier_rules_keep, test_omission_by_rule,
+             test_omission_record, test_tier_rules_keep, test_tier_rule3_keep, test_served_test_keep_wrap, test_omission_by_rule,
              test_runner_gates_and_census, test_runner_merge, test_run_through]
     tests = [t for t in tests if not sys.argv[1:] or t.__name__ in sys.argv[1:]]    # optional: the named tests only
     fails = 0

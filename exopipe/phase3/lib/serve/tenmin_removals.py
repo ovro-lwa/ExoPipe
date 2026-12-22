@@ -11,8 +11,11 @@ matched first (match): same LST, window, band and Stokes; search position (peak_
 then one to one, nearest first; then, a SECOND pass over the rows both sides left unmatched (the refactor chat 2026-12-22:
 near the horizon one pixel is more than half a beam), a pair whose served CATALOG position (ra, dec) lies within the radius
 of the new search position, or whose two search positions lie within serve.SUBLST_REMOVALS_MATCH_PIXELS pixels on the
-band's master grid (the WCS of the LST's I master, serve.SUBLST_REMOVALS_GRID_FILE), one to one, nearest first (search
-separation), its own ambiguity. A matched row is KEPT, renamed or moved - counted and named in the report, never a removal
+band's master grid (the WCS of the LST's I master, serve.SUBLST_REMOVALS_GRID_FILE) - this pixel route only within
+PIXEL_CAP_RADII radii of search separation and for consistent peak fluxes (flux_consistent: 3 combined errors, else 25%;
+the review of PR 295, 2026-12-22: an unrelated S/N 30 row 28.5 arcmin away absorbed a lost row) - one to one, nearest first
+(search separation), its own ambiguity. An equal-cand_id pair is AMBIGUOUS when another row on either side lies within
+the radius (a renumbered neighbor; the same review). A matched row is KEPT, renamed or moved - counted and named in the report, never a removal
 (the refactor chat 2026-12-19: "a detection still present but renamed or moved counts as KEPT"). The new version's rows,
 selections and source members are translated to the served cand_ids (translate) before the comparison: a source keeps its
 members across a rename. TWO candidates for one row within the radius (on either side; in the second pass, two admitted by
@@ -42,7 +45,10 @@ same LST, window, band and Stokes:
                    removes it;
   'not_redetected' no gate-ledger row within the radius.
 Every record lookup admits a record as the match does: within the radius of the served search position or of its catalog
-position, or within the pixels of the served search position on the band's master grid.
+position, or within the pixels of the served search position on the band's master grid and PIXEL_CAP_RADII radii of it.
+Gate-ledger rows that tie as the record (same S/N difference, same distance) and give different reasons REFUSE. The mask's
+floor is the search's own (its record's P3_TENMIN_MIN_ELEVATION, else search_sublst.MIN_ELEVATION_DEG): a floor other than
+catalog_sublst.ELEV_FLOOR_DEG REFUSES.
 
 THE DEEP-OMISSION RULE APPROVES BY RULE (omission_by_rule; R-GREGG-20261024-DEEP-OMISSION-DESIGN-APPROVED-AND-10MIN-HOLD-
 RELEASED, R-GREGG-20261104-DEEP-OMISSION-SHORT-TIERS-ANSWERS: its removals are approved by the rule, "the count of removed
@@ -77,6 +83,7 @@ import re
 
 from exopipe.phase3.core import astrometry as AST
 from exopipe.phase3.core.record import Refusal
+from exopipe.phase3.lib.catalog.wraps import omission_keep as OK
 from exopipe.phase3.lib.serve import served_removals as SR
 
 LABEL = 'SLSTB'     # serve.RUN_NAME['sublst'] = Run_SLSTB: the run label of the 10-minute approvals
@@ -101,6 +108,12 @@ ENVELOPE_VETOES = ('axis-ratio', 'gaussfit-size')
 MEASUREMENT_VETOES = ('reject_local_snr', 'mstruct', 'mstruct_I')
 RULES = ('elevation', 'deep_omission', 'conformance', 'search_tier', 'envelope', 'row_line', 'measurement', 'search_veto',
          'unexplained', 'not_redetected')
+# the pixel route (the second pass, the record lookups) admits only within PIXEL_CAP_RADII match radii of search separation,
+# and the match's pixel route only a pair whose peak fluxes agree (flux_consistent) - the review of PR 295, 2026-12-22: an
+# unrelated S/N 30 row 28.5 arcmin away must not absorb a lost row
+PIXEL_CAP_RADII = 2.0
+FLUX_SIGMA = 3.0                # combined errors (peak / S/N of each, in quadrature)
+FLUX_FRACTION = 0.25            # of the larger peak, when an S/N is not finite and positive
 
 
 def radii(radius=None):
@@ -139,16 +152,40 @@ def _finite(x):
 
 
 def catalog_rows(run):
-    """{cand_id: row} of ``run``'s master_catalog.csv, each row (lst, date, band, stokes, peak_ra, peak_dec, snr, ra, dec):
-    its search position (peak_ra, peak_dec) and its catalog position (ra, dec; NaN when absent - it then admits no match);
-    Refusal when a column of KEY_COLS is absent or a search position is not finite."""
+    """{cand_id: row} of ``run``'s master_catalog.csv, each row (lst, date, band, stokes, peak_ra, peak_dec, snr, ra, dec,
+    peak_jy): its search position (peak_ra, peak_dec), its catalog position (ra, dec; NaN when absent - it then admits no
+    match) and its peak flux (Jy; NaN when absent - the pixel route then admits no pair); Refusal when a column of KEY_COLS
+    is absent or a search position is not finite."""
     p = os.path.join(run, 'master_catalog.csv')
     out = {}
     for r in SR._rows(p, KEY_COLS):
         out[r['cand_id']] = (r['lst'], r['date'], r['band'], r['stokes'], _float(r['peak_ra'], f'{p} {r["cand_id"]}'),
                              _float(r['peak_dec'], f'{p} {r["cand_id"]}'), r.get('snr', ''), _finite(r.get('ra')),
-                             _finite(r.get('dec')))
+                             _finite(r.get('dec')), _finite(r.get('peak_jy')))
     return out
+
+
+def _peak(row):
+    """The peak flux (Jy) of a catalog_rows row; NaN when it has none."""
+    return row[9] if len(row) > 9 else float('nan')
+
+
+def flux_consistent(a, b):
+    """(ok, text): the peak fluxes of the catalog_rows rows ``a`` and ``b`` agree - within FLUX_SIGMA of their combined
+    error (each peak / its S/N, in quadrature) when both S/N are finite and positive, else within FLUX_FRACTION of the
+    larger; a row without a finite peak flux agrees with nothing (fail closed)."""
+    fa, fb = _peak(a), _peak(b)
+    if not (math.isfinite(fa) and math.isfinite(fb)):
+        return False, f'no peak flux to compare ({fa:g}, {fb:g} Jy)'
+    sa, sb, d = _finite(a[6]), _finite(b[6]), abs(fa - fb)
+    if math.isfinite(sa) and math.isfinite(sb) and sa > 0 and sb > 0:
+        sig = math.hypot(fa / sa, fb / sb)
+        n = d / sig if sig > 0 else (0.0 if d == 0 else float('inf'))
+        return n <= FLUX_SIGMA, f'peak {fa:.4g} vs {fb:.4g} Jy, {n:.2f} sigma apart (limit {FLUX_SIGMA:g})'
+    big = max(abs(fa), abs(fb))
+    f = d / big if big > 0 else 0.0
+    return f <= FLUX_FRACTION, (f'peak {fa:.4g} vs {fb:.4g} Jy, {100 * f:.1f}% apart (no S/N; limit '
+                                f'{100 * FLUX_FRACTION:g}%)')
 
 
 def match_pixels(pixels=None):
@@ -197,13 +234,16 @@ def _group(rows):
 def match(served, new, radius, grid=None, pixels=0.0):
     """Served rows to new rows ({cand_id: row}, catalog_rows): {'map': {new cand_id: served cand_id}, 'ambiguous':
     [(served cand_id, [new cand_ids admitted])], 'renamed': [(served, new, arcmin)], 'moved': [(served, new, arcmin)]
-    (> 0.1 arcmin), 'widened': [(served, new, the test)]}. Same LST, window, band, Stokes; search positions within
-    radius[band]: equal cand_ids first, then one to one, nearest first; then, over the rows both sides left unmatched, the
-    served catalog position within the radius of the new search position or the two search positions within ``pixels``
-    pixels of ``grid``(lst, band) (a function (ras, decs) -> [(x, y)]), one to one, nearest first (search separation). A
-    pair with another candidate of its pass on either side is AMBIGUOUS (listed; the gate refuses). Refusal for a band
-    without a radius."""
-    out = {'map': {}, 'ambiguous': [], 'renamed': [], 'moved': [], 'widened': []}
+    (> 0.1 arcmin), 'widened': [(served, new, the test)], 'refused_pixels': [(served, new, why)]}. Same LST, window,
+    band, Stokes; search positions within radius[band]: equal cand_ids first - AMBIGUOUS when another row on either side
+    lies within the radius of the pair's served or new row (the review of PR 295, 2026-12-22: a renumbered neighbor must
+    not be taken for the row) - then one to one, nearest first; then, over the rows both sides left unmatched, the served
+    catalog position within the radius of the new search position, or (the pixel route) the two search positions within
+    ``pixels`` pixels of ``grid``(lst, band) (a function (ras, decs) -> [(x, y)]) AND within PIXEL_CAP_RADII radii of
+    each other AND their peak fluxes consistent (flux_consistent) - a pixel-route pair failing the cap or the flux is
+    not admitted (listed in 'refused_pixels') - one to one, nearest first (search separation). A pair with another
+    candidate of its pass on either side is AMBIGUOUS (listed; the gate refuses). Refusal for a band without a radius."""
+    out = {'map': {}, 'ambiguous': [], 'renamed': [], 'moved': [], 'widened': [], 'refused_pixels': []}
     ng = _group(new)
     for key, scs in sorted(_group(served).items()):
         band = key[2]
@@ -222,6 +262,14 @@ def match(served, new, radius, grid=None, pixels=0.0):
                     out['map'][c] = c
                     if d > 0.1:
                         out['moved'].append((c, c, round(d, 3)))
+                    # its ambiguity, as the nearest-first pass counts it: another new row within the radius of the served
+                    # row, or another served row within the radius of the new row
+                    other_n = [n for n in ncs if n != c and sep_arcmin(served[c][4], served[c][5], new[n][4],
+                                                                       new[n][5]) <= h]
+                    other_s = [x for x in scs if x != c and sep_arcmin(served[x][4], served[x][5], new[c][4],
+                                                                       new[c][5]) <= h]
+                    if other_n or other_s:
+                        out['ambiguous'].append((c, sorted(set(other_n) | {c})))
         rs = [c for c in scs if c not in used_s]
         rn = [c for c in ncs if c not in used_n]
         pairs = sorted((sep_arcmin(served[s][4], served[s][5], new[n][4], new[n][5]), s, n) for s in rs for n in rn)
@@ -237,11 +285,24 @@ def match(served, new, radius, grid=None, pixels=0.0):
         second, how = [], {}
         for s in rs:
             for n in rn:
+                ds = sep_arcmin(served[s][4], served[s][5], new[n][4], new[n][5])
                 dc = _sep_or_inf(served[s][7], served[s][8], new[n][4], new[n][5])
+                if dc <= h:
+                    second.append((ds, s, n))
+                    how[(s, n)] = f'catalog position {dc:.2f} arcmin'
+                    continue
                 dp = math.hypot(ps[s][0] - pn[n][0], ps[s][1] - pn[n][1]) if to_pix is not None else float('inf')
-                if dc <= h or dp <= pixels:
-                    second.append((sep_arcmin(served[s][4], served[s][5], new[n][4], new[n][5]), s, n))
-                    how[(s, n)] = (f'catalog position {dc:.2f} arcmin' if dc <= h else f'{dp:.2f} pixels')
+                if not dp <= pixels:
+                    continue
+                ok, flux = flux_consistent(served[s], new[n])
+                bad = ([f'search positions {ds:.2f} arcmin apart, beyond {PIXEL_CAP_RADII:g} radii '
+                        f'({PIXEL_CAP_RADII * h:.2f} arcmin)'] if ds > PIXEL_CAP_RADII * h else []) + \
+                    ([f'peak flux inconsistent: {flux}'] if not ok else [])
+                if bad:
+                    out['refused_pixels'].append((s, n, f'{dp:.2f} pixels; ' + '; '.join(bad)))
+                    continue
+                second.append((ds, s, n))
+                how[(s, n)] = f'{dp:.2f} pixels, {ds:.2f} arcmin, {flux}'
         _one_to_one(sorted(second), used_s, used_n, out, how)
     return out
 
@@ -260,13 +321,14 @@ class Evidence:
     """Where the reason records are: lst_run(lst) - the LST run the merge read (serve.SUBLST_LST_RUN under the sublst runs
     root); search_job(lst, band, S) - the search job (catalog_sublst.SEARCH_DIR/<lst>_<band>_<S>/transients/Run_<label>);
     grid(lst, band) - the band's master grid, a function (ras, decs) -> [(x, y)] (serve.SUBLST_REMOVALS_GRID_FILE under
-    catalog_sublst.COADD_DIR); frame_header(image) - the header of a window frame the served frame_times.csv names. Tests
-    give their own."""
-    def __init__(self, lst_run=None, search_job=None, grid=None, frame_header=None):
+    catalog_sublst.COADD_DIR); frame_header(image) - the header of a window frame the served frame_times.csv names;
+    search_floor(lst, band, S) - (deg, where) the elevation floor of the search job's horizon mask. Tests give their own."""
+    def __init__(self, lst_run=None, search_job=None, grid=None, frame_header=None, search_floor=None):
         self.lst_run = lst_run or _lst_run
         self.search_job = search_job or _search_job
         self.grid = grid or _grid
         self.frame_header = frame_header or _frame_header
+        self.search_floor = search_floor or _search_floor
 
 
 def _lst_run(lst):
@@ -279,6 +341,26 @@ def _search_job(lst, band, S):
     c = CFG.catalog_sublst
     root = c.SEARCH_DIR.format(root=CFG.paths.SUBLST_ROOT, arm=c.ARM)
     return os.path.join(root, f'{lst}_{band}_{S}', 'transients', 'Run_' + c.LABEL.format(hh=lst.rstrip('h'), arm=c.ARM))
+
+
+def _search_floor(lst, band, S):
+    """(deg, where): the elevation floor of the horizon mask the search job of (lst, band, S) ran with - its record's
+    P3_TENMIN_MIN_ELEVATION (<paths.SUBLST_ROOT>/_records/search/sublst-<arm>_<lst>_<band>_<S>.json, meta.engine.env); a
+    job without that record (production's searches before v2): search_sublst.MIN_ELEVATION_DEG, the value v2 exports as
+    P3_TENMIN_MIN_ELEVATION. Refusal when the record cannot be read or names no floor."""
+    import json
+    from exopipe.phase3.config import CFG
+    c = CFG.catalog_sublst
+    p = os.path.join(CFG.paths.SUBLST_ROOT, '_records', 'search', f'sublst-{c.ARM}_{lst}_{band}_{S}.json')
+    if not os.path.isfile(p):
+        return float(CFG.search_sublst.MIN_ELEVATION_DEG), 'search_sublst.MIN_ELEVATION_DEG (no search record)'
+    try:
+        with open(p) as f:
+            v = ((json.load(f).get('meta') or {}).get('engine') or {}).get('env', {}).get('P3_TENMIN_MIN_ELEVATION')
+        return float(v), f'{p} P3_TENMIN_MIN_ELEVATION'
+    except (OSError, ValueError, TypeError, AttributeError) as e:
+        raise Refusal(f'served_removals_approved: the search record {p} gives no elevation floor ({type(e).__name__}: {e}) '
+                      f'- the new search\'s horizon mask cannot be judged at its rows')
 
 
 _GRIDS = {}
@@ -322,14 +404,15 @@ def _frame_header(image):
 
 def _near(row, ra, dec, h, pix=None, pixels=0.0):
     """The record position (ra, dec) is near the served ``row``: (arcmin, test) when within ``h`` of its search or its
-    catalog position, or within ``pixels`` pixels of its search position (``pix``: the grid function); else None."""
+    catalog position, or within ``pixels`` pixels of its search position (``pix``: the grid function) and within
+    PIXEL_CAP_RADII radii of it; else None."""
     d = sep_arcmin(row[4], row[5], ra, dec)
     if d <= h:
         return d, 'search position'
     dc = _sep_or_inf(row[7], row[8], ra, dec) if len(row) > 8 else float('inf')
     if dc <= h:
         return d, 'catalog position'
-    if pix is not None and pixels > 0:
+    if pix is not None and pixels > 0 and d <= PIXEL_CAP_RADII * h:
         (a, b), (x, y) = pix([row[4], ra], [row[5], dec])
         if math.hypot(a - x, b - y) <= pixels:
             return d, 'pixels'
@@ -364,6 +447,9 @@ class _Records:
     def __init__(self, run, ev, served_run=None):
         self.run, self.ev, self._c, self.served_run = run, ev, {}, served_run
         self.dropped_cand = {}          # {record label of dropped(): the dropped cand_id}
+
+    def search_floor(self, lst, band, S):
+        return self._memo(('floor', lst, band, S), lambda: self.ev.search_floor(lst, band, S))
 
     def frame_times(self):
         """{(stokes, lst, band, date): image} of the served run's frame_times.csv."""
@@ -511,7 +597,18 @@ def _ledger_reason(row, led, rows, h, pix=None, pixels=0.0):
             near.append((ds, d, g))
     if not near:
         return 'not_redetected', f'no {LEDGER} row of window {row[1]} within {h:g} arcmin'
-    ds, d, g = min(near, key=lambda t: (t[0], t[1]))
+    best = min((t[0], t[1]) for t in near)
+    tied = [t for t in near if (t[0], t[1]) == best]
+    got = [_ledger_class(t[1], t[2]) for t in tied]
+    if len({r for r, _ in got}) > 1:       # the review of PR 295, 2026-12-22: a tie never picks the reason
+        raise Refusal(f'served_removals_approved: {len(tied)} {LEDGER} rows of window {row[1]} ({led}) tie as the record of '
+                      f'the served row at ({row[4]}, {row[5]}) (S/N difference {best[0]:g}, {best[1]:.2f} arcmin) and give '
+                      f'different reasons: ' + '; '.join(f'{r} ({w})' for r, w in got) + ' - its reason cannot be read')
+    return got[0]
+
+
+def _ledger_class(d, g):
+    """(rule, detail) of the gate-ledger row ``g`` at ``d`` arcmin from the served row."""
     v, role = g.get('veto_reason') or '', (g.get('size_role') or '').split(':')[0]
     what = f'{LEDGER} row at {d:.2f} arcmin, S/N {g["snr"]}'
     if g['final'] == '1':
@@ -548,6 +645,10 @@ def removal_reasons(lost, served, run, radius, evidence=None, dropped=None, serv
             out[c] = ('elevation', f'{hit[1]} at {hit[0]:.2f} arcmin')
             continue
         el, image, (xi, yi) = rec.mask_elevation(row)
+        sf, where = rec.search_floor(L, band, S)
+        if sf != floor:                 # the review of PR 295, 2026-12-22: the mask's own floor, never assumed
+            raise Refusal(f'served_removals_approved: the search of {L} {band} {S} masked the horizon below {sf:g} deg '
+                          f'({where}), not the floor {floor:g} deg (catalog_sublst.ELEV_FLOOR_DEG) the reason is judged by')
         if el < floor:
             out[c] = ('elevation', f'hidden by the new search\'s horizon mask: elevation {el:.4f} deg < {floor:g} at the '
                                    f'search position\'s pixel ({xi}, {yi}), the frame\'s mid-time ({image})')
@@ -641,7 +742,7 @@ class BuildOmission:
 
     def __init__(self, B, sha256=None):
         self.B, self.path, self.sha256, self.problem = B, None, None, None
-        self.cells, self.omit, self.dropped = {}, set(), {}
+        self.cells, self.omit, self.dropped, self.table = {}, set(), {}, None
         try:
             self.problem = self._load(sha256)
         except (OSError, csv.Error, UnicodeDecodeError, KeyError) as e:
@@ -677,6 +778,8 @@ class BuildOmission:
             return f'the decision table {self.path} has ' + (f'no column {", ".join(miss)}' if rows else 'no row')
         for r in rows:
             self.cells.setdefault((r['lst'], r['band'], r['night'], r['stokes']), set()).add(r['verdict'])
+        self.table = OK.KeepTable(self.path, data=data)        # tier rule 3's KEEP (gate and attempt: omission_keep); its own
+                                                               # problem (e.g. no deep_attempt column) fails keeps() only
         self.omit = {k[:4] for k in DO.omitted_keys(rows)}     # whole-night OMIT rows: what the merge's drop omits
         for r in SR._rows(os.path.join(self.B, DROPPED), ('kind', 'lst', 'stokes', 'band', 'cand_id', 'night', 'why')):
             if r['kind'] == 'detection' and r['cand_id']:
@@ -687,9 +790,13 @@ class BuildOmission:
         """The cell's verdicts in the table, sorted and joined by ';' ('' = no row)."""
         return ';'.join(sorted(self.cells.get(tuple(cell), ())))
 
-    def keeps(self, cell):
-        """True only when the record is usable and every decision row of the (LST, band, night, Stokes) cell is KEEP."""
-        return self.problem is None and self.cells.get(tuple(cell)) == {'KEEP'}
+    def keeps(self, cell, gate, attempt):
+        """(True, why) only when the record is usable and its table keeps the refused cell (LST, band, night, Stokes): every
+        decision row KEEP, the refusing ``gate`` of the tier-rule-3 pin among a row's gates, that row's tag at or after the
+        pin's ``attempt`` and within a day of it (omission_keep.KeepTable.keeps); else (False, why)."""
+        if self.problem is not None:
+            return False, f'deep omission {self.problem}'
+        return self.table.keeps(cell, gate, attempt)
 
     def omitted(self, cand_id):
         """(True, why) when the drop removed ``cand_id`` (a 'detection' row of the record) under a whole-night OMIT of its
@@ -790,6 +897,8 @@ def describe_match(m, n=10):
            f'{len(m["ambiguous"])} ambiguous (kept, not removed)']
     for s, nn, how in m.get('widened', ()):
         out.append(f'  second pass: served {s} = new {nn} ({how})')
+    for s, nn, why in m.get('refused_pixels', ()):
+        out.append(f'  second pass NOT admitted: served {s} - new {nn} ({why})')
     for what, xs in (('renamed', m['renamed']), ('moved', m['moved'])):
         for s, nn, d in xs[:n]:
             out.append(f'  {what}: served {s} = new {nn} ({d} arcmin)')

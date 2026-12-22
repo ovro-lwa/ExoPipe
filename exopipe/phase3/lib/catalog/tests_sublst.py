@@ -102,7 +102,9 @@ def preflight_report(path, **ctx):
 @content_test('tier_rule_removals')
 def tier_rules_recomputed(path, **ctx):
     """Tier rules 3/4 and the 10-minute elevation floor recomputed with the in-place functions: every removed row satisfies
-    its rule (and carries it), no kept row of master_catalog.csv satisfies any (kept rows at their PEAK position when
+    its rule (and carries it), no kept row of master_catalog.csv satisfies any - tier rule 3 as tier_sublst.rule3 applies
+    it: a refused cell the deep omission's pinned table keeps is not removed, and every row of master_catalog_deepsearch_
+    kept.csv is such a row and in master_catalog.csv (kept rows at their PEAK position when
     fitted positions were added later). The floor at the FITTED positions (exopipe_ops 24d2b39): every row of
     master_catalog_elevation_floor_fitted.csv lies below the floor at its fitted position, with that elevation written. The
     2024-12-28 ghost-track gate (exopipe_ops d1616d6): every row of master_catalog_ghost_removed.csv is of a GHOST_DATES night,
@@ -115,11 +117,25 @@ def tier_rules_recomputed(path, **ctx):
     base = os.path.basename(path)
     hdr, rows = _rows(path)
     floor = G.TENMIN_ELEV_FLOOR_DEG
+    from exopipe.phase3.lib.catalog.tier_sublst import RULE3_KEPT, keep_table, rule3   # tier rule 3 with the deep
+    kt = None                                                                           # omission's KEEP (one rule)
+
+    def r3(r):
+        nonlocal kt
+        kt = kt or keep_table()
+        return rule3(TR, kt, r['lst'], r['date'][:10], r['band'], r['stokes'])
     if base == 'master_catalog_deepsearch_refused.csv':
-        bad = [r['cand_id'] for r in rows if not r.get('deep_search_gate')
-               or not TR.deep_search_refused(r['lst'], r['date'][:10], r['band'], r['stokes'])]
-        return not bad, len(rows), f'{len(rows)} removed by tier rule 3, {len(bad)} not satisfying it' + (
-            f' e.g. {bad[:3]}' if bad else '')
+        bad = [r['cand_id'] for r in rows if not r.get('deep_search_gate') or (lambda v: not v[0] or v[1])(r3(r))]
+        return not bad, len(rows), f'{len(rows)} removed by tier rule 3, {len(bad)} not satisfying it (refused, not ' \
+                                   f'kept by the deep omission)' + (f' e.g. {bad[:3]}' if bad else '') + (
+            f'; table {kt.ref()}' if kt else '')
+    if base == RULE3_KEPT:
+        _h, beside = _rows(os.path.join(os.path.dirname(os.path.abspath(path)), 'master_catalog.csv'))
+        ids = {r['cand_id'] for r in beside}
+        bad = [r['cand_id'] for r in rows if r['cand_id'] not in ids or (lambda v: not (v[0] and v[1]))(r3(r))]
+        return not bad, len(rows), f'{len(rows)} of refused cells kept by the deep omission, {len(bad)} not refused, not ' \
+                                   f'kept or not in master_catalog.csv' + (f' e.g. {bad[:3]}' if bad else '') + (
+            f'; table {kt.ref()}' if kt else '')
     if base == 'master_catalog_fluxscale_refused.csv':
         bad = [r['cand_id'] for r in rows if not r.get('flux_scale_rule')
                or not TR.flux_scale_failed(r['lst'], r['date'][:10], r['band'])]
@@ -168,7 +184,8 @@ def tier_rules_recomputed(path, **ctx):
         rac, decc = ('peak_ra', 'peak_dec') if 'peak_ra' in hdr else ('ra', 'dec')
         els = WE(ops, [(r['lst'], r['date'], r['band'], r['stokes'], r[rac], r[decc]) for r in rows])[0]
         for r, e in zip(rows, els):
-            if TR.deep_search_refused(r['lst'], r['date'][:10], r['band'], r['stokes']):
+            g, k, _note = r3(r)
+            if g and not k:
                 b3 += 1
                 ex.append(r['cand_id'])
             if TR.flux_scale_failed(r['lst'], r['date'][:10], r['band']):
@@ -179,7 +196,8 @@ def tier_rules_recomputed(path, **ctx):
                 be += 1
                 ex.append(r['cand_id'])
         ok = not (b3 or b4 or be)
-        return ok, len(rows), (f'{len(rows)} kept rows: {b3} deep-search refused, {b4} failed flux scale, {be} below '
+        return ok, len(rows), (f'{len(rows)} kept rows: {b3} deep-search refused (not kept by the deep omission), {b4} '
+                               f'failed flux scale, {be} below '
                                f'{floor} deg at {rac}/{decc}' + (f' e.g. {ex[:3]}' if ex else ''))
     return True, len(rows), f'{base}: not a tier-rule file ({len(rows)} rows)'
 

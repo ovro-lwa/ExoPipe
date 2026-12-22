@@ -272,19 +272,24 @@ class catalog_conform(_Section):
     #   edge truncates the island: no PyBDSF source; V1_15h_2025-05-01T02_18MHz_0019, V1_19h_2025-05-05T05_36MHz_0011,
     #   V1_23h_2025-09-01T00_73MHz_0041);
     # tenmin_elevation_exact_20261219.csv - R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED: at all 24
-    #   LSTs, 339 rows below the 25 deg floor at the exact elevation of their window's own mid-time (served
-    #   frame_times.csv) at the search or the fitted position (tier_sublst.window_exact_elevations) - 5 of them rows the
-    #   search again did not find because its own horizon mask hid them (the gate's reason: search_v.zenith_elevation_deg
-    #   at the frame pixel holding the served search position, the frame's MJD-MID) - and 142 source keys;
+    #   LSTs, 290 rows below the 25 deg floor at the exact elevation of their window's own mid-time (served
+    #   frame_times.csv) at the fitted position, the ruling's count (RESULT-20261218-ELEVATION-FORMULA-EXACT-ALTAZ-IMPACT-
+    #   COUNT-ALL-TIERS judged the fitted position) - 3 of them rows the search again did not find because its own horizon
+    #   mask hid them (the gate's reason: search_v.zenith_elevation_deg at the frame pixel holding the served search
+    #   position, the frame's MJD-MID) - and 117 source keys among the RESULT's lost sources;
     #   HELD (no entry): J2054+3339 (59 MHz, V; its one row V1_15h_2025-04-21T02_59MHz_0042 at 24.99 deg), one of the five
-    #   sources of decision 3 above whose removals WAIT for Gregg's review.
+    #   sources of decision 3 above whose removals WAIT for Gregg's review; and (the review of PR 295, process finding 5,
+    #   2026-12-22: no approval wider than the ruling as Gregg approved it) 49 rows the RESULT did not count - 16 at 19h,
+    #   whose catalog the RESULT never read (it globbed catalog_*_B), and 35 below 25 deg only at the search (peak)
+    #   position (2 in both) - with the 21 source keys they belong to and 4 source keys not among the RESULT's sources
+    #   (I and I_multi 36MHz:J1218-0705, Red:J1143-0022); they are on Gregg's items list.
     # Removals by the DEEP-OMISSION RULE get no entry: the gate approves them by rule (tenmin_removals.omission_by_rule).
     APPROVED_SERVED_REMOVALS_FILES = (
         ('approvals/elevation_exact_20261219.csv', '24291d468cb391cd74e99051b1b198310218f88a27d257d377c99572402037cf'),
         ('approvals/tenmin_envelope_20261219.csv', '7397b4a5aba5eccf473bc9ddfc2341753c86101d8146118b00c9f543d1c87363'),
         ('approvals/tenmin_search_tier_20261219.csv', 'ae36b2cdea937524b77ab9c6d7b01c3e86a89c2854969efd30d308c0dd05adf1'),
         ('approvals/tenmin_row_line_20261219.csv', '2021499fb0c613bc9b8045ae9784febeb77db0ad19ccbc7b6ad3d119469f12c1'),
-        ('approvals/tenmin_elevation_exact_20261219.csv', 'afb562d9c803a218f2b16017dc41ec4b202bb3da3f0965218b87576e6696dc08'))
+        ('approvals/tenmin_elevation_exact_20261219.csv', '53b0a0909014d860564434484198d750f73f9b9a0c016c436704c5bff34150a9'))
     # a ruling whose entries approve only the removals ONE rule makes: {ruling ID: the rule}. An entry under it passes the
     # gate only when the new version's record gives that rule as the removal's reason (served_removals.reason_failures:
     # the deep judge-again's first rule, conform_check.JUDGE_AGAIN_ORDER) - for a source key, the reason of every served
@@ -564,7 +569,8 @@ class catalog_incremental(_Section):
 class catalog_sublst(_Section):
     """sub-LST catalogue chain (sublst_catalog_chain.sh, sublst_catalogs.sh stages, sublst_catalog_publish.sh part 2)."""
     # pinned inputs (spec 'protected') + every [lit] key (bound to the in-place literal at preflight)
-    PROTECTED_KEYS = ('TIER_RULE3_PIN', 'TIER_RULE3_PIN_MD5', 'COADD_RECORDS_FROZEN', 'MEMBERSHIP_VETO_PIN',
+    PROTECTED_KEYS = ('TIER_RULE3_PIN', 'TIER_RULE3_PIN_MD5', 'TIER_RULE3_KEEP_TABLE', 'TIER_RULE3_KEEP_SHA256',
+                      'COADD_RECORDS_FROZEN', 'MEMBERSHIP_VETO_PIN',
                       'MEMBERSHIP_VETO_PIN_MD5', 'FLUX_V1_TABLE', 'TIER_RULE4_RANGE', 'ELEV_FLOOR_DEG', 'REJECTED_SYS_ARCSEC',
                       'REJECTED_BEAM_ARCSEC')
     # the sub-LST root is config.paths.SUBLST_ROOT (/lustre/gh/main/phase3/sublst; sublst_catalogs.sh:22)
@@ -582,6 +588,16 @@ class catalog_sublst(_Section):
     TABLES_REQUIRED_METRIC = 'image-pixel'                # every sublst_ table key, elevation bands present; sublst_catalogs.sh:182-183 [step] (Gregg 2026-09-30/10-01)
     TIER_RULE3_PIN = '/lustre/gh/main/phase3/deep_search_refusals/Run_P3S5_pin_20261213T013826Z/deep_search_pin.csv'   # phase3_tier_rules.py:37 [lit] (RULINGS-GREGG-20261008-TIER3-FREEZE-B2-RECHAIN-LABELS)
     TIER_RULE3_PIN_MD5 = '942b0e5a39ebdf437db691bd544bc07a'   # phase3_tier_rules.py:38 [lit]
+    # tier rule 3 honors the deep omission's KEEP (the refactor chat 2026-12-22, review of PR 295, implementing R-GREGG-20261024-
+    # DEEP-OMISSION-DESIGN-APPROVED-AND-10MIN-HOLD-RELEASED "pass both = keep" and R-GREGG-20261104-DEEP-OMISSION-SHORT-TIERS-
+    # ANSWERS): a row of a refused cell stays when this decision table keeps the cell (lib/catalog/wraps/omission_keep.py: every
+    # row KEEP, the pin's gate judged, the table's tag at or after the pin's attempt and within a day). The per-LST stage runs
+    # before the cumulative writes its own table, so it reads this PIN: the served build's record (Run_SLSTB 2026-11-25); a cell
+    # ABSENT or OMIT here but KEEP in a newer cumulative table stays removed (counted at the staging build, not fixed here).
+    # Production's own chain (sublst_catalogs.sh:110-131) still removes every refused row (clv15 fix_ledger FINDING-20261222-
+    # PRODUCTION-SUBLST-CATALOGS-TIER-RULE3-REMOVES-DEEP-OMISSION-KEEP-ROWS). [step]
+    TIER_RULE3_KEEP_TABLE = '/data07/gh/phase3/transients/deep_omission/deep_omission_20261125T045442Z.csv'
+    TIER_RULE3_KEEP_SHA256 = 'd49c4f3a1590fa470c2a0c6d3e3e919735656c7fc8dfa2ac581e11806a1514a9'   # [step] refused when it differs
     COADD_RECORDS_FROZEN = '/lustre/gh/main/phase3/sublst/deep_coadd_records_frozen_20261008'   # phase3_tier_rules.py:45 [env:P3_COADD_RUN unset -> lit]
     MEMBERSHIP_VETO_PIN = '/lustre/gh/main/phase3/sublst/deep_coadd_records_frozen_20261008/membership_vetoes_pinned.csv'   # phase3_tier_rules.py:54 [lit]
     MEMBERSHIP_VETO_PIN_MD5 = '851b16d86fe059c8c8bf43b1afa72344'   # phase3_tier_rules.py:55 [lit]
