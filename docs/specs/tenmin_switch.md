@@ -76,8 +76,9 @@ Measured times name their source. "Not measured" means that no run of this step 
 | 13 | Feeder restart | - | minutes |
 | 14 | Audit, first post-switch checks, closing commit | none (read-only) | one full read of the quarantine, about 90 min |
 
-The measured times of steps 2 to 11 add up to about 57 h; steps 4, 6 and 7 come on top. The heavy-stage lock (/fast/gh/main/phase3/
-sublst_heavy.lock) is held for each rebuild, so no two of them overlap and no night pass runs beside them.
+The measured times of steps 2 to 11 add up to about 57 h; steps 4, 6 and 7 come on top. The heavy-stage lock
+(/fast/gh/main/phase3/sublst_heavy.lock) is held for each rebuild, so no two of them overlap and no night pass runs beside
+them.
 
 ### Step 0. Preconditions
 
@@ -240,8 +241,8 @@ gate (I-G8) requires one table for all hours.
 Content test: the stage's own classes; then, for each LST and build, builder_frozen.json names the splice table's sha256. For
 the 15 LSTs not re-searched, compare the files before and after with
 /fast/gh/claude_tmp/catcheck_20261217/rebuild_content_test.py: only builder_frozen.json, grouping_table.json, the rejected
-record, logs and records may change. An LST where the regroup changed an identity will differ there. Report it with the identities;
-it is a finding, not an error of the step.
+record, logs and records may change. An LST where the regroup changed an identity will differ there. Report it with the
+identities; it is a finding, not an error of the step.
 
 ### Step 9. The table filter
 

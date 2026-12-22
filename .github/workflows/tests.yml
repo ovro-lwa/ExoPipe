@@ -252,6 +252,8 @@ jobs:
         run: python tests/test_conform_table_key_clamp.py
       - name: the complete-parent table filter's band key clamp (AMEND-20261222-ELEVATION-CONVENTIONS-A5) - production's tenmin_complete_parent.py judges and measures a formula elevation in [23.5, 25.0) deg with the el25-35 table as the conformance does, below 23.5 deg refuses, byte-identical without such rows; its patch texts and census; a missing done line refuses the stage
         run: python tests/test_complete_parent_clamp.py
+      - name: a rebuilt 10-minute LST against its staged build (the switch's content test)
+        run: python tests/test_staged_rebuild.py
       - name: the deep tier's bright-source table band key clamp (DECISION-20261222-DEEP-BRIGHT-SOURCE-TABLE-BAND-KEY-CLAMPED-LIKE-TENMIN) - a row the exact floor keeps at a formula elevation in [24.4, 25.0) deg takes the 25-35 deg table, below 24.4 deg refuses, unchanged under 'mid-hour' and 'formula'; the bound of the two elevations over 2024-2036; the pulsar test keeps the row's own elevation; the same key in the engine (Stokes I and V), the conformance check and the adoption's pulsar decisions
         run: python tests/test_deep_table_key_clamp.py
       - name: the exact elevation (the function to 1e-6 deg at OVRO_LOC, pressure 0, the pinned IERS-A table per call - sha256, coverage refused, no download, no warning; the four times; the floor exact and the band key on the formula; the engine refuses without the floor's function; every formula call site and latitude literal listed)
