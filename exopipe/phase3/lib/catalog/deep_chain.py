@@ -904,9 +904,9 @@ class DeepRun:
             # from each attempt's record before the merge joins their ledgers (a mix would also join two ledger headers)
             from exopipe.phase3.lib.search import size_rule as SZ
             with open(man, newline='') as f:
-                rds = [os.path.join(r['dir'], 'transients', f'Run_{self.label}') for r in csv.DictReader(f)]
+                rds = [(r['stokes'], os.path.join(r['dir'], 'transients', f'Run_{self.label}')) for r in csv.DictReader(f)]
             try:
-                u.meta['size_rule'] = SZ.one_rule(rds)
+                u.meta['size_rule'] = SZ.one_rule_of('deep', rds, check=False)
                 u.meta['conform_axis'] = ('production\'s step' if u.meta['size_rule']['rule'] == 'production'
                                           else SZ.conform_axis_mode())
             except RuntimeError as e:
@@ -1378,7 +1378,7 @@ class DeepRun:
                 from exopipe.phase3.lib.catalog import incremental as _inc      # silently when its source cannot be read
                 u.meta['sstack_threshold'] = list(_inc.sstack_threshold())
             from exopipe.phase3.lib.search import size_rule as SZ    # under the size / axis rule the builder's 7-8 sigma gate
-            szr = self.size_rule()                                      # for unpromoted singles never acts (replaced by the rule)
+            szr = SZ.record_of(self.size_rule(), st)                    # for unpromoted singles never acts (replaced by the rule)
             u.meta['size_rule'] = szr['rule']
             bargs = [f'selected_{st}_{tier}.csv', f'source_catalogs_{K}', 'v_deep_images.csv']
             if self.design_b:

@@ -176,6 +176,8 @@ jobs:
         run: python tests/test_perhour_allowance.py
       - name: the 10-minute size rule per LST (search_sublst.SIZE_RULE_BY_LST read by the search, the append gate, the catalog's S-G7, the re-judging gate, G12 and the cumulative merge)
         run: python tests/test_size_rule_by_lst.py
+      - name: the size limits per Stokes (Stokes V's own product - the search, the append gate, the catalogs and the omission step; one product per Stokes; the committed products and their script)
+        run: python tests/test_size_limits_stokes.py
       - name: the pages of a night (hard-link staging, place by index, supersession, one lease per page run)
         run: python tests/test_pages_night_index.py
       - name: the sub-LST re-place (pages --tier sublst --lsts with the frozen catalogs)

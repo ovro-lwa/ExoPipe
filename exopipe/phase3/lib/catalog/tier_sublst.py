@@ -899,9 +899,8 @@ class Ctx:
         if self._size is None:
             from exopipe.phase3.lib.search import size_rule as SZ
             try:
-                self._size = SZ.one_rule([f'{d}/transients/Run_{self.label}' for d in self.search_jobs()],
-                                         want=SZ.configured_record('10min', self.lst),
-                                         what=f'the {self.lst} 10-minute search jobs in {self.jobs_src}')
+                self._size = SZ.one_rule_of('10min', [(d[-1], f'{d}/transients/Run_{self.label}') for d in self.search_jobs()],
+                                            lst=self.lst, what=f'the {self.lst} 10-minute search jobs in {self.jobs_src}')
             except RuntimeError as e:
                 refuse(f'S-G7: {e}')
         return self._size
