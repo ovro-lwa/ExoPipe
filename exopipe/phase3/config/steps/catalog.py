@@ -547,7 +547,9 @@ class catalog_sublst(_Section):
     # gate_inputs.window_elevation), while the floor is exact (ELEV_FLOOR_DEG at window_exact_elevations). A row the exact
     # floor admits whose formula elevation is below the lowest edge takes the lowest bin when that elevation is at or above
     # this, and REFUSES below it (an inconsistency; exact minus formula measured 0.2-0.8 deg): the window tie runs through
-    # lib/catalog/wraps/sublst_pertie_fallback_clamp.py (clv15 fix_ledger AMEND-20261222-ELEVATION-CONVENTIONS-A4). [step]
+    # lib/catalog/wraps/sublst_pertie_fallback_clamp.py (clv15 fix_ledger AMEND-20261222-ELEVATION-CONVENTIONS-A4). The SAME
+    # value clamps the conformance's bright-parent table elevation BAND KEY (formula elevation; band el25-35 in [24.0, 25.0)
+    # deg, refused below): P6 of lib/catalog/wraps/conform_noise.py (AMEND-20261222-ELEVATION-CONVENTIONS-A5). [step]
     PERTIE_FALLBACK_CLAMP_MIN_DEG = 24.0                  # deg, formula elevation
     PERTIE_SHARDS = 16                                    # CASA imfit shards; sublst_catalogs.sh:46-49 [arg:--shards]
     PERTIE_WORKERS = 16                                   # few-frame stage workers; sublst_catalogs.sh:48-49 [arg:--workers]
@@ -584,8 +586,10 @@ class catalog_sublst(_Section):
     NIGHT_LOCK_WAIT_S = 7200
     RULED = {'TIER_RULE4_RANGE': 'RULING-TIER-RULE-4-FAILED-FLUX-SCALE',
              'ELEV_FLOOR_DEG': 'IMPLEMENTED-10MIN-ELEVATION-FLOOR-25-DEG',
-             'PERTIE_FALLBACK_CLAMP_MIN_DEG': 'AMEND-20261222-ELEVATION-CONVENTIONS-A4-TENMIN-PERTIE-FALLBACK-BIN-KEY-STAYS-ON-'
-                                              'FORMULA-CLAMPED',
+             'PERTIE_FALLBACK_CLAMP_MIN_DEG': ('AMEND-20261222-ELEVATION-CONVENTIONS-A4-TENMIN-PERTIE-FALLBACK-BIN-KEY-STAYS-ON-'
+                                               'FORMULA-CLAMPED',
+                                               'AMEND-20261222-ELEVATION-CONVENTIONS-A5-TENMIN-CONFORM-BRIGHT-SOURCE-TABLE-BAND-'
+                                               'KEY-CLAMPED'),
              'FLUX_BAKE_POLICY': 'IMPLEMENTED-Q10-DEEP-FLUX-SCALE-BAKED-AND-Q1-FRAME-TIME-IN-10MIN-STACKS',
              'TABLES_REQUIRED_METRIC': ('R-SUBLST-TABLES-GO-ELEVATION-BANDS',
                                         'RULINGS-GREGG-20261013-DECISIONS-1-7-AND-TENMIN-TABLES'),

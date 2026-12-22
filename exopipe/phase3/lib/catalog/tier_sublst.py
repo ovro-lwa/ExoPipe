@@ -1651,6 +1651,13 @@ def st_tie(ctx, s, plan):
     _pertie(ctx, s, plan, [f'selected_{k}.csv' for k in SPLIT_KEYS], False, '2 of 2: every selected detection')
 
 
+def table_key_clamp_env(c):
+    """{env: '<min_deg>,<floor_deg>'} the conformance runner's band-key clamp reads (P6 of wraps/conform_noise.py; clv15
+    fix_ledger AMEND-20261222-ELEVATION-CONVENTIONS-A5): the same config value as the window tie's clamp (A4)."""
+    from exopipe.phase3.lib.catalog.wraps import conform_noise as CN
+    return {CN.CLAMP_ENV: pertie_clamp_env(c)[PERTIE_CLAMP_ENV]}
+
+
 def conform_noise_runner():
     """Path of the table-noise runner (self-contained: loaded by path in the child, whose `exopipe` can be production's)."""
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wraps', 'conform_noise.py')
@@ -1713,12 +1720,20 @@ def st_conform(ctx, s, plan):
         frozen, evid, rec_on = conform_noise_record(ctx.frozen_from), conform_pulsar_evidence(ctx.frozen_from), False
         plan.append(f'conform: the table\'s noise is FROZEN, read from {frozen}, and the pulsar step reads the other nights\' '
                     f'detections near pulsars from {evid} (the module in place through '
-                    f'{os.path.basename(conform_noise_runner())}, five patched lines, mode frozen; module versions accepted: '
+                    f'{os.path.basename(conform_noise_runner())}, six patched lines, mode frozen; module versions accepted: '
                     f'catalog_conform.NOISE_MODULE_SHA1); a missing record = refusal')
     if rec_on:
         plan.append(f'conform: the table\'s noise and the detections near pulsars are recorded where they are computed '
                     f'({conform_noise_record(U)}, {conform_pulsar_evidence(U)}; the module in place through '
-                    f'{os.path.basename(conform_noise_runner())}, five patched lines, mode record)')
+                    f'{os.path.basename(conform_noise_runner())}, six patched lines, mode record)')
+    if not frozen and not rec_on:
+        plan.append(f'conform: the module in place through {os.path.basename(conform_noise_runner())}, six patched lines, '
+                    f'mode passthrough (the table\'s noise computed and not recorded)')
+    kc = table_key_clamp_env(c)                             # every mode: the table's elevation band key clamped (A5)
+    plan.append(f'conform: the bright-parent table\'s elevation band key stays on the formula; a formula elevation in '
+                f'[{float(c.PERTIE_FALLBACK_CLAMP_MIN_DEG):g}, {float(c.ELEV_FLOOR_DEG):g}) deg takes the lowest band, below '
+                f'it the runner refuses ({" ".join(f"{k}={v}" for k, v in kc.items())}; AMEND-20261222-ELEVATION-'
+                f'CONVENTIONS-A5)')
     ci = os.path.join(ctx.pt, CI.DIR)
     plan.append(f'conform: record {ci} (pertie_detections.csv, pertie_frames.csv, {CI.SUMS}); P3_TENMIN_PERTIE={ci}/'
                 f'pertie_detections.csv {" ".join(f"{k}={v}" for k, v in env_x.items())} {ctx.py["default"]} {script} {U}   >> '
@@ -1753,6 +1768,8 @@ def st_conform(ctx, s, plan):
     s.code(script, ctx.opsc('gate_inputs.py'))
     s.inp(f'{U}/master_catalog.csv', ctx.tables, ctx.roots_csv, os.path.join(ci, 'pertie_detections.csv'))
     env_x['P3_TENMIN_PERTIE'] = os.path.join(ci, 'pertie_detections.csv')   # every mode reads the recorded copy
+    env_x.update(kc)
+    s.code(conform_noise_runner())
     if frozen:                                              # PER-HOUR night pass: the statistic of the LST-wide pass
         if not os.path.isfile(frozen):
             refuse(f'S-G13: no table-noise record {frozen}: the LST-wide conformance of {ctx.frozen_from} writes it (`exopipe3 '
@@ -1781,9 +1798,17 @@ def st_conform(ctx, s, plan):
                    env=ctx.env(**env_x, EXOPIPE3_CONFORM_NOISE_MODE='record', EXOPIPE3_CONFORM_NOISE_RECORD=rec,
                                EXOPIPE3_CONFORM_NOISE_EVIDENCE=evr),
                    log=ctx.log.path, cwd=U)
-    else:
-        res = call(ctx, s, script, [U], env=ctx.env(**env_x), log=ctx.log.path, cwd=U)
+    else:                                                   # the module through the runner all the same (P6, the band key)
+        res = call(ctx, s, conform_noise_runner(), [script, U],
+                   env=ctx.env(**env_x, EXOPIPE3_CONFORM_NOISE_MODE='passthrough'), log=ctx.log.path, cwd=U)
     need_ok(res, 'S-G13 conformance (p3s2_conform.py)', r'REFUS', say=lambda: ctx.log.say('CONFORM REFUSED - stopping'))
+    kd = last_line(res.tail, r'^CONFORM-KEY-CLAMP done')
+    if not kd or 'no band-key clamp' in kd:
+        refuse(f'S-G13: the conformance runner gave no band-key clamp line ({kd or "none"}): the table\'s elevation band key '
+               f'was not clamped (AMEND-20261222-ELEVATION-CONVENTIONS-A5)')
+    ctx.log.say(kd)
+    s.u.note(kd)
+    s.u.meta['table_key_clamp'] = kd
     ok, line = CI.check(ctx.pt, ctx.log.path)               # its logged read line names the copy, with the copy's sha256
     s.u.check('S-G13.conform-inputs', ok, detail=line, cls='csv_table', path=os.path.join(ci, CI.SUMS))
     if not ok:

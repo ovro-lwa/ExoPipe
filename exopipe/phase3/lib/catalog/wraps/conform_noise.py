@@ -56,6 +56,26 @@ EXOPIPE3_CONFORM_NOISE_MODE:
                refusals).
 The records are written and read at the 10-minute cadence only (P3_CADENCE=10min; the pulsar step's frame beam and position
 error are that cadence's); another cadence refuses in the record and frozen modes.
+
+THE TABLE'S ELEVATION BAND KEY (P6; clv15 fix_ledger AMEND-20261222-ELEVATION-CONVENTIONS-A5-TENMIN-CONFORM-BRIGHT-SOURCE-
+TABLE-BAND-KEY-CLAMPED, with A4 under DECISION-20261218-ELEVATION-FIX-CONVENTIONS): the 10-minute floor is the EXACT AltAz
+elevation at the window's own mid-time, but the module's 10-minute table step picks each row's bright-parent table by the
+nominal-LST FORMULA elevation it computes inline (p3s2_conform.py:285-293; the input the tables were derived with, which
+the conventions keep). A row the exact floor admitted whose formula elevation is below the tables' lowest edge (25 deg) got
+no band and took the all-elevation table with the note '[all-elevation]' - which the TABLE-NOTES test (S-G13) refuses,
+since that table is the ruled fallback only where the band table is not installed (Gregg 2026-09-27). In every mode, when
+the module computes elevations (P3_TABLE_ELEV=1) and EXOPIPE3_TABLE_KEY_CLAMP='<min_deg>,<floor_deg>' is set (config
+catalog_sublst.PERTIE_FALLBACK_CLAMP_MIN_DEG, ELEV_FLOOR_DEG - the one value A4 uses), the hook runs production's own
+parent_curve_table.removals with the elevations that choose the band changed for these rows only:
+  - min_deg <= formula < the lowest edge (which must equal the floor): the lowest band (el25-35) - its table when
+    installed, its note '[el25-35]'; when it is not installed production's own fallback applies unchanged (the
+    all-elevation table, its note, and S-G13 refuses);
+  - formula < min_deg: REFUSES (an inconsistency with the exact floor: exact minus formula measured 0.2-0.8 deg);
+  - every other row (NaN included) keeps production's band.
+Only the band choice changes: removals' per-band calls receive each row's OWN formula elevation again (the pulsar
+must-be-the-parent test's systematic, parent_curve_table M16), checked row by row against production's split, refused on any
+other call structure. Lines 'CONFORM-KEY-CLAMP: ...' (the first 50 rows) and 'CONFORM-KEY-CLAMP done: <n> row(s) ...'.
+At the 10-minute cadence with P3_TABLE_ELEV=1 the env is required (refused when absent or malformed).
 Machine lines (stdout): 'CONFORM-NOISE start ...', 'CONFORM-NOISE done ...', 'CONFORM-NOISE REFUSING: ...' (exit 2).
 """
 import csv
@@ -78,6 +98,9 @@ EVIDENCE_COLS = ['cand_id', 'lst', 'band', 'stokes', 'date', 'ra', 'dec', 'snr',
 EVIDENCE_FILE = 'conform_pulsar_evidence.csv'
 MARK = '__conform_noise_evidence__'         # the key an evidence row carries among the module's rows: (beam deg, error arcsec)
 CADENCE = '10min'
+CLAMP_ENV = 'EXOPIPE3_TABLE_KEY_CLAMP'      # '<min_deg>,<floor_deg>' (P6)
+CLAMP_RULE = 'AMEND-20261222-ELEVATION-CONVENTIONS-A5-TENMIN-CONFORM-BRIGHT-SOURCE-TABLE-BAND-KEY-CLAMPED'
+SHOW = 50                                   # clamped rows printed one per line; the done line counts them all
 
 # (name, old text, new text): the old text must occur EXACTLY ONCE in the module
 PATCHES = [
@@ -104,6 +127,13 @@ PATCHES = [
      "for i, _vs in _PSR_VERDICTS.items():\n",
      "__CONFORM_NOISE__.release(raw, globals())   # EXOPIPE3 CONFORM-NOISE P5: evidence rows out; the LST-wide record\n"
      "for i, _vs in _PSR_VERDICTS.items():\n"),
+    # P6: the 10-minute table step's call (its target beam is the window's, _G.target_beam; the deep step's is
+    # _G.deep_target_beam): the elevation band key clamped (A5)
+    ('P6-table-elev-key',
+     "_c, _n = _PCT.removals(_s, _b, _G.parents(_l, _b), _RMS.get((_l, _b, _sp), 0.0), _G.target_beam(_l, _b, _gk[3], _sp), "
+     "_ra, _de, elev=_el,",
+     "_c, _n = __CONFORM_NOISE__.removals(_PCT, _s, _b, _G.parents(_l, _b), _RMS.get((_l, _b, _sp), 0.0), "
+     "_G.target_beam(_l, _b, _gk[3], _sp), _ra, _de, elev=_el,"),
 ]
 # how often the name occurs in the module the patch was written for (exopipe_ops p3s2_conform.py, sha1 48f69a39...,
 # 2026-11-13): its initialization, the per-row append, the median (twice on that line), three look-ups by the table step;
@@ -111,7 +141,10 @@ PATCHES = [
 # the pulsar step (sha1 6b3fe52d..., 2026-11-13): `_psr_rows` - its initialization, the append, the reset at another cadence,
 # the loop, the summary line; `_PSR_VERDICTS` - its initialization, the append, the loop that applies them; `_sig_row(` - its
 # definition and its one call
-CENSUS = {'_RMS': {7}, '_RMS = ': {2}, '_RMS.get(': {3}, '_psr_rows': {5}, '_PSR_VERDICTS': {3}, '_sig_row(': {2}}
+# the table step (sha1 of 2026-12-22): `_PCT.removals(` - the 10-minute, deep and master-beam calls (a second 10-minute call
+# would bypass P6); `.removals` - those three only
+CENSUS = {'_RMS': {7}, '_RMS = ': {2}, '_RMS.get(': {3}, '_psr_rows': {5}, '_PSR_VERDICTS': {3}, '_sig_row(': {2},
+          '_PCT.removals(': {3}, '.removals': {3}}
 
 LIVE_ROOT = '/lustre/gh/main'               # the live code root a frozen tree's rewrites point away from
 
@@ -259,12 +292,51 @@ def write_evidence(path, rows, module_sha1):
     os.replace(tmp, path)
 
 
+def clamp_limits(raw):
+    """(min_deg, floor_deg) of the env value ``raw``; Refused unless two finite numbers with min_deg < floor_deg."""
+    try:
+        lo, fl = (float(x) for x in str(raw).split(','))
+    except ValueError:
+        raise Refused(f'{CLAMP_ENV} is {raw!r}, not "<min_deg>,<floor_deg>" (config catalog_sublst.'
+                      f'PERTIE_FALLBACK_CLAMP_MIN_DEG, ELEV_FLOOR_DEG) - REFUSING')
+    if not (math.isfinite(lo) and math.isfinite(fl) and lo < fl):
+        raise Refused(f'{CLAMP_ENV} is {raw!r}: the clamp limit must be finite and below the floor - REFUSING')
+    return lo, fl
+
+
+def lowest_edge(bands, floor):
+    """The tables' lowest edge (parent_curve_table.ELEV_BANDS[0][0]) - Refused unless the bands are (lo, hi) pairs, the
+    first lower edge is the smallest, and it equals ``floor``."""
+    try:
+        los = [float(lo) for lo, _hi in bands]
+    except (TypeError, ValueError):
+        raise Refused(f'parent_curve_table.ELEV_BANDS is {bands!r}, not (lo, hi) pairs - REFUSING')
+    if not los or los[0] != min(los) or los[0] != floor:
+        raise Refused(f'parent_curve_table.ELEV_BANDS lowest edge is {los[:1]}, not the first band\'s, or not the floor '
+                      f'{floor:g} deg - REFUSING')
+    return los[0]
+
+
+def _same(a, b):
+    """Two float arrays equal element by element (NaN equal to NaN)."""
+    import numpy as np
+    a, b = np.atleast_1d(np.asarray(a, float)), np.atleast_1d(np.asarray(b, float))
+    return a.shape == b.shape and bool(((a == b) | (np.isnan(a) & np.isnan(b))).all())
+
+
 class Hook:
     """__CONFORM_NOISE__ in the module's namespace."""
 
-    def __init__(self, mode, record=None, module_sha1='', norm_sha1='', accepted=(), evidence=None, night=None):
+    def __init__(self, mode, record=None, module_sha1='', norm_sha1='', accepted=(), evidence=None, night=None, clamp=None):
         if mode not in MODES:
             raise Refused(f'EXOPIPE3_CONFORM_NOISE_MODE={mode!r} is not one of {MODES} - REFUSING')
+        self.clamp, self.clamped, self.key_calls = None, [], 0
+        if clamp not in (None, ''):
+            self.clamp = clamp_limits(clamp)
+        elif os.environ.get('P3_CADENCE', 'deep') == CADENCE and os.environ.get('P3_TABLE_ELEV') == '1':
+            raise Refused(f'{CLAMP_ENV} is not set: the 10-minute table step with elevation bands needs the band key\'s '
+                          f'clamp (config catalog_sublst.PERTIE_FALLBACK_CLAMP_MIN_DEG, ELEV_FLOOR_DEG; {CLAMP_RULE}) - '
+                          f'REFUSING')
         self.mode, self.record, self.module_sha1, self.norm_sha1 = mode, record, module_sha1, norm_sha1
         self.called = 0
         self.frozen, self.record_sha1, self.summary, self.pending = None, '', '', None
@@ -309,6 +381,76 @@ class Hook:
                     e = dict(r)
                     e[MARK] = (_num(r['beam_deg']), _num(r['sig_arcsec']))
                     self.ev_rows.append(e)
+
+    def removals(self, pct, stokes, band, parents, rms, beam, ra, dec, elev=None, **kw):
+        """P6: production's pct.removals for one (LST, band, Stokes, window) group of the 10-minute table step, with the
+        elevation band key clamped (module docstring, THE TABLE'S ELEVATION BAND KEY)."""
+        import numpy as np
+        self.key_calls += 1
+        if elev is None or self.clamp is None or os.environ.get('P3_TABLE_ELEV', '1') != '1':
+            return pct.removals(stokes, band, parents, rms, beam, ra, dec, elev=elev, **kw)
+        lo, fl = self.clamp
+        edge = lowest_edge(pct.ELEV_BANDS, fl)
+        el = np.atleast_1d(np.asarray(elev, float))
+        fin = np.isfinite(el)
+        low = fin & (el < lo)
+        if low.any():
+            raise Refused(f'{int(low.sum())} row(s) of ({stokes}, {band}) with a formula elevation below {lo:g} deg (lowest '
+                          f'{float(el[low].min()):.3f} deg) passed the exact {fl:g} deg floor: exact minus formula above '
+                          f'{fl - lo:g} deg is an inconsistency ({CLAMP_RULE}) - REFUSING')
+        m = fin & (el < edge)
+        if not m.any():
+            return pct.removals(stokes, band, parents, rms, beam, ra, dec, elev=elev, **kw)
+        key = np.where(m, edge, el)
+        ra_a = np.atleast_1d(np.asarray(ra, float))
+        # production's split of the rows by band (parent_curve_table.removals), recomputed on the clamped key, to give each
+        # per-band call back its rows' own elevations
+        lab = np.array(['all'] * len(key), dtype=object)
+        for a_, b_ in pct.ELEV_BANDS:
+            lab[(key >= a_) & (key < b_)] = 'el%g-%g' % (a_, b_)
+        order = [np.where(lab == L)[0] for L in sorted(set(lab))]
+        real, seen = pct.removals, []
+
+        def per_band(*a, **k):
+            i = len(seen)
+            if k.get('_tab') is None or i >= len(order) or len(a) < 7 or 'elev' not in k:
+                raise Refused(f'parent_curve_table.removals made a call the band-key clamp does not know (call {i + 1} of '
+                              f'{len(order)}, _tab {"set" if k.get("_tab") is not None else "absent"}): re-port P6 of '
+                              f'lib/catalog/wraps/conform_noise.py - REFUSING')
+            idx = order[i]
+            if not (_same(a[5], ra_a[idx]) and _same(k['elev'], key[idx])):
+                raise Refused(f'parent_curve_table.removals call {i + 1}: its rows are not production\'s band split of '
+                              f'the clamped key: re-port P6 of lib/catalog/wraps/conform_noise.py - REFUSING')
+            seen.append(idx)
+            k['elev'] = el[idx]             # each row's own formula elevation (the pulsar test's systematic)
+            out = real(*a, **k)
+            if hasattr(per_band, 'n_nonfinite_parents'):
+                real.n_nonfinite_parents = per_band.n_nonfinite_parents
+            return out
+        pct.removals = per_band
+        try:
+            cut, note = real(stokes, band, parents, rms, beam, ra, dec, elev=key, **kw)
+        finally:
+            pct.removals = real
+        if len(seen) != len(order):
+            raise Refused(f'parent_curve_table.removals made {len(seen)} per-band call(s), the band split has '
+                          f'{len(order)}: re-port P6 of lib/catalog/wraps/conform_noise.py - REFUSING')
+        dec_a = np.atleast_1d(np.asarray(dec, float))
+        for j in np.where(m)[0]:
+            n = len(self.clamped)
+            self.clamped.append(float(el[j]))
+            if n < SHOW:
+                print(f'CONFORM-KEY-CLAMP: {stokes} {band} RA {ra_a[j]:.4f} Dec {dec_a[j]:.4f}: formula elevation '
+                      f'{el[j]:.3f} deg keyed as {edge:g} deg (band {lab[j]}); note {str(note[j])[:60]!r}', flush=True)
+        return cut, note
+
+    def clamp_summary(self):
+        if self.clamp is None:
+            return 'no band-key clamp (P3_TABLE_ELEV not 1 at the 10-minute cadence, or another cadence)'
+        lo, fl = self.clamp
+        c = self.clamped
+        return (f'{len(c)} row(s) of {self.key_calls} 10-minute table call(s) keyed at the lowest band ([{lo:g}, {fl:g}) deg '
+                f'formula elevation' + (f', {min(c):.3f}-{max(c):.3f} deg' if c else '') + f'; {CLAMP_RULE})')
 
     def medians(self, lists, np):
         """The module's `_RMS` after its own line: {key: float(np.nanmedian(values))} of ``lists`` (production's own
@@ -508,7 +650,7 @@ class Hook:
         self.ev_pending = rows
 
 
-def run(module, args, mode, record=None, accepted=(), evidence=None, night=None):
+def run(module, args, mode, record=None, accepted=(), evidence=None, night=None, clamp=None):
     """Run the patched module as __main__ (its file name, its directory first on sys.path, sys.argv = [module] + args)."""
     module = os.path.abspath(module)
     with open(module) as f:
@@ -516,7 +658,7 @@ def run(module, args, mode, record=None, accepted=(), evidence=None, night=None)
     sha1 = hashlib.sha1(src.encode()).hexdigest()
     norm = normalized_sha1(module, src)
     patched, names = patch(src)
-    hook = Hook(mode, record, sha1, norm, accepted, evidence, night)
+    hook = Hook(mode, record, sha1, norm, accepted, evidence, night, clamp=clamp)
     mod = types.ModuleType('__main__')
     mod.__file__ = module
     mod.__dict__['__CONFORM_NOISE__'] = hook
@@ -545,6 +687,7 @@ def run(module, args, mode, record=None, accepted=(), evidence=None, night=None)
         hook.summary += (f'; pulsar evidence: {len(hook.ev_rows)} recorded detection(s) of other nights in {evidence} (sha1 '
                          f'{hook.ev_sha1}), {len(hook.ev_used)} joined a group of {night} in {hook.ev_lookups} pulsar '
                          f'look-up(s); {hook.ev_named} pulsar(s) named only by other nights\' table notes')
+    print(f'CONFORM-KEY-CLAMP done: {hook.clamp_summary()}', flush=True)
     print(f'CONFORM-NOISE done: module sha1 {sha1}; mode {mode}; {hook.summary}', flush=True)
 
 
@@ -556,7 +699,7 @@ def main(argv):
             os.environ.get('EXOPIPE3_CONFORM_NOISE_RECORD') or None,
             accepted=os.environ.get('EXOPIPE3_CONFORM_NOISE_SHA1', '').split(','),
             evidence=os.environ.get('EXOPIPE3_CONFORM_NOISE_EVIDENCE') or None,
-            night=os.environ.get('EXOPIPE3_CONFORM_NOISE_NIGHT') or None)
+            night=os.environ.get('EXOPIPE3_CONFORM_NOISE_NIGHT') or None, clamp=os.environ.get(CLAMP_ENV))
     except Refused as e:
         print(f'CONFORM-NOISE REFUSING: {e}', flush=True)
         sys.exit(2)

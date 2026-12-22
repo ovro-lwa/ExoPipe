@@ -389,7 +389,7 @@ def test_stage():
     c = CFG.catalog_sublst
     assert c.PERTIE_FALLBACK_CLAMP_MIN_DEG == 24.0 and c.ELEV_FLOOR_DEG == 25.0
     assert CS.pertie_clamp_env(c) == {W.ENV: '24.0,25.0'} == ENV, CS.pertie_clamp_env(c)
-    assert 'PERTIE_FALLBACK_CLAMP_MIN_DEG' in c.PROTECTED_KEYS and c.RULED['PERTIE_FALLBACK_CLAMP_MIN_DEG'] == A4
+    assert 'PERTIE_FALLBACK_CLAMP_MIN_DEG' in c.PROTECTED_KEYS and A4 in c.RULED['PERTIE_FALLBACK_CLAMP_MIN_DEG']
     try:
         CFG.apply_override_strings(['catalog_sublst.PERTIE_FALLBACK_CLAMP_MIN_DEG=20.0'])
         raise AssertionError('the clamp limit was overridden')
