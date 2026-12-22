@@ -13,7 +13,8 @@ Checks:
      the ones of one product, for either Stokes or both;
   3. SWITCHED ON, the search: Stokes I unchanged; a Stokes V child gets the new product, its step pins and lists it; a Stokes V
      attempt of the old product refuses an append (both products named) and its run directory another product; both Stokes in one
-     run refuse; the 15 LSTs of production's rule are untouched;
+     run refuse; the 15 LSTs of production's rule are untouched; no step asks for both: every call under exopipe/ names one
+     Stokes, and an hour's search and catalog steps, walked, ask for one at a time;
   4. SWITCHED ON, the catalogs (deep merge and check, 10-minute S-G7, the deep omission's G12): one product per Stokes passes;
      two within a Stokes, two rules, the products exchanged or a Stokes V attempt of the old product refuse; a frozen build is
      pinned to its own Stokes' product;
@@ -21,6 +22,7 @@ Checks:
   6. no --set reaches the four keys, with an allowance key or without.
 Run:  python tests/test_size_limits_stokes.py [test_name ...]
 """
+import ast
 import contextlib
 import csv
 import json
@@ -285,21 +287,95 @@ def test_switched_the_search():
         shutil.rmtree(d, ignore_errors=True)
 
 
-def test_every_caller_names_its_stokes():
-    """The searches' callers pass the Stokes of the unit (a call without it would refuse every Stokes V unit once switched on)."""
-    def src(*p):
-        return open(os.path.join(REPO, 'exopipe', 'phase3', 'lib', *p)).read()
-    step, sub = src('search', 'deep_step.py'), src('search', 'tier_sublst.py')
-    assert step.count('size_rule_env(item.stokes)') == 1 and step.count('env.update(size_rule_env(stokes))') == 1
-    assert step.count("base_size_refusal(b, ctx['label'], stokes=item.stokes)") == 1
-    assert re.search(r'env = engine_env\([^)]*(\([^)]*\)[^)]*)*stokes=item\.stokes, archive_write=aw\)', step), \
-        'the detect stage\'s engine_env'
-    assert step.count("SZ.product('deep', item.stokes)[0]") == 1 and step.count("SZ.product('deep', stokes)") == 1
-    assert sub.count("lst=lst, stokes=stokes)") == 2 and sub.count("SZ.product('10min', stokes)") == 2
-    assert src('search', 'deep_search.py').count('_SZ.engine_rule(cadence, lst, stokes)') == 1
-    for p in (('search', 'deep_step.py'), ('search', 'tier_sublst.py'), ('catalog', 'conform_check.py'),
-              ('catalog', 'deep_chain.py'), ('catalog', 'tier_sublst.py'), ('catalog', 'deep_omission.py')):
-        assert not re.search(r'(search_detect|search_sublst|\bs)\.SIZE_ENVELOPE\b|SZ\.one_rule\(', src(*p)), f'{p}: one product'
+# The functions that ask for ONE product and refuse both Stokes once each has its own, and the functions that hand them a Stokes.
+ASKS = {'search/size_rule.py': ('product', 'covered', 'configured', 'step_env_for', 'engine_rule', 'configured_record'),
+        'search/deep_step.py': ('size_rule_env', 'pinned_inputs', 'base_size_refusal', 'engine_env'),
+        'search/deep_search.py': ('run_deep_cell',)}
+# What their callers pass: the Stokes of one unit, or a parameter that carries it
+ONE = {'stokes', 'item.stokes', 'st', "plan.get('stokes', 'IV')", "spec['stokes']", "a['stokes']"}
+LIB = os.path.join(REPO, 'exopipe', 'phase3', 'lib')
+
+
+def _calls(path, position):
+    """[(function, what it is passed as the Stokes)] of a source file's calls of ASKS; None: nothing is passed."""
+    src = open(path).read()
+    out = []
+    for scope in [n for n in ast.walk(ast.parse(src)) if isinstance(n, (ast.FunctionDef, ast.Module))]:
+        inner = {id(x) for f in ast.walk(scope) if isinstance(f, ast.FunctionDef) and f is not scope for x in ast.walk(f)}
+        mine = [n for n in ast.walk(scope) if id(n) not in inner]
+        kw = {n.targets[0].id: n.value.keywords for n in mine if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)
+              and isinstance(n.targets[0], ast.Name)}                                      # kw = dict(stokes=...); f(**kw)
+        for n in [n for n in mine if isinstance(n, ast.Call)]:
+            name = getattr(n.func, 'attr', getattr(n.func, 'id', ''))
+            if name not in position or (name == 'engine_env' and not path.endswith('search/deep_step.py')):
+                continue                                           # another module's engine_env is its own (10 minutes: by plan)
+            named = [k for k in n.keywords if k.arg] + [k for x in n.keywords if not x.arg for k in kw.get(x.value.id, ())]
+            got = [k.value for k in named if k.arg == 'stokes'] or n.args[position[name]:position[name] + 1]
+            out.append((name, ast.get_source_segment(src, got[0]) if got else None))
+    return out
+
+
+def test_no_step_asks_for_both_stokes():
+    """The per-hour chain searches and catalogs both Stokes in one step, one engine process per cell and Stokes. A call that asks
+    for the product of both refuses once switched on, so: every call in the package names one Stokes (from the source), and the
+    units of the chain's two search steps and the catalogs' checks ask for one at a time (watched, both products configured)."""
+    position = {}
+    for p, names in ASKS.items():
+        defs = {n.name: [a.arg for a in n.args.args] for n in ast.parse(open(os.path.join(LIB, p)).read()).body
+                if isinstance(n, ast.FunctionDef)}
+        position.update({n: defs[n].index('stokes') for n in names})
+    found = []
+    for dp, _dn, fn in os.walk(os.path.join(REPO, 'exopipe')):
+        for f in sorted(fn):
+            p = os.path.join(dp, f)
+            if not f.endswith('.py') or p == os.path.join(LIB, 'search', 'size_rule.py'):
+                continue                                           # size_rule.one_rule_of asks for both when they share one product
+            src = open(p).read()
+            if any(n + '(' in src for n in position):
+                found += [(os.path.relpath(p, LIB), n, got) for n, got in _calls(p, position)]
+            assert p.startswith(os.path.join(REPO, 'exopipe', 'phase3', 'config')) or not re.search(
+                r'(search_detect|search_sublst|\bs)\.SIZE_ENVELOPE\b|SZ\.one_rule\(', src), f'{p}: one product for both Stokes'
+    bad = [x for x in found if x[2] not in ONE]
+    assert not bad, f'calls that do not name their one Stokes: {bad}'
+    n = {k: sum(x[1] == k for x in found) for k in position}
+    least = dict(product=5, step_env_for=3, engine_rule=1, configured_record=2, size_rule_env=2, pinned_inputs=1,
+                 base_size_refusal=2, engine_env=1, run_deep_cell=4)
+    assert all(n[k] >= v for k, v in least.items()), f'calls not found by this test: {n}'
+
+    from exopipe.phase3.core import legacy
+    from exopipe.phase3.lib.search import deep_step, tier_sublst as TS
+    lines = {t: [x for x in CFG.runner.CHAINS['epoch'] if x.startswith(f'search --tier {t} ')] for t in ('deep', 'sublst')}
+    assert lines == {t: [f'search --tier {t} --epochs {{item}}'] for t in lines}, lines
+    asked, real = [], SZ.product
+
+    def watched(cadence, stokes=SZ.STOKES):
+        if real(cadence, 'I') != real(cadence, 'V'):
+            asked.append((cadence, ''.join(stokes)))
+        return real(cadence, stokes)
+    args = types.SimpleNamespace(stokes=None, epochs='13h_2025-04-10', nights=None, cells=None, replay_attempt=None)
+    d = _scratch()
+    try:
+        with _patched((SZ, 'product', watched), (legacy, 'interpreter', lambda name: name)):
+            with _switched():
+                items = deep_step.plan_items(args, ['preflight', 'detect'])
+                units = TS.expand_units(args)
+                assert {i.stokes for i in items} == {u[3] for u in units} == {'I', 'V'} and len(items) == 2 * len(
+                    {i.cell for i in items}) and len(units) == 2 * len({u[0] for u in units}), 'one unit per cell and Stokes'
+                for i in items[:4]:                                # what preflight and detect call for a unit
+                    deep_step.size_rule_env(i.stokes)
+                    deep_step.pinned_inputs(i.stokes)
+                    deep_step.base_size_refusal(d, 'X', stokes=i.stokes)
+                    with _environ(deep_step.engine_env(d, d, d, 'X', d, d, stokes=i.stokes)):
+                        SZ.engine_rule('deep', i.cell[:3], i.stokes)
+                for u in units[:2] + units[-2:]:
+                    deep_step.base_size_refusal(d, 'X', '10min', u[1], stokes=u[3])
+                    with _environ(TS.engine_env(dict(label='SLST13B', arm='B', lst=u[1], stokes=u[3]), d, d)):
+                        SZ.engine_rule('10min', u[1], u[3])
+            test_switched_the_10_minute_catalog_and_omission()     # the catalogs' checks: S-G7, G12, the deep check
+            test_switched_the_deep_catalog()
+        assert set(asked) == {(c, s) for c in SEC for s in 'IV'}, f'asked for: {sorted(set(asked))}'
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 # ---- 4. switched on: the catalogs ---------------------------------------------------------------------------------------------
@@ -482,7 +558,7 @@ def test_no_override_reaches_the_products():
 
 
 TESTS = [test_the_products, test_the_script, test_committed_one_product, test_switched_the_search,
-         test_every_caller_names_its_stokes, test_switched_the_catalog_rule, test_switched_the_10_minute_catalog_and_omission,
+         test_no_step_asks_for_both_stokes, test_switched_the_catalog_rule, test_switched_the_10_minute_catalog_and_omission,
          test_switched_the_deep_catalog, test_refused_products, test_no_override_reaches_the_products]
 
 
