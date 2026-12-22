@@ -942,6 +942,10 @@ def test_a_band_excluded_since_leaves_when_its_night_is_judged_again():
     goes and why; approved one by one, the completion test finds no excluded cell."""
     from exopipe.phase3.lib.catalog import tests_per_instant as PI
     assert PI._const('removal_rules', 'EXCLUDED') == EXCLUDED, 'the conformance step writes another reason'
+    d = tmp('rules')
+    wcsv(os.path.join(d, 'master_catalog_removed.csv'), ['cand_id', 'removal_reason'], [('a', EXCLUDED), ('b', 'duplicate')])
+    got = {c: v['rule'] for c, v in A.night_verdicts(d, H1, {}, None).items()}
+    assert got == {'a': 'excluded', 'b': 'conformance'}, got
     gone, low = [cid(n, H1, D1) for n in ('sky', 'pol')], cid('low', H1, D1)
     for again, why in ((False, EXCLUDED), (True, 'data_decisions.csv excludes its band of the night')):
         with World(f'band_out_{again}') as w, Patch((Policy, 'CELLS', ((H1, 'Red', D1),))), built_as(SEARCHED_AGAIN=again):
