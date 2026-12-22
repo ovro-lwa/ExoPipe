@@ -181,8 +181,8 @@ def _settings():
 
 
 def _span(names, unit):
-    """'55MHz' for one name, '18to82MHzx15' for the first to the last of 15."""
-    v = sorted({n[:-len(unit)] for n in names})
+    """Of a set of names: '55MHz' for one name, '18to82MHzx15' for the first to the last of 15."""
+    v = sorted(n[:-len(unit)] for n in names)
     return v[0] + unit if len(v) == 1 else f'{v[0]}to{v[-1]}{unit}x{len(v)}'
 
 

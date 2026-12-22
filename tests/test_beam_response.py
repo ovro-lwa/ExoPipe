@@ -484,6 +484,15 @@ def test_a_night_at_another_core_level_is_marked():
     off = {(r['nights'], r['elevation_lo_deg']): r['nights_off_level'] for r in e if r['nights_off_level']}
     assert off == {('2024-12-20 2024-12-21', '65.0'): '2024-12-21'}, [(r['elevation_lo_deg'], r['core_level']) for r in e]
     assert [len(r['core_level'].split()) for r in e] == [len(r['nights'].split()) for r in e]
+    # with nights at the same level everywhere else, no other night is marked in any row (each source has its own level)
+    assert {r['nights_off_level'] for r in table if r['kind'] == 'response'} == {'', '2024-12-21'}
+    # two nights with a table each, one at 0.6 of the other's level: each is compared with the other, not with itself as well
+    pf, _ = make(lst='03h', date='2024-12-26', C=4, memory='white', table=30)
+    pf['gains'][:, :, UP] *= 0.6
+    dst, raw, _ = br.reduce_opened(pf, d, POSITIONS_CSV)
+    ds.place_together({dst: raw})
+    two = combined([paths[0], dst], d, decisions(d))[2]
+    assert {(r['nights'], r['nights_off_level']) for r in two if r['kind'] == 'response'} == {(n, n) for n in ('2024-12-18', '2024-12-26')}
     for kind in ('response', 'elevation_change', 'source_difference', 'hour_difference'):
         for q in ('core_level', 'nights_off_level'):        # the npz holds the same, per row and feed
             got = z[f'{kind}__{q}']
@@ -621,6 +630,9 @@ def test_which_nights_enter_a_value():
     assert len(combined(p2, d, dd)[1]['settings_groups']) == 2
     p2 = [paths[0], write_reduced(d, date='2024-12-26', table=1, meta=dict(model['a'], rfi_model='/synthetic/rfi.json'), seed=2, **kw)[0]]
     assert len(combined(p2, d, dd)[1]['settings_groups']) == 2, 'another RFI model did not make another group'
+    meta = make(**kw)[0]['meta']
+    same, copied, other = (br.settings_key(br.comparability(dict(meta, rfi_model=os.path.join(d, k + '.json')))) for k in 'abc')
+    assert same == copied != other, 'the RFI model does not count by its content'
     # refusals of combine
     twice = os.path.join(d, 'twice.npz')
     shutil.copyfile(paths[0], twice)
@@ -630,7 +642,8 @@ def test_which_nights_enter_a_value():
     with open(twice, 'wb') as f:
         f.write(b'not an npz')
     refused(lambda: br.combine([paths[0], twice], d, dd), 'not a reduced product')
-    for key, value, expect in (('response', np.zeros((2, 2, 5, 3, 10)), 'response shape'), ('antenna_indices', np.arange(A)[::-1], 'other antennas'),
+    for key, value, expect in (('response', np.zeros((2, 2, 5, 3, 10)), 'response shape'),
+                               ('core_median_amplitude', np.ones((2, 2, 10)), 'core_median_amplitude shape'), ('antenna_indices', np.arange(A)[::-1], 'other antennas'),
                                ('provenance_json', json.dumps({'schema': 99}), 'schema 99')):
         with np.load(paths[1]) as y:
             a = dict({k: y[k] for k in y.files}, **{key: np.array(value)})
