@@ -937,8 +937,9 @@ def test_deep_publish():
                   "os.path.basename(f['attempt']))\n        copies, side_pairs", '        record_outputs(u, pairs, verified)')
 
     def run_block():
-        g = dict(os=os, glob=__import__('glob'), stage_publish=DS.stage_publish, u=u, item=item, ctx=ctx, f=f, outs=[],
-                 sides=sides)
+        u.meta = {}
+        g = dict(os=os, time=time, glob=__import__('glob'), stage_publish=DS.stage_publish, u=u, item=item, ctx=ctx, f=f,
+                 outs=[], sides=sides)
         exec(code, g)
         return g
     with _differs_for('v110_out/summary.json'):
@@ -956,7 +957,7 @@ def test_deep_publish():
     assert [x[1] for x in g['pairs']] == [finals[gaul], finals[verd]], g['pairs']
     assert g['pairs'][1][3]['catalog'] == os.path.join(dest, 'transients', 'Run_L', 'master_catalog.csv'), g['pairs']
     assert _md5(os.path.join(os.path.dirname(finals[verd]), 'summary.json')) == _md5(other)
-    assert os.path.exists(finals[gaul] + '.gen.json')
+    assert os.path.exists(finals[gaul] + '.gen.json') and 0 <= u.meta['published_s'] < 60, u.meta
     assert stat.S_IMODE(os.stat(os.path.join(dest, 'c1.log')).st_mode) == _rule_mode(dest) and not _leftovers(d)
     assert os.stat(os.path.join(dest, 'transients', 'x.csv')).st_mtime_ns == OLD[1] * 10 ** 9
     # published but not registered (a run stopped between the rename and the register append): a Refusal naming the

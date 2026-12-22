@@ -31,13 +31,19 @@ Checks:
      production register's current; a lacking or empty adoption.json or image table; no done append record of its own; a record of
      another attempt that names it as its base; nights the rollback lacks; an image file the rollback lacks or holds in another
      size;
-     a link or a night view of the served run; the served run not on this host; registered twice; a patched attempt's
-     name; a symbolic link;
+     a link of the served run, or of a directory among its night directories whose name is no night; the served run not on this
+     host; registered twice; a patched attempt's name; a symbolic link. The served run's links are read again before each
+     attempt's removal: one made while an earlier attempt's files go counts;
   9. an attempt that an earlier append left whole is looked at again by each later one, under the same conditions, oldest first; a
      removal that began and stopped is finished by the next append; a removal that fails is recorded and the append stands, as it
      does when the run is interrupted or its cell worker killed during the removal (its rerun does not search the night again); a
      failed content test of the append, search_run.PRUNE_SUPERSEDED False, a rebase or a whole search remove nothing, nor does an
-     append while another search holds the cell's lock;
+     append while another search holds the cell's lock; an attempt pruned before PRUNED.json existed is not looked at again;
+     9b. an attempt that only night directories of the served run name (made here as the per-hour deep catalog makes them, with
+     night_view.build_deep) loses the rest and keeps the files of those nights: the links of the night directory resolve to the
+     same bytes, the view passes its content test but for PRUNED.json itself, PRUNED.json counts what went and names what
+     stayed, `status --stale` reports a kept file that is gone; a removal with such files that stops is finished, one that finds a
+     kept file lost is not called done; the files go with the first append after the night directory is gone;
  10. every reader that needs the image files refuses a pruned attempt, with and without PRUNED.json, naming what is missing: a
      replay, an append onto it, a rebase onto it as the adopted base, the attempts of a per-hour catalog's night view, the frames
      step's --deep-adopt; rebase_chain reads a chain whose earlier steps are pruned;
@@ -69,7 +75,7 @@ from exopipe.phase3.config import CFG                       # noqa: E402
 from exopipe.phase3.core import legacy, placement as PL, record   # noqa: E402
 from exopipe.phase3.core.record import Refusal              # noqa: E402
 from exopipe.phase3.lib.catalog import deep_chain as DC     # noqa: E402
-from exopipe.phase3.lib.catalog import incremental_deep as INC     # noqa: E402
+from exopipe.phase3.lib.catalog import incremental_deep as INC, night_view as NV     # noqa: E402
 from exopipe.phase3.lib.frames import deep_step as FD       # noqa: E402
 from exopipe.phase3.lib.search import attempt_files as AF, attempts as ATT, deep_step as DS, gate_population as GP   # noqa: E402
 from exopipe.phase3.lib.search import removal_rules as RR, tests as T   # noqa: E402
@@ -633,8 +639,7 @@ def test_each_condition_alone_keeps_the_attempt():
     with _link(os.path.join(s1, SUBS[2], CELL), lk):
         keeps(f'served from it: {lk}')
     with _link(os.path.join(s3, SUBS[2], CELL), lk):         # (the current attempt served: no reason to keep the first)
-        c = AF.serving_links(w['served'], LST, CELL, 'I', LABEL, CFG.catalog_incremental.DEEP_NIGHT_DIR, '_side/night_view')
-        assert set(c) == {os.path.basename(s3)}, c
+        assert serving(w) == ({os.path.basename(s3): lk}, {}), serving(w)
     lk = os.path.join(w['served'], 'sigstack', f'{CELL}_I_sigstack.fits')
     os.makedirs(os.path.dirname(lk))
     with _link(os.path.join(s1, RUN, 'sigstack', f'{CELL}_I_sigstack.fits'), lk):
@@ -642,12 +647,17 @@ def test_each_condition_alone_keeps_the_attempt():
     nd = CFG.catalog_incremental.DEEP_NIGHT_DIR.format(frozen=w['served'], lst=LST, night=D[0])
     lk = os.path.join(nd, 'iresid', CELL)
     os.makedirs(os.path.dirname(lk))
-    with _link(os.path.join(s1, SUBS[2], CELL), lk):
-        keeps(f'served from it: {lk}')
+    run = os.path.join(w['served'], 'iresid', CELL)
+    with _link(os.path.join(s1, SUBS[2], CELL), lk):         # a night directory: its night's files (test_a_night_directory_...)
+        assert serving(w) == ({}, {n1: {D[0]: lk}}), serving(w)
+        with _link(os.path.join(s1, SUBS[2], CELL), run):    # and the served run itself: whole
+            keeps(f'served from it: {run}')
     view = os.path.join(nd, '_side/night_view', f'{LABEL.lower()}_collect_chainnode', 'attempts', n1)
     os.makedirs(view)
-    keeps(f'served from it: {view}')
-    shutil.rmtree(nd)
+    assert serving(w) == ({}, {n1: {D[0]: view}}), serving(w)
+    os.rename(nd, nd + '.old')                               # a directory there whose name is no night: whole
+    keeps(f'served from it: {view.replace(nd, nd + ".old")}')
+    shutil.rmtree(nd + '.old')
     from exopipe.phase3.lib.serve import versions
     v = os.path.join(versions.root_of(w['served']), '20261201T000000Z', f'Run_{LABEL}', 'iresid', CELL)   # another version
     os.makedirs(os.path.dirname(v))
@@ -673,6 +683,10 @@ def test_each_condition_alone_keeps_the_attempt():
     assert os.stat(p).st_ino != os.stat(os.path.join(s1, img)).st_ino
     r, = prune()                                             # none of them: it goes
     assert r['pruned'] and ATT.pruned(s1)['state'] == 'done' and prune() == [], r
+
+
+def serving(w):
+    return AF.serving_links(w['served'], LST, CELL, 'I', LABEL, CFG.catalog_incremental.DEEP_NIGHT_DIR, INC.VIEW_DIR)
 
 
 @contextlib.contextmanager
@@ -714,6 +728,41 @@ def test_the_append_stands_when_nothing_is_pruned():
     assert [bool(ATT.pruned(x)) for x in (s1, s2, s3, s4, s5)] == [True, False, True, False, False]
     m = json.load(open(os.path.join(s1, ATT.PRUNED)))
     assert (m['successor'], m['rollback'], m['current']) == tuple(os.path.basename(x) for x in (s2, s4, s5)), m
+
+
+def test_the_served_links_are_read_again_before_each_removal():
+    """The served run gains a link to the second attempt while the first one's files go, in one and the same append: the second
+    stays whole. In the next append it is a night directory that names the next attempt: that night's files stay."""
+    w = chain('servedmeanwhile', 2)
+    s1, s2 = w['steps']
+    put(w['hold'], f'{os.path.basename(s1)}\n'.encode())
+    _u, s3 = _kept(w, D[2], 'named in the hold file')
+    put(w['hold'], b'')                                      # so the next append looks at two: s1, then s2
+    nd = CFG.catalog_incremental.DEEP_NIGHT_DIR.format(frozen=w['served'], lst=LST, night=D[2])
+    whole, night = os.path.join(w['served'], 'iresid', CELL), os.path.join(nd, 'iresid', CELL)
+    meanwhile, real, b2, b3 = {s1: (whole, s2), s2: (night, s3)}, AF.remove, files(s2), files(s3)
+
+    def remove(top, *a, **k):
+        r = real(top, *a, **k)
+        if top in meanwhile:
+            lk, att = meanwhile.pop(top)
+            os.makedirs(os.path.dirname(lk))
+            os.symlink(os.path.join(att, SUBS[2], CELL), lk)
+        return r
+    AF.remove = remove
+    try:
+        u, _s4 = append(w, D[3])
+        assert files(s2) == b2, 'an attempt the served run links to since the first removal lost files'
+        assert u.status == 'done' and [(x['attempt'], x['pruned'], x.get('why')) for x in u.meta['pruned']] == \
+            [(os.path.basename(s1), True, None), (os.path.basename(s2), False, f'served from it: {whole}')], u.meta['pruned']
+        os.remove(whole)
+        u, _s5 = append(w, D[4])                             # looks at s2, then s3
+    finally:
+        AF.remove = real
+    left = {r for r in b3 if is_image(r) and of_night(r, D[2])}
+    assert left and {r for r in files(s3) if is_image(r)} == left, 'the files of a night directory made since the first removal'
+    assert [(x['attempt'], x['pruned'], x.get('kept_for')) for x in u.meta['pruned']] == \
+        [(os.path.basename(s2), True, None), (os.path.basename(s3), True, [D[2]])] and not meanwhile, u.meta['pruned']
 
 
 def test_an_append_interrupted_during_the_removal_is_done():
@@ -857,6 +906,188 @@ def test_a_removal_that_touched_another_file_is_not_called_done():
     p, = u.meta['pruned']
     assert u.status == 'done' and not p['pruned'] and '1 of ' in p['why'] and 'kept files changed' in p['why'], p
     assert json.load(open(os.path.join(s1, ATT.PRUNED)))['state'] == 'started'
+
+    w = chain('leaves', 2)
+    s1 = w['steps'][0]
+
+    def rmtree_leaves(p, *a, **k):                           # the files go, their empty folder stays
+        real(p, *a, **k)
+        if p == os.path.join(s1, SUBS[2]):
+            os.makedirs(p)
+    AF.shutil.rmtree = rmtree_leaves
+    try:
+        u, _s3 = append(w, D[2])
+    finally:
+        AF.shutil.rmtree = real
+    p, = u.meta['pruned']
+    assert not p['pruned'] and f"after the removal ['{SUBS[2]}'] left, 0 of " in p['why'] and ATT.pruned(s1)['state'] == 'started', p
+
+
+def night_directory(w, att, night):
+    """The served run's directory of the night as the per-hour deep catalog leaves it: the view of the attempt that is current
+    (night_view.build_deep) and production's merge of it (p3s3_merge.py): links to the frames' folder and to each sigma-stack file
+    through the view, the night's candidates copied."""
+    nd = CFG.catalog_incremental.DEEP_NIGHT_DIR.format(frozen=w['served'], lst=LST, night=night)
+    v, name = os.path.join(nd, INC.VIEW_DIR), os.path.basename(att)
+    NV.build_deep([dict(cell=CELL, stokes='I', node='chainnode', att=name.rsplit('_', 1)[1], dir=att)], v, LABEL, night)
+    ok, _n, why = NV.verify_deep(v)
+    assert ok, why
+    va = os.path.join(v, f'{LABEL.lower()}_collect_chainnode', 'attempts', name)
+    for sub in ('iresid', 'sigstack'):
+        os.makedirs(os.path.join(nd, sub))
+    os.symlink(os.path.join(va, SUBS[2], CELL), os.path.join(nd, 'iresid', CELL))
+    for f in os.listdir(os.path.join(va, SUBS[1])):
+        os.symlink(os.path.join(va, SUBS[1], f), os.path.join(nd, 'sigstack', f))
+    shutil.copytree(os.path.join(va, SUBS[0]), os.path.join(nd, 'candidates'))
+    return nd
+
+
+def seen_through(nd, night):
+    """{link below the night directory: its files' (name, sha1)} of what the catalog reads there of the night: the frames, the
+    sigma-stack files, the view's candidates. Fails on a link that leads nowhere."""
+    out = {}
+    for d, ds, fs in os.walk(nd):
+        for p in (os.path.join(d, x) for x in ds + fs):
+            if os.path.islink(p):
+                assert os.path.exists(p), f'{p} -> {os.readlink(p)}: gone'
+                below = [os.path.join(p, f) for f in os.listdir(p)] if os.path.isdir(p) else [p]
+                out[p] = sorted((os.path.basename(f), RR.file_sha1(f)) for f in below if os.path.isfile(f)
+                                and (night in '/'.join(f.split('/')[-2:]) or '/sigstack/' in f or f.endswith('index.txt')))
+    return out
+
+
+def of_night(rel, night):
+    """Whether the attempt's file is one that a night directory of the night needs (written out, not attempt_files.for_views)."""
+    return rel in (f'{SUBS[2]}/{CELL}/{night}_I_redo_resid_{SCOPE}.fits', f'{SUBS[2]}/{CELL}/{night}_I_redo_resid_pbcorr_{SCOPE}.fits',
+                   f'{SUBS[0]}/ID_{LST}_{night}_{SCOPE}_0000/cutout.png', f'{SUBS[2]}/{CELL}/index.txt') or rel.startswith(SUBS[1] + '/')
+
+
+def test_a_night_directory_keeps_the_files_of_its_night():
+    """Appends with the per-hour catalog's night directory made after each, as the per-hour chain runs them: each older attempt is
+    pruned but for its night's files, until the night directory is gone."""
+    w = world('views')
+    nds, before, seen = [], {}, []
+    for i in range(4):
+        u, att = append(w, D[i])
+        assert u.status == 'done', u.reason
+        if i == 0:
+            put(os.path.join(att, SUBS[2], CELL, 'index.txt'), b'a file whose path names no night')
+        w['steps'].append(att)
+        nds.append(night_directory(w, att, D[i]))
+        before[att] = files(att)
+        seen.append(seen_through(nds[i], D[i]))
+        assert sum(len(x) for x in seen[i].values()) > 5, seen[i]
+        got = [(x['attempt'], x['pruned'], x.get('kept_for')) for x in u.meta.get('pruned', ())]
+        assert got == ([(os.path.basename(w['steps'][i - 2]), True, [D[i - 2]])] if i > 1 else []), got
+        assert unit_record(w, D[i])['meta'].get('pruned', []) == u.meta.get('pruned', [])
+    s1, s2, s3, s4 = w['steps']
+    for i, s in enumerate((s1, s2)):
+        b, a, m = before[s], files(s), json.load(open(os.path.join(s, ATT.PRUNED)))
+        left = {r for r in a if is_image(r)}
+        assert left == {r for r in b if is_image(r) and of_night(r, D[i])} and len(left) > 6, left
+        assert {r: v for r, v in a.items() if r != ATT.PRUNED} == {r: v for r, v in b.items() if r in left or not is_image(r)}
+        assert f'{SUBS[2]}/{CELL}/index.txt' in left and os.listdir(os.path.join(s, SUBS[0])) == [f'ID_{LST}_{D[i]}_{SCOPE}_0000']
+        assert all(os.path.samefile(os.path.join(s, r), os.path.join(s4, r)) for r in left), 'a kept file is no hard link'
+        assert seen_through(nds[i], D[i]) == seen[i], 'the night directory reads something else now'
+        ok, _n, why = NV.verify_deep(os.path.join(nds[i], INC.VIEW_DIR))
+        assert not ok and '; 1 defects' in why and f'{ATT.PRUNED}: not a link to the job' in why, why       # (the marker came later)
+        # the record: what each subtree held, what went, what stayed
+        n = {x: sum(r.startswith(x + '/') for r in b) for x in SUBS}
+        k = {x: sum(r.startswith(x + '/') for r in left) for x in SUBS}
+        assert m['state'] == 'done' and {x: v['files'] for x, v in m['held'].items()} == n and m['kept_images'] == sorted(left), m
+        assert {x: v['files'] for x, v in m['removed'].items()} == {x: n[x] - k[x] for x in (SUBS[0], SUBS[2])}, m['removed']
+        assert m['held'][SUBS[0]]['folders'] == len({r.split('/')[3] for r in b if r.startswith(SUBS[0] + '/ID_')}) + 1, m['held']
+        assert m['removed'][SUBS[0]]['folders'] == m['held'][SUBS[0]]['folders'] - 2 and m['removed'][SUBS[2]]['folders'] == 0, m
+        assert list(m['kept_for']) == [D[i]] and m['kept_for'][D[i]].startswith(nds[i] + '/'), m['kept_for']
+        words = ATT.pruned_words(s)
+        assert 'holds only the image files a night directory' in words and D[i] in words and ATT.PRUNED in words, words
+        # a reader of files by name: what went is gone by rule, what was kept is not
+        gone, kept = (sorted(os.path.join(s, r) for r in x) for x in ({r for r in b if is_image(r)} - left, left))
+        assert gone and all(ATT.removed_by_rule(p) for p in gone) and not any(ATT.removed_by_rule(p) for p in kept)
+        assert not ATT.removed_by_rule(os.path.dirname(kept[0])) and not ATT.removed_by_rule(os.path.join(s, SUBS[0]))
+    assert AF.links_test(os.path.join(s2, AF.LINKS_RECORD), base=s1)[0] and AF.links_test(os.path.join(s3, AF.LINKS_RECORD), base=s2)[0]
+    assert refusal(Refusal, _hour_attempts, s2).count('holds only the image files') == 1       # no reader takes it for whole
+    p = os.path.join(s1, SUBS[2], CELL, f'{D[0]}_I_redo_resid_{SCOPE}.fits')
+    rec = dict(status='done', inputs={p: record.fingerprint(p)}, outputs=[])
+
+    def says():
+        return [x for x in SS.record_staleness(rec, None)[0] if x.startswith('input changed')]
+    assert says() == []
+    with changed(p, gone=True):
+        assert says() == [f'input changed: {p}'], says()
+    # the first night's directory gone (a new all-nights pass): the next append frees its files, the second's stay
+    shutil.rmtree(nds[0])
+    a2 = files(s2)
+    u, _s5 = append(w, D[4])
+    got = [(x['attempt'], x['pruned'], x.get('kept_for')) for x in u.meta['pruned']]
+    assert got == [(os.path.basename(s1), True, None), (os.path.basename(s3), True, [D[2]])], got
+    m = json.load(open(os.path.join(s1, ATT.PRUNED)))
+    assert not any(os.path.lexists(os.path.join(s1, x)) for x in SUBS) and files(s2) == a2
+    assert m['state'] == 'done' and 'kept_images' not in m and {x: v['files'] for x, v in m['removed'].items()} == \
+        {x: sum(r.startswith(x + '/') for r in before[s1]) for x in SUBS}, m
+    assert ATT.removed_by_rule(p) and says() == [] and seen_through(nds[1], D[1]) == seen[1]
+    print(f'      {os.path.basename(s2)}: {len([r for r in a2 if is_image(r)])} of {len([r for r in before[s2] if is_image(r)])} '
+          f'image files kept for {D[1]}', flush=True)
+
+
+def test_a_removal_with_kept_files_that_stops():
+    """Two nights' directories name one attempt (the later night was searched again from it). The removal stops before a file goes,
+    a file to keep is lost, and the file is back."""
+    w = chain('views-stopped', 2)
+    s1, s2 = w['steps']
+    for n in (D[0], TA.D2):
+        night_directory(w, s1, n)
+    b = files(s1)
+    want = {r for r in b if is_image(r) and (of_night(r, D[0]) or of_night(r, TA.D2))}
+    other = f'{SUBS[2]}/{CELL}/{TA.D1}_I_redo_resid_{SCOPE}.fits'
+    assert other in b and other not in want and len(want) == 8, want
+    real = os.remove
+
+    def remove(p, *a, **k):
+        if p == os.path.join(s1, other):
+            raise OSError(5, 'Input/output error')
+        return real(p, *a, **k)
+    AF.os.remove = remove
+    try:
+        u, _s3 = append(w, D[2])
+    finally:
+        AF.os.remove = real
+    p, = u.meta['pruned']
+    m = json.load(open(os.path.join(s1, ATT.PRUNED)))
+    assert u.status == 'done' and not p['pruned'] and 'Input/output' in p['why'] and m['state'] == 'started', p
+    assert set(m['kept_images']) == want and sorted(m['kept_for']) == sorted((D[0], TA.D2)) and other in files(s1), m['kept_images']
+    lost = os.path.join(s1, SUBS[2], CELL, f'{D[0]}_I_redo_resid_{SCOPE}.fits')
+    with changed(lost, gone=True):                           # (moved to a name of its own: one file too many as well)
+        os.rename(lost + '.kept_by_the_test', os.path.join(w['root'], 'lost.fits'))
+        u, s4 = append(w, D[3])
+        os.rename(os.path.join(w['root'], 'lost.fits'), lost + '.kept_by_the_test')
+        got = {x['attempt']: x for x in u.meta['pruned']}
+        assert not got[os.path.basename(s1)]['pruned'] and '1 image files not as they should be' in got[os.path.basename(s1)]['why'], got
+        assert got[os.path.basename(s2)]['pruned'] and ATT.pruned(s1)['state'] == 'started' and not ATT.removed_by_rule(lost), got
+    u, _s5 = append(w, D[4])
+    got = {x['attempt']: x for x in u.meta['pruned']}
+    x, m2 = got[os.path.basename(s1)], json.load(open(os.path.join(s1, ATT.PRUNED)))
+    a = files(s1)
+    assert x['pruned'] and x['kept_for'] == sorted((D[0], TA.D2)) and x['kept_images'] == len(want), x
+    assert {r: v for r, v in a.items() if r != ATT.PRUNED} == {r: v for r, v in b.items() if r in want or not is_image(r)}
+    assert m2['state'] == 'done' and m2['resumed'] and (m2['held'], m2['removed'], m2['utc']) == (m['held'], m['removed'], m['utc']), m2
+    assert x['files'] == sum(v['files'] for v in m2['removed'].values()) == len([r for r in b if is_image(r)]) - len(want), x
+
+
+def test_an_attempt_pruned_without_a_marker_is_not_looked_at_again():
+    """The attempts of the one-off removal of 2026-12-22, before their PRUNED.json is written: the next append of the cell neither
+    lists them nor writes one."""
+    w = chain('unmarked', 3)
+    s1, s2, s3 = w['steps']
+    with marker_gone(s1):
+        b = files(s1)
+        u, _s4 = append(w, D[3])
+        assert u.status == 'done' and [x['attempt'] for x in u.meta['pruned']] == [os.path.basename(s2)], u.meta['pruned']
+        assert files(s1) == b and not os.path.lexists(os.path.join(s1, ATT.PRUNED)) and ATT.pruned(s1)['state'] == 'unmarked'
+    with changed(w['served'], gone=True):                    # nor is one with its PRUNED.json, when the served run is not on this host
+        u, _s5 = append(w, D[4])
+        (x,), ok = u.meta['pruned'], ATT.pruned(s1)['state'] == ATT.pruned(s2)['state'] == 'done'
+        assert u.status == 'done' and ok and x['attempt'] == os.path.basename(s3) and 'is not on this host' in x['why'], x
 
 
 def test_when_no_removal_is_tried():
@@ -1024,6 +1255,46 @@ def test_resume_and_stale_read_a_pruned_attempt():
     assert not ATT.removed_by_rule(os.path.join(s1, RUN, 'v_deep_ledger.csv')) and not ATT.removed_by_rule('/x/y.fits')
 
 
+def test_stale_excuses_only_an_input_the_marker_names_as_removed():
+    """The per-hour photometry records the frames of the then current attempt as inputs. status --stale takes such a frame as
+    unchanged only when it is gone and the PRUNED.json of its attempt names the subtree it was in."""
+    w = chain('stale-inputs', 2)
+    s1, s2 = w['steps']
+    frames = sorted(os.path.join(s1, r) for r in files(s1) if r.startswith(SUBS[2] + '/'))
+    other = sorted(os.path.join(s1, r) for r in files(s1) if is_image(r) and not r.startswith(SUBS[2] + '/'))[0]
+    ledger = os.path.join(s1, RUN, 'v_deep_ledger.csv')
+    current = sorted(os.path.join(s2, r) for r in files(s2) if r.startswith(SUBS[2] + '/'))[0]
+    assert len(frames) > 1, frames
+
+    def says(*paths):
+        return [x for x in SS.record_staleness(dict(status='done', inputs={p: fp[p] for p in paths}, outputs=[]), None)[0]
+                if x.startswith('input changed')]
+    fp = {p: record.fingerprint(p) for p in frames + [other, ledger, current]}
+    everything = frames + [other, ledger, current]
+    assert says(*everything) == []
+    u, s3 = append(w, D[2])
+    assert u.status == 'done' and ATT.pruned(s1)['marker'] and not any(os.path.exists(p) for p in frames + [other])
+    assert says(*everything) == [], says(*everything)                              # gone by rule: every image file of s1
+    with changed(ledger, gone=True):                                               # not an image file
+        assert says(*everything) == [f'input changed: {ledger}'], says(*everything)
+    with changed(current, gone=True):                                              # an attempt that was not pruned
+        assert not ATT.pruned(s2) and says(*everything) == [f'input changed: {current}'], says(*everything)
+    with marker_gone(s1):                                                          # no PRUNED.json
+        assert says(frames[0]) == [f'input changed: {frames[0]}'], says(frames[0])
+    m = os.path.join(s1, ATT.PRUNED)
+    d = json.load(open(m))
+    part = dict(d, removed={k: v for k, v in d['removed'].items() if k != SUBS[2]})
+    assert len(part['removed']) == 2, d['removed']
+    with changed(m, json.dumps(part).encode()):                                    # PRUNED.json does not name this subtree
+        assert says(other) == [] and says(frames[0]) == [f'input changed: {frames[0]}'], (says(other), says(frames[0]))
+    with changed(m, b'not json'):                                                  # it names nothing
+        assert says(frames[0]) == [f'input changed: {frames[0]}'] and not ATT.removed_by_rule(frames[0]), says(frames[0])
+    top = os.path.join(s1, SUBS[2])
+    with changed(top):                                                             # there, with other bytes
+        put(frames[1], b'other bytes')
+        assert ATT.removed_by_rule(frames[1]) and says(*frames) == [f'input changed: {frames[1]}'], says(*frames)
+
+
 def test_pruned_reads_the_marker_and_the_content():
     w = chain('content', 1)
     s1 = w['steps'][0]
@@ -1104,11 +1375,15 @@ TESTS = [test_the_first_append_on_an_adoption_copies_everything, test_the_second
          test_a_short_staged_copy_refuses, test_only_the_image_subtrees_are_linked, test_links_test_fails_on_what_is_not_as_recorded,
          test_a_publish_whose_links_are_not_as_recorded_publishes_nothing, test_the_third_append_prunes_the_first_step_only,
          test_each_condition_alone_keeps_the_attempt, test_the_append_stands_when_nothing_is_pruned,
+         test_the_served_links_are_read_again_before_each_removal,
          test_an_append_interrupted_during_the_removal_is_done, test_a_cell_worker_stopped_during_the_removal,
          test_the_removal_waits_for_no_other_search_and_writes_no_other_record,
          test_a_removal_that_stopped_is_finished_by_the_next_append, test_a_removal_that_touched_another_file_is_not_called_done,
-         test_when_no_removal_is_tried, test_the_readers_that_need_the_image_files_refuse,
-         test_resume_and_stale_read_a_pruned_attempt, test_pruned_reads_the_marker_and_the_content, test_placement_link]
+         test_a_night_directory_keeps_the_files_of_its_night, test_a_removal_with_kept_files_that_stops,
+         test_an_attempt_pruned_without_a_marker_is_not_looked_at_again, test_when_no_removal_is_tried,
+         test_the_readers_that_need_the_image_files_refuse,
+         test_resume_and_stale_read_a_pruned_attempt, test_stale_excuses_only_an_input_the_marker_names_as_removed,
+         test_pruned_reads_the_marker_and_the_content, test_placement_link]
 
 
 def main():
