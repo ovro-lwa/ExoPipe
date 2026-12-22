@@ -19,6 +19,10 @@ A build that fails (a non-zero exit, an exception) is recorded; a request made d
 for a build that starts after it). A builder that dies releases the lock with its process; the request it took is lost with
 the build, and the build's own record shows the failure (the per-hour driver resubmits from the stage records).
 
+held(): the lock for work that is no build and must run itself or not at all (serve --tier deep --switch-to): no request is
+placed, none is taken; when a builder holds the slot the caller is told so at once. A request made while it is held keeps its
+flag (its requester was told 'coalesced'): the holder looks at pending() after the release and says so.
+
 WIRED IN: serve --tier sublst coalesces by itself (sublst_build.run submits its build and start stages to the slot of U; a
 serve that finds a build running exits 3 with a COALESCED no-input unit), and the sub-LST placement (pages --tier sublst,
 stage place) requests a build of the cumulative run beside the runs it placed. So the per-hour chain (pages, then serve,
@@ -109,6 +113,35 @@ class Slot:
             return None
         return who if alive(who) else None
 
+    @contextlib.contextmanager
+    def _recorded(self, fd, note):
+        """The builder's record while it holds the lock ``fd`` (BUILDER.json and its lease, for status readers on other nodes);
+        at the end the record is removed and the lock released."""
+        from exopipe.phase3.lib.serve import versions
+        try:
+            with open(self.builder_file + '.part', 'w') as f:
+                json.dump(_who(note), f)
+            os.replace(self.builder_file + '.part', self.builder_file)
+            versions.renew(self.builder_file)
+            yield
+        finally:
+            versions.renew_stop(self.builder_file)
+            with contextlib.suppress(OSError):
+                os.unlink(self.builder_file)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
+    @contextlib.contextmanager
+    def held(self, note=''):
+        """The slot held for work that is no build (see the module text): yields True while this process holds the lock,
+        False - without waiting, nothing held - when another builder does."""
+        fd = self._try_lock()
+        if fd is None:
+            yield False
+            return
+        with self._recorded(fd, note):
+            yield True
+
     def drain(self, build, note=''):
         """Run build() once per taken request while this process holds the lock (see the module text). Returns
         {'status': 'built' | 'coalesced' | 'covered', 'builds': [{'rc', 'seconds', 'error'}], 'builder': holder or None}:
@@ -121,12 +154,7 @@ class Slot:
                 if builds:                               # this builder built; a newer builder took the slot meanwhile
                     return {'status': 'built', 'builds': builds, 'builder': None}
                 return {'status': 'coalesced', 'builds': builds, 'builder': self.builder()}
-            from exopipe.phase3.lib.serve import versions
-            try:
-                with open(self.builder_file + '.part', 'w') as f:
-                    json.dump(_who(note), f)
-                os.replace(self.builder_file + '.part', self.builder_file)
-                versions.renew(self.builder_file)        # its lease, for status readers on other nodes
+            with self._recorded(fd, note):
                 while self._take():
                     t0, rc, err = time.time(), None, None
                     self._log(event='build-start', n=len(builds) + 1, who=_who(note))
@@ -137,12 +165,6 @@ class Slot:
                         rc, err = 1, f'{type(e).__name__}: {e}'[:500]
                     builds.append({'rc': rc, 'seconds': round(time.time() - t0, 3), 'error': err})
                     self._log(event='build-end', n=len(builds), rc=rc, seconds=builds[-1]['seconds'], error=err)
-            finally:
-                versions.renew_stop(self.builder_file)
-                with contextlib.suppress(OSError):
-                    os.unlink(self.builder_file)
-                fcntl.flock(fd, fcntl.LOCK_UN)
-                os.close(fd)
             if not self.pending():
                 return {'status': 'built' if builds else 'covered', 'builds': builds, 'builder': None}
 
