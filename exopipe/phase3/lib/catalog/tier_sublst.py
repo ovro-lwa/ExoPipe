@@ -646,6 +646,51 @@ def chain_log_refusal(ctx):
             f'this run\'s allowance key ({ctx.cfg.allow_key!r}) names it in paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES')
 
 
+def pcheck_refusal(ctx, sel):
+    """A production pass whose stages include preflight writes the parents check's output under paths.OPS_ROOT
+    (ctx.pcheck_txt, sublst_parentcheck_<LST>.txt, as sublst_catalog_chain.sh does): the reason it may not, unless
+    paths.PRODUCTION_WRITES is set or the run's allowance key names that exact file (paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES;
+    'catalog:sublst:allnights'); None for a run without preflight or a non-production pass (the file under <out>/_side)."""
+    if 'preflight' not in sel or not ctx.prod or ctx.cfg.run_writes_allowed(ctx.pcheck_txt):
+        return None
+    return (f'the parents check\'s output {ctx.pcheck_txt} is under paths.OPS_ROOT and neither paths.PRODUCTION_WRITES nor '
+            f'this run\'s allowance key ({ctx.cfg.allow_key!r}) names it in paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES')
+
+
+# the 10-minute switch's all-nights rebuild (cli.PERHOUR_BACKFILLS; docs/specs/tenmin_switch.md, route R1)
+ALLNIGHTS_KEY = 'catalog:sublst:allnights'
+
+
+def allnights_out_refusal(ctx):
+    """The switch's all-nights rebuild (allowance key ALLNIGHTS_KEY) writes the LST's production catalog directory in place
+    only from an ABSENT directory: the earlier generation is moved into the switch's quarantine Run first, so no file of it
+    is overwritten or mixed into the new one. Allowed: no directory; an empty one; or one whose every unit record
+    (_records/catalog/*.json) was written under this key (a keyed run resumed after a refusal; files with no record of
+    their own beside them are that run's). The reason otherwise; None for any other key or a non-production pass."""
+    if getattr(ctx.cfg, 'allow_key', None) != ALLNIGHTS_KEY or not ctx.prod or not os.path.exists(ctx.U):
+        return None
+    top = sorted(os.listdir(ctx.U))
+    recs = sorted(glob.glob(os.path.join(ctx.U, '_records', 'catalog', '*.json')))
+    if not top:
+        return None
+    other = []
+    for p in recs:
+        try:
+            with open(p) as f:
+                k = json.load(f).get('allow_key')
+        except (OSError, ValueError) as e:
+            k = f'unreadable ({e})'
+        if k != ALLNIGHTS_KEY:
+            other.append(f'{os.path.basename(p)} ({k!r})')
+    if recs and not other:
+        return None
+    what = (f'{len(other)} unit record(s) not written under this key: ' + ', '.join(other[:4])) if other else \
+        f'{len(top)} entr(ies) and no unit record: ' + ', '.join(top[:6])
+    return (f'the all-nights rebuild ({ALLNIGHTS_KEY!r}) writes {ctx.U} only from an absent directory, and it holds an '
+            f'earlier generation ({what}): move that generation into the switch\'s quarantine Run first '
+            f'(docs/specs/tenmin_switch.md), never build over it')
+
+
 def mem_gate(ops, need_gb, wait_s, label, log):
     """ops/node_mem_gate.sh NEED WAIT LABEL (bash, in place; runner admission --mem-gb pending, K7). Returns (ok, line)."""
     os.makedirs(os.path.dirname(log), exist_ok=True)
@@ -3239,7 +3284,9 @@ def run(args, run):
             print(f'  --from {sel[0]}: needs the record {prev} done (now: {"missing" if r is None else r.get("status")}) '
                   f'and its outputs unchanged')
         return 0
-    why = chain_log_refusal(ctx)          # before any write of the run (check_from may restore outputs)
+    # before any write of the run (check_from may restore outputs): the ops files a production pass writes, and the
+    # switch's all-nights rebuild only from an absent directory
+    why = chain_log_refusal(ctx) or pcheck_refusal(ctx, sel) or allnights_out_refusal(ctx)
     if why:
         with run.unit(f'{ctx.unit}.{sel[0]}', tier=TIER, lst=ctx.lst, arm=ctx.arm, stage=sel[0],
                       **night_meta(ctx)) as u:

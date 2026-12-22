@@ -297,6 +297,15 @@ class paths(_Section):
     #   'catalog:sublst:epoch'  /data07/gh/phase3/transients/sublst_nights (the night directory, --out),
     #                           /data07/gh/phase3/transients/grouping_sublst (the 10-minute grouping and its lock),
     #                           /fast/gh/main/phase3/sublst_heavy.lock (the node's heavy-stage lock)  ENTERED 2026-12-17
+    #   'catalog:sublst:allnights'  the 10-minute switch's all-nights rebuild of one re-searched LST, preflight..veto in
+    #                           place (cli.PERHOUR_BACKFILLS; docs/specs/tenmin_switch.md): /fast/gh/main/phase3/
+    #                           sublst_catalogs (catalog_sublst.CAT_ROOT: --out catalog_<SFX>, collect_<SFX>, state_<SFX>),
+    #                           /fast/gh/main/phase3/sublst_heavy.lock, /fast/gh/main/phase3/sublst_pertie_scratch (the
+    #                           window tie's own scratch default, sublst_pertie.py:452/:850; unguarded: listed so the
+    #                           allowance names every production path the key writes) + OPS files sublst_catalog_chain_
+    #                           <SFX>.log and sublst_parentcheck_<LST>.txt of each LST (exact; chain_log_refusal,
+    #                           pcheck_refusal). The catalog directory only from absent (allnights_out_refusal)
+    #                                                                       enters after its check (a sandbox run, the spec)
     #   'pages:sublst:epoch'    /fast/gh/main/phase3/sublst_pages (pages.PRODUCTION_OUT['sublst'], --out) and,
     #                           in the place target's local directory /data07/gh/phase3/transients,
     #                           Run_SLST<hh>B and Run_SLST<hh>B.versions (00h..23h) and

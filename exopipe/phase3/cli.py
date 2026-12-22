@@ -244,6 +244,13 @@ PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', 
                      # the per-hour item's delta builds read builder_frozen.json version 5 only): FIRST_RUN step (4) of
                      # lib/catalog/incremental_sublst, `catalog --tier sublst --lsts L --out F_L --stages build,buildv`
                      'catalog:sublst:rebuild': ('catalog', ('--tier', 'sublst', '--stages', 'build,buildv')),
+                     # the 10-minute switch's all-nights rebuild of a re-searched LST in place (docs/specs/tenmin_switch.md,
+                     # route R1): FIRST_RUN step (1) of lib/catalog/incremental_sublst, the stages preflight..veto named
+                     # exactly, into the LST's own catalog directory after its earlier generation was moved into the
+                     # switch's quarantine Run (lib/catalog/tier_sublst.allnights_out_refusal refuses otherwise)
+                     'catalog:sublst:allnights': ('catalog', ('--tier', 'sublst', '--stages',
+                                                              'preflight,merge,tier-rules,tie-pulsars,conform,fitpos,'
+                                                              'select,tie,veto')),
                      # its table filter, the existing production stage (S-G24), once the rebuild has passed: the frozen
                      # catalog's table_filter.csv + table_inputs.csv for the v2 page re-place (P18)
                      'catalog:sublst:tablefilter': ('catalog', ('--tier', 'sublst', '--stages', 'tablefilter')),
