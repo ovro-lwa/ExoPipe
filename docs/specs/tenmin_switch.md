@@ -180,7 +180,7 @@ built 2026-12-09 to 12-12 judge every appended night, and a rebuild is judged by
 rows: on 19h, recomputed medians would remove 11 served detections although neither the detection nor the Master changed. The
 conformance reads that directory's conform_table_noise.csv, whose md5 must be the one of
 `catalog_conform.REBUILD_NOISE_MD5`, and copies it byte for byte into the new catalog directory. The unit record
-names the file and its md5 (`table_noise_frozen_from`, `table_noise_md5`). It refuses, before the pass writes anything, without
+names the file and its md5 (`table_noise_frozen_from`, `table_noise_md5`). Step 9 reads the same values. It refuses, before the pass writes anything, without
 the option, for another md5, or when that directory's conformance is not done; and in the conformance, when a (LST, band,
 Stokes) of the rebuild has no recorded value. It never falls back to recomputing.
 
@@ -195,7 +195,7 @@ It requires the same files and links on both sides. Every file must be equal byt
 | merge_provenance.csv | attempt_dir, merged_utc | path; time |
 | refusals_provenance.csv | source_attempts | path |
 | fit_positions_record.csv | frame, cutout | paths |
-| pertie/pertie_frame_fits.csv | image | path (a scratch directory with a random suffix) |
+| pertie/pertie_frame_fits.csv | image; repeated rows | path (a scratch directory with a random suffix). Production's script keeps the fits of every earlier run in the directory, so a stage that ran twice holds the same fits twice: the distinct rows are compared |
 | fit_positions_summary.json | catalogue, out, seconds | paths; time |
 | links iresid, vresid, sigstack, v110_products, parent_catalogs | the directory part of the target | path |
 
@@ -251,6 +251,10 @@ For each LST, one at a time: `X3 catalog --tier sublst --lsts <LST> --stages bui
 All 24 are needed, not only the nine: every builder_frozen.json names the decision table it was built on, and the per-hour
 gate (I-G8) requires one table for all hours.
 
+Two kinds of statistics are computed again from the rebuilt set of detections, and stay so by decision (2026-12-22): the
+builder's rank and repeat statistics here, and the background densities of the grouping in step 7. Both describe the catalog as
+a whole and change with any rebuild of all nights. The per-hour nights of step 11 read them frozen.
+
 Content test: the stage's own classes; then, for each LST and build, builder_frozen.json names the splice table's sha256. For
 the 15 LSTs not re-searched, compare the files before and after with
 /fast/gh/claude_tmp/catcheck_20261217/rebuild_content_test.py: only builder_frozen.json, grouping_table.json, the rejected
@@ -262,8 +266,16 @@ identities; it is a finding, not an error of the step.
 For each LST: `X3 catalog --tier sublst --lsts <LST> --stages tablefilter --cores none`. A table_filter.csv from an earlier
 run in one of the 15 kept directories is replaced; the driver of 2026-12-17 refuses there.
 
+The page filter judges each detection by the same bright-parent table as the conformance, so it reads the noise values the
+conformance recorded in the directory's own conform_table_noise.csv and recomputes none. The file's md5 must be the LST's
+in `catalog_conform.REBUILD_NOISE_MD5` and, where the conformance's unit record names one, that one too. The stage refuses,
+before it clears an earlier run's complete_parent/, without the file or for another md5. It also refuses when a (LST, band,
+Stokes) of the catalog has no recorded value. The unit record names the file and its md5 (`table_noise_frozen_from`,
+`table_noise_md5`).
+
 Content test: /fast/gh/claude_tmp/catcheck_20261217/tf_content_test.py prints "TABLE-FILTER PASS: N rows for N
-master_catalog.csv rows" for each LST, and complete_parent's log ends with its "COMPLETE-PARENT-CLAMP done" line.
+master_catalog.csv rows" for each LST. complete_parent's log ends with a "COMPLETE-PARENT-NOISE done" line that names the
+record and its md5, then the "COMPLETE-PARENT-CLAMP done" line.
 
 ### Step 10. Pages from the frozen catalogs
 

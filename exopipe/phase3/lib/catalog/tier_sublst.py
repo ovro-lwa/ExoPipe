@@ -37,9 +37,10 @@ Stages (--stages a,b / --from S / --until S; default all, in this order):
               directory, no builder record; its record part holds the omission outcomes and the unit's meta
               'omission_unbuilt' names the key ("all N selected rows in OMIT cells")
   buildv      source catalogs with the leak veto + localizations (S-G17; the same omission)
-  tablefilter record only: complete-parent verdicts (tenmin_complete_parent.py on the recorded copy) + table_filter.csv
-              (make_table_filter_tenmin.py) + the TABLE-FILTER content test (S-G24; sublst_catalogs.sh:320-351, exopipe_ops
-              6c58469 + 5d98279); no-input when the no-veto build is not selected
+  tablefilter record only: complete-parent verdicts (tenmin_complete_parent.py on the recorded copy, by the noise values of
+              this catalog's conformance, filter_noise) + table_filter.csv (make_table_filter_tenmin.py) + the TABLE-FILTER
+              content test (S-G24; sublst_catalogs.sh:320-351, exopipe_ops 6c58469 + 5d98279); no-input when the no-veto
+              build is not selected
   record      record only: the per-detection record detection_record_10min.csv.gz (tenmin_detection_record.py, its own content
               tests; the builds write their parts with P3_DETREC_BUILDER_OUT) (S-G25; sublst_catalogs.sh:353-358)
   test        PERTIE-TEST (flow interpreter) + ASTROM-FRAME-TEST (S-G21); copy of the small products to
@@ -3241,10 +3242,35 @@ def complete_parent_runner():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wraps', 'complete_parent_clamp.py')
 
 
+def filter_noise(ctx):
+    """The noise values the table filter judges by: those this catalog's conformance was judged by, from the record it holds
+    (conform_noise_record; one table, one noise value, the refactor chat 2026-12-22). In a rebuild that is the recorded one,
+    carried by the conformance (catalog_conform.REBUILD_NOISE_MD5), in a first run the run's own. Returns (record, md5, None);
+    (None, None, reason) when the values cannot be stated: no record, not the finished conformance's, another md5 than the
+    unit's pin or than the conformance recorded; (None, None, None) with the noise record off (a stand-in module, a ruled key)."""
+    if not shared('catalog_conform', 'TABLE_NOISE_RECORD', 'sublst'):
+        return None, None, None
+    rec = conform_noise_record(ctx.U)
+    if not os.path.isfile(rec):
+        return None, None, f'no table-noise record {rec}: the noise values this catalog\'s conformance was judged by are unknown'
+    why = frozen_records_refusal(ctx.U, ctx.unit, (rec,))[0]
+    if why:
+        return None, None, why
+    m = md5_file(rec)
+    pin = shared('catalog_conform', 'REBUILD_NOISE_MD5').get(ctx.unit)
+    own = (stage_record(ctx.U, f'{ctx.unit}.conform').get('meta') or {}).get('table_noise_md5')
+    for want, what in ((pin, f'the recorded noise values of {ctx.unit} have {pin} (catalog_conform.REBUILD_NOISE_MD5)'),
+                       (own, f'its conformance was judged by {own} (its record\'s table_noise_md5)')):
+        if want and m != want:
+            return None, None, f'{rec} has md5 {m}; {what}'
+    return rec, m, None
+
+
 def st_tablefilter(ctx, s, plan):
     """sublst_catalogs.sh:320-351 (record only): the complete-parent verdicts on the RECORDED tie copy, table_filter.csv, and
     its TABLE-FILTER content test (S-G24). The verdicts and margins run with the conformance's band-key clamp
-    (wraps/complete_parent_clamp.py; AMEND-20261222-ELEVATION-CONVENTIONS-A5): its done line is required and recorded."""
+    (wraps/complete_parent_clamp.py; AMEND-20261222-ELEVATION-CONVENTIONS-A5) and with the noise values of its record
+    (filter_noise): both done lines are required and recorded, the noise's with the record and its md5."""
     from exopipe.phase3.lib.catalog import conform_inputs as CI
     U = ctx.U
     cp, mk = ctx.opsc('tenmin_complete_parent.py'), ctx.opsc('make_table_filter_tenmin.py')
@@ -3256,6 +3282,13 @@ def st_tablefilter(ctx, s, plan):
         if not ctx.dry:
             raise _record().NoInput('tablefilter needs the no-veto build (not selected, --sublst-builds)')
         return
+    on = bool(shared('catalog_conform', 'TABLE_NOISE_RECORD', 'sublst'))
+    plan.append(f'tablefilter: the bright-parent table\'s noise values: '
+                + (f'{conform_noise_record(U)}, what this catalog\'s conformance was judged by (mode frozen-lst; its md5 the '
+                   f'one of catalog_conform.REBUILD_NOISE_MD5 where that names {ctx.unit}); no record, another md5 or a (LST, '
+                   f'band, Stokes) it does not hold = refusal' if on else
+                   'the noise record off (a ruled key; a stand-in module): the rows\' own medians, as the module run directly '
+                   'takes them (mode passthrough)'))
     plan.append(f'tablefilter: verify {ci}/{CI.SUMS}; P3_TENMIN_PERTIE={ci}/pertie_detections.csv '
                 f'{" ".join(f"{k}={v}" for k, v in kc.items())} {ctx.py["default"]} -u {wrap} {cp} {ctx.lst} {U} {cpd}; {ctx.py["default"]} {mk} {U} {U}/complete_parent {U} \'source_catalogs_noveto_*\'; '
                 f'TABLE-FILTER test (S-G24)')
@@ -3270,9 +3303,17 @@ def st_tablefilter(ctx, s, plan):
     if why:
         ctx.log.say(f'REFUSING tablefilter: no verified window-tie copy in {ci} (run conform first)')
         refuse(f'S-G24: {why} (the tie tables the conformance read; run the chain from conform)')
+    noise, md5, why = filter_noise(ctx)
+    if why:
+        ctx.log.say(f'REFUSING tablefilter: {why[:300]}')
+        refuse(f'S-G24: {why} (the table filter judges by the noise values of the conformance; run the chain from conform)')
     s.code(wrap, conform_noise_runner(), cp, mk, ctx.opsc('p3s2_conform.py'))
     s.inp(os.path.join(ci, 'pertie_detections.csv'), f'{U}/master_catalog.csv', f'{U}/master_catalog_asrun.csv')
-    env = ctx.env(P3_TENMIN_PERTIE=os.path.join(ci, 'pertie_detections.csv'), **kc)   # its refusals (S-G5, S-G7) before any change
+    kn = dict(EXOPIPE3_CONFORM_NOISE_MODE='passthrough')
+    if noise:
+        s.inp(noise)
+        kn = dict(EXOPIPE3_CONFORM_NOISE_MODE='frozen-lst', EXOPIPE3_CONFORM_NOISE_RECORD=noise, EXOPIPE3_CONFORM_NOISE_MD5=md5)
+    env = ctx.env(P3_TENMIN_PERTIE=os.path.join(ci, 'pertie_detections.csv'), **kc, **kn)   # its refusals (S-G5, S-G7) before any change
     if os.path.lexists(os.path.join(U, 'complete_parent')):
         shutil.rmtree(os.path.join(U, 'complete_parent'))
     res = call(ctx, s, wrap, [cp, ctx.lst, U, cpd], env=env, log=ctx.log.path, cwd=U)
@@ -3283,9 +3324,19 @@ def st_tablefilter(ctx, s, plan):
         ctx.log.say('REFUSING: complete-parent verdicts: no COMPLETE-PARENT-CLAMP done line')
         refuse('S-G24: the complete-parent runner ended with no COMPLETE-PARENT-CLAMP done line - the band-key clamp is not '
                'proven applied (AMEND-20261222-ELEVATION-CONVENTIONS-A5)')
-    ctx.log.say(kd)
-    s.u.note(kd)
+    nd = last_line(res.tail, r'^COMPLETE-PARENT-NOISE done')
+    if (f'read frozen from {noise} (md5 {md5}; ' if noise else 'mode passthrough; ') not in nd:
+        ctx.log.say('REFUSING: complete-parent verdicts: no COMPLETE-PARENT-NOISE done line of the stated noise values')
+        want = f'mode frozen-lst, the noise values of {noise} (md5 {md5})' if noise else 'mode passthrough, the rows\' own medians'
+        refuse(f'S-G24: the complete-parent runner does not state the noise values it was given ({want}): {nd[:300] or "no done line"}')
+    for x in (kd, nd):
+        ctx.log.say(x)
+        s.u.note(x)
     s.u.meta['table_key_clamp'] = kd
+    s.u.meta['table_noise'] = nd
+    if noise:
+        s.u.meta['table_noise_frozen_from'] = noise
+        s.u.meta['table_noise_md5'] = md5
     res = call(ctx, s, mk, [U, os.path.join(U, 'complete_parent'), U, 'source_catalogs_noveto_*'], env=ctx.env(),
                log=ctx.log.path, cwd=U)
     need_ok(res, 'S-G24 make_table_filter_tenmin.py', r'REFUS',

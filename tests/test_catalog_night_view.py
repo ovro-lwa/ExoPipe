@@ -453,6 +453,12 @@ def test_wiring():
     check('command line: --sublst-view-hours without a night is an error', rc != 0 and '--sublst-night' in out, out[-300:])
     rc, out = cli('--sublst-night', NIGHT, '--sublst-frozen-from', f'{T}/cli_night')
     check('command line: the frozen record cannot come from the night\'s own directory', rc != 0 and 'own --out' in out, out[-300:])
+    rc, out = cli('--sublst-night', NIGHT, '--sublst-frozen-from', f'{T}/lstwide', '--sublst-noise-from', f'{T}/lstwide')
+    check('command line: a night takes no --sublst-noise-from (an all-nights rebuild\'s option)',
+          rc != 0 and '--sublst-noise-from is for an all-nights rebuild' in out, out[-300:])
+    rc, out = cli('--sublst-noise-from', f'{T}/cli_night')
+    check('command line: a rebuild\'s noise values cannot come from the directory it writes',
+          rc != 0 and '--sublst-noise-from is the rebuild\'s own --out' in out, out[-300:])
     rc, out = cli('--sublst-night', NIGHT, '--sublst-frozen-from', f'{T}/lstwide')
     check('command line: the dry run plans the stages preflight to veto, the view and the frozen conformance',
           rc == 0 and 'NIGHT PASS 2025-05-08' in out and '.veto]' in out and '.build]' not in out

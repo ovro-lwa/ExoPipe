@@ -247,6 +247,50 @@ def read_record(path):
     return out, shas, hashlib.sha1(data).hexdigest()
 
 
+def record_bytes(record, md5, sha1):
+    """The bytes of the table-noise record - REFUSES unless their md5 is the stated one (``md5``) and their sha1 that of the
+    values read (``sha1``, read_record's): what is used is what was stated, read and hashed."""
+    with open(record, 'rb') as f:
+        data = f.read()
+    got = hashlib.md5(data).hexdigest()
+    if not md5 or got != md5 or hashlib.sha1(data).hexdigest() != sha1:
+        raise Refused(f'{record}: md5 {got}, the stated one is {md5 or "not set"} (EXOPIPE3_CONFORM_NOISE_MD5; '
+                      f'config catalog_conform.REBUILD_NOISE_MD5): these are not the recorded noise values this LST is '
+                      f'judged by - REFUSING')
+    return data
+
+
+def row_medians(lists, np):
+    """({key: median}, {key: number of finite values}) of the rows' |peak flux / global S/N|: production's own expression."""
+    own = {k: float(np.nanmedian(v)) for k, v in lists.items()}        # same order
+    return own, {k: int(sum(1 for x in v if isinstance(x, float) and math.isfinite(x))) for k, v in lists.items()}
+
+
+def unrecorded(frozen, keys):
+    """The ``keys`` the record ``frozen`` holds no median of (no row of it, or none with a finite value)."""
+    return sorted(k for k in keys if k not in frozen or frozen[k][0] == 0)
+
+
+def refuse_unrecorded(record, missing, own, counts):
+    k = missing[0]
+    raise Refused(f'{record}: no recorded noise for {len(missing)} (LST, band, Stokes) of this run\'s rows: '
+                  f'{", ".join(" ".join(x) for x in missing)} (this run\'s own {counts[k]} rows of the first give '
+                  f'{own[k]!r} Jy, not used) - a rebuild is judged by recorded values only; a ruling or the audit '
+                  f'pass records the missing ones - REFUSING')
+
+
+def refuse_unusable(record, frozen, keys):
+    """REFUSES when the recorded median of one of ``keys`` is no noise: the LST-wide run computed it and the record reads
+    back, but it is not a finite positive number."""
+    unusable = sorted(k for k in keys if not (math.isfinite(frozen[k][1]) and frozen[k][1] > 0))
+    if unusable:
+        k = unusable[0]
+        raise Refused(f'{record}: the recorded noise of {len(unusable)} (LST, band, Stokes) of this run\'s rows is '
+                      f'not a finite positive number, e.g. {k}: {frozen[k][1]!r} Jy over {frozen[k][0]} rows - '
+                      f'the bright-parent table cannot judge a night by it; look at the peak fluxes and global S/N of '
+                      f'the LST-wide catalog\'s rows of that key - REFUSING')
+
+
 def write_record(path, values, counts, module_sha1):
     """The record, atomically: one row per key in sorted order, the median as repr(float) (it reads back to the same
     float)."""
@@ -414,14 +458,7 @@ class Hook:
         if not self.copy or os.path.realpath(self.copy) == os.path.realpath(self.record):
             raise Refused(f'EXOPIPE3_CONFORM_NOISE_COPY={self.copy!r}: the frozen-lst mode needs the path the record is carried '
                           f'to, not the record {self.record} itself - REFUSING')
-        with open(self.record, 'rb') as f:
-            data = f.read()
-        got = hashlib.md5(data).hexdigest()
-        if not self.md5 or got != self.md5 or hashlib.sha1(data).hexdigest() != self.record_sha1:
-            raise Refused(f'{self.record}: md5 {got}, the stated one is {self.md5 or "not set"} (EXOPIPE3_CONFORM_NOISE_MD5; '
-                          f'config catalog_conform.REBUILD_NOISE_MD5): these are not the recorded noise values this LST is '
-                          f'judged by - REFUSING')
-        self.data = data
+        self.data = record_bytes(self.record, self.md5, self.record_sha1)
 
     def removals(self, pct, stokes, band, parents, rms, beam, ra, dec, elev=None, **kw):
         """P6: production's pct.removals for one (LST, band, Stokes, window) group of the 10-minute table step, with the
@@ -502,8 +539,7 @@ class Hook:
         self.called += 1
         if self.called != 1:
             raise Refused('the table noise was computed twice in one run - REFUSING')
-        own = {k: float(np.nanmedian(v)) for k, v in lists.items()}        # production's own expression, same order
-        counts = {k: int(sum(1 for x in v if isinstance(x, float) and math.isfinite(x))) for k, v in lists.items()}
+        own, counts = row_medians(lists, np)
         if self.mode == 'passthrough':
             self.summary = f'{len(own)} (LST, band, Stokes) computed; nothing recorded'
             return own
@@ -513,27 +549,16 @@ class Hook:
         # A key the record lacks (no earlier night has a row of it, or none with a finite value) takes the night's OWN
         # median, which is what an LST-wide pass over this night would compute for it (Gregg 2026-11-14 "Fine.", ledger
         # R-GREGG-20261114-SPEEDUP-SIX-ANSWERS-OWN-MEDIAN-TENMIN-ROWS-PATCH-STOKESI-TESTSEND-PR59-PR60-PR68 item 1).
-        missing = sorted(k for k in own if k not in self.frozen or self.frozen[k][0] == 0)
+        missing = unrecorded(self.frozen, own)
         if missing and self.mode == 'frozen-lst':           # an all-nights rebuild: no fall-back to its own rows
-            k = missing[0]
-            raise Refused(f'{self.record}: no recorded noise for {len(missing)} (LST, band, Stokes) of this run\'s rows: '
-                          f'{", ".join(" ".join(x) for x in missing)} (this run\'s own {counts[k]} rows of the first give '
-                          f'{own[k]!r} Jy, not used) - a rebuild is judged by recorded values only; a ruling or the audit '
-                          f'pass records the missing ones - REFUSING')
+            refuse_unrecorded(self.record, missing, own, counts)
         no_own = [k for k in missing if not (counts[k] > 0 and math.isfinite(own[k]) and own[k] > 0)]
         if no_own:
             raise Refused(f'{self.record}: no recorded noise for {len(no_own)} (LST, band, Stokes) of this run\'s rows, '
                           f'e.g. {no_own[:4]}, and the night\'s own rows give no finite positive median for it either '
                           f'(e.g. {own[no_own[0]]!r} Jy over {counts[no_own[0]]} finite rows) - the bright-parent table '
                           f'cannot judge the night by it - REFUSING')
-        unusable = sorted(k for k in own if k not in missing
-                          and not (math.isfinite(self.frozen[k][1]) and self.frozen[k][1] > 0))
-        if unusable:                            # the LST-wide run computed it (and the record reads back), but it is no noise
-            k = unusable[0]
-            raise Refused(f'{self.record}: the recorded noise of {len(unusable)} (LST, band, Stokes) of this run\'s rows is '
-                          f'not a finite positive number, e.g. {k}: {self.frozen[k][1]!r} Jy over {self.frozen[k][0]} rows - '
-                          f'the bright-parent table cannot judge a night by it; look at the peak fluxes and global S/N of '
-                          f'the LST-wide catalog\'s rows of that key - REFUSING')
+        refuse_unusable(self.record, self.frozen, [k for k in own if k not in missing])
         for k in sorted(own):
             if k in missing:
                 rn = self.frozen[k][0] if k in self.frozen else 0

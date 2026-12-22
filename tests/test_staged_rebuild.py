@@ -14,6 +14,7 @@ from exopipe.phase3.core import validate                      # noqa: E402
 from exopipe.phase3.lib.catalog import tests_sublst as TS     # noqa: E402
 
 CAND = 'I1_19h_2025-04-14T00_18MHz_0000'
+FITS = 'pertie/pertie_frame_fits.csv'
 
 
 def write(root, rel, text):
@@ -54,6 +55,13 @@ def edit(root, rel, old, new):
     open(p, 'w', newline='').write(s.replace(old, new))
 
 
+def fits(root, change):
+    """The window tie's fit log rewritten: ``change`` maps its lines (header first) to new ones."""
+    with open(os.path.join(root, FITS)) as f:
+        lines = change(f.read().splitlines())
+    write(root, FITS, '\n'.join(lines) + '\n')
+
+
 def relink(root):
     p = f'{root}/iresid/19h_18MHz'
     t = os.readlink(p)
@@ -74,8 +82,16 @@ FAIL = [
     ('the last name of a path', lambda r: edit(r, 'merge_provenance.csv', '19h_18MHz_I_x', '19h_18MHz_I_z'),
      'column attempt_dir'),
     ('one of two paths in a field', lambda r: edit(r, 'refusals_provenance.csv', 'I_y', 'I_w'), 'column source_attempts'),
-    ('a frame name of the window tie', lambda r: edit(r, 'pertie/pertie_frame_fits.csv', '19h_a.fits', '19h_b.fits'),
-     'column image'),
+    ('a frame name of the window tie', lambda r: edit(r, FITS, '19h_a.fits', '19h_b.fits'),
+     '1 of 1 distinct rows only in the staged build, 1 of 1 only in the rebuilt one'),
+    ('a fit of the window tie', lambda r: edit(r, FITS, ',ok', ',failed'), "e.g. ('19h_a.fits', 'ok')"),
+    ('a window-tie fit more', lambda r: fits(r, lambda x: x + ['/s3/19h_c.fits,ok']),
+     '0 of 1 distinct rows only in the staged build, 1 of 2 only in the rebuilt one'),
+    ('a window-tie fit less', lambda r: fits(r, lambda x: x[:1]),
+     '1 of 1 distinct rows only in the staged build, 0 of 0 only in the rebuilt one'),
+    ('a field more in a window-tie fit', lambda r: edit(r, FITS, ',ok', ',ok,1'), '1 of 1 distinct rows only'),
+    ('another column name in the window-tie fits', lambda r: edit(r, FITS, 'image,status', 'image,state'),
+     f'{FITS}: 1 rows of 2 columns against 1 rows of 2'),
     ('a row more', lambda r: edit(r, 'merge_provenance.csv', '19h_18MHz,I,', '19h_23MHz,I,a/b,c\n19h_18MHz,I,'),
      '1 rows of 4 columns against 2 rows'),
     ('a field more in a row', lambda r: edit(r, 'fit_positions_record.csv', '357.5', '357.5,1'), 'row 1: 4 fields against 5'),
@@ -103,6 +119,13 @@ def main():
     assert res and 'staged_rebuild_equal' in str(res), res
     ok, seen, why = TS.staged_rebuild_equal(b, staged=a)
     assert ok and seen == 11, (seen, why)          # 10 files and 1 link; the logs and the unit records are not compared
+    n += 1
+    # production's script keeps the fits of an earlier run in the same directory under that run's scratch path
+    b = f'{top}/rerun/catalog_B'
+    build(b, '20261223T010203Z', 199.0, f'{top}/s2')
+    fits(b, lambda x: x + [x[1].replace('/s2/', '/s3/')])
+    ok, seen, why = TS.staged_rebuild_equal(b, staged=a)
+    assert ok and seen == 11, (seen, why)
     n += 1
     for what, change, text in FAIL:
         b = f'{top}/{n}/catalog_B'

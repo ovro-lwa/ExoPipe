@@ -413,7 +413,8 @@ def test_the_item_refuses_before_any_unit_and_records_the_gate():
     msg = raises(record.Refusal, _run, out, ['--tier', 'sublst', '--incremental', '--epochs',
                                              f'{LST}_{NIGHT},{LST}_2025-05-09', '--sublst-grouping', g])
     assert 'ONE item' in msg, msg
-    for extra in (['--stages', 'merge'], ['--sublst-night', NIGHT], ['--group-new-state'], ['--group-lst-dir', f'{LST}=/x']):
+    for extra in (['--stages', 'merge'], ['--sublst-night', NIGHT], ['--group-new-state'], ['--group-lst-dir', f'{LST}=/x'],
+                  ['--sublst-noise-from', '/x']):
         msg = raises(record.Refusal, _run, out, ['--tier', 'sublst', '--incremental', '--epochs', f'{LST}_{NIGHT}',
                                                  '--sublst-grouping', g] + extra)
         assert 'runs its own stages and grouping' in msg and extra[0] in msg, (extra, msg)

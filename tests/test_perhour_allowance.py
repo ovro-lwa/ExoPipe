@@ -931,7 +931,7 @@ def test_the_tenmin_allnights_key():
     the key names it (pcheck_refusal); the catalog directory is written only from absent (allnights_out_refusal)."""
     from exopipe.phase3.lib.catalog import tier_sublst as T
     k = T.ALLNIGHTS_KEY
-    assert k == 'catalog:sublst:allnights'
+    assert k == 'catalog:sublst:allnights' and CLI.BACKFILL_KEY_FREE_ARGS[k] == ('sublst_noise_from',)
     base = ['catalog', '--tier', 'sublst', '--stages', ALLNIGHTS_STAGES]
     for extra in ([], ['--lsts', '13h'], ['--lsts', '19h', '--out', '/x/catalog_B', '--cores', 'none'],
                   ['--lsts', '23h', '--set', 'catalog_sublst.PERTIE_SHARDS=5', '--ruling-for', 'x.Y=R-1', '--resume'],
@@ -944,6 +944,7 @@ def test_the_tenmin_allnights_key():
               ['catalog', '--tier', 'sublst', '--stages', ALLNIGHTS_STAGES + ',build'],
               ['catalog', '--tier', 'sublst', '--stages', 'veto,' + ALLNIGHTS_STAGES.replace(',veto', '')],
               base + ['--sublst-night', '2026-12-12', '--sublst-frozen-from', '/x/c'], base + ['--sublst-arm', 'B'],
+              base + ['--sublst-frozen-from', '/x/c'],                    # of the catalog directories, the noise's only
               base + ['--sublst-grouping', '/x/g'], base + ['--epochs', ITEM], base + ['--parity', '--out', '/x/y'],
               base + ['--injected', '--out', '/x/y'], ['catalog', '--tier', 'deep', '--stages', ALLNIGHTS_STAGES]):
         assert backfill_key_of(a) is None, a
