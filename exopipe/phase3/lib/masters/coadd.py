@@ -795,11 +795,12 @@ def snapshot_exclusion_test():
     """is_excluded for the snapshot, 1-min and 10-minute tiers (2026-11-13), read now: f(lst, freq_str, date) -> bool with scope
     'snapshot-gpu' for a GPU-frame night (gpu_frame_cells) and 'snapshot' for every other night.  'snapshot' is loaded last, so
     the module's [PERBAND] set is that scope's (the two scopes' [PERBAND] sets are equal while no [PERBAND] row is GPU-readmitted).
-    (Production exopipe 36351ca, ported verbatim.)"""
+    (Production exopipe 36351ca, ported; the night of a 10-minute window date is looked up, as in is_excluded.)"""
+    from exopipe.phase3.core.exclusions import night_of
     exg = load_exclusions(scope='snapshot-gpu')
     exs = load_exclusions(scope='snapshot')
     gpu = gpu_frame_cells()
-    return lambda lst, freq_str, date: bool(is_excluded(lst, freq_str, date, exg if (lst, date) in gpu else exs))
+    return lambda lst, freq_str, date: bool(is_excluded(lst, freq_str, date, exg if (lst, night_of(date)) in gpu else exs))
 
 
 # Subbands whose individual exclusion does NOT propagate to their wideband.
@@ -835,8 +836,12 @@ def is_excluded(lst, freq_str, date, exclusions):
     everything because their rows cover all subbands.
 
     SUBBAND (e.g. '18'): excluded iff that exact (lst, subband, date) is listed.
+
+    ``date`` is a night 'YYYY-MM-DD' or a 10-minute window of it 'YYYY-MM-DDTkk'; any other form REFUSES
+    (core.exclusions.night_of: the list is by night).
     """
-    fs = str(freq_str).replace('MHz', '')
+    from exopipe.phase3.core.exclusions import night_of
+    fs, date = str(freq_str).replace('MHz', ''), night_of(date)
     if fs in _WB_SUBS:
         bad = {s for (l, s, d) in exclusions
                if l == lst and d == date and (l, s, d) not in _PERBAND_EXCL}

@@ -17,7 +17,10 @@ Stages (--stages a,b / --from S / --until S; default all, in this order):
               after the last tree-B build); parent catalogues current (S-G2: gate_inputs.parents on every subband of
               coadd_<LST> - CHECK ONLY: a stale set refuses naming `exopipe3 masters --tier sublst --stages sources`); flux
               bake (S-G5); sub-LST tables installed (S-G12); binding check of every [lit] key; pinned window-tie tables (md5)
-  merge       collect layout by symlinks from search_<arm> (sublst_catalogs.sh:94-105) + p3s3_merge.py (S-G7)
+  merge       collect layout by symlinks from search_<arm> (sublst_catalogs.sh:94-105) + p3s3_merge.py (S-G7), under
+              catalog_sublst.NIGHT_EXCLUDED_AFTER_SEARCH='drop-its-rows' without its staleness gate (wraps/merge_tenmin.py):
+              the rows on nights excluded since their search are counted (excluded_since.py) and removed by conform; the
+              attempts whose leave-one-out Masters hold such a night are listed as Masters to rebuild (LST-wide pass)
   tier-rules  tier rule 3 (deep-search refusals), tier rule 4 (failed flux scale), 10-minute elevation floor (S-G8..10)
   tie-pulsars sublst_pertie.py measure + frames on the rows near ATNF pulsars (S-G11)
   conform     p3s2_conform.py with the sub-LST tables, always (S-G6, S-G13, exopipe_ops 7042670) + TABLE-NOTES content test;
@@ -55,7 +58,7 @@ Inputs:  search outputs paths.SUBLST_ROOT/search_<arm>/<LST>_*_[IV]/, the arm's 
          (frames.csv, NO_WINDOWS.txt), SUBLST_ROOT/coadd_<LST>/ masters, SUBLST_ROOT/parent_catalogs_<LST>/ (built by
          masters --stages sources), SUBLST_ROOT/catalog_inputs/ (roots, footprint catalogues, v1 flux table), the window
          stacks SUBLST_ROOT/<LST>/, the cubes, the search state ops/sublst_search_state_<arm>/{done,claims,failed},
-         data_decisions.csv (merge staleness gate, in place), the sub-LST bright-parent tables of the code tree.
+         data_decisions.csv (rows on nights excluded since their search), the sub-LST bright-parent tables of the code tree.
 Outputs (product classes): master_catalog.csv (merged_record -> tier_rule_removals -> conformant_catalog -> fitted_catalog),
          master_catalog_{deepsearch_refused,fluxscale_refused,elevation_floor,elevation_floor_fitted,ghost_removed}.csv
          (tier_rule_removals), frame_times.csv
@@ -1532,9 +1535,41 @@ def night_view(ctx, s):
                                 f'({rec["rows"]["v_deep_images.csv"][1]} image-ledger rows of the night): nothing to catalog')
 
 
+def merge_runner():
+    """Path of the 10-minute merge runner (self-contained: production's p3s3_merge.py in place without its staleness gate;
+    excluded_since.py)."""
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wraps', 'merge_tenmin.py')
+
+
+def excluded_since_report(ctx, s, attempts):
+    """After the merge: the merged rows on nights excluded since their search, by LST, band and night, and (the LST-wide pass)
+    the attempts whose leave-one-out Masters hold such a night, or whose residuals were made with another Master than the
+    installed one, 'Masters to rebuild' - printed in the merge log and kept in the unit's record (meta 'excluded_since').
+    A report: it refuses nothing. A night pass lists no Masters: its night was subtracted by the per-hour chain, which
+    refuses such a Master (masters/sublst_nonmember.master_problems, N-8)."""
+    from exopipe.phase3.core import exclusions
+    from exopipe.phase3.lib.catalog import excluded_since as ES
+    ex = exclusions.for_tier(TIER)
+    with open(f'{ctx.U}/master_catalog.csv', newline='') as f:
+        counts = ES.rows_by_night(csv.DictReader(f), ex)
+    meta = s.u.meta['excluded_since'] = dict(policy=ES.policy(TIER), rows=[[*k, n] for k, n in sorted(counts.items())])
+    lines = [f'excluded since the search ({meta["policy"]}): {ES.text(counts)}']
+    if not ctx.night:
+        rep, unread = ES.masters_to_rebuild(ctx.sl, ctx.tree, attempts, ex)
+        meta.update(masters_to_rebuild=rep, masters_not_read=unread, attempts=len(attempts))
+        lines += ES.rebuild_lines(rep, unread, len(attempts))
+    for ln in lines:
+        ctx.log.say(ln)
+    for ln in lines[:2]:                                    # the counts; every attempt is in the log and in the meta
+        s.u.note(ln)
+
+
 def st_merge(ctx, s, plan):
+    from exopipe.phase3.lib.catalog import excluded_since as ES
     U, A = ctx.U, os.path.join(ctx.coll, f'{ctx.low}_collect_sublst')
     script = ctx.opsc('p3s3_merge.py')
+    wrap = merge_runner() if ES.policy(TIER) == ES.DROP else None    # its staleness gate off: catalog_sublst.
+    cmd = [wrap] if wrap else []                                     # NIGHT_EXCLUDED_AFTER_SEARCH
     if ctx.night:
         plan.append(f'night view of {ctx.night}: the search jobs of {ctx.jobs_src} with their record files cut to the night\'s '
                     f'windows -> {ctx.src} (lib/catalog/night_view.py), then its content test; no catalog row = no-input')
@@ -1544,15 +1579,19 @@ def st_merge(ctx, s, plan):
     usable = [d for d in jobs if os.path.isfile(f'{d}/transients/Run_{ctx.label}/v_deep_ledger.csv')]
     plan.append(f'collect layout {A} by symlinks: {len(usable)} of {len(jobs)} search jobs in {ctx.src} carry '
                 f'transients/Run_{ctx.label}/v_deep_ledger.csv; state {ctx.state}')
-    plan.append(f'merge: {ctx.py["default"]} {script} {U}   (cwd {U}; P3S_LABEL={ctx.label} P3S3_STATE_DIR={ctx.state} '
+    plan.append(f'merge: {ctx.py["default"]} {" ".join(cmd + [script])} {U}   (cwd {U}; P3S_LABEL={ctx.label} P3S3_STATE_DIR={ctx.state} '
                 f'P3S3_COLLECT_ROOTS={ctx.coll}) >> catalogs.log')
+    plan.append(f'nights excluded since their search: {ES.policy(TIER)} (catalog_sublst.NIGHT_EXCLUDED_AFTER_SEARCH); the merged '
+                f'rows on them counted by LST, band and night' + ('' if ctx.night else '; the attempts whose leave-one-out '
+                'Masters hold one listed as Masters to rebuild (a report)'))
     if ctx.dry:
         return
     os.makedirs(U, exist_ok=True)
     s.u.meta['size_rule'] = ctx.size_rule()                 # one size / axis rule among the jobs, before their ledgers are joined
     from exopipe.phase3.lib.search import size_rule as SZ
     merge, margs = SZ.merge_command(ctx.size_rule(), script, [U])
-    s.code(script, ctx.opsc('p3s3_sources.py'), ctx.opsc('p3s3_stale_exclusions.py'), *([merge] if merge != script else []))
+    s.code(script, ctx.opsc('p3s3_sources.py'), ctx.opsc('p3s3_stale_exclusions.py'), *cmd, *([merge] if merge != script else []))
+    cmd += [merge] + margs                                  # the staleness gate's runner takes the size rule's as its module
     # `rm -rf "$COLL" "$STATE" "$PT"` (sublst_catalogs.sh:96): the previous copies are moved aside, never deleted
     stamp = utc('%Y%m%dT%H%M%SZ')
     for d in (ctx.coll, ctx.state, ctx.pt):
@@ -1565,12 +1604,14 @@ def st_merge(ctx, s, plan):
         os.makedirs(d, exist_ok=True)
     for st in ('V', 'I'):
         open(f'{ctx.state}/published_{st}.csv', 'w').close()
+    attempts = []
     for d in jobs:
         j = os.path.basename(d)
         if not os.path.isfile(f'{d}/transients/Run_{ctx.label}/v_deep_ledger.csv'):
             ctx.log.say(f'SKIP {j}: no ledger (not a completed search)')
             continue
         cell, st = j.rsplit('_', 1)
+        attempts.append((cell, st))
         os.symlink(d, f'{A}/attempts/{cell}_{st}_x')
         with open(f'{ctx.state}/published_{st}.csv', 'a') as f:
             f.write(f'{cell},sublst,x\n')
@@ -1588,10 +1629,15 @@ def st_merge(ctx, s, plan):
     nv, ni = count_lines(f'{ctx.state}/published_V.csv'), count_lines(f'{ctx.state}/published_I.csv')
     ctx.log.say(f'published V={nv} I={ni} cell-Stokes from {ctx.src}')
     ctx.log.say('merge gate')
-    res = call(ctx, s, merge, margs, env=ctx.env(), log=ctx.log.path, cwd=U)
+    res = call(ctx, s, cmd[0], cmd[1:], env=ctx.env(), log=ctx.log.path, cwd=U)
     need_ok(res, 'S-G7 merge gate (p3s3_merge.py)', r'REFUS|merge', say=lambda: ctx.log.say('MERGE GATE REFUSED - stopping'))
+    if wrap and not last_line((res.tail or '').rsplit('MERGE-10MIN start', 1)[-1], r'^MERGE-10MIN done'):    # this run's: the
+        # log is appended to, and its tail can hold an earlier run's line
+        ctx.log.say('REFUSING: no MERGE-10MIN done line')
+        refuse('S-G7: the merge runner ended with no MERGE-10MIN done line: whether whole attempts were refused is not known')
     s.u.note(last_line(res.tail, r'merge') or 'merge done')
     s.out(f'{U}/master_catalog.csv', 'merged_record')
+    excluded_since_report(ctx, s, attempts)
     for name in ('master_catalog_refused.csv', 'v_deep_images.csv'):
         if os.path.exists(f'{U}/{name}'):
             s.out(f'{U}/{name}', 'csv_table')
@@ -1796,12 +1842,12 @@ def st_conform(ctx, s, plan):
         frozen, evid, rec_on = conform_noise_record(ctx.frozen_from), conform_pulsar_evidence(ctx.frozen_from), False
         plan.append(f'conform: the table\'s noise is FROZEN, read from {frozen}, and the pulsar step reads the other nights\' '
                     f'detections near pulsars from {evid} (the module in place through '
-                    f'{os.path.basename(conform_noise_runner())}, six patched lines, mode frozen; module versions accepted: '
+                    f'{os.path.basename(conform_noise_runner())}, seven patched lines, mode frozen; module versions accepted: '
                     f'catalog_conform.NOISE_MODULE_SHA1); a missing record = refusal')
     if rec_on:
         plan.append(f'conform: the table\'s noise and the detections near pulsars are recorded where they are computed '
                     f'({conform_noise_record(U)}, {conform_pulsar_evidence(U)}; the module in place through '
-                    f'{os.path.basename(conform_noise_runner())}, six patched lines, mode record)')
+                    f'{os.path.basename(conform_noise_runner())}, seven patched lines, mode record)')
     kc = table_key_clamp_env(c)                             # the runner's modes: the table's elevation band key clamped (A5)
     if frozen or rec_on:
         plan.append(f'conform: the bright-parent table\'s elevation band key stays on the formula; a formula elevation in '
