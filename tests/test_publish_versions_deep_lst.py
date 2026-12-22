@@ -1258,7 +1258,8 @@ def test_switch_to():
     page = types.SimpleNamespace(key='V', kind='single', stokes='V', extra_argv=lambda *a, **k: [],
                                  at=lambda f, root=None: os.path.join(root, rels[f]) if f in rels else None)
     plan = types.SimpleNamespace(U=U, U_src=U, run_name='Run_P3SX', parity=False, pages=[page], tier='deep', label='TEST',
-                                 log_path=f'{U}/incremental.log', family='deep', out=f'{d}/out', gates=[])
+                                 log_path=f'{U}/incremental.log', family='deep', out=f'{d}/out', gates=[],
+                                 retired=[])
     hooks, excluded = {}, set()
 
     def views(run, p, state, marker=True):
@@ -1292,10 +1293,12 @@ def test_switch_to():
     stubs = [(flow, 'build_page_index', build_index), (deep, 'views_stage', views),
              (flow, '_index_current', lambda R: '' if os.path.isfile(f'{R}/page_index/manifest.json') else 'no index'),
              (flow, 'test_stage', lambda *a, **k: None), (flow, 'start_stage', lambda *a: None),
-             (flow, 'hub_stage', lambda *a: None), (flow, 'verify_stage', lambda *a: None),
+             (flow, 'hub_stage', lambda *a, **k: None), (flow, 'verify_stage', lambda *a: None),
              (exclusion_gate, 'fresh_exclusions', lambda tier=None: ex),
              (CFG.paths, CFG.serve.RUN_ROOT_KEY['deep'], f'{d}/deeproot'),
-             (CFG.catalog_grouping, 'MULTIPLES_RULE', 'production')]
+             (CFG.catalog_grouping, 'MULTIPLES_RULE', 'production'),
+             (CFG.catalog_conform, 'APPROVALS_REASON_CHECKED',          # this test's approvals: a ruling that names no cause
+              {**CFG.catalog_conform.APPROVALS_REASON_CHECKED, 'R-TEST-GATE': None})]
     J = 'judgements_V/judgements.jsonl'
     with patch(*stubs):
         for lab in ('P3S5', plan.label):
