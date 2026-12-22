@@ -14,9 +14,9 @@ multiples view, with their members and page indexes) against a copy changed one 
 3. an approved row or source passes, its ruling in the report; an entry naming another key does not; an entry is
    (deep run label, key, ruling ID) and only the switched run's entries count (another run's neither approve nor go
    stale; 'Run_X' = 'X'; the production config's Run_P3S5 entries leave another run's switch alone);
-4. an added row and an added source pass; a row that stays in the catalog but leaves its source is a note; a source
-   renamed with its identity is a note (one-to-one); a split (two new sources of the identity) and a merge (two served
-   sources of one identity into one new source) refuse, naming the sources of the identity;
+4. an added row and an added source pass; a served source is followed by its detections (test_followed_by_detections): a
+   rename, a split and a merge are notes, whatever the identities; a detection that stays in the catalog but on no source of
+   its catalog and band refuses, and so does a source whose name alone is left;
 5. a row file the new version lacks refuses every row; a file without a column it needs and a malformed approval
    entry refuse; no served version passes only when U does not exist (a first publish): U that exists (a directory, a
    dangling link) refuses, and so does a served version without master_catalog.csv or without any source;
@@ -28,8 +28,8 @@ multiples view, with their members and page indexes) against a copy changed one 
    section;
 8. round 2 of the review: the served side complete (a served version without selected_all.csv or source_catalogs_I,
    or not a directory, refuses; the parts it may lack are named), an approval naming nothing served refuses (stale or
-   mistyped) and one naming something kept is reported unused, a kept or renamed source whose members are all
-   replaced refuses ('members replaced'), the served queues compared (a source a served queue names that the new queue
+   mistyped) and one naming something kept is reported unused, a source whose name holds other detections only
+   refuses, the served queues compared (a source a served queue names that the new queue
    no longer names refuses, with the queue, its pages and the served panel), the derivation run by the views code's
    read-only mode (writing nothing), the snapshot's prune of a vanished band, and the dry form's refusals (never "the
    switch would pass");
@@ -305,59 +305,107 @@ def test_approved_and_added():
                     sources=SOURCES + [('source_catalogs_I', 'Red', 'J0009+0009', 'J0009+0009', ['ID_9'], 'x')])
     ok, why, _ = gate(S, W2)
     check('an added row and an added source pass, counted', ok and 'added 1 rows, 1 sources' in ok, (ok, why))
-    # a row that stays in the catalog but leaves its source (the source kept, renamed or not): a note, never a refusal
-    moved = [s if s[2] != 'J0001+0001' else s[:4] + (['VD_1'],) + s[5:] for s in SOURCES]
-    W3 = served_run(f'{TMP}/a/W3', sources=moved)
-    ok, why, lines = gate(S, W3)
-    check('a row that stays but whose source loses one member: a note, passed', ok and why is None
-          and '  note: V/23MHz:J0001+0001: kept, without 1 of its 2 members (VD_2)' in lines and '1 notes' in ok,
+
+
+def swap(sid, *new):
+    """SOURCES with the source ``sid`` replaced by ``new``: (source_id, identity_id, members), in its catalog and band."""
+    out = []
+    for s in SOURCES:
+        out += [s] if s[2] != sid else [(s[0], s[1], n, ident, mem, s[5]) for n, ident, mem in new]
+    return out
+
+
+def test_followed_by_detections():
+    """A served source is kept when each of its served detections still in the catalog is on a source of its catalog and
+    band, under any name (coordinator 2026-12-22): renamed, split and merged pass with a note; a detection on no source, on
+    another band's or another catalog's, and a source of which the name alone is left refuse."""
+    S = served_run(f'{TMP}/f/S')
+    n = [0]
+
+    def run(sources, ent=(), of=S, **kw):
+        n[0] += 1
+        return gate(of, served_run(f'{TMP}/f/W{n[0]}', sources=sources, **kw), ent)
+
+    for what, ident in (('its identity', 'J0002+0002'), ('another identity', 'J0001+0001'), ('an identity never served', 'J9')):
+        ok, why, lines = run(swap('J0002+0002', ('J0002+0003', ident, ['VD_3'])))
+        check(f'a source under another name, with {what}: kept, a note', ok and why is None
+              and '  note: V/23MHz:J0002+0002: served as J0002+0003 now' in lines
+              and '5 sources kept (1 renamed, 0 split; 0 new sources hold several served ones), 1 notes' in ok
+              and 'added 0 rows, 0 sources' in ok, (ok, why, lines))
+    ok, why, lines = run(swap('J0001+0001', ('J0001+0001', 'J0001+0001', ['VD_1']), ('J0001+0002', 'J0001+0001', ['VD_2'])))
+    check('a source split, its own name one of the two: kept, reported as split with the detections of each', ok and why is None
+          and '  note: V/23MHz:J0001+0001: split, its detections are served under 2 names now: J0001+0001 (VD_1); '
+          'J0001+0002 (VD_2)' in lines and '(0 renamed, 1 split; 0 new' in ok and 'added 0 rows, 0 sources' in ok,
           (ok, why, lines))
-    renamed = [s if s[2] != 'J0002+0002' else (s[0], s[1], 'J0002+0003') + s[3:] for s in SOURCES]
-    W4 = served_run(f'{TMP}/a/W4', sources=renamed)
-    ok, why, lines = gate(S, W4)
-    check('a source renamed with its identity: kept, a note', ok and why is None
-          and '  note: V/23MHz:J0002+0002: served as J0002+0003 now (identity J0002+0002)' in lines
-          and '(1 renamed)' in ok, (ok, why, lines))
-    two = renamed + [('source_catalogs_V', '23MHz', 'J0002+0004', 'J0002+0002', ['VD_3'], 'y')]
-    W5 = served_run(f'{TMP}/a/W5', sources=two)
-    ok, why, _ = gate(S, W5)
-    check('a split - two new sources of the identity: not matched, refused, the sources of the identity named',
-          ok is None and 'source V/23MHz:J0002+0002 (identity J0002+0002) NOT APPROVED' in why
-          and 'identity shared: served -; new J0002+0003, J0002+0004' in why, why)
-    other = [s if s[2] != 'J0002+0002' else (s[0], s[1], 'J0002+0003', 'J0001+0001') + s[4:] for s in SOURCES]
-    W6 = served_run(f'{TMP}/a/W6', sources=other)
-    ok, why, _ = gate(S, W6)
-    check('a new source of an identity a served source keeps (its source_id served): not a rename, refused',
-          ok is None and 'source V/23MHz:J0002+0002' in why, why)
-    # J0002+0002 gone; the served J0001+0001, kept by its source_id, now carries J0002+0002's identity: not its rename
-    took = [(s[0], s[1], s[2], 'J0002+0002') + s[4:] if s[2] == 'J0001+0001' else s for s in SOURCES
-            if s[2] != 'J0002+0002']
-    W7 = served_run(f'{TMP}/a/W7', sources=took)
-    ok, why, _ = gate(S, W7)
-    check('a served source_id that now carries the identity of a lost source: not its rename, refused', ok is None
-          and 'source V/23MHz:J0002+0002 (identity J0002+0002) NOT APPROVED' in (why or ''), why)
-    # a merge: served A and B of one identity X disappear into one new source C of X - neither is C's rename
-    SM = served_run(f'{TMP}/a/SM', rows=['ID_a', 'ID_b'],
-                    sources=[('source_catalogs_I', '27MHz', 'A', 'X', ['ID_a'], 'candidates/I/A'),
-                             ('source_catalogs_I', '27MHz', 'B', 'X', ['ID_b'], 'candidates/I/B')])
-    WM = served_run(f'{TMP}/a/WM', rows=['ID_a', 'ID_b'],
-                    sources=[('source_catalogs_I', '27MHz', 'C', 'X', ['ID_a', 'ID_b'], 'candidates/I/C')])
-    ok, why, _ = gate(SM, WM)
-    check('a merge - two served sources of one identity into one new source: both refused, the sources of the identity '
-          'named', ok is None and why.count(') NOT APPROVED') == 2
-          and 'source I/27MHz:A (identity X) NOT APPROVED' in why
-          and 'source I/27MHz:B (identity X) NOT APPROVED' in why
-          and 'identity shared: served B; new C' in why and 'identity shared: served A; new C' in why, why)
-    res = SR.compare(SR.read_state(SM), SR.read_state(WM))
-    check('the merge in compare: 2 lost, 0 kept, 0 renamed, C added', [x['key'] for x in res['sources']]
-          == ['I/27MHz:A', 'I/27MHz:B'] and (res['kept'], res['renamed'], res['added_sources']) == (0, 0, 1), res)
-    WR = served_run(f'{TMP}/a/WR', rows=['ID_a', 'ID_b'],
-                    sources=[('source_catalogs_I', '27MHz', 'A', 'X', ['ID_a'], 'candidates/I/A'),
-                             ('source_catalogs_I', '27MHz', 'C', 'X', ['ID_b'], 'candidates/I/C')])
-    ok, why, lines = gate(SM, WR)
-    check('one of the two served sources of the identity kept, the other into a fresh source: a one-to-one rename, '
-          'passed with its note', ok and why is None and '  note: I/27MHz:B: served as C now (identity X)' in lines,
+    ok, why, lines = run(swap('J0001+0001', ('J0001+0003', 'X1', ['VD_1']), ('J0001+0002', 'X2', ['VD_2', 'VD_7'])))
+    check('split under two other names of other identities: the same', ok and why is None
+          and any('split, its detections are served under 2 names now: J0001+0002 (VD_2); J0001+0003 (VD_1)' in x
+                  for x in lines), (ok, why, lines))
+    both = [s for s in SOURCES if s[2] not in ('J0001+0001', 'J0002+0002')]
+    ok, why, lines = run(both + [('source_catalogs_V', '23MHz', 'J0001+0001', 'X', ['VD_1', 'VD_2', 'VD_3'], 'y')])
+    check('two served sources merged under the name of one: both kept, the merge a note', ok and why is None
+          and '  note: V/23MHz:J0001+0001: holds detections of 2 served sources: J0001+0001, J0002+0002' in lines
+          and '  note: V/23MHz:J0002+0002: served as J0001+0001 now' in lines
+          and '5 sources kept (1 renamed, 0 split; 1 new sources hold several' in ok, (ok, why, lines))
+
+    # the other direction: a served detection that no page would show
+    ok, why, lines = run(swap('J0001+0001', ('J0001+0001', 'J0001+0001', ['VD_1'])))
+    check('a detection that stays in the catalog but on no source, its source kept by name: refused, the detection and the '
+          'rest named', ok is None and 'source V/23MHz:J0001+0001 (identity J0001+0001) NOT APPROVED' in (why or '')
+          and 'members no longer in the catalog: none (of 2); detections in the new catalog that no V source of 23MHz holds: '
+          'VD_2 (its others: J0001+0001)' in (why or '') and 'NOT approved: 0 rows, 1 sources' in (why or ''), (ok, why))
+    ok, why, _ = run(swap('J0001+0001', ('J0001+0001', 'J0001+0001', ['VD_1'])), [A('V/23MHz:J0001+0001')])
+    check('... approved by its source key: passed', ok and why is None, why)
+    gone = [s for s in SOURCES if s[2] != 'J0002+0002']
+    for what, extra in (('another band', ('source_catalogs_V', '27MHz')), ('the other Stokes', ('source_catalogs_I', '23MHz')),
+                        ('a forced set only', ('source_catalogs_V_fsb', '23MHz'))):
+        ok, why, _ = run(gone + [extra + ('J0002+0002', 'J0002+0002', ['VD_3'], 'y')])
+        check(f'its detection on a source of {what}: refused', ok is None and 'source V/23MHz:J0002+0002 ' in (why or '')
+              and 'no V source of 23MHz holds: VD_3' in (why or '') and why.count(') NOT APPROVED') == 1, (ok, why))
+    ok, why, _ = run(swap('J0002+0002', ('J0002+0002', 'J0002+0002', ['VD_7'])))
+    check('its name left with another detection only: refused, what the name holds now said', ok is None
+          and 'holds: VD_3; the new source of its name holds VD_7' in (why or ''), (ok, why))
+    ok, why, _ = run(swap('J0002+0002', ('J0002+0002', 'J0002+0002', [])))
+    check('its name left without a detection (review of #278, R3-6): refused, said', ok is None
+          and 'holds: VD_3; the new source of its name holds no detection' in (why or ''), (ok, why))
+
+    # detections removed from the catalog: rows, approved as rows; the source stands on what is left
+    left = [c for c in ROWS if c != 'VD_2']
+    ok, why, lines = run(swap('J0001+0001', ('J0001+0009', 'X', ['VD_1'])), [A('VD_2')], rows=left)
+    check('one detection lawfully removed (its row approved), the other under another name: kept, both said', ok
+          and why is None and '  note: V/23MHz:J0001+0001: served as J0001+0009 now' in lines
+          and '  note: V/23MHz:J0001+0001: kept, without 1 of its 2 members (VD_2: no longer in the catalog)' in lines,
           (ok, why, lines))
+    ok, why, _ = run(swap('J0001+0001', ('J0001+0009', 'X', ['VD_1'])), rows=left)
+    check('... the row not approved: refused for the row, the source not lost', ok is None
+          and 'NOT approved: 1 rows, 0 sources' in (why or '') and '  row VD_2 ' in (why or ''), why)
+    ok, why, _ = run(swap('J0001+0001'), [A('VD_2')], rows=left)
+    check('one detection removed (approved), the other on no source: refused, the source lost', ok is None
+          and 'NOT approved: 0 rows, 1 sources' in (why or '') and 'members no longer in the catalog: VD_2 (of 2); detections '
+          'in the new catalog that no V source of 23MHz holds: VD_1' in (why or ''), why)
+    ok, why, _ = run(swap('J0001+0001'), [A('VD_1'), A('VD_2')], rows=[c for c in left if c != 'VD_1'])
+    check('every detection removed, each row approved: the source is lost and needs its own approval', ok is None
+          and 'NOT approved: 0 rows, 1 sources' in (why or '') and 'members no longer in the catalog: VD_1, VD_2 (of 2)\n'
+          in (why or '') + '\n', why)
+    # a forced set's source may hold rows the served catalog had removed (ID_99): kept with them, kept without them
+    ok, why, lines = run(swap('J0005+0005', ('J0005+0006', 'X', ['ID_5'])))
+    check('a forced-set source without a member no catalog held: kept, a note', ok and why is None
+          and '  note: I_fsb/23MHz:J0005+0005: kept, without 1 of its 2 members (ID_99: no longer in the catalog)' in lines,
+          (ok, why, lines))
+    ok, why, lines = run(swap('J0005+0005', ('J0005+0006', 'X', ['ID_99'])), [A('ID_5')], rows=[c for c in ROWS if c != 'ID_5'])
+    check('... and one left with that member alone: kept', ok and why is None
+          and '  note: I_fsb/23MHz:J0005+0005: served as J0005+0006 now' in lines, (ok, why, lines))
+    # a served source without a recorded member: by its own name alone
+    bare = served_run(f'{TMP}/f/S2', sources=swap('J0002+0002', ('J0002+0002', 'J0002+0002', [])))
+    ok, why, _ = run(SOURCES, of=bare)
+    check('a served source without a recorded member, its name still there: kept', ok and why is None, why)
+    ok, why, _ = run(swap('J0002+0002', ('J0002+0003', 'J0002+0002', ['VD_3'])), of=bare)
+    check('... renamed: nothing to follow it by, refused', ok is None and 'source V/23MHz:J0002+0002 ' in (why or ''), why)
+    res = SR.compare(SR.read_state(S), SR.read_state(served_run(f'{TMP}/f/R', sources=both + [
+        ('source_catalogs_V', '23MHz', n, 'X', mem, 'y')
+        for n, mem in (('N1', ['VD_1', 'VD_3']), ('N2', ['VD_2']), ('N3', ['VD_7']))])))
+    check('the counts of compare: a split and a merge at once', (res['sources'], res['kept'], res['renamed'], res['split'],
+                                                                 res['merged'], res['added_sources']) == ([], 5, 1, 1, 1, 1), res)
 
 
 def test_per_run_approvals():
@@ -517,48 +565,6 @@ def test_scratch_root_guard():
             f'the autouse fixture _each did not run each_test_guard for this test (EACH ends {EACH[-3:]})'
 
 
-def test_members_replaced():
-    """A kept or renamed source whose served and new members are both non-empty and disjoint: another source under its
-    name - a disappearance ('members replaced'); a partial overlap stays a note."""
-    S = served_run(f'{TMP}/m/S')
-    swap = [s if s[2] != 'J0001+0001' else s[:4] + (['VD_7'],) + s[5:] for s in SOURCES]
-    ok, why, _ = gate(S, served_run(f'{TMP}/m/W1', sources=swap))
-    check('a source kept by its source_id with none of its members: refused, members replaced', ok is None
-          and 'source V/23MHz:J0001+0001 (identity J0001+0001) NOT APPROVED' in (why or '')
-          and '; members replaced: served VD_1, VD_2; new VD_7' in (why or ''), why)
-    ren = [s if s[2] != 'J0002+0002' else (s[0], s[1], 'J0002+0003', s[3], ['VD_7'], s[5]) for s in SOURCES]
-    ok, why, _ = gate(S, served_run(f'{TMP}/m/W2', sources=ren))
-    check('a source renamed with its identity but with none of its members: refused, members replaced (served as ...)',
-          ok is None and 'source V/23MHz:J0002+0002 (identity J0002+0002) NOT APPROVED' in (why or '')
-          and '; members replaced (served as J0002+0003 now): served VD_3; new VD_7' in (why or '')
-          and 'served as J0002+0003 now (identity' not in (why or ''), why)
-    res = SR.compare(SR.read_state(S), SR.read_state(f'{TMP}/m/W2'))
-    check('members replaced in compare: lost, neither kept nor renamed, the new source an addition',
-          [x['key'] for x in res['sources']] == ['V/23MHz:J0002+0002'] and (res['kept'], res['renamed'],
-                                                                             res['added_sources']) == (4, 0, 1), res)
-    part = [s if s[2] != 'J0001+0001' else s[:4] + (['VD_1', 'VD_7'],) + s[5:] for s in SOURCES]
-    ok, why, lines = gate(S, served_run(f'{TMP}/m/W3', sources=part))
-    check('a partial overlap: kept, a note', ok and why is None
-          and '  note: V/23MHz:J0001+0001: kept, without 1 of its 2 members (VD_2)' in lines, (ok, why, lines))
-    ok, why, _ = gate(S, served_run(f'{TMP}/m/W4', sources=swap), [A('V/23MHz:J0001+0001')])
-    check('members replaced, approved by its source key: passed', ok and why is None, (ok, why))
-    # R3-6: kept by its name (or renamed) but with no member in the new version - lost, never silent
-    empty = [s if s[2] != 'J0001+0001' else s[:4] + ([],) + s[5:] for s in SOURCES]
-    ok, why, lines = gate(S, served_run(f'{TMP}/m/W5', sources=empty))
-    check('R3-6: a source kept by its source_id with no member in the new version: refused, said', ok is None
-          and 'source V/23MHz:J0001+0001 (identity J0001+0001) NOT APPROVED' in (why or '')
-          and '; no members in the new version: served VD_1, VD_2' in (why or ''), (why, lines))
-    gone = [s if s[2] != 'J0002+0002' else (s[0], s[1], 'J0002+0003', s[3], [], s[5]) for s in SOURCES]
-    ok, why, _ = gate(S, served_run(f'{TMP}/m/W6', sources=gone))
-    check('R3-6: ... renamed with its identity and no member: refused (served as ...)', ok is None
-          and '; no members in the new version (served as J0002+0003 now): served VD_3' in (why or ''), why)
-    res = SR.compare(SR.read_state(S), SR.read_state(f'{TMP}/m/W5'))
-    check('R3-6 in compare: lost, not kept', [x['key'] for x in res['sources']] == ['V/23MHz:J0001+0001']
-          and res['kept'] == 4, res)
-    ok, why, _ = gate(S, served_run(f'{TMP}/m/W7', sources=empty), [A('V/23MHz:J0001+0001')])
-    check('R3-6: approved by its source key: passed', ok and why is None, why)
-
-
 QUEUED = {'queue_p3s3_V.txt': ['J0001+0001_05h_2025-01-01_23MHz', 'J0002+0002_05h_2025-01-01_23MHz',
                                'J0002+0002_06h_2025-01-02_23MHz'],
           'queue_p3s3_V_multi.txt': ['J0006+0006_05h_2025-01-01_23MHz'],
@@ -598,10 +604,25 @@ def test_queues():
     rq = dict(QUEUED, **{'queue_p3s3_V.txt': QUEUED['queue_p3s3_V.txt'][:1] + ['J0002+0003_05h_2025-01-01_23MHz']})
     ok, why, lines = gate(S, served_run(f'{TMP}/q/W3', sources=renamed, queues=rq))
     check('a source renamed in its catalog and named in the queue by its new source_id: passed, the rename a note',
-          ok and why is None and '  note: V/23MHz:J0002+0002: served as J0002+0003 now (identity J0002+0002)' in lines,
+          ok and why is None and '  note: V/23MHz:J0002+0002: served as J0002+0003 now' in lines,
           (ok, why, lines))
     ok, why, _ = gate(S, served_run(f'{TMP}/q/W3b', sources=renamed, queues=QUEUED))
-    check('renamed in the catalog, the queue still naming the served id: passed', ok and why is None, (ok, why))
+    check('renamed in the catalog, the queue still naming the served id: refused, the page would not show its detections',
+          ok is None and 'NOT approved: 0 rows, 0 sources, 1 queue entries' in (why or '')
+          and '; the new queue does not name J0002+0003, which holds its detections' in (why or ''), (ok, why))
+    cut = [s if s[2] != 'J0001+0001' else s[:4] + (['VD_1'],) + s[5:] for s in SOURCES]
+    cut.append(('source_catalogs_V', '23MHz', 'J0001+0002', 'J0001+0001', ['VD_2'], 'y'))
+    ok, why, _ = gate(S, served_run(f'{TMP}/q/W3c', sources=cut, queues=QUEUED))
+    check('split in the catalog, the queue naming one of the two: refused, the other named', ok is None
+          and 'source V/23MHz:J0001+0001 (served pages' in (why or '')
+          and '; the new queue does not name J0001+0002, which holds its detections' in (why or ''), why)
+    cq = dict(QUEUED, **{'queue_p3s3_V.txt': QUEUED['queue_p3s3_V.txt'] + ['J0001+0002_05h_2025-01-01_23MHz']})
+    ok, why, _ = gate(S, served_run(f'{TMP}/q/W3d', sources=cut, queues=cq))
+    check('... naming both: passed', ok and why is None, why)
+    strat = [s if s[2] != 'J0004+0004' else (s[0], s[1], 'J0004+0005') + s[3:] for s in SOURCES]
+    ok, why, _ = gate(S, served_run(f'{TMP}/q/W3e', sources=strat, queues=QUEUED))
+    check('a stratified sample (page ids drawn once) that still names the served id of a renamed source: passed', ok
+          and why is None, why)
     noq = {k: v for k, v in QUEUED.items() if k != 'queue_strat_I.txt'}
     ok, why, _ = gate(S, served_run(f'{TMP}/q/W4', queues=noq))
     check('a queue the new version does not hold names nothing: each of its sources refused; a queued source no '
@@ -1518,7 +1539,7 @@ def main():
         test_per_run_approvals()
         test_unknown_run_label()
         test_scratch_root_guard()
-        test_members_replaced()
+        test_followed_by_detections()
         test_queues()
         test_files_and_entries()
         test_derived_views()

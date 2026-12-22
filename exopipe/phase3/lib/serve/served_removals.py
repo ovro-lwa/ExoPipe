@@ -14,19 +14,21 @@ What is compared (read with csv, no memory map; a file the NEW version does not 
   deep queue / mchain_queue; queue_strat_{V,I}.txt, the stratified pages p8791 / p8792 by their registered argv): each
   source a queue names, by its (J-name, band) from the page id '<J-name>_<LST>_<date>_<band>'.
 
-A served row disappears when the new version's file lacks its cand_id. A served source is kept when the new version's
-survivors of the same catalog and band hold its source_id, or else it is RENAMED (a note): its (catalog, band,
-identity_id) has exactly one new source whose source_id was not served there, and that new source is the target of no
-other served source (one target at most: two served sources of the identity that both disappear into one new source are
-a merge; two new sources of it are a split). Otherwise it disappears, reported with its served panel, the served
-catalog rows among its members that the new version's master_catalog.csv no longer holds and, when other sources carry
-its identity, 'identity shared: served ...; new ...' (a merge or a split). A kept or renamed source whose served and new
-members are both non-empty and share none also disappears ('members replaced': another source under its name), and so
-does one that had members and has none in the new version ('no members in the new version'; review of #278, R3-6); one
-that lost some members (a row that stays in the catalog but left the source, or an approved row removal) is a note,
-never a refusal. A source a served queue names disappears from that queue when the new queue of the same name names
-neither it nor the source it was renamed to (reported with the queue, its served page ids and the source's served
-panel). Additions pass.
+A served row disappears when the new version's file lacks its cand_id. A served source is followed by its DETECTIONS, not by
+its name: a regrouping renames, splits and merges sources without losing one of them (2026-12-22, a simulated switch: of
+5,013 served main sources 1,316 under one other name and 324 split, 1,439 of them refused when they were followed by name). It is kept when each of its served detections (its members) that the new version's
+master_catalog.csv holds is a member of a source of the same catalog and band, under any name, and at least one is; a member
+the new catalog no longer holds is a removed row, which needs its own approval as a row. Notes, never a refusal: the
+source is served under one other name; it is SPLIT, its detections on several new sources; the new source also holds
+other served sources' detections (merged); it lost members to row removals. Otherwise it disappears - every member
+removed, or (UNSHOWN) a member that the new catalog holds but no source of its catalog and band does: a detection served
+today that no page would show - reported with its served panel, the served catalog rows among its members that the new
+master_catalog.csv no longer holds, and why. A source of its name with other detections does not keep it. A served source
+without a recorded member cannot be followed: it is kept by its own source_id alone.
+A source a served queue names disappears from that queue when the new queue of the same name does not name every new source
+that holds its detections (its own source_id when it is not kept), reported with the queue, its served page ids and the
+source's served panel; the stratified samples (SAMPLE_QUEUES, page ids drawn once, most of them of no served source) keep
+an entry that they still name. Additions pass.
 
 What is served must be complete (served_state): the gate passes unchecked only when U does not exist at all (a first
 publish); U that exists but serves no version (a broken pointer, a plain directory where the pointer was), a served
@@ -75,6 +77,7 @@ REQUIRED_DIRS = ('source_catalogs_V', 'source_catalogs_I')      # with ROW_FILES
 # --catalog-dir source_catalogs_<S>, the serve registry)
 QUEUES = (('queue_p3s3_V.txt', 'V'), ('queue_p3s3_I.txt', 'I'), ('queue_p3s3_V_multi.txt', 'V_multi'),
           ('queue_p3s3_I_multi.txt', 'I_multi'), ('queue_strat_V.txt', 'V'), ('queue_strat_I.txt', 'I'))
+SAMPLE_QUEUES = ('queue_strat_V.txt', 'queue_strat_I.txt')      # a fixed sample of page ids, not the page of a catalog
 QUEUE_DIR = 'judgements'
 UNION_DIR = 'source_catalogs'           # the pages' index of every page set: <band>_pages_index_<set>.csv
 SURVIVORS, MEMBERS, INDEX = '_sources_survivors.csv', '_source_members.csv', '_pages_index_{K}.csv'
@@ -247,81 +250,78 @@ def read_state(run, derive=False):
 
 def compare(served, new):
     """What ``new`` (read_state) no longer serves of ``served``: {'rows': {cand_id: [files]}, 'sources': [lost
-    source], 'queues': [lost queue entry], 'notes': [text], 'kept', 'renamed', 'added_rows', 'added_sources',
-    'n_rows', 'n_sources', 'n_queued', 'absent' (the served side's)}. A lost source: {'key', 'catalog', 'band',
-    'source_id', 'identity', 'panel', 'members', 'members_gone' (served catalog rows the new master_catalog.csv lacks; a
-    forced set's or a multiples view's source may also hold rows the served catalog removed), 'shared' (the other served
-    and the fresh new sources of its identity - a merge or a split; '' when none), 'replaced' ('members replaced: ...'
-    when a new source under its name, or its rename, shares none of its members; 'no members in the new version: ...'
-    when it had members and the new source has none; '' otherwise)}. A lost queue entry:
-    {'key' (the source key of the queue's catalog), 'queue', 'pages' (the served page ids), 'panel'}."""
+    source], 'queues': [lost queue entry], 'notes': [text], 'kept', 'renamed', 'split', 'merged', 'added_rows', 'added_sources',
+    'n_rows', 'n_sources', 'n_queued', 'absent' (the served side's)}. 'kept' counts every kept source, 'renamed' those under one
+    other name, 'split' those under several, 'merged' the new sources that hold detections of several served ones. A lost
+    source: {'key', 'catalog', 'band', 'source_id', 'identity', 'panel', 'members', 'members_gone' (served catalog rows the
+    new master_catalog.csv lacks; a forced set's or a multiples view's source may also hold rows the served catalog
+    removed), 'unshown' (its members that the new catalog holds and no source of its catalog and band does), 'why' (text:
+    those, and what its name holds now; '' when the new catalog holds no member and no source has its name)}. A lost queue entry:
+    {'key' (the source key of the queue's catalog), 'queue', 'pages' (the served page ids), 'panel', 'unnamed' (the
+    source_ids the new queue would have to name)}."""
     lost_rows = {}
     for name in ROW_FILES:
         for c in served['rows'][name] - new['rows'][name]:
             lost_rows.setdefault(c, []).append(name)
-    # (catalog, band, identity) -> the new sources whose source_id was not served (fresh); the served sources (same)
-    fresh, same = {}, {}
+    holders = {}                # (catalog, band, cand_id) -> the new sources whose member it is
     for (cat, band, sid), s in new['sources'].items():
-        if s['identity'] and (cat, band, sid) not in served['sources']:
-            fresh.setdefault((cat, band, s['identity']), []).append(sid)
-    for (cat, band, sid), s in served['sources'].items():
-        if s['identity']:
-            same.setdefault((cat, band, s['identity']), []).append(sid)
-    claims = {}                 # a new source -> the served sources that disappeared into it (its only fresh source)
-    for (cat, band, sid), s in served['sources'].items():
-        one = fresh.get((cat, band, s['identity']), []) if s['identity'] else []
-        if (cat, band, sid) not in new['sources'] and len(one) == 1:
-            claims.setdefault((cat, band, one[0]), []).append(sid)
-    lost, notes, kept, renamed, matched, moved = [], [], 0, 0, set(), {}
+        for m in s['members']:
+            holders.setdefault((cat, band, m), set()).add(sid)
+    lost, notes, kept, renamed, split, moved, into = [], [], 0, 0, 0, {}, {}
     in_new, was = new['rows']['master_catalog.csv'], served['rows']['master_catalog.csv']
     for (cat, band, sid), s in sorted(served['sources'].items()):
         key = source_key(cat, band, sid)
-        to = (cat, band, sid) if (cat, band, sid) in new['sources'] else None
-        ik = (cat, band, s['identity'])
-        cands = fresh.get(ik, []) if s['identity'] else []
-        if to is None and len(cands) == 1 and claims[(cat, band, cands[0])] == [sid]:      # one target at most
-            to = (cat, band, cands[0])
-        newm = new['sources'][to]['members'] if to else frozenset()
-        replaced = ''
-        if to and s['members'] and newm and not s['members'] & newm:      # another source under its name
-            replaced = (f'members replaced{"" if to[2] == sid else f" (served as {to[2]} now)"}: served '
-                        f'{", ".join(sorted(s["members"]))}; new {", ".join(sorted(newm))}')
-        elif to and s['members'] and not newm:          # its name stays, nothing of it does (R3-6): never silent
-            replaced = (f'no members in the new version{"" if to[2] == sid else f" (served as {to[2]} now)"}: '
-                        f'served {", ".join(sorted(s["members"]))}')
-        if to is None or replaced:
-            others = sorted(x for x in same.get(ik, []) if x != sid) if s['identity'] else []
+        at = {m: holders.get((cat, band, m), set()) for m in s['members']}
+        names = sorted(set().union(*at.values()))
+        unshown = sorted(m for m in at if not at[m] and m in in_new)
+        same = new['sources'].get((cat, band, sid))
+        if not s['members'] and same:                   # nothing to follow it by: its own name alone
+            names = [sid]
+        if not names or unshown:
+            why = []
+            if unshown:
+                why.append(f'detections in the new catalog that no {cat} source of {band} holds: {", ".join(unshown)}'
+                           + (f' (its others: {", ".join(names)})' if names else ''))
+            if same and sid not in names:
+                why.append(f'the new source of its name holds {", ".join(sorted(same["members"])) or "no detection"}')
             lost.append({'key': key, 'catalog': cat, 'band': band, 'source_id': sid, 'identity': s['identity'],
                          'panel': _panel(served['run'], s['review_dirs']), 'members': sorted(s['members']),
-                         'members_gone': sorted((s['members'] & was) - in_new), 'replaced': replaced,
-                         'shared': (f'identity shared: served {", ".join(others) or "-"}; new '
-                                    f'{", ".join(sorted(cands)) or "-"}'
-                                    if (others or cands) and not replaced else '')})
+                         'members_gone': sorted((s['members'] & was) - in_new), 'unshown': unshown,
+                         'why': '; '.join(why)})
             continue
-        if to[2] != sid:
-            renamed += 1
-            notes.append(f'{key}: served as {to[2]} now (identity {s["identity"]})')
         kept += 1
-        matched.add(to)
-        moved[(cat, band, sid)] = to[2]
-        left = s['members'] - newm
-        if left and s['members'] and newm:
-            notes.append(f'{key}: kept, without {len(left)} of its {len(s["members"])} members '
-                         f'({", ".join(sorted(left))})')
+        moved[(cat, band, sid)] = names
+        for n in names:
+            into.setdefault((cat, band, n), []).append(sid)
+        if len(names) > 1:
+            split += 1
+            notes.append(f'{key}: split, its detections are served under {len(names)} names now: ' + '; '.join(
+                f'{n} ({", ".join(sorted(m for m in at if n in at[m]))})' for n in names))
+        elif names != [sid]:
+            renamed += 1
+            notes.append(f'{key}: served as {names[0]} now')
+        left = sorted(m for m in at if not at[m])
+        if left:
+            notes.append(f'{key}: kept, without {len(left)} of its {len(at)} members ({", ".join(left)}: no longer in the '
+                         f'catalog)')
+    merged = {k: v for k, v in into.items() if len(v) > 1}
+    notes += [f'{source_key(*k)}: holds detections of {len(v)} served sources: {", ".join(v)}' for k, v in sorted(merged.items())]
     lost_q, n_queued = [], 0
     for name, cat in QUEUES:
         nq = new['queues'].get(name, {})                # a queue the new version does not hold names nothing
         for (j, band), pids in sorted(served['queues'].get(name, {}).items()):
             n_queued += 1
-            if (j, band) in nq or (moved.get((cat, band, j)), band) in nq:
+            unnamed = [n for n in moved.get((cat, band, j), [j]) if (n, band) not in nq]
+            if not unnamed or (name in SAMPLE_QUEUES and (j, band) in nq):
                 continue
             s = served['sources'].get((cat, band, j))
-            lost_q.append({'key': source_key(cat, band, j), 'queue': name, 'pages': pids,
+            lost_q.append({'key': source_key(cat, band, j), 'queue': name, 'pages': pids, 'unnamed': unnamed,
                            'panel': _panel(served['run'], s['review_dirs']) if s else
                            f'(not a served {cat} source: no panel of {", ".join(pids)} named)'})
     return {'rows': lost_rows, 'sources': lost, 'queues': lost_q, 'notes': notes, 'kept': kept, 'renamed': renamed,
+            'split': split, 'merged': len(merged),
             'added_rows': len(new['rows']['master_catalog.csv'] - served['rows']['master_catalog.csv']),
-            'added_sources': len(set(new['sources']) - matched),
+            'added_sources': len(set(new['sources']) - set(into)),
             'n_rows': {n: len(served['rows'][n]) for n in ROW_FILES}, 'n_sources': len(served['sources']),
             'n_queued': n_queued, 'absent': list(served.get('absent', ()))}
 
@@ -629,11 +629,12 @@ def report(result, approved, elsewhere=None):
     for s in result['sources']:
         out.append(f'  source {s["key"]} (identity {s["identity"] or "-"}) {tag(s["key"])}: served panel {s["panel"]}; '
                    f'members no longer in the catalog: {", ".join(s["members_gone"]) or "none"} '
-                   f'(of {len(s["members"])})' + ''.join(f'; {s[k]}' for k in ('replaced', 'shared') if s.get(k)))
+                   f'(of {len(s["members"])})' + (f'; {s["why"]}' if s['why'] else ''))
     for q in result['queues']:
         out.append(f'  queue {q["queue"]}: source {q["key"]} (served pages {", ".join(q["pages"])}) '
-                   f'{tag(q["key"])}: served '
-                   f'panel {q["panel"]}')
+                   f'{tag(q["key"])}: served panel {q["panel"]}'
+                   + ('' if q['unnamed'] == [q['key'].split(':', 1)[1]] else
+                      f'; the new queue does not name {", ".join(q["unnamed"])}, which holds its detections'))
     for c in sorted(result['rows']):
         out.append(f'  row {c} ({" and ".join(result["rows"][c])}) {tag(c)}')
     for k in stale:
@@ -712,7 +713,8 @@ def gate(U, served_run, entries, label, checked=None):
         return True, (f'against {served_run}: {res["n_rows"]["master_catalog.csv"]} catalog rows, '
                       f'{res["n_sources"]} sources and {res["n_queued"]} queue entries served; '
                       f'{len(res["rows"])} rows, {len(res["sources"])} sources and {len(res["queues"])} queue entries '
-                      f'no longer served, each approved; {res["kept"]} sources kept ({res["renamed"]} renamed), '
+                      f'no longer served, each approved; {res["kept"]} sources kept ({res["renamed"]} renamed, '
+                      f'{res["split"]} split; {res["merged"]} new sources hold several served ones), '
                       f'{len(res["notes"])} notes, {len(res["unused"])} unused approvals; added '
                       f'{res["added_rows"]} rows, {res["added_sources"]} sources')
     check.lines = []
