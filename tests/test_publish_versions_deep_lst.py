@@ -54,8 +54,7 @@ checks, runnable with python, under a minute. Scratch under $TMPDIR.
    version U names; nothing is written into the version.
 10. Review of #278 round 4: every test - run by main() as a script, or collected one by one under pytest - sees a
    scratch deep served-run root (make_world: main() and the module fixture _world), and a test that makes runs in the
-   root refuses before writing unless it lies under TMP (scratch_root; M1); under MULTIPLES_RULE 'one-rule' a deep
-   publish refuses before the convert and the coalescing slot, a convert alone does not (S2); another path to a run of
+   root refuses before writing unless it lies under TMP (scratch_root; M1); another path to a run of
    the deep root under any name takes the root entry's writer lock, held off by a snapshot's exclusive lock, and a
    sealed version's path is never convertible and gets no lock inside it (S1).
 
@@ -842,7 +841,7 @@ def test_deep():
     page = types.SimpleNamespace(key='V', kind='single', stokes='V',
                                  at=lambda f, root=None: os.path.join(root, rels[f]) if f in rels else None)
     plan = types.SimpleNamespace(U=U, U_src=U, run_name='Run_P3SX', parity=False, pages=[page], tier='deep', label='TEST',
-                                 log_path=f'{U}/incremental.log', family='deep', out=f'{d}/out')
+                                 log_path=f'{U}/incremental.log', family='deep', out=f'{d}/out', retired=[])
     args = types.SimpleNamespace(carry_from=None, no_hub=False, retire_plan=None)
     calls, hooks = [], {}
 
@@ -878,14 +877,16 @@ def test_deep():
     stubs = [(flow, 'build_page_index', build_index), (flow, '_index_current', lambda R: '' if os.path.isfile(
                  f'{R}/page_index/manifest.json') else 'no index'), (deep, 'views_stage', views),
              (flow, 'test_stage', test_stage), (flow, 'start_stage', start),
-             (flow, 'hub_stage', lambda run, p, s: calls.append(('hub',))),
+             (flow, 'hub_stage', lambda run, p, s, remove=(): calls.append(('hub',) + tuple(remove))),
              (flow, 'verify_stage', lambda run, p: calls.append(('verify',)))]
     # the production config's APPROVED_SERVED_REMOVALS stay in force: they are Run_P3S5's, ignored by this run's switch;
     # the deep served-run root the approvals' run labels are checked against (R3-5) holds Run_P3S5 and Run_TEST
     stubs.append((CFG.paths, CFG.serve.RUN_ROOT_KEY['deep'], f'{d}/deeproot'))
-    # the publishes below run under MULTIPLES_RULE 'production' (the views stage is stubbed); 'one-rule' (the
-    # configured value) refuses a publish before any stage (S2), tested on its own below
-    stubs.append((CFG.catalog_grouping, 'MULTIPLES_RULE', 'production'))
+    # the publishes below run under the configured MULTIPLES_RULE 'one-rule' (the views stage is stubbed; the retirement of
+    # the multiples pages it makes is tests/test_retired_multiples.py's)
+    # the ruling of this test's approvals is one the configuration names (an approval under any other refuses)
+    stubs.append((CFG.catalog_conform, 'APPROVALS_REASON_CHECKED',
+                  {**CFG.catalog_conform.APPROVALS_REASON_CHECKED, 'R-TEST-GATE': None}))
     default = [s for s in deep.STAGES if s not in deep.DEFAULT_OFF]
     with patch(*stubs):
         root = scratch_root()                       # M1: the root under TMP before a run is made in it
@@ -916,18 +917,6 @@ def test_deep():
                 serve(default)
         check('the refusal comes before the in-place stages; a parity serve of the unconverted run runs them in place '
               'as before', why and 'convert first' in why and ran == [(True, default)], (why, ran))
-        # S2 (review of #278 round 4): under MULTIPLES_RULE 'one-rule' a publish (views, test, carry or start among the
-        # stages) refuses before ANY stage - the convert (a lasting change) and the coalescing slot included
-        taken, n_calls = [], len(calls)
-        with patch((CFG.catalog_grouping, 'MULTIPLES_RULE', 'one-rule'),
-                   (sublst_build, 'coalesced', lambda *a, **k: taken.append(a))):
-            whys = [refuses(serve, sel) for sel in (['convert'] + default, ['convert', 'views', 'test', 'start'],
-                                                    ['convert', 'carry'])]
-        check('S2: one-rule, the convert selected with the publish stages: refused before any stage, naming the '
-              'pending decision - U unconverted, no versions root, no slot taken, no stage run',
-              all(w and deep.MULTIPLES_PENDING in w and 'refused before any stage' in w for w in whys) and not taken
-              and len(calls) == n_calls and os.readlink(U) == real and not os.path.exists(versions.root_of(U))
-              and not versions.all_versions(U), (whys, taken, calls[n_calls:]))
         # a writer step started before the conversion (on the legacy run, no versions root yet) blocks it
         wp = writer_step(U, 4)
         ln = line_with(wp.stdout, 'LOCKED')
@@ -948,8 +937,7 @@ def test_deep():
             late['waits'] = line_with(late['p'].stderr, 'waits up to')
         hooks['index'] = during_convert
         t0 = time.time()
-        with patch((CFG.catalog_grouping, 'MULTIPLES_RULE', 'one-rule')):     # S2: a convert alone is not refused
-            run = serve(['convert'])
+        run = serve(['convert'])
         waited = time.time() - t0
         wp.wait(30)
         out2, _ = late['p'].communicate(timeout=120)
@@ -960,7 +948,7 @@ def test_deep():
               and u.status == 'done' and wp.returncode == 0, (waited, u.status, u.reason))
         check('a writer step started during the conversion waits for it, then writes the work directory, never the version',
               late.get('waits') and out2.split() == ['LOCKED', W], (late.get('waits'), out2))
-        check('convert (alone, under MULTIPLES_RULE one-rule: S2): U a pointer to the sealed clone, the legacy run the '
+        check('convert (alone): U a pointer to the sealed clone, the legacy run the '
               'work directory, the journal line written during the conversion caught up',
               u.name == 'deep_Run_P3SX_convert' and u.status == 'done' and v1 is not None
               and os.path.isdir(W) and not os.path.exists(real) and versions.verify(v1)[0]
@@ -969,14 +957,6 @@ def test_deep():
         run = serve(['convert'])
         check('convert twice: no-input, nothing changed', run.units[-1].status == 'no-input'
               and versions.served(U).vid == v1.vid, (run.units[-1].status, run.units[-1].reason))
-        taken, n_calls, vids = [], len(calls), [x.vid for x in versions.all_versions(U)]
-        with patch((CFG.catalog_grouping, 'MULTIPLES_RULE', 'one-rule'),
-                   (sublst_build, 'coalesced', lambda *a, **k: taken.append(a))):
-            why = refuses(serve, default)
-        check('S2: one-rule, a publish of the converted run: refused before the coalescing slot (never taken), the '
-              'catch-up and the snapshot - no version made, U on its version', why and deep.MULTIPLES_PENDING in why
-              and not taken and len(calls) == n_calls and [x.vid for x in versions.all_versions(U)] == vids
-              and versions.served(U).vid == v1.vid, (why, taken, calls[n_calls:]))
         # a publish: a writer step wrote the work directory; a label is posted on the served version during the publish
         write(f'{W}/a.txt', 'C' * 100)
         write(f'{W}/new_product.csv', 'n\n')
@@ -1053,7 +1033,7 @@ def test_deep():
         # the pass's union and singles tier of J1, from which the dry form derives the view the stub writes
         gin = [f'{W}/source_catalogs/23MHz_sources_survivors.csv',
                f'{W}/source_catalogs_V_wb/23MHz_sources_survivors.csv', f'{W}/judgements/queue_p3s3_V_wb.txt']
-        write(gin[0], 'source_id,band,stokes\nJ1,23MHz,V\n')
+        write(gin[0], 'source_id,band,stokes,multiple\nJ1,23MHz,V,0\n')
         write(gin[1], 'source_id,band\nJ1,23MHz\n')
         write(gin[2], 'J1_05h_2025-01-01_23MHz\n')        # its tier queue, from which the dry form derives the queue
         run = serve(default)

@@ -15,9 +15,10 @@ review page (its port is its identity: entry p<port>) and the hub (8765-8801 exc
 
 Unit of work: a served PAGE (one unit per page, named <tier>_<run>_<page>) plus one unit per run-level stage (views, test,
 build, copy, carry, register, hub, verify ...). Pages (config serve.PAGES; family 'review' unless --family):
-  deep      review V 8766, I 8768, V-multi 8772, I-multi 8773 (their former inspection twins 8796, 8797, 8793, 8794 are the
-            entries' inspection_legacy_port); strat-I/V 8791/8792 and tableflip-V/I 8798/8799 (family deep-forced: the
-            Run_P3S5 table-flip samples since 2026-10-17) are restart-only (no production launcher defines their argv)
+  deep      review V 8766, I 8768 (their former inspection twins 8796, 8797 are the entries' inspection_legacy_port); V-multi
+            8772 and I-multi 8773 are retired under the one multiples rule (lib/serve/retired.py; a parity serve has them);
+            strat-I/V 8791/8792 and tableflip-V/I 8798/8799 (family deep-forced: the Run_P3S5 table-flip samples since
+            2026-10-17) are restart-only (no production launcher defines their argv)
   sublst    review V 8787, I 8788, V-multi 8789, I-multi 8790 (the cumulative Run_SLSTB)
   snapshot  review V-10s 8779, I-10s 8780, V-1min 8781, I-1min 8782; forced pages 8786, 8785, 8775, 8776 (--family forced);
             the combined view's pages V-10s 8986, I-10s 8987, V-1min 8988, I-1min 8989 (--family comb); the 10-minute and
@@ -28,10 +29,12 @@ build, copy, carry, register, hub, verify ...). Pages (config serve.PAGES; famil
 Stages (--stages/--from/--until; default all, in order):
   deep      views, test, carry (only with --carry-from), start, hub, verify; convert (only when named, once: the run becomes
             a versioned run - a pointer to sealed versions, its legacy directory the work directory every writer step writes;
-            lib/serve/deep.py) and retire (only when named: the retention of its versions). On a versioned run views, test
-            and start run together: a snapshot of the work directory, the views and tests on it, the seal, one switch of
-            the pointer, then the registration. --switch-to VERSION (no stage, alone): the pointer back to an earlier
-            version that was served, the labels carried over
+            lib/serve/deep.py), retire (only when named: the retention of its versions) and restore-pages (only when named,
+            alone: the retired multiples pages and their main pages registered with their former entries again, after the
+            pointer was switched back to the version they were served from; the publish prints both commands). On a
+            versioned run views, test and start run together: a snapshot of the work directory, the views and tests on it,
+            the seal, one switch of the pointer, then the registration. --switch-to VERSION (no stage, alone): the pointer
+            back to an earlier version that was served, the labels carried over
   sublst    build, views, test, carry, swap, start (carry+swap+start only together), hub, verify; retire (only when named:
             the retention of Run_SLSTB's versions - a dry run, or with --retire-plan the planned deletions, or with
             --retire-apply the dry run and then its plan applied: the per-hour driver's daily job, driver.PERIODIC)
@@ -103,8 +106,9 @@ Outputs (product classes; content tests run on every write and by `exopipe3 veri
   The deep and 10-minute singles pages carry their MULTIPLES CHAIN (Gregg 2026-10-27; serve.PAGES mchain_queue /
   mchain_catalog -> --mchain-queue / --mchain-catalog-dir): the tier's multiples page queue (deep: and its view), as on disk
   - whatever the multiples page became in the same serve (production's rule: a refused or empty multiples page leaves the
-  previous, the refused or an empty chain) - is an input of the page; a page whose chain queue FILE is absent is not served
-  (its server would die at start); an absent chain view is noted (the server skips it).
+  previous, the refused or an empty chain); where the deep multiples pages are retired, the queue the views stage writes from
+  the one rule's flag, all of it in the page's own catalog - is an input of the page; a page whose chain queue FILE is absent
+  is not served (its server would die at start); an absent chain view is noted (the server skips it).
   A parity run (--out outside paths.PRODUCTION_ROOTS) writes everything under --out (deep: a mirror of the served run;
   sub-LST: the build and swap; snapshot / forced: a byte copy) and shifts every port by --port-offset (>= 1000): its pages
   are registered as p<port + offset> in <out>/two_port/registry.json, which a two-port server of its own must serve on
@@ -167,7 +171,7 @@ SELECTORS = ('tier', 'run_label', 'stokes', 'lsts', 'epochs')
 CONFIG = ('serve', 'pages', 'catalog_omission', 'catalog_sublst', 'catalog_snapshot', 'exclusions', 'paths', 'runner',
           'site', 'catalog_conform', 'catalog_grouping')
 # catalog_conform: APPROVED_SERVED_REMOVALS (the deep switch's gate); catalog_grouping: MULTIPLES_RULE
-# (deep.multiples_refusal: no deep publish under 'one-rule')
+# (retired.applies: the deep multiples pages exist in a parity serve only)
 WRITES = True
 SPACE_GATE = False  # no space gate (cli.space_gate_of): pages and their indexes are small and the team reviews through them
                     # when room is low; a snapshot copy to the review disk keeps its own gate (G20, serve.SNAPSHOT_COPY_*)
