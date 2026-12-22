@@ -102,7 +102,9 @@ class archive_quarantine(_Section):
     # used, which round_gate refuses): Run_SEARCH_QUARANTINE_<UTC date of the launch epoch>, as search_run.QUARANTINE_ROUND - a
     # NEW round per launch (begin_launch refuses a second launch on one UTC date); a literal names the round.
     ROUND_DEFAULT = 'launch-date'
-    # Selection: archive '_msub' frames of the (cell, Stokes) with mtime < launch epoch (MIRROR; p3s5_quarantine_frames.py:50-51).
+    # Selection of the `archive quarantine` command: archive '_msub' frames of the (cell, Stokes) with mtime < launch epoch
+    # (MIRROR; p3s5_quarantine_frames.py:50-51). The search that writes the archive names what it replaces itself, whatever its
+    # time (lib/search/deep_step.supersedes: the whole (cell, Stokes) of a fresh search, the nights of an append).
     # TODAY'S RULE (deep defect D2: a re-search leaves frames of nights it no longer searches). Only this value is implemented;
     # 'not-written-by-attempt' waits for the deep chat (search spec Q7).
     SELECT_RULE = 'mtime-before-launch'

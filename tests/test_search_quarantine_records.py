@@ -12,7 +12,7 @@ production branch of lib/archive/quarantine runs):
                added); the helper is never run
   new round    a round production used (its Run in the archive, no v2 record: 20261004, the 11-13 launch's 20261113), a round
                of another launch epoch, and a records root under the ops root each refuse before anything moves
-  search       the search's quarantine stage (window): reads the v2 launch epoch, plans into Run_SEARCH_QUARANTINE_<launch
+  search       the search's quarantine stage (a scratch run): reads the v2 launch epoch, plans into Run_SEARCH_QUARANTINE_<launch
                date> (the only round the engine then takes a predecessor from), refuses production's launch epoch (an earlier
                round); it never names paths.OPS_ROOT
   begin-launch the operator step that writes the launch file (decision (1)): plan writes nothing; apply writes the epoch
@@ -29,9 +29,17 @@ production branch of lib/archive/quarantine runs):
   job-created  search_run.QUARANTINE_EPOCH 'job-created' passes in the window (and in a scratch run beside a configured
                allowance) and refuses, naming 'launch-file', whenever the run's archive root or --out is a production path
                (gate G3's test), whatever the allowance (decision (4), fix round 2 (10))
+  own key      a production run of the search under its allowance key moves what it is about to replace before it writes: an
+               append the frames a failed try left (its nights only; the next retry into '<round>_r2'), a fresh search the
+               whole (cell, Stokes), also frames written since the launch; without the archive or the rounds' records
+               directory open it refuses - gate G3, the quarantine (G2), the detect stage - before the first frame
+  killed unit  a unit killed at four places between the plan of the moves and the engine's first write, then tried again:
+               nothing in quarantine replaced, every file listed once; a record that does not agree with the files refuses
 Run: python tests/test_search_quarantine_records.py
 """
+import contextlib
 import csv
+import glob
 import hashlib
 import inspect
 import json
@@ -99,6 +107,17 @@ def frame(st, date, mtime):
     fits.writeto(p, np.full((4, 4), 1.0, np.float32), overwrite=True)
     os.utime(p, (mtime, mtime))
     return p
+
+
+def unit_of(st, dates=None):
+    """A search unit of CELL: a fresh search, or the append of ``dates``."""
+    return types.SimpleNamespace(cell=CELL, lst=LST, scope=SC, stokes=st, name=f'{CELL}_{st}', dates=list(dates or []),
+                                 mode='incremental' if dates else 'fresh')
+
+
+def in_archive(st, root=None):
+    """The search frames of (CELL, st) in the archive's generation Run, sorted."""
+    return sorted(glob.glob(os.path.join(root or ARCH, LST, '*', RUN, SC, st, 'deep', '*_msub*.fits')))
 
 
 def tree(root):
@@ -255,8 +274,8 @@ def test_search_stage():
     launch = time.time() + 3 * 86400            # a later launch: a fresh round, every frame earlier
     open(lf, 'w').write(f'{launch!r}\n')
     rnd = Q.round_for(launch, 'launch-date')
-    item = types.SimpleNamespace(cell=CELL, lst=LST, scope=SC, stokes='I', name=f'{CELL}_I')
-    ctx = dict(out=OUT, t0=time.time())
+    item = unit_of('I')
+    ctx = dict(out=OUT, t0=time.time(), archive_root=os.path.join(OUT, 'archive_mirror'))        # a scratch run
     sr = CFG.search_run
     check('search_run: the round is the launch date, the epoch the v2 launch file (no key of the search names '
           'p3s5_state/launch_epoch)', sr.QUARANTINE_ROUND == 'launch-date' and sr.QUARANTINE_EPOCH == 'launch-file'
@@ -266,10 +285,10 @@ def test_search_stage():
     DS.stage_quarantine(u, item, ctx, f)
     plan = os.path.join(OUT, 'quarantine_plan', f'{CELL}_I.csv')
     rows = list(csv.DictReader(open(plan)))
-    check('the search\'s quarantine stage (window): plans the frames older than the v2 launch into Run_SEARCH_QUARANTINE_'
-          '<launch date>, the manifest of record named under the records root; the round handed on to the detect stage '
-          '(the only round the engine takes a predecessor from)',
-          rows and all(f'/Run_SEARCH_QUARANTINE_{rnd}/' in r['dest'] for r in rows) and ctx.get('launch') == (launch, rnd)
+    check('the search\'s quarantine stage (a scratch run, a fresh search): plans every archived frame of the (cell, Stokes) into '
+          'Run_SEARCH_QUARANTINE_<launch date>, moves none; the manifest of record named under the records root; the round '
+          'handed on to the detect stage (the only round the engine takes a predecessor from)',
+          sorted(r['path'] for r in rows) == in_archive('I') and all(f'/Run_SEARCH_QUARANTINE_{rnd}/' in r['dest'] for r in rows) and ctx.get('launch') == (launch, rnd)
           and u.meta.get('quarantine_round') == rnd and u.meta.get('launch_epoch') == launch
           and DS.archive_predecessor_roots(dict(ctx, archive_root=ARCH))[1] == Q.quarantine_root(ARCH, rnd)
           and all(float(r['launch_epoch']) == launch for r in rows)
@@ -284,7 +303,7 @@ def test_search_stage():
           ctx['launch'] == (launch, rnd) and u2.meta.get('quarantine_round') == rnd
           and all(f'/Run_SEARCH_QUARANTINE_{rnd}/' in r['dest'] for r in rows2), (ctx.get('launch'), u2.meta))
     try:
-        DS.stage_quarantine(Unit(), item, dict(out=OUT, t0=time.time()), {})        # a new run reads the new file
+        DS.stage_quarantine(Unit(), item, dict(ctx, launch=None), {})               # a new run reads the new file
         r = 'not refused'
     except Refusal as e:
         r = str(e)
@@ -514,6 +533,321 @@ def test_begin_launch_round2(cur):
     return new5
 
 
+KEY = 'search:deep:epoch'
+NIGHT, OTHER = '2026-12-12', '2024-12-18'
+
+
+@contextlib.contextmanager
+def keyed(name, roots=None, key=KEY, days=30):
+    """A production run of the search under its allowance key, on scratch roots of its own: the archive and the records root
+    are production roots here, paths.PRODUCTION_WRITES is False, and ``roots`` (default: what the committed key needs of
+    them, the archive and the rounds' records directory) are what ``key`` opens. The membership precheck, which runs
+    production's code in a child, is stubbed. Yields (the run's ctx, the archive, the rounds' records directory)."""
+    p, keep = CFG.paths, (ARCH, REC)
+    arch, rec = os.path.join(T, name, 'archive'), os.path.join(T, name, 'records')
+    recq = os.path.join(rec, 'frame_quarantine')
+    saved = (p.PHASE3_ARCHIVE_ROOT, p.PRODUCTION_ROOTS, p.PRODUCTION_WRITES_ALLOWED, CFG.archive.RECORDS_ROOT, CFG.allow_key,
+             Q.membership_precheck)
+    for d in (arch, recq):
+        os.makedirs(d)
+    launch = round(time.time() - days * 86400, 3)
+    try:
+        p.PHASE3_ARCHIVE_ROOT, CFG.archive.RECORDS_ROOT = arch, rec
+        p.PRODUCTION_ROOTS = tuple(p.PRODUCTION_ROOTS) + (arch, rec)
+        p.PRODUCTION_WRITES_ALLOWED = {KEY: (arch, recq) if roots is None else tuple(roots(arch, recq))}
+        CFG.allow_key = key
+        Q.membership_precheck = lambda cell, unit=None, log=None: (True, 'stubbed (data-free test)')
+        open(os.path.join(recq, 'launch_epoch'), 'w').write(f'{launch!r}\n')
+        yield dict(out=os.path.join(T, name, 'out'), t0=time.time(), archive_root=arch), arch, recq
+    finally:
+        (p.PHASE3_ARCHIVE_ROOT, p.PRODUCTION_ROOTS, p.PRODUCTION_WRITES_ALLOWED, CFG.archive.RECORDS_ROOT, CFG.allow_key,
+         Q.membership_precheck) = saved
+        assert (ARCH, REC) == keep
+
+
+def put(arch, st, date, value, n=1, age_s=0.0):
+    """``n`` archived search frames of (CELL, st) of one night, filled with ``value``; their paths."""
+    out = []
+    for k in range(n):
+        rob = 'Robust-0.75' if st == 'I' else 'Robust+0.0'
+        p = os.path.join(arch, LST, date, RUN, SC, st, 'deep',
+                         f'{SC}_{st}_deep_Taper_{rob}_dewarped_aligned_msub_ssub{"_pbcorr" * k}_LST12h_{date.replace("-", "")}T050000.fits')
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        fits.writeto(p, np.full((4, 4), float(value), np.float32), overwrite=False)
+        os.utime(p, (time.time() - age_s,) * 2)
+        out.append(p)
+    return out
+
+
+def rounds_state(arch, recq):
+    """{round: (values of the files in its quarantine Run, its manifest's rows' destinations, unfinished-moves records)}."""
+    out = {}
+    for d in sorted(glob.glob(os.path.join(recq, 'Run_SEARCH_QUARANTINE_*'))):
+        name = os.path.basename(d)
+        files = sorted(glob.glob(os.path.join(arch, name, LST, '*', RUN, SC, '*', 'deep', '*.fits')))
+        rows = [r for m in sorted(glob.glob(os.path.join(d, f'{CELL}_*.csv'))) for r in csv.DictReader(open(m))]
+        ok = sorted(r['dest'] for r in rows) == files and all(
+            hashlib.md5(open(r['dest'], 'rb').read()).hexdigest() == r['md5'] for r in rows)
+        out[name.replace('Run_SEARCH_QUARANTINE_', '')] = ([float(fits.getdata(f, memmap=False)[0, 0]) for f in files], ok,
+                                                          len(glob.glob(os.path.join(d, '*.moving.json'))))
+    return out
+
+
+def attempt(item, ctx, value=None, n=1):
+    """One try of a unit: the quarantine stage, the detect stage's guard, then (``value``) the engine's write of its nights'
+    frames. Returns the unit's record."""
+    u = Unit()
+    DS.stage_quarantine(u, item, ctx, {})
+    DS.refuse_frames_in_place(item, ctx)
+    if value is not None:
+        for d in item.dates:
+            put(ctx['archive_root'], item.stokes, d, value, n)
+    return u
+
+
+def test_append_under_key():
+    """A per-hour append under its own key: the first try moves nothing; a retry moves the frames the failed try left, and
+    only those, into the launch's round before its own are written; the next retry goes beside them, never over them."""
+    item = unit_of('I', [NIGHT])
+    with keyed('append') as (ctx, arch, recq):
+        rnd = Q.round_for(Q.launch_epoch(), 'launch-date')
+        old = put(arch, 'I', OTHER, 1.0, age_s=60 * 86400)          # another night, older than the launch: not this unit's
+        v = put(arch, 'V', NIGHT, 2.0)                               # the other Stokes of the night
+        u1 = attempt(item, ctx, 11.0, n=2)
+        first = (rounds_state(arch, recq), any('nothing to quarantine' in x for x in u1.notes), u1.outputs)
+        u2 = attempt(item, ctx, 12.0, n=2)                           # the first try did not publish
+        second = rounds_state(arch, recq)
+        attempt(item, ctx, 13.0, n=2)
+        third = rounds_state(arch, recq)
+        live = [float(fits.getdata(p, memmap=False)[0, 0]) for p in in_archive('I', arch)]
+        roots = DS.archive_predecessor_roots(dict(ctx, launch=None))
+        kept = all(os.path.exists(p) for p in old + v)
+        u4 = attempt(unit_of('I', ['2026-12-13']), ctx)              # a night with no frame in place
+    check('an append under its key, first try: no frame of its nights in place - nothing checked, moved or recorded, said in a '
+          'note', first == ({}, True, []), first)
+    check('... its retry: the two frames of the failed try, newer than the launch, in the launch\'s round before the new ones are '
+          'written, each with one manifest row and its md5; the frames of another night (older than the launch) and of the other '
+          'Stokes stay', second == {rnd: ([11.0, 11.0], True, 0)} and kept and len(u2.outputs) == 1, (second, kept, u2.outputs))
+    check('... a second retry in the same launch: into <round>_r2; the first round as it was; the archive holds the last try\'s',
+          third == {rnd: ([11.0, 11.0], True, 0), f'{rnd}_r2': ([12.0, 12.0], True, 0)} and live == [1.0, 13.0, 13.0],
+          (third, live))
+    check('... the engine\'s predecessor roots: the archive, then this launch\'s rounds, the newest first',
+          roots == [arch, Q.quarantine_root(arch, f'{rnd}_r2'), Q.quarantine_root(arch, rnd)], roots)
+    check('... an append of another night afterwards moves nothing', any('nothing to quarantine' in x for x in u4.notes), u4.notes)
+
+
+def test_key_without_the_roots():
+    """The other direction: a keyed run that may replace archived frames but may not quarantine them refuses before the
+    first frame - at the start of the run (gate G3), at the quarantine, and at the detect stage; it writes no plan and goes
+    on."""
+    r, same = {}, {}
+    for what, kw in (('the records directory not open', dict(roots=lambda a, q: (a,))),
+                     ('the archive not open', dict(roots=lambda a, q: (q,))),
+                     ('no key', dict(key=None)), ('another key', dict(key='search:sublst:epoch'))):
+        with keyed('shut_' + what.replace(' ', '_'), **kw) as (ctx, arch, recq):
+            for item, st in ((unit_of('I', [NIGHT]), 'I'), (unit_of('V'), 'V')):
+                put(arch, st, NIGHT, 5.0)
+                before = tree(os.path.dirname(arch))
+                r[f'{what}, {item.mode}: quarantine'] = refused(lambda: DS.stage_quarantine(Unit(), item, dict(ctx), {}))
+                r[f'{what}, {item.mode}: detect'] = refused(lambda: DS.stage_detect(Unit(), item, dict(
+                    ctx, label='P3S5', attempts=os.path.join(ctx['out'], 'staged')), {}))
+                same[f'{what}, {item.mode}'] = tree(os.path.dirname(arch)) == before
+    check('a keyed run whose key does not open the archive or the rounds\' records directory, no key, another key: the '
+          'quarantine stage refuses (G2), a fresh search and an append alike', len(r) == 16 and all(
+              v[0] and 'G2' in v[1] for k, v in r.items() if k.endswith('quarantine')), r)
+    check('... and the detect stage refuses while a frame it would replace is in place, naming it, before it copies or searches',
+          all(v[0] and 'in place' in v[1] and NIGHT in v[1] for k, v in r.items() if k.endswith('detect')), r)
+    check('... nothing moved, planned or recorded', all(same.values()), same)
+    coll = CFG.search_run.COLLECT_ROOT.format(host='node00')
+    base = (os.path.dirname(CFG.search_run.COLLECT_ROOT), CFG.search_run.PRODUCTION_WORK_ROOT,
+            CFG.search_run.PRODUCTION_ATTEMPT_ROOT)
+    prod = CFG.search_run.PRODUCTION_TREES
+    try:
+        CFG.search_run.PRODUCTION_TREES = tuple(prod) + tuple(base)
+        g = {}
+        for what, more in (('all', lambda a, q: base + (a, q)), ('no records directory', lambda a, q: base + (a,))):
+            with keyed('g3_' + what.replace(' ', '_'), roots=more) as (ctx, arch, recq):
+                g[what] = refused(lambda: DS.gate_g3(coll)) + (recq,)
+                g[what + ', archive not written'] = refused(lambda: DS.gate_g3(coll, archive=False))
+    finally:
+        CFG.search_run.PRODUCTION_TREES = prod
+    check('gate G3 at the start of the run: a key that opens the archive without the rounds\' records directory refuses and names '
+          'it; with both, or for a run that never writes the archive (--rebase-adopted), it passes',
+          not g['all'][0] and g['no records directory'][0] and g['no records directory'][2] in g['no records directory'][1]
+          and not g['all, archive not written'][0] and not g['no records directory, archive not written'][0], g)
+
+
+def test_fresh_under_key():
+    """A fresh search writes the whole (cell, Stokes) again: every frame of it goes first, also those written since the
+    launch, which the launch rule of the `archive quarantine` command leaves."""
+    with keyed('fresh') as (ctx, arch, recq):
+        rnd = Q.round_for(Q.launch_epoch(), 'launch-date')
+        put(arch, 'I', OTHER, 1.0, age_s=60 * 86400)
+        put(arch, 'I', NIGHT, 2.0)
+        v = put(arch, 'V', NIGHT, 3.0)
+        by_rule = Q.select_frames(arch, RUN, CELL, 'I', Q.launch_epoch())
+        attempt(unit_of('I'), ctx)
+        got, left = rounds_state(arch, recq), in_archive('I', arch)
+    check('a fresh search under its key: every archived frame of the (cell, Stokes) in quarantine, the one written after the '
+          'launch too (the launch rule alone: 1 of 2); the other Stokes stays', got == {rnd: ([1.0, 2.0], True, 0)}
+          and left == [] and len(by_rule) == 1 and all(os.path.dirname(p) in v[0] for p in v), (got, left, by_rule))
+
+
+def test_the_unit_runs_the_quarantine_first():
+    """run_unit: the quarantine stage before the detect stage, for a fresh search and for an append."""
+    names = ('preflight', 'add_inputs', 'stage_quarantine', 'stage_detect', 'after_detect')
+    saved, got = {n: getattr(DS, n) for n in names}, {}
+    try:
+        for item in (unit_of('I'), unit_of('I', [NIGHT])):
+            ran = []
+            for n in names:
+                setattr(DS, n, lambda *a, _n=n, **k: ran.append(_n) or dict(notes=[], gates=[]))
+            DS.run_unit(Unit(), item, ['preflight', 'quarantine', 'detect', 'fit', 'verify', 'publish'], dict(dry_run=False))
+            got[item.mode] = ran
+    finally:
+        for n, fn in saved.items():
+            setattr(DS, n, fn)
+    check('the unit runs the quarantine stage before the detect stage, a fresh search and an append alike',
+          got == {m: list(names) for m in ('fresh', 'incremental')}, got)
+
+
+def test_runs_that_replace_no_production_frame():
+    """A run that never writes the archive (a rebase; search_inputs.ARCHIVE_WRITE False) and a scratch run with a mirror of its
+    own go on beside the frames in place: nothing is moved and nothing refuses."""
+    item, aw, r = unit_of('I', [NIGHT]), CFG.search_inputs.ARCHIVE_WRITE, {}
+    with keyed('no_replace') as (ctx, arch, recq):
+        mirror = os.path.join(T, 'no_replace', 'mirror')
+        put(arch, 'I', NIGHT, 51.0)
+        put(mirror, 'I', NIGHT, 52.0)
+        before = tree(os.path.dirname(arch))
+        try:
+            for what, more, flag in (('rebase', dict(rebase=True), aw), ('archive writes off', {}, False)):
+                CFG.search_inputs.ARCHIVE_WRITE = flag
+                u, c = Unit(), dict(ctx, **more)
+                r[what] = (refused(lambda: DS.stage_quarantine(u, item, c, {}))[0],
+                           refused(lambda: DS.refuse_frames_in_place(item, c))[0], any('quarantine skipped' in n for n in u.notes))
+        finally:
+            CFG.search_inputs.ARCHIVE_WRITE = aw
+        scratch = refused(lambda: DS.refuse_frames_in_place(item, dict(ctx, archive_root=mirror)))
+        same = tree(os.path.dirname(arch)) == before
+    check('a rebase and a run with the archive writes off: the quarantine stage says it is skipped, the detect stage does not '
+          'refuse, nothing moved', all(v == (False, False, True) for v in r.values()) and same, (r, same))
+    check('a scratch run goes on over a frame in its own mirror', not scratch[0], scratch)
+
+
+def killed_at(item, ctx, where):
+    """One try in a child process that dies (os._exit, no cleanup) at ``where``: 'row' - the second file is moved, its
+    manifest row not written; 'before' - the record of the moves is on disk, no file moved; 'after' - every file moved and
+    listed, the record not yet removed; 'write' - the quarantine done, the engine's first frame not written."""
+    pid = os.fork()
+    if pid == 0:
+        try:
+            if where == 'row':
+                real, n = Q.K.CsvAppender.write, [0]
+
+                def write(self, row):
+                    n[0] += 1
+                    if n[0] == 2:
+                        os._exit(9)
+                    real(self, row)
+                Q.K.CsvAppender.write = write
+            elif where == 'before':
+                Q.K.quarantine_move = lambda *a, **k: os._exit(9)
+            elif where == 'after':
+                real_unlink = os.unlink
+                os.unlink = lambda p, *a, **k: os._exit(9) if str(p).endswith('.moving.json') else real_unlink(p, *a, **k)
+            DS.stage_quarantine(Unit(), item, ctx, {})
+            os._exit(9 if where == 'write' else 3)
+        finally:
+            os._exit(4)
+    return os.WEXITSTATUS(os.waitpid(pid, 0)[1])
+
+
+def test_killed_units():
+    """A unit killed anywhere between the plan of its moves and the engine's first write, then tried again: no frame in
+    quarantine is replaced, each is listed exactly once, no frame is lost."""
+    item, got = unit_of('I', [NIGHT]), {}
+    for where in ('before', 'row', 'after', 'write'):
+        with keyed('kill_' + where) as (ctx, arch, recq):
+            rnd = Q.round_for(Q.launch_epoch(), 'launch-date')
+            put(arch, 'I', NIGHT, 21.0, n=3)
+            rc = killed_at(item, dict(ctx), where)
+            mid = rounds_state(arch, recq)
+            time.sleep(1.1 if where == 'row' else 0)
+            t1 = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+            shut = refused(lambda: Q.begin_launch(Unit(), epoch=repr(time.time() - 86400), retire=True, apply=False))
+            u = attempt(item, ctx, 22.0, n=3)
+            again = rounds_state(arch, recq)
+            late = sum(r['moved_at'] >= t1 for r in csv.DictReader(open(glob.glob(os.path.join(recq, 'Run_*', '*_I.csv'))[0])))
+            attempt(item, ctx, 23.0, n=3)
+            last = rounds_state(arch, recq)
+            live = [float(fits.getdata(p, memmap=False)[0, 0]) for p in in_archive('I', arch)]
+        ok = rc == 9 and again == {rnd: ([21.0] * 3, True, 0)} and live == [23.0] * 3 \
+            and last == {rnd: ([21.0] * 3, True, 0), f'{rnd}_r2': ([22.0] * 3, True, 0)}
+        got[where] = (ok, rc, mid, shut, again, last, live, u.notes, late)
+    check('a unit killed (1) with the moves recorded and none made, (2) between a move and its manifest row, (3) with every '
+          'move listed and the record of the moves still there, (4) between the quarantine and the engine\'s first write; then '
+          'tried twice more: every frame of the first try in the launch\'s round and listed once with its md5, the second try\'s '
+          'in <round>_r2, the third\'s in the archive', all(v[0] for v in got.values()), got)
+    check('... at the kill between a move and its row, the record of the moves is there and the manifest lacks the moved file (the '
+          'state the next try ends: its row carries the time of the move; only the file moved now, the time of now)',
+          got['row'][8] == 1 and got['row'][2] == {k: ([21.0, 21.0], False, 1) for k in got['row'][2]} and got['row'][2]
+          and any('without a manifest row listed now' in n for n in got['row'][7]), got['row'][2])
+    check('... begin-launch --retire-launch refuses while such a record is there (kills 1 to 3), naming it',
+          all(got[w][3][0] and 'moves not finished' in got[w][3][1] for w in ('before', 'row', 'after'))
+          and 'moves not finished' not in got['write'][3][1], {w: g[3] for w, g in got.items()})
+
+
+def test_killed_in_a_later_round():
+    """The second retry of a night, killed before its first move: its round <round>_r2 is a records directory with the record of
+    the moves and no quarantine Run yet. It is found by the next try and by begin-launch, as in the first round."""
+    item = unit_of('I', [NIGHT])
+    with keyed('kill_r2') as (ctx, arch, recq):
+        rnd = Q.round_for(Q.launch_epoch(), 'launch-date')
+        put(arch, 'I', NIGHT, 41.0, n=2)
+        attempt(item, ctx, 42.0, n=2)
+        rc = killed_at(item, dict(ctx), 'before')
+        mid, no_run = rounds_state(arch, recq), not os.path.lexists(Q.quarantine_root(arch, f'{rnd}_r2'))
+        rounds = Q.launch_rounds(arch, rnd)
+        shut = refused(lambda: Q.begin_launch(Unit(), epoch=repr(time.time() - 86400), retire=True, apply=False))
+        again = refused(lambda: attempt(item, ctx, 43.0, n=2))
+        last = rounds_state(arch, recq)
+        live = [float(fits.getdata(p, memmap=False)[0, 0]) for p in in_archive('I', arch)]
+    check('a second retry killed before its first move: <round>_r2 is known by its records directory alone, and begin-launch '
+          '--retire-launch refuses, naming its record', rc == 9 and no_run and rounds == [rnd, f'{rnd}_r2']
+          and mid == {rnd: ([41.0] * 2, True, 0), f'{rnd}_r2': ([], True, 1)} and shut[0] and 'moves not finished' in shut[1]
+          and f'{rnd}_r2' in shut[1], (rc, no_run, rounds, mid, shut))
+    check('... the next try ends it: the frames of the second try in <round>_r2, listed once, the third\'s in the archive',
+          not again[0] and last == {rnd: ([41.0] * 2, True, 0), f'{rnd}_r2': ([42.0] * 2, True, 0)} and live == [43.0] * 2,
+          (again, last, live))
+
+
+def test_unfinished_moves_that_do_not_agree():
+    """finish_moves lists nothing it cannot prove: a file in quarantine that differs from the record, and a file that is in
+    neither place, refuse, and the record stays."""
+    item, r = unit_of('I', [NIGHT]), {}
+    for what in ('changed', 'gone', 'unreadable'):
+        with keyed('odd_' + what) as (ctx, arch, recq):
+            put(arch, 'I', NIGHT, 31.0, n=3)
+            killed_at(item, dict(ctx), 'row')
+            moved = sorted(glob.glob(os.path.join(arch, 'Run_SEARCH_QUARANTINE_*', LST, NIGHT, RUN, SC, 'I', 'deep', '*.fits')))
+            rec = glob.glob(os.path.join(recq, '*', '*.moving.json'))
+            if what == 'changed':
+                for p in moved:
+                    fits.writeto(p, np.full((4, 4), 9.0, np.float32), overwrite=True)
+            elif what == 'gone':
+                os.rename(moved[-1], os.path.join(T, 'odd_gone', 'aside.fits'))
+                os.rename(moved[0], os.path.join(T, 'odd_gone', 'aside0.fits'))
+            else:
+                open(rec[0], 'w').write('{"rows": 3}')
+            before = tree(os.path.dirname(arch))
+            r[what] = refused(lambda: DS.stage_quarantine(Unit(), item, ctx, {})) + (tree(os.path.dirname(arch)) == before,)
+    check('an interrupted unit\'s record that does not agree with the files (a moved file changed since, a file in neither '
+          'place, a record that cannot be read) refuses; nothing moved, listed or removed',
+          r['changed'][0] and 'its record' in r['changed'][1] and r['gone'][0] and 'neither' in r['gone'][1]
+          and r['unreadable'][0] and 'not a readable record' in r['unreadable'][1] and all(v[2] for v in r.values()), r)
+
+
 def test_job_created():
     """decision (4) of 2026-11-27 and fix round 2 (10): 'job-created' is for a window or scratch run only - refused whenever the
     run's archive root or output root is a production path (deep_step.production_tree, gate G3's test), whatever any allowance
@@ -562,6 +896,13 @@ def main():
         cur = test_begin_launch(launch, rnd)
         test_begin_launch_round2(cur)
         test_job_created()
+        for t in (test_append_under_key, test_key_without_the_roots, test_fresh_under_key,
+                  test_the_unit_runs_the_quarantine_first, test_runs_that_replace_no_production_frame, test_killed_units,
+                  test_killed_in_a_later_round, test_unfinished_moves_that_do_not_agree):
+            try:
+                t()
+            except Exception as e:                # noqa: BLE001 - reported as a failed check, the others still run
+                check(f'{t.__name__} ran to its end', False, f'{type(e).__name__}: {e}')
     finally:
         CFG.reset()
         if not os.environ.get('EXOPIPE3_TEST_KEEP'):

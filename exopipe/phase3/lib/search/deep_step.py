@@ -5,10 +5,13 @@ One unit per (deep cell, Stokes): <cell>_<S> in bulk, <cell>_<S>_<date>[+n] in p
 
   preflight   inputs present and current, gates P1-P9 / G2-G4 of the spec (masters and COADDOP, membership, gate records,
               search-tier table, pinned-input md5s, engine literals = config, flow-cache currency, disk); --dry-run = this only
-  quarantine  the cell's earlier archive search frames: archive's job (decision 6, group 10). Production mode moves them with
-              lib/archive/quarantine.quarantine_for_search (the port of exopipe_ops/p3s5_quarantine_frames.py's move loop) into
-              the round Run_SEARCH_QUARANTINE_<launch date>, its manifest of record under archive.RECORDS_ROOT (never
-              paths.OPS_ROOT); while paths.PRODUCTION_WRITES is False it only writes the plan <out>/quarantine_plan/<unit>.csv
+  quarantine  the archived search frames this unit is about to replace: archive's job (decision 6, group 10). A run that writes
+              the production archive (gate G3: the flag, or its own allowance key) moves them with lib/archive/quarantine.
+              quarantine_for_search (the port of exopipe_ops/p3s5_quarantine_frames.py's move loop) into the round
+              Run_SEARCH_QUARANTINE_<launch date> (_r2, _r3, ... where that one holds a frame of the name already), its
+              manifest of record under archive.RECORDS_ROOT (never paths.OPS_ROOT): every frame of the (cell, Stokes) before a
+              fresh attempt, the frames of its own nights - an earlier try that did not publish - before an append. detect
+              refuses while such a frame is in place. A scratch run writes the plan <out>/quarantine_plan/<unit>.csv
   detect      lib/search/deep_search.run_deep_cell IN PLACE in a fresh child (core.legacy.run, module mode: inherited P3_*
               cleared, the engine environment built from config, parity guard, child code fingerprint), cwd = the staged
               attempt, log = <attempt>/<cell>.log (incremental: <cell>.inc.log appended to the base log). The child maps the
@@ -28,7 +31,7 @@ One unit per (deep cell, Stokes): <cell>_<S> in bulk, <cell>_<S>_<date>[+n] in p
 Ported launcher logic (p3s5_search_fleet.sh, p3s4_incremental_fleet.sh, p3s5_launch.sh): readiness (the inputs are present and
 current - the install record check is the install step's chain), V before I per cell, disk gate (a node condition: error, never
 a refusal), flow-cache currency / drop / partial rules by host capability (site GPU_HOSTS), adoption replaced by --resume (record
-fingerprints and the admitted night set), quarantine before a FRESH attempt only, outcome from the child's exit code (no log
+fingerprints and the admitted night set), quarantine before every write of the archive, outcome from the child's exit code (no log
 grep), mandatory parent catalogue before publish, publish layout and register row, hygiene once both Stokes are published.
 Dropped by design: input shipping and flow-holder fetches (a chain stays on the node that holds the cell, DESIGN 11.3).
 """
@@ -954,9 +957,11 @@ def gate_g3(out, archive=True):
     the run's own allowance key opens it (CFG.run_writes_allowed: a per-hour chain step's key in
     paths.PRODUCTION_WRITES_ALLOWED; R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED), and then
     every production root of the search must be open to it too (never a production --out with scratch attempts, never a
-    silent fallback). No key: the flag alone, as before. ``archive`` False (a run whose engine never writes the archive:
-    archive_write, --rebase-adopted): the archive root is not one of the roots its key must open."""
+    silent fallback). No key: the flag alone, as before. The archive comes with the records directory of its frame
+    quarantine: a run that may replace an archived frame must be able to quarantine it first. ``archive`` False (a run whose
+    engine never writes the archive: archive_write, --rebase-adopted): neither is one of the roots its key must open."""
     from exopipe.phase3.core.record import Refusal
+    from exopipe.phase3.lib.archive import quarantine as Q
     c = _cfg()
     if c.paths.PRODUCTION_WRITES:
         return 'production'
@@ -967,8 +972,8 @@ def gate_g3(out, archive=True):
         raise Refusal(f'--out {out} is under the production tree {hit}, paths.PRODUCTION_WRITES is False and '
                       f'paths.PRODUCTION_WRITES_ALLOWED does not open it to {c.allow_key!r} (gate G3); pass --out to your '
                       f'own root')
-    roots = (c.search_run.PRODUCTION_WORK_ROOT, c.search_run.PRODUCTION_ATTEMPT_ROOT) + ((c.paths.PHASE3_ARCHIVE_ROOT,)
-                                                                                         if archive else ())
+    roots = (c.search_run.PRODUCTION_WORK_ROOT, c.search_run.PRODUCTION_ATTEMPT_ROOT) + (
+        (c.paths.PHASE3_ARCHIVE_ROOT, Q.records_root()) if archive else ())
     shut = [r for r in roots if not c.run_writes_allowed(r)]
     if shut:
         raise Refusal(f'gate G3: --out {out} is open to the allowance key {c.allow_key!r} but the production root(s) '
@@ -1713,15 +1718,16 @@ def run_launch(ctx):
 
 def archive_predecessor_roots(ctx):
     """WAVE2 ARCHIVE-HEADER (the refactor chat's decisions (3b) and (6a), 2026-11-27): where the engine finds the frame each
-    archive copy supersedes, in order - the run's archive root (the frame in place: one written earlier in this launch,
-    replaced in place), then this launch's own quarantine round (run_launch: the run's fixed launch, never a stage's state -
-    where the pre-search quarantine moved the frames, in this run or an earlier run of the launch) and, when the run's archive
+    archive copy supersedes, in order - the run's archive root (the frame in place: in a scratch run's mirror only, detect
+    refuses one in the production archive), then this launch's own quarantine rounds, the newest first (run_launch: the run's
+    fixed launch, never a stage's state - where the pre-search quarantine moved the frames, in this run or an earlier run of
+    the launch) and, when the run's archive
     root is the window's mirror, the production archive's frame in place (read only: the frame production's launch would move
     into its round, never moved in the window). Never an older round (Run_SEARCH_QUARANTINE_20261004 .. 20261113): a frame with
     no predecessor validates on its own."""
     from exopipe.phase3.lib.archive import quarantine as Q
     arch, prod = ctx['archive_root'], _cfg().paths.PHASE3_ARCHIVE_ROOT
-    roots = [arch, Q.quarantine_root(arch, run_launch(ctx)[1])]
+    roots = [arch] + [Q.quarantine_root(arch, r) for r in reversed(Q.launch_rounds(arch, run_launch(ctx)[1]))]
     if os.path.realpath(arch) != os.path.realpath(prod):
         roots.append(prod)
     return roots
@@ -1736,26 +1742,44 @@ def archive_write(ctx):
     return bool(_cfg().search_inputs.ARCHIVE_WRITE) and not ctx.get('rebase')
 
 
+def writes_production_archive(ctx):
+    """Whether the frames of this run go to the production archive (gate G3 'production': the flag, or the run's own key)."""
+    return os.path.realpath(ctx['archive_root']) == os.path.realpath(_cfg().paths.PHASE3_ARCHIVE_ROOT)
+
+
+def supersedes(item):
+    """The archived search frames a unit is about to replace (quarantine.select_frames): every one of the (cell, Stokes) for
+    a fresh attempt, those of its own nights for an append (left by an earlier try that did not publish: preflight refuses a
+    night its base attempt holds)."""
+    return list(item.dates) if item.mode == 'incremental' else 'cell'
+
+
 def stage_quarantine(u, item, ctx, f):
-    """Archive's frame quarantine before a FRESH attempt (decision 6, group 10). Window: plan only."""
+    """Archive's frame quarantine before the engine writes the archive (decision 6, group 10): the frames the unit is about to
+    replace (supersedes). A scratch run plans only."""
     from exopipe.phase3.lib.archive import quarantine as Q
     c = _cfg()
+    if not archive_write(ctx):
+        u.note('quarantine skipped: this run does not write the archive (search_inputs.ARCHIVE_WRITE False), it replaces nothing')
+        return
     launch, rnd = run_launch(ctx)                   # the run's fixed launch: Run_SEARCH_QUARANTINE_<launch date>, a NEW round
     u.meta.update(launch_epoch=launch, quarantine_round=rnd)
-    if c.paths.PRODUCTION_WRITES:
+    if writes_production_archive(ctx):
         # the archive step's quarantine (lib/archive/quarantine.py): the port of production's move loop, recorded in this unit
-        # with its gates (G2, G7 precheck, the round gate) and the round's manifest of record under archive.RECORDS_ROOT
-        # (never paths.OPS_ROOT); the writer claim (G12) is the search's own cell lock
-        Q.quarantine_for_search(u, item.cell, item.stokes, launch, rnd, apply=True, check_writer=False,
+        # with its gates (G2: the flag or this run's key, G7 precheck, the round gate) and the round's manifest of record under
+        # archive.RECORDS_ROOT (never paths.OPS_ROOT); the writer claim (G12) is the search's own cell lock
+        Q.quarantine_for_search(u, item.cell, item.stokes, launch, rnd, apply=True, check_writer=False, supersedes=supersedes(item),
                                 log=os.path.join(ctx['out'], '_records', 'search', 'logs', f'{item.name}.quarantine.log'))
         return
-    # window: the frames production WOULD move (p3s5_quarantine_frames.py:50-51), nothing moved; the round gate read only
+    # a scratch run: the frames a production run would move, nothing moved; the round gate read only
     arch = c.paths.PHASE3_ARCHIVE_ROOT
+    old = Q.select_frames(arch, c.paths.ARCHIVE_RUN, item.cell, item.stokes, launch, supersedes(item))
+    if not old and item.mode == 'incremental':
+        u.note(f'quarantine (plan only): no archived search frame of {", ".join(item.dates)} in place')
+        return
+    rnd = Q.free_round(arch, rnd, old)
     Q.round_gate(arch, rnd, launch, Q.round_records_dir(arch, rnd), create=False)
     qroot = Q.quarantine_root(arch, rnd)
-    old = [p for p in sorted(glob.glob(os.path.join(arch, item.lst, '*', c.paths.ARCHIVE_RUN, item.scope, item.stokes, 'deep',
-                                                    '*.fits')))
-           if '_msub' in os.path.basename(p) and os.path.getmtime(p) < launch]
     plan = os.path.join(ctx['out'], 'quarantine_plan', f'{item.name}.csv')
     os.makedirs(os.path.dirname(plan), exist_ok=True)
     with open(plan + '.part', 'w', newline='') as fh:
@@ -1766,9 +1790,24 @@ def stage_quarantine(u, item, ctx, f):
                         time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(os.path.getmtime(p))), item.cell, item.stokes, launch])
     os.replace(plan + '.part', plan)
     u.add_output(plan, 'csv_table', required_columns=('path', 'dest', 'bytes'))
-    u.note(f'quarantine (window, plan only): {len(old)} archive frame(s) older than the launch epoch would be moved to '
+    u.note(f'quarantine (plan only): {len(old)} archive frame(s) this unit replaces would be moved to '
            f'{qroot} (a production run moves them with lib.archive.quarantine.quarantine_for_search; manifest of record '
            f'{os.path.join(Q.round_records_dir(arch, rnd), item.cell + "_" + item.stokes + ".csv")})')
+
+
+def refuse_frames_in_place(item, ctx):
+    """No frame of the production archive is replaced in place: a unit whose engine writes there refuses while a frame it would
+    replace (supersedes) is still there - the quarantine stage did not run (--stages), or could not act."""
+    from exopipe.phase3.core.record import Refusal
+    from exopipe.phase3.lib.archive import quarantine as Q
+    if not (archive_write(ctx) and writes_production_archive(ctx)):
+        return
+    inplace = Q.select_frames(ctx['archive_root'], _cfg().paths.ARCHIVE_RUN, item.cell, item.stokes, run_launch(ctx)[0],
+                              supersedes(item))
+    if inplace:
+        raise Refusal(f'{item.cell} {item.stokes}: {len(inplace)} archived search frame(s) this unit would replace are in place, '
+                      f'e.g. {inplace[0]} - the quarantine stage moves them first (--stages quarantine,...); REFUSED before the '
+                      f'first frame is written')
 
 
 def stage_detect(u, item, ctx, f):
@@ -1776,6 +1815,7 @@ def stage_detect(u, item, ctx, f):
     from exopipe.phase3.core import legacy
     from exopipe.phase3.core.record import NoInput, Refusal
     c = _cfg()
+    refuse_frames_in_place(item, ctx)             # before anything is copied or searched
     label = ctx['label']
     tag = _utc_tag()
     attempt = os.path.join(ctx['attempts'], f'{item.cell}_{item.stokes}_{tag}')
@@ -2385,10 +2425,7 @@ def run_unit(u, item, stages, ctx):
         return f
     add_inputs(u, item, f)
     if 'quarantine' in stages:
-        if item.mode == 'incremental':
-            u.note('quarantine skipped: an incremental attempt appends to its base (p3s4_incremental_fleet.sh does not quarantine)')
-        else:
-            stage_quarantine(u, item, ctx, f)
+        stage_quarantine(u, item, ctx, f)
     if 'detect' not in stages and 'quarantine' in stages and set(stages) <= {'preflight', 'quarantine'}:
         return f                      # --stages quarantine alone: the launch's quarantine; a later run of it detects
     if 'detect' not in stages:

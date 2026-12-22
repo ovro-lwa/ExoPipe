@@ -169,9 +169,11 @@ def g_deep_inplace(path):                 # masters deep admit-prep / admit (lib
 def g_search_deep(path):                  # search --tier deep gate G3 (lib/search/deep_step.gate_g3), its --out alone
     from exopipe.phase3.lib.search import deep_step as DS
     c = CFG
-    keep = (c.search_run.PRODUCTION_WORK_ROOT, c.search_run.PRODUCTION_ATTEMPT_ROOT, c.paths.PHASE3_ARCHIVE_ROOT)
+    keep = (c.search_run.PRODUCTION_WORK_ROOT, c.search_run.PRODUCTION_ATTEMPT_ROOT, c.paths.PHASE3_ARCHIVE_ROOT,
+            c.archive.SEARCH_QUARANTINE_RECORDS_DIR)
     try:                                  # the search's own production roots: here the probed path, so only --out decides
         c.search_run.PRODUCTION_WORK_ROOT = c.search_run.PRODUCTION_ATTEMPT_ROOT = c.paths.PHASE3_ARCHIVE_ROOT = path
+        c.archive.SEARCH_QUARANTINE_RECORDS_DIR = os.path.join(path, 'round')
         from exopipe.phase3.core.record import Refusal
         try:
             mode = DS.gate_g3(path)
@@ -180,7 +182,8 @@ def g_search_deep(path):                  # search --tier deep gate G3 (lib/sear
         assert mode == ('scratch' if DS.production_tree(path) is None and not CFG.paths.PRODUCTION_WRITES else 'production')
         return None
     finally:
-        c.search_run.PRODUCTION_WORK_ROOT, c.search_run.PRODUCTION_ATTEMPT_ROOT, c.paths.PHASE3_ARCHIVE_ROOT = keep
+        c.search_run.PRODUCTION_WORK_ROOT, c.search_run.PRODUCTION_ATTEMPT_ROOT, c.paths.PHASE3_ARCHIVE_ROOT, \
+            c.archive.SEARCH_QUARANTINE_RECORDS_DIR = keep
 
 
 def g_flow_admit(path):                   # flow --tier deep --stages admit: its flow directory (lib/flow/steps_deep)
@@ -610,7 +613,8 @@ def test_as_committed_only_the_entered_keys_open():
                              os.path.join(CFG.paths.TRANSIENTS_ROOT, 'grouping_sublst'), HEAVY_LOCK),
                        'pages:sublst:epoch': pages_roots() + (night_out(),),
                        'search:deep:epoch': (os.path.dirname(CFG.search_run.COLLECT_ROOT), CFG.search_run.PRODUCTION_WORK_ROOT,
-                                             CFG.search_run.PRODUCTION_ATTEMPT_ROOT, CFG.paths.PHASE3_ARCHIVE_ROOT),
+                                             CFG.search_run.PRODUCTION_ATTEMPT_ROOT, CFG.paths.PHASE3_ARCHIVE_ROOT,
+                                             os.path.join(CFG.archive.RECORDS_ROOT, 'frame_quarantine')),
                        PHOT: (PHOT_ROOT,)}, entered
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('masters:deep:build-stats') == deep
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('masters:deep:provisional-identity') == deep
@@ -973,10 +977,12 @@ def test_ops_and_clv15_never_except_the_exact_files():
 
 
 def test_the_deep_search_uses_production_roots_only_when_all_are_open():
-    """Gate G3 of the deep search: a --out opened by the key takes the production work, attempt and archive roots - every
-    one open to the key, else refused (never a production --out with scratch attempts); no key: refused as before; a
-    scratch --out: the run's own roots."""
+    """Gate G3 of the deep search: a --out opened by the key takes the production work, attempt and archive roots and the
+    records directory of the archive's frame quarantine - every one open to the key, else refused (never a production --out
+    with scratch attempts, never an archive whose frames cannot be quarantined); no key: refused as before; a scratch --out:
+    the run's own roots."""
     from exopipe.phase3.lib.search import deep_step as DS
+    from exopipe.phase3.lib.archive import quarantine as Q
     c = CFG
     out = c.search_run.COLLECT_ROOT.format(host='lwacalim07')
     k = 'search:deep:epoch'
@@ -985,16 +991,21 @@ def test_the_deep_search_uses_production_roots_only_when_all_are_open():
     with allowance(roots={k: roots}, key=k):                      # the archive root not open: refused
         why = refuses(DS.gate_g3, out)
         assert why and why != 'production' and c.paths.PHASE3_ARCHIVE_ROOT in why, why
-    with allowance(roots={k: roots + (c.paths.PHASE3_ARCHIVE_ROOT,)}, key=k):
+    with allowance(roots={k: roots + (c.paths.PHASE3_ARCHIVE_ROOT,)}, key=k):      # its quarantine's records not open: refused
+        why = refuses(DS.gate_g3, out)
+        assert why and Q.records_root() in why and c.paths.PHASE3_ARCHIVE_ROOT not in why, why
+        assert DS.gate_g3(out, archive=False) == 'production'          # a run that never writes the archive needs neither
+    every = roots + (c.paths.PHASE3_ARCHIVE_ROOT, Q.records_root())
+    with allowance(roots={k: every}, key=k):
         assert DS.gate_g3(out) == 'production'
     for other in (None, 'search:sublst:epoch'):
-        with allowance(roots={k: roots + (c.paths.PHASE3_ARCHIVE_ROOT,)}, key=other):
+        with allowance(roots={k: every}, key=other):
             assert 'gate G3' in (refuses(DS.gate_g3, out) or ''), other
 
 
 def test_the_deep_search_keys_as_entered():
-    """The committed per-hour deep search key opens exactly the four roots gate G3 needs (collect, work, staged attempts,
-    archive), so a production --out is 'production' under it and refused under any other key; the overlays are under the
+    """The committed per-hour deep search key opens exactly the five roots gate G3 needs (collect, work, staged attempts,
+    archive, the records directory of the archive's frame quarantine), so a production --out is 'production' under it and refused under any other key; the overlays are under the
     collect root but only read. The launch key 'archive:search_deep' opens the launch file's directory alone: never
     archive.RECORDS_ROOT's other directories, the archive, or the collect root."""
     from exopipe.phase3.lib.search import deep_step as DS
@@ -1008,7 +1019,8 @@ def test_the_deep_search_keys_as_entered():
     with allowance(key=k, committed=True):
         assert DS.gate_g3(out) == 'production'
         for p in (out, c.search_run.PRODUCTION_WORK_ROOT + '/x', c.search_run.PRODUCTION_ATTEMPT_ROOT + '/x',
-                  os.path.join(c.paths.PHASE3_ARCHIVE_ROOT, '10h', '2026-12-12')):
+                  os.path.join(c.paths.PHASE3_ARCHIVE_ROOT, '10h', '2026-12-12'),
+                  Q.round_records_dir(c.paths.PHASE3_ARCHIVE_ROOT, '20261215')):
             assert c.run_writes_allowed(p), p
         for p in (c.paths.SUBLST_ROOT, c.paths.COADD_SB_ROOT, c.masters.DEEP_GEN_ROOT, c.archive.RECORDS_ROOT,
                   '/fast/gh/main/phase3/Run_P3S5', '/fast/gh/main/phase3/p3s5_staging', os.path.join(c.paths.OPS_ROOT, 'x')):

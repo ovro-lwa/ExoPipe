@@ -204,9 +204,13 @@ class paths(_Section):
         # its lock, the run records; the overlays' ADOPT_ROOT below it is only read, each overlay sha1-checked at every lay),
         # the engine's work root (search_run.PRODUCTION_WORK_ROOT: the flow root and the engine's tmp too), the staged
         # attempts (search_run.PRODUCTION_ATTEMPT_ROOT) and the archive (paths.PHASE3_ARCHIVE_ROOT: the night's new search
-        # frames only; an append never quarantines).
+        # frames, and the quarantine Run that takes the night's frames an earlier try left when it did not publish) with the
+        # records of that quarantine (the manifests of archive.SEARCH_QUARANTINE_RECORDS_DIR, under archive.RECORDS_ROOT):
+        # gate G3 asks for both, so no archived frame is replaced by a run that cannot keep it (2026-12-22: the retries of
+        # the night 2026-12-12 had replaced 30 frames in place).
         'search:deep:epoch': ('/lustre/gh/main/phase3_collect', '/fast/gh/main/phase3/s2work_p3s5',
-                              '/fast/gh/main/phase3/p3s5_staging/attempts', '/lustre/pipeline/exopipe/phase3'),
+                              '/fast/gh/main/phase3/p3s5_staging/attempts', '/lustre/pipeline/exopipe/phase3',
+                              '/lustre/gh/main/phase3/archive_ops/frame_quarantine'),
         # the rebase of a per-hour deep chain onto its adopted base (`search --tier deep --rebase-adopted`, cli.
         # PERHOUR_BACKFILLS; lib/search/deep_step.run_rebase), under the same ruling as the per-hour deep search (Gregg
         # 2026-12-14 item (2): "the per-hour 10-minute and deep steps may write under production roots, each step entering
@@ -288,7 +292,8 @@ class paths(_Section):
     #   'search:deep:epoch'     /lustre/gh/main/phase3_collect (search_run.COLLECT_ROOT, --out: published_<S>.csv),
     #                           /fast/gh/main/phase3/s2work_p3s5 (search_run.PRODUCTION_WORK_ROOT),
     #                           /fast/gh/main/phase3/p3s5_staging/attempts (search_run.PRODUCTION_ATTEMPT_ROOT),
-    #                           /lustre/pipeline/exopipe/phase3 (paths.PHASE3_ARCHIVE_ROOT: the archived frames)
+    #                           /lustre/pipeline/exopipe/phase3 (paths.PHASE3_ARCHIVE_ROOT: the archived frames),
+    #                           /lustre/gh/main/phase3/archive_ops/frame_quarantine (the manifests of the frames it moves out)
     #                                                                                                 ENTERED 2026-12-15
     #   'photometry:deep:epoch' /fast/gh/main/phase3/deep_forced/Run_P3S5 (epoch_<item>, --out)
     #                                          ENTERED (RESULT-20261222-PR267-BEAM-MAP-CHECK-ON-10H-20261212)

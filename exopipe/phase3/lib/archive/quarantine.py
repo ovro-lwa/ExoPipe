@@ -115,6 +115,12 @@ def round_records_dir(archive_root, round_name, out=None):
     return os.path.join(out or '.', 'manifests', 'frame_quarantine', run)
 
 
+def records_root():
+    """The directory of every round's records directory and of the launch file (archive.SEARCH_QUARANTINE_RECORDS_DIR's parent):
+    what a run that quarantines production frames must be able to write beside the archive."""
+    return os.path.dirname(K.expand(K.sec().SEARCH_QUARANTINE_RECORDS_DIR, run='any'))
+
+
 def under_ops_root(path):
     """paths.OPS_ROOT when ``path`` is under it (production's state and manifests, never written by v2), else None."""
     ops = os.path.realpath(K.cfg().paths.OPS_ROOT).rstrip('/')
@@ -191,18 +197,52 @@ def round_gate(archive_root, round_name, launch, rdir, create=False):
     return rec
 
 
-def select_frames(archive_root, run_name, cell, stokes, launch):
-    """p3s5_quarantine_frames.py:50-51: archive '_msub' files of (cell, Stokes) last modified before the launch epoch."""
+def select_frames(archive_root, run_name, cell, stokes, launch, supersedes=None):
+    """p3s5_quarantine_frames.py:50-51: archive '_msub' files of (cell, Stokes) last modified before the launch epoch.
+    ``supersedes`` is what a search that writes the archive is about to replace: 'cell' - every such file of the (cell,
+    Stokes), whatever its time (a fresh search writes the whole cell again, also over frames written since the launch) - or
+    a list of nights (YYYY-MM-DD) - every such file of these nights, and of no other (an append writes its nights only; what
+    is there comes from an earlier try that did not publish)."""
     if _q().SELECT_RULE != 'mtime-before-launch':
         raise Refusal(f'archive_quarantine.SELECT_RULE = {_q().SELECT_RULE!r}: only the production rule '
                       f"'mtime-before-launch' is implemented (deep defect D2 waits for the deep chat)")
     lst, scope = cell.split('_', 1)
     tok = K.sec().SEARCH_FRAME_TOKEN
-    return [p for p in sorted(glob.glob(K.deep_frames_glob(archive_root, run_name, lst, scope, stokes)))
-            if tok in os.path.basename(p) and os.path.getmtime(p) < launch]
+    ps = [p for p in sorted(glob.glob(K.deep_frames_glob(archive_root, run_name, lst, scope, stokes)))
+          if tok in os.path.basename(p)]
+    if supersedes is None:
+        return [p for p in ps if os.path.getmtime(p) < launch]
+    if supersedes == 'cell':
+        return ps
+    nights = set(supersedes)
+    return [p for p in ps if os.path.relpath(p, archive_root).split(os.sep)[1] in nights]     # EPOCH_TREE: <LST>/<date>/...
 
 
-def plan_frame_quarantine(cell, stokes, launch, round_name, archive_root=None, run_name=None, checksum=True):
+def launch_rounds(archive_root, round_name, out=None):
+    """The rounds of one launch that exist, in the order they were made: ``round_name`` itself, then '<round_name>_r2',
+    '_r3', ... (free_round) as far as each has a records directory or a quarantine Run in the archive."""
+    rounds, k = [round_name], 2
+    while True:
+        r = f'{round_name}_r{k}'
+        if not (os.path.lexists(round_records_dir(archive_root, r, out)) or os.path.lexists(quarantine_root(archive_root, r))):
+            return rounds
+        rounds.append(r)
+        k += 1
+
+
+def free_round(archive_root, round_name, frames, out=None):
+    """The round of this launch that takes ``frames`` (archive paths): the first of launch_rounds with none of their
+    destinations taken, else the next new one ('<round_name>_r2', ...). A file already in quarantine is never replaced: the
+    second failed try of a night in one launch goes beside the first, not over it."""
+    rounds = launch_rounds(archive_root, round_name, out)
+    rel = [os.path.relpath(p, archive_root) for p in frames]
+    for r in rounds:
+        if not any(os.path.lexists(os.path.join(quarantine_root(archive_root, r), x)) for x in rel):
+            return r
+    return f'{round_name}_r{len(rounds) + 1}'
+
+
+def plan_frame_quarantine(cell, stokes, launch, round_name, archive_root=None, run_name=None, checksum=True, supersedes=None):
     """The rows production would write, without moving anything: [{path, dest, bytes, md5, cell, stokes, moved_at: ''}].
     G4 (a destination exists: the helper would stop) and G3 (different filesystem) refuse here, before any move."""
     C = K.cfg()
@@ -210,7 +250,7 @@ def plan_frame_quarantine(cell, stokes, launch, round_name, archive_root=None, r
     run_name = run_name or C.paths.ARCHIVE_RUN
     qroot = quarantine_root(archive_root, round_name)
     rows = []
-    for p in select_frames(archive_root, run_name, cell, stokes, launch):
+    for p in select_frames(archive_root, run_name, cell, stokes, launch, supersedes):
         q = os.path.join(qroot, os.path.relpath(p, archive_root))
         if os.path.lexists(q):
             raise Refusal(f'G4: {cell} {stokes}: quarantine destination exists: {q} - the helper would STOP there '
@@ -257,8 +297,82 @@ def membership_precheck(cell, unit=None, log=None):
         shutil.rmtree(td, ignore_errors=True)
 
 
+def moves_record(rdir, cell, stokes):
+    """The record of a (cell, Stokes)'s moves under way in a round's records directory: every planned row with its md5, on
+    disk before the first move and gone after the last. A unit killed between them leaves it (finish_moves)."""
+    return os.path.join(rdir, f'{cell}_{stokes}.moving.json')
+
+
+def begin_moves(rdir, cell, stokes, rows):
+    """Write moves_record (never over one that is there) and return its path."""
+    p = moves_record(rdir, cell, stokes)
+    if os.path.lexists(p):
+        raise Refusal(f'{p} is there: moves of {cell} {stokes} were not finished - REFUSED')
+    tmp = f'{p}.{os.uname()[1]}.{os.getpid()}.tmp'
+    with open(tmp, 'w') as fh:
+        json.dump({'cell': cell, 'stokes': stokes, 'created': K.utc(), 'host': os.uname()[1], 'rows': rows}, fh, indent=1)
+        fh.flush()
+        os.fsync(fh.fileno())
+    try:
+        os.link(tmp, p)                           # whole or not at all, and never over another
+    finally:
+        os.unlink(tmp)
+    return p
+
+
+def finish_moves(u, archive_root, round_name, launch, cell, stokes, out=None):
+    """What an interrupted unit left (moves_record) in a round of this launch, brought to an end: a file that was moved and
+    has no manifest row gets its one row, after its size and md5 are checked against the record; a file still in place is left
+    to the plan that follows. A file that is in neither place, or whose copy in quarantine differs from the record, refuses.
+    Returns the rows added."""
+    added = []
+    for rnd in launch_rounds(archive_root, round_name, out):
+        rdir = round_records_dir(archive_root, rnd, out)
+        p = moves_record(rdir, cell, stokes)
+        if not os.path.lexists(p):
+            continue
+        round_gate(archive_root, rnd, launch, rdir, create=False)
+        manifest = os.path.join(rdir, f'{cell}_{stokes}.csv')
+        try:
+            rows = K.read_json(p)['rows']
+            listed = {r['dest'] for r in K.read_csv(manifest)[1]} if os.path.exists(manifest) else set()
+            todo = [r for r in rows if os.path.lexists(r['dest']) and r['dest'] not in listed]
+            gone = [r['path'] for r in rows if not os.path.lexists(r['dest']) and not os.path.lexists(r['path'])]
+        except (KeyError, TypeError, ValueError) as e:
+            raise Refusal(f'{p}: not a readable record of moves under way ({type(e).__name__}: {e}) - REFUSED')
+        if gone:
+            raise Refusal(f'{p}: {len(gone)} file(s) are neither in the archive nor in quarantine, e.g. {gone[0]} - REFUSED')
+        for r in todo:
+            size, md5 = os.path.getsize(r['dest']), K.checksum(r['dest'], 'md5')
+            if size != int(r['bytes']) or (r['md5'] and md5 != r['md5']):
+                raise Refusal(f"{r['dest']}: {size} bytes, md5 {md5}; its record {p} has {r['bytes']}, {r['md5']} - REFUSED")
+        with K.CsvAppender(manifest, K.sec().QUARANTINE_COLUMNS) as w:
+            for r in todo:
+                # the rename's own time (the file's change time), not that of this listing
+                added.append(dict(r, moved_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(os.stat(r['dest']).st_ctime))))
+                w.write(added[-1])
+        os.unlink(p)
+        u.note(f'{cell} {stokes}: an earlier unit stopped while it moved frames to {quarantine_root(archive_root, rnd)}: '
+               f'{len(todo)} moved file(s) without a manifest row listed now')
+    return added
+
+
+def refuse_shut(archive_root, rdir):
+    """G2: the archive root and the records directory of the round are open to this run - paths.PRODUCTION_WRITES, or its own
+    allowance key (CFG.run_writes_allowed) - or are no production path; else a Refusal. Nothing is moved half-allowed."""
+    C = K.cfg()
+    if C.paths.PRODUCTION_WRITES:
+        return
+    for p in (archive_root, rdir):
+        if K.production_like(p) and not C.run_writes_allowed(p):
+            raise Refusal(f'G2: quarantine apply would write under the production tree {K.production_like(p)} ({p}) '
+                          f'and paths.PRODUCTION_WRITES is False (refactor window: plan only, or a mirror --archive-root) and '
+                          f'paths.PRODUCTION_WRITES_ALLOWED does not open it to this run\'s key ({C.allow_key!r}) - REFUSED')
+
+
 def quarantine_for_search(u, cell, stokes, launch, round_name, apply=False, archive_root=None, run_name=None,
-                          out=None, precheck=True, checksum=True, check_writer=True, log=None, approved_manifest=None):
+                          out=None, precheck=True, checksum=True, check_writer=True, log=None, approved_manifest=None,
+                          supersedes=None):
     """The whole pre-search quarantine of one (cell, Stokes), recorded in unit ``u`` (an archive or a search unit).
 
     Plan (apply False): G7 precheck, the round gate (read only), plan rows, written to
@@ -266,12 +380,25 @@ def quarantine_for_search(u, cell, stokes, launch, round_name, apply=False, arch
     given. Apply: G2, G12 (concurrent writer), the round gate (the round's record written), then the rename primitive, rows
     appended to the round's manifest of record (production archive: archive.SEARCH_QUARANTINE_RECORDS_DIR/<cell>_<S>.csv
     under archive.RECORDS_ROOT; mirror: <out>/manifests/frame_quarantine/<run>/<cell>_<S>.csv). Never under paths.OPS_ROOT.
-    Returns the rows."""
+
+    ``supersedes`` (the search's own call; select_frames): the frames the search is about to replace, 'cell' or a list of
+    nights. They go to the first round of this launch whose destinations are free (free_round). With a list of nights and
+    none of their frames in place - an append's first try - nothing is checked, made or moved. An apply first ends what an
+    interrupted unit left (finish_moves). Returns the rows."""
     C = K.cfg()
     archive_root = os.path.abspath(archive_root or C.paths.PHASE3_ARCHIVE_ROOT)
     run_name = run_name or C.paths.ARCHIVE_RUN
     production = os.path.realpath(archive_root) == os.path.realpath(C.paths.PHASE3_ARCHIVE_ROOT)
     u.meta.update(cell=cell, stokes=stokes, launch_epoch=launch, round=round_name, archive_root=archive_root)
+    if apply:
+        refuse_shut(archive_root, round_records_dir(archive_root, round_name, out))
+    left = [r for r in launch_rounds(archive_root, round_name, out)                # rounds with moves an earlier unit did not end
+            if os.path.lexists(moves_record(round_records_dir(archive_root, r, out), cell, stokes))]
+    if supersedes not in (None, 'cell') and not left \
+            and not select_frames(archive_root, run_name, cell, stokes, launch, supersedes):
+        u.meta.update(n_planned=0, bytes_planned=0)
+        u.note(f'{cell} {stokes}: no archived search frame of {", ".join(supersedes)} in place - nothing to quarantine')
+        return []
     if precheck:
         ok, msg = membership_precheck(cell, unit=u, log=log)
         u.check('archive.G7_membership_precheck', ok, detail=msg)
@@ -282,8 +409,20 @@ def quarantine_for_search(u, cell, stokes, launch, round_name, apply=False, arch
         u.note('G7 membership precheck skipped (--no-membership-precheck with a ruling)')
     rdir = round_records_dir(archive_root, round_name, out)
     round_gate(archive_root, round_name, launch, rdir, create=False)      # an earlier round refuses at the plan already
+    if left and apply:
+        finish_moves(u, archive_root, round_name, launch, cell, stokes, out)
+    elif left:
+        u.note(f'{cell} {stokes}: moves of an earlier unit were not finished (round(s) {", ".join(left)}); an apply ends them '
+               f'first')
+    if supersedes is not None:
+        round_name = free_round(archive_root, round_name, select_frames(archive_root, run_name, cell, stokes, launch, supersedes),
+                                out)
+        rdir = round_records_dir(archive_root, round_name, out)
+        round_gate(archive_root, round_name, launch, rdir, create=False)
+        u.meta.update(round=round_name)
     u.meta.update(round_records=rdir)
-    rows = plan_frame_quarantine(cell, stokes, launch, round_name, archive_root, run_name, checksum=checksum)
+    rows = plan_frame_quarantine(cell, stokes, launch, round_name, archive_root, run_name, checksum=checksum,
+                                 supersedes=supersedes)
     u.meta['n_planned'] = len(rows)
     u.meta['bytes_planned'] = sum(int(r['bytes']) for r in rows)
     if approved_manifest:
@@ -307,11 +446,6 @@ def quarantine_for_search(u, cell, stokes, launch, round_name, apply=False, arch
     if under_ops_root(manifest):
         raise Refusal(f'G2: the quarantine manifest of record {manifest} is under paths.OPS_ROOT, which v2 never writes '
                       f'(production\'s p3s5_state manifests are read only) - REFUSED')
-    if not C.paths.PRODUCTION_WRITES:
-        for p in (archive_root, manifest):
-            if K.production_like(p):
-                raise Refusal(f'G2: quarantine apply would write under the production tree {K.production_like(p)} ({p}) '
-                              f'and paths.PRODUCTION_WRITES is False (refactor window: plan only, or a mirror --archive-root)')
     if check_writer and production:              # the fleet's claims name production cells; a mirror has no such writer
         live, owner = K.writer_claim(cell, stokes)
         if live:
@@ -322,12 +456,15 @@ def quarantine_for_search(u, cell, stokes, launch, round_name, apply=False, arch
     # the port of the helper's move loop (p3s5_quarantine_frames.py:52-67), for the production archive as for a mirror:
     # the helper writes its manifest under paths.OPS_ROOT. Its membership check (:34-49) is G7 above (production's code in a
     # child, read with the cell's admitted nights and the 18 MHz exception as the search judges the master)
+    moving = begin_moves(rdir, cell, stokes, rows) if rows else None      # on disk before the first move
     with K.CsvAppender(manifest, K.sec().QUARANTINE_COLUMNS) as w:
         for r in rows:
             b, m, t = K.quarantine_move(r['path'], r['dest'], 'md5', what=f'{cell} {stokes}: quarantine')
             if r['md5'] and m != r['md5']:
                 u.note(f"{r['path']}: md5 changed between plan and move ({r['md5']} -> {m}); recorded value is the move's")
             w.write(dict(r, bytes=b, md5=m, moved_at=t))
+    if moving:
+        os.unlink(moving)
     u.add_output(manifest, 'quarantine_manifest', since=t0)
     u.note(f'{cell} {stokes}: {len(rows)} earlier search frames quarantined')
     return rows
@@ -428,6 +565,10 @@ def begin_launch(u, epoch=None, retire=False, apply=False):
         if os.path.lexists(plan['retired_to']):
             raise Refusal(f'begin-launch: {plan["retired_to"]} exists - the launch of round {ornd} was retired already; '
                           f'REFUSED')
+        left = [p for r in launch_rounds(arch, ornd) for p in sorted(glob.glob(moves_record(round_records_dir(arch, r), '*', '*')))]
+        if left:
+            raise Refusal(f'begin-launch --retire-launch: {len(left)} record(s) of moves not finished in the rounds of the launch '
+                          f'{old}, e.g. {left[0]} - a search of that (cell, Stokes) ends them; REFUSED (nothing written)')
         held = search_locks_held()
         if held:
             raise Refusal(f'begin-launch --retire-launch: {len(held)} deep search cell lock(s) held now ({held[:3]}) - a '
@@ -530,5 +671,6 @@ def ctx_log(ctx, unit):
 
 
 __all__ = ['ALLOW_KEY', 'launch_epoch', 'begin_launch', 'newest_round_epoch', 'search_locks_held', 'record_epoch',
-           'read_epoch_file', 'select_frames', 'plan_frame_quarantine', 'membership_precheck', 'quarantine_for_search',
-           'quarantine_root', 'round_for', 'round_records_dir', 'round_gate', 'under_ops_root', 'NoInput']
+           'read_epoch_file', 'select_frames', 'launch_rounds', 'free_round', 'moves_record', 'finish_moves',
+           'plan_frame_quarantine', 'membership_precheck', 'quarantine_for_search', 'quarantine_root', 'round_for',
+           'round_records_dir', 'records_root', 'round_gate', 'under_ops_root', 'NoInput']

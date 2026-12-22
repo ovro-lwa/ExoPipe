@@ -35,8 +35,10 @@ Outputs (under --out; production names unchanged, DESIGN 11.1): attempts/<cell>_
          fit_positions.csv + fit_positions_summary.json (detection_positions: core/fitting.detection_position on the SEARCHED
          frame; peak-fallback fraction per frame); parent_catalogs/master_R075_<cell>.gaul.csv (master_catalog);
          v110_products/<cell>/V_top100_fp_gate_p3.csv (fp_gate_verdicts); archive_mirror/<LST>/<night>/Run_20260909_000000/...
-         (archive copies; the production archive is never written while paths.PRODUCTION_WRITES is False);
-         published_<S>.csv (register rows cell,host,attempt); quarantine_plan/<unit>.csv (frames production would move);
+         (archive copies of a scratch run; a run that writes production - paths.PRODUCTION_WRITES, or its own allowance key -
+         writes them to the archive, after the frames they replace are in quarantine);
+         published_<S>.csv (register rows cell,host,attempt); quarantine_plan/<unit>.csv (a scratch run: the frames a
+         production run would move);
          replay: replay/<attempt>/{fit_positions.csv, fit_positions_summary.json, verify_report.csv}.
          Node-local scratch (--work, else the site SCRATCH_ROOT): search_deep/{attempts,flowroot,tmp}.
 Stages:  preflight, quarantine, detect, fit, verify, publish (--stages / --from / --until; search.STAGES). detect = the engine
