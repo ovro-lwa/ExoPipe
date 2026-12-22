@@ -269,12 +269,16 @@ class catalog_conform(_Section):
     # approvals/deep_table_removals_20261222.csv - Run_P3S5, R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-
     # PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS, answer 8 (Gregg 2026-12-22: "just remove them"): the other 176
     # of the 180 (153 Stokes I, 23 Stokes V), each shown to him as removed by the bright-source tables (cause 'table'); their
-    # served rows; and the forced-set and multiples sources every served member of which is one of those rows. A served
-    # row that is lost while its source stays served, and a source that was not shown, get no entry: the switch refuses on
-    # them until they are ruled on.
+    # served rows; and the forced-set and multiples sources every member of which is one of those rows, or one the tables
+    # had removed from the served catalog before. A served row that is lost while its source stays served, a source that was
+    # not shown, and the forced-set and multiples sources of 27MHz:J1049+6547, 27MHz:J1107+3617, 41MHz:J0200+8119 and
+    # 46MHz:J0807+7846 (each shows forced detections of other nights, FI5_*, that he was not shown) get no entry: the
+    # switch refuses on them until they are ruled on.
+    # AFTER THE SWITCH these entries are REMOVED by a commit, and APPROVED_SERVED_REMOVALS' with them: they then name
+    # nothing the served version serves, and the gate refuses the next publish on stale approvals (all 755 of Run_P3S5).
     APPROVED_SERVED_REMOVALS_FILES = (
         ('approvals/elevation_exact_20261219.csv', '24291d468cb391cd74e99051b1b198310218f88a27d257d377c99572402037cf'),
-        ('approvals/deep_table_removals_20261222.csv', '2aa17b12399573187cad0447c4228ef16ba08312efbbb45426953ec667bb5990'))
+        ('approvals/deep_table_removals_20261222.csv', '9a9927f12c6546081d07582feb610b6874366f871bd4312677073349920cb4d3'))
     # a ruling whose entries approve only the removals ONE rule makes: {ruling ID: the rule}. An entry under it passes the
     # gate only when the new version's record gives that rule as the removal's reason (served_removals.reason_failures:
     # the deep judge-again's first rule, conform_check.JUDGE_AGAIN_ORDER) - for a source key, the reason of every served
