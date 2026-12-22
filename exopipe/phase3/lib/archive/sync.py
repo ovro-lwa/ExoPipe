@@ -127,13 +127,32 @@ def _date_of(path, archive_root):
     return rel[1] if len(rel) > 1 else ''
 
 
+def refuse_pruned(att):
+    """Refuses an attempt whose image files were removed after later attempts superseded it (lib/search/attempts.pruned):
+    it holds no frame, so a plan made from it would retire every archive frame of the cell and Stokes."""
+    from exopipe.phase3.lib.search import attempts as AT
+    why = AT.pruned_words(att)
+    if why:
+        raise Refusal(f'{why} - an archive plan made from it would retire every archive frame of the cell and Stokes; '
+                      f'use the current attempt (the default without --attempt)')
+
+
 def plan(S, ctx, att, cell, st, pixels=True):
-    """The module's plan for (cell, Stokes) against ctx's roots: [(action, archive path, attempt path|None)]."""
-    with roots(S, ctx.archive_root, ctx.gen_run):
-        if pixels:
-            return S.plan(att, cell, st)
-        with names_only(S):
-            return S.plan(att, cell, st)
+    """The module's plan for (cell, Stokes) against ctx's roots: [(action, archive path, attempt path|None)]. An attempt
+    without its image files refuses (refuse_pruned), looked at after its frames were listed: PRUNED.json is written before
+    the first file goes, so a removal that began before or during the listing is seen."""
+    try:
+        with roots(S, ctx.archive_root, ctx.gen_run):
+            if pixels:
+                acts = S.plan(att, cell, st)
+            else:
+                with names_only(S):
+                    acts = S.plan(att, cell, st)
+    except Exception:
+        refuse_pruned(att)                      # a frame gone while the plan read it: the removal is the reason
+        raise
+    refuse_pruned(att)
+    return acts
 
 
 def counts(acts):
@@ -157,6 +176,7 @@ def sync_unit(u, ctx, S, att, cell, st, args):
     u.meta.update(cell=cell, stokes=st, attempt=att, archive_root=ctx.archive_root, run=ctx.gen_run)
     if not os.path.isdir(att):
         raise NoInput(f'attempt directory {att} does not exist')
+    refuse_pruned(att)                          # (for --dry-run, which makes no plan(); all else refuses in plan())
     if ctx.dry:
         lst, sc = cell.split('_', 1)
         import glob
@@ -251,7 +271,11 @@ def sync_unit(u, ctx, S, att, cell, st, args):
                 K.commit_part(part, a, replace=True)
                 pw.write(dict(source=p, dest=a, bytes=os.path.getsize(a), md5=m, cell=cell, stokes=st, action=x,
                               written_at=K.utc()))
-    closing = plan(S, ctx, att, cell, st)                         # G17: the re-plan must be all 'keep'
+    try:
+        closing = plan(S, ctx, att, cell, st)                     # G17: the re-plan must be all 'keep'
+    except Refusal as e:
+        raise Refusal(f'G17: {cell} {st}: {len(todo)} archive file(s) were moved or written ({qman}, {pman}), and the re-plan '
+                      f'that checks them cannot be made: {e}') from e
     bad = [(x, a) for x, a, p in closing if x != 'keep']
     rec.update(kind='closing', actions=[list(x) for x in closing], applied_actions=rec['actions'], closing_not_keep=bad,
                counts=counts(closing), written_utc=K.utc(), applied_since=t0)

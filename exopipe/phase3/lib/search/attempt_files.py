@@ -1,5 +1,5 @@
 """The files of a deep attempt that an append carries over unchanged: hard links to the attempt it extends, and their removal
-from an attempt superseded twice.
+from the attempts older than the rollback.
 
 A per-hour append (deep_step, mode 'incremental') publishes a new attempt: its base - the attempt that was current - plus one
 night. Every file the base holds is in the new attempt again: 1,397 directory entries per append measured on 2026-12-22, of
@@ -17,21 +17,27 @@ the node (deep_step.stage_detect), carried() records for each image file of the 
 change time (ctime), and the same four of the base's file; the two must agree in size and modification time (a copy of another
 size is refused: Lustre has made silent short copies). At the publish Links.place() links a file only when BOTH files still have
 all four values. The kernel sets the change time at every write, truncation, rename, permission or time change of a file, and no
-program can set it back, so equal values mean that nothing touched either file since the copy was made. Any other file - new in
-this attempt, changed since, or one the file system does not link - is copied and checked as before. The published file is then the
-base's own inode, so a damaged copy on the node is never published by a link.
+program can set it back. On the node (xfs) the times are kept in nanoseconds: equal values mean that nothing touched the copy since
+it was made. On Lustre they have a resolution of one second: a base's file rewritten to the same size within the second in which its
+values were read would not be told by them. What excludes that is that no code writes to an image file of a published attempt, and
+that the append holds the cell's lock. Any other file - new in this attempt, changed since, or one the file system does not link -
+is copied and checked as before. The published file is then the base's own inode, so a damaged copy on the node is never
+published by a link.
 
 links.json in the attempt (LINKS_RECORD) names every linked file with its inode, size and modification time, the base, and how many
 files were copied instead and why. links_test() is its content test (tests.py 'attempt_links'): run on the unpublished
-<attempt>.part before the rename that publishes it, and on the published attempt.
+<attempt>.part before the rename that publishes it, and on the published attempt. It fails on a named file that is not as recorded
+and on a hard-linked image file the record does not name.
 
 WHAT THE LINKS CHANGE. An attempt and its base share the image files they have in common, so the base is no second copy of
 them on the disk. Removing one attempt's name of a file leaves the other's.
 
-REMOVAL. prune(): when an append has published its attempt and the register names it, the attempt before the rollback - the third
-newest - loses its three image subtrees. Its records, tables and logs stay, with PRUNED.json (attempts.PRUNED): what went, when, and
-the attempt that superseded it. The conditions are in _why_kept(); any that does not hold keeps the attempt whole, and the reason
-is recorded and printed. A failure of the removal never fails the append.
+REMOVAL. prune(): when an append is published, registered and recorded as done, every attempt of its chain older than the rollback
+that still has image files loses its three image subtrees, oldest first: usually one, the third newest; more when an earlier
+append could not remove one (no hold file, an error, a stop) or did not try. Its records, tables and logs stay, with PRUNED.json
+(attempts.PRUNED): what went, when, and the attempt that superseded it. The conditions are in _why_kept(), the same for each; any
+that does not hold keeps that attempt whole, and the reason is recorded and printed. A failure of the removal never fails the
+append.
 """
 import collections
 import glob
@@ -41,11 +47,13 @@ import re
 import shutil
 import stat
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from exopipe.phase3.lib.search import attempts as _ATTS
 
 LINKS_RECORD = 'links.json'
 VERSION = 1
+_LSTAT_THREADS = 4      # _why_kept: the sizes of files that are not hard links of each other, read from Lustre side by side
 
 
 def _utc():
@@ -59,8 +67,9 @@ def _four(st):
 
 def files_below(top, skip=(), names_only=False):
     """{path relative to ``top``: os.lstat} of every file under ``top`` (a link is a file here, never followed), and the
-    number of directories below it. skip: directories (relative to ``top``) not entered. names_only: None in place of os.lstat
-    (on Lustre the first lstat of a small file took about 30 ms on 2026-12-22, a name in a listing about 0.2 ms)."""
+    number of directories below it. skip: directories (relative to ``top``) not entered. names_only: the inode number, which the
+    directory's listing holds, in place of os.lstat (on Lustre the first lstat of a small file took 30 to 65 ms on 2026-12-22,
+    a name with its inode in a listing about 0.2 ms)."""
     out, nd, todo = {}, 0, [top]
     skip = {os.path.join(top, s) for s in skip}
     while todo:
@@ -72,12 +81,13 @@ def files_below(top, skip=(), names_only=False):
                     nd += 1
                     todo.append(e.path)
                 else:
-                    out[os.path.relpath(e.path, top)] = None if names_only else e.stat(follow_symlinks=False)
+                    out[os.path.relpath(e.path, top)] = e.inode() if names_only else e.stat(follow_symlinks=False)
     return out, nd
 
 
 def image_files(attempt, label, stokes, names_only=False):
-    """{path relative to the attempt: os.lstat, or None (names_only)} of every file in the attempt's three image subtrees."""
+    """{path relative to the attempt: os.lstat, or the inode number (names_only)} of every file in the attempt's three image
+    subtrees."""
     out = {}
     for s in _ATTS.image_subtrees(label, stokes):
         if os.path.isdir(os.path.join(attempt, s)):
@@ -157,9 +167,11 @@ class Links:
 def links_test(path, base=None, publishing=False):
     """(passed, linked files, detail): the content test of LINKS_RECORD at ``path``. Every file it names lies in the three image
     subtrees and is a regular file with the recorded inode, size and modification time; the base's file of that name is the same
-    inode, while the base is there with its image files. ``base``: the attempt directory the record must name.
-    ``publishing``: also, no file outside the three subtrees has a second name (it would be written through both). An attempt
-    whose own images were removed since (PRUNED.json) has nothing left to compare: said in the detail."""
+    inode, while the base is there with its image files. An image file it does not name is no hard link: before the publish
+    (``publishing``) it has one name; afterwards - a later append may link to it - it is none of the base's files, while the
+    base has them. ``base``: the attempt directory the record must name. ``publishing``: also, no file outside the three
+    subtrees has a second name (it would be written through both). An attempt whose own images were removed since (PRUNED.json)
+    has nothing left to compare: said in the detail."""
     att = os.path.dirname(os.path.abspath(path))
     try:
         with open(path) as fh:
@@ -200,7 +212,13 @@ def links_test(path, base=None, publishing=False):
                 same = False
             if not same:
                 bad.append(f'{rel}: not the file {bname} holds')
+    # by the listings' inode numbers (no os.lstat of each file: files_below)
+    unnamed = {r: i for r, i in image_files(att, d['label'], d['stokes'], names_only=True).items() if r not in linked}
+    theirs = set() if gone else set(image_files(bdir, d['label'], d['stokes'], names_only=True).values())
+    bad += [f'{r}: a hard link to a file of {bname} that the record does not name' for r, i in sorted(unnamed.items()) if i in theirs]
     if publishing:
+        bad += [f'{r}: a hard link the record does not name' for r, i in sorted(unnamed.items())
+                if i not in theirs and os.lstat(os.path.join(att, r)).st_nlink != 1]
         bad += [f'{rel}: a second name of a file outside the image subtrees' for rel, st in
                 sorted(files_below(att, skip=_ATTS.image_subtrees(d['label'], d['stokes']))[0].items()) if st.st_nlink != 1]
     if bad:
@@ -209,7 +227,7 @@ def links_test(path, base=None, publishing=False):
                                + (' (the base\'s image files are gone: compared with the record only)' if gone else ''))
 
 
-# ---- removal from the attempt superseded twice --------------------------------------------------------------------------------
+# ---- removal from the attempts older than the rollback -------------------------------------------------------------------------
 
 def read_hold(path):
     """The attempt names of the hold file (one per line; '#' starts a comment). Raises when it cannot be read or a line is not an
@@ -307,11 +325,19 @@ def _why_kept(n, rows, reg_i, c):
     nights = [c.nights(os.path.join(c.atts, a)) for a in (n, roll, cur)]
     if not nights[0] or not nights[0] <= nights[1] <= nights[2]:
         return f'the rollback or the current attempt does not hold every night of it ({[len(x) for x in nights]} nights)'
-    # by name: the rollback's own files passed their content tests when it was published
+    # by name and size: the rollback's own files passed their content tests when it was published
     a, b = (image_files(os.path.join(c.atts, x), c.label, c.stokes, names_only=True) for x in (n, roll))
     lost = sorted(set(a) - set(b))
     if lost:
         return f'{len(lost)} of its {len(a)} image files are not in the rollback {roll}: {lost[:2]}'
+    other = sorted(r for r in a if a[r] != b[r])             # (the same inode number: one file with two names)
+    with ThreadPoolExecutor(_LSTAT_THREADS) as ex:
+        size = [dict(zip(other, ex.map(lambda r, t=os.path.join(c.atts, x): os.lstat(os.path.join(t, r)).st_size, other)))
+                for x in (n, roll)]
+    lost = [r for r in other if size[0][r] != size[1][r]]
+    if lost:
+        return (f'{len(lost)} of its {len(a)} image files have another size in the rollback {roll}: '
+                f'{[(r, size[0][r], size[1][r]) for r in lost[:2]]}')
     if c.serving is None:
         return f'the served run {c.run_dir} is not on this host, so its links into the attempt cannot be read'
     if n in c.serving:
@@ -319,12 +345,21 @@ def _why_kept(n, rows, reg_i, c):
     return ''
 
 
+def _has_images(top, label, stokes):
+    """True when the attempt directory ``top`` has any of its three image subtrees, or a removal that did not end."""
+    d = _ATTS.pruned(top)
+    if d is not None:
+        return d['state'] not in ('done', 'unmarked')
+    return any(os.path.lexists(os.path.join(top, s)) for s in _ATTS.image_subtrees(label, stokes))
+
+
 def prune(out, register, label, cell, stokes, current, lst, hold_file, nights, by=''):
-    """Remove the three image subtrees of the attempt before the rollback (the third newest register row of the cell and Stokes
-    under ``out``), after ``current`` was published and registered in ``register``; also of an older attempt whose removal began
-    and did not end (PRUNED.json, state 'started'). ``nights``: attempt directory -> its set of nights (deep_step._nights).
-    Returns [{'attempt', 'pruned', 'why' | 'files', 'folders', 'seconds'}], [] when there is no third attempt. Never
-    raises on a failure of the removal: it is in 'why'."""
+    """Remove the three image subtrees of every attempt of the cell and Stokes older than the rollback (the register rows under
+    ``out`` before the last two) that still has any of them, after ``current`` was published and registered in ``register``:
+    oldest first, each when every condition of _why_kept holds for it, an attempt whose removal began and did not end
+    (PRUNED.json, state 'started') among them. ``nights``: attempt directory -> its set of nights (deep_step._nights).
+    Returns [{'attempt', 'pruned', 'why' | 'files', 'folders', 'seconds'}], one per such attempt. Never raises on a failure
+    of the removal: it is in 'why'."""
     done = []
     try:
         from types import SimpleNamespace
@@ -332,8 +367,7 @@ def prune(out, register, label, cell, stokes, current, lst, hold_file, nights, b
         from exopipe.phase3.lib.catalog.incremental_deep import VIEW_DIR
         rows = [f'{cell}_{stokes}_{t}' for _h, t in _ATTS.register_rows(register, cell)]
         atts = os.path.join(out, 'attempts')
-        todo = [i for i in range(len(rows) - 2) if (i == len(rows) - 3 or os.path.lexists(os.path.join(atts, rows[i], _ATTS.PRUNED)))
-                and (_ATTS.pruned(os.path.join(atts, rows[i])) or {'state': 'whole'})['state'] not in ('done', 'unmarked')]
+        todo = [i for i in range(len(rows) - 2) if _has_images(os.path.join(atts, rows[i]), label, stokes)]
     except Exception as e:                      # noqa: a failure here is recorded, the append stands
         return [dict(attempt=None, pruned=False, why=f'{type(e).__name__}: {e}'[:300])]
     for i in todo:

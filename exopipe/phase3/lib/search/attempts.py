@@ -22,7 +22,7 @@ patch's UTC is later than its source's.
 CURRENT: the last row of the register published_<S>.csv for (cell, Stokes) - production's rule (p3s3_sources.published_attempts:
 'last entry wins'; the drop tool appends its row, :125-126). A drop patch therefore supersedes the attempt it patched and a later
 re-search supersedes the patch; one attempt is current at a time (lib/search/deep_step.resolve_published reads the registers so).
-PRUNED: an attempt superseded twice keeps its records, tables and logs and loses its image files, the three subtrees of
+PRUNED: an attempt older than the rollback keeps its records, tables and logs and loses its image files, the three subtrees of
 image_subtrees (the per-hour append does it: lib/search/attempt_files.prune). pruned() tells such an attempt, by its PRUNED.json or,
 for the 958 attempts of the one-off removal of 2026-12-22 (which wrote no PRUNED.json), by its content; a reader that needs the
 image files refuses with pruned_words().

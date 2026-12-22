@@ -2,8 +2,8 @@
 """STANDING TEST - the files of a deep attempt that an append carries over (lib/search/attempt_files.py; data-free).
 
 A per-hour append publishes a new attempt: the one that was current plus one night. The image files it carries over unchanged
-are published as hard links to the base attempt's files; everything else is a copy. When it is published and registered, the
-attempt before the rollback (the third newest of the cell and Stokes) loses its image files, and says so in PRUNED.json.
+are published as hard links to the base attempt's files; everything else is a copy. When it is published, registered and
+recorded as done, the attempts older than the rollback lose their image files, and say so in PRUNED.json.
 
 The chain of these tests is made by the production path itself - deep_step.run_cell, with its lock, records, register and
 publish - over an adopted archived attempt; faked are preflight (it needs a deep cell's co-adds), the engine child (it appends
@@ -20,19 +20,24 @@ Checks:
   5. a file outside the image subtrees that links.place is asked for is never linked (gate_population.csv, which gate-backfill
      appends to in a published attempt, among them);
   6. links_test fails on: a file that is not the inode the record names, one of another size, a missing one, a name outside the image
-     subtrees or with '..', another base, the record of another attempt, and - before the publish - a second name of a file outside the
-     image subtrees; stage_publish then publishes nothing and removes <attempt>.part;
+     subtrees or with '..', another base, the record of another attempt, an image file that is a hard link the record does not name,
+     and - before the publish - a second name of a file outside the image subtrees; stage_publish then publishes nothing and removes
+     <attempt>.part, as it does when links.json cannot be written (no space, quota);
   7. the third append prunes the first step only: its three subtrees go, every other file stays (size and modification time),
      PRUNED.json says what went and what superseded it; the current attempt and the rollback are byte-identical before and after;
-     the record of the append names what was pruned;
+     the record of the append names what was pruned, and was on disk as done before the first file went;
   8. each condition of attempt_files._why_kept keeps the attempt whole, alone, with its reason recorded, and the append stands: named
      in the hold file; no hold file, or one with a line that is no attempt's name; the archived attempt; an overlay of its name; the
      production register's current; a lacking or empty adoption.json or image table; no done append record of its own; a record of
-     another attempt that names it as its base; nights the rollback lacks; an image file the rollback lacks;
+     another attempt that names it as its base; nights the rollback lacks; an image file the rollback lacks or holds in another
+     size;
      a link or a night view of the served run; the served run not on this host; registered twice; a patched attempt's
      name; a symbolic link;
-  9. a removal that began and stopped is finished by the next append; a removal that fails is recorded and the append stands; a
-     failed content test of the append, search_run.PRUNE_SUPERSEDED False, a rebase or a whole search remove nothing;
+  9. an attempt that an earlier append left whole is looked at again by each later one, under the same conditions, oldest first; a
+     removal that began and stopped is finished by the next append; a removal that fails is recorded and the append stands, as it
+     does when the run is interrupted or its cell worker killed during the removal (its rerun does not search the night again); a
+     failed content test of the append, search_run.PRUNE_SUPERSEDED False, a rebase or a whole search remove nothing, nor does an
+     append while another search holds the cell's lock;
  10. every reader that needs the image files refuses a pruned attempt, with and without PRUNED.json, naming what is missing: a
      replay, an append onto it, a rebase onto it as the adopted base, the attempts of a per-hour catalog's night view, the frames
      step's --deep-adopt; rebase_chain reads a chain whose earlier steps are pruned;
@@ -44,10 +49,12 @@ Run:  python tests/test_deep_attempt_files.py [test_name ...]
 """
 import contextlib
 import csv
+import fcntl
 import glob
 import json
 import os
 import shutil
+import signal
 import sys
 import tempfile
 import time
@@ -147,14 +154,23 @@ def world(name):
     return d
 
 
-def append(w, night, **run_kw):
-    """One per-hour append through deep_step.run_cell: (its unit, the published attempt or None)."""
+def append(w, night, roots='scratch', workers=0, **run_kw):
+    """One per-hour append through deep_step.run_cell - in this process, or in a cell worker of run_cells_parallel: (its unit, the
+    published attempt or None). S['run_of_append']: its record.Run, also when it raised."""
     time.sleep(1.1)                                          # attempt directories are named by the second
     ctx = dict(S['ctx'], out=w['out'], dry_run=False, keep_work=True, published={})
-    run = record.Run('search', ['test'], w['out'], CFG, **run_kw)
-    DS.run_cell(run, ctx, [DS.Item(CELL, 'I', 'incremental', dates=[night])], STAGES, 'scratch')
+    run = S['run_of_append'] = record.Run('search', ['test'], w['out'], CFG, **run_kw)
+    items = [DS.Item(CELL, 'I', 'incremental', dates=[night])]
+    if workers:
+        DS.run_cells_parallel(run, ctx, DS.cell_groups(items), STAGES, roots, workers)
+    else:
+        DS.run_cell(run, ctx, items, STAGES, roots)
     u = run.units[-1]
     return u, u.meta.get('attempt')
+
+
+def unit_record(w, night):
+    return record.load_record(w['out'], 'search', f'{CELL}_I_{night}')
 
 
 def chain(name, n):
@@ -394,6 +410,19 @@ def test_links_test_fails_on_what_is_not_as_recorded():
     os.link(os.path.join(s2, f'{RUN}/{GP.FILE}'), side)
     no(f'{RUN}/{GP.FILE}: a second name', publishing=True)
     os.remove(side)
+    # an image file that is a hard link the record does not name: one of the base's, before and after the publish
+    with changed(p, json.dumps(dict(rec, linked={k: v for k, v in rec['linked'].items() if k != r})).encode()):
+        for pub in (True, False):
+            no(f'{r}: a hard link to a file of {os.path.basename(s1)} that the record does not name', publishing=pub)
+    new = f'{RUN}/sigstack/{CELL}_I_sigstack_{D[1]}.fits'    # the new night's file, one name: a base's file under that name
+    with changed(os.path.join(s2, new), gone=True):
+        os.link(b, os.path.join(s2, new))
+        no(f'{new}: a hard link to a file of {os.path.basename(s1)}', publishing=True)
+        no(f'{new}: a hard link to a file of {os.path.basename(s1)}')
+    os.link(os.path.join(s2, new), side)                     # linked to a file elsewhere: refused before the publish only ...
+    no(f'{new}: a hard link the record does not name', publishing=True)
+    assert AF.links_test(p, base=s1)[0]                      # ... for a later append gives the published file a second name
+    os.remove(side)
     with changed(s1, gone=True):                             # the base gone: the record alone is compared
         ok, _n, why = AF.links_test(p, base=s1)
         assert ok and 'are gone' in why, why
@@ -423,6 +452,27 @@ def test_a_publish_whose_links_are_not_as_recorded_publishes_nothing():
     assert u.status == 'refused' and 'the attempt is not published' in u.reason and AF.LINKS_RECORD in u.reason, (u.status, u.reason)
     assert att is None and os.listdir(os.path.join(w['out'], 'attempts')) == [os.path.basename(s1)]
     assert files(s1) == before and open(os.path.join(w['out'], 'published_I.csv')).read() == reg
+
+    def unnamed(self, name):                                 # a link the record does not name
+        self.linked.popitem()
+        return real(self, name)
+
+    def full(self, name):                                    # links.json cannot be written, or half of it is there
+        put(os.path.join(self.part, AF.LINKS_RECORD), b'{')
+        raise OSError(S['errno'], os.strerror(S['errno']))
+
+    def refused(self, name):
+        raise PL.PlacementRefusal('the test: below the floor')
+    for fn, no, needle in ((unnamed, 0, 'that the record does not name'), (full, 28, 'No space left on device'),
+                           (full, 122, 'Disk quota exceeded'), (refused, 0, 'the test: below the floor')):
+        S['errno'], AF.Links.write = no, fn
+        try:
+            u, att = append(w, D[1])
+        finally:
+            AF.Links.write = real
+        assert u.status == 'refused' and 'the attempt is not published' in u.reason and needle in u.reason, (u.status, u.reason)
+        assert att is None and os.listdir(os.path.join(w['out'], 'attempts')) == [os.path.basename(s1)], needle
+        assert files(s1) == before and open(os.path.join(w['out'], 'published_I.csv')).read() == reg, needle
     u, att = append(w, D[1])                                 # and the next run publishes it
     assert u.status == 'done' and att
 
@@ -433,8 +483,20 @@ def test_the_third_append_prunes_the_first_step_only():
     s1, s2 = w['steps']
     assert not ATT.pruned(s1), 'two attempts: there is no third'
     b1, b2, arch = files(s1), files(s2), files(w['arch'])
-    u, s3 = append(w, D[2])
+    real, seen = AF.prune, []
+
+    def prune(out, register, label, cell, stokes, current, *a, **k):
+        seen.append((unit_record(w, D[2]), current, _lock_free()))
+        return real(out, register, label, cell, stokes, current, *a, **k)
+    AF.prune = prune
+    try:
+        u, s3 = append(w, D[2])
+    finally:
+        AF.prune = real
     assert u.status == 'done', u.reason
+    (r0, current, free), = seen                              # as the removal began: the append's record done, the cell locked
+    assert r0['status'] == 'done' and r0['run_id'] == u.run.run_id and r0['meta']['attempt'] == s3 and 'pruned' not in r0['meta'], r0
+    assert current == os.path.basename(s3) and not free and _lock_free()
     assert files(s2) == b2 and files(w['arch']) == arch, 'the rollback or the archived attempt changed'
     after = files(s1)
     m = json.load(open(os.path.join(s1, ATT.PRUNED)))
@@ -447,8 +509,8 @@ def test_the_third_append_prunes_the_first_step_only():
     assert m['kept'] == {r: [v[0], v[1]] for r, v in b1.items() if not is_image(r)} and m['by'] == u.run.run_id and m['utc']
     p, = u.meta['pruned']
     assert p['attempt'] == os.path.basename(s1) and p['pruned'] and p['files'] == n and 'why' not in p, p
-    rec = record.load_record(w['out'], 'search', f'{CELL}_I_{D[2]}')
-    assert rec['status'] == 'done' and rec['meta']['pruned'] == u.meta['pruned'] and rec['meta']['base_attempt'] == s2
+    rec = unit_record(w, D[2])
+    assert rec['meta'].pop('pruned') == u.meta['pruned'] and rec == r0 and rec['meta']['base_attempt'] == s2      # nothing else changed
     ok, _n, why = AF.links_test(os.path.join(s2, AF.LINKS_RECORD), base=s1)      # the rollback's record, its base pruned
     assert ok and 'are gone' in why, why
     u4, s4 = append(w, D[3])                                 # the next one prunes the second step, and leaves the first
@@ -458,6 +520,17 @@ def test_the_third_append_prunes_the_first_step_only():
     assert AF.links_test(os.path.join(s2, AF.LINKS_RECORD), base=s1)[0]          # its own images gone: said, not failed
     assert all(os.path.exists(os.path.join(s4, r)) for r in b1 if is_image(r)), 'the current attempt lost a carried file'
     print(f'      {os.path.basename(s1)}: {n} image files removed, {len(after) - 1} files kept', flush=True)
+
+
+def _lock_free():
+    """Whether no search holds the cell's lock (deep_step.cell_lock)."""
+    with open(os.path.join(S['ctx']['flow_root'], f'.{CELL}.search.lock'), 'a') as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        fcntl.flock(fh, fcntl.LOCK_UN)
+        return True
 
 
 def _kept(w, night, needle, first=None):
@@ -493,9 +566,9 @@ def test_each_condition_alone_keeps_the_attempt():
         return AF.prune(w['out'], reg, LABEL, CELL, 'I', os.path.basename(current), LST, hold,
                         lambda a: DS._nights(a, LABEL, 'I'), by='test')
 
-    def keeps(needle, **kw):
-        r, = prune(**kw)
-        assert r['attempt'] == n1 and not r['pruned'] and needle in r['why'], (needle, r)
+    def keeps(needle, rows=1, **kw):
+        got = prune(**kw)
+        assert len(got) == rows and all(r['attempt'] == n1 and not r['pruned'] and needle in r['why'] for r in got), (needle, got)
         assert not os.path.lexists(os.path.join(s1, ATT.PRUNED)), needle
 
     def json_with(path, **kw):
@@ -551,6 +624,10 @@ def test_each_condition_alone_keeps_the_attempt():
     img = f'{RUN}/sigstack/{CELL}_I_sigstack_{D[0]}.fits'
     with changed(os.path.join(s2, img), gone=True):
         keeps('image files are not in the rollback')
+    x = open(os.path.join(s2, img), 'rb').read()
+    with changed(os.path.join(s2, img), x + b'x'):
+        keeps(f'1 of its {sum(is_image(r) for r in b[s1])} image files have another size in the rollback {os.path.basename(s2)}: '
+              f'[(\'{img}\', {len(x)}, {len(x) + 1})]')
     lk = os.path.join(w['served'], 'iresid', CELL)
     os.makedirs(os.path.dirname(lk))
     with _link(os.path.join(s1, SUBS[2], CELL), lk):
@@ -579,8 +656,8 @@ def test_each_condition_alone_keeps_the_attempt():
     with changed(w['served'], gone=True):
         keeps('is not on this host')
     lines = open(reg).read().splitlines()
-    with changed(reg, ('\n'.join([lines[0]] + lines) + '\n').encode()):     # its row twice: the third newest is still s1
-        keeps('names it more than once')
+    with changed(reg, ('\n'.join([lines[0]] + lines) + '\n').encode()):     # its row twice
+        keeps('names it more than once', rows=2)
     with changed(s1, gone=True):
         os.symlink(s1 + '.kept_by_the_test', s1)
         keeps('not a plain directory')
@@ -590,6 +667,10 @@ def test_each_condition_alone_keeps_the_attempt():
         r, = prune()
         assert r['attempt'] == drop and 'not a search\'s own attempt name' in r['why'], r
     assert {s: files(s) for s in b} == b, 'a test changed an attempt'
+    p = os.path.join(s2, img)                                # (the rollback's file another inode of the same size: a base copied before
+    shutil.copy2(p, p + '.new')                              # the links came in, or by another file system)
+    os.replace(p + '.new', p)
+    assert os.stat(p).st_ino != os.stat(os.path.join(s1, img)).st_ino
     r, = prune()                                             # none of them: it goes
     assert r['pruned'] and ATT.pruned(s1)['state'] == 'done' and prune() == [], r
 
@@ -604,22 +685,129 @@ def _link(target, path):
 
 
 def test_the_append_stands_when_nothing_is_pruned():
+    """And each attempt left whole is looked at again by every later append."""
     w = chain('stands', 2)
-    s1 = os.path.basename(w['steps'][0])
-    put(w['hold'], f'{s1}\n'.encode())
-    _u, s3 = _kept(w, D[2], 'named in the hold file')
+    s1, s2 = w['steps']
+    put(w['hold'], f'{os.path.basename(s1)}\n'.encode())
+    u, s3 = _kept(w, D[2], 'named in the hold file')
+    assert len(u.meta['pruned']) == 1, u.meta['pruned']
     os.remove(w['hold'])
-    _kept(w, D[3], 'nothing is removed without it', first=w['steps'][1])         # the third newest is the second step now
+    b1 = files(s1)
+    u, s4 = _kept(w, D[3], 'nothing is removed without it', first=s2)
+    assert [(x['attempt'], 'nothing is removed without it' in x['why']) for x in u.meta['pruned']] == \
+        [(os.path.basename(x), True) for x in (s1, s2)] and files(s1) == b1, u.meta['pruned']
     put(w['hold'], b'')
-    real = AF.remove
+    real, order = AF.remove, []
 
-    def fails(top, *a, **k):
-        raise OSError(5, 'Input/output error')
+    def fails(top, *a, **k):                                 # of the second one only: the others go, oldest first
+        order.append(top)
+        if top == s2:
+            raise OSError(5, 'Input/output error')
+        return real(top, *a, **k)
     AF.remove = fails
     try:
-        _kept(w, D[4], 'OSError: [Errno 5] Input/output error', first=s3)
+        u, s5 = _kept(w, D[4], 'OSError: [Errno 5] Input/output error', first=s2)
     finally:
         AF.remove = real
+    assert order == [s1, s2, s3] and [(x['attempt'], x['pruned']) for x in u.meta['pruned']] == \
+        [(os.path.basename(x), x != s2) for x in order], (order, u.meta['pruned'])
+    assert [bool(ATT.pruned(x)) for x in (s1, s2, s3, s4, s5)] == [True, False, True, False, False]
+    m = json.load(open(os.path.join(s1, ATT.PRUNED)))
+    assert (m['successor'], m['rollback'], m['current']) == tuple(os.path.basename(x) for x in (s2, s4, s5)), m
+
+
+def test_an_append_interrupted_during_the_removal_is_done():
+    """The run stops (Ctrl-C, SIGTERM: an interruption) while the superseded attempt's files go, and again while the record gets its
+    entry: the append is recorded as done, its rerun by the per-hour chain searches nothing and leaves the record as it is, and the
+    next append finishes the removal."""
+    w = chain('interrupted', 2)
+    s1, s2 = w['steps']
+    real, real_write = shutil.rmtree, record.atomic_write_json
+
+    def rmtree(p, *a, **k):
+        if p.startswith(w['out']) and p.endswith('/sigstack'):
+            raise KeyboardInterrupt
+        return real(p, *a, **k)
+
+    def write(path, obj, **k):
+        if path.endswith(f'{CELL}_I_{D[3]}.json') and 'pruned' in obj['meta']:
+            raise KeyboardInterrupt
+        return real_write(path, obj, **k)
+    calls, CFG.allow_key = S['calls'], DS.PERHOUR_KEY        # as the per-hour chain's own step
+    try:
+        for i, (night, mod, name, fn, orig) in enumerate(((D[2], AF.shutil, 'rmtree', rmtree, real),
+                                                          (D[3], record, 'atomic_write_json', write, real_write))):
+            setattr(mod, name, fn)
+            try:
+                refusal(KeyboardInterrupt, append, w, night, roots='production')
+            finally:
+                setattr(mod, name, orig)
+            run = S['run_of_append']
+            rec = unit_record(w, night)
+            assert run.units[-1].status == rec['status'] == 'done' and rec['run_id'] == run.run_id and 'pruned' not in rec['meta'], rec
+            now = DS.resolve_published(CELL, 'I', w['out'])
+            assert rec['meta']['attempt'] == now and rec['allow_key'] == DS.PERHOUR_KEY and _lock_free()
+            w['steps'].append(now)
+            assert ATT.pruned(s1)['state'] == ('started', 'done')[i] and bool(ATT.pruned(s2)) == bool(i)
+            u, att = append(w, night, roots='production')    # the rerun of the step: it stands
+            assert u.status == 'skipped-valid' and att is None and 'done by the hour' in u.reason, (u.status, u.reason)
+            assert S['calls'] == calls + i + 1 and unit_record(w, night) == rec, 'the rerun searched, or wrote over the record'
+        u, att = append(w, D[4], roots='production')
+    finally:
+        CFG.allow_key = None
+    assert u.status == 'done' and [(x['attempt'], x['pruned']) for x in u.meta['pruned']] == [(os.path.basename(w['steps'][2]), True)]
+    assert all(ATT.pruned(x)['state'] == 'done' for x in w['steps'][:3])
+
+
+def test_a_cell_worker_stopped_during_the_removal():
+    """The same in a cell worker (deep_step.run_cells_parallel) that gets SIGTERM, then in one that is killed: the step has the
+    append as done, its record stands, and the next append finishes the removal."""
+    w = chain('worker', 2)
+    s1, s2 = w['steps']
+    real, step = shutil.rmtree, os.getpid()
+
+    def rmtree(p, *a, **k):
+        if p.startswith(w['out']) and p.endswith('/sigstack') and os.getpid() != step:
+            os.kill(os.getpid(), S['signal'])
+            time.sleep(20)
+        return real(p, *a, **k)
+    AF.shutil.rmtree = rmtree
+    try:
+        for night, S['signal'], needle in ((D[2], signal.SIGTERM, 'interrupted'), (D[3], signal.SIGKILL, 'without its end message')):
+            why = refusal(RuntimeError, append, w, night, workers=1)
+            run, rec = S['run_of_append'], unit_record(w, night)
+            assert needle in why and [u.status for u in run.units] == ['done'] and run.exit_code() == 0, (why, run.units[-1].status)
+            assert rec['status'] == 'done' and rec['run_id'] == run.run_id and rec['meta']['attempt'] == \
+                DS.resolve_published(CELL, 'I', w['out']) and _lock_free(), rec
+            assert ATT.pruned(s1)['state'] == 'started' and not ATT.pruned(s2)
+    finally:
+        AF.shutil.rmtree = real
+    u, _a = append(w, D[4], workers=1)
+    rec = unit_record(w, D[4])
+    assert u.status == 'done' and [x['pruned'] for x in rec['meta']['pruned']] == [True] * 3, rec['meta']['pruned']
+
+
+def test_the_removal_waits_for_no_other_search_and_writes_no_other_record():
+    w = chain('lock', 2)
+    CFG.search_run.PRUNE_SUPERSEDED = False
+    try:
+        u, _s3 = append(w, D[2])
+    finally:
+        CFG.search_run.PRUNE_SUPERSEDED = True
+    s1, b = w['steps'][0], files(w['steps'][0])
+    it, ctx = DS.Item(CELL, 'I', 'incremental', dates=[D[2]]), dict(S['ctx'], out=w['out'], dry_run=False)
+    with open(os.path.join(S['ctx']['flow_root'], f'.{CELL}.search.lock'), 'a') as fh:       # another search of the cell
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        DS.prune_superseded(u, it, ctx)
+    p, = u.meta['pruned']
+    assert not p['pruned'] and 'another search of the cell runs' in p['why'] and files(s1) == b, p
+    assert unit_record(w, D[2])['meta']['pruned'] == [p]
+    path = os.path.join(w['out'], '_records', 'search', f'{CELL}_I_{D[2]}.json')
+    other = json.dumps(dict(json.load(open(path)), run_id='another run')).encode()
+    with changed(path, other):                               # the record there is another run's: not written; the append stands
+        DS.prune_superseded(u, it, ctx)
+        assert open(path, 'rb').read() == other
+    assert u.meta['pruned'][0]['pruned'] and ATT.pruned(s1)['state'] == 'done' and u.status == 'done'
 
 
 def test_a_removal_that_stopped_is_finished_by_the_next_append():
@@ -685,16 +873,23 @@ def test_when_no_removal_is_tried():
         u, _a = append(w, D[3])
     finally:
         S['fail_test'] = False
-    assert [(x['pruned'], 'content test of this append failed' in x['why']) for x in u.meta['pruned']] == [(False, True)], u.meta
+    assert u.status == 'refused' and [(x['pruned'], x['why']) for x in u.meta['pruned']] == \
+        [(False, 'this append ended refused, a content test failed: nothing removed')], u.meta
+    assert unit_record(w, D[3])['meta']['pruned'] == u.meta['pruned'] and unit_record(w, D[3])['status'] == 'refused'
     assert files(w['steps'][0]) == b and not ATT.pruned(w['steps'][1])
     calls, real = [], AF.prune
     AF.prune = lambda *a, **k: calls.append(a) or []
     try:
-        for mode, rebase in (('bulk', None), ('incremental', {'register': 'x'}), ('incremental', None)):
+        for mode, rebase, reg, status in (('bulk', None, 'reg', 'done'), ('incremental', {'register': 'x'}, 'reg', 'done'),
+                                          ('incremental', None, None, 'done'), ('incremental', None, 'reg', 'error'),
+                                          ('incremental', None, 'reg', 'done')):
             it = DS.Item(CELL, 'I', mode, dates=[D[0]])
             it.rebase = rebase
-            DS.prune_superseded(S['run'].unit(f'x_{mode}_{bool(rebase)}'), it, dict(out=w['out']), LABEL, w['steps'][1], 'reg')
-            assert len(calls) == int(mode == 'incremental' and rebase is None), (mode, rebase, calls)
+            u = S['run'].unit(f'x_{mode}_{bool(rebase)}_{reg}_{status}')
+            u.status = status
+            u.meta.update(attempt=w['steps'][1], register=reg)
+            DS.prune_superseded(u, it, dict(S['ctx'], out=w['out'], dry_run=False))
+            assert len(calls) == int((mode, rebase, reg, status) == ('incremental', None, 'reg', 'done')), (mode, rebase, reg, status)
     finally:
         AF.prune = real
 
@@ -905,6 +1100,8 @@ TESTS = [test_the_first_append_on_an_adoption_copies_everything, test_the_second
          test_a_short_staged_copy_refuses, test_only_the_image_subtrees_are_linked, test_links_test_fails_on_what_is_not_as_recorded,
          test_a_publish_whose_links_are_not_as_recorded_publishes_nothing, test_the_third_append_prunes_the_first_step_only,
          test_each_condition_alone_keeps_the_attempt, test_the_append_stands_when_nothing_is_pruned,
+         test_an_append_interrupted_during_the_removal_is_done, test_a_cell_worker_stopped_during_the_removal,
+         test_the_removal_waits_for_no_other_search_and_writes_no_other_record,
          test_a_removal_that_stopped_is_finished_by_the_next_append, test_a_removal_that_touched_another_file_is_not_called_done,
          test_when_no_removal_is_tried, test_the_readers_that_need_the_image_files_refuse,
          test_resume_and_stale_read_a_pruned_attempt, test_pruned_reads_the_marker_and_the_content, test_placement_link]
