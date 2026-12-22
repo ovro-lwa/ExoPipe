@@ -1714,6 +1714,17 @@ def stage_place(c, run, done, lst):
             raise common.Refusal(f'P17 place: {e}') from e
         guard_staging(c, lst, P)            # before any write: no refusal of the staging after the switch
         gate_carried_manifest(c, u, lst, 'place')                # S3: again before the place
+        # THE FLOOR RECORD the placed run carries (lib/catalog/floor_record.py): <P>/_records/floor.json, the elevation its
+        # master_catalog.csv was floored on, derived from the floor stage records of what prep read - the night pass's view
+        # root, else the catalog directory - or 'unrecorded' with the reason; placed with the run (equals_page_run)
+        from exopipe.phase3.lib.catalog import floor_record
+        view = night_view(c, lst)
+        frec = floor_record.placed_record(P, lst, view['root'] if view else cat,
+                                          'night-view' if view else 'catalog-directory')
+        u.meta['floor_record'] = dict(path=floor_record.write(P, frec), source=frec['source'],
+                                      **{k: frec[k] for k in ('source_kind', 'elev_function', 'elev_epoch', 'reason')})
+        u.note(f'floor record: {frec["elev_function"]} at {frec["elev_epoch"]}'
+               + (f' ({frec["reason"][:300]})' if frec['reason'] else f' (from {len(frec["derived_from"])} records)'))
         os.makedirs(os.path.dirname(tgt), exist_ok=True)
         sw = place_version(u, P, tgt, f'pages --tier sublst {name}', cat,
                            switch_guard(c, lst, u) if c.night_dir else None)

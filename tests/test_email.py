@@ -26,6 +26,7 @@ import os
 import shutil
 import sys
 import tempfile
+import types
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
@@ -461,8 +462,9 @@ def test_sources_apply_the_filters_of_the_list_through_the_page_code():
             CFG.notify.DEEP_MIN_FRACTION = 0.0
             # the missing page; the deep detections judged on the page's own elevation (no exact elevation at the floor's
             # time: 7 in neither master_catalog.csv nor an as-run catalog, the 46MHz one without a frame time); the deep run
-            # has no deep-chain record (it predates the chain: production's code, the formula at mid-hour); the 10-minute
-            # run has no record and its catalog was written now, after the exact 10-minute floor entered the code
+            # has neither a floor record nor deep-chain records and its catalog was written now, after the exact deep floor
+            # entered the code: no record; the 10-minute run has no record and its catalog was written now, after the exact
+            # 10-minute floor entered the code
             nf = [x for x in limits if 'have no exact elevation at the floor\'s time' in x]
             fl = [x for x in limits if 'was floored on the formula' in x or 'has no record of the elevation' in x]
             assert len(limits) == 4 and sum('pGone' in x for x in limits) == 1 and len(nf) == 1 and nf[0].startswith(
@@ -470,8 +472,9 @@ def test_sources_apply_the_filters_of_the_list_through_the_page_code():
                 'elevation filter judges them on the page\'s own value') and '7 - no position' in nf[0] \
                 and '1 - no floor elevation (ValueError: 04h: the frame-mid elevation needs' in nf[0], limits
             assert [x.split(':')[0] for x in fl] == ['deep Stokes V', '10-minute Stokes I'] and \
-                'was floored on the formula at the middle of the LST hour (no record of its floor\'s function: no ' \
-                'deep-chain records' in fl[0] and 'has no record of the elevation its floor applied (no ' in fl[1] and \
+                'has no record of the elevation its floor applied (no deep floor record, ' in fl[0] and \
+                'not before the exact deep floor entered the code on 2026-12-19)' in fl[0] and \
+                'has no record of the elevation its floor applied (no ' in fl[1] and \
                 'not before the exact 10-minute floor entered the code on 2026-12-19)' in fl[1], fl
             # the page's environment and the module path are as before; each page had its own module
             assert os.environ.get('P3_PAGE_ID') == env0 and sys.path == path0
@@ -679,7 +682,12 @@ def test_email_elevation_filter_judges_the_floors_exact_value():
     (<run>/_records/catalog/<label>/stage_conform/stage.json, a stage copy with the catalog's content): a record of the
     exact elevation at the frame's mid-time gives no sentence, another record is said as recorded, a run without chain
     records predates them (the formula at mid-hour), and records that do not belong or disagree are no record. A 10-minute
-    run without a stage.json is floored on the formula only when its catalog was written before 2026-12-19."""
+    run's floor is read from the served run's own floor record (lib/catalog/floor_record.py: <run>/_records/floor.json),
+    whose sha256 must be the served master_catalog.csv's - of a per-LST run, for the hour's LST; of the cumulative, its
+    entry for the hour's LST: exact at the frame's (window's) mid-time gives no sentence, another method is said as
+    recorded, 'unrecorded', another LST, no entry, another sha256 or an unreadable record is no record; the chain's stage
+    records inside the served run are not read; a run without floor.json is floored on the formula only when its catalog
+    was written before 2026-12-19."""
     from exopipe.phase3.core import astrometry as A
     from exopipe.phase3.lib.notify import block, sources
     from exopipe.phase3.lib.search import removal_rules as RR
@@ -763,8 +771,9 @@ def test_email_elevation_filter_judges_the_floors_exact_value():
                 assert r['elevation_deg'] is not None and abs(r['elevation_deg'] - float(A.elevation_exact_deg(
                     35.0, 35.0, A.frame_mid_utc(*STUB_WINDOW_TIMES('04h', '2024-12-19', 'Red', 'I', 3)[:2]).unix)[0])) \
                     < 1e-9, r
-            # the served runs' floors (floored_as): deep from the deep chain's conform stage record that belongs to the
-            # served catalog; 10-minute from <run>/stage.json, else the catalog's write time against 2026-12-19
+            # the served runs' floors (floored_as): deep from the run's own floor record (pages --tier deep --from-run),
+            # else the deep chain's conform stage record that belongs to the served catalog, else - neither - by the time
+            # its catalog was written; 10-minute from the served run's own floor record (below)
             def fl_of(page):
                 sources._CACHE.clear(); sources._RULES.clear(); sources._FRAME_TIMES.clear()
                 return [x for x in sources.transients('04h_2024-12-19', CFG, 20)[3] if x.startswith(page) and (
@@ -781,15 +790,49 @@ def test_email_elevation_filter_judges_the_floors_exact_value():
                     os.makedirs(os.path.join(rec, label, 'stage_fitpos'), exist_ok=True)
                     _w(os.path.join(rec, label, 'stage_fitpos', 'master_catalog.csv'), txt)
                 return os.path.join(sd, 'stage.json')
+
+            def twin_copy(label):       # the stage copy rewritten after it was read: its size and time kept, other bytes
+                p_ = os.path.join(rec, label, 'stage_conform', 'master_catalog.csv')
+                t_ = os.stat(p_)
+                b_ = bytearray(open(p_, 'rb').read())
+                b_[-2] = ord('X') if b_[-2] != ord('X') else ord('Y')
+                open(p_, 'wb').write(bytes(b_))
+                os.utime(p_, ns=(t_.st_atime_ns, t_.st_mtime_ns))
             EX, FM = {'elev_epoch': 'frame-mid', 'elev_function': 'exact-altaz'}, {'elev_epoch': 'frame-mid',
                                                                                   'elev_function': 'formula'}
+            import calendar
+            from exopipe.phase3.lib.catalog import floor_record as FRD
+            fj1 = os.path.join(r1, '_records', 'floor.json')
+
+            def deep_fj(ep, fn, reason=None, sha=None, kind='deep'):     # the record pages --tier deep --from-run writes
+                os.makedirs(os.path.dirname(fj1), exist_ok=True)
+                json.dump(dict(version=1, kind=kind, source='/src/Run_X', source_kind='deep-run', elev_epoch=ep,
+                               elev_function=fn, reason=reason, derived_from=[],
+                               master_catalog_sha256=sha or FRD.sha256_file(mc)), open(fj1, 'w'))
             fl = [x for x in limits if 'was floored on' in x or 'has no record of the elevation' in x]
             assert [x.split(':')[0] for x in fl] == ['deep Stokes V', '10-minute Stokes I'], fl
+            # neither a floor record nor deep-chain records: judged by the time its master_catalog.csv was written, against
+            # the day the exact deep floor entered the code (2026-12-19; Run_P3S5's catalog was written 2026-11-13)
+            since = calendar.timegm((2026, 12, 19, 0, 0, 0))
+            none = ('no deep floor record, ' + fj1 + ', and no deep-chain records, ' + rec + '; its master_catalog.csv was '
+                    'written ')
             json.dump(EX, open(os.path.join(r1, 'stage.json'), 'w'))      # the old place: not a record of the chain
-            fl = fl_of('deep Stokes V')
-            assert len(fl) == 1 and 'was floored on the formula at the middle of the LST hour (no record of its floor\'s ' \
-                'function: no deep-chain records, ' + rec + ': production\'s code), not on the exact elevation' in fl[0], fl
+            for t_, want in ((1795588474, 'was floored on the formula at the middle of the LST hour (no record of its '
+                              'floor\'s method: ' + none + '2026-11-25 06:34 UTC, before the exact deep floor entered the '
+                              'code on 2026-12-19: production\'s code), not on the exact elevation'),
+                             (since - 1, 'was floored on the formula at the middle of the LST hour (no record of its '
+                              'floor\'s method: ' + none + '2026-12-18 23:59 UTC, before'),
+                             (since, 'has no record of the elevation its floor applied (' + none + '2026-12-19 00:00 UTC, '
+                              'not before the exact deep floor entered the code on 2026-12-19): the Elevation column '
+                              'shows'),
+                             (1797811200, 'has no record of the elevation its floor applied (' + none + '2026-12-21 00:00 '
+                              'UTC, not before the exact deep floor entered the code on 2026-12-19)')):
+                os.utime(mc, (t_, t_))
+                fl = fl_of('deep Stokes V')
+                assert len(fl) == 1 and want in fl[0], (t_, want, fl)
             os.unlink(os.path.join(r1, 'stage.json'))
+            before, after = 1795588474, 1797811200
+            sha16 = FRD.sha256_file(mc)[:16]
             for case, want in (
                     (lambda: chain('A', EX), None),                           # the exact elevation at the frame's mid-time
                     (lambda: chain('A', FM), 'was floored on the formula at the frame\'s mid-time (as its '
@@ -804,36 +847,144 @@ def test_email_elevation_filter_judges_the_floors_exact_value():
                      'column shows, and the elevation filter judges, the exact elevation at the floor\'s time (as ruled '
                      '2026-12-19), which may not be the value that run was floored on'),
                     (lambda: chain('A', EX, conform_copy=False, fitpos_copy=True), None),   # the fitted copy is the catalog
+                    # the copy read once, then rewritten with its size and time kept: compared byte for byte again (filecmp
+                    # would answer from its cache)
+                    (lambda: (chain('A', EX), fl_of('deep Stokes V'), twin_copy('A')),
+                     'has no record of the elevation its floor applied (none of the 1 deep-chain conform stage records '
+                     'under ' + rec + ' belongs to its master_catalog.csv: no stage copy has its content)'),
                     (lambda: (chain('A', EX), chain('B', {'elev_epoch': 'mid-hour', 'elev_function': 'formula'})),
                      'conform stage records that belong to its master_catalog.csv disagree: '),
                     (lambda: (chain('A', EX), chain('B', EX)), None),          # two alike
                     (lambda: chain('A', {'mode': 'remove'}), 'names no elev_epoch / elev_function'),
                     (lambda: os.makedirs(rec), 'has no record of the elevation its floor applied (' + rec + ' holds no '
-                     'deep-chain conform stage record)')):
+                     'deep-chain conform stage record)'),
+                    # the run's own floor record (pages --tier deep --from-run) is read first
+                    (lambda: deep_fj('frame-mid', 'exact-altaz'), None),
+                    (lambda: deep_fj('mid-hour', 'formula'), 'was floored on the formula at the middle of the LST hour (as '
+                     'its ' + fj1 + ' records), not on the exact'),
+                    (lambda: (chain('A', FM), deep_fj('frame-mid', 'exact-altaz')), None),     # before the chain records
+                    (lambda: (chain('A', EX), deep_fj('mid-hour', 'formula')), 'was floored on the formula at the middle '
+                     'of the LST hour (as its ' + fj1 + ' records)'),
+                    # its sha256 must be the served catalog's: else no record - not the write-time inference, even for a
+                    # catalog written before 2026-12-19
+                    (lambda: (deep_fj('frame-mid', 'exact-altaz', sha='0' * 64), os.utime(mc, (before, before))),
+                     'has no record of the elevation its floor applied (' + fj1 + ' is not the record of its '
+                     'master_catalog.csv: it names sha256 0000000000000000, the served file\'s is ' + sha16 + '; ' + r1
+                     + ' holds no deep-chain records (' + rec + ')): the Elevation column shows'),
+                    # ... and then the chain record that belongs to the catalog is read
+                    (lambda: (chain('A', FM), deep_fj('frame-mid', 'exact-altaz', sha='0' * 64)),
+                     'was floored on the formula at the frame\'s mid-time (as its '
+                     + os.path.join(rec, 'A', 'stage_conform', 'stage.json') + ' records)'),
+                    (lambda: (deep_fj('unrecorded', 'unrecorded', reason='the source run /src/Run_X holds neither a floor '
+                                      'record nor deep-chain records'), os.utime(mc, (before, before))),
+                     'has no record of the elevation its floor applied (' + fj1 + ': the source run /src/Run_X holds '
+                     'neither a floor record nor deep-chain records; ' + r1 + ' holds no deep-chain records'),
+                    (lambda: deep_fj('frame-mid', 'exact-altaz', kind='per-lst'), 'has no record of the elevation its '
+                     'floor applied (' + fj1 + ' is the record of a per-lst run, not of a deep run'),
+                    (lambda: deep_fj('frame-mid', 'exact-altaz', kind='cumulative'), fj1 + ' is the record of a '
+                     'cumulative run, not of a deep run'),
+                    (lambda: deep_fj('frame-mid', 'exact-altaz', kind='other'), fj1 + ' is of no known kind (\'other\')')):
                 shutil.rmtree(os.path.join(r1, '_records'), ignore_errors=True)
+                os.utime(mc, (after, after))
                 case()
                 fl = fl_of('deep Stokes V')
                 assert (fl == []) if want is None else (len(fl) == 1 and want in fl[0]), (want, fl)
             shutil.rmtree(os.path.join(r1, '_records'))
-            # 10-minute: Run_SLSTB's case (no stage.json, its catalog written 2026-11-25) - the formula at the window's
-            # nominal LST; a stage.json of the exact elevation - no sentence; of the formula - said as recorded
+            # 10-minute: the served run's own floor record (lib/catalog/floor_record.py: <run>/_records/floor.json, written
+            # by the page placement and the cumulative build), whose sha256 must be the served master_catalog.csv's; of a
+            # cumulative run, its entry for the hour's LST (04h). Only a run without floor.json is judged by its catalog's
+            # write time against 2026-12-19 (Run_SLSTB's case: written 2026-11-25 - the formula at the window's nominal LST)
+            from exopipe.phase3.lib.catalog import floor_record as FR
+            from exopipe.phase3.lib.catalog import tier_sublst as TSL
             r2 = os.path.join(d, 'run_tenmin')
-            os.utime(os.path.join(r2, 'master_catalog.csv'), (1795588474, 1795588474))     # 2026-11-25 06:34:34 UTC
+            mc2, fj = os.path.join(r2, 'master_catalog.csv'), os.path.join(r2, '_records', 'floor.json')
+            os.utime(mc2, (1795588474, 1795588474))     # 2026-11-25 06:34:34 UTC
+            ctx2 = types.SimpleNamespace(U=r2, unit='04h_B', recdir=os.path.join(r2, '_records', 'catalog', '04h_B'),
+                                         run=types.SimpleNamespace(run_id='test-run'))
+            for name in ('tier-rules', 'fitpos'):       # the chain's stage records in the served run: not its record
+                TSL.Stage(ctx2, name, TSL.DryUnit()).keep_stage_copy()
+            os.utime(mc2, (1795588474, 1795588474))
             fl = fl_of('10-minute Stokes I')
             assert len(fl) == 1 and 'was floored on the formula at the window\'s nominal LST (no record of its floor\'s ' \
-                'method, ' + os.path.join(r2, 'stage.json') + '; its master_catalog.csv was written 2026-11-25 06:34 UTC, ' \
-                'before the exact 10-minute floor entered the code on 2026-12-19: built by the formula code), not on ' \
-                'the exact elevation' in fl[0], fl
-            for st, want in (({'elev_function': 'exact-altaz'}, None),
-                             ({'elev_function': 'formula'}, 'was floored on the formula (as its ')):
-                json.dump(st, open(os.path.join(r2, 'stage.json'), 'w'))
-                fl = fl_of('10-minute Stokes I')
-                assert (fl == []) if want is None else (len(fl) == 1 and want in fl[0]), (st, fl)
-            os.unlink(os.path.join(r2, 'stage.json'))
-            os.utime(os.path.join(r2, 'master_catalog.csv'), (1797811200, 1797811200))     # 2026-12-21 00:00 UTC
+                'method: no 10-minute floor record, ' + fj + '; its master_catalog.csv was written 2026-11-25 06:34 UTC, ' \
+                'before the exact 10-minute floor entered the code on 2026-12-19: built by the formula code), not on the ' \
+                'exact elevation' in fl[0], fl
+            shutil.rmtree(os.path.join(r2, '_records'))
+            os.utime(mc2, (1797811200, 1797811200))     # 2026-12-21 00:00 UTC
             fl = fl_of('10-minute Stokes I')
-            assert len(fl) == 1 and 'has no record of the elevation its floor applied (no ' in fl[0] and \
-                'written 2026-12-21 00:00 UTC, not before the exact 10-minute floor' in fl[0], fl
+            assert len(fl) == 1 and 'has no record of the elevation its floor applied (no 10-minute floor record, ' + fj \
+                + '; its master_catalog.csv was written 2026-12-21 00:00 UTC, not before the exact 10-minute floor' \
+                in fl[0], fl
+            os.utime(mc2, (1795588474, 1795588474))     # from here on the write time must not matter: the run has a record
+            txt2, sha = open(mc2).read(), FR.sha256_file(mc2)
+            EXR = {'elev_epoch': 'frame-mid', 'elev_function': 'exact-altaz', 'reason': None}
+            UNR = {'elev_epoch': 'unrecorded', 'elev_function': 'unrecorded'}
+
+            def per_lst(lst='04h', sha_=None, **kw):
+                return dict(version=1, kind='per-lst', lst=lst, master_catalog_sha256=sha_ or sha, **dict(EXR, **kw))
+
+            def cum(lsts, sha_=None):
+                return dict(version=1, kind='cumulative', master_catalog_sha256=sha_ or sha, lsts=lsts)
+
+            def ent(**kw):
+                return dict(EXR, run='/runs/Run_SLST04B', version='v1', **kw)
+
+            def put(rec):
+                os.makedirs(os.path.dirname(fj), exist_ok=True)
+                if isinstance(rec, str):
+                    _w(fj, rec)
+                else:
+                    json.dump(rec, open(fj, 'w'))
+
+            def twin():                 # the served catalog rewritten: its size and time kept, other bytes
+                b_ = bytearray(txt2.encode())
+                b_[-2] = ord('X') if b_[-2] != ord('X') else ord('Y')
+                open(mc2, 'wb').write(bytes(b_))
+                os.utime(mc2, (1795588474, 1795588474))
+            NOREC = 'has no record of the elevation its floor applied ('
+            for case, want in (
+                    (lambda: put(per_lst()), None),                         # a placed run, exact at the window's mid-time
+                    (lambda: put(per_lst(elev_function='formula')),
+                     'was floored on the formula at the frame\'s mid-time (as its ' + fj + ' records), not on the exact '
+                     'elevation'),
+                    (lambda: put(per_lst(elev_epoch='mid-hour')),
+                     'was floored on the exact elevation (astropy AltAz) at the middle of the LST hour (as its ' + fj),
+                    (lambda: put(per_lst(lst='05h')), NOREC + fj + ' is the record of LST \'05h\', not of 04h)'),
+                    (lambda: put(per_lst(sha_='0' * 64)),
+                     NOREC + fj + ' is not the record of its master_catalog.csv: it names sha256 0000000000000000, the '
+                     'served file\'s is ' + sha[:16] + ')'),
+                    (lambda: (put(per_lst()), twin()), NOREC + fj + ' is not the record of its master_catalog.csv'),
+                    (lambda: put(per_lst(reason='the inputs disagree', **UNR)), NOREC + fj + ': the inputs disagree)'),
+                    (lambda: put(per_lst(elev_function=None)), NOREC + fj + ': it names no elev_epoch / elev_function)'),
+                    (lambda: put(cum({'03h': ent(**UNR, reason='old'), '04h': ent()})), None),     # the cumulative
+                    (lambda: put(cum({'04h': ent(elev_function='formula'), '05h': ent()})),
+                     'was floored on the formula at the frame\'s mid-time (as its ' + fj + ' (its entry for LST 04h) '
+                     'records)'),
+                    (lambda: put(cum({'04h': ent(reason='the LST run holds no floor record', **UNR), '05h': ent()})),
+                     NOREC + fj + ' (its entry for LST 04h): the LST run holds no floor record)'),
+                    (lambda: put(cum({'05h': ent()})), NOREC + fj + ' has no entry for LST 04h)'),
+                    (lambda: put(cum({'04h': ent()}, sha_='1' * 64)), NOREC + fj + ' is not the record of its '),
+                    (lambda: put('{"kind": "cumul'), NOREC + fj + ' cannot be read (JSONDecodeError)'),
+                    (lambda: put(dict(per_lst(), kind='other')), NOREC + fj + ' is of no known kind (\'other\')'),
+                    # a deep run's record (pages --tier deep --from-run) is not a 10-minute run's
+                    (lambda: put(dict(per_lst(), kind='deep')), NOREC + fj + ' is the record of a deep run, not of a '
+                     'per-lst or cumulative run)')):
+                shutil.rmtree(os.path.join(r2, '_records'), ignore_errors=True)
+                _w(mc2, txt2)
+                os.utime(mc2, (1795588474, 1795588474))
+                case()
+                fl = fl_of('10-minute Stokes I')
+                assert (fl == []) if want is None else (len(fl) == 1 and want in fl[0]), (want, fl)
+            _w(mc2, txt2)
+            put(per_lst())
+            f0 = CFG.catalog_conform.DEEP_ELEV_FUNCTION         # the 10-minute floor's own convention, not the deep config's
+            CFG.catalog_conform.DEEP_ELEV_FUNCTION = 'formula'
+            try:
+                fl = fl_of('10-minute Stokes I')
+            finally:
+                CFG.catalog_conform.DEEP_ELEV_FUNCTION = f0
+            assert fl == [], fl
+            shutil.rmtree(os.path.join(r2, '_records'))
     finally:
         sources.WINDOW_TIMES = None
         shutil.rmtree(d, ignore_errors=True)

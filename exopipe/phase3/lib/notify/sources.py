@@ -30,10 +30,11 @@ event without a position is not judged and fails - targets), and the cross-match
 offset percentile, chance-coincidence probability).
 """
 import csv
-import filecmp
 import json
 import os
 import re
+
+from exopipe.phase3.lib.catalog import floor_record as FR   # the served runs' floor records (floored_as)
 
 _CACHE = {}
 _UTC = re.compile(r'_(\d{8})_(\d{6})(?:_|$)')
@@ -266,8 +267,17 @@ def floor_elevations(specs, lst):
 # The 10-minute floor judged the formula at the window's nominal LST (gate_inputs.window_elevation) until its exact
 # elevation entered the code (commit 019ecce0, 2026-12-19T05:14Z, as ruled 2026-12-19,
 # R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED): a 10-minute catalog written before that day was
-# floored by the formula code; a later one without a record may have been floored either way.
+# floored by the formula code; a later one without a record may have been floored either way. Only a served run with no
+# floor record of its own (lib/catalog/floor_record.py FLOOR_JSON) is judged by that time (floored_as): the 10-minute runs
+# carry one since FINDING-20261222-TENMIN-CHAIN-DOES-NOT-RECORD-FLOOR-ELEVATION-FUNCTION.
 TENMIN_EXACT_SINCE_UTC = '2026-12-19T00:00:00Z'
+# The same for deep: the deep chain's exact floor (config/steps/catalog.py DEEP_ELEV_FUNCTION 'exact-altaz') entered the
+# code in 019ecce0, 2026-12-19T05:14Z (R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED); taken at the
+# day, as for 10-minute. A served deep run with neither a floor record nor deep-chain records whose master_catalog.csv was
+# written before it is production's conformance's (ops/p3s2_conform.py: the formula at the middle of the LST hour, the
+# conformance content test's rule for a catalog without a record, lib/catalog/tests.py conformance_record); a later one
+# has no record.
+DEEP_EXACT_SINCE_UTC = '2026-12-19T00:00:00Z'
 _FLOORED_OTHER = (', not on the exact elevation at the floor\'s time (as ruled 2026-12-19) that the Elevation column shows '
                   'and the elevation filter judges: a listed elevation is not the value that run was floored on')
 _FLOORED_UNKNOWN = (': the Elevation column shows, and the elevation filter judges, the exact elevation at the floor\'s '
@@ -280,103 +290,86 @@ def _fn_words(fn):
 
 
 def _floor_words(epoch, fn):
-    """The words of a recorded deep floor: its function, then its time."""
+    """The words of a recorded floor: its function, then its time (a 10-minute frame is its window)."""
     t = {'mid-hour': 'at the middle of the LST hour', 'frame-mid': 'at the frame\'s mid-time'}.get(epoch, f'at {epoch!r}')
     return f'{_fn_words(fn)} {t}'
 
 
-def deep_floor_record(run):
-    """The record of the elevation floor the served deep run's master_catalog.csv went through: (elev_epoch,
-    elev_function, the record's path) or (None, None, why). The deep chain writes it at
-    <run>/_records/catalog/<label>/stage_conform/stage.json, beside its copy of the conformant catalog (deep_chain
-    write_stage_json; the conformance content test reads the stage.json beside the copy it tests, lib/catalog/tests.py
-    _stage_info); its fit-positions stage then copies the fitted catalog to stage_fitpos. A label's record belongs to the
-    served catalog when that label's stage_conform or stage_fitpos copy has the served file's content (compared byte for
-    byte). why is 'predates' when the run has no chain records at all; otherwise it says why there is no record: none
-    belongs, the ones that belong disagree, or the one that belongs names no elev_epoch / elev_function."""
-    base = os.path.join(run, '_records', 'catalog')
-    served = os.path.join(run, 'master_catalog.csv')
-    if not os.path.isdir(base):
-        return None, None, 'predates'
-    recs, n = {}, 0
-    for label in sorted(os.listdir(base)):
-        sj = os.path.join(base, label, 'stage_conform', 'stage.json')
-        if not os.path.isfile(sj):
-            continue
-        n += 1
-        copies = [os.path.join(base, label, s, 'master_catalog.csv') for s in ('stage_conform', 'stage_fitpos')]
-        if not (os.path.isfile(served) and any(os.path.isfile(c) and filecmp.cmp(c, served, shallow=False)
-                                                for c in copies)):
-            continue
-        try:
-            with open(sj) as f:
-                st = json.load(f)
-        except (OSError, ValueError) as e:
-            return None, None, f'{sj} cannot be read ({type(e).__name__})'
-        recs[sj] = (st.get('elev_epoch'), st.get('elev_function'))
-    if not recs:
-        return None, None, (f'none of the {n} deep-chain conform stage records under {base} belongs to its '
-                            f'master_catalog.csv: no stage copy has its content' if n else
-                            f'{base} holds no deep-chain conform stage record')
-    if len(set(recs.values())) > 1:
-        return None, None, ('the deep-chain conform stage records that belong to its master_catalog.csv disagree: '
-                            + '; '.join(f'{k} records {v[0]!r}, {v[1]!r}' for k, v in sorted(recs.items())))
-    sj = sorted(recs)[0]
-    epoch, fn = recs[sj]
-    if not (epoch and fn):
-        return None, None, f'{sj}, the conform stage record that belongs to it, names no elev_epoch / elev_function'
-    return epoch, fn, sj + (f' (and {len(recs) - 1} more alike)' if len(recs) > 1 else '')
+def _written(run):
+    """(mtime, words) of the served run's master_catalog.csv: when it was written; (None, None) when that cannot be read."""
+    import time as _time
+    try:
+        t = os.stat(os.path.join(run, 'master_catalog.csv')).st_mtime
+    except OSError:
+        return None, None
+    return t, _time.strftime('%Y-%m-%d %H:%M UTC', _time.gmtime(t))
 
 
-def floored_as(tier, run, CFG):
+def _before(t, since):
+    import calendar
+    import time as _time
+    return t is not None and t < calendar.timegm(_time.strptime(since, '%Y-%m-%dT%H:%M:%SZ'))
+
+
+def floored_as(tier, run, CFG, lst=None):
     """None when the served run's elevation floor applied the elevation the email shows (floor_elevations); else the
     words that follow "the served run <run>" in the page's limit: what its floor applied, as its record says, or that it
     has no record. The words state the formula only where a record says so or the code of the time had nothing else.
-    deep: the deep chain's conform stage record that belongs to the served catalog (deep_floor_record). A run with no
-    chain records at all predates the chain: production's conformance floored it at the middle of the LST hour with the
-    formula (the conformance content test's rule for a catalog without a record, lib/catalog/tests.py
-    conformance_record). Chain records none of which belongs to the catalog, or that disagree, are no record.
-    10-minute: <run>/stage.json, beside the served catalog (the content test's place; the 10-minute chain does not
-    record the floor's function yet). Without it, a catalog written before the exact 10-minute floor entered the code
+    deep: the email's elevation is catalog_conform's (DEEP_ELEV_EPOCH, DEEP_ELEV_FUNCTION). The record is, in this order
+    (lib/catalog/floor_record.py deep_floor): the served run's own floor record (<run>/_records/floor.json, written by
+    pages --tier deep --from-run; its sha256 must be the served master_catalog.csv's), else the deep chain's conform stage
+    record that belongs to the served catalog (a stage_conform or stage_fitpos copy has its content, byte for byte); a
+    floor record that is not usable, chain records none of which belongs to the catalog, one missing, or records that
+    disagree, are no record. Only a run with neither a floor record nor chain records is judged by the time its
+    master_catalog.csv was written: before the exact deep floor entered the code (DEEP_EXACT_SINCE_UTC) it is production's
+    conformance's, the formula at the middle of the LST hour; a later one has no record.
+    10-minute: the email's elevation is the floor's own (tier_sublst.FLOOR_ELEV_EPOCH, FLOOR_ELEV_FUNCTION). The record is
+    the served run's own floor record (lib/catalog/floor_record.py read_served: <run>/_records/floor.json, whose sha256
+    must be the served master_catalog.csv's; of a cumulative run, its entry for the hour's LST ``lst``). Only a run with no
+    floor record is judged by the time it was written: a catalog written before the exact 10-minute floor entered the code
     (TENMIN_EXACT_SINCE_UTC) was floored on the formula at the window's nominal LST; a later one has no record."""
-    import calendar
-    import time as _time
     if tier == 'deep':
         cc = CFG.catalog_conform
-        epoch, fn, src = deep_floor_record(run)
-        if src == 'predates':
-            return (f'was floored on the formula at the middle of the LST hour (no record of its floor\'s function: no '
-                    f'deep-chain records, {os.path.join(run, "_records", "catalog")}: production\'s code)'
-                    + _FLOORED_OTHER)
+        want = (cc.DEEP_ELEV_EPOCH, cc.DEEP_ELEV_FUNCTION)
+        epoch, fn, _used, why, src = FR.deep_floor(run, os.path.join(run, 'master_catalog.csv'))
+        if why == FR.PREDATES:
+            t, when = _written(run)
+            none = (f'no deep floor record, {os.path.join(run, FR.FLOOR_JSON)}, and no deep-chain records, '
+                    f'{os.path.join(run, "_records", "catalog")}')
+            if _before(t, DEEP_EXACT_SINCE_UTC):
+                return (f'was floored on the formula at the middle of the LST hour (no record of its floor\'s method: '
+                        f'{none}; its master_catalog.csv was written {when}, before the exact deep floor entered the code '
+                        f'on 2026-12-19: production\'s code)' + _FLOORED_OTHER)
+            return (f'has no record of the elevation its floor applied ({none}; its master_catalog.csv was written '
+                    f'{when or "at a time that cannot be read"}, not before the exact deep floor entered the code on '
+                    f'2026-12-19)' + _FLOORED_UNKNOWN)
         if epoch is None:
-            return f'has no record of the elevation its floor applied ({src})' + _FLOORED_UNKNOWN
-        if (epoch, fn) == (cc.DEEP_ELEV_EPOCH, cc.DEEP_ELEV_FUNCTION):
-            return None
-        return f'was floored on {_floor_words(epoch, fn)} (as its {src} records)' + _FLOORED_OTHER
-    if tier == '10-minute':
-        p = os.path.join(run, 'stage.json')
+            src = why
+    elif tier == '10-minute':
         try:
-            with open(p) as f:
-                fn = json.load(f).get('elev_function')
-        except (OSError, ValueError):
-            fn = None
-        if fn == 'exact-altaz':
-            return None
-        if fn:
-            return f'was floored on {_fn_words(fn)} (as its {p} records)' + _FLOORED_OTHER
-        try:
-            t = os.stat(os.path.join(run, 'master_catalog.csv')).st_mtime
-        except OSError:
-            t = None
-        when = _time.strftime('%Y-%m-%d %H:%M UTC', _time.gmtime(t)) if t is not None else None
-        if t is not None and t < calendar.timegm(_time.strptime(TENMIN_EXACT_SINCE_UTC, '%Y-%m-%dT%H:%M:%SZ')):
-            return (f'was floored on the formula at the window\'s nominal LST (no record of its floor\'s method, {p}; its '
-                    f'master_catalog.csv was written {when}, before the exact 10-minute floor entered the code on '
-                    f'2026-12-19: built by the formula code)' + _FLOORED_OTHER)
-        return (f'has no record of the elevation its floor applied (no {p}; its master_catalog.csv was written '
-                f'{when or "at a time that cannot be read"}, not before the exact 10-minute floor entered the code on '
-                f'2026-12-19)' + _FLOORED_UNKNOWN)
-    return None
+            from exopipe.phase3.lib.catalog import tier_sublst as TS
+            want = (TS.FLOOR_ELEV_EPOCH, TS.FLOOR_ELEV_FUNCTION)
+        except Exception as e:                      # noqa: BLE001 - said, not guessed
+            return (f'has no record of the elevation its floor applied that can be read here (the 10-minute floor\'s '
+                    f'convention, tier_sublst, cannot be imported: {type(e).__name__}: {e})' + _FLOORED_UNKNOWN)
+        epoch, fn, src = FR.read_served(run, lst, kinds=FR.TENMIN_KINDS)
+        if src == FR.ABSENT:
+            p = os.path.join(run, FR.FLOOR_JSON)
+            t, when = _written(run)
+            if _before(t, TENMIN_EXACT_SINCE_UTC):
+                return (f'was floored on the formula at the window\'s nominal LST (no record of its floor\'s method: no '
+                        f'10-minute floor record, {p}; its master_catalog.csv was written {when}, before the exact '
+                        f'10-minute floor entered the code on 2026-12-19: built by the formula code)' + _FLOORED_OTHER)
+            return (f'has no record of the elevation its floor applied (no 10-minute floor record, {p}; its '
+                    f'master_catalog.csv was written {when or "at a time that cannot be read"}, not before the exact '
+                    f'10-minute floor entered the code on 2026-12-19)' + _FLOORED_UNKNOWN)
+    else:
+        return None
+    if epoch is None:
+        return f'has no record of the elevation its floor applied ({src})' + _FLOORED_UNKNOWN
+    if (epoch, fn) == want:
+        return None
+    return f'was floored on {_floor_words(epoch, fn)} (as its {src} records)' + _FLOORED_OTHER
 
 
 def _floor_spec(r):
@@ -545,7 +538,7 @@ def collect(item, CFG):
             limits.append(f'{name}: {cnt["elev_page"]} of the {cnt["served"]} served detections of this hour have no exact '
                           f'elevation at the floor\'s time; the elevation filter judges them on the page\'s own value (the '
                           f'formula at the middle of the LST hour): ' + '; '.join(f'{n} - {why}' for why, n in no_floor.items()))
-        fa = floored_as(tier, p['run'], CFG) if seen else None
+        fa = floored_as(tier, p['run'], CFG, lst) if seen else None
         if fa:
             limits.append(f'{name}: the served run {p["run"]} {fa}')
         if seen:

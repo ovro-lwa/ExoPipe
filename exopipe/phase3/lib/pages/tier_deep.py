@@ -262,7 +262,10 @@ def common_tail_lines(path, n=20):
 
 def stage_stagein(c, run, done):
     """--from-run SRC: the run directory under --out from an existing run (copies of the small files the stages rewrite,
-    links to the read-only trees); refuses to mix into an existing run directory unless --fresh."""
+    links to the read-only trees); refuses to mix into an existing run directory unless --fresh. The run then carries its
+    own floor record, <run>/_records/floor.json (lib/catalog/floor_record.py deep_placed_record): the elevation its copied
+    master_catalog.csv was floored on, as the source run records it for that file, else 'unrecorded' with the reason (the
+    hour email reads it first: lib/notify/sources.py floored_as)."""
     C = common.CFG().pages
     name = unit_name(c, 'stagein')
     src = os.path.abspath(c.from_run)
@@ -277,6 +280,10 @@ def stage_stagein(c, run, done):
             raise common.Refusal(f'--from-run: {len(present)} entries already exist under {c.U} (e.g. {present[:3]}); pass '
                                  f'--fresh to replace them')
         os.makedirs(c.U, exist_ok=True)
+        from exopipe.phase3.lib.catalog import floor_record
+        # an earlier stage-in's record never stands while its catalog is replaced, and a stage-in that fails part-way
+        # leaves a record that says so (never a run without one: the reader's write-time inference)
+        floor_record.write(c.U, floor_record.deep_pending_record(src))
         for e, how in todo:
             s, d = os.path.join(src, e), os.path.join(c.U, e)
             if not os.path.lexists(s):
@@ -292,6 +299,11 @@ def stage_stagein(c, run, done):
             else:
                 shutil.copy2(s, d)
             u.add_output(d, 'pages_run_copy', source=s)
+        frec = floor_record.deep_placed_record(c.U, src)
+        u.meta['floor_record'] = dict(path=floor_record.write(c.U, frec), source=frec['source'],
+                                      **{k: frec[k] for k in ('source_kind', 'elev_function', 'elev_epoch', 'reason')})
+        u.note(f'floor record: {frec["elev_function"]} at {frec["elev_epoch"]}'
+               + (f' ({frec["reason"][:300]})' if frec['reason'] else f' (from {len(frec["derived_from"])} records)'))
         done[name] = 'done'
 
 
@@ -690,7 +702,9 @@ def dry_run(c, args, run_):
     for st in c.stages:
         say(f'  stage {st}')
         if st == 'stagein':
-            say(f'    from {c.from_run}: copy {len(C.FROM_RUN_COPY)} entries, link {len(C.FROM_RUN_LINK)} trees into {c.U}')
+            say(f'    from {c.from_run}: copy {len(C.FROM_RUN_COPY)} entries, link {len(C.FROM_RUN_LINK)} trees into {c.U}; '
+                f'write its floor record {os.path.join(c.U, "_records", "floor.json")}: \'unrecorded\' before the copies (a '
+                f'stage-in that fails part-way leaves it), then from the source run\'s records')
         elif st == 'tess':
             py = common.interpreter_or_none(common.CFG().pages_deep.TESS_PYTHON)
             say(f"    ops/tess/tess_coverage.py --run {c.U}  interpreter PYTHON[{common.CFG().pages_deep.TESS_PYTHON!r}] = "
