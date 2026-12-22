@@ -351,6 +351,41 @@ def export_env():
     _map_step_open()
 
 
+def own_events():
+    """In a process forked from a step that runs units of that step itself (lib/search/deep_step's cell workers,
+    search_run.UNIT_WORKERS), first thing after the fork: from here it owns its events as the step's process does. Its
+    forked workers and the descendants that read EXOPIPE3_FALLBACK_SPOOL_OWNER spool to it, not to the step, so the unit
+    running here takes them (a forked worker of the step would spool them to the step, where they would count outside every
+    unit); a step with its own map refusal file (export_env) gives it its own one, which its units read. What it records
+    outside its units it hands to the step at its end (outside, then absorb there), so the step's run counts each event
+    once, as when the step ran those units itself. end_own_events at its end."""
+    global _OWNER
+    _OWNER = os.getpid()
+    os.environ['EXOPIPE3_FALLBACK_SPOOL_OWNER'] = str(_OWNER)
+    with _MAP_LOCK:
+        had = bool(_MAP_STEP.get('path'))
+        _MAP_STEP.clear()
+    if had:
+        _map_step_open()
+
+
+def own_map_path():
+    """The map refusal file this process owns (export_env, own_events), or None: what a step removes for a worker that
+    ended without end_own_events (killed)."""
+    with _MAP_LOCK:
+        return _MAP_STEP.get('path') if _MAP_STEP.get('pid') == os.getpid() else None
+
+
+def end_own_events():
+    """The end of a process that called own_events: its map refusal file is removed (it ends by os._exit, without atexit);
+    read what it holds first (outside / take)."""
+    with _MAP_LOCK:
+        if _MAP_STEP.get('pid') != os.getpid():
+            return
+        path = _MAP_STEP.get('path')
+    _map_step_close(os.getpid(), path)
+
+
 def child_env():
     """The environment entries a child needs: every fallback key's policy as JSON - the policies this process was handed
     when it did not export them itself (a legacy.run inside a child passes the step's on, never the child's own config
