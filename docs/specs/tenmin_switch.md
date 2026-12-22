@@ -1,0 +1,358 @@
+# The 10-minute switch procedure: nine LST hours re-searched under the envelope size rule
+
+Procedure for putting the 10-minute re-search of nine LST hours into production (route R1: quarantine, then rebuild in
+place). Code: `lib/search/sublst_switch.py` (the promotion), `lib/catalog/tier_sublst.py` (the all-nights rebuild),
+`lib/catalog/deep_omission.py` (the re-rate), `lib/catalog/grouping_stage.py` (the regroup), `lib/serve/tenmin_removals.py`
+(the removals gate). Standing tests: tests/test_search_sublst_switch.py, test_staged_rebuild.py, test_perhour_allowance.py,
+test_catalog-tiers.py, test_deep_omission.py, test_catalog_grouping_stage.py, test_tenmin_removals.py. Refactor chat,
+2026-12-22.
+
+Nothing on this page runs without the refactor chat's explicit go. The per-hour chain is paused from step 2 to step 13.
+
+## Why
+
+The nine LST hours 13h, 14h, 15h, 16h, 18h, 19h, 20h, 21h and 23h were first searched at 10 minutes with the older size rule
+(one lower limit of 1.5 beams). Gregg ruled that the later "envelope" rule applies, a size limit measured from pulsars as a
+function of signal-to-noise ratio. The nine were searched again in full, 9 LSTs x 18 bands x Stokes I and V = 324 cells, under
+`/lustre/gh/main/tenmin_research_20261217`. The other 15 LSTs already ran under the envelope rule and are not searched again.
+
+The decision (refactor chat, 2026-12-22): route R1. The production cells and the catalog generation built from them are moved
+whole into a quarantine Run, the re-searched cells are renamed into their place, and the catalogs are rebuilt in production's
+own directories by production's own commands. Builds made earlier in scratch (the staged builds) are the expected result the
+rebuild is compared with. They are never copied into production.
+
+Rulings behind the switch (clv15 fix_ledger.csv), and where each is implemented:
+
+| Ruling (Gregg, verbatim where quoted) | Implemented in |
+|---|---|
+| R-GREGG-20261217-TENMIN-RESEARCH-9-LSTS-UNDER-ENVELOPE-SIZE-RULE: "The newer \"envelope\" rule" | `search_sublst.SIZE_RULE_BY_LST`; calibration size_envelope_sublst.json, md5 7e7da6dfcda065d8379e104d74d064fb; steps 4-5 here |
+| R-GREGG-20261219-ENVELOPE-SIZE-CUT-BELOW-8SIGMA-AND-ON-STOKES-V-APPROVED | the same rule; approvals/tenmin_envelope_20261219.csv. The Card 5 text of clv15 PHASE3_ARCHITECTURE.md (lines 1072-1079) is not updated yet; owner: refactor chat |
+| R-GREGG-20261219-SEARCH-TIER-GATE-EXTENDED-TO-SERVED-10MIN-ROWS: "... fine, go with your recommendation." | approvals/tenmin_search_tier_20261219.csv, the removals gate (step 12) |
+| R-GREGG-20261219-CUMULATIVE-DROP-PER-LST-SIZE-RULE-APPROVED: "Fine." | `lib/serve/sublst_build.merge_call`, `lib/serve/wraps/sublst_rejudge_per_lst.py` |
+| R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED: "Agreed" | the exact 25 deg floor; approvals/tenmin_elevation_exact_20261219.csv |
+| R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS, answers 1-4: "Approved." / "Accepted." / "Remove." / "Remove" | approvals/tenmin_items_20261222.csv: 98 detections, each entry for one named detection and one named cause (step 12) |
+| AMEND-20261222-ELEVATION-CONVENTIONS-A4-A5-LOWER-LIMIT-23P5-AND-RECORD-OFF-REFUSES-AT-RISK-ROWS (refactor chat) | the band-key clamp [23.5, 25) deg in conform, window tie and complete-parent filter; its record is required by steps 6 and 7 |
+
+## Terms
+
+- **Switch tree, switch commit**: a clean, detached worktree at the v2 commit that contains this procedure and the four
+  allowance entries of step 0. Every command below runs in it.
+- **The nine**: 13h 14h 15h 16h 18h 19h 20h 21h 23h. **SFX**: `<LST>_B`, and `B` alone for 19h.
+- **CAT** = /fast/gh/main/phase3/sublst_catalogs; **TR** = /data07/gh/phase3/transients; **JOBS** =
+  /lustre/gh/main/exopipe_ops/refactor_20261012/perhour_backlog_20261215 (the feeder's directory).
+- **Quarantine Run**: Run_TENMIN_SWITCH_20261222, for the cells under /lustre/gh/main/phase3/sublst/_quarantine, for the
+  catalogs under /fast/gh/main/phase3/_quarantine.
+- **Night directory**: one appended night of one LST hour, TR/sublst_nights/<LST>_B/<YYYY-MM-DD>.
+
+Command prefix, written `X3` below. Run on lwacalim07, from the switch tree:
+
+    cd <switch tree> && EXOPIPE3_SITE=/lustre/gh/main/exopipe_ops/exopipe3_site.py PYTHONPATH=<switch tree> \
+      PYTHONDONTWRITEBYTECODE=1 NUMPY_MADVISE_HUGEPAGE=0 taskset -c $(bash /lustre/gh/main/exopipe_ops/node_free_cores.sh) \
+      /opt/devel/pipeline/envs/py38_orca_nkosogor/bin/python3 -m exopipe.phase3
+
+Long steps start detached (`setsid nohup ... < /dev/null > <log> 2>&1 &`) with their pid and log written to the ledger row.
+No command here takes `--set search_sublst.SIZE_RULE=...`: that key ended with 71a69f95, and the rule of each LST is
+`SIZE_RULE_BY_LST`. The drivers of 2026-12-17 still pass it and are not reusable as they are.
+
+## Steps and wall times
+
+Measured times name their source. "Not measured" means that no run of this step exists on production's data.
+
+| Step | What | Key | Wall time |
+|---|---|---|---|
+| 0 | Preconditions | - | minutes |
+| 1 | Drain the retry list on the old commit, then empty it | - | 45 jobs listed on 2026-12-22; depends on the feeder |
+| 2 | STOP file; wait for running items; look for legacy writers on every node | - | up to one item (longest pages step measured: 181.5 min) |
+| 3 | `promote-plan` | none (read-only) | about 160 min for two full reads (90 + 72 min, 6 readers); less with a carried plan |
+| 4 | `promote` | search:sublst:promote | not measured; the copies are about 183 GB, the re-read about 72 min |
+| 5 | All-nights rebuild of the nine, one at a time, each compared with its staged build | catalog:sublst:allnights | 31.4 h in total (13h 9.6, 14h 2.9, 15h 3.9, 16h 2.8, 18h 2.4, 19h 2.2, 20h 2.0, 21h 3.6, 23h 2.0; production records, 13h with 1-2 workers) |
+| 6 | Re-rate of the nine, every other row carried | catalog:sublst:omit-splice | not measured; the 24-LST base run took 12.2 min |
+| 7 | Regroup | catalog:sublst:regroup | not measured; an incremental grouping takes 1.6-1.7 min |
+| 8 | Builds of all 24 LSTs | catalog:sublst:rebuild | 2.9 h (2026-12-17) |
+| 9 | Table filter | catalog:sublst:tablefilter | 31 min for 23 LSTs (2026-12-17) |
+| 10 | Pages from the frozen catalogs, 24 LSTs | pages:sublst:replace | 14.4 h (2026-12-17/18) |
+| 11 | Night builds and views; pages of the appended nights | catalog:sublst:epoch, pages:sublst:epoch | 47 min + 81 min (23h 2026-12-08, 2026-12-22) |
+| 12 | Cumulative serve | not entered, see step 12 | not measured in v2; the old script took 5.4 h to 18.6 h |
+| 13 | Feeder restart | - | minutes |
+| 14 | Audit, first post-switch checks, closing commit | none (read-only) | one full read of the quarantine, about 90 min |
+
+The measured times of steps 2 to 11 add up to about 57 h; steps 4, 6 and 7 come on top. The heavy-stage lock (/fast/gh/main/phase3/
+sublst_heavy.lock) is held for each rebuild, so no two of them overlap and no night pass runs beside them.
+
+### Step 0. Preconditions
+
+1. The refactor chat's go, given after Gregg's answers (2026-12-22, above) and after the staged counts.
+2. All nine staged builds are finished, on the switch commit's catalog code. Every served detection they lose is one of
+   the approved ones. A loss outside the approvals stops the switch and goes to the refactor chat.
+3. The allowance entries `search:sublst:promote`, `catalog:sublst:allnights`, `catalog:sublst:omit-splice` and
+   `catalog:sublst:regroup` are in `paths.PRODUCTION_WRITES_ALLOWED` (config/shared.py). Each enters by its own commit, which
+   cites its sandbox run. On 2026-12-22 none of the four is entered.
+4. The deep refusal record is still the one the base table was rated on: 842 files, digest 80e60c2f... (equal at
+   2026-12-22T15:58Z). Another digest means that the carried rows and the re-rated rows would rest on different deep
+   catalogs. The re-rate refuses then, and the refactor chat decides.
+5. No night of the nine was appended to the grouping except 23h 2026-12-08 and 2026-12-10. List the night directories of the
+   present record, TR/grouping_sublst/_records/catalog/Run_SLSTB.group.json (`meta.input_nights`; 31 on 2026-12-22).
+6. Space: 1 TB free on /data07 after 183 GB of copies (2.6 TB free on 2026-12-22); on /fast about 38 GB for the catalogs plus
+   41 GB of page staging (252 GB free); the moves on Lustre need none. MemAvailable at least 150 GiB before step 12.
+7. A ledger row states why, the outcome, "complete when" (step 14), the consequence and the code that changes.
+
+### Step 1. Drain the retry list on the old commit
+
+The feeder tries each job of JOBS/retry_list.txt once per code commit. Those jobs carry the stored
+`--set search_sublst.SIZE_RULE=production`, which refuses at the switch commit. So:
+
+1. leave the running feeder on its present commit until every listed job has ended;
+2. then comment out every line of retry_list.txt.
+
+What still has to run after the switch is submitted as a new job, never as a retry. Do not move the feeder to a commit at or
+after 71a69f95 before the promotion: the appends of the nine LSTs would refuse there (`epoch.size_rule_of_the_base`).
+
+Content test: `grep -vc '^#' retry_list.txt` prints 0, and each job formerly listed has an ended item record.
+
+### Step 2. Pause the per-hour chain
+
+1. `touch JOBS/STOP`. The feeder reads it every 300 s and submits nothing more; items already running go on.
+2. Wait until every per-hour item has ended (`X3 run status`; the item records under /lustre/gh/main/exopipe_ops/jobs).
+3. On every calim node look for a legacy writer of the cells (`search_sublst.SWITCH_LEGACY_WRITERS`: sublst_run_lst.sh,
+   sublst_run_lst_nocat.sh, sublst_search_pass.sh, sublst_catalogs.sh, sublst_publish_lst.sh, sublst_resume_from_*.sh,
+   sublst_rebuild_*.sh), by `ps -eo pid,user,args`. The promotion looks on its own node only. The hazard is
+   exopipe_ops staged_20261011_frozen_code/sublst_run_lst.sh line 48: its clean-start test passes while a cell is between its
+   quarantine and its promotion.
+
+Nights that arrive during the pause run afterwards. The STOP file stays in place until step 13.
+
+### Step 3. The promotion's plan (read-only)
+
+    X3 search --tier sublst --stages promote-plan --out <scratch plan dir> [--promote-plan <earlier plan dir>]
+
+It runs every check of the promotion, takes the census of all links into the 324 cells and into the nine catalog directories,
+and writes the md5 of every file to be moved. `--promote-plan` carries the md5 of each file whose inode, size and times have
+not changed since an earlier plan. The checks are listed in the docstring of lib/search/sublst_switch.py. On 2026-12-22 the
+research search was complete: 324 cells, 0 input windows unaccounted for, 0 changed inputs. In 23h, 36 cells have windows
+added after the search, all of 2026-12-08.
+
+Content test: class `switch_promotion_plan` on plan.json, run by the stage itself.
+
+### Step 4 (P). The promotion
+
+    X3 search --tier sublst --stages promote --promote-plan <plan dir> --out /lustre/gh/main/phase3/sublst
+
+Six parts, each resumable; the same command run again leaves finished parts as they are:
+
+- A. The 23h night directories of 2026-12-08, 12-09 and 12-10 are made self-contained: each link into a production cell
+  becomes a copy, and later links to the same file become hard links to that copy.
+- B. 23h 2026-12-09 is renamed to TR/sublst_nights/_superseded/23h_B/2026-12-09.Run_TENMIN_SWITCH_20261222. It is not in the
+  present grouping, and the night is searched again in step 13.
+- C. The catalog generation of the nine (catalog_, collect_ and state_<SFX>; 19h: catalog_B, collect_B, state_B) is renamed
+  into the quarantine on /fast.
+- D. For each cell: the production cell is renamed into the quarantine, every link into it is re-pointed there, and the
+  re-searched cell is renamed into its place.
+- E. The search records follow their cells: the production records of the 324 units go to the quarantine, and the
+  re-search's are copied in with their times.
+- F. The second census: no link of the older generation resolves into a new cell. Then every promoted file is read again and
+  compared with its md5.
+
+Content test: class `switch_promotion` on the quarantine Run's promotion.json, run by the stage itself. Nothing is deleted.
+
+What the promotion takes out of 23h: December windows exist in four production cells only, 82 MHz I and V (17 image rows
+each, nights 2026-12-08 to 12-12) and Blue I and V (10 each, 12-08, 12-10, 12-11). The windows of 12-08 and 12-10 remain in
+their night directories. The other nights are searched again in step 13.
+
+From here on production has no all-nights catalog of the nine until step 5 ends for each. The served pages do not change.
+
+### Step 5. The all-nights rebuild of the nine
+
+For each LST, one at a time, with the worker settings of the staged builds:
+
+    X3 catalog --tier sublst --lsts <LST> --cores none \
+       --stages preflight,merge,tier-rules,tie-pulsars,conform,fitpos,select,tie,veto \
+       --set catalog_sublst.PERTIE_SHARDS=3 --set catalog_sublst.PERTIE_WORKERS=3 --set 'catalog_fitpos.NPROC[sublst]=3' \
+       --set "runner.ENV_DEFAULTS={'NUMPY_MADVISE_HUGEPAGE': '0', 'P3S3_MERGE_COPY_WORKERS': '3'}"
+
+The key writes a catalog directory only from absent, or resumes one that it wrote itself.
+
+Content test, right after the veto and BEFORE step 8 writes anything else there: class `staged_rebuild`,
+
+    validate.run('staged_rebuild', 'CAT/catalog_<SFX>', staged='<staged root>/catalog_<SFX>')
+
+It requires the same files and links on both sides. Every file must be equal byte for byte, except for these columns and keys:
+
+| File | May differ | Why |
+|---|---|---|
+| merge_provenance.csv | attempt_dir, merged_utc | path; time |
+| refusals_provenance.csv | source_attempts | path |
+| fit_positions_record.csv | frame, cutout | paths |
+| pertie/pertie_frame_fits.csv | image | path (a scratch directory with a random suffix) |
+| fit_positions_summary.json | catalogue, out, seconds | paths; time |
+| links iresid, vresid, sigstack, v110_products, parent_catalogs | the directory part of the target | path |
+
+Paths are compared by their last name. Not compared: catalogs.log, leakveto.err, pertie/pertie.log, `_records/`, `_side/`.
+Use the staged builds' worker settings, because the row order of the pertie/ tables may depend on the number of shards (not
+measured). A difference stops the switch and goes to the refactor chat with the first differing file. Do not re-run to make
+it go away.
+
+### Step 6. The re-rate
+
+The deep omission is decided again for the nine only, on their rebuilt catalogs. The rows of the other 15 LSTs and the
+verdicts of all appended nights are carried byte for byte:
+
+    X3 catalog --tier sublst --stages omit --omit-splice --lsts 13h,14h,15h,16h,18h,19h,20h,21h,23h \
+       --omit-lst-dir 13h=CAT/catalog_13h_B ... --omit-lst-dir 19h=CAT/catalog_B ... --omit-lst-dir 23h=CAT/catalog_23h_B
+
+Output: TR/deep_omission_sublst_B_switch/deep_omission.csv with its coverage record, dropped rows, summary and
+deep_omission_splice.json. It refuses when an LST's rebuild is unfinished, when its conform, pulsar-tie or window-tie unit has
+no clamp record, when the refusal record's digest changed (step 0.4), or over a finished splice.
+
+Content test: `deep_omission.splice_check` on deep_omission_splice.json, the stage's own last gate. Carried rows equal the
+base table's and the parent's appended rows; the re-rated blocks are exactly the nine.
+
+Two tables are in use by design. Tier rule 3 of step 5 reads the pinned table of 2026-11-25
+(`catalog_sublst.TIER_RULE3_KEEP_TABLE`, TR/deep_omission/deep_omission_20261125T045442Z.csv). The grouping drops the OMIT
+cells of the re-rated table.
+
+### Step 7. The regroup
+
+    X3 catalog --tier sublst --stages group --group-mode regroup \
+       --group-omission TR/deep_omission_sublst_B_switch/deep_omission.csv \
+       --group-lst-dir <LST>=CAT/catalog_<SFX>     (all 24 LSTs) \
+       --group-night-dir <LST>=<night directory>   (the present record's list exactly, in its order)
+
+The night arguments are printed from the present record, never typed:
+
+    python3 -c "import json; r = json.load(open('TR/grouping_sublst/_records/catalog/Run_SLSTB.group.json')); \
+      print(' '.join(f'--group-night-dir {L}={D}' for L, D in r['meta']['input_nights']))"
+
+Content test: the classes `grouping_table`, `grouping_state` and `stokes_link`, run by the stage, and the six checks of
+`grouping_stage.regroup_key_refusal`. The replaced record is kept in _records/catalog/replaced/. The new record's
+`meta.omission.sha256` must equal the sha256 of the splice table. The per-hour chain takes its table from that record, so
+nothing else has to be pointed at the new table.
+
+After this step every night index is out of date (`index_superseded`). No night's page or serve step can place anything until
+step 11.
+
+### Step 8. Builds of all 24 LSTs
+
+For each LST, one at a time: `X3 catalog --tier sublst --lsts <LST> --stages build,buildv --cores none`.
+
+All 24 are needed, not only the nine: every builder_frozen.json names the decision table it was built on, and the per-hour
+gate (I-G8) requires one table for all hours.
+
+Content test: the stage's own classes; then, for each LST and build, builder_frozen.json names the splice table's sha256. For
+the 15 LSTs not re-searched, compare the files before and after with
+/fast/gh/claude_tmp/catcheck_20261217/rebuild_content_test.py: only builder_frozen.json, grouping_table.json, the rejected
+record, logs and records may change. An LST where the regroup changed an identity will differ there. Report it with the identities;
+it is a finding, not an error of the step.
+
+### Step 9. The table filter
+
+For each LST: `X3 catalog --tier sublst --lsts <LST> --stages tablefilter --cores none`. A table_filter.csv from an earlier
+run in one of the 15 kept directories is replaced; the driver of 2026-12-17 refuses there.
+
+Content test: /fast/gh/claude_tmp/catcheck_20261217/tf_content_test.py prints "TABLE-FILTER PASS: N rows for N
+master_catalog.csv rows" for each LST, and complete_parent's log ends with its "COMPLETE-PARENT-CLAMP done" line.
+
+### Step 10. Pages from the frozen catalogs
+
+For each LST, one at a time:
+
+    X3 pages --tier sublst --lsts <LST> --sublst-catalog-frozen \
+       --set "pages.SUBLST_PAGE_SHARDS={'I_sb': 3, 'V_sb': 1, 'I_wb': 1, 'V_wb': 1}"
+
+Content test: /fast/gh/claude_tmp/tenmin_replace_20261217/replace_check.py prints "<LST> REPLACE-CONTENT PASS". After it, that
+LST's staging under /fast/gh/main/phase3/sublst_pages/Run_SLST<hh>B (about 41 GB) may be cleared.
+
+This step must end before step 11 begins. The frozen version holds no appended night, so between the two the per-hour page
+runs lack the appended nights' detections. The cumulative that viewers see (Run_SLSTB) does not change until step 12.
+
+### Step 11. The appended nights
+
+    X3 catalog --tier sublst --incremental --resume --epochs 23h_2026-12-10
+    X3 pages --tier sublst --epochs newest
+
+The first command names one grouped night. It never searches or groups again (the resume point is `build`). It builds the owed
+night deltas of every hour and writes one index of views at the present grouping. The second places those views.
+
+Content test: the item's units end done or skipped-valid; hour_views.json names all 24 hours at the new grouping's sha1; the
+number of appended detections in the placed page runs equals the number the grouping holds for the 31 night directories.
+
+### Step 12. The cumulative serve
+
+Open on 2026-12-22: no key for this step is entered. PR #265 brings `serve:sublst:replace`, with guards on each write. It
+allows `--set search_sublst.SIZE_RULE` under the key, which must go now that the config key has ended.
+
+    X3 serve --tier sublst --dry-run
+    X3 serve --tier sublst
+
+The dry run lists every served detection and source that the new cumulative would lose, each with its reason and approval. The
+removals gate runs again before the pointer moves. An entry of tenmin_items_20261222.csv approves one named detection for one
+named cause, so a listed detection lost for another cause refuses, and so does any detection outside the approvals.
+
+Content test: the gate prints 0 unapproved losses. An approval whose detection is still served is reported; the refactor
+chat gets that list. Then the stages test, verify and hub of the serve step.
+
+### Step 13. Restart the feeder
+
+The refactor chat, 2026-12-22: "under the STOP file, after the promotion, restart feed_backlog_d.py on <switch tree>
+<switch commit> 4; remove 21h and 23h from hold_lsts.txt; remove STOP". The feeder running on 2026-12-22 is
+feed_backlog_e.py; restart the script that is current. In this order:
+
+1. End the old feeder by its exact pid (JOBS/feed.pid), after checking /proc/<pid>/comm and its command line.
+2. Check that retry_list.txt holds no active line (step 1).
+3. Start the feeder on the switch tree and commit with K = 4; it waits at the STOP file.
+4. Remove 21h and 23h from hold_lsts.txt.
+5. Submit 23h 2026-12-09, 12-11 and 12-12 as new jobs. The feeder takes a night with an earlier job as submitted, so it will
+   not do it: `X3 run submit --chain epoch --items 23h_2026-12-11 --nodes lwacalim07:1 --code <switch commit> --name
+   epoch_23h_2026-12-11`. Never search 23h 2026-12-08 or 12-10 again; they are grouped from their night directories.
+6. `rm JOBS/STOP`.
+
+Content test: the first new item ends done. Its search record names the envelope rule for one of the nine, and its grouping
+record's `meta.omission` table begins with the splice table's rows.
+
+### Step 14. Audit and close
+
+    X3 search --tier sublst --stages promote-audit --out <scratch audit dir>
+
+It reads every quarantined file again in the background and compares it with its md5 before the move (class
+`switch_promotion_audit`).
+
+The switch is complete when all of these hold, each quoted in the ledger:
+
+- the audit passes;
+- the nine `staged_rebuild` comparisons passed;
+- the splice check and the new grouping record name the same table sha256;
+- all 24 LSTs' frozen records name that table;
+- the serve gate printed 0 unapproved losses;
+- a random sample of the 98 approved detections is absent from Run_SLSTB, and the 15 other LSTs' served detections are
+  unchanged except for the losses the gate listed.
+
+Then one commit removes the applied Run_SLSTB entries from the approvals files. They name detections that are no longer
+served, and the gate refuses such entries at the next serve. The quarantine Run is kept; removing it later is a separate
+decision.
+
+## Interruption and return
+
+- Before step 4: remove the STOP file and restart the old feeder. Nothing has changed.
+- During step 4: run the same command again. A cell is always in one of three states (production, quarantined, promoted), and
+  any other combination refuses.
+- During steps 5 to 11: run the same command again; every stage resumes from its records. The served cumulative is untouched.
+- Going back after step 4 is not automated. The manifests (manifest_cells.csv, manifest_catalog.csv, manifest_links.csv,
+  manifest_records.csv, manifest_nights_aside.csv) hold every old and new path. A return needs the refactor chat's decision
+  and a reviewed script.
+- After step 12: `Run_SLSTB.versions` keeps the earlier cumulative version; the serve step's pointer can be set back to it.
+
+## Readers of the replaced cells
+
+These read search_B or the catalogs of the nine and see the new generation from step 4 or 5 on: the night pages
+(lib/pages/night.py), the removals gate (lib/serve/tenmin_removals.py: search rows and each cell's search floor), photometry
+(`TIER_TENMIN_SEARCH`, config/steps/photometry.py) and the per-hour search and catalog items. Photometry already made for a
+source that disappears stays on disk and is no longer linked. The legacy launcher (step 2) must not run again on these cells.
+
+## Decisions left to the refactor chat
+
+1. Whether to skip step 10. `pages --epochs newest` renders every view itself when the frozen builds changed, so step 11 alone
+   may place all 24 hours. That could save up to about 14 h and avoid the interval without appended nights. It has never been
+   run at that size.
+2. Whether step 13 may run before step 12. New nights then reach the per-hour pages while the cumulative is still the old one.
+   Per-hour serve steps end not-allowed today in any case.
+3. Whether 13h runs with more workers in step 5. That would save about 5 h (estimate), but the settings would then differ from
+   the staged build's.
