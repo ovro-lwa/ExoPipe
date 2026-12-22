@@ -504,11 +504,23 @@ def output_fingerprints(paths):
     return {os.path.abspath(p): rec.fingerprint(p) for p in paths if os.path.isfile(p)}
 
 
+def out_of_order(earlier, later):
+    """Why the record ``later`` cannot stand on the record ``earlier`` of a stage before it, else None: it started before
+    the earlier stage finished, so that stage ran again after it (a stage run again rewrites what the later one read; a
+    later stage refused for space before it was opened keeps its old done record, core/record.Run.unit). Times are the
+    records' UTC stamps to the second; equal is in order. A record without a stamp is not judged."""
+    end, start = (earlier or {}).get('finished') or '', (later or {}).get('started') or ''
+    if end and start and start < end:
+        return f'started {start}, before {earlier.get("unit") or "the earlier stage"} finished ({end})'
+    return None
+
+
 def check_from(out_root, unit_prefix, stages, first, recdir, in_place=(), ok_status=('done', 'no-input'), roots=None):
     """`--from stages[first]`: the record of the stage before must be done (or a recorded no-input of an optional stage) and
     its file outputs unchanged; each file rewritten IN PLACE is checked against the latest earlier stage that wrote it and,
     when it changed since, restored from that stage's copy (<recdir>/stage_<name>/) if the copy matches the record.
     Returns notes; refuses otherwise (DESIGN 11.5: a stage reads only what the previous stage's record lists).
+    The record of the stage before must also be newer than the records of the stages before it (out_of_order).
     roots: the directories the run's stages write their outputs in (default: out_root alone); a recorded output outside
     every one of them refuses. tier_snapshot on a production root passes its rechain_<NAME> and tie cache under
     catalog_snapshot.BATCH_DIR as well (review of PR 35, F1)."""
@@ -519,6 +531,11 @@ def check_from(out_root, unit_prefix, stages, first, recdir, in_place=(), ok_sta
         refuse(f'--from {stages[first]}: no record of the previous stage {prev} under {out_root}/_records/catalog/')
     if r.get('status') not in ok_status:
         refuse(f'--from {stages[first]}: the previous stage {prev} is {r.get("status")} ({r.get("reason")})')
+    for s in stages[:first - 1]:
+        why = out_of_order(stage_record(out_root, f'{unit_prefix}.{s}'), r)
+        if why:
+            refuse(f'--from {stages[first]}: the record of the previous stage {prev} {why}: that stage ran again since; run '
+                   f'--from {stages[first - 1]}')
     notes = []
     roots = tuple(os.path.abspath(d) + os.sep for d in (roots or (out_root,)))
 
@@ -1623,34 +1640,70 @@ def st_tier_rules(ctx, s, plan):
     s.keep_stage_copy()
 
 
+PERTIE_CLAMP_ENV = 'EXOPIPE3_PERTIE_FALLBACK_CLAMP'
+
+
+def pertie_clamp_runner():
+    """Path of the window tie's fallback-bin clamp runner (self-contained: production's sublst_pertie.py in place, its
+    fallback_key clamped; clv15 fix_ledger AMEND-20261222-ELEVATION-CONVENTIONS-A4)."""
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wraps', 'sublst_pertie_fallback_clamp.py')
+
+
+def pertie_clamp_env(c):
+    """{env: '<min_deg>,<floor_deg>'} the clamp runner reads (catalog_sublst.PERTIE_FALLBACK_CLAMP_MIN_DEG, ELEV_FLOOR_DEG)."""
+    return {PERTIE_CLAMP_ENV: f'{float(c.PERTIE_FALLBACK_CLAMP_MIN_DEG)!r},{float(c.ELEV_FLOOR_DEG)!r}'}
+
+
+def _pertie_clamp_done(ctx, res, what):
+    """The runner's 'PERTIE-CLAMP done' line of one window-tie call, or a refusal: without it the fallback-bin clamp is not
+    proven applied (AMEND-20261222-ELEVATION-CONVENTIONS-A4; the review of PR 302)."""
+    ln = last_line(res.tail, '^PERTIE-CLAMP done')
+    if not ln:
+        ctx.log.say(f'REFUSING: window tie {what}: no PERTIE-CLAMP done line')
+        refuse(f'S-G11 window tie {what}: the clamp runner ended with no PERTIE-CLAMP done line - the fallback-bin clamp is '
+               f'not proven applied (AMEND-20261222-ELEVATION-CONVENTIONS-A4)')
+    return ln
+
+
 def _pertie(ctx, s, plan, rows, near_pulsars, what):
     U, c = ctx.U, ctx.c
-    script = ctx.opsc('sublst_pertie.py')
+    script, wrap = ctx.opsc('sublst_pertie.py'), pertie_clamp_runner()
     common = ['--lst', ctx.lst, '--out', ctx.pt, '--stack-root', ctx.stack_root, '--parents', ctx.parents]
     rows_a = [x for r in rows for x in ('--rows', r)] + (['--near-pulsars'] if near_pulsars else [])
     scr = ['--scratch', os.path.join(ctx.scratch, 'sublst_pertie_scratch')] if ctx.scratch else []
     m_args = ['measure'] + common + ['--shards', str(c.PERTIE_SHARDS)] + rows_a + scr
     f_args = ['frames'] + common + ['--workers', str(c.PERTIE_WORKERS), '--shards', str(c.PERTIE_SHARDS)] + rows_a + scr
-    plan.append(f'window tie measure: {ctx.py["default"]} {script} ' + ' '.join(m_args) + f'   (cwd {U}) >> catalogs.log')
-    plan.append(f'window tie frames:  {ctx.py["flow"]} {script} ' + ' '.join(f_args))
+    # the fallback tables' bin key stays on the formula elevation they were derived with; a key-less formula elevation in
+    # [PERTIE_FALLBACK_CLAMP_MIN_DEG, ELEV_FLOOR_DEG) takes the lowest bin, below it the runner refuses (AMEND-20261222-
+    # ELEVATION-CONVENTIONS-A4: the exact floor admits rows whose formula elevation is under 25 deg)
+    cl = pertie_clamp_env(c)
+    plan.append(f'window tie measure: {ctx.py["default"]} {wrap} {script} ' + ' '.join(m_args)
+                + f'   (cwd {U}; {PERTIE_CLAMP_ENV}={cl[PERTIE_CLAMP_ENV]}) >> catalogs.log')
+    plan.append(f'window tie frames:  {ctx.py["flow"]} {wrap} {script} ' + ' '.join(f_args))
     if ctx.dry:
         return
-    s.code(script)
+    s.code(wrap, script)
     s.inp(*[os.path.join(U, r) for r in rows])
     ctx.log.say(f'window tie ({what})')
     # production runs `python -u` (unbuffered); legacy.run takes no interpreter options - output order in the log is the same
-    res = call(ctx, s, script, m_args, 'default', env=ctx.env(), log=ctx.log.path, cwd=U)
+    res = call(ctx, s, wrap, [script] + m_args, 'default', env=ctx.env(**cl), log=ctx.log.path, cwd=U)
     need_ok(res, f'S-G11 window tie measure ({what})', r'REFUS|MEASURED|Error',
             say=lambda: ctx.log.say(f'REFUSING: window tie ({what}) failed - see catalogs.log'))
     ml = last_line(res.tail, 'MEASURED')
     ctx.log.say(ml[21:] if len(ml) > 21 else ml)
-    res = call(ctx, s, script, f_args, 'flow', env=ctx.env(), log=ctx.log.path, cwd=U)
+    clamped = [_pertie_clamp_done(ctx, res, f'measure ({what})')]
+    res = call(ctx, s, wrap, [script] + f_args, 'flow', env=ctx.env(**cl), log=ctx.log.path, cwd=U)
     need_ok(res, f'S-G11 few-frame stage ({what})', r'REFUS|FRAMES-DONE|Error',
             say=lambda: ctx.log.say(f'REFUSING: few-frame stage ({what}) failed - see catalogs.log'))
     fl = last_line(res.tail, 'FRAMES-DONE')
     ctx.log.say(fl[21:] if len(fl) > 21 else fl)
+    clamped.append(_pertie_clamp_done(ctx, res, f'frames ({what})'))
     s.u.note(ml)
     s.u.note(fl)
+    for ln in clamped:
+        ctx.log.say(ln)
+        s.u.note(ln)
+    s.u.meta['pertie_clamp'] = clamped                     # the clamp's counts, measure and frames (AMEND-...-A4)
     s.out(os.path.join(ctx.pt, 'pertie_detections.csv'), 'window_tie', selected_dir=U, near_pulsars=near_pulsars)
 
 
@@ -1660,6 +1713,25 @@ def st_tie_pulsars(ctx, s, plan):
 
 def st_tie(ctx, s, plan):
     _pertie(ctx, s, plan, [f'selected_{k}.csv' for k in SPLIT_KEYS], False, '2 of 2: every selected detection')
+
+
+def table_key_clamp_env(c):
+    """{env: '<min_deg>,<floor_deg>'} the conformance runner's band-key clamp reads (P6 of wraps/conform_noise.py; clv15
+    fix_ledger AMEND-20261222-ELEVATION-CONVENTIONS-A5): the same config value as the window tie's clamp (A4)."""
+    from exopipe.phase3.lib.catalog.wraps import conform_noise as CN
+    return {CN.CLAMP_ENV: pertie_clamp_env(c)[PERTIE_CLAMP_ENV]}
+
+
+def record_off_at_risk(master_csv, tables_file, prefix, bands, lat_deg):
+    """The rows the band-key clamp would key (AMEND-20261222-ELEVATION-CONVENTIONS-A5; the review of PR 302, decision 2),
+    counted where the module runs without it (the noise record off): lib/calibrate/cuts.band_key_at_risk on
+    ``master_csv`` and the tables file's keys. Returns (count, up to 5 examples)."""
+    from exopipe.phase3.lib.calibrate import cuts as CU
+    with open(master_csv, newline='') as f:
+        rows = list(csv.DictReader(f))
+    with open(tables_file) as f:
+        keys = set(json.load(f)['tables'])
+    return CU.band_key_at_risk(rows, keys, prefix, bands, lat_deg)
 
 
 def conform_noise_runner():
@@ -1724,12 +1796,23 @@ def st_conform(ctx, s, plan):
         frozen, evid, rec_on = conform_noise_record(ctx.frozen_from), conform_pulsar_evidence(ctx.frozen_from), False
         plan.append(f'conform: the table\'s noise is FROZEN, read from {frozen}, and the pulsar step reads the other nights\' '
                     f'detections near pulsars from {evid} (the module in place through '
-                    f'{os.path.basename(conform_noise_runner())}, five patched lines, mode frozen; module versions accepted: '
+                    f'{os.path.basename(conform_noise_runner())}, six patched lines, mode frozen; module versions accepted: '
                     f'catalog_conform.NOISE_MODULE_SHA1); a missing record = refusal')
     if rec_on:
         plan.append(f'conform: the table\'s noise and the detections near pulsars are recorded where they are computed '
                     f'({conform_noise_record(U)}, {conform_pulsar_evidence(U)}; the module in place through '
-                    f'{os.path.basename(conform_noise_runner())}, five patched lines, mode record)')
+                    f'{os.path.basename(conform_noise_runner())}, six patched lines, mode record)')
+    kc = table_key_clamp_env(c)                             # the runner's modes: the table's elevation band key clamped (A5)
+    if frozen or rec_on:
+        plan.append(f'conform: the bright-parent table\'s elevation band key stays on the formula; a formula elevation in '
+                    f'[{float(c.PERTIE_FALLBACK_CLAMP_MIN_DEG):g}, {float(c.ELEV_FLOOR_DEG):g}) deg takes the lowest band, '
+                    f'below it the runner refuses ({" ".join(f"{k}={v}" for k, v in kc.items())}; AMEND-20261222-ELEVATION-'
+                    f'CONVENTIONS-A5)')
+    else:
+        plan.append('conform: the noise record off (a ruled key: never on a production root; a stand-in module): the module '
+                    'directly, no band-key clamp (AMEND-20261222-ELEVATION-CONVENTIONS-A5 is the runner\'s); refused before '
+                    'it runs when a row of master_catalog.csv has a formula elevation below the tables\' lowest edge with '
+                    'that band\'s table installed (record_off_at_risk)')
     ci = os.path.join(ctx.pt, CI.DIR)
     plan.append(f'conform: record {ci} (pertie_detections.csv, pertie_frames.csv, {CI.SUMS}); P3_TENMIN_PERTIE={ci}/'
                 f'pertie_detections.csv {" ".join(f"{k}={v}" for k, v in env_x.items())} {ctx.py["default"]} {script} {U}   >> '
@@ -1764,6 +1847,8 @@ def st_conform(ctx, s, plan):
     s.code(script, ctx.opsc('gate_inputs.py'))
     s.inp(f'{U}/master_catalog.csv', ctx.tables, ctx.roots_csv, os.path.join(ci, 'pertie_detections.csv'))
     env_x['P3_TENMIN_PERTIE'] = os.path.join(ci, 'pertie_detections.csv')   # every mode reads the recorded copy
+    if frozen or rec_on:
+        env_x.update(kc)
     if frozen:                                              # PER-HOUR night pass: the statistic of the LST-wide pass
         if not os.path.isfile(frozen):
             refuse(f'S-G13: no table-noise record {frozen}: the LST-wide conformance of {ctx.frozen_from} writes it (`exopipe3 '
@@ -1792,9 +1877,33 @@ def st_conform(ctx, s, plan):
                    env=ctx.env(**env_x, EXOPIPE3_CONFORM_NOISE_MODE='record', EXOPIPE3_CONFORM_NOISE_RECORD=rec,
                                EXOPIPE3_CONFORM_NOISE_EVIDENCE=evr),
                    log=ctx.log.path, cwd=U)
-    else:
+    else:                                                   # the noise record off: a stand-in module (the key is ruled)
+        risk = 'no elevation bands (catalog_conform.TABLE_ELEV off): no band key'
+        if shared('catalog_conform', 'TABLE_ELEV', 'sublst'):   # without the clamp: refused while a row needs it (A5)
+            n, ex = record_off_at_risk(f'{U}/master_catalog.csv', ctx.tables, shared('catalog_conform', 'TABLE_PREFIX', 'sublst'),
+                                       shared('catalog_conform', 'TABLE_ELEV_BANDS'), shared('catalog', 'SITE_LAT_DEG', 'conform'))
+            if n:
+                ctx.log.say(f'REFUSING: the noise record off, {n} row(s) need the band-key clamp')
+                refuse(f'S-G13: the noise record off runs the module without the band-key clamp, and {n} row(s) of '
+                       f'master_catalog.csv have a formula elevation below the tables\' lowest edge while that band\'s '
+                       f'table is installed (e.g. {"; ".join(ex)}): they would take the all-elevation table, removed with '
+                       f'an [all-elevation] note or kept with none (AMEND-20261222-ELEVATION-CONVENTIONS-A5; the noise '
+                       f'record on runs the clamp)')
+            risk = ('0 row(s) need it (formula elevation below the tables\' lowest edge with that band\'s table installed: '
+                    'record_off_at_risk)')
         res = call(ctx, s, script, [U], env=ctx.env(**env_x), log=ctx.log.path, cwd=U)
     need_ok(res, 'S-G13 conformance (p3s2_conform.py)', r'REFUS', say=lambda: ctx.log.say('CONFORM REFUSED - stopping'))
+    if frozen or rec_on:                                    # the runner's modes: its band-key clamp line or a refusal
+        kd = last_line(res.tail, r'^CONFORM-KEY-CLAMP done')
+        if not kd or 'no band-key clamp' in kd:
+            refuse(f'S-G13: the conformance runner gave no band-key clamp line ({kd or "none"}): the table\'s elevation band '
+                   f'key was not clamped (AMEND-20261222-ELEVATION-CONVENTIONS-A5)')
+    else:
+        kd = (f'CONFORM-KEY-CLAMP off: the noise record off, the module run directly (no band-key clamp; {risk}; '
+              f'TABLE-NOTES refuses an [all-elevation] note)')
+    ctx.log.say(kd)
+    s.u.note(kd)
+    s.u.meta['table_key_clamp'] = kd
     ok, line = CI.check(ctx.pt, ctx.log.path)               # its logged read line names the copy, with the copy's sha256
     s.u.check('S-G13.conform-inputs', ok, detail=line, cls='csv_table', path=os.path.join(ci, CI.SUMS))
     if not ok:
@@ -3020,16 +3129,19 @@ def st_test(ctx, s, plan):
     t_args = ['test', U, '--pixels', str(c.PERTIE_TEST_PIXELS), '--lightcurves', str(c.PERTIE_TEST_LIGHTCURVES)]
     a_args = ['test', str(c.ASTROM_FRAME_TEST_SCREENS)]
     pd = os.path.join(ctx.pt, 'pertie_detections.csv')
-    plan.append(f'PERTIE-TEST: P3_TENMIN_PERTIE={pd} P3S2_ROOTS_CSV={ctx.roots_csv} {ctx.py["flow"]} {pert} ' + ' '.join(t_args))
+    wrap = pertie_clamp_runner()            # T2 re-derives the fallback key: the same clamp as measure (AMEND-...-A4)
+    plan.append(f'PERTIE-TEST: P3_TENMIN_PERTIE={pd} P3S2_ROOTS_CSV={ctx.roots_csv} {ctx.py["flow"]} {wrap} {pert} '
+                + ' '.join(t_args))
     plan.append(f'ASTROM-FRAME-TEST: {ctx.py["default"]} {af} ' + ' '.join(a_args))
     both = {'veto', 'noveto'} <= set(ctx.builds)       # one build: no per-detection record to copy (st_record)
     plan.append(f'copy the small products to {ctx.cmp_catalog}; pertie_detections.csv byte-identical there (S-G22)'
                 + ('' if both else '; no per-detection record (one build, --sublst-builds)'))
     if ctx.dry:
         return
-    s.code(pert, af)
+    s.code(wrap, pert, af)
     s.inp(pd)
-    res = call(ctx, s, pert, t_args, 'flow', env=ctx.chain_env(P3_TENMIN_PERTIE=pd, P3S2_ROOTS_CSV=ctx.roots_csv),
+    res = call(ctx, s, wrap, [pert] + t_args, 'flow',
+               env=ctx.chain_env(P3_TENMIN_PERTIE=pd, P3S2_ROOTS_CSV=ctx.roots_csv, **pertie_clamp_env(c)),
                log=ctx.chain_log, cwd=U)
     line = last_line(res.tail, r'^PERTIE-TEST')
     s.u.check('S-G21.PERTIE-TEST', res.ok, value=res.rc, detail=line, cls='window_tie', path=pd)

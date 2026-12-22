@@ -3219,6 +3219,7 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                             vetoed_v.append(c)                         # WAVE2 B-02
                             _after_v.append(c)                         # counted by the row line when v110 keeps it
                             continue                                   # WAVE2 B-02
+                        c['_b02_key'] = _RR.deep_table_key(c['_b02_el'], _elw[0], epoch=_eep, function=_efn)   # WAVE2 B-02: what chooses the band
                     _jth = None                                        # WAVE2 B-02: the Jupiter track - on any co-added night's
                     if _jtrack:                                        # WAVE2 B-02: Jupiter, at the catalogue's position (the
                         _sk = wcs.pixel_to_world(xx, yy)               # WAVE2 B-02: pixel's, as the conformance and the vetoes
@@ -3342,6 +3343,7 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                         gled_rows.append(_gled_row(lst, scope, 'I', d_, c, 1, reason='elevation', pass_ms=1))   # WAVE2 B-02
                         _after.append(c)                               # counted by the row line (production's order)
                         continue                                       # WAVE2 B-02
+                    c['_b02_key'] = _RR.deep_table_key(c['_b02_el'], _elw[0], epoch=_eep, function=_efn)   # WAVE2 B-02: what chooses the band
                 _jth = (_RR.jupiter_track_hit(round(float(_sky.ra.deg), 5), round(float(_sky.dec.deg), 5), scope, _jtrack)   # WAVE2 B-02:
                         if _jtrack else None)                          # WAVE2 B-02: the track, at the catalogue row's position (the pixel's, 5 decimals)
                 if _jth:                                               # WAVE2 B-02
@@ -3368,6 +3370,7 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                     if _b02:                                           # WAVE2 B-02 (step 3b, decision (3)): the inputs the table was
                         _tc, _tn = _table_and_inputs([c], 'I', scope, _pa, _b02_tnoise('I', d_), float(_fhI[d_]['BMAJ']),   # WAVE2 B-02:
                                                      [c['_b02_pos'][0]], [c['_b02_pos'][1]], elev=[c['_b02_el']],   # WAVE2 B-02: derived
+                                                     band_elev=[c['_b02_key']],   # WAVE2 B-02: the band (deep_table_key)
                                                      phase_centre=(float(hdr0['CRVAL1']) % 360.0, float(hdr0['CRVAL2'])))   # WAVE2 B-02:
                         _b02_psr('I', d_, [c], _tc, _tn)               # WAVE2 B-02: with - the cell's noise, the frame's beam, the
                         _str_in = (_b02_tnoise('I', d_), float(_fhI[d_]['BMAJ']), True)   # WAVE2 B-02: catalogue position, its frame-mid
@@ -3466,6 +3469,7 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                 _tcv, _tnv = _table_and_inputs(finals, 'V', scope, _pa_v, _b02_tnoise('V', d), float(_fhV[d]['BMAJ']),   # WAVE2 B-02: derivation
                                                [c['_b02_pos'][0] for c in finals], [c['_b02_pos'][1] for c in finals],   # WAVE2 B-02:
                                                elev=[c['_b02_el'] for c in finals],   # WAVE2 B-02: inputs (the cell's noise, not the
+                                               band_elev=[c['_b02_key'] for c in finals],   # WAVE2 B-02: the band (deep_table_key)
                                                phase_centre=(float(hdr0['CRVAL1']) % 360.0, float(hdr0['CRVAL2'])))   # WAVE2 B-02:
                 _b02_psr('V', d, finals, _tcv, _tnv)                   # WAVE2 B-02: median over this epoch's finals)
                 _str_in = (_b02_tnoise('V', d), float(_fhV[d]['BMAJ']), True)   # WAVE2 B-02: recorded with them, applied (above STR_COLS)

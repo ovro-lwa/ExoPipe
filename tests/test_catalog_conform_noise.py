@@ -61,15 +61,46 @@ for _r in raw:
     try: _RMS.setdefault((_r['lst'], _r['band'], _r['stokes']), []).append(abs(f(_r['peak_jy'])) / abs(f(_r['global_snr'])))
     except Exception: pass
 _RMS = {k: float(np.nanmedian(v)) for k, v in _RMS.items()}
+# the table step, its three calls as production has them (the 10-minute one patched by P6; the stand-in's own elevation
+# column 'el' in place of the formula), through the stand-in parent_curve_table beside this file
+import collections, math, types
+import pct_standin as _PCT
+_G = types.SimpleNamespace(target_beam=lambda lst, band, date, stokes: 0.5, parents=lambda lst, band: np.zeros((0, 3)),
+                           phase_centre=lambda lst, band: (0.0, 0.0), deep_target_beam=lambda lst, band, date, stokes: 0.5)
+_TENMIN = os.environ.get('P3_CADENCE', 'deep') == '10min'
+_TGT = os.environ.get('P3_GATE_TARGET_BEAM', '1') != '0'
+_grp = collections.defaultdict(list)
+for _i, _r in enumerate(raw):
+    _grp[(_r['lst'], _r['band'], _r['stokes'], _r['date'])].append(_i)
+_SEEN, _TROWS = {}, {}
+for _gk, _idx in _grp.items():
+    _l, _b, _s = _gk[:3]
+    _sp = _s
+    _ra = np.array([f(raw[i].get('ra')) for i in _idx]); _de = np.array([f(raw[i].get('dec')) for i in _idx])
+    if _TENMIN:
+        _el = None
+        if os.environ.get('P3_TABLE_ELEV') == '1' and 'T' in str(_gk[3]):
+            _el = np.array([f(raw[i].get('el')) for i in _idx])
+        _c, _n = _PCT.removals(_s, _b, _G.parents(_l, _b), _RMS.get((_l, _b, _sp), 0.0), _G.target_beam(_l, _b, _gk[3], _sp), _ra, _de, elev=_el,
+                               phase_centre=_G.phase_centre(_l, _b))
+    elif _TGT:
+        _c, _n = _PCT.removals(_s, _b, _G.parents(_l, _b), 0.0, _G.deep_target_beam(_l, _b, _gk[3][:10], _sp), _ra, _de,
+                               elev=None, phase_centre=_G.phase_centre(_l, _b))
+    else:
+        _c, _n = _PCT.removals(_s, _b, _G.parents(_l, _b), 0.0, 0.5, _ra, _de, phase_centre=_G.phase_centre(_l, _b))
+    _SEEN[_gk[:3]] = _PCT.LAST_NOISE
+    for i, x, nn in zip(_idx, _c, _n): _TROWS[i] = (bool(x), nn)
+with open(f'{U}/table.csv', 'w') as _o:
+    for i in sorted(_TROWS):
+        _o.write(f"{raw[i].get('cand_id') or i}|{int(_TROWS[i][0])}|{_TROWS[i][1]}\\n")
 with open(f'{U}/used.csv', 'w') as _o:
     for _r in raw:
-        _a = _RMS.get((_r['lst'], _r['band'], _r['stokes']), 0.0)
+        _a = _SEEN.get((_r['lst'], _r['band'], _r['stokes']), 0.0)
         _b = _RMS.get((_r['lst'], _r['band'], 'V'), 0.0)
         _c = _RMS.get((_r['lst'], '99MHz', _r['stokes']), 0.0)
         _o.write(f"{_r['lst']},{_r['band']},{_r['stokes']},{_r['date']},{_a!r},{_b!r},{_c!r}\\n")
 # the pulsar step, its lines as production has them where the patches touch (the loop over the pulsars the table notes name,
 # the rows near a pulsar, the group of 2+ with each row's position error, the verdicts applied after the loop)
-import collections, math, types
 _TABLE_CUT = {_i: (_r.get('cut') == '1', _r.get('note') or '') for _i, _r in enumerate(raw) if _r.get('note')}
 _DAY = {(_r['stokes'], _r['lst'], _r['band'], _r['date']): (_r.get('day') or '') for _r in raw}
 _EXCL = set(filter(None, os.environ.get('STANDIN_EXCLUDED', '').split(';')))
@@ -114,6 +145,50 @@ print(f'conform: stand-in pulsars {len(_psr_rows)}', flush=True)
 print('conform: stand-in done', flush=True)
 '''
 
+# a stand-in for exopipe/phase3/parent_curve_table.py: tables() from STANDIN_TABLES (installed keys, ';'-separated), and
+# removals() whose band split is production's own text (the outer block, verbatim); its per-band call marks every row
+# removed with a note naming the elevation and metric it received (the pulsar test's input)
+PCT_STANDIN = '''import os
+import numpy as np
+ELEV_BANDS = [tuple(float(x) for x in b.split('-')) for b in os.environ.get('P3_TABLE_ELEV_BANDS', '25-35,35-50,50-90').split(',')]
+DEEP_V_FAINT_S = 20.0
+LAST_NOISE = None
+def tables():
+    return {k: {'table': [[0.0, 1e9, 1.0]], 'metric': 'image-pixel'} for k in os.environ.get('STANDIN_TABLES', '').split(';') if k}
+def table_for(stokes, band):
+    return [(0.0, 1e9, 1.0)]
+def table_metric(key):
+    return (tables().get(key) or {}).get('metric', 'sky')
+def removals(stokes, band, parents_radec_flux, frame_rms_jy, beam_deg, ra, dec, elev=None, _tab=None, phase_centre=None,
+             _metric=None):
+    global LAST_NOISE
+    ra = np.atleast_1d(np.asarray(ra, float)); dec = np.atleast_1d(np.asarray(dec, float))
+    if _tab is None:
+        LAST_NOISE = frame_rms_jy
+    if _tab is None and elev is not None and os.environ.get('P3_TABLE_ELEV', '1') == '1':
+        elev = np.atleast_1d(np.asarray(elev, float))
+        cut = np.zeros(len(ra), bool); note = [''] * len(ra)
+        pre = os.environ.get('P3_TABLE_PREFIX') or os.environ.get('P3_CADENCE', 'deep')
+        base = table_for(stokes, band); base_metric = table_metric(f'{pre}_{stokes}_{band}')
+        lab = np.array(['all'] * len(ra), dtype=object)
+        for lo, hi in ELEV_BANDS:
+            lab[(elev >= lo) & (elev < hi)] = 'el%g-%g' % (lo, hi)
+        for L in sorted(set(lab)):
+            idx = np.where(lab == L)[0]
+            rec = tables().get(f'{pre}_{stokes}_{band}_{L}') if L != 'all' else None
+            tab = [tuple(t) for t in rec['table']] if rec else base
+            if rec and f'{pre}_{stokes}'.startswith('deep_V'):   # the 2026-09-28 deep V faint-parent drop, as table_for (2026-10-06)
+                tab = [t for t in tab if t[1] > DEEP_V_FAINT_S]
+            c_, n_ = removals(stokes, band, parents_radec_flux, frame_rms_jy, beam_deg, ra[idx], dec[idx], elev=elev[idx], _tab=tab,
+                              phase_centre=phase_centre, _metric=(rec.get('metric', 'sky') if rec else base_metric))
+            for j, cj, nj in zip(idx, c_, n_):
+                cut[j] = bool(cj); note[j] = (f'[{L if rec else "all-elevation"}] ' + nj) if nj else ''
+        return cut, note
+    els = [None] * len(ra) if elev is None else [float(x) for x in np.atleast_1d(elev)]
+    removals.n_nonfinite_parents = 0
+    return np.ones(len(ra), bool), [f'table: parent S=99 at 0.10 bw (image-pixel) < 1.00 (bin 0-1e9) elev {e!r} metric {_metric}' for e in els]
+'''
+
 ROWS = [   # lst, band, stokes, date, peak_jy, global_snr
     ('01h', '41MHz', 'I', '2025-01-01T00', '2.0', '10'), ('01h', '41MHz', 'I', '2025-01-02T00', '3.0', '10'),
     ('01h', '41MHz', 'I', '2025-01-03T01', '-8.0', '-20'), ('01h', '41MHz', 'V', '2025-01-01T00', '0.9', '9'),
@@ -150,13 +225,14 @@ def check(name, ok, detail=''):
         FAILS.append(name)
 
 
-def rundir(name, rows, src=STANDIN, tree='tree'):
-    """A run directory with rows.csv, and the stand-in module at <T>/<tree>/exopipe_ops/p3s2_conform.py."""
+def rundir(name, rows, src=STANDIN, tree='tree', pct=PCT_STANDIN, cols=None):
+    """A run directory with rows.csv, and the stand-in module at <T>/<tree>/exopipe_ops/p3s2_conform.py (the stand-in
+    parent_curve_table beside it)."""
     d = os.path.join(T, name)
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, 'rows.csv'), 'w', newline='') as f:
         if rows and isinstance(rows[0], dict):              # the pulsar step's rows, with the window-tie stand-in
-            w = csv.DictWriter(f, ECOLS)
+            w = csv.DictWriter(f, cols or ECOLS)
             w.writeheader()
             w.writerows(rows)
             with open(os.path.join(d, 'tie.csv'), 'w') as g:
@@ -169,6 +245,8 @@ def rundir(name, rows, src=STANDIN, tree='tree'):
     os.makedirs(os.path.dirname(m), exist_ok=True)
     with open(m, 'w') as f:
         f.write(src)
+    with open(os.path.join(os.path.dirname(m), 'pct_standin.py'), 'w') as f:
+        f.write(pct)
     return d, m
 
 
@@ -462,11 +540,12 @@ def test_patch():
             return what in str(e)
         return False
     line = CN.PATCHES[0][1]
-    names = ['P1-table-noise', 'P2-pulsar-loop', 'P3-pulsar-near', 'P4-pulsar-error', 'P5-pulsar-release']
-    check('patch: applies to the stand-in (five patches, the hook\'s calls in place of the lines)',
+    names = ['P1-table-noise', 'P2-pulsar-loop', 'P3-pulsar-near', 'P4-pulsar-error', 'P5-pulsar-release',
+             'P6-table-elev-key']
+    check('patch: applies to the stand-in (six patches, the hook\'s calls in place of the lines)',
           CN.patch(STANDIN)[1] == names and '__CONFORM_NOISE__.medians(_RMS, np)' in CN.patch(STANDIN)[0]
           and line not in CN.patch(STANDIN)[0] and all(CN.patch(STANDIN)[0].count(f'__CONFORM_NOISE__.{h}(') == 1
-                                                         for h in ('evidence', 'pulsars', 'near', 'sig', 'release')))
+                                                         for h in ('evidence', 'pulsars', 'near', 'sig', 'release', 'removals')))
     for nm, old, _new in CN.PATCHES[1:]:
         check(f'patch: a module without the {nm} text refuses', refuses(STANDIN.replace(old, old.replace(old.strip()[:6], old.strip()[:6].upper(), 1)),
                                                                       f'{nm}: its text occurs 0 times'))
@@ -511,8 +590,26 @@ def test_wiring():
           'frozen_records_refusal(ctx.frozen_from, ctx.unit, (frozen, evid))' in body
           and body.index('if not os.path.isfile(evid):') < body.index('frozen_records_refusal(')
           < body.index("EXOPIPE3_CONFORM_NOISE_MODE='frozen'"))
-    check('wiring: with the key off the module runs as before', "res = call(ctx, s, script, [U], env=ctx.env(**env_x), log=ctx.log.path, cwd=U)"
-          in body)
+    check('wiring: with the key off the module runs as before (the stand-in path: the runner refuses any other text)',
+          "res = call(ctx, s, script, [U], env=ctx.env(**env_x), log=ctx.log.path, cwd=U)" in body
+          and body.count('call(ctx, s, conform_noise_runner(), [script, U]') == 2 and "MODE='passthrough'" not in body)
+    def at(x):                                  # the position of a text, -1 when absent (a check fails; never a crash)
+        return body.find(x)
+    upd, run1, kdl = at("    if frozen or rec_on:\n        env_x.update(kc)\n"), at('call(ctx, s, conform_noise_runner()'), \
+        at("'no band-key clamp' in kd")
+    check('wiring: the runner\'s modes (record, frozen) pass the band-key clamp (catalog_sublst.PERTIE_FALLBACK_CLAMP_MIN_DEG, '
+          'the floor) and refuse without the runner\'s clamp line (AMEND-20261222-ELEVATION-CONVENTIONS-A5); the key off '
+          'notes the clamp absent',
+          at('kc = table_key_clamp_env(c)') >= 0 and 0 <= upd < run1
+          and at("last_line(res.tail, r'^CONFORM-KEY-CLAMP done')") >= 0 and 0 <= kdl < at('CI.check(ctx.pt, ctx.log.path)')
+          and at("'CONFORM-KEY-CLAMP off: the noise record off") >= 0)
+    check('wiring: the clamp line (or the key-off note) goes into the step\'s provenance: note and metadata table_key_clamp',
+          at("    s.u.note(kd)\n    s.u.meta['table_key_clamp'] = kd\n") > kdl >= 0)
+    direct = at("res = call(ctx, s, script, [U], env=ctx.env(**env_x), log=ctx.log.path, cwd=U)")
+    check('wiring: the key off refuses before the module runs when a row needs the band-key clamp (record_off_at_risk on '
+          'master_catalog.csv, the tables file, the prefix, the bands, the conformance\'s latitude; the review of PR 302)',
+          0 <= at("n, ex = record_off_at_risk(f'{U}/master_catalog.csv', ctx.tables,") < at('            if n:\n') < direct
+          and at("shared('catalog_conform', 'TABLE_ELEV_BANDS'), shared('catalog', 'SITE_LAT_DEG', 'conform'))") >= 0)
     from exopipe.phase3.lib.catalog import tier_sublst as TS
     check('wiring: the runner and the record name are the wrap\'s', TS.conform_noise_runner() == RUNNER
           and os.path.basename(TS.conform_noise_record('/x')) == CN.FILE

@@ -11,8 +11,9 @@ Conventions (catalog_conform): DEEP_ELEV_EPOCH 'mid-hour' (production: LST + 0.5
 mid-time, B02_DESIGN question 2); DEEP_ELEV_FUNCTION, the floor's elevation at 'frame-mid': 'exact-altaz' (astropy AltAz,
 core/astrometry.elevation_exact_deg; R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED) or 'formula' (the
 spherical formula at the apparent LST: attempts searched before it, and production). The elevation that keys the bright-source
-table's band stays on the formula at the same time (deep_band_elevation): the tables were derived with it. The inputs a rule
-reads are passed in; nothing here writes outside the caller's files.
+table's band stays on the formula at the same time (deep_band_elevation): the tables were derived with it. A row the exact floor
+keeps whose formula elevation is below the lowest band's edge takes the lowest band (deep_table_key). The inputs a rule reads
+are passed in; nothing here writes outside the caller's files.
 """
 import collections
 import csv
@@ -380,8 +381,47 @@ def deep_elevations(lst, ra, dec, frame_times, epoch=None, function=None):
 def deep_band_elevation(lst, ra, dec, epoch=None, frame_time=None):
     """The elevation that keys the bright-source table's band: the FORMULA at the floor's time (deep_elevation with
     function 'formula'), whatever DEEP_ELEV_FUNCTION is - the band tables were derived and recorded with it (the
-    exact-elevation design, 2026-12-19: the floor moves to the exact elevation, the band key does not)."""
+    exact-elevation design, 2026-12-19: the floor moves to the exact elevation, the band key does not). deep_table_key gives
+    the value the band is chosen with."""
     return deep_elevation(lst, ra, dec, epoch=epoch, frame_time=frame_time, function='formula')[0]
+
+
+class TableKeyRefused(RuntimeError):
+    """deep_table_key found a row the exact floor keeps that no band can judge."""
+
+
+def deep_table_key(band_el, floor_el, epoch=None, function=None):
+    """The elevation (deg) that CHOOSES the bright-source table's band of a detection, from its formula elevation ``band_el``
+    (deep_band_elevation) and its floor elevation ``floor_el`` (deep_elevation), scalars or arrays; ``epoch`` / ``function`` as
+    deep_elevation's. It is ``band_el``, but for one case (DECISION-20261222-DEEP-BRIGHT-SOURCE-TABLE-BAND-KEY-CLAMPED-LIKE-
+    TENMIN): under 'frame-mid' + 'exact-altaz' the floor and the key are two elevations of one instant, and a row the floor
+    keeps can have a formula elevation below the lowest band's lower edge. No band holds it, and parent_curve_table would judge
+    it by the all-elevation table, which has other radii. Such a row's key is the lowest band's lower edge when its formula
+    elevation is at least catalog_conform.DEEP_TABLE_CLAMP_MIN_DEG; below that the two elevations contradict each other:
+    TableKeyRefused, as when the lowest edge is not the floor. A row the floor removes is returned as it is (no table judges
+    it). Under 'mid-hour' or 'formula' the floor's elevation is the key: ``band_el`` for every row.
+    Only the choice of the band uses this value; the pulsar test's systematic keeps the row's own elevation (parent_curve_table
+    .removals, band_elev), and the gate ledger's table_key names the table applied."""
+    epoch, function, c = epoch or _cc().DEEP_ELEV_EPOCH, _function(function), _cc()
+    if epoch not in ELEV_EPOCHS:
+        raise ValueError(f'catalog_conform.DEEP_ELEV_EPOCH {epoch!r}: one of {ELEV_EPOCHS}')
+    el, fl = np.array(band_el, float), np.asarray(floor_el, float)      # el: a copy
+    if el.shape != fl.shape:
+        raise ValueError(f'deep_table_key: {el.shape} formula elevations, {fl.shape} floor elevations')
+    if epoch == 'frame-mid' and function == 'exact-altaz':
+        from exopipe.phase3.lib.search import parent_curve_table as PCT
+        edge, floor, lowest = float(PCT.ELEV_BANDS[0][0]), float(c.DEEP_ELEV_FLOOR_DEG), float(c.DEEP_TABLE_CLAMP_MIN_DEG)
+        m = ~(fl < floor) & (el < edge)                                 # kept by the floor (elevation_reason), in no band
+        if m.any():
+            if edge != floor:
+                raise TableKeyRefused(f'{int(m.sum())} row(s) the floor keeps are below the lowest band of the bright-source '
+                                      f'table, whose edge {edge:g} deg is not the floor {floor:g} deg - REFUSING')
+            if (el[m] < lowest).any():
+                raise TableKeyRefused(f'{int((el[m] < lowest).sum())} row(s) at an exact elevation of at least {floor:g} deg have '
+                                      f'a formula elevation below {lowest:g} deg (lowest {el[m].min():.3f} deg): more than '
+                                      f'precession can make (catalog_conform.DEEP_TABLE_CLAMP_MIN_DEG) - REFUSING')
+            el[m] = edge
+    return float(el) if el.ndim == 0 else el
 
 
 def engine_elev_function():
@@ -976,7 +1016,8 @@ def frame_elevation(lst, ra, dec, header, epoch=None, function=None):
 
 
 def frame_band_elevation(lst, ra, dec, header, epoch=None):
-    """deep_band_elevation of (ra, dec) on the frame whose header gives the time: the table band's key (the formula)."""
+    """deep_band_elevation of (ra, dec) on the frame whose header gives the time: the formula elevation the table band's key is
+    made of (deep_table_key)."""
     return deep_band_elevation(lst, ra, dec, epoch=epoch, frame_time=(str(header['DATE-OBS']), str(header['DATE-END'])))
 
 

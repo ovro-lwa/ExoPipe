@@ -319,8 +319,8 @@ def perhour_done(item, out, label):
 
 def stand(run, item, why, ctx):
     """Record ``item`` skipped-valid WITHOUT opening it: no record is written (its done record stays as it is) and the space
-    gate (Run.unit) is not consulted - nothing is written for it, and a space refusal there would write over the done record
-    (#249 review). ``ctx['published']`` gets its Stokes, so the end-of-cell hygiene sees the cell's published pair."""
+    gate (Run.unit) is not consulted - nothing is written for it, and a space refusal there would stop the step
+    for a unit that needs no room (#249 review). ``ctx['published']`` gets its Stokes, so the end-of-cell hygiene sees the cell's published pair."""
     from exopipe.phase3.core.record import UnitRecord
     u = UnitRecord(run, item.name, dict(tier=TIER, cell=item.cell, stokes=item.stokes, mode=item.mode))
     u.status, u.reason = 'skipped-valid', why
@@ -1862,6 +1862,9 @@ def stage_detect(u, item, ctx, f):
                                      for k in ('DEEP_ELEV_EPOCH', 'DEEP_ELEV_FLOOR_DEG')}
         u.meta['b02_conventions']['DEEP_ELEV_FUNCTION'] = env.get(_RR.ELEV_FUNCTION_ENV)   # provenance: the function the engine
         # judged with (always set: engine_env refuses without it); a unit recorded before 2026-12-19 has none = 'formula'
+        u.meta['b02_conventions']['DEEP_TABLE_CLAMP_MIN_DEG'] = c.catalog_conform.DEEP_TABLE_CLAMP_MIN_DEG   # provenance: a row
+        # the exact floor keeps below every band was judged by the 25-35 deg table (removal_rules.deep_table_key), down to this
+        # formula elevation; a unit without it judged such a row by the all-elevation table
 
 
 def _fit_frame(job):

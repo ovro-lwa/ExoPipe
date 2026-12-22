@@ -855,11 +855,12 @@ def i_noise_refused(base, scope, x=None, min_n=None):
     return {d: (v, med) for d, v in wr.items() if v > x * med}
 
 
-def table_decisions(rows, frames, noise, pos, el, G, PCT):
+def table_decisions(rows, frames, noise, pos, el, G, PCT, key=None):
     """{id(row): (cut, note)} of the bright-source table for ledger rows, one call per frame: the search's inputs - TBLNOISE
     from the attempt's frame_noise.csv (``noise`` {(Stokes, lst, scope, date): Jy}), the frame's BMAJ, the pixel's sky
-    position (``pos``), its frame-mid elevation (``el``) - against today's tables and parents. Rows whose frame or noise is
-    missing are left out (the caller reports them)."""
+    position (``pos``), its frame-mid elevation (``el``) and the elevation that chooses its band (``key``, {id(row): deg} of
+    removal_rules.deep_table_key; None: ``el``) - against today's tables and parents. Rows whose frame or noise is missing are
+    left out (the caller reports them)."""
     groups = collections.defaultdict(list)
     for r in rows:
         groups[(r['stokes'], r['lst'], r['scope'], r['date'])].append(r)
@@ -870,7 +871,8 @@ def table_decisions(rows, frames, noise, pos, el, G, PCT):
         if 'error' in fr or nz is None:
             continue
         cuts, notes = PCT.removals(st, b, G.parents(l, b), nz, fr['bmaj'], [pos[id(r)][0] for r in rs],
-                                   [pos[id(r)][1] for r in rs], elev=[el[id(r)] for r in rs], phase_centre=G.phase_centre(l, b))
+                                   [pos[id(r)][1] for r in rs], elev=[el[id(r)] for r in rs], phase_centre=G.phase_centre(l, b),
+                                   band_elev=None if key is None else [key[id(r)] for r in rs])
         for r, x, n in zip(rs, cuts, notes):
             out[id(r)] = (bool(x), n)
     return out
@@ -1185,6 +1187,7 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                          words=words))
 
     finals, notes, n_ledger, bases, inoise, tracks = collections.defaultdict(list), {}, 0, {}, {}, {}
+    n_clamped = 0                           # the rows whose table band is the lowest by the clamp (deep_table_key)
 
     def cell_of(a):                         # the attempt's coadd root and its I noise verdicts, once per cell
         l, b, st = a['lst'], a['scope'], a['stokes']
@@ -1316,7 +1319,7 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                 continue
             pos = P[id(r)]
             el, words = FL[id(r)]               # the floor: exact AltAz at the frame mid-time (DEEP_ELEV_FUNCTION)
-            E[id(r)] = band_elevation(l, *pos, fr, epoch)   # the table band's key: the formula (the tables' derivation)
+            E[id(r)] = band_elevation(l, *pos, fr, epoch)   # what keys the table's band: the formula (the tables' derivation)
             why = RR.elevation_reason(el, words)
             if why:
                 today[id(r)] = ('elevation', why)
@@ -1327,7 +1330,12 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                 continue
             today[id(r)] = ('', '')
         tab_rows = [r for r in ledger if today.get(id(r)) == ('', '') and _veto(r) not in ('elevation', 'jupiter-track')]
-        tab = table_decisions(tab_rows, frames, noise, P, E, G, PCT)
+        try:                                    # the band's key, one batch: a row the exact floor keeps below every band
+            keys = RR.deep_table_key([E[id(r)] for r in tab_rows], [FL[id(r)][0] for r in tab_rows], epoch)
+        except RR.TableKeyRefused as e:         # takes the lowest band, as in the search
+            raise Refused(f'conform check: {a["cell"]} {st} {os.path.basename(a["dir"])}: {e}')
+        n_clamped += sum(k != E[id(r)] for r, k in zip(tab_rows, keys))
+        tab = table_decisions(tab_rows, frames, noise, P, E, G, PCT, key={id(r): k for r, k in zip(tab_rows, keys)})
         # an adopted night's final the table judges with a note naming a pulsar must have its recorded decision, which the
         # pulsar stage groups: an overlay whose prefilter judged another elevation floor (the formula: pulsar_decisions without
         # 'elevation') left none for a final it put below the floor that today's floor keeps - REFUSED, never judged by the
@@ -1509,6 +1517,10 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                    'nothing removed, nothing missed')
         + f' -> {len(kept)} conformant (the pulsar stage restored {len(p_restored)}, removed {len(p_removed)}{sg}{ja})',
         flush=True)
+    if n_clamped:
+        out(f'conform check: {n_clamped} ledger row(s) the exact elevation floor keeps have a formula elevation below the lowest '
+            f'band of the bright-source table: judged by that band (catalog_conform.DEEP_TABLE_CLAMP_MIN_DEG '
+            f'{c.DEEP_TABLE_CLAMP_MIN_DEG:g} deg)', flush=True)
     return dict(raw=len(raw), kept=len(kept), ledger=n_ledger, attempts=len(atts), second_gate=len(second),
                 judged_again=len(judged), left_out=len(left),
                 served_run=served if served is not None else f'none ({served_why})')
