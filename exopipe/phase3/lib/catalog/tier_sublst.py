@@ -740,18 +740,20 @@ def allnights_out_refusal(ctx):
 
 def allnights_built_refusal(U):
     """None when the catalog directory ``U`` holds the switch's all-nights rebuild, finished: unit records under
-    _records/catalog, every one written under ALLNIGHTS_KEY, and a done veto unit among them (the last stage of the key's
-    form). Else the reason - what the switch's re-rate (lib/catalog/deep_omission.splice_key_refusal) refuses to rate on."""
+    _records/catalog, every one written under ALLNIGHTS_KEY, a done veto unit among them (the last stage of the key's
+    form), and the band-key clamps on record (clamp_record_refusal). Else the reason - what the switch's re-rate
+    (lib/catalog/deep_omission.splice_key_refusal) and regroup (lib/catalog/grouping_stage.regroup_key_refusal) refuse on."""
     recs = sorted(glob.glob(os.path.join(U, '_records', 'catalog', '*.json')))
     if not recs:
         return f'{U} holds no unit record: no all-nights rebuild ({ALLNIGHTS_KEY!r}) was run into it'
-    other, veto = [], False
+    other, veto, units = [], False, {}
     for p in recs:
         try:
             with open(p) as f:
                 r = json.load(f)
         except (OSError, ValueError) as e:
             r = {'allow_key': f'unreadable ({e})'}
+        units[str(r.get('unit') or '')] = r
         if r.get('allow_key') != ALLNIGHTS_KEY:
             other.append(f'{os.path.basename(p)} ({r.get("allow_key")!r})')
         veto = veto or (str(r.get('unit') or '').endswith('.veto') and r.get('status') == 'done')
@@ -760,6 +762,35 @@ def allnights_built_refusal(U):
                 + ', '.join(other[:4]))
     if not veto:
         return f'{U}: the all-nights rebuild ({ALLNIGHTS_KEY!r}) has not finished its veto stage'
+    return clamp_record_refusal(U, units)
+
+
+# the all-nights stages whose unit record proves the elevation band key was clamped: {stage: (the record's meta key, the done
+# line's start, lines wanted)} - the conformance's bright-parent table (A5) and the two window ties' fallback bins (A4:
+# measure and frames). The table filter runs under its own key, after the regroup, and refuses without its own done line.
+CLAMP_RECORDS = {'conform': ('table_key_clamp', 'CONFORM-KEY-CLAMP done', 1),
+                 'tie-pulsars': ('pertie_clamp', 'PERTIE-CLAMP done', 2),
+                 'tie': ('pertie_clamp', 'PERTIE-CLAMP done', 2)}
+
+
+def clamp_record_refusal(U, units):
+    """None when the unit records ``units`` ({unit: record}) of the catalog directory ``U`` hold the elevation band-key
+    clamps' done lines (CLAMP_RECORDS), else the reason. A catalog built without the clamp judged rows between the exact
+    floor and the tables' lowest formula edge by another table (AMEND-20261222-ELEVATION-CONVENTIONS-A4 / -A5): it enters no
+    tier-wide product."""
+    bad = []
+    for stage, (key, start, n) in CLAMP_RECORDS.items():
+        rs = [r for u, r in units.items() if u.endswith('.' + stage) and r.get('status') == 'done']
+        if not rs:
+            bad.append(f'no done {stage} unit')
+        for r in rs:
+            got = (r.get('meta') or {}).get(key)
+            got = [got] if isinstance(got, str) else list(got or ())
+            if len(got) != n or not all(str(x).startswith(start) and 'no band-key clamp' not in str(x) for x in got):
+                bad.append(f'{r.get("unit")}: meta.{key} is {str(got)[:160]} ({n} {start!r} line(s) expected)')
+    if bad:
+        return (f'{U}: the elevation band-key clamp is not on record - ' + '; '.join(bad) + ' - rebuild the catalog with the '
+                f'clamps (AMEND-20261222-ELEVATION-CONVENTIONS-A4, -A5)')
     return None
 
 
@@ -3105,12 +3136,19 @@ def st_buildv(ctx, s, plan):
         raise _record().NoInput('build veto not selected (--sublst-builds)')
 
 
+def complete_parent_runner():
+    """Path of the complete-parent verdicts' band-key clamp runner (self-contained: loaded by path in the child)."""
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wraps', 'complete_parent_clamp.py')
+
+
 def st_tablefilter(ctx, s, plan):
     """sublst_catalogs.sh:320-351 (record only): the complete-parent verdicts on the RECORDED tie copy, table_filter.csv, and
-    its TABLE-FILTER content test (S-G24)."""
+    its TABLE-FILTER content test (S-G24). The verdicts and margins run with the conformance's band-key clamp
+    (wraps/complete_parent_clamp.py; AMEND-20261222-ELEVATION-CONVENTIONS-A5): its done line is required and recorded."""
     from exopipe.phase3.lib.catalog import conform_inputs as CI
     U = ctx.U
     cp, mk = ctx.opsc('tenmin_complete_parent.py'), ctx.opsc('make_table_filter_tenmin.py')
+    wrap, kc = complete_parent_runner(), table_key_clamp_env(ctx.c)
     ci = os.path.join(ctx.pt, CI.DIR)
     cpd = os.path.join(U, 'complete_parent', ctx.lst)
     if 'noveto' not in ctx.builds:
@@ -3118,8 +3156,8 @@ def st_tablefilter(ctx, s, plan):
         if not ctx.dry:
             raise _record().NoInput('tablefilter needs the no-veto build (not selected, --sublst-builds)')
         return
-    plan.append(f'tablefilter: verify {ci}/{CI.SUMS}; P3_TENMIN_PERTIE={ci}/pertie_detections.csv {ctx.py["default"]} -u {cp} '
-                f'{ctx.lst} {U} {cpd}; {ctx.py["default"]} {mk} {U} {U}/complete_parent {U} \'source_catalogs_noveto_*\'; '
+    plan.append(f'tablefilter: verify {ci}/{CI.SUMS}; P3_TENMIN_PERTIE={ci}/pertie_detections.csv '
+                f'{" ".join(f"{k}={v}" for k, v in kc.items())} {ctx.py["default"]} -u {wrap} {cp} {ctx.lst} {U} {cpd}; {ctx.py["default"]} {mk} {U} {U}/complete_parent {U} \'source_catalogs_noveto_*\'; '
                 f'TABLE-FILTER test (S-G24)')
     if ctx.dry:
         return
@@ -3132,14 +3170,22 @@ def st_tablefilter(ctx, s, plan):
     if why:
         ctx.log.say(f'REFUSING tablefilter: no verified window-tie copy in {ci} (run conform first)')
         refuse(f'S-G24: {why} (the tie tables the conformance read; run the chain from conform)')
-    s.code(cp, mk, ctx.opsc('p3s2_conform.py'))
+    s.code(wrap, conform_noise_runner(), cp, mk, ctx.opsc('p3s2_conform.py'))
     s.inp(os.path.join(ci, 'pertie_detections.csv'), f'{U}/master_catalog.csv', f'{U}/master_catalog_asrun.csv')
-    env = ctx.env(P3_TENMIN_PERTIE=os.path.join(ci, 'pertie_detections.csv'))   # its refusals (S-G5, S-G7) before any change
+    env = ctx.env(P3_TENMIN_PERTIE=os.path.join(ci, 'pertie_detections.csv'), **kc)   # its refusals (S-G5, S-G7) before any change
     if os.path.lexists(os.path.join(U, 'complete_parent')):
         shutil.rmtree(os.path.join(U, 'complete_parent'))
-    res = call(ctx, s, cp, [ctx.lst, U, cpd], env=env, log=ctx.log.path, cwd=U)
+    res = call(ctx, s, wrap, [cp, ctx.lst, U, cpd], env=env, log=ctx.log.path, cwd=U)
     need_ok(res, 'S-G24 tenmin_complete_parent.py', r'REFUS',
             say=lambda: ctx.log.say('REFUSING: complete-parent verdicts failed (see catalogs.log)'))
+    kd = last_line(res.tail, r'^COMPLETE-PARENT-CLAMP done')
+    if not kd:
+        ctx.log.say('REFUSING: complete-parent verdicts: no COMPLETE-PARENT-CLAMP done line')
+        refuse('S-G24: the complete-parent runner ended with no COMPLETE-PARENT-CLAMP done line - the band-key clamp is not '
+               'proven applied (AMEND-20261222-ELEVATION-CONVENTIONS-A5)')
+    ctx.log.say(kd)
+    s.u.note(kd)
+    s.u.meta['table_key_clamp'] = kd
     res = call(ctx, s, mk, [U, os.path.join(U, 'complete_parent'), U, 'source_catalogs_noveto_*'], env=ctx.env(),
                log=ctx.log.path, cwd=U)
     need_ok(res, 'S-G24 make_table_filter_tenmin.py', r'REFUS',

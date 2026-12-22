@@ -1534,10 +1534,13 @@ def test_switch_regroup():
     wrec(srec)
     os.makedirs(f'{ld["05h"]}/_records/catalog')
 
-    def allnights(status):
-        for u_ in ('05h_B.preflight', '05h_B.veto'):
+    def allnights(status, clamp='CONFORM-KEY-CLAMP done: 0 row(s)'):
+        pd = ['PERTIE-CLAMP done: measure', 'PERTIE-CLAMP done: frames']        # the band-key clamps' records (A4, A5)
+        for u_, m in (('05h_B.preflight', {}), ('05h_B.veto', {}), ('05h_B.conform', {'table_key_clamp': clamp}),
+                      ('05h_B.tie-pulsars', {'pertie_clamp': pd}), ('05h_B.tie', {'pertie_clamp': pd})):
             with open(f'{ld["05h"]}/_records/catalog/{u_}.json', 'w') as f:
-                json.dump(dict(unit=u_, status='done' if u_.endswith('preflight') else status, allow_key=TS.ALLNIGHTS_KEY), f)
+                json.dump(dict(unit=u_, status=status if u_.endswith('veto') else 'done', allow_key=TS.ALLNIGHTS_KEY,
+                               meta=m), f)
     allnights('done')
     ok_check = [(DO, 'splice_check', lambda p: ([], 0, ''))]     # the splice's content test: tests/test_deep_omission.py
     K = GS.REGROUP_KEY
@@ -1582,6 +1585,9 @@ def test_switch_regroup():
             prep=lambda: wrec(dict(srec, lst_dirs={'05h': f'{d}/x'})), undo=lambda: wrec(srec))
     refused('an all-nights rebuild without its veto', args('regroup', sdir), 'has not finished its veto stage',
             prep=lambda: allnights('error'), undo=lambda: allnights('done'))
+    refused('an all-nights rebuild whose conformance has no band-key clamp on record', args('regroup', sdir),
+            'clamp is not on record', prep=lambda: allnights('done', clamp='CONFORM-KEY-CLAMP off: the noise record off'),
+            undo=lambda: allnights('done'))
     keep05 = rcsv(f'{ld["05h"]}/master_catalog.csv')[1]
     n05 = rcsv(f'{nd[1][1]}/master_catalog.csv')[1]
     refused('O1: a night\'s rows in its LST\'s catalog directory', args('regroup', sdir), f'O1: night(s) of a '

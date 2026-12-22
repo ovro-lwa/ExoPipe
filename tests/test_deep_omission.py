@@ -1335,6 +1335,40 @@ def test_tenmin_splice():
         assert 'has not finished its veto stage' in DO.splice_key_refusal({'06h': U})
         with open(os.path.join(U, '_records', 'catalog', '06h_B.veto.json'), 'w') as f:
             json.dump(dict(unit='06h_B.veto', status='done', allow_key=TS.ALLNIGHTS_KEY), f)
+        # the band-key clamps' records (AMEND-20261222-ELEVATION-CONVENTIONS-A4, -A5): the conformance's done line and the
+        # two window ties' (measure and frames); a catalog without one of them enters neither the re-rate nor the regroup
+        kd = 'CONFORM-KEY-CLAMP done: 0 row(s) of 9 10-minute table call(s) keyed at the lowest band (x)'
+        pd = ['PERTIE-CLAMP done: measure: 0 lookup(s) clamped', 'PERTIE-CLAMP done: frames: 0 lookup(s) clamped']
+
+        def unit(stage, meta, status='done'):
+            with open(os.path.join(U, '_records', 'catalog', f'06h_B.{stage}.json'), 'w') as f:
+                json.dump(dict(unit=f'06h_B.{stage}', status=status, allow_key=TS.ALLNIGHTS_KEY, meta=meta), f)
+
+        def clamps():
+            unit('conform', {'table_key_clamp': kd})
+            unit('tie-pulsars', {'pertie_clamp': pd})
+            unit('tie', {'pertie_clamp': pd})
+        why = DO.splice_key_refusal({'06h': U})
+        assert all(f'no done {x} unit' in why for x in ('conform', 'tie-pulsars', 'tie')) and 'clamp is not on record' in why
+        clamps()
+        assert DO.splice_key_refusal({'06h': U}) is None
+        for stage, meta, status, word in (
+                ('conform', {}, 'done', '06h_B.conform: meta.table_key_clamp'),                     # built before the clamp
+                ('conform', None, 'done', '06h_B.conform: meta.table_key_clamp'),
+                ('conform', {'table_key_clamp': 'CONFORM-KEY-CLAMP off: the noise record off'}, 'done', 'KEY-CLAMP off'),
+                ('conform', {'table_key_clamp': 'CONFORM-KEY-CLAMP done: no band-key clamp (P3_TABLE_ELEV not 1)'}, 'done',
+                 'no band-key clamp'),
+                ('conform', {'table_key_clamp': kd}, 'error', 'no done conform unit'),
+                ('tie', {}, 'done', '06h_B.tie: meta.pertie_clamp'),
+                ('tie', {'pertie_clamp': pd[:1]}, 'done', '06h_B.tie: meta.pertie_clamp'),          # measure alone
+                ('tie', {'pertie_clamp': [pd[0], 'PERTIE-CLAMP start: x frames']}, 'done', '06h_B.tie: meta.pertie_clamp'),
+                ('tie-pulsars', {}, 'done', '06h_B.tie-pulsars: meta.pertie_clamp'),
+                ('tie-pulsars', {'pertie_clamp': pd}, 'error', 'no done tie-pulsars unit')):
+            clamps()
+            unit(stage, meta, status)
+            why = DO.splice_key_refusal({'06h': U})
+            assert why and word in why and 'clamp is not on record' in why and why.count('06h_B.') <= 1, (stage, meta, why)
+        clamps()
         assert DO.splice_key_refusal({'06h': U}) is None
         with open(os.path.join(U, '_records', 'catalog', '06h_B.merge.json'), 'w') as f:
             json.dump(dict(unit='06h_B.merge', status='done', allow_key=None), f)
