@@ -21,6 +21,17 @@ program can set it back, so equal values mean that nothing touched either file s
 this attempt, changed since, or one the file system does not link - is copied and checked as before. The published file is then the
 base's own inode, so a damaged copy on the node is never published by a link.
 
+FILES NOT STAGED. Two files of each candidate directory - the master cutout <cand_id>_master.fits and the picture <cand_id>.png -
+are not copied to the node at all (not_staged): the engine writes them for new candidates only and never reads one, and of the
+content tests only candidate_stamps names them, which asks that they exist. The base's listing gives their names and inodes
+when the attempt is staged; the publish links the base's files (Links.place_not_staged), or copies one the system does not
+link. For these two the guarantee is the inode alone: the published file IS the file the base held when the attempt was
+staged; no copy of it is compared, and links.json gives its inode without size and time (on Lustre a file's size and times come
+from the storage servers, about 60 ms per small file on 2026-12-22, its inode from the directory listing, about 0.2 ms).
+Everything else is staged, because something reads it on the node: each residual cutout (candidate_stamps compares its
+pixels with the searched frame), each searched frame (search_frame, the fits, detection_positions, the archive copies' names),
+each sigma-stack file (the engine, noise_map).
+
 links.json in the attempt (LINKS_RECORD) names every linked file with its inode, size and modification time, the base, and how many
 files were copied instead and why. links_test() is its content test (tests.py 'attempt_links'): run on the unpublished
 <attempt>.part before the rename that publishes it, and on the published attempt.
@@ -87,10 +98,36 @@ def image_files(attempt, label, stokes, names_only=False):
 
 # ---- links at the publish ---------------------------------------------------------------------------------------------------
 
-def carried(base, attempt, label, stokes):
+def unread_names(cand_id):
+    """The files of a candidate's directory that nothing reads on the node: not staged (module docstring, FILES NOT STAGED)."""
+    return f'{cand_id}_master.fits', f'{cand_id}.png'
+
+
+def not_staged(base, label, stokes):
+    """(ignore, left): shutil.copytree's ``ignore`` that leaves out the master cutout and the picture of each candidate of
+    ``base`` (module docstring, FILES NOT STAGED), and the dict it fills: {path relative to the attempt: inode} of the regular
+    files it left out. Anything else of those names (a link) is copied as before."""
+    sub = _ATTS.image_subtrees(label, stokes)[0]             # transients/Run_<label>/candidates
+    top, left = os.path.join(os.path.abspath(base), sub), {}
+
+    def ignore(src, names):
+        src = os.path.abspath(os.fspath(src))
+        cid = os.path.basename(src)
+        want = set(unread_names(cid)) & set(names) if os.path.dirname(src) == top else ()
+        if not want:
+            return set()
+        with os.scandir(src) as it:
+            got = {e.name: e.inode() for e in it if e.name in want and e.is_file(follow_symlinks=False)}
+        left.update({os.path.join(sub, cid, n): i for n, i in got.items()})
+        return set(got)
+    return ignore, left
+
+
+def carried(base, attempt, label, stokes, left=None):
     """Right after ``base`` was copied to ``attempt`` (the staged copy): {'base', 'label', 'stokes', 'files': {relative path:
-    (the copy's four values, the base file's four)}} of every regular image file. Refuses when a copy has another size or
-    modification time than the base's file (a short copy, or a base that changed while it was read)."""
+    (the copy's four values, the base file's four)}, 'not_staged': ``left`` of not_staged()} of every regular image file.
+    Refuses when a copy has another size or modification time than the base's file (a short copy, or a base that changed while
+    it was read)."""
     from exopipe.phase3.core.record import Refusal
     files, bad = {}, []
     for rel, st in image_files(attempt, label, stokes).items():
@@ -105,12 +142,12 @@ def carried(base, attempt, label, stokes):
         raise Refusal(f'{len(bad)} image file(s) of the staged copy {attempt} differ from the base {base} in size or '
                       f'modification time: {"; ".join(bad[:3])} - REFUSING (a copy that is not the base\'s file is neither '
                       f'searched beside nor published)')
-    return dict(base=base, label=label, stokes=stokes, files=files)
+    return dict(base=base, label=label, stokes=stokes, files=files, not_staged=dict(left or {}))
 
 
 class Links:
     """The hard links of one publish: place() is core/placement.copy_tree's ``place_link`` for the staged ``attempt`` published
-    into ``part``; write() writes LINKS_RECORD."""
+    into ``part``, place_not_staged() adds the files that were never staged, write() writes LINKS_RECORD."""
 
     def __init__(self, attempt, part, carried_):
         self.attempt, self.part, self.c = os.path.abspath(attempt), os.path.abspath(part), carried_
@@ -141,6 +178,32 @@ class Links:
         self.linked[os.path.relpath(b, self.part)] = list(base[:3])
         return True
 
+    def place_not_staged(self):
+        """After copy_tree: the files of the base that were not staged, each a link to the base's file; one the system does not
+        link is copied from the base and checked (placement.copy). A file the append wrote itself under such a name was staged
+        and is already placed. Raises PlacementRefusal when the base's file is not the one it held at the staging, or cannot be
+        placed."""
+        from exopipe.phase3.core import placement
+        for rel, ino in sorted(self.c.get('not_staged', {}).items()):
+            src, b = os.path.join(self.c['base'], rel), os.path.join(self.part, rel)
+            if os.path.lexists(b):
+                continue
+            try:
+                _dev, now, mode, _gid = placement.identity(src)
+                if now != ino or not stat.S_ISREG(mode):
+                    raise placement.PlacementRefusal(f'placement: {rel}, not staged, is not the file the base {self.c["base"]} '
+                                                     f'held when it was staged (inode {now}, then {ino})')
+                why = placement.link(src, b)
+                if why:
+                    placement.copy(src, b, times=True)
+            except OSError as e:
+                raise placement.PlacementRefusal(f'placement: {rel}, not staged, cannot be placed from the base '
+                                                 f'{self.c["base"]}: {type(e).__name__}: {e}') from e
+            if why:
+                self.copied[why] += 1
+            else:
+                self.linked[rel] = [ino, None, None]          # links_test compares the inode the base had at the staging
+
     def write(self, name):
         """LINKS_RECORD into ``part``, for the attempt ``name``; returns its path."""
         from exopipe.phase3.core.record import atomic_write_json
@@ -156,10 +219,11 @@ class Links:
 
 def links_test(path, base=None, publishing=False):
     """(passed, linked files, detail): the content test of LINKS_RECORD at ``path``. Every file it names lies in the three image
-    subtrees and is a regular file with the recorded inode, size and modification time; the base's file of that name is the same
-    inode, while the base is there with its image files. ``base``: the attempt directory the record must name.
-    ``publishing``: also, no file outside the three subtrees has a second name (it would be written through both). An attempt
-    whose own images were removed since (PRUNED.json) has nothing left to compare: said in the detail."""
+    subtrees and is a regular file with the recorded inode, size and modification time (a file that was not staged: the inode);
+    the base's file of that name is the same inode, while the base is there with its image files. ``base``: the attempt
+    directory the record must name. ``publishing``: also, no file outside the three subtrees has a second name (it would be
+    written through both). An attempt whose own images were removed since (PRUNED.json) has nothing left to compare: said in
+    the detail."""
     att = os.path.dirname(os.path.abspath(path))
     try:
         with open(path) as fh:
@@ -179,10 +243,34 @@ def links_test(path, base=None, publishing=False):
         return True, len(linked), f'not compared: {_ATTS.pruned_words(att)}'
     bdir = os.path.join(os.path.dirname(att), bname)
     gone = not os.path.isdir(bdir) or bool(_ATTS.pruned(bdir))
-    bad = []
+    bad, lists = [], {}
+
+    def listed(rel):
+        """The inode of the regular file ``rel`` of the attempt and the base's inode of that name, from the directory listings"""
+        out = []
+        for a in (att, bdir):
+            d, n = os.path.split(os.path.join(a, rel))
+            if d not in lists:
+                try:
+                    with os.scandir(d) as it:
+                        lists[d] = {e.name: e.inode() for e in it if e.is_file(follow_symlinks=False)}
+                except OSError:
+                    lists[d] = {}
+            out.append(lists[d].get(n))
+        return out
     for rel, want in sorted(linked.items()):
         if os.path.normpath(rel) != rel or not rel.startswith(subs):
             bad.append(f'{rel}: outside the image subtrees')
+            continue
+        if want[1:] == [None, None]:                          # not staged: the inode is all the record has
+            own, its = listed(rel)
+            if os.path.dirname(os.path.dirname(rel)) + '/' != subs[0] or \
+                    os.path.basename(rel) not in unread_names(os.path.basename(os.path.dirname(rel))):
+                bad.append(f'{rel}: recorded without size and time, and not a file an append leaves unstaged')
+            elif own is None or own != want[0]:
+                bad.append(f'{rel}: inode {own}, recorded {want[0]}')
+            elif not gone and its != own:
+                bad.append(f'{rel}: not the file {bname} holds')
             continue
         try:
             st = os.lstat(os.path.join(att, rel))
