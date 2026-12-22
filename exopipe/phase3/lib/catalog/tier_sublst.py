@@ -1602,6 +1602,17 @@ def pertie_clamp_env(c):
     return {PERTIE_CLAMP_ENV: f'{float(c.PERTIE_FALLBACK_CLAMP_MIN_DEG)!r},{float(c.ELEV_FLOOR_DEG)!r}'}
 
 
+def _pertie_clamp_done(ctx, res, what):
+    """The runner's 'PERTIE-CLAMP done' line of one window-tie call, or a refusal: without it the fallback-bin clamp is not
+    proven applied (AMEND-20261222-ELEVATION-CONVENTIONS-A4; the review of PR 302)."""
+    ln = last_line(res.tail, '^PERTIE-CLAMP done')
+    if not ln:
+        ctx.log.say(f'REFUSING: window tie {what}: no PERTIE-CLAMP done line')
+        refuse(f'S-G11 window tie {what}: the clamp runner ended with no PERTIE-CLAMP done line - the fallback-bin clamp is '
+               f'not proven applied (AMEND-20261222-ELEVATION-CONVENTIONS-A4)')
+    return ln
+
+
 def _pertie(ctx, s, plan, rows, near_pulsars, what):
     U, c = ctx.U, ctx.c
     script, wrap = ctx.opsc('sublst_pertie.py'), pertie_clamp_runner()
@@ -1628,18 +1639,19 @@ def _pertie(ctx, s, plan, rows, near_pulsars, what):
             say=lambda: ctx.log.say(f'REFUSING: window tie ({what}) failed - see catalogs.log'))
     ml = last_line(res.tail, 'MEASURED')
     ctx.log.say(ml[21:] if len(ml) > 21 else ml)
-    clamped = [last_line(res.tail, '^PERTIE-CLAMP done')]
+    clamped = [_pertie_clamp_done(ctx, res, f'measure ({what})')]
     res = call(ctx, s, wrap, [script] + f_args, 'flow', env=ctx.env(**cl), log=ctx.log.path, cwd=U)
     need_ok(res, f'S-G11 few-frame stage ({what})', r'REFUS|FRAMES-DONE|Error',
             say=lambda: ctx.log.say(f'REFUSING: few-frame stage ({what}) failed - see catalogs.log'))
     fl = last_line(res.tail, 'FRAMES-DONE')
     ctx.log.say(fl[21:] if len(fl) > 21 else fl)
-    clamped.append(last_line(res.tail, '^PERTIE-CLAMP done'))
+    clamped.append(_pertie_clamp_done(ctx, res, f'frames ({what})'))
     s.u.note(ml)
     s.u.note(fl)
-    for ln in filter(None, clamped):
+    for ln in clamped:
         ctx.log.say(ln)
         s.u.note(ln)
+    s.u.meta['pertie_clamp'] = clamped                     # the clamp's counts, measure and frames (AMEND-...-A4)
     s.out(os.path.join(ctx.pt, 'pertie_detections.csv'), 'window_tie', selected_dir=U, near_pulsars=near_pulsars)
 
 
@@ -1656,6 +1668,18 @@ def table_key_clamp_env(c):
     fix_ledger AMEND-20261222-ELEVATION-CONVENTIONS-A5): the same config value as the window tie's clamp (A4)."""
     from exopipe.phase3.lib.catalog.wraps import conform_noise as CN
     return {CN.CLAMP_ENV: pertie_clamp_env(c)[PERTIE_CLAMP_ENV]}
+
+
+def record_off_at_risk(master_csv, tables_file, prefix, bands, lat_deg):
+    """The rows the band-key clamp would key (AMEND-20261222-ELEVATION-CONVENTIONS-A5; the review of PR 302, decision 2),
+    counted where the module runs without it (the noise record off): lib/calibrate/cuts.band_key_at_risk on
+    ``master_csv`` and the tables file's keys. Returns (count, up to 5 examples)."""
+    from exopipe.phase3.lib.calibrate import cuts as CU
+    with open(master_csv, newline='') as f:
+        rows = list(csv.DictReader(f))
+    with open(tables_file) as f:
+        keys = set(json.load(f)['tables'])
+    return CU.band_key_at_risk(rows, keys, prefix, bands, lat_deg)
 
 
 def conform_noise_runner():
@@ -1726,14 +1750,17 @@ def st_conform(ctx, s, plan):
         plan.append(f'conform: the table\'s noise and the detections near pulsars are recorded where they are computed '
                     f'({conform_noise_record(U)}, {conform_pulsar_evidence(U)}; the module in place through '
                     f'{os.path.basename(conform_noise_runner())}, six patched lines, mode record)')
-    if not frozen and not rec_on:
-        plan.append(f'conform: the module in place through {os.path.basename(conform_noise_runner())}, six patched lines, '
-                    f'mode passthrough (the table\'s noise computed and not recorded)')
-    kc = table_key_clamp_env(c)                             # every mode: the table's elevation band key clamped (A5)
-    plan.append(f'conform: the bright-parent table\'s elevation band key stays on the formula; a formula elevation in '
-                f'[{float(c.PERTIE_FALLBACK_CLAMP_MIN_DEG):g}, {float(c.ELEV_FLOOR_DEG):g}) deg takes the lowest band, below '
-                f'it the runner refuses ({" ".join(f"{k}={v}" for k, v in kc.items())}; AMEND-20261222-ELEVATION-'
-                f'CONVENTIONS-A5)')
+    kc = table_key_clamp_env(c)                             # the runner's modes: the table's elevation band key clamped (A5)
+    if frozen or rec_on:
+        plan.append(f'conform: the bright-parent table\'s elevation band key stays on the formula; a formula elevation in '
+                    f'[{float(c.PERTIE_FALLBACK_CLAMP_MIN_DEG):g}, {float(c.ELEV_FLOOR_DEG):g}) deg takes the lowest band, '
+                    f'below it the runner refuses ({" ".join(f"{k}={v}" for k, v in kc.items())}; AMEND-20261222-ELEVATION-'
+                    f'CONVENTIONS-A5)')
+    else:
+        plan.append('conform: the noise record off (a ruled key: never on a production root; a stand-in module): the module '
+                    'directly, no band-key clamp (AMEND-20261222-ELEVATION-CONVENTIONS-A5 is the runner\'s); refused before '
+                    'it runs when a row of master_catalog.csv has a formula elevation below the tables\' lowest edge with '
+                    'that band\'s table installed (record_off_at_risk)')
     ci = os.path.join(ctx.pt, CI.DIR)
     plan.append(f'conform: record {ci} (pertie_detections.csv, pertie_frames.csv, {CI.SUMS}); P3_TENMIN_PERTIE={ci}/'
                 f'pertie_detections.csv {" ".join(f"{k}={v}" for k, v in env_x.items())} {ctx.py["default"]} {script} {U}   >> '
@@ -1768,8 +1795,8 @@ def st_conform(ctx, s, plan):
     s.code(script, ctx.opsc('gate_inputs.py'))
     s.inp(f'{U}/master_catalog.csv', ctx.tables, ctx.roots_csv, os.path.join(ci, 'pertie_detections.csv'))
     env_x['P3_TENMIN_PERTIE'] = os.path.join(ci, 'pertie_detections.csv')   # every mode reads the recorded copy
-    env_x.update(kc)
-    s.code(conform_noise_runner())
+    if frozen or rec_on:
+        env_x.update(kc)
     if frozen:                                              # PER-HOUR night pass: the statistic of the LST-wide pass
         if not os.path.isfile(frozen):
             refuse(f'S-G13: no table-noise record {frozen}: the LST-wide conformance of {ctx.frozen_from} writes it (`exopipe3 '
@@ -1798,14 +1825,30 @@ def st_conform(ctx, s, plan):
                    env=ctx.env(**env_x, EXOPIPE3_CONFORM_NOISE_MODE='record', EXOPIPE3_CONFORM_NOISE_RECORD=rec,
                                EXOPIPE3_CONFORM_NOISE_EVIDENCE=evr),
                    log=ctx.log.path, cwd=U)
-    else:                                                   # the module through the runner all the same (P6, the band key)
-        res = call(ctx, s, conform_noise_runner(), [script, U],
-                   env=ctx.env(**env_x, EXOPIPE3_CONFORM_NOISE_MODE='passthrough'), log=ctx.log.path, cwd=U)
+    else:                                                   # the noise record off: a stand-in module (the key is ruled)
+        risk = 'no elevation bands (catalog_conform.TABLE_ELEV off): no band key'
+        if shared('catalog_conform', 'TABLE_ELEV', 'sublst'):   # without the clamp: refused while a row needs it (A5)
+            n, ex = record_off_at_risk(f'{U}/master_catalog.csv', ctx.tables, shared('catalog_conform', 'TABLE_PREFIX', 'sublst'),
+                                       shared('catalog_conform', 'TABLE_ELEV_BANDS'), shared('catalog', 'SITE_LAT_DEG', 'conform'))
+            if n:
+                ctx.log.say(f'REFUSING: the noise record off, {n} row(s) need the band-key clamp')
+                refuse(f'S-G13: the noise record off runs the module without the band-key clamp, and {n} row(s) of '
+                       f'master_catalog.csv have a formula elevation below the tables\' lowest edge while that band\'s '
+                       f'table is installed (e.g. {"; ".join(ex)}): they would take the all-elevation table, removed with '
+                       f'an [all-elevation] note or kept with none (AMEND-20261222-ELEVATION-CONVENTIONS-A5; the noise '
+                       f'record on runs the clamp)')
+            risk = ('0 row(s) need it (formula elevation below the tables\' lowest edge with that band\'s table installed: '
+                    'record_off_at_risk)')
+        res = call(ctx, s, script, [U], env=ctx.env(**env_x), log=ctx.log.path, cwd=U)
     need_ok(res, 'S-G13 conformance (p3s2_conform.py)', r'REFUS', say=lambda: ctx.log.say('CONFORM REFUSED - stopping'))
-    kd = last_line(res.tail, r'^CONFORM-KEY-CLAMP done')
-    if not kd or 'no band-key clamp' in kd:
-        refuse(f'S-G13: the conformance runner gave no band-key clamp line ({kd or "none"}): the table\'s elevation band key '
-               f'was not clamped (AMEND-20261222-ELEVATION-CONVENTIONS-A5)')
+    if frozen or rec_on:                                    # the runner's modes: its band-key clamp line or a refusal
+        kd = last_line(res.tail, r'^CONFORM-KEY-CLAMP done')
+        if not kd or 'no band-key clamp' in kd:
+            refuse(f'S-G13: the conformance runner gave no band-key clamp line ({kd or "none"}): the table\'s elevation band '
+                   f'key was not clamped (AMEND-20261222-ELEVATION-CONVENTIONS-A5)')
+    else:
+        kd = (f'CONFORM-KEY-CLAMP off: the noise record off, the module run directly (no band-key clamp; {risk}; '
+              f'TABLE-NOTES refuses an [all-elevation] note)')
     ctx.log.say(kd)
     s.u.note(kd)
     s.u.meta['table_key_clamp'] = kd

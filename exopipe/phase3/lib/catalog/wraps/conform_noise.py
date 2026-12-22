@@ -70,7 +70,10 @@ parent_curve_table.removals with the elevations that choose the band changed for
   - min_deg <= formula < the lowest edge (which must equal the floor): the lowest band (el25-35) - its table when
     installed, its note '[el25-35]'; when it is not installed production's own fallback applies unchanged (the
     all-elevation table, its note, and S-G13 refuses);
-  - formula < min_deg: REFUSES (an inconsistency with the exact floor: exact minus formula measured 0.2-0.8 deg);
+  - formula < min_deg: REFUSES (an inconsistency with the exact floor: exact minus formula is at most about 1.4 deg -
+    a window mid-time at most 5 min from the formula's bin center, at most 1.00 deg of elevation, plus J2000 to date,
+    about 0.38 deg in 2026 growing 0.01 deg per year; the derivation is the config comment of
+    catalog_sublst.PERTIE_FALLBACK_CLAMP_MIN_DEG);
   - every other row (NaN included) keeps production's band.
 Only the band choice changes: removals' per-band calls receive each row's OWN formula elevation again (the pulsar
 must-be-the-parent test's systematic, parent_curve_table M16), checked row by row against production's split, refused on any
@@ -396,13 +399,17 @@ class Hook:
         low = fin & (el < lo)
         if low.any():
             raise Refused(f'{int(low.sum())} row(s) of ({stokes}, {band}) with a formula elevation below {lo:g} deg (lowest '
-                          f'{float(el[low].min()):.3f} deg) passed the exact {fl:g} deg floor: exact minus formula above '
-                          f'{fl - lo:g} deg is an inconsistency ({CLAMP_RULE}) - REFUSING')
+                          f'{float(el[low].min()):.3f} deg) passed the exact {fl:g} deg floor: an inconsistency - exact '
+                          f'minus formula is at most about 1.4 deg (a window mid-time at most 5 min from the formula\'s bin '
+                          f'center is at most 1.00 deg of elevation, J2000 to date at most about 0.38 deg in 2026, growing '
+                          f'about 0.01 deg per year; config catalog_sublst.PERTIE_FALLBACK_CLAMP_MIN_DEG; {CLAMP_RULE}) - '
+                          f'REFUSING')
         m = fin & (el < edge)
         if not m.any():
             return pct.removals(stokes, band, parents, rms, beam, ra, dec, elev=elev, **kw)
         key = np.where(m, edge, el)
         ra_a = np.atleast_1d(np.asarray(ra, float))
+        dec_a = np.atleast_1d(np.asarray(dec, float))
         # production's split of the rows by band (parent_curve_table.removals), recomputed on the clamped key, to give each
         # per-band call back its rows' own elevations
         lab = np.array(['all'] * len(key), dtype=object)
@@ -418,7 +425,7 @@ class Hook:
                               f'{len(order)}, _tab {"set" if k.get("_tab") is not None else "absent"}): re-port P6 of '
                               f'lib/catalog/wraps/conform_noise.py - REFUSING')
             idx = order[i]
-            if not (_same(a[5], ra_a[idx]) and _same(k['elev'], key[idx])):
+            if not (_same(a[5], ra_a[idx]) and _same(a[6], dec_a[idx]) and _same(k['elev'], key[idx])):
                 raise Refused(f'parent_curve_table.removals call {i + 1}: its rows are not production\'s band split of '
                               f'the clamped key: re-port P6 of lib/catalog/wraps/conform_noise.py - REFUSING')
             seen.append(idx)
@@ -435,7 +442,6 @@ class Hook:
         if len(seen) != len(order):
             raise Refused(f'parent_curve_table.removals made {len(seen)} per-band call(s), the band split has '
                           f'{len(order)}: re-port P6 of lib/catalog/wraps/conform_noise.py - REFUSING')
-        dec_a = np.atleast_1d(np.asarray(dec, float))
         for j in np.where(m)[0]:
             n = len(self.clamped)
             self.clamped.append(float(el[j]))

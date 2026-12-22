@@ -19,7 +19,9 @@ whenever production gives one, and otherwise, for a finite formula elevation el 
 script's ELEV_BANDS[0][0], which must equal the floor given):
   - min_deg <= el < edge: the lowest bin's key - production's own fallback_key(band, edge) - and a 'PERTIE-CLAMP:' line;
   - el < min_deg: RuntimeError 'PERTIE-CLAMP REFUSING: ...' (an inconsistency with the exact floor: exact minus formula
-    was measured 0.2-0.8 deg).
+    is at most about 1.4 deg - a window mid-time at most 5 min from the formula's bin center, at most 1.00 deg of
+    elevation, plus J2000 to date, about 0.38 deg in 2026 growing 0.01 deg per year; the derivation is the config
+    comment of catalog_sublst.PERTIE_FALLBACK_CLAMP_MIN_DEG).
 A NaN or an elevation above every band keeps production's None. Only the lookups take the clamp: the subcommands measure
 (the fallback, sublst_pertie.py:532), frames (the per-frame fallback, :950) and test (T2 re-derives the key, :1860). The
 derivations - table, calib, errmodel, and the derivation runs of measure and frames (--no-fallback, which write the
@@ -55,6 +57,9 @@ DERIVE = '--no-fallback'                    # measure / frames write the tables'
 ENV = 'EXOPIPE3_PERTIE_FALLBACK_CLAMP'
 LOOKUPS = ('measure', 'frames', 'test')
 RULE = 'AMEND-20261222-ELEVATION-CONVENTIONS-A4-TENMIN-PERTIE-FALLBACK-BIN-KEY-STAYS-ON-FORMULA-CLAMPED'
+BOUND = ('exact minus formula is at most about 1.4 deg: a window mid-time at most 5 min from the formula\'s bin center is at '
+         'most 1.00 deg of elevation, J2000 to date at most about 0.38 deg in 2026, growing about 0.01 deg per year; config '
+         'catalog_sublst.PERTIE_FALLBACK_CLAMP_MIN_DEG')
 SHOW = 50                                   # clamped lookups printed one per line; the done line counts them all
 
 
@@ -167,8 +172,7 @@ def clamp(orig, edge, min_deg, seen):
             return k
         if e < min_deg:
             raise RuntimeError('PERTIE-CLAMP REFUSING: band %s: formula elevation %.4f deg is below %g deg - an '
-                               'inconsistency with the exact %g deg floor (exact minus formula was measured 0.2-0.8 deg; '
-                               '%s)' % (band, e, min_deg, edge, RULE))
+                               'inconsistency with the exact %g deg floor (%s; %s)' % (band, e, min_deg, edge, BOUND, RULE))
         key = orig(band, edge)
         seen.append((band, e, key))
         if len(seen) <= SHOW:

@@ -590,14 +590,26 @@ def test_wiring():
           'frozen_records_refusal(ctx.frozen_from, ctx.unit, (frozen, evid))' in body
           and body.index('if not os.path.isfile(evid):') < body.index('frozen_records_refusal(')
           < body.index("EXOPIPE3_CONFORM_NOISE_MODE='frozen'"))
-    check('wiring: with the key off the module runs through the runner in passthrough mode (P6, the band key, in every mode)',
-          "res = call(ctx, s, script, [U]" not in body and body.count('call(ctx, s, conform_noise_runner(), [script, U]') == 3
-          and "EXOPIPE3_CONFORM_NOISE_MODE='passthrough'" in body)
-    check('wiring: every mode passes the band-key clamp (catalog_sublst.PERTIE_FALLBACK_CLAMP_MIN_DEG, the floor) and refuses '
-          'without the runner\'s clamp line (AMEND-20261222-ELEVATION-CONVENTIONS-A5)',
-          'kc = table_key_clamp_env(c)' in body and body.index('env_x.update(kc)') < body.index('call(ctx, s, conform_noise_runner()')
-          and "last_line(res.tail, r'^CONFORM-KEY-CLAMP done')" in body and "'no band-key clamp' in kd" in body
-          and body.index("'no band-key clamp' in kd") < body.index('CI.check(ctx.pt, ctx.log.path)'))
+    check('wiring: with the key off the module runs as before (the stand-in path: the runner refuses any other text)',
+          "res = call(ctx, s, script, [U], env=ctx.env(**env_x), log=ctx.log.path, cwd=U)" in body
+          and body.count('call(ctx, s, conform_noise_runner(), [script, U]') == 2 and "MODE='passthrough'" not in body)
+    def at(x):                                  # the position of a text, -1 when absent (a check fails; never a crash)
+        return body.find(x)
+    upd, run1, kdl = at("    if frozen or rec_on:\n        env_x.update(kc)\n"), at('call(ctx, s, conform_noise_runner()'), \
+        at("'no band-key clamp' in kd")
+    check('wiring: the runner\'s modes (record, frozen) pass the band-key clamp (catalog_sublst.PERTIE_FALLBACK_CLAMP_MIN_DEG, '
+          'the floor) and refuse without the runner\'s clamp line (AMEND-20261222-ELEVATION-CONVENTIONS-A5); the key off '
+          'notes the clamp absent',
+          at('kc = table_key_clamp_env(c)') >= 0 and 0 <= upd < run1
+          and at("last_line(res.tail, r'^CONFORM-KEY-CLAMP done')") >= 0 and 0 <= kdl < at('CI.check(ctx.pt, ctx.log.path)')
+          and at("'CONFORM-KEY-CLAMP off: the noise record off") >= 0)
+    check('wiring: the clamp line (or the key-off note) goes into the step\'s provenance: note and metadata table_key_clamp',
+          at("    s.u.note(kd)\n    s.u.meta['table_key_clamp'] = kd\n") > kdl >= 0)
+    direct = at("res = call(ctx, s, script, [U], env=ctx.env(**env_x), log=ctx.log.path, cwd=U)")
+    check('wiring: the key off refuses before the module runs when a row needs the band-key clamp (record_off_at_risk on '
+          'master_catalog.csv, the tables file, the prefix, the bands, the conformance\'s latitude; the review of PR 302)',
+          0 <= at("n, ex = record_off_at_risk(f'{U}/master_catalog.csv', ctx.tables,") < at('            if n:\n') < direct
+          and at("shared('catalog_conform', 'TABLE_ELEV_BANDS'), shared('catalog', 'SITE_LAT_DEG', 'conform'))") >= 0)
     from exopipe.phase3.lib.catalog import tier_sublst as TS
     check('wiring: the runner and the record name are the wrap\'s', TS.conform_noise_runner() == RUNNER
           and os.path.basename(TS.conform_noise_record('/x')) == CN.FILE
