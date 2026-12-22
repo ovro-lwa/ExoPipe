@@ -86,8 +86,10 @@ def record_staleness(rec, ex):
     ok, cwhy = R.code_current(rec)                         # the one code rule of --resume (core.record.code_current)
     if not ok:
         why.append(cwhy)
+    from exopipe.phase3.lib.search import attempts
     for o in rec.get('outputs') or ():
-        if not os.path.exists(o['path']):
+        # (an image file of a deep attempt superseded twice is gone by rule when the attempt's PRUNED.json names it)
+        if not os.path.exists(o['path']) and not attempts.removed_by_rule(o['path']):
             why.append(f"output missing: {o['path']}")
             break
     adm = rec.get('admitted') or []

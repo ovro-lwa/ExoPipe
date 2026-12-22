@@ -6,7 +6,8 @@ fp_gate_verdicts (V_top100_fp_gate_p3.csv), detection_positions (fit_positions.c
 (frame_noise.csv: each frame's noise and the medians it was judged by) and table_pulsar_decisions (table_pulsar_decisions.csv);
 gate_population (gate_population.csv: the beam gate's population a whole-cell search judged by, read by an append);
 search_table_record (search_table_record.csv: every verdict of the search's bright-source table, its inputs and whether it was
-applied; production exopipe 55b0263). search_frame and noise_map belong to frames,
+applied; production exopipe 55b0263); attempt_links (links.json: the image files an append published as hard links to its
+base's). search_frame and noise_map belong to frames,
 master_catalog to masters; the search step runs their tests through the registry when they exist.
 
 Every test reads the file's CONTENT and works with no context: siblings are found from the path in the attempt layout
@@ -1462,3 +1463,11 @@ def fitted(path, tier='deep', attempt=None, **ctx):
         return _fail(probs, value)
     return True, value, (f'{len(rows)} rows on {len(per_frame)} frames; peak fallback {npk} ({100.0 * value:.1f} %), worst frame '
                          f'{100.0 * worst[0]:.0f} % ({os.path.basename(worst[1])}); {on_ctr}/{nfit} fitted rows on a pixel centre')
+
+
+@content_test('attempt_links')
+def attempt_links(path, base=None, **ctx):
+    """links.json of a published append: each file it names is the base attempt's own file (one inode), as recorded, and lies in
+    the attempt's image subtrees (attempt_files.links_test; ``base``: the attempt the append extended)."""
+    from exopipe.phase3.lib.search import attempt_files
+    return attempt_files.links_test(path, base=base)

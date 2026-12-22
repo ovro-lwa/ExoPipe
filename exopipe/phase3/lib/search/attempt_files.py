@@ -1,0 +1,406 @@
+"""The files of a deep attempt that an append carries over unchanged: hard links to the attempt it extends, and their removal
+from an attempt superseded twice.
+
+A per-hour append (deep_step, mode 'incremental') publishes a new attempt: its base - the attempt that was current - plus one
+night. Every file the base holds is in the new attempt again: 1,397 directory entries per append measured on 2026-12-22, of
+which about 1,000 are image files the append never changes. Two rules keep their number down.
+
+LINKS. A published image file that the append carried over from the base is a hard link to the base's file: one inode with two
+names, no second copy. Which files: ONLY those in the three subtrees of attempts.image_subtrees (an allow-list) - the candidates'
+cutouts, the sigma-stack maps and the searched frames of the Stokes. A search writes each of them once; no code rewrites or
+appends to one afterwards. Everything else in the attempt is a copy, as before: the tables the engine appends to
+(deep_step.APPEND_RECORDS, gate_population.csv among them: `search --stages gate-backfill --gate-backfill-write` appends to it in a
+PUBLISHED attempt), refusals/, size_rule.json, the rules, adoption and reproduction records, the fit tables and the logs.
+
+What guarantees that the linked file holds the bytes the append searched beside and tested: right after the base is copied to
+the node (deep_step.stage_detect), carried() records for each image file of the copy its inode, size, modification time and
+change time (ctime), and the same four of the base's file; the two must agree in size and modification time (a copy of another
+size is refused: Lustre has made silent short copies). At the publish Links.place() links a file only when BOTH files still have
+all four values. The kernel sets the change time at every write, truncation, rename, permission or time change of a file, and no
+program can set it back, so equal values mean that nothing touched either file since the copy was made. Any other file - new in
+this attempt, changed since, or one the file system does not link - is copied and checked as before. The published file is then the
+base's own inode, so a damaged copy on the node is never published by a link.
+
+links.json in the attempt (LINKS_RECORD) names every linked file with its inode, size and modification time, the base, and how many
+files were copied instead and why. links_test() is its content test (tests.py 'attempt_links'): run on the unpublished
+<attempt>.part before the rename that publishes it, and on the published attempt.
+
+WHAT THE LINKS CHANGE. An attempt and its base share the image files they have in common, so the base is no second copy of
+them on the disk. Removing one attempt's name of a file leaves the other's.
+
+REMOVAL. prune(): when an append has published its attempt and the register names it, the attempt before the rollback - the third
+newest - loses its three image subtrees. Its records, tables and logs stay, with PRUNED.json (attempts.PRUNED): what went, when, and
+the attempt that superseded it. The conditions are in _why_kept(); any that does not hold keeps the attempt whole, and the reason
+is recorded and printed. A failure of the removal never fails the append.
+"""
+import collections
+import glob
+import json
+import os
+import re
+import shutil
+import stat
+import time
+
+from exopipe.phase3.lib.search import attempts as _ATTS
+
+LINKS_RECORD = 'links.json'
+VERSION = 1
+
+
+def _utc():
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+
+
+def _four(st):
+    """What identifies an untouched file: inode, size, modification time and change time (the kernel's own)."""
+    return st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def files_below(top, skip=(), names_only=False):
+    """{path relative to ``top``: os.lstat} of every file under ``top`` (a link is a file here, never followed), and the
+    number of directories below it. skip: directories (relative to ``top``) not entered. names_only: None in place of os.lstat
+    (on Lustre the first lstat of a small file took about 30 ms on 2026-12-22, a name in a listing about 0.2 ms)."""
+    out, nd, todo = {}, 0, [top]
+    skip = {os.path.join(top, s) for s in skip}
+    while todo:
+        with os.scandir(todo.pop()) as it:
+            for e in it:
+                if e.path in skip:
+                    continue
+                if e.is_dir(follow_symlinks=False):
+                    nd += 1
+                    todo.append(e.path)
+                else:
+                    out[os.path.relpath(e.path, top)] = None if names_only else e.stat(follow_symlinks=False)
+    return out, nd
+
+
+def image_files(attempt, label, stokes, names_only=False):
+    """{path relative to the attempt: os.lstat, or None (names_only)} of every file in the attempt's three image subtrees."""
+    out = {}
+    for s in _ATTS.image_subtrees(label, stokes):
+        if os.path.isdir(os.path.join(attempt, s)):
+            out.update({os.path.join(s, r): st for r, st in files_below(os.path.join(attempt, s), names_only=names_only)[0].items()})
+    return out
+
+
+# ---- links at the publish ---------------------------------------------------------------------------------------------------
+
+def carried(base, attempt, label, stokes):
+    """Right after ``base`` was copied to ``attempt`` (the staged copy): {'base', 'label', 'stokes', 'files': {relative path:
+    (the copy's four values, the base file's four)}} of every regular image file. Refuses when a copy has another size or
+    modification time than the base's file (a short copy, or a base that changed while it was read)."""
+    from exopipe.phase3.core.record import Refusal
+    files, bad = {}, []
+    for rel, st in image_files(attempt, label, stokes).items():
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        b = os.lstat(os.path.join(base, rel))
+        if (b.st_size, b.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
+            bad.append(f'{rel} ({st.st_size} bytes, the base\'s {b.st_size})')
+        elif stat.S_ISREG(b.st_mode):
+            files[rel] = (_four(st), _four(b))
+    if bad:
+        raise Refusal(f'{len(bad)} image file(s) of the staged copy {attempt} differ from the base {base} in size or '
+                      f'modification time: {"; ".join(bad[:3])} - REFUSING (a copy that is not the base\'s file is neither '
+                      f'searched beside nor published)')
+    return dict(base=base, label=label, stokes=stokes, files=files)
+
+
+class Links:
+    """The hard links of one publish: place() is core/placement.copy_tree's ``place_link`` for the staged ``attempt`` published
+    into ``part``; write() writes LINKS_RECORD."""
+
+    def __init__(self, attempt, part, carried_):
+        self.attempt, self.part, self.c = os.path.abspath(attempt), os.path.abspath(part), carried_
+        self.linked, self.copied = {}, collections.Counter()
+
+    def place(self, a, b):
+        from exopipe.phase3.core import placement
+        rel = os.path.relpath(a, self.attempt)
+        if not rel.startswith(tuple(s + '/' for s in _ATTS.image_subtrees(self.c['label'], self.c['stokes']))):
+            return False                          # outside the three subtrees: a file some code may write again
+        if rel not in self.c['files']:
+            self.copied['new in this attempt'] += 1
+            return False
+        src = os.path.join(self.c['base'], rel)
+        staged, base = self.c['files'][rel]
+        try:
+            now = _four(os.lstat(a)), _four(os.lstat(src))
+        except OSError as e:
+            self.copied[f'not read again ({type(e).__name__})'] += 1
+            return False
+        if now != (staged, base):
+            self.copied['changed since the base was copied' if now[0] != staged else 'the base\'s file changed since'] += 1
+            return False
+        why = placement.link(src, b)
+        if why:
+            self.copied[why] += 1
+            return False
+        self.linked[os.path.relpath(b, self.part)] = list(base[:3])
+        return True
+
+    def write(self, name):
+        """LINKS_RECORD into ``part``, for the attempt ``name``; returns its path."""
+        from exopipe.phase3.core.record import atomic_write_json
+        p = os.path.join(self.part, LINKS_RECORD)
+        atomic_write_json(p, dict(version=VERSION, made_by='search --tier deep, the append\'s publish', utc=_utc(), attempt=name,
+                                  base=os.path.basename(self.c['base']), label=self.c['label'], stokes=self.c['stokes'],
+                                  linked=self.linked, copied=dict(self.copied)), place=True)
+        return p
+
+    def summary(self):
+        return dict(base=self.c['base'], linked=len(self.linked), copied=dict(self.copied))
+
+
+def links_test(path, base=None, publishing=False):
+    """(passed, linked files, detail): the content test of LINKS_RECORD at ``path``. Every file it names lies in the three image
+    subtrees and is a regular file with the recorded inode, size and modification time; the base's file of that name is the same
+    inode, while the base is there with its image files. ``base``: the attempt directory the record must name.
+    ``publishing``: also, no file outside the three subtrees has a second name (it would be written through both). An attempt
+    whose own images were removed since (PRUNED.json) has nothing left to compare: said in the detail."""
+    att = os.path.dirname(os.path.abspath(path))
+    try:
+        with open(path) as fh:
+            d = json.load(fh)
+        linked, bname = d['linked'], d['base']
+        subs = tuple(s + '/' for s in _ATTS.image_subtrees(d['label'], d['stokes']))
+        if d['version'] != VERSION or not isinstance(linked, dict) or os.path.basename(bname) != bname:
+            raise ValueError(f'version {d["version"]!r}, base {bname!r}')
+        name = d['attempt']
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return False, None, f'{path} cannot be read: {type(e).__name__}: {e}'
+    if os.path.basename(att) not in (name, name + '.part'):
+        return False, len(linked), f'the record is of {name}, not of {os.path.basename(att)}'
+    if base is not None and os.path.basename(base) != bname:
+        return False, len(linked), f'the record names the base {bname}, the append extended {os.path.basename(base)}'
+    if _ATTS.pruned(att):
+        return True, len(linked), f'not compared: {_ATTS.pruned_words(att)}'
+    bdir = os.path.join(os.path.dirname(att), bname)
+    gone = not os.path.isdir(bdir) or bool(_ATTS.pruned(bdir))
+    bad = []
+    for rel, want in sorted(linked.items()):
+        if os.path.normpath(rel) != rel or not rel.startswith(subs):
+            bad.append(f'{rel}: outside the image subtrees')
+            continue
+        try:
+            st = os.lstat(os.path.join(att, rel))
+        except OSError as e:
+            bad.append(f'{rel}: {type(e).__name__}')
+            continue
+        if not stat.S_ISREG(st.st_mode) or [st.st_ino, st.st_size, st.st_mtime_ns] != list(want):
+            bad.append(f'{rel}: inode, size, time {[st.st_ino, st.st_size, st.st_mtime_ns]}, recorded {want}')
+            continue
+        if not gone:
+            try:
+                bst = os.lstat(os.path.join(bdir, rel))
+                same = (bst.st_dev, bst.st_ino) == (st.st_dev, st.st_ino)
+            except OSError:
+                same = False
+            if not same:
+                bad.append(f'{rel}: not the file {bname} holds')
+    if publishing:
+        bad += [f'{rel}: a second name of a file outside the image subtrees' for rel, st in
+                sorted(files_below(att, skip=_ATTS.image_subtrees(d['label'], d['stokes']))[0].items()) if st.st_nlink != 1]
+    if bad:
+        return False, len(linked), f'{len(bad)} file(s) are not what {LINKS_RECORD} names: ' + '; '.join(bad[:3])
+    return True, len(linked), (f'{len(linked)} hard links to {bname}, {sum((d.get("copied") or {}).values())} image files copied'
+                               + (' (the base\'s image files are gone: compared with the record only)' if gone else ''))
+
+
+# ---- removal from the attempt superseded twice --------------------------------------------------------------------------------
+
+def read_hold(path):
+    """The attempt names of the hold file (one per line; '#' starts a comment). Raises when it cannot be read or a line is not an
+    attempt's name: a hold that is not understood must not let a removal through."""
+    out = set()
+    with open(path) as fh:
+        for i, line in enumerate(fh, 1):
+            n = line.split('#', 1)[0].strip()
+            if n:
+                m = _ATTS.parse(n)
+                if not m or m.group(0) != n:
+                    raise ValueError(f'line {i} is not an attempt\'s name: {n[:80]!r}')
+                out.add(n)
+    return out
+
+
+def serving_links(run_dir, lst, cell, stokes, label, night_dir, view_dir):
+    """{attempt name: a path that needs its image files} for one cell and Stokes: the links of the served deep run ``run_dir`` and
+    of its other versions and work directory (lib/serve/versions.py), of the night directories of the LST hour in each
+    (``night_dir``: catalog_incremental.DEEP_NIGHT_DIR), and the views those were built from (``view_dir``). The catalog merge
+    links the searched frames' and sigma-stack files' places to the attempt that was current when it ran, and a night's view links
+    its candidates too; none of them follows a later append."""
+    from exopipe.phase3.lib.serve import versions
+    real = os.path.realpath(run_dir)
+    name = os.path.basename(os.path.normpath(run_dir))
+    tops = [real] + sorted(glob.glob(os.path.join(glob.escape(versions.root_of(run_dir)), '*', glob.escape(name))))
+    out, fr = {}, 'iresid' if stokes == 'I' else 'vresid'
+    for t in dict.fromkeys(os.path.realpath(x) for x in tops):
+        for d in [t] + sorted(glob.glob(night_dir.format(frozen=glob.escape(t), lst=lst, night='*'))):
+            e = glob.escape(d)
+            for p in [os.path.join(d, fr, cell)] + glob.glob(os.path.join(e, 'sigstack', f'{cell}_{stokes}_*')):
+                if os.path.islink(p):
+                    for q in (os.readlink(p), os.path.realpath(p)):
+                        m = re.search(r'/attempts/([^/]+)/', q)
+                        if m:
+                            out.setdefault(m.group(1), p)
+            for p in glob.glob(os.path.join(e, view_dir, f'{label.lower()}_collect_*', 'attempts', f'{cell}_{stokes}_*')):
+                out.setdefault(os.path.basename(p), p)
+    return out
+
+
+def _record_attempts(rec):
+    """(the attempt a unit record published or None, the set of attempts it names as its base): meta.attempt and
+    meta.base_attempt; a record without the latter (before this rule): the attempt directories its inputs lie in."""
+    meta = rec.get('meta') or {}
+    own = os.path.basename(str(meta.get('attempt') or '').rstrip('/')) or None
+    if meta.get('base_attempt'):
+        return own, {os.path.basename(str(meta['base_attempt']).rstrip('/'))}
+    names = {m.group(1) for m in (re.search(r'/attempts/([^/]+)/', p) for p in rec.get('inputs') or ()) if m}
+    return own, names - {own}
+
+
+def _why_kept(n, rows, reg_i, c):
+    """'' when the image subtrees of the attempt ``n`` (row ``reg_i`` of the cell's register rows ``rows``, [name]) may go, else the
+    condition that does not hold. c: the namespace prune() builds."""
+    top, cur, roll, nxt = os.path.join(c.atts, n), rows[-1], rows[-2], rows[reg_i + 1]
+    m = _ATTS.parse(n)
+    if not m or m['suffix'] or m.group(0) != n:
+        return 'its name is not a search\'s own attempt name'
+    if rows.count(n) != 1 or n in (cur, roll):
+        return 'the register names it more than once, or as the current attempt or the rollback'
+    if not os.path.isdir(top) or os.path.islink(top) or os.path.realpath(top) != os.path.join(os.path.realpath(c.atts), n):
+        return 'not a plain directory'
+    if n in c.hold:
+        return f'named in the hold file {c.hold_file}'
+    must = ('adoption.json', f'transients/Run_{c.label}/v_deep_images.csv')
+    for a in (n, nxt, roll, cur):
+        if not all(os.path.isfile(os.path.join(c.atts, a, f)) and os.path.getsize(os.path.join(c.atts, a, f)) > 0 for f in must):
+            return f'{a} lacks {" or ".join(must)}'
+    for a in (n, roll, cur):                                 # the adopted base itself is never one of the chain's own attempts
+        with open(os.path.join(c.atts, a, 'adoption.json')) as fh:
+            ad = json.load(fh)
+        if os.path.basename(str(ad.get('archived_attempt') or '').rstrip('/')) == n:
+            return f'the archived attempt {a} was adopted from'
+    if os.path.lexists(os.path.join(c.adopt_root, n)):
+        return f'an adoption overlay names it ({os.path.join(c.adopt_root, n)})'
+    if any(t == m['att'] for t in c.production_rows[-1:]):
+        return 'the current attempt of the production register'
+    own = False
+    for p in sorted(glob.glob(os.path.join(c.out, '_records', 'search', f'{c.cell}_{c.stokes}_*.json'))):
+        with open(p, 'rb') as fh:
+            raw = fh.read()
+        if n.encode() not in raw:
+            continue
+        rec = json.loads(raw)
+        if rec.get('status') != 'done':
+            continue
+        pub, bases = _record_attempts(rec)
+        if pub == n and (rec.get('meta') or {}).get('mode') == 'incremental':
+            own = True
+        elif pub != n and n in bases and pub != nxt:
+            return f'the record {os.path.basename(p)} names it as the base of {pub}'
+    if not own:
+        return 'no done record of an append names it as its attempt (only an attempt the per-hour append made is pruned)'
+    nights = [c.nights(os.path.join(c.atts, a)) for a in (n, roll, cur)]
+    if not nights[0] or not nights[0] <= nights[1] <= nights[2]:
+        return f'the rollback or the current attempt does not hold every night of it ({[len(x) for x in nights]} nights)'
+    # by name: the rollback's own files passed their content tests when it was published
+    a, b = (image_files(os.path.join(c.atts, x), c.label, c.stokes, names_only=True) for x in (n, roll))
+    lost = sorted(set(a) - set(b))
+    if lost:
+        return f'{len(lost)} of its {len(a)} image files are not in the rollback {roll}: {lost[:2]}'
+    if c.serving is None:
+        return f'the served run {c.run_dir} is not on this host, so its links into the attempt cannot be read'
+    if n in c.serving:
+        return f'served from it: {c.serving[n]}'
+    return ''
+
+
+def prune(out, register, label, cell, stokes, current, lst, hold_file, nights, by=''):
+    """Remove the three image subtrees of the attempt before the rollback (the third newest register row of the cell and Stokes
+    under ``out``), after ``current`` was published and registered in ``register``; also of an older attempt whose removal began
+    and did not end (PRUNED.json, state 'started'). ``nights``: attempt directory -> its set of nights (deep_step._nights).
+    Returns [{'attempt', 'pruned', 'why' | 'files', 'folders', 'seconds'}], [] when there is no third attempt. Never
+    raises on a failure of the removal: it is in 'why'."""
+    done = []
+    try:
+        from types import SimpleNamespace
+        from exopipe.phase3.config import CFG as cfg
+        from exopipe.phase3.lib.catalog.incremental_deep import VIEW_DIR
+        rows = [f'{cell}_{stokes}_{t}' for _h, t in _ATTS.register_rows(register, cell)]
+        atts = os.path.join(out, 'attempts')
+        todo = [i for i in range(len(rows) - 2) if (i == len(rows) - 3 or os.path.lexists(os.path.join(atts, rows[i], _ATTS.PRUNED)))
+                and (_ATTS.pruned(os.path.join(atts, rows[i])) or {'state': 'whole'})['state'] not in ('done', 'unmarked')]
+    except Exception as e:                      # noqa: a failure here is recorded, the append stands
+        return [dict(attempt=None, pruned=False, why=f'{type(e).__name__}: {e}'[:300])]
+    for i in todo:
+        r = dict(attempt=rows[i], pruned=False)
+        done.append(r)
+        try:
+            if rows[-1] != current:
+                r['why'] = f'the register\'s current attempt is {rows[-1]}, not the one just published ({current})'
+                continue
+            try:
+                hold = read_hold(hold_file)
+            except (OSError, ValueError) as e:
+                r['why'] = f'the hold file {hold_file} cannot be read ({type(e).__name__}: {e}): nothing is removed without it'
+                continue
+            run_dir = os.path.join(cfg.paths.TRANSIENTS_ROOT, f'Run_{label}')
+            c = SimpleNamespace(
+                out=out, atts=atts, label=label, cell=cell, stokes=stokes, nights=nights, hold=hold, hold_file=hold_file,
+                adopt_root=cfg.search_run.ADOPT_ROOT, run_dir=run_dir,
+                production_rows=[t for _h, t in _ATTS.register_rows(
+                    os.path.join(cfg.paths.OPS_ROOT, cfg.search_run.REGISTER.format(stokes=stokes)), cell)],
+                serving=serving_links(run_dir, lst, cell, stokes, label, cfg.catalog_incremental.DEEP_NIGHT_DIR, VIEW_DIR)
+                if os.path.isdir(run_dir) else None)
+            r['why'] = _why_kept(rows[i], rows, i, c)
+            if not r['why']:
+                r.update(remove(os.path.join(atts, rows[i]), label, stokes, successor=rows[i + 1], rollback=rows[-2],
+                                current=rows[-1], by=by), pruned=True)
+                del r['why']
+        except Exception as e:                  # noqa: as above; PRUNED.json 'started' is taken up by the next append
+            r['why'] = f'{type(e).__name__}: {e}'[:300]
+    return done
+
+
+def remove(top, label, stokes, successor, rollback, current, by=''):
+    """Remove the three image subtrees of the attempt ``top``. PRUNED.json is written first (state 'started'), and again (state
+    'done') when the subtrees are gone and every other file of the attempt still has its size and modification time; raises
+    otherwise. Returns {'files', 'folders', 'seconds'}."""
+    from exopipe.phase3.core.record import atomic_write_json
+    t0, m = time.time(), os.path.join(top, _ATTS.PRUNED)
+    subs = _ATTS.image_subtrees(label, stokes)
+
+    def kept():
+        return {r: [st.st_size, st.st_mtime_ns] for r, st in files_below(top, skip=subs)[0].items() if r != _ATTS.PRUNED}
+    before = kept()
+    rec = dict(version=VERSION, state='started', attempt=os.path.basename(top), utc=_utc(), by=by, successor=successor,
+               rollback=rollback, current=current, removed={}, kept=before)
+    if os.path.lexists(m):                      # a removal that began earlier: what it had counted stays in the record
+        with open(m) as fh:
+            old = json.load(fh)
+        rec.update(utc=old['utc'], removed=old['removed'], resumed=_utc())
+    for s in subs:
+        p = os.path.join(top, s)
+        if not os.path.lexists(p):
+            continue
+        if os.path.islink(p) or not os.path.isdir(p):
+            raise RuntimeError(f'{p} is not a plain directory')
+        ff, nd = files_below(p, names_only=True)
+        rec['removed'].setdefault(s, dict(files=len(ff), folders=nd + 1))
+    atomic_write_json(m, rec, durable=True, place=True)
+    for s in subs:
+        if os.path.lexists(os.path.join(top, s)):
+            shutil.rmtree(os.path.join(top, s))
+    left = [s for s in subs if os.path.lexists(os.path.join(top, s))]
+    after = kept()
+    if left or after != before:
+        raise RuntimeError(f'{os.path.basename(top)}: after the removal {left or "no subtree"} left, '
+                           f'{sum(after.get(k) != v for k, v in before.items())} of {len(before)} kept files changed')
+    rec.update(state='done', finished=_utc())
+    atomic_write_json(m, rec, durable=True, place=True)
+    tot = {k: sum(v[k] for v in rec['removed'].values()) for k in ('files', 'folders')}
+    return dict(tot, seconds=round(time.time() - t0, 1))
