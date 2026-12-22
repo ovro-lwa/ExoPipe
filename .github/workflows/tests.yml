@@ -194,6 +194,8 @@ jobs:
         run: python tests/test_pages_sublst_replace.py
       - name: option B, step 1 - a deep append onto an adopted archived attempt (the overlay laid and compared, the record 'adopted', applied per night, the archive byte-identical, symbolic links refused)
         run: python tests/test_deep_adopted.py
+      - name: the files of a deep attempt an append carries over (hard links to the base's image files, links.json and its content test; the attempts older than the rollback lose their image files after the append's done record; every reader of a pruned attempt)
+        run: python tests/test_deep_attempt_files.py
       - name: the rebase of a per-hour deep chain onto its adopted base (search --tier deep --rebase-adopted; the chain read from the register, the first step's exact exemption, the register head at the publish, the archive never written and its frames compared pixel for pixel)
         run: python tests/test_deep_rebase.py
       - name: the deep search's cells in parallel (search_run.UNIT_WORKERS / --workers) - one forked cell worker per cell, its units in turn (V before I, each under the cell lock), unit records, register rows and run summary as the serial run's, each fallback event counted once, an error stops further cells, SIGTERM ends with each running unit recorded interrupted and no worker left
