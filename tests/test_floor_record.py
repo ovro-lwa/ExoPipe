@@ -3,10 +3,15 @@
 FINDING-20261222-TENMIN-CHAIN-DOES-NOT-RECORD-FLOOR-ELEVATION-FUNCTION, option (a) of the refactor chat 2026-12-22).
 
   the chain's stage records  tier_sublst.Stage.keep_stage_copy of the floor stages (tier-rules, fitpos) writes stage.json
-      beside its copy, in the deep chain's vocabulary; no other stage writes one; a failed write fails the stage;
-  per LST, from a catalog directory  the tier-rules and fitpos records exist, agree, and the fitpos copy has the placed
-      file's content (byte for byte: a copy of the same size and time with other bytes is not it) - else 'unrecorded'
-      with the reason (missing, disagreeing, no elev fields, another catalog, no records, no master_catalog.csv);
+      beside its copy, in the deep chain's vocabulary, with the copy's sha256, only when it made the copy; no other stage
+      writes one; a failed write fails the stage;
+  per LST, from a catalog directory  the tier-rules and fitpos records exist, agree, each is the record of its own stage
+      copy (its sha256), and the fitpos copy has the placed file's content (byte for byte: a copy of the same size and
+      time with other bytes is not it) - else 'unrecorded' with the reason (missing, disagreeing, no elev fields, no
+      sha256, another catalog, no records, no master_catalog.csv);
+  a copy rewritten by an older tree  the record stays, the copy is another (v2 603a6dcb's keep_stage_copy: copies only;
+      also its tier-rules with this fitpos): 'unrecorded', the record is not its copy's;
+  the byte helpers  same_bytes and sha256_file read past the first 1 MiB chunk;
   per LST, from a night view  the placed file is the merge of the all-nights catalog and the nights its hour_view.json
       names, and every one of those directories' records derives alike - a night whose records disagree with the
       all-nights directory's, a night without records, an input changed since the view, an incomplete view: 'unrecorded';
@@ -17,7 +22,8 @@ FINDING-20261222-TENMIN-CHAIN-DOES-NOT-RECORD-FLOOR-ELEVATION-FUNCTION, option (
   deep, copied (pages --tier deep --from-run)  the stage-in writes <run>/_records/floor.json from the source run's records
       of the copied master_catalog.csv: its own floor.json (sha256, the same bytes), else the deep chain's conform stage
       record (deep_chain.DeepRun.write_stage_json) of the label whose stage_conform or stage_fitpos copy has its content,
-      every such record alike - else 'unrecorded' with the reason; an earlier stage-in's record never stands.
+      every such record alike - else 'unrecorded' with the reason; an earlier stage-in's record never stands: the
+      stage-in writes an 'unrecorded' record before its copies, so one that fails part-way leaves that record.
 Scratch: tempfile under $TMPDIR, removed at the end.
 """
 import json
@@ -91,6 +97,7 @@ def test_the_chain_writes_its_floor_stage_records():
             assert (st['elev_epoch'], st['elev_function'], st['stage'], st['label'], st['run_id'], st['run_dir']) == \
                 (*EXACT, x, '04h_B', 'test-run', C) and st['elev_epoch'] in RR.ELEV_EPOCHS \
                 and st['elev_function'] in RR.ELEV_FUNCTIONS, st
+            assert st['master_catalog_sha256'] == FR.sha256_file(os.path.join(rec, f'stage_{x}', 'master_catalog.csv')), st
             assert open(os.path.join(rec, f'stage_{x}', 'master_catalog.csv')).read() == txt
         assert not any(os.path.exists(os.path.join(rec, f'stage_{x}', 'stage.json')) for x in ('merge', 'conform')), \
             'a stage that applies no floor wrote a floor record'
@@ -114,6 +121,15 @@ def test_the_chain_writes_its_floor_stage_records():
         assert not os.path.exists(os.path.join(rec, 'stage_fitpos', 'stage.json'))
         assert 'c009' in open(os.path.join(rec, 'stage_fitpos', 'master_catalog.csv')).read()
         assert TSL.FLOOR_STAGES == ('tier-rules', 'fitpos')
+        # a floor stage that made no copy (no master_catalog.csv in the run) writes no record: the earlier one is removed,
+        # none is written beside the earlier copy
+        chain(C, '04h_B')
+        os.unlink(os.path.join(C, 'master_catalog.csv'))
+        TSL.Stage(types.SimpleNamespace(U=C, unit='04h_B', recdir=rec, run=None), 'tier-rules', TSL.DryUnit()) \
+            .keep_stage_copy()
+        assert not os.path.lexists(os.path.join(rec, 'stage_tier-rules', 'stage.json')), \
+            'a floor stage that made no copy wrote a floor record'
+        assert os.path.isfile(os.path.join(rec, 'stage_tier-rules', 'master_catalog.csv'))
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -126,11 +142,12 @@ def test_placed_from_a_catalog_directory():
         mc = placed_copy(P, os.path.join(C, 'master_catalog.csv'))
         r = FR.placed_record(P, '04h', C, 'catalog-directory')
         sjt, sjf = (os.path.join(rec, f'stage_{x}', 'stage.json') for x in ('tier-rules', 'fitpos'))
-        cp = os.path.join(rec, 'stage_fitpos', 'master_catalog.csv')
+        cpt, cp = (os.path.join(rec, f'stage_{x}', 'master_catalog.csv') for x in ('tier-rules', 'fitpos'))
         assert (r['elev_epoch'], r['elev_function'], r['reason'], r['lst'], r['kind'], r['source'], r['source_kind']) == \
             (*EXACT, None, '04h', 'per-lst', C, 'catalog-directory'), r
         assert r['master_catalog_sha256'] == FR.sha256_file(mc)
-        assert {e['path']: e['sha256'] for e in r['derived_from']} == {p: FR.sha256_file(p) for p in (sjt, sjf, cp)}, r
+        assert {e['path']: e['sha256'] for e in r['derived_from']} == \
+            {p: FR.sha256_file(p) for p in (sjt, sjf, cpt, cp)}, r
         p = FR.write(P, r)
         assert p == os.path.join(P, '_records', 'floor.json') and json.load(open(p)) == r
         assert FR.read_served(P, '04h') == (*EXACT, p)
@@ -146,7 +163,7 @@ def test_placed_from_a_catalog_directory():
         stage_json(rec, 'tier-rules', elev_function='formula')                 # the inputs disagree
         r2 = unrec('the floor stage records disagree: ' + sjf + " records 'frame-mid', 'exact-altaz'; " + sjt
                    + " records 'frame-mid', 'formula'")
-        assert len(r2['derived_from']) == 3
+        assert len(r2['derived_from']) == 4
         stage_json(rec, 'fitpos', elev_function='formula')                     # alike, both formula: derived as such
         r3 = FR.placed_record(P, '04h', C, 'catalog-directory')
         assert (r3['elev_epoch'], r3['elev_function'], r3['reason']) == ('frame-mid', 'formula', None), r3
@@ -159,6 +176,19 @@ def test_placed_from_a_catalog_directory():
         chain(C, '04h_B')
         stage_json(rec, 'tier-rules', elev_function=FR.UNRECORDED)
         unrec(sjt + ' names no elev_epoch / elev_function')
+        chain(C, '04h_B')
+        stage_json(rec, 'fitpos', master_catalog_sha256=None)                  # a record tied to no copy
+        unrec(sjf + ' names no master_catalog_sha256: it is tied to no stage copy')
+        chain(C, '04h_B')
+        stage_json(rec, 'tier-rules', master_catalog_sha256='0' * 64)          # the record of another copy
+        unrec(sjt + ' is not the record of its stage copy ' + cpt + ': it names sha256 0000000000000000, the copy\'s is '
+              + FR.sha256_file(cpt)[:16])
+        chain(C, '04h_B')
+        os.unlink(cpt)                                                          # the record's copy is gone
+        unrec(cpt + ' cannot be read (FileNotFoundError)')
+        chain(C, '04h_B')
+        put(sjt, '[]')                                                          # JSON that is not an object
+        unrec(sjt + ' cannot be read (ValueError)')
         chain(C, '04h_B')
         twin(cp)                                                                 # same size and time, other bytes
         unrec('no stage_fitpos stage copy under ' + os.path.join(C, '_records', 'catalog') + ' has the content of ' + mc)
@@ -182,6 +212,98 @@ def test_placed_from_a_catalog_directory():
         r6 = FR.placed_record(P, '04h', None, 'catalog-directory')
         assert (r6['elev_function'], r6['source'], r6['reason']) == \
             (FR.UNRECORDED, None, 'the catalog it was placed from is not named'), r6
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+class _StageV2(TSL.Stage):
+    """tier_sublst.Stage as of v2 603a6dcb, the tree before the floor record (and every older one: `run submit --code` and
+    retries keep their commit): its keep_stage_copy, verbatim - copies only, no record written or removed."""
+
+    def keep_stage_copy(self):
+        d = os.path.join(self.ctx.recdir, f'stage_{self.name}')
+        for name in self.in_place:
+            p = os.path.join(self.ctx.U, name)
+            if os.path.exists(p):
+                os.makedirs(d, exist_ok=True)
+                shutil.copy2(p, os.path.join(d, name))
+
+
+def test_a_copy_rewritten_by_an_older_tree():
+    """The review's case: this writer records a label (exact), then a tree without it re-runs the floor stages over the
+    label after the catalog changed (a formula floor removed a row): the copies are new, the records stay. The placed
+    file is the new fitpos copy's bytes, yet no record describes it: 'unrecorded', naming the record and its copy."""
+    d = tempfile.mkdtemp(prefix='test_floor_record_')
+    try:
+        C, P = os.path.join(d, 'cat'), os.path.join(d, 'Run_SLST04B')
+        rec = catalog_dir(C, ['c001,04h,Red,V,7.5\n', 'c002,04h,Blue,I,8.0\n'])
+        sjt, sjf = (os.path.join(rec, f'stage_{x}', 'stage.json') for x in ('tier-rules', 'fitpos'))
+        cpt, cp = (os.path.join(rec, f'stage_{x}', 'master_catalog.csv') for x in ('tier-rules', 'fitpos'))
+        ctx = types.SimpleNamespace(U=C, unit='04h_B', recdir=rec, run=None)
+        put(os.path.join(C, 'master_catalog.csv'), HEAD + 'c001,04h,Red,V,7.5\n')
+        for x in ('merge', 'tier-rules', 'conform', 'fitpos'):                   # the older tree's whole chain
+            _StageV2(ctx, x, TSL.DryUnit()).keep_stage_copy()
+        assert os.path.isfile(sjt) and os.path.isfile(sjf) and 'c002' not in open(cp).read()
+        mc = placed_copy(P, os.path.join(C, 'master_catalog.csv'))
+        r = FR.placed_record(P, '04h', C, 'catalog-directory')
+        assert (r['elev_epoch'], r['elev_function']) == (FR.UNRECORDED,) * 2 and r['master_catalog_sha256'] == \
+            FR.sha256_file(mc) and r['reason'] == (
+                sjt + ' is not the record of its stage copy ' + cpt + ': it names sha256 '
+                + json.load(open(sjt))['master_catalog_sha256'][:16] + ', the copy\'s is ' + FR.sha256_file(cpt)[:16]
+                + ' (the copy was rewritten after the record, as by a tree without the floor record, which leaves the '
+                'record in place)'), r
+        FR.write(P, r)
+        assert FR.read_served(P, '04h') == (None, None, os.path.join(P, FR.FLOOR_JSON) + ': ' + r['reason'])
+        # the older tree's tier-rules, then this tree's fitpos (its own record, tied to its own copy): the tier-rules
+        # record is still not its copy's
+        catalog_dir(C, ['c001,04h,Red,V,7.5\n', 'c002,04h,Blue,I,8.0\n'])
+        put(os.path.join(C, 'master_catalog.csv'), HEAD + 'c001,04h,Red,V,7.5\n')
+        _StageV2(ctx, 'tier-rules', TSL.DryUnit()).keep_stage_copy()
+        put(os.path.join(C, 'master_catalog.csv'), HEAD + 'c001,04h,Red,V,7.5\nc003,04h,Red,V,6.0\n')
+        TSL.Stage(ctx, 'fitpos', TSL.DryUnit()).keep_stage_copy()
+        mc = placed_copy(P, os.path.join(C, 'master_catalog.csv'))
+        assert json.load(open(sjf))['master_catalog_sha256'] == FR.sha256_file(cp) == FR.sha256_file(mc)
+        r = FR.placed_record(P, '04h', C, 'catalog-directory')
+        assert (r['elev_epoch'], r['elev_function']) == (FR.UNRECORDED,) * 2 and \
+            r['reason'].startswith(sjt + ' is not the record of its stage copy ' + cpt + ': it names sha256 '), r
+        # this tree over the same label again, fitpos rewriting the catalog after tier-rules (each record tied to its own
+        # stage's copy): recorded
+        put(os.path.join(C, 'master_catalog.csv'), HEAD + 'c001,04h,Red,V,7.5\nc003,04h,Red,V,6.0\nc004,04h,Red,V,6.4\n')
+        TSL.Stage(ctx, 'tier-rules', TSL.DryUnit()).keep_stage_copy()
+        put(os.path.join(C, 'master_catalog.csv'), HEAD + 'c001,04h,Red,V,7.5\nc003,04h,Red,V,6.0\n')
+        TSL.Stage(ctx, 'fitpos', TSL.DryUnit()).keep_stage_copy()
+        assert FR.sha256_file(cpt) != FR.sha256_file(cp) == FR.sha256_file(mc)
+        r = FR.placed_record(P, '04h', C, 'catalog-directory')
+        assert (r['elev_epoch'], r['elev_function'], r['reason']) == (*EXACT, None), r
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_the_byte_helpers_read_past_the_first_mib():
+    """same_bytes and sha256_file over files of several 1 MiB chunks that differ only after the first chunk (and only in
+    the last, partial one), with the same size and modification time."""
+    import hashlib
+    d = tempfile.mkdtemp(prefix='test_floor_record_')
+    try:
+        n = 3 * (1 << 20) + 4099
+        base = bytes(range(256)) * (n // 256) + bytes(n % 256)
+        paths = {}
+        for k, at in (('a', None), ('same', None), ('second', (1 << 20) + 17), ('last', n - 3)):
+            b = bytearray(base)
+            if at is not None:
+                b[at] ^= 0xFF
+            paths[k] = os.path.join(d, k)
+            with open(paths[k], 'wb') as f:
+                f.write(bytes(b))
+            os.utime(paths[k], ns=(1795588474 * 10 ** 9,) * 2)
+        a = paths['a']
+        assert FR.same_bytes(a, paths['same']) is True
+        assert FR.sha256_file(a) == FR.sha256_file(paths['same']) == hashlib.sha256(base).hexdigest()
+        for k in ('second', 'last'):
+            p = paths[k]
+            assert os.path.getsize(p) == os.path.getsize(a) and os.stat(p).st_mtime_ns == os.stat(a).st_mtime_ns
+            assert FR.same_bytes(a, p) is False, k
+            assert FR.sha256_file(p) == hashlib.sha256(open(p, 'rb').read()).hexdigest() != FR.sha256_file(a), k
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -214,9 +336,8 @@ def test_placed_from_a_night_view():
         assert (r['elev_epoch'], r['elev_function'], r['reason'], r['source'], r['source_kind']) == \
             (*EXACT, None, V, 'night-view'), r
         want = [os.path.join(V, DB.ROOT_RECORD)] + [os.path.join(x, '_records', 'catalog', '06h_B', s, f)
-                                                     for x in (A, N) for s, f in (('stage_fitpos', 'master_catalog.csv'),
-                                                                                  ('stage_tier-rules', 'stage.json'),
-                                                                                  ('stage_fitpos', 'stage.json'))]
+                                                     for x in (A, N) for s in ('stage_tier-rules', 'stage_fitpos')
+                                                     for f in ('master_catalog.csv', 'stage.json')]
         assert [e['path'] for e in r['derived_from']] == want, r['derived_from']
         assert all(e['sha256'] == FR.sha256_file(e['path']) for e in r['derived_from'])
         p = FR.write(P, r)
@@ -278,7 +399,7 @@ def test_placed_from_a_view_of_two_nights():
                                          ('2026-12-10', ['c101,06h,Red,V,6.6\n', 'c100,06h,Blue,I,7.7\n'])))
         r = FR.placed_record(P, '06h', V, 'night-view')
         assert (r['elev_epoch'], r['elev_function'], r['reason']) == (*EXACT, None), r
-        assert len(r['derived_from']) == 1 + 3 * 3
+        assert len(r['derived_from']) == 1 + 3 * 4
         shutil.rmtree(os.path.join(nights[0], '_records'))
         r = FR.placed_record(P, '06h', V, 'night-view')
         assert r['elev_function'] == FR.UNRECORDED and r['reason'].startswith("the view's input " + nights[0]), r
@@ -682,12 +803,16 @@ def test_the_deep_stagein_writes_its_floor_record():
         stagein(fresh=True)
         assert sources.floored_as('deep', U, CFG).startswith('was floored on the formula at the middle of the LST hour '
                                                              '(as its ' + fj + ' records), not on the exact')
-        # an earlier stage-in's record never stands: the copy fails part-way (an entry cannot be copied) -> no floor.json
+        # an earlier stage-in's record never stands: the copy fails part-way (master_catalog.csv is copied - its time
+        # 2026-11-25, before the exact floor - then frame_times.csv cannot be) -> the record written before the copies,
+        # 'unrecorded' with the reason, never the write-time inference of a run without a record
         import exopipe.phase3.lib.pages.tier_deep as TDm
         real = TDm.shutil.copy2
 
         def boom(s_, d_, *a, **k):
-            raise OSError('disk full')
+            if os.path.basename(s_) == 'frame_times.csv':
+                raise OSError('disk full')
+            return real(s_, d_, *a, **k)
         TDm.shutil.copy2 = boom
         try:
             run = _DRun(os.path.join(d, 'out'), True)
@@ -697,7 +822,16 @@ def test_the_deep_stagein_writes_its_floor_record():
                 pass
         finally:
             TDm.shutil.copy2 = real
-        assert not os.path.lexists(fj), 'an earlier stage-in\'s floor record stood while its catalog was replaced'
+        assert open(os.path.join(U, 'master_catalog.csv')).read() == open(os.path.join(S, 'master_catalog.csv')).read()
+        r = json.load(open(fj))
+        assert (r['kind'], r['elev_epoch'], r['elev_function'], r['master_catalog_sha256'], r['source']) == \
+            ('deep', FR.UNRECORDED, FR.UNRECORDED, None, S) and r['reason'] == \
+            'the stage-in from ' + S + ' did not finish: its copies were not all made', \
+            ('an earlier stage-in\'s floor record stood while its catalog was replaced', r)
+        w = sources.floored_as('deep', U, CFG)
+        assert w.startswith('has no record of the elevation its floor applied (' + fj + ' is the record of no '
+                            'master_catalog.csv: the stage-in from ' + S + ' did not finish') and \
+            'production\'s code' not in w, w
         # no master_catalog.csv in the source: 'unrecorded' (nothing copied, the run holds none)
         shutil.rmtree(U)
         os.unlink(os.path.join(S, 'master_catalog.csv'))

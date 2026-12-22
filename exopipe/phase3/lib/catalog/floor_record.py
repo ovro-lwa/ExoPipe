@@ -115,7 +115,9 @@ def catalog_floor(d, placed):
     """The floor the catalog directory ``d``'s chain recorded for the file ``placed``: (epoch, function, derived_from, None)
     or (None, None, derived_from, why). The label (d/_records/catalog/<label>) whose fitpos stage copy (the last of
     tier_sublst.FLOOR_STAGES) has ``placed``'s content is the one that made it; each of its floor stage records must exist,
-    name an elev_epoch and an elev_function, and agree."""
+    name an elev_epoch and an elev_function, be the record of its own stage copy (its master_catalog_sha256 that copy's:
+    a copy rewritten after its record - by a tree without the record writer, which leaves the record in place - is not
+    the copy the record describes), and agree."""
     stages = _stage_dirs()
     base = os.path.join(d, '_records', 'catalog')
     if not os.path.isdir(base):
@@ -127,21 +129,32 @@ def catalog_floor(d, placed):
                                 f'rewritten after its chain ran, or by another chain)')
     recs, used = {}, []
     for lb in labels:
-        used.append(_entry(os.path.join(base, lb, stages[-1], CATALOG)))
+        copies = {}
         for s in stages:
-            sj = os.path.join(base, lb, s, 'stage.json')
+            sj, cp = os.path.join(base, lb, s, 'stage.json'), os.path.join(base, lb, s, CATALOG)
+            try:
+                copies[s] = _entry(cp)
+            except OSError as e:
+                return None, None, used, f'{cp} cannot be read ({type(e).__name__})'
+            used.append(copies[s])
             if not os.path.isfile(sj):
                 return None, None, used, (f'{sj}, the floor stage record of the label whose {stages[-1]} copy is the file, '
                                           f'is missing (that stage\'s floor is not recorded)')
             try:
-                with open(sj) as f:
-                    st = json.load(f)
+                st = _load(sj)
                 used.append(_entry(sj))
             except (OSError, ValueError) as e:
                 return None, None, used, f'{sj} cannot be read ({type(e).__name__})'
             ep, fn = st.get('elev_epoch'), st.get('elev_function')
             if not (isinstance(ep, str) and ep and isinstance(fn, str) and fn) or UNRECORDED in (ep, fn):
                 return None, None, used, f'{sj} names no elev_epoch / elev_function'
+            sha = st.get('master_catalog_sha256')
+            if not sha:
+                return None, None, used, f'{sj} names no master_catalog_sha256: it is tied to no stage copy'
+            if sha != copies[s]['sha256']:
+                return None, None, used, (f'{sj} is not the record of its stage copy {cp}: it names sha256 {str(sha)[:16]}, '
+                                          f'the copy\'s is {copies[s]["sha256"][:16]} (the copy was rewritten after the '
+                                          f'record, as by a tree without the floor record, which leaves the record in place)')
             recs[sj] = (ep, fn)
     if len(set(recs.values())) > 1:
         return None, None, used, ('the floor stage records disagree: '
@@ -286,6 +299,15 @@ def deep_floor(d, placed):
     return None, None, used, '; '.join(whys), None
 
 
+def deep_pending_record(source):
+    """The placeholder floor record pages --tier deep --from-run writes before its copies (kind 'deep', UNRECORDED, the
+    record of no master_catalog.csv): a stage-in that fails part-way leaves it, so the run is never read as a run without a
+    floor record (the reader's write-time inference); deep_placed_record replaces it after the copies."""
+    return dict(version=VERSION, kind='deep', source=os.path.abspath(source) if source else None, source_kind='deep-run',
+                written=_utc(), master_catalog_sha256=None, elev_function=UNRECORDED, elev_epoch=UNRECORDED,
+                derived_from=[], reason=f'the stage-in from {source} did not finish: its copies were not all made')
+
+
 def deep_placed_record(run, source):
     """The floor record of the deep run ``run`` whose master_catalog.csv pages --tier deep --from-run copied from the run
     directory ``source`` (kind 'deep'): derived from the source run's own record of that file (deep_floor), else
@@ -377,6 +399,8 @@ def read_served(run, lst=None, kinds=TENMIN_KINDS):
         r = _load(fj)
     except (OSError, ValueError) as e:
         return None, None, f'{fj} cannot be read ({type(e).__name__})'
+    if r.get('master_catalog_sha256') is None and r.get('reason'):     # e.g. deep_pending_record: a stage-in that failed
+        return None, None, f'{fj} is the record of no master_catalog.csv: {r.get("reason")}'
     mc = os.path.join(run, CATALOG)
     try:
         sha = sha256_file(mc)

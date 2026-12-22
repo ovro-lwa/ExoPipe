@@ -281,9 +281,9 @@ def stage_stagein(c, run, done):
                                  f'--fresh to replace them')
         os.makedirs(c.U, exist_ok=True)
         from exopipe.phase3.lib.catalog import floor_record
-        fj = os.path.join(c.U, floor_record.FLOOR_JSON)
-        if os.path.lexists(fj):                 # an earlier stage-in's record never stands while its catalog is replaced
-            os.remove(fj)
+        # an earlier stage-in's record never stands while its catalog is replaced, and a stage-in that fails part-way
+        # leaves a record that says so (never a run without one: the reader's write-time inference)
+        floor_record.write(c.U, floor_record.deep_pending_record(src))
         for e, how in todo:
             s, d = os.path.join(src, e), os.path.join(c.U, e)
             if not os.path.lexists(s):
@@ -703,7 +703,8 @@ def dry_run(c, args, run_):
         say(f'  stage {st}')
         if st == 'stagein':
             say(f'    from {c.from_run}: copy {len(C.FROM_RUN_COPY)} entries, link {len(C.FROM_RUN_LINK)} trees into {c.U}; '
-                f'write its floor record {os.path.join(c.U, "_records", "floor.json")} from the source run\'s records')
+                f'write its floor record {os.path.join(c.U, "_records", "floor.json")}: \'unrecorded\' before the copies (a '
+                f'stage-in that fails part-way leaves it), then from the source run\'s records')
         elif st == 'tess':
             py = common.interpreter_or_none(common.CFG().pages_deep.TESS_PYTHON)
             say(f"    ops/tess/tess_coverage.py --run {c.U}  interpreter PYTHON[{common.CFG().pages_deep.TESS_PYTHON!r}] = "

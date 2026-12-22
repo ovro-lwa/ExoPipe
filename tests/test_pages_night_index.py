@@ -1917,8 +1917,8 @@ def test_the_placed_run_carries_its_floor_record():
             A6, N6 = src['06h']
             assert [e['path'] for e in r6['derived_from']] == [os.path.join(hours['06h'][1], DB.ROOT_RECORD)] + [
                 os.path.join(x, '_records', 'catalog', '06h_B', s, f) for x in (A6, N6)
-                for s, f in (('stage_fitpos', 'master_catalog.csv'), ('stage_tier-rules', 'stage.json'),
-                             ('stage_fitpos', 'stage.json'))], r6['derived_from']
+                for s in ('stage_tier-rules', 'stage_fitpos') for f in ('master_catalog.csv', 'stage.json')], \
+                r6['derived_from']
             assert (r7['elev_epoch'], r7['elev_function'], r7['source_kind']) == ('unrecorded', 'unrecorded', 'night-view') \
                 and r7['reason'] == ("the floor records of the view's inputs disagree: " + src['07h'][0]
                                      + " records 'frame-mid', 'exact-altaz'; " + src['07h'][1]

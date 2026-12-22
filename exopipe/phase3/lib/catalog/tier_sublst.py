@@ -591,22 +591,28 @@ class Stage:
 
     def keep_stage_copy(self):
         """The stage copy of the in-place files (<recdir>/stage_<name>/); a stage that applies the elevation floor
-        (FLOOR_STAGES) also writes stage.json there, the record of the floor's elevation that copy went through - an
-        earlier run's record removed before the copy is replaced, so a record never stands beside a copy it did not
-        describe."""
+        (FLOOR_STAGES) also writes stage.json there, the record of the floor's elevation that copy went through, with the
+        sha256 of the copy it describes (master_catalog_sha256) - written only when this call made that copy, an earlier
+        run's record removed before the copy is replaced. A copy rewritten later by a tree without this writer (v2
+        603a6dcb and older: copies only) no longer has the record's sha256, so the record is not its record
+        (lib/catalog/floor_record.py catalog_floor)."""
         d = os.path.join(self.ctx.recdir, f'stage_{self.name}')
         sj = os.path.join(d, 'stage.json')
         floor = self.name in FLOOR_STAGES
         if floor and os.path.lexists(sj):
             os.remove(sj)
+        copied = []
         for name in self.in_place:
             p = os.path.join(self.ctx.U, name)
             if os.path.exists(p):
                 os.makedirs(d, exist_ok=True)
                 shutil.copy2(p, os.path.join(d, name))
-        if floor and os.path.isdir(d):
+                copied.append(name)
+        if floor and 'master_catalog.csv' in copied:
+            from exopipe.phase3.lib.catalog import floor_record
             _record().atomic_write_json(sj, dict(           # the stage's run record, not a product
-                stage=self.name, elev_epoch=FLOOR_ELEV_EPOCH, elev_function=FLOOR_ELEV_FUNCTION, run_dir=self.ctx.U,
+                stage=self.name, elev_epoch=FLOOR_ELEV_EPOCH, elev_function=FLOOR_ELEV_FUNCTION,
+                master_catalog_sha256=floor_record.sha256_file(os.path.join(d, 'master_catalog.csv')), run_dir=self.ctx.U,
                 label=self.ctx.unit, run_id=getattr(getattr(self.ctx, 'run', None), 'run_id', None), written=utc()),
                 place=False)
 
