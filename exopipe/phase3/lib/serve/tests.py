@@ -1,7 +1,7 @@
 """Content tests of the product classes `exopipe3 serve` writes (spec serve.md 6). Each test reads the product's CONTENT and
 is read-only (verify may run it on production files). Registered with @content_test; core/validate discovers this module.
 
-  served_queue       nonempty, protocol, sections, fork_equal
+  served_queue       nonempty, protocol, sections, fork_equal, chain_equal
   served_view        stokes_equals_catalogue, unique_keys, complete, review_dir_page, tier_rules
   judgement_journal  parses_append_only, carry_consistent, hold_rule
   hub_page           registry_matches (review hub registry.json / index.html), greenlit_only (inspection hub index.html)
@@ -99,10 +99,19 @@ def _parse(path):
     return out
 
 
+def _is_chain(lines):
+    """True for the multiples chain the one rule writes for a main deep page (lib/serve/retired.chain_queue)."""
+    return ('hdr', _S().QUEUE_HEADERS['deep_chain']) in lines
+
+
 @content_test('served_queue')
 def nonempty(path, **ctx):
-    """At least one id line starting 'J' (G1; p3s3_serve_stokes.sh:57)."""
-    n = sum(1 for k, l in _parse(path) if k == 'id' and l.startswith('J'))
+    """At least one id line starting 'J' (G1; p3s3_serve_stokes.sh:57). The multiples chain of a main page (_is_chain) may
+    be empty: the page is served without a multiple."""
+    lines = _parse(path)
+    n = sum(1 for k, l in lines if k == 'id' and l.startswith('J'))
+    if _is_chain(lines):
+        return True, n, f'{n} ids in the multiples chain of a main page'
     return n > 0, n, f'{n} id lines' if n else 'no line starting J (empty queue: never served)'
 
 
@@ -132,6 +141,7 @@ def _known_selection_lines():
     for ft in S.DEEP_FORK_TIERS:
         T = ft[1:].upper()
         known |= {H['deep_multi'][1].format(T=T), H['deep_multi'][2].format(T=T)}
+    known.add(H['deep_chain'])
     sec = _stokes_queue_sections()
     if sec:
         known |= sec
@@ -275,6 +285,30 @@ def fork_equal(path, **ctx):
     return ok, len(qs), (f'queue {len(qs)} sources = fork catalogues {len(cs)}' if ok else
                          f'queue {len(qs)}, fork catalogues {len(cs)}; only in queue {len(qs - cs)}, only in catalogues '
                          f'{len(cs - qs)}, e.g. {sorted(qs ^ cs)[:3]}')
+
+
+@content_test('served_queue')
+def chain_equal(path, **ctx):
+    """A main deep page's multiples chain names exactly the ids of the page's queue whose (J-name, band) carries the one
+    multiples rule's flag in the page's own catalog, and every flagged (J-name, band) is among them (retired.chain_queue,
+    read again from the files served)."""
+    U, kind, S_, K = _queue_kind(path)
+    lines = _parse(path)
+    if not _is_chain(lines):
+        return True, None, 'n/a: not the multiples chain of a main deep page'
+    from exopipe.phase3.lib.serve import common
+    flagged = set()
+    for sp in sorted(glob.glob(f'{U}/source_catalogs_{S_}/*_sources_survivors.csv')):
+        flagged |= {(r['source_id'], r['band']) for r in _rows(sp) if r['multiple'] in ('1', '1.0', 'True', 'true')}
+    page = common.queue_ids(f'{U}/judgements/queue_p3s3_{S_}.txt')
+    want = {i for i in page if tuple(i.rsplit('_', 3)[k] for k in (0, 3)) in flagged}
+    got = {l for k, l in lines if k == 'id'}
+    short = flagged - {tuple(i.rsplit('_', 3)[k] for k in (0, 3)) for i in got}
+    ok = got == want and not short
+    return ok, len(got), (f'{len(got)} ids = the {len(flagged)} multiples of source_catalogs_{S_}' if ok else
+                          f'chain {len(got)} ids, multiples on the page {len(want)}; only in the chain {len(got - want)}, '
+                          f'missing {len(want - got)}; multiples without an id {len(short)}, e.g. '
+                          f'{sorted(got ^ want)[:3] or sorted(short)[:3]}')
 
 
 # =====================================================================================================================

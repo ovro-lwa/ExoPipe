@@ -36,8 +36,8 @@ multiples view, with their members and page indexes) against a copy changed one 
 9. round 3 of the review: an approval whose run label names no deep run under the deep served-run root refuses at every
    switch (R3-5); a kept source with no member in the new version is lost (R3-6); the read-only views create no
    directory (R3-3); a view directory whose real path lies outside the snapshot run is neither written nor pruned
-   (R3-4); an empty later fork file of a name removes the earlier one's rows (R3-7); under MULTIPLES_RULE 'one-rule'
-   the views stage refuses a deep publish before writing, the served multiples chain never carried over (R3-2);
+   (R3-4); an empty later fork file of a name removes the earlier one's rows (R3-7); without a fork raw queue each
+   multiples page is refused, G3 (R3-2; the one rule's retirement of those pages: tests/test_retired_multiples.py);
 10. round 4 of the review: every test - run by main() as a script, or collected one by one under pytest - sees the
    scratch deep served-run root (make_world: main() and the module fixture _world), and a test that makes runs in the
    root refuses before any write unless the root lies under TMP (scratch_root; M1: pytest ran test_unknown_run_label
@@ -72,13 +72,18 @@ def make_world():
     fresh, the deep served-run root (paths[serve.RUN_ROOT_KEY['deep']]) redirected to TMP/deeproot holding the RUNS
     (R3-5: an approval naming no run there refuses). Returns the function that restores the root and removes TMP.
     Review of #278 round 4, M1: the redirect lived in main() alone, so pytest ran each collected test against the
-    production root and test_unknown_run_label made Run_P3SV.versions and Run_P3SL in /data07/gh/phase3/transients."""
+    production root and test_unknown_run_label made Run_P3SV.versions and Run_P3SL in /data07/gh/phase3/transients.
+    The world's multiples rule is the fork's ('production'): these tests compare the fork sets and the multiples views as any
+    catalog; what the configured rule 'one-rule' does to them is tests/test_retired_multiples.py's."""
     from exopipe.phase3.config import CFG
     key = CFG.serve.RUN_ROOT_KEY['deep']
     was = getattr(CFG.paths, key)
+    rule = CFG.catalog_grouping.MULTIPLES_RULE
+    CFG.catalog_grouping.MULTIPLES_RULE = 'production'
 
     def restore():
         setattr(CFG.paths, key, was)
+        CFG.catalog_grouping.MULTIPLES_RULE = rule
         shutil.rmtree(TMP, ignore_errors=True)
     shutil.rmtree(TMP, ignore_errors=True)
     os.makedirs(TMP)
@@ -1017,11 +1022,10 @@ def test_views_stage_prunes_in_a_snapshot():
              (views, 'deep_multi_view', view), (common, 'has_j_line', lambda p: True),
              (scripts, 'run', lambda *a, **k: types.SimpleNamespace(ok=True, tail=[], reason=None)),
              (queues, 'deep_multi_queue', lambda U, ST: (f'{U}/q.txt', set(), []))]
-    stubs.append((CFG.catalog_grouping, 'MULTIPLES_RULE', 'production'))     # one-rule refuses first (R3-2)
     old = [(o, k, getattr(o, k)) for o, k, _ in stubs]
     for o, k, v in stubs:
         setattr(o, k, v)
-    plan = types.SimpleNamespace(U=U, U_src=U, parity=False, label='T', log_path=f'{U}/log', run_name='Run_T',
+    plan = types.SimpleNamespace(U=U, U_src=U, parity=False, label='T', log_path=f'{U}/log', run_name='Run_T', retired=[],
                                  pages=[types.SimpleNamespace(kind='single', stokes='V', key='V'),
                                         types.SimpleNamespace(kind='multi', stokes='I', key='I_multi')])
     try:
@@ -1035,15 +1039,10 @@ def test_views_stage_prunes_in_a_snapshot():
         ('V', 'single', True), ('I', 'multi', True), ('V', 'single', False), ('I', 'multi', False)], got)
 
 
-def test_views_stage_one_rule():
-    """R3-2: under catalog_grouping.MULTIPLES_RULE 'one-rule' the catalog pass skips the multiples fork (its products
-    and raw queues moved aside); the snapshot - the work directory, cloned from the served version - still holds the
-    served multiples views and queues. The views stage REFUSES the deep publish before it writes anything, naming the
-    pending decision, so the served multiples chain is never carried over silently; the dry form says so. A parity
-    mirror and MULTIPLES_RULE 'production' are not refused by it (the G3 page refusal as before)."""
-    import io
-    import contextlib
-    import hashlib
+def test_views_stage_without_a_fork():
+    """MULTIPLES_RULE 'production' without a fork raw queue: each multiples page is refused (G3) as before; a parity mirror
+    (production's products, in place) likewise, under the one rule too. What a publish does under the one rule:
+    tests/test_retired_multiples.py."""
     import types
     from exopipe.phase3.config import CFG
     from exopipe.phase3.core.record import Run
@@ -1053,65 +1052,36 @@ def test_views_stage_one_rule():
         write(f'{U}/views/source_catalogs_{ST}_multi/23MHz_sources_survivors.csv',
               'source_id,band,review_dir\nJ9,23MHz,x\n')
         write(f'{U}/judgements/queue_p3s3_{ST}_multi.txt', f'# queue_name: {ST}_multi\nJ9_05h_2025-01-01_23MHz\n')
-    files = lambda: {os.path.relpath(os.path.join(dp, f), U): hashlib.md5(open(os.path.join(dp, f), 'rb').read())
-                     .hexdigest() for dp, _, fs in os.walk(U) for f in fs}
-    f0 = files()
-    calls = []
-    stubs = [(flow, 'excl_note', lambda u, tier=None: calls.append('excl')),
-             (views, 'deep_merge_current', lambda U: calls.append('merge') or (True, 'current')),
-             (register, 'set_hold', lambda U, text: calls.append('hold') or ('hold', True)),
-             (mirror, 'build', lambda src, dst: calls.append('mirror') or {'copied': [], 'linked': 0}),
-             (scripts, 'run', lambda *a, **k: calls.append('script') or types.SimpleNamespace(ok=True, tail=[],
-                                                                                              reason=None))]
+    stubs = [(flow, 'excl_note', lambda u, tier=None: None),
+             (views, 'deep_merge_current', lambda U: (True, 'current')),
+             (register, 'set_hold', lambda U, text: ('hold', True)),
+             (mirror, 'build', lambda src, dst: {'copied': [], 'linked': 0}),
+             (scripts, 'run', lambda *a, **k: types.SimpleNamespace(ok=True, tail=[], reason=None))]
     old = [(o, k, getattr(o, k)) for o, k, _ in stubs] + [(CFG.catalog_grouping, 'MULTIPLES_RULE',
                                                            CFG.catalog_grouping.MULTIPLES_RULE)]
     for o, k, v in stubs:
         setattr(o, k, v)
     pages = [types.SimpleNamespace(kind='multi', stokes=S, key=f'{S}_multi', family='review') for S in ('V', 'I')]
-    plan = types.SimpleNamespace(U=U, U_src=U, parity=False, label='T', log_path=f'{TMP}/or/log', run_name='Run_T',
-                                 pages=pages)
     res = {}
     try:
-        for rule, parity in (('one-rule', False), ('one-rule', True), ('production', False)):
+        for rule, parity in (('one-rule', True), ('production', False)):
             CFG.catalog_grouping.MULTIPLES_RULE = rule
-            del calls[:]
             state = {'refused': {}}
-            p = types.SimpleNamespace(**dict(vars(plan), parity=parity))
+            p = types.SimpleNamespace(U=U, U_src=U, parity=parity, label='T', log_path=f'{TMP}/or/log', run_name='Run_T',
+                                      pages=pages, retired=[])
             u = deep.views_stage(Run('serve', ['test'], f'{TMP}/or/rec_{rule}_{parity}', CFG, config_sections=None),
                                  p, state, marker=parity)
-            res[(rule, parity)] = (u.status, u.reason or '', dict(state['refused']), list(calls), files() == f0)
-        CFG.catalog_grouping.MULTIPLES_RULE = 'one-rule'
-        buf, buf_convert = io.StringIO(), io.StringIO()
-        for stages, b in ((['views', 'test', 'start'], buf), (['convert'], buf_convert)):
-            with contextlib.redirect_stdout(b):
-                try:
-                    deep.describe(types.SimpleNamespace(**dict(vars(plan), pages=[])), stages,
-                                  types.SimpleNamespace(carry_from=None))
-                except Exception as e:              # noqa: BLE001 - its later reads need a world; the line is read
-                    b.write(f'describe raised {type(e).__name__}: {e}')
+            res[(rule, parity)] = (u.status, u.reason or '', dict(state['refused']),
+                                   os.path.isdir(f'{U}/views/source_catalogs_V_multi'))
     finally:
         for o, k, v in old:
             setattr(o, k, v)
-    st, why, refused, called, same = res[('one-rule', False)]
-    check('R3-2: one-rule, a publish whose fork was skipped: the views stage REFUSES before it writes or runs '
-          'anything, naming the pending decision; the snapshot unchanged',
-          st == 'refused' and deep.MULTIPLES_PENDING in why
-          and deep.MULTIPLES_PENDING == ('the deep multiples pages (fork sets, multiples views, multiples chain of the '
-                                         'main pages) have no design-B replacement - decision pending with Gregg')
-          and 'not published' in why and called == [] and refused == {} and same, res[('one-rule', False)])
-    check('R3-2: a parity mirror (production\'s products, in place) is not refused by the rule',
-          res[('one-rule', True)][0] != 'refused' and deep.MULTIPLES_PENDING not in res[('one-rule', True)][1],
-          res[('one-rule', True)])
-    st, why, refused, called, _same = res[('production', False)]
-    check('R3-2: MULTIPLES_RULE production: not refused by it - without a fork raw queue each multiples page is '
-          'refused (G3) as before', st != 'refused' and set(refused) == {'V_multi', 'I_multi'}
-          and all('G3 deep multiples need the fork' in v for v in refused.values()), res[('production', False)])
-    check('R3-2: the dry form says WOULD REFUSE (before any stage: S2, round 4), naming the pending decision',
-          '  WOULD REFUSE (before any stage): catalog_grouping.MULTIPLES_RULE \'one-rule\'' in buf.getvalue()
-          and deep.MULTIPLES_PENDING in buf.getvalue(), buf.getvalue()[-1500:])
-    check('S2 (round 4): the dry form of a convert alone under one-rule says no WOULD REFUSE of the rule',
-          'MULTIPLES_RULE' not in buf_convert.getvalue() and 'pages merge' in buf_convert.getvalue(),
-          buf_convert.getvalue()[-800:])
+    for key, what in ((('one-rule', True), 'a parity mirror under the one rule'),
+                      (('production', False), 'MULTIPLES_RULE production')):
+        st, why, refused, there = res[key]
+        check(f'R3-2: {what}: without a fork raw queue each multiples page is refused (G3) as before, its view kept',
+              st != 'refused' and set(refused) == {'V_multi', 'I_multi'} and there
+              and all('G3 deep multiples need the fork' in v for v in refused.values()), res[key])
 
 
 RULING_EL = 'R-TEST-ELEVATION-20261219'     # a reason-checked ruling of the tests: {RULING_EL: 'elevation'}
@@ -1317,7 +1287,7 @@ def main():
         test_derived_views()
         test_views_round3()
         test_views_stage_prunes_in_a_snapshot()
-        test_views_stage_one_rule()
+        test_views_stage_without_a_fork()
         test_dry_form()
         test_reason_checked()
         test_approvals_files()

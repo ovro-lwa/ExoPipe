@@ -29,7 +29,7 @@ class serve(_Section):
     # keys no --set / --config can change (DESIGN 11.4; honoured by config/__init__.py)
     PROTECTED_KEYS = ('RUN_ROOT_KEY', 'HUB_DIR', 'LISTS_DIR', 'INSPECTION_GREENLIT', 'EXCLUSION_GATE_TIERS',
                       'OTHER_SERVED_PORTS', 'JUPITER_ROOTS', 'HUB_TIERS', 'HUB_LINKS', 'TWO_PORT_DIR', 'TWO_PORT_REGISTRY',
-                      'TWO_PORT_REGISTERED', 'TWO_PORT_GREENLIT', 'TWO_PORT_LOCK',
+                      'TWO_PORT_REGISTERED', 'TWO_PORT_GREENLIT', 'TWO_PORT_LOCK', 'TWO_PORT_PINNED',
                       'FORCED_GENERATIONS',          # the samples each cutout generation measured: V2 of its evaluations
                       'SNAPVIEW_TIERS', 'SNAPVIEW_STOKES', 'SNAPVIEW_PAGE_SUFFIX',   # the combined view's layout: what the page code
                                                                                     # reads (mirrors of snapshot_combined_view.py)
@@ -188,6 +188,17 @@ class serve(_Section):
     #   10-minute singles pages (two-port registry p8766/p8768: both, p8787/p8788: the queue;
     #   IMPL-MULTIPLES-CHAIN-SAMPLE-20261027)
     #   (family pinned only) run, code, env, title, extra: see the pinned pages below
+    # THE RETIRED DEEP PAGES (lib/serve/retired.py): retired page -> the main page in its place. Gregg 2026-10-27, the ruling
+    # above: "there is no need for a "multiples" page on the hub". Under catalog_grouping.MULTIPLES_RULE 'one-rule' a deep
+    # serve that is not a parity serve publishes neither: their registry entries leave at the registration
+    # (register.prepare), an old link gets a page naming the successor (two_port.retired_reply), and the main page's chain is
+    # judgements/queue_p3s3_<S>_multi.txt written from the one rule's flag (its mchain_catalog is dropped: every multiple is
+    # in the main catalog). Their PAGES entries stay for a parity serve, for --restart / --stop and for their ports
+    DEEP_RETIRED_PAGES = {'V-multi': 'V', 'I-multi': 'I'}
+    # a retired page's source that is not on the main page leaves without a ruling of its own only when every member is below
+    # this |S/N| (sigma); any other refuses at the served-removals gate until an approval names it. Gregg, the same row:
+    # "Which ever approach is taken (e.g. dropping <7-sigma is fine), let's be consistent"
+    DEEP_RETIRED_SNR_FLOOR = 7.0
     # the grouping design B preview pages p9300 / p9301 (PAGES family pinned): their page code and title, as registered
     GROUPB_PREVIEW_CODE = '/lustre/gh/main/phase3/refactor_analysis/grouping_20261026/preview/page_code/classify_transients.py'
     GROUPB_PREVIEW_TITLE = ("PREVIEW, no production change - 10-minute MULTIPLES under grouping design B, Stokes {S}: one row per "
@@ -395,6 +406,8 @@ class serve(_Section):
     TWO_PORT_REGISTRY = 'registry.json'             # register_page.py:25 (REG): what the server reads
     TWO_PORT_REGISTERED = 'registered_pages.json'   # register_page.py:25 (REGD): the registered entries (the re-seed keeps them)
     TWO_PORT_GREENLIT = 'greenlit_pages.json'       # greenlit_overlay.py:16: Gregg's list (read only; applied to every write)
+    TWO_PORT_PINNED = 'pinned_pages.json'           # reseed_loop_v5.sh: the last known entry of every page ever served; a page
+                                                    # retired by a serve leaves it too, or the next re-seed brings it back
     TWO_PORT_LOCK = '.registry.lock'                # register_page.py LOCK (2026-11-13): the registry lock - an exclusive flock
                                                     # every writer of the registry holds for its whole read-modify-write
                                                     # (register_page.py, reseed_loop_v5.sh, register.registry_lock)
@@ -572,6 +585,8 @@ class serve(_Section):
                        '# selection: FORKED CHAIN v1 - {T} multi-epoch (n_det>=2 under the ratified association; ordered by SNR_rep, the repeat significance): repeat class identified after mstruct/size/ephemeris/A-team and before the table, CUSTOM per-band multiples table, no sigma_stack (SNR-sorted)',
                        '# selection: FORKED CHAIN v1 - {T} repeat-class positions that cluster as SINGLE under the ratified association (partner within one beam width in another cell only; SNR-sorted)',
                        '# tiers: {counts} (one page per Stokes, Gregg 2026-09-06)'),   # p3s3_serve_multiples.sh:64-65,77
+        # the deep main page's multiples chain (lib/serve/retired.py chain_queue; its first line is deep_multi's)
+        'deep_chain': '# selection: MULTIPLES CHAIN - every multiple of the one multiples rule on this page, in queue order',
         'sublst_multi_marker': '# selection: MULTI-INTEGRATION'}   # sublst_cumulative.sh:79
     # The review_dir merge into the union survivors belongs to `pages` (decision 6, group 12): deep views READ the merged
     # union and refuse when the merge is absent or older than a page index (views.deep_merge_current); the sub-LST cumulative

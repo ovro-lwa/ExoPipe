@@ -51,12 +51,19 @@ yet (the pass writes the union, the tiers, the forced sets and the tier and fork
 derives them with the views stage's own selection code in its read-only mode (derived_views: views.deep_stokes_view /
 deep_multi_view, queues.deep_multi_queue with write=False; the Stokes queue p3s3_stokes_queue.py merges the sectioned
 tier queues, every id of them), so the dry form counts what the seal will.
+
+THE RETIRED MULTIPLES PAGES (lib/serve/retired.py; the one multiples rule, Gregg 2026-10-27). A publish that is not a parity
+serve holds no fork set, multiples view or fork queue, so every source of those catalogs is lost by the comparison; assess
+splits those losses (retired.split): a source the main page of its Stokes serves in the same band is no loss, one whose
+members are all below 7 sigma leaves by the ruling (counted, named, not refused), and every other one is refused without
+an approval as any loss. The seal also refuses a version that still holds a product of the fork (retired.leftovers).
 """
 import csv
 import os
 import socket
 
 from exopipe.phase3.core.record import Refusal
+from exopipe.phase3.lib.serve import retired
 
 ROW_FILES = ('master_catalog.csv', 'selected_all.csv')
 # (catalog, directory in the run, Stokes of its page index): the main catalogs, the forced sets, the multiples views
@@ -150,7 +157,9 @@ def derived_views(run):
     read-only mode (write=False): the main catalog <ST> (views.deep_stokes_view), the multiples view <ST>_multi
     (queues.deep_multi_queue, views.deep_multi_view) and their queues - queue_p3s3_<ST>.txt, every id of the sectioned
     tier queues judgements/queue_p3s3_<ST>_<t>.txt (serve.DEEP_SINGLES_TIERS; section_tier_queue keeps each id and
-    p3s3_stokes_queue.py merges them), and queue_p3s3_<ST>_multi.txt. A Stokes without a fork raw queue: its multiples
+    p3s3_stokes_queue.py merges them), and queue_p3s3_<ST>_multi.txt. Where the multiples pages are retired
+    (retired.applies) queue_p3s3_<ST>_multi.txt is the main page's multiples chain (retired.chain_queue) and no multiples
+    view is derived; else a Stokes without a fork raw queue: its multiples
     view and queue are not derived (the publish refuses that page, G3; the run keeps them as they are). Returns (sources
     as read_state's, the catalogs derived, {queue name: read_state's queue}). The views code failing on the run (a
     malformed queue id, a missing column: the publish's views stage would fail there too) refuses, named."""
@@ -166,7 +175,8 @@ def _derived_views(run):
     from exopipe.phase3.lib.serve import common, queues, views
     out, cats, qs = {}, set(), {}
     for ST in ('V', 'I'):
-        _put(out, ST, views.deep_stokes_view(run, ST, write=False)['files'])
+        files = views.deep_stokes_view(run, ST, write=False)['files']
+        _put(out, ST, files)
         cats.add(ST)
         ids = []
         for t in CFG.serve.DEEP_SINGLES_TIERS:
@@ -174,6 +184,9 @@ def _derived_views(run):
             if os.path.isfile(qp):
                 ids += common.queue_ids(qp)
         qs[f'queue_p3s3_{ST}.txt'] = ids
+        if retired.applies():
+            qs[f'queue_p3s3_{ST}_multi.txt'] = retired.chain_queue(run, ST, files, ids, write=False)[1]
+            continue
         try:
             _q, keep, secs = queues.deep_multi_queue(run, ST, write=False)
         except Refusal:                 # G3: no fork raw queue of this Stokes
@@ -196,8 +209,9 @@ def _derived_views(run):
 
 def read_state(run, derive=False):
     """What ``run`` serves: {'run', 'rows': {file: set of cand_ids}, 'sources': {(catalog, band, source_id):
-    {'identity', 'members' (frozenset of cand_ids), 'review_dirs'}}, 'queues': {queue name: {(J-name, band): [page
-    ids]}}, 'absent': [the catalog directories of SOURCE_DIRS and the queues of QUEUES the run does not hold]}.
+    {'identity', 'members' (frozenset of cand_ids), 'review_dirs'; of a catalog of retired.CATALOGS also 'snr' {cand_id:
+    S/N or None}}}, 'queues': {queue name: {(J-name, band): [page ids]}}, 'absent': [the catalog directories of SOURCE_DIRS
+    and the queues of QUEUES the run does not hold]}.
     ``derive``: the main catalogs, the multiples views and their queues as the publish's views stage would rebuild them
     (derived_views) - the dry form's reading of a work directory."""
     rows = {}
@@ -214,17 +228,21 @@ def read_state(run, derive=False):
             if not fn.endswith(SURVIVORS):
                 continue
             band = fn[:-len(SURVIVORS)]
-            members = {}
+            members, snr = {}, {}
             mp = os.path.join(d, f'{band}{MEMBERS}')
             if os.path.isfile(mp):
                 for r in _rows(mp, ('source_id', 'cand_id')):
                     members.setdefault(r['source_id'], set()).add(r['cand_id'])
+                    if cat in retired.CATALOGS:
+                        snr.setdefault(r['source_id'], {})[r['cand_id']] = retired.snr_of(r)
             idx = _panels(run, cat, sub, st, band)
             for r in _rows(os.path.join(d, fn), ('source_id',)):
                 sid = r['source_id']
                 sources[(cat, band, sid)] = {'identity': r.get('identity_id') or '',
                                              'members': frozenset(members.get(sid, ())),
                                              'review_dirs': idx.get(sid, []) + [r.get('review_dir') or '']}
+                if cat in retired.CATALOGS:
+                    sources[(cat, band, sid)]['snr'] = snr.get(sid, {})
     queues = {}
     for name, _cat in QUEUES:
         p = os.path.join(run, QUEUE_DIR, name)
@@ -234,6 +252,8 @@ def read_state(run, derive=False):
             absent.append(os.path.join(QUEUE_DIR, name))
     if derive:
         got, cats, qs = derived_views(run)
+        if retired.applies():           # the views stage removes the fork's products from the snapshot
+            sources, queues = retired.drop(sources, queues)
         sources = {k: v for k, v in sources.items() if k[0] not in cats}
         sources.update(got)
         queues.update(qs)
@@ -542,8 +562,11 @@ def approval_use(approved, served, result):
 
 
 def assess(served, new, approved):
-    """compare(served, new) with the approvals' use: the result's 'stale' and 'unused' keys (approval_use)."""
+    """compare(served, new) with the approvals' use: the result's 'stale' and 'unused' keys (approval_use). Where the
+    multiples pages are retired and ``new`` holds none of their catalogs, their losses are split first (retired.split)."""
     res = compare(served, new)
+    if retired.applies() and not any(k[0] in retired.CATALOGS for k in new['sources']):
+        retired.split(res, served, new)
     res['stale'], res['unused'] = approval_use(approved, served, res)
     return res
 
@@ -588,6 +611,7 @@ def report(result, approved, elsewhere=None):
     for name, _ in QUEUES:
         if byq.get(name):
             out.append(f'  queue {name}: {len(byq[name])} sources no longer named')
+    out += retired.report(result.get('retired'))
     for s in result['sources']:
         out.append(f'  source {s["key"]} (identity {s["identity"] or "-"}) {tag(s["key"])}: served panel {s["panel"]}; '
                    f'members no longer in the catalog: {", ".join(s["members_gone"]) or "none"} '
@@ -655,6 +679,11 @@ def gate(U, served_run, entries, label, checked=None):
         if st is None:
             return True, (f'{U} does not exist: a first publish, nothing served can disappear (the approvals name '
                           f'nothing served: not checked)')
+        if retired.applies():
+            ok, what = retired.leftovers(run)
+            if not ok:
+                raise Refusal(f'served_removals_approved: the version {run}: {what} - the multiples pages are retired '
+                              f'(catalog_grouping.MULTIPLES_RULE): not sealed, not switched')
         new = read_state(run)
         res = assess(st, new, approved)
         lines = report(res, approved, approvals_elsewhere(entries, label))

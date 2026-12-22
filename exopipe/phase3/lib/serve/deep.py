@@ -1,6 +1,7 @@
-"""serve --tier deep (review pages p8766/p8768/p8772/p8773 on the two-port server; inspection: the greenlit entries on its
-inspection listener, the former twins' ports 8796/8797/8793/8794 their inspection_legacy_port): views -> test -> carry ->
-start -> hub -> verify (+ page-index alone).
+"""serve --tier deep (review pages p8766/p8768 on the two-port server; inspection: the greenlit entries on its inspection
+listener, the former twins' ports 8796/8797 their inspection_legacy_port): views -> test -> carry -> start -> hub -> verify
+(+ page-index alone). THE MULTIPLES PAGES p8772/p8773 (twins 8793/8794) ARE RETIRED under the one multiples rule
+(lib/serve/retired.py, Gregg 2026-10-27): only a parity serve, which reproduces production's pages, has them.
 
 views  (unit deep_<run>_views)  the parity mirror (parity only); the pages merge must be current (views.deep_merge_current:
        pages owns the review_dir merge, decision 6 group 12); then THE PUBLISH MARKER on the served run (register.set_hold,
@@ -8,7 +9,9 @@ views  (unit deep_<run>_views)  the parity mirror (parity only); the pages merge
        rewrites the run in place shows its text (with serve.TWO_PORT_PUBLISH_HOLD the server keeps the run's pages on their
        builds instead) until the run's registration removes it; per selected singles Stokes: section the wb/sb tier queues
        (p3s3_serve_tier.sh:13-32), p3s3_stokes_queue.py in place (p3s3_serve_stokes.sh:11), the per-Stokes view
-       (p3s3_serve_stokes.sh:15-55, review_dir per serve.DEEP_VIEW_REVIEW_DIR); per selected multiples Stokes: the fork
+       (p3s3_serve_stokes.sh:15-55, review_dir per serve.DEEP_VIEW_REVIEW_DIR). Where the multiples pages are retired: the
+       page's multiples chain, queue_p3s3_<S>_multi.txt, from the one rule's flag (retired.chain_queue), and the fork's
+       products removed from the snapshot (retired.retire_fork). In a parity serve per selected multiples Stokes: the fork
        queue and view (p3s3_serve_multiples.sh:14-131; G3 refuses that page only) and multiples_fork.py served <S> in place
        (G4, p3s3_serve_multiples.sh:136-137). Outputs: served_queue, served_view (content tests run on write).
 test   (unit deep_<run>_test)   G1, G17 per page (serve.EXCLUSION_GATE_TIERS), the content tests again, the
@@ -16,13 +19,15 @@ test   (unit deep_<run>_test)   G1, G17 per page (serve.EXCLUSION_GATE_TIERS), t
 carry  (unit deep_<run>_carry, only with --carry-from)  deep_carry_judgements.py OLD U in place (G18).
 start  (unit deep_<run>_register, then one unit per page, then deep_<run>_register_warm)  the ONE registration of the pages
        that passed (flow.register_pages: G16 / G13 server check, the publish marker removed, register.write - class
-       page_registration), then each page's build state (G24 build failed, G16 no progress / held, G13 replaced) and its
-       served_page record, then the inspection pages built before requested once (deep_reregister_after_publish_20261031.py,
-       p3s3_serve_stokes.sh with P3S3_NO_SERVER=1: no server of its own).
+       page_registration; the retired pages leave the registry in the same change), then each page's build state (G24 build
+       failed, G16 no progress / held, G13 replaced) and its served_page record, then the inspection pages built before
+       requested once (deep_reregister_after_publish_20261031.py, p3s3_serve_stokes.sh with P3S3_NO_SERVER=1: no server
+       of its own).
        Before the registry lock, the run's page index (flow.build_page_index, class detections_index; kept when current; built
        under the standing publish marker, lifted in the lock as before): a failure refuses the registration, the marker stands.
 page-index (unit deep_<run>_page_index; only without start)  build_detections_index.py --run U on the served run.
-hub    (unit deep_<run>_hub)     build_review_hub.py --set per served page (locked; parity: planned).
+hub    (unit deep_<run>_hub)     build_review_hub.py --set per served page (locked; parity: planned); the retired pages'
+       hub rows removed.
 verify (unit deep_<run>_verify)  the served_page tests now.
 
 THE VERSIONED DEEP RUN (lib/serve/versions.py, the pointer of the sub-LST runs; plan/CUTOVER_REMAINING_20261124.md row 8):
@@ -73,7 +78,8 @@ import os
 import sys
 
 from exopipe.phase3.core.record import NoInput, Refusal
-from exopipe.phase3.lib.serve import common, exclusion_gate, flow, journals, mirror, queues, register, scripts, versions, views
+from exopipe.phase3.lib.serve import (common, exclusion_gate, flow, journals, mirror, queues, register, retired, scripts,
+                                      versions, views)
 from exopipe.phase3.lib.serve import served_removals as SR
 from exopipe.phase3.lib.serve.plan import ReviewHook
 
@@ -85,10 +91,6 @@ PUBLISH = ('views', 'test', 'start')     # a versioned run: on one snapshot, tog
 # lib/catalog/deep_chain.unconverted_refusal)
 CONVERT_FIRST = ('convert first: exopipe3 serve --tier deep --run {label} --stages convert; without it the pass '
                  'rewrites the served run in place')
-# the refusal of a deep publish under catalog_grouping.MULTIPLES_RULE 'one-rule' (multiples_refusal; review of #278,
-# R3-2)
-MULTIPLES_PENDING = ('the deep multiples pages (fork sets, multiples views, multiples chain of the main pages) have no '
-                     'design-B replacement - decision pending with Gregg')
 
 
 def _S():
@@ -101,24 +103,9 @@ def _C():
     return CFG.catalog_conform
 
 
-def multiples_refusal(plan):
-    """The refusal of a deep publish whose fork sets and multiples views were not rebuilt, else None (review of #278,
-    R3-2). Under catalog_grouping.MULTIPLES_RULE 'one-rule' the catalog pass never runs the multiples fork
-    (deep_chain._fork_one moves its products and raw queues aside): the fork sets source_catalogs_<S>_f{wb,sb} are
-    not rebuilt, the views stage cannot rebuild the multiples views (queues.deep_multi_queue refuses the page, G3), and
-    the snapshot - a copy of the work directory, itself cloned from the served version - would carry the served
-    views/source_catalogs_<S>_multi and judgements/queue_p3s3_<S>_multi.txt over unchanged, so the multiples pages would
-    keep serving production's fork chain through the new pointer. A parity mirror (production's products, in place) is
-    not refused."""
-    if plan.parity:
-        return None
-    from exopipe.phase3.config import CFG
-    rule = CFG.catalog_grouping.MULTIPLES_RULE
-    if rule != 'one-rule':
-        return None
-    return (f"catalog_grouping.MULTIPLES_RULE {rule!r}: the multiples fork is not run, so the fork sets and the "
-            f"multiples views are not rebuilt and the served multiples chain would carry over unchanged - "
-            f"{MULTIPLES_PENDING}; not published")
+def _hub_remove(plan):
+    """The hub tiers of the retired pages (retired.applies): their rows leave the hub registry."""
+    return tuple(sorted({pg.hub[1] for pg in plan.retired if pg.hub}))
 
 
 def _views_unit(plan):
@@ -136,9 +123,6 @@ def views_stage(run, plan, state, marker=True):
     S = _S()
     U = plan.U
     with run.unit(_views_unit(plan), stage='views', tier='deep', run=plan.run_name, parity=plan.parity) as u:
-        why = multiples_refusal(plan)
-        if why:                         # before anything is written: the snapshot is discarded, nothing switched
-            u.refuse(why)
         flow.excl_note(u)
         if plan.parity:
             m = mirror.build(plan.U_src, U)
@@ -157,6 +141,17 @@ def views_stage(run, plan, state, marker=True):
                                               'stands (kept with its own text; removed at the run\'s registration)'))
         singles = [pg.stokes for pg in plan.pages if pg.kind == 'single']
         multis = [pg for pg in plan.pages if pg.kind == 'multi']
+        retire = retired.applies(plan.parity)
+        if retire and not marker:       # a snapshot version: nothing of the fork is carried over from the work directory
+            short = retired.unwritten_chains(U, singles)
+            if short:
+                u.refuse(f'the multiples chain of the main page of Stokes {", ".join(short)} is still the multiples fork\'s, '
+                         f'and --pages leaves that page out: serve both main pages (the fork\'s pages are retired)')
+            state['retired_sources'] = retired.sources_of(U)
+            gone = retired.retire_fork(U)
+            u.note(f'multiples pages retired ({", ".join(pg.key for pg in plan.retired)}): '
+                   + (f'{len(gone)} products of the fork removed from the version: {", ".join(gone)}' if gone else
+                      'the version holds no product of the fork'))
         for ST in ('V', 'I'):
             if ST not in singles:
                 continue
@@ -180,6 +175,10 @@ def views_stage(run, plan, state, marker=True):
                    + (f'; files no longer written, removed: {", ".join(v["pruned"])}' if v['pruned'] else ''))
             u.meta.setdefault('d9_residual_changed', {})[ST] = v['review_dir_changed']
             u.add_output(v['dir'], 'served_view', tier='deep')
+            if retire:
+                qpath, chain = retired.chain_queue(U, ST, v['files'], common.queue_ids(f'{U}/judgements/queue_p3s3_{ST}.txt'))
+                u.note(f'{ST} multiples chain: {len(chain)} ids in {qpath} (every multiple of the one rule on the page)')
+                u.add_output(qpath, 'served_queue')
         for pg in multis:
             ST = pg.stokes
             try:
@@ -522,28 +521,15 @@ def publish(args, run, plan, stages):
                 print(f'serve: version {v.vid} not discarded ({e})', file=sys.stderr)
     flow.start_stage(run, plan, state)                 # U's page index: the version's (current, kept)
     if 'hub' in stages and not getattr(args, 'no_hub', False):
-        flow.hub_stage(run, plan, state)
+        flow.hub_stage(run, plan, state, remove=_hub_remove(plan))
     if 'verify' in stages:
         flow.verify_stage(run, plan)
-
-
-# the stages a publish under MULTIPLES_RULE 'one-rule' is refused for, before any stage runs (multiples_refusal)
-PUBLISHING = ('views', 'test', 'carry', 'start')
 
 
 def run(args, run, plan, stages):
     """convert (when named), then a versioned publish (versioned(plan) and any of views, test, carry, start) or the stages in
     place (a legacy or parity run; page-index, hub, verify alone), then retire (when named)."""
     rest = [s for s in stages if s not in DEFAULT_OFF]
-    # a publish refused by the one rule (multiples_refusal) refuses HERE, before the convert (a lasting change of the
-    # run) and before the coalescing slot, the catch-up and the snapshot (a lock wait of up to serve.WRITER_LOCK_WAIT_S,
-    # a clone, a hash) - review of #278 round 4, S2; the views stage keeps its own check as the backstop. A convert
-    # alone (or page-index, hub, verify, retire) is not refused: it changes no served content (the version it seals is
-    # the run as served)
-    why = multiples_refusal(plan) if set(rest) & set(PUBLISHING) else None
-    if why:
-        raise Refusal(f'{why} - refused before any stage (the convert, the coalescing slot, the snapshot); '
-                      f'nothing done')
     if 'convert' in stages and flow.halts(convert_stage(run, plan), 'convert'):
         return
     if versioned(plan) and set(rest) & {'views', 'test', 'carry', 'start'}:
@@ -590,7 +576,7 @@ def in_place(args, run, plan, stages):
         if flow.halts(flow.page_index_stage(run, plan, 'deep'), 'page-index'):
             return
     if 'hub' in stages and not getattr(args, 'no_hub', False):
-        flow.hub_stage(run, plan, state)
+        flow.hub_stage(run, plan, state, remove=_hub_remove(plan))
     if 'verify' in stages:
         flow.verify_stage(run, plan)
 
@@ -655,14 +641,24 @@ def describe(plan, stages, args):
         for t in _S().DEEP_SINGLES_TIERS:
             q = queues.tier_queue_path(U, f'{ST}_{t}')
             print(f'  tier queue {ST}_{t}: ' + (f'{len(common.queue_ids(q))} ids' if os.path.exists(q) else 'absent'))
+        if retired.applies(plan.parity):
+            continue
         fr = queues.fork_raw_queues(U, ST)
         print(f'  fork raw queues {ST}: ' + (', '.join(os.path.basename(p) for _, p in fr) if fr else
                                              'NONE - the multiples page would refuse (G3)'))
+    if plan.retired:
+        print(f'  multiples pages retired (Gregg 2026-10-27, lib/serve/retired.py): '
+              + ', '.join(f'p{pg.port} -> p{next(p.port for p in plan.all_pages if p.key == _S().DEEP_RETIRED_PAGES[pg.key])}'
+                          for pg in plan.retired)
+              + ' leave the registry and the hub at the registration; the main pages take their multiples chain from the one '
+                'rule; nothing of the fork is in the new version')
+        W = versions.work_path(plan.U) if versioned(plan) else U
+        short = retired.unwritten_chains(W, [pg.stokes for pg in plan.pages if pg.kind == 'single'])
+        if short and 'views' in stages:
+            print(f'  WOULD REFUSE: the main page of Stokes {", ".join(short)} still has the fork\'s chain, and --pages leaves '
+                  f'it out: serve both main pages')
     if getattr(args, 'carry_from', None):
         print(f'  carry from: {getattr(args, "carry_from")}')
-    why = multiples_refusal(plan) if set(stages) & set(PUBLISHING) else None
-    if why:
-        print(f'  WOULD REFUSE (before any stage): {why}')
     if not plan.parity:
         for line in versions.describe(plan.U):
             print(line)
