@@ -636,14 +636,15 @@ def resume_point(run, unit, out, grouped):
     [(unit stage, why) of the units before it, recorded skipped-valid]).
     - The night pass's stages are judged by their records' status (done), as the tier's own --from / --stages gap check
       does (tier_sublst.check_from, which also restores the files later stages rewrite in place, master_catalog.csv among
-      them: a stage's recorded input changes by design, so core/record.resume_check cannot judge these stages). Once the
+      them: a stage's recorded input changes by design, so core/record.resume_check cannot judge these stages), and by
+      their order: a done record older than the end of the stage before it does not stand (tier_sublst.out_of_order). Once the
       grouping holds the night from this directory (``grouped``), the night pass is never judged again: its stages must
       all be done (else the item REFUSES) and stand for the rows the grouping took, and `group` stands too (the tier-wide
       grouping is never run again for no new night).
     - build, buildv, view stand when core/record.resume_check passes (record done, clean tree, recorded inputs,
       code and config unchanged, outputs passing their content tests now: a later grouping run fails them)."""
     rec = _rec()
-    stood = []
+    stood, before = [], None
     for s in _ts().NIGHT_DEFAULT:
         r = rec.load_record(out, run.step, f'{unit}.{s}')
         st = (r or {}).get('status')
@@ -653,6 +654,10 @@ def resume_point(run, unit, out, grouped):
                                   f'{unit}.{s} is {st or "unrecorded"}: the directory does not hold the night pass the '
                                   f'grouping took')
             return s, f'{unit}.{s} is {st or "unrecorded"}', stood
+        why = None if grouped else _ts().out_of_order(before, r)
+        if why:
+            return s, f'{unit}.{s} {why}', stood
+        before = r
         stood.append((s, 'the grouping holds the night from this directory: the night pass is not run again' if grouped
                       else 'record done (the next stage\'s --stages gap check vouches for its outputs)'))
     if not grouped:                       # omit and group run together, under one hold of the items' lock

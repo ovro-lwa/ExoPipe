@@ -121,6 +121,11 @@ class _RR:
         return 20.0 if (round(ra, 5), round(dec, 5)) in _RR.LOW else 60.0
 
     @staticmethod
+    def deep_table_key(band_el, floor_el, epoch=None, function=None):
+        assert (epoch, function) == ('frame-mid', 'exact-altaz')
+        return band_el
+
+    @staticmethod
     def elevation_reason(el, words):
         return f'elevation {el} deg < 25 deg at {words}' if el < 25.0 else ''
 
@@ -173,7 +178,7 @@ def _cands(night, stokes):
     for k, (tag, y, cut, mark, v110) in enumerate(EPOCHS[night]):
         x = X0.get(night, 40) + 9 * k
         out.append(dict(tag=tag, cut=cut, v110=v110, pix_x=x, pix_y=y, coord=_Sky(x, y), local_snr=7.5, flux=0.5,
-                        global_snr=10.0, _b02_pos=_pos(x, y), _b02_el=60.0, _pm=1))
+                        global_snr=10.0, _b02_pos=_pos(x, y), _b02_el=60.0, _b02_key=60.0, _pm=1))
         (_RR.LOW if mark == 'el' else _RR.TRACK if mark == 'trk' else set()).add(_pos(x, y))
     return out
 

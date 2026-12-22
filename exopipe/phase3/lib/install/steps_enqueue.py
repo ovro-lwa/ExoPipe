@@ -18,6 +18,7 @@ the per-hour chain against the rebuilt master, as an item file (`--items @FILE`,
 (<records>/<cell>.rerun_epochs.txt, class rerun_epochs) and one combined, de-duplicated file per invocation
 (<records>/rerun_epochs/<run id>.txt).
 """
+import calendar
 import csv
 import os
 import shutil
@@ -328,6 +329,26 @@ def _verify_passed(roots, cell):
     return False, None
 
 
+def newer_than_install(roots, cell, targets):
+    """Why the scratch in ``targets`` is not known to be what the cell's last done install copied from, else None: no done
+    install or recover record gives its end, or a file or folder there was modified after that end (a rebuild made since,
+    whose own install was never run, was refused, or was refused for space and left the older done record)."""
+    from exopipe.phase3.core import record
+    ends = [r.get('finished') for r in (record.load_record(roots.out, 'install', n) for n in (cell, f'{cell}.recover'))
+            if r and r.get('status') == 'done' and r.get('finished')]
+    if not ends:
+        return f'no done install record of {cell} under {roots.records} gives its end'
+    end = calendar.timegm(time.strptime(max(ends), '%Y-%m-%dT%H:%M:%SZ')) + 1       # stamps are whole seconds
+    for t in targets:
+        for d, _dirs, files in os.walk(t):
+            for p in [d] + [os.path.join(d, f) for f in files]:
+                m = os.lstat(p).st_mtime
+                if m > end:
+                    return (f'{p} was modified {time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(m))}, after the last done '
+                            f'install ended ({max(ends)}): a generation never installed')
+    return None
+
+
 def cleanup_cell(u, cell, roots, run_obj, echo, enqueue_too=False):
     C, CE = _cfg().install, _cfg().install_enqueue
     targets = [C.REBUILD_ROOT_FMT.format(cell=cell).rstrip('/'), C.PROMOTED_GEN_FMT.format(cell=cell).rstrip('/')]
@@ -355,6 +376,9 @@ def cleanup_cell(u, cell, roots, run_obj, echo, enqueue_too=False):
     notlocal = [t for t in existing if not SC.local_to_host(t)]
     if notlocal:
         raise Refusal(f'H: cleanup of {cell} refused: {notlocal} not node-local to {SC.host()} (site NODE_LOCAL_ROOTS)')
+    newer = newer_than_install(roots, cell, existing)
+    if newer:
+        raise Refusal(f'N: cleanup of {cell} refused: {newer}')
     if run_obj.dry_run:
         return
     for t in existing:
