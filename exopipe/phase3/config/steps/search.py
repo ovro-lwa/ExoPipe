@@ -352,9 +352,12 @@ class search_run(_Section):
                                                             # 18-36 MHz and Red, 6-18 GiB at 41-82 MHz, Green and Full, so a second cell per
                                                             # item could take the node's last memory in those dips. 2 once the node has the
                                                             # headroom (4 items -> 8 units, about 2.5 Lustre-heavy at once; site limit 6)
-    UNIT_WORKERS_MIN_AVAIL_GIB = 58                         # a further cell worker starts only while the node's MemAvailable is at least
-                                                            # this (GiB; the first always starts): a 40 GiB margin plus the
-                                                            # largest unit measured (17.9 GiB PSS, a Full I unit, 2026-12-22), rounded up
+    UNIT_WORKERS_MIN_AVAIL_GIB = 58                         # GiB: a 40 GiB margin plus the cell about to start (its largest unit measured:
+                                                            # 17.9 GiB PSS, a Full I unit, 2026-12-22, rounded up). The first cell always
+                                                            # starts; a further one only while the node's MemAvailable is at least this
+                                                            # + UNIT_PEAK_GIB x the cells running, one start per look (every 30 s)
+    UNIT_PEAK_GIB = 18                                      # GiB a running cell may still take (a cell started a moment ago has taken
+                                                            # nothing yet): the largest unit measured, rounded up
     # Production trees NOT in paths.PRODUCTION_ROOTS (blocker K3 / crosscheck P8): while paths.PRODUCTION_WRITES is False the deep path
     # refuses an --out or --work under any of them (gate G3); cli._guard_out covers only paths.PRODUCTION_ROOTS.
     PRODUCTION_TREES = ('/lustre/gh/main/phase3_collect', '/lustre/gh/main/exopipe_ops/p3s5_state',

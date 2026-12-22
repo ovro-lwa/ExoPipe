@@ -343,6 +343,13 @@ def own_events():
         _map_step_open()
 
 
+def own_map_path():
+    """The map refusal file this process owns (export_env, own_events), or None: what a step removes for a worker that
+    ended without end_own_events (killed)."""
+    with _MAP_LOCK:
+        return _MAP_STEP.get('path') if _MAP_STEP.get('pid') == os.getpid() else None
+
+
 def end_own_events():
     """The end of a process that called own_events: its map refusal file is removed (it ends by os._exit, without atexit);
     read what it holds first (outside / take)."""

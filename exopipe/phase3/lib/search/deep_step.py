@@ -2511,10 +2511,10 @@ def cell_groups(items):
 UNIT_WORKERS_MAX = 6        # a ceiling for --workers: at most 6 Lustre-heavy workers per node (site policy)
 
 
-def mem_available_gib():
-    """This node's MemAvailable (/proc/meminfo) in GiB, or None when it cannot be read."""
+def mem_available_gib(path='/proc/meminfo'):
+    """This node's MemAvailable (``path``: /proc/meminfo, in kB) in GiB, or None when it cannot be read."""
     try:
-        with open('/proc/meminfo') as fh:
+        with open(path) as fh:
             for ln in fh:
                 if ln.startswith('MemAvailable:'):
                     return int(ln.split()[1]) / 2 ** 20
@@ -2549,8 +2549,8 @@ def unit_workers(args, run, stages, groups):
 
 def run_cell(run, ctx, cell_items, stages, roots_mode, report=None):
     """The units of one cell in run order (V before I), each under the cell lock, then the cell's hygiene: the serial
-    loop's body. ``report`` (a cell worker's): called before each unit with the units finished so far. Returns the number
-    of units refused."""
+    loop's body. ``report`` (a cell worker's, _cell_worker): report() before each unit, report(name, meta) as a unit opens.
+    Returns the number of units refused."""
     c = _cfg()
     out = ctx['out']
     refused = 0
@@ -2594,7 +2594,10 @@ def run_cell(run, ctx, cell_items, stages, roots_mode, report=None):
                 ctx.setdefault('published', {}).setdefault(it.cell, set()).add(it.stokes)
                 _cell_end(it)
                 continue
-        with run.unit(it.name, tier=TIER, cell=it.cell, stokes=it.stokes, mode=it.mode) as u:
+        meta = dict(tier=TIER, cell=it.cell, stokes=it.stokes, mode=it.mode)
+        if report is not None:
+            report(it.name, meta)
+        with run.unit(it.name, **meta) as u:
             with cell_lock(ctx, it):
                 run_unit(u, it, stages, ctx)
         if (run.dry_run or stages == ['preflight']) and u.status == 'no-input' and u.reason.startswith('no output written'):
@@ -2654,21 +2657,27 @@ def _cell_worker(conn, run, ctx, cell_items, stages, roots_mode):
     """A forked process that runs one cell's units (run_cell) for the step, as the serial loop would: the step's run, ctx and
     config as they were at the fork; each unit writes its own record. It owns its fallback events (core.fallback.own_events)
     and runs under the CLI's SIGTERM handling (cli._sigterm_interrupts: a SIGTERM ends its descendants, then interrupts its
-    unit, which is recorded 'interrupted' and rolled back as in the step's own process). It sends the step each finished
-    unit (_unit_summary) and, at its end, its fallback events outside its units and its exception (_exc_payload)."""
+    unit, which is recorded 'interrupted' and rolled back as in the step's own process; the step's handler leaves the worker
+    and its tree to it: cli.own_tree). It sends the step its map refusal file ('map'), each unit as it opens ('start': name,
+    meta, time), each finished unit ('unit': _unit_summary) and, at its end, its fallback events outside its units and its
+    exception ('end': _exc_payload)."""
     import traceback
     from exopipe.phase3 import cli
     from exopipe.phase3.core import fallback
-    n0 = len(run.units)
-    sent = [n0]
+    cli.own_tree_end()              # the step's other cell workers are not this worker's to leave alone
+    sent = [len(run.units)]
     exc, mark = None, None
 
-    def report(final=False):
-        while sent[0] < len(run.units) and (final or run.units[sent[0]].status != 'running'):
+    def report(name=None, meta=None):
+        # run_cell calls this between units only: every unit in run.units has ended (its record written)
+        while sent[0] < len(run.units):
             conn.send(('unit', _unit_summary(run.units[sent[0]])))
             sent[0] += 1
+        if name is not None:
+            conn.send(('start', dict(name=name, meta=dict(meta), t0=time.time())))
     try:
         fallback.own_events()
+        conn.send(('map', fallback.own_map_path()))
         mark = fallback.mark()
         with cli._sigterm_interrupts(run.step):
             run_cell(run, ctx, cell_items, stages, roots_mode, report=report)
@@ -2677,7 +2686,7 @@ def _cell_worker(conn, run, ctx, cell_items, stages, roots_mode):
         if exc['kind'] in ('error', 'interrupted'):
             traceback.print_exc()
     try:
-        report(final=True)
+        report()
         refs, counts = fallback.outside(mark) if mark is not None else ([], {})
         conn.send(('end', dict(exc=exc, refusals=refs, counts=counts)))
     finally:
@@ -2687,112 +2696,253 @@ def _cell_worker(conn, run, ctx, cell_items, stages, roots_mode):
         sys.stderr.flush()
 
 
+_ADMIT_S = 30.0         # run_cells_parallel: seconds from one cell's start to the next look at the memory (one start per look)
+_POLL_S = 5.0           # run_cells_parallel: a worker's exit is looked for this often too (a descendant may hold its pipe open)
+_STOP_GRACE_S = 30.0    # run_cells_parallel: seconds a cell worker has, after its handler's own grace for its descendants
+                        # (cli._CHILD_TERM_S), to roll back and record its unit once the step is interrupted; then SIGKILL
+_SIGINT_WAIT_S = 30.0   # run_cells_parallel: after Ctrl-C, seconds the cell workers have to end on their own before SIGTERM
+
+
+def _term_caught(pid):
+    """True while process ``pid`` catches SIGTERM (/proc/<pid>/status SigCgt): a cell worker does from its
+    _sigterm_interrupts on until its handler has run, which restores the default action - a second SIGTERM would then end it
+    at once, its unit unrecorded."""
+    import signal
+    try:
+        with open(f'/proc/{pid}/status') as fh:
+            for ln in fh:
+                if ln.startswith('SigCgt:'):
+                    return bool(int(ln.split()[1], 16) >> (signal.SIGTERM - 1) & 1)
+    except (OSError, ValueError, IndexError):
+        pass
+    return False
+
+
+def _killed_unit(run, d, pid, code):
+    """The unit a cell worker had open (d: its 'start' message) when it ended without its end message - SIGKILL after the
+    stop grace (run_cells_parallel), or from outside (the OOM killer): the record this run's worker wrote of it, when it wrote
+    one; else it is recorded here 'error' / 'interrupted', as a unit interrupted in the step's own process is."""
+    from exopipe.phase3.core import record
+    u = record.UnitRecord(run, d['name'], d['meta'])
+    u.upstream = None
+    rec = record.load_record(run.out_root, run.step, d['name'])
+    if rec and rec.get('run_id') == run.header().get('run_id') and rec.get('status') not in (None, 'running'):
+        u.status, u.reason = rec['status'], rec.get('reason', '')
+        u.planned = {x['path']: x['class'] for x in rec.get('planned') or []}
+        u.refused_items = list(rec.get('refused_items') or [])
+        return u
+    u.t0 = d['t0']
+    u._fallback_taken = ([], {})    # its fallback events died with the worker
+    u.status, u.reason = 'error', 'interrupted'
+    u.notes.append(f'the cell worker (pid {pid}) ended with exit code {code} before it recorded this unit: recorded by the '
+                   f'step\'s process (deep_step.run_cells_parallel)')
+    try:
+        u._write_outcome()
+    except Exception as e:          # noqa: BLE001 - _write_outcome left the unit 'error' (RECORD-WRITE) and no record
+        print(f'search deep: {d["name"]}: {e!r}', flush=True)
+    return u
+
+
 def run_cells_parallel(run, ctx, groups, stages, roots_mode, workers):
     """The groups (cell_groups) on ``workers`` cell workers at once: each a process forked from this one (_cell_worker) - the
     fit stage forks a process pool, which a unit THREAD may not do while another thread holds a lock (the sub-LST search's
     hang of 2026-12-14), so cells run in processes, each forking its own pool from its own single thread. A cell's units
     run in turn in its worker (V before I, each under the cell lock); different cells share nothing but locked appends
     (published_<S>.csv under its lock) and the node-global flow lock. The run keeps every unit in run order (group order,
-    then the worker's order), whatever order the cells finish in. A worker that ends on an exception (an error, a space
-    refusal) stops the dispatch: no further cell starts, the running ones finish, and the first such exception in run order
-    is raised again here, as the serial loop would raise it. A SIGTERM: the CLI's handler ends the workers' trees (each
-    worker's own handler records its unit 'interrupted') before Terminated reaches this loop, which then keeps what the
-    workers sent."""
+    then the worker's order), whatever order the cells finish in.
+
+    Memory: the first cell starts at once; a further one only while MemAvailable >= search_run.UNIT_WORKERS_MIN_AVAIL_GIB +
+    search_run.UNIT_PEAK_GIB x the cells running, at most one per look, a look _ADMIT_S after the last start.
+
+    A worker that ends on an exception (an error, a refusal) stops the dispatch: no further cell starts and the running ones
+    finish. Then, as Run.exit_code ranks them (DESIGN 11.5), the first error in run order is raised (a worker that ended
+    without its end message included), else the first refusal (SpaceRefused, UpstreamRefused, Refusal), else the first
+    no-input.
+
+    Interrupted (SIGTERM: cli.Terminated; Ctrl-C): the step's handler leaves the workers and their trees alone
+    (cli.own_tree). Each worker still running gets one SIGTERM, once it catches it (_term_caught: not a second one after its
+    handler has run); its handler ends its descendants (cli._CHILD_TERM_S, then SIGKILL) and its unit is rolled back and
+    recorded 'interrupted'. A worker not ended _STOP_GRACE_S after that grace is ended with SIGKILL. After Ctrl-C (which
+    reaches the workers too from a terminal) they first have _SIGINT_WAIT_S to end on their own. A worker that ended without its end message (killed:
+    here, or by the OOM killer) has its open unit recorded 'error' / 'interrupted' here (_killed_unit) and its map refusal
+    file removed; a unit it never opened has no record, as after an error."""
     import multiprocessing as mp
     from multiprocessing.connection import wait
+    from exopipe.phase3 import cli
     from exopipe.phase3.core import fallback
     mpc = mp.get_context('fork')
     queue = list(range(len(groups)))
     live = {}                       # read end -> (group index, process)
+    procs = {}                      # group index -> its worker
     units = {i: [] for i in range(len(groups))}
+    opened = {}                     # group index -> the unit its worker opened last ('start')
+    maps = {}                       # group index -> its worker's map refusal file ('map')
     ends = {}                       # group index -> the worker's end message, or None when it ended without one
-    pids = {}
-    floor = _cfg().search_run.UNIT_WORKERS_MIN_AVAIL_GIB
+    sr = _cfg().search_run
+    floor, peak = sr.UNIT_WORKERS_MIN_AVAIL_GIB, sr.UNIT_PEAK_GIB
     held = [False]
     print(f'search deep: {len(groups)} cell(s) on {workers} cell workers (search_run.UNIT_WORKERS / --workers); each cell\'s '
           f'units in turn', flush=True)
 
+    def gone(r, broke=None):
+        """The worker of read end ``r`` has ended (its pipe at end of file, or its exit seen): it is joined."""
+        i, p = live.pop(r)
+        r.close()
+        if broke is not None:       # its messages can no longer be read (a read interrupted): it ends here
+            print(f'search deep: the cell worker of {groups[i][0].cell} (pid {p.pid}): its channel broke ({broke!r}); '
+                  f'SIGKILL', flush=True)
+            p.kill()
+        p.join()
+        cli.own_tree_end(p.pid)
+        ends.setdefault(i, None)
+        if ends[i] is None:
+            print(f'search deep: the cell worker of {groups[i][0].cell} (pid {p.pid}) ended with exit code {p.exitcode} '
+                  f'before its end message', flush=True)
+
     def receive(r):
-        i, p = live[r]
+        i, _p = live[r]
         try:
             msg = r.recv()
-        except (EOFError, OSError):
-            del live[r]
-            r.close()
-            p.join()
-            ends.setdefault(i, None)
-            if ends[i] is None:
-                print(f'search deep: the cell worker of {groups[i][0].cell} (pid {p.pid}) ended with exit code {p.exitcode} '
-                      f'before its end message', flush=True)
+        except Exception as e:      # noqa: BLE001 - end of file: the worker ended; anything else: the channel broke
+            gone(r, None if isinstance(e, (EOFError, OSError)) else e)
             return
         if msg[0] == 'unit':
             units[i].append(msg[1])
+        elif msg[0] == 'start':
+            opened[i] = msg[1]
+        elif msg[0] == 'map':
+            maps[i] = msg[1]
         else:
             ends[i] = msg[1]
 
+    def exited():
+        """Workers that exited while their pipe is still open (a descendant holds its write end): what they sent is read."""
+        for r, (_i, p) in list(live.items()):
+            if p.exitcode is None:
+                continue
+            while r in live and r.poll(0):
+                receive(r)
+            if r in live:
+                gone(r)
+
+    def listen(timeout):
+        for r in wait(list(live), timeout=min(timeout, _POLL_S)):
+            receive(r)
+        exited()
+
     def room():
-        """A further cell starts only while the node's MemAvailable is at least search_run.UNIT_WORKERS_MIN_AVAIL_GIB (an
-        unreadable one: no); the first cell always starts - with one worker running the step goes at the serial loop's pace."""
+        """Whether a further cell may start (the docstring's memory rule; an unreadable MemAvailable: no)."""
         if not live:
             return True
         a = mem_available_gib()
-        ok = a is not None and a >= floor
+        need = floor + peak * len(live)
+        ok = a is not None and a >= need
         if not ok and not held[0]:
-            print(f'search deep: MemAvailable {"unreadable" if a is None else f"{a:.0f} GiB"} < {floor} GiB '
-                  f'(search_run.UNIT_WORKERS_MIN_AVAIL_GIB): no further cell starts until it is back', flush=True)
+            print(f'search deep: MemAvailable {"unreadable" if a is None else f"{a:.0f} GiB"} < {need} GiB '
+                  f'(search_run.UNIT_WORKERS_MIN_AVAIL_GIB {floor} + UNIT_PEAK_GIB {peak} x {len(live)} cell(s) running): '
+                  f'no further cell starts until it is back', flush=True)
         held[0] = not ok
         return ok
+
+    def start():
+        i = queue.pop(0)
+        r, w = mpc.Pipe(duplex=False)
+        p = mpc.Process(target=_cell_worker, args=(w, run, ctx, groups[i], stages, roots_mode),
+                        name=f'deep-search-cell-{groups[i][0].cell}')
+        p.start()
+        cli.own_tree(p.pid)         # the step's SIGTERM handler leaves it and its tree to the worker's own (stop)
+        w.close()
+        live[r] = (i, p)
+        procs[i] = p
+        print(f'search deep: cell {groups[i][0].cell} ({len(groups[i])} unit(s)) on cell worker pid {p.pid}', flush=True)
 
     def failed():
         return any(e is None or e['exc'] is not None for e in ends.values())
 
     def drain(deadline):
         while live:
-            left = None if deadline is None else max(0.0, deadline - time.monotonic())
-            ready = wait(list(live), timeout=left)
-            if not ready:
+            left = _POLL_S if deadline is None else deadline - time.monotonic()
+            if left <= 0:
+                return
+            listen(left)
+
+    def stop(deadline):
+        termed = set()
+        while live:
+            for _r, (i, p) in list(live.items()):
+                if p.pid not in termed and p.exitcode is None and _term_caught(p.pid):
+                    p.terminate()   # SIGTERM to the worker (not reaped: its pid is still its own)
+                    termed.add(p.pid)
+                    print(f'search deep: SIGTERM to the cell worker of {groups[i][0].cell} (pid {p.pid})', flush=True)
+            left = deadline - time.monotonic()
+            if left <= 0:
                 break
-            for r in ready:
-                receive(r)
+            listen(min(0.2, left))
+        for _r, (i, p) in list(live.items()):
+            print(f'search deep: the cell worker of {groups[i][0].cell} (pid {p.pid}) not ended '
+                  f'{cli._CHILD_TERM_S + _STOP_GRACE_S:.0f} s after the interruption: SIGKILL', flush=True)
+            p.kill()
+        drain(None)
+    next_look = 0.0
     try:
         while queue or live:
-            while queue and len(live) < workers and not failed() and room():
-                i = queue.pop(0)
-                r, w = mpc.Pipe(duplex=False)
-                p = mpc.Process(target=_cell_worker, args=(w, run, ctx, groups[i], stages, roots_mode),
-                                name=f'deep-search-cell-{groups[i][0].cell}')
-                p.start()
-                w.close()
-                live[r] = (i, p)
-                pids[i] = p.pid
-                print(f'search deep: cell {groups[i][0].cell} ({len(groups[i])} unit(s)) on cell worker pid {p.pid}', flush=True)
+            can = bool(queue) and len(live) < workers and not failed()
+            if can and (not live or time.monotonic() >= next_look):
+                if room():
+                    start()
+                next_look = time.monotonic() + _ADMIT_S
+                continue
             if not live:
                 break
-            hold = bool(queue) and len(live) < workers and not failed()     # held back by memory: look again in 30 s
-            for r in wait(list(live), timeout=30 if hold else None):
-                receive(r)
-    except KeyboardInterrupt:       # Ctrl-C / SIGTERM (cli.Terminated): the workers are ending or ended; keep what they sent
-        drain(time.monotonic() + 30)
+            listen(max(0.0, next_look - time.monotonic()) if can else _POLL_S)
+    except KeyboardInterrupt as e:
+        if not isinstance(e, cli.Terminated):   # Ctrl-C: from a terminal it reached the workers too (its process group)
+            drain(time.monotonic() + _SIGINT_WAIT_S)
+        stop(time.monotonic() + cli._CHILD_TERM_S + _STOP_GRACE_S)
         raise
     except BaseException:
         drain(None)                 # this loop failed, not a unit: the running cells finish and are kept
         raise
     finally:
+        running = {i for i, _p in live.values()}
         for i in range(len(groups)):
             for d in units[i]:
                 run.units.append(_unit_of(run, d))
             e = ends.get(i)
             if e:
                 fallback.absorb(e['counts'], e['refusals'])
-        for r, (i, p) in list(live.items()):
+            elif i in procs and i not in running:  # ended without its end message (killed)
+                d = opened.get(i)
+                if d is not None and d['name'] not in {x['name'] for x in units[i]}:
+                    run.units.append(_killed_unit(run, d, procs[i].pid, procs[i].exitcode))
+                m = maps.get(i)
+                if m and os.path.exists(m):
+                    with open(m, errors='replace') as fh:
+                        n = sum(1 for ln in fh if ln.strip())
+                    os.remove(m)
+                    print(f'search deep: the cell worker of {groups[i][0].cell}: its map refusal file removed ({n} line(s))',
+                          flush=True)
+        for _r, (i, p) in list(live.items()):
             print(f'search deep: the cell worker of {groups[i][0].cell} (pid {p.pid}) still running at the step\'s end',
                   flush=True)
+        for p in procs.values():
+            cli.own_tree_end(p.pid)
+    first = {}                      # 'error' / 'refused' / 'no-input' -> (group index, its exception)
     for i in sorted(ends):
-        if ends[i] is None:
-            raise RuntimeError(f'the cell worker of {groups[i][0].cell} (pid {pids.get(i)}) ended without its end message '
-                               f'(killed?); a unit it ran may have no record')
-        if ends[i]['exc'] is not None:
-            _raise_worker(groups[i][0].cell, pids.get(i), ends[i]['exc'])
+        x = ends[i]
+        if x is None:
+            first.setdefault('error', (i, None))
+        elif x['exc'] is not None:
+            first.setdefault('error' if x['exc']['kind'] in ('error', 'interrupted') else x['exc']['kind'], (i, x['exc']))
+    for k in ('error', 'refused', 'no-input'):
+        if k in first:
+            i, x = first[k]
+            cell, pid = groups[i][0].cell, procs[i].pid
+            if x is None:
+                raise RuntimeError(f'the cell worker of {cell} (pid {pid}) ended with exit code {procs[i].exitcode} without '
+                                   f'its end message (killed?); the unit it had open is kept as its record says, else recorded '
+                                   f'interrupted')
+            _raise_worker(cell, pid, x)
     return None
 
 
