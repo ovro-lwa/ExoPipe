@@ -319,8 +319,8 @@ def perhour_done(item, out, label):
 
 def stand(run, item, why, ctx):
     """Record ``item`` skipped-valid WITHOUT opening it: no record is written (its done record stays as it is) and the space
-    gate (Run.unit) is not consulted - nothing is written for it, and a space refusal there would write over the done record
-    (#249 review). ``ctx['published']`` gets its Stokes, so the end-of-cell hygiene sees the cell's published pair."""
+    gate (Run.unit) is not consulted - nothing is written for it, and a space refusal there would stop the step
+    for a unit that needs no room (#249 review). ``ctx['published']`` gets its Stokes, so the end-of-cell hygiene sees the cell's published pair."""
     from exopipe.phase3.core.record import UnitRecord
     u = UnitRecord(run, item.name, dict(tier=TIER, cell=item.cell, stokes=item.stokes, mode=item.mode))
     u.status, u.reason = 'skipped-valid', why
