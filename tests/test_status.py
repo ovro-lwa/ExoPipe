@@ -1133,8 +1133,9 @@ def test_exclusion_conformance_tiers():
         rc, txt = step(['status', '--exclusion-conformance', '--tier', 'sublst', '--out', f'{TMP}/o_xc7f', '--cores', 'none'])
         XC2.row_keys = saved[2]
         t = rows(os.path.join(TMP, 'o_xc7f', 'QA', 'exclusion_conformance_sublst.csv')) if rc == 0 else None
-        check('falsifier: with the full date as before, that row is not found', t is not None and
-              not any(x['file'] == 'windows_xc.csv' for x in t), (rc, t))
+        check('without the audit\'s own cut of the date the row is found all the same, named by its window: the shared '
+              'exclusion test takes the night (core.exclusions.night_of; before 2026-12-22 the row was not found)',
+              t is not None and [x['date'] for x in t if x['file'] == 'windows_xc.csv'] == ['2099-01-03T02'], (rc, t, txt[-400:]))
     finally:
         XC2.tier_read, XG.SNAPSHOT_SKIP_FILES, XC2.row_keys = saved
         with open(dd, 'wb') as f:

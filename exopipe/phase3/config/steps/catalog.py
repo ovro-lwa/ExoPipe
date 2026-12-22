@@ -99,7 +99,7 @@ class catalog_merge(_Section):
     HARVEST_DEST_ROOT = '/data07/gh/phase3/transients'    # where a pulled attempt lands (<root>/<label_lower>_collect_<node>/attempts/); ops/p3s3_harvest_published.sh:11 COLL [step]
     BACKING_CAP_DEG = 0.5                                 # deg, one-to-one nearest final-ledger row per (cell, Stokes, date); ops/p3s3_merge.py:21 [lit]; ops/p3s2_conform.py:95 (backing rule 2026-09-05; R-APPROVALS-20260904-2000UT)
     DUPLICATE_ROUND_DEG = 1e-4                            # deg, (cell, Stokes, date, round(ra,4), round(dec,4)) duplicate key; ops/p3s3_merge.py:137, p3s2_conform.py:474 (audit R-07)
-    STALENESS_GATE = True                                 # refuse attempts that searched a now-excluded epoch; ops/p3s3_merge.py:24-33 (CORRECTION-ITEM6-...-STALE-ATTEMPTS-AFTER-EXCLUSION-EDITS, 2026-09-07)
+    STALENESS_GATE = True                                 # refuse attempts that searched a now-excluded epoch; ops/p3s3_merge.py:24-33 (CORRECTION-ITEM6-...-STALE-ATTEMPTS-AFTER-EXCLUSION-EDITS, 2026-09-07); 10-minute tier: catalog_sublst.NIGHT_EXCLUDED_AFTER_SEARCH
     UNHARVESTED = 'refuse'                                # B-30 (a): a published attempt the merge finds unharvested (its rows would be left out
                                                           # of the merged catalogue) refuses; 'warn' = production (ops/p3s3_merge.py:34-37, the
                                                           # rows dropped with a printed warning; counted in the record) [step: the harvest stage
@@ -211,7 +211,7 @@ class catalog_conform(_Section):
                                                           # RECORDED by the conformance that computes it (conform_table_noise.csv in the
                                                           # catalog directory, with conform_pulsar_evidence.csv: the detections near
                                                           # ATNF pulsars its pulsar step grouped; lib/catalog/wraps/conform_noise.py
-                                                          # runs the module in place with six patched lines). A per-hour 10-minute
+                                                          # runs the module in place with seven patched lines). A per-hour 10-minute
                                                           # catalog reads both frozen
                                                           # (Gregg 2026-11-12: a new night is judged by statistics frozen from earlier
                                                           # nights). Not a parity line: production writes no such record; every other
@@ -290,11 +290,11 @@ class catalog_conform(_Section):
     # approvals/deep_table_removals_20261222.csv - Run_P3S5, R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-
     # PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS, answer 8 (Gregg 2026-12-22: "just remove them"): the other 176
     # of the 180 (153 Stokes I, 23 Stokes V), each shown to him as removed by the bright-source tables (cause 'table'); their
-    # served rows; and the forced-set and multiples sources every member of which is one of those rows, or one the tables
-    # had removed from the served catalog before. A served row that is lost while its source stays served, a source that was
-    # not shown, and the forced-set and multiples sources of 27MHz:J1049+6547, 27MHz:J1107+3617, 41MHz:J0200+8119 and
-    # 46MHz:J0807+7846 (each shows forced detections of other nights, FI5_*, that he was not shown) get no entry: the
-    # switch refuses on them until they are ruled on.
+    # served rows; and the multiples fork's sources (I_fsb, I_multi, ...) every member of which is one of those rows, or one
+    # the tables had removed from the served catalog before. A served row that is lost while its source stays served, a source
+    # that was not shown, and the fork's sources 27MHz:J1049+6547, 27MHz:J1107+3617, 41MHz:J0200+8119 and
+    # 46MHz:J0807+7846 (each shows detections of 5 to 7 sigma of other nights, FI5_*, that he was not shown) get no entry:
+    # the switch refuses on them until they are ruled on.
     # AFTER THE SWITCH these entries are REMOVED by a commit, and APPROVED_SERVED_REMOVALS' with them: they then name
     # nothing the served version serves, and the gate refuses the next publish on stale approvals (all 755 of Run_P3S5).
     # The 10-minute cumulative Run_SLSTB's (run label SLSTB; the switch's gate lib/serve/tenmin_removals.py, which keys an
@@ -342,12 +342,16 @@ class catalog_conform(_Section):
         ('approvals/tenmin_row_line_20261219.csv', '2021499fb0c613bc9b8045ae9784febeb77db0ad19ccbc7b6ad3d119469f12c1'),
         ('approvals/tenmin_elevation_exact_20261219.csv', '53b0a0909014d860564434484198d750f73f9b9a0c016c436704c5bff34150a9'),
         ('approvals/tenmin_items_20261222.csv', '1d2d105ebdd5db9ab4222913eb4331af4ef52aee3b93473e2799bda354d0d823'))
-    # a ruling whose entries approve only the removals ONE rule makes: {ruling ID: the rule}. An entry under it passes the
-    # gate only when the new version's record gives that rule as the removal's reason (served_removals.reason_failures:
-    # the deep judge-again's first rule, conform_check.JUDGE_AGAIN_ORDER) - for a source key, the reason of every served
-    # member it lost, none kept - so a removal by another rule (a table removal) never passes under it. 'per entry': each
-    # entry of the ruling records the one rule Gregg was shown for it (the column cause) and is checked against that.
+    # every ruling an entry may cite, and the ONE rule whose removals its entries approve: {ruling ID: the rule}; an entry
+    # under an ID that is not here refuses every switch of its tier (a mistyped ruling; the 10-minute tier's list is
+    # APPROVALS_REASON_CHECKED_TENMIN). An entry under a rule passes the gate only when the new version's record gives that
+    # rule as the removal's reason (served_removals.reason_failures: the deep
+    # judge-again's first rule, conform_check.JUDGE_AGAIN_ORDER) - for a source key, the reason of every served member it
+    # lost, none kept - so a removal by another rule (a table removal) never passes under it. 'per entry': each entry of
+    # the ruling records the one rule Gregg was shown for it (the column cause) and is checked against that.
+    # None (no ruling now): a ruling that approves its entries whatever removed them, e.g. detections no rule judges.
     APPROVALS_REASON_CHECKED = {
+        'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED': 'table',         # the 7 rows' cause in the record he approved from
         'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED': 'elevation',
         'R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS':
             'per entry'}
@@ -498,6 +502,8 @@ class catalog_localize(_Section):
     SNAPSHOT_TIERS = ('10s', '1min')                      # ops/snapshot_localize_tiers.sh:18 [step]
     SNAPSHOT_ALLOW_MODEL_ERRORS = False                   # ops/snapshot_localize_tiers.sh:61 [env:P3_LOC_ALLOW_MODEL_ERRORS] (Gregg 2026-10-07 item 24)
     LIST_TIERS = ('V_wb', 'V_sb', 'I_wb', 'I_sb', 'V_fwb', 'V_fsb', 'I_fwb', 'I_fsb')   # ops/p3s2_transient_list.py:30 [lit] (M15, ops 0c1580c)
+    # the fork tiers' ports are of the pages serve retires (serve.DEEP_RETIRED_PAGES): under the one multiples rule no fork
+    # runs, and the content test transient_list_rows refuses a list that holds a row of one
     LIST_PORTS = {('V', False): 8766, ('I', False): 8768, ('V', True): 8772, ('I', True): 8773}   # must equal serve ports; ops/p3s2_transient_list.py:31 [lit]
     LIST_NAME = 'TRANSIENT_LIST_{label}_{utc}.csv'        # utc = %Y%m%dT%H%M; symlink TRANSIENT_LIST_{label}_latest.csv; ops/p3s3_pass.sh:136 [step]
 
@@ -680,6 +686,20 @@ class catalog_sublst(_Section):
     # deg a few years after 2035. (24.0 deg, the first value, refused 20 short production windows: lowest formula
     # elevation at exact 25.0 deg 23.834 deg, 00h 2025-09-02T01.)
     PERTIE_FALLBACK_CLAMP_MIN_DEG = 23.5                  # deg, formula elevation
+    # A night that data_decisions.csv excludes AFTER its 10-minute search - THE ONE PLACE of this decision (read by
+    # lib/catalog/excluded_since.py; the refactor chat's reading of the exclusion rule, 2026-12-22, reported to Gregg):
+    #   'drop-its-rows'       the night's rows leave in the conformance step; the search attempt and the other nights' rows
+    #                         stay, but for a row that a later rule kept only for one of those that left (a pulsar group).
+    #                         Why: one 10-minute attempt holds every night of an LST and band, a night's residual is its
+    #                         own window image minus a Master without it, and the statistics keep a night excluded since
+    #                         (clv15 fix_ledger R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT).
+    #                         Against: the night is still in the leave-one-out Masters the other nights were searched on;
+    #                         the merge stage lists those attempts as "Masters to rebuild".
+    #   'refuse-the-attempt'  the deep tier's rule (2026-09-06, catalog_merge.STALENESS_GATE; not changed by this key): every
+    #                         row of the attempt refused, the cell searched again.
+    # Until 2026-12-22 neither happened: the exclusion test compared the window's date with the list's nights and never
+    # matched (FINDING-20261222-EXCLUSION-TEST-NEVER-MATCHES-10-MINUTE-WINDOW-DATES).
+    NIGHT_EXCLUDED_AFTER_SEARCH = 'drop-its-rows'
     PERTIE_SHARDS = 16                                    # CASA imfit shards; sublst_catalogs.sh:46-49 [arg:--shards]
     PERTIE_WORKERS = 16                                   # few-frame stage workers; sublst_catalogs.sh:48-49 [arg:--workers]
     PERTIE_TEST_PIXELS = 40                               # reference fits re-measured in the window pixels (T3); sublst_catalog_chain.sh:37 [arg:--pixels]

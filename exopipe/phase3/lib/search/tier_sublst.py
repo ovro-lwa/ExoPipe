@@ -2183,9 +2183,11 @@ def fit_sidecar(root, label, out_dir, prev_dir=None, only_dates=None, nproc=None
 
 def products(root, plan):
     """[(path, class, ctx)] of the products under an attempt or published dir (published layout = attempt layout). ctx
-    tells the class tests the tier, unit and the master a parent catalogue was made on."""
+    tells the class tests the tier, unit and the master a parent catalogue was made on; the two tests that judge the row
+    dates against data_decisions are also told the night a per-hour append adds (``appended``: search/tests._excluded_since)."""
     label, cell, S, band = plan['label'], plan['cell'], plan['stokes'], plan['band']
     unit = dict(tier=TIER, stokes=S, cell=cell)
+    dated = dict(unit, appended=plan['date']) if plan.get('date') else unit
     rr = _run_root(root, label)
     out = []
     from exopipe.phase3.lib.search import gate_population as GP
@@ -2194,7 +2196,7 @@ def products(root, plan):
                       ('v_deep_images.csv', 'image_ledger'), ('search_table_record.csv', 'search_table_record')):   # the table's
         p = os.path.join(rr, name)                                                                                # record: 55b0263
         if os.path.exists(p):
-            out.append((p, cls, unit))
+            out.append((p, cls, dated if cls in ('detections', 'image_ledger') else unit))
     for p in sorted(glob.glob(os.path.join(rr, 'refusals', '*_excluded.csv'))):
         out.append((p, 'refusal_record', unit))
     for p in sorted(glob.glob(os.path.join(rr, 'sigstack', '*_sigstack.fits'))):
@@ -2313,8 +2315,11 @@ def manifest_digest(man):
 
 def products_digest(prods, root):
     """sha256 (hex) of a product list (products(root, plan)): each product's path relative to ``root``, class and test
-    context."""
-    items = sorted((os.path.relpath(p, root), cls, json.dumps(ctx, sort_keys=True, default=str)) for p, cls, ctx in prods)
+    context, without the night the append adds (``appended``: it differs for every append to one cell, and the digest of one
+    append is compared by the next)."""
+    items = sorted((os.path.relpath(p, root), cls,
+                    json.dumps({k: v for k, v in ctx.items() if k != 'appended'}, sort_keys=True, default=str))
+                   for p, cls, ctx in prods)
     return hashlib.sha256(json.dumps(items).encode()).hexdigest()
 
 

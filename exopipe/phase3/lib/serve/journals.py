@@ -159,11 +159,15 @@ def _sublst_stokes(J):
     return J.split('_')[1][0]
 
 
+def _sublst_old_catalogs(src, S):
+    """the catalogue directories of the served run's Stokes pages: its views source_catalogs_<S> and source_catalogs_<S>_multi"""
+    return [os.path.join(src, f'source_catalogs_{S}'), os.path.join(src, f'source_catalogs_{S}_multi')]
+
+
 def _sublst_old_members(src, S):
-    """{page id: [cand_id]} of the served run's Stokes pages (its views source_catalogs_<S> and source_catalogs_<S>_multi: the
-    membership the judgements were made on)"""
+    """{page id: [cand_id]} of the served run's Stokes pages (the membership the judgements were made on)"""
     from exopipe.phase3.lib.catalog import grouping_stage as GS
-    return GS.page_members([os.path.join(src, f'source_catalogs_{S}'), os.path.join(src, f'source_catalogs_{S}_multi')])
+    return GS.page_members(_sublst_old_catalogs(src, S))
 
 
 def _sublst_new_identities(B, S):
@@ -199,9 +203,10 @@ def sublst_carry_maps(old_run, new_run):
 def sublst_carry_journals(src_run, B, snapshot=None, maps=None):
     """Design B: carry each journal of the served run src_run into the build B by member detections (grouping_stage.
     carry_judgements; production's carry report beside each journal: carried, CONFLICT - not carried, reached no new
-    detection). ``snapshot``: the journals' lines read under the journal locks (sublst_journal_snapshot; default: read
-    here); ``maps``: sublst_carry_maps(src_run, B) (default: loaded here). Returns ({journal: counts}, {journal: number of
-    source lines carried}) - the second is where sublst_carry_between starts."""
+    detection). A judgement whose id is no page row of src_run is placed by its stored position first, and a real-type one
+    that would be dropped refuses (its ``old_catalogs``). ``snapshot``: the journals' lines read under the journal locks
+    (sublst_journal_snapshot; default: read here); ``maps``: sublst_carry_maps(src_run, B) (default: loaded here). Returns
+    ({journal: counts}, {journal: number of source lines carried}) - the second is where sublst_carry_between starts."""
     from exopipe.phase3.lib.catalog import grouping_stage as GS
     out, marks, cache = {}, {}, dict(maps or {})
     for J in _S().SUBLST_JOURNALS:
@@ -220,7 +225,8 @@ def sublst_carry_journals(src_run, B, snapshot=None, maps=None):
             cache[S] = (_sublst_old_members(src_run, S), _sublst_new_identities(B, S))
         try:
             out[J] = GS.carry_judgements(a, cache[S][0], cache[S][1], os.path.join(B, J), os.path.basename(B.rstrip('/')),
-                                         carried_from_run=os.path.basename(src_run.rstrip('/')), lines=lines)
+                                         carried_from_run=os.path.basename(src_run.rstrip('/')), lines=lines,
+                                         old_catalogs=_sublst_old_catalogs(src_run, S))
         except GS.StageRefusal as e:
             raise Refusal(f'G18 design-B journal carry {J}: {e}') from None
         marks[J] = len(lines)
@@ -247,9 +253,12 @@ def sublst_carry_between(P, U, marks, maps=None):
         S = _sublst_stokes(J)
         if S not in maps:
             maps[S] = (_sublst_old_members(P, S), _sublst_new_identities(U, S))
-        out[J] = GS.carry_judgements(a, maps[S][0], maps[S][1], os.path.join(U, J),
-                                     os.path.basename(U.rstrip('/')), carried_from_run=os.path.basename(P.rstrip('/')),
-                                     lines=lines, append=True, since=since)
+        try:
+            out[J] = GS.carry_judgements(a, maps[S][0], maps[S][1], os.path.join(U, J),
+                                         os.path.basename(U.rstrip('/')), carried_from_run=os.path.basename(P.rstrip('/')),
+                                         lines=lines, append=True, since=since, old_catalogs=_sublst_old_catalogs(P, S))
+        except GS.StageRefusal as e:
+            raise Refusal(f'G18 design-B journal carry {J}: {e}') from None
     return out
 
 

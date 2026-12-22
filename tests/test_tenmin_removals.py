@@ -25,7 +25,9 @@ gate (lib/catalog/wraps/sublst_rejudge_per_lst.py, sublst_build.merge_call / scr
   7. the build's deep-omission record (BuildOmission: the named table, its copy and pin, the verdicts, the dropped
      detections), served_view.tier_rules under it (a deep-refused cell passes only on KEEP; the real 11h Red 2024-12-23
      epochgate and 08h 18 MHz 2025-01-02 searchtier cells), and the gate's approvals by the deep-omission rule (OMIT cell,
-     wideband member, the counts per LST, band and Stokes in the report and the switch's record).
+     wideband member, the counts per LST, band and Stokes in the report and the switch's record);
+  8. the gate's approvals of a multiples source left with one detection (one_left_by_rule): each of its five conditions
+     holds and fails, the report and the switch's record; and on the finished 19h rebuild when it is present.
 
 Run: python3 tests/test_tenmin_removals.py, or pytest. Scratch under tempfile.gettempdir() (TMPDIR)."""
 import contextlib
@@ -51,7 +53,8 @@ from exopipe.phase3.lib.serve import tenmin_removals as TR       # noqa: E402
 RUNNER = os.path.join(REPO, 'exopipe', 'phase3', 'lib', 'catalog', 'wraps', 'sublst_rejudge_per_lst.py')
 RAD = {'23MHz': 14.06, '32MHz': 10.6}
 R0, RE = 'R-TEST-PLAIN', 'R-TEST-ELEV'      # an unchecked ruling; a ruling checked by 'elevation'
-CHECKED = {RE: 'elevation'}
+PLAIN = {R0: None}
+CHECKED = {RE: 'elevation', **PLAIN}
 MC_COLS = ['cand_id', 'lst', 'date', 'band', 'stokes', 'ra', 'dec', 'snr', 'peak_ra', 'peak_dec', 'peak_jy']
 A, B2, LOST, IK = ('V1_13h_2025-04-01T01_23MHz_0001', 'V1_13h_2025-04-01T01_23MHz_0002', 'V1_13h_2025-04-01T02_23MHz_0000',
                    'I1_13h_2025-04-01T01_23MHz_0003')
@@ -209,7 +212,7 @@ def gate_in(d, entries, served=None, checked=None, ev=None):
     """TR.gate on the world of ``d`` (served at d/Run_SLSTB, a plain legacy directory), the deep root = d."""
     U = f'{d}/Run_SLSTB'
     with patch((SR, 'deep_root', lambda: d)):
-        return TR.gate(U, served or U, entries, 'SLSTB', checked=checked if checked is not None else {}, radius=RAD,
+        return TR.gate(U, served or U, entries, 'SLSTB', checked=checked if checked is not None else PLAIN, radius=RAD,
                        evidence=ev or evidence(d))
 
 
@@ -457,9 +460,12 @@ def test_named_approvals():
     for bad in ('measurement', 'measurement/row-line', 'unexplained', 'elevation/', 'x'):
         why, _ = named('badcause', [row[:4] + (bad,), src], veto)
         assert LOST in why and f"the cause '{bad}' is not one of" in why, (bad, why)
-    for chk in ({RN: 'elevation'}, {'R-OTHER': SR.PER_ENTRY}):
+    for chk in ({RN: 'elevation'}, {RN: None}):
         why, _ = named('unread', [row, src], veto, chk=chk)
         assert 'its ruling does not check' in why, (chk, why)
+    # nor may a ruling the 10-minute map does not name (a mistyped ID) approve anything
+    why, _ = named('unnamed', [row, src], veto, chk={'R-OTHER': SR.PER_ENTRY})
+    assert LOST in why and 'APPROVALS_REASON_CHECKED_TENMIN does not name its ruling' in why, why
 
 
 # ---- 3b. the match's second pass and the record lookups' widened admission (the refactor chat 2026-12-22) -------------
@@ -688,17 +694,24 @@ def test_row_only_wrong_reason_refuses():
 
 def test_source_approval_with_member_still_served_refuses():
     """The review's case: served JX = {LOST, Z}; in the new version LOST is lost to the envelope veto and Z is still in the
-    catalog under another source: JX's loss is the regrouping, not the rule - REASON NOT ('members still in the catalog')."""
+    catalog. With Z on no source JX is lost, and the envelope did not remove it: REASON NOT ('members still in the
+    catalog'). With Z on a source of another name JX is kept under that name (served_removals.compare): the switch passes,
+    the source's entry approves nothing and the report says so."""
     Z = 'V1_13h_2025-04-01T03_23MHz_0000'
     d = fresh('rev_still')
     make_run(f'{d}/Run_SLSTB', [mc_row(A, 100.0, 30.0), mc_row(LOST, 110.0, 20.0), mc_row(Z, 112.0, 21.0)],
              {('source_catalogs_V', '23MHz', 'J0640+3000'): [A], ('source_catalogs_V', '23MHz', 'JX'): [LOST, Z]}, {})
-    N = make_run(f'{d}/new', [mc_row(A, 100.0, 30.0), mc_row(Z, 112.0, 21.0)],
-                 {('source_catalogs_V', '23MHz', 'J0640+3000'): [A], ('source_catalogs_V', '23MHz', 'J0730+2100'): [Z]}, {})
     write_csv(f'{d}/jobs/13h_23MHz_V/v_deep_ledger.csv', LED_COLS, [led_row('gaussfit-size', role='gate:envelope')])
+    src = {('source_catalogs_V', '23MHz', 'J0640+3000'): [A]}
+    N = make_run(f'{d}/new', [mc_row(A, 100.0, 30.0), mc_row(Z, 112.0, 21.0)], src, {})
     out, _ = gate_checked(d, N, [(LOST, ENV_R), (SRCX, ENV_R)])
     assert isinstance(out, str) and f"approval {SRCX} ({ENV_R}) REASON NOT 'envelope'" in out \
         and f'members still in the catalog: {Z}' in out, out
+    N1 = make_run(f'{d}/new1', [mc_row(A, 100.0, 30.0), mc_row(Z, 112.0, 21.0)],
+                  {**src, ('source_catalogs_V', '23MHz', 'J0730+2100'): [Z]}, {})
+    out, lines = gate_checked(d, N1, [(LOST, ENV_R), (SRCX, ENV_R)])
+    assert out[0] is True and '1 rows, 0 sources' in out[1] and '2 sources kept (1 renamed), 1 unused approvals' in out[1] \
+        and any(SRCX in x and 'unused' in x for x in lines), (out, lines)
     # the control: Z lost too, by the envelope veto as well, both listed: passes
     N2 = make_run(f'{d}/new2', [mc_row(A, 100.0, 30.0)], {('source_catalogs_V', '23MHz', 'J0640+3000'): [A]}, {})
     write_csv(f'{d}/jobs/13h_23MHz_V/v_deep_ledger.csv', LED_COLS, [
@@ -706,6 +719,43 @@ def test_source_approval_with_member_still_served_refuses():
         dict(led_row('gaussfit-size', role='gate:envelope', ra=112.0, dec=21.0), date='2025-04-01T03')])
     out, _ = gate_checked(d, N2, [(LOST, ENV_R), (Z, ENV_R), (SRCX, ENV_R)])
     assert out[0] is True, out
+
+
+def test_multi_pages_are_no_retired_fork():
+    """The retirement of the deep multiples pages (lib/serve/retired.py) is a deep run's alone: the 10-minute multi pages,
+    whose catalogs and queues have the names of the deep fork's, are judged as every other page of the layout."""
+    from exopipe.phase3.lib.serve import retired
+    assert retired.applies() and 'V_multi' in retired.CATALOGS and 'V_multi' in SR.FORK_CATALOGS
+    lay, V, M, X = TR.LAYOUT, 'source_catalogs_V', 'source_catalogs_V_multi', 'V1_13h_2025-04-01T03_23MHz_0000'
+    d = fresh('multi_not_fork')
+
+    def state(name, rows, sources, queues=None):
+        return SR.read_state(make_run(f'{d}/{name}', rows, sources, queues or {}), layout=lay)
+    rows = [mc_row(A, 100.0, 30.0), mc_row(LOST, 110.0, 20.0)]
+    # every multi source gone, its detection still on the Stokes V page: lost from its page, not "retired"
+    page = {(V, '23MHz', 'J0640+3000'): [A], (V, '23MHz', 'J0720+2000'): [LOST]}
+    was, now = state('s1', rows, {**page, (M, '23MHz', 'J0720+2000'): [LOST]}), state('n1', rows, page)
+    res = SR.assess(was, now, {}, layout=lay)
+    assert res.get('retired') is None and [x['key'] for x in res['sources']] == ['V_multi/23MHz:J0720+2000'] \
+        and res['sources'][0]['unshown'] == [LOST] and SR.refuses(res, {}), res
+    # the multi queue names sources of the multi catalog, also while the served version holds none of them
+    q = {'queue_p3s3_V_multi.txt': ['J0720+2000_13h_2025-04-01T02_23MHz']}
+    was, now = state('s2', rows, page, q), state('n2', rows, page)
+    res = SR.assess(was, now, {'V_multi/23MHz:J0720+2000': 'R', 'V/23MHz:J0720+2000': 'R'}, layout=lay)
+    assert [x['key'] for x in res['queues']] == ['V_multi/23MHz:J0720+2000'] and not res['stale'] \
+        and res['unused'] == ['V/23MHz:J0720+2000'], res
+    # a detection only a multi source shows is a lost row like that of any page, whatever a removal record says of it
+    was, now = (state(n, rows, {**page, (M, '23MHz', 'J0720+2000'): mem}) for n, mem in (('s3', [LOST, X]), ('n3', [LOST])))
+    was['removed'] = {X}
+    res = SR.compare(was, now, layout=lay)
+    assert res['rows'] == {X: [M]} and not res['removed_before'] and res['n_source_only'] == 1 and not res['sources'], res
+    # ... and an approval of one that both versions show and the served removal record names is stale (a deep fork's is not)
+    was, now = (state(n, rows, {**page, (M, '23MHz', 'J0720+2000'): [LOST, X]}) for n in ('s4', 'n4'))
+    was['removed'] = {X}
+    assert SR.assess(was, now, {X: 'R'}, layout=lay)['stale'] == [X]
+    was['removed'] = set()
+    res = SR.assess(was, now, {X: 'R'}, layout=lay)
+    assert not res['stale'] and res['unused'] == [X], res
 
 
 def test_gate_boundaries():
@@ -940,7 +990,7 @@ def test_switch():
     stubs = [(flow, 'build_page_index', lambda u, R, publisher=False: None), (flow, '_index_current', lambda R: ''),
              (SR, 'deep_root', lambda: d), (SB, 'lst_run', lambda L: f'{d}/lst_{L}'), (CFG.paths, 'SUBLST_ROOT', d),
              (cc, 'APPROVED_SERVED_REMOVALS', ()), (cc, 'APPROVED_SERVED_REMOVALS_FILES', ()),
-             (cc, 'APPROVALS_REASON_CHECKED_TENMIN', {}), (TR, '_grid', grid), (TR, '_frame_header', frame_header)]
+             (cc, 'APPROVALS_REASON_CHECKED_TENMIN', PLAIN), (TR, '_grid', grid), (TR, '_frame_header', frame_header)]
     with patch(*stubs):
         dry = SB.removals_describe(plan)
         assert 'the switch REFUSES (unapproved loss or stale approval)' in dry[0] and LOST in '\n'.join(dry), dry
@@ -1003,6 +1053,7 @@ def deep_world(d, causes):
     own = ('source_catalogs_V', '23MHz', 'J0001+0001', 'J0001+0001', ['VD_KEPT'], 'candidates/I/y')
     S = TS.served_run(f'{d}/Run_P3S5', rows=sorted(rows) + ['VD_KEPT'], sources=src + [own])
     N = TS.served_run(f'{d}/new_deep', rows=['VD_KEPT'], sources=[own])
+    os.unlink(f'{N}/source_catalogs/23MHz_pages_index_I_fsb.csv')     # a new version holds no product of the retired fork
     TS.judged_again(N, sorted(rows.items()))
     return S, N
 
@@ -1061,9 +1112,9 @@ def test_both_tiers_approvals_together():
         ad, at = SR.approvals(SR.entries(), 'P3S5'), SR.approvals(SR.entries(), 'SLSTB')
         shared = {r for r in ad.values() if r in at.values()}
         assert any(r.startswith('R-GREGG-20261222-ELEVEN-ANSWERS-') for r in shared), shared
-        # the seven of 2026-12-11 are under a ruling that is not reason-checked: approved whatever removed them
-        assert set(deep) <= set(ad) and len(ad) - len(deep) == len(cc.APPROVED_SERVED_REMOVALS) and set(tenmin) == set(at)
-        Sd, Nd = deep_world(d, {**{k: 'table' for k in ad}, **deep})
+        # every entry of both tiers is approved for one cause (the seven of 2026-12-11 for the table)
+        assert set(deep) == set(ad) and set(tenmin) == set(at)
+        Sd, Nd = deep_world(d, deep)
         St, Nt = tenmin_world(d, tenmin)
 
         def run(ents):
@@ -1076,7 +1127,11 @@ def test_both_tiers_approvals_together():
                     out.append('REFUSED ' + str(e))
             return out
         every = SR.entries()
-        n = [(sum(':' not in k for k in a), sum(':' in k for k in a)) for a in (ad, at)]
+        # a source of the deep multiples fork has two keys, of its tier catalog and of the pages' view, and is counted once
+        # (retired.split); the 10-minute multiples pages are pages of their own
+        n = [(sum(':' not in k for k in a), sum(':' in k and not (deep_run and k.split('/')[0].endswith('_multi')) for k in a))
+             for a, deep_run in ((ad, True), (at, False))]
+        assert n[0][1] < sum(':' in k for k in ad), n
         for got, (rows, sources) in zip(run(every), n):
             assert not got.startswith('REFUSED') and f'{rows} rows, {sources} sources and 0 queue entries no longer served, ' \
                 'each approved' in got.replace('\n', ' ') and '0 unused approvals' in got, got[:1500]
@@ -1709,7 +1764,7 @@ def test_omission_by_rule():
     stubs = [(flow, 'build_page_index', lambda u, R, publisher=False: None), (flow, '_index_current', lambda R: ''),
              (SR, 'deep_root', lambda: d), (SB, 'lst_run', lambda L: f'{d}/lst_{L}'), (CFG.paths, 'SUBLST_ROOT', d),
              (cc, 'APPROVED_SERVED_REMOVALS', ()), (cc, 'APPROVED_SERVED_REMOVALS_FILES', ()),
-             (cc, 'APPROVALS_REASON_CHECKED_TENMIN', {}), (TR, '_grid', grid), (TR, '_frame_header', frame_header)]
+             (cc, 'APPROVALS_REASON_CHECKED_TENMIN', PLAIN), (TR, '_grid', grid), (TR, '_frame_header', frame_header)]
     with patch(*stubs):
         dry = SB.removals_describe(plan)
         assert 'the switch passes' in dry[0] and any('13h 23MHz V 1 rows / 2 sources' in x for x in dry), dry[:3]
@@ -1717,9 +1772,240 @@ def test_omission_by_rule():
         state = flow.new_state()
         state.update(version=versions.place(U, Bd), carry_src=U, design_b=False, marks={})
         u = SB.switch_stage(run, plan, state)
+    assert u.meta['served_removals_one_left'] == dict(rule=TR.ONE_LEFT, sources=[], per_lst_stokes={}), u.meta
     assert u.status == 'done' and u.meta['served_removals_by_omission']['rows'] == 1 \
         and u.meta['served_removals_by_omission']['per_lst_band_stokes'] == {'13h 23MHz V': [1, 2]}, (u.status, u.reason,
                                                                                                   u.meta)
+
+
+TWO, NEW2 = 'V1_14h_2025-05-01T03_23MHz_0002', 'V1_14h_2025-05-01T03_23MHz_0009'      # one detection: served, new version
+JO, JN = 'J0720+2000', 'J0720+2003'                                                   # its main-page row: served, new
+MULTI = f'V_multi/23MHz:{JO}'
+
+
+def one_left_world(name, also=(), left=((NEW2, 110.0, 20.05),), page=((JN, 'V', '23MHz', (NEW2,)),), queue=(JN,), multi=(),
+                   built=None):
+    """The gate's world of a multiples source: served V 23MHz J0720+2000 = {LOST, TWO, *``also``} on the Stokes V page and the
+    multiples page; the envelope veto removes LOST and each of ``also`` in the new version, whose catalog keeps ``left``
+    [(cand_id, ra, dec)], whose main pages show ``page`` [(source_id, Stokes, band, members)] and the V queue ``queue``, and
+    whose multiples page shows ``multi`` [(source_id, members)]. ``built`` {file: (columns, rows)}: the builder's record in
+    source_catalogs_V_sb (with its selected_V_{sb,wb}.csv); None: the version holds none. -> (d, the new version)."""
+    d = fresh(name)
+    gone = [mc_row(LOST, 110.0, 20.0)] + [mc_row(c, 110.0 + (i + 1), 20.0) for i, c in enumerate(also)]
+    mem = [LOST, TWO, *also]
+    V, M, qv, qm = 'source_catalogs_V', 'source_catalogs_V_multi', 'queue_p3s3_V.txt', 'queue_p3s3_V_multi.txt'
+    first = f'{JO}_13h_2025-04-01T02_23MHz'
+    make_run(f'{d}/Run_SLSTB', [mc_row(A, 100.0, 30.0), mc_row(TWO, 110.0, 20.05)] + gone,
+             {(V, '23MHz', 'J0640+3000'): [A], (V, '23MHz', JO): mem, (M, '23MHz', JO): mem},
+             {qv: ['J0640+3000_13h_2025-04-01T01_23MHz', first], qm: [first]})
+    write_csv(f'{d}/jobs/13h_23MHz_V/v_deep_ledger.csv', LED_COLS,
+              [dict(led_row('gaussfit-size', role='gate:envelope', ra=float(r['ra']), dec=float(r['dec'])), date=r['date'])
+               for r in gone])
+    N = make_run(f'{d}/new', [mc_row(A, 100.0, 30.0)] + [mc_row(*x) for x in left],
+                 {(V, '23MHz', 'J0640+3000'): [A], **{(f'source_catalogs_{S}', b, sid): list(m) for sid, S, b, m in page},
+                  **{(M, '23MHz', sid): list(m) for sid, m in multi}},
+                 {qv: ['J0640+3000_13h_2025-04-01T01_23MHz'] + [f'{q}_14h_2025-05-01T03_23MHz' for q in queue],
+                  qm: [f'{sid}_14h_2025-05-01T03_23MHz' for sid, _m in multi]})
+    if built is not None:
+        write_csv(f'{N}/selected_V_sb.csv', ['cand_id', 'lst'], [dict(cand_id=c, lst=c.split('_')[1]) for c, _r, _d in left])
+        write_csv(f'{N}/selected_V_wb.csv', ['cand_id', 'lst'], [])
+        for f, (cols, rows) in built.items():
+            write_csv(f'{N}/source_catalogs_V_sb/{f}', cols, rows)
+    return d, N
+
+
+def label(run, page, source, verdict, action='classify'):
+    """One more line in the label journal judgements_<page> of ``run``."""
+    p = f'{run}/judgements_{page}/judgements.jsonl'
+    old = open(p).read() if os.path.isfile(p) else ''
+    write(p, old + json.dumps(dict(action=action, scope='source', source_id=source, judge_confidence=verdict)) + '\n')
+
+
+def one_left_line(out, lines, key=MULTI):
+    """The rule's report line of ``key``, from the report of a passing gate or the text of a refusing one."""
+    got = [x for x in (out.splitlines() if isinstance(out, str) else lines) if x.startswith(f'  {key}: ')]
+    assert len(got) == 1, (got, out if isinstance(out, str) else lines)
+    return got[0]
+
+
+def test_one_left_by_rule():
+    """The five conditions of one_left_by_rule (the refactor chat 2026-12-22), each in both directions, through the gate."""
+    env, checked = [(LOST, ENV_R)], dict(CHECKED, **{ENV_R: 'envelope'})
+
+    def judge(d, N, entries):
+        return run_gate(d, tuple(('SLSTB', k, r) for k, r in entries), N, checked=checked)
+
+    def refused(name, d, N, entries, *words):
+        out, lines = judge(d, N, entries)
+        assert isinstance(out, str) and f'approved by rule ({TR.ONE_LEFT}): 0 - ' in out, (name, out)
+        x = one_left_line(out, lines)
+        assert ' - REFUSED: ' in x and all(w in x for w in words), (name, x)
+        assert f'source {MULTI} ' in out and 'NOT APPROVED' in out, (name, out)
+        return x
+
+    # passes: the lost detection approved for its cause, the other one (renamed) on the main page
+    d, N = one_left_world('one_ok')
+    g = gate_in(d, (('SLSTB', LOST, ENV_R),), checked=checked)
+    with patch((SR, 'deep_root', lambda: d)):
+        ok = g(N)
+    assert ok[0] is True and '1 rows, 1 sources and 1 queue entries no longer served, each approved' in ok[1] \
+        and '1 multiples sources left with one detection, by rule' in ok[1], ok
+    assert g.one_left == dict(rule=TR.ONE_LEFT, sources=[MULTI], per_lst_stokes={'14h V': 1}), g.one_left
+    assert any(x.endswith(': 1 - Stokes I 0, V 1, 14h V 1') and 'approved by rule' in x for x in g.lines), g.lines
+    x = one_left_line(ok, g.lines)
+    assert f'2 detections before; lost {LOST} (envelope; {ENV_R}); left {TWO}; main-page row {JN} ({JN}_14h_2025-05-01T03_23MHz)' \
+        in x and x.endswith('; label none'), x
+    assert any(MULTI in x and f'approved ({TR.ONE_LEFT})' in x for x in g.lines), g.lines
+
+    # 1. every lost detection approved for its own cause: none approved; approved for another cause; one of two approved
+    refused('no entry', d, N, [], f'its lost detection {LOST} is not approved for its own cause (envelope - ')
+    out, lines = judge(d, N, [(LOST, RE)])
+    assert isinstance(out, str) and "REASON NOT 'elevation'" in out \
+        and f'its lost detection {LOST} is not approved for its own cause' in one_left_line(out, lines), out
+    out, lines = judge(d, N, [(LOST, R0)])        # a ruling without a checked cause does not name one
+    assert isinstance(out, str) and f'{LOST} is not approved for its own cause' in one_left_line(out, lines), out
+    more = 'V1_13h_2025-04-01T03_23MHz_0005'
+    d, N = one_left_world('one_two_lost', also=(more,))
+    refused('one of two', d, N, env, f'its lost detection {more} is not approved for its own cause')
+    out, lines = judge(d, N, env + [(more, ENV_R)])
+    assert out[0] is True and '3 detections before' in one_left_line(out, lines), out
+    #    ... or removed by the deep omission, which its own rule approves
+    omission_record(N, [('13h', '23MHz', '2025-04-01', 'V', 'OMIT')], [drop(LOST, source_id=JO)])
+    write_csv(f'{d}/lst_13h/master_catalog.csv', MC_COLS, [mc_row(LOST, 110.0, 20.0)])
+    out, lines = judge(d, N, [(more, ENV_R)])
+    assert out[0] is True and f'{LOST} (deep_omission; {TR.BY_RULE})' in one_left_line(out, lines), (out, lines)
+
+    # 2. one is left: a multiples source that lost all its detections needs its own entry
+    d, N = one_left_world('one_none_left', left=(), page=(), queue=())
+    write_csv(f'{d}/jobs/14h_23MHz_V/v_deep_ledger.csv', LED_COLS, [
+        dict(led_row('gaussfit-size', role='gate:envelope', dec=20.05), date='2025-05-01T03')])
+    both = env + [(TWO, ENV_R), (f'V/23MHz:{JO}', ENV_R)]
+    out, lines = judge(d, N, both)
+    assert isinstance(out, str) and f'source {MULTI} ' in out and 'NOT APPROVED' in out and f'  {MULTI}: ' not in out, out
+    out, lines = judge(d, N, both + [(MULTI, ENV_R)])
+    assert out[0] is True and ' 0 multiples sources left with one detection' in out[1], out
+
+    # 3. the main page shows the one left: else refused with the test for singles that removed it, and its values
+    row = dict(source_id=JN, band='23MHz', best_snr='6.4', lst_cells='14h', promotion='')
+    mem = (['source_id', 'band', 'cand_id'], [dict(source_id=JN, band='23MHz', cand_id=NEW2)])
+    for name, built, words in (
+            ('sstack', {'23MHz_sigma_stack_singleton_removed.csv': (['cand_id', 'snr', 'sstack', 'thr'], [
+                dict(cand_id='another', snr='7.1', sstack='1.5', thr='10.5'),
+                dict(cand_id=NEW2, snr='7.4', sstack='1.2', thr='8.4')])},
+             'sigma-stack singleton (S/N 7.4, limit 8.4 = 7 x the local noise ratio 1.2)'),
+            ('size', {'23MHz_source_members.csv': mem, '23MHz_sources_removed_gate78.csv': (
+                [*row, 'gate_7_8'], [dict(row, best_snr='7.4', gate_7_8='major axis 1.9 beams > 1.7')])},
+             '7-8 sigma size/axis (source): major axis 1.9 beams > 1.7 (best S/N 7.4)'),
+            ('below7', {'23MHz_source_members.csv': mem, '23MHz_sources_master.csv': ([*row], [row])},
+             'source below 7 sigma, unpromoted (best S/N 6.4)'),
+            ('unnamed', {'23MHz_source_members.csv': mem, '23MHz_sources_master.csv': ([*row], [dict(row, best_snr='9.0')])},
+             'no record of a test for singles (builder outcome: survivor)'),
+            ('norecord', None, 'no record of a test for singles (FileNotFoundError')):
+        d, N = one_left_world(f'one_{name}', page=(), queue=(), built=built)
+        # the entry of the main page's row does not carry the multiples source along
+        refused(name, d, N, env + [(f'V/23MHz:{JO}', R0)],
+                f'the main page does not show its detection {TWO} (new {NEW2}): {words}')
+    d, N = one_left_world('one_other_band', page=((JN, 'V', '32MHz', (NEW2,)),))
+    refused('another band', d, N, env, 'the main page does not show its detection')
+    d, N = one_left_world('one_no_queue', queue=())
+    refused('not queued', d, N, env, f"the main page's queue queue_p3s3_V.txt does not name its source {JN} of 23MHz")
+
+    # 4. two left that no multiples source joins: a grouping loss, whatever else holds; joined: the source is kept
+    third, new3 = 'V1_14h_2025-05-01T04_23MHz_0003', 'V1_14h_2025-05-01T04_23MHz_0011'
+    split = dict(also=(third,), left=((NEW2, 110.0, 20.05), (new3, 111.0, 20.0)),
+                 page=((JN, 'V', '23MHz', (NEW2,)), ('J0724+2000', 'V', '23MHz', (new3,))), queue=(JN, 'J0724+2000'))
+    d, N = one_left_world('one_split', **split)
+    x = refused('split', d, N, env, f'GROUPING LOSS: 2 of its detections are still in the catalog ({TWO}, {third}) and the '
+                                    f'multiples page no longer shows {TWO}, {third}')
+    assert 'not approved' not in x and 'does not show' not in x, x
+    d, N = one_left_world('one_joined', multi=((JN, (NEW2, new3)),), **split)
+    out, lines = judge(d, N, env)
+    assert out[0] is True and ' 0 multiples sources left with one detection' in out[1], out
+    d, N = one_left_world('one_nothing_lost', left=((NEW2, 110.0, 20.05), ('V1_13h_2025-04-01T02_23MHz_0004', 110.0, 20.0)))
+    refused('nothing lost', d, N, [], 'GROUPING LOSS: 2 of its detections', 'it lost no detection')
+
+    # 5. a real-type label goes on: looked up by the page row's id, on the main and on the multiples page
+    for name, page, was, now, words in (
+            ('real_ok', 'V', 'real', 'real', None), ('lean_ok', 'V', 'lean-real', 'probably-real', None),
+            ('multi_ok', 'V_multi', 'probably-real', 'probably-real', None),
+            ('real_gone', 'V', 'real', '', f'Gregg\'s label (real on {JO}) is not on the new page row {JN}, which holds no label'),
+            ('real_multi', 'V_multi', 'lean-real', 'FP', f'(lean-real on {JO}) is not on the new page row {JN}, which holds FP'),
+            ('fp', 'V', 'FP', '', None), ('uncertain', 'V', 'uncertain', '', None)):
+        d, N = one_left_world(f'one_{name}')
+        label(f'{d}/Run_SLSTB', page, JO, was)
+        label(N, 'V', 'J0640+3000', 'FP')               # the version's journal exists
+        if now:
+            label(N, 'V', JN, now)
+        if words:
+            refused(name, d, N, env, words, f'label {was} on {JO}')
+        else:
+            out, lines = judge(d, N, env)
+            assert out[0] is True and one_left_line(out, lines).endswith(f'; label {was} on {JO}'), (name, out)
+    d, N = one_left_world('one_no_journal')
+    label(f'{d}/Run_SLSTB', 'V', JO, 'real')
+    refused('no journal', d, N, env, 'holds no label (the version has no label journal yet')
+    label(f'{d}/Run_SLSTB', 'V', JO, '', action='retract')
+    out, _ = judge(d, N, env)
+    assert out[0] is True, out
+    #    the page row is the identity of the served row, not the source's own name
+    d, N = one_left_world('one_identity')
+    write_csv(f'{d}/Run_SLSTB/source_catalogs_V/23MHz_sources_survivors.csv', ['source_id', 'identity_id'],
+              [dict(source_id='J0640+3000', identity_id=''), dict(source_id=JO, identity_id='J0721+2001')])
+    label(f'{d}/Run_SLSTB', 'V', 'J0721+2001', 'real')
+    refused('identity', d, N, env, "Gregg's label (real on J0721+2001) is not on the new page row")
+    #    and so is the new one: its label counts, a label under the new source's own name does not
+    write_csv(f'{N}/source_catalogs_V/23MHz_sources_survivors.csv', ['source_id', 'identity_id'],
+              [dict(source_id='J0640+3000', identity_id=''), dict(source_id=JN, identity_id='J0722+2002')])
+    label(N, 'V', JN, 'real')
+    refused('new identity', d, N, env, 'is not on the new page row J0722+2002, which holds no label', 'main-page row J0722+2002')
+    label(N, 'V', 'J0722+2002', 'real')
+    out, lines = judge(d, N, env)
+    assert out[0] is True and f'main-page row J0722+2002 ({JN}_14h_2025-05-01T03_23MHz)' in one_left_line(out, lines), out
+    #    the report: a source with a real-type label first, the counts per LST and Stokes
+    def rec(key, S, lst, real):
+        return dict(key=key, stokes=S, lst=lst, before=2, lost=['x'], left=['y'], row='J1', pages=['p'], label='', real=real, why=[])
+    a, b, c = (rec('I_multi/23MHz:J1', 'I', '13h', False), rec('I_multi/23MHz:J2', 'I', '13h', True),
+               rec('V_multi/23MHz:J0', 'V', '14h', False))
+    lines = TR.describe_one_left(dict(passed=[a, b, c], refused=[]))
+    assert [x.split()[0] for x in lines[1:4]] == [b['key'] + ':', a['key'] + ':', c['key'] + ':'] \
+        and lines[0].endswith(': 3 - Stokes I 2, V 1, 13h I 2, 14h V 1') and lines[4].endswith(': 0 - Stokes I 0, V 0'), lines
+
+
+def test_singles_of_the_grouping_refuse():
+    """Served main-page sources whose detections all stay in the catalog, but which the new version's builder drops as singles
+    of its own grouping: no rule approves them, and no approval of a detection does - each needs an entry of its source."""
+    c = [f'I1_13h_2025-04-0{n}T01_23MHz_000{n}' for n in (1, 2, 3, 4, 5)]
+    v = 'V1_13h_2025-04-06T01_23MHz_0006'
+    d = fresh('singles')
+    rows = [mc_row(x, 120.0 + 0.1 * i, 10.0) for i, x in enumerate(c)] + [mc_row(v, 110.0, 20.0, snr='5.8')]
+    I, V, page = 'source_catalogs_I', 'source_catalogs_V', '{}_13h_2025-04-01T01_23MHz'.format
+    queues = {'queue_p3s3_I.txt': [page('J0800+1000'), page('J0812+1000')], 'queue_p3s3_V.txt': [page('J0720+2000')]}
+    make_run(f'{d}/Run_SLSTB', rows, {(I, '23MHz', 'J0800+1000'): c[:2], (I, '23MHz', 'J0812+1000'): c[2:],
+                                      (V, '23MHz', 'J0720+2000'): [v]}, queues)
+    # J0800+1000 disappears (two detections), J0812+1000 keeps one of three, the Stokes V source below 7 sigma disappears
+    N = make_run(f'{d}/new', rows, {(I, '23MHz', 'J0812+1001'): c[4:]}, {'queue_p3s3_I.txt': [page('J0812+1001')]})
+    gone, part, vkey = 'I/23MHz:J0800+1000', 'I/23MHz:J0812+1000', 'V/23MHz:J0720+2000'
+    lost = {gone: c[:2], part: c[2:4], vkey: [v]}
+
+    def judge(entries, checked=None):
+        return run_gate(d, tuple(('SLSTB', k, r) for k, r in entries), N, checked=checked)
+    out, _ = judge([])
+    assert isinstance(out, str) and 'without an approved entry' in out, out
+    for k, mem in lost.items():
+        x = [y for y in out.splitlines() if y.startswith(f'  source {k} ')]
+        assert len(x) == 1 and 'NOT APPROVED' in x[0] and all(m in x[0] for m in mem), (k, x, out)
+    assert f'approved by rule ({TR.ONE_LEFT}): 0 - ' in out and f'NOT approved by that rule ({TR.ONE_LEFT}): 0 - ' in out, out
+    # the detections' entries are of no use; a ruling checked by a cause does not approve the source: nothing was removed
+    out, _ = judge([(x, R0) for x in c + [v]])
+    assert isinstance(out, str) and all(f'source {k} ' in out for k in lost) and out.count('NOT APPROVED') >= 3, out
+    out, _ = judge([(k, RE) for k in lost], checked=CHECKED)
+    assert isinstance(out, str) and out.count("REASON NOT 'elevation'") >= 3 and 'members still in the catalog' in out, out
+    # one of the three sources without its entry refuses, all three pass
+    for k in lost:
+        out, _ = judge([(x, R0) for x in lost if x != k])
+        assert isinstance(out, str) and f'source {k} ' in out, (k, out)
+    out, _ = judge([(k, R0) for k in lost])
+    assert out[0] is True and '0 rows, 3 sources' in out[1], out
 
 
 # ---- 6. the per-LST runner ---------------------------------------------------------------------------------------------
@@ -1837,11 +2123,13 @@ def test_run_through():
 def main():
     tests = [test_match, test_gate, test_reasons, test_reason_check, test_named_approvals, test_second_pass,
              test_pixel_route_hides_nothing, test_equal_cand_id_ambiguity, test_row_only_wrong_reason_refuses,
-             test_source_approval_with_member_still_served_refuses, test_gate_boundaries, test_ledger_tie_refuses,
-             test_search_floor, test_mask_elevation,
+             test_source_approval_with_member_still_served_refuses, test_multi_pages_are_no_retired_fork, test_gate_boundaries,
+             test_ledger_tie_refuses, test_search_floor, test_mask_elevation,
              test_switch, test_both_tiers_approvals_together, test_committed,
              test_omission_record, test_tier_rules_keep, test_tier_rule3_keep, test_served_test_keep_wrap, test_omission_by_rule,
+             test_one_left_by_rule, test_singles_of_the_grouping_refuse,
              test_runner_gates_and_census, test_runner_merge, test_run_through]
+    assert {t.__name__ for t in tests} == {n for n in globals() if n.startswith('test_')}, 'a test is not listed'
     tests = [t for t in tests if not sys.argv[1:] or t.__name__ in sys.argv[1:]]    # optional: the named tests only
     fails = 0
     for t in tests:

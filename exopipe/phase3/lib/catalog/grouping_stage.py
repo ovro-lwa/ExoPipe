@@ -66,7 +66,8 @@ LABELS (carry_judgements): a journal of Gregg's judgements keyed by the OLD page
   detections: a new identity whose old judged pages all agree on (confidence, reason, reason 2) takes that judgement UNCHANGED
   (carried_* fields record from where); disagreement is a CONFLICT - reported, never carried; an old judgement that reaches no
   detection is reported. Output: judgements.jsonl (refuses to write over a non-empty journal) + carry_report.csv - the
-  preview's mechanism (grouping_20261026/preview/build_preview.py carry_labels), generalised.
+  preview's mechanism (grouping_20261026/preview/build_preview.py carry_labels), generalised. A judgement under an id that is
+  no page row of the old version (rows renamed since) is first placed on the page row at its stored position (rows_at).
 """
 import collections
 import csv
@@ -97,8 +98,10 @@ MULT_COLS = ('multiples_id', 'multiples_name', 'multiple', 'multiplicity', 'n_id
 # the builder's extra source columns under design B (lib/catalog/wraps/builder_grouping.py writes them; tests read them)
 SOURCE_COLS = ('group_identity_id', 'multiples_id', 'multiples_name', 'multiple', 'multiples_multiplicity',
                'multiples_n_identities', 'multiples_identities')
-CARRY_COLS = ('new_source', 'new_identity_id', 'n_detections', 'old_sources', 'outcome', 'verdicts')   # production's
-#                                                       carry report (deep_carry_judgements.py) + the stable identity ID
+# production's carry report (deep_carry_judgements.py) + the stable identity ID + how a judgement was placed by its position
+CARRY_COLS = ('new_source', 'new_identity_id', 'n_detections', 'old_sources', 'outcome', 'verdicts', 'position_row',
+              'position_band', 'sep_arcmin', 'offset_sigma', 'offset_percentile', 'p_one_source', 'p_chance')
+REAL_VERDICTS = ('real', 'probably-real', 'lean-real')         # Gregg's labels that a rebuild must not drop
 TIER_OF = {'deep': 'deep', 'sublst': '10min', '10min': '10min'}
 csv.field_size_limit(1 << 30)
 
@@ -907,17 +910,28 @@ def _lst_of(cand_id):
     return parts[1] if len(parts) >= 4 and len(parts[1]) == 3 and parts[1].endswith('h') else ''
 
 
+def _survivor_rows(d):
+    """{(source_id, band): row} of the survivors files of a catalogue directory"""
+    rows = {}
+    for p in sorted(os.listdir(d)) if os.path.isdir(d) else ():
+        if p.endswith('_sources_survivors.csv') and not p.startswith('ALL_'):
+            with open(os.path.join(d, p), newline='') as f:
+                for r in csv.DictReader(f):
+                    rows[(r['source_id'], r['band'])] = r
+    return rows
+
+
+def _page_id(r):
+    """the page row of a survivors row: its identity_id, else its source_id"""
+    return (r.get('identity_id') or '').strip() or r['source_id']
+
+
 def _member_dets(d, with_identity=False):
     """[(page id, detection)] of a catalogue directory: every member of a survivors row (page id = identity_id, else
     source_id); a detection = dict(cand_id, band, lst, date, ra, dec) (+ name, id: the row's source_id and group_identity_id)"""
     if not os.path.isdir(d):
         return []
-    rows = {}
-    for p in sorted(os.listdir(d)):
-        if p.endswith('_sources_survivors.csv') and not p.startswith('ALL_'):
-            with open(os.path.join(d, p), newline='') as f:
-                for r in csv.DictReader(f):
-                    rows[(r['source_id'], r['band'])] = r
+    rows = _survivor_rows(d)
     out = []
     for p in sorted(os.listdir(d)):
         if p.endswith('_source_members.csv'):
@@ -930,7 +944,7 @@ def _member_dets(d, with_identity=False):
                                date=m.get('det_date', ''), ra=float(m['det_ra']), dec=float(m['det_dec']))
                     if with_identity:
                         det.update(name=r['source_id'], id=r.get('group_identity_id', ''))
-                    out.append(((r.get('identity_id') or '').strip() or r['source_id'], det))
+                    out.append((_page_id(r), det))
     return out
 
 
@@ -946,6 +960,67 @@ def page_members(cat_dirs):
                 seen.add((pg, det['cand_id']))
                 out[pg].append(det)
     return dict(out)
+
+
+def rows_at(labels, cat_dirs, P=None):
+    """The page rows of the catalogue directories at the stored positions of judgements: {id: (rows, nearest)} for ``labels``
+    {id: record with src_ra, src_dec (deg)}. ``rows``: the page rows the label may belong to, [] = none, two or more =
+    ambiguous; each a dict of CARRY_COLS' position fields.
+    The review page stored the position of ONE band row of the page (its largest S/N), so a page row is compared band row by
+    band row, with the grouping's own test of one source (core/astrometry.identity_association: probability >= P_IDENTITY
+    0.97 against the density of the other page rows there, stokes_link.background, and offset <= U_CAP 4 sigma). The record
+    holds no position error: the label takes the error of the band row it is compared with. A page row belongs to the label
+    when one of its band rows passes; the page row whose band row lies nearest is always among the candidates, so a label
+    beside its own row, which fails the density test, is ambiguous and not another row's. ``nearest``: the fields of the
+    nearest page row (for the report), {} without one within the search radius."""
+    import numpy as np
+    from scipy.spatial import cKDTree
+    from exopipe.phase3.core import astrometry as A
+    from exopipe.phase3.lib.catalog import stokes_link
+    P = P or G.Params()
+    seen = {}
+    for d in cat_dirs:
+        for k, r in _survivor_rows(d).items():
+            seen.setdefault(k, r)
+    rr = list(seen.values())
+    try:
+        ra, dec, err, snr = (np.array([float(r[k]) for r in rr]) for k in ('ra', 'dec', 'pos_err_arcsec', 'best_snr'))
+        at = {s0: (float(j['src_ra']), float(j['src_dec'])) for s0, j in labels.items()
+              if not {j.get('src_ra'), j.get('src_dec')} & {None, ''}}
+    except (KeyError, ValueError) as e:
+        raise StageRefusal(f'carry: a page row or a judgement without a usable position ({type(e).__name__}: {e}) - '
+                           f'REFUSING') from None
+    out = {s0: ([], {}) for s0 in labels}
+    if not rr or not at:
+        return out
+    pages = np.array([_page_id(r) for r in rr])
+    cov = (err ** 2)[:, None, None] * np.eye(2)[None]
+    other = A.identity_means(ra, dec, cov, np.abs(snr), np.unique(pages, return_inverse=True)[1])
+    band, lst = np.array([r['band'] for r in rr]), np.array([_lst_of(r['best_cand_id']) for r in rr])
+    tree = cKDTree(G._unit(ra, dec))
+    for s0, (ra0, de0) in at.items():
+        k = np.array(sorted(tree.query_ball_point(G._unit(np.array([ra0]), np.array([de0]))[0], G._chord(P.rnb))), int)
+        if not len(k):
+            continue
+        rho = stokes_link.background(dict(ids=pages[k], ra=ra[k], dec=dec[k], lst=lst[k], band=band[k]), other, P)
+        a = A.identity_association(ra[k], dec[k], cov[k], np.full(len(k), ra0), np.full(len(k), de0), cov[k], rho, P.prof_ws,
+                                   P.floor, P.p_thr, P.u_cap)
+
+        def fields(i):
+            return dict(position_row=str(pages[k[i]]), position_band=str(band[k[i]]),
+                        sep_arcmin='%.3f' % (a['offset_arcsec'][i] / 60.0), offset_sigma='%.3f' % a['u'][i],
+                        offset_percentile='%.2f' % A.offset_pct_profile(a['u'][i], P.prof_ws), p_one_source='%.6f' % a['p'][i],
+                        p_chance='%.3g' % A.p_chance_ellipse(rho[i], a['u'][i], a['detS'][i]))
+        best = {}                                        # page row -> its band row: the one of highest probability
+        for i in np.flatnonzero(a['associated']):
+            pg = pages[k[i]]
+            if pg not in best or a['p'][i] > a['p'][best[pg]]:
+                best[pg] = i
+        near = int(np.argmin(a['offset_arcsec']))
+        if best:
+            best.setdefault(pages[k[near]], near)
+        out[s0] = ([fields(best[pg]) for pg in sorted(best)], fields(near))
+    return out
 
 
 def identities_of_catalogs(cat_dirs):
@@ -1072,8 +1147,31 @@ def _latest_state(path):
     return st
 
 
+def _placed_judgements(raw, J, old_members, cat_dirs):
+    """The judgements J of a journal (its lines ``raw``) with every one whose id is no page row of the old version moved to the
+    page row at its stored position (rows_at): (J, at, row_of, newest) - ``at`` rows_at's answer for each such id, ``row_of``
+    {id: its one page row} (also for an id whose judgement was retracted), ``newest`` {page row: the id whose judgement it now
+    holds}: of the row's own and the moved ones the last given (the journal's lines are in order of time)."""
+    line_no, given = {}, {}
+    for i, ln in enumerate(raw):
+        r = json.loads(ln) if ln.strip() else {}
+        if r.get('action') == 'classify' and r.get('scope', 'source') == 'source':
+            line_no[r['source_id']] = i
+            if r['source_id'] not in old_members:
+                given[r['source_id']] = r
+    at = rows_at(given, cat_dirs) if given else {}
+    row_of = {s0: rows[0]['position_row'] for s0, (rows, _near) in at.items() if len(rows) == 1}
+    ids = collections.defaultdict(list)
+    for s0 in J:
+        ids[row_of.get(s0, s0)].append(s0)
+    newest = {row: max(ids[row], key=line_no.get) for row in set(row_of.values()) if row in ids}
+    out = {s0: r for s0, r in J.items() if s0 not in row_of}
+    out.update({row: J[s0] for row, s0 in newest.items()})
+    return out, at, row_of, newest
+
+
 def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', carried_from_run='', on_page=None,
-                     lines=None, append=False, since=0):
+                     lines=None, append=False, since=0, old_catalogs=None):
     """Carry the judgements of ``journal`` (judgements.jsonl, keyed by the OLD page ids) to the NEW identities by member
     detections - the existing carry rule (exopipe_ops deep_carry_judgements.py; the preview's carry_labels): ``old_members`` =
     {old page id: [detection dicts: cand_id, band, lst, date, ra, dec]} (the membership the judgements were made on, e.g.
@@ -1099,12 +1197,22 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
     one verdict -> a carried classify (unless it already holds exactly that verdict, those old pages and that note); a disagreement -> a CONFLICT row and, when the
     identity holds a carried judgement, a retract (never an override: the outcome does not depend on when a label was made);
     no judged page left (all retracted) -> a retract of its carried judgement. An identity judged directly on the new page (a
-    record without carried_from_run) is never overridden ('not carried: judged on the new page'). Returns the counts."""
+    record without carried_from_run) is never overridden ('not carried: judged on the new page'). Returns the counts.
+    ``old_catalogs`` (the catalogue directories of the old pages): a judgement whose id is no key of old_members - the page
+    renamed its rows after it was given - counts as one of the page row at its stored position (rows_at) and goes on from
+    there by that row's detections; of a row's own and the so placed judgements the newest line of the journal is carried
+    (carried_by_position names the id it was given under), the report names the others. One that fits no page row or more
+    than one is not carried: reported with the row(s) and the numbers. And no real-type judgement (REAL_VERDICTS) is
+    dropped: the seed carry REFUSES, nothing written, when one reaches no new detection for any reason; an append, which
+    runs after the switch, reports and counts it (real_unmatched)."""
     newdets = table_detections(new) if isinstance(new, str) else list(new)
     match = _Matcher(newdets)
     raw = lines if lines is not None else open(journal).read().splitlines()
     J = read_journal(None, lines=raw)
     old_conf = _open_conflicts(journal, J)               # old page -> its unsettled merge-conflict record
+    J0, at, row_of, newest = J, {}, {}, {}
+    if old_catalogs is not None:
+        J, at, row_of, newest = _placed_judgements(raw, J, old_members, old_catalogs)
     touched_pages = set()
     if append:
         for ln in raw[since:]:
@@ -1112,6 +1220,7 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
                 sid = json.loads(ln).get('source_id')
                 if sid:
                     touched_pages.add(sid)
+        touched_pages |= {row_of[s0] for s0 in touched_pages if s0 in row_of}
         touched_pages |= set(old_conf)                   # re-derived each time (an identical record is not written twice)
     reach = {}                                           # old page -> {(name, id): shared detections}
     for s0 in sorted(set(J) | touched_pages | set(old_conf)):
@@ -1139,8 +1248,11 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
                  judge_note=human_note(J[s0].get('judge_note', '')))
         if queue_name:
             r['queue_name'] = queue_name
-        for k in ('src_ra', 'src_dec'):
+        for k in ('src_ra', 'src_dec', 'carried_by_position'):
             r.pop(k, None)
+        by = [newest[o] for o in sorted(olds) if newest.get(o, o) != o]
+        if by:
+            r['carried_by_position'] = ';'.join(by)
         return r
 
     def retract_record(name, iid, why):
@@ -1165,6 +1277,24 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
             with open(rp, newline='') as f:
                 done = {r['old_sources'] for r in csv.DictReader(f) if r['outcome'].startswith('old judgement')}
         unmatched = [s0 for s0 in sorted(touched_pages) if s0 in J and not reach[s0] and s0 not in done]
+    real_unmatched = [s0 for s0 in unmatched if J[s0].get('judge_confidence') in REAL_VERDICTS]
+
+    def why_unmatched(s0):
+        rows_, near = at.get(s0, ([], {}))
+        if s0 in old_members:
+            return 'old judgement reached no new detection', [{}]
+        if len(rows_) > 1:
+            return 'old judgement AMBIGUOUS: %d page rows at its stored position - not carried' % len(rows_), rows_
+        return 'old judgement reached no new detection' + (
+            ': no page row at its stored position' if near else ': no page row has its id, none lies near a stored position'
+            if s0 in at else ''), [near]
+    if real_unmatched and old_catalogs is not None and not append:
+        raise StageRefusal('%d real-type judgement(s) of %s would be dropped, nothing written - REFUSING: %s' % (
+            len(real_unmatched), journal, '; '.join('%s (%s): %s%s' % (
+                newest.get(s0, s0), J[s0]['judge_confidence'], why_unmatched(s0)[0], ''.join(
+                    ' [%s %s: %s arcmin, %s sigma, probability of one source %s]' % tuple(c[k] for k in (
+                        'position_row', 'position_band', 'sep_arcmin', 'offset_sigma', 'p_one_source'))
+                    for c in why_unmatched(s0)[1] if c)) for s0 in real_unmatched)))
     lost_conf = [s0 for s0 in sorted(old_conf) if not reach[s0]]
     have_conf = set()
     if append and os.path.exists(os.path.join(out_dir, MERGE_CONFLICTS)):
@@ -1221,7 +1351,8 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
         # detections, identity, detection count) are compared directly, so a record is written exactly when it was before.
         if now_rec is not None and _verdict(now_rec) == _verdict(r) and \
                 all(now_rec.get(k) == r.get(k) for k in ('carried_from_run', 'carried_from_source', 'shared_detections',
-                                                         'group_identity_id', 'new_source_detections')) and \
+                                                         'group_identity_id', 'new_source_detections',
+                                                         'carried_by_position')) and \
                 now_rec.get('judge_note', '') == r.get('judge_note', ''):
             cnt['unchanged'] += 1
             continue
@@ -1229,8 +1360,16 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
         rows.append(dict(base, outcome='carried', verdicts='/'.join(str(x) for x in _verdict(r))))
         cnt['carried'] += 1
     for s0 in unmatched:
-        rows.append(dict(new_source='', new_identity_id='', n_detections=0, old_sources=s0,
-                         outcome='old judgement reached no new detection', verdicts=J[s0].get('judge_confidence', '')))
+        outcome, cands = why_unmatched(s0)
+        for c in cands:
+            rows.append(dict(c, new_source='', new_identity_id='', n_detections=0, old_sources=s0, outcome=outcome,
+                             verdicts=J[s0].get('judge_confidence', '')))
+    by_position = [s0 for s0 in sorted(J0) if s0 in row_of and (not append or {s0, row_of[s0]} & touched_pages)]
+    for s0 in by_position:
+        rows.append(dict(at[s0][0][0], new_source='', new_identity_id='', n_detections=0, old_sources=s0,
+                         outcome='placed on page row %s by its position' % row_of[s0] + (
+                             '' if newest[row_of[s0]] == s0 else ', not carried: the row has a newer judgement'),
+                         verdicts=J0[s0].get('judge_confidence', '')))
     for s0 in lost_conf:
         rows.append(dict(new_source='', new_identity_id='', n_detections=0, old_sources=s0,
                          outcome='old merge conflict reached no new detection',
@@ -1247,7 +1386,8 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
             csv.DictWriter(f, fieldnames=list(CARRY_COLS)).writerows(rows)
     else:
         _write_csv(rp, CARRY_COLS, rows)
-    return dict(judged_old=len(J), carried=cnt['carried'], conflicts=cnt['conflicts'], unmatched=len(unmatched),
+    return dict(judged_old=len(J0), carried=cnt['carried'], conflicts=cnt['conflicts'], unmatched=len(unmatched),
+                real_unmatched=len(real_unmatched), placed_by_position=len(by_position),
                 new_identities_touched=len(targets), retracted=cnt['retracted'], unchanged=cnt['unchanged'],
                 judged_on_new_page=cnt['own'], lines=len(raw), between_lines=(len(raw) - since) if append else 0,
                 ambiguous_kept=len(conflicts), conflicts_carried=sum(1 for r in conflicts if r.get('carried_conflict_from')),

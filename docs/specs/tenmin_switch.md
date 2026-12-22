@@ -314,6 +314,16 @@ number of appended detections in the placed page runs equals the number the grou
 Open on 2026-12-22: no key for this step is entered. PR #265 brings `serve:sublst:replace`, with guards on each write. It
 allows `--set search_sublst.SIZE_RULE` under the key, which must go now that the config key has ended.
 
+Before this step: the branch rf/v2-deep-switch-keys is merged and part of the switch commit. Without it the serve step looks
+for the 10-minute catalogs where only the deep tier has them, and two of its content tests fail on every 10-minute version.
+Content test, read-only on the served version, with the switch commit's code (all three lines must begin with "(True"):
+
+    EXOPIPE3_SITE=/lustre/gh/main/exopipe_ops/exopipe3_site.py python3 -c "
+    from exopipe.phase3.lib.serve import tests as T
+    U = '/data07/gh/phase3/transients/Run_SLSTB'
+    for t in (T.manifest_current, T.folders_cover_catalogs, T.records_current):
+        print(t(U + '/page_index/manifest.json', run=U), t.__name__)"
+
     X3 serve --tier sublst --dry-run
     X3 serve --tier sublst
 
@@ -321,8 +331,46 @@ The dry run lists every served detection and source that the new cumulative woul
 removals gate runs again before the pointer moves. An entry of tenmin_items_20261222.csv approves one named detection for one
 named cause, so a listed detection lost for another cause refuses, and so does any detection outside the approvals.
 
-Content test: the gate prints 0 unapproved losses. An approval whose detection is still served is reported; the refactor
-chat gets that list. Then the stages test, verify and hub of the serve step.
+A served source is followed by its detections, not by its name. It is kept when every detection of it that the new catalog
+holds is on a source of the same page and band, and at least one is. It may have another name then: the report says so, and
+an approval of its old name is reported as unused. It is lost when all its detections are gone, or when one stays in the
+catalog but no source of that page and band holds it.
+
+A source of a multiples page that keeps one detection leaves that page by rule (the refactor chat, 2026-12-22: a multiples
+sample holds sources with two or more detections). The gate passes it only when all of these hold, and names each one with
+its lost detections, the one left, its row on the main page and its label:
+
+1. every detection it lost is approved for its own cause;
+2. exactly one of its detections is left in the new catalog. Two or more that are no longer joined are a loss made by the
+   grouping, and refuse under that name;
+3. the main page shows the one left: a source of the same Stokes parameter and band holds it in the survivors file the page is
+   built from, and the page's queue names that source. As a single detection it now meets tests that a multiple skips. If one
+   of them removes it, that is a new loss: the gate refuses and names the detection, the test and its values;
+4. if Gregg labeled the source real, probably-real or lean-real, the main page's row holds such a label. The gate reads the
+   journals of the main and the multiples pages (judgements_I, judgements_V and their _multi). It does not read the two
+   journals of the false-positive samples (judgements_fpsample_*).
+
+The new version groups its detections by the design-B rule, which the served version does not. Served sources whose
+detections meet the tests for singles under that rule disappear or keep fewer detections. No rule or approval covers them:
+the gate refuses each by name until Gregg has decided (asked on 2026-12-22).
+
+Gregg's labels are carried to the new rows when the build is placed, before the gate runs. A label is stored under the name the
+row had when he gave it. If the served page has no row of that name any more, the label is placed on the page row at its
+stored position: one band row of that page row has a probability of at least 0.97 of being the same source and lies within
+4 standard deviations, the grouping's own criterion. The record holds no position error, so the label takes that of the row it
+is compared with. The nearest page row always counts as a candidate. Of two labels of one row the later one is carried.
+carry_report.csv beside each journal gives for each such label the row, the separation, the percentile, the probability of
+one source and that of a chance coincidence. A label that fits no page row, or more than one, is listed there and not carried.
+
+The step refuses before anything is placed when a real, probably-real or lean-real label reaches no row of the new version or
+is ambiguous. To resolve it, Gregg labels the row it belongs to or withdraws the label on the served page; then run the step
+again. A label he gives between the carry and the gate makes condition 4 refuse: run the step again. One he gives between the
+gate and the switch is carried after the switch, where a real-type label that reaches no row is counted (`real_unmatched`) and
+reported, not refused.
+
+Content test: the gate prints 0 unapproved losses. `real_unmatched` is 0 for each journal in the swap unit's record
+(`journal_carry`) and in the switch unit's note on the journal lines. An approval whose detection is still served is reported;
+the refactor chat gets that list. Then the stages test, verify and hub of the serve step.
 
 ### Step 13. Restart the feeder
 

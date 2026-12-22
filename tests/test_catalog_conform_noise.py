@@ -115,8 +115,12 @@ with open(f'{U}/used.csv', 'w') as _o:
 # the rows near a pulsar, the group of 2+ with each row's position error, the verdicts applied after the loop)
 _TABLE_CUT = {_i: (_r.get('cut') == '1', _r.get('note') or '') for _i, _r in enumerate(raw) if _r.get('note')}
 _DAY = {(_r['stokes'], _r['lst'], _r['band'], _r['date']): (_r.get('day') or '') for _r in raw}
-_EXCL = set(filter(None, os.environ.get('STANDIN_EXCLUDED', '').split(';')))
-def _is_excl(lst, band, date): return f'{lst},{band},{date}' in _EXCL
+_EXCL = set(filter(None, os.environ.get('STANDIN_EXCLUDED', '').split(';')))   # 'LST,band,YYYY-MM-DD', by night as the real list
+def snapshot_exclusion_test(): return lambda lst, band, date: f'{lst},{band},{date}' in _EXCL
+if os.environ.get('P3_CADENCE', 'deep') == '10min':
+    _is_excl = snapshot_exclusion_test()
+else:
+    _is_excl = lambda l, b, d: f'{l},{b},{d}' in _EXCL
 _G = types.SimpleNamespace(target_beam=lambda lst, band, date, stokes: 0.5)
 _PSR_POS = {'J0001+01': (10.0, 20.0), 'J0002+02': (10.3, 20.0), 'J0003+03': (50.0, -5.0)}
 _TIE = {_r['cand_id']: float(_r['sys']) for _r in csv.DictReader(open(f'{U}/tie.csv'))} if os.path.exists(f'{U}/tie.csv') else {}
@@ -154,6 +158,9 @@ for i, _vs in _PSR_VERDICTS.items():
 with open(f'{U}/psr.csv', 'w') as _o:
     _o.write(''.join(_x + '\\n' for _x in sorted(_out)) + f'rows {len(raw)}\\n')
 print(f'conform: stand-in pulsars {len(_psr_rows)}', flush=True)
+with open(f'{U}/removed.csv', 'w') as _o:                                     # the row loop's exclusion step
+    for r in raw:
+        if _is_excl(r['lst'], r['band'], r['date']): _o.write(f"{r['lst']} {r['band']} {r['date']}\\n")
 print('conform: stand-in done', flush=True)
 '''
 
@@ -761,7 +768,7 @@ def test_rebuild(m):
 
 
 def test_evidence():
-    """The pulsar step's rows of other nights (patches P2 - P5)."""
+    """The pulsar step's rows of other nights (patches P2 - P5), and the exclusion test by night (P7)."""
     d0, m = rundir('ev_plain', EROWS)
     rc0, out0 = child(m, d0)
     all_v, all_n = psr(d0)
@@ -800,10 +807,26 @@ def test_evidence():
     check('evidence: frozen - the done line counts the recorded rows read, joined, and the pulsar only other nights name',
           '6 recorded detection(s) of other nights' in out and '4 joined a group' in out and 'in 2 pulsar look-up(s)' in out
           and '1 pulsar(s) named only by other nights' in out, out[-500:])
-    rc, out = child(m, df, 'frozen', rec, acc, extra={'STANDIN_EXCLUDED': '01h,41MHz,2025-01-05T00'})
+    rc, out = child(m, df, 'frozen', rec, acc, extra={'STANDIN_EXCLUDED': '01h,41MHz,2025-01-05'})
     fv, fn = psr(df) if rc == 0 else ({}, '')
     check('evidence: frozen - a cell excluded since the record leaves the groups (exclusion is tested live): groups of 4',
           rc == 0 and [v.split(',')[:2] for v in fv.get('n1', '').split(';')] == [['J0001+01', '4'], ['J0002+02', '4']], f'{fv} {out[-300:]}')
+    # P7: the list is by night, the rows' dates are windows
+    dx, _ = rundir('ev_excluded', EROWS)
+    exc = {'STANDIN_EXCLUDED': '01h,41MHz,2025-01-02;01h,55MHz,2025-01-01'}
+    gone = lambda d: open(os.path.join(d, 'removed.csv')).read().split('\n')[:-1]          # noqa: E731
+    for mode, r_ in ((None, None), ('passthrough', None), ('record', os.path.join(dx, CN.FILE))):
+        rc, out = child(m, dx, mode, r_, extra=exc)
+        got, v = gone(dx) if rc == 0 else None, psr(dx)[0] if rc == 0 else {}
+        want = [] if mode is None else ['01h 41MHz 2025-01-02T00', '01h 41MHz 2025-01-02T00']   # a2 and far
+        check(f'exclusion by night: {mode or "unpatched"} - ' + ('the module matches no window date (the defect)' if mode is None
+              else 'the two rows of the excluded night are removed, no other; the night leaves the pulsar groups (4, not 5)'),
+              rc == 0 and got == want and [x.split(',')[1] for x in v.get('n1', '').split(';')] == [('5' if mode is None else '4')] * 2,
+              f'{rc} {got} {v.get("n1")} {out[-300:]}')
+    dd, _ = rundir('ev_bad_date', EROWS + [erow('bad', '2025-01-02T7', 100.0, 0.0, 9)])
+    rc, out = child(m, dd, 'passthrough', extra=exc)
+    check('exclusion by night: a row whose date is neither a night nor a window refuses, naming it', rc == 2
+          and "the date '2025-01-02T7'" in out and 'REFUSING' in out, out[-300:])
     # refusals
     two = night + [erow('n2', NIGHT + 'T01', 50.0, -5.01, 9, 'PSR J0003+03', '1')]
     d3, _ = rundir('ev_night_untied', two)
@@ -864,11 +887,11 @@ def test_patch():
         return False
     line = CN.PATCHES[0][1]
     names = ['P1-table-noise', 'P2-pulsar-loop', 'P3-pulsar-near', 'P4-pulsar-error', 'P5-pulsar-release',
-             'P6-table-elev-key']
-    check('patch: applies to the stand-in (six patches, the hook\'s calls in place of the lines)',
+             'P6-table-elev-key', 'P7-exclusion-by-night']
+    check('patch: applies to the stand-in (seven patches, the hook\'s calls in place of the lines)',
           CN.patch(STANDIN)[1] == names and '__CONFORM_NOISE__.medians(_RMS, np)' in CN.patch(STANDIN)[0]
           and line not in CN.patch(STANDIN)[0] and all(CN.patch(STANDIN)[0].count(f'__CONFORM_NOISE__.{h}(') == 1
-                                                         for h in ('evidence', 'pulsars', 'near', 'sig', 'release', 'removals')))
+                                                         for h in ('evidence', 'pulsars', 'near', 'sig', 'release', 'removals', 'by_night')))
     for nm, old, _new in CN.PATCHES[1:]:
         check(f'patch: a module without the {nm} text refuses', refuses(STANDIN.replace(old, old.replace(old.strip()[:6], old.strip()[:6].upper(), 1)),
                                                                       f'{nm}: its text occurs 0 times'))
@@ -876,6 +899,10 @@ def test_patch():
           refuses(STANDIN + '_sig_row(raw[0])\n', "census '_sig_row('"))
     check('patch: a second reader of the pulsars the notes name refuses (census)',
           refuses(STANDIN + 'print(len(_psr_rows))\n', "census '_psr_rows'"))
+    check('patch: a third use of the exclusion test, a second reader of it or a third definition refuses (census)',
+          refuses(STANDIN + "print(_is_excl('01h', '41MHz', '2025-01-01'))\n", "census '_is_excl('")
+          and refuses(STANDIN + 'x = snapshot_exclusion_test\n', "census 'snapshot_exclusion_test'")
+          and refuses(STANDIN + '_is_excl = None\n', "census '_is_excl = '"))
     check('patch: a module without the line refuses', refuses(STANDIN.replace(line, '_RMS = {}\n'), 'occurs 0 times'))
     check('patch: a module with the line twice refuses', refuses(STANDIN.replace(line, line + line), 'occurs 2 times'))
     check('patch: another use of the name refuses (census)', refuses(STANDIN + 'print(len(_RMS))\n', "census '_RMS'"))

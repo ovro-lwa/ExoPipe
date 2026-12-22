@@ -775,6 +775,10 @@ def test_grouping_design_b_in_the_chain():
         assert lk in json.dumps(lr.get('inputs') or lr), 'the localization does not read the link'
         tl = [ln for ln in open(f'{U}/TRANSIENT_LIST_{LABEL}_latest.csv').read().splitlines() if not ln.startswith('#')]
         assert tl and tl[0].endswith('stokes_link_id,stokes_link_name,stokes_link_ambiguous,stokes_linked_names'), tl[:1]
+        # the one multiples rule: no list row of a fork tier, so no link to the pages that serve retires (8772 / 8773)
+        got = rows_after_header(f'{U}/TRANSIENT_LIST_{LABEL}_latest.csv')
+        assert got and {x['tier'] for x in got} <= {'V_wb', 'V_sb', 'I_wb', 'I_sb'} and not any(
+            f':{p}/' in x['page'] for x in got for p in (8772, 8773)), {(x['tier'], x['page']) for x in got}
         # a second pass over the same detections: every identity and multiples ID carried, no ID event
         ids0 = {S: {x['cand_id']: (x['identity_id'], x['multiples_id']) for x in rows(f'{U}/grouping_{S}/detections.csv')}
                 for S in ('V', 'I')}
@@ -1688,12 +1692,26 @@ def test_content_tests_catch_defects():
 
     def ok(cls, p, **ctx):
         return all(r['passed'] for r in validate.run(cls, p, **ctx))
-    # transient list: header counts must equal the rows
+    # transient list: header counts must equal the rows; under the one multiples rule (no fork runs, and serve retires the
+    # pages 8772 / 8773) a row of a fork tier fails, while the same list passes under the production rule
+    from exopipe.phase3.config import CFG
     tl = f'{d}/TRANSIENT_LIST_X_20300101T0000.csv'
+    rule = CFG.catalog_grouping.MULTIPLES_RULE
     body = ('source_id,stokes,tier,best_snr,identity_id,page\n'
             'J1,V,V_wb,9.0,,http://localhost:8766/source/J1\nJ2,I,I_fsb,8.0,J9,http://localhost:8773/source/J9\n')
     open(tl, 'w').write('# Rows per tier (one row per tier, Stokes and source): V_wb 1, I_fsb 1; Stokes V 1, Stokes I 1.\n' + body)
-    assert ok('transient_list', tl)
+    try:
+        CFG.catalog_grouping.MULTIPLES_RULE = 'production'
+        assert ok('transient_list', tl)
+        CFG.catalog_grouping.MULTIPLES_RULE = 'one-rule'
+        res = validate.run('transient_list', tl)
+        assert not all(r['passed'] for r in res) and '1 rows of the multiples fork' in json.dumps(res) and 'J2' in json.dumps(res), res
+        one = f'{d}/TRANSIENT_LIST_Y_20300101T0000.csv'
+        open(one, 'w').write('# Rows per tier (one row per tier, Stokes and source): V_wb 1, I_sb 1; Stokes V 1, Stokes I 1.\n'
+                             + body.replace('I_fsb', 'I_sb').replace(':8773', ':8768'))
+        assert ok('transient_list', one)
+    finally:
+        CFG.catalog_grouping.MULTIPLES_RULE = rule
     open(tl, 'w').write('# Rows per tier (one row per tier, Stokes and source): V_wb 2, I_fsb 1; Stokes V 2, Stokes I 1.\n' + body)
     assert not ok('transient_list', tl)
     # localization offsets: one cand_id twice in one identity (M12)

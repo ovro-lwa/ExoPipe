@@ -66,16 +66,27 @@ SERVED cand_id or source key, as the deep gate's. An entry under a ruling of cat
 ({ruling: rule}) approves a loss only when that rule made it (reason_failures): a row, when its reason is the rule; a source,
 when it lost a served member, keeps none in the catalog and the rule is the reason of at least one member it lost (every
 lost member is a lost row, approved itself - under a checked ruling, by its own rule); a queue entry, when its source is
-lost. A ruling that approves named detections, each for its own cause (the map's value served_removals.PER_ENTRY), takes the
-cause from the entry itself (its fourth value; one of CAUSES: a rule, for 'measurement' with the veto), checked the same way.
-The deep tier's entries are not judged here, nor these by the deep gate (served_removals.causes): one ruling can approve
-removals of both tiers.
+lost. (A source whose remaining detections other sources of its catalog and band hold is not lost: served_removals.compare.
+One whose remaining detection no source holds is.) A ruling that approves named detections, each for its own cause (the
+map's value served_removals.PER_ENTRY), takes the cause from the entry itself (its fourth value; one of CAUSES: a rule, for
+'measurement' with the veto), checked the same way. The deep tier's entries are not judged here, nor these by the deep gate
+(served_removals.causes): one ruling can approve removals of both tiers.
+
+A MULTIPLES SOURCE LEFT WITH ONE DETECTION IS APPROVED BY RULE (one_left_by_rule; the refactor chat 2026-12-22: "a multiples
+sample holds sources with two or more detections, so a source with one left does not belong in it, and no detection goes
+beyond those Gregg approved"): a lost source of V_multi / I_multi, and its queue entry, when every detection it lost is
+approved for its own cause, exactly one is left, the version's MAIN page shows that one (its survivors file and its queue),
+and a page row with one of Gregg's real-type labels (REAL_VERDICTS) still holds such a label. A remaining detection that a
+test for singles took off the main page is a new loss: refused, with the test and its values from the builder's records
+(SinglesTests). Two or more detections left are a grouping loss, refused under that name. The report and the switch's
+record name every such source and count them per Stokes and per LST (describe_one_left).
 
 REFUSES (served_removals.Refusal, before the seal; U unchanged): an incomplete served version (served_state); a band with no
 match radius; an ambiguous match; a row, source or queue entry no longer served without an approval; an approval that names
 nothing served (stale); an approval under a reason-checked ruling whose loss another rule (or none) made; an entry of a
-PER_ENTRY ruling without a cause of CAUSES, or a cause under another ruling (causes); an approvals file changed without its
-pin; a reason record unreadable or lacking its columns.
+PER_ENTRY ruling without a cause of CAUSES, or a cause under another ruling (causes); an entry whose ruling
+APPROVALS_REASON_CHECKED_TENMIN does not name (a mistyped ruling ID); an approvals file changed without its pin; a reason
+record unreadable or lacking its columns.
 """
 import collections
 import csv
@@ -87,6 +98,7 @@ import re
 
 from exopipe.phase3.core import astrometry as AST
 from exopipe.phase3.core.record import Refusal
+from exopipe.phase3.lib.catalog.grouping_stage import REAL_VERDICTS
 from exopipe.phase3.lib.catalog.wraps import omission_keep as OK
 from exopipe.phase3.lib.serve import served_removals as SR
 
@@ -729,12 +741,13 @@ def reason_failures(result, approved, new, why, want):
 
 def reason_checked(cc=None):
     """catalog_conform.APPROVALS_REASON_CHECKED_TENMIN: {ruling ID: the one cause (of CAUSES) its 10-minute entries approve
-    removals by, or served_removals.PER_ENTRY: each entry's own cause}; Refusal for another value."""
+    removals by, served_removals.PER_ENTRY: each entry's own cause, or None (no cause checked)}; Refusal for another
+    value. Every ruling a 10-minute entry cites must be named (served_removals.causes)."""
     if cc is None:
         from exopipe.phase3.config import CFG
         cc = CFG.catalog_conform
     out = dict(getattr(cc, 'APPROVALS_REASON_CHECKED_TENMIN', {}) or {})
-    bad = {k: v for k, v in out.items() if v not in CAUSES + (SR.PER_ENTRY,)}
+    bad = {k: v for k, v in out.items() if v not in CAUSES + (SR.PER_ENTRY, None)}
     if bad:
         raise Refusal(f'catalog_conform.APPROVALS_REASON_CHECKED_TENMIN: rule(s) {bad} not among {CAUSES + (SR.PER_ENTRY,)}')
     return out
@@ -881,6 +894,139 @@ def describe_omission(om, rule):
     return out
 
 
+# ---- a multiples source left with one detection: the rule's approvals ---------------------------------------------------
+ONE_LEFT = 'BY RULE: a multiples source left with one detection, which the main page shows (the refactor chat 2026-12-22)'
+
+
+class SinglesTests:
+    """Why the builder left a detection of the version ``run`` off its main pages: grouping_stage.builder_outcomes of the
+    version's own builder records, read once per Stokes, with the test's values."""
+
+    def __init__(self, run):
+        self.run, self.got = run, {}
+
+    def why(self, S, cand):
+        """'<test> (<its values>)' for the cand_id of the version, or that no record names a test."""
+        from exopipe.phase3.lib.catalog import grouping_stage as GS
+        dirs, selected = ([os.path.join(self.run, name.format(S, t)) for t in ('sb', 'wb')]
+                          for name in ('source_catalogs_{}_{}', 'selected_{}_{}.csv'))
+        if S not in self.got:
+            try:
+                self.got[S] = GS.builder_outcomes(dirs, selected)
+            except (OSError, KeyError, ValueError) as e:
+                self.got[S] = f'{type(e).__name__}: {e}'
+        if isinstance(self.got[S], str):
+            return f'no record of a test for singles ({self.got[S]})'
+        what, key, _promotion = self.got[S].get(cand, ('unaccounted', None, ''))
+        band = key[1] if key else cand.split('_')[3]
+        if what == 'sigma-stack singleton':
+            r = self._record(dirs, f'{band}_sigma_stack_singleton_removed.csv', cand_id=cand)
+            return f'{what} (S/N {r.get("snr")}, limit {r.get("thr")} = 7 x the local noise ratio {r.get("sstack")})'
+        if what.startswith('7-8 sigma'):
+            r = self._record(dirs, f'{band}_sources_removed_gate78.csv', source_id=key[0], band=band)
+            return f'{what}: {r.get("gate_7_8")} (best S/N {r.get("best_snr")})'
+        if what.startswith('source below'):
+            r = self._record(dirs, f'{band}_sources_master.csv', source_id=key[0], band=band)
+            return f'{what} (best S/N {r.get("best_snr")})'
+        return f'no record of a test for singles (builder outcome: {what})'
+
+    @staticmethod
+    def _record(dirs, name, **want):
+        for p in (os.path.join(d, name) for d in dirs):
+            for r in SR._rows(p, tuple(want)) if os.path.isfile(p) else ():
+                if all(r[k] == v for k, v in want.items()):
+                    return r
+        return {}
+
+
+def one_left_by_rule(result, approved, want, by_rule, why, served, new, run, cand_of):
+    """The rule's approvals of the lost MULTIPLES sources: ({source key: ONE_LEFT} (its queue entry has the same key),
+    {'passed': [record], 'refused': [record]}), a record for every lost multiples source without another approval that
+    keeps a detection in the new catalog. It passes when (1) it lost a detection, and each one it lost is approved for its
+    own cause (``want``: causes, checked against ``why``; or the deep-omission rule, ``by_rule``); (2) exactly one is left;
+    (3) a source of the same Stokes and band holds that one on the new version's main page: its survivors file and its
+    queue; (4) two or more left are a GROUPING LOSS, refused under that name; (5) a page row with one of Gregg's labels
+    REAL_VERDICTS (the journals of the main and the multiples page, by the row's id) goes on as a main-page row that holds
+    such a label. ``served``/``new``: read_state (``new`` translated); ``cand_of``: {served cand_id: the version's own}."""
+    in_new, queue = new['rows'].get('master_catalog.csv', set()), {cat: name for name, cat in LAYOUT.queues}
+    tests, journals, passed, refused = SinglesTests(run), {}, [], []
+
+    def rows_of(state):
+        """{(catalog, band, cand_id): {(source_id, page row id)}} of the state's sources."""
+        out = collections.defaultdict(set)
+        for (cat, band, sid), s in state['sources'].items():
+            for m in s['members']:
+                out[(cat, band, m)].add((sid, s['identity'] or sid))
+        return out
+
+    def label(root, page, row):
+        from exopipe.phase3.lib.catalog import grouping_stage as GS
+        if (root, page) not in journals:
+            journals[(root, page)] = GS._latest_state(os.path.join(root, f'judgements_{page}', 'judgements.jsonl'))
+        return (journals[(root, page)].get(row) or {}).get('judge_confidence', '')
+    was, now = rows_of(served), rows_of(new)
+    for s in result['sources']:
+        cat, band, members = s['catalog'], s['band'], s['members']
+        left = [m for m in members if m in in_new]
+        if not cat.endswith('_multi') or s['key'] in approved or s['key'] in by_rule or not left:
+            continue
+        S, gone, bad = cat[:-len('_multi')], [m for m in members if m not in in_new], []
+        if len(left) > 1:
+            bad.append(f'GROUPING LOSS: {len(left)} of its detections are still in the catalog ({", ".join(left)}) and the '
+                       f'multiples page no longer shows {", ".join(s["unshown"])}')
+        if not gone:
+            bad.append('it lost no detection')
+        for m in gone:
+            r = why.get(m, ('none', ''))
+            if m not in by_rule and not (m in approved and m in want and _made_by(r, want[m])):
+                bad.append(f'its lost detection {m} is not approved for its own cause ({r[0]} - {r[1]})')
+        at = sorted(now[(S, band, left[0])]) if len(left) == 1 else []
+        pages = [p for sid, _row in at for p in new['queues'].get(queue[S], {}).get((sid, band), ())]
+        if len(left) == 1 and not at:
+            c = cand_of.get(left[0], left[0])
+            bad.append(f'the main page does not show its detection {left[0]}' + (f' (new {c})' if c != left[0] else '')
+                       + f': {tests.why(S, c)}')
+        elif at and not pages:
+            bad.append(f'the main page\'s queue {queue[S]} does not name its source {at[0][0]} of {band}')
+        rows = {s['identity'] or s['source_id']}.union(*({r for _sid, r in was[(S, band, m)]} for m in members))
+        labels = sorted({(row, v) for row in rows for page in (S, cat) for v in [label(served['run'], page, row)] if v})
+        real = [f'{v} on {row}' for row, v in labels if v in REAL_VERDICTS]
+        if real and at:
+            v = label(run, S, at[0][1])
+            if v not in REAL_VERDICTS:
+                bad.append(f'Gregg\'s label ({", ".join(real)}) is not on the new page row {at[0][1]}, which holds '
+                           + (v or 'no label') + ('' if journals[(run, S)] else ' (the version has no label journal yet: '
+                                                                                'the swap carries the labels into it)'))
+        (refused if bad else passed).append({
+            'key': s['key'], 'stokes': S, 'lst': '+'.join(sorted({m.split('_')[1] for m in left})), 'before': len(members),
+            'lost': [f'{m} ({why.get(m, ("none", ""))[0]}; {approved.get(m) or by_rule.get(m) or "NOT APPROVED"})'
+                     for m in gone], 'left': left, 'row': at[0][1] if at else '', 'pages': pages,
+            'label': ', '.join(f'{v} on {row}' for row, v in labels), 'real': bool(real), 'why': bad})
+    return {r['key']: ONE_LEFT for r in passed}, {'passed': passed, 'refused': refused}
+
+
+def one_left_counts(records):
+    """{'<LST> <Stokes>': how many of the ``records`` (one_left_by_rule)}, sorted."""
+    return dict(sorted(collections.Counter(f'{r["lst"]} {r["stokes"]}' for r in records).items()))
+
+
+def describe_one_left(rule):
+    """Report lines of one_left_by_rule: the sources it approves (count per Stokes and per LST; one with a real-type label
+    first), each with its detections, the lost ones' cause and ruling, the one left, its main-page row and label; then
+    those it refuses, with the reasons."""
+    out = []
+    for what, rs in (('approved by rule', rule['passed']), ('NOT approved by that rule', rule['refused'])):
+        n = collections.Counter(r['stokes'] for r in rs)
+        out.append(f'multiples sources left with one detection, {what} ({ONE_LEFT}): {len(rs)} - Stokes I {n["I"]}, V '
+                   f'{n["V"]}' + ''.join(f', {k} {v}' for k, v in one_left_counts(rs).items()))
+        for r in sorted(rs, key=lambda r: (not r['real'], r['key'])):
+            out.append(f'  {r["key"]}: {r["before"]} detections before; lost {", ".join(r["lost"]) or "none"}; left '
+                       f'{", ".join(r["left"])}; main-page row {r["row"] or "none"}'
+                       + (f' ({", ".join(r["pages"])})' if r['pages'] else '') + f'; label {r["label"] or "none"}'
+                       + (f' - REFUSED: {"; ".join(r["why"])}' if r['why'] else ''))
+    return out
+
+
 def assess(U, served_run, run, entries, label=LABEL, checked=None, radius=None, evidence=None):
     """The comparison of the version ``run`` with what U serves (``served_run``: its served version, or the legacy directory
     the first switch adopts): None when U does not exist; else {'result' (served_removals.assess on the translated state),
@@ -900,11 +1046,13 @@ def assess(U, served_run, run, entries, label=LABEL, checked=None, radius=None, 
     why = removal_reasons(res['rows'], srows, run, rad, ev, dropped=dropped, served_run=st['run'], pixels=px)
     om = BuildOmission(run)
     by_rule, rule = omission_by_rule(res, why, dropped, om, new['rows'].get('master_catalog.csv', set()), srows)
-    every = dict(by_rule, **approved)               # an entry of the lists keeps its own ruling
-    lines = describe_omission(om, rule) + SR.report(res, every, SR.approvals_elsewhere(entries, label), layout=LAYOUT)
+    singles, one = one_left_by_rule(res, approved, want, by_rule, why, st, new, run, {s: n for n, s in m['map'].items()})
+    every = dict(by_rule, **dict(singles, **approved))      # an entry of the lists keeps its own ruling
+    lines = describe_omission(om, rule) + describe_one_left(one)
+    lines += SR.report(res, every, SR.approvals_elsewhere(entries, label), layout=LAYOUT)
     lines += describe_match(m) + describe_reasons(res, why, every)
-    return {'result': res, 'approved': every, 'listed': approved, 'by_rule': rule, 'omission': om.ref(), 'lines': lines,
-            'reasons': why, 'match': m, 'failures': reason_failures(res, approved, new, why, want),
+    return {'result': res, 'approved': every, 'listed': approved, 'by_rule': rule, 'one_left': one, 'omission': om.ref(),
+            'lines': lines, 'reasons': why, 'match': m, 'failures': reason_failures(res, approved, new, why, want),
             'served_run': st['run']}
 
 
@@ -965,15 +1113,17 @@ def gate(U, served_run, entries, label=LABEL, checked=None, radius=None, evidenc
         check.lines = lines
         check.omission = dict(record=a['omission'], rows=len(a['by_rule']['rows']), sources=len(a['by_rule']['sources']),
                               per_lst_band_stokes={' '.join(k): v for k, v in sorted(a['by_rule']['cells'].items())})
+        one = a['one_left']['passed']
+        check.one_left = dict(rule=ONE_LEFT, sources=[r['key'] for r in one], per_lst_stokes=one_left_counts(one))
         return True, (f'against {a["served_run"]}: {res["n_rows"]["master_catalog.csv"]} catalog rows, '
                       f'{res["n_sources"]} sources and {res["n_queued"]} queue entries served; {len(res["rows"])} rows, '
                       f'{len(res["sources"])} sources and {len(res["queues"])} queue entries no longer served, each '
                       f'approved ({len(a["by_rule"]["rows"])} rows and {len(a["by_rule"]["sources"])} sources by the '
-                      f'deep-omission rule); {len(a["match"]["renamed"])} rows renamed or moved (matched); '
-                      f'{res["kept"]} sources '
-                      f'kept ({res["renamed"]} renamed), {len(res["unused"])} unused approvals; added '
-                      f'{res["added_rows"]} rows, {res["added_sources"]} sources')
-    check.lines, check.omission = [], {}
+                      f'deep-omission rule); {len(one)} multiples sources left with one detection, by rule; '
+                      f'{len(a["match"]["renamed"])} rows renamed or moved (matched); {res["kept"]} sources kept '
+                      f'({res["renamed"]} renamed), {len(res["unused"])} unused approvals; added {res["added_rows"]} rows, '
+                      f'{res["added_sources"]} sources')
+    check.lines, check.omission, check.one_left = [], {}, {}
     return check
 
 

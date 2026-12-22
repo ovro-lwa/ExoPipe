@@ -228,7 +228,8 @@ def _merge_key(r):
 @content_test('merged_record')
 def merge_gate_record(path, backing_keys=None, **ctx):
     """The merge gate's record (ops/p3s3_merge.py:98-160): > 0 accepted rows; no duplicate (cell, Stokes, date, position)
-    key; every refused row has a reason; no accepted row on an epoch data_decisions excludes now; accepted + refused =
+    key; every refused row has a reason; no accepted row on an epoch data_decisions excludes now (10-minute tier: such rows
+    are counted by LST, band and night, and pass - the conformance removes them; excluded_since.policy); accepted + refused =
     the rows of the attempts read (when the harvest manifest is known); for a seeded sample of (cell, Stokes, date) keys
     every accepted row has a final ledger row within the backing cap and the accepted rows do not outnumber the finals
     (one-to-one), re-run from the ledger; v_deep_images.csv has no exact-duplicate row."""
@@ -252,10 +253,14 @@ def merge_gate_record(path, backing_keys=None, **ctx):
             msgs.append(f'{len(nr)} refused rows without a refusal_reason')
     else:
         msgs.append('master_catalog_refused.csv not found')
-    ex = _excl(ctx.get('tier'))
-    bad = [r['cand_id'] for r in acc if ex.is_excluded(r['lst'], r['band'], r['date'])]
+    ex, since = _excl(ctx.get('tier')), ''
+    bad = [r for r in acc if ex.is_excluded(r['lst'], r['band'], r['date'])]
     if bad:
-        msgs.append(f'{len(bad)} accepted rows on epochs data_decisions excludes now, e.g. {bad[:3]}')
+        from exopipe.phase3.lib.catalog import excluded_since as ES
+        if ES.policy(ctx.get('tier')) == ES.DROP:
+            since = '; ' + ES.text(ES.rows_by_night(bad, ex)) + ' (the conformance removes them)'
+        else:
+            msgs.append(f"{len(bad)} accepted rows on epochs data_decisions excludes now, e.g. {[r['cand_id'] for r in bad[:3]]}")
     info = _stage_info(path)
     man = ctx.get('manifest') or info.get('harvest_manifest')
     n_in = None
@@ -312,7 +317,7 @@ def merge_gate_record(path, backing_keys=None, **ctx):
             checked += 1
     return _fail(msgs, len(acc), f'{len(acc)} accepted, {len(refused)} refused'
                                  + (f', {n_in} rows in' if n_in is not None else '')
-                                 + f'; backing re-run on {checked} keys')
+                                 + f'; backing re-run on {checked} keys' + since)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1026,7 +1031,9 @@ def transient_list_rows(path, **ctx):
     """ops/p3s2_transient_list.py:26-101 (M15, ops 0c1580c) on content: the header's per-tier counts equal the rows; one row
     per (tier, Stokes, source_id) over the eight tier catalogues only; V rows before I rows, each by |best_snr|
     descending; every page link uses its tier's port and identity_id else source_id; the _latest symlink beside it
-    resolves to the newest list."""
+    resolves to the newest list. Under the one multiples rule a row of a multiples fork tier is refused: no fork runs, and its
+    link names a page the deep publish retires (lib/serve/retired.py)."""
+    from exopipe.phase3.lib.serve import retired
     cfg = _cfg()
     with open(path, newline='') as f:
         text = f.read().splitlines()
@@ -1063,6 +1070,10 @@ def transient_list_rows(path, **ctx):
                f"{(r.get('identity_id') or '').strip() or r['source_id']}"
         if r.get('page') != want:
             msgs.append(f"{r['source_id']}: page {r.get('page')} != {want}")
+    fork = [r['source_id'] for r in rows if '_f' in r['tier']] if retired.applies() else []
+    if fork:
+        msgs.append(f'{len(fork)} rows of the multiples fork, which the one multiples rule does not run: their links name the '
+                    f'retired pages p8772 / p8773, e.g. {fork[0]}')
     if not cnt:
         msgs.append('no per-tier count line in the header')
     elif cnt != got:
