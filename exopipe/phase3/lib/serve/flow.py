@@ -14,7 +14,7 @@ import sys
 
 from exopipe.phase3.core import record as recmod
 from exopipe.phase3.core.record import Refusal
-from exopipe.phase3.lib.serve import common, exclusion_gate, hub, servers
+from exopipe.phase3.lib.serve import common, exclusion_gate, hub, retired, servers
 
 
 def _S():
@@ -303,7 +303,8 @@ def start_stage(run, plan, state, root=None, utc=None):
             items.append((pg, U, register.page_entry(plan, pg, utc, root), exp, inputs))
         return items, refused
     state['served'].update(register_pages(run, plan, prepare, f'{plan.tier}_{plan.run_name}_register',
-                                          page_index=plan.tier in PAGE_INDEX_TIERS))
+                                          page_index=plan.tier in PAGE_INDEX_TIERS,
+                                          retired_sources=state.get('retired_sources')))
 
 
 class InstalledNotRegistered(RuntimeError):
@@ -324,7 +325,8 @@ def _unit_error(run, name, reason, **meta):
         pass
 
 
-def register_pages(run, plan, prepare, unit_name, stage='start', inc_log=True, page_index=False, install=None, holds='lift'):
+def register_pages(run, plan, prepare, unit_name, stage='start', inc_log=True, page_index=False, install=None, holds='lift',
+                   retired_sources=None):
     """THE ONE REGISTRATION of a serve (lib/serve/register.py) and each registered page's build.
     Unit ``unit_name`` (class page_registration): the two-port server first (register.check_server, G16 / G13: it answers,
     reports the build state, reads this registry, runs with the configured publish-hold option) - before ``prepare(u)`` ->
@@ -349,7 +351,9 @@ def register_pages(run, plan, prepare, unit_name, stage='start', inc_log=True, p
     each swap; a page it drops is taken out of the registration (register.prepare again). On ANY failure from prepare(u) on,
     install.failed(u, exc) puts every staged run back and returns {page key: reason} of the pages installed and not
     registered: they and this unit end InstalledNotRegistered (status error, never refused); install.registered(u, keys) after
-    the write; install.pending(page) names a page an earlier serve installed and did not register (when nothing was prepared)."""
+    the write; install.pending(page) names a page an earlier serve installed and did not register (when nothing was prepared).
+    ``retired_sources`` (retired.placements): where each source of the pages the plan retires (Plan.retired) is now, for their
+    old links. A page is retired only in a registration that registers its main page (retired.retiring)."""
     from exopipe.phase3.lib.serve import register
     if holds not in ('lift', 'refuse'):
         raise ValueError(f'register_pages holds={holds!r}: lift or refuse')
@@ -368,8 +372,11 @@ def register_pages(run, plan, prepare, unit_name, stage='start', inc_log=True, p
                     for r in dict.fromkeys(it[1] for it in items):
                         build_page_index(u, r, publisher=True)
                 with register.registry_lock(d):             # from the registry's read to its write: no other writer between
-                    entries = [it[2] for it in items]
-                    prep = register.prepare(entries, d)
+                    def prepared(items):
+                        # the pages this serve retires (deep: lib/serve/retired.py) leave the registry in the same change
+                        gone = retired.retiring(plan, [it[0].key for it in items], retired_sources)
+                        return register.prepare([it[2] for it in items], d, **({'retire': gone} if gone else {}))
+                    entries, prep = [it[2] for it in items], prepared(items)
                     st = register.check_server(ports, d)    # again, right before the write: and what it has built now
                     got['inspection'] = register.built_inspection(st)
                     if holds == 'refuse':
@@ -385,7 +392,7 @@ def register_pages(run, plan, prepare, unit_name, stage='start', inc_log=True, p
                         if not items:
                             raise recmod.NoInput('no page left to register after the install - nothing registered')
                         if [it[2] for it in items] != entries:
-                            prep = register.prepare([it[2] for it in items], d)
+                            prep = prepared(items)
                     holds_ = []
                     for r in dict.fromkeys(it[1] for it in items):
                         lifted = register.lift_hold(r) if holds == 'lift' else None
@@ -408,6 +415,9 @@ def register_pages(run, plan, prepare, unit_name, stage='start', inc_log=True, p
             u.add_output(res['record'], 'page_registration')
             u.note(f'ONE registration of {len(items)} page(s) in {res["registry"]}: '
                    f'{", ".join(e["id"] for e in res["entries"])} (registry state {res["previous_state"]} -> {res["state"]})')
+            if res.get('retired'):
+                u.note(f'retired in the same change: {", ".join(e["id"] for e in res["retired"])} (their former entries: this '
+                       f'registration\'s record and {register.retired_file(d)})')
     except InstalledNotRegistered:
         pass                                            # recorded: the unit ended error with it
     why = None if u.status == 'done' else f'not registered: {u.name} ended {u.status} ({(u.reason or "")[:300]})'
