@@ -11,6 +11,7 @@ among them.
 Run: python tests/test_ruled_config.py
 """
 import csv
+import json
 import os
 import re
 import sys
@@ -57,6 +58,18 @@ PINNED = {
     "diffractive_scale.JACKKNIFE_WIDENING_RDIFF_60MHZ": 1.13,
     "diffractive_scale.JACKKNIFE_WIDENING_RDIFF_150MHZ": 1.13,
     "diffractive_scale.WINDOW_HOURS": 6,
+    # Gregg's approval of 2026-12-22 (plan/designs/PEEL_QA_IN_V2_DESIGN_20261217.md 3.1, 3.3, 3.4): the headline fit's lowest
+    # frequency; the low-band excess ratio's baseline and subbands
+    "diffractive_scale.SECOND_FIT_ABOVE_HZ": 40.0e6,
+    "diffractive_scale.LOW_BAND_EXCESS_AT_M": 100.0,
+    "diffractive_scale.LOW_BAND_EXCESS_LOW": ("18MHz", "23MHz", "27MHz", "32MHz"),
+    "diffractive_scale.LOW_BAND_EXCESS_REFERENCE": ("36MHz", "41MHz", "46MHz", "50MHz"),
+}
+# 'module.NAME' -> (its value, the result file of the calibration that set it): values whose origin is a calibration and not a
+# ruling (the module's CALIBRATED map).  The fewest subbands of a censored hour's refit: the approved design asks for a minimum
+# set on synthetic screens and does not name the number.
+PINNED_CALIBRATED = {
+    "diffractive_scale.CENSORED_MIN_SUBBANDS": (7, "tests/fixtures/diffractive_scale_censored_calibration.json"),
 }
 # The known-bad list, list_version 2 (Gregg 2026-12-16, R-GREGG-20261216-PEEL-FLAG-TIER1-AC-HOT-BASELINES-AND-ADJACENT-ARX-
 # LINES-KNOWN-BAD-LIST-V2: "Flag the tier 1 hot baselines and the adjacent ARX lines. It's good practice."; flagged early,
@@ -101,6 +114,16 @@ def test_keys_exist_and_values_are_pinned():
         assert _value(key) == PINNED[key], f"{key} = {_value(key)!r}, ruled {PINNED[key]!r}"
 
 
+def test_calibrated_values_name_their_calibration():
+    """A value set by a calibration is pinned, is not in RULED, and is the number its result file gives."""
+    found = {k: v for mod in MODULES.values() for k, v in getattr(mod, "CALIBRATED", {}).items()}
+    assert found == {k: f for k, (_, f) in PINNED_CALIBRATED.items()}, found
+    for key, (value, path) in PINNED_CALIBRATED.items():
+        assert key not in _ruled() and _value(key) == value, f"{key} = {_value(key)!r}, calibrated {value!r}"
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), path), encoding="utf-8") as f:
+            assert json.load(f)["minimum_subbands"] == value, f"{key}: {path} gives another number"
+
+
 def test_ruling_ids():
     ruled = _ruled()
     ruled = {k: (v if isinstance(v, tuple) else (v,)) for k, v in ruled.items()}
@@ -134,7 +157,8 @@ def test_the_known_bad_list_is_pinned():
         assert set(rulings) <= ids, f"not rows of {LEDGER}: {sorted(set(rulings) - ids)}"
 
 
-TESTS = [test_keys_exist_and_values_are_pinned, test_ruling_ids, test_the_known_bad_list_is_pinned]
+TESTS = [test_keys_exist_and_values_are_pinned, test_calibrated_values_name_their_calibration, test_ruling_ids,
+         test_the_known_bad_list_is_pinned]
 
 
 def main():
