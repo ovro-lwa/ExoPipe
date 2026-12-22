@@ -121,6 +121,10 @@ def put_rows(path, cols, rows):
     return path
 
 
+# the file an excluded row names as its source must exist (H1); the site's own list does not on a machine without the site
+CFG.paths.DATA_DECISIONS = put(os.path.join(SCRATCH, 'data_decisions.csv'), 'lst,date\r\n')
+
+
 def frame(band, S):
     return os.path.join(attempt_dir(band, S), 'Run_P3S5', CFG.photometry_frames.FRAME_SUBDIR[S], '%s_%s' % (LST, band),
                         '%s_%s_redo_resid_%s.fits' % (DATE, S, band))
