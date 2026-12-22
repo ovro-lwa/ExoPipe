@@ -1676,10 +1676,9 @@ def run(args, run):
             present = _regroup_checked(args, out, lsts, stokes, held)
             kept = os.path.join(os.path.dirname(present[0]), REGROUP_REPLACED,
                                 f'{os.path.basename(present[0])[:-5]}.{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}.json')
-            os.makedirs(os.path.dirname(kept), exist_ok=True)
-            with open(kept + '.tmp', 'wb') as f:
+            placement.make_dirs(os.path.dirname(kept))
+            with placement.atomic(kept) as tmp, open(tmp, 'wb') as f:
                 f.write(present[1])
-            os.replace(kept + '.tmp', kept)
         with run.unit(f'{label}.{STAGE}', tier='sublst', stage=STAGE) as u:
             u.meta['mode'] = m.as_dict()
             u.meta['stokes'] = stokes

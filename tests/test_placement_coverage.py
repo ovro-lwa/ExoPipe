@@ -60,6 +60,8 @@ EXCEPTIONS = {
     ('lib/catalog/deep_chain.py', 'DeepRun.st_list', 'os.replace'): (1, 'stays bare: a symlink (placement follows symlinks)'),
     ('lib/catalog/deep_omission.py', 'TenminRecords.write_cache', 'os.replace'): (
         1, 'stays bare: the window-rms cache, re-derivable, not a product'),
+    ('lib/catalog/deep_omission.py', 'splice_tenmin', 'os.replace'): (
+        1, MOVED_ASIDE + ' - the switch\'s splice record that failed its content test, set aside as .failed'),
     ('lib/catalog/deep_omission.py', 'run_snapshot', 'os.rename'): (
         1, 'stays bare: the re-judging work directory renamed to <out>/_rejudge (the children\'s scratch)'),
     ('lib/catalog/grouping_stage.py', 'run_group', 'os.rename'): (
