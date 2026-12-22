@@ -330,6 +330,33 @@ def test_key_content_test():
     check('key content test: a delta record whose omission is another table (same verdicts, other bytes) fails',
           not ok and c['omission_table_differs'] == 1 and c['omission_mismatch'] == 0 and c['night_omitted'] == 2
           and 'is not the table the stage read' in detail and om2.path in detail, detail)
+    # the table check compares CONTENT (Omission.same: the sha256 of the decision table and of its coverage record), never
+    # the path: the grouping's recorded table path changes with every item while its bytes stay the same
+    mv = f'{S}/moved/deep_omission.csv'
+    os.makedirs(os.path.dirname(mv), exist_ok=True)
+    shutil.copyfile(om.path, mv)
+    shutil.copyfile(om.cells_path, BG.cells_path(mv))
+    omc = BG.Omission(mv)
+    catalog(f'{S}/cat_moved', *src, omission=omc.summary(gone))
+    ok, detail, c = DB.key_content_test(f'{S}/cat_moved', sel, night, om)
+    check('key content test: a record naming the same decision table and coverage record bytes at another path passes '
+          '(content, not path)',
+          ok and omc.path != om.path and (omc.sha256, omc.cells_sha256) == (om.sha256, om.cells_sha256)
+          and c['omission_table_differs'] == 0 and c['night_omitted'] == 2, detail)
+    catalog(f'{S}/cat_samepath', *src, omission=dict(summ, path=om2.path, cells_path=om2.cells_path))
+    ok, detail, c = DB.key_content_test(f'{S}/cat_samepath', sel, night, om2)
+    check('key content test: a record naming the stage\'s table path with other bytes (the table rewritten after the build) '
+          'fails',
+          not ok and c['omission_table_differs'] == 1 and c['omission_mismatch'] == 0 and c['night_omitted'] == 2
+          and 'is not the table the stage read' in detail, detail)
+    omr = omission_table(f'{S}/cov2/deep_omission.csv', OM_ROWS, {**OM_RATE, ('23h', 'Red', '2030-01-07', 'V'): 1})
+    catalog(f'{S}/cat_cells', *src, omission=dict(omr.summary(gone), path=om.path, cells_path=om.cells_path))
+    ok, detail, c = DB.key_content_test(f'{S}/cat_cells', sel, night, om)
+    check('key content test: a record naming the stage\'s decision table (same path, same sha256) with another coverage '
+          'record fails',
+          not ok and omr.sha256 == om.sha256 and omr.cells_sha256 != om.cells_sha256
+          and c['omission_table_differs'] == 1 and c['omission_mismatch'] == 0 and c['night_omitted'] == 2
+          and 'is not the table the stage read' in detail and omr.cells_sha256[:12] in detail, detail)
     catalog(f'{S}/cat_null', *src, omission=None)
     ok, detail, c = DB.key_content_test(f'{S}/cat_null', sel, night, om)
     check('key content test: a delta record with "omission": null fails (the builder ran without the stage\'s table)',
