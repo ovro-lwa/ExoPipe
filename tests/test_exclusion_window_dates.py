@@ -430,6 +430,9 @@ def test_masters_to_rebuild():
         assert again()[:2] == ([], [])                       # every residual of the installed Masters: nothing listed
         residual('64MHz', N3, 1, 'I', 3)                     # made when the Master of w1 held one night more
         residual('64MHz', N1, 1, 'I', 2)
+        residual('64MHz', N3, 0, 'V', 7)                     # the other Stokes: not this attempt's
+        master('73MHz', 'I', 0, [(N1, 1.0), (N2, 1.0)])
+        residual('73MHz', N3, 0, 'I', 3)                     # no night is excluded at 73 MHz: not compared
         r64 = dict(subband='64MHz', windows=[1], count=2, nights=[A])
         got, bad, (rep, unread) = again()
         assert got == [('01h_64MHz', [], [r64]), ('01h_Blue', [], [r64])] and not bad, (got, bad)
@@ -518,6 +521,13 @@ def test_append_content_tests():
         finally:
             policy_key('drop-its-rows')
         assert ST._excluded_since('01h', '64MHz', [K + 'T01', P + 'T01'], 'sublst', P) == ([], '')
+        two = table('two_stokes.csv', ST.GIMG_COLS, [dict(dict.fromkeys(ST.GIMG_COLS, 0), lst='01h', scope='64MHz', stokes=S, date=d,
+                                                          elev_min_deg=25.0) for S, d in (('V', P + 'T02'), ('I', A + 'T01'))])
+        other = ST.frame_path(root, 'T', '01h', '64MHz', A + 'T01', 'I')
+        os.makedirs(os.path.dirname(other))
+        open(other, 'w').close()
+        det = ST.one_row_per_searched_epoch(two, cell='01h_64MHz', tier='sublst')[2]
+        assert 'STALE: Stokes I searched' in det and 'STALE: Stokes V' not in det, det      # each Stokes by its own rows
 
 
 def test_status_served_rows_without_a_night():
