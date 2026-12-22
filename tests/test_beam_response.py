@@ -489,6 +489,7 @@ def test_differences_over_nights_recover_the_response_and_their_errors_cover_it(
     far = np.hypot(*(ENU[:, :2] - np.median(ENU[:, :2], axis=0)).T) >= 300.0
     assert {int(x['n_antennas']) for x in table if x['antennas'] == 'outer' and x['kind'] == 'source_difference'} == {(far & UP).sum()}
     assert 0.008 < float(r[0]['repeatability']) < 0.016, r[0]['repeatability']      # 0.5 % x sqrt(2 nights x 2 sources) and noise
+    assert re.fullmatch(r'2024-12-2[12] 2024-12-2[23]', r[0]['nights_of_largest']), r[0]['nights_of_largest']
     assert float(r[0]['repeatability_expected_from_errors_within']) < 0.6 * float(r[0]['repeatability'])
     x = z['source_difference__value'][rows_of(z, 'source_difference', lst='03h')[0]][0, CORE]
     assert np.isclose(float(r[0]['antenna_scatter']), 1.4826 * np.nanmedian(np.abs(x - np.nanmedian(x))), rtol=1e-4)
@@ -635,6 +636,8 @@ def test_command_line_products_refusals_and_wording():
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
+    # changes of tens of percent, where a natural log and a percentage differ
+    arrays.update({f'elevation_change__{q}': 100 * arrays[f'elevation_change__{q}'] for q in ('value', 'error_nights', 'error_within')})
     kept, close = [], plt.close
     plt.close = kept.append
     try:
@@ -653,6 +656,7 @@ def test_command_line_products_refusals_and_wording():
     v, e = (np.float64(arrays[f'elevation_change__{q}'][k, 0]) for q in ('value', 'error_nights'))
     e = np.where(np.isfinite(e), e, np.float64(arrays['elevation_change__error_within'][k, 0]))
     table = np.stack([100 * np.expm1(v), 100 * np.exp(v) * e], axis=-1).reshape(-1, 2)
+    assert max(abs(x) for x, _ in drawn) > 10, drawn
     assert len(drawn) == 3 * len(k) and all(np.nanmin(np.abs(table - d).max(axis=1)) < 2e-3 for d in drawn), drawn
     assert kept[0].axes[0].get_title(loc='left').startswith('Cas A') and kept[0].axes[1].get_title(loc='left').startswith('Tau A')
     close(kept[0])
