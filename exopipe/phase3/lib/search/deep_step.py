@@ -2475,7 +2475,9 @@ def prune_superseded(u, item, ctx):
         u.meta['pruned'] = done
         for r in done:
             print(f'{item.name}: ' + (f'PRUNED {r["attempt"]}: {r["files"]} image files in {r["folders"]} directories '
-                                      f'removed in {r["seconds"]} s' if r['pruned'] else
+                                      f'removed in {r["seconds"]} s'
+                                      + (f', {r["kept_images"]} kept for the night directory of {", ".join(r["kept_for"])}'
+                                         if r.get('kept_for') else '') if r['pruned'] else
                                       f'NOT PRUNED {r["attempt"] or ""}: {r["why"]}'), flush=True)
         if done:
             _add_to_record(u, pruned=done)

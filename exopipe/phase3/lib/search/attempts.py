@@ -23,7 +23,8 @@ CURRENT: the last row of the register published_<S>.csv for (cell, Stokes) - pro
 'last entry wins'; the drop tool appends its row, :125-126). A drop patch therefore supersedes the attempt it patched and a later
 re-search supersedes the patch; one attempt is current at a time (lib/search/deep_step.resolve_published reads the registers so).
 PRUNED: an attempt older than the rollback keeps its records, tables and logs and loses its image files, the three subtrees of
-image_subtrees (the per-hour append does it: lib/search/attempt_files.prune). pruned() tells such an attempt, by its PRUNED.json or,
+image_subtrees (the per-hour append does it: lib/search/attempt_files.prune), except the files of a night that a night directory of
+the served run links to (PRUNED.json names them). pruned() tells such an attempt, by its PRUNED.json or,
 for the 958 attempts of the one-off removal of 2026-12-22 (which wrote no PRUNED.json), by its content; a reader that needs the
 image files refuses with pruned_words().
 """
@@ -134,8 +135,9 @@ def _held_images(attempt_dir, label, stokes):
 
 def pruned(attempt_dir):
     """None for an attempt that holds its image files, else what is known of their removal: {'marker': the path of
-    PRUNED.json or None, 'state', 'subtrees': [the subtrees removed, relative], 'successor', 'utc'}. PRUNED.json decides when
-    it exists ('state' 'started': the removal began and may be incomplete; an unreadable one is still a pruned attempt,
+    PRUNED.json or None, 'state', 'subtrees': [the subtrees removed, relative], 'successor', 'utc', 'kept_for': {night: the
+    path in the served run that its files were kept for}, 'kept_images': [those files, relative]}. PRUNED.json decides when it
+    exists ('state' 'started': the removal began and may be incomplete; an unreadable one is still a pruned attempt,
     'state' 'unreadable'). Without one, an attempt whose image table holds a searched night and which has none of the three
     subtrees was pruned before the marker existed ('state' 'unmarked')."""
     m = parse(attempt_dir)
@@ -148,23 +150,25 @@ def pruned(attempt_dir):
         try:
             with open(p) as fh:
                 d = json.load(fh)
-            return dict(marker=p, state=d['state'], subtrees=sorted(d['removed']), successor=d.get('successor'), utc=d.get('utc'))
+            return dict(marker=p, state=d['state'], subtrees=sorted(d['removed']), successor=d.get('successor'), utc=d.get('utc'),
+                        kept_for=dict(d.get('kept_for', ())), kept_images=list(d.get('kept_images', ())))
         except (OSError, ValueError, KeyError, TypeError):
-            return dict(marker=p, state='unreadable', subtrees=subs, successor=None, utc=None)
+            return dict(marker=p, state='unreadable', subtrees=subs, successor=None, utc=None, kept_for={}, kept_images=[])
     if any(os.path.lexists(os.path.join(attempt_dir, s)) for s in subs):
         return None
     if any(_held_images(attempt_dir, os.path.basename(r)[4:], m['s']) for r in runs):
-        return dict(marker=None, state='unmarked', subtrees=subs, successor=None, utc=None)
+        return dict(marker=None, state='unmarked', subtrees=subs, successor=None, utc=None, kept_for={}, kept_images=[])
     return None
 
 
 def removed_by_rule(path):
-    """True for a subtree that the PRUNED.json of its attempt names as removed, or a path inside one: gone by rule, not lost.
-    A PRUNED.json that cannot be read names nothing."""
+    """True for a subtree that the PRUNED.json of its attempt names as removed, or a path inside one: gone by rule, not lost. A
+    file it names as kept, and a directory that leads to one, is not. A PRUNED.json that cannot be read names nothing."""
     head, sep, rest = os.path.abspath(path).rpartition('/attempts/')
     name, _s, rel = rest.partition('/')
     d = pruned(os.path.join(head, 'attempts', name)) if sep and rel else None
-    return bool(d and d['marker'] and d['state'] != 'unreadable' and any((rel + '/').startswith(s + '/') for s in d['subtrees']))
+    return bool(d and d['marker'] and d['state'] != 'unreadable' and any((rel + '/').startswith(s + '/') for s in d['subtrees'])
+                and not any((k + '/').startswith(rel + '/') for k in d['kept_images']))
 
 
 def pruned_words(attempt_dir):
@@ -177,5 +181,7 @@ def pruned_words(attempt_dir):
         return (f'{b} holds no image files (none of {", ".join(d["subtrees"])}, while its image table holds searched nights): '
                 f'they were removed after later attempts superseded it; it has no {PRUNED} (removed before {PRUNED} was written '
                 f'for such attempts)')
-    return (f'{b} holds no image files: {d["marker"]} ({d["state"]}) names {", ".join(d["subtrees"]) or "nothing"} as removed'
+    held = (f'only the image files a night directory of the served run uses (night {", ".join(sorted(d["kept_for"]))})'
+            if d['kept_images'] else 'no image files')
+    return (f'{b} holds {held}: {d["marker"]} ({d["state"]}) names {", ".join(d["subtrees"]) or "nothing"} as removed'
             + (f' at {d["utc"]}' if d['utc'] else '') + (f', superseded by {d["successor"]}' if d['successor'] else ''))
