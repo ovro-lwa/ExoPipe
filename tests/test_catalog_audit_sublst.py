@@ -704,7 +704,14 @@ def test_a_source_split_under_other_names():
             assert k or f'source {key} ({sky}) loses {two}: kept, but in source R2{sky} now' in text, text
             rows = [(x['lst'], x['before'], x['after']) for x in rcsv(c['changes_csv']['path']) if x['change'] == 'source name']
             assert rows == [(L, f'J{sky}', f'R1{sky}') for L in (H1, H2)] and c['sources_renamed'] == 2, (name, rows)
-        assert w.state() == st0
+        # the smaller part keeps the name: that source is the served one, and the larger part is what it loses
+        parts = sorted(k for k, r in w.det().items() if r['identity_id'] == sky and r['lst'] == H1 and k != two)
+        assert len(parts) > 1, parts
+        with built_as(SOURCE_ID=lambda i, c: ('R1' if c in parts else 'J') + i):
+            code, text = w.audit('--until', 'compare', *NIGHT, name='kept_name')
+        c = jload(glob.glob(os.path.join(w.out('kept_name'), 'staged', '*', A.COMPARE))[0])
+        assert code == 2 and c['refused'] == [f'source {key} ({sky}) loses {k}: kept, but in source R1{sky} now' for k in parts], (text, c)
+        assert c['sources_renamed'] == 0 and w.state() == st0, c
 
 
 def test_the_gate_compares_a_source_within_its_band():
@@ -786,6 +793,19 @@ def test_the_gate_compares_the_sources():
         st0 = w.state()
         code, text = w.audit(*NIGHT)
         assert code == 2 and '1 detection(s) that their grouping does not hold: I1_foreign' in text and w.state() == st0, text
+    with World('foreign_new') as w:                         # the same in a view that the audit made
+        real, st0 = A._Audit.views, w.state()
+
+        def views_(self, st):
+            done = real(self, st)
+            p = os.path.join(st['carrier']['new'], 'views', H1, DB.CAT.format(tag='noveto', key='I_sb'), 'Red' + DB.MEMBERS)
+            with open(p, 'a') as f:
+                f.write(f'{rcsv(p)[0]["source_id"]},I1_foreign\n')
+            return done
+        with Patch((A._Audit, 'views', views_)):
+            code, text = w.audit(*NIGHT)
+        assert code == 2 and 'the audited views show 1 detection(s) that their grouping does not hold: I1_foreign' in text, text
+        assert w.state() == st0
     with World('views_gone') as w:                          # the served views taken away during the audit: nothing to compare with
         real, ix = A._Audit.views, os.path.join(w.dir(H1, D2), DB.INDEX)
 
@@ -1615,6 +1635,8 @@ def test_the_completion_test_reads_every_served_part():
         altered('views', 'a view without its sources', os.remove, view + '_sources_survivors.csv')
         altered('views', 'a view without its members', os.remove, view + DB.MEMBERS)
         altered('views', 'a view with neither', os.remove, view + '_sources_survivors.csv', view + DB.MEMBERS)
+        altered('views', 'a view that lacks a surviving source', lambda p: wcsv(p, list(rcsv(p)[0]), rcsv(p)[1:]),
+                view + '_sources_survivors.csv', says='no longer holds the')
         altered('views', 'no index of the views', os.remove, os.path.join(carrier, DB.INDEX), says='no views under the served tables')
         altered('views', 'the commit names no view', lambda p: jdump(p, {**jload(p), 'view_digests': {}}), com, served,
                 says='the commit does not name the view of every hour compared')
@@ -1628,7 +1650,8 @@ def test_the_completion_test_reads_every_served_part():
         for x in (DB.MEMBERS, '_sources_survivors.csv', '_sources_master.csv'):
             edit = os.remove
             altered('views', f'a later view without {x}', later, com, served, view + x, says=f'WRONG: {H1}: I_sb/Red: no Red{x}')
-        for x, row, says in ((DB.MEMBERS, -2, 'Jlisted has no member'), ('_sources_removed_gate78.csv', 0, 'member rows of Jremoved, no such'),
+        for x, row, says in ((DB.MEMBERS, -2, 'Jlisted has no member'), (DB.MEMBERS, -1, 'Jremoved has no member'),
+                             ('_sources_removed_gate78.csv', 0, 'member rows of Jremoved, no such'),
                              ('_sources_master.csv', -1, 'member rows of Jlisted, no such'),
                              ('_sources_master.csv', 0, 'survives and is not in the master list')):
             edit = lambda p: wcsv(p, list(rcsv(p)[0]), [r for i, r in enumerate(rcsv(p)) if i != row % len(rcsv(p))])  # noqa: E731,B023
