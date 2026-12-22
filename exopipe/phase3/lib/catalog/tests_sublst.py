@@ -1,7 +1,7 @@
 """Content tests of the sub-LST catalogue chain (catalog --tier sublst), registered with core/validate.
 
 Tier-unique classes: catalog_preflight (also the snapshot tier's), tier_rule_removals, window_tie, conform_inputs,
-leak_veto_table, rejected_record, compare_copy, table_filter, detection_record. Sub-LST checks of SHARED classes (whose generic tests are the catalog-deep unit's,
+leak_veto_table, rejected_record, compare_copy, staged_rebuild, table_filter, detection_record. Sub-LST checks of SHARED classes (whose generic tests are the catalog-deep unit's,
 lib/catalog/tests.py) are registered under the shared class name with a 'sublst_' test name and apply only to a sub-LST
 product (ctx tier='sublst', or the catalogue's cadence column '10min'); on any other product they pass with value 'n/a':
 conformant_catalog (TABLE-NOTES), fitted_catalog (F3 and the blanked deep systematic), selection (split partition, SNR,
@@ -419,6 +419,96 @@ def compare_copy_equal(path, **ctx):
         if not os.path.exists(q) or sha(p) != sha(q):
             diff.append(os.path.relpath(p, src))
     return not diff, n, f'{n} files compared with {src}: {len(diff)} differ or missing' + (f' e.g. {diff[:3]}' if diff else '')
+
+
+# The 10-minute switch's staged builds are the EXPECTED RESULT of the production rebuild (docs/specs/tenmin_switch.md).
+# What may differ between two builds of one LST from the same inputs and code - {file: {column: rule}}, 'path' (each path's
+# last name is compared, the directories above it are where the build ran) or 'time' (not compared):
+STAGED_COLS = {'merge_provenance.csv': {'attempt_dir': 'path', 'merged_utc': 'time'},
+               'refusals_provenance.csv': {'source_attempts': 'path'},
+               'fit_positions_record.csv': {'frame': 'path', 'cutout': 'path'},
+               'pertie/pertie_frame_fits.csv': {'image': 'path'}}
+STAGED_KEYS = {'fit_positions_summary.json': {'catalogue': 'path', 'out': 'path', 'seconds': 'time'}}
+STAGED_LOGS = ('catalogs.log', 'leakveto.err', 'pertie/pertie.log')   # texts with a time or a path on most lines
+STAGED_DIRS = ('_records', '_side')                                   # unit records, and a non-production build's side files
+
+
+def _staged_tree(root):
+    """{relative path: 'link' | 'file'} of a catalog directory, STAGED_LOGS and STAGED_DIRS left out."""
+    out = {}
+    for dp, ds, fs in os.walk(root):
+        rel = os.path.relpath(dp, root)
+        if rel == '.':
+            ds[:] = [d for d in ds if d not in STAGED_DIRS]
+        for n in fs + [d for d in ds if os.path.islink(os.path.join(dp, d))]:
+            r = os.path.normpath(os.path.join(rel, n))
+            if r not in STAGED_LOGS:
+                out[r] = 'link' if os.path.islink(os.path.join(dp, n)) else 'file'
+    return out
+
+
+def _staged_same(rel, a, b):
+    """None when the two files agree under the rules of STAGED_COLS / STAGED_KEYS (every other file: byte for byte)."""
+    import json
+    import re
+
+    def by_rule(rule, v):
+        return '' if rule == 'time' else re.sub(r'/(?:[^/\s;|,]+/)*', '', str(v))
+    if rel in STAGED_KEYS:
+        da, db = (json.load(open(p)) for p in (a, b))
+        for d in (da, db):
+            d.update({k: by_rule(r, d[k]) for k, r in STAGED_KEYS[rel].items() if k in d})
+        bad = sorted(k for k in set(da) | set(db) if k not in da or k not in db or da[k] != db[k])
+        return f'key(s) {bad}' if bad else None
+    if rel in STAGED_COLS:
+        (ha, ra), (hb, rb) = _list_rows(a), _list_rows(b)
+        if ha != hb or len(ra) != len(rb):
+            return f'{len(ra)} rows of {len(ha)} columns against {len(rb)} rows of {len(hb)}'
+        for i, (x, y) in enumerate(zip(ra, rb)):
+            for c, p, q in zip(ha, x, y):
+                r = STAGED_COLS[rel].get(c)
+                if (by_rule(r, p) != by_rule(r, q)) if r else p != q:
+                    return f'row {i + 1} column {c}: {p!r} against {q!r}'
+            if len(x) != len(y):
+                return f'row {i + 1}: {len(x)} fields against {len(y)}'
+        return None
+    with open(a, 'rb') as f, open(b, 'rb') as g:
+        while True:
+            x, y = f.read(1 << 20), g.read(1 << 20)
+            if x != y:
+                return f'bytes differ ({os.path.getsize(a)} against {os.path.getsize(b)} bytes)'
+            if not x:
+                return None
+
+
+@content_test('staged_rebuild')
+def staged_rebuild_equal(path, **ctx):
+    """A rebuilt 10-minute catalog directory against the staged build of the same LST (ctx staged=<its directory>), both at
+    the end of the stage veto: the same files and links under both, every file byte for byte the same except the columns
+    and keys STAGED_COLS / STAGED_KEYS names (paths by their last name, times not compared), every link's target the same
+    last name. Not compared: STAGED_LOGS and STAGED_DIRS. A file under one directory only fails."""
+    staged = ctx.get('staged')
+    if not staged or not os.path.isfile(os.path.join(staged, 'master_catalog.csv')):
+        return False, 0, f'no staged build to compare with (staged={staged!r} holds no master_catalog.csv)'
+    if os.path.realpath(staged) == os.path.realpath(path):
+        return False, 0, f'{path} is the staged build itself'
+    a, b = _staged_tree(staged), _staged_tree(path)
+    bad = [f'{r}: only in the {"staged" if r in a else "rebuilt"} directory' for r in sorted(set(a) ^ set(b))]
+    for r in sorted(set(a) & set(b)):
+        p, q = os.path.join(staged, r), os.path.join(path, r)
+        if a[r] != b[r]:
+            bad.append(f'{r}: a {a[r]} in the staged build, a {b[r]} in the rebuilt one')
+        elif a[r] == 'link':
+            s, t = (os.path.basename(os.readlink(x).rstrip('/')) for x in (p, q))
+            if s != t:
+                bad.append(f'{r}: a link to {s} in the staged build, to {t} in the rebuilt one')
+        else:
+            why = _staged_same(r, p, q)
+            if why:
+                bad.append(f'{r}: {why}')
+    n = len(set(a) | set(b))
+    return not bad, n, (f'{n} files and links compared with the staged build {staged}: {len(bad)} differ'
+                        + (' - ' + '; '.join(bad[:6]) if bad else ''))
 
 
 # ---------------------------------------------------------------------------------------------------------------------
