@@ -30,8 +30,8 @@ since a content test of the cell passed on it. The gate refuses what it refused 
   reread     each append re-reads a rotating share (1/VERIFY_REREAD_EVERY) of the older frames and stamps, so every
              older file is read within that many appends, a frame, its pbcorr partner and its stamps together: a
              corruption below the file system (bytes changed, inode and times kept) is refused within them; a frame's
-             share follows its night and hour, so consecutive nights fill the shares evenly; VERIFY_REREAD_EVERY must
-             be a whole number >= 1
+             share follows its night and 10-minute window (T00-T05 of the hour), so consecutive nights fill the
+             shares evenly; VERIFY_REREAD_EVERY must be a whole number >= 1
   scope      the scoped verify reads the night's frames and stamps and every cumulative record, not the older frames and
              stamps; a changed catalogue row has its stamp read; the content tests run once (outputs recorded with the
              verify's results, their context without the verify's scope); a changed catalogue header has every stamp
@@ -304,7 +304,8 @@ def _state(pub):
             out[os.path.relpath(os.path.join(d, x), pub) + '/'] = b'<dir>'
         for f in fs:
             p = os.path.join(d, f)
-            out[os.path.relpath(p, pub)] = open(p, 'rb').read()
+            out[os.path.relpath(p, pub)] = (b'<link>' + os.readlink(p).encode()) if os.path.islink(p) else \
+                open(p, 'rb').read()
     return out
 
 
@@ -1061,6 +1062,34 @@ def test_a_rollback_that_fails_in_the_publish_copies_is_noted():
             shutil.rmtree(root, ignore_errors=True)
 
 
+def test_a_dangling_link_at_a_destination_is_not_taken_for_a_new_file():
+    """A dangling symbolic link where the publish writes (the night's log): the publish does not take it for a new
+    file (os.path.lexists), so it is not replaced and then removed by a rollback; its backup copy fails, the publish
+    rolls back what it placed, the error is noted and propagates, and the cell, the link with its target among it, is
+    as before."""
+    root = _tmp()
+    try:
+        _setup(root)
+        pub = _cell(root)
+        link = os.path.join(pub, f'{CELL}_{NIGHTS[3]}.log')
+        os.symlink(os.path.join(root, 'nowhere', 'gone.log'), link)
+        before = _state(pub)
+        assert before[os.path.basename(link)].startswith(b'<link>'), sorted(before)[:3]
+        try:
+            _append(root, NIGHTS[3])
+            raise AssertionError('a publish onto a dangling link did not stop')
+        except OSError as e:
+            assert link in str(e) or 'gone.log' in str(e), repr(e)
+        rec = record.load_record(os.path.join(root, 'out'), 'search', TS._unit_name(ARM, CELL, S, NIGHTS[3]))
+        assert rec['status'] == 'error' and 'verified_cell' not in rec['meta'], rec['status']
+        assert any('publish raised (' in x and 'rolled back' in x for x in rec['notes']), rec['notes']
+        assert os.path.islink(link) and os.readlink(link) == os.path.join(root, 'nowhere', 'gone.log')
+        after = _state(pub)
+        assert after == before, sorted(k for k in set(after) | set(before) if after.get(k) != before.get(k))[:5]
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def test_a_refused_publish_leaves_the_listing_as_before():
     """The rollback removes the directories the publish made (the night's stamp directories), deepest first, each only
     when empty: the cell's listing, files and directories, is the one before the append."""
@@ -1290,16 +1319,16 @@ def test_older_files_are_reread_in_turn():
         shutil.rmtree(root, ignore_errors=True)
 
 
-def test_reread_shares_follow_the_night_and_hour():
-    """The re-read share of a frame is (its night's day number + its hour) mod VERIFY_REREAD_EVERY: the hour frames of
-    consecutive nights fill the shares evenly (a hash spread them unevenly); a frame's pbcorr partner and the stamps
+def test_reread_shares_follow_the_night_and_window():
+    """The re-read share of a frame is (its night's day number + its 10-minute window, the T00-T05 of its name) mod
+    VERIFY_REREAD_EVERY: the window frames of consecutive nights fill the shares evenly (a hash spread them unevenly); a frame's pbcorr partner and the stamps
     compared with it (keyed by the frame tests.frame_path names for their row) have its share; a frame name without a
     date falls back to a hash, fixed per name; every share lies in 0 .. every-1, so each frame is re-read within
     ``every`` appends of the rotating share."""
     import datetime
     for every in (8, 5, 3):
         counts = [0] * every
-        for i in range(2 * every):                      # 2 x every consecutive nights of six hour frames each
+        for i in range(2 * every):                      # 2 x every consecutive nights of six window frames each
             night = (datetime.date(2025, 1, 1) + datetime.timedelta(days=i)).isoformat()
             ks = set()
             for h in range(6):
@@ -1310,11 +1339,11 @@ def test_reread_shares_follow_the_night_and_hour():
                 ks.add(k)
                 pbc = frame.replace('_redo_resid_', '_redo_resid_pbcorr_')
                 assert pbc != frame and TS._reread_share(TS._plain_frame(pbc), every) == k, pbc
-            assert len(ks) == min(6, every), (every, night, ks)    # a night's hour frames: consecutive shares
-        assert counts == [12] * every, (every, counts)  # 2 x every nights x 6 hours / every shares
+            assert len(ks) == min(6, every), (every, night, ks)    # a night's window frames: consecutive shares
+        assert counts == [12] * every, (every, counts)  # 2 x every nights x 6 windows / every shares
     d0 = os.path.relpath(ST.frame_path('/c', 'L', '06h', 'Red', '2025-01-01', 'I'), '/c')
     d1 = os.path.relpath(ST.frame_path('/c', 'L', '06h', 'Red', '2025-01-02', 'I'), '/c')
-    assert (TS._reread_share(d1, 8) - TS._reread_share(d0, 8)) % 8 == 1     # a night without an hour: hour 0
+    assert (TS._reread_share(d1, 8) - TS._reread_share(d0, 8)) % 8 == 1     # a name without a window: window 0
     odd = [f'Run_x/iresid/06h_Red/frame{i}_I_redo_resid_Red.fits' for i in range(200)]
     odd += ['Run_x/iresid/06h_Red/2025-02-30_I_redo_resid_Red.fits']                # not a calendar date
     ks = [TS._reread_share(x, 8) for x in odd]

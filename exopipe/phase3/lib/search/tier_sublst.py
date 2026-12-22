@@ -2206,12 +2206,13 @@ _FRAME_NIGHT = re.compile(r'(\d{4})-(\d\d)-(\d\d)(?:T(\d\d))?_')
 def _reread_share(key, every):
     """The re-read share (0 .. every-1) of an older search frame or stamp, keyed by its plain search frame's path
     relative to the cell (_plain_frame; a stamp: the frame it is compared with), so a frame, its pbcorr partner and its
-    stamps are re-read together. The share is (the day number of the frame's night + its hour) mod every, read from the
-    <YYYY-MM-DD>[T<HH>]_ that opens the frame's name (tests.frame_path): the hour frames of a night take consecutive
-    shares and each next night starts one share later, so the frames of consecutive nights fill the shares evenly and an
-    append opens about 1/every of them (a hash of the path spread them unevenly: 10 to 32 of 149 frames per share on
-    06h Red I). A name that does not open with a date: sha1 of the key. Fixed per file, so the share an append
-    re-reads, advancing by one at each append, reaches every older file within ``every`` appends."""
+    stamps are re-read together. The share is (the day number of the frame's night + its 10-minute window) mod every,
+    read from the <YYYY-MM-DD>[T<NN>]_ that opens the frame's name (tests.frame_path; T00 to T05: the six 10-minute
+    windows of the hour searched): the window frames of a night take consecutive shares and each next night starts one
+    share later, so the frames of consecutive nights fill the shares evenly and an append opens about 1/every of them
+    (a hash of the path spread them unevenly: 10 to 32 of 149 frames per share on 06h Red I). A name that does not open
+    with a date: sha1 of the key. Fixed per file, so the share an append re-reads, advancing by one at each append,
+    reaches every older file within ``every`` appends."""
     m = _FRAME_NIGHT.match(os.path.basename(str(key)))
     if m:
         try:
@@ -2535,10 +2536,10 @@ def publish(u, run, plan, attempt):
                 pass
     try:
         for src, dst in pairs:
-            if os.path.exists(dst):             # the published file kept first: a verified copy, placed by the
-                b = os.path.join(backup, os.path.relpath(dst, pub))     # backup directory's rule (core/placement.copy)
-                os.makedirs(os.path.dirname(b), exist_ok=True)
-                placement.copy(dst, b, times=True)
+            if os.path.lexists(dst):            # the published file kept first: a verified copy, placed by the
+                b = os.path.join(backup, os.path.relpath(dst, pub))     # backup directory's rule (core/placement.copy);
+                os.makedirs(os.path.dirname(b), exist_ok=True)          # a dangling link is not new: its copy fails
+                placement.copy(dst, b, times=True)                      # and the publish rolls back, the link kept
                 saved.append((b, dst))
             else:
                 created.append(dst)
