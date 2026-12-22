@@ -17,7 +17,14 @@ FINDING-20261222-EXCLUSION-TEST-NEVER-MATCHES-10-MINUTE-WINDOW-DATES). data_deci
          stale for one night, with v2's co-add port as its reader;
   (vi)   the report of the Masters to rebuild: weights above 0 only, per subband, a wideband attempt through its members,
          what cannot be read named;
-  (vii)  status --stale: a leave-one-out unit's '<night>/<subband>' is judged by its night.
+         A Master rebuilt without the night whose residuals were not made again: listed from the number of nights the
+         residuals record, where the night has a stack; an equal number is not seen, and the report says so.
+  (vii)  status --stale: a leave-one-out unit's '<night>/<subband>' is judged by its night; a 10-minute search unit by the
+         night it searched (per-hour) or by every admitted night (whole cell), with what the decision makes of it.
+  (viii) the content tests of a per-hour append (lib/search/tests: detections, image_ledger, the real ones): an earlier night
+         excluded since is counted and named, the appended night refuses; without an appended night (a whole-cell search),
+         under 'refuse-the-attempt' and in the deep tier every excluded night refuses.
+  (ix)   status exclusion-conformance: a served row whose date names no night is an error of its file, not "not excluded".
 
 Inputs: synthetic; production's two scripts are read (text) when they are on this machine. Scratch: a fresh directory in the
 system temp directory, removed at exit.
@@ -344,19 +351,59 @@ def test_masters_to_rebuild():
     master('82MHz', 'V', 1, [(K, 1.0), (D, 0.1)])            # D: the snapshot tiers' own scope
     master('64MHz', 'I', 0, [(K, 1.0)])
     master('64MHz', 'I', 1, None)                            # no weights record
+    tree = os.path.join(fx()['dir'], 'tree')
+    attempts = [('01h_64MHz', 'V'), ('01h_Blue', 'V'), ('01h_82MHz', 'V'), ('01h_64MHz', 'I'), ('01h_73MHz', 'V'),
+                ('01h_18MHz', 'V')]
     with listed():
         ex = E.for_tier('sublst')
-        rep, unread = ES.masters_to_rebuild(root, [('01h_64MHz', 'V'), ('01h_Blue', 'V'), ('01h_82MHz', 'V'), ('01h_64MHz', 'I'),
-                                                   ('01h_73MHz', 'V'), ('01h_18MHz', 'V')], ex)
+        rep, unread = ES.masters_to_rebuild(root, tree, attempts, ex)
     m64, m82 = dict(subband='64MHz', windows=[0, 2], nights=[A]), dict(subband='82MHz', windows=[1], nights=[D])
-    assert rep == [dict(cell='01h_64MHz', stokes='V', masters=[m64]), dict(cell='01h_Blue', stokes='V', masters=[m64, m82]),
-                   dict(cell='01h_82MHz', stokes='V', masters=[m82])], rep
+    held = [dict(cell='01h_64MHz', stokes='V', masters=[m64], residuals=[]),
+            dict(cell='01h_Blue', stokes='V', masters=[m64, m82], residuals=[]),
+            dict(cell='01h_82MHz', stokes='V', masters=[m82], residuals=[])]
+    assert rep == held, rep
     assert len(unread) == 2 and '01h 64MHz I w1: ' in unread[0] and 'cannot be read' in unread[0] \
         and unread[1].startswith('01h 18MHz V: no installed window Master'), unread
     lines = ES.rebuild_lines(rep, unread, 6)
-    assert lines[0].startswith('Masters to rebuild: 3 of 6 attempt(s)') and '2 Master(s) or subband(s) could not be read' in lines[0] \
+    assert lines[0].startswith('Masters to rebuild: 3 of 6 attempt(s) have') and '; 0 have residuals' in lines[0] \
+        and '2 Master(s) or residual(s) could not be read' in lines[0] and 'no new subtraction is not seen' in lines[0] \
         and f'Masters to rebuild: 01h_Blue V: 64MHz window(s) 0,2 hold {A}; 82MHz window(s) 1 hold {D}' in lines \
         and len(lines) == 6, lines
+
+    # the residuals: A is excluded at 64 MHz and in none of the installed Stokes I Masters; an earlier one may have held it
+    def residual(sb, night, k, S, n):
+        d = f'{tree}/01h_{sb}/subtracted'
+        os.makedirs(d, exist_ok=True)
+        cards = ['SIMPLE  =                    T', 'BITPIX  =                    8', 'NAXIS   =                    0']
+        cards += [f'LOONCOAD= {n:20d}'] if n is not None else []
+        with open(f'{d}/{night}T0{k}_{S}_sub_{sb}.fits', 'w') as f:
+            f.write(''.join(c.ljust(80) for c in cards + ['END']).ljust(2880))
+    N1, N2, N3 = '2025-02-01', '2025-02-02', '2025-02-03'
+    for k in (0, 1):
+        master('64MHz', 'I', k, [(N1, 1.0), (N2, 1.0), (N3, 0.0)])
+        residual('64MHz', N1, k, 'I', 1)                     # a member's own night is left out
+        residual('64MHz', N3, k, 'I', 2)
+    with listed():
+        def again():
+            r, u = ES.masters_to_rebuild(root, tree, [('01h_64MHz', 'I'), ('01h_Blue', 'I')], ex)
+            return [(x['cell'], x['masters'], x['residuals']) for x in r], [x for x in u if 'LOONCOAD' in x], (r, u)
+        for sub in ('64MHz', '73MHz'):
+            os.makedirs(f'{root}/01h/01h_{A}/{sub}', exist_ok=True)              # the excluded night's own stacks
+        assert again()[:2] == ([], [])                       # every residual of the installed Masters: nothing listed
+        residual('64MHz', N3, 1, 'I', 3)                     # made when the Master of w1 held one night more
+        residual('64MHz', N1, 1, 'I', 2)
+        r64 = dict(subband='64MHz', windows=[1], count=2, nights=[A])
+        got, bad, (rep, unread) = again()
+        assert got == [('01h_64MHz', [], [r64]), ('01h_Blue', [], [r64])] and not bad, (got, bad)
+        lines = ES.rebuild_lines(rep, [], 2)
+        assert lines[0].startswith('Masters to rebuild: 0 of 2 attempt(s) have') and '; 2 have residuals' in lines[0] \
+            and lines[1] == ('Masters to rebuild: 01h_64MHz I: 64MHz window(s) 1: 2 residual(s) of another Master than the '
+                             f'installed one (excluded now: {A})'), lines
+        residual('64MHz', N3, 0, 'I', None)                  # no number: named, not passed over
+        got, bad, _ = again()
+        assert got[0][2] == [r64] and len(bad) == 1 and f'{N3}T00_I_sub_64MHz.fits' in bad[0], (got, bad)
+        os.rename(f'{root}/01h/01h_{A}/64MHz', f'{root}/01h/01h_{A}/none')       # the night has no stack at 64 MHz: it was in
+        assert again()[:2] == ([], [])                       # no Master of it, and no residual is read
 
 
 def test_status_loo_units():
@@ -371,9 +418,92 @@ def test_status_loo_units():
         assert why('loo_01h_64MHz', [f'{K}/64MHz']) == []
         assert why('build_01h_82MHz', [D, K]) == [] and why('build_01h_64MHz', [A, K]) == [f'admitted night(s) excluded now: {A}']
 
+        def searched(unit, adm):
+            return [x for x in ST.record_staleness(dict(status='done', unit=unit, admitted=adm, outputs=[]), E.for_tier(None))[0]
+                    if 'excluded now' in x]
+        drop = 'searched night(s) excluded now: %s (the catalog drops their rows; the search stands)'
+        assert searched(f'sublst-B_01h_82MHz_V_{D}', [A, D, K]) == [drop % D], 'the 10-minute scope, the night it searched'
+        assert searched(f'sublst-B_01h_82MHz_V_{K}', [D, K]) == [], 'an earlier night is not this unit\'s'
+        assert searched('sublst-B_01h_Blue_I', [A, D, K]) == [drop % f'{A},{D}'], 'a whole-cell unit: every night'
+        assert searched('sublst-B_01h_82MHz_V', [A, K]) == []
+        policy_key('refuse-the-attempt')
+        try:
+            assert searched(f'sublst-B_01h_82MHz_V_{D}', [D]) == [
+                f'searched night(s) excluded now: {D} (the catalog refuses the search: search the cell again)']
+        finally:
+            policy_key('drop-its-rows')
+
+
+def test_append_content_tests():
+    """The two real content tests on a synthetic 10-minute cell (01h 64 MHz V, one row per night; A is excluded)."""
+    from exopipe.phase3.lib.search import tests as ST
+    root = os.path.join(fx()['dir'], 'cell')
+    rd = f'{root}/transients/Run_T'
+    os.makedirs(rd)
+    os.makedirs(os.path.dirname(ST.frame_path(root, 'T', '01h', '64MHz', A, 'V')))
+    P = '2025-02-01'
+    dates = [A + 'T01', A + 'T03', K + 'T01', P + 'T02']
+
+    def table(name, cols, rows):
+        with open(f'{rd}/{name}', 'w', newline='') as f:
+            w = csv.DictWriter(f, fieldnames=cols, restval='')
+            w.writeheader()
+            w.writerows(rows)
+        return f'{rd}/{name}'
+    at = [dict(ra=10.0 + i, dec=40.0, snr=9.0, date=d, lst='01h', stokes='V') for i, d in enumerate(dates)]
+    cat = table('master_catalog.csv', ST.CAT_FIELDS, [dict(r, cand_id=f'VS_01h_{r["date"]}_64MHz_{i:04d}', band='64MHz',
+                                                           cadence='sublst') for i, r in enumerate(at)])
+    table('v_deep_ledger.csv', ST.GLED_COLS, [dict(r, scope='64MHz', final=1) for r in at])
+    img = table('v_deep_images.csv', ST.GIMG_COLS, [
+        dict(dict.fromkeys(ST.GIMG_COLS, 0), lst='01h', scope='64MHz', stokes='V', date=d, elev_min_deg=25.0) for d in dates])
+    for d in dates:
+        open(ST.frame_path(root, 'T', '01h', '64MHz', d, 'V'), 'w').close()
+
+    def both(tier='sublst', **ctx):
+        r = [fn(path, stokes='V', cell='01h_64MHz', tier=tier, **ctx)
+             for fn, path in ((ST.schema_and_backing, cat), (ST.one_row_per_searched_epoch, img))]
+        assert r[0][0] == r[1][0], r                          # the two agree
+        return r[0][0], [x[2] for x in r]
+    with listed():
+        ok, det = both(appended=P)
+        told = f'; 2 row(s) on 1 earlier night(s) excluded now, dropped by the catalog, not by this append: {A} (2)'
+        assert ok and all(d.endswith(told) for d in det), det
+        ok, det = both(appended=A)
+        assert not ok and all('excludes now' in d and f"['{A}']" in d for d in det), det
+        assert not both()[0], 'a search of the whole cell: every night'
+        assert not both(appended=None)[0]
+        ok, det = both(tier='deep', appended=P)
+        assert not ok and all('excludes now' in d and f"['{A}']" in d for d in det), det     # the deep tier: every night
+        policy_key('refuse-the-attempt')
+        try:
+            assert not both(appended=P)[0]
+        finally:
+            policy_key('drop-its-rows')
+        assert ST._excluded_since('01h', '64MHz', [K + 'T01', P + 'T01'], 'sublst', P) == ([], '')
+
+
+def test_status_served_rows_without_a_night():
+    from exopipe.phase3.lib.status import steps_exclconf as XC
+    p = os.path.join(fx()['dir'], 'served.csv')
+
+    def scan(rows):
+        with open(p, 'w', newline='') as f:
+            w = csv.writer(f)
+            w.writerow(['lst', 'date', 'band', 'cand_id'])
+            w.writerows(rows)
+        return XC.scan_csv((p, 'Run_T', 'served.csv', 'sublst'))
+    with listed(), Patch((XC, '_READS', {'sublst': E.PerNight(fx()['list'], gpu_cells=GPU, fresh=True)}),
+                         (XC, '_KEYS_OF', lambda r: [(r['lst'], r['date'], r['band'])] if r['date'] else [])):
+        hits, n, nk, err = scan([('01h', A + 'T01', '64MHz', 'x'), ('01h', K, '64MHz', 'y'), ('01h', '', '64MHz', 'z')])
+        assert ([h['row_id'] for h in hits], n, nk, err) == (['x'], 3, 2, ''), (hits, n, nk, err)
+        hits, n, nk, err = scan([('01h', '20250101', '64MHz', 'x'), ('01h', A, '64MHz', 'y'), ('01h', '20250101', '64MHz', 'z'),
+                                 ('01h', '2025-1-1', '64MHz', 'w')])
+        assert [h['row_id'] for h in hits] == ['y'] and (n, nk) == (4, 4) and err.startswith(
+            'served.csv: 2 key(s) not judged, the first: row 1: ') and "'20250101'" in err, (hits, n, nk, err)
+
 
 TESTS = [test_night_of, test_readers, test_merged_table, test_conformed_table, test_merge_runner, test_deep_staleness_gate,
-         test_masters_to_rebuild, test_status_loo_units]
+         test_masters_to_rebuild, test_status_loo_units, test_append_content_tests, test_status_served_rows_without_a_night]
 
 
 def main():

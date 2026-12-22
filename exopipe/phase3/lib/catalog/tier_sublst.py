@@ -1544,9 +1544,10 @@ def merge_runner():
 
 def excluded_since_report(ctx, s, attempts):
     """After the merge: the merged rows on nights excluded since their search, by LST, band and night, and (the LST-wide pass)
-    the attempts whose leave-one-out Masters hold such a night, 'Masters to rebuild' - printed in the merge log and kept in
-    the unit's record (meta 'excluded_since'). A report: it refuses nothing. A night pass lists no Masters: its night was
-    subtracted by the per-hour chain, which refuses such a Master (masters/sublst_nonmember.master_problems, N-8)."""
+    the attempts whose leave-one-out Masters hold such a night, or whose residuals were made with another Master than the
+    installed one, 'Masters to rebuild' - printed in the merge log and kept in the unit's record (meta 'excluded_since').
+    A report: it refuses nothing. A night pass lists no Masters: its night was subtracted by the per-hour chain, which
+    refuses such a Master (masters/sublst_nonmember.master_problems, N-8)."""
     from exopipe.phase3.core import exclusions
     from exopipe.phase3.lib.catalog import excluded_since as ES
     ex = exclusions.for_tier(TIER)
@@ -1555,7 +1556,7 @@ def excluded_since_report(ctx, s, attempts):
     meta = s.u.meta['excluded_since'] = dict(policy=ES.policy(TIER), rows=[[*k, n] for k, n in sorted(counts.items())])
     lines = [f'excluded since the search ({meta["policy"]}): {ES.text(counts)}']
     if not ctx.night:
-        rep, unread = ES.masters_to_rebuild(ctx.sl, attempts, ex)
+        rep, unread = ES.masters_to_rebuild(ctx.sl, ctx.tree, attempts, ex)
         meta.update(masters_to_rebuild=rep, masters_not_read=unread, attempts=len(attempts))
         lines += ES.rebuild_lines(rep, unread, len(attempts))
     for ln in lines:

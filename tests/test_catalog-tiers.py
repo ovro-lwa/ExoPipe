@@ -1244,7 +1244,7 @@ def merge_excluded_since(site, common, U, ops, sl):
         ok('merge: the attempts whose leave-one-out Masters hold the night with weight are listed as Masters to rebuild (window '
            '0; the window of weight 0 and the other Stokes are not)',
            m.get('masters_to_rebuild') == [{'cell': '14h_18MHz', 'stokes': 'V', 'masters': [
-               {'subband': '18MHz', 'windows': [0], 'nights': [night]}]}] and m.get('masters_not_read') == []
+               {'subband': '18MHz', 'windows': [0], 'nights': [night]}], 'residuals': []}] and m.get('masters_not_read') == []
            and m.get('attempts') == 2 and any(n.startswith('Masters to rebuild: 1 of 2 attempt(s)') for n in rec['notes'])
            and f'Masters to rebuild: 14h_18MHz V: 18MHz window(s) 0 hold {night}' in out, (m, rec['notes']))
         ok('merge: the runner is among the stage\'s recorded code', any(TS.merge_runner() in str(x) for x in
@@ -1254,14 +1254,14 @@ def merge_excluded_since(site, common, U, ops, sl):
         real, ES.masters_to_rebuild = ES.masters_to_rebuild, lambda *a: asked.append(a) or ([], [])
         try:
             for nt in (night, None):
-                TS.excluded_since_report(types.SimpleNamespace(U=U, night=nt, sl=sl, log=types.SimpleNamespace(say=said.append)),
+                TS.excluded_since_report(types.SimpleNamespace(U=U, night=nt, sl=sl, tree='/t', log=types.SimpleNamespace(say=said.append)),
                                          types.SimpleNamespace(u=unit), [])
                 if nt:
                     m1, n1 = dict(unit.meta['excluded_since']), len(asked)
         finally:
             ES.masters_to_rebuild = real
         ok('merge: the report of a night pass counts the rows and reads no Master; the LST-wide pass reads them', n1 == 0
-           and m1 == {'policy': 'drop-its-rows', 'rows': want} and len(asked) == 1
+           and m1 == {'policy': 'drop-its-rows', 'rows': want} and [a[:2] for a in asked] == [(sl, '/t')]
            and unit.meta['excluded_since'].get('masters_to_rebuild') == [], (n1, m1, len(asked), said))
         rc, out = cli(common + ['--stages', 'merge', '--dry-run'], site)
         ok('merge: the plan names the runner and the choice', rc == 0 and 'merge_tenmin.py' in out

@@ -596,8 +596,9 @@ class catalog_sublst(_Section):
     PERTIE_FALLBACK_CLAMP_MIN_DEG = 23.5                  # deg, formula elevation
     # A night that data_decisions.csv excludes AFTER its 10-minute search - THE ONE PLACE of this decision (read by
     # lib/catalog/excluded_since.py; the refactor chat's reading of the exclusion rule, 2026-12-22, reported to Gregg):
-    #   'drop-its-rows'       the night's own rows leave in the conformance step; the search attempt and the other nights' rows
-    #                         stay. Why: one 10-minute attempt holds every night of an LST and band, a night's residual is its
+    #   'drop-its-rows'       the night's rows leave in the conformance step; the search attempt and the other nights' rows
+    #                         stay, but for a row that a later rule kept only for one of those that left (a pulsar group).
+    #                         Why: one 10-minute attempt holds every night of an LST and band, a night's residual is its
     #                         own window image minus a Master without it, and the statistics keep a night excluded since
     #                         (clv15 fix_ledger R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT).
     #                         Against: the night is still in the leave-one-out Masters the other nights were searched on;

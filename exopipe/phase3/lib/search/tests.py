@@ -24,6 +24,7 @@ Ported from: exopipe_ops/verify_p3s3_stage.py conditions 2-5 (frames = image row
 position with a 0.5 deg cap, refusal ledgers), deep_fit_positions.py:138-159 (the fit stage's four refusals),
 sublst_fit_positions.py F1 (stamp pixels = frame pixels).
 """
+import collections
 import csv
 import glob
 import hashlib
@@ -300,6 +301,23 @@ def _excluded_now(lst, scope, dates, tier='deep'):
     return exclusions.for_tier(tier).excluded_constituents(lst, scope, sorted(dates))
 
 
+def _excluded_since(lst, scope, dates, tier, appended):
+    """(nights, text) of the row ``dates`` on nights data_decisions excludes now: the nights the test refuses, and the text of
+    those it only counts. Every excluded night refuses, but for a per-hour append (``appended``: its night) to a published
+    cell of a tier in which a night excluded after its search loses its rows in the catalog (lib/catalog/excluded_since.policy:
+    the 10-minute tier): there only the appended night refuses. The cell's other nights were searched before; refusing the
+    append for one of them would stop every later append to the cell until all of it is searched again."""
+    from exopipe.phase3.lib.catalog.excluded_since import DROP, policy
+    n = collections.Counter(d[:10] for d in dates)
+    bad = _excluded_now(lst, scope, n, tier)
+    if not bad or not appended or policy(tier) != DROP:
+        return bad, ''
+    kept = [d for d in bad if d != appended]
+    return [d for d in bad if d == appended], (
+        f'; {sum(n[d] for d in kept)} row(s) on {len(kept)} earlier night(s) excluded now, dropped by the catalog, not by this '
+        f'append: ' + ', '.join(f'{d} ({n[d]})' for d in kept)) if kept else ''
+
+
 def sha1_file(path):
     h = hashlib.sha1()
     with open(path, 'rb') as f:
@@ -314,10 +332,11 @@ def _fail(problems, value):
 
 # ---- detections -------------------------------------------------------------------------------------------------------------
 @content_test('detections')
-def schema_and_backing(path, stokes=None, cell=None, tier='deep', **ctx):
+def schema_and_backing(path, stokes=None, cell=None, tier='deep', appended=None, **ctx):
     """master_catalog.csv: the 31 fields; cand_id unique, of the writer's form and numbered in file order (candidates.py:
     n0 + i); one unit (lst, band, Stokes); |snr| at the Stokes floor; every row backed ONE-TO-ONE by a final gate-ledger row
-    of its date (cap 0.5 deg, verify_p3s3 condition 3); no row on a night data_decisions excludes now. Production's drop patch
+    of its date (cap 0.5 deg, verify_p3s3 condition 3); no row on a night data_decisions excludes now (a per-hour append to a
+    10-minute cell: none on the ``appended`` night, the others counted, _excluded_since). Production's drop patch
     (<UTC>stdrop, lib/search/attempts.py) keeps its source's numbers: they increase in file order, and its rows are exactly its
     source's less those of the nights it dropped (the drop tool's own test D1; when the source's catalogue can be read)."""
     from exopipe.phase3.config import CFG
@@ -395,8 +414,9 @@ def schema_and_backing(path, stokes=None, cell=None, tier='deep', **ctx):
         if lost:
             probs.append(f'{lost} final ledger rows without a catalogue row')
     # exclusions now
+    since = ''
     for (lst, band, st) in units:
-        bad = _excluded_now(lst, band, {r['date'][:10] for r in rows}, tier)
+        bad, since = _excluded_since(lst, band, [r['date'] for r in rows], tier, appended)
         if bad:
             probs.append(f'rows on nights data_decisions excludes now: {bad[:5]}')
     if patch:
@@ -404,7 +424,7 @@ def schema_and_backing(path, stokes=None, cell=None, tier='deep', **ctx):
     if probs:
         return _fail(probs, len(rows))
     return True, len(rows), (f'{len(rows)} rows, ids ' + ('in its source\'s order (a drop patch)' if patch else 'sequential')
-                             + ', every row backed by one final ledger row')
+                             + ', every row backed by one final ledger row' + since)
 
 
 def _patch_dropped(att, am):
@@ -585,12 +605,13 @@ def complete(path, stokes=None, cell=None, tier='deep', **ctx):
 
 # ---- image ledger -----------------------------------------------------------------------------------------------------------
 @content_test('image_ledger')
-def one_row_per_searched_epoch(path, stokes=None, cell=None, tier='deep', **ctx):
+def one_row_per_searched_epoch(path, stokes=None, cell=None, tier='deep', appended=None, **ctx):
     """v_deep_images.csv: GIMG_COLS; one row per (date, Stokes); elev_min_deg = the configured mask floor of that Stokes and
     tier (deep 25/25, sub-LST V 25 / I 20; attempts before exopipe d8beb0d recorded a literal 20.0); no row on a date refused
     from both searches or whose image was refused; one search frame per row and no other frame of that Stokes (verify_p3s3
     condition 2: frames = image rows + extraction-refused images; before code floor 20260913T054452 a sanity-refused epoch may
-    lack its frame); no image row on a night data_decisions excludes now (verify_p3s3 STALE, p3s3_stale_exclusions.py)."""
+    lack its frame); no image row on a night data_decisions excludes now (verify_p3s3 STALE, p3s3_stale_exclusions.py; a
+    per-hour append to a 10-minute cell: none on the ``appended`` night, the others counted, _excluded_since)."""
     cols, rows = _rows(path)
     if cols != GIMG_COLS:
         return False, len(rows), f'header != GIMG_COLS (11, deep_search.py:126-128): {cols}'
@@ -650,14 +671,16 @@ def one_row_per_searched_epoch(path, stokes=None, cell=None, tier='deep', **ctx)
             if extra:
                 probs.append(f'{len(extra)} {st} search frame(s) without an image row or an extraction refusal: {extra[:5]}')
     # STALE (verify_p3s3_stage.py:106-107; p3s3_stale_exclusions.py:25-27): an epoch searched (image row) on a night
-    # data_decisions.csv excludes NOW - the merge gate refuses such an attempt
-    for (lst, scope, st) in units:
-        bad = _excluded_now(lst, scope, {r['date'][:10] for r in rows if r['stokes'] == st}, tier)
+    # data_decisions.csv excludes NOW - the merge gate refuses such an attempt (the 10-minute tier: _excluded_since)
+    since = ''
+    for (lst, scope, st) in sorted(units):
+        bad, more = _excluded_since(lst, scope, [r['date'] for r in rows if r['stokes'] == st], tier, appended)
+        since += more
         if bad:
             probs.append(f'STALE: Stokes {st} searched night(s) data_decisions excludes now: {bad[:5]}')
     if probs:
         return _fail(probs, len(rows))
-    return True, len(rows), f'{len(rows)} image rows, {nframes} search frames'
+    return True, len(rows), f'{len(rows)} image rows, {nframes} search frames{since}'
 
 
 # ---- refusal record ---------------------------------------------------------------------------------------------------------

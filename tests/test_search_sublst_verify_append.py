@@ -45,6 +45,10 @@ since a content test of the cell passed on it. The gate refuses what it refused 
              done record that verified nothing is passed over; an empty lock file opened between appends is no change; a
              refused append records no verified state
   first      a first publish (no --epochs) keeps its verify of the attempt and the tests of the published products
+  excluded   a night of the published cell excluded since (data_decisions) does not stop the append of another night: the
+             verify passes, the record counts and names it, and the next append still reads only what it wrote; the
+             appended night excluded during its search refuses and is rolled back; so does an earlier night under
+             catalog_sublst.NIGHT_EXCLUDED_AFTER_SEARCH = 'refuse-the-attempt'
   stamps     candidate_stamps' match_frame with ``only`` reads those rows' stamps alone and still matches the stamp
              directories against every catalogue row
 
@@ -164,6 +168,13 @@ def _result(cls, ok, detail=''):
 
 def _standin(cls, path, **ctx):
     READS.append((cls, path, ctx.get('only')))
+    since = ''
+    if cls in ('detections', 'image_ledger'):                 # the real tests' exclusion rule, on this file's row dates
+        rows = _rows(os.path.dirname(os.path.dirname(os.path.dirname(path))), os.path.basename(path))
+        bad, since = ST._excluded_since(LST, BAND, [r[2 if cls == 'detections' else 0] for r in rows], ctx.get('tier'),
+                                        ctx.get('appended'))
+        if bad:
+            return _result(cls, False, f'STALE: {bad}')
     if cls == 'candidate_stamps':
         rows = [dict(zip(COLS, r)) for r in _rows(os.path.dirname(os.path.dirname(os.path.dirname(path))),
                                                     'master_catalog.csv')]
@@ -193,8 +204,8 @@ def _standin(cls, path, **ctx):
         want = sorted(f for r in _rows(root, 'v_deep_images.csv') for f in (os.path.basename(_frame(root, r[0][:10])),
                                                                           os.path.basename(_frame(root, r[0][:10], True))))
         have = sorted(os.listdir(_frames_dir(root))) if os.path.isdir(_frames_dir(root)) else []
-        return _result(cls, want == have, f'frames {have} != image rows {want}' if want != have else '')
-    return _result(cls, b'BAD' not in open(path, 'rb').read())
+        return _result(cls, want == have, f'frames {have} != image rows {want}' if want != have else since)
+    return _result(cls, b'BAD' not in open(path, 'rb').read(), since)
 
 
 def _run_standin(cls, path, **ctx):
@@ -767,6 +778,93 @@ def test_verify_scope_full_tests_every_product():
         assert len(_read('stamp')) == 12, _read('stamp')
     finally:
         CFG.set('search_sublst.VERIFY_SCOPE', saved)
+        shutil.rmtree(root, ignore_errors=True)
+
+
+@contextlib.contextmanager
+def _excluded(nights, policy=None):
+    """data_decisions excluding ``nights`` (a list, read at each question) in every scope, and the 10-minute decision."""
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import exclusions
+    was, had = exclusions.for_tier, CFG.catalog_sublst.NIGHT_EXCLUDED_AFTER_SEARCH
+    exclusions.for_tier = lambda tier=None, **k: types.SimpleNamespace(
+        excluded_constituents=lambda lst, scope, dates: sorted(d for d in dates if d in nights))
+    CFG.set('catalog_sublst.NIGHT_EXCLUDED_AFTER_SEARCH', policy or had, 'test')
+    try:
+        yield
+    finally:
+        exclusions.for_tier = was
+        CFG.set('catalog_sublst.NIGHT_EXCLUDED_AFTER_SEARCH', had, 'test')
+
+
+def _details(rec, cls):
+    return [c.get('detail') or '' for c in rec['tests'] if c['name'].endswith(f'{cls}.standin')]
+
+
+def test_an_earlier_night_excluded_since_does_not_stop_the_append():
+    root = _tmp()
+    try:
+        _setup(root)
+        with _excluded([NIGHTS[0]]):
+            for n in NIGHTS[3:5]:                             # the second: the list of the products is told as the same one
+                rec = _append(root, n)
+                assert rec['status'] == 'done', rec.get('reason')
+                assert _scope(rec)['mode'] == 'append', _scope(rec)
+                for cls in ('detections', 'image_ledger'):
+                    n_rows = STAMPS_PER_NIGHT if cls == 'detections' else 1
+                    det = _details(rec, cls)
+                    assert det and all(f'{n_rows} row(s) on 1 earlier night(s) excluded now' in d
+                                       and d.endswith(f'{NIGHTS[0]} ({n_rows})') for d in det), (cls, det)
+            pub = _cell(root)
+            assert any(r[2].startswith(NIGHTS[0]) for r in _rows(pub, 'master_catalog.csv')), 'the append drops no row'
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_the_appended_night_excluded_during_its_search_refuses_and_rolls_back():
+    root = _tmp()
+    try:
+        _setup(root)
+        pub = _cell(root)
+        before, now = _state(pub), [NIGHTS[0]]
+        with _excluded(now):
+            rec = _append(root, NIGHTS[3], attempt_hook=lambda att: now.append(NIGHTS[3]))
+        _refused_and_rolled_back(rec, before, pub, 'standin')
+        assert NIGHTS[3] in rec['reason'] and NIGHTS[0] not in rec['reason'], rec['reason']
+        with _excluded([NIGHTS[0]]):                          # the cell is as before: the next append passes
+            assert _append(root, NIGHTS[4])['status'] == 'done'
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_an_earlier_night_excluded_since_refuses_under_the_other_decision():
+    root = _tmp()
+    try:
+        _setup(root)
+        pub = _cell(root)
+        before = _state(pub)
+        with _excluded([NIGHTS[0]], policy='refuse-the-attempt'):
+            rec = _append(root, NIGHTS[3])
+        _refused_and_rolled_back(rec, before, pub, 'standin')
+        assert NIGHTS[0] in rec['reason'], rec['reason']
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_the_tests_are_told_the_appended_night_and_the_digest_is_not():
+    root = _tmp()
+    try:
+        _setup(root)
+        pub = _cell(root)
+        got = [TS.products(pub, _plan(root, n)) for n in (NIGHTS[3], NIGHTS[4], None)]
+        for prods, n in zip(got, (NIGHTS[3], NIGHTS[4], None)):
+            told = {cls: ctx.get('appended') for _p, cls, ctx in prods}
+            assert {c for c, v in told.items() if v} == ({'detections', 'image_ledger'} if n else set()), told
+            assert not n or told['detections'] == told['image_ledger'] == n, told
+        assert len({TS.products_digest(p, pub) for p in got}) == 1
+        other = [(p, cls, dict(ctx, cell='01h_18MHz')) for p, cls, ctx in got[0]]
+        assert TS.products_digest(other, pub) != TS.products_digest(got[0], pub)
+    finally:
         shutil.rmtree(root, ignore_errors=True)
 
 
