@@ -904,9 +904,9 @@ class DeepRun:
             # from each attempt's record before the merge joins their ledgers (a mix would also join two ledger headers)
             from exopipe.phase3.lib.search import size_rule as SZ
             with open(man, newline='') as f:
-                rds = [os.path.join(r['dir'], 'transients', f'Run_{self.label}') for r in csv.DictReader(f)]
+                rds = [(r['stokes'], os.path.join(r['dir'], 'transients', f'Run_{self.label}')) for r in csv.DictReader(f)]
             try:
-                u.meta['size_rule'] = SZ.one_rule(rds)
+                u.meta['size_rule'] = SZ.one_rule_of('deep', rds, check=False)
                 u.meta['conform_axis'] = ('production\'s step' if u.meta['size_rule']['rule'] == 'production'
                                           else SZ.conform_axis_mode())
             except RuntimeError as e:
@@ -917,7 +917,8 @@ class DeepRun:
                                               'the deep pass (its conformance and multiples fork)')   # its axis step switched
                 if why:                                                                              # off needs the switch:
                     u.refuse(why)                                                                    # refused here, early
-            rc, tail, hits = self.call(u, 'p3s3_merge.py', [self.U], env, self.log,
+            merge, margs = SZ.merge_command(u.meta['size_rule'], self.script('p3s3_merge.py'), [self.U])
+            rc, tail, hits = self.call(u, merge, margs, env, self.log,
                                        keep=('merge gate:', 'merge: WARNING', 'merge refresh:', 'merge (test/plan run)'))
             if rc != 0:
                 self.say('merge gate REFUSED - pass aborted')
@@ -1378,7 +1379,7 @@ class DeepRun:
                 from exopipe.phase3.lib.catalog import incremental as _inc      # silently when its source cannot be read
                 u.meta['sstack_threshold'] = list(_inc.sstack_threshold())
             from exopipe.phase3.lib.search import size_rule as SZ    # under the size / axis rule the builder's 7-8 sigma gate
-            szr = self.size_rule()                                      # for unpromoted singles never acts (replaced by the rule)
+            szr = SZ.record_of(self.size_rule(), st)                    # for unpromoted singles never acts (replaced by the rule)
             u.meta['size_rule'] = szr['rule']
             bargs = [f'selected_{st}_{tier}.csv', f'source_catalogs_{K}', 'v_deep_images.csv']
             if self.design_b:
@@ -1873,7 +1874,10 @@ class DeepRun:
                 p('    writes: stage_harvest/harvest_manifest.csv; class harvest_manifest')
             elif stage == 'merge':
                 preds(self.u('merge'))
-                cmd([self.py, self.script('p3s3_merge.py'), self.U], self.env(state_dir=env_state)[1], self.log)
+                from exopipe.phase3.lib.search import size_rule as SZ
+                merge, margs = SZ.merge_command(SZ.one_rule_of('deep', []) if SZ.two_products('deep') else {},
+                                                self.script('p3s3_merge.py'), [self.U])
+                cmd([self.py, merge] + margs, self.env(state_dir=env_state)[1], self.log)
                 p('    writes: master_catalog.csv, master_catalog_refused.csv, selected_all.csv, v_deep_ledger.csv, '
                   'v_deep_images.csv, stale_attempts.csv (append), candidates/ refusals/ sigstack/ vresid/ iresid/ '
                   'v110_products/ parent_catalogs/; stage copies; class merged_record')

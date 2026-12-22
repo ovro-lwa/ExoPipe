@@ -358,7 +358,7 @@ def test_the_engine_child_and_the_build_are_wired_to_it():
     """The engine (deep_search.run_deep_cell) asks the rule of its own LST when no step environment names one; the cumulative
     build takes its drop's gate from tenmin_merge_gate (the build itself: tests/test_deep_omission.py test_serve_build)."""
     src = open(os.path.join(REPO, 'exopipe', 'phase3', 'lib', 'search', 'deep_search.py')).read()
-    assert src.count('_SZ.engine_rule(cadence, lst)') == 1 and '_SZ.engine_rule(cadence)' not in src
+    assert src.count('_SZ.engine_rule(cadence, lst, stokes)') == 1 and '_SZ.engine_rule(cadence)' not in src
     src = open(os.path.join(REPO, 'exopipe', 'phase3', 'lib', 'serve', 'sublst_build.py')).read()
     assert src.count('= tenmin_merge_gate(plan.lsts, u)') == 1 and 'tenmin_size_gate()' not in src
 

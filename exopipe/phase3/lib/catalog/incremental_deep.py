@@ -820,7 +820,7 @@ def _delta(run, d, st, out, label, K, table, sha, nights, before):
         bad = GS.covers(table, os.path.join(B, sel))
         if bad:
             u.refuse(f'{K}: the grouping {table} does not hold the delta input as selected ({len(bad)}+ rows, e.g. {bad[:3]})')
-        szr = d.size_rule()
+        szr = SZ.record_of(d.size_rule(), K[0])
         if st.get('size_rule') and (szr or {}).get('rule') != st['size_rule'].get('rule'):
             u.refuse(f'{K}: the night was searched under the size rule {(szr or {}).get("rule")!r}, the all-nights pass under '
                      f'{st["size_rule"].get("rule")!r}')
