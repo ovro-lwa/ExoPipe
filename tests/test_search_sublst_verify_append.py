@@ -22,17 +22,20 @@ since a content test of the cell passed on it. The gate refuses what it refused 
              scoped verify; an older frame the append rewrites has its pbcorr sibling and its stamps read, an older stamp
              (any of its files) the append rewrites is read (each refuses when it no longer matches)
   errors     a night's catalogue with a NUL byte or an invalid UTF-8 byte: no scoped proof, every product tested, the
-             content test refuses and the publish is rolled back; an exception inside the verify rolls the publish back
-             and propagates (status error)
+             content test refuses and the publish is rolled back; an exception or a KeyboardInterrupt inside the verify
+             rolls the publish back and propagates (status error); a rollback that itself fails is said, with where the
+             replaced files are: the failed verify refuses with it, an error inside the verify keeps its own error
   reread     each append re-reads a rotating share (1/VERIFY_REREAD_EVERY) of the older frames and stamps, so every
-             older file is read within that many appends: a corruption below the file system (bytes changed, inode and
-             times kept) is refused within them; VERIFY_REREAD_EVERY must be a whole number >= 1
+             older file is read within that many appends, a frame, its pbcorr partner and its stamps together: a
+             corruption below the file system (bytes changed, inode and times kept) is refused within them;
+             VERIFY_REREAD_EVERY must be a whole number >= 1
   scope      the scoped verify reads the night's frames and stamps and every cumulative record, not the older frames and
              stamps; a changed catalogue row has its stamp read; the content tests run once (outputs recorded with the
              verify's results, their context without the verify's scope); a changed catalogue header has every stamp
              read; a changed verify_context (PB maps, numpy and astropy versions among it), a changed product list, a
-             record of another published dir, a record that is not done, code changed since the verifying record (its
-             'code', record.code_current), a catalogue changed before the window and VERIFY_SCOPE = 'full' each test
+             record of another published dir, a record that is not done, code changed since the verifying record or any
+             older link of the chain (verified_cell.code, record.code_current), a verified state without a code map, a
+             catalogue changed before the window and VERIFY_SCOPE = 'full' each test
              every product; code edited on disk during the run records no verified state; a file changed while the
              tests run is caught at the next append (the verified manifest is the one taken before the tests); a newer
              done record that verified nothing is passed over; an empty lock file opened between appends is no change; a
@@ -833,12 +836,80 @@ def test_catalogue_unreadable_before_the_publish_tests_every_product():
 
 
 def test_an_error_in_the_verify_rolls_the_publish_back_and_propagates():
-    root = _tmp()
+    """An error inside the verify - an exception, or a KeyboardInterrupt (a kill), which 'except Exception' would miss -
+    rolls the publish back and propagates: the cell is byte for byte and entry for entry as before."""
     saved = TS._unchanged_since_verified
+    for kind in (RuntimeError, KeyboardInterrupt):
+        root = _tmp()
+        try:
+            _setup(root)
+            pub = _cell(root)
+            before = _state(pub)
+
+            def boom(*a, **k):
+                raise kind('boom inside the verify')
+            TS._unchanged_since_verified = boom
+            try:
+                _append(root, NIGHTS[3])
+                raise AssertionError(f'the {kind.__name__} inside the verify did not propagate')
+            except BaseException as e:          # noqa: B902 - KeyboardInterrupt is the point
+                assert type(e) is kind and 'boom' in str(e), (kind, repr(e))
+            rec = record.load_record(os.path.join(root, 'out'), 'search', TS._unit_name(ARM, CELL, S, NIGHTS[3]))
+            assert rec and rec['status'] == 'error' and 'verified_cell' not in rec['meta'], (kind, rec and rec['status'])
+            assert any('publish rolled back' in n for n in rec['notes']), (kind, rec['notes'])
+            after = _state(pub)
+            assert after == before, (kind, sorted(k for k in set(after) | set(before) if after.get(k) != before.get(k))[:5])
+        finally:
+            TS._unchanged_since_verified = saved
+            shutil.rmtree(root, ignore_errors=True)
+
+
+def _failing_rollback():
+    """(restore, flag): copy_tree raises from the moment verify_append starts - the rollback's restore of the replaced
+    files fails."""
+    real_ct, real_va = TS.copy_tree, TS.verify_append
+    flag = [False]
+
+    def ct(src, dst):
+        if flag[0]:
+            raise OSError('stand-in: the restore cannot be written')
+        return real_ct(src, dst)
+
+    def va(*a, **k):
+        flag[0] = True
+        return real_va(*a, **k)
+    TS.copy_tree, TS.verify_append = ct, va
+
+    def restore():
+        TS.copy_tree, TS.verify_append = real_ct, real_va
+    return restore, flag
+
+
+def test_a_rollback_that_fails_after_a_failed_verify_refuses_and_says_where_the_files_are():
+    root = _tmp()
+    restore = None
     try:
         _setup(root)
-        pub = _cell(root)
-        before = _state(pub)
+        restore, _flag = _failing_rollback()
+        rec = _append(root, NIGHTS[3], bad_stamp=True)
+        restore()
+        backup = (rec['meta'].get('published') or {}).get('backup')
+        assert rec['status'] == 'refused' and backup, (rec['status'], rec['meta'].get('published'))
+        why = rec.get('reason') or ''
+        assert 'rollback of the publish FAILED' in why and backup in why and 'candidate_stamps' in why, why
+        assert 'verified_cell' not in rec['meta'], rec['meta']
+    finally:
+        if restore:
+            restore()
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_a_rollback_that_fails_after_an_error_in_the_verify_keeps_the_error():
+    root = _tmp()
+    restore, saved = None, TS._unchanged_since_verified
+    try:
+        _setup(root)
+        restore, _flag = _failing_rollback()
 
         def boom(*a, **k):
             raise RuntimeError('boom inside the verify')
@@ -847,13 +918,14 @@ def test_an_error_in_the_verify_rolls_the_publish_back_and_propagates():
             _append(root, NIGHTS[3])
             raise AssertionError('the error inside the verify did not propagate')
         except RuntimeError as e:
-            assert 'boom' in str(e), e
+            assert 'boom' in str(e), e                  # the verify's own error, not the rollback's
         rec = record.load_record(os.path.join(root, 'out'), 'search', TS._unit_name(ARM, CELL, S, NIGHTS[3]))
-        assert rec and rec['status'] == 'error' and 'verified_cell' not in rec['meta'], rec and rec['status']
-        assert any('rolled back' in n for n in rec['notes']), rec['notes']
-        after = _state(pub)
-        assert after == before, sorted(k for k in set(after) | set(before) if after.get(k) != before.get(k))[:5]
+        backup = (rec['meta'].get('published') or {}).get('backup')
+        assert rec['status'] == 'error' and backup, (rec['status'], rec['meta'].get('published'))
+        assert any('rollback of the publish FAILED' in n and backup in n for n in rec['notes']), rec['notes']
     finally:
+        if restore:
+            restore()
         TS._unchanged_since_verified = saved
         shutil.rmtree(root, ignore_errors=True)
 
@@ -906,13 +978,62 @@ def test_code_changed_since_the_verifying_record_tests_every_product():
         _setup(root)
         p = record.record_path(os.path.join(root, 'out'), 'search', TS._unit_name(ARM, CELL, S, NIGHTS[2]))
         rec = json.load(open(p))
-        assert 'exopipe.phase3.lib.search.tests' in rec['code'], sorted(rec['code'])[:5]
-        rec['code']['exopipe.phase3.lib.search.tests'] = '0' * 12         # the test module that ran was another
+        code = rec['meta']['verified_cell']['code']
+        assert 'exopipe.phase3.lib.search.tests' in code, sorted(code)[:5]
+        code['exopipe.phase3.lib.search.tests'] = '0' * 12               # the test module that ran was another
         json.dump(rec, open(p, 'w'))
         rec = _append(root, NIGHTS[3])
         assert rec['status'] == 'done' and _scope(rec)['mode'] == 'full', _scope(rec)
         assert 'code changed: exopipe.phase3.lib.search.tests' in _scope(rec)['why'], _scope(rec)
     finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_a_verified_state_without_a_code_map_tests_every_product():
+    root = _tmp()
+    try:
+        _setup(root)
+        p = record.record_path(os.path.join(root, 'out'), 'search', TS._unit_name(ARM, CELL, S, NIGHTS[2]))
+        rec = json.load(open(p))
+        del rec['meta']['verified_cell']['code']
+        json.dump(rec, open(p, 'w'))
+        rec = _append(root, NIGHTS[3])
+        assert rec['status'] == 'done' and _scope(rec)['mode'] == 'full', _scope(rec)
+        assert 'names no code map' in _scope(rec)['why'], _scope(rec)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_code_changed_in_an_older_link_tests_every_product():
+    """A module the full verify ran but the scoped append after it did not load (unloaded between them) stays in the
+    verified state's code map, which carries every link back to the last full verify: when that module changes on disk,
+    the next append tests every product."""
+    import importlib
+    root = _tmp()
+    mod = 'exopipe_verify_probe_mod'
+    d = os.path.join(root, 'probe_code')
+    src = os.path.join(d, mod + '.py')
+    _put(src, 'X = 1\n')
+    sys.path.insert(0, d)
+    try:
+        importlib.invalidate_caches()
+        importlib.import_module(mod)
+        _setup(root)                                    # night 3: the full verify ran with the probe module loaded
+        p = record.record_path(os.path.join(root, 'out'), 'search', TS._unit_name(ARM, CELL, S, NIGHTS[2]))
+        assert mod in json.load(open(p))['meta']['verified_cell']['code']
+        del sys.modules[mod]                            # the next append does not load it
+        rec = _append(root, NIGHTS[3])
+        assert rec['status'] == 'done' and _scope(rec)['mode'] == 'append', (rec.get('reason'), _scope(rec))
+        assert mod not in rec['code'] and mod in rec['meta']['verified_cell']['code'], sorted(rec['code'])[:3]
+        _put(src, 'X = 2\n')                            # changed on disk, listed only in the older link
+        time.sleep(0.05)
+        rec = _append(root, NIGHTS[4])
+        sc = _scope(rec)
+        assert rec['status'] == 'done' and sc['mode'] == 'full' and f'code changed: {mod}' in sc['why'], sc
+    finally:
+        sys.modules.pop(mod, None)
+        if d in sys.path:
+            sys.path.remove(d)
         shutil.rmtree(root, ignore_errors=True)
 
 
@@ -980,8 +1101,14 @@ def test_older_files_are_reread_in_turn():
             assert sc['frames_unchanged'] + sc['reread']['frames'] >= 6, sc
             assert sc['reread']['frames'] + sc['reread']['stamps'] > 0, sc         # each append re-reads a share,
             assert sc['frames_unchanged'] > 0, sc                                    # not every older file
-            seen_f |= set(_read('search_frame'))
-            seen_s |= set(_read('stamp'))
+            fr_read, st_read = set(_read('search_frame')), set(_read('stamp'))
+            for o in NIGHTS[:3]:                        # a frame, its pbcorr partner and its stamps: re-read together
+                plain, pbc = os.path.basename(_frame('', o)), os.path.basename(_frame('', o, True))
+                stamps = {_cid(o, k) for k in range(STAMPS_PER_NIGHT)}
+                assert (plain in fr_read) == (pbc in fr_read) == (stamps <= st_read), (n, o, sorted(fr_read))
+                assert stamps <= st_read or not stamps & st_read, (n, o, sorted(stamps & st_read))
+            seen_f |= fr_read
+            seen_s |= st_read
             time.sleep(0.05)
         assert shares == [(0, 2), (1, 2)], shares
         assert older_frames <= seen_f and older_stamps <= seen_s, (older_frames - seen_f, older_stamps - seen_s)
@@ -1240,8 +1367,10 @@ def test_run_unit_takes_the_window_before_the_publish_and_verifies_after():
     assert len(tries) == 1, tries
     h = tries[0].handlers
     assert len(h) == 1 and getattr(h[0].type, 'id', '') == 'BaseException', ast.dump(tries[0])
-    calls = [getattr(c.func, 'id', '') for b in h[0].body for c in ast.walk(b) if isinstance(c, ast.Call)]
-    assert 'rollback' in calls and isinstance(h[0].body[-1], ast.Raise) and h[0].body[-1].exc is None, ast.dump(h[0])
+    calls = [c for b in h[0].body for c in ast.walk(b) if isinstance(c, ast.Call)
+             and getattr(c.func, 'id', '') == '_undo_publish']
+    assert len(calls) == 1 and any(getattr(a, 'id', '') == 'rollback' for a in calls[0].args), ast.dump(h[0])
+    assert isinstance(h[0].body[-1], ast.Raise) and h[0].body[-1].exc is None, ast.dump(h[0])
 
 
 def _all_tests():
