@@ -12,7 +12,12 @@ FINDING-20261222-TENMIN-CHAIN-DOES-NOT-RECORD-FLOOR-ELEVATION-FUNCTION, option (
       all-nights directory's, a night without records, an input changed since the view, an incomplete view: 'unrecorded';
   cumulative  per LST the floor record of the version the merge read, 'unrecorded' with the reason for an LST run without
       one, of another LST, of another master_catalog.csv or itself unrecorded; the cumulative's own sha256;
-  the reader (read_served)  the served run's own record: absent, the sha256 of the served file, the hour's LST entry.
+  the reader (read_served)  the served run's own record: absent, the sha256 of the served file, the hour's LST entry, the
+      reader's kinds (a deep record is not a 10-minute run's, nor the reverse);
+  deep, copied (pages --tier deep --from-run)  the stage-in writes <run>/_records/floor.json from the source run's records
+      of the copied master_catalog.csv: its own floor.json (sha256, the same bytes), else the deep chain's conform stage
+      record (deep_chain.DeepRun.write_stage_json) of the label whose stage_conform or stage_fitpos copy has its content,
+      every such record alike - else 'unrecorded' with the reason; an earlier stage-in's record never stands.
 Scratch: tempfile under $TMPDIR, removed at the end.
 """
 import json
@@ -436,6 +441,269 @@ def test_the_cumulative_build_writes_its_record():
         assert FR.read_served(B, '05h') == (*EXACT, fj + ' (its entry for LST 05h)')
         assert FR.read_served(B, '06h') == (None, None, fj + ' (its entry for LST 06h): ' + e6['reason'])
         assert not (u.status == 'refused' and 'floor' in (u.reason or '')), u.reason
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+# ---- deep: the run pages --tier deep --from-run builds ----------------------------------------------------------------
+
+def deep_chain(d, label, ep_fn=EXACT, mode='check', conform_copy=True, fitpos_copy=False):
+    """The deep chain's own writer (deep_chain.DeepRun.write_stage_json) over the run directory ``d``: label's conform
+    stage record beside its copy of d/master_catalog.csv (``conform_copy`` False: a copy of another catalog), and with
+    ``fitpos_copy`` the fit-positions stage's copy and record. ``ep_fn`` (elev_epoch, elev_function); None leaves a field
+    out (a record written before 2026-12-19 names no elev_function)."""
+    from exopipe.phase3.lib.catalog import deep_chain as DC
+    me = types.SimpleNamespace(U=d, label=label, run=types.SimpleNamespace(run_id='test-run'))
+    base = os.path.join(d, '_records', 'catalog', label)
+    txt = open(os.path.join(d, 'master_catalog.csv'), newline='').read()
+    sd = os.path.join(base, 'stage_conform')
+    put(os.path.join(sd, 'master_catalog.csv'), txt if conform_copy else txt + 'c999,05h,Red,V,5.0\n')
+    kw = {k: v for k, v in zip(('elev_epoch', 'elev_function'), ep_fn or ()) if v is not None}
+    DC.DeepRun.write_stage_json(me, sd, merge_copy='/m', parent_dir='/p', mode=mode, **kw)
+    if fitpos_copy:
+        fd = os.path.join(base, 'stage_fitpos')
+        put(os.path.join(fd, 'master_catalog.csv'), txt)
+        DC.DeepRun.write_stage_json(me, fd, input=os.path.join(sd, 'master_catalog.csv'))
+    return os.path.join(sd, 'stage.json')
+
+
+def deep_world(d, rows=('c001,04h,Red,V,7.5\n', 'c002,05h,Blue,I,6.1\n')):
+    """A source run SRC (its master_catalog.csv) and the run U its catalog was copied into (shutil.copy2, as the stage-in
+    copies)."""
+    S, U = os.path.join(d, 'Run_SRC'), os.path.join(d, 'Run_U')
+    put(os.path.join(S, 'master_catalog.csv'), HEAD + ''.join(rows))
+    os.makedirs(U, exist_ok=True)
+    shutil.copy2(os.path.join(S, 'master_catalog.csv'), os.path.join(U, 'master_catalog.csv'))
+    return S, U
+
+
+def test_deep_copied_from_a_source_run():
+    d = tempfile.mkdtemp(prefix='test_floor_record_')
+    try:
+        S, U = deep_world(d)
+        rec = os.path.join(S, '_records', 'catalog')
+        sjA = os.path.join(rec, 'A', 'stage_conform', 'stage.json')
+
+        def case(setup, want_floor, *why):
+            shutil.rmtree(os.path.join(S, '_records'), ignore_errors=True)
+            setup()
+            r = FR.deep_placed_record(U, S)
+            assert r['kind'] == 'deep' and r['source'] == S and r['source_kind'] == 'deep-run', r
+            assert r['master_catalog_sha256'] == FR.sha256_file(os.path.join(U, 'master_catalog.csv')), r
+            if want_floor:
+                assert (r['elev_epoch'], r['elev_function']) == want_floor and r['reason'] is None, (want_floor, r)
+                assert r['derived_from'] and all(e['sha256'] == FR.sha256_file(e['path']) for e in r['derived_from']), r
+            else:
+                assert r['elev_epoch'] == r['elev_function'] == FR.UNRECORDED and r['reason'], (why, r)
+                for w in why:
+                    assert w in r['reason'], (w, r['reason'])
+            return r
+        r = case(lambda: deep_chain(S, 'A'), EXACT)
+        assert [e['path'] for e in r['derived_from']] == [os.path.join(rec, 'A', 'stage_conform', 'master_catalog.csv'),
+                                                         sjA], r['derived_from']
+        case(lambda: deep_chain(S, 'A', ('mid-hour', 'formula'), mode='remove'), ('mid-hour', 'formula'))
+        # the fitted copy is the catalog (the conform copy is of the catalog before the fit): the conform record is its
+        r = case(lambda: deep_chain(S, 'A', conform_copy=False, fitpos_copy=True), EXACT)
+        assert r['derived_from'][0]['path'] == os.path.join(rec, 'A', 'stage_fitpos', 'master_catalog.csv'), r
+        case(lambda: (deep_chain(S, 'A'), deep_chain(S, 'B')), EXACT)
+        case(lambda: (deep_chain(S, 'A'), deep_chain(S, 'B', ('mid-hour', 'formula'))), None,
+             'deep-chain conform stage records that belong to its master_catalog.csv disagree: ', sjA)
+        case(lambda: (deep_chain(S, 'A'), deep_chain(S, 'B', conform_copy=False)), EXACT)    # B: another catalog's
+        case(lambda: deep_chain(S, 'A', ('frame-mid', None)), None, sjA + ', the deep-chain conform stage record that '
+             'belongs to it, names no elev_epoch / elev_function')
+        case(lambda: deep_chain(S, 'A', conform_copy=False), None, 'none of the 1 deep-chain conform stage records under '
+             + rec + ' belongs to its master_catalog.csv: no stage copy has its content')
+        # a stage copy read once, then rewritten with its size and time kept, other bytes: compared byte for byte again
+        # (filecmp would answer from its cache)
+        case(lambda: (deep_chain(S, 'A'), FR.deep_placed_record(U, S),
+                      twin(os.path.join(rec, 'A', 'stage_conform', 'master_catalog.csv'))), None,
+             'none of the 1 deep-chain conform stage records')
+        case(lambda: (deep_chain(S, 'A'), put(sjA, '{not json')), None, sjA + ' cannot be read (')
+        case(lambda: (deep_chain(S, 'A'), put(sjA, '["x"]')), None, sjA + ' cannot be read (ValueError)')
+        case(lambda: os.makedirs(rec), None, rec + ' holds no deep-chain conform stage record')
+        case(lambda: None, None, 'the source run ' + S + ' holds neither a floor record (' + os.path.join(S, FR.FLOOR_JSON)
+             + ') nor deep-chain records (' + rec + ')')
+        # the source is itself a copy: its own floor record of the same bytes is the record (a copy of a copy)
+        sfj = os.path.join(S, FR.FLOOR_JSON)
+        src_rec = dict(version=1, kind='deep', source='/a', source_kind='deep-run', elev_epoch='frame-mid',
+                       elev_function='exact-altaz', reason=None, derived_from=[],
+                       master_catalog_sha256=FR.sha256_file(os.path.join(S, 'master_catalog.csv')))
+        r = case(lambda: put(sfj, json.dumps(src_rec)), EXACT)
+        assert r['derived_from'][0]['path'] == sfj, r
+        case(lambda: put(sfj, json.dumps(dict(src_rec, master_catalog_sha256='0' * 64))), None,
+             sfj + ' is not the record of its master_catalog.csv', S + ' holds no deep-chain records (' + rec + ')')
+        case(lambda: put(sfj, json.dumps(dict(src_rec, elev_epoch=FR.UNRECORDED, elev_function=FR.UNRECORDED,
+                                               reason='why not'))), None, sfj + ': why not')
+        case(lambda: put(sfj, json.dumps(dict(src_rec, kind='per-lst', lst='04h'))), None,
+             sfj + ' is the record of a per-lst run, not of a deep run')
+        # ... a usable source floor record that is not the record of the copied bytes, then the chain's record that is
+        case(lambda: (put(sfj, json.dumps(src_rec)), deep_chain(S, 'A', ('mid-hour', 'formula'), mode='remove'),
+                      twin(os.path.join(U, 'master_catalog.csv'))), None,
+             sfj + ' is the record of ' + os.path.join(S, 'master_catalog.csv') + ', which is not '
+             + os.path.join(U, 'master_catalog.csv'), 'none of the 1 deep-chain conform stage records')
+        shutil.copy2(os.path.join(S, 'master_catalog.csv'), os.path.join(U, 'master_catalog.csv'))
+        # nothing to derive from
+        assert FR.deep_placed_record(U, None)['reason'] == 'the run it was copied from is not named'
+        real = FR.deep_floor
+        FR.deep_floor = lambda *a: 1 / 0
+        try:
+            r = FR.deep_placed_record(U, S)
+        finally:
+            FR.deep_floor = real
+        assert r['reason'].startswith('the derivation failed (ZeroDivisionError') and r['master_catalog_sha256'], r
+        os.unlink(os.path.join(U, 'master_catalog.csv'))
+        r = FR.deep_placed_record(U, S)
+        assert r['reason'] == 'the run holds no master_catalog.csv' and r['master_catalog_sha256'] is None, r
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_deep_reader_order():
+    """A served deep run's floor (deep_floor, as the hour email reads it): its floor.json (a deep record, its sha256 the
+    served file's), else the chain's record that belongs to the served file, else PREDATES (neither)."""
+    d = tempfile.mkdtemp(prefix='test_floor_record_')
+    try:
+        S, U = deep_world(d)
+        mc, fj = os.path.join(U, 'master_catalog.csv'), os.path.join(U, FR.FLOOR_JSON)
+        rec = os.path.join(U, '_records', 'catalog')
+        assert FR.deep_floor(U, mc) == (None, None, [], FR.PREDATES, None)
+        deep_chain(S, 'A')
+        FR.write(U, FR.deep_placed_record(U, S))
+        assert FR.read_served(U, kinds=FR.DEEP_KINDS) == (*EXACT, fj)
+        e, f, used, why, words = FR.deep_floor(U, mc)
+        assert (e, f, why, words) == (*EXACT, None, fj) and [x['path'] for x in used] == [fj, mc], (e, f, why, words, used)
+        # a deep record is not a 10-minute run's
+        assert FR.read_served(U, '04h') == (None, None, fj + ' is the record of a deep run, not of a per-lst or cumulative '
+                                            'run'), FR.read_served(U, '04h')
+        # the floor record comes before the run's own chain records
+        deep_chain(U, 'L', ('mid-hour', 'formula'), mode='remove')
+        assert FR.deep_floor(U, mc)[:2] == EXACT
+        # the served file rewritten (its size and time kept): the floor record is not its record; the chain record whose
+        # copy has its content is
+        shutil.rmtree(rec)
+        twin(mc)
+        deep_chain(U, 'L', ('mid-hour', 'formula'), mode='remove')
+        e, f, used, why, words = FR.deep_floor(U, mc)
+        assert (e, f, why) == ('mid-hour', 'formula', None) and words == os.path.join(rec, 'L', 'stage_conform',
+                                                                                      'stage.json'), (e, f, why, words)
+        # neither usable: both reasons, never PREDATES
+        shutil.rmtree(rec)
+        e, f, used, why, words = FR.deep_floor(U, mc)
+        assert e is None and why.startswith(fj + ' is not the record of its master_catalog.csv') and why.endswith(
+            '; ' + U + ' holds no deep-chain records (' + rec + ')'), why
+        os.unlink(fj)
+        assert FR.deep_floor(U, mc)[3] == FR.PREDATES
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+class _DU:
+    def __init__(self, name, **kw):
+        self.name, self.meta, self.notes, self.outputs, self.inputs = name, dict(kw), [], [], []
+        self.status, self.reason = None, ''
+
+    def note(self, t):
+        self.notes.append(t)
+
+    def add_input(self, p, *a, **k):
+        self.inputs.append(p)
+
+    def add_output(self, path, cls, test=True, **ctx):
+        self.outputs.append((path, cls))
+
+
+class _DRun:
+    def __init__(self, out, fresh=False):
+        self.out_root, self.fresh, self.units = out, fresh, []
+
+    def unit(self, name, **kw):
+        import contextlib
+        from exopipe.phase3.core.record import Refusal
+
+        @contextlib.contextmanager
+        def cm():
+            u = _DU(name, **kw)
+            self.units.append(u)
+            try:
+                yield u
+            except Refusal as e:
+                u.status, u.reason = 'refused', str(e)
+                return
+            u.status = 'done'
+        return cm()
+
+
+def test_the_deep_stagein_writes_its_floor_record():
+    """lib/pages/tier_deep.stage_stagein (pages --tier deep --from-run) on a source run: the run's floor.json, read by the
+    hour email (lib/notify/sources.floored_as)."""
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.lib.notify import sources
+    from exopipe.phase3.lib.pages import tier_deep as TD
+    d = tempfile.mkdtemp(prefix='test_floor_record_')
+    try:
+        S = os.path.join(d, 'Run_SRC')
+        put(os.path.join(S, 'master_catalog.csv'), HEAD + 'c001,04h,Red,V,7.5\n')
+        put(os.path.join(S, 'frame_times.csv'), 'x\n')
+        os.utime(os.path.join(S, 'master_catalog.csv'), (1795588474, 1795588474))    # 2026-11-25: before the exact floor
+        U = os.path.join(d, 'out', 'Run_T')
+        c = types.SimpleNamespace(label='T', U=U, from_run=S)
+        fj = os.path.join(U, FR.FLOOR_JSON)
+
+        def stagein(fresh=False):
+            run, done = _DRun(os.path.join(d, 'out'), fresh), {}
+            TD.stage_stagein(c, run, done)
+            u = run.units[-1]
+            assert u.status == 'done' and done == {'T:stagein': 'done'}, (u.status, u.reason)
+            return u
+        # the source has neither a floor record nor deep-chain records: 'unrecorded' - and the email says no record,
+        # never the write-time inference of a run without a record (the copy keeps the source's time: 2026-11-25)
+        u = stagein()
+        r = json.load(open(fj))
+        assert r['kind'] == 'deep' and r['elev_function'] == FR.UNRECORDED and 'holds neither a floor record' in \
+            r['reason'] and u.meta['floor_record']['path'] == fj and u.meta['floor_record']['reason'] == r['reason'], r
+        assert any(n.startswith('floor record: unrecorded at unrecorded (the source run ') for n in u.notes), u.notes
+        w = sources.floored_as('deep', U, CFG)
+        assert w.startswith('has no record of the elevation its floor applied (' + fj + ': the source run ') and \
+            'production\'s code' not in w, w
+        # the source run itself: no record of either kind, its catalog written before 2026-12-19 -> production's formula
+        assert sources.floored_as('deep', S, CFG).startswith('was floored on the formula at the middle of the LST hour')
+        # with the deep chain's record: the exact floor; the email has nothing to say (it shows what the floor applied)
+        deep_chain(S, 'A')
+        u = stagein(fresh=True)
+        r = json.load(open(fj))
+        assert (r['elev_epoch'], r['elev_function']) == EXACT and r['reason'] is None and r['source'] == S, r
+        assert r['master_catalog_sha256'] == FR.sha256_file(os.path.join(U, 'master_catalog.csv')), r
+        assert u.meta['floor_record'] == dict(path=fj, source=S, source_kind='deep-run', elev_function='exact-altaz',
+                                              elev_epoch='frame-mid', reason=None), u.meta['floor_record']
+        assert sources.floored_as('deep', U, CFG) is None
+        # the production conformance mode's record: the email says so, naming the run's own record
+        shutil.rmtree(os.path.join(S, '_records'))
+        deep_chain(S, 'A', ('mid-hour', 'formula'), mode='remove')
+        stagein(fresh=True)
+        assert sources.floored_as('deep', U, CFG).startswith('was floored on the formula at the middle of the LST hour '
+                                                             '(as its ' + fj + ' records), not on the exact')
+        # an earlier stage-in's record never stands: the copy fails part-way (an entry cannot be copied) -> no floor.json
+        import exopipe.phase3.lib.pages.tier_deep as TDm
+        real = TDm.shutil.copy2
+
+        def boom(s_, d_, *a, **k):
+            raise OSError('disk full')
+        TDm.shutil.copy2 = boom
+        try:
+            run = _DRun(os.path.join(d, 'out'), True)
+            try:
+                TD.stage_stagein(c, run, {})
+            except OSError:
+                pass
+        finally:
+            TDm.shutil.copy2 = real
+        assert not os.path.lexists(fj), 'an earlier stage-in\'s floor record stood while its catalog was replaced'
+        # no master_catalog.csv in the source: 'unrecorded' (nothing copied, the run holds none)
+        shutil.rmtree(U)
+        os.unlink(os.path.join(S, 'master_catalog.csv'))
+        u = stagein()
+        assert json.load(open(fj))['reason'] == 'the run holds no master_catalog.csv' and \
+            'master_catalog.csv: absent in the source run' in u.notes, u.notes
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

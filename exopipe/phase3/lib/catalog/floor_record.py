@@ -24,12 +24,21 @@ Run_SLST<hh>B, and the cumulative build merges those runs into Run_SLSTB. Each o
       version_run, floor_json, floor_json_sha256}, from the floor.json of each LST run's version the merge read (pinned,
       G31), when that record names the LST and the sha256 of that version's master_catalog.csv.
 
+  deep, copied (pages --tier deep --from-run, the stagein stage; deep_placed_record)
+      kind 'deep': the run's master_catalog.csv is a copy of the source run's, so the source run's own record is read in
+      the order the reader reads a served deep run (deep_floor): its floor.json (sha256 of its master_catalog.csv, which
+      must be the copied file byte for byte), else the deep chain's conform stage record (stage_conform/stage.json) of the
+      label whose stage_conform or stage_fitpos copy has the copied file's content, every such record alike. The served
+      deep run of the chain itself is the chain's own run directory: it carries those stage records and writes no
+      floor.json.
+
 Anything else - inputs without records, records that disagree, a file that is not the record's - is written as
 UNRECORDED in both fields, with the reason: a method is written only when it is derived. The cumulative build is never
 refused for it (LST runs placed before the records exist).
 
 The hour email reads the served run's own record (read_served; lib/notify/sources.py floored_as): its sha256 must be that of
-the served master_catalog.csv, else the run has no record.
+the served master_catalog.csv, else the run has no record. A served deep run is read by deep_floor: its floor.json, else
+the chain's stage records; a run with neither is judged by the time its catalog was written (floored_as).
 """
 import hashlib
 import json
@@ -41,6 +50,15 @@ UNRECORDED = 'unrecorded'
 VERSION = 1
 CATALOG = 'master_catalog.csv'
 ABSENT = 'absent'                          # read_served: the run holds no floor.json (the reader's write-time inference)
+PREDATES = 'predates'                      # deep_floor: neither floor.json nor deep-chain records (the write-time inference)
+TENMIN_KINDS = ('per-lst', 'cumulative')   # the records of the served 10-minute runs
+DEEP_KINDS = ('deep',)                     # the record of a deep run copied by pages --tier deep --from-run
+KINDS = TENMIN_KINDS + DEEP_KINDS
+# The deep chain's record of its floor: the conform stage's stage.json (deep_chain write_stage_json) beside its copy of
+# master_catalog.csv, the catalog the conform or the fit-positions stage copied (stage_conform, stage_fitpos)
+DEEP_RECORDS = ('stage_conform',)
+DEEP_COPIES = ('stage_conform', 'stage_fitpos')
+DEEP_WHAT = 'deep-chain conform stage record'
 
 
 def _utc():
@@ -183,8 +201,9 @@ def placed_record(run, lst, source, source_kind):
     if not os.path.isfile(placed):
         return dict(rec, elev_function=UNRECORDED, elev_epoch=UNRECORDED, master_catalog_sha256=None, derived_from=[],
                     reason=f'the run holds no {CATALOG}')
-    rec['master_catalog_sha256'] = sha256_file(placed)
+    rec['master_catalog_sha256'] = None
     try:
+        rec['master_catalog_sha256'] = sha256_file(placed)
         if not source:
             ep, fn, used, why = None, None, [], 'the catalog it was placed from is not named'
         elif source_kind == 'night-view':
@@ -193,6 +212,100 @@ def placed_record(run, lst, source, source_kind):
             ep, fn, used, why = catalog_floor(source, placed)
         else:
             ep, fn, used, why = None, None, [], f'source kind {source_kind!r} is neither a catalog directory nor a night view'
+    except Exception as e:                          # noqa: BLE001 - written as the reason, never guessed past
+        ep, fn, used, why = None, None, [], f'the derivation failed ({type(e).__name__}: {e})'
+    if why:
+        return dict(rec, elev_function=UNRECORDED, elev_epoch=UNRECORDED, derived_from=used, reason=why)
+    return dict(rec, elev_function=fn, elev_epoch=ep, derived_from=used, reason=None)
+
+
+def deep_chain_floor(d, placed):
+    """The floor the deep chain recorded in the run directory ``d`` for the file ``placed``: (epoch, function, derived_from,
+    None, words) or (None, None, derived_from, why, None). A label's record (DEEP_RECORDS) belongs to ``placed`` when one of
+    that label's stage copies (DEEP_COPIES) has its content, byte for byte; every record that belongs must be readable,
+    alike, and name an elev_epoch and an elev_function. why is PREDATES when ``d`` holds no chain records at all. The
+    conformance content test reads the deep record the same way (lib/catalog/tests.py _stage_info)."""
+    base = os.path.join(d, '_records', 'catalog')
+    if not os.path.isdir(base):
+        return None, None, [], PREDATES, None
+    recs, used, n = {}, [], 0
+    for label in sorted(os.listdir(base)):
+        sjs = [os.path.join(base, label, r, 'stage.json') for r in DEEP_RECORDS]
+        if not os.path.isfile(sjs[-1]):
+            continue
+        n += 1
+        cps = [os.path.join(base, label, s, CATALOG) for s in DEEP_COPIES]
+        hit = [c for c in cps if os.path.isfile(placed) and os.path.isfile(c) and same_bytes(c, placed)]
+        if not hit:
+            continue
+        used.append(_entry(hit[0]))
+        for sj in sjs:
+            if not os.path.isfile(sj):
+                return None, None, used, (f'{sj}, a {DEEP_WHAT} of the label whose stage copy is its master_catalog.csv, '
+                                          f'is missing (that stage\'s floor is not recorded)'), None
+            try:
+                st = _load(sj)
+                used.append(_entry(sj))
+            except (OSError, ValueError) as e:
+                return None, None, used, f'{sj} cannot be read ({type(e).__name__})', None
+            recs[sj] = (st.get('elev_epoch'), st.get('elev_function'))
+    if not recs:
+        return None, None, used, (f'none of the {n} {DEEP_WHAT}s under {base} belongs to its master_catalog.csv: no stage '
+                                  f'copy has its content' if n else f'{base} holds no {DEEP_WHAT}'), None
+    if len(set(recs.values())) > 1:
+        return None, None, used, (f'the {DEEP_WHAT}s that belong to its master_catalog.csv disagree: '
+                                  + '; '.join(f'{k} records {v[0]!r}, {v[1]!r}' for k, v in sorted(recs.items()))), None
+    sj = sorted(recs)[0]
+    ep, fn = recs[sj]
+    if not (ep and fn) or UNRECORDED in (ep, fn):
+        return None, None, used, f'{sj}, the {DEEP_WHAT} that belongs to it, names no elev_epoch / elev_function', None
+    return ep, fn, used, None, sj + (f' (and {len(recs) - 1} more alike)' if len(recs) > 1 else '')
+
+
+def deep_floor(d, placed):
+    """The floor recorded in the deep run directory ``d`` for the file ``placed``, in the order the hour email reads a
+    served deep run: d's own floor record (FLOOR_JSON, of a DEEP_KINDS kind, its sha256 that of d's master_catalog.csv,
+    which must be ``placed`` byte for byte), else the deep chain's stage record that belongs to ``placed``
+    (deep_chain_floor). (epoch, function, derived_from, None, words) or (None, None, derived_from, why, None); why is
+    PREDATES when ``d`` holds neither a floor.json nor chain records."""
+    fj, base, mc = os.path.join(d, FLOOR_JSON), os.path.join(d, '_records', 'catalog'), os.path.join(d, CATALOG)
+    whys = []
+    ep, fn, words = read_served(d, kinds=DEEP_KINDS)
+    if ep is not None:
+        if os.path.abspath(mc) == os.path.abspath(placed) or same_bytes(mc, placed):    # the served run's own: no reread
+            return ep, fn, [_entry(fj), _entry(mc)], None, words
+        whys.append(f'{fj} is the record of {mc}, which is not {placed}')
+    elif words != ABSENT:
+        whys.append(words)
+    ep, fn, used, why, cw = deep_chain_floor(d, placed)
+    if why is None:
+        return ep, fn, used, None, cw
+    if why == PREDATES and not whys:
+        return None, None, [], PREDATES, None
+    whys.append(f'{d} holds no deep-chain records ({base})' if why == PREDATES else why)
+    return None, None, used, '; '.join(whys), None
+
+
+def deep_placed_record(run, source):
+    """The floor record of the deep run ``run`` whose master_catalog.csv pages --tier deep --from-run copied from the run
+    directory ``source`` (kind 'deep'): derived from the source run's own record of that file (deep_floor), else
+    UNRECORDED with the reason. Nothing is written."""
+    placed = os.path.join(run, CATALOG)
+    rec = dict(version=VERSION, kind='deep', source=os.path.abspath(source) if source else None, source_kind='deep-run',
+               written=_utc())
+    if not os.path.isfile(placed):
+        return dict(rec, elev_function=UNRECORDED, elev_epoch=UNRECORDED, master_catalog_sha256=None, derived_from=[],
+                    reason=f'the run holds no {CATALOG}')
+    rec['master_catalog_sha256'] = None
+    try:
+        rec['master_catalog_sha256'] = sha256_file(placed)
+        if not source:
+            ep, fn, used, why = None, None, [], 'the run it was copied from is not named'
+        else:
+            ep, fn, used, why, _w = deep_floor(source, placed)
+            if why == PREDATES:
+                why = (f'the source run {source} holds neither a floor record ({os.path.join(source, FLOOR_JSON)}) nor '
+                       f'deep-chain records ({os.path.join(source, "_records", "catalog")})')
     except Exception as e:                          # noqa: BLE001 - written as the reason, never guessed past
         ep, fn, used, why = None, None, [], f'the derivation failed ({type(e).__name__}: {e})'
     if why:
@@ -252,11 +365,11 @@ def cumulative_record(run, lst_runs):
                 lsts={lst: _lst_entry(lst, U, d) for lst, (U, d) in sorted(lst_runs.items())})
 
 
-def read_served(run, lst=None):
+def read_served(run, lst=None, kinds=TENMIN_KINDS):
     """(elev_epoch, elev_function, words) of the served run ``run``'s own floor record for the hour's LST ``lst``:
     words name the record; or (None, None, ABSENT) when the run holds no floor.json; or (None, None, why) when it holds no
-    usable record: unreadable, not the record of the served master_catalog.csv (sha256), without an entry of the LST, or
-    UNRECORDED (its reason)."""
+    usable record: unreadable, not the record of the served master_catalog.csv (sha256), of a kind not in ``kinds`` (the
+    reader's tier), without an entry of the LST, or UNRECORDED (its reason)."""
     fj = os.path.join(run, FLOOR_JSON)
     if not os.path.lexists(fj):
         return None, None, ABSENT
@@ -272,6 +385,8 @@ def read_served(run, lst=None):
     if r.get('master_catalog_sha256') != sha:
         return None, None, (f'{fj} is not the record of its master_catalog.csv: it names sha256 '
                             f'{str(r.get("master_catalog_sha256"))[:16]}, the served file\'s is {sha[:16]}')
+    if r.get('kind') in KINDS and r.get('kind') not in kinds:
+        return None, None, f'{fj} is the record of a {r.get("kind")} run, not of a {" or ".join(kinds)} run'
     if r.get('kind') == 'cumulative':
         e = (r.get('lsts') or {}).get(lst)
         if not isinstance(e, dict):
@@ -280,6 +395,8 @@ def read_served(run, lst=None):
     elif r.get('kind') == 'per-lst':
         if lst is not None and r.get('lst') != lst:
             return None, None, f'{fj} is the record of LST {r.get("lst")!r}, not of {lst}'
+        e, where = r, fj
+    elif r.get('kind') == 'deep':
         e, where = r, fj
     else:
         return None, None, f'{fj} is of no known kind ({r.get("kind")!r})'
