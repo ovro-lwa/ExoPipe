@@ -341,16 +341,17 @@ class search_run(_Section):
                                                             # partial (p3s5_search_fleet.sh:128,146-158)
     HYGIENE = 'both-stokes-done'                            # drop the cell's flow work dir and staged attempts once both Stokes of the cell
                                                             # are published in this run (p3s5_search_fleet.sh:297-299); 'never' keeps them
-    UNIT_WORKERS = 2                                        # cells searched at once by one deep search (--workers overrides; 1 to 6): one
+    UNIT_WORKERS = 1                                        # cells searched at once by one deep search (--workers overrides; 1 to 6): one
                                                             # forked cell worker per cell, the cell's units in turn in it (V before I, each
                                                             # under the cell lock; deep_step.run_cells_parallel). Speed only: every product,
-                                                            # record and register row is the serial run's. 2: a unit's process tree peaks at
-                                                            # 2-4.5 GiB PSS at 18-36 MHz and Red, 6-18 GiB at 41-82 MHz, Green and Full (from
-                                                            # /proc on lwacalim07, 2026-12-21/22, MemAvailable 53-83 GiB); the feeder runs
-                                                            # up to 4 items on the node, so 8 units at most, each spending about a third of
-                                                            # its wall time staging from and publishing to Lustre (about 2.5 Lustre-heavy at
-                                                            # once on average; the site limit is 6); UNIT_WORKERS_MIN_AVAIL_GIB holds further
-                                                            # cells back while memory is short
+                                                            # record and register row is the serial run's (3 cells: 1.83x faster with 3).
+                                                            # 1 (serial) while the deep node lacks the memory: with serial searches its
+                                                            # MemAvailable had median 50, 10th percentile 34 and minimum 17 GiB (5 s
+                                                            # samples, 2026-12-22 00:45-01:05 UTC; sub-LST stacks of up to 45 GiB and the
+                                                            # recorders share the node), and a unit's process tree peaks at 2-4.5 GiB PSS at
+                                                            # 18-36 MHz and Red, 6-18 GiB at 41-82 MHz, Green and Full, so a second cell per
+                                                            # item could take the node's last memory in those dips. 2 once the node has the
+                                                            # headroom (4 items -> 8 units, about 2.5 Lustre-heavy at once; site limit 6)
     UNIT_WORKERS_MIN_AVAIL_GIB = 58                         # a further cell worker starts only while the node's MemAvailable is at least
                                                             # this (GiB; the first always starts): a 40 GiB margin plus the
                                                             # largest unit measured (17.9 GiB PSS, a Full I unit, 2026-12-22), rounded up

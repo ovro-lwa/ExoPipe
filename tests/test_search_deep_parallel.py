@@ -360,7 +360,13 @@ def test_unit_workers():
     assert [[it.name for it in x] for x in g] == [[f'{c}_V', f'{c}_I'] for c in CELLS]
     run = types.SimpleNamespace(dry_run=False)
     a = types.SimpleNamespace(workers=None)
-    assert CFG.search_run.UNIT_WORKERS == 2 and DS.unit_workers(a, run, ['detect'], g) == 2
+    dflt = CFG.search_run.UNIT_WORKERS
+    assert 1 <= dflt <= DS.UNIT_WORKERS_MAX and DS.unit_workers(a, run, ['detect'], g) == min(dflt, len(g))
+    CFG.search_run.UNIT_WORKERS = 2                                 # without --workers the default is the config's
+    try:
+        assert DS.unit_workers(a, run, ['detect'], g) == 2
+    finally:
+        CFG.search_run.UNIT_WORKERS = dflt
     assert DS.unit_workers(types.SimpleNamespace(workers=5), run, ['detect'], g) == 4      # never more than the cells
     assert DS.unit_workers(types.SimpleNamespace(workers=3), types.SimpleNamespace(dry_run=True), ['detect'], g) == 1
     assert DS.unit_workers(types.SimpleNamespace(workers=3), run, ['preflight'], g) == 1
@@ -373,7 +379,8 @@ def test_unit_workers():
             raise AssertionError(f'--workers {bad} not refused')
         except Refusal:
             pass
-    print('PASS unit_workers: plans and a cell in two groups serial; 1..6; config default 2; at most one worker per cell')
+    print(f'PASS unit_workers: plans and a cell in two groups serial; 1..6; the default is the config\'s ({dflt}); at most one '
+          f'worker per cell')
 
 
 def main():
