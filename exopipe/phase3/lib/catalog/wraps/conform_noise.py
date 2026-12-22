@@ -79,6 +79,14 @@ Only the band choice changes: removals' per-band calls receive each row's OWN fo
 must-be-the-parent test's systematic, parent_curve_table M16), checked row by row against production's split, refused on any
 other call structure. Lines 'CONFORM-KEY-CLAMP: ...' (the first 50 rows) and 'CONFORM-KEY-CLAMP done: <n> row(s) ...'.
 At the 10-minute cadence with P3_TABLE_ELEV=1 the env is required (refused when absent or malformed).
+
+THE EXCLUSION TEST (P7; clv15 fix_ledger FINDING-20261222-EXCLUSION-TEST-NEVER-MATCHES-10-MINUTE-WINDOW-DATES): the module
+removes a row whose (LST, band, date) data_decisions.csv excludes, and a pulsar's group takes no such neighbor. The list is
+by night and a 10-minute row's date is a window ('2025-09-13T02'), so production's co-add module, which the module imports,
+matched no 10-minute row. In every mode the test is asked for the window's night; any other form of date REFUSES. A row on
+a night excluded after its search is removed as 'excluded epoch ...', in the module's own row loop; the other nights' rows
+stay (config catalog_sublst.NIGHT_EXCLUDED_AFTER_SEARCH). The table's noise (P1) is taken before that loop, over every row
+read, so such a night stays in the statistic (R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT).
 Machine lines (stdout): 'CONFORM-NOISE start ...', 'CONFORM-NOISE done ...', 'CONFORM-NOISE REFUSING: ...' (exit 2).
 """
 import csv
@@ -86,6 +94,7 @@ import hashlib
 import io
 import math
 import os
+import re
 import sys
 import tokenize
 import types
@@ -137,6 +146,11 @@ PATCHES = [
      "_ra, _de, elev=_el,",
      "_c, _n = __CONFORM_NOISE__.removals(_PCT, _s, _b, _G.parents(_l, _b), _RMS.get((_l, _b, _sp), 0.0), "
      "_G.target_beam(_l, _b, _gk[3], _sp), _ra, _de, elev=_el,"),
+    # P7: the exclusion test of the 10-minute cadence, wrapped where it is made: its two uses (a row's removal, a pulsar's
+    # neighbors) and P3's ask it by night
+    ('P7-exclusion-by-night',
+     "    _is_excl = snapshot_exclusion_test()\n",
+     "    _is_excl = __CONFORM_NOISE__.by_night(snapshot_exclusion_test())   # EXOPIPE3 CONFORM-NOISE P7: a window's night\n"),
 ]
 # how often the name occurs in the module the patch was written for (exopipe_ops p3s2_conform.py, sha1 48f69a39...,
 # 2026-11-13): its initialization, the per-row append, the median (twice on that line), three look-ups by the table step;
@@ -146,14 +160,27 @@ PATCHES = [
 # definition and its one call
 # the table step (sha1 of 2026-12-22): `_PCT.removals(` - the 10-minute, deep and master-beam calls (a second 10-minute call
 # would bypass P6); `.removals` - those three only
+# the exclusion test: `_is_excl = ` - the 10-minute cadence's (P7) and the deep one's; `_is_excl(` - the pulsar step's neighbor
+# test and the row removal; `snapshot_exclusion_test` - its import and that one call
 CENSUS = {'_RMS': {7}, '_RMS = ': {2}, '_RMS.get(': {3}, '_psr_rows': {5}, '_PSR_VERDICTS': {3}, '_sig_row(': {2},
-          '_PCT.removals(': {3}, '.removals': {3}}
+          '_PCT.removals(': {3}, '.removals': {3}, '_is_excl = ': {2}, '_is_excl(': {2}, 'snapshot_exclusion_test': {2}}
 
+NIGHT_RE = re.compile('([0-9]{4}-[0-9]{2}-[0-9]{2})(?:T[0-9]{2})?')   # P7: a night, or a 10-minute window of it
 LIVE_ROOT = '/lustre/gh/main'               # the live code root a frozen tree's rewrites point away from
 
 
 class Refused(RuntimeError):
     pass
+
+
+def night_of(date):
+    """The night 'YYYY-MM-DD' of a night or of a 10-minute window 'YYYY-MM-DDTkk'; any other form refuses. The same rule as
+    core.exclusions.night_of (a copy: this file runs in a child whose `exopipe` can be production's)."""
+    m = NIGHT_RE.fullmatch(date) if isinstance(date, str) else None
+    if m is None:
+        raise Refused(f'an exclusion was asked for the date {date!r}: the list is by night, and only YYYY-MM-DD or a 10-minute '
+                      f'window YYYY-MM-DDTkk names one - REFUSING')
+    return m.group(1)
 
 
 def normalized_sha1(module, src):
@@ -384,6 +411,11 @@ class Hook:
                     e = dict(r)
                     e[MARK] = (_num(r['beam_deg']), _num(r['sig_arcsec']))
                     self.ev_rows.append(e)
+
+    def by_night(self, fn):
+        """P7: the module's exclusion test f(lst, band, date), asked for the NIGHT of the date (module docstring, THE
+        EXCLUSION TEST)."""
+        return lambda lst, band, date: fn(lst, band, night_of(date))
 
     def removals(self, pct, stokes, band, parents, rms, beam, ra, dec, elev=None, **kw):
         """P6: production's pct.removals for one (LST, band, Stokes, window) group of the 10-minute table step, with the
