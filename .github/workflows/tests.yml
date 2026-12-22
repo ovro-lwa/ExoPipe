@@ -158,6 +158,8 @@ jobs:
         run: python tests/test_search_archive_header.py
       - name: per-hour 10-minute catalog, the night view of the published search jobs and the night pass's wiring
         run: python tests/test_catalog_night_view.py
+      - name: per-hour 10-minute catalog, the delta build's file work and its content test (a night's detections in OMIT cells of the deep omission count only in no source and as the delta record's dropped rows)
+        run: python tests/test_catalog_delta_build.py
       - name: follow-up 10-s light curve reads the search's frames and honors exclusion
         run: python tests/test_followup_snapshot_frames.py
       - name: TESS orbit table refresh step (content checks, refusals keep the table, complete only 14 days ahead)
