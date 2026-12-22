@@ -370,7 +370,8 @@ class search_run(_Section):
     PRUNE_SUPERSEDED = True                                 # after a per-hour append is published, registered and recorded as done, every
                                                             # attempt of the cell and Stokes older than the rollback loses its image files:
                                                             # transients/Run_<label>/candidates and sigstack, Run_<label>/{iresid|vresid};
-                                                            # its records, tables and logs stay, with PRUNED.json
+                                                            # its records, tables and logs stay, with PRUNED.json, and the images of
+                                                            # each night whose directory in the served run links to that attempt
                                                             # (lib/search/attempt_files.prune). False: every attempt stays whole
     PRUNE_HOLD_FILE = 'p3s5_state/prune_hold_attempts.txt'  # under paths.OPS_ROOT: attempts kept whole, one name per line (# = comment).
                                                             # Without a readable file nothing is removed (recorded and printed)
