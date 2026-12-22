@@ -186,7 +186,7 @@ def test_item1_narrow_cutover_allowance():
         os.path.join(CFG.paths.TRANSIENTS_ROOT, 'sublst_nights'),
         os.path.join(CFG.paths.TRANSIENTS_ROOT, 'grouping_sublst'), '/fast/gh/main/phase3/sublst_heavy.lock')
     deep = (CFG.paths.COADD_SB_ROOT, CFG.masters.DEEP_GEN_ROOT)                                            # entered 12-14
-    for k in ('masters:deep:epoch', 'flow:deep:epoch', 'masters:deep:build-stats'):
+    for k in ('masters:deep:epoch', 'flow:deep:epoch', 'masters:deep:build-stats', 'masters:deep:provisional-identity'):
         assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get(k) == deep, k
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('search:sublst:gate-backfill') == (
         os.path.join(CFG.paths.SUBLST_ROOT, 'search_B'),)                                                  # 12-14

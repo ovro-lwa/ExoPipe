@@ -106,6 +106,8 @@ def copy_without(nights, root):
         w.writerows(rows)
     BS.write(dst, BS.compute(dst, LST, SC, co, CFG, 'stage'))
     assert not BS.recheck(os.path.join(dst, 'coadd_final', BS.FILE), co)
+    from provisional_fixture import identify_copy
+    identify_copy(dst)
     first = min(calendar.timegm(time.strptime(m.group(1) + m.group(2), '%Y%m%d%H%M%S'))
                 for d in nights for x in glob.glob(f'{co.PHASE2_ROOT}/{LST}/{d}/Science_*')
                 for m in [re.match(A.SCIENCE_DIR, os.path.basename(x))] if m)
@@ -988,6 +990,29 @@ def test_failure_paths(nights):
                 os.replace(pp + '.held', pp)
             check(f'MAJOR (eighth review): without the provisional {st_} master the cell admits no night (its stage-2 {st_} '
                   f'value - the search-tier gate\'s - could not be measured)', why_ and f'provisional {st_} master' in why_, why_)
+        # ... nor into one whose provisional masters are there but not the ones its stage-2 record was measured against (the
+        #     284 cells of 2026-12-22): another file under the same name, or no identity record
+        for st_, v_ in AS2.PROV:
+            pp = os.path.join(pdir, f'{v_}_{SC}.fits')
+            shutil.copy2(pp, pp + '.held')
+            with fits.open(pp, mode='update', memmap=False) as h:
+                h[0].data[0, 0] = 1.0
+            try:
+                why_ = AS2.population_problem(cd, CELL, co)
+            finally:
+                os.replace(pp + '.held', pp)
+            check(f'a provisional {st_} master other than the identified one: the cell admits no night, the reason names the '
+                  f'file and its sha256', why_ and f'{v_}_{SC}.fits: sha256' in why_, why_)
+        idp = os.path.join(pdir, 'PROVENANCE.json')
+        os.replace(idp, idp + '.held')
+        try:
+            why_ = AS2.population_problem(cd, CELL, co)
+        finally:
+            os.replace(idp + '.held', idp)
+        check('without the identity record of its provisional masters the cell admits no night; the reason names the stage '
+              'that writes it', why_ and 'PROVENANCE.json missing' in why_ and 'provisional-identity' in why_, why_)
+        check('the copy restored: the cell admits again', AS2.population_problem(cd, CELL, co) is None,
+              AS2.population_problem(cd, CELL, co))
         # (17) MAJOR (ninth review): every broad try/except of the co-add on an admission's path is known - the inventory of
         #      the functions the admit stage and admit-prep run (scratchpad trace, 2026-10-15) - and each one that turns an
         #      exception into a value reports it (coadd._caught); a new one fails here until it is classified

@@ -176,6 +176,12 @@ class paths(_Section):
         # a record): <cell>/coadd_final/build_stats.json, the run records under the generation root. Same check (its step
         # 0: 19 cells, 19 done).
         'masters:deep:build-stats': ('/data07/gh/phase3/coadd_sb', '/fast/gh/main/phase3/rebuild_20261007'),
+        # the one-time identity records of the provisional masters (cli.PERHOUR_BACKFILLS: `masters --tier deep --stages
+        # provisional-identity` over the cells, never --fresh, so it never replaces a record), without which the admission
+        # refuses the cell (admit_stages.provisional_problem): <cell>/coadd_provisional/PROVENANCE.json, the run records under
+        # the generation root. Its check: the sandbox run over the 456 cells in the pull request that
+        # adds this entry.
+        'masters:deep:provisional-identity': ('/data07/gh/phase3/coadd_sb', '/fast/gh/main/phase3/rebuild_20261007'),
         # the one-time 10-minute gate-population backfill the per-hour append needs (cli.PERHOUR_BACKFILLS: `search --tier
         # sublst --stages gate-backfill --gate-backfill-write`): gate_population.csv in each published attempt under
         # paths.SUBLST_ROOT (search_B/<cell>_<S>/transients/Run_<label>/; the root is search_B alone, the committed

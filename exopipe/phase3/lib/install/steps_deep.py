@@ -585,6 +585,7 @@ def install_cell(u, plan, gates, echo):
             if carried:
                 u.note(f'cell records carried into the working cell (B-03 input refusals, D-ADMIT build statistics): {carried}')
             add_carried_outputs(u, carried)
+            add_identity_output(u, plan.cdir)
             adm = quarantine_admissions(PI, plan)         # D-ADMIT: the admissions into the replaced master
             if adm:
                 u.note(f'admissions into the replaced master moved to the working quarantine ({len(adm)} files: '
@@ -668,6 +669,17 @@ def add_carried_outputs(u, carried):
     for p in carried:
         if os.path.basename(p) == os.path.basename(BUILD_STATS):
             u.add_output(p, 'build_stats')
+
+
+def add_identity_output(u, cdir):
+    """The identity record of the installed cell's provisional masters (coadd_provisional/PROVENANCE.json) is an output of
+    the install unit: its content test compares it with the provisional masters and the stage-2 records where they landed.
+    phase3_install copies coadd_provisional/ whole (CELL_DIRS) and the stage-2 records with it (CELL_FILES, CELL_TOP), so a
+    cell installed from a build of this code has it; one from an earlier build has none (the admission refuses it until
+    `masters --tier deep --stages provisional-identity` or a rebuild)."""
+    from exopipe.phase3.lib.masters import provisional as PV
+    if os.path.exists(PV.path_of(cdir)):
+        u.add_output(PV.path_of(cdir), 'provisional_identity')
 
 
 def carry_cell_records(PI, plan):
@@ -1032,6 +1044,7 @@ def recover_cell(u, cell, args, roots, run_obj, echo):
         add_screen_output(u, roots, cell, os.path.join(os.path.dirname(gen), _cfg().install.SCREEN_RECORD_JSON))
     add_installed_cell_output(u, roots.cdir(cell))
     add_carried_outputs(u, carried)
+    add_identity_output(u, roots.cdir(cell))
 
 
 def epochs_repair_cell(u, cell, roots, run_obj, echo):

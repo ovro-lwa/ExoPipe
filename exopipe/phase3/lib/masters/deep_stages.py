@@ -1,6 +1,7 @@
 """`exopipe3 masters --tier deep`: the deep tier (INTERMITTENT, DESIGN 12.2; never per hour) - stages stage-in, build, pbmaps,
 vclean, fluxscale, verify, and after `dewarp` + `install`: sources; optional variants; on demand build-stats (the population
-record of a cell built without one, D-ADMIT). Unit of a run record: one cell per
+record of a cell built without one, D-ADMIT) and provisional-identity (the identity record of the provisional masters of a
+cell built without one). Unit of a run record: one cell per
 stage, ``<stage>_<cell>`` (e.g. build_23h_23MHz); item kind: deep cell (core.cells.parse_cell). Interface of a masters tier
 module: add_arguments(p) (tier-unique flags, prefixed --deep-...), default_out(args) and run(args, run).
 
@@ -31,8 +32,8 @@ from exopipe.phase3.core.record import NoInput, Refusal
 from exopipe.phase3.lib.masters import constituents
 from exopipe.phase3.lib.masters.pb_qa import pb_qa_gate, pb_qa_inputs, pb_qa_missing   # noqa: F401 (B-30; also the dewarp apply)
 
-STAGE_ORDER = ('stage-in', 'build', 'pbmaps', 'vclean', 'fluxscale', 'verify', 'sources', 'variants', 'build-stats',
-               'admit-prep', 'admit', 'striation')
+STAGE_ORDER = ('stage-in', 'build', 'pbmaps', 'vclean', 'fluxscale', 'verify', 'sources', 'variants',
+               'provisional-identity', 'build-stats', 'admit-prep', 'admit', 'striation')
 ADMIT_STAGES = ('admit-prep', 'admit')   # D-ADMIT: on demand, per night (--epochs allowed); lib/masters/admit_stages.py
 # the stage whose done record a stage requires (spec 1.2); sources requires the install step's record instead
 REQUIRES = {'build': 'stage-in', 'pbmaps': 'build', 'vclean': 'pbmaps', 'fluxscale': 'vclean', 'verify': 'fluxscale',
@@ -62,8 +63,8 @@ def add_arguments(p):
                    help='variants stage: which I variants rebuild_variants_from_record rebuilds (default '
                         'masters_build.VARIANTS_ONLY = Taper_R0,NoTaper_R0)')
     g.add_argument('--deep-installed-root', dest='deep_installed_root', metavar='DIR',
-                   help='sources: the installed working tree holding <cell>/coadd_final/; build-stats: the cell tree whose '
-                        'records it reads and beside which it writes the record (default paths.COADD_SB_ROOT)')
+                   help='sources: the installed working tree holding <cell>/coadd_final/; build-stats, provisional-identity: '
+                        'the cell tree whose records it reads and beside which it writes the record (default paths.COADD_SB_ROOT)')
     g.add_argument('--deep-install-records', dest='deep_install_records', metavar='OUT',
                    help="sources: product root whose _records/install/ holds the cell's install record (default --out)")
 
@@ -600,6 +601,15 @@ def build(cell, args, run, out, ran_now):
             from exopipe.phase3.lib.masters import build_stats as BS
             bs = BS.write(cell_dir, BS.compute(cell_dir, lst, sc, co, _cfg(), 'build'))
             u.add_output(bs, 'build_stats', cell=cell)
+        # the identity of the provisional masters the stage-2 values above were measured against (the admission's gate reads it)
+        from exopipe.phase3.lib.masters import provisional as PV
+        try:
+            ident = PV.compute(cell_dir, 'build', 'co-added by this build, which measured its stage-2 values against it',
+                               run_id=run.run_id, commit=run.commit)
+        except PV.NoIdentity as e:
+            u.refuse(f'{cell}: the provisional masters and the stage-2 record of this build do not agree: {e}')
+        record.atomic_write_json(PV.path_of(cell_dir), ident, place=True)
+        u.add_output(PV.path_of(cell_dir), 'provisional_identity', cell=cell)
         s2 = os.path.join(cell_dir, 'coadd_final', _admit().SCALE2)   # D-ADMIT: the second-pass DCs and the guard's median
         if os.path.exists(s2):
             u.add_output(s2, 'scale2_record', cell=cell)
@@ -1388,50 +1398,52 @@ def build_stats_stage(cell, args, run, out, ran_now):
         u.add_output(p, 'build_stats', cell=cell)
 
 
-def _superseded_path(coadd_dir):
+def _superseded_path(coadd_dir, stem='build_stats'):
     """<coadd_final>/build_stats.superseded_<UTC to the microsecond>_<pid>.json: a new name for every move-aside (two --fresh
-    reruns in the same second never share one)."""
+    reruns in the same second never share one). ``stem``: another record's name (provisional-identity: PROVENANCE)."""
     import datetime
     t = datetime.datetime.utcnow().strftime('%Y-%m-%dT%H%M%S.%fZ')
-    return os.path.join(coadd_dir, f'build_stats.superseded_{t}_{os.getpid()}.json')
+    return os.path.join(coadd_dir, f'{stem}.superseded_{t}_{os.getpid()}.json')
 
 
 @contextlib.contextmanager
-def build_stats_lock(d, cell):
+def build_stats_lock(d, cell, stage='build-stats'):
     """An exclusive flock on the cell's coadd_final directory itself (no file is created; never waited for), held by
     build-stats from its 'record exists' check to the placement: two runs on one cell never both pass the check, so a
-    run without --fresh never moves aside or replaces a record another run placed (PR #237 review)."""
+    run without --fresh never moves aside or replaces a record another run placed (PR #237 review). ``stage``
+    provisional-identity: the same on the cell's coadd_provisional directory."""
     import fcntl
     try:
         fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
     except OSError as e:
-        raise Refusal(f'{cell}: {d} cannot be opened for the build-stats lock ({type(e).__name__}: {e})')
+        raise Refusal(f'{cell}: {d} cannot be opened for the {stage} lock ({type(e).__name__}: {e})')
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise Refusal(f'{cell}: another build-stats run holds {d} - one per cell at a time')
+            raise Refusal(f'{cell}: another {stage} run holds {d} - one per cell at a time')
         except OSError as e:
-            raise Refusal(f'{cell}: {d}: the build-stats lock cannot be taken ({type(e).__name__}: {e})')
+            raise Refusal(f'{cell}: {d}: the {stage} lock cannot be taken ({type(e).__name__}: {e})')
         yield
     finally:
         os.close(fd)
 
 
-def _place_build_stats(u, cell, dest, st):
+def _place_build_stats(u, cell, dest, st, cls='build_stats'):
     """Place the record ``st`` at ``dest`` (coadd_final/build_stats.json) after its own content test in the temporary file
     (core/placement.atomic; the bytes record.atomic_write_json writes). An earlier record is moved aside to _superseded_path
     inside the block - never over an existing file (that refuses) - and the new record takes its group, mode and ACL
     (like=); a new record gets the directory's rule. On any failure after the move, exactly the file moved goes back under
     its own name (the same device, inode, size and mtime - an inode number freed and reused by a new file is not the file
-    moved). Returns the superseded path, or None when there was no earlier record."""
+    moved). Returns the superseded path, or None when there was no earlier record. ``cls``: the product class whose content
+    test the record gets (provisional-identity places PROVENANCE.json with it the same way)."""
     from exopipe.phase3.core import record as _R, validate
-    old = _superseded_path(os.path.dirname(dest)) if os.path.exists(dest) else None
+    old = _superseded_path(os.path.dirname(dest), os.path.splitext(os.path.basename(dest))[0]) if os.path.exists(dest) else None
     moved = None                                  # the earlier record's identity, set before this call moves it
     try:
         with placement.atomic(dest, like=old) as tmp:
             _R.write_json(tmp, st)
-            bad = [t for t in validate.run('build_stats', tmp) if not t['passed']]
+            bad = [t for t in validate.run(cls, tmp) if not t['passed']]
             if bad:
                 u.refuse(f'{cell}: the record fails its own content test before it is placed ({bad[0]["detail"][:300]})')
             if old:
@@ -1449,8 +1461,69 @@ def _place_build_stats(u, cell, dest, st):
     return old
 
 
+# =====================================================================================================================
+# stage: provisional-identity (on demand, once per cell built before builds wrote the record)
+# =====================================================================================================================
+
+def _provisional_identity_inputs(cell_src):
+    """Every input an identity record of this cell tree is made from (also the stage's --resume identity): the evidence
+    table, the provisional masters present and the stage-2 records."""
+    from exopipe.phase3.lib.masters import provisional as PV
+    return ([_cfg().masters_admit.PROVISIONAL_EVIDENCE] + [os.path.join(cell_src, PV.DIR, n) for _st, n in PV.files_of(cell_src)]
+            + [os.path.join(cell_src, r) for r in PV.record_paths(cell_src) if os.path.exists(os.path.join(cell_src, r))])
+
+
+def _provisional_identity(cell_src, cell, run_id='', commit=''):
+    """The identity record of a built cell from the pinned evidence table. Refuses when the table is not the pinned one, holds
+    no row of the cell, or describes other files or stage-2 records than the ones on disk (provisional.from_evidence)."""
+    from exopipe.phase3.lib.masters import deep_inplace as IP, provisional as PV
+    c = _cfg().masters_admit
+    sha1 = IP.sha1_pin(c.PROVISIONAL_EVIDENCE, c.PROVISIONAL_EVIDENCE_SHA1, 'provisional-identity')
+    try:
+        rows = PV.evidence_rows(c.PROVISIONAL_EVIDENCE, cell)
+        if not rows:
+            raise Refusal(f'{cell}: no row in {c.PROVISIONAL_EVIDENCE} - nothing says which nights its provisional masters hold '
+                          f'(a cell built from now on gets {PV.FILE} from its build; a rebuild decides)')
+        return PV.from_evidence(cell_src, rows, c.PROVISIONAL_EVIDENCE, sha1, run_id=run_id, commit=commit)
+    except PV.NoIdentity as e:
+        raise Refusal(f'{cell}: not the provisional masters or stage-2 records the evidence table describes: {e}')
+
+
+def provisional_identity_stage(cell, args, run, out, ran_now):
+    """The identity record (lib/masters/provisional.py, basis 'evidence') of the provisional masters of a cell built before
+    builds wrote one, in the cell tree given (--deep-installed-root, default paths.COADD_SB_ROOT):
+    <cell>/coadd_provisional/PROVENANCE.json. It changes no other file. The nights in each file and how it was made come from
+    the pinned evidence table; the stage reads the files again and refuses when a sha256, an NCOADD or a stage-2 record's sha1
+    is not the one the table states. A cell that has a record is refused; --fresh replaces it, the old one moved aside to
+    coadd_provisional/PROVENANCE.superseded_<UTC to the microsecond>_<pid>.json. A production root refuses unless the run has
+    the one-time backfill key 'masters:deep:provisional-identity' (cli.PERHOUR_BACKFILLS: this stage alone, never --fresh)."""
+    from exopipe.phase3.lib.masters import deep_inplace as IP, provisional as PV
+    cell_src = os.path.join(args.deep_installed_root or _cfg().paths.COADD_SB_ROOT, cell)
+    d, dest = os.path.join(cell_src, PV.DIR), PV.path_of(cell_src)
+    with run.unit(f'provisional-identity_{cell}', tier='deep', stage='provisional-identity', cell=cell) as u, \
+            contextlib.ExitStack() as hold:
+        not_here(cell_src, 'the cell whose provisional masters are identified', 'provisional-identity')
+        IP.refuse_production_write(d, 'provisional-identity')
+        if not PV.files_of(cell_src):
+            raise NoInput(f'provisional-identity: {cell} has no provisional master in {d}')
+        hold.enter_context(build_stats_lock(d, cell, 'provisional-identity'))      # from the check below to the placement
+        if os.path.exists(dest) and not args.fresh:
+            u.refuse(f'{dest} exists - --fresh makes it again from the evidence table (the old record is moved aside)')
+        rec = _provisional_identity(cell_src, cell, run_id=run.run_id, commit=run.commit)
+        for p in _provisional_identity_inputs(cell_src):
+            u.add_input(p)
+        old = _place_build_stats(u, cell, dest, rec, 'provisional_identity')
+        if old:
+            u.note(f'--fresh: the earlier record moved aside to {old}')
+        u.note(f'{cell}: ' + '; '.join(f'{n} sha256 {e["sha256"][:12]}, {e["ncoadd"]} nights'
+                                       + (f' (left out {e["nights_left_out"]})' if e['nights_left_out'] else '') + f', {e["made"]}'
+                                       for n, e in sorted(rec['files'].items())))
+        u.add_output(dest, 'provisional_identity', cell=cell)
+
+
 STAGES = {'stage-in': stage_in, 'build': build, 'pbmaps': pbmaps, 'vclean': vclean, 'fluxscale': fluxscale,
           'verify': verify, 'sources': sources, 'variants': variants, 'build-stats': build_stats_stage,
+          'provisional-identity': provisional_identity_stage,
           'admit-prep': lambda cell, args, run, out, ran_now: _admit_stages().admit_prep(cell, args, run, out, ran_now),
           'admit': lambda cell, args, run, out, ran_now: _admit_stages().admit_stage(cell, args, run, out, ran_now),
           'striation': striation}
@@ -1716,6 +1789,22 @@ def _plan_simple(stage):
                         gates.append(f'{v}: product(s) exist in {dest}: {ex} (no silent overwrite)')
                 except SR.StriationRefusal as e:
                     gates.append(f'{v}: {e}')
+        elif stage == 'provisional-identity':
+            from exopipe.phase3.lib.masters import deep_inplace as IP, provisional as PV
+            cs = os.path.join(args.deep_installed_root or s.paths.COADD_SB_ROOT, cell)
+            dest = PV.path_of(cs)
+            lines.append(f'evidence {s.masters_admit.PROVISIONAL_EVIDENCE}; output {dest} [provisional_identity]')
+            r = IP.is_production_path(os.path.dirname(dest))
+            if r and not s.paths.PRODUCTION_WRITES and not s.run_writes_allowed(os.path.dirname(dest)):
+                gates.append(f'{cs} is under the production root {r} (run on a copy of the cell: --deep-installed-root)')
+            if os.path.exists(dest) and not args.fresh:
+                gates.append(f'{dest} exists (--fresh makes it again)')
+            if not PV.files_of(cs):
+                gates.append(f'no provisional master in {os.path.dirname(dest)} (no input)')
+            else:
+                rec = _provisional_identity(cs, cell)          # reads the files; its refusal is the unit's
+                lines += [f'{n}: {e["ncoadd"]} nights, left out {e["nights_left_out"]}; {e["made"]}'
+                          for n, e in sorted(rec['files'].items())]
         elif stage == 'build-stats':
             from exopipe.phase3.lib.masters import build_stats as BS, deep_inplace as IP
             src = args.deep_installed_root or s.paths.COADD_SB_ROOT
@@ -1814,6 +1903,9 @@ def _resume_ok(run, name, st, cell, out, args=None):
             inputs = _build_stats_inputs(os.path.join(src, cell), cell, inplace(out)[0]['coadd'])   # THIS cell tree's
         except (Refusal, NoInput) as e:
             return False, f'inputs not computable now ({e})'
+    if st == 'provisional-identity':
+        src = (getattr(args, 'deep_installed_root', None) if args is not None else None) or _cfg().paths.COADD_SB_ROOT
+        inputs = _provisional_identity_inputs(os.path.join(src, cell))                                # THIS cell tree's
     if st == 'build':
         if not done_record(out, 'build', cell):
             return False, 'no done record'

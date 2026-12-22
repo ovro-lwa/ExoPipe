@@ -203,7 +203,8 @@ GUARDS = [g_out, g_frames_sublst, g_search_sublst, g_flow_lock, g_serve_register
           g_gate_backfill, g_catalog_grouping, g_catalog_heavy_lock]
 CAT = 'catalog:sublst:epoch'
 HEAVY_LOCK = '/fast/gh/main/phase3/sublst_heavy.lock'      # catalog tier_sublst Ctx.lock of a production night pass
-# the guards of the deep admission's writes (masters admit-prep / admit, flow admit, build-stats; the --out guard)
+# the guards of the deep admission's writes (masters admit-prep / admit, flow admit, build-stats,
+# provisional-identity; the --out guard)
 DEEP_GUARDS = [g_out, g_flow_lock, g_deep_inplace, g_flow_admit]
 
 
@@ -481,6 +482,7 @@ def test_as_committed_only_the_entered_keys_open():
                        'search:deep:epoch': (os.path.dirname(CFG.search_run.COLLECT_ROOT), CFG.search_run.PRODUCTION_WORK_ROOT,
                                              CFG.search_run.PRODUCTION_ATTEMPT_ROOT, CFG.paths.PHASE3_ARCHIVE_ROOT)}, entered
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('masters:deep:build-stats') == deep
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('masters:deep:provisional-identity') == deep
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('pages:sublst:replace') == pages_roots()
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('search:sublst:gate-backfill') == (
         os.path.join(CFG.paths.SUBLST_ROOT, CFG.search_sublst.PUBLISH_SUBDIR.format(arm=CFG.search_sublst.ARM)),)
@@ -497,12 +499,13 @@ def test_as_committed_only_the_entered_keys_open():
     assert 'paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES' in __import__('exopipe.phase3.config.shared', fromlist=['x']).PROTECTED
     sub, tra = _paths()
     tenmin = {'frames:sublst:epoch', 'flow:sublst:epoch', 'search:sublst:epoch', 'search:sublst:gate-backfill'}
-    admit = {'masters:deep:epoch', 'flow:deep:epoch', 'masters:deep:build-stats'}
-    cells = [os.path.join(CFG.paths.COADD_SB_ROOT, '10h_41MHz', d) for d in ('admit/flow', 'subtracted', 'coadd_final')]
+    admit = {'masters:deep:epoch', 'flow:deep:epoch', 'masters:deep:build-stats', 'masters:deep:provisional-identity'}
+    cells = [os.path.join(CFG.paths.COADD_SB_ROOT, '10h_41MHz', d) for d in ('admit/flow', 'subtracted', 'coadd_final',
+                                                                             'coadd_provisional')]
     gen = os.path.join(CFG.masters.DEEP_GEN_ROOT, '_records')
     pages = {'pages:sublst:replace', 'pages:sublst:epoch'}  # the re-place and the per-hour pages: the same roots
     placed = os.path.join(CFG.paths.TRANSIENTS_ROOT, 'Run_SLST10B')
-    for key in [None] + sorted(set(WANT_KEYS) | pages) + ['masters:deep:build-stats',
+    for key in [None] + sorted(set(WANT_KEYS) | pages) + ['masters:deep:build-stats', 'masters:deep:provisional-identity',
                                                           'search:sublst:gate-backfill']:
         with allowance(key=key, committed=True):
             assert CFG.run_writes_allowed(sub) == (key in tenmin) and CFG.run_writes_allowed(tra) == (key == CAT), key
@@ -627,26 +630,28 @@ def test_the_sublst_pages_keys():
             assert g_out('/fast/gh/main/phase3/sublst_pages') is None and g_out(tra), key   # --out: the default only
 
 
-def test_the_build_stats_backfill_key():
-    """cli.PERHOUR_BACKFILLS: `masters --tier deep --stages build-stats` over any cell selection, with the free arguments,
-    has the key 'masters:deep:build-stats'; --fresh (which replaces a record), another tree, another stage list, --epochs,
-    --parity or an injection does not. The key is no chain step's."""
-    k = 'masters:deep:build-stats'
-    base = ['masters', '--tier', 'deep', '--stages', 'build-stats']
-    assert backfill_key_of(base) == k
-    for extra in (['--cells', '10h_*'], ['--lsts', '10h,11h'], ['--cells', '10h_Red', '--scopes', 'Red'],
-                  ['--exclude-cells', '10h_Blue'], ['--out', '/x/y', '--work', '/x/w', '--resume', '--dry-run'],
-                  ['--set', 'runner.POLL_S=5', '--cores', 'none']):
-        assert backfill_key_of(base + extra) == k, extra
-        assert key_of(base + extra) is None, extra                       # not a per-hour chain step
-    for a in (base + ['--fresh'], base + ['--deep-installed-root', '/x/coadd_sb'],
-              ['masters', '--tier', 'deep', '--stages', 'build-stats,admit-prep'],
-              ['masters', '--tier', 'deep', '--stages', 'admit-prep'], ['masters', '--tier', 'deep'],
-              base + ['--epochs', ITEM], base + ['--parity', '--out', '/x/y'], base + ['--injected', '--out', '/x/y'],
-              ['masters', '--tier', 'sublst'],
-              ['flow', '--tier', 'deep', '--stages', 'admit']):
-        assert backfill_key_of(a) is None, a
-    assert k not in WANT_KEYS and all(backfill_key_of(a) is None for a in chain_commands())
+def test_the_cell_record_backfill_keys():
+    """cli.PERHOUR_BACKFILLS: `masters --tier deep --stages build-stats` (or provisional-identity) over any cell selection,
+    with the free arguments, has the key 'masters:deep:<stage>'; --fresh (which replaces a record), another tree, another
+    stage list, --epochs, --parity or an injection does not. The key is no chain step's."""
+    for stage, other in (('build-stats', 'provisional-identity'), ('provisional-identity', 'build-stats')):
+        k = f'masters:deep:{stage}'
+        base = ['masters', '--tier', 'deep', '--stages', stage]
+        assert backfill_key_of(base) == k
+        for extra in (['--cells', '10h_*'], ['--lsts', '10h,11h'], ['--cells', '10h_Red', '--scopes', 'Red'],
+                      ['--exclude-cells', '10h_Blue'], ['--out', '/x/y', '--work', '/x/w', '--resume', '--dry-run'],
+                      ['--set', 'runner.POLL_S=5', '--cores', 'none']):
+            assert backfill_key_of(base + extra) == k, extra
+            assert key_of(base + extra) is None, extra                       # not a per-hour chain step
+        for a in (base + ['--fresh'], base + ['--deep-installed-root', '/x/coadd_sb'],
+                  ['masters', '--tier', 'deep', '--stages', f'{stage},admit-prep'],
+                  ['masters', '--tier', 'deep', '--stages', f'{other},{stage}'],
+                  ['masters', '--tier', 'deep', '--stages', 'admit-prep'], ['masters', '--tier', 'deep'],
+                  base + ['--epochs', ITEM], base + ['--parity', '--out', '/x/y'], base + ['--injected', '--out', '/x/y'],
+                  ['masters', '--tier', 'sublst'],
+                  ['flow', '--tier', 'deep', '--stages', 'admit']):
+            assert backfill_key_of(a) is None, a
+        assert k not in WANT_KEYS and all(backfill_key_of(a) is None for a in chain_commands())
 
 
 def test_the_tenmin_gate_backfill_key():
@@ -1091,7 +1096,7 @@ def test_the_ten_minute_size_rule_of_the_chain():
 TESTS = [test_the_key_names_exactly_the_chain_steps,
          test_a_deep_search_narrowed_to_some_of_the_hours_units_keeps_its_key,
          test_an_override_of_the_chain_never_makes_a_command_a_chain_step,
-         test_as_committed_only_the_entered_keys_open, test_the_build_stats_backfill_key, test_the_tenmin_gate_backfill_key,
+         test_as_committed_only_the_entered_keys_open, test_the_cell_record_backfill_keys, test_the_tenmin_gate_backfill_key,
          test_a_keyed_run_never_repoints_a_path,
          test_a_write_is_allowed_only_under_the_keys_roots,
          test_a_non_epoch_run_of_the_same_step_still_refuses, test_ops_and_clv15_never_except_the_exact_files,
