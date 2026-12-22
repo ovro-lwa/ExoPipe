@@ -555,7 +555,10 @@ class Terminated(KeyboardInterrupt):
     """The step process received SIGTERM (an operator's kill, a node shutdown, a scheduler's stop). Raised in its main
     thread while the step runs (_sigterm_interrupts), so everything written for Ctrl-C runs for it too: a placement in
     progress is undone (lib/photometry/steps_cutouts.placement), the unit is recorded 'interrupted' (core/record), the run
-    summary is written - and the process then ends as after Ctrl-C (fix verification N2, 2026-11-03)."""
+    summary is written - and the process then ends as after Ctrl-C (fix verification N2, 2026-11-03). ``at``: the
+    time.monotonic() of the SIGTERM's arrival, before the handler ended the step's descendants (up to _CHILD_TERM_S +
+    _CHILD_KILL_S): a stop with a deadline counts from it (lib/search/deep_step.run_cells_parallel)."""
+    at = None
 
 
 _FORK_RESET = set()           # handlers of _sigterm_interrupts installed: the at-fork hooks and wrappers act only while one is
@@ -987,6 +990,7 @@ def _sigterm_interrupts(name):
     A child the handler itself runs in (one forked by C code that then runs Python without the at-fork hooks) ends by the
     default action."""
     import signal
+    import time
     if name == 'run' or threading.current_thread() is not threading.main_thread() \
             or signal.getsignal(signal.SIGTERM) != signal.SIG_DFL:
         yield
@@ -1004,6 +1008,8 @@ def _sigterm_interrupts(name):
         if getattr(_FORK_TLS, 'in_fork', False):    # inside a wrapped fork call: raised once it has returned (_forked)
             _FORK_TLS.deferred = True
             return
+        e_ = Terminated('SIGTERM')
+        e_.at = time.monotonic()
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
         if not fired:
             print(f'SIGTERM: exopipe3 {name} interrupted as for Ctrl-C (a placement in progress is undone); a second SIGTERM '
@@ -1014,7 +1020,7 @@ def _sigterm_interrupts(name):
             _end_descendants(name, 'ended before the rollbacks')
         except Exception as e:                      # never in the way of the interruption itself
             print(f"SIGTERM: exopipe3 {name}: ending the step's descendants failed: {e!r}", file=sys.stderr, flush=True)
-        raise Terminated('SIGTERM')
+        raise e_
 
     if not _FORK_HOOKS:
         _register_fork_hooks()
