@@ -254,6 +254,8 @@ jobs:
         run: python tests/test_served_removals.py
       - name: the retirement of the deep multiples pages under the one multiples rule (the main pages' multiples chain, the fork's products removed from the version, the served-removals classes, the registry change and its rollback, the answer to an old link)
         run: python tests/test_retired_multiples.py
+      - name: which folders a run's page index must hold (the tables a page reads, from the pages' own definition; the per-tier tables' folders that never exist)
+        run: python tests/test_page_index_tables.py
       - name: the served-removals and versioned-publish tests under pytest (each test on the scratch deep root)
         run: python -m pytest -q tests/test_served_removals.py tests/test_publish_versions_deep_lst.py tests/test_retired_multiples.py
       - name: the window tie's fallback-bin clamp (AMEND-20261222-ELEVATION-CONVENTIONS-A4) - a formula elevation in [23.5, 25.0) deg takes the lowest bin 25-35, below 23.5 deg refuses (exact minus formula is at most about 1.4 deg), a missing PERTIE-CLAMP done line refuses, 25.0 deg and above is production's own key; only measure, frames and test; derivations (table, calib, errmodel, --no-fallback) refuse; the census of production's fallback_key; the 10-minute window tie and PERTIE-TEST run through it
