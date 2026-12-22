@@ -27,6 +27,7 @@ from exopipe.phase3.core.record import Refusal, inplace_argv
 # the index link protocol of classify_transients.py's index page (snapshot_rechain_batch.sh:420); '\n' excluded because grep
 # matches within one line
 SOURCE_LINK_RE = re.compile(r'/source/[^<> ?#\n]+')
+INDEX_PAGE_RE = re.compile(r'href="\?(?:[^"]*[&;])?page=(\d+)')     # a pager link of an index sent in parts (index_pages)
 
 
 def _S():
@@ -255,6 +256,12 @@ def wait_ready(port, popen=None, timeout=300.0, poll=5.0, log_path=None):
         if time.time() - t0 >= timeout:
             return False, f'no HTTP 200 on port {port} within {timeout:.0f} s: {last_log_line(log_path)}'
         time.sleep(poll)
+
+
+def index_pages(html):
+    """The number of parts an index page is sent in: the highest part its pager links to, 1 without a pager. The review server
+    sends the index of a page with many sources (review_filters.PAGING_MIN, 5000) in parts of 1000 rows, each at ?page=<n>."""
+    return max([1] + [int(n) for n in INDEX_PAGE_RE.findall(html or '')])
 
 
 def index_source_ids(html):

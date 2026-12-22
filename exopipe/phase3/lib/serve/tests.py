@@ -777,7 +777,8 @@ def same_process(path, **ctx):
 @content_test('served_page')
 def sources_listed(path, **ctx):
     """Distinct URL-decoded /source/<id> links on the index = expected_sources (snapshot: queue length,
-    snapshot_rechain_batch.sh:419-426; deep / sub-LST: the first-presentation identities of the server's own App)."""
+    snapshot_rechain_batch.sh:419-426; deep / sub-LST: the first-presentation identities of the server's own App). An index that is
+    sent in parts (procs.index_pages) is read to its last part."""
     from exopipe.phase3.lib.serve import procs
     rec = _rec(path)
     if rec.get('program', 'classify') != 'classify':
@@ -790,9 +791,16 @@ def sources_listed(path, **ctx):
     st, body = procs.http_get(port, p, timeout=_S().INDEX_READ_TIMEOUT_S)
     if st != 200:
         return False, st, f'index answers {st}'
-    n = len(procs.index_source_ids(body))
+    ids, parts = procs.index_source_ids(body), procs.index_pages(body)
+    for k in range(2, parts + 1):
+        st, body = procs.http_get(port, f'{p}?page={k}', timeout=_S().INDEX_READ_TIMEOUT_S)
+        if st != 200:
+            return False, st, f'part {k} of {parts} of the index answers {st}'
+        ids |= procs.index_source_ids(body)
+    n = len(ids)
     ok = n == rec['expected_sources']
-    return ok, n, f'{n} sources listed, expected {rec["expected_sources"]} ({rec.get("expected_kind")})'
+    return ok, n, (f'{n} sources listed' + (f' in {parts} parts of the index' if parts > 1 else '')
+                   + f', expected {rec["expected_sources"]} ({rec.get("expected_kind")})')
 
 
 # =====================================================================================================================
