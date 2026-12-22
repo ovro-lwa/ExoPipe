@@ -31,9 +31,9 @@ holding its cubes, could not fork `git rev-parse --show-toplevel` - [Errno 12] C
                            its commit is never refused for them), or a module that resolved a (wrong) commit of its own
                            still refuse; under 'fallback' the module keeps 'clv15', counted
   test_grandchild_takes_step_tag
-                           the step's tag reaches a child two levels down: through `sh -c '...; true'` and in a 'spawn'
-                           pool worker, each intermediate in a session of its own (the walk follows parents, not process
-                           groups)
+                           the step's tag reaches a child two levels down - through `sh -c '...; true'` and in a 'spawn'
+                           pool worker - and three (a pool under a shell), the first intermediate in a session of its own
+                           (the walk follows parents, not process groups, and has no depth limit)
   test_filesystem_boundary as git, the checkout top is never looked for across a filesystem boundary: exopipe/common on a
                            device of its own (os.stat mocked; and a real tmpfs mount in a user namespace where the system
                            allows one) refuses, the step's tag passed or not
@@ -343,11 +343,11 @@ def run(*a, **k):
 
 
 subprocess.run = run
+print('PARENT', os.getppid())           # before the import: the parent is checked apart from the tag
 try:
     from exopipe.common.phase2_config import PIPELINE_GITTAG
     from exopipe.common import phase2_config
     print('GITTAG', PIPELINE_GITTAG, phase2_config.PIPELINE_GITTAG)
-    print('PARENT', os.getppid())
 except Exception as e:                  # swallowed, as a legacy script may: the parent reads the refusal from the output
     print('import failed:', type(e).__name__, e)
 import json
@@ -524,21 +524,21 @@ def test_step_resolves_tags():
             hold.set()
             assert got[tree] == ('', 'git rev-parse did not end within the 2 s deadline'), got
             assert got[trees[1]][1] == '' and took < 2 + 1 + 1.5, (got, took)
-            # every tree stuck: the joins share one end, deadline + 2 * GIT_KILL_WAIT_S (4 trees: 4 s, not a grace each:
-            # 2 + 4 * 2 = 10 s), and wait until then for a killed git to end
+            # every tree stuck: the joins share one end, deadline + 2 * GIT_KILL_WAIT_S (4 trees: 6 s, not a grace each:
+            # 2 + 4 * 4 = 18 s, nor 3 kill waits: 8 s), and wait until then for a killed git to end
             hold = threading.Event()
 
             def stuck_all(root, deadline=None):
                 hold.wait(60)
                 return short, ''
             with mock.patch.object(record, 'tree_tag', stuck_all), mock.patch.object(record, 'GIT_DEADLINE_S', 2), \
-                    mock.patch.object(record, 'GIT_KILL_WAIT_S', 1):
+                    mock.patch.object(record, 'GIT_KILL_WAIT_S', 2):
                 t0 = time.monotonic()
                 got = record._tree_tags(trees)
                 took = time.monotonic() - t0
             hold.set()
             assert len(trees) == 4 and got == {t: ('', 'git rev-parse did not end within the 2 s deadline') for t in trees}, got
-            assert 2 + 2 * 1 - 0.1 < took < 2 + 2 * 1 + 1.5, took
+            assert 2 + 2 * 2 - 0.1 < took < 2 + 2 * 2 + 1.5, took
             # a git that does not die when killed: the attempt fails after GIT_KILL_WAIT_S, and tree_tag returns
             import subprocess as sp
             calls = []
@@ -666,8 +666,8 @@ def test_child_takes_step_tag():
         # relative ones), and `git -c` reads a boolean as git reads GIT_DISCOVERY_ACROSS_FILESYSTEM (git_parse_maybe_bool;
         # a value it cannot read stops git, so it counts)
         common = os.path.join(rt, 'exopipe', 'common')
-        ceil = ['', ':', 'relative/dir', rt, ':' + rt, 'relative/dir:' + rt]
-        bools = ['1', 'true', 'YES', 'On', '2', '-1', '1k', '010', '0x1', 'bogus', '0x', '08', '0 ', ' false', '0\n',
+        ceil = ['', ':', 'relative/dir', rt, ':' + rt, 'relative/dir:' + rt, rt + '/', rt + '//']
+        bools = ['1', 'true', 'YES', 'On', '2', '-1', '1k', '010', '0x1', 'bogus', '0x', '08', '0 ', ' false', '0\n', '0t',
                  '', '0', '00', '-0', '+0', '0x0', '0k', '0G', ' 0', '\t0', 'false', 'False', 'no', 'OFF']
         git_on = {}
         for v in ceil:
@@ -677,7 +677,7 @@ def test_child_takes_step_tag():
             p = subprocess.run(['git', '-c', 'probe.flag=' + v, 'config', '--bool', 'probe.flag'], stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, universal_newlines=True)
             git_on['D', v] = p.stdout.strip() != 'false'
-        assert sorted(k[1] for k in git_on if k[0] == 'D' and not git_on[k]) == sorted(bools[15:]), git_on
+        assert sorted(k[1] for k in git_on if k[0] == 'D' and not git_on[k]) == sorted(bools[16:]), git_on
         assert [v for v in ceil if git_on['C', v]] == ceil[3:], git_on
         got = _probe(WALK, [json.dumps(ceil), json.dumps(bools)])
         assert {('C', v): b for v, b in got[0]} == {k: b for k, b in git_on.items() if k[0] == 'C'}, (got, git_on)
@@ -716,8 +716,8 @@ def test_child_takes_step_tag():
         shutil.rmtree(d, ignore_errors=True)
 
 
-# a worker of a 'spawn' pool, the step's grandchild: production's phase2_config from the code tree TREE, its own `git
-# rev-parse` raising the timeout (subprocess is patched at the top level, which spawn runs again in the worker)
+# a worker of a 'spawn' pool, the step's grandchild (or further down): production's phase2_config from the code tree TREE,
+# its own `git rev-parse` raising the timeout (subprocess is patched at the top level, which spawn runs again there)
 SPAWN_CHILD = """
 import multiprocessing, os, subprocess, sys
 sys.path.insert(0, %r)
@@ -746,15 +746,16 @@ def work(_):
 if __name__ == '__main__':
     with multiprocessing.get_context('spawn').Pool(1) as pool:
         ppid, line = pool.map(work, [0])[0]
-    print('POOL', os.getpid(), 'WORKER PARENT', ppid)
+    print('POOL', os.getpid(), 'PARENT', os.getppid(), 'WORKER PARENT', ppid)
     print(line)
 """
 
 
 def test_grandchild_takes_step_tag():
     """The step's tag reaches a child two levels down - through a shell that forks it (`sh -c '...; true'`) and in a
-    worker of a 'spawn' pool - and the ancestor walk follows parents, not process groups: each intermediate leads a
-    session of its own (as a shell with job control makes it), so its process group is not the step's."""
+    worker of a 'spawn' pool - and three levels down (a pool worker under a shell), and the ancestor walk follows parents,
+    not process groups: the first intermediate leads a session of its own (as a shell with job control makes it), so its
+    process group is not the step's."""
     import re
     record = _record()
     E = record.GITTAG_TREES_ENV
@@ -784,12 +785,19 @@ def test_grandchild_takes_step_tag():
         script = os.path.join(d, 'spawn_child.py')
         with open(script, 'w') as f:
             f.write(SPAWN_CHILD % tree)
+        pool = re.compile(r'^POOL (\d+) PARENT (\d+) WORKER PARENT (\d+)$', re.M)
         rc, out = run([sys.executable, script], **{E: good})
-        pool = re.search(r'^POOL (\d+) WORKER PARENT (\d+)$', out, re.M)
-        assert rc == 0 and pool and pool.group(1) == pool.group(2) != str(os.getpid()), out[-1500:]    # the pool's child
+        m = pool.search(out)
+        assert rc == 0 and m and m.group(2) == str(os.getpid()) and m.group(3) == m.group(1), out[-1500:]  # pool's child
         assert ok.search(out) and note in out, out[-1500:]
         rc, out = run([sys.executable, script])
         assert 'import failed: FallbackRefused' in out and 'the step process passed no tags' in out, out[-1500:]
+        # three levels: the pool under a shell (the step, then the shell, then the pool, then the worker)
+        shell = ['sh', '-c', 'echo SHELL $$; "$0" "$1"; true', sys.executable, script]
+        rc, out = run(shell, **{E: good})
+        sh_pid, m = re.search(r'^SHELL (\d+)$', out, re.M), pool.search(out)
+        assert rc == 0 and sh_pid and m and m.group(2) == sh_pid.group(1) and m.group(3) == m.group(1), out[-1500:]
+        assert ok.search(out) and note in out, out[-1500:]
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -847,7 +855,8 @@ def test_filesystem_boundary():
         out = p.stdout
         assert 'Stopping at filesystem boundary' in out, out[-1500:]           # git itself
         assert 'import failed: FallbackRefused' in out and "GITTAG would be 'clv15'" in out, out[-1500:]
-        assert 'on another device, and git stops at that boundary' in out and 'GITTAG:' not in out, out[-1500:]
+        assert 'on another device, and the checkout top is never looked for across that boundary' in out, out[-1500:]
+        assert 'GITTAG:' not in out, out[-1500:]
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

@@ -317,9 +317,11 @@ if os.environ.get('EXOPIPE3_FALLBACK_POLICY'):
     _GT_GIT_ENV = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR')
     # GIT_CEILING_DIRECTORIES and GIT_DISCOVERY_ACROSS_FILESYSTEM change how far up git looks for the checkout
     # (_gt_git_walk_env). A module that resolved a commit is checked as git found it: _gt_toplevel walks as git does - a
-    # ceiling can only stop git short of the .git that walk finds, and a commit found across a filesystem boundary refuses
-    # there. A tag from the step process is not taken when git applies one of them: the child's own resolution may have
-    # failed for that reason. The values git reads as false (config.c git_parse_maybe_bool):
+    # ceiling can only stop git short of the .git that walk finds, and a commit git found across a filesystem boundary
+    # (discovery on) refuses at that boundary. A tag from the step process is not taken when either is set to a value git
+    # applies, since the child's own resolution may have failed for that reason. ANY absolute ceiling entry counts: also
+    # one above the checkout, which does not bound this walk, and one git drops because it does not resolve (the value is
+    # judged, not where git would stop). The values git reads as false (config.c git_parse_maybe_bool):
     _GT_GIT_FALSE = _re_g.compile(r'(?:|false|no|off|[ \t\n\v\f\r]*[+-]?0(?:x0+|0*)[kmg]?)\Z', _re_g.I | _re_g.A)
     _GT_OID = _re_g.compile(r'^(?:[0-9a-f]{40}|[0-9a-f]{64})$')
     _GT_COMMIT = _re_g.compile(r'^[0-9a-f]{7,40}$')
@@ -425,11 +427,12 @@ if os.environ.get('EXOPIPE3_FALLBACK_POLICY'):
         refused on `[Errno 12] Cannot allocate memory` from `git rev-parse --show-toplevel`, 2026-12-16). Stricter than git
         where git would look further up and resolve an outer checkout: a .git entry that is not a git directory (a 0-byte
         HEAD, say) refuses here. A .git directory whose config sets core.bare, or a core.worktree that is not this
-        directory, refuses as well (git would not call this directory the top). As git (setup.c, without
-        GIT_DISCOVERY_ACROSS_FILESYSTEM, which _gt_problem refuses), the walk never enters a directory on another device
-        than ``start``: a tree whose exopipe/common is a mount of another filesystem (a tmpfs, or a bind mount from another
-        filesystem; a bind within one filesystem keeps its device) has no checkout top - git itself stops at the boundary
-        and fails there."""
+        directory, refuses as well (git would not call this directory the top). As git without
+        GIT_DISCOVERY_ACROSS_FILESYSTEM (setup.c), the walk never enters a directory on another device than ``start``,
+        whatever that variable says: a tree whose exopipe/common is a mount of another filesystem (a tmpfs, or a bind mount
+        from another filesystem; a bind within one filesystem keeps its device) has no checkout top. git itself stops at
+        the boundary and fails there; with discovery on it may cross and resolve a commit of an outer checkout, which is
+        refused here, and a tag from the step process is not taken with discovery on (_gt_problem)."""
         d = os.path.realpath(start)
         try:
             dev = os.stat(d).st_dev
@@ -464,13 +467,15 @@ if os.environ.get('EXOPIPE3_FALLBACK_POLICY'):
             except OSError as e:
                 return None, f'{up} cannot be read ({e})', None, None
             if other:
-                return (None, f'no .git at or above {start} on its filesystem: {up} is on another device, and git stops '
-                        f'at that boundary', None, None)
+                return (None, f'no .git at or above {start} on its filesystem: {up} is on another device, and the '
+                        f'checkout top is never looked for across that boundary (git stops there unless '
+                        f'GIT_DISCOVERY_ACROSS_FILESYSTEM is on)', None, None)
             d = up
 
     def _gt_git_walk_env():
         """['NAME=value', ...] of the variables that change how far up git looks, in the environment, that git applies:
-        GIT_CEILING_DIRECTORIES with an absolute entry (setup.c canonicalize_ceiling_entry drops empty and relative ones);
+        GIT_CEILING_DIRECTORIES with ANY absolute entry (setup.c canonicalize_ceiling_entry drops empty and relative ones;
+        an absolute one counts here even where it would not bound this walk: above the checkout, or not resolving);
         GIT_DISCOVERY_ACROSS_FILESYSTEM unless git reads it as false (config.c git_parse_maybe_bool: '', false / no / off
         in any case, an integer 0 - '0x0', '-0', '0k' too); a value git cannot read (it stops: 'bad boolean environment
         value') counts."""
