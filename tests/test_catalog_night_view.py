@@ -337,7 +337,13 @@ def test_wiring():
           and bd.index('_own_delta(d, ') < bd.index('shutil.rmtree(d)')
           and bd.index('os.makedirs(d)') < bd.index("open(f'{d}/{DELTA_STARTED}', 'w')") < bd.index('res = call(')
           and bd.index('content test failed') < bd.index("os.remove(f'{d}/{DELTA_STARTED}')") < bd.index('built.append((d, '))
-    tested = (
+    tested = (                 # from the night's detection set to the refusal: no line between may change the set or the table
+        "            mine_c = set(m['appended'])                # every appended row of the hour (each night's, every hour's), "
+        "and this\n"
+        "            if own and os.path.exists(f'{U}/selected_{k}.csv'):   # night's own rows\n"
+        "                with open(f'{U}/selected_{k}.csv', newline='') as f:\n"
+        "                    mine_c |= {r['cand_id'] for r in csv.DictReader(f)}\n"
+        "            # the night's detections in OMIT cells of om are read by the content test itself over the build's input\n"
         "            ok, detail, counts = DB.key_content_test(d, f'{B}/selected_{k}.csv', sorted(mine_c), om, "
         "vetoed=asm['vetoed'])\n"
         "            s.u.check(f'delta.content.{name}', ok, value=counts.get('sources'), detail=detail, path=d)\n"
@@ -349,8 +355,8 @@ def test_wiring():
         "                refuse(f'S-G18 delta build {L} {k} ({tag}): content test failed: {detail}')\n"
         "            os.remove(f'{d}/{DELTA_STARTED}')\n")
     check('wiring: every delta catalog is content-tested on the night\'s own selected rows by ONE call '
-          '(delta_build.key_content_test, tested on files in test_catalog_delta_build.py), recorded as a check, and a failed '
-          'test refuses, whatever its counts',
+          '(delta_build.key_content_test, tested on files in test_catalog_delta_build.py) on the night\'s detection set as '
+          'built (no line between them), recorded as a check, and a failed test refuses, whatever its counts',
           "mine_c = set(m['appended'])" in bd and tested in bd and bd.count('DB.key_content_test(') == 1
           and bd.index("mine_c = set(m['appended'])") < bd.index('DB.key_content_test(') < bd.index('DB.write_inputs(')
           < bd.index('built.append((d, '))
