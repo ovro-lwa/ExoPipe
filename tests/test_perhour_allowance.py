@@ -432,7 +432,8 @@ def test_a_keyed_run_never_repoints_a_path():
                                         'pages_sublst.STAGING_MIN_FREE_BYTES', 'pages_sublst.STAGING_EST_BYTES',
                                         'pages_sublst.STAGING_BLOCK_EST_BYTES', 'pages_sublst.STAGING_MASTER_EST_BYTES',
                                         'search.STAGES', 'search_sublst.STAGES', 'search_fit.ON',
-                                        'search_sublst.SIZE_RULE_BY_LST'}
+                                        'search_sublst.SIZE_RULE_BY_LST', 'catalog_sublst.AUDIT_RULINGS',
+                                        'catalog_sublst.AUDIT_APPROVED_REMOVALS'}
     # PR #289 review: a keyed search never publishes without its fit or its content tests - the stage lists and the fit
     # switch refuse under the rebase key and the per-hour deep and 10-minute search keys; another override keeps the key
     rb = ['search', '--tier', 'deep', '--rebase-adopted', '--cells', '23h_Red']
