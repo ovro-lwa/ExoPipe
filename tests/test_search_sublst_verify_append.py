@@ -1719,7 +1719,8 @@ def main(argv):
         if n not in names:
             continue
         try:
-            f()
+            with _excluded([]):                    # the stand-ins ask the exclusion list: never the real one, whose rows change
+                f()                                # and which a runner without /lustre does not have
             print(f'PASS  {n}')
         except Exception as e:                     # noqa: BLE001 - report every failure
             fails += 1
