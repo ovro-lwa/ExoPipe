@@ -624,6 +624,18 @@ def test_the_gate_compares_the_sources():
         st0 = w.state()
         code, text = w.audit(*NIGHT)
         assert code == 2 and 'although its night was not judged again' in text and w.state() == st0, text
+    with World('views_gone') as w:                          # the served views taken away during the audit: nothing to compare with
+        real, ix = A._Audit.views, os.path.join(w.dir(H1, D2), DB.INDEX)
+
+        def views_(self, st):
+            os.rename(ix, ix + '.away')
+            return real(self, st)
+        st0 = w.state()
+        with Patch((A._Audit, 'views', views_)):
+            code, text = w.audit(*NIGHT)
+        assert code == 2 and 'the last grouped item must finish its views' in w.unit('audit.compare')['reason'], text
+        os.rename(ix + '.away', ix)
+        assert w.state() == st0 and w.audit(*NIGHT)[0] == 0
 
 
 def refused(w, *argv, says, **k):

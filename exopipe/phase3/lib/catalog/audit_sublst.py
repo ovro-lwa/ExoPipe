@@ -908,7 +908,7 @@ class _Audit:
         _IS, GS, rec = _mods()
         from exopipe.phase3.lib.catalog import delta_build as DB
         from exopipe.phase3.lib.serve import served_removals as SR
-        c = self.cfg.catalog_sublst
+        c, p = self.cfg.catalog_sublst, os.path.join(st['dir'], COMPARE)
         with self.run.unit('audit.compare', stage='compare', audit=self.id) as u:
             rows, problems, (was, now, name) = self.verdict_changes(st)
             _write_csv(os.path.join(st['dir'], CHANGES), CHANGE_COLS, rows)
@@ -955,7 +955,6 @@ class _Audit:
                        hours_compared=hours, sources_served=cmp_['n_sources'], sources_kept=cmp_['kept'], sources_renamed=cmp_['renamed'],
                        sources_added=cmp_['added_sources'], sources_removed=gone, sources_merged=merged,
                        named_removals=sorted(named), refused=refused)
-            p = os.path.join(st['dir'], COMPARE)
             rec.atomic_write_json(p, doc)
             u.meta['compare'] = {k: (len(v) if isinstance(v, list) and k.startswith('sources') else v) for k, v in doc.items()
                                  if k not in ('refused',)}
@@ -964,7 +963,6 @@ class _Audit:
                          f'{self.plan["rule"] or "none"}) does not explain, listed in {p}: {"; ".join(refused[:6])}'
                          + (' ...' if len(refused) > 6 else ''))
             u.add_output(p, 'audit_compare')
-        st['compare'] = p
         return u.status == 'done'
 
     # ---- 6. the commit ----
