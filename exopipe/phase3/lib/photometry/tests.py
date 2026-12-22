@@ -9,7 +9,8 @@ Classes (one product each):
   photometry_stage_list   stage_list.txt                           SL1 sorted unique absolute paths under a stage prefix, named
                                                                    by the sibling frames_07.csv
   photometry_table        out/forced_NNN.csv.gz                    T1 header, T2 entry join, T3 radio record, T4 re-measure,
-                                                                   T5 floors + exclusions, T6 arithmetic
+                                                                   T5 floors + exclusions, T6 arithmetic, T7 pb = the beam
+                                                                   map of the row's own Stokes
   photometry_blank_null   out/blank_NNN.csv                        B1 counts, admitted frames only
   photometry_admission    out/frames_NNN.csv                       A1 reasons, exclusions recomputed, coverage of the shard's cells
   photometry_eval         out/eval/ (deep) or eval[_wb]_<tag>/     deep E1 thresholds recomputed, E2 lists, E3 exceedance, E4 png;
@@ -37,7 +38,7 @@ import re
 
 from exopipe.phase3.core.validate import content_test
 
-# The deep forced table's columns in production order (deep_forced_phot.py:201-207, deep_forced_radio.RADIO_COLS :73-74):
+# The deep forced table's columns in production order (deep_forced_phot.py:209-215, deep_forced_radio.RADIO_COLS :73-74):
 # a FORMAT contract of the product, compared with the engine source by tests/test_photometry.py.
 FORCED_COLUMNS = ('sample', 'target', 'lst', 'band', 'date', 'stokes', 'kind', 'ctrl', 'ra', 'dec', 'mjd', 'elev', 'value',
                   'rms', 'snr', 'pb', 'flux_pbcorr', 'zone', 'zone_parent_jy', 'zone_sep_beams', 'ateam_deg', 'jup_deg',
@@ -47,8 +48,8 @@ RADIO_COLUMNS = ('pos_kind', 'pos_ra', 'pos_dec', 'pos_err_maj_arcsec', 'pos_err
                  'pos_stat_maj_arcsec', 'pos_stat_min_arcsec', 'pos_sys_arcsec', 'pos_snr', 'pos_offset_arcmin', 'pos_reason')
 ENTRY_COLUMNS = ('target_ra', 'target_dec')
 KEY = ('sample', 'target', 'lst', 'band', 'date', 'stokes')
-BLANK_COLUMNS = ('lst', 'band', 'date', 'stokes', 'n', 'ge3', 'ge4', 'ge5', 'ge6', 'ge7')       # deep_forced_phot.py:209
-ADMISSION_COLUMNS = ('lst', 'band', 'date', 'stokes', 'path', 'admitted', 'reason', 'n_targets', 'n_controls')   # :211
+BLANK_COLUMNS = ('lst', 'band', 'date', 'stokes', 'n', 'ge3', 'ge4', 'ge5', 'ge6', 'ge7')       # deep_forced_phot.py:217
+ADMISSION_COLUMNS = ('lst', 'band', 'date', 'stokes', 'path', 'admitted', 'reason', 'n_targets', 'n_controls')   # :219
 POS_KINDS = ('gaussian', 'template', 'none')
 NPZ_KEYS = ('names', 'ra', 'dec', 'ring_beams', 'ts', 'admitted', 'val10', 'rms10', 'bts', 'bn', 'val1', 'rms1')
 MANIFEST_STATUS_RE = re.compile(r'^(ok|skipped: not in the current \S+ list|REFUSED: .*)$')
@@ -197,7 +198,7 @@ def _decimal_tol(printed):
 
 
 def pbcorr_tol(fp, vs, pbs):
-    """The bound on |flux_pbcorr - value / pb| recomputed from the PRINTED row (deep_forced_phot.py:291-292:
+    """The bound on |flux_pbcorr - value / pb| recomputed from the PRINTED row (deep_forced_phot.py:299-300:
     value '%.5g', pb '%.4f', flux_pbcorr '%.5g' of the unrounded value / pb): half a unit of flux_pbcorr's last digit
     plus |value / pb| times the relative rounding of value and of pb. At pb 0.1-0.17 the pb rounding alone is 5e-4 to
     3e-4 of the quotient (5e-5 / pb), which a fixed 3e-4 bound refused (lwacalim07 2026-12-17, 10h 2026-12-12: 9 rows
@@ -552,7 +553,7 @@ def _table_pass(path):
                         b3.append('line %d: |snr| %s without a radio-position record (pos_kind %r)' % (n, row[ix['snr']], pk))
                 fk = key[2:]
                 t4_rows.setdefault(fk, []).append((row[ix['ra']], row[ix['dec']], row[ix['value']], row[ix['rms']], n,
-                                                   key[0], key[1]))
+                                                   key[0], key[1], pbs))
             elif kind == 'control':
                 n_c += 1
                 if last is None:
@@ -582,12 +583,18 @@ def _table_pass(path):
 
 def _list_positions():
     """{(sample, name): [(ra, dec)]} of the measured sample lists - the exact positions the engine measured at
-    (deep_forced_phot.py:86-89 floats of ra_current / dec_current); a row prints them to 5 decimals (:288), and the 10 pc
+    (deep_forced_phot.py:86-89 floats of ra_current / dec_current); a row prints them to 5 decimals (:298), and the 10 pc
     list carries up to 9, so a re-measurement at the printed position differs by the rounding (0.04 arcsec)."""
     out = {}
     for tag, nm, ra, dec in sample_targets('deep', writer_names=False):
         out.setdefault((tag, nm), []).append((ra, dec))
     return out
+
+
+def _exact_position(lists, smp, nm, ras, decs):
+    """(ra, dec, True) of the list entry whose position prints as the row's ra/dec, else (the printed position, False)."""
+    exact = [(a, b) for a, b in lists.get((smp, nm), ()) if '%.5f' % a == ras and '%.5f' % b == decs]
+    return exact[0] + (True,) if exact else (float(ras), float(decs), False)
 
 
 def _t4(path, res):
@@ -621,13 +628,9 @@ def _t4(path, res):
         with fits.open(p, memmap=False) as h:
             d = np.squeeze(h[0].data).astype(np.float64)
             w = WCS(h[0].header).celestial
-        for ras, decs, vs, rs, n, smp, nm in rows[k][:m.T4_ROWS_PER_FRAME]:
-            exact = [(a, b) for a, b in lists.get((smp, nm), ()) if '%.5f' % a == ras and '%.5f' % b == decs]
-            if exact:
-                ra, dec = exact[0]
-            else:
-                ra, dec = float(ras), float(decs)
-                n_printed += 1
+        for ras, decs, vs, rs, n, smp, nm, _ in rows[k][:m.T4_ROWS_PER_FRAME]:
+            ra, dec, exact = _exact_position(lists, smp, nm, ras, decs)
+            n_printed += not exact
             v, r_ = _measure_one(d, w, ra, dec, m.EDGE_PX['deep'], m.STAMP_PX, m.STAMP_CORE_PX,
                                  m.STAMP_MIN_PIXELS['deep'], m.RMS_MAD_FACTOR)
             if not (abs(v - float(vs)) <= _sigfig_tol(vs) and abs(r_ - float(rs)) <= _sigfig_tol(rs)):
@@ -638,6 +641,77 @@ def _t4(path, res):
     return True, done, '%d target rows re-measured on their frames: value and stamp rms equal to 5 significant figures' % done \
         + ('; %d at the printed position (entry no longer in the lists)' % n_printed if n_printed else '') \
         + ('; %d frames not checkable here (node-local to another host)' % n_else if n_else else '')
+
+
+def _t7(path, res, ctx):
+    """The printed pb of EVERY target row against the beam map of the row's OWN Stokes. The map is the pb_path the measured
+    frame list (ctx frames_csv, else the list beside out/) gives the row's (lst, band, date, Stokes); its name must be
+    photometry_frames.PB_NAME[Stokes]; the map, bilinear at the target's exact list position, must print ('%.4f') as the
+    row's pb. T6 compares flux_pbcorr with value / the PRINTED pb only, so until 2026-12-22 nothing noticed that the engine
+    divided the Stokes V rows by the Stokes I map (up to 0.029 in pb, 13.8% in flux; DEFECT-20261222-DEEP-FORCED-STOKES-V-
+    CORRECTED-WITH-THE-STOKES-I-BEAM-MAP). Not sampled: one map read per cell and Stokes covers every row."""
+    import numpy as np
+    from astropy.io import fits
+    from astropy.wcs import WCS
+    from scipy.ndimage import map_coordinates
+    c = _cfg()
+    f, edge = c.photometry_frames, c.photometry_measure.EDGE_PX['deep']
+    rows = res.get('_t4') or {}
+    if not rows:
+        return True, 0, 'no target row'
+    up = os.path.dirname(os.path.dirname(os.path.abspath(path)))
+    fl = ctx.get('frames_csv') or next((p for p in (os.path.join(up, n) for n in (f.FRAMES_FILE, f.STAGED_FRAMES_FILE))
+                                        if os.path.exists(p)), None)
+    if not fl or not os.path.exists(fl):
+        return False, None, 'frame list missing (the beam map of every row): %s' % (fl or up)
+    named = {(r['lst'], r['band'], r['date'], r['stokes']): r['pb_path'] for r in read_csv(fl)[1]}
+    bad, by_map = [], {}
+    n_bad = done = n_maps = n_else = n_printed = 0
+    for k in sorted(rows):
+        want, p = f.PB_NAME[k[3]].format(band=k[1]), named.get(k)
+        if p is None or os.path.basename(p) != want:
+            bad.append('%s: %s' % ('_'.join(k), 'not in %s' % os.path.basename(fl) if p is None else
+                                   'the frame list names %s, Stokes %s needs %s' % (os.path.basename(p), k[3], want)))
+            n_bad += len(rows[k])
+        else:
+            by_map.setdefault(p, []).append(k)
+    lists, smap = _list_positions(), _stage_map(fl)
+    for p in sorted(by_map):
+        q = p if os.path.exists(p) else _unstage(p, smap)
+        st = _exists_or_elsewhere(q)
+        if st == 'elsewhere':
+            n_else += 1
+            continue
+        if st == 'missing':
+            bad.append('missing beam map %s' % p)
+            continue
+        with fits.open(q, memmap=False) as h:
+            d = np.squeeze(h[0].data).astype(np.float64)
+            w = WCS(h[0].header).celestial
+        rr = [r for k in by_map[p] for r in rows[k]]
+        pos = [_exact_position(lists, smp, nm, ras, decs) for ras, decs, _, _, _, smp, nm, _ in rr]
+        x, y = (np.asarray(v, float) for v in w.world_to_pixel_values([a[0] for a in pos], [a[1] for a in pos]))
+        ny, nx = d.shape
+        pb = np.full(len(rr), np.nan)
+        ok = np.isfinite(x) & np.isfinite(y) & (x > edge) & (y > edge) & (x < nx - edge - 1) & (y < ny - edge - 1)
+        if ok.any():
+            pb[ok] = map_coordinates(d, [y[ok], x[ok]], order=1, mode='constant', cval=np.nan)
+        # an entry no longer in the lists is looked up at its printed position (0.04 arcsec off): its last digit may turn
+        off = [(r, v) for r, v, a in zip(rr, pb, pos) if '%.4f' % v != r[7] and
+               (a[2] or not (len(r[7].partition('.')[2]) == 4 and abs(v - float(r[7])) <= 5.1e-5))]
+        if off:
+            k, (r, v) = by_map[p][0], max(off, key=lambda t: abs(t[1] - float(t[0][7] or 'nan')))
+            bad.append('%s_%s Stokes %s: %d of %d rows do not print %s; largest difference line %d: pb %s, map %.4f'
+                       % (k[0], k[1], k[3], len(off), len(rr), os.path.basename(p), r[4], r[7], v))
+            n_bad += len(off)
+        done += len(rr)
+        n_maps += 1
+        n_printed += sum(not a[2] for a in pos)
+    if bad:
+        return False, n_bad, _fmt(bad)
+    return True, done, '%d target rows on %d beam maps: the printed pb is the map of the row\'s own Stokes to 4 decimals' \
+        % (done, n_maps) + ('; %d at the printed position (entry no longer in the lists)' % n_printed if n_printed else '') \
+        + ('; %d maps not checkable here (node-local to another host)' % n_else if n_else else '')
 
 
 def _table(path):
@@ -672,6 +746,11 @@ def t5(path, **ctx):
 @content_test('photometry_table', 'T6_arithmetic')
 def t6(path, **ctx):
     return _table(path)['T6']
+
+
+@content_test('photometry_table', 'T7_beam_map')
+def t7(path, **ctx):
+    return _t7(path, _table(path), ctx)
 
 
 # ---------------------------------------------------------------------------------------------------------------------

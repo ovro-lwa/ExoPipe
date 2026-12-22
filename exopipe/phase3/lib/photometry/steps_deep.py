@@ -203,7 +203,7 @@ def write_rows_into(path, cols, rows):
 
 def v_noise_bad(rows):
     """{(lst, band): dates} failing the Stokes V 3x noise gate over the FULL night list of each cell (deep_forced_phot.py
-    :233-234: THERMNOI > NOISE_GATE_X x the cell median, with >= NOISE_GATE_MIN_NIGHTS values). Per-hour lists keep one
+    :241-242: THERMNOI > NOISE_GATE_X x the cell median, with >= NOISE_GATE_MIN_NIGHTS values). Per-hour lists keep one
     night, where the engine would skip the gate; the step applies it over the full list instead."""
     import numpy as np
     m = K.cfg().photometry_measure
@@ -408,7 +408,7 @@ def stage_frames(run, args):
                         continue
                     if r['stokes'] == 'V' and r['date'] in bad.get((r['lst'], r['band']), ()):
                         u.refuse_item(r['path'], 'M-NOISE: Stokes V THERMNOI over %g x the cell median of the full night list '
-                                      '(deep_forced_phot.py:233-234; applied here because the per-hour list holds one night)'
+                                      '(deep_forced_phot.py:241-242; applied here because the per-hour list holds one night)'
                                       % c.photometry_measure.NOISE_GATE_X['deep'], gate='M-NOISE')
                         continue
                     keep.append(r)

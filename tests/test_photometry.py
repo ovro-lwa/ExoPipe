@@ -258,7 +258,7 @@ for c, why in refused:
 '''
 
 FAKE_MEASURE = r'''#!/usr/bin/env python3
-"""FAKE deep_forced_phot.py for tests/test_photometry.py: the production file layout (deep_forced_phot.py:197-323) with the
+"""FAKE deep_forced_phot.py for tests/test_photometry.py: the production file layout (deep_forced_phot.py:197-333) with the
 PRODUCTION measure() function (extracted from the engine source) on synthetic frames; targets, refusals and exclusions
 from fake_params.json; flags constant; radio positions 'template' at |S/N| >= 4."""
 import ast, csv, gzip, json, math, os, sys
@@ -289,7 +289,7 @@ def load(p):
         return np.squeeze(h[0].data).astype(np.float64), WCS(h[0].header).celestial, h[0].header
 for (lst, band) in mycells:
     cf = [r for r in frames if (r['lst'], r['band']) == (lst, band)]
-    pbd, pbw, _ = load(cf[0]['pb_path'])
+    PBM = {S: load(next(r['pb_path'] for r in cf if r['stokes'] == S))[:2] for S in sorted({r['stokes'] for r in cf})}
     tn = {r['date']: float(r['thermnoi']) for r in cf if r['stokes'] == 'V' and r['thermnoi'] not in ('', '0', '0.0')}
     badV = {d_ for d_, v in tn.items() if len(tn) >= 5 and v > 3 * float(np.median(list(tn.values())))}
     for r in cf:
@@ -305,7 +305,7 @@ for (lst, band) in mycells:
             m = measure(d, w, np.array([ra]), np.array([dec]))[0]
             if not (np.isfinite(m[0]) and m[1] > 0):
                 continue
-            pbv = measure(pbd, pbw, np.array([ra]), np.array([dec]))[0, 0]
+            pbv = measure(*PBM[S], np.array([ra]), np.array([dec]))[0, 0]
             snr = m[0] / m[1]
             rp = (['template', '%.5f' % ra, '%.5f' % dec, '60.0', '40.0', '10.0', '50.0', '30.0', '20.0', '%.2f' % snr,
                    '0.10', 'template fit (fake engine)'] if abs(snr) >= 4.0 else [''] * NR)
@@ -374,9 +374,10 @@ def make_deep(excluded):
         lst, band = cell.split('_', 1)
         cf = os.path.join(COADD, cell, 'coadd_final')
         os.makedirs(cf)
-        pb = np.full((NPIX, NPIX), 0.8, np.float32)
-        pb[:, 110:] = 0.05                        # the 10 pc target sits where PB <= 0.1: flux_pbcorr blank there
-        for name in ('PB_deep_%s.fits' % band, 'PB_deep_R075_%s.fits' % band):
+        # one beam map per Stokes, 0.03 apart as the real ones are (at most 0.029 at the targets of 10h 2026-12-12)
+        for name, level in (('PB_deep_%s.fits' % band, 0.83), ('PB_deep_R075_%s.fits' % band, 0.80)):
+            pb = np.full((NPIX, NPIX), level, np.float32)
+            pb[:, 110:] = level - 0.75            # the 10 pc target sits where PB <= 0.1: flux_pbcorr blank there
             fits.writeto(os.path.join(cf, name), pb, wcs_header(), overwrite=True)
         master = rng.normal(0, 0.01, (NPIX, NPIX)).astype(np.float32)
         mp = os.path.join(cf, 'I_deep_Taper_R075_%s.fits' % band)
@@ -611,10 +612,12 @@ def test_mirrors():
             'R_CTRL_BEAMS': m.RING_BEAMS, 'AVOID_BEAMS': m.AVOID_BEAMS, 'AVOID_JY': m.AVOID_JY, 'N_BLANK': m.N_BLANK['deep'],
             'ATEAM_R': m.ATEAM_RADIUS_DEG['deep'], 'MOON_R': m.MOON_RADIUS_DEG['deep'],
             'JUP_R': m.JUPITER_RADIUS_DEG['deep'],
-            'STRUCT_R': {k: [tuple(x) for x in v] for k, v in m.STRUCT_RADIUS_BEAMS['deep'].items()}}
+            'STRUCT_R': {k: [tuple(x) for x in v] for k, v in m.STRUCT_RADIUS_BEAMS['deep'].items()},
+            'PB_NAME': {S: n.replace('{band}', '{}') for S, n in f.PB_NAME.items()}}
     got = {k: L.get(k) for k in want}
     got['STRUCT_R'] = {k: [tuple(x) for x in v] for k, v in (L.get('STRUCT_R') or {}).items()}
-    check('mirror deep_forced_phot.py module literals (site, floors, ring, A-team, Moon, Jupiter, structure radii)',
+    check('mirror deep_forced_phot.py module literals (site, floors, ring, A-team, Moon, Jupiter, structure radii, beam map '
+          'per Stokes)',
           got == want, {k: (got[k], want[k]) for k in want if got[k] != want[k]})
     edge, h = m.EDGE_PX['deep'], m.STAMP_PX // 2
     a = h - m.STAMP_CORE_PX // 2
@@ -639,7 +642,8 @@ def test_mirrors():
              '+ %s) + 12) %% 24) - 12)' % m.JUPITER_TRACK['deep']['lst_centre_offset_h'],
              '.alt.deg >= %d' % m.JUPITER_TRACK['deep']['min_el_deg'],
              repr(tuple((t, ph.SAMPLE_FILES[t]) for t in ph.SAMPLES_MEASURED['deep'])),
-             "encoding='%s'" % ph.SAMPLE_ENCODING, "Time(h['DATE-OBS']), Time(h['DATE-END'])"]
+             "encoding='%s'" % ph.SAMPLE_ENCODING, "Time(h['DATE-OBS']), Time(h['DATE-END'])",
+             'pbv = measure(*PBM[S], ']                          # the frame's own Stokes map (until 2026-12-22: the cell's first)
     miss = [t for t in texts if t not in src]
     check('mirror deep_forced_phot.py in-code literals (edge, stamp, fit / size gate, injections, PB floor, day / twilight, '
           'noise gate, seed, blank sky, tables, samples)', not miss, miss)
@@ -1398,7 +1402,7 @@ def test_negative():
     fo = os.path.join(DEEP_OUT, 'out', 'forced_000.csv.gz')
     ctx = dict(frames_csv=fl, shard=0, nshards=4)
     ok, bad = all_pass('photometry_table', fo, **ctx)
-    check('forced table original passes T1-T6', ok, bad)
+    check('forced table original passes T1-T7', ok, bad)
     H = list(T.FORCED_COLUMNS) + list(T.RADIO_COLUMNS) + list(T.ENTRY_COLUMNS)
     ix = {h: i for i, h in enumerate(H)}
 
@@ -1426,6 +1430,22 @@ def test_negative():
               ('T4_remeasure', lambda r: [r[0]] + [t4(list(x)) if x[ix['kind']] == 'target' else x for x in r[1:]]),
               ('T5_floors_exclusions', lambda r: first_target(r, lambda x: x[:ix['elev']] + ['10.00'] + x[ix['elev'] + 1:])),
               ('T6_arithmetic', lambda r: first_target(r, lambda x: x[:ix['snr']] + ['99.000'] + x[ix['snr'] + 1:]))]
+    # the engine until 2026-12-22: the Stokes V rows on the Stokes I map (make_deep: 0.80 / 0.83 at the map level), flux_pbcorr
+    # consistent with the printed pb, so T6 passes and only T7 fails
+    def v_on_i_map(r):
+        on = {(x[ix['sample']], x[ix['target_ra']], x[ix['target_dec']], x[ix['date']], x[ix['lst']], x[ix['band']]):
+              x[ix['pb']] for x in r[1:] if x[ix['kind']] == 'target' and x[ix['stokes']] == 'I'}
+        for x in r[1:]:
+            if x[ix['kind']] == 'target' and x[ix['stokes']] == 'V':
+                pb = x[ix['pb']] = on[(x[ix['sample']], x[ix['target_ra']], x[ix['target_dec']], x[ix['date']], x[ix['lst']],
+                                       x[ix['band']])]
+                x[ix['flux_pbcorr']] = '%.5g' % (float(x[ix['value']]) / float(pb)) if float(pb) > 0.1 else ''
+        return r
+    p = _csv_rewrite(fo, os.path.join(out, 'forced_000.csv.gz'), v_on_i_map, gz=True)
+    res = run_tests('photometry_table', p, **ctx)
+    check('negative T7_beam_map fails, and T1-T6 pass, when the Stokes V rows are corrected with the Stokes I map',
+          [k for k, v in res.items() if not v['passed']] == ['T7_beam_map'],
+          {k: v['detail'] for k, v in res.items() if not v['passed']})
     for test, fn in tcases:
         p = _csv_rewrite(fo, os.path.join(out, 'forced_000.csv.gz'), fn, gz=True)
         f_, det = neg('photometry_table', test, p, **ctx)

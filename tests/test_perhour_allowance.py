@@ -325,7 +325,8 @@ def test_a_keyed_run_never_repoints_a_path():
         code = ('import sys; from exopipe.phase3 import cli; from exopipe.phase3.config import CFG\n'
                 'import exopipe.phase3.steps.masters as S, exopipe.phase3.steps.search as T\n'
                 'import exopipe.phase3.steps.catalog as K, exopipe.phase3.steps.pages as G\n'
-                'S.run = T.run = K.run = G.run = lambda args, run: print("RAN", repr(CFG.allow_key)) or 0\n'
+                'import exopipe.phase3.steps.photometry as P\n'
+                'S.run = T.run = K.run = G.run = P.run = lambda args, run: print("RAN", repr(CFG.allow_key)) or 0\n'
                 + (f'CFG.paths.FIX_LEDGER = {ledger!r}\n' if ledger else '')    # a scratch ledger (CI has no clv15)
                 + f'sys.exit(cli.main({argv!r}))\n')
         env = dict(os.environ, NUMPY_MADVISE_HUGEPAGE='0')
@@ -439,7 +440,7 @@ def test_a_keyed_run_never_repoints_a_path():
                                         'pages_sublst.STAGING_MIN_FREE_BYTES', 'pages_sublst.STAGING_EST_BYTES',
                                         'pages_sublst.STAGING_BLOCK_EST_BYTES', 'pages_sublst.STAGING_MASTER_EST_BYTES',
                                         'search.STAGES', 'search_sublst.STAGES', 'search_fit.ON',
-                                        'search_sublst.SIZE_RULE_BY_LST'}
+                                        'photometry.EPOCH_STAGES', 'search_sublst.SIZE_RULE_BY_LST'}
     # PR #289 review: a keyed search never publishes without its fit or its content tests - the stage lists and the fit
     # switch refuse under the rebase key and the per-hour deep and 10-minute search keys; another override keeps the key
     rb = ['search', '--tier', 'deep', '--rebase-adopted', '--cells', '23h_Red']
@@ -453,6 +454,19 @@ def test_a_keyed_run_never_repoints_a_path():
             assert rc == 2 and 'weaken a gate' in txt and 'RAN' not in txt, (form, s, rc, txt[-600:])
         rc, txt = run(form + common + ['--set', 'runner.POLL_S=5'], ledger=led)
         assert rc == 0 and 'RAN' in txt and 'RAN None' not in txt, (form, rc, txt[-600:])
+    # PR #267: the per-hour deep photometry never runs fewer stages than its set (until 2026-12-22 the first override kept the
+    # key and ended with exit 0 without measuring); the same override without the key is a plain override
+    phot = [a for a in chain_commands() if a[:3] == ['photometry', '--tier', 'deep']][0]
+    assert key_of(phot) == PHOT
+    narrow = (['--set', "photometry.EPOCH_STAGES[deep]=('frames', 'stage')"],
+              ['--set', "photometry.EPOCH_STAGES={'deep': ('measure',), 'snapshot': ('measure',), 'sublst': ()}"])
+    for s in narrow:
+        rc, txt = run(phot + common + s)
+        assert rc == 2 and 'weaken a gate' in txt and 'RAN' not in txt, (s, rc, txt[-600:])
+        rc, txt = run(phot + ['--stages', 'frames'] + common + s)   # no key
+        assert 'weaken a gate' not in txt and 'RAN None' in txt, (s, rc, txt[-600:])
+    rc, txt = run(phot + common + ['--set', 'runner.POLL_S=5'])
+    assert rc == 0 and "RAN 'photometry:deep:epoch'" in txt, (rc, txt[-600:])
     # --out: a keyed run's records go where the chain's step writes them (its default) or into scratch, never into another
     # directory of the roots its key opens (here the cell tree)
     for form in (admit, backfill):
