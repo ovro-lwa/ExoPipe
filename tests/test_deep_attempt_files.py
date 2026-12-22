@@ -961,16 +961,20 @@ def _cell_inputs(base, night):
 
 
 def _with_inputs(pre, item, ctx):
-    """The real preflight with the membership gate and the dates of the epoch products given (they read real masters)."""
+    """The real preflight with the membership gate and the dates of the epoch products given (they read real masters), and
+    an exclusion list that excludes nothing."""
+    from exopipe.phase3.core import exclusions as EX
     from exopipe.phase3.lib.masters import membership as MB
     from exopipe.phase3.lib.search import admitted as ADS
-    saved = ADS.verify_master, MB.verify_products, DS.subtracted_dates
+    saved = ADS.verify_master, MB.verify_products, DS.subtracted_dates, EX.load
     ADS.verify_master, MB.verify_products = (lambda *a, **k: ([], [])), (lambda *a, **k: [])
     DS.subtracted_dates = lambda *a: list(item.dates)
+    EX.load = lambda *a, **k: types.SimpleNamespace(admitted=lambda lst, band, n: list(n), is_excluded=lambda *a: False,
+                                                    excluded_constituents=lambda *a: [], fingerprint=lambda: {})
     try:
         return pre(item, ctx)
     finally:
-        ADS.verify_master, MB.verify_products, DS.subtracted_dates = saved
+        ADS.verify_master, MB.verify_products, DS.subtracted_dates, EX.load = saved
 
 
 def _adopt_unit(d):
