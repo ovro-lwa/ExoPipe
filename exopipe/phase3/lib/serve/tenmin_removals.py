@@ -50,6 +50,7 @@ import glob
 import math
 import os
 
+from exopipe.phase3.core import astrometry as AST
 from exopipe.phase3.core.record import Refusal
 from exopipe.phase3.lib.serve import served_removals as SR
 
@@ -89,10 +90,9 @@ def radii(radius=None):
 
 
 def sep_arcmin(ra1, dec1, ra2, dec2):
-    """Angular separation (arcmin) of two positions in degrees (haversine)."""
-    a1, d1, a2, d2 = map(math.radians, (ra1, dec1, ra2, dec2))
-    h = math.sin((d2 - d1) / 2) ** 2 + math.cos(d1) * math.cos(d2) * math.sin((a2 - a1) / 2) ** 2
-    return math.degrees(2 * math.asin(min(1.0, math.sqrt(h)))) * 60
+    """Angular separation (arcmin) of two positions in degrees: core.astrometry.sep_arcmin (every position comparison goes
+    through the astrometry module)."""
+    return AST.sep_arcmin(ra1, dec1, ra2, dec2)
 
 
 def _float(x, what):
@@ -233,7 +233,7 @@ class _Records:
             self._c[key] = fn()
         return self._c[key]
 
-    def elevation(self, lst):
+    def floor_records(self, lst):
         def f():
             out = collections.defaultdict(list)
             for name in ELEVATION_FILES:
@@ -338,7 +338,7 @@ def removal_reasons(lost, served, run, radius, evidence=None):
             continue
         L, w, band, S = row[:4]
         h = radius[band]
-        hit = _nearest(row, rec.elevation(L).get(row[:4], ()), h)
+        hit = _nearest(row, rec.floor_records(L).get(row[:4], ()), h)
         if hit:
             out[c] = ('elevation', f'{hit[1]} at {hit[0]:.2f} arcmin')
             continue
