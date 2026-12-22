@@ -38,6 +38,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import test_deep_attempt_files as TF                        # noqa: E402  (the chain, the fakes, the layout, main)
+from exopipe.phase3.config import CFG                     # noqa: E402
 from exopipe.phase3.core import placement as PL, record, validate     # noqa: E402
 from exopipe.phase3.lib.search import attempt_files as AF, deep_step as DS, removal_rules as RR, tests as T   # noqa: E402
 
@@ -162,17 +163,19 @@ def test_everything_is_staged_where_the_publish_links_nothing():
 
 def test_without_the_verify_stage_the_published_attempt_is_tested_whole():
     w = TF.chain('noverify', 1)
-    seen, stages, run = [], TF.STAGES, validate.run
+    seen, stages, run, dd = [], TF.STAGES, validate.run, CFG.paths.DATA_DECISIONS
 
     def spy(cls, path, **ctx):
         if cls == 'candidate_stamps':
             seen.append((path, ctx))
         return run(cls, path, **ctx)
     validate.run, TF.STAGES = spy, [s for s in stages if s != 'verify']
+    CFG.paths.DATA_DECISIONS = TF.put(os.path.join(w['root'], 'data_decisions.csv'), b'lst,subband,date,verdict,reason\r\n')   # no row
     try:
         u, s2 = TF.append(w, D[1])
     finally:
-        validate.run, TF.STAGES = run, stages
+        validate.run, TF.STAGES, CFG.paths.DATA_DECISIONS = run, stages, dd
+    assert u.status == 'refused' and 'ra/dec not finite' in u.reason and 'exclusion list' not in u.reason, (u.status, u.reason)
     top = os.path.join(s2, RUN, 'candidates')                # (the unit is refused: this file's tables are not an engine's)
     assert seen == [(top, {})] and UNREAD <= set(below(s2)), seen
     o, = [o for o in u.outputs if o['class'] == 'candidate_stamps']
@@ -277,7 +280,8 @@ def test_what_is_not_linked_is_copied_from_the_base():
     a, b = below(s1), below(s2)
     for r in masters | {cand(BASE[1], '.png')}:
         assert b[r].st_nlink == 1 and b[r].st_ino != a[r].st_ino and sha(s1, r) == sha(s2, r), r
-        assert (b[r].st_size, b[r].st_mtime_ns, b[r].st_mode & 0o777) == (a[r].st_size, a[r].st_mtime_ns, a[r].st_mode & 0o777 | 0o664), r
+        mode = 0o640 | os.stat(os.path.dirname(os.path.join(s2, r))).st_mode & 0o024      # a new file's, by its folder (core/placement)
+        assert (b[r].st_size, b[r].st_mtime_ns, b[r].st_mode & 0o777) == (a[r].st_size, a[r].st_mtime_ns, mode), r
     copy = PL.copy
     w['steps'] = [s2]
     os.link = refuse
