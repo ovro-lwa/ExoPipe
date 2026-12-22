@@ -17,9 +17,11 @@ ledgers and co-add admissions are written here, one cell per case; the account r
      contradicts, a cell in two tables, a table of no shard, no context);
   5. files of shards the frame list no longer has are moved to quarantine with their checksums, also when cut short; those of
      a night the run does not measure refuse (M-STRAY) and stay.
+  6. the code the measure units run in threads calls no BLAS (it can deadlock with the fork that starts another unit's engine).
 Data-free. Run: python tests/test_photometry_hour_account.py
 """
 import argparse
+import ast
 import contextlib
 import csv
 import gzip
@@ -398,6 +400,37 @@ def test_strays():
           and '10h_' + DATE in why and names() == before, (why, names()))
 
 
+def blas_calls(source):
+    """(line, what) of every matrix product or linear-algebra call in ``source`` that numpy hands to BLAS/LAPACK."""
+    names = {'dot', 'vdot', 'inner', 'matmul', 'tensordot', 'linalg', 'polyfit', 'cov', 'corrcoef'}
+    out = []
+    for x in ast.walk(ast.parse(source)):
+        if isinstance(x, (ast.BinOp, ast.AugAssign)) and isinstance(x.op, ast.MatMult):
+            out.append((x.lineno, '@'))
+        elif isinstance(x, ast.Attribute) and x.attr in names:
+            out.append((x.lineno, x.attr))
+        elif isinstance(x, ast.keyword) and x.arg == 'optimize':        # einsum with it goes through tensordot
+            out.append((x.value.lineno, 'optimize'))
+    return sorted(out)
+
+
+def test_no_blas():
+    """The measure units run as threads of one process: one starts its engine (fork) while others run their content tests. OpenBLAS
+    stops its thread pool at a fork, so a threaded product in another thread can wait for it for ever, and the step hangs (10h
+    2026-12-12 on 2026-12-22, in T8_complete). The code those threads run therefore calls no BLAS."""
+    found = {}
+    for mod in (T, HA, D, K, validate, record, runner):
+        with open(mod.__file__) as f:
+            b = blas_calls(f.read())
+        if b:
+            found[os.path.basename(mod.__file__)] = b
+    check('6. no BLAS product in the code the measure units run in threads', not found, found)
+    seen = blas_calls('a @ b\na @= b\nnp.dot(a, b)\na.dot(b)\nnp.linalg.norm(a)\nnp.einsum("ij,jk", a, b, optimize=True)\n'
+                      'np.einsum("ij,jk", a, b)\nnp.sum(a * b)\n')
+    check('6. the scan sees @, @=, dot, linalg and an optimized einsum, and passes a plain einsum and a sum',
+          [x[0] for x in seen] == [1, 2, 3, 4, 5, 6], seen)
+
+
 def main():
     try:
         make_upstream()
@@ -406,6 +439,7 @@ def main():
         test_rerun()
         test_h1(good)
         test_strays()
+        test_no_blas()
     finally:
         shutil.rmtree(SCRATCH, ignore_errors=True)
     print('%d checks failed: %s' % (len(FAILS), FAILS) if FAILS else 'all checks passed')

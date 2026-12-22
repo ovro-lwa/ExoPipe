@@ -968,7 +968,9 @@ def _t8(path, res, ctx):
             cra = (pos[:, :1] + rad * np.cos(ang) / np.maximum(np.cos(np.radians(pos[:, 1:])), 0.05)) % 360
             cel = _elevation(cra, cdec, float(hd['MJD-MID']))
             if len(bright[cell]):
-                chord = np.sqrt(np.maximum(0, 2 - 2 * (_unit(cra, cdec) @ bright[cell].T).max(axis=-1)))
+                # einsum, not @: a threaded BLAS product here can deadlock with the subprocess another unit's thread starts
+                cosd = np.einsum('...i,ji->...j', _unit(cra, cdec), bright[cell]).max(axis=-1)
+                chord = np.sqrt(np.maximum(0, 2 - 2 * cosd))
                 sep = np.degrees(2 * np.arcsin(np.minimum(1, chord / 2)))
             else:
                 sep = np.full(cra.shape, 180.0)

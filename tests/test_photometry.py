@@ -1670,12 +1670,19 @@ def test_negative():
                      lambda r: [r[0]] + [x[:5] + ['0', 'cloudy', '0', '0'] if k == 0 else x for k, x in enumerate(r[1:])])
     f_, det = neg('photometry_admission', 'A1_admission', p, **ctx)
     check('admission: original passes A1, a refusal with an unknown reason fails', ok and f_, (bad, det))
-    for what, fn in (('a target count one too high', lambda r: r[:1] + [r[1][:7] + [str(int(r[1][7]) + 1)] + r[1][8:]] + r[2:]),
-                     ('a control count one too high', lambda r: r[:1] + [r[1][:8] + [str(int(r[1][8]) + 1)]] + r[2:]),
+    with open(ao, newline='') as f:
+        ia = [k for k, r in enumerate(csv.reader(f)) if r[5] == '1'][0]      # an admitted frame (the first and last are refused)
+    for what, fn in (('a target count one too high',
+                      lambda r: r[:ia] + [r[ia][:7] + [str(int(r[ia][7]) + 1)] + r[ia][8:]] + r[ia + 1:]),
+                     ('a control count one too high', lambda r: r[:ia] + [r[ia][:8] + [str(int(r[ia][8]) + 1)]] + r[ia + 1:]),
                      ('no frame', lambda r: r[:1])):
         p = _csv_rewrite(ao, os.path.join(out, 'frames_000.csv'), fn)
         f_, det = neg('photometry_admission', 'A1_admission', p, **ctx)
         check('admission: %s fails A1' % what, f_, det)
+    p = _csv_rewrite(ao, os.path.join(out, 'frames_000.csv'), lambda r: r[:ia] + r[ia + 1:])
+    f_, det = neg('photometry_admission', 'A1_admission', p)        # without the frame list, which would name the lost frame
+    check('admission: table rows of a frame the admission file does not name fail A1',
+          f_ and 'table rows of frames not admitted here' in det, det)
     shutil.copy(ao, os.path.join(out, 'frames_000.csv'))
     evo = os.path.join(DEEP_OUT, 'out', 'eval')
     ok, bad = all_pass('photometry_eval', evo)
