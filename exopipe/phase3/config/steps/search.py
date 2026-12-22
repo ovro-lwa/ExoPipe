@@ -345,15 +345,15 @@ class search_run(_Section):
                                                             # forked cell worker per cell, the cell's units in turn in it (V before I, each
                                                             # under the cell lock; deep_step.run_cells_parallel). Speed only: every product,
                                                             # record and register row is the serial run's. 2: a unit's process tree peaks at
-                                                            # 2-4.5 GiB PSS at 18-36 MHz and Red, 6.5-14 GiB at 41-82 MHz and Green (sampled
-                                                            # from /proc on lwacalim07, 2026-12-21, MemAvailable 57-81 GiB); the feeder runs
+                                                            # 2-4.5 GiB PSS at 18-36 MHz and Red, 6-18 GiB at 41-82 MHz, Green and Full (from
+                                                            # /proc on lwacalim07, 2026-12-21/22, MemAvailable 53-83 GiB); the feeder runs
                                                             # up to 4 items on the node, so 8 units at most, each spending about a third of
                                                             # its wall time staging from and publishing to Lustre (about 2.5 Lustre-heavy at
                                                             # once on average; the site limit is 6); UNIT_WORKERS_MIN_AVAIL_GIB holds further
                                                             # cells back while memory is short
-    UNIT_WORKERS_MIN_AVAIL_GIB = 56                         # a further cell worker starts only while the node's MemAvailable is at least
+    UNIT_WORKERS_MIN_AVAIL_GIB = 58                         # a further cell worker starts only while the node's MemAvailable is at least
                                                             # this (GiB; the first always starts): a 40 GiB margin plus the
-                                                            # largest unit measured (13.8 GiB PSS, an 82 MHz I unit, 2026-12-21), rounded up
+                                                            # largest unit measured (17.9 GiB PSS, a Full I unit, 2026-12-22), rounded up
     # Production trees NOT in paths.PRODUCTION_ROOTS (blocker K3 / crosscheck P8): while paths.PRODUCTION_WRITES is False the deep path
     # refuses an --out or --work under any of them (gate G3); cli._guard_out covers only paths.PRODUCTION_ROOTS.
     PRODUCTION_TREES = ('/lustre/gh/main/phase3_collect', '/lustre/gh/main/exopipe_ops/p3s5_state',
