@@ -159,7 +159,8 @@ def decisions(folder, *rows):
 
 def combined(paths, folder, dd):
     files, summary = br.combine(paths, folder, dd)
-    raw = {os.path.basename(k).split('_')[0]: v for k, v in files.items()}
+    raw = {re.split('[-_]', os.path.basename(k))[0]: v for k, v in files.items()}
+    assert [os.path.basename(k).split('-')[0] for k in files][-1] == 'antrespCombined', 'the npz is not the last to be renamed'
     z = np.load(io.BytesIO(raw['antrespCombined']))
     z = {k: z[k] for k in z.files}
     lines = [x for x in raw['antrespSummary'].decode().splitlines() if not x.startswith('#')]
@@ -279,6 +280,8 @@ def test_missing_antennas_channels_and_snapshots():
         enough = use[i].sum() >= 18
         assert np.isfinite(r[0, 0, ref, b]) == enough and (n[0, 0, ref, b] == (use[i].sum() if enough else 0)), b
     assert min(out['n_used'][0]) < 18, 'the case holds no bin with too few snapshots'
+    el = br.azimuth_elevation('Cas A', pf['times_mjd_seconds'])[1]
+    assert abs(np.median(el[use]) - np.median(el)) > 0.02 and abs(out['hour_elevation_deg'][0] - np.median(el[use])) < 1e-4
     assert out['hour_n_snapshots'][0, 0, ref] == use.sum() and out['hour_n_snapshots'][0, 0, FLAGGED].max() == 0
     # too few snapshots, a source without coordinates, too few core antennas: no values, and the reason given
     pf, _ = make(memory='white', sources=('Cas A', 'Tau A', 'Per B'))
@@ -374,20 +377,20 @@ def test_small_functions():
     assert np.array_equal(br.time_statistics(half, t)['error'][:100], br.time_statistics(noise[:100], t)['error'])
     # a 6-minute bin without values is in no elevation bin, and a source without values in none at all
     d = {'elevation_deg': np.array([[41.0, 43.0, 46.0]] * 2), 'azimuth_deg': np.full((2, 3), 90.0), 'response': np.ones((2, 2, 4, 3)),
-         'response_error': np.ones((2, 2, 4, 3)), 'n_snapshots': np.ones((2, 2, 4, 3))}
+         'response_error': np.ones((2, 2, 4, 3)), 'n_snapshots': np.ones((2, 2, 4, 3)), 'core_median_amplitude': np.ones((2, 2, 3))}
     d['response'][0, ..., 1], d['response'][1] = np.nan, np.nan
     cells = {k: br._weighted(v) for k, v in br.elevation_cells(d, 0).items()}
     assert {k: v.el for k, v in cells.items()} == {('rising', 40.0): 41.0, ('rising', 45.0): 46.0} and br.elevation_cells(d, 1) == {}
     # the pair of nights that differs most is named
     rng = np.random.default_rng(9)
-    v = {n: br.Value(sd * rng.standard_normal((2, 40)), np.full((2, 40), 0.1), 0, 0) for n, sd in (('a', 1), ('b', 1), ('c', 9))}
+    v = {n: br.Value(sd * rng.standard_normal((2, 40)), np.full((2, 40), 0.1), 0, 0, None) for n, sd in (('a', 1), ('b', 1), ('c', 9))}
     row = br._group_statistics(v, br.average_nights(list(v.values())), np.arange(40) < 30)[0]
     d = {(m, n): float(br._mad((v[m].x - v[n].x)[0, :30])) for m, n in itertools.combinations(v, 2)}
     worst = max(d, key=d.get)
     assert row['n_night_pairs'] == 3 and np.isclose(row['repeatability'], np.median(list(d.values())))
     assert np.isclose(row['repeatability_largest'], d[worst]) and row['nights_of_largest'] == f'{worst[0]} c' != 'a b'
     # the mean over nights: hand-made, with the Student factors for 68.27 % from tables (1.837, 1.321)
-    v = [br.Value(np.array([[a], [b]]), np.array([[0.3], [0.4]]), 0, 0) for a, b in ((1.0, 1.0), (2.0, np.nan), (6.0, 2.0))]
+    v = [br.Value(np.array([[a], [b]]), np.array([[0.3], [0.4]]), 0, 0, None) for a, b in ((1.0, 1.0), (2.0, np.nan), (6.0, 2.0))]
     m = br.average_nights(v)
     assert np.allclose(m['value'][:, 0], [3.0, 1.5]) and list(m['n_nights'][:, 0]) == [3, 2]
     assert np.allclose(m['error_nights'][:, 0], [np.sqrt(7) / np.sqrt(3) * 1.3213, np.sqrt(0.5) / np.sqrt(2) * 1.8373], rtol=1e-3)
@@ -397,14 +400,17 @@ def test_small_functions():
 
 def test_differences_and_hour_pairs_on_values_made_by_hand():
     # two 6-minute bins of 36 and 18 snapshots in one elevation bin
-    items = [(np.full((2, 3), x), np.full((2, 3), e), np.full((2, 3), n), el, 90.0) for x, e, n, el in ((1.0, 0.1, 36, 41.0), (4.0, 0.2, 18, 43.0))]
+    items = [(np.full((2, 3), x), np.full((2, 3), e), np.full((2, 3), n), el, 90.0, np.array([x, 7.0]))
+             for x, e, n, el in ((1.0, 0.1, 36, 41.0), (4.0, 0.2, 18, 43.0))]
     v = br._weighted(items)
     assert np.allclose(v.x, 2.0) and np.allclose(v.e, np.hypot(3.6, 3.6) / 54) and v.el == 42.0 and np.isclose(v.az, 90.0)
+    assert np.allclose(v.level, [[2.5], [7.0]])
     # a difference: zero at the median of the core (the first three antennas), errors in quadrature, the place of the first
-    a = br.Value(np.array([[5.0, 6.0, 8.0, 1.0]] * 2), np.full((2, 4), 3.0), 50.0, 100.0)
-    b = br.Value(np.array([[1.0, 1.0, 1.0, 1.0]] * 2), np.full((2, 4), 4.0), 20.0, 200.0)
+    a = br.Value(np.array([[5.0, 6.0, 8.0, 1.0]] * 2), np.full((2, 4), 3.0), 50.0, 100.0, np.array([[0.5], [0.6]]))
+    b = br.Value(np.array([[1.0, 1.0, 1.0, 1.0]] * 2), np.full((2, 4), 4.0), 20.0, 200.0, np.array([[0.7], [0.8]]))
     v = br._difference(a, b, np.array([True, True, True, False]))
     assert np.allclose(v.x, [[-1.0, 0.0, 2.0, -5.0]] * 2) and np.allclose(v.e, 5.0) and (v.el, v.az) == (50.0, 100.0)
+    assert np.allclose(v.level, [[0.5, 0.7], [0.6, 0.8]])
     # the hour before 00h is 23h, but only where it came just before: in a UTC date that starts within LST 00h, 23h is its last hour
     comp = br.comparability({'bp_table': '/synthetic/cal1.B.flagged', 'sky_model': '/synthetic/sources.json', 'peel': PEEL})
 
@@ -412,7 +418,7 @@ def test_differences_and_hour_pairs_on_values_made_by_hand():
         return {'core_antennas': np.ones(4, bool), 'date': '2024-12-21', 'lst': lst, 'band': '55MHz', 'comparability': comp,
                 'source_names': ['Cas A'], 'hour_response': np.zeros((1, 2, 4)), 'hour_error': np.ones((1, 2, 4)), 'hour_elevation_deg': [el],
                 'elevation_deg': np.array([[el]]), 'azimuth_deg': np.array([[90.0]]), 'response': np.zeros((1, 2, 4, 1)),
-                'response_error': np.ones((1, 2, 4, 1)), 'n_snapshots': np.full((1, 2, 4, 1), 36),
+                'response_error': np.ones((1, 2, 4, 1)), 'n_snapshots': np.full((1, 2, 4, 1), 36), 'core_median_amplitude': np.ones((1, 2, 1)),
                 'time_range_mjd_seconds': np.array([start, start + 3580.0])}
     for starts, pairs in (((0.0, 3590.0), {('00h', '23h', 46.0, 41.0)}), ((23 * 3590.0, 0.0), set())):
         found, skipped, reference = br.collect([band_hour('23h', starts[0], 41.0), band_hour('00h', starts[1], 46.0)],
@@ -420,6 +426,70 @@ def test_differences_and_hour_pairs_on_values_made_by_hand():
         assert {k[1][5:7] + (v.el, v.az) for k, n in found.items() if k[0] == 'hour_difference' for v in n.values()} == pairs and not skipped
         # both elevation bins are held by one night: the higher one is the reference
         assert reference == {(1, 'Cas A'): ('rising', 45.0)}
+
+
+def test_a_night_at_another_core_level_is_marked():
+    """The front ends of 2026-12-21 were off until 07:35 UTC: the ratio to the core median hides that, the core level shows it."""
+    def marks(levels):                                      # {night: levels of the X feed}; the Y feed is always at 1
+        by_night = {n: br.Value(None, None, 0, 0, np.array([x, [1.0] * len(x)])) for n, x in levels.items()}
+        x, y = br.core_level_marks(by_night)
+        assert y['nights_off_level'] == ('' if len(levels) > 1 else 'not compared')
+        return x['core_level'], x['nights_off_level']
+    assert marks({'e': [0.1], 'a': [0.5], 'b': [0.6], 'c': [0.45], 'd': [0.55]}) == ('0.5 0.6 0.45 0.55 0.1', 'e')
+    # just inside and just outside the factor, below and above
+    for x, off in ((1.51, 'd'), (1.49, ''), (1 / 1.51, 'd'), (1 / 1.49, '')):
+        assert marks({'a': [1.0], 'b': [1.0], 'c': [1.0], 'd': [x]})[1] == off, x
+    # the median of the OTHER nights: 1.6 is 1.6 times their median 1.0, but 1.39 times the median of all four
+    assert marks({'a': [1.0], 'b': [1.0], 'c': [1.3], 'd': [1.6]})[1] == 'd'
+    # a difference is marked by either of its two levels
+    assert marks({'a': [0.5, 1.0], 'b': [0.5, 1.0], 'c': [0.5, 1.0], 'd': [0.5, 0.2]}) == ('0.5/1 0.5/1 0.5/1 0.5/0.2', 'd')
+    assert marks({'a': [0.5, 1.0], 'b': [0.5, 1.0], 'c': [0.5, 1.0], 'd': [0.1, 1.0]})[1] == 'd'
+    # one night, two nights, three nights; a night without a level is not compared
+    assert marks({'a': [0.1]}) == ('0.1', 'not compared')
+    assert marks({'a': [0.1], 'b': [0.5]})[1] == 'a b' and marks({'a': [0.4], 'b': [0.5]})[1] == ''
+    assert marks({'a': [0.1], 'b': [0.5], 'c': [0.5]})[1] == 'a b c' and marks({'a': [0.3], 'b': [0.5], 'c': [0.5]})[1] == 'a'
+    assert marks({'a': [np.nan], 'b': [0.5]}) == ('nan 0.5', 'not compared')
+    one, others = ({'a': br.Value(None, None, 0, 0, np.full((2, 1), 0.1))}, [br.Value(None, None, 0, 0, np.full((2, 1), 0.5))] * 2)
+    assert br.core_level_marks(one, others) == [{'core_level': '0.1', 'nights_off_level': 'a'}] * 2
+    assert marks({'a': [np.nan], 'b': [0.5], 'c': [0.5], 'd': [0.1], 'e': [0.5]})[1] == 'd'
+    # through reduce and combine: five nights, and in one the gains toward every source a fifth for the first 41 minutes of an hour
+    d = os.path.join(_SCRATCH, 'level')
+    paths, want = [], {}
+    for day in range(18, 23):
+        date = f'2024-12-{day}'
+        for lst in ('03h', '04h'):
+            pf, _ = make(lst=lst, date=date, C=4, memory='white', table=day // 2)          # tables of 2, 2 and 1 nights
+            if (day, lst) == (21, '04h'):
+                pf['gains'][:, :, UP, :, :246] *= 0.2
+            dst, raw, _ = br.reduce_opened(pf, d, POSITIONS_CSV)
+            ds.place_together({dst: raw})
+            paths.append(dst)
+            amp = br.measure(pf, ENU)[0]['core_median_amplitude'][:, :, 0]
+            want[date, lst] = {n: np.median(amp[s], axis=-1) for s, n in enumerate(pf['source_names'])}
+    z, prov, table, _, _ = combined(paths, d, decisions(d))
+    nights = [f'2024-12-{x}' for x in range(18, 23)]
+    for kind, parts in (('hour_response', lambda r: [(r['lst'], r['source'])]),
+                        ('source_difference', lambda r: [(r['lst'], r['source']), (r['lst'], r['source_2'])]),
+                        ('hour_difference', lambda r: [(r['lst'], r['source']), (r['lst_2'], r['source'])])):
+        rows = [r for r in table if r['kind'] == kind]
+        assert len(rows) == {'hour_response': 16, 'source_difference': 8, 'hour_difference': 8}[kind]
+        for r in rows:
+            f = br.FEEDS.index(r['feed'])
+            assert r['core_level'] == ' '.join('/'.join(f'{want[n, h][s][f]:.3g}' for h, s in parts(r)) for n in nights), r
+            assert r['nights_off_level'] == ('2024-12-21' if r['lst'] == '04h' else ''), r
+    # an elevation bin has the median of its own 6-minute bins: 65-70 deg is all before the change of level; one bin of 60-65 deg
+    # and one of 70-75 deg are, a minority in each.  A response row has one bandpass table, but is compared with all five nights
+    e = [r for r in table if r['kind'] == 'response' and r['source'] == 'Tau A' and r['antennas'] == 'core' and r['feed'] == 'X']
+    assert len(e) == 15 and {r['nights'] for r in e} == {' '.join(x) for x in (nights[:2], nights[2:4], nights[4:])}
+    off = {(r['nights'], r['elevation_lo_deg']): r['nights_off_level'] for r in e if r['nights_off_level']}
+    assert off == {('2024-12-20 2024-12-21', '65.0'): '2024-12-21'}, [(r['elevation_lo_deg'], r['core_level']) for r in e]
+    assert [len(r['core_level'].split()) for r in e] == [len(r['nights'].split()) for r in e]
+    for kind in ('response', 'elevation_change', 'source_difference', 'hour_difference'):
+        for q in ('core_level', 'nights_off_level'):        # the npz holds the same, per row and feed
+            got = z[f'{kind}__{q}']
+            assert got.shape == (len(z[f'{kind}__band']), 2)
+            assert got.ravel().tolist() == [r[q] for r in table if r['kind'] == kind and r['antennas'] == 'core'], (kind, q)
+    assert all(q in prov['columns'] for q in ('core_level', 'nights_off_level')) and '1.5' in prov['columns']['nights_off_level']
 
 
 # =================================================================================================================================
@@ -549,6 +619,8 @@ def test_which_nights_enter_a_value():
     # another content of the sky model is another group
     p2 = [paths[0], write_reduced(d, date='2024-12-26', table=1, meta=model['c'], seed=2, **kw)[0]]
     assert len(combined(p2, d, dd)[1]['settings_groups']) == 2
+    p2 = [paths[0], write_reduced(d, date='2024-12-26', table=1, meta=dict(model['a'], rfi_model='/synthetic/rfi.json'), seed=2, **kw)[0]]
+    assert len(combined(p2, d, dd)[1]['settings_groups']) == 2, 'another RFI model did not make another group'
     # refusals of combine
     twice = os.path.join(d, 'twice.npz')
     shutil.copyfile(paths[0], twice)
@@ -615,11 +687,33 @@ def test_command_line_products_refusals_and_wording():
     q = _cli('combine', out, '--out', out, '--decisions', dd)
     assert q.returncode == 0, q.stderr[-3000:]
     products = [x for x in sorted(os.listdir(out)) if x not in names]
-    assert [x.split('_')[0] for x in products] == ['antrespCombined', 'antrespPlot', 'antrespSummary'] and all('_2n' in x or 'n2' in x or '2024' in x for x in products), products
+    label = f"-55MHz-03h-{json.loads(q.stdout)['input_digest'][:8]}"
+    assert [x.split('_')[0] for x in products] == [x + label for x in ('antrespCombined', 'antrespPlot', 'antrespSummary')] and all('_2n' in x or 'n2' in x or '2024' in x for x in products), products
     from exopipe.common import products as pr
     for n in names + products:
         ext = os.path.splitext(n)[1]
         assert pr.build_name(**dict(pr.parse_name(n[:-len(ext)] + '.fits'), ext=ext)) == n, n
+    # other inputs have other names, the same inputs in another order the same ones
+    r0, r1 = (os.path.join(out, n) for n in names)
+    of = lambda *a: [os.path.basename(x) for x in br.combine(list(a[:-1]), out, a[-1])[0]]      # noqa: E731
+    row = '03h,55MHz,2024-12-22,exclude,synthetic'
+    one, both, left_out = of(r0, dd), of(r0, r1, dd), of(r0, r1, decisions(os.path.join(root, 'x'), row))
+    assert sorted(both) == products and of(r1, r0, dd) == both and one[2][:25] == both[2][:25] == left_out[2][:25] == 'antrespCombined-55MHz-03h'
+    # one night alone, and the same night beside an excluded one: the same values, but not the same product
+    assert len({x[2].split('_')[0] for x in (one, both, left_out)}) == 3 and one[2].split('_', 1)[1] == left_out[2].split('_', 1)[1]
+    assert br._span({'82MHz', '18MHz', '23MHz', '18MHz'}, 'MHz') == '18to82MHzx3' and br._span({'05h'}, 'h') == '05h'
+    # every error in a product is defined there, in the reduced file, the combined one and the head of the table
+    assert set(prov['errors']) == {'hour_error', 'response_error', 'hour_error_formal', 'note'}
+    assert prov['errors']['hour_error_formal'].startswith('NOT the uncertainty')
+    with np.load(os.path.join(out, products[0])) as z:
+        cp = json.loads(str(z['provenance_json']))
+    assert set(cp['errors']) == {'error_nights', 'error_within', 'error_nights_median, error_within_median',
+                                 'repeatability_expected_from_errors_within', 'note'}
+    assert 'Student t' in cp['errors']['error_nights'] and 'Too small' in cp['errors']['error_within']
+    assert cp['input_digest'][:8] in products[0] and cp['settings']['CORE_LEVEL_FACTOR'] == 1.5
+    with open(os.path.join(out, products[2])) as f:
+        head = ''.join(x for x in f if x.startswith('#'))
+    assert all(x in head for x in ('error_nights', 'error_within', 'half-width of the 68.3 %', 'nights_off_level')), head[:3000]
     # every word of every product, of the help and of the figure
     with open(os.path.join(out, products[2])) as f:
         table = f.read()
@@ -664,6 +758,23 @@ def test_command_line_products_refusals_and_wording():
     assert png[:4] == b'\x89PNG' and 'Antenna response relative to the core median' in text and 'Elevation of the source (deg)' in text
     assert 'change of response (%)' in text and '2 nights' in text and 'Cas A' in text and 'm from the array center' in text
     assert open(os.path.join(out, products[1]), 'rb').read()[:4] == b'\x89PNG'
+    # a night at another core level is named in the title of the figure
+    arrays['elevation_change__nights_off_level'] = arrays['elevation_change__nights_off_level'].astype('U10')
+    arrays['elevation_change__nights_off_level'][k[0], 1] = '2024-12-22'
+    plt.close = kept.append
+    try:
+        br.plot_response(arrays, json.loads(str(arrays['provenance_json'])))
+    finally:
+        plt.close = close
+    title = kept[1]._suptitle.get_text()
+    close(kept[1])
+    assert 'more than a factor 1.5 off the other nights in part of the data: 2024-12-22' in title and 'off the other' not in text, title
+    # an output folder that cannot be made is refused
+    with open(os.path.join(root, 'a_file'), 'w'):
+        pass
+    for args in (('reduce', good[0], '--positions', POSITIONS_CSV), ('combine', out, '--decisions', dd)):
+        p = _cli(*args, '--out', os.path.join(root, 'a_file', 'folder'))
+        assert p.returncode == 3 and 'REFUSED' in p.stderr and 'cannot be written to' in p.stderr and 'Traceback' not in p.stderr, p.stderr[-900:]
     # refused commands leave nothing behind
     none = os.path.join(root, 'none')
     os.makedirs(none)

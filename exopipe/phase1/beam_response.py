@@ -31,12 +31,13 @@ reduce, one band-hour -> one small file (method of the pilot of 2026-12-09, phas
   noise (tests/test_beam_response.py) it covers the truth for 0.67 of the antennas without correlation, 0.64 for a memory of
   10 snapshots and 0.60 for 33: noise that lasts a good part of an hour cannot be measured inside it, so where nights are
   combined the scatter between them is the error to use.
-- neither error holds the uncertainty of the core median itself, which is common to all antennas of an hour.
+- neither error holds the uncertainty of the core median itself, which is common to all antennas of an hour.  Every product
+  defines its errors in the entry 'errors' of its provenance (ERRORS).
 
 combine, the reduced files of any nights -> one npz, one summary table, one plot.  A night is one UTC date.  Rows of four
-kinds, each with a value per feed and antenna, the number of nights in it, and two errors: error_nights, the 68.3 % interval
-of the mean from the scatter between nights (Student t, so that it holds for 2 or 3 nights; missing for one night), and
-error_within, from the errors inside the nights alone:
+kinds, each with a value per feed and antenna, the number of nights in it, and two errors: error_nights, the half-width of the
+68.3 % interval of the mean from the scatter between nights (Student t, so that it holds for 2 or 3 nights; missing for one
+night), and error_within, from the errors inside the nights alone, which is too small:
 - response:           the response in 5 deg elevation bins, rising and setting apart.  It holds the antenna's gain error.
 - elevation_change:   the response in an elevation bin minus that in the source's reference bin, in the same night.
 - source_difference:  one source minus another, medians of the same LST hour.
@@ -44,9 +45,15 @@ error_within, from the errors inside the nights alone:
 Each difference is taken in one night and set to a core median of zero, before nights are averaged.  WHICH NIGHTS ENTER A
 VALUE is in COMBINATION_RULE, written into every product.  Nights that data_decisions.csv excludes are listed with their
 status and enter no value.
+A NIGHT AT ANOTHER LEVEL.  The ratio to the core median hides what happens to all antennas together, such as front ends that are
+switched off.  So each row gives, per feed and night, the core median amplitude itself (core_level) and names the nights where
+it is more than a factor CORE_LEVEL_FACTOR off the median of the other nights (nights_off_level).  This only marks: the nights
+stay in the values.
+The names of the three products carry the subbands, the LST hours and a digest of the inputs, so that other inputs never replace
+them.  They are placed together, the npz last: where it exists, the set is complete.
 
-Inputs that fail a content check are refused (exit code 3, a message, nothing written of them); reading, content checks,
-antenna positions and placement are those of exopipe.phase1.diffractive_scale.
+Inputs that fail a content check are refused (exit code 3, a message, nothing written of them), and so is an output folder that
+cannot be written; reading, content checks, antenna positions and placement are those of exopipe.phase1.diffractive_scale.
 """
 import argparse
 import collections
@@ -86,6 +93,7 @@ MAX_ELEVATION_MISMATCH_DEG = 0.3     # the file's elevation against the one comp
 #   The peel measures elevation from the snapshots' phase center, which lies 0.19 deg from the zenith (the Earth's radius in
 #   place of the vertical), so up to 0.21 deg is normal; the products give the elevation above the true horizon.
 MIN_GROUP_ANTENNAS = 10              # the summary table gives no scatter over fewer antennas
+CORE_LEVEL_FACTOR = 1.5              # a night whose core median amplitude is further off the other nights' is marked
 SETTINGS = ('CORE_RADIUS_M', 'OUTER_RADIUS_M', 'MIN_ELEVATION_DEG', 'MIN_CHANNEL_FRACTION', 'MIN_ANTENNA_FRACTION',
             'MIN_HOUR_SNAPSHOTS', 'MIN_CORE_ANTENNAS', 'N_BINS', 'MIN_BIN_SNAPSHOTS', 'N_CHANNEL_BLOCKS',
             'CORRELATION_FLOOR', 'CORRELATION_PASSES', 'ELEVATION_STEP_DEG', 'MAX_ELEVATION_MISMATCH_DEG', 'MIN_GROUP_ANTENNAS')
@@ -101,7 +109,9 @@ SOURCES = {'Cyg A': (299.87192, 40.73456), 'Cas A': (350.83458, 58.83750), 'Tau 
            'Per B': (69.26823, 29.67051)}
 
 TARGETS = {'reduced': 'antrespReduced', 'combined': 'antrespCombined', 'summary': 'antrespSummary', 'plot': 'antrespPlot'}
-NAME_FIELDS = {'scope': 'the subband of a reduced band-hour; Full for the combined products (all subbands of the inputs)',
+NAME_FIELDS = {'target': 'the product; combined products add the subbands and LST hours in use (first to last, x their number) '
+                         'and the first 8 digits of input_digest',
+               'scope': 'the subband of a reduced band-hour; Full for the combined products (all subbands of the inputs)',
                'stokes': 'I is the value the grammar requires: the X and Y feeds are kept apart inside',
                'cadence': 'snap for the reduced band-hour; deep for the combined products',
                'taper': 'NoTaper: no taper applied', 'robust': 'Robust+0.0 is a value the grammar requires: no imaging',
@@ -131,6 +141,32 @@ KINDS = {
     'hour_difference': 'hour median in LST hour lst minus that in the hour before it, lst_2, same source and night',
     'hour_response': 'hour medians of one source (summary table only): nights are compared, not averaged'}
 
+# what each error is, written into the products.  The shares are those tests/test_beam_response.py measures; 68 % is expected of a
+# one-sigma error.
+_CORE_MEDIAN_ERROR = ('all errors are in natural log, and none holds the uncertainty of the core median, which is common to all '
+                      'antennas of an hour')
+ERRORS = {
+    'reduced': {
+        'hour_error': 'one-sigma error of hour_response from the measured scatter in time and its correlation.  In synthetic '
+                      'noise it covers the truth for 67 % of the antennas without correlation in time, 64 % with a memory of 10 '
+                      'snapshots and 60 % with 33',
+        'response_error': 'the same for one 6-minute bin of the subband: 65 to 66 % in the same three cases',
+        'hour_error_formal': 'NOT the uncertainty of hour_response: only the scatter between the channels of a snapshot, as if all '
+                             'channels and snapshots were independent.  It covers the truth for only 35 %, 16 % and 10 % of the '
+                             'antennas in the same three cases.  Use hour_error',
+        'note': _CORE_MEDIAN_ERROR},
+    'combined': {
+        'error_nights': 'half-width of the 68.3 % interval of the mean over nights: the standard deviation between the nights over '
+                        'the square root of their number, times the Student t factor for that number (1.84 for 2 nights, 1.32 '
+                        'for 3).  Missing (NaN) for one night.  This is the error to use',
+        'error_within': 'the errors inside the nights (hour_error, or response_error) in quadrature, over the number of nights.  '
+                        'Too small, because it knows nothing of a change from night to night: where a synthetic response changes by '
+                        '0.5 % from night to night it covers the truth for 44 % of the antennas, error_nights for 66 %',
+        'error_nights_median, error_within_median': 'the medians of the two over the antennas of the group',
+        'repeatability_expected_from_errors_within': 'the median over antennas of the error of the difference between two nights, '
+                                                     'from the errors inside the nights: too small for the same reason',
+        'note': _CORE_MEDIAN_ERROR}}
+
 
 def _refuse(msg):
     raise ds.DiffScaleRefusal(msg)
@@ -144,12 +180,19 @@ def _settings():
     return {n: globals()[n] for n in SETTINGS}
 
 
-def product_name(kind, scope='Full', lst=None, epoch=None, ext='.npz', dates=None):
+def _span(names, unit):
+    """'55MHz' for one name, '18to82MHzx15' for the first to the last of 15."""
+    v = sorted({n[:-len(unit)] for n in names})
+    return v[0] + unit if len(v) == 1 else f'{v[0]}to{v[-1]}{unit}x{len(v)}'
+
+
+def product_name(kind, scope='Full', lst=None, epoch=None, ext='.npz', dates=None, inputs=None):
     """The product's name from products.build_name (NAME_FIELDS says what the fields mean here), checked by a round trip
-    through products.parse_name.  Combined products carry their first and last night and the number of nights."""
+    through products.parse_name.  Combined products carry their first and last night, the number of nights and ``inputs``: the
+    subbands, the LST hours and the digest of the inputs."""
     from exopipe.common import products
     kw = dict(scope=scope, stokes='I', cadence='snap' if kind == 'reduced' else 'deep', taper='NoTaper', robust=0.0,
-              target=TARGETS[kind], ext=ext)
+              target='-'.join([TARGETS[kind]] + list(inputs or ())), ext=ext)
     if dates:
         kw.update(lst='allsky', date_start=min(dates), date_end=max(dates), n_epochs=len(set(dates)))
     else:
@@ -443,6 +486,7 @@ def reduce_opened(pf, out_dir, positions_file=None, positions_cache=None):
                      'azimuth_deg (east of north), elevation_deg': 'source, bin: at the center of the bin',
                      'solved_fraction, accepted_fraction, converged_fraction': 'source, bin: of all snapshots in the bin',
                      'hour_*, core_used': 'source, feed, antenna'},
+            'errors': ERRORS['reduced'],
             'input': {k: pf[k] for k in ('path', 'sha256', 'size_bytes', 'band', 'date', 'lst')},
             'comparability': comparability(pf['meta']), 'peel_metadata': pf['meta'], 'antenna_positions': pos_prov,
             'sources_without_values': reasons, 'largest_elevation_mismatch_deg': round(float(mismatch), 4),
@@ -463,7 +507,7 @@ def reduce_file(path, out_dir, positions_file=None, positions_cache=None):
 # =================================================================================================================================
 # combine
 # =================================================================================================================================
-REDUCED_KEYS = ('response', 'response_error', 'n_snapshots', 'elevation_deg', 'azimuth_deg',
+REDUCED_KEYS = ('response', 'response_error', 'n_snapshots', 'core_median_amplitude', 'elevation_deg', 'azimuth_deg',
                 'hour_response', 'hour_error', 'hour_elevation_deg', 'core_antennas', 'radius_m', 'antenna_indices', 'source_names',
                 'band', 'date', 'lst', 'time_range_mjd_seconds', 'provenance_json')
 
@@ -481,10 +525,12 @@ def read_reduced(path):
         _refuse(f'{path}: reduced schema {prov.get("schema")!r}, expected {REDUCED_SCHEMA}')
     S, A = len(d['source_names']), len(d['antenna_indices'])
     for k, shape in (('response', (S, 2, 1 + N_CHANNEL_BLOCKS, A, N_BINS)), ('response_error', (S, 2, A, N_BINS)),
-                     ('hour_response', (S, 2, A)), ('hour_error', (S, 2, A)), ('core_antennas', (A,))):
+                     ('hour_response', (S, 2, A)), ('hour_error', (S, 2, A)), ('core_antennas', (A,)),
+                     ('core_median_amplitude', (S, 2, 1 + N_CHANNEL_BLOCKS, N_BINS))):
         if d[k].shape != shape:
             _refuse(f'{path}: {k} shape {d[k].shape}, expected {shape}')
-    d['response'], d['n_snapshots'] = d['response'][:, :, 0].astype(float), d['n_snapshots'][:, :, 0].astype(float)   # the subband
+    for k in ('response', 'n_snapshots', 'core_median_amplitude'):
+        d[k] = d[k][:, :, 0].astype(float)                   # the subband
     d.update({k: str(d[k]) for k in ('band', 'date', 'lst')}, path=os.path.abspath(path), sha256=ds._sha256(raw),
              source_names=[str(x) for x in d['source_names']], comparability=prov['comparability'], prov_settings=prov['settings'])
     return d
@@ -504,14 +550,15 @@ def settings_key(comp):
                        'peel': peel})
 
 
-Value = collections.namedtuple('Value', 'x e el az')         # values and errors (feed, antenna), mean elevation and azimuth
+# values and errors (feed, antenna), mean elevation and azimuth, and the core median amplitude (feed, 1; 2 in a difference)
+Value = collections.namedtuple('Value', 'x e el az level')
 
 
 def _difference(a, b, core):
     """a - b, set to a median of zero over the core antennas (COMBINATION_RULE, 'core median')."""
     d = a.x - b.x
     d = d - _median_last(d[:, core])[:, None]
-    return Value(d, np.hypot(a.e, b.e), a.el, a.az)
+    return Value(d, np.hypot(a.e, b.e), a.el, a.az, np.concatenate([a.level, b.level], axis=1))
 
 
 def elevation_cells(d, s):
@@ -525,7 +572,7 @@ def elevation_cells(d, s):
     for key in sorted({(side[b], float(lo[b])) for b in np.flatnonzero(with_value)}):
         b = np.flatnonzero(with_value & (side == key[0]) & (lo == key[1]))
         out[key] = [(d['response'][s][..., j], d['response_error'][s][..., j], d['n_snapshots'][s][..., j], el[j],
-                     d['azimuth_deg'][s][j]) for j in b]
+                     d['azimuth_deg'][s][j], d['core_median_amplitude'][s][:, j]) for j in b]
     return out
 
 
@@ -538,8 +585,34 @@ def _weighted(items):
         v = (np.nan_to_num(x) * n).sum(axis=0) / tot
         err = np.sqrt(((np.nan_to_num(e) * n) ** 2).sum(axis=0)) / tot
     az = np.radians([i[4] for i in items])
-    return Value(v, err, float(np.mean([i[3] for i in items])),
-                 float(np.degrees(np.arctan2(np.sin(az).mean(), np.cos(az).mean())) % 360.0))
+    az = float(np.degrees(np.arctan2(np.sin(az).mean(), np.cos(az).mean())) % 360.0)
+    return Value(v, err, float(np.mean([i[3] for i in items])), az, _level(np.stack([i[5] for i in items], axis=-1)))
+
+
+def _level(bins):
+    """The core median amplitude (feed, 1) of an hour or an elevation bin: the median over its 6-minute bins."""
+    return _median_last(bins)[:, None]
+
+
+def core_level_marks(by_night, others=()):
+    """Per feed, the core median amplitude of each night of a row (a difference has two: first / second) and the nights where one
+    is more than a factor CORE_LEVEL_FACTOR off the median of the other nights'.  ``others``: the values of further nights that
+    stand in other rows.  One night alone has nothing to be compared with, and the row says so.  Two nights that differ are both
+    marked, because either may be the odd one, and among three nights one far off can mark the others too: core_level then shows
+    which night it is."""
+    nights = sorted(by_night)
+    out = []
+    for f in range(len(FEEDS)):
+        x = np.array([v.level[f] for v in [by_night[n] for n in nights] + list(others)])
+        text = ' '.join('/'.join(f'{v:.3g}' for v in row) for row in x[:len(nights)])
+        if np.isfinite(x).all(axis=1).sum() < 2:
+            out.append({'core_level': text, 'nights_off_level': 'not compared'})
+            continue
+        with np.errstate(invalid='ignore', divide='ignore'):
+            r = np.array([x[i] / _median_last(np.delete(x, i, axis=0).T) for i in range(len(nights))])
+        off = ((r > CORE_LEVEL_FACTOR) | (r < 1 / CORE_LEVEL_FACTOR)).any(axis=1)
+        out.append({'core_level': text, 'nights_off_level': ' '.join(n for n, o in zip(nights, off) if o)})
+    return out
 
 
 def average_nights(values):
@@ -561,8 +634,8 @@ def average_nights(values):
 def _group_statistics(by_night, average, group):
     """Of one row's nights and one group of antennas: the scatter between antennas, and between two nights the scatter over
     antennas of their difference (median over the pairs of nights) with what the errors within the nights lead one to expect.
-    The largest pair is named too: nothing is removed here, so a night whose data did not match its calibration enters the
-    averages, and this shows which one it is."""
+    The largest pair is named too.  That does not single out a bad night: some pair is always the largest.  Nights at another
+    level are found by core_level_marks."""
     rows = []
     for f, feed in enumerate(FEEDS):
         pairs = []
@@ -586,12 +659,14 @@ INDEX = ('settings_group', 'bandpass_table', 'band', 'source', 'source_2', 'lst'
          'elevation_hi_deg', 'elevation_deg', 'elevation_2_deg', 'azimuth_deg', 'nights')
 SUMMARY_COLUMNS = ['kind'] + list(INDEX) + ['n_nights', 'antennas', 'feed', 'n_antennas', 'antenna_scatter', 'error_nights_median',
                                             'error_within_median', 'n_night_pairs', 'repeatability',
-                                            'repeatability_expected_from_errors_within', 'repeatability_largest', 'nights_of_largest']
+                                            'repeatability_expected_from_errors_within', 'repeatability_largest', 'nights_of_largest',
+                                            'core_level', 'nights_off_level']
 
 
 def _hour_values(d):
     return {n: Value(d['hour_response'][s].astype(float), d['hour_error'][s].astype(float), float(d['hour_elevation_deg'][s]),
-                     np.nan) for s, n in enumerate(d['source_names']) if np.isfinite(d['hour_response'][s]).any()}
+                     np.nan, _level(d['core_median_amplitude'][s]))
+            for s, n in enumerate(d['source_names']) if np.isfinite(d['hour_response'][s]).any()}
 
 
 def collect(data, groups):
@@ -673,7 +748,10 @@ def combine(paths, out_dir, decisions=None):
     outer = use[0]['radius_m'] >= OUTER_RADIUS_M
     for kind in KINDS:
         keys = sorted((k[1] for k in found if k[0] == kind), key=lambda k: tuple(str(x) if x is None else x for x in k))
-        out, index = [], []
+        out, index, marks = [], [], []
+        same = collections.defaultdict(list)                 # rows that differ in the bandpass table alone (kind 'response')
+        for key in keys:
+            same[key[:1] + key[2:]].append(found[kind, key])
         for key in keys:
             by_night = found[kind, key]
             values = list(by_night.values())
@@ -684,11 +762,13 @@ def combine(paths, out_dir, decisions=None):
             row = dict(zip(INDEX, key + (float(np.mean([v.el for v in values])), second, azimuth, ' '.join(nights))))
             index.append(row)
             out.append(avg)
+            marks.append(core_level_marks(by_night, [v for other in same[key[:1] + key[2:]] for night, v in other.items()
+                                                     if night not in by_night]))
             for label, group in (('core', core), ('outer', outer)):
-                for r in _group_statistics(by_night, avg, group):
+                for r, mark in zip(_group_statistics(by_night, avg, group), marks[-1]):          # one per feed
                     if kind == 'hour_response':              # compared between nights, never averaged
                         r.update(antenna_scatter=None, error_nights_median=None, error_within_median=None)
-                    rows.append(dict(row, kind=kind, n_nights=len(nights), antennas=label, **r))
+                    rows.append(dict(row, kind=kind, n_nights=len(nights), antennas=label, **r, **mark))
         if kind == 'hour_response' or not out:
             continue
         for c in INDEX:
@@ -698,18 +778,30 @@ def combine(paths, out_dir, decisions=None):
         for q in ('value', 'error_nights', 'error_within'):
             arrays[f'{kind}__{q}'] = np.array([o[q] for o in out], np.float32)
         arrays[f'{kind}__n_nights'] = np.array([o['n_nights'] for o in out], np.int16)
+        for q in ('core_level', 'nights_off_level'):
+            arrays[f'{kind}__{q}'] = np.array([[m[q] for m in row] for row in marks])
     dates = sorted({d['date'] for d in use})
+    digest = ds._sha256(_canonical(sorted([d['sha256'], d['excluded']] for d in data)).encode())
     prov = {'product': 'antenna response relative to the core median, combined over nights', 'schema': COMBINED_SCHEMA,
             'quantity': QUANTITY, 'kinds': KINDS, 'combination_rule': COMBINATION_RULE, 'created_utc': ds._utcnow(), 'code': _code(),
-            'settings': use[0]['prov_settings'], 'name_fields': NAME_FIELDS,
-            'axes': '<kind>__value, error_nights, error_within, n_nights: row, feed (X, Y), antenna; the other <kind>__ arrays '
-                    'name each row; the values are of the whole subband',
+            'settings': dict(use[0]['prov_settings'], CORE_LEVEL_FACTOR=CORE_LEVEL_FACTOR), 'name_fields': NAME_FIELDS,
+            'axes': '<kind>__value, error_nights, error_within, n_nights: row, feed (X, Y), antenna; core_level, nights_off_level: '
+                    'row, feed; the other <kind>__ arrays name each row; the values are of the whole subband',
+            'errors': ERRORS['combined'],
             'columns': {'elevation_deg': 'mean elevation of the (first) source or hour', 'elevation_2_deg': 'the same of source_2 or lst_2',
                         'nights': 'the nights in the row; n_nights counts them per feed and antenna',
                         'antenna_scatter, repeatability': '1.4826 x median absolute deviation over the core (within 150 m of the '
                                                           'median position) or outer (from 300 m) antennas; repeatability is that of '
                                                           'the difference between two nights, median over the pairs of nights; '
-                                                          'repeatability_largest that of the pair nights_of_largest'},
+                                                          'repeatability_largest that of the pair nights_of_largest (some pair is '
+                                                          'always the largest: it does not single out a bad night)',
+                        'core_level': 'the core median amplitude (not a ratio) of each night, in the order of nights: the median '
+                                      'over the 6-minute bins of the hour or elevation bin.  A difference has two, first / second',
+                        'nights_off_level': f'the nights where a core_level is more than a factor {CORE_LEVEL_FACTOR:g} off the '
+                                            'median of the other nights\'.  Marked only: they stay in the values.  A row of kind '
+                                            'response holds the nights of one bandpass table, and is compared with those of the '
+                                            'other tables too.  Of two nights that differ both are named; among three, one far off '
+                                            'can name the others too; not compared: there is no other night'},
             'nights': dates, 'nights_excluded': [f'{d["date"]} {d["lst"]} {d["band"]}' for d in data if d['excluded']],
             'exclusion_status': {f'{c[1]} {c[0]}': status[c] for c in sorted(cells)},
             'settings_groups': {str(i): {'settings': next(d['comparability']['settings'] for d in use
@@ -719,20 +811,23 @@ def combine(paths, out_dir, decisions=None):
             'reference_elevation_bins': {f'settings_group {g}, {n}': f'{lo:g}-{lo + ELEVATION_STEP_DEG:g} deg, {side}'
                                          for (g, n), (side, lo) in sorted(reference.items())},
             'hour_pairs_without_difference': skipped,
+            'input_digest': digest,
+            'input_digest_is': 'sha256 of the sorted list of the inputs\' sha256, each with its exclusion',
             'inputs': [{'path': d['path'], 'sha256': d['sha256'], 'night': d['date'], 'lst': d['lst'], 'band': d['band'],
                         'excluded': d['excluded'], 'bandpass_table': d['comparability']['calibration']['bandpass_table'],
                         'xy_table': d['comparability']['calibration']['xy_table']} for d in data]}
     arrays.update(antenna_indices=use[0]['antenna_indices'], core_antennas=core, radius_m=use[0]['radius_m'], feeds=np.array(FEEDS),
                   provenance_json=np.array(json.dumps(ds._clean(prov), default=str)))
-    dst = {k: os.path.join(out_dir, product_name(k, ext=e, dates=dates))
+    label = (_span({d['band'] for d in use}, 'MHz'), _span({d['lst'] for d in use}, 'h'), digest[:8])
+    dst = {k: os.path.join(out_dir, product_name(k, ext=e, dates=dates, inputs=label))
            for k, e in (('combined', '.npz'), ('summary', '.csv'), ('plot', '.png'))}
     short = {k: v for k, v in prov.items() if k not in ('inputs', 'exclusion_status', 'axes')}
     short['full_provenance'] = os.path.basename(dst['combined'])
-    files = {dst['combined']: ds._npz_bytes(arrays, dst['combined']),
-             dst['summary']: ds._csv_text(SUMMARY_COLUMNS, rows, ds._clean(short)).encode(),
-             dst['plot']: plot_response(arrays, prov)}
+    files = {dst['summary']: ds._csv_text(SUMMARY_COLUMNS, rows, ds._clean(short)).encode(),
+             dst['plot']: plot_response(arrays, prov),
+             dst['combined']: ds._npz_bytes(arrays, dst['combined'])}         # renamed in this order: the npz last
     return files, {'products': list(files), 'nights': dates, 'band_hours_used': len(use), 'band_hours_excluded': len(data) - len(use),
-                   'settings_groups': len(groups)}
+                   'settings_groups': len(groups), 'input_digest': digest}
 
 
 # =================================================================================================================================
@@ -799,9 +894,12 @@ def plot_response(arrays, prov):
               for ls, mfc, lab in (('-', ds._MUTED, 'source rising'), ('--', '#fcfcfb', 'source setting'))]
     fig.legend(handles=marks, loc='lower center', ncol=len(marks), fontsize=8, frameon=False)
     nights = sorted(set(' '.join(arrays[k + 'nights'][here]).split()))
+    off = sorted(set(' '.join(arrays[k + 'nights_off_level'][here].ravel()).split()) & set(nights))
     fig.suptitle(f'Antenna response relative to the core median, against elevation: {band}, {len(nights)} night'
                  f'{"s" if len(nights) > 1 else ""} ({nights[0]} to {nights[-1]}), up to {int(n[here].max())} per point\n'
-                 'Error bars: 68 % interval from the scatter between nights, or the error within the night where there is one night',
+                 'Error bars: 68 % interval from the scatter between nights, or the error within the night where there is one night'
+                 + (f'\nCore median amplitude more than a factor {CORE_LEVEL_FACTOR:g} off the other nights in part of the data: '
+                    f'{", ".join(off)}' if off else ''),
                  fontsize=9.5, color=ds._INK, x=0.01, ha='left')
     fig.tight_layout(rect=(0, 0.045, 1, 0.99))
     fig.savefig(buf, format='png', dpi=110, facecolor=fig.get_facecolor())
@@ -819,6 +917,16 @@ def _reduced_files(inputs):
     if not out:
         _refuse(f'no {TARGETS["reduced"]}_*.npz in {" ".join(inputs)}')
     return out
+
+
+def _place(files, out_dir):
+    """diffractive_scale.place_together: every file is written first, then all are renamed in the order given.  A folder that cannot
+    be made or written is a refusal."""
+    from exopipe.phase3.core import placement
+    try:
+        ds.place_together(files)
+    except (OSError, placement.PlacementRefusal) as e:
+        _refuse(f'the products cannot be written to {out_dir}: {e}')
 
 
 def main(argv=None):
@@ -840,7 +948,7 @@ def main(argv=None):
     try:
         if a.cmd == 'combine':
             files, summary = combine(_reduced_files(a.inputs), a.out, a.decisions)
-            ds.place_together(files)
+            _place(files, a.out)
             print(json.dumps(summary))
             return 0
         files, summaries, refused, cache = {}, [], [], {}
@@ -855,7 +963,7 @@ def main(argv=None):
             files[dst] = raw
             summaries.append(summary)
         if files:
-            ds.place_together(files)
+            _place(files, a.out)
         for s in summaries:
             print(json.dumps(s))
         for e in refused:
