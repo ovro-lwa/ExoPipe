@@ -38,13 +38,15 @@ class masters(_Section):
     # PB_deep_<scope>); stage-in BEFORE the `flow` step (the flows align to the reference stage-in writes; the flow step copies
     # the stored flows and computes the stale ones - crosscheck 1.1 group 1). Sub-LST 'wideband' is the frames step's
     # (crosscheck 1.1 group 3; decision 6), not a masters stage.
+    # deep 'provisional-identity' is on demand, once per cell built before builds wrote the record: which nights the provisional
+    # masters of an installed cell hold and which stage-2 record they belong to (the admission's gate reads it)
     # deep 'build-stats' (D-ADMIT slice 1) is on demand, last so no slice of the build chain includes it: the population
     # record of a cell built without one, read from the installed cell
     # deep 'admit-prep' (D-ADMIT slice 2): on demand after build-stats - the flow inputs of the nights an installed cell admits
     # deep 'admit' (D-ADMIT slice 4): on demand after the flow step's admit stage - the prepared nights into the installed master
     # deep 'striation' (hybrid spec PR-6a): on demand - the selected masters with the earth-fixed striations removed
-    STAGES = {'deep': ('stage-in', 'build', 'pbmaps', 'vclean', 'fluxscale', 'verify', 'sources', 'variants', 'build-stats',
-                       'admit-prep', 'admit', 'striation'),
+    STAGES = {'deep': ('stage-in', 'build', 'pbmaps', 'vclean', 'fluxscale', 'verify', 'sources', 'variants',
+                       'provisional-identity', 'build-stats', 'admit-prep', 'admit', 'striation'),
               'sublst': ('prep', 'admit', 'stack', 'loo', 'sources'),
               'snapshot': ('verify-frozen', 'freeze', 'sources')}   # sources: snapshot parent catalogues (M21; review 2026-10-13)
     # deep default = the build part of the chain 'deep-build-cell' (masters --stages stage-in -> flow -> masters (default)):
@@ -378,6 +380,12 @@ class masters_admit(_Section):
                                               # 'admitted, rebuild pending' and the deep search accepts it, judged against the cell's own
                                               # nights; 'absent' (production): it is a night absent from the co-add record - a membership
                                               # violation, refused by the search's input-provenance gate E15. One value for every step
+    # the nights and the origin of the provisional masters of the 456 cells installed on 2026-12-22 (two rows per cell: Stokes I
+    # and V; sha256, NCOADD, nights, sha1 of the stage-2 records, how the file was made, the evidence), pinned by sha1: what
+    # `masters --tier deep --stages provisional-identity` writes <cell>/coadd_provisional/PROVENANCE.json from
+    PROVISIONAL_EVIDENCE = '/lustre/gh/main/exopipe_ops/provisional_identity_evidence_20261222.csv'
+    PROVISIONAL_EVIDENCE_SHA1 = '56c87504b444f720478aa53813afbad424f4abb4'
+    PROTECTED_KEYS = ('PROVISIONAL_EVIDENCE', 'PROVISIONAL_EVIDENCE_SHA1')
     RULED = {'ADMITTED_NIGHTS': 'R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32',
              'DC2_MEDIAN_WITHOUT_RECORD': 'R-REFACTOR-20261016-DC2-MEDIAN-1'}
 

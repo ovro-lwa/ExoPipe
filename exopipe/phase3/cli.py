@@ -223,11 +223,14 @@ PERHOUR_NARROWING_ARGS = {'search:deep': ('cells', 'scopes', 'exclude_cells', 's
 # stage list or tree, --parity or an injection. Like a per-hour key it opens nothing until it enters
 # paths.PRODUCTION_WRITES_ALLOWED in a pull request citing its check. 'masters:deep:build-stats': the build statistics of
 # each deep cell (<cell>/coadd_final/build_stats.json) that the per-hour admission reads (cutover row 5); without --fresh the
-# stage refuses a cell that has a record, so the backfill only adds files. 'search:sublst:gate-backfill': the frozen gate
+# stage refuses a cell that has a record, so the backfill only adds files. 'masters:deep:provisional-identity': the identity
+# record of each deep cell's provisional masters (<cell>/coadd_provisional/PROVENANCE.json), without which the admission
+# refuses the cell; the same rule (no --fresh: it only adds files). 'search:sublst:gate-backfill': the frozen gate
 # populations of each published 10-minute attempt (<attempt>/transients/Run_<label>/gate_population.csv) that a per-hour
 # append is judged by (R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS (2): published attempts get a backfill row); the stage
 # appends only rows its reconstruction accepted, leaves an attempt holding them as it is and refuses one holding others.
 PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', '--stages', 'build-stats')),
+                     'masters:deep:provisional-identity': ('masters', ('--tier', 'deep', '--stages', 'provisional-identity')),
                      'search:sublst:gate-backfill': ('search', ('--tier', 'sublst', '--stages', 'gate-backfill',
                                                                 '--gate-backfill-write')),
                      # option B's adopt write (lib/search/adopt.ALLOW_KEY; R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED): the
