@@ -23,7 +23,9 @@ member of a source of the same catalog and band, under any name, and at least on
 holds is a removed row, which needs its own approval as a row. So does a member outside the served master_catalog.csv that
 no new source of the catalog and band holds (a forced detection of another night, FI5_*: the list that a source's approval
 rests on need not have shown it; review of #311, 2026-12-22) - unless the served version's own removal record
-(REMOVED_FILE) names it: it was removed from the served catalog before, with its reason, and the report says so.
+(REMOVED_FILE) names it: it was removed from the served catalog before, with its reason. Such members need no approval as
+rows; the report counts them with the sources that show them and names each. Only the retired multiples pages' catalogs
+(forced sets, multiples views) show them, and the check of those pages (lib/serve/retired.py) judges their sources.
 Notes, never a refusal: the source is served under one other name; it is SPLIT, its detections on several new sources; the
 new source also holds other served sources' detections (merged); it lost members to row removals. Otherwise it
 disappears - every member removed, or (UNSHOWN) a member that the new catalog holds but no source of its catalog and band
@@ -258,6 +260,8 @@ def read_state(run, derive=False):
 def compare(served, new):
     """What ``new`` (read_state) no longer serves of ``served``: {'rows': {cand_id: [the files that lost it; for
     a detection that only a source shows, the catalog directories]}, 'n_source_only' (how many of them only a source shows),
+    'removed_before' ({cand_id: [source key]}: the members that no new source of the catalog and band holds and that the
+    served version's own removal record names, with the served sources that show them),
     'sources': [lost source], 'queues': [lost queue entry], 'notes': [text], 'kept', 'renamed', 'split', 'merged',
     'added_rows', 'added_sources', 'n_rows', 'n_sources', 'n_queued', 'absent' (the served side's)}. 'kept' counts every
     kept source, 'renamed' those under one other name, 'split' those under several, 'merged' the new sources that hold
@@ -277,6 +281,7 @@ def compare(served, new):
         for m in s['members']:
             holders.setdefault((cat, band, m), set()).add(sid)
     lost, notes, kept, renamed, split, moved, into = [], [], 0, 0, 0, {}, {}
+    earlier = {}                # the members removed from the served catalog before -> the served sources that show them
     in_new, was = new['rows']['master_catalog.csv'], served['rows']['master_catalog.csv']
     subdir = {cat: sub for cat, sub, _ in SOURCE_DIRS}
     for (cat, band, sid), s in sorted(served['sources'].items()):
@@ -286,6 +291,8 @@ def compare(served, new):
         unshown = sorted(m for m in at if not at[m] and m in in_new)
         off = {m for m in at if not at[m] and m not in in_new and m not in was}     # only its source showed it
         before = sorted(off & served.get('removed', set()))
+        for m in before:
+            earlier.setdefault(m, []).append(key)
         for m in off - set(before):
             if subdir[cat] not in lost_rows.setdefault(m, []):
                 lost_rows[m].append(subdir[cat])
@@ -334,7 +341,7 @@ def compare(served, new):
                            'panel': _panel(served['run'], s['review_dirs']) if s else
                            f'(not a served {cat} source: no panel of {", ".join(pids)} named)'})
     return {'rows': lost_rows, 'n_source_only': sum(not set(f) & set(ROW_FILES) for f in lost_rows.values()),
-            'sources': lost, 'queues': lost_q, 'notes': notes, 'kept': kept, 'renamed': renamed,
+            'removed_before': earlier, 'sources': lost, 'queues': lost_q, 'notes': notes, 'kept': kept, 'renamed': renamed,
             'split': split, 'merged': len(merged),
             'added_rows': len(new['rows']['master_catalog.csv'] - served['rows']['master_catalog.csv']),
             'added_sources': len(set(new['sources']) - set(into)),
@@ -615,6 +622,15 @@ def refuses(result, approved):
     return any(unapproved(result, approved)) or bool(result.get('stale'))
 
 
+def earlier_text(removed_before):
+    """The count of the members that the served version's own removal record names (compare's 'removed_before'), of their
+    served sources, and what judges those sources."""
+    n = len({k for keys in removed_before.values() for k in keys})
+    return (f'{len(removed_before)} detections of {n} served sources were removed from the served catalog before '
+            f'({REMOVED_FILE} of the served version names them): no approval as rows, each named with its source below; the '
+            f'check of the retired multiples pages (lib/serve/retired.py) judges their sources')
+
+
 def report(result, approved, elsewhere=None):
     """The lines that name every served row, source and queue entry the new version no longer serves (approved ones
     with their ruling; an unapproved one that an approval of another deep run names, from ``elsewhere``
@@ -634,6 +650,8 @@ def report(result, approved, elsewhere=None):
            f'{len(result["queues"])} of {result["n_queued"]} served queue entries not served by the new version; '
            f'NOT approved: {len(rows)} rows, {len(srcs)} sources, {len(qs)} queue entries'
            + (f'; {len(stale)} STALE OR MISTYPED approvals' if stale else '')]
+    if result['removed_before']:
+        out.append('  ' + earlier_text(result['removed_before']))
     by = {}
     for s in result['sources']:
         by.setdefault(s['catalog'], []).append(s)
@@ -740,6 +758,7 @@ def gate(U, served_run, entries, label, checked=None):
                       f'no longer served, each approved; {res["kept"]} sources kept ({res["renamed"]} renamed, '
                       f'{res["split"]} split; {res["merged"]} new sources hold several served ones), '
                       f'{len(res["notes"])} notes, {len(res["unused"])} unused approvals; added '
-                      f'{res["added_rows"]} rows, {res["added_sources"]} sources')
+                      f'{res["added_rows"]} rows, {res["added_sources"]} sources'
+                      + (f'; {earlier_text(res["removed_before"])}' if res['removed_before'] else ''))
     check.lines = []
     return check

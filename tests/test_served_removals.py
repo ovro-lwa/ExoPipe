@@ -468,9 +468,18 @@ def test_members_only_a_source_shows():
     check('a member that the served version\'s removal record names: no approval needed, named with its source', ok
           and why is None and sum(f'(of 3); removed from the served catalog before: {F}' in x for x in lines) == 2
           and not any(x.startswith(f'  row {F}') for x in lines), (ok, why, lines))
+    said = ('1 detections of 2 served sources were removed from the served catalog before (master_catalog_removed.csv of the '
+            'served version names them): no approval as rows, each named with its source below; the check of the retired '
+            'multiples pages (lib/serve/retired.py) judges their sources')
+    check('... the report and the seal\'s own text say how many, of how many sources, and what judges those', ok
+          and lines[1] == '  ' + said and ok.endswith('; ' + said), (ok, lines[:3]))
+    ok, why, lines = run([(fsb, '27MHz', J, J, TWO, 'y'), (multi, '27MHz', J, J, TWO + [F], 'y')], of=S2, rows=rows)
+    check('... gone from one of its two sources, both kept: one source counted', ok and why is None
+          and lines[1] == '  ' + said.replace('of 2 served', 'of 1 served'), (ok, why, lines[:3]))
     S3 = served_run(f'{TMP}/o/S3', rows=rows, sources=SOURCES + src, removed=None)
     ok, why, _ = run(src, of=S3, rows=rows)
     check('a served version without a removal record, nothing lost: passed', ok and why is None, why)
+    check('... and nothing said of earlier removals', 'before' not in ok, ok)
     ok, why, _ = run([], ent, of=S3)
     check('... a member lost: nothing says it was removed before, refused', ok is None and f'  row {F} (' in why, why)
     ok, why, _ = run([], ent, removed=('ID_99', F))
