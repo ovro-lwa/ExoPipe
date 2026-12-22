@@ -1151,7 +1151,7 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                       f'adopted (adopt an archived attempt: {_adopt_stage()}; or publish with '
                       f'catalog_conform.MODE=remove under the ruling ID): {bad[:3]}')
     try:                                    # the size / axis rule (R-GREGG-20261022-ALL-APPROVED-SIZE-GATE-READMISSION-SUBAGENTS):
-        szr = SZ.one_rule([a['rd'] for a in atts], want=SZ.configured_record('deep'))   # one rule, the configured one
+        szr = SZ.one_rule_of('deep', [(a['stokes'], a['rd']) for a in atts])            # one rule, the configured one
     except RuntimeError as e:
         raise Refused(f'conform check: {e}')
     src = os.path.join(CD, 'master_catalog.csv')
