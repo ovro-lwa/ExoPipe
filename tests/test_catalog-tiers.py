@@ -673,6 +673,26 @@ def test_from_copied_run():
     notes = S.check_from(A, '14h_B', stages, 2, rd, ('master_catalog.csv',))
     ok('--from in the source directory still restores the in-place file from the stage copy',
        any('restored' in n for n in notes) and open(f'{A}/master_catalog.csv').read() == 'cand_id\nV1\nV2\nV3\n', notes)
+    # a stage run again leaves the done record of a later stage standing when that one was refused before it was opened (a
+    # space refusal, core/record.Run.unit): --from the stage after it must not take that old record for the new files
+    rp = record.record_path(A, 'catalog', '14h_B.merge')
+    m = json.load(open(rp))
+    t = json.load(open(record.record_path(A, 'catalog', '14h_B.tier-rules')))
+    for started, fin, want in (('2026-12-22T01:00:00Z', '2026-12-22T01:05:00Z', False),
+                               ('2026-12-22T01:10:00Z', '2026-12-22T01:10:00Z', False),
+                               ('2026-12-22T03:00:00Z', '2026-12-22T03:05:00Z', True)):
+        record.atomic_write_json(rp, dict(m, started=started, finished=fin))
+        record.atomic_write_json(record.record_path(A, 'catalog', '14h_B.tier-rules'),
+                                 dict(t, started='2026-12-22T01:10:00Z', finished='2026-12-22T01:12:00Z'))
+        open(f'{A}/master_catalog.csv', 'w').write('cand_id\nV1\n')
+        try:
+            S.check_from(A, '14h_B', stages, 2, rd, ('master_catalog.csv',))
+            refused = ''
+        except record.Refusal as e:
+            refused = str(e)
+        ok(f'--from conform, merge ended {fin}, tier-rules started 01:10:00Z: ' + ('refused, nothing restored' if want else 'taken'),
+           (('ran again since; run --from tier-rules' in refused and open(f'{A}/master_catalog.csv').read() == 'cand_id\nV1\n')
+            if want else refused == ''), refused[:300])
 
 
 def test_from_snapshot_production_roots():

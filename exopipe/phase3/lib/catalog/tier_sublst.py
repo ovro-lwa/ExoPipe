@@ -493,11 +493,23 @@ def output_fingerprints(paths):
     return {os.path.abspath(p): rec.fingerprint(p) for p in paths if os.path.isfile(p)}
 
 
+def out_of_order(earlier, later):
+    """Why the record ``later`` cannot stand on the record ``earlier`` of a stage before it, else None: it started before
+    the earlier stage finished, so that stage ran again after it (a stage run again rewrites what the later one read; a
+    later stage refused for space before it was opened keeps its old done record, core/record.Run.unit). Times are the
+    records' UTC stamps to the second; equal is in order. A record without a stamp is not judged."""
+    end, start = (earlier or {}).get('finished') or '', (later or {}).get('started') or ''
+    if end and start and start < end:
+        return f'started {start}, before {earlier.get("unit") or "the earlier stage"} finished ({end})'
+    return None
+
+
 def check_from(out_root, unit_prefix, stages, first, recdir, in_place=(), ok_status=('done', 'no-input'), roots=None):
     """`--from stages[first]`: the record of the stage before must be done (or a recorded no-input of an optional stage) and
     its file outputs unchanged; each file rewritten IN PLACE is checked against the latest earlier stage that wrote it and,
     when it changed since, restored from that stage's copy (<recdir>/stage_<name>/) if the copy matches the record.
     Returns notes; refuses otherwise (DESIGN 11.5: a stage reads only what the previous stage's record lists).
+    The record of the stage before must also be newer than the records of the stages before it (out_of_order).
     roots: the directories the run's stages write their outputs in (default: out_root alone); a recorded output outside
     every one of them refuses. tier_snapshot on a production root passes its rechain_<NAME> and tie cache under
     catalog_snapshot.BATCH_DIR as well (review of PR 35, F1)."""
@@ -508,6 +520,11 @@ def check_from(out_root, unit_prefix, stages, first, recdir, in_place=(), ok_sta
         refuse(f'--from {stages[first]}: no record of the previous stage {prev} under {out_root}/_records/catalog/')
     if r.get('status') not in ok_status:
         refuse(f'--from {stages[first]}: the previous stage {prev} is {r.get("status")} ({r.get("reason")})')
+    for s in stages[:first - 1]:
+        why = out_of_order(stage_record(out_root, f'{unit_prefix}.{s}'), r)
+        if why:
+            refuse(f'--from {stages[first]}: the record of the previous stage {prev} {why}: that stage ran again since; run '
+                   f'--from {stages[first - 1]}')
     notes = []
     roots = tuple(os.path.abspath(d) + os.sep for d in (roots or (out_root,)))
 

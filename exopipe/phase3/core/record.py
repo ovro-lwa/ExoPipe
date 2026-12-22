@@ -892,22 +892,27 @@ class Run:
             try:
                 gate.before_unit()
             except Refusal as e:
-                # below a space floor (sticky: every later unit too): this unit's refused record is written - its meta,
-                # cell and subband included, so the run summary and the runner's step outcome name it - and the STEP stops
+                # below a space floor (sticky: every later unit too): this unit's refused record is written (over no
+                # done record, see below) - its meta, cell and subband included - the run summary and the runner's step
+                # outcome name the unit, and the STEP stops
                 # (SpaceRefused, a run-level refusal: run_reason is set here, so a step that catches it per unit still ends
                 # refused as a whole). The runner then stops the chain item, to be retried when there is room: room is not
                 # a property of a cell, so the hour's cells are never recorded refused as gaps (runner.cell_refusals).
                 u.status, u.reason = 'refused', f'{e} (the space gate, before this unit: the step stops here)'
                 # A record of this unit with status done stays as it is: the unit was not opened, so nothing it describes
-                # changed, and --resume judges it again by its inputs, nights, code, config and content tests. The run
-                # summary and the step outcome (both from self.units) carry the refusal.
+                # changed. The run summary and the step outcome (both from self.units) carry the refusal. Who reads such
+                # a record later judges it: --resume by its inputs, nights, code, config and content tests; the stages of
+                # a 10-minute night pass by their order in time (tier_sublst.out_of_order); install's cleanup by the age
+                # of the files it would remove. A record that cannot be read now stays too: it may be a done one.
                 self.units.append(u)
                 self.run_reason = getattr(self, 'run_reason', None) or f'refused: {e}'
                 try:
-                    was = (load_record(self.out_root, self.step, name) or {}).get('status')
-                except (OSError, ValueError, AttributeError):
-                    was = None                         # unreadable: no done record to keep
-                if was != 'done':
+                    keep = (load_record(self.out_root, self.step, name) or {}).get('status') == 'done'
+                except OSError:
+                    keep = True                        # a failed read says nothing about the record: not written over
+                except (ValueError, AttributeError):
+                    keep = False                       # read, and not a record
+                if not keep:
                     u._write_outcome()
                 raise SpaceRefused(str(e)) from None
         u.upstream = upstream_hit(meta, self._upstream_list())   # opened: refuses the step (UnitRecord.__enter__)

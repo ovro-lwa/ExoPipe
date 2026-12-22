@@ -696,12 +696,12 @@ class _ResumeRun:
         return u
 
 
-def _stage_records(out, unit, stages, status='done'):
+def _stage_records(out, unit, stages, status='done', times=None):
     for s in stages:
         p = record.record_path(out, 'catalog', f'{unit}.{s}')
         os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, 'w') as f:
-            json.dump({'unit': f'{unit}.{s}', 'status': status}, f)
+            json.dump(dict({'unit': f'{unit}.{s}', 'status': status}, **(times or {}).get(s, {})), f)
 
 
 def test_a_retried_item_resumes_at_its_first_unit_that_does_not_stand():
@@ -722,6 +722,16 @@ def test_a_retried_item_resumes_at_its_first_unit_that_does_not_stand():
     assert start == nd[3] and [s for s, _ in stood] == nd[:3], (start, why, stood)
     _stage_records(out, u, nd)
     assert INC.resume_point(r, u, out, False)[:2] == ('omit', 'the grouping does not hold the night yet')
+    # a done record older than the end of the stage before it does not stand: that stage ran again by hand and this one was
+    # refused for space before it was opened (its old record stays, core/record.Run.unit)
+    times = {s: dict(started=f'2026-12-22T0{i}:00:00Z', finished=f'2026-12-22T0{i + 1}:00:00Z') for i, s in enumerate(nd)}
+    _stage_records(out, u, nd, times=times)                                   # each starts the second the last one ended
+    assert INC.resume_point(r, u, out, False)[0] == 'omit'
+    _stage_records(out, u, nd[1:2], times={nd[1]: dict(started='2026-12-22T11:00:00Z', finished='2026-12-22T11:05:00Z')})
+    start, why, stood = INC.resume_point(r, u, out, False)
+    assert start == nd[2] and f'before {u}.{nd[1]} finished (2026-12-22T11:05:00Z)' in why and len(stood) == 2, (start, why)
+    assert INC.resume_point(r, u, out, True)[0] == 'build'                    # the grouping holds it: never judged again
+    _stage_records(out, u, nd)
     stand = {f'{u}.{s}': (True, 'current') for s in ('build', 'buildv')}
     r = _ResumeRun(stand)                                                    # grouped: resume_check from the grouping on
     start, why, stood = INC.resume_point(r, u, out, True)

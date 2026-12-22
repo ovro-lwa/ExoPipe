@@ -29,7 +29,6 @@ stub statvfs. Asserts:
   - the command `python -m exopipe.phase3.core.space`: exit 0 with ROOM, 2 with REFUSED and the codes.
 """
 import contextlib
-import glob
 import io
 import json
 import os
@@ -458,7 +457,7 @@ def test_wiring(d):
         # a unit an earlier run finished: a later run refused before that unit leaves its record as it was
         out = os.path.join(d, 'w_done_kept')
         state['ok'] = [True]
-        rc, err = go(fake_step(units=2), out)
+        rc, err = go(fake_step(units=3), out)
         rec = os.path.join(out, '_records', STEP, 'u1.json')
         before = open(rec, 'rb').read()
         st0 = os.stat(rec)
@@ -466,17 +465,34 @@ def test_wiring(d):
         for swallow in (False, True):
             state['ok'] = [True, True, False]
             oc = os.path.join(d, 'outcome_done_%s.json' % swallow)
-            rc, err = go(fake_step(units=2, swallow=swallow), out, outcome=oc)
+            u2 = open(os.path.join(out, '_records', STEP, 'u2.json'), 'rb').read()
+            rc, err = go(fake_step(units=3, swallow=swallow), out, outcome=oc)
+            want = ['done', 'refused'] + (['refused'] if swallow else [])
             st1 = os.stat(rec)
             check('Run.unit (goes on: %s): low before u1, which an earlier run finished -> exit 2 and u1\'s done record '
                   'untouched (same bytes, inode and time)' % swallow, rc == 2 and open(rec, 'rb').read() == before
                   and (st0.st_ino, st0.st_mtime_ns) == (st1.st_ino, st1.st_mtime_ns), (rc, json.load(open(rec)).get('status')))
             o = outcome_of(oc)
-            check('... and the step outcome and the run summary say u1 refused (%s)' % swallow,
-                  [u['status'] for u in (o or {}).get('units', [])] == ['done', 'refused']
+            check('... and the step outcome and this run\'s own summary say u1 refused, and u2 when the step goes on, u2\'s done '
+                  'record untouched as well (%s)' % swallow, [u['status'] for u in (o or {}).get('units', [])] == want
                   and str(o.get('run_reason')).startswith('refused: SPACE-QUOTA')
-                  and any([u['status'] for u in json.load(open(f)).get('units', [])] == ['done', 'refused'] for f in
-                          glob.glob(os.path.join(out, '_records', STEP, '_runs', '*.json'))), o)
+                  and [u['status'] for u in json.load(open(o['record'])).get('units', [])] == want
+                  and open(os.path.join(out, '_records', STEP, 'u2.json'), 'rb').read() == u2, o)
+        # a record that cannot be read now may be a done one: not written over
+        from exopipe.phase3.core import record as REC
+        load = REC.load_record
+        def eio(out_root, step, unit):
+            if unit == 'u1':
+                raise OSError(5, 'Input/output error')
+            return load(out_root, step, unit)
+        REC.load_record = eio
+        try:
+            state['ok'] = [True, True, False]
+            rc, err = go(fake_step(units=2), out)
+        finally:
+            REC.load_record = load
+        check('... a failed read (Input/output error) leaves the record as it was', rc == 2 and open(rec, 'rb').read() == before,
+              (rc, err))
         for name, text in (('refused', json.dumps(dict(json.loads(before.decode()), status='refused', reason='earlier'))),
                            ('error', json.dumps(dict(json.loads(before.decode()), status='error', reason='earlier'))),
                            ('unreadable', '{"status": "do'), ('not a mapping', '["done"]')):

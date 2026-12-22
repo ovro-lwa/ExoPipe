@@ -10,7 +10,7 @@ Every step is independently runnable by a person or by Claude, documents its inp
 Every writer step that is not a dry run passes the space gate first (core/space.py, config section space): on Lustre the run
 user's quota headroom (bytes and files) and the file system's free space, elsewhere statvfs, for --out and --work; it reads
 again before a unit every space.RECHECK_S seconds and, once low or unreadable, refuses that unit (its refused record is
-written, cell meta included) and stops the step. Exempt (SPACE_GATE = False): retention (its writes free room), notify,
+written, cell meta included, unless an earlier run left it done: that record stays) and stops the step. Exempt (SPACE_GATE = False): retention (its writes free room), notify,
 status and serve (small writes, needed most when room is low); a step's space_gate(args, out) picks roots and floors per
 invocation (archive: push and sync only, on the archive root too; photometry: a campaign with its own floors). See
 space_gate_of.
