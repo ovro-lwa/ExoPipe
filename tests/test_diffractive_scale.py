@@ -1353,7 +1353,8 @@ def test_the_headline_is_the_fit_above_40_mhz():
     """Gregg 2026-12-22 (design 3.1).  An hour in which a source is admitted above 40 MHz has that fit as its headline, whatever
     the refit of another source gives: the refitted source keeps its own entry, the same as in the hour without the good
     source, and is mixed into no combination of admitted sources.  An hour the fit over all subbands cannot measure (a
-    failure at 23 MHz) is 'measured', and 'no measurement' in that fit's own status, status_all_subbands."""
+    failure at 23 MHz) is 'measured', and 'no measurement' in that fit's own status, status_all_subbands; an hour that only the
+    fit over all subbands measures (phases that fall faster than 1/nu at the top) is the reverse."""
     h, red, recs = quiet_hour()
     rec = recs['SynQuiet', 'SynScattered', 'SynGood']
     hl, c40 = rec['headline'], rec['combined_above_40MHz']
@@ -1378,22 +1379,37 @@ def test_the_headline_is_the_fit_above_40_mhz():
     assert 'no_measurement_reasons' not in rec2 and list(rec2['no_measurement_reasons_all_subbands']) == ['SynGood']
     nr = ds.night_row(rec2, 'x.json')
     assert nr['status_all_subbands'] == 'no measurement' and nr['status'] == 'measured' and nr['headline_beta'] == nr[ds._a40('beta')] > 0
+    assert nr['reasons'] == '' and '23MHz' in nr['reasons_all_subbands'] and nr.get('beta') is None, nr
+    # the reverse: the phases at 78 and 82 MHz, about each antenna's hour mean, are 0.75 of a dispersive screen's
+
+    def smaller(x):
+        ph = x['arrays']['phasor']
+        m = np.nanmean(ph, axis=2, keepdims=True)
+        return dict(x, arrays=dict(x['arrays'], phasor=(np.abs(ph) * np.exp(1j * (np.angle(m) + 0.75 * np.angle(ph * np.conj(m))))).astype(ph.dtype)))
+    rec3 = ds.analyze_hour([smaller(x) if x['band'] in ('78MHz', '82MHz') else x for x in _only(red, ['SynGood'])])
+    assert (rec3['status'], rec3['status_text'], rec3['status_all_subbands']) == ('no measurement', 'no measurement', 'measured'), rec3['status_text']
+    assert 'no_measurement_reasons_all_subbands' not in rec3 and rec3['headline']['beta'] is None and rec3['combined']['beta'] > 0
+    assert rec3['no_measurement_reasons']['SynGood'][0].startswith('not dispersive: excess falls as nu^-2.7'), rec3['no_measurement_reasons']
+    nr = ds.night_row(rec3, 'x.json')
+    assert (nr['status'], nr['status_all_subbands'], nr['reasons_all_subbands']) == ('no measurement', 'measured', ''), nr
+    assert 'not dispersive' in nr['reasons'] and nr['headline_beta'] is None and nr['beta'] == rec3['combined']['beta'], nr
     REPORT.append(f'headline: with a source admitted above 40 MHz it is that fit (D(1 km) vertical {hl["D1km_60MHz_vertical_rad2"]:.3e} '
-                  f'rad^2, beta {hl["beta"]:.2f}), the refitted source beside it unchanged; a gap at 23 MHz leaves it measured')
+                  f'rad^2, beta {hl["beta"]:.2f}), the refitted source beside it unchanged; a gap at 23 MHz leaves it measured; an hour measured only over all '
+                  'subbands is "no measurement"')
 
 
 def _subband_entries(pattern, slope=-2.0, solved=()):
     """One source's subbands (all with the channels of the ten subbands above 40 MHz, '41MHz' first) and their noise-floor
     results from a pattern: '+' D(1 km) above the floor by an excess that falls as nu^slope, '-' below it, '0' at it, '?'
     not measured.  Two failing subbands below 40 MHz come first: they have no say above 40 MHz.  solved: the subbands
-    (indices of the pattern) solved in too few snapshots."""
+    (indices of the pattern) solved in too few snapshots; the others are solved in exactly the fraction that is enough."""
     bands = ['18MHz', '27MHz'] + [b for b in cfg.SUBBAND_FREQ_HZ if band_channels(b).min() > 40e6]
     f = [float(band_channels(b).mean()) for b in bands]
     pattern = '--' + pattern
     assert len(pattern) == len(bands) == 12
     ex = {'+': 1.0, '-': -1.0, '0': 0.0, '?': float('nan')}
     per = [dict(band=b, freq_mean_hz=x, excess_rad2=ex[p] * 0.01 * (x / 60e6) ** slope) for b, x, p in zip(bands, f, pattern)]
-    sub = [dict(band=b, freq_min_hz=float(band_channels(b).min()), present=True, solved_fraction=0.5 if i - 2 in solved else 0.97)
+    sub = [dict(band=b, freq_min_hz=float(band_channels(b).min()), present=True, solved_fraction=0.5 if i - 2 in solved else ds.MIN_SOLVED_FRACTION)
            for i, b in enumerate(bands)]
     return sub, per, bands[2:]
 
@@ -1574,6 +1590,13 @@ def test_the_headline_without_a_value():
     h = ds._headline([p3], comb(), comb())
     assert h['data_problem_subbands'] == {'F': ['59MHz', '64MHz', '69MHz']}, h
     assert ds.headline_text({'headline': h}) == 'no measurement: data problem (failing: F: 59MHz, 64MHz, 69MHz)'
+    # the fit's own sentence on the floor covers subbands that are not solved too: it does not stand beside their own reason
+    for case, status in ((ds.NOT_SOLVED, 'no measurement'), (ds.DATA_PROBLEM, 'no measurement: data problem')):
+        g = src('G', case, reasons=['solved in fewer than 90% of the snapshots in 82MHz'], unsolved=['82MHz'])
+        g['above_40MHz']['reasons'] = ['solved in fewer than 90% of the snapshots in 82MHz',
+                                       'D(1 km) minus the floor is not positive (or not measured) in 82MHz', 'not dispersive']
+        h = ds._headline([g], comb(), comb())
+        assert h['status'] == status and h['reasons'] == {'G': ['solved in fewer than 90% of the snapshots in 82MHz', 'not dispersive']}, h
     REPORT.append('headline without a value: "no measurement: data problem" only when no source gives a value; the gate\'s '
                   'refusal of the combined fit is not replaced by a refit')
 
