@@ -44,6 +44,11 @@ multiples view, with their members and page indexes) against a copy changed one 
    against the production root); an unapproved loss that another run's approval names says so (N1); an absent deep
    root is named as absent on this node (N2); a view file that is a link is never copied through (N3).
 
+11. the approvals of 2026-12-22 (answer 8): a ruling whose entries each record their own cause (test_per_entry_causes), the
+   real approvals files (test_config), and by hand, not in CI, on the node that serves the deep run and read-only on it,
+   the config's entries against Run_P3S5 as served and a conform check's output (real):
+       tests/test_served_removals.py --real <directory of master_catalog.csv and conform_judged_again.csv>
+
 The deep served-run root (paths[serve.RUN_ROOT_KEY['deep']]) is a scratch directory holding the runs the tests name.
 Run it as a script or under pytest (each test then asserts its own checks):
 
@@ -64,6 +69,9 @@ from exopipe.phase3.lib.serve import served_removals as SR      # noqa: E402
 FAILS, N = [], [0]
 RULING = 'R-TEST-20261218'
 LABEL = 'P3SX'                       # the deep run the gate switches
+# approvals/deep_table_removals_20261222.csv: its source entries by catalog, and its row entries by Stokes
+TABLE_SOURCES = dict(V=23, I=153, V_fsb=2, V_fwb=0, I_fsb=48, I_fwb=5, V_multi=2, I_multi=53)
+TABLE_ROWS = dict(I=184, V=23)
 RUNS = ('P3SX', 'P3SY', 'P3S5')      # the deep runs of the scratch deep served-run root (the approvals name them)
 
 
@@ -635,7 +643,7 @@ def test_files_and_entries():
     check('a row file without cand_id: refused, named',
           ok is None and 'master_catalog.csv has no column cand_id' in why, why)
     for bad in ([('VD_1', RULING)], [(LABEL, 'VD_1', '')], [('', 'VD_1', RULING)], ['VD_1'],
-                [(LABEL, 'VD_1', RULING, 'x')], [A('VD_1'), ('OTHER', 'VD_1')]):
+                [(LABEL, 'VD_1', RULING, 'table', 'x')], [A('VD_1'), ('OTHER', 'VD_1')]):
         ok, why, _ = gate(S, served_run(f'{TMP}/f/W3'), bad)
         check(f'a malformed approval entry {bad!r} (another run\'s too): refused', ok is None
               and 'is not (deep run label, cand_id or source key, ruling ID)' in (why or ''), why)
@@ -1200,6 +1208,99 @@ def test_reason_checked():
           and "queue queue_p3s3_V.txt lost the source, which the new version still serves" in why, why)
 
 
+RULING_PE = 'R-TEST-PER-ENTRY-20261222'      # a ruling of the tests whose entries each record their own cause
+
+
+def test_per_entry_causes():
+    """A ruling whose entries each record the cause Gregg was shown (APPROVALS_REASON_CHECKED value PER_ENTRY, a fourth
+    column; R-GREGG-20261222-ELEVEN-ANSWERS-...: the 176 sources the table rule stops serving): each entry approves only
+    its own cause, row by row; an unlisted loss, another rule's removal and a stale key refuse; an entry without a cause, a
+    cause that is no rule, and a cause under a ruling that does not check it refuse every switch."""
+    import hashlib
+    S = served_run(f'{TMP}/pe/S')
+    E = {RULING_EL: 'elevation', RULING_PE: SR.PER_ENTRY}
+
+    def pe(k, cause='table'):
+        return ('P3SX', k, RULING_PE, cause)
+
+    def run(name, judged, **kw):
+        W = served_run(f'{TMP}/pe/{name}', **kw)
+        judged_again(W, judged)
+        return W
+
+    def g(W, ent):
+        try:
+            return SR.gate(S, S, ent, LABEL, checked=E)(W)[1], None
+        except Refusal as e:
+            return None, str(e)
+    gone = dict(rows=[c for c in ROWS if c not in ('VD_1', 'VD_2')], sources=[x for x in SOURCES if x[2] != 'J0001+0001'])
+    src = 'V/23MHz:J0001+0001'
+    W = run('table', [('VD_1', 'table'), ('VD_2', 'table')], **gone)
+    ok, why = g(W, [pe(src), pe('VD_1'), pe('VD_2')])
+    check('per entry: a source and its rows removed by the cause each entry records: passed', ok and why is None
+          and '2 rows, 1 sources' in ok, why or ok)
+    ok, why = g(W, [pe(src), pe('VD_1')])
+    check('per entry: a lost row without an entry: REFUSED, naming it alone', ok is None and 'NOT approved: 1 rows, 0 sources'
+          in why and 'row VD_2 (master_catalog.csv and selected_all.csv) NOT APPROVED' in why, why)
+    ok, why = g(W, [pe('VD_1'), pe('VD_2')])
+    check('per entry: a lost source without an entry, its rows approved: REFUSED, naming it', ok is None
+          and 'NOT approved: 0 rows, 1 sources' in why and f'source {src} (identity' in why and 'NOT APPROVED' in why, why)
+    W2 = run('noise', [('VD_1', 'table'), ('VD_2', 'noise')], **gone)
+    ok, why = g(W2, [pe(src), pe('VD_1'), pe('VD_2', 'noise')])
+    check('per entry: a listed source one of whose members another rule removed: REFUSED for the source, naming the member; '
+          'the row under its own recorded cause is not named', ok is None and why.count('REASON NOT') == 1
+          and f"approval {src} ({RULING_PE}) REASON NOT 'table': members removed by another rule: VD_2 noise" in why, why)
+    ok, why = g(W2, [pe(src), pe('VD_1'), pe('VD_2')])
+    check('per entry: a listed row another rule removed: REFUSED, naming its rule', ok is None
+          and f"approval VD_2 ({RULING_PE}) REASON NOT 'table': the row's removal is noise" in why, why)
+    ok, why = g(run('elev', [('VD_1', 'elevation'), ('VD_1', 'table'), ('VD_2', 'table')], **gone),
+                [pe(src), pe('VD_1'), pe('VD_2')])
+    check('per entry: a row the elevation floor removes before the table: REFUSED under the cause table', ok is None
+          and "approval VD_1 (R-TEST-PER-ENTRY-20261222) REASON NOT 'table': the row's removal is elevation" in why, why)
+    ok, why = g(W, [pe(src), pe('VD_1'), pe('VD_2'), pe('VD_99')])
+    check('per entry: a key that names nothing served: REFUSED as stale', ok is None and 'approval VD_99 (' in why
+          and 'STALE OR MISTYPED' in why, why)
+    for what, ent, words in (
+            ('no cause under a per-entry ruling', ('P3SX', 'VD_1', RULING_PE), 'records no cause'),
+            ('the same, an entry of another deep run', ('P3SY', 'VD_1', RULING_PE), 'records no cause'),
+            ('a cause that is no rule of the judge-again', pe('VD_1', 'tables'), "the cause 'tables' is not one of"),
+            ('a cause under a ruling of one rule', ('P3SX', 'VD_1', RULING_EL, 'table'), 'its ruling does not check'),
+            ('a cause under a ruling that is not reason-checked', A('VD_1') + ('table',), 'its ruling does not check')):
+        try:
+            SR.causes([ent], LABEL, E)
+            why = None
+        except Refusal as e:
+            why = str(e)
+        check(f'per entry: {what}: refused', why and words in why and 'every switch refuses' in why, why)
+        ok, why = g(W, [pe(src), pe('VD_2'), ent])
+        check(f'per entry: {what}: the gate refuses', ok is None and words in why, why)
+    check('causes(): the ruling\'s rule, the entry\'s own cause, nothing for an unchecked ruling or another run',
+          SR.causes([('P3SX', 'VD_1', RULING_EL), pe('VD_2', 'noise'), A('VD_7'), ('P3SY', 'VD_8', RULING_PE, 'table')], LABEL, E)
+          == {'VD_1': 'elevation', 'VD_2': 'noise'})
+    d = f'{TMP}/pe/files'
+    text = f'run,key,ruling,cause\nP3SX,{src},{RULING_PE},table\nP3SX,VD_1,{RULING_PE},table\n'
+    write(f'{d}/c.csv', text)
+    sha = hashlib.sha256(text.encode()).hexdigest()
+    check('an approvals file with a cause column: four strings an entry', SR.file_entries([('c.csv', sha)], base=d)
+          == [pe(src), pe('VD_1')])
+    write(f'{d}/c.csv', text.replace('VD_1', 'VD_2'))
+    for what, body, words in (('changed without its pin', None, 'changed without its pin'),
+                              ('a row without its cause', text + f'P3SX,VD_2,{RULING_PE}\n', 'ruling ID, cause)'),
+                              ('a row with an empty cause', text + f'P3SX,VD_2,{RULING_PE},\n', 'ruling ID, cause)'),
+                              ('a cause in a file without the column', f'run,key,ruling\nP3SX,VD_1,{RULING_PE},table\n',
+                               'ruling ID)')):
+        pin = sha
+        if body is not None:
+            write(f'{d}/c.csv', body)
+            pin = hashlib.sha256(body.encode()).hexdigest()
+        try:
+            SR.file_entries([('c.csv', pin)], base=d)
+            why = None
+        except Refusal as e:
+            why = str(e)
+        check(f'an approvals file with a cause column, {what}: refused', why and words in why, why)
+
+
 def test_approvals_files():
     """catalog_conform.APPROVED_SERVED_REMOVALS_FILES: committed CSV files of entries, each pinned by its sha256
     (served_removals.file_entries; entries() adds them to the config's tuple). A file that differs from its pin, is
@@ -1281,28 +1382,134 @@ def test_config():
           and 'catalog_conform' in serve.CONFIG and 'catalog_grouping' in serve.CONFIG, serve.CONFIG)
     # the exact-elevation approvals (R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED)
     EL = 'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED'
-    fe = SR.file_entries(c.APPROVED_SERVED_REMOVALS_FILES)
+    TB = ('R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-'
+          'MEASUREMENTS')
+    files = [os.path.basename(p) for p, _ in c.APPROVED_SERVED_REMOVALS_FILES]
+    fe, fd = (SR.file_entries([x]) for x in c.APPROVED_SERVED_REMOVALS_FILES)
     eight = {'V/59MHz:J1010-2311', 'V/69MHz:J1417+5737', 'V/69MHz:J2215+0756', 'V/69MHz:J2319+0555', 'V/73MHz:J1130+6023',
              'V/78MHz:J0953+1011', 'V/Blue:J2319+0553', 'V/Full:J2319+0551'}
     keys = [e[1] for e in fe]
     check('the exact-elevation approvals file: 255 deep V rows and the 8 V sources of Run_P3S5, each under the ruling; '
-          'reason-checked (elevation); both keys protected; entries() = the 7 + the 263',
-          len(fe) == 263 and {e[0] for e in fe} == {'P3S5'} and {e[2] for e in fe} == {EL}
+          'reason-checked (elevation); both keys protected; entries() = the 7 + the 263 + the table removals\' file',
+          files == ['elevation_exact_20261219.csv', 'deep_table_removals_20261222.csv'] and len(fe) == 263
+          and {e[0] for e in fe} == {'P3S5'} and {e[2] for e in fe} == {EL}
           and set(k for k in keys if '/' in k) == eight and sum(k.startswith('VD_') for k in keys) == 255
-          and len(set(keys)) == 263 and c.APPROVALS_REASON_CHECKED == {EL: 'elevation'}
-          and SR.reason_checked() == {EL: 'elevation'}
+          and len(set(keys)) == 263 and SR.reason_checked() == c.APPROVALS_REASON_CHECKED
+          and c.APPROVALS_REASON_CHECKED == {EL: 'elevation', TB: SR.PER_ENTRY}
           and {'APPROVED_SERVED_REMOVALS_FILES', 'APPROVALS_REASON_CHECKED'} <= set(c.PROTECTED_KEYS)
-          and SR.entries() == tuple(c.APPROVED_SERVED_REMOVALS) + tuple(fe), (len(fe), keys[:10]))
+          and SR.entries() == tuple(c.APPROVED_SERVED_REMOVALS) + tuple(fe) + tuple(fd), (len(fe), keys[:10]))
+    kd = [e[1] for e in fd]
+    by = {x: sum(k.startswith(f'{x}/') for k in kd) for x, _, _ in SR.SOURCE_DIRS}
+    check('the table removals\' file (answer 8 of 2026-12-22): Run_P3S5, one ruling, each entry with its own cause '
+          '(table); the 153 I and 23 V sources of the pages, their forced-set and multiples sources, their served rows; no '
+          'key of the other entries',
+          {e[0] for e in fd} == {'P3S5'} and {e[2] for e in fd} == {TB} and {e[3] for e in fd} == {'table'}
+          and by == TABLE_SOURCES and sum(k.startswith('ID_') for k in kd) == TABLE_ROWS['I']
+          and sum(k.startswith('VD_') for k in kd) == TABLE_ROWS['V'] and len(set(kd)) == len(kd)
+          and len(kd) == sum(by.values()) + sum(TABLE_ROWS.values())
+          and not set(kd) & (set(keys) | set(seven)), (len(fd), by, kd[:5]))
+    check('causes() of the config\'s entries: elevation for the 263, table for the table removals\' file, none for the 7',
+          SR.causes(SR.entries(), 'P3S5', SR.reason_checked()) == {**dict.fromkeys(keys, 'elevation'),
+                                                                   **dict.fromkeys(kd, 'table')})
     from exopipe.phase3.lib.serve import deep as DP
     import inspect
     src = inspect.getsource(DP)
     check('the deep switch and its dry form take every entry (the config\'s and the files\') and the reason check',
           src.count('SR.entries(_C())') == 2 and 'checked=SR.reason_checked(_C())' in src
-          and 'SR.reason_failures(res, approved, new, W, SR.reason_checked(_C()))' in src
+          and 'SR.causes(ent, label, SR.reason_checked(_C()))' in src
+          and 'SR.reason_failures(res, approved, new, W, rules)' in src
           and '_C().APPROVED_SERVED_REMOVALS' not in src, 'deep.py')
 
 
+def real(judged):
+    """BY HAND (--real <judged>), read-only on production: the config's entries against Run_P3S5 as served. ``judged``: the
+    output of the deep conform check over the published attempts, its master_catalog.csv (the rows it keeps) and
+    conform_judged_again.csv. Two new versions are written under TMP from the served one: (a) without the served rows that
+    are lost and approved, and the sources every served member of which is among them - the gate passes, no stale key,
+    each cause the check's own; (b) without every lost served row - the gate refuses, and the rows and sources it calls
+    not approved are exactly the lost ones that have no entry; no approval fails its cause."""
+    import collections
+    import csv
+    S, label = os.path.realpath(os.path.join(SR.deep_root(), 'Run_P3S5')), 'P3S5'
+    ent = SR.entries()
+    approved = SR.approvals(ent, label)
+    st = SR.served_state(S, S)
+    was = st['rows']['master_catalog.csv']
+    with open(f'{judged}/master_catalog.csv', newline='') as f:
+        kept = {r['cand_id'] for r in csv.DictReader(f)}
+    lost = {c for name in SR.ROW_FILES for c in st['rows'][name]} - kept
+
+    def table(path, cols, rows):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w', newline='') as f:
+            w = csv.writer(f)
+            w.writerow(cols)
+            w.writerows(rows)
+
+    def version(name, gone):
+        W = f'{TMP}/real/{name}'
+        for fn in SR.ROW_FILES:
+            table(f'{W}/{fn}', ['cand_id'], [[c] for c in sorted(st['rows'][fn] - gone)])
+        shutil.copy(f'{judged}/{SR.REASON_REPORT}', f'{W}/{SR.REASON_REPORT}')
+        sub, surv, mem, dropped = {c: d for c, d, _ in SR.SOURCE_DIRS}, collections.defaultdict(list), {}, set()
+        for (cat, band, sid), s in st['sources'].items():
+            served = s['members'] & was
+            if served and served <= gone:
+                dropped.add((cat, band, sid))
+                continue
+            surv[(cat, band)].append([sid, s['identity'], ''])
+            mem.setdefault((cat, band), []).extend([sid, c] for c in s['members'] - gone)
+        for (cat, band), rows in surv.items():
+            table(f'{W}/{sub[cat]}/{band}{SR.SURVIVORS}', ['source_id', 'identity_id', 'review_dir'], rows)
+            table(f'{W}/{sub[cat]}/{band}{SR.MEMBERS}', ['source_id', 'cand_id'], mem.get((cat, band), []))
+        os.makedirs(f'{W}/{SR.QUEUE_DIR}', exist_ok=True)
+        for q, cat in SR.QUEUES:
+            if q in st['queues']:
+                with open(f'{W}/{SR.QUEUE_DIR}/{q}', 'w') as f:
+                    f.writelines(p + '\n' for (j, band), ps in st['queues'][q].items() if (cat, band, j) not in dropped
+                                 for p in ps)
+        return W, dropped
+    ok_rows = lost & set(approved)
+    W, dropped = version('approved', ok_rows)
+    g = SR.gate(S, S, ent, label)
+    try:
+        detail, why = g(W)[1], None
+    except Refusal as e:
+        detail, why = None, str(e)
+    print('(a)', detail or why[:3000])
+    un = sorted({SR.source_key(*k) for k in dropped} - set(approved))
+    check('real, (a): the approved losses alone pass the gate: no stale key, each removal by its recorded cause, each source '
+          'and queue entry they take named by an entry', why is None and not un, (un[:10], why and why[:1000]))
+    mine = {e[1] for e in ent if e[2] in [r for r, x in SR.reason_checked().items() if x == SR.PER_ENTRY]}
+    unused = sorted(mine & {ln.split()[2] for ln in g.lines if ln.startswith('  note: approval ')})
+    check('real, (a): every entry with a cause of its own names a loss (none unused)', mine and not unused, unused[:10])
+    W, dropped = version('all', lost)
+    try:
+        why = SR.gate(S, S, ent, label)(W)[1]
+        check('real, (b): every lost row: refused', lost == ok_rows, why)
+    except Refusal as e:
+        lines = str(e).split('\n')
+        rows = {ln.split()[1] for ln in lines if ln.startswith('  row ') and 'NOT APPROVED' in ln}
+        srcs = {ln.split()[1] for ln in lines if ln.startswith('  source ') and 'NOT APPROVED' in ln}
+        want = {SR.source_key(*k) for k in dropped} - set(approved)
+        print('(b)', lines[1])
+        print('(b) not approved: rows', dict(collections.Counter(c[0] for c in rows)), 'sources',
+              dict(collections.Counter(k.split('/')[0] for k in srcs)))
+        check('real, (b): refused; not approved are exactly the lost rows and sources without an entry; no stale key, no '
+              'approval whose cause is not the removal\'s', rows == lost - set(approved) and srcs == want
+              and 'STALE OR' not in str(e) and 'REASON NOT' not in str(e),
+              (len(rows), len(lost - set(approved)), len(srcs), len(want), [x for x in lines if 'REASON NOT' in x][:5]))
+
+
 def main():
+    if sys.argv[1:2] == ['--real']:
+        shutil.rmtree(TMP, ignore_errors=True)
+        try:
+            real(sys.argv[2])
+        finally:
+            shutil.rmtree(TMP, ignore_errors=True)
+        print(f'{N[0] - len(FAILS)} of {N[0]} checks passed')
+        return 1 if FAILS else 0
     restore = make_world()
     try:
         test_unchanged()
@@ -1320,6 +1527,7 @@ def main():
         test_views_stage_one_rule()
         test_dry_form()
         test_reason_checked()
+        test_per_entry_causes()
         test_approvals_files()
         test_config()
     finally:
