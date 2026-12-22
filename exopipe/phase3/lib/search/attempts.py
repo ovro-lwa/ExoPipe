@@ -159,11 +159,12 @@ def pruned(attempt_dir):
 
 
 def removed_by_rule(path):
-    """True for a subtree that the PRUNED.json of its attempt names as removed, or a path inside one: gone by rule, not lost."""
+    """True for a subtree that the PRUNED.json of its attempt names as removed, or a path inside one: gone by rule, not lost.
+    A PRUNED.json that cannot be read names nothing."""
     head, sep, rest = os.path.abspath(path).rpartition('/attempts/')
     name, _s, rel = rest.partition('/')
     d = pruned(os.path.join(head, 'attempts', name)) if sep and rel else None
-    return bool(d and d['marker'] and any((rel + '/').startswith(s + '/') for s in d['subtrees']))
+    return bool(d and d['marker'] and d['state'] != 'unreadable' and any((rel + '/').startswith(s + '/') for s in d['subtrees']))
 
 
 def pruned_words(attempt_dir):

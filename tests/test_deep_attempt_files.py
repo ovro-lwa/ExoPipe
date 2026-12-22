@@ -1024,6 +1024,46 @@ def test_resume_and_stale_read_a_pruned_attempt():
     assert not ATT.removed_by_rule(os.path.join(s1, RUN, 'v_deep_ledger.csv')) and not ATT.removed_by_rule('/x/y.fits')
 
 
+def test_stale_excuses_only_an_input_the_marker_names_as_removed():
+    """The per-hour photometry records the frames of the then current attempt as inputs. status --stale takes such a frame as
+    unchanged only when it is gone and the PRUNED.json of its attempt names the subtree it was in."""
+    w = chain('stale-inputs', 2)
+    s1, s2 = w['steps']
+    frames = sorted(os.path.join(s1, r) for r in files(s1) if r.startswith(SUBS[2] + '/'))
+    other = sorted(os.path.join(s1, r) for r in files(s1) if is_image(r) and not r.startswith(SUBS[2] + '/'))[0]
+    ledger = os.path.join(s1, RUN, 'v_deep_ledger.csv')
+    current = sorted(os.path.join(s2, r) for r in files(s2) if r.startswith(SUBS[2] + '/'))[0]
+    assert len(frames) > 1, frames
+
+    def says(*paths):
+        return [x for x in SS.record_staleness(dict(status='done', inputs={p: fp[p] for p in paths}, outputs=[]), None)[0]
+                if x.startswith('input changed')]
+    fp = {p: record.fingerprint(p) for p in frames + [other, ledger, current]}
+    everything = frames + [other, ledger, current]
+    assert says(*everything) == []
+    u, s3 = append(w, D[2])
+    assert u.status == 'done' and ATT.pruned(s1)['marker'] and not any(os.path.exists(p) for p in frames + [other])
+    assert says(*everything) == [], says(*everything)                              # gone by rule: every image file of s1
+    with changed(ledger, gone=True):                                               # not an image file
+        assert says(*everything) == [f'input changed: {ledger}'], says(*everything)
+    with changed(current, gone=True):                                              # an attempt that was not pruned
+        assert not ATT.pruned(s2) and says(*everything) == [f'input changed: {current}'], says(*everything)
+    with marker_gone(s1):                                                          # no PRUNED.json
+        assert says(frames[0]) == [f'input changed: {frames[0]}'], says(frames[0])
+    m = os.path.join(s1, ATT.PRUNED)
+    d = json.load(open(m))
+    part = dict(d, removed={k: v for k, v in d['removed'].items() if k != SUBS[2]})
+    assert len(part['removed']) == 2, d['removed']
+    with changed(m, json.dumps(part).encode()):                                    # PRUNED.json does not name this subtree
+        assert says(other) == [] and says(frames[0]) == [f'input changed: {frames[0]}'], (says(other), says(frames[0]))
+    with changed(m, b'not json'):                                                  # it names nothing
+        assert says(frames[0]) == [f'input changed: {frames[0]}'] and not ATT.removed_by_rule(frames[0]), says(frames[0])
+    top = os.path.join(s1, SUBS[2])
+    with changed(top):                                                             # there, with other bytes
+        put(frames[1], b'other bytes')
+        assert ATT.removed_by_rule(frames[1]) and says(*frames) == [f'input changed: {frames[1]}'], says(*frames)
+
+
 def test_pruned_reads_the_marker_and_the_content():
     w = chain('content', 1)
     s1 = w['steps'][0]
@@ -1108,7 +1148,8 @@ TESTS = [test_the_first_append_on_an_adoption_copies_everything, test_the_second
          test_the_removal_waits_for_no_other_search_and_writes_no_other_record,
          test_a_removal_that_stopped_is_finished_by_the_next_append, test_a_removal_that_touched_another_file_is_not_called_done,
          test_when_no_removal_is_tried, test_the_readers_that_need_the_image_files_refuse,
-         test_resume_and_stale_read_a_pruned_attempt, test_pruned_reads_the_marker_and_the_content, test_placement_link]
+         test_resume_and_stale_read_a_pruned_attempt, test_stale_excuses_only_an_input_the_marker_names_as_removed,
+         test_pruned_reads_the_marker_and_the_content, test_placement_link]
 
 
 def main():
