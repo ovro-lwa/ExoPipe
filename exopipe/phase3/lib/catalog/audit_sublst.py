@@ -231,10 +231,10 @@ def rules_differ(d, lst, arm):
                        f'{"/".join(want)}')
     keys = ('rule', 'md5', 'version')
     r = ((rec.load_record(d, 'catalog', f'{lst}_{arm}.merge') or {}).get('meta') or {}).get('size_rule') or {}
-    for S in STOKES:                                                  # Stokes V may be judged by a limits file of its own
-        was, now = ([x.get(k) or '' for k in keys] for x in (size_rule.record_of(r, S), size_rule.configured_record(TIER, lst, S)))
+    for st in STOKES:                                                 # Stokes V may be judged by a limits file of its own
+        was, now = ([x.get(k) or '' for k in keys] for x in (size_rule.record_of(r, st), size_rule.configured_record(TIER, lst, st)))
         if was != now:
-            out.append(f'size rule, Stokes {S}: recorded {" ".join(was)}, configured {" ".join(now)}')
+            out.append(f'size rule, Stokes {st}: recorded {" ".join(was)}, configured {" ".join(now)}')
     return out
 
 
