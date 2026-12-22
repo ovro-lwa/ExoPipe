@@ -264,7 +264,7 @@ class Unit:
         raise AssertionError(f'refused: {why}')
 
 
-def rule_of(_cadence, _lst=None):
+def rule_of(_cadence, _lst=None, _stokes='IV'):
     return dict(rule='production', md5='', version='')
 
 
@@ -765,6 +765,7 @@ def refused(w, *argv, says, **k):
     code, text = w.audit(*argv, **k)
     assert code == 2 and says in text, (code, text)
     assert w.state() == st0 and not w.judged and not os.path.exists(os.path.join(w.out(), A.PLAN)), text
+    return text
 
 
 def test_refusals_at_the_plan():
@@ -857,12 +858,44 @@ def test_an_hour_searched_under_another_size_rule_is_refused():
     with World('size') as w:
         for L in (H1, H2):
             wcsv(os.path.join(search(L, 'Red', 'I'), 'v_deep_ledger.csv'), ['key', 'value'], [])
-        want = lambda c, L=None: dict(rule='envelope', md5='e184ac13f6eb', version='size-rule-3') if L == H2 else rule_of(c)   # noqa: E731
+        want = lambda c, L=None, S='IV': dict(rule='envelope', md5='e184ac13f6eb', version='size-rule-3') if L == H2 else rule_of(c)   # noqa: E731
         with Patch((size_rule, 'configured_record', want)):
             for argv in (('--lsts', f'{H1},{H2}'), ('--audit-nights', f'{H2}_{D1}')):
                 refused(w, *argv, says=f'{H2} cannot be judged again yet')
             code, text = w.audit('--lsts', H1, '--dry-run')
             assert code == 0, text
+
+
+def test_each_stokes_has_its_own_size_limits():
+    """Stokes V judged by a limits file of its own (search_sublst.SIZE_ENVELOPE_V), at an hour under the 'envelope' rule: an hour
+    whose Stokes V was searched with the common file is refused, one searched with each Stokes' own is judged; a night whose merge
+    recorded the common file is selected by --audit-differing for its Stokes V alone, one that recorded both files is not."""
+    real, s = size_rule.configured_record, CFG.search_sublst
+    with World('stokes_limits') as w, Patch(
+            (size_rule, 'configured_record', real), (s, 'SIZE_RULE_BY_LST', dict(s.SIZE_RULE_BY_LST, **{H1: 'production', H2: 'envelope'})),
+            (s, 'SIZE_ENVELOPE_V', 'exopipe/common/size_limits_v_sublst.json'), (s, 'SIZE_ENVELOPE_V_MD5', 'cc050e30e44a4d568a41195813f030ab')):
+        own = {S: size_rule.configured_record('10min', H2, S) for S in 'IV'}
+        assert own['I']['md5'] == s.SIZE_ENVELOPE_MD5 != own['V']['md5'] == s.SIZE_ENVELOPE_V_MD5
+        run = {S: search(H2, 'Red', S) for S in 'IV'}
+
+        def ran(**rule):
+            for S, r in rule.items():
+                wcsv(os.path.join(run[S], 'v_deep_ledger.csv'), ['key', 'value'], [])
+                jdump(os.path.join(run[S], size_rule.RUN_RECORD), r)
+        ran(I=own['I'], V=own['I'])
+        text = refused(w, '--audit-nights', f'{H2}_{D1}', says=f'{H2} cannot be judged again yet')
+        assert f'the {H2} 10-minute searches, Stokes V, were searched under the size rule' in text, text
+        ran(V=own['V'])
+        code, text = w.audit('--audit-nights', f'{H2}_{D1}', '--dry-run')
+        assert code == 0, text
+
+        def differ(rule):
+            p = record.record_path(w.dir(H2, D1), 'catalog', f'{H2}_B.merge')
+            jdump(p, dict(jload(p), meta=dict(size_rule=rule)))
+            return [x for x in A.rules_differ(w.dir(H2, D1), H2, 'B') if x.startswith('size rule')]
+        x, = differ(own['I'])
+        assert x.startswith('size rule, Stokes V: recorded envelope') and own['I']['md5'][:12] in x and own['V']['md5'][:12] in x, x
+        assert differ(size_rule.one_rule_of('10min', list(run.items()), lst=H2)) == []
 
 
 def test_an_hour_without_a_lock_file_needs_the_operators_word():
@@ -1056,9 +1089,10 @@ def test_every_night_judged_under_other_rules():
         w.judged.clear()
         code, text = w.audit('--audit-differing', name='a2')
         assert code == 2 and 'nothing to audit' in text, text
-        with Patch((size_rule, 'configured_record', lambda c, L=None: dict(rule='envelope', md5='m', version='v') if L == H2 else rule_of(c))):
+        with Patch((size_rule, 'configured_record',
+                    lambda c, L=None, S='IV': dict(rule='envelope', md5='m', version='v') if L == H2 else rule_of(c))):
             code, text = w.audit('--audit-differing', '--dry-run', name='a2')
-            assert code == 0 and f'{H2}_{D1}; size rule: recorded production' in text and '1 night(s) judged again' in text, text
+            assert code == 0 and f'{H2}_{D1}; size rule, Stokes I: recorded production' in text and '1 night(s) judged again' in text, text
             assert f'{H1}_' not in text, text
 
 

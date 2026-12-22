@@ -231,9 +231,10 @@ def rules_differ(d, lst, arm):
                        f'{"/".join(want)}')
     keys = ('rule', 'md5', 'version')
     r = ((rec.load_record(d, 'catalog', f'{lst}_{arm}.merge') or {}).get('meta') or {}).get('size_rule') or {}
-    now = size_rule.configured_record(TIER, lst)
-    if [r.get(k) for k in keys] != [now.get(k) for k in keys]:
-        out.append(f'size rule: recorded {r.get("rule")} {r.get("version")}, configured {now.get("rule")} {now.get("version")}')
+    for S in STOKES:                                                  # Stokes V may be judged by a limits file of its own
+        was, now = ([x.get(k) or '' for k in keys] for x in (size_rule.record_of(r, S), size_rule.configured_record(TIER, lst, S)))
+        if was != now:
+            out.append(f'size rule, Stokes {S}: recorded {" ".join(was)}, configured {" ".join(now)}')
     return out
 
 
@@ -589,11 +590,11 @@ class _Audit:
         (S-G7) after the nights before it were replayed."""
         from exopipe.phase3.lib.search import size_rule
         c = self.cfg.catalog_sublst
-        runs = [d for d in sorted(glob.glob(os.path.dirname(search_run(L, '*', '[IV]', self.arm, self.cfg)) + '/Run_'
-                                            + c.LABEL.format(hh=L[:2], arm=self.arm)))
+        runs = [(S, d) for S in STOKES for d in sorted(glob.glob(os.path.dirname(search_run(L, '*', S, self.arm, self.cfg)) + '/Run_'
+                                                                 + c.LABEL.format(hh=L[:2], arm=self.arm)))
                 if os.path.isfile(os.path.join(d, 'v_deep_ledger.csv'))]
         try:
-            size_rule.one_rule(runs, want=size_rule.configured_record(TIER, L), what=f'the {L} 10-minute searches')
+            size_rule.one_rule_of(TIER, runs, lst=L, what=f'the {L} 10-minute searches')
         except RuntimeError as e:
             raise _mods()[2].Refusal(f'{L} cannot be judged again yet: {e}. Search the hour again first; until then name the other '
                                      f'hours (--lsts)')
