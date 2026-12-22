@@ -87,6 +87,14 @@ class search_detect(_Section):
                                                             # sources injected on the sky into 240 Run_P3S5 residual frames, 2026-10-22
                                                             # (refactor_analysis/bright_source_contamination_20261020/deep/size_cal_v2.json)
     SIZE_ENVELOPE_MD5 = 'e184ac13f6eb2606ac966311cf3394a2'  # md5 of SIZE_ENVELOPE; gate G2 refuses another file
+    SIZE_ENVELOPE_V = 'exopipe/common/size_envelope_deep.json'   # the product that judges Stokes V (size_rule.product); the same file as
+                                                            # SIZE_ENVELOPE = one product for both Stokes, as before. The limits from pulsars
+                                                            # measured in Stokes I (R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-
+                                                            # PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS (5)) are in
+                                                            # 'exopipe/common/size_limits_v_deep.json', md5 e8d85cd0708f42cb3f3b4cb814a1fa1f:
+                                                            # set both keys to switch them on. Stokes V attempts searched before then refuse
+                                                            # appends and the catalogue until they are searched again
+    SIZE_ENVELOPE_V_MD5 = 'e184ac13f6eb2606ac966311cf3394a2'   # md5 of SIZE_ENVELOPE_V; gate G2 refuses another file
     SIZE_ENVELOPE_FRAMES = {'MASTER_GEN': 'ivw-mean-v3', 'REFINE_X2': True}   # the imaging configuration of the frames SIZE_ENVELOPE was
                                                             # calibrated on (Run_P3S5: masters COADDOP ivw-mean-v3, per-epoch x2 flow
                                                             # refinement on); a search of another (search_inputs.MASTER_GEN,
@@ -230,7 +238,8 @@ class search_detect(_Section):
                       'VETO_ATEAM_RADIUS_DEG', 'VETO_BILOBE', 'SIZE_FLAG_BEAMS', 'AXIS_FLAG', 'SIZE_SNR_GATE', 'JUPITER_VETO_DEG',
                       'MOON_VETO_DEG', 'ATEAM_VETO_DEG', 'ROWLINE_MIN', 'MAX_V_PER_EPOCH', 'REPEAT_MATCH_ARCMIN', 'C50_TABLE',
                       'MSTRUCT_WINDOW_BEAMS', 'GARBAGE_PIXEL_JY', 'EMPIRICAL_BEAM_FALLBACK_PX', 'DURATION_FALLBACK_S',
-                      'CENTRAL_RMS_HALF_PX', 'PB_FLOOR', 'SIZE_ENVELOPE', 'SIZE_ENVELOPE_MD5', 'SIZE_ENVELOPE_FRAMES')
+                      'CENTRAL_RMS_HALF_PX', 'PB_FLOOR', 'SIZE_ENVELOPE', 'SIZE_ENVELOPE_MD5', 'SIZE_ENVELOPE_V',
+                      'SIZE_ENVELOPE_V_MD5', 'SIZE_ENVELOPE_FRAMES')
 
 
 class search_tables(_Section):
@@ -501,6 +510,11 @@ class search_sublst(_Section):
                                             # own residual pixel for pixel: no bin master in set B), 2026-10-22
                                             # (refactor_analysis/bright_source_contamination_20261020/tenmin/size_cal_v2.json)
     SIZE_ENVELOPE_MD5 = '7e7da6dfcda065d8379e104d74d064fb'   # gate G2 refuses another file
+    SIZE_ENVELOPE_V = 'exopipe/common/size_envelope_sublst.json'   # the product that judges Stokes V, as search_detect.SIZE_ENVELOPE_V:
+                                            # the same file as SIZE_ENVELOPE = one product for both. The limits from pulsars measured
+                                            # in Stokes I: 'exopipe/common/size_limits_v_sublst.json', md5
+                                            # cc050e30e44a4d568a41195813f030ab (acts at the LSTs whose SIZE_RULE_BY_LST is 'envelope')
+    SIZE_ENVELOPE_V_MD5 = '7e7da6dfcda065d8379e104d74d064fb'   # gate G2 refuses another file
     SIZE_ENVELOPE_FRAMES = {'ARM': ('B', 'BI'), 'REFINE_X2': False, 'MASTER_GEN': 'ivw-mean-v3'}   # the imaging configuration of
                                             # the product's frames (set B: no bin master, no per-window x2 refinement - the
                                             # residual is frames.csv sub_path; BI = set B with injected sources, the same frames);
@@ -619,7 +633,8 @@ class search_sublst(_Section):
     # engine-hard-coded (CADENCE: the tier IS the 10-minute cadence; I_MASK_FLOOR_DEG: search_i's module constant) and pinned
     # (MASTER_GEN: R-TILT-REMOVED-NEXTGEN; the trees; the v110 null tables and their md5s)
     PROTECTED_KEYS = ('CADENCE', 'I_MASK_FLOOR_DEG', 'MASTER_GEN', 'TREE_SUBDIRS', 'V110_NULL_TRIALS', 'V110_NULL_TRIALS_MD5',
-                      'V110_PA_NULL', 'V110_PA_NULL_MD5', 'SIZE_ENVELOPE', 'SIZE_ENVELOPE_MD5', 'SIZE_ENVELOPE_FRAMES',
+                      'V110_PA_NULL', 'V110_PA_NULL_MD5', 'SIZE_ENVELOPE', 'SIZE_ENVELOPE_MD5', 'SIZE_ENVELOPE_V',
+                      'SIZE_ENVELOPE_V_MD5', 'SIZE_ENVELOPE_FRAMES',
                       'SWITCH_RESEARCH_ROOT', 'SWITCH_LSTS', 'SWITCH_RUN', 'SWITCH_CAT_QUARANTINE', 'SWITCH_STOP_FILE',
                       'SWITCH_ADDED_NIGHTS', 'SWITCH_NIGHT_PASS_INPUTS', 'SWITCH_SELF_CONTAIN', 'SWITCH_NIGHTS_ASIDE',
                       'SWITCH_CENSUS_ROOTS', 'SWITCH_LINK_FATES', 'SWITCH_LEGACY_WRITERS', 'SWITCH_MIN_FREE_TB')

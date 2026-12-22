@@ -1994,7 +1994,7 @@ def tenmin_rule_check(lsts):
     verdict of the rule: 2026-11-04, production's 08h J0645+4024, a 7.07-sigma single of 2.32 beams, would be kept unjudged);
     under 'production' the fixed gate presumes catalogues the rule never judged. Each LST's jobs (catalog_sublst.SEARCH_DIR/
     <lst>_<band>_<S>/transients/Run_SLST<hh><arm>/size_rule.json; none = production) must hold ONE rule, the LST's configured
-    one (lib/search/size_rule.one_rule with configured_record('10min', lst), as the catalogue's S-G7 requires before it
+    one (lib/search/size_rule.one_rule_of: each Stokes' configured_record('10min', lst)), as the catalogue's S-G7 requires before it
     builds); under 'envelope' an LST without any job refuses too (the verdict cannot be shown). Returns {lst: rule}."""
     from exopipe.phase3.lib.search import size_rule as SZ
     cs = _cfg().catalog_sublst
@@ -2002,17 +2002,17 @@ def tenmin_rule_check(lsts):
     out = {}
     for L in lsts:
         try:
-            want = SZ.configured_record('10min', L)
+            want = [SZ.configured_record('10min', L, st) for st in SZ.STOKES][0]       # one rule, each Stokes' product
         except SZ.RuleRefusal as e:
             refuse(f'G12: the configured 10-minute size rule of {L} cannot be read: {e}')
-        runs = [os.path.join(j, 'transients', 'Run_SLST%s%s' % (L[:-1], cs.ARM))
+        runs = [(j[-1], os.path.join(j, 'transients', 'Run_SLST%s%s' % (L[:-1], cs.ARM)))
                 for j in sorted(glob.glob(os.path.join(search, '%s_*_[IV]' % L)))]
-        runs = [r for r in runs if os.path.isdir(r)]
+        runs = [(st, r) for st, r in runs if os.path.isdir(r)]
         if not runs and want['rule'] == 'envelope':
             refuse(f'G12: no 10-minute search job of {L} under {search} - the size rule its catalogue was judged by cannot be '
                    f'shown, so its remaining singles cannot be re-judged with it')
         try:
-            out[L] = SZ.one_rule(runs, want=want, what=f'the {L} 10-minute search jobs in {search}')['rule']
+            out[L] = SZ.one_rule_of('10min', runs, lst=L, what=f'the {L} 10-minute search jobs in {search}')['rule']
         except SZ.RuleRefusal as e:
             refuse(f'G12 the re-judging\'s size rule: {e}')
     return out
