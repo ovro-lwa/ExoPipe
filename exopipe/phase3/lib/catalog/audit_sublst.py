@@ -1113,7 +1113,8 @@ class _Audit:
         elevation  every detection the audited nights' searches gave is judged, once; a kept one is at or above the floor and a
                    floor-removed one below it by the separate calculation (elevation_separate_deg)
         manifest   every file of every old night directory is where the manifest says, with its sha256, and none beside it
-        grouping   the served grouping holds, for every night, exactly the kept detections of its directory
+        grouping   the served grouping holds every night it held at the plan and, for each, exactly the kept detections of its
+                   directory
         views      every hour's view, under the served tables, names only detections of the grouping"""
         _IS, GS, rec = _mods()
         from exopipe.phase3.lib.catalog import tier_sublst as TS
@@ -1179,6 +1180,7 @@ class _Audit:
         bad, held = [], {(L, night_of(D)): D for L, D in g['nights']}
         bad += [f'{x["lst"]} {x["night"]} is grouped from {held.get((x["lst"], x["night"]))}' for x in com['nights']
                 if held.get((x['lst'], x['night'])) != _real(x['dir'])]
+        bad += [f'{L} {n}, grouped at the plan, is not grouped' for L, n, _D in self.plan['sequence'] if (L, n) not in held]
         for (L, n), D in held.items():
             m = {r['cand_id'] for r in _rows(os.path.join(D, 'master_catalog.csv')) if not O.omitted(r['cand_id'], r['stokes'], L)}
             if m != set(by[(L, n)]):

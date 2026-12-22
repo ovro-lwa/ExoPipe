@@ -914,6 +914,9 @@ def test_the_completion_test_fails_on_wrong_content():
         assert bad == ['manifest'] and 'changed since the commit' in text, (bad, text)
         bad, text = altered(view, lambda p: open(p, 'a').write(f'{rcsv(p)[0]["source_id"]},{cid("low", H1, D1)}\n'))
         assert bad == ['views'] and 'is not in the grouping' in text, (bad, text)
+        plan = os.path.join(w.out(), A.PLAN)                 # a night the grouping held at the plan and lost since
+        bad, text = altered(plan, lambda p: jdump(p, {**jload(p), 'sequence': jload(p)['sequence'] + [[H2, D2, '/n']]}))
+        assert bad == ['grouping'] and f'{H2} {D2}, grouped at the plan, is not grouped' in text, (bad, text)
         with Patch((TS, 'window_times', lambda *a: None)):
             TS._WINDOW_TIMES.clear()
             bad, text = failed()
