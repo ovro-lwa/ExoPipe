@@ -310,6 +310,11 @@ class paths(_Section):
     #                           PERHOUR_BACKFILLS; lib/catalog/deep_omission.splice_tenmin): /data07/gh/phase3/transients/
     #                           deep_omission_sublst_B_switch (--out, deep_omission.default_out; its cache/ and rerated/
     #                           inside). Never over a finished splice    enters after its check (a sandbox run, the spec)
+    #   'catalog:sublst:regroup'  the switch's regroup of the tier-wide grouping on the splice table (cli.PERHOUR_BACKFILLS;
+    #                           lib/catalog/grouping_stage.regroup_key_refusal): /data07/gh/phase3/transients/grouping_sublst
+    #                           (--out, grouping_stage.default_out: its tables, state, records and the items' lock). Every
+    #                           input exactly the present grouping's, the all-nights directories every LST's catalog
+    #                           directory                                enters after its check (a sandbox run, the spec)
     #   'pages:sublst:epoch'    /fast/gh/main/phase3/sublst_pages (pages.PRODUCTION_OUT['sublst'], --out) and,
     #                           in the place target's local directory /data07/gh/phase3/transients,
     #                           Run_SLST<hh>B and Run_SLST<hh>B.versions (00h..23h) and

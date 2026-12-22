@@ -880,7 +880,8 @@ def test_the_tenmin_omit_splice_key():
     from exopipe.phase3.lib.catalog import deep_omission as DO
     from exopipe.phase3.steps import catalog as step
     k = DO.SPLICE_KEY
-    assert k == 'catalog:sublst:omit-splice' and CLI.BACKFILL_KEY_FREE_ARGS == {k: ('omit_lst_dir',)}
+    assert k == 'catalog:sublst:omit-splice' and CLI.BACKFILL_KEY_FREE_ARGS[k] == ('omit_lst_dir',)
+    assert all('omit_lst_dir' not in v for k_, v in CLI.BACKFILL_KEY_FREE_ARGS.items() if k_ != k)
     base = ['catalog', '--tier', 'sublst', '--stages', 'omit', '--omit-splice']
     for extra in ([], ['--lsts', '13h,14h'], ['--lsts', '23h', '--omit-lst-dir', '23h=/x/catalog_23h_B',
                                               '--omit-lst-dir', '19h=/x/catalog_B'],
@@ -915,6 +916,57 @@ def test_the_tenmin_omit_splice_key():
                   os.path.join(CFG.paths.OPS_ROOT, 'x')):
             assert not CFG.run_writes_allowed(p), p
         assert g_out(os.path.join(CFG.paths.TRANSIENTS_ROOT, 'deep_omission'))
+
+
+def test_the_tenmin_regroup_key():
+    """cli.PERHOUR_BACKFILLS: `catalog --tier sublst --stages group --group-mode regroup` with --group-omission,
+    --group-lst-dir and --group-night-dir (free for this key only: cli.BACKFILL_KEY_FREE_ARGS; the stage checks every value
+    under the key, grouping_stage.regroup_key_refusal), with the free arguments, has the key 'catalog:sublst:regroup' (the
+    10-minute switch's regroup on the splice table); without --group-mode regroup (another mode, none), with --lsts, --cells,
+    --stokes, --group-stokes, --group-input, --group-new-state, another stage list, --epochs, --parity, an injection or the
+    snapshot tier it has none, and the three arguments make no other command keyed. Its production location is the grouping
+    directory (the stage's default_out). Not entered (it enters after its check); under its planned root it opens that
+    directory alone - never the splice's, the pinned tables', a night's or a catalog directory."""
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    from exopipe.phase3.steps import catalog as step
+    k = GS.REGROUP_KEY
+    assert k == 'catalog:sublst:regroup' and CLI.BACKFILL_KEY_FREE_ARGS[k] == ('group_omission', 'group_lst_dir',
+                                                                               'group_night_dir')
+    assert all(not set(v) & {'group_omission', 'group_lst_dir', 'group_night_dir'}
+               for k_, v in CLI.BACKFILL_KEY_FREE_ARGS.items() if k_ != k)
+    base = ['catalog', '--tier', 'sublst', '--stages', 'group', '--group-mode', 'regroup']
+    free = ['--group-omission', '/x/deep_omission_sublst_B_switch', '--group-lst-dir', '00h=/x/catalog_00h_B',
+            '--group-lst-dir', '19h=/x/catalog_B', '--group-night-dir', '23h=/x/2026-12-10']
+    for extra in ([], free, free + ['--cores', 'none', '--set', 'catalog_grouping.REPEAT_RUNGS=multiples-level'],
+                  free + ['--out', '/x/y', '--resume']):
+        assert backfill_key_of(base + extra) == k, extra
+        assert key_of(base + extra) is None, extra
+    g = ['catalog', '--tier', 'sublst', '--stages', 'group']
+    for a in (g + free, g + ['--group-mode', 'incremental'] + free, g + ['--group-mode', 'batch'] + free,
+              base + free + ['--lsts', '13h'], base + free + ['--cells', '13h_18MHz'], base + free + ['--stokes', 'I'],
+              base + free + ['--group-stokes', 'I'], base + free + ['--group-input', '/x/frozen'],
+              base + free + ['--group-new-state'], ['catalog', '--tier', 'sublst', '--stages', 'omit,group', '--group-mode',
+                                                    'regroup'] + free,
+              base + free + ['--epochs', ITEM], base + free + ['--parity', '--out', '/x/y'],
+              base + free + ['--injected', '--out', '/x/y'],
+              ['catalog', '--tier', 'snapshot', '--stages', 'group', '--group-mode', 'regroup'],
+              ['catalog', '--tier', 'sublst', '--stages', 'build,buildv', '--group-omission', '/x/o'],
+              ['catalog', '--tier', 'sublst', '--stages', 'omit', '--omit-splice', '--group-lst-dir', '13h=/x/c'],
+              ['catalog', '--tier', 'sublst', '--stages', ALLNIGHTS_STAGES, '--group-night-dir', '13h=/x/c']):
+        assert backfill_key_of(a) is None, a
+    assert k not in WANT_KEYS and all(backfill_key_of(a) is None for a in chain_commands())
+    assert k not in CFG.paths.PRODUCTION_WRITES_ALLOWED and k not in CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES
+    U = GS.sublst_dir()
+    assert step.default_out(parser_of('catalog').parse_args(base[1:] + free)) == U == \
+        '/data07/gh/phase3/transients/grouping_sublst'
+    with allowance(roots={k: (U,)}, key=k):
+        assert CFG.run_writes_allowed(os.path.join(U, 'grouping_I', 'detections.csv')) and \
+            CFG.run_writes_allowed(os.path.join(U, '_records', 'catalog', 'replaced', 'x.json')) and g_out(U) is None
+        for p in (os.path.join(CFG.paths.TRANSIENTS_ROOT, 'deep_omission_sublst_B_switch', 'x'), U + '_x',
+                  os.path.join(CFG.paths.TRANSIENTS_ROOT, 'deep_omission', 'x'),
+                  os.path.join(CFG.paths.TRANSIENTS_ROOT, 'sublst_nights', '23h_B', '2026-12-08', 'x'),
+                  os.path.join(CFG.catalog_sublst.CAT_ROOT, 'catalog_13h_B', 'x'), os.path.join(CFG.paths.OPS_ROOT, 'x')):
+            assert not CFG.run_writes_allowed(p), p
 
 
 def test_a_write_is_allowed_only_under_the_keys_roots():
@@ -1260,7 +1312,8 @@ TESTS = [test_the_key_names_exactly_the_chain_steps,
          test_the_install_lock_and_the_merge_log_under_ops,
          test_an_injected_run_refuses, test_parity_is_unchanged_and_children_follow_the_parent,
          test_the_ten_minute_size_rule_of_the_chain, test_the_tenmin_allnights_key, test_the_tenmin_omit_splice_key,
-         test_the_sublst_pages_keys, test_the_tenmin_frozen_rebuild_key, test_the_tenmin_frozen_tablefilter_key]
+         test_the_sublst_pages_keys, test_the_tenmin_frozen_rebuild_key, test_the_tenmin_frozen_tablefilter_key,
+         test_the_tenmin_regroup_key]
 
 
 def main():

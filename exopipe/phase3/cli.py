@@ -256,6 +256,12 @@ PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', 
                      # checked by lib/catalog/deep_omission.splice_key_refusal), every other row of the present grouping's
                      # table carried byte for byte (splice_tenmin), into <TRANSIENTS_ROOT>/deep_omission_sublst_B_switch
                      'catalog:sublst:omit-splice': ('catalog', ('--tier', 'sublst', '--stages', 'omit', '--omit-splice')),
+                     # the 10-minute switch's regroup (docs/specs/tenmin_switch.md): the tier-wide grouping recomputed once
+                     # in regroup mode over every LST's catalog directory and the present grouping's night directories,
+                     # filtered by the splice table (--group-omission, --group-lst-dir and --group-night-dir free for this
+                     # key and checked by lib/catalog/grouping_stage.regroup_key_refusal), into the grouping directory
+                     'catalog:sublst:regroup': ('catalog', ('--tier', 'sublst', '--stages', 'group', '--group-mode',
+                                                            'regroup')),
                      # its table filter, the existing production stage (S-G24), once the rebuild has passed: the frozen
                      # catalog's table_filter.csv + table_inputs.csv for the v2 page re-place (P18)
                      'catalog:sublst:tablefilter': ('catalog', ('--tier', 'sublst', '--stages', 'tablefilter')),
@@ -270,11 +276,16 @@ BACKFILL_FREE_ARGS = PERHOUR_FREE_ARGS + ('cells', 'lsts', 'scopes', 'exclude_ce
 # select sub-LST pages at all.
 BACKFILL_FIXED_ARGS = {'pages:sublst:replace': ('cells', 'stokes'),
                        # the re-rate takes its LSTs from --lsts alone (deep_omission.splice_tenmin checks them)
-                       'catalog:sublst:omit-splice': ('cells', 'scopes', 'exclude_cells', 'stokes')}
+                       'catalog:sublst:omit-splice': ('cells', 'scopes', 'exclude_cells', 'stokes'),
+                       # the regroup groups every LST (no --lsts) and both Stokes (regroup_key_refusal checks them)
+                       'catalog:sublst:regroup': ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes')}
 # Arguments free for one backfill key only, each checked by its stage under that key (never a path the key opens: the
 # stage refuses any value but the exact production directories): the re-rate's --omit-lst-dir LST=DIR (each DIR must be
-# the LST's catalog directory holding the switch's all-nights rebuild: deep_omission.splice_key_refusal).
-BACKFILL_KEY_FREE_ARGS = {'catalog:sublst:omit-splice': ('omit_lst_dir',)}
+# the LST's catalog directory holding the switch's all-nights rebuild: deep_omission.splice_key_refusal); the regroup's
+# --group-omission, --group-lst-dir and --group-night-dir (the splice table, every LST's catalog directory, the present
+# grouping's night directories exactly: grouping_stage.regroup_key_refusal).
+BACKFILL_KEY_FREE_ARGS = {'catalog:sublst:omit-splice': ('omit_lst_dir',),
+                          'catalog:sublst:regroup': ('group_omission', 'group_lst_dir', 'group_night_dir')}
 
 
 def _perhour_key(name, sp, args):

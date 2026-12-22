@@ -1436,6 +1436,193 @@ def test_omission():
           'S-G28' in got and 'changed since' in got, got)
 
 
+class _Patch:
+    def __init__(self, *items):
+        self.items, self.saved = items, []
+
+    def __enter__(self):
+        for obj, k, v in self.items:
+            self.saved.append((obj, k, getattr(obj, k)))
+            setattr(obj, k, v)
+        return self
+
+    def __exit__(self, *a):
+        for obj, k, v in reversed(self.saved):
+            setattr(obj, k, v)
+
+
+def test_switch_regroup():
+    """The 10-minute switch's regroup under its key (grouping_stage.REGROUP_KEY, regroup_key_refusal), in this process on the
+    frozen 10-minute subset's 04h and 05h (the tier's LSTs for the test): a present grouping of every LST's catalog directory
+    and two appended nights' directories under one table; then the splice table (its record names the present table as its
+    parent; 05h re-rated on its catalog directory, which holds the finished all-nights rebuild) and the regroup. Refusals,
+    each before any unit (no record written, the present record unchanged): --out not the grouping directory, an LST left
+    out, a --group-lst-dir not the LST's catalog directory, night directories other than the present record's (one left out;
+    their order), a table other than the splice table, a splice made from another table, a splice whose content test fails,
+    a splice rated on another directory, an all-nights rebuild without its veto, O1 (a night's rows in its LST's catalog
+    directory), a cell whose detections differ from the table's coverage record, the items' lock held. A regroup whose unit
+    refuses leaves the present record as it was (the failed record moved aside). The regroup that passes ends done on the
+    splice table and keeps the record it replaced byte for byte."""
+    import argparse
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import cells, record
+    from exopipe.phase3.lib.catalog import deep_omission as DO
+    from exopipe.phase3.lib.catalog import incremental_sublst as IS
+    from exopipe.phase3.lib.catalog import tier_sublst as TS
+    d = f'{T}/switch_regroup'
+    tr, cat = f'{d}/transients', f'{d}/cat'
+    mcols, mrows = rcsv(f'{FROZEN}/tenmin/master_catalog.csv')
+    pcols, prows = rcsv(f'{FROZEN}/tenmin/pertie_detections.csv')
+    pt = {r['cand_id']: r for r in prows}
+    LS, NIGHT = ['04h', '05h'], {'04h': '2025-01-11', '05h': '2025-10-14'}
+    base = [(CFG.paths, 'TRANSIENTS_ROOT', tr), (CFG.catalog_sublst, 'CAT_ROOT', cat), (cells, 'LSTS', tuple(LS))]
+
+    def put(D, rows):
+        wcsv(f'{D}/master_catalog.csv', mcols, rows)
+        wcsv(f'{D}/pertie/pertie_detections.csv', pcols, [pt[r['cand_id']] for r in rows if r['cand_id'] in pt])
+    with _Patch(*base):
+        arm = CFG.catalog_sublst.ARM
+        ld = {L: TS.lst_catalog_dir(L, arm) for L in LS}
+        gdir = GS.sublst_dir()
+    nd = [(L, f'{tr}/sublst_nights/{L}_B/{NIGHT[L]}') for L in LS]
+    for L in LS:
+        put(ld[L], [r for r in mrows if r['lst'] == L and r['date'][:10] != NIGHT[L]])
+    for L, D in nd:
+        put(D, [r for r in mrows if r['lst'] == L and r['date'][:10] == NIGHT[L]])
+    files = [f'{D}/{x}' for D in list(ld.values()) + [D for _, D in nd]
+             for x in ('master_catalog.csv', 'pertie/pertie_detections.csv')]
+    om0 = omission_dir(f'{d}/omit0', lsts=LS, cover=files)
+    lsd = [f'{L}={ld[L]}' for L in LS]
+    nds = [f'{L}={D}' for L, D in nd]
+
+    def args(mode, om, lst_dirs=lsd, night_dirs=nds, lsts=None, new=False):
+        return argparse.Namespace(tier='sublst', stages='group', lsts=lsts, run_label=None, group_input=None,
+                                  group_new_state=new, group_mode=mode, group_stokes='I,V', group_omission=om,
+                                  group_lst_dir=list(lst_dirs), group_night_dir=list(night_dirs))
+
+    def step(a, key=None, out=None, dry=False, extra=()):
+        """GS.run in this process: (unit statuses and reasons, the refusal raised before any unit or None)"""
+        out = out or gdir
+        os.makedirs(out, exist_ok=True)
+        run = record.Run('catalog', ['exopipe3', 'catalog'], out, CFG, dry_run=dry)
+        run.cores = None
+        try:
+            with _Patch(*(base + [(CFG, 'allow_key', key)] + list(extra))):
+                GS.run(a, run)
+            pre = None
+        except record.Refusal as e:
+            pre = str(e)
+        return [(u.status, u.reason) for u in run.units], pre
+    st, pre = step(args(None, om0, new=True))
+    rp = f'{gdir}/_records/catalog/Run_SLSTB.group.json'
+    check('switch regroup: the present grouping (every LST\'s catalog directory and two night directories) ends done',
+          pre is None and [x[0] for x in st] == ['done'], (st, pre))
+    old = open(rp, 'rb').read()
+    present = json.loads(old)
+    # the splice: its table covers the same detections; its record names the present table as its parent and 05h re-rated
+    sdir = f'{tr}/{DO.SPLICE_DIR}'
+    cv = cells_of(f'{nd[0][1]}/master_catalog.csv')
+    oc = max((k for k in cv if k[3] == 'V'), key=lambda k: (cv[k], k))     # the appended 04h night's fullest V cell
+    omission_dir(sdir, lsts=LS, cover=files, omit=[oc])
+    S = _bgm().Omission(f'{sdir}/deep_omission.csv')
+    srec = dict(status='spliced', lsts=['05h'], lst_dirs={'05h': ld['05h']}, table=S.ref(),
+                parent={k: present['meta']['omission'][k] for k in ('path', 'sha256', 'cells_path', 'cells_sha256')})
+
+    def wrec(r):
+        with open(f'{sdir}/{DO.SPLICE_RECORD}', 'w') as f:
+            json.dump(r, f)
+    wrec(srec)
+    os.makedirs(f'{ld["05h"]}/_records/catalog')
+
+    def allnights(status):
+        for u_ in ('05h_B.preflight', '05h_B.veto'):
+            with open(f'{ld["05h"]}/_records/catalog/{u_}.json', 'w') as f:
+                json.dump(dict(unit=u_, status='done' if u_.endswith('preflight') else status, allow_key=TS.ALLNIGHTS_KEY), f)
+    allnights('done')
+    ok_check = [(DO, 'splice_check', lambda p: ([], 0, ''))]     # the splice's content test: tests/test_deep_omission.py
+    K = GS.REGROUP_KEY
+    st, pre = step(args('regroup', sdir), key=K, dry=True, extra=ok_check)
+    check('switch regroup: the dry run under the key runs the checks (read only) and passes', pre is None and st == [],
+          (st, pre))
+
+    def refused(name, a, text, extra=(), out=None, prep=None, undo=None):
+        if prep:
+            prep()
+        try:
+            st, pre = step(a, key=K, extra=ok_check + list(extra), out=out)
+        finally:
+            if undo:
+                undo()
+        check(f'switch regroup REFUSES before its unit ({name}): no unit, the present record unchanged',
+              st == [] and pre is not None and K in pre and text in pre and open(rp, 'rb').read() == old, (st, pre))
+    refused('--out not the grouping directory', args('regroup', sdir), 'not the 10-minute grouping directory',
+            out=f'{d}/elsewhere')
+    refused('an LST left out', args('regroup', sdir, lsts='04h'), 'every LST and both Stokes')
+    refused('a --group-lst-dir not the catalog directory', args('regroup', sdir, lst_dirs=[lsd[0], f'05h={d}/x']),
+            'not its catalog directory')
+    refused('a night directory left out', args('regroup', sdir, night_dirs=nds[:1]), 'night director(ies) exactly')
+    refused('the night directories in another order', args('regroup', sdir, night_dirs=nds[::-1]), 'in order')
+    refused('another table', args('regroup', om0), 'is not the switch\'s splice table')
+    refused('a splice made from another table', args('regroup', sdir), 'splice again from the present table',
+            prep=lambda: wrec(dict(srec, parent=dict(srec['parent'], sha256='0' * 64))), undo=lambda: wrec(srec))
+    refused('a splice record naming another table', args('regroup', sdir), 'names another table',
+            prep=lambda: wrec(dict(srec, table=dict(srec['table'], sha256='0' * 64))), undo=lambda: wrec(srec))
+    vrec = f'{gdir}/_records/catalog/Run_SLSTV.group.json'
+    refused('the I and V groupings from two records', args('regroup', sdir), 'are different records',
+            prep=lambda: open(vrec, 'w').write(json.dumps(dict(present, finished='2999-01-01T00:00:00Z',
+                                                                meta=dict(present['meta'], stokes=['V']))).encode().decode()),
+            undo=lambda: os.remove(vrec))
+    tI = f'{gdir}/grouping_I/detections.csv'
+    tIb = open(tI, 'rb').read()
+    refused('a grouping table changed since its record', args('regroup', sdir), 'changed since its grouping run',
+            prep=lambda: open(tI, 'ab').write(b'\n'), undo=lambda: open(tI, 'wb').write(tIb))
+    refused('a splice whose content test fails', args('regroup', sdir), 'content test fails',
+            extra=[(DO, 'splice_check', lambda p: (['05h: a carried row changed'], 0, ''))])
+    refused('a splice rated on another directory', args('regroup', sdir), 'the splice rated',
+            prep=lambda: wrec(dict(srec, lst_dirs={'05h': f'{d}/x'})), undo=lambda: wrec(srec))
+    refused('an all-nights rebuild without its veto', args('regroup', sdir), 'has not finished its veto stage',
+            prep=lambda: allnights('error'), undo=lambda: allnights('done'))
+    keep05 = rcsv(f'{ld["05h"]}/master_catalog.csv')[1]
+    n05 = rcsv(f'{nd[1][1]}/master_catalog.csv')[1]
+    refused('O1: a night\'s rows in its LST\'s catalog directory', args('regroup', sdir), f'O1: night(s) of a '
+            f'--group-night-dir with rows in the LST\'s catalog directory', prep=lambda: wcsv(
+                f'{ld["05h"]}/master_catalog.csv', mcols, keep05 + n05[:1]),
+            undo=lambda: wcsv(f'{ld["05h"]}/master_catalog.csv', mcols, keep05))
+    refused('a cell whose detections differ from the coverage record', args('regroup', sdir),
+            'differ from the splice table\'s coverage record', prep=lambda: wcsv(
+                f'{ld["05h"]}/master_catalog.csv', mcols, keep05[1:]),
+            undo=lambda: wcsv(f'{ld["05h"]}/master_catalog.csv', mcols, keep05))
+    with IS.night_lock(gdir, 0, 'the test holder'):
+        refused('the items\' lock held', args('regroup', sdir), 'held by another grouping run')
+    # a regroup whose unit refuses (here: the unit lock held) leaves the present record standing, its own moved aside
+    with GS._Lock(os.path.join(gdir, GS.UNIT_LOCK), 'the test holder'):
+        st, pre = step(args('regroup', sdir), key=K, extra=ok_check)
+    failed = glob.glob(f'{gdir}/_records/catalog/failed/Run_SLSTB.group.*.json')
+    check('switch regroup: a unit that refuses leaves the present record byte for byte and moves its own record aside',
+          pre is None and [x[0] for x in st] == ['refused'] and open(rp, 'rb').read() == old and len(failed) == 1
+          and json.load(open(failed[0]))['status'] == 'refused', (st, pre, failed))
+    ids0 = {S_: {r['cand_id']: r['identity_id'] for r in rcsv(f'{gdir}/grouping_{S_}/detections.csv')[1]} for S_ in 'IV'}
+    st, pre = step(args('regroup', sdir), key=K, extra=ok_check)
+    rec = json.load(open(rp))
+    sw = rec.get('meta', {}).get('switch_regroup') or {}
+    kept = sw.get('replaced_kept')
+    check('switch regroup: under its key the regroup ends done on the splice table (path and sha256 recorded) with the '
+          'same night directories, and keeps the record it replaced byte for byte',
+          pre is None and [x[0] for x in st] == ['done'] and rec['meta']['omission']['path'] == S.path
+          and rec['meta']['omission']['sha256'] == S.sha256 and rec['meta']['input_nights'] == [list(x) for x in nd]
+          and sw.get('replaced_sha256') == hashlib.sha256(old).hexdigest() and kept and open(kept, 'rb').read() == old
+          and os.path.dirname(kept) == f'{gdir}/_records/catalog/{GS.REGROUP_REPLACED}', (st, pre, sw))
+    ids1 = {S_: {r['cand_id']: r['identity_id'] for r in rcsv(f'{gdir}/grouping_{S_}/detections.csv')[1]} for S_ in 'IV'}
+    dropped = {r['cand_id'] for r in mrows if _bgm().cell_of(r['cand_id'], r['stokes']) == oc}
+    check('switch regroup: the OMIT cell\'s detections leave the grouping; every other detection keeps its identity ID '
+          '(regroup mode carries the IDs; the partition is unchanged here)',
+          dropped and not (set(ids1['V']) & dropped) and set(ids0['V']) - set(ids1['V']) == dropped
+          and all(ids1[S_][c] == ids0[S_][c] for S_ in 'IV' for c in ids1[S_]),
+          (len(dropped), len(set(ids0['V']) - set(ids1['V'])), len(set(ids1['V']) - set(ids0['V'])),
+           {S_: sum(1 for c in ids1[S_] if c in ids0[S_] and ids1[S_][c] != ids0[S_][c]) for S_ in 'IV'},
+           sorted({(ids0[S_][c], ids1[S_][c]) for S_ in 'IV' for c in ids1[S_] if c in ids0[S_] and ids1[S_][c] != ids0[S_][c]})[:6]))
+
+
 def _names(out, S):
     return {r['cand_id']: (r['identity_id'], r['identity_name']) for r in rcsv(f'{out}/grouping_{S}/detections.csv')[1]}
 
@@ -1558,7 +1745,7 @@ def _pos_of(out, S, iid):
 # =====================================================================================================================
 ORDER = ['test_mode', 'test_frozen', 'test_defects', 'test_runner', 'test_sublst_build', 'test_one_rule_record', 'test_carry',
          'test_serve_carry', 'test_carry_between_window', 'test_refused_grouping', 'test_grouping_mix', 'test_identity_writeback',
-         'test_tenmin_input', 'test_cli', 'test_omission', 'test_order', 'test_naming']
+         'test_tenmin_input', 'test_cli', 'test_omission', 'test_order', 'test_naming', 'test_switch_regroup']
 
 
 def main(names):

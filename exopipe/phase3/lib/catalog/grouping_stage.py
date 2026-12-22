@@ -1498,6 +1498,153 @@ def grouping_omission(grouping_dir, stokes=('I', 'V')):
         raise StageRefusal(f'S-G28 the table the grouping {grouping_dir} recorded: {e}')
 
 
+# ---- THE 10-MINUTE SWITCH'S REGROUP (docs/specs/tenmin_switch.md, route R1) --------------------------------------------
+# After the promotion of the re-searched cells, the all-nights rebuild of the re-searched LSTs and the re-rate (the splice,
+# lib/catalog/deep_omission.splice_tenmin), the tier-wide grouping is recomputed once in regroup mode over every LST's
+# catalog directory and the present grouping's night directories, filtered by the splice table. Under its key the run
+# regroups EXACTLY those inputs (regroup_key_refusal) while holding the per-hour items' lock; a run that does not end done
+# leaves the grouping standing on the record it replaced (incremental_sublst._keep_last_done, as a per-hour item does).
+REGROUP_KEY = 'catalog:sublst:regroup'        # its allowance key (cli.PERHOUR_BACKFILLS)
+REGROUP_REPLACED = 'replaced'                 # _records/catalog/<this>/: the present record the regroup replaced, kept
+
+
+def regroup_present(out):
+    """(record path, its bytes, the record) of the present 10-minute grouping in ``out``, as the switch's regroup replaces
+    it: the LATEST group record of Stokes I and of Stokes V must be ONE record (one run grouped both), done, with both tables
+    as it recorded them (recorded_table). StageRefusal otherwise."""
+    ri, rv = _latest_group_record(out, 'I'), _latest_group_record(out, 'V')
+    if ri[1] != rv[1]:
+        raise StageRefusal(f'the latest Stokes I and V groupings in {out} are different records ({os.path.basename(ri[1])}, '
+                           f'{os.path.basename(rv[1])}): the regroup replaces one grouping of both Stokes')
+    for S in ('I', 'V'):
+        recorded_table(out, S, _rec=ri)
+    with open(ri[1], 'rb') as f:
+        data = f.read()
+    rec = json.loads(data.decode('utf-8'))
+    if rec != ri[2]:
+        raise StageRefusal(f'{ri[1]} changed while it was read')
+    return ri[1], data, rec
+
+
+def _kv_dirs(vals, what):
+    out = []
+    for x in vals or []:
+        if '=' not in x:
+            raise StageRefusal(f'{what} {x!r}: LST=DIR')
+        from exopipe.phase3.core import cells
+        k, v = x.split('=', 1)
+        out.append((cells.parse_lst(k), os.path.abspath(v)))
+    return out
+
+
+def regroup_key_refusal(args, out, lsts, stokes, present, cfg=None):
+    """Under the switch's regroup key (REGROUP_KEY): None when this run regroups exactly the present grouping's inputs on
+    the switch's splice table, else the reason. ``present``: regroup_present's record.
+    (1) --out is the 10-minute grouping directory (sublst_dir); every LST (no --lsts) and both Stokes are grouped;
+    (2) --group-lst-dir names every LST once, each its catalog directory (lib/catalog/tier_sublst.lst_catalog_dir);
+    (3) --group-night-dir is the present record's night directories exactly, in their order;
+    (4) --group-omission is the splice table (<paths.TRANSIENTS_ROOT>/deep_omission.SPLICE_DIR/deep_omission.csv) as its
+        splice record (deep_omission.SPLICE_RECORD) names it, the record's parent is the table the present grouping
+        recorded, its content test passes (deep_omission.splice_check), and each re-rated LST's --group-lst-dir is the
+        directory the splice rated, holding the finished all-nights rebuild (tier_sublst.allnights_built_refusal);
+    (5) O1: no (LST, night) of a night directory has rows in that LST's catalog directory (the night would be grouped twice);
+    (6) every cell of those directories holds exactly the detections the splice table's coverage record lists for it, and
+        every covered cell with detections is among them - the table rated exactly what is grouped."""
+    from exopipe.phase3.core import cells
+    from exopipe.phase3.lib.catalog import deep_omission as DO
+    from exopipe.phase3.lib.catalog import tier_sublst as TS
+    cfg = cfg or _cfg()
+    if os.path.abspath(out) != os.path.abspath(sublst_dir(cfg)):
+        return f'--out {out} is not the 10-minute grouping directory {sublst_dir(cfg)}'
+    if list(lsts) != list(cells.LSTS) or list(stokes) != ['I', 'V']:
+        return f'the regroup groups every LST and both Stokes (LSTs {",".join(lsts)}; Stokes {",".join(stokes)})'
+    ld = _kv_dirs(getattr(args, 'group_lst_dir', None), '--group-lst-dir')
+    arm = cfg.catalog_sublst.ARM
+    want = [(L, os.path.abspath(TS.lst_catalog_dir(L, arm))) for L in cells.LSTS]
+    if sorted(ld) != want:
+        bad = sorted(set(ld) ^ set(want))
+        return ('--group-lst-dir must name every LST once, each its catalog directory: ' +
+                '; '.join(f'{L}={D}' + (' (not given)' if (L, D) in want else ' (not its catalog directory)')
+                          for L, D in bad[:6]))
+    ld = dict(ld)
+    nd = _kv_dirs(getattr(args, 'group_night_dir', None), '--group-night-dir')
+    pn = [(L, os.path.abspath(D)) for L, D in ((present.get('meta') or {}).get('input_nights') or [])]
+    if nd != pn:
+        return (f'--group-night-dir must be the present grouping\'s {len(pn)} night director(ies) exactly, in order '
+                f'(given {len(nd)}; first difference: ' + next((f'#{i + 1} {a} vs {b}' for i, (a, b) in
+                                                                 enumerate(zip(nd + [None] * len(pn), pn + [None] * len(nd)))
+                                                                 if a != b), '?') + ')')
+    om = omission_of(getattr(args, 'group_omission', None))
+    sdir = os.path.join(cfg.paths.TRANSIENTS_ROOT, DO.SPLICE_DIR)
+    if om.path != os.path.join(sdir, OMISSION_TABLE):
+        return f'--group-omission {om.path} is not the switch\'s splice table {os.path.join(sdir, OMISSION_TABLE)}'
+    rp = os.path.join(sdir, DO.SPLICE_RECORD)
+    try:
+        with open(rp) as f:
+            srec = json.load(f)
+    except (OSError, ValueError) as e:
+        return f'the splice record {rp}: {type(e).__name__}: {e}'
+    if srec.get('table') != om.ref():
+        return f'the splice record {rp} names another table than {om.path} as it is now (path or sha256)'
+    keys = ('path', 'sha256', 'cells_path', 'cells_sha256')
+    pref = {k: ((present.get('meta') or {}).get('omission') or {}).get(k) for k in keys}
+    if {k: (srec.get('parent') or {}).get(k) for k in keys} != pref:
+        return (f'the splice was made from {(srec.get("parent") or {}).get("path")} (sha256 '
+                f'{str((srec.get("parent") or {}).get("sha256"))[:12]}), not from the table the present grouping recorded '
+                f'({pref["path"]}, sha256 {str(pref["sha256"])[:12]}): splice again from the present table')
+    msgs, _n, _d = DO.splice_check(rp)
+    if msgs:
+        return f'the splice\'s content test fails: {"; ".join(msgs[:3])}'
+    for L in srec.get('lsts') or []:
+        sd = os.path.abspath((srec.get('lst_dirs') or {}).get(L) or '')
+        if sd != ld.get(L):
+            return f'{L}: the splice rated {sd or "no directory"}, the regroup is given {ld.get(L)}'
+        why = TS.allnights_built_refusal(sd)
+        if why:
+            return f'{L}: {why}'
+    reader, have, mine = DO.Reader(), collections.Counter(), {}
+    for L, D in sorted(ld.items()) + nd:
+        n, bad = DO.dir_cells(D, reader)
+        if bad:
+            return f'{D}: {len(bad)} detection(s) whose cand_id names no cell, e.g. {bad[0]}'
+        mine[(L, D)] = n
+        for k, v in n.items():
+            have[k] += v
+    twice = sorted({(L, k[2]) for L, D in nd for k in mine[(L, D)] if any(c[2] == k[2] for c in mine[(L, ld[L])])})
+    if twice:
+        return ('O1: night(s) of a --group-night-dir with rows in the LST\'s catalog directory (they would be grouped twice): '
+                + ', '.join(f'{L} {n}' for L, n in twice[:8]))
+    cov = {k: int(v or 0) for k, v in om.detections.items()}
+    diff = sorted(k for k in set(have) | {k for k, v in cov.items() if v} if have.get(k, 0) != cov.get(k, 0))
+    if diff:
+        return (f'{len(diff)} cell(s) whose detections in the grouped directories differ from the splice table\'s coverage '
+                f'record (the table did not rate what is grouped): ' + ', '.join(
+                    f'{"_".join(k)} {have.get(k, 0)} vs {cov.get(k, "not covered")}' for k in diff[:6]))
+    return None
+
+
+def _regroup_checked(args, out, lsts, stokes, held):
+    """The switch's regroup under its key, before its unit: the items' lock ``held`` (incremental_sublst.night_lock, no
+    wait) taken, the present record read (regroup_present) and the run checked (regroup_key_refusal). Refuses
+    (record.Refusal, no unit record) otherwise. Returns regroup_present's (path, bytes, record)."""
+    from exopipe.phase3.core.record import Refusal
+    why = None
+    if os.path.abspath(out) != os.path.abspath(sublst_dir()):
+        why = f'--out {out} is not the 10-minute grouping directory {sublst_dir()}'
+    else:
+        try:
+            if held is not None:
+                held.__enter__()
+            present = regroup_present(out)
+            why = regroup_key_refusal(args, out, lsts, stokes, present[2])
+        except StageRefusal as e:
+            why = str(e)
+    if why:
+        why = why[:-len(' - REFUSING')] if why.endswith(' - REFUSING') else why
+        raise Refusal(f'the 10-minute switch\'s regroup under its key {REGROUP_KEY!r}: {why} - REFUSING')
+    return present
+
+
 def run(args, run):
     """`exopipe3 catalog --tier sublst --stages group`: one unit '<label>.group' grouping each Stokes of the cumulative - the
     published LST runs of --lsts (default: every LST), or --group-input DIR."""
@@ -1509,28 +1656,57 @@ def run(args, run):
     from exopipe.phase3.core import cells
     raw = getattr(args, 'lsts', None)
     lsts = [cells.parse_lst(x) for x in cells.expand(raw or ','.join(cells.LSTS), universe=cells.LSTS, kind='LST')]
+    key = getattr(_cfg(), 'allow_key', None) == REGROUP_KEY
     if run.dry_run:
+        if key:                               # the key's checks read only: the dry run refuses as the run would
+            _regroup_checked(args, out, lsts, stokes, None)
         print(f'[{label}.{STAGE}] tier sublst: grouping {m!r}; input '
               + (src if src else f'the published LST runs {lsts[0]}..{lsts[-1]} ({len(lsts)})')
               + f' after the deep omission {getattr(args, "group_omission", None) or "(none named: the unit refuses, S-G28)"}'
-              + f'; out {out} (state in the same directory); Stokes {",".join(stokes)}')
+              + f'; out {out} (state in the same directory); Stokes {",".join(stokes)}'
+              + (f'; the switch\'s regroup ({REGROUP_KEY!r}): its checks pass now' if key else ''))
         return 0
     from exopipe.phase3.core.record import NoInput
-    with run.unit(f'{label}.{STAGE}', tier='sublst', stage=STAGE) as u:
-        u.meta['mode'] = m.as_dict()
-        u.meta['stokes'] = stokes
-        if not m.design_b:
-            raise NoInput("catalog_grouping.GROUPING = 'production': production groups per LST in the builder and joins LSTs "
-                          "by J-name (the parity file) - no grouping stage")
-        lock = _Lock(os.path.join(out, UNIT_LOCK), 'the 10-minute grouping')
-        try:
-            lock.__enter__()                  # the whole unit: one grouping of the shared 10-minute state at a time (F2)
-        except StageRefusal as e:
-            u.refuse(str(e))
-        try:
-            _run_tenmin_unit(args, u, m, label, out, src, stokes, lsts, cells)
-        finally:
-            lock.__exit__()
+    held = present = u = None
+    if key:
+        from exopipe.phase3.lib.catalog import incremental_sublst as IS
+        held = IS.night_lock(out, 0, "the 10-minute switch's regroup")
+    try:
+        if key:
+            present = _regroup_checked(args, out, lsts, stokes, held)
+            kept = os.path.join(os.path.dirname(present[0]), REGROUP_REPLACED,
+                                f'{os.path.basename(present[0])[:-5]}.{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}.json')
+            os.makedirs(os.path.dirname(kept), exist_ok=True)
+            with open(kept + '.tmp', 'wb') as f:
+                f.write(present[1])
+            os.replace(kept + '.tmp', kept)
+        with run.unit(f'{label}.{STAGE}', tier='sublst', stage=STAGE) as u:
+            u.meta['mode'] = m.as_dict()
+            u.meta['stokes'] = stokes
+            if key:                           # what the regroup replaced (the content test of the switch reads it)
+                u.meta['switch_regroup'] = dict(replaced=present[0], replaced_sha256=hashlib.sha256(present[1]).hexdigest(),
+                                                replaced_kept=kept, replaced_omission=present[2]['meta']['omission']['path'],
+                                                replaced_omission_sha256=present[2]['meta']['omission']['sha256'])
+            if not m.design_b:
+                raise NoInput("catalog_grouping.GROUPING = 'production': production groups per LST in the builder and joins "
+                              "LSTs by J-name (the parity file) - no grouping stage")
+            lock = _Lock(os.path.join(out, UNIT_LOCK), 'the 10-minute grouping')
+            try:
+                lock.__enter__()              # the whole unit: one grouping of the shared 10-minute state at a time (F2)
+            except StageRefusal as e:
+                u.refuse(str(e))
+            try:
+                _run_tenmin_unit(args, u, m, label, out, src, stokes, lsts, cells)
+            finally:
+                lock.__exit__()
+    finally:
+        if key and present is not None and (u is None or u.status != 'done'):
+            from exopipe.phase3.lib.catalog import incremental_sublst as IS
+            moved = IS._keep_last_done(out, u, present[:2])
+            print(f'the switch\'s regroup ended {u.status if u is not None else "before its unit"}: its record moved to '
+                  f'{moved}; the grouping stands on {present[0]} as it was', flush=True)
+        if held is not None:
+            held.__exit__()
     return None
 
 
