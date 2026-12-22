@@ -1892,6 +1892,9 @@ def stage_detect(u, item, ctx, f):
                                      for k in ('DEEP_ELEV_EPOCH', 'DEEP_ELEV_FLOOR_DEG')}
         u.meta['b02_conventions']['DEEP_ELEV_FUNCTION'] = env.get(_RR.ELEV_FUNCTION_ENV)   # provenance: the function the engine
         # judged with (always set: engine_env refuses without it); a unit recorded before 2026-12-19 has none = 'formula'
+        u.meta['b02_conventions']['DEEP_TABLE_CLAMP_MIN_DEG'] = c.catalog_conform.DEEP_TABLE_CLAMP_MIN_DEG   # provenance: a row
+        # the exact floor keeps below every band was judged by the 25-35 deg table (removal_rules.deep_table_key), down to this
+        # formula elevation; a unit without it judged such a row by the all-elevation table
 
 
 def _fit_frame(job):
