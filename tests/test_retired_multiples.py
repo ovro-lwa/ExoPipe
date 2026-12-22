@@ -1145,7 +1145,8 @@ def test_publish():
         (register, 'registry_dir', lambda plan: d), (register, 'listeners', lambda plan: (1, 2)),
         (register, 'check_server', lambda ports, d: {}), (register, 'built_inspection', lambda st: []),
         (register, 'wait_built', wait), (servers, 'app_probe', lambda plan, pg, U, unit=None: {'n': 1, 'kind': 'x'}),
-        (exclusion_gate, 'scan_server_page', scan)]
+        (exclusion_gate, 'scan_server_page', scan),
+        (flow, 'excl_note', lambda u, tier=None: None)]      # no exclusion list on a CI runner (not the subject)
     args = ns()
 
     def make():
