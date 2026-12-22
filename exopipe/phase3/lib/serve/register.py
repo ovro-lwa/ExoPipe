@@ -33,7 +33,10 @@ register(entries, d)   register_page.py 'register --entry' (the TWO_PORT_DIR san
   A RETIRED PAGE (prepare's ``retire``; lib/serve/retired.py, not in register_page.py) leaves in the same call: out of
   registry.json, registered_pages.json and pinned_pages.json (a page left in any of them comes back at the next re-seed; Gregg's
   greenlit_pages.json is not written, an id without a page there does nothing), into retired_pages.json, from which the server
-  answers its old links. Its former entry is in the registration's record: registering it again brings the page back.
+  answers its old links and which keeps its former entry and its successor's (_retire); it is written FIRST, so a crash after
+  any write leaves both entries on disk (write). Registering a retired page again brings it back (deep.restore_stage does it
+  from that file); it leaves the file last. A retired pages file that cannot be read refuses the registrations that retire a
+  page and no other.
   THE WARM-UP (register_page.py:76-87 -> warm_pages.py: the pages built before the change, requested once each after it, this
   call's pages first): serve requests ITS pages itself, one at a time in registration order, and waits on their builds
   (wait_built); then every INSPECTION page built before the registration is requested once (built_inspection / warm) - the
@@ -82,6 +85,7 @@ import hashlib
 import json
 import os
 import shlex
+import sys
 import tempfile
 import threading
 import time
@@ -288,33 +292,61 @@ def state_of(path):
 
 def retired_file(d):
     """<d>/two_port.RETIRED_FILE: the pages a serve retired, {'pages': {id: {'successor', 'legacy_ports', 'since', 'text',
-    'was', 'sources': {source id: [RA deg, Dec deg]}}}}; the two-port server answers their old links from it
-    (two_port.retired_reply)."""
+    'was', 'sources' and 'as_of' (retired.registry_pages), 'entry' and 'successor_entry' (the registry entries of the page and
+    of its successor before the retirement: _retire)}}}; the two-port server answers their old links from it
+    (two_port.retired_reply), deep.restore_stage registers the entries again."""
     return os.path.join(d, TP.RETIRED_FILE)
 
 
-def _retire(retire, ids, d, reg, registered, pinned):
-    """(retired pages file's new content or None, [entries removed]) of ``retire`` [{'id', 'successor', 'legacy_ports',
-    'text', 'was', 'sources'}]: pages leaving the registry in this registration. Refuses a page both retired and registered, or
-    a successor that is neither registered here nor in the registry. A registered id leaves the retired file (the page is back:
-    a rollback registers its former entry)."""
-    old = _load(retired_file(d))
-    pages = dict(old['pages'] or {})
+def retired_entries(d):
+    """{page id: record} of retired_file(d), {} without the file; Refusal when it cannot be read as one."""
+    p = retired_file(d)
+    try:
+        with open(p) as f:
+            pages = json.load(f)['pages']
+        if not (isinstance(pages, dict) and all(isinstance(r, dict) for r in pages.values())):
+            raise TypeError("its 'pages' is not a table of page records")
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise Refusal(f'registration: the retired pages file {p} cannot be read ({type(e).__name__}: {e}); it holds the former '
+                      f'entries of the retired pages (the way back) - repair it or move it aside')
+    return pages
+
+
+def _retire(retire, ids, records, reg, registered, pinned):
+    """(the retired pages file's records with the pages of ``retire``, [entries removed]) of ``retire`` (retired.registry_pages:
+    pages leaving the registry in this registration) and ``records`` (retired_entries). Refuses a page both retired and
+    registered, or a successor that is neither registered here nor in the registry.
+    A record keeps the FORMER ENTRIES of the page and of its successor. registry.json is written last (write), so it holds both
+    as they were served until a retirement is complete; once it no longer holds the page (a later publish; a retirement cut
+    short, then a re-seed, which rebuilds registry.json from the entries registered so far) the record's own stand, written
+    before anything else. Without either: the registered entry, then the pinned one. A retirement that cannot say where the
+    page's sources are (no version with its catalogs is kept) leaves the record's answer, with its date."""
+    pages = dict(records)
     gone = []
     have = {e['id'] for e in reg['pages']} | {e['id'] for e in registered['pages']} | set(ids)
+
+    def entry(pid, *files):
+        return next((e for f in files for e in f['pages'] if e['id'] == pid), None)
     for r in retire:
-        if r['id'] in ids:
-            raise Refusal(f'registration: page {r["id"]} is both registered and retired - nothing written')
-        if r['successor'] not in have:
-            raise Refusal(f'registration: page {r["id"]} is retired for {r["successor"]}, which is not registered - nothing '
-                          f'written')
-        was = [e for f in (reg, registered, pinned) for e in f['pages'] if e['id'] == r['id']]
+        pid, succ = r['id'], r['successor']
+        if pid in ids:
+            raise Refusal(f'registration: page {pid} is both registered and retired - nothing written')
+        if succ not in have:
+            raise Refusal(f'registration: page {pid} is retired for {succ}, which is not registered - nothing written')
+        old, served = pages.get(pid) or {}, entry(pid, reg)
+        was = entry(pid, reg, registered, pinned)
         if was:
-            gone.append(was[0])
-        if was or r['id'] not in pages:
-            pages[r['id']] = dict({k: v for k, v in r.items() if k != 'id'}, since=time.strftime('%Y-%m-%d', time.gmtime()))
-    pages = {k: v for k, v in pages.items() if k not in ids}
-    return (dict(old, pages=pages) if pages != (old['pages'] or {}) else None), gone
+            gone.append(was)
+        rec = dict({k: v for k, v in r.items() if k != 'id'}, entry=served or old.get('entry') or was,
+                   successor_entry=(entry(succ, reg) if served else None) or old.get('successor_entry')
+                   or entry(succ, reg, registered),
+                   since=old['since'] if old.get('since') and not was else time.strftime('%Y-%m-%d', time.gmtime()))
+        if old.get('sources') and not rec.get('sources'):
+            rec.update({k: old.get(k) for k in ('sources', 'text', 'as_of')})
+        pages[pid] = rec
+    return pages, gone
 
 
 def prepare(entries, d, retire=()):
@@ -322,7 +354,8 @@ def prepare(entries, d, retire=()):
     entries, the given ones replacing their ids) and _apply's merge and validation (:73-74). Refuses (nothing written) on a
     duplicate id, a malformed result or a production registry in the refactor window. ``retire`` (retired.registry_pages): the
     pages that leave the registry with it (_retire) - out of registry.json, the registered entries and the pinned entries, so
-    no re-seed brings them back - their entries kept in the registration's record ('retired')."""
+    no re-seed brings them back - their former entries kept in the retired pages file and in this registration's record
+    ('retired'). A retired page among ``entries`` is back: it leaves that file ('retired_after')."""
     REG, REGD, GREEN = files(d)
     guard(REG, 'the two-port registry')
     new = [dict(e) for e in entries]
@@ -334,13 +367,17 @@ def prepare(entries, d, retire=()):
     registered, base, PIN = _load(REGD), _load(REG), os.path.join(d, _S().TWO_PORT_PINNED)
     pinned = _load(PIN)
     out = {r['id'] for r in retire}
-    keep = retired_pages = None
-    gone = []
-    if out or any(i in (_load(retired_file(d))['pages'] or {}) for i in ids):
-        retired_pages, gone = _retire(retire, ids, d, base, registered, pinned)
-        if any(e['id'] in out for e in pinned['pages']):
-            keep = dict(pinned, pages=[e for e in pinned['pages'] if e['id'] not in out])
-        base = dict(base, pages=[e for e in base['pages'] if e['id'] not in out])
+    try:
+        records = retired_entries(d)
+    except Refusal as e:
+        if retire:
+            raise Refusal(f'{e} - nothing written') from None
+        print(f'{e}. This registration retires no page and goes on without that file.', file=sys.stderr, flush=True)
+        records = {}
+    held, gone = _retire(retire, ids, records, base, registered, pinned)
+    after = {k: v for k, v in held.items() if k not in ids}
+    keep = dict(pinned, pages=[e for e in pinned['pages'] if e['id'] not in out])
+    base = dict(base, pages=[e for e in base['pages'] if e['id'] not in out])
     registered = {'pages': [e for e in registered['pages'] if e['id'] not in set(ids) | out] + new}
     merged = merge(base, registered, greenlit(GREEN))
     try:
@@ -348,13 +385,18 @@ def prepare(entries, d, retire=()):
     except (TP.RegistryError, ValueError) as e:
         raise Refusal(f'registration refused by the server\'s loader (nothing written): {e}')
     return {'dir': d, 'registry': REG, 'registered': REGD, 'given': new, 'ids': ids, 'registered_pages': registered,
-            'merged': merged, 'retired': gone, 'retired_pages': retired_pages, 'pinned': PIN, 'pinned_pages': keep}
+            'merged': merged, 'retired': gone, 'retired_pages': {'pages': held} if held != records else None,
+            'retired_after': {'pages': after} if after != held else None, 'pinned': PIN,
+            'pinned_pages': keep if len(keep['pages']) != len(pinned['pages']) else None}
 
 
 def write(prep):
     """Write a prepared registration (_apply, :75-89 without the warm-up): registered_pages.json, then registry.json - the
-    server's one registry change (before them, only when a page is retired: the retired pages file, so an old link is answered
-    from the change on, and the pinned entries). Returns {'registry', 'registered', 'given', 'entries' (as merged into the
+    server's one registry change. Only when a page is retired, before them: the retired pages file FIRST (it holds the former
+    entries before any file drops one, and an old link is answered from the change on), then the pinned entries. Only when a
+    retired page is registered again: the retired pages file last, without it. A registration cut short after any of these
+    writes is repeated: each file is made anew from what the others still hold (_retire), and until then the page is served
+    (registry.json) or its former entry is kept. Returns {'registry', 'registered', 'given', 'entries' (as merged into the
     registry), 'state' (of registry.json after the write), 'previous_state', 't' (epoch s, taken just before registry.json is
     written: the earliest a build of the registered entries can start), 'retired' (the retired pages' former entries)}."""
     REG, REGD = prep['registry'], prep['registered']
@@ -367,6 +409,8 @@ def write(prep):
     atomic_write(REGD, prep['registered_pages'])
     t = time.time()                     # BEFORE the registry write: a build that starts as the server sees it counts
     atomic_write(REG, prep['merged'])
+    if prep.get('retired_after') is not None:
+        atomic_write(retired_file(prep['dir']), prep['retired_after'])
     m = {e['id']: e for e in prep['merged']['pages']}
     return {'registry': REG, 'registered': REGD, 'given': prep['given'], 'entries': [m[i] for i in prep['ids']],
             'state': state_of(REG), 'previous_state': before, 't': t, 'retired': prep.get('retired') or []}

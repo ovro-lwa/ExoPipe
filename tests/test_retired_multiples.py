@@ -7,18 +7,24 @@ data-free, plain checks, runnable with python, under a minute. Each run works in
 1. the plan: a deep publish has the two main pages, each with the multiples chain and no second catalog; a parity serve and
    MULTIPLES_RULE 'production' keep the four pages; a retired page named by --pages refuses;
 2. the chain: every flagged multiple of the page's queue, in queue order, written with the header its content tests know; a
-   catalog without the flag, or a multiple in no queue entry, refuses; the content test refuses a chain short or in excess;
+   catalog without the flag, or a multiple in no queue entry, refuses; the content test compares it with the grouping's own
+   table and fails with a sentence on a chain short, in excess, in another order or without its header, and on a table or
+   catalog it cannot read the flag of;
 3. the version: the views stage removes every product of the fork from the snapshot, only from it, and refuses a link out of
    it, a subdirectory, and a publish that leaves the other main page on the fork's chain; the seal refuses a leftover;
-4. the served-removals gate: a retired source on the main page is no loss, one below 7 sigma leaves by the ruling, any other
-   refuses until an approval names it;
+4. the served-removals gate: each lost source is judged once; one whose detections the main page shows stays (named, with every
+   detection it loses; one at 7 sigma or more, or without an S/N, refuses); one below 7 sigma leaves by the ruling; any other
+   refuses until an approval names it. Later publishes: the chain is the main catalog's own;
 5. the registry: one change registers the main pages and takes the retired ones out of the registry, the registered and the
-   pinned entries; the former entry registered again brings the page back;
-6. the two-port server: an old link (by path or by port) gets a page naming the successor, a source link its position; a label
-   posted to it is recorded nowhere;
-7. the hub rows of the retired pages leave.
+   pinned entries; the retired file keeps the entries that were served, through a stop after any one of the writes; it alone
+   stops a retirement when it cannot be read; a page is retired only with its own main page;
+6. the two-port server: an old link (by path or by port) gets a page naming the successor and, for a source, where its
+   detections were on the main page on the day of the record; a label posted to it is recorded nowhere;
+7. one deep publish of a scratch run end to end (convert, refused, approved, the way back by restore-pages, the next publish):
+   the old links' positions, the hub rows of the retired pages, both printed steps of the way back.
 """
 import argparse
+import copy
 import csv
 import io
 import json
@@ -35,7 +41,7 @@ TMP = tempfile.mkdtemp(prefix='exopipe3_tests_retired_multiples_')
 from exopipe.phase3.config import CFG                                               # noqa: E402
 from exopipe.phase3.core.record import Refusal, Run                                  # noqa: E402
 from exopipe.phase3.lib.serve import deep, flow, plan as planmod, queues, register, retired, tests as content  # noqa: E402
-from exopipe.phase3.lib.serve import two_port as TP, views                          # noqa: E402
+from exopipe.phase3.lib.serve import two_port as TP, versions, views                 # noqa: E402
 from exopipe.phase3.lib.serve import served_removals as SR                           # noqa: E402
 
 N, FAILED = [0], []
@@ -124,14 +130,24 @@ def plan_checks():
           [pg.key for pg in q.pages] == ['V', 'I', 'V-multi', 'I-multi'] and q.retired == []
           and '--mchain-catalog-dir' in q.argv(q.pages[0], 'UTC'), [pg.key for pg in q.pages])
     r = planmod.make(ns(port_offset=20000), f'{TMP}/parity')
+    for kw in ({'restart': True}, {'stop': True}):
+        q = make(**kw)
+        check(f'a plan to {list(kw)[0]} page servers retires nothing: it handles the pages as they are registered', q.retired == []
+              and [pg.key for pg in q.all_pages if pg.family == 'review'] == ['V', 'I', 'V-multi', 'I-multi']
+              and all('mchain_catalog' in pg.c for pg in q.all_pages if pg.key in ('V', 'I')), [pg.key for pg in q.all_pages])
     check('a parity serve keeps the four pages (it reproduces production\'s)', r.parity and r.retired == []
           and [pg.key for pg in r.pages] == ['V', 'I', 'V-multi', 'I-multi']
           and '--mchain-catalog-dir' in r.argv(r.pages[0], 'UTC'), [pg.key for pg in r.pages])
     check('the plan of another tier retires nothing', make(tier='sublst', run_label=None, lsts='05h').retired == [])
     check('the class entry of the page table is unchanged by a plan (its mchain_catalog stays for a parity serve)',
           'mchain_catalog' in CFG.serve.PAGES[('deep', 'V')] and 'mchain_catalog' in CFG.serve.PAGES[('deep', 'I')])
-    check('the hub rows that leave: the multiples tier only', deep._hub_remove(p) == ('1-hour-multiples',)
-          and deep._hub_remove(r) == (), deep._hub_remove(p))
+    d = f'{TMP}/plan_registry'
+    for left, want in (([], ('1-hour-multiples',)), ([8773], ()), ([8772, 8773], ())):
+        write(f'{d}/registry.json', json.dumps({'pages': [rev(i, 'x') for i in [8766] + left]}))
+        with patched((register, 'registry_dir', lambda plan: d)):
+            got = deep._hub_remove(p), deep._hub_remove(r)
+        check(f'the hub rows that leave with {len(left)} retired pages still registered: '
+              + ('the multiples tier only' if want else 'none (a tier\'s rows are those of both pages)'), got == (want, ()), got)
 
 
 # ------------------------------------------------------------------------------------------------------------------------
@@ -143,15 +159,18 @@ MAIN = [('V', 'wb', 'Red', 'J0001+0001', [('VD_1', 9.0), ('VD_2', -8.0)], '1'),
         ('V', 'sb', '23MHz', 'J0003+0003', [('VD_4', 7.1), ('VD_5', 7.2)], '1'),
         ('I', 'wb', 'Green', 'J0004+0004', [('ID_6', 12.0), ('ID_7', 8.0)], '1'),
         ('I', 'sb', '27MHz', 'J0005+0005', [('ID_8', 7.4)], '0')]
-# the served fork: (catalog directory, band, source id, members)
+# the served fork: (catalog directory, band, source id, members); the first two rows are one source, in two of its catalogs
 FORK = [('views/source_catalogs_V_multi', 'Red', 'J0001+0001', [('VD_1', 9.0), ('VD_2', -8.0)]),        # same id
         ('source_catalogs_V_fwb', 'Red', 'J0001+0001', [('VD_1', 9.0), ('VD_2', -8.0)]),
-        ('views/source_catalogs_V_multi', '23MHz', 'J0003+0004', [('VD_4', 7.1), ('VF_1', 7.7)]),       # other id, short of one
+        ('views/source_catalogs_V_multi', '23MHz', 'J0003+0004', [('VD_4', 7.1), ('VF_1', 7.7), ('VF_2', -7.0),   # renamed: only
+                                                                  ('VF_3', -6.9), ('VF_4', '')]),       # VD_4 is on the page
         ('views/source_catalogs_I_multi', 'Green', 'J0050+0050', [('IF_1', 5.5), ('IF_2', 6.9)]),        # below 7 sigma
-        ('views/source_catalogs_I_multi', 'Green', 'J0060+0060', [('IF_3', 5.5), ('IF_4', 7.0)])]        # one at 7: other
+        ('views/source_catalogs_I_multi', 'Green', 'J0060+0060', [('IF_3', 5.5), ('IF_4', 7.0)]),        # one at 7: other
+        ('views/source_catalogs_I_multi', '27MHz', 'J0005+0005', [('ID_8', 7.4), ('IF_5', 6.0)])]        # stays, no multiple
 PAGE_ID = {'J0001+0001': 'J0001+0001_05h_2025-01-01_Red', 'J0002+0002': 'J0002+0002_05h_2025-01-01_23MHz',
            'J0003+0003': 'J0003+0003_05h_2025-01-01_23MHz', 'J0004+0004': 'J0004+0004_05h_2025-01-01_Green',
-           'J0005+0005': 'J0005+0005_05h_2025-01-01_27MHz'}
+           'J0005+0005': 'J0005+0005_05h_2025-01-01_27MHz', 'J0003+0009': 'J0003+0009_05h_2025-01-01_23MHz'}
+IDENTITY = {'J0003+0009': 'J0003+0003'}         # source id -> identity_id, where they differ (a renamed source)
 
 
 def table(path, cols, rows):
@@ -167,15 +186,24 @@ def add_catalog(d, band, sources, **cols):
     table(f'{d}/{band}_sources_survivors.csv', ['source_id', 'band', 'ra', 'dec', 'review_dir', 'identity_id'] + sorted(cols) +
           sorted({k for _, _, x in sources for k in x}),
           [dict(dict(source_id=s, band=band, ra=f'{10 + i}.5', dec=f'-{i}.25', review_dir=f'candidates/{PAGE_ID.get(s, s)}',
-                     identity_id=s),
+                     identity_id=IDENTITY.get(s, s)),
                 **dict(cols, **x)) for i, (s, _, x) in enumerate(sources)])
     table(f'{d}/{band}_source_members.csv', ['source_id', 'band', 'cand_id', 'det_snr'],
           [dict(source_id=s, band=band, cand_id=c, det_snr=v) for s, m, _ in sources for c, v in m])
 
 
+def grouping(U, st, sources):
+    """The grouping's own table of Stokes ``st`` (lib/catalog/grouping_stage): a row per detection, the flag on each."""
+    table(f'{U}/grouping_{st}/detections.csv', ['cand_id', 'stokes', 'band', 'identity_name', 'multiple'],
+          [dict(cand_id=c, stokes=st, band=band, identity_name=sid, multiple=mult) for x, _, band, sid, mem, mult in sources
+           if x == st for c, _ in mem])
+
+
 def make_run(U, main=MAIN, fork=True):
-    """A deep run as the catalog pass leaves the work directory: tiers, union, tier queues, raw pages inputs; with the fork's
-    products of the served version (``fork``)."""
+    """A deep run as the catalog pass leaves the work directory: grouping tables, tiers, union, tier queues, raw pages inputs;
+    with the fork's products of the served version (``fork``)."""
+    for st in ('V', 'I'):
+        grouping(U, st, main)
     union, tiers = {}, {}
     for st, t, band, sid, mem, mult in main:
         tiers.setdefault((f'{U}/source_catalogs_{st}_{t}', band), []).append((sid, mem, {'multiple': mult}))
@@ -207,7 +235,8 @@ def make_run(U, main=MAIN, fork=True):
         write(f'{U}/judgements/queue_p3s3_V_multi.txt', '# queue_name: p3s3_V_multiples\nJ0001+0001_05h_2025-01-01_Red\n'
               'J0003+0004_05h_2025-01-01_23MHz\n')
         write(f'{U}/judgements/queue_p3s3_I_multi.txt', '# queue_name: p3s3_I_multiples\nJ0050+0050_05h_2025-01-01_Green\n'
-              'J0060+0060_05h_2025-01-01_Green\n')
+              'J0060+0060_05h_2025-01-01_Green\nJ0005+0005_05h_2025-01-01_27MHz\n'
+              'J0070+0070_05h_2025-01-01_Green\n')               # an entry whose source is in no catalog: served nowhere
     return U
 
 
@@ -253,22 +282,60 @@ def test_chain():
           ids == [PAGE_ID['J0003+0003'], PAGE_ID['J0001+0001']] and text == ['# queue_name: p3s3_V_multiples',
                                                                          CFG.serve.QUEUE_HEADERS['deep_chain']] + ids + ['']
           and q == f'{U}/judgements/queue_p3s3_V_multi.txt', text)
+    v['V'][1].reverse()                              # the page's own queue order again
+    q, ids = retired.chain_queue(U, 'V', *v['V'])
     check('the chain passes the content tests of its class', all(content_tests(q).values()), content_tests(q))
-    good = open(q).read()
-    write(q, good.replace(PAGE_ID['J0003+0003'] + '\n', ''))
-    ok, _, why = content.chain_equal(q)
-    check('chain_equal fails on a chain short of a multiple', not ok and 'missing 1' in why, why)
-    write(q, good + PAGE_ID['J0002+0002'] + '\n')
-    ok, _, why = content.chain_equal(q)
-    check('chain_equal fails on a chain naming a source that is no multiple', not ok and 'only in the chain 1' in why, why)
-    write(q, good)
-    write(f'{U}/judgements/queue_p3s3_V.txt', f'# queue_name: p3s3_V_deep\n{PAGE_ID["J0003+0003"]}\n')
-    ok, _, why = content.chain_equal(q)
-    check('chain_equal fails when a multiple of the catalog has no id in the page queue', not ok
-          and 'multiples without an id 0' in why and 'only in the chain 1' in why, why)
-    write(q, good.replace(PAGE_ID['J0001+0001'] + '\n', ''))
-    ok, _, why = content.chain_equal(q)
-    check('... and when the chain leaves it out too', not ok and 'multiples without an id 1' in why, why)
+    # the content test compares the chain with the grouping's own table, not with the catalog the chain was written from
+    good, qpage, tab = open(q).read(), f'{U}/judgements/queue_p3s3_V.txt', f'{U}/grouping_V/detections.csv'
+    page = open(qpage).read()
+    with open(tab, newline='') as f:
+        rows = f.read()
+    a, b, c = (PAGE_ID[x] + '\n' for x in ('J0001+0001', 'J0003+0003', 'J0002+0002'))
+    flag = lambda v: rows.replace(',1\r\n', f',{v}\r\n')
+    header = CFG.serve.QUEUE_HEADERS['deep_chain'] + '\n'
+    cases = [('a chain short of a multiple', {q: good.replace(b, '')}, 'missing 1'),
+             ('a chain naming a source that is no multiple', {q: good + c}, 'only in the chain 1'),
+             ('the same ids in another order', {q: good.replace(a + b, b + a) if a + b in good else good.replace(b + a, a + b)}, 'in another order or twice'),
+             ('an id twice', {q: good + a}, 'in another order or twice'),
+             ('an empty chain beside a table with multiples', {q: good.replace(a, '').replace(b, '')}, 'missing 2'),
+             ('a chain without its header line', {q: good.replace(header, '')}, 'without its header line'),
+             ('a multiple of the table without an id in the page queue (the chain leaves it out too)',
+              {q: good.replace(a, ''), qpage: page.replace(a, '')}, "the page's queue does not name 1"),
+             ('... or still names it', {qpage: page.replace(a, '')}, 'only in the chain 1'),
+             ('an id of the page queue that the table does not hold', {qpage: page + 'J0099+0099_05h_2025-01-01_Red\n'},
+              "1 ids of the page's queue are not in grouping_V/detections.csv"),
+             ('no grouping table', {tab: None}, 'no grouping table grouping_V/detections.csv'),
+             ('an empty table', {tab: rows.split('\n')[0] + '\n'}, 'grouping_V/detections.csv is empty'),
+             ('a table without the column', {tab: rows.replace('multiple', 'multi')}, 'has no column multiple'),
+             ('blank flags', {tab: flag('')}, "holds the flag multiple ''"),
+             ('a flag "yes"', {tab: flag('yes')}, "holds the flag multiple 'yes'"),
+             ('a flag 3 (a count, not the flag)', {tab: flag('3')}, "holds the flag multiple '3'"),
+             ('a source both multiple and not', {tab: rows.replace(',1\r\n', ',0\r\n', 1)}, 'calls 1 sources both multiple and not'),
+             ('every flag 0 while the chain names two', {tab: flag('0')}, 'only in the chain 2'),
+             ('a row without a source name', {tab: rows.replace('J0002+0002', '')}, 'without an identity_name or a band')]
+    for what, change, want in cases:
+        was = {q: good, qpage: page, tab: rows}
+        for p, text in change.items():
+            if text is None:
+                os.remove(p)
+            else:
+                with open(p, 'w', newline='') as f:
+                    f.write(text)
+        try:
+            ok, _, why = content.chain_equal(q)
+        except Exception as e:                      # noqa: BLE001 - a content test answers, it does not raise
+            ok, why = True, f'raised {type(e).__name__}: {e}'
+        check(f'chain_equal fails with a sentence on {what}', not ok and want in why, why)
+        for p, text in was.items():
+            with open(p, 'w', newline='') as f:
+                f.write(text)
+    check('... and passes again on the files as they were', content.chain_equal(q)[0], content.chain_equal(q))
+    with open(tab, 'w', newline='') as f:
+        f.write(flag(' 1.0 '))
+    check('the flag is read as the chain\'s writer reads it (retired.is_multiple): " 1.0 " is a multiple',
+          content.chain_equal(q)[0] and retired.is_multiple({'multiple': ' 1.0 '}, 'x'), content.chain_equal(q))
+    with open(tab, 'w', newline='') as f:
+        f.write(rows)
     files = {k: [dict(r) for r in rows] for k, rows in v['V'][0].items()}
     why = refusal(retired.chain_queue, U, 'V', files, [PAGE_ID['J0001+0001']], write=False)
     check('a multiple of the catalog in no queue entry refuses, named', 'J0003+0003 (23MHz)' in why and 'not be the full list'
@@ -278,6 +345,11 @@ def test_chain():
             r.pop('multiple', None)
     why = refusal(retired.chain_queue, U, 'V', files, v['V'][1], write=False)
     check('a catalog without the grouping\'s flag refuses', 'no column multiple' in why, why)
+    for rows in files.values():
+        for r in rows:
+            r['multiple'] = ''
+    why = refusal(retired.chain_queue, U, 'V', files, v['V'][1], write=False)
+    check('... and one whose flag is blank (not "no multiple")', "the flag multiple '', neither 1 nor 0" in why, why)
     U2 = make_run(f'{TMP}/chain0/Run_P3SX', main=[m[:5] + ('0',) for m in MAIN], fork=False)
     v = main_view(U2)
     q, ids = retired.chain_queue(U2, 'V', *v['V'])
@@ -318,6 +390,11 @@ def test_version():
     ok, why = retired.leftovers(U)
     check('the clone of the work directory holds the fork\'s products', not ok and
           sorted(os.path.relpath(p, U) for p in retired.fork_files(U)) == FORK_LEFT and why.startswith('6 products'), why)
+    before, pos = SR.read_state(U)['sources'], retired.positions(U)
+    check('the positions of the retired pages\' sources, read from their catalogs', pos == {
+        ('V', 'Red', 'J0001+0001'): [10.5, -0.25], ('V', '23MHz', 'J0003+0004'): [10.5, -0.25],
+        ('I', 'Green', 'J0050+0050'): [10.5, -0.25], ('I', 'Green', 'J0060+0060'): [11.5, -1.25],
+        ('I', '27MHz', 'J0005+0005'): [10.5, -0.25]}, pos)
     u, state = stage(U, 'version')
     left = {ST: open(f'{U}/judgements/queue_p3s3_{ST}_multi.txt').read().split() for ST in ('V', 'I')}
     check('the views stage leaves nothing of the fork in the version', u.status != 'refused' and retired.leftovers(U)[0]
@@ -327,11 +404,15 @@ def test_version():
           and not [x for x in left['V'] + left['I'] if x.startswith(('J0003+0004', 'J005', 'J006'))], left)
     check('... the chain content-tested as an output of the unit', sorted(o['path'] for o in u.outputs if '_multi.' in o['path'])
           == [f'{U}/judgements/queue_p3s3_{s}_multi.txt' for s in ('I', 'V')], u.outputs)
-    check('... the retired pages\' source positions read first, for their old links', state['retired_sources'] == {
-        'V-multi': {'J0001+0001': [10.5, 0.0 - 0.25], 'J0003+0004': [10.5, -0.25]},
-        'I-multi': {'J0050+0050': [10.5, -0.25], 'J0060+0060': [11.5, -1.25]}}, state['retired_sources'])
     check('... main catalogs, tiers and pages inputs untouched', os.path.isfile(f'{U}/source_catalogs_V/Red_sources_survivors.csv')
           and os.path.isdir(f'{U}/source_catalogs_V_wb') and os.path.isdir(f'{U}/source_catalogs'))
+    got = retired.placements(before, pos, SR.read_state(U))
+    check('... where each source of the retired pages is on the main page now: in the chain sample, outside it, or not there',
+          got == {'V-multi': {'J0001+0001': {'ra': 10.5, 'dec': -0.25, 'bands': {'Red': {'chain': ['J0001+0001'], 'page': []}}},
+                              'J0003+0004': {'ra': 10.5, 'dec': -0.25, 'bands': {'23MHz': {'chain': ['J0003+0003'], 'page': []}}}},
+                  'I-multi': {'J0005+0005': {'ra': 10.5, 'dec': -0.25, 'bands': {'27MHz': {'chain': [], 'page': ['J0005+0005']}}},
+                              'J0050+0050': {'ra': 10.5, 'dec': -0.25, 'bands': {'Green': {'chain': [], 'page': []}}},
+                              'J0060+0060': {'ra': 11.5, 'dec': -1.25, 'bands': {'Green': {'chain': [], 'page': []}}}}}, got)
     # one main page left out
     U = make_run(f'{TMP}/one/snapshot/Run_P3SX')
     u, _ = stage(U, 'one', keys=('V',))
@@ -399,25 +480,118 @@ def test_gate():
           'multiples fork are in the version' in why, why)
     stage(W, 'gate')
     served, new = SR.read_state(S), SR.read_state(W)
+    plain = SR.compare(served, new)
     res = SR.assess(served, new, {})
     got = res['retired']
-    check('the retired sources by class: on the main page (same id, or holding one of its members), below 7 sigma, other',
-          sorted(x['key'] for x in got['main']) == ['V_fwb/Red:J0001+0001', 'V_multi/23MHz:J0003+0004', 'V_multi/Red:J0001+0001']
+    check('the retired sources by class, each once although two catalogs hold one of them: on the main page (same name, or its '
+          'detections under another), below 7 sigma, other', [(x['key'], x['page'], x['names']) for x in got['main']]
+          == [('I_multi/27MHz:J0005+0005', 'p8768', ['J0005+0005']), ('V_multi/23MHz:J0003+0004', 'p8766', ['J0003+0003']),
+              ('V_multi/Red:J0001+0001', 'p8766', ['J0001+0001'])]
           and [x['key'] for x in got['below']] == ['I_multi/Green:J0050+0050']
-          and [x['key'] for x in got['other']] == ['I_multi/Green:J0060+0060'], got)
-    check('... another source id on the main page is named; the member the main catalog does not serve is counted',
-          {x['key']: x['words'] for x in got['main']}['V_multi/23MHz:J0003+0004'] == 'as V/23MHz:J0003+0003'
-          and (got['main_short'], got['members_short']) == (1, 1), got)
-    check('... what is left to approve: the one source with a member at 7.0 sigma, with its queue entry',
-          [s['key'] for s in res['sources']] == ['I_multi/Green:J0060+0060']
-          and [q['key'] for q in res['queues']] == ['I_multi/Green:J0060+0060'] and res['rows'] == {}, (res['sources'],
-                                                                                                         res['queues'], res['rows']))
+          and [x['key'] for x in got['other']] == ['I_multi/Green:J0060+0060'] and got['n_chain'] == 2
+          and res['n_sources'] == plain['n_sources'] - 1 == len(MAIN) + 5, (got, res['n_sources']))
+    check('... the detections that leave, each with its S/N, the page\'s name of its source and why; of a source that stays, '
+          'those at 7 sigma (exactly) or more, or without an S/N, refused', [
+              (x['cand_id'], x['snr'], x['key'], x['names'], x['refused']) for x in got['lost']] == [
+              ('IF_5', 6.0, 'I_multi/27MHz:J0005+0005', ['J0005+0005'], False),
+              ('IF_1', 5.5, 'I_multi/Green:J0050+0050', [], False), ('IF_2', 6.9, 'I_multi/Green:J0050+0050', [], False),
+              ('VF_1', 7.7, 'V_multi/23MHz:J0003+0004', ['J0003+0003'], True),
+              ('VF_2', -7.0, 'V_multi/23MHz:J0003+0004', ['J0003+0003'], True),
+              ('VF_3', -6.9, 'V_multi/23MHz:J0003+0004', ['J0003+0003'], False),
+              ('VF_4', None, 'V_multi/23MHz:J0003+0004', ['J0003+0003'], True)]
+          and {x['how'] for x in got['lost']} == {'only the retired page showed it'}, got['lost'])
+    multi = 'views/source_catalogs_V_multi'
+    check('... what is left to approve: those detections as rows, the source with a detection at 7.0 sigma, its queue entry, and '
+          'the queue entry whose source is served nowhere', res['rows'] == {c: [multi] for c in ('VF_1', 'VF_2', 'VF_4')}
+          and [s['key'] for s in res['sources']] == ['I_multi/Green:J0060+0060'] and sorted(q['key'] for q in res['queues'])
+          == ['I_multi/Green:J0060+0060', 'I_multi/Green:J0070+0070'] and got['queues'] == 3,
+          (res['sources'], res['queues'], res['rows']))
     why, _ = gate(W)
-    check('the gate refuses that loss, named', why.startswith('REFUSED') and 'I_multi/Green:J0060+0060' in why
-          and '1 leave with every member below 7 sigma' in why, why)
-    ok, lines = gate(W, [('P3SX', 'I_multi/Green:J0060+0060', 'R-TEST')])
-    check('... and passes when an approval names it', not ok.startswith('REFUSED') and any(
-        '3 of their sources are on the main pages; 1 leave' in x for x in lines), ok)
+    text = why.split('\n')
+    check('the gate refuses those losses, named', why.startswith('REFUSED') and all(any(l.startswith(x) and 'NOT APPROVED' in l
+          for l in text) for x in ('  source I_multi/Green:J0060+0060 ', '  queue queue_p3s3_I_multi.txt: source '
+                                   'I_multi/Green:J0060+0060 ', '  queue queue_p3s3_I_multi.txt: source I_multi/Green:J0070+0070 ',
+                                   f'  row VF_1 ({multi}) ', f'  row VF_2 ({multi}) ', f'  row VF_4 ({multi}) ')), why)
+    want = ('  retired page, renamed: V_multi/23MHz:J0003+0004 is on page p8766 as J0003+0003',
+            '  retired page, lost detection: VF_2 (-7.00 sigma, 23MHz) of V_multi/23MHz:J0003+0004, on the page as J0003+0003: '
+            'only the retired page showed it; refused unless approved',
+            '  retired page, lost detection: VF_3 (-6.90 sigma, 23MHz) of V_multi/23MHz:J0003+0004, on the page as J0003+0003: '
+            'only the retired page showed it; below 7 sigma, leaves by the ruling',
+            '  retired page, lost detection: VF_4 (no S/N, 23MHz) of V_multi/23MHz:J0003+0004, on the page as J0003+0003: '
+            'only the retired page showed it; refused unless approved',
+            '  retired page, lost detection: IF_1 (+5.50 sigma, Green) of I_multi/Green:J0050+0050: only the retired page showed '
+            'it; below 7 sigma, leaves by the ruling',
+            '  retired page, below 7 sigma: I_multi/Green:J0050+0050 leaves (2 detections, highest |S/N| 6.90)')
+    check('... the report names the renamed source, every lost detection and every source that leaves', all(x in text for x in want)
+          and sum(l.startswith('  retired page, renamed:') for l in text) == 1
+          and sum(l.startswith('  retired page, lost detection:') for l in text) == 7
+          and any(l.startswith('  source I_multi/Green:J0060+0060 ') and 'the retired page showed IF_3 +5.50 sigma, IF_4 +7.00 '
+                  'sigma (2 detections, highest |S/N| 7.00)' in l for l in text), [x for x in want if x not in text] or why)
+    check('... and counts them: 5 sources, 3 stay, 1 renamed, 1 below, 1 other; 5 detections of 2 sources that stay',
+          any('5 sources, each counted once' in l and '3 stay on the main pages (2 of them in the multiples chain sample, 1 '
+              'outside it; 1 under another name); 1 leave with every detection below 7 sigma' in l and '; 1 leave with one at 7 '
+              'sigma or more' in l and l.endswith('; 3 entries of the former multiples queues covered with them') for l in text)
+          and any('of the 3 sources that stay, 2 lose 5 detections: 3 refused unless approved' in l and 'and 2 below 7 sigma' in l
+                  for l in text) and '3 of the rows are detections of the retired multiples pages, lost from no catalog file' in why,
+          text[:12])
+    need = ['I_multi/Green:J0060+0060', 'I_multi/Green:J0070+0070', 'VF_1', 'VF_2', 'VF_4']
+    appr = lambda *keys: [('P3SX', k, 'R-TEST') for k in keys]
+    ok, lines = gate(W, appr(*need))
+    check('... and passes when an approval names each', not ok.startswith('REFUSED') and not any('NOT APPROVED' in l or 'STALE' in l
+          for l in lines), ok)
+    for k in need:
+        why, _ = gate(W, appr(*[x for x in need if x != k]))
+        check(f'... refused again without the approval of {k}', why.startswith('REFUSED') and f'{k} ' in why
+              and 'NOT APPROVED' in why, why[:600])
+    ok, lines = gate(W, appr('VF_3', 'I_multi/Green:J0050+0050', *need))
+    check('an approval of a detection or source that leaves by the ruling is unused, not stale', not ok.startswith('REFUSED') and [
+        l for l in lines if 'by the ruling: unused' in l] == [
+            f'  note: approval {k} (R-TEST) names something served that leaves with the retired multiples pages by the ruling: '
+            f'unused' for k in ('I_multi/Green:J0050+0050', 'VF_3')], ok)
+    why, _ = gate(W, appr('VF_99', *need))
+    check('an approval of a detection that nothing served holds is stale: refused', why.startswith('REFUSED')
+          and 'approval VF_99 (R-TEST) STALE OR MISTYPED' in why, why)
+    # why a detection left, and a catalog row among them
+    def world(edit):
+        a, b = copy.deepcopy(served), copy.deepcopy(new)
+        edit(a, b)
+        return SR.assess(a, b, {})
+    R = SR.ROW_FILES
+
+    def causes(a, b):
+        b['rows'][R[0]].add('VF_1')                             # in the new catalog, in no source of the page
+        for n in R:
+            a['rows'][n].add('VF_3')                            # served as a catalog row too
+        a['removed'].add('VF_2')
+    r = world(causes)
+    how = {x['cand_id']: (x['how'], x['refused']) for x in r['retired']['lost']}
+    check('the report says why each left: held by the new catalog in no source of the page, its catalog row gone (refused at any '
+          'S/N, as every served row), removed before, or only on the retired page', how['VF_1'] == (
+              'the new catalog holds it, in no source on the page', True) and how['VF_3'] == ('its row left the catalog', True)
+          and how['VF_2'] == ('removed from the served catalog before', True) and how['VF_4'] == (
+              'only the retired page showed it', True) and r['rows']['VF_3'] == list(R) and r['rows']['VF_1'] == [multi], (how, r['rows']))
+
+    def twice(a, b):
+        for cat, m in (('V_fsb', {'VF_8': 8.0}), ('V_multi', {'VF_8': 8.0, 'VF_9': 5.0})):
+            a['sources'][(cat, '23MHz', 'J0080+0080')] = {'identity': '', 'members': frozenset(m), 'review_dirs': [''], 'snr': m}
+        b['rows'][R[0]].add('VF_9')
+    r = world(twice)
+    s = [x for x in r['sources'] if x['source_id'] == 'J0080+0080']
+    left = lambda k: [x['key'] for x in SR.unapproved(r, {k: 'R'})[1] if x['source_id'] == 'J0080+0080']
+    check('a source of two catalogs that leaves is one loss, approved under either key, its detections named with it and no rows '
+          'of their own', len(s) == 1 and s[0]['key'] == 'V_multi/23MHz:J0080+0080' and s[0]['also'] == ['V_fsb/23MHz:J0080+0080']
+          and s[0]['members'] == ['VF_8', 'VF_9'] and s[0]['why'] == 'the retired page showed VF_8 +8.00 sigma, VF_9 +5.00 sigma '
+          '(2 detections, highest |S/N| 8.00); the new catalog holds VF_9, in no source on the page'
+          and left('V_multi/23MHz:J0080+0080') == left('V_fsb/23MHz:J0080+0080') == [] and left('V_fwb/23MHz:J0080+0080')
+          and 'VF_8' not in r['rows'] and SR.approval_use({'V_fsb/23MHz:J0080+0080': 'R'}, dict(served, sources=dict(
+              served['sources'], **{})), r)[1] == [], (s, r['rows']))
+
+    def held(a, b):
+        b['sources'][('V_fwb', 'Red', 'J0001+0001')] = copy.deepcopy(a['sources'][('V_fwb', 'Red', 'J0001+0001')])
+    r = world(held)
+    check('a new version that still holds a catalog of the fork: no loss is judged as a retired page\'s (each refused as any)',
+          'retired' not in r and {s['key'] for s in r['sources']} >= {'V_multi/23MHz:J0003+0004', 'I_multi/Green:J0050+0050'},
+          r['sources'])
     # a source of the main page that leaves is a loss as before, whatever it was in the fork
     Z = make_run(f'{TMP}/gate/short/Run_P3SX', main=[m for m in MAIN if m[3] != 'J0003+0003'], fork=False)
     v = main_view(Z)
@@ -426,17 +600,25 @@ def test_gate():
     why, _ = gate(Z, [('P3SX', 'I_multi/Green:J0060+0060', 'R-TEST')])
     check('a main source that leaves refuses, and its fork source with it (a member at 7 sigma is served nowhere)',
           why.startswith('REFUSED') and 'source V/23MHz:J0003+0003 ' in why and 'source V_multi/23MHz:J0003+0004 ' in why, why)
-    src = {'members': frozenset(['a', 'b']), 'snr': {'a': 5.0, 'b': None}}
-    empty = {'sources': {}}
-    check('a member without a measured S/N is not "below"', retired.classify('I_multi', 'Red', 'J1', src, empty, {})[0] == 'other')
-    check('a negative Stokes V S/N counts by its size', retired.classify('V_multi', 'Red', 'J1', {'members': frozenset(['a']),
-          'snr': {'a': -7.4}}, empty, {})[0] == 'other' and retired.classify('V_multi', 'Red', 'J1', {
-              'members': frozenset(['a']), 'snr': {'a': -6.9}}, empty, {})[0] == 'below')
-    check('a source without members is not "below"', retired.classify('I_multi', 'Red', 'J1', {'members': frozenset(),
-          'snr': {}}, empty, {})[0] == 'other')
-    check('the same member in another band is not on the main page', retired.classify('I_multi', 'Red', 'J1', {
-        'members': frozenset(['a']), 'snr': {'a': 9.0}}, {'sources': {('I', 'Green', 'J1'): {}}},
-        {('I', 'Green', 'a'): ['J1']})[0] == 'other')
+    src = lambda **snr: {'members': frozenset(snr), 'snr': snr, 'cats': ['I_multi']}
+    page = lambda band, sid, *m: retired.Shown({'sources': {('I', band, sid): {'members': frozenset(m)}},
+                                                'queues': {'queue_p3s3_I.txt': {(sid, band): 'x'}}})
+    kind = lambda key, u, now: retired.classify(key, u, now, 7.0)[0]
+    none = page('Red', 'J2', 'z')
+    check('a member without a measured S/N is not "below"', kind(('I', 'Red', 'J1'), src(a=5.0, b=None), none) == 'other')
+    check('a negative Stokes V S/N counts by its size, and exactly 7 sigma is not "below"', [
+        kind(('V', 'Red', 'J1'), src(a=v), none) for v in (-7.4, -7.0, 7.0, -6.999, 6.999)]
+        == ['other', 'other', 'other', 'below', 'below'])
+    check('a source without members is not "below"', kind(('I', 'Red', 'J1'), src(), none) == 'other')
+    check('... and is on the page only as the source of its own name', kind(('I', 'Red', 'J2'), src(), none) == 'main')
+    check('the same member in another band is not on the main page', kind(('I', 'Red', 'J1'), src(a=9.0),
+          page('Green', 'J1', 'a')) == 'other' and kind(('I', 'Green', 'J1'), src(a=9.0), page('Green', 'J9', 'a')) == 'main')
+    got = retired.classify(('I', 'Red', 'J2'), src(a=9.0), none, 7.0)
+    check('a source of the same name that holds none of its detections is another source, and the words say so', got[0] == 'other'
+          and "the page's source of the name J2 holds none of them" in got[2], got)
+    off = retired.Shown({'sources': {('I', 'Red', 'J1'): {'members': frozenset(['a'])}}, 'queues': {'queue_p3s3_I.txt': {}}})
+    check('a source of the main catalog that the page\'s queue does not name is not on the page',
+          kind(('I', 'Red', 'J1'), src(a=9.0), off) == 'other')
     # the dry form reads the work directory as the views stage would leave it
     D = make_run(f'{TMP}/gate/work/Run_P3SX')
     dry = SR.read_state(D, derive=True)
@@ -450,7 +632,48 @@ def test_gate():
     with rule('production'):
         r = SR.assess(served, new, {})
     check("MULTIPLES_RULE 'production': every fork source not served is a loss, none split", 'retired' not in r
-          and len([s for s in r['sources'] if s['catalog'] in retired.CATALOGS]) == 5, r['sources'])
+          and len([s for s in r['sources'] if s['catalog'] in retired.CATALOGS]) == len(FORK), r['sources'])
+
+
+def test_later_publish():
+    """Once the served version holds nothing of the fork: the chain is the main catalog's own queue."""
+    def run_of(name, main):
+        U = make_run(f'{TMP}/later/{name}/Run_P3SX', main=main, fork=False)
+        v = main_view(U)
+        for st in ('V', 'I'):
+            retired.chain_queue(U, st, *v[st])
+        return U, SR.read_state(U)
+    S, served = run_of('served', MAIN)
+
+    def judge(name, main, *keys):
+        U, new = run_of(name, main)
+        res = SR.assess(served, new, {k: 'R' for k in keys})
+        rows, srcs, qs = SR.unapproved(res, {k: 'R' for k in keys})
+        return res, sorted(rows), [x['key'] for x in srcs], [(x['queue'], x['key']) for x in qs]
+    res, rows, srcs, qs = judge('same', MAIN)
+    check('the same version again: nothing lost', not (rows or srcs or qs) and 'retired' not in res, (rows, srcs, qs))
+    single = [m[:5] + ('0',) for m in MAIN]
+    res, rows, srcs, qs = judge('emptied', single)
+    check('a version whose chains are emptied (no source flagged) refuses every entry, under the key of the main catalog',
+          not rows and not srcs and qs == [('queue_p3s3_V_multi.txt', 'V/Red:J0001+0001'),
+                                           ('queue_p3s3_V_multi.txt', 'V/23MHz:J0003+0003'),
+                                           ('queue_p3s3_I_multi.txt', 'I/Green:J0004+0004')], (rows, srcs, qs))
+    res, rows, srcs, qs = judge('shrunk', [m if m[3] != 'J0001+0001' else m[:5] + ('0',) for m in MAIN])
+    check('... one source fewer in the chain, still on the page: that entry', not rows and not srcs
+          and qs == [('queue_p3s3_V_multi.txt', 'V/Red:J0001+0001')], (rows, srcs, qs))
+    out = judge('shrunk', [m if m[3] != 'J0001+0001' else m[:5] + ('0',) for m in MAIN], 'V/Red:J0001+0001')
+    check('... approved under that one key', out[1:] == ([], [], []) and not out[0]['stale'], out)
+    less = [m for m in MAIN if m[3] != 'J0003+0003']
+    res, rows, srcs, qs = judge('removed', less)
+    check('a multiple that leaves the page is a lost source and an entry of both queues', srcs == ['V/23MHz:J0003+0003'] and {
+        k for _, k in qs} == {'V/23MHz:J0003+0003'} and {q for q, _ in qs} == {'queue_p3s3_V.txt', 'queue_p3s3_V_multi.txt'},
+        (rows, srcs, qs))
+    out = judge('removed', less, 'V/23MHz:J0003+0003', *rows)
+    check('... and one approval of the source covers it in both', out[1:] == ([], [], []) and not out[0]['stale'], out)
+    # the same source under another name (its identity and its detections)
+    res, rows, srcs, qs = judge('renamed', [m if m[3] != 'J0003+0003' else m[:3] + ('J0003+0009',) + m[4:] for m in MAIN])
+    check('a renamed multiple is a rename: no loss in the catalog or in either queue', not (rows or srcs or qs)
+          and res['renamed'] == 1, (rows, srcs, qs, res['renamed']))
 
 
 # ------------------------------------------------------------------------------------------------------------------------
@@ -464,12 +687,23 @@ def rev(i, title, **kw):
                      greenlit=False, inspection_legacy_port=None, inspection_title=None, title=title), **kw)
 
 
+def at(chain=(), page=()):
+    return {'chain': list(chain), 'page': list(page)}
+
+
+# where the retired pages' sources are now, as retired.placements gives it (one band each, unless said)
+PLACED = {'J0001+0001': {'ra': 10.5, 'dec': -0.25, 'bands': {'Red': at(chain=['J0001+0001'])}},
+          'J0003+0004': {'ra': 11.0, 'dec': 0.5, 'bands': {'23MHz': at(chain=['J0003+0003'], page=['J0003+0005']),
+                                                         '27MHz': at()}},
+          'J0007+0007': {'ra': 12.0, 'dec': 1.5, 'bands': {'Red': at(page=['J0007+0007'])}},
+          'J0008+0008': {'bands': {'Red': at()}}}
 GONE = [dict(id='p8772', successor='p8766', legacy_ports=[8772, 8793], text='The deep Stokes V multiples page was retired.',
-             was='Run_P3SX', sources={'J0001+0001': [10.5, -0.25]}),
-        dict(id='p8773', successor='p8768', legacy_ports=[8773, 8794], text='gone', was='Run_P3SX', sources={})]
+             was='Run_P3SX', sources=PLACED, as_of='2026-12-24'),
+        dict(id='p8773', successor='p8768', legacy_ports=[8773, 8794], text='gone', was='Run_P3SX', sources={}, as_of=None)]
 
 
 def registry(name):
+    """A registry directory: the four deep pages served and registered; the pinned entries are older ones of the same pages."""
     d = f'{TMP}/{name}'
     site = f'{TMP}/{name}_site'
     write(f'{site}/index.html', '<html><body><a href="http://localhost:8772/">multiples</a>'
@@ -477,15 +711,32 @@ def registry(name):
     hub = dict(id='hub', kind='static', root=site, greenlit=False)
     pages = [rev(8766, 'V'), rev(8768, 'I'), rev(8772, 'V multiples', inspection_legacy_port=8793),
              rev(8773, 'I multiples', inspection_legacy_port=8794)]
-    for f, x in (('registry.json', [hub] + pages), ('registered_pages.json', pages[1:]), ('pinned_pages.json', [hub] + pages)):
+    old = [dict(e, title=f'pinned {e["title"]}') for e in pages]
+    for f, x in (('registry.json', [hub] + pages), ('registered_pages.json', pages), ('pinned_pages.json', [hub] + old)):
         write(f'{d}/{f}', json.dumps({'pages': x}, indent=1))
     write(f'{d}/greenlit_pages.json', json.dumps({'pages': {'p8766': {'since': 't'}, 'p8772': {'since': 't'}}}))
     return d
 
 
+FILES = ('registry.json', 'registered_pages.json', 'pinned_pages.json')
+
+
+def pages_of(d, f):
+    return json.load(open(f'{d}/{f}'))['pages']
+
+
 def ids_of(d):
-    return {f: [e['id'] for e in json.load(open(f'{d}/{f}'))['pages']] for f in
-            ('registry.json', 'registered_pages.json', 'pinned_pages.json')}
+    return {f: [e['id'] for e in pages_of(d, f)] for f in FILES}
+
+
+def titles(d, f='registry.json'):
+    return {e['id']: e.get('title') for e in pages_of(d, f) if e['id'] != 'hub'}
+
+
+def reseed(d):
+    """The 15-minute re-seed: registry.json made anew from the pinned entries and, over them, the registered ones."""
+    out = {e['id']: e for f in ('pinned_pages.json', 'registered_pages.json') for e in pages_of(d, f)}
+    write(f'{d}/registry.json', json.dumps({'pages': list(out.values())}, indent=1))
 
 
 def test_registry():
@@ -503,21 +754,32 @@ def test_registry():
     check('one registration takes the retired pages out of the registry, the registered and the pinned entries',
           left == {'registry.json': ['hub', 'p8766', 'p8768'], 'registered_pages.json': ['p8766', 'p8768'],
                    'pinned_pages.json': ['hub', 'p8766', 'p8768']}, left)
-    check('... their former entries in the record', [(e['id'], e['title']) for e in res['retired']]
-          == [('p8772', 'V multiples'), ('p8773', 'I multiples')], res['retired'])
+    check('... their former entries, as served (not the older pinned ones), in the record', [
+        (e['id'], e['title']) for e in res['retired']] == [('p8772', 'V multiples'), ('p8773', 'I multiples')], res['retired'])
     check('... Gregg\'s greenlit list as it was', open(f'{d}/greenlit_pages.json').read() == raw['greenlit_pages.json'])
     got = json.load(open(f'{d}/{TP.RETIRED_FILE}'))['pages']
-    check('... and the retired file for the server', sorted(got) == ['p8772', 'p8773'] and got['p8772']['successor'] == 'p8766'
-          and got['p8772']['sources'] == {'J0001+0001': [10.5, -0.25]} and got['p8772']['since'], got)
+    check('... and the retired file: for the server the successor, the sources and the date; for the way back the entries of the '
+          'page and of its main page as they were served', sorted(got) == ['p8772', 'p8773'] and [
+              (r['successor'], r['entry']['title'], r['successor_entry']['title']) for _, r in sorted(got.items())]
+          == [('p8766', 'V multiples', 'V'), ('p8768', 'I multiples', 'I')] and got['p8772']['sources'] == PLACED
+          and got['p8772']['since'] and got['p8772']['as_of'] == '2026-12-24', got)
     t = open(f'{d}/{TP.RETIRED_FILE}').read()
-    register.write(register.prepare(new, d, retire=[dict(GONE[0], sources={}), GONE[1]]))
-    check('a later publish retires them again and keeps the first record (its sources)', open(
+    register.write(register.prepare(new, d, retire=[dict(GONE[0], sources={}, text='other words', as_of=None), GONE[1]]))
+    check('a later publish that cannot say where the sources are keeps the record (its sources, words, date and entries)', open(
         f'{d}/{TP.RETIRED_FILE}').read() == t)
+    moved = {'J0001+0001': {'ra': 10.5, 'dec': -0.25, 'bands': {'Red': at(page=['J0001+0002'])}}}
+    register.write(register.prepare([rev(8766, 'V newer'), rev(8768, 'I newer')], d, retire=[
+        dict(GONE[0], sources=moved, as_of='2026-12-31'), GONE[1]]))
+    now, before = json.load(open(f'{d}/{TP.RETIRED_FILE}'))['pages']['p8772'], got['p8772']
+    check('... one that can say it updates the sources and their date, and keeps the former entries and the date of the '
+          'retirement', now['sources'] == moved and now['as_of'] == '2026-12-31'
+          and all(now[k] == before[k] for k in ('entry', 'successor_entry', 'since')), now)
+    t = open(f'{d}/{TP.RETIRED_FILE}').read()
     register.write(register.prepare(new, d))
     check('a registration that retires nothing leaves the file', open(f'{d}/{TP.RETIRED_FILE}').read() == t)
     register.register([res['retired'][0]], d)
     left = ids_of(d)
-    check('the rollback: the former entry registered again is served, and no longer retired', 'p8772' in left['registry.json']
+    check('the former entry registered again is served, and no longer retired', 'p8772' in left['registry.json']
           and sorted(json.load(open(f'{d}/{TP.RETIRED_FILE}'))['pages']) == ['p8773'], left)
     e2 = f'{TMP}/reg2'
     os.makedirs(e2)
@@ -525,47 +787,147 @@ def test_registry():
     register.register([rev(8766, 'V2')], e2)
     check('a registry without retired pages gets neither a retired nor a pinned file', sorted(os.listdir(e2))
           == ['.registry.lock', 'registered_pages.json', 'registry.json'], os.listdir(e2))
-    # the plan's pages as retire= takes them, through flow.register_pages
+    # a retired file that cannot be read stops the registration that retires, no other one
+    for what, text in (('cut short', '{"pages": {"p8772"'), ('of another form', '{"pages": []}'), ('empty', '')):
+        d = registry(f'bad_{len(what)}')
+        write(f'{d}/{TP.RETIRED_FILE}', text)
+        raw = {f: open(f'{d}/{f}').read() for f in os.listdir(d)}
+        why = refusal(register.prepare, new, d, retire=GONE)
+        check(f'a retired file {what}: a registration that retires pages refuses with a sentence, nothing written',
+              TP.RETIRED_FILE in why and 'cannot be read' in why and 'repair it or move it aside' in why and 'nothing written' in why
+              and {f: open(f'{d}/{f}').read() for f in os.listdir(d)} == raw, why)
+        err, sys.stderr = sys.stderr, io.StringIO()
+        try:
+            why = refusal(register.register, [rev(8990, 'another tier')], d)
+            said = sys.stderr.getvalue()
+        finally:
+            sys.stderr = err
+        check('... another tier\'s registration goes on, says so, and leaves the file as it is', why == ''
+              and 'p8990' in ids_of(d)['registry.json'] and 'goes on without that file' in said
+              and open(f'{d}/{TP.RETIRED_FILE}').read() == text, (why, said))
+    # the plan's pages as retire= takes them
     pages = [types.SimpleNamespace(key=k, port=p, twin=t, stokes=k[0]) for k, p, t in (('V', 8766, 8796), ('I', 8768, 8797))]
     gone = [types.SimpleNamespace(key=k, port=p, twin=t, stokes=k[0]) for k, p, t in (('V-multi', 8772, 8793),
                                                                                       ('I-multi', 8773, 8794))]
     plan = types.SimpleNamespace(run_name='Run_P3SX', all_pages=pages, retired=gone)
-    r = retired.registry_pages(plan, gone, {'V-multi': {'J1': [1.0, 2.0]}})
+    r = retired.registry_pages(plan, gone, {'V-multi': PLACED})
     check('the retirement\'s entries: id, successor, both old ports, the run and the sources', [
         (x['id'], x['successor'], x['legacy_ports'], x['was'], x['sources']) for x in r] == [
-            ('p8772', 'p8766', [8772, 8793], 'Run_P3SX', {'J1': [1.0, 2.0]}), ('p8773', 'p8768', [8773, 8794], 'Run_P3SX', {})]
-          and '"multiples chain"' in r[0]['text'], r)
+            ('p8772', 'p8766', [8772, 8793], 'Run_P3SX', PLACED), ('p8773', 'p8768', [8773, 8794], 'Run_P3SX', {})]
+          and r[0]['as_of'] and r[1]['as_of'] is None, r)
+    check('... words that say how many sources are in the chain sample, outside it, and not on the page',
+          r[0]['text'].endswith(f'On {r[0]["as_of"]}, of the 5 sources of the retired page (one per name and band), 2 were in that '
+                                f'sample, 1 were on page p8766 outside it, and 2 were not on the page.')
+          and 'sample.' in r[1]['text'] and ' On ' not in r[1]['text'], [x['text'] for x in r])
+
+
+class Cut(Exception):
+    """The process ends here."""
+
+
+def cut_after(n, order=None):
+    """register.atomic_write that ends the process after its ``n``-th write (0: before the first)."""
+    real, k = register.atomic_write, [0]
+
+    def w(path, obj):
+        if k[0] == n:
+            raise Cut(path)
+        real(path, obj)
+        k[0] += 1
+        if order is not None:
+            order.append(os.path.basename(path))
+    return patched((register, 'atomic_write', w))
+
+
+def test_crash_points():
+    """A registration cut short after any one of its writes, with and without a re-seed before it is repeated."""
+    new = [rev(8766, 'V new'), rev(8768, 'I new')]
+    order = [TP.RETIRED_FILE, 'pinned_pages.json', 'registered_pages.json', 'registry.json']
+    d, got = registry('crash_order'), []
+    with cut_after(99, got):
+        register.write(register.prepare(new, d, retire=GONE))
+    check('the order of the writes: the retired file first, the registry last', got == order, got)
+    want = ids_of(d), {i: (r['entry'], r['successor_entry']) for i, r in register.retired_entries(d).items()}
+    served = {e['id']: e for e in pages_of(registry('crash_served'), 'registry.json')}
+    check('(the entries to keep are those that were served)', want[1] == {
+        'p8772': (served['p8772'], served['p8766']), 'p8773': (served['p8773'], served['p8768'])}, want[1])
+    for n in range(5):
+        for seed in (False, True):
+            d = registry(f'crash_{n}_{int(seed)}')
+            before = open(f'{d}/registry.json').read()
+            when = (f'cut after {["no write", *order][n]}' if n < 4 else 'complete, its record lost') + (
+                ', then a re-seed' if seed else '')
+            try:
+                with cut_after(n):
+                    register.write(register.prepare(new, d, retire=GONE))
+                cut = False
+            except Cut:
+                cut = True
+            kept = register.retired_entries(d)
+            check(f'{when}: until the registry is written the four pages are served as they were; every entry that a file no '
+                  f'longer holds is in the retired file', cut == (n < 4) and (n == 4 or open(f'{d}/registry.json').read()
+                                                                             == before)
+                  and (n == 0 or {i: (r['entry'], r['successor_entry']) for i, r in kept.items()} == want[1]), kept)
+            if seed:
+                reseed(d)
+            res = register.write(register.prepare(new, d, retire=GONE))
+            check('... repeated: the same registry, and the former entries as they were served', ids_of(d) == want[0]
+                  and titles(d) == {'p8766': 'V new', 'p8768': 'I new'} and {
+                      i: (r['entry'], r['successor_entry']) for i, r in register.retired_entries(d).items()} == want[1]
+                  and len(res['entries']) == 2, (ids_of(d), titles(d), register.retired_entries(d)))
+    # the way back, cut short the same way
+    order = ['registered_pages.json', 'registry.json', TP.RETIRED_FILE]
+    for n in range(4):
+        for seed in (False, True):
+            d = registry(f'back_{n}_{int(seed)}')
+            register.write(register.prepare(new, d, retire=GONE))
+            rec = register.retired_entries(d)
+            back = [x for r in rec.values() for x in (r['entry'], r['successor_entry'])]
+            got = []
+            try:
+                with cut_after(n, got):
+                    register.register(back, d)
+            except Cut:
+                pass
+            check(f'the former entries registered again, cut after {["no write", *order][n]}: the retired file keeps them until '
+                  f'the registry holds them', got == order[:n] and (n == 3 or register.retired_entries(d) == rec), got)
+            if seed:
+                reseed(d)
+            register.register(back, d)
+            check('... repeated' + (' after a re-seed' if seed else '') + ': the four pages as they were served, none retired',
+                  titles(d) == {'p8766': 'V', 'p8768': 'I', 'p8772': 'V multiples', 'p8773': 'I multiples'}
+                  and register.retired_entries(d) == {}, (titles(d), register.retired_entries(d)))
 
 
 def test_register_pages():
-    """flow.register_pages hands the plan's retired pages to the ONE registration, and notes them."""
+    """flow.register_pages hands the plan's retired pages to the ONE registration, each with its own main page only."""
+    import contextlib
     seen = {}
-
-    class Stop(Exception):
-        pass
 
     def prepare(entries, d, **kw):
         seen.update(entries=entries, kw=kw)
         raise Refusal('stop here')
-    import contextlib
     pg = types.SimpleNamespace(key='V', port=8766, twin=8796, stokes='V', unit='V')
-    other = types.SimpleNamespace(key='I', port=8768, twin=8797, stokes='I')
-    gone = types.SimpleNamespace(key='V-multi', port=8772, twin=8793, stokes='V')
-    for label, retire in (('retired', [gone]), ('none', [])):
-        plan = types.SimpleNamespace(run_name='Run_P3SX', all_pages=[pg, other], retired=retire, tier='deep', pages=[pg],
+    other = types.SimpleNamespace(key='I', port=8768, twin=8797, stokes='I', unit='I')
+    gone = [types.SimpleNamespace(key='V-multi', port=8772, twin=8793, stokes='V'),
+            types.SimpleNamespace(key='I-multi', port=8773, twin=8794, stokes='I')]
+    for label, retire, on in (('both', gone, (pg, other)), ('V only', gone, (pg,)), ('none', [], (pg, other))):
+        plan = types.SimpleNamespace(run_name='Run_P3SX', all_pages=[pg, other], retired=retire, tier='deep', pages=[pg, other],
                                      family='review',
                                      log_path=f'{TMP}/rp.log', parity=False, U=f'{TMP}/rp')
         with patched((register, 'prepare', prepare), (register, 'listeners', lambda plan: (1, 2)),
                      (register, 'registry_dir', lambda plan: f'{TMP}/rpd'), (register, 'check_server', lambda ports, d: {}),
                      (register, 'registry_lock', lambda d: contextlib.nullcontext())):
-            flow.register_pages(Run('serve', ['test'], f'{TMP}/rec_rp_{label}', CFG, config_sections=None), plan,
-                                lambda u: ([(pg, f'{TMP}/rp', {'id': 'p8766'}, None, [])], {}), 'reg_' + label, inc_log=False,
-                                retired_sources={'V-multi': {'J1': [1.0, 2.0]}})
-        seen[label] = dict(seen.get('kw') or {})
+            flow.register_pages(Run('serve', ['test'], f'{TMP}/rec_rp_{label.replace(" ", "_")}', CFG, config_sections=None),
+                                plan, lambda u: ([(x, f'{TMP}/rp', {'id': f'p{x.port}'}, None, []) for x in on],
+                                                 {x.key: 'refused' for x in (pg, other) if x not in on}), 'reg', inc_log=False,
+                                retired_sources={'V-multi': PLACED})
+        seen[label] = [(x['id'], x['successor'], x['sources']) for x in (seen.get('kw') or {}).get('retire', [])]
         seen['kw'] = None
-    check('the retired pages reach the registration with their sources; a plan without any passes none',
-          [(x['id'], x['successor'], x['sources']) for x in seen['retired'].get('retire', [])]
-          == [('p8772', 'p8766', {'J1': [1.0, 2.0]})] and seen['none'] == {}, seen)
+    check('the retired pages reach the registration with their sources; a plan without any passes none', seen['both']
+          == [('p8772', 'p8766', PLACED), ('p8773', 'p8768', {})] and seen['none'] == [], seen)
+    check('... Stokes I refused: only the retired page whose main page is registered now leaves', seen['V only']
+          == [('p8772', 'p8766', PLACED)], seen['V only'])
 
 
 def test_server():
@@ -579,12 +941,34 @@ def test_server():
     s, b = get('/p/p8772/')
     check('an old link of a retired page: 410 with the page that holds its sources', s == 410 and 'href="/p/p8766/"' in b
           and 'The deep Stokes V multiples page was retired.' in b, (s, b))
+
+    def link(sid, q=''):
+        return f'<a href="/p/p8766/source/{sid.replace("+", "%2B")}{q}">'
     s, b = get('/p/p8772/source/J0001+0001')
-    check('... a source: linked on that page with its position, from which the page lists the nearest sources', s == 410 and
-          'href="/p/p8766/source/J0001%2B0001?ra=10.5&amp;dec=-0.25&amp;was=Run_P3SX"' in b, (s, b))
+    q = '?ra=10.5&amp;dec=-0.25&amp;was=Run_P3SX'
+    check('... a source in the chain sample: said so, linked with its position', s == 410 and '<p>J0001+0001, Red: on 2026-12-24 '
+          'its detections were on page p8766, in the "multiples chain" sample as ' + link('J0001+0001', q) + 'J0001+0001</a>.</p>'
+          in b and 'not on page' not in b and 'nearest' not in b, (s, b))
+    s, b = get('/p/p8772/source/J0007+0007')
+    q = '?ra=12.0&amp;dec=1.5&amp;was=Run_P3SX'
+    check('... one on the page outside the chain sample', s == 410 and 'on page p8766, outside the "multiples chain" sample as '
+          + link('J0007+0007', q) in b and 'in the "multiples chain" sample as' not in b, (s, b))
+    s, b = get('/p/p8772/source/J0003+0004')
+    q = '?ra=11.0&amp;dec=0.5&amp;was=Run_P3SX'
+    check('... one under other names, and in a band where it is not on the page: each said, and the page\'s sources nearest to '
+          'its position offered', s == 410 and 'J0003+0004, 23MHz: on 2026-12-24 its detections were on page p8766, in the '
+          '"multiples chain" sample as ' + link('J0003+0003', q) + 'J0003+0003</a>; outside the "multiples chain" sample as '
+          + link('J0003+0005', q) in b and 'J0003+0004, 27MHz: on 2026-12-24 its detections were not on page p8766.' in b
+          and link('J0003+0004', q) + 'The sources of page p8766 nearest to the position of J0003+0004</a>' in b, (s, b))
+    s, b = get('/p/p8772/source/J0008+0008')
+    check('... one that is not on the page and has no position: no link that claims it', s == 410
+          and 'its detections were not on page p8766.' in b and 'source/J0008' not in b, (s, b))
     s, b = get('/p/p8772/source/%3Cscript%3E')
-    check('... an unknown name: linked without a position, escaped', s == 410 and '<script>' not in b
-          and 'href="/p/p8766/source/%3Cscript%3E"' in b, b)
+    check('... an unknown name: linked without a position, escaped, and said to be unknown', s == 410 and '<script>' not in b
+          and 'href="/p/p8766/source/%3Cscript%3E"' in b and 'held no source of this name when it was retired' in b, b)
+    s, b = get('/p/p8773/source/J0001+0001')
+    check('... a retired page recorded without its sources claims nothing about them', s == 410 and 'held no source' not in b
+          and '/p/p8768/source/J0001%2B0001"' in b, b)
     s, b = get('/p/p8772/source/J0001+0001', method='POST')
     check('a label posted to a retired page is recorded nowhere, and says so', s == 410 and 'Nothing was recorded' in b, (s, b))
     s, b = get('/p/p8772/', inspect=True)
@@ -618,7 +1002,206 @@ def test_server():
           and st1.entry('p8772') is not None, st1.port_map())
 
 
-TESTS = (test_plan, test_chain, test_version, test_gate, test_registry, test_register_pages, test_server)
+# ------------------------------------------------------------------------------------------------------------------------
+# 7. one deep publish end to end, and the way back
+# ------------------------------------------------------------------------------------------------------------------------
+
+
+def test_publish():
+    """lib/serve/deep.run on a versioned run that serves the fork: convert, a refused publish, the publish, the way back, the
+    next publish. Real: the views stage's own code, the gate, the seal, the switch, the registration. Stand-ins: the launcher's
+    queue builder, the page index, the test stage, the App probe, the two-port server and the hub."""
+    from exopipe.phase3.lib.serve import exclusion_gate, scripts, servers
+    T = f'{TMP}/publish'
+    label, U = 'P3SX', f'{T}/deep/Run_P3SX'
+    make_run(U)
+    main_view(U)
+    # the served chains and views are the fork's (make_run); the main page's queue names the main sources
+    raw = {st: open(f'{U}/judgements/queue_p3s3_{st}_multi.txt').read() for st in ('V', 'I')}
+    d, calls, hits = f'{T}/registry', [], {}
+
+    def argv(st, multi=False):
+        x = f'_{"multi" if multi else ""}'.rstrip('_')
+        cat = f'views/source_catalogs_{st}_multi' if multi else f'source_catalogs_{st}'
+        return ['--run', U, '--queue', f'{U}/judgements/queue_p3s3_{st}{x}.txt', '--catalog-dir', f'{U}/{cat}'] + (
+            [] if multi else ['--mchain-queue', f'{U}/judgements/queue_p3s3_{st}_multi.txt', '--mchain-catalog-dir',
+                              f'{U}/views/source_catalogs_{st}_multi'])
+    former = [rev(8766, 'V', argv=argv('V'), inspection_legacy_port=8796), rev(8768, 'I', argv=argv('I'), inspection_legacy_port=8797),
+              rev(8772, 'V multiples', argv=argv('V', True), inspection_legacy_port=8793),
+              rev(8773, 'I multiples', argv=argv('I', True), inspection_legacy_port=8794)]
+    write(f'{d}/registry.json', json.dumps({'pages': former}))
+    write(f'{d}/registered_pages.json', json.dumps({'pages': former}))
+    write(f'{d}/pinned_pages.json', json.dumps({'pages': [dict(e, title='pinned') for e in former]}))
+    write(f'{d}/greenlit_pages.json', json.dumps({'pages': {}}))
+
+    def builder(name, args, **kw):
+        assert name == 'stokes_queue', name
+        stokes_queue(args[0], args[1])
+        return types.SimpleNamespace(ok=True, reason=None, tail='')
+
+    def index(u, R, publisher=False):
+        write(f'{R}/page_index/manifest.json', '{}')
+
+    def test_stage(run, p, state, name, root=None, probe=True):
+        state['expected'].update({pg.key: {'n': 1, 'kind': 'x'} for pg in p.pages if pg.key not in state['refused']})
+
+    def scan(pg, root, **kw):
+        n = hits.get(pg.key, 0)
+        return types.SimpleNamespace(hits=[1] * n, summary=lambda: f'{n} served rows of an excluded cell')
+
+    def wait(port, entry, t, d=None, log=None):
+        return {'entry': 'x', 'build_s': 0.1, 'waited_s': 0.1, 'states': ['built']}
+    config = [(CFG.paths, 'PRODUCTION_ROOTS', (f'{T}/prod',)), (CFG.paths, CFG.serve.RUN_ROOT_KEY['deep'], f'{T}/deep')]
+    stubs = config + [
+        (scripts, 'ops_root', lambda: '/x/ops'), (scripts, 'interpreter', lambda key='default': sys.executable),
+        (scripts, 'run', builder), (views, 'deep_merge_current', lambda U: (True, 'current')),
+        (flow, 'build_page_index', index), (flow, 'test_stage', test_stage),
+        (flow, '_index_current', lambda R: '' if os.path.isfile(f'{R}/page_index/manifest.json') else 'no index'),
+        (flow, 'hub_stage', lambda run, p, s, remove=(): calls.append(('hub', tuple(remove)))),
+        (flow, 'verify_stage', lambda run, p: calls.append(('verify',))),
+        (register, 'registry_dir', lambda plan: d), (register, 'listeners', lambda plan: (1, 2)),
+        (register, 'check_server', lambda ports, d: {}), (register, 'built_inspection', lambda st: []),
+        (register, 'wait_built', wait), (servers, 'app_probe', lambda plan, pg, U, unit=None: {'n': 1, 'kind': 'x'}),
+        (exclusion_gate, 'scan_server_page', scan)]
+    args = ns()
+
+    def make():
+        p = planmod.make(ns(), f'{T}/prod')
+        p.out = f'{T}/out'                      # the records of this test's serves
+        return p
+    default = [s for s in deep.STAGES if s not in deep.DEFAULT_OFF]
+
+    def serve(stages, approvals=(), plan=None):
+        """(run, printed, refusal) of one serve invocation."""
+        run, buf = Run('serve', ['test'], f'{T}/out', CFG, config_sections=None), io.StringIO()
+        with patched((CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', tuple(approvals)),
+                     (CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS_FILES', ())), redirect_stdout(buf):
+            why = refusal(deep.run, args, run, plan or make(), stages)
+        return run, buf.getvalue(), why
+
+    def units(run):
+        return {u.name: (u.status, u.reason) for u in run.units}
+
+    def described():
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            deep.describe(make(), ['restore-pages'], args)
+        return [l for l in buf.getvalue().split('\n') if 'restore-pages' in l or 'WOULD REFUSE: ' in l]
+    with patched(*stubs):
+        check('(the plan of this test is a production publish of its own scratch run)', make().U == U and not make().parity)
+        run, _, why = serve(['convert'])
+        v1 = versions.served(U)
+        check('(converted: the served version holds the fork)', why == '' and v1 is not None and retired.fork_files(v1.run),
+              (why, units(run)))
+        why = refusal(deep.restore_stage, Run('serve', ['test'], f'{T}/out', CFG, config_sections=None), make())
+        check('restore-pages before any retirement refuses: nothing recorded', 'records no retired page of the deep tier' in why, why)
+        reg0 = open(f'{d}/registry.json').read()
+        run, _, why = serve(default)
+        got = units(run)['deep_Run_P3SX_switch']
+        check('a publish without approvals refuses at the switch, naming the losses: the served version and the registry stay',
+              got[0] == 'refused' and 'I_multi/Green:J0060+0060' in got[1] and 'row VF_2 (' in got[1]
+              and versions.served(U).vid == v1.vid and open(f'{d}/registry.json').read() == reg0 and calls == [], got)
+        need = [(label, k, 'R-TEST') for k in ('I_multi/Green:J0060+0060', 'I_multi/Green:J0070+0070', 'VF_1', 'VF_2', 'VF_4')]
+        run, said, why = serve(default, need)
+        v2, st = versions.served(U), units(run)
+        check('the publish passes with an approval of each: a new version without a product of the fork', why == ''
+              and v2.vid != v1.vid and retired.leftovers(v2.run)[0] and st['deep_Run_P3SX_register'][0] == 'done', (why, st))
+        check('... the retired pages left the registry in its registration, the main pages without a second catalog',
+              sorted(titles(d)) == ['p8766', 'p8768'] and not any('--mchain-catalog-dir' in e['argv']
+                                                                  for e in pages_of(d, 'registry.json')), titles(d))
+        check('... and the hub rows of their tier leave', calls == [('hub', ('1-hour-multiples',)), ('verify',)], calls)
+        rec = register.retired_entries(d)
+        check('... their old links know where each source is now, from the version that was served', {
+            i: {s: x['bands'] for s, x in r['sources'].items()} for i, r in rec.items()} == {
+                'p8772': {'J0001+0001': {'Red': at(chain=['J0001+0001'])}, 'J0003+0004': {'23MHz': at(chain=['J0003+0003'])}},
+                'p8773': {'J0005+0005': {'27MHz': at(page=['J0005+0005'])}, 'J0050+0050': {'Green': at()},
+                          'J0060+0060': {'Green': at()}}} and rec['p8772']['sources']['J0001+0001']['ra'] == 10.5, rec)
+        check('... with the entries they were served by, theirs and the main pages\'', [
+            r[k] for _, r in sorted(rec.items()) for k in ('entry', 'successor_entry')]
+            == [former[2], former[0], former[3], former[1]], rec)
+        steps = (f'exopipe3 serve --tier deep --run {label} --switch-to {v1.vid}',
+                 f'exopipe3 serve --tier deep --run {label} --stages restore-pages')
+        check('the publish prints both steps of the way back', [l for l in said.split('\n') if 'the way back to version' in l
+                                                               and all(x in l for x in steps)]
+              and any(all(x in n for x in steps) for u in run.units for n in u.notes), said)
+        # ---- the way back
+        run, _, why = serve(['restore-pages'])
+        check('restore-pages while U names the new version refuses, naming what is missing and the first step', why
+              and f'the former entry of p8772 reads {U}/views/source_catalogs_V_multi, which the run does not hold' in why
+              and '--switch-to <version id>' in why and sorted(titles(d)) == ['p8766', 'p8768'], why)
+        with pointed_at(U, v1):
+            check('the dry form names what it would register', described() and 'the former entries of' in described()[0]
+                  and all(f'p{i}' in described()[0] for i in (8766, 8768, 8772, 8773)), described())
+            _, _, why = serve(['restore-pages', 'verify'])
+            check('restore-pages named with another stage refuses', 'restore-pages runs alone (named with verify)' in why, why)
+            p = make()
+            p.parity = True
+            check('a parity serve has nothing to restore', 'a parity serve retires no page' in refusal(
+                deep.restore_stage, Run('serve', ['test'], f'{T}/out', CFG, config_sections=None), p))
+            from exopipe.phase3.lib.serve import coalesce
+            slot = types.SimpleNamespace(builder=lambda: {'pid': 7, 'host': 'h', 'utc': 't'})
+            with patched((coalesce, 'slot_for', lambda U: slot)):
+                _, _, why = serve(['restore-pages'])
+            check('restore-pages while a publish runs refuses', f'a publish of {U} runs (pid 7 on h, since t)' in why, why)
+            hits['V-multi'] = 3                     # a cell excluded since that version was served
+            run, _, why = serve(['restore-pages'])
+            got = units(run)['deep_Run_P3SX_restore_pages']
+            check('a former page that shows an excluded cell refuses the way back of all four (nothing registered)',
+                  got[0] == 'refused' and 'G17 serve-time exclusion gate, page V-multi: 3 served rows' in got[1]
+                  and sorted(titles(d)) == ['p8766', 'p8768'], got)
+            hits.clear()
+            t = open(f'{d}/{TP.RETIRED_FILE}').read()
+            for what, edit, want in (
+                    ('a former entry of another run', lambda r: r['p8772']['entry']['argv'].__setitem__(1, '/x/Run_OTHER'),
+                     'the former entry of p8772 serves /x/Run_OTHER'),
+                    ('a record without the main page\'s entry', lambda r: r['p8773'].pop('successor_entry'),
+                     'the record of p8773 keeps no former entry of p8768')):
+                x = json.loads(t)
+                edit(x['pages'])
+                write(f'{d}/{TP.RETIRED_FILE}', json.dumps(x))
+                _, _, why = serve(['restore-pages'])
+                check(f'... {what} refuses', want in why, why)
+            write(f'{d}/{TP.RETIRED_FILE}', t)
+            run, _, why = serve(['restore-pages'])
+            now = {e['id']: e for e in pages_of(d, 'registry.json')}
+            check('restore-pages registers the four former entries in one change, and none is retired any more', why == ''
+                  and {i: (e['title'], e['argv']) for i, e in now.items()} == {e['id']: (e['title'], e['argv']) for e in former}
+                  and register.retired_entries(d) == {}, (why, units(run), now))
+            check('... the chains the pages read are the served version\'s own', {
+                st: open(f'{U}/judgements/queue_p3s3_{st}_multi.txt').read() for st in ('V', 'I')} == raw)
+            check('... after it the hub keeps the rows of those pages', deep._hub_remove(make()) == ())
+        # ---- the next publish retires them again
+        calls.clear()
+        run, _, why = serve(default)
+        rec = register.retired_entries(d)
+        check('the next publish retires the pages again, with the same former entries, without an approval of what left before',
+              why == '' and sorted(titles(d)) == ['p8766', 'p8768'] and calls[0] == ('hub', ('1-hour-multiples',)) and [
+                  r['entry']['argv'] for _, r in sorted(rec.items())] == [former[2]['argv'], former[3]['argv']]
+              and all(r['sources'] for r in rec.values()), (why, units(run), rec))
+
+
+class pointed_at:
+    """U names the version ``v`` for a block: what `--switch-to` does (its own command and tests are not this change's)."""
+
+    def __init__(self, U, v):
+        self.U, self.v = U, v
+
+    def point(self, target):
+        tmp = self.U + '.tmp_link'
+        os.symlink(target, tmp)
+        os.replace(tmp, self.U)
+
+    def __enter__(self):
+        self.was = os.readlink(self.U)
+        self.point(self.was.replace(versions.served(self.U).vid, self.v.vid))
+        assert versions.served(self.U).vid == self.v.vid
+
+    def __exit__(self, *a):
+        self.point(self.was)
+
+
+TESTS = (test_plan, test_chain, test_version, test_gate, test_later_publish, test_registry, test_crash_points,
+         test_register_pages, test_server, test_publish)
 
 
 def main():

@@ -289,26 +289,55 @@ def fork_equal(path, **ctx):
 
 @content_test('served_queue')
 def chain_equal(path, **ctx):
-    """A main deep page's multiples chain names exactly the ids of the page's queue whose (J-name, band) carries the one
-    multiples rule's flag in the page's own catalog, and every flagged (J-name, band) is among them (retired.chain_queue,
-    read again from the files served)."""
+    """A main deep page's multiples chain names exactly the ids of the page's queue, in its order, whose (J-name, band) is a
+    multiple in the grouping's own table grouping_<S>/detections.csv (lib/catalog/grouping_stage), and every multiple of the
+    table is among them. The table, not the catalog the chain was written from (retired.chain_queue): a flag lost between the
+    two fails here. Under the one multiples rule a deep queue_p3s3_<S>_multi.txt of a run without the fork is such a chain,
+    and fails without its header line; a table that is missing or empty, or a flag that cannot be read, fails too."""
+    from exopipe.phase3.core.record import Refusal
+    from exopipe.phase3.lib.catalog import grouping_stage
+    from exopipe.phase3.lib.serve import common, retired
     U, kind, S_, K = _queue_kind(path)
     lines = _parse(path)
     if not _is_chain(lines):
+        if kind == 'multi' and retired.applies() and (ctx.get('tier') or _run_tier(U)) == 'deep' and not _is_deep_fork_run(U, S_):
+            return False, None, (f'the multiples chain of the deep Stokes {S_} page without its header line '
+                                 f'{_S().QUEUE_HEADERS["deep_chain"]!r}: not written by the one multiples rule')
         return True, None, 'n/a: not the multiples chain of a main deep page'
-    from exopipe.phase3.lib.serve import common
-    flagged = set()
-    for sp in sorted(glob.glob(f'{U}/source_catalogs_{S_}/*_sources_survivors.csv')):
-        flagged |= {(r['source_id'], r['band']) for r in _rows(sp) if r['multiple'] in ('1', '1.0', 'True', 'true')}
+    table, flag, mixed = f'{U}/grouping_{S_}/{grouping_stage.DETECTIONS}', {}, set()
+    rel = os.path.relpath(table, U)
+    if not os.path.isfile(table):
+        return False, None, f'no grouping table {rel}: the chain cannot be checked'
+    try:
+        for r in _rows(table):
+            if not (r.get('identity_name') and r.get('band')):
+                return False, None, f'{rel} has a row without an identity_name or a band: the chain cannot be checked'
+            k, m = (r['identity_name'], r['band']), retired.is_multiple(r, rel)
+            if flag.setdefault(k, m) != m:
+                mixed.add(k)
+    except Refusal as e:
+        return False, None, str(e)
+    if not flag:
+        return False, None, f'{rel} is empty: the chain cannot be checked'
+    if mixed:
+        return False, None, f'{rel} calls {len(mixed)} sources both multiple and not, e.g. {sorted(mixed)[:3]}'
+
+    def key(i):
+        p = i.split()[0].rsplit('_', 3)
+        return (p[0], p[-1])
     page = common.queue_ids(f'{U}/judgements/queue_p3s3_{S_}.txt')
-    want = {i for i in page if tuple(i.rsplit('_', 3)[k] for k in (0, 3)) in flagged}
-    got = {l for k, l in lines if k == 'id'}
-    short = flagged - {tuple(i.rsplit('_', 3)[k] for k in (0, 3)) for i in got}
-    ok = got == want and not short
-    return ok, len(got), (f'{len(got)} ids = the {len(flagged)} multiples of source_catalogs_{S_}' if ok else
-                          f'chain {len(got)} ids, multiples on the page {len(want)}; only in the chain {len(got - want)}, '
-                          f'missing {len(want - got)}; multiples without an id {len(short)}, e.g. '
-                          f'{sorted(got ^ want)[:3] or sorted(short)[:3]}')
+    out = [i for i in page if key(i) not in flag]
+    if out:
+        return False, len(page), f'{len(out)} ids of the page\'s queue are not in {rel}, e.g. {out[:3]}'
+    got, want = [l for k, l in lines if k == 'id'], [i for i in page if flag[key(i)]]
+    short = {k for k, m in flag.items() if m} - {key(i) for i in want}
+    if got == want and not short:
+        return True, len(got), f'{len(got)} ids = the multiples of {rel}, in queue order'
+    g, w = set(got), set(want)
+    return False, len(got), (f'chain {len(got)} ids, multiples on the page by {rel} {len(want)}: only in the chain {len(g - w)}, '
+                             f'missing {len(w - g)}' + (', the same ids in another order or twice' if g == w and got != want else '')
+                             + f'; multiples of the table that the page\'s queue does not name {len(short)}, e.g. '
+                             f'{sorted(g ^ w)[:3] or sorted(short)[:3]}')
 
 
 # =====================================================================================================================

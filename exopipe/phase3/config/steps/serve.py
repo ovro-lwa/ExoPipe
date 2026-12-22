@@ -192,12 +192,14 @@ class serve(_Section):
     # above: "there is no need for a "multiples" page on the hub". Under catalog_grouping.MULTIPLES_RULE 'one-rule' a deep
     # serve that is not a parity serve publishes neither: their registry entries leave at the registration
     # (register.prepare), an old link gets a page naming the successor (two_port.retired_reply), and the main page's chain is
-    # judgements/queue_p3s3_<S>_multi.txt written from the one rule's flag (its mchain_catalog is dropped: every multiple is
-    # in the main catalog). Their PAGES entries stay for a parity serve, for --restart / --stop and for their ports
+    # judgements/queue_p3s3_<S>_multi.txt written from the one rule's flag (its mchain_catalog is dropped: the chain names
+    # sources of the main catalog only). Their PAGES entries stay for a parity serve, for --restart / --stop, for their ports
+    # and for the way back (deep.restore_stage)
     DEEP_RETIRED_PAGES = {'V-multi': 'V', 'I-multi': 'I'}
-    # a retired page's source that is not on the main page leaves without a ruling of its own only when every member is below
-    # this |S/N| (sigma); any other refuses at the served-removals gate until an approval names it. Gregg, the same row:
-    # "Which ever approach is taken (e.g. dropping <7-sigma is fine), let's be consistent"
+    # what leaves with a retired page leaves without an approval of its own only below this |S/N| (sigma): a source not on the
+    # main page when every detection of it is below, and a detection that a source which stays there no longer holds. A
+    # source or a detection at or above it, or without an S/N, refuses at the served-removals gate until an approval names it
+    # (retired.split). Gregg, the same row: "Which ever approach is taken (e.g. dropping <7-sigma is fine), let's be consistent"
     DEEP_RETIRED_SNR_FLOOR = 7.0
     # the grouping design B preview pages p9300 / p9301 (PAGES family pinned): their page code and title, as registered
     GROUPB_PREVIEW_CODE = '/lustre/gh/main/phase3/refactor_analysis/grouping_20261026/preview/page_code/classify_transients.py'

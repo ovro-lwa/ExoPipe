@@ -28,9 +28,11 @@ build, copy, carry, register, hub, verify ...). Pages (config serve.PAGES; famil
 Stages (--stages/--from/--until; default all, in order):
   deep      views, test, carry (only with --carry-from), start, hub, verify; convert (only when named, once: the run becomes
             a versioned run - a pointer to sealed versions, its legacy directory the work directory every writer step writes;
-            lib/serve/deep.py) and retire (only when named: the retention of its versions). On a versioned run views, test
-            and start run together: a snapshot of the work directory, the views and tests on it, the seal, one switch of
-            the pointer, then the registration
+            lib/serve/deep.py), retire (only when named: the retention of its versions) and restore-pages (only when named,
+            alone: the retired multiples pages and their main pages registered with their former entries again, after the
+            pointer was switched back to the version they were served from; the publish prints both commands). On a
+            versioned run views, test and start run together: a snapshot of the work directory, the views and tests on it,
+            the seal, one switch of the pointer, then the registration
   sublst    build, views, test, carry, swap, start (carry+swap+start only together), hub, verify; retire (only when named:
             the retention of Run_SLSTB's versions - a dry run, or with --retire-plan the planned deletions, or with
             --retire-apply the dry run and then its plan applied: the per-hour driver's daily job, driver.PERIODIC)

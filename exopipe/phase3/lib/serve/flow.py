@@ -352,8 +352,8 @@ def register_pages(run, plan, prepare, unit_name, stage='start', inc_log=True, p
     install.failed(u, exc) puts every staged run back and returns {page key: reason} of the pages installed and not
     registered: they and this unit end InstalledNotRegistered (status error, never refused); install.registered(u, keys) after
     the write; install.pending(page) names a page an earlier serve installed and did not register (when nothing was prepared).
-    ``retired_sources`` {page key: {source id: [RA deg, Dec deg]}}: the sources of the pages the plan retires (Plan.retired),
-    for their old links (retired.registry_pages)."""
+    ``retired_sources`` (retired.placements): where each source of the pages the plan retires (Plan.retired) is now, for their
+    old links. A page is retired only in a registration that registers its main page (retired.retiring)."""
     from exopipe.phase3.lib.serve import register
     if holds not in ('lift', 'refuse'):
         raise ValueError(f'register_pages holds={holds!r}: lift or refuse')
@@ -372,11 +372,11 @@ def register_pages(run, plan, prepare, unit_name, stage='start', inc_log=True, p
                     for r in dict.fromkeys(it[1] for it in items):
                         build_page_index(u, r, publisher=True)
                 with register.registry_lock(d):             # from the registry's read to its write: no other writer between
-                    entries = [it[2] for it in items]
-                    # the pages this serve retires (deep: lib/serve/retired.py) leave the registry in the same change
-                    gone = getattr(plan, 'retired', None) or []
-                    gone = retired.registry_pages(plan, gone, retired_sources) if gone else []
-                    prep = register.prepare(entries, d, **({'retire': gone} if gone else {}))
+                    def prepared(items):
+                        # the pages this serve retires (deep: lib/serve/retired.py) leave the registry in the same change
+                        gone = retired.retiring(plan, [it[0].key for it in items], retired_sources)
+                        return register.prepare([it[2] for it in items], d, **({'retire': gone} if gone else {}))
+                    entries, prep = [it[2] for it in items], prepared(items)
                     st = register.check_server(ports, d)    # again, right before the write: and what it has built now
                     got['inspection'] = register.built_inspection(st)
                     if holds == 'refuse':
@@ -392,7 +392,7 @@ def register_pages(run, plan, prepare, unit_name, stage='start', inc_log=True, p
                         if not items:
                             raise recmod.NoInput('no page left to register after the install - nothing registered')
                         if [it[2] for it in items] != entries:
-                            prep = register.prepare([it[2] for it in items], d, **({'retire': gone} if gone else {}))
+                            prep = prepared(items)
                     holds_ = []
                     for r in dict.fromkeys(it[1] for it in items):
                         lifted = register.lift_hold(r) if holds == 'lift' else None
@@ -416,8 +416,8 @@ def register_pages(run, plan, prepare, unit_name, stage='start', inc_log=True, p
             u.note(f'ONE registration of {len(items)} page(s) in {res["registry"]}: '
                    f'{", ".join(e["id"] for e in res["entries"])} (registry state {res["previous_state"]} -> {res["state"]})')
             if res.get('retired'):
-                u.note(f'retired in the same change: {", ".join(e["id"] for e in res["retired"])} (their entries in the '
-                       f'registration record: register.register puts them back)')
+                u.note(f'retired in the same change: {", ".join(e["id"] for e in res["retired"])} (their former entries: this '
+                       f'registration\'s record and {register.retired_file(d)})')
     except InstalledNotRegistered:
         pass                                            # recorded: the unit ended error with it
     why = None if u.status == 'done' else f'not registered: {u.name} ended {u.status} ({(u.reason or "")[:300]})'

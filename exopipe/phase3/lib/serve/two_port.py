@@ -1707,8 +1707,8 @@ class Store:
                 print(f'two-port: rebuild of {key[0]}{":inspection" if key[1] else ""} failed: {exc}', flush=True)
 
     def retired_pages(self):
-        """{page id: {'successor', 'legacy_ports', 'since', 'text', 'was', 'sources'}} of RETIRED_FILE beside the registry
-        (lib/serve/register.retired_file), read again only when the file changed. {} without the file; one that cannot be read
+        """{page id: _retired_record} of RETIRED_FILE beside the registry (lib/serve/register.retired_file), read again only
+        when the file changed. {} without the file; one that cannot be read
         or is not in that form keeps what was read before (a line on stderr): a link to a retired page never fails another
         request."""
         path = os.path.join(os.path.dirname(os.path.abspath(self.registry_path)), RETIRED_FILE)
@@ -1722,8 +1722,7 @@ class Store:
         try:
             with open(path) as f:
                 got = json.load(f)['pages']
-            pages = {str(k): dict(v, successor=str(v['successor']), legacy_ports=[int(p) for p in v.get('legacy_ports') or ()],
-                                  sources=dict(v.get('sources') or {})) for k, v in got.items()}
+            pages = {str(k): _retired_record(v) for k, v in got.items()}
         except Exception as exc:                               # noqa: BLE001 - what was read before serves on
             print(f'two-port: {path} not taken ({type(exc).__name__}: {str(exc)[:300]})', file=sys.stderr, flush=True)
         self._retired = (st, pages)
@@ -2158,10 +2157,45 @@ def index_stale_reply(pid, why, command, post=False):
     return _html_reply(503, f'{pid}: page index stale', text)
 
 
+def _retired_record(v):
+    """A record of the retired pages file in the form retired_reply reads: 'sources' {source id: {'pos': (RA deg, Dec deg) or
+    None, 'bands': {band: {'chain': [names on the successor in its multiples chain sample], 'page': [names outside it]}}}}
+    (lib/serve/retired.placements). Raises for a record not in that form."""
+    src = {}
+    for sid, x in (v.get('sources') or {}).items():
+        src[str(sid)] = {'pos': (float(x['ra']), float(x['dec'])) if 'ra' in x else None,
+                         'bands': {str(b): {k: [str(n) for n in on[k]] for k in ('chain', 'page')} for b, on in x['bands'].items()}}
+    return dict(v, successor=str(v['successor']), legacy_ports=[int(p) for p in v.get('legacy_ports') or ()], sources=src)
+
+
+def _retired_source_lines(r, sid, page, path):
+    """[HTML line] of retired_reply for the source ``sid`` of the retired page's record ``r``: per band, where the page ``page``
+    (its links under ``path``) showed it when the record was made - in the multiples chain sample, outside it, or not. Each
+    link carries the source's position: a page that does not hold the name lists its sources nearest to that position
+    (classify_transients.page_moved_source)."""
+    esc, s = html.escape, r['sources'].get(sid)
+    q = '?' + urllib.parse.urlencode({'ra': s['pos'][0], 'dec': s['pos'][1], 'was': r.get('was') or ''}) if s and s['pos'] else ''
+
+    def link(name, text):
+        return f'<a href="{path}/source/{urllib.parse.quote(name)}{esc(q)}">{esc(text)}</a>'
+    if s is None:
+        return [('The retired page held no source of this name when it was retired. ' if r['sources'] else '')
+                + link(sid, f'{sid} on page {page}')]
+    out, day = [], esc(str(r.get('as_of') or r.get('since') or '?'))
+    for band, on in sorted(s['bands'].items()):
+        where = [f'{what} as ' + ', '.join(link(n, n) for n in on[k])
+                 for k, what in (('chain', 'in the "multiples chain" sample'), ('page', 'outside the "multiples chain" sample'))
+                 if on[k]]
+        out.append(f'{esc(sid)}, {esc(band)}: on {day} its detections were ' + (f'on page {esc(page)}, {"; ".join(where)}.' if where
+                   else f'not on page {esc(page)}.'))
+    if q and not all(on['chain'] or on['page'] for on in s['bands'].values()):
+        out.append(link(sid, f'The sources of page {page} nearest to the position of {sid}'))
+    return out
+
+
 def retired_reply(store, inspect, method, pid, rest):
     """The answer to a link of a page a serve retired (Store.retired_pages): 410 with a page that names its successor, and, for
-    /source/<id>, links the source on it - with the position the retired page gave it, from which a page that holds the source
-    under another name lists its nearest sources (classify_transients.page_moved_source). None for a page that is not retired
+    /source/<id>, says where the source is on it (_retired_source_lines). None for a page that is not retired
     or whose successor this listener does not serve (then: unknown page). A POST records nothing."""
     r = store.retired_pages().get(pid)
     e = store.entry(r['successor']) if r else None
@@ -2173,12 +2207,7 @@ def retired_reply(store, inspect, method, pid, rest):
         lines.append('Nothing was recorded; judge the source on the page below.')
     m = re.match(r'^/source/([^/]+)$', rest)
     if m:
-        sid = urllib.parse.unquote(m.group(1))
-        q = ''
-        pos = r['sources'].get(sid)
-        if isinstance(pos, (list, tuple)) and len(pos) == 2:
-            q = '?' + urllib.parse.urlencode({'ra': pos[0], 'dec': pos[1], 'was': r.get('was') or ''})
-        lines.append(f'<a href="{succ}/source/{urllib.parse.quote(sid)}{esc(q)}">{esc(sid)} on page {esc(e["id"])}</a>')
+        lines += _retired_source_lines(r, urllib.parse.unquote(m.group(1)), e['id'], succ)
     lines.append(f'<a href="{succ}/">Page {esc(e["id"])}: {esc(str(e.get("title") or ""))}</a>')
     title = f'{pid}: retired'
     body = (f'<!doctype html><html><head><meta charset="utf-8"><title>{esc(title)}</title></head><body><h1>{esc(title)}</h1>'
