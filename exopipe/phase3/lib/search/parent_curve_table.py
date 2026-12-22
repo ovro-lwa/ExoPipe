@@ -142,14 +142,25 @@ def _metric_fns(metric, phase_centre):
     raise RuntimeError(f'[table] unknown table metric {metric!r} - REFUSING')
 
 
+def _bands(el, n):
+    """The elevation band ('el25-35', ...) of each of n candidates by the elevation el (deg), 'all' outside every band."""
+    el = np.atleast_1d(np.asarray(el, float))
+    lab = np.array(['all'] * n, dtype=object)
+    for lo, hi in ELEV_BANDS:
+        lab[(el >= lo) & (el < hi)] = 'el%g-%g' % (lo, hi)
+    return lab
+
+
 def removals(stokes, band, parents_radec_flux, frame_rms_jy, beam_deg, ra, dec, elev=None, _tab=None, phase_centre=None,
-             _metric=None):
+             _metric=None, band_elev=None):
     """(removed: bool array, note: list[str]) for candidate positions ra/dec (deg).
     parents_radec_flux: array (N,3) of RA, Dec, peak flux (Jy) of the cell's I master catalog.
     ELEVATION BANDS (Gregg 2026-09-27, sub-LST: 25-35, 35-50, >50 deg): with P3_TABLE_ELEV=1 and elev (deg, one per
     candidate) given, each candidate uses the table <prefix>_<Stokes>_<band>_el<lo>-<hi> of its elevation band when
     that table was installed, else the all-elevation table (the install step leaves out an elevation table that
     measured no bin above the 20-candidate excess guard - the fallback Gregg approved).  Default: unchanged.
+    band_elev (deg, one per candidate): the elevation that chooses the band when it is not elev (removal_rules.
+    deep_table_key); elev stays the candidate's own for the pulsar test below.  None: elev.
     DISTANCE METRIC (2026-09-30): each table carries the metric it was derived in (table_metric); an 'image-pixel' table
     measures separations in direction cosines about phase_centre (the caller's image phase centre, REFUSED when absent);
     'sky' tables are unchanged.  The pulsar and cross-match exemptions stay in sky angle (they compare catalogue
@@ -164,9 +175,7 @@ def removals(stokes, band, parents_radec_flux, frame_rms_jy, beam_deg, ra, dec, 
         cut = np.zeros(len(ra), bool); note = [''] * len(ra)
         pre = os.environ.get('P3_TABLE_PREFIX') or os.environ.get('P3_CADENCE', 'deep')
         base = table_for(stokes, band); base_metric = table_metric(f'{pre}_{stokes}_{band}')
-        lab = np.array(['all'] * len(ra), dtype=object)
-        for lo, hi in ELEV_BANDS:
-            lab[(elev >= lo) & (elev < hi)] = 'el%g-%g' % (lo, hi)
+        lab = _bands(elev if band_elev is None else band_elev, len(ra))
         for L in sorted(set(lab)):
             idx = np.where(lab == L)[0]
             rec = tables().get(f'{pre}_{stokes}_{band}_{L}') if L != 'all' else None
@@ -266,12 +275,13 @@ def removals(stokes, band, parents_radec_flux, frame_rms_jy, beam_deg, ra, dec, 
 K_PSR = 3.034          # the association operating point (99th percentile of the Rayleigh distribution)
 
 
-def table_inputs(stokes, band, parents_radec_flux, frame_rms_jy, beam_deg, ra, dec, elev=None, phase_centre=None):
+def table_inputs(stokes, band, parents_radec_flux, frame_rms_jy, beam_deg, ra, dec, elev=None, phase_centre=None,
+                 band_elev=None):
     """What the table measured at each candidate, for the gate ledger (2026-10-17; Gregg: "I may ask for the parameters of the
     bright source table to be applied as a tunable filter"; "It would obviously be most expedient if all the information to
     do any additional removal/filtering was fully available to you *without* any redo of the search!"). One dict per
     candidate, the table chosen exactly as removals chooses it (the candidate's elevation-band table when installed, else the
-    all-elevation one; the same metric, flux bins and deep-V faint-parent drop):
+    all-elevation one, by band_elev when given; the same metric, flux bins and deep-V faint-parent drop):
       table_key          the table applied;
       table_margin       min over the table's flux bins of (separation to that bin's nearest parent) / (the bin's radius), in
                          the table's own metric. removals cuts exactly when it is < 1, before the cross-match and pulsar
@@ -289,10 +299,7 @@ def table_inputs(stokes, band, parents_radec_flux, frame_rms_jy, beam_deg, ra, d
     base_key = f'{pre}_{stokes}_{band}'
     groups = [(np.arange(n), base_key, None)]                  # (candidate indices, key, installed band-table record or None)
     if elev is not None and os.environ.get('P3_TABLE_ELEV', '1') == '1':
-        el = np.atleast_1d(np.asarray(elev, float))
-        lab = np.array(['all'] * n, dtype=object)
-        for lo, hi in ELEV_BANDS:
-            lab[(el >= lo) & (el < hi)] = 'el%g-%g' % (lo, hi)
+        lab = _bands(elev if band_elev is None else band_elev, n)
         groups = []
         for L in sorted(set(lab)):
             rec = tables().get(f'{base_key}_{L}') if L != 'all' else None

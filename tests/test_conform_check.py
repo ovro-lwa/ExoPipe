@@ -352,7 +352,8 @@ class FakeG:
 def deps(run, beam=0.2, LOC=None):
     class PCT:
         @staticmethod
-        def removals(st, b, parents, noise, beam_, ra, dec, elev=None, phase_centre=None):
+        def removals(st, b, parents, noise, beam_, ra, dec, elev=None, phase_centre=None, band_elev=None):
+            assert band_elev is not None and len(band_elev) == len(ra)
             assert noise is not None and noise > 0 and beam_ == 0.2 and elev is not None and len(elev) == len(ra)
             cuts = {(round(c[0], 9),) + c[1:] for c in run.cutset}
             keys = [(round(float(noise), 9), round(float(a), 5), round(float(d), 5)) for a, d in zip(ra, dec)]

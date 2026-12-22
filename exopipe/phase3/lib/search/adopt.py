@@ -284,7 +284,8 @@ def pulsar_decisions(finals, frames, noise, lst, scope, stokes, G, PCT, epoch, j
     inputs: the night's table noise (``noise`` {night: Jy}), the frame's BMAJ, the pixel's sky position on the frame to 5
     decimals (conform_check.sky), its band elevation at the frame's mid-time under ``epoch`` (conform_check.band_elevation, the
     formula) - kept when
-    the note names an ATNF pulsar (removal_rules.names_pulsar), in the ledger's order. ``prefiltered``: [[night, pix_x, pix_y,
+    the note names an ATNF pulsar (removal_rules.names_pulsar), in the ledger's order; the table's band is the engine's
+    (removal_rules.deep_table_key under ``epoch`` and ``function``). ``prefiltered``: [[night, pix_x, pix_y,
     reason]] of the finals the prefilters remove, in the ledger's order. The prefilters are the engine's, in its order
     (deep_search.py, Stokes I and V alike, before the table): the elevation floor at the frame's own mid-time
     (conform_check.elevation under ``function``, 'formula' or 'exact-altaz' - the overlay's recorded version key;
@@ -292,17 +293,19 @@ def pulsar_decisions(finals, frames, noise, lst, scope, stokes, G, PCT, epoch, j
     (removal_rules.jupiter_track_hit: reason 'jupiter-track:<night>'). A final either removes gets no table decision under
     b02. The archived attempts were searched under 'production' rules, where neither ran, so their finals hold rows below
     the floor (review of PR 242: 09h 32 MHz I 2025-01-01 at 24.68 deg and 23h 32 MHz I 2025-09-03 at 24.74 deg, both
-    naming a pulsar). RuntimeError when a final's frame cannot give a position."""
+    naming a pulsar). RuntimeError when a final's frame cannot give a position; removal_rules.TableKeyRefused (a RuntimeError)
+    when a kept final's formula elevation is below what the lowest band takes."""
     from exopipe.phase3.lib.catalog import conform_check as CC
     from exopipe.phase3.lib.search import removal_rules as RR
-    pos, el, kept, pre = {}, {}, [], []
+    pos, el, floor, kept, pre = {}, {}, {}, [], []
     for r in finals:
         fr = frames.get(stokes, lst, scope, r['date'])
         if 'error' in fr:
             raise RuntimeError(f'{stokes} {r["date"]}: the frame gives no position ({fr["error"]})')
         pos[id(r)] = CC.sky(fr, r)
         elw = CC.elevation(lst, pos[id(r)][0], pos[id(r)][1], fr, epoch, function=function)   # the floor: (deg, words)
-        el[id(r)] = CC.band_elevation(lst, pos[id(r)][0], pos[id(r)][1], fr, epoch)   # the table band's key: the formula
+        floor[id(r)] = elw[0]
+        el[id(r)] = CC.band_elevation(lst, pos[id(r)][0], pos[id(r)][1], fr, epoch)   # what keys the table's band: the formula
         px, py = int(float(r['pix_x'])), int(float(r['pix_y']))
         if RR.elevation_reason(*elw):
             pre.append([r['date'], px, py, 'elevation'])
@@ -312,7 +315,9 @@ def pulsar_decisions(finals, frames, noise, lst, scope, stokes, G, PCT, epoch, j
             pre.append([r['date'], px, py, f'jupiter-track:{jth}'])
             continue
         kept.append(r)
-    dec = CC.table_decisions(kept, frames, {(stokes, lst, scope, d): v for d, v in noise.items()}, pos, el, G, PCT)
+    keys = RR.deep_table_key([el[id(r)] for r in kept], [floor[id(r)] for r in kept], epoch, function)
+    dec = CC.table_decisions(kept, frames, {(stokes, lst, scope, d): v for d, v in noise.items()}, pos, el, G, PCT,
+                             key={id(r): k for r, k in zip(kept, keys)})
     out = []
     for r in kept:
         if id(r) not in dec:
@@ -523,6 +528,8 @@ def reconstruct(att, cell, stokes, cell_dir, admitted, excluded, beam_area, adop
                             f'B-02 prefilter of the pulsar decisions needs every one')
     try:
         tpd, tpre = pulsar_decisions(finals, frames, tbl, lst, scope, stokes, G, PCT, elev_epoch, jtrack, function=elev_function)
+    except RR.TableKeyRefused as e:
+        no('table', str(e))
     except RuntimeError as e:
         no('frames', str(e))
     rep['pulsar_decisions'] = dict(finals=len(finals), named=len(tpd), cut=sum(x[8] for x in tpd), elev_epoch=elev_epoch,
