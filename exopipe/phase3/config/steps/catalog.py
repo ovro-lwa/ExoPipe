@@ -118,6 +118,7 @@ class catalog_conform(_Section):
     """publish-side conformance (B13; ops/p3s2_conform.py) - deep, sub-LST and the fork's two calls."""
     PROTECTED_KEYS = ('SIZE_REMOVE_BEAMS', 'SIZE_FLAG_BEAMS', 'SIZE_SNR', 'NOMINAL_BEAM_ARCSEC', 'AXIS_REMOVE', 'AXIS_FLAG',
                       'SANITY_X', 'ROWLINE_MIN', 'DEEP_ELEV_FLOOR_DEG', 'JUPITER_TRACK_RADIUS_DEG',   # window-bound
+                      'DEEP_TABLE_CLAMP_MIN_DEG',   # read by the search's engine child and by the check: one value
                       'APPROVED_SERVED_REMOVALS', 'APPROVED_SERVED_REMOVALS_FILES',   # Gregg's go per entry: changed
                       'APPROVALS_REASON_CHECKED')                                     # only by a commit
     SIZE_STEP = {'deep': False, 'sublst': False, 'fork': False}   # module default True (ops/p3s2_conform.py:23); the pass passes 0: ops/p3s3_pass.sh:42, sublst_catalogs.sh:186, multiples_fork.py:133 [env:P3_CONFORM_SIZE=0]
@@ -168,12 +169,30 @@ class catalog_conform(_Section):
                                                           # (core/astrometry.elevation_exact_deg); 'formula' = the spherical formula at
                                                           # the apparent LST (the search's floor before 2026-12-19; production, the
                                                           # parity file). The table band key stays on the formula (removal_rules.
-                                                          # deep_band_elevation). Kept as PROVENANCE: the step hands it to the
+                                                          # deep_band_elevation), clamped at the lowest band's edge
+                                                          # (DEEP_TABLE_CLAMP_MIN_DEG). Kept as PROVENANCE: the step hands it to the
                                                           # engine (EXOPIPE3_DEEP_ELEV_FUNCTION; unset or unknown refuses there);
                                                           # the unit record (b02_conventions) keeps it as provenance only (no code
                                                           # reads it); the conform stage.json records it and the conformant_catalog
                                                           # content test re-judges at the recorded function ('formula' only
                                                           # re-judges records made under it)
+    # The deep bright-source tables' band key is the FORMULA elevation at the frame mid-time (J2000 position, apparent LST,
+    # latitude 37.2398 deg), while the floor is exact (DEEP_ELEV_FUNCTION 'exact-altaz'). A row the exact floor keeps whose
+    # formula elevation is below the lowest band edge (25 deg) belongs to no band and was judged by the all-elevation table.
+    # It takes the lowest band (25-35 deg) when that elevation is at or above this value, and REFUSES below it (an
+    # inconsistency): removal_rules.deep_table_key, the one function the engine, the conformance check and the adoption's
+    # pulsar decisions use. Under 'mid-hour' or 'formula' floor and key are the same elevation and nothing changes. The
+    # 10-minute tier's rule has its own value (catalog_sublst.PERTIE_FALLBACK_CLAMP_MIN_DEG): its key is taken at the
+    # window's 10-minute bin center, not at its mid-time, so its bound is wider.
+    # The bound: at one instant the exact and the formula elevation differ by the change of coordinates from J2000 to date
+    # (precession, nutation, aberration); the two site latitudes differ by only 0.08 arcsec. The lowest formula elevation of
+    # any position at exact elevation 25.0 deg (every azimuth, sidereal time and season; ERFA apparent place, UT1 = UTC, no
+    # refraction or polar motion; over 2024-2026 the difference agrees with core/astrometry's functions to 0.0002 deg):
+    # 24.658 deg in 2024, 24.629 in 2026, 24.573 in 2030, 24.499 in 2036 (azimuth 276 deg, late November), about 0.012 deg
+    # lower each year (tests/test_deep_table_key_clamp.py computes it). 24.4 deg is below anything a correct row reaches until
+    # about 2044; 24.5 deg would refuse correct rows from late 2036. In the 912 current attempts of 2026-12-22, 662 ledger
+    # rows are at exact elevation >= 25 deg and formula elevation < 25 deg; the lowest formula elevation is 24.680 deg. [step]
+    DEEP_TABLE_CLAMP_MIN_DEG = 24.4                       # deg, formula elevation at the frame mid-time
     DEEP_TABLE_NOISE_SNR_FLOOR = 5.0                      # |S/N| of a gate-ledger row the in-search table noise takes (removal_rules.
                                                           # table_noise_rms); ops/p3s3_curve_derive.py:94 (--floor), the installed deep
                                                           # singles tables' derivations (deep_tables_elev_20261006/derive.sh --floor 5;
@@ -262,6 +281,7 @@ class catalog_conform(_Section):
              'DEEP_ELEV_EPOCH': ('R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32',   # B-02 (a); the convention
                                  'R-REFACTOR-20261016-B02-CONVENTIONS'),                        # under the 2026-10-16 delegation
              'DEEP_ELEV_FUNCTION': 'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED',
+             'DEEP_TABLE_CLAMP_MIN_DEG': 'DECISION-20261222-DEEP-BRIGHT-SOURCE-TABLE-BAND-KEY-CLAMPED-LIKE-TENMIN',
              'DEEP_TABLE_NOISE_SNR_FLOOR': 'R-REFACTOR-20261016-B02-CONVENTIONS',          # decision (3): the table applied with
              'DEEP_TABLE_NOISE_ELEV_FLOOR_DEG': 'R-REFACTOR-20261016-B02-CONVENTIONS',     # the inputs it was derived with
              'CONFORM_AXIS_UNDER_RULE': 'R-REFACTOR-20261104-AXIS-RULE-ALONE-FULLBAND-SIZE-OFF-FROM-PULSARS',   # (its comment)
