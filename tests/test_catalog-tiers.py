@@ -28,6 +28,7 @@ import socket
 import subprocess
 import sys
 import time
+import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -1212,7 +1213,7 @@ def merge_excluded_since(site, common, U, ops, sl):
     whose leave-one-out Masters hold one; 'refuse-the-attempt' runs the merge with its gate. The exclusion list is the real
     one: an excluded (14h, subband, night) of it."""
     from exopipe.phase3.core import exclusions
-    from exopipe.phase3.lib.catalog import tier_sublst as TS
+    from exopipe.phase3.lib.catalog import excluded_since as ES, tier_sublst as TS
     ex = exclusions.for_tier('sublst')
     night = next(d for (l, s, d) in sorted(ex.snapshot.rows) if (l, s) == ('14h', '18') and ex.is_excluded(l, s, d))
     sbs = [b for b in ('Red', 'Green', 'Blue') if ex.is_excluded('14h', b, night)]
@@ -1248,6 +1249,20 @@ def merge_excluded_since(site, common, U, ops, sl):
            and f'Masters to rebuild: 14h_18MHz V: 18MHz window(s) 0 hold {night}' in out, (m, rec['notes']))
         ok('merge: the runner is among the stage\'s recorded code', any(TS.merge_runner() in str(x) for x in
            [json.dumps(rec)]), TS.merge_runner())
+        said, notes, asked = [], [], []
+        unit = types.SimpleNamespace(meta={}, note=notes.append)
+        real, ES.masters_to_rebuild = ES.masters_to_rebuild, lambda *a: asked.append(a) or ([], [])
+        try:
+            for nt in (night, None):
+                TS.excluded_since_report(types.SimpleNamespace(U=U, night=nt, sl=sl, log=types.SimpleNamespace(say=said.append)),
+                                         types.SimpleNamespace(u=unit), [])
+                if nt:
+                    m1, n1 = dict(unit.meta['excluded_since']), len(asked)
+        finally:
+            ES.masters_to_rebuild = real
+        ok('merge: the report of a night pass counts the rows and reads no Master; the LST-wide pass reads them', n1 == 0
+           and m1 == {'policy': 'drop-its-rows', 'rows': want} and len(asked) == 1
+           and unit.meta['excluded_since'].get('masters_to_rebuild') == [], (n1, m1, len(asked), said))
         rc, out = cli(common + ['--stages', 'merge', '--dry-run'], site)
         ok('merge: the plan names the runner and the choice', rc == 0 and 'merge_tenmin.py' in out
            and 'nights excluded since their search: drop-its-rows' in out, out[-600:])

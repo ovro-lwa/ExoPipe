@@ -165,7 +165,7 @@ PATCHES = [
 CENSUS = {'_RMS': {7}, '_RMS = ': {2}, '_RMS.get(': {3}, '_psr_rows': {5}, '_PSR_VERDICTS': {3}, '_sig_row(': {2},
           '_PCT.removals(': {3}, '.removals': {3}, '_is_excl = ': {2}, '_is_excl(': {2}, 'snapshot_exclusion_test': {2}}
 
-NIGHT_RE = re.compile(r'(\d{4}-\d\d-\d\d)(?:T\d\d)?', re.ASCII)   # P7: a night, or a 10-minute window of it
+NIGHT_RE = re.compile('([0-9]{4}-[0-9]{2}-[0-9]{2})(?:T[0-9]{2})?')   # P7: a night, or a 10-minute window of it
 LIVE_ROOT = '/lustre/gh/main'               # the live code root a frozen tree's rewrites point away from
 
 

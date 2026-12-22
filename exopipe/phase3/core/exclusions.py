@@ -48,7 +48,7 @@ import re
 from exopipe.phase3.core.record import Refusal
 
 _LST_RE = re.compile(r'^(\d\d)h$')
-_NIGHT_RE = re.compile(r'(\d{4}-\d\d-\d\d)(?:T\d\d)?', re.ASCII)
+_NIGHT_RE = re.compile('([0-9]{4}-[0-9]{2}-[0-9]{2})(?:T[0-9]{2})?')
 _SQUASH_RE = re.compile(r'[\s_-]+')
 
 
