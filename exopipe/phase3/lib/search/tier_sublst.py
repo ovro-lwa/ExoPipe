@@ -88,6 +88,7 @@ import contextlib
 from astropy.io import fits as _fits_nommap   # noqa: E402
 _fits_nommap.conf.use_memmap = False   # never memory-map a Lustre file, also when run by path (R-GREGG-20261117-NO-MMAP-OF-LUSTRE-FILES-READ-OR-WRITE)
 import csv
+import datetime
 import glob
 import hashlib
 import json
@@ -2199,11 +2200,25 @@ def _plain_frame(rel):
     return rel.replace('_redo_resid_pbcorr_', '_redo_resid_', 1)
 
 
+_FRAME_NIGHT = re.compile(r'(\d{4})-(\d\d)-(\d\d)(?:T(\d\d))?_')
+
+
 def _reread_share(key, every):
     """The re-read share (0 .. every-1) of an older search frame or stamp, keyed by its plain search frame's path
     relative to the cell (_plain_frame; a stamp: the frame it is compared with), so a frame, its pbcorr partner and its
-    stamps are re-read together and an append opens about 1/every of the frames. Fixed per file (sha1 of the key), so
-    the share an append re-reads, advancing by one at each append, reaches every older file within ``every`` appends."""
+    stamps are re-read together. The share is (the day number of the frame's night + its hour) mod every, read from the
+    <YYYY-MM-DD>[T<HH>]_ that opens the frame's name (tests.frame_path): the hour frames of a night take consecutive
+    shares and each next night starts one share later, so the frames of consecutive nights fill the shares evenly and an
+    append opens about 1/every of them (a hash of the path spread them unevenly: 10 to 32 of 149 frames per share on
+    06h Red I). A name that does not open with a date: sha1 of the key. Fixed per file, so the share an append
+    re-reads, advancing by one at each append, reaches every older file within ``every`` appends."""
+    m = _FRAME_NIGHT.match(os.path.basename(str(key)))
+    if m:
+        try:
+            day = datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3))).toordinal()
+            return (day + int(m.group(4) or 0)) % every
+        except ValueError:                      # not a calendar date: the hash below
+            pass
     return int.from_bytes(hashlib.sha1(str(key).encode()).digest()[:8], 'big') % every
 
 
@@ -2396,10 +2411,11 @@ def verify_append(u, plan, w):
     3. When the tests pass, the cell's state after the publish (its manifest, taken BEFORE the tests, its product list,
        its verify_context, the next re-read share and its code map: the code this run executed, merged - after a scoped
        verify - with the link's map for the modules this run did not load) is recorded as verified (meta.verified_cell)
-       for the next append -
-       unless code this process loaded was edited on disk during the run (record.code_fingerprint): then nothing is
-       recorded and the next append tests every product. A file changed after the manifest was taken - while the tests
-       ran or at any time later - has another inode or ctime, so the next append finds no verified state and tests
+       for the next append - unless code this process loaded was edited on disk during the run
+       (record.code_fingerprint), or a module this run loaded has another hash than the link's map names for it (a
+       module the run had not loaded when verified_link checked the map, edited before its first import): then nothing
+       is recorded and the next append tests every product. A file changed after the manifest was taken - while the
+       tests ran or at any time later - has another inode or ctime, so the next append finds no verified state and tests
        every product.
 
     Limit: Lustre keeps a file's times in whole seconds, taken from the clock of the node that writes. A write in place
@@ -2446,13 +2462,20 @@ def verify_append(u, plan, w):
     if ok:
         changed, files = {}, {}
         code = record.code_fingerprint(changed, files)
+        # the link's map (a scoped verify: the files proven unchanged were tested by the links' code); a module this run
+        # loaded with another hash than the map names was edited between verified_link's check and its first import
+        link_code, link_files = w['link_code'] if only is not None else ({}, {})
+        drift = sorted(m for m, h in code.items() if m in link_code and link_code[m] != h)
         if changed:
             u.note(f'verify: no verified state recorded: code this process loaded was edited on disk during the run '
                    f'({", ".join(sorted(changed)[:5])}); the next append tests every product')
+        elif drift:
+            u.note(f'verify: no verified state recorded: code this run loaded after the check before the publish is '
+                   f'not the code its link verified with ({", ".join(drift[:5])}: edited on disk in between); the next '
+                   f'append tests every product')
         else:
             nxt = (w['reread_slice'] + 1) % w['reread_every'] if only is not None else 0
-            link_code, link_files = w['link_code'] if only is not None else ({}, {})     # files proven unchanged were
-            code_map, files_map = dict(link_code), dict(link_files)                     # tested by the links' code
+            code_map, files_map = dict(link_code), dict(link_files)
             code_map.update(code)
             files_map.update(files)
             u.meta['verified_cell'] = dict(dir=pub, manifest=manifest_digest(post), entries=len(post),
@@ -2489,7 +2512,8 @@ def publish(u, run, plan, attempt):
     restores the published dir as it was before this publish (per-hour mode: the published cumulative files are backed up
     under <out>/_superseded/<unit>_<UTC>/ first; new files are removed, then the directories made for them, deepest
     first, each only when empty). A file that cannot be placed (copy_tree: PlacementRefusal) rolls the publish back here
-    and refuses, saying whether the rollback succeeded."""
+    and refuses, saying whether the rollback succeeded (_undo_publish); any other error in the copies (an OSError, a
+    kill) rolls it back too, is noted in the record with what the rollback did, and is raised."""
     from exopipe.phase3.core import placement
     pub = plan['publish']
     pairs = _publish_files(plan, attempt)
@@ -2525,34 +2549,42 @@ def publish(u, run, plan, attempt):
                     d = os.path.dirname(d)
                 seen.add(d)
             copy_tree(src, dst)
-    except placement.PlacementRefusal as e:     # a file not placed (it is as it was): the publish is undone, not left partial
-        if saved and saved[-1][1] == dst:       # the refused file itself is as it was: not restored, not removed
+    except BaseException as e:                  # a file not placed, an OSError, a kill: the publish is undone
+        refused = isinstance(e, placement.PlacementRefusal)
+        if refused and saved and saved[-1][1] == dst:   # the refused file itself is as it was: not restored or removed
             saved.pop()
-        elif created and created[-1] == dst:
+        elif refused and created and created[-1] == dst:
             created.pop()
         n = len(saved) + len(created)
-        try:
-            rollback()
-            what = f'the {n} file(s) published before it rolled back (replaced ones restored from {backup}, new ones removed)'
-        except Exception as e2:                 # noqa: B902 - the refusal says what is on disk either way
-            what = (f'the rollback of the {n} file(s) published before it FAILED ({type(e2).__name__}: {e2}) - {pub} may hold '
-                    f'a partial publish; the replaced files are in {backup}')
-        raise placement.PlacementRefusal(f'publish: {e} - {what}; attempt kept: {attempt}') from e
+        of = f'the {n} file(s) published before it' if refused else f'the publish ({n} file(s) placed or being placed)'
+        done, what = _undo_publish(u, rollback, pub, backup if saved else None, of)
+        if done:
+            what = f'{of} rolled back (' + (f'replaced ones restored from {backup}, ' if saved else '') + \
+                'new ones removed)'
+        if refused:
+            raise placement.PlacementRefusal(f'publish: {e} - {what}; attempt kept: {attempt}') from e
+        u.note(f'publish raised ({type(e).__name__}: {e}): {what}; attempt kept: {attempt}')
+        raise                                   # the error itself, whether or not the rollback succeeded
     u.meta['published'] = dict(dir=pub, files=len(pairs), replaced=len(saved), backup=backup if saved else None)
     return pub, rollback
 
 
-def _undo_publish(u, rollback):
-    """publish's rollback() of a per-hour append whose verify failed or raised: what happened, to say in the record -
-    rolled back, or the rollback FAILED (it raised; the published cell may then hold a partial publish), with where the
-    replaced files are, as publish says on a PlacementRefusal. Returns (rolled back, text)."""
-    pd = u.meta.get('published') or {}
+def _undo_publish(u, rollback, pub, backup, of='the publish'):
+    """publish's rollback() of a publish that raised or of a per-hour append whose verify failed or raised: what
+    happened, to say in the record - rolled back, or the rollback of ``of`` FAILED (it raised; the published cell
+    ``pub`` may then hold a partial publish), with where the replaced files are (``backup``; None: no file was
+    replaced). Returns (rolled back, text). A kill during the rollback (KeyboardInterrupt, SystemExit) is noted here
+    and raised."""
     try:
         rollback()
         return True, 'publish rolled back'
-    except Exception as e:                      # noqa: B902 - the record says what is on disk either way
-        return False, (f'the rollback of the publish FAILED ({type(e).__name__}: {e}) - {pd.get("dir")} may hold a '
-                       f'partial publish; the replaced files are in {pd.get("backup") or "(none: no file was replaced)"}')
+    except BaseException as e:                  # noqa: B902 - the record says what is on disk either way
+        what = (f'the rollback of {of} FAILED ({type(e).__name__}: {e}) - {pub} may hold a partial publish; the '
+                f'replaced files are in {backup or "(none: no file was replaced)"}')
+        if not isinstance(e, Exception):        # a second Ctrl-C, a kill: said in the record, then raised
+            u.note(what)
+            raise
+        return False, what
 
 
 def _write_report(u, out_dir, root, plan):
@@ -2791,15 +2823,16 @@ def run_unit(args, run, cell, lst, band, stokes, date, stages, work_root):
             window = append_window(run, plan, attempt) if date and 'verify' in stages else None
             pub, rollback = publish(u, run, plan, attempt)
             if window is not None:
+                backup = u.meta['published']['backup']
                 try:
                     ok, verified = verify_append(u, plan, window)
                 except BaseException:           # an error in the verify (a catalogue it cannot read, a kill) is no pass
-                    _done, what = _undo_publish(u, rollback)
+                    _done, what = _undo_publish(u, rollback, pub, backup)
                     u.note(f'verify of the published cell raised after the per-hour append: {what}; attempt kept: '
                            f'{attempt}')
                     raise                       # the verify's own error, whether or not the rollback succeeded
                 if not ok:
-                    done, what = _undo_publish(u, rollback)
+                    done, what = _undo_publish(u, rollback, pub, backup)
                     if not done:
                         u.refuse(f'verify of the published cell failed after the per-hour append ('
                                  f'{"; ".join(t["name"] for t in u.failed_tests()[:3])}), and {what}; attempt kept: '

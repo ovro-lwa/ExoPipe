@@ -22,13 +22,16 @@ since a content test of the cell passed on it. The gate refuses what it refused 
              scoped verify; an older frame the append rewrites has its pbcorr sibling and its stamps read, an older stamp
              (any of its files) the append rewrites is read (each refuses when it no longer matches)
   errors     a night's catalogue with a NUL byte or an invalid UTF-8 byte: no scoped proof, every product tested, the
-             content test refuses and the publish is rolled back; an exception or a KeyboardInterrupt inside the verify
-             rolls the publish back and propagates (status error); a rollback that itself fails is said, with where the
-             replaced files are: the failed verify refuses with it, an error inside the verify keeps its own error
+             content test refuses and the publish is rolled back; an exception or a KeyboardInterrupt inside the verify,
+             or an OSError or a KeyboardInterrupt in the middle of the publish's copies, rolls the publish back (the
+             file being placed too), is noted and propagates (status error); a rollback that itself fails is said, with
+             where the replaced files are: the failed verify refuses with it, an error inside the verify keeps its own
+             error, and a KeyboardInterrupt during a rollback is noted and propagates
   reread     each append re-reads a rotating share (1/VERIFY_REREAD_EVERY) of the older frames and stamps, so every
              older file is read within that many appends, a frame, its pbcorr partner and its stamps together: a
-             corruption below the file system (bytes changed, inode and times kept) is refused within them;
-             VERIFY_REREAD_EVERY must be a whole number >= 1
+             corruption below the file system (bytes changed, inode and times kept) is refused within them; a frame's
+             share follows its night and hour, so consecutive nights fill the shares evenly; VERIFY_REREAD_EVERY must
+             be a whole number >= 1
   scope      the scoped verify reads the night's frames and stamps and every cumulative record, not the older frames and
              stamps; a changed catalogue row has its stamp read; the content tests run once (outputs recorded with the
              verify's results, their context without the verify's scope); a changed catalogue header has every stamp
@@ -36,7 +39,8 @@ since a content test of the cell passed on it. The gate refuses what it refused 
              record of another published dir, a record that is not done, code changed since the verifying record or any
              older link of the chain (verified_cell.code, record.code_current), a verified state without a code map, a
              catalogue changed before the window and VERIFY_SCOPE = 'full' each test
-             every product; code edited on disk during the run records no verified state; a file changed while the
+             every product; code edited on disk during the run, or a module of the link's code map edited before this
+             run first imported it, records no verified state; a file changed while the
              tests run is caught at the next append (the verified manifest is the one taken before the tests); a newer
              done record that verified nothing is passed over; an empty lock file opened between appends is no change; a
              refused append records no verified state
@@ -864,15 +868,15 @@ def test_an_error_in_the_verify_rolls_the_publish_back_and_propagates():
             shutil.rmtree(root, ignore_errors=True)
 
 
-def _failing_rollback():
-    """(restore, flag): copy_tree raises from the moment verify_append starts - the rollback's restore of the replaced
-    files fails."""
+def _failing_rollback(exc=OSError):
+    """(restore, flag): copy_tree raises ``exc`` from the moment verify_append starts - the rollback's restore of the
+    replaced files fails (OSError) or is killed (KeyboardInterrupt: a second Ctrl-C)."""
     real_ct, real_va = TS.copy_tree, TS.verify_append
     flag = [False]
 
     def ct(src, dst):
         if flag[0]:
-            raise OSError('stand-in: the restore cannot be written')
+            raise exc('stand-in: the restore cannot be written')
         return real_ct(src, dst)
 
     def va(*a, **k):
@@ -928,6 +932,133 @@ def test_a_rollback_that_fails_after_an_error_in_the_verify_keeps_the_error():
             restore()
         TS._unchanged_since_verified = saved
         shutil.rmtree(root, ignore_errors=True)
+
+
+def test_a_rollback_killed_after_a_failed_verify_is_noted_and_raised():
+    """A KeyboardInterrupt (a second Ctrl-C) during the rollback of a failed verify: the record says the rollback
+    FAILED, where the replaced files are, and the KeyboardInterrupt propagates (status error)."""
+    root = _tmp()
+    restore = None
+    try:
+        _setup(root)
+        restore, _flag = _failing_rollback(KeyboardInterrupt)
+        try:
+            _append(root, NIGHTS[3], bad_stamp=True)
+            raise AssertionError('the KeyboardInterrupt in the rollback did not propagate')
+        except KeyboardInterrupt:
+            pass
+        restore()
+        rec = record.load_record(os.path.join(root, 'out'), 'search', TS._unit_name(ARM, CELL, S, NIGHTS[3]))
+        backup = (rec['meta'].get('published') or {}).get('backup')
+        assert rec['status'] == 'error' and backup and 'verified_cell' not in rec['meta'], (rec['status'], rec['meta'])
+        assert any('rollback of the publish FAILED (KeyboardInterrupt' in n and backup in n and 'partial publish' in n
+                   for n in rec['notes']), rec['notes']
+    finally:
+        if restore:
+            restore()
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def _broken_copy(pub, kind, when):
+    """(restore, counts): copy_tree into the published cell raises ``kind`` once, at the copy ``when`` names: 'third'
+    (the reviewer's probe: before the third copy), 'both' (before the first copy after a replaced and a new file were
+    placed), 'placed' (right after the first new file was placed, before copy_tree returns: a kill after the rename) or
+    'replaced' (likewise after the first replaced file). Later calls (the rollback's restores) run as usual."""
+    real = TS.copy_tree
+    n = dict(calls=0, replaced=0, created=0, raised=0)
+
+    def ct(src, dst):
+        if not dst.startswith(pub + os.sep) or n['raised']:
+            return real(src, dst)
+        n['calls'] += 1
+        existed = os.path.exists(dst)
+        if (when == 'third' and n['calls'] == 3) or (when == 'both' and n['replaced'] and n['created']):
+            n['raised'] += 1
+            raise kind(f'stand-in: copy {n["calls"]} of the publish broken')
+        out = real(src, dst)
+        n['replaced' if existed else 'created'] += 1
+        if (when == 'placed' and not existed) or (when == 'replaced' and existed):
+            n['raised'] += 1
+            raise kind(f'stand-in: killed after copy {n["calls"]} of the publish was placed')
+        return out
+    TS.copy_tree = ct
+
+    def restore():
+        TS.copy_tree = real
+    return restore, n
+
+
+def test_an_error_in_the_publish_copies_rolls_it_back_and_propagates():
+    """An OSError or a KeyboardInterrupt in the middle of the publish's copies (not a PlacementRefusal): the files
+    placed so far - the one being placed too - are restored or removed, the record says so, and the error propagates
+    (status error); the cell is byte for byte and entry for entry as before."""
+    for kind in (OSError, KeyboardInterrupt):
+        for when in ('third', 'both', 'placed', 'replaced'):
+            root = _tmp()
+            restore = None
+            try:
+                _setup(root)
+                pub = _cell(root)
+                before = _state(pub)
+                restore, n = _broken_copy(pub, kind, when)
+                try:
+                    _append(root, NIGHTS[3])
+                    raise AssertionError(f'the {kind.__name__} in the publish did not propagate ({when})')
+                except BaseException as e:      # noqa: B902 - KeyboardInterrupt is the point
+                    assert type(e) is kind and 'stand-in' in str(e), (kind, when, repr(e))
+                restore()
+                assert n['raised'] == 1 and (when != 'both' or n['replaced'] and n['created']), (kind, when, n)
+                rec = record.load_record(os.path.join(root, 'out'), 'search', TS._unit_name(ARM, CELL, S, NIGHTS[3]))
+                assert rec and rec['status'] == 'error' and 'verified_cell' not in rec['meta'], (kind, when, rec)
+                assert any(f'publish raised ({kind.__name__}' in x and 'rolled back' in x for x in rec['notes']), \
+                    (kind, when, rec['notes'])
+                after = _state(pub)
+                assert after == before, (kind, when,
+                                         sorted(k for k in set(after) | set(before) if after.get(k) != before.get(k))[:5])
+            finally:
+                if restore:
+                    restore()
+                shutil.rmtree(root, ignore_errors=True)
+
+
+def test_a_rollback_that_fails_in_the_publish_copies_is_noted():
+    """An OSError in the publish's copies, then a rollback that fails: the record says the rollback FAILED and where the
+    replaced files are. A rollback that raises an OSError keeps the copy's own error; a KeyboardInterrupt in the
+    rollback (a second Ctrl-C) is noted and propagates."""
+    for rb_kind in (OSError, KeyboardInterrupt):
+        root = _tmp()
+        real = TS.copy_tree
+        try:
+            _setup(root)
+            pub = _cell(root)
+            n = dict(replaced=0, created=0, raised=0)
+
+            def ct(src, dst):
+                if n['raised']:                 # the rollback's restore of a replaced file
+                    raise rb_kind('stand-in: the rollback broken')
+                if dst.startswith(pub + os.sep) and n['replaced'] and n['created']:
+                    n['raised'] += 1
+                    raise OSError('stand-in: a copy of the publish broken')
+                existed = os.path.exists(dst)
+                out = real(src, dst)
+                n['replaced' if existed else 'created'] += 1
+                return out
+            TS.copy_tree = ct
+            try:
+                _append(root, NIGHTS[3])
+                raise AssertionError('the error did not propagate')
+            except BaseException as e:          # noqa: B902 - KeyboardInterrupt is the point
+                want = 'a copy of the publish broken' if rb_kind is OSError else 'the rollback broken'
+                assert type(e) is rb_kind and want in str(e), (rb_kind, repr(e))
+            TS.copy_tree = real
+            rec = record.load_record(os.path.join(root, 'out'), 'search', TS._unit_name(ARM, CELL, S, NIGHTS[3]))
+            assert rec['status'] == 'error' and 'verified_cell' not in rec['meta'], rec['status']
+            assert any(f'FAILED ({rb_kind.__name__}' in x and pub in x and 'the replaced files are in ' in x and
+                       '_superseded' in x for x in rec['notes']), rec['notes']
+            assert not any('rolled back (' in x for x in rec['notes']), rec['notes']
+        finally:
+            TS.copy_tree = real
+            shutil.rmtree(root, ignore_errors=True)
 
 
 def test_a_refused_publish_leaves_the_listing_as_before():
@@ -1037,6 +1168,48 @@ def test_code_changed_in_an_older_link_tests_every_product():
         shutil.rmtree(root, ignore_errors=True)
 
 
+def test_code_of_the_link_edited_before_its_first_import_records_no_verified_state():
+    """A module in the link's code map that this run had not loaded when verified_link checked the map, edited on disk
+    before its first import during the verify: its hash in this run differs from the map's, so the append records no
+    verified state (it would otherwise overwrite the chain's hash) and the next append tests every product."""
+    import importlib
+    root = _tmp()
+    mod = 'exopipe_verify_probe_race'
+    d = os.path.join(root, 'probe_code')
+    src = os.path.join(d, mod + '.py')
+    _put(src, 'X = 1\n')
+    sys.path.insert(0, d)
+    real_va = TS.verify_append
+    try:
+        importlib.invalidate_caches()
+        importlib.import_module(mod)
+        _setup(root)                                    # night 3: the full verify ran with the probe module loaded
+        del sys.modules[mod]                            # this run has not loaded it when verified_link checks the map,
+        record._CODE_RAN.pop(os.path.abspath(src), None)    # nor ever executed it (each append is a new process)
+        record._CODE_SEEN.pop(mod, None)
+
+        def va(*a, **k):                                # after the check, before the verify's first import of it
+            _put(src, 'X = 2  # edited between the check and the import\n')
+            importlib.invalidate_caches()
+            importlib.import_module(mod)
+            return real_va(*a, **k)
+        TS.verify_append = va
+        rec = _append(root, NIGHTS[3])
+        TS.verify_append = real_va
+        assert rec['status'] == 'done' and _scope(rec)['mode'] == 'append', (rec.get('reason'), _scope(rec))
+        assert 'verified_cell' not in rec['meta'], sorted(rec['meta'])
+        assert any('not the code its link verified with' in x and mod in x for x in rec['notes']), rec['notes']
+        time.sleep(0.05)
+        rec = _append(root, NIGHTS[4])
+        assert rec['status'] == 'done' and _scope(rec)['mode'] == 'full', _scope(rec)
+    finally:
+        TS.verify_append = real_va
+        sys.modules.pop(mod, None)
+        if d in sys.path:
+            sys.path.remove(d)
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def _edited_on_disk(flag):
     """record.code_fingerprint as if a module this process loaded were edited on disk while flag[0] is set."""
     real = record.code_fingerprint
@@ -1115,6 +1288,37 @@ def test_older_files_are_reread_in_turn():
     finally:
         REREAD[0] = 1 << 40
         shutil.rmtree(root, ignore_errors=True)
+
+
+def test_reread_shares_follow_the_night_and_hour():
+    """The re-read share of a frame is (its night's day number + its hour) mod VERIFY_REREAD_EVERY: the hour frames of
+    consecutive nights fill the shares evenly (a hash spread them unevenly); a frame's pbcorr partner and the stamps
+    compared with it (keyed by the frame tests.frame_path names for their row) have its share; a frame name without a
+    date falls back to a hash, fixed per name; every share lies in 0 .. every-1, so each frame is re-read within
+    ``every`` appends of the rotating share."""
+    import datetime
+    for every in (8, 5, 3):
+        counts = [0] * every
+        for i in range(2 * every):                      # 2 x every consecutive nights of six hour frames each
+            night = (datetime.date(2025, 1, 1) + datetime.timedelta(days=i)).isoformat()
+            ks = set()
+            for h in range(6):
+                frame = os.path.relpath(ST.frame_path('/c', 'L', '06h', 'Red', f'{night}T{h:02d}', 'I'), '/c')
+                k = TS._reread_share(TS._plain_frame(frame), every)
+                assert 0 <= k < every, (frame, k)
+                counts[k] += 1
+                ks.add(k)
+                pbc = frame.replace('_redo_resid_', '_redo_resid_pbcorr_')
+                assert pbc != frame and TS._reread_share(TS._plain_frame(pbc), every) == k, pbc
+            assert len(ks) == min(6, every), (every, night, ks)    # a night's hour frames: consecutive shares
+        assert counts == [12] * every, (every, counts)  # 2 x every nights x 6 hours / every shares
+    d0 = os.path.relpath(ST.frame_path('/c', 'L', '06h', 'Red', '2025-01-01', 'I'), '/c')
+    d1 = os.path.relpath(ST.frame_path('/c', 'L', '06h', 'Red', '2025-01-02', 'I'), '/c')
+    assert (TS._reread_share(d1, 8) - TS._reread_share(d0, 8)) % 8 == 1     # a night without an hour: hour 0
+    odd = [f'Run_x/iresid/06h_Red/frame{i}_I_redo_resid_Red.fits' for i in range(200)]
+    odd += ['Run_x/iresid/06h_Red/2025-02-30_I_redo_resid_Red.fits']                # not a calendar date
+    ks = [TS._reread_share(x, 8) for x in odd]
+    assert ks == [TS._reread_share(x, 8) for x in odd] and set(ks) == set(range(8)), sorted(set(ks))
 
 
 def test_corruption_below_the_file_system_is_refused_within_the_reread_appends():
