@@ -16,7 +16,8 @@ holding its cubes, could not fork `git rev-parse --show-toplevel` - [Errno 12] C
                            start time and the tag of each code tree that names its commit, byte for byte `git rev-parse
                            --short HEAD` there (core.abbrev 12 in the scratch tree), keyed by real path (a package imported
                            through a symbolic link); a git that does not answer is asked again (GIT_ATTEMPTS), within one
-                           deadline for all trees, resolved concurrently; a git that cannot be killed is left behind;
+                           deadline for all trees, resolved concurrently, and every tree stuck returns at one end
+                           (deadline + 2 * GIT_KILL_WAIT_S), not a grace each; a git that cannot be killed is left behind;
                            cli.main removes a value it inherited before anything else
   test_child_takes_step_tag
                            FINDING-20261221-V2-CHILD-GITTAG-REV-PARSE-TIMEOUT-ON-PRODUCTION-TREE: a child whose own `git
@@ -24,9 +25,15 @@ holding its cubes, could not fork `git rev-parse --show-toplevel` - [Errno 12] C
                            step's git printed it, when the step process is its ancestor and the tag abbreviates the commit
                            its checkout's HEAD names, and notes it in its fallback dump; no tag, a value of a process that
                            is not an ancestor, a tag of another tree, a stale, wrong, wrong-suffix or whole-id tag, a tree
-                           that is not the top of its checkout, GIT_DIR / GIT_CEILING_DIRECTORIES /
-                           GIT_DISCOVERY_ACROSS_FILESYSTEM, or a module that resolved a (wrong) commit of its own still
-                           refuse; under 'fallback' the module keeps 'clv15', counted
+                           that is not the top of its checkout, GIT_DIR / GIT_WORK_TREE / GIT_COMMON_DIR (any value), a
+                           GIT_CEILING_DIRECTORIES / GIT_DISCOVERY_ACROSS_FILESYSTEM that git applies (which values: git's
+                           own reading; one git ignores or reads as false is taken, and a child whose own git resolved
+                           its commit is never refused for them), or a module that resolved a (wrong) commit of its own
+                           still refuse; under 'fallback' the module keeps 'clv15', counted
+  test_grandchild_takes_step_tag
+                           the step's tag reaches a child two levels down: through `sh -c '...; true'` and in a 'spawn'
+                           pool worker, each intermediate in a session of its own (the walk follows parents, not process
+                           groups)
   test_filesystem_boundary as git, the checkout top is never looked for across a filesystem boundary: exopipe/common on a
                            device of its own (os.stat mocked; and a real tmpfs mount in a user namespace where the system
                            allows one) refuses, the step's tag passed or not
@@ -104,6 +111,20 @@ out = {}
 for p in sys.argv[1:]:
     top, why, gd, common = s._gt_toplevel(p)
     out[p] = [top, why, s._gt_commit(gd, common) if gd else None]
+print(json.dumps(out))
+"""
+
+# _gt_git_walk_env for each GIT_CEILING_DIRECTORIES value (argv[1], JSON), then each GIT_DISCOVERY_ACROSS_FILESYSTEM one
+WALK = """
+import json, os, sys
+import sitecustomize as s
+out = []
+for k, vs in (('GIT_CEILING_DIRECTORIES', sys.argv[1]), ('GIT_DISCOVERY_ACROSS_FILESYSTEM', sys.argv[2])):
+    out.append([])
+    for v in json.loads(vs):
+        os.environ[k] = v
+        out[-1].append([v, [w.split('=')[0] for w in s._gt_git_walk_env()] == [k]])
+    del os.environ[k]
 print(json.dumps(out))
 """
 
@@ -326,6 +347,7 @@ try:
     from exopipe.common.phase2_config import PIPELINE_GITTAG
     from exopipe.common import phase2_config
     print('GITTAG', PIPELINE_GITTAG, phase2_config.PIPELINE_GITTAG)
+    print('PARENT', os.getppid())
 except Exception as e:                  # swallowed, as a legacy script may: the parent reads the refusal from the output
     print('import failed:', type(e).__name__, e)
 import json
@@ -502,6 +524,21 @@ def test_step_resolves_tags():
             hold.set()
             assert got[tree] == ('', 'git rev-parse did not end within the 2 s deadline'), got
             assert got[trees[1]][1] == '' and took < 2 + 1 + 1.5, (got, took)
+            # every tree stuck: the joins share one end, deadline + 2 * GIT_KILL_WAIT_S (4 trees: 4 s, not a grace each:
+            # 2 + 4 * 2 = 10 s), and wait until then for a killed git to end
+            hold = threading.Event()
+
+            def stuck_all(root, deadline=None):
+                hold.wait(60)
+                return short, ''
+            with mock.patch.object(record, 'tree_tag', stuck_all), mock.patch.object(record, 'GIT_DEADLINE_S', 2), \
+                    mock.patch.object(record, 'GIT_KILL_WAIT_S', 1):
+                t0 = time.monotonic()
+                got = record._tree_tags(trees)
+                took = time.monotonic() - t0
+            hold.set()
+            assert len(trees) == 4 and got == {t: ('', 'git rev-parse did not end within the 2 s deadline') for t in trees}, got
+            assert 2 + 2 * 1 - 0.1 < took < 2 + 2 * 1 + 1.5, took
             # a git that does not die when killed: the attempt fails after GIT_KILL_WAIT_S, and tree_tag returns
             import subprocess as sp
             calls = []
@@ -615,12 +652,50 @@ def test_child_takes_step_tag():
         other = ('0' if head[0] != '0' else '1') + head[1:8]
         rc, out = _step_child(d, tree, 'raise', **{E: record.code_tags_value({rt: other})})
         refused(out, f'GITTAG {other} in child process', f'is not the commit {head[:12]}')
-        good = record.code_tags_value({rt: _git('-C', tree, 'rev-parse', '--short', 'HEAD')})
-        # git told which repository, or how far up, to look: the tag is not checked against such a repository
-        for var, val in (('GIT_DIR', os.path.join(tree, '.git')), ('GIT_CEILING_DIRECTORIES', os.path.dirname(rt)),
-                         ('GIT_DISCOVERY_ACROSS_FILESYSTEM', '1')):
+        cur = _git('-C', tree, 'rev-parse', '--short', 'HEAD')
+        good = record.code_tags_value({rt: cur})
+        ok_cur = re.compile(r'^GITTAG %s %s$' % (cur, cur), re.M)
+        # git told which repository to read (any value, an empty one too: git takes it, and fails): not checked against it
+        for var, val in (('GIT_DIR', os.path.join(tree, '.git')), ('GIT_DIR', ''), ('GIT_WORK_TREE', ''),
+                         ('GIT_COMMON_DIR', '')):
             rc, out = _step_child(d, tree, 'raise', **{var: val, E: good})
-            refused(out, f'{var} set in its environment')
+            refused(out, f'{var} set in its environment, so git read the repository named there')
+        # git told how far up to look, with a value git applies: the child's own git may have failed for that reason, so
+        # the step's tag is not taken; with a value git ignores or reads as false it is. Which values count is git's own
+        # reading: a ceiling stops git's walk from exopipe/common below the tree (an absolute entry; git drops empty and
+        # relative ones), and `git -c` reads a boolean as git reads GIT_DISCOVERY_ACROSS_FILESYSTEM (git_parse_maybe_bool;
+        # a value it cannot read stops git, so it counts)
+        common = os.path.join(rt, 'exopipe', 'common')
+        ceil = ['', ':', 'relative/dir', rt, ':' + rt, 'relative/dir:' + rt]
+        bools = ['1', 'true', 'YES', 'On', '2', '-1', '1k', '010', '0x1', 'bogus', '0x', '08', '0 ', ' false', '0\n',
+                 '', '0', '00', '-0', '+0', '0x0', '0k', '0G', ' 0', '\t0', 'false', 'False', 'no', 'OFF']
+        git_on = {}
+        for v in ceil:
+            git_on['C', v] = subprocess.run(['git', '-C', common, 'rev-parse', '--show-toplevel'], env=_env(
+                GIT_CEILING_DIRECTORIES=v), stdout=subprocess.PIPE, stderr=subprocess.PIPE).returncode != 0
+        for v in bools:
+            p = subprocess.run(['git', '-c', 'probe.flag=' + v, 'config', '--bool', 'probe.flag'], stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, universal_newlines=True)
+            git_on['D', v] = p.stdout.strip() != 'false'
+        assert sorted(k[1] for k in git_on if k[0] == 'D' and not git_on[k]) == sorted(bools[15:]), git_on
+        assert [v for v in ceil if git_on['C', v]] == ceil[3:], git_on
+        got = _probe(WALK, [json.dumps(ceil), json.dumps(bools)])
+        assert {('C', v): b for v, b in got[0]} == {k: b for k, b in git_on.items() if k[0] == 'C'}, (got, git_on)
+        assert {('D', v): b for v, b in got[1]} == {k: b for k, b in git_on.items() if k[0] == 'D'}, (got, git_on)
+        # the child, end to end: refused with a value git applies, the step's tag taken with one it does not
+        for var, val in (('GIT_CEILING_DIRECTORIES', rt), ('GIT_DISCOVERY_ACROSS_FILESYSTEM', '1'),
+                         ('GIT_DISCOVERY_ACROSS_FILESYSTEM', 'bogus')):
+            rc, out = _step_child(d, tree, 'raise', **{var: val, E: good})
+            refused(out, f'GITTAG {cur} passed to child process', f'{var}={val!r} set in its environment')
+        for var, val in (('GIT_CEILING_DIRECTORIES', 'relative/dir'), ('GIT_DISCOVERY_ACROSS_FILESYSTEM', '0'),
+                         ('GIT_DISCOVERY_ACROSS_FILESYSTEM', 'false'), ('GIT_DISCOVERY_ACROSS_FILESYSTEM', '')):
+            rc, out = _step_child(d, tree, 'raise', **{var: val, E: good})
+            assert rc == 0 and ok_cur.search(out) and note in out and 'COUNTS {}' in out, (var, val, out[-1500:])
+        # a child whose own git resolved its commit with one set (a ceiling above the tree, discovery across filesystems
+        # on): checked as git found it, never refused for the variable
+        for var, val in (('GIT_CEILING_DIRECTORIES', os.path.dirname(rt)), ('GIT_DISCOVERY_ACROSS_FILESYSTEM', '1')):
+            rc, out = _step_child(d, tree, 'none', **{var: val, E: good})
+            assert rc == 0 and ok_cur.search(out) and 'GITTAG:' not in out and 'COUNTS {}' in out, (var, val, out[-1500:])
         # a copy inside another repository, passed the outer checkout's own HEAD tag: not the top of its own checkout
         outer = _repo(os.path.join(d, 'outer'))
         nested = os.path.join(outer, 'nested')
@@ -638,6 +713,84 @@ def test_child_takes_step_tag():
         if sib is not None:
             sib.kill()
             sib.wait()
+        shutil.rmtree(d, ignore_errors=True)
+
+
+# a worker of a 'spawn' pool, the step's grandchild: production's phase2_config from the code tree TREE, its own `git
+# rev-parse` raising the timeout (subprocess is patched at the top level, which spawn runs again in the worker)
+SPAWN_CHILD = """
+import multiprocessing, os, subprocess, sys
+sys.path.insert(0, %r)
+_run = subprocess.run
+
+
+def run(*a, **k):
+    argv = a[0] if a else k.get('args')
+    if isinstance(argv, (list, tuple)) and argv and os.path.basename(str(argv[0])) == 'git':
+        raise subprocess.TimeoutExpired(argv, k.get('timeout'))
+    return _run(*a, **k)
+
+
+subprocess.run = run
+
+
+def work(_):
+    try:
+        from exopipe.common.phase2_config import PIPELINE_GITTAG
+        from exopipe.common import phase2_config
+        return os.getppid(), f'GITTAG {PIPELINE_GITTAG} {phase2_config.PIPELINE_GITTAG}'
+    except Exception as e:              # returned, not raised: the refusal need not pickle
+        return os.getppid(), f'import failed: {type(e).__name__} {e}'
+
+
+if __name__ == '__main__':
+    with multiprocessing.get_context('spawn').Pool(1) as pool:
+        ppid, line = pool.map(work, [0])[0]
+    print('POOL', os.getpid(), 'WORKER PARENT', ppid)
+    print(line)
+"""
+
+
+def test_grandchild_takes_step_tag():
+    """The step's tag reaches a child two levels down - through a shell that forks it (`sh -c '...; true'`) and in a
+    worker of a 'spawn' pool - and the ancestor walk follows parents, not process groups: each intermediate leads a
+    session of its own (as a shell with job control makes it), so its process group is not the step's."""
+    import re
+    record = _record()
+    E = record.GITTAG_TREES_ENV
+    d = _scratch()
+    try:
+        tree = _code_tree(os.path.join(d, 'tree'))
+        tag, why = record.tree_tag(tree)
+        assert why == '' and len(tag) == 12, (tag, why)
+        good = record.code_tags_value({os.path.realpath(tree): tag})
+        ok = re.compile(r'^GITTAG %s %s$' % (tag, tag), re.M)
+        note = "its own git rev-parse gave 'clv15'"
+
+        def run(argv, **extra):
+            p = subprocess.run(argv, env=_env(**extra), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               universal_newlines=True, timeout=300, start_new_session=True)
+            return p.returncode, p.stdout
+        script = os.path.join(d, 'step_child.py')
+        with open(script, 'w') as f:
+            f.write(STEP_CHILD % (tree, 'raise'))
+        shell = ['sh', '-c', 'echo SHELL $$; "$0" "$1"; true', sys.executable, script]
+        rc, out = run(shell, **{E: good})
+        sh_pid = re.search(r'^SHELL (\d+)$', out, re.M)
+        assert rc == 0 and sh_pid and f'PARENT {sh_pid.group(1)}\n' in out, out[-1500:]          # the shell's child
+        assert int(sh_pid.group(1)) != os.getpid() and ok.search(out) and note in out and 'COUNTS {}' in out, out[-1500:]
+        rc, out = run(shell)                                            # nothing passed: refused there too
+        assert 'import failed: FallbackRefused' in out and 'the step process passed no tags' in out, out[-1500:]
+        script = os.path.join(d, 'spawn_child.py')
+        with open(script, 'w') as f:
+            f.write(SPAWN_CHILD % tree)
+        rc, out = run([sys.executable, script], **{E: good})
+        pool = re.search(r'^POOL (\d+) WORKER PARENT (\d+)$', out, re.M)
+        assert rc == 0 and pool and pool.group(1) == pool.group(2) != str(os.getpid()), out[-1500:]    # the pool's child
+        assert ok.search(out) and note in out, out[-1500:]
+        rc, out = run([sys.executable, script])
+        assert 'import failed: FallbackRefused' in out and 'the step process passed no tags' in out, out[-1500:]
+    finally:
         shutil.rmtree(d, ignore_errors=True)
 
 
@@ -744,7 +897,8 @@ def test_end_to_end():
 
 
 TESTS = [test_check_never_forks, test_git_env_refuses, test_toplevel_rules, test_gittag_must_be_the_checkouts_head_commit,
-         test_step_resolves_tags, test_child_takes_step_tag, test_filesystem_boundary, test_end_to_end]
+         test_step_resolves_tags, test_child_takes_step_tag, test_grandchild_takes_step_tag, test_filesystem_boundary,
+         test_end_to_end]
 
 
 def main():
