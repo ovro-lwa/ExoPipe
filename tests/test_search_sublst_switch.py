@@ -928,13 +928,19 @@ def test_a_switched_cell_is_not_stood_after_the_promotion():
             assert not [f for f in os.listdir(lay['PREC']) if f.startswith(f'sublst-B_{c}_')]
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import test_search_sublst_perhour_rerun as H
+    s = H.TS.cfg().search_sublst
     for S in ('I', 'V'):
         root = H._scratch()
+        tables = []                             # the sandbox's own null-trial tables and their md5: production's are on the
+        for k in ('V110_NULL_TRIALS', 'V110_PA_NULL'):                                                  # search nodes only
+            p = H._touch(os.path.join(root, '_v110', f'{k}.csv'), f'{k} of the sandbox')
+            tables += [(s, k, p), (s, k + '_MD5', SW.md5_file(p)[0])]
         try:
-            plan, _u, _l = H._preflight(root, S, ledger_dates=[], rec=None)
-            assert plan.get('refuse') == 'LATER-GATES', plan.get('refuse')
-            plan, _u, _l = H._preflight(root, S, ledger_dates=H.WINDOWS[:1], rec=None)    # rows there, no record
-            assert plan.get('refuse') and plan['refuse'] != 'LATER-GATES', plan.get('refuse')
+            with H._patched(*tables):
+                plan, _u, _l = H._preflight(root, S, ledger_dates=[], rec=None)
+                assert plan.get('refuse') == 'LATER-GATES', plan.get('refuse')
+                plan, _u, _l = H._preflight(root, S, ledger_dates=H.WINDOWS[:1], rec=None)    # rows there, no record
+                assert 'are already in the published attempt' in (plan.get('refuse') or ''), plan.get('refuse')
         finally:
             shutil.rmtree(root, ignore_errors=True)
 
