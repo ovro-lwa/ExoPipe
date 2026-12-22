@@ -8,7 +8,7 @@ catalog (wraps/merge_size_rule.py, its own arguments) runs the module, and gets 
 
 WHY: the merge refuses a whole attempt that searched a night data_decisions.csv excludes now, and drops the cell's search
 marker (exopipe_ops p3s3_stale_exclusions.py, 2026-09-06). That rule was made for the deep tier. A 10-minute attempt holds
-every night of an LST and band; a night excluded since its search loses its own rows only, in the conformance step, and the
+every night of an LST and band; a night excluded since its search loses its rows in the conformance step, and the
 attempt stays (config catalog_sublst.NIGHT_EXCLUDED_AFTER_SEARCH, the one place of that decision; lib/catalog/
 excluded_since.py). Production's gate never fired on a 10-minute attempt: it asked the list, which is by night, for a window's
 date ('2025-09-13T02'; clv15 fix_ledger FINDING-20261222-EXCLUSION-TEST-NEVER-MATCHES-10-MINUTE-WINDOW-DATES). The corrected
