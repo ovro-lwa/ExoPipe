@@ -5,9 +5,10 @@
 statistical data on Stokes I sources.").
 
 The sources are verified isolated pulsars, each detection fitted as the search fits its own (size_rule.measure_detection). Per
-tier: the Stokes I rows with a fit at S/N >= 2, without the rows the search's structure test removed (veto 'mstruct_I'), the
-deep Full band (its size is not a point source's: FULL_BAND_SIZE) and the fits whose 1 sigma size error exceeds the size
-(rule_eff <= 0: no size measured). In bins of fitted S/N (EDGES; a bin under MIN_ROWS rows joins the next one up) the 99th
+tier: the Stokes I rows with a fit at S/N >= 2, without the deep Full band (its size is not a point source's: FULL_BAND_SIZE;
+its axis limits judge that band's rows all the same), the rows the search's structure test removed (veto 'mstruct_I') and the
+fits whose 1 sigma size error exceeds the size (rule_eff <= 0: no size measured). The deep table holds the values of the ledgers
+published on 2026-12-22; a detection of the older searches with no present one within 5 pixels is not in it. In bins of fitted S/N (EDGES; a bin under MIN_ROWS rows joins the next one up) the 99th
 percentiles of (size - 1 sigma) / beam and of axis ratio / the beam's are taken, made non-increasing with S/N (the running
 maximum from the high end), and stand at the bin's median S/N. The low band class (18-36 MHz and Red) has too few rows for
 limits of its own, so both band classes hold the same ones. The product has the envelope's format (size_rule.Envelope:
@@ -15,8 +16,8 @@ limits of its own, so both band classes hold the same ones. The product has the 
 injected limits.
 
 Usage (python: the pipeline's env):
-  python tools/size_limits_from_pulsars.py deep   --rows <pulsars_deep2.csv>  --out DIR
-  python tools/size_limits_from_pulsars.py sublst --rows <pulsars_tenmin.csv> --out DIR
+  python tools/size_limits_from_pulsars.py deep   --rows <pulsars_deep_present.csv> --out DIR
+  python tools/size_limits_from_pulsars.py sublst --rows <pulsars_tenmin.csv>       --out DIR
 Writes DIR/size_limits_v_<tier>.json only (the same bytes for the same table); the committed products are
 exopipe/common/size_limits_v_<tier>.json (md5s: config/steps/search.py, tests/test_size_limits_stokes.py).
 """
@@ -44,8 +45,8 @@ def read_rows(path):
         for r in csv.DictReader(f):
             if r['stokes'] != 'I':
                 continue
-            why = ('no fit' if r['fit'] != 'ok' else 'the deep Full band' if r['band'] == 'Full' else
-                   'removed by the structure test' if r['veto'] == 'mstruct_I' else
+            why = ('the deep Full band' if r['band'] == 'Full' else
+                   'removed by the structure test' if r['veto'] == 'mstruct_I' else 'no fit' if r['fit'] != 'ok' else
                    '1 sigma size error above the size' if not float(r['rule_eff']) > 0 else
                    f'S/N below {EDGES[0]}' if not float(r['rule_snr']) >= EDGES[0] else '')
             if why:

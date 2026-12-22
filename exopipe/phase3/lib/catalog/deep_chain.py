@@ -917,7 +917,8 @@ class DeepRun:
                                               'the deep pass (its conformance and multiples fork)')   # its axis step switched
                 if why:                                                                              # off needs the switch:
                     u.refuse(why)                                                                    # refused here, early
-            rc, tail, hits = self.call(u, 'p3s3_merge.py', [self.U], env, self.log,
+            merge, margs = SZ.merge_command(u.meta['size_rule'], self.script('p3s3_merge.py'), [self.U])
+            rc, tail, hits = self.call(u, merge, margs, env, self.log,
                                        keep=('merge gate:', 'merge: WARNING', 'merge refresh:', 'merge (test/plan run)'))
             if rc != 0:
                 self.say('merge gate REFUSED - pass aborted')
@@ -1873,7 +1874,10 @@ class DeepRun:
                 p('    writes: stage_harvest/harvest_manifest.csv; class harvest_manifest')
             elif stage == 'merge':
                 preds(self.u('merge'))
-                cmd([self.py, self.script('p3s3_merge.py'), self.U], self.env(state_dir=env_state)[1], self.log)
+                from exopipe.phase3.lib.search import size_rule as SZ
+                merge, margs = SZ.merge_command(SZ.one_rule_of('deep', []) if SZ.two_products('deep') else {},
+                                                self.script('p3s3_merge.py'), [self.U])
+                cmd([self.py, merge] + margs, self.env(state_dir=env_state)[1], self.log)
                 p('    writes: master_catalog.csv, master_catalog_refused.csv, selected_all.csv, v_deep_ledger.csv, '
                   'v_deep_images.csv, stale_attempts.csv (append), candidates/ refusals/ sigstack/ vresid/ iresid/ '
                   'v110_products/ parent_catalogs/; stage copies; class merged_record')

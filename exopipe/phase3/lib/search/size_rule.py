@@ -792,7 +792,8 @@ def engine_rule(cadence, lst=None, stokes=STOKES):
     minutes). From the step's environment (step_env_for); a process no step started reads its cadence's config (10min: the rule
     of ``lst``). REFUSED: an unknown rule, a product missing, without its pinned md5 or with another, or without its Stokes or a
     band class, an unknown FULL_BAND_SIZE, a 10-minute process with neither the step's environment nor its LST, both Stokes in
-    one run where each has its own product (every step runs one Stokes per child)."""
+    one run where each has its own product (every step runs one Stokes per child), and an environment that names another product
+    than the config's for that Stokes (a driver outside the steps that hands one product to both)."""
     rule = os.environ.get(RULE_ENV)
     if rule is None:
         rule, path, md5 = configured(cadence, lst, stokes)
@@ -801,9 +802,12 @@ def engine_rule(cadence, lst=None, stokes=STOKES):
     rule_value(rule)
     if rule == 'production':
         return None
-    product(cadence, stokes)             # both Stokes in one run, where each has its own product: refused here, step or not
+    want = product(cadence, stokes)      # both Stokes in one run, where each has its own product: refused here, step or not
     if not md5:
         _refuse(f'size rule {rule!r}: no md5 pinned for the envelope {path!r}')
+    if md5 != want[1]:
+        _refuse(f'size rule: this process was handed the envelope {path} (md5 {md5}), and the config judges Stokes '
+                f'{" and ".join(stokes)} at the {cadence} cadence by {want[0]} (md5 {want[1]})')
     return Envelope.load(path, md5, full_band=full_band_size(cadence)).require(covered(cadence, stokes))
 
 
@@ -917,6 +921,16 @@ def record_of(rec, stokes):
     if stokes == 'V' and rec.get('V'):
         return rec['V']
     return {k: v for k, v in rec.items() if k != 'V'}
+
+
+def merge_command(rec, script, args):
+    """(script to run, its arguments) of production's merge gate p3s3_merge.py for a catalog whose attempts' record is ``rec``
+    (one_rule_of): the script itself, or, where each Stokes has a product of its own, the runner that lets the two md5s differ
+    between the Stokes and by nothing else (lib/catalog/wraps/merge_size_rule.py)."""
+    if not rec.get('V'):
+        return script, list(args)
+    return (os.path.join(PKG_ROOT, 'exopipe', 'phase3', 'lib', 'catalog', 'wraps', 'merge_size_rule.py'),
+            [script, rec['md5'], rec['V']['md5']] + list(args))
 
 
 FULL_BAND_WORDS = {'off': 'Full band: no size test', 'rule': 'Full band: size tested'}

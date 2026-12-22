@@ -1533,7 +1533,9 @@ def st_merge(ctx, s, plan):
         return
     os.makedirs(U, exist_ok=True)
     s.u.meta['size_rule'] = ctx.size_rule()                 # one size / axis rule among the jobs, before their ledgers are joined
-    s.code(script, ctx.opsc('p3s3_sources.py'), ctx.opsc('p3s3_stale_exclusions.py'))
+    from exopipe.phase3.lib.search import size_rule as SZ
+    merge, margs = SZ.merge_command(ctx.size_rule(), script, [U])
+    s.code(script, ctx.opsc('p3s3_sources.py'), ctx.opsc('p3s3_stale_exclusions.py'), *([merge] if merge != script else []))
     # `rm -rf "$COLL" "$STATE" "$PT"` (sublst_catalogs.sh:96): the previous copies are moved aside, never deleted
     stamp = utc('%Y%m%dT%H%M%SZ')
     for d in (ctx.coll, ctx.state, ctx.pt):
@@ -1569,7 +1571,7 @@ def st_merge(ctx, s, plan):
     nv, ni = count_lines(f'{ctx.state}/published_V.csv'), count_lines(f'{ctx.state}/published_I.csv')
     ctx.log.say(f'published V={nv} I={ni} cell-Stokes from {ctx.src}')
     ctx.log.say('merge gate')
-    res = call(ctx, s, script, [U], env=ctx.env(), log=ctx.log.path, cwd=U)
+    res = call(ctx, s, merge, margs, env=ctx.env(), log=ctx.log.path, cwd=U)
     need_ok(res, 'S-G7 merge gate (p3s3_merge.py)', r'REFUS|merge', say=lambda: ctx.log.say('MERGE GATE REFUSED - stopping'))
     s.u.note(last_line(res.tail, r'merge') or 'merge done')
     s.out(f'{U}/master_catalog.csv', 'merged_record')

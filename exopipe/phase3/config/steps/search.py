@@ -91,7 +91,7 @@ class search_detect(_Section):
                                                             # SIZE_ENVELOPE = one product for both Stokes, as before. The limits from pulsars
                                                             # measured in Stokes I (R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-
                                                             # PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS (5)) are in
-                                                            # 'exopipe/common/size_limits_v_deep.json', md5 a5aa67f80f3694d3de744405438ba22b:
+                                                            # 'exopipe/common/size_limits_v_deep.json', md5 e8d85cd0708f42cb3f3b4cb814a1fa1f:
                                                             # set both keys to switch them on. Stokes V attempts searched before then refuse
                                                             # appends and the catalogue until they are searched again
     SIZE_ENVELOPE_V_MD5 = 'e184ac13f6eb2606ac966311cf3394a2'   # md5 of SIZE_ENVELOPE_V; gate G2 refuses another file

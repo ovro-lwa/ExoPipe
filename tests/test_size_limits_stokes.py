@@ -17,7 +17,8 @@ Checks:
      Stokes, and an hour's search and catalog steps, walked, ask for one at a time;
   4. SWITCHED ON, the catalogs (deep merge and check, 10-minute S-G7, the deep omission's G12): one product per Stokes passes;
      two within a Stokes, two rules, the products exchanged or a Stokes V attempt of the old product refuse; a frozen build is
-     pinned to its own Stokes' product;
+     pinned to its own Stokes' product; production's merge gate runs under wraps/merge_size_rule.py, which lets the md5 differ
+     between the Stokes and by nothing else, and only then (its copy here is production's function, compared on the host);
   5. a missing product, another md5, one without Stokes V, a non-finite or non-positive limit refuse;
   6. no --set reaches the four keys, with an allowance key or without.
 Run:  python tests/test_size_limits_stokes.py [test_name ...]
@@ -29,6 +30,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import types
@@ -43,7 +45,7 @@ from exopipe.phase3.lib.search import size_rule as SZ     # noqa: E402
 SEC = {'deep': 'search_detect', '10min': 'search_sublst'}
 OLD = {'deep': ('exopipe/common/size_envelope_deep.json', 'e184ac13f6eb2606ac966311cf3394a2'),
        '10min': ('exopipe/common/size_envelope_sublst.json', '7e7da6dfcda065d8379e104d74d064fb')}
-NEW = {'deep': ('exopipe/common/size_limits_v_deep.json', 'a5aa67f80f3694d3de744405438ba22b'),
+NEW = {'deep': ('exopipe/common/size_limits_v_deep.json', 'e8d85cd0708f42cb3f3b4cb814a1fa1f'),
        '10min': ('exopipe/common/size_limits_v_sublst.json', 'cc050e30e44a4d568a41195813f030ab')}
 FULL = {'deep': 'off', '10min': 'rule'}                       # the size test of the deep Full band (search_detect.FULL_BAND_SIZE)
 LST = {'deep': None, '10min': '13h'}                          # 13h: the envelope rule at 10 minutes
@@ -123,7 +125,7 @@ def _run(root, name, rec, label='X'):
 
 def test_the_products():
     src = open(os.path.join(REPO, 'exopipe', 'phase3', 'config', 'steps', 'search.py')).read()
-    for c, bins, rows in (('deep', 7, 949), ('10min', 9, 2485)):
+    for c, bins, rows in (('deep', 7, 909), ('10min', 9, 2485)):
         env = SZ.Envelope.load(SZ.resolve(NEW[c][0]), NEW[c][1]).require('V')
         assert NEW[c][0] in src and NEW[c][1] in src, f'the config names the product and its md5: {NEW[c]}'
         keys = [k for k in env.cal if k != 'provenance']
@@ -139,7 +141,7 @@ def test_the_products():
         # the ends, as fitted from the pulsar tables (S/N, size limit, axis limit, in beams)
         lo, hi = [(s, env.value('V', 'high', s, 'eff_q99'), env.value('V', 'low', s, 'axis_q99'))
                   for s in (env.points('V', 'high', 'eff_q99')[i][0] for i in (0, -1))]
-        want = {'deep': ((4.612, 4.305, 4.925), (21.687, 1.298, 1.441)), '10min': ((3.172, 4.688, 6.391), (19.155, 1.236, 1.207))}
+        want = {'deep': ((4.665, 3.824, 4.976), (21.605, 1.293, 1.440)), '10min': ((3.172, 4.688, 6.391), (19.155, 1.236, 1.207))}
         for got, w in zip((lo, hi), want[c]):
             assert all(abs(g - x) < 6e-4 for g, x in zip(got, w)), (c, got, w)
 
@@ -155,6 +157,7 @@ def test_the_script():
         rows += [dict(row, rule_snr=4.6, rule_axis=5.0)] * 60                                           # ... join 4.5-5
         rows += [dict(row, rule_snr=30, rule_eff=1 + 0.002 * i, rule_axis=1 + 0.001 * i, target='B') for i in range(60)]  # last bin
         left = [dict(row, stokes='V'), dict(row, fit='no'), dict(row, band='Full'), dict(row, veto='mstruct_I'),
+                dict(row, veto='mstruct_I', fit='no'),                                                  # not fitted because removed
                 dict(row, rule_eff=-0.1), dict(row, rule_snr=1.9)]                                      # none of these counts
         p = os.path.join(d, 'rows.csv')
         with open(p, 'w', newline='') as fh:
@@ -167,7 +170,8 @@ def test_the_script():
         cal = json.loads(first)
         pr = cal.pop('provenance')
         assert (pr['rows'], pr['rows_per_pulsar'], pr['rows_per_band_class']) == (195, {'A': 135, 'B': 60}, {'high': 190, 'low': 5})
-        assert sum(pr['rows_left_out'].values()) == 5, 'the five Stokes I rows left out, by reason: ' + str(pr['rows_left_out'])
+        assert pr['rows_left_out'] == {'the deep Full band': 1, 'removed by the structure test': 2, 'no fit': 1,
+                                       '1 sigma size error above the size': 1, 'S/N below 2': 1}, pr['rows_left_out']
         assert [b[2] for b in pr['bins']] == [70, 65, 60], pr['bins']
         assert set(cal) == {f'V_{c}_{s}' for c in ('low', 'high') for s in ('2.5345', '4.6', '30')}, sorted(cal)
         import numpy as np
@@ -245,6 +249,11 @@ def test_switched_the_search():
                             assert SZ.run_record(env) == _record(c, prod), (c, st, e)
                             _refuses(lambda: SZ.engine_rule(c, LST[c], 'IV'), f'{c}: both Stokes in one run', OLD[c][0],
                                      NEW[c][0], 'one Stokes per run')
+                    # a driver that hands every child one product: the child of the other Stokes refuses, both named
+                    hands, wants, other = (OLD[c], NEW[c], 'V') if st == 'I' else (NEW[c], OLD[c], 'I')
+                    with _environ(SZ.step_env('envelope', *hands, need=st)):
+                        _refuses(lambda: SZ.engine_rule(c, LST[c], other), f'{c}: Stokes {other} handed the other product',
+                                 *hands, *wants, f'judges Stokes {other} at the {c} cadence', exc=SZ.RuleRefusal)
                     # an attempt of each product: appended to under its own Stokes' product only, both named otherwise
                     att = os.path.join(d, f'{c}_{st}')
                     rd = _run(d, f'{c}_{st}', _record(c, prod))
@@ -255,7 +264,7 @@ def test_switched_the_search():
                 old = os.path.join(d, f'{c}_I', 'transients', 'Run_X')
                 _refuses(lambda: SZ.write_run_record(old, env), f'{c}: a V search into a run directory of the old product',
                          OLD[c][1][:12], NEW[c][1][:12], exc=SZ.RuleRefusal)
-                # a 46 MHz detection of S/N 7.4 and 1.9 beams (allowed by the pulsars: 1.82 deep, 1.54 at 10 minutes) is
+                # a 46 MHz detection of S/N 7.4 and 1.9 beams (allowed by the pulsars: 1.68 deep, 1.54 at 10 minutes) is
                 # removed by the pulsars' limits, not by the injections'
                 det = dict(ok=True, snr=7.4, eff=1.9, axis=1.2)
                 got = {n: SZ.size_verdict(SZ.Envelope.load(SZ.resolve(p[0]), p[1]), 'V', '46MHz', det)
@@ -498,6 +507,120 @@ def test_switched_the_deep_catalog():
         shutil.rmtree(d, ignore_errors=True)
 
 
+# production's merge gate, the part that reads the records: exopipe_ops/p3s3_merge.py:55-74 word for word (compared with the
+# script itself where it is on this host), between a stand-in for its attempts and one for its merge
+GATE_HEAD = '''import os, sys, collections, json
+LABEL = 'X'
+atts = json.load(open(os.environ['ATTS']))
+'''
+GATE = '''def _size_rule_of(a):
+    import json as _json
+    p = f"{a['dir']}/transients/Run_{LABEL}/size_rule.json"
+    if not os.path.exists(p):
+        return ('production',)
+    try:
+        r = _json.load(open(p))
+        return (r['rule'], r['md5'], r['version'], r.get('full_band_size', ''))
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        sys.exit(f'merge gate: REFUSED - {p} is not a size-rule record ({type(e).__name__}: {e}) - REFUSING')
+_size_rules = collections.defaultdict(list)
+for a in atts:
+    if a['harvested']:
+        _size_rules[_size_rule_of(a)].append(f"{a['cell']}/{a['stokes']}")
+if len(_size_rules) > 1:
+    sys.exit(f'merge gate: REFUSED - the published attempts were searched under {len(_size_rules)} size rules: '
+             + '; '.join(f"{' '.join(str(x) for x in k)} - {len(v)} attempt(s), e.g. {v[0]}" for k, v in sorted(_size_rules.items()))
+             + ' - one rule per catalog: re-search those cells under one rule - REFUSING')
+'''
+GATE_TAIL = '''if __name__ == '__main__':
+    print(f'merged {len(atts)} under {len(_size_rules)} rule(s) as {__file__} {sys.argv} {sys.path[0]}')
+    sys.exit(int(os.environ.get('RC', '0')))
+'''
+REAL_MERGE = '/lustre/gh/main/exopipe_ops/p3s3_merge.py'
+
+
+def test_switched_the_merge_gate():
+    """wraps/merge_size_rule.py over production's gate, and which command the two merge stages run."""
+    from exopipe.phase3.lib.catalog import tier_sublst as CS
+    if os.path.exists(REAL_MERGE):
+        assert open(REAL_MERGE).read().count(GATE) == 1, f'{REAL_MERGE}: its size-rule gate is not the one tested here'
+    d = _scratch()
+    try:
+        script, wrap = os.path.join(d, 'p3s3_merge.py'), SZ.merge_command({'md5': 'i', 'V': {'md5': 'v'}}, 's', [])[0]
+        old, new = _record('deep', OLD['deep']), _record('deep', NEW['deep'])
+        md5 = [OLD['deep'][1], NEW['deep'][1]]
+
+        def run(recs, args=None, text=GATE_HEAD + GATE + GATE_TAIL, **env):
+            """(exit status, output) of the runner on attempts {name: record}, the Stokes the name's first letter."""
+            top = tempfile.mkdtemp(dir=d)
+            for n, r in recs.items():
+                _run(top, n, r)
+            atts = [dict(cell='05h_Full', stokes=n[0].upper(), dir=os.path.join(top, n), harvested='x' not in n) for n in recs]
+            with open(os.path.join(top, 'atts.json'), 'w') as f:
+                json.dump(atts, f)
+            with open(script, 'w') as f:
+                f.write(text)
+            r = subprocess.run([sys.executable, wrap] + ([script] + md5 + ['/U'] if args is None else args), stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, universal_newlines=True, timeout=120,
+                               env=dict(os.environ, ATTS=os.path.join(top, 'atts.json'), **env))
+            return r.returncode, r.stdout
+        rc, out = run({'i1': old, 'i2': old, 'v1': new, 'v2': new, 'vx': old})      # vx: not harvested, the script skips it
+        assert rc == 0 and f"merged 5 under 1 rule(s) as {script} ['{script}', '/U'] {d}" in out, (rc, out)
+        assert f'Stokes I under the size product {md5[0]}, Stokes V under {md5[1]}' in out, out
+        assert run({'i1': old, 'v1': new}, RC='7')[0] == 7, 'the exit status of the script is not passed on'
+        assert run({'i1': None, 'v1': None})[0] == 0, "production's rule in both Stokes: one rule"
+        for what, recs, words in (
+                ('a Stokes V attempt of the product of Stokes I', {'i1': old, 'v1': new, 'v2': old}, ('05h_Full/V', *md5)),
+                ('a Stokes I attempt of the product of Stokes V', {'i1': old, 'i2': new, 'v1': new}, ('05h_Full/I', *md5)),
+                ('a third product', {'i1': old, 'v1': dict(new, md5='0' * 32)}, ('05h_Full/V', '0' * 32)),
+                ('two record versions', {'i1': old, 'v1': dict(new, version='size-rule-2')}, ('2 size rules', 'size-rule-2')),
+                ('two Full-band tests', {'i1': old, 'v1': dict(new, full_band_size='rule')}, ('2 size rules',)),
+                ("production's rule in one Stokes", {'i1': old, 'v1': None}, ('2 size rules', 'production')),
+                ('a record without its md5', {'i1': old, 'v1': {'rule': 'envelope'}}, ('not a size-rule record',))):
+            rc, out = run(recs)
+            assert rc == 1 and 'merge gate: REFUSED' in out and 'merged' not in out and all(w in out for w in words), (what, rc, out)
+        body = GATE_HEAD + GATE + GATE_TAIL
+        for what, kw in (
+                ('no function', dict(text=GATE_HEAD + GATE_TAIL)),
+                ('the function twice', dict(text=body + GATE)),
+                ('the function not at module level', dict(text='if 1:\n' + ''.join('    ' + x for x in body.splitlines(True)))),
+                ('another argument', dict(text=body.replace('_size_rule_of(a)', '_size_rule_of(b)'))),
+                ('the function kept under another name', dict(text=body.replace('_size_rules =', 'g = _size_rule_of\n_size_rules ='))),
+                ('no md5', dict(args=[script, 'e184', md5[1], '/U'])), ('too few arguments', dict(args=[script, md5[0]])),
+                ('no script', dict(args=[script + 'x'] + md5))):
+            rc, out = run({'i1': old, 'v1': new}, **kw)
+            assert rc == 2 and 'MERGE-SIZE-RULE REFUSING' in out and 'merged' not in out, (what, rc, out)
+        # which command runs: the script itself unless the catalog holds two products
+        assert SZ.merge_command(old, script, ['/U']) == (script, ['/U']) == SZ.merge_command(SZ.run_record(None), script, ['/U'])
+        assert SZ.merge_command(dict(old, V=new), script, ['/U']) == (wrap, [script] + md5 + ['/U']) and os.path.isfile(wrap)
+
+        class Ran(Exception):
+            pass
+
+        def ran(ctx, s, cmd, args, *a, **k):
+            raise Ran([cmd] + list(args))
+        for n, v, want in (('new', dict(old, V=new), lambda o, U: [wrap, o] + md5 + [U]), ('off', old, lambda o, U: [o, U])):
+            t = os.path.join(d, n)
+            ops = os.path.join(t, 'ops', 'p3s3_merge.py')
+            names = ('coll', 'state', 'pt', 'recdir', 'src', 'U')
+            ctx = types.SimpleNamespace(low='13h', night=None, lst='13h', label='X', py={'default': 'python'}, dry=False,
+                                        opsc=lambda x, t=t: os.path.join(t, 'ops', x), size_rule=lambda v=v: v, env=dict,
+                                        log=types.SimpleNamespace(say=lambda *a: None, path=None),
+                                        **{k: os.path.join(t, k) for k in names})
+            ctx.jobs_src = ctx.src
+            code = []
+            s = types.SimpleNamespace(code=lambda *a: code.extend(a), u=types.SimpleNamespace(meta={}, note=lambda *a: None))
+            with _patched((CS, 'call', ran)):
+                try:
+                    CS.st_merge(ctx, s, [])
+                    raise AssertionError('the 10-minute merge stage ran no command')
+                except Ran as e:
+                    assert e.args[0] == want(ops, ctx.U), e.args[0]
+            assert ops in code and (wrap in code) == (n == 'new') and s.u.meta['size_rule'] == v, code
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 # ---- 5. a product that cannot judge -------------------------------------------------------------------------------------------
 
 def test_refused_products():
@@ -559,7 +682,7 @@ def test_no_override_reaches_the_products():
 
 TESTS = [test_the_products, test_the_script, test_committed_one_product, test_switched_the_search,
          test_no_step_asks_for_both_stokes, test_switched_the_catalog_rule, test_switched_the_10_minute_catalog_and_omission,
-         test_switched_the_deep_catalog, test_refused_products, test_no_override_reaches_the_products]
+         test_switched_the_deep_catalog, test_switched_the_merge_gate, test_refused_products, test_no_override_reaches_the_products]
 
 
 def main(argv):

@@ -1401,6 +1401,65 @@ def test_size_rule_in_the_chain():
     assert rec(f'{LABEL}.merge')['meta']['conform_axis'] == "production's step"
 
 
+def test_size_products_per_stokes_in_the_chain():
+    """A size product of its own for Stokes V (search_detect.SIZE_ENVELOPE_V) through the merge stage, with production's
+    p3s3_merge.py itself in the stub root. Limits as committed: both Stokes under one product, the script run directly. Switched
+    on: Stokes V's attempts under their product merge into the same catalog, byte for byte, through wraps/merge_size_rule.py -
+    the script alone refuses them; one Stokes V attempt under Stokes I's product, or one Stokes I attempt under Stokes V's, is
+    refused."""
+    import json as _json
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.lib.search import size_rule as SZ
+    keys = ('SIZE_ENVELOPE_V', 'SIZE_ENVELOPE_V_MD5')
+    kept = [getattr(CFG.search_detect, k) for k in keys]
+    prod = 'exopipe/common/size_limits_v_deep.json'
+    pin = (prod, hashlib.md5(open(os.path.join(REPO, prod), 'rb').read()).hexdigest())
+    old = SZ.configured_record('deep', stokes='I')
+    new = dict(old, envelope=os.path.basename(prod), md5=pin[1])
+
+    def world(v, but=()):
+        """make_world with production's merge script; Stokes V's records ``v``, the attempts ``but`` {cell_Stokes: record}."""
+        make_world()
+        shutil.copyfile(f'{REAL_OPS}/p3s3_merge.py', f'{T}/exopipe_ops/p3s3_merge.py')
+        stub_conform('patched')
+        for rd in sorted(glob.glob(f'{T}/collect/*/attempts/*/transients/Run_{LABEL}')):
+            job = rd.split('/')[-3].rsplit('_', 1)[0]
+            with open(os.path.join(rd, SZ.RUN_RECORD), 'w') as f:
+                _json.dump(dict(but).get(job, v if job.endswith('_V') else old), f)
+
+    def merge(expect):
+        cli('--stages', 'preflight,harvest,merge', expect=expect)
+        r = rec(f'{LABEL}.merge')
+        return r, [' '.join(c['argv']) for c in r['meta'].get('commands') or []]
+    try:
+        world(old)
+        r, cmds = merge(0)
+        assert r['meta']['size_rule'] == old and len(cmds) == 1 and 'merge_size_rule' not in cmds[0], (r['meta'], cmds)
+        catalog = open(f'{U}/master_catalog.csv', 'rb').read()
+        assert catalog.count(b'\n') > 10
+        for k, v in zip(keys, pin):
+            setattr(CFG.search_detect, k, v)
+        world(new)
+        env = dict(os.environ, P3S_LABEL=LABEL, P3S3_STATE_DIR=f'{T}/ops_state/{LABEL.lower()}_state',
+                   P3S3_COLLECT_ROOTS=f'{T}/collect')
+        alone = subprocess.run([sys.executable, f'{T}/exopipe_ops/p3s3_merge.py', f'{T}/alone'], env=env, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, universal_newlines=True, timeout=300)
+        assert alone.returncode == 1 and 'under 2 size rules' in alone.stdout and old['md5'] in alone.stdout \
+            and new['md5'] in alone.stdout, alone.stdout[-800:]
+        r, cmds = merge(0)
+        assert r['meta']['size_rule'] == dict(old, V=new), r['meta']['size_rule']
+        assert len(cmds) == 1 and f"merge_size_rule.py {T}/exopipe_ops/p3s3_merge.py {old['md5']} {new['md5']} {U}" in cmds[0], cmds
+        assert open(f'{U}/master_catalog.csv', 'rb').read() == catalog, 'the merged catalog differs from the one-product one'
+        for job, bad in (('05h_Full_V', old), ('05h_23MHz_I', new)):
+            world(new, but={job: bad})
+            r, cmds = merge(2)
+            assert r['status'] == 'refused' and not cmds and old['md5'][:12] in r['reason'] and new['md5'][:12] in r['reason'] \
+                and f'Stokes {job[-1]}' in r['reason'], (job, r['reason'])
+    finally:
+        for k, v in zip(keys, kept):
+            setattr(CFG.search_detect, k, v)
+
+
 def _engine_frame(seed, amp, smaj, smin, n=300):
     """A synthetic search frame (beam-correlated unit noise, a deep 36 MHz frame's beam: 2.7 px) with one source at its
     center: FWHM smaj x BMAJ by smin x BMIN at the beam's PA, peak ``amp`` x the noise. Returns (frame, (BMAJ, BMIN, CDELT))."""
@@ -1724,7 +1783,7 @@ ORDER = ['test_help_and_dry_run', 'test_b30_code_identity_gate_refuses_a_stub_ro
          'test_qa_percentiles_refuse_a_table_without_counts',
          'test_merge_refresh_replaces_a_changed_attempt', 'test_merge_refusal_record_keeps_extraction_rows',
          'test_merge_widens_a_ledger_header_that_extends_another',
-         'test_size_rule_in_the_chain', 'test_full_band_in_the_chain', 'test_b30_identity_pre_check',
+         'test_size_rule_in_the_chain', 'test_size_products_per_stokes_in_the_chain', 'test_full_band_in_the_chain', 'test_b30_identity_pre_check',
          'test_b30_ephem_pre_check', 'test_b02_check_mode_in_the_chain', 'test_b02_check_chain_to_conform',
          'test_binding_against_production_and_a_mismatch', 'test_grouping_design_b_in_the_chain',
          'test_ported_heredocs_match_production_bytes', 'test_content_tests_catch_defects', 'test_compileall']
