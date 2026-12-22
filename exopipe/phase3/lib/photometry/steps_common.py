@@ -1,6 +1,7 @@
 """Shared orchestration of `exopipe3 photometry` (steps/photometry.py): run-level gates, engine resolution, stage selection,
 the in-place call wrapper, record helpers and the dry-run plan printer. No result-changing constant lives here (config
 sections photometry*); the engines run IN PLACE through core/legacy.run (DESIGN 11.1)."""
+import contextlib
 import hashlib
 import os
 import sys
@@ -410,6 +411,31 @@ def engine_env(name, threads=None):
         for k in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS'):
             env[k] = str(threads)
     return env
+
+
+@contextlib.contextmanager
+def one_blas_thread():
+    """This process's BLAS at one thread for the with-block: the pools already loaded (threadpoolctl), and by the environment one
+    that loads meanwhile (scipy.ndimage brings its own OpenBLAS). The deep measure units run as threads of one process, and
+    OpenBLAS stops its thread pool when one of them forks to start its engine: a threaded product in the content test of
+    another then waits for ever (10h 2026-12-12, on 2026-12-22). The engines are not affected: photometry.ENV sets the same
+    variables for each of them."""
+    try:
+        from threadpoolctl import threadpool_limits
+    except ImportError as e:
+        raise Refusal('M-BLAS: %s: the BLAS threads of this process cannot be limited while units run in threads' % e) from None
+    names = sorted(cfg().photometry.ENV['deep_measure'])
+    old = {k: os.environ.get(k) for k in names}
+    os.environ.update({k: '1' for k in names})
+    try:
+        with threadpool_limits(limits=1):
+            yield
+    finally:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 
 def logs_dir(run):
