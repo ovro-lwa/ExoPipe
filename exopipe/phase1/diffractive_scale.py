@@ -96,15 +96,19 @@ reported second; its keys and columns (status, combined, beta, ...) keep their n
 status of the fit over all subbands and 'headline_status' the hour's.  The 6-hour window (STEP 3) still uses the dT series of
 the fit over all subbands.  CENSORED HOURS (Gregg 2026-12-22; _censored_fit): in a quiet hour the screen falls below the noise
 floor in the highest subbands first.  Where D(1 km) minus the floor is not positive in the highest subbands only (every failing
-subband above every passing one, CENSORED_MIN_SUBBANDS or more passing), the fit above 40 MHz is repeated without them, and
-an hour with no source admitted above 40 MHz takes its headline from those refits: 'measured, highest subbands below the noise
-floor', with the subbands used and left out.  Failures that are scattered, in the middle, at the low end or nearly
+subband above every passing one), the fit above 40 MHz is repeated without them.  A refit from CENSORED_MIN_SUBBANDS or more
+subbands is a measurement; one from fewer is stored with its values and the reason, and is not reported.  An hour with no
+source admitted above 40 MHz takes its headline from the reported refits: 'measured, highest subbands below the noise floor',
+with the subbands used and left out.  Failures that are scattered, in the middle, at the low end or nearly
 everywhere, and subbands without a measured D(1 km), stay 'no measurement: data problem', with the subbands named.  When
 the alpha test ALONE fails (positive everywhere, but not falling as nu^-2) no subband is left out and there is no
 measurement, as before.  In the refit itself only the shallow side of the alpha test refuses (an excess that falls more
 slowly than nu^-1.5): leaving out subbands at the floor, and a floor fitted between the noisier core antennas, make a purely
 dispersive screen look steeper than nu^-2.5 (_censored_fit).
-Its calibration on synthetic screens: tests/calibrate_diffractive_scale_censored.py.
+Its calibration on synthetic screens is CENSORED_CALIBRATION (tests/calibrate_diffractive_scale_censored.py makes it), and
+CENSORED_CALIBRATION_FOUND, in every record, says what it found: against the screen plus the fit's own noise, which is what
+D(1 km) means everywhere in this step, a refit is as good as a fit with all subbands; against the screen ALONE its D(1 km)
+is high by 10-17%, more than the quoted error, because noise is a larger share of it in a quiet hour.
 LOW-BAND EXCESS (Gregg 2026-12-22; _low_band_excess): per source, the structure function at the baseline bin nearest
 LOW_BAND_EXCESS_AT_M scaled to 60 MHz by (nu / 60 MHz)^2, its median over 18-32 MHz divided by its median over 36-50 MHz; the
 hour's is that of the first source of the headline, with the source's and Jupiter's elevation.  About 1 for turbulence alone.
@@ -254,10 +258,22 @@ _HEADLINE_RULING = ('R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT
                     'MEASUREMENTS',)
 SECOND_FIT_ABOVE_HZ = 40.0e6         # the HEADLINE fit: only subbands with every channel at or above this (the second joint fit
 #                                      of review 2026-12-08; the headline since 2026-12-22, _headline)
-# CENSORED HOURS: the fewest subbands a refit without the highest ones may use (_censored_fit)
-CENSORED_MIN_SUBBANDS = 3            # a TEC, a delay and a constant per antenna need 3; to be set from the synthetic screens
-CENSORED_CALIBRATION = None
-CENSORED_CALIBRATION_FOUND = None
+# CENSORED HOURS: the fewest subbands from which a refit without the highest ones is reported (_censored_fit), from the
+# calibration's criterion: from 7 subbands on, against the screen plus the fit's own noise, every median error is below a
+# quarter of the quoted one and the quoted errors cover as often as with all ten subbands, to 0.05.  (With each limit widened
+# by the standard error of the value compared with it, a form written after half of the hours had been seen, it would be 4.)
+CENSORED_MIN_SUBBANDS = 7
+CENSORED_CALIBRATION = {
+    'id': 'diffractive-scale refit of censored hours, synthetic von Karman screens, 2026-12-22',
+    'file': 'tests/fixtures/diffractive_scale_censored_calibration.json',
+    'sha256': '12a099d2d0b0ea28c9ffb3567a7aa1f1006f7759118c59c18225383f9371e83a'}
+CENSORED_CALIBRATION_FOUND = (
+    'refits from 7 to 9 subbands, one source at the zenith.  Against the screen plus the noise of the fit itself (what '
+    'D(1 km) means in this step): D(1 km) low by 0.6-1.3% (at most 0.16 of the quoted error), the quoted error covers in '
+    '68-72% of the hours (70% for the fit with all ten subbands); choosing the subbands by their own values shifts D(1 km) '
+    'by less than 1%.  Against the screen ALONE, NOT small: D(1 km) high by 10-17% (1.2-1.8 quoted errors; 7% with all ten '
+    'subbands), beta by up to 0.08 (1.7), and the quoted error of D(1 km) covers in 36-45% of the hours (52%); D(1 km) minus '
+    'the floor, stored beside it, is low by 1-5% and covers in 62-70% (70%)')
 # LOW-BAND EXCESS (_low_band_excess): a diagnostic, it removes nothing and has no threshold
 LOW_BAND_EXCESS_AT_M = 100.0         # the baseline bin whose median length is nearest this
 LOW_BAND_EXCESS_LOW = ('18MHz', '23MHz', '27MHz', '32MHz')           # the median over these subbands ...
@@ -1376,11 +1392,12 @@ def _censored_fit(sub, per, a40, dphi, wgt, iblock, r, block, m2, el, used_t):
     fitted floor is positive) found in the subbands at or above SECOND_FIT_ABOVE_HZ:
       NOT_NEEDED    a40 (_second_fit's entry) is admitted: there is nothing to refit;
       CENSORED      the test fails in the highest subbands only: every failing subband lies above every passing one, at least
-                    CENSORED_MIN_SUBBANDS pass, D(1 km) and the floor are measured in every subband and the source is solved
-                    in enough snapshots of each.  The joint fit is repeated on the passing subbands.  Its admission is the
-                    measurement gate and the shallow side of the alpha test: an excess that falls more slowly than
-                    nu^(ALPHA_EXPECTED + ALPHA_TOLERANCE) over those subbands is not dispersive, and no floor explains it.
-                    The steep side does not refuse it.  The excess of the highest passing subband is by selection close to
+                    3 pass (the joint fit has three values per antenna), D(1 km) and the floor are measured in every subband
+                    and the source is solved in enough snapshots of each.  The joint fit is repeated on the passing subbands.
+                    Its admission is CENSORED_MIN_SUBBANDS subbands (a refit from fewer keeps its values and the reason, and
+                    is not reported), the measurement gate and the shallow side of the alpha test: an excess that falls more
+                    slowly than nu^(ALPHA_EXPECTED + ALPHA_TOLERANCE) over those subbands is not dispersive, and no floor
+                    explains it.  The steep side does not refuse it.  The excess of the highest passing subband is by selection close to
                     zero, and the fitted floor (that of the short baselines, between the noisier core antennas) is higher
                     than the noise at 1 km; both make the excess of a purely dispersive screen fall faster than nu^-2.5 in
                     nearly every synthetic hour (CENSORED_CALIBRATION).  'alpha' is recorded whatever it is;
@@ -1414,13 +1431,16 @@ def _censored_fit(sub, per, a40, dphi, wgt, iblock, r, block, m2, el, used_t):
     if bad and good and min(bad) < max(good):
         out['reasons'].append(f'D(1 km) minus the floor is not positive in {", ".join(names(bad))}, and these are not the '
                               'highest subbands only')
-    elif bad and len(good) < CENSORED_MIN_SUBBANDS:
+    elif bad and len(good) < 3:
         out['reasons'].append(f'D(1 km) minus the floor is not positive in {", ".join(names(bad))}, which leaves {len(good)} '
-                              f'subbands of the {CENSORED_MIN_SUBBANDS} a refit needs')
+                              'of the 3 subbands the joint fit needs')
     if out['reasons']:
         out['case'] = DATA_PROBLEM
         return out
     out.update(case=CENSORED, subbands=names(good), subbands_left_out=names(bad))
+    if len(good) < CENSORED_MIN_SUBBANDS:
+        out['reasons'].append(f'D(1 km) minus the floor is not positive in {", ".join(names(bad))}: the refit has {len(good)} '
+                              f'subbands and is reported from {CENSORED_MIN_SUBBANDS} on')
     out['alpha'] = _dispersive(per, good)[1]
     if out['alpha'] > ALPHA_EXPECTED + ALPHA_TOLERANCE:
         out['reasons'].append(f'not dispersive: excess falls as nu^{out["alpha"]:.2f}, more slowly than '
@@ -2972,8 +2992,10 @@ def plot_hour(rec, path):
             ax.grid(True, which='both', color='#e4e3df', linewidth=0.6)
             ax.tick_params(colors=_MUTED, labelsize=8)
         hs = _above_40mhz_entry(s)
-        status = ('admitted' + (f', without {", ".join(hs["subbands_left_out"])}' if hs.get('subbands_left_out') else '')
-                  if hs['admitted'] else 'not admitted above 40 MHz: ' + '; '.join(hs['reasons']))
+        left = hs.get('subbands_left_out')
+        status = ('admitted' + (f' without {", ".join(left)}' if left else '')
+                  + ('' if s['source'] in h['sources'] else ', not in the headline') if hs['admitted']
+                  else 'not admitted above 40 MHz: ' + '; '.join(hs['reasons']))
         status = textwrap.shorten(status, 230, placeholder=' ...')
         status = '\n'.join(textwrap.wrap(status, 66))         # stays within the left panel's width
         cv, cv_all = hs.get('curve_60MHz', []), s.get('curve_60MHz', [])
@@ -3154,7 +3176,8 @@ def run(folders, out_dir, positions_file=None, decisions=None, no_exclusions=Fal
             log(f'hour {lst} {date}: {headline_text(rec)}; all subbands: {rec["status"]} ({time.time() - t0:.0f} s)')
         except DiffScaleRefusal as e:
             refused += 1
-            row = dict(date=date, lst=lst, status='refused', headline_status='refused', refusal=str(e), reasons=str(e), refused_subbands=json.dumps(bad))
+            row = dict(date=date, lst=lst, status='refused', headline_status='refused', refusal=str(e), reasons=str(e),
+                       refused_subbands=json.dumps(bad))
             refused_by_night.setdefault(date, []).append({'lst': lst, 'reason': str(e)})
             log(f'REFUSED hour {lst} {date} (nothing of it written by this run): {e}')
         rows_by_night.setdefault(date, []).append(row)

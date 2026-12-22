@@ -61,7 +61,7 @@ PINNED = {
     # frequency; the fewest subbands of a censored hour's refit (the calibration's result,
     # tests/fixtures/diffractive_scale_censored_calibration.json); the low-band excess ratio's baseline and subbands
     "diffractive_scale.SECOND_FIT_ABOVE_HZ": 40.0e6,
-    "diffractive_scale.CENSORED_MIN_SUBBANDS": 3,
+    "diffractive_scale.CENSORED_MIN_SUBBANDS": 7,
     "diffractive_scale.LOW_BAND_EXCESS_AT_M": 100.0,
     "diffractive_scale.LOW_BAND_EXCESS_LOW": ("18MHz", "23MHz", "27MHz", "32MHz"),
     "diffractive_scale.LOW_BAND_EXCESS_REFERENCE": ("36MHz", "41MHz", "46MHz", "50MHz"),

@@ -1144,11 +1144,48 @@ def test_the_widened_jackknife_and_its_calibration():
         REPORT.append(line)
 
 
+def test_the_censored_refit_calibration():
+    """The fewest subbands of a censored hour's refit is the calibration file's answer to its criterion as first written, and the record
+    names the file with its checksum and says what was found.  What the refit does not deliver is in the file too: D(1 km)
+    includes the noise at 1 km, which is a large share of it with few subbands."""
+    import hashlib
+    with open(os.path.join(ROOT, ds.CENSORED_CALIBRATION['file']), 'rb') as f:
+        raw = f.read()
+    cal = json.loads(raw)
+    assert hashlib.sha256(raw).hexdigest() == ds.CENSORED_CALIBRATION['sha256']
+    assert cal['calibration'] == ds.CENSORED_CALIBRATION['id'] and cal['step_version'].split()[0] == ds.STEP_VERSION.split()[0]
+    g, res, lim = cal['grid'], cal['results'], cal['criterion']
+    assert (max(g['D1km_over_top_floor']), min(g['D1km_over_top_floor'])) == (3.0, 0.003), g['D1km_over_top_floor']
+    assert g['hours'] == 60 * g['conditions'] == 3720 and len(g['floor_over_top_floor_by_subband']) == 10
+    # the criterion, worked out again from the numbers in the file: as first written (the step's), and with standard errors
+    truth, ref, over = 'against_screen_plus_noise', res['reference'], ({}, {})
+    for k, v in res['by_number_of_subbands'].items():
+        r = v['reported']
+        n, m = r['with_a_value'], ref['with_a_value']
+        for j, found in enumerate(over):
+            found[k] = [] if n >= lim['hours_with_a_value_at_least'] else ['hours']
+            for q in ('D1km_60MHz', 'beta', 'r_diff_60MHz'):
+                x, y = r[q][truth], ref[q][truth]['coverage_widened']
+                z = x['coverage_widened']
+                if abs(x['bias_median']) - j * x['bias_standard_error'] >= lim['bias_over_quoted_error_below'] * r[q]['quoted_error_median']:
+                    found[k].append(q + ': bias')
+                if y - z > lim['coverage_below_the_reference_by_at_most'] + j * (z * (1 - z) / n + y * (1 - y) / m) ** 0.5:
+                    found[k].append(q + ': coverage')
+    assert over == (res['limits_exceeded_as_first_written'], res['limits_exceeded_with_standard_errors']) and sorted(over[1]) == list('3456789'), over
+    fewest = [min([k for k in range(3, 10) if not any(o[str(i)] for i in range(k, 10))], default=None) for o in over]
+    assert fewest == [cal['minimum_subbands'], cal['minimum_with_standard_errors']] and 'standard error' in lim['second_form'], fewest
+    h, rec = hour_iso()
+    c = rec['censored_refit']
+    assert c['minimum_subbands'] == ds.CENSORED_MIN_SUBBANDS and c['calibration'] == ds.CENSORED_CALIBRATION
+    assert c['found'] == ds.CENSORED_CALIBRATION_FOUND and rec['settings']['CENSORED_CALIBRATION'] == ds.CENSORED_CALIBRATION
+    assert ds.CENSORED_MIN_SUBBANDS == cal['minimum_subbands']
+
+
 # ---- the headline above 40 MHz, the refit without the highest subbands, the low-band excess (Gregg 2026-12-22; design
 # plan/designs/PEEL_QA_IN_V2_DESIGN_20261217.md, sections 3.1, 3.3 and 3.4)
-QUIET_BANDS = ['23MHz', '36MHz', '41MHz', '50MHz', '59MHz', '64MHz', '69MHz', '73MHz', '78MHz', '82MHz']
+QUIET_BANDS = ['23MHz', '36MHz', '41MHz', '50MHz', '55MHz', '59MHz', '64MHz', '69MHz', '73MHz', '78MHz', '82MHz']
 QUIET_LEFT_OUT = ['78MHz', '82MHz']
-QUIET_USED = ['41MHz', '50MHz', '59MHz', '64MHz', '69MHz', '73MHz']
+QUIET_USED = ['41MHz', '50MHz', '55MHz', '59MHz', '64MHz', '69MHz', '73MHz']
 SCATTERED = ['59MHz', '82MHz']
 
 
@@ -1340,10 +1377,15 @@ def test_only_failures_in_the_highest_subbands_are_refitted():
         c, bands = _censored('+' * good + '-' * (10 - good))
         assert c['case'] == ds.CENSORED and c['admitted'] and c['subbands'] == bands[:good], (good, c)
         assert c['subbands_left_out'] == bands[good:] and abs(c['alpha'] + 2) < 1e-9, (good, c)
+    for good in range(3, n):                                          # fewer than the calibration allows: refitted, not reported
+        c, bands = _censored('+' * good + '-' * (10 - good))
+        assert c['case'] == ds.CENSORED and not c['admitted'] and c['beta'] == 1.7 and c['subbands'] == bands[:good], (good, c)
+        assert len(c['reasons']) == 1 and f'the refit has {good} subbands and is reported from {n} on' in c['reasons'][0], c['reasons']
+        assert ', '.join(bands[good:]) in c['reasons'][0] and c['subbands_left_out'] == bands[good:], c['reasons']
     c, bands = _censored('+' * 9 + '0')                              # D(1 km) equal to the floor is not above it
     assert c['case'] == ds.CENSORED and c['subbands_left_out'] == ['82MHz']
     # nearly everywhere, everywhere, scattered, in the middle, at the low end: a data problem, and the subbands are named
-    for pattern in ('+' * (n - 1) + '-' * (11 - n), '-' * 10, '++++-+++--', '++++--++++', '-+++++++++', '+++++++-+-'):
+    for pattern in ('++--------', '-' * 10, '++++-+++--', '++++--++++', '-+++++++++', '+++++++-+-'):
         c, bands = _censored(pattern)
         failing = [b for b, p in zip(bands, pattern) if p == '-']
         assert c['case'] == ds.DATA_PROBLEM and c['subbands_below_floor'] == failing, (pattern, c)
@@ -1369,8 +1411,23 @@ def test_only_failures_in_the_highest_subbands_are_refitted():
         assert c['case'] == ds.CENSORED and c['admitted'] is ok and abs(c['alpha'] - slope) < 1e-9 and c['subbands'] == bands[:8], (slope, c)
         assert c['reasons'] == [] if ok else (len(c['reasons']) == 1 and c['reasons'][0].startswith('not dispersive')
                                               and 'more slowly than nu^-1.5' in c['reasons'][0]), (slope, c['reasons'])
+    # the measurement gate's reasons refuse the refit, beside the values they are about (the fit itself is hand-made)
+    sub, per, _ = _subband_entries('+' * 8 + '--')
+    sub = [dict(x, x1=1.0, xn=1.0, x3=1.0) for x in sub]
+    fake = dict(tec_fit=lambda *a: {'dT': np.zeros((3, 4))}, _delete_block=lambda *a: None,
+                _joint_values=lambda *a: dict(reasons=['a parameter at its bound'], fit=0, bins=0, blocks=0, beta=1.7))
+    real = {k: getattr(ds, k) for k in fake}
+    try:
+        for k, f in fake.items():
+            setattr(ds, k, f)
+        c = ds._censored_fit(sub, per, dict(admitted=False, reasons=['the other fit']), *[np.zeros((12, 1))] * 2, *[None] * 6)
+    finally:
+        for k, f in real.items():
+            setattr(ds, k, f)
+    assert c['case'] == ds.CENSORED and c['reasons'] == ['a parameter at its bound'] and not c['admitted'] and c['beta'] == 1.7, c
     REPORT.append(f'the noise-floor test above 40 MHz on hand-made patterns: failures in the highest 1 to {10 - n} of 10 subbands '
-                  f'are refitted; scattered, middle, low-end, nearly everywhere (fewer than {n} pass) and not-measured ones are '
+                  f'are refitted and reported, in the highest {11 - n} to 7 refitted and not reported; scattered, middle, low-end, '
+                  'nearly everywhere (fewer than 3 pass) and not-measured ones are '
                   f'a data problem; the alpha test alone, or a subband solved in too few snapshots, is neither; the refit is refused '
                   'when its excess falls more slowly than nu^-1.5, not when it falls faster than nu^-2.5')
 
@@ -1469,15 +1526,18 @@ def test_jupiter_elevation_without_the_network():
     with iers.conf.set_temp('auto_download', False), iers.conf.set_temp('iers_degraded_accuracy', 'warn'):
         want = [J.jupiter_direction(Time(t / 86400.0, format='mjd', scale='utc', location=OVRO_LOC), OVRO_LOC)[1] for t in times]
 
-    def no_network(*a, **k):
-        raise AssertionError('a download was tried')
+    tried = []
+
+    def no_network(*a, **k):                                         # astropy turns a failed download into a warning
+        tried.append(a)
+        raise OSError('no network')
     real, before = iers.iers.download_file, iers.conf.auto_download
     iers.iers.download_file = no_network
     try:
         got = [ds.jupiter_elevation_deg(t) for t in times]
     finally:
         iers.iers.download_file = real
-    assert max(abs(a - b) for a, b in zip(got, want)) < 0.01 and iers.conf.auto_download == before, (got, want)
+    assert not tried and max(abs(a - b) for a, b in zip(got, want)) < 0.01 and iers.conf.auto_download == before, (tried, got, want)
     assert abs(quiet_hour()[2][('SynScattered',)]['jupiter_elevation_deg'] - got[0]) < 0.05
     REPORT.append(f'Jupiter elevation at the middle of LST 03h, 2024-12-22: {got[0]:.2f} deg, as jupiter_flag_qa gives it '
                   f'({want[0]:.2f} deg); no download tried')
@@ -1488,19 +1548,31 @@ def test_the_plot_and_the_fit_command_quote_the_headline_first():
     subbands on its last line; the left panel shows the refit's fit.  An hour without a value is drawn too."""
     from matplotlib.figure import Figure
     recs = quiet_hour()[2]
-    titles, real = [], Figure.suptitle
+    titles, left, real, save = [], [], Figure.suptitle, Figure.savefig
 
     def spy(self, t, *a, **k):
         titles.append(t)
         return real(self, t, *a, **k)
-    Figure.suptitle = spy
+
+    def saved(self, *a, **k):                                        # the left panel of each source: its title and its legend
+        left.append([(x.get_title(loc='left').replace('\n', ' '), [t.get_text() for t in x.get_legend().get_texts()])
+                     for x in self.axes[::3]])
+        return save(self, *a, **k)
+    Figure.suptitle, Figure.savefig = spy, saved
     try:
         for i, names in enumerate((('SynQuiet', 'SynScattered'), ('SynScattered',), ('SynQuiet', 'SynScattered', 'SynGood'))):
             png = os.path.join(_SCRATCH, f'headline_{i}.png')
             ds.plot_hour(recs[names], png)
             assert os.path.getsize(png) > 20000, png
     finally:
-        Figure.suptitle = real
+        Figure.suptitle, Figure.savefig = real, save
+    quiet = recs['SynQuiet', 'SynScattered']['sources'][0]['censored_above_40MHz']
+    assert [x[0][0] for x in left] == ['SynQuiet: admitted without 78MHz, 82MHz',
+                                       left[1][0][0], 'SynQuiet: admitted without 78MHz, 82MHz, not in the headline'], left
+    assert left[1][0][0].startswith('SynScattered: not admitted above 40 MHz: ') and left[2][2][0] == 'SynGood: admitted', left
+    for panel in (left[0][0], left[2][0]):                            # the refit's own fit, from its own subbands
+        assert any(f'fit: beta {quiet["beta"]:.2f}' in t for t in panel[1]) and any(
+            f'{len(QUIET_USED)} subbands above 40 MHz' in t for t in panel[1]), panel
     q, b, g = (' '.join(t.split('\n')[:-1]) for t in titles)
     last = [t.split('\n')[-1] for t in titles]
     hq, hg = recs['SynQuiet', 'SynScattered']['headline'], recs['SynQuiet', 'SynScattered', 'SynGood']['headline']
@@ -1671,7 +1743,7 @@ def test_a_delete_one_value_is_the_value_of_the_remaining_data():
     wi = {}
     rec = ds.analyze_hour([h.reduced(b, h.arrays(b)) for b in h.bands], window_input=wi)
     s, c = _src(rec, 'SynJk'), rec['combined']
-    assert rec['status'] == 'measured' and rec['schema'] == ds.RECORD_SCHEMA >= 5
+    assert rec['status'] == 'measured' and rec['schema'] == ds.RECORD_SCHEMA == 7      # a change of the record's keys needs a new number
     assert rec['jackknife_widening']['delete_one_values'] == ds.JACKKNIFE_RULE
     one = s['jackknife_delete_one']
     six = [1, 2, 3, 4, 5, 6]
@@ -2573,6 +2645,14 @@ def test_command_line_end_to_end():
     p = _cli('run', only, '--out', out1, '--positions', POSITIONS_CSV, '--decisions', dd, '--no-plot')
     assert p.returncode == ds.REFUSED_EXIT_CODE and 'no band-hour survived' in p.stdout, p.stdout[-2000:]
     assert state() == before
+    # ... and without an earlier record the refused hour's row says so in the headline's status too, after run and after refit
+    p = _cli('run', only, '--out', os.path.join(_SCRATCH, 'cli', 'out_refused'), '--positions', POSITIONS_CSV, '--decisions', dd, '--no-plot')
+    assert p.returncode == ds.REFUSED_EXIT_CODE, p.stderr[-2000:]
+    for x in ('out_refused', 'out_refit_no_means'):
+        dst = os.path.join(_SCRATCH, 'cli', x)
+        with open(os.path.join(dst, next(y for y in os.listdir(dst) if y.startswith('diffscaleNight')))) as f:
+            rows = list(_csv.DictReader(f.read().splitlines()[1:]))
+        assert [(y['status'], y['headline_status'], y['headline_beta']) for y in rows] == [('refused', 'refused', '')], (x, rows)
     os.remove(one)
     # reduce: the good inputs are written, the refused ones listed with their reasons (exit code 3)
     out3 = os.path.join(_SCRATCH, 'cli', 'out_reduce_bad')
@@ -2631,6 +2711,7 @@ TESTS = [test_a_constant_bandpass_phase_cancels_exactly, test_generator_matches_
          test_the_second_fit_has_its_own_admission, test_the_second_fit_is_tried_whatever_the_all_subband_fit_gives,
          test_the_source_table_has_the_errors_of_the_vertical_D_and_the_record_what_the_calibration_covers,
          test_slant_vertical_frequency_scaling_and_secondary_columns, test_the_widened_jackknife_and_its_calibration,
+         test_the_censored_refit_calibration,
          test_a_quiet_hour_is_refitted_without_its_highest_subbands, test_the_headline_is_the_fit_above_40_mhz,
          test_only_failures_in_the_highest_subbands_are_refitted, test_the_headline_without_a_value,
          test_the_low_band_excess_ratio, test_jupiter_elevation_without_the_network,
