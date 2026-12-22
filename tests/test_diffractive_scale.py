@@ -1386,8 +1386,10 @@ def test_the_headline_is_the_fit_above_40_mhz():
         ph = x['arrays']['phasor']
         m = np.nanmean(ph, axis=2, keepdims=True)
         return dict(x, arrays=dict(x['arrays'], phasor=(np.abs(ph) * np.exp(1j * (np.angle(m) + 0.75 * np.angle(ph * np.conj(m))))).astype(ph.dtype)))
-    rec3 = ds.analyze_hour([smaller(x) if x['band'] in ('78MHz', '82MHz') else x for x in _only(red, ['SynGood'])])
+    wi = {}
+    rec3 = ds.analyze_hour([smaller(x) if x['band'] in ('78MHz', '82MHz') else x for x in _only(red, ['SynGood'])], window_input=wi)
     assert (rec3['status'], rec3['status_text'], rec3['status_all_subbands']) == ('no measurement', 'no measurement', 'measured'), rec3['status_text']
+    assert (wi['status'], wi['status_all_subbands']) == ('no measurement', 'measured'), wi['status']      # what the 6-hour window's file quotes
     assert 'no_measurement_reasons_all_subbands' not in rec3 and rec3['headline']['beta'] is None and rec3['combined']['beta'] > 0
     assert rec3['no_measurement_reasons']['SynGood'][0].startswith('not dispersive: excess falls as nu^-2.7'), rec3['no_measurement_reasons']
     nr = ds.night_row(rec3, 'x.json')
