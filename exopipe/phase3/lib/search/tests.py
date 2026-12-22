@@ -922,9 +922,10 @@ def reproduces_the_archived_attempt(path, cell_dir=None, **ctx):
       2 admission: admitted exactly the image-ledger nights the search did not refuse from its Stokes' search
         (adopt.skipped_nights); population = admitted, with a harvested gate-ledger row, not the
         masters' admitted nights, as the overlay records it (adopt.recorded_nights);
-      3 beam: gate_population.backfill_attempt accepts the archived attempt (every I-product night placed, the inputs
-        unchanged since the search, the residuals the survivors, the beam refusals reproduced) and the overlay's beam row
-        is its population as recorded, with the upper middle of their areas;
+      3 beam: gate_population.backfill_attempt accepts the archived attempt (every I-product night placed, one admitted
+        after the search and never searched set aside, the inputs unchanged since the search, the residuals the survivors,
+        the beam refusals reproduced) and the overlay's beam row is its population as recorded, with the upper middle of
+        their areas;
       4 V noise rule (Stokes V): the median rebuilt from the frames' IMGRMS reproduces every sanity_V refusal row (nights;
         rms and median within adopt.V_SANITY_TOL_MJY); the v_sanity row and every V row's vsanmed_jy / vsanity_x are the
         recorded population's;
@@ -990,7 +991,7 @@ def reproduces_the_archived_attempt(path, cell_dir=None, **ctx):
                      None)
     ex = exclusions.load()
     excluded = lambda d: ex.is_excluded(lst, scope, d)
-    madm = set(ADS.nights(cd, scope, 'deep')[0])
+    madm = ADS.nights(cd, scope, 'deep')[0]          # {night: its admissions.csv row}
     sd = CFG.search_detect
     factor, mn, sx, smin = float(sd.BEAM_GATE_RATIO), int(sd.BEAM_GATE_MIN_NIGHTS), float(sd.SANITY_X), int(sd.SANITY_MIN_NIGHTS)
     # (1) frames

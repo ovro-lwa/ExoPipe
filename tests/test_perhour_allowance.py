@@ -30,10 +30,14 @@ Checks:
   7. the size rule: no chain line overrides the 10-minute size rule (the three per-hour steps that read it - search,
      catalog, serve of the 10-minute tier - read search_sublst.SIZE_RULE_BY_LST as committed); the mapping is ruled: a
      production-root run overrides an entry only with --ruling-for (the ID a row of the ledger; the authority recorded),
-     a keyed chain step never (cli.KEYED_GATE_KEYS), and the retired tier-wide key search_sublst.SIZE_RULE is no key.
+     a keyed chain step never (cli.KEYED_GATE_KEYS), and the retired tier-wide key search_sublst.SIZE_RULE is no key;
+  8. the photometry content tests under the per-hour photometry key: every setting they read (parsed from their source) is
+     protected, names a path or is in cli.KEYED_GATE_KEYS, and a keyed --set of each refuses with exit 2; the two left open
+     cannot empty or loosen a test (PHOT_TEST_OPEN says why).
 Run:  python tests/test_perhour_allowance.py [test_name ...]
 """
 import argparse
+import ast
 import contextlib
 import csv
 import importlib
@@ -199,11 +203,19 @@ def g_catalog_heavy_lock(path):          # the catalog's heavy-stage lock that d
     return refuses(CT.heavy_lock_refusal, os.path.join(path, 'no_such_sublst_heavy.lock'))
 
 
+def g_phot_stage(path):                  # photometry --tier deep: its stage root, outside --out (lib/photometry/
+    from exopipe.phase3.lib.photometry import steps_deep as PD           # steps_deep.stage_write_refusal)
+    return refuses(PD.stage_write_refusal, path)
+
+
 GUARDS = [g_out, g_frames_sublst, g_search_sublst, g_flow_lock, g_serve_register, g_deep_inplace, g_search_deep, g_flow_admit,
-          g_gate_backfill, g_catalog_grouping, g_catalog_heavy_lock]
+          g_gate_backfill, g_catalog_grouping, g_catalog_heavy_lock, g_phot_stage]
 CAT = 'catalog:sublst:epoch'
+PHOT = 'photometry:deep:epoch'
+PHOT_ROOT = '/fast/gh/main/phase3/deep_forced/Run_P3S5'   # photometry.OUT_ROOT['deep'] / the chain's deep run
 HEAVY_LOCK = '/fast/gh/main/phase3/sublst_heavy.lock'      # catalog tier_sublst Ctx.lock of a production night pass
-# the guards of the deep admission's writes (masters admit-prep / admit, flow admit, build-stats; the --out guard)
+# the guards of the deep admission's writes (masters admit-prep / admit, flow admit, build-stats,
+# provisional-identity; the --out guard)
 DEEP_GUARDS = [g_out, g_flow_lock, g_deep_inplace, g_flow_admit]
 
 
@@ -303,6 +315,80 @@ def test_an_override_of_the_chain_never_makes_a_command_a_chain_step():
     assert line and line[0].startswith('KEY None') and '--fresh' in line[0], (r.returncode, r.stdout[-800:], r.stderr[-800:])
 
 
+# the settings the photometry content tests read that are in cli.KEYED_GATE_KEYS (PR #267), each with a value that would empty
+# or loosen a test
+PHOT_TEST_GATES = {
+    'photometry_measure.T4_FRAMES': '0', 'photometry_measure.T4_ROWS_PER_FRAME': '0', 'photometry_measure.N4_TARGETS': '0',
+    'photometry_measure.N4_FRAMES': '0', 'photometry_measure.SHARDS[deep]': '0', 'photometry_frames.FL2_EXISTENCE_ROWS': '0',
+    'photometry_frames.FL4_DIGEST_CELLS': '0', 'photometry_frames.FL5_THERMNOI_ROWS': '0',
+    'photometry_frames.FRAMES_FILE': 'x.csv', 'photometry_frames.STAGED_FRAMES_FILE': 'x.csv',
+    'photometry_frames.STAGE_LIST_FILE': 'x.txt', 'photometry_frames.REFUSED_RE': '^never$',
+    'photometry.SNAPSHOT_BANDS': "('18MHz', 'Full')", 'photometry_campaign.STAGE1_DIR_FMT': 'x_{generation}',
+    'photometry_evaluate.EVAL_DIR': "{'sb': 'x_{tag}', 'wb': 'y_{tag}'}", 'fitting.RADIO_SNR_FLOOR': '1.0e+9',
+    'instrument.SUBBAND_BANDS': "{'Red': (), 'Green': (), 'Blue': ()}",
+    # the site file's own hosts (none without one) stay in: an override that omits one refuses for that instead
+    'site.NODE_LOCAL_ROOTS': repr(dict(CFG.site.NODE_LOCAL_ROOTS, x=('y',))),
+    'site.SCRATCH_ROOT': repr(dict(CFG.site.SCRATCH_ROOT, x='y'))}
+# the settings they read that stay open under a key: why none of them can empty or loosen a test
+PHOT_TEST_OPEN = {
+    'instrument.SUBBAND_FREQ_HZ': 'core/exclusions.py: the subband names a do-not-delete row may carry, which no photometry '
+                                  'test asks; an exclusion row is matched by its own text and instrument.SUBBAND_BANDS',
+    'photometry_evaluate.CONTENT_TEST_PROCS': 'how many processes recompute an evaluation, not what they compare'}
+# two the step hands to the tests instead (lib/photometry/steps_deep.py): the shard count and the engine's refusal lines
+PHOT_TEST_HANDED = ('photometry_measure.SHARDS', 'photometry_frames.REFUSED_RE')
+
+
+def photometry_test_settings(sources=('lib/photometry/tests.py', 'core/exclusions.py')):
+    """{'<section>.<KEY>': 'protected' | 'path' | 'gate' | 'open'} of every configuration key the photometry content tests read:
+    parsed from the source, `<section>.<KEY>` through any chain (CFG.x.KEY, _cfg().x.KEY) or a local name of the section."""
+    sections = CFG._sections
+    assert not [x for x in sections if hasattr(sections[x], 'T')]
+    keys, loose = set(PHOT_TEST_HANDED), []
+    for src in sources:
+        tree = ast.parse(open(os.path.join(os.path.dirname(CLI.__file__), src)).read())
+        for top in tree.body:                               # a function, a class, or a module statement: its own local names
+            local = {}
+            for n in ast.walk(top):
+                if isinstance(n, ast.Assign):               # x = c.section, or x, y = c.section, c.section
+                    for t in n.targets:
+                        pair = zip(t.elts, n.value.elts) if isinstance(t, ast.Tuple) and isinstance(n.value, ast.Tuple) \
+                            else [(t, n.value)]
+                        for a, v in pair:
+                            if isinstance(a, ast.Name) and isinstance(v, ast.Attribute) and v.attr in sections:
+                                local.setdefault(a.id, set()).add(v.attr)
+                if isinstance(n, ast.Call) and getattr(n.func, 'id', '') == 'getattr':
+                    loose.append('getattr, line %d of %s' % (n.lineno, src))
+            for n in ast.walk(top):
+                if not (isinstance(n, ast.Attribute) and n.attr.isupper() and isinstance(n.ctx, ast.Load)) or n.attr == 'T':
+                    continue                                # .T is an array's transpose; no section has a key of that name
+                b = n.value
+                sec = {b.attr} if isinstance(b, ast.Attribute) else local.get(getattr(b, 'id', None), set())
+                hit = {'%s.%s' % (x, n.attr) for x in sec if x in sections and hasattr(sections[x], n.attr)}
+                if not hit:
+                    loose.append(getattr(b, 'id', '?') + '.' + n.attr)
+                keys |= hit
+    assert loose == ['TC.TIER_RE'], loose                    # a constant of lib/photometry/tests_cutouts.py, no setting
+    keys = {i for k in keys for i in (CFG.derived(k).inputs if CFG.derived(k) else (k,))}    # a computed setting: its inputs
+    how = {}
+    for k in keys:
+        sec, name = k.split('.')
+        # 'gate' first: with a site file the site settings of KEYED_GATE_KEYS name paths too
+        how[k] = ('protected' if CFG.protected(k) else 'gate' if k in CLI.KEYED_GATE_KEYS
+                  else 'path' if sec == 'paths' or CLI._names_a_path(getattr(sections[sec], name)) else 'open')
+    return how
+
+
+def test_every_setting_the_photometry_content_tests_read_is_closed_under_the_key():
+    """PR #267 (a production key must not allow a run whose content test measures nothing): every configuration key the
+    photometry content tests read is protected in every run, names a path, or is in cli.KEYED_GATE_KEYS; the ones left open are
+    the two of PHOT_TEST_OPEN. A content test that reads a new setting fails here until the setting is placed."""
+    how = photometry_test_settings()
+    assert {k for k, v in how.items() if v == 'open'} == set(PHOT_TEST_OPEN), sorted(k for k, v in how.items() if v == 'open')
+    assert {k for k, v in how.items() if v == 'gate'} == {k.split('[')[0] for k in PHOT_TEST_GATES}, how
+    assert how['photometry_measure.PB_FLOOR'] == how['paths.DATA_DECISIONS'] == 'protected', how
+    assert how['paths.COADD_SB_ROOT'] == 'path' and len(how) > 60, (len(how), how)
+
+
 def test_a_keyed_run_never_repoints_a_path():
     """cli.main: a run holding an allowance key refuses a --set / --config override that re-points a path (any paths.* key,
     any value naming a path - the cell tree into the generation root the key also opens, the install lock to a private one;
@@ -318,7 +404,8 @@ def test_a_keyed_run_never_repoints_a_path():
         code = ('import sys; from exopipe.phase3 import cli; from exopipe.phase3.config import CFG\n'
                 'import exopipe.phase3.steps.masters as S, exopipe.phase3.steps.search as T\n'
                 'import exopipe.phase3.steps.catalog as K, exopipe.phase3.steps.pages as G\n'
-                'S.run = T.run = K.run = G.run = lambda args, run: print("RAN", repr(CFG.allow_key)) or 0\n'
+                'import exopipe.phase3.steps.photometry as P\n'
+                'S.run = T.run = K.run = G.run = P.run = lambda args, run: print("RAN", repr(CFG.allow_key)) or 0\n'
                 + (f'CFG.paths.FIX_LEDGER = {ledger!r}\n' if ledger else '')    # a scratch ledger (CI has no clv15)
                 + f'sys.exit(cli.main({argv!r}))\n')
         env = dict(os.environ, NUMPY_MADVISE_HUGEPAGE='0')
@@ -424,7 +511,7 @@ def test_a_keyed_run_never_repoints_a_path():
                                             'search.RUN_LABEL', 'catalog_sublst.ARM', 'catalog_sublst.SFX_19H_LEGACY',
                                             'catalog_sublst.LABEL', 'serve.RUN_NAME', 'pages_sublst.CODE_TREE',
                                             'pages_sublst.NIGHT_BASE_RUNS', 'pages_sublst.NIGHT_TIE',
-                                            'pages_sublst.NIGHT_OUT'}
+                                            'pages_sublst.NIGHT_OUT', 'photometry_frames.SRC_RUN_DIR'}
     assert set(CLI.KEYED_GATE_KEYS) == {'pages_sublst.NIGHT_ALL_NIGHTS_FILES', 'pages_sublst.CODE_PINNED',
                                         'pages_sublst.SHARD_FAILURE', 'pages_sublst.FRESH_RUN_DIR',
                                         'pages_sublst.WIPE_CANDIDATES', 'pages.PAGE_SETS', 'pages.STAGES',
@@ -432,7 +519,8 @@ def test_a_keyed_run_never_repoints_a_path():
                                         'pages_sublst.STAGING_MIN_FREE_BYTES', 'pages_sublst.STAGING_EST_BYTES',
                                         'pages_sublst.STAGING_BLOCK_EST_BYTES', 'pages_sublst.STAGING_MASTER_EST_BYTES',
                                         'search.STAGES', 'search_sublst.STAGES', 'search_fit.ON',
-                                        'search_sublst.SIZE_RULE_BY_LST'}
+                                        'photometry.EPOCH_STAGES', 'search_sublst.SIZE_RULE_BY_LST'
+                                        } | {k.split('[')[0] for k in PHOT_TEST_GATES}
     # PR #289 review: a keyed search never publishes without its fit or its content tests - the stage lists and the fit
     # switch refuse under the rebase key and the per-hour deep and 10-minute search keys; another override keeps the key
     rb = ['search', '--tier', 'deep', '--rebase-adopted', '--cells', '23h_Red']
@@ -446,6 +534,48 @@ def test_a_keyed_run_never_repoints_a_path():
             assert rc == 2 and 'weaken a gate' in txt and 'RAN' not in txt, (form, s, rc, txt[-600:])
         rc, txt = run(form + common + ['--set', 'runner.POLL_S=5'], ledger=led)
         assert rc == 0 and 'RAN' in txt and 'RAN None' not in txt, (form, rc, txt[-600:])
+    # PR #267: the per-hour deep photometry never runs fewer stages than its set (until 2026-12-22 the first override kept the
+    # key and ended with exit 0 without measuring); the same override without the key is a plain override
+    phot = [a for a in chain_commands() if a[:3] == ['photometry', '--tier', 'deep']][0]
+    assert key_of(phot) == PHOT
+    narrow = (['--set', "photometry.EPOCH_STAGES[deep]=('frames', 'stage')"],
+              ['--set', "photometry.EPOCH_STAGES={'deep': ('measure',), 'snapshot': ('measure',), 'sublst': ()}"])
+    for s in narrow:
+        rc, txt = run(phot + common + s)
+        assert rc == 2 and 'weaken a gate' in txt and 'RAN' not in txt, (s, rc, txt[-600:])
+        rc, txt = run(phot + ['--stages', 'frames'] + common + s)   # no key
+        assert 'weaken a gate' not in txt and 'RAN None' in txt, (s, rc, txt[-600:])
+    rc, txt = run(phot + common + ['--set', 'runner.POLL_S=5'])
+    assert rc == 0 and "RAN 'photometry:deep:epoch'" in txt, (rc, txt[-600:])
+    # PR #267: nor does it measure another run's frames: the run directory's name inside a published attempt names no path
+    s = ['--set', 'photometry_frames.SRC_RUN_DIR=Run_{label}_old']
+    rc, txt = run(phot + common + s)
+    assert rc == 2 and 're-point a path' in txt and 'photometry_frames.SRC_RUN_DIR' in txt and 'RAN' not in txt, (rc, txt[-600:])
+    rc, txt = run(phot + ['--stages', 'frames'] + common + s)       # no key
+    assert 're-point a path' not in txt and 'RAN None' in txt, (rc, txt[-600:])
+    # PR #267: nor does it empty or loosen its content tests: a --set of each setting they read refuses with exit 2 under the
+    # key (without it, all of them together are plain overrides), as do the settings that are protected in every run and the
+    # ones that name a path; an override FILE refuses alike
+    for k, v in PHOT_TEST_GATES.items():
+        rc, txt = run(phot + common + ['--set', f'{k}={v}'])
+        why = 're-point a path' if k.startswith('site.') and getattr(CFG.site, k[5:]) else 'weaken a gate'  # with a site file
+        assert rc == 2 and why in txt and k in txt and 'RAN' not in txt, (k, rc, txt[-600:])
+    rc, txt = run(phot + ['--stages', 'frames'] + common + [x for k, v in PHOT_TEST_GATES.items() for x in ('--set', f'{k}={v}')])
+    assert 'weaken a gate' not in txt and 'RAN None' in txt, (rc, txt[-600:])
+    os.makedirs(SCRATCH, exist_ok=True)
+    over = os.path.join(SCRATCH, 'photometry_test_gates.txt')
+    with open(over, 'w') as f:
+        f.write('photometry_measure.T4_FRAMES = 0\n')
+    rc, txt = run(phot + common + ['--config', over])
+    assert rc == 2 and 'weaken a gate' in txt and 'photometry_measure.T4_FRAMES' in txt and 'RAN' not in txt, (rc, txt[-600:])
+    how = photometry_test_settings()
+    for k in sorted(how):
+        if how[k] in ('protected', 'path'):
+            sec, name = k.split('.')
+            v = 0 if how[k] == 'protected' else () if isinstance(getattr(getattr(CFG, sec), name), tuple) else '/x/y'
+            rc, txt = run(phot + common + ['--set', f'{k}={v}'])
+            assert rc == 2 and ('is PROTECTED' if how[k] == 'protected' else 're-point a path') in txt and 'RAN' not in txt, (
+                k, how[k], rc, txt[-600:])
     # --out: a keyed run's records go where the chain's step writes them (its default) or into scratch, never into another
     # directory of the roots its key opens (here the cell tree)
     for form in (admit, backfill):
@@ -465,8 +595,9 @@ def test_as_committed_only_the_entered_keys_open():
     """The per-hour keys entered so far, each after its scratch check (2026-12-14: frames, flow and search of the 10-minute
     tier; the deep admission's masters and flow keys, with the build-statistics backfill key; the 10-minute gate-population
     backfill key; 2026-12-17: the per-hour 10-minute catalog key catalog:sublst:epoch, and the sub-LST pages' re-place
-    key, not yet their per-hour key, which follows the catalog's), open only their own roots (and frames its one OPS
-    file); every other key, and a run with none, is refused everywhere."""
+    key, not yet their per-hour key, which follows the catalog's; the per-hour deep photometry key, checked on 2026-12-22),
+    open only their own roots (and frames its one OPS file); every other key, and a run with none, is refused
+    everywhere."""
     from exopipe.phase3.lib.masters import tier_sublst as MT
     entered = {k: v for k, v in CFG.paths.PRODUCTION_WRITES_ALLOWED.items() if k.endswith(':epoch')}
     cache = '/fast/gh/main/phase3/pb_window_cache'          # the stacker's PB window cache (lib/masters/pb_apply.py)
@@ -479,8 +610,10 @@ def test_as_committed_only_the_entered_keys_open():
                              os.path.join(CFG.paths.TRANSIENTS_ROOT, 'grouping_sublst'), HEAVY_LOCK),
                        'pages:sublst:epoch': pages_roots() + (night_out(),),
                        'search:deep:epoch': (os.path.dirname(CFG.search_run.COLLECT_ROOT), CFG.search_run.PRODUCTION_WORK_ROOT,
-                                             CFG.search_run.PRODUCTION_ATTEMPT_ROOT, CFG.paths.PHASE3_ARCHIVE_ROOT)}, entered
+                                             CFG.search_run.PRODUCTION_ATTEMPT_ROOT, CFG.paths.PHASE3_ARCHIVE_ROOT),
+                       PHOT: (PHOT_ROOT,)}, entered
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('masters:deep:build-stats') == deep
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('masters:deep:provisional-identity') == deep
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('pages:sublst:replace') == pages_roots()
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('search:sublst:gate-backfill') == (
         os.path.join(CFG.paths.SUBLST_ROOT, CFG.search_sublst.PUBLISH_SUBDIR.format(arm=CFG.search_sublst.ARM)),)
@@ -497,12 +630,13 @@ def test_as_committed_only_the_entered_keys_open():
     assert 'paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES' in __import__('exopipe.phase3.config.shared', fromlist=['x']).PROTECTED
     sub, tra = _paths()
     tenmin = {'frames:sublst:epoch', 'flow:sublst:epoch', 'search:sublst:epoch', 'search:sublst:gate-backfill'}
-    admit = {'masters:deep:epoch', 'flow:deep:epoch', 'masters:deep:build-stats'}
-    cells = [os.path.join(CFG.paths.COADD_SB_ROOT, '10h_41MHz', d) for d in ('admit/flow', 'subtracted', 'coadd_final')]
+    admit = {'masters:deep:epoch', 'flow:deep:epoch', 'masters:deep:build-stats', 'masters:deep:provisional-identity'}
+    cells = [os.path.join(CFG.paths.COADD_SB_ROOT, '10h_41MHz', d) for d in ('admit/flow', 'subtracted', 'coadd_final',
+                                                                             'coadd_provisional')]
     gen = os.path.join(CFG.masters.DEEP_GEN_ROOT, '_records')
     pages = {'pages:sublst:replace', 'pages:sublst:epoch'}  # the re-place and the per-hour pages: the same roots
     placed = os.path.join(CFG.paths.TRANSIENTS_ROOT, 'Run_SLST10B')
-    for key in [None] + sorted(set(WANT_KEYS) | pages) + ['masters:deep:build-stats',
+    for key in [None] + sorted(set(WANT_KEYS) | pages) + ['masters:deep:build-stats', 'masters:deep:provisional-identity',
                                                           'search:sublst:gate-backfill']:
         with allowance(key=key, committed=True):
             assert CFG.run_writes_allowed(sub) == (key in tenmin) and CFG.run_writes_allowed(tra) == (key == CAT), key
@@ -513,6 +647,13 @@ def test_as_committed_only_the_entered_keys_open():
             assert (g_serve_register(placed) is None) == (key in pages), key
             grp = os.path.join(CFG.paths.TRANSIENTS_ROOT, 'grouping_sublst', '.night_items.lock')
             assert CFG.run_writes_allowed(grp) == CFG.run_writes_allowed(HEAVY_LOCK) == (key == CAT), key
+            ep = os.path.join(PHOT_ROOT, 'epoch_' + ITEM)
+            assert CFG.run_writes_allowed(ep) == (g_out(ep) is None) == (key == PHOT), key
+            for p in (CFG.photometry.OUT_ROOT['deep'], os.path.join(CFG.photometry.OUT_ROOT['deep'], 'run3'),
+                      os.path.join(CFG.photometry.OUT_ROOT['deep'], 'stage'), PHOT_ROOT + 'x',
+                      os.path.join(CFG.photometry.OUT_ROOT['deep'], 'Run_P3S4', 'epoch_' + ITEM),
+                      '/fast/gh/main/phase3/Run_P3S5', os.path.join(CFG.paths.TRANSIENTS_ROOT, 'Run_P3S5')):
+                assert not CFG.run_writes_allowed(p), (key, p)
             for p in (os.path.join(CFG.paths.TRANSIENTS_ROOT, 'Run_SLSTB'), HEAVY_LOCK + '.x',
                       os.path.join(CFG.catalog_sublst.CAT_ROOT, 'catalog_10h_B'),     # the frozen all-nights state
                       os.path.join(CFG.paths.TRANSIENTS_ROOT, 'sublst_nights_x')):
@@ -627,26 +768,28 @@ def test_the_sublst_pages_keys():
             assert g_out('/fast/gh/main/phase3/sublst_pages') is None and g_out(tra), key   # --out: the default only
 
 
-def test_the_build_stats_backfill_key():
-    """cli.PERHOUR_BACKFILLS: `masters --tier deep --stages build-stats` over any cell selection, with the free arguments,
-    has the key 'masters:deep:build-stats'; --fresh (which replaces a record), another tree, another stage list, --epochs,
-    --parity or an injection does not. The key is no chain step's."""
-    k = 'masters:deep:build-stats'
-    base = ['masters', '--tier', 'deep', '--stages', 'build-stats']
-    assert backfill_key_of(base) == k
-    for extra in (['--cells', '10h_*'], ['--lsts', '10h,11h'], ['--cells', '10h_Red', '--scopes', 'Red'],
-                  ['--exclude-cells', '10h_Blue'], ['--out', '/x/y', '--work', '/x/w', '--resume', '--dry-run'],
-                  ['--set', 'runner.POLL_S=5', '--cores', 'none']):
-        assert backfill_key_of(base + extra) == k, extra
-        assert key_of(base + extra) is None, extra                       # not a per-hour chain step
-    for a in (base + ['--fresh'], base + ['--deep-installed-root', '/x/coadd_sb'],
-              ['masters', '--tier', 'deep', '--stages', 'build-stats,admit-prep'],
-              ['masters', '--tier', 'deep', '--stages', 'admit-prep'], ['masters', '--tier', 'deep'],
-              base + ['--epochs', ITEM], base + ['--parity', '--out', '/x/y'], base + ['--injected', '--out', '/x/y'],
-              ['masters', '--tier', 'sublst'],
-              ['flow', '--tier', 'deep', '--stages', 'admit']):
-        assert backfill_key_of(a) is None, a
-    assert k not in WANT_KEYS and all(backfill_key_of(a) is None for a in chain_commands())
+def test_the_cell_record_backfill_keys():
+    """cli.PERHOUR_BACKFILLS: `masters --tier deep --stages build-stats` (or provisional-identity) over any cell selection,
+    with the free arguments, has the key 'masters:deep:<stage>'; --fresh (which replaces a record), another tree, another
+    stage list, --epochs, --parity or an injection does not. The key is no chain step's."""
+    for stage, other in (('build-stats', 'provisional-identity'), ('provisional-identity', 'build-stats')):
+        k = f'masters:deep:{stage}'
+        base = ['masters', '--tier', 'deep', '--stages', stage]
+        assert backfill_key_of(base) == k
+        for extra in (['--cells', '10h_*'], ['--lsts', '10h,11h'], ['--cells', '10h_Red', '--scopes', 'Red'],
+                      ['--exclude-cells', '10h_Blue'], ['--out', '/x/y', '--work', '/x/w', '--resume', '--dry-run'],
+                      ['--set', 'runner.POLL_S=5', '--cores', 'none']):
+            assert backfill_key_of(base + extra) == k, extra
+            assert key_of(base + extra) is None, extra                       # not a per-hour chain step
+        for a in (base + ['--fresh'], base + ['--deep-installed-root', '/x/coadd_sb'],
+                  ['masters', '--tier', 'deep', '--stages', f'{stage},admit-prep'],
+                  ['masters', '--tier', 'deep', '--stages', f'{other},{stage}'],
+                  ['masters', '--tier', 'deep', '--stages', 'admit-prep'], ['masters', '--tier', 'deep'],
+                  base + ['--epochs', ITEM], base + ['--parity', '--out', '/x/y'], base + ['--injected', '--out', '/x/y'],
+                  ['masters', '--tier', 'sublst'],
+                  ['flow', '--tier', 'deep', '--stages', 'admit']):
+            assert backfill_key_of(a) is None, a
+        assert k not in WANT_KEYS and all(backfill_key_of(a) is None for a in chain_commands())
 
 
 def test_the_tenmin_gate_backfill_key():
@@ -882,6 +1025,97 @@ def test_the_deep_search_keys_as_entered():
         assert not c.writes_allowed(Q.ALLOW_KEY, p), p
 
 
+def test_the_deep_photometry_key():
+    """The per-hour deep photometry key (photometry:deep:epoch, checked in a sandbox on 2026-12-22): the chain's command carries
+    it; its --out (default_out: photometry.OUT_ROOT['deep']/Run_P3S5/epoch_<item>) lies under the key's one root and
+    passes the --out guard under that key only; another deep run's command (--run P3S4) gets no key, and its --out is
+    not opened; the stage root (outside --out) refuses under a production root the key does not open (production's own
+    stage directory, the deep run), where the stage unit itself then refuses before it copies or creates anything, and passes in
+    scratch; a keyed run writes no bytecode (steps/photometry.keyed_no_bytecode, called before the step's first gate), and a
+    run without a key is unchanged."""
+    from exopipe.phase3.steps import photometry as P
+    from exopipe.phase3.lib.photometry import steps_deep as PD
+    lines = [a for a in chain_commands() if a[0] == 'photometry' and a[a.index('--tier') + 1] == 'deep']
+    assert len(lines) == 1 and key_of(lines[0]) == PHOT, lines
+    out = P.default_out(parser_of('photometry').parse_args(lines[0][1:]))
+    assert out == os.path.join(CFG.photometry.OUT_ROOT['deep'], 'Run_P3S5', 'epoch_' + ITEM), out
+    assert out.startswith(PHOT_ROOT + '/') and CFG.production_root_of(out) == '/fast/gh/main/phase3', out
+    other = ['photometry', '--tier', 'deep', '--run', 'P3S4', '--parent-dir', 'pass', '--epochs', ITEM]
+    assert key_of(other) is None
+    out4 = P.default_out(parser_of('photometry').parse_args(other[1:]))
+    prod_stages = (os.path.join(CFG.photometry.OUT_ROOT['deep'], 'stage'), '/fast/gh/main/phase3/Run_P3S5/w')
+    scratch_stage = os.path.join(SCRATCH, CFG.photometry_frames.STAGE_SUBDIR)
+    with allowance(key=PHOT, committed=True):
+        assert CLI._guard_out(out, PHOT, P) is None and CLI._guard_out(out4, PHOT, P), out4
+        for stg in prod_stages:
+            assert 'S-ROOT' in (PD.stage_write_refusal(stg) or ''), stg
+        assert PD.stage_write_refusal(scratch_stage) is None
+        assert PD.stage_write_refusal(os.path.join(PHOT_ROOT, 'w', CFG.photometry_frames.STAGE_SUBDIR)) is None
+    for k in (None, 'search:deep:epoch', 'forced:deep:epoch', 'catalog:deep:epoch'):
+        with allowance(key=k, committed=True):
+            assert CLI._guard_out(out, k or 'photometry', P), k
+            assert 'S-ROOT' in (PD.stage_write_refusal(os.path.join(PHOT_ROOT, 'w')) or ''), k
+            assert PD.stage_write_refusal(scratch_stage) is None, k
+    # the stage unit under the key: a frame whose directory only another node reads, the stage root under a production root the
+    # key does not open - refused (S-ROOT) with nothing written and no copy started; in scratch the copy starts
+    from exopipe.phase3.core.record import Run
+    box = tempfile.mkdtemp(prefix='phot_stage_', dir=SCRATCH)
+    fl, gone = os.path.join(box, 'frames_in.csv'), '/data07/phot_allowance_test_not_there/frame.fits'
+    cols = CFG.photometry_frames.FRAME_LIST_COLUMNS
+    with open(fl, 'w', newline='') as f:
+        w = csv.DictWriter(f, cols)
+        w.writeheader()
+        w.writerow(dict(dict.fromkeys(cols, ''), lst='10h', band='46MHz', date='2026-12-12', stokes='I', path=gone))
+    copies, real = [], (PD.copy_from, PD.holder_of)
+    PD.copy_from, PD.holder_of = (lambda host, lst, dst, u, run: copies.append(dst)), (lambda p: 'lwacalim07')
+    try:
+        for i, (stg, code, n) in enumerate(((prod_stages[0], 'S-ROOT', 0), (os.path.join(box, 'stage'), 'S-STAGE', 1))):
+            with allowance(key=PHOT, committed=True):
+                r = Run('photometry', ['test'], os.path.join(box, 'out%d' % i), CFG)
+                u, = PD.stage_stage(r, argparse.Namespace(frames=fl, stage_root=stg, work=None))
+            assert u.status == 'refused' and u.reason.startswith(code) and len(copies) == n, (stg, u.status, u.reason, copies)
+        assert not os.path.exists(os.path.join(box, 'out0', CFG.photometry_frames.STAGE_LIST_FILE))
+    finally:
+        PD.copy_from, PD.holder_of = real
+        shutil.rmtree(box, ignore_errors=True)
+    saved = (os.environ.get('PYTHONDONTWRITEBYTECODE'), sys.dont_write_bytecode)
+    try:
+        os.environ.pop('PYTHONDONTWRITEBYTECODE', None)
+        sys.dont_write_bytecode = False
+        with allowance(key=None, committed=True):
+            assert P.keyed_no_bytecode() is False
+            assert 'PYTHONDONTWRITEBYTECODE' not in os.environ and sys.dont_write_bytecode is False
+        with allowance(key=PHOT, committed=True):
+            assert P.keyed_no_bytecode() is True
+            assert os.environ.get('PYTHONDONTWRITEBYTECODE') == '1' and sys.dont_write_bytecode is True
+        # the step calls it, before its first gate (which this stand-in ends the run at)
+        from exopipe.phase3.lib.photometry import steps_common as PK
+        seen, gate = [], PK.gate_tier
+
+        def stop(*a):
+            seen.append((os.environ.get('PYTHONDONTWRITEBYTECODE'), sys.dont_write_bytecode))
+            raise KeyboardInterrupt
+        PK.gate_tier = stop
+        try:
+            for k in (None, PHOT):
+                os.environ.pop('PYTHONDONTWRITEBYTECODE', None)
+                sys.dont_write_bytecode = False
+                with allowance(key=k, committed=True):
+                    try:
+                        P.run(parser_of('photometry').parse_args(lines[0][1:]), None)
+                    except KeyboardInterrupt:
+                        pass
+        finally:
+            PK.gate_tier = gate
+        assert seen == [(None, False), ('1', True)], seen
+    finally:
+        if saved[0] is None:
+            os.environ.pop('PYTHONDONTWRITEBYTECODE', None)
+        else:
+            os.environ['PYTHONDONTWRITEBYTECODE'] = saved[0]
+        sys.dont_write_bytecode = saved[1]
+
+
 def test_the_deep_rebase_key():
     """cli.PERHOUR_BACKFILLS: `search --tier deep --rebase-adopted` over any --cells / --lsts / --scopes / --stokes selection,
     with the free arguments, has the key 'search:deep:rebase' (lib/search/deep_step.REBASE_KEY); --epochs, --nights,
@@ -1091,15 +1325,19 @@ def test_the_ten_minute_size_rule_of_the_chain():
 TESTS = [test_the_key_names_exactly_the_chain_steps,
          test_a_deep_search_narrowed_to_some_of_the_hours_units_keeps_its_key,
          test_an_override_of_the_chain_never_makes_a_command_a_chain_step,
-         test_as_committed_only_the_entered_keys_open, test_the_build_stats_backfill_key, test_the_tenmin_gate_backfill_key,
+         test_as_committed_only_the_entered_keys_open, test_the_cell_record_backfill_keys, test_the_tenmin_gate_backfill_key,
          test_a_keyed_run_never_repoints_a_path,
+         # defined since the sub-LST pages and 10-minute frozen-state keys but missing from this list (never run by CI)
+         test_the_sublst_pages_keys, test_the_tenmin_frozen_rebuild_key, test_the_tenmin_frozen_tablefilter_key,
          test_a_write_is_allowed_only_under_the_keys_roots,
          test_a_non_epoch_run_of_the_same_step_still_refuses, test_ops_and_clv15_never_except_the_exact_files,
          test_the_deep_search_uses_production_roots_only_when_all_are_open, test_the_deep_search_keys_as_entered,
+         test_the_deep_photometry_key,
          test_the_deep_rebase_key,
          test_the_install_lock_and_the_merge_log_under_ops,
          test_an_injected_run_refuses, test_parity_is_unchanged_and_children_follow_the_parent,
-         test_the_ten_minute_size_rule_of_the_chain]
+         test_the_ten_minute_size_rule_of_the_chain,
+         test_every_setting_the_photometry_content_tests_read_is_closed_under_the_key]
 
 
 def main():

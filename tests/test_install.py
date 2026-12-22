@@ -241,6 +241,22 @@ def failed_tests(rec):
     return [t for t in (rec or {}).get('tests', []) if not t['passed'] and not t.get('waived')]
 
 
+def provisional_masters(cell_dir):
+    """Two small provisional masters and their identity record, as the build leaves them beside the cell's stage-2 records."""
+    import numpy as np
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from provisional_fixture import identify_copy
+    for v in ('I_deep_Taper_R075', 'V_deep_Taper_R0'):
+        _write(f'{cell_dir}/coadd_provisional/{v}_{SCOPE}.fits', np.ones((4, 4)), None)
+    identify_copy(cell_dir)
+
+
+def identity_output(rec, cdir):
+    cls = 'provisional_identity'
+    return ([o['path'] for o in rec['outputs'] if o['class'] == cls] == [f'{cdir}/coadd_provisional/PROVENANCE.json']
+            and [t['passed'] for t in rec['tests'] if t['cls'] == cls] == [True])
+
+
 def tree_md5(root):
     out = {}
     for p in sorted(glob.glob(f'{root}/**/*', recursive=True)):
@@ -924,6 +940,7 @@ def rebuild_root(rr, drop_held_18):
     for rel in ('flow/2025-01-01/f.npy', 'flow/new.csv', 'coadd_provisional/p.txt'):
         os.makedirs(os.path.dirname(f'{rr}/{rel}'), exist_ok=True)
         open(f'{rr}/{rel}', 'w').write('new ' + rel)
+    provisional_masters(rr)
     open(f'{rr}/REBUILD_CONTENT_OK', 'w').write(f'{rr}\nT1-T8 passed 2026-10-13T00:00:00Z (synthetic)\n')
     return drop
 
@@ -998,6 +1015,8 @@ def _e2e_rebuild(run, nights, hdrs):
        and not os.path.exists(f'{cdir}/flow/.flowmeta'))
     res = validate.run('install_manifest', f'{out}/_records/install/{CELL}.manifest.csv')
     ok('F: install_manifest content test passes', all(r['passed'] for r in res), '; '.join(r['detail'][:150] for r in res))
+    ok('F: the identity record of the rebuild\'s provisional masters is an output of the install, its content test passed',
+       identity_output(rec, cdir))
     ok('F: the rebuild verdict recorded', 'T1-T8 passed' in (rec['meta'].get('rebuild_verdict') or ''))
 
 
@@ -1127,6 +1146,7 @@ def _e2e_recover(run, nights, hdrs):
     out = f'{ROOT}/outH'
     common = ['--out', out, '--cores', 'none', '--set', 'install.FREE_FLOOR_GB=0.0', '--kind', 'mdewarp', '--not-rebuilt']
     cdir = build_current(out, hdrs, nights, run)
+    provisional_masters(cdir)
     gen = build_generation(f'{ROOT}/genH/{CELL}/gen_mdewarp_rbf', hdrs, nights, seed=11)
     files = _stamp_record(out, gen, 'applied', kind='mdewarp')
     arch_before = tree_md5(f'{out}/archive')
@@ -1181,6 +1201,8 @@ def _e2e_recover(run, nights, hdrs):
        and ms.get('source') == 'dewarp record' and ms.get('value') == 'applied' and ms.get('files') == files
        and all(ins.get(n) == m for n, m in files.items()) and not os.path.exists(stg),
        f'rc {rc}, {rr and rr["reason"][:300]}; {sorted(passed)}; {len(ins)} inputs; {str(ms)[:200]}')
+    ok('H: ... and the identity record of the provisional masters is an output of the recover, its content test passed',
+       rr and identity_output(rr, cdir))
     mdir = SC.Roots(out, True).masters_dir(LST, SCOPE)
     sib = f'{ROOT}/sibling_archiveH'
     for lst2 in ('13h', '14h'):

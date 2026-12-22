@@ -44,6 +44,12 @@ build,pbmaps,vclean,fluxscale,verify - stage-in runs alone, BEFORE the flow step
              'keep'), its records are not one generation or use
              another stage-2 metric, or the cell has a record and no --fresh (--fresh moves the old record aside to
              coadd_final/build_stats.superseded_<UTC to the microsecond>_<pid>.json).
+  provisional-identity on demand, once per cell built before builds wrote it: which nights the cell's provisional masters
+             hold and which stage-2 record they belong to, from the evidence table pinned in config (masters_admit.
+             PROVISIONAL_EVIDENCE) after reading the files again -> <cell>/coadd_provisional/PROVENANCE.json
+             [provisional_identity]; same cell-tree rule. Refuses a cell without a row, a file or stage-2 record that is not
+             the one the table describes, and a cell that has a record (--fresh moves the old one aside). admit-prep and
+             admit refuse a cell without the record, or whose files or stage-2 records are not the recorded ones.
   admit-prep on demand (D-ADMIT, after build-stats): the nights an installed cell admits (in no record of its build,
              survey image newer than the build's night record, not excluded; --epochs restricts, the only deep stage
              that takes it - given alone (the per-hour form, `--epochs <LST>_<date>`), it selects every cell of the named LSTs
@@ -73,6 +79,7 @@ Outputs (deep; production's names and layout, DESIGN 11.1), under --out (default
   <out>/<cell>/coadd_final/loo/<date>_{I_loo_Taper_R075,V_loo_Taper_R0}_<scope>.fits     [loo_master]
   <out>/<cell>/coadd_final/weights.csv, <out>/<cell>/residuals_provisional.csv          [weights_table]
   <out>/<cell>/coadd_final/stage2_verdict.csv (+ night_image_gate.csv)                  [membership_record]
+  <out>/<cell>/coadd_provisional/PROVENANCE.json                                        [provisional_identity]
   <out>/<cell>/subtracted/<date>_{I,V}_{epoch,sub,clean}_<scope>.fits                   [coadd_epoch]
   <out>/<cell>/coadd_final/PB_deep_<scope>.fits, PB_deep_R075_<scope>.fits              [pb_map]
   <out>/<cell>/coadd_final/<variant>_pbcorr_<scope>.fits                                [pbcorr_sibling]

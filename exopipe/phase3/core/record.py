@@ -45,6 +45,12 @@ class Refusal(Exception):
     """A gate refused. Exit code 2. The message is the reason recorded."""
 
 
+class RefusedUntouched(Refusal):
+    """A refusal before the unit changed anything, of work an earlier run may have finished ("already searched"). What a
+    done record of the unit describes is as it was, so that record stays (UnitRecord._write_outcome); the run summary, the
+    step outcome and the exit code carry the refusal."""
+
+
 class NoInput(Exception):
     """Nothing to do for this unit (explicit, recorded). Exit code 3. Never a done state."""
 
@@ -908,18 +914,21 @@ class Run:
                 # of the files it would remove. A record that cannot be read now stays too: it may be a done one.
                 self.units.append(u)
                 self.run_reason = getattr(self, 'run_reason', None) or f'refused: {e}'
-                try:
-                    keep = (load_record(self.out_root, self.step, name) or {}).get('status') == 'done'
-                except OSError:
-                    keep = True                        # a failed read says nothing about the record: not written over
-                except (ValueError, AttributeError):
-                    keep = False                       # read, and not a record
-                if not keep:
-                    u._write_outcome()
+                u.untouched = True
+                u._write_outcome()
                 raise SpaceRefused(str(e)) from None
         u.upstream = upstream_hit(meta, self._upstream_list())   # opened: refuses the step (UnitRecord.__enter__)
         self.units.append(u)
         return u
+
+    def done_record_stays(self, name):
+        """True when the record of unit ``name`` is a done one, or cannot be read now (it may be one)."""
+        try:
+            return (load_record(self.out_root, self.step, name) or {}).get('status') == 'done'
+        except OSError:
+            return True                                # a failed read says nothing about the record: not written over
+        except (ValueError, AttributeError):
+            return False                               # read, and not a record
 
     def waived(self, test_name):
         """The ruling text if --waive covers this test name, else None."""
@@ -994,6 +1003,7 @@ class UnitRecord:
         self.meta = dict(meta)
         self.status = 'running'
         self.reason = ''
+        self.untouched = False       # refused before it changed anything: an earlier done record stays (_write_outcome)
         self.inputs = {}
         self.admitted = None
         self.outputs = []
@@ -1070,9 +1080,9 @@ class UnitRecord:
     def note(self, text):
         self.notes.append(text)
 
-    def refuse(self, reason):
-        """Refuse the WHOLE unit (exit 2)."""
-        raise Refusal(reason)
+    def refuse(self, reason, untouched=False):
+        """Refuse the WHOLE unit (exit 2). ``untouched``: an earlier done record of it stays (RefusedUntouched)."""
+        raise (RefusedUntouched if untouched else Refusal)(reason)
 
     # ---- planned outputs and item refusals (DESIGN 11.5) --------------------------------------------------------
     def plan(self, path, cls):
@@ -1152,6 +1162,7 @@ class UnitRecord:
             self.status, self.reason = self._final_status()
         elif issubclass(etype, Refusal):
             self.status, self.reason = 'refused', str(exc)
+            self.untouched = issubclass(etype, RefusedUntouched)
         elif issubclass(etype, NoInput):
             self.status, self.reason = 'no-input', str(exc)
         elif issubclass(etype, KeyboardInterrupt):
@@ -1199,11 +1210,17 @@ class UnitRecord:
         atomic_write_json(record_path(self.run.out_root, self.run.step, self.name), self.to_dict(), durable=True)
 
     def _write_outcome(self):
-        """Write the record of the unit's outcome (``__exit__``). When the write fails - any exception: an OSError of the
-        disk, an eviction or the quota, a ValueError of a record that cannot be serialized, an interrupt - the unit ends
-        'error' (the run exits 1), NO record of the unit is left at its path (neither this outcome nor an earlier run's: a
-        done record there would be adopted by --resume), so a resumed run re-runs the unit, and the exception propagates."""
+        """Write the record of the unit's outcome (``__exit__``). A unit refused before it changed anything (``untouched``:
+        RefusedUntouched, or the space gate) does not write over a done record of an earlier run. When the write fails - any
+        exception: an OSError of the disk, an eviction or the quota, a ValueError of a record that cannot be serialized, an
+        interrupt - the unit ends 'error' (the run exits 1), NO record of the unit is left at its path (neither this outcome
+        nor an earlier run's: a done record there would be adopted by --resume), so a resumed run re-runs the unit, and the
+        exception propagates."""
         from exopipe.phase3.core.fitsio import fsync_path
+        if self.untouched and self.run.done_record_stays(self.name):
+            print(f'[{self.name}] refused; its earlier done record stays '
+                  f'({record_path(self.run.out_root, self.run.step, self.name)})', flush=True)
+            return
         try:
             self.write()
         except BaseException as e:

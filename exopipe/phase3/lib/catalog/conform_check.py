@@ -1334,7 +1334,11 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
             keys = RR.deep_table_key([E[id(r)] for r in tab_rows], [FL[id(r)][0] for r in tab_rows], epoch)
         except RR.TableKeyRefused as e:         # takes the lowest band, as in the search
             raise Refused(f'conform check: {a["cell"]} {st} {os.path.basename(a["dir"])}: {e}')
-        n_clamped += sum(k != E[id(r)] for r, k in zip(tab_rows, keys))
+        clamped = {id(r): (f' - its table band today is the clamp\'s: formula elevation {E[id(r)]:.2f} deg, below the lowest band, '
+                           f'judged by the band at {k:g} deg (removal_rules.deep_table_key; a night searched without the clamp: '
+                           f'its chain is rebased, search --tier deep --rebase-adopted)')
+                   for r, k in zip(tab_rows, keys) if k != E[id(r)]}
+        n_clamped += len(clamped)
         tab = table_decisions(tab_rows, frames, noise, P, E, G, PCT, key={id(r): k for r, k in zip(tab_rows, keys)})
         # an adopted night's final the table judges with a note naming a pulsar must have its recorded decision, which the
         # pulsar stage groups: an overlay whose prefilter judged another elevation floor (the formula: pulsar_decisions without
@@ -1375,9 +1379,9 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                 if rule == '?':
                     continue                # its table could not be judged: reported above
                 kept_psr = rule == 'table' and (key6 + pos) in p_kept and _judged(a, r['date'], 'final', r, '')
-                if rule and not kept_psr:   # on an adopted night: the judge-again removes the row this final backs
-                    finding('a', rule, r, words, pos,
-                            judge=_judged(a, r['date'], 'final', r, _final_reason(rule, words, pos, b, tracks[(l, b)])))
+                if rule and not kept_psr:   # on an adopted night: the judge-again removes the row this final backs (no remedy)
+                    jd = _judged(a, r['date'], 'final', r, _final_reason(rule, words, pos, b, tracks[(l, b)]))
+                    finding('a', rule, r, words + (clamped.get(id(r), '') if rule == 'table' and not jd else ''), pos, judge=jd)
                     continue
                 notes[key6 + pos] = p_kept[key6 + pos] if kept_psr else tab.get(id(r), (False, ''))[1]
                 if szr['rule'] == 'envelope':   # the size / axis rule: the final passes by its own recorded verdict
@@ -1401,7 +1405,7 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                             + (f' - the floor today: {FL[id(r)][0]:.2f} deg {FL[id(r)][1]} under catalog_conform.'
                                f'DEEP_ELEV_FUNCTION {CFG.catalog_conform.DEEP_ELEV_FUNCTION} (a night searched under '
                                f'another function: its chain is rebased, search --tier deep --rebase-adopted)'
-                               if _veto(r) == 'elevation' else ''), pos)
+                               if _veto(r) == 'elevation' else clamped.get(id(r), '') if _veto(r) == 'table' else ''), pos)
 
     for a in left:                          # a night pass's left-out attempts: their refusal rows of the night, judged
         base = cell_of(a)                   # as a viewed attempt's (the frames of those rows from their own directory)

@@ -290,8 +290,8 @@ def perhour_done(item, out, label):
       - its last record under this --out is the per-hour deep search's own 'done' (a run holding the per-hour key);
       - the current published attempt of (cell, Stokes) (resolve_published) holds image rows of every night of the unit - the
         night is in the attempt by content, not by the record alone.
-    Without this a rerun appends every finished unit's night again, and preflight refuses each one ("already searched"),
-    writing a refused record over its done one. A unit the hour refused or failed, or never reached, has no done record and
+    Without this a rerun would run every finished unit again and preflight would refuse each one ("already searched"; the done
+    record stays, but the step ends refused). A unit the hour refused or failed, or never reached, has no done record and
     runs; a done record whose nights are not in the published attempt runs too (and is judged by preflight as any unit). A
     narrowed redo (perhour_redo) applies it as well: a finished unit of a redone cell stands instead of reaching the redo gate,
     whose refusal would write over its done record (#249 review). It does not judge exclusions again: a night excluded after
@@ -1357,7 +1357,7 @@ def preflight(item, ctx, u=None, fix=False, resume_probe=False):
     resume_probe=True (the --resume identity check): an incremental unit's base attempt is not re-resolved (after a publish
     the newest register row is the unit's own attempt) - its record's own base inputs are re-fingerprinted instead."""
     from exopipe.phase3.core import exclusions
-    from exopipe.phase3.core.record import NoInput, Refusal
+    from exopipe.phase3.core.record import NoInput, RefusedUntouched, Refusal
     c = _cfg()
     si = c.search_inputs
     f = {'notes': [], 'gates': []}
@@ -1481,7 +1481,9 @@ def preflight(item, ctx, u=None, fix=False, resume_probe=False):
             dup = sorted(set(live) & searched)
             readm = sorted((set(live) & generation_nights(base, m_i)) - searched)
             if dup or readm:
-                raise Refusal(f'{item.cell} {item.stokes}: ' + '; '.join(
+                # every night the unit names is searched and admitted: a done record of it is still true, and stays
+                kind = RefusedUntouched if set(dup) == set(item.dates) else Refusal
+                raise kind(f'{item.cell} {item.stokes}: ' + '; '.join(
                     ([f'{", ".join(dup)} already searched in {os.path.basename(b)} (an append would duplicate its rows)']
                      if dup else [])
                     + ([f'{", ".join(readm)} in the master\'s generation record: a re-admitted epoch is searched by a full '
@@ -3241,7 +3243,7 @@ def gate_backfill(args, run, out):
             if not att:
                 raise NoInput(f'{it.cell} {it.stokes}: no published attempt')
             cd = os.path.join(roots.get(it.cell, c.paths.COADD_SB_ROOT), it.cell)
-            adm = set(ADS.nights(cd, it.scope, 'deep')[0])
+            adm = ADS.nights(cd, it.scope, 'deep')[0]        # {night: its admissions.csv row}
             r, rep = GP.backfill_attempt(att, it.cell, it.stokes, cd, factor, mn,
                                          lambda d, _cd=cd, _it=it: WBA.beam_area(_cd, _it.scope, _it.lst, d), adm,
                                          lambda d, _it=it: excl.is_excluded(_it.lst, _it.scope, d))
@@ -3359,7 +3361,7 @@ def adopt_stage(args, run, out):
             if not write and os.path.lexists(os.path.join(root, name)):
                 u.note(f'an adoption overlay exists at {os.path.join(root, name)} (report only: not compared)')
             cd = os.path.join(roots.get(it.cell, c.paths.COADD_SB_ROOT), it.cell)
-            adm = set(ADS.nights(cd, it.scope, 'deep')[0])
+            adm = ADS.nights(cd, it.scope, 'deep')[0]        # {night: its admissions.csv row}
             try:
                 files, rep = AD.reconstruct(att, it.cell, it.stokes, cd, adm,
                                             lambda d, _it=it: excl.is_excluded(_it.lst, _it.scope, d),

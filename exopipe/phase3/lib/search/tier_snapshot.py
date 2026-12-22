@@ -243,6 +243,7 @@ def preflight(args, run, cell, only_sb=None):
         plan['refuse'] = f'no subband selected for {cell} (--scopes)'
         return plan
     if not gate('stage.present', os.path.isdir(stage), stage):
+        plan['untouched'] = True          # nothing staged, nothing opened: a cell searched earlier keeps its done record
         plan['refuse'] = (f'no staged frames for {cell} at {stage}: stage and flow the cell first (frames --tier snapshot '
                           f'--stages stage,regrid; flow --tier snapshot), on this node')
         return plan
@@ -837,7 +838,7 @@ def run_unit(args, run, item, cell, only_sb, stages, inject=None):
         for name, ok, det in plan['gates']:
             u.check(f'preflight:{name}', ok, detail=det)
         if plan['refuse']:
-            u.refuse(plan['refuse'])
+            u.refuse(plan['refuse'], untouched=plan.get('untouched', False))
         u.set_admitted(admitted)
         for p in plan['inputs']:
             if isinstance(p, str):
