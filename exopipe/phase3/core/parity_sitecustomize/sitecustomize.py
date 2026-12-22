@@ -290,14 +290,33 @@ if _WR:
 # (production's behavior, the parity file) counts it - once per process that loads the module - and the module keeps its
 # value. The resolution itself is production's phase2_config (byte-identical in the branch; it works under Python 3.6
 # since production exopipe 4c7098c).
+# THE STEP'S TAG when the child's own resolution failed (FINDING-20261221-V2-CHILD-GITTAG-REV-PARSE-TIMEOUT-ON-PRODUCTION-TREE:
+# the 10 s `git rev-parse` of production's tree timed out under Lustre load, the module kept 'clv15' and the 10h 2026-12-08
+# 55 MHz V stack unit refused): under 'refuse' only, a module whose value is no commit takes the tag the step process
+# resolved for the module's code tree (core/record.check_code_identity: `git rev-parse --short HEAD` there with a long
+# timeout and retries, exported in EXOPIPE3_GITTAG_TREES with that process's pid and start time) when that process is an
+# ancestor of this one and the tag passes the same rule here - the tree is the top of its own checkout, found as git finds
+# it (never across a filesystem boundary), and the tag abbreviates the commit its HEAD names (the whole id is refused: git
+# --short never prints it) - and the module's PIPELINE_GITTAG is set to it before the import returns, so every reader
+# (`from exopipe.common.phase2_config import PIPELINE_GITTAG` too) sees it; a line on stderr and a NOTE in the child's
+# fallback dump (core/fallback.py: the unit record's meta.legacy_calls[].notes) say so. No tag for the tree, one from a
+# process that is not an ancestor, or one that fails the rule: the site, as before. A module that resolved a commit is
+# never given another; under 'fallback' nothing is replaced. The tag is the step's own git output, so its length is git's
+# at the step's start; git lengthens it only when the repository's packed object count crosses 4**n (production: 18,597
+# packed objects, 8 characters until 65,536) or a new object shares the prefix.
 _GT_MOD = 'exopipe.common.phase2_config'
 if os.environ.get('EXOPIPE3_FALLBACK_POLICY'):
     import importlib.abc as _iabc_g
     import importlib.util as _iutil_g
+    import json as _json_g
     import re as _re_g
 
-    _GT_GIT_ENV = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR')
+    # set in the environment, each changes which repository or how far up git looks: the module's tree is not what git read
+    _GT_GIT_ENV = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_CEILING_DIRECTORIES', 'GIT_DISCOVERY_ACROSS_FILESYSTEM')
     _GT_OID = _re_g.compile(r'^(?:[0-9a-f]{40}|[0-9a-f]{64})$')
+    _GT_COMMIT = _re_g.compile(r'^[0-9a-f]{7,40}$')
+    _GT_KEY = 'fallbacks.GITTAG_FALLBACK'
+    _GT_TAGS_ENV = 'EXOPIPE3_GITTAG_TREES'          # core/record.GITTAG_TREES_ENV
 
     def _gt_read(path):                 # utf-8 whatever the locale: a Python 3.6 child under C decodes text as ASCII, and
         with open(path, encoding='utf-8', errors='surrogateescape') as fh:    # git files may hold any byte (a user.name)
@@ -398,8 +417,16 @@ if os.environ.get('EXOPIPE3_FALLBACK_POLICY'):
         refused on `[Errno 12] Cannot allocate memory` from `git rev-parse --show-toplevel`, 2026-12-16). Stricter than git
         where git would look further up and resolve an outer checkout: a .git entry that is not a git directory (a 0-byte
         HEAD, say) refuses here. A .git directory whose config sets core.bare, or a core.worktree that is not this
-        directory, refuses as well (git would not call this directory the top)."""
+        directory, refuses as well (git would not call this directory the top). As git (setup.c, without
+        GIT_DISCOVERY_ACROSS_FILESYSTEM, which _gt_problem refuses), the walk never enters a directory on another device
+        than ``start``: a tree whose exopipe/common is a mount of another filesystem (a tmpfs, or a bind mount from another
+        filesystem; a bind within one filesystem keeps its device) has no checkout top - git itself stops at the boundary
+        and fails there."""
         d = os.path.realpath(start)
+        try:
+            dev = os.stat(d).st_dev
+        except OSError as e:
+            return None, f'{d} cannot be read ({e})', None, None
         while True:
             dot = os.path.join(d, '.git')
             if os.path.lexists(dot):
@@ -424,12 +451,19 @@ if os.environ.get('EXOPIPE3_FALLBACK_POLICY'):
             up = os.path.dirname(d)
             if up == d:
                 return None, f'no .git at or above {start}', None, None
+            try:
+                other = os.stat(up).st_dev != dev
+            except OSError as e:
+                return None, f'{up} cannot be read ({e})', None, None
+            if other:
+                return (None, f'no .git at or above {start} on its filesystem: {up} is on another device, and git stops '
+                        f'at that boundary', None, None)
             d = up
 
-    def _gt_problem(module):
-        """'' when the loaded module's PIPELINE_GITTAG is its own code tree's commit, else why not."""
-        g, pid = str(getattr(module, 'PIPELINE_GITTAG', '')), os.getpid()
-        if not _re_g.match(r'^[0-9a-f]{7,40}$', g):
+    def _gt_problem(module, tag=None):
+        """'' when ``tag`` (default: the loaded module's PIPELINE_GITTAG) is its own code tree's commit, else why not."""
+        g, pid = str(getattr(module, 'PIPELINE_GITTAG', '') if tag is None else tag), os.getpid()
+        if not _GT_COMMIT.match(g):
             return (f'GITTAG would be {g!r} in child process {pid} (git rev-parse of its code tree failed or timed '
                     f'out)')
         f = getattr(module, '__file__', None)
@@ -456,12 +490,89 @@ if os.environ.get('EXOPIPE3_FALLBACK_POLICY'):
         if not c.startswith(g):
             return (f'GITTAG {g} in child process {pid} is not the commit {c[:12]} that the HEAD of its code tree {root} '
                     f'names')
+        if tag is not None and len(g) >= len(c):
+            return (f'GITTAG {g} passed to child process {pid} is the whole commit id, not the abbreviation `git rev-parse '
+                    f'--short` prints')
         return ''
+
+    def _gt_stat(pid):
+        """(parent pid, start time) of process ``pid`` - /proc/<pid>/stat fields 4 and 22 - or None."""
+        try:
+            with open('/proc/%d/stat' % pid, 'rb') as fh:
+                s = fh.read().decode('ascii', 'replace')
+            fields = s[s.rindex(')') + 2:].split()
+            return int(fields[1]), fields[19]
+        except (OSError, ValueError, IndexError):
+            return None
+
+    def _gt_ancestor(pid, start):
+        """'' when process ``pid``, started at ``start`` (core/record.proc_start), is an ancestor of this process, else why
+        not: the tags of a step that ended, or of another process tree, are never taken."""
+        if isinstance(pid, bool) or not isinstance(pid, int) or not isinstance(start, str) or not start:
+            return f'it names no process (pid {pid!r}, start {start!r})'
+        p, seen = os.getppid(), set()
+        while p > 0 and p not in seen:
+            seen.add(p)
+            st = _gt_stat(p)
+            if st is None:
+                break
+            if p == pid:
+                return '' if st[1] == start else (f'its process {pid} is an ancestor started at {st[1]}, not at {start}: '
+                                                  f'another process with that pid')
+            p = st[0]
+        return f'its process {pid} is not an ancestor of child process {os.getpid()}'
+
+    def _gt_step_tag(module):
+        """(tag, '') - the tag the step process resolved for the module's code tree (EXOPIPE3_GITTAG_TREES), which passes
+        _gt_problem's rule here - when the module's own resolution failed (its PIPELINE_GITTAG is no commit) and the policy
+        is 'refuse'; else (None, why not: '' when no tag was looked for)."""
+        g, f = str(getattr(module, 'PIPELINE_GITTAG', '')), getattr(module, '__file__', None)
+        if _GT_COMMIT.match(g) or not f:
+            return None, ''                     # a commit of its own is judged as it is: a wrong one is never replaced
+        try:
+            pol = _fallback_module().policy(_GT_KEY)
+        except Exception:                       # noqa: BLE001 - the site below reports what the policy lookup raises
+            pol = None
+        if pol != 'refuse':
+            return None, ''                     # 'fallback' (production's behavior): the module keeps its value, counted
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(f))))
+        raw = os.environ.get(_GT_TAGS_ENV, '')
+        if not raw:
+            return None, f'; the step process passed no tags ({_GT_TAGS_ENV} unset)'
+        try:
+            v = _json_g.loads(raw)
+        except ValueError:
+            v = None
+        if not isinstance(v, dict) or not isinstance(v.get('trees'), dict):
+            return None, f'; {_GT_TAGS_ENV} is not a JSON object naming a step process and its trees'
+        who = _gt_ancestor(v.get('pid'), v.get('start'))
+        if who:
+            return None, f'; {_GT_TAGS_ENV} is not from a step process this child descends from: {who}'
+        t = v['trees'].get(os.path.realpath(root))
+        if not isinstance(t, str):
+            return None, f'; the step process passed no tag for {os.path.realpath(root)} ({_GT_TAGS_ENV})'
+        why = _gt_problem(module, t)
+        if why:
+            return None, f'; the tag the step process passed for it does not hold: {why}'
+        return t, ''
 
     def _gt_check(module):
         why = _gt_problem(module)
         if why:
-            _fallback_module().site('fallbacks.GITTAG_FALLBACK', f'{getattr(module, "__file__", _GT_MOD)}: {why}, so its '
+            tag, why_not = _gt_step_tag(module)
+            if tag is not None:
+                g = getattr(module, 'PIPELINE_GITTAG', None)
+                module.PIPELINE_GITTAG = tag
+                what = (f'{module.__file__}: its own git rev-parse gave {g!r} in child process {os.getpid()}; '
+                        f'PIPELINE_GITTAG = {tag}, the tag the step process resolved for its code tree ({_GT_TAGS_ENV}), '
+                        f'an abbreviation of the commit that tree\'s HEAD names')
+                sys.stderr.write(f'GITTAG: {what}\n')
+                try:
+                    _fallback_module().note(_GT_KEY, f'GITTAG from the step process: {what}')
+                except Exception as e:          # noqa: BLE001 - the stderr line above stands; the record lacks the note
+                    sys.stderr.write(f'GITTAG: the note for the unit record was not kept ({e!r})\n')
+                return
+            _fallback_module().site(_GT_KEY, f'{getattr(module, "__file__", _GT_MOD)}: {why}{why_not}, so its '
                                     f'products would carry no commit of their own code')
 
     class _GittagFinder(_iabc_g.MetaPathFinder):

@@ -887,10 +887,19 @@ def preflight(args, run, cell, lst, band, stokes, date):
             if s.PA_NULL_REQUIRED:
                 plan['refuse'] = f'G2: {pa} missing and search_sublst.PA_NULL_REQUIRED is True'
                 return plan
-    if s.SIZE_RULE == 'envelope':         # the size / axis rule's 10-minute calibration product (R-GREGG-20261022-ALL-APPROVED-...),
-        from exopipe.phase3.lib.search import size_rule as SZ     # its floors and the imaging configuration it was calibrated on
-        try:
-            SZ.step_env_for('10min', size_rule_frames(arm))
+    from exopipe.phase3.lib.search import size_rule as SZ     # the LST's size / axis rule: search_sublst.SIZE_RULE_BY_LST,
+    try:                                                      # the one mapping of the tier (R-GREGG-20261217-TENMIN-RESEARCH-
+        rule = SZ.lst_rule(lst)                               # 9-LSTS-UNDER-ENVELOPE-SIZE-RULE)
+        ok_, why_ = True, f'{SZ.lst_key(lst)} = {rule!r}'
+    except RuntimeError as e:
+        rule, ok_, why_ = None, False, str(e)
+    plan['size_rule'] = rule
+    if not gate('G2.size_rule_of_the_lst', ok_, why_):
+        plan['refuse'] = f'G2: the size / axis rule of {lst} cannot be read: {why_}'
+        return plan
+    if rule == 'envelope':                # the size / axis rule's 10-minute calibration product (R-GREGG-20261022-ALL-APPROVED-...),
+        try:                              # its floors and the imaging configuration it was calibrated on
+            SZ.step_env_for('10min', size_rule_frames(arm), lst=lst)
             ok_, why_ = True, f'{SZ.resolve(s.SIZE_ENVELOPE)} md5 {s.SIZE_ENVELOPE_MD5}, frames {size_rule_frames(arm)}'
         except RuntimeError as e:
             ok_, why_ = False, str(e)
@@ -954,8 +963,8 @@ def preflight(args, run, cell, lst, band, stokes, date):
                               f'is a full run of the cell (--fresh), never a second append')
             return plan
         from exopipe.phase3.lib.search.deep_step import base_size_refusal     # one attempt, one size / axis rule
-        why = base_size_refusal(pub, label, cadence='10min')
-        if not gate('epoch.size_rule_of_the_base', why is None, why or f'{s.SIZE_RULE}, as the published attempt'):
+        why = base_size_refusal(pub, label, cadence='10min', lst=lst)     # the append's rule is the LST's (SIZE_RULE_BY_LST)
+        if not gate('epoch.size_rule_of_the_base', why is None, why or f'{rule}, as the published attempt'):
             plan['refuse'] = why
             return plan
         why = gate_population_refusal(os.path.join(pub, 'transients', f'Run_{label}'), lst, band)   # before the work, not after
@@ -992,8 +1001,7 @@ def preflight(args, run, cell, lst, band, stokes, date):
                                          os.path.join(phase3_dir(), '..', 'common', 'parent_curve_tables.json')]
     if stokes == 'V':
         ins += [s.V110_NULL_TRIALS, s.V110_PA_NULL]
-    if s.SIZE_RULE == 'envelope':
-        from exopipe.phase3.lib.search import size_rule as SZ
+    if rule == 'envelope':
         ins += [SZ.resolve(s.SIZE_ENVELOPE)]
     ins += [os.path.join(phase3_dir(), x) for x in ENGINE_SOURCES]
     plan['inputs'] = [os.path.normpath(p) for p in ins if os.path.exists(p)]
@@ -1015,8 +1023,8 @@ def engine_env(plan, attempt, tmpdir=None):
     from exopipe.phase3.core.record import Refusal
     s = cfg().search_sublst
     label = plan['label']
-    try:                                    # the size / axis rule and its 10-minute calibration product, checked (floors, frames)
-        size_env = SZ.step_env_for('10min', size_rule_frames(plan['arm']))
+    try:                                    # the LST's size / axis rule (search_sublst.SIZE_RULE_BY_LST) and its 10-minute
+        size_env = SZ.step_env_for('10min', size_rule_frames(plan['arm']), lst=plan['lst'])   # product, checked (floors, frames)
     except RuntimeError as e:
         raise Refusal(str(e))
     return dict({

@@ -12,10 +12,32 @@ holding its cubes, could not fork `git rev-parse --show-toplevel` - [Errno 12] C
                            checkout, core.bare and a core.worktree elsewhere refuse
   test_gittag_must_be_the_checkouts_head_commit
                            a GITTAG that is not the commit its checkout's HEAD names refuses
+  test_step_resolves_tags  the step process (core/record.check_code_identity) exports EXOPIPE3_GITTAG_TREES: its pid and
+                           start time and the tag of each code tree that names its commit, byte for byte `git rev-parse
+                           --short HEAD` there (core.abbrev 12 in the scratch tree), keyed by real path (a package imported
+                           through a symbolic link); a git that does not answer is asked again (GIT_ATTEMPTS), within one
+                           deadline for all trees, resolved concurrently; a git that cannot be killed is left behind;
+                           cli.main removes a value it inherited before anything else
+  test_child_takes_step_tag
+                           FINDING-20261221-V2-CHILD-GITTAG-REV-PARSE-TIMEOUT-ON-PRODUCTION-TREE: a child whose own `git
+                           rev-parse` times out (production keeps 'clv15') stamps the step's tag of its tree, exactly as the
+                           step's git printed it, when the step process is its ancestor and the tag abbreviates the commit
+                           its checkout's HEAD names, and notes it in its fallback dump; no tag, a value of a process that
+                           is not an ancestor, a tag of another tree, a stale, wrong, wrong-suffix or whole-id tag, a tree
+                           that is not the top of its checkout, GIT_DIR / GIT_CEILING_DIRECTORIES /
+                           GIT_DISCOVERY_ACROSS_FILESYSTEM, or a module that resolved a (wrong) commit of its own still
+                           refuse; under 'fallback' the module keeps 'clv15', counted
+  test_filesystem_boundary as git, the checkout top is never looked for across a filesystem boundary: exopipe/common on a
+                           device of its own (os.stat mocked; and a real tmpfs mount in a user namespace where the system
+                           allows one) refuses, the step's tag passed or not
+  test_end_to_end          check_code_identity in the step process, then core.legacy.run, then the child: the child stamps
+                           the step's tag and the call's result and unit record carry the note; with the tags removed the
+                           call refuses
 
 Data-free (a scratch git repository; the child runs this checkout's phase2_config). The copy-inside-another-repository and
 GIT_DIR-pointing-nowhere cases stay in tests/test_core_v2.py test_item7g_gittag_fallback_child (cluster suite).
 """
+import collections
 import json
 import os
 import shutil
@@ -102,7 +124,8 @@ def _scratch():
 def _env(**extra):
     env = {k: v for k, v in os.environ.items()
            if k != 'PYTHONPATH' and not k.startswith('EXOPIPE3_') and not k.startswith('GIT_')}
-    env.update(PYTHONPATH=BOOT, EXOPIPE3_FALLBACK_POLICY=json.dumps({K: 'refuse'}), **extra)
+    env.update(PYTHONPATH=BOOT, EXOPIPE3_FALLBACK_POLICY=json.dumps({K: 'refuse'}))
+    env.update(extra)
     return env
 
 
@@ -278,7 +301,450 @@ def test_gittag_must_be_the_checkouts_head_commit():
         shutil.rmtree(d, ignore_errors=True)
 
 
-TESTS = [test_check_never_forks, test_git_env_refuses, test_toplevel_rules, test_gittag_must_be_the_checkouts_head_commit]
+# a child of a step: production's phase2_config from the code tree TREE, its own `git rev-parse` failing as MODE says -
+# 'sleep': a git on PATH that never answers (production's 10 s timeout, for real); 'raise': subprocess raises the timeout at
+# once; 'wrong': git answers a commit that is not the tree's; 'none': git as it is
+STEP_CHILD = """
+import os, subprocess, sys
+sys.path.insert(0, %r)
+MODE = %r
+_run = subprocess.run
+
+
+def run(*a, **k):
+    argv = a[0] if a else k.get('args')
+    if isinstance(argv, (list, tuple)) and argv and os.path.basename(str(argv[0])) == 'git':
+        if MODE == 'raise':
+            raise subprocess.TimeoutExpired(argv, k.get('timeout'))
+        if MODE == 'wrong':
+            return subprocess.CompletedProcess(argv, 0, '0123abcd\\n', '')
+    return _run(*a, **k)
+
+
+subprocess.run = run
+try:
+    from exopipe.common.phase2_config import PIPELINE_GITTAG
+    from exopipe.common import phase2_config
+    print('GITTAG', PIPELINE_GITTAG, phase2_config.PIPELINE_GITTAG)
+except Exception as e:                  # swallowed, as a legacy script may: the parent reads the refusal from the output
+    print('import failed:', type(e).__name__, e)
+import json
+fb = sys.modules.get('exopipe.phase3.core.fallback')           # the site's counts in this process (B-30)
+print('COUNTS', json.dumps(dict(fb.COUNTS) if fb else {}))
+"""
+
+STEP_TAG = """
+import json, sys, types
+import sitecustomize as s
+print(json.dumps([s._GT_TAGS_ENV, s._gt_step_tag(types.SimpleNamespace(PIPELINE_GITTAG='clv15'))]))
+"""
+
+
+def _code_tree(path):
+    """A checkout of its own holding production's phase2_config (byte-identical in the branch) and pipeline_config."""
+    os.makedirs(os.path.join(path, 'exopipe', 'common'))
+    for f in (('exopipe', '__init__.py'), ('exopipe', 'common', '__init__.py')):
+        open(os.path.join(path, *f), 'w').close()
+    for f in ('phase2_config.py', 'pipeline_config.py'):
+        shutil.copy(os.path.join(REPO, 'exopipe', 'common', f), os.path.join(path, 'exopipe', 'common', f))
+    _git('init', '-q', path)
+    _git('-C', path, 'config', 'core.abbrev', '12')     # git's --short: 12 characters, not 7 (production's tree prints 8)
+    _git('-C', path, 'add', '-A')
+    _git('-C', path, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'code')
+    return path
+
+
+def _step_child(d, tree, mode, **extra):
+    script = os.path.join(d, 'step_child.py')
+    with open(script, 'w') as f:
+        f.write(STEP_CHILD % (tree, mode))
+    p = subprocess.run([sys.executable, script], env=_env(**extra), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       universal_newlines=True, timeout=300)
+    return p.returncode, p.stdout
+
+
+def _fake_git(d, body):
+    """A directory holding a `git` that runs ``body`` (sh), for PATH."""
+    b = os.path.join(d, 'fakegit_%d' % len(os.listdir(d)))
+    os.makedirs(b)
+    with open(os.path.join(b, 'git'), 'w') as f:
+        f.write('#!/bin/sh\n' + body + '\n')
+    os.chmod(os.path.join(b, 'git'), 0o755)
+    return b
+
+
+def _record():
+    if REPO not in sys.path:
+        sys.path.insert(0, REPO)
+    from exopipe.phase3.core import record
+    return record
+
+
+def _trees(record):
+    """The trees of the step's exported value, after checking it names this process."""
+    v = json.loads(os.environ[record.GITTAG_TREES_ENV])
+    assert sorted(v) == ['pid', 'start', 'trees'] and v['pid'] == os.getpid(), v
+    assert v['start'] and v['start'] == record.proc_start(os.getpid()), v
+    return v['trees']
+
+
+def test_step_resolves_tags():
+    import threading
+    import time
+    from unittest import mock
+    record = _record()
+    from exopipe.common import phase2_config
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import fallback
+    d = _scratch()
+    try:
+        with mock.patch.dict(os.environ):
+            tree = _code_tree(os.path.join(d, 'tree'))
+            plain = os.path.join(d, 'plain')                            # not a checkout
+            os.makedirs(plain)
+            short = _git('-C', os.path.join(tree, 'exopipe', 'common'), 'rev-parse', '--short', 'HEAD')  # production's
+            assert len(short) == 12, short                              # core.abbrev 12
+            assert record.tree_tag(tree) == (short, ''), record.tree_tag(tree)
+            pkg = os.path.realpath(REPO)
+            ptag = _git('-C', REPO, 'rev-parse', '--short', 'HEAD')
+            os.environ[record.GITTAG_TREES_ENV] = json.dumps({'/inherited/tree': 'abcdef1'})
+            with mock.patch.object(CFG.site, 'LEGACY_CODE_ROOTS', [tree, os.path.join(d, 'absent')]):
+                record.check_code_identity()
+                assert _trees(record) == {pkg: ptag, os.path.realpath(tree): short}, _trees(record)
+            # the package and a legacy root imported through symbolic links: keyed by their real paths
+            plink, tlink = os.path.join(d, 'pkg_link'), os.path.join(d, 'tree_link')
+            os.symlink(REPO, plink)
+            os.symlink(tree, tlink)
+            with mock.patch.object(phase2_config, '__file__', os.path.join(plink, 'exopipe', 'common', 'phase2_config.py')), \
+                    mock.patch.object(CFG.site, 'LEGACY_CODE_ROOTS', [tlink]):
+                record.check_code_identity()
+                assert _trees(record) == {pkg: ptag, os.path.realpath(tree): short}, _trees(record)
+            with mock.patch.object(CFG.site, 'LEGACY_CODE_ROOTS', [tree, plain]):
+                try:
+                    record.check_code_identity()
+                    raise AssertionError('a tree that is not a checkout must refuse')
+                except fallback.FallbackRefused as e:
+                    assert plain in str(e), str(e)
+                assert sorted(_trees(record)) == sorted([pkg, os.path.realpath(tree)]), _trees(record)  # no tag for plain
+            real_tag = record.tree_tag
+
+            def stub(root, deadline=None):                              # the package tree's git fails, the others answer
+                return ('', 'git rev-parse failed (stub)') if os.path.realpath(root) == pkg else real_tag(root, deadline)
+            with mock.patch.object(CFG.site, 'LEGACY_CODE_ROOTS', [tree]), mock.patch.object(record, 'tree_tag', stub):
+                try:
+                    record.check_code_identity()
+                    raise AssertionError('the package tree names no commit: must refuse')
+                except fallback.FallbackRefused as e:
+                    assert 'git rev-parse failed (stub)' in str(e), str(e)
+                assert _trees(record) == {os.path.realpath(tree): short}, _trees(record)   # the package passes no tag
+            with mock.patch.object(CFG.site, 'LEGACY_CODE_ROOTS', [tree]), \
+                    mock.patch.object(record, 'tree_tag', lambda root, deadline=None: ('', 'git rev-parse failed (stub)')):
+                try:
+                    record.check_code_identity()
+                    raise AssertionError('no tree names its commit: must refuse')
+                except fallback.FallbackRefused:
+                    pass
+                assert record.GITTAG_TREES_ENV not in os.environ, os.environ.get(record.GITTAG_TREES_ENV)  # none inherited
+            # a git that does not answer is asked again; an answer is final
+            real = shutil.which('git')
+            n = os.path.join(d, 'calls')
+            once = _fake_git(d, f'echo x >> {n}\n[ $(wc -l < {n}) -ge 2 ] || exec sleep 30\nexec {real} "$@"')
+            never = _fake_git(d, f'echo x >> {n}\nexec sleep 30')
+            with mock.patch.object(record, 'GIT_TIMEOUT_S', 2), mock.patch.object(record, 'GIT_RETRY_PAUSE_S', 0), \
+                    mock.patch.dict(os.environ, {'PATH': once + os.pathsep + os.environ['PATH']}):
+                assert record.tree_tag(tree) == (short, ''), record.tree_tag(tree)
+                assert open(n).read().count('x') == 2
+            os.remove(n)
+            with mock.patch.object(record, 'GIT_TIMEOUT_S', 2), mock.patch.object(record, 'GIT_RETRY_PAUSE_S', 0), \
+                    mock.patch.dict(os.environ, {'PATH': never + os.pathsep + os.environ['PATH']}):
+                tag, why = record.tree_tag(tree)
+                assert tag == '' and 'git rev-parse failed' in why and f'{record.GIT_ATTEMPTS} attempts' in why, why
+                assert open(n).read().count('x') == record.GIT_ATTEMPTS == 3
+            os.remove(n)
+            bad = _fake_git(d, f'echo x >> {n}\necho "fatal: stub" >&2\nexit 128')
+            with mock.patch.object(record, 'GIT_RETRY_PAUSE_S', 0), \
+                    mock.patch.dict(os.environ, {'PATH': bad + os.pathsep + os.environ['PATH']}):
+                assert record.tree_tag(tree) == ('', 'git rev-parse failed (fatal: stub)'), record.tree_tag(tree)
+                assert open(n).read().count('x') == 1
+            os.remove(n)
+            assert record.GIT_TIMEOUT_S >= 60 and record.GIT_DEADLINE_S <= 120
+            # one deadline: a git that never answers ends the attempts when the deadline passes, not after 3 timeouts
+            with mock.patch.object(record, 'GIT_DEADLINE_S', 3), mock.patch.object(record, 'GIT_TIMEOUT_S', 60), \
+                    mock.patch.dict(os.environ, {'PATH': never + os.pathsep + os.environ['PATH']}):
+                t0 = time.monotonic()
+                tag, why = record.tree_tag(tree)
+                took = time.monotonic() - t0
+                assert tag == '' and 'deadline 3 s' in why and took < 3 + record.GIT_KILL_WAIT_S + 2, (why, took)
+                assert open(n).read().count('x') == 1, open(n).read()
+            os.remove(n)
+            # the trees resolved concurrently: four gits of 2 s each take about 2 s, not 8
+            slow = _fake_git(d, f'sleep 2\nexec {real} "$@"')
+            trees = [tree] + [_code_tree(os.path.join(d, f'tree{i}')) for i in range(3)]
+            with mock.patch.dict(os.environ, {'PATH': slow + os.pathsep + os.environ['PATH']}):
+                t0 = time.monotonic()
+                got = record._tree_tags(trees)
+                took = time.monotonic() - t0
+            assert all(got[t][1] == '' and len(got[t][0]) == 12 for t in trees) and got[tree] == (short, ''), got
+            assert took < 6, took
+            # a resolution that has not ended by the deadline (its git in D state) is reported, never waited for
+            hold = threading.Event()
+
+            def stuck(root, deadline=None):
+                if root == tree:
+                    hold.wait(30)
+                    return short, ''
+                return real_tag(root, deadline)
+            with mock.patch.object(record, 'tree_tag', stuck), mock.patch.object(record, 'GIT_DEADLINE_S', 2), \
+                    mock.patch.object(record, 'GIT_KILL_WAIT_S', 0.5):
+                t0 = time.monotonic()
+                got = record._tree_tags(trees[:2])
+                took = time.monotonic() - t0
+            hold.set()
+            assert got[tree] == ('', 'git rev-parse did not end within the 2 s deadline'), got
+            assert got[trees[1]][1] == '' and took < 2 + 1 + 1.5, (got, took)
+            # a git that does not die when killed: the attempt fails after GIT_KILL_WAIT_S, and tree_tag returns
+            import subprocess as sp
+            calls = []
+
+            class Unkillable(object):
+                def __init__(self, argv, **k):
+                    self.returncode = None
+
+                def communicate(self, timeout=None):
+                    calls.append(timeout)
+                    raise sp.TimeoutExpired('git', timeout)
+
+                def kill(self):
+                    calls.append('kill')
+            with mock.patch.object(sp, 'Popen', Unkillable), mock.patch.object(record, 'GIT_RETRY_PAUSE_S', 0), \
+                    mock.patch.object(record, 'GIT_TIMEOUT_S', 7):
+                tag, why = record.tree_tag(tree)
+            assert tag == '' and f'{record.GIT_ATTEMPTS} attempts' in why, why
+            assert calls == [7, 'kill', record.GIT_KILL_WAIT_S] * record.GIT_ATTEMPTS, calls
+            # cli.main removes an inherited value before anything else: a step that skips the check (WRITES or PRODUCTS
+            # False: drive, run, verify, notify, retention, status) passes none to its children
+            import contextlib
+            import io
+            from exopipe.phase3 import cli
+            os.environ[record.GITTAG_TREES_ENV] = record.code_tags_value({pkg: ptag})
+            with contextlib.redirect_stdout(io.StringIO()):
+                assert cli.main(['--help']) == 0
+            assert record.GITTAG_TREES_ENV not in os.environ, os.environ.get(record.GITTAG_TREES_ENV)
+            # the child's name of the variable is the step's
+            got = _probe(STEP_TAG, [], **{record.GITTAG_TREES_ENV: json.dumps({'/x': 'abcdef1'})})
+            assert got == [record.GITTAG_TREES_ENV, [None, '']], got
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_child_takes_step_tag():
+    import re
+    record = _record()
+    from exopipe.phase3.core import fallback
+    E = record.GITTAG_TREES_ENV
+    d = _scratch()
+    sib = None
+    try:
+        tree = _code_tree(os.path.join(d, 'tree'))
+        rt = os.path.realpath(tree)
+        full = _git('-C', tree, 'rev-parse', 'HEAD')
+        short = _git('-C', os.path.join(tree, 'exopipe', 'common'), 'rev-parse', '--short', 'HEAD')    # production's call
+        tag, why = record.tree_tag(tree)                                # what the step process exports
+        assert (tag, why) == (short, '') and len(short) == 12, (tag, why, short)
+        good = record.code_tags_value({rt: tag})                        # from this process, the child's parent
+        ok = re.compile(r'^GITTAG %s %s$' % (short, short), re.M)        # exactly the step's 12 characters, both readers
+        note = "its own git rev-parse gave 'clv15'"
+
+        def refused(out, *why):
+            assert 'import failed: FallbackRefused' in out and "GITTAG would be 'clv15' in child process" in out, out[-1500:]
+            assert 'GITTAG:' not in out, out[-1500:]
+            for w in why:
+                assert w in out, (w, out[-1500:])
+
+        # the normal path: production resolves its own tag; no note, no site, nothing passed needed
+        rc, out = _step_child(d, tree, 'none')
+        assert rc == 0 and ok.search(out) and 'GITTAG:' not in out and 'COUNTS {}' in out, out[-1500:]
+        # production's own git never answers (the real 10 s timeout): the step's tag, seen by both kinds of reader
+        slow = _fake_git(d, 'exec sleep 30')
+        rc, out = _step_child(d, tree, 'sleep', PATH=slow + os.pathsep + os.environ['PATH'], **{E: good})
+        assert rc == 0 and ok.search(out) and note in out and 'COUNTS {}' in out, out[-1500:]
+        fb = os.path.join(d, 'fb_out.json')                             # the substitution is in the child's fallback dump
+        rc, out = _step_child(d, tree, 'raise', EXOPIPE3_FALLBACK_OUT=fb, **{E: good})
+        assert rc == 0 and ok.search(out) and note in out, out[-1500:]
+        notes = []
+        assert fallback.load(fb, notes=notes) == ({}, []), 'no count, no refusal'
+        assert len(notes) == 1 and notes[0][0] == K and note in notes[0][1] and f'PIPELINE_GITTAG = {short},' in notes[0][1], \
+            notes
+        link = os.path.join(d, 'link_to_tree')                          # imported through a symbolic link: the real tree
+        os.symlink(tree, link)
+        rc, out = _step_child(d, link, 'raise', **{E: good})
+        assert rc == 0 and ok.search(out) and note in out and link + '/exopipe' in out, out[-1500:]
+        # still refused: nothing passed, not a value of the step process, no tag for this tree, a tag that is not a commit
+        rc, out = _step_child(d, tree, 'raise')
+        refused(out, f'the step process passed no tags ({E} unset)')
+        for raw in ('not json', '[]', json.dumps({rt: tag})):           # the last: the trees alone, no process named
+            rc, out = _step_child(d, tree, 'raise', **{E: raw})
+            refused(out, f'{E} is not a JSON object naming a step process and its trees')
+        rc, out = _step_child(d, tree, 'raise', **{E: json.dumps({'trees': {rt: tag}})})
+        refused(out, f'{E} is not from a step process this child descends from: it names no process')
+        # a process that is not an ancestor (a sibling of the child), and this process under another start time (a pid
+        # that was reused)
+        sib = subprocess.Popen(['sleep', '60'])
+        val = json.dumps({'pid': sib.pid, 'start': record.proc_start(sib.pid), 'trees': {rt: tag}})
+        rc, out = _step_child(d, tree, 'raise', **{E: val})
+        refused(out, f'its process {sib.pid} is not an ancestor of child process')
+        val = json.loads(good)
+        val['start'] = str(int(val['start']) + 1)
+        rc, out = _step_child(d, tree, 'raise', **{E: json.dumps(val)})
+        refused(out, f'its process {os.getpid()} is an ancestor started at', 'another process with that pid')
+        rc, out = _step_child(d, tree, 'raise', **{E: record.code_tags_value({rt + '_other': tag})})
+        refused(out, f'the step process passed no tag for {rt} ({E})')
+        rc, out = _step_child(d, tree, 'raise', **{E: record.code_tags_value({rt: 'clv15'})})
+        refused(out, 'the tag the step process passed for it does not hold')
+        # the whole commit id (git --short never prints it), and the right first 7 characters with the rest wrong
+        rc, out = _step_child(d, tree, 'raise', **{E: record.code_tags_value({rt: full})})
+        refused(out, f'GITTAG {full} passed to child process', 'is the whole commit id')
+        wrong = short[:7] + ('0' if short[7] != '0' else '1') + short[8:]
+        rc, out = _step_child(d, tree, 'raise', **{E: record.code_tags_value({rt: wrong})})
+        refused(out, f'GITTAG {wrong} in child process', f'is not the commit {full[:12]}')
+        # a tag of a commit HEAD no longer names (a commit made after the step resolved it), and a made-up one
+        _git('-C', tree, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'later')
+        head = _git('-C', tree, 'rev-parse', 'HEAD')
+        rc, out = _step_child(d, tree, 'raise', **{E: good})
+        refused(out, 'the tag the step process passed for it does not hold', f'is not the commit {head[:12]}')
+        other = ('0' if head[0] != '0' else '1') + head[1:8]
+        rc, out = _step_child(d, tree, 'raise', **{E: record.code_tags_value({rt: other})})
+        refused(out, f'GITTAG {other} in child process', f'is not the commit {head[:12]}')
+        good = record.code_tags_value({rt: _git('-C', tree, 'rev-parse', '--short', 'HEAD')})
+        # git told which repository, or how far up, to look: the tag is not checked against such a repository
+        for var, val in (('GIT_DIR', os.path.join(tree, '.git')), ('GIT_CEILING_DIRECTORIES', os.path.dirname(rt)),
+                         ('GIT_DISCOVERY_ACROSS_FILESYSTEM', '1')):
+            rc, out = _step_child(d, tree, 'raise', **{var: val, E: good})
+            refused(out, f'{var} set in its environment')
+        # a copy inside another repository, passed the outer checkout's own HEAD tag: not the top of its own checkout
+        outer = _repo(os.path.join(d, 'outer'))
+        nested = os.path.join(outer, 'nested')
+        shutil.copytree(os.path.join(tree, 'exopipe'), os.path.join(nested, 'exopipe'))
+        otag = _git('-C', outer, 'rev-parse', '--short', 'HEAD')
+        rc, out = _step_child(d, nested, 'raise', **{E: record.code_tags_value({os.path.realpath(nested): otag})})
+        refused(out, '(a copy inside another repository)')
+        # the module resolved a commit of its own, a wrong one: refused, never replaced by the step's tag
+        rc, out = _step_child(d, tree, 'wrong', **{E: good})
+        assert 'import failed: FallbackRefused' in out and 'GITTAG 0123abcd in child process' in out, out[-1500:]
+        # under 'fallback' (production's behavior, the parity file) the module keeps 'clv15' and the site counts it
+        rc, out = _step_child(d, tree, 'raise', EXOPIPE3_FALLBACK_POLICY=json.dumps({K: 'fallback'}), **{E: good})
+        assert rc == 0 and 'GITTAG clv15 clv15' in out and 'GITTAG:' not in out and 'COUNTS {"%s": 1}' % K in out, out[-1500:]
+    finally:
+        if sib is not None:
+            sib.kill()
+            sib.wait()
+        shutil.rmtree(d, ignore_errors=True)
+
+
+# _gt_toplevel with os.stat reporting the module's directory on a device of its own (a mount over exopipe/common)
+BOUNDARY = """
+import json, os, sys, types
+import sitecustomize as s
+f, tag, mounted = sys.argv[1], sys.argv[2], sys.argv[3]
+_stat = os.stat
+
+
+def stat(p, *a, **k):
+    st = _stat(p, *a, **k)
+    if mounted and os.path.realpath(p) == mounted:
+        st = os.stat_result((st.st_mode, st.st_ino, st.st_dev + 1, st.st_nlink, st.st_uid, st.st_gid, st.st_size,
+                             int(st.st_atime), int(st.st_mtime), int(st.st_ctime)))
+    return st
+
+
+os.stat = stat
+m = types.SimpleNamespace(PIPELINE_GITTAG=tag, __file__=f)
+print(json.dumps([s._gt_problem(m), s._gt_problem(types.SimpleNamespace(PIPELINE_GITTAG='clv15', __file__=f), tag)]))
+"""
+
+
+def test_filesystem_boundary():
+    record = _record()
+    d = _scratch()
+    try:
+        tree = _code_tree(os.path.join(d, 'tree'))
+        common = os.path.realpath(os.path.join(tree, 'exopipe', 'common'))
+        f = os.path.join(common, 'phase2_config.py')
+        short = _git('-C', common, 'rev-parse', '--short', 'HEAD')
+        assert _probe(BOUNDARY, [f, short, '']) == ['', ''], 'one filesystem: the tag holds'
+        got = _probe(BOUNDARY, [f, short, common])
+        want = f'no .git at or above {common} on its filesystem: {os.path.dirname(common)} is on another device'
+        assert all(want in g for g in got), got
+        # a real mount: a tmpfs over exopipe/common holding code in no commit (an unprivileged mount namespace, where the
+        # system allows one: not every CI runner does)
+        if subprocess.run(['unshare', '-r', '-m', 'true'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+            print('  test_filesystem_boundary: no unprivileged mount namespace here; the tmpfs case did not run', flush=True)
+            return
+        script = os.path.join(d, 'step_child.py')
+        with open(script, 'w') as fh:
+            fh.write(STEP_CHILD % (tree, 'none'))
+        saved = os.path.join(d, 'saved')
+        shutil.copytree(common, saved)
+        with open(os.path.join(saved, 'phase2_config.py'), 'a') as fh:
+            fh.write('\nNOT_IN_ANY_COMMIT = 1\n')
+        sh = 'mount -t tmpfs none "$1" && cp "$2"/*.py "$1"/ && { git -C "$1" rev-parse --short HEAD 2>&1; exec "$3" "$4"; }'
+        p = subprocess.run(['unshare', '-r', '-m', 'sh', '-c', sh, 'sh', common, saved, sys.executable, script],
+                           env=_env(**{record.GITTAG_TREES_ENV: record.code_tags_value({os.path.realpath(tree): short})}),
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=300)
+        out = p.stdout
+        assert 'Stopping at filesystem boundary' in out, out[-1500:]           # git itself
+        assert 'import failed: FallbackRefused' in out and "GITTAG would be 'clv15'" in out, out[-1500:]
+        assert 'on another device, and git stops at that boundary' in out and 'GITTAG:' not in out, out[-1500:]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_end_to_end():
+    import re
+    import types
+    from unittest import mock
+    record = _record()
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import fallback, legacy
+    d = _scratch()
+    state = (list(fallback.EVENTS), collections.Counter(fallback.COUNTS), list(fallback.REFUSALS), list(fallback.NOTES))
+    try:
+        with mock.patch.dict(os.environ):
+            for k in [k for k in os.environ if k.startswith(('EXOPIPE3_', 'GIT_'))]:
+                del os.environ[k]
+            tree = _code_tree(os.path.join(d, 'tree'))
+            short = _git('-C', os.path.join(tree, 'exopipe', 'common'), 'rev-parse', '--short', 'HEAD')
+            script = os.path.join(d, 'step_child.py')
+            with open(script, 'w') as fh:
+                fh.write(STEP_CHILD % (tree, 'raise'))
+            log = os.path.join(d, 'child.log')
+            with mock.patch.object(CFG.site, 'LEGACY_CODE_ROOTS', [tree]), \
+                    mock.patch.object(CFG.site, 'PYTHON', {'default': sys.executable}):
+                record.check_code_identity()
+                unit = types.SimpleNamespace(meta={})
+                res = legacy.run(script, log=log, unit=unit)
+                out = open(log).read()
+                assert res.rc == 0 and not res.refused and res.fallback_refusals == [], (res.reason, out[-1500:])
+                assert re.search(r'^GITTAG %s %s$' % (short, short), out, re.M), out[-1500:]
+                assert len(res.notes) == 1 and res.notes[0][0] == K and f'PIPELINE_GITTAG = {short},' in res.notes[0][1], \
+                    res.notes
+                assert unit.meta['legacy_calls'][-1]['notes'] == [list(res.notes[0])], unit.meta['legacy_calls']
+                assert fallback.NOTES[-1] == res.notes[0], fallback.NOTES      # this process's state: a nested call's
+                                                                                # notes go up with its own dump
+                del os.environ[record.GITTAG_TREES_ENV]                  # a step that passes no tags: the child refuses
+                res = legacy.run(script, log=log)
+                assert res.refused and res.fallback_refusals and res.fallback_refusals[0][0] == K and not res.notes, \
+                    (res.reason, res.notes)
+                assert f'the step process passed no tags ({record.GITTAG_TREES_ENV} unset)' in res.reason, res.reason
+    finally:
+        fallback.EVENTS[:], fallback.REFUSALS[:], fallback.NOTES[:] = state[0], state[2], state[3]
+        fallback.COUNTS.clear()
+        fallback.COUNTS.update(state[1])
+        shutil.rmtree(d, ignore_errors=True)
+
+
+TESTS = [test_check_never_forks, test_git_env_refuses, test_toplevel_rules, test_gittag_must_be_the_checkouts_head_commit,
+         test_step_resolves_tags, test_child_takes_step_tag, test_filesystem_boundary, test_end_to_end]
 
 
 def main():

@@ -16,7 +16,8 @@ What the child gets:
 - B-30: the policy of every fallback key (EXOPIPE3_FALLBACK_POLICY, the parent's config with its overrides); a branch
   module in the child that reaches a fallback site counts or refuses there, and its counts and refusals come back in
   ``res.fallbacks`` / ``res.fallback_refusals`` and into this process's fallback state, so the running unit records
-  them (a refusal makes ``refused`` True even at exit 0, and the unit refuses - core/fallback.py);
+  them (a refusal makes ``refused`` True even at exit 0, and the unit refuses - core/fallback.py); its NOTES (a child that
+  took the step's GITTAG of its code tree) come back in ``res.notes`` and in the call's entry of meta.legacy_calls;
 - the refusal of a memory map of a Lustre file (core/parity_sitecustomize/sitecustomize.py): EXOPIPE3_MAP_REFUSAL_LOG names
   a file of this call, where the child and its descendants write one line per refused map (and to stderr: the gate's
   lines in this call's own output count too); any line makes ``refused`` True even at exit 0 (a child that caught the
@@ -111,11 +112,12 @@ def install_patch_import_guard():
 
 class LegacyResult:
     def __init__(self, rc, log, tail, fingerprint, refused, reason, wall_s, argv, fallbacks=None, fallback_refusals=(),
-                 map_refusals=()):
+                 map_refusals=(), notes=()):
         self.rc, self.log, self.tail, self.fingerprint = rc, log, tail, fingerprint
         self.refused, self.reason, self.wall_s, self.argv = refused, reason, wall_s, argv
         self.fallbacks, self.fallback_refusals = dict(fallbacks or {}), list(fallback_refusals)
         self.map_refusals = list(map_refusals)
+        self.notes = list(notes)                # the child's fallback NOTES (core/fallback.py), e.g. a step GITTAG it took
 
     @property
     def ok(self):
@@ -183,7 +185,7 @@ def run(target, args=(), python='default', module=False, env=None, cwd=None, log
     # this call's own files - fingerprints, fallback state, refused maps - are read and removed in `finally` (an exception
     # or an interrupt never leaves one behind, and a refused map is recorded whatever ends the call)
     fp_path = fb_path = mr_path = lf = None
-    fp, fb_counts, fb_refs, map_refusals, own = {}, {}, [], [], []
+    fp, fb_counts, fb_refs, map_refusals, own, fb_notes = {}, {}, [], [], [], []
     t0 = time.time()
     try:
         fp_fd, fp_path = tempfile.mkstemp(prefix='exopipe3_fp_', suffix='.json')
@@ -221,8 +223,9 @@ def run(target, args=(), python='default', module=False, env=None, cwd=None, log
         if fp_path:
             fp = _fingerprints(fp_path)
         if fb_path:
-            fb_counts, fb_refs = fallback.load(fb_path)   # the child's and its descendants' (<fb_path>.<pid>), removed
-            fallback.absorb(fb_counts, fb_refs)          # into this process's state: the running unit takes them
+            fb_counts, fb_refs = fallback.load(fb_path, notes=fb_notes)   # the child's and its descendants'
+                                                                            # (<fb_path>.<pid>), removed
+            fallback.absorb(fb_counts, fb_refs, fb_notes)    # into this process's state: the running unit takes them
         if mr_path:     # this call's file + the gate's lines in its own output not already reported by the child's
                         # nested calls (fb_refs), recorded in this process's state (sticky); the file removed
             map_refusals = fallback.map_collect(mr_path, own, seen=[d for k, d in fb_refs if k == fallback.MAP_KEY])
@@ -246,10 +249,11 @@ def run(target, args=(), python='default', module=False, env=None, cwd=None, log
         tgt = os.path.abspath(os.path.join(cwd, target) if cwd else target)    # result and the unit alike (PR 281)
         fp = {(copy_of if k == tgt else k): v for k, v in fp.items()}
     res = LegacyResult(rc, log, tail, fp, refused, reason, round(time.time() - t0, 1), argv, fb_counts, fb_refs,
-                       map_refusals)
+                       map_refusals, fb_notes)
     if unit is not None:
         unit.meta.setdefault('legacy_calls', []).append({'argv': argv, 'rc': rc, 'wall_s': res.wall_s, 'log': log,
-                                                         **({'record_as': copy_of} if copy_of else {})})
+                                                         **({'record_as': copy_of} if copy_of else {}),
+                                                         **({'notes': [list(n) for n in fb_notes]} if fb_notes else {})})
         merge_fingerprint(unit.meta.setdefault('legacy_code', {}), fp)
     return res
 

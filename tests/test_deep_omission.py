@@ -692,31 +692,41 @@ def tenmin_world(name='tenmin', seed=11):
                     _wcsv(os.path.join(R, f'source_catalogs_{S}_{T}', f'{band}_source_members.csv'),
                           ['source_id', 'cand_id', 'band', 'det_snr'], mem)
     _wcsv(os.path.join(root, 'page_context_frames.csv'), ['path', 'size', 'mtime', 'rms'], frms)
-    set_job_rule(sl, 'envelope')            # searched under the refactor's default rule (G12 reads each job's size_rule.json)
+    set_job_rule(sl, 'configured')          # searched under each LST's configured rule (G12 reads each job's size_rule.json)
     return root, rdir, sl, tr, os.path.join(root, 'page_context_frames.csv')
 
 
 _ENV_REC = []
 
 
+def by_lst(rule, lsts=None):
+    """search_sublst.SIZE_RULE_BY_LST with ``rule`` at ``lsts`` (every LST when None), the committed rule elsewhere."""
+    m = dict(_cfg().search_sublst.SIZE_RULE_BY_LST)
+    m.update({L: rule for L in (lsts or m)})
+    return m
+
+
 def _envelope_record():
-    """The configured 10-minute envelope's run record (lib/search/size_rule.configured_record under 'envelope'; loaded once)."""
+    """The configured 10-minute envelope's run record (lib/search/size_rule.configured_record of an LST under 'envelope';
+    loaded once)."""
     if not _ENV_REC:
         from exopipe.phase3.lib.search import size_rule as SZ
         C = _cfg()
-        with Patch((C.search_sublst, 'SIZE_RULE', 'envelope')):
-            _ENV_REC.append(SZ.configured_record('10min'))
+        with Patch((C.search_sublst, 'SIZE_RULE_BY_LST', by_lst('envelope'))):
+            _ENV_REC.append(SZ.configured_record('10min', '05h'))
     return dict(_ENV_REC[0])
 
 
 def set_job_rule(sl, rule, lsts=None):
     """Every 10-minute search job of the fixture (sl/search_B/<lst>_<band>_<S>/transients/Run_SLST<hh>B) searched under
-    ``rule``: 'envelope' writes its size_rule.json (the engine's record), 'production' removes it (production writes none)."""
+    ``rule``: 'envelope' writes its size_rule.json (the engine's record), 'production' removes it (production writes none),
+    'configured' the rule its LST has in the configuration (search_sublst.SIZE_RULE_BY_LST, as it stands when called)."""
     from exopipe.phase3.lib.search import size_rule as SZ
-    rec = _envelope_record() if rule == 'envelope' else None
     for d in glob.glob(os.path.join(sl, 'search_B', '*_*_[IV]', 'transients', 'Run_SLST*B')):
-        if lsts and os.path.basename(os.path.dirname(os.path.dirname(d))).split('_')[0] not in lsts:
+        lst = os.path.basename(os.path.dirname(os.path.dirname(d))).split('_')[0]
+        if lsts and lst not in lsts:
             continue
+        rec = _envelope_record() if (SZ.lst_rule(lst) if rule == 'configured' else rule) == 'envelope' else None
         p = os.path.join(d, SZ.RUN_RECORD)
         if rec is None:
             if os.path.exists(p):
@@ -925,7 +935,10 @@ def test_tenmin_append_night():
                 if r['kind'] == 'detection' and (r['lst'], r['night']) == (Ld, Nd)}
         assert fdet and fdet <= dets, (len(fdet), sorted(fdet - dets)[:3])
         assert sd['omitted'] == len(drec) and sd['rejudged'] is None and sd['rejudge'] == DO.NIGHT_REJUDGE, sd
-        assert sd['rejudge_size_gate']['lst_rules'] == {Ld: DO.tenmin_rule_check([Ld])[Ld]}, sd['rejudge_size_gate']
+        rl = _cfg().search_sublst.SIZE_RULE_BY_LST[Ld]               # the night's LST's rule, as committed
+        assert sd['rejudge_size_gate'] == dict(rule=rl, gate_beams={'envelope': 'inf', 'production': '1.7'}[rl],
+                                               lst_rules={Ld: DO.tenmin_rule_check([Ld])[Ld]}) and \
+            DO.tenmin_rule_check([Ld])[Ld] == rl, sd['rejudge_size_gate']
         assert _rows(sd['table']['path'])[-sd['appended_rows']:] == [r for r in frows if (r['lst'], r['night']) == (Ld, Nd)]
         V = BG.Omission(new)
         assert V.extends(par) == '' and V.night_refusal(L, N) == ''
@@ -1210,20 +1223,32 @@ def test_serve_build():
         DO.run_tenmin(plan.lsts, os.path.join(root, 'stage'), seed_dir='')
     assert u.status == 'refused' and 'merge failed' in u.reason, (u.status, u.reason)
     assert len(calls) == 1 and calls[0][0] == 'sublst_cumulative' and calls[0][1][1:] == plan.lsts, calls
-    # the V3 round: the merge's drop judges a remaining single with the builder's gate under the configured 10-minute size rule -
-    # the refactor's default 'envelope': P3_SIZE_GATE_7_8 = inf (no fixed gate); production's rule: nothing set (the drop's 1.7)
-    assert calls[0][2].get('P3_SIZE_GATE_7_8') == 'inf' and u.meta['rejudge_size_gate']['rule'] == 'envelope', (calls[0][2], u.meta)
-    with Patch((C.paths, 'SUBLST_ROOT', sl), (C.paths, 'TRANSIENTS_ROOT', tr), (C.catalog_omission, 'REFUSALS', rdir),
-               (C.catalog_omission, 'TENMIN_FRAME_RMS', frms), (C.catalog_omission, 'TENMIN_RMS_CACHE_SEED', ''),
-               (sublst_build.scripts, 'run', fake_run), (sublst_build, 'generation_mix', lambda lsts: []),
-               (sublst_build, 'lst_run', lambda l: os.path.join(tr, f'Run_SLST{l[:2]}B')),
-               (C.catalog_grouping, 'GROUPING', 'production'), (C.catalog_grouping, 'MULTIPLES_RULE', 'production'),
-               (C.search_sublst, 'SIZE_RULE', 'production')):
-        set_job_rule(sl, 'production')
-        u2 = sublst_build.build_stage(record.Run('serve', ['test_serve_build_prodrule'], out, C), plan)
-        set_job_rule(sl, 'envelope')
-    assert len(calls) == 2 and 'P3_SIZE_GATE_7_8' not in calls[1][2] and u2.meta['rejudge_size_gate'] == dict(
-        rule='production', gate_beams='1.7', env={}), (calls[1][2], u2.meta.get('rejudge_size_gate'))
+    # the V3 round: the merge's drop judges a remaining single with the builder's gate under each LST's configured 10-minute
+    # size rule (search_sublst.SIZE_RULE_BY_LST) - production's at 05h and 06h as committed: nothing set (the drop's 1.7);
+    # 'envelope': P3_SIZE_GATE_7_8 = inf (no fixed gate)
+    assert 'P3_SIZE_GATE_7_8' not in calls[0][2] and u.meta['rejudge_size_gate'] == dict(rule='production', gate_beams='1.7',
+                                                                                         env={}), (calls[0][2], u.meta)
+    pt = lambda m: Patch((C.paths, 'SUBLST_ROOT', sl), (C.paths, 'TRANSIENTS_ROOT', tr), (C.catalog_omission, 'REFUSALS', rdir),
+                         (C.catalog_omission, 'TENMIN_FRAME_RMS', frms), (C.catalog_omission, 'TENMIN_RMS_CACHE_SEED', ''),
+                         (sublst_build.scripts, 'run', fake_run), (sublst_build, 'generation_mix', lambda lsts: []),
+                         (sublst_build, 'lst_run', lambda l: os.path.join(tr, f'Run_SLST{l[:2]}B')),
+                         (C.catalog_grouping, 'GROUPING', 'production'), (C.catalog_grouping, 'MULTIPLES_RULE', 'production'),
+                         (C.search_sublst, 'SIZE_RULE_BY_LST', m))
+    with pt(by_lst('envelope', plan.lsts)):
+        set_job_rule(sl, 'configured')
+        u2 = sublst_build.build_stage(record.Run('serve', ['test_serve_build_envrule'], out, C), plan)
+    assert len(calls) == 2 and calls[1][2].get('P3_SIZE_GATE_7_8') == 'inf' and u2.meta['rejudge_size_gate'] == dict(
+        rule='envelope', gate_beams='inf', env={'P3_SIZE_GATE_7_8': 'inf'}), (calls[1][2], u2.meta.get('rejudge_size_gate'))
+    # G12, the merge's ONE gate: production's drop takes one P3_SIZE_GATE_7_8 for every LST it merges - LSTs of two rules
+    # refuse before the merge (each LST's jobs under its own rule, so the per-LST check passes), naming each LST's rule
+    for m in (by_lst('envelope', ['05h']), by_lst('envelope', ['06h'])):
+        with pt(m):
+            set_job_rule(sl, 'configured')
+            u3 = sublst_build.build_stage(record.Run('serve', ['test_serve_build_mixed'], out, C), plan)
+        assert u3.status == 'refused' and "G12 the merge's re-judging gate" in u3.reason and len(calls) == 2, (u3.reason, calls)
+        env_l = [L for L in plan.lsts if m[L] == 'envelope'][0]
+        assert f'envelope: {env_l}' in u3.reason and 'production: ' in u3.reason, u3.reason
+    set_job_rule(sl, 'configured')
     table = calls[0][2].get('SUBLST_DEEP_OMISSION', '')
     assert table.startswith(os.path.join(out, 'sublst', 'deep_omission', 'deep_omission_')) and table.endswith('Z.csv'), table
     assert filecmp.cmp(table, os.path.join(root, 'stage', 'deep_omission.csv'), shallow=False), 'the build table is the stage\'s'
@@ -1344,10 +1369,12 @@ def prod_rejudge(PDROP, table, tr, lsts, gate, approved):
 def test_tenmin_rejudge():
     """THE 10-MINUTE RE-JUDGING (exopipe_ops edf3263 + 35aad1a; the V3 round): on partial survivors the stage's prediction
     (run_tenmin: 'source re-judged' rows, the reasons) = production's drop (pinned sublst_deep_omission_drop: _ctx's REJ), for
-    BOTH size rules - under 'envelope' (the refactor's default) the remaining single carries the rule's verdict and no fixed
-    7-8 sigma gate acts (the drop given P3_SIZE_GATE_7_8 = inf, as the builder), under 'production' (the parity file) the drop's
-    1.7 beams; the members of a re-judged-out source get no 'detection' row (production's filter_rows); the summary records the
-    gate; G11 refuses without the go file; G10 refuses where survival rests on a statistic not re-derived (production too)."""
+    BOTH size rules - under 'envelope' the remaining single carries the rule's verdict and no fixed 7-8 sigma gate acts (the
+    drop given P3_SIZE_GATE_7_8 = inf, as the builder), under 'production' (the parity file) the drop's 1.7 beams; the rule is
+    the source's LST's (search_sublst.SIZE_RULE_BY_LST: with 05h and 06h under two rules, the 05h sources are judged by 05h's
+    gate whichever LST comes first); the members of a re-judged-out source get no 'detection' row (production's filter_rows);
+    the summary records the gate of each LST; G11 refuses without the go file; G10 refuses where survival rests on a
+    statistic not re-derived (production too)."""
     DO, C = _DO(), _cfg()
     SDO, PDO, PDROP = _prod()
     root, rdir, sl, tr, frms = tenmin_world('rejudge', seed=11)
@@ -1359,9 +1386,11 @@ def test_tenmin_rejudge():
     for rule, gate, gate_txt in (('production', 1.7, '1.7'), ('envelope', float('inf'), 'inf')):
         out = os.path.join(root, f'stage_{rule}')
         set_job_rule(sl, rule)                      # the jobs searched under the rule the configuration applies (G12)
-        with Patch((C.paths, 'SUBLST_ROOT', sl), (C.paths, 'TRANSIENTS_ROOT', tr), (C.search_sublst, 'SIZE_RULE', rule),
+        with Patch((C.paths, 'SUBLST_ROOT', sl), (C.paths, 'TRANSIENTS_ROOT', tr),
+                   (C.search_sublst, 'SIZE_RULE_BY_LST', by_lst(rule, lsts)),
                    (C.catalog_omission, 'TENMIN_REJUDGE_APPROVED', go)):
-            assert DO.tenmin_size_gate()[:2] == (gate, {'P3_SIZE_GATE_7_8': 'inf'} if rule == 'envelope' else {}), rule
+            for L in lsts:
+                assert DO.tenmin_size_gate(L)[:2] == (gate, {'P3_SIZE_GATE_7_8': 'inf'} if rule == 'envelope' else {}), rule
             summ = DO.run_tenmin(lsts, out, rdir=rdir, seed_dir='', frame_rms=frms)
         rec = _rows(os.path.join(out, 'deep_omission_dropped.csv'))
         port = {(r['lst'], r['stokes'], r['view'], r['source_id'], r['band']): r['why'] for r in rec if r['kind'] == 'source re-judged'}
@@ -1370,7 +1399,8 @@ def test_tenmin_rejudge():
         assert port == prod, (rule, sorted(set(port.items()) ^ set(prod.items()))[:4])
         assert {k[3] for k in port} == REJUDGE_OUT[rule], (rule, sorted(port))
         assert summ['rejudged'] == len(REJUDGE_OUT[rule]) and summ['rejudge_size_gate'] == dict(
-            rule=rule, gate_beams=gate_txt, lst_rules={L: rule for L in lsts}), summ['rejudge_size_gate']
+            rule=rule, gate_beams=gate_txt, lst_rules={L: rule for L in lsts}, lst_gate_beams={L: gate_txt for L in lsts}), \
+            summ['rejudge_size_gate']
         K = lambda r: (r['lst'], r['stokes'], r['view'], r['source_id'], r['band'], r['cand_id'], r['night'], r['why'])
         got = collections.Counter(K(r) for r in rec if r['kind'] == 'detection')
         assert got == collections.Counter(K(r) for r in pdet), (rule, sum(got.values()), len(pdet))
@@ -1384,27 +1414,68 @@ def test_tenmin_rejudge():
             if r['kind'] == 'source re-judged' and r['source_id'] == 'JR01_46MHz']
     assert why1 and '7-8 sigma size/axis gate' in why1[0] and 'size 1.85' in why1[0] and '> 1.7' in why1[0], why1
     assert not [r for r in _rows(os.path.join(root, 'stage_envelope', 'deep_omission_dropped.csv')) if 'size/axis gate' in r['why']]
-    # G12: the LSTs' search jobs must be searched under the configured rule - a job without the envelope's record (production's
-    # search) under the default, or envelope records under production's rule, refuse; and an LST without any job under 'envelope'
+    # THE RULE IS PER LST: 05h and 06h under two rules (each LST's jobs under its own), the LSTs in both orders - the 05h
+    # sources (REJUDGE_SOURCES) are re-judged by 05h's gate, as production's drop with that gate judges them; the summary
+    # names both rules and gates
+    for r05, r06, order in (('production', 'envelope', ['06h', '05h']), ('envelope', 'production', ['06h', '05h']),
+                            ('production', 'envelope', ['05h', '06h'])):
+        m = dict(by_lst(r05, ['05h']), **{'06h': r06})
+        out = os.path.join(root, f'stage_mixed_{r05}_{order[0]}')
+        with Patch((C.paths, 'SUBLST_ROOT', sl), (C.paths, 'TRANSIENTS_ROOT', tr), (C.search_sublst, 'SIZE_RULE_BY_LST', m),
+                   (C.catalog_omission, 'TENMIN_REJUDGE_APPROVED', go)):
+            set_job_rule(sl, 'configured')
+            summ = DO.run_tenmin(order, out, rdir=rdir, seed_dir='', frame_rms=frms)
+        port = {(r['lst'], r['stokes'], r['view'], r['source_id'], r['band']): r['why']
+                for r in _rows(os.path.join(out, 'deep_omission_dropped.csv')) if r['kind'] == 'source re-judged'}
+        REJ, _pdet = prod_rejudge(PDROP, os.path.join(out, 'deep_omission.csv'), tr, ['05h'],
+                                  1.7 if r05 == 'production' else float('inf'), go)
+        assert port == {k: 're-judged on the members it keeps: %s' % v for k, v in REJ.items()}, (r05, order, sorted(port))
+        assert {k[3] for k in port} == REJUDGE_OUT[r05] and {k[0] for k in port} == {'05h'}, (r05, order, sorted(port))
+        g = {'production': '1.7', 'envelope': 'inf'}
+        assert summ['rejudge_size_gate'] == dict(rule=DO.PER_LST, gate_beams=DO.PER_LST, lst_rules={'05h': r05, '06h': r06},
+                                                 lst_gate_beams={'05h': g[r05], '06h': g[r06]}), summ['rejudge_size_gate']
+    # G12: an LST's search jobs must be searched under ITS configured rule - a job without the envelope's record (production's
+    # search) at an envelope LST, or envelope records at a production LST, refuse; and an LST without any job under 'envelope'
     for rule, jobs_rule, lsts_off in (('envelope', 'production', ['06h']), ('production', 'envelope', None)):
         set_job_rule(sl, 'envelope')
         set_job_rule(sl, jobs_rule, lsts=lsts_off)
-        with Patch((C.paths, 'SUBLST_ROOT', sl), (C.paths, 'TRANSIENTS_ROOT', tr), (C.search_sublst, 'SIZE_RULE', rule),
+        with Patch((C.paths, 'SUBLST_ROOT', sl), (C.paths, 'TRANSIENTS_ROOT', tr),
+                   (C.search_sublst, 'SIZE_RULE_BY_LST', by_lst(rule, lsts)),
                    (C.catalog_omission, 'TENMIN_REJUDGE_APPROVED', go)):
             try:
                 DO.run_tenmin(lsts, os.path.join(root, f'stage_g12_{rule}'), rdir=rdir, seed_dir='', frame_rms=frms)
                 raise AssertionError('G12 did not refuse')
             except Exception as e:
                 assert 'G12' in str(e) and ('06h' in str(e) if lsts_off else '05h' in str(e)), e
+    # ... and the check is per LST: jobs that are right for one LST's rule do not pass another LST's
+    set_job_rule(sl, 'envelope', lsts=['05h'])
+    set_job_rule(sl, 'production', lsts=['06h'])
+    for m, bad in ((dict(by_lst('envelope', ['05h']), **{'06h': 'production'}), None),
+                   (by_lst('envelope', lsts), '06h'), (by_lst('production', lsts), '05h')):
+        with Patch((C.paths, 'SUBLST_ROOT', sl), (C.search_sublst, 'SIZE_RULE_BY_LST', m)):
+            try:
+                assert DO.tenmin_rule_check(lsts) == {'05h': 'envelope', '06h': 'production'} and bad is None, bad
+            except AssertionError:
+                raise
+            except Exception as e:
+                assert bad and 'G12' in str(e) and bad in str(e), (bad, e)
+    with Patch((C.search_sublst, 'SIZE_RULE_BY_LST', {k: v for k, v in by_lst('envelope').items() if k != '06h'})):
+        try:
+            DO.tenmin_size_gate('06h')
+            raise AssertionError('an LST the mapping does not name must refuse')
+        except Exception as e:
+            assert 'G12' in str(e) and '06h' in str(e), e
     set_job_rule(sl, 'envelope')
     bare = os.path.join(root, 'bare_sl')
     shutil.copytree(sl, bare, ignore=shutil.ignore_patterns('search_B'))
-    with Patch((C.paths, 'SUBLST_ROOT', bare), (C.paths, 'TRANSIENTS_ROOT', tr), (C.catalog_omission, 'TENMIN_REJUDGE_APPROVED', go)):
+    with Patch((C.paths, 'SUBLST_ROOT', bare), (C.paths, 'TRANSIENTS_ROOT', tr), (C.catalog_omission, 'TENMIN_REJUDGE_APPROVED', go),
+               (C.search_sublst, 'SIZE_RULE_BY_LST', by_lst('envelope', lsts))):
         try:
             DO.tenmin_rule_check(lsts)
             raise AssertionError('G12 accepted an LST without search jobs under the envelope')
         except Exception as e:
             assert 'G12' in str(e) and 'no 10-minute search job' in str(e), e
+    set_job_rule(sl, 'configured')
     # G11: re-judging removes sources and no go is recorded - refused before anything is written
     with Patch((C.paths, 'SUBLST_ROOT', sl), (C.paths, 'TRANSIENTS_ROOT', tr),
                (C.catalog_omission, 'TENMIN_REJUDGE_APPROVED', os.path.join(root, 'no_go.txt'))):
@@ -1484,8 +1555,9 @@ def test_serve_build_merge():
     exactly the detections the stage predicts, the build's record is registered (class omission_record) and passes its
     content and per-instant tests, no omitted row is left in the build, the LST runs keep their files. The build is stopped
     after the merge (build_localizations stubbed). The V3 round: partial survivors (REJUDGE_SOURCES) - the merge's own
-    re-judging removes exactly the sources the stage predicts, under the refactor's default size rule ('envelope': the merge
-    given P3_SIZE_GATE_7_8 = inf) and under production's (the parity file: 1.7 beams), JR01 only under the latter."""
+    re-judging removes exactly the sources the stage predicts, with 05h and 06h under the envelope size rule
+    (search_sublst.SIZE_RULE_BY_LST: the merge given P3_SIZE_GATE_7_8 = inf) and under production's (as committed for these
+    LSTs and in the parity file: 1.7 beams), JR01 only under the latter."""
     import types
     from exopipe.phase3.core import record
     from exopipe.phase3.lib.serve import sublst_build
@@ -1515,9 +1587,12 @@ def test_serve_build_merge():
                    (sublst_build, 'lst_run', lambda l: os.path.join(tr, f'Run_SLST{l[:2]}B')),
                    (sublst_build, 'batch_grouping', stub_master_grouping),
                    # production-built LST runs, a parity plan: production's grouping, as the parity file sets it (item F.3)
-                   (C.catalog_grouping, 'GROUPING', 'production'), (C.catalog_grouping, 'MULTIPLES_RULE', 'production')):
+                   (C.catalog_grouping, 'GROUPING', 'production'), (C.catalog_grouping, 'MULTIPLES_RULE', 'production'),
+                   (C.search_sublst, 'SIZE_RULE_BY_LST', by_lst('envelope', lsts))):
+            set_job_rule(sl, 'configured')
             u = sublst_build.build_stage(run, plan)
             summ = DO.run_tenmin(lsts, os.path.join(root, 'stage'), seed_dir='')
+        set_job_rule(sl, 'configured')
     finally:
         os.environ.pop('SUBLST_DEEP_OMISSION', None)
     B = sublst_build.build_dir(plan)
@@ -1568,12 +1643,10 @@ def test_serve_build_merge():
                (sublst_build.scripts, 'run', run_), (sublst_build.scripts, 'ops_root', lambda: ops_dir),
                (sublst_build, 'lst_run', lambda l: os.path.join(tr, f'Run_SLST{l[:2]}B')),
                (sublst_build, 'batch_grouping', stub_master_grouping),
-               (C.catalog_grouping, 'GROUPING', 'production'), (C.catalog_grouping, 'MULTIPLES_RULE', 'production'),
-               (C.search_sublst, 'SIZE_RULE', 'production')):
-        set_job_rule(sl, 'production')
+               (C.catalog_grouping, 'GROUPING', 'production'), (C.catalog_grouping, 'MULTIPLES_RULE', 'production')):
+        assert {L: C.search_sublst.SIZE_RULE_BY_LST[L] for L in lsts} == {L: 'production' for L in lsts}, 'as committed'
         u2 = sublst_build.build_stage(record.Run('serve', ['test_serve_build_merge_prodrule'], out, C), plan)
         DO.run_tenmin(lsts, os.path.join(root, 'stage_prodrule'), seed_dir='')
-        set_job_rule(sl, 'envelope')
     assert u2.status == 'refused' and 'G9 localizations failed' in u2.reason, (u2.status, u2.reason)
     assert all(t['passed'] for t in u2.tests), [t for t in u2.tests if not t['passed']]
     got = RJ(os.path.join(B, 'deep_omission_dropped.csv'))
