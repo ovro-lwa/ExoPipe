@@ -106,6 +106,8 @@ def copy_without(nights, root):
         w.writerows(rows)
     BS.write(dst, BS.compute(dst, LST, SC, co, CFG, 'stage'))
     assert not BS.recheck(os.path.join(dst, 'coadd_final', BS.FILE), co)
+    from provisional_fixture import identify_copy
+    identify_copy(dst)
     first = min(calendar.timegm(time.strptime(m.group(1) + m.group(2), '%Y%m%d%H%M%S'))
                 for d in nights for x in glob.glob(f'{co.PHASE2_ROOT}/{LST}/{d}/Science_*')
                 for m in [re.match(A.SCIENCE_DIR, os.path.basename(x))] if m)
@@ -438,13 +440,26 @@ MODS = {'coadd': _PK + 'lib.masters.coadd', 'admit_stages': _PK + 'lib.masters.a
 LOOP_OBJECTS = {'co': ('coadd', ''), 'u': ('record', 'UnitRecord.')}
 PATH_EXCEPTS = {
     'admit_stages.off_grid': [('Exception', "return 'unreadable'", 'b1af371c86', 'error')],
-    'coadd._epoch_beam_source_values': [('Exception', "return {}, [f'unreadable source header ({e.__class__.__name__}: {e})']", 'f58c813344', 'problem'),
-                                        ('(TypeError, ValueError)', "problems.append(f'{k} non-numeric in source header ({src[k]!r})')", '82bf21af48', 'problem')],
+    'coadd._epoch_beam_source_values': [('Exception', "return {}, [f'unreadable source header ({e.__class__.__name__}: {e})']", 'f58c813344', 'problem')],
+    # split from _epoch_beam_source_values (PR #222). Two callers refuse on every problem (epoch_beam_header,
+    # validate_epoch_residual_header); _own_source_freq on RESTFRQ's only - the night's beam was read from the same source
+    # before it, when subtract_night wrote the product
+    'coadd._epoch_beam_values': [('(TypeError, ValueError)', "problems.append(f'{k} non-numeric in source header ({src[k]!r})')", '82bf21af48', 'problem')],
     'coadd._grid_refused_dates': [('Exception', 'shapes[date] = None', '11b595869f', 'unwatched')],
     'coadd._night_flux_dc': [('Exception', "_caught('flux scale on the flow-aligned image', e)", '3574a96ab1', 'caught')],
     'coadd._off_grid': [('Exception', 'from exopipe.phase3.core import fallback', '348cc73630', 'fallback')],
     'coadd._r1_fmt_keys': [('(TypeError, ValueError)', "parts.append(f'{k}={v!r}')", 'd171d6fcdb', 'cosmetic')],
     'coadd._r1_same': [('(TypeError, ValueError)', 'return False', '02ef154300', 'parse')],
+    # the frequency of the night's own image (PRs #222, #225): each raises EpochHeaderRefusal. From the stamp
+    # (_own_source_freq) the stage refuses the night by name (admit.epoch_header); from subtract_night (epoch_beam_header) it
+    # leaves the stage as the unit's error. No row either way
+    'coadd._own_source_freq': [('Exception', 'raise EpochHeaderRefusal(f"{what}: its own Phase-2 source {sp} is unreadable ({e.__class__.__name__}: {e}); "', 'ede7ff2199', 'raise'),
+                               ('FrequencyRefused', 'raise EpochHeaderRefusal(f"{what}: its own Phase-2 source {sp} has no usable frequency axis ({e}); REFUSING "', 'a1fbb179ac', 'raise')],
+    'coadd.epoch_beam_header': [('Exception', 'raise EpochHeaderRefusal(', 'c38bba6c86', 'raise')],
+    'image_frequency.image_frequency_hz': [('(TypeError, ValueError)', "raise FrequencyRefused(f'header {key} = {header[key]!r} is not a number: refused') from None", '4adb9bc39c', 'raise')],
+    # None for a card that is missing or no number: own_frequency and refuse_out_of_band (its callers here) raise on None
+    'products._hz': [('(KeyError, TypeError, ValueError)', 'return None', '1485cc7de5', 'problem')],
+    'products.own_frequency': [('FrequencyRefused', 'raise OwnFrequencyRefused(f"{name}: no usable frequency axis ({e}) - REFUSING (no cfg band center)") from None', 'b4a6faa966', 'raise')],
     'coadd.beam_area': [('Exception', "_caught(f'beam area of {os.path.basename(str(img))}', _ce)", 'e01726d1ed', 'caught')],
     'coadd.build_striation_model': [('Exception', 'from exopipe.phase3.core import fallback', 'ce0a2a7ac2', 'fallback')],
     'coadd.epoch_time_header': [('Exception', 'src = None', '21ebc4f6fe', 'fallback'),
@@ -670,7 +685,7 @@ def test_failure_paths(nights):
     import sys as _sys
     from astropy.io import fits
     from exopipe.phase3.core import inputs as CI
-    from exopipe.phase3.lib.masters import admit_stages as AS, coadd as co
+    from exopipe.phase3.lib.masters import admit_stages as AS, build_stats as BS, coadd as co
     wt, out = os.path.join(T, 'wt'), os.path.join(T, 'out')
     cd = os.path.join(wt, CELL)
     n1, n2 = nights
@@ -824,23 +839,27 @@ def test_failure_paths(nights):
               u.status == 'done' and n2 not in R_ and set(gates(u).values()) == {'admit.exists'} and os.path.exists(junk),
               (u.status, u.reason, gates(u)))
         os.remove(junk)
-        # (9) admit-prep's inputs changed since it ran
+        # (9) admit-prep's inputs changed since it ran: the population record (its bytes, not its numbers, so its own content
+        #     test passes); and the build's night record, which the provisional masters' identity record names - that gate
+        #     comes first
         _stash(cd, 'changed')
-        rp_ = os.path.join(cd, A.BUILD_NIGHTS)
-        orig = open(rp_, 'rb').read()                 # restored byte for byte (seventh review: text mode lost the CRLFs)
-        t0 = os.path.getmtime(rp_)
-        with open(rp_, 'ab') as f:
-            f.write(b'\n')
-        try:
-            u = _run_admit(wt, out)
-            plan_lines, plan_gates = _plan(wt, out)
-        finally:
-            open(rp_, 'wb').write(orig)
-            os.utime(rp_, (t0, t0))
-        check('admit-prep\'s inputs changed since it ran: the unit refused before any night, nothing written; the dry-run '
-              'plan says the same (one definition of the gates)',
-              u.status == 'refused' and 'changed since it ran' in (u.reason or '') and not rows()
-              and any('changed since it ran' in g for g in plan_gates), (u.status, u.reason, plan_gates))
+        for rel_, says in ((os.path.join('coadd_final', BS.FILE), 'changed since it ran'),
+                           (A.BUILD_NIGHTS, f'stage-2 record {A.BUILD_NIGHTS}: sha1')):
+            rp_ = os.path.join(cd, rel_)
+            orig = open(rp_, 'rb').read()             # restored byte for byte (seventh review: text mode lost the CRLFs)
+            t0 = os.path.getmtime(rp_)
+            with open(rp_, 'ab') as f:
+                f.write(b'\n')
+            try:
+                u = _run_admit(wt, out)
+                plan_lines, plan_gates = _plan(wt, out)
+            finally:
+                open(rp_, 'wb').write(orig)
+                os.utime(rp_, (t0, t0))
+            check(f'admit-prep\'s inputs changed since it ran ({rel_}): the unit refused before any night, nothing written; '
+                  f'the dry-run plan says the same (one definition of the gates)',
+                  u.status == 'refused' and says in (u.reason or '') and not rows()
+                  and any(says in g for g in plan_gates), (u.status, u.reason, plan_gates))
         ok_lines, ok_gates = _plan(wt, out)
         check('the dry-run plan of the restored copy: no gate, both nights with their I and V products',
               not ok_gates and sum('{I,V}' in ln for ln in ok_lines) == 2, (ok_gates, ok_lines))
@@ -988,6 +1007,29 @@ def test_failure_paths(nights):
                 os.replace(pp + '.held', pp)
             check(f'MAJOR (eighth review): without the provisional {st_} master the cell admits no night (its stage-2 {st_} '
                   f'value - the search-tier gate\'s - could not be measured)', why_ and f'provisional {st_} master' in why_, why_)
+        # ... nor into one whose provisional masters are there but not the ones its stage-2 record was measured against (the
+        #     284 cells of 2026-12-22): another file under the same name, or no identity record
+        for st_, v_ in AS2.PROV:
+            pp = os.path.join(pdir, f'{v_}_{SC}.fits')
+            shutil.copy2(pp, pp + '.held')
+            with fits.open(pp, mode='update', memmap=False) as h:
+                h[0].data[0, 0] = 1.0
+            try:
+                why_ = AS2.population_problem(cd, CELL, co)
+            finally:
+                os.replace(pp + '.held', pp)
+            check(f'a provisional {st_} master other than the identified one: the cell admits no night, the reason names the '
+                  f'file and its sha256', why_ and f'{v_}_{SC}.fits: sha256' in why_, why_)
+        idp = os.path.join(pdir, 'PROVENANCE.json')
+        os.replace(idp, idp + '.held')
+        try:
+            why_ = AS2.population_problem(cd, CELL, co)
+        finally:
+            os.replace(idp + '.held', idp)
+        check('without the identity record of its provisional masters the cell admits no night; the reason names the stage '
+              'that writes it', why_ and 'PROVENANCE.json missing' in why_ and 'provisional-identity' in why_, why_)
+        check('the copy restored: the cell admits again', AS2.population_problem(cd, CELL, co) is None,
+              AS2.population_problem(cd, CELL, co))
         # (17) MAJOR (ninth review): every broad try/except of the co-add on an admission's path is known - the inventory of
         #      the functions the admit stage and admit-prep run (scratchpad trace, 2026-10-15) - and each one that turns an
         #      exception into a value reports it (coadd._caught); a new one fails here until it is classified

@@ -176,6 +176,14 @@ class paths(_Section):
         # a record): <cell>/coadd_final/build_stats.json, the run records under the generation root. Same check (its step
         # 0: 19 cells, 19 done).
         'masters:deep:build-stats': ('/data07/gh/phase3/coadd_sb', '/fast/gh/main/phase3/rebuild_20261007'),
+        # the one-time identity records of the provisional masters (cli.PERHOUR_BACKFILLS: `masters --tier deep --stages
+        # provisional-identity` over the cells, never --fresh, so it never replaces a record), without which the admission
+        # refuses the cell (admit_stages.provisional_problem): <cell>/coadd_provisional/PROVENANCE.json, the run records under
+        # the generation root. Its check (2026-12-22, this command form on the production paths, both roots behind
+        # copy-on-write overlays, every real file system read-only): 456 of 456 cells done, 456 PROVENANCE.json and no other
+        # file written in the cell tree, a separate content test of the 912 masters without a difference, the admission's
+        # gate refusing 456 cells before and none after.
+        'masters:deep:provisional-identity': ('/data07/gh/phase3/coadd_sb', '/fast/gh/main/phase3/rebuild_20261007'),
         # the one-time 10-minute gate-population backfill the per-hour append needs (cli.PERHOUR_BACKFILLS: `search --tier
         # sublst --stages gate-backfill --gate-backfill-write`): gate_population.csv in each published attempt under
         # paths.SUBLST_ROOT (search_B/<cell>_<S>/transients/Run_<label>/; the root is search_B alone, the committed
@@ -215,6 +223,15 @@ class paths(_Section):
         # 2026-12-19: no replay - additions need no approval).
         'search:deep:rebase': ('/lustre/gh/main/phase3_collect', '/fast/gh/main/phase3/s2work_p3s5',
                                '/fast/gh/main/phase3/p3s5_staging/attempts'),
+        # the per-hour deep forced photometry (`photometry --tier deep --run P3S5 --parent-dir pass --epochs ITEM`:
+        # stages frames, stage, measure, on the frames of the hour's published search attempts, read only), after its
+        # sandbox check on 10h 2026-12-12 with every production root read-only
+        # (RESULT-20261222-PR267-BEAM-MAP-CHECK-ON-10H-20261212): the deep run's forced root
+        # photometry.OUT_ROOT['deep']/Run_P3S5, whose epoch_<item> is the step's --out (default_out; the frame lists,
+        # out/forced_NNN.csv.gz, blank_NNN.csv, frames_NNN.csv, hour_account.csv, _records/photometry and the engine logs).
+        # The node-local stage copies go to scratch; a stage root under a production root this key does not open refuses
+        # (lib/photometry/steps_deep.stage_write_refusal).
+        'photometry:deep:epoch': ('/fast/gh/main/phase3/deep_forced/Run_P3S5',),
         # the launch file of the v2 deep search (lib/archive/quarantine.ALLOW_KEY; `archive quarantine --begin-launch`):
         # archive_quarantine.LAUNCH_EPOCH_FILE alone, under archive.RECORDS_ROOT/frame_quarantine. The per-hour deep search
         # fixes its launch epoch from it before any unit and refuses while it is absent; one launch begins the per-hour era.
@@ -242,7 +259,9 @@ class paths(_Section):
     # 'frames:sublst:epoch' and 'flow:sublst:epoch' (2026-12-14, their scratch first-hour check passed), 'search:sublst:epoch'
     # (2026-12-14, its scratch first-hour check passed: 34 of the 36 units of 10h_2026-12-12 appended, 2 refused as
     # designed); 'masters:deep:epoch' and 'flow:deep:epoch' (2026-12-14, the deep admission's scratch first-hour check
-    # passed: 18 cells admitted) with the build-statistics backfill key 'masters:deep:build-stats'; the 10-minute
+    # passed: 18 cells admitted) with the build-statistics backfill key 'masters:deep:build-stats'; the backfill key of the
+    # provisional masters' identity records 'masters:deep:provisional-identity' (2026-12-22, its sandbox check on the 456
+    # cells passed); the 10-minute
     # gate-population backfill key 'search:sublst:gate-backfill' (2026-12-14); the option B adoption key 'search:deep:adopt'
     # (2026-12-15, its report-only check at the merged code passed: 912 of 912 accepted); 'search:deep:epoch' with the launch
     # key 'archive:search_deep' (2026-12-15, the per-hour deep search's scratch first-hour check passed);
@@ -250,6 +269,7 @@ class paths(_Section):
     # stage); 'catalog:sublst:epoch' (2026-12-17, its scratch first-hour check passed, every production root read-only);
     # 'pages:sublst:epoch' (2026-12-17, its scratch check with every production root read-only); the rebase key
     # 'search:deep:rebase' (the pull request that added it, its scratch check of 2026-12-19, with its entry above);
+    # 'photometry:deep:epoch' (its sandbox check, RESULT-20261222-PR267-BEAM-MAP-CHECK-ON-10H-20261212);
     # each other key enters in a pull request citing its passed check.
     # Planned keys and the roots each will need (the map of the pull request that added this block; every entry
     # ENTERS AFTER ITS CHECK):
@@ -270,7 +290,8 @@ class paths(_Section):
     #                           /fast/gh/main/phase3/p3s5_staging/attempts (search_run.PRODUCTION_ATTEMPT_ROOT),
     #                           /lustre/pipeline/exopipe/phase3 (paths.PHASE3_ARCHIVE_ROOT: the archived frames)
     #                                                                                                 ENTERED 2026-12-15
-    #   'photometry:deep:epoch' /fast/gh/main/phase3/deep_forced/Run_P3S5 (epoch_<item>, --out)    enters after its check
+    #   'photometry:deep:epoch' /fast/gh/main/phase3/deep_forced/Run_P3S5 (epoch_<item>, --out)
+    #                                          ENTERED (RESULT-20261222-PR267-BEAM-MAP-CHECK-ON-10H-20261212)
     #   'catalog:deep:epoch'    W (_nights/<LST>/<date> --out, _per_hour/nights.csv, the grouping state,
     #                           commit_pending.json)                                              enters after its check
     #   'forced:deep:epoch'     W (--out) + its writer lock

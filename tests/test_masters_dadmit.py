@@ -218,6 +218,11 @@ def test_wiring():
           'outputs are tested', 0 < src.index('if _cfg().masters_build.WRITE_BUILD_STATS:') < src.index('register_build_outputs(')
           and 'for p, cls in _build_outputs(' in inspect.getsource(DS.register_build_outputs)
           and "co, _cfg(), 'build')" in src and 'coadd_final/build_stats.json' in DS.BUILD_PRODUCT_PATHS)
+    check('every build writes the identity record of its provisional masters, after the co-add\'s last pass and as an output with '
+          'its content test; an earlier one makes the cell no clean start (coadd_provisional is a build product)',
+          0 < src.index('run_provisional') < src.index("PV.compute(cell_dir, 'build'")
+          and "u.add_output(PV.path_of(cell_dir), 'provisional_identity'" in src
+          and 'coadd_provisional' in DS.BUILD_PRODUCT_PATHS)
     prod = open(os.path.join(REPO, 'exopipe/phase3/parity/production_20261013.cfg')).read()
     check('production values write no record (parity file)', 'masters_build.WRITE_BUILD_STATS = False' in prod
           and CFG.masters_build.WRITE_BUILD_STATS is True)
@@ -503,7 +508,7 @@ def test_superseded_same_second():
               and json.load(open(olds[0])) == {'n': 0} and json.load(open(olds[1])) == {'n': 1}
               and json.load(open(dest)) == {'n': 2} and not temps(), (olds, os.listdir(cf)))
         before = (snap(dest), snap(olds[0]), sorted(os.listdir(cf)))
-        DS._superseded_path = lambda coadd_dir: olds[0]
+        DS._superseded_path = lambda coadd_dir, *a: olds[0]
         try:
             DS._place_build_stats(_U(), 'x', dest, {'n': 3})
             got = 'no refusal'

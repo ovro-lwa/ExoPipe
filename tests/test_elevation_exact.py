@@ -342,6 +342,7 @@ FORMULA_DEFS = {
     ('exopipe/phase3/lib/masters/shflux.py', 'elevation_deg'): ('formula', 'which calibrators are high enough to scale a Master'),
     ('exopipe/phase3/lib/notify/sources.py', 'elevation_deg'): ('formula', 'the hour email\'s elevation filter of a forced '
                                                                  'event without a floor elevation (mid-hour)'),
+    ('exopipe/phase3/lib/photometry/tests.py', '_elevation'): ('formula', 'the deep photometry engine\'s formula, re-run'),
     ('exopipe/phase3/lib/photometry/tests_fluxscale.py', '_elevation'): ('formula', 'the cutout writer\'s formula, re-run'),
     ('exopipe/phase3/lib/search/deep_search.py', '_mid_hour_elev'): ('formula', 'the engine\'s table band key'),
     ('exopipe/phase3/lib/search/removal_rules.py', '_elevation'): ('formula', 'removal_rules\' formula (band key, mid-hour)'),
@@ -367,6 +368,7 @@ FORMULA_DEFS = {
     ('exopipe/phase3/lib/masters/pb_apply.py', 'residual_gain'): ('other', 'the zenith angle of a zenith-centered image pixel'),
     ('exopipe/phase3/lib/mosaic/content.py', 'Tile.aperture'): ('other', 'an aperture radius (separations)'),
     ('exopipe/phase3/lib/photometry/tests.py', '_sep_arcmin'): ('other', 'an angular separation'),
+    ('exopipe/phase3/lib/photometry/tests.py', '_t8'): ('other', 'separations from the bright sources'),
     ('exopipe/phase3/lib/search/removal_rules.py', 'pulsar_consistency'): ('other', 'separations from a pulsar'),
     ('exopipe/phase3/lib/search/size_rule.py', 'ateam_sep'): ('other', 'an angular separation'),
     ('exopipe/phase3/lib/snapshot_engine/phase3_snapshot_cutouts.py', '_sep_arcmin'): ('other', 'an angular separation'),
@@ -449,6 +451,9 @@ FORMULA_SITES = {
         2, False, 'the cutouts\' in-view cut (vendored writer; display, not a floor)'),
     ('exopipe/phase3/lib/photometry/cutouts_probe.py', 'inview_mode', '_elevation'): (1, False, 'the cutouts\' in-view cut, '
                                                                                       'probed (display)'),
+    ('exopipe/phase3/lib/photometry/tests.py', '_t8', '_elevation'): (
+        2, False, 'content test: the targets and controls the deep photometry engine\'s own floor expects (production in '
+                  'place, deep_forced_phot.py elev)'),
     ('exopipe/phase3/lib/photometry/tests_fluxscale.py', 'expected_targets', '_elevation'): (
         2, False, 'content test: the cutouts the writer\'s in-view cut expects'),
     ('exopipe/phase3/lib/masters/shflux.py', 'measure', 'elevation_deg'): (1, False, 'the Master flux scale\'s calibrator '

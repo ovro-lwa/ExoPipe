@@ -223,11 +223,14 @@ PERHOUR_NARROWING_ARGS = {'search:deep': ('cells', 'scopes', 'exclude_cells', 's
 # stage list or tree, --parity or an injection. Like a per-hour key it opens nothing until it enters
 # paths.PRODUCTION_WRITES_ALLOWED in a pull request citing its check. 'masters:deep:build-stats': the build statistics of
 # each deep cell (<cell>/coadd_final/build_stats.json) that the per-hour admission reads (cutover row 5); without --fresh the
-# stage refuses a cell that has a record, so the backfill only adds files. 'search:sublst:gate-backfill': the frozen gate
+# stage refuses a cell that has a record, so the backfill only adds files. 'masters:deep:provisional-identity': the identity
+# record of each deep cell's provisional masters (<cell>/coadd_provisional/PROVENANCE.json), without which the admission
+# refuses the cell; the same rule (no --fresh: it only adds files). 'search:sublst:gate-backfill': the frozen gate
 # populations of each published 10-minute attempt (<attempt>/transients/Run_<label>/gate_population.csv) that a per-hour
 # append is judged by (R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS (2): published attempts get a backfill row); the stage
 # appends only rows its reconstruction accepted, leaves an attempt holding them as it is and refuses one holding others.
 PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', '--stages', 'build-stats')),
+                     'masters:deep:provisional-identity': ('masters', ('--tier', 'deep', '--stages', 'provisional-identity')),
                      'search:sublst:gate-backfill': ('search', ('--tier', 'sublst', '--stages', 'gate-backfill',
                                                                 '--gate-backfill-write')),
                      # option B's adopt write (lib/search/adopt.ALLOW_KEY; R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED): the
@@ -404,12 +407,14 @@ def _names_a_path(v):
 # earlier page runs it carries blocks and leave-one-out Masters from into the placed version (NIGHT_BASE_RUNS, committed
 # '{transients_root}': a value without '/', so _names_a_path misses it), the name of the view's reference-tie table
 # prep copies (NIGHT_TIE) and the root its page runs and staged catalog views are written under (NIGHT_OUT, on the
-# placed runs' file system so carried files are hard links). An entry of a dict key ('serve.RUN_NAME[sublst]') counts as
-# its key.
+# placed runs' file system so carried files are hard links). The per-hour photometry: the name of a searched run's directory
+# (photometry_frames.SRC_RUN_DIR), which also says where in a published attempt its frames and refusal ledgers are. An entry
+# of a dict key ('serve.RUN_NAME[sublst]') counts as its key.
 KEYED_LOCATION_KEYS = ('search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'search_sublst.RUN_LABEL',
                        'search.RUN_LABEL', 'catalog_sublst.ARM', 'catalog_sublst.SFX_19H_LEGACY',
                        'catalog_sublst.LABEL', 'serve.RUN_NAME', 'pages_sublst.CODE_TREE',
-                       'pages_sublst.NIGHT_BASE_RUNS', 'pages_sublst.NIGHT_TIE', 'pages_sublst.NIGHT_OUT')
+                       'pages_sublst.NIGHT_BASE_RUNS', 'pages_sublst.NIGHT_TIE', 'pages_sublst.NIGHT_OUT',
+                       'photometry_frames.SRC_RUN_DIR')
 # Config keys whose override weakens a gate a keyed run was checked under, or narrows what it places, without naming a
 # path: refused under any allowance key (keyed_gate_overrides; PR-3 review). The sub-LST pages: the files whose absence
 # refuses a frozen catalog (P18, NIGHT_ALL_NIGHTS_FILES; REQUIRED_FILES is protected), the frozen-code gate (P16,
@@ -421,7 +426,18 @@ KEYED_LOCATION_KEYS = ('search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'sea
 # STAGING_EST_BYTES, STAGING_BLOCK_EST_BYTES, STAGING_MASTER_EST_BYTES). The searches: the stages a keyed search runs
 # (search.STAGES, search_sublst.STAGES) and the fit stage's switch (search_fit.ON) - without fit or verify a keyed append or
 # rebase would publish an attempt into the production register with neither its fitted positions nor its content tests
-# (PR #289 review). The 10-minute size rule of each LST (search_sublst.SIZE_RULE_BY_LST, ruled per LST: R-GREGG-20261217-
+# (PR #289 review). The stages of the per-hour photometry (photometry.EPOCH_STAGES): a keyed run told to run fewer would end
+# with exit 0 without measuring, or measure an earlier attempt's frame list (PR #267).
+# Every setting the photometry content tests read (lib/photometry/tests.py, core/exclusions.py) that could empty or loosen one
+# and is not protected (PR #267): the sample sizes (photometry_measure.T4_*, N4_*, photometry_frames.FL2_*, FL4_*, FL5_*), the
+# S/N from which a row needs a radio position (fitting.RADIO_SNR_FLOOR), the member bands an excluded wideband stands for
+# (instrument.SUBBAND_BANDS), the lists found by name (photometry_frames.FRAMES_FILE, STAGED_FRAMES_FILE, STAGE_LIST_FILE),
+# the hosts a frame counts as unreadable from (site.NODE_LOCAL_ROOTS, SCRATCH_ROOT), the snapshot tests' bands and generation
+# names (photometry.SNAPSHOT_BANDS, photometry_campaign.STAGE1_DIR_FMT, photometry_evaluate.EVAL_DIR), and two the step hands
+# to the tests: the shards (photometry_measure.SHARDS: 0 measures nothing) and the engine's refusal lines
+# (photometry_frames.REFUSED_RE: FL6 checks the cells they name).
+# tests/test_perhour_allowance.py reads the list from the code.
+# The 10-minute size rule of each LST (search_sublst.SIZE_RULE_BY_LST, ruled per LST: R-GREGG-20261217-
 # TENMIN-RESEARCH-9-LSTS-UNDER-ENVELOPE-SIZE-RULE, R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED):
 # no per-hour chain line overrides it, and the one-rule gates (the append's epoch.size_rule_of_the_base, the catalog's S-G7,
 # the serve's G12) compare the records on disk with the configured rule only - an override that agrees with the records
@@ -433,7 +449,15 @@ KEYED_GATE_KEYS = ('pages_sublst.NIGHT_ALL_NIGHTS_FILES', 'pages_sublst.CODE_PIN
                    'pages.SUBLST_INDEX_ORDER', 'pages.REQUIRE_STAGE_RECORDS', 'pages_sublst.STAGING_MIN_FREE_BYTES',
                    'pages_sublst.STAGING_EST_BYTES', 'pages_sublst.STAGING_BLOCK_EST_BYTES',
                    'pages_sublst.STAGING_MASTER_EST_BYTES', 'search.STAGES', 'search_sublst.STAGES', 'search_fit.ON',
-                   'search_sublst.SIZE_RULE_BY_LST', 'catalog_sublst.AUDIT_RULINGS', 'catalog_sublst.AUDIT_APPROVED_REMOVALS')
+                   'photometry.EPOCH_STAGES', 'search_sublst.SIZE_RULE_BY_LST',
+                   'catalog_sublst.AUDIT_RULINGS', 'catalog_sublst.AUDIT_APPROVED_REMOVALS',
+                   'photometry_measure.T4_FRAMES', 'photometry_measure.T4_ROWS_PER_FRAME', 'photometry_measure.N4_TARGETS',
+                   'photometry_measure.N4_FRAMES', 'photometry_measure.SHARDS', 'photometry_frames.FL2_EXISTENCE_ROWS',
+                   'photometry_frames.FL4_DIGEST_CELLS', 'photometry_frames.FL5_THERMNOI_ROWS',
+                   'photometry_frames.FRAMES_FILE', 'photometry_frames.STAGED_FRAMES_FILE',
+                   'photometry_frames.STAGE_LIST_FILE', 'photometry_frames.REFUSED_RE', 'photometry.SNAPSHOT_BANDS',
+                   'photometry_campaign.STAGE1_DIR_FMT', 'photometry_evaluate.EVAL_DIR', 'fitting.RADIO_SNR_FLOOR',
+                   'instrument.SUBBAND_BANDS', 'site.NODE_LOCAL_ROOTS', 'site.SCRATCH_ROOT')
 
 
 def keyed_path_overrides(CFG, sources_from=0):
