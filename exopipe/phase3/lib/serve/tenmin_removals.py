@@ -66,12 +66,14 @@ SERVED cand_id or source key, as the deep gate's. An entry under a ruling of cat
 ({ruling: rule}) approves a loss only when that rule made it (reason_failures): a row, when its reason is the rule; a source,
 when it lost a served member, keeps none in the catalog and the rule is the reason of at least one member it lost (every
 lost member is a lost row, approved itself - under a checked ruling, by its own rule); a queue entry, when its source is
-lost.
+lost. A ruling that approves named detections, each for its own cause (the map's value BY_ENTRY), takes the cause from the
+entry itself (served_removals.entry_causes; one of CAUSES: a rule, for 'measurement' with the veto), checked the same way.
 
 REFUSES (served_removals.Refusal, before the seal; U unchanged): an incomplete served version (served_state); a band with no
 match radius; an ambiguous match; a row, source or queue entry no longer served without an approval; an approval that names
-nothing served (stale); an approval under a reason-checked ruling whose loss another rule (or none) made; an approvals file
-changed without its pin; a reason record unreadable or lacking its columns.
+nothing served (stale); an approval under a reason-checked ruling whose loss another rule (or none) made; an entry of a
+BY_ENTRY ruling without a cause of CAUSES, or a cause under another ruling; an approvals file changed without its pin; a
+reason record unreadable or lacking its columns.
 """
 import collections
 import csv
@@ -108,6 +110,9 @@ ENVELOPE_VETOES = ('axis-ratio', 'gaussfit-size')
 MEASUREMENT_VETOES = ('reject_local_snr', 'mstruct', 'mstruct_I')
 RULES = ('elevation', 'deep_omission', 'conformance', 'search_tier', 'envelope', 'row_line', 'measurement', 'search_veto',
          'unexplained', 'not_redetected')
+BY_ENTRY = 'entry'  # APPROVALS_REASON_CHECKED_TENMIN: the ruling approves named detections, each entry with its own cause
+CAUSES = tuple(r for r in RULES if r not in ('measurement', 'unexplained')) + tuple(f'measurement/{v}' for v in
+                                                                                    MEASUREMENT_VETOES)
 # the pixel route (the second pass, the record lookups) admits only within PIXEL_CAP_RADII match radii of search separation,
 # and the match's pixel route only a pair whose peak fluxes agree (flux_consistent) - the review of PR 295, 2026-12-22: an
 # unrelated S/N 30 row 28.5 arcmin away must not absorb a lost row
@@ -675,51 +680,80 @@ def removal_reasons(lost, served, run, radius, evidence=None, dropped=None, serv
     return out
 
 
-def reason_failures(result, approved, new, why, checked):
-    """[line] for every loss of ``result`` approved under a ruling of ``checked`` ({ruling: rule}) that the rule did not make
-    (``why``: removal_reasons): a row whose reason is another rule; a source with no served member lost, a member still in
-    the new master_catalog.csv, or none of its lost members removed by the rule (each lost member is a lost row: approved
-    itself, and under a checked ruling by its own rule, or refused as a row); a queue entry whose source the result does
-    not list as lost."""
-    def under(k):
-        return approved.get(k) in checked
+def _made_by(reason, cause):
+    """True when the removal's ``reason`` (rule, detail) is ``cause``: a rule, or 'measurement/<veto>' (_ledger_class ends the
+    detail with the veto)."""
+    rule, _, veto = cause.partition('/')
+    return reason[0] == rule and (not veto or reason[1].endswith(f': {veto}'))
+
+
+def causes_checked(approved, checked, causes):
+    """{key: the cause its loss must have} of the entries ``approved`` ({key: ruling}) under a ruling of ``checked``: the
+    ruling's rule, or for a BY_ENTRY ruling the entry's own cause (``causes``: {key: (item, cause)}). Refusal for a BY_ENTRY
+    entry without a cause of CAUSES, and for a cause given under a ruling that is not BY_ENTRY (nothing would check it)."""
+    out, bad = {}, []
+    for k, ruling in sorted(approved.items()):
+        rule, own = checked.get(ruling), causes.get(k)
+        if rule == BY_ENTRY:
+            if own is None or own[1] not in CAUSES:
+                bad.append(f'{k}: ' + ('no cause' if own is None else f'cause {own[1]!r} is not one of {CAUSES}'))
+            else:
+                out[k] = own[1]
+            continue
+        if own is not None:
+            bad.append(f'{k}: the cause {own[1]!r} under {ruling}, which is not checked entry by entry')
+        if rule is not None:
+            out[k] = rule
+    if bad:
+        raise Refusal('served_removals_approved: the approvals of run ' + LABEL + ' whose causes cannot be checked '
+                      '(catalog_conform.APPROVED_SERVED_REMOVALS_FILES, APPROVALS_REASON_CHECKED_TENMIN): '
+                      + '; '.join(bad[:10]) + (f' (+{len(bad) - 10} more)' if len(bad) > 10 else ''))
+    return out
+
+
+def reason_failures(result, approved, new, why, checked, causes=None):
+    """[line] for every loss of ``result`` approved under a ruling of ``checked`` ({ruling: rule, or BY_ENTRY}) that its rule
+    or its entry's own cause (``causes``; causes_checked) did not make (``why``: removal_reasons): a row whose reason is
+    another; a source with no served member lost, a member still in the new master_catalog.csv, or none of its lost members
+    removed by it (each lost member is a lost row: approved itself, and under a checked ruling by its own rule, or refused
+    as a row); a queue entry whose source the result does not list as lost."""
+    want = causes_checked(approved, checked, causes or {})
     kept = new['rows'].get('master_catalog.csv', set())
     lost_src = {s['key'] for s in result['sources']}
     out = []
     for c in sorted(result['rows']):
-        if under(c) and why.get(c, ('',))[0] != checked[approved[c]]:
-            r = why.get(c, ('none', ''))
-            out.append(f'  approval {c} ({approved[c]}) REASON NOT {checked[approved[c]]!r}: the row\'s removal is '
-                       f'{r[0]} ({r[1]})')
+        r = why.get(c, ('none', ''))
+        if c in want and not _made_by(r, want[c]):
+            out.append(f'  approval {c} ({approved[c]}) REASON NOT {want[c]!r}: the row\'s removal is {r[0]} ({r[1]})')
     for s in result['sources']:
         k = s['key']
-        if not under(k):
+        if k not in want:
             continue
-        rule, gone = checked[approved[k]], s['members_gone']
+        rule, gone = want[k], s['members_gone']
         still = sorted(set(s['members']) & kept)
-        if not gone or still or rule not in {why.get(m, ('',))[0] for m in gone}:
+        made = any(_made_by(why.get(m, ('', '')), rule) for m in gone)
+        if not gone or still or not made:
             out.append(f'  approval {k} ({approved[k]}) REASON NOT {rule!r}: ' + '; '.join(w for w in (
                 'no served member lost' if not gone else '',
                 f'members still in the catalog: {", ".join(still)}' if still else '',
-                f'no lost member removed by {rule!r}' if gone and rule not in {why.get(m, ('',))[0] for m in gone}
-                else '') if w))
+                f'no lost member removed by {rule!r}' if gone and not made else '') if w))
     for q in result['queues']:
-        if under(q['key']) and q['key'] not in lost_src:
-            out.append(f'  approval {q["key"]} ({approved[q["key"]]}) REASON NOT {checked[approved[q["key"]]]!r}: queue '
+        if q['key'] in want and q['key'] not in lost_src:
+            out.append(f'  approval {q["key"]} ({approved[q["key"]]}) REASON NOT {want[q["key"]]!r}: queue '
                        f'{q["queue"]} lost the source, which the new version still serves')
     return out
 
 
 def reason_checked(cc=None):
     """catalog_conform.APPROVALS_REASON_CHECKED_TENMIN: {ruling ID: the one rule (of RULES) its 10-minute entries approve
-    removals by}; Refusal for a rule outside RULES."""
+    removals by, or BY_ENTRY: each entry's own cause}; Refusal for another value."""
     if cc is None:
         from exopipe.phase3.config import CFG
         cc = CFG.catalog_conform
     out = dict(getattr(cc, 'APPROVALS_REASON_CHECKED_TENMIN', {}) or {})
-    bad = {k: v for k, v in out.items() if v not in RULES}
+    bad = {k: v for k, v in out.items() if v not in RULES + (BY_ENTRY,)}
     if bad:
-        raise Refusal(f'catalog_conform.APPROVALS_REASON_CHECKED_TENMIN: rule(s) {bad} not among {RULES}')
+        raise Refusal(f'catalog_conform.APPROVALS_REASON_CHECKED_TENMIN: rule(s) {bad} not among {RULES + (BY_ENTRY,)}')
     return out
 
 
@@ -864,12 +898,14 @@ def describe_omission(om, rule):
     return out
 
 
-def assess(U, served_run, run, entries, label=LABEL, checked=None, radius=None, evidence=None):
+def assess(U, served_run, run, entries, label=LABEL, checked=None, radius=None, evidence=None, causes=None):
     """The comparison of the version ``run`` with what U serves (``served_run``: its served version, or the legacy directory
     the first switch adopts): None when U does not exist; else {'result' (served_removals.assess on the translated state),
-    'approved', 'lines' (the report), 'reasons', 'match', 'failures' (reason_failures), 'served_run'}."""
+    'approved', 'lines' (the report), 'reasons', 'match', 'failures' (reason_failures), 'served_run'}. ``causes``: {(run
+    label, key): (item, cause)} (default: the configured files', served_removals.entry_causes)."""
     approved = SR.approvals(entries, label)
     chk = reason_checked() if checked is None else checked
+    own = {k: v for (r, k), v in (SR.entry_causes() if causes is None else causes).items() if r == SR.run_label(label)}
     rad = radii(radius)
     st = SR.served_state(U, served_run, layout=LAYOUT)
     if st is None:
@@ -887,7 +923,8 @@ def assess(U, served_run, run, entries, label=LABEL, checked=None, radius=None, 
     lines = describe_omission(om, rule) + SR.report(res, every, SR.approvals_elsewhere(entries, label), layout=LAYOUT)
     lines += describe_match(m) + describe_reasons(res, why, every)
     return {'result': res, 'approved': every, 'listed': approved, 'by_rule': rule, 'omission': om.ref(), 'lines': lines,
-            'reasons': why, 'match': m, 'failures': reason_failures(res, approved, new, why, chk), 'served_run': st['run']}
+            'reasons': why, 'match': m, 'failures': reason_failures(res, approved, new, why, chk, own),
+            'served_run': st['run']}
 
 
 def describe_match(m, n=10):
@@ -921,13 +958,13 @@ def describe_reasons(res, why, approved):
     return out
 
 
-def gate(U, served_run, entries, label=LABEL, checked=None, radius=None, evidence=None):
+def gate(U, served_run, entries, label=LABEL, checked=None, radius=None, evidence=None, causes=None):
     """The seal check (name 'served_removals_approved') of the 10-minute switch: callable(run) -> (True, detail) when every
     served row, source and queue entry the version ``run`` no longer serves is approved (and, under a reason-checked
     ruling, removed by its rule), no approval is stale and the match is unambiguous; else Refusal naming each. Its
     report lines are left on the callable (.lines) for the switch's notes."""
     def check(run):
-        a = assess(U, served_run, run, entries, label, checked, radius, evidence)
+        a = assess(U, served_run, run, entries, label, checked, radius, evidence, causes)
         if a is None:
             return True, f'{U} does not exist: a first publish, nothing served can disappear (not checked)'
         res, approved, lines = a['result'], a['approved'], a['lines']
@@ -936,8 +973,8 @@ def gate(U, served_run, entries, label=LABEL, checked=None, radius=None, evidenc
                           f'ambiguously (two candidates within the radius) - not sealed, not switched:\n' + '\n'.join(lines))
         if a['failures']:
             raise Refusal(f'served_removals_approved: the version {run} loses what {a["served_run"]} serves under an '
-                          f'approval whose ruling holds for one rule\'s removals only (catalog_conform.'
-                          f'APPROVALS_REASON_CHECKED_TENMIN), and that rule did not make the loss - not sealed, not '
+                          f'approval that holds for one rule\'s or one cause\'s removals only (catalog_conform.'
+                          f'APPROVALS_REASON_CHECKED_TENMIN), and that did not make the loss - not sealed, not '
                           f'switched:\n' + '\n'.join(a['failures'] + lines))
         if SR.refuses(res, approved):
             raise Refusal(f'served_removals_approved: the version {run} stops serving what {a["served_run"]} serves '
@@ -959,10 +996,10 @@ def gate(U, served_run, entries, label=LABEL, checked=None, radius=None, evidenc
     return check
 
 
-def describe(U, served_run, run, entries, label=LABEL, checked=None, radius=None, evidence=None):
+def describe(U, served_run, run, entries, label=LABEL, checked=None, radius=None, evidence=None, causes=None):
     """The dry form: the gate's report lines for the built (unplaced) version ``run`` - what the switch would refuse, and
     why - without raising for what it would refuse (a Refusal of the inputs is raised)."""
-    a = assess(U, served_run, run, entries, label, checked, radius, evidence)
+    a = assess(U, served_run, run, entries, label, checked, radius, evidence, causes)
     if a is None:
         return [f'served removals: {U} does not exist - a first publish, nothing served can disappear']
     res, approved = a['result'], a['approved']

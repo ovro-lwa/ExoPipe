@@ -1220,7 +1220,12 @@ def test_approvals_files():
             ('other columns', None, 'run,key\nP3SX,VD_7\n', 'columns'),
             ('a row with an empty key', None, 'run,key,ruling\nP3SX,,R-X\n', 'is not (deep run label'),
             ('a repeated (run, key) - Run_X = X', None, 'run,key,ruling\nP3SX,VD_7,R-X\nRun_P3SX,VD_7,R-Y\n', 'again'),
-            ('an entry that is not (path, sha256)', [('a.csv',)], good, 'is not (path, sha256)')):
+            ('an entry that is not (path, sha256)', [('a.csv',)], good, 'is not (path, sha256)'),
+            ('a cause for a run whose gate does not read it', None, 'run,key,ruling,item,cause\nP3SX,VD_7,R-X,1,elevation\n',
+             'a cause for run P3SX'),
+            ('an empty cause', None, 'run,key,ruling,item,cause\nSLSTB,V1_7,R-X,1,\n', 'ruling ID, item, cause)'),
+            ('a row without the file\'s cause column', None, 'run,key,ruling,item,cause\nSLSTB,V1_7,R-X\n', 'item, cause)'),
+            ('a cause column alone', None, 'run,key,ruling,cause\nSLSTB,V1_7,R-X,elevation\n', 'columns')):
         if files is None:
             write(f'{d}/b.csv', text)
             files = [('b.csv', hashlib.sha256(text.encode()).hexdigest())]
@@ -1230,6 +1235,14 @@ def test_approvals_files():
         except Refusal as e:
             why = str(e)
         check(f'approvals file: {what} - refused', why and words in why, why)
+    # a file with a cause per entry (the 10-minute run only): the same entries, the causes apart; other files have none
+    named = 'run,key,ruling,item,cause\nRun_SLSTB,V1_7,R-X,4,elevation\n'
+    write(f'{d}/n.csv', named)
+    both = (('a.csv', sha), ('n.csv', hashlib.sha256(named.encode()).hexdigest()))
+    cc = type('cc', (), dict(APPROVED_SERVED_REMOVALS_FILES=both))
+    check('a file with item and cause: its entries as the others\', the causes by (run label, key)',
+          SR.file_entries(both, base=d)[2:] == [('Run_SLSTB', 'V1_7', 'R-X')]
+          and SR.entry_causes(cc, base=d) == {('SLSTB', 'V1_7'): ('4', 'elevation')}, SR.entry_causes(cc, base=d))
     # a key approved twice anywhere refuses (the review of 2026-12-19): across two files, between the config's tuple and a
     # file, in the config's tuple; approvals() refuses it too (a caller handing entries of its own)
     other = 'run,key,ruling\nRun_P3SX,VD_7,R-Y\n'

@@ -16,6 +16,8 @@ gate (lib/catalog/wraps/sublst_rejudge_per_lst.py, sublst_build.merge_call / scr
      V1_19h_2025-04-14T00_41MHz_0000 24.9986 deg when the files are present), and its refusals;
   4. the switch: serve --tier sublst's switch_stage seals only through the gate (refused: U unchanged, the build back;
      approved: switched), and the dry form (removals_describe) says which;
+     entries approved by name, each for its own cause (a file with the columns item, cause): an unlisted loss, a listed row
+     lost for another cause and a changed file each refuse; an entry nothing lost matches is named in the report;
   5. the committed approvals files (run SLSTB, one ruling each, pinned) and the match radii;
   6. the per-LST runner: its gates, its census of production's drop and merge (synthetic and, when present, the real
      files), a merge run through it (each LST's gate, the module value restored), its refusals; scripts.run_through;
@@ -27,6 +29,7 @@ gate (lib/catalog/wraps/sublst_rejudge_per_lst.py, sublst_build.merge_call / scr
 Run: python3 tests/test_tenmin_removals.py, or pytest. Scratch under tempfile.gettempdir() (TMPDIR)."""
 import contextlib
 import csv
+import hashlib
 import json
 import os
 import shutil
@@ -390,6 +393,71 @@ def test_reason_check():
     assert 'lost the source, which the new version still serves' in why, why
     # the configured map: rules of RULES only
     assert 'not among' in refuses(TR.reason_checked, types.SimpleNamespace(APPROVALS_REASON_CHECKED_TENMIN={'R': 'x'}))
+
+
+def test_named_approvals():
+    """One entry = one named detection for one named cause (Gregg's answers 1-4 of 2026-12-22): the gate as the switch calls
+    it, the entries and their causes from a pinned file of the configuration."""
+    RN, X, cc = 'R-TEST-NAMED', 'V1_13h_2025-04-01T02_23MHz_0007', CFG.catalog_conform
+    LOCAL, STRUCT = 'measurement/reject_local_snr', 'measurement/mstruct'
+
+    def named(name, rows, ledger=(), extra=(), cols='run,key,ruling,item,cause', chk=None, change='', new_rows=()):
+        d, N = review_world('named_' + name, ledger=ledger, extra=extra, new_rows=new_rows)
+        text = cols + '\n' + ''.join(','.join(r) + '\n' for r in rows)
+        write(f'{d}/items.csv', text)
+        pin = hashlib.sha256(text.encode()).hexdigest()
+        if change:
+            with open(f'{d}/items.csv', 'a') as f:
+                f.write(change)
+        with patch((SR, '_config_dir', lambda: d), (cc, 'APPROVED_SERVED_REMOVALS', ()),
+                   (cc, 'APPROVED_SERVED_REMOVALS_FILES', (('items.csv', pin),)),
+                   (cc, 'APPROVALS_REASON_CHECKED_TENMIN', chk or {RN: 'entry'}), (SR, 'deep_root', lambda: d)):
+            try:
+                g = TR.gate(f'{d}/Run_SLSTB', f'{d}/Run_SLSTB', SR.entries(), radius=RAD, evidence=evidence(d))
+                return g(N), g.lines
+            except Refusal as e:
+                return str(e), []
+    row = ('SLSTB', LOST, RN, '1', LOCAL)
+    src = ('SLSTB', SRCX, RN, '1', LOCAL)
+    veto = [led_row('reject_local_snr', snr=4.1)]
+    ok, _ = named('pass', [row, src], veto)
+    assert ok[0] is True, ok
+    # a loss outside the file refuses: a detection, a source
+    why, _ = named('unlisted_row', [row, src], veto, extra=[mc_row(X, 115.0, 25.0)])
+    assert 'without an approved entry' in why and X in why, why
+    why, _ = named('unlisted_source', [row], veto)
+    assert 'without an approved entry' in why and SRCX in why, why
+    # a listed detection lost for another cause refuses: the other veto of the same rule, another rule, no record at all
+    for name, led, got in (('mstruct', [led_row('mstruct')], 'measurement (v_deep_ledger.csv row at 0.00 arcmin, S/N 7.0: '
+                                                             'mstruct)'),
+                           ('rowline', [led_row('row-line')], 'row_line'), ('gone', [], 'not_redetected'),
+                           ('passes', [led_row('', final=1)], 'unexplained')):
+        why, _ = named('cause_' + name, [row, src], led)
+        assert f"approval {LOST} ({RN}) REASON NOT '{LOCAL}': the row's removal is {got}" in why \
+            and f"no lost member removed by '{LOCAL}'" in why, (name, why)
+    ok, _ = named('cause_other', [('SLSTB', LOST, RN, '1', STRUCT), ('SLSTB', SRCX, RN, '1', STRUCT)], [led_row('mstruct')])
+    assert ok[0] is True, ok
+    ok, _ = named('cause_not_redetected', [('SLSTB', k, RN, '2', 'not_redetected') for k in (LOST, SRCX)])
+    assert ok[0] is True, ok
+    # a file changed without its pin refuses, before anything is compared
+    why, _ = named('changed', [row, src], veto, change=f'SLSTB,{X},{RN},1,{LOCAL}\n')
+    assert 'changed without its pin' in why, why
+    # an entry whose detection the new version still serves: the switch passes, and the report names it
+    ok, lines = named('unused', [row, src, ('SLSTB', A, RN, '1', LOCAL)], veto)
+    assert ok[0] is True and '1 unused approvals' in ok[1] and any(A in x and RN in x and 'unused' in x for x in lines), \
+        (ok, lines)
+    # an entry that names nothing served refuses
+    why, _ = named('stale', [row, src, ('SLSTB', X, RN, '1', LOCAL)], veto)
+    assert X in why and 'names nothing served' in why, why
+    # an entry whose cause nothing could check refuses: none, not a cause (the bare rule, 'unexplained'), under another ruling
+    why, _ = named('nocause', [row[:3], src[:3]], veto, cols='run,key,ruling')
+    assert f'{LOST}: no cause' in why, why
+    for bad in ('measurement', 'measurement/row-line', 'unexplained', 'elevation/', 'x'):
+        why, _ = named('badcause', [row[:4] + (bad,), src], veto)
+        assert f"{LOST}: cause '{bad}' is not one of" in why, (bad, why)
+    for chk in ({RN: 'measurement'}, {'R-OTHER': 'entry'}):
+        why, _ = named('unread', [row, src], veto, chk=chk)
+        assert 'not checked entry by entry' in why, (chk, why)
 
 
 # ---- 3b. the match's second pass and the record lookups' widened admission (the refactor chat 2026-12-22) -------------
@@ -899,20 +967,23 @@ TENMIN_FILES = {'approvals/tenmin_envelope_20261219.csv': ('envelope', 1230, 61)
                 'approvals/tenmin_search_tier_20261219.csv': ('search_tier', 92, 23),
                 'approvals/tenmin_row_line_20261219.csv': ('row_line', 52, 10),
                 'approvals/tenmin_elevation_exact_20261219.csv': ('elevation', 290, 117)}
+ITEMS = 'approvals/tenmin_items_20261222.csv'       # Gregg's answers 1-4 of 2026-12-22: {(item, cause): (rows, source keys)}
+ITEM_COUNTS = {('1', 'measurement/reject_local_snr'): (34, 3), ('1', 'measurement/mstruct'): (9, 1),
+               ('2', 'not_redetected'): (3, 0), ('3', 'elevation'): (1, 1), ('4', 'elevation'): (49, 25)}
 NOT_REDETECTED = ('V1_15h_2025-05-01T02_18MHz_0019', 'V1_19h_2025-05-05T05_36MHz_0011', 'V1_23h_2025-09-01T00_73MHz_0041')
 MASKED = ('V1_14h_2025-05-07T01_32MHz_0040', 'I1_15h_2025-05-08T05_Green_3782',   # hidden by the new search's mask
           'I1_18h_2025-04-10T05_Green_2312')
-# not covered by the elevation ruling as Gregg approved it (review of PR 295, process finding 5): held for Gregg - rows at
-# 19h (the RESULT never read 19h; two of them hidden by the mask), rows below 25 deg only at the peak position, their
-# source keys and the 4 keys not among the RESULT's sources
-F5_HELD = ('V1_19h_2025-04-14T00_41MHz_0000', 'I1_21h_2025-08-27T04_Red_6760', 'I1_19h_2025-05-01T01_46MHz_0012',
+# not covered by the elevation ruling as Gregg approved it (review of PR 295, process finding 5), approved by name as item 4
+# - rows at 19h (the RESULT never read 19h; two of them hidden by the mask), rows below 25 deg only at the peak position,
+# their source keys and the 4 keys not among the RESULT's sources
+ITEM_4 = ('V1_19h_2025-04-14T00_41MHz_0000', 'I1_21h_2025-08-27T04_Red_6760', 'I1_19h_2025-05-01T01_46MHz_0012',
            'I1_19h_2025-05-01T01_41MHz_0021', 'I1_00h_2025-09-02T04_36MHz_0568', 'I1_00h_2025-09-03T04_Red_2172',
            'I/27MHz:J0152+4351', 'I/36MHz:J0655+6938', 'I/23MHz:J1202-1021', 'I/36MHz:J1218-0705',
            'I_multi/36MHz:J1218-0705', 'I/Red:J1143-0022', 'I_multi/Red:J1143-0022')
-HELD = ('V1_15h_2025-04-21T02_59MHz_0042', 'V/59MHz:J2054+3339')    # decision 3's WAIT: J2054+3339 (24.99 deg)
-UNAPPROVED_MEASUREMENT = ('V/23MHz:J1516+0702', 'V/23MHz:J0219+6541', 'V/32MHz:J2004+3552', 'V/32MHz:J0900+4638',
-                          'V1_14h_2025-04-09T03_32MHz_0009', 'V1_14h_2025-05-06T00_32MHz_0036',
-                          'V1_19h_2025-08-04T00_23MHz_0011', 'V1_19h_2025-08-08T05_23MHz_0032')
+ITEM_3 = ('V1_15h_2025-04-21T02_59MHz_0042', 'V/59MHz:J2054+3339')    # J2054+3339 (24.99 deg)
+ITEM_1 = ('V/23MHz:J1516+0702', 'V/23MHz:J0219+6541', 'V/32MHz:J2004+3552', 'V/32MHz:J0900+4638',
+          'V1_14h_2025-04-09T03_32MHz_0009', 'V1_14h_2025-05-06T00_32MHz_0036',
+          'V1_19h_2025-08-04T00_23MHz_0011', 'V1_19h_2025-08-08T05_23MHz_0032')
 
 
 def test_committed():
@@ -920,7 +991,8 @@ def test_committed():
     files = dict(cc.APPROVED_SERVED_REMOVALS_FILES)
     assert set(TENMIN_FILES) <= set(files), files
     chk = TR.reason_checked()
-    assert chk == cc.APPROVALS_REASON_CHECKED_TENMIN and set(chk.values()) == {v[0] for v in TENMIN_FILES.values()}, chk
+    assert chk == cc.APPROVALS_REASON_CHECKED_TENMIN and set(chk.values()) == {v[0] for v in TENMIN_FILES.values()} | {
+        TR.BY_ENTRY}, chk
     for rel, (rule, n_rows, n_keys) in TENMIN_FILES.items():
         es = SR.file_entries(((rel, files[rel]),))
         rulings = {e[2] for e in es}
@@ -928,12 +1000,25 @@ def test_committed():
         keys = [e[1] for e in es]
         assert sum('/' in k and ':' in k for k in keys) == n_keys and len(keys) - n_keys == n_rows, (rel, len(keys))
         assert all(k.split('_')[0] in ('V1', 'I1') for k in keys if '/' not in k), rel
-    # the measurement-change removals and J2054+3339 wait for Gregg (R-GREGG-20261219-CUMULATIVE-DROP-PER-LST-SIZE-RULE-
-    # APPROVED decision 3): no file, no entry, no ruling checked by 'measurement'
-    every = {e[1] for rel in files if rel.startswith('approvals/tenmin_') for e in SR.file_entries(((rel, files[rel]),))}
-    assert not any('measurement' in rel for rel in files) and 'measurement' not in chk.values(), (files, chk)
-    assert not (set(HELD) | set(UNAPPROVED_MEASUREMENT) | set(NOT_REDETECTED) | set(F5_HELD)) & every, \
-        set(HELD + UNAPPROVED_MEASUREMENT + NOT_REDETECTED + F5_HELD) & every
+    # the rows approved by name (Gregg's answers 1-4 of 2026-12-22): exactly 96 detections and 30 source keys, each with its
+    # item and its own cause; none of them is in the files of the rulings by rule
+    assert set(files) == set(TENMIN_FILES) | {ITEMS, 'approvals/elevation_exact_20261219.csv'}, files
+    es, cau = SR.file_entries(((ITEMS, files[ITEMS]),)), SR.entry_causes()
+    rulings = {e[2] for e in es}
+    assert len(rulings) == 1 and chk[next(iter(rulings))] == TR.BY_ENTRY and next(iter(rulings)).startswith(
+        'R-GREGG-20261222-ELEVEN-ANSWERS-'), rulings
+    assert {('SLSTB', e[1]) for e in es} == set(cau) and len(es) == 126 and SR.CAUSE_RUN == TR.LABEL, (len(es), len(cau))
+    cnt = {}
+    for (_r, k), v in cau.items():
+        n = cnt.setdefault(v, [0, 0])
+        n['/' in k] += 1
+    assert {k: tuple(v) for k, v in cnt.items()} == ITEM_COUNTS, cnt
+    for item, keys in (('1', ITEM_1), ('2', NOT_REDETECTED), ('3', ITEM_3), ('4', ITEM_4)):
+        assert {cau[('SLSTB', k)][0] for k in keys} == {item}, (item, [k for k in keys if cau[('SLSTB', k)][0] != item])
+    assert set(TR.causes_checked(SR.approvals(SR.entries(), TR.LABEL), chk, {k: v for (_r, k), v in cau.items()})) \
+        == set(SR.approvals(SR.entries(), TR.LABEL))
+    byrule = {e[1] for rel in TENMIN_FILES for e in SR.file_entries(((rel, files[rel]),))}
+    assert not byrule & {k for _r, k in cau}, byrule & {k for _r, k in cau}
     # the rows the new search's own horizon mask hid are elevation rows (2026-12-22, the refactor chat's check)
     elev = {e[1] for e in SR.file_entries((('approvals/tenmin_elevation_exact_20261219.csv',
                                             files['approvals/tenmin_elevation_exact_20261219.csv']),))}
@@ -1581,8 +1666,8 @@ def test_run_through():
 
 
 def main():
-    tests = [test_match, test_gate, test_reasons, test_reason_check, test_second_pass, test_pixel_route_hides_nothing,
-             test_equal_cand_id_ambiguity, test_row_only_wrong_reason_refuses,
+    tests = [test_match, test_gate, test_reasons, test_reason_check, test_named_approvals, test_second_pass,
+             test_pixel_route_hides_nothing, test_equal_cand_id_ambiguity, test_row_only_wrong_reason_refuses,
              test_source_approval_with_member_still_served_refuses, test_gate_boundaries, test_ledger_tie_refuses,
              test_search_floor, test_mask_elevation,
              test_switch, test_committed,

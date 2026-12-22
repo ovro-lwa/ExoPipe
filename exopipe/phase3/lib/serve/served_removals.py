@@ -412,6 +412,8 @@ def approvals_elsewhere(entries, label):
 
 
 APPROVALS_FILE_COLS = ['run', 'key', 'ruling']
+APPROVALS_CAUSE_COLS = APPROVALS_FILE_COLS + ['item', 'cause']     # each entry names its item of the ruling and its own cause
+CAUSE_RUN = 'SLSTB'     # the one run whose gate reads an entry's cause (tenmin_removals.LABEL, reason_failures)
 REASON_REPORT = 'conform_judged_again.csv'     # conform_check.JUDGE_AGAIN_REPORT: the judge-again's removals, in the run
 
 
@@ -420,10 +422,26 @@ def _config_dir():
 
 
 def file_entries(files, base=None):
-    """The entries of the approvals files ``files`` ((path relative to ``base``, default exopipe/phase3/config, sha256), ...):
-    each a CSV of APPROVALS_FILE_COLS, one (run, key, ruling) per row. Refusal when a file is absent, its sha256 is not the
-    pinned one (an edit without its pin), its columns differ, a row is not three non-empty strings, or a (run, key)
-    repeats - in a file or across files."""
+    """The entries of the approvals files ``files``, one (run, key, ruling) per row (_file_rows)."""
+    return [r[:3] for r in _file_rows(files, base)]
+
+
+def entry_causes(cc=None, base=None):
+    """{(run label, key): (item, cause)} of the entries of catalog_conform.APPROVED_SERVED_REMOVALS_FILES whose file names a
+    cause per entry (APPROVALS_CAUSE_COLS); an entry of the other files has none."""
+    if cc is None:
+        from exopipe.phase3.config import CFG
+        cc = CFG.catalog_conform
+    return {(run_label(r[0]), r[1].strip()): (r[3].strip(), r[4].strip())
+            for r in _file_rows(getattr(cc, 'APPROVED_SERVED_REMOVALS_FILES', ()), base) if len(r) == 5}
+
+
+def _file_rows(files, base=None):
+    """The rows of the approvals files ``files`` ((path relative to ``base``, default exopipe/phase3/config, sha256), ...):
+    each a CSV of APPROVALS_FILE_COLS, or of APPROVALS_CAUSE_COLS (run CAUSE_RUN only: no other gate reads the cause).
+    Refusal when a file is absent, its sha256 is not the pinned one (an edit without its pin), its columns differ, a row
+    is not one non-empty string per column, a cause is given for another run, or a (run, key) repeats - in a file or
+    across files."""
     import hashlib
     out, seen = [], {}
     for ent in files or ():
@@ -442,13 +460,17 @@ def file_entries(files, base=None):
                           f'file changed without its pin; every switch refuses')
         rd = csv.reader(raw.decode('utf-8').splitlines())
         head = next(rd, None)
-        if head != APPROVALS_FILE_COLS:
-            raise Refusal(f'catalog_conform.APPROVED_SERVED_REMOVALS_FILES: {path} columns {head}, not {APPROVALS_FILE_COLS}')
+        if head not in (APPROVALS_FILE_COLS, APPROVALS_CAUSE_COLS):
+            raise Refusal(f'catalog_conform.APPROVED_SERVED_REMOVALS_FILES: {path} columns {head}, not {APPROVALS_FILE_COLS} '
+                          f'or {APPROVALS_CAUSE_COLS}')
         for i, r in enumerate(rd, 2):
-            if len(r) != 3 or not all(x.strip() for x in r):
+            if len(r) != len(head) or not all(x.strip() for x in r):
                 raise Refusal(f'catalog_conform.APPROVED_SERVED_REMOVALS_FILES: {path} row {i} {r!r} is not (deep run '
-                              f'label, cand_id or source key, ruling ID)')
+                              f'label, cand_id or source key, ruling ID' + (', item, cause)' if len(head) > 3 else ')'))
             k = (run_label(r[0]), r[1].strip())
+            if len(head) > 3 and k[0] != CAUSE_RUN:
+                raise Refusal(f'catalog_conform.APPROVED_SERVED_REMOVALS_FILES: {path} row {i}: a cause for run {k[0]}, '
+                              f'whose gate does not read one (only {CAUSE_RUN}\'s does)')
             if k in seen:
                 raise Refusal(f'catalog_conform.APPROVED_SERVED_REMOVALS_FILES: {path} row {i}: {k[1]} of run {k[0]} '
                               f'again (first: {seen[k]})')

@@ -258,8 +258,8 @@ class catalog_conform(_Section):
         ('P3S5', 'VD_08h_2025-01-07_18MHz_0026', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
         ('P3S5', 'ID_18h_2025-04-22_23MHz_0102', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
         ('P3S5', 'ID_18h_2025-05-01_23MHz_0119', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'))
-    # More entries of the same form, kept in committed CSV files (columns run,key,ruling; the path relative to
-    # exopipe/phase3/config), each pinned by its sha256: a file that differs refuses every switch (served_removals.entries).
+    # More entries of the same form, kept in committed CSV files (columns run,key,ruling, or run,key,ruling,item,cause; the
+    # path relative to exopipe/phase3/config), each pinned by its sha256: a file that differs refuses every switch (served_removals.entries).
     # approvals/elevation_exact_20261219.csv - Run_P3S5, R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED
     # (Gregg 2026-12-19: "I approved all your recommendations re the sources removed and added."): the 255 served deep V
     # catalog rows (master_catalog.csv / selected_all.csv) below the 25 deg floor at the exact elevation of their frame's
@@ -284,31 +284,32 @@ class catalog_conform(_Section):
     #   median) refuses, and 23 source keys;
     # tenmin_row_line_20261219.csv - R-SANITY-3X-AND-ROWLINE-BOTH-STOKES-INDEPENDENT ("Both gates are approved and ratified
     #   for production"): 52 rows the row-line veto removes, and 10 source keys;
-    # the 43 V rows whose S/N or structure measured again differs (the local S/N veto 34, the structure veto 9) get NO
-    #   entry, nor do their sources (page sources J0219+6541, J0900+4638, J1516+0702, J2004+3552 lost, J1950+1537 keeps 1
-    #   of 2): R-GREGG-20261219-CUMULATIVE-DROP-PER-LST-SIZE-RULE-APPROVED decision 3, "removals of those 5 WAIT for his
-    #   review" (no later words of Gregg's accept them); nor do the 3 V rows the search again does not re-detect (the mask
-    #   edge truncates the island: no PyBDSF source; V1_15h_2025-05-01T02_18MHz_0019, V1_19h_2025-05-05T05_36MHz_0011,
-    #   V1_23h_2025-09-01T00_73MHz_0041);
     # tenmin_elevation_exact_20261219.csv - R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED: at all 24
     #   LSTs, 290 rows below the 25 deg floor at the exact elevation of their window's own mid-time (served
     #   frame_times.csv) at the fitted position, the ruling's count (RESULT-20261218-ELEVATION-FORMULA-EXACT-ALTAZ-IMPACT-
     #   COUNT-ALL-TIERS judged the fitted position) - 3 of them rows the search again did not find because its own horizon
     #   mask hid them (the gate's reason: search_v.zenith_elevation_deg at the frame pixel holding the served search
     #   position, the frame's MJD-MID) - and 117 source keys among the RESULT's lost sources;
-    #   HELD (no entry): J2054+3339 (59 MHz, V; its one row V1_15h_2025-04-21T02_59MHz_0042 at 24.99 deg), one of the five
-    #   sources of decision 3 above whose removals WAIT for Gregg's review; and (the review of PR 295, process finding 5,
-    #   2026-12-22: no approval wider than the ruling as Gregg approved it) 49 rows the RESULT did not count - 16 at 19h,
-    #   whose catalog the RESULT never read (it globbed catalog_*_B), and 35 below 25 deg only at the search (peak)
-    #   position (2 in both) - with the 21 source keys they belong to and 4 source keys not among the RESULT's sources
-    #   (I and I_multi 36MHz:J1218-0705, Red:J1143-0022); they are on Gregg's items list.
+    # tenmin_items_20261222.csv - R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-
+    #   SERVE-PEEL-MEASUREMENTS, answers 1-4: the detections no ruling above covers, each approved by name for its own cause
+    #   (columns item, cause; checked entry by entry, tenmin_removals.BY_ENTRY: lost for another cause, it refuses) -
+    #   item 1 ("Approved."): 43 V rows whose S/N or structure measured again differs (the local S/N veto 34, the structure
+    #     veto 9) and 4 source keys (J0219+6541, J0900+4638, J1516+0702, J2004+3552; J1950+1537 keeps 1 of 2);
+    #   item 2 ("Accepted."): 3 V rows the search again does not re-detect (the edge of the 25 deg mask truncates the
+    #     island: no PyBDSF source): J2110+4028, J0106+3619, J0612+6209, none on a page;
+    #   item 3 ("Remove."): J2054+3339 (59 MHz, V; its one row at 24.99 deg) and its source key;
+    #   item 4 ("Remove"): 49 rows below 25 deg that the elevation ruling's count did not hold - 16 at 19h, whose catalog
+    #     the RESULT never read, and 35 below 25 deg only at the search (peak) position (2 in both) - with their 21 source
+    #     keys, and 4 source keys not among the RESULT's sources (I and I_multi 36MHz:J1218-0705, Red:J1143-0022; their
+    #     rows are in the elevation file).
     # Removals by the DEEP-OMISSION RULE get no entry: the gate approves them by rule (tenmin_removals.omission_by_rule).
     APPROVED_SERVED_REMOVALS_FILES = (
         ('approvals/elevation_exact_20261219.csv', '24291d468cb391cd74e99051b1b198310218f88a27d257d377c99572402037cf'),
         ('approvals/tenmin_envelope_20261219.csv', '7397b4a5aba5eccf473bc9ddfc2341753c86101d8146118b00c9f543d1c87363'),
         ('approvals/tenmin_search_tier_20261219.csv', 'ae36b2cdea937524b77ab9c6d7b01c3e86a89c2854969efd30d308c0dd05adf1'),
         ('approvals/tenmin_row_line_20261219.csv', '2021499fb0c613bc9b8045ae9784febeb77db0ad19ccbc7b6ad3d119469f12c1'),
-        ('approvals/tenmin_elevation_exact_20261219.csv', '53b0a0909014d860564434484198d750f73f9b9a0c016c436704c5bff34150a9'))
+        ('approvals/tenmin_elevation_exact_20261219.csv', '53b0a0909014d860564434484198d750f73f9b9a0c016c436704c5bff34150a9'),
+        ('approvals/tenmin_items_20261222.csv', '1d2d105ebdd5db9ab4222913eb4331af4ef52aee3b93473e2799bda354d0d823'))
     # a ruling whose entries approve only the removals ONE rule makes: {ruling ID: the rule}. An entry under it passes the
     # gate only when the new version's record gives that rule as the removal's reason (served_removals.reason_failures:
     # the deep judge-again's first rule, conform_check.JUDGE_AGAIN_ORDER) - for a source key, the reason of every served
@@ -317,12 +318,15 @@ class catalog_conform(_Section):
     # the same for the 10-minute switch's entries (run SLSTB): {ruling ID: the rule of lib/serve/tenmin_removals.RULES} - an
     # entry under it passes only when the removal's record (tenmin_removals.removal_reasons: the version's and its inputs'
     # records of the removal) gives that rule; a source key, when one lost member is the rule's and every lost member is
-    # approved itself
+    # approved itself. 'entry' (tenmin_removals.BY_ENTRY): the ruling approves named detections, and each entry's own cause
+    # (its file's column) takes the rule's place
     APPROVALS_REASON_CHECKED_TENMIN = {
         'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED': 'elevation',
         'R-GREGG-20261219-ENVELOPE-SIZE-CUT-BELOW-8SIGMA-AND-ON-STOKES-V-APPROVED': 'envelope',
         'R-GREGG-20261219-SEARCH-TIER-GATE-EXTENDED-TO-SERVED-10MIN-ROWS': 'search_tier',
-        'R-SANITY-3X-AND-ROWLINE-BOTH-STOKES-INDEPENDENT': 'row_line'}
+        'R-SANITY-3X-AND-ROWLINE-BOTH-STOKES-INDEPENDENT': 'row_line',
+        'R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS':
+            'entry'}
     RULED = {'MODE': 'R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32',
              'DEEP_ELEV_FLOOR_DEG': 'R-DEEP-SERVE-ELEVGATE-FLOOR25-INSEARCH-ELEV',
              'JUPITER_TRACK_RADIUS_DEG': 'R-JUPITER-TRACK-VETO-IMPLEMENTED-IN-THE-CONFORMANCE-STAGE-BOTH-TIERS',
