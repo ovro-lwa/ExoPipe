@@ -738,12 +738,12 @@ def key_of(name, argv):
     return cli._backfill_key(name, sp, sp.parse_args(argv))
 
 
-def stage(fx, case, write=False, commit='0123abcd', extra=(), run_reconstruct=None, dry_run=False, resolve=None):
-    """deep_step.run of `search --tier deep --stages adopt --cells CELL --stokes <S>` (cli.main's allowance key set as it sets
+def stage(fx, case, write=False, commit='0123abcd', extra=(), run_reconstruct=None, dry_run=False, resolve=None, what='adopt'):
+    """deep_step.run of `search --tier deep --stages <what> --cells CELL --stokes <S>` (cli.main's allowance key set as it sets
     it) on the fixture: (return code or the Refusal, the run, its out)."""
     from exopipe.phase3 import cli
     out = os.path.join(S['W'], case, 'out')
-    argv = (['--tier', 'deep', '--stages', 'adopt', '--cells', CELL, '--stokes', fx['st'], '--out', out, '--cores', 'none']
+    argv = (['--tier', 'deep', '--stages', what, '--cells', CELL, '--stokes', fx['st'], '--out', out, '--cores', 'none']
             + (['--adopt-write'] if write else []) + list(extra))
     args = parsed(argv)
     cli._set_allow_key(CFG, key_of('search', argv))
@@ -799,6 +799,43 @@ def test_stage_report_only_writes_the_reconstruction_under_out_and_replaces_an_e
     assert os.stat(os.path.join(dst, RR.ADOPTION_RECORD)).st_ino != ino and _no_tmp(os.path.dirname(dst))
     res = all_content(dst, fx)
     assert all(ok for _c, ok, _d in res), res
+
+
+def test_a_night_admitted_after_the_attempt_is_set_aside_by_every_caller():
+    """gate_population.backfill_attempt tells such a night by its admissions.csv row: the adopt stage, the gate-backfill stage
+    and the adoption content test hand it the rows (admitted.nights), and reproduction.json names the night. With an admission
+    before the attempt, and with the night alone, the population cannot be told: refused."""
+    new, st = '2021-01-20', lambda t: time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(t))
+    fx = make('adm_since', st='I', v_after_tag=True)          # the attempt tagged now, the new night's product made after it
+    open(os.path.join(fx['cd'], 'subtracted', f'{new}_I_sub_{SCOPE}.fits'), 'w').close()
+    refused(fx, 'ambiguous-population', new, 'cannot be tested', admitted={new})
+    was, area = ADS.nights, dict(AREA)
+    try:
+        AREA[new] = 0.11
+        for t, ok in ((time.time() + 3600, True), (time.time() - 86400, False)):
+            ADS.nights = lambda *a, **k: ({new: dict(date=new, utc=st(t))}, {})
+            rc, run, out = stage(fx, f'adm_since_adopt_{int(ok)}')
+            u = _unit(run)
+            dst = os.path.join(out, 'adopt', fx['name'])
+            if ok:
+                assert rc == 0 and u.status == 'done', (rc, u.status, getattr(u, 'reason', ''))
+                with open(os.path.join(dst, RR.REPRODUCTION_RECORD)) as fh:
+                    b = json.load(fh)['backfill']
+                assert b['admitted_never_searched'] == [new] and b['admitted_reading'] == 'either (the same row)', b
+                done = dst
+            else:
+                assert u.status == 'refused' and u.meta['adopt']['kind'] == 'ambiguous-population' and new in u.reason, \
+                    (rc, u.status, getattr(u, 'reason', ''))
+            res = dict((c, (k, d)) for c, k, d in all_content(done, fx))
+            assert res['adoption'][0] is ok and (ok or new in res['adoption'][1]), (ok, res)
+            rc, run, out = stage(fx, f'adm_since_backfill_{int(ok)}', what='gate-backfill')
+            u = _unit(run)
+            assert u.status == ('done' if ok else 'refused') and (ok or new in u.reason) \
+                and u.meta['gate_backfill'].get('admitted_never_searched', []) == ([new] if ok else []), (ok, u.status, u.meta)
+    finally:
+        ADS.nights = was
+        AREA.clear()
+        AREA.update(area)
 
 
 def test_stage_refused_reconstruction_or_content_test_writes_nothing():
@@ -1120,6 +1157,7 @@ TESTS = [test_accepted_overlay_holds_the_design_files_and_passes_every_content_t
          test_every_kind_of_the_reconstruction_is_exercised, test_the_adoption_content_test_recomputes_each_comparison,
          test_table_comparison_within_the_recorded_position_rounding_only,
          test_stage_report_only_writes_the_reconstruction_under_out_and_replaces_an_earlier_report,
+         test_a_night_admitted_after_the_attempt_is_set_aside_by_every_caller,
          test_stage_refused_reconstruction_or_content_test_writes_nothing,
          test_stage_write_needs_the_entered_key_a_clean_tree_no_override_and_writes_once, test_stage_switches_and_the_cli_key,
          test_pulsar_decisions_follow_the_engines_b02_prefilters, test_a_table_key_below_the_clamp_limit_refuses_the_adoption,

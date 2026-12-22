@@ -436,7 +436,9 @@ def frozen_state(lst, night, label, F, out, cfg=None):
 
 def hour_attempts(label, lst, cfg=None):
     """[{cell, stokes, node, att, dir}] of the hour's published attempts by the shared resolver (DeepRun.
-    published_by_resolver); raises record.Refusal on an attempt it does not settle."""
+    published_by_resolver); raises record.Refusal on an attempt it does not settle, and on one whose image files were removed
+    (search.attempts.pruned: older than the rollback, so the register was moved back onto it) - a view of it would hold its rows
+    without their candidates."""
     cfg = cfg or _cfg()
     from exopipe.phase3.lib.catalog import deep_chain as DC
 
@@ -450,6 +452,10 @@ def hour_attempts(label, lst, cfg=None):
     pub, bad = r.published_by_resolver()
     if bad:
         raise _rec().Refusal(f'{len(bad)} published (cell, Stokes) of {lst} not settled by the shared resolver: {bad[:4]}')
+    from exopipe.phase3.lib.search import attempts as ATTS
+    gone = [ATTS.pruned_words(v[2]) for m in pub.values() for v in m.values() if ATTS.pruned(v[2])]
+    if gone:
+        raise _rec().Refusal(f'{len(gone)} published (cell, Stokes) of {lst} cannot be viewed: {gone[:4]}')
     return [dict(cell=cell, stokes=st, node=v[0], att=v[1], dir=v[2]) for st, m in sorted(pub.items())
             for cell, v in sorted(m.items())]
 

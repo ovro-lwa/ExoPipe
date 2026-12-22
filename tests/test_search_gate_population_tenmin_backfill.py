@@ -27,9 +27,9 @@ not accepted) in a run without the backfill key, refuses the keyed form that re-
 step), refuses with the gate keys overridden, leaves a complete record as it is and refuses a partial one; a
 refusing rerun renames the earlier report .stale-<UTC>; more than 6 readers refuse; the stage runs alone, and the switch
 needs the stage.
-Real data (read only; the published 10h_41MHz Stokes I and V attempts' records copied to scratch, their archived residuals,
-the windows and Masters read where they are): both accepted, every gate's refused frames and recorded values reproduced,
-every gate pinned by the archived residuals; the V job takes every window value from the I job's cache.
+Real values (tests/fixtures/gate_population_tenmin_10h_41MHz.json, a fixed copy): the 162 frames and the refusal rows of the
+10h 41 MHz Stokes I and V attempts of 2026-11-21: both accepted, every gate's refused frames and recorded values and the
+published medians reproduced. Nothing under /lustre is read.
 Scratch: one new directory per run (tempfile.mkdtemp, under TMPDIR), one subdirectory per test.
 Run: python tests/test_search_gate_population_tenmin_backfill.py
 """
@@ -641,60 +641,44 @@ def test_measure_and_step(T):
           and rc2 == 2 and 'switch of --stages gate-backfill' in t2, (t1[-600:], t2[-600:]))
 
 
-REAL = '/lustre/gh/main/phase3/sublst/search_B/10h_41MHz_{}'
+FIXTURE = os.path.join(REPO, 'tests', 'fixtures', 'gate_population_tenmin_10h_41MHz.json')
 
 
-def _copy_records(src, dst, cell, stokes):
-    """The attempt's records copied; its archived residuals linked (read in place)."""
-    rd = glob.glob(os.path.join(src, 'transients', 'Run_*'))[0]
-    drd = os.path.join(dst, 'transients', os.path.basename(rd))
-    os.makedirs(os.path.join(drd, 'refusals'))
-    for p in glob.glob(os.path.join(rd, 'refusals', f'{cell}_*_excluded.csv')):
-        shutil.copyfile(p, os.path.join(drd, 'refusals', os.path.basename(p)))
-    shutil.copyfile(os.path.join(rd, 'v_deep_images.csv'), os.path.join(drd, 'v_deep_images.csv'))
-    shutil.copyfile(os.path.join(src, f'{cell}.log'), os.path.join(dst, f'{cell}.log'))
-    kind = GP.TENMIN_RESID[stokes]
-    os.makedirs(os.path.join(dst, os.path.basename(rd)))
-    os.symlink(os.path.join(src, os.path.basename(rd), kind), os.path.join(dst, os.path.basename(rd), kind))
+def test_real_values(T):
+    """The attempts laid out as CELL from the copied frame values, with the engine's own refusal rows in place of simulate's."""
+    with open(FIXTURE) as fh:
+        c = json.load(fh)
+    vals = c['frames']
 
+    def backfill(name, s, edit=lambda rows: None):
+        fx, rows = simulate(os.path.join(T, name), s, vals), json.loads(json.dumps(c['refusals'][s]))
+        edit(rows)
+        for p in glob.glob(os.path.join(fx['run_dir'], 'refusals', '*')):
+            os.remove(p)
+        for g, rr in rows.items():
+            _write_rows(os.path.join(fx['run_dir'], 'refusals', f'{CELL}_{g}_excluded.csv'),
+                        [[LST, BAND, *x, fx['tag']] for x in rr])
+        return run_bf(fx, s, vals)
+    got = {s: backfill(f'real_{s}', s) for s in 'IV'}
+    n = {s: {g: len(x) for g, x in c['refusals'][s].items()} for s in 'IV'}
+    check(f'the 10h 41 MHz attempts of 2026-11-21, I and V ({len(vals)} frames; refusals {n}): accepted, every refusal and '
+          f'the published medians reproduced', all(rows is not None and not rep['unpinned'] and {x[2]: float(x[4]) for x in rows}
+                                                   == c['medians'][s] for s, (rows, rep) in got.items()),
+          {s: (rep.get('refused'), rows and [x[:5] for x in rows]) for s, (rows, rep) in got.items()})
 
-def test_real_attempt(T):
-    from exopipe.phase3.config import CFG
-    cell = '10h_41MHz'
-    if not all(os.path.isdir(REAL.format(x)) for x in 'IV'):
-        check(f'the published attempts {REAL.format("<S>")}', False, 'absent')
-        return
-    s_ = CFG.search_sublst
-    tree = os.path.join(CFG.paths.SUBLST_ROOT, s_.TREE_SUBDIRS['B'], cell)
-    cf = os.path.join(CFG.paths.SUBLST_ROOT, s_.COADD_SUBDIR.format(lst='10h'), cell, 'coadd_final')
-    mI, mV = (os.path.join(cf, f'{x}_deep_Taper_R0_41MHz.fits') for x in 'IV')
-    cache, res = {}, {}
-    for s, mtree in (('I', tree), ('V', os.path.join(T, 'no_windows_here'))):
-        dst = os.path.join(T, 'real', f'{cell}_{s}')
-        _copy_records(REAL.format(s), dst, cell, s)
-        t0 = time.time()
-        m = GP.tenmin_measure(mtree, '41MHz', mI, mV, 25.0, threads=4, cache=cache, vu_all=True)
-        res[s] = GP.backfill_tenmin_attempt(dst, cell, s, tree, (mI, mV), m, lambda k: False, (2.0, 5), (1.5, 5), (3.0, 5),
-                                            GP.tenmin_archived(mI, 25.0, threads=4), min_elevation=25.0) \
-            + (time.time() - t0,)
-    (ri, repi, ti), (rv, repv, tv) = res['I'], res['V']
-    n = lambda rep, g: rep.get(g, {}).get('refused')
-    check(f'real attempts {cell} I and V (records copied; archived residuals, windows and Masters read in place; I {ti:.0f} s, '
-          f'V {tv:.0f} s): accepted, the refusals of the search tier (I {n(repi, "search_tier_I")}, V {n(repi, "search_tier_V")}), '
-          f'beam ({n(repi, "beam")}) and V sanity ({n(repv, "v_sanity")}) reproduced; every gate pinned by the archived '
-          f'residuals ({repi.get("resid", {}).get("n")} I, {repv.get("resid", {}).get("n")} V; the V frame rms of each archived V '
-          f'residual within {repv.get("vresid_vu_max_rel_diff")!r} relative of the reconstruction); MSTRDIG equal, GITTAG '
-          f'{repi.get("gittag")}; the V job read no window again (its reader points at no tree)',
-          ri is not None and rv is not None and [x[2] for x in rv] == ['search_tier_I', 'search_tier_V', 'beam', 'v_sanity']
-          and [x[3:9] for x in ri] == [x[3:9] for x in rv[:3]] and not repi['unpinned'] and not repv['unpinned']
-          and repi['mstrdig'] == repv['mstrdig'] == 'equal', (repi.get('refused'), repv.get('refused')))
+    def other_value(rows):
+        rows['sanity_V'][0][1] = f'{float(rows["sanity_V"][0][1]) + 0.1:.1f}'
+    bad = {'a recorded V frame rms 0.1 mJy off': backfill('off', 'V', other_value),
+           'a beam refusal missing': backfill('missing', 'V', lambda rows: rows['beam'].pop())}
+    check(f'refused with {" and with ".join(bad)}', all(x[0] is None for x in bad.values()),
+          {k: x[1].get('refused') for k, x in bad.items()})
 
 
 def main():
     global T
     T = tempfile.mkdtemp(prefix='exopipe3_tests_gate_population_tenmin_backfill_')
     try:
-        for t in (test_reconstruction, test_measure_and_step, test_real_attempt):
+        for t in (test_reconstruction, test_measure_and_step, test_real_values):
             d = os.path.join(T, t.__name__)
             os.makedirs(d)
             t(d)
