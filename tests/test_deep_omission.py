@@ -1097,6 +1097,250 @@ def test_tenmin_append_night():
         assert msg.startswith('G6') and 'hold served detections' in msg, msg
 
 
+def _step_omit(argv, out, patches):
+    """One `exopipe3 catalog ... --stages omit` run in this process into the non-production ``out`` (test_stage's way):
+    (unit statuses, unit reasons, the omit unit record or None)."""
+    import argparse
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import record
+    from exopipe.phase3.steps import catalog as step
+    p = argparse.ArgumentParser()
+    step.add_arguments(p)
+    p.add_argument('--tier')
+    p.add_argument('--run', dest='run_label')
+    p.add_argument('--lsts')
+    p.add_argument('--epochs')
+    a = p.parse_args(argv)
+    CFG.authorize(out=out)                  # as the CLI: --omit-refusals overrides a RULED key into a non-production --out
+    run = record.Run('catalog', argv, out, CFG)
+    try:
+        with Patch(*patches):
+            step.run(a, run)
+    finally:
+        CFG.reset()
+        CFG.authorize()
+    recs = sorted(glob.glob(os.path.join(out, '_records', 'catalog', '*.omit.json')))
+    return [u.status for u in run.units], [u.reason for u in run.units], (json.load(open(recs[-1])) if recs else None)
+
+
+def test_tenmin_splice():
+    """The 10-minute switch's re-rate (deep_omission.splice_tenmin, `--stages omit --omit-splice`): a base table rated on
+    every LST under production's size rule (a real omit unit, its record), two nights appended to it (one of a carried LST,
+    one of the re-rated LST), then the re-rated LST's rule switched to 'envelope' and its all-nights catalog rebuilt: the
+    spliced table = the base's header + the carried LST's base rows BYTE FOR BYTE + the re-rated LST's rows as a fresh omit
+    stage rates them + both appended nights' rows byte for byte; its coverage record the parent's carried cells and the
+    re-rated cells exactly; both appended nights still rated; the record's content test passes. The refusal record is read
+    through a link to the one the base was rated on (the same files: the digest is over their content). Refusals: --lsts
+    other than the LSTs whose rule changed; a re-rated LST without --omit-lst-dir; condition 1 - a refusal file of a CARRIED
+    LST changed or a file added since the base (DIGEST MISMATCH, the refactor chat re-decides; never the newer record), a
+    file read by the re-rate other than the checked ones; condition 2 - a re-rated cell of a carried appended night; G12 -
+    the re-rated LST's jobs still under production's rule (before the promotion); an out holding a finished splice; a base
+    without its unit record; an append record not of the table beside it; a base with an LST in two places. The content
+    test fails a carried row changed and a table without the appended rows. Under its key the re-rate rates only the LSTs'
+    production catalog directories holding the all-nights rebuild."""
+    DO, C = _DO(), _cfg()
+    from exopipe.phase3.core import validate
+    from exopipe.phase3.lib.catalog import tier_sublst as TS
+    from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
+    root, rdir, sl, tr, frms = tenmin_world('tenmin_splice')
+    sout = deep_attempts(os.path.join(root, 'search_out'), rdir)            # the per-hour deep search's own record
+    N5, N6 = NIGHTS[3], NIGHTS[2]                     # the appended nights: 05h (carried), 06h (re-rated)
+    # the merged record as the base read it: without the appended nights' rows (production's predates December)
+    rb = os.path.join(root, 'refusals_base')
+    os.makedirs(rb)
+    for p in sorted(glob.glob(os.path.join(rdir, '*_excluded.csv'))):
+        keep = [r for r in _csv_rows(p) if r and (r[0], r[2]) not in (('05h', N5), ('06h', N6))]
+        with open(os.path.join(rb, os.path.basename(p)), 'w', newline='') as f:
+            csv.writer(f).writerows(keep)
+    link = os.path.join(root, 'refusals_link')        # another name of the same record (production: a run pointer)
+    os.symlink(rb, link)
+
+    def split(lst, night, name, extra=()):
+        """the LST's all-nights directory (its published run, copied) without the night, and the night's own directory"""
+        F, D = os.path.join(root, name, 'F'), os.path.join(root, name, 'night')
+        shutil.copytree(os.path.join(tr, f'Run_SLST{lst[:2]}B'), F)
+        mc = _rows(os.path.join(F, 'master_catalog.csv'))
+        _wcsv(os.path.join(F, 'master_catalog.csv'), list(mc[0]), [r for r in mc if r['date'][:10] != night] + list(extra))
+        _wcsv(os.path.join(D, 'master_catalog.csv'), list(mc[0]), [r for r in mc if r['date'][:10] == night])
+        return F, D
+
+    F5, D5 = split('05h', N5, 's5')
+    F6, D6 = split('06h', N6, 's6')
+    paths = [(C.paths, 'SUBLST_ROOT', sl), (C.paths, 'TRANSIENTS_ROOT', tr), (C.paths, 'OPS_ROOT', os.path.join(root, 'ops')),
+             (C.catalog_omission, 'TENMIN_FRAME_RMS', frms), (C.catalog_omission, 'TENMIN_RMS_CACHE_SEED', '')]
+    base = os.path.join(root, 'base')
+    os.makedirs(base)
+    st, why, brec = _step_omit(['--tier', 'sublst', '--stages', 'omit', '--lsts', '05h,06h', '--omit-refusals', rb,
+                                '--omit-lst-dir', f'05h={F5}', '--omit-lst-dir', f'06h={F6}'], base, paths)
+    assert st == ['done'] and brec['status'] == 'done', (st, why)
+    B = BG.Omission(os.path.join(base, 'deep_omission.csv'))
+    assert brec['meta']['summary']['rejudge_size_gate']['lst_rules'] == {'05h': 'production', '06h': 'production'}
+    # the record lists its few refusal files one by one (more than 300: a digest): both forms give Reader.digest's value
+    rd = DO.Reader()
+    for L in ('05h', '06h'):
+        DO.load_refusals(rb, L, rd)
+    assert 'refusals' not in (brec['meta'].get('input_digests') or {}) and \
+        DO.recorded_refusal_digest(brec) == (rb, ) + rd.digest('refusals'), DO.recorded_refusal_digest(brec)
+    assert DO.recorded_refusal_digest({'meta': {'input_digests': {'refusals': {'root': '/x', 'files': 3,
+                                                                              'content_sha256': 'ab'}}}}) == ('/x', 3, 'ab')
+    with Patch(*paths, (C.catalog_omission, 'REFUSALS', os.path.join(root, 'no_merged_record'))):
+        kw = dict(search_out=sout, seed_dir='', frame_rms=frms)
+        s1 = DO.append_night(B.ref(), '05h', N5, D5, os.path.join(root, 'n5', DO.APPEND_DIR), lst_dirs={'05h': F5}, **kw)
+        s2 = DO.append_night(s1['table'], '06h', N6, D6, os.path.join(root, 'n6', DO.APPEND_DIR), lst_dirs={'06h': F6}, **kw)
+    assert s1['status'] == s2['status'] == 'appended' and s1['appended_rows'] > 0 and s2['appended_rows'] > 0, (s1, s2)
+    P = BG.Omission(s2['table']['path'])
+    assert DO.append_chain(P) == ([dict(lst='05h', night=N5, dir=os.path.join(root, 'n5', DO.APPEND_DIR)),
+                                   dict(lst='06h', night=N6, dir=os.path.join(root, 'n6', DO.APPEND_DIR))],
+                                  dict(B.ref())), DO.append_chain(P)
+    # the switch: 06h re-searched under 'envelope', its all-nights catalog rebuilt (here: 40 more detections of a refused
+    # cell, which changes the cell's rate), no detection of the appended night in it
+    mc = _rows(os.path.join(F6, 'master_catalog.csv'))
+    more = [dict(mc[0], cand_id=f'I1_06h_{NIGHTS[1]}T00_27MHz_{9000 + k}', band='27MHz', date=f'{NIGHTS[1]}T00', stokes='I')
+            for k in range(40)]
+    F6r, _d = split('06h', N6, 's6r', extra=more)
+    rules = [(C.search_sublst, 'SIZE_RULE_BY_LST', by_lst('envelope', ['06h']))]
+    with Patch(*rules):
+        set_job_rule(sl, 'envelope', ['06h'])
+    out = os.path.join(root, 'splice')
+    os.makedirs(out)
+    sp = paths + rules + [(DO, 'present_omission', lambda: P.ref())]
+    st, why, rec = _step_omit(['--tier', 'sublst', '--stages', 'omit', '--omit-splice', '--lsts', '06h', '--omit-refusals',
+                               link, '--omit-lst-dir', f'06h={F6r}'], out, sp)
+    assert st == ['done'] and rec['unit'] == 'Run_SLSTOMIT_SPLICE.omit', (st, why)
+    assert {o['class'] for o in rec['outputs']} == {'omission_decisions', 'omission_record', 'omission_cells',
+                                                    'omission_splice'}, rec['outputs']
+    assert all(t['passed'] for t in rec['tests']) and \
+        any(t['name'] == 'omission_splice.spliced_table_carries_its_rows' for t in rec['tests']), rec['tests']
+    summ = rec['meta']['summary']
+    assert summ['lsts'] == ['06h'] and summ['carried_lsts'] == ['05h'] and summ['parent'] == P.ref(), summ
+    # independently: the re-rated rows = a fresh omit stage's on the rebuilt catalog; the rest the base's and the parent's
+    ind = os.path.join(root, 'independent')
+    with Patch(*(paths + rules)):
+        DO.run_tenmin(['06h'], ind, rdir=rb, seed_dir='', frame_rms=frms, lst_dirs={'06h': F6r})
+
+    def lines(p):
+        with open(p, 'rb') as f:
+            return f.read().splitlines(keepends=True)
+    bl, il = lines(B.path), lines(os.path.join(ind, 'deep_omission.csv'))
+    with open(B.path, 'rb') as f, open(P.path, 'rb') as g:
+        tail = g.read()[len(f.read()):]
+    b05 = b''.join(x for x in bl[1:] if x.startswith(b'05h,'))
+    b06 = b''.join(x for x in bl[1:] if x.startswith(b'06h,'))
+    with open(os.path.join(out, 'deep_omission.csv'), 'rb') as f:
+        got = f.read()
+    assert il[0] == bl[0] and b05 and tail.count(b'\n') == s1['appended_rows'] + s2['appended_rows']
+    assert got == bl[0] + b05 + b''.join(il[1:]) + tail, 'the spliced table is not base 05h + re-rated 06h + appended rows'
+    assert b''.join(il[1:]) != b06, 'the re-rate changed nothing (the fixture does not test the splice)'
+    cov = lambda p: {(r['lst'], r['band'], r['night'], r['stokes']): (r['verdict'], r['detections'])  # noqa: E731
+                     for r in _rows(BG.cells_path(p))}
+    want = {k: v for k, v in cov(P.path).items() if k[0] == '05h' or (k[0], k[2]) == ('06h', N6)}
+    want.update(cov(os.path.join(ind, 'deep_omission.csv')))
+    assert cov(os.path.join(out, 'deep_omission.csv')) == want
+    V = BG.Omission(os.path.join(out, 'deep_omission.csv'))
+    assert V.night_refusal('05h', N5) == '' == V.night_refusal('06h', N6) and summ['table'] == V.ref()
+
+    # refusals (direct calls, each into a fresh out: nothing of the table written)
+    def refused(name, lsts=('06h',), dirs=None, rdir_=rb, more_p=()):
+        o = _fresh(f'tenmin_splice_r_{name}')
+        with Patch(*(paths + rules + list(more_p))):
+            m = _raises(_REFUSED, DO.splice_tenmin, P.ref(), list(lsts), o, {'06h': F6r} if dirs is None else dirs,
+                        rdir=rdir_, seed_dir='', frame_rms=frms)
+        assert not os.path.exists(os.path.join(o, 'deep_omission.csv')), name
+        return m
+    for ls in (('05h', '06h'), ('05h',), ()):
+        m = refused('lsts', lsts=ls)
+        assert 're-rates exactly the LSTs whose configured' in m and '(06h)' in m, m
+    assert 'without --omit-lst-dir' in refused('nodir', dirs={})
+    # condition 1: a CARRIED LST's refusal file changed; a file added
+    def change(d, name='05h_23MHz_sanity_I_excluded.csv'):
+        with open(os.path.join(d, name), 'a') as f:            # one more refusal row of the carried LST's own night
+            f.write(f'05h,23MHz,{NIGHTS[5]},{TAG}\n')
+    for name, fn in (('changed', change),
+                     ('added', lambda d: open(os.path.join(d, '06h_18MHz_beam_excluded.csv'), 'w').write(
+                         f'06h,18MHz,{NIGHTS[0]},2.0,1.5,{TAG}\n'))):
+        d = os.path.join(root, f'refusals_{name}')
+        shutil.copytree(rb, d)
+        fn(d)
+        m = refused(name, rdir_=d)
+        assert 'condition 1, DIGEST MISMATCH' in m and DO.SPLICE_REDECIDE in m and 'never falls back' in m, m
+        assert not os.path.isdir(os.path.join(root, f'tenmin_splice_r_{name}', DO.SPLICE_RERATED)), 're-rated anyway'
+    bn = DO.recorded_refusal_digest(brec)
+    m = refused('during', more_p=[(DO, 'refusal_digest', lambda r, ls, as_root=None: (bn[1], bn[2], {}))])
+    assert 'condition 1, DIGEST MISMATCH: the re-rate read' in m and DO.SPLICE_REDECIDE in m, m
+    # condition 2: the rebuilt catalog holds detections of the carried appended night of 06h
+    nd = _rows(os.path.join(D6, 'master_catalog.csv'))
+    F6b, _d = split('06h', N6, 's6b', extra=more + nd)
+    m = refused('cond2', dirs={'06h': F6b})
+    assert m.startswith('condition 2') and f'06h {N6}' in m, m
+    # G12 (conditions 3 and 4): the re-rated LST's jobs still searched under production's rule
+    with Patch(*rules):
+        set_job_rule(sl, 'production', ['06h'])
+    try:
+        assert 'G12' in refused('g12')
+    finally:
+        with Patch(*rules):
+            set_job_rule(sl, 'envelope', ['06h'])
+    # a finished splice is never written over
+    with Patch(*(paths + rules)):
+        m = _raises(_REFUSED, DO.splice_tenmin, P.ref(), ['06h'], out, {'06h': F6r}, rdir=rb, seed_dir='', frame_rms=frms)
+    assert 'finished splice' in m, m
+    # the base's unit record; an append record not of the table beside it
+    rp = glob.glob(os.path.join(base, '_records', 'catalog', '*.omit.json'))[0]
+    os.rename(rp, rp + '.x')
+    try:
+        assert '0 done 10-minute omit unit record(s)' in refused('norec')
+    finally:
+        os.rename(rp + '.x', rp)
+    ap = os.path.join(root, 'n5', DO.APPEND_DIR, DO.APPEND_RECORD)
+    with open(ap) as f:
+        a = json.load(f)
+    with open(ap, 'w') as f:
+        json.dump(dict(a, table=dict(a['table'], sha256='0' * 64)), f)
+    try:
+        assert 'not the table beside it' in refused('chain')
+    finally:
+        with open(ap, 'w') as f:
+            json.dump(a, f)
+    msg = _raises(_REFUSED, DO.lst_blocks, bl[0] + bl[1] + b'06h,x\n' + bl[1], 'a table')
+    assert 'in two places' in msg, msg
+    # the content test: a carried row changed (its coverage record rewritten to match), the appended rows left out
+    for name, edit in (('row', lambda b: b.replace(b05, b05[:-3] + b'99' + b05[-3:], 1)),     # a carried row's last field
+                       ('tail', lambda b: b[:len(b) - len(tail)])):
+        d = _fresh(f'tenmin_splice_ct_{name}')
+        t = os.path.join(d, 'deep_omission.csv')
+        with open(t, 'wb') as f:
+            f.write(edit(got))
+        BG.write_cells(t, {k: int(v[1]) for k, v in want.items()})
+        try:
+            W = BG.Omission(t)
+        except BG.Refused:
+            raise AssertionError(f'the {name} edit does not leave a readable table')
+        with open(os.path.join(d, DO.SPLICE_RECORD), 'w') as f:
+            json.dump(dict(rec['meta']['summary'], table=W.ref()), f)
+        res = list(validate.run('omission_splice', os.path.join(d, DO.SPLICE_RECORD)))
+        assert res and not any(r['passed'] for r in res), res
+        msgs = DO.splice_check(os.path.join(d, DO.SPLICE_RECORD))[0]
+        assert any(x.startswith('05h:') for x in msgs) if name == 'row' else \
+            any('does not end with the parent' in x for x in msgs), msgs
+    # under its key: only the LSTs' production catalog directories holding the finished all-nights rebuild
+    cat = os.path.join(root, 'cat')
+    with Patch((C.catalog_sublst, 'CAT_ROOT', cat)):
+        U = TS.lst_catalog_dir('06h', C.catalog_sublst.ARM)
+        assert 'another directory' in DO.splice_key_refusal({'06h': F6r})
+        os.makedirs(os.path.join(U, '_records', 'catalog'))
+        assert 'no unit record' in DO.splice_key_refusal({'06h': U})
+        for unit, key, status in (('06h_B.preflight', TS.ALLNIGHTS_KEY, 'done'), ('06h_B.veto', TS.ALLNIGHTS_KEY, 'error')):
+            with open(os.path.join(U, '_records', 'catalog', unit + '.json'), 'w') as f:
+                json.dump(dict(unit=unit, status=status, allow_key=key), f)
+        assert 'has not finished its veto stage' in DO.splice_key_refusal({'06h': U})
+        with open(os.path.join(U, '_records', 'catalog', '06h_B.veto.json'), 'w') as f:
+            json.dump(dict(unit='06h_B.veto', status='done', allow_key=TS.ALLNIGHTS_KEY), f)
+        assert DO.splice_key_refusal({'06h': U}) is None
+        with open(os.path.join(U, '_records', 'catalog', '06h_B.merge.json'), 'w') as f:
+            json.dump(dict(unit='06h_B.merge', status='done', allow_key=None), f)
+        assert 'not written by the all-nights rebuild' in DO.splice_key_refusal({'06h': U})
+
+
 def _refused():
     from exopipe.phase3.core.record import Refusal
     return Refusal
@@ -2476,7 +2720,7 @@ def test_elev_exact_removed():
             and 'REFUSED' in str(prod), (what, port, prod)
 
 
-TESTS = [test_production_pin, test_drift, test_elev_exact_removed, test_snapshot, test_tenmin, test_tenmin_append_night, test_tenmin_window_status, test_tenmin_rejudge, test_serve_build, test_serve_build_merge,
+TESTS = [test_production_pin, test_drift, test_elev_exact_removed, test_snapshot, test_tenmin, test_tenmin_append_night, test_tenmin_splice, test_tenmin_window_status, test_tenmin_rejudge, test_serve_build, test_serve_build_merge,
          test_gates, test_content,
          test_kept_product, test_stage, test_refusals_override, test_pending_values, test_production_bugs_pinned,
          test_injected_record, test_record_one_version, test_real_one_lst]

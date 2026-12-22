@@ -251,6 +251,11 @@ PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', 
                      'catalog:sublst:allnights': ('catalog', ('--tier', 'sublst', '--stages',
                                                               'preflight,merge,tier-rules,tie-pulsars,conform,fitpos,'
                                                               'select,tie,veto')),
+                     # the 10-minute switch's re-rate (docs/specs/tenmin_switch.md): the deep omission of ONLY the
+                     # re-searched LSTs, each on its rebuilt all-nights catalog (--omit-lst-dir, free for this key and
+                     # checked by lib/catalog/deep_omission.splice_key_refusal), every other row of the present grouping's
+                     # table carried byte for byte (splice_tenmin), into <TRANSIENTS_ROOT>/deep_omission_sublst_B_switch
+                     'catalog:sublst:omit-splice': ('catalog', ('--tier', 'sublst', '--stages', 'omit', '--omit-splice')),
                      # its table filter, the existing production stage (S-G24), once the rebuild has passed: the frozen
                      # catalog's table_filter.csv + table_inputs.csv for the v2 page re-place (P18)
                      'catalog:sublst:tablefilter': ('catalog', ('--tier', 'sublst', '--stages', 'tablefilter')),
@@ -263,7 +268,13 @@ BACKFILL_FREE_ARGS = PERHOUR_FREE_ARGS + ('cells', 'lsts', 'scopes', 'exclude_ce
 # under production replaces the served run of every set whole, so `--stokes I` (the I sets only) would serve an hour
 # with no V pages (PR-3 review; the place stage refuses it too: lib/pages/tier_sublst.missing_sets); --cells does not
 # select sub-LST pages at all.
-BACKFILL_FIXED_ARGS = {'pages:sublst:replace': ('cells', 'stokes')}
+BACKFILL_FIXED_ARGS = {'pages:sublst:replace': ('cells', 'stokes'),
+                       # the re-rate takes its LSTs from --lsts alone (deep_omission.splice_tenmin checks them)
+                       'catalog:sublst:omit-splice': ('cells', 'scopes', 'exclude_cells', 'stokes')}
+# Arguments free for one backfill key only, each checked by its stage under that key (never a path the key opens: the
+# stage refuses any value but the exact production directories): the re-rate's --omit-lst-dir LST=DIR (each DIR must be
+# the LST's catalog directory holding the switch's all-nights rebuild: deep_omission.splice_key_refusal).
+BACKFILL_KEY_FREE_ARGS = {'catalog:sublst:omit-splice': ('omit_lst_dir',)}
 
 
 def _perhour_key(name, sp, args):
@@ -366,7 +377,8 @@ def _backfill_key(name, sp, args):
     for key, (step, form) in PERHOUR_BACKFILLS.items():
         if step != name:
             continue
-        free = tuple(a for a in BACKFILL_FREE_ARGS if a not in BACKFILL_FIXED_ARGS.get(key, ()))
+        free = tuple(a for a in BACKFILL_FREE_ARGS if a not in BACKFILL_FIXED_ARGS.get(key, ())) \
+            + BACKFILL_KEY_FREE_ARGS.get(key, ())
         want = {k: v for k, v in vars(args).items() if k not in free}
         try:
             with contextlib.redirect_stderr(io.StringIO()):

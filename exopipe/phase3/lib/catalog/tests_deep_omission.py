@@ -35,6 +35,11 @@ Classes:
   omission_rejudged   deep_omission_rejudged.csv (10-s / 1-minute; production's rejudged.csv, dbc40a6): columns, one row per (batch,
                       identity, tier), qualifies 0 / 1, the removal counts, 'every member removed' exactly when nothing is left, the
                       summary's re-judging counts.
+  omission_splice     deep_omission_splice.json (the 10-minute switch's re-rate, deep_omission.splice_tenmin): the table beside
+                      it is the base's header + each carried LST's base block BYTE FOR BYTE + each re-rated LST's re-rated
+                      block byte for byte + the parent's appended rows byte for byte, nothing else; its coverage record the
+                      parent's carried cells and the re-rated cells, exactly; no re-rated cell of a carried night
+                      (deep_omission.splice_check).
   omission_served     deep_omission_served.csv (10-s / 1-minute): the served counts the decisions were made with - columns, one row per
                       key, positive counts of the snapshot tiers summing to the summary's served (V_combview review F5).
 Every test reads content and returns (passed, value, detail).
@@ -809,3 +814,11 @@ def appended_night_extends_its_parent(path, **ctx):
                                          f'cell(s) appended to {par.get("path")} (sha256 {(par.get("sha256") or "")[:12]}); '
                                          f'earlier rows byte-identical; every cell of the night\'s detections and its band '
                                          f'group\'s members proven searched')
+
+
+@content_test('omission_splice')
+def spliced_table_carries_its_rows(path, **ctx):
+    """deep_omission_splice.json: the carried rows byte-equal, the re-rated rows the re-rated table's, the coverage record
+    exactly theirs (deep_omission.splice_check, also the stage's last gate)."""
+    msgs, n, detail = _DO().splice_check(path)
+    return _fail(msgs, n, detail)

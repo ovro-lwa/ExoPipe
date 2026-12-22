@@ -691,6 +691,31 @@ def allnights_out_refusal(ctx):
             f'(docs/specs/tenmin_switch.md), never build over it')
 
 
+def allnights_built_refusal(U):
+    """None when the catalog directory ``U`` holds the switch's all-nights rebuild, finished: unit records under
+    _records/catalog, every one written under ALLNIGHTS_KEY, and a done veto unit among them (the last stage of the key's
+    form). Else the reason - what the switch's re-rate (lib/catalog/deep_omission.splice_key_refusal) refuses to rate on."""
+    recs = sorted(glob.glob(os.path.join(U, '_records', 'catalog', '*.json')))
+    if not recs:
+        return f'{U} holds no unit record: no all-nights rebuild ({ALLNIGHTS_KEY!r}) was run into it'
+    other, veto = [], False
+    for p in recs:
+        try:
+            with open(p) as f:
+                r = json.load(f)
+        except (OSError, ValueError) as e:
+            r = {'allow_key': f'unreadable ({e})'}
+        if r.get('allow_key') != ALLNIGHTS_KEY:
+            other.append(f'{os.path.basename(p)} ({r.get("allow_key")!r})')
+        veto = veto or (str(r.get('unit') or '').endswith('.veto') and r.get('status') == 'done')
+    if other:
+        return (f'{U} holds {len(other)} unit record(s) not written by the all-nights rebuild ({ALLNIGHTS_KEY!r}): '
+                + ', '.join(other[:4]))
+    if not veto:
+        return f'{U}: the all-nights rebuild ({ALLNIGHTS_KEY!r}) has not finished its veto stage'
+    return None
+
+
 def mem_gate(ops, need_gb, wait_s, label, log):
     """ops/node_mem_gate.sh NEED WAIT LABEL (bash, in place; runner admission --mem-gb pending, K7). Returns (ok, line)."""
     os.makedirs(os.path.dirname(log), exist_ok=True)
