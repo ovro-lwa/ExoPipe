@@ -503,11 +503,13 @@ def test_a_delta_catalog_is_tested_against_the_selection_its_build_read():
 def test_the_per_hour_chain_runs_the_ten_minute_catalog_pages_and_serve():
     from exopipe.phase3.core import runner
     steps = runner.chain_steps('epoch')
-    # the size rule is each LST's (search_sublst.SIZE_RULE_BY_LST, R-GREGG-20261217-TENMIN-RESEARCH-9-LSTS-UNDER-ENVELOPE-
-    # SIZE-RULE): the catalog and serve lines carry no override of it
-    cat = ['catalog', '--tier', 'sublst', '--incremental', '--resume', '--epochs', '{item}']   # a retry resumes
+    # the size rule of the 864 published 10-minute attempts (R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-
+    # ALLOWANCE-APPROVED): the catalog and serve lines carry it after --epochs {item}
+    rule = ['--set', 'search_sublst.SIZE_RULE=production', '--ruling-for',
+            'search_sublst.SIZE_RULE=R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED']
+    cat = ['catalog', '--tier', 'sublst', '--incremental', '--resume', '--epochs', '{item}'] + rule   # a retry resumes
     pages = ['pages', '--tier', 'sublst', '--epochs', '{item}']
-    serve = ['serve', '--tier', 'sublst', '--epochs', '{item}']
+    serve = ['serve', '--tier', 'sublst', '--epochs', '{item}'] + rule
     ten = [a for a in steps if '--tier' in a and a[a.index('--tier') + 1] == 'sublst']
     assert cat in ten, ten
     assert pages in ten and serve in ten

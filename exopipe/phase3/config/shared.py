@@ -720,16 +720,17 @@ class runner(_Section):
                   'frames --tier sublst --stages nonmember-list,stack,nonmember --epochs {item}',
                   'flow --tier sublst --stages refine-nonmember --epochs {item}',
                   'frames --tier sublst --stages wideband,tree-nonmember --epochs {item}',
-                  # THE SIZE RULE OF A NEW NIGHT is its LST's, search_sublst.SIZE_RULE_BY_LST (a cell is judged by one
-                  # rule): envelope at the 9 LSTs searched again whole under it (Gregg 2026-12-17 "The newer \"envelope\"
-                  # rule", R-GREGG-20261217-TENMIN-RESEARCH-9-LSTS-UNDER-ENVELOPE-SIZE-RULE), production's fixed rule at the
-                  # others (Gregg 2026-12-14 "Both approved", R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-
-                  # ALLOWANCE-APPROVED (1)) until their re-search. The three per-hour steps that read it - the search's gate
-                  # epoch.size_rule_of_the_base, the catalog's one-rule check (S-G7) and the omit unit's 7-8 sigma gate, the
-                  # cumulative build's G12 and its gate - read the committed mapping: no chain line overrides it, and a
-                  # keyed run may not (cli.KEYED_GATE_KEYS).
-                  'search --tier sublst --epochs {item}',
-                  'catalog --tier sublst --incremental --resume --epochs {item}',
+                  # THE SIZE RULE OF THE 864 PUBLISHED 10-MINUTE ATTEMPTS (Gregg 2026-12-14 "Both approved",
+                  # R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED, extending (B) of
+                  # R-GREGG-20261127-ALL-RECOMMENDATIONS-APPROVED-DELETION-MANIFEST-DRY-RUN-JOVIAN-MINIMAL): a new night
+                  # appended to them is searched, catalogued and served under production's fixed rule, as every other night
+                  # of its cell, until the post-cutover 10-minute re-search under the envelope rule. These are the three
+                  # per-hour steps that read search_sublst.SIZE_RULE (the search's gate epoch.size_rule_of_the_base, the
+                  # catalog's one-rule check and the omit unit's 7-8 sigma gate, the cumulative build's G12 and its gate).
+                  'search --tier sublst --epochs {item} --set search_sublst.SIZE_RULE=production '
+                  '--ruling-for search_sublst.SIZE_RULE=R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED',
+                  'catalog --tier sublst --incremental --resume --epochs {item} --set search_sublst.SIZE_RULE=production '
+                  '--ruling-for search_sublst.SIZE_RULE=R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED',
                   # the rest of the 10-second tier: the search (it writes the 10-s cutouts), the light curves, the night's
                   # forced photometry stage 1 (the production fleet's snapshot_forced_fleet.sh; the catalog step's gate SI-G8
                   # reads its done measure records), then the incremental catalog: its per-cell stage runs, its
@@ -745,8 +746,9 @@ class runner(_Section):
                   # no-input) and the cumulative Run_SLSTB re-served from the placed hour runs with its reuses (design 2.3a
                   # stages 3 and 4); after the deep tier's, so a 10-minute refusal never holds the deep pages back
                   'pages --tier sublst --epochs {item}',
-                  # (the size rule of each LST: see the 10-minute search line above)
-                  'serve --tier sublst --epochs {item}',
+                  # (the size rule of the 864 published attempts: see the 10-minute search line above)
+                  'serve --tier sublst --epochs {item} --set search_sublst.SIZE_RULE=production '
+                  '--ruling-for search_sublst.SIZE_RULE=R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED',
                   'archive push --epochs {item}'],
         # survey build of one deep cell (item kind: cell 04h_Full); dewarp (per LST) and install follow separately
         'deep-build-cell': ['masters --tier deep --stages stage-in --cells {item}',

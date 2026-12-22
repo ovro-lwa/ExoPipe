@@ -133,7 +133,7 @@ class catalog_conform(_Section):
                                                           # PULSARS: "You should decide, based on the data (e.g. verified pulsars again) what
                                                           # is the correct threshold to use!"). The conformance's axis step above (AXIS_REMOVE
                                                           # 2.0 above SIZE_SNR 8) on attempts searched under the size / axis rule at every
-                                                          # S/N (search_detect.SIZE_RULE / search_sublst.SIZE_RULE_BY_LST 'envelope'; size_rule).
+                                                          # S/N (search_detect / search_sublst SIZE_RULE 'envelope'; lib/search/size_rule).
                                                           # The step is R-AXIS-RATIO-REMOVAL-ABOVE-8SIGMA (2026-09-05:
                                                           # "Approved - remove above 8 sigma local SNR when the normalized axis ratio exceeds
                                                           # 2.0; flag 1.5 to 2.0; no action below 8 sigma"); R-SIZE-AXIS-GATE-1.5-RATIFIED

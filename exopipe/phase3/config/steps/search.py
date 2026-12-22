@@ -407,22 +407,6 @@ class search_run(_Section):
 
 _SUBBANDS = ('18MHz', '23MHz', '27MHz', '32MHz', '36MHz', '41MHz', '46MHz', '50MHz', '55MHz', '59MHz', '64MHz', '69MHz',
              '73MHz', '78MHz', '82MHz')
-TENMIN_LSTS = tuple('%02dh' % h for h in range(24))   # the 10-minute tier's LSTs: search_sublst.SIZE_RULE_BY_LST names each
-SIZE_RULES = ('envelope', 'production')               # = lib/search/size_rule.RULES (tests/test_size_rule_by_lst.py checks it)
-
-
-def check_size_rule_by_lst(m):
-    """search_sublst.SIZE_RULE_BY_LST (VALIDATE): a dict naming every LST of TENMIN_LSTS exactly once, each with one of
-    SIZE_RULES - a missing LST, another key or another value raises ValueError (a typo never selects either rule)."""
-    if not isinstance(m, dict):
-        raise ValueError(f'a dict {{LST: rule}} is required, not {type(m).__name__}')
-    miss = [x for x in TENMIN_LSTS if x not in m]
-    extra = sorted(repr(k) for k in m if k not in TENMIN_LSTS)
-    bad = sorted(f'{k}={v!r}' for k, v in m.items() if k in TENMIN_LSTS and v not in SIZE_RULES)
-    if miss or extra or bad:
-        raise ValueError('every LST of the 10-minute tier needs one rule of %s: %s' % (SIZE_RULES, '; '.join(
-            x for x in ((f'missing {", ".join(miss)}' if miss else ''), (f'not an LST: {", ".join(extra)}' if extra else ''),
-                        (f'unknown rule: {", ".join(bad)}' if bad else '')) if x)))
 
 
 class search_sublst(_Section):
@@ -479,23 +463,10 @@ class search_sublst(_Section):
     MIN_EPOCHS = 3                          # windows; P3_MIN_EPOCHS; DS:296 (B-75); fewer = P3-POLICY-SKIP = unit no-input
     SIZE_FLOOR_BEAMS = 1.5                  # (Maj - 1 sigma)/BMAJ above 8 sigma; P3_SIZE_FLOOR_BEAMS; DS:75
     AXIS_REMOVE = 1.5                       # normalised axis ratio; P3_AXIS_REMOVE; DS:79
-    # the size / axis-ratio gate of each LST, as search_detect.SIZE_RULE (R-GREGG-20261022-ALL-APPROVED-SIZE-GATE-READMISSION-
-    # SUBAGENTS): 'envelope' = one rule at every S/N with THIS tier's calibration (SIZE_ENVELOPE); 'production' = the fixed
-    # thresholds above 8 sigma. ONE rule per LST (a cell is judged by one rule): the 9 LSTs searched again whole under the
-    # envelope rule (Gregg 2026-12-17 "The newer \"envelope\" rule", R-GREGG-20261217-TENMIN-RESEARCH-9-LSTS-UNDER-ENVELOPE-
-    # SIZE-RULE) and the other 15 under production's rule (Gregg 2026-12-14 "Both approved", R-GREGG-20261214-PERHOUR-SIZE-
-    # RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED (1), until their 10-minute re-search). The ONE mapping every 10-minute
-    # reader takes its rule from (lib/search/size_rule.lst_rule): the search and its per-hour append (EXOPIPE3_SIZE_RULE,
-    # tier_sublst.engine_env; the append's gate epoch.size_rule_of_the_base), the catalog (S-G7, the builder's 7-8 sigma
-    # gate), the deep omission's re-judging and the cumulative serve (G12). Every LST is named (VALIDATE: exactly
-    # size_rule.TENMIN_LSTS, each value one of size_rule.RULES); one entry changes with --set
-    # search_sublst.SIZE_RULE_BY_LST[13h]=production (ruled; never under a per-hour allowance key: cli.KEYED_GATE_KEYS)
-    SIZE_RULE_BY_LST = {'00h': 'production', '01h': 'production', '02h': 'production', '03h': 'production',
-                        '04h': 'production', '05h': 'production', '06h': 'production', '07h': 'production',
-                        '08h': 'production', '09h': 'production', '10h': 'production', '11h': 'production',
-                        '12h': 'production', '13h': 'envelope', '14h': 'envelope', '15h': 'envelope',
-                        '16h': 'envelope', '17h': 'production', '18h': 'envelope', '19h': 'envelope',
-                        '20h': 'envelope', '21h': 'envelope', '22h': 'production', '23h': 'envelope'}
+    SIZE_RULE = 'envelope'                  # the size / axis-ratio gate, as search_detect.SIZE_RULE (R-GREGG-20261022-ALL-APPROVED-SIZE-
+                                            # GATE-READMISSION-SUBAGENTS): 'envelope' = one rule at every S/N with THIS tier's
+                                            # calibration; 'production' = the fixed thresholds above 8 sigma (EXOPIPE3_SIZE_RULE;
+                                            # tier_sublst.engine_env)
     SIZE_ENVELOPE = 'exopipe/common/size_envelope_sublst.json'   # the 10-minute calibration product: 25,920 point sources injected on the
                                             # sky into 240 window frames of Run_SLSTB (set B, frames.csv sub_path - the search's
                                             # own residual pixel for pixel: no bin master in set B), 2026-10-22
@@ -582,16 +553,13 @@ class search_sublst(_Section):
              'TABLE_PREFIX': 'CORRECTION-SUBLST-SEARCH-APPLIED-OLD-10MIN-TABLE-IN-SEARCH',
              'TABLE_RECORD_ONLY': 'CORRECTION-SUBLST-SEARCH-APPLIED-OLD-10MIN-TABLE-IN-SEARCH',
              'SIZE_FLOOR_BEAMS': 'R-SIZE-AXIS-GATE-1.5-RATIFIED', 'AXIS_REMOVE': 'R-SIZE-AXIS-GATE-1.5-RATIFIED',
-             'SIZE_RULE_BY_LST': ('R-GREGG-20261217-TENMIN-RESEARCH-9-LSTS-UNDER-ENVELOPE-SIZE-RULE',
-                                  'R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED',
-                                  'R-GREGG-20261022-ALL-APPROVED-SIZE-GATE-READMISSION-SUBAGENTS'),
+             'SIZE_RULE': 'R-GREGG-20261022-ALL-APPROVED-SIZE-GATE-READMISSION-SUBAGENTS',
              'SANITY_I_X': 'R-SANITY-3X-AND-ROWLINE-BOTH-STOKES-INDEPENDENT',
              'SEARCH_TIER_RATIO': 'R-GREGG-20261030-SEARCH-TIER-GATE-2X-CELL-MEDIAN-FASTER-OPTION',
              'BEAM_GATE_RATIO': 'R-BEAM-REFUSALS-STAND-1P5',
              'REFINE_X2': 'R-SUBLST-19H-CARD-SECTION-9-ALL-YES',
              'EPHEMERIS_TIME': 'R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32',
              'SANITY_MIN_NIGHTS': 'R-GREGG-20261014-REFACTOR-DECISIONS-LIST-RECOMMENDATIONS', 'SEARCH_TIER_MIN': 'R-GREGG-20261014-REFACTOR-DECISIONS-LIST-RECOMMENDATIONS', 'BEAM_GATE_MIN_NIGHTS': ('R-GREGG-20261014-REFACTOR-DECISIONS-LIST-RECOMMENDATIONS', 'R-BEAM-GATE-FIVE-NIGHT-FLOOR-WAIVED-THIN-CELLS-SEARCHED')}
-    VALIDATE = {'SIZE_RULE_BY_LST': check_size_rule_by_lst}   # every LST named, each with a known rule
     # engine-hard-coded (CADENCE: the tier IS the 10-minute cadence; I_MASK_FLOOR_DEG: search_i's module constant) and pinned
     # (MASTER_GEN: R-TILT-REMOVED-NEXTGEN; the trees; the v110 null tables and their md5s)
     PROTECTED_KEYS = ('CADENCE', 'I_MASK_FLOOR_DEG', 'MASTER_GEN', 'TREE_SUBDIRS', 'V110_NULL_TRIALS', 'V110_NULL_TRIALS_MD5',

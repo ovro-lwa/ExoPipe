@@ -394,12 +394,11 @@ Branch wt-20261104-V3-follow (from e274cd8), production pinned at exopipe_ops 0e
   size back). The parity tool's production side runs the same step.
 - THE SERVE HOLD (exopipe_ops aa100bf): G29 in lib/serve/snapshot_copy.py - while serve.SNAPSHOT_SERVE_HOLD exists (any file,
   empty included) no snapshot run is served; before every stage, G27 included.
-- The 10-minute re-judging's 7-8 sigma gate follows the configured size rule of the LST (search_sublst.SIZE_RULE_BY_LST;
-  lib/catalog/deep_omission.tenmin_size_gate(lst)): under
-  'envelope' the remaining single carries the rule's verdict from the search and no fixed gate acts -
+- The 10-minute re-judging's 7-8 sigma gate follows the configured size rule (lib/catalog/deep_omission.tenmin_size_gate): under
+  'envelope' (the refactor's default) the remaining single carries the rule's verdict from the search and no fixed gate acts -
   the merge's in-place drop gets P3_SIZE_GATE_7_8 = inf, as the builder does - under 'production' (the parity file's
-  mapping) production's 1.7 beams. G12 refuses LSTs whose search jobs were searched under another rule than their LST's
-  configured one, and a cumulative merge of LSTs of two rules (the drop takes one gate for every LST it merges) (the re-judging would apply a verdict the catalogue never had: production's 08h J0645+4024, a 7.07-sigma single
+  search_sublst.SIZE_RULE) production's 1.7 beams. G12 refuses LSTs whose search jobs were searched under another rule than the
+  configured one (the re-judging would apply a verdict the catalogue never had: production's 08h J0645+4024, a 7.07-sigma single
   of 2.32 beams, is re-judged out by the fixed gate; under 'envelope' on production's unjudged catalogue it would be kept). The
   port's 10-minute record no longer lists a re-judged-out source's members one by one (production's filter_rows drops them with
   the source; the V2 port listed its omitted members - found by the V3 test against production's drop), and the page line counts

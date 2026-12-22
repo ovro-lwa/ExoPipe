@@ -7,9 +7,8 @@ Ruling R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROV
       production-root guard those steps reach asks CFG.run_writes_allowed(path) - the bare paths.PRODUCTION_WRITES when the
       run has no key, else that key's roots in paths.PRODUCTION_WRITES_ALLOWED (and its exact files under paths.OPS_ROOT in
       paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES). No key is entered yet: each enters in its own pull request.
-  (1) the per-hour appends of new nights to the 864 published 10-minute attempts run under production's size rule; since
-      R-GREGG-20261217-TENMIN-RESEARCH-9-LSTS-UNDER-ENVELOPE-SIZE-RULE the rule is per LST (search_sublst.SIZE_RULE_BY_LST:
-      envelope at the 9 re-searched LSTs, production's at the others) and the chain lines read the committed mapping.
+  (1) the per-hour appends of new nights to the 864 published 10-minute attempts run with search_sublst.SIZE_RULE=production
+      under this ruling: the three chain lines that read the rule carry the override and the ruling ID.
 Checks:
   1. the key: exactly the chain's deep and 10-minute step commands get one (the chain's own form; free arguments such as
      --resume, --workers, --set do not change it); the 10-second tier, a whole-cell run of the same step, another stage
@@ -27,10 +26,9 @@ Checks:
   5. an injected run empties both maps and the key (in the step process and at a child's config load) and refuses;
   6. --parity is unchanged: no key, so every guard keeps the bare flag; a child process gets the key only through
      config.ALLOW_KEY_ENV, which cli.main sets for a chain step and clears in every other run;
-  7. the size rule: no chain line overrides the 10-minute size rule (the three per-hour steps that read it - search,
-     catalog, serve of the 10-minute tier - read search_sublst.SIZE_RULE_BY_LST as committed); the mapping is ruled: a
-     production-root run overrides an entry only with --ruling-for (the ID a row of the ledger; the authority recorded),
-     a keyed chain step never (cli.KEYED_GATE_KEYS), and the retired tier-wide key search_sublst.SIZE_RULE is no key;
+  7. the size rule: the three chain lines carry search_sublst.SIZE_RULE=production with this ruling ID; CFG.authorize accepts
+     it for a production-root run (the ID is a row of the ledger), the override's authority is the ruling and the run
+     record carries it, its key and the allowance key; without the ruling a production-root run refuses the override.
   8. the photometry content tests under the per-hour photometry key: every setting they read (parsed from their source) is
      protected, names a path or is in cli.KEYED_GATE_KEYS, and a keyed --set of each refuses with exit 2; the two left open
      cannot empty or loosen a test (PHOT_TEST_OPEN says why).
@@ -439,12 +437,9 @@ def test_a_keyed_run_never_repoints_a_path():
     led = os.path.join(out, 'fix_ledger.csv')                  # the ruling's row only: the chain's --ruling-for, data-free
     with open(led, 'w', newline='') as f:
         f.write(f'date,fix_id,files,description,authorized_by,status\r\n2026-12-14T21:00Z,{rid},,test only,,done\r\n')
-    rc, txt = run(gbf + common + ['--set', 'search_sublst.MIN_EPOCHS=4', '--ruling-for', f'search_sublst.MIN_EPOCHS={rid}'],
+    rc, txt = run(gbf + common + ['--set', 'search_sublst.SIZE_RULE=production', '--ruling-for', f'search_sublst.SIZE_RULE={rid}'],
                   ledger=led)
     assert rc == 0 and "RAN 'search:sublst:gate-backfill'" in txt, (rc, txt[-600:])   # another search_sublst key: allowed
-    rc, txt = run(gbf + common + ['--set', 'search_sublst.SIZE_RULE_BY_LST[10h]=envelope', '--ruling-for',
-                                  f'search_sublst.SIZE_RULE_BY_LST={rid}'], ledger=led)
-    assert rc == 2 and 'weaken a gate' in txt and 'RAN' not in txt, (rc, txt[-600:])   # the size rule of an LST: never keyed
     rc, txt = run(gbf[:-3] + ['--cells', '10h_18MHz_I'] + common + ['--set', 'search_sublst.ARM=BI'])   # no --gate-backfill-write
     assert 're-point a path' not in txt and 'RAN None' in txt, (rc, txt[-600:])                          # no key: not refused
     # PR #260 review: the frozen 10-minute rebuild's key with another arm, 19h name or label (another catalog directory
@@ -519,7 +514,7 @@ def test_a_keyed_run_never_repoints_a_path():
                                         'pages_sublst.STAGING_MIN_FREE_BYTES', 'pages_sublst.STAGING_EST_BYTES',
                                         'pages_sublst.STAGING_BLOCK_EST_BYTES', 'pages_sublst.STAGING_MASTER_EST_BYTES',
                                         'search.STAGES', 'search_sublst.STAGES', 'search_fit.ON',
-                                        'photometry.EPOCH_STAGES', 'search_sublst.SIZE_RULE_BY_LST'
+                                        'photometry.EPOCH_STAGES'
                                         } | {k.split('[')[0] for k in PHOT_TEST_GATES}
     # PR #289 review: a keyed search never publishes without its fit or its content tests - the stage lists and the fit
     # switch refuse under the rebase key and the per-hour deep and 10-minute search keys; another override keeps the key
@@ -1257,16 +1252,14 @@ def test_parity_is_unchanged_and_children_follow_the_parent():
 # ---- 7. the size rule -------------------------------------------------------------------------------------------------------
 
 def test_the_ten_minute_size_rule_of_the_chain():
-    chain = chain_commands()
-    assert not [a for a in chain if any('SIZE_RULE' in x for x in a)], 'a chain line overrides the 10-minute size rule'
-    lines = [a for a in chain if a[0] in ('search', 'catalog', 'serve') and '--tier' in a and a[a.index('--tier') + 1] == 'sublst']
-    assert [a[0] for a in lines] == ['search', 'catalog', 'serve'], lines      # the three per-hour steps that read it
-    assert '--ruling-for' not in sum(lines, []), lines
-    assert CFG.ruled('search_sublst.SIZE_RULE_BY_LST') == (
-        'R-GREGG-20261217-TENMIN-RESEARCH-9-LSTS-UNDER-ENVELOPE-SIZE-RULE', RULING,
-        'R-GREGG-20261022-ALL-APPROVED-SIZE-GATE-READMISSION-SUBAGENTS'), CFG.ruled('search_sublst.SIZE_RULE_BY_LST')
-    assert not hasattr(CFG.search_sublst, 'SIZE_RULE') and CFG.ruled('search_sublst.SIZE_RULE') is None
-    # CFG.authorize: an entry of the mapping is overridden on a production-root run only with a ruling; the run record carries it
+    lines = [a for a in chain_commands() if any(x == 'search_sublst.SIZE_RULE=production' for x in a)]
+    assert [(a[0], a[a.index('--tier') + 1]) for a in lines] == [('search', 'sublst'), ('catalog', 'sublst'),
+                                                                 ('serve', 'sublst')], lines
+    for a in lines:
+        assert a[a.index('--set') + 1] == 'search_sublst.SIZE_RULE=production'
+        assert a[a.index('--ruling-for') + 1] == f'search_sublst.SIZE_RULE={RULING}'
+    assert CFG.ruled('search_sublst.SIZE_RULE'), 'search_sublst.SIZE_RULE is a ruled key'
+    # CFG.authorize accepts the ruling for a production-root run; the run record carries it
     from exopipe.phase3.core import record
     tmp = tempfile.mkdtemp(prefix='perhour_allow_', dir=SCRATCH)
     real = CFG.paths.FIX_LEDGER
@@ -1279,34 +1272,31 @@ def test_the_ten_minute_size_rule_of_the_chain():
                 w.writerow(['2026-12-14T07:08Z', RULING, 'x', 'x', 'Gregg', 'RULED'])
             CFG.paths.FIX_LEDGER = led
         prod = CFG.paths.SUBLST_ROOT
-        rulings = [f'search_sublst.SIZE_RULE_BY_LST={RULING}']
-        ent = 'search_sublst.SIZE_RULE_BY_LST[13h]=production'
+        a = lines[0]
+        rulings = [a[a.index('--ruling-for') + 1]]
         try:
             CFG.authorize([], out=prod)
             try:
-                CFG.apply_override_strings([ent])
-                raise AssertionError('a production-root run overrode the ruled size rule of an LST without its ruling')
+                CFG.apply_override_strings(['search_sublst.SIZE_RULE=production'])
+                raise AssertionError('a production-root run overrode the ruled size rule without its ruling')
             except ConfigRefusal as e:
                 assert 'carries a ruling' in str(e), e
-            assert CFG.search_sublst.SIZE_RULE_BY_LST['13h'] == 'envelope'
-            try:
-                CFG.apply_override_strings(['search_sublst.SIZE_RULE=production'])
-                raise AssertionError('the retired tier-wide key was accepted')
-            except (ConfigRefusal, KeyError, AttributeError) as e:
-                assert 'SIZE_RULE' in str(e), e
+            assert CFG.search_sublst.SIZE_RULE == 'envelope'
             CFG.authorize(rulings, out=prod)
-            CFG.apply_override_strings([ent])
-            assert CFG.search_sublst.SIZE_RULE_BY_LST['13h'] == 'production'
-            assert CFG.search_sublst.SIZE_RULE_BY_LST['14h'] == 'envelope', 'one entry changed'
+            CFG.apply_override_strings(['search_sublst.SIZE_RULE=production'])
+            assert CFG.search_sublst.SIZE_RULE == 'production'
             ro = CFG.ruled_overrides()
-            assert [o['authority'] for o in ro] == [f'ruling:{RULING}'] and ro[0]['key'].startswith(
-                'search_sublst.SIZE_RULE_BY_LST'), ro
-            run = record.Run('search', ['exopipe3', 'search', '--tier', 'sublst', '--set', ent], tmp, CFG, dry_run=True)
-            h = run.header()
-            assert h['ruled_overrides'] == ro and [o[0] for o in h['config_overrides']] == [ent.split('=')[0]] and \
+            assert ro == [{'key': 'search_sublst.SIZE_RULE', 'ruled_by': list(CFG.ruled('search_sublst.SIZE_RULE')),
+                           'authority': f'ruling:{RULING}'}], ro
+            with allowance(key='search:sublst:epoch'):
+                run = record.Run('search', ['exopipe3'] + a, tmp, CFG, dry_run=True)
+                h = run.header()
+            assert h['ruled_overrides'] == ro and h['allow_key'] == 'search:sublst:epoch', h
+            assert [o[0] for o in h['config_overrides']] == ['search_sublst.SIZE_RULE'] and \
                 h['config_overrides'][0][4] == f'ruling:{RULING}', h['config_overrides']
+            assert 'allow_key' not in record.Run('search', ['exopipe3'], tmp, CFG, dry_run=True).header()
             try:
-                CFG.authorize(['search_sublst.SIZE_RULE_BY_LST=R-NO-SUCH-ROW-20261214'], out=prod)
+                CFG.authorize(['search_sublst.SIZE_RULE=R-NO-SUCH-ROW-20261214'], out=prod)
                 raise AssertionError('an unknown ledger ID was accepted')
             except ConfigRefusal as e:
                 assert 'no row' in str(e), e
@@ -1318,8 +1308,7 @@ def test_the_ten_minute_size_rule_of_the_chain():
         shutil.rmtree(tmp, ignore_errors=True)
     if os.path.exists(real):                                   # the cluster: the real ledger holds the row
         from exopipe.phase3.core import ledger
-        for rid in CFG.ruled('search_sublst.SIZE_RULE_BY_LST'):
-            assert ledger.has_id(rid, real), f'{rid} is not a row of {real}'
+        assert ledger.has_id(RULING, real), f'{RULING} is not a row of {real}'
 
 
 TESTS = [test_the_key_names_exactly_the_chain_steps,

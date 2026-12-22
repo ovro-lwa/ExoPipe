@@ -698,7 +698,7 @@ def test_g30():
               (sublst_build, 'omission_table', lambda p, u: f'{d}/table.csv'),
               (grouping_stage, 'mode', lambda: types.SimpleNamespace(design_b=False)),
               (deep_omission, 'tenmin_rule_check', lambda l: None),
-              (deep_omission, 'tenmin_size_gate', lambda lst: ('1.7', {}, 'production'))]
+              (deep_omission, 'tenmin_size_gate', lambda: ('1.7', {}, 'production'))]
     with patch(*common, (scripts, 'run', merge(False))):
         u = sublst_build.build_stage(Run('serve', ['test'], f'{d}/rec', CFG, config_sections=None), plan)
     check('no switch during the merge (a log written into a legacy LST run): no G31 refusal (the next gate refuses this '

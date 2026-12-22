@@ -534,7 +534,7 @@ def test_the_cumulative_build_writes_its_record():
                  (sublst_build, 'omission_table', lambda p, u: os.path.join(d, 'table.csv')),
                  (grouping_stage, 'mode', lambda: types.SimpleNamespace(design_b=False)),
                  (deep_omission, 'tenmin_rule_check', lambda l: None),
-                 (deep_omission, 'tenmin_size_gate', lambda lst: ('1.7', {}, 'production')),
+                 (deep_omission, 'tenmin_size_gate', lambda lst=None: ('1.7', {}, 'production')),
                  (sublst_build, 'master_identity', lambda plan, B, u: None),
                  (sublst_build, 'stokes_link_stage', lambda B, u: {}),
                  (sublst_build, 'figures', lambda *a, **k: (0, 0, 0, [])), (scripts, 'run', fake_run)]
