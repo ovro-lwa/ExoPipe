@@ -846,12 +846,13 @@ def comparison_deviations():
 
 
 def engine_env(cell_root_parent, attempt, flow_root, label, archive_root, tmpdir, pred_roots=None, archive_record=None,
-               archive_write=None):
+               archive_write=None, stokes='IV'):
     """The engine child's environment (spec 7.3), built from config. core.legacy.run clears every inherited P3_* first; COMPARISON
     keys at their production values set nothing (their variables stay unset, as in the fleet). ``pred_roots``: where the
     engine finds the frame each archive copy supersedes (P3_ARCHIVE_PREDECESSOR_ROOTS; archive_predecessor_roots);
     ``archive_record``: where it records each archive frame with the frame it superseded, as used (P3_ARCHIVE_RECORD);
-    ``archive_write``: the run's archive_write(ctx) (None: search_inputs.ARCHIVE_WRITE) - False sets P3_ARCHIVE_WRITE=0."""
+    ``archive_write``: the run's archive_write(ctx) (None: search_inputs.ARCHIVE_WRITE) - False sets P3_ARCHIVE_WRITE=0;
+    ``stokes``: the child's, which names the size rule's product (size_rule.product)."""
     from exopipe.phase3.core import legacy
     from exopipe.phase3.core.record import Refusal
     c = _cfg()
@@ -889,7 +890,7 @@ def engine_env(cell_root_parent, attempt, flow_root, label, archive_root, tmpdir
         from exopipe.phase3.core.record import Refusal
         raise Refusal(str(e))
     env[_RR.AUDIT_ENV] = c.search_tables.SOLAR_AUDIT                               # B-02: the daytime gate's solar audit (G2 pin)
-    env.update(size_rule_env())                                                    # the size / axis rule, checked (R-GREGG-20261022-...)
+    env.update(size_rule_env(stokes))                                              # the size / axis rule, checked (R-GREGG-20261022-...)
     env[_RR.ELEV_EPOCH_ENV] = c.catalog_conform.DEEP_ELEV_EPOCH                    # B-02 step 3b: the floor's time, as the check's
     if env[_RR.ELEV_EPOCH_ENV] not in _RR.ELEV_EPOCHS:                             # refused here, not after the child's residuals
         raise Refusal(f'catalog_conform.DEEP_ELEV_EPOCH {env[_RR.ELEV_EPOCH_ENV]!r} is not one of {_RR.ELEV_EPOCHS} - REFUSING')
@@ -1216,29 +1217,29 @@ def size_rule_frames():
     return {'MASTER_GEN': c.search_inputs.MASTER_GEN, 'REFINE_X2': bool(c.search_detect.REFINE_X2)}
 
 
-def size_rule_env():
+def size_rule_env(stokes='IV'):
     """The engine child's environment for the size / axis rule (R-GREGG-20261022-ALL-APPROVED-SIZE-GATE-READMISSION-SUBAGENTS):
-    search_detect.SIZE_RULE with, under 'envelope', its product checked (pinned md5, every Stokes and band class), the floors
+    search_detect.SIZE_RULE with, under 'envelope', the product of ``stokes`` checked (pinned md5, every band class), the floors
     (SIZE_FLOOR_BEAMS, AXIS_REMOVE: the rule's 1.5 / 1.5) and the imaging configuration the product was calibrated on
     (SIZE_ENVELOPE_FRAMES) - a Refusal otherwise (the preflight's gate and engine_env call it)."""
     from exopipe.phase3.core.record import Refusal
     from exopipe.phase3.lib.search import size_rule as SZ
     try:
-        return SZ.step_env_for('deep', size_rule_frames())
+        return SZ.step_env_for('deep', size_rule_frames(), stokes=stokes)
     except RuntimeError as e:
         raise Refusal(str(e))
 
 
-def base_size_refusal(base_attempt, label, cadence='deep', lst=None):
+def base_size_refusal(base_attempt, label, cadence='deep', lst=None, stokes='IV'):
     """The size / axis rule (R-GREGG-20261022-ALL-APPROVED-SIZE-GATE-READMISSION-SUBAGENTS): one attempt, one rule - None when an
-    append under the configured rule may extend ``base_attempt``, else the refusal's words (an attempt without the engine's
-    record, transients/Run_<label>/size_rule.json, was searched under 'production'; an unreadable record refuses). 10min: the
-    configured rule is the LST's, search_sublst.SIZE_RULE_BY_LST[lst] (size_rule.lst_rule) - an append at an LST of the
+    append of ``stokes`` under the configured rule may extend ``base_attempt``, else the refusal's words (an attempt without the
+    engine's record, transients/Run_<label>/size_rule.json, was searched under 'production'; an unreadable record refuses).
+    10min: the configured rule is the LST's, search_sublst.SIZE_RULE_BY_LST[lst] (size_rule.lst_rule) - an append at an LST of the
     envelope rule to an attempt searched under production's (or the reverse) refuses."""
     from exopipe.phase3.lib.search import size_rule as SZ
     try:
         have = SZ.read_run_record(os.path.join(base_attempt, 'transients', f'Run_{label}'))
-        want = SZ.configured_record(cadence, lst)
+        want = SZ.configured_record(cadence, lst, stokes)
     except RuntimeError as e:
         return str(e)
     if SZ.same_rule(have, want):
@@ -1273,8 +1274,8 @@ def pinned_inputs(stokes):
         pin('v110 PA null profile', sf.PA_NULL, sf.PA_NULL_MD5, bool(sf.PA_NULL_REQUIRED))
     if c.search_detect.SIZE_RULE == 'envelope':                                   # the size / axis rule's calibration product
         from exopipe.phase3.lib.search import size_rule as SZ
-        pin('size envelope (the size / axis rule)', SZ.resolve(c.search_detect.SIZE_ENVELOPE), c.search_detect.SIZE_ENVELOPE_MD5,
-            True)
+        env_path, env_md5 = SZ.product('deep', stokes)
+        pin('size envelope (the size / axis rule)', SZ.resolve(env_path), env_md5, True)
     return out
 
 
@@ -1509,7 +1510,7 @@ def preflight(item, ctx, u=None, fix=False, resume_probe=False):
             if why:
                 raise Refusal(f'{item.cell} {item.stokes}: {why}')
             f['adopt_overlay'] = ov
-            why = base_size_refusal(b, ctx['label'])                             # the size / axis rule of the base attempt
+            why = base_size_refusal(b, ctx['label'], stokes=item.stokes)         # the size / axis rule of the base attempt
             f['gates'].append(('size rule of the base attempt', why is None, why or f'{c.search_detect.SIZE_RULE}, as the base'))
             if why:
                 raise Refusal(f'{item.cell} {item.stokes}: {why}')
@@ -1533,9 +1534,10 @@ def preflight(item, ctx, u=None, fix=False, resume_probe=False):
         if not ok:
             f['notes'].append(f'{name} {path} {detail}: the engine proceeds as production does (recorded)')
     if c.search_detect.SIZE_RULE == 'envelope':                                   # the size / axis rule: its floors and the imaging
-        size_rule_env()                                                            # configuration of its product (a Refusal here,
+        from exopipe.phase3.lib.search import size_rule as SZ
+        size_rule_env(item.stokes)                                                 # configuration of its product (a Refusal here,
         f['gates'].append(('size rule: product, floors, imaging configuration', True,   # before the flows)
-                           f'{c.search_detect.SIZE_ENVELOPE} {size_rule_frames()}'))
+                           f'{SZ.product("deep", item.stokes)[0]} {size_rule_frames()}'))
     if not os.path.exists(c.search_detect.C50_TABLE):
         f['notes'].append(f'C50 table {c.search_detect.C50_TABLE} not on this node: c50_mjy written blank (B-44, as production)')
     # disk (a node condition, not a cell's fault: error, retried by the runner)
@@ -1611,7 +1613,7 @@ def input_paths(item, f):
         small.append(c.search_tables.SOLAR_AUDIT)
     if c.search_detect.SIZE_RULE == 'envelope':                                   # the size / axis rule's calibration product
         from exopipe.phase3.lib.search import size_rule as SZ
-        small.append(SZ.resolve(c.search_detect.SIZE_ENVELOPE))
+        small.append(SZ.resolve(SZ.product('deep', item.stokes)[0]))
     small += sorted(glob.glob(os.path.join(cf, f'PB_deep*_{item.scope}.fits')))
     small = [p for p in small if p and os.path.exists(p)]
     if f.get('base_attempt'):
@@ -1827,7 +1829,8 @@ def stage_detect(u, item, ctx, f):
         u.meta.update(launch_epoch=run_launch(ctx)[0], quarantine_round=run_launch(ctx)[1])
     f['archive_record'] = os.path.join(attempt, ARCHIVE_RECORD) if aw else None
     env = engine_env(os.path.dirname(f['base']), attempt, ctx['flow_root'], label, ctx['archive_root'], etmp,
-                     pred_roots=f['archive_pred_roots'], archive_record=f['archive_record'], archive_write=aw)
+                     pred_roots=f['archive_pred_roots'], archive_record=f['archive_record'],
+                     stokes=item.stokes, archive_write=aw)
     if ctx.get('rebase') and env.get('P3_ARCHIVE_WRITE') != '0':      # --rebase-adopted never writes the archive
         raise Refusal(f'{item.cell} {item.stokes}: a rebase step\'s engine environment has P3_ARCHIVE_WRITE '
                       f'{env.get("P3_ARCHIVE_WRITE")!r}, not \'0\' - REFUSING (the archive is never written by a rebase)')
