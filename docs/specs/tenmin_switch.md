@@ -195,9 +195,17 @@ It requires the same files and links on both sides. Every file must be equal byt
 | merge_provenance.csv | attempt_dir, merged_utc | path; time |
 | refusals_provenance.csv | source_attempts | path |
 | fit_positions_record.csv | frame, cutout | paths |
-| pertie/pertie_frame_fits.csv | image; repeated rows | path (a scratch directory with a random suffix). Production's script keeps the fits of every earlier run in the directory, so a stage that ran twice holds the same fits twice: the distinct rows are compared |
+| pertie/pertie_frame_fits.csv | image; repeated rows | path (a scratch directory with a random suffix); see below |
 | fit_positions_summary.json | catalogue, out, seconds | paths; time |
 | links iresid, vresid, sigstack, v110_products, parent_catalogs | the directory part of the target | path |
+
+**The number of rows of pertie_frame_fits.csv differs when a stage ran twice on one side.** Production's `sublst_pertie.py`
+adds each run's fits to the file and names a fit by its image's path, reference RA and reference Dec. The path holds the
+run's own scratch directory with a random suffix, so the same fit made again counts as a new one. On 19h, tie-pulsars writes
+3,970 rows and tie 27,500; two correct builds held 31,470 rows and 35,440 rows, the second with tie-pulsars run twice, and
+both hold the same 28,116 distinct rows. The test therefore compares the distinct rows, in every column, with the image by
+its file name. It also fails when one build holds two rows of the same image name, reference RA and reference Dec with
+different values in any other column.
 
 Paths are compared by their last name. Not compared: catalogs.log, leakveto.err, pertie/pertie.log, `_records/`, `_side/`.
 Use the staged builds' worker settings, because the row order of the pertie/ tables may depend on the number of shards (not

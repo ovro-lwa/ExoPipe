@@ -430,8 +430,9 @@ STAGED_COLS = {'merge_provenance.csv': {'attempt_dir': 'path', 'merged_utc': 'ti
                'pertie/pertie_frame_fits.csv': {'image': 'path'}}
 # Written cumulatively: production's window-tie script keeps the rows of every earlier run in the directory, keyed by the
 # image's path in that run's own scratch directory (sublst_pertie.py), so a stage run twice holds the same fits twice.
-# Compared as the SET of its rows, under the rules above:
-STAGED_SETS = ('pertie/pertie_frame_fits.csv',)
+# Compared as the SET of its rows, under the rules above. {file: the columns that name a fit}: rows of one file with the same
+# names must hold the same values in every other column (coordinator, 2026-12-22), else the comparison fails:
+STAGED_SETS = {'pertie/pertie_frame_fits.csv': ('image', 'ref_ra', 'ref_dec')}
 STAGED_KEYS = {'fit_positions_summary.json': {'catalogue': 'path', 'out': 'path', 'seconds': 'time'}}
 STAGED_LOGS = ('catalogs.log', 'leakveto.err', 'pertie/pertie.log')   # texts with a time or a path on most lines
 STAGED_DIRS = ('_records', '_side')                                   # unit records, and a non-production build's side files
@@ -469,6 +470,15 @@ def _staged_same(rel, a, b):
         if rel in STAGED_SETS and ha == hb:
             sa, sb = ({tuple(by_rule(STAGED_COLS[rel].get(c), v) if c in STAGED_COLS[rel] else v for c, v in zip(ha, x))
                        + tuple(x[len(ha):]) for x in rows} for rows in (ra, rb))
+            if not set(STAGED_SETS[rel]) <= set(ha):
+                return f'no column(s) {sorted(set(STAGED_SETS[rel]) - set(ha))}'
+            key = [ha.index(c) for c in STAGED_SETS[rel]]
+            for side, rows in (('staged', sa), ('rebuilt', sb)):
+                seen = {}
+                for x in sorted(rows):
+                    k = tuple(x[i] for i in key)
+                    if seen.setdefault(k, x) != x:
+                        return f'the {side} build holds two fits of {k} with different values: {seen[k]} and {x}'
             only = sorted(sa - sb)[:1] + sorted(sb - sa)[:1]
             return (f'{len(sa - sb)} of {len(sa)} distinct rows only in the staged build, {len(sb - sa)} of {len(sb)} only in '
                     f'the rebuilt one, e.g. {only[0]}') if only else None
@@ -496,7 +506,8 @@ def staged_rebuild_equal(path, **ctx):
     """A rebuilt 10-minute catalog directory against the staged build of the same LST (ctx staged=<its directory>), both at
     the end of the stage veto: the same files and links under both, every file byte for byte the same except the columns
     and keys STAGED_COLS / STAGED_KEYS names (paths by their last name, times not compared) and the files of STAGED_SETS (their
-    distinct rows), every link's target the same last name. Not compared: STAGED_LOGS and STAGED_DIRS. A file under one directory only fails."""
+    distinct rows, and no two rows of one fit with different values), every link's target the same last name. Not compared:
+    STAGED_LOGS and STAGED_DIRS. A file under one directory only fails."""
     staged = ctx.get('staged')
     if not staged or not os.path.isfile(os.path.join(staged, 'master_catalog.csv')):
         return False, 0, f'no staged build to compare with (staged={staged!r} holds no master_catalog.csv)'

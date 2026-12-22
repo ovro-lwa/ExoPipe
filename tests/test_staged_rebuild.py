@@ -36,7 +36,8 @@ def build(root, utc, seconds, scratch):
                                             f'{root}/candidates/{CAND}/{CAND}_resid.fits,357.5\n')
     write(root, 'fit_positions_summary.json', json.dumps(dict(catalogue=root, out=f'{root}/master_catalog.csv', rows=1,
                                                               seconds=seconds)))
-    write(root, 'pertie/pertie_frame_fits.csv', f'image,status\n{scratch}/pertie_frames_{seconds}/19h_a.fits,ok\n')
+    write(root, 'pertie/pertie_frame_fits.csv', f'image,ref_ra,ref_dec,status,dx_arcmin\n'
+          f'{scratch}/pertie_frames_{seconds}/19h_a.fits,278.8,-4.4,ok,0.51\n')
     write(root, 'pertie/pertie.log', f'{utc} start {root}\n')
     write(root, 'catalogs.log', f'{utc} CATALOG {root}\n')
     write(root, 'leakveto.err', f'{utc}\n')
@@ -84,14 +85,21 @@ FAIL = [
     ('one of two paths in a field', lambda r: edit(r, 'refusals_provenance.csv', 'I_y', 'I_w'), 'column source_attempts'),
     ('a frame name of the window tie', lambda r: edit(r, FITS, '19h_a.fits', '19h_b.fits'),
      '1 of 1 distinct rows only in the staged build, 1 of 1 only in the rebuilt one'),
-    ('a fit of the window tie', lambda r: edit(r, FITS, ',ok', ',failed'), "e.g. ('19h_a.fits', 'ok')"),
-    ('a window-tie fit more', lambda r: fits(r, lambda x: x + ['/s3/19h_c.fits,ok']),
+    ('a fit status of the window tie', lambda r: edit(r, FITS, ',ok', ',failed'),
+     "e.g. ('19h_a.fits', '278.8', '-4.4', 'ok', '0.51')"),
+    ('a fit value of the window tie', lambda r: edit(r, FITS, '0.51', '0.52'), '1 of 1 distinct rows only in the staged build'),
+    ('a reference position of the window tie', lambda r: edit(r, FITS, '278.8', '278.9'),
+     '1 of 1 distinct rows only in the staged'),
+    ('a repeated window-tie fit with another value',
+     lambda r: fits(r, lambda x: x + [x[1].replace('/s2/', '/s3/').replace('0.51', '0.52')]),
+     "the rebuilt build holds two fits of ('19h_a.fits', '278.8', '-4.4') with different values"),
+    ('a window-tie fit more', lambda r: fits(r, lambda x: x + ['/s3/19h_c.fits,278.8,-4.4,ok,0.51']),
      '0 of 1 distinct rows only in the staged build, 1 of 2 only in the rebuilt one'),
     ('a window-tie fit less', lambda r: fits(r, lambda x: x[:1]),
      '1 of 1 distinct rows only in the staged build, 0 of 0 only in the rebuilt one'),
-    ('a field more in a window-tie fit', lambda r: edit(r, FITS, ',ok', ',ok,1'), '1 of 1 distinct rows only'),
-    ('another column name in the window-tie fits', lambda r: edit(r, FITS, 'image,status', 'image,state'),
-     f'{FITS}: 1 rows of 2 columns against 1 rows of 2'),
+    ('a field more in a window-tie fit', lambda r: edit(r, FITS, '0.51', '0.51,1'), '1 of 1 distinct rows only'),
+    ('another column name in the window-tie fits', lambda r: edit(r, FITS, 'status', 'state'),
+     f'{FITS}: 1 rows of 5 columns against 1 rows of 5'),
     ('a row more', lambda r: edit(r, 'merge_provenance.csv', '19h_18MHz,I,', '19h_23MHz,I,a/b,c\n19h_18MHz,I,'),
      '1 rows of 4 columns against 2 rows'),
     ('a field more in a row', lambda r: edit(r, 'fit_positions_record.csv', '357.5', '357.5,1'), 'row 1: 4 fields against 5'),
@@ -126,6 +134,25 @@ def main():
     fits(b, lambda x: x + [x[1].replace('/s2/', '/s3/')])
     ok, seen, why = TS.staged_rebuild_equal(b, staged=a)
     assert ok and seen == 11, (seen, why)
+    n += 1
+    # another reference of the same frame is another fit, and one build's own contradiction fails also when both hold it
+    more = lambda x: x + ['/s3/19h_a.fits,279.1,-4.4,ok,0.60']
+    two = lambda x: x + [x[1].replace('0.51', '0.52')]
+    for change, good, text in ((more, True, '0 differ'), (two, False, 'the staged build holds two fits of')):
+        p, q = f'{top}/both{n}a/catalog_B', f'{top}/both{n}b/catalog_B'
+        for d, s in ((p, 's1'), (q, 's2')):
+            build(d, '20261222T070248Z', 254.4, f'{top}/{s}')
+            fits(d, change)
+        ok, _seen, why = TS.staged_rebuild_equal(q, staged=p)
+        assert ok == good and text in why, (ok, why)
+        n += 1
+    # a fit log without the columns that name a fit cannot be judged
+    p, q = f'{top}/nokey_a/catalog_B', f'{top}/nokey_b/catalog_B'
+    for d in (p, q):
+        build(d, '20261222T070248Z', 254.4, f'{top}/s1')
+        edit(d, FITS, 'ref_ra', 'ra')
+    ok, _seen, why = TS.staged_rebuild_equal(q, staged=p)
+    assert not ok and "no column(s) ['ref_ra']" in why, (ok, why)
     n += 1
     for what, change, text in FAIL:
         b = f'{top}/{n}/catalog_B'
