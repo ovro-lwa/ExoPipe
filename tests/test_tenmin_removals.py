@@ -2022,12 +2022,14 @@ def test_the_eight_of_19h():
                                                                        if e[4][0] == S and (e[4].split('_')[3] == 'Red') == (t == 'wb')])
     for f, rows in removed.items():
         write_csv(f'{N}/source_catalogs_I_{"wb" if f.startswith("Red") else "sb"}/{f}', ['cand_id', 'snr', 'sstack', 'thr'], rows)
+    os.mkdir(f'{d}/Run_P3S5')               # the committed entries name the deep run too
     names = {e[4]: e[3] for e in EIGHT}
     st, new = SR.read_state(U, layout=TR.LAYOUT), TR.translate(SR.read_state(N, layout=TR.LAYOUT), names)
     why = {e[1]: (e[2], 'the record of 19h') for e in EIGHT}
 
     def rule(entries):
-        ok = SR.approvals(entries, 'SLSTB')
+        with patch((SR, 'deep_root', lambda: d)):
+            ok = SR.approvals(entries, 'SLSTB')
         res = SR.assess(st, new, ok, layout=TR.LAYOUT)
         return ok, res, TR.one_left_by_rule(res, ok, TR.causes(entries), {}, why, st, new, N, {o: n for n, o in names.items()})
     ok, res, (by, got) = rule(SR.entries())
@@ -2066,14 +2068,17 @@ def test_why_left():
     out_night = 'V1_13h_2025-04-03T05_23MHz_0004'
     with open(f'{S}/master_catalog.csv', 'a', newline='') as f:
         csv.DictWriter(f, MC_COLS, lineterminator='\n').writerow(mc_row(out_night, 122.0, 20.0))
-    entries = (('SLSTB', W(7), ENV_R), ('SLSTB', W(9), ENV_R), ('SLSTB', W(8), R0), ('P3S5', W(3), ENV_R))
-    asked = [W(3), W(7), W(8), W(9), one, shown, out_night, 'V1_gone']
+    entries = (('SLSTB', W(7), ENV_R), ('SLSTB', W(9), ENV_R), ('SLSTB', W(8), R0), ('P3S5', W(3), ENV_R),
+               ('SLSTB', W(4), 'R-NO-CAUSE'))
+    os.mkdir(f'{d}/Run_P3S5')
+    asked = [W(3), W(4), W(7), W(8), W(9), one, shown, out_night, 'V1_gone']
 
     def tier(name, **k):
         assert name == 'sublst', name
         return E.for_tier(name, fresh=True, path=f'{d}/data_decisions.csv')
     with patch((EG, 'fresh_exclusions', tier), (SR, 'entries', lambda cc=None: entries),
-               (TR, 'reason_checked', lambda cc=None: {ENV_R: 'envelope', R0: 'row_line'})):
+               (TR, 'reason_checked', lambda cc=None: {ENV_R: 'envelope', R0: 'row_line', 'R-NO-CAUSE': None}),
+               (SR, 'deep_root', lambda: d)):
         got = TR.why_left(S, N, 'V', asked, evidence=evidence(d), radius=RAD)
         again = TR.why_left(S, N, 'V', [W(7)], evidence=evidence(d), radius=RAD)
     assert sorted(got) == sorted(asked) and again == {W(7): got[W(7)]}, (got, again)
@@ -2082,6 +2087,7 @@ def test_why_left():
                        'the local noise ratio 1.2)', got
     assert got[shown].startswith(f'in the new catalog as {shown}, left off the pages: no record of a test for singles'), got
     assert got[W(3)].startswith('removed, elevation - ') and got[W(3)].endswith('(no approval)'), got      # the deep's entry
+    assert got[W(4)].startswith('removed, deep_omission - ') and got[W(4)].endswith('(approved: R-NO-CAUSE)'), got
     assert got[W(7)].startswith('removed, envelope - ') and got[W(7)].endswith(f'(approved: {ENV_R})'), got
     assert got[W(8)].startswith('removed, row_line - ') and got[W(8)].endswith(f'(approved: {R0})'), got
     assert got[W(9)].startswith('removed, measurement - ') and got[W(9)].endswith('(no approval)'), got    # another cause's

@@ -383,6 +383,12 @@ def test_the_switch_asks_first():
     w = World(V=[V1]).seed()
     w.marks['judgements_V'] = 2
     assert w.asked('V', [lost]) == ''
+    # a version without the journal's directory gets none by the question
+    w = World(V=[V1]).seed()
+    w.write('V', [own])
+    maps, bare = journals.sublst_carry_maps(w.run, w.B), tempfile.mkdtemp(dir=os.path.dirname(w.B))
+    assert journals.sublst_carry_between(w.run, bare, w.marks, maps=maps, check=True)['judgements_V'] == {}
+    assert os.listdir(bare) == []
 
 
 def test_labels_between_the_carry_and_the_switch():

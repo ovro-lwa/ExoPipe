@@ -698,7 +698,7 @@ def why_left(served_run, run, S, cands, evidence=None, radius=None):
     """{cand_id: text}: why no page of the version ``run`` shows the served detections ``cands`` of Stokes ``S`` - for a label
     whose detections all left (serve.journals). Its night is excluded now (core.exclusions, read afresh); or the version's
     catalog holds it (match) under the cand_id named, and the builder's test left it off the pages (SinglesTests); or its
-    removal reason (removal_reasons), with the ruling of the approval that names it for that cause."""
+    removal reason (removal_reasons), with the ruling of the approval that names it, for that cause if its ruling has one."""
     from exopipe.phase3.core.exclusions import night_of
     from exopipe.phase3.lib.serve.exclusion_gate import fresh_exclusions
     rows, ev, px, rad = catalog_rows(served_run), evidence or Evidence(), match_pixels(), radii(radius)
@@ -716,7 +716,7 @@ def why_left(served_run, run, S, cands, evidence=None, radius=None):
         if c in now:
             out[c] = f'in the new catalog as {now[c]}, left off the pages: {tests.why(S, now[c])}'
         else:
-            ok = c in approved and c in want and _made_by(why[c], want[c])
+            ok = c in approved and (c not in want or _made_by(why[c], want[c]))       # as reason_failures
             out[c] = f'removed, {why[c][0]} - {why[c][1]} ({"approved: " + approved[c] if ok else "no approval"})'
     return out
 
