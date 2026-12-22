@@ -140,7 +140,7 @@ def audit_commit(path, **ctx):
         msgs.append(f'it names {len(d["nights"])} night(s), {len(want)} were judged again')
     for x in d['nights']:
         old = [r['directory_before'] for r in _csv(d['manifest']['path']) if (r['lst'], r['night']) == (x['lst'], x['night'])][:1]
-        if not old or not os.path.islink(old[0]) or os.path.realpath(old[0]) != os.path.realpath(x['dir']):
+        if not old or os.path.realpath(old[0]) != os.path.realpath(x['dir']):
             msgs.append(f'{x["lst"]} {x["night"]}: {old[0] if old else "no path in the manifest"} is not a link to {x["dir"]}')
         if not os.path.lexists(x['superseded']):
             msgs.append(f'{x["superseded"]} is missing')

@@ -904,6 +904,13 @@ def test_a_running_item_of_an_audited_hour_is_refused():
             f.write('{')
         refused(w, *NIGHT, says='whether an item of the audited hours runs is unknown')
         os.remove(p)
+        p = record_('deep', f'{H1}_2025-01-12', 'running', 'catalog --tier deep')
+        job = os.path.join(CFG.runner.JOBS_ROOT, 'deep', 'job.json')
+        assert w.audit(*NIGHT, '--dry-run')[0] == 0
+        os.rename(job, job + '.away')                       # nothing says which tier the job is of
+        refused(w, *NIGHT, says=f'job deep, item {H1}_')
+        os.rename(job + '.away', job)
+        os.remove(p)
         assert w.audit(*NIGHT, '--until', 'compare')[0] == 0
         st0, p = w.state(), record_('tenmin', f'{H1}_2025-01-12', 'running')
         code, text = w.audit(*NIGHT)
@@ -987,8 +994,13 @@ def test_a_night_excluded_after_the_plan_is_not_judged():
 
 def test_what_is_excluded_after_the_rehearsal_is_not_served():
     """A night or a band excluded after the comparison - one that was judged again, one that was carried, one of an all-nights
-    pass - is refused by the commit, by name; nothing served changes. Without it the same command commits."""
+    pass - is refused by the commit, by name; nothing served changes. Without it the same command commits. One excluded after the
+    views is refused by the comparison already."""
     with World('out_commit') as w:
+        assert w.audit(*NIGHT, '--until', 'views')[0] == 0
+        with Patch((Policy, 'CELLS', ((H2, 'Red', D1),))):
+            code, text = w.audit(*NIGHT, '--until', 'compare')
+        assert code == 2 and f'{H2} {D1} Red (2)' in w.unit('audit.compare')['reason'], text
         assert w.audit(*NIGHT, '--until', 'compare')[0] == 0
         st0 = w.state()
         for k, v, says in (('WHOLE', ((H1, D2),), f'grouped: {H1}_{D2}'), ('WHOLE', ((H2, D1),), f'grouped: {H2}_{D1}'),
@@ -1163,6 +1175,8 @@ def test_a_commit_cut_off_inside_the_grouping_replacement():
         code, text = w.audit(*NIGHT, '--until', 'compare')
         now = w.state()
         assert code == 0 and not {p for p in {*st0, *now} if p.startswith(w.g) and st0.get(p) != now.get(p)}, text
+        u = w.unit('audit.restore')
+        assert u['status'] == 'done' and len(u['outputs']) == 2 and 'the served grouping is put back from' in json.dumps(u['notes']), u
         st0 = now                                            # with the night directory of the item that was refused
         while True:
             k += 1
@@ -1180,6 +1194,21 @@ def test_a_commit_cut_off_inside_the_grouping_replacement():
                 break
         assert k > 6 and not stuck, (k, stuck)
         assert len(w.judged) == 2 and ': pass:' in text and cid('low', H1, D1) not in w.det()
+    with World('cut2') as w:                                # two audits were rehearsed, one was cut off
+        assert w.audit(*NIGHT, '--until', 'compare')[0] == w.audit(*NIGHT, '--until', 'compare', name='other')[0] == 0
+        with grouping_renames(w, 4, Stop('cut off')):
+            assert w.audit(*NIGHT)[0] == 'cut off'
+        st0 = w.state()
+        code, text = w.audit(*NIGHT, name='other')
+        assert code == 2 and 'the audit a1 was cut off' in text and w.state() == st0, text
+        d = os.path.join(CFG.runner.JOBS_ROOT, 'tenmin')    # an item of the hour began since
+        jdump(os.path.join(d, 'job.json'), dict(chain='c', chain_steps=['catalog --tier sublst --incremental']))
+        p = os.path.join(d, 'items', f'{H1}_2025-01-12.json')
+        jdump(p, dict(status='running', host='n1', pid=7, started='2025-01-12T00:00:00Z'))
+        code, text = w.audit(*NIGHT)
+        assert code == 2 and f'item {H1}_2025-01-12: n1 pid 7' in text and w.state() == st0, text
+        os.remove(p)
+        assert w.audit(*NIGHT)[0] == 0
 
 
 def test_a_commit_that_fails_inside_the_grouping_replacement():
@@ -1220,6 +1249,10 @@ def test_the_copy_made_before_the_switch():
         with Patch((shutil, 'disk_usage', lambda p: types.SimpleNamespace(free=1000))):
             code, text = w.audit(*NIGHT)
         assert code == 2 and 'the copy of the served grouping made before it is replaced needs' in text and w.state() == st0, text
+        real = A.copy_entries
+        with Patch((A, 'copy_entries', lambda src, dst, names: real(src, dst, [n for n in names if n != 'grouping_V']))):
+            code, text = w.audit(*NIGHT)
+        assert code == 2 and 'is not the served grouping: grouping_V/' in text and w.state() == st0, text
         with grouping_renames(w, 4, Stop('cut off')):
             assert w.audit(*NIGHT)[0] == 'cut off'
         m = jload(os.path.join(w.g, GS.AUDIT_SWITCH))
@@ -1230,6 +1263,17 @@ def test_the_copy_made_before_the_switch():
         code, text = w.audit(*NIGHT)
         assert code == 2 and 'grouping_I/detections.csv is different' in text and os.path.exists(os.path.join(w.g, GS.AUDIT_SWITCH)), text
         with open(p, 'wb') as f:
+            f.write(b)
+        os.rename(m['copy'], m['copy'] + '.away')
+        code, text = w.audit(*NIGHT)
+        assert code == 2 and 'cannot be put back from' in text and 'is missing' in text, text
+        os.rename(m['copy'] + '.away', m['copy'])
+        b = open(m['list'], 'rb').read()
+        with open(m['list'], 'ab') as f:                    # the same rows, another file than the marker names
+            f.write(b'\r\n')
+        code, text = w.audit(*NIGHT)
+        assert code == 2 and f'{m["list"]} changed' in text and os.path.exists(os.path.join(w.g, GS.AUDIT_SWITCH)), text
+        with open(m['list'], 'wb') as f:
             f.write(b)
         assert w.audit(*NIGHT)[0] == 0 and not os.path.exists(os.path.join(w.g, GS.AUDIT_SWITCH))
 
@@ -1271,7 +1315,8 @@ def test_an_old_night_directory_that_is_gone():
 
 def test_the_commit_serves_the_compared_table_only():
     """The grouping run in the served directory gives another table than the one compared: refused by name, the served grouping
-    put back as it was, and nothing else of the served state touched; the same command refuses again."""
+    put back as it was, and nothing else of the served state touched; the same command refuses again. So does a commit that goes on
+    after it was cut off behind the switch and finds another table than the compared one although no night was appended."""
     with World('other_table') as w:
         real = A._Audit.compare
 
@@ -1287,6 +1332,20 @@ def test_the_commit_serves_the_compared_table_only():
             code, text = w.audit(*NIGHT)
         assert code == 2 and 'the served Stokes V would not be the one compared' in text and w.state() == st0, text
         assert not os.path.exists(os.path.join(w.g, GS.AUDIT_SWITCH)) and len(glob.glob(os.path.join(w.g, '.audit_broken_a1_*'))) == 2
+
+        def views(self, u, st, gdir, *a):
+            if gdir == w.g:
+                raise Stop('stopped before the views')
+            return made(self, u, st, gdir, *a)
+        made = A._Audit.make_views
+        with Patch((A._Audit, 'make_views', views)):
+            assert w.audit(*NIGHT)[0] == 'stopped before the views'
+        p, st0 = os.path.join(w.out(), A.INTENT), w.state()
+        st = jload(p)
+        jdump(p, dict(st, tables=dict(st['tables'], V=dict(st['tables']['V'], sha1='0' * 40))))
+        code, text = w.audit(*NIGHT)
+        assert code == 2 and 'the served Stokes V table is not the one compared, although no night' in text and w.state() == st0, text
+        jdump(p, st)
         assert w.audit(*NIGHT)[0] == 0
 
 
@@ -1427,12 +1486,39 @@ def test_the_completion_test_reads_every_served_part():
             if to:
                 os.remove(w.dir(H1, D1))
             os.symlink(new, w.dir(H1, D1))
-        altered('changes', 'no served list of changes', os.remove, changes)
+        os.rename(old, old + '.away')
+        failed('commit', 'an old directory is gone', f'its old directory {old}')
+        failed('manifest', 'the files of an old directory are gone', 'missing')
+        os.rename(old + '.away', old)
+        altered('changes', 'no served list of changes', os.remove, changes, says=f'{changes} is missing')
+        both = lambda p: wcsv(p, A.CHANGE_COLS, rcsv(p)[1:])                                                     # noqa: E731
+        altered('changes', 'the compared list of changes is altered too', both, changes, os.path.join(jload(com)['staged'], A.CHANGES),
+                says='is not the table compared')
         altered('changes', 'the served list of changes lacks a row', lambda p: wcsv(p, A.CHANGE_COLS, rcsv(p)[1:]), changes)
         altered('views', 'a view without its sources', os.remove, view + '_sources_survivors.csv')
         altered('views', 'a view without its members', os.remove, view + DB.MEMBERS)
         altered('views', 'a view with neither', os.remove, view + '_sources_survivors.csv', view + DB.MEMBERS)
         altered('views', 'no index of the views', os.remove, os.path.join(carrier, DB.INDEX), says='no views under the served tables')
+        altered('views', 'the commit names no view', lambda p: jdump(p, {**jload(p), 'view_digests': {}}), com, served,
+                says='the commit does not name the view of every hour compared')
+
+        def later(p):                                       # a later item has made the view of the hour again, without its members
+            if p in (com, served):
+                x = jload(p)
+                x['view_digests'][H1]['root'] = '/an/earlier/view'
+                return jdump(p, x)
+            os.remove(p)
+        for x in (DB.MEMBERS, '_sources_survivors.csv'):
+            altered('views', f'a later view without {x}', later, com, served, view + x, says=f'WRONG: {H1}: ')
+        stacks(w, H1, D1, 'Green', 'I', W + 1)
+        failed('commit', 'a window that no search of the night names', f'{H1}_{D1}: judged without Green I')
+        os.remove(os.path.join(w.root, 'stacks', H1, f'{H1}_{D1}', 'Green', 'I', f'sublst_x_w{W + 1:02d}.fits'))
+        runs = glob.glob(A.search_run(H1, '*', '[IV]', 'B', CFG, new))
+        for p in runs:
+            os.rename(p, p + '.away')
+        failed(el, 'the searches of the night are gone', f'{new} holds no search of the night')
+        for p in runs:
+            os.rename(p + '.away', p)
         altered(el, 'an empty merge table', lambda p: wcsv(p, COLS, []), merged, says='of the searches is not in the merged table')
         more = lambda p: wcsv(p, COLS, rcsv(p) + [dict(rcsv(p)[0], cand_id=f'I1_{H1}_{D1}T03_Red_0099')])         # noqa: E731
         altered('grouping', 'a kept detection the grouping lacks', more, os.path.join(new, 'master_catalog.csv'), says='kept in the night')
@@ -1445,9 +1531,10 @@ def test_the_completion_test_reads_every_served_part():
             return dict(g, nights=[[L, twin if D == new else D] for L, D in g['nights']])
         with Patch((A._Audit, 'read', read)):
             failed('grouping', 'the night is grouped from another directory', f'is grouped from {twin}')
-        for k, v in (('WHOLE', ((H2, D1),)), ('CELLS', ((H1, 'Red', D1),)), ('CELLS', ((H3, 'Red', D0),))):
+        for k, v, says in (('WHOLE', ((H2, D1),), f'{H2} {D1} (the whole night)'), ('CELLS', ((H1, 'Red', D1),), f'{H1} {D1} Red: '),
+                           ('CELLS', ((H3, 'Red', D0),), f'{H3} {D0} Red: ')):
             with Patch((Policy, k, v)):
-                failed('exclusions', f'{v} excluded since', 'WRONG, excluded now')
+                failed('exclusions', f'{v} excluded since', 'WRONG, excluded now: ' + says)
         failed(None, 'whole again')
         assert not wrong, '\n' + '\n'.join(map(repr, wrong))
 
