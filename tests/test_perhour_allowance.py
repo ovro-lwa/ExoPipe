@@ -1259,7 +1259,8 @@ TESTS = [test_the_key_names_exactly_the_chain_steps,
          test_the_deep_rebase_key,
          test_the_install_lock_and_the_merge_log_under_ops,
          test_an_injected_run_refuses, test_parity_is_unchanged_and_children_follow_the_parent,
-         test_the_ten_minute_size_rule_of_the_chain, test_the_tenmin_allnights_key, test_the_tenmin_omit_splice_key]
+         test_the_ten_minute_size_rule_of_the_chain, test_the_tenmin_allnights_key, test_the_tenmin_omit_splice_key,
+         test_the_sublst_pages_keys, test_the_tenmin_frozen_rebuild_key, test_the_tenmin_frozen_tablefilter_key]
 
 
 def main():
