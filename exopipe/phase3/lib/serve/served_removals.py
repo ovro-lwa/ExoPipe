@@ -60,9 +60,10 @@ deep_multi_view, queues.deep_multi_queue with write=False; the Stokes queue p3s3
 tier queues, every id of them), so the dry form counts what the seal will.
 
 THE RETIRED MULTIPLES PAGES (lib/serve/retired.py; the one multiples rule, Gregg 2026-10-27). A publish that is not a parity
-serve holds no fork set, multiples view or fork queue, so every source of those catalogs is lost by the comparison; assess
-judges those losses (retired.split), each source once although two of its catalogs hold it (the other source keys: 'also';
-an approval of any of them approves it). A source whose detections the main page of its Stokes shows in the same band stays,
+serve holds no fork set, multiples view or fork queue, so every source of those catalogs is lost by the comparison; until
+then both the retired page and the "multiples chain" sample of the main page show them. assess judges those losses
+(retired.split), each source once although two of its catalogs hold it (the other source keys: 'also'; an approval of any of
+them approves it). A source whose detections the main page of its Stokes shows in the same band stays,
 and each of its detections that the page no longer shows is refused as a row at 7 sigma or more, or without an S/N; one with
 every detection below 7 sigma leaves by the ruling; every other one is refused without an approval as any loss. The report
 names every renamed source and every lost detection. The seal also refuses a version that still holds a product of the fork
@@ -662,7 +663,7 @@ def report(result, approved, elsewhere=None):
     out = [f'{len(result["rows"])} served catalog rows and {len(result["sources"])} of {result["n_sources"]} served '
            f'sources, {len(result["queues"])} of {result["n_queued"]} served queue entries not served by the new '
            f'version; NOT approved: {len(rows)} rows, {len(srcs)} sources, {len(qs)} queue entries'
-           + (f'; {off} of the rows are detections of the retired multiples pages, lost from no catalog file' if off else '')
+           + (f'; {off} of the rows are detections of the former multiples chain, lost from no catalog file' if off else '')
            + (f'; {len(stale)} STALE OR MISTYPED approvals' if stale else '')]
     by = {}
     for s in result['sources']:
@@ -693,7 +694,7 @@ def report(result, approved, elsewhere=None):
         out.append(f'  served side: {", ".join(result["absent"])} absent from the served version - nothing of them '
                    f'served, not compared')
     out += [f'  note: approval {k} ({approved[k]}) names something served that '
-            + ('leaves with the retired multiples pages by the ruling: unused' if k in ruled else
+            + ('leaves with the former multiples chain by the ruling: unused' if k in ruled else
                'the new version still serves: unused')
             for k in result.get('unused', [])]
     out += [f'  note: {n}' for n in result['notes']]

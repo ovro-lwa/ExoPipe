@@ -2172,7 +2172,8 @@ def _retired_source_lines(r, sid, page, path):
     """[HTML line] of retired_reply for the source ``sid`` of the retired page's record ``r``: per band, where the page ``page``
     (its links under ``path``) showed it when the record was made - in the multiples chain sample, outside it, or not. Each
     link carries the source's position: a page that does not hold the name lists its sources nearest to that position
-    (classify_transients.page_moved_source)."""
+    (classify_transients.page_moved_source). Every source of the retired page was on that page before (in its multiples chain
+    sample): one that is not there has left it."""
     esc, s = html.escape, r['sources'].get(sid)
     q = '?' + urllib.parse.urlencode({'ra': s['pos'][0], 'dec': s['pos'][1], 'was': r.get('was') or ''}) if s and s['pos'] else ''
 
@@ -2187,7 +2188,7 @@ def _retired_source_lines(r, sid, page, path):
                  for k, what in (('chain', 'in the "multiples chain" sample'), ('page', 'outside the "multiples chain" sample'))
                  if on[k]]
         out.append(f'{esc(sid)}, {esc(band)}: on {day} its detections were ' + (f'on page {esc(page)}, {"; ".join(where)}.' if where
-                   else f'not on page {esc(page)}.'))
+                   else f'no longer on page {esc(page)}.'))
     if q and not all(on['chain'] or on['page'] for on in s['bands'].values()):
         out.append(link(sid, f'The sources of page {page} nearest to the position of {sid}'))
     return out

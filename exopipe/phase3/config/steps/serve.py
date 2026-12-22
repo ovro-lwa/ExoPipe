@@ -196,8 +196,9 @@ class serve(_Section):
     # sources of the main catalog only). Their PAGES entries stay for a parity serve, for --restart / --stop, for their ports
     # and for the way back (deep.restore_stage)
     DEEP_RETIRED_PAGES = {'V-multi': 'V', 'I-multi': 'I'}
-    # what leaves with a retired page leaves without an approval of its own only below this |S/N| (sigma): a source not on the
-    # main page when every detection of it is below, and a detection that a source which stays there no longer holds. A
+    # what leaves with a retired page (and with the fork's chain on the main page, the same sources) leaves without an approval
+    # of its own only below this |S/N| (sigma): a source not on the new main page when every detection of it is below, and a
+    # detection that a source which stays there no longer holds. A
     # source or a detection at or above it, or without an S/N, refuses at the served-removals gate until an approval names it
     # (retired.split). Gregg, the same row: "Which ever approach is taken (e.g. dropping <7-sigma is fine), let's be consistent"
     DEEP_RETIRED_SNR_FLOOR = 7.0

@@ -499,7 +499,11 @@ def test_gate():
               ('VF_2', -7.0, 'V_multi/23MHz:J0003+0004', ['J0003+0003'], True),
               ('VF_3', -6.9, 'V_multi/23MHz:J0003+0004', ['J0003+0003'], False),
               ('VF_4', None, 'V_multi/23MHz:J0003+0004', ['J0003+0003'], True)]
-          and {x['how'] for x in got['lost']} == {'only the retired page showed it'}, got['lost'])
+          and {x['how'] for x in got['lost']} == {'only the former multiples chain showed it'}, got['lost'])
+    check('... and the rows of the served main pages, both samples: V 1 in both, 2 in the main chain only, 1 in the multiples chain '
+          'only (its detection is on the page under another identity), all stay; I 1 in both and 1 main stay, 2 multiples leave',
+          got['rows'] == {'V': {'both': [1, 0], 'main': [2, 0], 'multiples': [1, 0]},
+                          'I': {'both': [1, 0], 'main': [1, 0], 'multiples': [0, 2]}}, got['rows'])
     multi = 'views/source_catalogs_V_multi'
     check('... what is left to approve: those detections as rows, the source with a detection at 7.0 sigma, its queue entry, and '
           'the queue entry whose source is served nowhere', res['rows'] == {c: [multi] for c in ('VF_1', 'VF_2', 'VF_4')}
@@ -512,27 +516,30 @@ def test_gate():
           for l in text) for x in ('  source I_multi/Green:J0060+0060 ', '  queue queue_p3s3_I_multi.txt: source '
                                    'I_multi/Green:J0060+0060 ', '  queue queue_p3s3_I_multi.txt: source I_multi/Green:J0070+0070 ',
                                    f'  row VF_1 ({multi}) ', f'  row VF_2 ({multi}) ', f'  row VF_4 ({multi}) ')), why)
-    want = ('  retired page, renamed: V_multi/23MHz:J0003+0004 is on page p8766 as J0003+0003',
-            '  retired page, lost detection: VF_2 (-7.00 sigma, 23MHz) of V_multi/23MHz:J0003+0004, on the page as J0003+0003: '
-            'only the retired page showed it; refused unless approved',
-            '  retired page, lost detection: VF_3 (-6.90 sigma, 23MHz) of V_multi/23MHz:J0003+0004, on the page as J0003+0003: '
-            'only the retired page showed it; below 7 sigma, leaves by the ruling',
-            '  retired page, lost detection: VF_4 (no S/N, 23MHz) of V_multi/23MHz:J0003+0004, on the page as J0003+0003: '
-            'only the retired page showed it; refused unless approved',
-            '  retired page, lost detection: IF_1 (+5.50 sigma, Green) of I_multi/Green:J0050+0050: only the retired page showed '
-            'it; below 7 sigma, leaves by the ruling',
-            '  retired page, below 7 sigma: I_multi/Green:J0050+0050 leaves (2 detections, highest |S/N| 6.90)')
+    want = ('  former multiples chain, renamed: V_multi/23MHz:J0003+0004 is on page p8766 as J0003+0003',
+            '  former multiples chain, lost detection: VF_2 (-7.00 sigma, 23MHz) of V_multi/23MHz:J0003+0004, on the page as J0003+0003: '
+            'only the former multiples chain showed it; refused unless approved',
+            '  former multiples chain, lost detection: VF_3 (-6.90 sigma, 23MHz) of V_multi/23MHz:J0003+0004, on the page as J0003+0003: '
+            'only the former multiples chain showed it; below 7 sigma, leaves by the ruling',
+            '  former multiples chain, lost detection: VF_4 (no S/N, 23MHz) of V_multi/23MHz:J0003+0004, on the page as J0003+0003: '
+            'only the former multiples chain showed it; refused unless approved',
+            '  former multiples chain, lost detection: IF_1 (+5.50 sigma, Green) of I_multi/Green:J0050+0050: only the former '
+            'multiples chain showed it; below 7 sigma, leaves by the ruling',
+            '  former multiples chain, below 7 sigma: I_multi/Green:J0050+0050 leaves (2 detections, highest |S/N| 6.90)',
+            '  page p8768, its rows (one per identity over its bands, both samples of the served page): 4; 2 stay (one of their '
+            'detections is on the new page) and 2 leave; in both samples: 1 stay, 0 leave, main chain only: 1 stay, 0 leave, '
+            'multiples chain only: 0 stay, 2 leave')
     check('... the report names the renamed source, every lost detection and every source that leaves', all(x in text for x in want)
-          and sum(l.startswith('  retired page, renamed:') for l in text) == 1
-          and sum(l.startswith('  retired page, lost detection:') for l in text) == 7
-          and any(l.startswith('  source I_multi/Green:J0060+0060 ') and 'the retired page showed IF_3 +5.50 sigma, IF_4 +7.00 '
+          and sum(l.startswith('  former multiples chain, renamed:') for l in text) == 1
+          and sum(l.startswith('  former multiples chain, lost detection:') for l in text) == 7
+          and any(l.startswith('  source I_multi/Green:J0060+0060 ') and 'the former multiples chain showed IF_3 +5.50 sigma, IF_4 +7.00 '
                   'sigma (2 detections, highest |S/N| 7.00)' in l for l in text), [x for x in want if x not in text] or why)
     check('... and counts them: 5 sources, 3 stay, 1 renamed, 1 below, 1 other; 5 detections of 2 sources that stay',
           any('5 sources, each counted once' in l and '3 stay on the main pages (2 of them in the multiples chain sample, 1 '
               'outside it; 1 under another name); 1 leave with every detection below 7 sigma' in l and '; 1 leave with one at 7 '
               'sigma or more' in l and l.endswith('; 3 entries of the former multiples queues covered with them') for l in text)
           and any('of the 3 sources that stay, 2 lose 5 detections: 3 refused unless approved' in l and 'and 2 below 7 sigma' in l
-                  for l in text) and '3 of the rows are detections of the retired multiples pages, lost from no catalog file' in why,
+                  for l in text) and '3 of the rows are detections of the former multiples chain, lost from no catalog file' in why,
           text[:12])
     need = ['I_multi/Green:J0060+0060', 'I_multi/Green:J0070+0070', 'VF_1', 'VF_2', 'VF_4']
     appr = lambda *keys: [('P3SX', k, 'R-TEST') for k in keys]
@@ -546,7 +553,7 @@ def test_gate():
     ok, lines = gate(W, appr('VF_3', 'I_multi/Green:J0050+0050', *need))
     check('an approval of a detection or source that leaves by the ruling is unused, not stale', not ok.startswith('REFUSED') and [
         l for l in lines if 'by the ruling: unused' in l] == [
-            f'  note: approval {k} (R-TEST) names something served that leaves with the retired multiples pages by the ruling: '
+            f'  note: approval {k} (R-TEST) names something served that leaves with the former multiples chain by the ruling: '
             f'unused' for k in ('I_multi/Green:J0050+0050', 'VF_3')], ok)
     why, _ = gate(W, appr('VF_99', *need))
     check('an approval of a detection that nothing served holds is stale: refused', why.startswith('REFUSED')
@@ -569,7 +576,7 @@ def test_gate():
           'S/N, as every served row), removed before, or only on the retired page', how['VF_1'] == (
               'the new catalog holds it, in no source on the page', True) and how['VF_3'] == ('its row left the catalog', True)
           and how['VF_2'] == ('removed from the served catalog before', True) and how['VF_4'] == (
-              'only the retired page showed it', True) and r['rows']['VF_3'] == list(R) and r['rows']['VF_1'] == [multi], (how, r['rows']))
+              'only the former multiples chain showed it', True) and r['rows']['VF_3'] == list(R) and r['rows']['VF_1'] == [multi], (how, r['rows']))
 
     def twice(a, b):
         for cat, m in (('V_fsb', {'VF_8': 8.0}), ('V_multi', {'VF_8': 8.0, 'VF_9': 5.0})):
@@ -580,11 +587,34 @@ def test_gate():
     left = lambda k: [x['key'] for x in SR.unapproved(r, {k: 'R'})[1] if x['source_id'] == 'J0080+0080']
     check('a source of two catalogs that leaves is one loss, approved under either key, its detections named with it and no rows '
           'of their own', len(s) == 1 and s[0]['key'] == 'V_multi/23MHz:J0080+0080' and s[0]['also'] == ['V_fsb/23MHz:J0080+0080']
-          and s[0]['members'] == ['VF_8', 'VF_9'] and s[0]['why'] == 'the retired page showed VF_8 +8.00 sigma, VF_9 +5.00 sigma '
+          and s[0]['members'] == ['VF_8', 'VF_9'] and s[0]['why'] == 'the former multiples chain showed VF_8 +8.00 sigma, VF_9 +5.00 sigma '
           '(2 detections, highest |S/N| 8.00); the new catalog holds VF_9, in no source on the page'
           and left('V_multi/23MHz:J0080+0080') == left('V_fsb/23MHz:J0080+0080') == [] and left('V_fwb/23MHz:J0080+0080')
           and 'VF_8' not in r['rows'] and SR.approval_use({'V_fsb/23MHz:J0080+0080': 'R'}, dict(served, sources=dict(
               served['sources'], **{})), r)[1] == [], (s, r['rows']))
+
+    def two_values(a, b):
+        for sid, x, y in (('J0081+0081', 6.5, 7.5), ('J0082+0082', -7.5, 6.5), ('J0083+0083', 7.5, None), ('J0084+0084', 6.5, 6.9)):
+            for cat, v in (('V_multi', x), ('V_fsb', y)):
+                m = {'VF_' + sid[1:5]: v}
+                a['sources'][(cat, '23MHz', sid)] = {'identity': '', 'members': frozenset(m), 'review_dirs': [''], 'snr': m}
+    r = world(two_values)
+    check('a detection with another S/N in each catalog is judged by the larger |S/N|', [
+        x['source_id'] for x in r['sources'] if x['source_id'].startswith('J008')] == ['J0081+0081', 'J0082+0082', 'J0083+0083']
+          and 'V_multi/23MHz:J0084+0084' in [x['key'] for x in r['retired']['below']], r['sources'])
+
+    def rows(a, b):
+        a['queues']['queue_p3s3_V.txt'].pop(('J0002+0002', '23MHz'))        # in the catalog, not on the served page
+        for cat, band, sid, m in (('V', 'Red', 'J0090+0090', 'VD_90'), ('V_multi', '27MHz', 'J0091+0091', 'VD_91'),
+                                  ('V_multi', '32MHz', 'J0092+0092', 'VD_92')):
+            a['sources'][(cat, band, sid)] = {'identity': 'J0090+0090', 'members': frozenset([m]), 'review_dirs': [''], 'snr': {m: 9.0}}
+            a['queues'][f'queue_p3s3_{cat}.txt'][(sid, band)] = ['x']
+        b['sources'][('V', '32MHz', 'J0093+0093')] = {'identity': 'J0093+0093', 'members': frozenset(['VD_92']), 'review_dirs': ['']}
+        b['queues']['queue_p3s3_V.txt'][('J0093+0093', '32MHz')] = ['x']
+    r = world(rows)
+    check('a page row is one identity over its bands and both samples: it stays by a detection of any of them; a source that the '
+          'served queue does not name is no row', r['retired']['rows']['V'] == {'both': [2, 0], 'main': [1, 0],
+                                                                              'multiples': [1, 0]}, r['retired']['rows'])
 
     def held(a, b):
         b['sources'][('V_fwb', 'Red', 'J0001+0001')] = copy.deepcopy(a['sources'][('V_fwb', 'Red', 'J0001+0001')])
@@ -763,6 +793,15 @@ def test_registry():
               (r['successor'], r['entry']['title'], r['successor_entry']['title']) for _, r in sorted(got.items())]
           == [('p8766', 'V multiples', 'V'), ('p8768', 'I multiples', 'I')] and got['p8772']['sources'] == PLACED
           and got['p8772']['since'] and got['p8772']['as_of'] == '2026-12-24', got)
+    for r in got.values():
+        r['since'] = '2026-12-20'                       # retired some days ago; an older entry of the page pinned since
+    write(f'{d}/{TP.RETIRED_FILE}', json.dumps({'pages': got}, indent=1, sort_keys=True))
+    pin = json.load(open(f'{d}/pinned_pages.json'))
+    write(f'{d}/pinned_pages.json', json.dumps(dict(pin, pages=pin['pages'] + [rev(8772, 'V multiples pinned')])))
+    register.write(register.prepare(new, d, retire=GONE))
+    again = json.load(open(f'{d}/{TP.RETIRED_FILE}'))['pages']
+    check('a later publish keeps the former entries and the date of the retirement, whatever was pinned since; the pinned entry '
+          'leaves', again == got and 'p8772' not in ids_of(d)['pinned_pages.json'], again)
     t = open(f'{d}/{TP.RETIRED_FILE}').read()
     register.write(register.prepare(new, d, retire=[dict(GONE[0], sources={}, text='other words', as_of=None), GONE[1]]))
     check('a later publish that cannot say where the sources are keeps the record (its sources, words, date and entries)', open(
@@ -816,9 +855,13 @@ def test_registry():
             ('p8772', 'p8766', [8772, 8793], 'Run_P3SX', PLACED), ('p8773', 'p8768', [8773, 8794], 'Run_P3SX', {})]
           and r[0]['as_of'] and r[1]['as_of'] is None, r)
     check('... words that say how many sources are in the chain sample, outside it, and not on the page',
-          r[0]['text'].endswith(f'On {r[0]["as_of"]}, of the 5 sources of the retired page (one per name and band), 2 were in that '
-                                f'sample, 1 were on page p8766 outside it, and 2 were not on the page.')
-          and 'sample.' in r[1]['text'] and ' On ' not in r[1]['text'], [x['text'] for x in r])
+          r[0]['text'].endswith(f'On {r[0]["as_of"]}, of the 5 sources of the retired page (one per name and band), 2 were still '
+                                f'in that sample, 1 were on page p8766 outside it, and 2 were no longer on page p8766.')
+          and r[1]['text'].endswith('multiples rule.') and ' On ' not in r[1]['text'], [x['text'] for x in r])
+    P = {k: CFG.serve.PAGES[('deep', k)] for k in ('V', 'I', 'V-multi', 'I-multi')}
+    check('... that the main page showed the same sources: its former multiples chain is the retired page\'s queue and catalog', all(
+        P[k]['mchain_queue'] == P[f'{k}-multi']['queue'] and P[k]['mchain_catalog'] == P[f'{k}-multi']['catalog'] for k in 'VI')
+          and all('Its sources were also the "multiples chain" sample of page p' in x['text'] for x in r), P)
 
 
 class Cut(Exception):
@@ -948,7 +991,7 @@ def test_server():
     q = '?ra=10.5&amp;dec=-0.25&amp;was=Run_P3SX'
     check('... a source in the chain sample: said so, linked with its position', s == 410 and '<p>J0001+0001, Red: on 2026-12-24 '
           'its detections were on page p8766, in the "multiples chain" sample as ' + link('J0001+0001', q) + 'J0001+0001</a>.</p>'
-          in b and 'not on page' not in b and 'nearest' not in b, (s, b))
+          in b and 'no longer on page' not in b and 'nearest' not in b, (s, b))
     s, b = get('/p/p8772/source/J0007+0007')
     q = '?ra=12.0&amp;dec=1.5&amp;was=Run_P3SX'
     check('... one on the page outside the chain sample', s == 410 and 'on page p8766, outside the "multiples chain" sample as '
@@ -958,11 +1001,14 @@ def test_server():
     check('... one under other names, and in a band where it is not on the page: each said, and the page\'s sources nearest to '
           'its position offered', s == 410 and 'J0003+0004, 23MHz: on 2026-12-24 its detections were on page p8766, in the '
           '"multiples chain" sample as ' + link('J0003+0003', q) + 'J0003+0003</a>; outside the "multiples chain" sample as '
-          + link('J0003+0005', q) in b and 'J0003+0004, 27MHz: on 2026-12-24 its detections were not on page p8766.' in b
+          + link('J0003+0005', q) in b and 'J0003+0004, 27MHz: on 2026-12-24 its detections were no longer on page p8766.' in b
           and link('J0003+0004', q) + 'The sources of page p8766 nearest to the position of J0003+0004</a>' in b, (s, b))
     s, b = get('/p/p8772/source/J0008+0008')
     check('... one that is not on the page and has no position: no link that claims it', s == 410
-          and 'its detections were not on page p8766.' in b and 'source/J0008' not in b, (s, b))
+          and 'its detections were no longer on page p8766.' in b and 'source/J0008' not in b, (s, b))
+    r = {'sources': {'<b>': {'pos': None, 'bands': {'<i>': {'chain': [], 'page': []}}}}, 'as_of': '<u>'}
+    check('... a recorded name, band and date are escaped too', TP._retired_source_lines(r, '<b>', 'p8766', '/p/p8766')
+          == ['&lt;b&gt;, &lt;i&gt;: on &lt;u&gt; its detections were no longer on page p8766.'])
     s, b = get('/p/p8772/source/%3Cscript%3E')
     check('... an unknown name: linked without a position, escaped, and said to be unknown', s == 410 and '<script>' not in b
           and 'href="/p/p8766/source/%3Cscript%3E"' in b and 'held no source of this name when it was retired' in b, b)

@@ -756,7 +756,8 @@ def describe(plan, stages, args):
               + ', '.join(f'p{pg.port} -> p{next(p.port for p in plan.all_pages if p.key == _S().DEEP_RETIRED_PAGES[pg.key])}'
                           for pg in plan.retired)
               + ' leave the registry and the hub at the registration; the main pages take their multiples chain from the one '
-                'rule; nothing of the fork is in the new version')
+                'rule; nothing of the fork is in the new version, so a source that only the former multiples chain shows leaves '
+                'the main pages too (named by the served-removals gate)')
         W = versions.work_path(plan.U) if versioned(plan) else U
         short = retired.unwritten_chains(W, [pg.stokes for pg in plan.pages if pg.kind == 'single'])
         if short and 'views' in stages:

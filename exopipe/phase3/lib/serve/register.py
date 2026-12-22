@@ -342,7 +342,7 @@ def _retire(retire, ids, records, reg, registered, pinned):
         rec = dict({k: v for k, v in r.items() if k != 'id'}, entry=served or old.get('entry') or was,
                    successor_entry=(entry(succ, reg) if served else None) or old.get('successor_entry')
                    or entry(succ, reg, registered),
-                   since=old['since'] if old.get('since') and not was else time.strftime('%Y-%m-%d', time.gmtime()))
+                   since=old['since'] if old.get('since') and not served else time.strftime('%Y-%m-%d', time.gmtime()))
         if old.get('sources') and not rec.get('sources'):
             rec.update({k: old.get(k) for k in ('sources', 'text', 'as_of')})
         pages[pid] = rec
