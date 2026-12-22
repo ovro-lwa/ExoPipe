@@ -594,6 +594,42 @@ def test_gate():
           and 'VF_8' not in r['rows'] and SR.approval_use({'V_fsb/23MHz:J0080+0080': 'R'}, dict(served, sources=dict(
               served['sources'], **{})), r)[1] == [], (s, r['rows']))
 
+    # ... with its queue entry; and what the comparison counts before the retired pages are judged
+    at = {}
+
+    def queued(a, b):
+        twice(a, b)
+        a['queues']['queue_p3s3_V_multi.txt'][('J0080+0080', '23MHz')] = ['x']
+        at.update(a=a)
+    r = world(queued)
+    both = ('V_multi/23MHz:J0080+0080', 'V_fsb/23MHz:J0080+0080')
+    mine = lambda lines: [l for l in lines if 'V_multi/23MHz:J0080+0080 ' in l and l.startswith(('  source ', '  queue '))]
+    for k in both:
+        ap = {k: 'R-TEST'}
+        lines = mine(SR.report(r, ap))
+        check(f'... the approval of {k} covers the source and its queue entry, both lines say so, and it is neither stale nor '
+              f'unused', not [x for x in sum(SR.unapproved(r, ap)[1:], []) if 'J0080+0080' in x['key']] and len(lines) == 2
+              and all('approved (R-TEST)' in l for l in lines) and SR.approval_use(ap, at['a'], r) == ([], []),
+              (lines, SR.approval_use(ap, at['a'], r)))
+        lines = mine(SR.report(r, {}, {k: {('P3SY', 'R-TEST')}}))
+        check(f'... and an approval of another run for {k} is named on both', len(lines) == 2 and all(
+            'NOT APPROVED - an approval keyed to Run_P3SY (R-TEST) matches this loss' in l for l in lines), lines)
+
+    def counted(a, b):
+        a['removed'].add('VF_2')                                # 7.0 sigma, of a source that stays: refused as a row
+        a['rows'][R[1]].add('VF_3')                             # -6.9 sigma, lost from a served file too
+    r = world(counted)
+    check('a detection that the retired page\'s check refuses is a lost row, not one removed before; one that a served file lost '
+          'stays a lost row at any S/N', r['rows'].get('VF_2') == [multi] and 'VF_2' not in r['removed_before']
+          and r['rows'].get('VF_3') == [R[1], multi], (r['rows'], r['removed_before']))
+    a = copy.deepcopy(served)
+    a['sources'] = {k: v for k, v in a['sources'].items() if k[0] not in retired.CATALOGS}
+    a['queues']['queue_p3s3_V_multi.txt'][('J0095+0095', '23MHz')] = ['x']
+    keys = {'V/23MHz:J0095+0095': 'R-TEST', 'V_multi/23MHz:J0095+0095': 'R-TEST'}
+    check('a served version without the fork: an entry of its multiples queue is approved by the key of the main catalog, and the '
+          'key of the former catalog names nothing', SR.approval_use(keys, a, SR.compare(a, new)) == (['V_multi/23MHz:J0095+0095'], []),
+          SR.approval_use(keys, a, SR.compare(a, new)))
+
     def two_values(a, b):
         for sid, x, y in (('J0081+0081', 6.5, 7.5), ('J0082+0082', -7.5, 6.5), ('J0083+0083', 7.5, None), ('J0084+0084', 6.5, 6.9)):
             for cat, v in (('V_multi', x), ('V_fsb', y)):
