@@ -332,7 +332,8 @@ def views(run, args, unit, stages):
             wcsv(os.path.join(d, f'{band}_sources_survivors.csv'), ['source_id', 'group_identity_id'], [[i, i[1:]] for i in ids])
             wcsv(os.path.join(d, band + DB.MEMBERS), ['source_id', 'cand_id'], [x for x in mem if x[0]])
         hours[L] = dict(kind='view', root=root, all_nights=runs[L], state_digest=digest, keys={})
-    jdump(os.path.join(out, DB.INDEX), dict(night=args.sublst_night, written=record.utcnow(), tables=tab, hours=hours))
+    record.atomic_write_json(os.path.join(out, DB.INDEX),    # whole or not at all, as the view stage writes it
+                             dict(night=args.sublst_night, written=record.utcnow(), tables=tab, hours=hours))
     return {s: types.SimpleNamespace(status='done', reason='') for s in stages.split(',')}
 
 
