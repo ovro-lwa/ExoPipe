@@ -1177,7 +1177,8 @@ def test_deep_e2e(excluded):
 def test_deep_per_hour_rerun():
     """The per-hour form run again with --resume (the driver always adds it, core/driver.py) after the hour changed: until
     2026-12-22 the frames unit was skipped with its outdated list, an attempt without the night's frame ended `done`, and
-    a rerun with fewer cells left the earlier run's shards beside its own (PR #267 review, findings 1, 2 and 6)."""
+    a rerun with fewer cells left the earlier run's shards beside its own (PR #267 review, findings 1, 2 and 6). Also a frame
+    the list engine drops without a word, and the beam maps' checksums reaching the content test."""
     from astropy.io import fits
     out = os.path.join(TMP, 'deep_epoch_rerun')
     att = {}
@@ -1219,6 +1220,10 @@ def test_deep_per_hour_rerun():
           and st[('10h_46MHz', 'I')] == 'MEASURED' and unit.get('status') == 'refused'
           and unit['reason'].startswith('F-MISSING: ') and 'Stokes V' in unit['reason'] and 'Stokes I ' not in unit['reason'],
           (rc, rec['frames']['meta'].get('without_night_frame'), st, unit, txt[-1500:]))
+    t7 = [t for n, r in rec.items() if n.startswith('measure.') for t in r['tests'] if 'T7' in t['name']]
+    check('per hour, the content test of every shard compares the beam maps with the checksums taken before the engine started',
+          len(t7) == len(tabs) == 2 and all(t['passed'] and 'sha1 = the one recorded before the engine started' in t['detail']
+                                            for t in t7), t7)
     rc, txt, rec, st2, _m, _t = run('--resume')
     check('per hour, --resume with nothing changed: the frame list and both shards skipped, the hour accounted for again',
           rc == 2 and txt.count(': skipped (') == 3 and 'not skipped' not in txt and st2 == st, (rc, txt[-2000:]))
@@ -1264,6 +1269,24 @@ def test_deep_per_hour_rerun():
         check('per hour, --resume with another selection (--stokes I): the frame list made again; the hour is Stokes I alone',
               'resume frames: not skipped (identity_selection changed)' in txt and {S for _c, S in st} == {S for _c, S in meas}
               == {'I'} and st[('10h_46MHz', 'I')] == 'MEASURED', (st, meas, txt[-2000:]))
+        # an engine that leaves one frame of the night out and says nothing
+        good, bad = FAKES['frames'], os.path.join(FAKE_DIR, 'frames_drops_one.py')
+        skip = "            rp = os.path.realpath(p)\n"
+        assert FAKE_FRAMES.count(skip) == 1
+        with open(bad, 'w') as fh:
+            fh.write(FAKE_FRAMES.replace(skip, "            if (cell, S) == ('10h_Green', 'V'):\n                continue\n" + skip))
+        shutil.rmtree(out)
+        FAKES['frames'] = bad
+        try:
+            rc, txt, rec, st, meas, _t = run()
+        finally:
+            FAKES['frames'] = good
+        t = [t for t in rec['frames']['tests'] if not t['passed']]
+        check('per hour, a frame of the night the list engine neither lists nor refuses: the frame list is refused, naming '
+              'it (no cell of its own: the chain item stops), and nothing is measured',
+              rc == 2 and rec['frames']['status'] == 'refused' and not rec['frames'].get('cell')
+              and [x['name'] for x in t] == ['frames.cells_listed_or_refused']
+              and '10h_Green_V_' + NEW_NIGHT in t[0]['detail'] and not meas, (rc, t, meas, txt[-2000:]))
     finally:
         for p in (par % 'Blue', par % 'Blue' + '.gen.json'):
             if os.path.exists(p):

@@ -838,7 +838,8 @@ def _t7(path, res, ctx):
 
 
 def _elevation(ra, dec, mjd):
-    """Elevation (deg) of RA/Dec (deg, arrays) at ``mjd`` (UTC) from the deep engine's site (photometry_measure.SITE)."""
+    """Elevation (deg) of RA/Dec (deg, arrays) at ``mjd`` (UTC) as the deep engine computes it for its floor
+    (deep_forced_phot.py:81-83: catalogue RA/Dec against the apparent sidereal time at photometry_measure.SITE, no precession)."""
     import numpy as np
     from astropy import units as u
     from astropy.time import Time

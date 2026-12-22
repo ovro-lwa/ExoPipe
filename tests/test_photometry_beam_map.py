@@ -226,6 +226,9 @@ def tables(t7):
     expect('Stokes swapped', swapped, False, 2 * n)
     for k in (0, 2 * n - 2):                                         # an I row of the first frame, a V row of the last
         expect('row %d one unit off in the 4th decimal' % k, own, False, 1, set_pb(k, lambda s: '%.4f' % (float(s) + 1e-4)))
+    # a map value 1e-7 under a rounding tie prints 0.8312: 0.8313 is 5.01e-5 off, which only a row at its printed position may be
+    expect('a tie rounded the other way', own, False, 1, set_pb(2 * n - 1, lambda s: '0.8313'),
+           prep=rewrite('V', edit=lambda d: d * 0 + np.float32(0.8312499)), said='pb 0.8313, map 0.8312')
     expect('one row printed with 1 decimal', own, False, 1, set_pb(3, lambda s: '%.1f' % float(s)))
     # by content: the table agrees with the file on disk in every row (n_bad 0 where only the identity is wrong)
     expect('Robust -0.75 map under the Robust 0 name', own, False, 0, prep=lambda m: shutil.copyfile(m['I'], m['V']),
@@ -256,7 +259,8 @@ check('synthetic cell: the two maps differ by 0.005 to 0.03 at every target', 0.
 # ---- 1., 2. the shipped test on right and wrong tables
 wrong = tables(lambda p, ctx: T.t7(p, **ctx))
 check('T7: the right table passes on every target row; the first frame\'s map fails exactly the Stokes V rows, swapped Stokes '
-      'fail every row, one row 0.0001 off or printed with 1 decimal fails; a table that agrees with the wrong file fails by the '
+      'fail every row, one row 0.0001 off, a tie rounded the other way or printed with 1 decimal fails; a table that agrees '
+      'with the wrong file fails by the '
       'file\'s robust weighting, LST, band or sha1; NaN, a target outside the map and a map gone fail; T6 passes all of them',
       not wrong, wrong)
 
@@ -317,6 +321,7 @@ MUTANTS = [
      'map of the first frame'),
     ('the Stokes swapped', 'by_map.setdefault((p,) + k[:2]',
      "by_map.setdefault((named[k[:3] + ('V' if k[3] == 'I' else 'I',)],) + k[:2]", 'Stokes swapped'),
+    ('the last digit free for every row', '(a[2] or not (len(r[7]', '(not (len(r[7]', 'a tie rounded the other way'),
     ('the tolerance widened to 0.05', "'%.4f' % v != r[7] and", 'abs(v - float(r[7])) > 0.05 and', 'map of the first frame'),
     ('a sample: the rows of the first frame only', 'for k in sorted(rows):', 'for k in sorted(rows)[:1]:', 'map of the first frame'),
     ('positions without a value skipped', 'if not np.isfinite(v)]', 'if False]', 'a target outside the map'),
