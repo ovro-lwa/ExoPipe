@@ -528,9 +528,16 @@ def test_content_tests():
     lst, sb, date = sorted(k for k in ex.rows if k[1].isdigit())[0]          # a real excluded (LST, subband, night)
     wcsv(f'{U}/mc_ok/master_catalog.csv', hdr, [['V1', lst, '2030-01-01T00', sb + 'MHz', 'V', '10min', '1', '1', '6']])
     wcsv(f'{U}/mc_bad/master_catalog.csv', hdr, [['V1', lst, date + 'T00', sb + 'MHz', 'V', '10min', '1', '1', '6']])
-    ok('merged_record sublst: passes without excluded epochs, fails on a row of an excluded (LST, band, night)',
-       TS.sublst_no_excluded_epoch(f'{U}/mc_ok/master_catalog.csv')[0]
-       and not TS.sublst_no_excluded_epoch(f'{U}/mc_bad/master_catalog.csv')[0], (lst, sb, date))
+    r_ok, r_bad = (TS.sublst_no_excluded_epoch(f'{U}/{d}/master_catalog.csv') for d in ('mc_ok', 'mc_bad'))
+    from exopipe.phase3.config import CFG
+    CFG.set('catalog_sublst.NIGHT_EXCLUDED_AFTER_SEARCH', 'refuse-the-attempt', 'test')
+    try:
+        r_ref = [TS.sublst_no_excluded_epoch(f'{U}/{d}/master_catalog.csv')[0] for d in ('mc_ok', 'mc_bad')]
+    finally:
+        CFG.reset()
+    ok("merged_record sublst: a row of an excluded (LST, band, night) is counted and passes (the conformance removes it); under "
+       "'refuse-the-attempt' it fails", r_ok[0] and '0 rows on a night excluded now' in r_ok[2] and r_bad[0]
+       and f'{lst} {sb}MHz {date}: 1' in r_bad[2] and r_ref == [True, False], (r_ok, r_bad, r_ref))
     rep = f'{U}/preflight.json'
     json.dump({'plan': ['a'], 'binding': [{'key': 'k', 'status': 'ok'}]}, open(rep, 'w'))
     ok('catalog_preflight passes', TS.preflight_report(rep)[0])
@@ -1181,10 +1188,16 @@ def test_e2e_sublst(site):
 
 
 # the merge stage with production's p3s3_merge.py stood in for by a script that writes the catalog and the per-image table the
-# test puts beside it (the merge itself is production's, run in place; what is tested here is what the stage does after it)
+# test puts beside it (the merge itself is production's, run in place; what is tested here is what the stage does after it);
+# its staleness gate, in production's words, calls every attempt stale and refuses (p3s3_stale_exclusions stood in for, too)
 STUB_MERGE = r'''
 import os, shutil, sys
 here = os.path.dirname(os.path.abspath(__file__))
+atts = [1]
+from p3s3_stale_exclusions import stale_attempts, refuse_and_unmark
+_stale = stale_attempts(atts)
+if _stale:
+    sys.exit('merge gate: REFUSED 1 stale attempt(s) (stand-in)')
 shutil.copy(os.path.join(here, 'p3s3_merge_master.csv'), os.path.join(sys.argv[1], 'master_catalog.csv'))
 shutil.copy(os.path.join(here, 'p3s3_merge_images.csv'), os.path.join(sys.argv[1], 'v_deep_images.csv'))
 with open(os.path.join(sys.argv[1], 'master_catalog_refused.csv'), 'w') as f:
@@ -1193,9 +1206,77 @@ print('merge: stand-in wrote master_catalog.csv, master_catalog_refused.csv (no 
 '''
 
 
+def merge_excluded_since(site, common, U, ops, sl):
+    """A night excluded after its 10-minute search (catalog_sublst.NIGHT_EXCLUDED_AFTER_SEARCH): the merge stage runs without
+    the merge's staleness gate, counts the merged rows on such nights by LST, band and night, passes, and lists the attempts
+    whose leave-one-out Masters hold one; 'refuse-the-attempt' runs the merge with its gate. The exclusion list is the real
+    one: an excluded (14h, subband, night) of it."""
+    from exopipe.phase3.core import exclusions
+    from exopipe.phase3.lib.catalog import tier_sublst as TS
+    ex = exclusions.for_tier('sublst')
+    night = next(d for (l, s, d) in sorted(ex.snapshot.rows) if (l, s) == ('14h', '18') and ex.is_excluded(l, s, d))
+    sbs = [b for b in ('Red', 'Green', 'Blue') if ex.is_excluded('14h', b, night)]
+    hdr = ['cand_id', 'lst', 'date', 'band', 'stokes', 'cadence', 'ra', 'dec', 'snr']
+    rows = [['V1', '14h', '2099-01-06T00', '18MHz', 'V', '10min', '210.0', '37.0', '6'],
+            ['X1', '14h', night + 'T00', '18MHz', 'V', '10min', '211.0', '37.0', '6'],
+            ['X2', '14h', night + 'T04', '18MHz', 'V', '10min', '212.0', '37.0', '6']]
+    rows += [[f'W{i}', '14h', night + 'T01', b, 'V', '10min', '213.0', '37.0', '6'] for i, b in enumerate(sbs)]
+    wcsv(f'{ops}/p3s3_merge_master.csv', hdr, rows)
+    for S, k, nights in (('V', 0, [(night, '0.5'), ('2099-01-06', '0.5')]), ('V', 1, [(night, '0.0'), ('2099-01-06', '1.0')]),
+                         ('I', 0, [('2099-01-06', '1.0')])):
+        d = f'{sl}/14h_masters/18MHz/{S}'
+        os.makedirs(d, exist_ok=True)
+        open(f'{d}/sublst_master_14h_18MHz_{S}_w{k}.fits', 'w').close()
+        wcsv(f'{d}/sublst_master_14h_18MHz_{S}_w{k}_weights.csv', ['night', 'weight'], [list(x) for x in nights])
+    try:
+        rc, out = cli(common + ['--stages', 'merge'], site)
+        rec = json.load(open(f'{U}/_records/catalog/14h_B.merge.json'))
+        m = rec['meta'].get('excluded_since') or {}
+        want = sorted([['14h', '18MHz', night, 2]] + [['14h', b, night, 1] for b in sbs])
+        ok('merge: rows on a night excluded since the search are counted by LST, band and night; the stage passes, no attempt '
+           'refused whole though the merge\'s own staleness gate would refuse it',
+           rc == 0 and rec['status'] == 'done' and m.get('policy') == 'drop-its-rows' and m.get('rows') == want
+           and len(rcsv(f'{U}/master_catalog.csv')) == len(rows)
+           and f'14h 18MHz {night}: 2' in out and all(f'14h {b} {night}: 1' in out for b in sbs)
+           and 'MERGE-10MIN done' in open(f'{U}/catalogs.log').read(),
+           (rc, rec.get('reason'), m, out[-900:]))
+        ok('merge: the attempts whose leave-one-out Masters hold the night with weight are listed as Masters to rebuild (window '
+           '0; the window of weight 0 and the other Stokes are not)',
+           m.get('masters_to_rebuild') == [{'cell': '14h_18MHz', 'stokes': 'V', 'masters': [
+               {'subband': '18MHz', 'windows': [0], 'nights': [night]}]}] and m.get('masters_not_read') == []
+           and m.get('attempts') == 2 and any(n.startswith('Masters to rebuild: 1 of 2 attempt(s)') for n in rec['notes'])
+           and f'Masters to rebuild: 14h_18MHz V: 18MHz window(s) 0 hold {night}' in out, (m, rec['notes']))
+        ok('merge: the runner is among the stage\'s recorded code', any(TS.merge_runner() in str(x) for x in
+           [json.dumps(rec)]), TS.merge_runner())
+        rc, out = cli(common + ['--stages', 'merge', '--dry-run'], site)
+        ok('merge: the plan names the runner and the choice', rc == 0 and 'merge_tenmin.py' in out
+           and 'nights excluded since their search: drop-its-rows' in out, out[-600:])
+        rc, out = cli(common + ['--stages', 'merge', '--set', 'catalog_sublst.NIGHT_EXCLUDED_AFTER_SEARCH=refuse-the-attempt'], site)
+        rec = json.load(open(f'{U}/_records/catalog/14h_B.merge.json'))
+        ok("merge: 'refuse-the-attempt' runs the merge with its own staleness gate (the stand-in's refuses: exit 2)", rc == 2
+           and 'S-G7 merge gate' in (rec.get('reason') or ''), (rc, rec.get('reason'), out[-300:]))
+        rc, out = cli(common + ['--stages', 'merge', '--set', 'catalog_sublst.NIGHT_EXCLUDED_AFTER_SEARCH=keep'], site)
+        ok('merge: any other value refuses', rc == 2 and 'NIGHT_EXCLUDED_AFTER_SEARCH' in out, (rc, out[-300:]))
+        open(f'{ops}/p3s3_merge.py', 'a').write('sys.exit(0)\n')        # it ends before the runner's done line
+        rc, out = cli(common + ['--stages', 'merge'], site)
+        rec = json.load(open(f'{U}/_records/catalog/14h_B.merge.json'))
+        ok('merge: no MERGE-10MIN done line refuses the stage though the merge exits 0', rc == 2
+           and 'MERGE-10MIN done' in (rec.get('reason') or ''), (rc, rec.get('reason')))
+        open(f'{ops}/p3s3_merge.py', 'w').write(STUB_MERGE.replace('_stale = stale_attempts(atts)', '_stale = stale_attempts( atts )'))
+        rc, out = cli(common + ['--stages', 'merge'], site)
+        rec = json.load(open(f'{U}/_records/catalog/14h_B.merge.json'))
+        ok('merge: a merge script whose staleness line reads otherwise refuses the stage', rc == 2
+           and 'S-G7 merge gate' in (rec.get('reason') or ''), (rc, rec.get('reason'), out[-300:]))
+    finally:
+        shutil.rmtree(f'{sl}/14h_masters')
+        open(f'{ops}/p3s3_merge.py', 'w').write(STUB_MERGE)
+
+
 def merge_qa_percentiles(site, common, U):
     ops = f'{T}/stub/exopipe_ops'
     open(f'{ops}/p3s3_merge.py', 'w').write(STUB_MERGE)
+    open(f'{ops}/p3s3_stale_exclusions.py', 'w').write('def stale_attempts(atts): return [(a, ["night"]) for a in atts]\n'
+                                                       'def refuse_and_unmark(stale, uni): pass\n')
     wcsv(f'{ops}/p3s3_merge_master.csv', ['cand_id', 'lst', 'date', 'band', 'stokes', 'cadence', 'ra', 'dec', 'snr'],
          [['V1', '14h', '2025-04-06T00', '18MHz', 'V', '10min', '210.0', '37.0', '6']])
     hdr = ['lst', 'scope', 'stokes', 'date', 'n_after_morph', 'n_after_mstruct', 'n_raw_floor']
@@ -1203,6 +1284,9 @@ def merge_qa_percentiles(site, common, U):
                                                ['14h', '18MHz', 'V', '2025-04-07T00', '9', '5', ''],
                                                ['14h', '41MHz', 'I', '2025-04-06T00', '12', '', '30'],
                                                ['14h', '41MHz', 'I', '2025-04-07T00', '', '', '31']])
+    merge_excluded_since(site, common, U, ops, f'{T}/sl')
+    wcsv(f'{ops}/p3s3_merge_master.csv', ['cand_id', 'lst', 'date', 'band', 'stokes', 'cadence', 'ra', 'dec', 'snr'],
+         [['V1', '14h', '2025-04-06T00', '18MHz', 'V', '10min', '210.0', '37.0', '6']])
     rc, out = cli(common + ['--stages', 'merge'], site)
     rec = json.load(open(f'{U}/_records/catalog/14h_B.merge.json'))
     qa = rcsv(f'{U}/qa_percentiles.csv') if os.path.exists(f'{U}/qa_percentiles.csv') else []
@@ -1230,7 +1314,7 @@ def merge_qa_percentiles(site, common, U):
     ok('merge: a per-image table with no recorded count refuses the stage and leaves no QA percentile table',
        rc == 2 and 'no searched image with a recorded count' in (rec.get('reason') or '')
        and not os.path.exists(f'{U}/qa_percentiles.csv'), (rc, rec.get('reason'), out[-400:]))
-    for n in ('p3s3_merge.py', 'p3s3_merge_master.csv', 'p3s3_merge_images.csv'):
+    for n in ('p3s3_merge.py', 'p3s3_stale_exclusions.py', 'p3s3_merge_master.csv', 'p3s3_merge_images.csv'):
         os.remove(f'{ops}/{n}')
     for n in ('v_deep_images.csv', 'master_catalog_refused.csv'):     # the stages below run on the fabricated merge as before
         os.remove(f'{U}/{n}')

@@ -97,6 +97,9 @@ def record_staleness(rec, ex):
         m = (re.match(r'^(\d\dh)_(\d+MHz|Red|Green|Blue|Full)(?:_|$)', unit)
              or re.match(r'^[a-z][a-z-]*_(\d\dh)_(\d+MHz|Red|Green|Blue|Full)$', unit))
         if m:
+            if any('/' in str(n) for n in adm):              # the 10-minute leave-one-out units record '<night>/<subband>'
+                from exopipe.phase3.core import exclusions   # (masters/tier_sublst._loo_unit), admitted by their tier's scope
+                ex, adm = exclusions.for_tier('sublst'), [str(n).split('/', 1)[0] for n in adm]
             bad = ex.excluded_constituents(m.group(1), m.group(2), adm)
             if bad:
                 why.append(f"admitted night(s) excluded now: {','.join(bad[:5])}")
