@@ -70,13 +70,18 @@ hour_views_index fail once a later grouping run replaced the table they stand on
 recorded skipped-valid; the gate records it (meta `resume`). Without --resume the gate REFUSES a night directory holding
 an earlier attempt's done night-pass units (a night pass run again over its own outputs reads the earlier attempt's
 later-stage files) and a night the grouping already holds from this directory (re-running its night pass would change rows the grouping holds; a grouped night is
-judged again only by the audit pass).
+judged again only by the audit pass, lib/catalog/audit_sublst.py). With --resume it refuses a directory whose recorded state
+(frozen_state.json) names a night of the same hour that the grouping no longer holds: the audit pass judged that night again
+since, and this one was judged beside the detections it had before.
+AN ITEM AND THE AUDIT PASS: an item holds the shared lock <grouping directory>/.lst_<LST>.lock from before its gate to its
+end (lst_lock); the audit pass takes it exclusively, so it never replaces the nights of an hour whose item is running.
 A night is never appended twice: the grouping run lists the night directory once (I-G4, _group).
 What the chain runs next for the tier: `pages --tier sublst --epochs {item}` (the pages of the night from this directory's
 index, lib/pages/tier_sublst.py) and `serve --tier sublst --epochs {item}` (the cumulative Run_SLSTB with its reuses and the
 one-table gate on the views' certificates, lib/serve/sublst_build.py).
 
-Not here: the first all-nights pass (the frozen state the gate asks for, FIRST_RUN) and the periodic audit pass. Ruling (1)
+Not here: the first all-nights pass (the frozen state the gate asks for, FIRST_RUN) and the periodic audit pass
+(lib/catalog/audit_sublst.py, which runs this item with until='group' on a grouping of its own). Ruling (1)
 in the delta builds (design ROW64 5.2, approved 2026-11-27): a detection the all-nights build's sigma-stack singleton gate
 removed stays removed when a new night makes its identity a repeat (wraps/builder_grouping.py FROZEN_PATCHES F12, record
 version 5); the 7-8 sigma gate and the 7-sigma floor are not held (open).
@@ -95,6 +100,7 @@ STAGE_GROUP = 'group'
 GATE_RECORD = 'frozen_state.json'        # in the night directory: the frozen state the night stood on
 GROUP_RECORD = 'night_grouping.json'     # in the night directory: the grouping run that took the night
 NIGHT_LOCK = '.night_items.lock'         # in the grouping directory: one item at a time groups, builds and views (night_lock)
+LST_LOCK = '.lst_{lst}.lock'             # in the grouping directory: the hour's items (shared) or the audit pass (lst_lock)
 BUILD_STAGES = 'build,buildv,view'
 # what writes the frozen state (named in every refusal of the gate)
 FIRST_RUN = ('The frozen state is written by the all-nights 10-minute pass under design B, in this order: (1) for every LST '
@@ -111,6 +117,7 @@ FIRST_RUN = ('The frozen state is written by the all-nights 10-minute pass under
 OWN_ARGS = (('stages', '--stages'), ('from_stage', '--from'), ('until_stage', '--until'), ('sublst_night', '--sublst-night'),
             ('sublst_frozen_from', '--sublst-frozen-from'), ('group_input', '--group-input'), ('group_omission', '--group-omission'),
             ('group_new_state', '--group-new-state'), ('group_mode', '--group-mode'), ('group_lst_dir', '--group-lst-dir'),
+            ('group_partition', '--group-partition'),
             ('group_night_dir', '--group-night-dir'))
 
 
@@ -330,6 +337,13 @@ def night_lock(gdir, wait_s, what):
     return _gs()._Lock(os.path.join(gdir, NIGHT_LOCK), f'per-hour 10-minute item {what}', wait_s=wait_s)
 
 
+def lst_lock(gdir, lst, wait_s, what, shared=True):
+    """The lock of one LST hour, <grouping directory>/LST_LOCK: an item holds it SHARED from before its gate to its end (items
+    of one hour never exclude each other here), the audit pass (lib/catalog/audit_sublst.py) EXCLUSIVELY while it looks at the
+    hour's nights and while it replaces them. Taken before the items' lock (night_lock), never after it."""
+    return _gs()._Lock(os.path.join(gdir, LST_LOCK.format(lst=lst)), f'{what}: the nights of {lst}', wait_s=wait_s, shared=shared)
+
+
 def grouping_write_refusal(gdir, cfg=None):
     """The item writes its grouping directory (the items' lock NIGHT_LOCK, the grouping run's tables, state and records,
     _keep_last_done) without a guard of its own below this point: refuse up front when that directory lies under a
@@ -461,8 +475,8 @@ def _keep_last_done(gdir, gu, saved):
         os.makedirs(d, exist_ok=True)
         moved = os.path.join(d, f'{os.path.basename(p)[:-5]}.{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}.json')
         os.replace(p, moved)
-    sp, data = saved
-    if not os.path.exists(sp):
+    sp, data = saved or (None, b'')           # None: the directory had no grouping record before this run
+    if sp and not os.path.exists(sp):
         tmp = f'{sp}.restore.{os.getpid()}'
         with open(tmp, 'wb') as f:
             f.write(data)
@@ -532,11 +546,50 @@ def _rate_night(u, st, out):
     return cur.ref(), t
 
 
-def _group(run, u, st, out, parent, om):
+def grouping_run(run, u, gdir, runs, nd, om, mode='incremental', partition=None, what='with the night'):
+    """One tier-wide 10-minute grouping run in ``gdir``, its own run record there: every hour's all-nights directory ``runs``
+    and the night directories ``nd`` [(LST, directory)] in their order, under the deep-omission table ``om`` (a ref), both
+    Stokes. ``mode``, ``partition``: --group-mode / --group-partition. A run that does not end done is moved out of the
+    records the gate reads (_keep_last_done) and refuses ``u``. Returns (its summary path, its unit record)."""
+    rec, GS = _rec(), _gs()
+    hours = sorted(runs)
+    gargs = argparse.Namespace(tier='sublst', stages=STAGE_GROUP, lsts=','.join(hours), run_label=None, group_input=None,
+                               group_new_state=False, group_mode=mode, group_stokes='I,V', group_omission=om['path'],
+                               group_lst_dir=[f'{H}={runs[H]}' for H in hours], group_night_dir=[f'{L}={D}' for L, D in nd],
+                               group_partition=partition)
+    argv = (['exopipe3 catalog', '--tier', 'sublst', '--stages', STAGE_GROUP, '--out', gdir, '--group-mode', mode,
+             '--group-omission', om['path'], '--lsts', gargs.lsts] + (['--group-partition', partition] if partition else [])
+            + [x for H in hours for x in ('--group-lst-dir', f'{H}={runs[H]}')]
+            + [x for L, D in nd for x in ('--group-night-dir', f'{L}={D}')])
+    u.note(f'grouping run: {" ".join(argv)} (from `{" ".join(run.argv)}`)')
+    try:
+        _fin, last_p, _r = GS._latest_group_record(gdir, 'I')       # the last done record (the gate stood on it)
+        with open(last_p, 'rb') as f:
+            saved = (last_p, f.read())
+    except GS.StageRefusal:                                         # the audit pass's own grouping: its first run
+        saved = None
+    grun = rec.Run('catalog', argv, gdir, run.cfg, dry_run=False, config_sections=run.config_sections)
+    grun.cores = getattr(run, 'cores', None)
+    try:
+        GS.run(gargs, grun)
+    finally:
+        summ = grun.write_summary()
+    gu = [x for x in grun.units if x.name.endswith('.' + STAGE_GROUP)]
+    if not gu or gu[-1].status != 'done':
+        moved = _keep_last_done(gdir, gu[-1] if gu else None, saved)
+        u.refuse(f'the {mode} 10-minute grouping run {what} ({summ}; its unit record moved to {moved}) ended '
+                 f'{gu[-1].status if gu else "without a unit"}: {(gu[-1].reason if gu else "")[:600]}. The grouping stands on '
+                 f'its last done run ({saved[0] if saved else "none"})')
+    return summ, gu[-1]
+
+
+def _group(run, u, st, out, parent, om, record_dir=None):
     """The tier-wide grouping, incremental, with this night's directory appended last, filtered by ``om`` (the omit unit's
     table: I-G9, it must decide the night); its own run record in the grouping directory. Records the run in out/GROUP_RECORD.
     Runs under night_lock, right after the omit unit: the inputs are read again here (another item may have appended its
-    night since the gate), the all-nights directories must be the gate's, and the latest runs must still name ``parent``."""
+    night since the gate), the all-nights directories must be the gate's, and the latest runs must still name ``parent``.
+    record_dir: where GROUP_RECORD goes when the night directory is not the run's own to write (the audit pass, a night whose
+    verdicts it carries: lib/catalog/audit_sublst.py)."""
     rec, GS = _rec(), _gs()
     lst, gdir = st['lst'], st['grouping_dir']
     now = {}
@@ -559,7 +612,6 @@ def _group(run, u, st, out, parent, om):
         u.refuse(why)
     if not any(L == lst and D == _real(out) for L, D in nd):
         nd.append((lst, _real(out)))
-    hours = sorted(runs)
     for S in ('I', 'V'):                  # the latest runs still name the omit unit's parent (records only)
         try:
             ref = GS.recorded_omission_ref(gdir, S)
@@ -574,29 +626,7 @@ def _group(run, u, st, out, parent, om):
         why = str(e)
     if why:
         u.refuse(f'I-G9 {why}')
-    gargs = argparse.Namespace(tier='sublst', stages=STAGE_GROUP, lsts=','.join(hours), run_label=None, group_input=None,
-                               group_new_state=False, group_mode='incremental', group_stokes='I,V', group_omission=om['path'],
-                               group_lst_dir=[f'{H}={runs[H]}' for H in hours], group_night_dir=[f'{L}={D}' for L, D in nd])
-    argv = (['exopipe3 catalog', '--tier', 'sublst', '--stages', STAGE_GROUP, '--out', gdir, '--group-mode', 'incremental',
-             '--group-omission', om['path'], '--lsts', gargs.lsts]
-            + [x for H in hours for x in ('--group-lst-dir', f'{H}={runs[H]}')]
-            + [x for L, D in nd for x in ('--group-night-dir', f'{L}={D}')])
-    u.note(f'grouping run: {" ".join(argv)} (from `{" ".join(run.argv)}`)')
-    _fin, last_p, _r = GS._latest_group_record(gdir, 'I')       # the last done record (the gate stood on it)
-    with open(last_p, 'rb') as f:
-        saved = (last_p, f.read())
-    grun = rec.Run('catalog', argv, gdir, run.cfg, dry_run=False, config_sections=run.config_sections)
-    grun.cores = getattr(run, 'cores', None)
-    try:
-        GS.run(gargs, grun)
-    finally:
-        summ = grun.write_summary()
-    gu = [x for x in grun.units if x.name.endswith('.' + STAGE_GROUP)]
-    if not gu or gu[-1].status != 'done':
-        moved = _keep_last_done(gdir, gu[-1] if gu else None, saved)
-        u.refuse(f'the incremental 10-minute grouping run with the night ({summ}; its unit record moved to {moved}) ended '
-                 f'{gu[-1].status if gu else "without a unit"}: {(gu[-1].reason if gu else "")[:600]}. The grouping stands on '
-                 f'its last done run ({last_p})')
+    summ, gu = grouping_run(run, u, gdir, runs, nd, om)
     tables = {}
     for S in ('I', 'V'):
         try:
@@ -616,13 +646,25 @@ def _group(run, u, st, out, parent, om):
         if ref != om:
             u.refuse(f'I-G8 the grouping run with the night recorded another deep-omission decision table ({ref["path"]} sha256 '
                      f'{ref["sha256"][:12]}) than the omit unit\'s ({om["path"]} sha256 {om["sha256"][:12]})')
-    doc = dict(version=1, lst=lst, night=st['night'], grouping_dir=gdir, run_summary=summ, unit=gu[-1].name, omission=om,
-               record=rec.record_path(gdir, 'catalog', gu[-1].name), mode='incremental', tables=tables,
-               hours=runs, nights=[list(x) for x in nd], counts=gu[-1].meta.get('summary'))
-    p = os.path.join(out, GROUP_RECORD)
+    doc = dict(version=1, lst=lst, night=st['night'], grouping_dir=gdir, run_summary=summ, unit=gu.name, omission=om,
+               record=rec.record_path(gdir, 'catalog', gu.name), mode='incremental', tables=tables,
+               hours=runs, nights=[list(x) for x in nd], counts=gu.meta.get('summary'))
+    p = os.path.join(record_dir or out, GROUP_RECORD)
     rec.atomic_write_json(p, doc)
     u.meta['grouping'] = doc
     u.add_output(p, 'night_grouping_record')
+
+
+def audited_since(out, lst, nights):
+    """The night directories of ``lst`` an earlier attempt of the item in ``out`` was judged beside (its GATE_RECORD: the F4
+    pool and the rates of its night pass) that are not among the grouping's ``nights`` [(LST, directory)] now."""
+    try:
+        with open(os.path.join(out, GATE_RECORD)) as f:
+            before = json.load(f).get('nights_before') or []
+    except (OSError, ValueError):
+        return []
+    now = {_real(D) for _L, D in nights}
+    return sorted(D for L, D in before if L == lst and _real(D) not in now)
 
 
 def item_units():
@@ -684,8 +726,10 @@ def _plan_lines(st, lst, night, out):
     yield f'builds and views: the night pass with --stages {BUILD_STAGES} (scope {", ".join(st["scope"])})'
 
 
-def run(args, run, epochs):
-    """The per-hour 10-minute item (module text). Returns an exit code or None (the units decide)."""
+def run(args, run, epochs, until=None):
+    """The per-hour 10-minute item (module text). Returns an exit code or None (the units decide). ``until`` STAGE_GROUP: end
+    after the grouping took the night, without the builds and views (the audit pass, lib/catalog/audit_sublst.py, which
+    makes them once for all its nights)."""
     cfg = _cfg()
     rec, TS, GS = _rec(), _ts(), _gs()
     from exopipe.phase3.core import cells
@@ -736,6 +780,18 @@ def run(args, run, epochs):
     if why:
         raise rec.Refusal(why)
     os.makedirs(out, exist_ok=True)
+    with contextlib.ExitStack() as held:             # the hour's lock, shared, to the item's end (the audit pass: exclusive)
+        try:
+            held.enter_context(lst_lock(gdir, lst, c.NIGHT_LOCK_WAIT_S, f'per-hour 10-minute item {lst}_{night}'))
+        except GS.StageRefusal as e:
+            raise rec.Refusal(f'the audit pass holds the nights of {lst}: {e}')
+        return _run_item(args, run, lst, night, arm, out, gdir, builds, view_hours, until)
+
+
+def _run_item(args, run, lst, night, arm, out, gdir, builds, view_hours, until):
+    """The units of the item (run holds the hour's lock)."""
+    cfg = _cfg()
+    rec, TS, GS, c, unit = _rec(), _ts(), _gs(), cfg.catalog_sublst, f'{lst}_{arm}'
     # 1. THE GATE: the frozen state must exist (refuses), and the night must not be in it already (no-input)
     with run.unit(f'{unit}.{STAGE_GATE}', tier='sublst', lst=lst, arm=arm, night=night, stage=STAGE_GATE) as u:
         try:                                      # read under the items' lock: never while another item's grouping runs
@@ -760,14 +816,19 @@ def run(args, run, epochs):
             u.refuse(f'the 10-minute grouping {gdir} already holds the night {night} of {lst} from this directory {out} '
                      f'(an earlier attempt of the item grouped it): run the item with --resume (the chain line does), which '
                      f'continues at its first unit that does not stand; a night pass run again over a grouped night would '
-                     f'change rows the grouping holds (a grouped night is judged again only by the audit pass, ruling 4 of '
-                     f'R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS, not built)')
+                     f'change rows the grouping holds (a grouped night is judged again only by the audit pass, `catalog --tier '
+                     f'sublst --audit`, rulings 1 and 4 of R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS)')
         done_before = [s for s in TS.NIGHT_DEFAULT
                        if (rec.load_record(out, run.step, f'{unit}.{s}') or {}).get('status') == 'done']
         if done_before and not run.resume:      # a night pass run again over its own outputs reads stale later-stage files
             u.refuse(f'the night directory {out} holds an earlier attempt of the item (night-pass unit(s) done: '
                      f'{", ".join(done_before)}): run the item with --resume (the chain line does), which continues at its '
                      f'first unit that does not stand, or give it an empty night directory')
+        gone = audited_since(out, lst, st['nights_before']) if done_before and not grouped else []
+        if gone:
+            u.refuse(f'the night directory {out} holds an attempt judged beside night(s) of {lst} the grouping no longer holds '
+                     f'({", ".join(gone[:4])}): the audit pass judged them again since. Give the item an empty night directory '
+                     f'(move this one aside)')
         start, why, stood = resume_point(run, unit, out, grouped) if run.resume else (TS.NIGHT_DEFAULT[0], 'no --resume', [])
         u.meta['resume'] = dict(start=start, why=why, standing=[s for s, _w in stood], grouped=grouped)
         p = os.path.join(out, GATE_RECORD)
@@ -818,5 +879,6 @@ def run(args, run, epochs):
                 _group(run, u, st, out, parent, om)
             if u.status != 'done':
                 return None
-        _night_pass(run, _night_args(args, lst, night, st['frozen_from'], gdir, ','.join(bstages)), unit, ','.join(bstages))
+        if until != STAGE_GROUP:
+            _night_pass(run, _night_args(args, lst, night, st['frozen_from'], gdir, ','.join(bstages)), unit, ','.join(bstages))
     return None

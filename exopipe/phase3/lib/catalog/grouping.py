@@ -1445,7 +1445,34 @@ def _carry(level, labels, prev_ids, cand_id, snr, state, run_label, allow_split)
     return out, events
 
 
-def group_catalog(det, tier, stokes, state=None, run_label='', mode=None, P=None, match_tolerance=None, reserved_names=()):
+def _partition_of(partition, tier, stokes, cand_id, fp):
+    """(ident, fork, info) of the detections ``cand_id`` (fingerprints ``fp``) as the saved state ``partition`` groups them:
+    mode 'audit' of group_catalog. The state must hold exactly these detections, each with the same fingerprint - a partition
+    of other detections, or of the same names measured anew, REFUSES."""
+    if partition is None:
+        raise GroupingRefused("grouping: mode 'audit' takes the partition of a replayed grouping (partition=<its state>) and none "
+                              'is given - REFUSING')
+    if (partition.tier, partition.stokes) != (tier, stokes):
+        raise GroupingRefused(f'grouping: the partition of {partition.tier} {partition.stokes} given for {tier} {stokes} - REFUSING')
+    ids = cand_id.tolist()
+    lost, extra = sorted(set(ids) - set(partition.assign)), sorted(set(partition.assign) - set(ids))
+    if lost or extra:
+        raise GroupingRefused(f'grouping: the partition given is not one of these detections: {len(lost)} detection(s) it does not '
+                              f'hold (e.g. {lost[:3]}), {len(extra)} it holds that are not grouped (e.g. {extra[:3]}) - REFUSING')
+    other = [c for j, c in enumerate(ids) if tuple(partition.assign[c][2]) != tuple(fp[j])]
+    if other:
+        raise GroupingRefused(f'grouping: {len(other)} detection(s) of the partition given were measured differently (another '
+                              f'fingerprint, e.g. {other[:3]}) - REFUSING')
+    code = {k: {x: n for n, x in enumerate(sorted({partition.assign[c][k] for c in ids}, key=_seq_of))} for k in (0, 1)}
+    ident = np.array([code[0][partition.assign[c][0]] for c in ids], int)
+    fork = np.array([code[1][partition.assign[c][1]] for c in ids], int)
+    last = partition.runs[-1] if partition.runs else {}
+    return ident, fork, dict(n_windowsources=last.get('window_sources', 0), groups_seeded=last.get('groups_seeded', 0),
+                             forced_joins=last.get('forced_joins', 0))
+
+
+def group_catalog(det, tier, stokes, state=None, run_label='', mode=None, P=None, match_tolerance=None, reserved_names=(),
+                  partition=None):
     """The catalog step's entry point for one tier and Stokes: group every detection of det (all bands, nights, LSTs) at the
     ruled operating point, give each identity and multiples-level group its stable ID, name it, count its windows (nights) and
     record every change of an ID (events: 'merge', 'split', 'move' - every detection whose ID changes, 'remeasured' - a
@@ -1462,7 +1489,10 @@ def group_catalog(det, tier, stokes, state=None, run_label='', mode=None, P=None
           and only the new ones are assigned; a window holding both kinds REFUSES - a re-search forces 'regroup' - and an
           identity split refuses; the multiples level may split an earlier group, recorded),
           'regroup' (the whole partition recomputed, IDs carried by member detections - matched as above; every merge,
-          split and move recorded).
+          split and move recorded),
+          'audit' (the partition is ``partition``'s, not computed here: the audit pass, lib/catalog/audit_sublst.py, replayed
+          the nights in arrival order in a grouping of its own, and this run gives that partition the IDs of ``state`` - as
+          'regroup' carries them; the partition must hold exactly these detections, _partition_of).
     reserved_names: the display names the tier's other Stokes holds now (display_names: never given to an identity here).
     Returns a GroupingResult (its .state is the next run's state; the state passed in is not modified)."""
     p_thr, p_fork, u_cap = operating_point(tier, stokes)
@@ -1481,8 +1511,10 @@ def group_catalog(det, tier, stokes, state=None, run_label='', mode=None, P=None
                        runs=list(old.runs))
     if mode is None:
         mode = 'incremental' if old.assign else 'batch'
-    if mode not in ('batch', 'incremental', 'regroup'):
-        raise GroupingRefused(f'grouping: mode {mode!r} is not batch, incremental or regroup - REFUSING')
+    if mode not in ('batch', 'incremental', 'regroup', 'audit'):
+        raise GroupingRefused(f'grouping: mode {mode!r} is not batch, incremental, regroup or audit - REFUSING')
+    if partition is not None and mode != 'audit':
+        raise GroupingRefused(f"grouping: a partition is given and the mode is {mode!r}: only 'audit' takes one - REFUSING")
     if mode == 'batch' and old.ids:
         raise GroupingRefused('grouping: a batch run would re-issue every ID although the state holds IDs - use mode '
                               "'incremental' or 'regroup' (IDs are never reused) - REFUSING")
@@ -1508,7 +1540,10 @@ def group_catalog(det, tier, stokes, state=None, run_label='', mode=None, P=None
         codes_m = {x: k for k, x in enumerate(sorted({x for x in prev_m if x}))}
         frozen = np.array([codes_i[x] if x else -1 for x in prev_i], int)
         frozen_fork = np.array([codes_m[x] if x else -1 for x in prev_m], int)
-    ident, fork, info = group_fork(det, p_fork=p_fork, frozen=frozen, frozen_fork=frozen_fork, return_info=True, P=P)
+    if mode == 'audit':
+        ident, fork, info = _partition_of(partition, tier, stokes, cand_id, fp)
+    else:
+        ident, fork, info = group_fork(det, p_fork=p_fork, frozen=frozen, frozen_fork=frozen_fork, return_info=True, P=P)
     ident = np.asarray(ident); fork = np.asarray(fork)
     # nesting: the multiples level never splits an identity (by construction; checked)
     pairs = set(zip(ident.tolist(), fork.tolist()))

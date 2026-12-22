@@ -292,10 +292,11 @@ def _utc():
 class _Lock:
     """An exclusive flock on ``path`` held for a with-block: a second holder REFUSES (StageRefusal, naming the holder written
     into the file) - two grouping runs never share a state (review 2026-11-04, F2). ``wait_s`` > 0: poll for up to that many
-    seconds first (the per-hour 10-minute items, lib/catalog/incremental_sublst.night_lock); default 0, refuse at once."""
+    seconds first (the per-hour 10-minute items, lib/catalog/incremental_sublst.night_lock); default 0, refuse at once.
+    ``shared``: a shared flock (several holders at once, none beside an exclusive one: incremental_sublst.lst_lock)."""
 
-    def __init__(self, path, what, wait_s=0):
-        self.path, self.what, self.fd, self.wait_s = path, what, None, float(wait_s or 0)
+    def __init__(self, path, what, wait_s=0, shared=False):
+        self.path, self.what, self.fd, self.wait_s, self.shared = path, what, None, float(wait_s or 0), shared
 
     def __enter__(self):
         import fcntl
@@ -305,7 +306,7 @@ class _Lock:
         t_end = time.time() + max(0.0, self.wait_s)
         while True:
             try:
-                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(self.fd, (fcntl.LOCK_SH if self.shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
                 break
             except (BlockingIOError, PermissionError):
                 if time.time() < t_end:
@@ -337,7 +338,7 @@ def state_lock_path(state_dir, tier, stokes):
 
 
 def run_group(det, tier, stokes, out_dir, state_dir, run_label, inputs, group_mode=None, new_state=False, check=None,
-              reserved_names=None):
+              reserved_names=None, partition=None):
     """Group det (one tier and Stokes) against the saved state and replace grouping_<S>/ only when every check passed
     (review 2026-11-04, F2): the products are written into a TEMPORARY directory beside it; ``check`` (a callable (paths) ->
     [failures]: the content tests) runs there; on a failure the directory is renamed grouping_<S>.refused_<UTC> (kept for
@@ -347,6 +348,8 @@ def run_group(det, tier, stokes, out_dir, state_dir, run_label, inputs, group_mo
     reserved_names: the display names no identity here may take (default: those of the tier's other Stokes in out_dir now,
     present_names; the cross-Stokes link, lib/catalog/stokes_link.py). A run that groups both Stokes passes naming_order's
     (THE NAMING RULE).
+    partition: with group_mode 'audit', the directory whose saved state of this tier and Stokes gives the partition (the audit
+    pass's replayed grouping, grouping.group_catalog); this directory's state still gives the IDs.
     Returns (paths, summary, result) with the final paths and the table's sha1 (paths['detections_sha1'])."""
     m = mode()
     if not m.design_b:
@@ -355,12 +358,13 @@ def run_group(det, tier, stokes, out_dir, state_dir, run_label, inputs, group_mo
     with _Lock(state_lock_path(state_dir, tier, stokes), f'grouping {tier} {stokes}'):
         try:
             st = G.GroupingState.load(state_dir, tier, stokes, new=new_state)
+            part = G.GroupingState.load(partition, tier, stokes) if partition else None
         except G.GroupingRefused as e:
             raise StageRefusal(str(e)) from None
         try:
             res = G.group_catalog(det, tier, stokes, state=st, run_label=run_label, mode=group_mode,
                                   reserved_names=present_names(out_dir, other_stokes(stokes)) if reserved_names is None
-                                  else reserved_names)
+                                  else reserved_names, partition=part)
         except G.GroupingRefused as e:
             raise StageRefusal(str(e)) from None
         tmp = f'{final}.tmp.{os.getpid()}'
@@ -1267,9 +1271,13 @@ def add_arguments(p):
     p.add_argument('--group-new-state', action='store_true',
                    help='the first grouping run of a tier and Stokes: start the stable IDs (refused where a state exists; '
                         'without it a missing state refuses - IDs never restart at 1 silently)')
-    p.add_argument('--group-mode', choices=('batch', 'incremental', 'regroup'),
+    p.add_argument('--group-mode', choices=('batch', 'incremental', 'regroup', 'audit'),
                    help="grouping.group_catalog mode: default 'batch' for a new state, else 'incremental' (pure appends; a "
-                        "re-searched window refuses, naming 'regroup'); 'regroup' recomputes the partition and carries the IDs")
+                        "re-searched window refuses, naming 'regroup'); 'regroup' recomputes the partition and carries the IDs; "
+                        "'audit' takes the partition of --group-partition and carries the IDs (the audit pass, --audit)")
+    p.add_argument('--group-partition', metavar='DIR',
+                   help="--group-mode audit: the grouping directory whose saved state gives the partition (the audit pass's "
+                        'replayed grouping; it must hold exactly the detections grouped here)')
     p.add_argument('--group-omission', metavar='DIR|CSV',
                    help='tier sublst (required): the deep-omission decision table the grouping input is filtered by - the '
                         '10-minute omit stage\'s --out (`--tier sublst --stages omit --lsts <every grouped LST> --out DIR`: '
@@ -1591,7 +1599,8 @@ def _run_tenmin_unit(args, u, m, label, out, src, stokes, lsts, cells):
                                           group_mode=getattr(args, 'group_mode', None),
                                           new_state=bool(getattr(args, 'group_new_state', False)),
                                           check=lambda pp, S=S: TG.failures(pp, tier='10min', stokes=S, input=mc),
-                                          reserved_names=reserved.get(S))
+                                          reserved_names=reserved.get(S),
+                                          partition=getattr(args, 'group_partition', None))
         except (StageRefusal, G.GroupingRefused) as e:
             u.refuse(f'{S}: {e}')
         u.meta.setdefault('summary', {})[S] = summ['counts']
