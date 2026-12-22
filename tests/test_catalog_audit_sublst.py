@@ -536,7 +536,7 @@ def test_an_audit_end_to_end():
         # `low` was the only detection of its source: the source is gone; `pair` keeps the all-nights detection
         assert (c['detections']['removed'], c['detections']['added'], c['refused'], len(c['sources_removed'])) == (2, 1, [], 1), c
         assert c['sources_removed'][0]['identity'] == det0[low]['identity_id'], c['sources_removed']
-        assert any(f'kept, without 1 of its 2 members ({pair})' in x for x in c['notes']), c['notes']
+        assert any(f'kept, without 1 of its 2 members ({pair}: no longer in the catalog)' in x for x in c['notes']), c['notes']
         # the old directories: aside, whole; links at their paths; the carried night untouched
         for n in (D1, D2):
             old = os.path.join(w.nights, A.SUPERSEDED, f'{H1}_B', f'{n}.a1')
