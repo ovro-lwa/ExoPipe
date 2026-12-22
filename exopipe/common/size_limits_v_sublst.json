@@ -1,0 +1,174 @@
+{
+ "V_low_3.172": {
+  "n": 63,
+  "eff_q99": 4.6880880000000005,
+  "axis_q99": 6.390569999999972
+ },
+ "V_low_4.1315": {
+  "n": 134,
+  "eff_q99": 4.210514999999997,
+  "axis_q99": 6.390569999999972
+ },
+ "V_low_4.738": {
+  "n": 148,
+  "eff_q99": 3.3419640000000004,
+  "axis_q99": 3.1767130000000003
+ },
+ "V_low_5.554": {
+  "n": 457,
+  "eff_q99": 2.3025520000000004,
+  "axis_q99": 2.354932
+ },
+ "V_low_6.462": {
+  "n": 454,
+  "eff_q99": 1.9597929999999995,
+  "axis_q99": 2.016574999999998
+ },
+ "V_low_7.451": {
+  "n": 303,
+  "eff_q99": 1.5301800000000008,
+  "axis_q99": 1.8521420000000004
+ },
+ "V_low_8.823": {
+  "n": 357,
+  "eff_q99": 1.346424,
+  "axis_q99": 1.5309879999999998
+ },
+ "V_low_11.7885": {
+  "n": 372,
+  "eff_q99": 1.2375520000000002,
+  "axis_q99": 1.262582
+ },
+ "V_low_19.155": {
+  "n": 197,
+  "eff_q99": 1.2361839999999995,
+  "axis_q99": 1.207448
+ },
+ "V_high_3.172": {
+  "n": 63,
+  "eff_q99": 4.6880880000000005,
+  "axis_q99": 6.390569999999972
+ },
+ "V_high_4.1315": {
+  "n": 134,
+  "eff_q99": 4.210514999999997,
+  "axis_q99": 6.390569999999972
+ },
+ "V_high_4.738": {
+  "n": 148,
+  "eff_q99": 3.3419640000000004,
+  "axis_q99": 3.1767130000000003
+ },
+ "V_high_5.554": {
+  "n": 457,
+  "eff_q99": 2.3025520000000004,
+  "axis_q99": 2.354932
+ },
+ "V_high_6.462": {
+  "n": 454,
+  "eff_q99": 1.9597929999999995,
+  "axis_q99": 2.016574999999998
+ },
+ "V_high_7.451": {
+  "n": 303,
+  "eff_q99": 1.5301800000000008,
+  "axis_q99": 1.8521420000000004
+ },
+ "V_high_8.823": {
+  "n": 357,
+  "eff_q99": 1.346424,
+  "axis_q99": 1.5309879999999998
+ },
+ "V_high_11.7885": {
+  "n": 372,
+  "eff_q99": 1.2375520000000002,
+  "axis_q99": 1.262582
+ },
+ "V_high_19.155": {
+  "n": 197,
+  "eff_q99": 1.2361839999999995,
+  "axis_q99": 1.207448
+ },
+ "provenance": {
+  "what": "limits of a Stokes V detection: the 99th percentile sizes and axis ratios of verified isolated pulsars in Stokes I",
+  "ruling": "R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS (5): \"the cut in size should be data driven! you measure the transient in Stokes V, but it's size is placed in the context of statistical data on Stokes I sources.\"",
+  "date": "2026-12-22",
+  "script": "tools/size_limits_from_pulsars.py",
+  "source": "pulsars_tenmin.csv",
+  "source_sha256": "d321e8288fd5777774b081bc395f0afd175fe9dfd232cbd1d8a39c9a1a8a6342",
+  "rows": 2485,
+  "rows_left_out": {
+   "1 sigma size error above the size": 6,
+   "no fit": 6,
+   "removed by the structure test": 861
+  },
+  "rows_per_pulsar": {
+   "J0953+0755": 1045,
+   "J2215+5135": 513,
+   "J1810+1744": 238,
+   "J1959+2048": 208,
+   "J0814+7429": 176,
+   "J1921+2153": 170,
+   "J1939+2134": 121,
+   "J1901-0125": 6,
+   "J0837+0610": 4,
+   "J1816+4510": 4
+  },
+  "rows_per_band_class": {
+   "high": 2289,
+   "low": 196
+  },
+  "bins": [
+   [
+    2,
+    3.5,
+    63
+   ],
+   [
+    3.5,
+    4.5,
+    134
+   ],
+   [
+    4.5,
+    5,
+    148
+   ],
+   [
+    5,
+    6,
+    457
+   ],
+   [
+    6,
+    7,
+    454
+   ],
+   [
+    7,
+    8,
+    303
+   ],
+   [
+    8,
+    10,
+    357
+   ],
+   [
+    10,
+    15,
+    372
+   ],
+   [
+    15,
+    1000000000.0,
+    197
+   ]
+  ],
+  "limits_of_the_sample": [
+   "10 pulsars; J0953+0755 gives 42% of the rows",
+   "196 rows in the low band class (18-36 MHz, Red): too few for limits of their own",
+   "a 99% limit removes about 1% of real point sources per test"
+  ]
+ }
+}

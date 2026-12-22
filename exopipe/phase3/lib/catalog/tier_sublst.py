@@ -919,9 +919,8 @@ class Ctx:
         if self._size is None:
             from exopipe.phase3.lib.search import size_rule as SZ
             try:
-                self._size = SZ.one_rule([f'{d}/transients/Run_{self.label}' for d in self.search_jobs()],
-                                         want=SZ.configured_record('10min', self.lst),
-                                         what=f'the {self.lst} 10-minute search jobs in {self.jobs_src}')
+                self._size = SZ.one_rule_of('10min', [(d[-1], f'{d}/transients/Run_{self.label}') for d in self.search_jobs()],
+                                            lst=self.lst, what=f'the {self.lst} 10-minute search jobs in {self.jobs_src}')
             except RuntimeError as e:
                 refuse(f'S-G7: {e}')
         return self._size
@@ -1570,7 +1569,7 @@ def st_merge(ctx, s, plan):
     U, A = ctx.U, os.path.join(ctx.coll, f'{ctx.low}_collect_sublst')
     script = ctx.opsc('p3s3_merge.py')
     wrap = merge_runner() if ES.policy(TIER) == ES.DROP else None    # its staleness gate off: catalog_sublst.
-    cmd = [wrap, script] if wrap else [script]                       # NIGHT_EXCLUDED_AFTER_SEARCH
+    cmd = [wrap] if wrap else []                                     # NIGHT_EXCLUDED_AFTER_SEARCH
     if ctx.night:
         plan.append(f'night view of {ctx.night}: the search jobs of {ctx.jobs_src} with their record files cut to the night\'s '
                     f'windows -> {ctx.src} (lib/catalog/night_view.py), then its content test; no catalog row = no-input')
@@ -1580,7 +1579,7 @@ def st_merge(ctx, s, plan):
     usable = [d for d in jobs if os.path.isfile(f'{d}/transients/Run_{ctx.label}/v_deep_ledger.csv')]
     plan.append(f'collect layout {A} by symlinks: {len(usable)} of {len(jobs)} search jobs in {ctx.src} carry '
                 f'transients/Run_{ctx.label}/v_deep_ledger.csv; state {ctx.state}')
-    plan.append(f'merge: {ctx.py["default"]} {" ".join(cmd)} {U}   (cwd {U}; P3S_LABEL={ctx.label} P3S3_STATE_DIR={ctx.state} '
+    plan.append(f'merge: {ctx.py["default"]} {" ".join(cmd + [script])} {U}   (cwd {U}; P3S_LABEL={ctx.label} P3S3_STATE_DIR={ctx.state} '
                 f'P3S3_COLLECT_ROOTS={ctx.coll}) >> catalogs.log')
     plan.append(f'nights excluded since their search: {ES.policy(TIER)} (catalog_sublst.NIGHT_EXCLUDED_AFTER_SEARCH); the merged '
                 f'rows on them counted by LST, band and night' + ('' if ctx.night else '; the attempts whose leave-one-out '
@@ -1589,7 +1588,10 @@ def st_merge(ctx, s, plan):
         return
     os.makedirs(U, exist_ok=True)
     s.u.meta['size_rule'] = ctx.size_rule()                 # one size / axis rule among the jobs, before their ledgers are joined
-    s.code(*cmd, ctx.opsc('p3s3_sources.py'), ctx.opsc('p3s3_stale_exclusions.py'))
+    from exopipe.phase3.lib.search import size_rule as SZ
+    merge, margs = SZ.merge_command(ctx.size_rule(), script, [U])
+    s.code(script, ctx.opsc('p3s3_sources.py'), ctx.opsc('p3s3_stale_exclusions.py'), *cmd, *([merge] if merge != script else []))
+    cmd += [merge] + margs                                  # the staleness gate's runner takes the size rule's as its module
     # `rm -rf "$COLL" "$STATE" "$PT"` (sublst_catalogs.sh:96): the previous copies are moved aside, never deleted
     stamp = utc('%Y%m%dT%H%M%SZ')
     for d in (ctx.coll, ctx.state, ctx.pt):
@@ -1627,7 +1629,7 @@ def st_merge(ctx, s, plan):
     nv, ni = count_lines(f'{ctx.state}/published_V.csv'), count_lines(f'{ctx.state}/published_I.csv')
     ctx.log.say(f'published V={nv} I={ni} cell-Stokes from {ctx.src}')
     ctx.log.say('merge gate')
-    res = call(ctx, s, cmd[0], cmd[1:] + [U], env=ctx.env(), log=ctx.log.path, cwd=U)
+    res = call(ctx, s, cmd[0], cmd[1:], env=ctx.env(), log=ctx.log.path, cwd=U)
     need_ok(res, 'S-G7 merge gate (p3s3_merge.py)', r'REFUS|merge', say=lambda: ctx.log.say('MERGE GATE REFUSED - stopping'))
     if wrap and not last_line((res.tail or '').rsplit('MERGE-10MIN start', 1)[-1], r'^MERGE-10MIN done'):    # this run's: the
         # log is appended to, and its tail can hold an earlier run's line

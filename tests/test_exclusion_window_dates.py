@@ -17,7 +17,7 @@ FINDING-20261222-EXCLUSION-TEST-NEVER-MATCHES-10-MINUTE-WINDOW-DATES). data_deci
          stale for one night, with v2's co-add port as its reader;
   (vi)   the report of the Masters to rebuild: weights above 0 only, per subband, a wideband attempt through its members,
          what cannot be read named;
-         A Master rebuilt without the night whose residuals were not made again: listed from the number of nights the
+         a Master rebuilt without the night whose residuals were not made again: listed from the number of nights the
          residuals record, where the night has a stack; an equal number is not seen, and the report says so.
   (vii)  status --stale: a leave-one-out unit's '<night>/<subband>' is judged by its night; a 10-minute search unit by the
          night it searched (per-hour) or by every admitted night (whole cell), with what the decision makes of it.
@@ -300,6 +300,44 @@ def test_merge_runner():
     compile(new, live, 'exec')
 
 
+def test_merge_runner_by_stokes():
+    """A catalog with one size product per Stokes: the size rule's runner (wraps/merge_size_rule.py) runs the merge, on the source
+    without the staleness gate; each refusal of the two runners holds."""
+    d = os.path.join(fx()['dir'], 'ops_by_stokes')
+    os.makedirs(d, exist_ok=True)
+    with open(f'{d}/p3s3_stale_exclusions.py', 'w') as f:
+        f.write("def stale_attempts(atts): return atts[:1]\ndef refuse_and_unmark(stale, uni): print('markers dropped')\n")
+    sized = os.path.join(os.path.dirname(MT.__file__), 'merge_size_rule.py')
+    md5 = ['1' * 32, '2' * 32]
+    src = MERGE.replace("atts = ['a', 'b']",
+                        "atts = [dict(cell='01h_64MHz', stokes=s, md5=m) for s, m in zip('IV', ['1' * 32, '2' * 32])]\n"
+                        "def _size_rule_of(a):\n    return 'envelope', a['md5']\n") + 'print("rules", len({_size_rule_of(a) for a in atts}))\n'
+
+    def go(text=src, cadence='10min', args=None, runner=True):
+        with open(f'{d}/p3s3_merge.py', 'w') as f:
+            f.write(text)
+        r = subprocess.run([sys.executable] + ([MT.__file__] if runner else []) + [sized]
+                           + ([f'{d}/p3s3_merge.py'] + md5 + ['/run'] if args is None else args),
+                           env=dict(os.environ, P3_CADENCE=cadence), cwd=d, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=120)
+        return r.returncode, r.stdout
+    rc, out = go(runner=False)
+    assert rc == 0 and 'markers dropped' in out and 'merge: 1 attempt(s) in /run, __main__ True' in out, out
+    rc, out = go()
+    assert rc == 0 and 'markers dropped' not in out and 'merge: 2 attempt(s) in /run, __main__ True' in out, out
+    assert 'rules 1' in out and f'Stokes I under the size product {md5[0]}, Stokes V under {md5[1]}' in out, out
+    assert out.count('MERGE-10MIN start: ') == 1 and f'MERGE-10MIN start: {d}/p3s3_merge.py' in out, out
+    assert out.splitlines()[-1].startswith('MERGE-10MIN done: '), out
+    for what, kw, rc_want, words in (
+            ('the deep cadence', dict(cadence='deep'), 2, 'MERGE-10MIN REFUSING: P3_CADENCE is '),
+            ('the staleness line missing', dict(text=src.replace(MT.OLD, '_stale = []\n')), 2, 'MERGE-10MIN REFUSING: the module'),
+            ('no size rule in the module', dict(text=MERGE), 2, 'MERGE-SIZE-RULE REFUSING'),
+            ('Stokes V under a third product', dict(text=src.replace("'2' * 32]", "'3' * 32]")), 1,
+             'merge gate: REFUSED - 01h_64MHz/V'),
+            ('no md5s', dict(args=[f'{d}/p3s3_merge.py', '/run']), 1, 'usage: ')):
+        rc, out = go(**kw)
+        assert rc == rc_want and words in out and 'MERGE-10MIN done' not in out and 'rules' not in out, (what, rc, out)
+
+
 def test_deep_staleness_gate():
     """A deep attempt that searched one night excluded now is stale as a whole (2026-09-06), and so would a 10-minute one be
     with v2's reader: that is why the 10-minute merge runs without this gate."""
@@ -502,8 +540,8 @@ def test_status_served_rows_without_a_night():
             'served.csv: 2 key(s) not judged, the first: row 1: ') and "'20250101'" in err, (hits, n, nk, err)
 
 
-TESTS = [test_night_of, test_readers, test_merged_table, test_conformed_table, test_merge_runner, test_deep_staleness_gate,
-         test_masters_to_rebuild, test_status_loo_units, test_append_content_tests, test_status_served_rows_without_a_night]
+TESTS = [test_night_of, test_readers, test_merged_table, test_conformed_table, test_merge_runner, test_merge_runner_by_stokes,
+         test_deep_staleness_gate, test_masters_to_rebuild, test_status_loo_units, test_append_content_tests, test_status_served_rows_without_a_night]
 
 
 def main():

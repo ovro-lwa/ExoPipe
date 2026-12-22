@@ -23,6 +23,13 @@ only when non-finite or > 10% exact zeros (``stamp_ok``: the deep frames carry 2
 exactly as the detections are (``measure_detection``). Both band classes and both Stokes must be calibrated: a product without
 one refuses (``Envelope.require``).
 
+STOKES V may be judged by a product of its own (SIZE_ENVELOPE_V, SIZE_ENVELOPE_V_MD5; Gregg 2026-12-22: "you measure the
+transient in Stokes V, but it's size is placed in the context of statistical data on Stokes I sources"): exopipe/common/
+size_limits_v_<tier>.json holds the 99th percentiles of verified isolated pulsars measured in Stokes I
+(tools/size_limits_from_pulsars.py). ``product`` names the product of a Stokes for every reader; a run directory is one
+Stokes, so its record names one product, and a catalog holds one rule and one product per Stokes (``one_rule_of``). While the
+config names one product for both, nothing differs from the rule with a single product.
+
 Reference implementation, reproduced by tools/size_rule_reproduce.py: phase3/refactor_analysis/
 bright_source_contamination_20261020/{fp_size_common.py, size_filter2.py} (the 2026-10-22 page filters; first ported on the
 never-merged branch fp-gates-v2, 8a52fa6 / 1851b13, lib/search/fp_gates_v2.py).
@@ -699,32 +706,61 @@ def engine_early(c, reason, stokes, band, img, bmaj_deg, bmin_deg, cd_deg, env, 
     return reason
 
 
-def configured(cadence, lst=None):
-    """(rule, envelope path, md5) in the config section of a cadence: search_detect (deep: its SIZE_RULE; ``lst`` unused),
-    search_sublst (10min: the rule of ``lst`` in SIZE_RULE_BY_LST, lst_rule). A 10-minute call without its LST REFUSES: the
-    tier's rule is per LST and there is no tier-wide value to read."""
+def _section(cadence):
     from exopipe.phase3.config import CFG
-    if cadence == 'deep':
-        sec = CFG.search_detect
-        return sec.SIZE_RULE, resolve(sec.SIZE_ENVELOPE), sec.SIZE_ENVELOPE_MD5
-    if not lst:
+    return CFG.search_detect if cadence == 'deep' else CFG.search_sublst
+
+
+def product(cadence, stokes=STOKES):
+    """(path, md5) of the product that judges ``stokes`` ('I', 'V' or both) at a cadence, as the config section names it:
+    SIZE_ENVELOPE for Stokes I, SIZE_ENVELOPE_V for Stokes V. Both Stokes together where the two differ REFUSE: a run is judged
+    and recorded by one product, so the caller must say which Stokes it asks for."""
+    sec = _section(cadence)
+    of = {'I': (sec.SIZE_ENVELOPE, sec.SIZE_ENVELOPE_MD5), 'V': (sec.SIZE_ENVELOPE_V, sec.SIZE_ENVELOPE_V_MD5)}
+    if not stokes or set(stokes) - set(of):
+        _refuse(f'size rule: Stokes {stokes!r} is not I, V or both')
+    found = {of[s] for s in stokes}
+    if len(found) > 1:
+        _refuse(f'size rule: Stokes I and V are judged by two products at the {cadence} cadence (SIZE_ENVELOPE {of["I"][0]}, '
+                f'SIZE_ENVELOPE_V {of["V"][0]}): one Stokes per run')
+    return found.pop()
+
+
+def two_products(cadence):
+    """True when the config names a product of its own for Stokes V."""
+    return product(cadence, 'I') != product(cadence, 'V')
+
+
+def covered(cadence, stokes=STOKES):
+    """The Stokes that the product judging ``stokes`` must hold limits for (Envelope.require): that Stokes where Stokes V has a
+    product of its own, both while one product serves both."""
+    return stokes if two_products(cadence) else STOKES
+
+
+def configured(cadence, lst=None, stokes=STOKES):
+    """(rule, envelope path, md5) in the config section of a cadence: search_detect (deep: its SIZE_RULE; ``lst`` unused),
+    search_sublst (10min: the rule of ``lst`` in SIZE_RULE_BY_LST, lst_rule), with the product of ``stokes`` (``product``; under
+    'production' no product judges and Stokes I's is named). A 10-minute call without its LST REFUSES: the tier's rule is per
+    LST and there is no tier-wide value to read."""
+    if cadence != 'deep' and not lst:
         _refuse('the 10-minute size rule is per LST (search_sublst.SIZE_RULE_BY_LST): no LST was named')
-    sec = CFG.search_sublst
-    return lst_rule(lst), resolve(sec.SIZE_ENVELOPE), sec.SIZE_ENVELOPE_MD5
+    rule = _section(cadence).SIZE_RULE if cadence == 'deep' else lst_rule(lst)
+    path, md5 = product(cadence, 'I' if rule == 'production' else stokes)
+    return rule, resolve(path), md5
 
 
-def step_env(rule, path, md5, what='SIZE_RULE', floors=None, frames=None):
+def step_env(rule, path, md5, what='SIZE_RULE', floors=None, frames=None, need=STOKES):
     """The engine child's environment for the rule, from the step's config values ({RULE_ENV[, ENVELOPE_ENV, ENVELOPE_MD5_ENV]});
-    under 'envelope' it is checked first - the product present, the pinned md5, every Stokes and band class; ``floors`` (the
-    section's SIZE_FLOOR_BEAMS, AXIS_REMOVE) the rule's 1.5 / 1.5 (check_floors); ``frames`` ((the product's recorded imaging
-    configuration, this search's)) the same (check_frames) - REFUSED otherwise."""
+    under 'envelope' it is checked first - the product present, the pinned md5, the Stokes ``need`` in every band class;
+    ``floors`` (the section's SIZE_FLOOR_BEAMS, AXIS_REMOVE) the rule's 1.5 / 1.5 (check_floors); ``frames`` ((the product's
+    recorded imaging configuration, this search's)) the same (check_frames) - REFUSED otherwise."""
     rule_value(rule, what)
     if rule == 'production':
         return {RULE_ENV: 'production'}
     if not md5:
         _refuse(f'{what} = {rule!r}: no md5 pinned for the envelope {path!r}')
     path = resolve(path)
-    Envelope.load(path, md5).require()
+    Envelope.load(path, md5).require(need)
     if floors is not None:
         check_floors(*floors, what=what)
     if frames is not None:
@@ -732,17 +768,17 @@ def step_env(rule, path, md5, what='SIZE_RULE', floors=None, frames=None):
     return {RULE_ENV: rule, ENVELOPE_ENV: path, ENVELOPE_MD5_ENV: md5}
 
 
-def step_env_for(cadence, run_frames, what=None, lst=None):
+def step_env_for(cadence, run_frames, what=None, lst=None, stokes=STOKES):
     """step_env with every check, from the cadence's config section: search_detect (deep) or search_sublst (10min: the rule
-    of the LST ``lst``, lst_rule - required); ``run_frames`` this search's imaging configuration (the keys of the section's
-    SIZE_ENVELOPE_FRAMES). Under 'envelope' the deep engine child also gets the fork's member window (MEMBER_ENV) and the
-    Full band's size test (FULL_BAND_ENV: search_detect.FULL_BAND_SIZE, checked)."""
-    from exopipe.phase3.config import CFG
-    sec = CFG.search_detect if cadence == 'deep' else CFG.search_sublst
-    rule = configured(cadence, lst)[0]
+    of the LST ``lst``, lst_rule - required), for a run of ``stokes`` (its product: ``product``); ``run_frames`` this search's
+    imaging configuration (the keys of the section's SIZE_ENVELOPE_FRAMES). Under 'envelope' the deep engine child also gets
+    the fork's member window (MEMBER_ENV) and the Full band's size test (FULL_BAND_ENV: search_detect.FULL_BAND_SIZE, checked)."""
+    sec = _section(cadence)
+    rule = configured(cadence, lst, stokes)[0]
+    path, md5 = product(cadence, 'I' if rule == 'production' else stokes)
     what = what or ('search_detect.SIZE_RULE' if cadence == 'deep' else lst_key(lst))
-    env = step_env(rule, sec.SIZE_ENVELOPE, sec.SIZE_ENVELOPE_MD5, what,
-                   floors=(sec.SIZE_FLOOR_BEAMS, sec.AXIS_REMOVE), frames=(sec.SIZE_ENVELOPE_FRAMES, run_frames))
+    env = step_env(rule, path, md5, what, floors=(sec.SIZE_FLOOR_BEAMS, sec.AXIS_REMOVE),
+                   frames=(sec.SIZE_ENVELOPE_FRAMES, run_frames), need=covered(cadence, stokes))
     if env[RULE_ENV] == 'envelope' and cadence == 'deep':      # the fork's member window, for engine_early (deep only), and
         lo, hi = member_window('deep', from_env=False)          # the deep Full band's size test (search_detect.FULL_BAND_SIZE)
         env[MEMBER_ENV] = f'{lo!r},{hi!r}'
@@ -750,23 +786,29 @@ def step_env_for(cadence, run_frames, what=None, lst=None):
     return env
 
 
-def engine_rule(cadence, lst=None):
-    """In the engine child: None under 'production' (the fixed rule above 8 sigma, unchanged), else the checked Envelope, with
-    the deep Full band's size test the search applies (full_band_size: FULL_BAND_ENV; 'rule' at 10 minutes). From the step's
-    environment (step_env_for); a process no step started reads its cadence's config (10min: the rule of ``lst``). REFUSED: an
-    unknown rule, a product missing, without its pinned md5 or with another, or without a Stokes or band class, an unknown
-    FULL_BAND_SIZE, a 10-minute process with neither the step's environment nor its LST."""
+def engine_rule(cadence, lst=None, stokes=STOKES):
+    """In the engine child: None under 'production' (the fixed rule above 8 sigma, unchanged), else the checked Envelope of the
+    ``stokes`` it searches, with the deep Full band's size test the search applies (full_band_size: FULL_BAND_ENV; 'rule' at 10
+    minutes). From the step's environment (step_env_for); a process no step started reads its cadence's config (10min: the rule
+    of ``lst``). REFUSED: an unknown rule, a product missing, without its pinned md5 or with another, or without its Stokes or a
+    band class, an unknown FULL_BAND_SIZE, a 10-minute process with neither the step's environment nor its LST, both Stokes in
+    one run where each has its own product (every step runs one Stokes per child), and an environment that names another product
+    than the config's for that Stokes (a driver outside the steps that hands one product to both)."""
     rule = os.environ.get(RULE_ENV)
     if rule is None:
-        rule, path, md5 = configured(cadence, lst)
+        rule, path, md5 = configured(cadence, lst, stokes)
     else:
         path, md5 = os.environ.get(ENVELOPE_ENV, ''), os.environ.get(ENVELOPE_MD5_ENV, '')
     rule_value(rule)
     if rule == 'production':
         return None
+    want = product(cadence, stokes)      # both Stokes in one run, where each has its own product: refused here, step or not
     if not md5:
         _refuse(f'size rule {rule!r}: no md5 pinned for the envelope {path!r}')
-    return Envelope.load(path, md5, full_band=full_band_size(cadence)).require()
+    if md5 != want[1]:
+        _refuse(f'size rule: this process was handed the envelope {path} (md5 {md5}), and the config judges Stokes '
+                f'{" and ".join(stokes)} at the {cadence} cadence by {want[0]} (md5 {want[1]})')
+    return Envelope.load(path, md5, full_band=full_band_size(cadence)).require(covered(cadence, stokes))
 
 
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -853,6 +895,44 @@ def one_rule(run_dirs, want=None, what='the merged attempts'):
     return rec
 
 
+def one_rule_of(cadence, runs, lst=None, check=True, what='the merged attempts'):
+    """one_rule of one catalog's attempts, ``runs`` = [(Stokes, run directory)]; with ``check`` each must be the configured rule
+    and product (configured_record). Where the config names a product of its own for Stokes V, the attempts of each Stokes share
+    one product, and the two Stokes the rest of the rule (its name, its version, the Full band's size test) - two products
+    within a Stokes, or two rules, REFUSE. The record is then Stokes I's with Stokes V's under 'V' (``record_of`` takes a Stokes'
+    own out of it); while both share a product it is the one record it always was."""
+    if not two_products(cadence):
+        return one_rule([d for _, d in runs], want=configured_record(cadence, lst) if check else None, what=what)
+    have = {t for t, _ in runs} or set(STOKES if check else ())
+    if have - set(STOKES):
+        _refuse(f'{what}: run directories of Stokes {sorted(have - set(STOKES), key=str)}, neither I nor V')
+    by = {s: one_rule([d for t, d in runs if t == s], want=configured_record(cadence, lst, s) if check else None,
+                      what=f'{what}, Stokes {s},') for s in STOKES if s in have}
+    if len(by) < 2:
+        return next(iter(by.values())) if by else run_record(None)
+    if _rule_key(dict(by['V'], md5='')) != _rule_key(dict(by['I'], md5='')):
+        _refuse(f'{what} were searched under two size rules: Stokes I {_words(by["I"])}, Stokes V {_words(by["V"])} - one rule '
+                f'per catalogue: re-search the cells')
+    return by['I'] if same_rule(by['I'], by['V']) else dict(by['I'], V=by['V'])
+
+
+def record_of(rec, stokes):
+    """The record of one Stokes out of a catalog's (one_rule_of): Stokes V's own where it has one."""
+    if stokes == 'V' and rec.get('V'):
+        return rec['V']
+    return {k: v for k, v in rec.items() if k != 'V'}
+
+
+def merge_command(rec, script, args):
+    """(script to run, its arguments) of production's merge gate p3s3_merge.py for a catalog whose attempts' record is ``rec``
+    (one_rule_of): the script itself, or, where each Stokes has a product of its own, the runner that lets the two md5s differ
+    between the Stokes and by nothing else (lib/catalog/wraps/merge_size_rule.py)."""
+    if not rec.get('V'):
+        return script, list(args)
+    return (os.path.join(PKG_ROOT, 'exopipe', 'phase3', 'lib', 'catalog', 'wraps', 'merge_size_rule.py'),
+            [script, rec['md5'], rec['V']['md5']] + list(args))
+
+
 FULL_BAND_WORDS = {'off': 'Full band: no size test', 'rule': 'Full band: size tested'}
 
 
@@ -861,19 +941,21 @@ def _words(r):
     if r['rule'] != 'envelope':
         return 'production'
     fb = FULL_BAND_WORDS.get(r.get('full_band_size') or '')
-    return f'{r["rule"]} {r["md5"][:12]} ({r["version"]}' + (f', {fb})' if fb else ')')
+    return (f'{r["rule"]} {r["md5"][:12]} ({r["version"]}' + (f', {fb})' if fb else ')')
+            + (f', Stokes V {_words(r["V"])}' if r.get('V') else ''))
 
 
-def configured_record(cadence, lst=None):
-    """run_record of the configured rule and product of a cadence (the product checked: Envelope.require), with the configured
-    deep Full band's size test (full_band_size; 'rule' at 10 minutes). 10min: the rule of the LST ``lst`` (lst_rule)."""
-    rule, path, md5 = configured(cadence, lst)
+def configured_record(cadence, lst=None, stokes=STOKES):
+    """run_record of the configured rule and ``stokes``' product of a cadence (the product checked: Envelope.require), with the
+    configured deep Full band's size test (full_band_size; 'rule' at 10 minutes). 10min: the rule of the LST ``lst`` (lst_rule)."""
+    rule, path, md5 = configured(cadence, lst, stokes)
     rule_value(rule)
     if rule == 'production':
         return run_record(None)
     if not md5:
         _refuse(f'size rule {rule!r}: no md5 pinned for the envelope {path!r}')
-    return run_record(Envelope.load(path, md5, full_band=full_band_size(cadence, from_env=False)).require())
+    return run_record(Envelope.load(path, md5, full_band=full_band_size(cadence, from_env=False))
+                      .require(covered(cadence, stokes)))
 
 
 def ledger_rule(path):

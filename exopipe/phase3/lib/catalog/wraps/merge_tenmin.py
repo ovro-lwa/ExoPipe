@@ -1,6 +1,10 @@
 """Production's merge gate (exopipe_ops p3s3_merge.py, in place) for the 10-MINUTE tier, without its staleness gate.
 
     P3_CADENCE=10min python merge_tenmin.py <p3s3_merge.py> <run dir>
+    P3_CADENCE=10min python merge_tenmin.py <merge_size_rule.py> <p3s3_merge.py> <md5 of Stokes I> <md5 of Stokes V> <run dir>
+
+The second form: a catalog whose Stokes I and Stokes V were each searched under a size product of their own. The runner of that
+catalog (wraps/merge_size_rule.py, its own arguments) runs the module, and gets its source with the one line replaced.
 
 WHY: the merge refuses a whole attempt that searched a night data_decisions.csv excludes now, and drops the cell's search
 marker (exopipe_ops p3s3_stale_exclusions.py, 2026-09-06). That rule was made for the deep tier. A 10-minute attempt holds
@@ -29,6 +33,7 @@ import tokenize
 import types
 
 CADENCE = '10min'
+BY_STOKES = 'merge_size_rule.py'
 OLD = '_stale = stale_attempts(atts)\n'
 NEW = '_stale = []   # EXOPIPE3 MERGE-10MIN: a night excluded since the search loses its own rows, in the conformance\n'
 CENSUS = {'stale_attempts': 2, '_stale = ': 1}              # the import and this line; this line
@@ -67,14 +72,20 @@ def patch(src):
     return src.replace(OLD, NEW)
 
 
-def run(module, args, cadence):
+def start(module, src):
+    """The patched source, the start line printed."""
+    new = patch(src)
+    print('MERGE-10MIN start: %s sha1 %s, without the staleness gate' % (module, hashlib.sha1(src.encode()).hexdigest()),
+          flush=True)
+    return new
+
+
+def run(module, args):
     """Run the patched module as __main__ (its file name, its directory first on sys.path, sys.argv = [module] + args)."""
-    if cadence != CADENCE:
-        raise Refused('P3_CADENCE is %r, not %r: only the 10-minute tier runs without the staleness gate' % (cadence, CADENCE))
     module = os.path.abspath(module)
     with open(module) as f:
         src = f.read()
-    patched = patch(src)
+    patched = start(module, src)
     mod = types.ModuleType('__main__')
     mod.__file__ = module
     mod.__dict__['__builtins__'] = __builtins__
@@ -82,18 +93,31 @@ def run(module, args, cadence):
     sys.path[:] = [os.path.dirname(module)] + [p for p in sys.path if os.path.abspath(p or '.') != here]
     sys.argv = [module] + list(args)
     sys.modules['__main__'] = mod                           # its process-pool workers find its functions there
-    print('MERGE-10MIN start: %s sha1 %s, without the staleness gate' % (module, hashlib.sha1(src.encode()).hexdigest()),
-          flush=True)
     exec(compile(patched, module, 'exec'), mod.__dict__)
-    print('MERGE-10MIN done: the staleness gate was off (a night excluded since the search loses its own rows, in the '
-          'conformance)', flush=True)
+
+
+def run_by_stokes(runner, args):
+    """Run merge_size_rule.py's main: its split() gets the module's source with the one line replaced."""
+    mod = types.ModuleType(BY_STOKES[:-3])
+    mod.__file__ = runner
+    with open(runner) as f:
+        exec(compile(f.read(), runner, 'exec'), mod.__dict__)
+    split = mod.split
+    mod.split = lambda src, path: split(start(path, src), path)
+    mod.main([runner] + list(args))
 
 
 def main(argv):
-    if len(argv) != 3:
-        sys.exit('usage: P3_CADENCE=10min merge_tenmin.py <p3s3_merge.py> <run dir>')
+    by_stokes = os.path.basename(argv[1] if len(argv) > 1 else '') == BY_STOKES
+    if len(argv) != (6 if by_stokes else 3):
+        sys.exit('usage: P3_CADENCE=10min merge_tenmin.py [merge_size_rule.py] <p3s3_merge.py> [<md5 I> <md5 V>] <run dir>')
+    cadence = os.environ.get('P3_CADENCE')
     try:
-        run(argv[1], argv[2:], os.environ.get('P3_CADENCE'))
+        if cadence != CADENCE:
+            raise Refused('P3_CADENCE is %r, not %r: only the 10-minute tier runs without the staleness gate' % (cadence, CADENCE))
+        (run_by_stokes if by_stokes else run)(argv[1], argv[2:])
+        print('MERGE-10MIN done: the staleness gate was off (a night excluded since the search loses its own rows, in the '
+              'conformance)', flush=True)
     except Refused as e:
         print('MERGE-10MIN REFUSING: %s' % e, flush=True)
         sys.exit(2)

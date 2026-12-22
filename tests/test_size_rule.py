@@ -642,7 +642,7 @@ def test_plumbing():
             setattr(sec, k, v)
     src = open(os.path.join(REPO, 'exopipe', 'phase3', 'lib', 'search', 'deep_search.py')).read()
     assert src.count('rule=_szr, band=scope)   # WAVE2 SIZE-RULE') == 2, 'both Stokes call the rule'
-    assert '_szr = _SZ.engine_rule(cadence, lst)' in src and '_SZ.write_run_record(run_root, _szr)' in src
+    assert '_szr = _SZ.engine_rule(cadence, lst, stokes)' in src and '_SZ.write_run_record(run_root, _szr)' in src
 
 
 def test_records():
