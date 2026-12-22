@@ -3129,7 +3129,7 @@ def gate_backfill(args, run, out):
             if not att:
                 raise NoInput(f'{it.cell} {it.stokes}: no published attempt')
             cd = os.path.join(roots.get(it.cell, c.paths.COADD_SB_ROOT), it.cell)
-            adm = set(ADS.nights(cd, it.scope, 'deep')[0])
+            adm = ADS.nights(cd, it.scope, 'deep')[0]        # {night: its admissions.csv row}
             r, rep = GP.backfill_attempt(att, it.cell, it.stokes, cd, factor, mn,
                                          lambda d, _cd=cd, _it=it: WBA.beam_area(_cd, _it.scope, _it.lst, d), adm,
                                          lambda d, _it=it: excl.is_excluded(_it.lst, _it.scope, d))
@@ -3247,7 +3247,7 @@ def adopt_stage(args, run, out):
             if not write and os.path.lexists(os.path.join(root, name)):
                 u.note(f'an adoption overlay exists at {os.path.join(root, name)} (report only: not compared)')
             cd = os.path.join(roots.get(it.cell, c.paths.COADD_SB_ROOT), it.cell)
-            adm = set(ADS.nights(cd, it.scope, 'deep')[0])
+            adm = ADS.nights(cd, it.scope, 'deep')[0]        # {night: its admissions.csv row}
             try:
                 files, rep = AD.reconstruct(att, it.cell, it.stokes, cd, adm,
                                             lambda d, _it=it: excl.is_excluded(_it.lst, _it.scope, d),

@@ -150,6 +150,8 @@ jobs:
         run: python tests/test_search_sublst_perhour_rerun.py
       - name: per-hour 10-minute search verifies what the append wrote and proves the rest of the cell unchanged since its last verify (data-free)
         run: python tests/test_search_sublst_verify_append.py
+      - name: the beam gate's frozen population of the deep tier and its backfill, on a fixed copy of one attempt's records (the reading of nights admitted now is refused when it cannot be told; the live check is skipped)
+        run: python tests/test_search_gate_population.py
       - name: 10-minute frozen gate populations and the admission of a night outside the window Masters
         run: python tests/test_search_gate_population_tenmin.py
       - name: per-hour 10-minute catalog, the conformance table's noise recorded or frozen

@@ -796,7 +796,7 @@ def seed_base_beam(label_root, exclude=()):
     ex = EX.load()
     area = lambda d: WBA.beam_area(src, SC, LST, d)
     fac, mn = float(CFG.search_detect.BEAM_GATE_RATIO), int(CFG.search_detect.BEAM_GATE_MIN_NIGHTS)
-    r, rep = GP.backfill_attempt(att, CELL, 'I', src, fac, mn, area, set(ADS.nights(src, SC, 'deep')[0]),
+    r, rep = GP.backfill_attempt(att, CELL, 'I', src, fac, mn, area, ADS.nights(src, SC, 'deep')[0],
                                  lambda d: ex.is_excluded(LST, SC, d))
     if r is None:
         raise RuntimeError(f'seed_base_beam: the backfill of {att} refused: {rep.get("refused")}')
