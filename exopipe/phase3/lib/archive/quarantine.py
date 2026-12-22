@@ -277,6 +277,8 @@ def membership_precheck(cell, unit=None, log=None):
     from exopipe.phase3.lib.search import admitted as SA
     q = _q()
     code = _PRECHECK % {'repo': K.sec().LEGACY_CWD, 'roots': tuple(q.PRECHECK_CELL_ROOTS), 'marker': q.PRECHECK_CELL_MARKER}
+    if log:                                   # a search unit quarantines before its engine has written any log of the run
+        os.makedirs(os.path.dirname(log), exist_ok=True)
     td = tempfile.mkdtemp(prefix='exopipe3_precheck_')
     try:
         jp = os.path.join(td, 'violations.json')

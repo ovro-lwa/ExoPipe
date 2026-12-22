@@ -693,6 +693,24 @@ def test_fresh_under_key():
           and left == [] and len(by_rule) == 1 and all(os.path.dirname(p) in v[0] for p in v), (got, left, by_rule))
 
 
+def test_the_precheck_makes_its_log_directory():
+    """The quarantine is the first stage that logs: the run's log directory does not exist yet."""
+    from exopipe.phase3.core import legacy
+    log, saved = os.path.join(T, 'first_log', 'logs', 'unit.quarantine.log'), legacy.run
+
+    def child(*_a, log=None, **_k):
+        with open(log, 'a') as fh:
+            fh.write('PRECHECK-OK\n')
+        return types.SimpleNamespace(ok=True, tail='PRECHECK-OK stub')
+    try:
+        legacy.run = child
+        got = Q.membership_precheck(CELL, log=log)
+    finally:
+        legacy.run = saved
+    check('the membership precheck makes the directory of its log (no stage before it has logged)',
+          got == (True, 'PRECHECK-OK stub') and os.path.getsize(log) > 0, got)
+
+
 def test_the_unit_runs_the_quarantine_first():
     """run_unit: the quarantine stage before the detect stage, for a fresh search and for an append."""
     names = ('preflight', 'add_inputs', 'stage_quarantine', 'stage_detect', 'after_detect')
@@ -897,8 +915,9 @@ def main():
         test_begin_launch_round2(cur)
         test_job_created()
         for t in (test_append_under_key, test_key_without_the_roots, test_fresh_under_key,
-                  test_the_unit_runs_the_quarantine_first, test_runs_that_replace_no_production_frame, test_killed_units,
-                  test_killed_in_a_later_round, test_unfinished_moves_that_do_not_agree):
+                  test_the_precheck_makes_its_log_directory, test_the_unit_runs_the_quarantine_first,
+                  test_runs_that_replace_no_production_frame, test_killed_units, test_killed_in_a_later_round,
+                  test_unfinished_moves_that_do_not_agree):
             try:
                 t()
             except Exception as e:                # noqa: BLE001 - reported as a failed check, the others still run
