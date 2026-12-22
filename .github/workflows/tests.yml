@@ -204,6 +204,8 @@ jobs:
         run: python tests/test_phase1_hour_mode.py
       - name: space gate of every writer step (Lustre quota headroom and free space, statvfs elsewhere; codes, bookings, sticky gate, cli wiring)
         run: python tests/test_space_gate.py
+      - name: a search refused because its nights are already searched leaves the unit's done record as it was (deep, 10-minute, snapshot; the driver's path with --resume in every step)
+        run: python tests/test_already_searched_record.py
       - name: two-week retention of the raw night data (retention table, holds, dry-run manifest, the ruled delete and its refusals)
         run: python tests/test_retention.py
       - name: retention do-not-delete gate (do-not-delete cells never planned or deleted in any subband incl. 13 MHz; LST hour ranges vs Phase 1; fail closed)
