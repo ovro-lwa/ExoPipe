@@ -273,6 +273,8 @@ PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', 
                      'serve:deep:switch': ('serve', ('--tier', 'deep', '--run', 'P3S5')),
                      # the switch back to an earlier sealed version, whichever is named (BACKFILL_PRESENCE_ARGS)
                      'serve:deep:switch-to': ('serve', ('--tier', 'deep', '--run', 'P3S5', '--switch-to', 'VERSION')),
+                     # then the former registry entries of the pages that publish retired (lib/serve/deep.restore_stage)
+                     'serve:deep:restore-pages': ('serve', ('--tier', 'deep', '--run', 'P3S5', '--stages', 'restore-pages')),
                      # the new search of the two cells whose adopted search holds a pulsar record of an older catalog
                      # (09h and 23h, 32 MHz, Stokes I): these cells and this Stokes only
                      'search:deep:pulsar-cells': ('search', ('--tier', 'deep', '--cells', '09h_32MHz,23h_32MHz',
@@ -288,7 +290,8 @@ DEEP_SWITCH_FIXED = ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes', 'set'
 BACKFILL_FIXED_ARGS = {'pages:sublst:replace': ('cells', 'stokes'),
                        **{k: DEEP_SWITCH_FIXED for k in (
                            'serve:deep:convert', 'catalog:deep:rejudge', 'forced:deep:rejudge', 'catalog:deep:union',
-                           'pages:deep:rebuild', 'serve:deep:switch', 'serve:deep:switch-to', 'search:deep:pulsar-cells')}}
+                           'pages:deep:rebuild', 'serve:deep:switch', 'serve:deep:switch-to', 'serve:deep:restore-pages',
+                           'search:deep:pulsar-cells')}}
 # Arguments a form names by their presence, whatever their value: the version --switch-to goes back to is known only when
 # it is needed; lib/serve/deep refuses a name that is no complete sealed version of the run.
 BACKFILL_PRESENCE_ARGS = {'serve:deep:switch-to': ('switch_to',)}

@@ -1166,6 +1166,7 @@ SWITCH_FORMS = {
     'pages:deep:rebuild': ['pages', '--tier', 'deep', '--run', 'P3S5'],
     'serve:deep:switch': ['serve', '--tier', 'deep', '--run', 'P3S5'],
     'serve:deep:switch-to': ['serve', '--tier', 'deep', '--run', 'P3S5', '--switch-to', '20261222T120000Z'],
+    'serve:deep:restore-pages': ['serve', '--tier', 'deep', '--run', 'P3S5', '--stages', 'restore-pages'],
     'search:deep:pulsar-cells': ['search', '--tier', 'deep', '--cells', '09h_32MHz,23h_32MHz', '--stokes', 'I', '--fresh']}
 
 
@@ -1227,6 +1228,66 @@ def test_the_deep_switch_keys():
         with allowance(key=k, committed=True):
             for p in runs:
                 assert not CFG.run_writes_allowed(p), (k, p)
+
+
+def test_a_deep_publish_key_needs_its_way_back():
+    """config.shared.check_deep_way_back, at every load of the configuration (paths.VALIDATE): a key that publishes the deep run
+    or its pages is entered only beside the two commands of its way back, --switch-to and --stages restore-pages, each with its
+    roots; and the commands a publish prints (lib/serve/retired.rollback) are exactly those two, open where they write."""
+    import shlex
+    import types
+    from exopipe.phase3.config import ConfigRefusal, shared
+    from exopipe.phase3.lib.serve import register, retired
+    from exopipe.phase3.core.record import Refusal
+    back = dict(shared.DEEP_WAY_BACK_ROOTS)
+    assert set(shared.DEEP_PUBLISH_KEYS) >= {'serve:deep:epoch', 'pages:deep:epoch', 'serve:deep:switch'}
+    assert not set(shared.DEEP_PUBLISH_KEYS) & set(back) and set(back) | {'serve:deep:switch'} <= set(CLI.PERHOUR_BACKFILLS)
+
+    def loads(entries):
+        """The refusal of the configuration with exactly these keys entered, else None (CFG.validate: every check of a load)."""
+        saved = CFG.paths.PRODUCTION_WRITES_ALLOWED
+        try:
+            CFG.paths.PRODUCTION_WRITES_ALLOWED = entries
+            CFG.validate()
+        except ConfigRefusal as e:
+            return str(e)
+        finally:
+            CFG.paths.PRODUCTION_WRITES_ALLOWED = saved
+    for k in shared.DEEP_PUBLISH_KEYS:
+        pub = {k: (CFG.paths.TRANSIENTS_ROOT,)}
+        why = loads(pub) or ''
+        assert f'paths.PRODUCTION_WRITES_ALLOWED: {k} is entered without its way back: ' + ', '.join(back) in why, (k, why)
+        for b in back:
+            rest = {x: r for x, r in back.items() if x != b}
+            for less in (rest, dict(rest, **{b: back[b][:1]}), dict(rest, **{b: ()})):           # not entered, or not every root
+                why = loads(dict(pub, **less)) or ''
+                assert f'without its way back: {b} must open {b}: {", ".join(back[b])}' in why, (k, b, why)
+        assert loads(dict(pub, **back)) is None, k
+    assert loads(back) is None and loads({'serve:deep:convert': ('/x',), 'catalog:deep:rejudge': ('/x',)}) is None
+    assert loads(CFG.paths.PRODUCTION_WRITES_ALLOWED) is None, 'the committed configuration'
+    plan, prev = types.SimpleNamespace(label='P3S5', parity=False), types.SimpleNamespace(vid='20261222T120000Z-adopted', run='/x')
+    with mock.patch.object(retired, 'applies', lambda parity: True), mock.patch.object(retired, 'fork_files', lambda R: ['x']):
+        printed = [shlex.split(c) for c in retired.rollback(plan, prev)]
+    assert [c[0] for c in printed] == ['exopipe3'] * 2 and [backfill_key_of(c[1:]) for c in printed] == list(back), printed
+    V = '/fast/gh/main/phase3/Run_P3S5.versions'       # where the pointer Run_P3S5 leads once the run is versioned (a guard resolves it)
+    writes = {'serve:deep:switch-to': (f'{V}/20261222T120000Z/Run_P3S5', f'{V}/{CFG.serve.COALESCE_SLOT_DIR}',
+                                       os.path.join(CFG.paths.TRANSIENTS_ROOT, '_records', 'serve')),
+              'serve:deep:restore-pages': (os.path.join(CFG.serve.TWO_PORT_DIR, CFG.serve.TWO_PORT_REGISTERED),
+                                           os.path.join(CFG.paths.TRANSIENTS_ROOT, '_records', 'serve'))}
+    entered = [k for k in shared.DEEP_PUBLISH_KEYS if k in CFG.paths.PRODUCTION_WRITES_ALLOWED]
+    for b, paths in writes.items():
+        for roots in [back] + ([{}] if entered else []):              # once a publish key is entered: as committed, too
+            with allowance(roots=roots, key=b, committed=True):
+                for p in paths:
+                    register.guard(p, 'the way back at')
+        with allowance(roots=back, key='serve:deep:epoch', committed=True):            # another command's key opens neither
+            for p in paths:
+                try:
+                    register.guard(p, 'the way back at')
+                except Refusal as e:
+                    assert 'G23' in str(e)
+                else:
+                    assert entered, (b, p)
 
 
 def test_the_install_lock_and_the_merge_log_under_ops():
@@ -1407,7 +1468,7 @@ TESTS = [test_the_key_names_exactly_the_chain_steps,
          test_the_deep_search_uses_production_roots_only_when_all_are_open, test_the_deep_search_keys_as_entered,
          test_the_deep_photometry_key,
          test_the_deep_rebase_key,
-         test_the_deep_switch_keys,
+         test_the_deep_switch_keys, test_a_deep_publish_key_needs_its_way_back,
          test_the_install_lock_and_the_merge_log_under_ops,
          test_an_injected_run_refuses, test_parity_is_unchanged_and_children_follow_the_parent,
          test_the_ten_minute_size_rule_of_the_chain,

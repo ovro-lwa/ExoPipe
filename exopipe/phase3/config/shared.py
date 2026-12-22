@@ -35,6 +35,25 @@ _PAGES_SUBLST_ROOTS = (('/fast/gh/main/phase3/sublst_pages',)
 # need the step's user to own the carried files (gh) or to have read and write access to them (protected_hardlinks):
 # under another user the hour REFUSES; it never copies
 _PAGES_SUBLST_NIGHT_OUT = ('/data07/gh/phase3/transients/_sublst_pages_night',)
+# THE WAY BACK of a deep publish: the two commands lib/serve/retired.rollback prints (cli.PERHOUR_BACKFILLS), with the roots
+# each writes. The first names an earlier sealed version again (--out: _records/serve, the pointer; the versions' directory:
+# the labels carried over, the coalescing slot), the second registers the former entries of the retired pages (--out; the
+# two-port registry serve.TWO_PORT_DIR). They enter paths.PRODUCTION_WRITES_ALLOWED no later than the first key that
+# publishes the deep run or its pages (DEEP_PUBLISH_KEYS): check_deep_way_back refuses the configuration otherwise, at load.
+DEEP_WAY_BACK_ROOTS = {
+    'serve:deep:switch-to': ('/data07/gh/phase3/transients', '/fast/gh/main/phase3/Run_P3S5.versions'),
+    'serve:deep:restore-pages': ('/data07/gh/phase3/transients', '/lustre/gh/main/phase3/serve')}
+DEEP_PUBLISH_KEYS = ('serve:deep:switch', 'serve:deep:epoch', 'pages:deep:epoch')
+
+
+def check_deep_way_back(allowed):
+    """paths.PRODUCTION_WRITES_ALLOWED (VALIDATE): with a key that publishes the deep run, both commands of its way back open
+    their roots too - a publish that nobody may take back does not go out."""
+    pub = [k for k in DEEP_PUBLISH_KEYS if k in (allowed or {})]
+    bad = [k for k, roots in DEEP_WAY_BACK_ROOTS.items() if not set(roots) <= set((allowed or {}).get(k) or ())] if pub else []
+    if bad:
+        raise ValueError(f'{", ".join(pub)} is entered without its way back: {", ".join(bad)} must open '
+                         + '; '.join(f'{k}: {", ".join(DEEP_WAY_BACK_ROOTS[k])}' for k in bad) + ' in the same commit or before')
 
 
 class paths(_Section):
@@ -314,6 +333,11 @@ class paths(_Section):
     #                           sealed versions, the journals' store, the coalescing slot) + its writer lock,
     #                           /lustre/gh/main/phase3/serve (serve.TWO_PORT_DIR)                     enters after its check
     #   'serve:deep:switch-to'  /data07/gh/phase3/transients (--out, the pointer), V                  enters after its check
+    #   'serve:deep:restore-pages'  /data07/gh/phase3/transients (--out), /lustre/gh/main/phase3/serve (serve.TWO_PORT_DIR)
+    #                                                                                                 enters after its check
+    #                           These two are the way back of a deep publish (DEEP_WAY_BACK_ROOTS): they enter no later than
+    #                           the first of 'serve:deep:switch', 'serve:deep:epoch' and 'pages:deep:epoch'
+    #                           (check_deep_way_back: the configuration does not load otherwise)
     #   'search:deep:pulsar-cells'  the per-hour deep search's roots, the archive included (a new search replaces the frames
     #                           of the cells' nights: gate G3). It MAY NOT ENTER before the frames it replaces are quarantined
     #                           under a key too: lib/search/deep_step.stage_quarantine only plans while PRODUCTION_WRITES is
@@ -351,6 +375,7 @@ class paths(_Section):
     # Config keys ('section.KEY') whose values are PINNED inputs - frozen, checksummed inputs a ruling names (e.g. a
     # frozen master tree, a tier-rule pin). They are protected like the keys in PROTECTED (DESIGN 11.4, 11.6).
     PINNED_INPUTS = ()
+    VALIDATE = {'PRODUCTION_WRITES_ALLOWED': check_deep_way_back}   # a deep publish key only with its way back
     # Canonical shared roots used by several steps (one name each - steps reference these, never their own copy).
     # Production roots of TODAY (no renames in the refactor window).
     COADD_SB_ROOT = '/data07/gh/phase3/coadd_sb'                 # deep working tree <LST>_<scope>/{coadd_final,subtracted,flow}
