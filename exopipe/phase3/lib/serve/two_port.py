@@ -107,6 +107,7 @@ import time
 import urllib.parse
 from collections.abc import MutableMapping
 
+from exopipe.phase3.lib.serve import audit_note
 from exopipe.phase3.lib.serve import label_identity
 from exopipe.phase3.lib.serve import page_index_guard
 from exopipe.phase3.lib.serve import page_state
@@ -695,7 +696,7 @@ def run_request(page, method, path, headers, body=b''):
     if maps[0] and method == 'GET' and dict((k.lower(), v) for k, v in hdrs).get('content-type', '').startswith('text/html'):
         text = payload.decode('utf-8')
         if status == 200:
-            text = stokes_banner.insert(page, path, text, maps[0], first=(label_identity.ambiguous_html,))
+            text = stokes_banner.insert(page, path, text, maps[0], first=(label_identity.ambiguous_html, audit_note.html_for))
         stamped = label_identity.stamp(text, maps[0]).encode('utf-8')
         if stamped != payload:
             payload = stamped

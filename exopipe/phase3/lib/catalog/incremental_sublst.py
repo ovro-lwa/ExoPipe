@@ -652,7 +652,7 @@ def _group(run, u, st, out, parent, om, record_dir=None):
     p = os.path.join(record_dir or out, GROUP_RECORD)
     rec.atomic_write_json(p, doc)
     u.meta['grouping'] = doc
-    u.add_output(p, 'night_grouping_record')
+    u.add_output(p, 'night_grouping_record', **({'night_dir': _real(out)} if record_dir else {}))
 
 
 def audited_since(out, lst, nights):

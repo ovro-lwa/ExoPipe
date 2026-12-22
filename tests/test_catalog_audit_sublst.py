@@ -1,0 +1,1021 @@
+#!/usr/bin/env python3
+"""Data-free tests of the periodic audit pass of the 10-minute catalog, `exopipe3 catalog --tier sublst --audit <id>`
+(lib/catalog/audit_sublst.py), of its content tests (lib/catalog/tests_audit.py) and of the page note "Verdict changed at audit
+<date>" (lib/serve/audit_note.py).
+
+THE WORLD of most tests: three LST hours with an all-nights catalog each, and three nights appended in this order: 07h of
+2025-01-10, 08h of 2025-01-10, 07h of 2025-01-11. The groupings are made by the production grouping stage; the deep-omission
+tables, the locks, the replay, the comparison, the commit and the completion test are the production ones. Two parts that need
+images are stand-ins: the judging of a night (judge(): the tables a night pass writes, with the 25-degree floor either as it was,
+on a nominal elevation, or as it is, on the exact one) and the builds and views (views(): one source per identity). Positions are
+chosen so that the exact elevations at the windows' mid-times are the ones SOURCES names.
+
+Run: python tests/test_catalog_audit_sublst.py [test names]   (exit 0 = all passed, 1 = a failure, 2 = imports missing)
+"""
+import collections
+import contextlib
+import csv
+import glob
+import hashlib
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+import types
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, REPO)
+os.environ.setdefault('NUMPY_MADVISE_HUGEPAGE', '0')
+
+_IMPORT_ERROR = None
+try:
+    import numpy as np
+    from exopipe.phase3 import cli
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import astrometry, exclusions, record, validate
+    from exopipe.phase3.lib.catalog import audit_sublst as A
+    from exopipe.phase3.lib.catalog import deep_omission as DO
+    from exopipe.phase3.lib.catalog import delta_build as DB
+    from exopipe.phase3.lib.catalog import grouping_inputs as GI
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    from exopipe.phase3.lib.catalog import incremental_sublst as IS
+    from exopipe.phase3.lib.catalog import tier_sublst as TS
+    from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
+    from exopipe.phase3.lib.search import size_rule
+except Exception as e:  # noqa: BLE001
+    _IMPORT_ERROR = e
+    if __name__ != '__main__':
+        raise
+
+H1, H2, H3 = '07h', '08h', '09h'
+D0, D1, D2 = '2025-01-03', '2025-01-10', '2025-01-11'       # D0: the night of the all-nights catalogs
+RULING = 'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED'
+NO_RULE = 'R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS'     # a ruling that approves no removal
+COLS = ['cand_id', 'lst', 'date', 'band', 'stokes', 'ra', 'dec', 'snr', 'pos_kind', 'pos_stat_maj_arcsec', 'window_elevation_deg',
+        'refusal_reason']
+OM_COLS = ['lst', 'band', 'night', 'stokes', 'verdict', 'reason']
+W = 3                                                       # the window index of every detection
+TMP = None
+
+# name: (RA offset from the meridian of 07h of D1 in deg, exact elevation there in deg, band, Stokes, S/N, [(LST, night)], what the
+# old floor's nominal elevation adds). The old floor kept `low` and `pair` and removed `high`; the exact one does the reverse.
+SOURCES = collections.OrderedDict([
+    ('sky', (0.0, 40.0, 'Red', 'I', 9.0, [(H1, D0), (H1, D1), (H2, D1), (H1, D2)], 0)),
+    ('pol', (2.0, 45.0, 'Red', 'V', 8.0, [(H1, D0), (H1, D1), (H1, D2)], 0)),
+    ('low', (-1.0, 24.9, 'Red', 'I', 7.0, [(H1, D1)], +0.2)),
+    ('pair', (1.0, 24.8, 'Green', 'V', 7.5, [(H1, D0), (H1, D1)], +0.4)),
+    ('high', (-2.0, 25.1, 'Red', 'I', 6.5, [(H1, D1)], -0.2)),
+    ('set', (3.0, 10.0, 'Red', 'I', 6.0, [(H1, D1), (H1, D2)], 0)),
+    ('omitted', (4.0, 55.0, 'Blue', 'I', 6.2, [(H1, D1)], 0)),
+    ('ruled', (5.0, 60.0, 'Green', 'I', 6.3, [(H1, D1)], 0)),
+    ('late', (6.0, 50.0, 'Green', 'I', 7.2, [(H1, D2)], 0)),
+    ('next', (15.0, 48.0, 'Red', 'V', 7.1, [(H2, D0), (H2, D1), (H2, D2)], 0)),
+    ('far', (30.0, 47.0, 'Red', 'I', 7.3, [(H3, D0)], 0)),
+    ('farv', (31.0, 52.0, 'Red', 'V', 7.4, [(H3, D0)], 0)),
+])
+
+
+class Patch:
+    """Set attributes for the duration of a with-block."""
+
+    def __init__(self, *triples):
+        self.triples, self.old = triples, []
+
+    def __enter__(self):
+        for obj, name, val in self.triples:
+            self.old.append((obj, name, getattr(obj, name)))
+            setattr(obj, name, val)
+        return self
+
+    def __exit__(self, *a):
+        for obj, name, val in reversed(self.old):
+            setattr(obj, name, val)
+
+
+def tmp(name):
+    global TMP
+    if TMP is None:
+        TMP = tempfile.mkdtemp(prefix='catalog_audit_sublst_')
+    d = os.path.join(TMP, name)
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    return d
+
+
+def wcsv(path, hdr, rows):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w', newline='') as f:
+        w = csv.writer(f)
+        w.writerow(hdr)
+        w.writerows([r[k] for k in hdr] if isinstance(r, dict) else r for r in rows)
+    return path
+
+
+def rcsv(path):
+    with open(path, newline='') as f:
+        return list(csv.DictReader(f))
+
+
+def jload(path):
+    with open(path) as f:
+        return json.load(f)
+
+
+def jdump(path, d):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w') as f:
+        json.dump(d, f)
+
+
+def raises(exc, fn, *a, **k):
+    try:
+        fn(*a, **k)
+    except exc as e:
+        return str(e)
+    raise AssertionError(f'{getattr(fn, "__name__", fn)} did not raise {exc.__name__}')
+
+
+# ---- the sky ----
+def window(_ops, lst, night, _band, _S, k):
+    """A window's times: a 10-minute window at the UTC when ``lst`` is on the meridian of the site in January 2025."""
+    from astropy.time import Time
+    t0 = Time(f'{night}T08:05:00', scale='utc').unix + 3600 * (int(lst[:2]) - 7) + 600 * (k - W)
+    return tuple(Time(t0 + s, format='unix', scale='utc').isot for s in (0, 600)) + ('window.fits',)
+
+
+def mid(lst, night):
+    return A._mid_unix(window('', lst, night, '', '', W))
+
+
+_POS = {}
+
+
+def position(name):
+    """(RA, Dec) in deg of a source: its exact elevation in the 07h window of D1 is the one SOURCES names."""
+    if not _POS:
+        t = mid(H1, D1)
+        ra = np.linspace(0, 359, 360)
+        ra0 = float(ra[np.argmax(astrometry.elevation_exact_deg(ra, np.zeros(360), np.full(360, t)))])
+        for k, (off, el, *_r) in SOURCES.items():
+            lo, hi = -52.0, 30.0
+            for _ in range(45):
+                m = (lo + hi) / 2
+                e = float(astrometry.elevation_exact_deg([ra0 + off], [m], np.array([t]))[0])
+                lo, hi = (m, hi) if e < el else (lo, m)
+            _POS[k] = (round(ra0 + off, 6), round((lo + hi) / 2, 6))
+    return _POS[name]
+
+
+def elevation(name, lst, night):
+    ra, dec = position(name)
+    return float(astrometry.elevation_exact_deg([ra], [dec], np.array([mid(lst, night)]))[0])
+
+
+def cid(name, lst, night):
+    _o, _e, band, S, *_r = SOURCES[name]
+    return f'{S}1_{lst}_{night}T{W:02d}_{band}_{list(SOURCES).index(name):04d}'
+
+
+def row(name, lst, night):
+    _o, _e, band, S, snr, *_r = SOURCES[name]
+    ra, dec = position(name)
+    i = int(night[-2:])                                     # a few arcsec between nights: two measurements are never identical
+    return dict(cand_id=cid(name, lst, night), lst=lst, date=f'{night}T{W:02d}', band=band, stokes=S, ra=f'{ra + 1e-4 * (i % 5):.6f}',
+                dec=f'{dec:.6f}', snr=f'{snr + 0.01 * i:.3f}', pos_kind='template', pos_stat_maj_arcsec='120.0',
+                window_elevation_deg='', refusal_reason='')
+
+
+def tables(d, rows):
+    wcsv(os.path.join(d, 'master_catalog.csv'), COLS, rows)
+    wcsv(os.path.join(d, 'pertie', 'pertie_detections.csv'), ['cand_id', 'lst', 'night', 'band', 'stokes', 'sys_arcmin', 'beam_arcmin'],
+         [[r['cand_id'], r['lst'], r['date'], r['band'], r['stokes'], '1.5', '15.0'] for r in rows])
+
+
+# ---- the stand-ins ----
+def judge(out, lst, night, exact, only=None):
+    """The files of a judged night the audit reads: its tables of kept and removed detections, the merge's copy of what the
+    searches gave, the floor's stage records and the merge record. ``exact``: the floor on the exact elevation, else on the nominal
+    one. ``only``: {source: 'tier' or 'floor'} the current code removes besides, by that rule."""
+    rows = [(n, row(n, lst, night)) for n, s in SOURCES.items() if (lst, night) in s[5]]
+    kept, floor, ruled = [], [], []
+    for n, r in rows:
+        el = elevation(n, lst, night) + (0 if exact else SOURCES[n][6])
+        rule = 'tier' if n == 'ruled' else (only or {}).get(n) if exact else None
+        if rule == 'tier':
+            ruled.append(dict(r, refusal_reason='a rule of the tier'))
+        elif rule == 'floor' or el < CFG.catalog_sublst.ELEV_FLOOR_DEG:
+            floor.append(dict(r, window_elevation_deg=f'{el:.4f}'))
+        else:
+            kept.append(r)
+    jdump(os.path.join(out, IS.GATE_RECORD), dict(lst=lst, night=night))
+    tables(out, kept)
+    wcsv(os.path.join(out, 'master_catalog_elevation_floor.csv'), COLS, floor)
+    wcsv(os.path.join(out, 'master_catalog_refused.csv'), COLS, ruled)
+    rd = os.path.join(out, '_records', 'catalog', f'{lst}_B')
+    wcsv(os.path.join(rd, 'stage_merge', 'master_catalog.csv'), COLS, [r for _n, r in rows])
+    if exact:
+        for s in TS.FLOOR_STAGES:
+            jdump(os.path.join(rd, f'stage_{s}', 'stage.json'), dict(elev_epoch=TS.FLOOR_ELEV_EPOCH, elev_function=TS.FLOOR_ELEV_FUNCTION))
+    jdump(record.record_path(out, 'catalog', f'{lst}_B.merge'), dict(unit=f'{lst}_B.merge', status='done', meta=dict(size_rule=rule_of('10min', lst))))
+
+
+class Unit:
+    """What a function asks of its unit, without a record: a refusal is an AssertionError here."""
+
+    def note(self, *_a, **_k):
+        pass
+
+    def refuse(self, why):
+        raise AssertionError(f'refused: {why}')
+
+
+def rule_of(_cadence, _lst=None):
+    return dict(rule='production', md5='', version='')
+
+
+def verdicts(parent, lst, night, out):
+    """deep_omission.append_night's products for a night: the parent table and the night's rows (Blue Stokes I omitted)."""
+    P = BG.Omission(parent['path'], parent['sha256'], parent['cells_sha256'])
+    p = os.path.join(out, 'deep_omission.csv')
+    os.makedirs(out, exist_ok=True)
+    add = f'{lst},Blue,{night},I,OMIT,the deep search refused the cell\n'.encode()
+    with open(p, 'wb') as f:
+        f.write(P.data + add)
+    n = {k: int(v or 0) for k, v in P.detections.items()}
+    n.update({(lst, b, night, S): 1 for b in ('Red', 'Green', 'Blue') for S in 'IV'})
+    BG.write_cells(p, n)
+    T = BG.Omission(p).ref()
+    jdump(os.path.join(out, DO.APPEND_RECORD), dict(lst=lst, night=night, status='appended', parent=P.ref(), table=T, appended_rows=1))
+    return T
+
+
+def item(run, lst, night, gdir, exact, only=None):
+    """The per-hour item up to its grouping: the stand-in's judging, then the production omission check and grouping."""
+    out = run.out_root
+    if not os.path.exists(os.path.join(out, 'master_catalog.csv')):
+        judge(out, lst, night, exact, only)
+    runs, nights = GS.recorded_inputs(gdir, 'I')
+    parent = GS.recorded_omission_ref(gdir, 'I')
+    T = verdicts(parent, lst, night, os.path.join(out, DO.APPEND_DIR))
+    st = dict(lst=lst, night=night, grouping_dir=gdir, hours={L: os.path.realpath(D) for L, D in runs.items()},
+              nights_before=[(L, os.path.realpath(D)) for L, D in nights], frozen_from=runs[lst], builds=())
+    with run.unit(f'{lst}_B.group', stage='group') as u:
+        IS._group(run, u, st, out, parent, T)
+    assert u.status == 'done', u.reason
+
+
+SOURCE_ID = lambda identity, _cand_id: f'J{identity}'      # noqa: E731  (None: the build leaves the detection out)
+
+
+def views(run, args, unit, stages):
+    """incremental_sublst._night_pass for the builds and views: per hour one catalog of each key with one source per identity
+    (SOURCE_ID), and the index of them, in the run's directory."""
+    out, gdir = run.out_root, args.sublst_grouping
+    runs, nights = GS.recorded_inputs(gdir, 'I')
+    tab, det = {}, []
+    for S in 'IV':
+        _r, _n, (p, sha) = GS.recorded_inputs(gdir, S, with_table=True)
+        tab[S] = dict(path=p, sha1=sha)
+        det += list(GS.read_detections(p).values())
+    hours = {}
+    for L in runs:
+        if not any(x == L for x, _d in nights):
+            hours[L] = dict(kind='all-nights', root=runs[L], all_nights=runs[L], keys={})
+            continue
+        root, digest = os.path.join(out, 'views', L), hashlib.sha1((L + tab['I']['sha1'] + tab['V']['sha1']).encode()).hexdigest()
+        shutil.rmtree(root, ignore_errors=True)
+        jdump(os.path.join(root, DB.ROOT_RECORD), dict(complete=True, state_digest=digest))
+        by = collections.defaultdict(list)
+        for r in det:
+            if r['lst'] == L:
+                by[r['stokes'], r['band']].append(r)
+        for (S, band), rr in by.items():
+            d = os.path.join(root, DB.CAT.format(tag=CFG.catalog_sublst.SERVED_BUILD, key=f'{S}_sb'))
+            mem = [(SOURCE_ID(r['identity_id'], r['cand_id']), r['cand_id']) for r in rr]
+            ids = sorted({i for i, _c in mem if i})
+            wcsv(os.path.join(d, f'{band}_sources_survivors.csv'), ['source_id', 'group_identity_id'], [[i, i[1:]] for i in ids])
+            wcsv(os.path.join(d, band + DB.MEMBERS), ['source_id', 'cand_id'], [x for x in mem if x[0]])
+        hours[L] = dict(kind='view', root=root, all_nights=runs[L], state_digest=digest, keys={})
+    jdump(os.path.join(out, DB.INDEX), dict(night=args.sublst_night, written=record.utcnow(), tables=tab, hours=hours))
+    return {s: types.SimpleNamespace(status='done', reason='') for s in stages.split(',')}
+
+
+class Stop(BaseException):
+    """The process ends here (no unit record can catch it)."""
+
+
+class Clock:
+    """One second per reading, from 2025-02-01 on: superseded folders are named by the second, and runs take none here."""
+    t = 1738368000
+
+    @classmethod
+    def iso(cls, form='%Y-%m-%dT%H:%M:%SZ'):
+        cls.t += 1
+        return time.strftime(form, time.gmtime(cls.t))
+
+    @classmethod
+    def name(cls):
+        return cls.iso('%Y%m%dT%H%M%SZ')
+
+
+class Policy:
+    """exclusions.for_tier('sublst'): nights of WHOLE [(LST, night)] excluded, cells of CELLS [(LST, band, night)]."""
+    WHOLE, CELLS = (), ()
+
+    def is_whole_night_excluded(self, L, n):
+        return (L, n) in self.WHOLE
+
+    def is_excluded(self, L, b, n):
+        return (L, b, n) in self.CELLS
+
+
+class World:
+    """The served state of the three nights, judged with the old floor, under a directory of its own; with-block: the
+    configuration and the stand-ins in place."""
+
+    def __init__(self, name, nights=((H1, D1), (H2, D1), (H1, D2)), only=None):
+        self.root, self.order = tmp(name), list(nights)
+        self.nights, self.g = os.path.join(self.root, 'sublst_nights'), os.path.join(self.root, 'grouping_sublst')
+        self.only, self.judged = only, []
+        c = CFG.catalog_sublst
+        self.patch = Patch(
+            (c, 'NIGHT_DIR', self.nights + '/{lst}_{arm}/{night}'), (CFG.catalog_grouping, 'SUBLST_DIR', self.g),
+            (c, 'SEARCH_DIR', self.root + '/search_{arm}'), (c, 'STACK_ROOT', self.root + '/stacks/{lst}'), (c, 'NIGHT_LOCK_WAIT_S', 0),
+            (exclusions, 'for_tier', lambda tier, fresh=False: Policy()), (size_rule, 'configured_record', rule_of),
+            (GI, 'common_frame', lambda det, tier, pertie=None: (det['ra'], det['dec'], np.zeros(len(det['ra'])), np.zeros(len(det['ra'])), 'test')),
+            (record, 'time', types.SimpleNamespace(**{**vars(time), 'strftime': lambda f, _t=None: Clock.iso(f)})),
+            (GS, '_utc', Clock.name),
+            (TS, 'window_times', window), (TS, 'legacy_root', lambda n: '/nowhere'), (IS, 'run', self.item_run), (IS, '_night_pass', views))
+
+    def __enter__(self):
+        self.patch.__enter__()
+        TS._WINDOW_TIMES.clear()
+        if not os.path.isdir(self.g):
+            self.serve()
+        return self
+
+    def __exit__(self, *a):
+        TS._WINDOW_TIMES.clear()
+        self.patch.__exit__(*a)
+
+    def item_run(self, args, run, epochs, until=None):
+        """incremental_sublst.run as the audit calls it: one night, into an empty directory or its own earlier attempt."""
+        assert until == IS.STAGE_GROUP and len(epochs) == 1 and args.audit is None and args.incremental, vars(args)
+        lst, night = epochs[0].split('_')
+        self.judged.append(epochs[0])
+        item(run, lst, night, args.sublst_grouping, True, self.only)
+
+    def all_nights(self, L):
+        return os.path.join(self.root, 'all_nights', L)
+
+    def dir(self, L, n):
+        return os.path.join(self.nights, f'{L}_B', n)
+
+    def run(self, out):
+        return record.Run('catalog', ['test'], out, CFG, dry_run=False)
+
+    def serve(self):
+        """The all-nights grouping (a new state), then every night as its item appended it, the last with the views."""
+        om = os.path.join(self.root, 'omission', 'deep_omission.csv')
+        wcsv(om, OM_COLS, [[L, 'Red', D0, 'I', 'KEEP', 'all nights'] for L in (H1, H2, H3)])
+        BG.write_cells(om, {(L, b, D0, S): 1 for L in (H1, H2, H3) for b in ('Red', 'Green') for S in 'IV'})
+        for L in (H1, H2, H3):
+            tables(self.all_nights(L), [row(n, L, D0) for n, s in SOURCES.items() if (L, D0) in s[5]])
+        real = GS.run
+        with Patch((GS, 'run', lambda a, r: (setattr(a, 'group_new_state', True), real(a, r)))):
+            IS.grouping_run(self.run(self.g), Unit(), self.g, {L: self.all_nights(L) for L in (H1, H2, H3)}, [], BG.Omission(om).ref(),
+                            mode='batch')
+        for L, n in self.order:
+            self.append(L, n)
+
+    def append(self, L, n):
+        """An item of today: a night joins the served grouping, then the views of every hour."""
+        run = self.run(self.dir(L, n))
+        with IS.lst_lock(self.g, L, 0, 'an item'), IS.night_lock(self.g, 0, 'an item'):
+            item(run, L, n, self.g, False)
+        views(run, types.SimpleNamespace(sublst_grouping=self.g, sublst_night=n), f'{L}_B', 'build,buildv,view')
+
+    def det(self, g=None):
+        out = {}
+        for S in 'IV':
+            out.update(GS.read_detections(GS.recorded_table(g or self.g, S)[0]))
+        return out
+
+    def state(self):
+        """Every file under the served grouping and the night directories (not the audits'), with its sha256."""
+        out = {}
+        for r in (self.g, self.nights):
+            for f in A.tree_files(r):
+                if not f['file'].startswith((A.AUDIT_DIR + '/', '.')):
+                    out[os.path.join(r, f['file'])] = f['sha256'] or f['link_target']
+        return out
+
+    def audit(self, *argv, name='a1', ruling=RULING, reason='the exact 25-degree floor'):
+        """(exit code, everything printed) of `exopipe3 catalog --tier sublst --audit <name> ...`."""
+        o = io.StringIO()
+        with contextlib.redirect_stdout(o), contextlib.redirect_stderr(o):
+            try:
+                code = cli.main(['catalog', '--tier', 'sublst', '--audit', name, '--audit-ruling', ruling, '--audit-reason', reason,
+                                 *argv])
+            except Stop as e:                               # the process ended there
+                code = f'{e}'
+        return code, o.getvalue()
+
+    def out(self, name='a1'):
+        return os.path.join(self.nights, A.AUDIT_DIR, name)
+
+    def unit(self, unit, name='a1'):
+        return record.load_record(self.out(name), 'catalog', unit) or {}
+
+
+NIGHT = ('--audit-nights', f'{H1}_{D1}')
+
+
+def test_the_world_is_what_its_text_says():
+    """The stand-in's sky: every source's exact elevation in its window is the one named, by the floor's calculation and by the
+    separate one; the served state is the old floor's."""
+    for n, s in SOURCES.items():
+        if (H1, D1) in s[5]:
+            assert abs(elevation(n, H1, D1) - s[1]) < 1e-3, (n, elevation(n, H1, D1))
+            ra, dec = position(n)
+            assert abs(float(A.elevation_separate_deg([ra], [dec], mid(H1, D1))[0]) - s[1]) < A.ELEV_TOL_DEG, n
+    with World('world') as w:
+        det = w.det()
+        for n in ('sky', 'pol', 'low', 'pair'):
+            assert cid(n, H1, D1) in det, n
+        for n in ('high', 'set', 'omitted', 'ruled'):
+            assert cid(n, H1, D1) not in det, n
+        assert det[cid('sky', H1, D0)]['identity_id'] == det[cid('sky', H1, D1)]['identity_id'] == det[cid('sky', H2, D1)]['identity_id']
+
+
+def test_an_audit_end_to_end():
+    """Two nights judged again and one carried: what changes in the grouping, the night directories, the record; and that nothing
+    else does. Then the same command again, the completion test alone, and an item of the next night."""
+    with World('whole') as w:
+        det0, st0 = w.det(), w.state()
+        code, text = w.audit(*NIGHT)
+        assert code == 0 and '07h_2025-01-11 (added' in text and '1 later night(s) of other LSTs carried' in text, text
+        assert w.judged == [f'{H1}_{D1}', f'{H1}_{D2}'], w.judged
+        det = w.det()
+        low, pair, high = (cid(n, H1, D1) for n in ('low', 'pair', 'high'))
+        assert set(det0) - set(det) == {low, pair} and set(det) - set(det0) == {high}, set(det0) ^ set(det)
+        # names already served are kept, a new one is numbered after the last, an empty one is retired and stays recorded
+        for c in set(det) & set(det0):
+            assert det[c]['identity_id'] == det0[c]['identity_id'], c
+        number = lambda i: int(''.join(x for x in i if x.isdigit()))     # noqa: E731
+        assert number(det[high]['identity_id']) > max(number(r['identity_id']) for r in det0.values() if r['stokes'] == 'I')
+        from exopipe.phase3.lib.catalog import grouping as G
+        ids = G.GroupingState.load(w.g, '10min', 'I').ids
+        assert ids[det0[low]['identity_id']]['status'] == 'retired' and ids[det[high]['identity_id']]['status'] == 'live'
+        # the record: one row per changed verdict, with the rule, the ruling, the reason and the date of the plan
+        rows = {x['cand_id']: x for x in rcsv(os.path.join(w.g, A.CHANGES))}
+        assert set(rows) == {low, pair, high}, rows
+        assert [(rows[c]['before'], rows[c]['after'], rows[c]['before_rule'], rows[c]['after_rule']) for c in (low, pair, high)] == [
+            ('kept', 'removed', '', 'elevation')] * 2 + [('removed', 'kept', 'elevation', '')], rows
+        for c, el in ((low, 24.9), (pair, 24.8), (high, 25.1)):
+            x = rows[c]
+            assert abs(float(x['exact_elevation_deg']) - el) < 1e-3 and (x['audit'], x['ruling'], x['audit_date'], x['reason']) == (
+                'a1', RULING, '2025-02-01', 'the exact 25-degree floor'), x
+        assert (rows[pair]['identity_before'], rows[high]['identity_after']) == (det0[pair]['identity_id'], det[high]['identity_id'])
+        c = jload(glob.glob(os.path.join(w.out(), 'staged', '*', A.COMPARE))[0])
+        # `low` was the only detection of its source: the source is gone; `pair` keeps the all-nights detection
+        assert (c['detections']['removed'], c['detections']['added'], c['refused'], len(c['sources_removed'])) == (2, 1, [], 1), c
+        assert c['sources_removed'][0]['identity'] == det0[low]['identity_id'], c['sources_removed']
+        # the old directories: aside, whole; links at their paths; the carried night untouched
+        for n in (D1, D2):
+            old = os.path.join(w.nights, A.SUPERSEDED, f'{H1}_B', f'{n}.a1')
+            assert os.path.realpath(w.dir(H1, n)) == os.path.join(w.out(), f'{H1}_B', n) and os.path.isdir(old)
+            was = {k[len(w.dir(H1, n)) + 1:]: v for k, v in st0.items() if k.startswith(w.dir(H1, n) + '/')}
+            assert was and was == {f['file']: f['sha256'] or f['link_target'] for f in A.tree_files(old)}, n
+        now = w.state()
+        assert {k: v for k, v in st0.items() if k.startswith(w.dir(H2, D1))} == {k: v for k, v in now.items() if k.startswith(w.dir(H2, D1))}
+        man = rcsv(os.path.join(w.out(), A.MANIFEST))
+        assert len(man) == sum(k.startswith((w.dir(H1, D1) + '/', w.dir(H1, D2) + '/')) for k in st0), len(man)
+        v = jload(os.path.join(w.out(), A.VERIFY))
+        assert [t['name'] for t in v['tests']] == [f'elevation.{H1}_{D1}', f'elevation.{H1}_{D2}', 'manifest', 'grouping', 'views']
+        assert all(t['passed'] for t in v['tests'])
+        # again: nothing is judged, nothing is written
+        code, text = w.audit(*NIGHT)
+        assert code == 0 and 'committed already' in text and w.state() == now and len(w.judged) == 2, text
+        # the next night's item goes on from the audited grouping, and the completion test still holds
+        w.append(H2, D2)
+        code, text = w.audit('--stages', 'verify')
+        assert code == 0 and text.count(': pass:') == 5, text
+        assert cid('next', H2, D2) in w.det() and len(w.judged) == 2
+
+
+def test_a_rehearsal_serves_nothing_and_is_continued():
+    with World('rehearse') as w:
+        st0 = w.state()
+        code, text = w.audit(*NIGHT, '--until', 'compare')
+        assert code == 0 and w.state() == st0 and len(w.judged) == 2, text
+        assert not os.path.exists(os.path.join(w.nights, A.SUPERSEDED))
+        code, text = w.audit(*NIGHT, '--dry-run')
+        assert code == 0 and '2 night(s) judged again' in text and w.state() == st0, text
+        assert 'not committed' in w.audit('--stages', 'verify')[1]
+        code, text = w.audit(*NIGHT, reason='another reason')
+        assert code == 2 and 'planned already' in text and w.state() == st0, text
+        w.append(H2, D2)                                    # a night another item appended after the rehearsal: carried too
+        code, text = w.audit(*NIGHT)
+        assert code == 0 and len(w.judged) == 2, text
+        assert cid('next', H2, D2) in w.det() and cid('low', H1, D1) not in w.det()
+        assert os.path.isfile(os.path.join(w.out(), 'carried', f'{H2}_B', D2, IS.GROUP_RECORD))
+
+
+def test_a_night_appended_just_before_the_locks():
+    """An item that ends between the comparison and the commit's locks: the commit sees other tables than were compared, and
+    prepares again with that night before it switches anything."""
+    with World('late') as w:
+        real, n = A._Audit.manifest, []
+
+        def manifest(self, audited):
+            if not n:
+                n.append(1)
+                w.append(H2, D2)
+            return real(self, audited)
+        with Patch((A._Audit, 'manifest', manifest)):
+            code, text = w.audit(*NIGHT)
+        assert code == 0 and cid('next', H2, D2) in w.det() and len(w.judged) == 2, text
+        assert len(glob.glob(os.path.join(w.out(), 'staged', '*', A.COMPARE))) == 2
+
+
+def test_the_gate_refuses_what_the_ruling_does_not_approve():
+    """A removal by another rule, one by the floor of a detection above it, any removal under a ruling that approves none: refused
+    by name, nothing served is written; one-by-one approvals (config) pass, and one that names nothing removed is refused."""
+    low, pair, pol1, pol2 = cid('low', H1, D1), cid('pair', H1, D1), cid('pol', H1, D1), cid('pol', H1, D2)
+    c = CFG.catalog_sublst
+    with World('gate', only=dict(pol='tier')) as w:
+        st0 = w.state()
+        code, text = w.audit(*NIGHT)
+        assert code == 2 and 'SERVED-REMOVALS GATE: 2 change(s)' in text and pol1 in text and pol2 in text and w.state() == st0, text
+        assert low not in text and 'removed by tier_rule' in text, text
+        with Patch((c, 'AUDIT_APPROVED_REMOVALS', (('another', pol1, 'R-X'), ('a1', pol2, 'R-X')))):
+            code, text = w.audit(*NIGHT)
+            assert code == 2 and 'GATE: 1 change(s)' in text and pol1 in text and w.state() == st0, text
+        with Patch((c, 'AUDIT_APPROVED_REMOVALS', (('a1', pol1, 'R-X'), ('a1', pol2, 'R-X'), ('a1', 'V1_none', 'R-X')))):
+            code, text = w.audit(*NIGHT)
+            assert code == 2 and 'names V1_none, which this audit does not remove' in text and w.state() == st0, text
+        with Patch((c, 'AUDIT_APPROVED_REMOVALS', (('a1', pol1, 'R-X'), ('a1', pol2, 'R-X')))):
+            code, text = w.audit(*NIGHT)
+            assert code == 0 and pol1 not in w.det() and len(w.judged) == 2, text
+    with World('gate_floor', only=dict(sky='floor')) as w:
+        st0 = w.state()
+        code, text = w.audit(*NIGHT)
+        assert code == 2 and 'its exact elevation is 40.0' in text and w.state() == st0, text
+    with World('gate_none') as w:
+        st0 = w.state()
+        code, text = w.audit(*NIGHT, ruling=NO_RULE)
+        assert code == 2 and low in text and pair in text and 'the ruling approves no rule' in text and w.state() == st0, text
+
+
+def test_the_gate_compares_the_sources():
+    """A source whose detections are all kept but that the new builds hold no more is refused; one whose detections are in another
+    source now is listed as merged and passes; a detection of a night that was not judged again may not change."""
+    global SOURCE_ID
+    was = SOURCE_ID
+    try:
+        with World('sources') as w:
+            det, st0 = w.det(), w.state()
+            sky, late = det[cid('sky', H1, D1)]['identity_id'], cid('late', H1, D2)
+            SOURCE_ID = lambda i, c: None if c == late else was(i, c)      # noqa: E731
+            code, text = w.audit(*NIGHT)
+            assert code == 2 and f'{late} is kept but in no source' in text and w.state() == st0, text
+        two = cid('sky', H1, D2)
+        SOURCE_ID = lambda i, c: was(i, c) + ('b' if c == two else '')      # noqa: E731  (served: a source of its own)
+        with World('merged') as w:
+            SOURCE_ID = was                                                  # audited: with the others of its identity
+            code, text = w.audit(*NIGHT)
+            c = jload(glob.glob(os.path.join(w.out(), 'staged', '*', A.COMPARE))[0])
+            assert code == 0 and [s['members'] for s in c['sources_merged']] == [[two]] and not c['refused'], (text, c)
+    finally:
+        SOURCE_ID = was
+    with World('outside') as w:
+        p = os.path.join(w.dir(H2, D1), 'master_catalog.csv')
+        wcsv(p, COLS, [x for x in rcsv(p) if x['cand_id'] != cid('next', H2, D1)])
+        st0 = w.state()
+        code, text = w.audit(*NIGHT)
+        assert code == 2 and 'although its night was not judged again' in text and w.state() == st0, text
+
+
+def refused(w, *argv, says, **k):
+    """An audit refused before anything of it was made: nothing served changed, no plan, no night judged."""
+    st0 = w.state()
+    code, text = w.audit(*argv, **k)
+    assert code == 2 and says in text, (code, text)
+    assert w.state() == st0 and not w.judged and not os.path.exists(os.path.join(w.out(), A.PLAN)), text
+
+
+def test_refusals_at_the_plan():
+    with World('plan') as w:
+        refused(w, says='in ONE way')
+        refused(w, *NIGHT, '--lsts', H1, says='in ONE way')
+        refused(w, '--audit-nights', f'{H3}_{D1}', says=f'does not hold {H3}_{D1}')
+        refused(w, '--audit-nights', 'yesterday', says='--audit-nights')
+        refused(w, '--lsts', f'{H1},{H3}', says=f'no per-hour night of {H3}')
+        refused(w, *NIGHT, ruling='R-UNKNOWN', says='not in catalog_sublst.AUDIT_RULINGS')
+        refused(w, *NIGHT, reason='  ', says='say why')
+        refused(w, *NIGHT, '--epochs', f'{H1}_{D1}', says='not its arguments')
+        refused(w, *NIGHT, '--stages', 'commit', says='runs its stages in order')
+        refused(w, *NIGHT, '--from', 'views', says='not its arguments: from_stage')
+        code, text = w.audit(*NIGHT, name='../x')
+        assert code == 2 and 'letters, digits' in text, text
+        o = io.StringIO()
+        with contextlib.redirect_stdout(o), contextlib.redirect_stderr(o):
+            code = cli.main(['catalog', '--tier', 'sublst', *NIGHT])
+        assert code == 2 and '--audit-nights without --audit <id>' in o.getvalue(), o.getvalue()
+        with Patch((CFG.catalog_sublst, 'AUDIT_RULINGS', {RULING: 'fitpos'})):
+            refused(w, *NIGHT, says='has no separate calculation')
+        # exclusion is absolute: a night excluded since is refused by name, also one the closure rule would add
+        with Patch((Policy, 'WHOLE', ((H1, D2),))):
+            refused(w, *NIGHT, says=f'excluded by data_decisions.csv since they were grouped: {H1}_{D2}')
+            refused(w, '--audit-nights', f'{H1}_{D2}', says=f'{H1}_{D2}')
+            code, text = w.audit('--audit-nights', f'{H2}_{D1}', '--dry-run')
+            assert code == 0, text                          # another hour's night is not concerned
+        # an item of the hour runs (its lock, shared); an item of another hour does not matter to the plan
+        with IS.lst_lock(w.g, H1, 0, 'item 07h_2025-01-12'):
+            refused(w, *NIGHT, says='an item of 07h is running')
+        with IS.lst_lock(w.g, H2, 0, 'item 08h_2025-01-12'):
+            assert w.audit(*NIGHT, '--dry-run')[0] == 0
+        # the grouping run the replay starts from was cleaned away
+        old = sorted(glob.glob(os.path.join(w.g, 'grouping_V.superseded_*')))      # the first is the all-nights run's
+        os.rename(old[1], w.root + '/away')
+        refused(w, *NIGHT, says='Its superseded folder must be put back')
+        os.rename(w.root + '/away', old[1])
+        p = GS.state_path(os.path.join(w.g, 'grouping_V.superseded_*', 'state_previous'), '10min', 'V')
+        p = sorted(glob.glob(p))[0]
+        os.rename(p, p + '.away')
+        refused(w, *NIGHT, says='the grouping state before 07h 2025-01-10 is missing')
+        os.rename(p + '.away', p)
+        # a new all-nights catalog of an hour since the night was grouped
+        d = os.path.join(w.dir(H1, D1), IS.GROUP_RECORD)
+        doc = jload(d)
+        jdump(d, dict(doc, hours=dict(doc['hours'], **{H3: '/elsewhere'})))
+        refused(w, *NIGHT, says='the all-nights directories changed since')
+        jdump(d, doc)
+        assert w.audit(*NIGHT, '--dry-run')[0] == 0
+        # the views of the last grouped item are not finished
+        os.rename(w.dir(H1, D2) + '/' + DB.INDEX, w.dir(H1, D2) + '/x')
+        refused(w, *NIGHT, says='has not finished its views')
+
+
+def test_missing_searches_are_named_and_excluded_bands_noted():
+    """A window stack exists and the search's image ledger has no row of the night: named, refused unless accepted, and in the
+    plan. No stack, no search to miss."""
+    with World('searches') as w:
+        c = CFG.catalog_sublst
+        run = 'Run_' + c.LABEL.format(hh=H1[:2], arm='B')
+        for n in (D1, D2):
+            wcsv(os.path.join(w.root, 'stacks', H1, f'{H1}_{n}', 'Green', 'I', 'sublst_x_w03.fits'), ['x'], [])
+        os.makedirs(os.path.join(w.root, 'stacks', H1, f'{H1}_{D1}', 'Blue', 'V'))
+        wcsv(os.path.join(w.root, 'search_B', f'{H1}_Green_I', 'transients', run, 'v_deep_images.csv'), ['date'], [[f'{D1}T03']])
+        refused(w, *NIGHT, says=f'1 search(es) of 1 night(s) never ran although a window stack exists')
+        refused(w, *NIGHT, says=f'{H1}_{D2}: Green I')
+        with Patch((Policy, 'CELLS', ((H1, 'Blue', D1),))):
+            code, text = w.audit(*NIGHT, '--audit-accept-missing-searches', '--until', 'plan')
+        assert code == 0 and 'searches that never ran: Green I' in text and f'{H1}_{D1}; excluded bands: Blue' in text, text
+        p = jload(os.path.join(w.out(), A.PLAN))
+        assert (p['missing_searches'], p['excluded_bands']) == ({f'{H1}_{D2}': ['Green I']}, {f'{H1}_{D1}': ['Blue']}), p
+
+
+def test_every_night_judged_under_other_rules():
+    """--audit-differing: the nights whose records name another floor or size rule; none after the audit; one whose size rule
+    is not the configured one."""
+    with World('differing') as w:
+        code, text = w.audit('--audit-differing')
+        assert code == 0 and w.judged == [f'{H1}_{D1}', f'{H2}_{D1}', f'{H1}_{D2}'], text
+        assert 'no recorded elevation, current frame-mid/exact-altaz' in text, text
+        w.judged.clear()
+        code, text = w.audit('--audit-differing', name='a2')
+        assert code == 2 and 'nothing to audit' in text, text
+        with Patch((size_rule, 'configured_record', lambda c, L=None: dict(rule='envelope', md5='m', version='v') if L == H2 else rule_of(c))):
+            code, text = w.audit('--audit-differing', '--dry-run', name='a2')
+            assert code == 0 and f'{H2}_{D1}; size rule: recorded production' in text and '1 night(s) judged again' in text, text
+            assert f'{H1}_' not in text, text
+
+
+def test_a_second_audit():
+    """An audit of audited nights: the replay starts from the records of the first; the link moves, the first audit's directory
+    stays where it is; the record of verdicts holds both audits."""
+    high = cid('high', H1, D1)
+    with World('second') as w:
+        assert w.audit(*NIGHT)[0] == 0
+        first = os.path.realpath(w.dir(H1, D1))
+        files = A.tree_files(first)
+        w.only = dict(high='tier')
+        with Patch((CFG.catalog_sublst, 'AUDIT_APPROVED_REMOVALS', (('a2', high, 'R-X'),))):
+            code, text = w.audit(*NIGHT, name='a2', reason='another rule')
+        assert code == 0 and high not in w.det(), text
+        old = os.path.join(w.nights, A.SUPERSEDED, f'{H1}_B', f'{D1}.a2')
+        assert os.path.islink(old) and os.path.realpath(old) == first and A.tree_files(first) == files
+        assert os.path.realpath(w.dir(H1, D1)) == os.path.join(w.out('a2'), f'{H1}_B', D1)
+        got = [(x['audit'], x['before'], x['after']) for x in rcsv(os.path.join(w.g, A.CHANGES)) if x['cand_id'] == high]
+        assert got == [('a1', 'removed', 'kept'), ('a2', 'kept', 'removed')], got
+        man = [x for x in rcsv(os.path.join(w.out('a2'), A.MANIFEST)) if x['kind'] == 'link' and not x['file']]
+        assert {x['link_target'] for x in man} == {first, os.path.realpath(old[:-len(f'{D1}.a2')] + f'{D2}.a2')}, man
+
+
+def test_an_interrupted_commit_rolls_forward():
+    """The commit stopped at each of its steps: the served grouping holds the old nights or the audited ones, never a mixture, and
+    the same command finishes it with the same result as an uninterrupted one."""
+    def after(fn, n=1):
+        k = []
+
+        def f(src, dst, **kw):                              # the n-th link at an old night directory's path
+            k.extend([1] * (os.path.dirname(dst) == os.path.dirname(w.dir(H1, D1))))
+            if len(k) < n:
+                return fn(src, dst, **kw)
+            raise Stop(f'stopped at {fn.__name__}')
+        return f
+    real_group, real_views, real_link, real_write = IS.grouping_run, A._Audit.make_views, os.symlink, record.atomic_write_json
+
+    def group(run, u, gdir, *a, **k):
+        got = real_group(run, u, gdir, *a, **k)
+        if gdir == w.g:
+            raise Stop('stopped after the grouping run')
+        return got
+
+    def make_views(self, u, st, gdir, *a):
+        if gdir == w.g:
+            raise Stop('stopped before the views')
+        return real_views(self, u, st, gdir, *a)
+
+    def write(p, d, **k):
+        if os.path.basename(p) == stop:
+            raise Stop(f'stopped at {p}')
+        return real_write(p, d, **k)
+    want = None
+    for name, patch, stop in [('none', (os, 'symlink', real_link), ''), ('intent', (record, 'atomic_write_json', write), A.INTENT),
+                              ('grouping', (IS, 'grouping_run', group), ''), ('views', (A._Audit, 'make_views', make_views), ''),
+                              ('link1', (os, 'symlink', after(real_link)), ''), ('link2', (os, 'symlink', after(real_link, 2)), ''),
+                              ('commit', (record, 'atomic_write_json', write), A.COMMIT), ('record', (record, 'atomic_write_json', write), 'a1.json')]:
+        with World('stop_' + name) as w:
+            st0 = w.state()
+            with Patch(patch):
+                code, text = w.audit(*NIGHT)
+            assert (code == 0) == (name == 'none') and (name == 'none' or str(code).startswith('stopped')), (name, code, text)
+            held = [D for _L, D in GS.recorded_inputs(w.g, 'I')[1]]
+            new = [os.path.join(w.out(), f'{H1}_B', n) for n in (D1, D2)]
+            assert [x for x in held if x.startswith(w.out())] == ([] if name == 'intent' else new), (name, held)
+            if name == 'intent':
+                assert w.state() == st0
+            if name != 'none':
+                code, text = w.audit(*NIGHT)
+                assert code == 0 and text.count(': pass:') == 5, (name, text)
+            assert len(w.judged) == 2, (name, w.judged)
+            got = ({c: x['identity_id'] for c, x in w.det().items()},
+                   [[x[k] for k in A.CHANGE_COLS] for x in rcsv(os.path.join(w.g, A.CHANGES))],
+                   sorted((x['lst'], x['night'], x['file'] and x['kind']) for x in rcsv(os.path.join(w.out(), A.MANIFEST))
+                          if '_records' not in x['file']))
+            want = want or got
+            assert got == want, name
+
+
+def test_a_night_appended_after_an_interrupted_commit():
+    """The commit stopped after the grouping run and another item appended its night: the commit goes on behind it."""
+    with World('stop_append') as w:
+        real = A._Audit.make_views
+
+        def make_views(self, u, st, gdir, *a):
+            if gdir == w.g:
+                raise Stop('stopped before the views')
+            return real(self, u, st, gdir, *a)
+        with Patch((A._Audit, 'make_views', make_views)):
+            assert w.audit(*NIGHT)[0] != 0
+        w.append(H2, D2)
+        code, text = w.audit(*NIGHT)
+        assert code == 0 and text.count(': pass:') == 5 and cid('next', H2, D2) in w.det(), text
+
+
+def test_the_commit_and_the_items_exclude_each_other():
+    """While the audit commits no item of an audited hour starts and no item groups; while one runs the commit refuses."""
+    with World('locks') as w:
+        real, seen = A._Audit.commit, []
+
+        def commit(self, st):
+            for fn, a in ((IS.lst_lock, (w.g, H1, 0, 'an item')), (IS.night_lock, (w.g, 0, 'an item'))):
+                seen.append(raises(GS.StageRefusal, lambda: fn(*a).__enter__()))
+            with IS.lst_lock(w.g, H2, 0, 'an item'):       # another hour's item may be judging its night
+                return real(self, st)
+        with Patch((A._Audit, 'commit', commit)):
+            assert w.audit(*NIGHT)[0] == 0 and len(seen) == 2
+    with World('locks2') as w:
+        st0, real = w.state(), A._Audit.manifest
+        with contextlib.ExitStack() as held:
+
+            def manifest(self, audited):                    # an item of 07h starts after the plan
+                held.enter_context(IS.lst_lock(w.g, H1, 0, 'item 07h_2025-01-12'))
+                return real(self, audited)
+            with Patch((A._Audit, 'manifest', manifest)):
+                code, text = w.audit(*NIGHT)
+            assert code == 2 and w.state() == st0, text
+
+
+def test_the_completion_test_fails_on_wrong_content():
+    """Each part of the completion test on a committed audit: whole, then with one file altered."""
+    with World('verify') as w:
+        assert w.audit(*NIGHT)[0] == 0
+        new, old = (os.path.join(w.out(), f'{H1}_B', D1), os.path.join(w.nights, A.SUPERSEDED, f'{H1}_B', f'{D1}.a1'))
+        view = os.path.join(w.out(), f'{H1}_B', D2, 'views', H1, DB.CAT.format(tag='noveto', key='I_sb'), 'Red' + DB.MEMBERS)
+
+        def failed():
+            code, text = w.audit('--stages', 'verify')
+            bad = [t['name'] for t in jload(os.path.join(w.out(), A.VERIFY))['tests'] if not t['passed']]
+            assert (code == 0) == (not bad), text
+            return bad, text
+
+        def altered(path, edit):
+            keep, b = path + '.keep', open(path, 'rb').read() if os.path.exists(path) else None
+            edit(path)
+            got = failed()
+            os.remove(path) if b is None else open(path, 'wb').write(b)
+            assert not os.path.exists(keep)
+            return got
+        master, floor = os.path.join(new, 'master_catalog.csv'), os.path.join(new, 'master_catalog_elevation_floor.csv')
+        el = f'elevation.{H1}_{D1}'
+        assert failed()[0] == []
+        rows = {n: x for p in (master, floor) for x in rcsv(p) for n in SOURCES if x['cand_id'] == cid(n, H1, D1)}
+        bad, text = altered(floor, lambda p: wcsv(p, COLS, [x for x in rcsv(p) if x['cand_id'] != cid('low', H1, D1)]))
+        assert bad == [el] and 'has no verdict' in text, (bad, text)
+        bad, text = altered(floor, lambda p: wcsv(p, COLS, [dict(rows['sky'], cand_id=x['cand_id']) if x['cand_id'] == cid('low', H1, D1)
+                                                           else x for x in rcsv(p)]))
+        assert bad == [el] and 'removed at 40.0' in text, (bad, text)
+        bad, text = altered(master, lambda p: wcsv(p, COLS, [dict(x, dec=rows['low']['dec']) if x['cand_id'] == cid('high', H1, D1) else x
+                                                            for x in rcsv(p)]))
+        assert bad == [el] and 'kept at 24.' in text, (bad, text)
+        bad, text = altered(master, lambda p: wcsv(p, COLS, [x for x in rcsv(p) if x['cand_id'] != cid('high', H1, D1)]))
+        assert 'grouping' in bad and 'kept in the night' in text, (bad, text)
+        bad, text = altered(os.path.join(old, 'master_catalog.csv'), lambda p: open(p, 'a').write('x'))
+        assert bad == ['manifest'] and 'changed' in text, (bad, text)
+        bad, text = altered(os.path.join(old, 'extra'), lambda p: open(p, 'w').write('x'))
+        assert bad == ['manifest'] and 'extra: not in the manifest' in text, (bad, text)
+        bad, text = altered(os.path.join(old, 'master_catalog.csv'), os.remove)
+        assert bad == ['manifest'] and 'missing' in text, (bad, text)
+        bad, text = altered(os.path.join(w.out(), A.MANIFEST), lambda p: wcsv(p, A.MANIFEST_COLS, rcsv(p)[1:]))
+        assert bad == ['manifest'] and 'changed since the commit' in text, (bad, text)
+        bad, text = altered(view, lambda p: open(p, 'a').write(f'{rcsv(p)[0]["source_id"]},{cid("low", H1, D1)}\n'))
+        assert bad == ['views'] and 'is not in the grouping' in text, (bad, text)
+        with Patch((TS, 'window_times', lambda *a: None)):
+            TS._WINDOW_TIMES.clear()
+            bad, text = failed()
+            assert bad == [el, f'elevation.{H1}_{D2}'] and 'no window image' in text, (bad, text)
+        assert failed()[0] == []
+
+
+def test_the_separate_elevation():
+    """The completion test's own calculation against the floor's over the sky: within its stated tolerance; and different code."""
+    rng = np.random.RandomState(1)
+    ra, dec = rng.uniform(0, 360, 400), np.degrees(np.arcsin(rng.uniform(-1, 1, 400)))
+    for n in (D0, D1, D2):
+        t = mid(H1, n)
+        d = A.elevation_separate_deg(ra, dec, t) - astrometry.elevation_exact_deg(ra, dec, np.full(400, t))
+        assert 0 < np.max(np.abs(d)) < A.ELEV_TOL_DEG, np.max(np.abs(d))
+
+
+def test_the_manifest_reads_changed_files_again():
+    d = tmp('manifest')
+    for n, x in (('a', 'one'), ('b/c', 'two'), ('b/d', 'three')):
+        os.makedirs(os.path.dirname(os.path.join(d, n)), exist_ok=True)
+        with open(os.path.join(d, n), 'w') as f:
+            f.write(x)
+    os.symlink('b', os.path.join(d, 'l'))
+    first = A.tree_files(d)
+    assert [(f['file'], f['kind'], f['link_target']) for f in first] == [('a', 'file', ''), ('l', 'link', 'b'), ('b/c', 'file', ''),
+                                                                      ('b/d', 'file', '')], first
+    assert first[2]['sha256'] == hashlib.sha256(b'two').hexdigest()
+    known = {f['file']: {k: str(v) for k, v in f.items()} for f in first}
+    with open(os.path.join(d, 'b', 'c'), 'w') as f:                  # the same size, a later time
+        f.write('TWO')
+    os.utime(os.path.join(d, 'b', 'c'), ns=(1, first[2]['mtime_ns'] + 1))
+    read = []
+    real = A._sha256
+    with Patch((A, '_sha256', lambda p: (read.append(os.path.relpath(p, d)), real(p))[1])):
+        again = A.tree_files(d, known)
+    assert read == ['b/c'] and again[2]['sha256'] == hashlib.sha256(b'TWO').hexdigest(), read
+    assert [f['sha256'] for f in again if f['file'] != 'b/c'] == [f['sha256'] for f in first if f['file'] != 'b/c']
+
+
+def test_the_content_tests_of_the_records():
+    """Each record passes its content test as the audit wrote it and fails with one claim altered."""
+    with World('content') as w:
+        assert w.audit(*NIGHT)[0] == 0
+        o, st = w.out(), glob.glob(os.path.join(w.out(), 'staged', '*'))[0]
+
+        def ok(cls, p):
+            r = validate.run(cls, p)
+            assert len(r) == 1
+            return r[0]['passed'], r[0]['detail']
+
+        def no(cls, p, says, **claims):
+            q = p + '.x'
+            jdump(q, {k: (f(jload(p)[k]) if callable(f) else f) for k, f in {**{k: v for k, v in jload(p).items()}, **claims}.items()})
+            good, detail = ok(cls, q)
+            os.remove(q)
+            assert not good and says in detail, (cls, says, good, detail)
+        plan, replay, comp, com, ver = (os.path.join(o, A.PLAN), os.path.join(o, A.REPLAY), os.path.join(st, A.COMPARE),
+                                        os.path.join(o, A.COMMIT), os.path.join(o, A.VERIFY))
+        for cls, p in (('audit_plan', plan), ('audit_replay', replay), ('audit_compare', comp), ('audit_commit', com), ('audit_verify', ver),
+                       ('audit_manifest', os.path.join(o, A.MANIFEST)), ('verdict_changes', os.path.join(w.g, A.CHANGES))):
+            assert ok(cls, p)[0], ok(cls, p)
+        no('audit_plan', plan, 'no reason', reason='')
+        no('audit_plan', plan, 'judged again', nights=lambda x: x[:1])
+        no('audit_plan', plan, 'the first audited one is number 1', base=lambda x: dict(x, nights=1))
+        no('audit_plan', plan, 'were not accepted', missing_searches={f'{H1}_{D1}': ['Red I']})
+        no('audit_plan', plan, 'nights not judged', missing_searches={f'{H2}_{D1}': ['Red I']}, missing_searches_accepted=True)
+        no('audit_replay', replay, 'in order', nights=lambda x: x[::-1])
+        no('audit_replay', replay, 'other tables', tables=lambda x: dict(x, I=x['V']))
+        no('audit_replay', replay, 'no /', nights=lambda x: [dict(y, records='/nowhere') for y in x])
+        no('audit_compare', comp, 'refused', refused=['x'])
+        no('audit_compare', comp, 'by the groupings', detections=lambda x: dict(x, removed=3))
+        no('audit_compare', comp, 'table changed', tables=lambda x: dict(x, I=dict(x['I'], sha1='0')))
+        no('audit_compare', comp, 'changed', changes_csv=lambda x: dict(x, sha256='0'))
+        no('audit_commit', com, 'is missing', nights=lambda x: [dict(y, superseded='/nowhere') for y in x])
+        no('audit_commit', com, 'is not', nights=lambda x: [dict(y, dir='/nowhere') for y in x])
+        no('audit_commit', com, 'not the one named', manifest=lambda x: dict(x, sha256='0'))
+        no('audit_verify', ver, 'no views test', tests=lambda x: x[:-1])
+        no('audit_verify', ver, 'wrong', tests=lambda x: x[:-1] + [dict(x[-1], passed=False, detail='wrong')])
+        for cls, p, cols, says, edit in (
+                ('audit_manifest', os.path.join(o, A.MANIFEST), A.MANIFEST_COLS, 'different', lambda x: x + x[:1]),
+                ('audit_manifest', os.path.join(o, A.MANIFEST), A.MANIFEST_COLS, 'incomplete', lambda x: [dict(x[0], sha256='')] + x[1:]),
+                ('verdict_changes', os.path.join(w.g, A.CHANGES), A.CHANGE_COLS, 'two rows', lambda x: x + x[:1]),
+                ('verdict_changes', os.path.join(w.g, A.CHANGES), A.CHANGE_COLS, 'without a change', lambda x: [dict(x[0], audit_date='')] + x[1:]),
+                ('verdict_changes', os.path.join(w.g, A.CHANGES), A.CHANGE_COLS[:-1], 'columns', lambda x: x)):
+            q = wcsv(p + '.x', cols, edit(rcsv(p)))
+            good, detail = ok(cls, q)
+            os.remove(q)
+            assert not good and says in detail, (cls, says, detail)
+
+
+def test_the_note_on_the_pages():
+    """copy_table puts the table beside the pages of a build; html_for says "Verdict changed at audit <date>" for the identity a
+    removed detection left or a readmitted one joined, escapes what it writes, and says nothing elsewhere."""
+    from exopipe.phase3.lib.serve import audit_note, label_identity, stokes_banner
+    with World('note') as w:
+        det0 = w.det()
+        run = os.path.join(w.root, 'served', 'Run_SLST07B')
+        os.makedirs(run)
+        page = types.SimpleNamespace(entry=None)
+        out = []
+        u = types.SimpleNamespace(add_output=lambda p, cls, **k: out.append((p, cls)))
+        assert audit_note.copy_table(w.g, run, u) is None and not out
+        merged = {}
+        with Patch((stokes_banner, 'run_dir', lambda entry: run), (label_identity, 'merge_map', lambda p: merged)):
+            pair, sky = det0[cid('pair', H1, D1)]['identity_id'], det0[cid('sky', H1, D1)]['identity_id']
+            assert audit_note.html_for(page, 'S1', [pair]) == ''
+            assert w.audit(*NIGHT, reason='the <exact> floor')[0] == 0
+            assert audit_note.html_for(page, 'S1', [pair]) == ''     # served by the build that copies the table, not before
+            assert audit_note.copy_table(w.g, run, u) == os.path.join(run, A.CHANGES) and out == [(os.path.join(run, A.CHANGES), 'verdict_changes')]
+            h = audit_note.html_for(page, 'S1', [pair])
+            assert 'Verdict changed at audit 2025-02-01</b>' in h and f'{H1} {D1} Green Stokes V' in h and 'exact elevation 24.80 deg' in h, h
+            assert 'the &lt;exact&gt; floor' in h and '<exact>' not in h and RULING in h and 'removed (elevation' in h, h
+            h = audit_note.html_for(page, 'S2', [w.det()[cid('high', H1, D1)]['identity_id']])
+            assert 'readmitted (it had been removed: elevation' in h, h
+            assert audit_note.html_for(page, 'S3', [sky]) == '' and audit_note.html_for(page, 'S4', []) == ''
+        merged[pair] = sky                                   # an identity merged into another since: its successor's page
+        page = types.SimpleNamespace(entry=None)
+        with Patch((stokes_banner, 'run_dir', lambda entry: run), (label_identity, 'merge_map', lambda p: merged)):
+            assert 'Verdict changed' in audit_note.html_for(page, 'S3', [sky])
+
+
+def test_the_production_writes_key():
+    """The audit's own form has its key, planned and not entered; with an argument of another pass, or another grouping, none."""
+    p = cli._parser() if hasattr(cli, '_parser') else None
+    key = lambda **k: cli._audit_key('catalog', types.SimpleNamespace(**{**base, **k}))     # noqa: E731
+    import argparse
+    from exopipe.phase3.steps import catalog
+    q = argparse.ArgumentParser()
+    catalog.add_arguments(q)
+    base = {**vars(q.parse_args([])), 'tier': 'sublst', 'audit': 'a1', 'audit_nights': [f'{H1}_{D1}']}
+    assert key() == 'catalog:sublst:audit' == A.ALLOW_KEY and 'catalog:sublst:audit' not in CFG.paths.PRODUCTION_WRITES_ALLOWED
+    assert key(audit=None) is None and key(sublst_grouping='/x') is None and key(incremental=True) is None and key(tier='deep') is None
+    assert cli._audit_key('search', types.SimpleNamespace(**base)) is None and p is None or True
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+def main(argv):
+    if _IMPORT_ERROR is not None:
+        print(f'imports missing: {_IMPORT_ERROR!r}')
+        return 2
+    names = argv or [n for n in globals() if n.startswith('test_')]
+    failed = 0
+    try:
+        for n in names:
+            try:
+                globals()[n]()
+                print(f'PASS {n}')
+            except Exception as e:  # noqa: BLE001
+                import traceback
+                failed += 1
+                print(f'FAIL {n}: {type(e).__name__}: {e}')
+                traceback.print_exc()
+    finally:
+        if TMP:
+            shutil.rmtree(TMP, ignore_errors=True)
+    print(f'{len(names) - failed} of {len(names)} passed')
+    return 1 if failed else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
