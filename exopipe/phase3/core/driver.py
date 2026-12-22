@@ -54,7 +54,8 @@ Every pass with --dry-run prints the actions and the sbatch command lines, submi
 THE FRONT END (core/front.py; front.ENABLED). An hour added while it is enabled first runs v2 Phase 1 for each subband, the
 wideband step, Phase 2 with --defer_email on node-local /fast and the copy-out of its run to the Phase 2 root, each a stage job
 with its own record, resubmission and refusal record (state 'front', a window place of its tier); then it waits for its Phase
-3 chain as above. An hour added with `drive add --phase1-root` (ORCA's Phase 1 output of a production night) enters at the
+3 chain as above. Its bandpass table is the one `drive add --bp-table` names (none, or one that does not exist: the hour is
+refused). An hour added with `drive add --phase1-root` (ORCA's Phase 1 output of a production night) enters at the
 wideband step. The front end and, when it is enabled, discovery share one root rule (front.roots: the test roots in the
 refactor window, the production roots after the cutover); the chain of such an hour reads its own roots
 (front.chain_forward).
@@ -226,17 +227,20 @@ class Lock:
             self.fd = None
 
 
-def request(action, epochs, tier=None, phase1_root=None, reason=None, code=None):
+def request(action, epochs, tier=None, phase1_root=None, reason=None, code=None, bp_table=None):
     """`drive add` / `drive retry` / `drive retention-skip`: a request file the driver applies at its next pass (it is the
     only writer of the hour records). phase1_root (`drive add --phase1-root`): the hours enter the front end at the wideband
     step, from the Phase 1 run under that root (front.start). reason: `drive retention-skip`'s. code (`drive retry --code`):
-    the full sha the retried hours' steps run from (runner.repin_code). Returns its path."""
+    the full sha the retried hours' steps run from (runner.repin_code). bp_table (`drive add --bp-table`; `drive retry` of an
+    hour refused before its front end started): the bandpass table of the hours' Phase 1. Returns its path."""
     d = os.path.join(root(), 'requests')
     p = os.path.join(d, f'{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}_{_host()}_{os.getpid()}_{os.urandom(4).hex()}_'
                         f'{action}.json')     # unique: two requests of one process in one second never share a file
     q = {'action': action, 'epochs': list(epochs), 'tier': tier, 'made': _now(), 'by': getpass.getuser()}
     if phase1_root:
         q['phase1_root'] = os.path.abspath(phase1_root)
+    if bp_table:
+        q['bp_table'] = os.path.abspath(bp_table)
     if reason:
         q['reason'] = reason
     if code:
@@ -1489,16 +1493,17 @@ def apply_requests(ps, hours, known):
             continue
         for epoch in q.get('epochs') or []:
             if q['action'] == 'add':
-                add_hour(ps, hours, known, epoch, q.get('tier') or 'backlog', 'add', q.get('phase1_root'))
+                add_hour(ps, hours, known, epoch, q.get('tier') or 'backlog', 'add', q.get('phase1_root'),
+                         q.get('bp_table'))
             elif q['action'] == 'retry':
-                retry_hour(ps, hours, epoch, q.get('code'))
+                retry_hour(ps, hours, epoch, q.get('code'), q.get('bp_table'))
             elif q['action'] == 'retention-skip':
                 skip_retention(ps, hours, epoch, q)
         done.append(p)
     return done
 
 
-def add_hour(ps, hours, known, epoch, tier, source, phase1_root=None):
+def add_hour(ps, hours, known, epoch, tier, source, phase1_root=None, bp_table=None):
     if epoch in hours:
         ps.out(f'{epoch}: already known ({hours[epoch]["state"]}); not added')
         return
@@ -1508,18 +1513,21 @@ def add_hour(ps, hours, known, epoch, tier, source, phase1_root=None):
     h = new_hour(epoch, tier, source)
     if phase1_root:
         h['phase1_root'] = phase1_root             # the front end starts it at the wideband step (front.start)
+    if bp_table:
+        h['bp_table'] = bp_table                   # its front end's Phase 1 calibrates with it (front.start)
     hours[epoch] = h
     known.add(epoch)
     ps.changed.add(epoch)
     ps.act(f'ADD {epoch} ({tier})' + (f': enters at the wideband step from the Phase 1 root {phase1_root}' if phase1_root
-                                      else ''))
+                                      else f': bandpass table {bp_table}' if bp_table else ''))
 
 
-def retry_hour(ps, hours, epoch, code=None):
+def retry_hour(ps, hours, epoch, code=None, bp_table=None):
     """A finished hour that ended refused, failed, cells-refused or not-allowed (or whose closing steps did not finish):
     back to waiting, its retries reset; its stage records are kept, so it runs the steps resume_steps names. ``code``
     (`drive retry --code`): its runner job's steps run from that commit from now on (runner.repin_code) - an hour that
-    ended not-allowed needs the commit whose allowance lets its steps write."""
+    ended not-allowed needs the commit whose allowance lets its steps write. ``bp_table`` (`drive retry --bp-table`): the
+    bandpass table of an hour refused before its front end started (front.retry)."""
     if epoch in hours:
         ps.out(f'{epoch}: still {hours[epoch]["state"]}; retry applies to finished hours')
         return
@@ -1534,8 +1542,10 @@ def retry_hour(ps, hours, epoch, code=None):
                    f'apply (its chain job is made with the loop\'s --code)')
         if not ps.dry and h.get('retention'):      # it runs again: its new end gets its own production record
             h.setdefault('retention_previous', []).append(h.pop('retention'))
-        front.retry(ps, hours, h)
+        front.retry(ps, hours, h, bp_table)
         return
+    if bp_table:
+        ps.out(f'{epoch}: --bp-table {bp_table} does not apply: no Phase 1 of its front end runs again')
     r = _runner()
     rec = r.item_state(h['job'], epoch) if h.get('job') else {}
     ks = resume_steps(r.load_job(h['job']), rec) if h.get('job') else []
