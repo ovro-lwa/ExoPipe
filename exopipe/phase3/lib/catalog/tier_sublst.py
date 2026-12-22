@@ -88,7 +88,9 @@ Per-hour vs intermittent: per LST once its search is complete (DESIGN 12.1: the 
          (conform_pulsar_evidence.csv; both through the frozen mode of wraps/conform_noise.py), and refuses without
          either. The two records are read only when the LST-wide directory's own record of its conformance stage (same
          LST, same arm) is done and lists both files as they are now (frozen_records_refusal). Every other stage is the
-         LST chain's, on the night's rows. No earlier night's row is judged again. A night pass ends at the leak veto
+         LST chain's, on the night's rows. No earlier night's row is judged again. (An all-nights REBUILD of an LST whose
+         noise values are on record is judged by the same recorded values: `--sublst-noise-from <catalog directory>`,
+         required for the units of catalog_conform.REBUILD_NOISE_MD5; noise_source_refusal.) A night pass ends at the leak veto
          unless stages are named. Its builds (`--stages build,buildv`, after the grouping's incremental run with
          `--group-night-dir <LST>=<the night's directory>`) are DELTA builds (_build_delta; Gregg 2026-11-13, answer 3 of
          R-GREGG-20261113-SPEEDUP-CHECKIN-TEN-ANSWERS): the builder on the identities the appended nights touch, its
@@ -741,7 +743,8 @@ def allnights_out_refusal(ctx):
 def allnights_built_refusal(U):
     """None when the catalog directory ``U`` holds the switch's all-nights rebuild, finished: unit records under
     _records/catalog, every one written under ALLNIGHTS_KEY, a done veto unit among them (the last stage of the key's
-    form), and the band-key clamps on record (clamp_record_refusal). Else the reason - what the switch's re-rate
+    form), the band-key clamps on record (clamp_record_refusal) and, for a unit of catalog_conform.REBUILD_NOISE_MD5, its
+    conformance judged by the recorded noise values (noise_record_refusal). Else the reason - what the switch's re-rate
     (lib/catalog/deep_omission.splice_key_refusal) and regroup (lib/catalog/grouping_stage.regroup_key_refusal) refuse on."""
     recs = sorted(glob.glob(os.path.join(U, '_records', 'catalog', '*.json')))
     if not recs:
@@ -762,7 +765,7 @@ def allnights_built_refusal(U):
                 + ', '.join(other[:4]))
     if not veto:
         return f'{U}: the all-nights rebuild ({ALLNIGHTS_KEY!r}) has not finished its veto stage'
-    return clamp_record_refusal(U, units)
+    return clamp_record_refusal(U, units) or noise_record_refusal(U, units)
 
 
 # the all-nights stages whose unit record proves the elevation band key was clamped: {stage: (the record's meta key, the done
@@ -791,6 +794,32 @@ def clamp_record_refusal(U, units):
     if bad:
         return (f'{U}: the elevation band-key clamp is not on record - ' + '; '.join(bad) + ' - rebuild the catalog with the '
                 f'clamps (AMEND-20261222-ELEVATION-CONVENTIONS-A4, -A5)')
+    return None
+
+
+def noise_record_refusal(U, units):
+    """None when every done conformance among the unit records ``units`` of the catalog directory ``U`` whose noise values are
+    pinned (catalog_conform.REBUILD_NOISE_MD5) was judged by those values: its record names the pinned md5 (meta
+    table_noise_md5, written by a rebuild with --sublst-noise-from only), and the directory's own record has it. Else the
+    reason: a catalog judged by noise values recomputed from its own rows enters no tier-wide product."""
+    pins = shared('catalog_conform', 'REBUILD_NOISE_MD5')
+    bad = []
+    for u, r in sorted(units.items()):
+        if not u.endswith('.conform') or r.get('status') != 'done' or u[:-len('.conform')] not in pins:
+            continue
+        pin, own = pins[u[:-len('.conform')]], conform_noise_record(U)
+        got = (r.get('meta') or {}).get('table_noise_md5')
+        if got != pin:
+            bad.append(f'{u}: meta.table_noise_md5 is {got!r}, the recorded values have {pin}')
+        try:
+            m = md5_file(own)
+        except OSError as e:
+            m = f'unreadable ({e})'
+        if m != pin:
+            bad.append(f'{own} has md5 {m}, the recorded values have {pin}')
+    if bad:
+        return (f'{U}: the conformance was not judged by the recorded noise values of the bright-parent table - ' + '; '.join(bad)
+                + ' - rebuild the catalog with --sublst-noise-from (catalog_conform.REBUILD_NOISE_MD5)')
     return None
 
 
@@ -964,6 +993,14 @@ class Ctx:
             self.src = os.path.join(self.U, '_side', 'night_view')
         elif self.frozen_from:
             raise SystemExit('error: --sublst-frozen-from is for a night pass (--sublst-night)')
+        self.noise_from = arg(args, 'sublst_noise_from')    # an all-nights rebuild: the catalog directory whose noise judges it
+        if self.noise_from:
+            if self.night:
+                raise SystemExit('error: --sublst-noise-from is for an all-nights rebuild; a night pass reads '
+                                 '--sublst-frozen-from')
+            self.noise_from = os.path.abspath(self.noise_from)
+            if os.path.realpath(self.noise_from) == os.path.realpath(self.U):
+                raise SystemExit('error: --sublst-noise-from is the rebuild\'s own --out')
         self.view_hours = None
         if arg(args, 'sublst_view_hours'):
             if not self.night:
@@ -1931,6 +1968,37 @@ def frozen_records_refusal(catalog_dir, unit, paths):
     return None, r.get('finished')
 
 
+def noise_source_refusal(ctx, sel):
+    """Whether an all-nights pass whose stages ``sel`` include the conformance names the noise values it must be judged by.
+    An LST whose recorded values are pinned (catalog_conform.REBUILD_NOISE_MD5, by unit <LST>_<arm>) is judged by them, never
+    by values recomputed from the rebuild's own rows (the refactor chat 2026-12-22, under ruling (2) of
+    R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS): it needs --sublst-noise-from <a catalog directory holding them>, where the
+    record has the pinned md5 and passes the night pass's own test (frozen_records_refusal). The option for a unit without a
+    pin refuses too: nothing states which values it should be. Returns the reason, or None (also for a night pass, a pass
+    without the conformance, and the noise record off without the option: a stand-in module, a ruled key)."""
+    if ctx.night or 'conform' not in sel:
+        return None
+    pin = shared('catalog_conform', 'REBUILD_NOISE_MD5').get(ctx.unit)
+    if not shared('catalog_conform', 'TABLE_NOISE_RECORD', 'sublst'):
+        return (f'--sublst-noise-from {ctx.noise_from} with the noise record off (catalog_conform.TABLE_NOISE_RECORD[sublst]): '
+                f'the module run directly recomputes the noise') if ctx.noise_from else None
+    if not ctx.noise_from:
+        return (f'the bright-parent table\'s noise values of {ctx.unit} are on record (catalog_conform.REBUILD_NOISE_MD5 {pin}): '
+                f'a rebuild is judged by them, never by values recomputed from its own rows - name a catalog directory holding '
+                f'them with --sublst-noise-from') if pin else None
+    rec, evr = conform_noise_record(ctx.noise_from), conform_pulsar_evidence(ctx.noise_from)
+    if not pin:
+        return (f'--sublst-noise-from {ctx.noise_from}: catalog_conform.REBUILD_NOISE_MD5 names no record of {ctx.unit}: nothing '
+                f'states which noise values judge it')
+    if not os.path.isfile(rec):
+        return f'no table-noise record {rec} (--sublst-noise-from)'
+    m = md5_file(rec)
+    if m != pin:
+        return (f'{rec} has md5 {m}; the recorded noise values of {ctx.unit} have {pin} (catalog_conform.REBUILD_NOISE_MD5): '
+                f'not the values it is judged by')
+    return frozen_records_refusal(ctx.noise_from, ctx.unit, (rec, evr))[0]
+
+
 def st_conform(ctx, s, plan):
     from exopipe.phase3.lib.catalog import conform_inputs as CI
     U, c = ctx.U, ctx.c
@@ -1946,7 +2014,22 @@ def st_conform(ctx, s, plan):
                     f'detections near pulsars from {evid} (the module in place through '
                     f'{os.path.basename(conform_noise_runner())}, six patched lines, mode frozen; module versions accepted: '
                     f'catalog_conform.NOISE_MODULE_SHA1); a missing record = refusal')
-    if rec_on:
+    why = noise_source_refusal(ctx, ('conform',))          # an all-nights REBUILD: judged by the recorded noise values
+    if why:
+        plan.append(f'conform: REFUSED (S-G13): {why}')
+        if ctx.dry:
+            return
+        ctx.log.say(f'REFUSING: {why[:300]}')
+        refuse(f'S-G13: {why}')
+    rebuild = conform_noise_record(ctx.noise_from) if ctx.noise_from else None
+    if rebuild:
+        pin = shared('catalog_conform', 'REBUILD_NOISE_MD5')[ctx.unit]
+        plan.append(f'conform: the table\'s noise is FROZEN for every night, read from {rebuild} (md5 {pin}, '
+                    f'catalog_conform.REBUILD_NOISE_MD5) and carried byte for byte to {conform_noise_record(U)}; the '
+                    f'detections near pulsars are recorded in {conform_pulsar_evidence(U)} (the module in place through '
+                    f'{os.path.basename(conform_noise_runner())}, six patched lines, mode frozen-lst); a (LST, band, Stokes) '
+                    f'it does not hold = refusal')
+    elif rec_on:
         plan.append(f'conform: the table\'s noise and the detections near pulsars are recorded where they are computed '
                     f'({conform_noise_record(U)}, {conform_pulsar_evidence(U)}; the module in place through '
                     f'{os.path.basename(conform_noise_runner())}, six patched lines, mode record)')
@@ -2017,6 +2100,16 @@ def st_conform(ctx, s, plan):
                                EXOPIPE3_CONFORM_NOISE_EVIDENCE=evid, EXOPIPE3_CONFORM_NOISE_NIGHT=ctx.night,
                                EXOPIPE3_CONFORM_NOISE_SHA1=','.join(shared('catalog_conform', 'NOISE_MODULE_SHA1'))),
                    log=ctx.log.path, cwd=U)
+    elif rebuild:                                           # an all-nights REBUILD: the recorded noise judges every night
+        rec, evr = conform_noise_record(U), conform_pulsar_evidence(U)
+        s.inp(rebuild)
+        s.code(conform_noise_runner())
+        res = call(ctx, s, conform_noise_runner(), [script, U],
+                   env=ctx.env(**env_x, EXOPIPE3_CONFORM_NOISE_MODE='frozen-lst', EXOPIPE3_CONFORM_NOISE_RECORD=rebuild,
+                               EXOPIPE3_CONFORM_NOISE_MD5=pin, EXOPIPE3_CONFORM_NOISE_COPY=rec,
+                               EXOPIPE3_CONFORM_NOISE_EVIDENCE=evr,
+                               EXOPIPE3_CONFORM_NOISE_SHA1=','.join(shared('catalog_conform', 'NOISE_MODULE_SHA1'))),
+                   log=ctx.log.path, cwd=U)
     elif rec_on:                                            # PER-HOUR: the one statistic of the population of rows and the
         rec = conform_noise_record(U)                       # rows the pulsar step reads across nights are recorded by the
         evr = conform_pulsar_evidence(U)                    # run that computes them (wraps/conform_noise.py)
@@ -2069,6 +2162,12 @@ def st_conform(ctx, s, plan):
         if not done or not os.path.isfile(rec) or not os.path.isfile(evr):
             refuse(f'S-G13: the table-noise runner gave no done line, no record {rec} or no pulsar-evidence record {evr} '
                    f'(the conformance ended rc 0)')
+        if rebuild:
+            if 'mode frozen-lst; ' not in done or f'(md5 {pin}; ' not in done or md5_file(rec) != pin:
+                refuse(f'S-G13: the conformance was not judged by the recorded noise values {rebuild} (md5 {pin}), or {rec} is '
+                       f'not its copy: {done[:300]}')
+            s.u.meta['table_noise_frozen_from'] = rebuild
+            s.u.meta['table_noise_md5'] = pin
         s.u.meta['table_noise'] = done
         s.out(rec, 'csv_table')
         s.out(evr, 'csv_table')
@@ -3428,6 +3527,11 @@ def add_arguments(p):
                         '(the other nights\' detections near ATNF pulsars) judge the night; the conformance refuses '
                         'without either, and unless that directory\'s own conformance record is done and lists both '
                         'files as they are now')
+    g.add_argument('--sublst-noise-from', default=None, metavar='DIR',
+                   help='an all-nights rebuild (no --sublst-night): a catalog directory of the same LST and arm whose recorded '
+                        'noise values (conform_table_noise.csv, of the md5 catalog_conform.REBUILD_NOISE_MD5 states) judge '
+                        'every row at the bright-parent table; required with the conformance for every unit that key names, '
+                        'and a (LST, band, Stokes) the record does not hold refuses: nothing is recomputed')
     g.add_argument('--sublst-view-hours', default=None, metavar='LIST',
                    help='with --sublst-night: the LST hours whose delta builds and views the pass makes, comma list holding '
                         'the night\'s own hour (default: every hour of the grouping; an hour left out is listed in the '
@@ -3473,9 +3577,10 @@ def run(args, run):
             print(f'  --from {sel[0]}: needs the record {prev} done (now: {"missing" if r is None else r.get("status")}) '
                   f'and its outputs unchanged')
         return 0
-    # before any write of the run (check_from may restore outputs): the ops files a production pass writes, and the
-    # switch's all-nights rebuild only from an absent directory
-    why = chain_log_refusal(ctx) or pcheck_refusal(ctx, sel) or allnights_out_refusal(ctx)
+    # before any write of the run (check_from may restore outputs): the ops files a production pass writes, the
+    # switch's all-nights rebuild only from an absent directory, and the noise values a rebuild is judged by
+    why = (chain_log_refusal(ctx) or pcheck_refusal(ctx, sel) or allnights_out_refusal(ctx)
+           or noise_source_refusal(ctx, sel))
     if why:
         with run.unit(f'{ctx.unit}.{sel[0]}', tier=TIER, lst=ctx.lst, arm=ctx.arm, stage=sel[0],
                       **night_meta(ctx)) as u:

@@ -934,7 +934,8 @@ def test_the_tenmin_allnights_key():
     assert k == 'catalog:sublst:allnights'
     base = ['catalog', '--tier', 'sublst', '--stages', ALLNIGHTS_STAGES]
     for extra in ([], ['--lsts', '13h'], ['--lsts', '19h', '--out', '/x/catalog_B', '--cores', 'none'],
-                  ['--lsts', '23h', '--set', 'catalog_sublst.PERTIE_SHARDS=5', '--ruling-for', 'x.Y=R-1', '--resume']):
+                  ['--lsts', '23h', '--set', 'catalog_sublst.PERTIE_SHARDS=5', '--ruling-for', 'x.Y=R-1', '--resume'],
+                  ['--lsts', '13h', '--sublst-noise-from', '/x/catalog_13h_B']):      # the recorded noise values that judge it
         assert backfill_key_of(base + extra) == k, extra
         assert key_of(base + extra) is None, extra
     for a in (['catalog', '--tier', 'sublst', '--until', 'veto'],

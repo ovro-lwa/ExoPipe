@@ -1475,7 +1475,10 @@ def test_switch_regroup():
     pcols, prows = rcsv(f'{FROZEN}/tenmin/pertie_detections.csv')
     pt = {r['cand_id']: r for r in prows}
     LS, NIGHT = ['04h', '05h'], {'04h': '2025-01-11', '05h': '2025-10-14'}
-    base = [(CFG.paths, 'TRANSIENTS_ROOT', tr), (CFG.catalog_sublst, 'CAT_ROOT', cat), (cells, 'LSTS', tuple(LS))]
+    NOISE = 'lst,band,stokes,n,median_jy\n'           # the recorded noise values that judged the rebuilt 05h catalog
+    pin = hashlib.md5(NOISE.encode()).hexdigest()
+    base = [(CFG.paths, 'TRANSIENTS_ROOT', tr), (CFG.catalog_sublst, 'CAT_ROOT', cat), (cells, 'LSTS', tuple(LS)),
+            (CFG.catalog_conform, 'REBUILD_NOISE_MD5', {'05h_B': pin})]
 
     def put(D, rows):
         wcsv(f'{D}/master_catalog.csv', mcols, rows)
@@ -1534,9 +1537,12 @@ def test_switch_regroup():
     wrec(srec)
     os.makedirs(f'{ld["05h"]}/_records/catalog')
 
-    def allnights(status, clamp='CONFORM-KEY-CLAMP done: 0 row(s)'):
+    def allnights(status, clamp='CONFORM-KEY-CLAMP done: 0 row(s)', noise=pin):
         pd = ['PERTIE-CLAMP done: measure', 'PERTIE-CLAMP done: frames']        # the band-key clamps' records (A4, A5)
-        for u_, m in (('05h_B.preflight', {}), ('05h_B.veto', {}), ('05h_B.conform', {'table_key_clamp': clamp}),
+        with open(TS.conform_noise_record(ld['05h']), 'w') as f:
+            f.write(NOISE)
+        for u_, m in (('05h_B.preflight', {}), ('05h_B.veto', {}),
+                      ('05h_B.conform', {'table_key_clamp': clamp, 'table_noise_md5': noise}),
                       ('05h_B.tie-pulsars', {'pertie_clamp': pd}), ('05h_B.tie', {'pertie_clamp': pd})):
             with open(f'{ld["05h"]}/_records/catalog/{u_}.json', 'w') as f:
                 json.dump(dict(unit=u_, status=status if u_.endswith('veto') else 'done', allow_key=TS.ALLNIGHTS_KEY,
@@ -1587,6 +1593,9 @@ def test_switch_regroup():
             prep=lambda: allnights('error'), undo=lambda: allnights('done'))
     refused('an all-nights rebuild whose conformance has no band-key clamp on record', args('regroup', sdir),
             'clamp is not on record', prep=lambda: allnights('done', clamp='CONFORM-KEY-CLAMP off: the noise record off'),
+            undo=lambda: allnights('done'))
+    refused('an all-nights rebuild judged by noise values of its own rows', args('regroup', sdir),
+            'not judged by the recorded noise values', prep=lambda: allnights('done', noise=None),
             undo=lambda: allnights('done'))
     keep05 = rcsv(f'{ld["05h"]}/master_catalog.csv')[1]
     n05 = rcsv(f'{nd[1][1]}/master_catalog.csv')[1]

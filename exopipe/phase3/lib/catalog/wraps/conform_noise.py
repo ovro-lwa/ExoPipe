@@ -54,6 +54,19 @@ EXOPIPE3_CONFORM_NOISE_MODE:
                and reads the pulsar evidence EXOPIPE3_CONFORM_NOISE_EVIDENCE of the same LST-wide run (no evidence
                record, one of another module version, or an evidence row a group needs that holds no position error:
                refusals).
+  frozen-lst   the same frozen values for a WHOLE LST: an all-nights REBUILD of an LST whose noise values are on record is
+               judged by them, never by values recomputed from its own rows, so that the bright-parent table is applied
+               with one noise value per (LST, band, Stokes) in the rebuild and in every later night (the
+               refactor chat 2026-12-22, one rule for both cases under ruling (2) above: the recorded values judge until a
+               ruling or the audit pass replaces them; found on LST 19h, where recomputed medians removed 11 served
+               detections though neither the detection nor the Master image had changed). Through the frozen mode's own
+               reader and its tests of the module version and of the record, and in addition: the record's md5 must be
+               EXOPIPE3_CONFORM_NOISE_MD5 (config catalog_conform.REBUILD_NOISE_MD5); a (LST, band, Stokes) of this
+               run's rows that the record does not hold REFUSES (no own median, no other fall-back); a night
+               (EXOPIPE3_CONFORM_NOISE_NIGHT) refuses. When the module has ended the record is carried byte for byte to
+               EXOPIPE3_CONFORM_NOISE_COPY, the rebuilt catalog's own record, which later nights read frozen. The
+               pulsar evidence - rows, not a statistic, and this run holds every night's - is recorded as in the record
+               mode.
 The records are written and read at the 10-minute cadence only (P3_CADENCE=10min; the pulsar step's frame beam and position
 error are that cadence's); another cadence refuses in the record and frozen modes.
 
@@ -90,7 +103,7 @@ import sys
 import tokenize
 import types
 
-MODES =('passthrough', 'record', 'frozen')
+MODES = ('passthrough', 'record', 'frozen', 'frozen-lst')
 COLS = ['lst', 'band', 'stokes', 'n', 'median_jy', 'module_sha1']
 FILE = 'conform_table_noise.csv'            # the record's name in the catalog directory of an LST-wide run
 # the pulsar evidence: the catalog's own strings (cand_id ... snr), the frame beam (deg, repr(float); '' = the module's
@@ -330,7 +343,8 @@ def _same(a, b):
 class Hook:
     """__CONFORM_NOISE__ in the module's namespace."""
 
-    def __init__(self, mode, record=None, module_sha1='', norm_sha1='', accepted=(), evidence=None, night=None, clamp=None):
+    def __init__(self, mode, record=None, module_sha1='', norm_sha1='', accepted=(), evidence=None, night=None, clamp=None,
+                 md5=None, copy=None):
         if mode not in MODES:
             raise Refused(f'EXOPIPE3_CONFORM_NOISE_MODE={mode!r} is not one of {MODES} - REFUSING')
         self.clamp, self.clamped, self.key_calls = None, [], 0
@@ -348,17 +362,18 @@ class Hook:
         self.evidence_path, self.night = evidence, night
         self.steps, self.n0 = {'evidence': 0, 'release': 0}, None
         self.ev_rows, self.ev_sha1, self.ev_pending, self.ev_used, self.ev_lookups, self.ev_named = [], '', None, set(), 0, 0
+        self.md5, self.copy, self.data = md5, copy, None    # frozen-lst: the record's stated md5, where it is carried, its bytes
         if mode == 'record' and not record:
             raise Refused('EXOPIPE3_CONFORM_NOISE_RECORD is not set: the record mode needs the path it writes - REFUSING')
-        if mode in ('record', 'frozen'):
+        if mode in ('record', 'frozen', 'frozen-lst'):
             if not evidence:
                 raise Refused(f'EXOPIPE3_CONFORM_NOISE_EVIDENCE is not set: the {mode} mode needs the pulsar-evidence record '
-                              f'it {"writes" if mode == "record" else "reads"} - REFUSING')
+                              f'it {"reads" if mode == "frozen" else "writes"} - REFUSING')
             cad = os.environ.get('P3_CADENCE', 'deep')
             if cad != CADENCE:
                 raise Refused(f'P3_CADENCE={cad!r}: the table-noise and pulsar-evidence records are written and read at the '
                               f'{CADENCE} cadence only - REFUSING')
-        if mode == 'frozen':
+        if mode in ('frozen', 'frozen-lst'):
             accepted = [a for a in accepted if a]
             if not accepted:
                 raise Refused('EXOPIPE3_CONFORM_NOISE_SHA1 is empty: the module versions the frozen mode was checked for '
@@ -371,7 +386,12 @@ class Hook:
             self.frozen, shas, self.record_sha1 = read_record(record)
             if shas != {norm_sha1}:
                 raise Refused(f'{record}: written by module version(s) {sorted(shas)}, this run is {norm_sha1}: the noise '
-                              f'was computed by other code - run the LST-wide conformance again - REFUSING')
+                              + ('was computed by other code - run the LST-wide conformance again - REFUSING' if mode == 'frozen'
+                                 else 'was computed by other code; a rebuild does not replace recorded values - a ruling or '
+                                      'the audit pass does - REFUSING'))
+        if mode == 'frozen-lst':
+            self._whole_lst()
+        if mode == 'frozen':
             if not night or len(night) != 10 or night[4] != '-' or night[7] != '-':
                 raise Refused(f'EXOPIPE3_CONFORM_NOISE_NIGHT={night!r} is not a night YYYY-MM-DD: the frozen mode judges one '
                               f'night\'s rows - REFUSING')
@@ -384,6 +404,24 @@ class Hook:
                     e = dict(r)
                     e[MARK] = (_num(r['beam_deg']), _num(r['sig_arcsec']))
                     self.ev_rows.append(e)
+
+    def _whole_lst(self):
+        """The further tests of the mode frozen-lst: no night, a path to carry the record to that is not the record itself, and
+        the record's md5 the stated one. Its bytes are kept: what is carried is what was read, hashed and used."""
+        if self.night:
+            raise Refused(f'EXOPIPE3_CONFORM_NOISE_NIGHT={self.night!r}: the frozen-lst mode judges every night of an LST; one '
+                          f'night is the frozen mode\'s - REFUSING')
+        if not self.copy or os.path.realpath(self.copy) == os.path.realpath(self.record):
+            raise Refused(f'EXOPIPE3_CONFORM_NOISE_COPY={self.copy!r}: the frozen-lst mode needs the path the record is carried '
+                          f'to, not the record {self.record} itself - REFUSING')
+        with open(self.record, 'rb') as f:
+            data = f.read()
+        got = hashlib.md5(data).hexdigest()
+        if not self.md5 or got != self.md5 or hashlib.sha1(data).hexdigest() != self.record_sha1:
+            raise Refused(f'{self.record}: md5 {got}, the stated one is {self.md5 or "not set"} (EXOPIPE3_CONFORM_NOISE_MD5; '
+                          f'config catalog_conform.REBUILD_NOISE_MD5): these are not the recorded noise values this LST is '
+                          f'judged by - REFUSING')
+        self.data = data
 
     def removals(self, pct, stokes, band, parents, rms, beam, ra, dec, elev=None, **kw):
         """P6: production's pct.removals for one (LST, band, Stokes, window) group of the 10-minute table step, with the
@@ -476,6 +514,12 @@ class Hook:
         # median, which is what an LST-wide pass over this night would compute for it (Gregg 2026-11-14 "Fine.", ledger
         # R-GREGG-20261114-SPEEDUP-SIX-ANSWERS-OWN-MEDIAN-TENMIN-ROWS-PATCH-STOKESI-TESTSEND-PR59-PR60-PR68 item 1).
         missing = sorted(k for k in own if k not in self.frozen or self.frozen[k][0] == 0)
+        if missing and self.mode == 'frozen-lst':           # an all-nights rebuild: no fall-back to its own rows
+            k = missing[0]
+            raise Refused(f'{self.record}: no recorded noise for {len(missing)} (LST, band, Stokes) of this run\'s rows: '
+                          f'{", ".join(" ".join(x) for x in missing)} (this run\'s own {counts[k]} rows of the first give '
+                          f'{own[k]!r} Jy, not used) - a rebuild is judged by recorded values only; a ruling or the audit '
+                          f'pass records the missing ones - REFUSING')
         no_own = [k for k in missing if not (counts[k] > 0 and math.isfinite(own[k]) and own[k] > 0)]
         if no_own:
             raise Refused(f'{self.record}: no recorded noise for {len(no_own)} (LST, band, Stokes) of this run\'s rows, '
@@ -499,6 +543,13 @@ class Hook:
             n, med = self.frozen[k]
             print(f'CONFORM-NOISE frozen {k[0]} {k[1]} {k[2]}: recorded median {med!r} Jy over {n} rows (used); this '
                   f'run\'s own {counts[k]} rows give {own[k]!r} Jy (not used)', flush=True)
+        if self.mode == 'frozen-lst':
+            idle = sorted(k for k in self.frozen if k not in own)
+            self.summary = (f'{len(own)} (LST, band, Stokes) of this run, every night, read frozen from {self.record} (md5 '
+                            f'{self.md5}; sha1 {self.record_sha1}; {len(self.frozen)} recorded'
+                            + (f', no row of this run: {", ".join(" ".join(k) for k in idle)}' if idle else '')
+                            + '), none computed from this run\'s rows')
+            return {k: v[1] for k, v in self.frozen.items()}
         self.summary = (f'{len(own) - len(missing)} (LST, band, Stokes) of this run read frozen from {self.record} (sha1 '
                         f'{self.record_sha1}; {len(self.frozen)} recorded), {len(missing)} from the night\'s own rows'
                         + (f' ({", ".join(" ".join(k) for k in missing)}: none recorded)' if missing else ''))
@@ -605,7 +656,7 @@ class Hook:
             return
         if len(raw) != self.n0:
             raise Refused(f'the module\'s rows changed inside the pulsar step ({self.n0} -> {len(raw)}) - REFUSING')
-        if self.mode != 'record':
+        if self.mode not in ('record', 'frozen-lst'):
             return
         psr, rawu, unit, np, f, gi, day, sig_row, psr_rows = self._names(
             g, '_PSR_POS', '_RAWU', '_unit', 'np', 'f', '_G', '_DAY', '_sig_row', '_psr_rows')
@@ -656,7 +707,15 @@ class Hook:
         self.ev_pending = rows
 
 
-def run(module, args, mode, record=None, accepted=(), evidence=None, night=None, clamp=None):
+def write_bytes(path, data):
+    """``data`` as the file ``path``, atomically."""
+    tmp = f'{path}.tmp.{os.getpid()}'
+    with open(tmp, 'wb') as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+
+def run(module, args, mode, record=None, accepted=(), evidence=None, night=None, clamp=None, md5=None, copy=None):
     """Run the patched module as __main__ (its file name, its directory first on sys.path, sys.argv = [module] + args)."""
     module = os.path.abspath(module)
     with open(module) as f:
@@ -664,7 +723,7 @@ def run(module, args, mode, record=None, accepted=(), evidence=None, night=None,
     sha1 = hashlib.sha1(src.encode()).hexdigest()
     norm = normalized_sha1(module, src)
     patched, names = patch(src)
-    hook = Hook(mode, record, sha1, norm, accepted, evidence, night, clamp=clamp)
+    hook = Hook(mode, record, sha1, norm, accepted, evidence, night, clamp=clamp, md5=md5, copy=copy)
     mod = types.ModuleType('__main__')
     mod.__file__ = module
     mod.__dict__['__CONFORM_NOISE__'] = hook
@@ -689,6 +748,14 @@ def run(module, args, mode, record=None, accepted=(), evidence=None, night=None,
         write_record(record, hook.pending[0], hook.pending[1], norm)
         hook.summary = (f'{len(hook.pending[0])} (LST, band, Stokes) recorded in {record}; {len(hook.ev_pending)} detection(s) '
                         f'near ATNF pulsars recorded in {evidence}')
+    if mode == 'frozen-lst':
+        if hook.ev_pending is None or hook.data is None:
+            raise Refused('the module ended without the rows of the pulsar-evidence record or without the recorded noise - '
+                          'REFUSING')
+        write_evidence(evidence, hook.ev_pending, norm)
+        write_bytes(copy, hook.data)
+        hook.summary += (f'; the record carried byte for byte to {copy}; pulsar evidence: {len(hook.ev_pending)} detection(s) '
+                         f'near ATNF pulsars recorded in {evidence}')
     if mode == 'frozen':
         hook.summary += (f'; pulsar evidence: {len(hook.ev_rows)} recorded detection(s) of other nights in {evidence} (sha1 '
                          f'{hook.ev_sha1}), {len(hook.ev_used)} joined a group of {night} in {hook.ev_lookups} pulsar '
@@ -705,7 +772,8 @@ def main(argv):
             os.environ.get('EXOPIPE3_CONFORM_NOISE_RECORD') or None,
             accepted=os.environ.get('EXOPIPE3_CONFORM_NOISE_SHA1', '').split(','),
             evidence=os.environ.get('EXOPIPE3_CONFORM_NOISE_EVIDENCE') or None,
-            night=os.environ.get('EXOPIPE3_CONFORM_NOISE_NIGHT') or None, clamp=os.environ.get(CLAMP_ENV))
+            night=os.environ.get('EXOPIPE3_CONFORM_NOISE_NIGHT') or None, clamp=os.environ.get(CLAMP_ENV),
+            md5=os.environ.get('EXOPIPE3_CONFORM_NOISE_MD5') or None, copy=os.environ.get('EXOPIPE3_CONFORM_NOISE_COPY') or None)
     except Refused as e:
         print(f'CONFORM-NOISE REFUSING: {e}', flush=True)
         sys.exit(2)

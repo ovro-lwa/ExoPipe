@@ -1344,14 +1344,34 @@ def test_tenmin_splice():
             with open(os.path.join(U, '_records', 'catalog', f'06h_B.{stage}.json'), 'w') as f:
                 json.dump(dict(unit=f'06h_B.{stage}', status=status, allow_key=TS.ALLNIGHTS_KEY, meta=meta), f)
 
+        noise = TS.conform_noise_record(U)                           # the recorded noise values that judged the conformance
+
+        def noise_file(text='lst,band,stokes,n,median_jy\n'):
+            with open(noise, 'w') as f:
+                f.write(text)
+        noise_file()
+        pin = TS.md5_file(noise)
+
         def clamps():
-            unit('conform', {'table_key_clamp': kd})
+            unit('conform', {'table_key_clamp': kd, 'table_noise_md5': pin})
             unit('tie-pulsars', {'pertie_clamp': pd})
             unit('tie', {'pertie_clamp': pd})
         why = DO.splice_key_refusal({'06h': U})
         assert all(f'no done {x} unit' in why for x in ('conform', 'tie-pulsars', 'tie')) and 'clamp is not on record' in why
         clamps()
-        assert DO.splice_key_refusal({'06h': U}) is None
+        with Patch((C.catalog_conform, 'REBUILD_NOISE_MD5', {'06h_B': pin})):
+            assert DO.splice_key_refusal({'06h': U}) is None
+            # judged by noise values recomputed from its own rows (no md5 in its provenance), or holding another record
+            unit('conform', {'table_key_clamp': kd})
+            why = DO.splice_key_refusal({'06h': U})
+            assert 'not judged by the recorded noise values' in why and 'meta.table_noise_md5 is None' in why, why
+            clamps()
+            noise_file('another record\n')
+            why = DO.splice_key_refusal({'06h': U})
+            assert 'not judged by the recorded noise values' in why and f'{noise} has md5 ' in why, why
+            noise_file()
+            assert DO.splice_key_refusal({'06h': U}) is None
+        assert 'the recorded values have ' + C.catalog_conform.REBUILD_NOISE_MD5['06h_B'] in DO.splice_key_refusal({'06h': U})
         for stage, meta, status, word in (
                 ('conform', {}, 'done', '06h_B.conform: meta.table_key_clamp'),                     # built before the clamp
                 ('conform', None, 'done', '06h_B.conform: meta.table_key_clamp'),
@@ -1369,7 +1389,8 @@ def test_tenmin_splice():
             why = DO.splice_key_refusal({'06h': U})
             assert why and word in why and 'clamp is not on record' in why and why.count('06h_B.') <= 1, (stage, meta, why)
         clamps()
-        assert DO.splice_key_refusal({'06h': U}) is None
+        with Patch((C.catalog_conform, 'REBUILD_NOISE_MD5', {'06h_B': pin})):
+            assert DO.splice_key_refusal({'06h': U}) is None
         with open(os.path.join(U, '_records', 'catalog', '06h_B.merge.json'), 'w') as f:
             json.dump(dict(unit='06h_B.merge', status='done', allow_key=None), f)
         assert 'not written by the all-nights rebuild' in DO.splice_key_refusal({'06h': U})

@@ -294,8 +294,10 @@ BACKFILL_FIXED_ARGS = {'pages:sublst:replace': ('cells', 'stokes'),
 # stage refuses any value but the exact production directories): the re-rate's --omit-lst-dir LST=DIR (each DIR must be
 # the LST's catalog directory holding the switch's all-nights rebuild: deep_omission.splice_key_refusal); the regroup's
 # --group-omission, --group-lst-dir and --group-night-dir (the splice table, every LST's catalog directory, the present
-# grouping's night directories exactly: grouping_stage.regroup_key_refusal).
-BACKFILL_KEY_FREE_ARGS = {'catalog:sublst:omit-splice': ('omit_lst_dir',),
+# grouping's night directories exactly: grouping_stage.regroup_key_refusal); the all-nights rebuild's --sublst-noise-from
+# (a read: the record of noise values, whose md5 config states: tier_sublst.noise_source_refusal).
+BACKFILL_KEY_FREE_ARGS = {'catalog:sublst:allnights': ('sublst_noise_from',),
+                          'catalog:sublst:omit-splice': ('omit_lst_dir',),
                           'catalog:sublst:regroup': ('group_omission', 'group_lst_dir', 'group_night_dir'),
                           'search:sublst:promote': ('promote_plan',)}
 

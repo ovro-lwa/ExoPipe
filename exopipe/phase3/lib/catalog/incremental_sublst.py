@@ -99,7 +99,9 @@ BUILD_STAGES = 'build,buildv,view'
 # what writes the frozen state (named in every refusal of the gate)
 FIRST_RUN = ('The frozen state is written by the all-nights 10-minute pass under design B, in this order: (1) for every LST '
              'hour L, `exopipe3 catalog --tier sublst --lsts L --out F_L --until veto` over all nights (preflight..veto; its '
-             'conformance writes conform_table_noise.csv and conform_pulsar_evidence.csv); (2) the deep omission of all '
+             'conformance writes conform_table_noise.csv and conform_pulsar_evidence.csv; the rebuild of an LST whose noise '
+             'values are on record, catalog_conform.REBUILD_NOISE_MD5, also takes `--sublst-noise-from <the catalog directory '
+             'holding them>`); (2) the deep omission of all '
              'hours on the same detections, `exopipe3 catalog --tier sublst --stages omit --lsts <every hour> --omit-lst-dir '
              'L=F_L (every hour) --out O` (O/deep_omission.csv, the decision table, rated on the F_L catalogs as production '
              'rates the runs it merges, and O/deep_omission_cells.csv, the cells it decides); (3) ONE tier-wide grouping (one state per Stokes for the whole tier, not one per LST) '
@@ -109,7 +111,8 @@ FIRST_RUN = ('The frozen state is written by the all-nights 10-minute pass under
              'cells from its input and writes source_catalogs_<build>_<key>/builder_frozen.json naming O\'s sha256)')
 # arguments of a batch catalog run that the per-hour item sets itself
 OWN_ARGS = (('stages', '--stages'), ('from_stage', '--from'), ('until_stage', '--until'), ('sublst_night', '--sublst-night'),
-            ('sublst_frozen_from', '--sublst-frozen-from'), ('group_input', '--group-input'), ('group_omission', '--group-omission'),
+            ('sublst_frozen_from', '--sublst-frozen-from'), ('sublst_noise_from', '--sublst-noise-from'),
+            ('group_input', '--group-input'), ('group_omission', '--group-omission'),
             ('group_new_state', '--group-new-state'), ('group_mode', '--group-mode'), ('group_lst_dir', '--group-lst-dir'),
             ('group_night_dir', '--group-night-dir'))
 

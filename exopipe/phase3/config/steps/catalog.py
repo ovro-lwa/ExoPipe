@@ -211,7 +211,7 @@ class catalog_conform(_Section):
                                                           # RECORDED by the conformance that computes it (conform_table_noise.csv in the
                                                           # catalog directory, with conform_pulsar_evidence.csv: the detections near
                                                           # ATNF pulsars its pulsar step grouped; lib/catalog/wraps/conform_noise.py
-                                                          # runs the module in place with five patched lines). A per-hour 10-minute
+                                                          # runs the module in place with six patched lines). A per-hour 10-minute
                                                           # catalog reads both frozen
                                                           # (Gregg 2026-11-12: a new night is judged by statistics frozen from earlier
                                                           # nights). Not a parity line: production writes no such record; every other
@@ -223,6 +223,26 @@ class catalog_conform(_Section):
                                                           # (one population statistic at 10 minutes: design section 2.2a). Another
                                                           # version REFUSES a frozen run until it is read for a second statistic of the
                                                           # population of rows; the record mode needs the patch text and its census only.
+    # The bright-parent table's noise values on record of each 10-minute catalog (unit <LST>_<arm>): the md5 of its
+    # conform_table_noise.csv, written between 2026-12-09 and 2026-12-12 by the all-nights conformances, by which every
+    # per-hour night is judged (TABLE_NOISE_RECORD). An all-nights REBUILD of such a unit is judged by these values too, never
+    # by values recomputed from its own rows: one noise value for one table, for both cases (the refactor chat 2026-12-22,
+    # applying ruling (2) of Gregg 2026-11-12). It names a catalog directory holding them (`--sublst-noise-from`), and
+    # carries the record byte for byte into the rebuilt catalog, so the md5 stays valid from rebuild to rebuild. They judge
+    # until a ruling or the audit pass replaces them: then this table changes by a commit. A unit without an entry records
+    # its own. [step]
+    REBUILD_NOISE_MD5 = {'00h_B': 'de0cc4faf94f22b98f5a55f163722f7c', '01h_B': '0cdbcf6c0100594a982bcf04f26c7285',
+                         '02h_B': 'b7d7f39a693ffd9411640382c306ccc0', '03h_B': 'd8843a3b806680a282a4426188477514',
+                         '04h_B': '631de6a29fb62d2623fdb8bfad645543', '05h_B': 'b24376a99eeaf435de282e369b3cac20',
+                         '06h_B': '04cf1b499a7be1b73c82afc3b05605b8', '07h_B': '3c14e0bf4a83aa224f01327a670ae18c',
+                         '08h_B': '14a0bed647fac6cb44dfa45b9f8410d9', '09h_B': '79da263d8ae855bac1922cc646c94959',
+                         '10h_B': '40d82a43aa4f7f17677de57f978b28e1', '11h_B': 'd89ff1aff082755fea496728cdedfb57',
+                         '12h_B': '0dcc302b9f918787bea2131a8d6f2bd8', '13h_B': 'c1fbd1c1b63a9c8ef1b352f0078676b9',
+                         '14h_B': '5a768e5588830561ff325a8c520238a3', '15h_B': 'bd073c7a99c79d0d85507981b71bb786',
+                         '16h_B': '8b1066f1cc42dedf002a1dc05b6d916e', '17h_B': 'c4b038f797be6aac5952710bcc8bc441',
+                         '18h_B': '4e4cc53c9221df144ff1a0ca10a3ac37', '19h_B': 'c5a07d9c681a1afa62c13c8fc05abfe3',
+                         '20h_B': 'dce04b60aa94c9ed8f451a7a607fb282', '21h_B': 'a2b8096db0616a84a69817317dc7bbd2',
+                         '22h_B': '8eb630b4d332a049763fa1b0c8d03077', '23h_B': 'd957b939b4c90bcc76a78e5017dca48f'}
     TABLE_TARGET_BEAM = True                              # gate distance in the searched frame's beam; ops/p3s2_conform.py:234 [env:P3_GATE_TARGET_BEAM] (Gregg 2026-09-24)
     TABLE_XM_EXEMPT = True                                # parent_curve_table.py:90 [env:P3_TABLE_XM_EXEMPT] (R-TABLE-EXEMPTION-PULSARS-ONLY)
     JUPITER_TRACK_RADIUS_DEG = {'Red': 5.0, 'Full': 5.0, 'Green': 0.5, 'Blue': 0.5}   # deg; ops/p3s2_conform.py:288 [lit] (Gregg 2026-09-18, R-JUPITER-TRACK-VETO-IMPLEMENTED-IN-THE-CONFORMANCE-STAGE-BOTH-TIERS)
@@ -354,7 +374,8 @@ class catalog_conform(_Section):
              'DEEP_TABLE_NOISE_SNR_FLOOR': 'R-REFACTOR-20261016-B02-CONVENTIONS',          # decision (3): the table applied with
              'DEEP_TABLE_NOISE_ELEV_FLOOR_DEG': 'R-REFACTOR-20261016-B02-CONVENTIONS',     # the inputs it was derived with
              'CONFORM_AXIS_UNDER_RULE': 'R-REFACTOR-20261104-AXIS-RULE-ALONE-FULLBAND-SIZE-OFF-FROM-PULSARS',   # (its comment)
-             'TABLE_NOISE_RECORD': 'R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS'}   # ruling (2): frozen statistics
+             'TABLE_NOISE_RECORD': 'R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS',   # ruling (2): frozen statistics
+             'REBUILD_NOISE_MD5': 'R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS'}    # the same, for a rebuild
 
 
 class catalog_fitpos(_Section):

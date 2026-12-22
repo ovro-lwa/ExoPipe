@@ -32,6 +32,7 @@ Rulings behind the switch (clv15 fix_ledger.csv), and where each is implemented:
 | R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED: "Agreed" | the exact 25 deg floor; approvals/tenmin_elevation_exact_20261219.csv |
 | R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS, answers 1-4: "Approved." / "Accepted." / "Remove." / "Remove" | approvals/tenmin_items_20261222.csv: 98 detections, each entry for one named detection and one named cause (step 12) |
 | AMEND-20261222-ELEVATION-CONVENTIONS-A4-A5-LOWER-LIMIT-23P5-AND-RECORD-OFF-REFUSES-AT-RISK-ROWS (refactor chat) | the band-key clamp [23.5, 25) deg in conform, window tie and complete-parent filter; its record is required by steps 6 and 7 |
+| R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS, ruling (2): "frozen ones from earlier nights everywhere" / "Approved."; the refactor chat, 2026-12-22, for a rebuild of an existing LST | the bright-parent table's noise values: `catalog_conform.REBUILD_NOISE_MD5`, option `--sublst-noise-from` (step 5); required by steps 6 and 7 |
 
 ## Terms
 
@@ -41,7 +42,7 @@ Rulings behind the switch (clv15 fix_ledger.csv), and where each is implemented:
 - **CAT** = /fast/gh/main/phase3/sublst_catalogs; **TR** = /data07/gh/phase3/transients; **JOBS** =
   /lustre/gh/main/exopipe_ops/refactor_20261012/perhour_backlog_20261215 (the feeder's directory).
 - **Quarantine Run**: Run_TENMIN_SWITCH_20261222, for the cells under /lustre/gh/main/phase3/sublst/_quarantine, for the
-  catalogs under /fast/gh/main/phase3/_quarantine.
+  catalogs under /fast/gh/main/phase3/_quarantine. **CATQ** = /fast/gh/main/phase3/_quarantine/Run_TENMIN_SWITCH_20261222.
 - **Night directory**: one appended night of one LST hour, TR/sublst_nights/<LST>_B/<YYYY-MM-DD>.
 
 Command prefix, written `X3` below. Run on lwacalim07, from the switch tree:
@@ -167,10 +168,21 @@ For each LST, one at a time, with the worker settings of the staged builds:
 
     X3 catalog --tier sublst --lsts <LST> --cores none \
        --stages preflight,merge,tier-rules,tie-pulsars,conform,fitpos,select,tie,veto \
+       --sublst-noise-from CATQ/catalog_<SFX> \
        --set catalog_sublst.PERTIE_SHARDS=3 --set catalog_sublst.PERTIE_WORKERS=3 --set 'catalog_fitpos.NPROC[sublst]=3' \
        --set "runner.ENV_DEFAULTS={'NUMPY_MADVISE_HUGEPAGE': '0', 'P3S3_MERGE_COPY_WORKERS': '3'}"
 
 The key writes a catalog directory only from absent, or resumes one that it wrote itself.
+
+`--sublst-noise-from` names the LST's catalog directory that step 4 C moved. The bright-parent table compares a parent's flux
+with one noise value per LST, band and Stokes, the median frame noise of the catalog's rows. The values recorded by the catalogs
+built 2026-12-09 to 12-12 judge every appended night, and a rebuild is judged by the same values, not by medians of its own
+rows: on 19h, recomputed medians would remove 11 served detections although neither the detection nor the Master changed. The
+conformance reads that directory's conform_table_noise.csv, whose md5 must be the one of
+`catalog_conform.REBUILD_NOISE_MD5`, and copies it byte for byte into the new catalog directory. The unit record
+names the file and its md5 (`table_noise_frozen_from`, `table_noise_md5`). It refuses, before the pass writes anything, without
+the option, for another md5, or when that directory's conformance is not done; and in the conformance, when a (LST, band,
+Stokes) of the rebuild has no recorded value. It never falls back to recomputing.
 
 Content test, right after the veto and BEFORE step 8 writes anything else there: class `staged_rebuild`,
 
@@ -202,7 +214,8 @@ verdicts of all appended nights are carried byte for byte:
 
 Output: TR/deep_omission_sublst_B_switch/deep_omission.csv with its coverage record, dropped rows, summary and
 deep_omission_splice.json. It refuses when an LST's rebuild is unfinished, when its conform, pulsar-tie or window-tie unit has
-no clamp record, when the refusal record's digest changed (step 0.4), or over a finished splice.
+no clamp record, when its conformance was not judged by the recorded noise values (step 5), when the refusal record's digest
+changed (step 0.4), or over a finished splice.
 
 Content test: `deep_omission.splice_check` on deep_omission_splice.json, the stage's own last gate. Carried rows equal the
 base table's and the parent's appended rows; the re-rated blocks are exactly the nine.
