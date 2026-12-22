@@ -18,17 +18,22 @@ every table, so no page index of a real deep or 10-minute run could pass it.
    definition does not name, fail; an unreadable registry fails; the registration is by the run's name, on a version too;
 5. a per-tier folder is recorded as the disk has it;
 6. records_current samples only folders a page opens, and names one that is gone.
+7. sources_listed (the served_page test): an index that the review server sends in parts, as it does above 5000 sources, is read to
+   its last part; a source missing from a part, a part that does not answer and a server that repeats the first part fail.
 """
 import argparse
 import csv
 import glob
 import gzip
 import hashlib
+import http.server
 import json
 import os
 import sys
 import tempfile
+import threading
 import time
+import urllib.parse
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
@@ -294,6 +299,61 @@ def test_records_current():
           and detail == f'{rd}: cannot be read now (FileNotFoundError)', detail)
 
 
+class Index(http.server.BaseHTTPRequestHandler):
+    """An index of sources in parts of 10 rows, its pager as classify_transients.App._pager writes it. The server's ``mode``:
+    'parts', 'gone' (part 3 answers 404), 'repeats' (?page= is ignored)."""
+    def do_GET(self):
+        u = urllib.parse.urlsplit(self.path)
+        ids, k = self.server.ids, int(urllib.parse.parse_qs(u.query).get('page', ['1'])[0])
+        npg = max(1, -(-len(ids) // 10))
+        if self.server.mode == 'gone' and k == 3:
+            return self.send_error(404)
+        k = 1 if self.server.mode == 'repeats' else k
+        link = lambda p, lab: f'<a class="btn" href="?{urllib.parse.urlencode({"page": p})}">{lab}</a>'
+        near = sorted({q for q in (1, k - 1, k, k + 1, npg) if 1 <= q <= npg})
+        pager = '' if npg == 1 else ' '.join(f'<b class="chip">page {q} of {npg}</b>' if q == k else link(q, q) for q in near)
+        body = (pager + ''.join(f'<tr><td><a href="/source/{urllib.parse.quote(s)}">{s}</a></td></tr>'
+                                for s in ids[(k - 1) * 10:k * 10])).encode()
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+def test_sources_listed_in_parts():
+    srv = http.server.HTTPServer(('127.0.0.1', 0), Index)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    rec = os.path.join(TMP, 'served_page.json')
+
+    def listed(n, mode='parts', expected=None):
+        srv.ids, srv.mode = [f'J{i:04d}+01' for i in range(n)], mode
+        json.dump({'port': srv.server_address[1], 'program': 'classify', 'expected_kind': 'app',
+                   'expected_sources': n if expected is None else expected}, open(rec, 'w'))
+        return content.sources_listed(rec)
+    try:
+        for n in (0, 9, 10):
+            r = listed(n)
+            check(f'sources_listed: an index of {n} sources in one part', r[:2] == (True, n) and 'parts' not in r[2], r)
+        for n in (11, 43, 70):
+            r = listed(n)
+            check(f'sources_listed: an index of {n} sources in {-(-n // 10)} parts is read to its last part',
+                  r[:2] == (True, n) and f'in {-(-n // 10)} parts of the index' in r[2], r)
+        r = listed(43, expected=44)
+        check('sources_listed: a source in no part fails', r[:2] == (False, 43) and 'expected 44' in r[2], r)
+        r = listed(43, expected=42)
+        check('sources_listed: a source more than expected fails', r[:2] == (False, 43), r)
+        r = listed(43, 'gone')
+        check('sources_listed: a part that does not answer fails and is named', r[:2] == (False, 404) and 'part 3 of 5' in r[2], r)
+        r = listed(43, 'repeats')
+        check('sources_listed: a server that repeats the first part fails', r[:2] == (False, 10), r)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def real(runs):
     """By hand, read-only: the content tests on served runs, beside the registry the two-port server reads."""
     for run in runs:
@@ -318,7 +378,7 @@ def main():
         real(sys.argv[2:])
     else:
         for t in (test_definition, test_absent_builder_folders, test_page_tables_strict, test_which_tables, test_builder_folder_records,
-                  test_records_current):
+                  test_records_current, test_sources_listed_in_parts):
             t()
     print(f'{N[0] - len(FAILED)} of {N[0]} checks passed; working directory {TMP}')
     return 1 if FAILED else 0
