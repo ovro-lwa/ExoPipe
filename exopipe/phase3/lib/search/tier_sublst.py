@@ -57,8 +57,10 @@ Stages (search_sublst.STAGES; --stages/--from/--until of the step pick a subset,
              Per-hour mode verifies the published cell after the publish (verify_append): nothing but the publish's own
              files changed (else refused, rolled back); every cumulative record and the night's frames and stamps are
              tested; an older search frame or stamp is not read again when the cell before the publish is, entry for
-             entry (inode, size, mtime, ctime), the state a done record verified with the same tests and settings
-             (search_sublst.VERIFY_SCOPE; 'full' tests every product). The products are recorded with those results.
+             entry (inode, size, mtime, ctime), the state a done record verified with the same tests, settings and code
+             (search_sublst.VERIFY_SCOPE; 'full' tests every product), except a rotating 1/VERIFY_REREAD_EVERY share of
+             them, re-read at each append. The products are recorded with those results. An error in that verify, as a
+             failed test, rolls the publish back.
   publish    copy Run_<label>/, transients/, <cell>.log, catdir/, v110_out/ (+ the fit sidecar) to
              <out>/search_<arm>/<cell>_<S>/ (SP:53-55) and record every product there; the attempt is removed on success
              (SP:57), kept on any failure.
@@ -2071,10 +2073,6 @@ def verify(u, root, plan, label='verify', prods=None, unchanged=frozenset(), sta
 # ---------------------------------------------------------------------------------------------------------------------
 
 SKIPPABLE = ('search_frame', 'candidate_stamps')    # the classes whose older files a per-hour verify may leave unread
-VERIFY_HELPERS = ('exopipe.phase3.core.validate', 'exopipe.common.validate_fits_headers', 'exopipe.common.phase2_config',
-                  'exopipe.common.pipeline_config', 'exopipe.phase3.core.products', 'exopipe.common.image_frequency',
-                  'exopipe.phase3.lib.search.candidates')   # modules the SKIPPABLE tests call (header standard, names,
-                                                             # stamp size); their source is part of verify_context
 
 
 def _entry_state(path):
@@ -2144,7 +2142,9 @@ def window_changes(pre, post, written):
     publish) that the publish of ``written`` (paths relative to the cell) does not explain: [text], empty when nothing.
     The publish writes only the files of ``written``, each copied to a temporary name beside it and renamed over it
     (copy_tree -> core/placement.copy), makes the directories they need, and sweeps its own files' stale temporary names
-    (placement.sweep). Every written file must be a file afterwards; every other entry must be exactly as it was."""
+    (placement.sweep). Every written file must be a file afterwards; every other entry must be exactly as it was. An
+    entry that cannot be listed or stat'ed, before or after, is a change (nothing proves it unchanged): so a manifest
+    that holds one is never recorded as verified."""
     from exopipe.phase3.core import tempnames
     made = set()
     for w in written:
@@ -2155,6 +2155,9 @@ def window_changes(pre, post, written):
     bad = []
     for rel in sorted(set(pre) | set(post)):
         a, b = pre.get(rel), post.get(rel)
+        if 'unreadable' in ((a or ('',))[0], (b or ('',))[0]):
+            bad.append(f'{rel}: unreadable {list(a) if a else None} -> {list(b) if b else None}')
+            continue
         if rel in written:
             if not b or b[0] not in ('f', 'lock'):
                 bad.append(f'{rel}: written by the publish but not a file after it ({b})')
@@ -2171,42 +2174,46 @@ def window_changes(pre, post, written):
 
 
 def _catalog_rows(pub, label):
-    """{cand_id: (header, row)} of the cell's master_catalog.csv as read from disk (a cand_id on two rows keeps the last:
-    the candidate_stamps test refuses such a catalogue whatever it reads, its directories never match the rows)."""
+    """({cand_id: (header, row)}, '') of the cell's master_catalog.csv as read from disk (a cand_id on two rows keeps the
+    last: the candidate_stamps test refuses such a catalogue whatever it reads, its directories never match the rows);
+    (None, why) when it cannot be read as UTF-8 CSV (UnicodeError, csv.Error - a NUL byte -, OSError): no proof of which
+    rows changed, so the append tests every product and the content tests say what is wrong."""
     p = os.path.join(_run_root(pub, label), 'master_catalog.csv')
     rows = {}
     if not os.path.exists(p):
-        return rows
-    with open(p, newline='') as f:
-        rd = csv.reader(f)
-        head = tuple(next(rd, []))
-        i = head.index('cand_id') if 'cand_id' in head else None
-        for row in rd:
-            rows[row[i] if i is not None and i < len(row) else None] = (head, tuple(row))
-    return rows
+        return rows, ''
+    try:
+        with open(p, newline='', encoding='utf-8') as f:
+            rd = csv.reader(f)
+            head = tuple(next(rd, []))
+            i = head.index('cand_id') if 'cand_id' in head else None
+            for row in rd:
+                rows[row[i] if i is not None and i < len(row) else None] = (head, tuple(row))
+    except (UnicodeError, csv.Error, OSError) as e:
+        return None, f'{p} cannot be read as CSV ({type(e).__name__}: {e})'
+    return rows, ''
+
+
+def _reread_share(key, every):
+    """The re-read share (0 .. every-1) of an older search frame (its path relative to the cell) or stamp (its cand_id):
+    fixed per file (sha1 of the key), so the share an append re-reads, advancing by one at each append, reaches every
+    older file within ``every`` appends."""
+    return int.from_bytes(hashlib.sha1(str(key).encode()).digest()[:8], 'big') % every
 
 
 def verify_context(plan):
-    """(sha256, parts) of what the content tests of an older search frame or stamp read besides the published cell: the
-    source of every module that registers tests of SKIPPABLE classes (core/validate.tests_for) and of VERIFY_HELPERS,
-    the tests' names, the engine values they read (lib/frames/deep_engine.engine_values, this tier's and 'deep'), the PB
-    maps the pbcorr test may resolve (lib/frames/tests._resolve_pb: the co-add root table's root of the cell, every
-    <root>/<cell>/coadd_final/PB_* with its size, times and inode) and the numpy and astropy versions. When any of
-    these differs from the record that verified the cell, the append tests every product (verify_append)."""
-    import importlib.util
+    """(sha256, parts) of what the content tests of an older search frame or stamp read besides the published cell and
+    the code: the tests' names (core/validate.tests_for of the SKIPPABLE classes), the engine values they read
+    (lib/frames/deep_engine.engine_values, this tier's and 'deep'), the PB maps the pbcorr test may resolve
+    (lib/frames/tests._resolve_pb: the co-add root table's root of the cell, every <root>/<cell>/coadd_final/PB_* with
+    its size, times and inode) and the numpy and astropy versions. When any of these differs from the record that
+    verified the cell, the append tests every product (verify_append). The code is the record's own (verified_link:
+    record.code_current, DESIGN 11.5)."""
     import astropy
     import numpy
     from exopipe.phase3.core import validate
     from exopipe.phase3.lib.frames.deep_engine import engine_values
-    mods, names = set(VERIFY_HELPERS), {}
-    for cls in SKIPPABLE:
-        tests = validate.tests_for(cls)
-        names[cls] = sorted(n for n, _fn in tests)
-        mods |= {fn.__module__ for _n, fn in tests}
-    src = {}
-    for m in sorted(mods):
-        with open(importlib.util.find_spec(m).origin, 'rb') as f:
-            src[m] = hashlib.sha1(f.read()).hexdigest()
+    names = {cls: sorted(n for n, _fn in validate.tests_for(cls)) for cls in SKIPPABLE}
     try:
         from exopipe.phase3.lib.frames.deep_cells import roots_table
         root = roots_table().get(plan['cell'])
@@ -2219,19 +2226,23 @@ def verify_context(plan):
             pb = {n: _entry_state(os.path.join(d, n)) for n in sorted(os.listdir(d)) if n.startswith('PB_')}
         except OSError as e:
             pb = {'unreadable': type(e).__name__}
-    parts = dict(sources=src, tests=names, engine_values={t: engine_values(t) for t in (TIER, 'deep')}, pb_root=root,
+    parts = dict(tests=names, engine_values={t: engine_values(t) for t in (TIER, 'deep')}, pb_root=root,
                  pb_maps=pb, numpy=numpy.__version__, astropy=astropy.__version__)
     return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest(), parts
 
 
 def verified_link(out_root, plan, manifest, prods, context, threads=1):
     """The record that verified the published cell in the state whose cell_manifest digest is ``manifest``: (unit name,
-    '') or (None, why not). The search records of this cell and Stokes (<out>/_records/search/<unit>[_<night>].json) are
-    read newest first; the first done one that verified the cell (meta.verified_cell, written by verify_append) decides:
-    it must name this published dir, this manifest, this product list (products_digest) and this verify_context. Its
-    manifest holds every file's inode and change time (ctime, set by the kernel on every change and never settable by a
-    writer): a cell changed since, by anyone, has another manifest, and the append then tests every product."""
+    '', its meta.verified_cell) or (None, why not, {}). The search records of this cell and Stokes
+    (<out>/_records/search/<unit>[_<night>].json) are read newest first; the first done one that verified the cell
+    (meta.verified_cell, written by verify_append) decides: it must name this published dir, this manifest, this product
+    list (products_digest) and this verify_context, and the code it names must be the code this process runs
+    (record.code_current, the --resume rule of DESIGN 11.5: every module the verifying run had loaded has, on disk now,
+    the hash of the code that ran; append_window has checked that no module this process loaded changed on disk since).
+    Its manifest holds every file's inode and change time (ctime, set by the kernel on every change and never settable by
+    a writer): a cell changed since, by anyone, has another manifest, and the append then tests every product."""
     from concurrent.futures import ThreadPoolExecutor
+    from exopipe.phase3.core import record
     d = os.path.join(out_root, '_records', 'search')
     base = _unit_name(plan['arm'], plan['cell'], plan['stokes'])
     pat = re.compile(re.escape(base) + r'(_\d{4}-\d\d-\d\d)?\.json')
@@ -2258,56 +2269,85 @@ def verified_link(out_root, plan, manifest, prods, context, threads=1):
             continue
         unit = n[:-len('.json')]
         if os.path.realpath(vc.get('dir') or '') != os.path.realpath(plan['publish']):
-            return None, f'the last record that verified the cell, {unit}, names another published dir ({vc.get("dir")})'
+            return None, f'the last record that verified the cell, {unit}, names another published dir ({vc.get("dir")})', {}
         if vc.get('manifest') != manifest:
             return None, (f'the published cell is not in the state {unit} verified (a file or directory changed, appeared '
-                          f'or vanished since)')
+                          f'or vanished since)'), {}
         if vc.get('products') != prods:
-            return None, f'the product list differs from the one {unit} verified'
+            return None, f'the product list differs from the one {unit} verified', {}
         if vc.get('context') != context:
-            return None, (f'the content tests, their helpers or their settings differ from those {unit} verified the '
-                          f'cell with (verify_context)')
-        return unit, ''
-    return None, f'no done record of {base} ({len(names)} record(s)) verified the published cell'
+            return None, (f'the content tests or their settings differ from those {unit} verified the cell with '
+                          f'(verify_context)'), {}
+        same, why = record.code_current(rec)
+        if not same:
+            return None, f'the code is not the code that ran when {unit} verified the cell: {why}', {}
+        return unit, '', vc
+    return None, f'no done record of {base} ({len(names)} record(s)) verified the published cell', {}
 
 
 def append_window(run, plan, attempt):
     """Taken under the cell's lease right before a per-hour publish (after seed_changed): the files the publish will
-    write (paths relative to the published cell), the cell's cell_manifest and catalogue rows, the verify_context, and
-    the record that verified the cell in this very state (verified_link; None = the append tests every product, 'why'
-    says why). verify_append reads it after the publish."""
+    write (paths relative to the published cell), the cell's catalogue rows and then its cell_manifest (in that order: a
+    catalogue changed after its rows were read is in the manifest), the verify_context, and the record that verified the
+    cell in this very state (verified_link; None = the append tests every product, 'why' says why) with the re-read
+    share this append takes (its 'reread.next'). verify_append reads it after the publish."""
+    from exopipe.phase3.core import record
     s = cfg().search_sublst
     if s.VERIFY_SCOPE not in ('append', 'full'):
-        raise Refusal(f"search_sublst.VERIFY_SCOPE {s.VERIFY_SCOPE!r} is neither 'append' nor 'full'")
+        raise refusal(f"search_sublst.VERIFY_SCOPE {s.VERIFY_SCOPE!r} is neither 'append' nor 'full'")
+    every = s.VERIFY_REREAD_EVERY
+    if isinstance(every, bool) or not isinstance(every, int) or every < 1:
+        raise refusal(f'search_sublst.VERIFY_REREAD_EVERY {every!r} is not a whole number >= 1')
     pub, t0 = plan['publish'], time.time()
-    w = dict(pub=pub, written={os.path.relpath(dst, pub) for _src, dst in _publish_files(plan, attempt)},
-             pre=cell_manifest(pub, s.VERIFY_STAT_THREADS), rows=_catalog_rows(pub, plan['label']), link=None)
-    w['context'], parts = verify_context(plan)
-    w['modules'] = sorted(parts['sources'])
+    rows, rows_why = _catalog_rows(pub, plan['label'])
+    w = dict(pub=pub, written={os.path.relpath(dst, pub) for _src, dst in _publish_files(plan, attempt)}, rows=rows,
+             link=None, reread_every=every, reread_slice=0)
+    w['pre'] = cell_manifest(pub, s.VERIFY_STAT_THREADS)
+    w['context'], _parts = verify_context(plan)
+    changed = {}
+    record.code_fingerprint(changed)
     if s.VERIFY_SCOPE == 'full':
         w['why'] = "search_sublst.VERIFY_SCOPE = 'full'"
+    elif changed:
+        w['why'] = f'code this process loaded was edited on disk since: {", ".join(sorted(changed)[:5])}'
+    elif rows is None:
+        w['why'] = f'the published catalogue before the publish: {rows_why}'
     else:
         prods = products(pub, plan) if os.path.isdir(pub) else []
-        w['link'], w['why'] = verified_link(run.out_root, plan, manifest_digest(w['pre']), products_digest(prods, pub),
-                                            w['context'], s.VERIFY_STAT_THREADS)
+        w['link'], w['why'], vc = verified_link(run.out_root, plan, manifest_digest(w['pre']),
+                                                products_digest(prods, pub), w['context'], s.VERIFY_STAT_THREADS)
+        try:
+            w['reread_slice'] = int((vc.get('reread') or {}).get('next') or 0) % every
+        except (TypeError, ValueError):
+            w['reread_slice'] = 0
     w['seconds'] = round(time.time() - t0, 1)
     return w
 
 
 def _unchanged_since_verified(pub, plan, prods, w):
-    """(search frames not to read again, cand_ids whose stamps are read) of a per-hour append whose published cell was,
-    before the publish, the state record w['link'] verified. A search frame is read when the publish wrote it or its plain
+    """(search frames not to read again, cand_ids whose stamps are read, number of catalogue rows, {'frames', 'stamps':
+    how many older ones are re-read as this append's share}, '') of a per-hour append whose published cell was, before
+    the publish, the state record w['link'] verified; (None, None, 0, {}, why) when the catalogue after the publish
+    cannot be read (the append then tests every product). A search frame is read when the publish wrote it or its plain
     partner (the pbcorr test reads both); a stamp when its catalogue row is new, changed (any byte of the header or the
-    row), when the publish wrote a file of its directory, or when it wrote the frame the stamp is compared with."""
+    row), when the publish wrote a file of its directory, or when it wrote the frame the stamp is compared with. Every
+    other frame and stamp is read when its _reread_share is the append's w['reread_slice'] (a check below the file
+    system: a lost or silently corrupted object keeps its inode and times)."""
     from exopipe.phase3.lib.search import tests as ST
-    written, label = w['written'], plan['label']
-    frames = set()
+    written, label, every, share = w['written'], plan['label'], w['reread_every'], w['reread_slice']
+    after, why = _catalog_rows(pub, label)
+    if after is None:
+        return None, None, 0, {}, f'the published catalogue after the publish: {why}'
+    frames, reread = set(), dict(frames=0, stamps=0)
     for p, cls, _ctx in prods:
         if cls == 'search_frame':
             rel = os.path.relpath(p, pub)
             if rel not in written and rel.replace('_redo_resid_pbcorr_', '_redo_resid_', 1) not in written:
-                frames.add(p)
-    before, after = w['rows'], _catalog_rows(pub, label)
+                if _reread_share(rel, every) == share:
+                    reread['frames'] += 1
+                else:
+                    frames.add(p)
+    before = w['rows']
     pre = os.path.join(os.path.relpath(_run_root(pub, label), pub), 'candidates') + os.sep
     stamped = {x[len(pre):].split(os.sep, 1)[0] for x in written if x.startswith(pre)}
     only = set()
@@ -2319,26 +2359,40 @@ def _unchanged_since_verified(pub, plan, prods, w):
         fr = ST.frame_path(pub, label, *(str(r.get(k, '')) for k in ('lst', 'band', 'date', 'stokes')))
         if os.path.relpath(fr, pub) in written:
             only.add(c)
-    return frames, frozenset(only), len(after)
+        elif _reread_share(c, every) == share:
+            only.add(c)
+            reread['stamps'] += 1
+    return frames, frozenset(only), len(after), reread, ''
 
 
 def verify_append(u, plan, w):
     """The verify of a per-hour append, on the published cell right after the publish (``w`` = append_window, taken right
-    before it). Returns (passed, the products tested or proven unchanged).
+    before it). Returns (passed, the products tested or proven unchanged). run_unit rolls the publish back when it does
+    not pass or raises.
 
     1. The publish changed nothing but its own files: the cell's cell_manifest now and before the publish differ only in
        the files written, the directories made for them and their swept temporary files (window_changes); anything else
-       changed, missing or added refuses (check verify:older_files_unchanged), as a failed content test does.
+       changed, missing, added or unreadable refuses (check verify:older_files_unchanged), as a failed content test does.
     2. When record w['link'] verified the cell in the state it was in before the publish (verified_link: same inodes,
-       sizes and times, product list and verify_context), the content tests of every product run except those of the
-       older search frames and stamps that nothing written touches (_unchanged_since_verified): every cumulative record,
-       log and map, the night's frames and the stamps of new or changed rows are tested, and the candidate_stamps test
-       still matches the stamp directories against every catalogue row. Otherwise every product is tested (the verify
-       before this change), with a note saying why.
-    3. When the tests pass, the cell's state after the publish (its manifest, product list and verify_context) is
-       recorded as verified (meta.verified_cell) for the next append. A file changed after that manifest was taken -
-       while the tests ran or at any time later - has another inode or ctime, so the next append finds no verified state
-       and tests every product."""
+       sizes and times, product list, verify_context and code), the content tests of every product run except those of
+       the older search frames and stamps that nothing written touches and that are not this append's re-read share
+       (_unchanged_since_verified): every cumulative record, log and map, the night's frames, the stamps of new or
+       changed rows and 1/VERIFY_REREAD_EVERY of the older frames and stamps are tested, and the candidate_stamps test
+       still matches the stamp directories against every catalogue row. Otherwise (or when the catalogue cannot be read)
+       every product is tested (the verify before this change), with a note saying why.
+    3. When the tests pass, the cell's state after the publish (its manifest, taken BEFORE the tests, its product list,
+       its verify_context and the next re-read share) is recorded as verified (meta.verified_cell) for the next append -
+       unless code this process loaded was edited on disk during the run (record.code_fingerprint): then nothing is
+       recorded and the next append tests every product. A file changed after the manifest was taken - while the tests
+       ran or at any time later - has another inode or ctime, so the next append finds no verified state and tests
+       every product.
+
+    Limit: Lustre keeps a file's times in whole seconds, taken from the clock of the node that writes. A write in place
+    that keeps the size and lands in the same second as the file's last change - or, with clocks that differ between
+    nodes, within that offset of it - leaves (inode, size, mtime, ctime) as they were; the rotating re-read reads such a
+    file again within VERIFY_REREAD_EVERY appends. `lfs data_version` (a data version the storage servers keep per file,
+    changed by every write) would tell such a write apart without clocks; it is not used here."""
+    from exopipe.phase3.core import record
     s = cfg().search_sublst
     pub, threads, t0 = w['pub'], s.VERIFY_STAT_THREADS, time.time()
     post = cell_manifest(pub, threads)
@@ -2349,29 +2403,42 @@ def verify_append(u, plan, w):
                     (' ...' if len(bad) > 5 else '')) if bad else
             f'{older} older entries of {pub} as before the publish; {len(w["written"])} file(s) written')
     scope = dict(mode='append' if w['link'] else 'full', why=w.get('why') or '', verified_by=w['link'],
-                 written=len(w['written']), entries=len(post), window_s=w.get('seconds'), modules=w.get('modules'))
+                 written=len(w['written']), entries=len(post), window_s=w.get('seconds'))
     u.meta['verify_scope'] = scope
     if bad:
         return False, []
     prods = products(pub, plan)
     frames, only = frozenset(), None
     if w['link']:
-        frames, only, n_rows = _unchanged_since_verified(pub, plan, prods, w)
-        n_frames = sum(1 for _p, c, _x in prods if c == 'search_frame')
-        scope.update(frames_tested=n_frames - len(frames), frames_unchanged=len(frames), stamps_tested=len(only),
-                     rows=n_rows)
-        u.check('verify:unchanged_since_verified', True, value=len(frames) + n_rows - len(only),
-                detail=f'{len(frames)} search frame(s) and {n_rows - len(only)} stamp(s) not read again: unchanged (inode, '
-                       f'size, mtime, ctime) since {w["link"]} verified the cell; {n_frames - len(frames)} frame(s) and '
-                       f'{len(only)} stamp(s) tested')
-    else:
+        fr, on, n_rows, reread, why = _unchanged_since_verified(pub, plan, prods, w)
+        if why:
+            scope.update(mode='full', why=why)
+        else:
+            frames, only = fr, on
+            n_frames = sum(1 for _p, c, _x in prods if c == 'search_frame')
+            scope.update(frames_tested=n_frames - len(frames), frames_unchanged=len(frames), stamps_tested=len(only),
+                         rows=n_rows, reread=dict(reread, share=w['reread_slice'], every=w['reread_every']))
+            u.check('verify:unchanged_since_verified', True, value=len(frames) + n_rows - len(only),
+                    detail=f'{len(frames)} search frame(s) and {n_rows - len(only)} stamp(s) not read again: unchanged '
+                           f'(inode, size, mtime, ctime) since {w["link"]} verified the cell; {n_frames - len(frames)} '
+                           f'frame(s) and {len(only)} stamp(s) tested, of which {reread["frames"]} and '
+                           f'{reread["stamps"]} older ones as re-read share {w["reread_slice"]} of {w["reread_every"]}')
+    if only is None:
         u.note(f'verify: every product of the published cell tested: {scope["why"]}')
     t1 = time.time()
     ok = verify(u, pub, plan, label='verify', prods=prods, unchanged=frames, stamps_only=only)
     scope.update(post_s=round(t1 - t0, 1), tests_s=round(time.time() - t1, 1))
     if ok:
-        u.meta['verified_cell'] = dict(dir=pub, manifest=manifest_digest(post), entries=len(post),
-                                       products=products_digest(prods, pub), context=w['context'])
+        changed = {}
+        record.code_fingerprint(changed)
+        if changed:
+            u.note(f'verify: no verified state recorded: code this process loaded was edited on disk during the run '
+                   f'({", ".join(sorted(changed)[:5])}); the next append tests every product')
+        else:
+            nxt = (w['reread_slice'] + 1) % w['reread_every'] if only is not None else 0
+            u.meta['verified_cell'] = dict(dir=pub, manifest=manifest_digest(post), entries=len(post),
+                                           products=products_digest(prods, pub), context=w['context'],
+                                           reread=dict(every=w['reread_every'], next=nxt))
     return ok, prods
 
 
@@ -2400,13 +2467,14 @@ def _publish_files(plan, attempt):
 def publish(u, run, plan, attempt):
     """Copy the attempt's products to <out>/search_<arm>/<cell>_<S>/ (SP:53-55). Returns (pub, rollback) - rollback()
     restores the published dir as it was before this publish (per-hour mode: the published cumulative files are backed up
-    under <out>/_superseded/<unit>_<UTC>/ first; new files are removed). A file that cannot be placed (copy_tree:
-    PlacementRefusal) rolls the publish back here and refuses, saying whether the rollback succeeded."""
+    under <out>/_superseded/<unit>_<UTC>/ first; new files are removed, then the directories made for them, deepest
+    first, each only when empty). A file that cannot be placed (copy_tree: PlacementRefusal) rolls the publish back here
+    and refuses, saying whether the rollback succeeded."""
     from exopipe.phase3.core import placement
     pub = plan['publish']
     pairs = _publish_files(plan, attempt)
     backup = os.path.join(run.out_root, '_superseded', f'{plan["unit"]}_{utc_stamp()}')
-    saved, created = [], []
+    saved, created, made, seen = [], [], [], set()
 
     def rollback():
         for b, dst in saved:
@@ -2414,6 +2482,11 @@ def publish(u, run, plan, attempt):
         for dst in created:
             try:
                 os.remove(dst)
+            except OSError:
+                pass
+        for d in sorted(made, key=lambda x: x.count(os.sep), reverse=True):    # the directories this publish made,
+            try:                                                                # deepest first, each only when empty
+                os.rmdir(d)
             except OSError:
                 pass
     try:
@@ -2425,6 +2498,12 @@ def publish(u, run, plan, attempt):
                 saved.append((b, dst))
             else:
                 created.append(dst)
+                d = os.path.dirname(dst)
+                while d and d not in seen and not os.path.isdir(d):    # the directories the copy will make for it
+                    made.append(d)
+                    seen.add(d)
+                    d = os.path.dirname(d)
+                seen.add(d)
             copy_tree(src, dst)
     except placement.PlacementRefusal as e:     # a file not placed (it is as it was): the publish is undone, not left partial
         if saved and saved[-1][1] == dst:       # the refused file itself is as it was: not restored, not removed
@@ -2679,7 +2758,13 @@ def run_unit(args, run, cell, lst, band, stokes, date, stages, work_root):
             window = append_window(run, plan, attempt) if date and 'verify' in stages else None
             pub, rollback = publish(u, run, plan, attempt)
             if window is not None:
-                ok, verified = verify_append(u, plan, window)
+                try:
+                    ok, verified = verify_append(u, plan, window)
+                except BaseException:           # an error in the verify (a catalogue it cannot read, a kill) is no pass
+                    rollback()
+                    u.note(f'verify of the published cell raised after the per-hour append: publish rolled back; '
+                           f'attempt kept: {attempt}')
+                    raise
                 if not ok:
                     rollback()
                     u.note(f'verify of the published cell failed after the per-hour append: publish rolled back; '

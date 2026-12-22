@@ -9,27 +9,42 @@ through add_output: 75% of the step's time (profile 2026-12-21). Now the content
 since a content test of the cell passed on it. The gate refuses what it refused before:
 
   window     a file the publish did not write changed in place (same size, new bytes), deleted, or added during the
-             publish, a stray directory added, a directory that cannot be listed, a written file gone after the publish:
-             refused, the publish rolled back. A swept stale temporary file of a written file and the directories the
-             publish made are its own
+             publish, a stray directory added, a directory that cannot be listed (during the publish, or before and
+             after it), a written file gone after the publish: refused, the publish rolled back, the cell's listing
+             (files AND directories) as before. A swept stale temporary file of a written file and the directories the
+             publish made are its own. A file replaced by rename within one second of its last change (the same times
+             on Lustre's whole seconds) is a change by its inode; an empty file is kept by inode only when it is a *.lock
+             file
   between    an older stamp rewritten in place or an older frame deleted between two appends: the cell is no longer the
              state the last record verified, so every product is tested (as before) and the failed test refuses; a stray
              file added between appends makes the append test every product (it passes, as before)
   tested     a corrupted cumulative CSV, a failing stamp of the night and a failing frame of the night refuse in the
              scoped verify; an older frame the append rewrites has its pbcorr sibling and its stamps read, an older stamp
-             the append rewrites is read (each refuses when it no longer matches)
+             (any of its files) the append rewrites is read (each refuses when it no longer matches)
+  errors     a night's catalogue with a NUL byte or an invalid UTF-8 byte: no scoped proof, every product tested, the
+             content test refuses and the publish is rolled back; an exception inside the verify rolls the publish back
+             and propagates (status error)
+  reread     each append re-reads a rotating share (1/VERIFY_REREAD_EVERY) of the older frames and stamps, so every
+             older file is read within that many appends: a corruption below the file system (bytes changed, inode and
+             times kept) is refused within them; VERIFY_REREAD_EVERY must be a whole number >= 1
   scope      the scoped verify reads the night's frames and stamps and every cumulative record, not the older frames and
              stamps; a changed catalogue row has its stamp read; the content tests run once (outputs recorded with the
-             verify's results, their context without the verify's scope); a changed verify_context, a changed product
-             list, a record of another published dir, a record that is not done and VERIFY_SCOPE = 'full' each test every
-             product; a newer done record that verified nothing is passed over; an empty lock file opened between appends
-             is no change; a refused append records no verified state
+             verify's results, their context without the verify's scope); a changed catalogue header has every stamp
+             read; a changed verify_context (PB maps, numpy and astropy versions among it), a changed product list, a
+             record of another published dir, a record that is not done, code changed since the verifying record (its
+             'code', record.code_current), a catalogue changed before the window and VERIFY_SCOPE = 'full' each test
+             every product; code edited on disk during the run records no verified state; a file changed while the
+             tests run is caught at the next append (the verified manifest is the one taken before the tests); a newer
+             done record that verified nothing is passed over; an empty lock file opened between appends is no change; a
+             refused append records no verified state
   first      a first publish (no --epochs) keeps its verify of the attempt and the tests of the published products
   stamps     candidate_stamps' match_frame with ``only`` reads those rows' stamps alone and still matches the stamp
              directories against every catalogue row
 
-The content tests are stand-ins (a file holding 'BAD' fails; the stamp stand-in keeps match_frame's rules); run_unit, the
-publish, the manifests and the records are the real ones. Synthetic files only, each test in its own temporary directory.
+The content tests are stand-ins (a file holding 'BAD' fails; the stamp stand-in keeps match_frame's rules), run as
+core/validate.run runs a test (one that raises is a failed test); run_unit, the publish, the manifests and the records are
+the real ones. The re-read share is set so large that no synthetic file falls in it, except in the tests of the share.
+Synthetic files only, each test in its own temporary directory.
 Run standalone:
     python tests/test_search_sublst_verify_append.py [test_name ...]
 """
@@ -56,6 +71,8 @@ LABEL, CELL, LST, BAND, S, ARM = 'SLST00B', '00h_18MHz', '00h', '18MHz', 'I', 'B
 COLS = ['cand_id', 'lst', 'date', 'band', 'stokes', 'ra', 'dec']
 NIGHTS = ('2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05')
 STAMPS_PER_NIGHT = 3
+REREAD = [1 << 40]              # search_sublst.VERIFY_REREAD_EVERY in _append: no synthetic file is in a re-read share
+                                # (the shares of the synthetic paths and cand_ids are all far above the few appends)
 
 
 # ---- the synthetic cell ----------------------------------------------------------------------------------------------------
@@ -153,7 +170,7 @@ def _standin(cls, path, **ctx):
             READS.append(('stamp', c, None))
             root = ST.attempt_of(path)
             files = [_stamp(root, c, k) for k in ('resid', 'master', 'png')]
-            if not all(os.path.exists(f) for f in files) or b'BAD' in open(files[0], 'rb').read():
+            if not all(os.path.exists(f) for f in files) or any(b'BAD' in open(f, 'rb').read() for f in files):
                 return _result(cls, False, f'{c}: stamp missing or bad')
             fr = ST.frame_path(root, LABEL, r['lst'], r['band'], r['date'], r['stokes'])
             if not os.path.exists(fr) or open(fr, 'rb').read() != _blob(f'FRAME {r["date"][:10]}'):
@@ -171,6 +188,14 @@ def _standin(cls, path, **ctx):
         have = sorted(os.listdir(_frames_dir(root))) if os.path.isdir(_frames_dir(root)) else []
         return _result(cls, want == have, f'frames {have} != image rows {want}' if want != have else '')
     return _result(cls, b'BAD' not in open(path, 'rb').read())
+
+
+def _run_standin(cls, path, **ctx):
+    """core/validate.run around the stand-in: a test that raises is a failed test, recorded."""
+    try:
+        return _standin(cls, path, **ctx)
+    except Exception as e:                              # noqa: BLE001 - as validate.run
+        return _result(cls, False, f'test raised {type(e).__name__}: {e}')
 
 
 # ---- one per-hour append through run_unit (the plan, the engine, the seed check and the leases stand in) ---------------
@@ -220,11 +245,13 @@ def _append(root, night, bad_stamp=False, bad_frame=False, attempt_hook=None, pu
                  wait_free=lambda *a, **k: None)
     saved = {k: getattr(TS, k) for k in names}
     saved_run = validate.run
+    saved_every = CFG.search_sublst.VERIFY_REREAD_EVERY
+    CFG.search_sublst.VERIFY_REREAD_EVERY = REREAD[0]   # as read (CFG.set would coerce 2.5 or True to the key's type)
     run = record.Run('search', ['test'], os.path.join(root, 'out'), CFG, config_sections=None)
     unit = TS._unit_name(ARM, CELL, S, None if first else night)
     for k, v in names.items():
         setattr(TS, k, v)
-    validate.run = _standin
+    validate.run = _run_standin
     del READS[:]
     try:
         args = types.SimpleNamespace(sublst_arm=ARM, replay_attempt=None, sublst_keep_attempt=False)
@@ -234,6 +261,7 @@ def _append(root, night, bad_stamp=False, bad_frame=False, attempt_hook=None, pu
         for k, v in saved.items():
             setattr(TS, k, v)
         validate.run = saved_run
+        CFG.search_sublst.VERIFY_REREAD_EVERY = saved_every
     rec = record.load_record(os.path.join(root, 'out'), 'search', unit)
     assert rec is not None, unit
     return rec
@@ -261,9 +289,12 @@ def _read(cls):
 
 
 def _state(pub):
-    """{relative path: bytes} of every file of the published cell."""
+    """{relative path: bytes} of every file of the published cell, and {relative path + '/': b'<dir>'} of every
+    directory under it: the listing as well as the bytes."""
     out = {}
-    for d, _ds, fs in os.walk(pub):
+    for d, ds, fs in os.walk(pub):
+        for x in ds:
+            out[os.path.relpath(os.path.join(d, x), pub) + '/'] = b'<dir>'
         for f in fs:
             p = os.path.join(d, f)
             out[os.path.relpath(p, pub)] = open(p, 'rb').read()
@@ -275,7 +306,8 @@ def _refused_and_rolled_back(rec, before, pub, check):
     assert check in rec.get('reason', ''), rec.get('reason')
     assert 'verified_cell' not in rec['meta'], rec['meta']          # a refused append vouches for no state
     after = _state(pub)
-    # the rollback restores every replaced file and removes every created one (the night's frames, stamps and log)
+    # the rollback restores every replaced file and removes every created one (the night's frames, stamps and log) and
+    # the directories made for them (the night's stamp directories)
     assert after == before, sorted(k for k in set(after) | set(before) if after.get(k) != before.get(k))[:5]
 
 
@@ -636,7 +668,7 @@ def test_changed_tests_or_settings_test_every_product():
     saved = TS.verify_context
     try:
         _setup(root)
-        TS.verify_context = lambda plan: ('another', {'sources': {}})
+        TS.verify_context = lambda plan: ('another', {})
         rec = _append(root, NIGHTS[3])
         assert rec['status'] == 'done' and _scope(rec)['mode'] == 'full', _scope(rec)
         assert 'verify_context' in _scope(rec)['why'], _scope(rec)
@@ -646,13 +678,44 @@ def test_changed_tests_or_settings_test_every_product():
         shutil.rmtree(root, ignore_errors=True)
 
 
-def test_verify_context_names_the_test_modules_and_values():
+def test_verify_context_names_the_tests_and_values():
     d, parts = TS.verify_context(_plan('/nonexistent', None))
     assert len(d) == 64 and TS.verify_context(_plan('/nonexistent', None))[0] == d
-    assert {'exopipe.phase3.lib.frames.tests', 'exopipe.phase3.lib.search.tests'} <= set(parts['sources']), parts['sources']
-    assert set(TS.VERIFY_HELPERS) <= set(parts['sources'])
     assert 'match_frame' in parts['tests']['candidate_stamps'] and 'pbcorr_matches_plain' in parts['tests']['search_frame']
     assert set(parts['engine_values']) == {TS.TIER, 'deep'}
+    assert 'sources' not in parts                       # the code is the verifying record's own (record.code_current)
+
+
+def test_verify_context_holds_the_pb_maps():
+    from exopipe.phase3.lib.frames import deep_cells
+    root = _tmp()
+    saved = deep_cells.roots_table
+    try:
+        pb = os.path.join(root, CELL, 'coadd_final', f'PB_deep_{BAND}.fits')
+        _put(pb, _blob('PB'))
+        deep_cells.roots_table = lambda *a, **k: {CELL: root}
+        d1, parts = TS.verify_context(_plan(root, None))
+        assert parts['pb_root'] == root and list(parts['pb_maps']) == [os.path.basename(pb)], parts
+        time.sleep(0.05)
+        with open(pb, 'r+b') as f:                      # the map rewritten in place
+            f.write(_blob('PB2'))
+        assert TS.verify_context(_plan(root, None))[0] != d1
+    finally:
+        deep_cells.roots_table = saved
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_verify_context_holds_the_numpy_and_astropy_versions():
+    import astropy
+    import numpy
+    d = TS.verify_context(_plan('/nonexistent', None))[0]
+    for mod in (numpy, astropy):
+        v = mod.__version__
+        try:
+            mod.__version__ = v + '.other'
+            assert TS.verify_context(_plan('/nonexistent', None))[0] != d, mod.__name__
+        finally:
+            mod.__version__ = v
 
 
 def test_a_record_not_done_is_no_proof():
@@ -714,6 +777,432 @@ def test_first_publish_keeps_the_full_verify():
         shutil.rmtree(root, ignore_errors=True)
 
 
+# ---- errors inside the verify: refused or rolled back, never left published -------------------------------------------------
+def _bad_catalogue(payload):
+    """An append whose night's catalogue (published by it) cannot be read as UTF-8 CSV: no scoped proof, every product
+    tested, the stamp test (run as validate.run runs it) refuses, the publish is rolled back."""
+    root = _tmp()
+    try:
+        _setup(root)
+        pub = _cell(root)
+        before = _state(pub)
+
+        def corrupt(attempt):
+            with open(os.path.join(_rr(attempt), 'master_catalog.csv'), 'ab') as f:
+                f.write(payload)
+        rec = _append(root, NIGHTS[3], attempt_hook=corrupt)
+        sc = _scope(rec)
+        if payload.find(b'\x00') < 0 or sys.version_info < (3, 11):     # csv reads a NUL byte from Python 3.11 on
+            assert sc['mode'] == 'full' and 'cannot be read as CSV' in sc['why'] and sc['verified_by'], sc
+        _refused_and_rolled_back(rec, before, pub, 'candidate_stamps.standin')
+        return rec
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_catalogue_with_a_nul_byte_refuses_and_rolls_back():
+    _bad_catalogue(b'I1_x,00h\x00,d,18MHz,I,1,2\n')
+
+
+def test_catalogue_with_an_invalid_utf8_byte_refuses_and_rolls_back():
+    _bad_catalogue(b'\xff\xfe,00h\n')
+
+
+def test_catalogue_unreadable_before_the_publish_tests_every_product():
+    """The published catalogue cannot be read before the publish while the file system's record of it is unchanged (its
+    state pinned): no proof of which rows changed, so every product is tested (the publish rewrites the catalogue, the
+    cell passes)."""
+    root = _tmp()
+    saved = TS._entry_state
+    try:
+        _setup(root)
+        pub = _cell(root)
+        cat = os.path.join(_rr(pub), 'master_catalog.csv')
+        pinned = saved(cat)
+
+        def corrupt(attempt):                           # after the seed: the published catalogue's bytes go bad
+            with open(cat, 'ab') as f:
+                f.write(b'\xff\xfe,00h\n')
+            TS._entry_state = lambda p: pinned if p == cat else saved(p)
+        rec = _append(root, NIGHTS[3], attempt_hook=corrupt)
+        sc = _scope(rec)
+        assert rec['status'] == 'done' and sc['mode'] == 'full' and 'before the publish' in sc['why'], (rec['status'], sc)
+    finally:
+        TS._entry_state = saved
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_an_error_in_the_verify_rolls_the_publish_back_and_propagates():
+    root = _tmp()
+    saved = TS._unchanged_since_verified
+    try:
+        _setup(root)
+        pub = _cell(root)
+        before = _state(pub)
+
+        def boom(*a, **k):
+            raise RuntimeError('boom inside the verify')
+        TS._unchanged_since_verified = boom
+        try:
+            _append(root, NIGHTS[3])
+            raise AssertionError('the error inside the verify did not propagate')
+        except RuntimeError as e:
+            assert 'boom' in str(e), e
+        rec = record.load_record(os.path.join(root, 'out'), 'search', TS._unit_name(ARM, CELL, S, NIGHTS[3]))
+        assert rec and rec['status'] == 'error' and 'verified_cell' not in rec['meta'], rec and rec['status']
+        assert any('rolled back' in n for n in rec['notes']), rec['notes']
+        after = _state(pub)
+        assert after == before, sorted(k for k in set(after) | set(before) if after.get(k) != before.get(k))[:5]
+    finally:
+        TS._unchanged_since_verified = saved
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_a_refused_publish_leaves_the_listing_as_before():
+    """The rollback removes the directories the publish made (the night's stamp directories), deepest first, each only
+    when empty: the cell's listing, files and directories, is the one before the append."""
+    root = _tmp()
+    try:
+        _setup(root)
+        pub = _cell(root)
+
+        def listing():
+            return sorted(os.path.relpath(os.path.join(d, x), pub) for d, ds, fs in os.walk(pub) for x in ds + fs)
+        before = listing()
+        nested = os.path.join('extra', 'deeper', 'note.txt')      # two directory levels the publish makes
+
+        def extra(attempt):
+            _put(os.path.join(_rr(attempt), nested), 'extra\n')
+        rec = _append(root, NIGHTS[3], bad_stamp=True, attempt_hook=extra)
+        assert rec['status'] == 'refused', rec.get('reason')
+        after = listing()
+        assert after == before, sorted(set(after) ^ set(before))[:5]
+        assert not os.path.exists(os.path.dirname(_stamp(pub, _cid(NIGHTS[3], 0))))
+        assert not os.path.exists(os.path.join(_rr(pub), 'extra'))
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_a_directory_the_publish_made_is_kept_when_not_empty():
+    """A file added during the publish into a directory the publish made refuses; the rollback removes the publish's own
+    files and leaves that directory, which is not empty, with the stray file in it."""
+    root = _tmp()
+    try:
+        _setup(root)
+        pub = _cell(root)
+        stray = os.path.join(os.path.dirname(_stamp(pub, _cid(NIGHTS[3], 0))), 'stray.txt')
+        rec = _append(root, NIGHTS[3], publish_hook=lambda p: _put(stray, 'stray\n'))
+        assert rec['status'] == 'refused' and 'stray.txt: added' in rec['reason'], rec.get('reason')
+        assert sorted(os.listdir(os.path.dirname(stray))) == ['stray.txt'], os.listdir(os.path.dirname(stray))
+        assert not os.path.exists(os.path.dirname(_stamp(pub, _cid(NIGHTS[3], 1))))
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+# ---- the code that verified the cell ------------------------------------------------------------------------------------------
+def test_code_changed_since_the_verifying_record_tests_every_product():
+    root = _tmp()
+    try:
+        _setup(root)
+        p = record.record_path(os.path.join(root, 'out'), 'search', TS._unit_name(ARM, CELL, S, NIGHTS[2]))
+        rec = json.load(open(p))
+        assert 'exopipe.phase3.lib.search.tests' in rec['code'], sorted(rec['code'])[:5]
+        rec['code']['exopipe.phase3.lib.search.tests'] = '0' * 12         # the test module that ran was another
+        json.dump(rec, open(p, 'w'))
+        rec = _append(root, NIGHTS[3])
+        assert rec['status'] == 'done' and _scope(rec)['mode'] == 'full', _scope(rec)
+        assert 'code changed: exopipe.phase3.lib.search.tests' in _scope(rec)['why'], _scope(rec)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def _edited_on_disk(flag):
+    """record.code_fingerprint as if a module this process loaded were edited on disk while flag[0] is set."""
+    real = record.code_fingerprint
+
+    def fp(changed=None, files=None):
+        out = real(changed, files)
+        if flag[0] and changed is not None:
+            changed['exopipe.phase3.lib.search.tests'] = 'edited'
+        return out
+    return real, fp
+
+
+def test_code_edited_on_disk_before_the_window_tests_every_product():
+    root = _tmp()
+    flag = [True]
+    real, fp = _edited_on_disk(flag)
+    try:
+        _setup(root)
+        record.code_fingerprint = fp
+        rec = _append(root, NIGHTS[3], publish_hook=lambda pub: flag.__setitem__(0, False))
+        sc = _scope(rec)
+        assert rec['status'] == 'done' and sc['mode'] == 'full' and 'edited on disk' in sc['why'], sc
+    finally:
+        record.code_fingerprint = real
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_code_edited_on_disk_during_the_run_records_no_verified_state():
+    root = _tmp()
+    flag = [False]
+    real, fp = _edited_on_disk(flag)
+    try:
+        _setup(root)
+        record.code_fingerprint = fp
+        rec = _append(root, NIGHTS[3], publish_hook=lambda pub: flag.__setitem__(0, True))
+        assert rec['status'] == 'done' and _scope(rec)['mode'] == 'append', (rec.get('reason'), _scope(rec))
+        assert 'verified_cell' not in rec['meta'], rec['meta']
+        assert any('no verified state recorded' in n for n in rec['notes']), rec['notes']
+        record.code_fingerprint = real
+        time.sleep(0.05)
+        rec = _append(root, NIGHTS[4])
+        assert rec['status'] == 'done' and _scope(rec)['mode'] == 'full', _scope(rec)
+    finally:
+        record.code_fingerprint = real
+        shutil.rmtree(root, ignore_errors=True)
+
+
+# ---- the rotating re-read: a check below the file system ----------------------------------------------------------------------
+def test_older_files_are_reread_in_turn():
+    root = _tmp()
+    try:
+        REREAD[0] = 2
+        _setup(root)                                    # the append of night 3 tests every product: next share 0
+        older_frames = {os.path.basename(_frame('', n, pb)) for n in NIGHTS[:3] for pb in (False, True)}
+        older_stamps = {_cid(n, k) for n in NIGHTS[:3] for k in range(STAMPS_PER_NIGHT)}
+        seen_f, seen_s, shares = set(), set(), []
+        for n in NIGHTS[3:5]:
+            rec = _append(root, n)
+            sc = _scope(rec)
+            assert rec['status'] == 'done' and sc['mode'] == 'append', (rec.get('reason'), sc)
+            shares.append((sc['reread']['share'], sc['reread']['every']))
+            assert sc['frames_unchanged'] + sc['reread']['frames'] >= 6, sc
+            assert sc['reread']['frames'] + sc['reread']['stamps'] > 0, sc         # each append re-reads a share,
+            assert sc['frames_unchanged'] > 0, sc                                    # not every older file
+            seen_f |= set(_read('search_frame'))
+            seen_s |= set(_read('stamp'))
+            time.sleep(0.05)
+        assert shares == [(0, 2), (1, 2)], shares
+        assert older_frames <= seen_f and older_stamps <= seen_s, (older_frames - seen_f, older_stamps - seen_s)
+    finally:
+        REREAD[0] = 1 << 40
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_corruption_below_the_file_system_is_refused_within_the_reread_appends():
+    """An older stamp's bytes change while the file system's record of it (inode, size, times) does not - a lost or
+    silently corrupted storage object: no manifest sees it; the rotating re-read refuses it within VERIFY_REREAD_EVERY
+    appends."""
+    root = _tmp()
+    saved = TS._entry_state
+    try:
+        REREAD[0] = 2
+        _setup(root)
+        pub = _cell(root)
+        target = _stamp(pub, _cid(NIGHTS[0], 1))
+        pinned = saved(target)
+        with open(target, 'r+b') as f:
+            f.write(_blob('BAD'))
+        TS._entry_state = lambda p: pinned if p == target else saved(p)
+        outcomes = []
+        for n in NIGHTS[3:5]:
+            rec = _append(root, n)
+            outcomes.append((rec['status'], _scope(rec).get('mode'), rec.get('reason', '')))
+            if rec['status'] != 'done':
+                break
+            time.sleep(0.05)
+        assert outcomes[-1][0] == 'refused' and _cid(NIGHTS[0], 1) in outcomes[-1][2], outcomes
+        assert outcomes[0][1] == 'append', outcomes     # the first append was scoped: its manifest saw no change
+    finally:
+        TS._entry_state = saved
+        REREAD[0] = 1 << 40
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_reread_every_and_verify_scope_must_be_valid():
+    from exopipe.phase3.config import CFG
+    root = _tmp()
+    saved = CFG.search_sublst.VERIFY_SCOPE
+    try:
+        _setup(root)
+        pub = _cell(root)
+        before = _state(pub)
+        for bad in (0, 2.5, True):
+            REREAD[0] = bad
+            rec = _append(root, NIGHTS[3])
+            assert rec['status'] == 'refused' and 'VERIFY_REREAD_EVERY' in rec['reason'], (bad, rec.get('reason'))
+            assert _state(pub) == before                # refused before the publish
+        REREAD[0] = 1 << 40
+        CFG.set('search_sublst.VERIFY_SCOPE', 'some')
+        rec = _append(root, NIGHTS[3])
+        assert rec['status'] == 'refused' and 'VERIFY_SCOPE' in rec['reason'], rec.get('reason')
+        assert _state(pub) == before
+    finally:
+        REREAD[0] = 1 << 40
+        CFG.set('search_sublst.VERIFY_SCOPE', saved)
+        shutil.rmtree(root, ignore_errors=True)
+
+
+# ---- what makes a state 'unchanged' -------------------------------------------------------------------------------------------
+def test_a_changed_catalogue_header_has_every_stamp_read():
+    root = _tmp()
+    try:
+        _setup(root)
+
+        def rename(attempt):                            # the header changes; every row's bytes stay
+            _write_csv(attempt, 'master_catalog.csv', [c if c != 'ra' else 'ra_deg' for c in COLS],
+                       _rows(attempt, 'master_catalog.csv'))
+        rec = _append(root, NIGHTS[3], attempt_hook=rename)
+        sc = _scope(rec)
+        assert rec['status'] == 'done' and sc['mode'] == 'append', (rec.get('reason'), sc)
+        assert sc['stamps_tested'] == sc['rows'] == 12, sc
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_a_change_while_the_tests_run_is_caught_at_the_next_append():
+    """The verified manifest is the one taken BEFORE the tests: an older stamp rewritten in place while they run (not
+    read by them) leaves the cell in another state, so the next append tests every product and refuses."""
+    root = _tmp()
+    g = globals()
+    real = g['_standin']
+    try:
+        _setup(root)
+        pub = _cell(root)
+        fired = []
+
+        def hooked(cls, path, **ctx):
+            if not fired:
+                fired.append(cls)
+                time.sleep(0.05)
+                _rewrite_stamp(pub)
+            return real(cls, path, **ctx)
+        g['_standin'] = hooked
+        rec = _append(root, NIGHTS[3])
+        g['_standin'] = real
+        assert fired and rec['status'] == 'done' and _scope(rec)['mode'] == 'append', (rec.get('reason'), _scope(rec))
+        time.sleep(0.05)
+        rec = _append(root, NIGHTS[4])
+        assert _scope(rec)['mode'] == 'full' and 'not in the state' in _scope(rec)['why'], _scope(rec)
+        assert rec['status'] == 'refused' and 'candidate_stamps.standin' in rec['reason'], rec.get('reason')
+    finally:
+        g['_standin'] = real
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def _coarse_manifest(root):
+    """cell_manifest as on a file system whose change times fall in one whole second (Lustre keeps whole seconds)."""
+    real = os.lstat
+
+    def coarse(path, *a, **k):
+        st = real(path, *a, **k)
+        extra = {k: getattr(st, k) for k in ('st_atime', 'st_mtime', 'st_atime_ns', 'st_mtime_ns', 'st_blksize',
+                                             'st_blocks', 'st_rdev')}
+        return os.stat_result(tuple(st[:9]) + (0,), dict(extra, st_ctime=0.0, st_ctime_ns=0))
+    os.lstat = coarse
+    try:
+        return TS.cell_manifest(root)
+    finally:
+        os.lstat = real
+
+
+def test_a_file_replaced_within_its_second_is_a_change_by_its_inode():
+    root = _tmp()
+    try:
+        f = os.path.join(root, 'a.fits')
+        _put(f, _blob('A'))
+        st = os.stat(f)
+        pre = _coarse_manifest(root)
+        _put(f + '.new', _blob('B'))                    # replaced by rename: same size, the old mtime put back
+        os.utime(f + '.new', ns=(st.st_atime_ns, st.st_mtime_ns))
+        os.replace(f + '.new', f)
+        post = _coarse_manifest(root)
+        assert pre['a.fits'][:3] == post['a.fits'][:3] and pre['a.fits'][4:] == post['a.fits'][4:], (pre, post)
+        bad = TS.window_changes(pre, post, set())
+        assert len(bad) == 1 and bad[0].startswith('a.fits: changed'), bad
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_only_lock_files_are_kept_by_inode():
+    root = _tmp()
+    try:
+        lk, em = os.path.join(root, 'x.csv.lock'), os.path.join(root, 'empty.csv')
+        _put(lk, b'')
+        _put(em, b'')
+        pre = TS.cell_manifest(root)
+        assert pre['x.csv.lock'][0] == 'lock' and pre['empty.csv'][0] == 'f', pre
+        t = os.stat(em).st_mtime_ns + 5 * 10 ** 9
+        for p in (lk, em):                              # a writer's open() of the lock; the empty file rewritten
+            os.utime(p, ns=(t, t))
+        bad = TS.window_changes(pre, TS.cell_manifest(root), set())
+        assert len(bad) == 1 and bad[0].startswith('empty.csv: changed'), bad
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_an_older_stamp_file_other_than_the_residual_the_append_rewrites_is_read():
+    root = _tmp()
+    try:
+        _setup(root)
+        pub = _cell(root)
+        before = _state(pub)
+        old = _cid(NIGHTS[0], 0)
+        rec = _append(root, NIGHTS[3], attempt_hook=lambda a: _put(_stamp(a, old, 'master'), _blob('BAD')))
+        assert _scope(rec)['mode'] == 'append', _scope(rec)
+        _refused_and_rolled_back(rec, before, pub, 'candidate_stamps.standin')
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_an_entry_unreadable_before_and_after_the_publish_refuses():
+    if os.geteuid() == 0:                               # root lists any directory
+        return
+    root = _tmp()
+    d = None
+    try:
+        _setup(root)
+        d = os.path.dirname(_stamp(_cell(root), _cid(NIGHTS[0], 0)))
+        os.chmod(d, 0)                                  # unlistable before the append and after it
+        rec = _append(root, NIGHTS[3])
+        assert rec['status'] == 'refused' and 'verify:older_files_unchanged' in rec['reason'] \
+            and "unreadable ['unreadable', 'PermissionError'] -> ['unreadable', 'PermissionError']" in rec['reason'], \
+            rec.get('reason')
+        assert 'verified_cell' not in rec['meta'], rec['meta']
+    finally:
+        if d:
+            os.chmod(d, 0o755)
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_a_catalogue_changed_before_the_window_is_in_the_manifest():
+    """append_window reads the catalogue rows BEFORE it takes the manifest: a catalogue changed before the rows are read
+    is in the manifest, so the append tests every product (rows read after the manifest could be another catalogue than
+    the one the manifest vouches for)."""
+    root = _tmp()
+    saved = TS._catalog_rows
+    try:
+        _setup(root)
+        calls = []
+
+        def rows_then(pub, label):
+            if not calls:                               # the first read: append_window's, before the publish
+                calls.append(pub)
+                rows = _rows(pub, 'master_catalog.csv')
+                rows[0][5] = '99.0'
+                time.sleep(0.05)
+                _write_csv(pub, 'master_catalog.csv', COLS, rows)
+            return saved(pub, label)
+        TS._catalog_rows = rows_then
+        rec = _append(root, NIGHTS[3])
+        sc = _scope(rec)
+        assert calls and sc['mode'] == 'full' and 'not in the state' in sc['why'], sc
+    finally:
+        TS._catalog_rows = saved
+        shutil.rmtree(root, ignore_errors=True)
+
+
 # ---- the stamp test's scope -------------------------------------------------------------------------------------------------
 def test_match_frame_only_reads_the_named_rows():
     root = _tmp()
@@ -744,6 +1233,15 @@ def test_run_unit_takes_the_window_before_the_publish_and_verifies_after():
         return [n.lineno for n in ast.walk(fn) if isinstance(n, ast.Call) and getattr(n.func, 'id', '') == name]
     assert len(lines('append_window')) == 1 and len(lines('verify_append')) == 1 and len(lines('publish')) == 1
     assert lines('seed_changed')[0] < lines('append_window')[0] < lines('publish')[0] < lines('verify_append')[0]
+    # the verify_append call sits in a try whose 'except BaseException' rolls the publish back and re-raises
+    tries = [n for n in ast.walk(fn) if isinstance(n, ast.Try)
+             and any(isinstance(c, ast.Call) and getattr(c.func, 'id', '') == 'verify_append'
+                     for b in n.body for c in ast.walk(b))]
+    assert len(tries) == 1, tries
+    h = tries[0].handlers
+    assert len(h) == 1 and getattr(h[0].type, 'id', '') == 'BaseException', ast.dump(tries[0])
+    calls = [getattr(c.func, 'id', '') for b in h[0].body for c in ast.walk(b) if isinstance(c, ast.Call)]
+    assert 'rollback' in calls and isinstance(h[0].body[-1], ast.Raise) and h[0].body[-1].exc is None, ast.dump(h[0])
 
 
 def _all_tests():
