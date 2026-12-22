@@ -37,6 +37,7 @@ from contextlib import redirect_stdout
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 TMP = tempfile.mkdtemp(prefix='exopipe3_tests_retired_multiples_')
+RULINGS = {'R-TEST': None}      # catalog_conform.APPROVALS_REASON_CHECKED of the tests' approvals: whatever made the loss
 
 from exopipe.phase3.config import CFG                                               # noqa: E402
 from exopipe.phase3.core.record import Refusal, Run                                  # noqa: E402
@@ -470,7 +471,7 @@ def test_gate():
 
     def gate(new, entries=()):
         with patched((CFG.paths, CFG.serve.RUN_ROOT_KEY['deep'], root)):
-            g = SR.gate(S, S, list(entries), 'P3SX', checked={})
+            g = SR.gate(S, S, list(entries), 'P3SX', checked=RULINGS)
             try:
                 return g(new)[1], g.lines
             except Refusal as e:
@@ -609,8 +610,8 @@ def test_gate():
                                   ('V_multi', '32MHz', 'J0092+0092', 'VD_92')):
             a['sources'][(cat, band, sid)] = {'identity': 'J0090+0090', 'members': frozenset([m]), 'review_dirs': [''], 'snr': {m: 9.0}}
             a['queues'][f'queue_p3s3_{cat}.txt'][(sid, band)] = ['x']
-        b['sources'][('V', '32MHz', 'J0093+0093')] = {'identity': 'J0093+0093', 'members': frozenset(['VD_92']), 'review_dirs': ['']}
-        b['queues']['queue_p3s3_V.txt'][('J0093+0093', '32MHz')] = ['x']
+        b['sources'][('V', '27MHz', 'J0093+0093')] = {'identity': 'J0093+0093', 'members': frozenset(['VD_91']), 'review_dirs': ['']}
+        b['queues']['queue_p3s3_V.txt'][('J0093+0093', '27MHz')] = ['x']
     r = world(rows)
     check('a page row is one identity over its bands and both samples: it stays by a detection of any of them; a source that the '
           'served queue does not name is no row', r['retired']['rows']['V'] == {'both': [2, 0], 'main': [1, 0],
@@ -1121,7 +1122,8 @@ def test_publish():
         """(run, printed, refusal) of one serve invocation."""
         run, buf = Run('serve', ['test'], f'{T}/out', CFG, config_sections=None), io.StringIO()
         with patched((CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', tuple(approvals)),
-                     (CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS_FILES', ())), redirect_stdout(buf):
+                     (CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS_FILES', ()),
+                     (CFG.catalog_conform, 'APPROVALS_REASON_CHECKED', RULINGS)), redirect_stdout(buf):
             why = refusal(deep.run, args, run, plan or make(), stages)
         return run, buf.getvalue(), why
 
