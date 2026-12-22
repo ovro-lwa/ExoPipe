@@ -330,7 +330,12 @@ def views(run, args, unit, stages):
             mem = [(SOURCE_ID(r['identity_id'], r['cand_id']), r['cand_id']) for r in rr]
             ids = sorted({i for i, _c in mem if i})
             wcsv(os.path.join(d, f'{band}_sources_survivors.csv'), ['source_id', 'group_identity_id'], [[i, i[1:]] for i in ids])
-            wcsv(os.path.join(d, band + DB.MEMBERS), ['source_id', 'cand_id'], [x for x in mem if x[0]])
+            # as the build leaves them: the master list holds sources that do not survive, the 7-8 sigma table others, and the
+            # member table the detections of all of them
+            wcsv(os.path.join(d, f'{band}_sources_master.csv'), ['source_id'], [[i] for i in ids + ['Jlisted']])
+            wcsv(os.path.join(d, f'{band}_sources_removed_gate78.csv'), ['source_id'], [['Jremoved']])
+            wcsv(os.path.join(d, band + DB.MEMBERS), ['source_id', 'cand_id'],
+                 [x for x in mem if x[0]] + [['Jlisted', f'{S}5_{band}'], ['Jremoved', f'{S}7_{band}']])
         hours[L] = dict(kind='view', root=root, all_nights=runs[L], state_digest=digest, keys={})
     record.atomic_write_json(os.path.join(out, DB.INDEX),    # whole or not at all, as the view stage writes it
                              dict(night=args.sublst_night, written=record.utcnow(), tables=tab, hours=hours))
@@ -1583,9 +1588,15 @@ def test_the_completion_test_reads_every_served_part():
                 x = jload(p)
                 x['view_digests'][H1]['root'] = '/an/earlier/view'
                 return jdump(p, x)
-            os.remove(p)
-        for x in (DB.MEMBERS, '_sources_survivors.csv'):
-            altered('views', f'a later view without {x}', later, com, served, view + x, says=f'WRONG: {H1}: ')
+            edit(p)
+        for x in (DB.MEMBERS, '_sources_survivors.csv', '_sources_master.csv'):
+            edit = os.remove
+            altered('views', f'a later view without {x}', later, com, served, view + x, says=f'WRONG: {H1}: I_sb/Red: no Red{x}')
+        for x, row, says in ((DB.MEMBERS, -2, 'Jlisted has no member'), ('_sources_removed_gate78.csv', 0, 'member rows of Jremoved, no such'),
+                             ('_sources_master.csv', -1, 'member rows of Jlisted, no such'),
+                             ('_sources_master.csv', 0, 'survives and is not in the master list')):
+            edit = lambda p: wcsv(p, list(rcsv(p)[0]), [r for i, r in enumerate(rcsv(p)) if i != row % len(rcsv(p))])  # noqa: E731,B023
+            altered('views', f'a later view, {x} without its row {row}', later, com, served, view + x, says=says)
         stacks(w, H1, D1, 'Green', 'I', W + 1)
         failed('commit', 'a window that no search of the night names', f'{H1}_{D1}: judged without Green I')
         os.remove(os.path.join(w.root, 'stacks', H1, f'{H1}_{D1}', 'Green', 'I', f'sublst_x_w{W + 1:02d}.fits'))

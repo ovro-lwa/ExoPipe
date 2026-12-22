@@ -447,18 +447,22 @@ def view_digest(L, root, build):
 
 
 def view_faults(root, build):
-    """What one hour's view lacks by itself: a source without a member detection, a member row without its source."""
+    """What one hour's view lacks by itself: one of a band's three tables, a surviving source that is not in the master list, a
+    source without a member detection, a member row whose source no table names. The member table holds the detections of every
+    source: those of the master list, which the survivors are a part of, and those the 7-8 sigma test removed."""
     from exopipe.phase3.lib.catalog import delta_build as DB
     from exopipe.phase3.lib.catalog import tier_sublst as TS
     out = []
     for K in TS.SPLIT_KEYS:
         d = os.path.join(root, DB.CAT.format(tag=build, key=K))
-        for band in sorted({os.path.basename(p)[:-len(x)] for x in ('_sources_survivors.csv', DB.MEMBERS)
-                            for p in glob.glob(os.path.join(d, '*' + x))}):
-            src = {r['source_id'] for r in _rows(os.path.join(d, band + '_sources_survivors.csv'))}
-            mem = {r['source_id'] for r in _rows(os.path.join(d, band + DB.MEMBERS))}
-            out += [f'{K}/{band}:{s} has no member' for s in sorted(src - mem)] + [f'{K}/{band}: member rows of {s}, no such source'
-                                                                                  for s in sorted(mem - src)]
+        need = (DB.SURVIVORS, DB.MASTER, DB.MEMBERS)
+        for band in sorted({os.path.basename(p)[:-len(x)] for x in need for p in glob.glob(os.path.join(d, '*' + x))}):
+            out += [f'{K}/{band}: no {band}{x}' for x in need if not os.path.exists(os.path.join(d, band + x))]
+            alive, listed, removed, mem = ({r['source_id'] for r in _rows(os.path.join(d, band + x))} for x in (
+                DB.SURVIVORS, DB.MASTER, '_sources_removed_gate78.csv', DB.MEMBERS))
+            out += [f'{K}/{band}: {s} survives and is not in the master list' for s in sorted(alive - listed)]
+            out += [f'{K}/{band}: {s} has no member' for s in sorted((listed | removed) - mem)]
+            out += [f'{K}/{band}: member rows of {s}, no such source' for s in sorted(mem - listed - removed)]
     return out
 
 
