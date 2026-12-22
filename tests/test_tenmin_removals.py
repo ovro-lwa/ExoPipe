@@ -18,7 +18,8 @@ gate (lib/catalog/wraps/sublst_rejudge_per_lst.py, sublst_build.merge_call / scr
      approved: switched), and the dry form (removals_describe) says which;
      entries approved by name, each for its own cause (a file with the columns item, cause): an unlisted loss, a listed row
      lost for another cause and a changed file each refuse; an entry nothing lost matches is named in the report;
-  5. the committed approvals files (run SLSTB, one ruling each, pinned) and the match radii;
+  5. the committed approvals files (run SLSTB, one ruling each, pinned) and the match radii; the deep and the 10-minute
+     files together: each tier's gate passes on exactly its own entries' losses, one ruling approving in both;
   6. the per-LST runner: its gates, its census of production's drop and merge (synthetic and, when present, the real
      files), a merge run through it (each LST's gate, the module value restored), its refusals; scripts.run_through;
   7. the build's deep-omission record (BuildOmission: the named table, its copy and pin, the verdicts, the dropped
@@ -391,8 +392,9 @@ def test_reason_check():
     Nq = new_world(f'{e}/new', keep_lost=True, queue_v=['J0640+3000_13h_2025-04-01T01_23MHz'])
     why, _ = run_gate(e, (('SLSTB', 'V/23MHz:J0720+2000', RE),), Nq, checked=CHECKED)
     assert 'lost the source, which the new version still serves' in why, why
-    # the configured map: rules of RULES only
-    assert 'not among' in refuses(TR.reason_checked, types.SimpleNamespace(APPROVALS_REASON_CHECKED_TENMIN={'R': 'x'}))
+    # the configured map: CAUSES only (never the bare 'measurement' or 'unexplained', which no removal is checked by)
+    for bad in ('x', 'measurement', 'unexplained'):
+        assert 'not among' in refuses(TR.reason_checked, types.SimpleNamespace(APPROVALS_REASON_CHECKED_TENMIN={'R': bad})), bad
 
 
 def test_named_approvals():
@@ -411,7 +413,7 @@ def test_named_approvals():
                 f.write(change)
         with patch((SR, '_config_dir', lambda: d), (cc, 'APPROVED_SERVED_REMOVALS', ()),
                    (cc, 'APPROVED_SERVED_REMOVALS_FILES', (('items.csv', pin),)),
-                   (cc, 'APPROVALS_REASON_CHECKED_TENMIN', chk or {RN: 'entry'}), (SR, 'deep_root', lambda: d)):
+                   (cc, 'APPROVALS_REASON_CHECKED_TENMIN', chk or {RN: SR.PER_ENTRY}), (SR, 'deep_root', lambda: d)):
             try:
                 g = TR.gate(f'{d}/Run_SLSTB', f'{d}/Run_SLSTB', SR.entries(), radius=RAD, evidence=evidence(d))
                 return g(N), g.lines
@@ -451,13 +453,13 @@ def test_named_approvals():
     assert X in why and 'names nothing served' in why, why
     # an entry whose cause nothing could check refuses: none, not a cause (the bare rule, 'unexplained'), under another ruling
     why, _ = named('nocause', [row[:3], src[:3]], veto, cols='run,key,ruling')
-    assert f'{LOST}: no cause' in why, why
+    assert LOST in why and 'records no cause' in why, why
     for bad in ('measurement', 'measurement/row-line', 'unexplained', 'elevation/', 'x'):
         why, _ = named('badcause', [row[:4] + (bad,), src], veto)
-        assert f"{LOST}: cause '{bad}' is not one of" in why, (bad, why)
-    for chk in ({RN: 'measurement'}, {'R-OTHER': 'entry'}):
+        assert LOST in why and f"the cause '{bad}' is not one of" in why, (bad, why)
+    for chk in ({RN: 'elevation'}, {'R-OTHER': SR.PER_ENTRY}):
         why, _ = named('unread', [row, src], veto, chk=chk)
-        assert 'not checked entry by entry' in why, (chk, why)
+        assert 'its ruling does not check' in why, (chk, why)
 
 
 # ---- 3b. the match's second pass and the record lookups' widened admission (the refactor chat 2026-12-22) -------------
@@ -984,6 +986,123 @@ ITEM_3 = ('V1_15h_2025-04-21T02_59MHz_0042', 'V/59MHz:J2054+3339')    # J2054+33
 ITEM_1 = ('V/23MHz:J1516+0702', 'V/23MHz:J0219+6541', 'V/32MHz:J2004+3552', 'V/32MHz:J0900+4638',
           'V1_14h_2025-04-09T03_32MHz_0009', 'V1_14h_2025-05-06T00_32MHz_0036',
           'V1_19h_2025-08-04T00_23MHz_0011', 'V1_19h_2025-08-08T05_23MHz_0032')
+DEEP_FILES = ('approvals/elevation_exact_20261219.csv', 'approvals/deep_table_removals_20261222.csv')      # run P3S5
+
+
+def deep_world(d, causes):
+    """The deep run P3S5 that serves every key of ``causes`` {row or source key: cause} (a source's one member: a row of its
+    cause) and one more row and source, and the new version that keeps only those two, with the judge-again's report naming
+    each row's cause. Returns (served, new)."""
+    import test_served_removals as TS
+    subs = {cat: sub for cat, sub, _s in SR.SOURCE_DIRS}
+    rows = {k: v for k, v in causes.items() if ':' not in k}
+    src = []
+    for i, (k, v) in enumerate(sorted((k, v) for k, v in causes.items() if ':' in k)):
+        (cat, rest), mem = k.split('/', 1), sorted(c for c in rows if rows[c] == v)
+        src.append((subs[cat], *rest.split(':', 1), rest, [mem[i % len(mem)]], 'candidates/I/x'))
+    own = ('source_catalogs_V', '23MHz', 'J0001+0001', 'J0001+0001', ['VD_KEPT'], 'candidates/I/y')
+    S = TS.served_run(f'{d}/Run_P3S5', rows=sorted(rows) + ['VD_KEPT'], sources=src + [own])
+    N = TS.served_run(f'{d}/new_deep', rows=['VD_KEPT'], sources=[own])
+    TS.judged_again(N, sorted(rows.items()))
+    return S, N
+
+
+def tenmin_world(d, causes):
+    """The same for the 10-minute run SLSTB: every row at its own position (1 deg apart in its window), and for each its
+    record: the elevation-floor file of its LST, its search job's search-tier record or gate-ledger row; no record for
+    'not_redetected'. Returns (served, new)."""
+    subs = {cat: sub for cat, sub, _s in TR.LAYOUT.source_dirs}
+    names, at, rows, floor, jobs = {k: v for k, v in causes.items() if ':' not in k}, {}, [], {}, {}
+    for c, cause in sorted(names.items()):
+        _s, L, w, band = c.split('_')[:4]
+        n = at[(L, w, band, c[0])] = at.get((L, w, band, c[0]), -1) + 1
+        r = mc_row(c, 100.0 + n, 20.0)
+        rows.append(r)
+        led, excl = jobs.setdefault((L, band, c[0]), ([], set()))
+        g = dict(date=w, ra=100.0 + n, dec=20.0, snr=7.0, final=0, veto_reason=cause.split('/')[-1], size_role='', size_verdict='')
+        if cause == 'elevation':
+            floor.setdefault(L, []).append(dict(r, window_elevation_deg='24.9'))
+        elif cause == 'search_tier':
+            excl.add(w)
+        elif cause == 'envelope':
+            led.append(dict(g, veto_reason='axis-ratio', size_role='gate:envelope'))
+        elif cause != 'not_redetected':
+            led.append(dict(g, veto_reason='row-line' if cause == 'row_line' else g['veto_reason']))
+    src = {('source_catalogs_V', '23MHz', 'J0640+3000'): [A]}
+    new_src = dict(src)
+    for i, (k, v) in enumerate(sorted((k, v) for k, v in causes.items() if ':' in k)):
+        (cat, rest), mem = k.split('/', 1), sorted(c for c in names if names[c] == v)
+        src[(subs[cat], *rest.split(':', 1))] = [mem[i % len(mem)]]
+    S = make_run(f'{d}/Run_SLSTB', [mc_row(A, 100.0, 30.0)] + rows, src, {})
+    N = make_run(f'{d}/new_10min', [mc_row(A, 100.0, 30.0)], new_src, {})
+    for L, rs in floor.items():
+        write_csv(f'{d}/lst_{L}/{TR.ELEVATION_FILES[1]}', MC_COLS + ['window_elevation_deg'], rs)
+    for (L, band, s), (led, excl) in jobs.items():
+        J = f'{d}/jobs/{L}_{band}_{s}'
+        write_csv(f'{J}/{TR.LEDGER}', LED_COLS, led)
+        if excl:
+            write_csv(f'{J}/refusals/{L}_{band}{TR.SEARCHTIER}', None,
+                      [[L, band, w, s, '0.9', '0.5', 'ratio2xmedian', 'utc'] for w in sorted(excl)], header=False)
+    return S, N
+
+
+def test_both_tiers_approvals_together():
+    """The configuration's approvals as committed, the deep files and the 10-minute files together (the coordinator
+    2026-12-22): one ruling (R-GREGG-20261222-ELEVEN-ANSWERS-...) approves removals of both tiers by different causes, and
+    each tier's gate, as its switch calls it (the configured entries and maps), passes when exactly its own entries' losses
+    happen for their causes. An entry of one tier with a cause of the other refuses its own gate, not the other's."""
+    cc = CFG.catalog_conform
+    d = fresh('both_tiers')
+    deep, tenmin = SR.causes(SR.entries(), 'P3S5', SR.reason_checked()), TR.causes(SR.entries())
+    assert TR.causes(SR.entries(), 'Run_SLSTB') == tenmin        # a run is named by its label or its directory
+    with patch((SR, 'deep_root', lambda: d)):
+        for lab in ('P3S5', 'SLSTB'):
+            os.makedirs(f'{d}/Run_{lab}')
+        ad, at = SR.approvals(SR.entries(), 'P3S5'), SR.approvals(SR.entries(), 'SLSTB')
+        shared = {r for r in ad.values() if r in at.values()}
+        assert any(r.startswith('R-GREGG-20261222-ELEVEN-ANSWERS-') for r in shared), shared
+        # the seven of 2026-12-11 are under a ruling that is not reason-checked: approved whatever removed them
+        assert set(deep) <= set(ad) and len(ad) - len(deep) == len(cc.APPROVED_SERVED_REMOVALS) and set(tenmin) == set(at)
+        Sd, Nd = deep_world(d, {**{k: 'table' for k in ad}, **deep})
+        St, Nt = tenmin_world(d, tenmin)
+
+        def run(ents):
+            out = []
+            for g, new in ((SR.gate(Sd, Sd, ents, 'P3S5'), Nd),
+                           (TR.gate(St, St, ents, 'SLSTB', evidence=evidence(d)), Nt)):
+                try:
+                    out.append(g(new)[1])
+                except Refusal as e:
+                    out.append('REFUSED ' + str(e))
+            return out
+        every = SR.entries()
+        n = [(sum(':' not in k for k in a), sum(':' in k for k in a)) for a in (ad, at)]
+        for got, (rows, sources) in zip(run(every), n):
+            assert not got.startswith('REFUSED') and f'{rows} rows, {sources} sources and 0 queue entries no longer served, ' \
+                'each approved' in got.replace('\n', ' ') and '0 unused approvals' in got, got[:1500]
+        # a deep entry with a cause only the 10-minute tier has, and the reverse: its own tier's switch refuses, only it
+        ruling = next(r for r in shared if r.startswith('R-GREGG-20261222-ELEVEN-ANSWERS-'))
+        for label, key, cause, i in (('P3S5', 'VD_X', 'measurement/mstruct', 0), ('P3S5', 'VD_X', 'not_redetected', 0),
+                                     ('SLSTB', 'V1_X', 'table', 1)):
+            got = run(every + ((label, key, ruling, cause),))
+            assert got[i].startswith('REFUSED') and f"the cause '{cause}' is not one of" in got[i] \
+                and not got[1 - i].startswith('REFUSED'), (label, cause, [g[:600] for g in got])
+        # each gate still judges its own entries: one listed row lost for another cause refuses
+        k = min(k for k in deep if ':' not in k and deep[k] == 'table')
+        judged = {c: v for c, v in {**{c: 'table' for c in ad}, **deep, k: 'noise'}.items() if ':' not in c}
+        import test_served_removals as TS
+        TS.judged_again(Nd, sorted(judged.items()))
+        k2 = min(k for k in tenmin if ':' not in k and tenmin[k] == 'measurement/mstruct')
+        _s, L, w, band = k2.split('_')[:4]
+        led = f'{d}/jobs/{L}_{band}_{k2[0]}/{TR.LEDGER}'
+        with open(led) as f:
+            text = f.read()
+        assert ',mstruct,' in text, led
+        write(led, text.replace(',mstruct,', ',row-line,'))
+        got = run(every)
+        assert f"approval {k} ({ad[k]}) REASON NOT 'table': the row's removal is noise" in got[0] \
+            and f"approval {k2} ({at[k2]}) REASON NOT 'measurement/mstruct': the row's removal is row_line" in got[1], \
+            [g[:900] for g in got]
 
 
 def test_committed():
@@ -992,7 +1111,7 @@ def test_committed():
     assert set(TENMIN_FILES) <= set(files), files
     chk = TR.reason_checked()
     assert chk == cc.APPROVALS_REASON_CHECKED_TENMIN and set(chk.values()) == {v[0] for v in TENMIN_FILES.values()} | {
-        TR.BY_ENTRY}, chk
+        SR.PER_ENTRY}, chk
     for rel, (rule, n_rows, n_keys) in TENMIN_FILES.items():
         es = SR.file_entries(((rel, files[rel]),))
         rulings = {e[2] for e in es}
@@ -1002,12 +1121,15 @@ def test_committed():
         assert all(k.split('_')[0] in ('V1', 'I1') for k in keys if '/' not in k), rel
     # the rows approved by name (Gregg's answers 1-4 of 2026-12-22): exactly 96 detections and 30 source keys, each with its
     # item and its own cause; none of them is in the files of the rulings by rule
-    assert set(files) == set(TENMIN_FILES) | {ITEMS, 'approvals/elevation_exact_20261219.csv'}, files
-    es, cau = SR.file_entries(((ITEMS, files[ITEMS]),)), SR.entry_causes()
+    assert set(files) == set(TENMIN_FILES) | {ITEMS} | set(DEEP_FILES), files
+    es = SR.file_entries(((ITEMS, files[ITEMS]),))
+    with open(os.path.join(SR._config_dir(), ITEMS), newline='') as f:
+        cau = {(r['run'], r['key']): (r['item'], r['cause']) for r in csv.DictReader(f)}
     rulings = {e[2] for e in es}
-    assert len(rulings) == 1 and chk[next(iter(rulings))] == TR.BY_ENTRY and next(iter(rulings)).startswith(
+    assert len(rulings) == 1 and chk[next(iter(rulings))] == SR.PER_ENTRY and next(iter(rulings)).startswith(
         'R-GREGG-20261222-ELEVEN-ANSWERS-'), rulings
-    assert {('SLSTB', e[1]) for e in es} == set(cau) and len(es) == 126 and SR.CAUSE_RUN == TR.LABEL, (len(es), len(cau))
+    assert {('SLSTB', e[1]): e[3] for e in es} == {k: v[1] for k, v in cau.items()} and len(es) == 126 \
+        and TR.LABEL == 'SLSTB', (len(es), len(cau))
     cnt = {}
     for (_r, k), v in cau.items():
         n = cnt.setdefault(v, [0, 0])
@@ -1021,7 +1143,8 @@ def test_committed():
         os.makedirs(f'{d}/Run_{lab}')
     with patch((SR, 'deep_root', lambda: d)):
         apr = SR.approvals(SR.entries(), TR.LABEL)
-    assert set(TR.causes_checked(apr, chk, {k: v for (_r, k), v in cau.items()})) == set(apr)
+    want = TR.causes(SR.entries())
+    assert set(want) == set(apr) and {k: want[k] for _r, k in cau} == {k: v[1] for (_r, k), v in cau.items()}
     byrule = {e[1] for rel in TENMIN_FILES for e in SR.file_entries(((rel, files[rel]),))}
     assert not byrule & {k for _r, k in cau}, byrule & {k for _r, k in cau}
     # the rows the new search's own horizon mask hid are elevation rows (2026-12-22, the refactor chat's check)
@@ -1716,7 +1839,7 @@ def main():
              test_pixel_route_hides_nothing, test_equal_cand_id_ambiguity, test_row_only_wrong_reason_refuses,
              test_source_approval_with_member_still_served_refuses, test_gate_boundaries, test_ledger_tie_refuses,
              test_search_floor, test_mask_elevation,
-             test_switch, test_committed,
+             test_switch, test_both_tiers_approvals_together, test_committed,
              test_omission_record, test_tier_rules_keep, test_tier_rule3_keep, test_served_test_keep_wrap, test_omission_by_rule,
              test_runner_gates_and_census, test_runner_merge, test_run_through]
     tests = [t for t in tests if not sys.argv[1:] or t.__name__ in sys.argv[1:]]    # optional: the named tests only

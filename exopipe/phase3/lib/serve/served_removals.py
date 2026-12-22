@@ -41,9 +41,14 @@ approves ('P3S5' or 'Run_P3S5'); the key is a cand_id (a row) or a source key '<
 the entries of the run being switched are checked; another run's entries are ignored there (approvals(entries, label)).
 An entry whose key names nothing the served version serves (neither a cand_id of its row files nor a served source nor
 a source a served queue names) REFUSES - a stale or mistyped approval; one that names something served but not lost is
-reported unused (a note). An entry that is not three non-empty strings, or whose run label names no deep run under the
-deep served-run root (neither Run_<label> nor its versions root: a mistyped run label, review of #278 R3-5), refuses at
-every run's switch.
+reported unused (a note). An entry that is not three non-empty strings (four: PER_ENTRY below), or whose run label names
+no deep run under the deep served-run root (neither Run_<label> nor its versions root: a mistyped run label, review of
+#278 R3-5), refuses at every run's switch.
+
+A ruling of catalog_conform.APPROVALS_REASON_CHECKED approves the removals of one rule only: the same rule for all its
+entries, or (PER_ENTRY) the cause each entry records for itself as a fourth string, the rule that removed what Gregg was
+shown (causes). A loss approved under it passes only when the new version's judge-again gives that rule for the row, and
+for a source for each served member it lost (reason_failures).
 
 The seal compares the snapshot after the publish's views stage. The dry form (deep.removals_describe) reads the work
 directory, whose main catalogs source_catalogs_{V,I}, multiples views and their queues the views stage has not rebuilt
@@ -371,19 +376,24 @@ def unknown_runs(entries):
     return sorted(out)
 
 
+def _is_entry(e):
+    """True when ``e`` is (deep run label, key, ruling ID) or that with the entry's own cause: 3 or 4 non-empty strings."""
+    return isinstance(e, (tuple, list)) and len(e) in (3, 4) and all(isinstance(x, str) and x.strip() for x in e)
+
+
 def approvals(entries, label):
     """{key: ruling ID} of the APPROVED_SERVED_REMOVALS entries of the deep run ``label`` (another run's entries are
-    ignored); Refusal for any entry that is not (deep run label, cand_id or source key, ruling ID), for a (run, key) that
-    repeats (in the config list, between it and an approvals file, or across files: one key, one ruling), for an entry whose
-    run label names no deep run under the deep served-run root (unknown_runs: a mistyped label would approve nothing
+    ignored); Refusal for any entry that is not (deep run label, cand_id or source key, ruling ID[, cause]), for a (run, key)
+    that repeats (in the config list, between it and an approvals file, or across files: one key, one ruling), for an entry
+    whose run label names no deep run under the deep served-run root (unknown_runs: a mistyped label would approve nothing
     and be checked by no switch; every switch refuses until it is corrected), or no label."""
     if not run_label(label):
         raise Refusal('catalog_conform.APPROVED_SERVED_REMOVALS: no deep run label to select the approvals by')
     out, seen = {}, {}
     for i, e in enumerate(entries):
-        if not (isinstance(e, (tuple, list)) and len(e) == 3 and all(isinstance(x, str) and x.strip() for x in e)):
+        if not _is_entry(e):
             raise Refusal(f'catalog_conform.APPROVED_SERVED_REMOVALS: entry {e!r} is not (deep run label, cand_id or '
-                          f'source key, ruling ID)')
+                          f'source key, ruling ID) with at most its cause added')
         k = (run_label(e[0]), e[1].strip())
         if k in seen:                 # in the config list, across the list and the files, or across files (entries)
             raise Refusal(f'catalog_conform.APPROVED_SERVED_REMOVALS: {k[1]} of run {k[0]} is approved twice (entry {i}: '
@@ -405,15 +415,50 @@ def approvals_elsewhere(entries, label):
     approval keyed to the wrong run; review of #278 round 4, N1). Malformed entries are approvals' to refuse."""
     out = {}
     for e in entries:
-        if isinstance(e, (tuple, list)) and len(e) == 3 and all(isinstance(x, str) for x in e) \
-                and run_label(e[0]) != run_label(label):
+        if _is_entry(e) and run_label(e[0]) != run_label(label):
             out.setdefault(e[1].strip(), []).append((run_label(e[0]), e[2].strip()))
     return out
 
 
+PER_ENTRY = 'per entry'         # APPROVALS_REASON_CHECKED(_TENMIN): the ruling's entries each record their own cause
+TENMIN = 'SLSTB'                # tenmin_removals.LABEL: the run whose approvals the 10-minute switch's gate checks
+
+
+def causes(entries, label, checked, allowed=None):
+    """{key: the one rule whose removal it approves} of the entries of the run ``label`` under a ruling of ``checked``
+    (catalog_conform.APPROVALS_REASON_CHECKED): the ruling's rule, or with PER_ENTRY the cause the entry itself records.
+    Refusal, for any run of the label's TIER, for an entry under a PER_ENTRY ruling that records no cause, for a cause
+    that no removal of the tier has (a mistyped cause), and for a cause recorded under any other ruling (nothing would
+    check it). The causes an entry may have depend on the ruling AND the tier: one ruling can approve removals of both, each
+    by its own tier's rules (R-GREGG-20261222-ELEVEN-ANSWERS-...: answers 1-4 the 10-minute switch, answer 8 the deep), so
+    the other tier's entries are not judged here but by their own gate. The deep tier: ``checked`` as above, ``allowed`` the
+    judge-again's rules (conform_check.JUDGE_AGAIN_ORDER, the default); the 10-minute tier (run TENMIN):
+    APPROVALS_REASON_CHECKED_TENMIN and tenmin_removals.CAUSES."""
+    if allowed is None:
+        from exopipe.phase3.lib.catalog.conform_check import JUDGE_AGAIN_ORDER as allowed
+    out, tenmin = {}, run_label(label) == TENMIN
+    for e in entries:
+        if (run_label(e[0]) == TENMIN) != tenmin:
+            continue
+        rule, own = checked.get(e[2].strip()), e[3].strip() if len(e) == 4 else None
+        if (rule == PER_ENTRY) != (own is not None):
+            raise Refusal(f'catalog_conform.APPROVED_SERVED_REMOVALS: entry {tuple(e)!r} '
+                          + ('records no cause, and its ruling approves each entry for its own recorded cause only'
+                             if own is None else 'records a cause that its ruling does not check')
+                          + f' (catalog_conform.APPROVALS_REASON_CHECKED{"_TENMIN" if tenmin else ""} {rule!r}) - every '
+                          f'switch refuses')
+        rule = own or rule
+        if rule is not None and rule not in allowed:
+            raise Refusal(f'catalog_conform.APPROVED_SERVED_REMOVALS: entry {tuple(e)!r}: the cause {rule!r} is not one of '
+                          f'{allowed} - every switch refuses')
+        if rule is not None and run_label(e[0]) == run_label(label):
+            out[e[1].strip()] = rule
+    return out
+
+
 APPROVALS_FILE_COLS = ['run', 'key', 'ruling']
-APPROVALS_CAUSE_COLS = APPROVALS_FILE_COLS + ['item', 'cause']     # each entry names its item of the ruling and its own cause
-CAUSE_RUN = 'SLSTB'     # the one run whose gate reads an entry's cause (tenmin_removals.LABEL, reason_failures)
+APPROVALS_CAUSE_COLS = APPROVALS_FILE_COLS + ['cause']      # a file whose entries each record their own cause (PER_ENTRY)
+APPROVALS_ITEM_COLS = APPROVALS_FILE_COLS + ['item', 'cause']      # and the item of the ruling's list (a record, not read)
 REASON_REPORT = 'conform_judged_again.csv'     # conform_check.JUDGE_AGAIN_REPORT: the judge-again's removals, in the run
 
 
@@ -422,26 +467,11 @@ def _config_dir():
 
 
 def file_entries(files, base=None):
-    """The entries of the approvals files ``files``, one (run, key, ruling) per row (_file_rows)."""
-    return [r[:3] for r in _file_rows(files, base)]
-
-
-def entry_causes(cc=None, base=None):
-    """{(run label, key): (item, cause)} of the entries of catalog_conform.APPROVED_SERVED_REMOVALS_FILES whose file names a
-    cause per entry (APPROVALS_CAUSE_COLS); an entry of the other files has none."""
-    if cc is None:
-        from exopipe.phase3.config import CFG
-        cc = CFG.catalog_conform
-    return {(run_label(r[0]), r[1].strip()): (r[3].strip(), r[4].strip())
-            for r in _file_rows(getattr(cc, 'APPROVED_SERVED_REMOVALS_FILES', ()), base) if len(r) == 5}
-
-
-def _file_rows(files, base=None):
-    """The rows of the approvals files ``files`` ((path relative to ``base``, default exopipe/phase3/config, sha256), ...):
-    each a CSV of APPROVALS_FILE_COLS, or of APPROVALS_CAUSE_COLS (run CAUSE_RUN only: no other gate reads the cause).
-    Refusal when a file is absent, its sha256 is not the pinned one (an edit without its pin), its columns differ, a row
-    is not one non-empty string per column, a cause is given for another run, or a (run, key) repeats - in a file or
-    across files."""
+    """The entries of the approvals files ``files`` ((path relative to ``base``, default exopipe/phase3/config, sha256), ...):
+    each a CSV of APPROVALS_FILE_COLS, one (run, key, ruling) per row, or of APPROVALS_CAUSE_COLS or APPROVALS_ITEM_COLS, one
+    (run, key, ruling, cause) per row (causes). Refusal when a file is absent, its sha256 is not the pinned one (an edit
+    without its pin), its columns differ, a row is not one non-empty string per column, or a (run, key) repeats - in a file
+    or across files."""
     import hashlib
     out, seen = [], {}
     for ent in files or ():
@@ -460,22 +490,19 @@ def _file_rows(files, base=None):
                           f'file changed without its pin; every switch refuses')
         rd = csv.reader(raw.decode('utf-8').splitlines())
         head = next(rd, None)
-        if head not in (APPROVALS_FILE_COLS, APPROVALS_CAUSE_COLS):
-            raise Refusal(f'catalog_conform.APPROVED_SERVED_REMOVALS_FILES: {path} columns {head}, not {APPROVALS_FILE_COLS} '
-                          f'or {APPROVALS_CAUSE_COLS}')
+        if head not in (APPROVALS_FILE_COLS, APPROVALS_CAUSE_COLS, APPROVALS_ITEM_COLS):
+            raise Refusal(f'catalog_conform.APPROVED_SERVED_REMOVALS_FILES: {path} columns {head}, not {APPROVALS_FILE_COLS}, '
+                          f'{APPROVALS_CAUSE_COLS} or {APPROVALS_ITEM_COLS}')
         for i, r in enumerate(rd, 2):
             if len(r) != len(head) or not all(x.strip() for x in r):
                 raise Refusal(f'catalog_conform.APPROVED_SERVED_REMOVALS_FILES: {path} row {i} {r!r} is not (deep run '
-                              f'label, cand_id or source key, ruling ID' + (', item, cause)' if len(head) > 3 else ')'))
+                              f'label, cand_id or source key, ruling ID{"".join(", " + c for c in head[3:])})')
             k = (run_label(r[0]), r[1].strip())
-            if len(head) > 3 and k[0] != CAUSE_RUN:
-                raise Refusal(f'catalog_conform.APPROVED_SERVED_REMOVALS_FILES: {path} row {i}: a cause for run {k[0]}, '
-                              f'whose gate does not read one (only {CAUSE_RUN}\'s does)')
             if k in seen:
                 raise Refusal(f'catalog_conform.APPROVED_SERVED_REMOVALS_FILES: {path} row {i}: {k[1]} of run {k[0]} '
                               f'again (first: {seen[k]})')
             seen[k] = f'{rel} row {i}'
-            out.append(tuple(r))
+            out.append(tuple(r[:3] + r[3:][-1:]))         # the cause is the last column, the item is not an entry's
     return out
 
 
@@ -489,7 +516,7 @@ def entries(cc=None):
     out = tuple(cc.APPROVED_SERVED_REMOVALS) + tuple(file_entries(getattr(cc, 'APPROVED_SERVED_REMOVALS_FILES', ())))
     seen = {}
     for i, e in enumerate(out):
-        if isinstance(e, (tuple, list)) and len(e) == 3 and all(isinstance(x, str) for x in e):
+        if _is_entry(e):
             k = (run_label(e[0]), e[1].strip())
             if k in seen:
                 raise Refusal(f'catalog_conform.APPROVED_SERVED_REMOVALS(_FILES): {k[1]} of run {k[0]} is approved twice '
@@ -499,7 +526,7 @@ def entries(cc=None):
 
 
 def reason_checked(cc=None):
-    """catalog_conform.APPROVALS_REASON_CHECKED: {ruling ID: the one rule its entries approve removals by}."""
+    """catalog_conform.APPROVALS_REASON_CHECKED: {ruling ID: the one rule its entries approve removals by, or PER_ENTRY}."""
     if cc is None:
         from exopipe.phase3.config import CFG
         cc = CFG.catalog_conform
@@ -526,14 +553,14 @@ def removal_reasons(run):
     return out
 
 
-def reason_failures(result, approved, new, run, checked):
-    """[line] for every loss of ``result`` approved under a ruling of ``checked`` ({ruling ID: rule}) that the rule did not
+def reason_failures(result, approved, new, run, rules):
+    """[line] for every loss of ``result`` approved by an entry of ``rules`` ({key: rule}, causes()) that the rule did not
     make, read from the version ``run``'s judge-again (removal_reasons): a row whose removal's rule is another or none;
     a source with no served member lost, a served member the new version's master_catalog.csv (``new``, read_state) still
     holds, or a lost member removed by another rule; a queue entry whose source the result does not list as lost. Empty
-    when no loss is approved under such a ruling (the report is then not read)."""
+    when no loss is approved by such an entry (the report is then not read)."""
     def under(k):
-        return approved.get(k) in checked
+        return k in approved and k in rules
     losses = [('row', c, None) for c in result['rows'] if under(c)] + \
              [('source', s['key'], s) for s in result['sources'] if under(s['key'])] + \
              [('queue', q['key'], q) for q in result['queues'] if under(q['key'])]
@@ -544,7 +571,7 @@ def reason_failures(result, approved, new, run, checked):
     lost_src = {s['key'] for s in result['sources']}
     out = []
     for kind, k, x in losses:
-        rule = checked[approved[k]]
+        rule = rules[k]
         if kind == 'row':
             if why.get(k) != rule:
                 out.append(f'  approval {k} ({approved[k]}) REASON NOT {rule!r}: the row\'s removal is '
@@ -681,13 +708,13 @@ def gate(U, served_run, entries, label, checked=None):
     """The seal check (name 'served_removals_approved'): a callable(run) -> (True, detail) when every served row,
     source and queue entry the version ``run`` no longer serves has an entry of ``entries`` for the deep run ``label``
     and every such entry names something served; else Refusal naming each, a source and a queue entry with its served
-    panel, and each stale entry. An entry under a ruling of ``checked`` ({ruling ID: rule}; default
-    catalog_conform.APPROVALS_REASON_CHECKED) approves a loss only when that rule made it (reason_failures); else the
-    Refusal names it. ``served_run``: the run U serves now (versions.served(U).run; None when it serves none - passed
+    panel, and each stale entry. An entry under a ruling of ``checked`` ({ruling ID: rule or PER_ENTRY}; default
+    catalog_conform.APPROVALS_REASON_CHECKED) approves a loss only when its rule (causes) made it (reason_failures); else
+    the Refusal names it. ``served_run``: the run U serves now (versions.served(U).run; None when it serves none - passed
     only when U does not exist, served_state)."""
     def check(run):
         approved = approvals(entries, label)
-        chk = reason_checked() if checked is None else checked
+        rules = causes(entries, label, reason_checked() if checked is None else checked)
         st = served_state(U, served_run)
         if st is None:
             return True, (f'{U} does not exist: a first publish, nothing served can disappear (the approvals name '
@@ -695,7 +722,7 @@ def gate(U, served_run, entries, label, checked=None):
         new = read_state(run)
         res = assess(st, new, approved)
         lines = report(res, approved, approvals_elsewhere(entries, label))
-        bad = reason_failures(res, approved, new, run, chk)
+        bad = reason_failures(res, approved, new, run, rules)
         if bad:
             raise Refusal(f'served_removals_approved: the version {run} loses what {served_run} serves under an '
                           f'approval whose ruling holds for one rule\'s removals only (catalog_conform.'
