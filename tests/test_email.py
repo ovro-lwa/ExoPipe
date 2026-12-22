@@ -725,9 +725,9 @@ def test_email_elevation_filter_judges_the_floors_exact_value():
             one = sources.floor_elevations([('1-minute', None, P['J0028+1500'], '20241219_060500', '41MHz', 'V'),
                                             ('1-minute', None, P['J0028+1500'], '20241219_060510', '41MHz', 'V'),
                                             ('10-s', None, P['J0028+1500'], '20241219', '41MHz', 'V')], '04h')
-            assert abs(one[0][0] - float(A.elevation_exact_deg(*P['J0028+1500'], t1)[0])) < 1e-9 and \
-                one[1][0] is None and 'not a block\'s minute start' in one[1][1] and one[2][0] is None and \
-                'instant_mid_unix' in one[2][1], one
+            e1 = float(A.elevation_exact_deg(*P['J0028+1500'], t1)[0])     # the 1-minute floor's instant: ts + 30 s
+            assert one[0][0] is not None and abs(one[0][0] - e1) < 1e-9 and one[1][0] is None and \
+                'not a block\'s minute start' in one[1][1] and one[2][0] is None and 'instant_mid_unix' in one[2][1], one
             tg, note, lim = sources.targets('04h_2024-12-19', CFG)
             forced = {t['target'] for t in tg if t['found_by'] == 'forced photometry'}
             assert {'GJ 21', 'GJ 23', 'GJ 25', 'GJ 26'} <= forced and not {'GJ 22', 'GJ 24', 'GJ 27', 'GJ 28'} & forced, forced
