@@ -224,8 +224,9 @@ def build(item, chain_text, limits, targets, target_note, transients, n_pass, pe
                    f'detection of the hour. S/N, local-empirical is the search\'s own local statistic; S/N, formal is given '
                    f'where the tier\'s table records one. Elevation is the exact elevation at the floor\'s time (as ruled '
                    f'2026-12-19; deep: the frame\'s mid-time; 10-minute: the window\'s mid-time), and the '
-                   f'elevation filter above judges that value. A served run floored before that ruling applied another '
-                   f'elevation (the limits say so per page). A detection without one (no position in its run\'s catalog '
+                   f'elevation filter above judges that value. Where a served run\'s record says its floor applied another '
+                   f'elevation, where the run predates that record, or where it has none, the limits say so per page. '
+                   f'A detection without one (no position in its run\'s catalog '
                    f'or as-run catalog, no frame or window time) is judged on its page\'s value at the middle of the LST '
                    f'hour, counted below. Galactic latitude '
                    f'is in bold below {cfg.GAL_LAT_BOLD_DEG:g} deg from the plane.</p>')
