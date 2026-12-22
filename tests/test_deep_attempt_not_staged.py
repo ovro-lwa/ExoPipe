@@ -244,6 +244,18 @@ def test_a_base_file_replaced_or_gone_before_the_publish_refuses():
             _refused(w, D[1], 'is not the file the base')
         os.remove(p)
         TF.put(p, b'back')
+        for other in (lambda: os.symlink(kept, p), lambda: os.mkdir(p)):      # nor when that has the staged file's inode number
+
+            def reused(self):                                # (a file system gives the number of a removed file to a new entry)
+                with TF.changed(p, gone=True):
+                    other()
+                    self.c['not_staged'][cand(BASE[0], '_master.fits')] = os.lstat(p).st_ino
+                    real(self)
+            AF.Links.place_not_staged = reused
+            try:
+                _refused(w, D[1], 'is not the file the base')
+            finally:
+                AF.Links.place_not_staged = real
         link = os.link                                       # nor is another file copied when the system does not link
 
         def refuse(src, dst, **kw):

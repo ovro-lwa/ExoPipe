@@ -32,7 +32,8 @@ Checks:
      another attempt that names it as its base; nights the rollback lacks; an image file the rollback lacks or holds in another
      size;
      a link of the served run, or of a directory among its night directories whose name is no night; the served run not on this
-     host; registered twice; a patched attempt's name; a symbolic link;
+     host; registered twice; a patched attempt's name; a symbolic link. The served run's links are read again before each
+     attempt's removal: one made while an earlier attempt's files go counts;
   9. an attempt that an earlier append left whole is looked at again by each later one, under the same conditions, oldest first; a
      removal that began and stopped is finished by the next append; a removal that fails is recorded and the append stands, as it
      does when the run is interrupted or its cell worker killed during the removal (its rerun does not search the night again); a
@@ -729,6 +730,41 @@ def test_the_append_stands_when_nothing_is_pruned():
     assert (m['successor'], m['rollback'], m['current']) == tuple(os.path.basename(x) for x in (s2, s4, s5)), m
 
 
+def test_the_served_links_are_read_again_before_each_removal():
+    """The served run gains a link to the second attempt while the first one's files go, in one and the same append: the second
+    stays whole. In the next append it is a night directory that names the next attempt: that night's files stay."""
+    w = chain('servedmeanwhile', 2)
+    s1, s2 = w['steps']
+    put(w['hold'], f'{os.path.basename(s1)}\n'.encode())
+    _u, s3 = _kept(w, D[2], 'named in the hold file')
+    put(w['hold'], b'')                                      # so the next append looks at two: s1, then s2
+    nd = CFG.catalog_incremental.DEEP_NIGHT_DIR.format(frozen=w['served'], lst=LST, night=D[2])
+    whole, night = os.path.join(w['served'], 'iresid', CELL), os.path.join(nd, 'iresid', CELL)
+    meanwhile, real, b2, b3 = {s1: (whole, s2), s2: (night, s3)}, AF.remove, files(s2), files(s3)
+
+    def remove(top, *a, **k):
+        r = real(top, *a, **k)
+        if top in meanwhile:
+            lk, att = meanwhile.pop(top)
+            os.makedirs(os.path.dirname(lk))
+            os.symlink(os.path.join(att, SUBS[2], CELL), lk)
+        return r
+    AF.remove = remove
+    try:
+        u, _s4 = append(w, D[3])
+        assert files(s2) == b2, 'an attempt the served run links to since the first removal lost files'
+        assert u.status == 'done' and [(x['attempt'], x['pruned'], x.get('why')) for x in u.meta['pruned']] == \
+            [(os.path.basename(s1), True, None), (os.path.basename(s2), False, f'served from it: {whole}')], u.meta['pruned']
+        os.remove(whole)
+        u, _s5 = append(w, D[4])                             # looks at s2, then s3
+    finally:
+        AF.remove = real
+    left = {r for r in b3 if is_image(r) and of_night(r, D[2])}
+    assert left and {r for r in files(s3) if is_image(r)} == left, 'the files of a night directory made since the first removal'
+    assert [(x['attempt'], x['pruned'], x.get('kept_for')) for x in u.meta['pruned']] == \
+        [(os.path.basename(s2), True, None), (os.path.basename(s3), True, [D[2]])] and not meanwhile, u.meta['pruned']
+
+
 def test_an_append_interrupted_during_the_removal_is_done():
     """The run stops (Ctrl-C, SIGTERM: an interruption) while the superseded attempt's files go, and again while the record gets its
     entry: the append is recorded as done, its rerun by the per-hour chain searches nothing and leaves the record as it is, and the
@@ -1339,6 +1375,7 @@ TESTS = [test_the_first_append_on_an_adoption_copies_everything, test_the_second
          test_a_short_staged_copy_refuses, test_only_the_image_subtrees_are_linked, test_links_test_fails_on_what_is_not_as_recorded,
          test_a_publish_whose_links_are_not_as_recorded_publishes_nothing, test_the_third_append_prunes_the_first_step_only,
          test_each_condition_alone_keeps_the_attempt, test_the_append_stands_when_nothing_is_pruned,
+         test_the_served_links_are_read_again_before_each_removal,
          test_an_append_interrupted_during_the_removal_is_done, test_a_cell_worker_stopped_during_the_removal,
          test_the_removal_waits_for_no_other_search_and_writes_no_other_record,
          test_a_removal_that_stopped_is_finished_by_the_next_append, test_a_removal_that_touched_another_file_is_not_called_done,
