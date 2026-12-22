@@ -70,8 +70,12 @@ FAILS, N = [], [0]
 RULING = 'R-TEST-20261218'
 LABEL = 'P3SX'                       # the deep run the gate switches
 # approvals/deep_table_removals_20261222.csv: its source entries by catalog, and its row entries by Stokes
-TABLE_SOURCES = dict(V=23, I=153, V_fsb=2, V_fwb=0, I_fsb=48, I_fwb=5, V_multi=2, I_multi=53)
+TABLE_SOURCES = dict(V=23, I=153, V_fsb=2, V_fwb=0, I_fsb=44, I_fwb=5, V_multi=2, I_multi=49)
 TABLE_ROWS = dict(I=184, V=23)
+# which detections and sources the two approvals files name, not only how many: the sha256 of the sorted keys, one a line
+KEYS_SHA256 = dict(elevation_rows='66fa4bae7383cc37fe7d3704cc4f616fd228400494818c7b6d69dd323a85dccd',
+                   table_rows='638af29d9ba1230c956d057bd39f3e94a5f219256b02653d33004d567c884d86',
+                   table_sources='6d5866f7cd8d1a3eaca3478babfc940db5737a50b29021f11cbf17b93ec2381f')
 RUNS = ('P3SX', 'P3SY', 'P3S5')      # the deep runs of the scratch deep served-run root (the approvals name them)
 
 
@@ -1146,6 +1150,46 @@ def test_views_stage_one_rule():
 RULING_EL = 'R-TEST-ELEVATION-20261219'     # a reason-checked ruling of the tests: {RULING_EL: 'elevation'}
 
 
+def test_dry_form_reason_checked():
+    """The dry form checks each approval's recorded cause as the gate does, against the work directory's own judge-again
+    report: a loss approved under another cause is never 'would pass'."""
+    import types
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.lib.serve import deep, versions
+    c = CFG.catalog_conform
+    S = served_run(f'{TMP}/xr/S', rows=['VD_7', 'VD_8'],
+                   sources=[('source_catalogs_V', '23MHz', x, x, [], 'r') for x in ('J1', 'J2')])
+    W = derive_run(f'{TMP}/xr/W')                # the derived views lose no source; the catalog loses the row VD_7
+    for name in SR.ROW_FILES:
+        write(f'{W}/{name}', 'cand_id\nVD_8\n')
+    old = versions.served, versions.work_path, c.APPROVED_SERVED_REMOVALS, c.APPROVALS_REASON_CHECKED
+    versions.served, versions.work_path = (lambda U: types.SimpleNamespace(run=S, vid='v-test')), (lambda U: W)
+    c.APPROVALS_REASON_CHECKED = {**old[3], RULING_EL: 'elevation', RULING_PE: SR.PER_ENTRY}
+    try:
+        got = {}
+        for ruling, ent in (('one rule', ('P3SX', 'VD_7', RULING_EL)), ('per entry', ('P3SX', 'VD_7', RULING_PE, 'table'))):
+            c.APPROVED_SERVED_REMOVALS = (ent,)
+            for rule in ('elevation', 'table'):
+                judged_again(W, [('VD_7', rule)])
+                got[(ruling, rule)] = deep.removals_describe('U', LABEL)
+        os.remove(f'{W}/{SR.REASON_REPORT}')
+        got['no report'] = deep.removals_describe('U', LABEL)
+    finally:
+        versions.served, versions.work_path, c.APPROVED_SERVED_REMOVALS, c.APPROVALS_REASON_CHECKED = old
+    for k in (('one rule', 'elevation'), ('per entry', 'table')):
+        check(f'the dry form: a row removed by the cause its approval records ({k[0]}): the switch would pass',
+              'the switch would pass' in got[k][0] and 'WOULD REFUSE' not in ' '.join(got[k]), got[k])
+    for k, ruling, cause in ((('one rule', 'table'), RULING_EL, 'elevation'), (('per entry', 'elevation'), RULING_PE, 'table')):
+        check(f'the dry form: a row removed by another rule than its approval records ({k[0]}): WOULD REFUSE THE SWITCH, '
+              'the approval and the rule named', 'the switch would pass' not in ' '.join(got[k])
+              and 'WOULD REFUSE THE SWITCH - 1 approvals under a reason-checked ruling' in got[k][0]
+              and any(f'approval VD_7 ({ruling}) REASON NOT {cause!r}: the row\'s removal is {k[1]}' in x for x in got[k]),
+              got[k])
+    check('the dry form: no judge-again report in the work directory: WOULD REFUSE THE SWITCH, the report named',
+          'WOULD REFUSE THE SWITCH' in got['no report'][0] and f'{SR.REASON_REPORT} absent' in got['no report'][0],
+          got['no report'])
+
+
 def judged_again(W, rows):
     """W's judge-again report (served_removals.REASON_REPORT): one line per (cand_id, rule) of ``rows``."""
     from exopipe.phase3.lib.catalog import conform_check as CC
@@ -1429,6 +1473,15 @@ def test_config():
           and sum(k.startswith('VD_') for k in kd) == TABLE_ROWS['V'] and len(set(kd)) == len(kd)
           and len(kd) == sum(by.values()) + sum(TABLE_ROWS.values())
           and not set(kd) & (set(keys) | set(seven)), (len(fd), by, kd[:5]))
+    import hashlib
+    named = {n: hashlib.sha256('\n'.join(sorted(k for k in ks if ('/' in k) == src)).encode()).hexdigest() for n, ks, src in
+             (('elevation_rows', keys, False), ('table_rows', kd, False), ('table_sources', kd, True))}
+    check('the approvals files name exactly the pinned detections and sources: a swapped entry fails here even when the '
+          'file\'s own sha256 is pinned again', named == KEYS_SHA256, named)
+    forced = [f'{cat}/{x}' for cat in ('I_fsb', 'I_multi')
+              for x in ('27MHz:J1049+6547', '27MHz:J1107+3617', '41MHz:J0200+8119', '46MHz:J0807+7846')]
+    check('no entry for the 8 forced-set and multiples sources that show forced detections Gregg was not shown (FI5_*)',
+          not set(kd) & set(forced), sorted(set(kd) & set(forced)))
     check('causes() of the config\'s entries: elevation for the 263, table for the table removals\' file, none for the 7',
           SR.causes(SR.entries(), 'P3S5', SR.reason_checked()) == {**dict.fromkeys(keys, 'elevation'),
                                                                    **dict.fromkeys(kd, 'table')})
@@ -1446,8 +1499,8 @@ def real(judged):
     """BY HAND (--real <judged>), read-only on production: the config's entries against Run_P3S5 as served. ``judged``: the
     output of the deep conform check over the published attempts, its master_catalog.csv (the rows it keeps) and
     conform_judged_again.csv. Two new versions are written under TMP from the served one: (a) without the served rows that
-    are lost and approved, and the sources every served member of which is among them - the gate passes, no stale key,
-    each cause the check's own; (b) without every lost served row - the gate refuses, and the rows and sources it calls
+    are lost and approved, and the sources every served member of which is among them (a forced-set or multiples source
+    that also shows a forced detection, FI5_*, stays with it) - the gate passes, no stale key, each cause the check's own; (b) without every lost served row - the gate refuses, and the rows and sources it calls
     not approved are exactly the lost ones that have no entry; no approval fails its cause."""
     import collections
     import csv
@@ -1467,7 +1520,7 @@ def real(judged):
             w.writerow(cols)
             w.writerows(rows)
 
-    def version(name, gone):
+    def version(name, gone, forced_stay=False):
         W = f'{TMP}/real/{name}'
         for fn in SR.ROW_FILES:
             table(f'{W}/{fn}', ['cand_id'], [[c] for c in sorted(st['rows'][fn] - gone)])
@@ -1475,7 +1528,7 @@ def real(judged):
         sub, surv, mem, dropped = {c: d for c, d, _ in SR.SOURCE_DIRS}, collections.defaultdict(list), {}, set()
         for (cat, band, sid), s in st['sources'].items():
             served = s['members'] & was
-            if served and served <= gone:
+            if served and served <= gone and not (forced_stay and any(m.startswith('FI5_') for m in s['members'])):
                 dropped.add((cat, band, sid))
                 continue
             surv[(cat, band)].append([sid, s['identity'], ''])
@@ -1491,7 +1544,7 @@ def real(judged):
                                  for p in ps)
         return W, dropped
     ok_rows = lost & set(approved)
-    W, dropped = version('approved', ok_rows)
+    W, dropped = version('approved', ok_rows, forced_stay=True)
     g = SR.gate(S, S, ent, label)
     try:
         detail, why = g(W)[1], None
@@ -1547,6 +1600,7 @@ def main():
         test_views_stage_prunes_in_a_snapshot()
         test_views_stage_one_rule()
         test_dry_form()
+        test_dry_form_reason_checked()
         test_reason_checked()
         test_per_entry_causes()
         test_approvals_files()
