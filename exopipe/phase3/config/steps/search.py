@@ -405,6 +405,20 @@ class search_sublst(_Section):
     WORK_SUBDIR = 'sublst_search/{arm}'     # attempt dirs <scratch>/<this>/<cell>_<S>[_<night>]_<UTC>/ (+ /flow); SP:25, :42-43
     ENGINE_TMP_ROOT = '/tmp'                # the engine child's TMPDIR root, as search_run.ENGINE_TMP_ROOT (SP sets no TMPDIR)
     KEEP_ATTEMPT_ON_SUCCESS = False         # SP:57 'rm -rf $att' after a published success; a failed attempt is always kept (SP:52)
+    VERIFY_SCOPE = 'append'                 # per-hour mode, the verify after the publish (tier_sublst.verify_append): 'append'
+                                            # = every cumulative record and the files the append wrote are tested; an older
+                                            # search frame or stamp is not read again when the cell before the publish is,
+                                            # entry for entry, the state a done record verified with the same tests and
+                                            # settings; 'full' = every product tested after every append. Either way the
+                                            # publish may change only its own files (else refused, rolled back)
+    VERIFY_STAT_THREADS = 6                 # threads listing and stating the published cell (tier_sublst.cell_manifest): a
+                                            # cold Lustre stat is a server round trip, ~50 ms on lwacalim07 (2026-12-21);
+                                            # at most 6 Lustre-heavy workers (operations rule)
+    VERIFY_REREAD_EVERY = 8                 # per-hour verify: each append also re-reads the older search frames and stamps
+                                            # of one share of this many (fixed per file, the share advancing by one per
+                                            # append), so every older file is read again within this many appends - a
+                                            # check below the file system (a lost or silently corrupted object keeps its
+                                            # inode and times); a whole number >= 1 (1 = every older file every append)
     BANDS = _SUBBANDS + ('Red', 'Green', 'Blue')   # 15 subbands + the three wideband groups; no Full in this tier (B-82; NOCAT:271)
     SEARCH_ORDER = ('Blue', 'Green', 'Red', '82MHz', '78MHz', '73MHz', '69MHz', '64MHz', '59MHz', '55MHz', '50MHz', '46MHz',
                     '41MHz', '36MHz', '32MHz', '27MHz', '23MHz', '18MHz')   # unit order of a pass; NOCAT:271
