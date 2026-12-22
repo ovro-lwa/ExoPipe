@@ -123,8 +123,8 @@ def plan_checks():
           all(x[x.index('--mchain-queue') + 1].endswith(f'/judgements/queue_p3s3_{k}_multi.txt')
               and '--mchain-catalog-dir' not in x for k, x in a.items()), a)
     why = refusal(make, pages='V-multi')
-    check('--pages V-multi refuses, naming the page that holds its sources', 'retired under the one multiples rule' in why
-          and 'on page V' in why, why)
+    check('--pages V-multi refuses, naming the main page and not saying that it holds every source', 'retired under the one '
+          'multiples rule' in why and '- page V holds the multiples chain of that rule, which is not every source' in why, why)
     with rule('production'):
         q = make()
     check("MULTIPLES_RULE 'production': the four pages, nothing retired, the chain's second catalog",
@@ -1130,11 +1130,11 @@ def test_publish():
     def units(run):
         return {u.name: (u.status, u.reason) for u in run.units}
 
-    def described():
+    def described(*more):
         buf = io.StringIO()
         with redirect_stdout(buf):
-            deep.describe(make(), ['restore-pages'], args)
-        return [l for l in buf.getvalue().split('\n') if 'restore-pages' in l or 'WOULD REFUSE: ' in l]
+            deep.describe(make(), ['restore-pages', *more], args)
+        return [l for l in buf.getvalue().split('\n') if 'restore-pages' in l or 'WOULD REFUSE: ' in l or 'pages retired' in l]
     with patched(*stubs):
         check('(the plan of this test is a production publish of its own scratch run)', make().U == U and not make().parity)
         run, _, why = serve(['convert'])
@@ -1182,6 +1182,9 @@ def test_publish():
                   and all(f'p{i}' in described()[0] for i in (8766, 8768, 8772, 8773)), described())
             _, _, why = serve(['restore-pages', 'verify'])
             check('restore-pages named with another stage refuses', 'restore-pages runs alone (named with verify)' in why, why)
+            check('... and its dry form says so, and that no page would be retired', not any('pages retired' in l for l in described())
+                  and any('WOULD REFUSE: restore-pages runs alone' in l for l in described('verify'))
+                  and not any('runs alone' in l for l in described()), described('verify'))
             p = make()
             p.parity = True
             check('a parity serve has nothing to restore', 'a parity serve retires no page' in refusal(

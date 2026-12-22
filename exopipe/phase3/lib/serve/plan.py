@@ -440,8 +440,8 @@ def make(args, out):
     gone = [w for w in want if w in [pg.key for pg in p.retired]]
     if gone:
         raise Refusal(f'--pages {",".join(gone)}: retired under the one multiples rule (serve.DEEP_RETIRED_PAGES, Gregg '
-                      f'2026-10-27) - its sources are on page '
-                      f'{", ".join(sorted({S.DEEP_RETIRED_PAGES[w] for w in gone}))}, as its multiples chain')
+                      f'2026-10-27) - page {", ".join(sorted({S.DEEP_RETIRED_PAGES[w] for w in gone}))} holds the multiples '
+                      f'chain of that rule, which is not every source the retired page had')
     bad = [w for w in want if w not in keys]
     if bad:
         raise Refusal(f'--pages {",".join(bad)}: not a page of tier {p.tier} family {p.family} (pages: {", ".join(keys)})')

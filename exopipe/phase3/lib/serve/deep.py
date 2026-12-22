@@ -751,7 +751,7 @@ def describe(plan, stages, args):
         fr = queues.fork_raw_queues(U, ST)
         print(f'  fork raw queues {ST}: ' + (', '.join(os.path.basename(p) for _, p in fr) if fr else
                                              'NONE - the multiples page would refuse (G3)'))
-    if plan.retired:
+    if plan.retired and 'restore-pages' not in stages:
         print(f'  multiples pages retired (Gregg 2026-10-27, lib/serve/retired.py): '
               + ', '.join(f'p{pg.port} -> p{next(p.port for p in plan.all_pages if p.key == _S().DEEP_RETIRED_PAGES[pg.key])}'
                           for pg in plan.retired)
@@ -764,6 +764,8 @@ def describe(plan, stages, args):
             print(f'  WOULD REFUSE: the main page of Stokes {", ".join(short)} still has the fork\'s chain, and --pages leaves '
                   f'it out: serve both main pages')
     if 'restore-pages' in stages:
+        if len(stages) > 1:
+            print('  WOULD REFUSE: restore-pages runs alone')
         try:
             _, entries = _former_pages(plan)
             print(f'  restore-pages: the former entries of {", ".join(entries)} would be registered')
