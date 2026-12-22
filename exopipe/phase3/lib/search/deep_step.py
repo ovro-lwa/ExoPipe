@@ -2550,6 +2550,11 @@ def unit_workers(args, run, stages, groups):
     return min(n, len(groups))
 
 
+def _unit_meta(it):
+    """The meta of item ``it``'s unit record (run_cell; _killed_unit)."""
+    return dict(tier=TIER, cell=it.cell, stokes=it.stokes, mode=it.mode)
+
+
 def run_cell(run, ctx, cell_items, stages, roots_mode, report=None):
     """The units of one cell in run order (V before I), each under the cell lock, then the cell's hygiene: the serial
     loop's body. ``report`` (a cell worker's, _cell_worker): report() before each unit, report(name, meta) as a unit opens.
@@ -2597,7 +2602,7 @@ def run_cell(run, ctx, cell_items, stages, roots_mode, report=None):
                 ctx.setdefault('published', {}).setdefault(it.cell, set()).add(it.stokes)
                 _cell_end(it)
                 continue
-        meta = dict(tier=TIER, cell=it.cell, stokes=it.stokes, mode=it.mode)
+        meta = _unit_meta(it)
         if report is not None:
             report(it.name, meta)
         with run.unit(it.name, **meta) as u:
@@ -2701,8 +2706,11 @@ def _cell_worker(conn, run, ctx, cell_items, stages, roots_mode):
 
 _ADMIT_S = 30.0         # run_cells_parallel: seconds from one cell's start to the next look at the memory (one start per look)
 _POLL_S = 5.0           # run_cells_parallel: a worker's exit is looked for this often too (a descendant may hold its pipe open)
-_STOP_GRACE_S = 30.0    # run_cells_parallel: seconds a cell worker has, after its handler's own grace for its descendants
-                        # (cli._CHILD_TERM_S), to roll back and record its unit once the step is interrupted; then SIGKILL
+_STOP_GRACE_S = 20.0    # run_cells_parallel: seconds a cell worker has, after its handler's own grace for its descendants
+                        # (cli._CHILD_TERM_S), to roll back and record its unit once the step is interrupted; then SIGKILL.
+                        # 5 + 20 = 25 s, inside Slurm's KillWait (30 s, core/driver._Term): the step records its units first
+_BROKE_GRACE_S = 15.0   # run_cells_parallel: a cell worker whose channel broke gets SIGTERM, then this long (its handler's
+                        # grace for its descendants, then its rollback) before SIGKILL
 _SIGINT_WAIT_S = 30.0   # run_cells_parallel: after Ctrl-C, seconds the cell workers have to end on their own before SIGTERM
 
 
@@ -2721,15 +2729,20 @@ def _term_caught(pid):
     return False
 
 
-def _killed_unit(run, d, pid, code):
-    """The unit a cell worker had open (d: its 'start' message) when it ended without its end message - SIGKILL after the
-    stop grace (run_cells_parallel), or from outside (the OOM killer): the record this run's worker wrote of it, when it wrote
-    one; else it is recorded here 'error' / 'interrupted', as a unit interrupted in the step's own process is."""
+def _killed_unit(run, it, d, pid, code):
+    """Item ``it``'s unit, of a cell worker that ended without its end message (SIGKILL after the stop grace, from outside such
+    as the OOM killer, or after its channel broke), when the step did not receive its outcome: the record this run's worker
+    wrote of it, when it wrote one; else, for the unit the worker had open (``d``: its 'start' message, else None), 'error' /
+    'interrupted', recorded here as a unit interrupted in the step's own process is; else (never opened) None: no record, as
+    after an error."""
     from exopipe.phase3.core import record
-    u = record.UnitRecord(run, d['name'], d['meta'])
+    rec = record.load_record(run.out_root, run.step, it.name)
+    mine = bool(rec) and rec.get('run_id') == run.header().get('run_id') and rec.get('status') not in (None, 'running')
+    if not mine and d is None:
+        return None
+    u = record.UnitRecord(run, it.name, _unit_meta(it))
     u.upstream = None
-    rec = record.load_record(run.out_root, run.step, d['name'])
-    if rec and rec.get('run_id') == run.header().get('run_id') and rec.get('status') not in (None, 'running'):
+    if mine:
         u.status, u.reason = rec['status'], rec.get('reason', '')
         u.planned = {x['path']: x['class'] for x in rec.get('planned') or []}
         u.refused_items = list(rec.get('refused_items') or [])
@@ -2742,7 +2755,7 @@ def _killed_unit(run, d, pid, code):
     try:
         u._write_outcome()
     except Exception as e:          # noqa: BLE001 - _write_outcome left the unit 'error' (RECORD-WRITE) and no record
-        print(f'search deep: {d["name"]}: {e!r}', flush=True)
+        print(f'search deep: {it.name}: {e!r}', flush=True)
     return u
 
 
@@ -2766,9 +2779,17 @@ def run_cells_parallel(run, ctx, groups, stages, roots_mode, workers):
     (cli.own_tree). Each worker still running gets one SIGTERM, once it catches it (_term_caught: not a second one after its
     handler has run); its handler ends its descendants (cli._CHILD_TERM_S, then SIGKILL) and its unit is rolled back and
     recorded 'interrupted'. A worker not ended _STOP_GRACE_S after that grace is ended with SIGKILL. After Ctrl-C (which
-    reaches the workers too from a terminal) they first have _SIGINT_WAIT_S to end on their own. A worker that ended without its end message (killed:
-    here, or by the OOM killer) has its open unit recorded 'error' / 'interrupted' here (_killed_unit) and its map refusal
-    file removed; a unit it never opened has no record, as after an error."""
+    reaches the workers too from a terminal) they first have _SIGINT_WAIT_S to end on their own.
+
+    A worker whose channel broke (a message that cannot be read) is ended: SIGTERM, so its handler ends its descendants and
+    rolls back its unit, then SIGKILL after _BROKE_GRACE_S. A worker that ended without its end message (killed: here, or by
+    the OOM killer) leaves its descendants (an engine child, a fit pool) to the step, a child subreaper while this runs:
+    they are ended at once (cli._end_descendants, which leaves the running workers' trees and the step's pool workers
+    alone), so none writes on into the cell's flow directory or holds memory or a lock while the cell is retried (a process
+    that a running worker's tree orphaned, its parent gone while it ran on, is re-parented here too and ends with them). Each of
+    its units whose outcome the step did not receive is taken from the record this run's worker wrote, else, for the unit it
+    had open, recorded 'error' / 'interrupted' here (_killed_unit); its map refusal file is removed. A unit it never opened
+    has no record, as after an error."""
     import multiprocessing as mp
     from multiprocessing.connection import wait
     from exopipe.phase3 import cli
@@ -2784,23 +2805,42 @@ def run_cells_parallel(run, ctx, groups, stages, roots_mode, workers):
     sr = _cfg().search_run
     floor, peak = sr.UNIT_WORKERS_MIN_AVAIL_GIB, sr.UNIT_PEAK_GIB
     held = [False]
+    try:                            # a killed worker's descendants come to this process, which ends them (gone)
+        reaper = cli._child_subreaper(True)
+    except OSError as e:
+        reaper = None
+        print(f'search deep: {e}: the descendants of a killed cell worker go to init and are not ended', flush=True)
     print(f'search deep: {len(groups)} cell(s) on {workers} cell workers (search_run.UNIT_WORKERS / --workers); each cell\'s '
           f'units in turn', flush=True)
 
     def gone(r, broke=None):
-        """The worker of read end ``r`` has ended (its pipe at end of file, or its exit seen): it is joined."""
+        """The worker of read end ``r`` has ended (its pipe at end of file, or its exit seen): it is joined. One whose
+        channel broke is ended first (docstring). One that ended without its end message: its descendants are ended."""
         i, p = live.pop(r)
         r.close()
-        if broke is not None:       # its messages can no longer be read (a read interrupted): it ends here
-            print(f'search deep: the cell worker of {groups[i][0].cell} (pid {p.pid}): its channel broke ({broke!r}); '
-                  f'SIGKILL', flush=True)
-            p.kill()
-        p.join()
+        cell = groups[i][0].cell
+        try:
+            if broke is not None:   # its messages can no longer be read: it ends here, its unit rolled back by its handler
+                term = p.exitcode is None and _term_caught(p.pid)
+                print(f'search deep: the cell worker of {cell} (pid {p.pid}): its channel broke ({broke!r}); '
+                      + (f'SIGTERM, SIGKILL after {_BROKE_GRACE_S:.0f} s' if term else 'SIGKILL'), flush=True)
+                if term:
+                    p.terminate()
+                    p.join(_BROKE_GRACE_S)
+        finally:
+            if broke is not None and p.exitcode is None:
+                p.kill()
+            p.join()
         cli.own_tree_end(p.pid)
         ends.setdefault(i, None)
         if ends[i] is None:
-            print(f'search deep: the cell worker of {groups[i][0].cell} (pid {p.pid}) ended with exit code {p.exitcode} '
-                  f'before its end message', flush=True)
+            print(f'search deep: the cell worker of {cell} (pid {p.pid}) ended with exit code {p.exitcode} before its end '
+                  f'message: the processes it left are ended', flush=True)
+            try:
+                cli._end_descendants(run.step, f'left by the cell worker of {cell} (pid {p.pid}), ended without its end '
+                                               f'message')
+            except Exception as e:  # noqa: BLE001 - never in the way of the run's records
+                print(f'search deep: ending the processes the cell worker of {cell} left failed: {e!r}', flush=True)
 
     def receive(r):
         i, _p = live[r]
@@ -2914,10 +2954,14 @@ def run_cells_parallel(run, ctx, groups, stages, roots_mode, workers):
             e = ends.get(i)
             if e:
                 fallback.absorb(e['counts'], e['refusals'])
-            elif i in procs and i not in running:  # ended without its end message (killed)
-                d = opened.get(i)
-                if d is not None and d['name'] not in {x['name'] for x in units[i]}:
-                    run.units.append(_killed_unit(run, d, procs[i].pid, procs[i].exitcode))
+            elif i in procs and i not in running:  # ended without its end message (killed, or its channel broke)
+                d, got = opened.get(i), {x['name'] for x in units[i]}
+                for it in groups[i]:
+                    if it.name not in got:
+                        u = _killed_unit(run, it, d if d is not None and d['name'] == it.name else None, procs[i].pid,
+                                         procs[i].exitcode)
+                        if u is not None:
+                            run.units.append(u)
                 m = maps.get(i)
                 if m and os.path.exists(m):
                     with open(m, errors='replace') as fh:
@@ -2930,6 +2974,11 @@ def run_cells_parallel(run, ctx, groups, stages, roots_mode, workers):
                   flush=True)
         for p in procs.values():
             cli.own_tree_end(p.pid)
+        if reaper == 0:
+            try:
+                cli._child_subreaper(False)
+            except OSError:
+                pass
     first = {}                      # 'error' / 'refused' / 'no-input' -> (group index, its exception)
     for i in sorted(ends):
         x = ends[i]
