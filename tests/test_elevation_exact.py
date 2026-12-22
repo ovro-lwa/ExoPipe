@@ -128,6 +128,20 @@ def test_t1_function():
     check('T1 one second before the table\'s last row computes (finite) with no warning (no fallback: astropy\'s IERS status '
           'there is a prediction, not beyond the table)', np.isfinite(last).all() and not caught,
           (last, [str(w.message)[:100] for w in caught]))
+    lo = A.iers_table()[2][0]
+    t_first = (lo - 40587.0) * 86400.0                             # the first covered row's instant, unix s (UTC days)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        first = A.elevation_exact_deg(10.0, 20.0, t_first)
+    try:
+        A.elevation_exact_deg(10.0, 20.0, t_first - 1.0)
+        before = None
+    except A.IERSCoverageError as e:
+        before = str(e)
+    check(f'T1 at exactly the table\'s first covered row (MJD {lo:.0f}) it computes (finite) with no warning; one second '
+          f'before it REFUSES (the lower bound is inclusive, the upper one exclusive)',
+          np.isfinite(first).all() and not caught and bool(before) and 'REFUSING' in before,
+          (first, [str(w.message)[:100] for w in caught], before))
     saved, A._IERS[:] = list(A._IERS), []
     pin = IC.IERS_TABLE_SHA256
     try:
@@ -432,8 +446,9 @@ FORMULA_SITES = {
     ('exopipe/phase3/lib/masters/shflux.py', 'measure', 'elevation_deg'): (1, False, 'the Master flux scale\'s calibrator '
                                                                            'choice (above 50 deg; not a catalog floor)'),
     ('exopipe/phase3/lib/notify/sources.py', 'targets', 'elevation_deg'): (1, False, 'the hour email\'s elevation filter '
-                                                                           'of a forced event without a floor elevation '
-                                                                           '(10-s, 1-minute; no frame or window time): '
+                                                                           'of a forced event without an exact elevation '
+                                                                           'at the floor\'s time (10-s: no instant in the '
+                                                                           'event lists; no frame or window time): '
                                                                            'mid-hour, as before'),
     ('exopipe/phase3/lib/notify/sources.py', 'floor_elevations', 'deep_elevations'): (
         1, True, 'the hour email\'s elevation: the deep floor\'s value, under catalog_conform.DEEP_ELEV_FUNCTION'),

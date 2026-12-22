@@ -435,9 +435,12 @@ def test_sublst_replay_unit():
     # a run with detect holds the cell's lease (held_cell_lease, since 2026-11-13) before the unit refuses the replay: the
     # lease lives under the scratch dir, never under the production <runner.JOBS_ROOT>/_leases
     setattr_tmp(CFG.search_sublst, 'LEASE_ROOT', os.path.join(TMP, 'replay_leases'))
+    roots, cell_lease = [], TS.cell_lease
+    setattr_tmp(TS, 'cell_lease', lambda root, *a, **k: roots.append(root) or cell_lease(root, *a, **k))
     run = record.Run('search', ['test'], out, CFG)
     TS.run(ns(cells='09h_18MHz', stokes='I', stages='detect,fit', replay_attempt=att, work=os.path.join(TMP, 'w')), run)
     assert run.units[0].status == 'refused' and 'replay' in run.units[0].reason, (run.units[0].status, run.units[0].reason)
+    assert roots == [os.path.join(TMP, 'replay_leases')] and os.path.isdir(roots[0]), (roots, TMP)
     restore()
     print('sub-LST run_unit: replay of an attempt through the fit stage (read only, recorded), detect+replay refused')
 
