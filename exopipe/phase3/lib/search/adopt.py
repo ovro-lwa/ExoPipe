@@ -348,6 +348,7 @@ def reconstruct(att, cell, stokes, cell_dir, admitted, excluded, beam_area, adop
     ``elev_function`` = catalog_conform.DEEP_ELEV_FUNCTION (the prefilter's floor function, recorded as
     reproduction.json pulsar_decisions.elevation - an overlay without it was prefiltered with the formula).
     The archived attempt is only read."""
+    from exopipe.phase3.config import CFG
     from exopipe.phase3.lib.search import deep_step as D, gate_population as GP, removal_rules as RR
     from exopipe.phase3.lib.search import tests as ST
     att = os.path.abspath(att)
@@ -536,6 +537,8 @@ def reconstruct(att, cell, stokes, cell_dir, admitted, excluded, beam_area, adop
                                    prefiltered=tpre, jupiter_track_points=len(jtrack))
     if elev_function != 'formula':      # the version key: absent = the formula (every overlay written before 2026-12-19)
         rep['pulsar_decisions']['elevation'] = elev_function
+        # the lowest formula elevation the 25-35 deg table judged for a row below it (removal_rules.deep_table_key; absent: none)
+        rep['pulsar_decisions']['table_clamp_min_deg'] = CFG.catalog_conform.DEEP_TABLE_CLAMP_MIN_DEG
 
     # the datadecisions record, and the nights excluded now that still have a frame or catalog row
     refdir = os.path.join(rd, 'refusals')
