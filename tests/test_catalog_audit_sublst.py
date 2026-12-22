@@ -741,6 +741,11 @@ def test_a_second_audit():
         assert got == [('a1', 'removed', 'kept'), ('a2', 'kept', 'removed')], got
         man = [x for x in rcsv(os.path.join(w.out('a2'), A.MANIFEST)) if x['kind'] == 'link' and not x['file']]
         assert {x['link_target'] for x in man} == {first, os.path.realpath(old[:-len(f'{D1}.a2')] + f'{D2}.a2')}, man
+        # a third audit that begins at the night both carried: its state of before is the one the second audit's replay left
+        code, text = w.audit('--audit-nights', f'{H2}_{D1}', name='a3', reason='a night carried twice')
+        assert code == 0 and text.count(': pass:') == 4, text
+        base = {S: jload(os.path.join(w.out('a3'), 'plan.json'))['base']['states'][S]['path'] for S in 'IV'}
+        assert all(p.startswith(w.out('a2') + '/replay/') for p in base.values()), base
 
 
 def test_an_interrupted_commit_rolls_forward():
@@ -797,6 +802,29 @@ def test_an_interrupted_commit_rolls_forward():
                           if '_records' not in x['file']))
             want = want or got
             assert got == want, name
+
+
+def test_the_commit_serves_the_compared_table_only():
+    """The grouping run in the served directory gives another table than the one compared: refused by name, before the record of
+    verdicts, the views and the night directories; the same command refuses again."""
+    with World('other_table') as w:
+        real = A._Audit.compare
+
+        def compare(self, st):                              # the compared grouping is another one than the commit's run gives
+            ok = real(self, st)
+            st['tables']['V'] = dict(st['tables']['V'], sha1='0' * 40)
+            return ok
+        st0 = w.state()
+        with Patch((A._Audit, 'compare', compare)):
+            code, text = w.audit(*NIGHT)
+        assert code == 2 and 'the served Stokes V table is not the one compared' in text, text
+        for again in (False, True):
+            if again:
+                code, text = w.audit(*NIGHT)
+                assert code == 2 and 'the served Stokes V table is not the one compared' in text, text
+            now = w.state()
+            assert not os.path.exists(os.path.join(w.g, A.CHANGES)) and not os.path.islink(w.dir(H1, D1)), again
+            assert {k: v for k, v in now.items() if k.startswith(w.nights)} == {k: v for k, v in st0.items() if k.startswith(w.nights)}
 
 
 def test_a_night_appended_after_an_interrupted_commit():
