@@ -293,6 +293,8 @@ def switch_to(args, run):
     vid = args.switch_to
     if args.tier != 'deep':
         raise Refusal(f'--switch-to is the deep tier\'s (--tier deep), not --tier {args.tier}\'s')
+    if not vid.strip():
+        raise Refusal('--switch-to names no version (an empty value) - nothing done')
     extra = _alone(args)
     if extra:
         raise Refusal(f'--switch-to {vid} runs alone: {", ".join(extra)} given with it - nothing done')
@@ -365,7 +367,7 @@ def run(args, run):
     # an INJECTED run is never served (core/injected.py; DESIGN 11.2 'search --inject: recorded, never served'): its pages
     # carry synthetic sources - no server, registry, hub, journal or restart, parity ports included
     injected.refuse('serve', 'an injected run is never served (served run, serve registry, hub, judgement journals, restarts)')
-    if getattr(args, 'switch_to', None):
+    if getattr(args, 'switch_to', None) is not None:       # an empty version too: refused there, never an ordinary serve
         return switch_to(args, run)
     if args.restart or args.stop:
         if args.restart and args.stop:

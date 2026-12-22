@@ -1279,8 +1279,7 @@ def test_publish():
         check('... with the entries they were served by, theirs and the main pages\'', [
             r[k] for _, r in sorted(rec.items()) for k in ('entry', 'successor_entry')]
             == [former[2], former[0], former[3], former[1]], rec)
-        steps = (f'versions.switch({U!r}, versions.Version({v1.root!r}, {v1.vid!r}, {v1.name!r}))',
-                 f'exopipe3 serve --tier deep --run {label} --stages restore-pages')
+        steps = tuple(f'exopipe3 serve --tier deep --run {label} {x}' for x in (f'--switch-to {v1.vid}', '--stages restore-pages'))
         check('the publish prints both steps of the way back', [l for l in said.split('\n') if 'the way back to version' in l
                                                                and all(x in l for x in steps)]
               and any(all(x in n for x in steps) for u in run.units for n in u.notes), said)
@@ -1288,12 +1287,8 @@ def test_publish():
         run, _, why = serve(['restore-pages'])
         check('restore-pages while U names the new version refuses, naming what is missing and the first step', why
               and f'the former entry of p8772 reads {U}/views/source_catalogs_V_multi, which the run does not hold' in why
-              and f'{U} is to name that version first (the Python call versions.switch' in why
+              and f'`exopipe3 serve --tier deep --run {label} --switch-to <version id>` first' in why
               and sorted(titles(d)) == ['p8766', 'p8768'], why)
-        call = steps[0]                                     # the printed call is one that works: U names v1 again
-        eval(call, {'versions': versions})
-        check('the first step as printed points U at the former version, and forward again', versions.served(U).vid == v1.vid
-              and versions.switch(U, v2)['current'].vid == v2.vid, versions.served(U))
         with pointed_at(U, v1):
             check('the dry form names what it would register', described() and 'the former entries of' in described()[0]
                   and all(f'p{i}' in described()[0] for i in (8766, 8768, 8772, 8773)), described())

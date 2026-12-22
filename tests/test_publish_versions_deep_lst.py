@@ -1401,6 +1401,8 @@ def test_switch_to():
                 ('a stage', ['--tier', 'deep', '--run', 'P3SX', '--switch-to', v1.vid, '--stages', 'start'], '--stages given'),
                 ('--no-hub', ['--tier', 'deep', '--run', 'P3SX', '--switch-to', v1.vid, '--no-hub'], '--no-hub given'),
                 ('a Stokes', ['--tier', 'deep', '--run', 'P3SX', '--switch-to', v1.vid, '--stokes', 'V'], '--stokes given'),
+                ('an empty value', ['--tier', 'deep', '--run', 'P3SX', '--switch-to', ''], 'names no version (an empty value)'),
+                ('a blank value', ['--tier', 'deep', '--run', 'P3SX', '--switch-to', ' '], 'names no version (an empty value)'),
                 ('another tier', ['--tier', 'sublst', '--switch-to', v1.vid], 'is the deep tier\'s')):
             with patch((planmod, 'make', make)):
                 why = refuses(runs_as, lambda run: step.run(cmd(*argv), run))

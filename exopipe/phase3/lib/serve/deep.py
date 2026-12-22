@@ -67,8 +67,8 @@ switch (unit deep_<run>_switch)  the snapshot's page index, the seal (every page
        deep_multi_view prune): a band that vanished is not served from the work directory's earlier view.
 start, hub, verify  as above, on U (the new version).
 These run together (views, test, start; carry with --carry-from) through U's coalescing slot (lib/serve/coalesce.py):
-one publish at a time, a request during one gets one follow-up. The switch prints THE WAY BACK (retired.rollback): the
-Python call versions.switch to the version served before (there is no command for it), then
+one publish at a time, a request during one gets one follow-up. The switch prints THE WAY BACK (retired.rollback): `serve
+--tier deep --run <label> --switch-to <the version served before>`, then
 restore-pages (unit deep_<run>_restore_pages; only when named, alone)  the former registry entries of the retired multiples
        pages and of their main pages, kept in retired_pages.json, registered again in one registration (restore_stage;
        all of them or none): refused while U names a version without the fork's products, and while a publish of U runs.
@@ -551,8 +551,8 @@ def _former_pages(plan):
         raise Refusal(f'restore-pages: {register.retired_file(d)} records no retired page of the deep tier - nothing to restore')
     if bad:
         raise Refusal(f'restore-pages: {"; ".join(bad)} - nothing registered. The former pages need the version they were '
-                      f'served from: {plan.U} is to name that version first (the Python call versions.switch, which the publish '
-                      f'that retired them printed)')
+                      f'served from: `exopipe3 serve --tier deep --run {plan.label} --switch-to <version id>` first (the publish '
+                      f'that retired them printed the id)')
     p2.pages = [pg for pg in p2.all_pages if f'p{pg.port}' in entries]
     return p2, entries
 
