@@ -1020,6 +1020,7 @@ def test_the_prefilter_records_its_elevation_function():
             assert pd.get('elevation') == (None if fn == 'formula' else fn), (fn, pd)
             rec = json.loads(files[RR.REPRODUCTION_RECORD].decode())['pulsar_decisions']
             assert rec.get('elevation') == pd.get('elevation'), rec
+            assert rec.get('table_clamp_min_deg') == (None if fn == 'formula' else cc.DEEP_TABLE_CLAMP_MIN_DEG), (fn, rec)
             ov = write_overlay(fx, os.path.join(S['W'], 'b02_ver_' + fn), files)
             res = all_content(ov, fx)
             assert all(ok for _c, ok, _d in res), (fn, res)
