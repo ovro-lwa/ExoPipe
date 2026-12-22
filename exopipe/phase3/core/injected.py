@@ -259,7 +259,7 @@ DEST_FLAGS = {
     'frames': ('snap_stage_root',),                                # snapshot staging: copies + funpack
     'flow': ('snap_stage_root',),                                  # snapshot flow: <staging>/<sb>/*_flowed.fits
     'forced': ('deep_panels_run', 'snap_review_root', 'snap_masters_root'),   # page run, review root, master link tree
-    'masters': ('deep_installed_root',),                           # build-stats: its record beside the installed cell tree
+    'masters': ('deep_installed_root',),                           # build-stats, provisional-identity: the record in the cell tree
     'pages': ('sublst_place_target',),                             # place: os.makedirs + rsync -a --delete
     'jupiter': ('qdir',),                                          # quarantine: a name inside the site cell (an absolute
 }                                                                  # path is checked; a relative one stays inside the cell)

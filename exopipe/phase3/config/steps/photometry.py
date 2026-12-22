@@ -272,14 +272,16 @@ class photometry_frames(_Section):
     run_deep_forced_20260928.sh:14-31: node-local copies of the inputs the measuring host cannot read)."""
     SRC_RUN = None                  # the SEARCHED deep run directory: required, no default (DEEP_FORCED_SRC_RUN,
                                     # deep_forced_frames.py:20; D7 fix exopipe_ops a8b8a9c); --src-run DIR or --run LABEL
-    SRC_RUN_DIR = 'Run_{label}'     # --run LABEL -> <paths.TRANSIENTS_ROOT>/Run_<LABEL> (the path deep_forced_frames.py:20 names)
+    SRC_RUN_DIR = 'Run_{label}'     # --run LABEL -> <paths.TRANSIENTS_ROOT>/Run_<LABEL> (the path deep_forced_frames.py:20 names);
+                                    # also inside a published attempt. Never overridden under an allowance key
+                                    # (cli.KEYED_LOCATION_KEYS)
     PARENT_DIR = None               # the Robust -0.75 parent catalogue directory the deep table pass used: required, no default
                                     # (gate_inputs.py:19 P3_PARENT_DIR falls back to the stale Run_P3S4/parent_catalogs); --parent-dir
     ROOTS_CSV = '/lustre/gh/main/exopipe_ops/s2search_state/roots.csv'   # pinned input, 456 cells; MIRROR deep_forced_frames.py:21
     FRAME_SUBDIR = {'I': 'iresid', 'V': 'vresid'}                        # MIRROR deep_forced_frames.py:38
     FRAME_NAME_RE = r'^(\d{4}-\d\d-\d\d)_([IV])_redo_resid_(\w+)\.fits$'  # MIRROR deep_forced_frames.py:22 (pbcorr siblings are not frames)
     PB_NAME = {'I': 'PB_deep_R075_{band}.fits', 'V': 'PB_deep_{band}.fits'}   # one PB map per weighting (R-FLUX-SCALE-REMEASURE-
-                                                                             # REBAKE-AND-PB-STEP2-RUNNING); MIRROR :29, :49
+                                                                             # REBAKE-AND-PB-STEP2-RUNNING); MIRROR :29, :49, phot :202
     WEIGHTS_NAME = 'weights.csv'                                         # MIRROR deep_forced_frames.py:29
     PARENT_NAME = 'master_R075_{lst}_{band}.gaul.csv'                    # MIRROR deep_forced_frames.py:32; gate_inputs.py:44
     MASTER_NAME = 'I_deep_Taper_R075_{band}.fits'                        # the master the parent's .gen.json must name; gate_inputs.py:45
@@ -293,7 +295,7 @@ class photometry_frames(_Section):
     RSYNC = ('rsync', '-aL')                     # run_deep_forced_20260928.sh:27 (rsync -aL --files-from=<list> SRC DST)
     REFUSED_RE = r'^\s*REFUSED (\S+): (.*)$'     # the engine's per-cell refusal lines on stderr (deep_forced_frames.py:59-60)
     # content test sampling (photometry_frame_list): frames whose existence FL2 checks, cells whose master digest FL4
-    # recomputes, V rows whose THERMNOI FL5 re-reads (orchestration only)
+    # recomputes, V rows whose THERMNOI FL5 re-reads (never overridden under an allowance key: cli.KEYED_GATE_KEYS)
     FL2_EXISTENCE_ROWS = 500
     FL4_DIGEST_CELLS = 4
     FL5_THERMNOI_ROWS = 50
@@ -326,18 +328,18 @@ class photometry_measure(_Section):
     SHARDS = {'deep': 32}                          # shards of the deep measurement (run_deep_forced_20260928.sh:33; no ruling - the
                                                    # launcher's choice); another value changes the blank-sky rows (the generator is
                                                    # seeded per shard, below), never a target or control row; --shards overrides
-    RNG_SEED_BASE = {'deep': 20260928}             # blank-sky generator seed = base + shard; MIRROR deep :212
-    N_BLANK = {'deep': 200}                        # blank-sky positions per admitted frame (4 x drawn, first 200 kept); MIRROR :58, :312-316
-    BLANK_EDGE_PX = {'deep': 30}                   # px; MIRROR deep :312
-    BLANK_SNR_COUNTS = {'deep': (3, 4, 5, 6, 7)}   # |S/N| levels counted in blank_NNN.csv; MIRROR deep :319
+    RNG_SEED_BASE = {'deep': 20260928}             # blank-sky generator seed = base + shard; MIRROR deep :220
+    N_BLANK = {'deep': 200}                        # blank-sky positions per admitted frame (4 x drawn, first 200 kept); MIRROR :58, :322-326
+    BLANK_EDGE_PX = {'deep': 30}                   # px; MIRROR deep :322
+    BLANK_SNR_COUNTS = {'deep': (3, 4, 5, 6, 7)}   # |S/N| levels counted in blank_NNN.csv; MIRROR deep :329
     FIT_SNR = {'deep': 5.0}                        # Gaussian fit (size/axis) only at |S/N| >= 5 (B-01); MIRROR deep :119
     FIT_FAILED_FLAG_SNR = {'deep': 7.0}            # 'fit-failed' written in gate_size at >= 7 sigma; MIRROR deep :124
     SIZE_GATE = {'deep': ((7.0, 8.0, 1.7), (8.0, float('inf'), 1.5))}   # (S/N from, to, limit in beams): flag, never a removal;
                                                    # R-FORCED-PHOTOMETRY-GATE-CALLS-20260926, R-FORCED-SIZEGATE-KEEP-MEASURE-AND-PANEL-
                                                    # JUDGEMENTS; MIRROR deep :127-129
-    INJECT_SIGMA = {'deep': (5.0, 10.0)}           # x local rms, beam-shaped source added at the target in a local copy; MIRROR :276
-    INJECT_HALF_PX = {'deep': 30}                  # px, half-size of the injection cutout (61 x 61); MIRROR deep :277-279
-    PB_FLOOR = {'deep': 0.1}                       # flux_pbcorr written only where PB > 0.1; MIRROR deep :290
+    INJECT_SIGMA = {'deep': (5.0, 10.0)}           # x local rms, beam-shaped source added at the target in a local copy; MIRROR :284
+    INJECT_HALF_PX = {'deep': 30}                  # px, half-size of the injection cutout (61 x 61); MIRROR deep :285-287
+    PB_FLOOR = {'deep': 0.1}                       # flux_pbcorr written only where PB > 0.1; MIRROR deep :300
     ATEAM_SOURCES = {'deep': ('23h23m24s +58d48m54s', '19h59m28s +40d44m02s', '05h34m31s +22d00m52s',
                               '12h30m49s +12d23m28s', '09h18m05.7s -12d05m44s', '16h51m08.15s +04d59m33.3s')}
                                                    # Cas A, Cyg A, Tau A, Vir A, Hyd A, Her A; MIRROR deep :91-92 (B-42 unanswered)
@@ -346,7 +348,7 @@ class photometry_measure(_Section):
     JUPITER_RADIUS_DEG = {'deep': {'Red': 5.0, 'Full': 5.0, 'Green': 0.5, 'Blue': 0.5}}   # deg by band class
                                                    # (R-JUPITER-TRACK-VETO-IMPLEMENTED-IN-THE-CONFORMANCE-STAGE-BOTH-TIERS); MIRROR :62, eval :43
     JUPITER_TRACK = {'deep': {'step_h': 0.25, 'min_el_deg': 20.0, 'lst_centre_offset_h': 0.5}}   # per co-added night (in_master
-                                                   # 1): Jupiter at the cell's mid-LST on a 15-min grid above 20 deg; MIRROR :236-243
+                                                   # 1): Jupiter at the cell's mid-LST on a 15-min grid above 20 deg; MIRROR :244-251
     STRUCT_RADIUS_BEAMS = {'deep': {'I': ((3.0, 3.5), (1.0, 3.0)),
                                     'V': ((30.0, 6.0), (10.0, 5.0), (3.0, 4.0), (1.0, 2.5))}}   # (Master peak Jy, radius in frame
                                                    # beams), brightest first; screen radius = max(table zone, this)
@@ -359,12 +361,12 @@ class photometry_measure(_Section):
     DAY_SAMPLES = {'deep': 5}                      # Sun tested at 5 instants DATE-OBS..DATE-END (R-DAYTIME-GATE-DEEP-CONFORM); MIRROR :185
     TWILIGHT_SUN_DEG = {'deep': {'rising': -12.0, 'setting': -18.0}}   # deg; twilight refusal only in a QUARANTINE band
                                                    # (R-NIGHT-RULE-HORIZON-PLUS-SOLAR-AUDIT); MIRROR deep :187, :192
-    NOISE_GATE_X = {'deep': 3.0}                   # frame refused when its I qa3_rms_mjy / V THERMNOI > 3 x the cell median; MIRROR :232, :234
-    NOISE_GATE_MIN_NIGHTS = {'deep': 5}            # the noise gate applies only with >= 5 values; MIRROR deep :232, :234
+    NOISE_GATE_X = {'deep': 3.0}                   # frame refused when its I qa3_rms_mjy / V THERMNOI > 3 x the cell median; MIRROR :240, :242
+    NOISE_GATE_MIN_NIGHTS = {'deep': 5}            # the noise gate applies only with >= 5 values; MIRROR deep :240, :242
     SITE = {'deep': (37.2398, -118.2817, 1222.0)}  # lat deg, lon deg, height m of the deep engine (B-42 unanswered); MIRROR :55-56
     ADMISSION_REASONS = {'deep': (r'^excluded epoch \(data_decisions\)$', r'^daytime: Sun ',
                                   r'^twilight in a solar-audit QUARANTINE band ', r'^3x per-Stokes noise gate$')}
-                                                   # the refusal texts of frames_NNN.csv; MIRROR deep :252-253, :191, :193
+                                                   # the refusal texts of frames_NNN.csv; MIRROR deep :260-261, :191, :193
     # ---- snapshot only
     BLOCK_MIN_FRAMES = {'snapshot': 3}             # admitted frames per wall-clock minute for a 1-minute block (IMPLEMENTED-SNAPSHOT-
                                                    # FORCED-PHOTOMETRY-STAGES-1-2-HWJ-10PC); MIRROR snapshot_forced_phot.py:187
@@ -383,8 +385,10 @@ class photometry_measure(_Section):
                                                    # /fast/gh/main/phase3/snapshot_forced_work, snapshot_forced_fleet.sh:15)
     MANIFEST_NAME = 'forced_manifest.csv'          # merged manifest of a cell (snapshot_forced_fleet.sh:22 SF_MANIFEST default)
     MANIFEST_HEADER = 'file,status,ring_beams,n_ctl'   # snapshot_forced_fleet.sh:38 (header LF, body rows as the engine wrote them)
-    # ---- content-test sampling (orchestration only; the tests recompute these rows / frames with code of their own)
-    T4_FRAMES = 3                                  # photometry_table T4: frames per shard file re-measured
+    # ---- content-test sampling (the tests recompute these rows / frames with code of their own; never overridden under an
+    #      allowance key: cli.KEYED_GATE_KEYS)
+    T4_FRAMES = 3                                  # photometry_table T4: frames per shard file re-measured (split evenly over the
+                                                   # Stokes present and rounded up: 2 + 2 of Stokes I and V; at least 1 of each)
     T4_ROWS_PER_FRAME = 7                          # photometry_table T4: target rows per frame re-measured
     N4_TARGETS = 2                                 # photometry_snapshot_npz N4: targets per npz re-measured from the cutout
     N4_FRAMES = 5                                  # photometry_snapshot_npz N4: frames per target

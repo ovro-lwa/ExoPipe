@@ -358,6 +358,13 @@ class search_run(_Section):
                                                             # + UNIT_PEAK_GIB x the cells running, one start per look (every 30 s)
     UNIT_PEAK_GIB = 18                                      # GiB a running cell may still take (a cell started a moment ago has taken
                                                             # nothing yet): the largest unit measured, rounded up
+    PRUNE_SUPERSEDED = True                                 # after a per-hour append is published, registered and recorded as done, every
+                                                            # attempt of the cell and Stokes older than the rollback loses its image files:
+                                                            # transients/Run_<label>/candidates and sigstack, Run_<label>/{iresid|vresid};
+                                                            # its records, tables and logs stay, with PRUNED.json
+                                                            # (lib/search/attempt_files.prune). False: every attempt stays whole
+    PRUNE_HOLD_FILE = 'p3s5_state/prune_hold_attempts.txt'  # under paths.OPS_ROOT: attempts kept whole, one name per line (# = comment).
+                                                            # Without a readable file nothing is removed (recorded and printed)
     # Production trees NOT in paths.PRODUCTION_ROOTS (blocker K3 / crosscheck P8): while paths.PRODUCTION_WRITES is False the deep path
     # refuses an --out or --work under any of them (gate G3); cli._guard_out covers only paths.PRODUCTION_ROOTS.
     PRODUCTION_TREES = ('/lustre/gh/main/phase3_collect', '/lustre/gh/main/exopipe_ops/p3s5_state',

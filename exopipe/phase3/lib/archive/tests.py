@@ -199,6 +199,14 @@ class _Roots:
         self.archive_root, self.gen_run = root, run
 
 
+def _images_gone(att):
+    """'' while the attempt of a stored record holds its frames, else why the record cannot be derived again: they were
+    removed after later attempts superseded it (lib/search/attempts.pruned)."""
+    from exopipe.phase3.lib.search import attempts as AT
+    why = AT.pruned_words(att)
+    return why and f'the record cannot be derived again: {why}'
+
+
 @content_test('archive_sync_record')
 def archive_equals_attempt(path, **ctx):
     from exopipe.phase3.lib.archive import sync as SY
@@ -209,6 +217,9 @@ def archive_equals_attempt(path, **ctx):
             return False, None, f'record lacks {k!r}'
     if not os.path.isdir(rec['attempt']):
         return False, None, f"attempt directory {rec['attempt']} is gone"
+    why = _images_gone(rec['attempt'])
+    if why:
+        return False, None, why
     S = SY.legacy_module()
     acts = [list(x) for x in SY.plan(S, _Roots(rec['archive_root'], rec['run']), rec['attempt'], rec['cell'], rec['stokes'])]
     if rec['kind'] == 'closing':
@@ -313,6 +324,9 @@ def no_refused_night_frame_left(path, **ctx):
         return True, None, f"n/a (kind {rec.get('kind')})"
     if not os.path.isdir(rec['attempt']):
         return False, None, f"attempt directory {rec['attempt']} is gone"
+    why = _images_gone(rec['attempt'])
+    if why:
+        return False, None, why
     S = SY.legacy_module()
     rows, excl = SY.refused_rows(S, _Roots(rec['archive_root'], rec['run']), rec['attempt'], rec['cell'], rec['stokes'],
                                  checksum=False)

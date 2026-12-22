@@ -214,7 +214,7 @@ def test_stand_keeps_the_done_record_and_run_applies_it():
         'before the unit is opened'
     blk = loop[i_done:loop.index('            continue\n', i_done)]
     assert 'stand(run, it, _done, ctx)' in blk and '_cell_end(it)' in blk and 'run.unit(' not in blk, blk
-    assert loop.count('_cell_end(it)') == 3, 'hygiene at the end of a cell on the standing, resume and normal paths'
+    assert loop.count('_cell_end(it)') == 4, 'hygiene at the end of a cell on the standing, pruned (--resume), resume and normal paths'
 
 
 TESTS = [test_redo_refusal_admits_only_the_hours_own_search_refusals, test_perhour_redo_needs_the_key_and_a_selection,

@@ -296,6 +296,14 @@ def test_check():
                             return d, x, y, f
             raise AssertionError('no pixel at risk')
 
+        def words(direction, rule, px):          # the words of the last run's finding of the detection at ``px``
+            return [r['words'] for r in go.rows if (r['direction'], r['rule'], r['pix_x'], r['pix_y'])
+                    == (direction, rule, str(px[0]), str(px[1]))]
+
+        def names(w, f):                         # one finding, whose words name the clamp and the remedy
+            return len(w) == 1 and w[0].endswith('search --tier deep --rebase-adopted)') and 'deep_table_key' in w[0] \
+                and f'formula elevation {f:.2f} deg, below the lowest band, judged by the band at 25 deg' in w[0]
+
         def go(run, pos, **cfg):
             said, box, err = [], {}, io.StringIO()
             K.stage_record(run)
@@ -310,11 +318,13 @@ def test_check():
                 try:
                     with contextlib.redirect_stderr(err), contextlib.redirect_stdout(err):
                         CC.check(run.U, run.man, K.LABEL, merged=run.merged, out=lambda *a, **k: said.append(' '.join(map(str, a))))
+                    go.rows = CC._rows(os.path.join(run.U, CC.JUDGE_AGAIN_REPORT))
                     return True, set(), said, box['t'].seen
                 except SystemExit as e:
                     rep = os.path.join(run.U, CC.CHECK_REPORT)
-                    f = {(r['direction'], r['rule']) for r in CC._rows(rep)} if os.path.exists(rep) else set()
-                    return False, f, said + [f'{err.getvalue()} {e}'], box['t'].seen
+                    rows = CC._rows(rep) if os.path.exists(rep) else []
+                    go.rows = rows
+                    return False, {(r['direction'], r['rule']) for r in rows}, said + [f'{err.getvalue()} {e}'], box['t'].seen
 
         run = K.fresh('veto')
         d, x, y, f = at_risk(run)
@@ -335,6 +345,47 @@ def test_check():
         ok, found, said, seen = go(run, {run.sky(x, y)})
         check('check: the same detection kept by the search (as the all-elevation table judged it) is found: the table removes it',
               not ok and found == {('a', 'table')}, (ok, found, said[-1:]))
+        first = words('a', 'table', (x, y))
+        ax, ay = run.pixels(d, 26, 34, 1, avoid=run.used())[0]       # a detection of the same night in the band itself
+        other = run.att['V'].led(d, ax, ay, final=1)
+        run.write()
+        go(run, {run.sky(x, y), run.sky(ax, ay)})
+        plain = words('a', 'table', (ax, ay))
+        check('check: that finding names the clamp (the formula elevation, the band used) and the remedy (--rebase-adopted); the '
+              'finding of a detection at a formula elevation inside the band does not', names(first, f)
+              and names(words('a', 'table', (x, y)), f) and len(plain) == 1 and 'rebase' not in plain[0], (first, plain))
+        row.update(veto_reason='table', final=0)        # both removed as the search's table; today's table keeps both
+        other.update(veto_reason='table', final=0)
+        run.write()
+        ok, found, said, seen = go(run, set())
+        back, plain = words('b', 'table', (x, y)), words('b', 'table', (ax, ay))
+        check('check: a table removal today\'s table does not make names them too, for the clamped row alone', not ok
+              and found == {('b', 'table')} and names(back, f) and len(plain) == 1 and 'rebase' not in plain[0], (back, plain))
+        row.update(veto_reason='row-line')              # another rule's findings of the clamped row: no table band in them
+        run.att['V'].ledger.remove(other)
+        run.write()
+        go(run, set())
+        back = words('b', 'row-line', (x, y))
+        row.update(veto_reason='', final=1)
+        line = [(a, y) for a in range(4, K.N0 - 4, 3) if abs(a - x) > 2 and (a, y) not in run.used()
+                and np.isfinite(run.sky(a, y)[0])][:CFG.search_detect.ROWLINE_MIN]
+        for a, b in line:
+            run.att['V'].led(d, a, b, veto='row-line')
+        run.write()
+        go(run, set())
+        on = words('a', 'row-line', (x, y))
+        check('check: a row-line finding of the clamped row, in either direction, has no word of the clamp',
+              len(back) == 1 and len(on) == 1 and 'rebase' not in back[0] + on[0], (back, on))
+        run = K.fresh('adopted_night')
+        d, x, y, f = at_risk(run)
+        run.att['V'].led(d, x, y, final=1)
+        run.write()
+        K.appended_adopted(run, 'V', K.NIGHTS)
+        ok, found, said, seen = go(run, {run.sky(x, y)})
+        jd = [r for r in go.rows if r['rule'] == 'table']
+        check('check: on an adopted night the check removes the row itself, so its record names no remedy', ok and len(jd) == 1
+              and jd[0]['date'] == d and 'synthetic cut' in jd[0]['words'] and not any(
+                  'rebase' in jd[0][k] or 'clamp' in jd[0][k] for k in ('words', 'removal_reason')), (ok, found, jd, said[-1:]))
         run = K.fresh('none')
         run.write()
         ok, found, said, seen = go(run, set())

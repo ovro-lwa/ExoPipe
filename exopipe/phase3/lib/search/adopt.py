@@ -37,8 +37,9 @@ THE REPRODUCTION GATE (design (a), "What the reproduction gate compares"; any mi
   2 admission   admitted exactly when v_deep_images.csv has the night's row, each with a frame, and the search did not refuse
                 the night from its Stokes' search (skipped_nights: such a row counts no candidate); the archived residual set is
                 the beam gate's survivors (gate_population.backfill_attempt, 'membership');
-  3 beam        backfill_attempt accepts: every night with an I product placed, the inputs unchanged since the search (mtime
-                and ctime), the residuals the survivors, the beam refusals reproduced (nights, ratios to 2 decimals, factor);
+  3 beam        backfill_attempt accepts: every night with an I product placed (one admitted after the search and never
+                searched: set aside, listed), the inputs unchanged since the search (mtime and ctime), the residuals the
+                survivors, the beam refusals reproduced (nights, ratios to 2 decimals, factor);
                 its refusal kinds are kept (KINDS: 'ambiguous-population' - the way on is a one-cell re-search);
   4 V rule      (Stokes V) the V median rebuilt from the V frames' IMGRMS (positive finite, the masters' admitted nights
                 left out; the engine's upper middle _vf[len // 2], none below SANITY_MIN_NIGHTS) reproduces every row of
@@ -341,13 +342,15 @@ def reconstruct(att, cell, stokes, cell_dir, admitted, excluded, beam_area, adop
                 sanity_x, sanity_min, elev_epoch, G=None, PCT=None, elev_function='formula'):
     """The adoption overlay of the archived attempt ``att`` of (cell, Stokes): ({path relative to the overlay: bytes}, report)
     - every file of design (b), adoption.json last - or Refused(kind, why, report) on any miss of the reproduction gate (the
-    module docstring). ``cell_dir`` = the cell's products (roots.csv); ``admitted`` = the masters' admitted nights of the cell;
+    module docstring). ``cell_dir`` = the cell's products (roots.csv); ``admitted`` = the masters' admitted nights of the cell
+    (admitted.nights: {night: its admissions.csv row});
     ``excluded(date)`` = data_decisions now; ``beam_area(date)`` = wideband_admission.beam_area of the cell; ``adopt_root`` =
     search_run.ADOPT_ROOT (adoption.json records the overlay there); factor / min_nights = the beam gate's, sanity_x /
     sanity_min = the V noise rule's; ``elev_epoch`` = catalog_conform.DEEP_ELEV_EPOCH (the pulsar decisions' elevation),
     ``elev_function`` = catalog_conform.DEEP_ELEV_FUNCTION (the prefilter's floor function, recorded as
     reproduction.json pulsar_decisions.elevation - an overlay without it was prefiltered with the formula).
     The archived attempt is only read."""
+    from exopipe.phase3.config import CFG
     from exopipe.phase3.lib.search import deep_step as D, gate_population as GP, removal_rules as RR
     from exopipe.phase3.lib.search import tests as ST
     att = os.path.abspath(att)
@@ -444,7 +447,7 @@ def reconstruct(att, cell, stokes, cell_dir, admitted, excluded, beam_area, adop
                             excluded_now=sorted(d for d in pop_s if excluded(d)))
 
     # (3) the beam gate: backfill_attempt (membership and change-time pinning included)
-    r, brep = GP.backfill_attempt(att, cell, stokes, cell_dir, factor, min_nights, beam_area, madm, excluded)
+    r, brep = GP.backfill_attempt(att, cell, stokes, cell_dir, factor, min_nights, beam_area, admitted, excluded)
     rep['backfill'] = {k: v for k, v in brep.items() if k not in ('areas',)}
     if r is None:
         no(brep.get('kind') or 'population-mismatch', brep.get('refused', 'the backfill refused'))
@@ -536,6 +539,8 @@ def reconstruct(att, cell, stokes, cell_dir, admitted, excluded, beam_area, adop
                                    prefiltered=tpre, jupiter_track_points=len(jtrack))
     if elev_function != 'formula':      # the version key: absent = the formula (every overlay written before 2026-12-19)
         rep['pulsar_decisions']['elevation'] = elev_function
+        # the lowest formula elevation the 25-35 deg table judged for a row below it (removal_rules.deep_table_key; absent: none)
+        rep['pulsar_decisions']['table_clamp_min_deg'] = CFG.catalog_conform.DEEP_TABLE_CLAMP_MIN_DEG
 
     # the datadecisions record, and the nights excluded now that still have a frame or catalog row
     refdir = os.path.join(rd, 'refusals')
