@@ -440,13 +440,26 @@ MODS = {'coadd': _PK + 'lib.masters.coadd', 'admit_stages': _PK + 'lib.masters.a
 LOOP_OBJECTS = {'co': ('coadd', ''), 'u': ('record', 'UnitRecord.')}
 PATH_EXCEPTS = {
     'admit_stages.off_grid': [('Exception', "return 'unreadable'", 'b1af371c86', 'error')],
-    'coadd._epoch_beam_source_values': [('Exception', "return {}, [f'unreadable source header ({e.__class__.__name__}: {e})']", 'f58c813344', 'problem'),
-                                        ('(TypeError, ValueError)', "problems.append(f'{k} non-numeric in source header ({src[k]!r})')", '82bf21af48', 'problem')],
+    'coadd._epoch_beam_source_values': [('Exception', "return {}, [f'unreadable source header ({e.__class__.__name__}: {e})']", 'f58c813344', 'problem')],
+    # split from _epoch_beam_source_values (PR #222). Two callers refuse on every problem (epoch_beam_header,
+    # validate_epoch_residual_header); _own_source_freq on RESTFRQ's only - the night's beam was read from the same source
+    # before it, when subtract_night wrote the product
+    'coadd._epoch_beam_values': [('(TypeError, ValueError)', "problems.append(f'{k} non-numeric in source header ({src[k]!r})')", '82bf21af48', 'problem')],
     'coadd._grid_refused_dates': [('Exception', 'shapes[date] = None', '11b595869f', 'unwatched')],
     'coadd._night_flux_dc': [('Exception', "_caught('flux scale on the flow-aligned image', e)", '3574a96ab1', 'caught')],
     'coadd._off_grid': [('Exception', 'from exopipe.phase3.core import fallback', '348cc73630', 'fallback')],
     'coadd._r1_fmt_keys': [('(TypeError, ValueError)', "parts.append(f'{k}={v!r}')", 'd171d6fcdb', 'cosmetic')],
     'coadd._r1_same': [('(TypeError, ValueError)', 'return False', '02ef154300', 'parse')],
+    # the frequency of the night's own image (PRs #222, #225): each raises EpochHeaderRefusal. From the stamp
+    # (_own_source_freq) the stage refuses the night by name (admit.epoch_header); from subtract_night (epoch_beam_header) it
+    # leaves the stage as the unit's error. No row either way
+    'coadd._own_source_freq': [('Exception', 'raise EpochHeaderRefusal(f"{what}: its own Phase-2 source {sp} is unreadable ({e.__class__.__name__}: {e}); "', 'ede7ff2199', 'raise'),
+                               ('FrequencyRefused', 'raise EpochHeaderRefusal(f"{what}: its own Phase-2 source {sp} has no usable frequency axis ({e}); REFUSING "', 'a1fbb179ac', 'raise')],
+    'coadd.epoch_beam_header': [('Exception', 'raise EpochHeaderRefusal(', 'c38bba6c86', 'raise')],
+    'image_frequency.image_frequency_hz': [('(TypeError, ValueError)', "raise FrequencyRefused(f'header {key} = {header[key]!r} is not a number: refused') from None", '4adb9bc39c', 'raise')],
+    # None for a card that is missing or no number: own_frequency and refuse_out_of_band (its callers here) raise on None
+    'products._hz': [('(KeyError, TypeError, ValueError)', 'return None', '1485cc7de5', 'problem')],
+    'products.own_frequency': [('FrequencyRefused', 'raise OwnFrequencyRefused(f"{name}: no usable frequency axis ({e}) - REFUSING (no cfg band center)") from None', 'b4a6faa966', 'raise')],
     'coadd.beam_area': [('Exception', "_caught(f'beam area of {os.path.basename(str(img))}', _ce)", 'e01726d1ed', 'caught')],
     'coadd.build_striation_model': [('Exception', 'from exopipe.phase3.core import fallback', 'ce0a2a7ac2', 'fallback')],
     'coadd.epoch_time_header': [('Exception', 'src = None', '21ebc4f6fe', 'fallback'),

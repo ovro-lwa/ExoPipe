@@ -241,10 +241,10 @@ class catalog_conform(_Section):
     # `serve --tier deep`): a catalog row the served deep run serves (its cand_id, in master_catalog.csv or
     # selected_all.csv) or a source it serves ('<catalog>/<band>:<source_id>', e.g. 'I_fsb/18MHz:J2215+5136'; the
     # catalogs: served_removals.SOURCE_DIRS) that a new version no longer serves refuses the switch, unless it is listed
-    # here as (deep run label, cand_id or source key, the ID of Gregg's ruling). Only the entries of the run being
-    # switched are checked ('P3S5' = 'Run_P3S5'); another run's entries are ignored there. An entry approves the one row
-    # or source it names (a source key also its entries in the served queues); an entry that names nothing the served
-    # version serves refuses (a stale or mistyped approval). New: production served what the pass wrote.
+    # here as (deep run label, cand_id or source key, the ID of Gregg's ruling[, its cause: APPROVALS_REASON_CHECKED]). Only
+    # the entries of the run being switched are checked ('P3S5' = 'Run_P3S5'); another run's are ignored there. An entry
+    # approves the one row or source it names (a source key also its entries in the served queues); an entry that names
+    # nothing the served version serves refuses (a stale or mistyped approval). New: production served what the pass wrote.
     APPROVED_SERVED_REMOVALS = (
         # Run_P3S5. Gregg 2026-12-11, "B approved." - the ledger row: judging the served sources again under v2 rules
         # removes 7 served sources, and this approval is his go for those 7 removals (OPTB_CATALOG_PLAN item 4 T4: the
@@ -258,21 +258,36 @@ class catalog_conform(_Section):
         ('P3S5', 'VD_08h_2025-01-07_18MHz_0026', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
         ('P3S5', 'ID_18h_2025-04-22_23MHz_0102', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
         ('P3S5', 'ID_18h_2025-05-01_23MHz_0119', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'))
-    # More entries of the same form, kept in committed CSV files (columns run,key,ruling; the path relative to
+    # More entries of the same form, kept in committed CSV files (columns run,key,ruling[,cause]; the path relative to
     # exopipe/phase3/config), each pinned by its sha256: a file that differs refuses every switch (served_removals.entries).
     # approvals/elevation_exact_20261219.csv - Run_P3S5, R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED
     # (Gregg 2026-12-19: "I approved all your recommendations re the sources removed and added."): the 255 served deep V
     # catalog rows (master_catalog.csv / selected_all.csv) below the 25 deg floor at the exact elevation of their frame's
     # mid-time, and the 8 served V sources every served member of which is among them (4 of the 8 are also among the 180
-    # sources of the noise-statistic decision that stay unapproved; the coordinator's decision 2026-12-19: they are
-    # elevation removals). Generated read-only from Run_P3S5 as served on 2026-12-19. The 180 get no entry.
+    # sources the judge-again stopped serving on 2026-12-18; the coordinator's decision 2026-12-19: they are elevation
+    # removals). Generated read-only from Run_P3S5 as served on 2026-12-19.
+    # approvals/deep_table_removals_20261222.csv - Run_P3S5, R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-
+    # PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS, answer 8 (Gregg 2026-12-22: "just remove them"): the other 176
+    # of the 180 (153 Stokes I, 23 Stokes V), each shown to him as removed by the bright-source tables (cause 'table'); their
+    # served rows; and the forced-set and multiples sources every member of which is one of those rows, or one the tables
+    # had removed from the served catalog before. A served row that is lost while its source stays served, a source that was
+    # not shown, and the forced-set and multiples sources of 27MHz:J1049+6547, 27MHz:J1107+3617, 41MHz:J0200+8119 and
+    # 46MHz:J0807+7846 (each shows forced detections of other nights, FI5_*, that he was not shown) get no entry: the
+    # switch refuses on them until they are ruled on.
+    # AFTER THE SWITCH these entries are REMOVED by a commit, and APPROVED_SERVED_REMOVALS' with them: they then name
+    # nothing the served version serves, and the gate refuses the next publish on stale approvals (all 755 of Run_P3S5).
     APPROVED_SERVED_REMOVALS_FILES = (
-        ('approvals/elevation_exact_20261219.csv', '24291d468cb391cd74e99051b1b198310218f88a27d257d377c99572402037cf'),)
+        ('approvals/elevation_exact_20261219.csv', '24291d468cb391cd74e99051b1b198310218f88a27d257d377c99572402037cf'),
+        ('approvals/deep_table_removals_20261222.csv', '9a9927f12c6546081d07582feb610b6874366f871bd4312677073349920cb4d3'))
     # a ruling whose entries approve only the removals ONE rule makes: {ruling ID: the rule}. An entry under it passes the
     # gate only when the new version's record gives that rule as the removal's reason (served_removals.reason_failures:
     # the deep judge-again's first rule, conform_check.JUDGE_AGAIN_ORDER) - for a source key, the reason of every served
-    # member it lost, none kept - so a removal by another rule (a table removal) never passes under it.
-    APPROVALS_REASON_CHECKED = {'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED': 'elevation'}
+    # member it lost, none kept - so a removal by another rule (a table removal) never passes under it. 'per entry': each
+    # entry of the ruling records the one rule Gregg was shown for it (the column cause) and is checked against that.
+    APPROVALS_REASON_CHECKED = {
+        'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED': 'elevation',
+        'R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS':
+            'per entry'}
     RULED = {'MODE': 'R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32',
              'DEEP_ELEV_FLOOR_DEG': 'R-DEEP-SERVE-ELEVGATE-FLOOR25-INSEARCH-ELEV',
              'JUPITER_TRACK_RADIUS_DEG': 'R-JUPITER-TRACK-VETO-IMPLEMENTED-IN-THE-CONFORMANCE-STAGE-BOTH-TIERS',
