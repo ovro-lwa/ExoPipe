@@ -41,7 +41,9 @@ class driver(_Section):
     # beyond the window wait in hours/ (MaxJobCount is 10,000 jobs; a chain is about 23 jobs).
     WINDOW_HOURS = {'night': 24, 'backlog': 4}
     # Resubmissions of one stage of an hour that ended without done, no-input or refused (error, killed, timeout, node
-    # failure, out of memory), counted per stage; after them the hour ends 'failed' and its closing steps run.
+    # failure, out of memory), counted per stage; after them the hour ends 'failed' and its closing steps run. The closing
+    # job counts its own lost jobs, all together: after RETRY of them (at least one) the peel measurements are given up and
+    # the next closing job sends the email at once; the email then has RETRY resubmissions (driver.closing_job_limits).
     RETRY = 2
     # Space booking (design 5.3, requirement 9): before an hour's chain is submitted, SCRATCH_BOOK_BYTES are booked on the
     # chosen node's scratch disk (site SCRATCH_ROOT[host]), and refused unless the disk's real free space minus every other
@@ -64,8 +66,9 @@ class driver(_Section):
     STEP_RESOURCES_MEASURED = None
     # The closing job: the peel measurements, then the hour's email. The measurements are the larger part. Measured 2026-12-22 on
     # lwacalim07 (2 cores, load average about 100) for the hour with the most peel data on disk, LST 11h 2026-12-22 (15 solution
-    # files, 14.5 GB read from Lustre): 482 s wall, 508 s of CPU, 2.5 GB peak memory. A job killed for memory or time in the
-    # measurements is not repeated for ever (driver.run_finally), and the email says so.
+    # files, 14.5 GB read from Lustre): 482 s wall, 508 s of CPU, 2.5 GB peak memory. A job killed for memory in the
+    # measurements is not repeated for ever, and one stopped at this time limit is not repeated: the next closing job sends the
+    # email, which says so (driver.run_finally).
     FINALLY_RESOURCES = {'cpus': 2, 'mem': '8G', 'time': '01:00:00'}
     # sbatch --licenses of every stage job: 'lustre_heavy:1' once slurm.conf declares Licenses=lustre_heavy:6 (design 5.1,
     # plan step 1). '' = none (no license is configured today; a request for an unknown license is refused by sbatch).

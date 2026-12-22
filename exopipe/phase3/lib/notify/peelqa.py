@@ -2,10 +2,12 @@
 PEEL_QA_IN_V2_DESIGN_20261217.md 3.2). Read from the hour record that step writes; nothing is measured here.
 
 The section is never left out: it holds the values, or one line that says why there are none (not switched on, failed or killed,
-no peel solutions saved, no record of this hour)."""
+no peel solutions saved, no record of this hour). It speaks of the diffractive scale only: the step's second measurement, of the
+beam, is not reported in the email, so a reason that comes from it is put in neutral words (_quote)."""
 import glob
 import json
 import os
+import re
 
 from exopipe.phase3.lib.notify.block import esc, num, table
 
@@ -17,6 +19,8 @@ NOTE = ('<p><small>The diffractive scale is the distance between two antennas ov
         'makes it uncertain without bound: the last row holds the slope at {beta} instead, and no error is computed for it. '
         'Errors are 1 sigma, from leaving out one 10-minute block at a time and widened as calibrated on synthetic hours. '
         'Percentile: among the processed hours measured this way, 0 = the calmest, 100 = the most disturbed{refits}.</small></p>\n')
+BY_HAND = 'To measure the hour by hand: <code>exopipe3 peelqa --epochs {item}</code>.'
+POPULATION_FORMAT = 2       # of an hour's line in the population file (_entry): a line of another one is made again
 # the three rows: the key in the population file, and its title
 FITS = (('above_40MHz', 'subbands above 40 MHz'), ('all_subbands', 'all subbands'), ('fixed_slope', 'all subbands, slope held at {beta}'))
 
@@ -31,8 +35,33 @@ def _closing_entry(chain_record):
     return next((e for e in reversed(fin) if e.get('name') == 'peelqa'), None)
 
 
+def _quote(text):
+    """A reason written by the step or its tools, for the email: escaped, and without the word beam."""
+    text = re.sub(r'(?i)(antenna[ _-])?beam[ _-]?response', 'per-antenna amplitudes', str(text))
+    return esc(re.sub(r'(?i)beam', 'antenna pattern', text))
+
+
+def _run_reason(entry, root, item):
+    """Why the step's run for this hour stopped outside every unit (too little free space for its products, for one), from the
+    run's summary; None when no summary since the closing step began says it."""
+    from exopipe.phase3.lib.peelqa import stages
+    began, said = re.sub('[-:]', '', entry['started']), None
+    for p in sorted(glob.glob(os.path.join(root, '_records', stages.STEP, '_runs', f'{stages.STEP}_*.json'))):
+        if os.path.basename(p).split('_')[1] < began:                # <step>_<YYYYmmddTHHMMSSZ>_<host>_<pid>.json
+            continue
+        try:
+            with open(p) as f:
+                r = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if any(item in str(a) for a in r.get('argv') or []):
+            said = r.get('reason') or said
+    return said
+
+
 def _why(entry, root, item, CFG):
-    """Why the closing step ended without an hour record of its own: its units' reasons, else how the process ended."""
+    """Why the closing step ended without an hour record of its own: its units' reasons, else its run's, and how the process
+    ended."""
     from exopipe.phase3.core import record
     from exopipe.phase3.lib.peelqa import stages
     said = []
@@ -43,6 +72,7 @@ def _why(entry, root, item, CFG):
             continue
         if r.get('status') in ('error', 'refused') and str(r.get('finished') or '') >= entry['started']:
             said.append(f'{unit.split(".", 1)[1]}: {r.get("reason")}')
+    said = said or [x for x in [_run_reason(entry, root, item)] if x]
     rc, st = entry.get('rc'), entry.get('status')
     if entry.get('reason'):
         how = entry['reason']
@@ -54,24 +84,31 @@ def _why(entry, root, item, CFG):
         n = -rc if rc < 0 else rc - 128
         how = f'killed by signal {n}' + (' (a process that needs more memory than its job has is ended this way)' if n == 9 else '')
     else:
-        how = f'exit code {rc}'
-    return '; '.join(said + [how])
+        how = None if said else f'exit code {rc}'                    # the code says less than the reason
+    return '; '.join(said + [how] * bool(how))
 
 
 def _scales(rec):
     """{fit: diffractive scale at 60 MHz in m, or None} of an hour record, and whether its fit above 40 MHz is a refit."""
     d = rec.get('diffractive_scale') or {}
-    if not d or d.get('refused'):
+    if not d.get('products'):
         return {k: None for k, _t in FITS}, False
     return {'above_40MHz': d['headline'].get('r_diff_60MHz_m'), 'all_subbands': d['all_subbands'].get('r_diff_60MHz_m'),
             'fixed_slope': d['fixed_slope'].get('r_diff_60MHz_m')}, bool(d['refit'])
 
 
 def _entry(rec):
-    """An hour's line of the population: its scales, and what keeps it out of percentiles."""
+    """An hour's line of the population: its scales, what keeps it out of percentiles, and the subbands its fit holds. Whether
+    it is excluded is not kept: data_decisions.csv is read when the ranking is made (_excluded)."""
     v, refit = _scales(rec)
-    excl = (rec.get('diffractive_scale') or {}).get('exclusion') or {}
-    return dict(v, refit=refit, excluded=bool(excl.get('hour_excluded_full')), injected=bool(rec.get('injected')))
+    held = (rec.get('diffractive_scale') or {}).get('input_sha256') or {}
+    return dict(v, refit=refit, injected=bool(rec.get('injected')), subbands=sorted(held))
+
+
+def _excluded(item, subbands, now):
+    """Whether the exclusion list ``now`` excludes the hour: as a whole (Full), or a subband that its fit holds."""
+    lst, date = item.split('_', 1)
+    return any(now.is_excluded(lst, scope, date) for scope in ['Full'] + list(subbands))
 
 
 def population(root, path):
@@ -89,7 +126,7 @@ def population(root, path):
             st = os.stat(p)
         except OSError:
             continue
-        item, stamp = os.path.basename(p)[len(stages.STEP) + 1:-len('.json')], [st.st_size, st.st_mtime_ns]
+        item, stamp = os.path.basename(p)[len(stages.STEP) + 1:-len('.json')], [POPULATION_FORMAT, st.st_size, st.st_mtime_ns]
         if (old.get(item) or {}).get('stamp') == stamp:
             pop[item] = old[item]
             continue
@@ -106,12 +143,15 @@ def population(root, path):
 
 
 def percentile(fit, own, pop, refits_count):
-    """The table cell: where this hour's scale lies among the processed hours, or why it is not ranked."""
+    """The table cell: where this hour's scale lies among the processed hours, or why it is not ranked. ``own`` and the lines of
+    ``pop`` are _entry's with 'excluded' added; ``pop`` None = the exclusion list cannot be read: nothing is ranked."""
     from exopipe.phase3.lib.notify.qa import midrank
     def counts(e):
         return not e['excluded'] and not e['injected'] and (refits_count or not (e['refit'] and fit == 'above_40MHz'))
     if own[fit] is None:
         return '&ndash;'
+    if pop is None:
+        return 'not ranked: data_decisions.csv cannot be read'
     if not counts(own):
         return 'not ranked: ' + ('the hour is excluded' if own['excluded'] else 'a refit' if own['refit'] else 'injected data')
     vals = [-e[fit] for e in pop.values() if e[fit] is not None and counts(e)]
@@ -124,17 +164,48 @@ def _pm(v, k, err, fmt):
     return num(v.get(k), fmt) + (f' &plusmn; {num(e, fmt)}' if e is not None else '')
 
 
-def _values(rec, pop, CFG):
+def _exclusions(item, d, own, pop):
+    """([the sentences on data_decisions.csv], the hour's line and the population, with each hour's exclusion as the list has it
+    now, not as it was when the hour was measured)."""
+    from exopipe.phase3.core import exclusions
+    try:
+        now = exclusions.load()
+    except Exception as e:      # noqa: BLE001 - without the list no hour is ranked; the hour's own values are still shown
+        said = f'<b>data_decisions.csv cannot be read</b> ({_quote(e)}): the hour is not ranked.'
+        return [said], dict(own, excluded=False), None
+    lst, date = item.split('_', 1)
+    own = dict(own, excluded=_excluded(item, own['subbands'], now))
+    out = ['<b>This hour is excluded by data_decisions.csv</b>: measured, not ranked.'] if own['excluded'] else []
+    left_out = d['subbands_excluded']
+    if left_out:
+        out.append(f'Left out of the fits, as excluded by data_decisions.csv: {esc(", ".join(left_out))}.')
+    late = [b for b in own['subbands'] if now.is_excluded(lst, b, date)]
+    back = [b for b in left_out if not now.is_excluded(lst, b, date)]
+    if late:
+        out.append(f'Excluded after the fit was made, which still holds: {esc(", ".join(late))}.')
+    if back:
+        out.append(f'No longer excluded, and not in the fit: {esc(", ".join(back))}.')
+    if late or back:
+        out.append(f'To fit the hour again: <code>exopipe3 peelqa --epochs {esc(item)}</code>.')
+    return out, own, {i: dict(e, excluded=_excluded(i, e['subbands'], now)) for i, e in pop.items()}
+
+
+def _span(bands):
+    return f'{bands[0][:-len("MHz")]}-{bands[-1][:-len("MHz")]} MHz'
+
+
+def _values(item, rec, pop, CFG):
     """The section's text for an hour with a fit."""
     from exopipe.phase1 import diffractive_scale as ds
-    d, own = rec['diffractive_scale'], _entry(rec)
+    d = rec['diffractive_scale']
     h, refits = d['headline'], CFG.peelqa.REFITS_IN_AVERAGES_AND_PERCENTILES
+    excluded, own, pop = _exclusions(item, d, _entry(rec), pop)
     out = []
     if d['refit']:
         left = '; '.join(f'{", ".join(b)} for {n}' for n, b in h['subbands_left_out'].items() if b)
-        out.append(f'<b>This is a refit</b>: {esc(d["status"])}. The fit leaves out {esc(left)}.')
+        out.append(f'<b>This is a refit</b>: {_quote(d["status"])}. The fit leaves out {_quote(left)}.')
     else:
-        out.append(f'Status: {esc(d["status_text"])}.')
+        out.append(f'Status: {_quote(d["status_text"])}.')
     if not h['fit']:
         rec_file = next((p['file'] for p in d['products'] if p['class'] == 'peelqa_diffscale_record'), '')
         out.append(f'The reasons for each source are in <code>{esc(rec_file)}</code>.')
@@ -155,32 +226,51 @@ def _values(rec, pop, CFG):
                                                               'D1km_60MHz_vertical_err_widened_jackknife_rad2', '.2g')),
                  ('percentile', lambda r: percentile(r[0], own, pop, refits))], rows)
     lb = d['low_band_excess']
-    low = (f'Low-band excess: {num(lb["ratio"], ".1f")}, the phase structure of {esc(lb["source"])} below 40 MHz relative to that '
-           f'above, both scaled to 60 MHz (about 1 = turbulence alone; larger = something else adds phase at low frequency). A '
-           f'diagnostic: it removes nothing.' if lb.get('ratio') is not None else
-           f'Low-band excess: not measured ({esc(lb.get("reason") or "no value")}).')
-    ex = d.get('exclusion') or {}
-    if ex.get('hour_excluded_full'):
-        out.append('<b>This hour is excluded by data_decisions.csv</b>: measured, not ranked.')
-    elif ex.get('excluded_subbands'):
-        out.append(f'Excluded by data_decisions.csv: {esc(", ".join(ex["excluded_subbands"]))}.')
+    low = (f'Low-band excess: {num(lb["ratio"], ".1f")}, the phase structure of {esc(lb["source"])} at '
+           f'{_span(ds.LOW_BAND_EXCESS_LOW)} divided by that at {_span(ds.LOW_BAND_EXCESS_REFERENCE)}, at baselines near '
+           f'{ds.LOW_BAND_EXCESS_AT_M:g} m, each scaled to 60 MHz (about 1 = turbulence alone; larger = something else adds phase '
+           f'at low frequency). A diagnostic: it removes nothing.' if lb.get('ratio') is not None else
+           f'Low-band excess: not measured ({_quote(lb.get("reason") or "no value")}).')
+    out += excluded
     return '<p>' + ' '.join(out) + '</p>\n' + tab + f'\n<p>{low}</p>\n' + NOTE.format(
         beta=ds.FIXED_BETA, refits='' if refits else '; a refit is not ranked and not counted')
 
 
-def _bands(rec):
-    """What the subbands without a full measurement are missing, each named."""
+def _none(rec):
+    """The subbands without peel solutions, those with the same reason in one sentence; last, where they were looked for."""
+    from exopipe.phase3.lib.peelqa import stages
+    none = {e['subband']: e['reason'].replace(e['subband'], '{}') for e in rec['band_hours'] if e['status'] == stages.BAND_NONE}
     out = []
-    none = [e for e in rec['band_hours'] if e['status'] == 'no solutions']
-    plain = [e['subband'] for e in none if e['reason'] == f'no peel solutions saved for {e["subband"]}']
-    if plain:
-        out.append(f'No peel solutions saved for {esc(", ".join(plain))}.')
-    out += [f'{esc(e["reason"][:1].upper() + e["reason"][1:])}.' for e in none if e['subband'] not in plain]
-    out += [f'Peel measurement of {esc(b)} failed: {esc(why)}.' for b, why in rec['refused_subbands'].items()]
+    for bands, why in stages.by_reason(none):
+        text = why.replace('{}', ', '.join(bands))
+        out.append(f'{_quote(text[:1].upper() + text[1:])}.')
+    if none:
+        at, runs = rec['solutions'], rec['solutions']['phase1_runs']
+        out.append(f'Searched: <code>{esc(at["searched"])}</code> ('
+                   + (f'Phase 1 run{"s" if len(runs) > 1 else ""} {esc(", ".join(runs))}' if runs else
+                      'no Phase 1 run of this hour there') + ').')
+    return out
+
+
+def _bands(rec):
+    """What the subbands without a full measurement are missing, each named, and which measurements are earlier ones."""
+    from exopipe.phase3.lib.peelqa import stages
+    out = _none(rec)
+    for bands, why in stages.by_reason(rec['refused_subbands']):
+        if why not in rec['reason']:                # else the section's first sentence has said it (stages.measure_hour)
+            out.append(f'Peel measurement of {esc(", ".join(bands))} failed: {_quote(why)}.')
+    kept = {}
+    for e in rec['band_hours']:
+        for tool, r in e['reductions'].items():
+            if r['kept']:
+                kept.setdefault((tool, r['kept'], r['measured_utc'][:10]), []).append(e['subband'])
+    out += [f'Kept from an earlier measurement of {esc(day)}, {_quote(stages.TOOLS[tool][1])} of {esc(", ".join(bands))}: '
+            f'{_quote(why)}.' for (tool, why, day), bands in kept.items()]
     return out
 
 
 def _section(item, CFG, chain_record, out_root):
+    from exopipe.phase1 import diffractive_scale as ds
     from exopipe.phase3 import cli
     from exopipe.phase3.lib.peelqa import stages
     from exopipe.phase3.steps import peelqa as mod
@@ -195,20 +285,39 @@ def _section(item, CFG, chain_record, out_root):
         there = '' if rec is None else (
             f' {"An earlier measurement of this hour" if rec["run_utc"] < entry["started"] else "The record it wrote before it ended"}'
             f', of {esc(rec["run_utc"])}, is in <code>{esc(path)}</code>.')
-        return f'<p><b>Peel measurement failed</b>: {esc(_why(entry, root, item, CFG))}.{there}</p>\n'
+        return (f'<p><b>Peel measurement failed</b>: {_quote(_why(entry, root, item, CFG))}.{there} It is not repeated by itself. '
+                f'{BY_HAND.format(item=esc(item))}</p>\n')
     if rec is None:
         return f'<p>No measurement of this hour is recorded (<code>{esc(path)}</code>).</p>\n'
+
+    def earlier(verb):
+        """The sentence for a record that this email's own closing steps did not write: a job submitted before the measurement was
+        one of them, or an email sent by hand."""
+        return [] if entry is not None else [f'{verb} in an earlier run, at {esc(rec["written_utc"])}.']
     if rec['status'] == stages.HOUR_NONE:
-        return '<p>No peel solutions saved for this hour, in any subband: nothing was measured.</p>\n'
-    out = [f'<b>Peel measurement failed</b>: {esc(rec["reason"])}.'] if rec['status'] == stages.HOUR_REFUSED else []
+        plain = all(e['reason'] == f'no peel solutions saved for {e["subband"]}' for e in rec['band_hours'])
+        said = _none(rec)
+        if plain:                                   # one sentence for the hour, and where the solutions were looked for
+            said = ['No peel solutions saved for this hour, in any subband: nothing was measured.', said[-1]]
+        else:
+            said = ['Nothing was measured.'] + said
+        return '<p>' + ' '.join(earlier('Looked for') + said) + '</p>\n'
+    out = earlier('Measured')
+    if rec['status'] == stages.HOUR_REFUSED:
+        out.append(f'<b>Peel measurement failed</b>: {_quote(rec["reason"])}.')
     out.append(f'{rec["n_measurements"]} of {len(rec["band_hours"])} subbands measured.')
     out += _bands(rec)
-    d = rec['diffractive_scale']
-    if d and d.get('reused'):
+    d = rec['diffractive_scale'] or {}
+    if d.get('not_made'):
+        out.append(f'No fit: {_quote(d["not_made"])}.')
+    elif d.get('kept'):
+        older = '' if d['version'] == ds.STEP_VERSION else f', made by the older version {_quote(d["version"])}'
+        out.append(f'<b>The values below are from the earlier fit</b>, of {esc(d["made_utc"])}{older}.')
+    elif d.get('reused'):
         out.append(f'Already measured on {esc(d["made_utc"])} from the same solution files.')
     html = '<p>' + ' '.join(out) + '</p>\n'
-    if d and not d['refused']:
-        html += _values(rec, population(root, os.path.join(out_root, 'notify', CFG.peelqa.POPULATION)), CFG)
+    if d.get('products'):
+        html += _values(item, rec, population(root, os.path.join(out_root, 'notify', CFG.peelqa.POPULATION)), CFG)
     return html
 
 
@@ -217,5 +326,5 @@ def report(item, CFG, chain_record, out_root):
     try:
         body = _section(item, CFG, chain_record, out_root)
     except Exception as e:      # noqa: BLE001 - any fault of this section is named in it, and the email goes out
-        body = f'<p><b>Peel measurement</b>: this section could not be built ({esc(type(e).__name__)}: {esc(e)}).</p>\n'
+        body = f'<p><b>Peel measurement</b>: this section could not be built ({_quote(type(e).__name__)}: {_quote(e)}).</p>\n'
     return TITLE + body

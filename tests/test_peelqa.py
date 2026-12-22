@@ -10,15 +10,17 @@ output root; the step runs through cli.main in the chain's own command form.
      named, exit 0; the unit records carry the evidence that both reductions passed, with the sha256 of the solution file;
   2. a retry reads no solution file, says "already measured" and leaves every product as it was; a new subband is the only one
      read, and what it replaces is moved to superseded/; a removed solution file keeps its measurement;
-  3. measured again: --fresh, another file at the path, a new version or setting of a tool, a damaged reduction;
+  3. measured again: --fresh, another file at the path, a new version or setting of a tool, a damaged reduction; a valid result
+     is replaced only by a new one that passed its tests, and is marked when an older version of the tool made it;
   4. a truncated file, a file changed while read, and a refusal of one of the two tools: that subband is refused with the reason,
      the hour is fitted from the others, exit 2; a retry measures only that subband;
   5. two runs of one subband: Phase 2's log decides; without one the subband is refused; never a guess;
   6. an hour without files is done with zero measurements (exit 0), told apart from an hour whose files are all unusable (exit 2);
-  7. excluded hours and subbands are measured and marked;
+  7. excluded hours and subbands are measured and marked, and an excluded subband is in no fit;
   8. the chain: a closing step before the email, never a step; its allowance key, refused as committed;
-  9. the content tests refuse what they are there to refuse;
- 10. the email: every outcome in plain words, the refit labeled, the percentiles, and the whole email of `notify`.
+  9. the content tests refuse what they are there to refuse: wrong files, and right files with changed values;
+ 10. the email: every outcome in plain words and never the word beam, the refit labeled, an earlier run's values dated, the
+     percentiles with the exclusions of the day the email is made, and the whole email of `notify`.
 
 Run:  python tests/test_peelqa.py [test_name ...]   (about 4 minutes; TMPDIR for scratch)
 """
@@ -60,6 +62,17 @@ SCRATCH = tempfile.mkdtemp(prefix='test_peelqa_', dir=os.environ.get('TMPDIR'))
 _LIB = {}
 
 
+def decisions_file(rows=(), path=None):
+    """An exclusion table with an 'exclude' row for each (lst, subband, date[, text of its reason]) of ``rows``."""
+    path = path or os.path.join(tempfile.mkdtemp(dir=SCRATCH), 'decisions.csv')
+    with open(path, 'w') as f:
+        f.write('lst,subband,date,verdict,reason\n' + ''.join(f'{r[0]},{r[1]},{r[2]},exclude,{(r + ("test",))[3]}\n' for r in rows))
+    return path
+
+
+CFG.paths.DATA_DECISIONS = decisions_file()               # of the email outside a Tree: no hour is excluded
+
+
 def library():
     """{subband: solution file} of the synthetic hour, written once: Cas A a quiet hour (below the noise floor at 78 and 82 MHz),
     Tau A at 59 and 82 MHz."""
@@ -87,12 +100,12 @@ class Tree:
         self.hour = os.path.join(self.out, LST, DATE)
         self.decisions = os.path.join(self.d, 'decisions.csv')
         self.exclude()
+        os.makedirs(self.p1)
         self.put(bands, run)
         self.read = []                                    # the solution files read, in order
 
     def exclude(self, *subbands):
-        with open(self.decisions, 'w') as f:
-            f.write('lst,subband,date,verdict,reason\n' + ''.join(f'{LST},{b},{DATE},exclude,test\n' for b in subbands))
+        decisions_file([(LST, b, DATE) for b in subbands], self.decisions)
 
     def path(self, band, run=RUN):
         return os.path.join(self.p1, LST, DATE, run, band, 'peeling_solutions', f'{band}_{DATE}_{LST}_sky.npz')
@@ -109,6 +122,10 @@ class Tree:
             os.remove(self.path(band, run))
         with open(self.path(band, run), 'wb') as f:
             f.write(raw)
+
+    def remove_solutions(self):
+        """The hour's Phase 1 runs leave the tree, as a rule on removing solution files would leave it."""
+        os.rename(os.path.join(self.p1, LST), os.path.join(self.d, 'removed'))
 
     def log(self, runs, name='Science_20241222_090000'):
         """A Phase 2 log that names a Phase 1 run for each subband of ``runs``."""
@@ -278,11 +295,17 @@ def test_a_subband_that_arrives_later_is_the_only_one_read():
         assert sorted(after) == sorted(r['files'] + [f'peelqa_{ITEM}.json'])
         assert len(glob.glob(os.path.join(t.hour, 'antresp*.npz'))) == 1            # one combined product, never a second row
         # the solution files removed: the measurement stays, and says so
-        shutil.rmtree(t.p1)
+        t.remove_solutions()
         assert t.go() == 0 and t.read == [], t.text
         r = t.rec()
         assert r['n_measurements'] == 3 and r['status'] == 'measured' and t.unit('50MHz')['status'] == 'done'
         assert all('removed since' in e['reason'] for e in r['band_hours'] if e['subband'] in FEW), r['band_hours']
+        # the whole tree is gone (not mounted): the measurement stays too, and the tree is named
+        os.rename(t.p1, t.p1 + '_away')
+        assert t.go() == 2 and t.read == [], t.text
+        r = t.rec()
+        assert r['n_measurements'] == 3 and r['diffractive_scale']['products'] and r['status'] == 'measured', r['reason']
+        assert all(f'{t.p1} does not exist' in e['reason'] for e in r['band_hours']), r['band_hours']
 
 
 def test_what_is_measured_again():
@@ -295,6 +318,10 @@ def test_what_is_measured_again():
         t.write('55MHz', raw)                                                       # the same bytes, another file
         os.utime(t.path('55MHz'), ns=(1, 1))
         assert t.go() == 0 and names(t.read) == ['55MHz'], t.text
+        t.p1, was = os.path.join(t.d, 'moved'), t.p1                                # the same files, in another tree
+        os.rename(was, t.p1)
+        CFG.peelqa.SOLUTIONS_ROOT = t.p1
+        assert t.go() == 0 and t.read == [t.path(b) for b in FEW[:2]] and t.bands()['55MHz']['input']['path'] == t.path('55MHz'), t.text
         old = br.STEP_VERSION
         br.STEP_VERSION = old + ' (test)'
         try:
@@ -307,15 +334,21 @@ def test_what_is_measured_again():
             g.truncate(os.path.getsize(p) // 2)
         assert t.go() == 0 and names(t.read) == ['50MHz'], t.text
         assert t.rec()['n_measurements'] == 2 and t.go() == 0 and t.read == [], t.text
+        r = t.rec()
+        assert r['diffractive_scale']['reused'] and r['beam_response']['reused'], r
+        with open(stages.hour_record_path(t.out, ITEM), 'w') as g:
+            json.dump(dict(r, injected={'run': 'test'}), g)
+        assert t.go() == 0 and not t.rec()['injected'] and not t.rec()['diffractive_scale']['reused'], t.text   # an injected run's fit
         # an injected run's products are never taken for the hour's, nor the hour's for an injected run's
         sel = stages.select_inputs(LST, DATE, CFG)[0]
         e = next(x for x in sel if x['subband'] == '50MHz')
         fake = type('R', (), dict(fresh=False, out_root=t.out))()
-        assert stages.already_measured(fake, f'{ITEM}.50MHz', e)
+        held = stages.held_reductions(fake, f'{ITEM}.50MHz', e)
+        assert set(held) == set(stages.TOOLS) and stages.already_measured(fake, e, held)
         act = stages.injected.active
         stages.injected.active = lambda: True
         try:
-            assert stages.already_measured(fake, f'{ITEM}.50MHz', e) is None
+            assert stages.held_reductions(fake, f'{ITEM}.50MHz', e) == {}
         finally:
             stages.injected.active = act
         # a replaced file is never moved over one that is already aside
@@ -330,6 +363,149 @@ def test_what_is_measured_again():
                 assert text == 'second' and 'is not moved over it' in str(ex), ex
         with open(os.path.join(t.hour, 'superseded', 'twice', 'x')) as g:
             assert g.read() == 'first' and os.path.isfile(os.path.join(t.hour, 'x'))
+
+
+def _value(html, title='subbands above 40 MHz'):
+    """The scale at 60 MHz that the email's table shows, without its error; None = no table."""
+    return _row(html, title)[2].split(' ')[0] if '<table' in html else None
+
+
+def test_a_valid_measurement_outlives_its_solution_file():
+    """The solution files removed, and then a new version of each tool: what cannot be measured again is kept, marked and shown."""
+    with Tree(FEW) as t:
+        assert t.go() == 0, t.text
+        first, before = t.bands(), t.files()
+        shown = _value(_mail(t.out, _chain()))
+        assert float(shown.replace(',', '')) > 0
+        t.remove_solutions()
+        was = {'beam_response': br.STEP_VERSION, 'diffractive_scale': ds.REDUCE_STEP_VERSION}
+        br.STEP_VERSION, ds.REDUCE_STEP_VERSION = (v + ' (test)' for v in was.values())
+        try:
+            for more in ((), ('--fresh',)):                                         # nothing to measure from: --fresh changes nothing
+                assert t.go(*more) == 0 and t.read == [], t.text
+                r = t.rec()
+                assert r['n_measurements'] == 3 and r['status'] == 'measured', r['reason']
+                assert r['diffractive_scale']['reused'] == (not more), 'the fit itself can be made again, and --fresh makes it'
+                for b in FEW:
+                    for name, v in was.items():
+                        why = f'made by the older version {v}, now {v} (test) (the solution file has been removed since)'
+                        assert t.bands()[b]['reductions'][name] == dict(first[b]['reductions'][name], kept=why), t.bands()[b]
+                assert {k: v for k, v in t.files().items() if k.startswith('reduced')} == {
+                    k: v for k, v in before.items() if k.startswith('reduced')}
+                assert not any('educed' in f for f in t.superseded()), t.superseded()
+                assert _passes('peelqa_hour_record', stages.hour_record_path(t.out, ITEM))
+            html = _mail(t.out, _chain())
+        finally:
+            br.STEP_VERSION, ds.REDUCE_STEP_VERSION = was.values()
+        assert '3 of 15 subbands measured' in html and _value(html) == shown, html
+        day = first['55MHz']['reductions']['beam_response']['measured_utc'][:10]
+        for words, v in (('the per-antenna amplitudes', br.STEP_VERSION.replace('beam_response', 'per-antenna amplitudes')),
+                         ('the diffractive scale', ds.REDUCE_STEP_VERSION)):
+            assert (f'Kept from an earlier measurement of {day}, {words} of 50MHz, 55MHz, 64MHz: made by the older version {v}, now {v} '
+                    '(test) (the solution file has been removed since).') in html, html
+        # with the versions back it is an ordinary earlier measurement
+        assert t.go() == 0 and not any(x['kept'] for e in t.rec()['band_hours'] for x in e['reductions'].values())
+        assert 'Kept from' not in _mail(t.out, _chain())
+        # the reductions lost as well: what was made from them stands, marked, and the hour says what it lost
+        fit, aside = t.rec()['diffractive_scale'], t.superseded()
+        for f in list(t.files()):
+            if f.startswith('reduced'):
+                os.remove(os.path.join(t.hour, f))
+        assert t.go() == 2 and t.rec()['n_measurements'] == 0, t.text
+        for tool in ('diffractive_scale', 'beam_response'):
+            assert t.rec()[tool]['kept'] == 'no reduction of any subband is left' and t.rec()[tool]['products'], t.rec()[tool]
+        assert t.rec()['diffractive_scale']['products'] == fit['products'] and t.superseded() == aside
+        assert _passes('peelqa_hour_record', stages.hour_record_path(t.out, ITEM))
+        html = _mail(t.out, _chain())
+        assert 'The values below are from the earlier fit' in html and _value(html) == shown, html
+        assert 'no reduction of any subband is left' in html, html
+
+
+def test_a_refused_attempt_replaces_nothing():
+    """A new fit, or a new reduction, that is refused: the earlier one stays in the hour and is shown with its date."""
+    with Tree(FEW) as t:
+        assert t.go() == 0, t.text
+        first, before = t.rec(), t.files()
+        shown = _value(_mail(t.out, _chain()))
+        assert float(shown.replace(',', '')) > 0
+        fit, version = ds.fit_hour, ds.STEP_VERSION
+
+        def refuse(*a, **k):
+            raise ds.DiffScaleRefusal('no two subbands agree')
+        ds.fit_hour, ds.STEP_VERSION = refuse, version + ' (test)'
+        try:
+            assert t.go() == 2 and t.read == [], t.text
+            html = _mail(t.out, _chain('refused', rc=2))
+        finally:
+            ds.fit_hour, ds.STEP_VERSION = fit, version
+        d = t.rec()['diffractive_scale']
+        assert not t.superseded() and t.files().keys() == before.keys(), t.superseded()
+        assert d['headline'] == first['diffractive_scale']['headline'] and d['kept'] == 'no two subbands agree', d
+        assert 'Peel measurement failed</b>: the fit of the diffractive scale: no two subbands agree.' in html, html
+        assert (f'<b>The values below are from the earlier fit</b>, of {d["made_utc"]}, made by the older version {version}.') in html \
+            and _value(html) == shown and d['made_utc'] == first['diffractive_scale']['made_utc'], html
+        assert _passes('peelqa_hour_record', stages.hour_record_path(t.out, ITEM))
+        assert t.go() == 0 and t.rec()['diffractive_scale']['kept'] is None and t.rec()['reason'] == '', t.text
+
+        # a fit that is made but fails its content tests never takes the earlier one's place
+        def negative(*a, **k):
+            r, dsts = fit(*a, **k)
+            with open(dsts['record']) as f:
+                x = json.load(f)
+            x['headline']['r_diff_60MHz_m'] *= -1
+            with open(dsts['record'], 'w') as f:
+                json.dump(x, f)
+            return r, dsts
+        ds.fit_hour, kept = negative, t.files()
+        try:
+            assert t.go('--fresh') == 2, t.text
+        finally:
+            ds.fit_hour = fit
+        d, h = t.rec()['diffractive_scale'], first['diffractive_scale']['headline']
+        assert d['headline'] == h and 'peelqa_diffscale_record' in d['kept'], d
+        assert {k: v for k, v in t.files().items() if k.startswith('diffscale')} == {
+            k: v for k, v in kept.items() if k.startswith('diffscale')}, t.files()
+        assert [f for f in glob.glob(os.path.join(t.hour, 'unproven', '*', '*')) if f.endswith('.json')], t.text
+        now = {b: e['reductions']['diffractive_scale']['sha256'] for b, e in t.bands().items() if e['reductions']}
+        assert now != d['input_sha256'] and _passes('peelqa_hour_record', stages.hour_record_path(t.out, ITEM))     # of the earlier ones
+        assert t.go() == 0 and t.rec()['reason'] == '', t.text
+        # a reduction
+        reduce = ds.reduce_opened
+
+        def noisy(pf, *a, **k):
+            if pf['band'] == '55MHz':
+                raise ds.DiffScaleRefusal('no snapshot solved')
+            return reduce(pf, *a, **k)
+        ds.reduce_opened = noisy
+        try:
+            assert t.go('--fresh') == 2 and names(t.read) == FEW, t.text
+        finally:
+            ds.reduce_opened = reduce
+        e = t.bands()['55MHz']
+        assert e['status'] == 'refused' and set(e['reductions']) == set(stages.TOOLS) and e['both_passed'], e
+        x = e['reductions']['diffractive_scale']
+        assert x['kept'] == 'a new measurement was refused' and e['reductions']['beam_response']['kept'] is None, e
+        assert os.path.join('reduced', x['file']) in t.rec()['files'] and sorted(t.rec()['diffractive_scale']['input_sha256']) == FEW
+        with open(glob.glob(os.path.join(t.hour, 'diffscale_*.json'))[0]) as f:
+            left = [r['band'] for r in json.load(f)['refused_subbands']]
+        assert '55MHz' not in left and not set(left) & set(FEW), left                # it is in the fit, by its earlier reduction
+        html = _mail(t.out, _chain('refused', rc=2))
+        assert 'Peel measurement of 55MHz failed: the diffractive scale: no snapshot solved.' in html, html
+        assert 'the diffractive scale of 55MHz: a new measurement was refused.' in html and _value(html) == shown, html
+        # without --fresh the earlier reduction stands: the same file, version and settings
+        assert t.go() == 0 and t.read == [] and not t.bands()['55MHz']['reductions']['diffractive_scale']['kept'], t.text
+        # an earlier fit that holds a subband excluded since does not stand in for one that is refused
+        assert t.rec()['diffractive_scale']['headline']['r_diff_60MHz_m'] > 0
+        t.exclude('55MHz')
+        ds.fit_hour = refuse
+        try:
+            assert t.go() == 2 and t.read == [], t.text
+        finally:
+            ds.fit_hour = fit
+        d = t.rec()['diffractive_scale']
+        assert d['products'] == [] and d['refused'] == 'no two subbands agree' and 'headline' not in d, d
+        assert any(f.startswith('diffscale_') for f in t.superseded()), t.superseded()
+        assert _value(_mail(t.out, _chain('refused', rc=2))) is None
 
 
 def test_a_truncated_file_is_refused_and_the_hour_is_fitted_from_the_others():
@@ -389,15 +565,15 @@ def test_one_of_the_two_measurements_refused():
         finally:
             br.reduce_opened = reduce
         r, e, u = t.rec(), t.bands()['55MHz'], t.unit('55MHz')
-        assert e['reason'] == 'the beam response: test refusal' and set(e['reductions']) == {'diffractive_scale'}, e
+        assert e['reason'] == 'the per-antenna amplitudes: test refusal' and set(e['reductions']) == {'diffractive_scale'}, e
         assert e['both_passed'] is False and u['meta']['measurement']['both_passed'] is False and u['status'] == 'refused'
         # the half that was made counts in the diffractive scale, and never as a measured subband
         assert r['n_measurements'] == 1 and list(r['refused_subbands']) == ['55MHz'], r['refused_subbands']
         with open(glob.glob(os.path.join(t.hour, 'diffscale_*.json'))[0]) as f:
             assert [s['band'] for s in json.load(f)['subbands']] == FEW[:2]
         assert t.go() == 0 and names(t.read) == ['55MHz'] and t.rec()['n_measurements'] == 2, t.text
-        # a reduction that fails its content test is refused too
-        t.exclude()
+        # a reduction that fails its content test is refused too, and never takes the place of the earlier one
+        good = {b: t.bands()[b]['reductions']['beam_response'] for b in FEW[:2]}
 
         def wrong(pf, out, **k):
             return reduce(dict(pf, sha256='f' * 64), out, **k)
@@ -406,9 +582,14 @@ def test_one_of_the_two_measurements_refused():
             assert t.go('--fresh') == 2, t.text
         finally:
             br.reduce_opened = reduce
-        e = t.bands()['50MHz']
-        assert e['status'] == 'refused' and 'reduced_values' in e['reason'] and not e['both_passed'], e
-        assert t.rec()['n_measurements'] == 0 and t.unit('50MHz')['status'] == 'refused'
+        for b in FEW[:2]:
+            e, u = t.bands()[b], t.unit(b)
+            assert e['status'] == 'refused' and 'reduced_values' in e['reason'] and u['status'] == 'refused', e
+            assert e['reductions']['beam_response'] == dict(good[b], kept='a new measurement was refused') and e['both_passed'], e
+            assert u['meta']['measurement']['both_passed'] is False and [o['class'] for o in u['outputs']] == ['peelqa_diffscale_reduced']
+        assert t.rec()['n_measurements'] == 2 and _passes('peelqa_hour_record', stages.hour_record_path(t.out, ITEM))
+        away = glob.glob(os.path.join(t.hour, 'unproven', '*', '*'))
+        assert sorted(os.path.basename(p) for p in away) == sorted(x['file'] for x in good.values()), away
 
 
 def test_two_runs_of_one_subband():
@@ -462,6 +643,22 @@ def test_two_runs_of_one_subband():
         assert t.rec()['n_measurements'] == 1 and any('55MHz' in f for f in t.superseded()), t.superseded()
         t.log({b: RUN for b in FEW})
         assert t.go() == 0 and t.read == [t.path('55MHz')], t.text
+        assert t.rec()['diffractive_scale']['products'] and t.rec()['beam_response']['products']
+        # the log names the other run for every subband: neither the reductions nor the hour's fit and summary of the first run stand
+        t.log({b: RUN2 for b in FEW})
+        assert t.go() == 0 and t.read == [], t.text
+        r = t.rec()
+        assert r['status'] == 'no peel solutions saved' and r['files'] == [] and not r['reason'], r
+        assert r['diffractive_scale'] is None and r['beam_response'] is None and not t.files().keys() - {f'peelqa_{ITEM}.json'}, t.files()
+    # measured, and then a second run of the subband appears and no log says which made the images: refused, never 'already measured'
+    with Tree(FEW[:2]) as t:
+        assert t.go() == 0, t.text
+        was = t.bands()['55MHz']['reductions']
+        os.makedirs(os.path.dirname(t.path('55MHz', RUN2)))
+        assert t.go() == 2 and t.read == [], t.text
+        e = t.bands()['55MHz']
+        assert e['status'] == 'refused' and RUN2 in e['reason'] and t.bands()['50MHz']['status'] == 'already measured', e
+        assert e['reductions'] == {k: dict(v, kept='a new measurement was refused') for k, v in was.items()}, e
 
 
 def test_an_hour_without_files_and_an_hour_of_bad_files():
@@ -483,12 +680,20 @@ def test_an_hour_without_files_and_an_hour_of_bad_files():
 
 
 def test_excluded_hours_are_measured_and_marked():
+    def fitted(t):
+        with open(glob.glob(os.path.join(t.hour, 'diffscale_*.json'))[0]) as f:
+            return [s['band'] for s in json.load(f)['subbands']]
     with Tree(FEW) as t:
-        t.exclude('55MHz')                                # one subband: its band-hour leaves the beam summary, and the hour Full
+        t.exclude('55MHz')                                # one subband: its band-hour leaves both products, and the hour Full
         assert t.go() == 0, t.text
         r = t.rec()
         x = r['diffractive_scale']['exclusion']
         assert r['n_measurements'] == 3 and x['hour_excluded_full'] is True and x['excluded_subbands'] == ['55MHz'], x
+        assert fitted(t) == ['50MHz', '64MHz'] == sorted(r['diffractive_scale']['input_sha256']), fitted(t)
+        assert r['diffractive_scale']['subbands_excluded'] == ['55MHz'], r['diffractive_scale']['subbands_excluded']
+        html = _mail(t.out, _chain())
+        assert 'Left out of the fits, as excluded by data_decisions.csv: 55MHz.' in html, html
+        assert 'excluded by data_decisions.csv</b>: measured, not ranked' in html and 'fit the hour again' not in html, html
         b = r['beam_response']
         assert b['band_hours_used'] == 2 and b['band_hours_excluded'] == 1 and not b['refused'], b
         # the exclusion lifted: the hour's products are made again, the reductions are not
@@ -496,13 +701,19 @@ def test_excluded_hours_are_measured_and_marked():
         assert t.go() == 0 and t.read == [], t.text
         r = t.rec()
         assert r['diffractive_scale']['exclusion']['hour_excluded_full'] is False and not r['diffractive_scale']['reused']
+        assert fitted(t) == FEW and r['diffractive_scale']['subbands_excluded'] == [], fitted(t)
         assert len(r['beam_response']['products']) == 3 and r['beam_response']['band_hours_used'] == 3
-        # every measured subband excluded: the beam summary is not made, which is no failure
+        # every measured subband excluded: neither product is made, which is no failure
         t.exclude(*FEW)
         assert t.go() == 0 and t.read == [], t.text
-        b = t.rec()['beam_response']
-        assert b['not_made'].startswith('every measured subband') and not b['products'] and not b['refused'], b
-        assert not glob.glob(os.path.join(t.hour, 'antresp*')) and len(t.superseded()) >= 3, t.superseded()
+        for tool in ('diffractive_scale', 'beam_response'):
+            b = t.rec()[tool]
+            assert b['not_made'].startswith('every measured subband') and not b['products'] and not b['refused'], b
+        assert not glob.glob(os.path.join(t.hour, 'antresp*')) and not glob.glob(os.path.join(t.hour, 'diffscale*'))
+        assert len(t.superseded()) >= 8 and t.rec()['n_measurements'] == 3, t.superseded()
+        html = _mail(t.out, _chain())
+        assert 'No fit: every measured subband of the hour is excluded by data_decisions.csv.' in html, html
+        assert '<table' not in html and 'failed' not in html, html
 
 
 # =================================================================================================================================
@@ -580,6 +791,14 @@ def test_the_content_tests_refuse():
         for k, v in (('band', '50MHz'), ('date', '2024-12-23'), ('lst', '04h'), ('input_sha256', '0' * 64)):
             assert not _passes(cls, red[tool], **dict(ctx, **{k: v})), (cls, k)
         assert not _passes(cls, rewrite(red[tool], **{key: lambda x: np.full_like(x, np.nan)}), **ctx), cls
+    # right files with changed values: they still look like values, and are not the file recorded
+    for tool, cls, key, axis in (('diffractive_scale', 'peelqa_diffscale_reduced', 'phasor', 1),
+                                 ('beam_response', 'peelqa_antresp_reduced', 'response', 1)):
+        have = dict(ctx, sha256=bands['55MHz']['reductions'][tool]['sha256'])
+        assert _passes(cls, red[tool], **have), cls
+        for change in (lambda x: x * x.dtype.type(10), lambda x: np.flip(x, axis)):
+            p = rewrite(red[tool], **{key: change})
+            assert _passes(cls, p, **ctx) and not _passes(cls, p, **have), cls
     p = rewrite(red['diffractive_scale'], n_valid=lambda x: x * np.array([1, 0])[:, None, None].astype(x.dtype))
     assert not _passes('peelqa_diffscale_reduced', p, **ctx)                        # one source solved, without one phasor
     p = rewrite(red['beam_response'], response=lambda x: np.where(np.arange(2)[:, None, None, None, None] == 0, x, np.nan))
@@ -611,6 +830,15 @@ def test_the_content_tests_refuse():
     made = [e['reductions']['beam_response']['sha256'] for e in r['band_hours'] if e['reductions']]
     assert _passes('peelqa_antresp_combined', npz, inputs_sha256=made)
     assert not _passes('peelqa_antresp_combined', npz, inputs_sha256=made[1:])
+    with np.load(npz) as z:
+        value = next(k for k in z.files if k.endswith('__value'))
+    p, have = rewrite(npz, **{value: lambda x: x * 10}), dict(inputs_sha256=made, sha256=prods['peelqa_antresp_combined']['sha256'])
+    assert _passes('peelqa_antresp_combined', npz, **have) and not _passes('peelqa_antresp_combined', p, **have)
+    for part in ('headline', 'fixed'):                                              # a fit record with another scale
+        def larger(b, part=part):
+            d = b['headline'] if part == 'headline' else b['combined']
+            d.update({k: d[k] * 10 for k in d if k.startswith('r_diff_') and d[k]})
+        assert record_with(larger) and not record_with(larger, sha256=prods['peelqa_diffscale_record']['sha256']), part
 
     table = os.path.join(d, next(p['file'] for p in r['diffractive_scale']['products'] if 'Sources' in p['file']))
     with open(table) as f:
@@ -639,19 +867,96 @@ def test_the_content_tests_refuse():
         return _passes('peelqa_hour_record', own, **want)
     i = [e['subband'] for e in r['band_hours']].index('55MHz')
     assert hour_with(lambda b: None)
+    d_, a_ = 'diffractive_scale', 'beam_response'
+
+    def times_ten(b, part='headline', key='r_diff_60MHz_m'):
+        b[d_][part][key] = 10 * (b[d_][part][key] or 1.0)
     for change in (lambda b: b.update(n_measurements=12), lambda b: b['band_hours'][i].update(both_passed=False),
-                   lambda b: b['band_hours'][i].update(input=None), lambda b: b['band_hours'][0].update(reason=''),
+                   lambda b: b['band_hours'][i]['reductions'][d_].update(input=None), lambda b: b['band_hours'][0].update(reason=''),
+                   times_ten, lambda b: times_ten(b, 'headline', 'r_diff_60MHz_err_widened_jackknife_m'),
+                   lambda b: times_ten(b, 'fixed_slope'), lambda b: times_ten(b, 'low_band_excess', 'ratio'),
+                   lambda b: b[d_].update(refit=False), lambda b: b[d_].update(status_text='measured'),
+                   lambda b: b[d_].update(subbands_excluded=['55MHz']), lambda b: b[a_].update(band_hours_used=12),
+                   lambda b: b[d_]['input_sha256'].update({'55MHz': b[d_]['input_sha256']['50MHz']}),
+                   lambda b: b[d_]['products'][0].update(sha256='0' * 64), lambda b: b[a_].update(products=[]),
+                   lambda b: b['band_hours'][i]['reductions'][a_].update(size_bytes=1),
                    lambda b: b['band_hours'][i]['reductions']['beam_response'].update(sha256='0' * 64),
                    lambda b: b.update(date='2024-12-23'), lambda b: b.update(schema=99),
                    lambda b: b.update(files=b['files'][1:]), lambda b: b['files'].append('x.png')):
         assert not hour_with(change)
+
+    def without_products(b, **said):                                                # a tool without products says why
+        gone = {p['file'] for p in b[a_]['products']}
+        b[a_].update(said, products=[])
+        b.update(files=[f for f in b['files'] if f not in gone])
+    assert not hour_with(without_products) and hour_with(lambda b: without_products(b, refused='a reason'))
     for f in (r['files'][0], prods['peelqa_plot']['file']):                         # a reduction, and a product of the hour
         os.rename(os.path.join(d, f), os.path.join(SCRATCH, 'away'))
         assert not hour_with(lambda b: None), f
         os.rename(os.path.join(SCRATCH, 'away'), os.path.join(d, f))
     assert hour_with(lambda b: None)
+    # the record as it was, beside a fit record, a reduction and a combined product with other values under their names
+    bad = copy.deepcopy(good)
+    bad['headline']['r_diff_60MHz_m'] /= 10
+    with open(rec, 'w') as f:
+        json.dump(bad, f)
+    assert not hour_with(lambda b: None)
+    with open(rec, 'w') as f:
+        json.dump(good, f, indent=1)                                                # the same values, not the same file
+    assert not hour_with(lambda b: None)
+    shutil.copy(os.path.join(t.hour, os.path.basename(rec)), rec)
+    for path, change in ((red['beam_response'], dict(response=lambda x: np.flip(x, 1))), (npz, {value: lambda x: x * 10})):
+        os.replace(rewrite(path, **change), path)
+        assert not hour_with(lambda b: None), path
+        shutil.copy(os.path.join(t.hour, os.path.relpath(path, d)), path)
+    # reductions made again and listed as they are now: a fit and a combination of the earlier ones must say that they were kept
+    for tool in (d_, a_):
+        os.replace(rewrite(red[tool]), red[tool])
+
+        def other_reduction(b, **said):
+            b['band_hours'][i]['reductions'][tool].update(stages._file(red[tool]))
+            b[tool].update(said)
+        assert not hour_with(other_reduction) and hour_with(lambda b: other_reduction(b, kept='a reason')), tool
+        shutil.copy(os.path.join(t.hour, os.path.relpath(red[tool], d)), red[tool])
+    assert hour_with(lambda b: None)
     shutil.copy(red['beam_response'], os.path.join(d, 'reduced', 'antresp_other.npz'))   # one that the record does not list
     assert not hour_with(lambda b: None)
+
+
+def test_a_retry_does_not_reuse_wrong_values():
+    """An hour record, a fit record or a reduction whose values were changed: the retry makes them again, from the solution file
+    only what a reduction needs."""
+    with Tree(FEW) as t:
+        assert t.go() == 0, t.text
+        true, path = t.rec()['diffractive_scale'], stages.hour_record_path(t.out, ITEM)
+
+        def damage(change, p=path):
+            with open(p) as f:
+                b = json.load(f)
+            change(b)
+            with open(p, 'w') as f:
+                json.dump(b, f)
+        fit = os.path.join(t.hour, next(p['file'] for p in true['products'] if p['class'] == 'peelqa_diffscale_record'))
+        wrong = 10 * true['headline']['r_diff_60MHz_m']
+        for change, p, other in ((lambda b: b['diffractive_scale']['headline'].update(r_diff_60MHz_m=wrong), path, True),
+                                 (lambda b: b['headline'].update(r_diff_60MHz_m=wrong), fit, True),
+                                 (lambda b: b['diffractive_scale']['products'].pop(), path, False)):       # a product lost from it
+            damage(change, p)
+            assert t.go() == 0 and t.read == [], t.text
+            d = t.rec()['diffractive_scale']
+            assert d['headline'] == true['headline'] and not d['reused'] and t.rec()['beam_response']['reused'] is other, d['reused']
+            assert _passes('peelqa_hour_record', path) and len(d['products']) == len(true['products'])
+        # a reduction with its antennas swapped is a reduction by its form, and not the one that was accepted
+        p = os.path.join(t.hour, 'reduced', t.bands()['55MHz']['reductions']['beam_response']['file'])
+        with np.load(p) as z:
+            a = {k: z[k] for k in z.files}
+        a['response'] = np.flip(a['response'], 1)
+        with open(p, 'wb') as f:
+            np.savez(f, **a)
+        assert t.go() == 0 and names(t.read) == ['55MHz'], t.text
+        assert t.rec()['diffractive_scale']['headline'] == true['headline'] and not t.rec()['beam_response']['reused']
+        with np.load(p) as z:
+            assert np.array_equal(z['response'], np.flip(a['response'], 1), equal_nan=True)
 
 
 # =================================================================================================================================
@@ -692,6 +997,7 @@ def test_the_email_of_a_measured_hour():
     assert '11 of 15 subbands measured' in html and 'No peel solutions saved for 18MHz, 27MHz, 32MHz, 46MHz.' in html, html
     assert '<b>This is a refit</b>' in html and 'The fit leaves out 78MHz, 82MHz for Cas A.' in html, html
     assert 'failed' not in html and 'could not be built' not in html and 'beam' not in html.lower() and 'antenna response' not in html
+    assert f'Searched: <code>{t.p1}/{LST}/{DATE}</code> (Phase 1 run {RUN}).' in html, html
     c = _row(html, 'subbands above 40 MHz (refit without the highest)')
     assert c[1] == 'Cas A' and c[-1] == 'not ranked: a refit', c
     assert c[2] == f'{h["r_diff_60MHz_m"]:,.0f} &plusmn; {h["r_diff_60MHz_err_widened_jackknife_m"]:,.0f}', c
@@ -699,7 +1005,7 @@ def test_the_email_of_a_measured_hour():
     assert c[4] == f'{h["beta"]:.2f} &plusmn; {h["beta_err_widened_jackknife"]:.2f}', c
     assert c[5].startswith(f'{h["D1km_60MHz_vertical_rad2"]:.2g}'), c
     assert 'The fit over all subbands gives no measurement.' in html and _row(html, 'all subbands')[1:] == ['&ndash;'] * 6, html
-    assert ('Low-band excess: ' in html) and ('diffractive scale, 60 MHz (m)' in html) and '(rad\u00b2)' in html
+    assert ('diffractive scale, 60 MHz (m)' in html) and '(rad\u00b2)' in html
     # the hour without the noisy subbands: no refit, every fit has its values
     t = clean_hour()
     html, d = _mail(t.out, _chain()), t.rec()['diffractive_scale']
@@ -730,6 +1036,65 @@ def _population(t, scales):
     return root
 
 
+def test_the_low_band_excess_is_named_for_what_it_is():
+    """Which subbands over which, and at which baselines (diffractive_scale.LOW_BAND_EXCESS_*)."""
+    t = clean_hour()
+    ratio = t.rec()['diffractive_scale']['low_band_excess']['ratio']
+    html = _mail(t.out, _chain())
+    assert (f'Low-band excess: {ratio:.1f}, the phase structure of Cas A at 18-32 MHz divided by that at 36-50 MHz, at baselines near '
+            '100 m, each scaled to 60 MHz') in html, html
+    assert (ds.LOW_BAND_EXCESS_LOW, ds.LOW_BAND_EXCESS_REFERENCE, ds.LOW_BAND_EXCESS_AT_M) == (
+        ('18MHz', '23MHz', '27MHz', '32MHz'), ('36MHz', '41MHz', '46MHz', '50MHz'), 100.0)
+
+
+def test_an_hour_excluded_after_it_was_measured():
+    """data_decisions.csv is read when the email is made: an hour excluded since, as a whole or by a subband its fit holds, is
+    neither ranked nor counted, and one readmitted is again."""
+    t = clean_hour()
+    day = '2024-12-01'
+
+    def with_18(r):
+        r['diffractive_scale'].setdefault('input_sha256', {})['18MHz'] = '0' * 64
+    hours = {f'{h:02d}h_{day}': (1000.0 * (h + 1), lambda r: None) for h in range(8)}
+    root, out = _population(t, dict(hours, **{f'08h_{day}': (9000.0, with_18)})), tempfile.mkdtemp(dir=SCRATCH)
+    was = CFG.paths.DATA_DECISIONS
+
+    def html(lst, *rows):
+        CFG.paths.DATA_DECISIONS = decisions_file(rows)
+        try:
+            return _mail(root, _chain(), f'{lst}_{day}', out)
+        finally:
+            CFG.paths.DATA_DECISIONS = was
+
+    def cell(*a):
+        return _row(html(*a), 'all subbands')[-1]
+    assert cell('00h') == '94 (among 9 hours)' and cell('08h') == '6 (among 9 hours)', cell('00h')
+    # as a whole; one subband (which excludes Full); one subband whose row leaves Full alone, as 18 MHz always does
+    perband = f'{CFG.exclusions.PERBAND_TAG} test'
+    for row in (('07h', 'Full', day), ('07h', '55MHz', day), ('07h', '55MHz', day, perband), ('08h', '18MHz', day)):
+        assert cell('00h', row) == '94 (among 8 hours)', (row, cell('00h', row))
+        text = html(row[0], row)
+        assert _row(text, 'all subbands')[-1] == 'not ranked: the hour is excluded', text
+        assert '<b>This hour is excluded by data_decisions.csv</b>: measured, not ranked.' in text, text
+        again = f'fit the hour again: <code>exopipe3 peelqa --epochs {row[0]}_{day}</code>'
+        assert (f'Excluded after the fit was made, which still holds: {row[1]}.' in text) == (again in text) == (row[1] != 'Full'), text
+    # a row for a subband that the fit does not hold, and that leaves Full alone
+    assert cell('07h', ('07h', '18MHz', day)) == cell('07h') == '17 (among 9 hours)', cell('07h')
+    # readmitted after the fit had left it out: the hour is ranked, and what its fit lacks is said
+    root = _population(t, {f'00h_{day}': (1000.0, lambda r: r['diffractive_scale'].update(subbands_excluded=['59MHz']))})
+    text = html('00h')
+    assert _row(text, 'all subbands')[-1] == '50 (among 1 hours)' and 'No longer excluded, and not in the fit: 59MHz.' in text, text
+    # a list that cannot be read: the hour's values, no ranking, no guess
+    CFG.paths.DATA_DECISIONS = os.path.join(SCRATCH, 'no_such_list.csv')
+    try:
+        text = _mail(root, _chain(), f'00h_{day}', out)
+    finally:
+        CFG.paths.DATA_DECISIONS = was
+    c = _row(text, 'all subbands')
+    assert c[2].startswith('1,000 ') and c[-1] == 'not ranked: data_decisions.csv cannot be read', c
+    assert '<b>data_decisions.csv cannot be read</b> (' in text and 'never proceed with an empty exclusion set' in text, text
+
+
 def test_the_percentiles():
     t = clean_hour()
 
@@ -739,20 +1104,24 @@ def test_the_percentiles():
     def refit(r):
         r['diffractive_scale'].update(refit=True)
 
-    def excluded(r):
-        r['diffractive_scale']['exclusion']['hour_excluded_full'] = True
-
     def injected(r):
         r['injected'] = {'any': 'thing'}
 
     def none(r):
         r['diffractive_scale'] = None
     hours = {f'{h:02d}h_2024-12-01': (1000.0 * (h + 1), same) for h in range(9)}     # 1 km (disturbed) to 9 km (calm)
-    more = {'10h_2024-12-01': (50.0, refit), '11h_2024-12-01': (50.0, excluded), '12h_2024-12-01': (50.0, injected),
+    more = {'10h_2024-12-01': (50.0, refit), '11h_2024-12-01': (50.0, same), '12h_2024-12-01': (50.0, injected),
             '13h_2024-12-01': (50.0, none)}
     root, chain = _population(t, dict(hours, **more)), _chain()
     out = tempfile.mkdtemp(dir=SCRATCH)
+    was, CFG.paths.DATA_DECISIONS = CFG.paths.DATA_DECISIONS, decisions_file([('11h', 'Full', '2024-12-01')])
+    try:
+        _percentiles(t, root, chain, out, hours, more)
+    finally:
+        CFG.paths.DATA_DECISIONS = was
 
+
+def _percentiles(t, root, chain, out, hours, more):
     def cell(item, row='subbands above 40 MHz'):
         return _row(_mail(root, chain, item, out), row)[-1]
     # the smallest scale is the most disturbed hour: the highest percentile; the hour itself counts (midrank)
@@ -786,8 +1155,134 @@ def test_the_percentiles():
         os.remove(stages.hour_record_path(root, '05h_2024-12-01'))
         pop = mail.population(root, path)
         assert read == [p] and pop['03h_2024-12-01']['above_40MHz'] == 123.0 and '05h_2024-12-01' not in pop, read
+        # a line of another format (without the subbands of the fit, for one) is made again, not read as it is
+        del pop['03h_2024-12-01']['subbands']
+        pop['03h_2024-12-01']['stamp'] = [os.stat(p).st_size, os.stat(p).st_mtime_ns]
+        with open(path, 'w') as f:
+            json.dump(pop, f)
+        read.clear()
+        assert mail.population(root, path)['03h_2024-12-01']['subbands'] == sorted(r['diffractive_scale']['input_sha256'])
+        assert read == [p], read
     finally:
         stages.read_hour_record = reader
+
+
+def test_the_email_never_says_beam():
+    """The second measurement's failures reach the email, and the word beam does not: whatever refuses, and wherever."""
+    def said(root, why, chain):
+        html = _mail(root, chain)
+        assert why in html and 'beam' not in html.lower(), html
+    with Tree(FEW[:2]) as t:
+        reduce, combine = br.reduce_opened, br.combine
+
+        def refuse(pf, *a, **k):
+            if pf['band'] == '55MHz':
+                raise ds.DiffScaleRefusal('no core antenna solved')
+            return reduce(pf, *a, **k)
+
+        def disagree(*a, **k):
+            raise ds.DiffScaleRefusal('the beam response of two nights, of beam_response 1.0, Beam')
+
+        def fault(*a, **k):
+            raise RuntimeError('beam response of 50MHz')
+        try:
+            br.reduce_opened = refuse                                               # a reduction
+            assert t.go() == 2, t.text
+            said(t.out, 'Peel measurement of 55MHz failed: the per-antenna amplitudes: no core antenna solved.', _chain('refused', rc=2))
+            br.reduce_opened, br.combine = reduce, disagree                         # the hour's combination
+            assert t.go() == 2, t.text
+            said(t.out, 'Peel measurement failed</b>: the hour summary of the per-antenna amplitudes: the per-antenna amplitudes of two '
+                        'nights, of per-antenna amplitudes 1.0, antenna pattern.', _chain('refused', rc=2))
+            br.combine, br.reduce_opened = combine, fault                           # an unforeseen error: the unit's record
+            try:
+                t.go('--fresh')
+                raise AssertionError('an unforeseen error must end the process')
+            except RuntimeError:
+                pass
+            said(t.out, 'per-antenna amplitudes of 50MHz', _chain('error', rc=1, started=t.unit('50MHz')['started']))
+        finally:
+            br.reduce_opened, br.combine = reduce, combine
+        section, mail._section = mail._section, lambda *a: {}['beam_response']      # a fault of the section itself
+        try:
+            said(t.out, 'this section could not be built (KeyError: &#x27;per-antenna amplitudes&#x27;)', _chain())
+        finally:
+            mail._section = section
+
+
+def test_the_email_says_where_the_solutions_were_looked_for():
+    # no Phase 1 run of the hour; then one, without solutions; then a log that names it, with another run holding solutions
+    with Tree() as t:
+        assert t.go() == 0
+        nothing = 'No peel solutions saved for this hour, in any subband: nothing was measured.'
+        html = _mail(t.out, _chain())
+        assert f'<p>{nothing} Searched: <code>{t.p1}/{LST}/{DATE}</code> (no Phase 1 run of this hour there).</p>' in html, html
+        os.makedirs(os.path.join(t.p1, LST, DATE, RUN, '55MHz'))
+        assert t.go() == 0
+        html = _mail(t.out, _chain())
+        assert f'<p>{nothing} Searched: <code>{t.p1}/{LST}/{DATE}</code> (Phase 1 run {RUN}).</p>' in html, html
+        t.put(['55MHz'], RUN2)
+        t.log({b: RUN for b in CFG.instrument.ALL_SUBBANDS})
+        assert t.go() == 0 and t.read == [], t.text
+        html = _mail(t.out, _chain())
+        assert 'Nothing was measured.' in html and nothing not in html and f'Phase 1 runs {RUN}, {RUN2}' in html, html
+        assert f'No peel solutions saved for 55MHz in {RUN}, the Phase 1 run the hour&#x27;s images are from ({RUN2} holds some).' in html
+        assert html.count(f'in {RUN}, the Phase 1 run') == 2, html                  # the 14 others in one sentence
+    # a tree that is not there says nothing about the hour: a failure, never 'none saved'
+    with Tree(FEW[:1]) as t:
+        CFG.peelqa.SOLUTIONS_ROOT = os.path.join(t.d, 'no_such_tree')
+        assert t.go() == 2 and t.read == [], t.text
+        html = _mail(t.out, _chain('refused', rc=2))
+        assert (f'Peel measurement failed</b>: no subband could be measured: the tree of peel solutions {t.d}/no_such_tree does not '
+                'exist.') in html, html
+        assert 'No peel solutions saved' not in html and '0 of 15 subbands measured' in html and html.count('does not exist') == 1, html
+    # gone after a measurement: the run fails, and what was measured before stands and is shown
+    with Tree(FEW) as t:
+        assert t.go() == 0, t.text
+        shown, was, tree = _value(_mail(t.out, _chain())), t.bands(), f'{t.d}/no_such_tree'
+        CFG.peelqa.SOLUTIONS_ROOT = tree
+        assert t.go() == 2 and t.read == [] and t.rec()['n_measurements'] == 3, t.text
+        for b, e in t.bands().items():
+            assert e['status'] == ('already measured' if b in FEW else 'refused') and f'{tree} does not exist' in e['reason'], e
+            assert e['reductions'] == was[b]['reductions'], e
+        html = _mail(t.out, _chain('refused', rc=2))
+        assert _value(html) == shown and '3 of 15 subbands measured' in html and f'{tree} does not exist' in html, html
+
+
+def test_the_email_names_what_stopped_the_run():
+    """The step refused before its first unit (too little free space for its products): the reason, not an exit code."""
+    from exopipe.phase3.core import space
+    require, why = space.Gate.require, 'R-SPACE: 3.1 TB free under the Lustre quota, floor 5.0 TB'
+
+    def full(self, *a, **k):
+        raise record.Refusal(why + ' (test)')
+    with Tree(FEW[:1]) as t:
+        began = record.utcnow()
+        space.Gate.require = full
+        try:
+            assert t.go() == 2 and t.read == [], t.text
+        finally:
+            space.Gate.require = require
+        html = _mail(t.out, _chain('refused', rc=2, started=began))
+        assert f'Peel measurement failed</b>: refused: {why} (test).' in html and 'exit code' not in html, html
+        # of this hour, and of a run since the closing step began
+        assert why not in _mail(t.out, _chain('refused', rc=2, started='2099-01-01T00:00:00Z'))
+        assert why not in _mail(t.out, _chain('refused', rc=2, started=began), '04h_2024-12-22')
+        assert t.go() == 0 and why not in _mail(t.out, _chain()), t.text
+
+
+def test_the_email_dates_an_earlier_runs_values():
+    """The chain record holds no entry of the step (a job submitted before it was a closing step; an email sent by hand)."""
+    t = clean_hour()
+    r = t.rec()
+    for chain in (_chain(None), None):
+        html = _mail(t.out, chain)
+        assert f'<p>Measured in an earlier run, at {r["written_utc"]}. 8 of 15 subbands measured.' in html, html
+        assert _value(html) == f'{r["diffractive_scale"]["headline"]["r_diff_60MHz_m"]:,.0f}', html
+    assert 'in an earlier run' not in _mail(t.out, _chain())
+    with Tree() as t:
+        assert t.go() == 0
+        html = _mail(t.out, _chain(None))
+        assert f'<p>Looked for in an earlier run, at {t.rec()["written_utc"]}. No peel solutions saved for this hour' in html, html
 
 
 def test_the_email_when_there_is_no_measurement():
@@ -806,8 +1301,10 @@ def test_the_email_when_there_is_no_measurement():
     for (st, rc), text in want.items():
         html = _mail(empty, _chain(st, rc=rc))
         assert '<b>Peel measurement failed</b>: ' in html and text in html, (st, rc, html)
-    html = _mail(empty, _chain('error', rc=None, reason='the closing job ended 2 times in this step (out of memory, or a node failure)'))
-    assert '<b>Peel measurement failed</b>: the closing job ended 2 times in this step' in html, html
+    html = _mail(empty, _chain('error', rc=None, reason='2 closing jobs of this hour ended without finishing (out of memory, or a node '
+                                                        'failure), 1 of them in this step'))
+    assert '<b>Peel measurement failed</b>: 2 closing jobs of this hour ended without finishing' in html, html
+    assert (f'It is not repeated by itself. To measure the hour by hand: <code>exopipe3 peelqa --epochs {ITEM}</code>.') in html, html
     # killed after an earlier run measured the hour: a failure, that names the earlier measurement and shows none of its values
     html = _mail(t.out, _chain('error', rc=-9, started='2099-01-01T00:00:00Z'))
     assert 'Peel measurement failed</b>: killed by signal 9' in html and 'An earlier measurement of this hour, of 20' in html, html
@@ -829,7 +1326,7 @@ def test_the_email_when_there_is_no_measurement():
         finally:
             ds.fit_hour = fit
         html = _mail(s.out, _chain('error', rc=1))
-        assert 'Peel measurement failed</b>: hour: ' in html and 'division by zero' in html and 'exit code 1' in html, html
+        assert 'Peel measurement failed</b>: hour: ' in html and 'division by zero' in html and 'exit code' not in html, html
         # the next run is killed before it writes anything: the reason is its own, not the one the run before left
         html = _mail(s.out, _chain('error', rc=-9, started='2099-01-01T00:00:00Z'))
         assert 'Peel measurement failed</b>: killed by signal 9' in html and 'division by zero' not in html, html
@@ -843,7 +1340,7 @@ def test_the_email_when_there_is_no_measurement():
             ds.fit_hour = fit
         html = _mail(s.out, _chain('refused', rc=2))
         assert 'Peel measurement failed</b>: the fit of the diffractive scale: no &lt;two&gt; subbands agree' in html, html
-        assert '1 of 15 subbands measured' in html and '<table' not in html
+        assert '1 of 15 subbands measured' in html and '<table' not in html and 'earlier fit' not in html, html
         # the same fit is tried again, not remembered as refused
         assert s.go() == 0 and s.read == [] and s.rec()['diffractive_scale']['refused'] is None, s.text
         assert 'Already measured' not in _mail(s.out, _chain())

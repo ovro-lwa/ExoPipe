@@ -17,21 +17,26 @@ writes. It runs whatever the chain's outcome, and its own outcome never changes 
 "peel measurement failed: <reason>".
 Units of work: each subband of the hour (<LST>_<date>.<subband>), one after another, then <LST>_<date>.hour, the fit over the
 subbands and the hour's summary of the beam response. A subband already measured from the same file by the same version of both
-tools is not read again (lib/peelqa/stages.already_measured), with or without --resume; --fresh measures it again.
+tools is not read again (lib/peelqa/stages.already_measured), with or without --resume; --fresh measures it again. An earlier
+result that is still valid stays until a new one has passed its content tests, marked with why it was kept: its solution file is
+gone and the tool has a newer version since, or the new measurement or fit was refused.
 Inputs:  <peelqa.SOLUTIONS_ROOT, else paths.PHASE1_ROOT>/<LST>/<date>/<Phase 1 run>/<subband>/peeling_solutions/
          <subband>_<date>_<LST>_sky.npz, of the Phase 1 run the hour's images were made from (stages.select_inputs);
-         data_decisions.csv (an excluded hour is measured, and marked excluded).
+         data_decisions.csv: an excluded subband is measured, and left out of the fit and of the summary, which name it; an
+         hour excluded as a whole (Full, which any excluded subband but 18 MHz makes it) is measured, marked, and not ranked in
+         the email.
 Outputs: <out>/<LST>/<date>/ (default out: paths.PEEL_QA_ROOT): reduced/ (both reductions of each subband), the hour's record, tables
          and plots of the two tools, and peelqa_<LST>_<date>.json, the hour record. A subband's unit record says in meta
          'measurement' whether BOTH reductions passed their content tests, and of which solution file. Replaced files are moved to
-         superseded/. Nothing is deleted.
+         superseded/, and a new product that fails its content tests stays in unproven/. Nothing is deleted.
 Failure modes:
   P1  no solutions saved for a subband: named in the unit and the hour record ("no peel solutions saved for 55 MHz"). When no
       subband has any (all nights up to 2026-12-12) the hour is done with zero measurements (exit 0).
-  P2  a solution file that cannot be used (truncated, other content than its name, changed while read), or solutions in several
-      Phase 1 runs without a Phase 2 log to choose by: the subband is refused with the reason, the hour is fitted from the others
-      (exit 2).
-  P3  a reduction or an hour product that fails its content test, or a fit the tool refuses: that unit is refused (exit 2).
+  P2  a solution file that cannot be used (truncated, other content than its name, changed while read), solutions in several
+      Phase 1 runs without a Phase 2 log to choose by, or the whole tree of solutions not there: the subband is refused with the
+      reason, the hour is fitted from the others and from what was measured before (exit 2).
+  P3  a reduction or an hour product that fails its content test, or a fit the tool refuses: that unit is refused (exit 2); an
+      earlier one stays.
   P4  anything else: exit 1; the subbands measured before it keep their products and records.
 """
 SUMMARY = "the hour's diffractive scale and per-antenna beam response, from its sky peel solutions"
@@ -67,8 +72,10 @@ def run(args, run):
         print(f'{item}: solutions under {where["solutions_root"]}; {where["rule"]}', flush=True)
         if run.dry_run:
             for s in chosen:
-                old = stages.already_measured(run, f'{item}.{s["subband"]}', s)
-                print(f'  {s["subband"]}: ' + (f'already measured {old["finished"]}' if old else s['reason'] or f'measure {s["path"]}'))
+                held = stages.held_reductions(run, f'{item}.{s["subband"]}', s)
+                stands = stages.already_measured(run, s, held)
+                print(f'  {s["subband"]}: ' + (f'already measured {stages.measured_utc(held)}' if stands else
+                                               s['reason'] or f'measure {s["path"]}'))
             continue
         cache, entries = {}, []                 # the antenna positions, read once for the hour
         for s in chosen:

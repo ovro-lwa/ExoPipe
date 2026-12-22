@@ -168,6 +168,8 @@ TERMINAL = ('done', 'refused', 'no-input', 'failed', CELLS_REFUSED, NOT_ALLOWED)
 AFTER_OK = ('done', 'no-input', CELLS_REFUSED)
 ITEM_CELL_RE = re.compile(r'^(?P<lst>\d\dh)_(?P<scope>\S+)$')   # an <LST>_<scope> item: {item_lst} / {item_scope} (run update)
 RC_STATUS = {0: 'done', 2: 'refused', 3: 'no-input'}
+_CLOSING_STOP_S = 60.0        # s to end after SIGTERM, then after SIGKILL (_end_closing_step); a step needs up to 10 s for its
+#                               descendants alone (cli._CHILD_TERM_S + _CHILD_KILL_S)
 OUTCOME_FD_ENV = 'EXOPIPE3_STEP_OUTCOME_FD'   # the descriptor a chain step writes its outcome to (step_outcome / hand_outcome)
 OUTCOME_PROTOCOL = 1
 REASON_CHARS = 600                      # a refused cell's reason kept in the item record (the step's unit record holds all of it)
@@ -1072,7 +1074,9 @@ def _roots_here(j, job, host, lane):
 
 def _closing_steps(j, it, ipath, rec, log, host, lane, attempts, status, rc, head, root):
     """The chain's closing steps (runner.CHAIN_FINALLY) for an item whose chain ended in ``status``; they read the outcome
-    from its record ({record}); their exit codes go under 'finally' and never change the item's status."""
+    from its record ({record}); their exit codes go under 'finally' and never change the item's status. A closing step that
+    is still running after runner.CLOSING_STEP_LIMIT_S is stopped (_end_closing_step) and recorded as an error with that
+    reason, so that a step that hangs holds up neither the lane nor the closing steps after it (the email)."""
     fin = []
     rec.update(chain_status=status, rc=rc)
     rec['finally'] = fin
@@ -1090,9 +1094,30 @@ def _closing_steps(j, it, ipath, rec, log, host, lane, attempts, status, rc, hea
                      'pid': p.pid, 'attempt': attempts}
             fin.append(entry)
             _wjson(ipath, rec)
-            frc = p.wait()
-            entry.update(status=RC_STATUS.get(frc, 'error'), rc=frc, finished=_now())
+            limit = float(_cfg().runner.CLOSING_STEP_LIMIT_S)
+            try:
+                frc = p.wait(timeout=limit)
+            except subprocess.TimeoutExpired:
+                frc = _end_closing_step(p)
+                entry['reason'] = (f'stopped at its time limit of {limit / 60:g} minutes (runner.CLOSING_STEP_LIMIT_S)'
+                                   + (f'; process {p.pid} on {host} has not ended' if frc is None else ''))
+                lf.write(f'\n===== {_now()} closing step {k + 1} {entry["reason"]}\n')
+                lf.flush()
+            entry.update(status='error' if entry.get('reason') else RC_STATUS.get(frc, 'error'), rc=frc, finished=_now())
             _wjson(ipath, rec)
+
+
+def _end_closing_step(p):
+    """Stop the closing step ``p`` (its own process number only): SIGTERM, on which a step records its unit as interrupted
+    (cli._sigterm_interrupts), then SIGKILL, _CLOSING_STOP_S after each. Returns its exit code, or None when it has not ended
+    (a process waiting for a hung file system cannot be killed): it is left behind and the caller goes on."""
+    for stop in (p.terminate, p.kill):
+        stop()
+        try:
+            return p.wait(timeout=_CLOSING_STOP_S)
+        except subprocess.TimeoutExpired:
+            pass
+    return None
 
 
 def _run_item(j, job, it, st, host, lane):

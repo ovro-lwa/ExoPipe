@@ -780,8 +780,12 @@ class runner(_Section):
     # Before the email, the hour's two measurements from its sky peel solutions (steps/peelqa.py). A closing step, not a
     # step of the chain: only the email reads its products, so its failure must not stop or hold up any step of the hour, and
     # it runs whatever the chain's outcome. The email says when it failed, was killed or is not switched on. A closing step
-    # before the last one that keeps dying is given up so that the email is still sent (driver.run_finally).
+    # before the last one that keeps dying is given up so that the email is still sent (driver.run_finally), and one that
+    # hangs is stopped (CLOSING_STEP_LIMIT_S).
     CHAIN_FINALLY = {'epoch': ['peelqa --epochs {item}', 'notify --epochs {item} --chain-record {record}']}
+    # s: the longest one closing step may run under the runner; then it is stopped and the next one (the email) runs. The same
+    # hour as the per-hour driver's closing job (driver.FINALLY_RESOURCES): the largest hour measured took 482 s.
+    CLOSING_STEP_LIMIT_S = 3600
     # Roots a chain's steps read that must be directories on the node running an item (core/runner.py gate R-ROOTS: refused
     # before the first step, naming each root, instead of a step crashing on the missing path; a root the site file's
     # NODE_LOCAL_ROOTS give to another host refuses too). Config names ('section.KEY'), resolved at submit; hosts come only

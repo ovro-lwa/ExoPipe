@@ -3,7 +3,7 @@
 
     python drive_fake_step.py NAME --epochs EPOCH --out DIR [--units N] [--sleep S] [--rc K] [--fail-once FLAG]
                               [--fail-always] [--refuse-cell CELL] [--subbands SB[:STATUS],...] [--resume] [--record PATH]
-                              [--not-allowed KEY] [--kill-job N] [anything else: ignored]
+                              [--not-allowed KEY] [--kill-job N] [--ignore-term] [anything else: ignored]
 
 Each unit u of the hour writes DIR/_records/NAME/EPOCH_u<u>.json ('running', then 'done') and appends 'start' and 'done' lines
 to DIR/ran.log ("NAME EPOCH u<u> start|done|skip pid"). With --resume a unit whose record is 'done' is skipped ('skip' line), as
@@ -19,7 +19,8 @@ allowance does not open it to KEY (runner.not_allowed_outcome's form: --out DIR,
 --kill-job N: in the first N runs of the step, kill the process that started it (the Slurm job's) outright, as a job over
 its memory is ended, and end. A step started with refused cells (EXOPIPE3_UPSTREAM_REFUSED) logs
 "NAME EPOCH upstream CELL,...". NAME 'fin' is a closing step: it copies the chain record's status, summary and refused cells
-(--record, the runner's {record}) to DIR/fin_EPOCH.json.
+(--record, the runner's {record}) to DIR/fin_EPOCH.json; with --kill-job or --sleep it first logs "fin EPOCH started", and
+"fin EPOCH done" stands for the sent email; --ignore-term: a SIGTERM comes too late to stop it, it ends as usual.
 """
 import argparse
 import json
@@ -58,9 +59,18 @@ def main(argv):
     ap.add_argument('--subbands')
     ap.add_argument('--not-allowed')
     ap.add_argument('--kill-job', type=int, default=0)
+    ap.add_argument('--ignore-term', action='store_true')
     a, _ = ap.parse_known_args(argv)
     os.makedirs(a.out, exist_ok=True)
+    if a.ignore_term:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if a.kill_job or (a.name == 'fin' and a.sleep):
+        _log(a.out, f'{a.name} {a.epochs} started')
+        if sum(l.startswith(f'{a.name} {a.epochs} started') for l in open(os.path.join(a.out, 'ran.log'))) <= a.kill_job:
+            os.kill(os.getppid(), signal.SIGKILL)
+            return 0
     if a.name == 'fin':
+        time.sleep(a.sleep)
         rec = json.load(open(a.record))
         _w(os.path.join(a.out, f'fin_{a.epochs}.json'), {'chain_status': rec.get('chain_status'), 'status': rec.get('status'),
                                                           'steps': [s.get('status') for s in rec.get('steps') or []],
@@ -68,11 +78,6 @@ def main(argv):
                                                           'refused_by_cell': rec.get('refused_by_cell')})
         _log(a.out, f'fin {a.epochs} done')
         return 0
-    if a.kill_job:
-        _log(a.out, f'{a.name} {a.epochs} started')
-        if sum(l.startswith(f'{a.name} {a.epochs} started') for l in open(os.path.join(a.out, 'ran.log'))) <= a.kill_job:
-            os.kill(os.getppid(), signal.SIGKILL)
-            return 0
     up = os.environ.get('EXOPIPE3_UPSTREAM_REFUSED')
     if up:
         _log(a.out, f'{a.name} {a.epochs} upstream {",".join(e["cell"] for e in json.loads(up))}')

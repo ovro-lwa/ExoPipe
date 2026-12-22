@@ -56,6 +56,9 @@ Checked:
     previous attempt kept) and leaves other hours alone;
 24. a closing step before the last one (the email) in which driver.RETRY closing jobs were killed outright is recorded as an
     error with the reason, and the last one runs; one that ends in time is not given up, and the last one never is;
+24b. one email in every order of lost closing jobs (before any step, in the step before the email, in the email), for
+    driver.RETRY 0, 1 and 2, and after a SIGTERM in either step; the measurements get RETRY jobs in all and are not repeated
+    after a SIGTERM; `drive retry` starts the count again; an email that always kills its job ends the hour, not a loop;
 25. a step not yet allowed to write production (runner.NOT_ALLOWED_CHAINS; its outcome from the CLI's --out guard) is
     recorded not-allowed with its key, its job exits 0 and the chain goes on; the hour ends not-allowed with the PARTIAL
     summary, its closing job runs, and it gets no retention record (its raw data are never released).
@@ -92,13 +95,14 @@ class Scenario:
     """A scratch directory, a fake Slurm state, a config file of the overrides (applied here and forwarded to every job
     process) and the driver's free-space reader replaced by FREE."""
 
-    def __init__(self, name, chain, fin=True, **drv):
-        self.name, self.chain, self.fin, self.drv = name, chain, fin, drv
+    def __init__(self, name, chain, fin=True, email='', **drv):
+        self.name, self.chain, self.fin, self.email, self.drv = name, chain, fin, email, drv
 
     def closing(self):
-        """The chain's closing steps: the ones given (``fin`` a list), then the one that writes fin_<epoch>.json."""
+        """The chain's closing steps: the ones given (``fin`` a list), then the one that writes fin_<epoch>.json (with the
+        options ``email``)."""
         more = [c.replace('OUT', self.out) for c in self.fin] if isinstance(self.fin, list) else []
-        return more + ['fin --epochs {item} --record {record} --out ' + self.out] if self.fin else []
+        return more + ['fin --epochs {item} --record {record} --out ' + self.out + self.email] if self.fin else []
 
     def __enter__(self):
         from exopipe.phase3.config import CFG
@@ -762,7 +766,8 @@ def test_closing_step_that_kills_its_job():
         seen = closing(S, 3)
         assert [[(e['name'], e['status'], e['tries']) for e in s] for s in seen] == [
             [('peel', 'running', 1)], [('peel', 'running', 2)], [('peel', 'error', 2), ('fin', 'done', 1)]], seen
-        assert 'the closing job ended 2 times in this step' in seen[-1][0]['reason'], seen[-1]
+        assert '2 closing jobs of this hour ended without finishing' in seen[-1][0]['reason'] \
+            and '2 of them in this step' in seen[-1][0]['reason'], seen[-1]
         assert S.count(f'peel {E} started') == 2 and S.count(f'fin {E} done') == 1, S.ran()
         assert os.path.isfile(os.path.join(S.out, f'fin_{E}.json'))
         out = S.tick()
@@ -780,6 +785,114 @@ def test_closing_step_that_kills_its_job():
         out = S.tick()
         assert any(l.startswith(f'FINISH {E}') and 'closing steps unfinished after 2 jobs' in l for l in out), out
     print('  24 closing step that kills its job: given up after RETRY jobs, the email step still runs: ok')
+
+
+def _closing_jobs(S, epoch, plan):
+    """Run the hour's chain, then one closing job per entry of ``plan``: 'run'; 'lost' (the job dies on its node before it
+    runs anything); 'stop NAME' (SIGTERM once step NAME runs). Then two passes more. Returns the number of closing jobs."""
+    S.tick([epoch])
+    S.run_ready()
+    for what in plan:
+        S.tick()
+        mine = [j['id'] for j in S.jobs().values() if j['name'].endswith('.fin') and j['state'] == 'PENDING']
+        assert len(mine) == 1, (plan, what, mine)
+        if what == 'run':
+            S.run_ready()
+        elif what == 'lost':
+            with FS.State(S.state) as st:
+                st['jobs'][mine[0]].update(state='NODE_FAIL', rc=1)
+        else:
+            step = what.split()[1]
+            began = lambda: sum(l.startswith(f'{step} {epoch} ') and l.endswith((' start', ' started')) for l in S.ran())
+            n0, t0 = began(), time.time()
+            p = FS.start(S.state, mine[0])
+            while began() == n0:
+                assert time.time() - t0 < 120 and p.poll() is None, f'{step} did not start'
+                time.sleep(0.05)
+            subprocess.run([PY, FAKE, 'scancel', mine[0]], check=True)
+            FS.wait(S.state, mine[0], p)
+    for _ in range(2):
+        S.tick()
+        S.run_ready()
+    return sum(j['name'].endswith('.fin') for j in S.jobs().values())
+
+
+def test_one_email_whatever_the_closing_jobs_lose():
+    from exopipe.phase3.core import driver
+    E = '19h_2026-08-05'
+    peel, slow = 'peel --epochs {item} --out OUT --units 1', ' --sleep 3'
+    cases = [
+        # what, RETRY, the measurements' step, the email's options, closing jobs, (status, runs, jobs lost) of the measurements
+        ('a job lost before any step, then two killed', 2, peel + ' --kill-job 9', '', ['lost', 'run', 'run'], ('error', 1, 2)),
+        ('killed twice, then the email\'s job lost', 2, peel + ' --kill-job 9', '', ['run', 'run', 'lost', 'run'], ('error', 2, 3)),
+        ('killed twice, then in the email', 2, peel + ' --kill-job 9', ' --kill-job 1', ['run'] * 4, ('error', 2, 2)),
+        ('two jobs lost before any step', 2, peel, '', ['lost', 'lost', 'run'], ('error', 0, 2)),
+        ('RETRY 2, killed every time', 2, peel + ' --kill-job 9', '', ['run'] * 3, ('error', 2, 2)),
+        ('RETRY 1, killed every time', 1, peel + ' --kill-job 9', '', ['run'] * 2, ('error', 1, 1)),
+        ('RETRY 1, killed, then the email\'s job lost', 1, peel + ' --kill-job 9', '', ['run', 'lost', 'run'], ('error', 1, 2)),
+        ('RETRY 0, killed every time', 0, peel + ' --kill-job 9', '', ['run'] * 2, ('error', 1, 1)),
+        ('RETRY 0, nothing lost', 0, peel, '', ['run'], ('done', 1, 0)),
+        ('a job lost, then a good one', 2, peel, '', ['lost', 'run'], ('done', 1, 0)),
+        ('SIGTERM in the measurements', 2, peel + slow, '', ['stop peel', 'run'], ('interrupted', 1, 0)),
+        ('SIGTERM in the email', 2, peel, slow, ['stop fin', 'run'], ('done', 1, 0)),
+        ('SIGTERM in the email, too late', 2, peel, slow + ' --ignore-term', ['stop fin'], ('done', 1, 0)),
+    ]
+    for what, retry, first, email, plan, (status, runs, lost) in cases:
+        with Scenario('oneemail', CHAIN3, fin=[first], email=email, RETRY=retry) as S:
+            n = _closing_jobs(S, E, plan)
+            fin = S.item(E)['finally']
+            assert S.count(f'fin {E} done') == 1, (what, S.count(f'fin {E} done'), fin)
+            assert n == len(plan), (what, n)
+            assert [e['name'] for e in fin] == ['peel', 'fin'] and [e['status'] for e in fin] == [status, 'done'], (what, fin)
+            assert sum(l in (f'peel {E} started', f'peel {E} u0 start') for l in S.ran()) == runs, (what, S.ran())
+            assert S.hour(E)['state'] == 'finished', (what, S.hour(E))
+            if status == 'error':
+                assert f'{lost} closing job' in fin[0]['reason'] and f'{runs} of them in this step' in fin[0]['reason'], fin[0]
+            elif status == 'interrupted':
+                assert 'SIGTERM' in fin[0]['reason'], fin[0]
+    # `drive retry` of such an hour: the count starts again, and the measurements run
+    with Scenario('oneretry', CHAIN3, fin=[peel + ' --kill-job 1'], RETRY=1) as S:
+        assert _closing_jobs(S, E, ['run', 'run']) == 2 and S.item(E)['finally'][0]['status'] == 'error'
+        assert S.item(E)[driver.CLOSING_LOST] == 1, S.item(E)
+        driver.request('retry', [E])
+        for _ in range(2):
+            S.tick()
+            S.run_ready()
+        assert [e['status'] for e in S.item(E)['finally']] == ['done', 'done'], S.item(E)['finally']
+        assert driver.CLOSING_LOST not in S.item(E), S.item(E)
+    # the same when the retry runs a refused stage again first
+    chain = [CHAIN3[0], 's2 --epochs {item} --out OUT --units 1 --rc 2 --fail-once FLAG']
+    with Scenario('stageretry', chain, fin=[peel + ' --kill-job 1'], RETRY=1) as S:
+        assert _closing_jobs(S, E, ['run', 'run']) == 2 and S.hour(E)['outcome'] == 'refused', S.hour(E)
+        assert S.item(E)[driver.CLOSING_LOST] == 1 and S.item(E)['finally'][0]['status'] == 'error', S.item(E)
+        driver.request('retry', [E])
+        for _ in range(4):
+            S.tick()
+            S.run_ready()
+        assert S.hour(E)['outcome'] == 'done' and [e['status'] for e in S.item(E)['finally']] == ['done', 'done'], S.item(E)
+        assert driver.CLOSING_LOST not in S.item(E), S.item(E)
+    # Slurm puts the killed job back in the queue under its own number, so advance never sees it end: the step's tries count
+    with Scenario('requeued', CHAIN3, fin=[peel + ' --kill-job 9'], RETRY=2) as S:
+        S.tick([E])
+        S.run_ready()
+        S.tick()
+        mine, = [j['id'] for j in S.jobs().values() if j['name'].endswith('.fin')]
+        for _ in range(3):
+            assert S.count(f'fin {E} done') == 0, S.ran()
+            FS.wait(S.state, mine, FS.start(S.state, mine))
+            with FS.State(S.state) as st:
+                st['jobs'][mine].update(state='PENDING', rc=None)
+        fin = S.item(E)['finally']
+        assert S.count(f'fin {E} done') == 1 and S.count(f'peel {E} started') == 2, S.ran()
+        assert [e['status'] for e in fin] == ['error', 'done'] and driver.CLOSING_LOST not in S.item(E), S.item(E)
+        assert '2 closing jobs of this hour' in fin[0]['reason'], fin[0]
+    # an email that kills every job of it: RETRY resubmissions of its own, then the hour ends
+    for retry, jobs in ((0, 2), (1, 3), (2, 5)):
+        with Scenario('noemail', CHAIN3, fin=[peel + ' --kill-job 9'], email=' --kill-job 99', RETRY=retry) as S:
+            assert _closing_jobs(S, E, ['run'] * jobs) == jobs, retry
+            assert S.hour(E)['state'] == 'finished' and S.hour(E)['fin_failures'] == jobs, S.hour(E)
+            assert S.count(f'peel {E} started') == max(1, retry) and S.count(f'fin {E} started') == retry + 1, S.ran()
+    print('  24b one email in every order of lost and stopped closing jobs: ok')
 
 
 def test_accounting_before_finished():
@@ -1246,6 +1359,7 @@ def main():
     test_node_down_rebook()
     test_closing_job_failures()
     test_closing_step_that_kills_its_job()
+    test_one_email_whatever_the_closing_jobs_lose()
     test_accounting_before_finished()
     test_free_space_cache_and_shared_helpers()
     test_cells_refused()

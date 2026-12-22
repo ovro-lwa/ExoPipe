@@ -490,12 +490,34 @@ def run_stage(job, item, k):
     return 2 if s == 'refused' else (143 if s == 'interrupted' else 1)
 
 
+CLOSING_LOST = 'closing_jobs_lost'      # item record: closing jobs of this closing that ended with steps unfinished (advance)
+
+
+def closing_step_ended(entry, last):
+    """Whether a closing step needs no further closing job. The last one (the email) has ended only when it ran to its own
+    end: lost with its job, or stopped by a SIGTERM, it runs again - otherwise the hour would have no email. A step before it
+    that a SIGTERM stopped (scancel, the job's time limit) is not repeated: a second job would meet the same limit, and the
+    email would wait for it; the email says how to run it by hand (lib/notify/peelqa.py)."""
+    s = entry.get('status')
+    return s not in (None, 'running') and not (last and s == 'interrupted')
+
+
+def closing_job_limits(n_steps):
+    """(lost jobs after which a closing job goes straight to the last closing step, the email; lost jobs that are submitted
+    again). The steps before the email get driver.RETRY closing jobs in all, at least one, and the email then has its own
+    driver.RETRY resubmissions: however the jobs before it were lost, it is left at least one closing job of its own."""
+    retry = int(_cfg().driver.RETRY)
+    early = max(1, retry) if n_steps > 1 else 0
+    return early, early + retry
+
+
 def run_finally(job, item):
     """The body of an hour's closing job: the chain's closing steps (runner.CHAIN_FINALLY), each once, with the item record
     for {record}; their exit codes are recorded under 'finally' and never change the item's status (the runner's rule).
-    Requeue-safe: a closing step that has ended is not run again. A closing step before the last one (the email) in which
-    driver.RETRY closing jobs ended without recording its outcome (the job killed outright: out of memory, node failure) is
-    recorded as an error and passed over: it must not cost the hour its email."""
+    Requeue-safe: a closing step that has ended (closing_step_ended) is not run again. One count decides when the steps
+    before the last one (the email) are given up: the closing jobs lost so far, whichever step they were lost in and also
+    before any step (CLOSING_LOST, written by advance before it submits the next job). At closing_job_limits' first number
+    the steps before the email are recorded as an error and passed over: they must not cost the hour its email."""
     r = _runner()
     j = r.load_job(job)
     tmpls = j.get('chain_finally') or []
@@ -509,16 +531,24 @@ def run_finally(job, item):
     fin = list(rec.get('finally') or [])
     root_ = j.get('code_root') or j['pkg_root']
     head = [j['python']] + list(_cfg().driver.STEP_HEAD)
+    early, _ = closing_job_limits(len(tmpls))
     for k, tmpl in enumerate(tmpls):
+        last = k == len(tmpls) - 1
         prev = fin[k] if k < len(fin) else {}
-        if prev.get('status') not in (None, 'running'):
+        if closing_step_ended(prev, last):
             continue
         tries = int(prev.get('tries') or 0)
-        if k < len(tmpls) - 1 and tries >= max(1, _cfg().driver.RETRY):
-            prev.update(status='error', finished=_now(), reason=f'the closing job ended {tries} times in this step '
-                        '(out of memory, or a node failure)')
+        # a job that Slurm itself put back in the queue keeps its job number, so advance never sees it end: the step's own
+        # unfinished entries count it
+        lost = max(int(rec.get(CLOSING_LOST) or 0), tries)
+        if not last and lost >= early:
+            entry = dict({'step': k, 'name': tmpl[0], 'tries': tries}, **prev)
+            entry.update(status='error', finished=_now(), reason=f'{lost} closing job{"s" if lost != 1 else ""} of this hour '
+                         f'ended without finishing (out of memory, or a node failure), {tries} of them in this step')
+            fin[k:k + 1] = [entry]
+            rec['finally'] = fin
             _write_item(job, item, rec)
-            print(f'{_now()} closing step {k + 1}/{len(tmpls)} ({tmpl[0]}) given up: {prev["reason"]}', flush=True)
+            print(f'{_now()} closing step {k + 1}/{len(tmpls)} ({tmpl[0]}) given up: {entry["reason"]}', flush=True)
             continue
         full = head + [a.replace('{item}', item).replace('{record}', ipath) for a in r._subst_vars(tmpl)] \
             + list(j.get('forward_argv') or [])
@@ -544,7 +574,11 @@ def run_finally(job, item):
             frc = p.wait()
         finally:
             signal.signal(signal.SIGTERM, old)
-        entry.update(status='interrupted' if term.got else r.RC_STATUS.get(frc, 'error'), rc=frc, finished=_now())
+        # a step that ended by itself although the SIGTERM had come keeps its own end: an email already sent is not sent again
+        stopped = term.got and frc not in r.RC_STATUS
+        entry.update(status='interrupted' if stopped else r.RC_STATUS.get(frc, 'error'), rc=frc, finished=_now())
+        if stopped:
+            entry['reason'] = 'the closing job was stopped in this step (SIGTERM: canceled, or at its time limit)'
         _write_item(job, item, rec)
         if term.got:
             return 143
@@ -882,21 +916,24 @@ def advance(ps, h):
             return
         fin = rec.get('finally') or []
         nfin = len(j.get('chain_finally') or [])
-        if len(fin) >= nfin and all(e.get('status') not in (None, 'running') for e in fin[:nfin]):
+        if len(fin) >= nfin and all(closing_step_ended(e, i == nfin - 1) for i, e in enumerate(fin[:nfin])):
             finish(ps, h, 'closing steps ended')
             return
         # a failure is a closing JOB of this closing that ended without finishing the steps; a pass whose sbatch refused
         # the closing job (no new submission) submits it again without counting one
         if subs and h.get('fin_counted') != subs[-1]['jobid']:
             f = int(h.get('fin_failures', 0)) + 1
+            limit = closing_job_limits(nfin)[1]
             if not ps.dry:
                 h['fin_failures'], h['fin_counted'] = f, subs[-1]['jobid']
-            if f > cfg.driver.RETRY:
+                rec[CLOSING_LOST] = f            # for the next closing job (run_finally); no job of the hour is live now
+                _write_item(h['job'], epoch, rec)
+            if f > limit:
                 _note(h, f'closing job ended {f} times without finishing its steps')
                 finish(ps, h, f'closing steps unfinished after {f} jobs')
                 return
             why = (f'resubmit: closing job {subs[-1]["jobid"]} ended without finishing its steps (failure {f}; '
-                   f'driver.RETRY {cfg.driver.RETRY})')
+                   f'given up after {limit + 1}: driver.RETRY {cfg.driver.RETRY})')
         else:
             why = 'the closing job is not in Slurm (its sbatch was refused): submitted again'
         submit_finally(ps, h, j, why)
@@ -1561,11 +1598,12 @@ def retry_hour(ps, hours, epoch, code=None):
     if ks:
         requeue(h['job'], epoch, rec, ks)
         rec['status'] = 'queued'
-        for k in ('chain_status', 'finally', 'failed_reason', 'summary', 'refused_cells', 'refused_by_cell'):
+        for k in ('chain_status', 'finally', CLOSING_LOST, 'failed_reason', 'summary', 'refused_cells', 'refused_by_cell'):
             rec.pop(k, None)
         _write_item(h['job'], epoch, rec)
-    elif rec.get('finally') is not None:
+    elif rec.get('finally') is not None or rec.get(CLOSING_LOST):
         rec.pop('finally', None)
+        rec.pop(CLOSING_LOST, None)
         _write_item(h['job'], epoch, rec)
     if ks and h.get('retention'):                  # its steps run again: the new end gets its own production record
         h.setdefault('retention_previous', []).append(h.pop('retention'))

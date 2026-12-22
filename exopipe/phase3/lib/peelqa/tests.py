@@ -1,6 +1,8 @@
 """Content tests of the files `exopipe3 peelqa` writes (lib/peelqa/stages.py). Context keys are optional, so
 `exopipe3 verify <class> <file>` runs them alone.
 
+  every file of the tools   checksum          byte for byte the file recorded (sha256): what tells values that were changed since,
+                                              scaled or swapped between antennas, that still look like values
   peelqa_diffscale_reduced  reduced_values    the tool reads it back; it is of the band-hour and the input file named; every
                                               source with a solved snapshot has phasors, and at least one source has some
   peelqa_antresp_reduced    reduced_values    the same: every source has values or a recorded reason, at least one has values
@@ -10,7 +12,8 @@
   peelqa_table              table_rows        the provenance line, then the columns, then rows of that many cells
   peelqa_plot               plot_pixels       a PNG that decodes and is not one color
   peelqa_hour_record        hour_record       one entry per subband; the counts and the file list agree with the entries; every
-                                              file is there (the reductions with their sha256), and reduced/ holds no other
+                                              file is there, byte for byte the one recorded, and reduced/ holds no other; the
+                                              values it quotes are those in the tools' own files (stages.block_faults)
 """
 import csv
 import glob
@@ -24,6 +27,17 @@ from exopipe.phase1 import beam_response as br
 from exopipe.phase1 import diffractive_scale as ds
 from exopipe.phase3.core.validate import content_test
 from exopipe.phase3.lib.peelqa import stages
+
+
+def checksum(path, **ctx):
+    now, was = stages._file(path)['sha256'], ctx.get('sha256')
+    return was in (None, now), now, 'none recorded to compare with' if not was else (
+        'the file recorded' if was == now else f'not the file recorded (sha256 {was})')
+
+
+for _cls in ('peelqa_diffscale_reduced', 'peelqa_antresp_reduced', 'peelqa_diffscale_record', 'peelqa_antresp_combined',
+             'peelqa_table', 'peelqa_plot'):
+    content_test(_cls, 'checksum')(checksum)
 
 
 def _other_cell(d, ctx):
@@ -146,19 +160,30 @@ def hour_record(path, **ctx):
     if r['n_measurements'] != sum(1 for e in ents if set(e['reductions']) == set(stages.TOOLS)):
         bad.append(f'{r["n_measurements"]} measurements counted')
     for e in ents:
-        if (e['reductions'] and not e['input']) or e['both_passed'] != (set(e['reductions']) == set(stages.TOOLS)):
+        if any(not r.get('input') for r in e['reductions'].values()) \
+                or e['both_passed'] != (set(e['reductions']) == set(stages.TOOLS)):
             bad.append(f'{e["subband"]}: reductions {sorted(e["reductions"])}, both_passed {e["both_passed"]}')
         if e['status'] in (stages.BAND_NONE, stages.BAND_REFUSED) and not e['reason']:
             bad.append(f'{e["subband"]}: {e["status"]} without a reason')
         for x in e['reductions'].values():
             p = os.path.join(d, stages.REDUCED_DIR, x['file'])
-            if not os.path.isfile(p) or stages._file(p) != x:
+            if not os.path.isfile(p) or stages._file(p) != {k: x[k] for k in ('file', 'sha256', 'size_bytes')}:
                 bad.append(f'{x["file"]}: missing or not the file recorded')
+    for tool in stages.HOUR_PRODUCTS:
+        b = r[tool]
+        if not b:
+            continue
+        if not b['products']:
+            bad += [] if b.get('refused') or b.get('not_made') else [f'{tool}: no product and no reason']
+            continue
+        bad += stages.block_faults(tool, b, d)
+        now = {e['subband']: e['reductions'][tool]['sha256'] for e in ents if tool in e['reductions']}
+        if not b['kept'] and any(now.get(sb) != sha for sb, sha in b['input_sha256'].items()):
+            bad.append(f'{tool}: not made from the reductions listed')
     products = [os.path.join(stages.REDUCED_DIR, x['file']) for e in ents for x in e['reductions'].values()] + [
         p['file'] for k in ('diffractive_scale', 'beam_response') for p in (r[k] or {}).get('products', [])]
     if r['files'] != sorted(products):
         bad.append(f'its file list is not that of its products: {sorted(set(r["files"]) ^ set(products))}')
-    bad += [f'{f}: missing' for f in r['files'] if not os.path.isfile(os.path.join(d, f))]
     have = {os.path.join(stages.REDUCED_DIR, os.path.basename(p)) for p in glob.glob(os.path.join(d, stages.REDUCED_DIR, '*.npz'))}
     if have - set(r['files']):
         bad.append(f'not listed: {sorted(have - set(r["files"]))}')
