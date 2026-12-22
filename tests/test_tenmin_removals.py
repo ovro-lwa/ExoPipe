@@ -411,6 +411,11 @@ def test_second_pass():
     assert how == {('S1', 'N1'): 'catalog position 0.00 arcmin',
                    ('S2', 'N2'): '1.80 pixels, 13.50 arcmin, peak 0.7 vs 0.7 Jy, 0.00 sigma apart (limit 3)',
                    ('S3', 'N3'): '2.00 pixels, 15.00 arcmin, peak 0.7 vs 0.7 Jy, 0.00 sigma apart (limit 3)'}, how
+    # a new row the first pass matched takes no part in the second: served S6's catalog position (170.2, 60) lies 6 arcmin
+    # from N5 (matched to S5 in the first pass) and from N6 - S6 pairs with N6 alone, not ambiguously
+    m = TR.match({'S5': row(170.0, 60.0), 'S6': row(172.0, 60.0, 170.2, 60.0)},
+                 {'N5': row(170.0, 60.0), 'N6': row(170.4, 60.0)}, R32, grid, 2.0)
+    assert m['map'] == {'N5': 'S5', 'N6': 'S6'} and not m['ambiguous'], m
     # without the grid, or at 0 pixels, only the catalog position widens; a row without a catalog position admits nothing
     assert TR.match(served, new, R32)['map'] == {'N1': 'S1'} == TR.match(served, new, R32, grid, 0.0)['map']
     nan = dict(served, S1=row(100.0, 30.0, float('nan'), float('nan')))
@@ -1206,6 +1211,15 @@ def test_tier_rule3_keep():
         with patch((c, 'TIER_RULE3_KEEP_TABLE', table), (c, 'TIER_RULE3_KEEP_SHA256', kt.sha256)):
             got = [CT.tier_rules_recomputed(f'{U}/{n}') for n in ('master_catalog_deepsearch_refused.csv', TS.RULE3_KEPT)]
             assert all(g[0] is True for g in got), got
+            # master_catalog.csv: the kept row of the KEEP cell (V0) passes; a refused row the table does not keep fails
+            write_csv(f'{U}/master_catalog.csv', hdr + ['ra', 'dec'], [dict(r, ra='10', dec='60') for r in cat[:1] + cat[3:]])
+            hi = lambda ops, rows, times=None: ([60.0] * len(rows), [])            # noqa: E731 - all above the floor
+            with patch((TS, 'window_exact_elevations', hi)):
+                mc = CT.tier_rules_recomputed(f'{U}/master_catalog.csv', tier='sublst')
+                assert mc[0] is True and '0 deep-search refused' in mc[2], mc
+                write_csv(f'{U}/master_catalog.csv', hdr + ['ra', 'dec'], [dict(r, ra='10', dec='60') for r in cat])
+                mc = CT.tier_rules_recomputed(f'{U}/master_catalog.csv', tier='sublst')
+                assert mc[0] is False and '2 deep-search refused' in mc[2] and "'V1'" in mc[2] and "'V0'" not in mc[2], mc
             # a kept row moved to the removed file, or a refused row the table does not keep back in the kept record: fail
             write_csv(f'{U}/master_catalog_deepsearch_refused.csv', hdr + ['deep_search_gate', 'deep_omission'],
                       list(gone.values()) + [dict(held[0])])
@@ -1275,6 +1289,17 @@ def test_served_test_keep_wrap():
     env = TT.served_keep_env(U)
     assert env == {'EXOPIPE3_SERVED_KEEP_TABLE': f'{U}/{TR.OMISSION_TABLE}',
                    'EXOPIPE3_SERVED_KEEP_SHA256': TR.BuildOmission(U).sha256}, env
+    # the serve step's pin (its build record's sha256) reaches the wrap: another sha256 makes the record unusable (every
+    # refusal stands), and served_tests_c_d hands the wrap the ctx's omission_sha256
+    bad = TT.served_keep_env(U, '0' * 64)
+    assert list(bad) == ['EXOPIPE3_SERVED_KEEP_PROBLEM'] and 'the pin 000000000000' in bad['EXOPIPE3_SERVED_KEEP_PROBLEM'], bad
+    from exopipe.phase3.lib.serve import scripts
+    seen = []
+    with patch((scripts, 'run_through', lambda *a, **k: seen.append(k['env']) or types.SimpleNamespace(
+            rc=0, tail='SERVED-TEST PASS')), (TT, 'candidates_listing', lambda path: [])):
+        assert TT.served_tests_c_d(U, omission_sha256='0' * 64)[0] is True
+        assert TT.served_tests_c_d(U, omission_sha256=env['EXOPIPE3_SERVED_KEEP_SHA256'])[0] is True
+    assert seen == [bad, env], seen
     rc, out = run(**env)
     assert rc == 0 and "C ('11h', '2024-12-23', 'Red', 'V') ''" in out \
         and "C ('08h', '2025-01-02', '18MHz', 'V') \"searchtier; deep omission KEEP judged gates rmsgate, not the pin's " \
