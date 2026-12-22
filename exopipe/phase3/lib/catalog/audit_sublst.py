@@ -342,7 +342,8 @@ def night_verdicts(d, lst, grouped, omission):
     for name, rule, col in REMOVED:
         for r in _rows(os.path.join(d, name)):
             why = f'elevation {r.get(col)} deg' if rule == 'elevation' else (r.get(col) or name)
-            out.setdefault(r['cand_id'], dict(verdict='removed', rule=rule, reason=why, row=r))
+            by = 'excluded' if rule == 'conformance' and why.startswith('excluded epoch') else rule    # catalog/excluded_since.py
+            out.setdefault(r['cand_id'], dict(verdict='removed', rule=by, reason=why, row=r))
     for r in _rows(os.path.join(d, 'master_catalog.csv')):
         c = r['cand_id']
         if c in grouped:

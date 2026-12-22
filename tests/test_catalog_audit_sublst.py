@@ -225,14 +225,20 @@ def night_views(out, lst, night, rows):
             wcsv(os.path.join(d, 'v_deep_images.csv'), IMG_COLS, [r for r in (rcsv(p) if os.path.exists(p) else []) if r['date'][:10] == night])
 
 
+EXCLUDED = 'excluded epoch (data_decisions at publish time; CLAUDE.md S2)'     # the conformance step's reason, as it writes it
+SEARCHED_AGAIN = False
+
+
 def judge(out, lst, night, exact, only=None):
     """The files of a judged night the audit reads: its tables of kept and removed detections, the merge's copy of what the
     searches gave, the floor's stage records and the merge record. ``exact``: the floor on the exact elevation, else on the nominal
-    one. ``only``: {source: 'tier' or 'floor'} the current code removes besides, by that rule."""
+    one. ``only``: {source: 'tier' or 'floor'} the current code removes besides, by that rule. A band excluded since its search
+    leaves in the conformance step (catalog/excluded_since.py), or, SEARCHED_AGAIN, its searches do not hold the night."""
+    out_ = lambda r: Policy().is_excluded(lst, r['band'], night)                                                 # noqa: E731
     every = [(n, row(n, lst, night)) for n, s in SOURCES.items() if (lst, night) in s[5]]
-    rows = [(n, r) for n, r in every if not Policy().is_excluded(lst, r['band'], night)]
+    every = [(n, r) for n, r in every if not (SEARCHED_AGAIN and out_(r))]
     kept, floor, ruled = [], [], []
-    for n, r in rows:
+    for n, r in [x for x in every if not out_(x[1])]:
         el = elevation(n, lst, night) + (0 if exact else SOURCES[n][6])
         rule = 'tier' if n == 'ruled' else (only or {}).get(n) if exact else None
         if rule == 'tier':
@@ -245,9 +251,11 @@ def judge(out, lst, night, exact, only=None):
     tables(out, kept)
     wcsv(os.path.join(out, 'master_catalog_elevation_floor.csv'), COLS, floor)
     wcsv(os.path.join(out, 'master_catalog_refused.csv'), COLS, ruled)
+    wcsv(os.path.join(out, 'master_catalog_removed.csv'), COLS + ['removal_reason'],
+         [dict(r, removal_reason=EXCLUDED) for _n, r in every if out_(r)])
     night_views(out, lst, night, [r for _n, r in every])
     rd = os.path.join(out, '_records', 'catalog', f'{lst}_B')
-    wcsv(os.path.join(rd, 'stage_merge', 'master_catalog.csv'), COLS, [r for _n, r in rows])
+    wcsv(os.path.join(rd, 'stage_merge', 'master_catalog.csv'), COLS, [r for _n, r in every])
     if exact:
         for s in TS.FLOOR_STAGES:
             jdump(os.path.join(rd, f'stage_{s}', 'stage.json'), dict(elev_epoch=TS.FLOOR_ELEV_EPOCH, elev_function=TS.FLOOR_ELEV_FUNCTION))
@@ -929,20 +937,23 @@ def test_an_excluded_carried_night_or_band_is_refused_by_name():
 
 
 def test_a_band_excluded_since_leaves_when_its_night_is_judged_again():
-    """A band excluded after its night was grouped: the plan accepts the audit that names the night, the judging drops the band,
-    the gate names each served detection that goes and why; approved one by one, the completion test finds no excluded cell."""
-    gone = [cid(n, H1, D1) for n in ('sky', 'pol')]
-    with World('band_out') as w, Patch((Policy, 'CELLS', ((H1, 'Red', D1),))):
-        st0 = w.state()
-        code, text = w.audit(*NIGHT)
-        c = jload(glob.glob(os.path.join(w.out(), 'staged', '*', A.COMPARE))[0])
-        assert code == 2 and all(any(x.startswith(f'{i}: removed by excluded (data_decisions.csv excludes its band of the night)')
-                                     for x in c['refused']) for i in gone), c['refused']
-        assert w.state() == st0
-        low = cid('low', H1, D1)
-        with Patch((CFG.catalog_sublst, 'AUDIT_APPROVED_REMOVALS', tuple(('a1', c, 'R-X') for c in gone + [low]))):
+    """A band excluded after its night was grouped: the plan accepts the audit that names the night, the judging drops the band
+    (in the conformance step, or because it was searched again without the night), the gate names each served detection that
+    goes and why; approved one by one, the completion test finds no excluded cell."""
+    from exopipe.phase3.lib.catalog import tests_per_instant as PI
+    assert PI._const('removal_rules', 'EXCLUDED') == EXCLUDED, 'the conformance step writes another reason'
+    gone, low = [cid(n, H1, D1) for n in ('sky', 'pol')], cid('low', H1, D1)
+    for again, why in ((False, EXCLUDED), (True, 'data_decisions.csv excludes its band of the night')):
+        with World(f'band_out_{again}') as w, Patch((Policy, 'CELLS', ((H1, 'Red', D1),))), built_as(SEARCHED_AGAIN=again):
+            st0 = w.state()
             code, text = w.audit(*NIGHT)
-        assert code == 0 and not {low, *gone} & set(w.det()) and 'verify exclusions: pass' in text, text
+            c = jload(glob.glob(os.path.join(w.out(), 'staged', '*', A.COMPARE))[0])
+            assert code == 2 and all(any(x.startswith(f'{i}: removed by excluded ({why})') for x in c['refused']) for i in gone), \
+                (again, text, c['refused'])
+            assert w.state() == st0
+            with Patch((CFG.catalog_sublst, 'AUDIT_APPROVED_REMOVALS', tuple(('a1', c, 'R-X') for c in gone + [low]))):
+                code, text = w.audit(*NIGHT)
+            assert code == 0 and not {low, *gone} & set(w.det()) and 'verify exclusions: pass' in text, (again, text)
 
 
 def test_an_hour_searched_under_another_size_rule_is_refused():
