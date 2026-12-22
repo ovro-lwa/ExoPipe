@@ -6,10 +6,11 @@ The floor is the exact elevation at the window's mid-time; production's sublst_p
 tables (bins 25-35, 35-50, 50-90 deg) on the nominal-LST formula elevation the tables were derived with. A row the exact
 floor admits with a formula elevation below 25 deg got no bin and refused the chain (19h staging,
 I1_19h_2025-08-08T05_Red_3290: exact 25.066 deg, formula 24.860 deg). The clamp: a key-less formula elevation in
-[24.0, 25.0) deg takes the 25-35 bin; below 24.0 deg the step refuses as an inconsistency.
+[23.5, 25.0) deg takes the 25-35 bin; below 23.5 deg the step refuses as an inconsistency (24.0 deg at first; 23.5 deg
+after the review of PR 302: the bound in the config comment of catalog_sublst.PERTIE_FALLBACK_CLAMP_MIN_DEG).
 
   test_limits     the env value '<min_deg>,<floor_deg>': two finite numbers, min below floor; else refused
-  test_edges      both sides of the 24.0 and 25.0 edges (23.999 refuses, 24.0 and 24.999 take 25-35 and are counted,
+  test_edges      both sides of the 23.5 and 25.0 edges (23.499 refuses, 23.5 and 24.999 take 25-35 and are counted,
                   25.0 is production's own 25-35 and not counted), the other band edges unchanged (34.999, 35.0, 50.0),
                   NaN and above every band keep production's None; with production's module where this node has it,
                   and the 19h row's formula elevation 24.860 deg resolving to a bin of the installed fallback table
@@ -21,13 +22,13 @@ I1_19h_2025-08-08T05_Red_3290: exact 25.066 deg, formula 24.860 deg). The clamp:
                   target, a non-call reference, an argument of a call, an attribute reference, elev_band named outside
                   fallback_key, ELEV_BANDS bound twice or in a function, no main and a syntax error refuse
   test_runner     the runner on a stand-in script: 24.5 deg takes 25-35 (in the process and in a process-pool worker),
-                  23.9 deg refuses with the clamp's line, 25.0 deg is production's; table, calib, errmodel and
+                  23.4 deg refuses with the clamp's line, 25.0 deg is production's; table, calib, errmodel and
                   --no-fallback (and its abbreviations) refuse before the script's main runs; no env, a bad env, a
                   census failure, a lowest edge other than the floor and a key function with no key at that edge
                   refuse before main; the script's exit status passes through; the script file is unchanged;
                   production's script loads through it (measure --help)
   test_stage      tier_sublst's window tie (measure, frames) and PERTIE-TEST run the runner with the script first and
-                  the clamp env from config (24.0,25.0), the runner's hash recorded; the dry plan names the runner; a
+                  the clamp env from config (23.5,25.0), the runner's hash recorded; the dry plan names the runner; a
                   clamp refusal refuses the stage with its line; the config key is protected and ruled by the A4 row
 
 Run: python3 tests/test_pertie_fallback_clamp.py, or pytest. Scratch under tempfile.gettempdir() (TMPDIR)."""
@@ -52,7 +53,7 @@ TMP = None
 PROD = '/lustre/gh/main/exopipe_ops/sublst_pertie.py'     # production's script, where this node has it
 WRAP = CS.pertie_clamp_runner()
 A4 = 'AMEND-20261222-ELEVATION-CONVENTIONS-A4-TENMIN-PERTIE-FALLBACK-BIN-KEY-STAYS-ON-FORMULA-CLAMPED'
-ENV = {W.ENV: '24.0,25.0'}
+ENV = {W.ENV: '23.5,25.0'}
 
 try:
     import pytest
@@ -173,20 +174,20 @@ def test_limits():
 def test_edges():
     mod = stand_module()
     seen = []
-    f = W.clamp(mod.fallback_key, 25.0, 24.0, seen)
+    f = W.clamp(mod.fallback_key, 25.0, 23.5, seen)
     assert f.__wrapped__ is mod.fallback_key
     # the 25.0 edge: at it, production's own key and no clamp; just below it, the clamp
     assert f('41MHz', 25.0) == '41MHz|25-35' and seen == [], seen
     assert mod.fallback_key('41MHz', 24.999) is None
     assert f('41MHz', 24.999) == '41MHz|25-35' and len(seen) == 1 and seen[0][2] == '41MHz|25-35', seen
-    # the 24.0 edge: at it, the clamp; just below it, the refusal (an inconsistency with the exact floor)
-    assert f('Red', 24.0) == 'Red|25-35' and len(seen) == 2, seen
-    for el in (23.999, 23.0, -5.0):
+    # the 23.5 edge: at it, the clamp; just below it, the refusal (an inconsistency with the exact floor)
+    assert f('Red', 23.5) == 'Red|25-35' and len(seen) == 2, seen
+    for el in (23.499, 23.0, -5.0):
         try:
             f('Red', el)
             raise AssertionError(f'{el} deg not refused')
         except RuntimeError as e:
-            assert 'PERTIE-CLAMP REFUSING' in str(e) and A4 in str(e) and 'below 24 deg' in str(e), str(e)
+            assert 'PERTIE-CLAMP REFUSING' in str(e) and A4 in str(e) and 'below 23.5 deg' in str(e) and 'at most about 1.4 deg' in str(e), str(e)
     assert len(seen) == 2, seen
     # the other edges and the key-less cases are production's
     assert (f('B', 34.999), f('B', 35.0), f('B', 49.999), f('B', 50.0), f('B', 90.0)) == (
@@ -194,15 +195,15 @@ def test_edges():
     for el in (float('nan'), 90.01, 95.0, float('inf')):
         assert f('B', el) is None, el
     assert len(seen) == 2, seen
-    print('edges: 23.999 refuses, 24.0 and 24.999 take 25-35 (counted), 25.0 is production\'s (not counted)')
+    print('edges: 23.499 refuses, 23.5 and 24.999 take 25-35 (counted), 25.0 is production\'s (not counted)')
     if os.path.isfile(PROD):
         prod = load_prod()
         seen = []
-        f = W.clamp(prod.fallback_key, W.bands_edge(prod.ELEV_BANDS, 25.0), 24.0, seen)
-        assert (f('Red', 24.860), f('Red', 25.0), f('Red', 24.0)) == ('Red|25-35',) * 3 and len(seen) == 2, seen
+        f = W.clamp(prod.fallback_key, W.bands_edge(prod.ELEV_BANDS, 25.0), 23.5, seen)
+        assert (f('Red', 24.860), f('Red', 25.0), f('Red', 23.5)) == ('Red|25-35',) * 3 and len(seen) == 2, seen
         try:
-            f('Red', 23.999)
-            raise AssertionError('production: 23.999 deg not refused')
+            f('Red', 23.499)
+            raise AssertionError('production: 23.499 deg not refused')
         except RuntimeError as e:
             assert 'PERTIE-CLAMP REFUSING' in str(e)
         with open(prod.FALLBACK_JSON) as fh:
@@ -282,11 +283,11 @@ def test_runner():
                '24.5000-24.5000 deg)'):
         assert ln in out, (ln, out)
     assert out.splitlines()[-1].startswith('PERTIE-CLAMP done'), out
-    # below 24.0 deg: the clamp's refusal stops the script (production: the measure / frames exception)
-    rc, out = run_wrap(p, ['measure', '--el', '23.9'])
-    assert rc not in (0, 2) and 'PERTIE-CLAMP REFUSING: band B: formula elevation 23.9000 deg is below 24 deg' in out \
+    # below 23.5 deg: the clamp's refusal stops the script (production: the measure / frames exception)
+    rc, out = run_wrap(p, ['measure', '--el', '23.4'])
+    assert rc not in (0, 2) and 'PERTIE-CLAMP REFUSING: band B: formula elevation 23.4000 deg is below 23.5 deg' in out \
         and 'PERTIE-CLAMP done' not in out, (rc, out)
-    rc, out = run_wrap(p, ['measure', '--el', '23.9', '--pool'])
+    rc, out = run_wrap(p, ['measure', '--el', '23.4', '--pool'])
     assert rc != 0 and 'PERTIE-CLAMP REFUSING' in out, (rc, out)
     # the exit status passes through
     rc, out = run_wrap(p, ['test', '3'])
@@ -324,7 +325,7 @@ def test_runner():
     assert rc == 2 and 'gives no key at the lowest edge 25' in out and 'MEASURED' not in out, (rc, out)
     assert not any(os.path.exists(os.path.join(os.path.dirname(x), 'mark')) for x in (p, qc, q, qn)), 'main ran'
     assert sha256(p) == h, 'the script changed'
-    print('runner: 24.5 deg -> 25-35 (process and pool worker), 23.9 deg refuses, 25.0 deg production\'s; 10 calls '
+    print('runner: 24.5 deg -> 25-35 (process and pool worker), 23.4 deg refuses, 25.0 deg production\'s; 10 calls '
           'refused before main; census, edge and no-key-at-the-edge refusals; exit status passed; script unchanged')
     if os.path.isfile(PROD):
         h = sha256(PROD)
@@ -355,10 +356,10 @@ def _ctx(dry=False):
                               chain_env=lambda **e: dict(SUBLST_LST='19h', **{k: str(v) for k, v in e.items()}),
                               log=types.SimpleNamespace(say=said.append, path=os.path.join(U, 'catalogs.log')),
                               chainlog=types.SimpleNamespace(say=said.append))
-    st = types.SimpleNamespace(inputs=[], notes=[], code=[], outputs=[], checks=[])
+    st = types.SimpleNamespace(inputs=[], notes=[], code=[], outputs=[], checks=[], meta={})
     s = types.SimpleNamespace(inp=lambda *a: st.inputs.extend(a), code=lambda *a: st.code.append(a),
                               out=lambda p, c_, **k: st.outputs.append((p, c_, k)),
-                              u=types.SimpleNamespace(note=st.notes.append,
+                              u=types.SimpleNamespace(note=st.notes.append, meta=st.meta,
                                                       check=lambda *a, **k: st.checks.append((a, k))))
     return o, s, st, said
 
@@ -368,7 +369,9 @@ def _run(fn, o, s, tails):
     calls = []
 
     def fake(ctx, s_, target, args, python='default', **k):
-        ok, text = tails[len(calls)]
+        # a call beyond the given tails (a stage that went on where it should have refused) returns a run with no line at
+        # all: the caller's check then fails on what it asserts (the refusal, the call count), never on an IndexError here
+        ok, text = tails[len(calls)] if len(calls) < len(tails) else (True, '')
         calls.append((target, list(args), python, k.get('env')))
         return types.SimpleNamespace(ok=ok, rc=0 if ok else 1, tail=text)
     keep = CS.call
@@ -387,9 +390,9 @@ def test_stage():
     from exopipe.phase3.config import CFG, ConfigRefusal
     from exopipe.phase3.core import ledger
     c = CFG.catalog_sublst
-    assert c.PERTIE_FALLBACK_CLAMP_MIN_DEG == 24.0 and c.ELEV_FLOOR_DEG == 25.0
-    assert CS.pertie_clamp_env(c) == {W.ENV: '24.0,25.0'} == ENV, CS.pertie_clamp_env(c)
-    assert 'PERTIE_FALLBACK_CLAMP_MIN_DEG' in c.PROTECTED_KEYS and c.RULED['PERTIE_FALLBACK_CLAMP_MIN_DEG'] == A4
+    assert c.PERTIE_FALLBACK_CLAMP_MIN_DEG == 23.5 and c.ELEV_FLOOR_DEG == 25.0
+    assert CS.pertie_clamp_env(c) == {W.ENV: '23.5,25.0'} == ENV, CS.pertie_clamp_env(c)
+    assert 'PERTIE_FALLBACK_CLAMP_MIN_DEG' in c.PROTECTED_KEYS and A4 in c.RULED['PERTIE_FALLBACK_CLAMP_MIN_DEG']
     try:
         CFG.apply_override_strings(['catalog_sublst.PERTIE_FALLBACK_CLAMP_MIN_DEG=20.0'])
         raise AssertionError('the clamp limit was overridden')
@@ -417,13 +420,22 @@ def test_stage():
     f_args = ['frames'] + common + ['--workers', '4', '--shards', '3', '--rows', 'master_catalog.csv', '--near-pulsars']
     assert [(t, a, p) for t, a, p, _e in calls] == [(WRAP, [script] + m_args, 'default'),
                                                      (WRAP, [script] + f_args, 'flow')], calls
-    assert all(e[W.ENV] == '24.0,25.0' and e['SUBLST_LST'] == '19h' for *_x, e in calls), calls
+    assert all(e[W.ENV] == '23.5,25.0' and e['SUBLST_LST'] == '19h' for *_x, e in calls), calls
     assert st.code == [(WRAP, script)], st.code
     assert done_m in st.notes and done_f in st.notes and done_m in said, (st.notes, said)
-    assert all(WRAP + ' ' + script in ln for ln in plan) and '24.0,25.0' in plan[0], plan
+    assert st.meta.get('pertie_clamp') == [done_m, done_f], st.meta
+    assert all(WRAP + ' ' + script in ln for ln in plan) and '23.5,25.0' in plan[0], plan
+    # a runner that ends without its done line (measure, then frames) refuses the stage: the clamp is not proven applied
+    for k, tails in ((1, [(True, 'x\n2026-12-22T00:00:00Z MEASURED 240 rows\n')]),
+                     (2, [(True, 'x\n2026-12-22T00:00:00Z MEASURED 240 rows\n' + done_m),
+                          (True, '2026-12-22T00:00:00Z FRAMES-DONE x\n')])):
+        o, s, st, said = _ctx()
+        how, calls, _plan = _run(CS.st_tie_pulsars, o, s, tails)
+        assert isinstance(how, record.Refusal) and 'no PERTIE-CLAMP done line' in str(how) and len(calls) == k \
+            and 'pertie_clamp' not in st.meta, (k, how, calls, st.meta)
     # a clamp refusal refuses the stage with its line; frames never runs
     o, s, st, said = _ctx()
-    tail = 'Traceback\nRuntimeError: PERTIE-CLAMP REFUSING: band Red: formula elevation 23.9000 deg is below 24 deg\n'
+    tail = 'Traceback\nRuntimeError: PERTIE-CLAMP REFUSING: band Red: formula elevation 23.4000 deg is below 23.5 deg\n'
     how, calls, _plan = _run(CS.st_tie, o, s, [(False, tail)])
     assert isinstance(how, record.Refusal) and 'S-G11 window tie measure' in str(how) \
         and 'PERTIE-CLAMP REFUSING' in str(how) and len(calls) == 1, (how, calls)
@@ -437,11 +449,12 @@ def test_stage():
     t_args = ['test', o.U, '--pixels', '40', '--lightcurves', '5']
     assert isinstance(how, record.Refusal) and 'S-G21' in str(how) and len(calls) == 1, (how, calls)
     t, a, p, e = calls[0]
-    assert (t, a, p) == (WRAP, ['/ops/sublst_pertie.py'] + t_args, 'flow') and e[W.ENV] == '24.0,25.0' \
+    assert (t, a, p) == (WRAP, ['/ops/sublst_pertie.py'] + t_args, 'flow') and e[W.ENV] == '23.5,25.0' \
         and e['P3_TENMIN_PERTIE'] == os.path.join(o.pt, 'pertie_detections.csv'), calls
     assert st.code == [(WRAP, '/ops/sublst_pertie.py', '/ops/astrom_frame.py')], st.code
     assert WRAP + ' /ops/sublst_pertie.py test' in plan[0], plan
-    print('stage: measure, frames and PERTIE-TEST through the runner with 24.0,25.0; refusal and dry plan; config '
+    print('stage: measure, frames and PERTIE-TEST through the runner with 23.5,25.0; a missing done line refuses, the '
+          'done lines in the step\'s metadata; refusal and dry plan; config '
           'protected and ruled by the A4 row')
 
 

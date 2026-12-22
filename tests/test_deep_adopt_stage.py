@@ -977,6 +977,22 @@ def test_pulsar_decisions_follow_the_engines_b02_prefilters():
     refused(fx, 'jupiter-track', "Jupiter track has no position", 'every night')
 
 
+def test_a_table_key_below_the_clamp_limit_refuses_the_adoption():
+    """removal_rules.TableKeyRefused of the pulsar decisions (a kept final whose formula elevation is below what the lowest
+    table band takes, DECISION-20261222-DEEP-BRIGHT-SOURCE-TABLE-BAND-KEY-CLAMPED-LIKE-TENMIN) is a 'table' refusal with its
+    words; another RuntimeError stays a 'frames' refusal. The key itself: tests/test_deep_table_key_clamp.py."""
+    fx = make('b02_key', st='I')
+    real = AD.pulsar_decisions
+    try:
+        for exc, kind in ((RR.TableKeyRefused, 'table'), (RuntimeError, 'frames')):
+            def raises(*a, **k):
+                raise exc('1 row(s) below the limit')
+            AD.pulsar_decisions = raises
+            refused(fx, kind, '1 row(s) below the limit')
+    finally:
+        AD.pulsar_decisions = real
+
+
 def test_the_prefilter_records_its_elevation_function():
     """The exact-elevation design 2026-12-19, section 3: the elevation prefilter of the pulsar decisions is version-keyed. A
     reconstruction under 'exact-altaz' (catalog_conform.DEEP_ELEV_FUNCTION, the adopt stage's) prefilters on the exact
@@ -1105,7 +1121,8 @@ TESTS = [test_accepted_overlay_holds_the_design_files_and_passes_every_content_t
          test_stage_report_only_writes_the_reconstruction_under_out_and_replaces_an_earlier_report,
          test_stage_refused_reconstruction_or_content_test_writes_nothing,
          test_stage_write_needs_the_entered_key_a_clean_tree_no_override_and_writes_once, test_stage_switches_and_the_cli_key,
-         test_pulsar_decisions_follow_the_engines_b02_prefilters, test_the_prefilter_records_its_elevation_function,
+         test_pulsar_decisions_follow_the_engines_b02_prefilters, test_a_table_key_below_the_clamp_limit_refuses_the_adoption,
+         test_the_prefilter_records_its_elevation_function,
          test_a_write_adopts_the_production_registers_attempt_only,
          test_the_adoption_content_test_checks_the_admission_on_every_image_row]
 

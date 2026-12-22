@@ -359,7 +359,7 @@ def _cands(stokes):
     out = []
     for i, (ra, x, snr) in enumerate(((10.0, 101, 9.0), (10.5, 202, 8.0), (11.0, 303, 7.0))):
         out.append(dict(coord=_Coord(ra, 20.0), ra=None, pix_x=x, pix_y=400 + i, local_snr=snr, flux=0.5 + i,
-                        global_snr=10.0, _pm=1, _b02_pos=(ra + 1e-5, 20.0), _b02_el=40.0))
+                        global_snr=10.0, _pm=1, _b02_pos=(ra + 1e-5, 20.0), _b02_el=40.0, _b02_key=40.0))
     return out
 
 
