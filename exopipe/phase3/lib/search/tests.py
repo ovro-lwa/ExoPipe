@@ -179,6 +179,23 @@ def adopted_nights_of(path):
     return RR.adopted_dates(RR.read_adoption(att))
 
 
+def _adopted_by_stokes(dates, rows, probs):
+    """{Stokes: its adopted nights} for the Stokes of ``rows``, of an adopted attempt's adopted_dates ``dates`` ({} when
+    None: not adopted). An adoption with no night of a row's Stokes is a problem (removal_rules.adopted_of), never read
+    as every night appended."""
+    if dates is None:
+        return {}
+    from exopipe.phase3.lib.search import removal_rules as RR
+    out = {}
+    for s in sorted({r.get('stokes') for r in rows} & {'I', 'V'}):
+        try:
+            out[s] = RR.adopted_of(dates, s)
+        except RuntimeError as e:
+            probs.append(str(e))
+            out[s] = set()
+    return out
+
+
 def frame_path(attempt, label, lst, band, date, stokes):
     sub = 'iresid' if stokes == 'I' else 'vresid'
     return os.path.join(attempt, f'Run_{label}', sub, f'{lst}_{band}', f'{date}_{stokes}_redo_resid_{band}.fits')
@@ -861,7 +878,7 @@ def named_and_ledgered(path, **ctx):
         probs.append('empty (the engine writes the file only with a decision)')
     rd = records_of(path)[0]
     led = os.path.join(rd, 'v_deep_ledger.csv') if rd else None
-    adopted = adopted_nights_of(path) or {}
+    adopted = _adopted_by_stokes(adopted_nights_of(path), rows, probs)
     if led and os.path.exists(led):
         ix, fin = {}, set()
         for x in _rows(led)[1]:
@@ -1086,6 +1103,10 @@ def reproduces_the_archived_attempt(path, cell_dir=None, **ctx):
     if jsk:
         probs.append(f'the master\'s Jupiter track has no position for {jsk[:3]} (the stage refuses such a unit)')
     floor, eep = float(CFG.catalog_conform.DEEP_ELEV_FLOOR_DEG), CFG.catalog_conform.DEEP_ELEV_EPOCH
+    efn = (rep.get('pulsar_decisions') or {}).get('elevation', 'formula')   # the prefilter's version key (absent = the formula:
+    if efn not in RR.ELEV_FUNCTIONS:                                         # every overlay written before 2026-12-19)
+        probs.append(f'reproduction.json pulsar_decisions.elevation {efn!r} is not one of {RR.ELEV_FUNCTIONS}')
+        efn = 'formula'
     kept, pre = [], []
     for x in fin:
         fr = frames.get(S, lst, scope, x['date'])
@@ -1095,7 +1116,7 @@ def reproduces_the_archived_attempt(path, cell_dir=None, **ctx):
         px, py = int(float(x['pix_x'])), int(float(x['pix_y']))
         sk = fr['wcs'].pixel_to_world(px, py)
         ra, dec = round(float(sk.ra.deg), 5), round(float(sk.dec.deg), 5)
-        if RR.deep_elevation(lst, ra, dec, epoch=eep, frame_time=fr['times'])[0] < floor:
+        if RR.deep_elevation(lst, ra, dec, epoch=eep, frame_time=fr['times'], function=efn)[0] < floor:
             pre.append([x['date'], px, py, 'elevation'])
             continue
         hit = next((d_ for (jra, jdec, d_) in jt if np.hypot(((jra - ra + 180.0) % 360.0 - 180.0) * np.cos(np.radians(dec)),
@@ -1110,7 +1131,7 @@ def reproduces_the_archived_attempt(path, cell_dir=None, **ctx):
                      f'finals the elevation floor and the Jupiter track remove ({len(pre)}): {[y for y in pre if y not in (have_pre or [])][:2]}')
     try:
         want_rows, again = AD.pulsar_decisions(kept, frames, {d: v for d, v in tw.items() if v is not None}, lst, scope, S, G,
-                                               PCT, eep, jt)
+                                               PCT, eep, jt, function=efn)
         want_tpd = [[str(v) for v in x] for x in want_rows]
         if again:
             probs.append(f'adopt.pulsar_decisions removes finals this test kept: {again[:2]}')
@@ -1174,7 +1195,7 @@ def verdicts_applied_as_ruled(path, tier='deep', **ctx):
         try:
             rules = RR.attempt_rules(att)['rules']
             if rules == 'adopted':
-                adopted = RR.adopted_dates(RR.read_adoption(att))   # compared on the date part (a night, or night and hour)
+                adopted = _adopted_by_stokes(RR.adopted_dates(RR.read_adoption(att)), rows, probs)   # date part
             else:
                 want = '1' if rules == 'once-in-search' else '0'
         except RuntimeError as e:
@@ -1362,9 +1383,11 @@ def fitted(path, tier='deep', attempt=None, **ctx):
     master_catalog.csv; pos_kind in {gaussian, template, peak}; peak_ra/peak_dec = the catalogue ra/dec; at most 1 % of fitted
     rows, or one row, within 0.01 px of a pixel centre (core.fitting.on_centre_excess; deep_fit_positions.py:146-150; the
     tier's own constants: search_fit for deep,
-    search_<tier>.FIT_ON_CENTRE_* otherwise); frame_sha1 = the searched frame on disk; a tier with FIT_BLANKED (sub-LST, error
-    model A, sublst_fit_positions.py:56): those columns blank and pos_stat > 0. Reports the peak-fallback fraction (pos_kind
-    'peak') per frame."""
+    search_<tier>.FIT_ON_CENTRE_* otherwise; the sub-LST tier only reports its count: its F4 is the LST pool's,
+    refused by the 10-minute catalog step, lib/catalog/tier_sublst.fit_on_centre_pool, as sublst_fit_positions.py
+    F4 / S-G14 ran it once per pooled LST catalog); frame_sha1 = the searched frame on disk; a tier with FIT_BLANKED
+    (sub-LST, error model A, sublst_fit_positions.py:56): those columns blank and pos_stat > 0. Reports the
+    peak-fallback fraction (pos_kind 'peak') per frame."""
     from exopipe.phase3.config import CFG
     cols, rows = _rows(path)
     want = ['cand_id'] + det_cols() + FIT_EXTRA
@@ -1423,8 +1446,10 @@ def fitted(path, tier='deep', attempt=None, **ctx):
         elif shas[r['frame']] != r['frame_sha1']:
             probs.append(f"{r['cand_id']}: frame sha1 {r['frame_sha1'][:8]} != the frame on disk {shas[r['frame']][:8]}")
     from exopipe.phase3.core.fitting import on_centre_excess
-    if on_centre_excess(on_ctr, nfit, on_max):
-        probs.append(f'{on_ctr} of {nfit} fitted rows ({100.0 * on_ctr / nfit:.2f} %) within {on_px} px of a pixel centre')
+    if tier != 'sublst':        # sub-LST: F4 at the LST pool (catalog step; sublst_fit_positions.py F4 / S-G14 scope)
+        if on_centre_excess(on_ctr, nfit, on_max):
+            probs.append(f'{on_ctr} of {nfit} fitted rows ({100.0 * on_ctr / nfit:.2f} %) within {on_px} px of a pixel '
+                         f'centre')
     npk = sum(v[1] for v in per_frame.values())
     worst = max(((v[1] / v[0], f) for f, v in per_frame.items() if v[0]), default=(0.0, ''))
     value = round(npk / len(rows), 4) if rows else 0.0

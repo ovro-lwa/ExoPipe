@@ -62,6 +62,7 @@ def default_out(args):
 
 
 def run(args, run):
+    from exopipe.phase3 import cli
     from exopipe.phase3.config import CFG
     from exopipe.phase3.core import cells, inputs, record
     from exopipe.phase3.lib.notify import block, qa, sources, wideband
@@ -74,9 +75,22 @@ def run(args, run):
     for item in items:
         lst, date = cells.parse_epoch(item)
         rd = args.phase2_run or inputs.latest_science_dir(lst, date)
+        # Gregg 2026-12-17: "there's no point sending the emails until all of these steps are ready" (config notify)
+        # (amended: only the steps of notify.HOLD_TIERS, or of a tier that cannot be read, hold it; the others are
+        # named in the email as not yet available)
+        tiers = tuple(CFG.notify.HOLD_TIERS) + ('unknown',)
+        off = cli.epoch_steps_not_allowed(item)
+        rec_off = block.record_not_allowed_steps(args.chain_record)
+        held = ([f'{n} [{k}]' for n, k, t in off if t in tiers]
+                + [f'{n} [this hour\'s chain record]' for n, t in rec_off if t in tiers]
+                if CFG.notify.HOLD_UNTIL_ALL_STEPS_ALLOWED else [])
+        later = list(dict.fromkeys([(n, t) for n, _k, t in off if t not in tiers]
+                                   + [(n, t) for n, t in rec_off if t not in tiers]))
         if run.dry_run:
             print(f'{item}: would build the highlights block and '
-                  + (f'write {args.write_to}_{item}.eml/.html' if args.write_to else 'SEND the email' if CFG.notify.SEND
+                  + (f'write {args.write_to}_{item}.eml/.html' if args.write_to
+                     else f'write it under <out>/notify/ (HELD: {len(held)} steps not yet allowed)' if held
+                     else 'SEND the email' if CFG.notify.SEND
                      else 'write it under <out>/notify/ (notify.SEND is False: nothing is sent)')
                   + f' (Phase 2 run {rd})')
             continue
@@ -99,6 +113,12 @@ def run(args, run):
             limits += lim
             if wb_rec:
                 u.add_input(wb_rec)
+            if later:
+                limits.append('Not yet available for this hour: '
+                              + ('the 10-second and 1-minute forced-photometry lines and the other products'
+                                 if any(t == 'snapshot' for _n, t in later) else 'the products')
+                              + ' of the chain steps not yet switched on: '
+                              + ', '.join(f'<code>{block.esc(n)}</code>' for n, _t in later) + '.')
             html = block.build(item, chain_text, limits, targets, target_note, transients, n_pass, per_tier, top_n,
                                cfg=CFG.notify)
             keep = os.path.join(run.out_root, 'notify', f'{item}_highlights.html')
@@ -109,9 +129,10 @@ def run(args, run):
             # Phase 2's own mailer, in this process: its two module lists are refilled from the run's files
             from exopipe.phase2 import phase2_science_agg as agg
             saved = agg.restore_email_inputs(rd)
-            # notify.SEND False (--set notify.SEND=False; the default is True since 2026-12-17): written, never sent
+            # notify.SEND False (--set notify.SEND=False; the default is True since 2026-12-17), or HELD (a chain step
+            # not yet allowed, notify.HOLD_UNTIL_ALL_STEPS_ALLOWED): written, never sent
             copy = (f'{args.write_to}_{item}' if args.write_to
-                    else None if CFG.notify.SEND else os.path.join(run.out_root, 'notify', item))
+                    else None if CFG.notify.SEND and not held else os.path.join(run.out_root, 'notify', item))
             sent = agg.send_email_report(rd, run_command=saved.get('run_command'), run_duration=saved.get('run_duration'),
                                          lst=lst, date=date, highlights_html=html, phases='Phases 2-3', write_to=copy,
                                          qa_extra_html=qa_html, ionosphere_rank=iono, appendix_html=wb_html,
@@ -119,10 +140,13 @@ def run(args, run):
             n_list = sum(len(r) for _s, r, _n in transients)
             u.note(f'{len(targets)} target rows, {n_list} of {n_pass} filter-passing transient candidates listed; '
                    f'limits: {len(limits)}; '
+                   + (f'HELD ({len(held)} chain steps not yet allowed to write production: {"; ".join(held)}); '
+                      if held and not args.write_to else '')
                    + (f'NOT sent, written to {copy}.eml' if copy else 'sent' if sent else 'SEND FAILED'))
             if not sent:
                 raise RuntimeError(f'N3: the mailer did not send the email of {item} (its log line "Email failed" names '
                                    f'the cause); the block is kept at {keep}')
             print(f'{item}: {len(targets)} target rows, {n_list} of {n_pass} filter-passing candidates listed; '
+                  + (f'HELD, {len(held)} chain steps not yet allowed; ' if held and not args.write_to else '')
                   + (f'NOT sent - written to {copy}.eml and {copy}.html' if copy else 'email sent'), file=sys.stderr)
     return record.EXIT_DONE if run.dry_run else run.exit_code()

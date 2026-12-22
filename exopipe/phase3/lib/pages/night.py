@@ -45,6 +45,7 @@ import math
 import os
 import re
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 
 from exopipe.phase3.core import placement
 
@@ -60,6 +61,7 @@ FROZEN_RECORD = 'builder_frozen.json'          # lib/catalog/delta_build.FROZEN_
 PERTIE = os.path.join('pertie', 'pertie_detections.csv')
 LIVE_ROOT = '/lustre/gh/main'                  # the live code root a frozen tree's rewrites point away from
 CODE_ROOTS = ('clv15/', 'exopipe/', 'exopipe_ops/')     # the manifest's code files (the tree's own bookkeeping names its path)
+STAT_THREADS_MAX = 8                           # stat_all's pool at most (pages_sublst.FRAME_STAT_THREADS above REFUSES)
 
 
 class NightRefusal(Exception):
@@ -211,44 +213,81 @@ def frames_of(rows):
     return {(rows[i]['lst'], night, k, rows[i]['band']) for _rank, i, night, k in ranked(rows)}
 
 
-def _stat(path, name=None):
-    """[name, size, modification time in ns] of a file, or None when there is none."""
+def _size_time(path):
+    """(size, modification time in ns) of a file, or None when there is none."""
     try:
         st = os.stat(path)
     except OSError:
         return None
-    return [name or path, st.st_size, st.st_mtime_ns]
+    return st.st_size, st.st_mtime_ns
+
+
+def stat_all(paths, threads=1):
+    """{path: (size, modification time in ns) or None} of every distinct path of ``paths``, each stat'd once, by a pool
+    of ``threads`` threads (1 to STAT_THREADS_MAX; 1: in turn). A stat of an existing Lustre file waits for a metadata
+    RPC and an OST size glimpse, 15-100 ms each (measured 2026-12-18 on the frames of 07h, 14h, 16h and 22h): the pool
+    overlaps those waits, with no more RPCs than one stat per distinct path. ValueError for another ``threads``."""
+    if isinstance(threads, bool) or not isinstance(threads, int) or not 1 <= threads <= STAT_THREADS_MAX:
+        raise ValueError(f'stat_all: threads = {threads!r}; an integer from 1 to {STAT_THREADS_MAX}')
+    paths = list(dict.fromkeys(paths))
+    if threads == 1 or len(paths) < 2:
+        return {p: _size_time(p) for p in paths}
+    with ThreadPoolExecutor(max_workers=min(threads, len(paths))) as ex:
+        return dict(zip(paths, ex.map(_size_time, paths)))
+
+
+def _stat(path, name=None, known=None):
+    """[name, size, modification time in ns] of a file, or None when there is none; from ``known`` (stat_all) when it
+    holds the path."""
+    x = known[path] if known is not None and path in known else _size_time(path)
+    return None if x is None else [name or path, x[0], x[1]]
 
 
 def _digest(stats):
     return hashlib.sha1(json.dumps(sorted(x for x in stats if x), separators=(',', ':')).encode()).hexdigest()[:20]
 
 
-def masters_in(sub_root, lst, night, k, band):
+def master_inputs(sub_root, lst, night, k, band, S):
+    """(window stack, leave-one-out residual): the files sublst_pages_prep.py makes the frame's leave-one-out window
+    Master of Stokes ``S`` from (its lines 151-153)."""
+    a = os.path.join(sub_root, lst, f'{lst}_{night}', band, S, f'sublst_{lst}_{night}_{band}_{S}_w{int(k)}.fits')
+    return a, a[:-5] + '_resid_loo.fits'
+
+
+def master_rel(lst, night, k, band, S):
+    """A frame's leave-one-out window Master of Stokes ``S``, relative to the page run."""
+    return os.path.join('loo_masters', f'{lst}_{night}', band, S, f'loo_master_w{int(k)}.fits')
+
+
+def masters_in(sub_root, lst, night, k, band, known=None):
     """Digest of the files sublst_pages_prep.py makes a frame's leave-one-out window Masters from (its lines 151-153: the
-    night's window stack and its leave-one-out residual, both Stokes)."""
+    night's window stack and its leave-one-out residual, both Stokes); ``known``: stat_all of them, or None."""
     st = []
     for S in ('I', 'V'):
-        a = os.path.join(sub_root, lst, f'{lst}_{night}', band, S, f'sublst_{lst}_{night}_{band}_{S}_w{int(k)}.fits')
-        st += [_stat(a), _stat(a[:-5] + '_resid_loo.fits')]
+        st += [_stat(p, known=known) for p in master_inputs(sub_root, lst, night, k, band, S)]
     return _digest(st)
 
 
-def masters_made_from(run, sub_root, lst, night, k, band):
+def masters_made_from(run, sub_root, lst, night, k, band, known=None):
     """masters_in() when every leave-one-out window Master the run holds for the frame is not older than the files it is
     made from (so it was made from them, or carried for them); None when an input changed after its Master was written
     (a window stack rebuilt between prep and build): the record then vouches for no Master of the frame."""
     for S in ('I', 'V'):
-        m = _stat(os.path.join(run, 'loo_masters', f'{lst}_{night}', band, S, f'loo_master_w{int(k)}.fits'))
+        m = _stat(os.path.join(run, master_rel(lst, night, k, band, S)), known=known)
         if m is None:
             continue
-        a = os.path.join(sub_root, lst, f'{lst}_{night}', band, S, f'sublst_{lst}_{night}_{band}_{S}_w{int(k)}.fits')
-        if any(x is not None and x[2] > m[2] for x in (_stat(a), _stat(a[:-5] + '_resid_loo.fits'))):
+        if any(x is not None and x[2] > m[2] for x in [_stat(p, known=known)
+                                                       for p in master_inputs(sub_root, lst, night, k, band, S)]):
             return None
-    return masters_in(sub_root, lst, night, k, band)
+    return masters_in(sub_root, lst, night, k, band, known)
 
 
-def frame_ids(run, search_root, sub_root, keys):
+def _searched(d, dk, S, band, pb):
+    """A searched residual image of a frame (build_tenmin_pages.py:296-300) in the search directory ``d``."""
+    return os.path.join(d, f'{dk}_{S}_redo_resid_{pb}{band}.fits')
+
+
+def frame_ids(run, search_root, sub_root, keys, threads=1):
     """{frame key: dict(searched, n_searched, masters_in, masters)} of the frames ``keys`` ({(lst, night, window, band)}) as
     the page run ``run`` reads them. Each value is a digest of [name, size, modification time] lists:
       searched    the search's residual images of the frame, both Stokes, with and without the primary-beam correction
@@ -256,25 +295,21 @@ def frame_ids(run, search_root, sub_root, keys):
                   run's v110_products/<LST>_<band> (:199-203) and the band's parent catalog (:218);
       masters_in  masters_in() - what prep makes the frame's leave-one-out window Masters from; None when an input is newer
                   than the run's Master of it (masters_made_from: then no later run carries that Master);
-      masters     the run's own leave-one-out window Masters of the frame (:307), named relative to the run."""
-    rdirs, preds, parents, out = {}, {}, {}, {}
-    for lst, night, k, band in sorted(keys):
-        dk = f'{night}T{int(k):02d}'
-        st, n = [], 0
+      masters     the run's own leave-one-out window Masters of the frame (:307), named relative to the run.
+    The directories are listed first; every file is then stat'd once (stat_all, a pool of ``threads``) and the values
+    are made from those stats, frame by frame in key order."""
+    keys = sorted(keys)
+    rdirs, cells = {}, {}
+    for lst, _night, _k, band in keys:
         for S in ('I', 'V'):
             c = (lst, band, S)
             if c not in rdirs:
                 rdirs[c] = sorted(glob.glob(os.path.join(search_root, f'{lst}_{band}_{S}', 'Run_*',
                                                          'iresid' if S == 'I' else 'vresid', f'{lst}_{band}')))
-            for d in rdirs[c]:
-                for pb in ('', 'pbcorr_'):
-                    x = _stat(os.path.join(d, f'{dk}_{S}_redo_resid_{pb}{band}.fits'))
-                    if x:
-                        st.append(x)
-                        n += 1
         c = (lst, band)
-        if c not in preds:
-            preds[c] = {}
+        if c not in cells:                             # the cell's predicted-V images {night and window: [path]}, its
+                                                       # parent catalog
+            pv = {}
             d = os.path.realpath(os.path.join(run, 'v110_products', f'{lst}_{band}'))
             try:
                 ents = list(os.scandir(d))
@@ -283,25 +318,50 @@ def frame_ids(run, search_root, sub_root, keys):
             for e in ents:
                 m = PRED_NAME.search(e.name) if e.name.endswith('_predicted_cutout.fits') else None
                 if m and (m.group(1), m.group(2)) == c:
-                    x = _stat(os.path.join(d, e.name))
+                    pv.setdefault(m.group(3), []).append(os.path.join(d, e.name))
+            cells[c] = pv, os.path.realpath(os.path.join(run, 'parent_catalogs', f'master_R075_{lst}_{band}.gaul.csv'))
+    want = [p for pv, parent in cells.values() for p in [x for v in pv.values() for x in v] + [parent]]
+    for lst, night, k, band in keys:
+        dk = f'{night}T{int(k):02d}'
+        for S in ('I', 'V'):
+            want += [_searched(d, dk, S, band, pb) for d in rdirs[(lst, band, S)] for pb in ('', 'pbcorr_')]
+            want += [os.path.join(run, master_rel(lst, night, k, band, S))] + list(
+                master_inputs(sub_root, lst, night, k, band, S))
+    known = stat_all(want, threads)
+    preds, parents, out = {}, {}, {}
+    for c, (pv, parent) in cells.items():
+        preds[c] = {}
+        for dk, paths in pv.items():
+            got = [x for x in (_stat(p, known=known) for p in paths) if x]
+            if got:
+                preds[c][dk] = got
+        parents[c] = _stat(parent, known=known)
+    for lst, night, k, band in keys:
+        dk = f'{night}T{int(k):02d}'
+        st, n = [], 0
+        for S in ('I', 'V'):
+            for d in rdirs[(lst, band, S)]:
+                for pb in ('', 'pbcorr_'):
+                    x = _stat(_searched(d, dk, S, band, pb), known=known)
                     if x:
-                        preds[c].setdefault(m.group(3), []).append(x)
-            parents[c] = _stat(os.path.realpath(os.path.join(run, 'parent_catalogs', f'master_R075_{lst}_{band}.gaul.csv')))
+                        st.append(x)
+                        n += 1
+        c = (lst, band)
         st += preds[c].get(dk, [])
         st.append(parents[c])
-        rels = [os.path.join('loo_masters', f'{lst}_{night}', band, S, f'loo_master_w{int(k)}.fits') for S in ('I', 'V')]
+        rels = [master_rel(lst, night, k, band, S) for S in ('I', 'V')]
         out[frame_key(lst, night, k, band)] = dict(
-            searched=_digest(st), n_searched=n, masters_in=masters_made_from(run, sub_root, lst, night, k, band),
-            masters=_digest([_stat(os.path.join(run, rel), rel) for rel in rels]))
+            searched=_digest(st), n_searched=n, masters_in=masters_made_from(run, sub_root, lst, night, k, band, known),
+            masters=_digest([_stat(os.path.join(run, rel), rel, known) for rel in rels]))
     return out
 
 
-def run_frames(run, sets, search_root, sub_root):
-    """frame_ids of every frame the selections of ``sets`` in the page run name."""
+def run_frames(run, sets, search_root, sub_root, threads=1):
+    """frame_ids of every frame the selections of ``sets`` in the page run name (``threads``: frame_ids')."""
     keys = set()
     for K in sets:
         keys |= frames_of(read_selection(os.path.join(run, SELECTION.format(K=K)))[2])
-    return frame_ids(run, search_root, sub_root, keys)
+    return frame_ids(run, search_root, sub_root, keys, threads)
 
 
 _RECORDS = {}                                     # read_record's cache: {path: ((size, mtime in ns), record)}
@@ -560,67 +620,136 @@ def rename(run, moves):
     return moved, none
 
 
-def _link(a, b):
+# _link's carry: 'any' = a hard link where it can be one, else a copy; 'link' = a hard link or REFUSED
+CARRY = ('any', 'link')
+
+
+def _link(a, b, carry='any'):
     """Carry the earlier run's image ``a`` to the new name ``b``. A hard link shares a's inode, so b would carry a's group,
     mode and ACL: it is made only when a already carries exactly those placement gives b (core/placement.target_attrs(b),
     this run's directory rule). Otherwise - or where the hard link cannot be made (another file system) - a copy with the
-    file's times, placed (the directory's rule, never a's attributes). Returns 'linked' / 'copied'."""
+    file's times, placed (the directory's rule, never a's attributes); with ``carry`` 'link' (the pages of a night:
+    Fix A of DECISION-20261218-PERHOUR-PAGES-HARDLINK-STAGING-PLACE-BY-INDEX-SUPERSESSION) no copy is made: REFUSES
+    (NightRefusal), nothing written at ``b``. Returns 'linked' / 'copied'."""
+    if carry not in CARRY:
+        raise NightRefusal(f'carry {carry!r} is not one of {CARRY} - REFUSING')
     want = placement.target_attrs(b)
     st = os.stat(a)
-    if (st.st_gid, placement.get_acl(a), st.st_mode & 0o777) == (want['gid'], want['acl'], want['mode']):
+    have = (st.st_gid, placement.get_acl(a), st.st_mode & 0o777)
+    why = ''
+    if have == (want['gid'], want['acl'], want['mode']):
         try:
             os.link(a, b)
             return 'linked'
         except OSError as e:
             if e.errno not in (errno.EXDEV, errno.EPERM, errno.EMLINK):
                 raise
+            why = f'the hard link failed ({errno.errorcode.get(e.errno, e.errno)}: {e.strerror})'
+    else:
+        why = (f'its attributes (group {have[0]}, mode {oct(have[2])}, ACL {"set" if have[1] else "none"}) are not the '
+               f'ones placement gives a new file there (group {want["gid"]}, mode {oct(want["mode"] or 0)}, ACL '
+               f'{"set" if want["acl"] else "none"}: the directory\'s rule)')
+    if carry == 'link':
+        raise NightRefusal(f'{a} would be COPIED to {b}, not hard-linked: {why}. The pages of a night carry by hard '
+                           f'link only (pages_sublst.NIGHT_OUT on the placed runs\' file system) - REFUSING')
     with placement.atomic(b) as tmp:
         shutil.copy2(a, tmp)
     return 'copied'
 
 
-def link_blocks(base, run, pl):
-    """Carry the plan's unchanged images from the earlier run under their names in this run. Returns {'linked': n, 'copied': n}."""
-    n = dict(linked=0, copied=0)
+def link_probe(base, run):
+    """'' when a file of the earlier page run ``base`` can be hard-linked into ``run`` (one link made and removed: its
+    RECORD, page_blocks.json), else the reason - a run on another file system, or behind another mount of it, would
+    copy every carried file. '' too when ``base`` holds no record (nothing is carried from it)."""
+    a = os.path.join(base, RECORD)
+    if not os.path.isfile(a):
+        return ''
+    b = os.path.join(run, f'.link_probe.{os.getpid()}')
+    try:
+        if os.path.lexists(b):
+            os.unlink(b)
+        os.link(a, b)
+    except OSError as e:
+        return (f'{a} cannot be hard-linked into {run} ({errno.errorcode.get(e.errno, e.errno)}: {e.strerror}): every '
+                f'carried file would be a copy')
+    os.unlink(b)
+    return ''
+
+
+def carried_test(pairs, carry='any'):
+    """THE CONTENT TEST OF THE CARRIED FILES: (ok, detail, n) - every (earlier run's file, this run's file) of ``pairs``
+    has the same size and modification time in ns; with ``carry`` 'link' the same inode too (device and inode: one
+    file, so a hard link)."""
+    bad = []
+    for a, b in pairs:
+        sa, sb = os.stat(a), os.stat(b)
+        same = (sa.st_size, sa.st_mtime_ns) == (sb.st_size, sb.st_mtime_ns)
+        if carry == 'link':
+            same = same and (sa.st_dev, sa.st_ino) == (sb.st_dev, sb.st_ino)
+        if not same:
+            bad.append(b)
+    what = 'inode, size and modification time' if carry == 'link' else 'size and modification time'
+    return (not bad, f'{len(pairs) - len(bad)} of {len(pairs)} carried file(s) have the earlier run\'s {what}'
+            + (f'; {len(bad)} do not, e.g. {bad[:2]}' if bad else ''), len(pairs))
+
+
+def link_blocks(base, run, pl, carry='any'):
+    """Carry the plan's unchanged images from the earlier run under their names in this run (``carry``: _link). Returns
+    {'linked': n, 'copied': n, 'pairs': [(earlier run's file, this run's file)]}."""
+    n = dict(linked=0, copied=0, pairs=[])
     for pos, brel in pl['link']:
         a, b = os.path.join(base, brel), os.path.join(run, pl['blocks'][pos][2])
         if os.path.lexists(b):
             raise NightRefusal(f'{b} exists already: the earlier run\'s image {a} cannot be carried to it - REFUSING')
-        os.makedirs(os.path.dirname(b), exist_ok=True)
-        n[_link(a, b)] += 1
+        placement.make_dirs(os.path.dirname(b))
+        n[_link(a, b, carry)] += 1
+        n['pairs'].append((a, b))
     return n
 
 
-def link_masters(base, run, ident, sub_root):
+def link_masters(base, run, ident, sub_root, carry='any', threads=1):
     """Carry the earlier run's leave-one-out window Masters into ``run`` (before sublst_pages_prep.py, which writes only
     the Masters a run does not hold): every Master whose inputs (masters_in: the night's window stack and leave-one-out
-    residual) are the files the earlier run recorded for the frame. Returns dict(carried, not_carried, why=<the reason
-    nothing is carried, or ''>)."""
-    out = dict(carried=0, not_carried=0, why=run_vouches(base, ident))
+    residual) are the files the earlier run recorded for the frame (``carry``: _link). The inputs of every frame the
+    record names a masters_in for are stat'd first, once each (stat_all, a pool of ``threads``). Returns dict(carried,
+    linked, copied, not_carried, why=<the reason nothing is carried, or ''>, pairs=[(earlier run's file, this run's
+    file)])."""
+    out = dict(carried=0, linked=0, copied=0, not_carried=0, why=run_vouches(base, ident), pairs=[])
     if out['why']:
         return out
     bframes = (read_record(base) or {}).get('frames') or {}
-    same = {}
+    found = []                                         # (the earlier run's file, its path relative to the run, match)
     for d, _dirs, files in os.walk(os.path.join(base, 'loo_masters')):
         for f in sorted(files):
             a = os.path.join(d, f)
             rel = os.path.relpath(a, base)
-            m = MASTER_REL.match(rel.replace(os.sep, '/'))
-            if not m:
-                out['not_carried'] += 1
-                continue
+            found.append((a, rel, MASTER_REL.match(rel.replace(os.sep, '/'))))
+    want = []
+    for _a, _rel, m in found:
+        if m:
             lst, night, band, _S, k = m.groups()
             fk = frame_key(lst, night, k, band)
-            if fk not in same:
-                bm = bframes[fk].get('masters_in') if fk in bframes else None
-                same[fk] = bm is not None and bm == masters_in(sub_root, lst, night, k, band)
-            b = os.path.join(run, rel)
-            if not same[fk] or os.path.lexists(b):
-                out['not_carried'] += 1
-                continue
-            os.makedirs(os.path.dirname(b), exist_ok=True)
-            _link(a, b)
-            out['carried'] += 1
+            if fk in bframes and bframes[fk].get('masters_in') is not None:
+                want += [p for S in ('I', 'V') for p in master_inputs(sub_root, lst, night, k, band, S)]
+    known = stat_all(want, threads)
+    same = {}
+    for a, rel, m in found:
+        if not m:
+            out['not_carried'] += 1
+            continue
+        lst, night, band, _S, k = m.groups()
+        fk = frame_key(lst, night, k, band)
+        if fk not in same:
+            bm = bframes[fk].get('masters_in') if fk in bframes else None
+            same[fk] = bm is not None and bm == masters_in(sub_root, lst, night, k, band, known)
+        b = os.path.join(run, rel)
+        if not same[fk] or os.path.lexists(b):
+            out['not_carried'] += 1
+            continue
+        placement.make_dirs(os.path.dirname(b))
+        out[_link(a, b, carry)] += 1
+        out['carried'] += 1
+        out['pairs'].append((a, b))
     return out
 
 

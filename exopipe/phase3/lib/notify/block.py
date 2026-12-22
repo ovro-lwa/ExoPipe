@@ -68,6 +68,32 @@ def table(columns, rows):
     return TABLE.format(head=head, rows=body)
 
 
+def record_not_allowed_steps(record_path):
+    """The steps the hour's chain record holds as not allowed to write production (any attempt's entry, in step order:
+    a later step a retry did not reach keeps its earlier not-allowed status, and its products lack the hour), as
+    [(label, tier)], the tier read from the entry's own command (cli.chain_step_tier: never from its allowance key,
+    which a refused step of any tier may record as the bare step name; 'unknown' when the command does not parse).
+    No record (an email built outside the chain): []. An unreadable record: [('the chain record is unreadable',
+    'unknown')]."""
+    if not record_path:
+        return []
+    try:
+        with open(record_path) as f:
+            rec = json.load(f)
+    except (OSError, ValueError):
+        return [('the chain record is unreadable', 'unknown')]
+    from exopipe.phase3 import cli
+    from exopipe.phase3.core.runner import step_label
+    return [(step_label(s.get('argv')), cli.chain_step_tier(s.get('argv')))
+            for s in rec.get('steps') or [] if s.get('status') == 'not-allowed']
+
+
+def record_not_allowed(record_path, tiers=None):
+    """The labels of record_not_allowed_steps; with ``tiers``, only the entries of one of these tiers or of an
+    unknown tier."""
+    return [n for n, t in record_not_allowed_steps(record_path) if tiers is None or t in tiers or t == 'unknown']
+
+
 def chain_summary(record_path):
     """One sentence on the hour's Phase 3 chain from the runner's item record (runner.CHAIN_FINALLY passes its path):
     the outcome and, for a chain that did not finish, the step that stopped it; every cell a step refused while the chain
@@ -140,7 +166,10 @@ def filter_sentence(name, c):
     """One page's counts: the hour's detections of listed candidates that pass each filter, and all of them."""
     b = c['bright']
     return (f'<li>{esc(name)}: {c["served"]} detections of {c["candidates"]} listed candidates in this hour. Passing S/N: '
-            f'{c["snr"]}; elevation: {c["elev"]}; count in the epoch image (at most {num(c["n_max"], "g")}): {c["nve"]}; '
+            f'{c["snr"]}; elevation: {c["elev"]}'
+            + (f' ({c["elev_page"]} of the {c["served"]} detections have no exact elevation at the floor\'s time and are '
+               f'judged on the page\'s value at the middle of the LST hour)' if c.get('elev_page') else '')
+            + f'; count in the epoch image (at most {num(c["n_max"], "g")}): {c["nve"]}; '
             f'size: {c["size"]}; axis ratio: {c["axis"]}; the page\'s default filters: {c["defaults"]}; the bright-source '
             f'filter: {c["bright_pass"]} (mean sky loss {100 * b["mean_sky_loss"]:.1f}% over {b["bands"]} searched bands; it '
             f'removes {b["candidates_removed"]} of the page\'s {b["listed"]} listed candidates; '
@@ -181,7 +210,8 @@ def build(item, chain_text, limits, targets, target_note, transients, n_pass, pe
                f'filter)</h4>')
     if cfg is not None:
         out.append(f'<p>Listed: a detection of this hour with |S/N| above {cfg.SNR_MIN:g}, elevation above '
-                   f'{cfg.ELEVATION_MIN_DEG:g} deg at the middle of the LST hour, a count of detections of its Stokes in its '
+                   f'{cfg.ELEVATION_MIN_DEG:g} deg (the Elevation column\'s value, below), a count of detections of its '
+                   f'Stokes in its '
                    f'epoch image at or below the {cfg.N_EPOCH_MAX_PERCENTILE}th percentile of its page\'s slider, a fitted '
                    f'size below {cfg.SIZE_MAX_BEAMS:g} beams and a fitted axis ratio below {cfg.AXIS_RATIO_MAX:g}; passing '
                    f'its page\'s default filters; not removed by its page\'s bright-source filter at an allowed mean sky '
@@ -192,8 +222,14 @@ def build(item, chain_text, limits, targets, target_note, transients, n_pass, pe
                    f'a Stokes with no passing deep candidate lists its most significant 10-minute candidates. '
                    f'One row per candidate, tier and Stokes: its most significant passing '
                    f'detection of the hour. S/N, local-empirical is the search\'s own local statistic; S/N, formal is given '
-                   f'where the tier\'s table records one. Galactic latitude is in bold below {cfg.GAL_LAT_BOLD_DEG:g} deg '
-                   f'from the plane.</p>')
+                   f'where the tier\'s table records one. Elevation is the exact elevation at the floor\'s time (as ruled '
+                   f'2026-12-19; deep: the frame\'s mid-time; 10-minute: the window\'s mid-time), and the '
+                   f'elevation filter above judges that value. Where a served run\'s record says its floor applied another '
+                   f'elevation, where the run predates that record, or where it has none, the limits say so per page. '
+                   f'A detection without one (no position in its run\'s catalog '
+                   f'or as-run catalog, no frame or window time) is judged on its page\'s value at the middle of the LST '
+                   f'hour, counted below. Galactic latitude '
+                   f'is in bold below {cfg.GAL_LAT_BOLD_DEG:g} deg from the plane.</p>')
     if per_tier:
         out.append('<ul>' + ''.join(filter_sentence(n, c) for n, c in per_tier.items()) + '</ul>')
     bold = cfg.GAL_LAT_BOLD_DEG if cfg is not None else 10.0

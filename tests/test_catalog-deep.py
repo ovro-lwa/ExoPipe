@@ -444,7 +444,7 @@ _PATCH = (('site', 'LEGACY_CODE_ROOTS'), ('site', 'PYTHON'), ('catalog', 'COLLEC
           ('paths', 'COADD_SB_ROOT'), ('paths', 'OPS_ROOT'), ('catalog_conform', 'MODE'), ('catalog_conform', 'DEEP_ELEV_EPOCH'),
           ('catalog_grouping', 'GROUPING'), ('catalog_grouping', 'MULTIPLES_RULE'), ('catalog_grouping', 'BUILDER_SHA1'),
           ('search_run', 'COLLECT_ROOT'), ('search_run', 'REGISTER'), ('search_run', 'COLLECT_LABEL'),
-          ('search_run', 'COLLECT_ROOTS'))
+          ('search_run', 'COLLECT_ROOTS'), ('paths', 'TRANSIENTS_ROOT'))
 
 
 def patch_cfg():
@@ -468,6 +468,9 @@ def patch_cfg():
     # pulsar stage (catalog_conform.MODE 'check', B-02 steps 2 and 4) are tested in tests/test_conform_check.py and below
     CFG.catalog_conform.MODE = getattr(sys.modules[__name__], '_MODE', 'remove')
     CFG.catalog_conform.DEEP_ELEV_EPOCH = getattr(sys.modules[__name__], '_EPOCH', 'mid-hour')
+    # a served deep run's pointer in the test world (the check's served state); else production's, only read (set
+    # back: CFG.reset() keeps an attribute set on it)
+    CFG.paths.TRANSIENTS_ROOT = getattr(sys.modules[__name__], '_TROOT', None) or _SAVED[('paths', 'TRANSIENTS_ROOT')]
     # production's grouping and its two multiples chains, as the parity file runs them (the stub builder carries none of the
     # grouping runner's patch points; design B in the chain: test_grouping_design_b_in_the_chain)
     CFG.catalog_grouping.GROUPING = getattr(sys.modules[__name__], '_GROUPING', 'production')
@@ -1059,8 +1062,9 @@ def test_merge_widens_a_ledger_header_that_extends_another():
 
 def test_b02_check_mode_in_the_chain():
     """B-02 steps 2 and 4 in the chain: under the ruled catalog_conform.MODE 'check' the pulsar stage runs between the merge
-    and the check and refuses a run whose attempts were not searched under the once-in-search rules (the synthetic run's
-    attempts are production-fleet ones: no rules record), naming them, before any conform; under 'remove' with the ruled
+    and the check and refuses a run whose attempts were neither searched under the once-in-search rules nor adopted (the
+    synthetic run's attempts are production-fleet ones: no rules record, no adoption overlay), naming them, before any
+    conform; under 'remove' with the ruled
     DEEP_ELEV_EPOCH 'frame-mid' the first unit refuses - production's conform judges at mid-hour, so the record would
     claim a convention it never applied."""
     mod = sys.modules[__name__]
@@ -1069,8 +1073,9 @@ def test_b02_check_mode_in_the_chain():
         mod._MODE, mod._EPOCH = 'check', 'frame-mid'
         cli('--stages', 'preflight,harvest,merge,pulsars,conform', expect=2)
         r = rec(f'{LABEL}.pulsars')
-        assert r['status'] == 'refused' and 'not searched under the once-in-search rules' in r['reason'] \
-            and "searched under 'production'" in r['reason'], r['reason'][:300]
+        assert r['status'] == 'refused' \
+            and 'neither searched under the once-in-search rules nor adopted' in r['reason'] \
+            and "searched under 'production' and no adoption overlay" in r['reason'], r['reason'][:300]
         assert rec(f'{LABEL}.conform') is None, 'conform ran after a refused pulsar stage'
         mod._MODE, mod._EPOCH = 'remove', 'frame-mid'
         cli('--stages', 'preflight', expect=2)
@@ -1092,7 +1097,16 @@ def test_b02_check_chain_to_conform():
     """B-02 steps 2 and 4 through the chain under the ruled 'check': the world's attempts given a once-in-search rules record,
     the pulsar stage runs to done (its catalogue recorded as class pulsar_catalog, whose content test passes: the merged
     rows, nothing restored or removed) and conform runs the check, which refuses cleanly - a 'refused' unit with its report
-    copied into the stage directory, not an error (the stub world's attempts hold no frame_noise.csv nor search frames)."""
+    copied into the stage directory, not an error (the stub world's attempts hold no frame_noise.csv nor search frames).
+    The judge-again report (option B): a passing check (its child replaced) without conform_judged_again.csv is refused;
+    with it, the report is copied into the stage directory and recorded (meta judged_again). The served state of the
+    judge-again lines (OPTB_CATALOG_PLAN 2b, item 4 T3): with no served deep run of the label the check is given none
+    and the words why (recorded); with one whose work directory this chain writes (conform_check.served_run), the
+    version its pointer serves, held (versions.hold) for the check and released - on a refusal and when the check's
+    child raises too; once the deep run is a versioned run, a pass whose work directory is not the pointer's is refused
+    before the check (CC.unserved_refusal); a crashed check's hold (its holder gone) is named in the unit and removed,
+    a live one kept; a passing check whose report names another served run than the unit's is refused, one that names
+    the unit's is recorded."""
     import json as _json
     from exopipe.phase3.lib.search import removal_rules as RR
     mod = sys.modules[__name__]
@@ -1116,6 +1130,155 @@ def test_b02_check_chain_to_conform():
         c = rec(f'{LABEL}.conform')
         assert c['status'] == 'refused' and 'conform check exit 2' in c['reason'] and c['meta'].get('check_report') \
             and os.path.exists(c['meta']['check_report']), (c['status'], c['reason'][:300])
+        cmd = [x for x in c['meta']['commands'] if x['args'][:1] == ['check']]
+        sv = c['meta'].get('served_run', '')
+        assert len(cmd) == 1 and sv.startswith('none (') and 'is not the served deep run' in sv \
+            and cmd[0]['args'][-1] == 'none: ' + sv[len('none ('):-1], (sv, cmd[-1:])
+        # a served deep run whose work directory the chain writes: its version held for the check, then released
+        from exopipe.phase3.lib.catalog import conform_check as CC
+        from exopipe.phase3.lib.catalog import deep_chain as D
+        from exopipe.phase3.lib.serve import versions as V
+        tr = f'{T}/transients'
+        vrun = f'{tr}/Run_{LABEL}{V._suffix()}/20301231T000000Z/Run_{LABEL}'
+        os.makedirs(vrun)
+        os.symlink(vrun, f'{tr}/Run_{LABEL}')
+        held, keep = [], (CC.served_run, V.hold)
+
+        @contextlib.contextmanager
+        def hold(U, note='', **k):
+            with keep[1](U, note, **k) as d:
+                hd_ = V._holds_dir(V.served(U).dir)
+                held.append((U, note, d, sorted(os.listdir(hd_)),
+                             [_json.load(open(os.path.join(hd_, x))).get('kind') for x in sorted(os.listdir(hd_))
+                              if x.endswith('.json') and not x.startswith('.')]))
+                yield d
+        try:
+            mod._TROOT = tr
+            CC.served_run = lambda U_, label, cfg=None: (V.served(f'{tr}/Run_{LABEL}').run, None)
+            V.hold = hold
+            time.sleep(1.1)             # a new run id (its second): the superseded stage directory of each rerun
+            cli('--stages', 'conform', expect=2)
+        finally:
+            CC.served_run, V.hold = keep
+            mod._TROOT = None
+        c = rec(f'{LABEL}.conform')
+        cmd = [x for x in c['meta']['commands'] if x['args'][:1] == ['check']]
+        run = V.served(f'{tr}/Run_{LABEL}').run
+        assert c['status'] == 'refused' and c['meta'].get('served_run') == run and len(cmd) == 1 \
+            and cmd[0]['args'][-1] == run and len(held) == 1 and held[0][:3] == (f'{tr}/Run_{LABEL}', held[0][1], run) \
+            and 'served state' in held[0][1] and len([x for x in held[0][3] if not x.startswith('.')]) == 1 \
+            and held[0][4] == [D.CHECK_HOLD_KIND] \
+            and not [x for x in os.listdir(V._holds_dir(V.served(f'{tr}/Run_{LABEL}').dir)) if x.endswith('.json')], \
+            (c['status'], c['meta'].get('served_run'), cmd[-1:], held)
+        # a versioned deep run whose work directory this chain does not write (CC.served_run's none): refused before
+        # the check, nothing held ('none' is accepted only before the convert: CC.unserved_refusal)
+        hd = V._holds_dir(V.served(f'{tr}/Run_{LABEL}').dir)
+        try:
+            mod._TROOT = tr
+            time.sleep(1.1)
+            cli('--stages', 'conform', expect=2)
+        finally:
+            mod._TROOT = None
+        c = rec(f'{LABEL}.conform')
+        assert c['status'] == 'refused' and 'is a versioned run' in c['reason'] and f'{tr}/Run_{LABEL}' in c['reason'] \
+            and not [x for x in c['meta'].get('commands', []) if x['args'][:1] == ['check']] \
+            and not [x for x in os.listdir(hd) if x.endswith('.json')], \
+            (c['status'], c['reason'][-200:], [x['args'][:1] for x in c['meta'].get('commands', [])], os.listdir(hd))
+        # a crashed check's hold (its kind, its holder gone): named in the unit and removed; a live hold of the same
+        # kind and a dead one of another kind kept
+        import socket
+        who = dict(host=socket.gethostname(), pid=os.getpid(), utc='2030-12-31T00:00:00Z')
+        for k, h in (('dead', dict(who, start='0', note=D.CHECK_HOLD_NOTE, kind=D.CHECK_HOLD_KIND)),
+                     ('live', dict(who, start=V._proc_start(os.getpid()), note=D.CHECK_HOLD_NOTE,
+                                   kind=D.CHECK_HOLD_KIND)),
+                     ('other', dict(who, start='0', note=D.CHECK_HOLD_NOTE, kind='another-reader'))):
+            with open(os.path.join(hd, f'planted_{k}.json'), 'w') as f:
+                _json.dump(h, f)
+        call0 = D.DeepRun.call
+        try:
+            mod._TROOT = tr
+            CC.served_run = lambda U_, label, cfg=None: (V.served(f'{tr}/Run_{LABEL}').run, None)
+            time.sleep(1.1)
+            cli('--stages', 'conform', expect=2)
+        finally:
+            CC.served_run = keep[0]
+            mod._TROOT = None
+        c = rec(f'{LABEL}.conform')
+        left = sorted(x for x in os.listdir(hd) if x.endswith('.json'))
+        assert c['status'] == 'refused' and [x['file'] for x in c['meta'].get('leftover_holds', [])] == \
+            [os.path.join(hd, 'planted_dead.json')] and left == ['planted_live.json', 'planted_other.json'], \
+            (c['status'], c['meta'].get('leftover_holds'), left)
+        for x in left:
+            os.remove(os.path.join(hd, x))
+        # the check's child raising: the hold removed all the same (versions.hold's finally)
+
+        def boom(self, u, script, args, env, log, **k):
+            if args[:1] == ['check']:
+                raise RuntimeError('the check child crashed (test)')
+            return call0(self, u, script, args, env, log, **k)
+        try:
+            mod._TROOT = tr
+            CC.served_run = lambda U_, label, cfg=None: (V.served(f'{tr}/Run_{LABEL}').run, None)
+            D.DeepRun.call = boom
+            time.sleep(1.1)
+            try:
+                rc_, _txt = cli('--stages', 'conform')
+            except RuntimeError as e:   # the chain records the unit as an error and raises it on
+                rc_ = str(e)
+        finally:
+            D.DeepRun.call = call0
+            CC.served_run = keep[0]
+            mod._TROOT = None
+        c = rec(f'{LABEL}.conform') or {}
+        assert rc_ not in (0, None) and c.get('status') == 'error' \
+            and 'the check child crashed' in c.get('reason', '') \
+            and not [x for x in os.listdir(hd) if x.endswith('.json')], (rc_, c.get('status'),
+                                                                         c.get('reason', '')[:300])
+        # the report: a passing check (the child replaced) without it refused; with it, its served state of another
+        # run refused; of the unit's, copied and recorded
+        from exopipe.phase3.lib.catalog import deep_chain as D
+        call = D.DeepRun.call
+        jp = f'{U}/{CC.JUDGE_AGAIN_REPORT}'
+
+        def fake(other, report=True):
+            def call_(self, u, script, args, env, log, **k):
+                if args[:1] != ['check']:
+                    return call(self, u, script, args, env, log, **k)
+                shutil.copy(f'{U}/master_catalog.csv', f'{U}/master_catalog_asrun.csv')
+                write_csv(f'{U}/master_catalog_removed.csv', ['cand_id', 'removal_reason'], [])
+                if os.path.exists(jp):
+                    os.remove(jp)
+                sv = args[7]
+                run_ = other or (f'none ({sv[len("none: "):]})' if sv.startswith('none: ') else sv)
+                if report:
+                    write_csv(jp, CC.JUDGE_AGAIN_COLS,
+                              [dict(level='frame', rule='excluded', cand_id='', served_run=run_)])
+                return 0, ['conform check: replaced'], ['conform check: replaced']
+            return call_
+        try:
+            D.DeepRun.call = fake(None, report=False)
+            time.sleep(1.1)             # a new run id (its second): the superseded stage directory of each rerun
+            cli('--stages', 'conform', expect=2)
+            c = rec(f'{LABEL}.conform')
+            assert c['status'] == 'refused' and f'passed without its {CC.JUDGE_AGAIN_REPORT}' in c['reason'] \
+                and not c['meta'].get('judged_again'), (c['status'], c['reason'][:400])
+            D.DeepRun.call = fake('none (another run)')
+            time.sleep(1.1)
+            cli('--stages', 'conform', expect=2)
+            c = rec(f'{LABEL}.conform')
+            assert c['status'] == 'refused' and 'served state of' in c['reason'] and 'none (another run)' in \
+                c['reason'] and not c['meta'].get('judged_again'), (c['status'], c['reason'][:400])
+            D.DeepRun.call = fake(None)
+            time.sleep(1.1)
+            cli('--stages', 'conform')
+            c = rec(f'{LABEL}.conform')
+            got = c['meta'].get('judged_again')
+            assert got and got != jp and os.path.basename(got) == CC.JUDGE_AGAIN_REPORT \
+                and open(got).read() == open(jp).read() and 'excluded' in open(got).read() \
+                and 'passed without its' not in (c['reason'] or '') and 'served state of' not in (c['reason'] or '') \
+                and c['meta']['served_run'].startswith('none ('), (c['status'], (c['reason'] or '')[:400], got)
+        finally:
+            D.DeepRun.call = call
     finally:
         mod._MODE, mod._EPOCH = 'remove', 'mid-hour'
 

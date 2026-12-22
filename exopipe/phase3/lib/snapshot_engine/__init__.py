@@ -68,6 +68,16 @@ The pin (PIN_COMMIT / PIN_BLOBS below)
   from production only on malformed input: an FSAPPLD that is not a number refuses like a non-positive one (production raised
   a bare ValueError), and _FlowCubeFrames refuses a frame header whose own FSAPPLD is not the cube's (production overwrote it).
   test_production_pin also checks the cutout sample lists against photometry.SAMPLE_SHA1.
+  clv15 0cac4e9 (2026-12-11) = 1985fc8 plus production's two later commits to pinned files, ported 2026-12-18 (found by the
+  peel chat's run of the v2 workflow, FINDING-20261216-PEEL-V2-SNAPSHOT-ENGINE-PIN-1985FC8-BEHIND-CLV15-CUTOUTS-0CAC4E9-
+  LIGHTCURVES-DCC2471): dcc2471 (phase3_snapshot_lightcurves.py: extract refuses an excluded cell-band with exit 3 before it
+  reads anything, the search engine's own excluded_subbands, GPU-frame re-admission honored) and 0cac4e9
+  (phase3_snapshot_cutouts.py: planet_position cached per body and UTC minute and computed at the frame's own minute, Gregg
+  2026-12-11 ruling item 12; before, a 10-minute bucket held the FIRST minute a process met, so planet positions depended on
+  processing order by up to 0.000626 deg). Both hunks are production's, verbatim; the one other edit is the SPEED-UP 2 comment
+  (a planet's position now changes per minute; the pixel cache keys on the position, so products stay identical to
+  production's). No other pinned file changed between the two commits, and clv15 HEAD (b2a381b on 2026-12-18) holds the same
+  blobs. photometry_cutouts.PLANET_EPHEM_QUANTUM_MIN follows (1 minute).
   PIN_BLOBS holds the git blob id of every ported file at the pin commit. Production keeps moving: tests/test_snapshot_engine.py
   reports every pinned file production has changed since (one explicit failure naming what to port), as tests/production_pin.py
   does for the ops ports. Moving the pin is a port round.
@@ -84,12 +94,12 @@ This module itself is import-safe and holds only the pin; nothing here is import
 """
 
 CLV15_REPO = '/lustre/gh/main/clv15'
-PIN_COMMIT = '1985fc80d3b2b04b20105bf93471c51c44af3add'
+PIN_COMMIT = '0cac4e9832743776251f2b188dc55f914f876944'
 PIN_BLOBS = {
     'phase3_snapshot_search.py': 'aec1a4b61cb3541c488ce5ef8e9170f0c8f313d3',
     'phase3_snapshot_group_search.py': '51675633dd061a13a10b6eb2ecfdbcc5fb7a4b48',
-    'phase3_snapshot_cutouts.py': 'c6eba30d0f783670744abeb79b8daa8d5361de86',
-    'phase3_snapshot_lightcurves.py': '8f669f5504115267a7b9551e06b0a120bf36e8c4',
+    'phase3_snapshot_cutouts.py': '65314d9a75d48f8c35c7dd2f4a6d37af61212b41',
+    'phase3_snapshot_lightcurves.py': '8159e9eaa753ef33592df83eb5ff49d8d82a258f',
     'phase3_snapshot_cube.py': '719edc7b41fd2a7c36c9ab832ce51e1c29375c15',
     'phase3_snapshot_frame_movie.py': '7e38901d7bbb5801576518e9c4925a23ae681c58',
     'phase3_snapshot_flow_movie.py': '0407eb749f1e2fd34329d9f41a4ad8a40873572c',

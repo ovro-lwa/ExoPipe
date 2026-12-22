@@ -125,7 +125,7 @@ def master_digests(master_path):
     """(raw, NaN-zeroed) md5 of the float32 data of a master - the two digests ops/gate_inputs.parents accepts."""
     import numpy as np
     from astropy.io import fits
-    d = np.squeeze(fits.getdata(master_path)).astype(np.float32)
+    d = np.squeeze(fits.getdata(master_path, memmap=False)).astype(np.float32)
     return (hashlib.md5(np.ascontiguousarray(d).tobytes()).hexdigest(),
             hashlib.md5(np.ascontiguousarray(np.nan_to_num(d)).tobytes()).hexdigest())
 
@@ -329,7 +329,9 @@ def _mid_el(lst, ra, dec, lat):
 def conformance_record(path, tier='deep', **ctx):
     """ops/p3s2_conform.py:471-559 on content: the as-run copy is the merge output; conformant + removed rows = as-run
     rows + re-admitted VM_ rows (cand_ids) + (B-02 'check') the rows the pulsar stage restored - each named as restored in
-    its pulsar_stage.csv; every removed row has a removal_reason; no conformant row on an excluded epoch or (deep) below the
+    its pulsar_stage.csv, conformant or removed after (the second gate; option B's judge-again on an adopted night,
+    whose frame-level removal takes the frame's restored rows too); every removed row has a removal_reason; no
+    conformant row on an excluded epoch or (deep) below the
     floor at the stage's recorded convention (stage.json elev_epoch; a record without one is production's conformance's:
     mid-hour) - mid-hour (LST + 0.5 h), or the frame's own mid-time from the run's frame_times.csv - judged at the position
     conformance saw (peak_ra/peak_dec once fitted); every conformant V row carries an fp_prediction."""
@@ -356,7 +358,7 @@ def conformance_record(path, tier='deep', **ctx):
     restored = {x['cand_id'] for x in (_rows(psp)[1] if psp else []) if x.get('action') == 'restored'}
     aset = set(a_ids)
     vm = [c for c in c_ids if c.startswith('VM_') and c not in aset]
-    pr = [c for c in c_ids if CC.is_restored(c) and c not in aset]
+    pr = [c for c in c_ids + r_ids if CC.is_restored(c) and c not in aset]   # restored: conformant, or removed after
     if set(pr) - restored:
         msgs.append(f'{len(set(pr) - restored)} restored rows not named in {CC.PULSAR_RECORD}, e.g. {sorted(set(pr) - restored)[:3]}')
     if sorted(c_ids + r_ids) != sorted(a_ids + vm + pr):
@@ -371,6 +373,7 @@ def conformance_record(path, tier='deep', **ctx):
     epoch = _stage_info(path).get('elev_epoch') or 'mid-hour'   # what the stage applied: no record of it = production's
                                                                 # conformance (every record before B-02 step 2; the
                                                                 # incremental replay's), which judges at mid-hour
+    efn = _stage_info(path).get('elev_function') or 'formula'   # the floor's function the stage applied: no record = the formula
     FT = {}
     if tier == 'deep' and epoch == 'frame-mid':               # B-02 step 3b: judged at the frame's own mid-time
         ftp = _sibling(path, 'frame_times.csv', ctx)
@@ -390,7 +393,7 @@ def conformance_record(path, tier='deep', **ctx):
                     n_nt += 1
                 else:
                     from exopipe.phase3.lib.search import removal_rules as RR
-                    if RR.deep_elevation(r['lst'], ra, dec, epoch='frame-mid', frame_time=ft)[0] < floor - 1e-9:
+                    if RR.deep_elevation(r['lst'], ra, dec, epoch='frame-mid', frame_time=ft, function=efn)[0] < floor - 1e-9:
                         n_el += 1
             elif _mid_el(r['lst'], ra, dec, lat) < floor - 1e-9:
                 n_el += 1
@@ -519,12 +522,45 @@ def frame_cache(path, sample=20, **ctx):
     return _fail(msgs, len(rows), f'{len(rows)} keys; {n_hdr} of {len(pick)} sampled frames re-read')
 
 
+def _pool_counts(records, px):
+    """(on, fitted, [missing or unreadable records, each with its reason]) summed over fit records
+    (fit_positions_record.csv): a row with a fit_frac_px is fitted, and on a pixel centre when fit_frac_px < px. As the
+    stage counts them (tier_sublst.fit_record_counts; review of v2 PR 280): a record is unreadable when a row has fewer
+    or more fields than its header, or a fit_frac_px that is no finite number - never a row counted as fitted or as
+    unfitted."""
+    on = fitted = 0
+    bad = []
+    for p in records:
+        n_on = n_fit = 0
+        try:
+            with open(p, newline='') as f:
+                for r in csv.DictReader(f):
+                    x = r['fit_frac_px']
+                    if None in r or x is None:
+                        raise ValueError('a row with fewer or more fields than the header')
+                    if x == '':
+                        continue
+                    v = float(x)
+                    if not math.isfinite(v):
+                        raise ValueError(f'fit_frac_px {x!r} of {r.get("cand_id")!r} is no finite number')
+                    n_fit += 1
+                    n_on += v < px
+        except (OSError, KeyError, ValueError, TypeError, csv.Error, UnicodeDecodeError) as e:
+            bad.append(f'{p} ({type(e).__name__}: {e})')
+            continue
+        on, fitted = on + n_on, fitted + n_fit
+    return on, fitted, bad
+
+
 @content_test('fitted_catalog')
 def fitted_positions(path, **ctx):
     """ops/deep_fit_positions.py:138-159 on content: the DET_COLS present; every row a position kind (gaussian, template,
     peak); ra/dec = pos_ra/pos_dec; fitted rows with finite positive statistical errors; same cand_ids in the same order as
     the stage input, whose ra/dec became peak_ra/peak_dec; fitted rows on a pixel centre at most ON_CENTRE_MAX_FRAC, or one
-    row (core.fitting.on_centre_excess; fit_positions_summary.json)."""
+    row (core.fitting.on_centre_excess; fit_positions_summary.json). A sub-LST night pass gives ``f4_pool_records``, the
+    fit records of its LST pool (tier_sublst.night_fit_pool): F4 is then counted on those records' content at
+    catalog_fitpos.ON_CENTRE_PX (a row with a fit_frac_px is fitted), not on the night's own summary - production's F4
+    scope, the pooled LST catalog."""
     cfg = _cfg()
     cols, rows = _rows(path)
     miss = [c for c in DET_COLS if c not in cols]
@@ -572,8 +608,14 @@ def fitted_positions(path, **ctx):
         if s.get('refused'):
             msgs.append(f'summary records refusals {s["refused"]}')
         from exopipe.phase3.core.fitting import on_centre_excess
-        if on_centre_excess(int(s.get('fitted_on_pixel_centre') or 0), nf, cfg.catalog_fitpos.ON_CENTRE_MAX_FRAC):
-            msgs.append(f'{s["fitted_on_pixel_centre"]} of {nf} fitted rows on a pixel centre')
+        on, where = int(s.get('fitted_on_pixel_centre') or 0), ''
+        if ctx.get('f4_pool_records'):
+            on, nf, missing = _pool_counts(ctx['f4_pool_records'], cfg.catalog_fitpos.ON_CENTRE_PX)
+            where = f' of the LST pool ({len(ctx["f4_pool_records"])} fit records)'
+            if missing:
+                msgs.append(f'fit records of the LST pool missing or unreadable: {missing[:3]}')
+        if on_centre_excess(on, nf, cfg.catalog_fitpos.ON_CENTRE_MAX_FRAC):
+            msgs.append(f'{on} of {nf} fitted rows{where} on a pixel centre')
     else:
         msgs.append('fit_positions_summary.json not found')
     return _fail(msgs, len(rows), f'{len(rows)} rows: ' + ', '.join(f'{k} {v}' for k, v in nk.items()) + report)

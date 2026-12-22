@@ -179,7 +179,9 @@ def test_item1_narrow_cutover_allowance():
              + tuple(os.path.join(tra, f'Run_SLST{h:02d}B{x}') for h in range(24) for x in ('', '.versions'))
              + (os.path.join(tra, 'Run_SLSTB.versions', '.coalesce'),))
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('pages:sublst:replace') == pages
-    assert 'pages:sublst:epoch' not in CFG.paths.PRODUCTION_WRITES_ALLOWED      # after catalog:sublst:epoch
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('pages:sublst:epoch') == (     # 12-17, after catalog:sublst:epoch;
+        pages + (os.path.join(tra, '_sublst_pages_night'),))                       # + the night's page runs (Fix A)
+    assert 'serve:sublst:epoch' not in CFG.paths.PRODUCTION_WRITES_ALLOWED        # after pages:sublst:epoch
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('catalog:sublst:epoch') == (                             # 12-17
         os.path.join(CFG.paths.TRANSIENTS_ROOT, 'sublst_nights'),
         os.path.join(CFG.paths.TRANSIENTS_ROOT, 'grouping_sublst'), '/fast/gh/main/phase3/sublst_heavy.lock')
@@ -1797,7 +1799,8 @@ def test_item7_gittag_fallback_site():
     from exopipe.phase3.core import fallback, record
     from exopipe.phase3.steps import notify, status
     k = 'fallbacks.GITTAG_FALLBACK'
-    with cfg_restored() as CFG, Scratch('gittag') as d:
+    # os.environ restored: check_code_identity exports the step's code tags (record.GITTAG_TREES_ENV) to every child
+    with cfg_restored() as CFG, Scratch('gittag') as d, mock.patch.dict(os.environ):
         assert record.code_identity_problems() == [], record.code_identity_problems()
         m = fallback.mark()
         record.check_code_identity()
@@ -1988,7 +1991,7 @@ def test_item7_parity_file_keys():
              'R-GREGG-20261023-WIDEBAND-MEMBER-SEARCH-ADMISSION',            # the wideband member admission (deep search)
              'R-GREGG-20261017-18MHZ-CARVEOUT-MEANS-RED-FROM-4',             # the 18 MHz carve-out of the search's master check
              'R-GREGG-20261022-ALL-APPROVED-SIZE-GATE-READMISSION-SUBAGENTS',   # the size / axis rule at every S/N (search_detect /
-                                                                             # search_sublst SIZE_RULE; production 'production')
+                                                                             # search_sublst SIZE_RULE_BY_LST; production 'production')
              'R-GREGG-20261026-GROUPING-DESIGN-B-APPROVED-IDENTITY-097-MULTIPLES-085-DEEPV-IDENTITY-ONLY-PREVIEW-THEN-REFACTOR',
              'R-GREGG-20261027-HUB-BOTH-LISTENERS-MULTIPLES-CHAIN-FORCED-EVERY-TIER',   # the grouping and the ONE multiples
                                                                              # rule (catalog_grouping.GROUPING / MULTIPLES_RULE,
@@ -2009,9 +2012,12 @@ def test_item7_parity_file_keys():
              'R-REFACTOR-20261104-ABSENT-WITH-SERVED-REFUSE',   # the refactor chat under R-GREGG-20261016-REFACTOR-DECIDES-BY-
                                                                              # GOALS: catalog_omission.ABSENT_WITH_SERVED 'refuse'
                                                                              # (G6, a data-integrity guard; production 'production')
-             'R-GREGG-20261107-HEADER-REPAIR-GO'}                            # the Release 1 header-repair cards written by the
+             'R-GREGG-20261107-HEADER-REPAIR-GO',                            # the Release 1 header-repair cards written by the
                                                                              # producing steps (install.RELEASE1_CARDS True; the
                                                                              # production of 2026-10-13 wrote none)
+             'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED'}   # the floor's exact AltAz elevation
+                                                                             # (catalog_conform.DEEP_ELEV_FUNCTION 'exact-altaz', PR
+                                                                             # #290; production 'formula')
     PROPOSED = {'masters_pbmaps.PB_QA_MISSING_MAX_FRAC'}   # 2026-10-14: proposed to Gregg (DECISIONS_PENDING open item 4); MASTER_SPAN_SOURCE and
                                                              # EPOCH_GATE_MAX_PASSES ruled (DECISIONS-LIST-RECOMMENDATIONS)
     PROPOSED |= {'forced_wide.EVENT_ORDER', 'forced_wide.TARGET_MEMBER',   # 2026-11-03 (forced family W, the wide-area burst

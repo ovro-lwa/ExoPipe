@@ -74,6 +74,7 @@ os.environ.setdefault('NUMPY_MADVISE_HUGEPAGE', '0')
 os.environ.setdefault('EXOPIPE3_SITE', '/lustre/gh/main/exopipe_ops/exopipe3_site.py')
 SCRATCH = '/tmp/exopipe3_tests_deep_omission'
 OPS = '/lustre/gh/main/exopipe_ops'
+DEEP_RUN_POINTER = {'/fast/gh/main/phase3/Run_P3S5/refusals': '/data07/gh/phase3/transients/Run_P3S5/refusals'}
 TAG, OLD = '20261006T000000', '20261001T000000'
 NIGHTS = ['2025-01-0%d' % i for i in range(1, 9)]
 SUBBANDS = ('18MHz', '23MHz', '27MHz', '46MHz', '55MHz')
@@ -262,14 +263,21 @@ DET_COLS = ['lst', 'date', 'band', 'subband', 'stokes', 'ts', 'snr', 'ra', 'dec'
 BAND_CLASS = {'18MHz': 'Red', '23MHz': 'Red', '27MHz': 'Red', 'Red': 'Red', '46MHz': 'Green', '55MHz': 'Green', 'Green': 'Green'}
 
 
+# The exact elevation floor (exopipe_ops 4dec088f / e282055e) measures every record row at its own UTC time, which the synthetic
+# ts encodes as <night>_<LST hour>MMSS: on NIGHTS that is 05-06 h UTC, LST about 3.8-5.4 h at OVRO. The drawn positions (RA 40-41
+# deg, dec 20-21 deg) stand above 49 deg at every such time; SETTING (RA 0.5, dec 20) stands above 35 deg in the first ten minutes
+# of 05 h UTC and below 26 deg in those of 06 h UTC on NIGHTS[0] (the floor is 30 deg).
+SETTING = (0.5, 20.0)
+
+
 def detection(lst, night, sb, S, T, k, snr, rng, pos=None, elev_bin=None):
     """pos: (ra, dec) in deg (drawn from rng when absent); elev_bin: the chain record's (2 when absent; '-1' = the hour's first
-    1-min block, re-measured by the 1-minute elevation floor, exopipe_ops b114ff3)."""
+    1-min block, which production's exact floor counts apart)."""
     snr = snr + 0.013 if min(abs(snr - 10.0), abs(snr - 8.0)) < 0.006 else snr   # clear of the record's rounding at a floor
     ts = '%s_%02d%02d%02d' % (night.replace('-', ''), int(lst[:2]), k // 6, (k % 6) * 10)
     if T == '1min':
         ts = ts[:-2] + '00'
-    ra, dec = pos or (10 + rng.random(), 20 + rng.random())
+    ra, dec = pos or (40 + rng.random(), 20 + rng.random())
     d = dict(lst=lst, date=night, band=BAND_CLASS[sb], subband=sb, stokes=S, ts=ts, snr='%.2f' % snr, ra='%.5f' % ra,
              dec='%.5f' % dec, tier=T, instant=ts[:13] if T == '1min' else ts, cand_id=f'{lst}_{night}_{sb}_{S}_{T}_{ts}',
              ra_peak='%.5f' % (ra + 0.001), dec_peak='%.5f' % dec)
@@ -392,14 +400,22 @@ def snapshot_world(name='snap', seed=7):
                ('J0000+0003', [('05h', NIGHTS[1], '46MHz', 'V', '1min', k, 7.0 + k) for k in range(40)]),
                # Card 2 (dbc40a6): one of the two 10-s Stokes V frames flagged - its member row and panel leave the view
                ('J0000+0004', [('05h', NIGHTS[2], '23MHz', 'V', '10s', 7, 12.0), ('05h', NIGHTS[2], '23MHz', 'V', '10s', 8, 11.0)]),
-               # the 1-minute elevation floor (b114ff3): an elev_bin -1 1-min detection at dec -55 deg (below 30 deg at every
-               # time: removed - its panel and member row leave the page, which keeps a later block's detection, re-pointed to
-               # it) beside a kept 10-s one, and one at dec +89 deg (37 +- 1 deg: kept)
-               ('J0000+0005', [('05h', NIGHTS[0], '23MHz', 'I', '10s', 20, 15.0, dict(pos=(10.5, -55.0))),
-                               ('05h', NIGHTS[0], '23MHz', 'I', '1min', 21, 14.0, dict(pos=(10.5, -55.0), elev_bin='-1')),
-                               ('05h', NIGHTS[0], '23MHz', 'I', '1min', 45, 12.5, dict(pos=(10.5, -55.0)))]),
-               ('J0000+0006', [('05h', NIGHTS[0], '23MHz', 'I', '1min', 22, 13.0, dict(pos=(10.5, 89.0), elev_bin='-1'))])]
-    flagged = {'05h_%s_23MHz_V_10s_%s' % (NIGHTS[2], frame_ts('05h', NIGHTS[2], 8))}
+               # the exact elevation floor (4dec088f / e282055e), every tier: at SETTING the best 10-s and the best 1-min
+               # detection (06 h UTC, below 26 deg; the 1-min one in the hour's first block, elev_bin -1) are removed - their
+               # panels and member rows leave the pages, which keep a 05 h detection each (above 35 deg), re-pointed to it; at
+               # dec +89 deg (37-39 deg at any time) kept
+               ('J0000+0005', [('06h', NIGHTS[0], '23MHz', 'I', '10s', 20, 15.0, dict(pos=SETTING)),
+                               ('05h', NIGHTS[0], '23MHz', 'I', '10s', 30, 11.0, dict(pos=SETTING)),
+                               ('06h', NIGHTS[0], '23MHz', 'I', '1min', 21, 14.0, dict(pos=SETTING, elev_bin='-1')),
+                               ('05h', NIGHTS[0], '23MHz', 'I', '1min', 45, 12.5, dict(pos=SETTING))]),
+               ('J0000+0006', [('05h', NIGHTS[0], '23MHz', 'I', '1min', 22, 13.0, dict(pos=(10.5, 89.0), elev_bin='-1'))]),
+               # 10-s Stokes V at SETTING: a 06 h frame Card 2 flags (Card 2's: it is below the floor too), a 06 h frame below
+               # the floor only (the floor's), a 05 h frame kept (the page re-pointed to it)
+               ('J0000+0007', [('06h', NIGHTS[0], '23MHz', 'V', '10s', 24, 12.0, dict(pos=SETTING)),
+                               ('06h', NIGHTS[0], '23MHz', 'V', '10s', 26, 11.5, dict(pos=SETTING)),
+                               ('05h', NIGHTS[0], '23MHz', 'V', '10s', 25, 9.0, dict(pos=SETTING))])]
+    flagged = {'05h_%s_23MHz_V_10s_%s' % (NIGHTS[2], frame_ts('05h', NIGHTS[2], 8)),
+               '06h_%s_23MHz_V_10s_%s' % (NIGHTS[0], frame_ts('06h', NIGHTS[0], 24))}
     runs = [batch_run(os.path.join(root, 'review'), 'Run_SNAPT1A_20261101', cells_a, rng, fixed_a, card2=flagged),
             batch_run(os.path.join(root, 'review'), 'Run_SNAPT1B_20261101', cells_b, rng)]
     return root, rdir, proto, runs
@@ -461,7 +477,11 @@ def test_drift():
     c = C.catalog_omission
     assert tuple(c.PROPAGATE) == tuple(PDO.PROPAGATE), (c.PROPAGATE, PDO.PROPAGATE)
     assert {g: list(v) for g, v in C.instrument.SUBBAND_BANDS.items()} == PDO.GROUPS
-    assert c.SIGMA == PDO.SIGMA and c.REFUSALS == PDO.REFUSALS and c.TENMIN_FRAME_RMS == PDO.FRAME_RMS
+    assert c.SIGMA == PDO.SIGMA and c.TENMIN_FRAME_RMS == PDO.FRAME_RMS
+    # the one recorded departure: the port reads the deep record through the run's POINTER, production's
+    # sublst_deep_omission.py:28 names the real directory that serve --tier deep --stages convert moves (flagged: an
+    # exopipe_ops change); any other difference is drift
+    assert c.REFUSALS == DEEP_RUN_POINTER.get(PDO.REFUSALS, PDO.REFUSALS), (c.REFUSALS, PDO.REFUSALS)
     assert tuple(c.SNAPSHOT_TIERS) == tuple(SDO.TIERS) and C.paths.SNAPSHOT_FLEET_OUT == SDO.PROTO
     assert os.path.join(C.paths.SUBLST_ROOT) == PDO.SL and C.paths.TRANSIENTS_ROOT == PDO.RUNS
     src_s = _ops_src('snapshot_deep_omission.py')
@@ -540,17 +560,25 @@ def test_snapshot():
     assert port_det == prod_det and sum(port_det.values()) == summ['omitted'] > 0, (len(port_det), len(prod_det))
     assert {(r['batch'], r['identity']) for r in rec if r['kind'] == 'identity dropped'} == \
         {(r['batch'], r['identity']) for r in REC if r['kind'] == 'identity dropped'}
-    assert summ['served'] == n_all and summ['kept'] == n_all - summ['omitted'] - summ['card2'] - summ['elev1min']
+    assert summ['served'] == n_all and summ['kept'] == n_all - summ['omitted'] - summ['card2'] - summ['elevation']
     c2r = collections.Counter(K(r) for r in REC if r['kind'] == 'card2 detection')
     assert collections.Counter(K(r) for r in rec if r['kind'] == 'card2 detection') == c2r and sum(c2r.values()) == summ['card2'] > 0
-    # the 1-minute elevation floor (b114ff3): J0000+0005's dec -55 deg 1-min detection removed, J0000+0006's dec +89 deg one kept
-    elr = collections.Counter(K(r) for r in REC if r['kind'] == 'elevation-floor 1min detection')
-    assert collections.Counter(K(r) for r in rec if r['kind'] == 'elevation-floor 1min detection') == elr and \
-        sum(elr.values()) == summ['elev1min'] == 1, (elr, summ['elev1min'])
-    assert {k[1] for k in elr} == {'J0000+0005'}, elr
-    ec = summ['elev1min_counts']
-    assert (ec['rows_1min_elev_bin_minus1'], ec['below_floor_records'], ec['below_floor_served'], ec['removed_from_view']) == \
-        (2, 1, 1, 1) and ec['rows_1min'] > 2, ec
+    # the exact elevation floor (4dec088f / e282055e): J0000+0005's 06 h 10-s and 1-min detections and J0000+0007's 06 h 10-s V
+    # frame Card 2 did not flag removed (production's record, detection for detection); the frame Card 2 flagged is Card 2's
+    # (counted below the floor too); J0000+0006 (dec +89 deg) and the 05 h detections kept
+    elr = collections.Counter(K(r) for r in REC if r['kind'] == DO.ELEV_KIND)
+    assert collections.Counter(K(r) for r in rec if r['kind'] == DO.ELEV_KIND) == elr and \
+        sum(elr.values()) == summ['elevation'] == 3, (elr, summ['elevation'])
+    assert sorted((k[1], k[3], k[6], k[7]) for k in elr) == [('J0000+0005', '06h', 'I', '10s'), ('J0000+0005', '06h', 'I', '1min'),
+                                                             ('J0000+0007', '06h', 'V', '10s')], elr
+    assert any(r['kind'] == 'card2 detection' and r['identity'] == 'J0000+0007' and r['lst'] == '06h' for r in rec), rec
+    ec = summ['elev_exact_counts']
+    assert (ec['below_floor_records'], ec['below_floor_served'], ec['below_floor_1min_first_block'], ec['removed_from_view'],
+            ec['readmit_candidates_listed'], ec['chain_floor_removed_records']) == (4, 4, 1, 3, 0, 0), ec
+    assert ec['below_floor_by_tier_stokes'] == {'10s_I': 1, '10s_V': 2, '1min_I': 1} and ec['rows'] == n_all and \
+        ec['rows_10s'] + ec['rows_1min'] == n_all and ec['floor_deg'] == 30.0, ec
+    for J in ('J0000+0005', 'J0000+0007'):
+        assert any(r['kind'] == 'source partial' and r['identity'] == J and 're-pointed to 05h_' in r['note'] for r in rec), (J, rec)
     # hand-checked decisions
     D = _dec_by_key(_rows(os.path.join(out, 'deep_omission.csv')))
     one = lambda k, kind='decision': [r for r in D[k] if (r['gates'].startswith('member ')) == (kind == 'member')]
@@ -664,31 +692,41 @@ def tenmin_world(name='tenmin', seed=11):
                     _wcsv(os.path.join(R, f'source_catalogs_{S}_{T}', f'{band}_source_members.csv'),
                           ['source_id', 'cand_id', 'band', 'det_snr'], mem)
     _wcsv(os.path.join(root, 'page_context_frames.csv'), ['path', 'size', 'mtime', 'rms'], frms)
-    set_job_rule(sl, 'envelope')            # searched under the refactor's default rule (G12 reads each job's size_rule.json)
+    set_job_rule(sl, 'configured')          # searched under each LST's configured rule (G12 reads each job's size_rule.json)
     return root, rdir, sl, tr, os.path.join(root, 'page_context_frames.csv')
 
 
 _ENV_REC = []
 
 
+def by_lst(rule, lsts=None):
+    """search_sublst.SIZE_RULE_BY_LST with ``rule`` at ``lsts`` (every LST when None), the committed rule elsewhere."""
+    m = dict(_cfg().search_sublst.SIZE_RULE_BY_LST)
+    m.update({L: rule for L in (lsts or m)})
+    return m
+
+
 def _envelope_record():
-    """The configured 10-minute envelope's run record (lib/search/size_rule.configured_record under 'envelope'; loaded once)."""
+    """The configured 10-minute envelope's run record (lib/search/size_rule.configured_record of an LST under 'envelope';
+    loaded once)."""
     if not _ENV_REC:
         from exopipe.phase3.lib.search import size_rule as SZ
         C = _cfg()
-        with Patch((C.search_sublst, 'SIZE_RULE', 'envelope')):
-            _ENV_REC.append(SZ.configured_record('10min'))
+        with Patch((C.search_sublst, 'SIZE_RULE_BY_LST', by_lst('envelope'))):
+            _ENV_REC.append(SZ.configured_record('10min', '05h'))
     return dict(_ENV_REC[0])
 
 
 def set_job_rule(sl, rule, lsts=None):
     """Every 10-minute search job of the fixture (sl/search_B/<lst>_<band>_<S>/transients/Run_SLST<hh>B) searched under
-    ``rule``: 'envelope' writes its size_rule.json (the engine's record), 'production' removes it (production writes none)."""
+    ``rule``: 'envelope' writes its size_rule.json (the engine's record), 'production' removes it (production writes none),
+    'configured' the rule its LST has in the configuration (search_sublst.SIZE_RULE_BY_LST, as it stands when called)."""
     from exopipe.phase3.lib.search import size_rule as SZ
-    rec = _envelope_record() if rule == 'envelope' else None
     for d in glob.glob(os.path.join(sl, 'search_B', '*_*_[IV]', 'transients', 'Run_SLST*B')):
-        if lsts and os.path.basename(os.path.dirname(os.path.dirname(d))).split('_')[0] not in lsts:
+        lst = os.path.basename(os.path.dirname(os.path.dirname(d))).split('_')[0]
+        if lsts and lst not in lsts:
             continue
+        rec = _envelope_record() if (SZ.lst_rule(lst) if rule == 'configured' else rule) == 'envelope' else None
         p = os.path.join(d, SZ.RUN_RECORD)
         if rec is None:
             if os.path.exists(p):
@@ -897,7 +935,10 @@ def test_tenmin_append_night():
                 if r['kind'] == 'detection' and (r['lst'], r['night']) == (Ld, Nd)}
         assert fdet and fdet <= dets, (len(fdet), sorted(fdet - dets)[:3])
         assert sd['omitted'] == len(drec) and sd['rejudged'] is None and sd['rejudge'] == DO.NIGHT_REJUDGE, sd
-        assert sd['rejudge_size_gate']['lst_rules'] == {Ld: DO.tenmin_rule_check([Ld])[Ld]}, sd['rejudge_size_gate']
+        rl = _cfg().search_sublst.SIZE_RULE_BY_LST[Ld]               # the night's LST's rule, as committed
+        assert sd['rejudge_size_gate'] == dict(rule=rl, gate_beams={'envelope': 'inf', 'production': '1.7'}[rl],
+                                               lst_rules={Ld: DO.tenmin_rule_check([Ld])[Ld]}) and \
+            DO.tenmin_rule_check([Ld])[Ld] == rl, sd['rejudge_size_gate']
         assert _rows(sd['table']['path'])[-sd['appended_rows']:] == [r for r in frows if (r['lst'], r['night']) == (Ld, Nd)]
         V = BG.Omission(new)
         assert V.extends(par) == '' and V.night_refusal(L, N) == ''
@@ -1182,20 +1223,32 @@ def test_serve_build():
         DO.run_tenmin(plan.lsts, os.path.join(root, 'stage'), seed_dir='')
     assert u.status == 'refused' and 'merge failed' in u.reason, (u.status, u.reason)
     assert len(calls) == 1 and calls[0][0] == 'sublst_cumulative' and calls[0][1][1:] == plan.lsts, calls
-    # the V3 round: the merge's drop judges a remaining single with the builder's gate under the configured 10-minute size rule -
-    # the refactor's default 'envelope': P3_SIZE_GATE_7_8 = inf (no fixed gate); production's rule: nothing set (the drop's 1.7)
-    assert calls[0][2].get('P3_SIZE_GATE_7_8') == 'inf' and u.meta['rejudge_size_gate']['rule'] == 'envelope', (calls[0][2], u.meta)
-    with Patch((C.paths, 'SUBLST_ROOT', sl), (C.paths, 'TRANSIENTS_ROOT', tr), (C.catalog_omission, 'REFUSALS', rdir),
-               (C.catalog_omission, 'TENMIN_FRAME_RMS', frms), (C.catalog_omission, 'TENMIN_RMS_CACHE_SEED', ''),
-               (sublst_build.scripts, 'run', fake_run), (sublst_build, 'generation_mix', lambda lsts: []),
-               (sublst_build, 'lst_run', lambda l: os.path.join(tr, f'Run_SLST{l[:2]}B')),
-               (C.catalog_grouping, 'GROUPING', 'production'), (C.catalog_grouping, 'MULTIPLES_RULE', 'production'),
-               (C.search_sublst, 'SIZE_RULE', 'production')):
-        set_job_rule(sl, 'production')
-        u2 = sublst_build.build_stage(record.Run('serve', ['test_serve_build_prodrule'], out, C), plan)
-        set_job_rule(sl, 'envelope')
-    assert len(calls) == 2 and 'P3_SIZE_GATE_7_8' not in calls[1][2] and u2.meta['rejudge_size_gate'] == dict(
-        rule='production', gate_beams='1.7', env={}), (calls[1][2], u2.meta.get('rejudge_size_gate'))
+    # the V3 round: the merge's drop judges a remaining single with the builder's gate under each LST's configured 10-minute
+    # size rule (search_sublst.SIZE_RULE_BY_LST) - production's at 05h and 06h as committed: nothing set (the drop's 1.7);
+    # 'envelope': P3_SIZE_GATE_7_8 = inf (no fixed gate)
+    assert 'P3_SIZE_GATE_7_8' not in calls[0][2] and u.meta['rejudge_size_gate'] == dict(rule='production', gate_beams='1.7',
+                                                                                         env={}), (calls[0][2], u.meta)
+    pt = lambda m: Patch((C.paths, 'SUBLST_ROOT', sl), (C.paths, 'TRANSIENTS_ROOT', tr), (C.catalog_omission, 'REFUSALS', rdir),
+                         (C.catalog_omission, 'TENMIN_FRAME_RMS', frms), (C.catalog_omission, 'TENMIN_RMS_CACHE_SEED', ''),
+                         (sublst_build.scripts, 'run', fake_run), (sublst_build, 'generation_mix', lambda lsts: []),
+                         (sublst_build, 'lst_run', lambda l: os.path.join(tr, f'Run_SLST{l[:2]}B')),
+                         (C.catalog_grouping, 'GROUPING', 'production'), (C.catalog_grouping, 'MULTIPLES_RULE', 'production'),
+                         (C.search_sublst, 'SIZE_RULE_BY_LST', m))
+    with pt(by_lst('envelope', plan.lsts)):
+        set_job_rule(sl, 'configured')
+        u2 = sublst_build.build_stage(record.Run('serve', ['test_serve_build_envrule'], out, C), plan)
+    assert len(calls) == 2 and calls[1][2].get('P3_SIZE_GATE_7_8') == 'inf' and u2.meta['rejudge_size_gate'] == dict(
+        rule='envelope', gate_beams='inf', env={'P3_SIZE_GATE_7_8': 'inf'}), (calls[1][2], u2.meta.get('rejudge_size_gate'))
+    # G12, the merge's ONE gate: production's drop takes one P3_SIZE_GATE_7_8 for every LST it merges - LSTs of two rules
+    # refuse before the merge (each LST's jobs under its own rule, so the per-LST check passes), naming each LST's rule
+    for m in (by_lst('envelope', ['05h']), by_lst('envelope', ['06h'])):
+        with pt(m):
+            set_job_rule(sl, 'configured')
+            u3 = sublst_build.build_stage(record.Run('serve', ['test_serve_build_mixed'], out, C), plan)
+        assert u3.status == 'refused' and "G12 the merge's re-judging gate" in u3.reason and len(calls) == 2, (u3.reason, calls)
+        env_l = [L for L in plan.lsts if m[L] == 'envelope'][0]
+        assert f'envelope: {env_l}' in u3.reason and 'production: ' in u3.reason, u3.reason
+    set_job_rule(sl, 'configured')
     table = calls[0][2].get('SUBLST_DEEP_OMISSION', '')
     assert table.startswith(os.path.join(out, 'sublst', 'deep_omission', 'deep_omission_')) and table.endswith('Z.csv'), table
     assert filecmp.cmp(table, os.path.join(root, 'stage', 'deep_omission.csv'), shallow=False), 'the build table is the stage\'s'
@@ -1316,10 +1369,12 @@ def prod_rejudge(PDROP, table, tr, lsts, gate, approved):
 def test_tenmin_rejudge():
     """THE 10-MINUTE RE-JUDGING (exopipe_ops edf3263 + 35aad1a; the V3 round): on partial survivors the stage's prediction
     (run_tenmin: 'source re-judged' rows, the reasons) = production's drop (pinned sublst_deep_omission_drop: _ctx's REJ), for
-    BOTH size rules - under 'envelope' (the refactor's default) the remaining single carries the rule's verdict and no fixed
-    7-8 sigma gate acts (the drop given P3_SIZE_GATE_7_8 = inf, as the builder), under 'production' (the parity file) the drop's
-    1.7 beams; the members of a re-judged-out source get no 'detection' row (production's filter_rows); the summary records the
-    gate; G11 refuses without the go file; G10 refuses where survival rests on a statistic not re-derived (production too)."""
+    BOTH size rules - under 'envelope' the remaining single carries the rule's verdict and no fixed 7-8 sigma gate acts (the
+    drop given P3_SIZE_GATE_7_8 = inf, as the builder), under 'production' (the parity file) the drop's 1.7 beams; the rule is
+    the source's LST's (search_sublst.SIZE_RULE_BY_LST: with 05h and 06h under two rules, the 05h sources are judged by 05h's
+    gate whichever LST comes first); the members of a re-judged-out source get no 'detection' row (production's filter_rows);
+    the summary records the gate of each LST; G11 refuses without the go file; G10 refuses where survival rests on a
+    statistic not re-derived (production too)."""
     DO, C = _DO(), _cfg()
     SDO, PDO, PDROP = _prod()
     root, rdir, sl, tr, frms = tenmin_world('rejudge', seed=11)
@@ -1331,9 +1386,11 @@ def test_tenmin_rejudge():
     for rule, gate, gate_txt in (('production', 1.7, '1.7'), ('envelope', float('inf'), 'inf')):
         out = os.path.join(root, f'stage_{rule}')
         set_job_rule(sl, rule)                      # the jobs searched under the rule the configuration applies (G12)
-        with Patch((C.paths, 'SUBLST_ROOT', sl), (C.paths, 'TRANSIENTS_ROOT', tr), (C.search_sublst, 'SIZE_RULE', rule),
+        with Patch((C.paths, 'SUBLST_ROOT', sl), (C.paths, 'TRANSIENTS_ROOT', tr),
+                   (C.search_sublst, 'SIZE_RULE_BY_LST', by_lst(rule, lsts)),
                    (C.catalog_omission, 'TENMIN_REJUDGE_APPROVED', go)):
-            assert DO.tenmin_size_gate()[:2] == (gate, {'P3_SIZE_GATE_7_8': 'inf'} if rule == 'envelope' else {}), rule
+            for L in lsts:
+                assert DO.tenmin_size_gate(L)[:2] == (gate, {'P3_SIZE_GATE_7_8': 'inf'} if rule == 'envelope' else {}), rule
             summ = DO.run_tenmin(lsts, out, rdir=rdir, seed_dir='', frame_rms=frms)
         rec = _rows(os.path.join(out, 'deep_omission_dropped.csv'))
         port = {(r['lst'], r['stokes'], r['view'], r['source_id'], r['band']): r['why'] for r in rec if r['kind'] == 'source re-judged'}
@@ -1342,7 +1399,8 @@ def test_tenmin_rejudge():
         assert port == prod, (rule, sorted(set(port.items()) ^ set(prod.items()))[:4])
         assert {k[3] for k in port} == REJUDGE_OUT[rule], (rule, sorted(port))
         assert summ['rejudged'] == len(REJUDGE_OUT[rule]) and summ['rejudge_size_gate'] == dict(
-            rule=rule, gate_beams=gate_txt, lst_rules={L: rule for L in lsts}), summ['rejudge_size_gate']
+            rule=rule, gate_beams=gate_txt, lst_rules={L: rule for L in lsts}, lst_gate_beams={L: gate_txt for L in lsts}), \
+            summ['rejudge_size_gate']
         K = lambda r: (r['lst'], r['stokes'], r['view'], r['source_id'], r['band'], r['cand_id'], r['night'], r['why'])
         got = collections.Counter(K(r) for r in rec if r['kind'] == 'detection')
         assert got == collections.Counter(K(r) for r in pdet), (rule, sum(got.values()), len(pdet))
@@ -1356,27 +1414,68 @@ def test_tenmin_rejudge():
             if r['kind'] == 'source re-judged' and r['source_id'] == 'JR01_46MHz']
     assert why1 and '7-8 sigma size/axis gate' in why1[0] and 'size 1.85' in why1[0] and '> 1.7' in why1[0], why1
     assert not [r for r in _rows(os.path.join(root, 'stage_envelope', 'deep_omission_dropped.csv')) if 'size/axis gate' in r['why']]
-    # G12: the LSTs' search jobs must be searched under the configured rule - a job without the envelope's record (production's
-    # search) under the default, or envelope records under production's rule, refuse; and an LST without any job under 'envelope'
+    # THE RULE IS PER LST: 05h and 06h under two rules (each LST's jobs under its own), the LSTs in both orders - the 05h
+    # sources (REJUDGE_SOURCES) are re-judged by 05h's gate, as production's drop with that gate judges them; the summary
+    # names both rules and gates
+    for r05, r06, order in (('production', 'envelope', ['06h', '05h']), ('envelope', 'production', ['06h', '05h']),
+                            ('production', 'envelope', ['05h', '06h'])):
+        m = dict(by_lst(r05, ['05h']), **{'06h': r06})
+        out = os.path.join(root, f'stage_mixed_{r05}_{order[0]}')
+        with Patch((C.paths, 'SUBLST_ROOT', sl), (C.paths, 'TRANSIENTS_ROOT', tr), (C.search_sublst, 'SIZE_RULE_BY_LST', m),
+                   (C.catalog_omission, 'TENMIN_REJUDGE_APPROVED', go)):
+            set_job_rule(sl, 'configured')
+            summ = DO.run_tenmin(order, out, rdir=rdir, seed_dir='', frame_rms=frms)
+        port = {(r['lst'], r['stokes'], r['view'], r['source_id'], r['band']): r['why']
+                for r in _rows(os.path.join(out, 'deep_omission_dropped.csv')) if r['kind'] == 'source re-judged'}
+        REJ, _pdet = prod_rejudge(PDROP, os.path.join(out, 'deep_omission.csv'), tr, ['05h'],
+                                  1.7 if r05 == 'production' else float('inf'), go)
+        assert port == {k: 're-judged on the members it keeps: %s' % v for k, v in REJ.items()}, (r05, order, sorted(port))
+        assert {k[3] for k in port} == REJUDGE_OUT[r05] and {k[0] for k in port} == {'05h'}, (r05, order, sorted(port))
+        g = {'production': '1.7', 'envelope': 'inf'}
+        assert summ['rejudge_size_gate'] == dict(rule=DO.PER_LST, gate_beams=DO.PER_LST, lst_rules={'05h': r05, '06h': r06},
+                                                 lst_gate_beams={'05h': g[r05], '06h': g[r06]}), summ['rejudge_size_gate']
+    # G12: an LST's search jobs must be searched under ITS configured rule - a job without the envelope's record (production's
+    # search) at an envelope LST, or envelope records at a production LST, refuse; and an LST without any job under 'envelope'
     for rule, jobs_rule, lsts_off in (('envelope', 'production', ['06h']), ('production', 'envelope', None)):
         set_job_rule(sl, 'envelope')
         set_job_rule(sl, jobs_rule, lsts=lsts_off)
-        with Patch((C.paths, 'SUBLST_ROOT', sl), (C.paths, 'TRANSIENTS_ROOT', tr), (C.search_sublst, 'SIZE_RULE', rule),
+        with Patch((C.paths, 'SUBLST_ROOT', sl), (C.paths, 'TRANSIENTS_ROOT', tr),
+                   (C.search_sublst, 'SIZE_RULE_BY_LST', by_lst(rule, lsts)),
                    (C.catalog_omission, 'TENMIN_REJUDGE_APPROVED', go)):
             try:
                 DO.run_tenmin(lsts, os.path.join(root, f'stage_g12_{rule}'), rdir=rdir, seed_dir='', frame_rms=frms)
                 raise AssertionError('G12 did not refuse')
             except Exception as e:
                 assert 'G12' in str(e) and ('06h' in str(e) if lsts_off else '05h' in str(e)), e
+    # ... and the check is per LST: jobs that are right for one LST's rule do not pass another LST's
+    set_job_rule(sl, 'envelope', lsts=['05h'])
+    set_job_rule(sl, 'production', lsts=['06h'])
+    for m, bad in ((dict(by_lst('envelope', ['05h']), **{'06h': 'production'}), None),
+                   (by_lst('envelope', lsts), '06h'), (by_lst('production', lsts), '05h')):
+        with Patch((C.paths, 'SUBLST_ROOT', sl), (C.search_sublst, 'SIZE_RULE_BY_LST', m)):
+            try:
+                assert DO.tenmin_rule_check(lsts) == {'05h': 'envelope', '06h': 'production'} and bad is None, bad
+            except AssertionError:
+                raise
+            except Exception as e:
+                assert bad and 'G12' in str(e) and bad in str(e), (bad, e)
+    with Patch((C.search_sublst, 'SIZE_RULE_BY_LST', {k: v for k, v in by_lst('envelope').items() if k != '06h'})):
+        try:
+            DO.tenmin_size_gate('06h')
+            raise AssertionError('an LST the mapping does not name must refuse')
+        except Exception as e:
+            assert 'G12' in str(e) and '06h' in str(e), e
     set_job_rule(sl, 'envelope')
     bare = os.path.join(root, 'bare_sl')
     shutil.copytree(sl, bare, ignore=shutil.ignore_patterns('search_B'))
-    with Patch((C.paths, 'SUBLST_ROOT', bare), (C.paths, 'TRANSIENTS_ROOT', tr), (C.catalog_omission, 'TENMIN_REJUDGE_APPROVED', go)):
+    with Patch((C.paths, 'SUBLST_ROOT', bare), (C.paths, 'TRANSIENTS_ROOT', tr), (C.catalog_omission, 'TENMIN_REJUDGE_APPROVED', go),
+               (C.search_sublst, 'SIZE_RULE_BY_LST', by_lst('envelope', lsts))):
         try:
             DO.tenmin_rule_check(lsts)
             raise AssertionError('G12 accepted an LST without search jobs under the envelope')
         except Exception as e:
             assert 'G12' in str(e) and 'no 10-minute search job' in str(e), e
+    set_job_rule(sl, 'configured')
     # G11: re-judging removes sources and no go is recorded - refused before anything is written
     with Patch((C.paths, 'SUBLST_ROOT', sl), (C.paths, 'TRANSIENTS_ROOT', tr),
                (C.catalog_omission, 'TENMIN_REJUDGE_APPROVED', os.path.join(root, 'no_go.txt'))):
@@ -1456,8 +1555,9 @@ def test_serve_build_merge():
     exactly the detections the stage predicts, the build's record is registered (class omission_record) and passes its
     content and per-instant tests, no omitted row is left in the build, the LST runs keep their files. The build is stopped
     after the merge (build_localizations stubbed). The V3 round: partial survivors (REJUDGE_SOURCES) - the merge's own
-    re-judging removes exactly the sources the stage predicts, under the refactor's default size rule ('envelope': the merge
-    given P3_SIZE_GATE_7_8 = inf) and under production's (the parity file: 1.7 beams), JR01 only under the latter."""
+    re-judging removes exactly the sources the stage predicts, with 05h and 06h under the envelope size rule
+    (search_sublst.SIZE_RULE_BY_LST: the merge given P3_SIZE_GATE_7_8 = inf) and under production's (as committed for these
+    LSTs and in the parity file: 1.7 beams), JR01 only under the latter."""
     import types
     from exopipe.phase3.core import record
     from exopipe.phase3.lib.serve import sublst_build
@@ -1487,9 +1587,12 @@ def test_serve_build_merge():
                    (sublst_build, 'lst_run', lambda l: os.path.join(tr, f'Run_SLST{l[:2]}B')),
                    (sublst_build, 'batch_grouping', stub_master_grouping),
                    # production-built LST runs, a parity plan: production's grouping, as the parity file sets it (item F.3)
-                   (C.catalog_grouping, 'GROUPING', 'production'), (C.catalog_grouping, 'MULTIPLES_RULE', 'production')):
+                   (C.catalog_grouping, 'GROUPING', 'production'), (C.catalog_grouping, 'MULTIPLES_RULE', 'production'),
+                   (C.search_sublst, 'SIZE_RULE_BY_LST', by_lst('envelope', lsts))):
+            set_job_rule(sl, 'configured')
             u = sublst_build.build_stage(run, plan)
             summ = DO.run_tenmin(lsts, os.path.join(root, 'stage'), seed_dir='')
+        set_job_rule(sl, 'configured')
     finally:
         os.environ.pop('SUBLST_DEEP_OMISSION', None)
     B = sublst_build.build_dir(plan)
@@ -1540,12 +1643,10 @@ def test_serve_build_merge():
                (sublst_build.scripts, 'run', run_), (sublst_build.scripts, 'ops_root', lambda: ops_dir),
                (sublst_build, 'lst_run', lambda l: os.path.join(tr, f'Run_SLST{l[:2]}B')),
                (sublst_build, 'batch_grouping', stub_master_grouping),
-               (C.catalog_grouping, 'GROUPING', 'production'), (C.catalog_grouping, 'MULTIPLES_RULE', 'production'),
-               (C.search_sublst, 'SIZE_RULE', 'production')):
-        set_job_rule(sl, 'production')
+               (C.catalog_grouping, 'GROUPING', 'production'), (C.catalog_grouping, 'MULTIPLES_RULE', 'production')):
+        assert {L: C.search_sublst.SIZE_RULE_BY_LST[L] for L in lsts} == {L: 'production' for L in lsts}, 'as committed'
         u2 = sublst_build.build_stage(record.Run('serve', ['test_serve_build_merge_prodrule'], out, C), plan)
         DO.run_tenmin(lsts, os.path.join(root, 'stage_prodrule'), seed_dir='')
-        set_job_rule(sl, 'envelope')
     assert u2.status == 'refused' and 'G9 localizations failed' in u2.reason, (u2.status, u2.reason)
     assert all(t['passed'] for t in u2.tests), [t for t in u2.tests if not t['passed']]
     got = RJ(os.path.join(B, 'deep_omission_dropped.csv'))
@@ -1773,14 +1874,14 @@ def test_kept_product():
     # the summary's digests: present, additive (kept + omitted = served), and required
     sj = json.load(open(os.path.join(out, 'deep_omission_summary.json')))
     dg = {k: DO.MultisetDigest(v) for k, v in sj['digests'].items()}
-    assert dg['kept'] + dg['omitted'] + dg['card2'] + dg['elev1min'] == dg['served'] and dg['kept'].n == summ['kept'] and \
-        dg['omitted'].n == summ['omitted'] and dg['card2'].n == summ['card2'] and dg['elev1min'].n == summ['elev1min'] == 1, sj
+    assert dg['kept'] + dg['omitted'] + dg['card2'] + dg['elevation'] == dg['served'] and dg['kept'].n == summ['kept'] and \
+        dg['omitted'].n == summ['omitted'] and dg['card2'].n == summ['card2'] and dg['elevation'].n == summ['elevation'] == 3, sj
     d = os.path.join(root, 'mut_kept_nodigest')
     shutil.rmtree(d, ignore_errors=True)
     shutil.copytree(out, d)
     json.dump(dict(sj, digests={}), open(os.path.join(d, 'deep_omission_summary.json'), 'w'))
     ok_, _v, det_ = TD.check_kept(os.path.join(d, 'deep_omission_kept.csv'))
-    assert not ok_ and 'has no served / kept / omitted / card2 / elev1min digests' in det_, det_
+    assert not ok_ and 'has no served / kept / omitted / card2 / elevation digests' in det_, det_
     # the record's detection rows are the omitted detections of the digest: one removed refuses
     shutil.copy(os.path.join(out, 'deep_omission_summary.json'), os.path.join(d, 'deep_omission_summary.json'))
     rp_ = os.path.join(d, 'deep_omission_dropped.csv')
@@ -1793,10 +1894,11 @@ def test_kept_product():
     # of each key, summing to the summary's served; a count changed, a key lost, or the file missing refuses
     sv = os.path.join(out, 'deep_omission_served.csv')
     ok_, val_, det_ = TD.check_served(sv)
-    assert ok_ and val_ == summ['served'] - summ['card2_served'] - summ['elev1min_served'] and summ['elev1min_served'] == 1, \
-        det_    # dbc40a6 / b114ff3: Card 2 and below-floor 1-min detections not counted
+    assert ok_ and val_ == summ['served'] - summ['card2_served'] - summ['elevation_served'] and summ['elevation_served'] == 3 \
+        and summ['card2_served'] == 2, det_    # dbc40a6 / 4dec088f: Card 2 and below-floor detections not counted (a row of both
+                                               # is Card 2's)
     pend_ = DO.served_identities(runs, DO.Reader())
-    assert DO.read_served(sv) == DO.served_counts(pend_, DO.Card2(runs), DO.Elev1min(runs))[0]   # less Card 2 and the floor
+    assert DO.read_served(sv) == DO.served_counts(pend_, DO.Card2(runs), DO.ElevExact(runs))[0]   # less Card 2 and the floor
     srows = _rows(sv)
     for name, fix, want_k5, want_sv in (('count', lambda rr: rr[0].update(n=str(int(rr[0]['n']) + 1)), 'K5 1 served counts',
                                          'the summary\'s served'),
@@ -2098,6 +2200,66 @@ def test_injected_record():
     assert not os.path.exists(os.path.join(root, 'cli_out', 'deep_omission.csv'))
 
 
+def test_record_one_version():
+    """G1b: the refusal record read through the deep run's pointer is read from ONE version - run_snapshot
+    (decide_snapshot, which the snapshot view's G-V8 re-decision calls too) and tenmin_table (run_tenmin, the 10-minute
+    cumulative build) refuse when the run directory holding the record was switched while they read it (a publish or the
+    conversion of the deep run: a new link, lib/serve/versions.switch), and decide as before when it was not; the
+    configured record names the run's pointer (paths.TRANSIENTS_ROOT/Run_P3S5/refusals), never the real directory
+    /fast/gh/main/phase3/Run_P3S5 that serve --tier deep --stages convert moves."""
+    from exopipe.phase3.core.record import Refusal
+    DO, C = _DO(), _cfg()
+    assert C.catalog_omission.REFUSALS == os.path.join(C.paths.TRANSIENTS_ROOT, 'Run_P3S5', 'refusals'), \
+        C.catalog_omission.REFUSALS
+    sroot, srdir, proto, runs = snapshot_world('one_version', seed=5)
+    root, rdir, sl, tr, frms = tenmin_world('one_version_tenmin')
+    vids = ('20261217T000000Z', '20261217T010000Z')
+    U = os.path.join(root, 'pointer', 'Run_V')
+    os.makedirs(os.path.dirname(U))
+
+    def place(src):
+        vs = [os.path.join(root, 'Run_V.versions', v, 'Run_V') for v in vids]
+        for v in vs:
+            shutil.rmtree(v, ignore_errors=True)
+            shutil.copytree(src, os.path.join(v, 'refusals'))
+        if os.path.lexists(U):
+            os.unlink(U)
+        os.symlink(vs[0], U)
+        return vs
+    real = DO.load_refusals
+
+    def switching(vs):
+        def f(*a, **k):
+            os.symlink(vs[1], U + '.new')
+            os.replace(U + '.new', U)                  # the switch: a new link in one rename
+            DO.load_refusals = real
+            return real(*a, **k)
+        return f
+    ur = os.path.join(U, 'refusals')
+    cases = (('run_snapshot', srdir, lambda o: DO.run_snapshot(runs, os.path.join(sroot, o), rdir=ur, proto=proto)),
+             ('tenmin_table', rdir, lambda o: DO.tenmin_table(['05h', '06h'], os.path.join(root, o + '.csv'), rdir=ur,
+                                                              frame_rms=frms)))
+    with Patch((C.paths, 'SUBLST_ROOT', sl), (C.paths, 'TRANSIENTS_ROOT', tr)):
+        for what, src, fn in cases:
+            vs = place(src)
+            fn(what + '_ok')                           # not switched: decided
+            vs = place(src)
+            DO.load_refusals = switching(vs)
+            try:
+                fn(what + '_switched')
+                raise AssertionError(f'{what}: a record switched while it was read was used')
+            except Refusal as e:
+                assert 'G1b' in str(e) and U in str(e) and vs[1] in str(e), (what, str(e))
+            finally:
+                DO.load_refusals = real
+    assert os.path.exists(os.path.join(sroot, 'run_snapshot_ok', 'deep_omission.csv'))
+    assert os.path.exists(os.path.join(root, 'tenmin_table_ok.csv'))
+    assert not os.path.exists(os.path.join(sroot, 'run_snapshot_switched'))
+    assert not os.path.exists(os.path.join(root, 'tenmin_table_switched.csv'))
+    st = DO.record_stamp(srdir)                        # a plain directory: its stamp never changes
+    DO.record_unmoved(st, 'a plain record')
+
+
 def test_stage():
     """`exopipe3 catalog --tier snapshot|sublst --stages omit` through the step: records, classes, refusal on a missing record."""
     import argparse
@@ -2206,10 +2368,103 @@ def test_real_one_lst():
     print(f'    07h on B6H ({n} served detections): {len(port)} decisions identical to production ({time.time() - t0:.0f} s)')
 
 
-TESTS = [test_production_pin, test_drift, test_snapshot, test_tenmin, test_tenmin_append_night, test_tenmin_window_status, test_tenmin_rejudge, test_serve_build, test_serve_build_merge,
+def test_elev_exact_removed():
+    """The snapshot floor's exact elevation (deep_omission.elev_exact_removed, the port of production's
+    snapshot_rejudge.elev_exact_removed at e282055e; R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED) on a
+    synthetic detection record, against production's function on the same record under one IERS table: equal removals, row
+    information, counts and re-admission list. The rows pin the times and the position: a 10-s row judged at its
+    instant_mid_unix 900 s after its file-name ts (below 30 deg there, above at ts) is removed and its twin (above there,
+    below at ts) kept; a 1-min row judged at ts + 30 s (below there, above at its first member's instant 31 s before ts) is
+    removed and its twin kept; a row whose peak position is below 30 deg and whose ra/dec is high is removed (the load
+    position); a row the chain removed ('remove') that the exact elevation passes is listed for re-admission, one it does
+    not pass is not. Refusals, in both: a verdict outside pass/remove, a 10-s instant 1,201 s from ts, a 1-min ts that is
+    not a minute start, a 1-min instant at ts + 120 s, a missing column."""
+    import gzip as _gz
+    import numpy as np
+    from astropy.utils import iers
+    DO = _DO()
+    _prod()
+    if snapshot_chain_fixture.CLV15 not in sys.path:
+        sys.path.append(snapshot_chain_fixture.CLV15)
+    import snapshot_rejudge as SRJ
+    A = DO.astrometry()
+    T0 = 1735880400.0                                   # 2025-01-03T05:00:00Z, a minute start
+    ra, dec = np.meshgrid(np.arange(0.0, 360.0, 0.05), np.arange(-30.0, 80.0, 1.0))
+    ra, dec = ra.ravel(), dec.ravel()
+    e = {k: A.elevation_exact_deg(ra, dec, T0 + k) for k in (-31.0, 0.0, 30.0, 900.0)}
+
+    def pick(m, what):
+        i = np.flatnonzero(m)
+        assert len(i), 'no grid position: ' + what
+        return '%.4f' % ra[i[0]], '%.1f' % dec[i[0]]
+    lo, hi = (lambda x: (x >= 26.0) & (x < 29.98)), (lambda x: (x >= 30.02) & (x < 34.0))
+    P = dict(s10=pick(lo(e[900.0]) & hi(e[0.0]), '10-s below at the instant, above at ts'),
+             s10k=pick(hi(e[900.0]) & lo(e[0.0]), '10-s above at the instant, below at ts'),
+             m1=pick(lo(e[30.0]) & hi(e[-31.0]), '1-min below at ts + 30 s, above at its first member'),
+             m1k=pick(hi(e[30.0]) & lo(e[-31.0]), '1-min above at ts + 30 s, below at its first member'),
+             hi=pick(e[0.0] > 60.0, 'high'), rd=pick((e[0.0] >= 30.05) & (e[0.0] < 33.0), 'above'),
+             low=pick((e[0.0] > 25.0) & (e[0.0] < 29.5) & (e[30.0] < 29.5), 'below at ts and at ts + 30 s'))
+    ts0, ts1 = '20250103_050000', '20250103_050000'
+    hdr = ['det_uid', 'cand_id', 'tier', 'stokes', 'ts', 'ra', 'dec', 'ra_peak', 'dec_peak', 'served', 'instant_mid_unix',
+           'elevation_deg', 'elev_bin', 'gate_elevation']
+
+    def row(uid, tier, st, pos, served, imid, gate, peak=None, ts=ts0):
+        rd_ = peak or pos
+        return [uid, 'C_' + uid, tier, st, ts, *pos, *(rd_ if peak else ('', '')), served, repr(imid), '31.0',
+                '-1' if tier == '1min' else '2', gate]
+    good = [row('u10', '10s', 'I', P['s10'], '1', T0 + 900.0, 'pass'),
+            row('u10k', '10s', 'V', P['s10k'], '1', T0 + 900.0, 'pass'),
+            row('u1m', '1min', 'I', P['m1'], '1', T0 - 31.0, 'pass', ts=ts1),
+            row('u1mk', '1min', 'V', P['m1k'], '0', T0 - 31.0, 'pass', ts=ts1),
+            row('upk', '10s', 'I', P['hi'], '1', T0, 'pass', peak=P['low']),        # the load position is the peak
+            row('uhi', '10s', 'I', P['hi'], '0', T0, 'pass'),
+            row('urd', '10s', 'I', P['rd'], '0', T0, 'remove'),
+            row('urk', '1min', 'I', P['low'], '0', T0 + 5.0, 'remove', ts=ts1)]
+
+    def run_dir(name, rows, cols=hdr):
+        d = os.path.join(SCRATCH, 'elev_exact', name)
+        os.makedirs(d, exist_ok=True)
+        with _gz.open(os.path.join(d, 'detection_record.csv.gz'), 'wt', newline='') as f:
+            w = csv.writer(f)
+            w.writerow(cols)
+            w.writerows([[x for c, x in zip(hdr, r) if c in cols] for r in rows])
+        return d
+
+    def both(d):
+        out = []
+        for fn in (DO.elev_exact_removed, SRJ.elev_exact_removed):
+            with iers.earth_orientation_table.set(iers.IERS_B.open()):
+                try:
+                    out.append(fn(d))
+                except Exception as x:          # noqa: BLE001 (a refusal of either is compared below)
+                    out.append(x)
+        return out
+    port, prod = both(run_dir('good', good))
+    assert not isinstance(port, Exception) and not isinstance(prod, Exception), (port, prod)
+    rem, info, n, readmit = port
+    assert rem == prod[0] and info == prod[1] and readmit == prod[3] and n.get('floor_deg') == 30.0 \
+        and {k: v for k, v in n.items() if k != 'floor_deg'} == dict(prod[2]), (port, prod)     # the port records its floor
+    assert rem == {'u10', 'u1m', 'upk'}, (rem, P)
+    assert set(readmit) == {'urd'} and readmit['urd'][:3] == ('10s', 'I', '0'), readmit
+    assert (n['removed'], n['removed_served'], n['removed_served_10s_I'], n['removed_served_1min_I'], n['chain_floor_removed'],
+            n['readmit_candidates'], n['rows_10s_instant_more_than_40s_from_ts'], n['rows_1min_instant_before_ts']) == \
+        (3, 3, 2, 1, 2, 1, 2, 2), dict(n)
+    assert info['upk'][1:3] == P['low'], info['upk']
+    bad = [('vocabulary', [r[:-1] + ['fail'] if r[0] == 'urd' else r for r in good], hdr),
+           ('10-s bound', good + [row('ub', '10s', 'I', P['hi'], '0', T0 + 1201.0, 'pass')], hdr),
+           ('1-min ts', good + [row('ub', '1min', 'I', P['hi'], '0', T0 + 10.0, 'pass', ts='20250103_050010')], hdr),
+           ('1-min bound', good + [row('ub', '1min', 'I', P['hi'], '0', T0 + 120.0, 'pass', ts=ts1)], hdr),
+           ('column', good, [c for c in hdr if c != 'instant_mid_unix'])]
+    for what, rows_, cols in bad:
+        port, prod = both(run_dir(what.replace(' ', '_'), rows_, cols))
+        assert isinstance(port, Exception) and 'G8 elevation floor' in str(port) and isinstance(prod, RuntimeError) \
+            and 'REFUSED' in str(prod), (what, port, prod)
+
+
+TESTS = [test_production_pin, test_drift, test_elev_exact_removed, test_snapshot, test_tenmin, test_tenmin_append_night, test_tenmin_window_status, test_tenmin_rejudge, test_serve_build, test_serve_build_merge,
          test_gates, test_content,
          test_kept_product, test_stage, test_refusals_override, test_pending_values, test_production_bugs_pinned,
-         test_injected_record, test_real_one_lst]
+         test_injected_record, test_record_one_version, test_real_one_lst]
 
 
 def main(argv):

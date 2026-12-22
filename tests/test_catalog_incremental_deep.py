@@ -7,22 +7,31 @@ Asserts:
   (a) the per-hour chain's deep catalog line is this module's under design B (production's grouping keeps the whole-set
       replay of lib/catalog/incremental.py); its night directory is catalog_incremental.DEEP_NIGHT_DIR; the line parses;
   (b) THE GATE on the frozen all-nights state, part by part on a synthetic all-nights directory: each missing or moved part
-      REFUSES with its gate's name; a refusal for a state never written names what writes it (FIRST_RUN: the re-search under
-      the in-search rules, step 2, then the first all-nights design-B pass, step 3); a Master changed in content (not a
+      REFUSES with its gate's name; a refusal for a state never written names what writes it (FIRST_RUN, option B: the
+      adopt stage, then the all-nights pass with the judge-again into the deep run's work directory, then the switch); a
+      Master changed in content (not a
       byte-identical copy) is named per key and that key's delta refuses (D-I7); an exclusion added since refuses for the
       fitted catalog, the image table, a registered night and this night itself, registered or not (D-I8); a registry row of
       another frozen pass refuses (D-I9);
   (c) the item: ONE item, its own stages, a night directory never inside the all-nights pass other than its _nights/; a dry
       run prints the gate's verdict and writes nothing; the gate unit records its refusal; --inc-parents must name the
       all-nights pass's own parent snapshot (D-I12); a night directory of an earlier attempt needs --resume;
-  (d) the view unit: attempts not searched under the in-search rules refuse the hour (D-I10, naming step 2); a cell
+  (d) the view unit: attempts neither searched under the in-search rules nor adopted refuse the hour (D-I10, naming
+      the adopt stage; the same archived attempt with its adoption overlay passes the rules check); a cell
       without a parent catalog in the snapshot is a CELL refusal and the view holds the other cells (D-I11), recorded again
       when --resume reuses the view; a night the all-nights pass holds ends no-input when every image row of the view is
-      among its rows and refuses a partial overlap;
+      among its rows and refuses a partial overlap; an attempt without a frame of the night is left out of the view and
+      named in the unit's meta (again on --resume), and a night of which no attempt holds a frame ends no-input with no
+      view;
   (e) the deep night view (night_view.build_deep / verify_deep): each attempt cut to the night, its refusal files too, the
       node links, and the search state naming exactly the viewed attempts; its content test finds a changed row; it refuses
       an attempt given twice, a bad layout, a node in two roots; production's p3s3_sources.py (when the cluster has it)
-      names the view's attempts from the view's state;
+      names the view's attempts from the view's state; the night-pass gap (OPTB_CATALOG_PLAN 2e): in mode night an
+      attempt with no row of the night of its Stokes in its image table or frame-noise record is left out and listed (a
+      row in either record keeps it; a row of the other Stokes does not), its node is not linked, nothing is left out in
+      mode without, a night without any frame refuses NoFrame before writing; the content test fails on each side moved
+      (a left-out attempt that holds a frame now, a viewed one without, a left-out one viewed or in the tree, no list);
+      refusals/COLUMNS.csv (the refusal files' column names, no night) is linked, not cut, and a copy is a defect;
   (f) the frozen pulsar evidence: the night pass gives the night's rows the verdicts the all-nights pass gives them
       (a rescue across epochs, a removal within the night's epoch), the evidence rows take no verdict (ruling (1)), and an
       evidence row of a night excluded now never joins a group (exclusion is absolute);
@@ -35,6 +44,11 @@ Asserts:
       earlier night stands on the registry up to it and ends skipped-valid on the same inputs, is built again when its
       delta record changed (and the later night after it); an exclusion added after the night registered refuses its rerun
       (D-I8). held_before and delta_valid on their own.
+  (i) OPTB_CATALOG_PLAN 2d: the all-nights pass F of a VERSIONED deep run is its work directory, never the sealed
+      version its pointer serves - by default (TRANSIENTS_ROOT/Run_<label>) and given (--deep-frozen-from the pointer or
+      the work directory); the item holds the run's writer lock shared; a pointer without a work directory refuses (the
+      default --out a ValueError); a night directory inside the versions root but not in the work directory refuses;
+      the item on a frozen state in the work directory reads and writes there, the served version byte-identical.
 The night pass, the grouping and the builds themselves are production code on real data (design section 6, step 7).
 
 Scratch: a fresh directory under $EXOPIPE3_TEST_SCRATCH, else the system temp directory, removed at exit.
@@ -220,9 +234,10 @@ def test_the_chain_line_is_this_module_under_design_b():
     assert '--resume' in line and line[line.index('--inc-parents') + 1] == CFG.catalog.PARENT_FROM_PASS, line
     a = parsed('catalog', line[1:] + ['--dry-run'])
     assert CFG.catalog_grouping.GROUPING == 'design-b' and INC.wants(a)
-    F = INC.frozen_dir(a, CFG)
-    assert F == f'{CFG.paths.TRANSIENTS_ROOT}/Run_{a.run_label}', F
-    assert step.default_out(a) == CFG.catalog_incremental.DEEP_NIGHT_DIR.format(frozen=F, lst=LST, night=NIGHT)
+    with Patch((CFG.paths, 'TRANSIENTS_ROOT', tmp('troot'))):   # a legacy run (not a pointer): F is the run itself
+        F = INC.frozen_dir(a, CFG)
+        assert F == f'{CFG.paths.TRANSIENTS_ROOT}/Run_{a.run_label}', F
+        assert step.default_out(a) == CFG.catalog_incremental.DEEP_NIGHT_DIR.format(frozen=F, lst=LST, night=NIGHT)
     b = parsed('catalog', line[1:] + ['--deep-frozen-from', '/x/Run_TEST'])
     assert step.default_out(b) == f'/x/Run_TEST/_nights/{LST}/{NIGHT}', step.default_out(b)
     with Patch((CFG.catalog_grouping, 'GROUPING', 'production'), (CFG.catalog_grouping, 'MULTIPLES_RULE', 'production')):
@@ -239,9 +254,22 @@ def test_the_gate_names_the_research_and_the_first_pass_when_nothing_is_frozen()
     out = tmp('g0_out')
     msg = raises(record.Refusal, gate, os.path.join(tmp('g0'), 'Run_P3S5'), out)
     assert msg.startswith('D-I2 no all-nights deep pass') and INC.FIRST_RUN in msg, msg
-    for words in ('step 2', '912 attempts', 'search:deep / archive:search_deep allowance', 'step 3', '--group-new-state',
-                  'builder_frozen.json', 'pulsar_evidence.csv'):
+    from exopipe.phase3.lib.search import deep_step as DS
+    for words in ('the adopt stage', DS.ADOPT_STAGE, 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED', 'judge-again',
+                  "into the deep run's work directory", '--group-new-state', 'builder_frozen.json',
+                  'pulsar_evidence.csv', 'the switch, `exopipe3 serve --tier deep --run <label>`',
+                  '`exopipe3 serve --tier deep --run <label> --stages convert`', 'then the content test',
+                  '`exopipe3 serve --tier deep --run <label> --dry-run`', 'catalog_conform.APPROVED_SERVED_REMOVALS',
+                  'served_removals_approved', 'only with his ruling entered'):
         assert words in INC.FIRST_RUN, words
+    order = [INC.FIRST_RUN.index(w) for w in ('the adopt stage', '--stages convert',
+                                              "into the deep run's work directory", '--group-new-state',
+                                              'then the content test', 'served-removals count to Gregg', '--dry-run',
+                                              'then the switch', 'APPROVED_SERVED_REMOVALS')]
+    assert order == sorted(order), ('FIRST_RUN order: adopt, convert, the pass, the content test, the served-removals '
+                                    'count to Gregg from the dry form, the switch with his ruling entered', order)
+    for words in ('re-search', '912 attempts', 'step 2', 'search:deep / archive:search_deep allowance'):
+        assert words not in INC.FIRST_RUN, words        # option B: no re-search of the archived attempts
     F = all_nights(os.path.join(tmp('g0b'), 'Run_P3S5'))
     with excluded():
         for patch in ((CFG.catalog_grouping, 'GROUPING', 'production'), (CFG.catalog_conform, 'MODE', 'remove')):
@@ -418,6 +446,83 @@ def test_the_item_refuses_before_any_unit_and_records_the_gate():
         assert [u.status for u in r.units] == ['done', 'no-input'], [(u.name, u.status, u.reason) for u in r.units]
 
 
+def test_the_all_nights_pass_refuses_a_deep_run_that_is_not_converted():
+    """OPTB_CATALOG_PLAN 2c, the review's R3a: the option B all-nights pass (catalog_conform.MODE 'check', the
+    --group-new-state route of FIRST_RUN) on a deep run serve converts but has not converted (a run in the deep
+    served-run root, no pointer) REFUSES before any unit, naming the convert (deep_chain.unconverted_refusal); its dry
+    form says so. Not refused: its work directory, a night pass, MODE 'remove' (production's in-place pass), a run no
+    serve converts (a test or parity --out). Review of #278, R3-1: ANY path to a run of the root refuses alike - the
+    real directory a root entry links to (Run_P3S5 -> /fast/gh/main/phase3/Run_P3S5), another link to a root run, the
+    root reached through a link - and takes the same writer lock."""
+    from exopipe.phase3.lib.catalog import deep_chain as DC
+    from exopipe.phase3.lib.serve import deep as SD
+    from exopipe.phase3.lib.serve import versions
+    root = tmp('unconverted')
+    U = os.path.join(root, f'Run_{LABEL}')
+    os.makedirs(U)
+    want = (f"the all-nights deep pass (catalog_conform.MODE 'check', option B) writes {U}, a deep run that is not "
+            f"converted - convert first: exopipe3 serve --tier deep --run {LABEL} --stages convert; without it the "
+            f"pass rewrites the served run in place")
+    assert SD.CONVERT_FIRST.format(label=LABEL) in want
+    W = os.path.join(root, f'Run_{LABEL}{versions._suffix()}', versions.WORK, f'Run_{LABEL}')
+    os.makedirs(W)
+    assert versions.work_root(W) and not versions.convertible(W)   # no versions root or writer lock lies beside it
+    other = os.path.join(tmp('unconverted_scratch'), f'Run_{LABEL}')
+    os.makedirs(other)
+    with Patch((CFG.paths, 'TRANSIENTS_ROOT', root), (CFG.catalog_conform, 'MODE', 'check')):
+        assert DC.unconverted_refusal(U, LABEL) == want, DC.unconverted_refusal(U, LABEL)
+        assert DC.unconverted_refusal(U, LABEL, night=NIGHT) is None
+        assert DC.unconverted_refusal(W, LABEL) is None                         # the work directory: the pass's place
+        assert DC.unconverted_refusal(other, LABEL) is None                     # no serve converts it
+        with Patch((CFG.catalog_conform, 'MODE', 'remove')):
+            assert DC.unconverted_refusal(U, LABEL) is None
+        # R3-1: a second path to a run of the root. L2: the root entry links to a real directory outside the root (as
+        # Run_P3S5); L3: a real directory in the root, reached through a link elsewhere and through a link to the root
+        real2 = os.path.join(tmp('unconverted_real'), 'Run_L2')
+        os.makedirs(real2)
+        os.symlink(real2, os.path.join(root, 'Run_L2'))
+        os.makedirs(os.path.join(root, 'Run_L3'))
+        alias = os.path.join(tmp('unconverted_alias'), 'Run_L3')
+        os.symlink(os.path.join(root, 'Run_L3'), alias)
+        rlink = tmp('unconverted_rootlink') + '_root'
+        os.symlink(root, rlink)
+        for lab, out, via in (('L2', real2, os.path.join(root, 'Run_L2')), ('L3', alias, os.path.join(root, 'Run_L3')),
+                              ('L3', os.path.join(rlink, 'Run_L3'), os.path.join(root, 'Run_L3'))):
+            got = DC.unconverted_refusal(out, lab)
+            assert got and got.startswith(f"the all-nights deep pass (catalog_conform.MODE 'check', option B) writes "
+                                          f"{out}, a deep run that is not converted - convert first: exopipe3 serve "
+                                          f"--tier deep --run {lab} --stages convert"), (out, got)
+            assert DC.unconverted_refusal(via, lab), via
+            assert versions.writer_lock_of(out) == versions.writer_lock_of(via) is not None, (out, via)
+        assert DC.unconverted_refusal(other, LABEL) is None and versions.writer_lock_of(other) is None
+        argv = ['--tier', 'deep', '--run', LABEL, '--group-new-state']
+        a = parsed('catalog', argv + ['--out', U])
+        r = record.Run('catalog', ['exopipe3', 'catalog'] + argv, U, CFG)
+        msg = raises(record.Refusal, DC.DeepRun(a, r, ['preflight', 'harvest']).execute)
+        assert msg == want + ' - nothing done', msg
+        assert not r.units and not os.listdir(U), (r.units, os.listdir(U))
+        buf = io.StringIO()
+        r = record.Run('catalog', ['exopipe3', 'catalog'] + argv, U, CFG, dry_run=True)
+        try:
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                DC.run(a, r, ['preflight', 'harvest'])
+        except Exception as e:                      # noqa: BLE001 - its later reads need a world; its head is read
+            buf.write(f'\n(plan raised {type(e).__name__})')
+        assert f'  WOULD REFUSE: {want}' in buf.getvalue(), buf.getvalue()[-2000:]
+        assert not os.listdir(U), os.listdir(U)
+        ran = []
+        stand_in = (lambda self: ran.append(self.U) or argparse.Namespace(status='done', name='preflight', reason=None))
+        with Patch((DC.DeepRun, 'take_lock', lambda self: None), (DC.DeepRun, 'release_lock', lambda self: None),
+                   (DC.DeepRun, 'skip_if_valid', lambda self, *a: False), (DC.DeepRun, 'st_preflight', stand_in)):
+            for out in (W, other):
+                a = parsed('catalog', argv + ['--out', out])
+                DC.DeepRun(a, record.Run('catalog', ['exopipe3', 'catalog'] + argv, out, CFG), ['preflight']).execute()
+            with Patch((CFG.catalog_conform, 'MODE', 'remove')):
+                DC.DeepRun(parsed('catalog', argv + ['--out', U]),
+                           record.Run('catalog', ['exopipe3', 'catalog'] + argv, U, CFG), ['preflight']).execute()
+        assert ran == [W, other, U], ran        # the work directory, a scratch run, MODE 'remove': the stages run
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # (d) the view unit and (e) the deep night view
 # ---------------------------------------------------------------------------------------------------------------------
@@ -471,6 +576,8 @@ def attempt(root, node, cell, st, att, nights=(OTHER, NIGHT), rules='once-in-sea
     os.makedirs(os.path.join(rd, 'refusals'))
     with open(os.path.join(rd, 'refusals', f'{cell}.csv'), 'w') as f:
         f.writelines(f'{lst},{band},{n},daytime\n' for n in nights)
+    with open(os.path.join(rd, 'refusals', 'COLUMNS.csv'), 'w') as f:      # deep_search._refusal_columns: no night
+        f.write('file_suffix,columns\n_daytime_excluded.csv,"lst,scope,date,stokes,reason,attempt"\n')
     for n in nights:
         os.makedirs(os.path.join(rd, 'candidates', f'{st}D_{lst}_{n}_{band}_0'))
     os.makedirs(os.path.join(d, f'Run_{LABEL}', 'vresid'))           # the searched frames (linked by the view)
@@ -489,12 +596,35 @@ def test_the_view_refuses_attempts_outside_the_in_search_rules_and_refuses_cells
     st = dict(lst=LST, night=NIGHT, label=LABEL, parent_dir=os.path.join(root, 'parents'))
     atts = [attempt(root, 'nodeA', f'{LST}_46MHz', 'V', '20261201T000000', rules=None),
             attempt(root, 'nodeA', f'{LST}_50MHz', 'V', '20261201T000000')]
+    from exopipe.phase3.lib.search import deep_step as DS
+    adopt_root = tmp('adopt')                # search_run.ADOPT_ROOT (never production's)
     with Patch((INC, 'hour_attempts', lambda label, lst, cfg=None: atts),
-               (DP, 'parents_missing', lambda par, coadd, why=None: ([], []))):
+               (DP, 'parents_missing', lambda par, coadd, why=None: ([], [])),
+               (CFG.search_run, 'ADOPT_ROOT', adopt_root)):
         out = tmp('view_out1')
         msg = raises(_Refused, INC._view, _RunR(), _Unit(), st, out, CFG)
-        assert msg.startswith('D-I10 1 of the 2 published attempts') and INC.FIRST_RUN in msg, msg
+        assert msg.startswith('D-I10 1 of the 2 published attempts') and DS.ADOPT_STAGE in msg, msg
+        assert INC.FIRST_RUN not in msg, msg     # option B: the adopt stage named alone, not FIRST_RUN
         assert not os.path.exists(os.path.join(out, INC.VIEW_DIR))
+        # option B: the same archived attempt with its adoption overlay passes D-I10 (conform_check.rules_findings)
+        ov = os.path.join(adopt_root, os.path.basename(atts[0]['dir']))
+        os.makedirs(ov)
+        held = CC._overlay_paths_held(atts[0]['dir'])   # the records the adopt stage writes in the overlay, not
+        for rel in held:                                 # in the archived attempt (one holding them refuses)
+            os.makedirs(os.path.dirname(os.path.join(ov, rel)), exist_ok=True)
+            shutil.move(os.path.join(atts[0]['dir'], rel), os.path.join(ov, rel))
+        with open(os.path.join(ov, RR.RULES_RECORD), 'w') as f:
+            json.dump({'rules': 'adopted', 'version': RR.ADOPTED_VERSION}, f)
+        with open(os.path.join(ov, RR.ADOPTION_RECORD), 'w') as f:
+            json.dump(dict(archived_attempt=atts[0]['dir'],
+                           archived_sha1={k: RR.file_sha1(p) for k, p in RR.archived_records(atts[0]['dir']).items()},
+                           overlay=ov, overlay_sha1={k: RR.file_sha1(os.path.join(ov, k)) for k in RR.overlay_files(ov)
+                                                     if k != RR.ADOPTION_RECORD},
+                           adopted_nights={'V': [OTHER, NIGHT]}, code_commit='0123abcd', reproduction={}), f)
+        assert held and CC.rules_findings(atts) == [], (held, CC.rules_findings(atts))
+        for rel in held:
+            shutil.move(os.path.join(ov, rel), os.path.join(atts[0]['dir'], rel))
+        shutil.rmtree(ov)
     RR.write_attempt_rules(atts[0]['dir'], 'once-in-search')
 
     def missing(par, coadd, why=None):
@@ -531,6 +661,9 @@ def test_the_deep_view_cuts_each_attempt_to_the_night_and_names_them_in_its_stat
     atts = [attempt(root, 'nodeA', f'{LST}_46MHz', 'V', '20261201T000000'),
             attempt(root, 'nodeA', f'{LST}_46MHz', 'I', '20261201T000001'),
             attempt(root, 'nodeB', f'{LST}_50MHz', 'V', '20261202T000000')]
+    part = os.path.join(NV.run_dir(atts[0]['dir'], LABEL), 'refusals', 'COLUMNS.csv.part12345')
+    with open(part, 'w') as f:                # a crashed deep_search._refusal_columns: its temporary file
+        f.write('file_suffix,columns\n')
     view = os.path.join(tmp('dv_out'), 'view')
     rec = NV.build_deep(atts, view, LABEL, NIGHT)
     assert rec['kind'] == 'deep' and rec['rows']['master_catalog.csv'] == [6, 3], rec['rows']
@@ -538,10 +671,13 @@ def test_the_deep_view_cuts_each_attempt_to_the_night_and_names_them_in_its_stat
     assert ok, detail
     a = atts[0]
     v = NV.deep_attempt_view(view, LOW, a)
+    assert not os.path.lexists(os.path.join(NV.run_dir(v, LABEL), 'refusals', os.path.basename(part)))   # left out
     rows = list(csv.DictReader(open(os.path.join(NV.run_dir(v, LABEL), 'master_catalog.csv'))))
     assert [r['date'] for r in rows] == [NIGHT], rows
     assert open(os.path.join(NV.run_dir(v, LABEL), 'refusals', f'{a["cell"]}.csv')).read() == f'{LST},46MHz,{NIGHT},daytime\n'
     assert sorted(os.listdir(os.path.join(NV.run_dir(v, LABEL), 'candidates'))) == [f'VD_{LST}_{NIGHT}_46MHz_0']
+    cols_v, cols_s = (os.path.join(NV.run_dir(x, LABEL), 'refusals', 'COLUMNS.csv') for x in (v, a['dir']))
+    assert os.path.islink(cols_v) and os.readlink(cols_v) == cols_s      # the refusal column names: linked, not cut
     assert os.path.islink(os.path.join(v, f'Run_{LABEL}')) and os.path.islink(os.path.join(v, RR.RULES_RECORD))
     for node in ('nodeA', 'nodeB'):
         for e in DP_LINKS:
@@ -555,6 +691,13 @@ def test_the_deep_view_cuts_each_attempt_to_the_night_and_names_them_in_its_stat
         r = subprocess.run([sys.executable, PROD_SOURCES, 'V', 'I'], env=env, capture_output=True, text=True, check=True)
         got = {(x['cell'], x['stokes']): os.path.realpath(x['dir']) for x in DP.parse_sources_output(r.stdout, LABEL, [view])}
         assert got == {(x['cell'], x['stokes']): os.path.realpath(NV.deep_attempt_view(view, LOW, x)) for x in atts}, got
+    os.remove(cols_v)                                                     # ... and a copy in its place is a defect
+    shutil.copyfile(cols_s, cols_v)
+    ok, _n, detail = NV.verify_deep(view)
+    assert not ok and 'refusals/COLUMNS.csv: not a link' in detail, detail
+    os.remove(cols_v)
+    os.symlink(cols_s, cols_v)
+    assert NV.verify_deep(view)[0]
     # its content test finds a changed row
     p = os.path.join(NV.run_dir(v, LABEL), 'frame_noise.csv')
     open(p, 'a').write(f'{LST},46MHz,V,{OTHER},0.01\n')
@@ -569,6 +712,157 @@ def test_the_deep_view_cuts_each_attempt_to_the_night_and_names_them_in_its_stat
         msg = raises(NV.ViewRefusal, NV.build_deep, bad, dst, LABEL, NIGHT)
         assert words in msg, (words, msg)
         assert words == 'exists' or not os.path.exists(dst)
+
+
+def _strip_night(path, night):
+    """Remove the rows of ``night`` from a record file (header kept)."""
+    with open(path, newline='') as f:
+        rows = list(csv.reader(f))
+    wcsv(path, rows[0], [r for r in rows[1:] if r[rows[0].index('date')][:10] != night])
+
+
+def test_the_night_view_leaves_out_attempts_without_a_frame_of_the_night():
+    root = tmp('gap')
+    keep = attempt(root, 'nodeA', f'{LST}_46MHz', 'V', '20261201T000000')            # frames of both nights
+    arch = attempt(root, 'nodeA', f'{LST}_46MHz', 'I', '20261201T000001', nights=(OTHER,))   # never appended the night
+    fno = attempt(root, 'nodeB', f'{LST}_50MHz', 'V', '20261202T000000')            # a frame-noise row of the night
+    _strip_night(os.path.join(NV.run_dir(fno['dir'], LABEL), 'v_deep_images.csv'), NIGHT)
+    lone = attempt(root, 'nodeC', f'{LST}_59MHz', 'I', '20261203T000000', nights=(OTHER,))   # its node holds no frame
+    other = attempt(root, 'nodeB', f'{LST}_59MHz', 'V', '20261203T000001')          # rows of the night of Stokes I only
+    for e in NV.DEEP_FRAME_RECORDS:
+        p = os.path.join(NV.run_dir(other['dir'], LABEL), e)
+        rows = list(csv.reader(open(p, newline='')))
+        wcsv(p, rows[0], [r[:2] + ['I'] + r[3:] if r[3] == NIGHT else r for r in rows[1:]])
+    atts = [keep, arch, fno, lone, other]
+    assert {k: NV.has_frame(a['dir'], LABEL, NIGHT, a['stokes']) for k, a in zip('kafl', atts)} == \
+        dict(k=True, a=False, f=True, l=False), 'fixtures'
+    view = os.path.join(tmp('gap_out'), 'view')
+    rec = NV.build_deep(atts, view, LABEL, NIGHT)
+    left = {f'{LST}_46MHz_I', f'{LST}_59MHz_I', f'{LST}_59MHz_V'}
+    assert set(rec['left_out']) == left and set(rec['attempts']) == {f'{LST}_46MHz_V', f'{LST}_50MHz_V'}, rec
+    assert all(v['why'] == NV.NO_FRAME and v['dir'] == os.path.abspath(a['dir'])
+               for a in atts for k, v in rec['left_out'].items() if k == f'{a["cell"]}_{a["stokes"]}')
+    assert open(os.path.join(view, NV.STATE, 'published_I.csv')).read() == ''
+    assert open(os.path.join(view, NV.STATE, 'published_V.csv')).read() == \
+        f'{LST}_46MHz,nodeA,20261201T000000\n{LST}_50MHz,nodeB,20261202T000000\n'
+    assert not any(os.path.lexists(NV.deep_attempt_view(view, LOW, a)) for a in (arch, lone, other))
+    assert not os.path.lexists(os.path.join(view, f'{LOW}_collect_nodeC'))      # no viewed attempt there: no links
+    assert rec['rows']['v_deep_images.csv'][1] == 1 and rec['rows']['frame_noise.csv'][1] == 2, rec['rows']
+    ok, _n, detail = NV.verify_deep(view)
+    assert ok and f'3 left out ({NV.NO_FRAME})' in detail, detail
+    man_p = os.path.join(view, NV.MANIFEST)
+    man = json.load(open(man_p))
+
+    def fails(m, words):
+        json.dump(m, open(man_p, 'w'))
+        ok, _n, detail = NV.verify_deep(view)
+        json.dump(man, open(man_p, 'w'))
+        assert not ok and words in detail, (words, detail)
+    fails({k: v for k, v in man.items() if k != 'left_out'}, 'no readable deep')
+    fails(dict(man, left_out=[]), 'left_out is not an object')
+    fails(dict(man, left_out=sorted(man['left_out'])), 'left_out is not an object')
+    fails(dict(man, left_out=dict(man['left_out'], **{f'{LST}_46MHz_V': dict(man['left_out'][f'{LST}_46MHz_I'],
+                                                                             cell=f'{LST}_46MHz', stokes='V')})),
+          'viewed or misnamed')
+    fails(dict(man, left_out={k: dict(v, why='other') for k, v in man['left_out'].items()}), 'viewed or misnamed')
+    fails(dict(man, mode='without'), 'left out in mode without')
+    assert NV.verify_deep(view)[0]
+    # a left-out attempt in the view's tree
+    os.makedirs(NV.deep_attempt_view(view, LOW, arch))
+    ok, _n, detail = NV.verify_deep(view)
+    assert not ok and "in the view's tree" in detail, detail
+    os.rmdir(NV.deep_attempt_view(view, LOW, arch))
+    # a left-out attempt that holds a frame of the night now (read again from its own directory)
+    p = os.path.join(NV.run_dir(arch['dir'], LABEL), 'v_deep_images.csv')
+    before = open(p, newline='').read()
+    open(p, 'a', newline='').write(f'{LST},46MHz,I,{NIGHT}\r\n')
+    ok, _n, detail = NV.verify_deep(view)
+    assert not ok and 'holds a frame of the night now' in detail, detail
+    open(p, 'w', newline='').write(before)
+    # a viewed attempt whose job and view no longer hold a frame of the night (the job's cut still matches)
+    assert NV.verify_deep(view)[0]
+    for e in NV.DEEP_FRAME_RECORDS:
+        for d in (fno['dir'], NV.deep_attempt_view(view, LOW, fno)):
+            _strip_night(os.path.join(NV.run_dir(d, LABEL), e), NIGHT)
+    ok, _n, detail = NV.verify_deep(view)
+    assert not ok and 'viewed without a frame of the night' in detail and '; 1 defects' in detail, detail
+    # mode without: nothing left out
+    v2 = os.path.join(tmp('gap_out2'), 'view')
+    rec2 = NV.build_deep(atts, v2, LABEL, NIGHT, mode='without')
+    assert rec2['left_out'] == {} and len(rec2['attempts']) == 5 and NV.verify_deep(v2)[0], rec2['left_out']
+    # no attempt with a frame of the night: NoFrame, nothing written
+    v3 = os.path.join(tmp('gap_out3'), 'view')
+    try:
+        NV.build_deep([arch, lone], v3, LABEL, NIGHT)
+        raise AssertionError('no NoFrame')
+    except NV.NoFrame as e:
+        assert set(e.left_out) == {f'{LST}_46MHz_I', f'{LST}_59MHz_I'} and NV.NO_FRAME in str(e), (e.left_out, str(e))
+    assert not os.path.lexists(v3)
+    # a frame record without a stokes column refuses
+    p = os.path.join(NV.run_dir(lone['dir'], LABEL), 'frame_noise.csv')
+    wcsv(p, ['lst', 'band', 'date', 'noise'], [[LST, '59MHz', NIGHT, 0.01]])
+    assert 'no `stokes` column' in raises(NV.ViewRefusal, NV.frame_stokes, lone['dir'], LABEL, NIGHT)
+    assert 'no `stokes` column' in raises(NV.ViewRefusal, NV.build_deep, [keep, lone], os.path.join(tmp('gap4'), 'v'),
+                                          LABEL, NIGHT)
+
+
+def test_the_view_unit_leaves_out_attempts_without_a_frame_and_ends_no_input_without_any():
+    root = tmp('gap_unit')
+    st = dict(lst=LST, night=NIGHT, label=LABEL, parent_dir=os.path.join(root, 'parents'))
+    atts = [attempt(root, 'nodeA', f'{LST}_50MHz', 'V', '20261201T000000'),
+            attempt(root, 'nodeA', f'{LST}_59MHz', 'I', '20261201T000001', nights=(OTHER,))]
+    with Patch((INC, 'hour_attempts', lambda label, lst, cfg=None: atts),
+               (DP, 'parents_missing', lambda par, coadd, why=None: ([], []))):
+        out, u = tmp('gap_unit_out'), _Unit()
+        view = INC._view(_RunR(), u, st, out, CFG)
+        man = json.load(open(os.path.join(view, NV.MANIFEST)))
+        assert sorted(man['attempts']) == [f'{LST}_50MHz_V'] and sorted(man['left_out']) == [f'{LST}_59MHz_I'], man
+        assert u.meta['no_frame_of_night'] == [f'{LST}_59MHz_I'], u.meta
+        assert u.meta['night_rows'] == dict(detections=1, images=1), u.meta
+        assert any(NV.NO_FRAME in n and f'{LST}_59MHz_I' in n for n in u.notes), u.notes
+        assert [a[1] for a, _k in u.checks if a[0] == 'night-view.content'] == [True], u.checks
+        rr = _RunR()
+        rr.resume = True
+        u2 = _Unit()
+        assert INC._view(rr, u2, st, out, CFG) == view and u2.meta['no_frame_of_night'] == [f'{LST}_59MHz_I'], u2.meta
+        # --resume resolves the hour again: a new 59MHz_I attempt holding the night, published after the view was
+        # built, refuses the reuse (the view left the old one out: its rows would be lost); so does a cell published
+        # since and an attempt gone; the same attempts again: reused
+        old = atts[1]
+        atts[1] = attempt(root, 'nodeA', f'{LST}_59MHz', 'I', '20261201T000003')
+        assert NV.has_frame(atts[1]['dir'], LABEL, NIGHT, 'I')
+        msg = raises(_Refused, INC._view, rr, _Unit(), st, out, CFG)
+        assert msg.startswith(f'--resume: 1 (cell, Stokes) of {LST} resolve now to attempts other than') \
+            and '20261201T000001' in msg and '20261201T000003' in msg, msg
+        atts[1] = old
+        atts.append(attempt(root, 'nodeB', f'{LST}_64MHz', 'V', '20261201T000004'))
+        assert f"{LST}_64MHz" in raises(_Refused, INC._view, rr, _Unit(), st, out, CFG)
+        del atts[1:]
+        assert f"{LST}_59MHz" in raises(_Refused, INC._view, rr, _Unit(), st, out, CFG)
+        atts.append(old)
+        assert INC._view(rr, _Unit(), st, out, CFG) == view
+        # a view that refused a cell (D-I11, no parent catalog): --resume over the same hour reuses it, the refused
+        # cell's attempt apart, and records the refusal again
+        atts.append(attempt(root, 'nodeB', f'{LST}_73MHz', 'V', '20261201T000006'))
+        out2 = tmp('gap_unit_out2')
+        with Patch((DP, 'parents_missing', lambda par, coadd, why=None: ([], [f'{LST}_73MHz']))):
+            view2 = INC._view(_RunR(), _Unit(), st, out2, CFG)
+        u4 = _Unit()
+        assert INC._view(rr, u4, st, out2, CFG) == view2 and u4.meta['cells_refused'] == [f'{LST}_73MHz'] \
+            and [it[2] for it in u4.items] == ['D-I11'], (u4.meta, u4.items)
+        del atts[2:]
+        # no attempt with a frame of the night: no-input, no view, the attempts named, a cell without a parent catalog
+        # refused (D-I11) and recorded
+        atts[0] = attempt(root, 'nodeA', f'{LST}_46MHz', 'V', '20261201T000002', nights=(OTHER,))
+        atts.append(attempt(root, 'nodeB', f'{LST}_73MHz', 'V', '20261201T000005'))
+        out3, u3 = tmp('gap_unit_out3'), _Unit()
+        with Patch((DP, 'parents_missing', lambda par, coadd, why=None: ([], [f'{LST}_73MHz']))):
+            msg = raises(record.NoInput, INC._view, _RunR(), u3, st, out3, CFG)
+        assert NV.NO_FRAME in msg and f'the night {NIGHT} of {LST}' in msg, msg
+        assert u3.meta['no_frame_of_night'] == [f'{LST}_46MHz_V', f'{LST}_59MHz_I'], u3.meta
+        assert u3.meta['cells_refused'] == [f'{LST}_73MHz'] and [it[2] for it in u3.items] == ['D-I11'], \
+            (u3.meta, u3.items)
+        assert not os.path.lexists(os.path.join(out3, INC.VIEW_DIR))
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -958,6 +1252,227 @@ def test_earlier_deltas_removals_are_held_and_the_delta_record_is_valid_only_for
     json.dump(doc, open(p, 'w'))
     open(q, 'a').write(' ')
     assert 'is not the delta record named' in INC.delta_valid(p, inputs)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# (i) a versioned deep run: the all-nights pass is its work directory
+# ---------------------------------------------------------------------------------------------------------------------
+
+def _versioned(root):
+    """A versioned deep run Run_<LABEL> under ``root``: its versions root R, a sealed version R/<vid>/Run_<LABEL> the
+    pointer root/Run_<LABEL> names (holding an all-nights pass of its own), and the work directory R/work/Run_<LABEL>.
+    Returns (pointer, R, version run, work)."""
+    from exopipe.phase3.lib.serve import versions as V
+    R = os.path.join(root, f'Run_{LABEL}{V._suffix()}')
+    vrun = os.path.join(R, '20301231T000000Z', f'Run_{LABEL}')
+    work = os.path.join(R, V.WORK, f'Run_{LABEL}')
+    os.makedirs(work)
+    all_nights(vrun)
+    P = os.path.join(root, f'Run_{LABEL}')
+    os.symlink(os.path.relpath(vrun, root), P)
+    assert V.served(P).run == os.path.realpath(vrun)
+    return P, os.path.realpath(R), vrun, work
+
+
+def _tree(d):
+    """{relative path: bytes} of every file under ``d``."""
+    out = {}
+    for base, _dirs, files in os.walk(d):
+        for f in files:
+            p = os.path.join(base, f)
+            out[os.path.relpath(p, d)] = open(p, 'rb').read()
+    return out
+
+
+def _lock_taken_by_another(path):
+    """True when another process cannot take ``path`` EXCLUSIVE now (this process holds it shared)."""
+    code = ('import fcntl, os, sys\nfd = os.open(sys.argv[1], os.O_RDWR)\ntry:\n    fcntl.flock(fd, fcntl.LOCK_EX | '
+            'fcntl.LOCK_NB)\n    print("free")\nexcept OSError:\n    print("held")')
+    return subprocess.run([sys.executable, '-c', code, path], capture_output=True, text=True).stdout.strip() == 'held'
+
+
+def test_a_versioned_all_nights_pass_is_read_and_written_through_its_work_directory():
+    from exopipe.phase3.lib.serve import versions as V
+    from exopipe.phase3.steps import catalog as step
+    root = tmp('versioned')
+    P, R, vrun, work = _versioned(root)
+    before = _tree(vrun)
+    line = chain_line()
+    a = parsed('catalog', line[1:] + ['--dry-run'])
+    lockf = V.writer_lock_file(R)
+    held = V._WRITER.pop(R, None)
+    assert held is None, 'the writer lock of this test run held before the test'
+    try:
+        with Patch((CFG.paths, 'TRANSIENTS_ROOT', root)):
+            assert INC.frozen_dir(a, CFG) == work, INC.frozen_dir(a, CFG)          # the default: the pointer's
+            want = CFG.catalog_incremental.DEEP_NIGHT_DIR.format(frozen=work, lst=LST, night=NIGHT)
+            assert step.default_out(a) == want, step.default_out(a)
+            for given in (P, work):                                               # given: the pointer, the work dir
+                b = parsed('catalog', line[1:] + ['--deep-frozen-from', given])
+                assert INC.frozen_dir(b, CFG) == work, (given, INC.frozen_dir(b, CFG))
+            assert not os.path.exists(lockf) or not _lock_taken_by_another(lockf)
+            assert INC.frozen_dir(a, CFG, lock=True) == work and R in V._WRITER and _lock_taken_by_another(lockf), \
+                'the writer lock is not held shared after frozen_dir(lock=True)'
+            os.close(V._WRITER.pop(R))
+            # a pointer without its work directory: refused (the default --out: a ValueError cli reports)
+            P2, R2, vrun2, work2 = _versioned(tmp('versioned_nowork'))
+            os.rmdir(work2)
+            c = parsed('catalog', line[1:] + ['--deep-frozen-from', P2])
+            assert 'without a work directory' in raises(record.Refusal, INC.frozen_dir, c, CFG)
+            assert 'without a work directory' in raises(ValueError, step.default_out, c)
+            # the item: a night directory in the sealed version refused; the item on a frozen state in the work
+            # directory reads and writes there only, the served version byte-identical
+            argv = ['--tier', 'deep', '--incremental', '--run', LABEL, '--epochs', f'{LST}_{NIGHT}']
+            _a, r, rc, txt = _run(INC.night_dir(work, LST, NIGHT), argv, dry=True)
+            assert rc == record.EXIT_REFUSED and f'all-nights pass {work}' in txt and R not in V._WRITER, \
+                (rc, txt[-400:])                       # a dry run: the work directory, no lock taken
+            sealed_out = INC.night_dir(P, LST, NIGHT)
+            msg = raises(record.Refusal, _run, sealed_out, argv)
+            assert 'never written into a sealed version' in msg and work in msg, msg
+            os.close(V._WRITER.pop(R))
+            all_nights(work)
+            out = INC.night_dir(work, LST, NIGHT)
+            with excluded(), Patch((INC, 'hour_attempts', lambda label, lst, cfg=None: [])):
+                _a, r, rc, txt = _run(out, argv + ['--inc-parents', os.path.join(work, '_parents')])
+            assert [u.status for u in r.units] == ['done', 'no-input'], [(u.name, u.status, u.reason) for u in r.units]
+            assert R in V._WRITER and _lock_taken_by_another(lockf), 'the item does not hold the writer lock'
+            st = json.load(open(os.path.join(out, INC.GATE_RECORD)))
+            assert st['frozen_from'] == os.path.realpath(work) and st['frozen_records'] == {
+                'V_sb': os.path.join(work, 'source_catalogs_V_sb', DB.FROZEN_RECORD)}, st
+            assert f'all-nights pass {work}' in txt, txt[-600:]
+            assert _tree(vrun) == before, 'the item wrote into the sealed version'
+    finally:
+        fd = V._WRITER.pop(R, None)
+        if fd is not None:
+            os.close(fd)
+
+
+def _cli(argv, step='catalog'):
+    """cli.main([step] + argv) with its stderr: (rc, text)."""
+    from exopipe.phase3 import cli
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err), contextlib.redirect_stdout(err):
+        rc = cli.main([step] + argv + ['--cores', 'none'])
+    return rc, err.getvalue()
+
+
+def test_an_out_or_frozen_state_inside_a_version_refuses_before_any_write():
+    """Review of #275: M1, an --out whose real path lies inside a versions root but outside its work directory refuses
+    in cli.main before the run is made (its run summary never lands in the version), for every writer step, and a
+    conversion that lands after that check writes no summary there either; S4, --deep-frozen-from given as a sealed
+    version's real path refuses (no lock taken, nothing read). Review of #278 round 4, S1: cli takes no writer lock for
+    such an --out, so none is made inside the version (<R>/<vid>/ holds what it held)."""
+    from exopipe.phase3.lib.serve import versions as V
+    root = tmp('sealed_out')
+    P, R, vrun, work = _versioned(root)
+    all_nights(work)
+    before = _tree(vrun)
+    vdir_before = sorted(os.listdir(os.path.dirname(vrun)))
+    argv = ['--tier', 'deep', '--incremental', '--run', LABEL, '--epochs', f'{LST}_{NIGHT}']
+    try:
+        with Patch((CFG.paths, 'TRANSIENTS_ROOT', root)):
+            assert V.sealed_out(work) is None and V.sealed_out(INC.night_dir(work, LST, NIGHT)) is None
+            assert V.sealed_out(root) is None and V.sealed_out(os.path.join(root, 'elsewhere')) is None
+            for out in (INC.night_dir(P, LST, NIGHT), INC.night_dir(vrun, LST, NIGHT), vrun, R,
+                        os.path.join(R, V.WORK)):
+                assert V.sealed_out(out) and 'lies inside the versions root' in V.sealed_out(out), out
+            # M1: the night directory through the pointer (the sealed version), the version itself, the root's own files
+            for out, extra, st in ((INC.night_dir(P, LST, NIGHT), argv, 'catalog'),
+                                   (INC.night_dir(vrun, LST, NIGHT), argv, 'catalog'),
+                                   (vrun, ['--tier', 'deep', '--run', LABEL], 'catalog'),
+                                   (os.path.join(R, 'x'), ['--tier', 'deep', '--run', LABEL, '--dry-run'], 'catalog'),
+                                   (vrun, ['--tier', 'deep', '--run', LABEL], 'forced')):     # every writer step
+                rc, txt = _cli(extra + ['--out', out], st)
+                assert rc == record.EXIT_REFUSED and 'lies inside the versions root' in txt \
+                    and 'nothing written' in txt and 'record ' not in txt, (out, rc, txt[-600:])
+                assert _tree(vrun) == before and not os.path.exists(os.path.join(R, 'x')), \
+                    f'{out}: the refusal wrote into the version'
+                assert sorted(os.listdir(os.path.dirname(vrun))) == vdir_before, \
+                    f'{out}: a writer lock was made inside the version: {os.listdir(os.path.dirname(vrun))}'
+                fd = V._WRITER.pop(R, None)
+                if fd is not None:
+                    os.close(fd)
+            # a conversion after cli's check (simulated: the check sees the night directory outside a version once):
+            # the item refuses under its lock, and no run summary is written into the version
+            real, seen = V.sealed_out, []
+            out = INC.night_dir(P, LST, NIGHT)
+
+            def once(o):
+                if o == out and not seen:
+                    seen.append(o)
+                    return None
+                return real(o)
+            with Patch((V, 'sealed_out', once)):
+                rc, txt = _cli(argv + ['--out', out])
+            assert seen and rc == record.EXIT_REFUSED and 'never written into a sealed version' in txt \
+                and 'its run summary is not written' in txt and 'record ' not in txt, (rc, txt[-600:])
+            assert _tree(vrun) == before, 'the late refusal wrote its run summary into the version'
+            seen.clear()                    # a step that ended done there: refused, no summary
+            with Patch((V, 'sealed_out', once), (INC, 'run', lambda args, run, epochs: record.EXIT_DONE)):
+                rc, txt = _cli(argv + ['--out', out])
+            assert seen and rc == record.EXIT_REFUSED and 'its run summary is not written' in txt \
+                and 'record ' not in txt and _tree(vrun) == before, (rc, txt[-600:])
+            fd = V._WRITER.pop(R, None)
+            if fd is not None:
+                os.close(fd)
+            # S4: the frozen state given as the sealed version's real path
+            for given in (vrun, os.path.join(R, '20301231T000000Z', f'Run_{LABEL}')):
+                b = parsed('catalog', argv + ['--deep-frozen-from', given])
+                msg = raises(record.Refusal, INC.frozen_dir, b, CFG, lock=True)
+                assert 'lies inside the versions root' in msg and R not in V._WRITER, msg
+                assert 'lies inside the versions root' in raises(ValueError, step_default_out, b)
+                msg = raises(record.Refusal, _run, tmp('s4_out'), argv + ['--deep-frozen-from', given])
+                assert 'lies inside the versions root' in msg and R not in V._WRITER, msg
+            assert _tree(vrun) == before
+    finally:
+        fd = V._WRITER.pop(R, None)
+        if fd is not None:
+            os.close(fd)
+
+
+def step_default_out(a):
+    from exopipe.phase3.steps import catalog as step
+    return step.default_out(a)
+
+
+def test_a_convertible_legacy_run_is_locked_before_the_convert():
+    """Review of #275, S5: the all-nights pass as a LEGACY run directly in the deep served-run root (today's Run_P3S5,
+    before `serve --stages convert`) is written in place, under its writer lock held shared (the convert, holding it
+    exclusive, never lands while the item writes); a legacy run elsewhere takes no lock."""
+    from exopipe.phase3.lib.serve import versions as V
+    root = tmp('legacy_convertible')
+    F = all_nights(os.path.join(root, f'Run_{LABEL}'))
+    R = os.path.realpath(V.root_of(F))
+    lockf = V.writer_lock_file(R)
+    argv = ['--tier', 'deep', '--incremental', '--run', LABEL, '--epochs', f'{LST}_{NIGHT}']
+    assert V._WRITER.pop(R, None) is None
+    try:
+        with Patch((CFG.paths, 'TRANSIENTS_ROOT', root)):
+            a = parsed('catalog', argv)
+            assert V.convertible(F) and not V.is_pointer(F) and not os.path.isdir(R)
+            assert INC.frozen_dir(a, CFG) == F and R not in V._WRITER
+            assert INC.frozen_dir(a, CFG, lock=True) == F and R in V._WRITER and _lock_taken_by_another(lockf), \
+                'a convertible legacy run: frozen_dir(lock=True) does not hold its writer lock'
+            os.close(V._WRITER.pop(R))
+            out = INC.night_dir(F, LST, NIGHT)
+            with excluded(), Patch((INC, 'hour_attempts', lambda label, lst, cfg=None: [])):
+                _a, r, rc, txt = _run(out, argv + ['--inc-parents', os.path.join(F, '_parents')])
+            assert [u.status for u in r.units] == ['done', 'no-input'], [(u.name, u.status, u.reason) for u in r.units]
+            assert R in V._WRITER and _lock_taken_by_another(lockf), \
+                'the item on a convertible legacy run holds no lock'
+            assert not os.path.isdir(R), 'the item made a versions root'
+            os.close(V._WRITER.pop(R))
+        other = tmp('legacy_elsewhere')
+        G = all_nights(os.path.join(other, f'Run_{LABEL}'))
+        RG = os.path.realpath(V.root_of(G))
+        with Patch((CFG.paths, 'TRANSIENTS_ROOT', root)):
+            b = parsed('catalog', argv + ['--deep-frozen-from', G])
+            assert not V.convertible(G) and INC.frozen_dir(b, CFG, lock=True) == G and RG not in V._WRITER
+    finally:
+        for k in (R,):
+            fd = V._WRITER.pop(k, None)
+            if fd is not None:
+                os.close(fd)
 
 
 def main(argv):

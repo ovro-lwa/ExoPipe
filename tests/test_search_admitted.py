@@ -475,7 +475,7 @@ def test_b02_3b_units():
           "frames keep production's cards (no step-3b argument to the frame header)", sorted(calls) == [('I', 'I'), ('V', 'V')]
           and src.count("[c['_b02_pos'][0]], [c['_b02_pos'][1]]") == 1 and src.count("[c['_b02_pos'][0] for c in finals]") == 1
           and src.count("elev=[c['_b02_el']") == 2 and src.count('max(drI_, 1e-12), em * cd') == 1
-          and src.count('max(_rmsV, 1e-12), em * cd') == 1 and 'cards=' not in src and 'TBLNOISE' not in src
+          and src.count('max(_rmsV, 1e-12), em * cd') == 1 and not re.search(r'\bcards=', src) and 'TBLNOISE' not in src
           and "hdr0, ebase, d, scope, 'I', em, cd, None, _rmsI, mI, _loo_i, mI," in src
           and "hdr0, ebase, d, scope, 'V', em, cd, _tn, _tn, mVp, _loo_v, mI," in src, calls)
     # the proposed frames/search seam (lib/frames/deep_seam.py): a frames_only run reaches no step-3b name
@@ -822,6 +822,8 @@ def engine(root, work, label_root, policy, dates, fail_i=None, rules=None, b02=N
                P3_REFINE_OFF='1', P3_ARCHIVE_WRITE='0', P3_V110_OFF='1', P3_MASTER_GEN='ivw-mean-v3',
                P3_FLOW_LOCK=os.path.join(work, '.flow.lock'))
     env[ADS.POLICY_ENV] = policy
+    from exopipe.phase3.lib.search import removal_rules as RR
+    env[RR.ELEV_FUNCTION_ENV] = CFG.catalog_conform.DEEP_ELEV_FUNCTION   # the floor's function, as the step hands it
     if rules:                                        # B-02: the search's removal rules (else the config's, as the step passes)
         env['EXOPIPE3_REMOVAL_RULES'] = rules
     if b02 is not None:
@@ -860,7 +862,9 @@ def test_end_to_end():
     _SEED_EXCLUDE.update(nights)                     # B-02 step 3b: the admitted nights are in no base's population
     wt, out = os.path.join(M6.T, 'wt'), os.path.join(M6.T, 'out')
     cd = M6.copy_without(set(nights), wt)
-    common = ['--out', out, '--deep-installed-root', wt]
+    # --epochs: the two nights alone (the copy's build is dated before them, so every later Phase 2 night of the cell
+    # would qualify too - the nights Phase 2 adds keep coming)
+    common = ['--out', out, '--deep-installed-root', wt, '--epochs', ','.join(f'{LST}_{d}' for d in nights)]
     rc1, t1 = M6.cli('masters', '--stages', 'admit-prep', *common)
     for d in nights:
         for f in (f'{d}_scaled_flow.npy', f'{d}_scaled_dewarp.fits'):
@@ -874,11 +878,13 @@ def test_end_to_end():
     if sorted(rows) != nights:
         return
     # the rest of what a search reads, linked read only: the members' products, leave-one-out masters, PB maps; the
-    # admitted nights have no leave-one-out master (they are not in the master)
+    # admitted nights have no leave-one-out master (they are not in the master). Only the nights of the cell's record: a
+    # later Phase 2 night (its residual written, admitted into production's master alone) is no night of the copy
+    recorded = {r['date'] for r in w}
     for sub in ('subtracted', os.path.join('coadd_final', 'loo')):
         os.makedirs(os.path.join(cd, sub), exist_ok=True)
         for f in sorted(os.listdir(os.path.join(src, sub))):
-            if f[:10] not in nights and not os.path.exists(os.path.join(cd, sub, f)):
+            if f[:10] in recorded and f[:10] not in nights and not os.path.exists(os.path.join(cd, sub, f)):
                 os.symlink(os.path.join(src, sub, f), os.path.join(cd, sub, f))
     for f in os.listdir(os.path.join(src, 'coadd_final')):
         if f.startswith('PB_deep') and not os.path.exists(os.path.join(cd, 'coadd_final', f)):
@@ -1197,7 +1203,7 @@ def test_b02_end_to_end(wt, work, b3):
 
         def cuts(rows, k_):
             return sum(bool(PCT.removals(st, SC, par, tbn[r['date']] * k_, float(fhp[r['date']]['BMAJ']), [sky(r)[0]],
-                                         [sky(r)[1]], elev=[RR.frame_elevation(LST, *sky(r), fhp[r['date']])[0]],
+                                         [sky(r)[1]], elev=[RR.frame_band_elevation(LST, *sky(r), fhp[r['date']])],
                                          phase_centre=pc0)[0][0]) for r in rows)
         scale, frac = None, None
         if trow:
@@ -1273,7 +1279,8 @@ def test_b02_end_to_end(wt, work, b3):
         for r in tab:
             h = fh[r['date']]
             ra5, de5 = sky(r)
-            c3, n3 = PCT.removals(st, SC, par, tbr[r['date']] * k_, float(h['BMAJ']), [ra5], [de5], elev=[el[key(r)]],
+            c3, n3 = PCT.removals(st, SC, par, tbr[r['date']] * k_, float(h['BMAJ']), [ra5], [de5],
+                                  elev=[RR.frame_band_elevation(LST, ra5, de5, h)],   # the band key: the formula
                                   phase_centre=pc0)
             if psr_r is not None and pkey(r) == pkey(psr_r):
                 continue                             # the forced decision (below)
@@ -1296,8 +1303,8 @@ def test_b02_end_to_end(wt, work, b3):
         print(f'  (B-02 step 3b {st}: {len(own)} rows reached the table (the forced one aside), {ncut} cut; production\'s '
               f'inputs would decide {dist} of them otherwise)')
         check(f"B-02 step 3b ({st}): every table verdict recomputed from the record - S over its TBLNOISE (x the device's "
-              f"{k_:g}), the distance in the frame's BMAJ from the catalogue position, the band table of the frame-mid "
-              f"elevation - is the search's, with cuts and keeps among them ({len(own)} rows, {ncut} cut){dev}",
+              f"{k_:g}), the distance in the frame's BMAJ from the catalogue position, the band table keyed by the formula "
+              f"elevation at the frame mid-time - is the search's, with cuts and keeps among them ({len(own)} rows, {ncut} cut){dev}",
               own and not mism and (scale is None or len(own) < 6 or 0 < ncut < len(own)), mism[:4])
         # ---- step 3b: the pulsar decisions - exactly the forced one and any the recomputation names
         want_p = set(psr) | ({(*pkey(psr_r), 1)} if psr_r is not None else set())

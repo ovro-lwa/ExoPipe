@@ -16,12 +16,19 @@ pulled only the run tree and the log, so an attempt it pulled read as searched u
   (iii)  the order of the commands, the pause after each remote rsync only, and a required record that is not at the
          destination after two successful exits (a runner that copies nothing) - refused;
   (iv)   deep_chain's harvest stage calls harvest_attempt with the record required exactly under catalog_conform.MODE
-         'check'.
+         'check';
+  (v)    option B (R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED): an attempt whose pulled record reads 'adopted' (one
+         appended to an adopted archived attempt) has its adoption records pulled beside it
+         (deep_ported.harvest_adoption_command: adoption.json and reproduction.json, both required at the source) before
+         its tree - in either mode; missing at the source - refused before the tree is pulled; a record the attempt's
+         rules reader refuses at the destination - refused under 'check' before the tree is pulled; the pause after
+         each remote rsync; an attempt that does not read 'adopted' gets no third rsync.
 
 Scratch: a fresh directory under $EXOPIPE3_TEST_SCRATCH, else the system temp directory, removed at exit.
 Run: python tests/test_catalog_harvest_rules.py [test names]   (exit 0 = all passed, 1 = a failure, 2 = imports missing)
 """
 import inspect
+import json
 import os
 import shutil
 import subprocess
@@ -171,6 +178,79 @@ def test_order_pause_and_destination_check():
     DP.harvest_attempt(_attempt(), LABEL, HOST, os.path.join(d, 'dest'), os.path.join(d, 'stg'), False,
                        lambda argv, extra: 0, pause=lambda: pauses.append('pause'))
     assert pauses == [], pauses
+
+
+def _adopted_staged(staging, a, carry=True):
+    """A staged attempt appended to an adopted archived attempt: its record 'adopted' at ADOPTED_VERSION and, with
+    ``carry``, the adoption records carried beside it (deep_step.stage_publish)."""
+    d = _staged(staging, a, rules=None)
+    with open(os.path.join(d, RR.RULES_RECORD), 'w') as f:
+        json.dump({'rules': 'adopted', 'version': RR.ADOPTED_VERSION}, f)
+    if carry:
+        name = f"{a['cell']}_{a['stokes']}_20261001T000000"
+        with open(os.path.join(d, RR.ADOPTION_RECORD), 'w') as f:
+            json.dump(dict(archived_attempt=f'/archive/attempts/{name}',
+                           archived_sha1={f'transients/Run_{LABEL}/v_deep_ledger.csv': '0' * 40},
+                           overlay=f'/adopt/{name}', overlay_sha1={RR.RULES_RECORD: '1' * 40},
+                           adopted_nights={a['stokes']: ['2025-01-04']}, code_commit='0123abcd', reproduction={}), f)
+        with open(os.path.join(d, RR.REPRODUCTION_RECORD), 'w') as f:
+            json.dump({'comparisons': 'test fixture'}, f)
+    return d
+
+
+def test_adopted_attempt_carries_its_adoption():
+    for node in (HOST, 'nodeB'):            # the command: the tree's destination and host rule, both records required
+        a = _attempt(node=node)
+        dest, argv, extra, remote = DP.harvest_adoption_command(a, LABEL, HOST, '/dest', '/stg')
+        tdest, targv, textra, tremote = DP.harvest_commands(a, LABEL, HOST, '/dest', '/stg')
+        assert (dest, extra, remote) == (tdest, textra, tremote), (dest, extra, remote)
+        base = f"/stg/{a['cell']}_{a['stokes']}_{a['att']}"
+        srcs = [f'{base}/{RR.ADOPTION_RECORD}', f'{base}/{RR.REPRODUCTION_RECORD}']
+        assert argv == ['rsync', '-a'] + (srcs if node == HOST else [f'{node}:{s}' for s in srcs]) + [f'{dest}/'], argv
+    assert shutil.which('rsync'), 'rsync is not installed (the harvest runs it)'
+    a = _attempt()
+    for req in (True, False):               # adopted, carried: pulled before the tree; the destination reads 'adopted'
+        d = _tmp()
+        src = _adopted_staged(os.path.join(d, 'stg'), a)
+        calls = []
+        dest, why = DP.harvest_attempt(a, LABEL, HOST, os.path.join(d, 'dest'), os.path.join(d, 'stg'), req,
+                                       _rsync_run(calls))
+        assert why is None, (req, why)
+        assert RR.attempt_rules(dest) == {'rules': 'adopted', 'version': RR.ADOPTED_VERSION}, RR.attempt_rules(dest)
+        for n in (RR.ADOPTION_RECORD, RR.REPRODUCTION_RECORD):
+            assert open(os.path.join(dest, n)).read() == open(os.path.join(src, n)).read(), n
+        assert os.path.isfile(os.path.join(dest, 'transients', f'Run_{LABEL}', 'v_deep_ledger.csv'))
+        assert len(calls) == 3 and calls[1][-3].endswith(RR.ADOPTION_RECORD) \
+            and calls[1][-2].endswith(RR.REPRODUCTION_RECORD) and calls[2][-2].endswith(f'{a["cell"]}.log'), calls
+    for req in (True, False):               # adopted, its adoption records missing at the source: refused, no tree
+        d = _tmp()
+        _adopted_staged(os.path.join(d, 'stg'), a, carry=False)
+        calls = []
+        dest, why = DP.harvest_attempt(a, LABEL, HOST, os.path.join(d, 'dest'), os.path.join(d, 'stg'), req,
+                                       _rsync_run(calls))
+        assert why and "reads 'adopted'" in why and RR.ADOPTION_RECORD in why and 'run tree was not pulled' in why, why
+        assert len(calls) == 2 and not os.path.exists(os.path.join(dest, 'transients')), (calls, os.listdir(dest))
+    d = _tmp()                              # required: a pulled record the rules reader refuses - refused, no tree
+    src = _adopted_staged(os.path.join(d, 'stg'), a)
+    with open(os.path.join(src, RR.RULES_RECORD), 'w') as f:
+        json.dump({'rules': 'adopted', 'version': 'b02-3a'}, f)
+    calls = []
+    dest, why = DP.harvest_attempt(a, LABEL, HOST, os.path.join(d, 'dest'), os.path.join(d, 'stg'), True,
+                                   _rsync_run(calls))
+    assert why and "cannot read the pulled attempt's rules" in why and 'b02-3a' in why and 'not pulled' in why, why
+    assert len(calls) == 2 and not os.path.exists(os.path.join(dest, 'transients')), (calls, os.listdir(dest))
+    d = _tmp()                              # a remote adopted attempt: a pause after each of the three rsyncs
+    pauses = []
+
+    def run(argv, extra):
+        pauses.append('run')
+        if argv[-2].endswith(RR.RULES_RECORD):
+            with open(os.path.join(argv[-1], RR.RULES_RECORD), 'w') as f:
+                json.dump({'rules': 'adopted', 'version': RR.ADOPTED_VERSION}, f)
+        return 0
+    DP.harvest_attempt(_attempt(node='nodeB'), LABEL, HOST, os.path.join(d, 'dest'), os.path.join(d, 'stg'), False, run,
+                       pause=lambda: pauses.append('pause'))
+    assert pauses == ['run', 'pause'] * 3, pauses
 
 
 def test_chain_requires_the_record_under_check():

@@ -58,6 +58,10 @@ SUFFIX = '_FALLBACK'
 EVENTS = []
 COUNTS = collections.Counter()
 REFUSALS = []
+# NOTES = [(key, detail)]: what a check accepted in a way the record must show - neither a count nor a refusal (a child that
+# took the step's GITTAG of its code tree, core/parity_sitecustomize/sitecustomize.py). A child dumps them with its counts
+# and refusals; core.legacy.run puts them in its call's entry of the unit record (meta.legacy_calls[].notes).
+NOTES = []
 _LOCK = threading.Lock()
 # The process whose units record. A FORKED worker (multiprocessing fork pool) sees its parent's pid here: its memory dies
 # with it and it skips atexit, so it writes each event to a spool file at once, which the parent drains (mark / since /
@@ -150,6 +154,10 @@ def _drain():
                 kind, key, n, detail = json.loads(ln)
             except ValueError:                   # empty, or a worker killed mid-write
                 continue
+            if kind == 'note':
+                with _LOCK:
+                    NOTES.append((key, str(detail)))
+                continue
             _record(kind, key, n, detail, spool=False)
     try:
         os.rmdir(d)
@@ -172,6 +180,21 @@ def site(key, detail, n=1):
     _record('refuse', key, 1, detail)
     raise FallbackRefused(f'B-30 fallback site {key}: {detail} - REFUSED (no silent fallbacks, Gregg 2026-10-13; '
                           f"{key}='fallback' keeps the production behaviour, counted)")
+
+
+def note(key, detail):
+    """Record ``detail`` under ``key`` in NOTES (a legacy child dumps them at exit; a forked worker spools them for its
+    owner, as _record does its events)."""
+    with _LOCK:
+        NOTES.append((key, str(detail)))
+    if os.getpid() != _OWNER:
+        try:
+            d = _spool_dir()
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, f'{os.getpid()}.jsonl'), 'a') as f:
+                f.write(json.dumps(['note', key, 0, str(detail)]) + '\n')
+        except OSError:
+            pass
 
 
 def mark():
@@ -213,12 +236,15 @@ def outside(m):
     return _select(m, take=False, any_thread=True, untaken_only=True)
 
 
-def absorb(counts, refusals):
-    """Add a child's counts and refusals to this process's state (core.legacy.run), so the running unit records them."""
+def absorb(counts, refusals, notes=()):
+    """Add a child's counts and refusals to this process's state (core.legacy.run), so the running unit records them; and
+    its notes to NOTES (a child that is itself a legacy child dumps them with its own)."""
     for k, n in (counts or {}).items():
         _record('count', k, n, 'in a child process', spool=False)
     for r in refusals or ():
         _record('refuse', r[0], 1, r[1], spool=False)
+    with _LOCK:
+        NOTES.extend(tuple(x) for x in notes or ())
 
 
 def refusal_text(key, detail):
@@ -325,6 +351,41 @@ def export_env():
     _map_step_open()
 
 
+def own_events():
+    """In a process forked from a step that runs units of that step itself (lib/search/deep_step's cell workers,
+    search_run.UNIT_WORKERS), first thing after the fork: from here it owns its events as the step's process does. Its
+    forked workers and the descendants that read EXOPIPE3_FALLBACK_SPOOL_OWNER spool to it, not to the step, so the unit
+    running here takes them (a forked worker of the step would spool them to the step, where they would count outside every
+    unit); a step with its own map refusal file (export_env) gives it its own one, which its units read. What it records
+    outside its units it hands to the step at its end (outside, then absorb there), so the step's run counts each event
+    once, as when the step ran those units itself. end_own_events at its end."""
+    global _OWNER
+    _OWNER = os.getpid()
+    os.environ['EXOPIPE3_FALLBACK_SPOOL_OWNER'] = str(_OWNER)
+    with _MAP_LOCK:
+        had = bool(_MAP_STEP.get('path'))
+        _MAP_STEP.clear()
+    if had:
+        _map_step_open()
+
+
+def own_map_path():
+    """The map refusal file this process owns (export_env, own_events), or None: what a step removes for a worker that
+    ended without end_own_events (killed)."""
+    with _MAP_LOCK:
+        return _MAP_STEP.get('path') if _MAP_STEP.get('pid') == os.getpid() else None
+
+
+def end_own_events():
+    """The end of a process that called own_events: its map refusal file is removed (it ends by os._exit, without atexit);
+    read what it holds first (outside / take)."""
+    with _MAP_LOCK:
+        if _MAP_STEP.get('pid') != os.getpid():
+            return
+        path = _MAP_STEP.get('path')
+    _map_step_close(os.getpid(), path)
+
+
 def child_env():
     """The environment entries a child needs: every fallback key's policy as JSON - the policies this process was handed
     when it did not export them itself (a legacy.run inside a child passes the step's on, never the child's own config
@@ -347,15 +408,16 @@ def dump(path):
     _drain()
     out = f'{path}.{os.getpid()}'
     with _LOCK:
-        d = {'counts': dict(COUNTS), 'refusals': list(REFUSALS)}
+        d = {'counts': dict(COUNTS), 'refusals': list(REFUSALS), 'notes': list(NOTES)}
     with open(out + '.tmp', 'w') as f:
         json.dump(d, f)
     os.replace(out + '.tmp', out)
 
 
-def load(path, remove=True):
+def load(path, remove=True, notes=None):
     """(counts, refusals) a child and its descendants wrote (<path>.<pid> files, and <path> itself); ({}, []) when none
-    imported this module. The files are removed after reading (remove=True)."""
+    imported this module; their NOTES are appended to the list ``notes`` when one is given. The files are removed after
+    reading (remove=True)."""
     import glob as _glob
     counts, refs = collections.Counter(), []
     for p in [path] + sorted(_glob.glob(glob_escape(path) + '.*')):
@@ -368,6 +430,8 @@ def load(path, remove=True):
             continue
         counts.update({k: int(n) for k, n in (d.get('counts') or {}).items()})
         refs.extend(tuple(r) for r in d.get('refusals') or [])
+        if notes is not None:
+            notes.extend(tuple(x) for x in d.get('notes') or [])
         if remove:
             try:
                 os.remove(p)

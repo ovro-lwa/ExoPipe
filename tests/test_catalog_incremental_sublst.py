@@ -503,13 +503,11 @@ def test_a_delta_catalog_is_tested_against_the_selection_its_build_read():
 def test_the_per_hour_chain_runs_the_ten_minute_catalog_pages_and_serve():
     from exopipe.phase3.core import runner
     steps = runner.chain_steps('epoch')
-    # the size rule of the 864 published 10-minute attempts (R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-
-    # ALLOWANCE-APPROVED): the catalog and serve lines carry it after --epochs {item}
-    rule = ['--set', 'search_sublst.SIZE_RULE=production', '--ruling-for',
-            'search_sublst.SIZE_RULE=R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED']
-    cat = ['catalog', '--tier', 'sublst', '--incremental', '--resume', '--epochs', '{item}'] + rule   # a retry resumes
+    # the size rule is each LST's (search_sublst.SIZE_RULE_BY_LST, R-GREGG-20261217-TENMIN-RESEARCH-9-LSTS-UNDER-ENVELOPE-
+    # SIZE-RULE): the catalog and serve lines carry no override of it
+    cat = ['catalog', '--tier', 'sublst', '--incremental', '--resume', '--epochs', '{item}']   # a retry resumes
     pages = ['pages', '--tier', 'sublst', '--epochs', '{item}']
-    serve = ['serve', '--tier', 'sublst', '--epochs', '{item}'] + rule
+    serve = ['serve', '--tier', 'sublst', '--epochs', '{item}']
     ten = [a for a in steps if '--tier' in a and a[a.index('--tier') + 1] == 'sublst']
     assert cat in ten, ten
     assert pages in ten and serve in ten
@@ -772,6 +770,9 @@ def test_a_retried_item_resumes_at_its_first_unit_that_does_not_stand():
         _a, r, rc, txt = _run(out, argv + ['--resume'])
     st = [(x.name.split('.')[-1], x.status) for x in r.units]
     assert st[0] == ('frozen-state', 'done') and st[-1] == ('build', 'refused') and ('group', 'skipped-valid') in st, st
+    with open(os.path.join(out, INC.GATE_RECORD)) as f:            # review of #282: the gate record names its run
+        gr = json.load(f)
+    assert (gr['run_id'], gr['gate_unit']) == (r.run_id, f'{u}.{INC.STAGE_GATE}'), (gr.get('run_id'), r.run_id)
     assert record.load_record(out, 'catalog', f'{u}.group')['status'] == 'done'
 
 
@@ -805,7 +806,10 @@ def test_the_pages_of_the_item_come_from_its_night_directory():
             json.dump({'hours': {LST: {'kind': 'view', 'written_here': True, 'root': nd},
                                  '18h': {'kind': 'all-nights', 'all_nights': '/x'}}, 'not_viewed': []}, f)
         c = PT.context(a, r)
-        assert c.night_dir == nd and c.lsts == [LST] and c.item == (LST, NIGHT), (c.night_dir, c.lsts)
+        # place by index (F1 of DECISION-20261218-PERHOUR-PAGES-HARDLINK-STAGING-PLACE-BY-INDEX-SUPERSESSION): every
+        # hour of the index, the one it views as its all-nights directory too (checked as a frozen catalog: /x is none)
+        assert c.night_dir == nd and c.lsts == [LST, '18h'] and c.item == (LST, NIGHT), (c.night_dir, c.lsts)
+        assert set(c.frozen) == {'18h'} and c.frozen['18h']['problems'], c.frozen
         assert c.base_runs == os.path.abspath(CFG.pages_sublst.NIGHT_BASE_RUNS.format(
             transients_root=CFG.paths.TRANSIENTS_ROOT))
         # an explicit --lsts keeps the LST-wide meaning of --epochs (its LSTs); --sublst-base-runs wins

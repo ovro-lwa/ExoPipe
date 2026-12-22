@@ -29,7 +29,7 @@ live clv15 directory).
 Child entry (Python 3.6, the standard library + clv15 + deep_omission.py and run_samples.py loaded from their files):
 python rejudge.py JOB.json
   job: run, decisions (deep_omission.csv), proto (the fleet root), names (the fleet file names), card2 (the run's Card 2 det_uids),
-  elev1min (its 1-minute elevation-floor det_uids, b114ff3),
+  elevation (its exact elevation-floor det_uids, 4dec088f; a job without it refuses),
   clv15 (the chain's root), samples_md5 (the run's recorded {file: md5} the parent verified: the child refuses another record),
   deep_omission_py, result (the JSON written: the touched (source, tier) rows in production's order, the counts, the removed
   detections by reason in first-seen order, the 3-D-gate neighbours). REFUSING + exit 2 on a gate.
@@ -273,7 +273,8 @@ def rejudge(run, removed, samples, log=print):
 
 def removed_fn(DO, dec_rows, recs, c2_uids, el_uids=frozenset()):
     """removed(record_row) of snapshot_rejudge.run_inputs (b114ff3): the ';'-joined reasons among 'omit' (the deep omission per
-    image), 'card2' and 'elev1min' (the 1-minute elevation floor, deep_omission.elev1min_removed), in that order, or ''.
+    image), 'card2' and 'elevation' (the exact elevation floor, deep_omission.elev_exact_removed - production's word since
+    4dec088f; 'elev1min' before), in that order, or ''.
     The omission is deep_omission.Omission (the decisions per image, its member tables under the fleet root); its count of
     images absent from a member table is returned with it."""
     om = DO.Omission(dec_rows, recs)
@@ -284,7 +285,7 @@ def removed_fn(DO, dec_rows, recs, c2_uids, el_uids=frozenset()):
         o = om.key(k, r["ts"])
         c2 = r["det_uid"] in c2_uids
         el = r["det_uid"] in el_uids
-        return ";".join(w for w, on in (("omit", o), ("card2", c2), ("elev1min", el)) if on)
+        return ";".join(w for w, on in (("omit", o), ("card2", c2), ("elevation", el)) if on)
     return removed, om
 
 
@@ -306,7 +307,10 @@ def child_main(job_path):
         dec = list(csv.DictReader(f))
     recs = DO.SnapshotRecords(job["proto"], DO.Reader(workers=1), names=job["names"])
     c2 = set(job["card2"])
-    el = set(job.get("elev1min") or ())        # b114ff3; a job written before it carries none
+    if "elevation" not in job:                 # 4dec088f: the exact floor's det_uids; a job without them is of an older stage
+        raise RejudgeRefusal("%s: the job carries no elevation-floor det_uids (written before the exact floor) - re-run the "
+                             "omit stage" % job_path)
+    el = set(job["elevation"])
     RS = run_samples_module()
     try:
         try:                                   # the record the parent verified (samples_md5) is the one read here

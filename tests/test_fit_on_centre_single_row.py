@@ -6,10 +6,12 @@ so 1 row in 95 is expected in about 3 per cent of such units).
 
   test_rule          more than max_frac of the fitted rows AND more than one row; from 100 fitted rows on the rule is the old
                      one (> 1 per cent); no fitted rows never refuse
-  test_gates_share   the sub-LST search's F4 (tier_sublst.fit_sidecar), the detection_positions content test
-                     (lib/search/tests.fitted) and the catalog content test (lib/catalog/tests.fitted_positions) call
-                     on_centre_excess as the test of an if (a discarded result fails), and none of them still compares
-                     a fraction with its MAX_FRAC itself
+  test_gates_share   the sub-LST search's unit note (tier_sublst.fit_sidecar), the sub-LST F4 at the LST pool
+                     (lib/catalog/tier_sublst.fit_on_centre_pool; the unit no longer refuses:
+                     tests/test_f4_lst_pool.py), the detection_positions content test (lib/search/tests.fitted)
+                     and the catalog content test (lib/catalog/tests.fitted_positions) call on_centre_excess as
+                     the test of an if (a discarded result fails), and none of them still compares a fraction with
+                     its MAX_FRAC itself
 
 Data-free.
 """
@@ -58,7 +60,8 @@ def _calls(path, func):
 
 def test_gates_share():
     for rel, func in (('lib/search/tier_sublst.py', 'fit_sidecar'), ('lib/search/tests.py', 'fitted'),
-                      ('lib/catalog/tests.py', 'fitted_positions')):
+                      ('lib/catalog/tests.py', 'fitted_positions'),
+                      ('lib/catalog/tier_sublst.py', 'fit_on_centre_pool')):
         calls, cmps = _calls(os.path.join(P3, rel), func)
         assert calls == 1 and cmps == 0, (rel, func, calls, cmps)
 

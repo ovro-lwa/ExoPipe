@@ -312,6 +312,10 @@ def child_env(spec, cfg=None):
     s[_RR.ELEV_EPOCH_ENV] = cfg.catalog_conform.DEEP_ELEV_EPOCH          # B-02 step 3b (deep_step.engine_env)
     if s[_RR.ELEV_EPOCH_ENV] not in _RR.ELEV_EPOCHS:
         raise Refusal(f'catalog_conform.DEEP_ELEV_EPOCH {s[_RR.ELEV_EPOCH_ENV]!r} is not one of {_RR.ELEV_EPOCHS} - REFUSING')
+    s[_RR.ELEV_FUNCTION_ENV] = cfg.catalog_conform.DEEP_ELEV_FUNCTION    # the floor's function (deep_step.engine_env)
+    if s[_RR.ELEV_FUNCTION_ENV] not in _RR.ELEV_FUNCTIONS:
+        raise Refusal(f'catalog_conform.DEEP_ELEV_FUNCTION {s[_RR.ELEV_FUNCTION_ENV]!r} is not one of {_RR.ELEV_FUNCTIONS} - '
+                      f'REFUSING')
     s['DEEP_XLA_MEMFRAC'] = repr(v['flow_xla_mem_fraction'])
     if v['flow_lock']:
         s['P3_FLOW_LOCK'] = v['flow_lock']        # node-global lock shared with production searches (one GPU batch per node)
@@ -368,7 +372,7 @@ def archive_path(frame_path, spec):
     (phase3_deep.py:850-873; the night is the frame key's date part)."""
     from astropy.io import fits
     m = _FRAME_RE.match(os.path.basename(frame_path))
-    name = str(fits.getheader(frame_path).get('PRODNAME', '') or '')
+    name = str(fits.getheader(frame_path, memmap=False).get('PRODNAME', '') or '')
     if not m or not name or name == 'unknown':
         return None
     if not name.endswith('.fits'):

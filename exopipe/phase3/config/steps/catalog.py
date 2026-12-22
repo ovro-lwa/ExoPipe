@@ -117,7 +117,9 @@ class catalog_merge(_Section):
 class catalog_conform(_Section):
     """publish-side conformance (B13; ops/p3s2_conform.py) - deep, sub-LST and the fork's two calls."""
     PROTECTED_KEYS = ('SIZE_REMOVE_BEAMS', 'SIZE_FLAG_BEAMS', 'SIZE_SNR', 'NOMINAL_BEAM_ARCSEC', 'AXIS_REMOVE', 'AXIS_FLAG',
-                      'SANITY_X', 'ROWLINE_MIN', 'DEEP_ELEV_FLOOR_DEG', 'JUPITER_TRACK_RADIUS_DEG')   # window-bound
+                      'SANITY_X', 'ROWLINE_MIN', 'DEEP_ELEV_FLOOR_DEG', 'JUPITER_TRACK_RADIUS_DEG',   # window-bound
+                      'APPROVED_SERVED_REMOVALS', 'APPROVED_SERVED_REMOVALS_FILES',   # Gregg's go per entry: changed
+                      'APPROVALS_REASON_CHECKED')                                     # only by a commit
     SIZE_STEP = {'deep': False, 'sublst': False, 'fork': False}   # module default True (ops/p3s2_conform.py:23); the pass passes 0: ops/p3s3_pass.sh:42, sublst_catalogs.sh:186, multiples_fork.py:133 [env:P3_CONFORM_SIZE=0]
     SIZE_REMOVE_BEAMS = 2.5                               # beams (nominal band beam), above SIZE_SNR; ops/p3s2_conform.py:22 [lit] (Gregg 2026-09-04 ~20:00 UT)
     SIZE_FLAG_BEAMS = 2.0                                 # beams; ops/p3s2_conform.py:22 [lit]
@@ -130,7 +132,7 @@ class catalog_conform(_Section):
                                                           # PULSARS: "You should decide, based on the data (e.g. verified pulsars again) what
                                                           # is the correct threshold to use!"). The conformance's axis step above (AXIS_REMOVE
                                                           # 2.0 above SIZE_SNR 8) on attempts searched under the size / axis rule at every
-                                                          # S/N (search_detect / search_sublst SIZE_RULE 'envelope'; lib/search/size_rule).
+                                                          # S/N (search_detect.SIZE_RULE / search_sublst.SIZE_RULE_BY_LST 'envelope'; size_rule).
                                                           # The step is R-AXIS-RATIO-REMOVAL-ABOVE-8SIGMA (2026-09-05:
                                                           # "Approved - remove above 8 sigma local SNR when the normalized axis ratio exceeds
                                                           # 2.0; flag 1.5 to 2.0; no action below 8 sigma"); R-SIZE-AXIS-GATE-1.5-RATIFIED
@@ -162,6 +164,16 @@ class catalog_conform(_Section):
     DEEP_ELEV_EPOCH = 'frame-mid'                         # the frame's own mid-time (B-02 step 3b: the search's floor and the check;
                                                           # R-REFACTOR-20261016-B02-CONVENTIONS (2)); production 'mid-hour' = LST + 0.5 h,
                                                           # ops/p3s2_conform.py:187-189 (the parity file)
+    DEEP_ELEV_FUNCTION = 'exact-altaz'                    # the floor's elevation at 'frame-mid': astropy AltAz at the frame's mid-time
+                                                          # (core/astrometry.elevation_exact_deg); 'formula' = the spherical formula at
+                                                          # the apparent LST (the search's floor before 2026-12-19; production, the
+                                                          # parity file). The table band key stays on the formula (removal_rules.
+                                                          # deep_band_elevation). Kept as PROVENANCE: the step hands it to the
+                                                          # engine (EXOPIPE3_DEEP_ELEV_FUNCTION; unset or unknown refuses there);
+                                                          # the unit record (b02_conventions) keeps it as provenance only (no code
+                                                          # reads it); the conform stage.json records it and the conformant_catalog
+                                                          # content test re-judges at the recorded function ('formula' only
+                                                          # re-judges records made under it)
     DEEP_TABLE_NOISE_SNR_FLOOR = 5.0                      # |S/N| of a gate-ledger row the in-search table noise takes (removal_rules.
                                                           # table_noise_rms); ops/p3s3_curve_derive.py:94 (--floor), the installed deep
                                                           # singles tables' derivations (deep_tables_elev_20261006/derive.sh --floor 5;
@@ -206,6 +218,42 @@ class catalog_conform(_Section):
     PULSAR_STAT_COEFF = 0.42                              # x beam / max(|SNR|, PULSAR_SNR_FLOOR); ops/p3s2_conform.py:373 (Gregg 2026-09-28)
     PULSAR_SNR_FLOOR = 5.0                                # sigma; ops/p3s2_conform.py:373
     READMIT_V110_MARGINAL = {'deep': True, 'fork': False} # ops/p3s2_conform.py:68, :534-548 (R-V110-MARGINAL-RETAIN-AND-LABEL, Gregg 2026-09-04)
+    # THE SERVED-REMOVALS GATE (OPTB_CATALOG_PLAN 2c; lib/serve/served_removals.py, a seal check of the switch of
+    # `serve --tier deep`): a catalog row the served deep run serves (its cand_id, in master_catalog.csv or
+    # selected_all.csv) or a source it serves ('<catalog>/<band>:<source_id>', e.g. 'I_fsb/18MHz:J2215+5136'; the
+    # catalogs: served_removals.SOURCE_DIRS) that a new version no longer serves refuses the switch, unless it is listed
+    # here as (deep run label, cand_id or source key, the ID of Gregg's ruling). Only the entries of the run being
+    # switched are checked ('P3S5' = 'Run_P3S5'); another run's entries are ignored there. An entry approves the one row
+    # or source it names (a source key also its entries in the served queues); an entry that names nothing the served
+    # version serves refuses (a stale or mistyped approval). New: production served what the pass wrote.
+    APPROVED_SERVED_REMOVALS = (
+        # Run_P3S5. Gregg 2026-12-11, "B approved." - the ledger row: judging the served sources again under v2 rules
+        # removes 7 served sources, and this approval is his go for those 7 removals (OPTB_CATALOG_PLAN item 4 T4: the
+        # table rule). The 7 are exactly the 7 rows marked "Table noise population" in
+        # plan/designs/ROW64_PARITY_RECORD_20261127.md (its per-row table and "Seven are still cut"), the record he
+        # approved from; its pulsar-stage row ID_08h_2025-01-06_18MHz_0418 is not among them
+        ('P3S5', 'VD_03h_2025-10-14_18MHz_0046', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
+        ('P3S5', 'ID_03h_2024-12-22_18MHz_0016', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
+        ('P3S5', 'VD_08h_2024-12-20_18MHz_0005', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
+        ('P3S5', 'VD_08h_2025-01-03_18MHz_0013', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
+        ('P3S5', 'VD_08h_2025-01-07_18MHz_0026', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
+        ('P3S5', 'ID_18h_2025-04-22_23MHz_0102', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
+        ('P3S5', 'ID_18h_2025-05-01_23MHz_0119', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'))
+    # More entries of the same form, kept in committed CSV files (columns run,key,ruling; the path relative to
+    # exopipe/phase3/config), each pinned by its sha256: a file that differs refuses every switch (served_removals.entries).
+    # approvals/elevation_exact_20261219.csv - Run_P3S5, R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED
+    # (Gregg 2026-12-19: "I approved all your recommendations re the sources removed and added."): the 255 served deep V
+    # catalog rows (master_catalog.csv / selected_all.csv) below the 25 deg floor at the exact elevation of their frame's
+    # mid-time, and the 8 served V sources every served member of which is among them (4 of the 8 are also among the 180
+    # sources of the noise-statistic decision that stay unapproved; the coordinator's decision 2026-12-19: they are
+    # elevation removals). Generated read-only from Run_P3S5 as served on 2026-12-19. The 180 get no entry.
+    APPROVED_SERVED_REMOVALS_FILES = (
+        ('approvals/elevation_exact_20261219.csv', '24291d468cb391cd74e99051b1b198310218f88a27d257d377c99572402037cf'),)
+    # a ruling whose entries approve only the removals ONE rule makes: {ruling ID: the rule}. An entry under it passes the
+    # gate only when the new version's record gives that rule as the removal's reason (served_removals.reason_failures:
+    # the deep judge-again's first rule, conform_check.JUDGE_AGAIN_ORDER) - for a source key, the reason of every served
+    # member it lost, none kept - so a removal by another rule (a table removal) never passes under it.
+    APPROVALS_REASON_CHECKED = {'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED': 'elevation'}
     RULED = {'MODE': 'R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32',
              'DEEP_ELEV_FLOOR_DEG': 'R-DEEP-SERVE-ELEVGATE-FLOOR25-INSEARCH-ELEV',
              'JUPITER_TRACK_RADIUS_DEG': 'R-JUPITER-TRACK-VETO-IMPLEMENTED-IN-THE-CONFORMANCE-STAGE-BOTH-TIERS',
@@ -213,6 +261,7 @@ class catalog_conform(_Section):
              'PULSAR_ASSOC_K': 'R-ASSOCIATION-RADIUS-QUADRATURE', 'TABLE_XM_EXEMPT': 'R-TABLE-EXEMPTION-PULSARS-ONLY',
              'DEEP_ELEV_EPOCH': ('R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32',   # B-02 (a); the convention
                                  'R-REFACTOR-20261016-B02-CONVENTIONS'),                        # under the 2026-10-16 delegation
+             'DEEP_ELEV_FUNCTION': 'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED',
              'DEEP_TABLE_NOISE_SNR_FLOOR': 'R-REFACTOR-20261016-B02-CONVENTIONS',          # decision (3): the table applied with
              'DEEP_TABLE_NOISE_ELEV_FLOOR_DEG': 'R-REFACTOR-20261016-B02-CONVENTIONS',     # the inputs it was derived with
              'CONFORM_AXIS_UNDER_RULE': 'R-REFACTOR-20261104-AXIS-RULE-ALONE-FULLBAND-SIZE-OFF-FROM-PULSARS',   # (its comment)
@@ -222,7 +271,7 @@ class catalog_conform(_Section):
 class catalog_fitpos(_Section):
     """fitted detection positions on the searched frame (R-GREGG-20261012-FITTED-DETECTION-POSITIONS-REQUIRED). Window-only stage:
     the target design fits inside `search` (B-31); K per tier/Stokes is fitting.K_TEMPLATE (bound to the in-place literal)."""
-    PROTECTED_KEYS = ('ON_CENTRE_MAX_FRAC',)               # window-bound
+    PROTECTED_KEYS = ('ON_CENTRE_MAX_FRAC', 'NIGHT_MODULE_SHA1')   # window-bound; a pin of in-place code
     TIERS = ('deep', 'sublst')                            # ops/p3s3_pass.sh:48-52 (deep labels only), sublst_catalogs.sh:213-217 [step]
     NPROC = {'deep': 16, 'sublst': 16}                    # processes; ops/p3s3_pass.sh:49 (FITPOS_NPROC), sublst_catalogs.sh:215 (SUBLST_FITPOS_NPROC) [arg:--nproc]
     ON_CENTRE_PX = 0.01                                   # px, fitted position this close to a pixel centre counts; ops/deep_fit_positions.py:147, sublst_fit_positions.py:57
@@ -230,6 +279,12 @@ class catalog_fitpos(_Section):
                                                           # core.fitting.on_centre_excess; the production script's own D-G17 has no
                                                           # one-row allowance); ops/deep_fit_positions.py:149 [lit]
     KEEP_DEEP_SYSTEMATIC = {'deep': True, 'sublst': False}   # sub-LST blanks pos_sys/pos_err (error model A, 2026-10-08/10); ops/sublst_fit_positions.py:56
+    # the sub-LST night pass's fit wrapper (lib/catalog/wraps/fit_positions_night.py, its F4 threshold infinite in that
+    # process only) runs only these sublst_fit_positions.py (path-normalized sha1: a frozen tree's own root read as the
+    # live /lustre/gh/main, as pages_sublst.PREP_SHA1), the versions its census and F4 lines were checked on (review of
+    # v2 PR 280). Not the frozen trees' version up to 2026-11-17 (12e7c993): it memory-maps the FITS frames it reads
+    NIGHT_MODULE_SHA1 = ('464498121d71fea3a769054c252b7443d68a790b',   # the frozen trees of 2026-11-18 .. 11-24
+                         'c3447917580ce458a07857c1fff68f66eb019fcc')   # live since 2026-12-14 (exopipe_ops ed67b812)
     SUBLST_K_ARG = 'I=0.464,0.450 V=0.599,0.602'          # must equal fitting.K_TEMPLATE[('sublst', S)]; ops/sublst_catalogs.sh:216 (ac2d267) [arg:--k] (R-GREGG-20261013-TENMIN-TEMPLATE-K-MEASURED)
     # a fitted row (gaussian / template) whose written statistical error is not positive - e.g. 0.0 for a Gaussian with an absurd
     # fitted S/N (2026-10-14: 2 rows of Run_P3S5, S/N 26,889 and 47,189) - fails the fitted_catalog content test ('refuse': B-32,
@@ -1017,9 +1072,15 @@ class catalog_omission(_Section):
     """deep omission for the 10-s, 1-minute and 10-minute tiers: decisions per (LST, band, night, Stokes[, tier]) from the deep
     search's refusal record and the tier's own data, and the drop of the omitted detections (lib/catalog/deep_omission.py)."""
     # ---- the deep search's record (read only)
-    REFUSALS = '/fast/gh/main/phase3/Run_P3S5/refusals'   # the merged refusal record of the deep run, one file per cell and gate,
-                                                          # each cell's rows under its newest tag (exopipe_ops p3s3_merge.py, 10-30);
-                                                          # sublst_deep_omission.py:28 (canonical; /data07/.../Run_P3S5 links here)
+    REFUSALS = '/data07/gh/phase3/transients/Run_P3S5/refusals'   # the merged refusal record of the deep run,
+                                                          # one file per cell and gate, each cell's rows under
+                                                          # its newest tag (exopipe_ops p3s3_merge.py, 10-30);
+                                                          # read through the run's POINTER path (paths.
+                                                          # TRANSIENTS_ROOT/Run_P3S5: the served version once
+                                                          # the run is versioned - serve --stages convert moves
+                                                          # the real directory /fast/gh/main/phase3/Run_P3S5 to
+                                                          # its work directory, versions._to_work); production's
+                                                          # sublst_deep_omission.py:28 names the real directory
     PROPAGATE = ('nightimage', 'epochgate', 'sanity', 'sanity_I', 'sanity_V', 'searchtier', 'beam')   # the gates that propagate;
                                                           # NOT stale_input, extraction (the deep's own processing failures, Gregg
                                                           # 'Agreed'); sublst_deep_omission.py:32

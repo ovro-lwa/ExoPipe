@@ -1029,13 +1029,16 @@ def switch(U, v, note='', record=None, to_work=False):
             'converted': work_path(U) if converted else None}
 
 
-def publish(U, v, required=(), checks=(), note=''):
+def publish(U, v, required=(), checks=(), note='', switch_guard=None):
     """seal(v) then switch(U, v, record): the version complete, then served (one walk: the seal's); an adopted legacy run
     then gets its manifest (seal_adopted; the switch is done by then, so a refusal of that seal is returned as
-    'adopted_error' - the version stays 'adopted', kept by retention - not raised). Returns switch()'s dict with the record
-    (and 'adopted_record' or 'adopted_error') added."""
+    'adopted_error' - the version stays 'adopted', kept by retention - not raised). ``switch_guard``: a context-manager
+    factory entered after the seal and held around the switch alone (the caller's last check of what the version
+    stands on; an exception it raises switches nothing). Returns switch()'s dict with the record (and 'adopted_record'
+    or 'adopted_error') added."""
     rec = seal(v, required=required, checks=checks, note=note)
-    out = switch(U, v, note=note, record=rec)
+    with (switch_guard() if switch_guard else contextlib.nullcontext()):
+        out = switch(U, v, note=note, record=rec)
     out['record'] = rec
     if out['adopted'] is not None:
         try:
@@ -1058,12 +1061,13 @@ def work_path(U):
 
 def work_root(path):
     """The versions root R when ``path`` is the work directory R/<WORK>/<name> of a run (R = <dir>/<name><suffix>, an existing
-    directory), else None."""
-    p = os.path.normpath(os.path.abspath(path))
-    d, name = os.path.split(p)
-    R = os.path.dirname(d)
-    if os.path.basename(d) == WORK and os.path.basename(R) == name + _suffix() and os.path.isdir(R):
-        return R
+    directory), by its own path or by its real path (a link to the work directory under any name takes the run's writer
+    lock too: review of #278 round 4, S1), else None."""
+    for p in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
+        d, name = os.path.split(p)
+        R = os.path.dirname(d)
+        if os.path.basename(d) == WORK and os.path.basename(R) == name + _suffix() and os.path.isdir(R):
+            return R
     return None
 
 
@@ -1102,13 +1106,24 @@ def _flock_wait(fd, mode, path, what):
             time.sleep(min(0.5, left))
 
 
+def _lock_place(path):
+    """REFUSES the writer lock file ``path`` when its directory lies inside a versions root but outside its work
+    directory (sealed_out): no writer lock is ever made inside a version (review of #278 round 4, S1: a sealed version's
+    path given as a writer's --out made one in <R>/<vid>/ before cli's check of the --out refused it)."""
+    why = sealed_out(os.path.dirname(path))
+    if why:
+        raise Refusal(f'the writer lock {path} would be made inside a version ({why}) - no lock made, nothing written')
+
+
 def hold_writer(R):
     """A WRITER STEP's lock of the run whose versions root is R: its writer lock (writer_lock_file) SHARED, taken once and kept
     until this process ends; G32 after serve.WRITER_LOCK_WAIT_S. Close-on-exec (two_port.open_lock): the step's child processes
-    write while the step waits for them; none inherits it. Returns the lock file."""
+    write while the step waits for them; none inherits it. Returns the lock file. Refusal for a lock inside a version
+    (_lock_place)."""
     R = os.path.realpath(R)
     path = writer_lock_file(R)
     if R not in _WRITER:
+        _lock_place(path)
         fd = _open_lock(path)
         try:
             _flock_wait(fd, fcntl.LOCK_SH, path, f'the writer step pid {os.getpid()}')
@@ -1132,6 +1147,7 @@ def writer_lock(U, what=None):
         raise Refusal(f'this process is a writer step of {U} (it holds its writer lock shared): it does not also snapshot or '
                       f'convert the run')
     path = writer_lock_file(R)
+    _lock_place(path)
     fd = _open_lock(path)
     try:
         _flock_wait(fd, fcntl.LOCK_EX, path, what or f'the snapshot of {U}')
@@ -1154,7 +1170,10 @@ def writable(U, lock=True):
     itself (a legacy run, written in place as before; serve --tier deep --stages convert makes the deep run a versioned one).
     With ``lock`` the writer lock is taken SHARED first and kept until this process ends (hold_writer: the same file before and
     after a conversion), and U is resolved after it: a writer step that waited for a conversion writes the work directory the
-    conversion made, never the version U names now."""
+    conversion made, never the version U names now. Another path to a run of the deep served-run root (root_entry) is
+    resolved, and locked, as the root's entry."""
+    U = root_entry(U) or U                             # S1: one run, one writer lock, whatever path names it
+
     def no_work():
         if is_pointer(U) and not os.path.isdir(work_path(U)):
             raise Refusal(f'{U} is a versioned run without a work directory {work_path(U)}: its versions are placed whole by '
@@ -1171,32 +1190,117 @@ def reads(U):
     return writable(U, lock=False)
 
 
+def _deep_root():
+    """paths[serve.RUN_ROOT_KEY['deep']], the deep served-run root (None when the configuration names none)."""
+    from exopipe.phase3.config import CFG
+    key = (_S().RUN_ROOT_KEY or {}).get('deep')
+    return getattr(CFG.paths, key, None) if key else None
+
+
+def root_entry(out):
+    """THE ENTRY OF THE DEEP SERVED-RUN ROOT that ``out`` is another path to, else None (review of #278 round 4, S1): an
+    entry <root>/<name> of paths[serve.RUN_ROOT_KEY['deep']] whose real path is ``out``'s - never a pointer (its real
+    path is a sealed version, never written: a path into it stays refused by sealed_out) nor a versions root: another
+    link to the run under any name (as deep_current -> the root's run) or the directory a root entry links to (Run_P3S5
+    -> /fast/gh/main/phase3/Run_P3S5). A writer of ``out`` is resolved, and locked, as that entry (writable, writer_out,
+    writer_lock_of): the writer lock is named after the run's name (writer_lock_file), so a second name took a lock of
+    its own that no snapshot's or conversion's exclusive lock held off. An entry is its own (None).
+    TWO ENTRIES OF THE ROOT WITH ONE REAL PATH (a link in the root to another entry, or two links to one directory;
+    review of #278, NIT 1: a path directly in the root was never resolved, so such a link took a lock of its own): the
+    entry that is a directory is the run's; a link among them as the path, or a path to them when none of them is a
+    directory, is REFUSED (Refusal) - one run, one writer lock, never a lock under a second name."""
+    root = _deep_root()
+    if not root:
+        return None
+    real = os.path.realpath(out)
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return None
+    me = os.path.abspath(out)
+    in_root = os.path.realpath(os.path.dirname(me)) == os.path.realpath(root)
+    mine = os.path.basename(os.path.normpath(me)) if in_root else None      # the name of a path directly in the root
+    same = [n for n in names if not n.endswith(_suffix()) and os.path.realpath(os.path.join(root, n)) == real
+            and not is_pointer(os.path.join(root, n))]
+    if len(same) > 1:
+        dirs = [n for n in same if not os.path.islink(os.path.join(root, n))]
+        if len(dirs) != 1 or (mine in same and mine != dirs[0]):
+            raise Refusal(f'{out}: the entries {", ".join(same)} of the deep served-run root {root} name one run (real '
+                          f'path {real}) - '
+                          + (f'{mine} is a link to it, not the run\'s own entry {dirs[0]}' if len(dirs) == 1 else
+                             'none of them is the run\'s own directory')
+                          + ': a writer would take a writer lock under a second name - remove the extra link; nothing '
+                            'written')
+        same = dirs
+    if not same or mine == same[0]:
+        return None
+    return os.path.join(root, same[0])
+
+
 def convertible(out):
     """True when ``out`` is a run that is, or may become, a versioned run with a work directory: one whose versions root or
-    writer lock file exists, or a run directly in the deep served-run root (paths[serve.RUN_ROOT_KEY['deep']]: the runs serve
-    --tier deep converts). Its writer steps take its writer lock whether or not it is converted yet."""
+    writer lock file exists, or a run of the deep served-run root (paths[serve.RUN_ROOT_KEY['deep']]: the runs serve
+    --tier deep converts) by ANY path to it - a run directly in the root, or another path to a root entry that is not a
+    pointer (root_entry: the directory a run of the root links to, as Run_P3S5 -> /fast/gh/main/phase3/Run_P3S5, or
+    another link to it under any name; review of #278, R3-1: a second path to a served run passed). A path into a sealed
+    version is not, though its real path is a pointer entry's (review of #278 round 4, S1: a sealed sub-LST version
+    .../Run_SLST02B.versions/<vid>/Run_SLST02B was, and cli made its writer lock inside the version). Its writer steps
+    take its writer lock whether or not it is converted yet. A path whose name ends in the versions suffix (a versions
+    root, or a path that would be one) is not (review of #278, NIT 2: <root>/<run><suffix> was convertible, being
+    directly in the deep root, and cli took a writer lock beside it before the sealed check refused it)."""
+    if os.path.basename(os.path.normpath(os.path.abspath(out))).endswith(_suffix()):
+        return False
+    entry = root_entry(out)                 # first: a second name of one run of the root refuses here too (NIT 1)
     R = root_of(out)
     if os.path.isdir(R) or os.path.exists(writer_lock_file(R)):
         return True
-    from exopipe.phase3.config import CFG
-    key = (_S().RUN_ROOT_KEY or {}).get('deep')
-    root = getattr(CFG.paths, key, None) if key else None
-    return bool(root) and os.path.realpath(os.path.dirname(os.path.abspath(out))) == os.path.realpath(root)
+    root = _deep_root()
+    if not root:
+        return False
+    if os.path.realpath(os.path.dirname(os.path.abspath(out))) == os.path.realpath(root):
+        return True
+    return entry is not None
 
 
 def writer_lock_of(out):
     """The writer lock file (writer_lock_file) a writer step with the output directory ``out`` takes (writer_out), else None.
-    The injected-run guard allows that one file (cli, core/injected.begin): it lies beside the run, outside its --out."""
+    The injected-run guard allows that one file (cli, core/injected.begin): it lies beside the run, outside its --out.
+    Another path to a run of the root: the root entry's (root_entry)."""
+    out = root_entry(out) or out
     if is_pointer(out) or work_root(out) or convertible(out):
         return writer_lock_file(work_root(out) or root_of(out))
     return None
+
+
+def sealed_out(out):
+    """The words why ``out`` is never a writer's output directory: its real path lies inside a versions root R (a
+    directory <dir>/<name><suffix>) but outside R's work directory R/<WORK>/<name> - in a version (sealed, or being
+    built by its builder) or among the root's own files. None for every other directory (a work directory, and any
+    directory outside a versions root). cli.main refuses such an --out before the run is made and writes no run
+    summary there."""
+    real = os.path.realpath(out)
+    sfx = _suffix()
+    p = real
+    while True:
+        b = os.path.basename(p)
+        if b.endswith(sfx) and len(b) > len(sfx) and os.path.isdir(p):
+            w = os.path.realpath(os.path.join(p, WORK, b[:-len(sfx)]))
+            if real != w and not real.startswith(w + os.sep):
+                return (f'{out} (real path {real}) lies inside the versions root {p} but outside its work '
+                        f'directory {w}: a version is never written in place - a writer writes the work directory only')
+        q = os.path.dirname(p)
+        if q == p:
+            return None
+        p = q
 
 
 def writer_out(out, lock=True):
     """A writer step's output directory (cli.main, before its record is made): a versioned run's pointer is written through
     its work directory (Refusal for a pointer without one); a work directory given as the output, and a run that may be
     converted (convertible), take the writer lock (writable); any other directory is returned unchanged. ``lock`` False (a dry
-    run, and cli's resolution before its guards): the directory only."""
+    run, and cli's resolution before its guards): the directory only. Another path to a run of the deep served-run root
+    is convertible and resolved by writable as the root's entry (root_entry): every guard of cli checks, and the step
+    writes, that entry."""
     if is_pointer(out) or work_root(out) or convertible(out):
         return writable(out, lock=lock)
     return out
@@ -1444,9 +1548,11 @@ def journal_dirs(*runs):
 
 # ---- holds ------------------------------------------------------------------------------------------------------------
 @contextlib.contextmanager
-def hold(U, note=''):
+def hold(U, note='', kind=None):
     """Resolve U ONCE and hold the version it names for the block: yields the run directory to read (that version's; U itself
-    when U is not a pointer - a legacy run, nothing to hold). retire() never deletes a held version."""
+    when U is not a pointer - a legacy run, nothing to hold). retire() never deletes a held version.
+    ``kind``: the holder's kind, written in the hold; retention names a hold of a kind whose holder no longer runs (a
+    crash left it)."""
     v = served(U)
     if v is None:
         yield os.path.abspath(U)
@@ -1456,11 +1562,11 @@ def hold(U, note=''):
         if v is None or not os.path.isdir(v.dir):
             raise Refusal(f'{U} names no version to hold now ({os.readlink(U) if os.path.islink(U) else "not a pointer"})')
         d = _holds_dir(v.dir)                          # group-writable: the review server's page backends hold here too
-        who = me(note)
+        who = dict(me(note), **({'kind': kind} if kind else {}))
         path = os.path.join(d, f'{who["host"]}_{who["pid"]}_{time.time_ns()}.json')
         _atomic_json(path, who, place=False)
-    renew(path)                                        # LEASES: a holder on another node stays alive while it holds
     try:
+        renew(path)                                    # LEASES: a holder on another node stays alive while it holds
         yield v.run
     finally:
         renew_stop(path)
@@ -1580,11 +1686,12 @@ def _hold_status(h, v, path):
 
 
 def _hold_text(path, h, why):
-    """A hold named for a retention reason: whose, why it decided, its file and (a page's) its saved state."""
+    """A hold named for a retention reason: whose (its kind when it has one), why it decided, its file and (a page's)
+    its saved state."""
     if h.get('kind') == 'page':
         return (f'review page {h.get("page")} ({h.get("listener")}), pid {h.get("pid")} on {h.get("host")} - {why}; hold '
                 f'{path}, state {h.get("state")}')
-    return f'pid {h.get("pid")} on {h.get("host")}; hold {path}'
+    return f'{h["kind"] + " " if h.get("kind") else ""}pid {h.get("pid")} on {h.get("host")}; hold {path}'
 
 
 def retention(U, keep=None, keep_adopted=False):
@@ -1605,6 +1712,7 @@ def retention(U, keep=None, keep_adopted=False):
         hs = [(p, h) + tuple(_hold_status(h, v, p)) for p, h in v.holds()]
         live_holds = [(p, h, why) for p, h, live, why in hs if live]
         ignored = [(p, h, why) for p, h, live, why in hs if not live and h.get('kind') == 'page']
+        gone = [(p, h, why) for p, h, live, why in hs if not live and h.get('kind') not in (None, 'page')]
         b = v.builder()
         state = (v.record() or {}).get('state') or 'unsealed'
         if cur is not None and v.vid == cur.vid:
@@ -1631,6 +1739,9 @@ def retention(U, keep=None, keep_adopted=False):
             if ignored:                              # page holds that no longer keep it (stale, expired), named
                 why += (f'; {len(ignored)} page hold(s) no longer keep it, e.g. ' + '; '.join(_hold_text(*x) for x in
                                                                                           ignored[:3]))
+            if gone:                                 # a hold of another kind whose holder no longer runs (a crash
+                why += (f'; {len(gone)} hold(s) whose holder no longer runs, e.g. '      # left it: a deep conform
+                        + '; '.join(_hold_text(*x) for x in gone[:3]))                    # check's), named
             out.append((v, 'retire', why))
     return out
 

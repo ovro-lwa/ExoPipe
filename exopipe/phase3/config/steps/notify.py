@@ -16,6 +16,17 @@ class notify(_Section):
     # "I want an email for every hour. 211 emails is not a problem". The recipients are Phase 2's list.
     # --set notify.SEND=False writes the email (<out>/notify/<item>.eml, .html) instead of sending it.
     SEND = True
+    # HELD until every step is allowed: Gregg 2026-12-17, after reading the chain section of an hour's email (17 of 25
+    # steps not yet allowed to write production): "there's no point sending the emails until all of these steps are
+    # ready". While a writer step of the per-hour chain may not write production in the code the email runs in
+    # (cli.epoch_steps_not_allowed), or the hour's chain record names a step not allowed, the email is written to
+    # <out>/notify/<item>.eml and .html and NOT sent; the hour's retry once the keys have entered sends it.
+    HOLD_UNTIL_ALL_STEPS_ALLOWED = True
+    # Amended by Gregg the same day: "Should the emails start once the 10-minute and 1-hour steps are on (about
+    # 12-24)? I recommend yes. - fine". Only the steps of these tiers hold the email (deep = 1-hour, sublst =
+    # 10-minute); the 10-second steps and the archive push do not, and while they are off the email names them as
+    # not yet available.
+    HOLD_TIERS = ('deep', 'sublst')
     TOP_N = 10                                                   # transient candidates listed per Stokes (V first, then I)
     OUT_ROOT = '/lustre/gh/main/exopipe_ops/status_reports'      # <out>/notify/<item>_highlights.html (one small file per hour)
     # The served review pages (two-port server): the registry gives each page's run directory, catalog directory and code.
@@ -31,7 +42,11 @@ class notify(_Section):
     # catalog, page or archive. Each is evaluated by the served page's own code (lib/notify/page_rule.py), on top of the
     # page's default filters.
     SNR_MIN = 7.0                    # |S/N| of the detection above this
-    ELEVATION_MIN_DEG = 35.0         # elevation of the detection at the middle of its LST hour above this, degrees
+    ELEVATION_MIN_DEG = 35.0         # elevation of the detection above this, degrees: the exact elevation at its tier floor's
+                                     # time (deep: the frame's mid-time; 10-minute: the window's; 1-minute: the middle of the
+                                     # block's UTC minute; as ruled 2026-12-19, lib/notify/sources.floor_elevations); without
+                                     # one (10-s events; a detection without a position, frame or window time) the page's
+                                     # formula at the middle of the LST hour; a forced event without a position fails
     N_EPOCH_MAX_PERCENTILE = 90      # detections of the page's Stokes in the detection's epoch image: at or below this
                                      # percentile breakpoint of the page's slider (the page's population of epoch images)
     SIZE_MAX_BEAMS = 1.75            # Gaussian-fit size below this, in beams

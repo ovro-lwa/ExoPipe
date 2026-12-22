@@ -234,6 +234,10 @@ PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', 
                      # stage alone, a write requested; it opens nothing until option B step 3 enters it in
                      # paths.PRODUCTION_WRITES_ALLOWED after its check (lib/search/deep_step.adopt_stage refuses until then)
                      'search:deep:adopt': ('search', ('--tier', 'deep', '--stages', 'adopt', '--adopt-write')),
+                     # the rebase of each per-hour deep chain onto its adopted base, every stage (lib/search/deep_step.
+                     # run_rebase; route C of the exact-elevation design): over any --cells / --lsts / --stokes, never with
+                     # --epochs, --nights or --replay-attempt (plan_items refuses them); the archive is never written
+                     'search:deep:rebase': ('search', ('--tier', 'deep', '--rebase-adopted')),
                      # the one-time rebuild of the frozen 10-minute state's builds at the current builder record version
                      # (FINDING-20261214-PERHOUR-TENMIN-NEW-NIGHT-BLOCKED-BY-CUTOVER-BACKFILLS-ESTIMATE-CORRECTED
                      # item 3:
@@ -284,6 +288,68 @@ def _perhour_key(name, sp, args):
     return None
 
 
+def _chain_step_tier(name, args):
+    """The tier of a per-hour chain step: its --tier as its own parser read it (a default included); None for a step
+    in PERHOUR_NO_KEY (the archive push's --tier names what it pushes, not a tier of the chain); 'unknown' for a
+    step without a tier."""
+    return None if name in PERHOUR_NO_KEY else (getattr(args, 'tier', None) or 'unknown')
+
+
+def chain_step_tier(argv):
+    """_chain_step_tier of one command of the per-hour chain, ``argv`` a chain line split or a chain record's argv
+    (everything up to and including 'exopipe.phase3' is dropped), parsed by this code's parser of the step; 'unknown'
+    when it does not parse."""
+    import io
+    argv = [str(a) for a in argv or []]
+    if 'exopipe.phase3' in argv:
+        argv = argv[argv.index('exopipe.phase3') + 1:]
+    if not argv:
+        return 'unknown'
+    if argv[0] in PERHOUR_NO_KEY:
+        return None
+    try:
+        mod = importlib.import_module(f'exopipe.phase3.steps.{argv[0]}')
+        sp = argparse.ArgumentParser(prog=argv[0])
+        mod.add_arguments(sp)
+        _common(sp, mod)
+        with contextlib.redirect_stderr(io.StringIO()):
+            args = sp.parse_args(argv[1:])
+    except (SystemExit, ImportError):
+        return 'unknown'
+    return _chain_step_tier(argv[0], args)
+
+
+def epoch_steps_not_allowed(item):
+    """The writer steps of the per-hour chain (runner.CHAINS[PERHOUR_CHAIN]) for ``item`` that this code does not
+    yet allow to write production, [(label, key, tier)] in chain order (tier: _chain_step_tier; 'unknown' for a
+    command that does not parse): each is refused at the --out guard as the step itself would be (_guard_out
+    with its own key, _perhour_key else _allow_key). Empty once every step's key has entered (or production writes
+    are on). The hour's email waits for the steps of notify.HOLD_TIERS (notify.HOLD_UNTIL_ALL_STEPS_ALLOWED)."""
+    import io
+    import shlex
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import runner
+    held = []
+    for line in CFG.runner.CHAINS[PERHOUR_CHAIN]:
+        argv = runner._subst(shlex.split(line), item)
+        mod = importlib.import_module(f'exopipe.phase3.steps.{argv[0]}')
+        if not getattr(mod, 'WRITES', True):
+            continue
+        sp = argparse.ArgumentParser(prog=argv[0])
+        mod.add_arguments(sp)
+        _common(sp, mod)
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                args = sp.parse_args(argv[1:])
+        except SystemExit:                        # a chain line this code cannot parse is not a step it allows
+            held.append((runner.step_label(argv), 'its command does not parse', 'unknown'))
+            continue
+        key = _perhour_key(argv[0], sp, args) or _allow_key(argv[0], args)
+        if _guard_out(args.out or mod.default_out(args), key, mod) is not None:
+            held.append((runner.step_label(argv), key, _chain_step_tier(argv[0], args)))
+    return held
+
+
 def _backfill_key(name, sp, args):
     """The PERHOUR_BACKFILLS key whose command form this run is, else None."""
     if getattr(args, 'epochs', None) or getattr(args, 'parity', False) or getattr(args, 'injected', False) \
@@ -323,19 +389,39 @@ def _names_a_path(v):
 # `--set search_sublst.ARM=BI` kept the key and re-pointed the backfill into search_BI; PR #260 review: `--set
 # catalog_sublst.ARM=A` kept the rebuild key and re-pointed --out into catalog_10h_A under the opened catalog root). The
 # sub-LST pages: the cumulative run's name (its coalescing slot, Run_SLSTB.versions/.coalesce) and the frozen code tree
-# the pages run (the page run's name, pages.RUN_DIR, is protected). An entry of a dict key ('serve.RUN_NAME[sublst]')
-# counts as its key.
+# the pages run (the page run's name, pages.RUN_DIR, is protected); the pages of a night ('pages:sublst:epoch'): the
+# earlier page runs it carries blocks and leave-one-out Masters from into the placed version (NIGHT_BASE_RUNS, committed
+# '{transients_root}': a value without '/', so _names_a_path misses it), the name of the view's reference-tie table
+# prep copies (NIGHT_TIE) and the root its page runs and staged catalog views are written under (NIGHT_OUT, on the
+# placed runs' file system so carried files are hard links). An entry of a dict key ('serve.RUN_NAME[sublst]') counts as
+# its key.
 KEYED_LOCATION_KEYS = ('search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'search_sublst.RUN_LABEL',
                        'search.RUN_LABEL', 'catalog_sublst.ARM', 'catalog_sublst.SFX_19H_LEGACY',
-                       'catalog_sublst.LABEL', 'serve.RUN_NAME', 'pages_sublst.CODE_TREE')
+                       'catalog_sublst.LABEL', 'serve.RUN_NAME', 'pages_sublst.CODE_TREE',
+                       'pages_sublst.NIGHT_BASE_RUNS', 'pages_sublst.NIGHT_TIE', 'pages_sublst.NIGHT_OUT')
 # Config keys whose override weakens a gate a keyed run was checked under, or narrows what it places, without naming a
 # path: refused under any allowance key (keyed_gate_overrides; PR-3 review). The sub-LST pages: the files whose absence
 # refuses a frozen catalog (P18, NIGHT_ALL_NIGHTS_FILES; REQUIRED_FILES is protected), the frozen-code gate (P16,
 # CODE_PINNED), a crashed page shard refusing the build (SHARD_FAILURE), the fresh run directory and candidates
-# (FRESH_RUN_DIR, WIPE_CANDIDATES: else stale pages would be placed) and the sets a page run builds (pages.PAGE_SETS:
-# the place stage refuses a run of fewer than every set). An entry of a dict key counts as its key.
+# (FRESH_RUN_DIR, WIPE_CANDIDATES: else stale pages would be placed), the sets a page run builds (pages.PAGE_SETS:
+# the place stage refuses a run of fewer than every set), the stages and index sets it runs and the stage-record chain
+# (pages.STAGES, pages.SUBLST_INDEX_ORDER, pages.REQUIRE_STAGE_RECORDS: a version with no pages or no index would be
+# placed; PR #264 review) and the staging and render space gates (pages_sublst.STAGING_MIN_FREE_BYTES,
+# STAGING_EST_BYTES, STAGING_BLOCK_EST_BYTES, STAGING_MASTER_EST_BYTES). The searches: the stages a keyed search runs
+# (search.STAGES, search_sublst.STAGES) and the fit stage's switch (search_fit.ON) - without fit or verify a keyed append or
+# rebase would publish an attempt into the production register with neither its fitted positions nor its content tests
+# (PR #289 review). The 10-minute size rule of each LST (search_sublst.SIZE_RULE_BY_LST, ruled per LST: R-GREGG-20261217-
+# TENMIN-RESEARCH-9-LSTS-UNDER-ENVELOPE-SIZE-RULE, R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED):
+# no per-hour chain line overrides it, and the one-rule gates (the append's epoch.size_rule_of_the_base, the catalog's S-G7,
+# the serve's G12) compare the records on disk with the configured rule only - an override that agrees with the records
+# but not with the ruling (e.g. production at an envelope LST whose units have not been re-searched yet) would pass them and
+# write production rows under a rule Gregg did not set. An entry of a dict key counts as its key.
 KEYED_GATE_KEYS = ('pages_sublst.NIGHT_ALL_NIGHTS_FILES', 'pages_sublst.CODE_PINNED', 'pages_sublst.SHARD_FAILURE',
-                   'pages_sublst.FRESH_RUN_DIR', 'pages_sublst.WIPE_CANDIDATES', 'pages.PAGE_SETS')
+                   'pages_sublst.FRESH_RUN_DIR', 'pages_sublst.WIPE_CANDIDATES', 'pages.PAGE_SETS', 'pages.STAGES',
+                   'pages.SUBLST_INDEX_ORDER', 'pages.REQUIRE_STAGE_RECORDS', 'pages_sublst.STAGING_MIN_FREE_BYTES',
+                   'pages_sublst.STAGING_EST_BYTES', 'pages_sublst.STAGING_BLOCK_EST_BYTES',
+                   'pages_sublst.STAGING_MASTER_EST_BYTES', 'search.STAGES', 'search_sublst.STAGES', 'search_fit.ON',
+                   'search_sublst.SIZE_RULE_BY_LST')
 
 
 def keyed_path_overrides(CFG, sources_from=0):
@@ -482,6 +568,8 @@ _CHILD_KILL_S = 5.0           # s: then SIGKILL, and this long to end, before th
 _CHILD_POLL_S = 0.1           # s: between two looks at them (only the step's descendants are read)
 _PR_SET_CHILD_SUBREAPER = 36  # prctl(2) options (linux/prctl.h)
 _PR_GET_CHILD_SUBREAPER = 37
+_OWN_TREES = {}               # pid -> start time: processes this step forked that end their own descendants on SIGTERM (own_tree:
+#                               lib/search/deep_step's cell workers); _end_descendants leaves each with its whole tree
 
 
 def _block_sigterm_for_fork():
@@ -696,6 +784,25 @@ def _pool_workers():
     return {p.pid for p in list(getattr(proc, '_children', ())) if 'PoolWorker-' in (p.name or '') and p.pid}
 
 
+def own_tree(pid):
+    """Registers ``pid``, a process this step forked that runs under its own _sigterm_interrupts (lib/search/deep_step's
+    cell workers): the step's handler leaves it and its whole tree to that handler (_end_descendants), as it leaves a Pool
+    worker to its pool, and the code that forked it ends it (deep_step.run_cells_parallel). Keyed by its start time: a pid
+    taken again by another process is not covered."""
+    st = _proc_stat(pid)
+    if st is not None:
+        _OWN_TREES[pid] = st[3]
+
+
+def own_tree_end(pid=None):
+    """Drops ``pid`` (own_tree) once it has been joined; None drops every one (a forked worker's first act: its parent's
+    other workers are not its own)."""
+    if pid is None:
+        _OWN_TREES.clear()
+    else:
+        _OWN_TREES.pop(pid, None)
+
+
 def _how_ended(pid):
     """How the step's own child ``pid`` (ended, not yet reaped) ended, read without reaping it (WNOWAIT)."""
     try:
@@ -745,24 +852,33 @@ def _end_descendants(name, when):
     """Ends the descendants of the interrupted step's process (_sigterm_interrupts, "Descendants of an interrupted step"):
     they are found by descent (_descendants; every _CHILD_POLL_S), each gets SIGTERM (again after an exec) for _CHILD_TERM_S,
     then SIGKILL, and has _CHILD_KILL_S more to end; every signal is checked first (_signal_checked). The step's own Pool
-    workers are left to their pool; their descendants are not. The step's own children are not reaped here (how they ended is
-    read with WNOWAIT): their pids cannot be taken by another process before their last signal, and they stay for the code
+    workers are left to their pool; their descendants are not. A process registered with own_tree is left with its whole
+    tree: its own handler ends its descendants and records its unit. The step's own children are not reaped here (how they
+    ended is read with WNOWAIT): their pids cannot be taken by another process before their last signal, and they stay for the code
     that started them (a Popen) to reap. One stderr line names every descendant found alive and how it ended (``when``:
     before or after the rollbacks; one already ended when first found, such as an orphan's zombie the step has not reaped,
     is not named), the pool workers left, and any process still there after SIGKILL. Returns the pids of those."""
     import signal
     import time
     me, sid = os.getpid(), os.getsid(0)
-    seen, how, termed, killed, pool_left, alive = {}, {}, {}, set(), set(), set()
+    seen, how, termed, killed, pool_left, tree_left, alive = {}, {}, {}, set(), set(), set(), set()
     t_kill = time.monotonic() + _CHILD_TERM_S
     t_end = t_kill + _CHILD_KILL_S
     while True:
         pool = _pool_workers()
         cur = _descendants(me, sid)
+        trees = set()
+        for t, t0 in list(_OWN_TREES.items()):
+            if t in cur and cur[t][3] == t0:
+                tree_left.add(t)
+                trees.add(t)
+                trees.update(_descendants(t, sid))
         live = []
         for pid, st in cur.items():
             if pid in pool:
                 pool_left.add(pid)
+                continue
+            if pid in trees:
                 continue
             if pid not in seen or seen[pid][0] != st[3]:        # first found, or its pid now another descendant's
                 seen[pid] = [st[3], st[4], _exe(pid)]
@@ -785,10 +901,12 @@ def _end_descendants(name, when):
         for pid in live:
             _signal_checked(name, pid, signal.SIGTERM if now < t_kill else signal.SIGKILL, seen[pid], sid, termed, killed)
         time.sleep(_CHILD_POLL_S)
-    if alive or pool_left:
+    if alive or pool_left or tree_left:
         print(f"SIGTERM: exopipe3 {name}: the step's descendants, {when}: "
               + (', '.join(f'{pid} ({seen[pid][1]}: {how.get(pid, "still there")})' for pid in sorted(alive)) or 'none')
               + (f'; Pool workers left to their pool: {", ".join(map(str, sorted(pool_left)))}' if pool_left else '')
+              + (f'; workers left with their trees to their own handlers: {", ".join(map(str, sorted(tree_left)))}'
+                 if tree_left else '')
               + (f'; still there {_CHILD_KILL_S:g} s after SIGKILL: {", ".join(map(str, sorted(live)))}' if live else ''),
               file=sys.stderr, flush=True)
     return live
@@ -942,10 +1060,23 @@ def space_gate_of(mod, args, out):
     return [out] + work, 'space'
 
 
+def _sealed_out(mod, name, out):
+    """versions.sealed_out(out) for a writer step (its run writes records under --out), else None."""
+    if not getattr(mod, 'WRITES', True) or name == 'run':
+        return None
+    from exopipe.phase3.lib.serve import versions
+    return versions.sealed_out(out)
+
+
 def main(argv=None):
     # a chain step of `exopipe3 run` hands its outcome back on this descriptor (core/runner.py step_outcome); taken out of
     # the environment first, so no process this step starts inherits it
     outcome_fd = os.environ.pop('EXOPIPE3_STEP_OUTCOME_FD', None)
+    # B-30: the code tags a parent step exported (core/record.GITTAG_TREES_ENV) are not this step's: its descendants see
+    # only the tags its own check_code_identity resolves below; a step that skips the check (WRITES or PRODUCTS False)
+    # passes none
+    from exopipe.phase3.core.record import GITTAG_TREES_ENV
+    os.environ.pop(GITTAG_TREES_ENV, None)
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ('-h', '--help'):
         build_parser().print_help()
@@ -1103,6 +1234,13 @@ def main(argv=None):
             print('REFUSED: --parity needs --out (the parity root)', file=sys.stderr)
             return record.EXIT_REFUSED
         _parity(args, out)
+    # a writer step never writes into a VERSION (sealed, or being built) nor among a versions root's own files: an --out
+    # whose real path lies inside a versions root but outside its work directory refuses here, before the run is made
+    # (its summary would land in the version: review of #275, M1); checked again before the summary is written (below)
+    why = _sealed_out(mod, name, out)
+    if why:
+        print(f'REFUSED: --out {out}: {why} - nothing written', file=sys.stderr)
+        return record.EXIT_REFUSED
     from exopipe.phase3.core import fallback, wrap
     fallback.export_env()                      # B-30: descendants use this step's policies; non-legacy ones spool here
     wrap.export_env()                          # B-32: descendants wrap the same in-place modules (core/wrap.py)
@@ -1136,9 +1274,16 @@ def main(argv=None):
             run.run_reason = f'interrupted: {type(e).__name__} {e}'.strip()
             raise
         finally:
-            summ = run.write_summary()
+            # a conversion that landed after the check above, before the step's own writer lock (the per-hour deep
+            # item's night directory, reached through the run's pointer): no run summary written into the version
+            late = _sealed_out(mod, name, out)
+            if late:
+                print(f'REFUSED: --out {out}: {late} - its run summary is not written', file=sys.stderr)
+            summ = None if late else run.write_summary()
     if rc is None:
         rc = run.exit_code()
+    if late and rc == record.EXIT_DONE:
+        rc = record.EXIT_REFUSED
     by = run.summary()
     for u in run.units:                  # why: one line per unit that did not end done (the record holds the rest)
         if u.status in ('refused', 'error') and u.reason:

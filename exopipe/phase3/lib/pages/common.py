@@ -125,14 +125,19 @@ def scrubbed_environ():
 
 
 def lrun(u, script, args, python='default', env=None, cwd=None, log=None, timeout=None, refusal_codes=(2,),
-         refusal_text=('REFUSED', 'REFUSING', 'REFUSE:')):
-    """core.legacy.run with the unit; the variables the step passed and the cwd are recorded beside core's call entry."""
+         refusal_text=('REFUSED', 'REFUSING', 'REFUSE:'), record_as=None):
+    """core.legacy.run with the unit; the variables the step passed and the cwd are recorded beside core's call entry.
+    ``record_as``: ``script`` is a byte-identical temporary copy of that file (core.legacy.run's record_as: refused
+    unless identical; the records name ``record_as``). A child started here must not start a daemon (a process that
+    outlives it): it inherits a night's lease (LEASE_FDS, Lease children=True) and would hold it."""
     from exopipe.phase3.core import legacy
     res = legacy.run(script, args, python=python, env=env or {}, cwd=cwd, log=log, timeout=timeout,
-                     refusal_codes=refusal_codes, refusal_text=refusal_text, unit=u)
+                     refusal_codes=refusal_codes, refusal_text=refusal_text, unit=u, record_as=record_as,
+                     pass_fds=tuple(LEASE_FDS))        # the leases held with children=True outlive the child (Lease)
     # the script itself: core's child fingerprint misses it (in the child, __main__.__file__ is None at exit under
     # Python 3.8 - reported to the refactor chat) and covers only modules under the SITE roots (not a --legacy-root override)
-    u.meta.setdefault('legacy_code', {})[os.path.abspath(script)] = sha1_file(script)
+    named = record_as or script
+    u.meta.setdefault('legacy_code', {})[os.path.abspath(named)] = sha1_file(named)
     for c in reversed(u.meta.get('legacy_calls') or []):
         if c.get('argv') == res.argv and 'env_passed' not in c:
             c['env_passed'] = dict(env or {})
@@ -261,13 +266,22 @@ def digest_without(path, column):
 # lease (gate P9): one exopipe3 pages writer per run directory
 # ---------------------------------------------------------------------------------------------------------------------
 
+LEASE_FDS = []          # the descriptors of the leases held with children=True: every child lrun starts inherits them
+
+
 class Lease:
     """flock on <out>/_records/pages/<run>.lease for the whole invocation; a second `exopipe3 pages` on the same run
-    directory waits pages.LEASE_WAIT_S and then refuses (P9; ledger 1457). The production launchers do not take it."""
+    directory waits pages.LEASE_WAIT_S and then refuses (P9; ledger 1457). The production launchers do not take it.
+    ``children`` (N5 of the #284 delta review; the pages of a night): the lease outlives every child the holder starts
+    through lrun - each inherits the lease's descriptor (core.legacy.run pass_fds), and an flock belongs to the open
+    file description, so the lock is held until the holder AND its last child have closed it. A holder killed alone
+    (one pid, or the OOM killer) leaves its render shards running: they keep the lease, and the next holder waits
+    instead of hard-linking names a shard may still write. On exit the holder closes its descriptor without unlocking
+    (an unlock through any descriptor would release the children's lock too)."""
 
-    def __init__(self, out_root, run_dir, wait_s=0):
+    def __init__(self, out_root, run_dir, wait_s=0, children=False):
         self.path = os.path.join(out_root, '_records', 'pages', os.path.basename(run_dir.rstrip('/')) + '.lease')
-        self.run_dir, self.wait_s, self.fh = run_dir, wait_s, None
+        self.run_dir, self.wait_s, self.fh, self.children = run_dir, wait_s, None, children
 
     def __enter__(self):
         import fcntl
@@ -286,17 +300,24 @@ class Lease:
                     self.fh.seek(0)
                     holder = self.fh.read().strip()
                     self.fh.close()
-                    raise Refusal(f'P9: another exopipe3 pages job holds the lease of {self.run_dir} ({self.path}: '
+                    raise Refusal(f'P9: another exopipe3 pages job, or a child it started (fuser {self.path}), holds '
+                                  f'the lease of {self.run_dir} ({self.path}: '
                                   f'{holder or "holder unknown"}) - one writer per run directory (ledger 1457)')
                 time.sleep(2)
         self.fh.seek(0)
         self.fh.truncate()
         self.fh.write(f'{os.uname().nodename} pid {os.getpid()} since {time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}\n')
         self.fh.flush()
+        if self.children:
+            LEASE_FDS.append(self.fh.fileno())
         return self
 
     def __exit__(self, *exc):
         import fcntl
+        if self.children:
+            LEASE_FDS.remove(self.fh.fileno())
+            self.fh.close()               # released when the last child holding the description has exited too
+            return False
         try:
             fcntl.flock(self.fh, fcntl.LOCK_UN)
         finally:

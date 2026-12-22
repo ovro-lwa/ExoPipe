@@ -12,6 +12,7 @@ prep runner's pins, patch and refusals, and production's script against the conf
 
 Scratch: /tmp/exopipe3_tests_pages_night (removed at the end unless EXOPIPE3_TEST_KEEP is set).
 """
+import collections
 import csv
 import errno
 import glob
@@ -22,6 +23,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
@@ -111,6 +113,9 @@ def mk_run(P, lines, frozen, pertie, tie=None, view_of=None, base=None, ident=No
     os.makedirs(f'{P}/v110_products')
     os.symlink(f'{SR}/17h_41MHz_V/v110_out', f'{P}/v110_products/17h_41MHz')
     lm = NV.link_masters(base, P, ident, SUB) if base else None
+    if lm is not None:                  # the pairs carried (earlier run's file, this run's): their content test
+        pairs = lm.pop('pairs')
+        lm['test'] = NV.carried_test(pairs, 'link')[0] and len(pairs) == lm['carried']
     return lm, stub_prep(P, lines)
 
 
@@ -157,7 +162,8 @@ def build(P, base, ident):
     sel, moves = NV.reduced(pl, P)
     rendered = stub_render(sel, P) if sel else 0
     moved, none = NV.rename(P, moves)
-    got = NV.link_blocks(base, P, pl) if pl['link'] else dict(linked=0, copied=0)
+    got = NV.link_blocks(base, P, pl) if pl['link'] else dict(linked=0, copied=0, pairs=[])
+    got['test'] = NV.carried_test(got.pop('pairs'), 'link')[0]
     ok, detail, counts = NV.test(P, [K], frames)
     NV.write_record(P, dict(version=NV.VERSION, complete=bool(ok), frames=frames, **ident))
     return dict(pl=pl, sel=sel, moves=moves, rendered=rendered, moved=moved, none=none, got=got, ok=ok, detail=detail,
@@ -211,7 +217,22 @@ def test_mirror():
     src = open(f'{OPS}/sublst_pages_prep.py').read()
     for what, text in (('window stack', "a = f'{SL}/{LST}/{LST}_{night}/{band}/{S}/sublst_{LST}_{night}_{band}_{S}_w{k}.fits'"),
                        ('leave-one-out residual', "r = a[:-5] + '_resid_loo.fits'"),
-                       ('written only when absent', 'if os.path.exists(o) or not (os.path.exists(a) and os.path.exists(r)):')):
+                       ('written only when absent',
+                        'if os.path.exists(o) or not (os.path.exists(a) and os.path.exists(r)):'),
+                       # the Masters it makes (tier_sublst.masters_prep_makes, the staging space gate)
+                       ('the sets', "for S, T in (('V', 'sb'), ('I', 'sb'), ('V', 'wb'), ('I', 'wb')):"),
+                       ('the sets\' catalogs', "src, dst = f'{CAT}/source_catalogs_noveto_{S}_{T}'"),
+                       ('member tables', "for mf in glob.glob(f'{d}/*_source_members.csv'):"),
+                       ('survivor tables', "sf = mf.replace('_source_members', '_sources_survivors')"),
+                       ('surviving members of the hour',
+                        "out += [r for r in csv.DictReader(open(mf)) if r['source_id'] in surv "
+                        "and f'_{LST}_' in r['cand_id']]"),
+                       ('the members of the copy', 'new = members(dst)'),
+                       ('band and detection', "band, key = m['band'], m['det_date']"),
+                       ('night and window', "night, k = key.split('T'); need.add((night, int(k), band))"),
+                       ('both Stokes', "for S in ('I', 'V'):"),
+                       ('the Master written',
+                        "o = f'{OUT}/loo_masters/{LST}_{night}/{band}/{S}/loo_master_w{k}.fits'")):
         check(f'production sublst_pages_prep.py still holds the mirrored line: {what}', src.count(text) == 1, text)
 
 
@@ -227,7 +248,7 @@ def test_flow():
           b['detail'])
     lm, wrote = mk_run(P, NEW_LINES, None, PERTIE_NEW, view_of=B, base=B, ident=ident)
     check('night run: the earlier run\'s window Masters are carried, the new night\'s are written',
-          lm == dict(carried=5, not_carried=0, why='') and wrote == 2, f'{lm} {wrote}')
+          lm == dict(carried=5, linked=5, copied=0, not_carried=0, why='', test=True) and wrote == 2, f'{lm} {wrote}')
     n = build(P, B, ident)
     pl = n['pl']
     mids = lambda poss: sorted(pl['rows'][pl['blocks'][p][1]]['member_cand_id'] for p in poss)    # noqa: E731
@@ -241,7 +262,8 @@ def test_flow():
           os.path.basename(n['sel']) == f'tenmin_selection_{K}.csv' and n['sel'] != pl['selection']
           and red[0] == HEAD and [x.split(',')[1] for x in red[1:-1]] == ['D1', 'E1', 'F1', 'H1', 'A3'], str(red))
     check('night run: 4 images rendered and renamed to the full ranks, 1 row without image; 3 hard links',
-          n['rendered'] == 4 and n['moved'] == 4 and len(n['none']) == 1 and n['got'] == dict(linked=3, copied=0), str(n))
+          n['rendered'] == 4 and n['moved'] == 4 and len(n['none']) == 1
+          and n['got'] == dict(linked=3, copied=0, test=True), str(n))
     check('night run: content test passes (7 images of 8 rows)',
           n['ok'] and n['counts'][K] == dict(rows=8, images=7, without_image=1, same_frame_duplicates_dropped=0),
           n['detail'])
@@ -387,7 +409,9 @@ def test_reasons(ident, B, P):
     os.utime(stack(N1, 3), ns=(st.st_atime_ns, st.st_mtime_ns + 1000))
     V = f'{T}/v_masters'
     lm = NV.link_masters(P, V, ident, SUB)
-    check('window Masters: the Master of a changed window stack is not carried', lm == dict(carried=6, not_carried=1, why=''), str(lm))
+    check('window Masters: the Master of a changed window stack is not carried',
+          {k: lm[k] for k in ('carried', 'not_carried', 'why')} == dict(carried=6, not_carried=1, why='')
+          and lm['linked'] == 6, str(lm))
     check('window Masters: not carried from a run that cannot vouch',
           NV.link_masters(P, f'{T}/v_masters2', dict(ident, code='c2'), SUB)['why'] != '' and not os.path.exists(f'{T}/v_masters2'))
     os.utime(stack(N1, 3), ns=(st.st_atime_ns, st.st_mtime_ns))
@@ -431,7 +455,9 @@ def test_files(ident, B, P):
         got = NV.link_blocks(P, V, pl)
     finally:
         os.link = real
-    check('link_blocks: another file system - copies with the file\'s times', got == dict(linked=0, copied=len(pl['link']))
+    check('link_blocks: another file system - copies with the file\'s times',
+          {k: got[k] for k in ('linked', 'copied')} == dict(linked=0, copied=len(pl['link']))
+          and NV.carried_test(got['pairs'])[0] and not NV.carried_test(got['pairs'], 'link')[0]
           and all(os.stat(os.path.join(V, pl['blocks'][p][2])).st_mtime_ns == os.stat(os.path.join(P, b)).st_mtime_ns for p, b in pl['link']))
     from exopipe.phase3.core import placement
     LA = f'{T}/link_attrs'
@@ -486,6 +512,295 @@ def test_files(ident, B, P):
     d1, d2, d3 = (NV.code_digest(f'{T}/trees/{t}') for t in ('t1', 't2', 't3'))
     check('code_digest: two frozen trees of one code agree (their own root normalized; the tree\'s bookkeeping left out)', d1 and d1 == d2)
     check('code_digest: another code differs; no tree gives \'\'', d3 and d3 != d1 and NV.code_digest(None) == '')
+
+
+# ---- the stat pool (pages_sublst.FRAME_STAT_THREADS): frame_ids and link_masters as before it, stat by stat ----
+REF_SEEN = []
+
+
+def ref_stat(path, name=None):
+    REF_SEEN.append(path)
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return [name or path, st.st_size, st.st_mtime_ns]
+
+
+def ref_masters_in(sub_root, lst, night, k, band):
+    st = []
+    for S in ('I', 'V'):
+        a = os.path.join(sub_root, lst, f'{lst}_{night}', band, S, f'sublst_{lst}_{night}_{band}_{S}_w{int(k)}.fits')
+        st += [ref_stat(a), ref_stat(a[:-5] + '_resid_loo.fits')]
+    return NV._digest(st)
+
+
+def ref_masters_made_from(run, sub_root, lst, night, k, band):
+    for S in ('I', 'V'):
+        m = ref_stat(os.path.join(run, 'loo_masters', f'{lst}_{night}', band, S, f'loo_master_w{int(k)}.fits'))
+        if m is None:
+            continue
+        a = os.path.join(sub_root, lst, f'{lst}_{night}', band, S, f'sublst_{lst}_{night}_{band}_{S}_w{int(k)}.fits')
+        if any(x is not None and x[2] > m[2] for x in (ref_stat(a), ref_stat(a[:-5] + '_resid_loo.fits'))):
+            return None
+    return ref_masters_in(sub_root, lst, night, k, band)
+
+
+def ref_frame_ids(run, search_root, sub_root, keys):
+    """night.frame_ids of v2 611fa7ba, before the stat pool (verbatim but for the stat function)"""
+    rdirs, preds, parents, out = {}, {}, {}, {}
+    for lst, night, k, band in sorted(keys):
+        dk = f'{night}T{int(k):02d}'
+        st, n = [], 0
+        for S in ('I', 'V'):
+            c = (lst, band, S)
+            if c not in rdirs:
+                rdirs[c] = sorted(glob.glob(os.path.join(search_root, f'{lst}_{band}_{S}', 'Run_*',
+                                                         'iresid' if S == 'I' else 'vresid', f'{lst}_{band}')))
+            for d in rdirs[c]:
+                for pb in ('', 'pbcorr_'):
+                    x = ref_stat(os.path.join(d, f'{dk}_{S}_redo_resid_{pb}{band}.fits'))
+                    if x:
+                        st.append(x)
+                        n += 1
+        c = (lst, band)
+        if c not in preds:
+            preds[c] = {}
+            d = os.path.realpath(os.path.join(run, 'v110_products', f'{lst}_{band}'))
+            try:
+                ents = list(os.scandir(d))
+            except OSError:
+                ents = []
+            for e in ents:
+                m = NV.PRED_NAME.search(e.name) if e.name.endswith('_predicted_cutout.fits') else None
+                if m and (m.group(1), m.group(2)) == c:
+                    x = ref_stat(os.path.join(d, e.name))
+                    if x:
+                        preds[c].setdefault(m.group(3), []).append(x)
+            parents[c] = ref_stat(os.path.realpath(os.path.join(run, 'parent_catalogs',
+                                                                f'master_R075_{lst}_{band}.gaul.csv')))
+        st += preds[c].get(dk, [])
+        st.append(parents[c])
+        rels = [os.path.join('loo_masters', f'{lst}_{night}', band, S, f'loo_master_w{int(k)}.fits')
+                for S in ('I', 'V')]
+        out[NV.frame_key(lst, night, k, band)] = dict(
+            searched=NV._digest(st), n_searched=n, masters_in=ref_masters_made_from(run, sub_root, lst, night, k, band),
+            masters=NV._digest([ref_stat(os.path.join(run, rel), rel) for rel in rels]))
+    return out
+
+
+def ref_link_masters(base, run, ident, sub_root, carry='any'):
+    """night.link_masters of v2 611fa7ba, before the stat pool (verbatim but for masters_in)"""
+    out = dict(carried=0, linked=0, copied=0, not_carried=0, why=NV.run_vouches(base, ident), pairs=[])
+    if out['why']:
+        return out
+    bframes = (NV.read_record(base) or {}).get('frames') or {}
+    same = {}
+    for d, _dirs, files in os.walk(os.path.join(base, 'loo_masters')):
+        for f in sorted(files):
+            a = os.path.join(d, f)
+            rel = os.path.relpath(a, base)
+            m = NV.MASTER_REL.match(rel.replace(os.sep, '/'))
+            if not m:
+                out['not_carried'] += 1
+                continue
+            lst, night, band, _S, k = m.groups()
+            fk = NV.frame_key(lst, night, k, band)
+            if fk not in same:
+                bm = bframes[fk].get('masters_in') if fk in bframes else None
+                same[fk] = bm is not None and bm == ref_masters_in(sub_root, lst, night, k, band)
+            b = os.path.join(run, rel)
+            if not same[fk] or os.path.lexists(b):
+                out['not_carried'] += 1
+                continue
+            NV.placement.make_dirs(os.path.dirname(b))
+            out[NV._link(a, b, carry)] += 1
+            out['carried'] += 1
+            out['pairs'].append((a, b))
+    return out
+
+
+class _Seen(list):
+    """The paths stat'd; .outside: those stat'd outside night.stat_all (not by the pool)."""
+
+
+def counting_stats():
+    """night._size_time and night.stat_all wrapped: (the list of paths stat'd, with .outside, the restore function)"""
+    seen, real, real_all, inside = _Seen(), NV._size_time, NV.stat_all, [0]
+    seen.outside = []
+
+    def counted(p):
+        seen.append(p)
+        if not inside[0]:
+            seen.outside.append(p)
+        return real(p)
+
+    def stat_all(paths, threads=1):
+        inside[0] += 1
+        try:
+            return real_all(paths, threads)
+        finally:
+            inside[0] -= 1
+    NV._size_time, NV.stat_all = counted, stat_all
+
+    def restore():
+        NV._size_time, NV.stat_all = real, real_all
+    return seen, restore
+
+
+def test_stat_pool(ident, B, P):
+    """stat_all, and frame_ids and link_masters under any pool size, against their code before the pool (ref_*): the
+    same output; every distinct file stat'd once; the same files stat'd"""
+    a, b, gone = f'{T}/sp/a', f'{T}/sp/b', f'{T}/sp/none'
+    put(a, 'aa')
+    put(b, 'bbb')
+    bad = []
+    for n in (0, 9, -1, True, 2.0, '8', None):
+        try:
+            NV.stat_all([a], n)
+            bad.append(n)
+        except ValueError:
+            pass
+    check('stat_all: threads other than an integer from 1 to STAT_THREADS_MAX (8) raise ValueError', not bad
+          and NV.STAT_THREADS_MAX == 8, bad)
+    seen, restore = counting_stats()
+    try:
+        r1, r8 = NV.stat_all([a, b, a, gone, b], 1), NV.stat_all([a, b, a, gone, b], 8)
+    finally:
+        restore()
+    sa = os.stat(a)
+    check('stat_all: each distinct path once, in order; (size, modification time in ns), None without a file; the '
+          'same under 1 and 8 threads', r1 == r8 and list(r8) == [a, b, gone] and r8[a] == (sa.st_size, sa.st_mtime_ns)
+          and r8[gone] is None and sorted(seen) == sorted([a, b, gone] * 2), (r8, seen))
+    # only a missing file (OSError) is None: another exception of a stat propagates, under 1 and 8 threads - one a
+    # stat raises in a pool thread (RuntimeError) and a path with a NUL byte (os.stat's own ValueError) - and no pool
+    # thread outlives the call (returned or raised)
+    many = [f'{T}/sp/m{i}' for i in range(12)]
+    for x in many:
+        put(x, x)
+    real_st = NV._size_time
+
+    def pool_threads():
+        return {t for t in threading.enumerate() if t.name.startswith('ThreadPoolExecutor')}
+
+    def boom(path):
+        if path == many[5]:
+            raise RuntimeError('boom')
+        return real_st(path)
+    before, got = pool_threads(), {}
+    for n in (1, 8):
+        NV._size_time = boom
+        try:
+            NV.stat_all(many, n)
+            got[n, 'RuntimeError'] = 'returned'
+        except RuntimeError as e:
+            got[n, 'RuntimeError'] = f'raised {e}'
+        finally:
+            NV._size_time = real_st
+        got[n, 'RuntimeError', 'threads'] = len(pool_threads() - before)
+        try:
+            NV.stat_all(many + [f'{T}/sp/a\0b'], n)
+            got[n, 'NUL'] = 'returned'
+        except ValueError as e:
+            got[n, 'NUL'] = f'raised {"null" in str(e)}'
+        got[n, 'NUL', 'threads'] = len(pool_threads() - before)
+        NV.stat_all(many, n)
+        got[n, 'returned', 'threads'] = len(pool_threads() - before)
+    check('stat_all: a RuntimeError of a stat and the ValueError of a path with a NUL byte propagate, under 1 and 8 '
+          'threads; no pool thread is left after a call that returned or raised', all(
+              got[n, 'RuntimeError'] == 'raised boom' and got[n, 'NUL'] == 'raised True'
+              and got[n, 'RuntimeError', 'threads'] == got[n, 'NUL', 'threads'] == got[n, 'returned', 'threads'] == 0
+              for n in (1, 8)), got)
+    # a variant of the night run with a window stack newer than its Master (masters_made_from None), restored after
+    V = variant('sp', P)
+    st0 = stack(N1, 0)
+    m0 = os.stat(st0)
+    om = os.stat(f'{V}/loo_masters/17h_{N1}/41MHz/V/loo_master_w0.fits').st_mtime_ns
+    os.utime(st0, ns=(m0.st_atime_ns, om + 10 ** 9))
+    try:
+        for run in (B, P, V):
+            keys = set()
+            keys |= NV.frames_of(NV.read_selection(os.path.join(run, NV.SELECTION.format(K=K)))[2])
+            keys.add(('17h', N3, 3, '41MHz'))                             # a frame no file names
+            del REF_SEEN[:]
+            ref = ref_frame_ids(run, SR, SUB, keys)
+            ref_seen = set(REF_SEEN)
+            # the inputs a frame whose masters_in is None (an input newer than a Master) may add: the code before the
+            # pool returned at that Master without the other Stokes' inputs; the pool stats every input first
+            spare = {p for fk, v in ref.items() if v['masters_in'] is None for S in ('I', 'V')
+                     for p in NV.master_inputs(SUB, *fk.split('|')[:3], fk.split('|')[3], S)}
+            outs, once = {}, {}
+            for n in (1, 2, 8):
+                seen, restore = counting_stats()
+                try:
+                    outs[n] = NV.frame_ids(run, SR, SUB, keys, n)
+                finally:
+                    restore()
+                once[n] = (max(collections.Counter(seen).values()) == 1,
+                           set(seen) >= ref_seen and set(seen) - ref_seen <= spare, not seen.outside,
+                           sorted(set(seen) ^ ref_seen)[:3], seen.outside[:3])
+            name = os.path.basename(run)
+            check(f'frame_ids ({name}): byte-identical (json, sort_keys) to the code before the pool under 1, 2 and 8 '
+                  f'threads',
+                  all(json.dumps(o, sort_keys=True) == json.dumps(ref, sort_keys=True) for o in outs.values())
+                  and len(ref) == len(keys), {n: o == ref for n, o in outs.items()})
+            check(f'frame_ids ({name}): every file stat\'d once, all by the pool (stat_all): the files the code before '
+                  f'the pool stat\'d, and the other Stokes\' inputs of a frame whose masters_in is None',
+                  all(x[:3] == (True, True, True) for x in once.values()), once)
+            if run == V:
+                fk = NV.frame_key('17h', N1, 0, '41MHz')
+                check('frame_ids: a window stack newer than the run\'s Master gives masters_in None (as before)',
+                      outs[8][fk]['masters_in'] is None and ref[fk]['masters_in'] is None, outs[8][fk])
+            del REF_SEEN[:]
+    finally:
+        os.utime(st0, ns=(m0.st_atime_ns, m0.st_mtime_ns))
+    # link_masters: the earlier run B into fresh runs, before the pool and under 1 and 8 threads
+    res = {}
+    for n in ('ref', 1, 8):
+        R = f'{T}/sp/lm_{n}'
+        os.makedirs(R)
+        seen, restore = counting_stats()
+        try:
+            got = (ref_link_masters(B, R, ident, SUB, 'link') if n == 'ref' else
+                   NV.link_masters(B, R, ident, SUB, 'link', n))
+        finally:
+            restore()
+        got['pairs'] = [(x, os.path.relpath(y, R)) for x, y in got['pairs']]
+        res[n] = (got, sorted(os.path.relpath(x, R) for x in glob.glob(f'{R}/loo_masters/*/*/*/*')),
+                  max(collections.Counter(seen).values(), default=1), seen.outside[:3])
+    check('link_masters: the same carry (counts, pairs, files linked) as the code before the pool under 1 and 8 '
+          'threads; each input stat\'d once, by the pool',
+          res['ref'][:2] == res[1][:2] == res[8][:2] and res['ref'][0]['carried'] > 0
+          and res[1][2:] == res[8][2:] == (1, []), res)
+    # the pool the callers ask for is the one used: run_frames (the build) and link_masters (prep) pass their threads
+    pools, real_tpe = [], NV.ThreadPoolExecutor
+
+    class Recorded(real_tpe):
+        def __init__(self, max_workers=None, *a, **k):
+            pools.append(max_workers)
+            super().__init__(max_workers, *a, **k)
+    NV.ThreadPoolExecutor = Recorded
+    try:
+        got = {}
+        for n in (8, 1):
+            del pools[:]
+            NV.run_frames(B, [K], SR, SUB, n)
+            got[('run_frames', n)] = list(pools)
+            del pools[:]
+            os.makedirs(f'{T}/sp/lm_pool{n}')
+            NV.link_masters(B, f'{T}/sp/lm_pool{n}', ident, SUB, 'link', n)
+            got[('link_masters', n)] = list(pools)
+    finally:
+        NV.ThreadPoolExecutor = real_tpe
+    check('run_frames and link_masters: 8 threads stat by one pool of 8 each, 1 thread by none',
+          got == {('run_frames', 8): [8], ('link_masters', 8): [8], ('run_frames', 1): [], ('link_masters', 1): []},
+          got)
+    try:
+        NV.link_masters(B, f'{T}/sp/lm_bad', ident, SUB, 'link', 9)
+        ok = False
+    except ValueError:
+        ok = not os.path.exists(f'{T}/sp/lm_bad')
+    check('link_masters: 9 threads raise ValueError before anything is linked', ok)
 
 
 def test_stage_catalog():
@@ -718,10 +1033,10 @@ def test_review50():
     pu.meta, pu.notes, pu.outputs = {}, [], []
     pu.note = pu.notes.append
     pu.add_output = lambda path, cls, **kw: pu.outputs.append((path, cls))
-    real_check, err = TS.page_run_check, ''
+    real_check, err, sw = TS.page_run_check, '', None
     TS.page_run_check = lambda r, cat_dir: (True, f'stand-in page-run test on {r}')
     try:
-        TS.place_version(pu, PP, UU, 'test_pages_night: the place stage', f'{T}/r50/place/catalog')
+        sw = TS.place_version(pu, PP, UU, 'test_pages_night: the place stage', f'{T}/r50/place/catalog')
     except Exception as e:                       # noqa: BLE001 - the check below reports it
         err = f'{type(e).__name__}: {e}'
     finally:
@@ -732,6 +1047,155 @@ def test_review50():
           and open(f'{UU}/candidates/V/x.txt').read() == 'the page run' and not os.path.exists(f'{UU}/{NV.REDUCED_DIR}')
           and os.path.isfile(f'{PP}/{NV.REDUCED_DIR}/sel.csv') and [c for _p, c in pu.outputs] == ['run_version'],
           err or (pu.meta.get('rsync'), pu.outputs))
+    test_remove_staging(TS, PP, UU, sw)
+
+
+def test_remove_staging(TS, PP, UU, sw):
+    """_remove_staging with pages_sublst.NIGHT_OUT (Fix A: the stage root of the pages of a night) set to each test
+    context's out root for its call, restored after"""
+    S = TS.common.CFG().pages_sublst
+    saved = S.NIGHT_OUT
+
+    def staged(fn):
+        def call(c, *a, **k):
+            S.NIGHT_OUT = c.out
+            return fn(c, *a, **k)
+        return call
+    try:
+        _remove_staging(TS, PP, UU, sw, staged(TS.guard_staging), staged(TS.remove_staging))
+    finally:
+        S.NIGHT_OUT = saved
+
+
+def _remove_staging(TS, PP, UU, sw, guard_staging, remove_staging):
+    """the staging of a night's hour after its place (tier_sublst.remove_staging, PR-5): kept outside the pages of a
+    night and after a place that did not pass (a failed or absent seal check, a record not sealed for the version, a
+    pointer naming another version, a failed content test of the unit); a path that is not that directory directly under
+    the out root (another root, a link, a link on the way) is REFUSED before the place by guard_staging and KEPT by
+    remove_staging, nothing removed either way (PR #264 review: no refusal after the switch); a removal that fails
+    (OSError) keeps what is left, with its reason and what was removed, never raising; after a place that passed, the
+    page run and the staged catalog view are removed, their files and bytes in the unit's meta, the placed version and
+    the files the staged links name untouched"""
+    from types import SimpleNamespace as NS
+    from exopipe.phase3.core.record import Refusal
+    OUT, src = os.path.dirname(PP), f'{T}/r50/place/catalog_src.csv'
+    ST = f'{OUT}/_night/17h/catalog'
+    put(src, 'the all-nights table')
+    os.makedirs(ST)
+    os.symlink(src, f'{ST}/master_catalog.csv')                    # night.stage_catalog stages links
+    fails = []
+    pu = NS(meta={}, notes=[], failed_tests=lambda: fails)
+    pu.note = pu.notes.append
+    night, other = NS(night_dir=f'{T}/r50', out=OUT), NS(night_dir=None, out=OUT)
+    rec = sw['record'] if sw else {}
+    there = lambda: os.path.isdir(PP) and os.path.isdir(ST)       # noqa: E731
+    kept = []
+    for why, c, sw_, bad in (
+            ('not the pages of a night', other, sw, []),
+            ('a failed seal check', night, dict(sw or {}, record=dict(rec, checks=[dict(name='equals_page_run',
+                                                                                       passed=False)])), []),
+            ('no seal check', night, dict(sw or {}, record=dict(rec, checks=[])), []),
+            ('not sealed', night, dict(sw or {}, record=dict(rec, state='adopted')), []),
+            ('a pointer naming another version', night,
+             dict(sw or {}, current=NS(vid=sw['current'].vid if sw else '', run=f'{T}/r50/place/elsewhere')), []),
+            ('a failed content test of the unit', night, sw, [dict(name='sublst_page_run.x', passed=False)])):
+        fails[:] = bad
+        pu.meta.clear()
+        try:
+            r = remove_staging(c, pu, '17h', PP, UU, sw_)
+        except Exception as e:                                     # noqa: BLE001 - the check below reports it
+            r = e
+        st = pu.meta.get('staging') or {}
+        kept.append((why, r is None and there() and st.get('kept') == PP, st))
+    fails[:] = []
+    check('remove_staging: kept outside the pages of a night and after a place that did not pass (failed / absent seal '
+          'check, not sealed, pointer elsewhere, a failed test of the unit); the reason in the unit\'s meta',
+          sw is not None and all(ok for _w, ok, _m in kept), [(w, m) for w, ok, m in kept if not ok] or 'no sw')
+    # REFUSED before the place (guard_staging), KEPT after it (remove_staging): another root, a link, a link on the way
+    O2, O3, E3 = f'{T}/r50/place/out2', f'{T}/r50/place/out3', f'{T}/r50/place/elsewhere3'
+    os.makedirs(O2)
+    os.symlink(PP, f'{O2}/Run_SLST17B')
+    put(f'{O3}/Run_SLST17B/x.txt', 'a page run')
+    put(f'{E3}/17h/catalog/y.txt', 'a staged view elsewhere')
+    os.symlink(E3, f'{O3}/_night')
+    refused = []
+    for why, c, P in (('another root', NS(night_dir=f'{T}/r50', out=f'{T}/r50/place/other'), PP),
+                      ('the page run a link', NS(night_dir=f'{T}/r50', out=O2), f'{O2}/Run_SLST17B'),
+                      ('a link on the way to the staged view', NS(night_dir=f'{T}/r50', out=O3), f'{O3}/Run_SLST17B')):
+        try:
+            guard_staging(c, '17h', P)
+            refused.append((why, False, 'no refusal before the place'))
+        except Refusal as e:
+            ok = str(e).startswith('P17 place, 17h: the staging this place removes once it passed is not the hour\'s '
+                                   'own:') and 'nothing placed' in str(e)
+            refused.append((why, ok, str(e)[:200]))
+        except Exception as e:                                     # noqa: BLE001
+            refused.append((why, False, repr(e)))
+        pu.meta.clear()
+        try:
+            r = remove_staging(c, pu, '17h', P, UU, sw)
+            st = pu.meta.get('staging') or {}
+            refused.append((why + ' (after the place)', r is None and st.get('kept') == P
+                            and 'directly under the stage root' in st.get('why', ''), st))
+        except Exception as e:                                     # noqa: BLE001
+            refused.append((why + ' (after the place)', False, repr(e)))
+    guard_staging(NS(night_dir=None, out=O2), '17h', f'{O2}/Run_SLST17B')     # outside a night: nothing checked
+    guard_staging(night, '17h', PP)                                           # the hour's own: passes
+    check('guard_staging REFUSES before the place, remove_staging KEEPS after it, a path not directly under the stage '
+          'root (another root, a link, a link on the way), nothing removed',
+          all(ok for _w, ok, _m in refused) and len(refused) == 6 and there() and os.path.islink(f'{O2}/Run_SLST17B')
+          and os.path.isfile(f'{O3}/Run_SLST17B/x.txt') and os.path.isfile(f'{E3}/17h/catalog/y.txt'),
+          [(w, m) for w, ok, m in refused if not ok])
+    # a removal that fails (OSError): kept, the reason and what was removed recorded, no exception (the place stands)
+    O4 = f'{T}/r50/place/out4'
+    put(f'{O4}/Run_SLST17B/x.txt', 'a page run')
+    put(f'{O4}/_night/17h/catalog/y.txt', 'a staged view')
+    real, calls = TS.shutil.rmtree, []
+
+    def boom(p, *a, **k):
+        calls.append(p)
+        if len(calls) > nreal:
+            raise PermissionError(13, 'Permission denied', p)
+        return real(p, *a, **k)
+    failed = []
+    try:
+        for nreal, left in ((0, [f'{O4}/Run_SLST17B', f'{O4}/_night/17h/catalog']), (1, [f'{O4}/_night/17h/catalog'])):
+            pu.meta.clear()
+            calls[:] = []
+            TS.shutil.rmtree = boom
+            try:
+                r = remove_staging(NS(night_dir=f'{T}/r50', out=O4), pu, '17h', f'{O4}/Run_SLST17B', UU, sw)
+            except Exception as e:                                 # noqa: BLE001
+                r = e
+            finally:
+                TS.shutil.rmtree = real
+            st = pu.meta.get('staging') or {}
+            failed.append((nreal, isinstance(r, list) and st.get('kept') == left
+                           and st.get('why', '').startswith('removal failed: [Errno 13] Permission denied')
+                           and [x['path'] for x in st.get('removed', [])] == [f'{O4}/Run_SLST17B'][:nreal]
+                           and all(os.path.isdir(x) for x in left) and 'staging removal failed' in pu.notes[-1],
+                           (r, st)))
+    finally:
+        TS.shutil.rmtree = real
+    check('remove_staging: a removal that fails (OSError, at the first or the second path) keeps what is left, records '
+          'the reason and what was removed, and raises nothing',
+          sw is not None and [ok for _n, ok, _m in failed] == [True, True], [(n, m) for n, ok, m in failed if not ok])
+    # a place that passed: both removed, recorded; the placed version and the linked files untouched
+    pu.meta.clear()
+    try:
+        r = remove_staging(night, pu, '17h', PP, UU, sw)
+    except Exception as e:                                         # noqa: BLE001
+        r = e
+    st = pu.meta.get('staging') or {}
+    got = {x['path']: (x['files'], x['bytes']) for x in st.get('removed', [])}
+    check('remove_staging: after a place that passed, the page run and the staged catalog view are removed (their file '
+          'counts and bytes in the unit\'s meta), <out>/_night/<LST> with them; the placed version and the files the '
+          'staged links name untouched',
+          isinstance(r, list) and not os.path.exists(PP) and not os.path.exists(f'{OUT}/_night/17h')
+          and got == {PP: (2, len('the page run') + len('the reduced selection')), ST: (0, 0)}
+          and st.get('version') == (sw['current'].vid if sw else None)
+          and open(f'{UU}/candidates/V/x.txt').read() == 'the page run' and open(src).read() == 'the all-nights table',
+          (r, st))
 
 
 def test_site_hooks():
@@ -769,6 +1233,7 @@ def main():
         ident, B, P = test_flow()
         test_reasons(ident, B, P)
         test_files(ident, B, P)
+        test_stat_pool(ident, B, P)
         test_stage_catalog()
         test_wrap()
         test_review50()

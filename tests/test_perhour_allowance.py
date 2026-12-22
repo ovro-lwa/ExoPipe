@@ -7,8 +7,9 @@ Ruling R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROV
       production-root guard those steps reach asks CFG.run_writes_allowed(path) - the bare paths.PRODUCTION_WRITES when the
       run has no key, else that key's roots in paths.PRODUCTION_WRITES_ALLOWED (and its exact files under paths.OPS_ROOT in
       paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES). No key is entered yet: each enters in its own pull request.
-  (1) the per-hour appends of new nights to the 864 published 10-minute attempts run with search_sublst.SIZE_RULE=production
-      under this ruling: the three chain lines that read the rule carry the override and the ruling ID.
+  (1) the per-hour appends of new nights to the 864 published 10-minute attempts run under production's size rule; since
+      R-GREGG-20261217-TENMIN-RESEARCH-9-LSTS-UNDER-ENVELOPE-SIZE-RULE the rule is per LST (search_sublst.SIZE_RULE_BY_LST:
+      envelope at the 9 re-searched LSTs, production's at the others) and the chain lines read the committed mapping.
 Checks:
   1. the key: exactly the chain's deep and 10-minute step commands get one (the chain's own form; free arguments such as
      --resume, --workers, --set do not change it); the 10-second tier, a whole-cell run of the same step, another stage
@@ -26,9 +27,10 @@ Checks:
   5. an injected run empties both maps and the key (in the step process and at a child's config load) and refuses;
   6. --parity is unchanged: no key, so every guard keeps the bare flag; a child process gets the key only through
      config.ALLOW_KEY_ENV, which cli.main sets for a chain step and clears in every other run;
-  7. the size rule: the three chain lines carry search_sublst.SIZE_RULE=production with this ruling ID; CFG.authorize accepts
-     it for a production-root run (the ID is a row of the ledger), the override's authority is the ruling and the run
-     record carries it, its key and the allowance key; without the ruling a production-root run refuses the override.
+  7. the size rule: no chain line overrides the 10-minute size rule (the three per-hour steps that read it - search,
+     catalog, serve of the 10-minute tier - read search_sublst.SIZE_RULE_BY_LST as committed); the mapping is ruled: a
+     production-root run overrides an entry only with --ruling-for (the ID a row of the ledger; the authority recorded),
+     a keyed chain step never (cli.KEYED_GATE_KEYS), and the retired tier-wide key search_sublst.SIZE_RULE is no key.
 Run:  python tests/test_perhour_allowance.py [test_name ...]
 """
 import argparse
@@ -357,9 +359,12 @@ def test_a_keyed_run_never_repoints_a_path():
     led = os.path.join(out, 'fix_ledger.csv')                  # the ruling's row only: the chain's --ruling-for, data-free
     with open(led, 'w', newline='') as f:
         f.write(f'date,fix_id,files,description,authorized_by,status\r\n2026-12-14T21:00Z,{rid},,test only,,done\r\n')
-    rc, txt = run(gbf + common + ['--set', 'search_sublst.SIZE_RULE=production', '--ruling-for', f'search_sublst.SIZE_RULE={rid}'],
+    rc, txt = run(gbf + common + ['--set', 'search_sublst.MIN_EPOCHS=4', '--ruling-for', f'search_sublst.MIN_EPOCHS={rid}'],
                   ledger=led)
     assert rc == 0 and "RAN 'search:sublst:gate-backfill'" in txt, (rc, txt[-600:])   # another search_sublst key: allowed
+    rc, txt = run(gbf + common + ['--set', 'search_sublst.SIZE_RULE_BY_LST[10h]=envelope', '--ruling-for',
+                                  f'search_sublst.SIZE_RULE_BY_LST={rid}'], ledger=led)
+    assert rc == 2 and 'weaken a gate' in txt and 'RAN' not in txt, (rc, txt[-600:])   # the size rule of an LST: never keyed
     rc, txt = run(gbf[:-3] + ['--cells', '10h_18MHz_I'] + common + ['--set', 'search_sublst.ARM=BI'])   # no --gate-backfill-write
     assert 're-point a path' not in txt and 'RAN None' in txt, (rc, txt[-600:])                          # no key: not refused
     # PR #260 review: the frozen 10-minute rebuild's key with another arm, 19h name or label (another catalog directory
@@ -401,12 +406,53 @@ def test_a_keyed_run_never_repoints_a_path():
     assert 'weaken a gate' not in txt and 'RAN None' in txt, (rc, txt[-600:])
     rc, txt = run(rep[:-3] + ['--lsts', '10h'] + common + ['--set', 'serve.RUN_NAME[sublst]=Run_SLST10B'])   # no key
     assert 're-point a path' not in txt and 'RAN None' in txt, (rc, txt[-600:])
+    # the per-hour pages of a night: the same, and the earlier page runs it carries from (NIGHT_BASE_RUNS, a value
+    # without '/'), the view's reference-tie table name (NIGHT_TIE) and the night directory never re-pointed
+    night = ['pages', '--tier', 'sublst', '--epochs', ITEM]
+    assert key_of(night) == 'pages:sublst:epoch'
+    for s in (['--set', 'pages_sublst.NIGHT_BASE_RUNS=x'], ['--set', 'pages_sublst.NIGHT_TIE=x.csv'],
+              ['--set', 'pages_sublst.NIGHT_DIR=/x/{lst}_{arm}/{night}'], ['--set', 'pages_sublst.CODE_TREE=/x/t'],
+              ['--set', 'pages_sublst.NIGHT_OUT=/x/night_out']):
+        rc, txt = run(night + common + s)
+        assert rc == 2 and 're-point a path' in txt and 'RAN' not in txt, (s, rc, txt[-600:])
+    # PR #264 review: the stages and index sets a keyed run runs, the stage-record chain and the staging space gate
+    for s in (['--set', 'pages_sublst.WIPE_CANDIDATES=False'], ['--set', "pages.PAGE_SETS[sublst]=('I_sb',)"],
+              ['--set', "pages.STAGES[sublst]=('prep', 'place')"], ['--set', 'pages.SUBLST_INDEX_ORDER=()'],
+              ['--set', 'pages.REQUIRE_STAGE_RECORDS=False'], ['--set', 'pages_sublst.STAGING_MIN_FREE_BYTES=0'],
+              ['--set', 'pages_sublst.STAGING_EST_BYTES=1'], ['--set', 'pages_sublst.STAGING_BLOCK_EST_BYTES=0'],
+              ['--set', 'pages_sublst.STAGING_MASTER_EST_BYTES=0']):
+        rc, txt = run(night + common + s)
+        assert rc == 2 and 'weaken a gate' in txt and 'RAN' not in txt, (s, rc, txt[-600:])
+    rc, txt = run(night + common + ['--set', 'runner.POLL_S=5'])
+    assert rc == 0 and "RAN 'pages:sublst:epoch'" in txt, (rc, txt[-600:])
+    rc, txt = run(night + ['--lsts', '10h'] + common + ['--set', 'pages_sublst.NIGHT_BASE_RUNS=x'])   # no key
+    assert 're-point a path' not in txt and 'RAN None' in txt, (rc, txt[-600:])
     assert set(CLI.KEYED_LOCATION_KEYS) == {'search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'search_sublst.RUN_LABEL',
                                             'search.RUN_LABEL', 'catalog_sublst.ARM', 'catalog_sublst.SFX_19H_LEGACY',
-                                            'catalog_sublst.LABEL', 'serve.RUN_NAME', 'pages_sublst.CODE_TREE'}
+                                            'catalog_sublst.LABEL', 'serve.RUN_NAME', 'pages_sublst.CODE_TREE',
+                                            'pages_sublst.NIGHT_BASE_RUNS', 'pages_sublst.NIGHT_TIE',
+                                            'pages_sublst.NIGHT_OUT'}
     assert set(CLI.KEYED_GATE_KEYS) == {'pages_sublst.NIGHT_ALL_NIGHTS_FILES', 'pages_sublst.CODE_PINNED',
                                         'pages_sublst.SHARD_FAILURE', 'pages_sublst.FRESH_RUN_DIR',
-                                        'pages_sublst.WIPE_CANDIDATES', 'pages.PAGE_SETS'}
+                                        'pages_sublst.WIPE_CANDIDATES', 'pages.PAGE_SETS', 'pages.STAGES',
+                                        'pages.SUBLST_INDEX_ORDER', 'pages.REQUIRE_STAGE_RECORDS',
+                                        'pages_sublst.STAGING_MIN_FREE_BYTES', 'pages_sublst.STAGING_EST_BYTES',
+                                        'pages_sublst.STAGING_BLOCK_EST_BYTES', 'pages_sublst.STAGING_MASTER_EST_BYTES',
+                                        'search.STAGES', 'search_sublst.STAGES', 'search_fit.ON',
+                                        'search_sublst.SIZE_RULE_BY_LST'}
+    # PR #289 review: a keyed search never publishes without its fit or its content tests - the stage lists and the fit
+    # switch refuse under the rebase key and the per-hour deep and 10-minute search keys; another override keeps the key
+    rb = ['search', '--tier', 'deep', '--rebase-adopted', '--cells', '23h_Red']
+    deep = [a for a in chain_commands() if a[:3] == ['search', '--tier', 'deep']][0]
+    sub = [a for a in chain_commands() if a[:3] == ['search', '--tier', 'sublst']][0]
+    assert (backfill_key_of(rb), key_of(deep), key_of(sub)) == ('search:deep:rebase', 'search:deep:epoch', 'search:sublst:epoch')
+    for form in (rb, deep, sub):
+        for s in (['--set', "search.STAGES=('preflight', 'detect', 'publish')"],
+                  ['--set', "search_sublst.STAGES=('preflight', 'detect', 'publish')"], ['--set', 'search_fit.ON=False']):
+            rc, txt = run(form + common + s, ledger=led)        # the 10-minute step's --ruling-for: the scratch ledger
+            assert rc == 2 and 'weaken a gate' in txt and 'RAN' not in txt, (form, s, rc, txt[-600:])
+        rc, txt = run(form + common + ['--set', 'runner.POLL_S=5'], ledger=led)
+        assert rc == 0 and 'RAN' in txt and 'RAN None' not in txt, (form, rc, txt[-600:])
     # --out: a keyed run's records go where the chain's step writes them (its default) or into scratch, never into another
     # directory of the roots its key opens (here the cell tree)
     for form in (admit, backfill):
@@ -439,6 +485,7 @@ def test_as_committed_only_the_entered_keys_open():
                        'search:sublst:epoch': (CFG.paths.SUBLST_ROOT,),
                        CAT: (os.path.join(CFG.paths.TRANSIENTS_ROOT, 'sublst_nights'),
                              os.path.join(CFG.paths.TRANSIENTS_ROOT, 'grouping_sublst'), HEAVY_LOCK),
+                       'pages:sublst:epoch': pages_roots() + (night_out(),),
                        'search:deep:epoch': (os.path.dirname(CFG.search_run.COLLECT_ROOT), CFG.search_run.PRODUCTION_WORK_ROOT,
                                              CFG.search_run.PRODUCTION_ATTEMPT_ROOT, CFG.paths.PHASE3_ARCHIVE_ROOT),
                        PHOT: (PHOT_ROOT,)}, entered
@@ -462,7 +509,7 @@ def test_as_committed_only_the_entered_keys_open():
     admit = {'masters:deep:epoch', 'flow:deep:epoch', 'masters:deep:build-stats'}
     cells = [os.path.join(CFG.paths.COADD_SB_ROOT, '10h_41MHz', d) for d in ('admit/flow', 'subtracted', 'coadd_final')]
     gen = os.path.join(CFG.masters.DEEP_GEN_ROOT, '_records')
-    pages = {'pages:sublst:replace'}                        # the per-hour 'pages:sublst:epoch' (WANT_KEYS): refused
+    pages = {'pages:sublst:replace', 'pages:sublst:epoch'}  # the re-place and the per-hour pages: the same roots
     placed = os.path.join(CFG.paths.TRANSIENTS_ROOT, 'Run_SLST10B')
     for key in [None] + sorted(set(WANT_KEYS) | pages) + ['masters:deep:build-stats',
                                                           'search:sublst:gate-backfill']:
@@ -470,6 +517,8 @@ def test_as_committed_only_the_entered_keys_open():
             assert CFG.run_writes_allowed(sub) == (key in tenmin) and CFG.run_writes_allowed(tra) == (key == CAT), key
             for p in (placed, pages_roots()[-1], os.path.join(CFG.pages.PRODUCTION_OUT['sublst'], 'Run_SLST10B')):
                 assert CFG.run_writes_allowed(p) == (key in pages), (key, p)
+            in_night_out = os.path.join(night_out(), 'Run_SLST10B')
+            assert CFG.run_writes_allowed(in_night_out) == (key == 'pages:sublst:epoch'), key
             assert (g_serve_register(placed) is None) == (key in pages), key
             grp = os.path.join(CFG.paths.TRANSIENTS_ROOT, 'grouping_sublst', '.night_items.lock')
             assert CFG.run_writes_allowed(grp) == CFG.run_writes_allowed(HEAVY_LOCK) == (key == CAT), key
@@ -513,6 +562,12 @@ def pages_roots():
             + (coalesce.slot_for(os.path.join(tra, CFG.serve.RUN_NAME['sublst'])).d,))
 
 
+def night_out():
+    """pages_sublst.NIGHT_OUT as the step derives it (lib/pages/tier_sublst.night_root): the pages of a night's page
+    runs and staged catalog views, on the placed runs' file system (Fix A)."""
+    return CFG.pages_sublst.NIGHT_OUT.format(transients_root=CFG.paths.TRANSIENTS_ROOT)
+
+
 def test_the_sublst_pages_keys():
     """The sub-LST pages: the per-hour chain's `pages --tier sublst --epochs <item>` has the key
     'pages:sublst:epoch', and cli.PERHOUR_BACKFILLS `pages --tier sublst --sublst-catalog-frozen` over any --lsts,
@@ -522,12 +577,22 @@ def test_the_sublst_pages_keys():
     re-place key opens exactly the paths the run writes: --out, each Run_SLST<hh>B and its versions root, the
     cumulative run's coalescing slot - never the cumulative run, its versions, the night or grouping directories, the
     transients root, a writer lock or a temporary pointer beside a run (switch writes it under the
-    guard of the run itself). The per-hour key is not entered (it follows 'catalog:sublst:epoch', the chain step it
-    reads); its planned roots (config shared._PAGES_SUBLST_ROOTS) are the same and open the same when given it."""
+    guard of the run itself). The per-hour key is entered after 'catalog:sublst:epoch', the chain step it reads, with
+    the same roots (config shared._PAGES_SUBLST_ROOTS): the same stages and place, plus (Fix A of
+    DECISION-20261218-PERHOUR-PAGES-HARDLINK-STAGING-PLACE-BY-INDEX-SUPERSESSION) pages_sublst.NIGHT_OUT, where a
+    night's page runs and staged catalog views are written on the placed runs' file system; the re-place never writes
+    it. The
+    recovery form `pages --tier sublst --epochs newest` (F2) has the chain step's key: no new opening."""
     k = 'pages:sublst:replace'
     base = ['pages', '--tier', 'sublst', '--sublst-catalog-frozen']
     assert key_of(['pages', '--tier', 'sublst', '--epochs', ITEM]) == 'pages:sublst:epoch'
     assert 'pages:sublst:epoch' in WANT_KEYS
+    # THE RECOVERY FORM (F2): `pages --tier sublst --epochs newest` is the chain line's shape, so its key is the chain
+    # step's (no new opening); with another argument it has none
+    assert key_of(['pages', '--tier', 'sublst', '--epochs', 'newest']) == 'pages:sublst:epoch'
+    for a in (['--lsts', '10h'], ['--sublst-night-dir', '/x/n'], ['--sublst-base-runs', '/x/b'],
+              ['--sublst-place-target', '/x/t']):
+        assert key_of(['pages', '--tier', 'sublst', '--epochs', 'newest'] + a) is None, a
     for extra in (['--lsts', '10h'], ['--lsts', '00h,01h'], ['--lsts', '19h', '--out', '/x/y', '--dry-run'],
                   ['--lsts', '10h', '--set', 'runner.POLL_S=5', '--cores', 'none', '--resume']):
         assert backfill_key_of(base + extra) == k, extra
@@ -553,9 +618,11 @@ def test_the_sublst_pages_keys():
     assert pages_roots() == want and len(want) == 50
     from exopipe.phase3.config import shared
     allowed = CFG.paths.PRODUCTION_WRITES_ALLOWED
-    assert allowed.get(k) == shared._PAGES_SUBLST_ROOTS == want and 'pages:sublst:epoch' not in allowed
+    assert allowed.get(k) == shared._PAGES_SUBLST_ROOTS == want
+    assert allowed.get('pages:sublst:epoch') == want + (f'{tra}/_sublst_pages_night',) == want + (night_out(),)
+    assert 'pages:sublst:epoch' not in CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES
     assert k not in CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES
-    for key, roots in ((k, None), ('pages:sublst:epoch', {'pages:sublst:epoch': shared._PAGES_SUBLST_ROOTS})):
+    for key, roots in ((k, None), ('pages:sublst:epoch', None)):           # both as committed
         with allowance(roots=roots, key=key, committed=True):
             for p in ('/fast/gh/main/phase3/sublst_pages/Run_SLST10B/candidates/x.png',
                       '/fast/gh/main/phase3/sublst_pages/_night/10h/catalog', f'{tra}/Run_SLST00B',
@@ -569,6 +636,10 @@ def test_the_sublst_pages_keys():
                       f'{tra}/Run_P3S5', '/fast/gh/main/phase3/sublst_pages_x', '/fast/gh/main/phase3/sublst_catalogs',
                       CFG.paths.SUBLST_ROOT, os.path.join(CFG.paths.OPS_ROOT, 'sublst_cumulative.log')):
                 assert not CFG.run_writes_allowed(p), (key, p)
+            for p in (f'{tra}/_sublst_pages_night/Run_SLST10B/loo_masters/x.fits',
+                      f'{tra}/_sublst_pages_night/_night/10h/catalog'):
+                assert CFG.run_writes_allowed(p) == (key == 'pages:sublst:epoch'), (key, p)
+            assert not CFG.run_writes_allowed(f'{tra}/_sublst_pages_nightx'), key
             assert g_out('/fast/gh/main/phase3/sublst_pages') is None and g_out(tra), key   # --out: the default only
 
 
@@ -815,7 +886,7 @@ def test_the_deep_search_keys_as_entered():
         for p in (c.paths.SUBLST_ROOT, c.paths.COADD_SB_ROOT, c.masters.DEEP_GEN_ROOT, c.archive.RECORDS_ROOT,
                   '/fast/gh/main/phase3/Run_P3S5', '/fast/gh/main/phase3/p3s5_staging', os.path.join(c.paths.OPS_ROOT, 'x')):
             assert not c.run_writes_allowed(p), p
-    for other in (None, 'search:sublst:epoch', 'search:deep:adopt', 'masters:deep:epoch'):
+    for other in (None, 'search:sublst:epoch', 'search:deep:adopt', 'masters:deep:epoch', 'search:deep:rebase'):
         with allowance(key=other, committed=True):
             assert 'gate G3' in (refuses(DS.gate_g3, out) or ''), other
     lf = K.expand(c.archive_quarantine.LAUNCH_EPOCH_FILE)
@@ -873,6 +944,46 @@ def test_the_deep_photometry_key():
         else:
             os.environ['PYTHONDONTWRITEBYTECODE'] = saved[0]
         sys.dont_write_bytecode = saved[1]
+
+
+def test_the_deep_rebase_key():
+    """cli.PERHOUR_BACKFILLS: `search --tier deep --rebase-adopted` over any --cells / --lsts / --scopes / --stokes selection,
+    with the free arguments, has the key 'search:deep:rebase' (lib/search/deep_step.REBASE_KEY); --epochs, --nights,
+    --replay-attempt, --fresh, --deep-keep-work, another stage list, --parity or an injection does not, nor the deep search
+    without --rebase-adopted. The key is no chain step's. As committed it opens the per-hour deep search's roots WITHOUT the
+    archive: gate G3 of a rebase (archive=False: its engine never writes the archive) is 'production' under it, the same
+    gate asking for the archive is refused, and the archive root is never writable to it."""
+    from exopipe.phase3.lib.search import deep_step as DS
+    c = CFG
+    k = 'search:deep:rebase'
+    base = ['search', '--tier', 'deep', '--rebase-adopted']
+    assert DS.REBASE_KEY == k and backfill_key_of(base) == k
+    for extra in (['--cells', '11h_Full'], ['--cells', '11h_Full,23h_Red', '--stokes', 'I'], ['--lsts', '11h', '--stokes', 'V'],
+                  ['--cells', '11h_*', '--scopes', 'Red', '--exclude-cells', '11h_Blue'],
+                  ['--out', '/x/y', '--work', '/x/w', '--dry-run'], ['--set', 'runner.POLL_S=5', '--cores', 'none']):
+        assert backfill_key_of(base + extra) == k, extra
+        assert key_of(base + extra) is None, extra                       # not a per-hour chain step
+    for a in (base + ['--epochs', ITEM], base + ['--nights', '2026-12-12'], base + ['--replay-attempt', 'published'],
+              base + ['--fresh'], base + ['--deep-keep-work'], base + ['--stages', 'detect,publish'],
+              base + ['--parity', '--out', '/x/y'], base + ['--injected', '--out', '/x/y'],
+              ['search', '--tier', 'deep', '--cells', '11h_Full'], ['search', '--tier', 'sublst', '--cells', '10h_41MHz_I']):
+        assert backfill_key_of(a) is None, a
+    assert k not in WANT_KEYS and all(backfill_key_of(a) is None for a in chain_commands())
+    out = c.search_run.COLLECT_ROOT.format(host='lwacalim07')
+    roots = (os.path.dirname(c.search_run.COLLECT_ROOT), c.search_run.PRODUCTION_WORK_ROOT, c.search_run.PRODUCTION_ATTEMPT_ROOT)
+    assert c.paths.PRODUCTION_WRITES_ALLOWED.get(k) == roots, c.paths.PRODUCTION_WRITES_ALLOWED.get(k)
+    with allowance(key=k, committed=True):
+        assert DS.gate_g3(out, archive=False) == 'production'
+        why = refuses(DS.gate_g3, out)
+        assert why and 'gate G3' in why and c.paths.PHASE3_ARCHIVE_ROOT in why, why
+        for p in (out, c.search_run.PRODUCTION_WORK_ROOT + '/x', c.search_run.PRODUCTION_ATTEMPT_ROOT + '/x'):
+            assert c.run_writes_allowed(p), p
+        for p in (c.paths.PHASE3_ARCHIVE_ROOT, os.path.join(c.paths.PHASE3_ARCHIVE_ROOT, '11h', '2026-12-12'),
+                  c.paths.SUBLST_ROOT, c.paths.COADD_SB_ROOT, c.archive.RECORDS_ROOT, os.path.join(c.paths.OPS_ROOT, 'x')):
+            assert not c.run_writes_allowed(p), p
+    for other in (None, 'search:sublst:epoch', 'search:deep:adopt'):
+        with allowance(key=other, committed=True):
+            assert 'gate G3' in (refuses(DS.gate_g3, out, archive=False) or ''), other
 
 
 def test_the_install_lock_and_the_merge_log_under_ops():
@@ -976,14 +1087,16 @@ def test_parity_is_unchanged_and_children_follow_the_parent():
 # ---- 7. the size rule -------------------------------------------------------------------------------------------------------
 
 def test_the_ten_minute_size_rule_of_the_chain():
-    lines = [a for a in chain_commands() if any(x == 'search_sublst.SIZE_RULE=production' for x in a)]
-    assert [(a[0], a[a.index('--tier') + 1]) for a in lines] == [('search', 'sublst'), ('catalog', 'sublst'),
-                                                                 ('serve', 'sublst')], lines
-    for a in lines:
-        assert a[a.index('--set') + 1] == 'search_sublst.SIZE_RULE=production'
-        assert a[a.index('--ruling-for') + 1] == f'search_sublst.SIZE_RULE={RULING}'
-    assert CFG.ruled('search_sublst.SIZE_RULE'), 'search_sublst.SIZE_RULE is a ruled key'
-    # CFG.authorize accepts the ruling for a production-root run; the run record carries it
+    chain = chain_commands()
+    assert not [a for a in chain if any('SIZE_RULE' in x for x in a)], 'a chain line overrides the 10-minute size rule'
+    lines = [a for a in chain if a[0] in ('search', 'catalog', 'serve') and '--tier' in a and a[a.index('--tier') + 1] == 'sublst']
+    assert [a[0] for a in lines] == ['search', 'catalog', 'serve'], lines      # the three per-hour steps that read it
+    assert '--ruling-for' not in sum(lines, []), lines
+    assert CFG.ruled('search_sublst.SIZE_RULE_BY_LST') == (
+        'R-GREGG-20261217-TENMIN-RESEARCH-9-LSTS-UNDER-ENVELOPE-SIZE-RULE', RULING,
+        'R-GREGG-20261022-ALL-APPROVED-SIZE-GATE-READMISSION-SUBAGENTS'), CFG.ruled('search_sublst.SIZE_RULE_BY_LST')
+    assert not hasattr(CFG.search_sublst, 'SIZE_RULE') and CFG.ruled('search_sublst.SIZE_RULE') is None
+    # CFG.authorize: an entry of the mapping is overridden on a production-root run only with a ruling; the run record carries it
     from exopipe.phase3.core import record
     tmp = tempfile.mkdtemp(prefix='perhour_allow_', dir=SCRATCH)
     real = CFG.paths.FIX_LEDGER
@@ -996,31 +1109,34 @@ def test_the_ten_minute_size_rule_of_the_chain():
                 w.writerow(['2026-12-14T07:08Z', RULING, 'x', 'x', 'Gregg', 'RULED'])
             CFG.paths.FIX_LEDGER = led
         prod = CFG.paths.SUBLST_ROOT
-        a = lines[0]
-        rulings = [a[a.index('--ruling-for') + 1]]
+        rulings = [f'search_sublst.SIZE_RULE_BY_LST={RULING}']
+        ent = 'search_sublst.SIZE_RULE_BY_LST[13h]=production'
         try:
             CFG.authorize([], out=prod)
             try:
-                CFG.apply_override_strings(['search_sublst.SIZE_RULE=production'])
-                raise AssertionError('a production-root run overrode the ruled size rule without its ruling')
+                CFG.apply_override_strings([ent])
+                raise AssertionError('a production-root run overrode the ruled size rule of an LST without its ruling')
             except ConfigRefusal as e:
                 assert 'carries a ruling' in str(e), e
-            assert CFG.search_sublst.SIZE_RULE == 'envelope'
-            CFG.authorize(rulings, out=prod)
-            CFG.apply_override_strings(['search_sublst.SIZE_RULE=production'])
-            assert CFG.search_sublst.SIZE_RULE == 'production'
-            ro = CFG.ruled_overrides()
-            assert ro == [{'key': 'search_sublst.SIZE_RULE', 'ruled_by': list(CFG.ruled('search_sublst.SIZE_RULE')),
-                           'authority': f'ruling:{RULING}'}], ro
-            with allowance(key='search:sublst:epoch'):
-                run = record.Run('search', ['exopipe3'] + a, tmp, CFG, dry_run=True)
-                h = run.header()
-            assert h['ruled_overrides'] == ro and h['allow_key'] == 'search:sublst:epoch', h
-            assert [o[0] for o in h['config_overrides']] == ['search_sublst.SIZE_RULE'] and \
-                h['config_overrides'][0][4] == f'ruling:{RULING}', h['config_overrides']
-            assert 'allow_key' not in record.Run('search', ['exopipe3'], tmp, CFG, dry_run=True).header()
+            assert CFG.search_sublst.SIZE_RULE_BY_LST['13h'] == 'envelope'
             try:
-                CFG.authorize(['search_sublst.SIZE_RULE=R-NO-SUCH-ROW-20261214'], out=prod)
+                CFG.apply_override_strings(['search_sublst.SIZE_RULE=production'])
+                raise AssertionError('the retired tier-wide key was accepted')
+            except (ConfigRefusal, KeyError, AttributeError) as e:
+                assert 'SIZE_RULE' in str(e), e
+            CFG.authorize(rulings, out=prod)
+            CFG.apply_override_strings([ent])
+            assert CFG.search_sublst.SIZE_RULE_BY_LST['13h'] == 'production'
+            assert CFG.search_sublst.SIZE_RULE_BY_LST['14h'] == 'envelope', 'one entry changed'
+            ro = CFG.ruled_overrides()
+            assert [o['authority'] for o in ro] == [f'ruling:{RULING}'] and ro[0]['key'].startswith(
+                'search_sublst.SIZE_RULE_BY_LST'), ro
+            run = record.Run('search', ['exopipe3', 'search', '--tier', 'sublst', '--set', ent], tmp, CFG, dry_run=True)
+            h = run.header()
+            assert h['ruled_overrides'] == ro and [o[0] for o in h['config_overrides']] == [ent.split('=')[0]] and \
+                h['config_overrides'][0][4] == f'ruling:{RULING}', h['config_overrides']
+            try:
+                CFG.authorize(['search_sublst.SIZE_RULE_BY_LST=R-NO-SUCH-ROW-20261214'], out=prod)
                 raise AssertionError('an unknown ledger ID was accepted')
             except ConfigRefusal as e:
                 assert 'no row' in str(e), e
@@ -1032,7 +1148,8 @@ def test_the_ten_minute_size_rule_of_the_chain():
         shutil.rmtree(tmp, ignore_errors=True)
     if os.path.exists(real):                                   # the cluster: the real ledger holds the row
         from exopipe.phase3.core import ledger
-        assert ledger.has_id(RULING, real), f'{RULING} is not a row of {real}'
+        for rid in CFG.ruled('search_sublst.SIZE_RULE_BY_LST'):
+            assert ledger.has_id(rid, real), f'{rid} is not a row of {real}'
 
 
 TESTS = [test_the_key_names_exactly_the_chain_steps,
@@ -1046,6 +1163,7 @@ TESTS = [test_the_key_names_exactly_the_chain_steps,
          test_a_non_epoch_run_of_the_same_step_still_refuses, test_ops_and_clv15_never_except_the_exact_files,
          test_the_deep_search_uses_production_roots_only_when_all_are_open, test_the_deep_search_keys_as_entered,
          test_the_deep_photometry_key,
+         test_the_deep_rebase_key,
          test_the_install_lock_and_the_merge_log_under_ops,
          test_an_injected_run_refuses, test_parity_is_unchanged_and_children_follow_the_parent,
          test_the_ten_minute_size_rule_of_the_chain]

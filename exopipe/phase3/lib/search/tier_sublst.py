@@ -46,7 +46,9 @@ Stages (search_sublst.STAGES; --stages/--from/--until of the step pick a subset,
              the attempt dir, and the engine's tunables (search_sublst). Log: <attempt>/<cell>.log.
   fit        the FITTED position of every catalogue row on the frame the search wrote (core.fitting.detection_position,
              tier sublst, K = fitting.K_TEMPLATE[sublst,S]; deep systematic blanked = error model A; '0.0' written as '0.1')
-             -> sidecar fit_positions.csv + fit_positions_summary.json (content test F1-F4 of sublst_fit_positions.py).
+             -> sidecar fit_positions.csv + fit_positions_summary.json (content test F1-F3 of
+             sublst_fit_positions.py; its F4, rows on a pixel centre, is counted here and refused at the LST pool
+             by the catalog step, lib/catalog/tier_sublst.fit_on_centre_pool: production's S-G14 scope).
              The catalogue keeps the peak position; catalog's fitpos stays the operative fit in the window (spec K14).
   verify     the content test of every product (pre-publish): catalogue, gate ledger (zero in-search 'table' removals -
              the record-only rule, SP:49-50), image ledger, refusal records, sigma-stack maps, search frames, stamps.
@@ -885,10 +887,19 @@ def preflight(args, run, cell, lst, band, stokes, date):
             if s.PA_NULL_REQUIRED:
                 plan['refuse'] = f'G2: {pa} missing and search_sublst.PA_NULL_REQUIRED is True'
                 return plan
-    if s.SIZE_RULE == 'envelope':         # the size / axis rule's 10-minute calibration product (R-GREGG-20261022-ALL-APPROVED-...),
-        from exopipe.phase3.lib.search import size_rule as SZ     # its floors and the imaging configuration it was calibrated on
-        try:
-            SZ.step_env_for('10min', size_rule_frames(arm))
+    from exopipe.phase3.lib.search import size_rule as SZ     # the LST's size / axis rule: search_sublst.SIZE_RULE_BY_LST,
+    try:                                                      # the one mapping of the tier (R-GREGG-20261217-TENMIN-RESEARCH-
+        rule = SZ.lst_rule(lst)                               # 9-LSTS-UNDER-ENVELOPE-SIZE-RULE)
+        ok_, why_ = True, f'{SZ.lst_key(lst)} = {rule!r}'
+    except RuntimeError as e:
+        rule, ok_, why_ = None, False, str(e)
+    plan['size_rule'] = rule
+    if not gate('G2.size_rule_of_the_lst', ok_, why_):
+        plan['refuse'] = f'G2: the size / axis rule of {lst} cannot be read: {why_}'
+        return plan
+    if rule == 'envelope':                # the size / axis rule's 10-minute calibration product (R-GREGG-20261022-ALL-APPROVED-...),
+        try:                              # its floors and the imaging configuration it was calibrated on
+            SZ.step_env_for('10min', size_rule_frames(arm), lst=lst)
             ok_, why_ = True, f'{SZ.resolve(s.SIZE_ENVELOPE)} md5 {s.SIZE_ENVELOPE_MD5}, frames {size_rule_frames(arm)}'
         except RuntimeError as e:
             ok_, why_ = False, str(e)
@@ -952,8 +963,8 @@ def preflight(args, run, cell, lst, band, stokes, date):
                               f'is a full run of the cell (--fresh), never a second append')
             return plan
         from exopipe.phase3.lib.search.deep_step import base_size_refusal     # one attempt, one size / axis rule
-        why = base_size_refusal(pub, label, cadence='10min')
-        if not gate('epoch.size_rule_of_the_base', why is None, why or f'{s.SIZE_RULE}, as the published attempt'):
+        why = base_size_refusal(pub, label, cadence='10min', lst=lst)     # the append's rule is the LST's (SIZE_RULE_BY_LST)
+        if not gate('epoch.size_rule_of_the_base', why is None, why or f'{rule}, as the published attempt'):
             plan['refuse'] = why
             return plan
         why = gate_population_refusal(os.path.join(pub, 'transients', f'Run_{label}'), lst, band)   # before the work, not after
@@ -990,8 +1001,7 @@ def preflight(args, run, cell, lst, band, stokes, date):
                                          os.path.join(phase3_dir(), '..', 'common', 'parent_curve_tables.json')]
     if stokes == 'V':
         ins += [s.V110_NULL_TRIALS, s.V110_PA_NULL]
-    if s.SIZE_RULE == 'envelope':
-        from exopipe.phase3.lib.search import size_rule as SZ
+    if rule == 'envelope':
         ins += [SZ.resolve(s.SIZE_ENVELOPE)]
     ins += [os.path.join(phase3_dir(), x) for x in ENGINE_SOURCES]
     plan['inputs'] = [os.path.normpath(p) for p in ins if os.path.exists(p)]
@@ -1013,8 +1023,8 @@ def engine_env(plan, attempt, tmpdir=None):
     from exopipe.phase3.core.record import Refusal
     s = cfg().search_sublst
     label = plan['label']
-    try:                                    # the size / axis rule and its 10-minute calibration product, checked (floors, frames)
-        size_env = SZ.step_env_for('10min', size_rule_frames(plan['arm']))
+    try:                                    # the LST's size / axis rule (search_sublst.SIZE_RULE_BY_LST) and its 10-minute
+        size_env = SZ.step_env_for('10min', size_rule_frames(plan['arm']), lst=plan['lst'])   # product, checked (floors, frames)
     except RuntimeError as e:
         raise Refusal(str(e))
     return dict({
@@ -1857,7 +1867,12 @@ def _fit_frame(job):
 def fit_sidecar(root, label, out_dir, prev_dir=None, only_dates=None, nproc=None, say=print):
     """Fit every row of <root>/transients/Run_<label>/master_catalog.csv on its frame under <root> (frames of rows not
     re-fitted are taken from prev_dir's sidecar, per-hour mode). Writes <out_dir>/fit_positions.csv and
-    fit_positions_summary.json; returns (csv path, json path, summary). Content test F1-F4 refuse."""
+    fit_positions_summary.json; returns (csv path, json path, summary). Content test F1-F3 refuse. F4 (fitted rows
+    within FIT_ON_CENTRE_PX of a pixel centre) does not refuse a unit: the summary records fitted_rows and
+    fitted_on_pixel_centre, and the 10-minute catalog step sums them over the LST's units and refuses there
+    (tier_sublst.fit_on_centre_pool in lib/catalog). Production's sublst_fit_positions.py ran F4 once per pooled LST
+    catalog (S-G14; 15h: 6 of 4,007 fitted rows, passed); a unit of tens of rows meets chance pairs (2 of 42,
+    15h 36 MHz V, 2026-12-18)."""
     from exopipe.phase3.core import fitting
     c = cfg()
     s = c.search_sublst
@@ -1932,12 +1947,12 @@ def fit_sidecar(root, label, out_dir, prev_dir=None, only_dates=None, nproc=None
             f3.append(f"{o['cand_id']}: peak_ra/peak_dec {o['peak_ra']},{o['peak_dec']} is not the input {r['ra']},{r['dec']}")
     if f3:
         bad.append(f'F3: {len(f3)} row(s), e.g. {f3[:3]}')
+    # F4 counted, not refused here: the catalog step refuses at the LST pool (sublst_fit_positions.py F4 / S-G14 scope)
     fp = [float(res[i]['fit_frac_px']) for i in res if res[i].get('fit_frac_px') not in ('', None)]
     on_ctr = sum(1 for x in fp if x < s.FIT_ON_CENTRE_PX)
-    frac_on = on_ctr / len(fp) if fp else 0.0
     if fitting.on_centre_excess(on_ctr, len(fp), s.FIT_ON_CENTRE_MAX_FRAC):
-        bad.append(f'F4: {on_ctr} of {len(fp)} fitted rows ({100 * frac_on:.2f} per cent) within {s.FIT_ON_CENTRE_PX} px '
-                   f'of a pixel centre')
+        say(f'F4 at this unit alone: {on_ctr} of {len(fp)} fitted rows within {s.FIT_ON_CENTRE_PX} px of a pixel '
+            f'centre - recorded; the catalog step tests the LST pool')
     kinds, per_frame = {}, {}
     for i in res:
         kk = f"{res[i]['stokes']}:{res[i]['pos_kind']}"

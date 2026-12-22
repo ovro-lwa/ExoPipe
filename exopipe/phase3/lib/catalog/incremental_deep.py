@@ -8,7 +8,11 @@ verdict ("no for earlier verdicts (a detection removed by a gate stays removed u
 statistics from earlier nights judge a new night, so the result does not depend on the order in which nights arrive.
 
 The frozen state is the all-nights deep pass's run directory F (default paths.TRANSIENTS_ROOT/Run_<label>, the run --run
-names; --deep-frozen-from another, e.g. a scratch pass): its grouping state F/<catalog_grouping.STATE_SUBDIR>, its grouping
+names; --deep-frozen-from another, e.g. a scratch pass), as its writer steps write it (frozen_dir,
+versions.writer_out): a versioned run's pointer is read and written through its WORK directory - the item writes
+F/_per_hour, F's grouping state and F/_nights, never the sealed version the pointer serves (OPTB_CATALOG_PLAN 2d) -
+and the item holds the run's writer lock shared (a snapshot never copies a half-written per-hour state); a legacy run
+is F itself. Its grouping state F/<catalog_grouping.STATE_SUBDIR>, its grouping
 tables F/grouping_<S>/detections.csv, the frozen record of each catalog key F/source_catalogs_<K>/builder_frozen.json (the
 associate stage writes it under design B, wraps/builder_grouping.py mode `record`), and its pulsar evidence
 F/pulsar_evidence.csv (conform_check.PULSAR_EVIDENCE, written by the pulsar stage). WHAT WRITES IT: FIRST_RUN.
@@ -44,10 +48,17 @@ One invocation takes ONE item; --out is the night's own directory (default catal
         time), and REFUSES a partial overlap.
   <label>.night.view   the hour's published attempts by the shared resolver (deep_chain.DeepRun.published_by_resolver),
         each cut to the night (night_view.build_deep, under <night directory>/_side/night_view) and the view's content test
-        (night_view.verify_deep). D-I10: every attempt of the hour reads its rules record 'once-in-search' at the current
-        rules version (conform_check.rules_findings) - else REFUSES (the re-search, step 2 of FIRST_RUN). D-I11: a cell of
-        the hour without a parent catalog in the all-nights pass's parent snapshot is a CELL refusal (left out of the view;
-        the hour goes on for the other cells). A view without a row of the night ends the item no-input.
+        (night_view.verify_deep). D-I10: every attempt of the hour was searched 'once-in-search' at the current rules
+        version or is adopted at it (option B: an archived attempt with its adoption overlay, or one appended to it;
+        conform_check.rules_findings) - else REFUSES with the words why (the adopt stage, deep_step.ADOPT_STAGE,
+        adopts an archived attempt). D-I11: a cell of the hour without a parent catalog in the all-nights pass's
+        parent snapshot is a CELL refusal (left out of the view; the hour goes on for the other cells).
+        The gap of the night pass (OPTB_CATALOG_PLAN item 2e): an attempt with no frame of the night (no row of the
+        night of its Stokes in its image table or frame-noise record: an archived attempt the night was not appended to,
+        an excluded cell-night, an append that ended before a frame) is left out of the view, listed in night_view.json
+        `left_out` and in the unit's meta `no_frame_of_night`; when no attempt holds a frame of the night, the item ends
+        no-input.
+        A view without a row of the night ends the item no-input.
   <label>.preflight .. <label>.select   THE NIGHT PASS (deep_chain.DeepRun night mode: --deep-night, --deep-frozen-from,
         --deep-view): the full chain's stages on the night's rows only, read through the view, with the all-nights pass's
         parent snapshot; the pulsar stage adds the frozen evidence (no verdict for it). A merge with no row ends no-input.
@@ -110,13 +121,25 @@ DELTA = 'deep_delta.json'                # in the night directory: what the nigh
 DELTA_VERSION = 1
 # what writes the frozen state (named in every refusal of the gate)
 FIRST_RUN = ('The frozen state is written by the first all-nights deep pass under design B and catalog_conform.MODE \'check\' '
-             '(cutover row 64, design ROW64_DEEP_PER_HOUR_CATALOG_DESIGN_20261126 section 6), in this order: step 2, the v2 '
-             're-search of the deep attempts under the in-search rules (912 attempts: 456 cells x 2 Stokes; 0 of 912 read '
-             'their rules record today) - it waits on Gregg\'s search:deep / archive:search_deep allowance and is complete '
-             'when every merged attempt reads search_rules.json \'once-in-search\' at the current rules version; then step 3, '
-             '`exopipe3 catalog --tier deep --run <label> --group-new-state` (preflight..fork), `exopipe3 forced --tier deep '
-             '--run <label>`, `exopipe3 catalog --tier deep --run <label> --from union`, which writes the grouping state, '
-             'source_catalogs_<K>/builder_frozen.json of every key and pulsar_evidence.csv')
+             '(cutover row 64, design ROW64_DEEP_PER_HOUR_CATALOG_DESIGN_20261126 section 6; option B, '
+             'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED, OPTB_CATALOG_PLAN 2d), in this order: the adopt '
+             'stage (`exopipe3 search --tier deep --stages adopt`: the adoption overlay of each archived deep '
+             'attempt, done 2026-12-15); then the convert, `exopipe3 serve --tier deep --run <label> --stages '
+             'convert`, which makes the served deep run a versioned run with a work directory (the pages read its '
+             'sealed version until the switch; without the convert the pass refuses, deep_chain.unconverted_refusal: '
+             'it would rewrite the served run in place); then the all-nights pass with the judge-again '
+             '(conform_check: a rule\'s finding on an adopted night is a removal), into the deep run\'s work '
+             'directory - `exopipe3 catalog '
+             '--tier deep --run <label> --group-new-state` (preflight..fork), `exopipe3 forced --tier deep --run '
+             '<label>`, `exopipe3 catalog --tier deep --run <label> --from union`, which writes the grouping state, '
+             'source_catalogs_<K>/builder_frozen.json of every key and pulsar_evidence.csv; then the content test '
+             '(OPTB_CATALOG_PLAN item 4: the work directory against the served version); then the served-removals '
+             'count to Gregg, from the gate\'s dry form `exopipe3 serve --tier deep --run <label> --dry-run` (every '
+             'served catalog row, source and queue entry the work directory no longer serves, each source with its '
+             'served panel); '
+             'then the switch, `exopipe3 serve --tier deep --run <label>`, which serves it only with his ruling '
+             'entered for each removal (catalog_conform.APPROVED_SERVED_REMOVALS: the seal\'s gate '
+             'served_removals_approved refuses the switch otherwise, OPTB_CATALOG_PLAN 2c)')
 # arguments of a batch catalog run that the per-hour item sets itself
 OWN_ARGS = (('stages', '--stages'), ('from_stage', '--from'), ('until_stage', '--until'), ('group_mode', '--group-mode'),
             ('group_new_state', '--group-new-state'), ('cells', '--cells'), ('exclude_cells', '--exclude-cells'),
@@ -137,13 +160,24 @@ def _real(p):
     return os.path.realpath(p)
 
 
-def frozen_dir(args, cfg=None):
-    """The all-nights pass's run directory F: --deep-frozen-from, else paths.TRANSIENTS_ROOT/Run_<label>."""
+def frozen_dir(args, cfg=None, lock=False):
+    """The all-nights pass's run directory F (--deep-frozen-from, else paths.TRANSIENTS_ROOT/Run_<label>) as its
+    writer steps read and write it (versions.writer_out, as cli resolves a writer step's --out): a versioned run's
+    pointer -> its WORK directory (never the sealed version it serves; a pointer without one REFUSES); its work
+    directory, or a run that may be converted, -> itself; any other directory unchanged. ``lock``: the run's writer
+    lock taken SHARED and kept until this process ends (versions.hold_writer; a versioned or convertible run only).
+    A directory that resolves into a versions root outside its work directory (a sealed version's real path given as
+    --deep-frozen-from) REFUSES (versions.sealed_out): it is neither read nor written as the frozen state."""
+    from exopipe.phase3.lib.serve import versions
     cfg = cfg or _cfg()
     given = getattr(args, 'deep_frozen_from', None)
-    if given:
-        return os.path.abspath(given)
-    return f'{cfg.paths.TRANSIENTS_ROOT}/Run_{getattr(args, "run_label", None) or cfg.catalog.DEEP_RUN_LABEL}'
+    F = os.path.abspath(given) if given else \
+        f'{cfg.paths.TRANSIENTS_ROOT}/Run_{getattr(args, "run_label", None) or cfg.catalog.DEEP_RUN_LABEL}'
+    W = versions.writer_out(F, lock=lock)
+    bad = versions.sealed_out(W)
+    if bad:
+        raise _rec().Refusal(f'the all-nights pass {F}: {bad}; give the deep run (its pointer) or its work directory')
+    return W
 
 
 def night_dir(F, lst, night, cfg=None):
@@ -154,7 +188,10 @@ def default_out(args):
     """The night directory of the ONE --epochs item; with none or several, the nights' root (run refuses)."""
     from exopipe.phase3.core import cells
     cfg = _cfg()
-    F = frozen_dir(args, cfg)
+    try:
+        F = frozen_dir(args, cfg)
+    except _rec().Refusal as e:         # cli reports a ValueError of the default --out (a pointer, no work directory)
+        raise ValueError(f'the per-hour deep item\'s all-nights pass: {e}') from None
     items = cells.expand_epochs(args.epochs) if getattr(args, 'epochs', None) else []
     if len(items) == 1:
         lst, night = cells.parse_epoch(items[0])
@@ -447,6 +484,21 @@ def _view(run, u, st, out, cfg):
         except (OSError, ValueError) as e:
             u.refuse(f'--resume: the view {view} holds no record of its refused cells ({refused_p}: {type(e).__name__}) - '
                      f'give the item an empty night directory')
+        with open(os.path.join(view, NV.MANIFEST)) as f:
+            man = json.load(f)
+        left = man['left_out']
+        # the hour resolved again: a view is reused only for the attempts it was built from, viewed or left out (an
+        # attempt published since, e.g. one holding the night of a cell left out, would otherwise lose its rows)
+        was = {(a['cell'], a['stokes']): os.path.abspath(a['dir'])
+               for a in list(man['attempts'].values()) + list(left.values())}
+        refused_cells = {c for c, _w in gone}
+        now = {(a['cell'], a['stokes']): os.path.abspath(a['dir']) for a in hour_attempts(label, lst, cfg)
+               if a['cell'] not in refused_cells}
+        if now != was:
+            diff = [(k, was.get(k), now.get(k)) for k in sorted(set(now) | set(was)) if now.get(k) != was.get(k)]
+            u.refuse(f'--resume: {len(diff)} (cell, Stokes) of {lst} resolve now to attempts other than those the '
+                     f'view {view} was built from, viewed or left out ((cell, Stokes), then, now: {diff[:2]}) - give '
+                     f'the item an empty night directory')
         for cell, why_ in gone:                  # the view's D-I11 cell refusals, recorded again by this attempt
             u.refuse_item(os.path.join(cfg.paths.COADD_SB_ROOT, cell), why_, gate='D-I11')
         u.meta['cells_refused'] = [c for c, _w in gone]
@@ -457,8 +509,10 @@ def _view(run, u, st, out, cfg):
             raise rec.NoInput(f'no published deep attempt of {lst}')
         rules = CC.rules_findings(atts)
         if rules:
-            u.refuse(f'D-I10 {len(rules)} of the {len(atts)} published attempts of {lst} were not searched under the in-search '
-                     f'rules at the current version (e.g. {rules[:2]}): the check refuses them. {FIRST_RUN}')
+            from exopipe.phase3.lib.search import deep_step as DS
+            u.refuse(f'D-I10 {len(rules)} of the {len(atts)} published attempts of {lst} were neither searched under '
+                     f'the in-search rules nor adopted at the current version (e.g. {rules[:2]}): the check refuses '
+                     f'them (an archived attempt is adopted by {DS.ADOPT_STAGE})')
         why = {}
         _cells, miss = deep_ported.parents_missing(st['parent_dir'], cfg.paths.COADD_SB_ROOT, why)
         gone = sorted({a['cell'] for a in atts} & set(miss))
@@ -471,7 +525,10 @@ def _view(run, u, st, out, cfg):
             u.refuse(f'D-I11 no cell of {lst} has a parent catalog in {st["parent_dir"]}')
         rec.atomic_write_json(refused_p, refused, place=False)   # read again by a --resume that reuses the view
         try:
-            NV.build_deep(atts, view, label, night)
+            left = NV.build_deep(atts, view, label, night)['left_out']
+        except NV.NoFrame as e:                  # the night-pass gap (OPTB_CATALOG_PLAN 2e): nothing of the night
+            u.meta['cells_refused'], u.meta['no_frame_of_night'] = gone, sorted(e.left_out)
+            raise rec.NoInput(f'the night {night} of {lst}: {e}')
         except NV.ViewRefusal as e:
             u.refuse(f'night view: {e}')
         ok, n, detail = NV.verify_deep(view)
@@ -479,6 +536,10 @@ def _view(run, u, st, out, cfg):
         if not ok:
             u.refuse(f'the night view fails its content test: {detail}')
         u.meta['cells_refused'] = gone
+    u.meta['no_frame_of_night'] = sorted(left)
+    if left:
+        u.note(f'{len(left)} published attempt(s) of {lst} left out of the night view ({NV.NO_FRAME}; '
+               f'{NV.MANIFEST} left_out): {sorted(left)[:6]}{" ..." if len(left) > 6 else ""}')
     u.add_output(os.path.join(view, NV.MANIFEST), 'night_view_manifest', test=False)
     dets, imgs = view_rows(view, night)
     u.meta['night_rows'] = dict(detections=dets, images=imgs)
@@ -831,12 +892,18 @@ def run(args, run, epochs):
         raise rec.Refusal(f'catalog --tier deep --incremental runs its own stages and grouping: do not give {", ".join(named)}')
     label = getattr(args, 'run_label', None) or cfg.catalog.DEEP_RUN_LABEL
     args.run_label = label
-    F = frozen_dir(args, cfg)
+    F = frozen_dir(args, cfg, lock=not run.dry_run)      # the work directory of a versioned run, its writer lock held
     out = os.path.abspath(run.out_root)
     inside = _real(out) == _real(F) or _real(out).startswith(_real(F) + os.sep)
     if inside and not _real(out).startswith(os.path.join(_real(F), '_nights') + os.sep):
         raise rec.Refusal(f'--out {out}: the night directory is never the all-nights pass {F} itself nor a directory of it '
                           f'other than its _nights/')
+    from exopipe.phase3.lib.serve import versions
+    R = versions.work_root(F)
+    if R and not inside and (_real(out) + os.sep).startswith(_real(R) + os.sep):
+        raise rec.Refusal(f'--out {out}: inside the versions root {R} of the all-nights pass but not in its work '
+                          f'directory {F} - the night directory is never written into a sealed version (its _nights/ '
+                          f'is {os.path.join(F, "_nights")})')
     print(f'catalog --tier deep --incremental {lst}_{night}: night directory {out}; all-nights pass {F}', file=sys.stderr)
     if run.dry_run:
         try:

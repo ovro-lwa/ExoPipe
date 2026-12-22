@@ -114,7 +114,8 @@ def fs1_record(path, **ctx):
 # ---------------------------------------------------------------------------------------------------------------------
 
 def _elevation(ra, dec, lst_deg, lat):
-    """Elevation (deg), the writer's formula (phase3_snapshot_cutouts._elevation :142-145), written out."""
+    """Elevation (deg), the writer's formula (clv15 phase3_snapshot_cutouts._elevation :125-128, the in-place writer whose files
+    check (c) judges), written out."""
     ha = math.radians(ra - lst_deg)
     se = (math.sin(math.radians(dec)) * math.sin(math.radians(lat))
           + math.cos(math.radians(dec)) * math.cos(math.radians(lat)) * math.cos(ha))
@@ -123,7 +124,7 @@ def _elevation(ra, dec, lst_deg, lat):
 
 def planet_radec(body, ts):
     """Topocentric RA, Dec (deg) of ``body`` at the minute of frame time ``ts`` ('YYYYMMDD_HHMMSS'), the writer's computation
-    (phase3_snapshot_cutouts.planet_position :124-135: astropy get_body at the site, the GCRS RA/Dec taken as they are, no
+    (clv15 phase3_snapshot_cutouts.planet_position :103-118, in place: astropy get_body at the site, the GCRS RA/Dec taken as they are, no
     frame transformation), written out without its process-wide cache."""
     from astropy.coordinates import EarthLocation, get_body
     from astropy.time import Time
@@ -137,7 +138,8 @@ def planet_radec(body, ts):
 
 def expected_targets(cts, h0, shape, lists, planets):
     """(set of (sample, object directory), number of list entries selected) the writer selects for a cube with frame times
-    ``cts`` (the frames it cut), first valid frame header ``h0`` and frame shape ``shape`` (ny, nx) (write_cutouts :160-186)."""
+    ``cts`` (the frames it cut), first valid frame header ``h0`` and frame shape ``shape`` (ny, nx) (clv15 write_cutouts :131,
+    the planets by pos[nt // 2] :164)."""
     import numpy as np
     from astropy.wcs import WCS
     from exopipe.phase3.lib.photometry import tests as T
@@ -160,10 +162,10 @@ def expected_targets(cts, h0, shape, lists, planets):
         exp.add((tag, T.safe_name(nm)))
         entries += 1
     mid = cts[len(cts) // 2]
-    first = next(t for t in cts if t[:12] == mid[:12])   # the writer's ephemeris entry: the first frame of the mid frame's
-    #                                                      10-minute key ts[:12] (planet_position :126, PLANET_EPHEM_QUANTUM_MIN)
+    # the writer's ephemeris entry: the mid frame's own UTC minute (planet_position, key ts[:8] + ts[9:13], PLANET_EPHEM_QUANTUM_MIN;
+    # clv15 0cac4e9 - before, the first frame of the mid frame's 10-minute key ts[:12])
     for body in planets:
-        ra0, dec0 = planet_radec(body, first)
+        ra0, dec0 = planet_radec(body, mid)
         if _elevation(ra0, dec0, lst_mid, lat) < cc.MIN_EL_DEG or not inside(ra0, dec0):
             continue
         exp.add((ph.PLANET_SAMPLE, body.capitalize()))

@@ -598,6 +598,31 @@ def covers(table_path, selected_csv, omission=None):
     return bad
 
 
+def omitted_in(selected_csv, cands, omission):
+    """{cand_id}: the detections of ``cands`` whose row of the builder's input ``selected_csv`` lies in an OMIT cell of
+    ``omission`` (the Omission the stage read once; the same test as covers: Omission.omitted on the row's cand_id, Stokes and
+    LST) - the rows the runner drops from the builder input, which no catalog of the build can hold. A detection of ``cands``
+    without a row in the input is not counted (the delta content test then finds it in no source); no omission: none. A row
+    of ``cands`` whose cell the table does not decide, or whose cand_id names no cell, REFUSES (StageRefusal, S-G28)."""
+    if omission is None:
+        return set()
+    want, out, unc = set(cands), set(), set()
+    with open(selected_csv, newline='') as f:
+        for r in csv.DictReader(f):
+            if r['cand_id'] not in want:
+                continue
+            try:
+                if omission.omitted(r['cand_id'], r.get('stokes'), r.get('lst', '')):
+                    out.add(r['cand_id'])
+            except _bg().Uncovered as e:
+                unc.add(e.cell)
+            except _bg().Refused as e:
+                raise StageRefusal(f'S-G28 {e}')
+    if unc:
+        raise StageRefusal(f'S-G28 {omission.uncovered(unc, selected_csv)}')
+    return out
+
+
 # =====================================================================================================================
 # the deep identity stage under design B (lib/catalog/deep_chain.st_identity, WAVE2 GROUPING)
 # =====================================================================================================================

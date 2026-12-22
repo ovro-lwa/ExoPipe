@@ -47,11 +47,15 @@ OPS_REPO = '/lustre/gh/main/exopipe_ops'
 # the live clv15 directory). The port is by design, not by that switch: each run's own record (lib/catalog/run_samples.py) - the
 # tests' production side runs with no SNAPCOMB_REJUDGE_SAMPLES (prod_view clears SNAP*), i.e. on the live clv15 catalogs, which
 # are the bytes the synthetic runs recorded (tests/snapshot_chain_fixture.py copies them before its chain child reads them).
-PIN_COMMIT = '352ef1346f7e84a02ff9f6da6ee12ee3619d0f46'
+# Moved from 352ef13 to exopipe_ops e282055 (2026-12-19 02:13, the newest commit touching a pinned file; the other pinned files
+# unchanged since 352ef13) with the exact-elevation pull request: 4dec088 (the view's exact elevation floor in every tier on
+# served rows, R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED; it supersedes b114ff3's 1-minute floor) and
+# e282055 (the record's pass / remove verdict vocabulary and the gross-corruption time bounds).
+PIN_COMMIT = 'e282055e40e999bbe029829d9a31ff78d6e568e0'
 PIN_BLOBS = {
-    'snapshot_combined_view.py': 'f92c307d38c6025a61a3e5c1967eb994c5f21f53',        # 352ef13 (fba778e, b114ff3, 5c49199, dbc40a6)
+    'snapshot_combined_view.py': '515f7840c5c3156c47a6d61555c34791c129a752',        # 4dec088 (352ef13, fba778e, b114ff3, 5c49199, dbc40a6)
     'snapshot_deep_omission.py': 'b55e6d76d64ed2d289834edce963119a2e48fdb1',        # dbc40a6
-    'snapshot_rejudge.py': 'f6f3c620c8618c2f8f0f4a9571bb0dcbe788e5e9',              # b114ff3 (dbc40a6 new)
+    'snapshot_rejudge.py': '30f1ca525538c0ef71ed762d76ad717a3593096b',              # e282055 (4dec088, b114ff3; dbc40a6 new)
     'sublst_deep_omission.py': 'a031a978422129f40fc83285169ccde89ec3f2f9',          # dde1760
     'sublst_deep_omission_drop.py': '23f61f185614f0c66a4638ab8c57909bb1ef570c',     # 40d6f42 (35aad1a)
     'sublst_cumulative.py': '540491780d9d35a01bd7a8cf9e4e8c7ea00632c6',             # d1616d6 (0d4f1a9)

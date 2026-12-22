@@ -38,14 +38,27 @@ checks, runnable with python, under a minute. Scratch under $TMPDIR.
    copied in, the lines written on the old version during the publish caught up, a journal begun on it during the publish -
    a first label - in the served version, the old version unchanged), a journal begun on the old version across the switch
    merged with its lines first, G33 refuses an HTML page naming the work directory and an absolute link into it, G32 in a
-   publish refuses and frees the coalescing slot, a refused stage discards the snapshot, a switch of U by another serve during the publish refuses, a
+   publish refuses and frees the coalescing slot, the served-removals gate (a served catalog row the work directory
+   lost refuses the seal, named, the snapshot discarded; the dry form says so; approved, it switches), a refused stage
+   discards the snapshot, a switch of U by another serve during the publish refuses, a
    failed catch-up is owed and completed by the next serve, a partial stage selection refuses, convert twice is no-input, a
    parity convert refuses, retire runs for deep (a dry run; with --retire-apply its own plan applied, the served version kept).
 9. cli: an injected run with --out U (a versioned run) is guarded on U's work directory and its writer lock, never on the
    version U names; nothing is written into the version.
+10. Review of #278 round 4: every test - run by main() as a script, or collected one by one under pytest - sees a
+   scratch deep served-run root (make_world: main() and the module fixture _world), and a test that makes runs in the
+   root refuses before writing unless it lies under TMP (scratch_root; M1); under MULTIPLES_RULE 'one-rule' a deep
+   publish refuses before the convert and the coalescing slot, a convert alone does not (S2); another path to a run of
+   the deep root under any name takes the root entry's writer lock, held off by a snapshot's exclusive lock, and a
+   sealed version's path is never convertible and gets no lock inside it (S1).
+
+Run it as a script or under pytest (each test then asserts its own checks):
+
+    env TMPDIR=<scratch> python -m pytest -q tests/test_publish_versions_deep_lst.py
 """
 import contextlib
 import fcntl
+import io
 import json
 import os
 import select
@@ -64,8 +77,72 @@ TMP = os.path.join(tempfile.gettempdir(), 'exopipe3_tests_publish_versions_deep_
 from exopipe.phase3.config import CFG                      # noqa: E402
 from exopipe.phase3.core.record import Refusal, Run        # noqa: E402
 from exopipe.phase3.lib.serve import versions              # noqa: E402
+from exopipe.phase3.lib.serve import served_removals as SR  # noqa: E402
 
 FAILS, N = [], [0]
+
+
+def make_world():
+    """THE SCRATCH WORLD every test runs in, as a script (main) and under pytest (the module fixture _world): TMP made
+    fresh and the deep served-run root (paths[serve.RUN_ROOT_KEY['deep']]) redirected to TMP/deeproot (a test that makes
+    runs in a root patches its own under TMP). Returns the function that drops the writer locks, restores the root and
+    removes TMP. Review of #278 round 4, M1: pytest collects each test on its own, outside main()."""
+    key = CFG.serve.RUN_ROOT_KEY['deep']
+    was = getattr(CFG.paths, key)
+
+    def restore():
+        release_writers()
+        setattr(CFG.paths, key, was)
+        shutil.rmtree(TMP, ignore_errors=True)
+    shutil.rmtree(TMP, ignore_errors=True)
+    os.makedirs(f'{TMP}/deeproot')
+    setattr(CFG.paths, key, f'{TMP}/deeproot')
+    return restore
+
+
+def scratch_root():
+    """SR.deep_root(), REFUSED (AssertionError, before the caller writes anything) unless its real path lies under
+    TMP's: every test that makes runs in the deep served-run root takes the root from here (M1)."""
+    root = SR.deep_root()
+    real, tmp = os.path.realpath(root), os.path.realpath(TMP)
+    if not real.startswith(tmp + os.sep):
+        raise AssertionError(f'the deep served-run root {root} (real path {real}) is not under the test scratch {tmp}: '
+                             f'a test makes runs in it - REFUSED, nothing written')
+    return root
+
+
+try:
+    import pytest
+except ImportError:                  # run as a script: main() makes the world
+    pytest = None
+if pytest is not None:
+    @pytest.fixture(autouse=True, scope='module')
+    def _world():
+        restore = make_world()
+        try:
+            yield
+        finally:
+            restore()
+
+    @pytest.fixture(autouse=True)
+    def _each(request):
+        """Every collected test: the deep served-run root under TMP before it runs (each_test_guard), and none of its
+        checks failed (check records a failure without raising)."""
+        each_test_guard(request.node.name)
+        before = len(FAILS)
+        yield
+        release_writers()
+        assert len(FAILS) == before, FAILS[before:]
+
+
+EACH = []       # the tests each_test_guard passed (under pytest, through _each): test_scratch_root_guard reads it
+
+
+def each_test_guard(name):
+    """The guard of every collected test (the autouse fixture _each): scratch_root, then ``name`` noted in EACH - so
+    test_scratch_root_guard notices a missing _each, or one that no longer calls this (review of #278, NIT 3)."""
+    scratch_root()
+    EACH.append(name)
 
 
 def check(what, ok, detail=''):
@@ -181,7 +258,7 @@ def test_work():
     release_writers()
     key = CFG.serve.RUN_ROOT_KEY['deep']
     with patch((CFG.paths, key, d)):
-        fresh = f'{d}/Run_NEW'
+        fresh = f'{scratch_root()}/Run_NEW'                 # M1: the root under TMP before a run is made in it
         os.makedirs(fresh)
         check('a run in the deep served-run root may be converted: its writer steps lock it before any lock file exists',
               versions.convertible(fresh) and versions.writer_lock_of(fresh) == versions.writer_lock_file(versions.root_of(fresh))
@@ -564,8 +641,8 @@ def test_place():
     write(f'{P}/candidates/V/x.txt', 'hour 5')
     real_pv = tier_sublst.place_version
 
-    def changed_after_seal(u, P_, U_, note, cat_dir):
-        sw = real_pv(u, P_, U_, note, cat_dir)
+    def changed_after_seal(u, P_, U_, note, cat_dir, guard=None):
+        sw = real_pv(u, P_, U_, note, cat_dir, guard)
         write(f'{sw["current"].run}/candidates/V/x.txt', 'written after the seal')
         return sw
     ran.clear()
@@ -621,7 +698,7 @@ def test_g30():
               (sublst_build, 'omission_table', lambda p, u: f'{d}/table.csv'),
               (grouping_stage, 'mode', lambda: types.SimpleNamespace(design_b=False)),
               (deep_omission, 'tenmin_rule_check', lambda l: None),
-              (deep_omission, 'tenmin_size_gate', lambda: ('1.7', {}, 'production'))]
+              (deep_omission, 'tenmin_size_gate', lambda lst: ('1.7', {}, 'production'))]
     with patch(*common, (scripts, 'run', merge(False))):
         u = sublst_build.build_stage(Run('serve', ['test'], f'{d}/rec', CFG, config_sections=None), plan)
     check('no switch during the merge (a log written into a legacy LST run): no G31 refusal (the next gate refuses this '
@@ -745,6 +822,11 @@ def test_deep():
     os.makedirs(f'{d}/real')
     real = legacy_run(f'{d}/real/Run_P3SX')
     write(f'{real}/judgements_V/judgements.jsonl', '{"line": 0}\n')
+    # what the served-removals gate compares (a served version without a catalog or a source refuses): a row, a source
+    for name in ('master_catalog.csv', 'selected_all.csv'):
+        write(f'{real}/{name}', 'cand_id\nVD_0\n')
+    write(f'{real}/source_catalogs_V/23MHz_sources_survivors.csv', 'source_id\nJ1\n')
+    write(f'{real}/source_catalogs_I/README.txt', 'no Stokes I source in this stand-in\n')   # a served run holds both
     U = f'{d}/served/Run_P3SX'
     os.makedirs(os.path.dirname(U))
     os.symlink(real, U)
@@ -765,7 +847,7 @@ def test_deep():
     def views(run, p, state, marker=True):
         calls.append(('views', p.U, marker))
         if not hooks.get('no_queue'):
-            write(f'{p.U}/judgements/queue_p3s3_V.txt', 'J1\n')
+            write(f'{p.U}/judgements/queue_p3s3_V.txt', hooks.get('queue', 'J1_05h_2025-01-01_23MHz\n'))  # page id
             write(f'{p.U}/source_catalogs_V/23MHz_sources_survivors.csv', 'source_id\nJ1\n')
         if hooks.get('views'):
             return hooks.pop('views')(run, p)
@@ -790,8 +872,54 @@ def test_deep():
              (flow, 'test_stage', test_stage), (flow, 'start_stage', start),
              (flow, 'hub_stage', lambda run, p, s: calls.append(('hub',))),
              (flow, 'verify_stage', lambda run, p: calls.append(('verify',)))]
+    # the production config's APPROVED_SERVED_REMOVALS stay in force: they are Run_P3S5's, ignored by this run's switch;
+    # the deep served-run root the approvals' run labels are checked against (R3-5) holds Run_P3S5 and Run_TEST
+    stubs.append((CFG.paths, CFG.serve.RUN_ROOT_KEY['deep'], f'{d}/deeproot'))
+    # the publishes below run under MULTIPLES_RULE 'production' (the views stage is stubbed); 'one-rule' (the
+    # configured value) refuses a publish before any stage (S2), tested on its own below
+    stubs.append((CFG.catalog_grouping, 'MULTIPLES_RULE', 'production'))
     default = [s for s in deep.STAGES if s not in deep.DEFAULT_OFF]
     with patch(*stubs):
+        root = scratch_root()                       # M1: the root under TMP before a run is made in it
+        for lab in ('P3S5', plan.label):
+            os.makedirs(f'{root}/Run_{lab}')
+        # THE DEEP TIER PUBLISHES ONLY THROUGH VERSIONS: a production (non-parity) serve of the unconverted run refuses,
+        # naming the convert, nothing done; the dry form says so; a parity serve runs in place as before
+        before = sorted(os.listdir(real))
+        why = refuses(serve, default)
+        check('a non-parity serve of an unconverted deep run: REFUSED (convert first), nothing done', why
+              and f'{U} is not a versioned run: the deep tier publishes only through versions - convert first: '
+              'exopipe3 serve --tier deep --run TEST --stages convert; without it the pass rewrites the served run in '
+              'place; nothing done' in why and not calls and os.readlink(U) == real
+              and sorted(os.listdir(real)) == before
+              and not versions.all_versions(U), (why, calls))
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                deep.describe(types.SimpleNamespace(**dict(vars(plan), pages=[])), default, args)
+        except Exception as e:                      # noqa: BLE001 - reported by the check
+            buf.write(f'describe raised {type(e).__name__}: {e}')
+        check('its dry form: WOULD REFUSE, convert first', f'  WOULD REFUSE: {U} is not a versioned run - convert '
+              'first: exopipe3 serve --tier deep --run TEST' in buf.getvalue(), buf.getvalue())
+        ran = []
+        with patch((deep, 'in_place', lambda a, r, p, st: ran.append((p.parity, list(st))))):
+            why = refuses(serve, default)
+            with patch((plan, 'parity', True)):
+                serve(default)
+        check('the refusal comes before the in-place stages; a parity serve of the unconverted run runs them in place '
+              'as before', why and 'convert first' in why and ran == [(True, default)], (why, ran))
+        # S2 (review of #278 round 4): under MULTIPLES_RULE 'one-rule' a publish (views, test, carry or start among the
+        # stages) refuses before ANY stage - the convert (a lasting change) and the coalescing slot included
+        taken, n_calls = [], len(calls)
+        with patch((CFG.catalog_grouping, 'MULTIPLES_RULE', 'one-rule'),
+                   (sublst_build, 'coalesced', lambda *a, **k: taken.append(a))):
+            whys = [refuses(serve, sel) for sel in (['convert'] + default, ['convert', 'views', 'test', 'start'],
+                                                    ['convert', 'carry'])]
+        check('S2: one-rule, the convert selected with the publish stages: refused before any stage, naming the '
+              'pending decision - U unconverted, no versions root, no slot taken, no stage run',
+              all(w and deep.MULTIPLES_PENDING in w and 'refused before any stage' in w for w in whys) and not taken
+              and len(calls) == n_calls and os.readlink(U) == real and not os.path.exists(versions.root_of(U))
+              and not versions.all_versions(U), (whys, taken, calls[n_calls:]))
         # a writer step started before the conversion (on the legacy run, no versions root yet) blocks it
         wp = writer_step(U, 4)
         ln = line_with(wp.stdout, 'LOCKED')
@@ -812,7 +940,8 @@ def test_deep():
             late['waits'] = line_with(late['p'].stderr, 'waits up to')
         hooks['index'] = during_convert
         t0 = time.time()
-        run = serve(['convert'])
+        with patch((CFG.catalog_grouping, 'MULTIPLES_RULE', 'one-rule')):     # S2: a convert alone is not refused
+            run = serve(['convert'])
         waited = time.time() - t0
         wp.wait(30)
         out2, _ = late['p'].communicate(timeout=120)
@@ -823,14 +952,23 @@ def test_deep():
               and u.status == 'done' and wp.returncode == 0, (waited, u.status, u.reason))
         check('a writer step started during the conversion waits for it, then writes the work directory, never the version',
               late.get('waits') and out2.split() == ['LOCKED', W], (late.get('waits'), out2))
-        check('convert: U a pointer to the sealed clone, the legacy run the work directory, the journal line written during the '
-              'conversion caught up', u.name == 'deep_Run_P3SX_convert' and u.status == 'done' and v1 is not None
+        check('convert (alone, under MULTIPLES_RULE one-rule: S2): U a pointer to the sealed clone, the legacy run the '
+              'work directory, the journal line written during the conversion caught up',
+              u.name == 'deep_Run_P3SX_convert' and u.status == 'done' and v1 is not None
               and os.path.isdir(W) and not os.path.exists(real) and versions.verify(v1)[0]
               and read(f'{U}/judgements_V/judgements.jsonl').splitlines() == ['{"line": 0}', '{"line": "during convert"}']
               and u.meta.get('journals') == ['judgements_V'], (u.status, u.reason, u.meta.get('caught_up')))
         run = serve(['convert'])
         check('convert twice: no-input, nothing changed', run.units[-1].status == 'no-input'
               and versions.served(U).vid == v1.vid, (run.units[-1].status, run.units[-1].reason))
+        taken, n_calls, vids = [], len(calls), [x.vid for x in versions.all_versions(U)]
+        with patch((CFG.catalog_grouping, 'MULTIPLES_RULE', 'one-rule'),
+                   (sublst_build, 'coalesced', lambda *a, **k: taken.append(a))):
+            why = refuses(serve, default)
+        check('S2: one-rule, a publish of the converted run: refused before the coalescing slot (never taken), the '
+              'catch-up and the snapshot - no version made, U on its version', why and deep.MULTIPLES_PENDING in why
+              and not taken and len(calls) == n_calls and [x.vid for x in versions.all_versions(U)] == vids
+              and versions.served(U).vid == v1.vid, (why, taken, calls[n_calls:]))
         # a publish: a writer step wrote the work directory; a label is posted on the served version during the publish
         write(f'{W}/a.txt', 'C' * 100)
         write(f'{W}/new_product.csv', 'n\n')
@@ -898,6 +1036,94 @@ def test_deep():
                   any(x.status == 'refused' and 'G33' in (x.reason or '') for x in run.units)
                   and versions.served(U).vid == cur and len(versions.all_versions(U)) == n,
                   [(x.name, x.status, (x.reason or '')[:160]) for x in run.units])
+        # THE SERVED-REMOVALS GATE (OPTB_CATALOG_PLAN 2c): the work directory serves two catalog rows; a publish
+        # without one of them refuses at the seal, naming it, the snapshot discarded, U unchanged, and the dry form says
+        # so; with an approved entry it switches, its unit naming the removal with the ruling
+        hooks.pop('views', None)
+        write(f'{W}/master_catalog.csv', 'cand_id\nVD_0\nVD_1\nVD_2\n')
+        write(f'{W}/selected_all.csv', 'cand_id\nVD_0\nVD_1\nVD_2\n')
+        # the pass's union and singles tier of J1, from which the dry form derives the view the stub writes
+        gin = [f'{W}/source_catalogs/23MHz_sources_survivors.csv',
+               f'{W}/source_catalogs_V_wb/23MHz_sources_survivors.csv', f'{W}/judgements/queue_p3s3_V_wb.txt']
+        write(gin[0], 'source_id,band,stokes\nJ1,23MHz,V\n')
+        write(gin[1], 'source_id,band\nJ1,23MHz\n')
+        write(gin[2], 'J1_05h_2025-01-01_23MHz\n')        # its tier queue, from which the dry form derives the queue
+        run = serve(default)
+        gcur = versions.served(U)
+        check('the served-removals gate: rows added pass, three rows served', read(f'{U}/master_catalog.csv').split()
+              == ['cand_id', 'VD_0', 'VD_1', 'VD_2'] and gcur.vid != cur, [(x.name, x.status, (x.reason or '')[:200])
+                                                                   for x in run.units])
+        write(f'{W}/master_catalog.csv', 'cand_id\nVD_0\nVD_1\n')
+        write(f'{W}/selected_all.csv', 'cand_id\nVD_0\nVD_1\n')
+        gn, dry = len(versions.all_versions(U)), deep.removals_describe(U, plan.label)
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):          # (the stand-in page carries no family: no page scan)
+                deep.describe(types.SimpleNamespace(**dict(vars(plan), pages=[])), default, args)
+        except Exception as e:                      # noqa: BLE001 - reported by the check
+            buf.write(f'describe raised {type(e).__name__}: {e}')
+        check('serve --dry-run (describe) prints the dry form: it would refuse the switch, naming the row',
+              'WOULD REFUSE THE SWITCH - 1 rows and 0 sources' in buf.getvalue()
+              and 'row VD_2 (master_catalog.csv and selected_all.csv) NOT APPROVED' in buf.getvalue(), buf.getvalue())
+        run = serve(default)
+        sw = [x for x in run.units if x.name == 'deep_Run_P3SX_switch'][0]
+        check('a served row the work directory lost: the switch refused at the seal (served_removals_approved), the '
+              'row named, the snapshot discarded, U unchanged; the dry form would refuse, naming it',
+              sw.status == 'refused'
+              and (sw.reason or '').startswith('served_removals_approved: the version')
+              and 'row VD_2 (master_catalog.csv and selected_all.csv) NOT APPROVED' in sw.reason
+              and versions.served(U).vid == gcur.vid and len(versions.all_versions(U)) == gn
+              and 'WOULD REFUSE THE SWITCH - 1 rows and 0 sources' in dry[0]
+              and any('row VD_2' in x and 'NOT APPROVED' in x for x in dry), (sw.status, sw.reason, dry))
+        # an approval of the same row for another deep run approves nothing here
+        with patch((CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', (('P3S5', 'VD_2', 'R-TEST-GATE'),))):
+            dry = deep.removals_describe(U, plan.label)
+            run = serve(default)
+        sw = [x for x in run.units if x.name == 'deep_Run_P3SX_switch'][0]
+        check('the row approved for another run (P3S5): refused here, the dry form too', sw.status == 'refused'
+              and 'row VD_2 (master_catalog.csv and selected_all.csv) NOT APPROVED' in (sw.reason or '')
+              and versions.served(U).vid == gcur.vid and 'WOULD REFUSE THE SWITCH - 1 rows' in dry[0],
+              (sw.status, (sw.reason or '')[:300], dry[:1]))
+        # R3-5: the same approval beside an entry whose run label names no deep run (a mistyped label): refused
+        with patch((CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', ((plan.label, 'VD_2', 'R-TEST-GATE'),
+                                                                      ('P3S55', 'VD_2', 'R-TEST-GATE')))):
+            dry = deep.removals_describe(U, plan.label)
+            run = serve(default)
+        sw = [x for x in run.units if x.name == 'deep_Run_P3SX_switch'][0]
+        check('R3-5: an approval entry whose run label (P3S55) names no deep run under the deep root: the switch '
+              'refused at the seal (its own approval beside it notwithstanding), the dry form too, U unchanged',
+              sw.status == 'refused' and 'run label(s) P3S55 name no deep run under ' in (sw.reason or '')
+              and versions.served(U).vid == gcur.vid and 'WOULD REFUSE THE SWITCH' in dry[0]
+              and 'P3S55 name no deep run' in dry[0], (sw.status, (sw.reason or '')[:300], dry[:1]))
+        with patch((CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', ((plan.label, 'VD_2', 'R-TEST-GATE'),))):
+            dry = deep.removals_describe(U, plan.label)
+            run = serve(default)
+        sw = [x for x in run.units if x.name == 'deep_Run_P3SX_switch'][0]
+        check('the removal approved: the dry form would pass; the publish switches, its unit naming the removal with '
+              'its ruling', 'the switch would pass' in dry[0] and sw.status == 'done'
+              and versions.served(U).vid != gcur.vid
+              and read(f'{U}/master_catalog.csv').split() == ['cand_id', 'VD_0', 'VD_1']
+              and 'row VD_2 (master_catalog.csv and selected_all.csv) approved (R-TEST-GATE)' in '\n'.join(sw.notes)
+              and 'each approved' in str(sw.meta.get('served_removals')), (dry, sw.status, sw.reason, sw.notes[-1:]))
+        # a served queue's source the new queue no longer names (its catalog source kept): refused at the seal, named
+        gq, gn = versions.served(U), len(versions.all_versions(U))
+        hooks['queue'] = 'J2_05h_2025-01-01_23MHz\n'
+        run = serve(default)
+        hooks.pop('queue')
+        sw = [x for x in run.units if x.name == 'deep_Run_P3SX_switch'][0]
+        check('a source the served queue names that the new queue drops: the switch refused at the seal, the queue and '
+              'the served page named, the snapshot discarded, U unchanged', sw.status == 'refused'
+              and '  queue queue_p3s3_V.txt: source V/23MHz:J1 (served pages J1_05h_2025-01-01_23MHz) NOT APPROVED'
+              in (sw.reason or '') and versions.served(U).vid == gq.vid and len(versions.all_versions(U)) == gn,
+              (sw.status, (sw.reason or '')[:600]))
+        for p in gin:
+            os.remove(p)
+            if not os.listdir(os.path.dirname(p)):
+                os.rmdir(os.path.dirname(p))
+        for name in ('master_catalog.csv', 'selected_all.csv'):
+            write(f'{W}/{name}', 'cand_id\nVD_0\n')
+        versions.switch(U, v2, note='back')
+        n, cur = len(versions.all_versions(U)), versions.served(U).vid
         # G32 in a publish: a writer step holds the lock past the wait; the snapshot refuses, the coalescing slot is free
         from exopipe.phase3.lib.serve import coalesce
         wp = writer_step(U, 3)
@@ -925,6 +1151,10 @@ def test_deep():
         # another serve switches U during this publish: refused, discarded
         other = versions.begin(U, note='another serve')
         write(os.path.join(other.run, 'a.txt'), 'other')
+        for name in ('master_catalog.csv', 'selected_all.csv'):          # what the served-removals gate compares
+            write(os.path.join(other.run, name), 'cand_id\nVD_0\n')
+        write(os.path.join(other.run, 'source_catalogs_V/23MHz_sources_survivors.csv'), 'source_id\nJ1\n')
+        write(os.path.join(other.run, 'source_catalogs_I/README.txt'), 'no Stokes I source\n')
         orec = versions.seal(other, note='another serve')
 
         def switch_away(run, p):
@@ -935,6 +1165,31 @@ def test_deep():
               any(x.status == 'refused' and 'whose journals the snapshot holds' in (x.reason or '') for x in run.units)
               and versions.served(U).vid == other.vid and len(versions.all_versions(U)) == n + 1,
               [(x.name, x.status, (x.reason or '')[:120]) for x in run.units])
+        # U serving a version without master_catalog.csv (a wrong path, not "nothing served"): the gate refuses
+        bare = versions.begin(U, note='a version without a catalog')
+        write(os.path.join(bare.run, 'a.txt'), 'bare')
+        versions.switch(U, bare, note='bare', record=versions.seal(bare, note='bare'))
+        nb = len(versions.all_versions(U))
+        run = serve(default)
+        check('U serving a version without master_catalog.csv: the switch refuses at the seal '
+              '(served_removals_approved), the snapshot discarded, U unchanged',
+              any(x.status == 'refused' and 'holds no master_catalog.csv' in (x.reason or '') for x in run.units)
+              and versions.served(U).vid == bare.vid and len(versions.all_versions(U)) == nb,
+              [(x.name, x.status, (x.reason or '')[:160]) for x in run.units])
+        # U serving a version without source_catalogs_I (its rows and V sources there): the gate refuses, never "nothing
+        # of it served"
+        noI = versions.begin(U, note='a version without source_catalogs_I')
+        for name in ('master_catalog.csv', 'selected_all.csv'):
+            write(os.path.join(noI.run, name), 'cand_id\nVD_0\n')
+        write(os.path.join(noI.run, 'source_catalogs_V/23MHz_sources_survivors.csv'), 'source_id\nJ1\n')
+        versions.switch(U, noI, note='noI', record=versions.seal(noI, note='noI'))
+        nb = len(versions.all_versions(U))
+        run = serve(default)
+        check('U serving a version without source_catalogs_I: the switch refuses at the seal, the snapshot discarded, '
+              'U unchanged', any(x.status == 'refused' and 'holds no source_catalogs_I - a served version is compared '
+                               'whole' in (x.reason or '') for x in run.units)
+              and versions.served(U).vid == noI.vid and len(versions.all_versions(U)) == nb,
+              [(x.name, x.status, (x.reason or '')[:160]) for x in run.units])
         versions.switch(U, v2, note='back')
         # a failed catch-up after the switch is owed; the next serve completes it first
         real_cu = sublst_build.catch_up
@@ -1015,9 +1270,223 @@ def test_cli_injected():
           and versions.verify(v)[0] and sorted(os.listdir(v.run)) == ['a.txt'], (os.listdir(W), versions.verify(v)))
 
 
+# ---- 10. other paths to a deep run; sealed versions (review of #278 round 4, S1) ---------------------------------
+def test_aliases():
+    """S1: the writer lock is named after the run's name (writer_lock_file), so another path to a run of the deep
+    served-run root under another name - deep_current -> the root's run, a link to the directory a root entry links to,
+    a link to a run directory of the root - took a lock of its own that a snapshot's exclusive lock never held off. Each
+    is resolved and locked as the root entry (root_entry; writer_lock_of, writer_out) and waits for the snapshot (G32
+    here); a link to a converted run's work directory takes the run's lock. A sealed version's path - a placed run's (no
+    work directory) and a converted run's - is never convertible: no writer lock, none made inside the version
+    (hold_writer refuses)."""
+    d = f'{TMP}/aliases'
+    with patch((CFG.paths, CFG.serve.RUN_ROOT_KEY['deep'], f'{d}/root')):
+        root = scratch_root()                       # M1: before any write - this test makes runs in the deep root
+        real = legacy_run(f'{d}/elsewhere/Run_AL')                  # a root entry linking out, as Run_P3S5
+        os.makedirs(root)
+        os.symlink(real, f'{root}/Run_AL')
+        legacy_run(f'{root}/Run_AD')                                # a run directory in the root
+        os.makedirs(f'{d}/links')
+        links = {n: f'{d}/links/{n}' for n in ('deep_current', 'real_alias', 'ad_alias')}
+        for n, target in (('deep_current', f'{root}/Run_AL'), ('real_alias', real), ('ad_alias', f'{root}/Run_AD')):
+            os.symlink(target, links[n])
+        want = {'deep_current': f'{root}/Run_AL', 'real_alias': f'{root}/Run_AL', 'ad_alias': f'{root}/Run_AD'}
+        got = {n: (versions.root_entry(p), versions.writer_lock_of(p), versions.writer_out(p, lock=False))
+               for n, p in links.items()}
+        check('S1: another path to a root run under another name: resolved as the root entry, its writer lock the '
+              'entry\'s; the entry itself and an unrelated directory are no alias',
+              all(got[n] == (want[n], versions.writer_lock_file(versions.root_of(want[n])), want[n]) for n in links)
+              and versions.root_entry(f'{root}/Run_AL') is None and versions.root_entry(f'{d}/links') is None
+              and not versions.convertible(f'{d}/links'), got)
+        out = {}
+        with patch((CFG.serve, 'WRITER_LOCK_WAIT_S', 0.2)):
+            with versions.writer_lock(f'{root}/Run_AL', what='the test snapshot'):
+                for n in ('deep_current', 'real_alias'):
+                    out[n] = refuses(versions.writer_out, links[n])
+                    release_writers()
+            with versions.writer_lock(f'{root}/Run_AD', what='the test snapshot'):
+                out['ad_alias'] = refuses(versions.writable, links['ad_alias'])
+                release_writers()
+        stray = [f for top in (f'{d}/elsewhere', root, f'{d}/links') for f in os.listdir(top)
+                 if f.endswith('.writer.lock') and not f.startswith(('.Run_AL', '.Run_AD'))]
+        check('S1: a writer of each alias waits for the snapshot of the root entry (G32 past the wait); no lock file '
+              'of its own name', all(w and w.startswith('G32 writer lock') for w in out.values()) and len(out) == 3
+              and not stray, (out, stray))
+        # a link to a converted run's work directory
+        C = legacy_run(f'{d}/conv/Run_CV')
+        v = versions.begin(C, note='test')
+        write(os.path.join(v.run, 'x.txt'), 'x')
+        versions.publish(C, v)
+        W = versions.work_path(C)
+        os.makedirs(W)
+        os.symlink(W, f'{d}/links/work_alias')
+        check('S1: a link to a converted run\'s work directory under another name: the run\'s writer lock',
+              versions.work_root(f'{d}/links/work_alias') == os.path.realpath(versions.root_of(C))
+              and versions.writer_lock_of(f'{d}/links/work_alias') == versions.writer_lock_file(versions.root_of(C)),
+              versions.writer_lock_of(f'{d}/links/work_alias'))
+        # sealed versions: a placed run of the root (no work directory, as Run_SLST02B) and a converted one
+        P = f'{root}/Run_PT'
+        v = versions.begin(P, note='test')
+        write(os.path.join(v.run, 'a.txt'), 'x')
+        versions.publish(P, v)
+        K = legacy_run(f'{root}/Run_KV')
+        v = versions.begin(K, note='test')
+        write(os.path.join(v.run, 'a.txt'), 'x')
+        versions.publish(K, v)
+        os.makedirs(versions.work_path(K))
+        os.symlink(P, f'{d}/links/pt_alias')
+        os.symlink(versions.root_of(P), f'{d}/links/vroot_alias')
+        release_writers()
+
+        def snapshot_lock(U):
+            with versions.writer_lock(U):
+                pass
+        res = {}
+        for U in (P, K):
+            vrun = versions.served(U).run
+            vdir = os.path.dirname(vrun)
+            before = sorted(os.listdir(vdir))
+            res[U] = (versions.convertible(vrun), versions.writer_lock_of(vrun), versions.writer_out(vrun),
+                      dict(versions._WRITER), refuses(versions.hold_writer, versions.root_of(vrun)),
+                      sorted(os.listdir(vdir)) == before and not [f for f in before if f.endswith('.lock')],
+                      refuses(snapshot_lock, vrun), sorted(os.listdir(vdir)) == before)
+            release_writers()
+        check('S1: a sealed version\'s path (a placed run, a converted run): not convertible, no writer lock, '
+              'writer_out unchanged with no lock taken; hold_writer refuses a lock inside the version; nothing made '
+              'in it',
+              all(r[:4] == (False, None, versions.served(U).run, {}) and r[4]
+                  and 'would be made inside a version' in r[4] and 'lies inside the versions root' in r[4] and r[5]
+                  and r[6] and 'would be made inside a version' in r[6] and r[7] for U, r in res.items()), res)
+        check('S1: a link to a pointer of the root is no alias (its real path is the sealed version): not convertible, '
+              'refused by sealed_out', versions.root_entry(f'{d}/links/pt_alias') is None
+              and not versions.convertible(f'{d}/links/pt_alias') and versions.writer_lock_of(f'{d}/links/pt_alias')
+              is None and versions.sealed_out(f'{d}/links/pt_alias'), versions.sealed_out(f'{d}/links/pt_alias'))
+        check('S1: a link to a versions root of the root is no alias: not convertible',
+              versions.root_entry(f'{d}/links/vroot_alias') is None
+              and not versions.convertible(f'{d}/links/vroot_alias')
+              and versions.writer_lock_of(f'{d}/links/vroot_alias') is None,
+              versions.root_entry(f'{d}/links/vroot_alias'))
+
+
+def test_root_entries():
+    """Review of #278: NIT 1 - a path directly in the deep served-run root was never resolved (root_entry returned
+    None), so a link in the root to another entry took a writer lock of its own: a link in the root sharing its real
+    path with a directory entry is refused (root_entry, convertible, writer_lock_of, writer_out, writable; no lock
+    made), the directory entry is its own run and a path from outside resolves to it; two links of the root to one
+    directory refuse every path to it. NIT 2 - <root>/<run><suffix> (a versions root) was convertible, being directly
+    in the root, and cli took a writer lock beside it before the sealed check: never convertible, no writer lock,
+    writer_out unchanged with no lock taken, and sealed_out refuses it."""
+    d = f'{TMP}/rootent'
+    with patch((CFG.paths, CFG.serve.RUN_ROOT_KEY['deep'], f'{d}/root')):
+        root = scratch_root()                       # M1: before any write - this test makes runs in the deep root
+        os.makedirs(root)
+        legacy_run(f'{root}/Run_RD')                                # a run directory in the root
+        os.symlink(f'{root}/Run_RD', f'{root}/rd_alias')            # a link in the root to it
+        os.makedirs(f'{d}/links')
+        os.symlink(f'{root}/Run_RD', f'{d}/links/rd_out')           # a path from outside
+        before = sorted(os.listdir(root))
+        a = f'{root}/rd_alias'
+        why = [refuses(f, a) for f in (versions.root_entry, versions.convertible, versions.writer_lock_of,
+                                       versions.writer_out, versions.writable)]
+        check('NIT 1: a link in the root to a directory entry: refused by every resolver, naming the entry; no lock '
+              'taken or made', all(w and 'rd_alias is a link to it, not the run\'s own entry Run_RD' in w
+                                    and 'nothing written' in w for w in why)
+              and versions._WRITER == {} and sorted(os.listdir(root)) == before, why)
+        check('NIT 1: ... the directory entry is its own run (no alias) and a path from outside resolves to it',
+              versions.root_entry(f'{root}/Run_RD') is None and versions.convertible(f'{root}/Run_RD')
+              and versions.root_entry(f'{d}/links/rd_out') == f'{root}/Run_RD'
+              and versions.writer_out(f'{d}/links/rd_out', lock=False) == f'{root}/Run_RD',
+              versions.root_entry(f'{d}/links/rd_out'))
+        real = legacy_run(f'{d}/elsewhere/Run_RL')
+        os.symlink(real, f'{root}/Run_RL')                          # a root entry linking out, as Run_P3S5
+        check('NIT 1: a root entry linking out with no second name is its own run',
+              versions.root_entry(f'{root}/Run_RL') is None and versions.convertible(f'{root}/Run_RL'))
+        os.symlink(real, f'{root}/rl_second')                       # a second link of the root to the same directory
+        os.symlink(real, f'{d}/links/rl_out')
+        why = [refuses(versions.root_entry, p) for p in (f'{root}/Run_RL', f'{root}/rl_second', f'{d}/links/rl_out')]
+        check('NIT 1: two links of the root to one directory: every path to it refused, none of them the run\'s '
+              'own directory', all(w and 'none of them is the run\'s own directory' in w for w in why), why)
+        os.remove(f'{root}/rl_second')
+        check('NIT 1: ... the second link removed, the entry is its own run again',
+              versions.root_entry(f'{root}/Run_RL') is None
+              and versions.root_entry(f'{d}/links/rl_out') == f'{root}/Run_RL')
+        # NIT 2: a versions root of the root (a converted run) and a name with the suffix that does not exist
+        K = legacy_run(f'{root}/Run_RK')
+        v = versions.begin(K, note='test')
+        write(os.path.join(v.run, 'a.txt'), 'x')
+        versions.publish(K, v)
+        release_writers()
+        R = versions.root_of(K)
+        before = sorted(os.listdir(root))
+        got = {p: (versions.convertible(p), versions.writer_lock_of(p), versions.writer_out(p, lock=True),
+                   dict(versions._WRITER), sorted(os.listdir(root)) == before)
+               for p in (R, f'{root}/Run_NEW' + versions._suffix())}
+        check('NIT 2: <root>/<run><suffix>: not convertible, no writer lock, writer_out unchanged with no lock taken, '
+              'nothing made in the root', all(g == (False, None, p, {}, True) for p, g in got.items()), got)
+        sealed = versions.sealed_out(R)
+        check('NIT 2: ... and the sealed check refuses it as an --out',
+              sealed and 'lies inside the versions root' in sealed, sealed)
+
+
+def test_scratch_root_guard():
+    """M1 (round 4): with the deep served-run root outside TMP (deep_root patched elsewhere), a test that makes runs in
+    the root refuses before any write - no check run, nothing written under TMP or the outside root; a root under TMP
+    that is a link out of it refuses too."""
+    out = f'{TMP}_outside'               # outside TMP; a scratch path still, never a production one
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(f'{out}/deeproot')
+    tree = lambda: sorted((os.path.join(dp, f), os.lstat(os.path.join(dp, f)).st_mtime_ns)
+                          for top in (TMP, out) for dp, ds, fs in os.walk(top) for f in fs + ds)
+    real_deep_root = SR.deep_root
+    t0, n0, f0 = tree(), N[0], len(FAILS)
+    try:
+        SR.deep_root = lambda: f'{out}/deeproot'
+        try:
+            test_aliases()
+            why = 'ran'
+        except AssertionError as e:
+            why = str(e)
+        finally:
+            SR.deep_root = real_deep_root
+        same = tree() == t0 and N[0] == n0 and len(FAILS) == f0
+        os.symlink(f'{out}/deeproot', f'{TMP}/linkroot')
+        with patch((CFG.paths, CFG.serve.RUN_ROOT_KEY['deep'], f'{TMP}/linkroot')):
+            try:
+                scratch_root()
+                why_link = 'passed'
+            except AssertionError as e:
+                why_link = str(e)
+        os.remove(f'{TMP}/linkroot')
+        listed = os.listdir(f'{out}/deeproot')
+    finally:
+        SR.deep_root = real_deep_root
+        shutil.rmtree(out, ignore_errors=True)
+    check('M1: the deep served-run root outside TMP: the test refuses before any write (no check run, nothing written '
+          'in TMP or the outside root); a root under TMP linked out of it refuses',
+          why.startswith('the deep served-run root ') and 'is not under the test scratch' in why and same
+          and why_link.startswith(f'the deep served-run root {TMP}/linkroot (real path ') and listed == [],
+          (why, same, why_link, listed))
+    # review of #278, NIT 3: the per-test guard itself refuses a root outside TMP, and under pytest the autouse fixture
+    # _each ran it for this test (a missing _each, or one that skips the guard, fails here - asserted, since a check
+    # failure surfaces under pytest only through _each)
+    keep = SR.deep_root
+    SR.deep_root = lambda: f'{TMP}_outside/deeproot'
+    try:
+        each_test_guard('probe')
+        why_each = 'ran'
+    except AssertionError as e:
+        why_each = str(e)
+    finally:
+        SR.deep_root = keep
+    check('NIT 3: each_test_guard (run by the autouse fixture _each) refuses a deep served-run root outside TMP',
+          'is not under the test scratch' in why_each and 'probe' not in EACH, why_each)
+    if os.environ.get('PYTEST_CURRENT_TEST'):
+        assert EACH[-1:] == ['test_scratch_root_guard'], \
+            f'the autouse fixture _each did not run each_test_guard for this test (EACH ends {EACH[-3:]})'
+
+
 def main():
-    shutil.rmtree(TMP, ignore_errors=True)
-    os.makedirs(TMP)
+    restore = make_world()
     try:
         test_work()
         test_clone_content()
@@ -1029,15 +1498,13 @@ def main():
         test_g6c()
         test_deep()
         test_cli_injected()
+        test_aliases()
+        test_root_entries()
+        test_scratch_root_guard()
     finally:
-        release_writers()
-        shutil.rmtree(TMP, ignore_errors=True)
+        restore()
     print(f'{N[0] - len(FAILS)} of {N[0]} checks passed')
     return 1 if FAILS else 0
-
-
-def test_all():
-    assert main() == 0
 
 
 if __name__ == '__main__':

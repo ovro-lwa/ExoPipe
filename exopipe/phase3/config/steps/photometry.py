@@ -478,7 +478,8 @@ class photometry_cutouts(_Section):
     MERGE_ARCMIN = 1.0                 # arcmin; list entries of one name within it are one object (one file), entries further
                                        # apart each take the name + their J-tag (clv15 8f2126b); MIRROR :32
     PLANETS = ('jupiter', 'saturn', 'uranus', 'neptune')   # SolarSystem sample at per-frame ephemeris positions; MIRROR :34
-    PLANET_EPHEM_QUANTUM_MIN = 10      # minutes; ephemeris quantised to the frame's 10-minute key; MIRROR :61
+    PLANET_EPHEM_QUANTUM_MIN = 1       # minutes; ephemeris at the frame's own UTC minute, cached per (body, minute) (clv15
+                                       # 0cac4e9, Gregg 2026-12-11 ruling item 12; was 10: order-dependent); MIRROR :109
     PLANET_SITE = (37.2398, -118.2817, 1183.0)   # lat deg, lon deg, height m of the planets (B-42 unanswered); MIRROR :66
     TIMES_COLUMNS = ('ts', 'date_obs', 'admitted', 'global_rms_jyb', 'ra_deg', 'dec_deg', 'target_x', 'target_y')   # :211-218
     HEADER_CARDS = ('OBJECT', 'SAMPLE', 'LST', 'DATE', 'BAND', 'STOKES', 'CELL', 'UTCSTART', 'TARGRA', 'TARGDEC', 'CUTDEG')  # :205-208
@@ -497,7 +498,10 @@ class photometry_cutouts(_Section):
                           'sublst': ('night', 'key', 'date_obs', 'mjd_mid', 'searched', 'cut_rms_jyb', 'ra_deg', 'dec_deg',
                                      'target_x', 'target_y', 'source')}
     TIER_HEADER_CARDS = ('OBJECT', 'SAMPLE', 'LST', 'BAND', 'STOKES', 'TARGRA', 'TARGDEC', 'CUTDEG', 'TIER', 'NPLANES', 'MODEL')
-    TIER_DEEP_RUN = '/fast/gh/main/phase3/Run_P3S5'             # MIRROR :46 DEEP (/data07/gh/phase3/transients/Run_P3S5 links here)
+    TIER_DEEP_RUN = '/fast/gh/main/phase3/Run_P3S5'             # MIRROR :46 DEEP: the tool's literal, the deep run's
+                                                                # real directory (paths.TRANSIENTS_ROOT/Run_P3S5 links
+                                                                # here until serve --stages convert moves it; then
+                                                                # C-MOVED refuses, lib/photometry/steps_cutouts.py)
     TIER_TENMIN_ROOT = '/lustre/gh/main/phase3/sublst/tenmin_root_x2'   # MIRROR :47 TROOT (<cell>/frames.csv sub_path)
     TIER_TENMIN_SEARCH = '/lustre/gh/main/phase3/sublst/search_B'      # MIRROR :48 SB (searched windows: v_deep_images.csv)
     # ---- regeneration of the 10-s cutouts (snapshot_cutout_regen_20261025.sh :29-32, _wb_20261025.sh :28-41): the engines'
