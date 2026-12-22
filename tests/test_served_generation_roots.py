@@ -97,7 +97,7 @@ GEN5_SERVED = {
     'photometry.TIER_FORCED_ROOTS[HWJ]': ('p9120-p9123: forced_tiers_gen5 (inputs.tiers)', TP + ':182', 'TIER_FORCED_ROOTS'),
     'photometry.TIER_FORCED_ROOTS[10pc]': ('p9120-p9123: forced_tiers_gen5 (inputs.tiers)', TP + ':182', 'TIER_FORCED_ROOTS'),
     'photometry.TIER_FORCED_ROOTS[SolarSystem]': ('/s/planets/: its 10-minute and deep inputs (inputs.tiers; the served-root '
-                                                  'gate holds it)', SC + ':340', 'TIER_FORCED_ROOTS'),
+                                                  'gate holds it)', SC + ':341', 'TIER_FORCED_ROOTS'),
     'forced_tier_pages.EVAL_DIRS[10min,sb]': ('p9120 / p9121 (inputs.evals 10min|sb)', TP + ':190', 'EVAL_DIRS'),
     'forced_tier_pages.EVAL_DIRS[10min,wb]': ('p9120 / p9121 (inputs.evals 10min|wb)', TP + ':190', 'EVAL_DIRS'),
     'forced_tier_pages.EVAL_DIRS[deep,sb]': ('p9122 / p9123 (inputs.evals deep|sb)', TP + ':190', 'EVAL_DIRS'),
@@ -115,7 +115,7 @@ GEN5_STEP = {
                                           'site is hwj10pc)', SCU + ':1535', 'TIER_FORCED_ROOTS'),
     'serve.FORCED_GENERATIONS{gen5}': ('V2 of a gen5 evaluation: the samples generation 5 measured (and G26 of a gen5 '
                                         'snapshot serve, lib/serve/forced.py:208; the served snapshot runs are gen6)',
-                                       'exopipe/phase3/lib/photometry/tests.py:1230', 'FORCED_GENERATIONS'),
+                                       'exopipe/phase3/lib/photometry/tests.py:1712', 'FORCED_GENERATIONS'),
     'forced_wide_search.MINUTE_RULE_OF_GENERATION{gen5}': ('W-MINUTE: the run\'s rule of a wide-area search of gen5 cutouts '
                                                            '(each unit checks its cells\' stage-1 minute_basis against it)',
                                                            'exopipe/phase3/lib/forced/wide_stages.py:385',

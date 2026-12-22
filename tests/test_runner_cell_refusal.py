@@ -274,7 +274,7 @@ def test_unit_framework_refuses_upstream_cells():
 # modules of the per-hour chain's steps (CELL_REFUSAL_CHAINS 'epoch'): every per-cell unit they open sits behind the guard
 GUARDED = ('lib/search/deep_step.py', 'lib/frames/tier_snapshot.py', 'lib/flow/steps_snapshot.py',
            'lib/search/tier_snapshot.py', 'lib/search/tier_sublst.py', 'lib/masters/sublst_nonmember.py',
-           'lib/masters/tier_sublst.py', 'steps/curves.py')
+           'lib/masters/tier_sublst.py', 'lib/photometry/hour_account.py', 'steps/curves.py')
 # modules with per-cell units in no CELL_REFUSAL_CHAIN today: the fail-safe applies (a refused cell refuses the step)
 FAILSAFE_ONLY = ('lib/dewarp/steps_cell.py', 'lib/flow/steps_deep.py', 'lib/jupiter/measure.py',
                  'lib/jupiter/quarantine.py', 'lib/jupiter/v2.py', 'lib/masters/admit_stages.py', 'lib/masters/deep_stages.py',
