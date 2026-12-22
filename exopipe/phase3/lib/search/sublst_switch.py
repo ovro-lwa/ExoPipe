@@ -20,8 +20,9 @@ THREE STAGES (`exopipe3 search --tier sublst --stages <stage>`, each run alone):
   promote        The promotion. Key search:sublst:promote (cli.PERHOUR_BACKFILLS); --out must be paths.SUBLST_ROOT itself.
                  It runs every check again, then steps A-F below, then the stage's content test.
   promote-audit  Read-only. Every file of the quarantined cells, of the catalogue directories and of the night copies is
-                 read again and compared with the md5 recorded before the move (the refactor chat 2026-12-22: in the
-                 background after the feeder restarts; the completion claim waits for it). Writes under --out only.
+                 read again and compared with the md5 recorded before the move, and every quarantined entry must have its
+                 manifest row (the refactor chat 2026-12-22: in the background after the feeder restarts; the completion
+                 claim waits for it). Writes under --out only.
 
 CHECKS (each refuses before any write; `promote` runs them all again):
   - The research search is complete by its own ledgers, never by done markers (O3; research_complete):
@@ -63,7 +64,8 @@ CHECKS (each refuses before any write; `promote` runs them all again):
   - Space: after the copies of step A, at least search_sublst.SWITCH_MIN_FREE_TB terabytes stay free on their file
     system.
 
-STEPS of `promote`. Each step is resumable: re-run on a finished part, it leaves that part as it is.
+STEPS of `promote`. Each step is resumable: re-run on a finished part, it leaves that part as it is. A run stopped between
+a rename and its manifest row is completed too: the next run adds the row (of a moved tree, from its before-manifest).
   A  Self-contain the night directories of search_sublst.SWITCH_SELF_CONTAIN. Each link into a production cell is
      replaced by a copy of its target. Each file is copied once and verified (placement.copy_verified), with its times
      kept; every later link to the same file becomes a hard link to that copy. Each copy's md5 must equal the
@@ -127,10 +129,13 @@ COMPLETE_COLS = ('cell', 'ok', 'status', 'published', 'rule', 'env_rule', 'floor
                  'excluded_rec', 'excluded_now', 'windows', 'in_ledger', 'refused', 'by_log', 'unexplained', 'added',
                  'added_nights', 'catalog', 'why')
 CATALOG_PRESENT, CATALOG_ZERO, CATALOG_MISSING = 'present', 'searched, 0 kept', 'missing'      # completeness 'catalog'
-MANIFESTS = ('manifest_cells.csv', 'manifest_catalog.csv', 'manifest_links.csv', 'manifest_nightcopy.csv',
-             'manifest_nights_aside.csv', 'manifest_records.csv', 'census_before.csv', 'census_after.csv',
-             'completeness.csv', 'reread.csv')
+APPENDED = ('manifest_cells.csv', 'manifest_catalog.csv', 'manifest_links.csv', 'manifest_nightcopy.csv',
+            'manifest_nights_aside.csv', 'manifest_records.csv')
+MANIFESTS = APPENDED + ('census_before.csv', 'census_after.csv', 'completeness.csv', 'reread.csv')
 SUMMARY, PLAN, AUDIT, TESTS = 'promotion.json', 'plan.json', 'audit.json', 'content_test.jsonl'
+WHY_CAT = 'quarantined: the 10-minute catalogue generation of a re-searched LST'
+WHY_QUARANTINED = 'quarantined: superseded by the research search under the envelope size rule'
+WHY_PROMOTED = 'promoted: the research cell renamed into production'
 _WIN = re.compile(r'(\d{4}-\d\d-\d\dT\d\d)_I_sub_')
 
 
@@ -282,6 +287,16 @@ def read_csv(path):
         return []
     with open(path, newline='') as f:
         return list(csv.DictReader(f))
+
+
+def whole_lines(path):
+    """A last line without its end (a run stopped while it appended) cut from a table, before anything reads it."""
+    if not os.path.exists(path):
+        return
+    with open(path, 'rb+') as f:
+        b = f.read()
+        if not b.endswith(b'\n'):
+            f.truncate(b.rfind(b'\n') + 1)
 
 
 def write_json(path, obj):
@@ -979,6 +994,8 @@ def apply_stage(args, run):
 def _apply(u, run, lay, plan, comp, workers):
     s = cfg().search_sublst
     Q = lay['QRUN']
+    for m in APPENDED:
+        whole_lines(os.path.join(Q, m))
     rows = census(lay)
     if os.path.exists(os.path.join(Q, 'census_before.csv')):
         # a resumed run: the first census stands (its links found where the moves done so far left them); a link found
@@ -997,8 +1014,8 @@ def _apply(u, run, lay, plan, comp, workers):
         why = census_refusal(rows)
         if why:
             u.refuse(why)
-        write_csv(os.path.join(Q, 'census_before.csv'), CENSUS_COLS, rows)
         write_csv(os.path.join(Q, 'completeness.csv'), COMPLETE_COLS, comp)
+        write_csv(os.path.join(Q, 'census_before.csv'), CENSUS_COLS, rows)      # last: with it a run counts as begun
     want = {}
     for k in ('before_P.csv', 'before_R.csv', 'before_cat.csv'):
         for r in read_csv(plan['files'][k]['path']):
@@ -1021,11 +1038,16 @@ def _apply(u, run, lay, plan, comp, workers):
             u.refuse(f'{lay["NIGHTS"]}: {free / 1e12:.3f} TB free; the night copies need {need / 1e12:.3f} TB and would '
                      f'leave less than {s.SWITCH_MIN_FREE_TB} TB (search_sublst.SWITCH_MIN_FREE_TB)')
     mover = Mover()
+    for o, n in done_moves(lay):            # a resumed run: the links are where the earlier moves left them
+        mover.add(o, n)
     u.note(_self_contain(lay, rows, carry, Q))                       # A
     u.note(_aside(lay, rows, mover, Q, workers))                     # B
     u.note(_move_cat(lay, rows, mover, want, carry, Q, workers))     # C
     u.note(_move_cells(lay, rows, mover, want, carry, Q, workers))   # D
     u.note(_records(lay, Q))                                         # E
+    n = _missing_rows(lay, want, Q)
+    if n:
+        u.note(f'{n} manifest row(s) of moves an earlier run made and did not record, added from the before-manifests')
     # F: the census again, then the promoted cells read again
     after = census(lay, extra_roots=[n for k, _o, n in moves(lay) if k in ('night', 'cat') and os.path.isdir(n)]
                    + [os.path.join(lay['Q'], c) for c in cells()])
@@ -1100,8 +1122,9 @@ def _self_contain(lay, rows, carry, Q):
         link = r['link']
         if link in done:
             continue
-        if not os.path.islink(link):
-            raise refusal(f'{link} is no link any more but has no manifest row: the night copy cannot be resumed safely')
+        placed_before = not os.path.islink(link)        # by a run stopped before this row: read back, never copied again
+        if placed_before and not os.path.exists(link):
+            raise refusal(f'the census link {link} is gone and no copy stands in its place')
         cell = r['into'].split(':', 1)[1]
         rcell = os.path.realpath(cell)
         src = r['resolved']
@@ -1112,11 +1135,14 @@ def _self_contain(lay, rows, carry, Q):
             w = carry.get((cell, os.path.relpath(os.path.realpath(f), rcell)))
             if w is None or not w.get('md5'):
                 raise refusal(f'{f}: no before-manifest row under {cell}; the copy could not be proven equal')
-        tmp = os.path.join(os.path.dirname(link), f'.{os.path.basename(link)}.switch_copy')
-        if os.path.lexists(tmp):
+        tmp = link if placed_before else os.path.join(os.path.dirname(link), f'.{os.path.basename(link)}.switch_copy')
+        if placed_before:
+            if isdir and [e[:2] + e[3:] for e in walk(link)] != [e[:2] + e[3:] for e in ents]:
+                raise refusal(f'{link} is no link any more and does not hold the entries of {src}')
+        elif os.path.lexists(tmp):
             raise refusal(f'{tmp} exists: an interrupted copy; remove it after checking, then resume')
         digest, nbytes, how = hashlib.md5(), 0, set()
-        if isdir:
+        if isdir and not placed_before:
             placement.make_dirs(tmp)
             for rel, kind, _s, tgt in ents:
                 if kind == 'dir':
@@ -1128,7 +1154,10 @@ def _self_contain(lay, rows, carry, Q):
             dst = os.path.join(tmp, rel) if isdir else tmp
             rf = os.path.realpath(f)
             w = carry[(cell, os.path.relpath(rf, rcell))]
-            if rf in first:
+            if placed_before:
+                m = md5_file(dst)[0]
+                how.add('read back')
+            elif rf in first:
                 os.link(first[rf][0], dst)
                 m = first[rf][1]
                 how.add('hard-linked')
@@ -1136,12 +1165,14 @@ def _self_contain(lay, rows, carry, Q):
                 m = placement.copy_verified(f, dst, times=True)
                 how.add('copied')
             if m != w['md5']:
-                raise refusal(f'{f}: the copy has md5 {m}, the before-manifest {w["md5"]}; {tmp} left for inspection, '
-                              f'{link} unchanged')
+                raise refusal(f'{f}: the copy has md5 {m}, the before-manifest {w["md5"]}; {tmp} left for '
+                              f'inspection')
             placed.append((rf, os.path.join(link, rel) if isdir else link, m))
             digest.update(f'{rel}\t{m}\n'.encode())
             nbytes += os.path.getsize(dst)
-        if isdir:            # the link renamed aside, the copy into its place, the aside link removed
+        if placed_before:
+            pass
+        elif isdir:          # the link renamed aside, the copy into its place, the aside link removed
             aside = os.path.join(os.path.dirname(link), f'.{os.path.basename(link)}.switch_link')
             os.rename(link, aside)
             os.rename(tmp, link)
@@ -1165,21 +1196,40 @@ def _self_contain(lay, rows, carry, Q):
     return f'A: {nl} link(s) of the self-contained nights replaced by verified copies'
 
 
+def _change_links(new_rows, change, man):
+    """Links changed: their rows first (LINK_COLS), then the links, so a run stopped in between leaves no changed link
+    without a row; the next run changes what is left."""
+    if new_rows:
+        write_csv(man, LINK_COLS, new_rows, append=os.path.exists(man))
+    for cur, new in change:
+        _repoint(cur, new)
+    return len(change)
+
+
+def _in_place_of(mover, man, fate):
+    """The census places (before every move) of the links that have a row in ``man``: of 'absolutize', or of any fate that
+    re-points."""
+    back = Mover()
+    for o, n in mover.done:
+        back.add(n, o)
+    return {back.now(r['link']) for r in read_csv(man) if (r['fate'] == 'absolutize') == (fate == 'absolutize')}
+
+
 def _absolutize(rows, tree_old, mover, man):
     """The relative links inside ``tree_old`` that resolve outside it, re-pointed to their resolved target (absolute)
     before the tree moves."""
-    out = []
+    out, change = [], []
+    done = _in_place_of(mover, man, 'absolutize')
     for r in rows:
         if 'absolutize' not in r['fate'] or not r['own'] or r['own'].split(':', 1)[1] != tree_old:
             continue
         cur = mover.now(r['link'])
         if os.path.islink(cur) and not os.path.isabs(os.readlink(cur)):
-            _repoint(cur, r['resolved'])
-            out.append(dict(link=cur, stored_before=r['stored'], resolved_before=r['resolved'], new_target=r['resolved'],
-                            fate='absolutize', into=r['into']))
-    if out:
-        write_csv(man, LINK_COLS, out, append=os.path.exists(man))
-    return len(out)
+            if r['link'] not in done:
+                out.append(dict(link=cur, stored_before=r['stored'], resolved_before=r['resolved'],
+                                new_target=r['resolved'], fate='absolutize', into=r['into']))
+            change.append((cur, r['resolved']))
+    return _change_links(out, change, man)
 
 
 def _prefix_of(resolved, tree_old):
@@ -1192,22 +1242,21 @@ def _prefix_of(resolved, tree_old):
 def _repoint_into(rows, tree_old, tree_new, mover, man):
     """Every census link into ``tree_old`` whose fate holds 'repoint', re-pointed to the same place under ``tree_new``
     (the link itself found where the moves so far left it)."""
-    out = []
+    out, change = [], []
+    done = _in_place_of(mover, man, 'repoint')
     for r in rows:
         if 'repoint' not in r['fate'] or not r['into'] or r['into'].split(':', 1)[1] != tree_old:
             continue
         cur = mover.now(r['link'])
         new = tree_new + r['resolved'][len(_prefix_of(r['resolved'], tree_old)):]
-        if os.path.islink(cur) and os.readlink(cur) == new:
-            continue
         if not os.path.islink(cur):
             raise refusal(f'{cur}: the census link {r["link"]} is gone; it cannot be re-pointed to {new}')
-        _repoint(cur, new)
-        out.append(dict(link=cur, stored_before=r['stored'], resolved_before=r['resolved'], new_target=new, fate=r['fate'],
-                        into=r['into']))
-    if out:
-        write_csv(man, LINK_COLS, out, append=os.path.exists(man))
-    return len(out)
+        if r['link'] not in done:
+            out.append(dict(link=cur, stored_before=r['stored'], resolved_before=r['resolved'], new_target=new,
+                            fate=r['fate'], into=r['into']))
+        if os.readlink(cur) != new:
+            change.append((cur, new))
+    return _change_links(out, change, man)
 
 
 def _move_tree(old, new, what, rows_now, man, reason, cell=''):
@@ -1217,23 +1266,45 @@ def _move_tree(old, new, what, rows_now, man, reason, cell=''):
         raise refusal(f'{new} exists: {what} {old} cannot be moved there')
     placement.make_dirs(os.path.dirname(new))
     os.rename(old, new)
+    _tree_moved(old, new, man, reason, cell, rows_now)
+
+
+def _tree_moved(old, new, man, reason, cell, rows):
     write_csv(man, CELL_COLS, [dict(cell=cell or os.path.basename(old), path_before=os.path.join(old, r['rel']),
                                     path_after=os.path.join(new, r['rel']), md5=r['md5'] or r['target'],
-                                    bytes=r['bytes'], reason=reason, how=r['how'] or r['kind']) for r in rows_now],
+                                    bytes=r['bytes'], reason=reason, how=r['how'] or r['kind']) for r in rows],
               append=os.path.exists(man))
+
+
+def _missing_rows(lay, want, Q):
+    """The manifest rows of a tree that moved in a run stopped before its rows were written: added from its before-manifest
+    (the tree equalled it when it moved), so the audit reads those files back too. Returns the number added."""
+    cat = [(o, n, WHY_CAT, '') for o, n in cat_dirs(lay)]
+    cell = [(os.path.join(lay['P'], c), os.path.join(lay['Q'], c), WHY_QUARANTINED, c) for c in cells()] \
+        + [(os.path.join(lay['R'], c), os.path.join(lay['P'], c), WHY_PROMOTED, c) for c in cells()]
+    added = 0
+    for name, trees in (('manifest_catalog.csv', cat), ('manifest_cells.csv', cell)):
+        man = os.path.join(Q, name)
+        have = _done(man, 'path_before')
+        for old, new, reason, c in trees:
+            rows = [r for r in want.get(old, []) if os.path.join(old, r['rel']) not in have]
+            if rows:
+                _tree_moved(old, new, man, reason, c, rows)
+                added += len(rows)
+    return added
 
 
 def _checked_rows(tree, root, want, carry, workers, links_man=None):
     """The rows of ``root`` now (md5 carried where the stat identity is unchanged), refused unless equal to its
-    before-manifest. A link this promotion already made absolute (an 'absolutize' row of ``links_man``, a run stopped
-    before the tree moved) is compared by the target it had before."""
+    before-manifest. A link of ``root`` that this promotion already changed (a row of ``links_man``: re-pointed because its
+    target moved first, or made absolute by a run stopped before the tree moved) is compared by the target it had before."""
     now = tree_rows(tree, root, carry=carry, workers=workers)
-    made = {}
-    if links_man and os.path.exists(links_man):
-        made = {r['link']: r['stored_before'] for r in read_csv(links_man)
-                if r['fate'] == 'absolutize' and _under(r['link'], root)}
-    seen = [dict(r, target=made[os.path.join(root, r['rel'])]) if r['kind'] == 'link'
-            and os.path.join(root, r['rel']) in made and os.path.isabs(r['target']) else r for r in now]
+    made = {r['link']: (r['stored_before'], r['new_target']) for r in (read_csv(links_man) if links_man else [])
+            if _under(r['link'], root)}
+    seen = []
+    for r in now:
+        old, new = made.get(os.path.join(root, r['rel']), (None, None))
+        seen.append(dict(r, target=old) if r['kind'] == 'link' and new is not None and r['target'] == new else r)
     diff = same_tree(seen, want.get(root, []))
     if diff:
         raise refusal(f'{root} differs from its before-manifest ({len(diff)} entries, e.g. {diff[:3]}): make the plan '
@@ -1269,25 +1340,26 @@ def _aside(lay, rows, mover, Q, workers):
                 raise refusal(f'the present grouping record cannot be read ({e}): a night directory is set aside only '
                               f'when the grouping is known not to list it') from None
     for o, new in aside_dirs(lay):
-        if not os.path.lexists(o):
-            if os.path.isdir(new):
-                mover.add(o, new)
-                continue
+        moved = not os.path.lexists(o)          # by an earlier run, stopped before or after its row and its links
+        if moved and not os.path.isdir(new):
             raise refusal(f'the night directory {o} to set aside is absent and not at {new}')
-        if os.path.realpath(o) in listed:
-            raise refusal(f'the night directory {o} is an input of the present grouping record; setting it aside would '
-                          f'make the regroup refuse (its condition 3)')
-        _absolutize(rows, o, mover, links)
-        nf, nb, dg = dir_digest(tree_rows('night', o, workers=workers))
-        placement.make_dirs(os.path.dirname(new))
-        if os.path.lexists(new):
-            raise refusal(f'{new} exists: {o} cannot be set aside there')
-        os.rename(o, new)
+        if not moved:
+            if os.path.realpath(o) in listed:
+                raise refusal(f'the night directory {o} is an input of the present grouping record; setting it aside would '
+                              f'make the regroup refuse (its condition 3)')
+            _absolutize(rows, o, mover, links)
+            if os.path.lexists(new):
+                raise refusal(f'{new} exists: {o} cannot be set aside there')
+        if o not in _done(man, 'path_before'):
+            nf, nb, dg = dir_digest(tree_rows('night', new if moved else o, workers=workers))
+            if not moved:
+                placement.make_dirs(os.path.dirname(new))
+                os.rename(o, new)
+            write_csv(man, ASIDE_COLS, [dict(path_before=o, path_after=new, files=nf, bytes=nb, digest=dg)],
+                      append=os.path.exists(man))
         mover.add(o, new)
-        write_csv(man, ASIDE_COLS, [dict(path_before=o, path_after=new, files=nf, bytes=nb, digest=dg)],
-                  append=os.path.exists(man))
         _repoint_into(rows, o, new, mover, links)
-        n += 1
+        n += not moved
     return f'B: {n} night director(ies) set aside'
 
 
@@ -1299,8 +1371,7 @@ def _move_cat(lay, rows, mover, want, carry, Q, workers):
     for o, new in cat_dirs(lay):
         if os.path.lexists(o):
             now = _checked_then_absolutized('cat', o, rows, mover, links, want, carry, workers)
-            _move_tree(o, new, 'the catalogue directory', now, man, 'quarantined: the 10-minute catalogue generation of a '
-                       're-searched LST')
+            _move_tree(o, new, 'the catalogue directory', now, man, WHY_CAT)
             n += 1
         mover.add(o, new)
         _repoint_into(rows, o, new, mover, links)
@@ -1319,15 +1390,14 @@ def _move_cells(lay, rows, mover, want, carry, Q, workers):
         p, q, r = (os.path.join(lay[k], c) for k in ('P', 'Q', 'R'))
         if st[c] == 'initial':
             now = _checked_then_absolutized('P', p, rows, mover, links, want, carry, workers)
-            _move_tree(p, q, 'the production cell', now, man, 'quarantined: superseded by the research search under the '
-                       'envelope size rule', cell=c)
+            _move_tree(p, q, 'the production cell', now, man, WHY_QUARANTINED, cell=c)
             st[c] = 'quarantined'
             nq += 1
         mover.add(p, q)
         _repoint_into(rows, p, q, mover, links)
         if st[c] == 'quarantined':
             now = _checked_rows('R', r, want, carry, workers)
-            _move_tree(r, p, 'the research cell', now, man, 'promoted: the research cell renamed into production', cell=c)
+            _move_tree(r, p, 'the research cell', now, man, WHY_PROMOTED, cell=c)
             st[c] = 'promoted'
             npr += 1
     return f'D: {nq} production cell(s) quarantined, {npr} research cell(s) promoted'
@@ -1342,6 +1412,17 @@ def _records(lay, Q):
     out = []
     names = set(cells())
     pat = re.compile(rf'sublst-{re.escape(lay["arm"])}_(\d\dh_[A-Za-z0-9]+_[IV])(_\d{{4}}-\d\d-\d\d)?\.json')
+
+    def quarantined(f, src, dst):
+        st = os.stat(dst)
+        row = dict(record=f, path_before=src, path_after=dst, sha256=sha256_file(dst), bytes=st.st_size,
+                   mtime_ns=st.st_mtime_ns, reason='quarantined: a per-hour record of a cell the switch replaced')
+        write_csv(man, RECORD_COLS, [row], append=os.path.exists(man))
+        out.append(row)
+    for f in sorted(os.listdir(lay['QREC'])) if os.path.isdir(lay['QREC']) else []:
+        src = os.path.join(lay['PREC'], f)
+        if src not in done and not os.path.lexists(src):        # moved by a run stopped before this row
+            quarantined(f, src, os.path.join(lay['QREC'], f))
     for f in sorted(os.listdir(lay['PREC'])) if os.path.isdir(lay['PREC']) else []:
         m = pat.fullmatch(f)
         if not m or m.group(1) not in names:
@@ -1354,7 +1435,6 @@ def _records(lay, Q):
             if os.path.exists(rsrc) and sha256_file(rsrc) == sha256_file(src):
                 continue           # the research record copied by a run that stopped before its manifest row
             raise refusal(f'{src}: a full record of a switched cell in production; no rule moves it')
-        st = os.stat(src)
         sh = sha256_file(src)
         placement.make_dirs(lay['QREC'])
         if os.path.lexists(dst):
@@ -1362,10 +1442,7 @@ def _records(lay, Q):
         os.rename(src, dst)
         if sha256_file(dst) != sh:
             raise refusal(f'{dst}: sha256 differs from {src} before the move')
-        row = dict(record=f, path_before=src, path_after=dst, sha256=sh, bytes=st.st_size, mtime_ns=st.st_mtime_ns,
-                   reason='quarantined: a per-hour record of a cell the switch replaced')
-        write_csv(man, RECORD_COLS, [row], append=os.path.exists(man))
-        out.append(row)
+        quarantined(f, src, dst)
     for c in cells():
         f = f'sublst-{lay["arm"]}_{c}.json'
         src, dst = os.path.join(lay['RREC'], f), os.path.join(lay['PREC'], f)
@@ -1412,6 +1489,9 @@ def audit_rows(lay, workers):
     Q = lay['QRUN']
     rows = [r for m in ('manifest_cells.csv', 'manifest_catalog.csv') for r in read_csv(os.path.join(Q, m))
             if r['reason'].startswith('quarantined')]
+    listed = {r['path_after'] for r in rows}
+    unlisted = [os.path.join(d, e[0]) for d in [os.path.join(lay['Q'], c) for c in cells()] + [n for _o, n in cat_dirs(lay)]
+                for e in walk(d) if os.path.join(d, e[0]) not in listed]
     copies = read_csv(os.path.join(Q, 'manifest_nightcopy.csv'))
     mover = Mover()
     for a in read_csv(os.path.join(Q, 'manifest_nights_aside.csv')):
@@ -1447,6 +1527,7 @@ def audit_rows(lay, workers):
     with ThreadPoolExecutor(max(1, workers)) as ex:
         bad = [b for b in ex.map(one, rows) if b]
         bad += [b for b in ex.map(copy_one, copies) if b]
+    bad += [f'{p}: quarantined without a manifest row' for p in unlisted]
     return dict(finished=utc(), rows=len(rows), files=sum(r['how'] in ('read', 'carried') for r in rows),
                 night_copies=len(copies), bad=bad[:50], n_bad=len(bad))
 

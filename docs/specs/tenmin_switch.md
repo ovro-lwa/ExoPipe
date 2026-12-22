@@ -334,7 +334,11 @@ decision.
 
 - Before step 4: remove the STOP file and restart the old feeder. Nothing has changed.
 - During step 4: run the same command again. A cell is always in one of three states (production, quarantined, promoted), and
-  any other combination refuses.
+  any other combination refuses. A move whose manifest row was not yet written gets its row. Only part A can ask for a look by
+  hand, because its copy is made under a temporary name beside the link (.<name>.switch_copy). A copy stopped halfway: the next
+  run refuses and names it; move it aside and run the command again. A stop in the instant when the link of a directory
+  (.<name>.switch_link) makes room for its copy: the next run refuses because the link is gone; rename .switch_link back to
+  <name>, move the copy aside, and run the command again.
 - During steps 5 to 11: run the same command again; every stage resumes from its records. The served cumulative is untouched.
 - Going back after step 4 is not automated. The manifests (manifest_cells.csv, manifest_catalog.csv, manifest_links.csv,
   manifest_records.csv, manifest_nights_aside.csv) hold every old and new path. A return needs the refactor chat's decision

@@ -8,6 +8,10 @@ catalogue directories carry no LST suffix, and 23h, with the self-contained and 
                   hard links for the next nights), 12-09 set aside, the per-hour records moved and the research records
                   copied with their times, the census after the moves clean, every content test passed
   resume          a promotion stopped after the first cell's quarantine finishes on a second run, one manifest row per move
+  every write     a promotion stopped before, in or after any one write of a manifest: the second run leaves every moved
+                  entry, re-pointed link, copied night link and quarantined record with exactly one row, and the audit passes
+  read back       a night copy without its manifest row is accepted on a resumed run only when it holds its source's entries
+                  and bytes
   completeness    O3 by the cells' own ledgers: each of its refusals (not done, respelled published.dir, size rule, floor,
                   a changed input, a night pass's table outside the allowed LST, an added window on another night, an
                   unexplained window, exclusions changed); the allowed 23h night pass passes
@@ -441,6 +445,149 @@ def test_resume():
         assert os.path.isabs(os.readlink(os.path.join(lay['P'], f'19h_{BAND}_I', 'up.csv')))
         assert sorted(SW.cell_states(lay)[0].values()) == ['initial'] * 4
         _resumed(W, lay)
+
+
+def _stopped_at_write(W, plan, name, nth, how):
+    """A promotion stopped at the ``nth`` write of the manifest ``name``: 'before' it, 'after' it, or in it ('cut': its last
+    line without its end). False when the promotion ends before that write."""
+    real, calls = SW.write_csv, []
+
+    def stop(path, *a, **k):
+        if os.path.basename(path) != name:
+            return real(path, *a, **k)
+        calls.append(path)
+        if len(calls) < nth:
+            return real(path, *a, **k)
+        if how != 'before':
+            real(path, *a, **k)
+        if how == 'cut':
+            os.truncate(path, os.path.getsize(path) - 7)
+        raise KeyboardInterrupt('stopped')
+    SW.write_csv = stop
+    try:
+        run, u = _promote(W, plan)
+        assert u.status == 'done', (name, nth, u.status, u.reason)
+        return False
+    except KeyboardInterrupt:
+        return True
+    finally:
+        SW.write_csv = real
+
+
+def test_resume_at_every_manifest_write():
+    """A promotion stopped before, in or after any one write of its manifests: the second run finishes it, every moved
+    entry, re-pointed link, copied night link and quarantined record has exactly one row, and the audit reads the quarantine
+    back."""
+    n = {}
+    for name in SW.APPENDED + ('completeness.csv', 'census_before.csv'):
+        for what in ((name, k, h) for k in range(1, 100) for h in ('before', 'after', 'cut')):
+            nth, how = what[1:]
+            if how == 'cut' and name not in SW.APPENDED:        # written whole, through a temporary name
+                continue
+            with World('write_{}_{}_{}'.format(name[:-4], nth, how)) as W:
+                lay = W.build()
+                # a link into the night set aside; one from the later cell of a pair into the earlier (up.csv: the reverse)
+                os.symlink(os.path.join(SW.night_dir('23h', '2026-12-09'), 'own.csv'),
+                           os.path.join(W.fp, 'sublst_pages', 'p', 'n09.csv'))
+                os.symlink(f'../19h_{BAND}_I/v110_out/profile.csv', os.path.join(lay['P'], f'19h_{BAND}_V', 'down.csv'))
+                plan = _plan(W)
+                stopped = _stopped_at_write(W, plan, name, nth, how)
+                if stopped:
+                    n[name] = n.get(name, 0) + 1
+                    run, u = _run(SW.STAGE_APPLY, W.lus, plan)
+                    assert u.status == 'done' and all(t['passed'] for t in u.tests), (what, u.status, u.reason, u.tests)
+                _all_recorded(W, lay, plan, what)
+            if not stopped:
+                break
+    assert len(n) == 8 and min(n.values()) >= 2, n
+    assert (n['manifest_cells.csv'], n['manifest_nightcopy.csv'], n['manifest_records.csv']) == (3 * 8, 3 * 6, 3 * 8), n
+
+
+def test_a_night_copy_without_its_row_is_read_back():
+    """A night copy that took its link's place in a run stopped before its row: a second run refuses it unless it holds the
+    entries and bytes of its source; with the change undone, it finishes."""
+    cases = (
+        ('bytes of a file', 1, 'search.log', lambda p: _w(p, 'changed'), 'the before-manifest'),
+        ('file gone', 1, 'search.log', os.unlink, 'is gone and no copy stands in its place'),
+        ('bytes in a directory', 2, 'v110_products', lambda p: _w(os.path.join(p, f'23h_{BAND}', 'profile.csv'), 'changed'),
+         'the before-manifest'),
+        ('another entry', 2, 'v110_products', lambda p: _w(os.path.join(p, f'23h_{BAND}', 'more.csv')),
+         'does not hold the entries of'),
+        ('an entry less', 2, 'v110_products', lambda p: os.unlink(os.path.join(p, f'23h_{BAND}', 'profile.csv')),
+         'does not hold the entries of'))
+    for k, (what, nth, name, change, text) in enumerate(cases):
+        with World(f'read_back_{k}') as W:
+            lay = W.build()
+            plan = _plan(W)
+            assert _stopped_at_write(W, plan, 'manifest_nightcopy.csv', nth, 'before'), what
+            p = os.path.join(SW.night_dir('23h', '2026-12-08'), name)
+            assert os.path.exists(p) and not os.path.islink(p if nth == 1 else os.path.join(p, f'23h_{BAND}')), what
+            keep = os.path.join(W.d, 'keep')
+            (shutil.copytree if os.path.isdir(p) else shutil.copy2)(p, keep)
+            change(p)
+            run, u = _run(SW.STAGE_APPLY, W.lus, plan)
+            assert u.status == 'refused' and text in u.reason, (what, u.status, u.reason)
+            assert os.path.isdir(os.path.join(lay['P'], f'19h_{BAND}_I')) and not os.path.exists(lay['CATQ']), what
+            if os.path.lexists(p):
+                os.rename(p, os.path.join(W.d, 'changed'))
+            os.rename(keep, p)
+            run, u = _run(SW.STAGE_APPLY, W.lus, plan)
+            assert u.status == 'done', (what, u.status, u.reason)
+            how = [r['how'] for r in SW.read_csv(os.path.join(lay['QRUN'], 'manifest_nightcopy.csv'))]
+            assert len(how) == 6 and how[nth - 1] == 'read back' and how.count('read back') == 1, (what, how)
+    # stopped inside a copy: refused until the half copy is moved aside, the link unchanged
+    from exopipe.phase3.core import placement
+    with World('half_copy') as W:
+        W.build()
+        plan, real = _plan(W), placement.copy_verified
+
+        def stop(*a, **k):
+            raise KeyboardInterrupt('stopped')
+        placement.copy_verified = stop
+        try:
+            _promote(W, plan)
+            raise AssertionError('not stopped')
+        except KeyboardInterrupt:
+            pass
+        finally:
+            placement.copy_verified = real
+        nd = SW.night_dir('23h', '2026-12-08')
+        _w(os.path.join(nd, '.search.log.switch_copy'), 'half')
+        run, u = _run(SW.STAGE_APPLY, W.lus, plan)
+        assert u.status == 'refused' and 'an interrupted copy' in u.reason, (u.status, u.reason)
+        assert os.path.islink(os.path.join(nd, 'search.log'))
+        os.rename(os.path.join(nd, '.search.log.switch_copy'), os.path.join(W.d, 'half'))
+        run, u = _run(SW.STAGE_APPLY, W.lus, plan)
+        assert u.status == 'done', (u.status, u.reason)
+
+
+def _all_recorded(W, lay, plan, what):
+    Q = lay['QRUN']
+    assert not [m for m in SW.MANIFESTS if not os.path.exists(os.path.join(Q, m))], what
+    copies = SW.read_csv(os.path.join(Q, 'manifest_nightcopy.csv'))
+    assert len(copies) == len({r['link'] for r in copies}) == 6, (what, copies)
+    want = [os.path.join(r['root'], r['rel']) for m in ('before_P.csv', 'before_R.csv', 'before_cat.csv')
+            for r in SW.read_csv(os.path.join(plan, m))]
+    have = [r['path_before'] for m in ('manifest_cells.csv', 'manifest_catalog.csv') for r in SW.read_csv(os.path.join(Q, m))]
+    assert len(want) == len(set(want)) and sorted(want) == sorted(have), (what, len(want), len(have))
+    assert len(SW.read_csv(os.path.join(Q, 'manifest_nights_aside.csv'))) == 1, what
+    links = SW.read_csv(os.path.join(Q, 'manifest_links.csv'))
+    census = [r for r in SW.read_csv(os.path.join(Q, 'census_before.csv')) if 'repoint' in r['fate']]
+    assert sorted((r['into'], r['resolved_before']) for r in links if r['fate'] != 'absolutize') == \
+        sorted((r['into'], r['resolved']) for r in census), (what, len(links), len(census))
+    assert sum(r['fate'] == 'absolutize' for r in links) == 1, what       # up.csv; down.csv's target moved first
+    for ln, text in ((os.path.join(W.fp, 'sublst_pages', 'p', 'n09.csv'), '2026-12-09'),
+                     (os.path.join(lay['Q'], f'19h_{BAND}_V', 'down.csv'), f'old profile 19h_{BAND}_I'),
+                     (os.path.join(lay['Q'], f'19h_{BAND}_I', 'up.csv'), f'old profile 19h_{BAND}_V')):
+        assert open(ln).read() == text, (what, ln, os.readlink(ln))
+    recs = SW.read_csv(os.path.join(Q, 'manifest_records.csv'))
+    assert sorted(r['reason'].split(':')[0] for r in recs) == ['copied'] * 4 + ['quarantined'] * 4, what
+    run, u = _run(SW.STAGE_AUDIT, os.path.join(W.d, 'scratch', 'audit'))
+    assert u.status == 'done' and all(t['passed'] for t in u.tests), (what, u.status, u.reason, u.tests)
+    # an entry of the quarantine without a manifest row fails the audit
+    _w(os.path.join(lay['CATQ'], 'catalog_B', 'later.txt'))
+    run, u = _run(SW.STAGE_AUDIT, os.path.join(W.d, 'scratch', 'audit2'))
+    assert any(not t['passed'] and 'without a manifest row' in str(t) for t in u.tests), (what, u.tests)
 
 
 def test_completeness():
