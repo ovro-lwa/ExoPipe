@@ -56,7 +56,8 @@ plan,install,verify with it False):
             when install.RELEASE1_CARDS is True. With --out the live
             p3s5_state is NOT written: a mirror <out>/p3s5_state seeded from it is.
   cleanup   remove this round's node-local rebuild scratch of the cell (install_cell.sh:44) - only after a passing verify
-            record, only node-local paths of this host, only when paths.PRODUCTION_WRITES and no --out
+            record, only node-local paths of this host, only when paths.PRODUCTION_WRITES and no --out; refused when a
+            file there is newer than the end of the cell's last done install (a rebuild that was never installed)
   Exclusive modes: recover (continue an install interrupted mid-way, states R1/R2 - reports only unless --execute),
   epochs-repair (an installed cell whose archive lacks its epoch images), screen-unapplied (applied=0 screen rows for
   measured cells that were not applied, --table).

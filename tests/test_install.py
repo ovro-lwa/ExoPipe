@@ -422,6 +422,33 @@ def test_review_fixes():
     ok('verify rule: a verify after the failed attempt passes', SE._verify_passed(rr, '12h_Red') == (True, '12h_Red.verify'))
     put('12h_Red.recover', 'done', '2026-10-13T05:00:00Z', v=None)
     ok('verify rule: a recover after the last verify needs a new verify', SE._verify_passed(rr, '12h_Red')[0] is False)
+    # cleanup never removes a rebuild made after the last done install (its own install not run, or refused for space, which
+    # leaves the older done record: core/record.Run.unit)
+    import calendar
+    rr.records = f'{out}/_records/install'
+    scr = f'{ROOT}/unit/scratch_12h_Red'
+    os.makedirs(f'{scr}/coadd_final', exist_ok=True)
+    f = f'{scr}/coadd_final/I.fits'
+    open(f, 'w').write('x')
+    t5 = calendar.timegm((2026, 10, 13, 5, 0, 0))
+
+    def aged(p, at):
+        for q in (f, f'{scr}/coadd_final', scr):
+            os.utime(q, (t5 - 3600, t5 - 3600))
+        os.utime(p, (at, at))
+        return SE.newer_than_install(rr, '12h_Red', [f'{ROOT}/unit/absent', scr])
+    ok('cleanup rule: scratch older than the last done install or recover (05:00:00Z) may go', aged(f, t5) is None, aged(f, t5))
+    ok('cleanup rule: a file modified after it refuses, by name', f'{f} was modified 2026-10-13T06:00:00Z' in
+       str(aged(f, t5 + 3600)), aged(f, t5 + 3600))
+    ok('cleanup rule: a folder modified after it refuses (a file removed or renamed into it)', 'coadd_final was modified' in
+       str(aged(f'{scr}/coadd_final', t5 + 3600)), aged(f'{scr}/coadd_final', t5 + 3600))
+    put('12h_Blue', 'error', '2026-10-13T05:00:00Z', v=None)
+    ok('cleanup rule: no done install of the cell refuses', 'no done install record of 12h_Blue' in
+       str(SE.newer_than_install(rr, '12h_Blue', [scr])), SE.newer_than_install(rr, '12h_Blue', [scr]))
+    import inspect
+    src = inspect.getsource(SE.cleanup_cell)
+    ok('cleanup rule: cleanup_cell asks it before it removes anything', 0 < src.index('newer_than_install(roots, cell, existing)')
+       < src.index('shutil.rmtree'))
     test_18mhz_exception_units()
 
 
