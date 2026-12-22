@@ -43,10 +43,10 @@ that has them (incremental_sublst.lst_lock): an item that started from an older 
 
 REFUSALS OF THE PLAN: no night selected; a night the served grouping does not hold; an appended night, audited or not, that
 data_decisions.csv excludes as a whole now, or a grouped detection on a band it excludes now, unless its night is audited (read
-fresh, and again at every later step up to the switch); an hour whose searches ran under another size rule than the configured
-one; a missing search (a window stack exists, the search's records name no such window) unless --audit-accept-missing-searches;
-an LST whose item is running, by its lock or by the runner's item records, or without a lock file (no item of this code ran for
-it yet) unless --audit-feeder-stopped; no earlier grouping state to start from; no current views.
+fresh, and again at every later step up to the switch); an hour of the grouping, audited or not, whose searches ran under
+another size rule than the configured one (the view step refuses it); a missing search (a window stack exists, the search's
+records name no such window) unless --audit-accept-missing-searches; an LST whose item is running, by its lock or by the runner's
+item records, or without a lock file (no item of this code ran for it yet) unless --audit-feeder-stopped; no earlier grouping state to start from; no current views.
 <out> is sublst_nights/_audit/<id>; the audited nights and R stay there for good (the served grouping reads them).
 """
 import collections
@@ -585,19 +585,24 @@ class _Audit:
             raise _mods()[2].Refusal(f'{k}: {len(new)} search(es) never ran although a window stack exists, and the plan does not '
                                      f'name them: {", ".join(new)}. Run them first, or give --audit-accept-missing-searches')
 
-    def searched_rule(self, L):
-        """Refuses an hour whose searches ran under another size rule than the configured one, which the night pass would refuse
-        (S-G7) after the nights before it were replayed."""
+    def searched_rules(self, audited, hours):
+        """Refuses while the searches of one of the grouping's ``hours`` ran under another size rule than the configured one: the
+        night pass refuses such a night (S-G7) after the nights before it were replayed, and the view step refuses the view of
+        such an hour, which the new grouping, or a delta catalog made since by an item of another hour, can make it make again."""
         from exopipe.phase3.lib.search import size_rule
-        c = self.cfg.catalog_sublst
-        runs = [(S, d) for S in STOKES for d in sorted(glob.glob(os.path.dirname(search_run(L, '*', S, self.arm, self.cfg)) + '/Run_'
-                                                                 + c.LABEL.format(hh=L[:2], arm=self.arm)))
-                if os.path.isfile(os.path.join(d, 'v_deep_ledger.csv'))]
-        try:
-            size_rule.one_rule_of(TIER, runs, lst=L, what=f'the {L} 10-minute searches')
-        except RuntimeError as e:
-            raise _mods()[2].Refusal(f'{L} cannot be judged again yet: {e}. Search the hour again first; until then name the other '
-                                     f'hours (--lsts)')
+        c, bad = self.cfg.catalog_sublst, []
+        for L in sorted(set(audited) | set(hours)):
+            runs = [(S, d) for S in STOKES for d in sorted(glob.glob(os.path.dirname(search_run(L, '*', S, self.arm, self.cfg))
+                                                                     + '/Run_' + c.LABEL.format(hh=L[:2], arm=self.arm)))
+                    if os.path.isfile(os.path.join(d, 'v_deep_ledger.csv'))]
+            try:
+                size_rule.one_rule_of(TIER, runs, lst=L, what=f'the {L} 10-minute searches')
+            except RuntimeError as e:
+                bad.append(f'{L} cannot be judged again yet: {e}' if L in audited else
+                           f'the view of {L} cannot be made again if the audit changes it: {e}')
+        if bad:
+            raise _mods()[2].Refusal(f'{len(bad)} hour(s) of the grouping were searched under another size rule than the configured '
+                                     f'one. Search them again first (an audit of other hours waits for them too). {"; ".join(bad)}')
 
     def make_plan(self):
         """The plan (module text), read under the items' lock on a read-only descriptor; writes nothing."""
@@ -659,8 +664,7 @@ class _Audit:
                   for i, (L, n, D) in enumerate(seq) if L in first and i >= have[(L, first[L])]]
         names = [(x['lst'], x['night']) for x in nights]
         self.excluded_rows(was, 'the served grouping', but=names)
-        for L in sorted(first):
-            self.searched_rule(L)
+        self.searched_rules(first, g['hours'])
         miss = self.searches(names, getattr(a, 'audit_accept_missing_searches', False))
         for x in nights:
             if _real(self.night_path(x['lst'], x['night'])) != x['dir']:

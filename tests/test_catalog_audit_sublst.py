@@ -853,8 +853,9 @@ def test_a_band_excluded_since_leaves_when_its_night_is_judged_again():
 
 
 def test_an_hour_searched_under_another_size_rule_is_refused():
-    """The night pass refuses an hour whose searches ran under another size rule than the configured one: the plan says so, before
-    a night of another hour is replayed, and names the way out."""
+    """The night pass refuses an hour whose searches ran under another size rule than the configured one, and the view step the view
+    of ANY such hour of the grouping, which another hour's new night can make it make again: the plan says so before a night is
+    replayed, names every such hour and the way out."""
     with World('size') as w:
         for L in (H1, H2):
             wcsv(os.path.join(search(L, 'Red', 'I'), 'v_deep_ledger.csv'), ['key', 'value'], [])
@@ -862,8 +863,12 @@ def test_an_hour_searched_under_another_size_rule_is_refused():
         with Patch((size_rule, 'configured_record', want)):
             for argv in (('--lsts', f'{H1},{H2}'), ('--audit-nights', f'{H2}_{D1}')):
                 refused(w, *argv, says=f'{H2} cannot be judged again yet')
-            code, text = w.audit('--lsts', H1, '--dry-run')
-            assert code == 0, text
+            text = refused(w, '--lsts', H1, says=f'the view of {H2} cannot be made again')
+            assert f'{H2} cannot be judged' not in text and f'the {H2} 10-minute searches were searched' in text, text
+        with Patch((size_rule, 'configured_record', lambda c, L=None, S='IV': want(c, H2, S))):
+            text = refused(w, '--lsts', H1, says=f'the view of {H2} cannot be made again')
+            assert f'{H1} cannot be judged again yet' in text, text
+        assert w.audit('--lsts', H1, '--dry-run')[0] == 0
 
 
 def test_each_stokes_has_its_own_size_limits():
