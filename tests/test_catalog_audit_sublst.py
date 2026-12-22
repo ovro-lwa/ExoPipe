@@ -14,6 +14,7 @@ Run: python tests/test_catalog_audit_sublst.py [test names]   (exit 0 = all pass
 """
 import collections
 import contextlib
+import copy
 import csv
 import glob
 import hashlib
@@ -39,6 +40,7 @@ try:
     from exopipe.phase3.lib.catalog import audit_sublst as A
     from exopipe.phase3.lib.catalog import deep_omission as DO
     from exopipe.phase3.lib.catalog import delta_build as DB
+    from exopipe.phase3.lib.catalog import grouping as G
     from exopipe.phase3.lib.catalog import grouping_inputs as GI
     from exopipe.phase3.lib.catalog import grouping_stage as GS
     from exopipe.phase3.lib.catalog import incremental_sublst as IS
@@ -418,8 +420,8 @@ class World:
         o = io.StringIO()
         with contextlib.redirect_stdout(o), contextlib.redirect_stderr(o):
             try:
-                code = cli.main(['catalog', '--tier', 'sublst', '--audit', name, '--audit-ruling', ruling, '--audit-reason', reason,
-                                 *argv])
+                code = cli.main(['catalog', '--tier', 'sublst', '--cores', 'none', '--audit', name, '--audit-ruling', ruling,
+                                 '--audit-reason', reason, *argv])
             except Stop as e:                               # the process ended there
                 code = f'{e}'
         return code, o.getvalue()
@@ -505,6 +507,30 @@ def test_an_audit_end_to_end():
         code, text = w.audit('--stages', 'verify')
         assert code == 0 and text.count(': pass:') == 5, text
         assert cid('next', H2, D2) in w.det() and len(w.judged) == 2
+
+
+def test_a_night_without_a_detection_is_audited():
+    """A night whose searches found nothing is judged, grouped, committed
+    and passes the completion test (its merge table exists and is empty)."""
+    D3 = '2025-01-12'
+    with World('empty', nights=((H1, D1), (H1, D3))) as w:
+        code, text = w.audit(*NIGHT)
+        assert code == 0 and w.judged == [f'{H1}_{D1}', f'{H1}_{D3}'], text
+        t = {x['name']: x for x in jload(os.path.join(w.out(), A.VERIFY))['tests']}
+        assert t[f'elevation.{H1}_{D3}']['passed'] and t[f'elevation.{H1}_{D3}']['value'] == 0, t
+
+
+def test_a_carried_night_whose_verdicts_changed_is_refused():
+    """The deep-omission table the served night of 08h appended is not the recorded one any more: the replay refuses the night and
+    names it; nothing served changes."""
+    with World('carried') as w:
+        with open(os.path.join(w.dir(H2, D1), DO.APPEND_DIR, 'deep_omission.csv'), 'a') as f:
+            f.write(f'{H2},Blue,{D1},V,OMIT,added by hand\n')
+        st0 = w.state()
+        code, text = w.audit(*NIGHT)
+        u = w.unit(f'audit.replay.{H2}_{D1}')
+        assert code == 2 and u['status'] == 'refused' and f'night {D1} of {H2} carried to another table' in u['reason'], (code, u, text)
+        assert w.state() == st0 and w.unit('audit.regroup') == {}, text
 
 
 def test_a_rehearsal_serves_nothing_and_is_continued():
@@ -624,7 +650,7 @@ def test_refusals_at_the_plan():
         assert code == 2 and 'letters, digits' in text, text
         o = io.StringIO()
         with contextlib.redirect_stdout(o), contextlib.redirect_stderr(o):
-            code = cli.main(['catalog', '--tier', 'sublst', *NIGHT])
+            code = cli.main(['catalog', '--tier', 'sublst', '--cores', 'none', *NIGHT])
         assert code == 2 and '--audit-nights without --audit <id>' in o.getvalue(), o.getvalue()
         with Patch((CFG.catalog_sublst, 'AUDIT_RULINGS', {RULING: 'fitpos'})):
             refused(w, *NIGHT, says='has no separate calculation')
@@ -847,6 +873,9 @@ def test_the_completion_test_fails_on_wrong_content():
         assert bad == [el] and 'kept at 24.' in text, (bad, text)
         bad, text = altered(master, lambda p: wcsv(p, COLS, [x for x in rcsv(p) if x['cand_id'] != cid('high', H1, D1)]))
         assert 'grouping' in bad and 'kept in the night' in text, (bad, text)
+        merged = os.path.join(new, '_records', 'catalog', f'{H1}_B', 'stage_merge', 'master_catalog.csv')
+        bad, text = altered(merged, os.remove)               # what the searches gave: without it nothing says every row is judged
+        assert bad == [el] and 'stage_merge/master_catalog.csv is missing' in text, (bad, text)
         bad, text = altered(os.path.join(old, 'master_catalog.csv'), lambda p: open(p, 'a').write('x'))
         assert bad == ['manifest'] and 'changed' in text, (bad, text)
         bad, text = altered(os.path.join(old, 'extra'), lambda p: open(p, 'w').write('x'))
@@ -979,9 +1008,143 @@ def test_the_note_on_the_pages():
             assert 'Verdict changed' in audit_note.html_for(page, 'S3', [sky])
 
 
+def test_the_grouping_takes_a_partition_and_keeps_the_served_ids():
+    """grouping.group_catalog(mode='audit'): the partition is the one handed over, the IDs are the served state's (the group
+    holding most of an identity keeps its number; a piece split off gets a new one, never used before); a partition of other
+    detections, or of the same ones measured differently, is refused."""
+    d, nights = tmp('partition'), [f'2025-01-{k:02d}' for k in range(1, 6)]
+    with Patch((GI, 'common_frame', lambda det, tier, pertie=None: (det['ra'], det['dec'], np.zeros(len(det['ra'])),
+                                                                    np.zeros(len(det['ra'])), 'test'))):
+        tables(d, [row(n, H1, x) for n in ('sky', 'high', 'set') for x in nights])
+        det = GS.load_det('10min', 'I', os.path.join(d, 'master_catalog.csv'), os.path.join(d, 'pertie', 'pertie_detections.csv'))
+    served = G.group_catalog(det, '10min', 'I', run_label='served', mode='batch').state
+    sid = {n: {served.assign[cid(n, H1, x)][0] for x in nights} for n in ('sky', 'high', 'set')}
+    assert [len(v) for v in sid.values()] == [1, 1, 1] and len(set.union(*sid.values())) == 3, sid
+    sid = {n: next(iter(v)) for n, v in sid.items()}
+    cut = copy.deepcopy(served)                              # the replay's: `sky` in pieces of 3 and 2 nights, `high` with `set`
+
+    def regroup(c, i, m):
+        cut.assign[c] = (i, m) + tuple(cut.assign[c][2:])
+    new = [cut.issue(lv, 'replay') for lv in G.LEVELS]
+    for x in nights[3:]:
+        regroup(cid('sky', H1, x), *new)
+    for x in nights:
+        regroup(cid('high', H1, x), *cut.assign[cid('set', H1, x)][:2])
+    before = copy.deepcopy(served.__dict__)
+    r = G.group_catalog(det, '10min', 'I', state=served, run_label='audit', mode='audit', partition=cut)
+    assert served.__dict__ == before                         # the state handed over is not changed
+    got = r.state.assign
+    piece = {got[cid('sky', H1, x)][0] for x in nights[3:]}
+    keep = min(sid['high'], sid['set'], key=G._seq_of)
+    assert {got[cid('sky', H1, x)][0] for x in nights[:3]} == {sid['sky']}, got
+    assert len(piece) == 1 and not piece & set(before['ids']) and r.state.ids[next(iter(piece))]['created'] == 'audit', piece
+    assert {got[cid(n, H1, x)][0] for n in ('high', 'set') for x in nights} == {keep}, (keep, got)
+    gone = ({sid['high'], sid['set']} - {keep}).pop()
+    assert (r.state.ids[gone]['status'], r.state.ids[gone]['into']) == ('merged', keep)
+    what = {(e['event'], e.get('id')) for e in r.events if e.get('level') == 'identity' and e['event'] != 'move'}
+    assert what == {('split', sid['sky']), ('merge', keep)}, what
+    assert r.summary['mode'] == 'audit' and r.summary['n_det'] == 15
+    says = lambda msg, **k: (lambda m: m if msg in m else (_ for _ in ()).throw(AssertionError(m)))(    # noqa: E731
+        raises(G.GroupingRefused, G.group_catalog, det, '10min', k.pop('stokes', 'I'), **{**dict(state=k.pop('state', served),
+                                                                                                mode='audit'), **k}))
+    says('none is given')
+    says("only 'audit' takes one", mode='regroup', partition=cut)
+    says('given for 10min V', stokes='V', state=None, partition=cut)
+    less = copy.deepcopy(cut)
+    a = less.assign.pop(cid('sky', H1, nights[0]))
+    m = says('not one of these detections', partition=less)
+    assert '1 detection(s) it does not hold' in m and '0 it holds' in m, m
+    less.assign['another'] = a
+    assert '1 it holds that are not grouped' in says('not one of these detections', partition=less)
+    other = copy.deepcopy(cut)
+    a = other.assign[cid('sky', H1, nights[0])]
+    other.assign[cid('sky', H1, nights[0])] = a[:2] + (tuple(a[2][:-1]) + ('99.9',),) + tuple(a[3:])
+    says('measured differently', partition=other)
+
+
+def test_the_verdicts_of_a_night_are_carried():
+    """deep_omission.carry_night: the rows a night appended to its decision table are appended, byte for byte, to another table
+    with the night's cells; a table that rates the night already takes nothing; anything but that night's own rows is refused."""
+    d = tmp('carry')
+    om = wcsv(os.path.join(d, 'omission', 'deep_omission.csv'), OM_COLS, [[H1, 'Red', D0, 'I', 'KEEP', 'all nights']])
+    BG.write_cells(om, {(L, b, D0, S): 1 for L in (H1, H2) for b in ('Red', 'Green') for S in 'IV'})
+    P0 = BG.Omission(om).ref()
+    T1 = verdicts(P0, H1, D1, os.path.join(d, 'n1'))         # served: 07h D1, then 08h D1
+    verdicts(T1, H2, D1, os.path.join(d, 'n2'))
+    rec2 = os.path.join(d, 'n2', DO.APPEND_RECORD)
+    R1 = verdicts(P0, H1, D1, os.path.join(d, 'r1'))         # the replay's 07h D1: the table its successor is carried to
+    with open(R1['path'], 'a') as f:                         # ... with one verdict more than the served one's
+        f.write(f'{H1},Red,{D1},V,OMIT,only in the replay\n')
+    n = {k: int(v or 0) for k, v in BG.Omission(T1['path']).detections.items()}
+    BG.write_cells(R1['path'], n)
+    R1 = BG.Omission(R1['path']).ref()
+    s = DO.carry_night(R1, H2, D1, rec2, os.path.join(d, 'r2'))
+    got = open(s['table']['path'], 'rb').read()
+    assert got == open(R1['path'], 'rb').read() + f'{H2},Blue,{D1},I,OMIT,the deep search refused the cell\n'.encode(), got
+    V, Q = BG.Omission(s['table']['path']), BG.Omission(R1['path'])
+    assert V.cells - Q.cells == {(H2, b, D1, S) for b in ('Red', 'Green', 'Blue') for S in 'IV'} and not Q.cells - V.cells
+    assert (s['status'], s['appended_rows'], s['appended_cells']) == ('carried', 1, 6) and jload(os.path.join(d, 'r2', DO.APPEND_RECORD))['status'] == 'carried'
+    again = DO.carry_night(R1, H2, D1, os.path.join(d, 'r2', DO.APPEND_RECORD), os.path.join(d, 'r3'))    # a carried night, carried
+    assert again['status'] == 'carried' and open(again['table']['path'], 'rb').read() == got
+    c = DO.carry_night(s['table'], H2, D1, rec2, os.path.join(d, 'r4'))
+    assert (c['status'], c['appended_rows'], c['table']) == ('covered', 0, s['table']) and not os.path.exists(os.path.join(d, 'r4'))
+
+    def no(says, record_=rec2, lst=H2, night=D1):
+        m = raises(record.Refusal, DO.carry_night, R1, lst, night, record_, os.path.join(d, 'no'))
+        assert says in m and not os.path.exists(os.path.join(d, 'no', DO.APPEND_RECORD)), m
+    no('cannot be read', record_=os.path.join(d, 'none.json'))
+    no(f'not the ones appended for {D1} of {H3}', lst=H3)
+    j = jload(rec2)
+    for k, over, says in (('status', dict(status='refused'), 'records refused verdicts'),
+                          ('rows', dict(appended_rows=2), 'are not the ones'),
+                          ('parent', dict(parent=P0), 'are not the ones')):
+        jdump(os.path.join(d, k + '.json'), {**j, **over})
+        no(says, record_=os.path.join(d, k + '.json'))
+    with open(j['table']['path'], 'a') as f:                 # the recorded table changed since
+        f.write(f'{H2},Blue,{D1},V,OMIT,added by hand\n')
+    no('carried to another table')
+
+
+def test_items_share_the_lock_of_an_hour_and_the_audit_does_not():
+    """incremental_sublst.lst_lock: two items of an hour run side by side; the audit's exclusive lock waits for both, and an item
+    waits for the audit; another hour's lock is another file."""
+    g = tmp('hour_lock')
+    held = lambda lst=H1, **k: IS.lst_lock(g, lst, 0, 'the test', **k)                      # noqa: E731
+
+    def busy(**k):
+        try:
+            with held(**k):
+                return False
+        except GS.StageRefusal as e:
+            assert f'the nights of {H1}' in str(e), e
+            return True
+    with held(), held():
+        assert busy(shared=False) and not busy() and not busy(lst=H2, shared=False)
+    with held(shared=False):
+        assert busy() and busy(shared=False)
+    assert not busy(shared=False)
+
+
+def test_an_index_names_no_directory_outside_the_grouping():
+    """delta_build.read_indexes(inside=True): a view root or a delta directory an index lists outside the night directories of the
+    grouping (one the audit replaced) is not offered for reuse; an all-nights directory always is."""
+    d = tmp('indexes')
+    a, old = os.path.join(d, 'a'), os.path.join(d, 'old')
+    keys = dict(x=dict(kind='delta', dir=a + '/delta/x'), y=dict(kind='delta', dir=old + '/delta/y'), z=dict(kind='all-nights', dir=d + '/F/z'))
+    jdump(os.path.join(a, DB.INDEX), dict(written='2025-01-01', hours={H1: dict(kind='view', root=old + '/views/07h', keys=keys),
+                                                                       H2: dict(kind='view', root=a + '/views/08h', keys={}),
+                                                                       H3: dict(kind='all-nights', root=d + '/F', keys={})}))
+    os.makedirs(old)
+    plain, inside = (DB.read_indexes([a], inside=x)[0][1]['hours'] for x in (False, True))
+    assert plain == jload(os.path.join(a, DB.INDEX))['hours']
+    assert {L: e['root'] for L, e in inside.items()} == {H1: None, H2: a + '/views/08h', H3: d + '/F'}, inside
+    assert {k: e['dir'] for k, e in inside[H1]['keys'].items()} == dict(x=a + '/delta/x', y=None, z=d + '/F/z'), inside
+    os.symlink(a, os.path.join(d, 'link'))                   # the served path of an audited night is a link: its real path counts
+    assert DB.read_indexes([os.path.join(d, 'link')], inside=True)[0][1]['hours'][H2]['root'] == a + '/views/08h'
+
+
 def test_the_production_writes_key():
     """The audit's own form has its key, planned and not entered; with an argument of another pass, or another grouping, none."""
-    p = cli._parser() if hasattr(cli, '_parser') else None
     key = lambda **k: cli._audit_key('catalog', types.SimpleNamespace(**{**base, **k}))     # noqa: E731
     import argparse
     from exopipe.phase3.steps import catalog
@@ -990,7 +1153,7 @@ def test_the_production_writes_key():
     base = {**vars(q.parse_args([])), 'tier': 'sublst', 'audit': 'a1', 'audit_nights': [f'{H1}_{D1}']}
     assert key() == 'catalog:sublst:audit' == A.ALLOW_KEY and 'catalog:sublst:audit' not in CFG.paths.PRODUCTION_WRITES_ALLOWED
     assert key(audit=None) is None and key(sublst_grouping='/x') is None and key(incremental=True) is None and key(tier='deep') is None
-    assert cli._audit_key('search', types.SimpleNamespace(**base)) is None and p is None or True
+    assert cli._audit_key('search', types.SimpleNamespace(**base)) is None
 
 
 # ---------------------------------------------------------------------------------------------------------------------

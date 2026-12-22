@@ -2862,7 +2862,7 @@ def carry_night(parent, lst, night, record, out):
     (append_night: the served rate is per LST), and a night of an LST the audit judges again is never carried. The rows are the
     recorded table's last ones, proven against the record: the bytes before them must have the recorded parent's sha256, and
     they must be ``appended_rows`` rows of the night. A parent that already rates the night takes nothing (as append_night,
-    'covered'). REFUSES (OmissionRefusal): no record of the night, a recorded table changed since, or a carried table that
+    'covered'). REFUSES (refuse): no record of the night, a recorded table changed since, or a carried table that
     does not extend its parent with the night. Returns the summary as append_night does (status 'carried' or 'covered')."""
     from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
     from exopipe.phase3.core import placement

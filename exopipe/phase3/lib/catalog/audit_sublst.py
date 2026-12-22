@@ -667,11 +667,8 @@ class _Audit:
         from exopipe.phase3.lib.catalog import deep_omission as DO
         rd = self.records(x)
         was = record_dirs(self.gdir).get(x['dir'], x['dir'])
-        try:
-            om = DO.carry_night(g['omission'], x['lst'], x['night'], os.path.join(was, DO.APPEND_DIR, DO.APPEND_RECORD),
-                                os.path.join(rd, DO.APPEND_DIR))
-        except DO.OmissionRefusal as e:
-            u.refuse(str(e))
+        om = DO.carry_night(g['omission'], x['lst'], x['night'], os.path.join(was, DO.APPEND_DIR, DO.APPEND_RECORD),
+                            os.path.join(rd, DO.APPEND_DIR))
         u.meta['omission'] = om
         st = dict(lst=x['lst'], night=x['night'], grouping_dir=self.R, hours=g['hours'], nights_before=g['nights'],
                   frozen_from=g['hours'].get(x['lst']), builds=())
