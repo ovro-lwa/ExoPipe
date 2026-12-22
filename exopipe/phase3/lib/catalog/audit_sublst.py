@@ -1167,36 +1167,44 @@ class _Audit:
             hours = sorted(L for L in r0 if _real(r0[L]) != _real(r1[L]))
             state = lambda ids, src: dict(run='SLSTB', rows={'master_catalog.csv': ids, 'selected_all.csv': set()}, sources=src,   # noqa: E731
                                           queues={}, absent=[])
-            new = view_sources({L: r1[L] for L in hours}, c.SERVED_BUILD, name)
-            cmp_ = SR.compare(state(was, view_sources({L: r0[L] for L in hours}, c.SERVED_BUILD)), state(now, new))
-            member_of = collections.defaultdict(set)
-            for (cat, band, _sid), s in new.items():
-                member_of[(cat, band)] |= s['members']
-            gone, merged = [], []
-            for s in cmp_['sources']:
-                in_other = set(s['members']) & member_of[(s['catalog'], s['band'])]
-                rest = [m for m in s['members'] if m not in in_other]
-                why = [f'{m}: {verdict[m]}' if verdict.get(m) else '' if m in verdict else
-                       f'{m} is kept but in no source of this catalog and band' for m in rest]
-                if s['key'] in named or (s['members'] and not any(why)):
-                    (gone if rest or not in_other else merged).append(dict(s, removed_members=rest))
-                else:
-                    refused.append(f'source {s["key"]} ({s["identity"]}): ' + ('; '.join(w for w in why if w) or 'no members recorded'))
-            for s in cmp_['changed']:                             # a kept source: its new name, and the detections it lost
-                if s['now'] != s['source_id']:
-                    rows.append(dict(cand_id=s['key'], lst=s['catalog'].split()[0], band=s['band'], change='source name',
-                                     stokes=s['catalog'].split(f' {c.SERVED_BUILD}_')[1][0], before=s['source_id'], after=s['now'],
-                                     identity_before=s['identity'], identity_after=s['identity'], audit=self.id,
-                                     audit_date=self.plan['date'], ruling=self.plan['ruling'], reason=self.plan['reason']))
-                for m in s['left']:
-                    if m not in verdict and not {m, s['key']} & named:                 # in ``verdict``: a rule removed it
-                        to = sorted(sid for (cat, band, sid), y in new.items() if (cat, band) == (s['catalog'], s['band'])
-                                    and m in y['members'])
-                        refused.append(f'source {s["key"]} ({s["identity"]}) loses {m}: kept, but '
-                                       + (f'in source {", ".join(to)} now' if to else 'in no source of this catalog and band'))
+            old, new = view_sources({L: r0[L] for L in hours}, c.SERVED_BUILD), view_sources({L: r1[L] for L in hours}, c.SERVED_BUILD, name)
+            for side, src, ids in (('served', old, was), ('audited', new, now)):
+                bad = sorted({m for s in src.values() for m in s['members']} - ids)
+                if bad:
+                    u.refuse(f'the {side} views show {len(bad)} detection(s) that their grouping does not hold: {_names(bad)}')
+            cmp_ = SR.compare(state(was, old), state(now, new))    # each served source followed by its detections
+            holds, into, gone, away, renamed = collections.defaultdict(set), collections.defaultdict(list), [], set(), 0
+            for (cat, band, sid), s in new.items():
+                for m in s['members']:
+                    holds[(cat, band, m)].add(sid)
+            for s in cmp_['sources']:                             # no source holds its detections now, or not every kept one
+                why = [f'{m} is kept but in no source of this catalog and band' for m in s['unshown'] if m not in named]
+                why += [f'{m}: {verdict[m]}' for m in s['members'] if verdict.get(m)]
+                away |= {s['key'], *s['unshown']}
+                if s['key'] not in named and (why or not s['members']):
+                    refused.append(f'source {s["key"]} ({s["identity"]}): ' + ('; '.join(why) or 'no members recorded'))
+                elif not any(holds.get((s['catalog'], s['band'], m)) for m in s['members']):
+                    gone.append(s)
+            for (cat, band, sid), s in sorted(old.items()):       # where its kept detections are now
+                key, at = SR.source_key(cat, band, sid), {m: holds.get((cat, band, m), set()) for m in s['members']}
+                n = collections.Counter(x for to in at.values() for x in to)
+                if not n:
+                    continue
+                for x in n:
+                    into[(cat, band, x)].append(sid)
+                main = sid if sid in n else max(sorted(n), key=n.get)
+                out = sorted(m for m, to in at.items() if to and main not in to)
+                away |= {key, *out} if out else set()
+                refused += [f'source {key} ({s["identity"]}) loses {m}: kept, but in source {", ".join(sorted(at[m]))} now'
+                            for m in out if not {m, key} & named]
+                if main != sid:
+                    renamed += 1
+                    rows.append(dict(cand_id=key, lst=cat.split()[0], band=band, stokes=cat.split(f' {c.SERVED_BUILD}_')[1][0],
+                                     change='source name', before=sid, after=main, identity_before=s['identity'],
+                                     identity_after=new[(cat, band, main)]['identity'], audit=self.id, audit_date=self.plan['date'],
+                                     ruling=self.plan['ruling'], reason=self.plan['reason']))
             _write_csv(os.path.join(st['dir'], CHANGES), CHANGE_COLS, rows)
-            stale = sorted(named - set(lost) - {s['key'] for s in cmp_['sources']}
-                           - {k for s in cmp_['changed'] if s['left'] for k in [s['key'], *s['left']]})
+            stale = sorted(named - set(lost) - away)
             refused += [f'catalog_sublst.AUDIT_APPROVED_REMOVALS names {k}, which this audit does not remove' for k in stale]
             n = collections.Counter((r['change'], r['before'], r['after'], r['before_rule'] or r['after_rule']) for r in rows
                                     if r['change'] != 'source name')
@@ -1206,8 +1214,11 @@ class _Audit:
                        changes=[dict(change=k[0], before=k[1], after=k[2], rule=k[3], n=v) for k, v in sorted(n.items())],
                        changes_csv=dict(path=os.path.join(st['dir'], CHANGES), sha256=_sha256(os.path.join(st['dir'], CHANGES)),
                                         rows=len(rows)),
-                       hours_compared=hours, sources_served=cmp_['n_sources'], sources_kept=cmp_['kept'], sources_renamed=cmp_['renamed'],
-                       sources_added=cmp_['added_sources'], sources_removed=gone, sources_merged=merged,
+                       hours_compared=hours, sources_served=cmp_['n_sources'], sources_kept=cmp_['kept'], sources_renamed=renamed,
+                       sources_added=cmp_['added_sources'], sources_removed=gone,
+                       # the sources that hold the detections of several served ones
+                       sources_merged=[dict(key=SR.source_key(*k), identity=new[k]['identity'], served=v)
+                                       for k, v in sorted(into.items()) if len(v) > 1],
                        # by name: every source served under another name now (a name follows the mean position, and becomes the
                        # short one when the only other source of that short name goes: also a source of a night not audited), and
                        # every source that lost a detection

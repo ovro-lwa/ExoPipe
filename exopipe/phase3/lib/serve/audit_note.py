@@ -5,7 +5,7 @@ name, to <10-minute grouping>/verdict_changes.csv. A build of the served runs co
 called by lib/serve/sublst_build.stokes_link_stage with the grouping the build reads), so the notes appear, and go back, with
 the pages of a build.
 The two-port server shows html_for at the top of the page of the identity a removed detection belonged to, or a readmitted one
-joined (its successor when a grouping run merged it since). A source that lost its only detection has no page: it is in the
+joined, or that a renamed source has now (its successor when a grouping run merged it since). A source that lost its only detection has no page: it is in the
 table and in the audit's compare.json."""
 import html
 import os
@@ -48,7 +48,7 @@ def changes(page):
         if c is None or c[0] != key:
             by = {}
             for r in A._rows(p):
-                i = r['identity_after'] if r['after'] == 'kept' else r['identity_before']
+                i = r['identity_after'] if r['after'] == 'kept' or r['change'] == 'source name' else r['identity_before']
                 by.setdefault(merged.get(i, i), []).append(r)
             c = (key, by)
             setattr(page, _CACHE_ATTR, c)

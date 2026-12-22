@@ -673,16 +673,38 @@ def test_the_gate_refuses_a_kept_detection_its_source_loses():
     two = cid('sky', H1, D2)
     with World('loses') as w:
         st0, sky = w.state(), w.det()[two]['identity_id']
-        for to, says in (('x', f'loses {two}: kept, but in source J{sky}x now'), (None, f'loses {two}: kept, but in no source of')):
+        for to, says in (('x', f'loses {two}: kept, but in source J{sky}x now'), (None, f'{two} is kept but in no source of')):
             with built_as(SOURCE_ID=lambda i, c: f'J{i}' if c != two else to and f'J{i}{to}'):
                 code, text = w.audit(*NIGHT, name=f'a{to}')
             assert code == 2 and says in text and w.state() == st0, (says, text)
             c = jload(glob.glob(os.path.join(w.out(f'a{to}'), 'staged', '*', A.COMPARE))[0])
-            assert len(c['refused']) == 1 and any(f'({cid("pair", H1, D1)})' in x for x in c['notes']), c
+            assert len(c['refused']) == 1 and any(f'({cid("pair", H1, D1)}: no longer in the catalog)' in x for x in c['notes']), c
+            assert not any(sky == s['identity'] for s in c['sources_removed'] + c['sources_merged']) and not c['sources_renamed'], c
         with Patch((CFG.catalog_sublst, 'AUDIT_APPROVED_REMOVALS', (('aNone', two, 'R-X'),))), \
                 built_as(SOURCE_ID=lambda i, c: f'J{i}' if c != two else None):
             code, text = w.audit(*NIGHT, name='aNone')
-        assert code == 0 and len(w.judged) == 4, text
+            assert code == 0 and len(w.judged) == 4, text
+        c = jload(jload(os.path.join(w.out('aNone'), A.COMMIT))['staged'] + '/' + A.COMPARE)     # its source stays: not a removed one
+        assert not any(sky == s['identity'] for s in c['sources_removed']) and c['named_removals'] == [two], c
+
+
+def test_a_source_split_under_other_names():
+    """A source whose kept detections are in two sources of other names now: refused with the detection that is not in the larger
+    one, and served, under the larger one's name, when that detection or the source is approved by name."""
+    two = cid('sky', H1, D2)
+    with World('split') as w:
+        st0, sky = w.state(), w.det()[two]['identity_id']
+        key = f'{H1} noveto_I_sb/Red:J{sky}'
+        for name, k in (('none', None), ('row', two), ('source', key)):
+            with Patch((CFG.catalog_sublst, 'AUDIT_APPROVED_REMOVALS', ((name, k, 'R-X'),) if k else ())), \
+                    built_as(SOURCE_ID=lambda i, c: ('J' if i != sky else 'R2' if c == two else 'R1') + i):
+                code, text = w.audit('--until', 'compare', *NIGHT, name=name)
+            c = jload(glob.glob(os.path.join(w.out(name), 'staged', '*', A.COMPARE))[0])
+            assert (code, len(c['refused'])) == ((0, 0) if k else (2, 1)), (name, text, c['refused'])
+            assert k or f'source {key} ({sky}) loses {two}: kept, but in source R2{sky} now' in text, text
+            rows = [(x['lst'], x['before'], x['after']) for x in rcsv(c['changes_csv']['path']) if x['change'] == 'source name']
+            assert rows == [(L, f'J{sky}', f'R1{sky}') for L in (H1, H2)] and c['sources_renamed'] == 2, (name, rows)
+        assert w.state() == st0
 
 
 def test_the_gate_compares_a_source_within_its_band():
@@ -713,6 +735,11 @@ def test_a_renamed_source_is_in_the_list_of_changes():
         with Patch((stokes_banner, 'run_dir', lambda entry: w.g), (label_identity, 'merge_map', lambda p: {})):
             h = audit_note.html_for(page, f'R{sky}', [sky])
         assert 'Source name changed at audit 2025-02-01</b>' in h and f'source J{sky} is named R{sky} now' in h and 'detection' not in h, h
+        p = os.path.join(w.g, A.CHANGES)                     # its detections are in a source of another identity now: that page says so
+        wcsv(p, A.CHANGE_COLS, [dict(x, identity_after='GTI-9') if x['change'] == 'source name' else x for x in rcsv(p)])
+        page = types.SimpleNamespace(entry=None)
+        with Patch((stokes_banner, 'run_dir', lambda entry: w.g), (label_identity, 'merge_map', lambda p: {})):
+            assert f'source J{sky} is named R{sky} now' in audit_note.html_for(page, f'R{sky}', ['GTI-9'])
 
 
 def test_the_gate_compares_the_sources():
@@ -733,14 +760,16 @@ def test_the_gate_compares_the_sources():
             SOURCE_ID = was                                                  # audited: with the others of its identity
             code, text = w.audit(*NIGHT)
             c = jload(glob.glob(os.path.join(w.out(), 'staged', '*', A.COMPARE))[0])
-            assert code == 0 and [s['members'] for s in c['sources_merged']] == [[two]] and not c['refused'], (text, c)
+            assert code == 0 and not c['refused'], (text, c)
+            assert c['sources_merged'] == [dict(key=f'{H1} noveto_I_sb/Red:J{sky}', identity=sky, served=[f'J{sky}', f'J{sky}b'])], c
+            assert [(x['before'], x['after']) for x in rcsv(c['changes_csv']['path']) if x['change'] == 'source name'] == [
+                (f'J{sky}b', f'J{sky}')] and c['sources_renamed'] == 1, c
         with World('renamed') as w:                                         # a served source under another name: passes, by name
             SOURCE_ID = lambda i, c: ('R' if i == sky else 'J') + i   # noqa: E731
             code, text = w.audit(*NIGHT)
             c = jload(glob.glob(os.path.join(w.out(), 'staged', '*', A.COMPARE))[0])
             names = sorted(x for x in c['notes'] if ' served as ' in x)
-            assert code == 0 and names == [f'{L} noveto_I_sb/Red:J{sky}: served as R{sky} now (identity {sky})'
-                                           for L in (H1, H2)], (names, c)
+            assert code == 0 and names == [f'{L} noveto_I_sb/Red:J{sky}: served as R{sky} now' for L in (H1, H2)], (names, c)
             assert c['sources_renamed'] == 2 and not c['refused'] and not c['sources_merged'], c
     finally:
         SOURCE_ID = was
@@ -750,6 +779,13 @@ def test_the_gate_compares_the_sources():
         st0 = w.state()
         code, text = w.audit(*NIGHT)
         assert code == 2 and 'although its night was not judged again' in text and w.state() == st0, text
+    with World('foreign') as w:                             # a served view that shows a detection its grouping does not hold
+        p = glob.glob(os.path.join(w.dir(H1, D2), 'views', H1, DB.CAT.format(tag='noveto', key='I_sb'), 'Red' + DB.MEMBERS))[0]
+        with open(p, 'a') as f:
+            f.write(f'{rcsv(p)[0]["source_id"]},I1_foreign\n')
+        st0 = w.state()
+        code, text = w.audit(*NIGHT)
+        assert code == 2 and '1 detection(s) that their grouping does not hold: I1_foreign' in text and w.state() == st0, text
     with World('views_gone') as w:                          # the served views taken away during the audit: nothing to compare with
         real, ix = A._Audit.views, os.path.join(w.dir(H1, D2), DB.INDEX)
 

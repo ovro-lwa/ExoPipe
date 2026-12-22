@@ -35,10 +35,11 @@ counts the rows of the served main pages, of both samples, that stay and that le
 bands), and an old link is answered with where its source was when the page was retired (placements, registry_pages), from the
 same judgement.
 
-THE WAY BACK is two commands, printed by the publish (rollback): `serve --tier deep --run <run> --switch-to <version id>`
-names the version served before again, and `--stages restore-pages` (deep.restore_stage) registers the former entries of the
-retired pages and of their main pages, which register._retire keeps in retired_pages.json. The first is possible while
-retention keeps that version (serve.RUN_VERSIONS_KEEP).
+THE WAY BACK is two steps, printed by the publish (rollback): the Python call versions.switch names the version served
+before again (no command does; the labels posted since then stay on the version left), and `serve --tier deep --run <run>
+--stages restore-pages` (deep.restore_stage) registers the former entries of the retired pages and of their main pages, which
+register._retire keeps in retired_pages.json. The first is possible while retention keeps that version
+(serve.RUN_VERSIONS_KEEP).
 """
 import csv
 import glob
@@ -149,11 +150,12 @@ def fork_files(U):
 
 
 def rollback(plan, prev):
-    """[the commands that take a deep publish back to ``prev``, the version it replaced] (module text): the second one only
+    """[the steps that take a deep publish back to ``prev``, the version it replaced] (module text): the second one only
     when that version holds the retired pages' products."""
-    cmd = f'exopipe3 serve --tier deep --run {plan.label}'
-    return [f'{cmd} --switch-to {prev.vid}'] + ([f'{cmd} --stages restore-pages'] if applies(plan.parity)
-                                                and fork_files(prev.run) else [])
+    return [f'the Python call versions.switch({plan.U!r}, versions.Version({prev.root!r}, {prev.vid!r}, {prev.name!r})) '
+            f'of exopipe.phase3.lib.serve (no command does it; the labels posted since this publish stay on the version left)'
+            ] + ([f'exopipe3 serve --tier deep --run {plan.label} --stages restore-pages'] if applies(plan.parity)
+                 and fork_files(prev.run) else [])
 
 
 def leftovers(R):
@@ -362,15 +364,18 @@ def split(result, served, new):
       new catalog holds it in no source on the page: its value is the fork's catalog directories that showed it;
     - 'n_sources' counts each source once; a source of 'other' says under 'why' which detections the chain showed, and the
       ones of them that the new catalog holds in no source on the page;
-    - result['retired'] = {'main', 'below', 'other': [{'key', 'words', 'page', 'names'}], 'lost': [{'cand_id', 'snr', 'key',
-      'band', 'names', 'how', 'refused'}] (the detections of a source of 'main' or 'below' that no source on the page
-      holds), 'n_chain': sources of 'main' in the multiples chain, 'queues': entries covered, 'rows': page_rows}."""
+    - result['retired'] = {'main', 'below', 'other': [{'key', 'keys' (that one and its others), 'words', 'page', 'names'}],
+      'lost': [{'cand_id', 'snr', 'key', 'band', 'names', 'how', 'refused'}] (the detections of a source of 'main' or 'below'
+      that no source on the page holds), 'n_chain': sources of 'main' in the multiples chain, 'queues': entries covered,
+      'rows': page_rows}."""
     from exopipe.phase3.lib.serve import served_removals as SR
     S = _CFG().serve
     floor, now, old = S.DEEP_RETIRED_SNR_FLOOR, Shown(new), united(served['sources'])
     subdir = {cat: sub for cat, sub, _ in SR.SOURCE_DIRS}
     rows, in_new, was = result['rows'], new['rows']['master_catalog.csv'], served['rows']['master_catalog.csv']
-    lost = {s['key']: s for s in result['sources']}
+    lost, fork = {s['key']: s for s in result['sources']}, {subdir[c] for c in CATALOGS}
+    for m in [m for m, files in rows.items() if set(files) <= fork]:
+        del rows[m]                                     # compare: only the fork showed it - judged below, with its source
     got = {'main': [], 'below': [], 'other': [], 'lost': [], 'n_chain': 0, 'queues': 0, 'rows': page_rows(served, now)}
     kind, keys, gone, sources = {}, {}, [], [s for s in result['sources'] if s['catalog'] not in CATALOGS]
     for (ST, band, sid), u in sorted(old.items()):
@@ -378,7 +383,7 @@ def split(result, served, new):
         k, names, words = classify((ST, band, sid), u, now, floor)
         kind[(ST, band, sid)] = k
         keys.update(dict.fromkeys(ks, ks))
-        got[k].append({'key': ks[0], 'words': words, 'page': f'p{S.PAGES[("deep", ST)]["port"]}', 'names': names})
+        got[k].append({'key': ks[0], 'keys': ks, 'words': words, 'page': f'p{S.PAGES[("deep", ST)]["port"]}', 'names': names})
         got['n_chain'] += any((n, band) in now.chain[ST] for n in names)
         if k == 'other':
             ls, held = [lost[x] for x in ks], sorted(u['members'] & in_new)
@@ -396,6 +401,8 @@ def split(result, served, new):
                          'removed from the served catalog before' if m in served.get('removed', ()) else
                          'only the former multiples chain showed it'})
     got['lost'] = [dict(x, refused=x['cand_id'] in rows) for x in gone]
+    result['removed_before'] = {m: ks for m, ks in result['removed_before'].items() if m not in rows}
+    result['n_source_only'] = SR._source_only(rows)
     queues = []
     for q in result['queues']:
         cat, band, sid = SR.key_parts(q['key'])

@@ -314,6 +314,18 @@ def retired_entries(d):
     return pages
 
 
+def _pinned(p):
+    """The pinned entries file ``p``, {'pages': []} without it; Refusal when it cannot be read as one."""
+    try:
+        pin = _load(p)
+        if not all('id' in e for e in pin['pages']):
+            raise ValueError('an entry without an id')
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise Refusal(f'registration: the pinned entries file {p} cannot be read ({type(e).__name__}: {e}); a retired page that '
+                      f'stays in it comes back at the next re-seed - repair it or move it aside')
+    return pin
+
+
 def _retire(retire, ids, records, reg, registered, pinned):
     """(the retired pages file's records with the pages of ``retire``, [entries removed]) of ``retire`` (retired.registry_pages:
     pages leaving the registry in this registration) and ``records`` (retired_entries). Refuses a page both retired and
@@ -365,15 +377,17 @@ def prepare(entries, d, retire=()):
     if not os.path.isdir(d):
         raise Refusal(f'registration: no registry directory {d}')
     registered, base, PIN = _load(REGD), _load(REG), os.path.join(d, _S().TWO_PORT_PINNED)
-    pinned = _load(PIN)
     out = {r['id'] for r in retire}
-    try:
-        records = retired_entries(d)
-    except Refusal as e:
-        if retire:
-            raise Refusal(f'{e} - nothing written') from None
-        print(f'{e}. This registration retires no page and goes on without that file.', file=sys.stderr, flush=True)
-        records = {}
+
+    def needed(read, arg, without):                     # the two files that only a retirement needs
+        try:
+            return read(arg)
+        except Refusal as e:
+            if retire:
+                raise Refusal(f'{e} - nothing written') from None
+            print(f'{e}. This registration retires no page and goes on without that file.', file=sys.stderr, flush=True)
+            return without
+    records, pinned = needed(retired_entries, d, {}), needed(_pinned, PIN, {'pages': []})
     held, gone = _retire(retire, ids, records, base, registered, pinned)
     after = {k: v for k, v in held.items() if k not in ids}
     keep = dict(pinned, pages=[e for e in pinned['pages'] if e['id'] not in out])

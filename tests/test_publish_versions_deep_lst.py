@@ -876,6 +876,9 @@ def test_deep():
     stubs.append((CFG.paths, CFG.serve.RUN_ROOT_KEY['deep'], f'{d}/deeproot'))
     # the publishes below run under the configured MULTIPLES_RULE 'one-rule' (the views stage is stubbed; the retirement of
     # the multiples pages it makes is tests/test_retired_multiples.py's)
+    # the ruling of this test's approvals is one the configuration names (an approval under any other refuses)
+    stubs.append((CFG.catalog_conform, 'APPROVALS_REASON_CHECKED',
+                  {**CFG.catalog_conform.APPROVALS_REASON_CHECKED, 'R-TEST-GATE': None}))
     default = [s for s in deep.STAGES if s not in deep.DEFAULT_OFF]
     with patch(*stubs):
         root = scratch_root()                       # M1: the root under TMP before a run is made in it
