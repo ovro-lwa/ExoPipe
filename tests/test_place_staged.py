@@ -17,6 +17,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -160,8 +161,9 @@ class World:
             if st == 'conform':
                 inputs[old] = record.fingerprint(os.path.join(self.lay['old'], 'conform_table_noise.csv'))
             r = dict(unit=f'{self.lst}_B.{st}', status='done', allow_key=TS.ALLNIGHTS_KEY, commit=commit, code=code or now,
-                     code_files=files, site_sha1=getattr(CFG, 'site_sha1', None), meta=meta, inputs=inputs, notes=[f'in {own}'],
-                     argv=['exopipe3 catalog', '--lsts', self.lst, '--out', own], started=f'2026-12-23T0{i}:00:00Z',
+                     code_files=files, site_sha1=getattr(CFG, 'site_sha1', None), config_overrides=[], waivers=[], meta=meta,
+                     inputs=inputs, notes=[f'in {own}'], argv=['exopipe3 catalog', '--lsts', self.lst, '--out', own],
+                     started=f'2026-12-23T0{i}:00:00Z',
                      finished=f'2026-12-23T0{i}:30:00Z', tests=[dict(name='csv_table.x', passed=True, path=f'{own}/a.csv')],
                      outputs=[{'path': f'{own}/master_catalog.csv', 'class': 'csv_table',
                                'ctx': dict(run_dir=own, tier='sublst')}])
@@ -470,6 +472,59 @@ def test_the_code():
         refuses(W, 'the control does not equal its staged build', control=f'{ctrl}={part}')
 
 
+def test_the_settings():
+    """a changed setting that is no number of workers, a waiver and injected sources refuse, in the staged build, in the control
+    and in the control's staged build: the recorded code shows none of them"""
+    env = dict(CFG.runner.ENV_DEFAULTS)
+    speed = [[k, '16', '3', '--set', None] for k in ('catalog_sublst.PERTIE_SHARDS', 'catalog_sublst.PERTIE_WORKERS',
+                                                     'catalog_fitpos.NPROC[sublst]')] + [
+             ['runner.ENV_DEFAULTS', repr(env), repr(dict(env, P3S3_MERGE_COPY_WORKERS='3')), '--set', None]]
+    cases = ((dict(config_overrides=[['catalog_select.SNR_MIN', '6.5', '9.0', '--set', None]]),
+              'the setting catalog_select.SNR_MIN was changed'),
+             (dict(config_overrides=[['runner.ENV_DEFAULTS', repr(env), repr(dict(env, OTHER='1')), '--set', None]]),
+              'the setting runner.ENV_DEFAULTS'),
+             (dict(config_overrides=None), 'does not say which settings'),
+             (dict(waivers=[['csv_table.x', 'R']]), 'a test was waived'),
+             (dict(injected='synthetic sources'), 'an injected run'))
+    other = dict(code_now()[0], **{'exopipe.phase3.lib.catalog.tier_sublst': '0' * 12})
+    for new, text in cases:
+        with World() as W:
+            W.record(W.staged, 'select', lambda r: r.update(new))
+            refuses(W, text)
+    with World() as W:
+        shutil.rmtree(W.staged)
+        W.build(W.staged, code=other)
+        part, ctrl = W.build(f'{W.d}/staging/c2/catalog_20h_B', code=other), W.build(f'{W.d}/control/catalog_20h_B')
+        for d in (part, ctrl):
+            W.record(d, 'select', lambda r: r.update(cases[0][0]))
+            refuses(W, f'{d}: select: the setting catalog_select.SNR_MIN was changed', control=f'{ctrl}={part}')
+            W.record(d, 'select', lambda r: r.update(config_overrides=[]))
+        for d in (W.staged, part):
+            for s in PS.nine():
+                W.record(d, s, lambda r: r.update(config_overrides=speed))
+        assert W.run(control=f'{ctrl}={part}').status == 'done'
+
+
+def test_as_the_stages_left_it():
+    """a file edited, or a stage run again, after the build ended refuses; so do a relative link and the staging root named
+    without a file under it"""
+    cid = CAND
+    for do, text in ((lambda W: write(W.staged, 'master_catalog.csv', f'cand_id,lst\n{cid[:-1]}9,20h\n{cid},20h\n'),
+                      'master_catalog.csv is not the file that the stage veto wrote'),
+                     (lambda W: W.record(W.staged, 'conform', lambda r: r.update(finished='2026-12-24T00:00:00Z')),
+                      'fitpos: started')):
+        with World() as W:
+            do(W)
+            refuses(W, text)
+    for do, text in ((lambda W: os.symlink('../_side/collect_20h_B', f'{W.staged}/iresid/x'), 'a relative link'),
+                     (lambda W: os.symlink(os.path.dirname(W.staged), f'{W.staged}/iresid/x'), 'no rule re-points it'),
+                     (lambda W: write(W.staged, 'note.txt', f'in {os.path.dirname(W.staged)}\n'), 'that no rule rewrites')):
+        with World() as W:
+            do(W)
+            refuses(W, text, untouched=False)
+            assert not any(os.path.lexists(d) for d in W.lay['final'].values())
+
+
 def test_what_the_code_check_leaves_out():
     """the modules that cannot change a catalog, and in config/shared.py the lists of allowance keys only"""
     now, files = code_now()
@@ -612,6 +667,35 @@ def test_a_bad_copy():
     with World() as W, patched((placement, 'atomic', lossy)):
         refuses(W, 'master_catalog_asrun.csv reads back with sha256', untouched=False)
         assert not any(os.path.lexists(d) for d in W.lay['final'].values())
+
+
+def test_a_done_record_stays():
+    """a run after the placing is done, refused before or after it looked at the production directories, or done again: its
+    outcome is a record beside the done one, which stays as it is, and with it the gate"""
+    with World() as W:
+        R = f'{W.lay["J"]}/_records/catalog'
+        names = lambda: sorted(n for n in os.listdir(R) if n.startswith('20h_B.place'))         # noqa: E731
+        assert refuses(W, 'no directory', staged=f'{W.d}/none').name == '20h_B.place'
+        assert W.run().name == '20h_B.place' and names() == ['20h_B.place.json']     # a refused record is written over
+        done = open(f'{R}/20h_B.place.json', 'rb').read()
+        assert json.loads(done)['status'] == 'done' and TS.allnights_built_refusal(W.U) is None
+        rec = lambda **k: W.record(W.staged, 'select', lambda r: r.update(k))                    # noqa: E731
+        lost, aside = f'{W.U}/master_catalog.csv', f'{W.d}/aside.csv'
+        for do, undo, text in ((lambda: rec(waivers=[['csv_table.x', 'R']]), lambda: rec(waivers=[]), 'a test was waived'),
+                               (lambda: os.rename(lost, aside), lambda: os.rename(aside, lost),
+                                'is missing from a directory that was placed')):
+            before = names()
+            time.sleep(1.1)                                              # (the name holds the second)
+            do()
+            refuses(W, text, untouched=False)
+            undo()
+            new, = set(names()) - set(before)
+            assert new.startswith('20h_B.place.again_2') and json.load(open(f'{R}/{new}'))['status'] == 'refused', new
+            assert open(f'{R}/20h_B.place.json', 'rb').read() == done and TS.allnights_built_refusal(W.U) is None
+        time.sleep(1.1)
+        u = W.run()
+        assert u.status == 'done' and u.name.startswith('20h_B.place.again_2') and len(names()) == 4, (u.name, u.reason)
+        assert open(f'{R}/20h_B.place.json', 'rb').read() == done
 
 
 def test_the_gates_until_it_is_done():

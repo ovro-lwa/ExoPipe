@@ -190,8 +190,12 @@ For each LST, one at a time:
 
 `--dry-run` makes the checks alone. The stage reads the staged build and writes CAT/catalog_<SFX>, CAT/collect_<SFX> and
 CAT/state_<SFX>, each only from absent. Its journal is CAT/_placing/<SFX>: the plan, the manifest (sha256 of every source and
-copy), the unit record `<LST>_B.place`, and the build's own chain log and parents check. The staged build stays as it is until
-the switch is closed. A build made by the switch commit itself needs no `--place-control`.
+copy), the unit record `<LST>_B.place`, and the build's own chain log and parents check. Once that record is done, a later run of
+the command writes its outcome, a refusal too, into a record beside it (`<LST>_B.place.again_<UTC>`). The staged build stays as
+it is until the switch is closed. A build made by the switch commit itself needs no `--place-control`.
+
+The control 20h is built once, after both pull requests of the switch are merged (the serve keys, 265, then the placing, 325),
+on the commit that holds both: each of them changes config/shared.py, which every stage's record names.
 
 Before it writes anything it refuses unless all of these hold:
 
@@ -199,6 +203,11 @@ Before it writes anything it refuses unless all of these hold:
   equals the control (class `staged_rebuild`, run here again). The code is every exopipe module and exopipe_ops script that a
   record names. Not counted: the command's entrance, the serving, archive and chain modules, the placing itself, and the lists of
   allowance keys, because none of them can change a catalog.
+- **Settings.** No stage of the staged build, of the control or of the control's staged build ran with a changed setting, except
+  the numbers of workers and shards of the fallback's command below; none was waived or had injected sources.
+- **As its stages left it.** Every file is the one that the last stage that wrote it recorded, and no stage ran again after a
+  later one. The records name no checksum of the cutouts and their pictures (`candidates/`, nearly all files of a build), nor
+  of the refusal lists, the provenance tables, the parent catalogs and the logs: one of these edited after the build is not seen.
 - **Inputs.** The search results of the 36 cells and every other input the nine records name have the recorded content now.
   data_decisions.csv may have changed for other LSTs: the stage reads the recorded version from the git history of clv15 and
   compares every row that can concern this LST, whatever its verdict and tags. That is each row whose LST field is this LST or is

@@ -12,6 +12,10 @@ BEFORE ANY WRITE it refuses unless all of these hold:
   - CODE (code_problem): the nine stages were made by the code this process runs; or, for a build of an earlier commit, by the
     same code, stage by stage, as another staged build STAGED whose LST the present code built again whole (CONTROL) with a
     result that passes the content test 'staged_rebuild' against it here, now;
+  - SETTINGS (settings_problems): no stage of DIR (or of the control pair) ran with a changed setting but the numbers of
+    workers and shards (SPEED_SETTINGS), a waiver or injected sources: a record's code does not show any of them;
+  - AS ITS STAGES LEFT IT (changed_since): each stage began after the one before it ended, and every file is the one that the
+    last stage that wrote it recorded;
   - INPUTS (input_problems): every input the nine records name has the recorded content now. data_decisions.csv may differ in
     rows of other LSTs: every row that can concern this LST (core.exclusions.rows_concerning) is the same as in the recorded
     version, which is read from the git history of the file's repository;
@@ -25,11 +29,13 @@ logs (STAGED_LOGS, _records/catalog/_runs), and the build's own chain log and pa
 file, link or record key that holds the staging root's path refuses: every byte copied is searched. Each unit record says
 "placed from <DIR>, built at <commit>, <time>" (its key 'placed').
 
-AT THE PRODUCTION PATH the content tests and the comparison of the inputs run again (build_problems, input_problems), the directory is compared with DIR ('staged_rebuild') and
-every file with the journal's manifest ('placed_build'). Until the journal's record is done, the re-rate and the regroup refuse
-the directory (tier_sublst.placed_refusal). A run stopped at any point is started again with the same command: it reads what is
-there, writes what is missing and refuses what it did not write itself. The way back is the quarantined earlier directory, as
-for a rebuild; nothing here removes a finished file."""
+AT THE PRODUCTION PATH the content tests and the comparison of the inputs run again (build_problems, input_problems), the
+directory is compared with DIR ('staged_rebuild') and every file with the journal's manifest ('placed_build'). Until the
+journal's record is done, the re-rate and the regroup refuse the directory (tier_sublst.placed_refusal). A run stopped at any
+point is started again with the same command: it reads what is there, writes what is missing and refuses what it did not write
+itself. A done record is never written over: the outcome of a later run, a refusal too, is a record of its own beside it
+(<unit>.place.again_<UTC>). The way back is the quarantined earlier directory, as for a rebuild; nothing here removes a
+finished file."""
 import ast
 import collections
 import concurrent.futures
@@ -41,6 +47,7 @@ import itertools
 import json
 import os
 import re
+import time
 
 STAGE = 'place'
 ALLOW_KEY = 'catalog:sublst:place'
@@ -56,6 +63,10 @@ FREE_CODE = ('exopipe.phase3.cli', 'exopipe.phase3.lib.catalog.place_staged', 'e
              'exopipe.phase3.config.steps.archive', 'exopipe.phase3.config.steps.drive', 'exopipe.phase3.lib.serve.',
              'exopipe.phase3.lib.archive.')
 KEY_LISTS = ('PRODUCTION_WRITES_ALLOWED', 'PRODUCTION_WRITES_ALLOWED_OPS_FILES')
+# the settings a staged build may have changed on its command line: how many run side by side, never what they compute. Of
+# runner.ENV_DEFAULTS these variables only
+SPEED_SETTINGS = ('catalog_sublst.PERTIE_SHARDS', 'catalog_sublst.PERTIE_WORKERS', 'catalog_fitpos.NPROC[sublst]')
+SPEED_ENV = ('NUMPY_MADVISE_HUGEPAGE', 'P3S3_MERGE_COPY_WORKERS')
 # where a detection the deep omission keeps may be at the end of the nine stages: in exactly one of these
 FINAL_LISTS = ('master_catalog.csv',) + tuple(f'master_catalog_{x}.csv' for x in (
     'removed', 'fluxscale_refused', 'elevation_floor', 'elevation_floor_fitted', 'ghost_removed', 'deepsearch_refused'))
@@ -195,6 +206,9 @@ def code_problem(recs, control, unit_of):
         return f'--place-control {control!r}: CONTROL=STAGED'
     unit = unit_of(d)
     crecs, drecs = records(c, unit), records(d, unit)
+    bad = [f'{x}: {w}' for x, r in ((c, crecs), (d, drecs)) for w in settings_problems(r)]
+    if bad:
+        return f'the control or its staged build shows nothing about a build by production\'s command: {bad[0]}'
     for s, r in crecs.items():
         why = not_current(r)
         if why:
@@ -207,6 +221,42 @@ def code_problem(recs, control, unit_of):
             return f'the stage {s} of the staged build and of {d} were not made by the same code: {", ".join(diff)} differ'
     bad = [t['detail'] for t in validate.run('staged_rebuild', c, staged=d) if not t['passed']]
     return f'{what}, and the control does not equal its staged build: {bad[0]}' if bad else None
+
+
+# ---- condition: the settings, and the build as its stages left it ---------------------------------------------------------
+
+def settings_problems(recs):
+    """[what differs from production's command]: per stage a setting changed beside SPEED_SETTINGS (runner.ENV_DEFAULTS: beside
+    SPEED_ENV), a waiver, injected sources. The recorded code is the same with and without each of them."""
+    def changed(key, was, now):
+        if key in SPEED_SETTINGS:
+            return False
+        if key != 'runner.ENV_DEFAULTS':
+            return True
+        a, b = (ast.literal_eval(x) for x in (was, now))
+        return any(a.get(k) != b.get(k) for k in set(a) | set(b) if k not in SPEED_ENV)
+    out = []
+    for s, r in recs.items():
+        if not isinstance(r.get('config_overrides'), list):
+            out.append(f'{s}: its record does not say which settings were changed')
+        out += [f'{s}: the setting {o[0]} was changed from {o[1]} to {o[2]}' for o in r.get('config_overrides') or ()
+                if changed(o[0], o[1], o[2])]
+        out += [f'{s}: {what}: {r[k]}' for k, what in (('waivers', 'a test was waived'), ('injected', 'an injected run'))
+                if r.get(k)]
+    return out
+
+
+def changed_since(D, recs, own):
+    """[what changed] since the nine stages wrote ``D``: a stage that began before the one before it ended (that one ran again
+    after it: tier_sublst.out_of_order), and a file that is not the one its last writer recorded (meta.output_fingerprints)."""
+    from exopipe.phase3.core import record
+    from exopipe.phase3.lib.catalog import tier_sublst as TS
+    names, last = nine(), {}
+    bad = [f'{b}: {w}' for a, b in zip(names, names[1:]) for w in [TS.out_of_order(recs[a], recs[b])] if w]
+    for s in names:
+        last.update({p: (s, fp) for p, fp in ((recs[s].get('meta') or {}).get('output_fingerprints') or {}).items()})
+    return bad + [f'{D + p[len(own):]} is not the file that the stage {s} wrote' for p, (s, fp) in sorted(last.items())
+                  if _under(p, own) and not record.same_fingerprint(fp, record.fingerprint(D + p[len(own):]))]
 
 
 # ---- condition: the inputs -------------------------------------------------------------------------------------------
@@ -341,7 +391,7 @@ class Copy:
         for r in self.roots:
             if r == os.sep or _under(lay['root'] + os.sep, r) or _under(r, lay['root']):
                 raise refusal(f'the staging root {r} is not apart from production\'s {lay["root"]}')
-        self.needles = [r.encode() for r in self.roots]
+        self.needle = re.compile(b'|'.join(re.escape(r.rstrip(os.sep).encode()) + rb'(?![\w.-])' for r in self.roots))
         self.fps = {}                       # {production path of a rewritten file: (its source's fingerprint, its own)}
 
     def entries(self):
@@ -371,7 +421,7 @@ class Copy:
                                           if e[0] in KINDS else -1, e[1]))
 
     def holds(self, b):
-        return any(n in b for n in self.needles)
+        return self.needle.search(b) is not None
 
     def content(self, kind, rel, src, b):
         """(the bytes placed, 'copied' | 'rewritten' | 'as built') of a file whose bytes are ``b``."""
@@ -523,6 +573,9 @@ def copy_all(cp, moved):
                 raise refusal(f'{dst} is missing from a directory that was placed')
             continue
         if typ == 'link':
+            if not os.path.isabs(target):
+                raise refusal(f'the link {src} points to {target}: a relative link leads elsewhere from production\'s three '
+                              f'directories')
             t = cp.path(target)
             if cp.holds(t.encode()):
                 raise refusal(f'the link {src} points to {target}: no rule re-points it')
@@ -587,6 +640,9 @@ def checks(lay, D, control):
     why = code_problem(recs, control, unit_of)
     if why:
         raise refusal(why)
+    bad = settings_problems(recs)
+    if bad:
+        raise refusal('the staged build is not one of production\'s command: ' + '; '.join(bad[:4]))
     bad, decisions = input_problems(recs, own, lay)
     if bad:
         raise refusal(f'{len(bad)} recorded input(s) of the staged build are not what it read - build the LST again: '
@@ -594,6 +650,9 @@ def checks(lay, D, control):
     bad, n = build_problems(D, lay, recs, own)
     if bad:
         raise refusal(f'the staged build fails {len(bad)} content test(s): ' + '; '.join(bad[:4]))
+    bad = changed_since(D, recs, own)
+    if bad:
+        raise refusal('the staged build is not as its nine stages left it - build the LST again: ' + '; '.join(bad[:4]))
     print(f'placing {lay["unit"]}: {D} passes its {n} content tests; code and inputs as recorded', flush=True)
     return recs, own, decisions
 
@@ -620,7 +679,11 @@ def run(args, run):
         checks(lay, D, args.place_control)
         print(f'placing {lay["unit"]}: at production now {target_state(lay, D)[0]}; nothing written')
         return 0
-    with run.unit(f'{lay["unit"]}.{STAGE}', tier='sublst', lst=lay['lst'], stage=STAGE, staged=D) as u:
+    name = f'{lay["unit"]}.{STAGE}'
+    if run.done_record_stays(name):            # placed and tested before: whatever this run finds is a record of its own
+        name += time.strftime('.again_%Y%m%dT%H%M%SZ', time.gmtime())
+        print(f'placing {lay["unit"]}: done before; the outcome of this run goes to the record {name}', flush=True)
+    with run.unit(name, tier='sublst', lst=lay['lst'], stage=STAGE, staged=D) as u:
         why = write_refusal(run, lay)
         if why:
             raise refusal(why)
