@@ -596,7 +596,8 @@ def test_as_committed_only_the_entered_keys_open():
     """The per-hour keys entered so far, each after its scratch check (2026-12-14: frames, flow and search of the 10-minute
     tier; the deep admission's masters and flow keys, with the build-statistics backfill key; the 10-minute gate-population
     backfill key; 2026-12-17: the per-hour 10-minute catalog key catalog:sublst:epoch, and the sub-LST pages' re-place
-    key, not yet their per-hour key, which follows the catalog's; the per-hour deep photometry key, checked on 2026-12-22),
+    key, not yet their per-hour key, which follows the catalog's; the per-hour deep photometry key, checked on 2026-12-22;
+    the peel measurements before the email, 2026-12-23),
     open only their own roots (and frames its one OPS file); every other key, and a run with none, is refused
     everywhere."""
     from exopipe.phase3.lib.masters import tier_sublst as MT
@@ -612,7 +613,7 @@ def test_as_committed_only_the_entered_keys_open():
                        'pages:sublst:epoch': pages_roots() + (night_out(),),
                        'search:deep:epoch': (os.path.dirname(CFG.search_run.COLLECT_ROOT), CFG.search_run.PRODUCTION_WORK_ROOT,
                                              CFG.search_run.PRODUCTION_ATTEMPT_ROOT, CFG.paths.PHASE3_ARCHIVE_ROOT),
-                       PHOT: (PHOT_ROOT,)}, entered
+                       PHOT: (PHOT_ROOT,), 'peelqa:epoch': (CFG.paths.PEEL_QA_ROOT,)}, entered
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('masters:deep:build-stats') == deep
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('masters:deep:provisional-identity') == deep
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('pages:sublst:replace') == pages_roots()

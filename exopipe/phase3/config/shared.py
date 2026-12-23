@@ -232,6 +232,11 @@ class paths(_Section):
         # The node-local stage copies go to scratch; a stage root under a production root this key does not open refuses
         # (lib/photometry/steps_deep.stage_write_refusal).
         'photometry:deep:epoch': ('/fast/gh/main/phase3/deep_forced/Run_P3S5',),
+        # the closing step before the hour's email (`peelqa --epochs ITEM`, runner.CHAIN_FINALLY): the hour's two measurements
+        # from its sky peel solutions, read only. Its check: LST 02h 2026-12-13 into a scratch --out with every production root
+        # read-only, 15 of 15 subbands, exit 0, every array of the 30 reductions equal to an independent run of the two tools
+        # (PR #320, its review and its difference check, 2026-12-23).
+        'peelqa:epoch': ('/lustre/gh/main/phase3/peel_qa',),
         # the launch file of the v2 deep search (lib/archive/quarantine.ALLOW_KEY; `archive quarantine --begin-launch`):
         # archive_quarantine.LAUNCH_EPOCH_FILE alone, under archive.RECORDS_ROOT/frame_quarantine. The per-hour deep search
         # fixes its launch epoch from it before any unit and refuses while it is absent; one launch begins the per-hour era.
@@ -270,6 +275,7 @@ class paths(_Section):
     # 'pages:sublst:epoch' (2026-12-17, its scratch check with every production root read-only); the rebase key
     # 'search:deep:rebase' (the pull request that added it, its scratch check of 2026-12-19, with its entry above);
     # 'photometry:deep:epoch' (its sandbox check, RESULT-20261222-PR267-BEAM-MAP-CHECK-ON-10H-20261212);
+    # 'peelqa:epoch' (2026-12-23, its scratch check on LST 02h 2026-12-13, with its entry above);
     # each other key enters in a pull request citing its passed check.
     # Planned keys and the roots each will need (the map of the pull request that added this block; every entry
     # ENTERS AFTER ITS CHECK):
@@ -334,7 +340,7 @@ class paths(_Section):
     #                           log)                                                                 enters after its check
     #   the closing step before the hour's email (runner.CHAIN_FINALLY; it has no tier)
     #   'peelqa:epoch'          /lustre/gh/main/phase3/peel_qa (paths.PEEL_QA_ROOT: --out; <LST>/<date>/ the reductions, the
-    #                           hour's products and its record, _records/)                            enters after its check
+    #                           hour's products and its record, _records/)                            ENTERED 2026-12-23
     #   No key: the 10-second tier (not covered by the ruling), `archive push --epochs` (its push class's own key,
     #   archive:<class>), every whole-cell, --parity or injected run.
     # Config keys ('section.KEY') whose values are PINNED inputs - frozen, checksummed inputs a ruling names (e.g. a
