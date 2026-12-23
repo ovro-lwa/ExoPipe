@@ -681,9 +681,12 @@ def test_a_done_record_stays():
         assert json.loads(done)['status'] == 'done' and TS.allnights_built_refusal(W.U) is None
         rec = lambda **k: W.record(W.staged, 'select', lambda r: r.update(k))                    # noqa: E731
         lost, aside = f'{W.U}/master_catalog.csv', f'{W.d}/aside.csv'
-        for do, undo, text in ((lambda: rec(waivers=[['csv_table.x', 'R']]), lambda: rec(waivers=[]), 'a test was waived'),
-                               (lambda: os.rename(lost, aside), lambda: os.rename(aside, lost),
-                                'is missing from a directory that was placed')):
+        waive = lambda: rec(waivers=[['csv_table.x', 'R']]), lambda: rec(waivers=[]), 'a test was waived'      # noqa: E731
+        for do, undo, text, gate in (
+                (*waive, None),
+                (lambda: os.rename(lost, aside), lambda: os.rename(aside, lost),
+                 'is missing from a directory that was placed', 'found it other than as placed'),
+                (*waive, 'found it other than as placed')):    # (refused before it read the directory: still closed)
             before = names()
             time.sleep(1.1)                                              # (the name holds the second)
             do()
@@ -691,10 +694,12 @@ def test_a_done_record_stays():
             undo()
             new, = set(names()) - set(before)
             assert new.startswith('20h_B.place.again_2') and json.load(open(f'{R}/{new}'))['status'] == 'refused', new
-            assert open(f'{R}/20h_B.place.json', 'rb').read() == done and TS.allnights_built_refusal(W.U) is None
+            why = TS.allnights_built_refusal(W.U)          # a placing found broken closes the gate; a wrong call does not
+            assert open(f'{R}/20h_B.place.json', 'rb').read() == done and (gate in why if gate else why is None), why
         time.sleep(1.1)
         u = W.run()
-        assert u.status == 'done' and u.name.startswith('20h_B.place.again_2') and len(names()) == 4, (u.name, u.reason)
+        assert TS.allnights_built_refusal(W.U) is None
+        assert u.status == 'done' and u.name.startswith('20h_B.place.again_2') and len(names()) == 5, (u.name, u.reason)
         assert open(f'{R}/20h_B.place.json', 'rb').read() == done
 
 

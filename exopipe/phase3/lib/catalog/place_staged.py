@@ -34,8 +34,9 @@ directory is compared with DIR ('staged_rebuild') and every file with the journa
 journal's record is done, the re-rate and the regroup refuse the directory (tier_sublst.placed_refusal). A run stopped at any
 point is started again with the same command: it reads what is there, writes what is missing and refuses what it did not write
 itself. A done record is never written over: the outcome of a later run, a refusal too, is a record of its own beside it
-(<unit>.place.again_<UTC>). The way back is the quarantined earlier directory, as for a rebuild; nothing here removes a
-finished file."""
+(<unit>.place.again_<UTC>). When the last of them found the production directories other than as placed, the re-rate and the
+regroup refuse again. The way back is the quarantined earlier directory, as for a rebuild; nothing here removes a finished
+file."""
 import ast
 import collections
 import concurrent.futures
@@ -697,6 +698,7 @@ def run(args, run):
                 plan = dict(staged=D, own=own, unit=lay['unit'], placed_utc=SW.utc())
                 SW.write_json(os.path.join(lay['J'], 'plan.json'), plan)
             cp = Copy(D, own, lay, dict(source=D, placed_utc=plan['placed_utc'], journal=lay['J']))
+            u.meta['read_at_production'] = any(moved.values())   # from here on a refusal is about the placed directories
             man = copy_all(cp, moved)
             manifest = SW.write_csv(os.path.join(lay['J'], 'manifest.csv'), MANIFEST_COLS, man)
             for k in KINDS:

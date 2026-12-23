@@ -191,8 +191,9 @@ For each LST, one at a time:
 `--dry-run` makes the checks alone. The stage reads the staged build and writes CAT/catalog_<SFX>, CAT/collect_<SFX> and
 CAT/state_<SFX>, each only from absent. Its journal is CAT/_placing/<SFX>: the plan, the manifest (sha256 of every source and
 copy), the unit record `<LST>_B.place`, and the build's own chain log and parents check. Once that record is done, a later run of
-the command writes its outcome, a refusal too, into a record beside it (`<LST>_B.place.again_<UTC>`). The staged build stays as
-it is until the switch is closed. A build made by the switch commit itself needs no `--place-control`.
+the command writes its outcome, a refusal too, into a record beside it (`<LST>_B.place.again_<UTC>`). When the last such record
+says that a placed directory was found changed, steps 6 and 7 refuse until a later run finds it as placed. The staged build
+stays as it is until the switch is closed. A build made by the switch commit itself needs no `--place-control`.
 
 The control 20h is built once, after both pull requests of the switch are merged (the serve keys, 265, then the placing, 325),
 on the commit that holds both: each of them changes config/shared.py, which every stage's record names.

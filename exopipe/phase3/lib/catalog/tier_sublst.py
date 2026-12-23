@@ -776,7 +776,9 @@ def allnights_built_refusal(U):
 
 def placed_refusal(U, units):
     """None when no unit record of ``units`` says that it was placed from a staged build (lib/catalog/place_staged), or when the
-    placing's own record, in the journal they name, is done: its content tests passed at this path. Else the reason."""
+    placing's own record, in the journal they name, is done: its content tests passed at this path; and when no later run of the
+    placing (its records <unit>.place.again_<UTC>; the last one that read the directory counts) found it changed. Else the
+    reason."""
     for u, r in sorted(units.items()):
         if r.get('placed'):
             J, unit = str(r['placed'].get('journal')), u.rsplit('.', 1)[0] + '.place'
@@ -784,6 +786,14 @@ def placed_refusal(U, units):
             if st != 'done':
                 return (f'{U} was placed from a staged build and its placing is not finished (record {unit} under {J}: {st}): '
                         f'run the placing again (docs/specs/tenmin_switch.md step 5)')
+            again = sorted(glob.glob(os.path.join(J, '_records', 'catalog', f'{unit}.again_*.json')))
+            for name in (os.path.basename(p)[:-len('.json')] for p in reversed(again)):
+                a = stage_record(J, name) or {}
+                if (a.get('meta') or {}).get('read_at_production'):      # (a run refused before that says nothing about it)
+                    if a.get('status') != 'done':
+                        return (f'{U}: the last run of its placing found it other than as placed (record {name} under {J}: '
+                                f'{str(a.get("reason"))[:300]}): put that right and run the placing again')
+                    break
     return None
 
 
